@@ -25,28 +25,33 @@ std::vector<PendingEnvelope> g_pendingToClient;
 extern "C" {
 
 static int32_t OL_CALL net_set_receiver(ol_net_receive_fn receiver, ol_net_state_fn stateCallback,
-                                         void* coreContext, void*) {
+                                         void* coreContext, void*) noexcept {
     g_coreReceiver = receiver;
     g_coreState = stateCallback;
     g_coreContext = coreContext;
     return OL_OK;
 }
 
-static int32_t OL_CALL net_connect(const char*, uint32_t, uint32_t, void*) {
+static int32_t OL_CALL net_connect(const char*, uint32_t, uint32_t, void*) noexcept {
     g_connected = true;
     if (g_coreState) g_coreState(2 /* OL_NET_STATE_CONNECTED */, 0, g_coreContext);
     return OL_OK;
 }
 
-static int32_t OL_CALL net_send(const void* data, uint32_t size, void*) {
+static int32_t OL_CALL net_send(const void* data, uint32_t size, void*) noexcept {
     if (!g_connected) return OL_ERR_UNAVAILABLE;
-    PendingEnvelope pe;
-    pe.data.assign((const uint8_t*)data, (const uint8_t*)data + size);
-    g_pendingToClient.push_back(std::move(pe));
+    if (data == nullptr && size != 0) return OL_ERR_INVALID_ARG;
+    try {
+        PendingEnvelope pe;
+        pe.data.assign((const uint8_t*)data, (const uint8_t*)data + size);
+        g_pendingToClient.push_back(std::move(pe));
+    } catch (...) {
+        return OL_ERR_INTERNAL;
+    }
     return OL_OK;
 }
 
-static int32_t OL_CALL net_close(void*) {
+static int32_t OL_CALL net_close(void*) noexcept {
     g_connected = false;
     return OL_OK;
 }

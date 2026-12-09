@@ -149,6 +149,31 @@ void test_max_body() {
     CHECK_EQ(env.bodyLen, OL_NET_ENVELOPE_BODY_MAX);
 }
 
+void test_parse_body_over_max() {
+    /* bodyLen 65518..65535 is over BODY_MAX and must be rejected. */
+    std::vector<uint8_t> buf(OLW_ENVELOPE_HDR + 65535u, 0);
+    olw_envelope_encode(7, nullptr, 0, buf.data(), buf.size());
+    olw_write_u16(buf.data() + 19, 65535u);
+    olw_envelope env {};
+    CHECK_EQ(olw_envelope_parse(buf.data(), buf.size(), &env), OLW_PARSE_LENGTH_MISMATCH);
+    olw_write_u16(buf.data() + 19, (uint16_t)(OL_NET_ENVELOPE_BODY_MAX + 1u));
+    CHECK_EQ(olw_envelope_parse(buf.data(), OLW_ENVELOPE_HDR + OL_NET_ENVELOPE_BODY_MAX + 1u, &env),
+             OLW_PARSE_LENGTH_MISMATCH);
+    /* The encoder refuses it too. */
+    CHECK_EQ(olw_envelope_encode(7, buf.data(), 65535u, buf.data(), buf.size()), 0u);
+}
+
+void test_parse_trailing_bytes() {
+    uint8_t body[] = {0x01, 0x02};
+    uint8_t buf[64] = {};
+    size_t n = olw_envelope_encode(9, body, 2, buf, sizeof(buf));
+    olw_envelope env {};
+    CHECK_EQ(olw_envelope_parse(buf, n, &env), OLW_PARSE_OK);
+    CHECK_EQ(olw_envelope_parse(buf, n + 1, &env), OLW_PARSE_LENGTH_MISMATCH);
+    CHECK_EQ(olw_envelope_parse(buf, n + 10, &env), OLW_PARSE_LENGTH_MISMATCH);
+    CHECK_EQ(olw_envelope_parse(buf, n - 1, &env), OLW_PARSE_SHORT);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -168,6 +193,8 @@ int main(int argc, char** argv) {
         {"plugin_channel_limits", test_plugin_channel_limits},
         {"all_envelope_types", test_all_envelope_types},
         {"max_body", test_max_body},
+        {"parse_body_over_max", test_parse_body_over_max},
+        {"parse_trailing_bytes", test_parse_trailing_bytes},
     };
 
     for (auto& t : tests) {

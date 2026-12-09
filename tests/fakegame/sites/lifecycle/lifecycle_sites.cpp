@@ -29,13 +29,13 @@ void fakegame_lifecycle_set_session(const ol_session_state* state) {
     }
 }
 
-static int32_t OL_CALL lifecycle_get_process_mode(void*, uint32_t* outMode) {
+static int32_t OL_CALL lifecycle_get_process_mode(void*, uint32_t* outMode) noexcept {
     if (!outMode) return OL_ERR_INVALID_ARG;
     *outMode = g_processMode;
     return OL_OK;
 }
 
-static int32_t OL_CALL lifecycle_get_session(void*, ol_session_state* out) {
+static int32_t OL_CALL lifecycle_get_session(void*, ol_session_state* out) noexcept {
     if (!out) return OL_ERR_INVALID_ARG;
     if (!g_sessionActive) return OL_ERR_UNAVAILABLE;
     *out = g_sessionState;

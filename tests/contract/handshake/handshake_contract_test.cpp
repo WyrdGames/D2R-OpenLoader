@@ -120,6 +120,28 @@ void test_fragment_offset_overflow() {
     CHECK_EQ(olw_fragment_parse(buf, 11, &frag), -3);
 }
 
+void test_fragment_offset_wraparound() {
+    /* offset 0xFFFFFFF0 + dataLen 32 wraps to 16 in 32 bits; must be rejected. */
+    std::vector<uint8_t> buf(OLW_FRAGMENT_HDR + 32, 0x5A);
+    olw_write_u32(buf.data(), 256);
+    olw_write_u32(buf.data() + 4, 0xFFFFFFF0u);
+    olw_fragment frag {};
+    CHECK_EQ(olw_fragment_parse(buf.data(), (uint16_t)buf.size(), &frag), -3);
+    /* offset == total with data is out of range; offset == total - dataLen is fine. */
+    olw_write_u32(buf.data() + 4, 256);
+    CHECK_EQ(olw_fragment_parse(buf.data(), (uint16_t)buf.size(), &frag), -3);
+    olw_write_u32(buf.data() + 4, 224);
+    CHECK_EQ(olw_fragment_parse(buf.data(), (uint16_t)buf.size(), &frag), 0);
+}
+
+void test_fragment_data_over_max() {
+    std::vector<uint8_t> buf(OLW_FRAGMENT_HDR + OLW_FRAGMENT_DATA_MAX + 1, 0);
+    olw_write_u32(buf.data(), 4096);
+    olw_write_u32(buf.data() + 4, 0);
+    olw_fragment frag {};
+    CHECK_EQ(olw_fragment_parse(buf.data(), (uint16_t)buf.size(), &frag), -4);
+}
+
 void test_fragment_constants() {
     CHECK_EQ(OL_NET_FRAGMENT_HEADER_SIZE, 8u);
     CHECK_EQ(OL_NET_FRAGMENT_DATA_MAX, 216u);
@@ -236,6 +258,90 @@ void test_d2em_groups() {
     CHECK_EQ(groups[1].digest[0], 0x22u);
 }
 
+void test_d2em_reclen_wraparound() {
+    /* recLen 0xFFFFFFF8: D2EM_HDR + recLen wraps to 2 in 32 bits. The buffer is
+     * exactly the header on the heap so ASan catches any read past it. */
+    std::vector<uint8_t> m(D2EM_HDR);
+    std::memcpy(m.data(), D2EM_MAGIC, 4);
+    olw_write_u16(m.data() + 4, D2EM_VERSION);
+    olw_write_u32(m.data() + 6, 0xFFFFFFF8u);
+    CHECK_EQ(d2em_validate_header(m.data(), m.size()), D2EM_PARSE_BAD_RECORDS);
+    d2em_tlv tlvs[4];
+    CHECK_EQ(d2em_iter_tlvs(m.data(), m.size(), tlvs, 4), -1);
+
+    /* Same with a TLV header present after the fixed header. */
+    std::vector<uint8_t> m2(D2EM_HDR + D2EM_TLV_HDR, 0);
+    std::memcpy(m2.data(), D2EM_MAGIC, 4);
+    olw_write_u16(m2.data() + 4, D2EM_VERSION);
+    olw_write_u32(m2.data() + 6, 0xFFFFFFF8u);
+    olw_write_u16(m2.data() + D2EM_HDR, D2EM_TAG_VERSION);
+    olw_write_u32(m2.data() + D2EM_HDR + 2, 0xFFFFFFF0u);
+    CHECK_EQ(d2em_iter_tlvs(m2.data(), m2.size(), tlvs, 4), -1);
+}
+
+void test_d2em_reclen_must_match_size() {
+    ManifestBuilder mb;
+    mb.addVersionTlv(1, 2, 3);
+    std::vector<uint8_t> m = mb.finish();
+    CHECK_EQ(d2em_validate_header(m.data(), m.size()), D2EM_PARSE_OK);
+    /* Trailing byte after the records. */
+    m.push_back(0);
+    CHECK_EQ(d2em_validate_header(m.data(), m.size()), D2EM_PARSE_BAD_RECORDS);
+    CHECK_EQ(d2em_iter_tlvs(m.data(), m.size(), nullptr, 0), -1);
+    /* Truncated records. */
+    m.pop_back();
+    m.pop_back();
+    CHECK_EQ(d2em_validate_header(m.data(), m.size()), D2EM_PARSE_BAD_RECORDS);
+}
+
+void test_d2em_tlv_len_wraparound() {
+    /* A TLV whose length would wrap a 32-bit pointer/offset sum. */
+    std::vector<uint8_t> m(D2EM_HDR + D2EM_TLV_HDR + 4, 0);
+    std::memcpy(m.data(), D2EM_MAGIC, 4);
+    olw_write_u16(m.data() + 4, D2EM_VERSION);
+    olw_write_u32(m.data() + 6, D2EM_TLV_HDR + 4);
+    olw_write_u16(m.data() + D2EM_HDR, D2EM_TAG_MOD);
+    olw_write_u32(m.data() + D2EM_HDR + 2, 0xFFFFFFFCu);
+    CHECK_EQ(d2em_iter_tlvs(m.data(), m.size(), nullptr, 0), -1);
+}
+
+void test_d2em_duplicate_tag_rejected() {
+    ManifestBuilder mb;
+    mb.addVersionTlv(1, 2, 3);
+    mb.addVersionTlv(1, 2, 4);
+    mb.finish();
+    d2em_tlv tlvs[4];
+    CHECK_EQ(d2em_iter_tlvs(mb.data.data(), mb.data.size(), tlvs, 4), -1);
+}
+
+void test_d2em_partial_tlv_header_rejected() {
+    ManifestBuilder mb;
+    mb.addVersionTlv(1, 2, 3);
+    mb.data.push_back(0x10);
+    mb.data.push_back(0x00); /* 2 stray bytes: less than a TLV header */
+    mb.finish();
+    CHECK_EQ(d2em_validate_header(mb.data.data(), mb.data.size()), D2EM_PARSE_OK);
+    CHECK_EQ(d2em_iter_tlvs(mb.data.data(), mb.data.size(), nullptr, 0), -1);
+}
+
+void test_d2em_groups_truncated() {
+    uint8_t value[2 + 3 + 31] = {};
+    value[0] = 1;
+    value[1] = 3; /* name + 32-byte digest does not fit (31 left) */
+    d2em_group g[2];
+    CHECK_EQ(d2em_iter_groups(value, sizeof(value), g, 2), -1);
+    value[1] = 255; /* nameLen far past the end */
+    CHECK_EQ(d2em_iter_groups(value, sizeof(value), g, 2), -1);
+}
+
+void test_d2em_too_large() {
+    std::vector<uint8_t> m(D2EM_MAX + 1, 0);
+    std::memcpy(m.data(), D2EM_MAGIC, 4);
+    olw_write_u16(m.data() + 4, D2EM_VERSION);
+    olw_write_u32(m.data() + 6, (uint32_t)(m.size() - D2EM_HDR));
+    CHECK_EQ(d2em_validate_header(m.data(), m.size()), D2EM_PARSE_TOO_LARGE);
+}
+
 void test_d2em_tag_uniqueness() {
     CHECK(D2EM_TAG_VERSION != D2EM_TAG_MOD);
     CHECK(D2EM_TAG_VERSION != D2EM_TAG_CAPS);
@@ -329,6 +435,8 @@ int main(int argc, char** argv) {
         {"fragment_roundtrip", test_fragment_roundtrip},
         {"fragment_too_large_total", test_fragment_too_large_total},
         {"fragment_offset_overflow", test_fragment_offset_overflow},
+        {"fragment_offset_wraparound", test_fragment_offset_wraparound},
+        {"fragment_data_over_max", test_fragment_data_over_max},
         {"fragment_constants", test_fragment_constants},
         {"fragment_reassembly", test_fragment_reassembly},
         {"d2em_parse_valid", test_d2em_parse_valid},
@@ -337,6 +445,13 @@ int main(int argc, char** argv) {
         {"d2em_too_short", test_d2em_too_short},
         {"d2em_groups", test_d2em_groups},
         {"d2em_tag_uniqueness", test_d2em_tag_uniqueness},
+        {"d2em_reclen_wraparound", test_d2em_reclen_wraparound},
+        {"d2em_reclen_must_match_size", test_d2em_reclen_must_match_size},
+        {"d2em_tlv_len_wraparound", test_d2em_tlv_len_wraparound},
+        {"d2em_duplicate_tag_rejected", test_d2em_duplicate_tag_rejected},
+        {"d2em_partial_tlv_header_rejected", test_d2em_partial_tlv_header_rejected},
+        {"d2em_groups_truncated", test_d2em_groups_truncated},
+        {"d2em_too_large", test_d2em_too_large},
         {"d2em_group_id_uniqueness", test_d2em_group_id_uniqueness},
         {"refuse_parse", test_refuse_parse},
         {"refuse_too_short", test_refuse_too_short},

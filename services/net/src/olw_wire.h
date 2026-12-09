@@ -74,6 +74,7 @@ typedef enum olw_parse_result {
 } olw_parse_result;
 
 static inline olw_parse_result olw_envelope_parse(const uint8_t* data, size_t size, olw_envelope* out) {
+    if (data == NULL || out == NULL) return OLW_PARSE_SHORT;
     if (size < OLW_ENVELOPE_HDR) return OLW_PARSE_SHORT;
     if (data[0] != OLW_ENVELOPE_MSG_ID) return OLW_PARSE_BAD_ID;
     if (memcmp(data + 3, OLW_ENVELOPE_MAGIC, 4) != 0) return OLW_PARSE_BAD_MAGIC;
@@ -82,7 +83,11 @@ static inline olw_parse_result olw_envelope_parse(const uint8_t* data, size_t si
         if (data[9 + i] != 0) return OLW_PARSE_BAD_RESERVED;
     }
     uint16_t bodyLen = olw_read_u16(data + 19);
-    if ((size_t)OLW_ENVELOPE_HDR + bodyLen > size) return OLW_PARSE_SHORT;
+    if (bodyLen > OLW_ENVELOPE_BODY_MAX) return OLW_PARSE_LENGTH_MISMATCH;
+    size_t avail = size - OLW_ENVELOPE_HDR;
+    if ((size_t)bodyLen > avail) return OLW_PARSE_SHORT;
+    /* Exactly one envelope per buffer: trailing bytes after the body are rejected. */
+    if ((size_t)bodyLen != avail) return OLW_PARSE_LENGTH_MISMATCH;
     /* outerLength is a game-protocol compat field; for bodies > 65516 it wraps.
      * Validate the relationship only when bodyLen fits without overflow. */
     uint16_t outerLen = olw_read_u16(data + 1);
@@ -94,8 +99,10 @@ static inline olw_parse_result olw_envelope_parse(const uint8_t* data, size_t si
 }
 
 static inline size_t olw_envelope_encode(uint8_t type, const uint8_t* body, uint16_t bodyLen, uint8_t* out, size_t capacity) {
-    size_t total = OLW_ENVELOPE_HDR + bodyLen;
-    if (capacity < total) return 0;
+    size_t total = OLW_ENVELOPE_HDR + (size_t)bodyLen;
+    if (bodyLen > OLW_ENVELOPE_BODY_MAX) return 0;
+    if (out == NULL || capacity < total) return 0;
+    if (bodyLen > 0 && body == NULL) return 0;
     out[0] = OLW_ENVELOPE_MSG_ID;
     olw_write_u16(out + 1, (uint16_t)(19 + bodyLen));
     memcpy(out + 3, OLW_ENVELOPE_MAGIC, 4);
@@ -148,60 +155,73 @@ typedef enum d2em_parse_result {
     D2EM_PARSE_BAD_MAGIC = -2,
     D2EM_PARSE_BAD_VERSION = -3,
     D2EM_PARSE_BAD_RECORDS = -4,
-    D2EM_PARSE_TOO_LARGE = -5
+    D2EM_PARSE_TOO_LARGE = -5,
+    D2EM_PARSE_DUPLICATE_TAG = -6
 } d2em_parse_result;
 
+/* Validates the fixed header. The records length must cover exactly the rest
+ * of the buffer (no short records, no trailing bytes). All arithmetic is done
+ * in size_t / uint64_t so a hostile recLen near UINT32_MAX cannot wrap. */
 static inline d2em_parse_result d2em_validate_header(const uint8_t* data, size_t size) {
-    if (size < D2EM_HDR) return D2EM_PARSE_SHORT;
+    if (data == NULL || size < D2EM_HDR) return D2EM_PARSE_SHORT;
+    if (size > D2EM_MAX) return D2EM_PARSE_TOO_LARGE;
     if (memcmp(data, D2EM_MAGIC, 4) != 0) return D2EM_PARSE_BAD_MAGIC;
     if (olw_read_u16(data + 4) != D2EM_VERSION) return D2EM_PARSE_BAD_VERSION;
-    uint32_t recLen = olw_read_u32(data + 6);
-    if (D2EM_HDR + recLen > size) return D2EM_PARSE_BAD_RECORDS;
-    if (size > D2EM_MAX) return D2EM_PARSE_TOO_LARGE;
+    uint64_t recLen = olw_read_u32(data + 6);
+    uint64_t avail = (uint64_t)(size - D2EM_HDR);
+    if (recLen != avail) return D2EM_PARSE_BAD_RECORDS;
     return D2EM_PARSE_OK;
 }
 
-/* Iterate TLV records. Returns number of TLVs parsed, or -1 on error. */
+/* Iterate TLV records. Returns the number of TLVs parsed, or -1 on error
+ * (bad header, truncated or trailing record bytes, duplicate tag). Each tag
+ * may appear at most once. Offsets are used instead of pointer arithmetic so
+ * nothing is ever formed past the end of the buffer. */
 static inline int d2em_iter_tlvs(const uint8_t* data, size_t size, d2em_tlv* out, int capacity) {
-    d2em_parse_result r = d2em_validate_header(data, size);
-    if (r != D2EM_PARSE_OK) return -1;
-    uint32_t recLen = olw_read_u32(data + 6);
-    const uint8_t* p = data + D2EM_HDR;
-    const uint8_t* end = p + recLen;
+    if (d2em_validate_header(data, size) != D2EM_PARSE_OK) return -1;
+    uint8_t seen[65536u / 8u];
+    memset(seen, 0, sizeof(seen));
+    size_t pos = D2EM_HDR;
     int count = 0;
-    while (p + D2EM_TLV_HDR <= end) {
-        uint16_t tag = olw_read_u16(p);
-        uint32_t len = olw_read_u32(p + 2);
-        if (p + D2EM_TLV_HDR + len > end) return -1;
-        if (count < capacity) {
+    while (pos < size) {
+        if (size - pos < D2EM_TLV_HDR) return -1;
+        uint16_t tag = olw_read_u16(data + pos);
+        uint32_t len = olw_read_u32(data + pos + 2);
+        size_t valuePos = pos + D2EM_TLV_HDR;
+        if ((uint64_t)len > (uint64_t)(size - valuePos)) return -1;
+        uint8_t bit = (uint8_t)(1u << (tag & 7u));
+        if (seen[tag >> 3] & bit) return -1;
+        seen[tag >> 3] |= bit;
+        if (out != NULL && count < capacity) {
             out[count].tag = tag;
             out[count].length = len;
-            out[count].value = p + D2EM_TLV_HDR;
+            out[count].value = data + valuePos;
         }
         ++count;
-        p += D2EM_TLV_HDR + len;
+        pos = valuePos + (size_t)len;
     }
     return count;
 }
 
 /* Parse group records from a GROUPS TLV value. */
 static inline int d2em_iter_groups(const uint8_t* value, uint32_t length, d2em_group* out, int capacity) {
-    const uint8_t* p = value;
-    const uint8_t* end = value + length;
+    if (value == NULL && length != 0) return -1;
+    size_t pos = 0;
+    size_t end = (size_t)length;
     int count = 0;
-    while (p < end) {
-        if (p + 2 > end) return -1;
-        uint8_t gid = p[0];
-        uint8_t nameLen = p[1];
-        if (p + 2 + nameLen + 32 > end) return -1;
-        if (count < capacity) {
+    while (pos < end) {
+        if (end - pos < 2) return -1;
+        uint8_t gid = value[pos];
+        uint8_t nameLen = value[pos + 1];
+        if (end - pos - 2 < (size_t)nameLen + 32u) return -1;
+        if (out != NULL && count < capacity) {
             out[count].groupId = gid;
             out[count].nameLen = nameLen;
-            out[count].name = p + 2;
-            out[count].digest = p + 2 + nameLen;
+            out[count].name = value + pos + 2;
+            out[count].digest = value + pos + 2 + nameLen;
         }
         ++count;
-        p += 2 + nameLen + 32;
+        pos += 2u + (size_t)nameLen + 32u;
     }
     return count;
 }
@@ -218,14 +238,18 @@ typedef struct olw_fragment {
     uint16_t dataLen;
 } olw_fragment;
 
+/* Returns 0, -1 short, -2 total over D2EM_MAX, -3 range outside total,
+ * -4 data longer than OLW_FRAGMENT_DATA_MAX. The range check is written so
+ * a hostile offset near UINT32_MAX cannot wrap. */
 static inline int olw_fragment_parse(const uint8_t* body, uint16_t bodyLen, olw_fragment* out) {
-    if (bodyLen < OLW_FRAGMENT_HDR) return -1;
+    if (body == NULL || out == NULL || bodyLen < OLW_FRAGMENT_HDR) return -1;
     out->total = olw_read_u32(body);
     out->offset = olw_read_u32(body + 4);
     out->dataLen = bodyLen - OLW_FRAGMENT_HDR;
     out->data = body + OLW_FRAGMENT_HDR;
     if (out->total > D2EM_MAX) return -2;
-    if (out->offset + out->dataLen > out->total) return -3;
+    if (out->offset > out->total || (uint32_t)out->dataLen > out->total - out->offset) return -3;
+    if (out->dataLen > OLW_FRAGMENT_DATA_MAX) return -4;
     return 0;
 }
 
@@ -302,15 +326,15 @@ typedef enum olw_facts_parse_result {
 } olw_facts_parse_result;
 
 static inline olw_facts_parse_result olw_facts_parse(const uint8_t* body, uint16_t bodyLen,
-                                                         uint16_t expectedVersion,
+                                                         uint32_t expectedVersion,
                                                          olw_facts_frame* out) {
-    if (bodyLen < OLW_FACTS_HDR) return OLW_FACTS_SHORT;
+    if (body == NULL || out == NULL || bodyLen < OLW_FACTS_HDR) return OLW_FACTS_SHORT;
     out->version = olw_read_u16(body);
     out->serverFrame = olw_read_u32(body + 2);
     out->recordCount = olw_read_u16(body + 6);
     out->records = body + OLW_FACTS_HDR;
     if (out->version == 0) return OLW_FACTS_VERSION_ZERO;
-    if (out->version != expectedVersion) return OLW_FACTS_SHORT; /* version mismatch -> drop */
+    if ((uint32_t)out->version != expectedVersion) return OLW_FACTS_SHORT; /* version mismatch -> drop */
     if (OLW_FACTS_HDR + (size_t)out->recordCount * OLW_FACT_RECORD > bodyLen) return OLW_FACTS_BOUNDS;
     /* Validate every record */
     for (uint16_t i = 0; i < out->recordCount; ++i) {
