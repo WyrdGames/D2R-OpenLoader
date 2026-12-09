@@ -1,0 +1,51 @@
+/*
+ * d2rcore_compose.h — Composite initializer for every clean-room export group.
+ *
+ * ol_cr_register_all() registers the exports of all fifteen groups into one
+ * export table.  The group list is exposed so callers and tests can register
+ * a single group in isolation.
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#ifndef OPENLOADER_COMPAT_D2RCORE_COMPOSE_H
+#define OPENLOADER_COMPAT_D2RCORE_COMPOSE_H
+
+#include <stddef.h>
+
+#include "openloader/compat/d2rcore_seam.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Number of export groups composed by ol_cr_register_all(). */
+#define OL_CR_GROUP_COUNT 15u
+
+/* Total exports the fifteen groups register together. */
+#define OL_CR_EXPORT_TOTAL 763u
+
+typedef void (*ol_cr_group_register_fn)(ol_cr_export_table_t *exports,
+                                        const ol_cr_bindings_t *bindings);
+
+typedef struct ol_cr_group_desc {
+    const char             *name;      /* group name, e.g. "kernel32"     */
+    ol_cr_group_register_fn reg;       /* registers the group's exports  */
+    size_t                  expected;  /* exports the group registers    */
+} ol_cr_group_desc_t;
+
+/* The fifteen groups in registration order; *out_count receives 15. */
+const ol_cr_group_desc_t *ol_cr_groups(size_t *out_count);
+
+/*
+ * Register every group into exports.  Returns the number of exports the
+ * table holds afterwards, or 0 when exports or bindings is null.
+ */
+size_t ol_cr_register_all(ol_cr_export_table_t *exports,
+                          const ol_cr_bindings_t *bindings);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OPENLOADER_COMPAT_D2RCORE_COMPOSE_H */

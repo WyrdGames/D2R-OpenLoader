@@ -1,0 +1,839 @@
+/*
+ * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 151 exports).
+ *
+ * All 16 vectors from docs/specs/d2rcore-compat/noname.md §17.
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include "cr_harness.hpp"
+#include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_seam.h"
+
+#include <csetjmp>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
+                                      const ol_cr_bindings_t* bindings);
+
+namespace {
+
+/* ── Fakegame state ──────────────────────────────────────────────────── */
+
+bool g_startup_suppress = false;
+bool g_cheatsettings_dirty = false;
+bool g_host_override_active = false;
+bool g_extended_limits = false;
+bool g_reload_restart_active = false;
+uint32_t g_max_level = 0;
+uint16_t g_game_port = 0;
+bool g_automatic_port_mapping = false;
+
+/* TLS capture state */
+bool g_tls_capture_mode = false;
+void* g_tls_capture_handle = nullptr;
+uint8_t* g_tls_capture_buffer = nullptr;
+uint32_t g_tls_capture_limit = 0;
+uint32_t g_tls_capture_offset = 0;
+
+/* Core state storage */
+intptr_t g_stored_state_a = 0;
+intptr_t g_stored_state_b = 0;
+bool g_stored_state_flag = false;
+bool g_ui_combined_state = false;
+uint32_t g_plugin_host_value = 0;
+char g_plugin_string_a[256] = {};
+char g_plugin_string_b[256] = {};
+const char* g_host_override_string = nullptr;
+
+/* Debug queue */
+uint32_t g_dbg_dropped[2] = {};
+struct QueueEntry { std::string text; };
+static constexpr int MAX_QUEUE = 16;
+QueueEntry g_dbg_entries[2][MAX_QUEUE] = {};
+int g_dbg_count[2] = {};
+int g_dbg_read_idx[2] = {};
+
+/* Console */
+bool g_console_visible = false;
+int g_console_lines_printed = 0;
+
+/* Plugin death-dispatch */
+using PluginCallback = void(*)(void*, void*);
+PluginCallback g_plugin_cbs[8] = {};
+uint32_t g_plugin_cb_count = 0;
+int g_plugin_fault_count = 0;
+
+/* SRW tables */
+void* g_table_entries[5][16] = {};
+uint32_t g_table_capacity[5] = {};
+int g_srw_acquire_count = 0;
+int g_srw_release_count = 0;
+
+/* Call tracking */
+int g_suppressed_119_calls = 0;
+intptr_t g_suppressed_119_last_a = 0;
+intptr_t g_suppressed_119_last_b = 0;
+intptr_t g_suppressed_119_last_c = 0;
+
+int g_parse_cheatsettings_calls = 0;
+int g_protocol_original_calls = 0;
+int g_frame_passthrough_calls = 0;
+bool g_frame_passthrough_result = false;
+int g_write_original_calls = 0;
+
+const char* g_host_param_received = nullptr;
+
+int g_fatal_error_calls = 0;
+std::string g_fatal_error_msg;
+std::jmp_buf g_fatal_jmp;
+
+int g_init_stage_calls = 0;
+std::string g_last_init_stage;
+
+/* ── Fakegame callbacks ──────────────────────────────────────────────── */
+
+static intptr_t fake_suppressed_119(intptr_t a, intptr_t b, intptr_t c) {
+    g_suppressed_119_calls++;
+    g_suppressed_119_last_a = a;
+    g_suppressed_119_last_b = b;
+    g_suppressed_119_last_c = c;
+    return 42;
+}
+
+static void fake_parse_cheatsettings(void) {
+    g_parse_cheatsettings_calls++;
+}
+
+static void fake_protocol_original(void* /*session*/) {
+    g_protocol_original_calls++;
+}
+
+static bool fake_frame_passthrough(void* /*frame*/) {
+    g_frame_passthrough_calls++;
+    return g_frame_passthrough_result;
+}
+
+static bool fake_is_plugin_msg_true(void* /*frame*/) { return true; }
+static bool fake_is_plugin_msg_false(void* /*frame*/) { return false; }
+
+static int32_t fake_write_original(void* /*handle*/, const void* /*buffer*/,
+                                   uint32_t /*size*/, uint32_t* /*written*/,
+                                   void* /*overlapped*/) {
+    g_write_original_calls++;
+    return 1;
+}
+
+static void* fake_host_param_original(void* /*ctx*/, const char* param,
+                                      intptr_t /*extra*/) {
+    g_host_param_received = param;
+    return nullptr;
+}
+
+static bool fake_check_inventory_page_stash(intptr_t page) {
+    return page == 12;
+}
+
+static uint32_t fake_inventory_grid(intptr_t /*p1*/, intptr_t /*p2*/,
+                                    intptr_t /*p3*/, intptr_t /*p4*/) {
+    return 0x12345678;
+}
+
+static void fake_fatal_error(const char* msg) {
+    g_fatal_error_calls++;
+    g_fatal_error_msg = msg ? msg : "";
+    std::longjmp(*static_cast<std::jmp_buf*>(
+        static_cast<void*>(&g_fatal_jmp)), 1);
+}
+
+static uint32_t fake_dbg_take_dropped(int queue_id) {
+    uint32_t d = g_dbg_dropped[queue_id];
+    g_dbg_dropped[queue_id] = 0;
+    return d;
+}
+
+static bool fake_dbg_pop_oldest(int queue_id, char* buffer, uint32_t buf_size) {
+    if (g_dbg_read_idx[queue_id] >= g_dbg_count[queue_id])
+        return false;
+    int idx = g_dbg_read_idx[queue_id]++;
+    std::strncpy(buffer, g_dbg_entries[queue_id][idx].text.c_str(), buf_size - 1);
+    buffer[buf_size - 1] = '\0';
+    return true;
+}
+
+static void fake_console_print_line(const char* /*text*/, uint32_t /*colour*/) {
+    g_console_lines_printed++;
+}
+
+static void fake_log_plugin_fault(uint32_t /*index*/, const char* /*msg*/) {
+    g_plugin_fault_count++;
+}
+
+static void fake_srw_acquire_shared(int /*table_id*/) {
+    g_srw_acquire_count++;
+}
+
+static void fake_srw_release_shared(int /*table_id*/) {
+    g_srw_release_count++;
+}
+
+static void fake_log_init_stage(const char* label) {
+    g_init_stage_calls++;
+    g_last_init_stage = label ? label : "";
+}
+
+/* ── Helpers ─────────────────────────────────────────────────────────── */
+
+static void reset_state() {
+    g_startup_suppress = false;
+    g_cheatsettings_dirty = false;
+    g_host_override_active = false;
+    g_extended_limits = false;
+    g_reload_restart_active = false;
+    g_max_level = 0;
+    g_game_port = 0;
+    g_automatic_port_mapping = false;
+    g_tls_capture_mode = false;
+    g_tls_capture_handle = nullptr;
+    g_tls_capture_buffer = nullptr;
+    g_tls_capture_limit = 0;
+    g_tls_capture_offset = 0;
+    g_stored_state_a = 0;
+    g_stored_state_b = 0;
+    g_stored_state_flag = false;
+    g_ui_combined_state = false;
+    g_plugin_host_value = 0;
+    std::memset(g_plugin_string_a, 0, sizeof(g_plugin_string_a));
+    std::memset(g_plugin_string_b, 0, sizeof(g_plugin_string_b));
+    g_host_override_string = nullptr;
+    g_suppressed_119_calls = 0;
+    g_suppressed_119_last_a = 0;
+    g_suppressed_119_last_b = 0;
+    g_suppressed_119_last_c = 0;
+    g_parse_cheatsettings_calls = 0;
+    g_protocol_original_calls = 0;
+    g_frame_passthrough_calls = 0;
+    g_frame_passthrough_result = false;
+    g_write_original_calls = 0;
+    g_host_param_received = nullptr;
+    g_fatal_error_calls = 0;
+    g_fatal_error_msg.clear();
+    g_init_stage_calls = 0;
+    g_last_init_stage.clear();
+    g_console_lines_printed = 0;
+    g_plugin_cb_count = 0;
+    std::memset(g_plugin_cbs, 0, sizeof(g_plugin_cbs));
+    g_plugin_fault_count = 0;
+    std::memset(g_table_entries, 0, sizeof(g_table_entries));
+    std::memset(g_table_capacity, 0, sizeof(g_table_capacity));
+    g_srw_acquire_count = 0;
+    g_srw_release_count = 0;
+    for (int i = 0; i < 2; ++i) {
+        g_dbg_dropped[i] = 0;
+        g_dbg_count[i] = 0;
+        g_dbg_read_idx[i] = 0;
+    }
+    g_console_visible = false;
+}
+
+static ol::cr::Bindings make_bindings() {
+    ol::cr::Bindings b;
+
+    /* game.fn */
+    b.set_fn("game.fn.fatal_error",
+             reinterpret_cast<void(*)(void)>(&fake_fatal_error));
+
+    /* game.slot — suppress gates */
+    b.set_fn("game.slot.suppressed_119",
+             reinterpret_cast<void(*)(void)>(&fake_suppressed_119));
+
+    /* game.slot — write */
+    b.set_fn("game.slot.write_original",
+             reinterpret_cast<void(*)(void)>(&fake_write_original));
+
+    /* game.slot — protocol */
+    b.set_fn("game.slot.protocol_original",
+             reinterpret_cast<void(*)(void)>(&fake_protocol_original));
+
+    /* game.slot — frame passthrough */
+    b.set_fn("game.slot.frame_passthrough",
+             reinterpret_cast<void(*)(void)>(&fake_frame_passthrough));
+
+    /* game.slot — host param */
+    b.set_fn("game.slot.host_param_original",
+             reinterpret_cast<void(*)(void)>(&fake_host_param_original));
+
+    /* game.slot — inventory grid */
+    b.set_fn("game.slot.inventory_grid",
+             reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
+
+    /* core.fn */
+    b.set_fn("core.fn.parse_cheatsettings",
+             reinterpret_cast<void(*)(void)>(&fake_parse_cheatsettings));
+    b.set_fn("core.fn.check_inventory_page",
+             reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+    b.set_fn("core.fn.dbg_queue_take_dropped",
+             reinterpret_cast<void(*)(void)>(&fake_dbg_take_dropped));
+    b.set_fn("core.fn.dbg_queue_pop_oldest",
+             reinterpret_cast<void(*)(void)>(&fake_dbg_pop_oldest));
+    b.set_fn("core.fn.console_print_line",
+             reinterpret_cast<void(*)(void)>(&fake_console_print_line));
+    b.set_fn("core.fn.log_plugin_fault",
+             reinterpret_cast<void(*)(void)>(&fake_log_plugin_fault));
+    b.set_fn("core.fn.srw_acquire_shared",
+             reinterpret_cast<void(*)(void)>(&fake_srw_acquire_shared));
+    b.set_fn("core.fn.srw_release_shared",
+             reinterpret_cast<void(*)(void)>(&fake_srw_release_shared));
+    b.set_fn("core.fn.log_init_stage",
+             reinterpret_cast<void(*)(void)>(&fake_log_init_stage));
+
+    /* core.flag */
+    b.set_var("core.flag.startup_suppress", &g_startup_suppress);
+    b.set_var("core.flag.cheatsettings_dirty", &g_cheatsettings_dirty);
+    b.set_var("core.flag.host_override_active", &g_host_override_active);
+    b.set_var("core.flag.extended_limits", &g_extended_limits);
+    b.set_var("core.flag.reload_restart_active", &g_reload_restart_active);
+
+    /* core.config */
+    b.set_var("core.config.max_level", &g_max_level);
+
+    /* core.tls */
+    b.set_var("core.tls.capture_mode", &g_tls_capture_mode);
+    b.set_var("core.tls.capture_handle", &g_tls_capture_handle);
+    b.set_var("core.tls.capture_buffer", &g_tls_capture_buffer);
+    b.set_var("core.tls.capture_limit", &g_tls_capture_limit);
+    b.set_var("core.tls.capture_offset", &g_tls_capture_offset);
+
+    /* core state storage */
+    b.set_var("core.stored_state_a", &g_stored_state_a);
+    b.set_var("core.stored_state_b", &g_stored_state_b);
+    b.set_var("core.stored_state_flag", &g_stored_state_flag);
+    b.set_var("core.ui_combined_state", &g_ui_combined_state);
+    b.set_var("core.plugin_host_value", &g_plugin_host_value);
+    b.set_var("core.plugin_string_a", g_plugin_string_a);
+    b.set_var("core.plugin_string_b", g_plugin_string_b);
+    b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
+
+    /* Plugin death */
+    b.set_var("core.plugin_count", &g_plugin_cb_count);
+    b.set_var("core.plugin_callbacks", g_plugin_cbs);
+
+    /* Tables */
+    for (int i = 0; i < 5; ++i) {
+        char name_e[64], name_c[64];
+        std::snprintf(name_e, sizeof(name_e), "core.table.%d.entries", i);
+        std::snprintf(name_c, sizeof(name_c), "core.table.%d.capacity", i);
+        b.set_var(name_e, g_table_entries[i]);
+        b.set_const(name_c, static_cast<intptr_t>(g_table_capacity[i]));
+    }
+
+    /* game.const */
+    b.set_const("game.const.max_level_default", 99);
+    b.set_const("game.const.protocol_marker", 0xA5);
+    b.set_const("game.const.inventory_page_stash", 12);
+    b.set_const("game.const.inventory_grid_sentinel",
+                static_cast<intptr_t>(0x80000000u));
+    b.set_const("game.const.stored_table_index", 7);
+
+    /* game.field */
+    b.set_field("game.field.session.protocol_byte", 4);
+
+    return b;
+}
+
+/* ── V15-01: Startup-suppress gate ───────────────────────────────────── */
+
+static void test_V15_01() {
+    std::fprintf(stderr, "V15-01: Startup-suppress gate\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_119 = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t)>(119);
+    CR_CHECK(fn_119 != nullptr);
+
+    /* Suppressed path */
+    g_startup_suppress = true;
+    intptr_t result = fn_119(10, 20, 30);
+    CR_CHECK_EQ(result, static_cast<intptr_t>(0));
+    CR_CHECK_EQ(g_suppressed_119_calls, 0);
+
+    /* Delegated path */
+    g_startup_suppress = false;
+    result = fn_119(10, 20, 30);
+    CR_CHECK_EQ(result, static_cast<intptr_t>(42));
+    CR_CHECK_EQ(g_suppressed_119_calls, 1);
+    CR_CHECK_EQ(g_suppressed_119_last_a, static_cast<intptr_t>(10));
+    CR_CHECK_EQ(g_suppressed_119_last_b, static_cast<intptr_t>(20));
+    CR_CHECK_EQ(g_suppressed_119_last_c, static_cast<intptr_t>(30));
+}
+
+/* ── V15-02: Cheat-settings dirty reload ─────────────────────────────── */
+
+static void test_V15_02() {
+    std::fprintf(stderr, "V15-02: Cheat-settings dirty reload\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_101 = exports.find_by_ordinal<void(void)>(101);
+    CR_CHECK(fn_101 != nullptr);
+
+    /* Not dirty: no call */
+    g_cheatsettings_dirty = false;
+    fn_101();
+    CR_CHECK_EQ(g_parse_cheatsettings_calls, 0);
+
+    /* Dirty: should parse and clear */
+    g_cheatsettings_dirty = true;
+    fn_101();
+    CR_CHECK_EQ(g_parse_cheatsettings_calls, 1);
+    CR_CHECK_EQ(g_cheatsettings_dirty, false);
+}
+
+/* ── V15-03: Level cap ───────────────────────────────────────────────── */
+
+static void test_V15_03() {
+    std::fprintf(stderr, "V15-03: Level cap\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_109 = exports.find_by_ordinal<uint32_t(void)>(109);
+    CR_CHECK(fn_109 != nullptr);
+
+    /* Configured > default */
+    g_max_level = 150;
+    CR_CHECK_EQ(fn_109(), 150u);
+
+    /* Unset (0): default */
+    g_max_level = 0;
+    CR_CHECK_EQ(fn_109(), 99u);
+}
+
+/* ── V15-04: Protocol byte ───────────────────────────────────────────── */
+
+static void test_V15_04() {
+    std::fprintf(stderr, "V15-04: Protocol byte\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_137 = exports.find_by_ordinal<void(void*)>(137);
+    CR_CHECK(fn_137 != nullptr);
+
+    uint8_t session[16] = {};
+    fn_137(session);
+
+    CR_CHECK_EQ(session[4], static_cast<uint8_t>(0xA5));
+    CR_CHECK_EQ(g_protocol_original_calls, 1);
+}
+
+/* ── V15-05: Host parameter override ─────────────────────────────────── */
+
+static void test_V15_05() {
+    std::fprintf(stderr, "V15-05: Host parameter override\n");
+    reset_state();
+
+    static const char override_str[] = "192.168.1.42";
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_var("core.host_override_string",
+                 const_cast<char*>(override_str));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_207 = exports.find_by_ordinal<void*(void*, const char*, intptr_t)>(207);
+    CR_CHECK(fn_207 != nullptr);
+
+    int ctx = 0;
+
+    /* Override active: should replace param */
+    g_host_override_active = true;
+    fn_207(&ctx, "original_host", 0);
+    CR_CHECK(g_host_param_received != nullptr);
+    CR_CHECK(std::strcmp(g_host_param_received, "192.168.1.42") == 0);
+
+    /* Override inactive: passthrough */
+    g_host_override_active = false;
+    g_host_param_received = nullptr;
+    fn_207(&ctx, "original_host", 0);
+    CR_CHECK(g_host_param_received != nullptr);
+    CR_CHECK(std::strcmp(g_host_param_received, "original_host") == 0);
+}
+
+/* ── V15-06: Plugin message passthrough ──────────────────────────────── */
+
+static void test_V15_06() {
+    std::fprintf(stderr, "V15-06: Plugin message passthrough\n");
+    reset_state();
+
+    int frame = 0;
+
+    /* is_loader_plugin_message returns true */
+    {
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.is_loader_plugin_message",
+                     reinterpret_cast<void(*)(void)>(&fake_is_plugin_msg_true));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+
+        auto fn_192 = exports.find_by_ordinal<bool(void*)>(192);
+        CR_CHECK(fn_192 != nullptr);
+
+        bool result = fn_192(&frame);
+        CR_CHECK_EQ(result, true);
+        CR_CHECK_EQ(g_frame_passthrough_calls, 0);
+    }
+
+    /* is_loader_plugin_message returns false */
+    {
+        reset_state();
+        g_frame_passthrough_result = true;
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.is_loader_plugin_message",
+                     reinterpret_cast<void(*)(void)>(&fake_is_plugin_msg_false));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+
+        auto fn_192 = exports.find_by_ordinal<bool(void*)>(192);
+        CR_CHECK(fn_192 != nullptr);
+
+        bool result = fn_192(&frame);
+        CR_CHECK_EQ(g_frame_passthrough_calls, 1);
+        CR_CHECK_EQ(result, true);
+    }
+}
+
+/* ── V15-07: TLS write capture ───────────────────────────────────────── */
+
+static void test_V15_07() {
+    std::fprintf(stderr, "V15-07: TLS write capture\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_219 = exports.find_by_ordinal<
+        int32_t(void*, const void*, uint32_t, uint32_t*, void*)>(219);
+    CR_CHECK(fn_219 != nullptr);
+
+    int handle_val = 42;
+    void* handle = &handle_val;
+    uint8_t buffer[256] = {};
+
+    /* Capture mode: 100 bytes into 256-byte buffer */
+    g_tls_capture_mode = true;
+    g_tls_capture_handle = handle;
+    g_tls_capture_buffer = buffer;
+    g_tls_capture_limit = 256;
+    g_tls_capture_offset = 0;
+
+    uint8_t data[100];
+    std::memset(data, 0xAB, sizeof(data));
+    uint32_t written = 0;
+
+    int32_t result = fn_219(handle, data, 100, &written, nullptr);
+    CR_CHECK_EQ(result, static_cast<int32_t>(1));
+    CR_CHECK_EQ(written, 100u);
+    CR_CHECK_EQ(g_tls_capture_offset, 100u);
+    CR_CHECK_EQ(buffer[0], static_cast<uint8_t>(0xAB));
+    CR_CHECK_EQ(g_write_original_calls, 0);
+
+    /* Truncation: only 10 bytes remaining */
+    g_tls_capture_offset = 246;
+    written = 0;
+    result = fn_219(handle, data, 100, &written, nullptr);
+    CR_CHECK_EQ(result, static_cast<int32_t>(1));
+    CR_CHECK_EQ(written, 10u);
+    CR_CHECK_EQ(g_tls_capture_offset, 256u);
+
+    /* Capture off: delegates to game slot */
+    g_tls_capture_mode = false;
+    g_write_original_calls = 0;
+    result = fn_219(handle, data, 100, &written, nullptr);
+    CR_CHECK_EQ(g_write_original_calls, 1);
+}
+
+/* ── V15-08: Inventory-grid stub (ordinal 1047) ──────────────────────── */
+
+static void test_V15_08() {
+    std::fprintf(stderr, "V15-08: Inventory-grid stub\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_1047 = exports.find_by_ordinal<
+        uint32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(1047);
+    CR_CHECK(fn_1047 != nullptr);
+
+    /* Page is stash: returns sentinel */
+    uint32_t result = fn_1047(0, 0, 0, 12);
+    CR_CHECK_EQ(result, 0x80000000u);
+
+    /* Page is not stash: delegates to game slot */
+    result = fn_1047(0, 0, 0, 5);
+    CR_CHECK_EQ(result, 0x12345678u);
+}
+
+/* ── V15-09: Extended limit (ordinal 1342) ───────────────────────────── */
+
+static void test_V15_09() {
+    std::fprintf(stderr, "V15-09: Extended limit\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_1342 = exports.find_by_ordinal<uint32_t(void)>(1342);
+    CR_CHECK(fn_1342 != nullptr);
+
+    g_extended_limits = true;
+    CR_CHECK_EQ(fn_1342(), 0xffffu);
+
+    g_extended_limits = false;
+    CR_CHECK_EQ(fn_1342(), 0x100000u);
+}
+
+/* ── V15-10: Table accessor bounds (ordinal 1361) ────────────────────── */
+
+static void test_V15_10() {
+    std::fprintf(stderr, "V15-10: Table accessor bounds\n");
+    reset_state();
+
+    int entry5_data = 55;
+    g_table_entries[0][5] = &entry5_data;
+    g_table_capacity[0] = 10;
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_1361 = exports.find_by_ordinal<void*(uint32_t)>(1361);
+    CR_CHECK(fn_1361 != nullptr);
+
+    /* Valid index */
+    g_srw_acquire_count = 0;
+    g_srw_release_count = 0;
+    void* result = fn_1361(5);
+    CR_CHECK_EQ(result, static_cast<void*>(&entry5_data));
+    CR_CHECK(g_srw_acquire_count > 0);
+    CR_CHECK(g_srw_release_count > 0);
+
+    /* Out of bounds: fatal_error */
+    g_fatal_error_calls = 0;
+    if (setjmp(g_fatal_jmp) == 0) {
+        fn_1361(100);
+        CR_CHECK(false);
+    } else {
+        CR_CHECK_EQ(g_fatal_error_calls, 1);
+    }
+}
+
+/* ── V15-11: Monster-death dispatch with fault isolation ─────────────── */
+
+static int g_plugin_a_calls = 0;
+static int g_plugin_c_calls = 0;
+
+static void plugin_a_callback(void* /*unit*/, void* /*killer*/) {
+    g_plugin_a_calls++;
+}
+
+static void plugin_b_throw(void* /*unit*/, void* /*killer*/) {
+    throw 42;
+}
+
+static void plugin_c_callback(void* /*unit*/, void* /*killer*/) {
+    g_plugin_c_calls++;
+}
+
+static void test_V15_11() {
+    std::fprintf(stderr, "V15-11: Monster-death dispatch with fault isolation\n");
+    reset_state();
+
+    g_plugin_a_calls = 0;
+    g_plugin_c_calls = 0;
+
+    g_plugin_cbs[0] = &plugin_a_callback;
+    g_plugin_cbs[1] = &plugin_b_throw;
+    g_plugin_cbs[2] = &plugin_c_callback;
+    g_plugin_cb_count = 3;
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_1370 = exports.find_by_ordinal<
+        void(void*, void*, intptr_t, intptr_t)>(1370);
+    CR_CHECK(fn_1370 != nullptr);
+
+    int unit = 1, killer = 2;
+    fn_1370(&unit, &killer, 0, 0);
+
+    CR_CHECK_EQ(g_plugin_a_calls, 1);
+    CR_CHECK_EQ(g_plugin_c_calls, 1);
+    CR_CHECK_EQ(g_plugin_fault_count, 1);
+}
+
+/* ── V15-Z01: CASC wrapper with null game slot ───────────────────────── */
+
+static void test_V15_Z01() {
+    std::fprintf(stderr, "V15-Z01: CASC wrapper with null slot\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    /* Do NOT set game.slot.casc_file_manager — it stays null */
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_165 = exports.find_by_ordinal<
+        intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(165);
+    CR_CHECK(fn_165 != nullptr);
+
+    intptr_t result = fn_165(1, 2, 3, 4);
+    CR_CHECK_EQ(result, static_cast<intptr_t>(0));
+}
+
+/* ── V15-Z02: Archive open with empty CASC ───────────────────────────── */
+
+static void* fake_archive_open_null(const char* /*path*/) {
+    return nullptr;
+}
+
+static void test_V15_Z02() {
+    std::fprintf(stderr, "V15-Z02: Archive open with empty CASC\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.slot.archive_open_logged",
+                reinterpret_cast<void(*)(void)>(&fake_archive_open_null));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_160 = exports.find_by_ordinal<void*(const char*)>(160);
+    CR_CHECK(fn_160 != nullptr);
+
+    void* result = fn_160("data/test.bin");
+    CR_CHECK_EQ(result, static_cast<void*>(nullptr));
+}
+
+/* ── V15-Z03: Startup stage without game context ─────────────────────── */
+
+static void test_V15_Z03() {
+    std::fprintf(stderr, "V15-Z03: Startup stage null context\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_100 = exports.find_by_ordinal<void(void*)>(100);
+    CR_CHECK(fn_100 != nullptr);
+
+    g_fatal_error_calls = 0;
+    if (setjmp(g_fatal_jmp) == 0) {
+        fn_100(nullptr);
+        CR_CHECK_EQ(g_fatal_error_calls, 1);
+    } else {
+        CR_CHECK_EQ(g_fatal_error_calls, 1);
+    }
+}
+
+/* ── V15-Z04: Console input with no queued text ──────────────────────── */
+
+static void test_V15_Z04() {
+    std::fprintf(stderr, "V15-Z04: Console input, empty queues\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_104 = exports.find_by_ordinal<void(void)>(104);
+    CR_CHECK(fn_104 != nullptr);
+
+    g_console_lines_printed = 0;
+    fn_104();
+    CR_CHECK_EQ(g_console_lines_printed, 0);
+}
+
+/* ── V15-Z05: Table accessor with zero-capacity table ────────────────── */
+
+static void test_V15_Z05() {
+    std::fprintf(stderr, "V15-Z05: Table accessor zero capacity\n");
+    reset_state();
+
+    g_table_capacity[0] = 0;
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_1361 = exports.find_by_ordinal<void*(uint32_t)>(1361);
+    CR_CHECK(fn_1361 != nullptr);
+
+    g_fatal_error_calls = 0;
+    if (setjmp(g_fatal_jmp) == 0) {
+        fn_1361(0);
+        CR_CHECK(false);
+    } else {
+        CR_CHECK_EQ(g_fatal_error_calls, 1);
+    }
+}
+
+/* ── Export count verification ───────────────────────────────────────── */
+
+static void test_export_count() {
+    std::fprintf(stderr, "Export count verification\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    CR_CHECK_EQ(exports.count(), static_cast<size_t>(151));
+}
+
+} /* anonymous namespace */
+
+int main() {
+    test_export_count();
+    test_V15_01();
+    test_V15_02();
+    test_V15_03();
+    test_V15_04();
+    test_V15_05();
+    test_V15_06();
+    test_V15_07();
+    test_V15_08();
+    test_V15_09();
+    test_V15_10();
+    test_V15_11();
+    test_V15_Z01();
+    test_V15_Z02();
+    test_V15_Z03();
+    test_V15_Z04();
+    test_V15_Z05();
+
+    std::fprintf(stderr, "\n%d/%d passed\n",
+                 cr_test::g_tests_run - cr_test::g_tests_failed,
+                 cr_test::g_tests_run);
+
+    return cr_test::g_tests_failed == 0 ? 0 : 1;
+}
