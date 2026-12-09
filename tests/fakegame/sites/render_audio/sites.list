@@ -1,0 +1,11 @@
+# Exported fakegame functions (sites/render_audio/render_audio_site.cpp) covered by manifests/fakegame/render_audio.toml.
+render_set_camera
+render_set_visual
+render_set_aspect
+render_attach_effect
+render_detach_effect
+render_get_stats
+audio_play_sound
+audio_stop_sound
+audio_lookup_sound
+audio_get_volumes
