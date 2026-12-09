@@ -6,5 +6,6 @@
 #include <openloader/oop/core.hpp>
 #include <openloader/oop/hooks.hpp>
 #include <openloader/oop/plugin.hpp>
+#include <openloader/oop/net.hpp>
 
 #endif

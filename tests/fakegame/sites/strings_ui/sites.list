@@ -1,0 +1,14 @@
+# Exported fakegame functions (sites/strings_ui/strings_ui_site.cpp) covered by manifests/fakegame/strings_ui.toml.
+strings_ui_stat_desc
+strings_ui_stat_text
+strings_ui_item_lines
+strings_ui_item_art
+strings_ui_skill_icon
+strings_ui_row_asset
+strings_ui_skill_level
+strings_ui_skill_formula
+strings_ui_stat_sources
+strings_ui_affix_allowed
+strings_ui_item_price
+strings_ui_item_collection
+strings_ui_tooltip_rect

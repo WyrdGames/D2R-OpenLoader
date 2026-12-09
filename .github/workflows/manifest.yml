@@ -1,0 +1,62 @@
+name: Manifests
+
+# Validates the open fakegame manifests (and only those) and runs the manifest tool suites.
+# No real game image or real-image manifest is ever read here: the validator is given
+# manifests/fakegame/*.toml explicitly, and the scanner tests build synthetic PE64 images in memory.
+
+on:
+  push:
+    branches:
+      - main
+      - "integration/**"
+    paths:
+      - "manifests/**"
+      - "tools/manifest_validate/**"
+      - "tools/scanner/**"
+      - ".ownership/**"
+      - "docs/manifests/**"
+      - ".github/workflows/manifest.yml"
+  pull_request:
+    paths:
+      - "manifests/**"
+      - "tools/manifest_validate/**"
+      - "tools/scanner/**"
+      - ".ownership/**"
+      - "docs/manifests/**"
+      - ".github/workflows/manifest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manifest-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Tool unit tests (manifest_validate, scanner)
+        run: |
+          python3 -m unittest discover -s tools/manifest_validate -v
+          python3 -m unittest discover -s tools/scanner -v
+
+      - name: Validate open fakegame manifests (hash-only, ownership, duplicates)
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(manifests/fakegame/*.toml)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no fakegame manifests to validate"
+            exit 0
+          fi
+          # Zero-hash placeholders (hashes generated at build time, or sites not placed yet) are
+          # reported as warnings; every other rule fails the job.
+          python3 tools/manifest_validate/manifest_validate.py \
+            --fakegame \
+            --allow-placeholders \
+            --ownership .ownership \
+            "${files[@]}"

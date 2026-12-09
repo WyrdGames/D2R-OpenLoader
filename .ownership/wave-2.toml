@@ -1,0 +1,155 @@
+# Wave 2 lane ownership map (ORCHESTRATION_PLAN.md §3.3).
+#
+# S2A is the client v1.1 seam; it merges at D2-FREEZE, before any lane starts,
+# so it is sequential with every row below. The concurrent rows (W2-L1..L8,
+# W2-INFRA) and the integration rows (W2C-MERGE, W2C-PERF) own pairwise
+# disjoint paths: no path of one row is equal to, inside, or a parent of a
+# path of another. tests/contract/CMakeLists.txt is shared by S2A (one
+# add_subdirectory line for its own suite) and W2C-MERGE (wiring the lanes'
+# contract suites); the two never run at the same time.
+#
+# Two clarifications against the §3.3 table (recorded for S2-REV):
+#  - W2-L1 also owns tests/contract/ui_ext/ (contract tests for the ui_ext.h
+#    gap IDs, which have no stash_ui/ home).
+#  - W2-L7 also owns services/net/: the client-side ServerPolicy extension
+#    block and type 18 reassembly/admission (docs/design/lua-ui-push.md) live
+#    there, and no other Wave 2 row touches it.
+
+# ---- Seam ----
+
+[lanes.S2A]
+branch = "w2/S2A"
+owned = [
+  "sdk/include/openloader/client/",
+  "sdk/include/openloader/net.h",
+  "sdk/include/openloader/host/backend/",
+  "core/include/openloader_internal/",
+  "manifests/schema/",
+  "tests/fakegame/core/",
+  "tests/fakegame/host/",
+  "tests/contract/client_v1_1/",
+  "tests/contract/CMakeLists.txt",
+  "docs/design/lua-ui-push.md",
+  "docs/design/client-v1.1.md",
+  ".ownership/wave-2.toml",
+]
+
+# ---- Wave 2 lanes (all after D2-FREEZE, disjoint) ----
+
+[lanes.W2-L1]
+branch = "w2/W2-L1"
+owned = [
+  "services/frontend/panel/",
+  "services/frontend/widget/",
+  "services/frontend/overlay/",
+  "services/stash_ui/",
+  "manifests/fakegame/stash_ui.toml",
+  "tests/fakegame/sites/stash_ui/",
+  "tests/contract/stash_ui/",
+  "tests/contract/ui_ext/",
+]
+
+[lanes.W2-L2]
+branch = "w2/W2-L2"
+owned = [
+  "services/strings_ui/",
+  "services/localization/",
+  "services/gamedata/",
+  "manifests/fakegame/strings_ui.toml",
+  "tests/fakegame/sites/strings_ui/",
+  "tests/contract/strings_ui/",
+]
+
+[lanes.W2-L3]
+branch = "w2/W2-L3"
+owned = [
+  "services/chat/",
+  "services/websocket/",
+  "manifests/fakegame/chat.toml",
+  "tests/fakegame/sites/chat/",
+  "tests/contract/chat/",
+  "tests/contract/websocket/",
+]
+
+[lanes.W2-L4]
+branch = "w2/W2-L4"
+owned = [
+  "services/render_audio/",
+  "manifests/fakegame/render_audio.toml",
+  "tests/fakegame/sites/render_audio/",
+  "tests/contract/render_audio/",
+]
+
+[lanes.W2-L5]
+branch = "w2/W2-L5"
+owned = [
+  "services/frontend/input/",
+  "services/controller/",
+  "manifests/fakegame/controller.toml",
+  "tests/fakegame/sites/controller/",
+  "tests/contract/controller/",
+]
+
+[lanes.W2-L6]
+branch = "w2/W2-L6"
+owned = [
+  "services/automap/",
+  "services/world_view/",
+  "manifests/fakegame/automap.toml",
+  "tests/fakegame/sites/automap/",
+  "tests/contract/automap/",
+  "tests/contract/world_view/",
+]
+
+[lanes.W2-L7]
+branch = "w2/W2-L7"
+owned = [
+  "plugins/openloader-lua/",
+  "third_party/lua/",
+  "third_party/monocypher/",
+  "sdk/include/openloader/oop/",
+  "services/net/",
+  "tests/contract/lua/",
+  "tests/contract/oop/",
+]
+
+[lanes.W2-L8]
+branch = "w2/W2-L8"
+owned = [
+  "backend/server_ref/",
+  "tests/conformance/gameplay/",
+  "tests/contract/runner_server_ref/",
+  "docs/d2rgs/",
+  "samples/client/",
+  "samples/gameplay/",
+  "sdk/docs/client-v1.1/",
+]
+
+[lanes.W2-INFRA]
+branch = "w2/W2-INFRA"
+owned = [
+  "tools/manifest_validate/",
+  "tools/scanner/",
+  ".github/workflows/manifest.yml",
+  "docs/manifests/",
+  "manifests/CONTRIBUTING.md",
+]
+
+# ---- Wave 2 integration ----
+
+[lanes.W2C-MERGE]
+branch = "w2/W2C-MERGE"
+owned = [
+  "CMakeLists.txt",
+  "CMakePresets.json",
+  "THIRD_PARTY_NOTICES.md",
+  "core/compose/",
+  "tests/contract/CMakeLists.txt",
+  "tests/integration/",
+]
+
+[lanes.W2C-PERF]
+branch = "w2/W2C-PERF"
+owned = [
+  "tests/perf/",
+]

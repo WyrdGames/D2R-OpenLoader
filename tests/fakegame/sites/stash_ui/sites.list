@@ -1,0 +1,12 @@
+# Exported fakegame functions (sites/stash_ui/stash_ui_site.cpp, sites/stash_ui/ui_ext_site.cpp)
+# covered by manifests/fakegame/stash_ui.toml.
+stash_ui_add_tab
+stash_ui_remove_tab
+stash_ui_select_tab
+stash_ui_enum_page_items
+stash_ui_get_belt
+stash_ui_route_to_belt
+uix_stock_panel
+uix_build_layout
+uix_hit_test_all
+uix_widget_path

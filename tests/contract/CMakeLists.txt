@@ -114,3 +114,15 @@ foreach(target IN ITEMS ol_contract_gameplay_headers_c ol_contract_gameplay_head
   add_test(NAME contract.headers.${target} COMMAND ${target})
   set_tests_properties(contract.headers.${target} PROPERTIES LABELS "CONTRACT" TIMEOUT 30)
 endforeach()
+
+# ---- Client v1.1 headers (S2A) -------------------------------------------------
+add_subdirectory(client_v1_1)
+
+# ---- Client v1.1 services (Wave 2) ------------------------------------------------
+# ui_ext, stash_ui, render_audio, controller, world_view and automap define their suites next to their services.
+add_subdirectory(strings_ui)
+add_subdirectory(chat)
+add_subdirectory(websocket)
+
+# ---- openloader-lua, the ServerPolicy extension and type 18 UI push (W2-L7) -------
+add_subdirectory(lua)

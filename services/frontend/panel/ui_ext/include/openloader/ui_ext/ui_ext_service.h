@@ -1,0 +1,353 @@
+/* SPDX-License-Identifier: MIT */
+// UI-ext service (OL_SERVICE_UI_EXT, id 1000, client v1.1).
+//
+// Serves <openloader/client/ui_ext.h> over the host's ol_ui_ext_backend:
+// child layouts on stock panels [UI-01], load-time layout patches with
+// rollback [UI-03], widget setters [UI-04], overlay textures, shapes,
+// layers and order [UI-06..08], settings pages [UI-09], limits [UI-10],
+// hover blocking [UI-11], widget listeners [UI-15] and hover-text
+// providers [TT-06].
+//
+// The core keeps plugin ownership, handles, priority order, the merged
+// patch list, rollback and settings values; the host only builds, shows
+// and draws. Panels, widgets, overlays and images are the v1 UI and overlay
+// services' handles; the composer binds a UiExtObjects that maps them to
+// host ids. Settings values live in each plugin's own config table,
+// reached through a UiExtConfig.
+//
+// Availability: without a bound backend every table call answers
+// OL_ERR_UNAVAILABLE (getLimits still reports the core's limits); with a
+// backend whose slot is NULL (or past its structSize) the call answers
+// OL_ERR_UNSUPPORTED. Calls that take or give a panel, widget, overlay or
+// image handle answer OL_ERR_UNAVAILABLE while no UiExtObjects is bound;
+// settings apply and reset do so while no UiExtConfig is bound.
+//
+// Locking: one std::mutex guards the records. No backend function, plugin
+// callback, event sink, object map or config store is called while it is
+// held: calls copy what they need, release the lock, then call out.
+#pragma once
+
+#include <openloader/client/ui_ext.h>
+#include <openloader/host/backend/ui_ext.h>
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace openloader::ui_ext {
+
+// A v1 panel or widget handle resolved to the host's id. owner is the
+// plugin that created it (0 for stock panels and widgets). For a widget,
+// panel is its panel's handle.
+struct ObjectRef {
+    uint64_t hostId = 0;
+    uint64_t owner = 0;
+    uint64_t panel = 0;
+};
+
+// A v1 overlay as the overlay service holds it.
+struct OverlayRef {
+    uint64_t handle = 0;
+    uint64_t hostId = 0;
+    uint64_t owner = 0;
+    uint32_t layer = 0;    // OL_LAYER_*
+    int32_t zOrder = 0;    // from its ol_overlay_desc
+    int32_t enabled = 0;   // by its plugin
+    std::string pluginId;
+    std::string name;
+};
+
+struct ImageRef {
+    uint64_t hostId = 0;
+    uint64_t owner = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// The v1 UI and overlay services' objects (bound by the composer).
+class UiExtObjects {
+public:
+    virtual ~UiExtObjects() = default;
+    [[nodiscard]] virtual bool panel(uint64_t handle, ObjectRef& out) noexcept = 0;
+    [[nodiscard]] virtual bool widget(uint64_t handle, ObjectRef& out) noexcept = 0;
+    [[nodiscard]] virtual bool overlay(uint64_t handle, OverlayRef& out) noexcept = 0;
+    [[nodiscard]] virtual bool image(uint64_t handle, ImageRef& out) noexcept = 0;
+    // Reverse lookups for ids the host reports; 0 = unknown.
+    [[nodiscard]] virtual uint64_t panelForHost(uint64_t hostPanelId) noexcept = 0;
+    [[nodiscard]] virtual uint64_t widgetForHost(uint64_t hostWidgetId) noexcept = 0;
+    // Give a host panel (a child layout, owner = its plugin; a stock panel,
+    // owner 0) a v1 ol_panel handle so ol_ui_api works on it. Idempotent per
+    // host id. 0 on failure.
+    [[nodiscard]] virtual uint64_t adoptPanel(uint64_t owner, uint64_t hostPanelId, const char* name) noexcept = 0;
+    // Every plugin's overlays.
+    [[nodiscard]] virtual bool listOverlays(std::vector<OverlayRef>& out) noexcept = 0;
+};
+
+// One typed value of a plugin's config table.
+enum class ConfigType : uint32_t { Bool = 1, Int = 2, Float = 3, String = 4 };
+
+struct ConfigValue {
+    ConfigType type = ConfigType::Bool;
+    bool b = false;
+    int64_t i = 0;
+    double f = 0.0;
+    std::string s;
+};
+
+// The plugins' own config tables (api.h configGet* / configSet*).
+class UiExtConfig {
+public:
+    virtual ~UiExtConfig() = default;
+    // OL_OK, OL_ERR_NOT_FOUND when the key is unset.
+    virtual ol_result get(uint64_t plugin, const std::string& key, ConfigValue& out) noexcept = 0;
+    virtual ol_result set(uint64_t plugin, const std::string& key, const ConfigValue& value) noexcept = 0;
+};
+
+// Delivers OL_EVENT_SETTINGS_APPLIED, OL_EVENT_LAYOUT_PATCHED and
+// OL_EVENT_OVERLAY_VISIBILITY. target is the plugin the event concerns
+// (the settings page owner), 0 for every subscriber. header.sequence is
+// left 0 for the core to stamp.
+class UiExtEvents {
+public:
+    virtual ~UiExtEvents() = default;
+    virtual void raise(uint64_t target, const ol_event* event) noexcept = 0;
+};
+
+// The core's limits [UI-10]: the documented minimums, raised by the host.
+struct CoreLimits {
+    uint32_t maxPanelsPerPlugin = 1024;
+    uint32_t maxOverlaysPerPlugin = 256;
+    uint32_t maxLayoutPatches = 256;
+    uint32_t maxImageBytes = 8192u * 8192u * 4u;
+    uint32_t maxImagesPerPlugin = 1024;
+    uint32_t maxSettingsPerPage = 256;
+    uint32_t maxTextSinkBytes = 65536;
+};
+
+// Ops in one layout patch, and settings choices, are bounded so a single
+// call cannot ask the core for unbounded memory.
+inline constexpr uint32_t kMaxOpsPerPatch = 4096;
+inline constexpr uint32_t kMaxChoicesPerSetting = 1024;
+
+// '*' matches one path segment, '**' any number (zero included); a NULL
+// pattern matches every path. Segments are separated by '/'.
+[[nodiscard]] bool MatchWidgetPath(const char* pattern, const char* path) noexcept;
+
+class UiExtService {
+public:
+    UiExtService();
+    ~UiExtService();
+    UiExtService(const UiExtService&) = delete;
+    UiExtService& operator=(const UiExtService&) = delete;
+
+    // ---- composition (attach thread) ----------------------------------------
+
+    // Bind the host backend (NULL unbinds). Reads the host's limits, then
+    // calls backend->bindCore with this service's core hooks.
+    // OL_ERR_BAD_STRUCT_SIZE for a backend whose structSize does not reach
+    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field.
+    ol_result Bind(const ol_ui_ext_backend* backend, void* userData) noexcept;
+    void Unbind() noexcept;
+    [[nodiscard]] bool Bound() const noexcept;
+
+    void SetObjects(UiExtObjects* objects) noexcept;
+    void SetConfig(UiExtConfig* config) noexcept;
+    void SetEvents(UiExtEvents* events) noexcept;
+    // UI-thread calls from another thread answer OL_ERR_WRONG_THREAD once a
+    // UI thread is set (default: unset, no check).
+    void SetUiThread(std::thread::id id) noexcept;
+    // The session phase (OL_PHASE_*; default OL_PHASE_RUNNING). During
+    // OL_PHASE_ATTACH registerLayoutPatch may be called from any thread;
+    // otherwise it is a UI-thread call like the rest.
+    void SetPhase(uint32_t phase) noexcept;
+
+    // Make this the instance the plugin table reaches (process-wide).
+    void Install() noexcept;
+    void Uninstall() noexcept;
+
+    [[nodiscard]] const ol_ui_ext_api* Table() const noexcept { return &table_; }
+    [[nodiscard]] const ol_ui_ext_core_hooks* Hooks() const noexcept { return &hooks_; }
+
+    // Drops everything the plugin registered, newest first: listeners, hover
+    // providers, settings pages, layout patches (the layouts are rebuilt),
+    // overlay settings and child layout names.
+    void OnPluginUnload(ol_plugin plugin) noexcept;
+
+    // Host side: the user showed or hid an overlay in the settings' overlay
+    // list. Raises OL_EVENT_OVERLAY_VISIBILITY on a change.
+    void SetOverlayUserVisible(ol_overlay overlay, bool visible) noexcept;
+
+    [[nodiscard]] CoreLimits Limits() const noexcept;
+    [[nodiscard]] size_t PatchCount() const noexcept;
+    [[nodiscard]] size_t ListenerCount() const noexcept;
+    [[nodiscard]] size_t HoverProviderCount() const noexcept;
+    [[nodiscard]] size_t SettingsPageCount() const noexcept;
+
+    // ---- the plugin table ----------------------------------------------------
+
+    ol_result GetLimits(ol_plugin self, ol_uix_limits* out) noexcept;
+    ol_result CanAttachToStockPanel(ol_plugin self, uint32_t stockPanel) noexcept;
+    ol_result AttachChildLayout(ol_plugin self, const ol_uix_child_layout_desc* desc, ol_panel* outPanel) noexcept;
+    ol_result GetStockPanel(ol_plugin self, uint32_t stockPanel, ol_panel* outPanel) noexcept;
+    ol_result RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_patch_desc* desc,
+                                  ol_layout_patch* outPatch) noexcept;
+    ol_result RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch) noexcept;
+    ol_result SetWidgetOpacity(ol_plugin self, ol_widget widget, float opacity) noexcept;
+    ol_result SetWidgetScale(ol_plugin self, ol_widget widget, float scale) noexcept;
+    ol_result SetWidgetFrame(ol_plugin self, ol_widget widget, uint32_t frame) noexcept;
+    ol_result SelectTab(ol_plugin self, ol_widget tabStrip, uint32_t index) noexcept;
+    ol_result SetTabEnabled(ol_plugin self, ol_widget tabStrip, uint32_t index, int32_t enabled) noexcept;
+    ol_result GetSelectedTab(ol_plugin self, ol_widget tabStrip, uint32_t* outIndex) noexcept;
+    ol_result HitTestAll(ol_plugin self, int32_t x, int32_t y, ol_widget* out, uint32_t capacity,
+                         uint32_t* outCount) noexcept;
+    ol_result GetWidgetPath(ol_plugin self, ol_widget widget, char* buffer, size_t capacity,
+                            size_t* outLength) noexcept;
+    ol_result SetPanelFlags(ol_plugin self, ol_panel panel, uint32_t flags, uint32_t mask) noexcept;
+    ol_result AddWidgetListener(ol_plugin self, const ol_uix_widget_listener_desc* desc,
+                                ol_widget_listener* outListener) noexcept;
+    ol_result RemoveWidgetListener(ol_plugin self, ol_widget_listener listener) noexcept;
+    ol_result AddHoverTextProvider(ol_plugin self, const char* panel, const char* pathPattern, int32_t priority,
+                                   ol_uix_hover_fn callback, void* userData, ol_hover_provider* outProvider) noexcept;
+    ol_result RemoveHoverTextProvider(ol_plugin self, ol_hover_provider provider) noexcept;
+    ol_result GetDrawApi(ol_plugin self, const ol_uix_draw_api** outApi) noexcept;
+    ol_result SetOverlayExt(ol_plugin self, ol_overlay overlay, const ol_uix_overlay_ext* ext) noexcept;
+    ol_result SetOverlayOrder(ol_plugin self, ol_overlay overlay, int32_t zOrder) noexcept;
+    ol_result EnumOverlays(ol_plugin self, ol_uix_overlay_info* out, uint32_t capacity, uint32_t* outCount) noexcept;
+    ol_result UpdateImage(ol_plugin self, ol_image image, const uint32_t* pixels) noexcept;
+    ol_result RegisterSettingsPage(ol_plugin self, const ol_uix_settings_page_desc* desc,
+                                   ol_settings_page* outPage) noexcept;
+    ol_result RemoveSettingsPage(ol_plugin self, ol_settings_page page) noexcept;
+    ol_result OpenSettingsPage(ol_plugin self, ol_settings_page page) noexcept;
+
+    // ---- core hooks (called by the host) ------------------------------------
+
+    void OnWidgetEvent(const ol_ui_ext_be_widget_event* event) noexcept;
+    uint32_t OnHoverText(const char* panelName, const char* path, uint64_t widgetId,
+                         const ol_uix_text_sink* text) noexcept;
+    // APPLY with a key writes one setting (counted); APPLY with key NULL ends
+    // the apply and raises OL_EVENT_SETTINGS_APPLIED with the count. RESET
+    // writes the defaults (every setting for key NULL, else the one) and
+    // raises the event at once.
+    ol_result OnSettingsAction(uint64_t pageId, uint32_t action, const char* key, const char* valueText) noexcept;
+    ol_result OnSettingValue(uint64_t pageId, const char* key, const ol_uix_text_sink* valueText) noexcept;
+
+private:
+    struct OpStore {
+        uint32_t kind = 0;
+        std::string path, parent, property, value;
+        bool hasParent = false, hasProperty = false, hasValue = false;
+        ol_rect rect {};
+    };
+    struct PatchRecord {
+        uint64_t handle = 0;
+        uint64_t owner = 0;
+        uint64_t seq = 0;
+        int32_t priority = 0;
+        uint32_t flags = 0;
+        std::string layout;
+        std::vector<OpStore> ops;
+    };
+    struct LayoutState {
+        bool applying = false;
+        uint32_t failed = 0; // failed ops of the list the host holds now
+    };
+    struct ListenerRecord {
+        uint64_t handle = 0;
+        uint64_t owner = 0;
+        uint32_t mask = 0;
+        bool anyPanel = true, anyPath = true;
+        std::string panel, pattern;
+        ol_uix_widget_fn callback = nullptr;
+        void* userData = nullptr;
+    };
+    struct HoverRecord {
+        uint64_t handle = 0;
+        uint64_t owner = 0;
+        uint64_t seq = 0;
+        int32_t priority = 0;
+        bool anyPanel = true, anyPath = true;
+        std::string panel, pattern;
+        ol_uix_hover_fn callback = nullptr;
+        void* userData = nullptr;
+    };
+    struct OverlayExtRecord {
+        uint64_t owner = 0;
+        uint32_t flags = 0;
+        uint64_t anchorPanel = 0;
+        std::string label;
+        bool hasOrder = false;
+        int32_t zOrder = 0;
+        bool userVisible = true;
+    };
+    struct SettingStore {
+        uint32_t kind = 0;
+        uint32_t flags = 0;
+        std::string key, label, help, defaultValue;
+        bool hasHelp = false, hasDefault = false;
+        double minValue = 0, maxValue = 0, step = 0;
+        std::vector<std::string> choices, choiceLabels;
+    };
+    struct PageRecord {
+        uint64_t handle = 0;
+        uint64_t owner = 0;
+        std::string title;
+        bool hasTitle = false;
+        std::vector<SettingStore> settings;
+        uint32_t pendingChanged = 0;
+    };
+    struct Snapshot {
+        bool bound = false;
+        ol_ui_ext_backend be {}; // zero past the host's structSize
+        void* userData = nullptr;
+        UiExtObjects* objects = nullptr;
+        UiExtConfig* config = nullptr;
+        UiExtEvents* events = nullptr;
+    };
+
+    [[nodiscard]] Snapshot Take() const;
+    [[nodiscard]] bool OnUiThread() const noexcept;
+    [[nodiscard]] bool OnUiThreadOrAttach() const noexcept;
+    [[nodiscard]] uint64_t NextHandle();
+    ol_result ResolveWidget(const Snapshot& s, ol_widget widget, uint64_t& hostId) noexcept;
+    ol_result ApplyLayout(const Snapshot& s, const std::string& layout, const PatchRecord* adding,
+                          uint64_t removing, uint32_t& failed, bool addingAlone = false);
+    void RaiseLayoutEvent(const Snapshot& s, const std::string& layout, uint32_t patchCount, uint32_t failed);
+    void RefreshEventMask();
+    void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
+    ol_result WriteSetting(const Snapshot& s, uint64_t owner, const SettingStore& setting, const char* valueText,
+                           bool& changed);
+
+    mutable std::mutex mutex_;
+    bool bound_ = false;
+    ol_ui_ext_backend backend_ {};
+    void* userData_ = nullptr;
+    UiExtObjects* objects_ = nullptr;
+    UiExtConfig* config_ = nullptr;
+    UiExtEvents* events_ = nullptr;
+    std::thread::id uiThread_ {};
+    uint32_t phase_ = OL_PHASE_RUNNING;
+    CoreLimits limits_ {};
+    uint64_t nextHandle_ = 1;
+    uint64_t nextSeq_ = 1;
+
+    std::map<std::string, uint64_t> childNames_; // child layout name -> owner
+    std::map<uint64_t, uint32_t> childCounts_;   // owner -> child layouts
+    std::map<uint32_t, uint64_t> stockPanels_;   // OL_STOCK_PANEL_* -> handle
+    std::vector<PatchRecord> patches_;
+    std::map<std::string, LayoutState> layouts_;
+    std::vector<ListenerRecord> listeners_;
+    std::vector<HoverRecord> hovers_;
+    std::map<uint64_t, OverlayExtRecord> overlayExt_;
+    std::vector<PageRecord> pages_;
+    uint32_t sentMask_ = 0;
+    int32_t sentHover_ = 0;
+
+    ol_ui_ext_core_hooks hooks_ {};
+    ol_ui_ext_api table_ {};
+};
+
+} // namespace openloader::ui_ext
