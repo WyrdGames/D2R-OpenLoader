@@ -21,6 +21,7 @@ add_library(ol_seam_hdr OBJECT
   hdr/hdr_thread_queue.cpp
   hdr/hdr_hook_service.cpp
   hdr/hdr_compat_adapter.cpp
+  hdr/hdr_plugin_host.cpp
   hdr/hdr_compose.cpp
 )
 target_link_libraries(ol_seam_hdr PRIVATE ol_seam_headers)

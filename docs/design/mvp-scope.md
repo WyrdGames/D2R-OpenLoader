@@ -9,15 +9,23 @@ everything runs against `ol_fakehost.exe` and the fakegame only; no image is inv
 | Piece | Where |
 |---|---|
 | Host-attach v1 (MIT) | `sdk/include/openloader/host/attach.h`; diagnostics (not frozen) `diagnostics.h` |
-| Internal lane contracts | `core/include/openloader_internal/`: `registry.h`, `attach_contract.h`, `thread_queue.h`, `hook_service.h`, `compat_adapter.h` |
+| Internal lane contracts | `core/include/openloader_internal/`: `registry.h`, `attach_contract.h`, `thread_queue.h`, `hook_service.h`, `plugin_host.h`, `compat_adapter.h` |
 | Composition order | `core/compose/compose.h` |
 | Manifest schema v2 | `manifests/schema/`, [manifest-schema.md](manifest-schema.md) |
 | Reference host | `tests/fakegame/core/`, `tests/fakegame/host/` |
 | Contract tests | `core/compose/seam_tests/` (ctest `seam.contract`, label `SEAM`), `manifests/schema/test_validate_manifest.py` (`manifest.schema.v2`), `attach.refuse-foreign-pe` (`ATTACH`) |
 
 Every lane builds against these headers alone (target `ol_seam_headers`) and touches no other lane's
-private headers. Lanes publish their interfaces into the session `Registry` in the compose order
-Boot → Runtime → Host → Compat and withdraw them in reverse.
+private headers. Lanes publish their own interfaces into the session `Registry` in the compose order
+Boot → Runtime → Host → Compat, then resolve each other's interfaces in a link phase in the same order,
+and unlink/withdraw in reverse (`core/compose/compose.h`).
+
+| Interface | Header | Published by | Used by |
+|---|---|---|---|
+| `HostServices`, `LifecycleHub` | `registry.h`, `plugin_host.h` | M-L1 | M-L2, M-L3 (sinks for Lifecycle 1, Thread 13, worker shutdown) |
+| `ThreadQueues`, `ManifestStore`, `HookService` | `thread_queue.h`, `hook_service.h` | M-L2 | M-L1, M-L3 |
+| `PluginHost`, `OwnerResolver`, `ServiceTableSource`, `ServiceTableRegistrar` | `plugin_host.h`, `compat_adapter.h` | M-L3 | M-L1 (`loadAll`/`unloadAll`), M-L2 (owners; registers tables 10 and 19), M-L7 |
+| `CompatAdapter` (`bindPlugin`/`unbindPlugin`/`findBinding`) | `compat_adapter.h` | M-L7 | M-L3 (binds each loaded ABI 4/5 plugin) |
 
 ## MVP cut per lane
 
@@ -48,8 +56,9 @@ every hook. The fakehost refuses any PE that is not the fakegame before mapping 
 ## Transition notes
 
 - Until M-L1 lands, `core/attach/include/openloader/host/attach.h` (draft) and the canonical header
-  share an include name. No target may see both; `ol_fakehost` builds with the draft, `ol_fakehost_v1`
-  with v1. M-L1 removes the draft and switches `ol_fakehost` to v1, then registers the v1-only modes
+  share an include name. No target may see both (the v1 header refuses to compile after the draft);
+  `ol_fakehost` builds with the draft, `ol_fakehost_v1` with v1. Retargeting to `sdk/include`:
+  M-L1 for `core/attach` and `core/boot` (it also deletes the draft), M-L2 for `core/runtime`. M-L1 removes the draft and switches `ol_fakehost` to v1, then registers the v1-only modes
   `grown-structs`, `pe-header-cleared` and `bad-image-hash`.
 - The fakehost's expectations still describe the kit runtime (one attach-time counter hook on
   `site_frame`). When M-L1/M-L2 retire that runtime, the expectations in

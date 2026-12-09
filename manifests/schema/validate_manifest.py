@@ -106,8 +106,8 @@ def _check_entry(where: str, entry, fakegame: bool, report: Report) -> None:
         report.errors.append(f"{where}: notes must be <= 200 printable ASCII characters")
 
 
-def check_section(path: Path, fakegame: bool, report: Report) -> tuple[dict, dict] | None:
-    """Validates one section file. Returns its ([image], [build]) tables."""
+def check_section(path: Path, fakegame: bool, report: Report) -> tuple[dict, dict | None] | None:
+    """Validates one section file. Returns its [image] table and its [build] table (None if absent)."""
     where = path.name
     if not SECTION_RE.fullmatch(path.stem):
         report.errors.append(f"{where}: section file stem must match [a-z][a-z0-9_]{{0,31}}")
@@ -132,12 +132,12 @@ def check_section(path: Path, fakegame: bool, report: Report) -> tuple[dict, dic
             report.errors.append(f"{where}: [image] key must be 1..64 of [A-Za-z0-9_.-]")
         if "sha256" in image and (not isinstance(image["sha256"], str) or not SHA256_RE.fullmatch(image["sha256"])):
             report.errors.append(f"{where}: [image] sha256 must be 64 lowercase hex digits")
-    build = doc.get("build", {})
-    if not isinstance(build, dict):
-        report.errors.append(f"{where}: [build] must be a table")
-        build = {}
-    elif build:
-        if set(build) != BUILD_KEYS or not all(_is_u32(build[k]) for k in BUILD_KEYS):
+    build = doc.get("build") if "build" in doc else None
+    if build is not None:
+        if not isinstance(build, dict):
+            report.errors.append(f"{where}: [build] must be a table")
+            build = None
+        elif set(build) != BUILD_KEYS or not all(_is_u32(build[k]) for k in BUILD_KEYS):
             report.errors.append(f"{where}: [build] needs exactly time_date_stamp and size_of_image (u32)")
     entries = doc.get("entry", [])
     if not isinstance(entries, list):
@@ -156,10 +156,15 @@ def check_section(path: Path, fakegame: bool, report: Report) -> tuple[dict, dic
     return image, build
 
 
+def _under_manifests_fakegame(target: Path) -> bool:
+    parts = target.resolve().parts
+    return any(parts[i] == "manifests" and parts[i + 1] == "fakegame" for i in range(len(parts) - 1))
+
+
 def validate(target: str | Path, fakegame: bool = False) -> Report:
     report = Report()
     target = Path(target)
-    fakegame = fakegame or "fakegame" in target.resolve().parts and "manifests" in target.resolve().parts
+    fakegame = fakegame or _under_manifests_fakegame(target)
     if target.is_dir():
         files = sorted((p for p in target.iterdir() if p.is_file() and p.suffix == ".toml"), key=lambda p: p.name.encode())
         if not files:
@@ -170,17 +175,21 @@ def validate(target: str | Path, fakegame: bool = False) -> Report:
     else:
         report.errors.append(f"{target}: no such file or directory")
         return report
-    identities, builds = set(), set()
+    keys, hashes, builds = set(), set(), set()
     for path in files:
         tables = check_section(path, fakegame, report)
         if tables is None:
             continue
         image, build = tables
-        identities.add((image.get("key"), image.get("sha256")))
-        if build:
+        keys.add(image.get("key"))
+        if image.get("sha256") is not None:  # identical in every section that has it
+            hashes.add(image["sha256"])
+        if build is not None:
             builds.add((build.get("time_date_stamp"), build.get("size_of_image")))
-    if len(identities) > 1:
-        report.errors.append("sections disagree on [image] key/sha256")
+    if len(keys) > 1:
+        report.errors.append("sections disagree on [image] key")
+    if len(hashes) > 1:
+        report.errors.append("sections disagree on [image] sha256")
     if len(builds) > 1:
         report.errors.append("sections disagree on [build]")
     return report

@@ -18,10 +18,12 @@
 #define OL_FAKEHOST_V1 0
 #endif
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -359,22 +361,32 @@ bool mapFakegamePe(const std::vector<uint8_t>& raw, MappedPe& outPe, std::string
     return true;
 }
 
+// Host services may be called from any core thread, concurrently (attach.h):
+// counters are atomic; the error list, the task queue and stdout are guarded.
 struct HostContext {
-    uint32_t logLines = 0;
-    uint32_t errorLines = 0;
-    uint32_t postedTasks = 0;
-    uint32_t vfsReads = 0;
+    std::atomic<uint32_t> logLines{0};
+    std::atomic<uint32_t> errorLines{0};
+    std::atomic<uint32_t> postedTasks{0};
+    std::atomic<uint32_t> vfsReads{0};
+    std::mutex mutex; // errorMessages, pendingTasks, stdout
     std::vector<std::string> errorMessages;
-    // Tasks accepted by postToGameThread. The fakehost is single-threaded:
-    // its main thread is the game thread, and it runs queued tasks after each
-    // core callback returns (never inside the post call).
+    // Tasks accepted by postToGameThread. The fakehost's main thread is the
+    // game thread; it runs queued tasks after each core callback returns
+    // (never inside the post call).
     std::vector<std::pair<ol_task_fn, void*>> pendingTasks;
 };
 
+// Game thread only. Tasks posted while running go to the next batch.
 void runPendingTasks(HostContext& ctx) {
-    while (!ctx.pendingTasks.empty()) {
+    for (;;) {
         std::vector<std::pair<ol_task_fn, void*>> batch;
-        batch.swap(ctx.pendingTasks);
+        {
+            std::lock_guard<std::mutex> lock(ctx.mutex);
+            batch.swap(ctx.pendingTasks);
+        }
+        if (batch.empty()) {
+            return;
+        }
         for (const auto& [task, taskContext] : batch) {
             task(taskContext);
         }
@@ -383,17 +395,19 @@ void runPendingTasks(HostContext& ctx) {
 
 void OL_CALL hostLogSink(int32_t level, const char* subsystem, const char* message, void* userData) {
     auto* ctx = static_cast<HostContext*>(userData);
-    if (ctx != nullptr) {
-        ++ctx->logLines;
-        if (level >= OL_LOG_ERROR) {
-            ++ctx->errorLines;
-            ctx->errorMessages.push_back(message ? message : "");
-        }
-    }
     const char* tag = "INFO";
     if (level == OL_LOG_WARN) tag = "WARN";
-    else if (level >= OL_LOG_ERROR) tag = "ERROR";
+    else if (level >= OL_LOG_ERROR || level < OL_LOG_TRACE) tag = "ERROR";
     else if (level <= OL_LOG_DEBUG) tag = "DEBUG";
+    if (ctx == nullptr) {
+        return;
+    }
+    ctx->logLines.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (std::strcmp(tag, "ERROR") == 0) {
+        ctx->errorLines.fetch_add(1, std::memory_order_relaxed);
+        ctx->errorMessages.push_back(message ? message : "");
+    }
     std::printf("[host-log][%s][%s] %s\n", tag, subsystem ? subsystem : "core", message ? message : "");
 }
 
@@ -402,7 +416,8 @@ int32_t OL_CALL hostPostToGameThread(ol_task_fn task, void* taskContext, void* u
     if (ctx == nullptr || task == nullptr) {
         return OL_ERR_INVALID_ARG;
     }
-    ++ctx->postedTasks;
+    ctx->postedTasks.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(ctx->mutex);
     ctx->pendingTasks.emplace_back(task, taskContext);
     return OL_OK;
 }
@@ -415,7 +430,7 @@ int32_t OL_CALL hostVfsRead(
     void* userData) {
     auto* ctx = static_cast<HostContext*>(userData);
     if (ctx != nullptr) {
-        ++ctx->vfsReads;
+        ctx->vfsReads.fetch_add(1, std::memory_order_relaxed);
     }
     // The test VFS holds one file. Contract (attach.h ol_vfs_read_fn): whole
     // file or OL_ERR_BUFFER_TOO_SMALL with the size; unknown path -> NOT_FOUND.
@@ -645,8 +660,8 @@ int main(int argc, char** argv) {
                                        : fnAttach(&info, &services, &callbacks);
         if (grown) {
             callbacks = grownCallbacks.v1;
-            if (grownCallbacks.future != &hostCtx) {
-                std::fprintf(stderr, "core wrote past ol_core_callbacks v1\n");
+            if (grownCallbacks.future != &hostCtx || grownCallbacks.v1.structSize != sizeof(ol_core_callbacks)) {
+                std::fprintf(stderr, "core wrote past ol_core_callbacks v1 or reported a wrong structSize\n");
                 exitCode = 36;
             }
         }
@@ -722,7 +737,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(afterDetach.shutdownCount),
                 afterDetach.postedTasks,
                 afterDetach.vfsProbes,
-                hostCtx.errorLines,
+                hostCtx.errorLines.load(),
                 restoredOk ? 1 : 0,
                 static_cast<unsigned long long>(entryVal),
                 static_cast<unsigned long long>(directFrameVal),

@@ -75,6 +75,25 @@ class ValidatorTests(unittest.TestCase):
         self.write("core.toml", section(entry("b"), key="other-key", sha=digest("img")))
         self.assertFalse(vm.validate(self.dir).ok)
 
+    def test_sha256_may_be_absent_in_some_sections(self) -> None:
+        self.write("boot.toml", section(entry("a"), sha=digest("img")))
+        self.write("core.toml", section(entry("b")))
+        self.assertTrue(vm.validate(self.dir).ok)
+
+    def test_empty_build_table_fails(self) -> None:
+        path = self.write("core.toml", section(entry("a"), build=False).replace("[image]", "[build]\n\n[image]"))
+        self.assertFalse(vm.validate(path).ok)
+
+    def test_fakegame_path_needs_adjacent_components(self) -> None:
+        nested = self.dir / "manifests" / "fakegame"
+        nested.mkdir(parents=True)
+        self.assertTrue(vm._under_manifests_fakegame(nested / "core.toml"))
+        other = self.dir / "manifests" / "x" / "fakegame"
+        other.mkdir(parents=True)
+        self.assertFalse(vm._under_manifests_fakegame(other / "core.toml"))
+        (nested / "core.toml").write_text(section(entry("site_frame", side="client")), encoding="utf-8")
+        self.assertFalse(vm.validate(nested).ok)  # implied --fakegame
+
     def test_sections_must_share_build(self) -> None:
         self.write("boot.toml", section(entry("a")))
         self.write("core.toml", section(entry("b")).replace("0x00010000", "0x00020000"))

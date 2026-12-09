@@ -11,6 +11,7 @@
 #include <openloader_internal/attach_contract.h>
 #include <openloader_internal/compat_adapter.h>
 #include <openloader_internal/hook_service.h>
+#include <openloader_internal/plugin_host.h>
 #include <openloader_internal/registry.h>
 #include <openloader_internal/thread_queue.h>
 
@@ -122,6 +123,27 @@ void structSizeGrowth() {
     CHECK(OL_STRUCT_HAS_FIELD(&shortHost, ol_host_services, vfsRead));
     shortHost.structSize = OL_HOST_SERVICES_V1_SIZE - static_cast<uint32_t>(sizeof(void*));
     CHECK(!OL_STRUCT_HAS_FIELD(&shortHost, ol_host_services, vfsRead));
+
+    // Whole fields only: a structSize that cuts into a field never copies part of it.
+    ol_host_services cut = base.services;
+    cut.logSink = [](int32_t, const char*, const char*, void*) {};
+    cut.vfsRead = [](const char*, void*, size_t, size_t*, void*) -> int32_t { return OL_OK; };
+    cut.structSize = OL_HOST_SERVICES_V1_SIZE - 3u; // ends inside vfsRead
+    const ol_host_services cutSnap = snapshotServices(cut);
+    CHECK(cutSnap.logSink == cut.logSink && cutSnap.vfsRead == nullptr);
+    CHECK(cutSnap.structSize == offsetof(ol_host_services, postToGameThread) + sizeof(void*));
+    struct Raw { ol_core_callbacks cb; } partial{};
+    std::memset(&partial, 0xAB, sizeof(partial));
+    partial.cb.structSize = OL_CORE_CALLBACKS_V1_SIZE - 3u; // ends inside onShutdown
+    ol_core_callbacks full{};
+    full.onFrame = [](uint64_t) noexcept {};
+    full.onShutdown = [](void) noexcept {};
+    writeCallbacks(partial.cb, full);
+    CHECK(partial.cb.onFrame == full.onFrame);
+    CHECK(partial.cb.structSize == offsetof(ol_core_callbacks, onGameDestroy) + sizeof(void*));
+    unsigned char tail[sizeof(void*)];
+    std::memcpy(tail, &partial.cb.onShutdown, sizeof(tail));
+    CHECK(tail[0] == 0xAB && tail[sizeof(tail) - 1] == 0xAB); // never partly written
 
     // Callbacks: written only where both sides fit; the host's tail untouched.
     ol_core_callbacks core{};
@@ -546,6 +568,220 @@ void compatUnsupportedAnswer() {
     CHECK(log.lines.size() == 19u); // new session logs again
 }
 
+
+// ---- Cross-lane wiring (RS-3 P0-1): compose, then link, through the Registry --
+
+// M-L1 side: the callback fan-out.
+class FakeHub final : public LifecycleHub {
+public:
+    bool addSink(LifecycleSink& sink) noexcept override {
+        if (shutdown_ || std::find(sinks_.begin(), sinks_.end(), &sink) != sinks_.end()) return false;
+        sinks_.push_back(&sink);
+        return true;
+    }
+    void removeSink(LifecycleSink& sink) noexcept override { std::erase(sinks_, &sink); }
+    bool shutdownRequested() const noexcept override { return shutdown_; }
+    void frame(uint64_t i) noexcept { for (auto* s : sinks_) s->onFrame(i); }
+    void shutdown() noexcept {
+        shutdown_ = true;
+        for (auto* s : sinks_) s->onShutdown();
+    }
+
+private:
+    std::vector<LifecycleSink*> sinks_;
+    bool shutdown_ = false;
+};
+
+// M-L3 side: plugin host, owners, provider tables and their registrar.
+class FakeHost final : public PluginHost, public OwnerResolver, public LifecycleSink,
+                       public compat::ServiceTableSource, public compat::ServiceTableRegistrar {
+public:
+    int frames = 0;
+    bool workersStopped = false;
+    std::vector<std::string> order;
+    compat::CompatAdapter* compat = nullptr;
+    const int ctxA = 0;
+    const int ctxB = 0;
+
+    int32_t loadAll() noexcept override {
+        order.push_back("load a");
+        order.push_back("load b");
+        if (compat != nullptr) {
+            compat->bindPlugin({&ctxA, "a", 4, 11});
+            compat->bindPlugin({&ctxB, "b", 5, 12});
+        }
+        loaded_ = 2;
+        return OL_OK;
+    }
+    void unloadAll() noexcept override {
+        if (loaded_ == 0) return;
+        order.push_back("unload b");
+        if (compat != nullptr) compat->unbindPlugin(&ctxB);
+        order.push_back("unload a");
+        if (compat != nullptr) compat->unbindPlugin(&ctxA);
+        loaded_ = 0;
+    }
+    size_t loadedCount() const noexcept override { return loaded_; }
+
+    bool find(const void* ctx, OwnerRef& out) const noexcept override {
+        if (ctx == &ctxA) { out = {11, "a", 4, true}; return true; }
+        if (ctx == &ctxB) { out = {12, "b", 5, false}; return true; }
+        return false;
+    }
+    bool acquireUse(const void* ctx, OwnerRef& out, uintptr_t& use) noexcept override {
+        if (!find(ctx, out)) return false;
+        use = static_cast<uintptr_t>(out.token);
+        ++uses;
+        return true;
+    }
+    void releaseUse(uintptr_t) noexcept override { --uses; }
+    int uses = 0;
+
+    void onFrame(uint64_t) noexcept override { ++frames; }
+    void onShutdown() noexcept override { workersStopped = true; }
+
+    bool registerTable(uint32_t id, uint32_t version, const void* table) noexcept override {
+        if (!compat::isMvpServiceId(id) || table == nullptr || tables_[id].table != nullptr) return false;
+        tables_[id] = {version, table};
+        return true;
+    }
+    void unregisterTable(uint32_t id) noexcept override {
+        if (id < tables_.size()) tables_[id] = {};
+    }
+    compat::QueryResult query(const void*, uint32_t id, uint32_t version, const void** service) noexcept override {
+        *service = nullptr;
+        if (id >= tables_.size() || tables_[id].table == nullptr) return compat::QueryResult::Unavailable;
+        if (tables_[id].version != version) return compat::QueryResult::UnsupportedVersion;
+        *service = tables_[id].table;
+        return compat::QueryResult::Success;
+    }
+
+private:
+    struct Slot { uint32_t version = 0; const void* table = nullptr; };
+    std::array<Slot, 25> tables_{};
+    size_t loaded_ = 0;
+};
+
+// M-L7 side: bindings.
+class FakeCompat final : public compat::CompatAdapter {
+public:
+    bool supportsAbi(uint32_t abi) const noexcept override { return abi == 4 || abi == 5; }
+    void resetSession() noexcept override { bindings_.clear(); }
+    bool bindPlugin(const compat::PluginBinding& b) noexcept override {
+        compat::PluginBinding existing{};
+        if (!supportsAbi(b.abi) || b.pluginContext == nullptr || findBinding(b.pluginContext, existing)) return false;
+        bindings_.push_back(b);
+        return true;
+    }
+    void unbindPlugin(const void* ctx) noexcept override {
+        std::erase_if(bindings_, [&](const compat::PluginBinding& b) { return b.pluginContext == ctx; });
+    }
+    bool findBinding(const void* ctx, compat::PluginBinding& out) const noexcept override {
+        for (const auto& b : bindings_) {
+            if (b.pluginContext == ctx) { out = b; return true; }
+        }
+        return false;
+    }
+    size_t bound() const { return bindings_.size(); }
+
+private:
+    std::vector<compat::PluginBinding> bindings_;
+};
+
+void crossLaneWiring() {
+    static_assert(RegistryInterface<PluginHost>);
+    static_assert(RegistryInterface<LifecycleHub>);
+    static_assert(RegistryInterface<OwnerResolver>);
+    static_assert(RegistryInterface<compat::ServiceTableRegistrar>);
+    using openloader::compose::Lane;
+    using openloader::compose::publisherOf;
+    static_assert(publisherOf(ComponentId::PluginHost) == Lane::Host);
+    static_assert(publisherOf(ComponentId::LifecycleHub) == Lane::Boot);
+    static_assert(publisherOf(ComponentId::ServiceTableRegistrar) == Lane::Host);
+    static_assert(publisherOf(ComponentId::OwnerResolver) == Lane::Host);
+    static_assert(std::is_nothrow_invocable_v<openloader::compose::LinkFn, openloader::compose::ComposeContext&>);
+
+    TestRegistry reg;
+    FakeHub hub;
+    FakeHost host;
+    FakeCompat compat;
+    // Compose: each lane publishes only its own interfaces (Boot, Runtime, Host, Compat).
+    CHECK(reg.publishAs<LifecycleHub>(hub));
+    CHECK(reg.publishAs<PluginHost>(host));
+    CHECK(reg.publishAs<OwnerResolver>(host));
+    CHECK(reg.publishAs<compat::ServiceTableSource>(host));
+    CHECK(reg.publishAs<compat::ServiceTableRegistrar>(host));
+    CHECK(reg.publishAs<compat::CompatAdapter>(compat));
+
+    // Link: Runtime registers Diagnostics 10 and Mutation 19 (M-L2 -> M-L3).
+    static const int diagnostics = 10;
+    static const int mutation = 19;
+    auto* registrar = reg.findAs<compat::ServiceTableRegistrar>();
+    CHECK(registrar != nullptr);
+    CHECK(registrar->registerTable(10, 1, &diagnostics));
+    CHECK(registrar->registerTable(19, 1, &mutation));
+    CHECK(!registrar->registerTable(19, 1, &mutation)); // once
+    CHECK(!registrar->registerTable(7, 1, &mutation));  // not an MVP id
+    // Link: Host adds its sink to the hub and finds the compat adapter (M-L1 <-> M-L3, M-L3 <-> M-L7).
+    CHECK(reg.findAs<LifecycleHub>()->addSink(host));
+    CHECK(!reg.findAs<LifecycleHub>()->addSink(host));
+    host.compat = reg.findAs<compat::CompatAdapter>();
+    CHECK(host.compat == &compat);
+
+    // Attach step 6: plugins load and are bound for routing.
+    CHECK(reg.findAs<PluginHost>()->loadAll() == OL_OK);
+    CHECK(host.loadedCount() == 2 && compat.bound() == 2);
+    compat::PluginBinding binding{};
+    CHECK(compat.findBinding(&host.ctxA, binding) && binding.pluginId == "a" && binding.abi == 4 && binding.owner == 11);
+    CHECK(!compat.bindPlugin({&host.ctxA, "a", 4, 11})); // already bound
+    CHECK(!compat.bindPlugin({&host.ctxA + 1, "x", 3, 13})); // ABI 3
+
+    // M-L7 routes a bound plugin's query to the tables M-L2 registered.
+    compat::UnsupportedLogOnce once;
+    const void* service = nullptr;
+    CHECK(compat::routeServiceQuery(reg.findAs<compat::ServiceTableSource>(), once, nullptr, nullptr, binding.pluginContext,
+                                    binding.pluginId, binding.abi, 10, 1, &service) == compat::QueryResult::Success);
+    CHECK(service == &diagnostics);
+    CHECK(compat::routeServiceQuery(&host, once, nullptr, nullptr, binding.pluginContext, binding.pluginId, binding.abi, 19, 2,
+                                    &service) == compat::QueryResult::UnsupportedVersion);
+    CHECK(service == nullptr);
+
+    // M-L2 resolves an owner from a plugin context.
+    auto* owners = reg.findAs<OwnerResolver>();
+    OwnerRef ref{};
+    uintptr_t use = 0;
+    CHECK(owners->find(&host.ctxB, ref) && ref.token == 12 && ref.pluginId == "b");
+    CHECK(owners->acquireUse(&host.ctxA, ref, use) && ref.nativeHooks && host.uses == 1);
+    owners->releaseUse(use);
+    CHECK(host.uses == 0);
+    CHECK(!owners->find(&diagnostics, ref));
+
+    // Callbacks reach the sink; shutdown signals workers once.
+    hub.frame(0);
+    hub.frame(1);
+    CHECK(host.frames == 2);
+    CHECK(!hub.shutdownRequested());
+    hub.shutdown();
+    CHECK(hub.shutdownRequested() && host.workersStopped);
+
+    // Detach step 2: reverse order, every plugin unbound; idempotent.
+    reg.findAs<PluginHost>()->unloadAll();
+    reg.findAs<PluginHost>()->unloadAll();
+    CHECK((host.order == std::vector<std::string>{"load a", "load b", "unload b", "unload a"}));
+    CHECK(compat.bound() == 0 && host.loadedCount() == 0);
+
+    // Unlink, then decompose, in reverse.
+    hub.removeSink(host);
+    registrar->unregisterTable(19);
+    registrar->unregisterTable(10);
+    CHECK(host.query(nullptr, 10, 1, &service) == compat::QueryResult::Unavailable);
+    for (ComponentId id : {ComponentId::CompatAdapter, ComponentId::ServiceTableRegistrar, ComponentId::ServiceTables,
+                           ComponentId::OwnerResolver, ComponentId::PluginHost, ComponentId::LifecycleHub}) {
+        reg.withdraw(id);
+        CHECK(reg.find(id, 1) == nullptr);
+    }
+}
+
 // ---- Composition order ----------------------------------------------------------------
 
 void composeOrder() {
@@ -579,6 +815,7 @@ int main() {
         {"registry typing", &registryTyping},
         {"compat MVP set + unsupported answer", &compatUnsupportedAnswer},
         {"compose order", &composeOrder},
+        {"cross-lane wiring (PluginHost, LifecycleHub, OwnerResolver, registrar, bindings)", &crossLaneWiring},
     };
     for (const TestCase& tc : cases) {
         const int before = g_failures;

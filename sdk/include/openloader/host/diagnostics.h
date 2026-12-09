@@ -35,8 +35,8 @@
  * docs/design/host-attach.md "Logs and privacy".
  */
 
-#ifndef OPENLOADER_HOST_DIAGNOSTICS_H
-#define OPENLOADER_HOST_DIAGNOSTICS_H
+#ifndef OPENLOADER_SDK_HOST_DIAGNOSTICS_H
+#define OPENLOADER_SDK_HOST_DIAGNOSTICS_H
 
 #include <openloader/host/attach.h>
 
@@ -74,4 +74,4 @@ OL_HOST_API int32_t OL_CALL ol_host_get_stats(ol_host_stats* outStats) OL_NOEXCE
 }
 #endif
 
-#endif /* OPENLOADER_HOST_DIAGNOSTICS_H */
+#endif /* OPENLOADER_SDK_HOST_DIAGNOSTICS_H */

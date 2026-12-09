@@ -113,6 +113,28 @@ lacks them and those capabilities report unavailable.
   none will start. The core's detach stops workers and makes its last host-service call before it
   returns.
 
+## Lifetimes
+
+| What | Must stay valid until |
+|---|---|
+| `ol_host_attach_info` and every string it points to | `ol_host_attach` returns (the core copies them) |
+| `ol_host_services` struct | `ol_host_attach` returns (the core copies the whole fields inside `structSize`) |
+| `ol_core_callbacks` buffer | `ol_host_attach` returns (the host keeps its own copy of the pointers) |
+| `userData` and whatever the host services use | `ol_host_detach` returns |
+| the image range `[moduleBase, moduleBase + moduleSize)`, mapped and readable | `ol_host_detach` returns |
+| the callback function pointers | `ol_host_detach` is called; the core DLL must not be freed before detach returns |
+
+## Quiescence and patching
+
+- No thread may execute code of the hosted image while `ol_host_attach` or `ol_host_detach` runs. The
+  host starts the image after attach returns and stops it before it calls detach. This is what lets the
+  core install and remove inline hooks without racing the image.
+- Inside `[moduleBase, moduleBase + moduleSize)` the core may change page protections and write hook
+  bytes, pointer-table slots and import slots that the verified manifest names. It restores the
+  original bytes and protections before `ol_host_detach` returns. It never writes outside the range.
+- Hooks installed later (plugins during a session) are made safe by the hook engine itself; the host
+  needs no extra pause for them.
+
 ## Strings
 
 All `const char*` are NUL-terminated UTF-8. Paths are UTF-8; the core converts them to UTF-16 for
@@ -144,6 +166,8 @@ image key and possibly their build stamp; user docs should say so.
 | `manifestPath` = one schema-1 file | file or directory of schema-v2 sections |
 | new codes | `OL_ERR_NOT_FOUND`, `OL_ERR_BUFFER_TOO_SMALL`, `OL_ERR_UNAVAILABLE` |
 
-M-L1 deletes `core/attach/include/` and points `ol_attach_headers` at `sdk/include` in the same change
-that makes the core implement v1. `ol_fakehost.exe` already builds against both headers
+The v1 header uses the include guard `OPENLOADER_SDK_HOST_ATTACH_H` and stops with `#error` when the
+draft's guard `OPENLOADER_HOST_ATTACH_H` is already defined, so the two can never mix silently in one
+translation unit (draft after v1 fails on redefined types). M-L1 deletes `core/attach/include/` and
+points `ol_attach_headers` at `sdk/include` in the same change that makes the core implement v1. `ol_fakehost.exe` already builds against both headers
 (`ol_fakehost_v1` in `core/compose/` proves the v1 build).

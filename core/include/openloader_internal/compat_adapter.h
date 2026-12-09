@@ -126,6 +126,22 @@ public:
                               const void** service) noexcept = 0;
 };
 
+// M-L3 publishes this next to ServiceTableSource. Other lanes register the
+// provider tables they own in the link phase (core/compose/compose.h); M-L2
+// registers Diagnostics 10 and Mutation 19. A table must stay valid until it
+// is unregistered (decompose) and is answered only for its exact version.
+class ServiceTableRegistrar {
+public:
+    static constexpr ComponentId kComponentId = ComponentId::ServiceTableRegistrar;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~ServiceTableRegistrar() = default;
+
+    // False for a non-MVP id, a null table, or an id already registered.
+    virtual bool registerTable(uint32_t serviceId, uint32_t version, const void* table) noexcept = 0;
+    virtual void unregisterTable(uint32_t serviceId) noexcept = 0;
+};
+
 // Remembers which (plugin, id) pairs were already logged this session.
 class UnsupportedLogOnce {
 public:
@@ -174,6 +190,15 @@ using UnsupportedLogFn = void (*)(void* user, const char* line) noexcept;
     return source->query(pluginContext, serviceId, version, service);
 }
 
+// One loaded ABI 4/5 plugin as M-L3 hands it to M-L7. pluginId points into
+// the owner record and stays valid until unbindPlugin.
+struct PluginBinding {
+    const void* pluginContext = nullptr; // the SDK context the plugin received
+    std::string_view pluginId;
+    uint32_t abi = 0;                    // 4 or 5
+    OwnerToken owner = kCoreOwner;
+};
+
 // Published by M-L7. The plugin host (M-L3) asks it which ABIs it can bind
 // and hands it every ABI 4/5 plugin it loads.
 class CompatAdapter {
@@ -184,6 +209,16 @@ public:
     virtual ~CompatAdapter() = default;
 
     [[nodiscard]] virtual bool supportsAbi(uint32_t abi) const noexcept = 0;
+
+    // M-L3 calls bindPlugin after it created a plugin's SDK context and before
+    // the plugin's entry export runs, and unbindPlugin after the unload export
+    // returned. While bound, M-L7's query entry resolves the context to the
+    // binding and routes with routeServiceQuery. False: ABI not supported,
+    // null context, or context already bound (the plugin is not loaded).
+    virtual bool bindPlugin(const PluginBinding& binding) noexcept = 0;
+    virtual void unbindPlugin(const void* pluginContext) noexcept = 0;
+    // The binding of a context, for the query entry. False when not bound.
+    [[nodiscard]] virtual bool findBinding(const void* pluginContext, PluginBinding& out) const noexcept = 0;
     // Session end: forget per-session state (the unsupported log set).
     virtual void resetSession() noexcept = 0;
 };

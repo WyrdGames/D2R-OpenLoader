@@ -12,32 +12,40 @@
 //      return the status. Nothing else has happened.
 //   2. Copy the attach strings and snapshotServices into the session; create
 //      the Registry; set host capabilities.
-//   3. compose steps in kComposeOrder: Boot, Runtime, Host, Compat. A step
-//      that fails makes the attach fail: already composed lanes decompose in
-//      reverse, the session is destroyed, OL_ERR_INTERNAL is returned.
+//   3. compose steps in kComposeOrder: Boot, Runtime, Host, Compat. Each lane
+//      only creates and publishes its own interfaces here. Then link steps in
+//      the same order: each lane looks up other lanes' interfaces and
+//      registers with them (M-L2 registers tables 10/19 with the
+//      ServiceTableRegistrar, M-L3 adds its LifecycleSink to the LifecycleHub).
+//      A failing compose or link step makes the attach fail: already composed
+//      lanes decompose in reverse, the session is destroyed, OL_ERR_INTERNAL
+//      is returned.
 //   4. ManifestStore::load (Runtime). Refusal is logged and the session goes
 //      on without hooks (Capability::Hooks = Refused).
 //   5. Attach-time hooks (Boot requests them through HookService while the
 //      attach-time phase is open).
-//   6. Plugin discovery and load (Host, with Compat for ABI 4/5 plugins).
+//   6. PluginHost::loadAll (Host; ABI 4/5 plugins bound through CompatAdapter).
 //   7. Ready line [SP-01]; writeCallbacks; return OL_OK.
 // Any C++ exception in 2..7 is caught in the attach entry and handled like a
 // failed compose step (OL_ERR_INTERNAL, state fully rolled back).
 //
 // Detach (ol_host_detach), in this order:
 //   1. If onShutdown was not called yet, run its work now.
-//   2. Plugins unload in reverse load order (Host): for each owner,
-//      ThreadQueues::cancelOwner, HookService::removeOwner, unload export.
+//   2. PluginHost::unloadAll: reverse load order; for each owner
+//      ThreadQueues::cancelOwner, HookService::removeOwner, unload export,
+//      CompatAdapter::unbindPlugin.
 //   3. ThreadQueues::shutdown; attach-time hooks removed.
-//   4. decompose steps in reverse kComposeOrder; Registry destroyed.
+//   4. unlink steps, then decompose steps, each in reverse kComposeOrder;
+//      Registry destroyed.
 //   5. No host service is called after this point. Return OL_OK.
 //
 // Callback dispatch (the functions in ol_core_callbacks, owned by M-L1):
 //   onFrame:     enterCallback(Game) (skip on Mismatch), drain(Game), then
-//                frame listeners.
-//   onUiFrame:   enterCallback(Ui), drain(Ui), then UI listeners.
-//   onGameCreate / onGameDestroy: enterCallback(Game), lifecycle events.
-//   onShutdown:  stop accepting plugin posts, signal workers, run once.
+//                every LifecycleSink::onFrame.
+//   onUiFrame:   enterCallback(Ui), drain(Ui), then LifecycleSink::onUiFrame.
+//   onGameCreate / onGameDestroy: enterCallback(Game), then the sinks.
+//   onShutdown:  once; shutdownRequested() becomes true, then every
+//                LifecycleSink::onShutdown (workers stop [LH-14]).
 
 #include <openloader_internal/registry.h>
 
@@ -61,32 +69,46 @@ struct ComposeContext {
 using ComposeFn = int32_t (*)(ComposeContext& context) noexcept;
 // Undoes compose. Must not fail and must not throw.
 using DecomposeFn = void (*)(ComposeContext& context) noexcept;
+// Link: resolve other lanes' interfaces and register with them. Unlink undoes
+// it. Same rules as compose/decompose.
+using LinkFn = int32_t (*)(ComposeContext& context) noexcept;
+using UnlinkFn = void (*)(ComposeContext& context) noexcept;
 
-// One pair per lane, defined in that lane's directory. Declared here so the
+// One set per lane, defined in that lane's directory. Declared here so the
 // attach entry can reference them; until M-MERGE links all four, only a TU
 // that names them needs them.
 int32_t composeBoot(ComposeContext& context) noexcept;
 void decomposeBoot(ComposeContext& context) noexcept;
+int32_t linkBoot(ComposeContext& context) noexcept;
+void unlinkBoot(ComposeContext& context) noexcept;
 int32_t composeRuntime(ComposeContext& context) noexcept;
 void decomposeRuntime(ComposeContext& context) noexcept;
+int32_t linkRuntime(ComposeContext& context) noexcept;
+void unlinkRuntime(ComposeContext& context) noexcept;
 int32_t composeHost(ComposeContext& context) noexcept;
 void decomposeHost(ComposeContext& context) noexcept;
+int32_t linkHost(ComposeContext& context) noexcept;
+void unlinkHost(ComposeContext& context) noexcept;
 int32_t composeCompat(ComposeContext& context) noexcept;
 void decomposeCompat(ComposeContext& context) noexcept;
+int32_t linkCompat(ComposeContext& context) noexcept;
+void unlinkCompat(ComposeContext& context) noexcept;
 
 struct ComposeStep {
     Lane lane;
     const char* name;
     ComposeFn compose;
     DecomposeFn decompose;
+    LinkFn link;
+    UnlinkFn unlink;
 };
 
 // The fixed order. Decompose runs it backwards.
 inline constexpr ComposeStep kComposeOrder[] = {
-    {Lane::Boot, "boot", &composeBoot, &decomposeBoot},
-    {Lane::Runtime, "runtime", &composeRuntime, &decomposeRuntime},
-    {Lane::Host, "host", &composeHost, &decomposeHost},
-    {Lane::Compat, "compat", &composeCompat, &decomposeCompat},
+    {Lane::Boot, "boot", &composeBoot, &decomposeBoot, &linkBoot, &unlinkBoot},
+    {Lane::Runtime, "runtime", &composeRuntime, &decomposeRuntime, &linkRuntime, &unlinkRuntime},
+    {Lane::Host, "host", &composeHost, &decomposeHost, &linkHost, &unlinkHost},
+    {Lane::Compat, "compat", &composeCompat, &decomposeCompat, &linkCompat, &unlinkCompat},
 };
 
 // Which lane publishes which interface (checked by the seam tests).
@@ -98,6 +120,10 @@ inline constexpr ComposeStep kComposeOrder[] = {
         case internal::ComponentId::HookService: return Lane::Runtime;
         case internal::ComponentId::ServiceTables: return Lane::Host;
         case internal::ComponentId::CompatAdapter: return Lane::Compat;
+        case internal::ComponentId::PluginHost: return Lane::Host;
+        case internal::ComponentId::LifecycleHub: return Lane::Boot;
+        case internal::ComponentId::ServiceTableRegistrar: return Lane::Host;
+        case internal::ComponentId::OwnerResolver: return Lane::Host;
     }
     return Lane::Boot;
 }

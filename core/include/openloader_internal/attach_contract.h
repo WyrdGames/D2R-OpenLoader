@@ -59,6 +59,11 @@ inline constexpr size_t kSha256HexLength = 64;
     return hash.empty() || isSha256Hex(hash);
 }
 
+// True when a field at [offset, offset + size) lies inside structSize.
+[[nodiscard]] constexpr bool fieldFits(uint32_t structSize, size_t offset, size_t size) noexcept {
+    return static_cast<size_t>(structSize) >= offset + size;
+}
+
 struct AttachCheck {
     int32_t status = OL_OK;
     const char* reason = nullptr; // static text for the log line, null on OL_OK
@@ -107,26 +112,46 @@ struct AttachCheck {
     return {};
 }
 
-// Copies the fields the host supplied (those inside its structSize) and
-// leaves every later field null. The copy's structSize is the number of
-// bytes copied. Call only after checkAttachInputs passed.
+// Copies the fields the host supplied (whole fields inside its structSize)
+// and leaves every other field null. The copy's structSize is the end of the
+// last field copied. Call only after checkAttachInputs passed.
 [[nodiscard]] inline ol_host_services snapshotServices(const ol_host_services& host) noexcept {
     ol_host_services copy{};
-    const size_t n = host.structSize < sizeof(ol_host_services) ? host.structSize : sizeof(ol_host_services);
-    std::memcpy(&copy, &host, n);
-    copy.structSize = static_cast<uint32_t>(n);
+    uint32_t end = 0;
+#define OL_SNAPSHOT_FIELD(field)                                                                  \
+    if (OL_STRUCT_HAS_FIELD(&host, ol_host_services, field)) {                                    \
+        copy.field = host.field;                                                                  \
+        end = static_cast<uint32_t>(offsetof(ol_host_services, field) + sizeof(copy.field));      \
+    }
+    OL_SNAPSHOT_FIELD(reserved)
+    OL_SNAPSHOT_FIELD(userData)
+    OL_SNAPSHOT_FIELD(logSink)
+    OL_SNAPSHOT_FIELD(postToGameThread)
+    OL_SNAPSHOT_FIELD(vfsRead)
+#undef OL_SNAPSHOT_FIELD
+    copy.structSize = end;
     return copy;
 }
 
-// Writes the core's callbacks into the host's buffer: only the bytes that fit
-// in both, zero-filled first; structSize becomes the number of bytes written.
+// Writes the core's callbacks into the host's buffer: only whole fields that
+// fit in the host's structSize, after zero-filling those fields; structSize
+// becomes the end of the last field written. Bytes past it are untouched.
 inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core) noexcept {
-    const size_t n = out.structSize < sizeof(ol_core_callbacks) ? out.structSize : sizeof(ol_core_callbacks);
-    ol_core_callbacks staged = core;
-    staged.structSize = static_cast<uint32_t>(n);
-    staged.reserved = 0;
-    std::memset(&out, 0, n);
-    std::memcpy(&out, &staged, n);
+    const uint32_t hostSize = out.structSize; // as the host set it
+    uint32_t end = static_cast<uint32_t>(sizeof(uint32_t));
+#define OL_WRITE_FIELD(field, value)                                                              \
+    if (fieldFits(hostSize, offsetof(ol_core_callbacks, field), sizeof(out.field))) {              \
+        out.field = value;                                                                        \
+        end = static_cast<uint32_t>(offsetof(ol_core_callbacks, field) + sizeof(out.field));      \
+    }
+    OL_WRITE_FIELD(reserved, 0u)
+    OL_WRITE_FIELD(onFrame, core.onFrame)
+    OL_WRITE_FIELD(onUiFrame, core.onUiFrame)
+    OL_WRITE_FIELD(onGameCreate, core.onGameCreate)
+    OL_WRITE_FIELD(onGameDestroy, core.onGameDestroy)
+    OL_WRITE_FIELD(onShutdown, core.onShutdown)
+#undef OL_WRITE_FIELD
+    out.structSize = end;
 }
 
 // On any attach error: every callback the host can see is null; structSize is
@@ -135,11 +160,18 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     if (out == nullptr) {
         return;
     }
-    const uint32_t hostSize = out->structSize;
-    const size_t n = hostSize < sizeof(ol_core_callbacks) ? hostSize : sizeof(ol_core_callbacks);
-    if (n > sizeof(uint32_t)) {
-        std::memset(reinterpret_cast<unsigned char*>(out) + sizeof(uint32_t), 0, n - sizeof(uint32_t));
+    const uint32_t hostSize = out->structSize; // never read past it
+#define OL_CLEAR_FIELD(field)                                     \
+    if (fieldFits(hostSize, offsetof(ol_core_callbacks, field), sizeof(out->field))) { \
+        out->field = {};                                          \
     }
+    OL_CLEAR_FIELD(reserved)
+    OL_CLEAR_FIELD(onFrame)
+    OL_CLEAR_FIELD(onUiFrame)
+    OL_CLEAR_FIELD(onGameCreate)
+    OL_CLEAR_FIELD(onGameDestroy)
+    OL_CLEAR_FIELD(onShutdown)
+#undef OL_CLEAR_FIELD
 }
 
 } // namespace openloader::internal

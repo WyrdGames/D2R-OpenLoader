@@ -42,6 +42,10 @@ enum class ComponentId : uint32_t {
     HookService = 4,   // M-L2: hook_service.h
     ServiceTables = 5, // M-L3: compat_adapter.h ServiceTableSource
     CompatAdapter = 6, // M-L7: compat_adapter.h
+    PluginHost = 7,    // M-L3: plugin_host.h (load/unload all plugins)
+    LifecycleHub = 8,  // M-L1: plugin_host.h (callback fan-out to sinks)
+    ServiceTableRegistrar = 9, // M-L3: compat_adapter.h (M-L2 registers 10, 19)
+    OwnerResolver = 10, // M-L3: plugin_host.h (plugin context -> owner)
 };
 
 enum class Availability : uint8_t {

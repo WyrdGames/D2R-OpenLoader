@@ -78,10 +78,32 @@
  *     game thread, after the last frame callback. The core may call host
  *     services from any thread, concurrently, from attach until detach
  *     returns.
+ *
+ *  7. Lifetimes. The core copies what it needs during ol_host_attach: the
+ *     ol_host_attach_info struct and every string it points to, the
+ *     ol_host_services struct and the ol_core_callbacks buffer need only live
+ *     until ol_host_attach returns. userData (and whatever the host services
+ *     use) and the whole range [moduleBase, moduleBase + moduleSize) must stay
+ *     valid and mapped until ol_host_detach returns.
+ *
+ *  8. Quiescence and patching. No thread may execute code of the hosted image
+ *     while ol_host_attach or ol_host_detach runs (the host starts the image
+ *     after attach returns and stops it before detach). Inside
+ *     [moduleBase, moduleBase + moduleSize) the core may change page
+ *     protections and write and later restore hook bytes, pointer slots and
+ *     import slots named by the verified manifest; it restores the original
+ *     bytes and protections before ol_host_detach returns.
  */
 
-#ifndef OPENLOADER_HOST_ATTACH_H
-#define OPENLOADER_HOST_ATTACH_H
+/* The Wave 0 draft header used the guard OPENLOADER_HOST_ATTACH_H and has a
+ * different ol_host_attach_info layout. Seeing both in one translation unit
+ * is always a build error, never a silent mix. */
+#if defined(OPENLOADER_HOST_ATTACH_H)
+#  error "the Wave 0 draft attach.h (core/attach/include) and the v1 <openloader/host/attach.h> (sdk/include) must not be mixed"
+#endif
+
+#ifndef OPENLOADER_SDK_HOST_ATTACH_H
+#define OPENLOADER_SDK_HOST_ATTACH_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -289,4 +311,4 @@ OL_HOST_API int32_t OL_CALL ol_host_detach(void) OL_NOEXCEPT;
 }
 #endif
 
-#endif /* OPENLOADER_HOST_ATTACH_H */
+#endif /* OPENLOADER_SDK_HOST_ATTACH_H */
