@@ -12,15 +12,10 @@
 
 ```mermaid
 flowchart TB
-    Host["Host Process<br/>(ol_fakehost.exe or compatible host)"]
-    Attach["Frozen MIT Host-Attach C ABI<br/>sdk/include/openloader/host/attach.h<br/>(moduleBase/Size, manifestPath, ol_host_services)"]
-
-    subgraph Core["OpenLoaderCore.dll (LGPL-3.0)"]
-        Boot["Boot & LifecycleHub<br/>(stage-1, ready, no_dialogs, callbacks)"]
-        Manifest["Schema-v2 ManifestStore<br/>(hash-only AND-mask + SHA-256,<br/>fail-closed on mismatch)"]
-        Hooks["Chained HookService<br/>(inline / IAT / ptr-table,<br/>before/after/replace, InFlightGate)"]
-        PluginHost["Plugin Host & Services<br/>(ordering, fault policy, workers,<br/>VFS, SharedEvent, PluginComm)"]
-        Compat["ABI 4 / ABI 5 CompatAdapter<br/>(single queryServiceEntry,<br/>OL-UNSUPPORTED reporting)"]
+    subgraph Plugins["Plugins & Mods"]
+        NativeP["Native OpenLoader Plugins"]
+        LegacyP["Existing ABI 4 / ABI 5 Plugins"]
+        LuaP["Lua Script Plugins"]
     end
 
     subgraph SDK["Public MIT SDK (sdk/include/openloader/)"]
@@ -29,29 +24,33 @@ flowchart TB
         Lua["openloader-lua + ServerPolicy<br/>(per-script hot-reload whitelist)"]
     end
 
-    subgraph Plugins["Plugins & Mods"]
-        NativeP["Native OpenLoader Plugins"]
-        LegacyP["Existing ABI 4 / ABI 5 Plugins"]
-        LuaP["Lua Script Plugins"]
+    subgraph Core["OpenLoaderCore.dll (LGPL-3.0)"]
+        Compat["ABI 4 / ABI 5 CompatAdapter<br/>(single queryServiceEntry,<br/>OL-UNSUPPORTED reporting)"]
+        PluginHost["Plugin Host & Services<br/>(ordering, fault policy, workers,<br/>VFS, SharedEvent, PluginComm)"]
+        Hooks["Chained HookService<br/>(inline / IAT / ptr-table,<br/>before/after/replace, InFlightGate)"]
+        Manifest["Schema-v2 ManifestStore<br/>(hash-only AND-mask + SHA-256,<br/>fail-closed on mismatch)"]
+        Boot["Boot & LifecycleHub<br/>(stage-1, ready, no_dialogs, callbacks)"]
     end
 
+    Attach["Frozen MIT Host-Attach C ABI<br/>sdk/include/openloader/host/attach.h<br/>(moduleBase/Size, manifestPath, ol_host_services)"]
+    Game["Game"]
     D2RGS["d2rgs / arcane-protocol<br/>(TCP/IP Direct Join + 0xd0 handshake)"]
 
-    Host -->|"ol_host_attach / callbacks / ol_host_detach"| Attach
-    Attach --> Boot
-    Boot --> Manifest
-    Manifest --> Hooks
-    Boot --> PluginHost
-    Hooks --> PluginHost
-    PluginHost --> Compat
+    NativeP --> OpenAPI
+    LegacyP --> LegacySDK
+    LuaP --> Lua
+    Lua --> OpenAPI
 
-    PluginHost --> OpenAPI
-    Compat --> LegacySDK
-    OpenAPI --> Lua
+    OpenAPI --> PluginHost
+    LegacySDK --> Compat
+    Compat --> PluginHost
 
-    OpenAPI --> NativeP
-    LegacySDK --> LegacyP
-    Lua --> LuaP
+    PluginHost --> Hooks
+    PluginHost --> Boot
+    Hooks --> Manifest
+    Manifest --> Boot
+    Boot --> Attach
+    Attach -->|"ol_host_attach / callbacks / ol_host_detach"| Game
 
     PluginHost <-->|"client net + 0xd0"| D2RGS
 ```
@@ -72,9 +71,9 @@ flowchart TB
 |---|---|---|
 | **Wave 0 — Foundation & CI** | **Complete** | Public repo live; 3 GitHub Actions runners (`windows-msvc`, `ubuntu-linux-x6`, `ubuntu-attach`); automated scrubber (`310` tests), hash-only scanner (`41` tests), and lane ownership gate (`7` tests). |
 | **Wave 1 · Phase 1-MVP (Open Host)** | **Complete on `main`** | Frozen MIT `host/attach.h` v1; real composed `OpenLoaderCore.dll` (attach + boot + schema-v2 `ManifestStore` + `ThreadQueues` + chained `HookService` + plugin host + ABI 4/5 `CompatAdapter` + 7 MVP ServiceIds: Lifecycle `1`, Resource `2`, SharedEvent `9`, Diagnostics `10`, Thread `13`, Mutation `19`, PluginCommunication `21`); `M-FAKE` end-to-end test passing with real ABI 4 & ABI 5 SDK plugins. |
-| **Wave 1 · Phase 1-API (Open API v1 + `d2rgs`)** | **In Progress (`S1A`)** | Freezing public Open API v1 headers (`api.h`, `hooks.h`, `presentation.h`, `client_world.h`, `net.h`, `gameplay.h`, `research.h`), host backend headers (`S1B`), X6 gameplay contract (`S1G`), 8 implementation lanes (`d2rgs` TCP/IP Direct Join + `0xd0` handshake + vitals profiles, UI/overlay/input/localization, data/units/items, remaining ABI 4/5 services, C++20 OOP SDK + samples). |
+| **Wave 1 · Phase 1-API (Open API v1 + `d2rgs`)** | **In Progress (`S1A` merged; `S1B` & `S1G` active)** | Public Open API v1 MIT headers (`api.h`, `hooks.h`, `presentation.h`, `client_world.h`, `net.h`, `gameplay.h`, `research.h`) merged to `integration/w1` (PR #7); host backend seam & 9 design docs (`S1B`) and X6 gameplay 12-header SDK (`S1G`) in flight, unlocking 8 parallel implementation lanes (`d2rgs` TCP/IP Direct Join + `0xd0` handshake + vitals profiles, UI/overlay/input/localization, data/units/items, remaining ABI 4/5 services, C++20 OOP SDK + samples). |
 | **Wave 2 — Scripting & Extended Client** | **Planned** | `openloader-lua` + `ServerPolicy` (per-script hot-reload whitelist, Ed25519 verification, `d2rgs` admin unlock, zero external key server), WebSockets, chat tabs, item links, extended UI. |
-| **Clean-Room Core-Compat & Open Mapper** | **In Progress (Specs)** | Strict two-team clean-room specifications for open core-compat groups and a generic PE64 mapper/launcher. |
+| **Clean-Room Core-Compat & Open Mapper** | **In Progress (17/17 specs passed; 16/16 impl lanes active/merged)** | All 17 clean-room specifications (Groups 01–15 + Excel compiler formats + Open PE64 Mapper) passed dual-gate review and published to `integration/cr`; `CR-SEAM` (PR #8) and Group 13 `world` (PR #9) merged; Open PE64 Mapper (PR #10) and Group 02 `pluginsdk` (PR #11) review-PASSED; Groups 03 & 08 PRs (#12, #13) in review; remaining 11 groups actively building in parallel. |
 | **Wave 3 — Packaging & Release** | **Planned** | Reproducible builds (`/PDBALTPATH`), signed Windows release artifacts, `release.yml`. |
 
 ---
