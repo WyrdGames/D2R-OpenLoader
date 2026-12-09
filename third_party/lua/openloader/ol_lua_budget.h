@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: MIT
- * OpenLoader local patch to Lua 5.4.7 (third_party/lua/README.md): the pattern
- * matcher of lstrlib.c reports its work so the embedder can charge it against a
- * CPU budget. Lua is compiled as C++ here, so this has C++ linkage on both sides.
+ * OpenLoader local patch to Lua 5.4.7 (third_party/lua/README.md): the places of
+ * the core and the string library that do work proportional to their operands
+ * in one step (one VM instruction or one C call) report that work, so the
+ * embedder can charge it against a CPU budget. Lua is compiled as C++ here, so
+ * this has C++ linkage on both sides.
  *
- * ol_lua_match_charge, when set, is called every OL_LUA_MATCH_SLICE matcher steps
- * (a step is one entry of the matcher loop or one repetition scanned) with the
- * number of steps done. It may raise a Lua error (luaL_error) to stop the match;
- * the matcher holds no resources, so unwinding from it is safe. */
+ * ol_lua_charge, when set, is called with the work done or about to be done, in
+ * units of about one VM instruction. It may raise a Lua error (lua_error) to stop
+ * the script: every call site is one where an error can already be raised
+ * (inside Protect in lvm.c, or where the operation has changed no state yet).
+ * NULL (the default) leaves upstream behaviour unchanged. */
 #ifndef OL_LUA_BUDGET_H
 #define OL_LUA_BUDGET_H
 
@@ -14,8 +17,17 @@
 
 struct lua_State;
 
-#define OL_LUA_MATCH_SLICE 256u
+extern void (*ol_lua_charge)(struct lua_State* L, size_t units);
 
-extern void (*ol_lua_match_charge)(struct lua_State* L, size_t steps);
+/* Matcher steps are charged in slices of this many. */
+#define OL_LUA_MATCH_SLICE 256u
+/* Bytes of string work per unit. */
+#define OL_LUA_BYTES_PER_UNIT 4u
+/* Value moves (varargs, results, list stores) below this count are free. */
+#define OL_LUA_FREE_VALUES 32
+
+#define OL_LUA_CHARGE(L, units) \
+  ((ol_lua_charge != NULL) ? ol_lua_charge((L), (size_t)(units)) : (void)0)
+#define OL_LUA_BYTES(n) ((size_t)(n) / OL_LUA_BYTES_PER_UNIT)
 
 #endif

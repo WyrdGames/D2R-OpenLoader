@@ -227,12 +227,23 @@ bool ScriptHost::build() {
     lua_getfield(L, -1, "string");
     lua_pushnil(L);
     lua_setfield(L, -2, "dump");
-    /* C string work is charged to the instruction budget (lua_vm.hpp); strings'
-     * metatable indexes this same table, so method calls are charged too. */
-    LuaVm::chargeStringLibrary(L, -1);
     lua_pop(L, 1);
-    lua_getfield(L, -1, "table");
-    LuaVm::chargeFunction(L, -1, "concat");
+    /* Every C function a script can reach is charged to the instruction budget
+     * (lua_vm.hpp); the Lua core charges its own operand-sized work. pcall and
+     * the coroutine library stay unwrapped: a C wrapper would stop yields across
+     * them, and their own work is O(1) (values they move are charged by the
+     * core). Strings' metatable indexes the same string table. */
+    LuaVm::chargeLibrary(L, -1, "base", {"pcall"});
+    for (const char* lib : {"string", "table", "math", "utf8"}) {
+        lua_getfield(L, -1, lib);
+        LuaVm::chargeLibrary(L, -1, lib);
+        lua_pop(L, 1);
+    }
+    lua_pushliteral(L, "");
+    if (lua_getmetatable(L, -1)) {
+        LuaVm::chargeLibrary(L, -1, "string"); /* __add and the other coercions */
+        lua_pop(L, 1);
+    }
     lua_pop(L, 1);
 
     /* ol: mirrors the OOP SDK. */
@@ -247,6 +258,7 @@ bool ScriptHost::build() {
     setInt(L, "LOG_INFO", 2);
     setInt(L, "LOG_WARN", 3);
     setInt(L, "LOG_ERROR", 4);
+    LuaVm::chargeLibrary(L, -1, "host");
     lua_setfield(L, -2, "core");
     lua_createtable(L, 0, 8);
     setFn(L, "lua_policy", olLuaPolicy);
@@ -255,13 +267,30 @@ bool ScriptHost::build() {
     setInt(L, "LUA_POLICY_UNVERIFIED", OL_LUA_POLICY_UNVERIFIED);
     setInt(L, "LUA_POLICY_VERIFIED", OL_LUA_POLICY_VERIFIED);
     setInt(L, "LUA_POLICY_TRUSTED", OL_LUA_POLICY_TRUSTED);
+    LuaVm::chargeLibrary(L, -1, "host");
     lua_setfield(L, -2, "net");
     lua_createtable(L, 0, 1);
     setFn(L, "on", olEventsOn);
+    LuaVm::chargeLibrary(L, -1, "host");
     lua_setfield(L, -2, "events");
     lua_setfield(L, -2, "ol");
     lua_pop(L, 1);
     return true;
+}
+
+std::vector<std::string> ScriptHost::unchargedFunctions() const {
+    lua_State* L = vm_->state();
+    std::vector<std::string> out;
+    lua_pushglobaltable(L);
+    for (const auto& u : LuaVm::unchargedFrom(L, -1, "")) out.push_back(u.path);
+    lua_pop(L, 1);
+    lua_pushliteral(L, "");
+    if (lua_getmetatable(L, -1)) {
+        for (const auto& u : LuaVm::unchargedFrom(L, -1, "<string mt>")) out.push_back(u.path);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    return out;
 }
 
 void ScriptHost::line(const std::string& text) {

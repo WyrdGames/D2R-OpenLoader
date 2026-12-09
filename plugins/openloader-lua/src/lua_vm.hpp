@@ -13,9 +13,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace openloader::lua {
 
@@ -73,26 +75,55 @@ public:
      * ordinary (budgeted) call. */
     static int protectedXpcall(lua_State* L);
 
-    /* Work done in C (string functions, the pattern matcher) never reaches the
-     * count hook; it is charged here instead, in instruction units. Raises the
-     * budget error when the running call's budget is spent. No effect outside a
-     * call. */
+    /* Work done in C never reaches the count hook. It is charged here instead,
+     * in instruction units: by the patched Lua core and string library
+     * (third_party/lua/openloader/ol_lua_budget.h) and by the wrappers below.
+     * Raises the budget error when the running call's budget is spent. No
+     * effect outside a call. */
     static void charge(lua_State* L, uint64_t units);
     /* Bytes of string work per instruction unit. */
     static constexpr uint64_t kBytesPerUnit = 4;
-    /* Replaces every function of the table at tableIndex (a string library) by
-     * a wrapper that charges the bytes of its string arguments before the call
-     * and of its string results after it (string.rep also its planned output
-     * up front). With table.concat, the same for one named function. */
-    static void chargeStringLibrary(lua_State* L, int tableIndex);
-    static void chargeFunction(lua_State* L, int tableIndex, const char* name);
+
+    /* How a wrapped C function is charged before (and after) it runs. */
+    enum class Charge : int {
+        Flat,    /* one unit: O(1) functions */
+        Bytes,   /* the bytes of its string arguments, then of its string results */
+        Rep,     /* string.rep: Bytes plus the copies it is about to make */
+        Move,    /* table.move: Bytes plus e - f + 1 */
+        Shift,   /* table.insert, table.remove: plus #t */
+        Unpack,  /* table.unpack: plus j - i + 1 */
+        Sort,    /* table.sort: plus n * (log2 n + 1) */
+        Concat,  /* table.concat: Bytes plus j - i + 1 */
+        Collect, /* collectgarbage: the heap size, except for "count" and "isrunning" */
+    };
+    /* Replaces every C function field of the table at tableIndex by its charged
+     * wrapper. `library` names the table ("base", "string", "table", "math",
+     * "utf8", or anything else for host bindings) and picks each function's
+     * Charge; names in `skip` stay as they are. */
+    static void chargeLibrary(lua_State* L, int tableIndex, std::string_view library,
+                              std::initializer_list<std::string_view> skip = {});
+    /* Replaces the function on top of the stack by its charged wrapper. */
+    static void wrapTop(lua_State* L, Charge kind);
+    /* The value at index is a charged wrapper. */
+    [[nodiscard]] static bool isCharged(lua_State* L, int index);
+    [[nodiscard]] static Charge chargeFor(std::string_view library, std::string_view name) noexcept;
+
+    /* Every C function reachable from the value at index through table fields
+     * and metatables (raw, ignoring __metatable locks) that is not a charged
+     * wrapper, with the path it was found at ("string.find", "<mt>.__len"). For
+     * the coverage audit in the contract tests. */
+    struct Uncharged {
+        std::string path;
+        lua_CFunction fn;
+    };
+    [[nodiscard]] static std::vector<Uncharged> unchargedFrom(lua_State* L, int index, const std::string& root);
 
 private:
     LuaVm() = default;
     static void* alloc(void* ud, void* ptr, size_t osize, size_t nsize) noexcept;
     static void hook(lua_State* L, lua_Debug* ar);
     [[noreturn]] static void exhaust(LuaVm* vm, lua_State* L);
-    static void matchCharge(lua_State* L, size_t steps);
+    static void coreCharge(lua_State* L, size_t units);
     static std::string errorText(lua_State* L, int index);
 
     lua_State* L_ = nullptr;

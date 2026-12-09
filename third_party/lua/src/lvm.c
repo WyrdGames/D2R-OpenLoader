@@ -30,6 +30,11 @@
 #include "ltm.h"
 #include "lvm.h"
 
+#include "ol_lua_budget.h"  /* OpenLoader local patch (README.md) */
+
+/* OpenLoader local patch: the budget cost of a string operand (0 otherwise). */
+#define ol_strcost(o)	(ttisstring(o) ? OL_LUA_BYTES(tsslen(tsvalue(o))) : 0)
+
 
 /*
 ** By default, use jump tables in the main interpreter loop on gcc
@@ -209,6 +214,9 @@ static int forprep (lua_State *L, StkId ra) {
   TValue *pinit = s2v(ra);
   TValue *plimit = s2v(ra + 1);
   TValue *pstep = s2v(ra + 2);
+  /* OpenLoader local patch: string operands are converted in C */
+  if (ttisstring(pinit) || ttisstring(plimit) || ttisstring(pstep))
+    OL_LUA_CHARGE(L, ol_strcost(pinit) + ol_strcost(plimit) + ol_strcost(pstep));
   if (ttisinteger(pinit) && ttisinteger(pstep)) { /* integer loop? */
     lua_Integer init = ivalue(pinit);
     lua_Integer step = ivalue(pstep);
@@ -291,6 +299,8 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
   int loop;  /* counter to avoid infinite loops */
   const TValue *tm;  /* metamethod */
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
+    if (loop > 0)  /* OpenLoader local patch: each further step of a chain */
+      OL_LUA_CHARGE(L, 1 + (ttislngstring(key) ? ol_strcost(key) : 0));
     if (slot == NULL) {  /* 't' is not a table? */
       lua_assert(!ttistable(t));
       tm = luaT_gettmbyobj(L, t, TM_INDEX);
@@ -333,6 +343,8 @@ void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                      TValue *val, const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
+    if (loop > 0)  /* OpenLoader local patch: each further step of a chain */
+      OL_LUA_CHARGE(L, 1 + (ttislngstring(key) ? ol_strcost(key) : 0));
     const TValue *tm;  /* '__newindex' metamethod */
     if (slot != NULL) {  /* is 't' a table? */
       Table *h = hvalue(t);  /* save 't' table */
@@ -523,8 +535,10 @@ l_sinline int LEnum (const TValue *l, const TValue *r) {
 */
 static int lessthanothers (lua_State *L, const TValue *l, const TValue *r) {
   lua_assert(!ttisnumber(l) || !ttisnumber(r));
-  if (ttisstring(l) && ttisstring(r))  /* both are strings? */
+  if (ttisstring(l) && ttisstring(r)) {  /* both are strings? */
+    OL_LUA_CHARGE(L, ol_strcost(l) + ol_strcost(r));  /* OpenLoader local patch */
     return l_strcmp(tsvalue(l), tsvalue(r)) < 0;
+  }
   else
     return luaT_callorderTM(L, l, r, TM_LT);
 }
@@ -545,8 +559,10 @@ int luaV_lessthan (lua_State *L, const TValue *l, const TValue *r) {
 */
 static int lessequalothers (lua_State *L, const TValue *l, const TValue *r) {
   lua_assert(!ttisnumber(l) || !ttisnumber(r));
-  if (ttisstring(l) && ttisstring(r))  /* both are strings? */
+  if (ttisstring(l) && ttisstring(r)) {  /* both are strings? */
+    OL_LUA_CHARGE(L, ol_strcost(l) + ol_strcost(r));  /* OpenLoader local patch */
     return l_strcmp(tsvalue(l), tsvalue(r)) <= 0;
+  }
   else
     return luaT_callorderTM(L, l, r, TM_LE);
 }
@@ -589,7 +605,12 @@ int luaV_equalobj (lua_State *L, const TValue *t1, const TValue *t2) {
     case LUA_VLIGHTUSERDATA: return pvalue(t1) == pvalue(t2);
     case LUA_VLCF: return fvalue(t1) == fvalue(t2);
     case LUA_VSHRSTR: return eqshrstr(tsvalue(t1), tsvalue(t2));
-    case LUA_VLNGSTR: return luaS_eqlngstr(tsvalue(t1), tsvalue(t2));
+    case LUA_VLNGSTR:
+      /* OpenLoader local patch: a byte comparison of equal-length strings */
+      if (L != NULL && tsvalue(t1) != tsvalue(t2) &&
+          tsvalue(t1)->u.lnglen == tsvalue(t2)->u.lnglen)
+        OL_LUA_CHARGE(L, ol_strcost(t1));
+      return luaS_eqlngstr(tsvalue(t1), tsvalue(t2));
     case LUA_VUSERDATA: {
       if (uvalue(t1) == uvalue(t2)) return 1;
       else if (L == NULL) return 0;
@@ -673,6 +694,8 @@ void luaV_concat (lua_State *L, int total) {
         ts = luaS_newlstr(L, buff, tl);
       }
       else {  /* long string; copy strings directly to final result */
+        if (tl >= 256)  /* OpenLoader local patch */
+          OL_LUA_CHARGE(L, OL_LUA_BYTES(tl));
         ts = luaS_createlngstrobj(L, tl);
         copy2buff(top, n, getlngstr(ts));
       }
@@ -1265,6 +1288,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         TValue *rb = vRB(i);
         TValue *rc = vRC(i);
         lua_Unsigned n;
+        if (ttislngstring(rc))  /* OpenLoader local patch: hashed and compared */
+          Protect(OL_LUA_CHARGE(L, ol_strcost(rc)));
         if (ttisinteger(rc)  /* fast track for integers? */
             ? (cast_void(n = ivalue(rc)), luaV_fastgeti(L, rb, n, slot))
             : luaV_fastget(L, rb, rc, slot, luaH_get)) {
@@ -1321,6 +1346,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         TValue *rb = vRB(i);  /* key (table is in 'ra') */
         TValue *rc = RKC(i);  /* value */
         lua_Unsigned n;
+        if (ttislngstring(rb))  /* OpenLoader local patch: hashed and compared */
+          Protect(OL_LUA_CHARGE(L, ol_strcost(rb)));
         if (ttisinteger(rb)  /* fast track for integers? */
             ? (cast_void(n = ivalue(rb)), luaV_fastgeti(L, s2v(ra), n, slot))
             : luaV_fastget(L, s2v(ra), rb, slot, luaH_get)) {
@@ -1383,6 +1410,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         TValue *rb = vRB(i);
         TValue *rc = RKC(i);
         TString *key = tsvalue(rc);  /* key must be a string */
+        if (ttislngstring(rc))  /* OpenLoader local patch: hashed and compared */
+          Protect(OL_LUA_CHARGE(L, ol_strcost(rc)));
         setobj2s(L, ra + 1, rb);
         if (luaV_fastget(L, rb, key, slot, luaH_getstr)) {
           setobj2s(L, ra, slot);
@@ -1620,7 +1649,10 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         StkId ra = RA(i);
         TValue *rb = KB(i);
         /* basic types do not use '__eq'; we can use raw equality */
-        int cond = luaV_rawequalobj(s2v(ra), rb);
+        int cond;
+        if (ttislngstring(rb) && ttislngstring(s2v(ra)))  /* OpenLoader local patch */
+          Protect(OL_LUA_CHARGE(L, ol_strcost(rb)));
+        cond = luaV_rawequalobj(s2v(ra), rb);
         docondjump();
         vmbreak;
       }
@@ -1851,6 +1883,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           n = cast_int(L->top.p - ra) - 1;  /* get up to the top */
         else
           L->top.p = ci->top.p;  /* correct top in case of emergency GC */
+        if (n > OL_LUA_FREE_VALUES)  /* OpenLoader local patch */
+          Protect(OL_LUA_CHARGE(L, n));
         last += n;
         if (TESTARG_k(i)) {
           last += GETARG_Ax(*pc) * (MAXARG_C + 1);

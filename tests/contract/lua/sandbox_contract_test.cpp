@@ -331,7 +331,7 @@ void test_c_string_work_is_budgeted() {
         "local s = string.rep('a', 65536) while true do pcall(string.find, s, 'a*a*a*b') end",
         "local s = string.rep('a', 60000) for i = 1, 1e6 do s:gsub('a-b', 'x') end",
         "local s = string.rep('ab', 30000) for i = 1, 1e6 do for w in s:gmatch('a.-b') do end end",
-        "string.rep('', 1 << 53)",
+        "string.rep('x', 1 << 53)",
         "local s = string.rep('x', 65536) for i = 1, 1e6 do local t = { s, s } table.concat(t) end",
         "local s = string.rep('a', 65536) for i = 1, 1e6 do s:reverse() s:lower() s:byte(1, 64) "
         "string.format('%s', s) end",
@@ -368,6 +368,103 @@ void test_c_string_work_is_budgeted() {
         return { r = n == 200 and string.rep('ab', 3, ',') == 'ab,ab,ab' })")));
 }
 
+/* A payload must stop at the budget (default limits) in well under a second. */
+void expectBudgetStop(const char* payload, int index) {
+    FakeHost h;
+    auto sb = make(h);
+    const std::string name = "stop" + std::to_string(index);
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool applied = sb->apply(module(name, std::string(payload) + "\nreturn {}"));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0).count();
+    CHECK(!applied);
+    CHECK(sb->moduleDisabled(name));
+    const bool budget = h.logsContaining("module=" + name + " reason=instruction_budget") == 1;
+    CHECK(budget);
+    CHECK(ms < 1000);
+    if (!budget || ms >= 1000) {
+        std::fprintf(stderr, "payload %d (%lld ms): %s\n", index, (long long)ms, payload);
+        for (const auto& l : h.logs) std::fprintf(stderr, "  log: %s\n", l.c_str());
+    }
+}
+
+/* Round 2 of the review: the C library and the Lua core charge all work that
+ * grows with an operand, not only the string functions. */
+void test_c_library_and_core_work_is_budgeted() {
+    static const char* const kPayloads[] = {
+        /* reported */
+        "table.move({}, 1, 1 << 40, 1)",
+        "local t = {} for i = 1, 1e5 do t[i] = i end "
+        "for i = 1, 1e6 do table.insert(t, 1, 0) table.remove(t, 1) end",
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do utf8.len(s) end",
+        "local s = string.rep('(', 65536) for i = 1, 1e6 do string.find(s, '%b()') end",
+        "string.rep('x', 2^53)",
+        "string.rep('x', '9007199254740992')",
+        /* the rest of the audit: library functions */
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do utf8.offset(s, -1) end",
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do pcall(utf8.codepoint, s, 1, -1) end",
+        "local s = string.rep('1', 1 << 20) for i = 1, 1e6 do tonumber(s) end",
+        "local t = {} for i = 1, 1e5 do t[i] = '' end for i = 1, 1e6 do table.concat(t) end",
+        "table.unpack({}, 1, 1e8)",
+        "local t = {} for i = 1, 1e5 do t[i] = (i * 7919) % 100003 end for i = 1, 1e6 do table.sort(t) end",
+        "local s = string.rep('a', 65536) local p = string.rep('a', 500) .. 'b' "
+        "for i = 1, 1e6 do string.find(s, p, 1, true) end",
+        "local s = string.rep('a', 60000) local p = '[' .. string.rep('b', 500) .. ']' "
+        "for i = 1, 1e6 do s:find(p) end",
+        "local s = string.rep('ab', 30000) for i = 1, 1e6 do s:find('(a)%1') end",
+        /* the rest of the audit: the Lua core */
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do local x = s .. 'b' end",
+        "local a = string.rep('a', 1 << 20) local b = a:upper():lower() for i = 1, 1e6 do local x = a == b end",
+        "local a = string.rep('a', 1 << 20) local b = a:upper():lower() for i = 1, 1e6 do local x = a < b end",
+        "local a = string.rep('a', 1 << 20) local b = a:upper():lower() local t = { [a] = 1 } "
+        "for i = 1, 1e6 do local x = t[b] end",
+        "local s = string.rep('1', 1 << 20) for i = 1, 1e6 do local x = s + 0 end",
+        "local s = string.rep('1', 1 << 20) for i = 1, 1e6 do for j = 1, s do break end end",
+        "local t = {} for i = 1, 20000 do t[i] = i end "
+        "local function f(...) for i = 1, 1e6 do local n = select('#', ...) end end f(table.unpack(t))",
+        "local t = {} for i = 1, 100000 do t[i] = i end "
+        "local function f(...) return ... end for i = 1, 1e6 do f(table.unpack(t, 1, 1000)) end",
+        "local t = {} for i = 1, 1900 do t = setmetatable({}, { __index = t }) end "
+        "for i = 1, 1e6 do local x = t.missing end",
+        "local t = {} for i = 1, 1 << 15 do t['k' .. i] = i end for i = 2, 1 << 15 do t['k' .. i] = nil end "
+        "for i = 1, 1e6 do next(t, 'k1') end",
+        "local t = {} for i = 1, (1 << 15) - 1 do t[-i] = i end for i = 1, 1e6 do t[i] = 1 t[i] = nil end",
+    };
+    int i = 0;
+    for (const char* payload : kPayloads) expectBudgetStop(payload, i++);
+
+    /* A long string constant compared in a loop (OP_EQK). */
+    std::string eqk = "local s = string.rep('q', 30000) for i = 1, 1e6 do if s == '" + std::string(30000, 'q') +
+                      "' then end end";
+    expectBudgetStop(eqk.c_str(), i++);
+
+    /* Empty copies cost nothing and answer at once, as any count. */
+    FakeHost h;
+    auto sb = make(h);
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(isTrue(eval(*sb, R"(
+        local a = string.rep('', 2^53)
+        local b = string.rep('', '9007199254740992')
+        local c = string.rep('', 2^53, '')
+        local ok = pcall(string.rep, '', 1.5)
+        return { r = a == '' and b == '' and c == '' and not ok and string.rep('ab', 2, '-') == 'ab-ab' })")));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1000));
+}
+
+/* Every C function a pushed module can reach is a charged wrapper, apart from
+ * the read-only proxies' own O(1) metamethods. */
+void test_charge_coverage_audit() {
+    FakeHost h;
+    auto sb = make(h);
+    CHECK(sb->apply(module("handles", "return { h = ui.overlay('x'), m = math, s = string }")));
+    const auto uncharged = sb->unchargedFunctions();
+    for (const std::string& p : uncharged) std::fprintf(stderr, "uncharged: %s\n", p.c_str());
+    CHECK(uncharged.empty());
+    /* The audit does see the libraries (it is not vacuous). */
+    CHECK(isTrue(eval(*sb, "return { r = type(string.find) == 'function' and type(utf8.len) == 'function' "
+                           "and type(table.move) == 'function' and type(math.floor) == 'function' }")));
+}
+
 int main(int argc, char** argv) {
     static const Case cases[] = {
         {"dangerous_globals_absent", test_dangerous_globals_absent},
@@ -383,6 +480,8 @@ int main(int argc, char** argv) {
         {"lifetime", test_lifetime},
         {"syntax_error_logged_once", test_syntax_error_logged_once},
         {"c_string_work_is_budgeted", test_c_string_work_is_budgeted},
+        {"c_library_and_core_work_is_budgeted", test_c_library_and_core_work_is_budgeted},
+        {"charge_coverage_audit", test_charge_coverage_audit},
     };
     return runCases(cases, argc, argv);
 }

@@ -217,9 +217,11 @@ int sbUiOverlay(lua_State* L) {
     lua_setfield(L, -2, "id");
     lua_pushinteger(L, (lua_Integer)id);
     lua_pushcclosure(L, ovText, 1);
+    LuaVm::wrapTop(L, LuaVm::Charge::Bytes);
     lua_setfield(L, -2, "text");
     lua_pushinteger(L, (lua_Integer)id);
     lua_pushcclosure(L, ovClear, 1);
+    LuaVm::wrapTop(L, LuaVm::Charge::Flat);
     lua_setfield(L, -2, "clear");
     pushProxy(L, -1);
     lua_remove(L, -2);
@@ -267,6 +269,7 @@ void setFn(lua_State* L, const char* name, lua_CFunction fn) {
 void pushBindingTable(lua_State* L, std::initializer_list<std::pair<const char*, lua_CFunction>> fns) {
     lua_createtable(L, 0, (int)fns.size());
     for (const auto& [n, f] : fns) setFn(L, n, f);
+    LuaVm::chargeLibrary(L, -1, "host");
     pushProxy(L, -1);
     lua_remove(L, -2);
 }
@@ -346,8 +349,10 @@ bool UiSandbox::build() {
         lua_insert(L, -2);
         lua_rawset(L, S2);
     }
-    /* C string work is charged to the instruction budget (lua_vm.hpp). */
-    LuaVm::chargeStringLibrary(L, S2);
+    /* Every C function a module can reach is charged to the instruction budget
+     * (lua_vm.hpp); the Lua core charges its own operand-sized work. */
+    LuaVm::chargeLibrary(L, B, "base");
+    LuaVm::chargeLibrary(L, S2, "string");
     pushProxy(L, S2);
     const int SP = lua_gettop(L);
     lua_pushvalue(L, SP);
@@ -359,15 +364,18 @@ bool UiSandbox::build() {
         lua_setfield(L, -2, "__index");
         lua_pushboolean(L, 0);
         lua_setfield(L, -2, "__metatable");
+        LuaVm::chargeLibrary(L, -1, "string"); /* __add and the other coercions */
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
 
-    LuaVm::chargeFunction(L, T, "concat");
+    LuaVm::chargeLibrary(L, T, "table");
     pushProxy(L, T);
     lua_setfield(L, B, "table");
+    LuaVm::chargeLibrary(L, M, "math");
     pushProxy(L, M);
     lua_setfield(L, B, "math");
+    LuaVm::chargeLibrary(L, U, "utf8");
     pushProxy(L, U);
     lua_setfield(L, B, "utf8");
 
@@ -396,6 +404,32 @@ bool UiSandbox::build() {
     lua_settop(L, 0);
     vm_->collect();
     return true;
+}
+
+std::vector<std::string> UiSandbox::unchargedFunctions() const {
+    lua_State* L = vm_->state();
+    std::vector<LuaVm::Uncharged> found;
+    auto add = [&](const std::string& root) {
+        auto f = LuaVm::unchargedFrom(L, -1, root);
+        found.insert(found.end(), f.begin(), f.end());
+        lua_pop(L, 1);
+    };
+    lua_rawgeti(L, LUA_REGISTRYINDEX, baseRef_);
+    add("");
+    lua_pushliteral(L, "");
+    if (lua_getmetatable(L, -1)) add("<string mt>");
+    lua_pop(L, 1);
+    for (const auto& [name, m] : modules_) {
+        if (m.resultRef == LUA_NOREF || m.resultRef == LUA_REFNIL) continue;
+        lua_rawgeti(L, LUA_REGISTRYINDEX, m.resultRef);
+        add("require('" + name + "')");
+    }
+    std::vector<std::string> out;
+    for (const auto& u : found) {
+        if (u.fn == roNewIndex || u.fn == roLen || u.fn == roPairs) continue;
+        out.push_back(u.path);
+    }
+    return out;
 }
 
 UiSandbox::~UiSandbox() {

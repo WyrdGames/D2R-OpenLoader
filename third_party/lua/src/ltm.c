@@ -24,6 +24,8 @@
 #include "ltm.h"
 #include "lvm.h"
 
+#include "ol_lua_budget.h"  /* OpenLoader local patch (README.md) */
+
 
 static const char udatatypename[] = "userdata";
 
@@ -258,6 +260,8 @@ void luaT_adjustvarargs (lua_State *L, int nfixparams, CallInfo *ci,
 void luaT_getvarargs (lua_State *L, CallInfo *ci, StkId where, int wanted) {
   int i;
   int nextra = ci->u.l.nextraargs;
+  if (nextra > OL_LUA_FREE_VALUES)  /* OpenLoader local patch */
+    OL_LUA_CHARGE(L, nextra);
   if (wanted < 0) {
     wanted = nextra;  /* get all extra arguments available */
     checkstackGCp(L, nextra, where);  /* ensure stack space */

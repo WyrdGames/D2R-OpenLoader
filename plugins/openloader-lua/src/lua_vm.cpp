@@ -62,8 +62,11 @@ void LuaVm::exhaust(LuaVm* vm, lua_State* L) {
      * error and loop: the next unprotected instruction raises it again. */
     lua_sethook(L, &LuaVm::hook, LUA_MASKCOUNT, 1);
     if (L != vm->L_) lua_sethook(vm->L_, &LuaVm::hook, LUA_MASKCOUNT, 1);
-    luaL_error(L, "instruction budget exceeded");
-    std::abort(); /* not reached: luaL_error does not return */
+    /* A literal, not luaL_error: formatting would concatenate, and concatenation
+     * is itself charged. */
+    lua_pushliteral(L, "instruction budget exceeded");
+    lua_error(L);
+    std::abort(); /* not reached: lua_error does not return */
 }
 
 void LuaVm::charge(lua_State* L, uint64_t units) {
@@ -76,71 +79,8 @@ void LuaVm::charge(lua_State* L, uint64_t units) {
     exhaust(vm, L);
 }
 
-void LuaVm::matchCharge(lua_State* L, size_t steps) {
-    charge(L, steps);
-}
-
-namespace {
-
-uint64_t stringBytes(lua_State* L, int from, int to) {
-    uint64_t bytes = 0;
-    for (int i = from; i <= to; ++i) {
-        if (lua_type(L, i) == LUA_TSTRING) bytes += lua_rawlen(L, i);
-    }
-    return bytes;
-}
-
-/* Upvalue 1: the original function; upvalue 2: true for string.rep. */
-int chargedCall(lua_State* L) {
-    const int n = lua_gettop(L);
-    uint64_t before = stringBytes(L, 1, n);
-    if (lua_toboolean(L, lua_upvalueindex(2)) && lua_type(L, 1) == LUA_TSTRING && lua_isinteger(L, 2)) {
-        /* string.rep(s, n [, sep]) loops n times even for an empty s: charge
-         * the copies it is about to make, one unit per copy at least. */
-        const lua_Integer count = lua_tointeger(L, 2);
-        if (count > 0) {
-            const uint64_t each = lua_rawlen(L, 1) + (lua_type(L, 3) == LUA_TSTRING ? lua_rawlen(L, 3) : 0);
-            const double planned = (double)count * (double)(each + LuaVm::kBytesPerUnit);
-            before += planned >= 1.8e19 ? UINT64_MAX / 2 : (uint64_t)planned;
-        }
-    }
-    LuaVm::charge(L, before / LuaVm::kBytesPerUnit);
-    lua_pushvalue(L, lua_upvalueindex(1));
-    lua_insert(L, 1);
-    lua_call(L, n, LUA_MULTRET);
-    const int results = lua_gettop(L);
-    LuaVm::charge(L, stringBytes(L, 1, results) / LuaVm::kBytesPerUnit);
-    return results;
-}
-
-void wrapField(lua_State* L, int table, const char* name) {
-    if (lua_getfield(L, table, name) != LUA_TFUNCTION) {
-        lua_pop(L, 1);
-        return;
-    }
-    lua_pushboolean(L, std::strcmp(name, "rep") == 0 ? 1 : 0);
-    lua_pushcclosure(L, chargedCall, 2);
-    lua_setfield(L, table, name);
-}
-
-}
-
-void LuaVm::chargeStringLibrary(lua_State* L, int tableIndex) {
-    tableIndex = lua_absindex(L, tableIndex);
-    std::vector<std::string> names;
-    lua_pushnil(L);
-    while (lua_next(L, tableIndex) != 0) {
-        if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TFUNCTION) {
-            std::string k = lua_tostring(L, -2);
-            if (k != "len") names.push_back(std::move(k)); /* len is O(1) */
-        }
-        lua_pop(L, 1);
-    }
-    for (const std::string& k : names) wrapField(L, tableIndex, k.c_str());
-}
-
-void LuaVm::chargeFunction(lua_State* L, int tableIndex, const char* name) {
-    wrapField(L, lua_absindex(L, tableIndex), name);
+void LuaVm::coreCharge(lua_State* L, size_t units) {
+    charge(L, units);
 }
 
 int LuaVm::protectedXpcall(lua_State* L) {
@@ -161,6 +101,226 @@ int LuaVm::protectedXpcall(lua_State* L) {
     return 2;
 }
 
+namespace {
+
+constexpr uint64_t kSaturated = UINT64_MAX / 4;
+
+uint64_t saturate(double units) {
+    return units >= (double)kSaturated ? kSaturated : units <= 0 ? 0 : (uint64_t)units;
+}
+
+uint64_t stringBytes(lua_State* L, int from, int to) {
+    uint64_t bytes = 0;
+    for (int i = from; i <= to; ++i) {
+        if (lua_type(L, i) == LUA_TSTRING) bytes += lua_rawlen(L, i);
+    }
+    return bytes;
+}
+
+/* An integer argument as luaL_checkinteger reads it (floats with an integer
+ * value and numeric strings too); `fallback` when absent or nil. */
+bool intArg(lua_State* L, int arg, lua_Integer fallback, lua_Integer& out) {
+    if (lua_isnoneornil(L, arg)) {
+        out = fallback;
+        return true;
+    }
+    int isnum = 0;
+    out = lua_tointegerx(L, arg, &isnum);
+    return isnum != 0;
+}
+
+/* #t as the library reads it (luaL_len, which may call __len), or 0 when the
+ * argument is not a table (the library then raises its own error). */
+lua_Integer lengthOf(lua_State* L, int arg) {
+    return lua_type(L, arg) == LUA_TTABLE ? luaL_len(L, arg) : 0;
+}
+
+uint64_t span(lua_Integer first, lua_Integer last) {
+    if (last < first) return 0;
+    const lua_Unsigned d = (lua_Unsigned)last - (lua_Unsigned)first;
+    return d >= kSaturated ? kSaturated : (uint64_t)d + 1;
+}
+
+int chargedCall(lua_State* L);
+
+/* Units charged before the call, beyond the bytes of the string arguments. A
+ * return of true means the call is answered without running the original. */
+bool precharge(lua_State* L, LuaVm::Charge kind, uint64_t& units) {
+    switch (kind) {
+    case LuaVm::Charge::Rep: {
+        lua_Integer n = 0;
+        if (!intArg(L, 2, 0, n) || n <= 0) return false;
+        const int t1 = lua_type(L, 1), t3 = lua_type(L, 3);
+        const bool strOk = t1 == LUA_TSTRING || t1 == LUA_TNUMBER;
+        const bool sepOk = t3 == LUA_TNONE || t3 == LUA_TNIL || t3 == LUA_TSTRING || t3 == LUA_TNUMBER;
+        if (!strOk || !sepOk) return false; /* the original raises its error */
+        size_t l = 0, lsep = 0;
+        lua_tolstring(L, 1, &l);
+        if (t3 == LUA_TSTRING || t3 == LUA_TNUMBER) lua_tolstring(L, 3, &lsep);
+        if (l == 0 && lsep == 0) {
+            /* n empty copies: upstream would loop n times to build "". */
+            lua_pushliteral(L, "");
+            return true;
+        }
+        units += saturate((double)n * (double)(l + lsep + LuaVm::kBytesPerUnit) / (double)LuaVm::kBytesPerUnit);
+        return false;
+    }
+    case LuaVm::Charge::Move: {
+        lua_Integer f = 0, e = 0;
+        if (intArg(L, 2, 0, f) && intArg(L, 3, 0, e)) units += span(f, e);
+        return false;
+    }
+    case LuaVm::Charge::Shift: {
+        const lua_Integer n = lengthOf(L, 1);
+        units += n > 0 ? (uint64_t)n : 0;
+        return false;
+    }
+    case LuaVm::Charge::Unpack:
+    case LuaVm::Charge::Concat: {
+        const int iArg = kind == LuaVm::Charge::Unpack ? 2 : 3;
+        lua_Integer i = 1, j = 0;
+        if (!intArg(L, iArg, 1, i)) return false;
+        if (lua_isnoneornil(L, iArg + 1)) j = lengthOf(L, 1);
+        else if (!intArg(L, iArg + 1, 0, j)) return false;
+        units += span(i, j);
+        return false;
+    }
+    case LuaVm::Charge::Sort: {
+        const lua_Integer n = lengthOf(L, 1);
+        if (n > 1) {
+            int bits = 0;
+            for (lua_Integer v = n; v > 0; v >>= 1) ++bits;
+            units += saturate((double)n * (double)(bits + 1));
+        }
+        return false;
+    }
+    case LuaVm::Charge::Collect: {
+        const char* opt = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : "collect";
+        if (std::strcmp(opt, "count") != 0 && std::strcmp(opt, "isrunning") != 0) {
+            LuaVm* vm = LuaVm::from(L);
+            if (vm != nullptr) units += vm->memoryUsed() / LuaVm::kBytesPerUnit;
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
+/* Upvalue 1: the original function; upvalue 2: its LuaVm::Charge. */
+int chargedCall(lua_State* L) {
+    const auto kind = static_cast<LuaVm::Charge>(lua_tointeger(L, lua_upvalueindex(2)));
+    const int n = lua_gettop(L);
+    const bool bytes = kind != LuaVm::Charge::Flat;
+    uint64_t units = 1 + (bytes ? stringBytes(L, 1, n) / LuaVm::kBytesPerUnit : 0);
+    if (precharge(L, kind, units)) {
+        LuaVm::charge(L, units);
+        return 1;
+    }
+    LuaVm::charge(L, units);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, n, LUA_MULTRET);
+    const int results = lua_gettop(L);
+    if (bytes) LuaVm::charge(L, stringBytes(L, 1, results) / LuaVm::kBytesPerUnit);
+    return results;
+}
+
+}
+
+LuaVm::Charge LuaVm::chargeFor(std::string_view library, std::string_view name) noexcept {
+    if (library == "string") {
+        if (name == "rep") return Charge::Rep;
+        if (name == "len") return Charge::Flat;
+        return Charge::Bytes;
+    }
+    if (library == "table") {
+        if (name == "move") return Charge::Move;
+        if (name == "insert" || name == "remove") return Charge::Shift;
+        if (name == "unpack") return Charge::Unpack;
+        if (name == "sort") return Charge::Sort;
+        if (name == "concat") return Charge::Concat;
+        return Charge::Bytes;
+    }
+    if (library == "base") {
+        static constexpr std::string_view kFlat[] = {"assert", "error", "getmetatable", "ipairs", "next",
+                                                     "pairs", "pcall", "rawlen", "select", "setmetatable",
+                                                     "type", "xpcall"};
+        for (std::string_view f : kFlat) {
+            if (name == f) return Charge::Flat;
+        }
+        if (name == "collectgarbage") return Charge::Collect;
+        return Charge::Bytes;
+    }
+    return Charge::Bytes; /* math, utf8 (string arguments are coerced or scanned), host bindings */
+}
+
+void LuaVm::wrapTop(lua_State* L, Charge kind) {
+    lua_pushinteger(L, static_cast<lua_Integer>(kind));
+    lua_pushcclosure(L, chargedCall, 2);
+}
+
+bool LuaVm::isCharged(lua_State* L, int index) {
+    return lua_tocfunction(L, index) == &chargedCall;
+}
+
+void LuaVm::chargeLibrary(lua_State* L, int tableIndex, std::string_view library,
+                          std::initializer_list<std::string_view> skip) {
+    tableIndex = lua_absindex(L, tableIndex);
+    std::vector<std::string> names;
+    lua_pushnil(L);
+    while (lua_next(L, tableIndex) != 0) {
+        if (lua_type(L, -2) == LUA_TSTRING && lua_iscfunction(L, -1) && !isCharged(L, -1)) {
+            std::string k = lua_tostring(L, -2);
+            bool skipped = false;
+            for (std::string_view s : skip) skipped = skipped || s == k;
+            if (!skipped) names.push_back(std::move(k));
+        }
+        lua_pop(L, 1);
+    }
+    for (const std::string& k : names) {
+        lua_getfield(L, tableIndex, k.c_str());
+        wrapTop(L, chargeFor(library, k));
+        lua_setfield(L, tableIndex, k.c_str());
+    }
+}
+
+namespace {
+
+void walk(lua_State* L, int idx, const std::string& path, std::vector<const void*>& seen,
+          std::vector<LuaVm::Uncharged>& out) {
+    idx = lua_absindex(L, idx);
+    if (lua_iscfunction(L, idx)) {
+        if (!LuaVm::isCharged(L, idx)) out.push_back({path, lua_tocfunction(L, idx)});
+        return;
+    }
+    if (lua_type(L, idx) != LUA_TTABLE) return;
+    const void* p = lua_topointer(L, idx);
+    for (const void* s : seen) {
+        if (s == p) return;
+    }
+    seen.push_back(p);
+    lua_pushnil(L);
+    while (lua_next(L, idx) != 0) {
+        std::string key = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "?";
+        walk(L, -1, path.empty() ? key : path + "." + key, seen, out);
+        lua_pop(L, 1);
+    }
+    if (lua_getmetatable(L, idx)) {
+        walk(L, -1, path + ".<mt>", seen, out);
+        lua_pop(L, 1);
+    }
+}
+
+}
+
+std::vector<LuaVm::Uncharged> LuaVm::unchargedFrom(lua_State* L, int index, const std::string& root) {
+    std::vector<Uncharged> out;
+    std::vector<const void*> seen;
+    walk(L, index, root, seen, out);
+    return out;
+}
+
 std::unique_ptr<LuaVm> LuaVm::create(const VmLimits& limits) {
     std::unique_ptr<LuaVm> vm(new LuaVm());
     vm->limit_ = limits.memoryBytes < kMinMemoryBytes ? kMinMemoryBytes : limits.memoryBytes;
@@ -171,7 +331,7 @@ std::unique_ptr<LuaVm> LuaVm::create(const VmLimits& limits) {
     vm->L_ = L;
     LuaVm* self = vm.get();
     std::memcpy(lua_getextraspace(L), &self, sizeof(self));
-    ol_lua_match_charge = &LuaVm::matchCharge; /* every VM is a LuaVm */
+    ol_lua_charge = &LuaVm::coreCharge; /* every VM is a LuaVm */
     return vm;
 }
 

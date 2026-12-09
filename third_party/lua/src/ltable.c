@@ -38,6 +38,8 @@
 #include "ltable.h"
 #include "lvm.h"
 
+#include "ol_lua_budget.h"  /* OpenLoader local patch (README.md) */
+
 
 /*
 ** MAXABITS is the largest integer such that MAXASIZE fits in an
@@ -348,9 +350,16 @@ static unsigned int findindex (lua_State *L, Table *t, TValue *key,
 
 int luaH_next (lua_State *L, Table *t, StkId key) {
   unsigned int asize = luaH_realasize(t);
-  unsigned int i = findindex(L, t, s2v(key), asize);  /* find original key */
+  unsigned int i;
+  unsigned int ol_from;  /* OpenLoader local patch: slots scanned are charged */
+  if (ttislngstring(s2v(key)))  /* OpenLoader local patch: key hashed, compared */
+    OL_LUA_CHARGE(L, OL_LUA_BYTES(tsslen(tsvalue(s2v(key)))));
+  i = findindex(L, t, s2v(key), asize);  /* find original key */
+  ol_from = i;
   for (; i < asize; i++) {  /* try first array part */
     if (!isempty(&t->array[i])) {  /* a non-empty entry? */
+      if (i - ol_from > OL_LUA_FREE_VALUES)  /* OpenLoader local patch */
+        OL_LUA_CHARGE(L, i - ol_from);
       setivalue(s2v(key), i + 1);
       setobj2s(L, key + 1, &t->array[i]);
       return 1;
@@ -359,11 +368,14 @@ int luaH_next (lua_State *L, Table *t, StkId key) {
   for (i -= asize; cast_int(i) < sizenode(t); i++) {  /* hash part */
     if (!isempty(gval(gnode(t, i)))) {  /* a non-empty entry? */
       Node *n = gnode(t, i);
+      if (i + asize - ol_from > OL_LUA_FREE_VALUES)  /* OpenLoader local patch */
+        OL_LUA_CHARGE(L, i + asize - ol_from);
       getnodekey(L, s2v(key), n);
       setobj2s(L, key + 1, gval(n));
       return 1;
     }
   }
+  OL_LUA_CHARGE(L, i + asize - ol_from);  /* OpenLoader local patch */
   return 0;  /* no more elements */
 }
 
@@ -601,6 +613,9 @@ static void rehash (lua_State *L, Table *t, const TValue *ek) {
   unsigned int nums[MAXABITS + 1];
   int i;
   int totaluse;
+  /* OpenLoader local patch: counting and reinsertion visit every slot; the
+     table is unchanged so far, so an error here is like a memory error */
+  OL_LUA_CHARGE(L, (size_t)luaH_realasize(t) + (size_t)sizenode(t));
   for (i = 0; i <= MAXABITS; i++) nums[i] = 0;  /* reset counts */
   setlimittosize(t);
   na = numusearray(t, nums);  /* count keys in array part */

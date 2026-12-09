@@ -33,6 +33,8 @@
 #include "lvm.h"
 #include "lzio.h"
 
+#include "ol_lua_budget.h"  /* OpenLoader local patch (README.md) */
+
 
 
 #define errorstatus(s)	((s) > LUA_YIELD)
@@ -484,6 +486,8 @@ l_sinline void moveresults (lua_State *L, StkId res, int nres, int wanted) {
 */
 void luaD_poscall (lua_State *L, CallInfo *ci, int nres) {
   int wanted = ci->nresults;
+  if (nres > OL_LUA_FREE_VALUES)  /* OpenLoader local patch */
+    OL_LUA_CHARGE(L, nres);
   if (l_unlikely(L->hookmask && !hastocloseCfunc(wanted)))
     rethook(L, ci, nres);
   /* move results to proper place */

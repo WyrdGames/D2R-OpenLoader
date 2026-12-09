@@ -109,6 +109,11 @@ public:
     [[nodiscard]] bool moduleDisabled(const std::string& name) const;
     [[nodiscard]] bool hasConstants(const std::string& name) const;
     [[nodiscard]] std::vector<std::string> modules() const;
+    /* Coverage audit: C functions a module can reach (the base, the string
+     * metatable, every held module's result) that are not charged to the
+     * budget, minus the read-only proxies' own metamethods (O(1), or iteration
+     * the Lua core charges). Empty when every entry point is charged. */
+    [[nodiscard]] std::vector<std::string> unchargedFunctions() const;
     /* A field of a module's returned table, read raw (no metamethods run). */
     [[nodiscard]] bool moduleField(const std::string& name, const std::string& key, SandboxValue& out) const;
     [[nodiscard]] size_t overlayCount() const noexcept;

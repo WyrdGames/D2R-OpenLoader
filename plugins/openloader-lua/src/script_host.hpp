@@ -102,6 +102,10 @@ public:
     [[nodiscard]] bool running(const std::string& name) const;
     [[nodiscard]] std::string runningSha(const std::string& name) const;
     [[nodiscard]] bool moduleField(const std::string& name, const std::string& key, SandboxValue& out) const;
+    /* Coverage audit: C functions reachable from the globals and the string
+     * metatable that are not charged to the budget (pcall and coroutine.* are
+     * left unwrapped on purpose, see build()). */
+    [[nodiscard]] std::vector<std::string> unchargedFunctions() const;
     [[nodiscard]] LuaVm& vm() noexcept { return *vm_; }
 
     /* Internal: used by the binding C functions. */

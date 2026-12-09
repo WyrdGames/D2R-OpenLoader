@@ -288,7 +288,19 @@ void test_c_string_work_is_budgeted() {
         "string.find(string.rep('a', 60000), '.-b')",
         "local s = string.rep('a', 60000) string.find(s, 'a*a*a*b')",
         "local s = string.rep('a', 65536) for i = 1, 1e6 do s:upper() end",
-        "string.rep('', 1 << 53)",
+        "string.rep('x', 1 << 53)",
+        "table.move({}, 1, 1 << 40, 1)",
+        "local t = {} for i = 1, 1e5 do t[i] = i end "
+        "for i = 1, 1e6 do table.insert(t, 1, 0) table.remove(t, 1) end",
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do utf8.len(s) end",
+        "local s = string.rep('(', 65536) for i = 1, 1e6 do string.find(s, '%b()') end",
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do local x = s .. 'b' end",
+        "local t = {} for i = 1, 1900 do t = setmetatable({}, { __index = t }) end "
+        "for i = 1, 1e6 do local x = t.missing end",
+        "local s = string.rep('a', 1 << 20) for i = 1, 1e6 do load(s) end",
+        "for i = 1, 1e6 do collectgarbage() end",
+        "local co = coroutine.wrap(function(...) while true do coroutine.yield(...) end end) "
+        "local t = {} for i = 1, 1000 do t[i] = i end for i = 1, 1e6 do co(table.unpack(t)) end",
     };
     size_t n = 0;
     for (const char* payload : kPayloads) {
@@ -296,6 +308,28 @@ void test_c_string_work_is_budgeted() {
         CHECK_EQ(r.logsContaining("stage=instruction_budget"), ++n);
         CHECK_EQ(r.field("hud", "version"), 1.0);
     }
+}
+
+/* Every C function a local script can reach is charged, except pcall and the
+ * coroutine library (a C wrapper would stop yields across them). Empty copies
+ * of string.rep answer at once. */
+void test_charge_coverage_audit() {
+    Rig r;
+    size_t wrappedOut = 0;
+    for (const std::string& p : r.host->unchargedFunctions()) {
+        const bool allowed = p == "pcall" || p.rfind("coroutine.", 0) == 0;
+        if (!allowed) std::fprintf(stderr, "uncharged: %s\n", p.c_str());
+        CHECK(allowed);
+        ++wrappedOut;
+    }
+    CHECK(wrappedOut >= 2); /* pcall and the coroutine functions are seen */
+    CHECK(r.host->load(src("probe", R"(
+        local co = coroutine.wrap(function(a) local b = coroutine.yield(a + 1) return b * 2 end)
+        local ok, y = pcall(function() return co(1) end)
+        return { r = (ok and y == 2 and co(5) == 10 and string.rep('', 2^53) == ''
+                      and string.rep('', '9007199254740992') == '') and 1 or 0 }
+    )")) == LoadResult::Loaded);
+    CHECK_EQ(r.field("probe", "r"), 1.0);
 }
 }
 
@@ -311,6 +345,7 @@ int main(int argc, char** argv) {
         {"files_and_detached_signature", test_files_and_detached_signature},
         {"ol_bindings_mirror_oop", test_ol_bindings_mirror_oop},
         {"c_string_work_is_budgeted", test_c_string_work_is_budgeted},
+        {"charge_coverage_audit", test_charge_coverage_audit},
     };
     return runCases(cases, argc, argv);
 }

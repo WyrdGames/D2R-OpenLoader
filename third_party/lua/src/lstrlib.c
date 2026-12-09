@@ -271,6 +271,7 @@ static int tonum (lua_State *L, int arg) {
   else {  /* check whether it is a numerical string */
     size_t len;
     const char *s = lua_tolstring(L, arg, &len);
+    if (s != NULL) OL_LUA_CHARGE(L, OL_LUA_BYTES(len));  /* OpenLoader local patch */
     return (s != NULL && lua_stringtonumber(L, s) == len + 1);
   }
 }
@@ -377,14 +378,12 @@ static const char *match (MatchState *ms, const char *s, const char *p);
 
 
 /* OpenLoader local patch: report matcher work to the embedder's budget. */
-void (*ol_lua_match_charge)(lua_State *L, size_t steps) = NULL;
-
 static void ol_match_steps (MatchState *ms, size_t n) {
   ms->ol_steps += n;
   if (l_unlikely(ms->ol_steps >= OL_LUA_MATCH_SLICE)) {
     size_t done = ms->ol_steps;
     ms->ol_steps = 0;
-    if (ol_lua_match_charge != NULL) ol_lua_match_charge(ms->L, done);
+    OL_LUA_CHARGE(ms->L, done);
   }
 }
 
@@ -492,7 +491,9 @@ static int singlematch (MatchState *ms, const char *s, const char *p,
     switch (*p) {
       case '.': return 1;  /* matches any char */
       case L_ESC: return match_class(c, uchar(*(p+1)));
-      case '[': return matchbracketclass(c, p, ep-1);
+      case '[':
+        ol_match_steps(ms, (size_t)(ep - p));  /* OpenLoader local patch */
+        return matchbracketclass(c, p, ep-1);
       default:  return (uchar(*p) == c);
     }
   }
@@ -508,12 +509,17 @@ static const char *matchbalance (MatchState *ms, const char *s,
     int b = *p;
     int e = *(p+1);
     int cont = 1;
+    const char *ol_start = s;  /* OpenLoader local patch */
     while (++s < ms->src_end) {
       if (*s == e) {
-        if (--cont == 0) return s+1;
+        if (--cont == 0) {
+          ol_match_steps(ms, (size_t)(s - ol_start));  /* OpenLoader local patch */
+          return s+1;
+        }
       }
       else if (*s == b) cont++;
     }
+    ol_match_steps(ms, (size_t)(s - ol_start));  /* OpenLoader local patch */
   }
   return NULL;  /* string ends out of balance */
 }
@@ -577,6 +583,7 @@ static const char *match_capture (MatchState *ms, const char *s, int l) {
   size_t len;
   l = check_capture(ms, l);
   len = ms->capture[l].len;
+  ol_match_steps(ms, OL_LUA_BYTES(len));  /* OpenLoader local patch */
   if ((size_t)(ms->src_end-s) >= len &&
       memcmp(ms->capture[l].init, s, len) == 0)
     return s+len;
@@ -688,16 +695,23 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
 
 
 
-static const char *lmemfind (const char *s1, size_t l1,
+static const char *lmemfind (lua_State *L,  /* OpenLoader local patch */
+                               const char *s1, size_t l1,
                                const char *s2, size_t l2) {
   if (l2 == 0) return s1;  /* empty strings are everywhere */
   else if (l2 > l1) return NULL;  /* avoids a negative 'l1' */
   else {
     const char *init;  /* to search for a '*s2' inside 's1' */
+    size_t ol_work = 0;  /* OpenLoader local patch: bytes scanned and compared */
     l2--;  /* 1st char will be checked by 'memchr' */
     l1 = l1-l2;  /* 's2' cannot be found after that */
     while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {
       init++;   /* 1st char is already checked */
+      ol_work += (size_t)(init - s1) + l2;  /* OpenLoader local patch */
+      if (ol_work >= OL_LUA_BYTES_PER_UNIT * OL_LUA_MATCH_SLICE) {  /* OpenLoader local patch */
+        OL_LUA_CHARGE(L, OL_LUA_BYTES(ol_work));
+        ol_work = 0;
+      }
       if (memcmp(init, s2+1, l2) == 0)
         return init-1;
       else {  /* correct 'l1' and 's1' to try again */
@@ -705,6 +719,7 @@ static const char *lmemfind (const char *s1, size_t l1,
         s1 = init;
       }
     }
+    OL_LUA_CHARGE(L, OL_LUA_BYTES(ol_work + l1));  /* OpenLoader local patch */
     return NULL;  /* not found */
   }
 }
@@ -801,7 +816,7 @@ static int str_find_aux (lua_State *L, int find) {
   /* explicit request or no special characters? */
   if (find && (lua_toboolean(L, 4) || nospecials(p, lp))) {
     /* do a plain search */
-    const char *s2 = lmemfind(s + init, ls - init, p, lp);
+    const char *s2 = lmemfind(L, s + init, ls - init, p, lp);  /* OpenLoader local patch */
     if (s2) {
       lua_pushinteger(L, (s2 - s) + 1);
       lua_pushinteger(L, (s2 - s) + lp);
