@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "olw_net.h"
 
+#include "olw_crypto.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace openloader::olnet {
@@ -119,6 +122,15 @@ std::vector<uint8_t> ManifestBuilder::build() const {
         olw_write_u16(data.data() + pos, D2EM_TAG_ENV);
         olw_write_u32(data.data() + pos + 2, 32);
         std::memcpy(data.data() + pos + D2EM_TLV_HDR, envHash_, 32);
+    }
+
+    /* CLIENT_CAPS TLV (v1.1, no digest group) */
+    if (clientCaps_ != 0) {
+        size_t pos = data.size();
+        data.resize(pos + D2EM_TLV_HDR + 4);
+        olw_write_u16(data.data() + pos, D2EM_TAG_CAPS);
+        olw_write_u32(data.data() + pos + 2, 4);
+        olw_write_u32(data.data() + pos + D2EM_TLV_HDR, clientCaps_);
     }
 
     /* GROUPS TLV */
@@ -252,6 +264,7 @@ void JoinSession::failProtocol(Deferred& work, ol_result result) noexcept {
     }
     accepted_ = false;
     resetFragments();
+    resetUiPush();
     deferClose(work);
     setState(work, OL_JOIN_FAILED, result);
 }
@@ -281,6 +294,7 @@ void JoinSession::requestJoin(const ol_direct_join_request* request) noexcept {
         accepted_ = false;
         handshake_ = {};
         policyState_ = {};
+        resetUiPush();
         factsVersion_ = 0;
         factsLastFrame_ = 0;
         factsAccepted_ = 0;
@@ -330,6 +344,7 @@ void JoinSession::leave() noexcept {
         if (s == OL_JOIN_IDLE || s == OL_JOIN_CLOSED || s == OL_JOIN_REFUSED || s == OL_JOIN_FAILED) return;
         accepted_ = false;
         resetFragments();
+        resetUiPush();
         deferClose(work);
         setState(work, OL_JOIN_CLOSED, OL_OK);
     }
@@ -362,6 +377,7 @@ void JoinSession::onHostState(uint32_t hostState, int32_t hostResult) noexcept {
             }
             accepted_ = false;
             resetFragments();
+            resetUiPush();
             setState(work, hostState == OL_NET_STATE_CLOSED ? OL_JOIN_CLOSED : OL_JOIN_FAILED, hostResult);
             break;
         default:
@@ -426,6 +442,9 @@ void JoinSession::onEnvelope(const uint8_t* data, uint32_t size) noexcept {
             break;
         case OL_NET_TYPE_FACTS:
             handleFacts(work, env.body, env.bodyLen);
+            break;
+        case OL_NET_TYPE_UI_UPDATE:
+            handleUiUpdate(work, env.body, env.bodyLen);
             break;
         default:
             break;
@@ -507,6 +526,7 @@ void JoinSession::handleAccept(Deferred& work, const uint8_t*, uint16_t bodyLen)
     handshake_.result.outcome = OL_HANDSHAKE_ACCEPTED;
     handshake_.complete = true;
     accepted_ = true;
+    resetUiPush(); /* the type 18 replay mark starts at 0 for each accept */
 
     uint32_t profile = offeredProfile_;
     wireProfile_.store(profile);
@@ -608,12 +628,38 @@ void JoinSession::handlePolicy(Deferred& work, const uint8_t* body, uint16_t bod
         return;
     }
 
+    /* v1.1: the extension block, its signatures and the local trust. A bad
+     * block is ignored (the v1 policy still applies) and never ends the join. */
+    std::shared_ptr<PolicySnapshot> snapshot;
+    try {
+        snapshot = std::make_shared<PolicySnapshot>();
+    } catch (...) {
+        ++envelopesDropped_;
+        return;
+    }
+    if (!buildPolicySnapshot(body, bodyLen, scriptStart, parsed.scriptCount, policyConfig_, *snapshot)) {
+        ++envelopesDropped_;
+        return;
+    }
+    if (snapshot->extStatus == PolicyExtStatus::Rejected) {
+        ++policyExtRejected_;
+        log(work, std::string("net.policy_ext rejected reason=") + (snapshot->extReason ? snapshot->extReason : "?") +
+                      " policyVersion=" + std::to_string(parsed.policyVersion));
+    } else if (snapshot->extStatus == PolicyExtStatus::Parsed && snapshot->ext.endpointsInvalid) {
+        log(work, "net.policy_ext endpoints_ignored reason=endpoints_invalid policyVersion=" +
+                      std::to_string(parsed.policyVersion));
+    }
+    if (snapshot->trustNote != nullptr) {
+        log(work, std::string("net.policy_ext untrusted reason=") + snapshot->trustNote +
+                      " policyVersion=" + std::to_string(parsed.policyVersion));
+    }
+
     ol_server_policy policy {};
     policy.structSize = sizeof(ol_server_policy);
-    /* Only wire-allowed bits are copied. VERIFIED / KEY_TRUSTED / ADMIN_UNLOCK
-     * are client-computed (signature check + local key pins) and never come
-     * from the server; without a local verifier they stay clear. */
-    policy.flags = OL_POLICY_PRESENT | (parsed.flags & kPolicyWireFlags);
+    /* Only wire-allowed bits are copied; VERIFIED / KEY_TRUSTED / EXT_* are
+     * client-computed (signatures + local key pins) and ADMIN_UNLOCK is
+     * reported only while honoured. */
+    policy.flags = (parsed.flags & kPolicyWireFlags) | snapshot->reportedFlags(nowUnix());
     policy.capabilities = parsed.capabilities;
     policy.policyVersion = parsed.policyVersion;
     policy.factsVersion = parsed.factsVersion;
@@ -627,7 +673,18 @@ void JoinSession::handlePolicy(Deferred& work, const uint8_t* body, uint16_t bod
     policyState_.present = true;
     policyState_.policy = policy;
     policyState_.scripts = std::move(scripts);
+    policyState_.snapshot = std::move(snapshot);
     factsVersion_ = parsed.factsVersion;
+
+    /* Section 3.7: a new policy discards any unfinished update; held content
+     * that no longer passes rules 3 and 4 is dropped from the accounting
+     * (openloader-lua unloads it on OL_EVENT_SERVER_POLICY). */
+    if (uiReassembler_.inFlight()) {
+        uiReassembler_.discard();
+        ++uiPushDropped_;
+        log(work, "net.ui_push dropped reason=new_policy");
+    }
+    uiHeld_.revalidate(policyState_.snapshot.get(), joinedNow(), policyConfig_, nowUnix());
 
     if (policyCallback_) {
         try {
@@ -713,6 +770,9 @@ void JoinSession::getServerPolicy(ol_server_policy* out) const noexcept {
     std::lock_guard lock(mutex_);
     if (policyState_.present) {
         *out = policyState_.policy;
+        /* ADMIN_UNLOCK lapses at notAfter: re-checked at every read. */
+        if (policyState_.snapshot)
+            out->flags = (out->flags & kPolicyWireFlags) | policyState_.snapshot->reportedFlags(nowUnix());
     } else {
         std::memset(out, 0, sizeof(ol_server_policy));
     }
@@ -761,6 +821,228 @@ uint64_t JoinSession::manifestsReceived() const noexcept {
 uint64_t JoinSession::manifestsRejected() const noexcept {
     std::lock_guard lock(mutex_);
     return manifestsRejected_;
+}
+
+/* ---- v1.1: configuration, policy extension, type 18 --------------------- */
+
+void JoinSession::setServerPolicyConfig(ServerPolicyConfig config) noexcept {
+    std::lock_guard lock(mutex_);
+    policyConfig_ = std::move(config);
+    if (policyState_.snapshot) {
+        try {
+            auto copy = std::make_shared<PolicySnapshot>(*policyState_.snapshot);
+            refreshKeyTrust(*copy, policyConfig_);
+            policyState_.policy.flags = (policyState_.policy.flags & kPolicyWireFlags) | copy->reportedFlags(nowUnix());
+            policyState_.snapshot = std::move(copy);
+        } catch (...) {
+        }
+    }
+}
+
+void JoinSession::setClocks(std::function<uint64_t()> unixSeconds, std::function<uint64_t()> monotonicMs) noexcept {
+    std::lock_guard lock(mutex_);
+    unixClock_ = std::move(unixSeconds);
+    monoClock_ = std::move(monotonicMs);
+}
+
+void JoinSession::setUiPushCallback(UiPushCallback cb) noexcept {
+    std::lock_guard lock(mutex_);
+    uiPushCallback_ = std::move(cb);
+}
+
+void JoinSession::setLogCallback(LogCallback cb) noexcept {
+    std::lock_guard lock(mutex_);
+    logCallback_ = std::move(cb);
+}
+
+uint64_t JoinSession::nowUnix() const noexcept {
+    if (unixClock_) return unixClock_();
+    return (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+uint64_t JoinSession::nowMs() const noexcept {
+    if (monoClock_) return monoClock_();
+    return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void JoinSession::log(Deferred& work, std::string line) noexcept {
+    if (!logCallback_) return;
+    try {
+        LogCallback cb = logCallback_;
+        defer(work, [cb = std::move(cb), line = std::move(line)] { cb(line); });
+    } catch (...) {
+    }
+}
+
+void JoinSession::resetUiPush() noexcept {
+    uiReassembler_.resetJoin();
+    uiHeld_.clear();
+}
+
+void JoinSession::dropUiPush(Deferred& work, const char* reason, uint32_t updateId, const char* name) noexcept {
+    ++uiPushDropped_;
+    try {
+        std::string line = std::string("net.ui_push dropped reason=") + (reason ? reason : "?") +
+                           " updateId=" + std::to_string(updateId);
+        if (name != nullptr && name[0] != '\0') line += std::string(" name=") + std::string(name, strnlen(name, 63));
+        log(work, std::move(line));
+    } catch (...) {
+    }
+}
+
+void JoinSession::handleUiUpdate(Deferred& work, const uint8_t* body, uint16_t bodyLen) noexcept {
+    /* Joined state only: a type 18 outside an accepted join is dropped and
+     * counted like any misplaced envelope. A bad type 18 never ends the join. */
+    if (!joinedNow()) {
+        ++envelopesDropped_;
+        ++uiPushDropped_;
+        return;
+    }
+    UiPushHeader h;
+    const char* reason = nullptr;
+    if (!parseUiPushHeader(body, bodyLen, h, &reason)) {
+        dropUiPush(work, reason, 0, nullptr);
+        return;
+    }
+    const PolicySnapshot* policy = policyState_.snapshot.get();
+    if (policy == nullptr || h.policyVersion != policy->policyVersion) {
+        dropUiPush(work, "policy_version", h.updateId, h.name);
+        return;
+    }
+    const uint64_t ms = nowMs();
+    if (uiReassembler_.expire(ms)) dropUiPush(work, "timeout", 0, nullptr);
+    auto fed = uiReassembler_.feed(h, ms, &reason);
+    if (fed == UiPushReassembler::Feed::Dropped) {
+        dropUiPush(work, reason, h.updateId, h.name);
+        return;
+    }
+    if (fed == UiPushReassembler::Feed::Incomplete) return;
+
+    UiUpdate update = uiReassembler_.take();
+    UiAdmission a = uiHeld_.admit(update, policy, joinedNow(), policyConfig_, nowUnix());
+    if (!a.admitted) {
+        /* Refused updates do not advance the replay mark. */
+        dropUiPush(work, a.reason, update.header.updateId, update.header.name);
+        return;
+    }
+    uiReassembler_.markAdmitted(update.header.updateId);
+    uiHeld_.apply(update);
+    ++uiPushAdmitted_;
+    if (!uiPushCallback_) return;
+    try {
+        UiPushCallback cb = uiPushCallback_;
+        auto shared = std::make_shared<UiUpdate>(std::move(update));
+        const uint32_t flags = a.flags;
+        defer(work, [cb = std::move(cb), shared, flags] {
+            ol_event_ui_push ev {};
+            ev.header.structSize = sizeof(ol_event_ui_push);
+            ev.header.eventId = OL_EVENT_UI_PUSH;
+            ev.op = shared->header.op;
+            ev.updateId = shared->header.updateId;
+            ev.flags = flags;
+            ev.size = (uint32_t)shared->payload.size();
+            ev.payload = shared->payload.empty() ? nullptr : shared->payload.data();
+            std::memcpy(ev.name, shared->header.name, 64);
+            ev.name[63] = '\0';
+            std::memcpy(ev.sha256, shared->header.sha256, 32);
+            cb(ev);
+        });
+    } catch (...) {
+    }
+}
+
+void JoinSession::pollUiPush() noexcept {
+    Deferred work;
+    {
+        std::lock_guard lock(mutex_);
+        if (uiReassembler_.expire(nowMs())) dropUiPush(work, "timeout", 0, nullptr);
+    }
+    runDeferred(work);
+}
+
+ol_result JoinSession::checkScript(const char* name, const char* sha256) const noexcept {
+    std::lock_guard lock(mutex_);
+    return checkScriptV1(policyState_.snapshot.get(), name, sha256, nowUnix());
+}
+
+ol_result JoinSession::getServerPolicyBody(void* buffer, size_t capacity, size_t* outSize) const noexcept {
+    if (outSize == nullptr || (buffer == nullptr && capacity != 0)) return OL_ERR_INVALID_ARG;
+    std::lock_guard lock(mutex_);
+    if (!policyState_.snapshot) {
+        *outSize = 0;
+        return OL_ERR_NOT_FOUND;
+    }
+    const auto& body = policyState_.snapshot->body;
+    *outSize = body.size();
+    if (capacity < body.size()) return OL_ERR_BUFFER_TOO_SMALL;
+    if (!body.empty()) std::memcpy(buffer, body.data(), body.size());
+    return OL_OK;
+}
+
+ol_result JoinSession::getLuaPolicy(ol_lua_policy* out) const noexcept {
+    if (out == nullptr) return OL_ERR_INVALID_ARG;
+    std::lock_guard lock(mutex_);
+    if (!policyState_.snapshot) {
+        std::memset(out, 0, sizeof(*out));
+        out->structSize = sizeof(ol_lua_policy);
+        out->state = OL_LUA_POLICY_NONE;
+        return OL_OK;
+    }
+    policyState_.snapshot->fillLuaPolicy(out, nowUnix());
+    return OL_OK;
+}
+
+ol_result JoinSession::checkLuaScript(const char* name, const char* sha256, const uint8_t* signature,
+                                      std::string* detail) const noexcept {
+    std::lock_guard lock(mutex_);
+    return olnet::checkLuaScript(policyState_.snapshot.get(), joinedNow(), name, sha256, signature, nowUnix(),
+                                 detail);
+}
+
+ol_result JoinSession::getEndpoint(const char* name, char* buffer, size_t capacity, size_t* outLength) const noexcept {
+    if (name == nullptr || outLength == nullptr || (buffer == nullptr && capacity != 0)) return OL_ERR_INVALID_ARG;
+    std::lock_guard lock(mutex_);
+    *outLength = 0;
+    const PolicySnapshot* p = policyState_.snapshot.get();
+    if (!joinedNow() || p == nullptr || p->extStatus != PolicyExtStatus::Parsed || !p->ext.hasEndpoints)
+        return OL_ERR_NOT_FOUND;
+    for (const PolicyEndpoint& e : p->ext.endpoints) {
+        if (e.name != name) continue;
+        *outLength = e.url.size();
+        if (capacity < e.url.size() + 1) return OL_ERR_BUFFER_TOO_SMALL;
+        std::memcpy(buffer, e.url.c_str(), e.url.size() + 1);
+        return OL_OK;
+    }
+    return OL_ERR_NOT_FOUND;
+}
+
+uint64_t JoinSession::policyExtRejected() const noexcept {
+    std::lock_guard lock(mutex_);
+    return policyExtRejected_;
+}
+
+uint64_t JoinSession::uiPushDropped() const noexcept {
+    std::lock_guard lock(mutex_);
+    return uiPushDropped_;
+}
+
+uint64_t JoinSession::uiPushAdmitted() const noexcept {
+    std::lock_guard lock(mutex_);
+    return uiPushAdmitted_;
+}
+
+uint32_t JoinSession::uiPushReplayMark() const noexcept {
+    std::lock_guard lock(mutex_);
+    return uiReassembler_.replayMark();
+}
+
+std::vector<UiPushHeld::Entry> JoinSession::uiPushHeld() const {
+    std::lock_guard lock(mutex_);
+    return uiHeld_.entries();
 }
 
 }

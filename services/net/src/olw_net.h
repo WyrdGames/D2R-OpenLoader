@@ -7,11 +7,14 @@
 #include <openloader/net.h>
 #include <openloader/host/backend/net.h>
 #include "olw_wire.h"
+#include "olw_policy_ext.h"
+#include "olw_ui_push.h"
 
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -47,6 +50,9 @@ public:
     void setMod(const char* name, uint32_t modId) noexcept;
     void setGroupDigest(uint8_t groupId, const char* name, const uint8_t digest[32]) noexcept;
     void setEnvironmentHash(const uint8_t hash[32]) noexcept;
+    /* v1.1: the CLIENT_CAPS record (OL_NET_TLV_CLIENT_CAPS, u32); 0 = no record.
+     * It belongs to no digest group. Use clientCapsFor(config). */
+    void setClientCaps(uint32_t caps) noexcept { clientCaps_ = caps; }
 
     [[nodiscard]] std::vector<uint8_t> build() const;
 
@@ -63,6 +69,7 @@ private:
     std::vector<GroupEntry> groups_;
     uint8_t envHash_[32] {};
     bool hasEnvHash_ = false;
+    uint32_t clientCaps_ = 0;
 };
 
 /* ---- ServerPolicy state ------------------------------------------------- */
@@ -71,6 +78,8 @@ struct PolicyState {
     ol_server_policy policy {};
     std::vector<ol_policy_script> scripts;
     bool present = false;
+    /* v1.1: the whole body, the extension block and the computed trust. */
+    std::shared_ptr<const PolicySnapshot> snapshot;
 };
 
 /* ---- Handshake result --------------------------------------------------- */
@@ -80,10 +89,11 @@ struct HandshakeState {
     bool complete = false;
 };
 
-/* Policy flag bits a server may set on the wire. VERIFIED, KEY_TRUSTED and
- * ADMIN_UNLOCK are computed by the client (signature check, local key pins)
- * and are never copied from the wire; PRESENT is set by the client when a
- * policy has been accepted. */
+/* Policy flag bits a server may set on the wire. VERIFIED, KEY_TRUSTED,
+ * EXT_PRESENT and EXT_VERIFIED are computed by the client (signature checks,
+ * local key pins) and are never copied from the wire; PRESENT is set by the
+ * client when a policy has been accepted. ADMIN_UNLOCK is sent by the server
+ * but reported only while the unlock is honoured (lua-ui-push.md 2.6). */
 inline constexpr uint32_t kPolicyWireFlags = OL_POLICY_SIGNED;
 
 /* ---- Join state machine ------------------------------------------------- */
@@ -116,6 +126,31 @@ public:
     ol_result enumPolicyScripts(ol_policy_script* out, uint32_t capacity, uint32_t* outCount) const noexcept;
     ol_result getFactsStatus(ol_facts_status* out) const noexcept;
 
+    /* ---- v1.1 (docs/design/lua-ui-push.md) ---- */
+
+    /* The [server_policy] settings (allow_ui_push, trusted_keys). Changing the
+     * pins recomputes KEY_TRUSTED of the policy in effect. */
+    void setServerPolicyConfig(ServerPolicyConfig config) noexcept;
+    /* Clocks: Unix seconds (unlock expiry) and a monotonic millisecond clock
+     * (the 30 s reassembly timeout). Defaults use the system clocks. */
+    void setClocks(std::function<uint64_t()> unixSeconds, std::function<uint64_t()> monotonicMs) noexcept;
+
+    ol_result checkScript(const char* name, const char* sha256) const noexcept;
+    ol_result getServerPolicyBody(void* buffer, size_t capacity, size_t* outSize) const noexcept;
+    ol_result getLuaPolicy(ol_lua_policy* out) const noexcept;
+    ol_result checkLuaScript(const char* name, const char* sha256, const uint8_t* signature,
+                             std::string* detail = nullptr) const noexcept;
+    ol_result getEndpoint(const char* name, char* buffer, size_t capacity, size_t* outLength) const noexcept;
+    /* Drops an unfinished type 18 update older than 30 s (call it from a frame or
+     * timer; every type 18 arrival also checks). */
+    void pollUiPush() noexcept;
+
+    [[nodiscard]] uint64_t policyExtRejected() const noexcept;
+    [[nodiscard]] uint64_t uiPushDropped() const noexcept;
+    [[nodiscard]] uint64_t uiPushAdmitted() const noexcept;
+    [[nodiscard]] uint32_t uiPushReplayMark() const noexcept;
+    [[nodiscard]] std::vector<UiPushHeld::Entry> uiPushHeld() const;
+
     /* Envelopes dropped as malformed or out of place (never ends a join). */
     [[nodiscard]] uint64_t envelopesDropped() const noexcept;
     /* Type 7 fragments discarded (duplicate, overlapping, out of range, wrong total). */
@@ -130,6 +165,11 @@ public:
     using FactCallback = std::function<void(const ol_fact&)>;
     using FactsFrameCallback = std::function<void(const uint8_t*, uint16_t)>;
     using ManifestCallback = std::function<void(const uint8_t*, uint32_t)>;
+    /* An admitted, complete type 18 update (OL_EVENT_UI_PUSH); the payload in
+     * the event is valid during the call. */
+    using UiPushCallback = std::function<void(const ol_event_ui_push&)>;
+    /* One structured line per dropped type 18, rejected block or trust stop. */
+    using LogCallback = std::function<void(const std::string&)>;
 
     void setStateCallback(StateCallback cb) noexcept;
     void setPolicyCallback(PolicyCallback cb) noexcept;
@@ -137,6 +177,8 @@ public:
     void setFactCallback(FactCallback cb) noexcept;
     void setFactsFrameCallback(FactsFrameCallback cb) noexcept;
     void setManifestCallback(ManifestCallback cb) noexcept;
+    void setUiPushCallback(UiPushCallback cb) noexcept;
+    void setLogCallback(LogCallback cb) noexcept;
 
     void setNetBackend(const ol_net_backend* backend, void* userData) noexcept;
     void setManifest(std::vector<uint8_t> manifest) noexcept;
@@ -159,6 +201,13 @@ private:
     void handleRefuse(Deferred& work, const uint8_t* body, uint16_t bodyLen) noexcept;
     void handlePolicy(Deferred& work, const uint8_t* body, uint16_t bodyLen) noexcept;
     void handleFacts(Deferred& work, const uint8_t* body, uint16_t bodyLen) noexcept;
+    void handleUiUpdate(Deferred& work, const uint8_t* body, uint16_t bodyLen) noexcept;
+    void resetUiPush() noexcept;
+    void dropUiPush(Deferred& work, const char* reason, uint32_t updateId, const char* name) noexcept;
+    void log(Deferred& work, std::string line) noexcept;
+    [[nodiscard]] bool joinedNow() const noexcept { return accepted_ && connectedState(); }
+    [[nodiscard]] uint64_t nowUnix() const noexcept;
+    [[nodiscard]] uint64_t nowMs() const noexcept;
 
     [[nodiscard]] bool connectedState() const noexcept;
 
@@ -197,6 +246,16 @@ private:
     /* manifest to send */
     std::vector<uint8_t> manifest_;
 
+    /* v1.1: configuration, type 18 */
+    ServerPolicyConfig policyConfig_ {};
+    std::function<uint64_t()> unixClock_;
+    std::function<uint64_t()> monoClock_;
+    UiPushReassembler uiReassembler_ {};
+    UiPushHeld uiHeld_ {};
+    uint64_t policyExtRejected_ = 0;
+    uint64_t uiPushDropped_ = 0;
+    uint64_t uiPushAdmitted_ = 0;
+
     /* backend */
     const ol_net_backend* netBackend_ = nullptr;
     void* netBackendUserData_ = nullptr;
@@ -208,6 +267,8 @@ private:
     FactCallback factCallback_;
     FactsFrameCallback factsFrameCallback_;
     ManifestCallback manifestCallback_;
+    UiPushCallback uiPushCallback_;
+    LogCallback logCallback_;
 };
 
 }
