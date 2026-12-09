@@ -4,6 +4,7 @@
  * threads, handles, out-copy conventions, the host backend table). */
 #include "harness.h"
 
+#include <chrono>
 #include <thread>
 
 using namespace conformance;
@@ -856,7 +857,124 @@ void test_core_api_basics() {
     CHECK(found);
 }
 
+/* ---- Service leases [LH-08] ----------------------------------------------- */
+
+struct LeaseLog {
+    std::vector<std::string> order;       /* "unload:A", "withdrawn:B:<name>", ... */
+    ol_service service {};
+    ol_lease lease {};
+    const ol_core_api* holderApi = nullptr;
+    ol_plugin holder {};
+    bool releaseOnWithdraw = false;
+};
+LeaseLog g_lease;
+const int kServiceTable = 42; /* any table: the core only hands the pointer on */
+
+void OL_CALL onWithdrawn(const ol_event* event, void*) noexcept {
+    const auto* e = reinterpret_cast<const ol_event_service*>(event);
+    g_lease.order.push_back(std::string("withdrawn:B:") + e->name);
+    if (g_lease.releaseOnWithdraw) CHECK_EQ(g_lease.holderApi->releaseService(g_lease.holder, g_lease.lease), OL_OK);
+}
+
+/* A publishes "ref.leased"; B acquires it and listens for the withdrawal. */
+void installLeasePair(Server& server, ol_plugin* a, ol_plugin* b) {
+    g_lease = LeaseLog {};
+    CHECK_EQ(PluginSlot<1>::install(server, "lease.a", [](Tables& t) -> ol_result {
+        return t.api->publishService(t.self, "ref.leased", OL_MAKE_VERSION(1, 2), &kServiceTable, &g_lease.service);
+    }, 0, 0, a), OL_OK);
+    PluginSlot<1>::onUnload = [] { g_lease.order.push_back("unload:A"); };
+    CHECK_EQ(PluginSlot<2>::install(server, "lease.b", [](Tables& t) -> ol_result {
+        const void* table = nullptr;
+        ol_subscription sub {};
+        g_lease.holderApi = t.api;
+        g_lease.holder = t.self;
+        ol_result r = t.api->acquireService(t.self, "ref.leased", OL_MAKE_VERSION(1, 0), &g_lease.lease, &table);
+        if (r != OL_OK) return r;
+        if (table != &kServiceTable) return OL_ERR_INTERNAL;
+        return t.api->subscribe(t.self, OL_EVENT_SERVICE_WITHDRAWN, OL_THREAD_ANY, 0, onWithdrawn, nullptr, &sub);
+    }, 0, 0, b), OL_OK);
+    PluginSlot<2>::onUnload = [] { g_lease.order.push_back("unload:B"); };
+}
+
+void test_lease_holder_unload_releases() {
+    Server server;
+    ol_plugin a {}, b {};
+    installLeasePair(server, &a, &b);
+    const ol_core_api* api = server.coreApi();
+
+    /* the publisher cannot release a lease it does not hold */
+    CHECK_EQ(api->releaseService(a, g_lease.lease), OL_ERR_STALE_HANDLE);
+
+    /* (a) B unloads: its lease goes with it, and A's unpublish succeeds */
+    CHECK_EQ(server.unloadPlugin(b), OL_OK);
+    CHECK_EQ(api->unpublishService(a, g_lease.service, 0), OL_OK);
+    CHECK(g_lease.order == std::vector<std::string>({"unload:B"})); /* no lease left: no withdrawal event */
+    CHECK_EQ(api->unpublishService(a, g_lease.service, 0), OL_ERR_STALE_HANDLE);
+    CHECK_EQ(server.unloadPlugin(a), OL_OK);
+}
+
+void test_lease_unpublish_waits_and_withdraws() {
+    Server server;
+    ol_plugin a {}, b {};
+    installLeasePair(server, &a, &b);
+    const ol_core_api* api = server.coreApi();
+
+    /* withdrawn: B hears it once; the lease stays, so OL_ERR_BUSY */
+    CHECK_EQ(api->unpublishService(a, g_lease.service, 0), OL_ERR_BUSY);
+    CHECK(g_lease.order == std::vector<std::string>({"withdrawn:B:ref.leased"}));
+    ol_detail d {};
+    d.structSize = sizeof(d);
+    CHECK_EQ(api->getLastDetail(a, &d), OL_OK);
+    CHECK_EQ(d.code, OL_ERR_BUSY);
+    CHECK_EQ(d.serviceId, static_cast<uint32_t>(OL_SERVICE_CORE));
+    /* no new acquisitions while withdrawn */
+    ol_lease other {};
+    const void* table = nullptr;
+    CHECK_EQ(api->acquireService(b, "ref.leased", OL_MAKE_VERSION(1, 0), &other, &table), OL_ERR_NOT_FOUND);
+
+    /* timeoutMs is honoured: a release on another thread ends the wait */
+    std::thread releaser([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        CHECK_EQ(api->releaseService(b, g_lease.lease), OL_OK);
+    });
+    CHECK_EQ(api->unpublishService(a, g_lease.service, 5000), OL_OK);
+    releaser.join();
+    CHECK_EQ(g_lease.order.size(), 1u); /* the event is raised once */
+    CHECK_EQ(api->releaseService(b, g_lease.lease), OL_ERR_STALE_HANDLE);
+    server.unloadAll();
+}
+
+void test_lease_released_in_withdraw_handler() {
+    Server server;
+    ol_plugin a {}, b {};
+    installLeasePair(server, &a, &b);
+    g_lease.releaseOnWithdraw = true;
+    CHECK_EQ(server.coreApi()->unpublishService(a, g_lease.service, 0), OL_OK);
+    CHECK(g_lease.order == std::vector<std::string>({"withdrawn:B:ref.leased"}));
+    server.unloadAll();
+}
+
+void test_lease_publisher_unload_drains_holders() {
+    Server server;
+    ol_plugin a {}, b {};
+    installLeasePair(server, &a, &b);
+
+    /* (b) A unloads first: B hears the withdrawal, B is unloaded, then A */
+    CHECK_EQ(server.unloadPlugin(a), OL_OK);
+    CHECK(g_lease.order == std::vector<std::string>({"withdrawn:B:ref.leased", "unload:B", "unload:A"}));
+    CHECK_EQ(PluginSlot<1>::unloads, 1);
+    CHECK_EQ(PluginSlot<2>::unloads, 1);
+    CHECK_EQ(server.unloadPlugin(b), OL_ERR_STALE_HANDLE); /* already unloaded */
+    CHECK_EQ(server.unloadPlugin(a), OL_ERR_STALE_HANDLE);
+    server.unloadAll(); /* nothing left to do */
+    CHECK_EQ(PluginSlot<2>::unloads, 1);
+}
+
 const Case kCases[] = {
+    {"lease_holder_unload_releases", test_lease_holder_unload_releases},
+    {"lease_unpublish_waits_and_withdraws", test_lease_unpublish_waits_and_withdraws},
+    {"lease_released_in_withdraw_handler", test_lease_released_in_withdraw_handler},
+    {"lease_publisher_unload_drains_holders", test_lease_publisher_unload_drains_holders},
     {"services_all_areas", test_services_all_areas},
     {"services_area_subset", test_services_area_subset},
     {"services_no_gameplay_capability", test_services_no_gameplay_capability},

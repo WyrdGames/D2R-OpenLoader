@@ -73,6 +73,15 @@ runs on top of a host. The conformance suite checks it like any other table.
   `OL_ERR_WRONG_THREAD`. Every failing call leaves a detail line.
 - **Faults.** A handler that faults is counted. At `Options::faultLimit`
   faults, the plugin is marked faulted and its calls return `OL_ERR_FAULTED`.
+- **Service leases** (`[LH-08]`). Each lease belongs to the plugin that
+  acquired it, and only that plugin can release it. When a holder unloads,
+  its leases are released. `unpublishService` withdraws the service: there
+  are no new acquisitions, and every holder gets
+  `OL_EVENT_SERVICE_WITHDRAWN` once. It then waits up to `timeoutMs` for the
+  leases to go and returns `OL_ERR_BUSY` if any remain. When a publisher
+  unloads, its services are withdrawn the same way, and the plugins holding
+  leases on them are unloaded first, newest first. A library is never closed
+  while a lease on its tables is live.
 - **Unload.** Unloading reverses the load. The plugin's `unload` runs, then
   its subscriptions, registrations, pending actions and tasks are removed.
 
@@ -140,9 +149,9 @@ output to the real client receivers: `JoinSession` in `services/net` and
 
 | Suite | Path | Cases |
 |---|---|---|
-| Core semantics: shapes, order, limits, conventions, faults, unload | `tests/conformance/gameplay/core_semantics_test.cpp` | 28 |
+| Core semantics: shapes, order, limits, conventions, faults, leases, unload | `tests/conformance/gameplay/core_semantics_test.cpp` | 32 |
 | The 12 areas | `tests/conformance/gameplay/areas_test.cpp` | 18 |
-| d2rgs emitters and test vectors | `tests/conformance/gameplay/d2rgs_wire_test.cpp` | 14 |
+| d2rgs emitters and test vectors | `tests/conformance/gameplay/d2rgs_wire_test.cpp` | 15 |
 | Emitter to receiver round trips | `tests/conformance/gameplay/roundtrip_test.cpp` | 6 |
 | `samples/gameplay` loaded into `server_ref` | `tests/contract/runner_server_ref/runner_server_ref_test.cpp` | 8 |
 | `samples/client` against a stub client core | `tests/contract/runner_server_ref/client_hud_test.cpp` | 8 |

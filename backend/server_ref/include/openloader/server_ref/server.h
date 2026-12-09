@@ -79,8 +79,11 @@ struct Fact {
     uint32_t frame = 0;
 };
 
-/* Fact value of OL_FACT_STATE_END for a state without an end frame. */
-inline constexpr int32_t kFactPermanent = 0x7FFFFFFF;
+/* OL_FACT_STATE_END carries an end frame, and 0 means "cleared"
+ * (facts-wire.md). A state without an end frame has no value to declare, so
+ * setting one declares nothing (the client keeps what it sees, with
+ * OL_TIMER_INFINITE where it knows the state has no end); clearing it
+ * declares 0 as for any state. */
 
 struct ChatLine {
     uint32_t playerId = 0;  /* 0 = broadcast */

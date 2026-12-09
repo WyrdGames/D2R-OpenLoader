@@ -514,12 +514,17 @@ int32_t Server::Impl::dispatch(Game& g, uint32_t eventId, void* payload, void* o
     return result;
 }
 
-void Server::Impl::raiseCore(uint32_t eventId, ol_event* payload) {
+void Server::Impl::raiseCore(uint32_t eventId, ol_event* payload, const std::vector<uint64_t>* onlyPlugins) {
     std::vector<CoreSub> list;
     {
         std::lock_guard lock(mu);
-        for (const auto& s : coreSubs)
-            if (s.eventId == eventId) list.push_back(s);
+        for (const auto& s : coreSubs) {
+            if (s.eventId != eventId) continue;
+            if (onlyPlugins != nullptr &&
+                std::find(onlyPlugins->begin(), onlyPlugins->end(), s.plugin) == onlyPlugins->end())
+                continue;
+            list.push_back(s);
+        }
         payload->eventId = eventId;
         payload->sequence = ++eventSequence;
         payload->source = ol_plugin {0};

@@ -223,6 +223,10 @@ public:
     [[nodiscard]] const Manifest& manifest() const noexcept { return manifest_; }
     [[nodiscard]] uint64_t framesDropped() const noexcept { return dropped_; }
     [[nodiscard]] std::string refusedGroup() const { return refusedGroup_; }
+    /* OL_OK, or why the configured policy could not be built at the accept
+     * (then no policy is in effect: sendFacts answers OL_ERR_UNAVAILABLE and
+     * pushUi OL_ERR_DENIED until sendPolicy succeeds). */
+    [[nodiscard]] ol_result policyResult() const noexcept { return policyResult_; }
 
     /* Type 17, when joined and the policy has factsVersion != 0 (else
      * OL_ERR_UNAVAILABLE / OL_ERR_WRONG_PHASE). Splits large sets. */
@@ -233,7 +237,8 @@ public:
      * policyVersion is set from the policy). updateId is assigned here,
      * increasing per session; *outUpdateId gets it. */
     ol_result pushUi(UiUpdate update, uint32_t* outUpdateId = nullptr);
-    /* Sends a later policy (a new type 16). OL_ERR_WRONG_PHASE before accept. */
+    /* Sends a later policy (a new type 16). OL_ERR_WRONG_PHASE before accept;
+     * a policy that cannot be built is not sent and the one in effect stays. */
     ol_result sendPolicy(const PolicyConfig& policy);
     /* A plugin channel frame (types 1..5) or any other joined-state type. */
     ol_result sendRaw(uint8_t type, const Bytes& body);
@@ -255,6 +260,7 @@ private:
     uint32_t clientCaps_ = 0;
     uint64_t dropped_ = 0;
     std::string refusedGroup_;
+    ol_result policyResult_ = OL_OK;
     uint32_t nextUpdateId_ = 1;
 };
 

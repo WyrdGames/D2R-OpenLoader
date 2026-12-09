@@ -6,6 +6,7 @@
 #include "outcopy.h"
 
 #include <algorithm>
+#include <chrono>
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <dlfcn.h>
@@ -141,18 +142,78 @@ ol_result OL_CALL c_publishService(ol_plugin self, const char* name, uint32_t ve
     return OL_OK;
 }
 
-ol_result OL_CALL c_unpublishService(ol_plugin self, ol_service service, uint32_t) noexcept {
+/* -- service leases [LH-08] --
+ * Every lease records its holder. A holder's leases are released when it
+ * unloads. Withdrawing a service (unpublishService or the publisher's
+ * unload) stops new acquisitions and raises OL_EVENT_SERVICE_WITHDRAWN to
+ * every holder, once. */
+
+ol_event_service serviceEvent(const Server::Impl::Published& p) {
+    ol_event_service e {};
+    e.header.structSize = sizeof(e);
+    e.service.value = p.handle;
+    e.version = p.version;
+    std::strncpy(e.name, p.name.c_str(), sizeof(e.name) - 1);
+    return e;
+}
+
+/* Marks the service withdrawn and, the first time, tells its holders.
+ * Called without impl->mu held. */
+void withdrawService(Server::Impl* impl, uint64_t service) {
+    ol_event_service e {};
+    std::vector<uint64_t> holders;
+    {
+        std::lock_guard lock(impl->mu);
+        auto it = std::find_if(impl->published.begin(), impl->published.end(),
+                               [&](const auto& p) { return p.handle == service; });
+        if (it == impl->published.end()) return;
+        it->withdrawn = true;
+        if (it->announced) return;
+        it->announced = true;
+        e = serviceEvent(*it);
+        for (const auto& [h, l] : impl->leases)
+            if (l.service == service && std::find(holders.begin(), holders.end(), l.holder) == holders.end())
+                holders.push_back(l.holder);
+    }
+    if (!holders.empty()) impl->raiseCore(OL_EVENT_SERVICE_WITHDRAWN, &e.header, &holders);
+}
+
+uint32_t leaseCount(const Server::Impl* impl, uint64_t service) {
+    for (const auto& p : impl->published)
+        if (p.handle == service) return p.leases;
+    return 0;
+}
+
+/* Drops one lease record (impl->mu held). */
+void dropLease(Server::Impl* impl, std::map<uint64_t, Server::Impl::Lease>::iterator it) {
+    for (auto& p : impl->published)
+        if (p.handle == it->second.service && p.leases > 0) --p.leases;
+    impl->leases.erase(it);
+    impl->cv.notify_all();
+}
+
+ol_result OL_CALL c_unpublishService(ol_plugin self, ol_service service, uint32_t timeoutMs) noexcept {
     Server::Impl* impl = implOf(self);
     if (impl == nullptr) return badSelf(self.value);
-    std::lock_guard lock(impl->mu);
+    {
+        std::lock_guard lock(impl->mu);
+        bool mine = false;
+        for (const auto& p : impl->published)
+            if (p.handle == service.value && p.plugin == self.value) mine = true;
+        if (!mine) return setDetail(self, OL_ERR_STALE_HANDLE, OL_SERVICE_CORE, "not a service this plugin published");
+    }
+    withdrawService(impl, service.value);
+    std::unique_lock lock(impl->mu);
+    impl->cv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                      [&] { return leaseCount(impl, service.value) == 0; });
     for (auto it = impl->published.begin(); it != impl->published.end(); ++it) {
-        if (it->handle != service.value || it->plugin != self.value) continue;
-        it->withdrawn = true;
-        if (it->leases != 0) return OL_ERR_BUSY;
+        if (it->handle != service.value) continue;
+        if (it->leases != 0)
+            return setDetail(self, OL_ERR_BUSY, OL_SERVICE_CORE, "leases remain; the service stays withdrawn");
         impl->published.erase(it);
         return OL_OK;
     }
-    return OL_ERR_STALE_HANDLE;
+    return OL_OK;
 }
 
 ol_result OL_CALL c_acquireService(ol_plugin self, const char* name, uint32_t minVersion, ol_lease* outLease,
@@ -166,7 +227,7 @@ ol_result OL_CALL c_acquireService(ol_plugin self, const char* name, uint32_t mi
             return OL_ERR_UNSUPPORTED_VERSION;
         ++p.leases;
         uint64_t lease = newHandle();
-        impl->leases[lease] = p.handle;
+        impl->leases[lease] = Server::Impl::Lease {p.handle, self.value};
         outLease->value = lease;
         *outTable = p.table;
         return OL_OK;
@@ -179,10 +240,9 @@ ol_result OL_CALL c_releaseService(ol_plugin self, ol_lease lease) noexcept {
     if (impl == nullptr) return badSelf(self.value);
     std::lock_guard lock(impl->mu);
     auto it = impl->leases.find(lease.value);
-    if (it == impl->leases.end()) return OL_ERR_STALE_HANDLE;
-    for (auto& p : impl->published)
-        if (p.handle == it->second && p.leases > 0) --p.leases;
-    impl->leases.erase(it);
+    if (it == impl->leases.end() || it->second.holder != self.value)
+        return setDetail(self, OL_ERR_STALE_HANDLE, OL_SERVICE_CORE, "not a lease this plugin holds");
+    dropLease(impl, it);
     return OL_OK;
 }
 
@@ -645,12 +705,61 @@ ol_result Server::loadLibrary(const char* path, ol_plugin* outPlugin) {
 ol_result Server::unloadPlugin(ol_plugin plugin) {
     ol_plugin_unload_fn unload = nullptr;
     void* library = nullptr;
+    std::vector<uint64_t> services;
     {
         std::lock_guard lock(impl_->mu);
         PluginRec* p = impl_->plugin(plugin.value);
         if (p == nullptr || p->state == OL_PLUGIN_STATE_UNLOADED) return OL_ERR_STALE_HANDLE;
-        unload = p->unload;
-        p->unload = nullptr;
+        if (p->unloading) return OL_ERR_BUSY; /* already on its way out (an unload higher up the stack) */
+        p->unloading = true;
+        for (const auto& s : impl_->published)
+            if (s.plugin == plugin.value) services.push_back(s.handle);
+    }
+
+    /* [LH-08] The publisher goes last: withdraw its services, then unload
+     * the plugins holding leases on them (newest first), so the tables stay
+     * valid while anyone can still call them. */
+    for (uint64_t s : services) withdrawService(impl_.get(), s);
+    for (;;) {
+        ol_plugin holder {0};
+        {
+            std::lock_guard lock(impl_->mu);
+            uint32_t newest = 0;
+            for (const auto& [h, l] : impl_->leases) {
+                if (std::find(services.begin(), services.end(), l.service) == services.end()) continue;
+                const PluginRec* hp = impl_->plugin(l.holder);
+                if (l.holder == plugin.value || hp == nullptr || hp->unloading) continue;
+                if (holder.value == 0 || hp->loadIndex >= newest) {
+                    holder.value = l.holder;
+                    newest = hp->loadIndex;
+                }
+            }
+        }
+        if (holder.value == 0) break;
+        unloadPlugin(holder);
+    }
+    {
+        /* What is left: the publisher's own leases, and holders that are
+         * themselves unloading further up the stack (a cycle). Both end
+         * with this unload. */
+        std::lock_guard lock(impl_->mu);
+        for (auto it = impl_->leases.begin(); it != impl_->leases.end();) {
+            auto next = std::next(it);
+            if (std::find(services.begin(), services.end(), it->second.service) != services.end()) {
+                if (it->second.holder != plugin.value) {
+                    const PluginRec* hp = impl_->plugin(it->second.holder);
+                    impl_->logs.push_back(LogLine {hp != nullptr ? hp->id : std::string(), OL_LOG_WARN, 0,
+                                                   "lease released: its service's publisher unloaded"});
+                }
+                dropLease(impl_.get(), it);
+            }
+            it = next;
+        }
+        PluginRec* p = impl_->plugin(plugin.value);
+        if (p != nullptr) {
+            unload = p->unload;
+            p->unload = nullptr;
+        }
     }
     if (unload != nullptr) unload(plugin);
 
@@ -684,16 +793,24 @@ ol_result Server::unloadPlugin(ol_plugin plugin) {
     impl_->tasks.erase(std::remove_if(impl_->tasks.begin(), impl_->tasks.end(),
                                       [&](const auto& t) { return t.first == plugin.value; }),
                        impl_->tasks.end());
+    /* the leases this plugin holds on other plugins' services */
+    for (auto it = impl_->leases.begin(); it != impl_->leases.end();) {
+        auto next = std::next(it);
+        if (it->second.holder == plugin.value) dropLease(impl_.get(), it);
+        it = next;
+    }
+    bool leased = false; /* a lease on its tables still live: keep the code mapped */
+    for (const auto& [h, l] : impl_->leases)
+        for (const auto& s : impl_->published)
+            if (s.handle == l.service && s.plugin == plugin.value) leased = true;
     impl_->published.erase(std::remove_if(impl_->published.begin(), impl_->published.end(),
                                           [&](const auto& s) { return s.plugin == plugin.value; }),
                            impl_->published.end());
-    impl_->tasks.erase(std::remove_if(impl_->tasks.begin(), impl_->tasks.end(),
-                                      [&](const auto& t) { return t.first == plugin.value; }),
-                       impl_->tasks.end());
     if (p != nullptr) {
         p->state = OL_PLUGIN_STATE_UNLOADED;
+        p->unloading = false;
         p->subscriptions = 0;
-        library = p->library;
+        library = leased ? nullptr : p->library;
         p->library = nullptr;
     }
     lock.unlock();

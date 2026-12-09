@@ -115,7 +115,7 @@ server knows exactly, at the frame it knows them:
 
 | Kind | `key` | `value` |
 |---|---|---|
-| `OL_FACT_STATE_END` (1) | stateId | end frame, or 0 when the state was cleared |
+| `OL_FACT_STATE_END` (1) | stateId | end frame, or 0 when the state was cleared; a state with no end frame (an aura, a passive) is not declared when set |
 | `OL_FACT_COOLDOWN_END` (2) | skillId | end frame, or 0 when the skill is ready |
 | `OL_FACT_STAT` (3) | statId (`layer` = stat layer) | the stat |
 | `OL_FACT_SKILL_COST` (4) | skillId | mana cost, fixed point |

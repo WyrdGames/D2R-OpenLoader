@@ -595,16 +595,27 @@ void ServerSession::complete() {
             return;
         }
     }
+    /* Build the policy before the accept. A policy that cannot be built
+     * (a configuration error) is not sent and not in effect: the join goes
+     * ahead like a Wave 1 server without policy, so facts and pushes are
+     * refused, and policyResult() says why. */
+    Bytes policyBody;
+    policyResult_ = OL_OK;
+    if (config_.policy) {
+        policyResult_ = buildPolicyBody(*config_.policy, key_.get(), &policyBody);
+        if (policyResult_ != OL_OK) config_.policy.reset();
+    }
     send(OL_NET_TYPE_ACCEPT, Bytes());
     state_ = SessionState::Joined;
-    if (config_.policy) sendPolicy(*config_.policy);
+    if (config_.policy) send(OL_NET_TYPE_SERVER_POLICY, policyBody);
 }
 
 ol_result ServerSession::sendPolicy(const PolicyConfig& policy) {
     if (state_ != SessionState::Joined) return OL_ERR_WRONG_PHASE;
     Bytes body;
-    if (ol_result r = buildPolicyBody(policy, key_.get(), &body); r != OL_OK) return r;
+    if (ol_result r = buildPolicyBody(policy, key_.get(), &body); r != OL_OK) return r; /* the previous policy stays */
     config_.policy = policy;
+    policyResult_ = OL_OK;
     send(OL_NET_TYPE_SERVER_POLICY, body);
     return OL_OK;
 }

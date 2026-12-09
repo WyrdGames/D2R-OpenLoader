@@ -73,9 +73,10 @@ void Server::Impl::setState(Game& g, Unit& u, uint32_t stateId, uint32_t frames,
     ev.sourceSkill = skill;
     ev.skillLevel = level;
     ol_unit_ref ref = u.ref;
-    int32_t factValue = s.endFrame == 0 ? kFactPermanent : (int32_t)s.endFrame;
+    uint32_t endFrame = s.endFrame;
     dispatch(g, OL_GAMEPLAY_EV_STATE_CHANGED, &ev, nullptr);
-    emitFact(g, OL_FACT_STATE_END, ref, stateId, 0, factValue);
+    /* no end frame: nothing to declare (0 would mean "cleared") */
+    if (endFrame != 0) emitFact(g, OL_FACT_STATE_END, ref, stateId, 0, (int32_t)endFrame);
 }
 
 void Server::Impl::removeState(Game& g, Unit& u, uint32_t stateId) {

@@ -37,6 +37,7 @@ struct PluginRec {
     bool faulted = false;
     uint32_t subscriptions = 0;
     uint32_t seed = 0;            /* FNV-1a of the id: the random stream's plugin part */
+    bool unloading = false;       /* unloadPlugin is running for it */
 };
 
 struct Subscription {
@@ -280,9 +281,14 @@ struct Server::Impl {
         const void* table = nullptr;
         uint32_t leases = 0;
         bool withdrawn = false;
+        bool announced = false;   /* OL_EVENT_SERVICE_WITHDRAWN raised */
     };
     std::vector<Published> published;
-    std::map<uint64_t, uint64_t> leases; /* lease -> published handle */
+    struct Lease {
+        uint64_t service = 0;     /* published handle */
+        uint64_t holder = 0;      /* the plugin that acquired it */
+    };
+    std::map<uint64_t, Lease> leases; /* lease handle -> lease */
 
     std::vector<Observer*> observers;
     std::vector<LogLine> logs;
@@ -307,7 +313,8 @@ struct Server::Impl {
      * handler vetoed (reason in *vetoReason), OL_DECISION_MODIFY when out was
      * changed, else OL_DECISION_OBSERVE. */
     int32_t dispatch(Game& g, uint32_t eventId, void* payload, void* out, uint32_t* vetoReason = nullptr);
-    void raiseCore(uint32_t eventId, ol_event* payload);
+    /* onlyPlugins non-null: deliver to those plugins' subscriptions only. */
+    void raiseCore(uint32_t eventId, ol_event* payload, const std::vector<uint64_t>* onlyPlugins = nullptr);
 
     /* Facts, chat, markers to observers. */
     void emitFact(Game& g, uint8_t kind, ol_unit_ref unit, uint32_t key, uint16_t layer, int32_t value);

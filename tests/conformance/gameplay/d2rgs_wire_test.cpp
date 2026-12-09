@@ -886,11 +886,60 @@ void test_facts_relay_from_server() {
     CHECK_EQ(w.out.size(), before + 2);
     Bytes end = w.body(before + 1);
     CHECK(end[8] == OL_FACT_STATE_END && rd32(end.data() + 8 + 12) == 0);
+
+    /* a state without an end frame declares nothing (no sentinel value);
+     * clearing it declares 0 like any other state */
+    CHECK_EQ(world.server.applyState(world.game, world.playerRef(), 12, 0), OL_OK);
+    CHECK_EQ(world.server.stepFrame(world.game), OL_OK);
+    CHECK_EQ(w.out.size(), before + 2);
+    CHECK_EQ(world.server.clearState(world.game, world.playerRef(), 12), OL_OK);
+    CHECK_EQ(world.server.stepFrame(world.game), OL_OK);
+    CHECK_EQ(w.out.size(), before + 3);
+    Bytes cleared = w.body(before + 2);
+    CHECK_EQ(rd16(cleared.data() + 6), 1u);
+    CHECK(cleared[8] == OL_FACT_STATE_END && rd32(cleared.data() + 8 + 6) == 12u &&
+          rd32(cleared.data() + 8 + 12) == 0);
     world.server.removeObserver(&relay);
+}
+
+void test_session_policy_build_failure() {
+    /* OL_POLICY_SIGNED without a signing key cannot be built */
+    SessionConfig c = sessionConfig(true);
+    c.policy->flags |= OL_POLICY_SIGNED;
+    c.signingSeed.reset();
+    Wire w;
+    ServerSession s(c, w.sink());
+    sendManifest(s, clientManifest(OL_NET_CLIENT_CAP_POLICY_EXT | OL_NET_CLIENT_CAP_LUA | OL_NET_CLIENT_CAP_UI_PUSH));
+    CHECK(s.state() == SessionState::Joined);
+    CHECK_EQ(s.policyResult(), OL_ERR_INVALID_ARG);
+    CHECK_EQ(w.out.size(), 1u); /* the accept, and no type 16 */
+    if (!w.out.empty()) CHECK_EQ(w.out[0][8], OL_NET_TYPE_ACCEPT);
+    CHECK_EQ(s.sendFacts(1, {}), OL_ERR_UNAVAILABLE);
+    UiUpdate u;
+    u.name = "hud_theme";
+    u.payload = {'x'};
+    CHECK_EQ(s.pushUi(u), OL_ERR_DENIED);
+
+    /* a later policy that fails keeps none in effect; one that builds is sent */
+    PolicyConfig bad = vectorPolicy(); /* OL_POLICY_SIGNED, still no key */
+    CHECK_EQ(s.sendPolicy(bad), OL_ERR_INVALID_ARG);
+    CHECK_EQ(w.out.size(), 1u);
+    PolicyConfig good = vectorPolicy();
+    good.factsVersion = 2;
+    good.capabilities |= OL_POLICY_CAP_FACTS;
+    good.flags = 0;          /* no key in this session: unsigned, no extension */
+    good.extension = false;
+    good.lua.reset();
+    CHECK_EQ(s.sendPolicy(good), OL_OK);
+    CHECK_EQ(s.policyResult(), OL_OK);
+    CHECK_EQ(w.out.size(), 2u);
+    if (w.out.size() == 2) CHECK_EQ(w.out[1][8], OL_NET_TYPE_SERVER_POLICY);
+    CHECK_EQ(s.sendFacts(1, {}), OL_OK);
 }
 
 const Case kCases[] = {
     {"envelope_layout", test_envelope_layout},
+    {"session_policy_build_failure", test_session_policy_build_failure},
     {"refuse_and_contract", test_refuse_and_contract},
     {"manifest_codec", test_manifest_codec},
     {"facts_encoding", test_facts_encoding},
