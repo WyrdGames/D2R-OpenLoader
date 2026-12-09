@@ -1,0 +1,36 @@
+schema_version = 2
+
+[image]
+key = "fakegame-net-x64"
+
+[[entry]]
+name = "site_set_receiver"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_connect"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_send"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_close"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"

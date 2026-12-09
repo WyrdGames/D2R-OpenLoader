@@ -1,0 +1,44 @@
+schema_version = 2
+
+[image]
+key = "fakegame-replication-x64"
+
+[[entry]]
+name = "site_apply_state"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_apply_cooldown"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_apply_stat"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_apply_hit"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[entry]]
+name = "site_apply_death"
+side = "fakegame"
+kind = "function"
+rva = 0x00000000
+length = 1
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
