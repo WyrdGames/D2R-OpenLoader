@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MIT */
+#include <openloader/units/unit_service.h>
+
+namespace openloader::units {
+
+static UnitService g_service;
+static ol_world_api g_worldApi;
+static ol_item_actions_api g_itemActionsApi;
+
+const ol_world_api* register_unit_service(
+    const ol_units_backend* units, void* unitsUserData,
+    const ol_data_items_backend* dataItems,
+    void* dataItemsUserData) noexcept {
+    g_service.bindBackends(units, unitsUserData, dataItems,
+                           dataItemsUserData);
+    g_service.fillWorldApi(&g_worldApi);
+    g_service.fillItemActionsApi(&g_itemActionsApi);
+    setCurrentUnitService(&g_service);
+    return &g_worldApi;
+}
+
+const ol_item_actions_api* item_actions_api() noexcept {
+    return &g_itemActionsApi;
+}
+
+void unregister_unit_service() noexcept {
+    setCurrentUnitService(nullptr);
+    g_service.unbindBackends();
+}
+
+UnitService& unit_service_instance() noexcept {
+    return g_service;
+}
+
+} // namespace openloader::units
