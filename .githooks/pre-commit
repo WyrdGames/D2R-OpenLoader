@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+expected_author="Nugwa628 <112085691+Nugwa628@users.noreply.github.com>"
+actual_ident="$(git var GIT_AUTHOR_IDENT)"
+actual_author="${actual_ident%%>*}>"
+
+if [ "$actual_author" != "$expected_author" ]; then
+  echo "pre-commit: invalid author '$actual_author' (expected '$expected_author')." >&2
+  exit 1
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+if [ ! -f "$repo_root/tools/scrub/scrub.py" ]; then
+  echo "pre-commit: missing required scrubber at tools/scrub/scrub.py" >&2
+  exit 1
+fi
+python3 "$repo_root/tools/scrub/scrub.py" --staged

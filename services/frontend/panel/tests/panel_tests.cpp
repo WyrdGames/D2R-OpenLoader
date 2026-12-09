@@ -1,0 +1,950 @@
+// Panel service (id 4) against a fake panel manager, plus a fixture plugin.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include "frontend_test.h"
+
+#include <openloader/frontend/panel.h>
+
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include FIXTURE_PATHS_HEADER
+
+using namespace openloader::frontend;
+using namespace openloader::frontend::test;
+using namespace D2RL::Panels;
+
+namespace {
+
+constexpr uint32_t U(Result r) {
+	return static_cast<uint32_t>(r);
+}
+
+// A panel manager: widgets that exist, and names that an open message loads.
+struct FakeGame final : PanelGame {
+	bool                                    root = true;
+	std::map<std::string, PanelWidgetState> widgets;
+	std::set<std::string>                   loadable;
+	std::vector<std::string>                messages;
+	bool                                    consumed  = false;
+	uint32_t                                resource  = 0;
+	int                                     refreshes = 0;
+	uint32_t                                applyResult = 0;
+	std::vector<std::string>                applied;
+	std::function<void()>                   onFind;
+	bool                                    stuck = false; // messages change nothing
+
+	bool HasRootUi() noexcept override { return root; }
+
+	std::optional<PanelWidgetState> FindPanel(const std::string& name) noexcept override {
+		if (onFind) {
+			auto hook = std::move(onFind);
+			onFind    = nullptr;
+			hook();
+		}
+		const auto it = widgets.find(name);
+		return it != widgets.end() ? std::optional(it->second) : std::nullopt;
+	}
+
+	PanelMessageReport SendPanelMessage(PanelOp op, const std::string& name) noexcept override {
+		static const char* commands[] = {"OpenPanel", "ClosePanel", "TogglePanel"};
+		messages.push_back(std::string(commands[static_cast<uint32_t>(op)]) + "|" + name);
+		if (stuck) {
+			return {consumed};
+		}
+		auto it = widgets.find(name);
+		if (it == widgets.end()) {
+			if (op == PanelOp::Close || !loadable.contains(name)) {
+				return {consumed};
+			}
+			it = widgets.emplace(name, PanelWidgetState {}).first;
+		}
+		bool open = op == PanelOp::Open || (op == PanelOp::Toggle && !(it->second.visible && it->second.active));
+		it->second = {open, open};
+		return {consumed};
+	}
+
+	uint32_t ResourceStatus(const std::string&) noexcept override { return resource; }
+	void RefreshControllerOverlay() noexcept override { ++refreshes; }
+
+	uint32_t ApplyPlayerPageGrid(const std::string& panel, const std::string& child,
+	                             const PanelPageGrid& grid) noexcept override {
+		applied.push_back(panel + ":" + child + ":" + std::to_string(grid.width));
+		return applyResult;
+	}
+
+	std::map<std::string, const void*> grids; // "panel:child"
+	std::map<const void*, uint8_t>     modes;
+	int                                gridLookups = 0;
+
+	const void* FindBoundGrid(const std::string& panel, const std::string& child) noexcept override {
+		++gridLookups;
+		const auto it = grids.find(panel + ":" + child);
+		return IsOpen(panel) && it != grids.end() ? it->second : nullptr;
+	}
+
+	uint8_t GridMode(const void* widget) noexcept override {
+		const auto it = modes.find(widget);
+		return it != modes.end() ? it->second : 0;
+	}
+
+	bool IsOpen(const std::string& name) const {
+		const auto it = widgets.find(name);
+		return it != widgets.end() && it->second.visible && it->second.active;
+	}
+};
+
+struct FakePages final : PanelPageSource {
+	Result   owner   = Result::Success;
+	uint32_t resolve = 0;
+	Result CheckPageOwner(const openloader::core::OwnerKey&, D2RL::Inventory::PageRegistrationHandle) noexcept override {
+		return owner;
+	}
+	uint32_t ResolvePage(const openloader::core::OwnerKey&, D2RL::Inventory::PageRegistrationHandle, PanelPageGrid& grid) noexcept override {
+		grid.width = 10;
+		return resolve;
+	}
+};
+
+template <typename F>
+auto OnThread(F fn) {
+	decltype(fn()) result {};
+	std::thread    thread([&] { result = fn(); });
+	thread.join();
+	return result;
+}
+
+// Memory that faults on read.
+const char* Unreadable() {
+	static void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+	return static_cast<const char*>(page);
+}
+
+struct Fixture {
+	Host          host;
+	FakeGame      game;
+	FakePages     pages;
+	PanelProvider provider {game, &pages};
+
+	Fixture() { CHECK(provider.AttachTo(*host.core)); }
+
+	const D2RL::PanelService* Service(const D2RL::PluginContext* context) {
+		const void* table = nullptr;
+		CHECK(openloader::core::Core::Api().queryService(context, D2RL::ServiceId::Panel, 1, &table) ==
+		      D2RL::ServiceQueryResult::Success);
+		return static_cast<const D2RL::PanelService*>(table);
+	}
+
+	uint32_t Register(const FakeOwner& owner, const char* id, RegistrationHandle* handle, uint32_t flags = 0) {
+		const PanelRegistration registration {PanelRegistrationSize, static_cast<PanelFlags>(flags), id};
+		return U(Service(&owner.context)->registerPanel(&owner.context, &registration, handle));
+	}
+
+	RegistrationHandle Staged(const FakeOwner& owner, const char* id) {
+		RegistrationHandle handle = 0;
+		CHECK_EQ(Register(owner, id, &handle), 0u);
+		CHECK(handle != 0);
+		return handle;
+	}
+
+	bool Publish(const FakeOwner& owner) { return host.core->Owners().Publish(owner.key); }
+};
+
+ControllerRouteRegistration Route(RegistrationHandle panel, const char* label) {
+	return {ControllerRouteRegistrationSize, static_cast<ControllerRouteFlags>(1), panel,
+	        ControllerRoutePlacement::AfterPlayerInventory, 0, label};
+}
+
+}
+
+FRONTEND_TEST(table_layout) {
+	Fixture   f;
+	FakeOwner owner(*f.host.core, "panel.a");
+	const auto* service = f.Service(&owner.context);
+	CHECK(service == f.provider.Table());
+	CHECK_EQ(service->serviceSize, static_cast<uint32_t>(sizeof(D2RL::PanelService)));
+	CHECK_EQ(service->serviceSize, 0x60u);
+	CHECK_EQ(service->serviceVersion, 1u);
+	CHECK(service->registerPanel && service->unregisterPanel && service->getPanelInfo && service->openPanel &&
+	      service->closePanel && service->togglePanel && service->bindPlayerPageGrid &&
+	      service->registerChildLayout && service->unregisterChildLayout && service->registerControllerRoute &&
+	      service->unregisterControllerRoute);
+	CHECK(f.provider.Id() == D2RL::ServiceId::Panel);
+	CHECK_EQ(f.provider.Version(), 1u);
+
+	// A detached provider leaves the table answering Unavailable.
+	f.provider.Detach();
+	CHECK_EQ(U(service->openPanel(&owner.context, 1)), U(Result::Unavailable));
+}
+
+FRONTEND_TEST(register_panel_validation) {
+	Fixture   f;
+	FakeOwner owner(*f.host.core, "panel.a", false);
+	const auto* s = f.Service(&owner.context);
+	RegistrationHandle h = 77;
+
+	CHECK_EQ(U(s->registerPanel(&owner.context, nullptr, nullptr)), 1u);
+	CHECK_EQ(U(s->registerPanel(&owner.context, nullptr, &h)), 1u);
+	CHECK_EQ(h, 0u);
+	PanelRegistration r {8, PanelFlags::None, "Ok"};
+	CHECK_EQ(U(s->registerPanel(&owner.context, &r, &h)), 1u);
+	r = {PanelRegistrationSize, PanelFlags::None, nullptr};
+	CHECK_EQ(U(s->registerPanel(&owner.context, &r, &h)), 1u);
+	CHECK_EQ(f.Register(owner, "Ok", &h, 4), 2u);
+	CHECK_EQ(f.Register(owner, "", &h), 1u);
+	CHECK_EQ(f.Register(owner, "bad id", &h), 1u);
+	CHECK_EQ(f.Register(owner, "bad/id", &h), 1u);
+	const std::string longId(65, 'a');
+	CHECK_EQ(f.Register(owner, longId.c_str(), &h), 1u);
+	CHECK_EQ(f.Register(owner, Unreadable(), &h), 10u);
+	// Inactive owner: no context.
+	r = {PanelRegistrationSize, PanelFlags::None, "Ok"};
+	CHECK_EQ(U(s->registerPanel(nullptr, &r, &h)), 7u);
+
+	const std::string maxId(64, 'b');
+	CHECK_EQ(f.Register(owner, maxId.c_str(), &h, 3), 0u);
+	CHECK_EQ(f.Register(owner, maxId.c_str(), &h), 4u);
+	CHECK_EQ(h, 0u);
+
+	// localIds are shared with child layouts.
+	const ChildLayoutRegistration child {ChildLayoutRegistrationSize, static_cast<ChildLayoutFlags>(0),
+	                                     StockPanel::PlayerInventory, 0, "Shared"};
+	ChildLayoutHandle             ch = 0;
+	CHECK_EQ(U(s->registerChildLayout(&owner.context, &child, &ch)), 0u);
+	CHECK_EQ(f.Register(owner, "Shared", &h), 4u);
+
+	// Registrations of one owner stay on one thread.
+	CHECK_EQ(OnThread([&] { RegistrationHandle t = 0; return f.Register(owner, "Other", &t); }), 6u);
+
+	// 64 panels per owner.
+	for (int i = 1; i < 64; ++i) {
+		CHECK_EQ(f.Register(owner, ("p" + std::to_string(i)).c_str(), &h), 0u);
+	}
+	CHECK_EQ(f.provider.PanelCount(owner.key), 64u);
+	CHECK_EQ(f.Register(owner, "p64", &h), 3u);
+
+	// Published owners cannot register.
+	FakeOwner published(*f.host.core, "panel.b");
+	CHECK_EQ(f.Register(published, "Late", &h), 6u);
+}
+
+FRONTEND_TEST(register_needs_ui_thread) {
+	Fixture   f;
+	FakeOwner first(*f.host.core, "panel.a", false);
+	f.Staged(first, "One");
+	CHECK(f.Publish(first));
+	CHECK_EQ(f.provider.UiThread(), static_cast<uint32_t>(GetCurrentThreadId()));
+
+	FakeOwner second(*f.host.core, "panel.b", false);
+	CHECK_EQ(OnThread([&] { RegistrationHandle h = 0; return f.Register(second, "Two", &h); }), 6u);
+	CHECK_EQ(OnThread([&] {
+		const ChildLayoutRegistration child {ChildLayoutRegistrationSize, static_cast<ChildLayoutFlags>(0),
+		                                     StockPanel::PlayerInventory, 0, "Two"};
+		ChildLayoutHandle             h = 0;
+		return U(f.Service(&second.context)->registerChildLayout(&second.context, &child, &h));
+	}), 6u);
+	f.Staged(second, "Two");
+}
+
+FRONTEND_TEST(publish_rules) {
+	Fixture f;
+	// An owner without registrations publishes without capturing a thread.
+	FakeOwner empty(*f.host.core, "panel.empty");
+	CHECK_EQ(f.provider.UiThread(), 0u);
+
+	// Registrations made on another thread fail publication.
+	FakeOwner remote(*f.host.core, "panel.remote", false);
+	CHECK_EQ(OnThread([&] { RegistrationHandle h = 0; return f.Register(remote, "Remote", &h); }), 0u);
+	CHECK(!f.Publish(remote));
+	CHECK_EQ(f.provider.UiThread(), 0u);
+
+	FakeOwner local(*f.host.core, "panel.local", false);
+	const auto handle = f.Staged(local, "Local");
+	CHECK(f.provider.PanelState(handle) == RegistrationState::Staged);
+	CHECK(f.Publish(local));
+	CHECK(f.provider.PanelState(handle) == RegistrationState::Active);
+	CHECK_EQ(f.provider.PanelName(handle).value_or(""), std::string("panel.local/Local"));
+}
+
+FRONTEND_TEST(unregister_panel) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s = f.Service(&a.context);
+
+	CHECK_EQ(U(s->unregisterPanel(nullptr, 1)), 1u);
+	CHECK_EQ(U(s->unregisterPanel(&a.context, 0)), 1u);
+	CHECK_EQ(U(s->unregisterPanel(&a.context, 999)), 5u);
+	const auto staged = f.Staged(a, "Staged");
+	CHECK_EQ(U(s->unregisterPanel(&b.context, staged)), 8u);
+	CHECK_EQ(OnThread([&] { return U(s->unregisterPanel(&a.context, staged)); }), 6u);
+	CHECK_EQ(U(s->unregisterPanel(&a.context, staged)), 0u);
+	CHECK_EQ(U(s->unregisterPanel(&a.context, staged)), 5u);
+
+	const auto open    = f.Staged(a, "Open");
+	const auto missing = f.Staged(a, "Missing");
+	const auto stuck   = f.Staged(a, "Stuck");
+	CHECK(f.Publish(a));
+	f.game.loadable.insert("panel.a/Open");
+	CHECK_EQ(U(s->openPanel(&a.context, open)), 0u);
+	CHECK(f.game.IsOpen("panel.a/Open"));
+	CHECK_EQ(OnThread([&] { return U(s->unregisterPanel(&a.context, open)); }), 6u);
+	CHECK_EQ(U(s->unregisterPanel(&a.context, open)), 0u);
+	CHECK(!f.game.IsOpen("panel.a/Open"));
+	CHECK_EQ(f.game.messages.back(), std::string("ClosePanel|panel.a/Open"));
+
+	// No widget: closing succeeds without a message.
+	const size_t sent = f.game.messages.size();
+	CHECK_EQ(U(s->unregisterPanel(&a.context, missing)), 0u);
+	CHECK_EQ(f.game.messages.size(), sent);
+
+	// A close that fails keeps the registration in its previous state.
+	f.game.widgets["panel.a/Stuck"] = {true, false};
+	f.game.stuck                    = true;
+	CHECK_EQ(U(s->unregisterPanel(&a.context, stuck)), 6u);
+	CHECK(f.provider.PanelState(stuck) == RegistrationState::Active);
+	f.game.stuck = false;
+	f.game.root  = false;
+	CHECK_EQ(U(s->unregisterPanel(&a.context, stuck)), 3u);
+	CHECK(f.provider.PanelState(stuck) == RegistrationState::Active);
+	f.game.root = true;
+	CHECK_EQ(U(s->unregisterPanel(&a.context, stuck)), 0u);
+}
+
+FRONTEND_TEST(panel_info) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s = f.Service(&a.context);
+	PanelInfo   info {PanelInfoSize};
+
+	CHECK_EQ(U(s->getPanelInfo(nullptr, 1, &info)), 1u);
+	CHECK_EQ(U(s->getPanelInfo(&a.context, 0, &info)), 1u);
+	CHECK_EQ(U(s->getPanelInfo(&a.context, 1, nullptr)), 1u);
+	info.structSize = PanelInfoRequiredSize - 1;
+	CHECK_EQ(U(s->getPanelInfo(&a.context, 1, &info)), 1u);
+	info.structSize = PanelInfoSize;
+	CHECK_EQ(U(s->getPanelInfo(&a.context, 999, &info)), 5u);
+
+	const auto handle = f.Staged(a, "Info");
+	CHECK_EQ(U(s->getPanelInfo(&b.context, handle, &info)), 8u);
+	CHECK_EQ(OnThread([&] { PanelInfo i {PanelInfoSize}; return U(s->getPanelInfo(&a.context, handle, &i)); }), 6u);
+	std::memset(&info, 0xcc, sizeof(info));
+	info.structSize = PanelInfoSize;
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 0u);
+	CHECK_EQ(info.structSize, 0x28u);
+	CHECK(info.handle == handle);
+	CHECK_EQ(info.ownerGeneration, a.key.generation);
+	CHECK(info.registrationState == RegistrationState::Staged);
+	CHECK(info.presentationState == PresentationState::Closed);
+	CHECK_EQ(info.reserved, 0u);
+
+	// A short struct receives only its own size.
+	std::memset(&info, 0xcc, sizeof(info));
+	info.structSize = PanelInfoRequiredSize;
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 0u);
+	CHECK_EQ(info.structSize, PanelInfoRequiredSize);
+	CHECK_EQ(info.reserved, 0xccccccccu);
+
+	CHECK(f.Publish(a));
+	info.structSize = PanelInfoSize;
+	CHECK_EQ(OnThread([&] { PanelInfo i {PanelInfoSize}; return U(s->getPanelInfo(&a.context, handle, &i)); }), 6u);
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 0u);
+	CHECK(info.registrationState == RegistrationState::Active);
+	CHECK(info.presentationState == PresentationState::Closed);
+	f.game.widgets["panel.a/Info"] = {true, true};
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 0u);
+	CHECK(info.presentationState == PresentationState::Open);
+	f.game.widgets["panel.a/Info"] = {false, true};
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 0u);
+	CHECK(info.presentationState == PresentationState::Unknown);
+	f.game.widgets["panel.a/Info"] = {false, false};
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 0u);
+	CHECK(info.presentationState == PresentationState::Closed);
+	f.game.root = false;
+	CHECK_EQ(U(s->getPanelInfo(&a.context, handle, &info)), 3u);
+}
+
+FRONTEND_TEST(open_close_toggle) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s      = f.Service(&a.context);
+	const auto  handle = f.Staged(a, "Main");
+	const std::string name = "panel.a/Main";
+
+	for (auto fn : {s->openPanel, s->closePanel, s->togglePanel}) {
+		CHECK_EQ(U(fn(nullptr, handle)), 1u);
+		CHECK_EQ(U(fn(&a.context, 0)), 1u);
+		CHECK_EQ(U(fn(&a.context, 999)), 5u);
+		CHECK_EQ(U(fn(&b.context, handle)), 8u);
+		CHECK_EQ(U(fn(&a.context, handle)), 6u); // still staged
+	}
+	CHECK(f.Publish(a));
+	CHECK_EQ(OnThread([&] { return U(s->openPanel(&a.context, handle)); }), 6u);
+
+	// Not loadable: open fails with NotFound and the diagnostic line.
+	f.game.consumed = true;
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 5u);
+	CHECK(f.host.log.Contains("Plugin panel open failed: logical=\"panel.a/Main\", cached-before=no, "
+	                          "fallback-resource=not-found, panel-message-consumed=yes. Enable "
+	                          "d2rloader.developer.logs.json_resources and widget_panels for the resource trace."));
+	f.game.resource = 1;
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 5u);
+	CHECK(f.host.log.Contains("fallback-resource=found, panel-message-consumed=yes. The resource exists; verify "
+	                          "valid JSON, a root type derived from Panel, and a root name equal to the logical "
+	                          "name. Enable"));
+	f.game.resource = 7;
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 5u);
+	CHECK(f.host.log.Contains("fallback-resource=unknown"));
+
+	f.game.loadable.insert(name);
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 0u);
+	CHECK(f.game.IsOpen(name));
+	CHECK_EQ(f.game.messages.back(), "OpenPanel|" + name);
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 0u);
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 0u);
+	CHECK(!f.game.IsOpen(name));
+	CHECK_EQ(f.game.messages.back(), "TogglePanel|" + name);
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 0u);
+	CHECK(f.game.IsOpen(name));
+	CHECK_EQ(U(s->closePanel(&a.context, handle)), 0u);
+	CHECK(!f.game.IsOpen(name));
+	CHECK_EQ(f.game.messages.back(), "ClosePanel|" + name);
+
+	// The panel manager ignoring the message leaves a mixed or wrong state.
+	f.game.stuck         = true;
+	f.game.widgets[name] = {true, false};
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 6u);
+	CHECK_EQ(U(s->closePanel(&a.context, handle)), 6u);
+	f.game.widgets[name] = {false, false};
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 6u);
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 6u);
+	f.game.widgets[name] = {true, true};
+	CHECK_EQ(U(s->closePanel(&a.context, handle)), 6u);
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 6u);
+	f.game.stuck = false;
+
+	f.game.root = false;
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 3u);
+	CHECK_EQ(U(s->closePanel(&a.context, handle)), 3u);
+	f.game.root = true;
+
+	// Quiesced owner: open cannot acquire the owner; close still can.
+	f.game.widgets[name] = {true, true};
+	CHECK(f.host.core->Owners().QuiescePublished(a.key));
+	CHECK(f.provider.PanelState(handle) == RegistrationState::Closing);
+	CHECK(!f.game.IsOpen(name));
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 7u);
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 7u);
+	CHECK_EQ(U(s->closePanel(&a.context, handle)), 0u);
+}
+
+FRONTEND_TEST(bind_player_page_grid) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s      = f.Service(&a.context);
+	const auto  handle = f.Staged(a, "Grid");
+	const auto  other  = f.Staged(b, "Other");
+
+	PlayerPageGridBinding binding {PlayerPageGridBindingSize, 0, handle, 5, "Grid"};
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, nullptr)), 1u);
+	binding.structSize = PlayerPageGridBindingRequiredSize - 1;
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	binding = {PlayerPageGridBindingSize, 0, 0, 5, "Grid"};
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	binding = {PlayerPageGridBindingSize, 0, handle, 0, "Grid"};
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	binding = {PlayerPageGridBindingSize, 0, handle, 5, nullptr};
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	binding = {PlayerPageGridBindingSize, 1, handle, 5, "Grid"};
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 2u);
+	binding = {PlayerPageGridBindingSize, 0, handle, 5, ""};
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	binding.childName = "tab\there";
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	const std::string longName(65, 'x');
+	binding.childName = longName.c_str();
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 1u);
+	binding.childName = Unreadable();
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 10u);
+	binding.childName = "Grid Child";
+	CHECK_EQ(U(s->bindPlayerPageGrid(nullptr, &binding)), 7u);
+	f.pages.owner = Result::OwnerMismatch;
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 8u);
+	f.pages.owner = Result::Success;
+	binding.panel = 999;
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 5u);
+	binding.panel = other;
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 8u);
+	binding.panel = handle;
+	CHECK_EQ(OnThread([&] { return U(s->bindPlayerPageGrid(&a.context, &binding)); }), 6u);
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 0u);
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 4u);
+
+	CHECK(f.Publish(a));
+	CHECK_EQ(U(s->bindPlayerPageGrid(&a.context, &binding)), 6u);
+
+	// Opening applies the bound page.
+	const std::string name = "panel.a/Grid";
+	f.game.loadable.insert(name);
+	CHECK_EQ(U(s->openPanel(&a.context, handle)), 0u);
+	CHECK_EQ(f.game.applied.back(), name + ":Grid Child:10");
+	CHECK(f.game.IsOpen(name));
+
+	// Resolve codes map through; a failed apply closes the panel again.
+	const std::pair<uint32_t, uint32_t> codes[] = {{7, 7}, {1, 1}, {10, 10}, {4, 4}, {11, 4}, {3, 3}, {99, 3}};
+	for (const auto& [code, expected] : codes) {
+		f.pages.resolve = code;
+		CHECK_EQ(U(s->openPanel(&a.context, handle)), expected);
+		CHECK(!f.game.IsOpen(name));
+	}
+	f.pages.resolve    = 0;
+	f.game.applyResult = 2;
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 2u);
+	CHECK(!f.game.IsOpen(name));
+	f.game.applyResult = 0;
+	CHECK_EQ(U(s->togglePanel(&a.context, handle)), 0u);
+	CHECK(f.game.IsOpen(name));
+}
+
+FRONTEND_TEST(bind_without_page_source) {
+	Host          host;
+	FakeGame      game;
+	PanelProvider provider {game, nullptr};
+	CHECK(provider.AttachTo(*host.core));
+	FakeOwner owner(*host.core, "panel.a", false);
+	const PanelRegistration     registration {PanelRegistrationSize, PanelFlags::None, "P"};
+	RegistrationHandle          handle = 0;
+	CHECK_EQ(U(provider.RegisterPanel(&owner.context, &registration, &handle)), 0u);
+	const PlayerPageGridBinding binding {PlayerPageGridBindingSize, 0, handle, 1, "Child"};
+	CHECK_EQ(U(provider.BindPlayerPageGrid(&owner.context, &binding)), 3u);
+}
+
+FRONTEND_TEST(classify_grid_widget) {
+	Fixture    f;
+	FakeOwner  a(*f.host.core, "panel.a", false);
+	const auto handle = f.Staged(a, "Grid");
+	const auto plain  = f.Staged(a, "Plain");
+	const PlayerPageGridBinding binding {PlayerPageGridBindingSize, 0, handle, 5, "Inv"};
+	CHECK_EQ(U(f.provider.BindPlayerPageGrid(&a.context, &binding)), 0u);
+
+	uint8_t bound[1] {}, stock[1] {}, page[1] {};
+	const std::string name = "panel.a/Grid";
+	f.game.grids[name + ":Inv"] = bound;
+	f.game.modes[page]          = 6;
+	f.game.modes[stock]         = 3;
+
+	GridWidgetClaim claim;
+	CHECK(f.provider.ClassifyGridWidget(nullptr, &claim) == GridWidgetClass::Orphan);
+	// Staged: no active binding yet.
+	CHECK(f.provider.ClassifyGridWidget(bound, &claim) == GridWidgetClass::Native);
+	CHECK(f.provider.ClassifyGridWidget(page, &claim) == GridWidgetClass::Orphan);
+	CHECK(f.provider.ClassifyGridWidget(stock, &claim) == GridWidgetClass::Native);
+
+	CHECK(f.Publish(a));
+	CHECK_EQ(f.game.gridLookups, 0);
+	// Active but closed: the grid lookup finds nothing.
+	CHECK(f.provider.ClassifyGridWidget(bound, &claim) == GridWidgetClass::Native);
+	CHECK_EQ(f.game.gridLookups, 2);
+
+	f.game.loadable.insert(name);
+	CHECK_EQ(U(f.provider.Present(&a.context, handle, PanelOp::Open)), 0u);
+	claim = {};
+	CHECK(f.provider.ClassifyGridWidget(bound, &claim) == GridWidgetClass::Bound);
+	CHECK(claim.owner == a.key && claim.page == 5 && claim.grid == bound);
+	CHECK(f.provider.ClassifyGridWidget(bound, nullptr) == GridWidgetClass::Bound);
+	claim = {};
+	uint8_t other[1] {};
+	CHECK(f.provider.ClassifyGridWidget(other, &claim) == GridWidgetClass::NativeWhileBound);
+	CHECK(claim.page == 5 && claim.grid == bound);
+	CHECK(f.provider.ClassifyGridWidget(page, &claim) == GridWidgetClass::Orphan);
+	CHECK(f.provider.ClassifyGridWidget(stock, &claim) == GridWidgetClass::Native);
+	(void)plain;
+
+	f.provider.QuiesceOwner(a.key);
+	CHECK(f.provider.ClassifyGridWidget(bound, &claim) == GridWidgetClass::Native);
+}
+
+FRONTEND_TEST(child_layouts) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s = f.Service(&a.context);
+	ChildLayoutHandle h = 9;
+	ChildLayoutRegistration r {ChildLayoutRegistrationSize, static_cast<ChildLayoutFlags>(0),
+	                           StockPanel::PlayerInventory, 0, "Child"};
+
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, nullptr)), 1u);
+	CHECK_EQ(U(s->registerChildLayout(&a.context, nullptr, &h)), 1u);
+	CHECK_EQ(h, 0u);
+	r.structSize = ChildLayoutRegistrationRequiredSize - 1;
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 1u);
+	r.structSize = ChildLayoutRegistrationSize;
+	r.localId    = nullptr;
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 1u);
+	r.localId = "Child";
+	r.flags   = static_cast<ChildLayoutFlags>(3);
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 2u);
+	r.flags    = static_cast<ChildLayoutFlags>(2);
+	r.reserved = 1;
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 2u);
+	r.reserved   = 0;
+	r.stockPanel = StockPanel::Unknown;
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 2u);
+	r.stockPanel = StockPanel::PlayerInventory;
+	r.localId    = "no good";
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 1u);
+	r.localId = Unreadable();
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 10u);
+	r.localId = "Child";
+	CHECK_EQ(U(s->registerChildLayout(nullptr, &r, &h)), 7u);
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 0u);
+	const ChildLayoutHandle first = h;
+	CHECK(first != 0);
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 4u);
+	f.Staged(a, "PanelId");
+	r.localId = "PanelId";
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 4u);
+	CHECK_EQ(OnThread([&] {
+		ChildLayoutRegistration t = r;
+		t.localId                 = "Thread";
+		ChildLayoutHandle th      = 0;
+		return U(s->registerChildLayout(&a.context, &t, &th));
+	}), 6u);
+	for (int i = 1; i < 64; ++i) {
+		const std::string id = "c" + std::to_string(i);
+		r.localId            = id.c_str();
+		CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 0u);
+	}
+	r.localId = "c64";
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 3u);
+	CHECK_EQ(f.provider.ChildLayoutCount(), 64u);
+
+	CHECK_EQ(U(s->unregisterChildLayout(nullptr, first)), 1u);
+	CHECK_EQ(U(s->unregisterChildLayout(&a.context, 0)), 1u);
+	CHECK_EQ(U(s->unregisterChildLayout(&a.context, 9999)), 5u);
+	CHECK_EQ(U(s->unregisterChildLayout(&b.context, first)), 8u);
+	CHECK_EQ(OnThread([&] { return U(s->unregisterChildLayout(&a.context, first)); }), 6u);
+	CHECK_EQ(U(s->unregisterChildLayout(&a.context, first)), 0u);
+	CHECK_EQ(U(s->unregisterChildLayout(&a.context, first)), 5u);
+
+	// Active layouts unregister on the UI thread only, with no native call.
+	CHECK(f.Publish(a));
+	r.localId = "c1";
+	ChildLayoutHandle active = 0;
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &active)), 6u); // owner published
+	const size_t sent = f.game.messages.size();
+	CHECK_EQ(OnThread([&] { return U(s->unregisterChildLayout(&a.context, first + 1)); }), 6u);
+	CHECK_EQ(U(s->unregisterChildLayout(&a.context, first + 1)), 0u);
+	CHECK_EQ(f.game.messages.size(), sent);
+}
+
+FRONTEND_TEST(controller_route) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s     = f.Service(&a.context);
+	const auto  panel = f.Staged(a, "Routed");
+	const auto  other = f.Staged(b, "Other");
+	ControllerRouteHandle h = 5;
+
+	ControllerRouteRegistration r = Route(panel, "@label");
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &r, nullptr)), 1u);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, nullptr, &h)), 1u);
+	CHECK_EQ(h, 0u);
+	r.structSize = ControllerRouteRegistrationRequiredSize - 1;
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &r, &h)), 1u);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(0, "@label")), &h)), 1u);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, nullptr)), &h)), 1u);
+	r       = Route(panel, "@label");
+	r.flags = static_cast<ControllerRouteFlags>(0);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &r, &h)), 2u);
+	r           = Route(panel, "@label");
+	r.placement = ControllerRoutePlacement::Unknown;
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &r, &h)), 2u);
+	r          = Route(panel, "@label");
+	r.reserved = 1;
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &r, &h)), 2u);
+	for (const char* bad : {"label", "@", "@has space", "@a:", "@:b", "@a:b:c", "@n%zz:k", "@n%4:k"}) {
+		CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, bad)), &h)), 1u);
+	}
+	const std::string longLabel = "@" + std::string(255, 'k');
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, longLabel.c_str())), &h)), 1u);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, Unreadable())), &h)), 10u);
+	r = Route(panel, "@label");
+	CHECK_EQ(U(s->registerControllerRoute(nullptr, &r, &h)), 7u);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(999, "@label")), &h)), 5u);
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(other, "@label")), &h)), 8u);
+	r = Route(panel, "@label");
+	CHECK_EQ(OnThread([&] { ControllerRouteHandle t = 0; return U(s->registerControllerRoute(&a.context, &r, &t)); }),
+	         6u);
+
+	// Explicit namespaces are kept; bare keys take the plugin id.
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, "@my.ns%41:key")), &h)), 0u);
+	CHECK_EQ(f.provider.ControllerRouteLabel(), std::string("my.ns%41:key"));
+	CHECK(f.provider.ControllerRouteDirty());
+	const ControllerRouteHandle routed = h;
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, "@label")), &h)), 3u);
+	CHECK_EQ(h, 0u);
+	h = routed;
+	// The routed panel cannot be unregistered.
+	CHECK_EQ(U(s->unregisterPanel(&a.context, panel)), 4u);
+
+	CHECK_EQ(U(s->unregisterControllerRoute(nullptr, h)), 1u);
+	CHECK_EQ(U(s->unregisterControllerRoute(&a.context, 0)), 1u);
+	CHECK_EQ(U(s->unregisterControllerRoute(&a.context, h + 100)), 5u);
+	CHECK_EQ(U(s->unregisterControllerRoute(&b.context, h)), 8u);
+	CHECK_EQ(OnThread([&] { return U(s->unregisterControllerRoute(&a.context, h)); }), 6u);
+	CHECK_EQ(U(s->unregisterControllerRoute(&a.context, h)), 0u);
+	CHECK(!f.provider.HasControllerRoute());
+
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &(r = Route(panel, "@label")), &h)), 0u);
+	CHECK_EQ(f.provider.ControllerRouteLabel(), std::string("panel.a:label"));
+
+	// Active route: unregistering closes the panel and refreshes the overlay.
+	CHECK(f.Publish(a));
+	f.game.widgets["panel.a/Routed"] = {true, true};
+	CHECK_EQ(OnThread([&] { return U(s->unregisterControllerRoute(&a.context, h)); }), 6u);
+	f.game.stuck = true;
+	CHECK_EQ(U(s->unregisterControllerRoute(&a.context, h)), 6u);
+	CHECK(f.provider.HasControllerRoute());
+	f.game.stuck = false;
+	CHECK_EQ(U(s->unregisterControllerRoute(&a.context, h)), 0u);
+	CHECK(!f.game.IsOpen("panel.a/Routed"));
+	CHECK_EQ(f.game.refreshes, 1);
+	CHECK(!f.provider.HasControllerRoute());
+	CHECK_EQ(U(s->unregisterPanel(&a.context, panel)), 0u);
+}
+
+FRONTEND_TEST(route_reserved_namespaces) {
+	Fixture f;
+	for (const char* id : {"d2r", "d2rloader", "bad id"}) {
+		FakeOwner  owner(*f.host.core, id, false);
+		const auto panel = f.Staged(owner, "P");
+		auto       r     = Route(panel, "@key");
+		ControllerRouteHandle h = 0;
+		CHECK_EQ(U(f.Service(&owner.context)->registerControllerRoute(&owner.context, &r, &h)), 1u);
+		r.localizedLabelKey = "@ns:key";
+		CHECK_EQ(U(f.Service(&owner.context)->registerControllerRoute(&owner.context, &r, &h)), 0u);
+		CHECK_EQ(U(f.Service(&owner.context)->unregisterControllerRoute(&owner.context, h)), 0u);
+		CHECK(f.host.core->Owners().Rollback(owner.key));
+	}
+}
+
+// checks the per-owner limit only after the panel loop, so a localId
+// taken by one of the owner's panels answers Conflict even with 64 children.
+FRONTEND_TEST(child_layout_limit_after_panel_conflict) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	const auto* s = f.Service(&a.context);
+	(void)f.Staged(a, "Taken");
+	ChildLayoutHandle h = 0;
+	std::vector<std::string> ids;
+	for (int i = 0; i < 64; ++i) {
+		ids.push_back("c" + std::to_string(i));
+	}
+	for (const auto& id : ids) {
+		ChildLayoutRegistration r {ChildLayoutRegistrationSize, static_cast<ChildLayoutFlags>(0),
+		                           StockPanel::PlayerInventory, 0, id.c_str()};
+		CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 0u);
+	}
+	ChildLayoutRegistration r {ChildLayoutRegistrationSize, static_cast<ChildLayoutFlags>(0),
+	                           StockPanel::PlayerInventory, 0, "Taken"};
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 4u);
+	r.localId = "c3";
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 4u);
+	r.localId = "Fresh";
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &r, &h)), 3u);
+}
+
+// has no plugin id check: an owner without one gets past the owner
+// checks and fails on the panel lookup instead of answering Busy.
+FRONTEND_TEST(route_without_plugin_id) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "", false);
+	const auto  panel = f.Staged(a, "Routed");
+	const auto* s     = f.Service(&b.context);
+	ControllerRouteHandle h = 7;
+	auto r = Route(panel, "@key");
+	CHECK_EQ(U(s->registerControllerRoute(&b.context, &r, &h)), 8u);
+	r.panel = 999;
+	CHECK_EQ(U(s->registerControllerRoute(&b.context, &r, &h)), 5u);
+	b.context.pluginId = nullptr;
+	r.panel            = panel;
+	CHECK_EQ(U(s->registerControllerRoute(&b.context, &r, &h)), 8u);
+	CHECK_EQ(h, 0u);
+	CHECK(!f.provider.HasControllerRoute());
+}
+
+// The route handle counter advances before the label key is qualified.
+FRONTEND_TEST(route_failed_label_consumes_handle) {
+	Fixture   f;
+	FakeOwner owner(*f.host.core, "d2r", false);
+	const auto  panel = f.Staged(owner, "P");
+	const auto* s     = f.Service(&owner.context);
+	ControllerRouteHandle h = 0;
+	auto r = Route(panel, "@key");
+	CHECK_EQ(U(s->registerControllerRoute(&owner.context, &r, &h)), 1u);
+	CHECK_EQ(U(s->registerControllerRoute(&owner.context, &r, &h)), 1u);
+	r.localizedLabelKey = "@ns:key";
+	CHECK_EQ(U(s->registerControllerRoute(&owner.context, &r, &h)), 0u);
+	CHECK_EQ(h, 3u);
+}
+
+// A bare key takes the plugin id as namespace only when the id is 1..256 of
+// [-_.A-Za-z0-9]; %XX escapes are accepted in explicit namespaces only.
+FRONTEND_TEST(route_plugin_id_namespace_chars) {
+	Fixture f;
+	const std::string longest(256, 'p');
+	const std::string tooLong(257, 'p');
+	for (const auto& [id, expected] : {std::pair<std::string, uint32_t> {"a%41", 1u}, {"x:y", 1u}, {tooLong, 1u},
+	                                   {longest, 0u}, {"Z_z-1.b", 0u}}) {
+		FakeOwner  owner(*f.host.core, id, false);
+		const auto panel = f.Staged(owner, "P");
+		auto       r     = Route(panel, "@key");
+		ControllerRouteHandle h = 0;
+		CHECK_EQ(U(f.Service(&owner.context)->registerControllerRoute(&owner.context, &r, &h)), expected);
+		if (expected == 0) {
+			CHECK_EQ(f.provider.ControllerRouteLabel(), id + ":key");
+		} else {
+			r.localizedLabelKey = "@ns:key";
+			CHECK_EQ(U(f.Service(&owner.context)->registerControllerRoute(&owner.context, &r, &h)), 0u);
+		}
+		CHECK_EQ(U(f.Service(&owner.context)->unregisterControllerRoute(&owner.context, h)), 0u);
+		CHECK(f.host.core->Owners().Rollback(owner.key));
+	}
+}
+
+FRONTEND_TEST(teardown_quiesce_finalize) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	FakeOwner b(*f.host.core, "panel.b", false);
+	const auto* s      = f.Service(&a.context);
+	const auto  open   = f.Staged(a, "Open");
+	const auto  closed = f.Staged(a, "Closed");
+	const auto  keep   = f.Staged(b, "Keep");
+	const ChildLayoutRegistration child {ChildLayoutRegistrationSize, static_cast<ChildLayoutFlags>(0),
+	                                     StockPanel::PlayerInventory, 0, "Child"};
+	ChildLayoutHandle             ch = 0;
+	CHECK_EQ(U(s->registerChildLayout(&a.context, &child, &ch)), 0u);
+	auto                  r  = Route(open, "@route");
+	ControllerRouteHandle rh = 0;
+	CHECK_EQ(U(s->registerControllerRoute(&a.context, &r, &rh)), 0u);
+	CHECK(f.Publish(a));
+	CHECK(f.Publish(b));
+	f.game.loadable.insert("panel.a/Open");
+	f.game.loadable.insert("panel.b/Keep");
+	CHECK_EQ(U(s->openPanel(&a.context, open)), 0u);
+	CHECK_EQ(U(s->openPanel(&b.context, keep)), 0u);
+	f.game.messages.clear();
+
+	CHECK(f.host.core->Owners().Drain(a.key));
+	// Only panels that were active are closed natively.
+	CHECK(!f.game.IsOpen("panel.a/Open"));
+	CHECK(f.game.IsOpen("panel.b/Keep"));
+	CHECK_EQ(f.game.messages.size(), 1u);
+	CHECK(f.provider.PanelState(open) == RegistrationState::Closing);
+	CHECK(f.provider.PanelState(closed) == RegistrationState::Closing);
+	CHECK(f.provider.HasControllerRoute());
+	// Draining owners still answer info and close.
+	PanelInfo info {PanelInfoSize};
+	CHECK_EQ(U(s->getPanelInfo(&a.context, open, &info)), 0u);
+	CHECK(info.registrationState == RegistrationState::Closing);
+	CHECK_EQ(U(s->openPanel(&a.context, open)), 7u);
+	CHECK_EQ(U(s->closePanel(&a.context, closed)), 0u);
+
+	CHECK(f.host.core->Owners().Finalize(a.key));
+	CHECK_EQ(f.provider.PanelCount(a.key), 0u);
+	CHECK_EQ(f.provider.PanelCount(), 1u);
+	CHECK_EQ(f.provider.ChildLayoutCount(), 0u);
+	CHECK(!f.provider.HasControllerRoute());
+	CHECK_EQ(U(s->getPanelInfo(&b.context, keep, &info)), 0u);
+}
+
+FRONTEND_TEST(quiesce_off_ui_thread) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "panel.a", false);
+	const auto open = f.Staged(a, "Open");
+	CHECK(f.Publish(a));
+	f.game.loadable.insert("panel.a/Open");
+	CHECK_EQ(U(f.Service(&a.context)->openPanel(&a.context, open)), 0u);
+	// Off the UI thread, quiesce only marks registrations closing.
+	CHECK(OnThread([&] { return f.host.core->Owners().QuiescePublished(a.key); }));
+	CHECK(f.provider.PanelState(open) == RegistrationState::Closing);
+	CHECK(f.game.IsOpen("panel.a/Open"));
+}
+
+FRONTEND_TEST(stale_handles) {
+	Fixture f;
+	RegistrationHandle old = 0;
+	{
+		FakeOwner a(*f.host.core, "panel.a", false);
+		old = f.Staged(a, "Same");
+		CHECK(f.host.core->Owners().Rollback(a.key));
+	}
+	FakeOwner  again(*f.host.core, "panel.a", false);
+	const auto* s     = f.Service(&again.context);
+	const auto  fresh = f.Staged(again, "Same");
+	CHECK(fresh != old);
+	CHECK_EQ(U(s->openPanel(&again.context, old)), 5u);
+	CHECK_EQ(U(s->unregisterPanel(&again.context, old)), 5u);
+
+	// The registration disappears while the close runs unlocked.
+	CHECK(f.Publish(again));
+	f.game.widgets["panel.a/Same"] = {true, true};
+	f.game.onFind = [&] { f.provider.FinalizeOwner(again.key); };
+	CHECK_EQ(U(s->unregisterPanel(&again.context, fresh)), 9u);
+	CHECK_EQ(f.provider.PanelCount(), 0u);
+}
+
+// Fixture plugin: queries Panel v1 and stages a panel, child layout and route
+// while loading; the test opens the panel and unloads.
+FRONTEND_TEST(plugin_panel_scenario) {
+	using OpenFn   = uint32_t(__cdecl*)();
+	using HandleFn = uint64_t(__cdecl*)();
+
+	Game  game(FIXTURE_WORK_DIR, "panel_scenario");
+	const auto path = game.Put(FIXTURE_DLL_panel_fixture, D2RL::LoadScope::Mod, L"panel_fixture.dll");
+	Fixture f;
+	f.host.core->LoadStartupPlugins(game.settings);
+	CHECK(openloader::test::HasRecord("panel:query:0:96:1"));
+	CHECK(openloader::test::HasRecord("panel:register:0:1"));
+	CHECK(openloader::test::HasRecord("panel:child:0"));
+	CHECK(openloader::test::HasRecord("panel:route:0"));
+	CHECK(openloader::test::HasRecord("panel:loadopen:6"));
+	const auto  plugins = f.host.core->LoadedPlugins();
+	const auto  loaded  = FindLoaded(plugins, "panel.fixture");
+	CHECK(loaded.has_value());
+	CHECK_EQ(f.provider.PanelCount(loaded->owner), 1u);
+	CHECK_EQ(f.provider.ControllerRouteLabel(), std::string("panel.fixture:stash_label"));
+
+	HMODULE module = GetModuleHandleW(path.c_str());
+	CHECK(module != nullptr);
+	auto open   = reinterpret_cast<OpenFn>(reinterpret_cast<void*>(GetProcAddress(module, "PanelFixtureOpen")));
+	auto handle = reinterpret_cast<HandleFn>(reinterpret_cast<void*>(GetProcAddress(module, "PanelFixtureHandle")));
+	CHECK(open && handle);
+	CHECK(f.provider.PanelState(handle()) == RegistrationState::Active);
+	f.game.loadable.insert("panel.fixture/Stash");
+	CHECK_EQ(open(), 0u);
+	CHECK(f.game.IsOpen("panel.fixture/Stash"));
+
+	f.host.core->UnloadLoadedPlugins();
+	// Quiesce closed the panel before the unload export ran; the export saw
+	// the registration closing, and finalize dropped everything.
+	CHECK(!f.game.IsOpen("panel.fixture/Stash"));
+	CHECK_EQ(f.game.messages.back(), std::string("ClosePanel|panel.fixture/Stash"));
+	CHECK(openloader::test::HasRecord("panel:unload:0:3:1"));
+	CHECK_EQ(f.provider.PanelCount(), 0u);
+	CHECK_EQ(f.provider.ChildLayoutCount(), 0u);
+	CHECK(!f.provider.HasControllerRoute());
+}

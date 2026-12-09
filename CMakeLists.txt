@@ -1,0 +1,115 @@
+cmake_minimum_required(VERSION 3.25)
+
+if(POLICY CMP0141)
+  cmake_policy(SET CMP0141 NEW)
+endif()
+
+project(OpenLoader VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(CTest)
+
+option(OPENLOADER_BUILD_TESTS "Build OpenLoader test targets" ON)
+option(OPENLOADER_BUILD_SAMPLES "Build OpenLoader sample plugins" ON)
+option(OPENLOADER_HOST_NEUTRAL_ONLY "Build only host-neutral (X6) targets" OFF)
+
+function(openloader_add_subdir_if_exists dir)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
+    add_subdirectory("${dir}")
+  endif()
+endfunction()
+
+foreach(dir IN ITEMS
+  third_party/tomlplusplus
+  third_party/lua
+  third_party/monocypher
+  sdk
+  backend/server_ref
+  tools/scanner
+  tools/x6
+  tools/manifest_validate
+)
+  openloader_add_subdir_if_exists("${dir}")
+endforeach()
+
+if(OPENLOADER_BUILD_TESTS)
+  openloader_add_subdir_if_exists("tests/conformance/gameplay")
+endif()
+
+if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
+  foreach(dir IN ITEMS
+    core/attach
+    core/boot
+    core/guards
+    core/runtime
+    core/patching
+    core/host
+    core/api
+    core/compose
+    launcher
+    launcher/fetch
+    proxy
+    services/host
+    services/runtime
+    services/net
+    services/replication
+    services/frontend
+    services/frontend/panel
+    services/frontend/widget
+    services/frontend/overlay
+    services/frontend/input
+    services/localization
+    services/gamedata
+    services/units
+    services/stash_ui
+    services/strings_ui
+    services/chat
+    services/websocket
+    services/render_audio
+    services/controller
+    services/automap
+    services/world_view
+    backend/retail/lifecycle
+    backend/retail/net
+    backend/retail/replication
+    backend/retail/ui
+    backend/retail/input
+    backend/retail/data_items
+    backend/retail/units
+    backend/retail/stash_ui
+    backend/retail/strings_ui
+    backend/retail/chat
+    backend/retail/websocket
+    backend/retail/render_audio
+    backend/retail/controller
+    backend/retail/automap
+    backend/retail/world_view
+    compat/abi4
+    compat/abi5
+    plugins/openloader-lua
+    tools/inspect
+  )
+    openloader_add_subdir_if_exists("${dir}")
+  endforeach()
+
+  if(OPENLOADER_BUILD_SAMPLES)
+    openloader_add_subdir_if_exists("samples")
+  endif()
+
+  if(OPENLOADER_BUILD_TESTS)
+    foreach(dir IN ITEMS
+      compat/tests
+      tests/fakegame
+      tests/contract
+      tests/integration
+      tests/perf
+    )
+      openloader_add_subdir_if_exists("${dir}")
+    endforeach()
+  endif()
+endif()

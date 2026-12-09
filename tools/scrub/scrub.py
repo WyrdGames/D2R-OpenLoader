@@ -1,0 +1,1143 @@
+#!/usr/bin/env python3
+"""D2R-OpenLoader repository scrubber (public pattern list, optional private list)."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import fnmatch
+import hashlib
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+import zlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Iterator, Optional, Sequence
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+REQUIRED_AUTHOR_NAME = "Nugwa628"
+REQUIRED_AUTHOR_EMAIL = "112085691+Nugwa628@users.noreply.github.com"
+PRIVATE_ENV_VAR = "SCRUB_PRIVATE_PATTERNS"
+MAX_FILE_BYTES = 32 * 1024 * 1024
+BINARY_SNIFF_BYTES = 8192
+
+
+class ScrubError(Exception):
+    """Usage or environment problem (exit code 2), never a scrub finding."""
+
+
+@dataclass(frozen=True, order=True)
+class Violation:
+    location: str
+    line: int
+    rule: str
+    message: str
+
+    def format(self) -> str:
+        return f"{self.location}:{self.line}: {self.rule}: {self.message}"
+
+
+@dataclass
+class Rule:
+    id: str
+    pattern: str
+    message: str
+    flags: int = re.IGNORECASE
+    paths: tuple = ()
+    in_path: bool = True
+    in_content: bool = True
+    in_message: bool = True
+    line_skip: Optional[str] = None
+    exempt: Optional[Callable] = None
+    regex: "re.Pattern[str]" = field(init=False, repr=False, compare=False)
+    skip_regex: Optional["re.Pattern[str]"] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.regex = re.compile(self.pattern, self.flags)
+        self.skip_regex = re.compile(self.line_skip, re.IGNORECASE) if self.line_skip else None
+
+
+def _ban(rule_id: str, pattern: str, what: str, **kw) -> Rule:
+    return Rule(rule_id, pattern, f"banned term: {what}", **kw)
+
+
+BUILD_FILE_GLOBS = (
+    "CMakeLists.txt", "*.cmake", "*.cmake.in", "CMakePresets.json", "CMakeUserPresets.json",
+    "Makefile", "*.mk", "*.mak", "*.ninja", "*.vcxproj", "*.props", "*.targets", "*.gradle",
+    "*.yml", "*.yaml", "*.sh", "*.ps1", "*.bat", "*.cmd",
+    ".ci/*", ".githooks/*", ".github/*", "cmake/*", "scripts/*",
+)
+
+PACKER_TOOLS = (
+    r"upx", r"themida", r"vmprotect", r"oreans", r"enigma[ _-]?protector", r"obsidium", r"asprotect",
+    r"aspack", r"nspack", r"armadillo", r"molebox", r"pecompact", r"mpress", r"petite", r"kkrunchy",
+    r"crinkler", r"pelock", r"confuserex", r"dotfuscator", r"eazfuscator", r"pyarmor", r"ollvm",
+    r"obfuscator-llvm", r"exe[ _-]?cryptor",
+)
+
+HEX_RUN = (
+    r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[ ,:-]+){7,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])"
+    r"|(?:0x[0-9A-Fa-f]{2}\s*,\s*){7,}0x[0-9A-Fa-f]{2}"
+    r"|(?:\\x[0-9A-Fa-f]{2}){8,}"
+)
+
+MANIFEST_BUILD_GLOBS = ("manifests/builds/*", "*/manifests/builds/*")
+MANIFEST_FAKEGAME_GLOBS = ("manifests/fakegame/*", "*/manifests/fakegame/*")
+MANIFEST_GLOBS = MANIFEST_BUILD_GLOBS + MANIFEST_FAKEGAME_GLOBS
+MANIFEST_ALLOWED_DIRS = ("schema", "fakegame")
+
+RAW_BYTE_KEYS = r"expected[_-]bytes|raw[_-]bytes|original[_-]bytes|orig[_-]bytes|bytes"
+
+SPEC_GLOBS = ("docs/specs/*",)
+HEX_BLOB = (
+    r"(?:0x[0-9A-Fa-f]{2}\s*,\s*){31,}0x[0-9A-Fa-f]{2}"
+    r"|(?:\\x[0-9A-Fa-f]{2}){32,}"
+    r"|(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[ ,]+){31,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])"
+    r"|(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:-]){64,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])"
+    r"|(?<![0-9A-Fa-f])[0-9A-Fa-f]{256,}(?![0-9A-Fa-f])"
+)
+HEX_MZ = r"(?<![0-9A-Fa-f])(?:0x|\\x)?4d[ ,:-]*(?:0x|\\x)?5a[ ,:-]*(?:0x|\\x)?(?:90|00|50)"
+PACKER_SECTIONS = (
+    r"UPX[0-3!]", r"\.vmp[0-9]", r"\.themida", r"\.winlice", r"\.enigma[12]", r"\.aspack", r"\.mpress[12]",
+    r"\.nsp[0-9]", r"\.perplex",
+)
+
+
+def _low_entropy(match: "re.Match[str]") -> bool:
+    return len({c.lower() for c in match.group() if c in "0123456789abcdefABCDEF"}) <= 4
+
+
+def _round_constant(match: "re.Match[str]") -> bool:
+    digits = match.group(1)
+    if re.fullmatch(r"([0-9A-Fa-f])\1*", digits):
+        return True
+    value = int(digits, 16)
+    return value & (value - 1) == 0 or value & (value + 1) == 0
+
+
+PUBLIC_RULES: tuple = (
+    _ban("BAN-DECOMPILED", r"decompiled", "decompiled"),
+    _ban("BAN-GHIDRA", r"ghidra", "ghidra"),
+    _ban("BAN-DASM", r"(?<![a-z])dasm(?![a-z])", "DASM"),
+    _ban("BAN-COOKIE", r"cookie", "cookie"),
+    _ban("BAN-VOLSERIAL", r"volserial", "volserial"),
+    _ban("BAN-NOCOOKIE", r"nocookie", "nocookie"),
+    _ban("BAN-REIMAGINED", r"reimagined", "Reimagined"),
+    _ban("BAN-D2RRCORE", r"d2rrcore", "D2RRCore"),
+    _ban("BAN-REIMAGINEDRUNTIME", r"reimaginedruntime", "ReimaginedRuntime"),
+    _ban("BAN-REIMAGINEDHOST", r"reimaginedhost", "ReimaginedHost"),
+    _ban("BAN-RL-PREFIX", r"(?<![A-Za-z0-9])RL_", "RL_ prefix", flags=0),
+    _ban("BAN-COAUTHOR", r"co-authored-by", "Co-Authored-By"),
+    _ban("BAN-GMAIL", r"gmail\.com", "gmail.com"),
+    _ban("BAN-HOME-PATH", r"/home/", "/home/ path"),
+    _ban("BAN-D2WORK", r"/d2work", "/d2work path"),
+    _ban("BAN-MAHO", r"\.maho", ".maho"),
+    _ban("BAN-KOISHI", r"koishi", "koishi"),
+    _ban("BAN-DASM-DECODE", r"dasm[_-]?decode", "dasm_decode"),
+    _ban("BAN-D2RSYM", r"d2rsym", "d2rsym"),
+    _ban("BAN-WINLICENSE", r"winlicense", "WinLicense"),
+    _ban("BAN-BNET-PATCHES", r"bnet-patches", "bnet-patches"),
+    _ban("BAN-WERDEGAMES", r"git\.werdegames\.com", "git.werdegames.com"),
+    Rule("NAME-OD2R", r"od2r", "naming rule: od2r is a retired name"),
+    Rule("NAME-OPEN-D2R", r"open_d2r", "naming rule: open_d2r is a retired name"),
+    Rule("NAME-OPEND2R", r"opend2r", "naming rule: OpenD2R is a retired name"),
+    Rule("NAME-D2ROPENLOADER", r"d2ropenloader", "naming rule: D2ROpenLoader is a retired name"),
+    # `d2rl::` is matched case-sensitively: the vendored PluginSDK's own C++ namespace `D2RL::` is an ABI 4 protocol name.
+    Rule("NAME-D2RL", r"d2rl_|(?-i:d2rl::)", "naming rule: d2rl_ and d2rl:: are only allowed in the kept legacy paths"),
+    Rule(
+        "NAME-D2RCORE", r"D2RCore|D2RCORE", "naming rule: D2RCore is only allowed in the kept compat paths",
+        flags=0, in_message=False,
+    ),
+    Rule(
+        "PACKER", r"(?<![A-Za-z0-9])(?:" + "|".join(PACKER_TOOLS) + r")(?![A-Za-z0-9])",
+        "packer, protector or obfuscator tool name in a build file",
+        paths=BUILD_FILE_GLOBS, in_path=False,
+    ),
+    Rule(
+        "PACKER-PATH", r"(?<![A-Za-z0-9])(?:" + "|".join(PACKER_TOOLS) + r")(?![A-Za-z0-9])",
+        "packer, protector or obfuscator tool name in a file or directory name", in_content=False, in_message=False,
+    ),
+    Rule(
+        "PACKER-SECTION", r"(?<![A-Za-z0-9])(?:" + "|".join(PACKER_SECTIONS) + r")(?![A-Za-z0-9])",
+        "packer or protector section marker", in_path=False,
+    ),
+    Rule(
+        "IMG-HEX-BLOB", HEX_BLOB, "large hex byte array (image bytes must never be embedded)", in_path=False,
+        exempt=_low_entropy,
+    ),
+    Rule("IMG-HEX-MZ", HEX_MZ, "hex-encoded MZ executable header", in_path=False),
+    Rule(
+        "MANIFEST-RAWBYTES", r"(?<![A-Za-z0-9_-])[\"']?(?:" + RAW_BYTE_KEYS + r")[\"']?\s*[:=]",
+        "raw byte key in a manifest (hash-only: length, mask and sha256 only)",
+        paths=MANIFEST_GLOBS, in_path=False,
+    ),
+    Rule(
+        "MANIFEST-HEXRUN", HEX_RUN, "raw byte run in a manifest (hash-only: length, mask and sha256 only)",
+        paths=MANIFEST_GLOBS, in_path=False, line_skip=r"[\"']?mask[\"']?\s*[:=]",
+    ),
+    Rule(
+        "DECOMP-NAME",
+        r"(?<![A-Za-z0-9])(?:(?:FUN|DAT|LAB|PTR|SUB|EXT|UNK)_|Catch_All_@?|(?:switchD|caseD)_)"
+        r"(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{4,16}(?![A-Za-z0-9])",
+        "decompiler-style name (FUN_, DAT_, LAB_, PTR_, SUB_, Catch_All_ followed by an address)", flags=0,
+    ),
+    Rule(
+        "DECOMP-IDA-NAME",
+        r"(?<![A-Za-z0-9_])(?:sub|loc|off|unk|byte|word|dword|qword)_(?=[0-9A-Fa-f]*\d)[0-9A-Fa-f]{6,16}(?![A-Za-z0-9])",
+        "disassembler-style name (sub_, loc_, dword_ followed by an address)",
+    ),
+    Rule(
+        "DECOMP-TYPE",
+        r"(?<![A-Za-z0-9_])(?:undefined[1-8]|[a-z]{1,3}Var\d+|unaff_[A-Za-z0-9]+|in_[ER]?[ABCD]X)(?![A-Za-z0-9])",
+        "decompiler-style type or variable name (undefined4, uVar1, unaff_ESI)", flags=0,
+    ),
+    Rule(
+        "SPEC-DECOMPILER-NAME", r"(?<![A-Za-z0-9_])(?:FUN|DAT|LAB|PTR)_",
+        "decompiler-style name prefix in a spec (FUN_, DAT_, LAB_, PTR_)", flags=0, paths=SPEC_GLOBS, in_path=False,
+    ),
+    Rule(
+        "SPEC-DECOMPILER-VAR", r"(?<![A-Za-z0-9_])(?:param_\d+|local_[0-9a-f]*\d[0-9a-f]*)(?![A-Za-z0-9])",
+        "decompiler-style variable name in a spec (param_1, local_1c)", flags=0, paths=SPEC_GLOBS, in_path=False,
+    ),
+    Rule(
+        "SPEC-ADDRESS", r"(?<![0-9A-Za-z_])0x(?=[0-9A-Fa-f]*[0-9])([0-9A-Fa-f]{5,})(?![0-9A-Za-z_])",
+        "hex value shaped like an address or RVA in a spec (round constants and masks are exempt)",
+        paths=SPEC_GLOBS, in_path=False, exempt=_round_constant,
+    ),
+    Rule(
+        "SPEC-ADDRESS-LABELLED",
+        r"\b(?:rva|va|addr|address|offset|base|ptr|pointer)\b[ \t]*[:=@(]?[ \t]*[`'\"]?"
+        r"(?=[0-9A-Fa-f]*[A-Fa-f])(?=[0-9A-Fa-f]*\d)(?:0x)?[0-9A-Fa-f]{6,16}(?![0-9A-Za-z_])",
+        "address-shaped hex value after an address label in a spec", paths=SPEC_GLOBS, in_path=False,
+    ),
+    Rule(
+        "SPEC-STRUCT-OFFSET",
+        r"\+[ \t]?0x[0-9A-Fa-f]+|\boffsetof\s*\(|^[ \t]*\|[ \t]*[`]?(?:0x[0-9A-Fa-f]{1,4}|\+\d+)[`]?[ \t]*\|"
+        r"|/\*[ \t]*0x[0-9A-Fa-f]{1,4}[ \t]*\*/|\boffset[ \t]*(?:=|:|is|of|at)?[ \t]*[`]?0x[0-9A-Fa-f]+",
+        "struct-offset shape in a spec (+0x.. field tables, offsetof lists)",
+        flags=re.IGNORECASE | re.MULTILINE, paths=SPEC_GLOBS, in_path=False,
+    ),
+)
+
+STRUCTURAL_RULE_IDS = ("IMG-B64-BLOB", "IMG-EMBEDDED-PE", "MANIFEST-REALIMAGE")
+
+TRAILER_RULE_ID = "HIST-TRAILER"
+TRAILER_PATTERNS = (
+    r"co[- ]?authored[- ]?by",
+    r"\b(?:generated|assisted|created|written|authored|produced)\s+(?:with|by|using)\s+\[?"
+    r"(?:claude|chatgpt|gpt|copilot|gemini|codex|cursor|aider|cline|windsurf|devin|an? ai\b|llm)",
+    r"^[ \t]*(?:ai[- ])?(?:co[- ]?authored|co[- ]?developed|generated|assisted|powered|authored|helped|created|written"
+    r"|made|produced|drafted|built)[- ](?:by|with)\s*:",
+    r"^[ \t]*generated\s+(?:with|by)\s+",
+    r"^[ \t]*[\w-]*(?:by|with)\s*:[^\n]*\b(?:claude|chatgpt|gpt|copilot|gemini|codex|cursor|aider|cline|windsurf|devin"
+    r"|llm|anthropic|openai|assistant|bot|agent|ai)\b",
+    r"claude\.com/claude-code|claude code|noreply@anthropic\.com|noreply@openai\.com|copilot@github\.com",
+    "\U0001F916",
+)
+TRAILER_REGEX = re.compile("|".join(f"(?:{p})" for p in TRAILER_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+BANNED_SUFFIXES = (
+    ".exe", ".dll", ".pe", ".bin", ".dmp", ".pdb", ".gpr", ".decompiled.c", ".tsv",
+    ".sys", ".ocx", ".drv", ".scr", ".so", ".dylib", ".lib", ".obj", ".o", ".a", ".pyc",
+    ".gzf", ".idb", ".i64", ".ilk", ".exp",
+)
+EXT_EXEMPT_PATHS: tuple = ()
+
+BINARY_ALLOWLIST = (
+    (".png", b"\x89PNG\r\n\x1a\n", 256 * 1024),
+    (".ico", b"\x00\x00\x01\x00", 256 * 1024),
+)
+
+PNG_CHUNKS = (b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"sBIT", b"pHYs", b"bKGD")
+
+NATIVE_MAGICS = (
+    b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+)
+
+
+@dataclass(frozen=True)
+class Allow:
+    glob: str
+    rules: tuple
+    reason: str
+    line: Optional[str] = None
+
+
+CONTENT_RULES = ("BAN-*", "NAME-*", "PACKER*", "DECOMP-*")
+ALLOW: tuple = (
+    Allow("tools/scrub/scrub.py", CONTENT_RULES, "defines the patterns"),
+    Allow("tools/scrub/test_scrub.py", CONTENT_RULES, "negative tests need the banned strings"),
+    Allow("tools/scrub/README.md", CONTENT_RULES, "documents the patterns"),
+    Allow(".githooks/*", ("BAN-COAUTHOR",), "the commit-msg hook rejects the trailer"),
+    Allow(".ci/*", ("BAN-COAUTHOR",), "the CI audit scripts reject the trailer"),
+    Allow(".github/workflows/*", ("BAN-COAUTHOR",), "the CI audit step rejects the trailer"),
+    Allow("compat/abi4/*", ("NAME-D2RL",), "kept legacy ABI 4 names"),
+    Allow("compat/abi5/*", ("NAME-D2RL",), "kept legacy ABI 5 names"),
+    Allow("compat/tests/*", ("NAME-D2RL",), "ABI 4/5 fixtures"),
+    Allow("third_party/d2rl_pluginsdk/*", ("NAME-D2RL", "NAME-D2RCORE"), "vendored MIT PluginSDK"),
+    Allow("compat/d2rcore/*", ("NAME-D2RCORE",), "clean-room D2RCore compatibility layer"),
+    Allow("docs/specs/d2rcore-compat/*", ("NAME-D2RCORE",), "published D2RCore compatibility specs"),
+    Allow("THIRD_PARTY_NOTICES.md", ("NAME-D2RL",), "the notice names the vendored SDK path", line=r"d2rl_pluginsdk"),
+)
+
+
+@dataclass(frozen=True)
+class NameAllow:
+    rule: str
+    pattern: str
+    reason: str
+    paths: tuple = ()
+    regex: "re.Pattern[str]" = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "regex", re.compile(self.pattern))
+
+
+_NAME_END = r"(?![A-Za-z0-9_])"
+_NAME_START = r"(?<![A-Za-z0-9_])"
+PROTOCOL_NAME_ALLOW: tuple = (
+    NameAllow("NAME-D2RL", _NAME_START + r"D2RL_PLUGIN_[A-Z0-9_]+" + _NAME_END, "PluginSDK ABI 4 protocol names"),
+    NameAllow("NAME-D2RL", _NAME_START + r"D2RLPlugin\w*" + _NAME_END, "PluginSDK ABI 4 protocol names"),
+    NameAllow("NAME-D2RL", _NAME_START + r"D2RL_PLUGIN_SDK_DIR" + _NAME_END, "PluginSDK location variable"),
+    NameAllow("NAME-D2RL", _NAME_START + r"third_party/d2rl_pluginsdk" + _NAME_END, "vendored PluginSDK path string"),
+    NameAllow(
+        "NAME-D2RL", _NAME_START + r"D2RL_FIXTURES" + _NAME_END, "ABI 4 fixture target list",
+        paths=("core/host/CMakeLists.txt", "compat/abi4/*", "compat/abi5/*", "compat/tests/*"),
+    ),
+    NameAllow(
+        "NAME-D2RL", _NAME_START + r"d2rl_fixture_", "ABI 4 fixture target prefix",
+        paths=("core/host/CMakeLists.txt", "compat/abi4/*", "compat/abi5/*", "compat/tests/*"),
+    ),
+)
+
+
+def is_protocol_name(table: Sequence[NameAllow], path: str, rule_id: str, line_text: str, start: int, end: int) -> bool:
+    for entry in table:
+        if entry.rule != rule_id or (entry.paths and not any(path_matches(g, path) for g in entry.paths)):
+            continue
+        if any(m.start() <= start and end <= m.end() for m in entry.regex.finditer(line_text)):
+            return True
+    return False
+
+
+def path_matches(glob: str, path: str) -> bool:
+    if "/" in glob:
+        return fnmatch.fnmatchcase(path, glob)
+    return fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], glob)
+
+
+def is_allowed(allow: Sequence[Allow], path: str, rule_id: str, line_text: str) -> bool:
+    for entry in allow:
+        if not path_matches(entry.glob, path):
+            continue
+        if not any(fnmatch.fnmatchcase(rule_id, pat) for pat in entry.rules):
+            continue
+        if entry.line is None or re.search(entry.line, line_text, re.IGNORECASE):
+            return True
+    return False
+
+
+IMG_FREE_RULES = (
+    "IMG-*", "BIN-EXECUTABLE", "BIN-NOTALLOWED", "EXT-BANNED", "PACKER*", "BAN-KOISHI", "BAN-MAHO", "BAN-D2RSYM",
+    "BAN-DASM", "BAN-DASM-DECODE", "BAN-WINLICENSE", "BAN-BNET-PATCHES",
+    "MANIFEST-*", "NAME-D2RCORE", "FILE-TOO-LARGE", "SCRUB-IO",
+)
+
+
+def is_img_free_rule(rule_id: str) -> bool:
+    return any(fnmatch.fnmatchcase(rule_id, pat) for pat in IMG_FREE_RULES)
+
+
+def is_native_executable(data: bytes) -> bool:
+    if data[:4] in NATIVE_MAGICS:
+        return True
+    if data[:2] == b"MZ" and len(data) >= 0x40:
+        (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
+        return data[pe_offset:pe_offset + 4] == b"PE\0\0"
+    return False
+
+
+def find_embedded_pe(data: bytes) -> bool:
+    pos = data.find(b"MZ", 1)
+    while pos >= 0:
+        if pos + 0x40 <= len(data):
+            (pe_offset,) = struct.unpack_from("<I", data, pos + 0x3C)
+            if 0x40 <= pe_offset <= 0x10000 and data[pos + pe_offset:pos + pe_offset + 4] == b"PE\0\0":
+                return True
+        pos = data.find(b"MZ", pos + 1)
+    return False
+
+
+B64_LINE_RE = re.compile(r"^[\s\"'`,+\\;()\[\]{}<>]*([A-Za-z0-9+/]{40,}={0,2})[\s\"'`,+\\;()\]}>]*$")
+B64_BLOB_CHARS = 256
+B64_PE_CHARS = 120
+B64_INLINE_RE = re.compile(r"[A-Za-z0-9+/]{%d,}={0,2}" % B64_PE_CHARS)
+B64_DECODE_LIMIT = 4 * 1024 * 1024
+
+
+def _looks_like_base64(blob: str) -> bool:
+    return (
+        len(set(blob)) >= 24 and re.search(r"[a-z]", blob) is not None and re.search(r"[A-Z]", blob) is not None
+        and re.search(r"\d", blob) is not None and re.fullmatch(r"[0-9A-Fa-f]+", blob.rstrip("=")) is None
+    )
+
+
+def base64_blobs(text: str) -> Iterator[tuple]:
+    run: list = []
+    first = 0
+
+    def flush() -> Optional[tuple]:
+        blob = "".join(run)
+        run.clear()
+        return (first, blob) if len(blob) >= B64_PE_CHARS and _looks_like_base64(blob) else None
+
+    for no, line in enumerate(text.split("\n"), 1):
+        m = B64_LINE_RE.match(line.rstrip("\r"))
+        if m:
+            if not run:
+                first = no
+            run.append(m.group(1))
+            continue
+        done = flush()
+        if done:
+            yield done
+        for inline in B64_INLINE_RE.finditer(line):
+            if _looks_like_base64(inline.group()):
+                yield no, inline.group()
+    done = flush()
+    if done:
+        yield done
+
+
+def decode_base64_blob(blob: str) -> bytes:
+    body = blob.rstrip("=")[:B64_DECODE_LIMIT]
+    body = body[:len(body) - len(body) % 4]
+    try:
+        return base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        return b""
+
+
+def _line_bounds(text: str, pos: int) -> tuple:
+    start = text.rfind("\n", 0, pos) + 1
+    end = text.find("\n", pos)
+    return start, len(text) if end < 0 else end
+
+
+MANIFEST_FREE_FILES = ("README.md", ".gitkeep")
+IDENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:\-]{0,127}")
+SHORT_IDENT_RE = re.compile(r"[A-Za-z0-9_.:\-]{1,48}")
+KEY_RE = re.compile(r"[A-Za-z0-9_.:\-]{1,64}")
+SHA256_RE = re.compile(r"[0-9A-Fa-f]{64}")
+HEX_MASK_RE = re.compile(r"(?:(?:00|[Ff][Ff]) ?)+")
+CHAR_MASK_RE = re.compile(r"[xX?.]+")
+PAYLOAD_HEX_RE = re.compile(r"[0-9A-Fa-f]{16,}")
+PAYLOAD_DECIMALS_RE = re.compile(r"(?:\d{1,3}[ ,;]+){7,}\d{1,3}")
+PAYLOAD_PADDED_RE = re.compile(r"[A-Za-z0-9+/]{12,}={1,2}")
+PAYLOAD_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]{24,}")
+MANIFEST_BUILD_KEYS = ("timestamp", "size", "key")
+MANIFEST_ENTRY_KEYS = ("name", "side", "rva", "length", "mask", "sha256", "kind", "section", "notes")
+MANIFEST_TOP_KEYS = ("schema_version", "build", "anchors", "entries")
+MANIFEST_ARRAYS = ("anchors", "entries")
+_TABLE_HEADER_RE = re.compile(r"^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+_KEY_LINE_RE = re.compile(r"^\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_-]+))\s*=")
+_TOML_ERR_LINE_RE = re.compile(r"line (\d+)")
+
+
+def is_manifest_path(path: str) -> bool:
+    return any(path_matches(g, path) for g in MANIFEST_FAKEGAME_GLOBS)
+
+
+def real_image_manifest_problem(path: str) -> Optional[str]:
+    if any(path_matches(g, path) for g in MANIFEST_BUILD_GLOBS):
+        return "manifests/builds/ is not allowed: open manifests exist only for the fakegame (manifests/fakegame/)"
+    parts = path.split("/")
+    if parts[0] == "manifests" and (len(parts) < 3 or parts[1] not in MANIFEST_ALLOWED_DIRS):
+        return "only manifests/schema/ and manifests/fakegame/ are allowed under manifests/"
+    return None
+
+
+def _is_int(value, lo: int, hi: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def _payload_like(text: str, long_tokens: bool) -> bool:
+    if PAYLOAD_HEX_RE.search(text) or PAYLOAD_DECIMALS_RE.search(text) or PAYLOAD_PADDED_RE.search(text):
+        return True
+    if long_tokens:
+        return any(re.search(r"\d", t) and re.search(r"[A-Za-z]", t) for t in PAYLOAD_TOKEN_RE.findall(text))
+    return False
+
+
+def _ident(value, rx: "re.Pattern[str]") -> bool:
+    return isinstance(value, str) and rx.fullmatch(value) is not None and not _payload_like(value, False)
+
+
+def _check_mask(value) -> bool:
+    if not isinstance(value, str) or not 1 <= len(value) <= 8192:
+        return False
+    return HEX_MASK_RE.fullmatch(value) is not None or CHAR_MASK_RE.fullmatch(value) is not None
+
+
+def _check_notes(value) -> bool:
+    return (
+        isinstance(value, str) and len(value) <= 200 and all(0x20 <= ord(c) <= 0x7E for c in value)
+        and not _payload_like(value, True)
+    )
+
+
+class _ManifestLines:
+    def __init__(self, text: str) -> None:
+        self.keys: dict = {}
+        self.tables: dict = {}
+        counts: dict = {}
+        ctx = ("", 0)
+        for no, line in enumerate(text.splitlines(), 1):
+            h = _TABLE_HEADER_RE.match(line)
+            if h:
+                name = h.group(2).strip("\"' ")
+                idx = counts.get(name, 0) if h.group(1) == "[[" else 0
+                counts[name] = idx + 1
+                ctx = (name, idx)
+                self.tables.setdefault(ctx, no)
+                continue
+            k = _KEY_LINE_RE.match(line)
+            if k:
+                self.keys.setdefault((ctx, k.group(1) or k.group(2) or k.group(3)), no)
+
+    def key(self, table: str, idx: int, key: str) -> int:
+        return self.keys.get(((table, idx), key)) or self.tables.get((table, idx)) or self.keys.get((("", 0), table)) or 1
+
+
+def validate_manifest(text: str) -> list:
+    if tomllib is None:
+        return [(1, "manifest validation needs Python 3.11 or newer (tomllib)")]
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        m = _TOML_ERR_LINE_RE.search(str(exc))
+        return [(int(m.group(1)) if m else 1, "manifest is not valid TOML")]
+    where = _ManifestLines(text)
+    problems: list = []
+
+    def bad(table: str, idx: int, key: str, what: str) -> None:
+        problems.append((where.key(table, idx, key), what))
+
+    for key, value in doc.items():
+        if key not in MANIFEST_TOP_KEYS:
+            bad("", 0, key, "unknown top-level key (manifests are hash-only)")
+        elif key == "schema_version":
+            if not _is_int(value, 1, 1000):
+                bad("", 0, key, "schema_version must be a small integer")
+        elif key == "build":
+            _check_build(value, bad)
+        elif not isinstance(value, list):
+            bad("", 0, key, f"{key} must be an array of tables")
+        else:
+            for idx, entry in enumerate(value):
+                _check_entry(key, idx, entry, bad)
+    return problems
+
+
+def _check_build(value, bad) -> None:
+    if not isinstance(value, dict):
+        bad("", 0, "build", "build must be a table")
+        return
+    for key, v in value.items():
+        if key not in MANIFEST_BUILD_KEYS:
+            bad("build", 0, key, "unknown key in [build] (manifests are hash-only)")
+        elif key in ("timestamp", "size"):
+            if not (_is_int(v, 0, 2**40) or (key == "timestamp" and _ident(v, SHORT_IDENT_RE))):
+                bad("build", 0, key, f"invalid value shape for build {key}")
+        elif not _ident(v, KEY_RE):
+            bad("build", 0, key, "invalid value shape for build key")
+
+
+def _check_entry(table: str, idx: int, entry, bad) -> None:
+    if not isinstance(entry, dict):
+        bad(table, idx, "", f"each {table} item must be a table")
+        return
+    checks = {
+        "name": lambda v: _ident(v, IDENT_RE),
+        "side": lambda v: v == "client",
+        "rva": lambda v: _is_int(v, 0, 0xFFFFFFFF),
+        "length": lambda v: _is_int(v, 1, 65536),
+        "mask": _check_mask,
+        "sha256": lambda v: isinstance(v, str) and SHA256_RE.fullmatch(v) is not None,
+        "kind": lambda v: _ident(v, SHORT_IDENT_RE),
+        "section": lambda v: _ident(v, SHORT_IDENT_RE),
+        "notes": _check_notes,
+    }
+    for key, value in entry.items():
+        if key not in checks:
+            bad(table, idx, key, "unknown key (manifests are hash-only: name, side, rva, length, mask, sha256, kind, section, notes)")
+        elif not checks[key](value):
+            bad(table, idx, key, f"invalid value shape for {key}")
+
+
+def png_problem(data: bytes) -> Optional[str]:
+    pos = 8
+    first = True
+    while pos + 12 <= len(data):
+        (length,) = struct.unpack_from(">I", data, pos)
+        ctype = data[pos + 4:pos + 8]
+        end = pos + 12 + length
+        if end > len(data):
+            return "truncated PNG chunk"
+        if zlib.crc32(data[pos + 4:pos + 8 + length]) != struct.unpack_from(">I", data, pos + 8 + length)[0]:
+            return "PNG chunk checksum mismatch"
+        if ctype not in PNG_CHUNKS or (first and ctype != b"IHDR"):
+            return "PNG chunk type is not allowed"
+        first = False
+        pos = end
+        if ctype == b"IEND":
+            return None if pos == len(data) else "data after the PNG IEND chunk"
+    return "PNG has no IEND chunk"
+
+
+HEX_OBJECT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e]{4,}")
+HISTORY_SUFFIX_RE = re.compile(r"@[0-9a-f]{7}$")
+GIT_SCISSORS_RE = re.compile(r"^#\s*-{10,}\s*>8\s*-{10,}\s*$")
+
+
+def strip_git_comments(text: str) -> str:
+    out = []
+    cut = False
+    for line in text.split("\n"):
+        if cut or line.startswith("#"):
+            cut = cut or bool(GIT_SCISSORS_RE.match(line.rstrip("\r")))
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def safe_text(text: str) -> str:
+    raw = text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    raw = re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group()):02x}", raw)
+    return raw.encode("ascii", "backslashreplace").decode("ascii")
+
+
+class Scrubber:
+    def __init__(
+        self,
+        private_rules: Sequence[Rule] = (),
+        allow: Sequence[Allow] = ALLOW,
+        ext_exempt: Sequence[str] = EXT_EXEMPT_PATHS,
+        binary_allowlist: Sequence[tuple] = BINARY_ALLOWLIST,
+        img_free: bool = False,
+    ) -> None:
+        self.img_free = img_free
+        self.public = tuple(r for r in PUBLIC_RULES if is_img_free_rule(r.id)) if img_free else PUBLIC_RULES
+        self.private = tuple(private_rules)
+        self.rules = self.public + self.private
+        self.allow = tuple(allow)
+        self.ext_exempt = tuple(ext_exempt)
+        self.binary_allowlist = tuple(binary_allowlist)
+        self._prefilters: dict = {}
+        self.path_rules = tuple(r for r in self.rules if r.in_path)
+        self.content_rules = tuple(r for r in self.rules if r.in_content)
+
+    def scan_text(
+        self, text: str, rules: Iterable[Rule], allow_path: str, location: str, line_offset: int = 0
+    ) -> list:
+        out: list = []
+        seen: set = set()
+        for rule in rules:
+            if rule.paths and not any(path_matches(g, allow_path) for g in rule.paths):
+                continue
+            for m in rule.regex.finditer(text):
+                lstart, lend = _line_bounds(text, m.start())
+                line_text = text[lstart:lend]
+                lineno = text.count("\n", 0, m.start()) + 1 + line_offset
+                if (rule.id, lineno) in seen:
+                    continue
+                if rule.skip_regex and rule.skip_regex.search(line_text):
+                    continue
+                if rule.exempt and rule.exempt(m):
+                    continue
+                if is_allowed(self.allow, allow_path, rule.id, line_text):
+                    continue
+                if is_protocol_name(
+                    PROTOCOL_NAME_ALLOW, allow_path, rule.id, line_text, m.start() - lstart, m.end() - lstart
+                ):
+                    continue
+                seen.add((rule.id, lineno))
+                msg = rule.message
+                out.append(Violation(location, lineno, rule.id, msg))
+        return out
+
+    def _content_rules(self, text: str, path: str) -> list:
+        rules = [r for r in self.content_rules if not r.paths or any(path_matches(g, path) for g in r.paths)]
+        key = tuple(r.id for r in rules if r in self.public)
+        prefilter = self._prefilters.get(key)
+        if prefilter is None:
+            joined = "|".join(f"(?:{r.pattern})" for r in rules if r in self.public)
+            prefilter = self._prefilters[key] = re.compile(joined or r"(?!)", re.IGNORECASE | re.MULTILINE)
+        if prefilter.search(text):
+            return rules
+        return [r for r in self.private if r.in_content]
+
+    def check_path(self, path: str, location: Optional[str] = None) -> list:
+        loc = location or path
+        out = []
+        lower = path.lower()
+        if not any(path_matches(g, path) for g in self.ext_exempt):
+            for suffix in BANNED_SUFFIXES:
+                if lower.endswith(suffix):
+                    out.append(Violation(loc, 0, "EXT-BANNED", f"banned file type '{suffix}'"))
+                    break
+        out += [Violation(v.location, 0, v.rule, v.message) for v in self.scan_text(path, self.path_rules, path, loc)]
+        problem = real_image_manifest_problem(path)
+        if problem:
+            out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem))
+        return out
+
+    def check_file(self, path: str, data: bytes, location: Optional[str] = None) -> list:
+        loc = location or path
+        out = self.check_path(path, loc)
+        if len(data) > MAX_FILE_BYTES:
+            out.append(Violation(loc, 0, "FILE-TOO-LARGE", f"file larger than {MAX_FILE_BYTES} bytes"))
+            return out
+        if is_manifest_path(path):
+            out += self.check_manifest(path, data, loc)
+        if is_native_executable(data):
+            out.append(Violation(loc, 0, "BIN-EXECUTABLE", "native executable or object image"))
+            return out
+        if find_embedded_pe(data):
+            out.append(Violation(loc, 0, "IMG-EMBEDDED-PE", "a PE image is embedded in this file"))
+        if b"\0" in data[:BINARY_SNIFF_BYTES]:
+            if self._binary_allowed(path, data):
+                out += self.check_allowed_binary(path, data, loc)
+            elif not any(v.rule == "EXT-BANNED" for v in out):
+                out.append(Violation(loc, 0, "BIN-NOTALLOWED", "binary file is not on the binary allowlist"))
+            return out
+        text = data.decode("utf-8", "replace")
+        out += self.scan_text(text, self._content_rules(text, path), path, loc)
+        out += self.check_encoded_blobs(text, path, loc)
+        return out
+
+    def check_encoded_blobs(self, text: str, path: str, loc: str) -> list:
+        out: list = []
+        for lineno, blob in base64_blobs(text):
+            found = []
+            if len(blob) >= B64_BLOB_CHARS:
+                found.append(("IMG-B64-BLOB", "large base64 byte array (image bytes must never be embedded)"))
+            decoded = decode_base64_blob(blob)
+            if is_native_executable(decoded) or find_embedded_pe(decoded):
+                found.append(("IMG-EMBEDDED-PE", "a PE image is embedded in this file (base64)"))
+            out += [
+                Violation(loc, lineno, rule, msg) for rule, msg in found
+                if not is_allowed(self.allow, path, rule, "")
+            ]
+        return out
+
+    def check_manifest(self, path: str, data: bytes, loc: str) -> list:
+        name = path.rsplit("/", 1)[-1]
+        if name in MANIFEST_FREE_FILES:
+            return []
+        if not name.endswith(".toml"):
+            return [Violation(loc, 1, "MANIFEST-FORMAT", "only .toml files are allowed under manifests/fakegame/")]
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return [Violation(loc, 1, "MANIFEST-FORMAT", "manifest is not valid UTF-8 TOML")]
+        return [Violation(loc, line, "MANIFEST-SCHEMA", msg) for line, msg in validate_manifest(text)]
+
+    def check_allowed_binary(self, path: str, data: bytes, loc: str) -> list:
+        out = []
+        if path.lower().endswith(".png"):
+            problem = png_problem(data)
+            if problem:
+                out.append(Violation(loc, 0, "BIN-PNG", problem))
+        text = "\n".join(m.group().decode("ascii") for m in PRINTABLE_RUN_RE.finditer(data))
+        out += [Violation(loc, 0, v.rule, v.message) for v in self.scan_text(text, self._content_rules(text, path), path, loc)]
+        return out
+
+    def _binary_allowed(self, path: str, data: bytes) -> bool:
+        lower = path.lower()
+        return any(
+            lower.endswith(suffix) and data.startswith(magic) and len(data) <= limit
+            for suffix, magic, limit in self.binary_allowlist
+        )
+
+    def display_location(self, location: str) -> str:
+        suffix = HISTORY_SUFFIX_RE.search(location)
+        base = location[:suffix.start()] if suffix else location
+        if any(r.regex.search(base) for r in self.private):
+            digest = hashlib.sha256(base.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+            return f"redacted-path-{digest}" + (suffix.group() if suffix else "")
+        return location
+
+    def check_message(self, text: str, location: str) -> list:
+        rules = [r for r in self.rules if r.in_path and r.in_message and r.id != "BAN-COAUTHOR"]
+        out = self.scan_text(text, rules, "", location)
+        for m in TRAILER_REGEX.finditer(text):
+            out.append(Violation(
+                location, text.count("\n", 0, m.start()) + 1, TRAILER_RULE_ID,
+                "co-author or tool attribution trailer in a commit message",
+            ))
+        return sorted(set(out))
+
+
+def git_bytes(top: Path, *args: str, check: bool = True) -> bytes:
+    proc = subprocess.run(
+        ["git", "-C", str(top), "--no-replace-objects", *args],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if check and proc.returncode != 0:
+        raise ScrubError(f"git {args[0]} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc.stdout
+
+
+def find_toplevel(repo: Path) -> Optional[Path]:
+    if not repo.is_dir():
+        raise ScrubError(f"not a directory: {repo}")
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if proc.returncode != 0:
+        return None
+    return Path(proc.stdout.decode("utf-8", "replace").strip())
+
+
+class BlobReader:
+    def __init__(self, top: Path) -> None:
+        self.proc = subprocess.Popen(
+            ["git", "-C", str(top), "--no-replace-objects", "cat-file", "--batch"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+
+    def read_object(self, spec: str) -> Optional[tuple]:
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        self.proc.stdin.write(spec.encode() + b"\n")
+        self.proc.stdin.flush()
+        header = self.proc.stdout.readline().split()
+        if len(header) != 3:
+            return None
+        data = self.proc.stdout.read(int(header[2]))
+        self.proc.stdout.read(1)
+        return header[1].decode("ascii"), data
+
+    def read(self, spec: str) -> Optional[bytes]:
+        found = self.read_object(spec)
+        return found[1] if found and found[0] == "blob" else None
+
+    def close(self) -> None:
+        if self.proc.stdin:
+            self.proc.stdin.close()
+        self.proc.wait()
+        if self.proc.stdout:
+            self.proc.stdout.close()
+
+    def __enter__(self) -> "BlobReader":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def iter_tree(root: Path, top: Optional[Path]) -> Iterator[str]:
+    if top is not None:
+        raw = git_bytes(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        for name in sorted(set(raw.decode("utf-8", "surrogateescape").split("\0"))):
+            if name:
+                yield name
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        for fn in sorted(filenames):
+            yield os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
+
+
+def scan_tree(scrubber: Scrubber, root: Path, top: Optional[Path]) -> tuple:
+    base = top if top is not None else root
+    violations: list = []
+    count = 0
+    for rel in iter_tree(root, top):
+        full = base / rel
+        try:
+            st = os.lstat(full)
+        except FileNotFoundError:
+            continue
+        try:
+            if stat.S_ISLNK(st.st_mode):
+                data = os.readlink(full).encode("utf-8", "surrogateescape")
+            elif stat.S_ISREG(st.st_mode):
+                with open(full, "rb") as fh:
+                    data = fh.read(MAX_FILE_BYTES + 1)
+            else:
+                continue
+        except OSError as exc:
+            violations.append(Violation(rel, 0, "SCRUB-IO", f"cannot read file: {exc.strerror}"))
+            continue
+        count += 1
+        violations += scrubber.check_file(rel, data)
+    return violations, count
+
+
+def parse_raw_diff(raw: bytes) -> Iterator[tuple]:
+    tokens = raw.decode("utf-8", "surrogateescape").split("\0")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i].lstrip("\n")
+        if tok.startswith(":"):
+            meta = tok[1:].split()
+            if len(meta) >= 5 and i + 1 < len(tokens):
+                yield meta[1], meta[3], tokens[i + 1]
+            i += 2
+        else:
+            i += 1
+
+
+def scan_staged(scrubber: Scrubber, top: Path) -> tuple:
+    raw = git_bytes(top, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=ACMT")
+    violations: list = []
+    count = 0
+    with BlobReader(top) as reader:
+        for mode, sha, path in parse_raw_diff(raw):
+            if mode == "160000":
+                continue
+            data = reader.read(sha)
+            if data is None:
+                violations.append(Violation(path, 0, "SCRUB-IO", "cannot read staged blob"))
+                continue
+            count += 1
+            violations += scrubber.check_file(path, data)
+    return violations, count
+
+
+def audit_identity(top: Path) -> list:
+    proc = subprocess.run(
+        ["git", "-C", str(top), "var", "GIT_AUTHOR_IDENT"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    ident = proc.stdout.decode("utf-8", "replace").strip()
+    m = re.match(r"^(.*) <(.*)> \d+ [+-]\d{4}$", ident)
+    location = "git-config/author"
+    if proc.returncode != 0 or not m:
+        return [Violation(location, 0, "HIST-AUTHOR", "cannot determine the author identity")]
+    if (m.group(1), m.group(2)) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
+        return [Violation(location, 0, "HIST-AUTHOR", "configured author is not the required identity")]
+    return []
+
+
+def audit_history(scrubber: Scrubber, top: Path) -> tuple:
+    fmt = "%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B"
+    raw = git_bytes(top, "log", "--all", "-z", f"--format={fmt}")
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()
+    if len(fields) % 6:
+        raise ScrubError("unexpected git log output")
+    violations: list = []
+    for i in range(0, len(fields), 6):
+        sha, an, ae, cn, ce, body = (f.lstrip("\n") if j == 0 else f for j, f in enumerate(fields[i:i + 6]))
+        short = sha[:12]
+        if (an, ae) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
+            violations.append(Violation(f"commit/{short}/author", 0, "HIST-AUTHOR", "author is not the required identity"))
+        violations += scrubber.check_message(body, f"commit/{short}/message")
+        for label, name, email in (("author", an, ae), ("committer", cn, ce)):
+            violations += [
+                Violation(f"commit/{short}/{label}", 0, v.rule, v.message)
+                for v in scrubber.scan_text(f"{name} <{email}>", scrubber.path_rules, "", f"commit/{short}/{label}")
+            ]
+    violations += audit_tags(scrubber, top)
+    return violations, len(fields) // 6
+
+
+TAGGER_RE = re.compile(r"^tagger (.*) <([^<>]*)> \d+ [+-]\d{4}$")
+
+
+def audit_tags(scrubber: Scrubber, top: Path) -> list:
+    raw = git_bytes(top, "for-each-ref", "refs/tags", "--format=%(refname)%00%(objecttype)%00%(objectname)%00")
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    violations: list = []
+    for i in range(0, len(fields) - 2, 3):
+        refname, objtype, sha = fields[i].lstrip("\n"), fields[i + 1], fields[i + 2]
+        name = refname[len("refs/tags/"):]
+        loc = f"tag/{name}"
+        violations += [
+            Violation(loc, 0, v.rule, v.message) for v in scrubber.scan_text(name, scrubber.path_rules, "", loc)
+        ]
+        for _ in range(16):
+            if objtype != "tag":
+                break
+            data = git_bytes(top, "cat-file", "tag", sha)
+            head, _, body = data.partition(b"\n\n")
+            header = head.decode("utf-8", "surrogateescape").split("\n")
+            tagger = next((TAGGER_RE.match(h) for h in header if h.startswith("tagger ")), None)
+            if tagger is None or (tagger.group(1), tagger.group(2)) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
+                violations.append(Violation(f"{loc}/tagger", 0, "HIST-AUTHOR", "tagger is not the required identity"))
+            violations += scrubber.check_message(body.decode("utf-8", "surrogateescape"), f"{loc}/message")
+            target = next((h.split(" ", 1)[1] for h in header if h.startswith("object ")), "")
+            kind = next((h.split(" ", 1)[1] for h in header if h.startswith("type ")), "")
+            if not target:
+                break
+            sha, objtype = target, kind
+    return violations
+
+
+def scan_history_content(scrubber: Scrubber, top: Path) -> tuple:
+    raw = git_bytes(top, "log", "--all", "--root", "-m", "--no-renames", "--diff-filter=ACMT", "--raw", "-z",
+                    "--no-abbrev", "--format=")
+    pairs = {(sha, path) for mode, sha, path in parse_raw_diff(raw) if mode != "160000"}
+    seen = {sha for sha, _ in pairs}
+    extra: set = set()
+    listing = git_bytes(top, "rev-list", "--all", "--objects").decode("utf-8", "surrogateescape")
+    for line in listing.split("\n"):
+        sha, sep, path = line.partition(" ")
+        if sep and sha not in seen and HEX_OBJECT_RE.fullmatch(sha):
+            extra.add((sha, path or "<unnamed>"))
+    violations: list = []
+    with BlobReader(top) as reader:
+        for sha, path in sorted(pairs):
+            data = reader.read(sha)
+            if data is None:
+                violations.append(Violation(f"{path}@{sha[:7]}", 0, "SCRUB-IO", "cannot read a committed blob"))
+                continue
+            violations += scrubber.check_file(path, data, location=f"{path}@{sha[:7]}")
+        for sha, path in sorted(extra):
+            data = reader.read(sha)
+            if data is not None:
+                violations += scrubber.check_file(path, data, location=f"{path}@{sha[:7]}")
+    return violations, len(pairs) + len(extra)
+
+
+PRIVATE_CATEGORY_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_-]{0,31})\]")
+CI_ENV_VARS = ("CI", "GITHUB_ACTIONS")
+
+
+def running_in_ci(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return any(env.get(name, "").strip().lower() not in ("", "0", "false", "no") for name in CI_ENV_VARS)
+
+
+def load_private_rules(path: Path, top: Optional[Path], root: Path) -> list:
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        raise ScrubError("private pattern file not found") from None
+    for base in {root.resolve(), (top or root).resolve()}:
+        try:
+            resolved.relative_to(base)
+        except ValueError:
+            continue
+        raise ScrubError("private pattern file must live outside the repository")
+    rules: list = []
+    category = ""
+    try:
+        lines = resolved.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise ScrubError("private pattern file is not readable UTF-8") from None
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        header = PRIVATE_CATEGORY_RE.fullmatch(line)
+        if header:
+            category = header.group(1).lower()
+            continue
+        source = line[3:] if line.startswith("re:") else re.escape(line)
+        rule_id = f"PRIV-{len(rules) + 1:03d}"
+        label = f" [{category}]" if category else ""
+        try:
+            rules.append(Rule(rule_id, source, f"private pattern #{len(rules) + 1}{label} matched"))
+        except re.error:
+            raise ScrubError(f"private pattern file line {lineno}: invalid regular expression") from None
+        if rules[-1].regex.search(""):
+            raise ScrubError(f"private pattern file line {lineno}: pattern matches the empty string")
+    return rules
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="scrub.py", description="Scrub a D2R-OpenLoader checkout.")
+    p.add_argument("--repo", default=".", help="repository root (default: current directory)")
+    p.add_argument("--staged", action="store_true", help="scan only the staged blobs (pre-commit) and the author identity")
+    p.add_argument("--history", action="store_true", help="also audit every commit's author, committer and message")
+    p.add_argument("--history-content", action="store_true", help="also scan every blob ever committed")
+    p.add_argument("--message-file", help="scan a commit message file and the author identity (commit-msg)")
+    p.add_argument("--private-patterns", help="local-only private pattern file kept outside the repository")
+    p.add_argument(
+        "--img-free", action="store_true",
+        help="run only the image-related rule families (IMG-FREE gate); takes no private patterns, --history or --message-file",
+    )
+    return p
+
+
+def run(args: argparse.Namespace, out) -> int:
+    root = Path(args.repo)
+    top = find_toplevel(root)
+    if args.img_free and (args.private_patterns or os.environ.get(PRIVATE_ENV_VAR) or args.history or args.message_file):
+        raise ScrubError("--img-free cannot be combined with private patterns, --history or --message-file")
+    needs_git = args.staged or args.history or args.history_content or args.message_file
+    if needs_git and top is None:
+        raise ScrubError("this mode needs a git repository")
+    private_path = args.private_patterns or os.environ.get(PRIVATE_ENV_VAR)
+    if private_path and running_in_ci():
+        raise ScrubError("private patterns are local-only: refusing to run them in CI (CI or GITHUB_ACTIONS is set)")
+    private_rules = load_private_rules(Path(private_path), top, root) if private_path else []
+    scrubber = Scrubber(private_rules, img_free=args.img_free)
+    violations: list = []
+    scanned = 0
+    if args.staged:
+        assert top is not None
+        found, scanned = scan_staged(scrubber, top)
+        violations += found + audit_identity(top)
+    elif not args.message_file:
+        found, scanned = scan_tree(scrubber, root, top)
+        violations += found
+    if args.message_file:
+        assert top is not None
+        try:
+            text = Path(args.message_file).read_bytes().decode("utf-8", "replace")
+        except OSError:
+            raise ScrubError("cannot read the commit message file") from None
+        violations += scrubber.check_message(strip_git_comments(text), "commit-message") + audit_identity(top)
+    if args.history or args.history_content:
+        assert top is not None
+        if args.history:
+            found, commits = audit_history(scrubber, top)
+            violations += found
+            print(f"scrub: {commits} commit(s) audited", file=out)
+        if args.history_content:
+            found, blobs = scan_history_content(scrubber, top)
+            violations += found
+            print(f"scrub: {blobs} historical file version(s) scanned", file=out)
+    if args.img_free:
+        violations = [v for v in violations if is_img_free_rule(v.rule)]
+        print(f"scrub: img-free mode, {scanned} file(s) scanned", file=out)
+    else:
+        print(f"scrub: {len(private_rules)} private pattern(s) loaded, {scanned} file(s) scanned", file=out)
+    violations = sorted(set(violations))
+    for v in violations:
+        shown = Violation(scrubber.display_location(v.location), v.line, v.rule, v.message)
+        print(safe_text(shown.format()), file=out)
+    if violations:
+        print(f"scrub: FAIL: {len(violations)} violation(s)", file=out)
+        return 1
+    print("scrub: OK", file=out)
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None, out=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return run(args, out or sys.stdout)
+    except ScrubError as exc:
+        print(f"scrub: error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

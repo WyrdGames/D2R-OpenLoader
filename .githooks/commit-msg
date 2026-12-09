@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+msg_file="${1:?commit message file path required}"
+
+if [ ! -f "$msg_file" ]; then
+  echo "commit-msg: file not found: $msg_file" >&2
+  exit 1
+fi
+
+filtered="$(grep -v '^[[:space:]]*#' "$msg_file" || true)"
+
+if printf '%s\n' "$filtered" | grep -Eiq '^[[:space:]]*(co-authored-by|generated-by|assisted-by|ai-assisted-by|powered-by|authored-with)[[:space:]]*:'; then
+  echo "commit-msg: rejected Co-Authored-By or tool attribution trailer." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$filtered" | grep -Eiq '^[[:space:]]*generated[[:space:]]+(with|by)[[:space:]]+'; then
+  echo "commit-msg: rejected tool attribution line." >&2
+  exit 1
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+if [ ! -f "$repo_root/tools/scrub/scrub.py" ]; then
+  echo "commit-msg: missing required scrubber at tools/scrub/scrub.py" >&2
+  exit 1
+fi
+python3 "$repo_root/tools/scrub/scrub.py" --message-file "$msg_file"

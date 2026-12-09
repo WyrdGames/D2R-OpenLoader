@@ -1,0 +1,40 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+Testing/
+
+# Compiled artifacts
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.o
+*.pdb
+*.ilk
+*.so
+*.a
+*.dylib
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Local private files and dumps
+*.dmp
+*.bin
+*.tsv
+.scrub-private*

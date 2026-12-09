@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "integration/**"
+  pull_request:
+
+jobs:
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Print MSVC version
+        shell: cmd
+        run: cl
+
+      - name: Configure
+        run: cmake --preset windows-msvc
+
+      - name: Build
+        run: cmake --build --preset windows-msvc
+
+      - name: Test fakegame (WINE-labelled, native)
+        run: ctest --preset windows-msvc -L WINE --output-on-failure
+
+      - name: ATTACH gate
+        run: ctest --preset windows-msvc -L ATTACH --output-on-failure
+
+      - name: Test remaining suite
+        run: ctest --preset windows-msvc -LE "WINE|ATTACH" --no-tests=ignore --output-on-failure
+
+  ubuntu-linux-x6:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Configure
+        run: cmake --preset linux-x6
+
+      - name: Build
+        run: cmake --build --preset linux-x6
+
+      - name: Test
+        run: ctest --preset linux-x6 --no-tests=ignore --output-on-failure
+
+      - name: Tool unit tests (ownership, scrub, scanner)
+        run: |
+          python3 -m unittest discover -s tools/ownership -v
+          python3 -m unittest discover -s tools/scrub -v
+          python3 -m unittest discover -s tools/scanner -v
+
+      - name: SCRUB check (tree + history + history-content)
+        run: python3 tools/scrub/scrub.py --repo . --history --history-content
+
+      - name: IMG-FREE check (tree + history-content)
+        run: python3 tools/scrub/scrub.py --repo . --img-free --history-content
+
+      - name: Ownership check
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 tools/ownership/check_ownership.py \
+            --auto-map .ownership \
+            --branch "${{ github.head_ref }}" \
+            --base "origin/${{ github.base_ref }}" \
+            --head HEAD
+
+  ubuntu-attach:
+    runs-on: ubuntu-latest
+    env:
+      XWIN_VERSION: "0.10.0"
+      XWIN_SHA256: "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
+      OPENLOADER_XWIN_DIR: ${{ runner.temp }}/xwin-sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross-compile tools and Wine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build clang lld llvm wine wine64
+          mkdir -p "${RUNNER_TEMP}/clang-cl-bin"
+          if ! command -v clang-cl >/dev/null 2>&1; then
+            ln -sf "$(command -v clang)" "${RUNNER_TEMP}/clang-cl-bin/clang-cl"
+          fi
+          echo "${RUNNER_TEMP}/clang-cl-bin" >> "${GITHUB_PATH}"
+
+      - name: Cache Windows CRT and SDK (xwin)
+        id: xwin-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OPENLOADER_XWIN_DIR }}
+          key: xwin-${{ env.XWIN_VERSION }}-x86_64-v1
+
+      - name: Fetch Windows CRT and SDK (xwin)
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
+        run: |
+          tarball="${RUNNER_TEMP}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "${tarball}" \
+            "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${XWIN_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl/xwin" \
+            --accept-license \
+            --arch x86_64 \
+            --http-retry 3 \
+            --temp \
+            splat \
+            --output "${OPENLOADER_XWIN_DIR}"
+          rm -rf "${tarball}" "${RUNNER_TEMP}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl"
+
+      - name: Configure (clang-cl + xwin)
+        run: |
+          cmake -S . -B build/ubuntu-attach -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=.ci/toolchains/clang-cl-xwin.cmake \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded \
+            -DOPENLOADER_BUILD_TESTS=ON \
+            -DOPENLOADER_HOST_NEUTRAL_ONLY=OFF
+
+      - name: Build (clang-cl + xwin)
+        run: cmake --build build/ubuntu-attach
+
+      - name: Test fakegame (WINE)
+        env:
+          DISPLAY: ""
+          WINEDEBUG: "-all"
+        run: ctest --test-dir build/ubuntu-attach -L WINE --output-on-failure
+
+      - name: ATTACH gate (Wine)
+        env:
+          DISPLAY: ""
+          WINEDEBUG: "-all"
+        run: ctest --test-dir build/ubuntu-attach -L ATTACH --output-on-failure

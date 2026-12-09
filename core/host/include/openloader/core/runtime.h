@@ -1,0 +1,55 @@
+#pragma once
+
+#include <openloader/core/console.h>
+#include <openloader/core/owners.h>
+
+#include <D2RLPlugin/context.h>
+
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace openloader::core {
+
+// One plugin's runtime record. The PluginContext comes first, as in the
+// reference record, and its string fields point into the owned strings below.
+// The record never moves once created (it is held through shared_ptr).
+struct PluginRuntime {
+	D2RL::PluginContext context {};
+
+	std::string  id;
+	std::string  activeMod;
+	std::string  buildVersion;
+	std::string  buildName;
+	std::wstring modDirectory;
+	std::wstring configPath;
+	std::wstring logPath;
+	std::wstring scopeRootDirectory;
+	std::wstring pluginDirectory;
+	std::wstring pluginPath;
+	std::wstring modSupportDirectory;
+
+	D2RL::LoadScope      scope  = D2RL::LoadScope::Mod;
+	D2RL::PluginFlags    flags  = D2RL::PluginFlags::None; // role-normalized
+	uint32_t             abi    = 0;
+	OwnerKey             owner;
+	void*                module = nullptr; // set once the loaded record commits
+	D2RL::UnloadPluginFn unload = nullptr;
+	uint64_t             loadSequence = 0;
+
+	// Console commands: queued while loading, published once the loaded
+	// record commits.
+	std::mutex                        commandMutex;
+	std::vector<ConsoleCommandRecord> commands;
+	bool                              deferConsole = true;
+
+	// Serializes config file access for this plugin.
+	std::mutex configMutex;
+	std::mutex logMutex;
+
+	// Points the context's string fields at the owned strings.
+	void BindContext(const D2RL::PluginApi* api, uintptr_t exeBase, uint32_t runtimeFlags, uint32_t launchPlatform,
+	                 uint32_t modDataVersionBuild) noexcept;
+};
+
+}

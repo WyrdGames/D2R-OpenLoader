@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+scrubber="$repo_root/tools/scrub/scrub.py"
+
+if [ ! -f "$scrubber" ]; then
+  echo "pre-push: missing required scrubber at tools/scrub/scrub.py" >&2
+  exit 1
+fi
+
+if [ -z "${SCRUB_PRIVATE_PATTERNS:-}" ]; then
+  echo "pre-push: push refused: SCRUB_PRIVATE_PATTERNS must be set to an existing file outside the repository." >&2
+  exit 1
+fi
+
+if [ ! -f "$SCRUB_PRIVATE_PATTERNS" ]; then
+  echo "pre-push: push refused: SCRUB_PRIVATE_PATTERNS file not found: $SCRUB_PRIVATE_PATTERNS" >&2
+  exit 1
+fi
+
+python3 - "$repo_root" "$SCRUB_PRIVATE_PATTERNS" <<'PY'
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1]).resolve()
+pat = Path(sys.argv[2]).resolve()
+try:
+    pat.relative_to(repo)
+except ValueError:
+    sys.exit(0)
+print(
+    f"pre-push: push refused: SCRUB_PRIVATE_PATTERNS must live outside the repository: {pat}",
+    file=sys.stderr,
+)
+sys.exit(1)
+PY
+
+# Unset SCRUB_PRIVATE_PATTERNS for public SCRUB and IMG-FREE because --img-free rejects it.
+env -u SCRUB_PRIVATE_PATTERNS python3 "$scrubber" --repo "$repo_root" --history --history-content
+env -u SCRUB_PRIVATE_PATTERNS python3 "$scrubber" --repo "$repo_root" --img-free --history-content
+python3 "$scrubber" --repo "$repo_root" --history --history-content --private-patterns "$SCRUB_PRIVATE_PATTERNS"

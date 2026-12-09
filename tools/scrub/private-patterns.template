@@ -1,0 +1,21 @@
+# SCRUB-PRIV pattern file template. Copy it OUTSIDE the repository, fill in the real values there, and never commit the copy.
+# Run it locally only: python3 tools/scrub/scrub.py --private-patterns /path/to/your/copy
+# It is refused when CI or GITHUB_ACTIONS is set. Output shows only PRIV-nnn ids and the category, never the matched text.
+#
+# Format: one pattern per line, blank lines and lines starting with # are ignored.
+#   - a plain line is a literal, case-insensitive match
+#   - a line starting with re: is a case-insensitive regular expression
+#   - a line that is only [name] starts a category; the category is shown in the message
+# This template carries no values.
+
+[stamps]
+# Build stamps, build keys and image sizes of real images (literal or re:).
+
+[rvas]
+# Addresses and RVAs of real images, as literals or re: shapes.
+
+[names]
+# Private project, launcher and personal names.
+
+[emails]
+# Personal mail addresses and handles.
