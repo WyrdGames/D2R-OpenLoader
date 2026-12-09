@@ -1,0 +1,5 @@
+# Exported fakegame functions covered by manifests/fakegame/boot.toml (the boot section).
+site_frame
+site_ui
+site_create
+site_destroy
