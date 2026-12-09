@@ -164,6 +164,63 @@ void test_unbound_degrades() {
     CHECK(copy.getLimits(kPluginA, &l) == OL_ERR_UNAVAILABLE);
 }
 
+// A host that binds while another is still bound (no unbind in between):
+// the old host ids are dropped and everything is replayed to the new host.
+void test_direct_rebind() {
+    Fixture f;
+    const auto* api = f.api;
+    ol_automap_layer_desc ld{};
+    ld.structSize = sizeof(ld);
+    ld.flags = OL_AUTOMAP_LAYER_EXPLORED_MEMORY;
+    ld.name = "plugA.explored";
+    ld.label = "Explored";
+    ol_automap_layer layer{};
+    CHECK(api->registerLayer(kPluginA, &ld, &layer) == OL_OK);
+    CHECK(api->setLayerVisible(kPluginA, layer, 0) == OL_OK);
+    ol_automap_marker_desc d = dot(120, 190);
+    d.label = "Cow King";
+    d.layer = layer;
+    ol_automap_marker onLayer{};
+    CHECK(api->addMarker(kPluginA, &d, &onLayer) == OL_OK);
+    ol_automap_marker_desc plain = dot(5, 6);
+    ol_automap_marker loose{};
+    CHECK(api->addMarker(kPluginB, &plain, &loose) == OL_OK);
+    const uint64_t oldLayerHost = f.map.LayerHostId(layer);
+    const uint64_t oldMarkerHost = f.map.MarkerHostId(onLayer);
+    CHECK(oldLayerHost != 0 && oldMarkerHost != 0);
+
+    // A new host (fresh state, ids from a different range) binds directly.
+    fg_automap::reset();
+    fg_automap::state().nextHostId = 0x9000;
+    CHECK(f.view.SetBackend(fg_automap::backend(), nullptr) == OL_OK);
+    CHECK(fg_automap::state().bindCalls == 1);
+    CHECK(fg_automap::state().layers.size() == 1 && fg_automap::state().markers.size() == 2);
+    const uint64_t layerHost = f.map.LayerHostId(layer);
+    const uint64_t markerHost = f.map.MarkerHostId(onLayer);
+    CHECK(layerHost >= 0x9000 && markerHost >= 0x9000 && f.map.MarkerHostId(loose) >= 0x9000);
+    const auto* hl = hostLayer(layerHost);
+    CHECK(hl != nullptr && hl->name == "plugA.explored" && hl->visible == 0);
+    const auto* hm = hostMarker(markerHost);
+    CHECK(hm != nullptr && hm->label == "Cow King" && hm->desc.layerId == layerHost);
+
+    // The replayed records work against the new host.
+    d.color = 0xFF0000FFu;
+    CHECK(api->updateMarker(kPluginA, onLayer, &d) == OL_OK);
+    hm = hostMarker(markerHost);
+    CHECK(hm != nullptr && hm->updates == 1 && hm->desc.color == 0xFF0000FFu);
+    CHECK(api->setLayerVisible(kPluginA, layer, 1) == OL_OK);
+    hl = hostLayer(layerHost);
+    CHECK(hl != nullptr && hl->visible == 1);
+    CHECK(api->removeMarker(kPluginB, loose) == OL_OK);
+    CHECK(fg_automap::state().markers.size() == 1);
+
+    // Rebinding the same host again does not duplicate anything.
+    fg_automap::reset();
+    CHECK(f.view.SetBackend(fg_automap::backend(), nullptr) == OL_OK);
+    CHECK(fg_automap::state().layers.size() == 1 && fg_automap::state().markers.size() == 1);
+    CHECK(f.map.MarkerCount() == 1 && f.map.LayerCount() == 1);
+}
+
 void test_backend_null_slots() {
     Fixture f(false);
     ol_world_view_backend be = *fg_automap::backend();
@@ -860,6 +917,7 @@ void test_image_resolver() {
 const contract::Case kCases[] = {
     {"table_layout", test_table_layout},
     {"unbound_degrades", test_unbound_degrades},
+    {"direct_rebind", test_direct_rebind},
     {"backend_null_slots", test_backend_null_slots},
     {"state_and_limits", test_state_and_limits},
     {"reveal", test_reveal},

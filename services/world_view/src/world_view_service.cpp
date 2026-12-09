@@ -205,8 +205,10 @@ ol_result WorldViewService::SetBackend(const ol_world_view_backend* backend, voi
     }
 
     std::vector<Listener> listeners;
+    bool wasBound = false;
     {
         std::lock_guard lock(mutex_);
+        wasBound = backend_ != nullptr;
         backend_ = nullptr;
         backendUserData_ = nullptr;
         backendSize_ = 0;
@@ -216,12 +218,21 @@ ol_result WorldViewService::SetBackend(const ol_world_view_backend* backend, voi
         listeners = listeners_;
     }
 
-    if (backend != nullptr) {
+    // The previous host's session ends first (a direct rebind included), so
+    // listeners drop the host ids it gave out before the new host replays.
+    if (wasBound) {
+        for (const auto& l : listeners) l.fn(l.context, false);
+    }
+    if (backend == nullptr) return OL_OK;
+
+    {
         BackendRef ref{backend, userData, backend->structSize};
         if (auto bind = OL_WV_SLOT(ref, bindCore)) {
             const int32_t rc = bind(&coreHooks_, this, userData);
             if (rc != OL_OK) {
-                for (const auto& l : listeners) l.fn(l.context, false);
+                if (!wasBound) {
+                    for (const auto& l : listeners) l.fn(l.context, false);
+                }
                 return rc;
             }
         }
@@ -234,7 +245,7 @@ ol_result WorldViewService::SetBackend(const ol_world_view_backend* backend, voi
         SyncActiveHooks(true);
         (void)SyncShowItems(true);
     }
-    for (const auto& l : listeners) l.fn(l.context, backend != nullptr);
+    for (const auto& l : listeners) l.fn(l.context, true);
     return OL_OK;
 }
 

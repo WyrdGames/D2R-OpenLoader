@@ -105,7 +105,9 @@ public:
     void SetUiThread(std::thread::id id) noexcept;
     bool OnUiThread() const noexcept;
 
-    // Called after every bind (true) and unbind (false), unlocked.
+    // Called unlocked: false when a bound backend goes away (an unbind, a
+    // direct rebind before the new host binds, or a failed first bind),
+    // true after a backend bound.
     void AddBindListener(BindListenerFn fn, void* context) noexcept;
     void RemoveBindListener(BindListenerFn fn, void* context) noexcept;
 
