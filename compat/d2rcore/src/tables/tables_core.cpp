@@ -1,0 +1,263 @@
+/*
+ * tables_core.cpp - Module state and core helpers for Group 06.
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#include "tables_internal.h"
+#include <new>
+
+namespace ol::cr::tables {
+
+const ol_cr_bindings_t* g_bind = nullptr;
+TcsOps g_tcs{};
+std::vector<std::string> g_tcs_log;
+
+thread_local std::jmp_buf g_intercept_jmp;
+thread_local bool g_intercept_active = false;
+thread_local char g_last_fatal[2048] = {};
+thread_local int g_last_exit_code = 0;
+thread_local bool g_did_abort = false;
+
+static thread_local ThreadState t_state{};
+ThreadState& tls() { return t_state; }
+
+// ── Error handling ──────────────────────────────────────────
+[[noreturn]] void Fatal(const char* msg) {
+    std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", msg ? msg : "");
+    TablesLog("ERROR", g_last_fatal);
+    if (g_intercept_active) std::longjmp(g_intercept_jmp, 1);
+    std::abort();
+}
+
+[[noreturn]] void TablesAbort() {
+    g_did_abort = true;
+    if (g_intercept_active) std::longjmp(g_intercept_jmp, 2);
+    std::abort();
+}
+
+[[noreturn]] void TablesExit(int code) {
+    g_last_exit_code = code;
+    if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
+    std::exit(code);
+}
+
+void TablesLog(const char*, const char*) {}
+
+[[noreturn]] void ExcelDialogFatal(int kind, const char* table,
+                                   const char* reason) {
+    char buf[2048];
+    if (!reason)
+        reason = (kind == 0) ? "unknown compatibility failure"
+                             : "unknown compilation failure";
+    if (kind == 0) {
+        std::snprintf(buf, sizeof(buf),
+            "Excel compiled-code page could not be loaded safely: %s (%s). "
+            "D2RLoader stopped startup instead of using formula offsets "
+            "with the wrong code.",
+            table ? table : "", reason);
+    } else {
+        std::snprintf(buf, sizeof(buf),
+            "Excel TXT table could not be loaded: %s (reason=%s). "
+            "D2RLoader stopped startup instead of silently falling back "
+            "to a BIN while full TXT loading is active.",
+            table ? table : "", reason);
+    }
+    std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", buf);
+    TablesLog("ERROR", buf);
+    g_last_exit_code = 210;
+    if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
+    std::exit(210);
+}
+
+// ── Game seed step ──────────────────────────────────────────
+uint32_t SeedStep(void* sp) {
+    auto lo_o = bfld("game.field.seed_pair.lo");
+    auto hi_o = bfld("game.field.seed_pair.hi");
+    uint32_t lo = fr<uint32_t>(sp, lo_o);
+    uint32_t hi = fr<uint32_t>(sp, hi_o);
+    uint64_t x = static_cast<uint64_t>(lo) * 1791398085ULL + hi;
+    lo = static_cast<uint32_t>(x & 0xFFFFFFFFULL);
+    hi = static_cast<uint32_t>(x >> 32);
+    fw(sp, lo_o, lo);
+    fw(sp, hi_o, hi);
+    return lo;
+}
+
+// ── Game vector operations ──────────────────────────────────
+int64_t VecElemLimit(size_t es) {
+    if (es == 0) return 0;
+    return INT64_MAX / static_cast<int64_t>(es);
+}
+
+void VecGrow(void* v, int64_t n, size_t es) {
+    auto dd = bfld("game.field.vector.data");
+    auto cc = bfld("game.field.vector.count");
+    auto cp = bfld("game.field.vector.capacity");
+    auto ex = bfld("game.field.vector.external");
+    int64_t cap = fr<int64_t>(v, cp);
+    if (n <= cap) return;
+    int64_t lim = VecElemLimit(es);
+    int64_t nc = cap + cap / 2;
+    if (nc > lim) nc = lim;
+    if (nc < n) nc = n;
+    auto af = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
+    auto ff = bfn<void(void*)>("game.fn.mem_free");
+    void* nb = af(static_cast<size_t>(nc) * es, 16);
+    if (!nb) TablesAbort();
+    int64_t cnt = fr<int64_t>(v, cc);
+    void* old = fr<void*>(v, dd);
+    if (old && cnt > 0)
+        std::memcpy(nb, old, static_cast<size_t>(cnt) * es);
+    bool ext = fr<bool>(v, ex);
+    if (old && !ext) ff(old);
+    fw(v, dd, nb);
+    fw(v, cp, nc);
+    fw(v, ex, false);
+}
+
+void VecResize(void* v, int64_t n, size_t es) {
+    if (n > VecElemLimit(es)) TablesAbort();
+    VecGrow(v, n, es);
+    auto dd = bfld("game.field.vector.data");
+    auto cc = bfld("game.field.vector.count");
+    int64_t cnt = fr<int64_t>(v, cc);
+    if (n > cnt) {
+        void* d = fr<void*>(v, dd);
+        std::memset(static_cast<char*>(d) + static_cast<size_t>(cnt) * es,
+                    0, static_cast<size_t>(n - cnt) * es);
+    }
+    fw(v, cc, n);
+}
+
+// ── String store ────────────────────────────────────────────
+static StringStore g_stores[13];
+
+int current_language() {
+    auto fn = bfn<int()>("game.fn.get_language");
+    if (!fn) return 0;
+    int l = fn();
+    return (l >= 0 && l <= 12) ? l : 0;
+}
+
+StringStore& get_store(int lang) {
+    return g_stores[(lang >= 0 && lang <= 12) ? lang : 0];
+}
+StringStore& get_store() { return get_store(current_language()); }
+
+bool is_valid_namespace(const char* s, size_t len) {
+    if (!s || len == 0) return false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')
+            continue;
+        if (c == '%' && i + 2 < len) {
+            auto hx = [](char ch) {
+                return (ch >= '0' && ch <= '9') ||
+                       (ch >= 'A' && ch <= 'F') ||
+                       (ch >= 'a' && ch <= 'f');
+            };
+            if (hx(s[i+1]) && hx(s[i+2])) { i += 2; continue; }
+        }
+        return false;
+    }
+    return true;
+}
+
+std::string qualify_key(const char* ns, const char* key, std::string* err) {
+    if (!key || key[0] == '\0') {
+        if (err) *err = "The key is empty.";
+        return {};
+    }
+    for (const char* p = key; *p; ++p) {
+        if (*p == '\0') break;
+    }
+    const char* colon = std::strchr(key, ':');
+    if (colon) {
+        size_t ns_len = static_cast<size_t>(colon - key);
+        if (!is_valid_namespace(key, ns_len)) {
+            if (err) *err = "The part before ':' is not a valid namespace. "
+                            "Use a key such as d2r:Key or your_mod:Key.";
+            return {};
+        }
+        const char* after = colon + 1;
+        if (*after == '\0') {
+            if (err) *err = "The string name after ':' is empty.";
+            return {};
+        }
+        if (std::strchr(after, ':')) {
+            if (err) *err = "The key contains more than one ':'. "
+                            "Use namespace:Key with one separator.";
+            return {};
+        }
+        return std::string(key);
+    }
+    if (!ns || !is_valid_namespace(ns, std::strlen(ns))) {
+        if (err) *err = "The string key could not be qualified.";
+        return {};
+    }
+    return std::string(ns) + ":" + key;
+}
+
+const char* missing_text() {
+    auto* p = static_cast<const char**>(bvar("game.var.missing_text"));
+    if (p && *p) return *p;
+    return "";
+}
+
+const char* text_lookup(const char* ns, const char* key, bool platform) {
+    std::string qk = qualify_key(ns, key);
+    if (qk.empty()) return nullptr;
+    auto& st = get_store();
+    std::lock_guard lk(st.mtx);
+    if (platform) {
+        auto* ck = static_cast<int*>(bvar("game.var.controller_kind"));
+        bool ctrl = false;
+        auto glp = bfn<void*()>("game.fn.get_launch_parameters");
+        if (glp) {
+            void* lp = glp();
+            if (lp) ctrl = fr<bool>(lp, bfld("game.field.launch_params.controller_ui"));
+        }
+        if (ctrl && ck) {
+            const char* suf = nullptr;
+            int k = *ck;
+            if (k == 0 || k == 8) suf = "_xbox";
+            else if (k == 2) suf = "_ps4";
+            else if (k == 3) suf = "_ps5";
+            else if (k >= 4 && k <= 7) suf = "_switch";
+            if (suf) {
+                size_t cp = qk.find(':');
+                std::string pk = qk.substr(0, cp + 1) + qk.substr(cp + 1) + suf;
+                auto it = st.by_key.find(pk);
+                if (it != st.by_key.end()) return it->second.text.c_str();
+            }
+        }
+    }
+    auto it = st.by_key.find(qk);
+    if (it != st.by_key.end()) return it->second.text.c_str();
+    return nullptr;
+}
+
+uint32_t resolve_string_id(const char* qkey, const char*, bool* out_err) {
+    auto& st = get_store();
+    std::lock_guard lk(st.mtx);
+    auto it = st.by_key.find(qkey);
+    if (it != st.by_key.end() && it->second.has_id) return it->second.id;
+    if (it != st.by_key.end()) {
+        uint32_t mx = static_cast<uint32_t>(bcon("game.const.string_id_max"));
+        uint32_t cur = st.pool_cursor;
+        while (cur < mx && st.id_to_key.count(cur)) ++cur;
+        if (cur >= mx) {
+            if (out_err) *out_err = true;
+            return 0;
+        }
+        it->second.has_id = true;
+        it->second.id = cur;
+        st.id_to_key[cur] = qkey;
+        st.pool_cursor = cur + 1;
+        return cur;
+    }
+    if (out_err) *out_err = true;
+    return 0;
+}
+
+} // namespace ol::cr::tables
