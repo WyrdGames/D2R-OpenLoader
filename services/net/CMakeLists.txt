@@ -64,6 +64,7 @@ ol_frontend_tests(http
         http_response_header_parsing
         http_response_header_parsing_reference
         http_winhttp_get
+        http_winhttp_user_agent_override
         http_winhttp_post
         http_winhttp_status
         http_winhttp_size_limit

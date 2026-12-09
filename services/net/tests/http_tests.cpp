@@ -912,13 +912,16 @@ namespace {
 
 struct WinHttpFixture {
 	LoopbackServer                 server;
-	std::unique_ptr<HttpTransport> transport = MakeWinHttpTransport({.plainHttpForTests = true});
+	std::unique_ptr<HttpTransport> transport;
 	Host                           host;
-	HttpProvider                   provider {*transport};
+	HttpProvider                   provider;
 	FakeOwner                      owner {*host.core, "http.loopback"};
 	Responses                      responses;
 
-	WinHttpFixture() { CHECK(provider.AttachTo(*host.core)); }
+	explicit WinHttpFixture(std::wstring userAgent = {})
+	    : transport(MakeWinHttpTransport({.plainHttpForTests = true, .userAgent = std::move(userAgent)})), provider {*transport} {
+		CHECK(provider.AttachTo(*host.core));
+	}
 	~WinHttpFixture() {
 		server.ReleaseHold();
 		provider.Detach();
@@ -955,9 +958,18 @@ FRONTEND_TEST(http_winhttp_get) {
 	const auto seen = f.server.Requests();
 	CHECK(seen.size() == 1 && seen[0].method == "GET" && seen[0].path == "/get");
 	CHECK(seen[0].headers.at("x-client") == "fixture");
-	CHECK(seen[0].headers.at("user-agent") == "D2RLoader Plugin SDK/4");
+	CHECK(seen[0].headers.at("user-agent") == "D2R-OpenLoader/0.1");
 	// WINHTTP_FLAG_REFRESH sends no-cache.
 	CHECK(seen[0].headers.count("pragma") == 1 || seen[0].headers.count("cache-control") == 1);
+}
+
+FRONTEND_TEST(http_winhttp_user_agent_override) {
+	WinHttpFixture f(L"Legacy-Agent/4");
+	const auto     url   = f.server.Url("/get");
+	const auto     entry = f.Run(MakeRequest(url.c_str()));
+	CHECK(entry.result == Result::Success && entry.status == 200);
+	const auto seen = f.server.Requests();
+	CHECK(seen.size() == 1 && seen[0].headers.at("user-agent") == "Legacy-Agent/4");
 }
 
 FRONTEND_TEST(http_winhttp_post) {

@@ -85,7 +85,7 @@ constexpr std::array<const wchar_t*, 6> Verbs {L"GET", L"POST", L"PUT", L"PATCH"
 
 class WinHttpTransport final : public HttpTransport {
 public:
-	explicit WinHttpTransport(WinHttpTransportOptions options) : options_(options) {}
+	explicit WinHttpTransport(WinHttpTransportOptions options) : options_(std::move(options)) {}
 
 	bool Execute(const HttpTransportRequest& request, HttpCall& call, HttpTransportResponse& response) noexcept override {
 		try {
@@ -99,8 +99,9 @@ public:
 private:
 	bool Run(const HttpTransportRequest& request, HttpCall& call, HttpTransportResponse& response) {
 		response = {};
-		InternetHandle session(WinHttpOpen(L"D2RLoader Plugin SDK/4", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-		                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+		InternetHandle session(WinHttpOpen(options_.userAgent.empty() ? DefaultUserAgent : options_.userAgent.c_str(),
+		                                   WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+		                                   WINHTTP_NO_PROXY_BYPASS, 0));
 		if (!session) {
 			response.result = LastError();
 			return true;
@@ -260,7 +261,7 @@ Result ParseRawResponseHeaders(std::wstring_view raw, std::vector<std::pair<std:
 }
 
 std::unique_ptr<HttpTransport> MakeWinHttpTransport(WinHttpTransportOptions options) {
-	return std::make_unique<WinHttpTransport>(options);
+	return std::make_unique<WinHttpTransport>(std::move(options));
 }
 
 HttpTransport& DefaultHttpTransport() {

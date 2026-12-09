@@ -61,6 +61,7 @@
         "CMAKE_RC_COMPILER": "$env{OPENLOADER_MSVC_WINE_ROOT}/bin/x64/rc.exe",
         "CMAKE_MT": "$env{OPENLOADER_MSVC_WINE_ROOT}/bin/x64/mt.exe",
         "CMAKE_MSVC_DEBUG_INFORMATION_FORMAT": "Embedded",
+        "CMAKE_CROSSCOMPILING_EMULATOR": "wine",
         "OPENLOADER_BUILD_TESTS": "ON",
         "OPENLOADER_HOST_NEUTRAL_ONLY": "OFF"
       }

@@ -69,7 +69,11 @@ struct WinHttpTransportOptions {
 	// Test only: open requests without WINHTTP_FLAG_SECURE so a plain HTTP
 	// loopback server can answer the https:// URLs the service accepts.
 	bool plainHttpForTests = false;
+	// Empty selects DefaultUserAgent; set it to send a different User-Agent (for example a legacy ABI 4 one).
+	std::wstring userAgent;
 };
+
+inline constexpr wchar_t DefaultUserAgent[] = L"D2R-OpenLoader/0.1";
 
 [[nodiscard]] std::unique_ptr<HttpTransport> MakeWinHttpTransport(WinHttpTransportOptions options = {});
 // Process-lifetime WinHTTP transport.

@@ -5,6 +5,11 @@ endif()
 # Plugin fixtures embed their manifest through a resource file.
 enable_language(RC)
 
+# The vendored plugin SDK requires CMake 3.29.
+if(CMAKE_VERSION VERSION_LESS 3.29)
+	message(FATAL_ERROR "ol_patching needs CMake 3.29 or newer (found ${CMAKE_VERSION}).")
+endif()
+
 # The plugin SDK provides the service and API struct layouts and the config embedding helper.
 if(NOT TARGET D2RLPlugin::D2RLPlugin)
 	set(D2RL_PLUGIN_SDK_DIR "${PROJECT_SOURCE_DIR}/third_party/d2rl_pluginsdk" CACHE PATH "Plugin SDK checkout")
@@ -12,7 +17,11 @@ if(NOT TARGET D2RLPlugin::D2RLPlugin)
 		message(FATAL_ERROR "Plugin SDK not found; set D2RL_PLUGIN_SDK_DIR.")
 	endif()
 	set(D2RLPLUGIN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-	add_subdirectory("${D2RL_PLUGIN_SDK_DIR}" PluginSDK EXCLUDE_FROM_ALL)
+	# The SDK's own contract tests are not built here, so keep them out of this project's CTest registry.
+	block(SCOPE_FOR VARIABLES)
+		set(BUILD_TESTING OFF)
+		add_subdirectory("${D2RL_PLUGIN_SDK_DIR}" PluginSDK EXCLUDE_FROM_ALL)
+	endblock()
 endif()
 
 add_library(ol_patching STATIC
