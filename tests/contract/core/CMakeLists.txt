@@ -28,3 +28,24 @@ add_test(NAME contract.core.manifest_in_sync
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/fakegame/sites/core/gen_core_manifest.py"
     "$<TARGET_FILE:ol_core_sites>" "${PROJECT_SOURCE_DIR}/manifests/fakegame/core.toml" --check)
 set_tests_properties(contract.core.sites_image contract.core.manifest_in_sync PROPERTIES LABELS "CONTRACT")
+
+# The hooks.h / research.h Open API layer (hooks_api.cpp) against mock services.
+add_executable(ol_contract_core_hooks_api_tests hooks_api_tests.cpp)
+target_link_libraries(ol_contract_core_hooks_api_tests PRIVATE ol_runtime_core)
+target_compile_definitions(ol_contract_core_hooks_api_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+  target_compile_options(ol_contract_core_hooks_api_tests PRIVATE /W4 /EHsc /permissive- /utf-8)
+endif()
+
+foreach(test_name IN ITEMS install_basic install_dnw_denied install_attach_time_flag install_unknown_site
+    install_invalid_desc install_unknown_module remove_basic remove_stale get_site_basic get_site_flags
+    get_site_not_found enum_sites_basic enum_sites_capacity query_chain_basic query_chain_empty
+    get_in_flight_basic get_in_flight_stale wait_idle_immediate enum_modules_basic get_module_hosted
+    get_module_not_found enum_replaced_basic enum_do_not_write_basic check_site_ok check_site_denied
+    get_module_range resolve_site resolve_site_not_found check_writable_ok check_writable_denied
+    check_writable_oob read_memory write_memory write_memory_dnw revert_write install_raw_hook
+    install_raw_hook_dnw install_raw_hook_oob table_layout long_chain link_ownership small_struct_size
+    out_struct_validation memory_bounds raw_hook_span all)
+  add_test(NAME contract.core.hooks_api.${test_name} COMMAND ol_contract_core_hooks_api_tests ${test_name})
+  set_tests_properties(contract.core.hooks_api.${test_name} PROPERTIES LABELS "CONTRACT")
+endforeach()
