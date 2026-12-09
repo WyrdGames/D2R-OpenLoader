@@ -1,0 +1,44 @@
+schema_version = 2
+
+[image]
+key = "fakegame-x64"
+
+[[entry]]
+name = "ui.frame_listener"
+side = "fakegame"
+kind = "function"
+rva = 0x00005000
+length = 8
+sha256 = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+
+[[entry]]
+name = "ui.panel_create"
+side = "fakegame"
+kind = "function"
+rva = 0x00005008
+length = 8
+sha256 = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+
+[[entry]]
+name = "ui.overlay_draw"
+side = "fakegame"
+kind = "function"
+rva = 0x00005010
+length = 8
+sha256 = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+
+[[entry]]
+name = "input.key_dispatch"
+side = "fakegame"
+kind = "function"
+rva = 0x00005018
+length = 8
+sha256 = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+
+[[entry]]
+name = "input.pointer_dispatch"
+side = "fakegame"
+kind = "function"
+rva = 0x00005020
+length = 8
+sha256 = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
