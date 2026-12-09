@@ -71,11 +71,11 @@ int32_t OL_CALL getStat(uint32_t type, uint32_t id, uint32_t statId, uint32_t la
     return OL_ERR_NOT_FOUND;
 }
 
-int32_t OL_CALL getArea(uint32_t areaId, ol_area_info* out, void*) noexcept {
+int32_t OL_CALL getArea(uint32_t areaId, ol_units_area_info* out, void*) noexcept {
     for (const auto& a : g_areas) {
         if (a.areaId != areaId) continue;
-        *out = ol_area_info{};
-        out->structSize = OL_AREA_INFO_V1_SIZE;
+        *out = ol_units_area_info{};
+        out->structSize = OL_UNITS_AREA_INFO_V1_SIZE;
         out->areaId = a.areaId;
         out->act = a.act;
         out->level = a.level;

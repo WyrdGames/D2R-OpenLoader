@@ -10,67 +10,82 @@
 #include <openloader/oop/openloader.hpp>
 #include <openloader/gameplay.h>
 
-#include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+
+/* Always-on check: CHECK() vanishes under -DNDEBUG (RelWithDebInfo), CHECK
+ * runs every condition in every configuration and counts failures. */
+static int g_checks = 0;
+static int g_failures = 0;
+
+static void check(bool ok, const char* expr, const char* file, int line) {
+    ++g_checks;
+    if (!ok) {
+        ++g_failures;
+        std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", file, line, expr);
+    }
+}
+
+#define CHECK(expr) check(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
 
 /* == Expected<T> tests ===================================================== */
 
 static void test_expected_value() {
     openloader::Expected<int> e(42);
-    assert(e.ok());
-    assert(static_cast<bool>(e));
-    assert(e.value() == 42);
-    assert(e.valueOr(0) == 42);
+    CHECK(e.ok());
+    CHECK(static_cast<bool>(e));
+    CHECK(e.value() == 42);
+    CHECK(e.valueOr(0) == 42);
 }
 
 static void test_expected_error() {
     openloader::Expected<int> e(openloader::ErrorCode::NotFound);
-    assert(!e.ok());
-    assert(!static_cast<bool>(e));
-    assert(e.error() == openloader::ErrorCode::NotFound);
-    assert(e.valueOr(99) == 99);
+    CHECK(!e.ok());
+    CHECK(!static_cast<bool>(e));
+    CHECK(e.error() == openloader::ErrorCode::NotFound);
+    CHECK(e.valueOr(99) == 99);
 }
 
 static void test_expected_void_ok() {
     openloader::Expected<void> e;
-    assert(e.ok());
+    CHECK(e.ok());
 }
 
 static void test_expected_void_error() {
     openloader::Expected<void> e(openloader::ErrorCode::Denied);
-    assert(!e.ok());
-    assert(e.error() == openloader::ErrorCode::Denied);
+    CHECK(!e.ok());
+    CHECK(e.error() == openloader::ErrorCode::Denied);
 }
 
 static void test_expected_from_result() {
     auto ok = openloader::Expected<uint32_t>::fromResult(OL_OK, 7u);
-    assert(ok.ok() && ok.value() == 7u);
+    CHECK(ok.ok() && ok.value() == 7u);
 
     auto fail = openloader::Expected<uint32_t>::fromResult(OL_ERR_NOT_FOUND, 0u);
-    assert(!fail.ok() && fail.error() == openloader::ErrorCode::NotFound);
+    CHECK(!fail.ok() && fail.error() == openloader::ErrorCode::NotFound);
 }
 
 /* == Result tests ========================================================== */
 
 static void test_result_ok() {
     openloader::Result r(OL_OK);
-    assert(r.ok());
-    assert(static_cast<bool>(r));
-    assert(r.raw() == OL_OK);
+    CHECK(r.ok());
+    CHECK(static_cast<bool>(r));
+    CHECK(r.raw() == OL_OK);
 }
 
 static void test_result_error() {
     openloader::Result r(OL_ERR_WRONG_THREAD);
-    assert(!r.ok());
-    assert(r.error() == openloader::ErrorCode::WrongThread);
+    CHECK(!r.ok());
+    CHECK(r.error() == openloader::ErrorCode::WrongThread);
 }
 
 /* == ErrorCode tests ======================================================= */
 
 static void test_error_name() {
-    assert(openloader::errorName(openloader::ErrorCode::NotFound) == "NotFound");
-    assert(openloader::errorName(openloader::ErrorCode::Faulted) == "Faulted");
+    CHECK(openloader::errorName(openloader::ErrorCode::NotFound) == "NotFound");
+    CHECK(openloader::errorName(openloader::ErrorCode::Faulted) == "Faulted");
 }
 
 static void test_error_code_roundtrip() {
@@ -81,7 +96,7 @@ static void test_error_code_roundtrip() {
     };
     for (int32_t code : codes) {
         auto ec = openloader::errorCodeFromResult(code);
-        assert(static_cast<int32_t>(ec) == code);
+        CHECK(static_cast<int32_t>(ec) == code);
     }
 }
 
@@ -89,50 +104,50 @@ static void test_error_code_roundtrip() {
 
 static void test_scoped_subscription_move() {
     openloader::ScopedSubscription a;
-    assert(!a.valid());
+    CHECK(!a.valid());
 
     openloader::ScopedSubscription b(std::move(a));
-    assert(!b.valid());
+    CHECK(!b.valid());
 }
 
 static void test_scoped_hook_move() {
     openloader::ScopedHook a;
-    assert(!a.valid());
+    CHECK(!a.valid());
 
     openloader::ScopedHook b(std::move(a));
-    assert(!b.valid());
+    CHECK(!b.valid());
 }
 
 static void test_scoped_worker_move() {
     openloader::ScopedWorker a;
-    assert(!a.valid());
+    CHECK(!a.valid());
 
     openloader::ScopedWorker b(std::move(a));
-    assert(!b.valid());
+    CHECK(!b.valid());
 }
 
 static void test_scoped_command_move() {
     openloader::ScopedCommand a;
-    assert(!a.valid());
+    CHECK(!a.valid());
 
     openloader::ScopedCommand b(std::move(a));
-    assert(!b.valid());
+    CHECK(!b.valid());
 }
 
 static void test_scoped_service_move() {
     openloader::ScopedService a;
-    assert(!a.valid());
+    CHECK(!a.valid());
 
     openloader::ScopedService b(std::move(a));
-    assert(!b.valid());
+    CHECK(!b.valid());
 }
 
 static void test_scoped_lease_move() {
     openloader::ScopedLease a;
-    assert(!a.valid());
+    CHECK(!a.valid());
 
     openloader::ScopedLease b(std::move(a));
-    assert(!b.valid());
+    CHECK(!b.valid());
 }
 
 /* == Header inclusion ====================================================== */
@@ -152,8 +167,8 @@ static void test_gameplay_header_through_oop() {
 static void test_struct_has_field() {
     ol_core_api api{};
     api.structSize = OL_CORE_API_V1_SIZE;
-    assert(OL_STRUCT_HAS_FIELD(&api, ol_core_api, runCommand));
-    assert(OL_STRUCT_HAS_FIELD(&api, ol_core_api, getLastDetail));
+    CHECK(OL_STRUCT_HAS_FIELD(&api, ol_core_api, runCommand));
+    CHECK(OL_STRUCT_HAS_FIELD(&api, ol_core_api, getLastDetail));
 }
 
 /* == Plugin manifest ======================================================= */
@@ -169,7 +184,7 @@ static void test_manifest_sizes() {
 static void test_expected_move() {
     openloader::Expected<int> a(42);
     openloader::Expected<int> b(std::move(a));
-    assert(b.ok() && b.value() == 42);
+    CHECK(b.ok() && b.value() == 42);
 }
 
 /* ========================================================================== */
@@ -196,6 +211,10 @@ int main() {
     test_manifest_sizes();
     test_expected_move();
 
-    std::printf("All OOP contract tests passed.\n");
+    if (g_failures != 0) {
+        std::fprintf(stderr, "OOP contract tests: %d of %d checks failed.\n", g_failures, g_checks);
+        return 1;
+    }
+    std::printf("All OOP contract tests passed (%d checks).\n", g_checks);
     return 0;
 }

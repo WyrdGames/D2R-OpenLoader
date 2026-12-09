@@ -86,21 +86,23 @@ typedef int32_t (OL_CALL *ol_units_get_stat_fn)(
     uint32_t statId, uint32_t layer,
     int32_t* outValue, void* userData) OL_NOEXCEPT_TYPE;
 
-/* Area info: level id, act, town flag. */
-typedef struct ol_area_info {
+/* Area info: level id, act, town flag. Named ol_units_area_info so this header
+ * can be included beside openloader/client_world.h (which defines the
+ * plugin-facing ol_area_info). */
+typedef struct ol_units_area_info {
     uint32_t structSize;
     uint32_t areaId;
     uint32_t act;       /* 0..4 */
     uint32_t level;
     uint32_t flags;     /* bit 0: isTown */
     uint32_t reserved;
-} ol_area_info;
+} ol_units_area_info;
 
-#define OL_AREA_INFO_V1_SIZE \
-    ((uint32_t)(offsetof(ol_area_info, reserved) + sizeof(uint32_t)))
+#define OL_UNITS_AREA_INFO_V1_SIZE \
+    ((uint32_t)(offsetof(ol_units_area_info, reserved) + sizeof(uint32_t)))
 
 typedef int32_t (OL_CALL *ol_units_get_area_fn)(
-    uint32_t areaId, ol_area_info* out,
+    uint32_t areaId, ol_units_area_info* out,
     void* userData) OL_NOEXCEPT_TYPE;
 
 /* Resolve a handle registry entry by name, returning (type, id). */
@@ -123,7 +125,7 @@ typedef struct ol_units_backend {
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 OL_STATIC_ASSERT(OL_UNIT_SNAPSHOT_V1_SIZE == 56u, "ol_unit_snapshot v1 layout changed");
-OL_STATIC_ASSERT(OL_AREA_INFO_V1_SIZE == 24u, "ol_area_info v1 layout changed");
+OL_STATIC_ASSERT(OL_UNITS_AREA_INFO_V1_SIZE == 24u, "ol_units_area_info v1 layout changed");
 OL_STATIC_ASSERT(OL_UNITS_BACKEND_V1_SIZE == 48u, "ol_units_backend v1 layout changed");
 #endif
 

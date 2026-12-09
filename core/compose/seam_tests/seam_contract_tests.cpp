@@ -521,6 +521,8 @@ void compatUnsupportedAnswer() {
     CHECK(compat::isDefinedServiceId(4, 21) && !compat::isDefinedServiceId(4, 22));
     CHECK(compat::isDefinedServiceId(5, 24) && !compat::isDefinedServiceId(5, 25));
     CHECK(!compat::isDefinedServiceId(3, 1));
+    CHECK(compat::isRegistrableServiceId(1) && compat::isRegistrableServiceId(compat::kMaxServiceId));
+    CHECK(!compat::isRegistrableServiceId(0) && !compat::isRegistrableServiceId(compat::kMaxServiceId + 1));
 
     char line[64];
     CHECK(compat::formatUnsupportedLine(line, sizeof(line), 7, "sample") == std::strlen("OL-UNSUPPORTED 7 plugin=sample"));
@@ -641,7 +643,7 @@ public:
     void onShutdown() noexcept override { workersStopped = true; }
 
     bool registerTable(uint32_t id, uint32_t version, const void* table) noexcept override {
-        if (!compat::isMvpServiceId(id) || table == nullptr || tables_[id].table != nullptr) return false;
+        if (!compat::isRegistrableServiceId(id) || table == nullptr || tables_[id].table != nullptr) return false;
         tables_[id] = {version, table};
         return true;
     }
@@ -730,7 +732,10 @@ void crossLaneWiring() {
     CHECK(registrar->registerTable(10, 1, &diagnostics));
     CHECK(registrar->registerTable(19, 1, &mutation));
     CHECK(!registrar->registerTable(19, 1, &mutation)); // once
-    CHECK(!registrar->registerTable(7, 1, &mutation));  // not an MVP id
+    CHECK(!registrar->registerTable(0, 1, &mutation));  // not a ServiceId
+    CHECK(!registrar->registerTable(25, 1, &mutation)); // beyond ABI 5
+    CHECK(registrar->registerTable(24, 1, &mutation));  // ABI 5 ids register too
+    registrar->unregisterTable(24);
     // Link: Host adds its sink to the hub and finds the compat adapter (M-L1 <-> M-L3, M-L3 <-> M-L7).
     CHECK(reg.findAs<LifecycleHub>()->addSink(host));
     CHECK(!reg.findAs<LifecycleHub>()->addSink(host));

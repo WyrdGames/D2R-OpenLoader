@@ -180,14 +180,14 @@ int32_t OL_CALL backendGetStat(uint32_t unitType, uint32_t unitId,
     return units_get_stat(unitType, unitId, statId, layer, outValue);
 }
 
-int32_t OL_CALL backendGetArea(uint32_t areaId, ol_area_info* out,
+int32_t OL_CALL backendGetArea(uint32_t areaId, ol_units_area_info* out,
                                void* /*userData*/) noexcept {
     if (out == nullptr) return OL_ERR_INVALID_ARG;
     FgArea a{};
     const int32_t rc = units_get_area(areaId, &a);
     if (rc != OL_OK) return rc;
-    *out = ol_area_info{};
-    out->structSize = OL_AREA_INFO_V1_SIZE;
+    *out = ol_units_area_info{};
+    out->structSize = OL_UNITS_AREA_INFO_V1_SIZE;
     out->areaId = a.areaId;
     out->act = a.act;
     out->level = a.level;

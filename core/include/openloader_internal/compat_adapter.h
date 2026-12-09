@@ -80,10 +80,19 @@ inline constexpr std::array<uint32_t, 7> kMvpServiceIds{1, 2, 9, 10, 13, 19, 21}
 }
 
 // ABI 4 defines 1..21; ABI 5 defines 1..24. Other ABIs define none here.
+inline constexpr uint32_t kMaxAbi4ServiceId = 21;
+inline constexpr uint32_t kMaxServiceId = 24;
+
 [[nodiscard]] constexpr bool isDefinedServiceId(uint32_t abi, uint32_t id) noexcept {
-    if (abi == 4) return id >= 1 && id <= 21;
-    if (abi == 5) return id >= 1 && id <= 24;
+    if (abi == 4) return id >= 1 && id <= kMaxAbi4ServiceId;
+    if (abi == 5) return id >= 1 && id <= kMaxServiceId;
     return false;
+}
+
+// Any ServiceId ABI 4 or ABI 5 defines (1..24): the ids a ServiceTableRegistrar
+// accepts. W1-L7 routes every defined id to the ServiceTableSource.
+[[nodiscard]] constexpr bool isRegistrableServiceId(uint32_t id) noexcept {
+    return id >= 1 && id <= kMaxServiceId;
 }
 
 inline constexpr std::string_view kUnsupportedTag = "OL-UNSUPPORTED";
@@ -112,8 +121,9 @@ inline size_t formatUnsupportedLine(char* buffer, size_t capacity, uint32_t id, 
     return pos;
 }
 
-// Provider tables for the MVP ServiceIds. Implemented by M-L3 over its
-// service registry (owner checks, version checks, OnQueried hooks included).
+// Provider tables for the MVP ServiceIds and for every id registered through
+// ServiceTableRegistrar. Implemented by M-L3 over its service registry (owner
+// checks, version checks, OnQueried hooks included).
 class ServiceTableSource {
 public:
     static constexpr ComponentId kComponentId = ComponentId::ServiceTables;
@@ -129,8 +139,10 @@ public:
 
 // M-L3 publishes this next to ServiceTableSource. Other lanes register the
 // provider tables they own in the link phase (core/compose/compose.h); M-L2
-// registers Diagnostics 10 and Mutation 19. A table must stay valid until it
-// is unregistered (decompose) and is answered only for its exact version.
+// registers Diagnostics 10 and Mutation 19. Any id ABI 4 or 5 defines (1..24,
+// isRegistrableServiceId) can be registered; ServiceTableSource then answers
+// it. A table must stay valid until it is unregistered (decompose) and is
+// answered only for its exact version.
 class ServiceTableRegistrar {
 public:
     static constexpr ComponentId kComponentId = ComponentId::ServiceTableRegistrar;
@@ -138,7 +150,8 @@ public:
 
     virtual ~ServiceTableRegistrar() = default;
 
-    // False for a non-MVP id, a null table, or an id already registered.
+    // False for an id outside 1..24, a null table, or an id already registered
+    // (or already answered by the host's own provider).
     virtual bool registerTable(uint32_t serviceId, uint32_t version, const void* table) noexcept = 0;
     virtual void unregisterTable(uint32_t serviceId) noexcept = 0;
 };

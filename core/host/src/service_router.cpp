@@ -51,7 +51,29 @@ QueryResult ServiceTables::query(const void* pluginContext, uint32_t serviceId, 
 	if (pluginContext == nullptr) {
 		return QueryResult::InvalidArgument;
 	}
-	if (core_ == nullptr || !internal::compat::isMvpServiceId(serviceId)) {
+	if (core_ == nullptr || !internal::compat::isRegistrableServiceId(serviceId)) {
+		return QueryResult::Unavailable;
+	}
+	bool registered = false;
+	try {
+		std::lock_guard lock(mutex_);
+		const auto      it = tables_.find(serviceId);
+		if (it != tables_.end()) {
+			registered = true;
+			// Ids outside the core's catalog (ABI 5: 22..24) are answered here, not by the core registry.
+			if (FindServiceDescriptor(static_cast<D2RL::ServiceId>(serviceId)) == nullptr) {
+				if (version != it->second->Version()) {
+					return QueryResult::UnsupportedVersion;
+				}
+				*service = it->second->Table();
+				return QueryResult::Success;
+			}
+		}
+	} catch (...) {
+		return QueryResult::Unavailable;
+	}
+	// The MVP ids and every catalog id a lane registered go through the core registry (owner and version checks).
+	if (!registered && !internal::compat::isMvpServiceId(serviceId)) {
 		return QueryResult::Unavailable;
 	}
 	return FromSdk(core_->Services().Query(static_cast<const D2RL::PluginContext*>(pluginContext),
@@ -59,19 +81,25 @@ QueryResult ServiceTables::query(const void* pluginContext, uint32_t serviceId, 
 }
 
 bool ServiceTables::registerTable(uint32_t serviceId, uint32_t version, const void* table) noexcept {
-	if (core_ == nullptr || table == nullptr || !internal::compat::isMvpServiceId(serviceId)) {
+	if (core_ == nullptr || table == nullptr || !internal::compat::isRegistrableServiceId(serviceId)) {
 		return false;
 	}
 	try {
 		std::lock_guard lock(mutex_);
 		const auto      id = static_cast<D2RL::ServiceId>(serviceId);
-		// Ids the core's own providers answer (1, 2, 9, 13, 21) are already taken.
-		if (tables_.contains(serviceId) || core_->Services().Find(id)->Table() != nullptr) {
+		if (tables_.contains(serviceId)) {
 			return false;
 		}
 		auto entry = std::make_unique<Entry>(id, version, table);
-		if (!core_->Services().Register(*entry)) {
-			return false;
+		if (FindServiceDescriptor(id) != nullptr) {
+			// Ids the core's own providers answer (1, 2, 9, 13, 21 and the service lanes' ids) are already taken.
+			const ServiceProvider* current = core_->Services().Find(id);
+			if (current != nullptr && current->Table() != nullptr) {
+				return false;
+			}
+			if (!core_->Services().Register(*entry)) {
+				return false;
+			}
 		}
 		tables_.emplace(serviceId, std::move(entry));
 		return true;
