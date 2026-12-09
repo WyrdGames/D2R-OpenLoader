@@ -1,0 +1,7 @@
+# Exported fakegame functions (sites/chat/chat_site.cpp) covered by manifests/fakegame/chat.toml.
+chat_site_post_line
+chat_site_receive_line
+chat_site_send_line
+chat_site_set_input
+chat_site_link_event
+chat_site_command
