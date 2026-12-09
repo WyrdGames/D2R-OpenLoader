@@ -1,4 +1,6 @@
-# Wave 1 Phase 1-MVP lane ownership map (ORCHESTRATION_PLAN.md §3.2)
+# Wave 1 lane ownership map (ORCHESTRATION_PLAN.md §3.2)
+
+# ---- Phase 1-MVP seams and lanes ----
 
 [lanes.Sm-MVP]
 branch = "w1/Sm-MVP"
@@ -87,4 +89,160 @@ owned = [
   "tests/integration/",
   "third_party/tomlplusplus/CMakeLists.txt",
   "tools/inspect/CMakeLists.txt",
+]
+
+# ---- Phase 1-API seams ----
+
+[lanes.S1A]
+branch = "w1/S1A"
+owned = [
+  "sdk/include/openloader/api.h",
+  "sdk/include/openloader/hooks.h",
+  "sdk/include/openloader/presentation.h",
+  "sdk/include/openloader/client_world.h",
+  "sdk/include/openloader/net.h",
+  "sdk/include/openloader/research.h",
+  "sdk/include/openloader/gameplay.h",
+  "docs/design/open-api-v1.md",
+]
+
+[lanes.S1B]
+branch = "w1/S1B"
+owned = [
+  "sdk/include/openloader/host/backend/",
+  "core/include/openloader_internal/",
+  "manifests/schema/",
+  "core/compose/",
+  "tests/fakegame/core/",
+  "tests/fakegame/host/",
+  "tests/fakegame/wire/",
+  "tests/fakegame/skeleton/",
+  "docs/design/log-lines.md",
+  "docs/design/plugin-archive.md",
+  "docs/design/approval-file.md",
+  "docs/design/no-dialog.md",
+  "docs/design/facts-wire.md",
+  "docs/design/d2rl-envelope.md",
+  "docs/design/d2em-manifest.md",
+  "docs/design/serverpolicy.md",
+  "docs/design/wire-profiles.md",
+  ".ownership/wave-1.toml",
+]
+
+# ---- Wave 1 post-MVP lanes (all after D1-FREEZE, disjoint) ----
+
+[lanes.W1-L1]
+branch = "w1/W1-L1"
+owned = [
+  "core/guards/",
+  "core/boot/",
+  "manifests/fakegame/guards.toml",
+  "tests/fakegame/sites/guards/",
+  "tests/contract/guards/",
+]
+
+[lanes.W1-L2]
+branch = "w1/W1-L2"
+owned = [
+  "core/runtime/",
+  "core/patching/",
+  "tests/fakegame/sites/core/",
+  "tests/contract/core/",
+]
+
+[lanes.W1-L3]
+branch = "w1/W1-L3"
+owned = [
+  "core/host/",
+  "core/api/",
+  "services/host/",
+  "tests/contract/host/",
+]
+
+[lanes.W1-L4]
+branch = "w1/W1-L4"
+owned = [
+  "services/runtime/",
+  "services/net/",
+  "services/replication/",
+  "manifests/fakegame/lifecycle.toml",
+  "manifests/fakegame/net.toml",
+  "manifests/fakegame/replication.toml",
+  "tests/fakegame/sites/lifecycle/",
+  "tests/fakegame/sites/net/",
+  "tests/contract/lifecycle/",
+  "tests/contract/net/",
+  "tests/contract/replication/",
+  "tests/contract/handshake/",
+  "tests/contract/wire_profile/",
+]
+
+[lanes.W1-L5]
+branch = "w1/W1-L5"
+owned = [
+  "services/frontend/",
+  "services/localization/",
+  "manifests/fakegame/ui.toml",
+  "manifests/fakegame/input.toml",
+  "tests/fakegame/sites/ui/",
+  "tests/contract/ui/",
+  "tests/contract/localization/",
+]
+
+[lanes.W1-L6]
+branch = "w1/W1-L6"
+owned = [
+  "services/gamedata/",
+  "services/units/",
+  "manifests/fakegame/data_items.toml",
+  "manifests/fakegame/units.toml",
+  "tests/fakegame/sites/data/",
+  "tests/fakegame/sites/units/",
+  "tests/contract/data_items/",
+  "tests/contract/units/",
+]
+
+[lanes.W1-L7]
+branch = "w1/W1-L7"
+owned = [
+  "compat/abi4/",
+  "compat/abi5/",
+  "compat/tests/",
+  "third_party/d2rl_pluginsdk/",
+  "docs/user/compat/",
+]
+
+[lanes.W1-L8]
+branch = "w1/W1-L8"
+owned = [
+  "sdk/cmake/",
+  "sdk/templates/",
+  "sdk/docs/",
+  "sdk/include/openloader/oop/",
+  "samples/",
+  "docs/user/guide/",
+  "tools/x6/",
+  "tests/contract/oop/",
+  "README.md",
+]
+
+# ---- Wave 1 integration ----
+
+[lanes.W1-MERGE]
+branch = "w1/W1-MERGE"
+owned = [
+  "CMakeLists.txt",
+  ".ownership/wave-1.toml",
+  "sdk/CMakeLists.txt",
+  "sdk/include/openloader/host/backend/",
+  "core/include/openloader_internal/",
+  "core/compose/",
+  "core/host/",
+  "services/gamedata/CMakeLists.txt",
+  "services/net/wire/",
+  "services/net/tests/",
+  "services/replication/",
+  "services/units/",
+  "tests/contract/",
+  "tests/fakegame/sites/units/",
 ]

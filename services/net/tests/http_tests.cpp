@@ -130,6 +130,7 @@ struct Responses {
 	std::mutex         mutex;
 	std::vector<Entry> entries;
 	std::atomic<int>   sleepMs {0};
+	std::atomic<int>   entered {0}; // callbacks that started (before their sleep)
 
 	size_t Count() {
 		std::lock_guard lock(mutex);
@@ -142,6 +143,7 @@ struct Responses {
 
 	static void __cdecl Callback(const D2RL::PluginContext* context, const Http::Response* response, void* userData) noexcept {
 		auto* self = static_cast<Responses*>(userData);
+		self->entered.fetch_add(1);
 		if (const int delay = self->sleepMs.load(); delay > 0) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
 		}
@@ -816,11 +818,15 @@ FRONTEND_TEST(http_owner_finalize_waits_for_callback) {
 		transport.changed.notify_all();
 	}
 	CHECK(WaitFor([&] { return transport.Running() == 0; }));
-	const auto start = std::chrono::steady_clock::now();
+	// Drain only once a callback is inside the plugin (holding its owner use).
+	// Draining as soon as the transports returned raced the workers: on a busy
+	// runner drain could win before any callback began, and none was delivered.
+	CHECK(WaitFor([&] { return responses.entered.load() >= 1; }));
 	CHECK(host.core->Owners().Drain(owner.key));
 	CHECK(host.core->Owners().Finalize(owner.key));
+	// Drain waited for the started callback (it sleeps 400 ms) to return.
 	CHECK(responses.Count() >= 1);
-	(void)start;
+	CHECK(responses.Count() == static_cast<size_t>(responses.entered.load()));
 	CHECK(provider.WaitForWorkers(5000));
 	CHECK(provider.RecordCount() == 0);
 	// Both requests ran their transport; at most the callbacks already started

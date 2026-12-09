@@ -107,6 +107,19 @@ internal::ImageIdentity ManifestStoreImpl::identity() const noexcept {
 	return result;
 }
 
+bool ManifestStoreImpl::siteAt(size_t index, internal::SiteInfo& out) const noexcept {
+	if (state_ != ManifestState::Verified || index >= entries_.size()) return false;
+	const Entry& entry = entries_[index];
+	out.name    = entry.name;
+	out.section = entry.section;
+	out.side    = entry.side;
+	out.kind    = entry.kind;
+	out.rva     = entry.rva;
+	out.length  = entry.length;
+	out.address = attach_.moduleBase + entry.rva;
+	return true;
+}
+
 bool ManifestStoreImpl::findSite(std::string_view name, internal::SiteInfo& out) const noexcept {
 	if (state_ != ManifestState::Verified) return false;
 	try {

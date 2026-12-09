@@ -1,0 +1,4 @@
+# Exported fakegame functions covered by manifests/fakegame/guards.toml (the guards section).
+guard.null_dispatch
+guard.get_act
+guard.table_load

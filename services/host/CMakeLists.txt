@@ -1,7 +1,7 @@
 # GameHooks (the game-side interface of the runtime services) and the registration
 # glue for the Lifecycle, Resource, SharedEvent, Thread, Localization and
 # PluginCommunication providers. Linked into ol_core.
-add_library(ol_runtime_host STATIC src/runtime_services.cpp)
+add_library(ol_runtime_host STATIC src/runtime_services.cpp src/archives.cpp)
 target_include_directories(ol_runtime_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(ol_runtime_host PUBLIC ol_core D2RLPlugin::D2RLPlugin
     ol_runtime_impl ol_localization_service)

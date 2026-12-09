@@ -6,6 +6,7 @@
 #include <openloader_boot/attach_hooks.hpp>
 #include <openloader_boot/host_services.hpp>
 #include <openloader_boot/settings.hpp>
+#include <openloader_guards/guard_lane.hpp>
 #include <openloader_internal/plugin_host.h>
 
 #include <atomic>
@@ -41,6 +42,7 @@ public:
 
     [[nodiscard]] bool readySignalled() const noexcept { return ready_.load(std::memory_order_acquire); }
     [[nodiscard]] uint32_t attachHooksInstalled() const noexcept { return hooks_.installed(); }
+    [[nodiscard]] uint32_t guardsInstalled() const noexcept { return guards_.installed(); }
 
 private:
     class ProbeSink;
@@ -49,6 +51,7 @@ private:
     HostServicesImpl services_;
     Settings settings_;
     AttachHooks hooks_;
+    guards::GuardLane guards_;
     internal::Registry* registry_ = nullptr;
     internal::ManifestStore* manifest_ = nullptr;
     internal::HookService* hookService_ = nullptr;
