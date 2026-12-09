@@ -1,7 +1,3 @@
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-
 #include <openloader/core/config.h>
 
 #include <fstream>
