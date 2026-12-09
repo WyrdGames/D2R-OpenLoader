@@ -1,0 +1,37 @@
+# Clean-room Team B wave ownership — disjoint parallel lanes.
+
+[lanes.CR-SEAM]
+branch = "cr/CR-SEAM"
+owned = [
+  "compat/d2rcore/CMakeLists.txt",
+  "compat/d2rcore/include/**",
+  "compat/d2rcore/src/d2rcore_seam.cpp",
+  "compat/d2rcore/tests/cr_harness.hpp",
+  "compat/d2rcore/tests/test_cr_seam.cpp",
+  "compat/d2rcore/tests/CMakeLists.txt",
+  ".ownership/cr-wave.toml",
+]
+
+# Each future IMPL-<nn> lane owns strictly its own group subdirectories.
+# Examples (not yet created):
+#
+# [lanes.IMPL-02]
+# branch = "cr/IMPL-02"
+# owned = [
+#   "compat/d2rcore/src/pluginsdk/**",
+#   "compat/d2rcore/tests/pluginsdk/**",
+# ]
+#
+# [lanes.IMPL-06]
+# branch = "cr/IMPL-06"
+# owned = [
+#   "compat/d2rcore/src/tables/**",
+#   "compat/d2rcore/tests/tables/**",
+# ]
+#
+# [lanes.IMPL-07]
+# branch = "cr/IMPL-07"
+# owned = [
+#   "compat/d2rcore/src/combat/**",
+#   "compat/d2rcore/tests/combat/**",
+# ]

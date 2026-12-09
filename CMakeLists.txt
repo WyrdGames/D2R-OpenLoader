@@ -19,6 +19,7 @@ include(CTest)
 option(OPENLOADER_BUILD_TESTS "Build OpenLoader test targets" ON)
 option(OPENLOADER_BUILD_SAMPLES "Build OpenLoader sample plugins" ON)
 option(OPENLOADER_HOST_NEUTRAL_ONLY "Build only host-neutral (X6) targets" OFF)
+option(OPENLOADER_BUILD_CR_COMPAT "Build clean-room d2rcore compatibility seam" ON)
 
 if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
   set(OPENLOADER_WINDOWS_TARGETS ON)
@@ -48,6 +49,10 @@ endforeach()
 
 if(OPENLOADER_BUILD_TESTS)
   openloader_add_subdir_if_exists("tests/conformance/gameplay")
+endif()
+
+if(OPENLOADER_BUILD_CR_COMPAT)
+  openloader_add_subdir_if_exists("compat/d2rcore")
 endif()
 
 if(OPENLOADER_WINDOWS_TARGETS)
@@ -99,7 +104,6 @@ if(OPENLOADER_WINDOWS_TARGETS)
     backend/retail/world_view
     compat/abi4
     compat/abi5
-    compat/d2rcore
     mapper
     plugins/openloader-lua
     tools/inspect
