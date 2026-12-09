@@ -16,7 +16,10 @@ struct SectionSpec {
 };
 
 struct Pe64Builder {
-    uint64_t imageBase       = 0x0000000140000000ULL;
+    /* Not 0x140000000: that is the default base of the test executable
+     * itself, so mapping at the preferred base would fail whenever the
+     * executable is not relocated by ASLR. */
+    uint64_t imageBase       = 0x0000000560000000ULL;
     uint32_t sectionAlign    = 0x1000;
     uint32_t fileAlign       = 0x200;
     uint32_t entryPointRva   = 0;

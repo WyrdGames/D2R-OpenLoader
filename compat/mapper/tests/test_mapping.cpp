@@ -4,11 +4,25 @@
 #include "ol_mapper/pe_validate.h"
 #include "ol_mapper/mapper.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace ol::mapper;
 
 static void tv01_minimal_mapping() {
 #ifdef _WIN32
-    auto data = mt::minimalPe64().build();
+    /* Entry point is "xor eax, eax; ret" so the call returns a defined 0. */
+    mt::Pe64Builder b;
+    std::vector<uint8_t> textData = {0x31, 0xC0, 0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+    auto data = b.build();
     ParsedImage img;
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
@@ -16,6 +30,7 @@ static void tv01_minimal_mapping() {
     auto mr = mapPe64(data, img, nullptr);
     MT_CHECK(mr.ok);
     MT_CHECK(mr.image.base != nullptr);
+    if (!mr.ok || !mr.image.base) return;
 
     using EntryFn = int(__stdcall*)();
     auto* ep = reinterpret_cast<uint8_t*>(mr.image.base) + img.opt.AddressOfEntryPoint;
@@ -51,10 +66,6 @@ static void tv20_missing_reloc_on_rebase() {
             MT_CHECK_EQ(mr.exitCode, kExitRelocError);
         }
         VirtualFree(blocker, 0, MEM_RELEASE);
-    } else {
-        if (mr.ok) {
-            freeMappedImage(mr.image, img);
-        }
     }
     if (mr.ok) freeMappedImage(mr.image, img);
 #else

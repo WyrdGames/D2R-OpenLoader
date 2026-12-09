@@ -624,7 +624,9 @@ bool apply_integration_layout(const fs::path& mod_dir,
         {"patches", "Unable to create the mod d2rloader patches folder"},
     };
     for (auto& d : dirs) {
-        fs::path dp = d2rl / d.sub;
+        /* d2rl / "" adds a trailing separator, and MSVC's
+         * create_directories reports false for such a path. */
+        fs::path dp = d.sub[0] ? d2rl / d.sub : d2rl;
         if (!ensure_dir(dp, ec)) { error = d.err; return false; }
     }
 

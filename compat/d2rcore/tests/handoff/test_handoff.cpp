@@ -15,6 +15,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
+#include <string>
+#include <system_error>
 #include <vector>
 
 #ifndef FIXTURE_PLUGIN_PATH
@@ -47,6 +50,24 @@ static InitNgxFn get_init_ngx(ExportTable& t) {
                                         "D2RCore_InitializeNgxD3D12"));
 }
 
+/* ── Portable environment helpers ────────────────────────────────────── */
+
+static void env_set(const char* k, const char* v) {
+#ifdef _WIN32
+    _putenv_s(k, v);
+#else
+    setenv(k, v, 1);
+#endif
+}
+
+static void env_unset(const char* k) {
+#ifdef _WIN32
+    _putenv_s(k, "");
+#else
+    unsetenv(k);
+#endif
+}
+
 /* ── RAII guard for environment variables ────────────────────────────── */
 
 struct EnvGuard {
@@ -58,13 +79,13 @@ struct EnvGuard {
         const char* old = std::getenv(k);
         had_value = (old != nullptr);
         if (had_value) saved = old;
-        if (v) setenv(k, v, 1);
-        else   unsetenv(k);
+        if (v) env_set(k, v);
+        else   env_unset(k);
     }
 
     ~EnvGuard() {
-        if (had_value) setenv(key.c_str(), saved.c_str(), 1);
-        else           unsetenv(key.c_str());
+        if (had_value) env_set(key.c_str(), saved.c_str());
+        else           env_unset(key.c_str());
     }
 
     EnvGuard(const EnvGuard&) = delete;
@@ -139,9 +160,36 @@ static SyntheticPe make_pe64(
 /* ── Temp directory helper ───────────────────────────────────────────── */
 
 static fs::path make_temp_dir() {
-    auto tmpl = (fs::temp_directory_path() / "ol_cr_XXXXXX").string();
-    char* result = mkdtemp(tmpl.data());
-    return result ? fs::path(result) : fs::path{};
+    std::error_code ec;
+    const fs::path base = fs::temp_directory_path(ec);
+    if (ec) return {};
+    std::random_device rd;
+    std::mt19937_64 rng(rd());
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const fs::path dir =
+            base / ("ol_cr_" + std::to_string(rng() & 0xFFFFFFFFFFull));
+        if (fs::create_directory(dir, ec)) return dir;
+    }
+    return {};
+}
+
+/* ── File helpers ────────────────────────────────────────────────────── */
+
+/* Byte copy through streams; std::filesystem::copy_file maps to CopyFile2 on
+ * Windows, which some compatibility layers do not provide. */
+static bool copy_file_bytes(const fs::path& from, const fs::path& to) {
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    if (!in || !out) return false;
+    out << in.rdbuf();
+    return static_cast<bool>(out);
+}
+
+/* A loaded plugin stays mapped until exit, and Windows refuses to delete a
+ * mapped DLL, so cleanup must not throw. */
+static void remove_temp_dir(const fs::path& dir) {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 /* ── Helper: prepare a valid PE through the export table ─────────────── */
@@ -282,13 +330,18 @@ static void test_v02_2() {
 
     auto plugin_dir = tmp / "d2rloader" / "plugins";
     fs::create_directories(plugin_dir);
-    fs::copy_file(FIXTURE_PLUGIN_PATH, plugin_dir / "fixture_plugin.so");
+#ifdef _WIN32
+    const char* plugin_name = "fixture_plugin.dll";
+#else
+    const char* plugin_name = "fixture_plugin.so";
+#endif
+    CR_CHECK(copy_file_bytes(FIXTURE_PLUGIN_PATH, plugin_dir / plugin_name));
 
     CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
     CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
     CR_CHECK(state().plugins_loaded >= 1);
 
-    fs::remove_all(tmp);
+    remove_temp_dir(tmp);
 }
 
 static void test_v02_3() {
@@ -305,7 +358,7 @@ static void test_v02_3() {
     CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
     CR_CHECK_EQ(get_init_game(t)(), int32_t{0});
 
-    fs::remove_all(tmp);
+    remove_temp_dir(tmp);
 }
 
 static void test_v02_4() {
@@ -334,7 +387,7 @@ static void test_v02_4() {
     CR_CHECK_EQ(img[769], uint8_t{204});
     CR_CHECK_EQ(img[770], uint8_t{204});
 
-    fs::remove_all(tmp);
+    remove_temp_dir(tmp);
 }
 
 static void test_v02_5() {
@@ -355,7 +408,7 @@ static void test_v02_5() {
     CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
     CR_CHECK(state().mod_dir_scanned);
 
-    fs::remove_all(tmp);
+    remove_temp_dir(tmp);
 }
 
 /* ════════════════════════════════════════════════════════════════════════

@@ -1008,7 +1008,7 @@ F ex(uint32_t ord) {
 using ReadEffFn  = int32_t (*)(uint8_t, void*, uint32_t, uint32_t);
 using UnitReadFn = int32_t (*)(void*, uint32_t, uint32_t);
 using UnitFn     = void (*)(void*);
-using SetListFn  = int32_t (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+using SetListFn  = bool (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
 using AttachFn   = void (*)(void*, void*, int32_t);
 using StatCbFn   = void (*)(void*, void*, void*, uint64_t, int32_t, int32_t);
 using RegFn      = int32_t (*)(void*, void*, uint8_t, uint64_t, int32_t, int32_t, void*,
@@ -1196,7 +1196,7 @@ void test_write_family() {
         FakeStatList sl(kExt, kPlayer, nullptr);
         add_both(&sl, 31, 0, 100);
         FakeUnit u = make_unit(kPlayer, &sl);
-        CR_CHECK_EQ((ex<int32_t (*)(void*, uint32_t, int32_t, uint32_t)>(1249)(&u, 31, 90, 0)), 0);
+        CR_CHECK_EQ((ex<bool (*)(void*, uint32_t, int32_t, uint32_t)>(1249)(&u, 31, 90, 0)), 0);
         CR_CHECK_EQ(basev(sl, 31), 100);
         CR_CHECK_EQ(fullv(sl, 31), 100);
     }
@@ -1233,7 +1233,7 @@ void test_write_family() {
         FakeUnit cu = make_unit(kPlayer, &child);
         ex<AttachFn>(1254)(&pu, &child, 1);
         CR_CHECK_EQ(fullv(parent, 21), 10);
-        auto unpub = ex<int32_t (*)(void*, void*)>(1284);
+        auto unpub = ex<bool (*)(void*, void*)>(1284);
         CR_CHECK_EQ(unpub(&pu, &cu), 1);
         CR_CHECK_EQ(fullv(parent, 21), 0);
         CR_CHECK(child.flags & kInactive);
@@ -1292,7 +1292,7 @@ void test_write_family() {
         ex<AttachFn>(1254)(&u, &mod, 1);
         g_state_lists[50] = &mod;
         CR_CHECK_EQ(fullv(sl, 31), 7);
-        auto sup = ex<int32_t (*)(void*, int32_t, int32_t)>(1256);
+        auto sup = ex<bool (*)(void*, int32_t, int32_t)>(1256);
         CR_CHECK_EQ(sup(&u, 50, 1), 1);
         CR_CHECK(mod.flags & kDisabled);
         CR_CHECK(sl.firstMod == nullptr);

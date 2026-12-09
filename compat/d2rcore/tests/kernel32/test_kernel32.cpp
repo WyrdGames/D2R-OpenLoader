@@ -14,6 +14,16 @@
 #include <set>
 #include <string>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 /* ── V-03-FWD-1: forwarder table has 269 correct entries ────────────── */
 
 static void test_fwd1_forwarder_table(void) {

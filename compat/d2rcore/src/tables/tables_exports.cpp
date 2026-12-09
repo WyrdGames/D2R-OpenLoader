@@ -920,7 +920,8 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     if (igs) collect(igs);
 
     auto icr = bfn<int32_t(void*)>("game.fn.item_class_restriction");
-    int32_t cls = icr ? icr(item) : bcon("game.const.item_class_none");
+    int32_t cls = icr ? icr(item)
+                      : static_cast<int32_t>(bcon("game.const.item_class_none"));
     auto q_off = bfld("game.field.item_data.quality");
     int32_t quality = fr<int32_t>(c.data, q_off);
     auto roq = bcon("game.const.rare_only_qualities");

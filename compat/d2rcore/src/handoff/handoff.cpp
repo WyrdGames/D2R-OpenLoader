@@ -19,7 +19,15 @@
 #include <string>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #endif
 
@@ -36,7 +44,14 @@ uint32_t tls_index()   { return g_tls_index; }
 
 /* ── Logging ─────────────────────────────────────────────────────────── */
 
-__attribute__((format(printf, 1, 2)))
+#if defined(__GNUC__) || defined(__clang__)
+#define OL_CR_PRINTF_FMT(fmt_idx, arg_idx) \
+    __attribute__((format(printf, fmt_idx, arg_idx)))
+#else
+#define OL_CR_PRINTF_FMT(fmt_idx, arg_idx)
+#endif
+
+OL_CR_PRINTF_FMT(1, 2)
 static void log_msg(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -132,7 +147,11 @@ static void load_plugins_from(const fs::path& dir) {
             g_state.plugins_loaded++;
             log_msg("Plugin loaded: %s", entry.path().string().c_str());
         } else {
-#ifndef _WIN32
+#ifdef _WIN32
+            log_msg("Plugin failed: %s: error %lu",
+                    entry.path().string().c_str(),
+                    static_cast<unsigned long>(GetLastError()));
+#else
             log_msg("Plugin failed: %s: %s",
                     entry.path().string().c_str(), dlerror());
 #endif
