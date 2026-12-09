@@ -1,0 +1,199 @@
+/*
+ * tables_internal.h - Internal types and helpers for Group 06 (tables).
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#ifndef OL_CR_TABLES_INTERNAL_H
+#define OL_CR_TABLES_INTERNAL_H
+
+#include "openloader/compat/d2rcore_seam.h"
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
+#include <cstdlib>
+#include <cstdio>
+#include <csetjmp>
+#include <climits>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <mutex>
+#include <algorithm>
+#include <cctype>
+
+namespace ol::cr::tables {
+
+// ── Module state ────────────────────────────────────────────
+extern const ol_cr_bindings_t* g_bind;
+
+// ── Binding access helpers ──────────────────────────────────
+template<typename Fn>
+Fn* bfn(const char* n) {
+    return reinterpret_cast<Fn*>(ol_cr_bindings_get_fn(g_bind, n));
+}
+inline void* bvar(const char* n) { return ol_cr_bindings_get_var(g_bind, n); }
+inline intptr_t bfld(const char* n) { return ol_cr_bindings_get_field(g_bind, n); }
+inline intptr_t bcon(const char* n) { return ol_cr_bindings_get_const(g_bind, n); }
+
+// ── Field read/write through byte offsets ───────────────────
+template<typename T>
+T fr(const void* obj, intptr_t off) {
+    T v{};
+    std::memcpy(&v, static_cast<const char*>(obj) + off, sizeof(T));
+    return v;
+}
+template<typename T>
+void fw(void* obj, intptr_t off, T v) {
+    std::memcpy(static_cast<char*>(obj) + off, &v, sizeof(T));
+}
+
+// ── Error handling (interceptable for testing) ──────────────
+extern thread_local std::jmp_buf g_intercept_jmp;
+extern thread_local bool g_intercept_active;
+extern thread_local char g_last_fatal[2048];
+extern thread_local int g_last_exit_code;
+extern thread_local bool g_did_abort;
+
+[[noreturn]] void Fatal(const char* msg);
+[[noreturn]] void TablesAbort();
+[[noreturn]] void TablesExit(int code);
+void TablesLog(const char* cat, const char* msg);
+
+// kind 0=page, 1=txt
+[[noreturn]] void ExcelDialogFatal(int kind, const char* table, const char* reason);
+
+// ── Game seed step ──────────────────────────────────────────
+uint32_t SeedStep(void* seed_pair);
+
+// ── Game vector operations ──────────────────────────────────
+int64_t VecElemLimit(size_t elem_size);
+void VecGrow(void* vec, int64_t n, size_t elem_size);
+void VecResize(void* vec, int64_t n, size_t elem_size);
+
+// ── TCS interface ───────────────────────────────────────────
+struct TcsTablePaths { const char* path; const char* target; };
+
+struct TcsCaptureStatus {
+    bool ok;
+    const char* source_kind;
+    const char* reason;
+    bool descriptor_hash;
+    bool source_hash;
+    bool container;
+    const char* code_name;
+};
+
+struct TcsPendingPage {
+    bool found;
+    bool from_package;
+    bool captured;
+    const uint8_t* bytes;
+    size_t size;
+};
+
+struct TcsMonPetCapture {
+    bool found;
+    void* rows;
+    int32_t count;
+    const uint8_t* code;
+    size_t code_size;
+};
+
+struct TcsViewResult {
+    bool found;
+    void* rows;
+    int32_t count;
+    size_t row_size;
+};
+
+struct TcsOps {
+    bool (*BaseSnapshotRequested)() = nullptr;
+    bool (*DetachModOverlay)() = nullptr;
+    bool (*ReattachModOverlay)() = nullptr;
+    void (*BeginBank)() = nullptr;
+    void (*ApplyBankFixups)() = nullptr;
+    void (*ValidateBank)() = nullptr;
+    void (*WriteDataVersionBuild)() = nullptr;
+    void (*EndBaseSession)() = nullptr;
+    void (*CommitBank)() = nullptr;
+    void (*FinishLoad)() = nullptr;
+    void (*WriteCompileStats)() = nullptr;
+    void (*ReleaseScratch)() = nullptr;
+    void (*PublishCompilePlan)() = nullptr;
+    void (*LoadTable)(uint32_t, const char*, void*, void*, void*, size_t, void*) = nullptr;
+    TcsTablePaths (*ResolveTablePaths)(uint8_t, const char*) = nullptr;
+    void (*PrepareMonPet)(uint8_t, void*, void*, void*) = nullptr;
+    void (*PrepareCharStats)(uint8_t, void*, void*, void*) = nullptr;
+    const char* (*CheckLevels)(void*) = nullptr;
+    void (*PrepareLevels)(uint8_t, void*, void*, void*) = nullptr;
+    TcsCaptureStatus (*CaptureCompiledTable)(uint8_t, const char*, void*, size_t, int) = nullptr;
+    TcsPendingPage (*FindPendingPage)(uint8_t, const char*) = nullptr;
+    int (*ResolveSharedPage)(uint8_t, const char*, void*, const TcsPendingPage*,
+                             const uint8_t** out_bytes, size_t* out_size) = nullptr;
+    TcsMonPetCapture (*TakeMonPetCapture)(uint32_t) = nullptr;
+    TcsViewResult (*ReadView)(uint32_t, const char*) = nullptr;
+    bool (*PublishView)(uint32_t, const char*, void*, const void*) = nullptr;
+    void (*UnpublishView)(uint32_t, const char*) = nullptr;
+    uint32_t (*RebuildStringStore)() = nullptr;
+};
+
+extern TcsOps g_tcs;
+
+// ── Per-thread state ────────────────────────────────────────
+struct ThreadState {
+    bool string_diag_active = false;
+    bool string_diag_error = false;
+    bool startup_trace_active = false;
+    int forced_txt_counter = 0;
+    int base_pass_counter = 0;
+};
+ThreadState& tls();
+
+// ── String store (section 6.1) ──────────────────────────────
+struct StringEntry {
+    std::string text;
+    uint32_t id = 0;
+    bool has_id = false;
+};
+
+struct StringStore {
+    std::unordered_map<std::string, StringEntry> by_key;
+    std::unordered_map<uint32_t, std::string> id_to_key;
+    std::unordered_map<uint32_t, std::string> id_text_cache;
+    uint32_t pool_cursor = 1;
+    bool loaded = false;
+    std::mutex mtx;
+};
+
+int current_language();
+StringStore& get_store(int lang);
+StringStore& get_store();
+
+bool is_valid_namespace(const char* s, size_t len);
+std::string qualify_key(const char* ns, const char* key, std::string* err = nullptr);
+const char* text_lookup(const char* ns, const char* key, bool platform);
+const char* missing_text();
+uint32_t resolve_string_id(const char* qkey, const char* module_name, bool* out_err);
+
+// case-insensitive string compare
+inline bool iequals(const char* a, const char* b) {
+    if (!a || !b) return a == b;
+    for (;; ++a, ++b) {
+        if (std::tolower(static_cast<unsigned char>(*a)) !=
+            std::tolower(static_cast<unsigned char>(*b)))
+            return false;
+        if (*a == '\0') return true;
+    }
+}
+
+// ── Logged call recorder for TCS testing ────────────────────
+extern std::vector<std::string> g_tcs_log;
+
+} // namespace ol::cr::tables
+
+extern "C" {
+void ol_cr_register_tables(ol_cr_export_table_t* exports,
+                           const ol_cr_bindings_t* bindings);
+}
+
+#endif
