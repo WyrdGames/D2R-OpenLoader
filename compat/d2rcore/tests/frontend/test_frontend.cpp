@@ -60,8 +60,12 @@ namespace ts {
     static int      check_calls    = 0;
 
     static int      orig_prepare_calls = 0;
+    static const void* orig_prepare_last_ref = nullptr;
+    static uint8_t  orig_prepare_last_ref_data[OL_CR_FRONTEND_REF_MAX] = {};
     static int      orig_launch_calls  = 0;
     static uint32_t orig_launch_last_la = 0;
+    static const void* orig_launch_last_ref = nullptr;
+    static uint8_t  orig_launch_last_ref_data[OL_CR_FRONTEND_REF_MAX] = {};
     static int      orig_sel_calls     = 0;
     static uint64_t orig_sel_last_arg  = 0;
     static uint32_t orig_sel_last_la   = 0;
@@ -94,6 +98,8 @@ namespace ts {
     static bool warning_fill_ok     = true;
     static int  warning_fill_calls  = 0;
     static int  warning_reset_calls = 0;
+    static char warn_fill_btn_continue[256] = {};
+    static char warn_fill_btn_cancel[256]   = {};
 
     static bool orig_prepare_activates_panel = false;
 }
@@ -157,8 +163,11 @@ static bool fake_devlog(const char* cat) {
     return false;
 }
 
-static void fake_orig_prepare(const void* /*ref*/) {
+static void fake_orig_prepare(const void* ref) {
     ++ts::orig_prepare_calls;
+    ts::orig_prepare_last_ref = ref;
+    if (ref)
+        std::memcpy(ts::orig_prepare_last_ref_data, ref, sizeof(FakeCharRef));
     if (ts::orig_prepare_activates_panel) {
         ts::diff_panel_active_flag = true;
         ts::panel.active = 1;
@@ -166,9 +175,12 @@ static void fake_orig_prepare(const void* /*ref*/) {
     }
 }
 
-static void fake_orig_launch(uint32_t la, const void* /*ref*/) {
+static void fake_orig_launch(uint32_t la, const void* ref) {
     ++ts::orig_launch_calls;
     ts::orig_launch_last_la = la;
+    ts::orig_launch_last_ref = ref;
+    if (ref)
+        std::memcpy(ts::orig_launch_last_ref_data, ref, sizeof(FakeCharRef));
 }
 
 static void fake_orig_sel(uint64_t a, uint32_t la) {
@@ -212,8 +224,15 @@ static const char* fake_string_lookup(const char* /*key*/) {
 }
 
 static bool fake_warn_fill(const void* /*record*/,
-                           const ol_cr_charenv_check_result_t* /*chk*/) {
+                           const ol_cr_charenv_check_result_t* /*chk*/,
+                           const char* btn_cont, const char* btn_canc) {
     ++ts::warning_fill_calls;
+    std::strncpy(ts::warn_fill_btn_continue, btn_cont ? btn_cont : "",
+                 sizeof(ts::warn_fill_btn_continue) - 1);
+    ts::warn_fill_btn_continue[sizeof(ts::warn_fill_btn_continue) - 1] = '\0';
+    std::strncpy(ts::warn_fill_btn_cancel, btn_canc ? btn_canc : "",
+                 sizeof(ts::warn_fill_btn_cancel) - 1);
+    ts::warn_fill_btn_cancel[sizeof(ts::warn_fill_btn_cancel) - 1] = '\0';
     return ts::warning_fill_ok;
 }
 
@@ -321,8 +340,14 @@ static void reset() {
     ts::check_sidecar     = 0;
     ts::check_calls       = 0;
     ts::orig_prepare_calls = 0;
+    ts::orig_prepare_last_ref = nullptr;
+    std::memset(ts::orig_prepare_last_ref_data, 0,
+                sizeof(ts::orig_prepare_last_ref_data));
     ts::orig_launch_calls  = 0;
     ts::orig_launch_last_la = 0;
+    ts::orig_launch_last_ref = nullptr;
+    std::memset(ts::orig_launch_last_ref_data, 0,
+                sizeof(ts::orig_launch_last_ref_data));
     ts::orig_sel_calls     = 0;
     ts::orig_sel_last_arg  = 0;
     ts::orig_sel_last_la   = 0;
@@ -347,6 +372,10 @@ static void reset() {
     ts::warning_fill_ok     = true;
     ts::warning_fill_calls  = 0;
     ts::warning_reset_calls = 0;
+    std::memset(ts::warn_fill_btn_continue, 0,
+                sizeof(ts::warn_fill_btn_continue));
+    std::memset(ts::warn_fill_btn_cancel, 0,
+                sizeof(ts::warn_fill_btn_cancel));
     ts::orig_prepare_activates_panel = false;
     ol_cr_frontend_reset_state();
 }
@@ -403,6 +432,8 @@ static void test_v2() {
     g_prepare(&ref);
 
     CR_CHECK_EQ(ts::orig_prepare_calls, 1);
+    CR_CHECK_EQ(ts::orig_prepare_last_ref,
+                static_cast<const void*>(&ref));
     auto* p = ol_cr_frontend_get_pending();
     CR_CHECK_EQ(p->route, uint8_t{1});
     CR_CHECK(std::strncmp(p->name, "Ann", 256) == 0);
@@ -443,6 +474,10 @@ static void test_v4() {
 
     CR_CHECK(ts::arm_calls > 0);
     CR_CHECK_EQ(ts::orig_prepare_calls, 1);
+    FakeCharRef v4_got;
+    std::memcpy(&v4_got, ts::orig_prepare_last_ref_data, sizeof(v4_got));
+    CR_CHECK_EQ(v4_got.kind, 1u);
+    CR_CHECK_EQ(v4_got.index, 0u);
     CR_CHECK_EQ(ts::msg_post_calls, 0);
 }
 
@@ -465,8 +500,11 @@ static void test_v5() {
     CR_CHECK_EQ(w->route, uint8_t{1});
     CR_CHECK_EQ(ts::msg_post_calls, 1);
     CR_CHECK(std::strstr(ts::msg_last_target, "PanelManager") != nullptr);
+    CR_CHECK(std::strstr(ts::msg_last_target, "OpenPanel") != nullptr);
     CR_CHECK(std::strcmp(ts::msg_last_arg,
         "D2RLoaderCharacterEnvironmentWarningModal") == 0);
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_continue, "") == 0);
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_cancel, "") == 0);
 }
 
 /* ── V6: prepare, resolve not usable, ref kind 1 → no orig ─────────── */
@@ -500,6 +538,8 @@ static void test_v7() {
     CR_CHECK(std::strstr(ts::last_log_text, "result=record-not-found")
              != nullptr);
     CR_CHECK_EQ(ts::orig_prepare_calls, 1);
+    CR_CHECK_EQ(ts::orig_prepare_last_ref,
+                static_cast<const void*>(&ref));
 }
 
 /* ── V8: direct, no pending, null ref → false ───────────────────────── */
@@ -646,6 +686,8 @@ static void test_v14() {
     CR_CHECK(r);
     CR_CHECK_EQ(ts::orig_launch_calls, 1);
     CR_CHECK_EQ(ts::orig_launch_last_la, 7u);
+    CR_CHECK_EQ(ts::orig_launch_last_ref,
+                static_cast<const void*>(&ref));
 }
 
 /* ── V15: selected, no pending, no selection → orig(A, 9) ──────────── */

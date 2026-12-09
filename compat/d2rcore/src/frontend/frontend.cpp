@@ -168,10 +168,23 @@ static bool cg_devlog(const char* cat) {
 }
 
 static bool cg_warn_fill(const void* record,
-                         const ol_cr_charenv_check_result_t* chk) {
-    auto fn = b_fn<bool(const void*, const ol_cr_charenv_check_result_t*)>(
-        "warning.fill_content");
-    return fn ? fn(record, chk) : false;
+                         const ol_cr_charenv_check_result_t* chk,
+                         const char* btn_continue,
+                         const char* btn_cancel) {
+    auto fn = b_fn<bool(const void*, const ol_cr_charenv_check_result_t*,
+                        const char*, const char*)>("warning.fill_content");
+    return fn ? fn(record, chk, btn_continue, btn_cancel) : false;
+}
+
+static const char* lookup_string(const char* key) {
+    auto fn = b_fn<const char*(const char*)>("game.fn.string_lookup_by_key");
+    const char* r = fn ? fn(key) : nullptr;
+    if (!r) {
+        auto** miss = static_cast<const char**>(
+            b_var("game.var.missing_string_text"));
+        r = (miss && *miss) ? *miss : "";
+    }
+    return r;
 }
 
 static void cg_warn_reset() {
@@ -328,7 +341,10 @@ static void show_warning(uint8_t route, uint64_t arg, uint32_t la,
     g_warning.arg = arg;
     g_warning.launchArg = la;
 
-    if (!cg_warn_fill(R->record, chk)) {
+    const char* btn_continue = lookup_string("strContinue");
+    const char* btn_cancel   = lookup_string("strCancel");
+
+    if (!cg_warn_fill(R->record, chk, btn_continue, btn_cancel)) {
         clear_ctx(&g_warning);
         cg_warn_reset();
         cg_log("WARN",
@@ -353,7 +369,7 @@ static void show_warning(uint8_t route, uint64_t arg, uint32_t la,
 
     uint8_t msg[256] = {};
     mi(msg);
-    mt(msg, "PanelManager");
+    mt(msg, "PanelManager/OpenPanel");
     ma(msg, "D2RLoaderCharacterEnvironmentWarningModal");
     mp(msg);
 }
@@ -446,6 +462,7 @@ static bool launch_export(uint32_t launchArg, void* ref_in) {
 
     uint8_t local_ref[OL_CR_FRONTEND_REF_MAX] = {};
     const char* hint = nullptr;
+    void* fallback_ref = nullptr;
 
     if (p.route == 0) {
         if (!ref_in) {
@@ -453,11 +470,13 @@ static bool launch_export(uint32_t launchArg, void* ref_in) {
             return false;
         }
         copy_ref(local_ref, ref_in);
+        fallback_ref = ref_in;
     } else {
         if (!use_pending(&p))
             return false;
         std::memcpy(local_ref, p.ref, sizeof(local_ref));
         hint = p.name;
+        fallback_ref = local_ref;
     }
 
     ol_cr_charenv_resolve_result_t R = {};
@@ -471,7 +490,7 @@ static bool launch_export(uint32_t launchArg, void* ref_in) {
         auto orig = b_fn<void(uint32_t, void*)>(
             "game.fn.original_"
             "LaunchFrontendCharacterWithEnvironmentWarning");
-        if (orig) orig(launchArg, local_ref);
+        if (orig) orig(launchArg, fallback_ref);
         return true;
     }
 
