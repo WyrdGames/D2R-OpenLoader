@@ -34,6 +34,8 @@
 
 /* OpenLoader local patch: the budget cost of a string operand (0 otherwise). */
 #define ol_strcost(o)	(ttisstring(o) ? OL_LUA_BYTES(tsslen(tsvalue(o))) : 0)
+/* OpenLoader local patch: charge hash-chain steps walked by this instruction */
+#define ol_vmdrain()	{ if (l_unlikely(ol_lua_pending != 0)) Protect(ol_lua_drain(L)); }
 
 
 /*
@@ -299,6 +301,7 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
   int loop;  /* counter to avoid infinite loops */
   const TValue *tm;  /* metamethod */
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
+    ol_lua_drain(L);  /* OpenLoader local patch: chain steps walked so far */
     if (loop > 0)  /* OpenLoader local patch: each further step of a chain */
       OL_LUA_CHARGE(L, 1 + (ttislngstring(key) ? ol_strcost(key) : 0));
     if (slot == NULL) {  /* 't' is not a table? */
@@ -343,6 +346,7 @@ void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                      TValue *val, const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
+    ol_lua_drain(L);  /* OpenLoader local patch: chain steps walked so far */
     if (loop > 0)  /* OpenLoader local patch: each further step of a chain */
       OL_LUA_CHARGE(L, 1 + (ttislngstring(key) ? ol_strcost(key) : 0));
     const TValue *tm;  /* '__newindex' metamethod */
@@ -1280,6 +1284,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishget(L, upval, rc, ra, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_GETTABLE) {
@@ -1297,6 +1302,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishget(L, rb, rc, ra, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_GETI) {
@@ -1312,6 +1318,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           setivalue(&key, c);
           Protect(luaV_finishget(L, rb, &key, ra, slot));
         }
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_GETFIELD) {
@@ -1325,6 +1332,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishget(L, rb, rc, ra, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_SETTABUP) {
@@ -1338,6 +1346,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishset(L, upval, rb, rc, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_SETTABLE) {
@@ -1355,6 +1364,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishset(L, s2v(ra), rb, rc, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_SETI) {
@@ -1370,6 +1380,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           setivalue(&key, c);
           Protect(luaV_finishset(L, s2v(ra), &key, rc, slot));
         }
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_SETFIELD) {
@@ -1383,6 +1394,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishset(L, s2v(ra), rb, rc, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_NEWTABLE) {
@@ -1418,6 +1430,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         }
         else
           Protect(luaV_finishget(L, rb, rc, ra, slot));
+        ol_vmdrain();  /* OpenLoader local patch */
         vmbreak;
       }
       vmcase(OP_ADDI) {
@@ -1883,8 +1896,10 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           n = cast_int(L->top.p - ra) - 1;  /* get up to the top */
         else
           L->top.p = ci->top.p;  /* correct top in case of emergency GC */
-        if (n > OL_LUA_FREE_VALUES)  /* OpenLoader local patch */
-          Protect(OL_LUA_CHARGE(L, n));
+        if (n > OL_LUA_FREE_VALUES) {  /* OpenLoader local patch */
+          savepc(L);  /* not Protect: 'L->top' stays above the values to store */
+          OL_LUA_CHARGE(L, n);
+        }
         last += n;
         if (TESTARG_k(i)) {
           last += GETARG_Ax(*pc) * (MAXARG_C + 1);

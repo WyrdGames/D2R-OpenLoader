@@ -50,7 +50,10 @@ void LuaVm::hook(lua_State* L, lua_Debug*) {
     LuaVm* vm = from(L);
     if (vm == nullptr || vm->depth_ == 0) return;
     if (!vm->budgetHit_) {
-        vm->spent_ += kSlice;
+        /* The slice, plus hash-chain steps not drained yet (ol_lua_budget.h). */
+        const uint64_t chain = ol_lua_pending;
+        ol_lua_pending = 0;
+        vm->spent_ += kSlice + chain;
         if (vm->spent_ < vm->budget_) return;
     }
     exhaust(vm, L);
@@ -72,6 +75,9 @@ void LuaVm::exhaust(LuaVm* vm, lua_State* L) {
 void LuaVm::charge(lua_State* L, uint64_t units) {
     LuaVm* vm = from(L);
     if (vm == nullptr || vm->depth_ == 0 || vm->budget_ == 0) return;
+    /* Every charge is at a safe point: take the pending hash-chain steps too. */
+    units += ol_lua_pending;
+    ol_lua_pending = 0;
     if (!vm->budgetHit_) {
         vm->spent_ = units > UINT64_MAX - vm->spent_ ? UINT64_MAX : vm->spent_ + units;
         if (vm->spent_ < vm->budget_) return;
@@ -222,7 +228,8 @@ int chargedCall(lua_State* L) {
     lua_insert(L, 1);
     lua_call(L, n, LUA_MULTRET);
     const int results = lua_gettop(L);
-    if (bytes) LuaVm::charge(L, stringBytes(L, 1, results) / LuaVm::kBytesPerUnit);
+    /* Always charged, even when 0: this drains hash-chain steps of the call. */
+    LuaVm::charge(L, bytes ? stringBytes(L, 1, results) / LuaVm::kBytesPerUnit : 0);
     return results;
 }
 
@@ -400,6 +407,7 @@ CallOutcome LuaVm::call(int nargs, int nresults) {
         budgetHit_ = false;
         memoryHit_ = false;
         spent_ = 0;
+        ol_lua_pending = 0; /* host-side lookups are not the script's */
         if (budget_ != 0) lua_sethook(L_, &LuaVm::hook, LUA_MASKCOUNT, kSlice);
     }
     ++depth_;

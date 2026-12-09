@@ -369,9 +369,9 @@ void test_c_string_work_is_budgeted() {
 }
 
 /* A payload must stop at the budget (default limits) in well under a second. */
-void expectBudgetStop(const char* payload, int index) {
+void expectBudgetStop(const char* payload, int index, uint32_t budget = 0, uint32_t kib = 0) {
     FakeHost h;
-    auto sb = make(h);
+    auto sb = make(h, budget, kib);
     const std::string name = "stop" + std::to_string(index);
     const auto t0 = std::chrono::steady_clock::now();
     const bool applied = sb->apply(module(name, std::string(payload) + "\nreturn {}"));
@@ -379,10 +379,10 @@ void expectBudgetStop(const char* payload, int index) {
                         std::chrono::steady_clock::now() - t0).count();
     CHECK(!applied);
     CHECK(sb->moduleDisabled(name));
-    const bool budget = h.logsContaining("module=" + name + " reason=instruction_budget") == 1;
-    CHECK(budget);
+    const bool stopped = h.logsContaining("module=" + name + " reason=instruction_budget") == 1;
+    CHECK(stopped);
     CHECK(ms < 1000);
-    if (!budget || ms >= 1000) {
+    if (!stopped || ms >= 1000) {
         std::fprintf(stderr, "payload %d (%lld ms): %s\n", index, (long long)ms, payload);
         for (const auto& l : h.logs) std::fprintf(stderr, "  log: %s\n", l.c_str());
     }
@@ -437,6 +437,47 @@ void test_c_library_and_core_work_is_budgeted() {
     std::string eqk = "local s = string.rep('q', 30000) for i = 1, 1e6 do if s == '" + std::string(30000, 'q') +
                       "' then end end";
     expectBudgetStop(eqk.c_str(), i++);
+
+    /* Hash-chain collisions (round 3): integer keys that are multiples of the
+     * node count minus one share one chain, as do floats built to the same hash;
+     * each lookup walks the chain in C. */
+    expectBudgetStop("local M = (1 << 17) - 1 local t = {} for i = 1, 70000 do t[i * M] = true end "
+                     "for j = 1, 1e6 do local _ = t[(j % 70000 + 1) * M] end", i++);
+    expectBudgetStop("local M = (1 << 18) - 1 local t = {} for i = 1, 140000 do t[i * M] = true end "
+                     "for j = 1, 1e6 do local _ = t[(j % 140000 + 1) * M] end",
+                     i++, UiSandbox::kMaxInstructionBudget, UiSandbox::kMaxMemoryKiB);
+    expectBudgetStop("local t = {} for j = 1, 6000 do t[(131100 + j) * 8191 / 1024] = true end "
+                     "for i = 1, 1e6 do local _ = t[(131100 + i % 6000 + 1) * 8191 / 1024] end", i++);
+    /* The lookup phase alone: a first module builds a table of 1000 colliding
+     * keys (its build is charged too, and fits); a second module only reads it
+     * and prints every 1000 lookups. Each lookup walks ~500 steps, so the
+     * reader stops after a few thousand lookups (uncharged it would reach the
+     * print limit of 32 lines). */
+    {
+        FakeHost h;
+        auto sb = make(h);
+        CHECK(sb->apply(module("keys", "local M = (1 << 10) - 1 local t = {} "
+                                       "for i = 1, 1000 do t[i * M] = true end return { t = t, M = M }")));
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!sb->apply(module("reader", "local k = require('keys') local t, M = k.t, k.M "
+                                          "for j = 1, 1e7 do local _ = t[(j % 1000 + 1) * M] "
+                                          "if j % 1000 == 0 then print(j) end end return {}")));
+        CHECK_EQ(h.logsContaining("module=reader reason=instruction_budget"), 1u);
+        const size_t prints = h.logsContaining("module=reader print=");
+        CHECK(prints <= 8);
+        if (prints > 8) std::fprintf(stderr, "reader printed %zu lines\n", prints);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1000));
+    }
+    /* Ordinary tables never pay for their chains. */
+    {
+        FakeHost h;
+        auto sb = make(h);
+        CHECK(isTrue(eval(*sb, R"(
+            local t, n = {}, 0
+            for i = 1, 20000 do t['k' .. i] = i t[i * 3.5] = i end
+            for i = 1, 20000 do if t['k' .. i] == i and t[i * 3.5] == i then n = n + 1 end end
+            return { r = n == 20000 })")));
+    }
 
     /* Empty copies cost nothing and answer at once, as any count. */
     FakeHost h;

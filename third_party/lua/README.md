@@ -33,14 +33,24 @@ Only `openloader-lua` (`plugins/openloader-lua/`) links it.
 Several parts of Lua do work that grows with an operand inside one VM instruction or
 one C call, where the count hook never fires: the pattern matcher, plain `find`,
 string comparison and concatenation, varargs, multiple results, list stores,
-metatable chains, table iteration and rehashing. A script could repeat such a step
+metatable chains, table iteration, hash-chain walks and rehashing. A script could
+repeat such a step
 and run far beyond any instruction budget. The patch reports that work through the
 function pointer `ol_lua_charge` (`openloader/ol_lua_budget.h`, defined in
 `openloader/ol_lua_budget.c`, which CMake compiles with the core), in units of about
-one VM instruction. It is NULL by default, which leaves upstream behaviour unchanged.
+one VM instruction. It is NULL by default, which leaves upstream behaviour unchanged
+(apart from the linear `reinsert` below, which produces the same table).
 `openloader-lua` sets it and charges the running call's budget, raising the budget
 error when it runs out. Every call site is a point where an error can already be
 raised (inside `Protect` in `lvm.c`, or before the operation has changed any state).
+
+Hash-chain walks are the exception: table lookups take no `lua_State` and also run
+where no error may be raised (a table being resized, the collector reading
+`__mode`). A lookup that walks more than `OL_LUA_FREE_CHAIN` (8) steps adds them to
+the thread-local `ol_lua_pending` and never raises; `ol_lua_drain` charges it at safe
+points: after every table-access instruction, in each step of a metatable chain,
+and (in `openloader-lua`) in the count hook, in every charge and after every
+wrapped C call.
 
 Every changed line is marked `OpenLoader local patch`:
 
@@ -62,14 +72,18 @@ Every changed line is marked `OpenLoader local patch`:
 | `src/lvm.c` | `lessthanothers`, `lessequalothers` | both strings compared |
 | `src/lvm.c` | `luaV_equalobj`, case `LUA_VLNGSTR` | equal-length long strings compared |
 | `src/lvm.c` | `luaV_concat`, long result of 256 bytes or more | the result length |
-| `src/lvm.c` | `luaV_finishget`, `luaV_finishset` | each further step of an `__index`/`__newindex` chain |
+| `src/lvm.c` | `luaV_finishget`, `luaV_finishset` | each further step of an `__index`/`__newindex` chain; drains `ol_lua_pending` |
+| `src/lvm.c` | `ol_vmdrain` macro; `OP_GETTABUP`, `OP_GETTABLE`, `OP_GETI`, `OP_GETFIELD`, `OP_SETTABUP`, `OP_SETTABLE`, `OP_SETI`, `OP_SETFIELD`, `OP_SELF` | drains `ol_lua_pending` (inside `Protect`) |
 | `src/lvm.c` | `OP_GETTABLE`, `OP_SETTABLE`, `OP_SELF` | a long-string key (hashed and compared) |
 | `src/lvm.c` | `OP_EQK` | a long-string constant compared |
-| `src/lvm.c` | `OP_SETLIST` | more than 32 values stored |
+| `src/lvm.c` | `OP_SETLIST` | more than 32 values stored (`savepc` only: `L->top` stays above the values) |
 | `src/ltm.c` | top, `luaT_getvarargs` | more than 32 extra arguments copied |
 | `src/ldo.c` | top, `luaD_poscall` | more than 32 results moved |
 | `src/ltable.c` | top, `luaH_next` | a long-string key; the empty slots scanned |
 | `src/ltable.c` | top, `rehash` | every slot counted and reinserted |
+| `src/ltable.c` | `getgeneric`, `luaH_getint` (hash part), `luaH_getshortstr` | chain steps past 8, into `ol_lua_pending` |
+| `src/ltable.c` | `luaH_newkey`, the walk to the colliding node's predecessor | chain steps past 8, into `ol_lua_pending` |
+| `src/ltable.c` | `reinsert`, and a forward declaration of `luaH_newkey` before it | inserts keys the new array part does not take with `luaH_newkey` directly: they are distinct, so the lookup `luaH_set` did first (quadratic for colliding keys, inside one resize) is skipped |
 
 Work in the C libraries that depends on arguments rather than on these core paths
 (`string.rep`, `table.move`, `table.insert`, `utf8.len` and the like) is charged by

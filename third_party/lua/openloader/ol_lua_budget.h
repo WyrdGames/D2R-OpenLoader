@@ -30,4 +30,16 @@ extern void (*ol_lua_charge)(struct lua_State* L, size_t units);
   ((ol_lua_charge != NULL) ? ol_lua_charge((L), (size_t)(units)) : (void)0)
 #define OL_LUA_BYTES(n) ((size_t)(n) / OL_LUA_BYTES_PER_UNIT)
 
+/* Hash-chain walks (ltable.c) run where no lua_State is at hand and where an
+ * error must never be raised (a table being resized, the collector looking up
+ * __mode). A lookup longer than OL_LUA_FREE_CHAIN steps adds its steps to
+ * ol_lua_pending instead; ol_lua_drain charges and clears it, and is called only
+ * at safe points (after table-access instructions in lvm.c, and by the embedder
+ * in its hook and after C calls). */
+#define OL_LUA_FREE_CHAIN 8
+extern thread_local size_t ol_lua_pending;
+#define OL_LUA_CHAIN(steps) \
+  ((void)((steps) > OL_LUA_FREE_CHAIN ? (ol_lua_pending += (size_t)(steps)) : 0))
+void ol_lua_drain(struct lua_State* L);
+
 #endif

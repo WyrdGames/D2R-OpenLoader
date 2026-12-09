@@ -300,14 +300,20 @@ static unsigned int setlimittosize (Table *t) {
 */
 static const TValue *getgeneric (Table *t, const TValue *key, int deadok) {
   Node *n = mainpositionTV(t, key);
+  size_t ol_steps = 0;  /* OpenLoader local patch: chain steps */
   for (;;) {  /* check whether 'key' is somewhere in the chain */
-    if (equalkey(key, n, deadok))
+    if (equalkey(key, n, deadok)) {
+      OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
       return gval(n);  /* that's it */
+    }
     else {
       int nx = gnext(n);
-      if (nx == 0)
+      if (nx == 0) {
+        OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
         return &absentkey;  /* not found */
+      }
       n += nx;
+      ol_steps++;  /* OpenLoader local patch */
     }
   }
 }
@@ -517,6 +523,10 @@ static void setnodevector (lua_State *L, Table *t, unsigned int size) {
 /*
 ** (Re)insert all elements from the hash part of 'ot' into table 't'.
 */
+/* OpenLoader local patch: forward declaration for 'reinsert' */
+static void luaH_newkey (lua_State *L, Table *t, const TValue *key,
+                                                 TValue *value);
+
 static void reinsert (lua_State *L, Table *ot, Table *t) {
   int j;
   int size = sizenode(ot);
@@ -527,7 +537,14 @@ static void reinsert (lua_State *L, Table *ot, Table *t) {
          already present in the table */
       TValue k;
       getnodekey(L, &k, old);
-      luaH_set(L, t, &k, gval(old));
+      /* OpenLoader local patch: the keys are distinct, so a key the new
+         array part ('t->alimit' is its exact size here) does not take is
+         absent from the new hash part: insert it without first walking its
+         chain, which made reinsertion quadratic for colliding keys */
+      if (ttisinteger(&k) && l_castS2U(ivalue(&k)) - 1u < t->alimit)
+        luaH_set(L, t, &k, gval(old));
+      else
+        luaH_newkey(L, t, &k, gval(old));
     }
   }
 }
@@ -709,8 +726,12 @@ static void luaH_newkey (lua_State *L, Table *t, const TValue *key,
     othern = mainpositionfromnode(t, mp);
     if (othern != mp) {  /* is colliding node out of its main position? */
       /* yes; move colliding node into free position */
-      while (othern + gnext(othern) != mp)  /* find previous */
+      size_t ol_steps = 0;  /* OpenLoader local patch: chain steps */
+      while (othern + gnext(othern) != mp) {  /* find previous */
         othern += gnext(othern);
+        ol_steps++;  /* OpenLoader local patch */
+      }
+      OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
       gnext(othern) = cast_int(f - othern);  /* rechain to point to 'f' */
       *f = *mp;  /* copy colliding node into free pos. (mp->next also goes) */
       if (gnext(mp) != 0) {
@@ -768,15 +789,20 @@ const TValue *luaH_getint (Table *t, lua_Integer key) {
   }
   else {  /* key is not in the array part; check the hash */
     Node *n = hashint(t, key);
+    size_t ol_steps = 0;  /* OpenLoader local patch: chain steps */
     for (;;) {  /* check whether 'key' is somewhere in the chain */
-      if (keyisinteger(n) && keyival(n) == key)
+      if (keyisinteger(n) && keyival(n) == key) {
+        OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
         return gval(n);  /* that's it */
+      }
       else {
         int nx = gnext(n);
         if (nx == 0) break;
         n += nx;
+        ol_steps++;  /* OpenLoader local patch */
       }
     }
+    OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
     return &absentkey;
   }
 }
@@ -787,15 +813,21 @@ const TValue *luaH_getint (Table *t, lua_Integer key) {
 */
 const TValue *luaH_getshortstr (Table *t, TString *key) {
   Node *n = hashstr(t, key);
+  size_t ol_steps = 0;  /* OpenLoader local patch: chain steps */
   lua_assert(key->tt == LUA_VSHRSTR);
   for (;;) {  /* check whether 'key' is somewhere in the chain */
-    if (keyisshrstr(n) && eqshrstr(keystrval(n), key))
+    if (keyisshrstr(n) && eqshrstr(keystrval(n), key)) {
+      OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
       return gval(n);  /* that's it */
+    }
     else {
       int nx = gnext(n);
-      if (nx == 0)
+      if (nx == 0) {
+        OL_LUA_CHAIN(ol_steps);  /* OpenLoader local patch */
         return &absentkey;  /* not found */
+      }
       n += nx;
+      ol_steps++;  /* OpenLoader local patch */
     }
   }
 }
