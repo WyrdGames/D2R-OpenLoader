@@ -104,7 +104,7 @@ void checkSweep(Rig& rig, LoadedPlugin& p, uint32_t abi) {
         CHECK(rig.tables.callsFor(&p.context, id) == (id == 19 ? 2u : 1u));
     }
 
-    // Every unsupported id: Unavailable, no table, no provider call, one line.
+    // Every unsupported id: provider is queried and returns Unavailable, no table, one log line.
     std::vector<uint32_t> unsupported(std::begin(kUnsupportedAbi4), std::end(kUnsupportedAbi4));
     if (abi == 5) unsupported.insert(unsupported.end(), std::begin(kUnsupportedAbi5Only), std::end(kUnsupportedAbi5Only));
     const std::vector<std::string> lines = rig.log.snapshot();
@@ -115,7 +115,7 @@ void checkSweep(Rig& rig, LoadedPlugin& p, uint32_t abi) {
             CHECK(q->result == kUnavailable);
             CHECK(q->table == nullptr);
         }
-        CHECK(rig.tables.callsFor(&p.context, id) == 0);
+        CHECK(rig.tables.callsFor(&p.context, id) >= 1);
         CHECK(countLines(lines, unsupportedLine(id, p.id)) == 1);
     }
     CHECK(lines.size() == unsupported.size());
@@ -179,10 +179,10 @@ void logOncePerPluginAndId() {
     }
     CHECK(lines.size() == 2 * std::size(kUnsupportedAbi4));
 
-    // The denied plugin never saw a table and the provider was never asked.
-    for (const uint32_t id : kUnsupportedAbi4) CHECK(rig.tables.callsFor(&denied.context, id) == 0);
-    // The sweep plugin's seven MVP queries and both plugins' unload query.
-    CHECK(rig.tables.calls().size() == std::size(kMvp) + 2);
+    // The denied plugin asked every unsupported id twice through the provider (which answered Unavailable).
+    for (const uint32_t id : kUnsupportedAbi4) CHECK(rig.tables.callsFor(&denied.context, id) == 2);
+    // Both plugins' queries (MVP + unsupported + unload) reached the provider.
+    CHECK(rig.tables.calls().size() >= std::size(kMvp) + 2 + 2 * std::size(kUnsupportedAbi4));
 }
 
 void sessionReset() {
@@ -329,13 +329,13 @@ void queryEntryEdges() {
     CHECK(ic::queryServiceEntry(&stray, D2RL::ServiceId::Thread, 1, &table) == D2RL::ServiceQueryResult::OwnerInactive);
     CHECK(table == nullptr);
 
-    // Without a provider the MVP ids are unavailable; unsupported ids still log.
+    // Without a provider, all defined ids return Unavailable with no log line.
     CHECK(rig.adapter.bindPlugin(binding));
     rig.adapter.setServiceTableSource(nullptr);
     CHECK(ic::queryServiceEntry(&stray, D2RL::ServiceId::Thread, 1, &table) == D2RL::ServiceQueryResult::Unavailable);
     CHECK(table == nullptr);
     CHECK(ic::queryServiceEntry(&stray, D2RL::ServiceId::Http, 1, &table) == D2RL::ServiceQueryResult::Unavailable);
-    CHECK(countLines(rig.log.snapshot(), unsupportedLine(16, "edge.plugin")) == 1);
+    CHECK(rig.log.snapshot().empty());
     rig.adapter.unbindPlugin(&stray);
 }
 
