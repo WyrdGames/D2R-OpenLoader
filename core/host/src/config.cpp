@@ -7,8 +7,6 @@
 #include <fstream>
 #include <sstream>
 
-#define TOML_EXCEPTIONS                 1
-#define TOML_ENABLE_UNRELEASED_FEATURES 0
 #include <toml++/toml.hpp>
 
 namespace openloader::core {

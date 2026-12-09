@@ -166,7 +166,7 @@ bool Provider_t::DependsOnLocked(const OwnerKey& from, const OwnerKey& to) const
 		if (current == to) {
 			return true;
 		}
-		if (std::find(seen.begin(), seen.end(), current) != seen.end()) {
+		if (std::any_of(seen.begin(), seen.end(), [&](const OwnerKey& other) { return other == current; })) {
 			continue;
 		}
 		seen.push_back(current);

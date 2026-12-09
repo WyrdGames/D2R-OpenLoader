@@ -3,7 +3,7 @@ if(NOT BUILD_TESTING)
     return()
 endif()
 
-set(OL_HOST_FIXTURE_SOURCE "${PROJECT_SOURCE_DIR}/tests/fakegame/sites/host/host_fixture.cpp")
+set(OL_HOST_FIXTURE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/host_fixture.cpp")
 set(OL_HOST_FIXTURES "")
 
 # ol_add_host_fixture(<name> ID <plugin id> [ABI <manifest abi>] [DEFINES ...])

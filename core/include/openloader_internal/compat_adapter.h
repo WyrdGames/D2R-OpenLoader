@@ -3,8 +3,9 @@
 // ABI 4/5 compatibility seam (M-L7 <-> M-L3).
 //
 // PluginSDK plugins ask for services by numeric ServiceId through the SDK's
-// query function. M-L7 (compat/abi4, compat/abi5) owns that entry point and
-// routes every query through routeServiceQuery below:
+// query function. M-L7 (compat/abi4, compat/abi5) owns the routing: M-L3's
+// PluginApi.queryService and M-L7's query entry both call CompatAdapter::query,
+// which routes every query through routeServiceQuery below:
 //   - the MVP ServiceIds go to the provider tables M-L3 publishes
 //     (ServiceTableSource; M-L2 contributes Diagnostics 10 and Mutation 19);
 //   - every other known ServiceId gets the documented unsupported answer:
@@ -219,6 +220,9 @@ public:
     virtual void unbindPlugin(const void* pluginContext) noexcept = 0;
     // The binding of a context, for the query entry. False when not bound.
     [[nodiscard]] virtual bool findBinding(const void* pluginContext, PluginBinding& out) const noexcept = 0;
+    // The one routing path of a service query (SDK entry and PluginApi.queryService); unbound contexts get OwnerInactive.
+    [[nodiscard]] virtual QueryResult query(const void* pluginContext, uint32_t serviceId, uint32_t version,
+                                            const void** service) noexcept = 0;
     // Session end: forget per-session state (the unsupported log set).
     virtual void resetSession() noexcept = 0;
 };

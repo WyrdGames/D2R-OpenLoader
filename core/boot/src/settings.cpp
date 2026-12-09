@@ -1,5 +1,3 @@
-#define TOML_EXCEPTIONS 0
-#define TOML_HEADER_ONLY 1
 #include <toml++/toml.hpp>
 
 #include <openloader_boot/fs_utf8.hpp>
@@ -69,16 +67,16 @@ void readSiteList(const toml::table& table, std::string_view key, std::vector<st
 
 ConfigReport parseSettings(std::string_view tomlText, Settings& settings) {
     ConfigReport report;
-    toml::parse_result parsed = toml::parse(tomlText);
-    if (!parsed) {
+    toml::table root;
+    try {
+        root = toml::parse(tomlText);
+    } catch (const toml::parse_error& error) {
         report.status = ConfigStatus::Error;
-        const auto& begin = parsed.error().source().begin;
-        report.problems.push_back("not valid TOML at line " + std::to_string(begin.line) + ": " +
-                                  std::string(parsed.error().description()));
+        report.problems.push_back("not valid TOML at line " + std::to_string(error.source().begin.line) + ": " +
+                                  std::string(error.description()));
         return report;
     }
     report.status = ConfigStatus::Loaded;
-    const toml::table& root = parsed.table();
 
     if (const toml::table* core = root.get_as<toml::table>("core")) {
         if (const toml::node* node = core->get("log_level")) {

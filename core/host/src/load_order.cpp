@@ -8,11 +8,8 @@
 #include <unordered_map>
 
 // The reference core links toml++ v3 (parser code of v3.3.0/v3.4.0, vendored
-// here as v3.4.0) with exceptions (toml::v3::ex::parse_error)
-// and without unreleased TOML features ("escape sequence '\e' is not supported
-// in TOML 1.0.0 and earlier" is compiled in).
-#define TOML_EXCEPTIONS                 1
-#define TOML_ENABLE_UNRELEASED_FEATURES 0
+// here as v3.4.0) with exceptions and without unreleased TOML features;
+// third_party/tomlplusplus/CMakeLists.txt sets both for every target.
 #include <toml++/toml.hpp>
 
 namespace openloader::core {

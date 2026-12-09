@@ -14,10 +14,12 @@ struct RuntimeSession {
 	runtime::ManifestStoreImpl                 manifest;
 	runtime::ThreadQueuesImpl                  queues;
 	std::unique_ptr<internal::HookService>     hooks;
+	std::unique_ptr<internal::PatchApi>        patchApi;
 	patching::PatchingServices                 services;
 
 	RuntimeSession(internal::Registry& registry, internal::HostServices& host, const internal::AttachSnapshot& attach)
-	    : manifest(registry, host, phase), queues(registry, host, phase), hooks(patching::CreateHookService(manifest, host, phase.open)), services(host, attach) {}
+	    : manifest(registry, host, phase), queues(registry, host, phase), hooks(patching::CreateHookService(manifest, host, phase.open)),
+	      patchApi(patching::CreatePatchApi()), services(host, attach) {}
 };
 
 std::unique_ptr<RuntimeSession> g_session;
@@ -30,7 +32,7 @@ int32_t composeRuntime(ComposeContext& context) noexcept {
 		if (host == nullptr || g_session != nullptr) return OL_ERR_INTERNAL;
 		g_session = std::make_unique<RuntimeSession>(context.registry, *host, context.attach);
 		if (!context.registry.publishAs(g_session->queues) || !context.registry.publishAs(g_session->manifest) ||
-		    !context.registry.publishAs(*g_session->hooks)) {
+		    !context.registry.publishAs(*g_session->hooks) || !context.registry.publishAs(*g_session->patchApi)) {
 			decomposeRuntime(context);
 			return OL_ERR_INTERNAL;
 		}
@@ -43,6 +45,7 @@ int32_t composeRuntime(ComposeContext& context) noexcept {
 }
 
 void decomposeRuntime(ComposeContext& context) noexcept {
+	context.registry.withdraw(internal::ComponentId::PatchApi);
 	context.registry.withdraw(internal::ComponentId::HookService);
 	context.registry.withdraw(internal::ComponentId::ManifestStore);
 	context.registry.withdraw(internal::ComponentId::ThreadQueues);

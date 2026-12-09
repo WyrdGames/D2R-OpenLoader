@@ -43,7 +43,8 @@ private:
 	};
 
 	void refuse(const char* reason) noexcept;
-	void error(const std::string& line) noexcept;
+	// One [SP-06] OL-MANIFEST-ENTRY line (docs/integration/log-lines.md); empty section or name is left out.
+	void error(std::string_view section, std::string_view name, const char* reason, std::string_view detail) noexcept;
 	bool collect(const internal::AttachSnapshot& attach, std::vector<Section>& sections);
 	bool parseSection(const std::string& name, const std::string& text, Section& out);
 	bool verify(const internal::AttachSnapshot& attach, const std::vector<Section>& sections);

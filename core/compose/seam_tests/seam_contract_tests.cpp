@@ -682,10 +682,19 @@ public:
         }
         return false;
     }
+    compat::QueryResult query(const void* ctx, uint32_t id, uint32_t version, const void** service) noexcept override {
+        compat::PluginBinding b{};
+        if (service == nullptr) return compat::QueryResult::InvalidArgument;
+        *service = nullptr;
+        if (!findBinding(ctx, b)) return compat::QueryResult::OwnerInactive;
+        return compat::routeServiceQuery(source, once_, nullptr, nullptr, ctx, b.pluginId, b.abi, id, version, service);
+    }
     size_t bound() const { return bindings_.size(); }
+    compat::ServiceTableSource* source = nullptr;
 
 private:
     std::vector<compat::PluginBinding> bindings_;
+    compat::UnsupportedLogOnce once_;
 };
 
 void crossLaneWiring() {
@@ -793,6 +802,7 @@ void composeOrder() {
     static_assert(kComposeOrder[3].lane == Lane::Compat);
     static_assert(publisherOf(ComponentId::HostServices) == Lane::Boot);
     static_assert(publisherOf(ComponentId::HookService) == Lane::Runtime);
+    static_assert(publisherOf(ComponentId::PatchApi) == Lane::Runtime);
     static_assert(publisherOf(ComponentId::ServiceTables) == Lane::Host);
     static_assert(publisherOf(ComponentId::CompatAdapter) == Lane::Compat);
     CHECK(true);

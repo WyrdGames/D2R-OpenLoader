@@ -135,6 +135,8 @@ struct Session {
 		CHECK(registry.publishAs<internal::compat::CompatAdapter>(adapter));
 		CHECK_EQ(compose::composeHost(context), static_cast<int32_t>(OL_OK));
 		started = true;
+		adapter.source = registry.findAs<internal::compat::ServiceTableSource>();
+		adapter.log    = &host;
 		CHECK_EQ(compose::linkHost(context), static_cast<int32_t>(OL_OK));
 		plugins = registry.findAs<internal::PluginHost>();
 		CHECK(plugins != nullptr);

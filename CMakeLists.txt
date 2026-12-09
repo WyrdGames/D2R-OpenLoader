@@ -11,12 +11,20 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# One static CRT for every target: OpenLoaderCore.dll links many lane libraries and mixing /MT and /MD fails (LNK2038).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 include(CTest)
 
 option(OPENLOADER_BUILD_TESTS "Build OpenLoader test targets" ON)
 option(OPENLOADER_BUILD_SAMPLES "Build OpenLoader sample plugins" ON)
 option(OPENLOADER_HOST_NEUTRAL_ONLY "Build only host-neutral (X6) targets" OFF)
+
+if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
+  set(OPENLOADER_WINDOWS_TARGETS ON)
+else()
+  set(OPENLOADER_WINDOWS_TARGETS OFF)
+endif()
 
 function(openloader_add_subdir_if_exists dir)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
@@ -33,6 +41,7 @@ foreach(dir IN ITEMS
   tools/scanner
   tools/x6
   tools/manifest_validate
+  core/compose
 )
   openloader_add_subdir_if_exists("${dir}")
 endforeach()
@@ -41,7 +50,7 @@ if(OPENLOADER_BUILD_TESTS)
   openloader_add_subdir_if_exists("tests/conformance/gameplay")
 endif()
 
-if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
+if(OPENLOADER_WINDOWS_TARGETS)
   foreach(dir IN ITEMS
     core/attach
     core/boot
@@ -50,7 +59,6 @@ if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
     core/patching
     core/host
     core/api
-    core/compose
     launcher
     launcher/fetch
     proxy
@@ -91,6 +99,8 @@ if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
     backend/retail/world_view
     compat/abi4
     compat/abi5
+    compat/d2rcore
+    mapper
     plugins/openloader-lua
     tools/inspect
   )
@@ -106,10 +116,16 @@ if(WIN32 AND NOT OPENLOADER_HOST_NEUTRAL_ONLY)
       compat/tests
       tests/fakegame
       tests/contract
-      tests/integration
+      tests/d2rcore
+      tests/mapper
       tests/perf
     )
       openloader_add_subdir_if_exists("${dir}")
     endforeach()
   endif()
+endif()
+
+# Host-neutral checks register themselves; the M-FAKE run needs the Windows targets above.
+if(OPENLOADER_BUILD_TESTS)
+  openloader_add_subdir_if_exists("tests/integration")
 endif()

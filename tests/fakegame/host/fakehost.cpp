@@ -3,20 +3,9 @@
 
 #include <openloader/host/attach.h>
 
-// The fakehost builds against either attach header:
-//  - the Wave 0 draft (core/attach/include) that the current core still uses;
-//  - the frozen v1 header (sdk/include), recognised by OL_HOST_ATTACH_INFO_V1_SIZE.
-// M-L1 retargets the build to the v1 header together with the v1 core; the
-// draft branch below is deleted at M-MERGE. Both branches share the R9 marker
-// check, the task queue and the VFS contract.
-#if defined(OL_HOST_ATTACH_INFO_V1_SIZE)
-#define OL_FAKEHOST_V1 1
 #include <openloader/host/diagnostics.h>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
-#else
-#define OL_FAKEHOST_V1 0
-#endif
 
 #include <atomic>
 #include <cstdint>
@@ -30,13 +19,8 @@
 
 namespace {
 
-// ol_status values the fakehost returns from its VFS (same numbers as the v1
-// header; the draft header does not name them).
-constexpr int32_t kErrNotFound = -7;
-constexpr int32_t kErrBufferTooSmall = -8;
-#if OL_FAKEHOST_V1
-static_assert(kErrNotFound == OL_ERR_NOT_FOUND && kErrBufferTooSmall == OL_ERR_BUFFER_TOO_SMALL);
-#endif
+constexpr int32_t kErrNotFound = OL_ERR_NOT_FOUND;
+constexpr int32_t kErrBufferTooSmall = OL_ERR_BUFFER_TOO_SMALL;
 
 // R9: the fakehost maps only the open fakegame. tests/fakegame/core/fakegame.cpp
 // places this text at the start of a section named ".olfake".
@@ -113,7 +97,6 @@ bool hasFakegameMarker(const std::vector<uint8_t>& raw, std::string& outErr) {
     return false;
 }
 
-#if OL_FAKEHOST_V1
 // SHA-256 of the fakegame file, as the host-supplied imageHash.
 bool sha256Hex(const std::vector<uint8_t>& data, std::string& out) {
     BCRYPT_ALG_HANDLE alg = nullptr;
@@ -134,7 +117,6 @@ bool sha256Hex(const std::vector<uint8_t>& data, std::string& out) {
     }
     return true;
 }
-#endif
 
 using SiteFrameFn = uint64_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);
 using SiteUiFn = uint64_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);
@@ -538,7 +520,6 @@ int main(int argc, char** argv) {
     uint8_t preAttachBytes[32]{};
     std::memcpy(preAttachBytes, siteFramePtr, sizeof(preAttachBytes));
 
-#if OL_FAKEHOST_V1
     // v1: ask the core's version first, and supply the image hash [LH-22].
     auto fnVersion = reinterpret_cast<ol_host_get_interface_version_fn>(
         GetProcAddress(coreMod, "ol_host_get_interface_version"));
@@ -565,14 +546,11 @@ int main(int argc, char** argv) {
         std::memset(fakePe.base, 0, headerBytes);
         VirtualProtect(fakePe.base, headerBytes, PAGE_READONLY, &oldProt);
     }
-#endif
 
     HostContext hostCtx{};
     ol_host_attach_info info{};
     info.structSize = sizeof(ol_host_attach_info);
-#if OL_FAKEHOST_V1
     info.imageHash = mode == "bad-image-hash" ? "NOT-A-SHA256" : imageHash.c_str();
-#endif
     info.interfaceVersion = OL_HOST_ATTACH_INTERFACE_VERSION;
     info.moduleBase = fakePe.base;
     info.moduleSize = fakePe.sizeOfImage;
@@ -633,7 +611,6 @@ int main(int argc, char** argv) {
         if (rc != OL_ERR_UNSUPPORTED_VERSION || st.attached != 0 || st.hooksInstalled != 0) {
             exitCode = 21;
         }
-#if OL_FAKEHOST_V1
     } else if (mode == "bad-image-hash") {
         const int32_t rc = fnAttach(&info, &services, &callbacks);
         ol_host_stats st{};
@@ -643,9 +620,7 @@ int main(int argc, char** argv) {
         if (rc != OL_ERR_INVALID_ARG || st.attached != 0 || st.hooksInstalled != 0 || callbacks.onFrame != nullptr) {
             exitCode = 22;
         }
-#endif
     } else {
-#if OL_FAKEHOST_V1
         // Freeze item 1: a newer host passes larger structs; the core reads v1.
         struct GrownInfo { ol_host_attach_info v1; const char* future; } grownInfo{info, "future-field"};
         struct GrownServices { ol_host_services v1; void* future; } grownServices{services, &hostCtx};
@@ -665,9 +640,6 @@ int main(int argc, char** argv) {
                 exitCode = 36;
             }
         }
-#else
-        const int32_t attachRc = fnAttach(&info, &services, &callbacks);
-#endif
         if (attachRc != OL_OK) {
             std::fprintf(stderr, "ol_host_attach failed unexpectedly: rc=%d\n", attachRc);
             exitCode = 30;

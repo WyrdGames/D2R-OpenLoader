@@ -17,5 +17,4 @@ if(MSVC)
 endif()
 set_target_properties(ol_inspect PROPERTIES
   OUTPUT_NAME "ol_inspect"
-  MSVC_RUNTIME_LIBRARY "MultiThreaded"
 )

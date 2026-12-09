@@ -82,7 +82,7 @@ std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&         
 	std::vector<OwnerKey> ordered;
 	ordered.reserve(remaining.size());
 	const auto isRemaining = [&](const OwnerKey& key) {
-		return std::find(remaining.begin(), remaining.end(), key) != remaining.end();
+		return std::any_of(remaining.begin(), remaining.end(), [&](const OwnerKey& other) { return other == key; });
 	};
 	while (!remaining.empty()) {
 		auto next = std::find_if(remaining.begin(), remaining.end(), [&](const OwnerKey& provider) {

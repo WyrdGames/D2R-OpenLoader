@@ -15,7 +15,7 @@ if(NOT TARGET D2RLPlugin::D2RLPlugin)
   set(D2RLPLUGIN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   block(SCOPE_FOR VARIABLES)
     set(BUILD_TESTING OFF)
-    add_subdirectory("${D2RL_PLUGIN_SDK_DIR}" PluginSDK EXCLUDE_FROM_ALL)
+    add_subdirectory("${D2RL_PLUGIN_SDK_DIR}" PluginSDK EXCLUDE_FROM_ALL SYSTEM)
   endblock()
 endif()
 
@@ -40,7 +40,6 @@ target_include_directories(ol_compat_abi4 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/in
 # The SDK stays private: ABI 5 consumers compile against their own SDK headers.
 target_link_libraries(ol_compat_abi4 PUBLIC ol_seam_headers PRIVATE D2RLPlugin::D2RLPlugin)
 target_compile_features(ol_compat_abi4 PUBLIC cxx_std_20)
-set_target_properties(ol_compat_abi4 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 if(MSVC)
   target_compile_options(ol_compat_abi4 PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Brepro /Zc:__cplusplus)
 endif()

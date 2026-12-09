@@ -15,7 +15,7 @@ struct LifecycleServiceProvider::Registration {
 	L::ListenerHandle handle = L::InvalidHandle;
 	Kind              kind   = Kind::DataTables;
 	uint32_t          gameplayKind = 0;
-	const void*       callback     = nullptr;
+	AnyCallback       callback     = nullptr;
 	void*             userData     = nullptr;
 	RegistrationState state        = RegistrationState::Staged;
 	InFlight          inFlight;
@@ -48,7 +48,7 @@ Result __cdecl RegisterDataTablesLoaded(const D2RL::PluginContext* context, cons
 		return Result::Unavailable;
 	}
 	return provider->Register(context, LifecycleServiceProvider::Kind::DataTables, 1,
-	                          reinterpret_cast<const void*>(listener->callback), listener->userData, handle);
+	                          reinterpret_cast<LifecycleServiceProvider::AnyCallback>(listener->callback), listener->userData, handle);
 }
 
 Result __cdecl RegisterGameplayEvent(const D2RL::PluginContext* context, const L::GameplayEventListener* listener,
@@ -72,7 +72,7 @@ Result __cdecl RegisterGameplayEvent(const D2RL::PluginContext* context, const L
 		return Result::Unavailable;
 	}
 	return provider->Register(context, LifecycleServiceProvider::Kind::Gameplay, kind,
-	                          reinterpret_cast<const void*>(listener->callback), listener->userData, handle);
+	                          reinterpret_cast<LifecycleServiceProvider::AnyCallback>(listener->callback), listener->userData, handle);
 }
 
 Result __cdecl RegisterMonsterDeath(const D2RL::PluginContext* context, const L::MonsterDeathListener* listener,
@@ -92,7 +92,7 @@ Result __cdecl RegisterMonsterDeath(const D2RL::PluginContext* context, const L:
 		return Result::Unavailable;
 	}
 	return provider->Register(context, LifecycleServiceProvider::Kind::MonsterDeath, 1,
-	                          reinterpret_cast<const void*>(listener->callback), listener->userData, handle);
+	                          reinterpret_cast<LifecycleServiceProvider::AnyCallback>(listener->callback), listener->userData, handle);
 }
 
 template <LifecycleServiceProvider::Kind K>
@@ -133,7 +133,7 @@ const void* LifecycleServiceProvider::Table() const noexcept {
 }
 
 Result LifecycleServiceProvider::Register(const D2RL::PluginContext* context, Kind kind, uint32_t gameplayKind,
-                                          const void* callback, void* userData, L::ListenerHandle* handle) noexcept {
+                                          AnyCallback callback, void* userData, L::ListenerHandle* handle) noexcept {
 	try {
 		OwnerUse use = AcquireOwner(context, AcquirePolicy::Active);
 		if (!use) {
