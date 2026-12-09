@@ -2,8 +2,10 @@
 
 import contextlib
 import io
+import json
 import re
 import struct
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -21,6 +23,7 @@ UPDATE = "synthetic assert: frame > 0"
 WIDE = "synthetic wide label"
 SHARED = "synthetic shared source path"
 ABSENT = "synthetic string that no image holds"
+KEY = "synthetic-x64"
 STRINGS = {"s_physics": PHYSICS, "s_update": UPDATE, "wide": (WIDE, "utf16le"), "shared": SHARED}
 
 
@@ -306,7 +309,8 @@ class ScanTest(TempDirTest):
     def scan_cli(self, built, anchors, out="out", extra=()):
         image = self.write(f"{out}.exe", built.data)
         anchor_file = self.write(f"{out}.anchors.toml", anchor_toml(anchors))
-        code, stdout, stderr = run_cli("--image", image, "--anchors", anchor_file, "--out-dir", self.root / out, *extra)
+        code, stdout, stderr = run_cli("--image", image, "--anchors", anchor_file, "--out-dir", self.root / out,
+                                       "--image-key", KEY, *extra)
         return code, stdout, stderr, self.root / out
 
     def test_emits_one_hash_only_file_per_section(self):
@@ -330,7 +334,8 @@ class ScanTest(TempDirTest):
         self.assertEqual(tomllib.loads((out / "core.toml").read_text())["entry"][0]["rva"], built.rva["update"])
 
     ALLOWED_LINE = re.compile(
-        r"# Draft written by tools/scanner; review before use\.|schema_version = 2|\[build\]|\[\[entry\]\]"
+        r"# Draft written by tools/scanner; review before use\.|schema_version = 2|\[image\]|\[build\]|\[\[entry\]\]"
+        r'|key = "[A-Za-z0-9_.-]{1,64}"'
         r"|time_date_stamp = 0x[0-9a-f]{8}|size_of_image = 0x[0-9a-f]{8}"
         r"|# UNRESOLVED [A-Za-z0-9_.-]+: (missing|ambiguous|unusable)"
         r"|# REVIEW [A-Za-z0-9_.-]+: prologue differs from the anchor file"
@@ -349,7 +354,7 @@ class ScanTest(TempDirTest):
         for path in out.iterdir():
             data = path.read_bytes()
             for line in data.decode("ascii").splitlines():
-                self.assertRegex(line, self.ALLOWED_LINE, path.name)
+                self.assertIsNotNone(self.ALLOWED_LINE.fullmatch(line), f"{path.name}: unexpected line shape")
             for needle in raw_strings:
                 self.assertNotIn(needle, data)
                 self.assertNotIn(needle.hex().encode(), data.lower())
@@ -364,13 +369,15 @@ class ScanTest(TempDirTest):
             with self.subTest(sub):
                 with self.assertRaisesRegex(scan.ScanError, "inside the open repository"):
                     scan.check_out_dir(scan.REPO_ROOT / sub)
-        self.assertEqual(scan.check_out_dir(scan.REPO_ROOT / "manifests" / "fakegame" / "sub"),
+        self.assertEqual(scan.check_out_dir(scan.REPO_ROOT / "manifests" / "fakegame" / "sub", "fakegame"),
                          scan.IN_REPO_OUTPUT / "sub")
+        with self.assertRaisesRegex(scan.ScanError, "only --side fakegame"):
+            scan.check_out_dir(scan.REPO_ROOT / "manifests" / "fakegame" / "sub")
         self.assertEqual(scan.check_out_dir(self.root / "out"), (self.root / "out").resolve())
         image = self.write("a.exe", standard_image().data)
         anchors = self.write("a.toml", anchor_toml([anchor("frame_update", "core", UPDATE)]))
         target = scan.REPO_ROOT / "manifests" / "builds" / "11223344_00006000"
-        code, _, stderr = run_cli("--image", image, "--anchors", anchors, "--out-dir", target)
+        code, _, stderr = run_cli("--image", image, "--anchors", anchors, "--out-dir", target, "--image-key", KEY)
         self.assertEqual(code, 2, stderr)
         self.assertFalse(target.exists())
 
@@ -463,7 +470,8 @@ class ScanTest(TempDirTest):
         built = standard_image()
         image = self.write("dump.bin", built.mapped)
         anchors = self.write("a.toml", anchor_toml(self.ANCHORS))
-        code, stdout, _ = run_cli("--image", image, "--mapped", "--anchors", anchors, "--out-dir", self.root / "m")
+        code, stdout, _ = run_cli("--image", image, "--mapped", "--anchors", anchors, "--out-dir", self.root / "m",
+                                  "--image-key", KEY)
         self.assertEqual(code, 0, stdout)
 
     def test_anchor_file_refuses_raw_data_and_server_entries(self):
@@ -482,7 +490,8 @@ class ScanTest(TempDirTest):
         for label, content in bad.items():
             with self.subTest(label):
                 anchors = self.write("bad.toml", content)
-                code, _, stderr = run_cli("--image", image, "--anchors", anchors, "--out-dir", self.root / "bad")
+                code, _, stderr = run_cli("--image", image, "--anchors", anchors, "--out-dir", self.root / "bad",
+                                          "--image-key", KEY)
                 self.assertEqual(code, 2, stderr)
                 self.assertFalse((self.root / "bad").exists())
 
@@ -503,13 +512,331 @@ class ScanTest(TempDirTest):
         self.assertEqual(code, 1)
         self.assertIn("added    boot/wide_user", stdout)
         self.assertIn("missing  core/physics_step", stdout)
-        changed = next(line for line in stdout.splitlines() if line.startswith("changed  core/frame_update"))
-        self.assertIn("rva 0x", changed)
-        self.assertNotIn("sha256", changed)
-        self.assertIn("1 added, 1 changed, 1 missing, 0 unchanged", stdout)
+        shifted = next(line for line in stdout.splitlines() if line.startswith("shifted  core/frame_update"))
+        self.assertIn("rva 0x", shifted)
+        self.assertNotIn("sha256", shifted)
+        self.assertIn("1 added, 0 changed, 1 shifted, 1 missing, 0 unchanged", stdout)
         code, stdout, _ = run_cli("--diff", old, old)
         self.assertEqual(code, 0)
-        self.assertIn("0 added, 0 changed, 0 missing, 2 unchanged", stdout)
+        self.assertIn("0 added, 0 changed, 0 shifted, 0 missing, 2 unchanged", stdout)
+
+
+# ---- Scanner v2: [image] key, fakegame side, and --diff on two synthetic fakegame builds -------
+
+FAKE_KEY = "fakegame-synth-x64"
+BOOT = "synthetic fakegame boot banner"
+LEGACY = "synthetic fakegame legacy path"
+CHAT = "synthetic fakegame chat channel"
+MOVER = "synthetic fakegame section mover"
+FAKE_STRINGS = {"s_boot": BOOT, "s_legacy": LEGACY, "s_chat": CHAT, "s_mover": MOVER}
+
+
+def _validator():
+    """tools/manifest_validate, imported by path (it is a sibling tool, not a package)."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "manifest_validate" / "manifest_validate.py"
+    spec = importlib.util.spec_from_file_location("manifest_validate_for_scanner_tests", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module by name
+    spec.loader.exec_module(module)
+    return module
+
+
+def fakegame_v1():
+    """Build 1 of the synthetic fakegame: boot first, then update, physics, legacy and mover."""
+    return syn.build_image([
+        syn.Func("boot", [syn.PROLOGUE, syn.marker(11), syn.lea(1, "s_boot"), syn.marker(12), syn.EPILOGUE]),
+        *standard_functions(),
+        syn.Func("legacy", [syn.PROLOGUE, syn.marker(21), syn.lea(1, "s_legacy"), syn.marker(22), syn.EPILOGUE]),
+        syn.Func("mover", [syn.PROLOGUE, syn.marker(31), syn.lea(1, "s_mover"), syn.marker(32), syn.EPILOGUE]),
+    ], {**STRINGS, **FAKE_STRINGS}, timestamp=0x00000001)
+
+
+def fakegame_v2():
+    """Build 2: a patch inserts a function after boot (every later site shifts), changes physics'
+    prologue, drops legacy and adds chat. boot stays where it was."""
+    return syn.build_image([
+        syn.Func("boot", [syn.PROLOGUE, syn.marker(11), syn.lea(1, "s_boot"), syn.marker(12), syn.EPILOGUE]),
+        syn.Func("inserted", [syn.PROLOGUE, syn.marker(99), syn.marker(98), syn.marker(97), syn.EPILOGUE]),
+        *standard_functions(physics_marker=5),
+        syn.Func("chat", [syn.PROLOGUE, syn.marker(41), syn.lea(1, "s_chat"), syn.marker(42), syn.EPILOGUE]),
+        syn.Func("mover", [syn.PROLOGUE, syn.marker(31), syn.lea(1, "s_mover"), syn.marker(32), syn.EPILOGUE]),
+    ], {**STRINGS, **FAKE_STRINGS, "padding": "synthetic string added by the patch"}, timestamp=0x00000002)
+
+
+V1_ANCHORS = [anchor("boot_banner", "boot", BOOT), anchor("frame_update", "core", UPDATE),
+              anchor("physics_step", "core", PHYSICS), anchor("legacy_path", "core", LEGACY),
+              anchor("mover", "core", MOVER)]
+V2_ANCHORS = [anchor("boot_banner", "boot", BOOT), anchor("frame_update", "core", UPDATE),
+              anchor("physics_step", "core", PHYSICS), anchor("chat_channel", "core", CHAT),
+              anchor("mover", "boot", MOVER)]
+
+
+def entry_toml(name, rva, sha="a" * 64, length=16, kind=None, side="fakegame"):
+    lines = ["[[entry]]", f'name = "{name}"', f'side = "{side}"']
+    if kind:
+        lines.append(f'kind = "{kind}"')
+    lines += [f"rva = 0x{rva:08x}", f"length = {length}", f'sha256 = "{sha}"', ""]
+    return "\n".join(lines)
+
+
+def section_toml(*entries, key=FAKE_KEY, build=None):
+    head = ["schema_version = 2", "", "[image]", f'key = "{key}"', ""]
+    if build:
+        head += ["[build]", f"time_date_stamp = 0x{build[0]:08x}", f"size_of_image = 0x{build[1]:08x}", ""]
+    return "\n".join(head) + "\n" + "\n".join(entries)
+
+
+class ImageKeyAndSideTest(TempDirTest):
+    def scan_to(self, built, anchors, out, *extra):
+        image = self.write(f"{out}.exe", built.data)
+        anchor_file = self.write(f"{out}.anchors.toml", anchor_toml(anchors))
+        return run_cli("--image", image, "--anchors", anchor_file, "--out-dir", self.root / out, *extra)
+
+    def test_sections_carry_the_image_key_and_side(self):
+        code, stdout, _ = self.scan_to(fakegame_v1(), V1_ANCHORS, "v1", "--image-key", FAKE_KEY, "--side", "fakegame")
+        self.assertEqual(code, 0, stdout)
+        for path in (self.root / "v1").iterdir():
+            manifest = tomllib.loads(path.read_text())
+            self.assertEqual(manifest["image"], {"key": FAKE_KEY})
+            self.assertEqual({entry["side"] for entry in manifest["entry"]}, {"fakegame"})
+
+    def test_scanner_output_passes_the_manifest_validator(self):
+        validator = _validator()
+        for side, flags in (("client", ()), ("fakegame", ("--fakegame",))):
+            with self.subTest(side=side):
+                out = f"out_{side}"
+                code, stdout, _ = self.scan_to(fakegame_v1(), V1_ANCHORS, out, "--image-key", FAKE_KEY, "--side", side)
+                self.assertEqual(code, 0, stdout)
+                report = validator.validate([self.root / out], validator.Options(fakegame=bool(flags)))
+                self.assertEqual(report.errors, [])
+                self.assertEqual(sum(len(m.sites) for m in report.manifests), len(V1_ANCHORS))
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    self.assertEqual(validator.main([*flags, "--strict", str(self.root / out)]), 0, buffer.getvalue())
+
+    def test_client_output_never_validates_as_a_fakegame_manifest(self):
+        validator = _validator()
+        self.assertEqual(self.scan_to(fakegame_v1(), V1_ANCHORS, "c", "--image-key", FAKE_KEY)[0], 0)
+        report = validator.validate([self.root / "c"], validator.Options(fakegame=True))
+        self.assertTrue(any(f.rule == "MV-FAKEGAME" for f in report.errors))
+
+    def test_image_key_is_required_and_checked(self):
+        self.assertEqual(self.scan_to(fakegame_v1(), V1_ANCHORS, "a")[0], 2)
+        for bad in ("", "has space", "x" * 65, "../up"):
+            with self.subTest(bad=bad):
+                code, _, stderr = self.scan_to(fakegame_v1(), V1_ANCHORS, "b", "--image-key", bad)
+                self.assertEqual(code, 2, stderr)
+                self.assertFalse((self.root / "b").exists())
+
+    def test_out_dir_of_another_image_key_is_left_untouched(self):
+        self.assertEqual(self.scan_to(fakegame_v1(), V1_ANCHORS, "same", "--image-key", "first-key")[0], 0)
+        before = {p.name: p.read_bytes() for p in (self.root / "same").iterdir()}
+        code, _, stderr = self.scan_to(fakegame_v1(), V1_ANCHORS, "same", "--image-key", "second-key")
+        self.assertEqual(code, 2)
+        self.assertIn("image key 'first-key'", stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in (self.root / "same").iterdir()}, before)
+
+    def test_hand_written_section_without_build_is_not_overwritten(self):
+        out = self.root / "hand"
+        out.mkdir()
+        (out / "core.toml").write_text(section_toml(entry_toml("core_add", 0x1000)))
+        code, _, stderr = self.scan_to(fakegame_v1(), V1_ANCHORS, "hand", "--image-key", FAKE_KEY)
+        self.assertEqual(code, 2)
+        self.assertIn("belongs to build None", stderr)
+
+    def test_client_side_output_may_not_go_into_manifests_fakegame(self):
+        target = scan.IN_REPO_OUTPUT / "scanner-test-never-written"
+        image = self.write("x.exe", fakegame_v1().data)
+        anchors = self.write("x.toml", anchor_toml(V1_ANCHORS))
+        code, _, stderr = run_cli("--image", image, "--anchors", anchors, "--out-dir", target, "--image-key", FAKE_KEY)
+        self.assertEqual(code, 2, stderr)
+        self.assertIn("only --side fakegame", stderr)
+        self.assertFalse(target.exists())
+
+    def test_options_that_belong_to_another_mode_are_usage_errors(self):
+        for argv in (("--hash-string", "x", "--image-key", FAKE_KEY), ("--hash-string", "x", "--side", "fakegame"),
+                     ("--hash-string", "x", "--format", "json"), ("--hash-string", "x", "--shift-ok"),
+                     ("--diff", self.root, self.root, "--image-key", FAKE_KEY)):
+            with self.subTest(argv=argv):
+                self.assertEqual(run_cli(*argv)[0], 2)
+
+
+class SyntheticBuildDiffTest(TempDirTest):
+    """--diff on two synthetic fakegame builds whose sites moved: never on a real image."""
+
+    def build_dirs(self):
+        v1, v2 = fakegame_v1(), fakegame_v2()
+        dirs = []
+        for label, built, anchors in (("v1", v1, V1_ANCHORS), ("v2", v2, V2_ANCHORS)):
+            image = self.write(f"{label}.exe", built.data)
+            anchor_file = self.write(f"{label}.anchors.toml", anchor_toml(anchors))
+            out = self.root / label
+            code, stdout, _ = run_cli("--image", image, "--anchors", anchor_file, "--out-dir", out,
+                                      "--image-key", FAKE_KEY, "--side", "fakegame")
+            self.assertEqual(code, 0, stdout)
+            dirs.append(out)
+        return v1, v2, *dirs
+
+    def test_fixture_builds_shift_the_sites(self):
+        v1, v2 = fakegame_v1(), fakegame_v2()
+        self.assertEqual(v1.rva["boot"], v2.rva["boot"])
+        for name in ("update", "physics", "mover"):
+            self.assertNotEqual(v1.rva[name], v2.rva[name], name)
+
+    def test_classifies_added_changed_shifted_missing_and_unchanged(self):
+        v1, v2, old, new = self.build_dirs()
+        code, stdout, stderr = run_cli("--diff", old, new)
+        self.assertEqual(code, 1, stderr)
+        lines = stdout.splitlines()
+        self.assertEqual(lines[0], f"old: 00000001_{len(v1.mapped):08x} key={FAKE_KEY} (5 entries)")
+        self.assertEqual(lines[1], f"new: 00000002_{len(v2.mapped):08x} key={FAKE_KEY} (5 entries)")
+        delta = v2.rva["update"] - v1.rva["update"]
+        self.assertIn(f"added    core/chat_channel at 0x{v2.rva['chat']:08x}", lines)
+        self.assertIn(f"shifted  core/frame_update: rva 0x{v1.rva['update']:08x} -> 0x{v2.rva['update']:08x} "
+                      f"(+0x{delta:x})", lines)
+        self.assertIn(f"missing  core/legacy_path (was 0x{v1.rva['legacy']:08x})", lines)
+        physics = next(line for line in lines if line.startswith("changed  core/physics_step: "))
+        self.assertIn(f"rva 0x{v1.rva['physics']:08x} -> 0x{v2.rva['physics']:08x}", physics)
+        self.assertIn("sha256 ", physics)
+        mover = next(line for line in lines if line.startswith("changed  boot/mover: "))
+        self.assertIn("section core -> boot", mover)
+        self.assertNotIn("sha256", mover)
+        self.assertEqual(lines[-1], "1 added, 2 changed, 1 shifted, 1 missing, 1 unchanged")
+        self.assertFalse(any("boot_banner" in line for line in lines))
+
+    def test_text_output_is_hash_only(self):
+        v1, v2, old, new = self.build_dirs()
+        _, stdout, _ = run_cli("--diff", old, new)
+        self.assertIsNone(re.search(r"[0-9a-f]{13,}", stdout), "full hashes or byte runs in diff text")
+        for built in (v1, v2):
+            code = PeImage(built.data).read(built.rva["physics"], built.size["physics"])
+            for start in range(len(code) - 3):
+                self.assertNotIn(code[start:start + 4].hex(), stdout)
+        for text in (PHYSICS, UPDATE, BOOT, LEGACY, CHAT, MOVER):
+            self.assertNotIn(text, stdout)
+
+    def test_json_output(self):
+        v1, v2, old, new = self.build_dirs()
+        code, stdout, _ = run_cli("--diff", old, new, "--format", "json")
+        self.assertEqual(code, 1)
+        result = json.loads(stdout)
+        self.assertEqual(result["old"], {"build": f"00000001_{len(v1.mapped):08x}", "image_key": FAKE_KEY, "entries": 5})
+        self.assertEqual([item["name"] for item in result["added"]], ["chat_channel"])
+        self.assertEqual([item["name"] for item in result["missing"]], ["legacy_path"])
+        self.assertEqual(result["shifted"], [{"name": "frame_update", "section": "core", "old_rva": v1.rva["update"],
+                                              "new_rva": v2.rva["update"],
+                                              "delta": v2.rva["update"] - v1.rva["update"]}])
+        changed = {item["name"]: item["fields"] for item in result["changed"]}
+        self.assertEqual(set(changed), {"physics_step", "mover"})
+        self.assertEqual(set(changed["physics_step"]), {"rva", "sha256"})
+        self.assertEqual(changed["mover"]["section"], {"old": "core", "new": "boot"})
+        self.assertEqual(result["unchanged"], 1)
+        self.assertTrue(result["differs"])
+
+    def test_shift_ok_accepts_a_build_that_only_moved(self):
+        old = self.root / "old"
+        new = self.root / "new"
+        old.mkdir(), new.mkdir()
+        (old / "core.toml").write_text(section_toml(entry_toml("a", 0x1000), entry_toml("b", 0x2000, "b" * 64)))
+        (new / "core.toml").write_text(section_toml(entry_toml("a", 0x1040), entry_toml("b", 0x1ff0, "b" * 64)))
+        code, stdout, _ = run_cli("--diff", old, new)
+        self.assertEqual(code, 1)
+        self.assertIn("shifted  core/a: rva 0x00001000 -> 0x00001040 (+0x40)", stdout)
+        self.assertIn("shifted  core/b: rva 0x00002000 -> 0x00001ff0 (-0x10)", stdout)
+        self.assertIn("0 added, 0 changed, 2 shifted, 0 missing, 0 unchanged", stdout)
+        self.assertEqual(run_cli("--diff", old, new, "--shift-ok")[0], 0)
+        (new / "core.toml").write_text(section_toml(entry_toml("a", 0x1040), entry_toml("b", 0x1ff0, "c" * 64)))
+        self.assertEqual(run_cli("--diff", old, new, "--shift-ok")[0], 1)
+
+    def test_shift_ok_on_the_synthetic_builds_still_flags_review(self):
+        _, _, old, new = self.build_dirs()
+        self.assertEqual(run_cli("--diff", old, new, "--shift-ok")[0], 1)
+
+    def test_rename_with_equal_content_is_pointed_out(self):
+        old, new = self.root / "old", self.root / "new"
+        old.mkdir(), new.mkdir()
+        (old / "core.toml").write_text(section_toml(entry_toml("old_name", 0x1000)))
+        (new / "core.toml").write_text(section_toml(entry_toml("new_name", 0x1000)))
+        _, stdout, _ = run_cli("--diff", old, new)
+        self.assertIn("added    core/new_name at 0x00001000 (same content as missing core/old_name)", stdout)
+        self.assertIn("missing  core/old_name (was 0x00001000)", stdout)
+
+    def pair(self, name="core.toml"):
+        """Two single section files with one stem, so they compare as the same section."""
+        (self.root / "old").mkdir(exist_ok=True)
+        (self.root / "new").mkdir(exist_ok=True)
+        return self.root / "old" / name, self.root / "new" / name
+
+    def test_kind_length_and_side_changes_are_changes(self):
+        old, new = self.pair()
+        old.write_text(section_toml(entry_toml("a", 0x10), entry_toml("b", 0x20), entry_toml("c", 0x30),
+                                    entry_toml("d", 0x40, kind="function")))
+        new.write_text(section_toml(entry_toml("a", 0x10, kind="pointer_slot", length=8), entry_toml("b", 0x20, length=24),
+                                    entry_toml("c", 0x30, side="client"), entry_toml("d", 0x40)))
+        _, stdout, _ = run_cli("--diff", old, new)
+        self.assertIn("changed  core/a: kind function -> pointer_slot, length 16 -> 8", stdout)
+        self.assertIn("length 16 -> 24", stdout)
+        self.assertIn("side fakegame -> client", stdout)
+        self.assertIn("1 unchanged", stdout)  # an explicit kind = "function" equals the default
+
+    def test_single_section_files_and_hand_written_manifests_without_build(self):
+        old, new = self.pair()
+        old.write_text(section_toml(entry_toml("a", 0x1000)))
+        new.write_text(section_toml(entry_toml("a", 0x1000)))
+        code, stdout, _ = run_cli("--diff", old, new)
+        self.assertEqual(code, 0, stdout)
+        self.assertIn(f"old: - key={FAKE_KEY} (1 entries)", stdout)
+
+    def test_image_key_change_is_noted(self):
+        old, new = self.pair()
+        old.write_text(section_toml(entry_toml("a", 0x1000), key="fakegame-one"))
+        new.write_text(section_toml(entry_toml("a", 0x1000), key="fakegame-two"))
+        code, stdout, _ = run_cli("--diff", old, new)
+        self.assertEqual(code, 0)
+        self.assertIn("note: image key fakegame-one -> fakegame-two", stdout)
+
+    def test_unusable_directories_exit_2(self):
+        cases = {
+            "mixed keys": {"a.toml": section_toml(entry_toml("a", 0x10), key="k1"),
+                           "b.toml": section_toml(entry_toml("b", 0x20), key="k2")},
+            "mixed build presence": {"a.toml": section_toml(entry_toml("a", 0x10), build=(1, 0x1000)),
+                                     "b.toml": section_toml(entry_toml("b", 0x20))},
+            "name in two sections": {"a.toml": section_toml(entry_toml("x", 0x10)),
+                                     "b.toml": section_toml(entry_toml("x", 0x20))},
+            "duplicate in one section": {"a.toml": section_toml(entry_toml("x", 0x10), entry_toml("x", 0x20))},
+            "not toml": {"a.toml": "schema_version = ["},
+            "entry without rva": {"a.toml": section_toml('[[entry]]\nname = "x"\n')},
+            "bad name": {"a.toml": section_toml(entry_toml("x", 0x10).replace('"x"', '"../x"'))},
+        }
+        good = self.root / "good"
+        good.mkdir()
+        (good / "core.toml").write_text(section_toml(entry_toml("a", 0x10)))
+        for label, files in cases.items():
+            with self.subTest(label):
+                bad = self.root / label.replace(" ", "_")
+                bad.mkdir()
+                for name, text in files.items():
+                    (bad / name).write_text(text)
+                for order in ((good, bad), (bad, good)):
+                    code, _, stderr = run_cli("--diff", *order)
+                    self.assertEqual(code, 2, stderr)
+                    self.assertTrue(stderr.startswith("error: "))
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.assertEqual(run_cli("--diff", good, empty)[0], 2)
+
+    def test_compare_api_matches_the_cli(self):
+        _, _, old, new = self.build_dirs()
+        result = scan.compare(old, new)
+        self.assertTrue(result.differs)
+        self.assertFalse(result.only_shifts)
+        lines, differs = scan.diff(old, new)
+        self.assertTrue(differs)
+        self.assertEqual(lines, scan.render_diff(result))
+        same = scan.compare(old, old)
+        self.assertFalse(same.differs)
+        self.assertEqual(same.unchanged, 5)
 
 
 class RuntimeFilterTest(TempDirTest):
@@ -528,7 +855,7 @@ class RuntimeFilterTest(TempDirTest):
 
         exe = self.write("a.exe", built.data)
         anchors = self.write("a.toml", anchor_toml([anchor("game_user", "core", SHARED)]))
-        arguments = ("--image", exe, "--anchors", anchors, "--out-dir", self.root / "o")
+        arguments = ("--image", exe, "--anchors", anchors, "--out-dir", self.root / "o", "--image-key", KEY)
         self.assertEqual(run_cli(*arguments)[0], 1)
         code_, stdout, _ = run_cli(*arguments, "--crt-lib", library)
         self.assertEqual(code_, 0, stdout)
@@ -576,7 +903,7 @@ class RuntimeFilterTest(TempDirTest):
         for name, content in {**broken, **truncated}.items():
             with self.subTest(name):
                 library = self.write("bad.lib", content)
-                code, _, stderr = run_cli("--image", exe, "--anchors", anchors, "--out-dir", self.root / "o",
+                code, _, stderr = run_cli("--image", exe, "--anchors", anchors, "--out-dir", self.root / "o", "--image-key", KEY,
                                           "--crt-lib", library)
                 self.assertEqual(code, 2)
                 self.assertIn("error: bad.lib:", stderr)
