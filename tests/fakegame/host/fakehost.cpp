@@ -3,14 +3,138 @@
 
 #include <openloader/host/attach.h>
 
+// The fakehost builds against either attach header:
+//  - the Wave 0 draft (core/attach/include) that the current core still uses;
+//  - the frozen v1 header (sdk/include), recognised by OL_HOST_ATTACH_INFO_V1_SIZE.
+// M-L1 retargets the build to the v1 header together with the v1 core; the
+// draft branch below is deleted at M-MERGE. Both branches share the R9 marker
+// check, the task queue and the VFS contract.
+#if defined(OL_HOST_ATTACH_INFO_V1_SIZE)
+#define OL_FAKEHOST_V1 1
+#include <openloader/host/diagnostics.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+#else
+#define OL_FAKEHOST_V1 0
+#endif
+
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
+
+// ol_status values the fakehost returns from its VFS (same numbers as the v1
+// header; the draft header does not name them).
+constexpr int32_t kErrNotFound = -7;
+constexpr int32_t kErrBufferTooSmall = -8;
+#if OL_FAKEHOST_V1
+static_assert(kErrNotFound == OL_ERR_NOT_FOUND && kErrBufferTooSmall == OL_ERR_BUFFER_TOO_SMALL);
+#endif
+
+// R9: the fakehost maps only the open fakegame. tests/fakegame/core/fakegame.cpp
+// places this text at the start of a section named ".olfake".
+constexpr char kMarkerSection[IMAGE_SIZEOF_SHORT_NAME] = {'.', 'o', 'l', 'f', 'a', 'k', 'e', '\0'};
+constexpr char kMarkerText[] = "OpenLoader fakegame marker v1";
+
+constexpr int kExitNotFakegame = 11;
+
+bool readFileBytes(const std::string& path, std::vector<uint8_t>& out, std::string& outErr) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) {
+        outErr = "cannot open fakegame: " + path;
+        return false;
+    }
+    const std::streamoff rawSize = in.tellg();
+    if (rawSize <= static_cast<std::streamoff>(sizeof(IMAGE_DOS_HEADER))) {
+        outErr = "fakegame file too small";
+        return false;
+    }
+    out.assign(static_cast<size_t>(rawSize), 0);
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(out.data()), rawSize)) {
+        outErr = "failed to read fakegame bytes";
+        return false;
+    }
+    return true;
+}
+
+// Reads only the file's headers and section table; nothing is mapped, loaded
+// or executed. True when a ".olfake" section starts with kMarkerText.
+bool hasFakegameMarker(const std::vector<uint8_t>& raw, std::string& outErr) {
+    if (raw.size() < sizeof(IMAGE_DOS_HEADER)) {
+        outErr = "file too small for a DOS header";
+        return false;
+    }
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(raw.data());
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+        static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > raw.size()) {
+        outErr = "invalid DOS/NT headers";
+        return false;
+    }
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(raw.data() + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        outErr = "not a PE64 image";
+        return false;
+    }
+    const size_t tableOff = static_cast<size_t>(dos->e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+                            nt->FileHeader.SizeOfOptionalHeader;
+    const size_t count = nt->FileHeader.NumberOfSections;
+    if (tableOff > raw.size() || count > (raw.size() - tableOff) / sizeof(IMAGE_SECTION_HEADER)) {
+        outErr = "section table out of bounds";
+        return false;
+    }
+    const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(raw.data() + tableOff);
+    for (size_t i = 0; i < count; ++i) {
+        const IMAGE_SECTION_HEADER& sec = sections[i];
+        if (std::memcmp(sec.Name, kMarkerSection, sizeof(kMarkerSection)) != 0) {
+            continue;
+        }
+        const size_t need = sizeof(kMarkerText);
+        if (sec.SizeOfRawData < need || sec.PointerToRawData > raw.size() ||
+            raw.size() - sec.PointerToRawData < need) {
+            outErr = "fakegame marker section truncated";
+            return false;
+        }
+        if (std::memcmp(raw.data() + sec.PointerToRawData, kMarkerText, need) != 0) {
+            outErr = "fakegame marker text mismatch";
+            return false;
+        }
+        return true;
+    }
+    outErr = "no fakegame marker section";
+    return false;
+}
+
+#if OL_FAKEHOST_V1
+// SHA-256 of the fakegame file, as the host-supplied imageHash.
+bool sha256Hex(const std::vector<uint8_t>& data, std::string& out) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    uint8_t digest[32]{};
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0));
+    ok = ok && BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0));
+    ok = ok && BCRYPT_SUCCESS(BCryptHashData(hash, const_cast<PUCHAR>(data.data()), static_cast<ULONG>(data.size()), 0));
+    ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0));
+    if (hash != nullptr) BCryptDestroyHash(hash);
+    if (alg != nullptr) BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok) return false;
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.clear();
+    for (const uint8_t b : digest) {
+        out.push_back(kHex[b >> 4]);
+        out.push_back(kHex[b & 0xF]);
+    }
+    return true;
+}
+#endif
 
 using SiteFrameFn = uint64_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);
 using SiteUiFn = uint64_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);
@@ -90,25 +214,9 @@ void* resolveMappedExport(const MappedPe& pe, const char* symbolName) {
     return nullptr;
 }
 
-bool mapFakegamePe(const std::string& path, MappedPe& outPe, std::string& outErr) {
+// Maps a file that already passed hasFakegameMarker.
+bool mapFakegamePe(const std::vector<uint8_t>& raw, MappedPe& outPe, std::string& outErr) {
     outPe = MappedPe{};
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        outErr = "cannot open fakegame: " + path;
-        return false;
-    }
-    const std::streamoff rawSize = in.tellg();
-    if (rawSize <= static_cast<std::streamoff>(sizeof(IMAGE_DOS_HEADER))) {
-        outErr = "fakegame file too small";
-        return false;
-    }
-    std::vector<uint8_t> raw(static_cast<size_t>(rawSize));
-    in.seekg(0, std::ios::beg);
-    if (!in.read(reinterpret_cast<char*>(raw.data()), rawSize)) {
-        outErr = "failed to read fakegame bytes";
-        return false;
-    }
-
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(raw.data());
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
         static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > raw.size()) {
@@ -253,38 +361,64 @@ bool mapFakegamePe(const std::string& path, MappedPe& outPe, std::string& outErr
     return true;
 }
 
+// Host services may be called from any core thread, concurrently (attach.h):
+// counters are atomic; the error list, the task queue and stdout are guarded.
 struct HostContext {
-    uint32_t logLines = 0;
-    uint32_t errorLines = 0;
-    uint32_t postedTasks = 0;
-    uint32_t vfsReads = 0;
+    std::atomic<uint32_t> logLines{0};
+    std::atomic<uint32_t> errorLines{0};
+    std::atomic<uint32_t> postedTasks{0};
+    std::atomic<uint32_t> vfsReads{0};
+    std::mutex mutex; // errorMessages, pendingTasks, stdout
     std::vector<std::string> errorMessages;
+    // Tasks accepted by postToGameThread. The fakehost's main thread is the
+    // game thread; it runs queued tasks after each core callback returns
+    // (never inside the post call).
+    std::vector<std::pair<ol_task_fn, void*>> pendingTasks;
 };
+
+// Game thread only. Tasks posted while running go to the next batch.
+void runPendingTasks(HostContext& ctx) {
+    for (;;) {
+        std::vector<std::pair<ol_task_fn, void*>> batch;
+        {
+            std::lock_guard<std::mutex> lock(ctx.mutex);
+            batch.swap(ctx.pendingTasks);
+        }
+        if (batch.empty()) {
+            return;
+        }
+        for (const auto& [task, taskContext] : batch) {
+            task(taskContext);
+        }
+    }
+}
 
 void OL_CALL hostLogSink(int32_t level, const char* subsystem, const char* message, void* userData) {
     auto* ctx = static_cast<HostContext*>(userData);
-    if (ctx != nullptr) {
-        ++ctx->logLines;
-        if (level >= OL_LOG_ERROR) {
-            ++ctx->errorLines;
-            ctx->errorMessages.push_back(message ? message : "");
-        }
-    }
     const char* tag = "INFO";
     if (level == OL_LOG_WARN) tag = "WARN";
-    else if (level >= OL_LOG_ERROR) tag = "ERROR";
+    else if (level >= OL_LOG_ERROR || level < OL_LOG_TRACE) tag = "ERROR";
     else if (level <= OL_LOG_DEBUG) tag = "DEBUG";
+    if (ctx == nullptr) {
+        return;
+    }
+    ctx->logLines.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (std::strcmp(tag, "ERROR") == 0) {
+        ctx->errorLines.fetch_add(1, std::memory_order_relaxed);
+        ctx->errorMessages.push_back(message ? message : "");
+    }
     std::printf("[host-log][%s][%s] %s\n", tag, subsystem ? subsystem : "core", message ? message : "");
 }
 
 int32_t OL_CALL hostPostToGameThread(ol_task_fn task, void* taskContext, void* userData) {
     auto* ctx = static_cast<HostContext*>(userData);
-    if (ctx != nullptr) {
-        ++ctx->postedTasks;
+    if (ctx == nullptr || task == nullptr) {
+        return OL_ERR_INVALID_ARG;
     }
-    if (task != nullptr) {
-        task(taskContext);
-    }
+    ctx->postedTasks.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    ctx->pendingTasks.emplace_back(task, taskContext);
     return OL_OK;
 }
 
@@ -296,17 +430,23 @@ int32_t OL_CALL hostVfsRead(
     void* userData) {
     auto* ctx = static_cast<HostContext*>(userData);
     if (ctx != nullptr) {
-        ++ctx->vfsReads;
+        ctx->vfsReads.fetch_add(1, std::memory_order_relaxed);
     }
-    if (virtualPath == nullptr || buffer == nullptr || bufferCapacity == 0) {
+    // The test VFS holds one file. Contract (attach.h ol_vfs_read_fn): whole
+    // file or OL_ERR_BUFFER_TOO_SMALL with the size; unknown path -> NOT_FOUND.
+    if (virtualPath == nullptr || outBytesRead == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
         return OL_ERR_INVALID_ARG;
     }
-    static constexpr const char kPayload[] = "fakehost-vfs-ok";
-    const size_t copyLen = (sizeof(kPayload) - 1 < bufferCapacity) ? (sizeof(kPayload) - 1) : bufferCapacity;
-    std::memcpy(buffer, kPayload, copyLen);
-    if (outBytesRead != nullptr) {
-        *outBytesRead = copyLen;
+    if (std::strcmp(virtualPath, "virtual/probe.txt") != 0) {
+        return kErrNotFound;
     }
+    static constexpr const char kPayload[] = "fakehost-vfs-ok";
+    constexpr size_t kSize = sizeof(kPayload) - 1;
+    *outBytesRead = kSize;
+    if (bufferCapacity < kSize) {
+        return kErrBufferTooSmall;
+    }
+    std::memcpy(buffer, kPayload, kSize);
     return OL_OK;
 }
 
@@ -346,9 +486,21 @@ int main(int argc, char** argv) {
         }
     }
 
-    MappedPe fakePe{};
+    std::vector<uint8_t> fakegameBytes;
     std::string mapErr;
-    if (!mapFakegamePe(fakegamePath, fakePe, mapErr)) {
+    if (!readFileBytes(fakegamePath, fakegameBytes, mapErr)) {
+        std::fprintf(stderr, "read(%s) failed: %s\n", fakegamePath.c_str(), mapErr.c_str());
+        return 10;
+    }
+    // R9: verify the marker before anything is mapped, loaded or run.
+    if (!hasFakegameMarker(fakegameBytes, mapErr)) {
+        std::fprintf(stderr, "REFUSED %s: not the OpenLoader fakegame (%s); nothing mapped\n",
+            fakegamePath.c_str(), mapErr.c_str());
+        return kExitNotFakegame;
+    }
+
+    MappedPe fakePe{};
+    if (!mapFakegamePe(fakegameBytes, fakePe, mapErr)) {
         std::fprintf(stderr, "mapFakegamePe(%s) failed: %s\n", fakegamePath.c_str(), mapErr.c_str());
         return 10;
     }
@@ -386,9 +538,41 @@ int main(int argc, char** argv) {
     uint8_t preAttachBytes[32]{};
     std::memcpy(preAttachBytes, siteFramePtr, sizeof(preAttachBytes));
 
+#if OL_FAKEHOST_V1
+    // v1: ask the core's version first, and supply the image hash [LH-22].
+    auto fnVersion = reinterpret_cast<ol_host_get_interface_version_fn>(
+        GetProcAddress(coreMod, "ol_host_get_interface_version"));
+    if (fnVersion == nullptr || fnVersion() < OL_HOST_ATTACH_INTERFACE_VERSION) {
+        std::fprintf(stderr, "core does not implement host-attach v1\n");
+        FreeLibrary(coreMod);
+        unmapFakegame(fakePe);
+        return 15;
+    }
+    std::string imageHash;
+    if (!sha256Hex(fakegameBytes, imageHash)) {
+        std::fprintf(stderr, "SHA-256 of the fakegame failed\n");
+        FreeLibrary(coreMod);
+        unmapFakegame(fakePe);
+        return 16;
+    }
+    if (mode == "pe-header-cleared") {
+        // Freeze item 3: the core must not need PE headers at moduleBase.
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(fakegameBytes.data());
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(fakegameBytes.data() + dos->e_lfanew);
+        const size_t headerBytes = nt->OptionalHeader.SizeOfHeaders;
+        DWORD oldProt = 0;
+        VirtualProtect(fakePe.base, headerBytes, PAGE_READWRITE, &oldProt);
+        std::memset(fakePe.base, 0, headerBytes);
+        VirtualProtect(fakePe.base, headerBytes, PAGE_READONLY, &oldProt);
+    }
+#endif
+
     HostContext hostCtx{};
     ol_host_attach_info info{};
     info.structSize = sizeof(ol_host_attach_info);
+#if OL_FAKEHOST_V1
+    info.imageHash = mode == "bad-image-hash" ? "NOT-A-SHA256" : imageHash.c_str();
+#endif
     info.interfaceVersion = OL_HOST_ATTACH_INTERFACE_VERSION;
     info.moduleBase = fakePe.base;
     info.moduleSize = fakePe.sizeOfImage;
@@ -449,24 +633,64 @@ int main(int argc, char** argv) {
         if (rc != OL_ERR_UNSUPPORTED_VERSION || st.attached != 0 || st.hooksInstalled != 0) {
             exitCode = 21;
         }
+#if OL_FAKEHOST_V1
+    } else if (mode == "bad-image-hash") {
+        const int32_t rc = fnAttach(&info, &services, &callbacks);
+        ol_host_stats st{};
+        st.structSize = sizeof(st);
+        fnStats(&st);
+        std::printf("mode=bad-image-hash rc=%d attached=%u hooks=%u\n", rc, st.attached, st.hooksInstalled);
+        if (rc != OL_ERR_INVALID_ARG || st.attached != 0 || st.hooksInstalled != 0 || callbacks.onFrame != nullptr) {
+            exitCode = 22;
+        }
+#endif
     } else {
+#if OL_FAKEHOST_V1
+        // Freeze item 1: a newer host passes larger structs; the core reads v1.
+        struct GrownInfo { ol_host_attach_info v1; const char* future; } grownInfo{info, "future-field"};
+        struct GrownServices { ol_host_services v1; void* future; } grownServices{services, &hostCtx};
+        struct GrownCallbacks { ol_core_callbacks v1; void* future; } grownCallbacks{callbacks, &hostCtx};
+        const bool grown = mode == "grown-structs";
+        if (grown) {
+            grownInfo.v1.structSize = sizeof(GrownInfo);
+            grownServices.v1.structSize = sizeof(GrownServices);
+            grownCallbacks.v1.structSize = sizeof(GrownCallbacks);
+        }
+        const int32_t attachRc = grown ? fnAttach(&grownInfo.v1, &grownServices.v1, &grownCallbacks.v1)
+                                       : fnAttach(&info, &services, &callbacks);
+        if (grown) {
+            callbacks = grownCallbacks.v1;
+            if (grownCallbacks.future != &hostCtx || grownCallbacks.v1.structSize != sizeof(ol_core_callbacks)) {
+                std::fprintf(stderr, "core wrote past ol_core_callbacks v1 or reported a wrong structSize\n");
+                exitCode = 36;
+            }
+        }
+#else
         const int32_t attachRc = fnAttach(&info, &services, &callbacks);
+#endif
         if (attachRc != OL_OK) {
             std::fprintf(stderr, "ol_host_attach failed unexpectedly: rc=%d\n", attachRc);
             exitCode = 30;
         } else {
             if (callbacks.onGameCreate) callbacks.onGameCreate(7u);
+            runPendingTasks(hostCtx);
             const uint64_t entryVal = fakeEntry(2u);
             const uint64_t directFrameVal = siteFrame(42u, 16667u, 1u, 0x99u);
             if (callbacks.onFrame) {
                 callbacks.onFrame(0u);
+                runPendingTasks(hostCtx);
                 callbacks.onFrame(1u);
+                runPendingTasks(hostCtx);
             }
             if (callbacks.onUiFrame) {
                 callbacks.onUiFrame(0u);
+                runPendingTasks(hostCtx);
             }
             if (callbacks.onGameDestroy) callbacks.onGameDestroy(7u);
+            runPendingTasks(hostCtx);
             if (callbacks.onShutdown) callbacks.onShutdown();
+            // Contract: run or discard every accepted task before detach.
+            runPendingTasks(hostCtx);
 
             ol_host_stats beforeDetach{};
             beforeDetach.structSize = sizeof(beforeDetach);
@@ -513,7 +737,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(afterDetach.shutdownCount),
                 afterDetach.postedTasks,
                 afterDetach.vfsProbes,
-                hostCtx.errorLines,
+                hostCtx.errorLines.load(),
                 restoredOk ? 1 : 0,
                 static_cast<unsigned long long>(entryVal),
                 static_cast<unsigned long long>(directFrameVal),
@@ -521,7 +745,7 @@ int main(int argc, char** argv) {
 
             if (detachRc != OL_OK || !restoredOk || afterDetach.attached != 0 || afterDetach.hooksInstalled != 0) {
                 exitCode = 31;
-            } else if (mode == "normal") {
+            } else if (mode == "normal" || mode == "grown-structs" || mode == "pe-header-cleared") {
                 if (beforeDetach.manifestVerified != 1u ||
                     beforeDetach.hooksInstalled != 1u ||
                     beforeDetach.hookHitCount != 3u ||

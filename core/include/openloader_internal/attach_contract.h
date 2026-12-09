@@ -1,0 +1,177 @@
+#pragma once
+
+// The host-attach input rules of <openloader/host/attach.h>, as executable
+// code. M-L1's ol_host_attach calls checkAttachInputs before it touches any
+// state, copies the services with snapshotServices and returns callbacks
+// with writeCallbacks / clearCallbacks. The seam contract tests run the same
+// functions, so the rules in the header, the design doc and the core cannot
+// drift apart.
+//
+// Header-only, no allocation, no exceptions, no OS calls.
+
+#include <openloader/host/attach.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+namespace openloader::internal {
+
+inline constexpr uint32_t kCoreInterfaceVersion = OL_HOST_ATTACH_INTERFACE_VERSION;
+inline constexpr size_t kImageKeyMax = 64;
+inline constexpr size_t kSha256HexLength = 64;
+
+[[nodiscard]] constexpr std::string_view cstrView(const char* text) noexcept {
+    return text == nullptr ? std::string_view{} : std::string_view{text};
+}
+
+// 1..64 characters of [A-Za-z0-9_.-].
+[[nodiscard]] constexpr bool isValidImageKey(std::string_view key) noexcept {
+    if (key.empty() || key.size() > kImageKeyMax) {
+        return false;
+    }
+    for (const char c : key) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == '_' || c == '.' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Exactly 64 lowercase hex digits.
+[[nodiscard]] constexpr bool isSha256Hex(std::string_view hex) noexcept {
+    if (hex.size() != kSha256HexLength) {
+        return false;
+    }
+    for (const char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// imageHash: absent (null or "") or a SHA-256 in lowercase hex.
+[[nodiscard]] constexpr bool isValidImageHash(std::string_view hash) noexcept {
+    return hash.empty() || isSha256Hex(hash);
+}
+
+// True when a field at [offset, offset + size) lies inside structSize.
+[[nodiscard]] constexpr bool fieldFits(uint32_t structSize, size_t offset, size_t size) noexcept {
+    return static_cast<size_t>(structSize) >= offset + size;
+}
+
+struct AttachCheck {
+    int32_t status = OL_OK;
+    const char* reason = nullptr; // static text for the log line, null on OL_OK
+};
+
+// The fail-closed input check of ol_host_attach, in its fixed order:
+// null pointers, struct sizes, interface version, reserved fields, image
+// bounds, image key, manifest path, image hash. Reads only v1 fields, all of
+// which lie inside a structSize that passed the size check.
+[[nodiscard]] inline AttachCheck checkAttachInputs(const ol_host_attach_info* info, const ol_host_services* services,
+                                                   const ol_core_callbacks* callbacks,
+                                                   uint32_t coreVersion = kCoreInterfaceVersion) noexcept {
+    if (info == nullptr || services == nullptr || callbacks == nullptr) {
+        return {OL_ERR_INVALID_ARG, "null attach argument"};
+    }
+    if (info->structSize < OL_HOST_ATTACH_INFO_V1_SIZE) {
+        return {OL_ERR_BAD_STRUCT_SIZE, "ol_host_attach_info.structSize below v1"};
+    }
+    if (services->structSize < OL_HOST_SERVICES_V1_SIZE) {
+        return {OL_ERR_BAD_STRUCT_SIZE, "ol_host_services.structSize below v1"};
+    }
+    if (callbacks->structSize < OL_CORE_CALLBACKS_V1_SIZE) {
+        return {OL_ERR_BAD_STRUCT_SIZE, "ol_core_callbacks.structSize below v1"};
+    }
+    if (info->interfaceVersion == 0 || info->interfaceVersion > coreVersion) {
+        return {OL_ERR_UNSUPPORTED_VERSION, "interfaceVersion not supported by this core"};
+    }
+    if (services->reserved != 0) {
+        return {OL_ERR_INVALID_ARG, "ol_host_services.reserved must be 0"};
+    }
+    if (info->moduleBase == nullptr || info->moduleSize == 0) {
+        return {OL_ERR_INVALID_ARG, "moduleBase/moduleSize missing"};
+    }
+    if (reinterpret_cast<uintptr_t>(info->moduleBase) > UINTPTR_MAX - info->moduleSize) {
+        return {OL_ERR_INVALID_ARG, "moduleBase + moduleSize overflows"};
+    }
+    if (!isValidImageKey(cstrView(info->imageKey))) {
+        return {OL_ERR_INVALID_ARG, "imageKey must be 1..64 of [A-Za-z0-9_.-]"};
+    }
+    if (cstrView(info->manifestPath).empty()) {
+        return {OL_ERR_INVALID_ARG, "manifestPath missing"};
+    }
+    if (!isValidImageHash(cstrView(info->imageHash))) {
+        return {OL_ERR_INVALID_ARG, "imageHash must be empty or 64 lowercase hex digits"};
+    }
+    return {};
+}
+
+// Copies the fields the host supplied (whole fields inside its structSize)
+// and leaves every other field null. The copy's structSize is the end of the
+// last field copied. Call only after checkAttachInputs passed.
+[[nodiscard]] inline ol_host_services snapshotServices(const ol_host_services& host) noexcept {
+    ol_host_services copy{};
+    uint32_t end = 0;
+#define OL_SNAPSHOT_FIELD(field)                                                                  \
+    if (OL_STRUCT_HAS_FIELD(&host, ol_host_services, field)) {                                    \
+        copy.field = host.field;                                                                  \
+        end = static_cast<uint32_t>(offsetof(ol_host_services, field) + sizeof(copy.field));      \
+    }
+    OL_SNAPSHOT_FIELD(reserved)
+    OL_SNAPSHOT_FIELD(userData)
+    OL_SNAPSHOT_FIELD(logSink)
+    OL_SNAPSHOT_FIELD(postToGameThread)
+    OL_SNAPSHOT_FIELD(vfsRead)
+#undef OL_SNAPSHOT_FIELD
+    copy.structSize = end;
+    return copy;
+}
+
+// Writes the core's callbacks into the host's buffer: only whole fields that
+// fit in the host's structSize, after zero-filling those fields; structSize
+// becomes the end of the last field written. Bytes past it are untouched.
+inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core) noexcept {
+    const uint32_t hostSize = out.structSize; // as the host set it
+    uint32_t end = static_cast<uint32_t>(sizeof(uint32_t));
+#define OL_WRITE_FIELD(field, value)                                                              \
+    if (fieldFits(hostSize, offsetof(ol_core_callbacks, field), sizeof(out.field))) {              \
+        out.field = value;                                                                        \
+        end = static_cast<uint32_t>(offsetof(ol_core_callbacks, field) + sizeof(out.field));      \
+    }
+    OL_WRITE_FIELD(reserved, 0u)
+    OL_WRITE_FIELD(onFrame, core.onFrame)
+    OL_WRITE_FIELD(onUiFrame, core.onUiFrame)
+    OL_WRITE_FIELD(onGameCreate, core.onGameCreate)
+    OL_WRITE_FIELD(onGameDestroy, core.onGameDestroy)
+    OL_WRITE_FIELD(onShutdown, core.onShutdown)
+#undef OL_WRITE_FIELD
+    out.structSize = end;
+}
+
+// On any attach error: every callback the host can see is null; structSize is
+// left as the host set it. Writes nothing when callbacks is null.
+inline void clearCallbacks(ol_core_callbacks* out) noexcept {
+    if (out == nullptr) {
+        return;
+    }
+    const uint32_t hostSize = out->structSize; // never read past it
+#define OL_CLEAR_FIELD(field)                                     \
+    if (fieldFits(hostSize, offsetof(ol_core_callbacks, field), sizeof(out->field))) { \
+        out->field = {};                                          \
+    }
+    OL_CLEAR_FIELD(reserved)
+    OL_CLEAR_FIELD(onFrame)
+    OL_CLEAR_FIELD(onUiFrame)
+    OL_CLEAR_FIELD(onGameCreate)
+    OL_CLEAR_FIELD(onGameDestroy)
+    OL_CLEAR_FIELD(onShutdown)
+#undef OL_CLEAR_FIELD
+}
+
+} // namespace openloader::internal
