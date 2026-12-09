@@ -1,0 +1,9 @@
+# Exported fakegame functions (sites/controller/controller_site.cpp) covered by manifests/fakegame/controller.toml.
+controller_read_pointer
+controller_read_pad
+controller_read_ui
+controller_skill_get
+controller_skill_set
+controller_skill_enum
+controller_apply_action
+controller_nav_propose
