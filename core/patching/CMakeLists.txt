@@ -75,7 +75,6 @@ if(BUILD_TESTING AND OPENLOADER_PATCHING_REFERENCE_TESTS)
 	FetchContent_Declare(zydis
 		GIT_REPOSITORY https://github.com/zyantific/zydis.git
 		GIT_TAG a2278f1d254e492f6a6b39f6cb5d1f5d515659dc # v4.1.1
-		GIT_SHALLOW TRUE
 	)
 	FetchContent_MakeAvailable(zydis)
 	enable_language(ASM_MASM)
