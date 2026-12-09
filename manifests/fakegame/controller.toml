@@ -1,0 +1,72 @@
+# Example schema-v2 section for the fakegame controller sites (tests/fakegame/sites/controller, the "controller"
+# section). The fakegame build regenerates the real section from its PE64 with tests/fakegame/gen_manifest.py; the
+# RVAs and hashes below come from an x86-64 GCC object of the site sources and are illustrative only. Hashes are
+# toolchain specific: the tests generate their own copy at build time and do not read this file.
+schema_version = 2
+
+[image]
+key = "fakegame-phase0-x64"
+
+[[entry]]
+name = "controller_read_pointer"
+side = "fakegame"
+kind = "function"
+rva = 0x00001000
+length = 24
+sha256 = "c0079422b1f45b58122d0a11d4b769fab559a19ee8897ece7ea246ce9deb5e54"
+
+[[entry]]
+name = "controller_read_pad"
+side = "fakegame"
+kind = "function"
+rva = 0x00001030
+length = 24
+sha256 = "4e8b1d142dfdd8a32df0db4f7d396dd9c302b4eeb0df023c8d63c44d70d1fb91"
+
+[[entry]]
+name = "controller_read_ui"
+side = "fakegame"
+kind = "function"
+rva = 0x00001070
+length = 24
+sha256 = "4086bb974a4d6f0bef3acd02b6eb716ca4bff75601b46fe8920db5723d32b6bb"
+
+[[entry]]
+name = "controller_skill_get"
+side = "fakegame"
+kind = "function"
+rva = 0x000010A0
+length = 24
+sha256 = "33c69f4616a5f0a29f99371e1a82e1f103497fe1069f49f5176db7e9d060079c"
+
+[[entry]]
+name = "controller_skill_set"
+side = "fakegame"
+kind = "function"
+rva = 0x000010E0
+length = 24
+sha256 = "61b99961c147c3f34b6ca532569616dcf147fb0dddf36bad25bfa22c29dafaec"
+
+[[entry]]
+name = "controller_skill_enum"
+side = "fakegame"
+kind = "function"
+rva = 0x00001130
+length = 24
+sha256 = "30194a1cae40fadf70a13276d13940f4645539429d0d7dd9605c1dabc2fdf983"
+
+[[entry]]
+name = "controller_apply_action"
+side = "fakegame"
+kind = "function"
+rva = 0x00001180
+length = 24
+sha256 = "df3da621934235f1d68ecdf42d51fc359bc8feeebce6361f4c07ea7a94a079c0"
+
+[[entry]]
+name = "controller_nav_propose"
+side = "fakegame"
+kind = "function"
+rva = 0x000011B0
+length = 24
+sha256 = "6652826b3cd8d1b4b1ba352684fc555247d2b545ab5ae1a54f9a2ca74157562c"
