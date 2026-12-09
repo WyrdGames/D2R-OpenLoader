@@ -1,0 +1,22 @@
+# Exported fakegame functions (sites/automap/automap_site.cpp) covered by manifests/fakegame/automap.toml.
+automap_world_to_screen
+automap_screen_to_world
+automap_world_to_map
+automap_map_to_world
+automap_line_of_sight
+automap_unit_position
+automap_unit_at
+automap_enum_exits
+automap_enum_presets
+automap_map_seed
+automap_get_state
+automap_set_state
+automap_reveal_area
+automap_enum_revealed
+automap_enum_terror_zones
+automap_set_terror_zones
+automap_enum_waypoints
+automap_level_type_count
+automap_get_cursor
+automap_set_cursor
+automap_reset
