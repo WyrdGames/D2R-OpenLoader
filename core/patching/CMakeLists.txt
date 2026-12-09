@@ -2,8 +2,9 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT WIN32)
 	message(FATAL_ERROR "ol_patching targets Windows x64 only.")
 endif()
 
-# Plugin fixtures embed their manifest through a resource file.
+# Plugin fixtures embed their manifest through a resource file; the link dispatch thunk is MASM.
 enable_language(RC)
+enable_language(ASM_MASM)
 
 # The vendored plugin SDK requires CMake 3.29.
 if(CMAKE_VERSION VERSION_LESS 3.29)
@@ -44,6 +45,28 @@ target_link_libraries(ol_patching PUBLIC D2RLPlugin::D2RLPlugin PRIVATE bcrypt)
 target_compile_features(ol_patching PUBLIC cxx_std_20)
 if(MSVC)
 	target_compile_options(ol_patching PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# The manifest-driven hook service and the Diagnostics and Mutation service tables, over the seam headers.
+add_library(ol_patching_service STATIC
+	src/dispatch.cpp
+	src/hook_service.cpp
+	src/link_dispatch.asm
+	src/patching_services.cpp
+	src/site_chain.cpp
+)
+target_include_directories(ol_patching_service
+	PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+	PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_include_directories(ol_patching_service PUBLIC
+	"${PROJECT_SOURCE_DIR}/sdk/include"
+	"${PROJECT_SOURCE_DIR}/core/include"
+)
+target_link_libraries(ol_patching_service PUBLIC ol_patching)
+target_compile_features(ol_patching_service PUBLIC cxx_std_20)
+if(MSVC)
+	target_compile_options(ol_patching_service PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /permissive- /utf-8>)
 endif()
 
 if(BUILD_TESTING)
@@ -89,4 +112,9 @@ if(BUILD_TESTING AND OPENLOADER_PATCHING_REFERENCE_TESTS)
 	foreach(test_name structured random mutated trampoline_synthetic)
 		add_test(NAME patching.reference.${test_name} COMMAND ol_patching_reference_tests ${test_name})
 	endforeach()
+endif()
+
+# Contract tests of the core lane (host-neutral, over synthetic images and the core-sites image).
+if(BUILD_TESTING AND EXISTS "${PROJECT_SOURCE_DIR}/tests/contract/core/CMakeLists.txt" AND NOT TARGET ol_contract_core_tests)
+	add_subdirectory("${PROJECT_SOURCE_DIR}/tests/contract/core" "${CMAKE_BINARY_DIR}/tests/contract/core")
 endif()

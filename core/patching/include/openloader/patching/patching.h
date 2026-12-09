@@ -60,6 +60,9 @@ public:
 
 	// Base address of the loaded D2R.exe image, or zero before it is mapped.
 	virtual uintptr_t GameImageBase() noexcept = 0;
+
+	// Mapped bytes at GameImageBase when the host knows them (headers are then never read); zero reads SizeOfImage from the PE headers.
+	virtual uint32_t GameImageSize() noexcept { return 0; }
 };
 
 struct EngineOptions {
