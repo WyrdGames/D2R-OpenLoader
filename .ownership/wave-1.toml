@@ -1,0 +1,67 @@
+# Wave 1 Phase 1-MVP lane ownership map (ORCHESTRATION_PLAN.md §3.2)
+
+[lanes.Sm-MVP]
+branch = "w1/Sm-MVP"
+owned = [
+  "sdk/include/openloader/host/",
+  "core/include/openloader_internal/",
+  "core/compose/",
+  "manifests/schema/",
+  "tests/fakegame/core/",
+  "tests/fakegame/host/",
+  "docs/design/host-attach.md",
+  "docs/design/manifest-schema.md",
+  "docs/design/mvp-scope.md",
+]
+
+[lanes.M-L1]
+branch = "w1/M-L1"
+owned = [
+  "core/attach/",
+  "core/boot/",
+  "docs/integration/",
+  "manifests/fakegame/boot.toml",
+  "tests/fakegame/sites/boot/",
+  "tests/contract/attach/",
+  "tests/contract/boot/",
+]
+
+[lanes.M-L2]
+branch = "w1/M-L2"
+owned = [
+  "core/runtime/",
+  "core/patching/",
+  "manifests/fakegame/core.toml",
+  "tests/fakegame/sites/core/",
+  "tests/contract/core/",
+]
+
+[lanes.M-L3]
+branch = "w1/M-L3"
+owned = [
+  "core/host/",
+  "services/host/",
+  "services/runtime/",
+  "tests/fakegame/sites/host/",
+  "tests/contract/host/",
+]
+
+[lanes.M-L7]
+branch = "w1/M-L7"
+owned = [
+  "compat/abi4/",
+  "compat/abi5/",
+  "compat/tests/",
+  "third_party/d2rl_pluginsdk/",
+  "docs/user/compat/",
+]
+
+[lanes.M-MERGE]
+branch = "w1/M-MERGE"
+owned = [
+  "CMakeLists.txt",
+  "CMakePresets.json",
+  "THIRD_PARTY_NOTICES.md",
+  "core/compose/",
+  "tests/integration/",
+]
