@@ -345,6 +345,11 @@ void UiExtService::SetUiThread(std::thread::id id) noexcept {
     uiThread_ = id;
 }
 
+void UiExtService::SetPhase(uint32_t phase) noexcept {
+    std::lock_guard lock(mutex_);
+    phase_ = phase;
+}
+
 void UiExtService::Install() noexcept { g_current.store(this, std::memory_order_release); }
 
 void UiExtService::Uninstall() noexcept {
@@ -392,6 +397,11 @@ UiExtService::Snapshot UiExtService::Take() const {
 bool UiExtService::OnUiThread() const noexcept {
     std::lock_guard lock(mutex_);
     return uiThread_ == std::thread::id {} || uiThread_ == std::this_thread::get_id();
+}
+
+bool UiExtService::OnUiThreadOrAttach() const noexcept {
+    std::lock_guard lock(mutex_);
+    return phase_ == OL_PHASE_ATTACH || uiThread_ == std::thread::id {} || uiThread_ == std::this_thread::get_id();
 }
 
 uint64_t UiExtService::NextHandle() {
@@ -519,9 +529,9 @@ ol_result UiExtService::GetStockPanel(ol_plugin /*self*/, uint32_t stockPanel, o
 // ---- layout patches [UI-03] ----------------------------------------------------------
 
 ol_result UiExtService::ApplyLayout(const Snapshot& s, const std::string& layout, const PatchRecord* adding,
-                                    uint64_t removing, uint32_t& failed) {
+                                    uint64_t removing, uint32_t& failed, bool addingAlone) {
     std::vector<PatchRecord> list;
-    {
+    if (!addingAlone) {
         std::lock_guard lock(mutex_);
         for (const auto& p : patches_) {
             if (p.layout == layout && p.handle != removing) list.push_back(p);
@@ -574,6 +584,7 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
     if (desc->opCount > kMaxOpsPerPatch) return OL_ERR_LIMIT;
     const uint32_t stride = desc->ops[0].structSize;
     if (stride < OL_UIX_PATCH_OP_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
+    if (!OnUiThreadOrAttach()) return OL_ERR_WRONG_THREAD; // ANY during OL_PHASE_ATTACH, else UI
     return guarded([&]() -> ol_result {
         PatchRecord rec;
         rec.owner = self.value;
@@ -609,7 +620,6 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setLayoutOps == nullptr) return OL_ERR_UNSUPPORTED;
 
-        uint32_t baseline = 0;
         LayoutState* state = nullptr;
         {
             std::lock_guard lock(mutex_);
@@ -619,27 +629,36 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
             state = &layouts_[rec.layout]; // std::map: the node stays put
             if (state->applying) return OL_ERR_BUSY; // a re-entrant patch of the same layout
             state->applying = true;
-            baseline = state->failed;
             rec.handle = nextHandle_++;
             rec.seq = nextSeq_++;
         }
         ApplyingReset reset {mutex_, state->applying};
 
-        uint32_t failed = 0;
-        const ol_result rc = ApplyLayout(s, rec.layout, &rec, 0, failed);
-        if (rc != OL_OK) {
-            // The host kept the previous build; make sure of it.
-            uint32_t restored = 0;
-            ApplyLayout(s, rec.layout, nullptr, 0, restored);
-            return rc;
-        }
-        if (failed > baseline && (rec.flags & OL_PATCH_FLAG_OPTIONAL) == 0) {
-            // All or nothing: rebuild without the patch and report the miss.
+        // Rebuilds what the host held before this call and records its result.
+        auto restore = [&]() {
             uint32_t restored = 0;
             ApplyLayout(s, rec.layout, nullptr, 0, restored);
             std::lock_guard lock(mutex_);
             state->failed = restored;
-            return OL_ERR_NOT_FOUND;
+        };
+
+        if ((rec.flags & OL_PATCH_FLAG_OPTIONAL) == 0) {
+            // All or nothing: the patch's own ops are checked against the stock
+            // layout, alone, so no other plugin's patch can hide or cause a miss.
+            uint32_t own = 0;
+            const ol_result probe = ApplyLayout(s, rec.layout, &rec, 0, own, true);
+            if (probe != OL_OK || own != 0) {
+                restore();
+                return probe != OL_OK ? probe : static_cast<ol_result>(OL_ERR_NOT_FOUND);
+            }
+        }
+
+        uint32_t failed = 0;
+        const ol_result rc = ApplyLayout(s, rec.layout, &rec, 0, failed);
+        if (rc != OL_OK) {
+            // The host kept the previous build; make sure of it.
+            restore();
+            return rc;
         }
         uint32_t count = 0;
         const std::string layout = rec.layout;
@@ -657,6 +676,7 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
 }
 
 ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch) noexcept {
+    if (!OnUiThreadOrAttach()) return OL_ERR_WRONG_THREAD; // as registerLayoutPatch
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
         std::string layout;
@@ -903,6 +923,7 @@ ol_result UiExtService::AddWidgetListener(ol_plugin self, const ol_uix_widget_li
 }
 
 ol_result UiExtService::RemoveWidgetListener(ol_plugin self, ol_widget_listener listener) noexcept {
+    if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
         {
             std::lock_guard lock(mutex_);
@@ -946,6 +967,7 @@ ol_result UiExtService::AddHoverTextProvider(ol_plugin self, const char* panel, 
 }
 
 ol_result UiExtService::RemoveHoverTextProvider(ol_plugin self, ol_hover_provider provider) noexcept {
+    if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
         {
             std::lock_guard lock(mutex_);
@@ -1351,6 +1373,7 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
 }
 
 ol_result UiExtService::RemoveSettingsPage(ol_plugin self, ol_settings_page page) noexcept {
+    if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
         {

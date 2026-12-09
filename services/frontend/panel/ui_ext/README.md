@@ -30,10 +30,11 @@ rollback and the settings values. The host only builds, shows and draws.
 - Output structs and struct arrays honour the caller's `structSize` (element 0 gives the
   stride); input arrays (`ops`, `settings`) are read with the caller's stride.
 - Layout patches [UI-03]: every plugin's ops for a layout are merged by priority (lower
-  first, ties in registration order) and handed to the host as one list. A new patch is
-  all or nothing: if the host reports more failed ops than before and the patch is not
-  `OL_PATCH_FLAG_OPTIONAL`, the previous list is rebuilt and the call answers
-  `OL_ERR_NOT_FOUND`. Removing a patch rebuilds without it. A patch registered for a
+  first, ties in registration order) and handed to the host as one list. A patch without
+  `OL_PATCH_FLAG_OPTIONAL` is all or nothing: its ops are first built alone against the
+  stock layout, and if any of them misses, the previous list is rebuilt and the call
+  answers `OL_ERR_NOT_FOUND`. Misses in the merged list (another plugin's ops) never
+  decide it. Removing a patch rebuilds without it. A patch registered for a
   layout from inside that layout's rebuild answers `OL_ERR_BUSY`.
 - Hover text [TT-06]: providers run in priority order; `HANDLED` keeps the text and
   stops, `CONSUME` hides the hover text, anything else passes on.
@@ -48,6 +49,9 @@ rollback and the settings values. The host only builds, shows and draws.
   INT and FLOAT are range-checked, CHOICE must be one of the choices, read-only settings
   answer `OL_ERR_DENIED`. A key already in the plugin's table with another type answers
   `OL_ERR_TYPE_MISMATCH`.
+- Threads: UI-thread calls (and the remove calls) answer `OL_ERR_WRONG_THREAD` from
+  another thread once `SetUiThread` names one. `registerLayoutPatch` and
+  `removeLayoutPatch` may come from any thread while `SetPhase(OL_PHASE_ATTACH)` holds.
 - The service never calls the host, a plugin callback, the object map, the config store
   or the event sink while it holds its lock.
 

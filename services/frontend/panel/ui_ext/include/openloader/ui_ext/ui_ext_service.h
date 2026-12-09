@@ -160,6 +160,10 @@ public:
     // UI-thread calls from another thread answer OL_ERR_WRONG_THREAD once a
     // UI thread is set (default: unset, no check).
     void SetUiThread(std::thread::id id) noexcept;
+    // The session phase (OL_PHASE_*; default OL_PHASE_RUNNING). During
+    // OL_PHASE_ATTACH registerLayoutPatch may be called from any thread;
+    // otherwise it is a UI-thread call like the rest.
+    void SetPhase(uint32_t phase) noexcept;
 
     // Make this the instance the plugin table reaches (process-wide).
     void Install() noexcept;
@@ -306,10 +310,11 @@ private:
 
     [[nodiscard]] Snapshot Take() const;
     [[nodiscard]] bool OnUiThread() const noexcept;
+    [[nodiscard]] bool OnUiThreadOrAttach() const noexcept;
     [[nodiscard]] uint64_t NextHandle();
     ol_result ResolveWidget(const Snapshot& s, ol_widget widget, uint64_t& hostId) noexcept;
     ol_result ApplyLayout(const Snapshot& s, const std::string& layout, const PatchRecord* adding,
-                          uint64_t removing, uint32_t& failed);
+                          uint64_t removing, uint32_t& failed, bool addingAlone = false);
     void RaiseLayoutEvent(const Snapshot& s, const std::string& layout, uint32_t patchCount, uint32_t failed);
     void RefreshEventMask();
     void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
@@ -324,6 +329,7 @@ private:
     UiExtConfig* config_ = nullptr;
     UiExtEvents* events_ = nullptr;
     std::thread::id uiThread_ {};
+    uint32_t phase_ = OL_PHASE_RUNNING;
     CoreLimits limits_ {};
     uint64_t nextHandle_ = 1;
     uint64_t nextSeq_ = 1;

@@ -342,7 +342,7 @@ int32_t OL_CALL beEnumPageItems(uint32_t location, uint32_t page, ol_unit_ref* o
 int32_t OL_CALL beGetBelt(uint32_t* outColumns, uint32_t* outRows, ol_unit_ref* slots, uint32_t capacity,
                           void* /*userData*/) noexcept {
     if (slots == nullptr && capacity > 0) return OL_ERR_INVALID_ARG;
-    FgItemRef raw[OL_BELT_MAX_SLOTS];
+    FgItemRef raw[OL_BELT_MAX_SLOTS] = {};
     const int32_t rc = stash_ui_get_belt(outColumns, outRows, raw, OL_BELT_MAX_SLOTS);
     if (rc != OL_OK) return rc;
     for (uint32_t i = 0; i < capacity && i < *outColumns * *outRows; ++i) slots[i] = toRef(raw[i]);

@@ -727,6 +727,44 @@ void test_ui03_all_or_nothing() {
     CHECK(r.svc.PatchCount() == 3);
 }
 
+void test_ui03_required_ops_checked_alone() {
+    Rig r;
+    // Review probe: optional patch 1 hides Root/New, which the stock layout lacks (one miss).
+    ol_uix_patch_op p1[1] = {op(OL_PATCH_OP_HIDE, "Root/New")};
+    ol_layout_patch h1 {};
+    ol_uix_layout_patch_desc d1 = patchDesc("Inventory", p1, 1, 0, OL_PATCH_FLAG_OPTIONAL);
+    CHECK(r.t->registerLayoutPatch(kPluginA, &d1, &h1) == OL_OK);
+    CHECK(r.events.layouts.back().failedCount == 1);
+    // Required patch 2, applied first, adds Root/New (curing patch 1's miss) and hides
+    // Root/Missing: the merged list has no more misses than before, yet patch 2 fails.
+    ol_uix_patch_op p2[2] = {op(OL_PATCH_OP_ADD, "Root/New", "Root", nullptr, "{}"), op(OL_PATCH_OP_HIDE, "Root/Missing")};
+    ol_layout_patch h2 {};
+    ol_uix_layout_patch_desc d2 = patchDesc("Inventory", p2, 2, -10);
+    CHECK(r.t->registerLayoutPatch(kPluginB, &d2, &h2) == OL_ERR_NOT_FOUND);
+    CHECK(h2.value == 0);
+    CHECK(r.svc.PatchCount() == 1);
+    // Rolled back: the host holds patch 1's list again.
+    CHECK(g_host.layoutOps["Inventory"].size() == 1 && g_host.layoutOps["Inventory"][0].path == "Root/New");
+    CHECK(r.events.layouts.size() == 1);
+    // The reverse: a valid required patch that breaks another plugin's op is accepted.
+    ol_uix_patch_op p3[1] = {op(OL_PATCH_OP_HIDE, "Root/Close")};
+    ol_layout_patch h3 {};
+    ol_uix_layout_patch_desc d3 = patchDesc("Inventory", p3, 1, 10, OL_PATCH_FLAG_OPTIONAL);
+    CHECK(r.t->registerLayoutPatch(kPluginA, &d3, &h3) == OL_OK);
+    ol_uix_patch_op p4[1] = {op(OL_PATCH_OP_REMOVE, "Root/Close")};
+    ol_layout_patch h4 {};
+    ol_uix_layout_patch_desc d4 = patchDesc("Inventory", p4, 1, 0);
+    CHECK(r.t->registerLayoutPatch(kPluginB, &d4, &h4) == OL_OK);
+    CHECK(r.svc.PatchCount() == 3);
+    CHECK(g_host.layoutOps["Inventory"].size() == 3);
+    CHECK(r.events.layouts.back().failedCount == 2); // Root/New and Root/Close (patch A's)
+    // A required patch's own ops run in order: ADD then MOVE of the new widget is fine.
+    ol_uix_patch_op p5[2] = {op(OL_PATCH_OP_ADD, "Root/Badge", "Root", nullptr, "{}"), op(OL_PATCH_OP_MOVE, "Root/Badge")};
+    ol_layout_patch h5 {};
+    ol_uix_layout_patch_desc d5 = patchDesc("Inventory", p5, 2, 5);
+    CHECK(r.t->registerLayoutPatch(kPluginB, &d5, &h5) == OL_OK);
+}
+
 void test_ui03_rollback_remove() {
     Rig r;
     ol_uix_patch_op a[1] = {op(OL_PATCH_OP_REMOVE, "Root/Gold")};
@@ -1450,11 +1488,41 @@ void test_ui09_settings_apply_reset() {
 
 void test_wrong_thread() {
     Rig r;
+    // Records to remove, made on the UI thread.
+    ol_uix_patch_op o[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc pd = patchDesc("Inventory", o, 1, 0);
+    ol_layout_patch patch {};
+    CHECK(r.t->registerLayoutPatch(kPluginA, &pd, &patch) == OL_OK);
+    ol_uix_widget_listener_desc ld {};
+    ld.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+    ld.eventMask = OL_WIDGET_EV_CLICK;
+    ld.callback = [](const ol_uix_widget_event*, void*) noexcept {};
+    ol_widget_listener listener {};
+    CHECK(r.t->addWidgetListener(kPluginA, &ld, &listener) == OL_OK);
+    ol_hover_provider hover {};
+    CHECK(r.t->addHoverTextProvider(kPluginA, nullptr, nullptr, 0,
+                                    [](const ol_uix_hover_query*, const ol_uix_text_sink*, void*) noexcept {
+                                        return OL_DECIDE_PASS;
+                                    },
+                                    nullptr, &hover) == OL_OK);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_OK);
+
     r.svc.SetUiThread(std::this_thread::get_id());
+    ol_layout_patch attachPatch {};
     std::thread other([&] {
         CHECK(r.t->setWidgetFrame(kPluginA, ol_widget {40}, 1) == OL_ERR_WRONG_THREAD);
         ol_panel p {};
         CHECK(r.t->getStockPanel(kPluginA, OL_STOCK_PANEL_STASH, &p) == OL_ERR_WRONG_THREAD);
+        // The five calls of the review: refused off the UI thread after attach.
+        ol_layout_patch lp {};
+        CHECK(r.t->registerLayoutPatch(kPluginA, &pd, &lp) == OL_ERR_WRONG_THREAD);
+        CHECK(r.t->removeLayoutPatch(kPluginA, patch) == OL_ERR_WRONG_THREAD);
+        CHECK(r.t->removeWidgetListener(kPluginA, listener) == OL_ERR_WRONG_THREAD);
+        CHECK(r.t->removeHoverTextProvider(kPluginA, hover) == OL_ERR_WRONG_THREAD);
+        CHECK(r.t->removeSettingsPage(kPluginA, page) == OL_ERR_WRONG_THREAD);
         // ANY functions still work.
         ol_uix_limits l {};
         l.structSize = sizeof(l);
@@ -1463,9 +1531,38 @@ void test_wrong_thread() {
         CHECK(r.t->getDrawApi(kPluginA, &api) == OL_OK);
         uint32_t n = 0;
         CHECK(r.t->enumOverlays(kPluginA, nullptr, 0, &n) == OL_ERR_BUFFER_TOO_SMALL);
+        ol_settings_page anyPage {};
+        CHECK(r.t->registerSettingsPage(kPluginB, &sd, &anyPage) == OL_OK); // ANY
     });
     other.join();
+    // Nothing changed.
+    CHECK(r.svc.PatchCount() == 1 && r.svc.ListenerCount() == 1 && r.svc.HoverProviderCount() == 1);
+    CHECK(r.svc.SettingsPageCount() == 2);
+
+    // During OL_PHASE_ATTACH, layout patches may come from any thread.
+    r.svc.SetPhase(OL_PHASE_ATTACH);
+    std::thread attach([&] {
+        CHECK(r.t->registerLayoutPatch(kPluginA, &pd, &attachPatch) == OL_OK);
+        CHECK(r.t->removeLayoutPatch(kPluginA, patch) == OL_OK);
+        // Not the other UI calls.
+        CHECK(r.t->removeWidgetListener(kPluginA, listener) == OL_ERR_WRONG_THREAD);
+    });
+    attach.join();
+    CHECK(r.svc.PatchCount() == 1);
+    // After attach: the UI thread only again.
+    r.svc.SetPhase(OL_PHASE_RUNNING);
+    std::thread late([&] {
+        ol_layout_patch lp {};
+        CHECK(r.t->registerLayoutPatch(kPluginA, &pd, &lp) == OL_ERR_WRONG_THREAD);
+        CHECK(r.t->removeLayoutPatch(kPluginA, attachPatch) == OL_ERR_WRONG_THREAD);
+    });
+    late.join();
+    // On the UI thread every call works.
     CHECK(r.t->setWidgetFrame(kPluginA, ol_widget {40}, 1) == OL_OK);
+    CHECK(r.t->removeLayoutPatch(kPluginA, attachPatch) == OL_OK);
+    CHECK(r.t->removeWidgetListener(kPluginA, listener) == OL_OK);
+    CHECK(r.t->removeHoverTextProvider(kPluginA, hover) == OL_OK);
+    CHECK(r.t->removeSettingsPage(kPluginA, page) == OL_OK);
 }
 
 void test_unload_cleanup() {
@@ -1599,6 +1696,7 @@ const Case kCases[] = {
     {"ui01_child_limit", test_ui01_child_limit},
     {"ui03_priority_merge", test_ui03_priority_merge},
     {"ui03_all_or_nothing", test_ui03_all_or_nothing},
+    {"ui03_required_ops_checked_alone", test_ui03_required_ops_checked_alone},
     {"ui03_rollback_remove", test_ui03_rollback_remove},
     {"ui03_validation_and_stride", test_ui03_validation_and_stride},
     {"ui03_patch_limit", test_ui03_patch_limit},
