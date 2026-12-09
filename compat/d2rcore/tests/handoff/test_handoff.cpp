@@ -1,0 +1,399 @@
+/*
+ * test_handoff.cpp — 17 synthetic test vectors for D2RCore handoff group.
+ *
+ * Covers D2RCore_PrepareGame (V-01-1..V-01-11),
+ * D2RCore_InitializeGame (V-02-1..V-02-5) and
+ * D2RCore_InitializeNgxD3D12 (V-03-1).
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include "cr_harness.hpp"
+#include "handoff.hpp"
+
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+#ifndef FIXTURE_PLUGIN_PATH
+#error "FIXTURE_PLUGIN_PATH must be defined by the build system"
+#endif
+
+namespace fs = std::filesystem;
+
+using ol::cr::Bindings;
+using ol::cr::ExportTable;
+using namespace ol::cr::handoff;
+
+/* ── Function-pointer typedefs for the three exports ─────────────────── */
+
+using PrepareFn  = int32_t(*)(void*, uint64_t, const wchar_t*, uint32_t);
+using InitGameFn = int32_t(*)();
+using InitNgxFn  = int32_t(*)();
+
+static PrepareFn get_prepare(ExportTable& t) {
+    return reinterpret_cast<PrepareFn>(
+        ol_cr_export_table_find_by_name(t.get(), "D2RCore_PrepareGame"));
+}
+static InitGameFn get_init_game(ExportTable& t) {
+    return reinterpret_cast<InitGameFn>(
+        ol_cr_export_table_find_by_name(t.get(), "D2RCore_InitializeGame"));
+}
+static InitNgxFn get_init_ngx(ExportTable& t) {
+    return reinterpret_cast<InitNgxFn>(
+        ol_cr_export_table_find_by_name(t.get(),
+                                        "D2RCore_InitializeNgxD3D12"));
+}
+
+/* ── RAII guard for environment variables ────────────────────────────── */
+
+struct EnvGuard {
+    std::string key;
+    std::string saved;
+    bool had_value;
+
+    EnvGuard(const char* k, const char* v) : key(k) {
+        const char* old = std::getenv(k);
+        had_value = (old != nullptr);
+        if (had_value) saved = old;
+        if (v) setenv(k, v, 1);
+        else   unsetenv(k);
+    }
+
+    ~EnvGuard() {
+        if (had_value) setenv(key.c_str(), saved.c_str(), 1);
+        else           unsetenv(key.c_str());
+    }
+
+    EnvGuard(const EnvGuard&) = delete;
+    EnvGuard& operator=(const EnvGuard&) = delete;
+};
+
+/* ── Synthetic PE64 builder ──────────────────────────────────────────── */
+
+struct SyntheticPe {
+    std::vector<uint8_t> data;
+    uint32_t tls_rva    = 0;
+    uint32_t idx_offset = 0;
+
+    void*    base() { return data.data(); }
+    uint64_t size() { return data.size(); }
+
+    uint32_t* tls_index_ptr() {
+        return reinterpret_cast<uint32_t*>(data.data() + idx_offset);
+    }
+};
+
+static SyntheticPe make_pe64(
+    uint16_t dos_magic  = DOS_MAGIC,
+    uint32_t nt_sig     = NT_SIGNATURE,
+    uint16_t opt_magic  = OPT_MAGIC_PE32P,
+    uint32_t num_dirs   = NUM_DATA_DIRS,
+    uint32_t tls_rva    = 0x200,
+    bool     idx_inside = true,
+    uint32_t total_size = 0x1000)
+{
+    SyntheticPe pe;
+    pe.tls_rva    = tls_rva;
+    pe.idx_offset = tls_rva + static_cast<uint32_t>(sizeof(PeTlsDirectory64));
+    pe.data.resize(total_size, 0);
+
+    auto* buf = pe.data.data();
+
+    std::memcpy(buf, &dos_magic, 2);
+    uint32_t lfanew = sizeof(DosHeader);
+    std::memcpy(buf + offsetof(DosHeader, e_lfanew), &lfanew, 4);
+
+    std::memcpy(buf + lfanew, &nt_sig, 4);
+
+    size_t opt_off = lfanew + 4 + sizeof(PeFileHeader);
+    std::memcpy(buf + opt_off, &opt_magic, 2);
+
+    size_t numrva_off =
+        opt_off + offsetof(PeOptionalHeader64, NumberOfRvaAndSizes);
+    std::memcpy(buf + numrva_off, &num_dirs, 4);
+
+    if (num_dirs > TLS_DIR_INDEX && tls_rva != 0) {
+        size_t dirs_off     = numrva_off + 4;
+        size_t tls_ent_off  = dirs_off + TLS_DIR_INDEX * sizeof(PeDataDirectory);
+        uint32_t tls_sz     = static_cast<uint32_t>(sizeof(PeTlsDirectory64));
+        PeDataDirectory ent = {tls_rva, tls_sz};
+        std::memcpy(buf + tls_ent_off, &ent, sizeof(ent));
+    }
+
+    if (tls_rva != 0 &&
+        tls_rva + sizeof(PeTlsDirectory64) <= total_size) {
+        PeTlsDirectory64 tls_dir{};
+        if (idx_inside) {
+            tls_dir.AddressOfIndex =
+                reinterpret_cast<uint64_t>(buf + pe.idx_offset);
+        }
+        std::memcpy(buf + tls_rva, &tls_dir, sizeof(tls_dir));
+    }
+
+    return pe;
+}
+
+/* ── Temp directory helper ───────────────────────────────────────────── */
+
+static fs::path make_temp_dir() {
+    auto tmpl = (fs::temp_directory_path() / "ol_cr_XXXXXX").string();
+    char* result = mkdtemp(tmpl.data());
+    return result ? fs::path(result) : fs::path{};
+}
+
+/* ── Helper: prepare a valid PE through the export table ─────────────── */
+
+static int32_t do_prepare(ExportTable& t, SyntheticPe& pe) {
+    auto fn = get_prepare(t);
+    return fn(pe.base(), pe.size(), L"g.exe", pe.tls_rva);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   D2RCore_PrepareGame — V-01-1 .. V-01-11
+   ════════════════════════════════════════════════════════════════════ */
+
+static void test_v01_1() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+    auto fn = get_prepare(t);
+    CR_CHECK(fn != nullptr);
+    CR_CHECK_EQ(fn(nullptr, 1024, L"g.exe", 0x200), int32_t{0});
+}
+
+static void test_v01_2() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+    auto fn = get_prepare(t);
+    uint8_t dummy[1024]{};
+    CR_CHECK_EQ(fn(dummy, 1024, nullptr, 0x200), int32_t{0});
+}
+
+static void test_v01_3() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+    auto fn = get_prepare(t);
+    uint8_t dummy[64]{};
+    CR_CHECK_EQ(fn(dummy, 32, L"g.exe", 0x200), int32_t{0});
+}
+
+static void test_v01_4() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64();
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    CR_CHECK_EQ(*pe.tls_index_ptr(), tls_index());
+}
+
+static void test_v01_5() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64(0x5858);
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{0});
+}
+
+static void test_v01_6() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64(DOS_MAGIC, 0);
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{0});
+}
+
+static void test_v01_7() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64(DOS_MAGIC, NT_SIGNATURE, OPT_MAGIC_PE32);
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{0});
+}
+
+static void test_v01_8() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64(DOS_MAGIC, NT_SIGNATURE, OPT_MAGIC_PE32P, 15);
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{0});
+}
+
+static void test_v01_9() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64();
+    auto fn = get_prepare(t);
+    CR_CHECK_EQ(fn(pe.base(), pe.size(), L"g.exe", 0), int32_t{0});
+}
+
+static void test_v01_10() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64(DOS_MAGIC, NT_SIGNATURE, OPT_MAGIC_PE32P,
+                        NUM_DATA_DIRS, 0x200, false);
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{0});
+}
+
+static void test_v01_11() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64();
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    auto pe2 = make_pe64();
+    CR_CHECK_EQ(do_prepare(t, pe2), int32_t{0});
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   D2RCore_InitializeGame — V-02-1 .. V-02-5
+   ════════════════════════════════════════════════════════════════════ */
+
+static void test_v02_1() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+    CR_CHECK_EQ(get_init_game(t)(), int32_t{0});
+}
+
+static void test_v02_2() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe  = make_pe64();
+    auto tmp = make_temp_dir();
+    CR_CHECK(!tmp.empty());
+    EnvGuard env("D2RCORE_GAME_DIR", tmp.string().c_str());
+
+    auto plugin_dir = tmp / "d2rloader" / "plugins";
+    fs::create_directories(plugin_dir);
+    fs::copy_file(FIXTURE_PLUGIN_PATH, plugin_dir / "fixture_plugin.so");
+
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
+    CR_CHECK(state().plugins_loaded >= 1);
+
+    fs::remove_all(tmp);
+}
+
+static void test_v02_3() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe  = make_pe64();
+    auto tmp = make_temp_dir();
+    CR_CHECK(!tmp.empty());
+    EnvGuard env("D2RCORE_GAME_DIR", tmp.string().c_str());
+
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
+    CR_CHECK_EQ(get_init_game(t)(), int32_t{0});
+
+    fs::remove_all(tmp);
+}
+
+static void test_v02_4() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe  = make_pe64();
+    auto tmp = make_temp_dir();
+    CR_CHECK(!tmp.empty());
+    EnvGuard env("D2RCORE_GAME_DIR", tmp.string().c_str());
+
+    auto patches_dir = tmp / "d2rloader" / "patches";
+    fs::create_directories(patches_dir);
+    {
+        std::ofstream f(patches_dir / "test.json");
+        f << "[{\"rva\": 768, \"bytes\": [204, 204, 204]}]\n";
+    }
+
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
+    CR_CHECK(state().patches_applied >= 1);
+
+    auto* img = static_cast<uint8_t*>(pe.base());
+    CR_CHECK_EQ(img[768], uint8_t{204});
+    CR_CHECK_EQ(img[769], uint8_t{204});
+    CR_CHECK_EQ(img[770], uint8_t{204});
+
+    fs::remove_all(tmp);
+}
+
+static void test_v02_5() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe  = make_pe64();
+    auto tmp = make_temp_dir();
+    CR_CHECK(!tmp.empty());
+    EnvGuard env1("D2RCORE_GAME_DIR",   tmp.string().c_str());
+    EnvGuard env2("D2RCORE_ACTIVE_MOD", "testmod");
+
+    auto mod_dir = tmp / "mods" / "testmod" / "d2rloader" / "plugins";
+    fs::create_directories(mod_dir);
+
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
+    CR_CHECK(state().mod_dir_scanned);
+
+    fs::remove_all(tmp);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   D2RCore_InitializeNgxD3D12 — V-03-1
+   ════════════════════════════════════════════════════════════════════ */
+
+static void test_v03_1() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+    CR_CHECK_EQ(get_init_ngx(t)(), int32_t{0});
+}
+
+/* ── Entry point ─────────────────────────────────────────────────────── */
+
+int main() {
+    test_v01_1();
+    test_v01_2();
+    test_v01_3();
+    test_v01_4();
+    test_v01_5();
+    test_v01_6();
+    test_v01_7();
+    test_v01_8();
+    test_v01_9();
+    test_v01_10();
+    test_v01_11();
+
+    test_v02_1();
+    test_v02_2();
+    test_v02_3();
+    test_v02_4();
+    test_v02_5();
+
+    test_v03_1();
+
+    std::printf("cr_handoff: %d/%d tests passed\n",
+                cr_test::g_tests_run - cr_test::g_tests_failed,
+                cr_test::g_tests_run);
+    return cr_test::g_tests_failed ? 1 : 0;
+}
