@@ -20,6 +20,7 @@ public:
 	[[nodiscard]] internal::ImageIdentity identity() const noexcept override;
 	[[nodiscard]] bool findSite(std::string_view name, internal::SiteInfo& out) const noexcept override;
 	[[nodiscard]] size_t siteCount() const noexcept override { return entries_.size(); }
+	[[nodiscard]] bool siteAt(size_t index, internal::SiteInfo& out) const noexcept;
 
 private:
 	struct Entry {
