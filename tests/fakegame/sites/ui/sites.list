@@ -1,0 +1,8 @@
+# UI service fakegame sites: named hook points exercised by the contract tests.
+ui.frame_listener
+ui.panel_create
+ui.overlay_draw
+input.key_dispatch
+input.pointer_dispatch
+input.hotkey_register
+input.key_state
