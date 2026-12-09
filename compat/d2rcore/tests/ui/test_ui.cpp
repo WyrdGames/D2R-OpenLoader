@@ -10,7 +10,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <random>
+#include <system_error>
 #include <string>
 #include <vector>
 
@@ -982,12 +985,15 @@ static void test_V39() {
     g_m.ft_new_face_out = reinterpret_cast<void *>(0xFACE);
     g_m.asset_result = {1, nullptr, 0, 2};
 
-    char tmppath[] = "/tmp/ol_cr_ui_test_v39_XXXXXX";
-    int fd = mkstemp(tmppath);
-    if (fd >= 0) {
-        const char *content = "[D2RCore.Fonts]\nTitle = \"fonts\\Title.TTF\"\n";
-        [[maybe_unused]] auto w = write(fd, content, std::strlen(content));
-        close(fd);
+    std::error_code ec;
+    const std::string tmpfile =
+        (std::filesystem::temp_directory_path(ec) /
+         ("ol_cr_ui_test_v39_" + std::to_string(std::random_device{}())))
+            .string();
+    const char *tmppath = tmpfile.c_str();
+    {
+        std::ofstream out(tmpfile, std::ios::binary | std::ios::trunc);
+        out << "[D2RCore.Fonts]\nTitle = \"fonts\\Title.TTF\"\n";
     }
     g_m.mod_settings_path = tmppath;
 

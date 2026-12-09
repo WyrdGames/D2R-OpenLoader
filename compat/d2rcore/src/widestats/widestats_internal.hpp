@@ -392,9 +392,9 @@ struct WsBindings {
 extern WsBindings g_ws;
 
 /* Thread-local item-read state (§2.6, D2RLoader-owned). */
-extern thread_local uint8_t  tl_wideItemFormat;
-extern thread_local uint8_t  tl_itemReadFailed;
-extern thread_local uint8_t* tl_itemReadContext; /* points at a failure byte */
+extern thread_local constinit uint8_t  tl_wideItemFormat;
+extern thread_local constinit uint8_t  tl_itemReadFailed;
+extern thread_local constinit uint8_t* tl_itemReadContext; /* points at a failure byte */
 
 /* Stat list flag bits (§2.3) are game-owned: every bit value is resolved
  * from the seam registry (game.const.StatListFlag*) into g_ws.c_Sl*. */

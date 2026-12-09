@@ -15,7 +15,8 @@ target_include_directories(ol_cr_tables_tests PRIVATE
 target_compile_features(ol_cr_tables_tests PRIVATE cxx_std_20)
 
 if(MSVC)
-  target_compile_options(ol_cr_tables_tests PRIVATE /W4 /WX)
+  # setjmp/longjmp intercepts the fatal path on purpose (C4611).
+  target_compile_options(ol_cr_tables_tests PRIVATE /W4 /WX /wd4611)
 else()
   target_compile_options(ol_cr_tables_tests PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic
@@ -23,3 +24,9 @@ else()
 endif()
 
 add_test(NAME ol_cr_tables_tests COMMAND ol_cr_tables_tests)
+
+# Fatal-path vectors longjmp out of the validator, skipping the destructors of
+# its local containers by design; LeakSanitizer would report those frames.
+set_tests_properties(ol_cr_tables_tests PROPERTIES
+  ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0"
+)

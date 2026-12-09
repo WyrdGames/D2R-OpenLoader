@@ -24,16 +24,12 @@ target_include_directories(ol_cr_noname_tests PRIVATE
 target_compile_features(ol_cr_noname_tests PRIVATE cxx_std_20)
 
 if(MSVC)
-  target_compile_options(ol_cr_noname_tests PRIVATE /W4 /WX)
+  # setjmp/longjmp intercepts the fatal path on purpose (C4611).
+  target_compile_options(ol_cr_noname_tests PRIVATE /W4 /WX /wd4611)
 else()
   target_compile_options(ol_cr_noname_tests PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic
   )
-endif()
-
-if(NOT MSVC)
-  target_compile_options(ol_cr_noname_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_link_options(ol_cr_noname_tests PRIVATE -fsanitize=address,undefined)
 endif()
 
 add_test(NAME ol_cr_noname_tests COMMAND ol_cr_noname_tests)

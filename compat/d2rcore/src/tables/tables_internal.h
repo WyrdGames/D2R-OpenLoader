@@ -48,11 +48,11 @@ void fw(void* obj, intptr_t off, T v) {
 }
 
 // ── Error handling (interceptable for testing) ──────────────
-extern thread_local std::jmp_buf g_intercept_jmp;
-extern thread_local bool g_intercept_active;
-extern thread_local char g_last_fatal[2048];
-extern thread_local int g_last_exit_code;
-extern thread_local bool g_did_abort;
+extern thread_local constinit std::jmp_buf g_intercept_jmp;
+extern thread_local constinit bool g_intercept_active;
+extern thread_local constinit char g_last_fatal[2048];
+extern thread_local constinit int g_last_exit_code;
+extern thread_local constinit bool g_did_abort;
 
 [[noreturn]] void Fatal(const char* msg);
 [[noreturn]] void TablesAbort();

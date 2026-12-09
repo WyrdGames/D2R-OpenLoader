@@ -615,6 +615,14 @@ static int64_t EXPORT_HandleClientChatMessage(
     return 0;
 }
 
+/* strncpy semantics (copy up to n bytes, zero-fill the rest) without the
+ * restrict contract, so overlapping record fields stay well defined. */
+static void copy_padded(char *dst, const char *src, size_t n) noexcept {
+    const size_t len = strnlen(src, n);
+    std::memmove(dst, src, len);
+    std::memset(dst + len, 0, n - len);
+}
+
 /* §3.3  1013 ResolveSocialPlayerRecordName */
 static void EXPORT_ResolveSocialPlayerRecordName(void *rec) noexcept {
     if (!rec) return;
@@ -628,7 +636,7 @@ static void EXPORT_ResolveSocialPlayerRecordName(void *rec) noexcept {
     if (!alt[0]) {
         const char *name = rd_str(rec, f_name);
         char *dst = wr_str(rec, f_alt);
-        std::strncpy(dst, name, static_cast<size_t>(alt_max));
+        copy_padded(dst, name, static_cast<size_t>(alt_max));
         dst[alt_max] = '\0';
     }
 
@@ -636,7 +644,7 @@ static void EXPORT_ResolveSocialPlayerRecordName(void *rec) noexcept {
     if (!social[0]) {
         const char *name = rd_str(rec, f_name);
         char *dst = wr_str(rec, f_social);
-        std::strncpy(dst, name, static_cast<size_t>(soc_max));
+        copy_padded(dst, name, static_cast<size_t>(soc_max));
         dst[soc_max] = '\0';
     }
 }

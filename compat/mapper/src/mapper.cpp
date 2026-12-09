@@ -6,6 +6,12 @@
 #include "ol_mapper/log.h"
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 namespace ol::mapper {
@@ -51,6 +57,19 @@ const char* findRedirect(const char* dllName, const HandoffProfile* profile) {
             return r->redirectDll;
     }
     return nullptr;
+}
+
+using TlsCallback = void (*)(void*, uint32_t, void*);
+
+/* Structured exception handling lives in its own function: MSVC rejects
+ * __try in a function that also needs C++ object unwinding (C2712). */
+bool invokeTlsCallback(TlsCallback cb, void* base) noexcept {
+    __try {
+        cb(base, 1 /*DLL_PROCESS_ATTACH*/, nullptr);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 
 } // namespace
@@ -283,13 +302,10 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
             if (tls->AddressOfCallBacks != 0) {
                 uint64_t cbOff = tls->AddressOfCallBacks - img.opt.ImageBase +
                                  static_cast<uint64_t>(delta);
-                auto** callbacks = reinterpret_cast<void(**)(void*, uint32_t, void*)>(bptr + cbOff);
+                auto** callbacks = reinterpret_cast<TlsCallback*>(bptr + cbOff);
                 while (*callbacks) {
-                    __try {
-                        (*callbacks)(base, 1 /*DLL_PROCESS_ATTACH*/, nullptr);
-                    } __except(EXCEPTION_EXECUTE_HANDLER) {
+                    if (!invokeTlsCallback(*callbacks, base))
                         log.log(LogLevel::Warn, "TLS callback raised exception");
-                    }
                     ++callbacks;
                 }
             }

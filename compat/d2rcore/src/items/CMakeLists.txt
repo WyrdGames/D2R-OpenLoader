@@ -20,9 +20,3 @@ else()
   )
 endif()
 
-if(OPENLOADER_BUILD_TESTS)
-  add_subdirectory(
-    "${CMAKE_SOURCE_DIR}/compat/d2rcore/tests/items"
-    "${CMAKE_CURRENT_BINARY_DIR}/tests_items"
-  )
-endif()

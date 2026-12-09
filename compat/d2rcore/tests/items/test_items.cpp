@@ -14,9 +14,13 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 using namespace ol::cr::items;
 
@@ -836,23 +840,44 @@ static void V4() {
     CR_CHECK_EQ(ts.desc_order_ids[3], 3);
 }
 
-/* V5: BuildItemStatDescriptionOrder — abort on >32768 rows */
+/* V5: BuildItemStatDescriptionOrder — abort on >32768 rows.
+ * The aborting call runs in a child: a fork on POSIX, a second copy of this
+ * executable started with --v5-child on Windows. */
+static const char* g_self_path = nullptr;
+
+static void V5_child() {
+#ifdef _WIN32
+    /* Abort quietly: no message box and no error reporting dialog. */
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+    ol::cr::Bindings b2;
+    ol::cr::ExportTable et2;
+    register_all(b2);
+    ol_cr_register_items(et2.get(), b2.get());
+    FStatRow dummy_row{};
+    FTables tab{}; tab.isc_count = 32769; tab.isc_data = &dummy_row;
+    auto fn = et2.find_by_ordinal<void(void*)>(1223);
+    if (fn) fn(&tab);
+}
+
 static void V5() {
+#ifdef _WIN32
+    CR_CHECK(g_self_path != nullptr);
+    if (!g_self_path) return;
+    /* abort() ends the child with exit code 3; a normal return gives 0. */
+    intptr_t rc = _spawnl(_P_WAIT, g_self_path, g_self_path, "--v5-child",
+                          static_cast<const char*>(nullptr));
+    CR_CHECK(rc != -1 && rc != 0);
+#else
     pid_t pid = fork();
     if (pid == 0) {
-        ol::cr::Bindings b2;
-        ol::cr::ExportTable et2;
-        register_all(b2);
-        ol_cr_register_items(et2.get(), b2.get());
-        FStatRow dummy_row{};
-        FTables tab{}; tab.isc_count = 32769; tab.isc_data = &dummy_row;
-        auto fn = et2.find_by_ordinal<void(void*)>(1223);
-        if (fn) fn(&tab);
+        V5_child();
         _exit(0);
     }
     int status = 0;
     waitpid(pid, &status, 0);
     CR_CHECK(WIFSIGNALED(status));
+#endif
 }
 
 /* V6: IsCharmUsable — policy PlayerPageOnly, charm on InventoryPage → 0 */
@@ -1680,7 +1705,12 @@ static void V62() {
 /* ================================================================
  * Main
  * ================================================================ */
-int main() {
+int main(int argc, char** argv) {
+    g_self_path = argc > 0 ? argv[0] : nullptr;
+    if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
+        V5_child();
+        return 0;
+    }
     ol::cr::Bindings bindings;
     ol::cr::ExportTable exports;
     register_all(bindings);

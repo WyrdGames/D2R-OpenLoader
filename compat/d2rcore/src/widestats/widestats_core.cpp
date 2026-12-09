@@ -15,9 +15,9 @@ namespace ws {
 
 WsBindings g_ws{};
 
-thread_local uint8_t  tl_wideItemFormat  = 0;
-thread_local uint8_t  tl_itemReadFailed  = 0;
-thread_local uint8_t* tl_itemReadContext = nullptr;
+thread_local constinit uint8_t  tl_wideItemFormat  = 0;
+thread_local constinit uint8_t  tl_itemReadFailed  = 0;
+thread_local constinit uint8_t* tl_itemReadContext = nullptr;
 
 int32_t base_read(void* list, uint32_t s, uint32_t l) {
     if (!list) return 0;

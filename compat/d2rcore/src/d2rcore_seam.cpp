@@ -159,3 +159,17 @@ void *ol_cr_export_table_find_by_name(const ol_cr_export_table_t *t,
 size_t ol_cr_export_table_count(const ol_cr_export_table_t *t) {
     return t ? t->entries.size() : 0;
 }
+
+size_t ol_cr_export_table_name_count(const ol_cr_export_table_t *t) {
+    return t ? t->by_name.size() : 0;
+}
+
+bool ol_cr_export_table_entry_at(const ol_cr_export_table_t *t, size_t idx,
+                                 uint32_t *out_ordinal,
+                                 const char **out_name) {
+    if (!t || idx >= t->entries.size()) return false;
+    const auto &e = t->entries[idx];
+    if (out_ordinal) *out_ordinal = e.ordinal;
+    if (out_name) *out_name = e.name.c_str();
+    return true;
+}

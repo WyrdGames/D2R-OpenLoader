@@ -1259,8 +1259,7 @@ static void test_v54_v57() {
       INTERCEPT_EXPECT_OK()
     }
 
-    auto& st = get_store(0);
-    st.by_key["mod:Sword"] = {"Blade", 0, false};
+    get_store(0).by_key["mod:Sword"] = {"Blade", 0, false};
     FakeExcelField fld2{42, 0}; // string type
     g_last_assigned_str.clear();
     { INTERCEPT_BEGIN()
@@ -1286,7 +1285,7 @@ static void test_v54_v57() {
       INTERCEPT_EXPECT_OK()
     }
     g_missing_text_val = nullptr;
-    st.by_key.clear();
+    get_store(0).by_key.clear();
     ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
         "game.fn.SetNamespacedFieldElementFromString.original",
         reinterpret_cast<void(*)(void)>(&mock_noop));

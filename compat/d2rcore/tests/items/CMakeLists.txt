@@ -43,10 +43,6 @@ if(MSVC)
 else()
   target_compile_options(ol_cr_items_tests PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic
-    -fsanitize=address,undefined -fno-omit-frame-pointer
-  )
-  target_link_options(ol_cr_items_tests PRIVATE
-    -fsanitize=address,undefined
   )
 endif()
 

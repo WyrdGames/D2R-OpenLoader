@@ -11,11 +11,11 @@ const ol_cr_bindings_t* g_bind = nullptr;
 TcsOps g_tcs{};
 std::vector<std::string> g_tcs_log;
 
-thread_local std::jmp_buf g_intercept_jmp;
-thread_local bool g_intercept_active = false;
-thread_local char g_last_fatal[2048] = {};
-thread_local int g_last_exit_code = 0;
-thread_local bool g_did_abort = false;
+thread_local constinit std::jmp_buf g_intercept_jmp = {};
+thread_local constinit bool g_intercept_active = false;
+thread_local constinit char g_last_fatal[2048] = {};
+thread_local constinit int g_last_exit_code = 0;
+thread_local constinit bool g_did_abort = false;
 
 static thread_local ThreadState t_state{};
 ThreadState& tls() { return t_state; }
