@@ -1,1 +1,6 @@
-units
+# Exported fakegame functions (sites/units/units_site.cpp) covered by manifests/fakegame/units.toml.
+units_get_unit
+units_enum
+units_get_stat
+units_get_area
+units_resolve_handle

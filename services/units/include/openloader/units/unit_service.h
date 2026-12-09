@@ -137,7 +137,46 @@ public:
     };
     void addArea(const AreaData& area);
 
+    // Client-known stats and states, fed by the host's event stream. Local
+    // values take precedence over the backend's getStat.
+    void setUnitStat(uint32_t type, uint32_t id, uint32_t statId,
+                     uint32_t layer, int32_t baseValue, int32_t effectiveValue);
+    void setUnitState(uint32_t type, uint32_t id, uint32_t stateId, bool set);
+    void forgetUnit(uint32_t type, uint32_t id);
+
+    // Session [WU-04, WU-05, UI-14]. Outside a game the mode is FRONTEND.
+    void setSession(const ol_session_info& session);
+    ol_result getSession(ol_plugin self, ol_session_info* out);
+
+    // enumStats probes the backend for stat ids [0, kStatProbeCount) at
+    // layer 0; other (statId, layer) pairs come from setUnitStat.
+    static constexpr uint32_t kStatProbeCount = 512;
+
 private:
+    struct Backends {
+        const ol_units_backend* units = nullptr;
+        void* unitsUserData = nullptr;
+        const ol_data_items_backend* dataItems = nullptr;
+        void* dataItemsUserData = nullptr;
+    };
+    // Snapshot of the backend pointers, taken under mutex_; host backend
+    // calls are made with mutex_ released.
+    Backends backends() const;
+
+    struct LocalStat {
+        uint32_t type = 0;
+        uint32_t id = 0;
+        uint32_t statId = 0;
+        uint32_t layer = 0;
+        int32_t base = 0;
+        int32_t effective = 0;
+    };
+    struct LocalState {
+        uint32_t type = 0;
+        uint32_t id = 0;
+        uint32_t stateId = 0;
+    };
+
     mutable std::mutex mutex_;
     HandleRegistry handles_;
     const ol_units_backend* unitsBackend_ = nullptr;
@@ -155,6 +194,9 @@ private:
 
     std::vector<ItemData> items_;
     std::vector<AreaData> areas_;
+    std::vector<LocalStat> stats_;
+    std::vector<LocalState> states_;
+    ol_session_info session_{};
 };
 
 UnitService* currentUnitService() noexcept;

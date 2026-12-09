@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+// Open API v1 data service: the ol_data_api implementation over the host's
+// ol_data_items_backend. Lives beside the MVP game-data services
+// (openloader::gamedata) in its own namespace so no symbol collides.
 #pragma once
 
 #include <openloader/client_world.h>
@@ -6,12 +9,11 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 
-namespace openloader::gamedata {
+namespace openloader::gamedata::v1 {
 
 struct TableEntry {
     uint64_t handle = 0;
@@ -22,6 +24,7 @@ struct TableEntry {
     uint32_t columnCount = 0;
     uint64_t revision = 1;
     uint32_t flags = 0;
+    uint64_t owner = 0; // registering plugin for OL_TABLE_CUSTOM; 0 = core
 
     struct Column {
         ol_column_type_t type = OL_COLUMN_INT32;
@@ -99,11 +102,25 @@ public:
     void revertAllPatches(ol_plugin owner);
 
 private:
+    // Copy of what a compiled-table read needs, taken under mutex_ so the
+    // backend can be called without holding it.
+    struct ReadSnapshot {
+        const ol_data_items_backend* backend = nullptr;
+        void* userData = nullptr;
+        TableEntry entry;
+        std::vector<PatchRecord> patches; // active patches of the table, apply order
+    };
+
     TableEntry* findEntry(uint64_t handle);
     const TableEntry* findEntry(uint64_t handle) const;
     uint64_t registerTableLocked(const std::string& name, ol_table_kind_t kind,
                                  uint32_t backendTableId, uint32_t rowCount,
                                  uint32_t rowSize, uint32_t columnCount);
+    void deactivatePatchLocked(PatchRecord& patch);
+    ol_result snapshotLocked(uint64_t tableHandle, ReadSnapshot& out) const;
+    static ol_result readPatchedRow(const ReadSnapshot& snap, uint32_t row,
+                                    uint8_t* dst);
+    ol_result digestOf(const ReadSnapshot& snap, uint8_t outSha256[32]) const;
 
     mutable std::mutex mutex_;
     const ol_data_items_backend* backend_ = nullptr;
@@ -117,4 +134,4 @@ private:
 DataService* currentDataService() noexcept;
 void setCurrentDataService(DataService* service) noexcept;
 
-} // namespace openloader::gamedata
+} // namespace openloader::gamedata::v1

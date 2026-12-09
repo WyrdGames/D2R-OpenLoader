@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-#include <openloader/gamedata/data_service.h>
+#include <openloader/gamedata/v1/register.h>
+#include <openloader/gamedata/v1/data_service.h>
 
-namespace openloader::gamedata {
+namespace openloader::gamedata::v1 {
 
-static DataService g_service;
-static ol_data_api g_api;
+namespace {
+DataService g_service;
+ol_data_api g_api;
+} // namespace
 
 const ol_data_api* register_data_service(
     const ol_data_items_backend* backend, void* userData) noexcept {
@@ -23,4 +26,4 @@ DataService& data_service_instance() noexcept {
     return g_service;
 }
 
-} // namespace openloader::gamedata
+} // namespace openloader::gamedata::v1

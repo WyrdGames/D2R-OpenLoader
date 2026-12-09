@@ -62,10 +62,34 @@ bool getArea(const void* backend, void* userData, uint32_t areaId,
 }
 
 bool readItem(const void* backend, void* userData, uint32_t unitId,
-              void* buffer, uint32_t capacity, uint32_t* outSize) noexcept {
+              ItemSnap& out) noexcept {
     auto* b = static_cast<const ol_data_items_backend*>(backend);
     if (b == nullptr || b->readItem == nullptr) return false;
-    return b->readItem(unitId, buffer, capacity, outSize, userData) == OL_OK;
+    alignas(8) uint8_t buf[256] = {};
+    uint32_t size = 0;
+    if (b->readItem(unitId, buf, sizeof(buf), &size, userData) != OL_OK)
+        return false;
+
+    HostItemRecordV1 rec{};
+    rec.id = unitId;
+    rec.width = 1;
+    rec.height = 1;
+    rec.quantity = 1;
+    uint32_t declared = 0;
+    if (size >= sizeof(uint32_t)) std::memcpy(&declared, buf, sizeof(declared));
+    // Decode only bytes the backend both wrote and declared.
+    uint32_t avail = size < declared ? size : declared;
+    if (avail > sizeof(buf)) avail = sizeof(buf);
+    if (avail > sizeof(rec)) avail = sizeof(rec);
+    if (avail > sizeof(uint32_t)) {
+        std::memcpy(reinterpret_cast<uint8_t*>(&rec) + sizeof(uint32_t),
+                    buf + sizeof(uint32_t), avail - sizeof(uint32_t));
+    }
+    rec.structSize = avail;
+    if (rec.id != unitId) return false; // the backend answered for another item
+    out.record = rec;
+    out.hasOwner = avail >= sizeof(rec) && rec.ownerId != 0;
+    return true;
 }
 
 } // namespace openloader::units::bridge

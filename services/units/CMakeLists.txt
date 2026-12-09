@@ -3,6 +3,7 @@
 
 add_library(ol_units STATIC
     src/unit_service.cpp
+    src/backend_bridge.cpp
     src/register.cpp
 )
 add_library(openloader::units ALIAS ol_units)
@@ -14,3 +15,16 @@ else()
     target_compile_options(ol_units PRIVATE -Wall -Wextra -Wshadow -Werror)
 endif()
 target_compile_features(ol_units PUBLIC cxx_std_20)
+
+if(BUILD_TESTING)
+    add_executable(ol_contract_units
+        "${PROJECT_SOURCE_DIR}/tests/contract/units/units_contract_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/contract/units/test_backends.cpp")
+    target_link_libraries(ol_contract_units PRIVATE ol_units)
+    if(MSVC)
+        target_compile_options(ol_contract_units PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(ol_contract_units PRIVATE -Wall -Wextra -Wshadow -Werror)
+    endif()
+    add_test(NAME contract.units COMMAND ol_contract_units)
+endif()

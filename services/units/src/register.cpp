@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: MIT */
+#include <openloader/units/register.h>
 #include <openloader/units/unit_service.h>
 
 namespace openloader::units {
 
-static UnitService g_service;
-static ol_world_api g_worldApi;
-static ol_item_actions_api g_itemActionsApi;
+namespace {
+UnitService g_service;
+ol_world_api g_worldApi;
+ol_item_actions_api g_itemActionsApi;
+} // namespace
 
 const ol_world_api* register_unit_service(
     const ol_units_backend* units, void* unitsUserData,
