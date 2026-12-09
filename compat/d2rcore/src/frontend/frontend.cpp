@@ -177,8 +177,9 @@ static bool cg_warn_fill(const void* record,
 }
 
 static const char* lookup_string(const char* key) {
-    auto fn = b_fn<const char*(const char*)>("game.fn.string_lookup_by_key");
-    const char* r = fn ? fn(key) : nullptr;
+    auto fn = b_fn<const char*(const char*, const char*, bool)>(
+        "game.fn.string_lookup_by_key");
+    const char* r = fn ? fn("d2r", key, true) : nullptr;
     if (!r) {
         auto** miss = static_cast<const char**>(
             b_var("game.var.missing_string_text"));
@@ -355,10 +356,11 @@ static void show_warning(uint8_t route, uint64_t arg, uint32_t la,
 
     auto mi = b_fn<void(void*)>("game.fn.ui_message_init");
     auto mt = b_fn<void(void*, const char*)>("game.fn.ui_message_set_target");
+    auto mc = b_fn<void(void*, const char*)>("game.fn.ui_message_set_command");
     auto ma = b_fn<void(void*, const char*)>("game.fn.ui_message_set_argument");
     auto mp = b_fn<void(void*)>("game.fn.ui_message_post");
 
-    if (!mi || !mt || !ma || !mp) {
+    if (!mi || !mt || !mc || !ma || !mp) {
         clear_ctx(&g_warning);
         cg_warn_reset();
         cg_log("WARN",
@@ -369,7 +371,8 @@ static void show_warning(uint8_t route, uint64_t arg, uint32_t la,
 
     uint8_t msg[256] = {};
     mi(msg);
-    mt(msg, "PanelManager/OpenPanel");
+    mt(msg, "PanelManager");
+    mc(msg, "OpenPanel");
     ma(msg, "D2RLoaderCharacterEnvironmentWarningModal");
     mp(msg);
 }

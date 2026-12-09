@@ -92,8 +92,11 @@ namespace ts {
     static bool diff_panel_active_flag = false;
 
     static int  msg_post_calls = 0;
-    static char msg_last_target[256] = {};
-    static char msg_last_arg[256]    = {};
+    static char msg_last_target[256]  = {};
+    static char msg_last_command[256] = {};
+    static char msg_last_arg[256]     = {};
+
+    static const char* string_lookup_result = nullptr;
 
     static bool warning_fill_ok     = true;
     static int  warning_fill_calls  = 0;
@@ -212,6 +215,11 @@ static void fake_msg_target(void* /*m*/, const char* t) {
     ts::msg_last_target[sizeof(ts::msg_last_target) - 1] = '\0';
 }
 
+static void fake_msg_command(void* /*m*/, const char* c) {
+    std::strncpy(ts::msg_last_command, c, sizeof(ts::msg_last_command) - 1);
+    ts::msg_last_command[sizeof(ts::msg_last_command) - 1] = '\0';
+}
+
 static void fake_msg_arg(void* /*m*/, const char* a) {
     std::strncpy(ts::msg_last_arg, a, sizeof(ts::msg_last_arg) - 1);
     ts::msg_last_arg[sizeof(ts::msg_last_arg) - 1] = '\0';
@@ -219,8 +227,10 @@ static void fake_msg_arg(void* /*m*/, const char* a) {
 
 static void fake_msg_post(void* /*m*/) { ++ts::msg_post_calls; }
 
-static const char* fake_string_lookup(const char* /*key*/) {
-    return nullptr;
+static const char* fake_string_lookup(const char* /*domain*/,
+                                      const char* /*key*/,
+                                      bool /*fallback*/) {
+    return ts::string_lookup_result;
 }
 
 static bool fake_warn_fill(const void* /*record*/,
@@ -265,6 +275,8 @@ static void setup_bindings(ol::cr::Bindings& b) {
              reinterpret_cast<V>(fake_msg_init));
     b.set_fn("game.fn.ui_message_set_target",
              reinterpret_cast<V>(fake_msg_target));
+    b.set_fn("game.fn.ui_message_set_command",
+             reinterpret_cast<V>(fake_msg_command));
     b.set_fn("game.fn.ui_message_set_argument",
              reinterpret_cast<V>(fake_msg_arg));
     b.set_fn("game.fn.ui_message_post",
@@ -368,7 +380,9 @@ static void reset() {
     ts::diff_panel_active_flag = false;
     ts::msg_post_calls = 0;
     std::memset(ts::msg_last_target, 0, sizeof(ts::msg_last_target));
+    std::memset(ts::msg_last_command, 0, sizeof(ts::msg_last_command));
     std::memset(ts::msg_last_arg, 0, sizeof(ts::msg_last_arg));
+    ts::string_lookup_result = nullptr;
     ts::warning_fill_ok     = true;
     ts::warning_fill_calls  = 0;
     ts::warning_reset_calls = 0;
@@ -499,8 +513,8 @@ static void test_v5() {
     auto* w = ol_cr_frontend_get_warning();
     CR_CHECK_EQ(w->route, uint8_t{1});
     CR_CHECK_EQ(ts::msg_post_calls, 1);
-    CR_CHECK(std::strstr(ts::msg_last_target, "PanelManager") != nullptr);
-    CR_CHECK(std::strstr(ts::msg_last_target, "OpenPanel") != nullptr);
+    CR_CHECK(std::strcmp(ts::msg_last_target, "PanelManager") == 0);
+    CR_CHECK(std::strcmp(ts::msg_last_command, "OpenPanel") == 0);
     CR_CHECK(std::strcmp(ts::msg_last_arg,
         "D2RLoaderCharacterEnvironmentWarningModal") == 0);
     CR_CHECK(std::strcmp(ts::warn_fill_btn_continue, "") == 0);
@@ -873,6 +887,46 @@ static void test_v22() {
     CR_CHECK(ol_cr_frontend_get_remembered_name()[0] == '\0');
 }
 
+/* ── String-lookup coverage: (a) found, (b) missing_text, (c) null ── */
+
+static void trigger_show_warning() {
+    FakeCharEntry e = make_entry("X", 0, 0, 0, 0);
+    ts::char_ptrs[0] = &e;
+    set_list(ts::char_ptrs, 1);
+    ts::resolve_record = &e;
+    ts::resolve_status = 0;
+    ts::check_issues   = 32;
+    FakeCharRef ref = {1, 0};
+    g_prepare(&ref);
+}
+
+static void test_string_lookup_found() {
+    reset();
+    ts::string_lookup_result = "Go";
+    trigger_show_warning();
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_continue, "Go") == 0);
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_cancel, "Go") == 0);
+}
+
+static void test_string_lookup_missing_text() {
+    reset();
+    ts::string_lookup_result = nullptr;
+    missing_str = "???";
+    trigger_show_warning();
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_continue, "???") == 0);
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_cancel, "???") == 0);
+    missing_str = nullptr;
+}
+
+static void test_string_lookup_null_fallback() {
+    reset();
+    ts::string_lookup_result = nullptr;
+    missing_str = nullptr;
+    trigger_show_warning();
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_continue, "") == 0);
+    CR_CHECK(std::strcmp(ts::warn_fill_btn_cancel, "") == 0);
+}
+
 /* ── Entry point ────────────────────────────────────────────────────── */
 
 int main() {
@@ -910,6 +964,10 @@ int main() {
     test_v20();
     test_v21();
     test_v22();
+
+    test_string_lookup_found();
+    test_string_lookup_missing_text();
+    test_string_lookup_null_fallback();
 
     std::printf("cr_frontend: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,
