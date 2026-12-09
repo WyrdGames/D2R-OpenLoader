@@ -502,7 +502,8 @@ void FreeHook(Hook& hook) {
 	FreeSlot(hook.slot);
 }
 
-Status CreateLocked(void* target, void* detour, void** original, LinkId* link, Hook** created) {
+Status CreateLocked(void* target, void* detour, void** original, LinkId* link, Hook** created, PrepareFn prepare = nullptr,
+                    void* prepareContext = nullptr) {
 	if (FindHook(target) != nullptr) return Status::AlreadyCreated;
 	if (!memory::IsExecutableAddress(target) || !memory::IsExecutableAddress(detour)) return Status::NotExecutable;
 
@@ -528,6 +529,7 @@ Status CreateLocked(void* target, void* detour, void** original, LinkId* link, H
 	first.id     = g_nextLink++;
 	first.detour = detour;
 	hook->links.push_back(first);
+	if (prepare != nullptr) prepare(prepareContext, hook->trampoline);
 	if (original != nullptr) *original = hook->trampoline;
 	if (link != nullptr) *link = first.id;
 	if (created != nullptr) *created = hook.get();
@@ -569,13 +571,13 @@ Status Create(void* target, void* detour, void** original, LinkId* link) noexcep
 	}
 }
 
-Status CreateChained(void* target, void* detour, void** original, LinkId* link) noexcept {
+Status CreateChained(void* target, void* detour, void** original, LinkId* link, PrepareFn prepare, void* prepareContext) noexcept {
 	try {
 		std::lock_guard lock(g_mutex);
 		Hook* hook = FindHook(target);
 		if (hook == nullptr) {
 			Hook*        created = nullptr;
-			const Status status  = CreateLocked(target, detour, original, link, &created);
+			const Status status  = CreateLocked(target, detour, original, link, &created, prepare, prepareContext);
 			if (status != Status::Ok) return status;
 			const Status enabled = SetEnabled(*created, true);
 			if (enabled != Status::Ok) {
@@ -602,6 +604,7 @@ Status CreateChained(void* target, void* detour, void** original, LinkId* link) 
 		StoreQword(added.stubDest, reinterpret_cast<void*>(*hook->relayDest));
 		FlushInstructionCache(GetCurrentProcess(), added.stubSlot, SlotSize);
 		hook->links.push_back(added);
+		if (prepare != nullptr) prepare(prepareContext, stub);
 		if (original != nullptr) *original = stub;
 		if (link != nullptr) *link = added.id;
 		StoreQword(hook->relayDest, detour);

@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,7 @@ namespace {
 HostBridge*   g_bridge = nullptr;
 EngineOptions g_options;
 std::mutex    g_patchMutex;
+std::atomic<NamedSiteProbe> g_namedSiteProbe{nullptr};
 
 struct DirectHook {
 	uint8_t*      address = nullptr;
@@ -44,6 +46,15 @@ std::unordered_map<OwnerId, OwnerState> g_owners;
 
 }
 
+void SetNamedSiteExclusiveProbe(NamedSiteProbe probe) noexcept {
+	g_namedSiteProbe.store(probe, std::memory_order_release);
+}
+
+bool NamedSiteExclusive(const uint8_t* address) noexcept {
+	const NamedSiteProbe probe = g_namedSiteProbe.load(std::memory_order_acquire);
+	return probe != nullptr && probe(address);
+}
+
 HostBridge* Bridge() noexcept {
 	return g_bridge;
 }
@@ -57,7 +68,11 @@ std::mutex& PatchMutex() noexcept {
 }
 
 GameImage CurrentImage() noexcept {
-	return g_bridge != nullptr ? ResolveGameImage(g_bridge->GameImageBase()) : GameImage{};
+	if (g_bridge == nullptr) return GameImage{};
+	const uintptr_t base = g_bridge->GameImageBase();
+	const uint32_t  size = g_bridge->GameImageSize();
+	if (size != 0) return base != 0 ? GameImage{reinterpret_cast<uint8_t*>(base), size} : GameImage{};
+	return ResolveGameImage(base);
 }
 
 bool RangeInImage(const GameImage& image, uint64_t rva, uint64_t size) noexcept {
@@ -338,6 +353,10 @@ bool InstallHook(const D2RL::PluginContext* ctx, const D2RL::InlineHookRegistrat
 		// reports a byte mismatch, as the reference core does.
 		LogPatchFailure(ctx, "inline-hook", rva, invalid);
 		LogHookFailure(ctx, rva, "game bytes did not match what the plugin expected");
+		return false;
+	}
+	if (chained && NamedSiteExclusive(address)) {
+		LogHookFailure(ctx, rva, "a manifest hook holds this site exclusively");
 		return false;
 	}
 	// The original slot is cleared only once the checks have passed.

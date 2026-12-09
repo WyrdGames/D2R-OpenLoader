@@ -89,6 +89,21 @@ bool WriteProtectedBytes(void* destination, const void* bytes, size_t size) noex
 	return restored;
 }
 
+bool CompareExchangeSlot(void* slot, uint64_t expected, uint64_t desired) noexcept {
+	if (slot == nullptr || (reinterpret_cast<uintptr_t>(slot) & 7u) != 0) {
+		return false;
+	}
+	DWORD previous = 0;
+	if (!Protect(slot, sizeof(uint64_t), PAGE_EXECUTE_READWRITE, &previous)) {
+		return false;
+	}
+	const auto observed = static_cast<uint64_t>(InterlockedCompareExchange64(
+	    reinterpret_cast<volatile LONG64*>(slot), static_cast<LONG64>(desired), static_cast<LONG64>(expected)));
+	DWORD ignored = 0;
+	const BOOL restored = Protect(slot, sizeof(uint64_t), previous, &ignored);
+	return observed == expected && restored != FALSE;
+}
+
 bool ReadBytes(const void* source, void* destination, size_t size) noexcept {
 	if (size == 0) {
 		return true;

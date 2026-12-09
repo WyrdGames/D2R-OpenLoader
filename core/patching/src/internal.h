@@ -82,6 +82,11 @@ private:
 	uintptr_t use_ = 0;
 };
 
+// Set by the hook service: true while an exclusive manifest link holds the address; direct chained installs there are refused.
+using NamedSiteProbe = bool (*)(const uint8_t* address) noexcept;
+void SetNamedSiteExclusiveProbe(NamedSiteProbe probe) noexcept;
+bool NamedSiteExclusive(const uint8_t* address) noexcept;
+
 // Mutation service hooks used by the owner teardown entry points.
 void MutationQuiesce(OwnerId owner);
 void MutationFinalize(OwnerId owner);

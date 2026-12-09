@@ -12,6 +12,9 @@ namespace openloader::patching::memory {
 // it is safe while other threads are suspended.
 bool WriteProtectedBytes(void* destination, const void* bytes, size_t size) noexcept;
 
+// Atomically swaps the aligned 8-byte slot from `expected` to `desired` under a temporary protection change; false on mismatch or protect failure.
+bool CompareExchangeSlot(void* slot, uint64_t expected, uint64_t desired) noexcept;
+
 // Reads through ReadProcessMemory so unreadable spans fail instead of faulting.
 bool ReadBytes(const void* source, void* destination, size_t size) noexcept;
 

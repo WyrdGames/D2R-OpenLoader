@@ -32,10 +32,13 @@ using LinkId = uint64_t;
 // with AlreadyCreated, which is the reference one-hook-per-address result.
 Status Create(void* target, void* detour, void** original, LinkId* link) noexcept;
 
+// Called with the new link's call-through before its detour is reachable, under the engine lock; must not re-enter the engine.
+using PrepareFn = void (*)(void* context, void* original) noexcept;
+
 // Extension: adds a detour in front of an enabled hook at `target`, or creates
 // and enables a new hook when the target has none. `original` of the new link
 // calls the previously outermost detour.
-Status CreateChained(void* target, void* detour, void** original, LinkId* link) noexcept;
+Status CreateChained(void* target, void* detour, void** original, LinkId* link, PrepareFn prepare = nullptr, void* prepareContext = nullptr) noexcept;
 
 Status Enable(void* target) noexcept;
 Status Disable(void* target) noexcept;
