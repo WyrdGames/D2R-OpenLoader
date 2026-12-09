@@ -445,10 +445,11 @@ PAYLOAD_HEX_RE = re.compile(r"[0-9A-Fa-f]{16,}")
 PAYLOAD_DECIMALS_RE = re.compile(r"(?:\d{1,3}[ ,;]+){7,}\d{1,3}")
 PAYLOAD_PADDED_RE = re.compile(r"[A-Za-z0-9+/]{12,}={1,2}")
 PAYLOAD_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]{24,}")
-MANIFEST_BUILD_KEYS = ("timestamp", "size", "key")
+MANIFEST_BUILD_KEYS = ("timestamp", "size", "key", "time_date_stamp", "size_of_image")
+MANIFEST_IMAGE_KEYS = ("key", "sha256")
 MANIFEST_ENTRY_KEYS = ("name", "side", "rva", "length", "mask", "sha256", "kind", "section", "notes")
-MANIFEST_TOP_KEYS = ("schema_version", "build", "anchors", "entries")
-MANIFEST_ARRAYS = ("anchors", "entries")
+MANIFEST_TOP_KEYS = ("schema_version", "image", "build", "anchors", "entries", "entry")
+MANIFEST_ARRAYS = ("anchors", "entries", "entry")
 _TABLE_HEADER_RE = re.compile(r"^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
 _KEY_LINE_RE = re.compile(r"^\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_-]+))\s*=")
 _TOML_ERR_LINE_RE = re.compile(r"line (\d+)")
@@ -533,20 +534,38 @@ def validate_manifest(text: str) -> list:
     def bad(table: str, idx: int, key: str, what: str) -> None:
         problems.append((where.key(table, idx, key), what))
 
+    schema_ver = doc.get("schema_version")
     for key, value in doc.items():
         if key not in MANIFEST_TOP_KEYS:
             bad("", 0, key, "unknown top-level key (manifests are hash-only)")
         elif key == "schema_version":
             if not _is_int(value, 1, 1000):
                 bad("", 0, key, "schema_version must be a small integer")
+        elif key == "image":
+            _check_image(value, bad)
         elif key == "build":
             _check_build(value, bad)
         elif not isinstance(value, list):
             bad("", 0, key, f"{key} must be an array of tables")
         else:
             for idx, entry in enumerate(value):
-                _check_entry(key, idx, entry, bad)
+                _check_entry(key, idx, entry, bad, schema_ver)
     return problems
+
+
+def _check_image(value, bad) -> None:
+    if not isinstance(value, dict):
+        bad("", 0, "image", "image must be a table")
+        return
+    for key, v in value.items():
+        if key not in MANIFEST_IMAGE_KEYS:
+            bad("image", 0, key, "unknown key in [image] (manifests are hash-only)")
+        elif key == "key":
+            if not _ident(v, KEY_RE):
+                bad("image", 0, key, "invalid value shape for image key")
+        elif key == "sha256":
+            if not (isinstance(v, str) and SHA256_RE.fullmatch(v) is not None):
+                bad("image", 0, key, "invalid value shape for image sha256")
 
 
 def _check_build(value, bad) -> None:
@@ -556,6 +575,9 @@ def _check_build(value, bad) -> None:
     for key, v in value.items():
         if key not in MANIFEST_BUILD_KEYS:
             bad("build", 0, key, "unknown key in [build] (manifests are hash-only)")
+        elif key in ("time_date_stamp", "size_of_image"):
+            if not _is_int(v, 0, 0xFFFFFFFF):
+                bad("build", 0, key, f"invalid value shape for build {key}")
         elif key in ("timestamp", "size"):
             if not (_is_int(v, 0, 2**40) or (key == "timestamp" and _ident(v, SHORT_IDENT_RE))):
                 bad("build", 0, key, f"invalid value shape for build {key}")
@@ -563,13 +585,17 @@ def _check_build(value, bad) -> None:
             bad("build", 0, key, "invalid value shape for build key")
 
 
-def _check_entry(table: str, idx: int, entry, bad) -> None:
+def _check_entry(table: str, idx: int, entry, bad, schema_ver=None) -> None:
     if not isinstance(entry, dict):
         bad(table, idx, "", f"each {table} item must be a table")
         return
+    if table == "entry" or schema_ver == 2:
+        side_ok = lambda v: v == "fakegame"
+    else:
+        side_ok = lambda v: v in ("client", "fakegame")
     checks = {
         "name": lambda v: _ident(v, IDENT_RE),
-        "side": lambda v: v == "client",
+        "side": side_ok,
         "rva": lambda v: _is_int(v, 0, 0xFFFFFFFF),
         "length": lambda v: _is_int(v, 1, 65536),
         "mask": _check_mask,

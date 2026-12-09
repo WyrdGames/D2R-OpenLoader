@@ -2044,5 +2044,48 @@ class PerformanceTests(ScrubTestCase):
         self.assertLess(time.monotonic() - start, 5.0)
 
 
+class SchemaV2ManifestTests(ScrubTestCase):
+    SAMPLE = (
+        'schema_version = 2\n\n'
+        '[image]\n'
+        'key = "fakegame-v1"\n'
+        'sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"\n\n'
+        '[build]\n'
+        'time_date_stamp = 0x60000001\n'
+        'size_of_image = 0x10000\n\n'
+        '[[entry]]\n'
+        'name = "site_frame"\n'
+        'side = "fakegame"\n'
+        'kind = "inline"\n'
+        'rva = 0x1200\n'
+        'length = 16\n'
+        'mask = "ffffffffffffffffffffffffffffffff"\n'
+        'sha256 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"\n'
+    )
+
+    def test_valid_schema_v2_fakegame_manifest_passes(self):
+        self.write("manifests/fakegame/core.toml", self.SAMPLE)
+        code, out, _ = self.scan()
+        self.assertEqual(code, 0, out)
+
+    def test_schema_v2_rejects_client_side_in_fakegame_manifest(self):
+        self.write("manifests/fakegame/core.toml", self.SAMPLE.replace('side = "fakegame"', 'side = "client"'))
+        code, out, _ = self.scan()
+        self.assertEqual(code, 1, out)
+        self.assertIn("MANIFEST-SCHEMA", out)
+
+    def test_schema_v2_rejects_unknown_image_key(self):
+        self.write("manifests/fakegame/core.toml", self.SAMPLE.replace('key = "fakegame-v1"', 'key = "fakegame-v1"\nextra = "bad"'))
+        code, out, _ = self.scan()
+        self.assertEqual(code, 1, out)
+        self.assertIn("MANIFEST-SCHEMA", out)
+
+    def test_schema_v2_rejects_bad_image_sha256(self):
+        self.write("manifests/fakegame/core.toml", self.SAMPLE.replace("0123456789abcdef" * 4, "not-a-hash"))
+        code, out, _ = self.scan()
+        self.assertEqual(code, 1, out)
+        self.assertIn("MANIFEST-SCHEMA", out)
+
+
 if __name__ == "__main__":
     unittest.main()
