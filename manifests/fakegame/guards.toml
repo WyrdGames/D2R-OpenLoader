@@ -1,0 +1,34 @@
+# Schema-v2 section for the fakegame guard sites [LH-09..11, SP-03].
+# Hashes are toolchain-specific: the tests generate their own copy at build time.
+schema_version = 2
+
+[image]
+key = "fakegame-phase0-x64"
+
+# [LH-10] Null dispatch guard: simulates a function-table dispatch that crashes
+# when the slot is empty (arg0 == 0).
+[[entry]]
+name = "guard.null_dispatch"
+side = "fakegame"
+kind = "function"
+rva = 0x00002010
+length = 24
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+# [LH-11] Get-act guard: simulates GetCurrentAct that may return null.
+[[entry]]
+name = "guard.get_act"
+side = "fakegame"
+kind = "function"
+rva = 0x00002080
+length = 24
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+# [SP-03] Table-load guard: simulates a data-table load that may fail (return < 0).
+[[entry]]
+name = "guard.table_load"
+side = "fakegame"
+kind = "function"
+rva = 0x00002100
+length = 24
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"

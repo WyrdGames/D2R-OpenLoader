@@ -8,7 +8,7 @@ add_library(ol_boot_core STATIC
   src/settings.cpp
 )
 target_include_directories(ol_boot_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_boot_core PUBLIC ol_seam_headers PRIVATE tomlplusplus_headers)
+target_link_libraries(ol_boot_core PUBLIC ol_seam_headers ol_guards_core PRIVATE tomlplusplus_headers)
 target_compile_definitions(ol_boot_core PRIVATE
   _CRT_SECURE_NO_WARNINGS
   NOMINMAX

@@ -4,6 +4,8 @@
 
 #include <openloader/host/attach.h>
 
+#include <openloader_guards/guard_policy.hpp>
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -25,6 +27,9 @@ struct Settings {
     uint64_t dialogResult = 0;               // [boot] dialog_result: what a suppressed dialog site returns
     std::string readyFile;                   // [boot] ready_file: written at ready, removed at detach [SP-01]
     bool probes = false;                     // [diagnostics] probes: first-frame task post, first-create VFS read
+
+    // [guards] — safety guards on named hook points [LH-09..11, SP-03]
+    guards::GuardSettings guardSettings;
 };
 
 enum class ConfigStatus : uint8_t { None = 0, Loaded = 1, Missing = 2, Error = 3 };
