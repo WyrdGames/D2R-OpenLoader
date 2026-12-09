@@ -1,0 +1,403 @@
+/*
+ * handoff.cpp — Clean-room D2RCore handoff group (Group 01) implementation.
+ *
+ * Implements D2RCore_PrepareGame (2042), D2RCore_InitializeGame (2040)
+ * and D2RCore_InitializeNgxD3D12 (2041) against the neutral binding
+ * registry defined in d2rcore_seam.h.
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include "handoff.hpp"
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace ol::cr::handoff {
+
+static State    g_state;
+static uint32_t g_tls_index = 1;
+
+State&   state()       { return g_state; }
+void     reset_state() { g_state = State{}; }
+uint32_t tls_index()   { return g_tls_index; }
+
+/* ── Logging ─────────────────────────────────────────────────────────── */
+
+__attribute__((format(printf, 1, 2)))
+static void log_msg(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', stderr);
+}
+
+/* ── PE validation ───────────────────────────────────────────────────── */
+
+static bool validate_pe(void* base, uint64_t size, uint32_t tls_rva) {
+    auto* bytes = static_cast<const uint8_t*>(base);
+
+    uint16_t dos_sig;
+    std::memcpy(&dos_sig, bytes, sizeof(dos_sig));
+    if (dos_sig != DOS_MAGIC) {
+        log_msg("PrepareGame: bad DOS signature");
+        return false;
+    }
+
+    uint32_t lfanew;
+    std::memcpy(&lfanew, bytes + offsetof(DosHeader, e_lfanew),
+                sizeof(lfanew));
+    if (static_cast<uint64_t>(lfanew) + NT_HEADERS_SIZE > size) {
+        log_msg("PrepareGame: NT headers overflow");
+        return false;
+    }
+
+    uint32_t pe_sig;
+    std::memcpy(&pe_sig, bytes + lfanew, sizeof(pe_sig));
+    if (pe_sig != NT_SIGNATURE) {
+        log_msg("PrepareGame: bad PE signature");
+        return false;
+    }
+
+    size_t opt_off = lfanew + 4 + sizeof(PeFileHeader);
+    uint16_t opt_magic;
+    std::memcpy(&opt_magic, bytes + opt_off, sizeof(opt_magic));
+    if (opt_magic != OPT_MAGIC_PE32P) {
+        log_msg("PrepareGame: not PE32+");
+        return false;
+    }
+
+    size_t numrva_off =
+        opt_off + offsetof(PeOptionalHeader64, NumberOfRvaAndSizes);
+    uint32_t num_dirs;
+    std::memcpy(&num_dirs, bytes + numrva_off, sizeof(num_dirs));
+    if (num_dirs != NUM_DATA_DIRS) {
+        log_msg("PrepareGame: wrong number of data directories");
+        return false;
+    }
+
+    if (static_cast<uint64_t>(tls_rva) + sizeof(PeTlsDirectory64) > size) {
+        log_msg("PrepareGame: TLS directory overflow");
+        return false;
+    }
+
+    PeTlsDirectory64 tls_dir;
+    std::memcpy(&tls_dir, bytes + tls_rva, sizeof(tls_dir));
+    auto base_va = reinterpret_cast<uintptr_t>(base);
+    auto idx_va  = static_cast<uintptr_t>(tls_dir.AddressOfIndex);
+    if (idx_va < base_va ||
+        idx_va + sizeof(uint32_t) > base_va + size) {
+        log_msg("PrepareGame: TLS index pointer outside image");
+        return false;
+    }
+
+    return true;
+}
+
+/* ── Plugin loading ──────────────────────────────────────────────────── */
+
+static void load_plugins_from(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
+
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        auto ext = entry.path().extension().string();
+#ifdef _WIN32
+        if (ext != ".dll") continue;
+#else
+        if (ext != ".so") continue;
+#endif
+        g_state.plugins_found++;
+
+#ifdef _WIN32
+        HMODULE h = LoadLibraryW(entry.path().wstring().c_str());
+#else
+        void* h = dlopen(entry.path().c_str(), RTLD_NOW);
+#endif
+        if (h) {
+            g_state.plugins_loaded++;
+            log_msg("Plugin loaded: %s", entry.path().string().c_str());
+        } else {
+#ifndef _WIN32
+            log_msg("Plugin failed: %s: %s",
+                    entry.path().string().c_str(), dlerror());
+#endif
+        }
+    }
+}
+
+/* ── Patch application ───────────────────────────────────────────────── */
+
+struct PatchOp {
+    uint64_t             rva;
+    std::vector<uint8_t> bytes;
+};
+
+static std::vector<PatchOp> parse_patch_json(const std::string& text) {
+    std::vector<PatchOp> ops;
+    size_t pos = 0;
+    size_t len = text.size();
+
+    auto skip = [&]() {
+        while (pos < len && (text[pos] == ' ' || text[pos] == '\t' ||
+                             text[pos] == '\n' || text[pos] == '\r'))
+            ++pos;
+    };
+    auto eat = [&](char c) -> bool {
+        skip();
+        if (pos < len && text[pos] == c) { ++pos; return true; }
+        return false;
+    };
+    auto parse_int = [&]() -> int64_t {
+        skip();
+        int64_t v = 0;
+        bool neg  = false;
+        if (pos < len && text[pos] == '-') { neg = true; ++pos; }
+        while (pos < len && text[pos] >= '0' && text[pos] <= '9')
+            v = v * 10 + (text[pos++] - '0');
+        return neg ? -v : v;
+    };
+    auto parse_str = [&]() -> std::string {
+        skip();
+        if (!eat('"')) return {};
+        std::string s;
+        while (pos < len && text[pos] != '"') s += text[pos++];
+        eat('"');
+        return s;
+    };
+
+    if (!eat('[')) return ops;
+    skip();
+    while (pos < len && text[pos] != ']') {
+        if (!eat('{')) break;
+        PatchOp op{};
+        while (pos < len && text[pos] != '}') {
+            auto key = parse_str();
+            eat(':');
+            if (key == "rva") {
+                op.rva = static_cast<uint64_t>(parse_int());
+            } else if (key == "bytes") {
+                eat('[');
+                skip();
+                while (pos < len && text[pos] != ']') {
+                    op.bytes.push_back(
+                        static_cast<uint8_t>(parse_int()));
+                    skip();
+                    if (pos < len && text[pos] == ',') ++pos;
+                }
+                eat(']');
+            }
+            skip();
+            if (pos < len && text[pos] == ',') ++pos;
+        }
+        eat('}');
+        ops.push_back(std::move(op));
+        skip();
+        if (pos < len && text[pos] == ',') ++pos;
+    }
+    return ops;
+}
+
+static void apply_patches_from(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
+
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (entry.path().extension() != ".json") continue;
+
+        std::ifstream f(entry.path());
+        std::string content((std::istreambuf_iterator<char>(f)),
+                             std::istreambuf_iterator<char>());
+        auto patch_ops = parse_patch_json(content);
+        g_state.patches_total += static_cast<int>(patch_ops.size());
+
+        for (const auto& op : patch_ops) {
+            if (op.rva + op.bytes.size() > g_state.image_size) {
+                log_msg("Patch: operation overflows image at RVA %llu",
+                        static_cast<unsigned long long>(op.rva));
+                continue;
+            }
+            auto* target =
+                static_cast<uint8_t*>(g_state.game_base) + op.rva;
+            std::memcpy(target, op.bytes.data(), op.bytes.size());
+            g_state.patches_applied++;
+        }
+    }
+}
+
+/* ── Game directory resolution ───────────────────────────────────────── */
+
+static std::string resolve_game_dir() {
+    const char* env = std::getenv("D2RCORE_GAME_DIR");
+    if (env && env[0]) return env;
+    return fs::path(g_state.game_path).parent_path().string();
+}
+
+static std::string resolve_active_mod() {
+    const char* env = std::getenv("D2RCORE_ACTIVE_MOD");
+    if (env && env[0]) return env;
+    return {};
+}
+
+/* ── Export: D2RCore_PrepareGame (ordinal 2042) ──────────────────────── */
+
+static int32_t prepare_game(void* game_base, uint64_t image_size,
+                             const wchar_t* game_path,
+                             uint32_t tls_dir_rva) {
+    try {
+        if (!game_base)       { log_msg("PrepareGame: null gameBase");  return 0; }
+        if (!game_path)       { log_msg("PrepareGame: null gamePath");  return 0; }
+        if (image_size < 64)  { log_msg("PrepareGame: imageSize < 64"); return 0; }
+        if (g_state.prepared) { log_msg("PrepareGame: already prepared"); return 0; }
+        if (tls_dir_rva == 0) { log_msg("PrepareGame: null TLS RVA");  return 0; }
+
+        if (!validate_pe(game_base, image_size, tls_dir_rva))
+            return 0;
+
+        if (g_state.bindings) {
+            auto* run_binders = reinterpret_cast<void(*)(void*)>(
+                ol_cr_bindings_get_fn(g_state.bindings,
+                                      "game.fn.run_binders"));
+            if (run_binders) run_binders(game_base);
+        }
+
+        auto* img_bytes = static_cast<uint8_t*>(game_base);
+        PeTlsDirectory64 tls_dir;
+        std::memcpy(&tls_dir, img_bytes + tls_dir_rva, sizeof(tls_dir));
+        auto* idx_ptr = reinterpret_cast<uint32_t*>(
+            static_cast<uintptr_t>(tls_dir.AddressOfIndex));
+        *idx_ptr = g_tls_index;
+
+        g_state.game_base   = game_base;
+        g_state.image_size  = image_size;
+        g_state.game_path   = game_path;
+        g_state.tls_dir_rva = tls_dir_rva;
+        g_state.prepared    = true;
+
+        log_msg("PrepareGame: success (tls_index=%u)", g_tls_index);
+        return 1;
+    } catch (...) {
+        log_msg("PrepareGame: unhandled exception");
+        return 0;
+    }
+}
+
+/* ── Export: D2RCore_InitializeGame (ordinal 2040) ───────────────────── */
+
+static int32_t initialize_game() {
+    try {
+        if (!g_state.prepared) {
+            log_msg("InitializeGame: PrepareGame was not called");
+            return 0;
+        }
+        if (g_state.initialized) {
+            log_msg("InitializeGame: already initialised");
+            return 0;
+        }
+
+        auto game_dir = resolve_game_dir();
+        g_state.active_mod = resolve_active_mod();
+
+        log_msg("InitializeGame: game_dir=%s mod=%s",
+                game_dir.c_str(),
+                g_state.active_mod.empty() ? "(none)"
+                                           : g_state.active_mod.c_str());
+
+        if (g_state.bindings) {
+            auto stamp = ol_cr_bindings_get_const(
+                g_state.bindings, "game.const.expected_build_stamp");
+            if (stamp) {
+                auto* img = static_cast<const uint8_t*>(g_state.game_base);
+                uint32_t lfanew;
+                std::memcpy(&lfanew,
+                            img + offsetof(DosHeader, e_lfanew),
+                            sizeof(lfanew));
+                PeFileHeader fh;
+                std::memcpy(&fh, img + lfanew + 4, sizeof(fh));
+                if (static_cast<intptr_t>(fh.TimeDateStamp) == stamp)
+                    log_msg("InitializeGame: build stamp matches");
+            }
+        }
+
+        fs::path gd(game_dir);
+        load_plugins_from(gd / "d2rloader" / "plugins");
+        if (!g_state.active_mod.empty()) {
+            g_state.mod_dir_scanned = true;
+            load_plugins_from(
+                gd / "mods" / g_state.active_mod / "d2rloader" / "plugins");
+        }
+
+        apply_patches_from(gd / "d2rloader" / "patches");
+        if (!g_state.active_mod.empty()) {
+            apply_patches_from(
+                gd / "mods" / g_state.active_mod / "d2rloader" / "patches");
+        }
+
+        g_state.initialized = true;
+        log_msg("InitializeGame: success");
+        return 1;
+    } catch (...) {
+        log_msg("InitializeGame: unhandled exception");
+        return 0;
+    }
+}
+
+/* ── Export: D2RCore_InitializeNgxD3D12 (ordinal 2041) ───────────────── */
+
+static int32_t initialize_ngx_d3d12() {
+    try {
+#ifdef _WIN32
+        HMODULE ngx = LoadLibraryW(L"_nvngx.dll");
+        if (!ngx) {
+            log_msg("InitializeNgxD3D12: NGX runtime not available");
+            return 0;
+        }
+        log_msg("InitializeNgxD3D12: NGX initialised");
+        return 1;
+#else
+        log_msg("InitializeNgxD3D12: no NGX runtime available");
+        return 0;
+#endif
+    } catch (...) {
+        log_msg("InitializeNgxD3D12: unhandled exception");
+        return 0;
+    }
+}
+
+} // namespace ol::cr::handoff
+
+/* ── Registration ────────────────────────────────────────────────────── */
+
+extern "C" void ol_cr_register_handoff(ol_cr_export_table_t* exports,
+                                       const ol_cr_bindings_t* bindings) {
+    if (!exports) return;
+    ol::cr::handoff::g_state.bindings = bindings;
+
+    ol_cr_export_table_register(
+        exports, 2042, "D2RCore_PrepareGame",
+        reinterpret_cast<void(*)(void)>(
+            &ol::cr::handoff::prepare_game));
+    ol_cr_export_table_register(
+        exports, 2040, "D2RCore_InitializeGame",
+        reinterpret_cast<void(*)(void)>(
+            &ol::cr::handoff::initialize_game));
+    ol_cr_export_table_register(
+        exports, 2041, "D2RCore_InitializeNgxD3D12",
+        reinterpret_cast<void(*)(void)>(
+            &ol::cr::handoff::initialize_ngx_d3d12));
+}
