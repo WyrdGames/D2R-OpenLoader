@@ -14,8 +14,16 @@ This repository incorporates or references the following third-party components.
 - **License:** MIT License
 - **Copyright:** 2026 D2RLoader contributors
 - **Version:** tag `v0.3.0`
-- **Scope:** Public plugin SDK headers, CMake helpers and contract tests, used for the plugin service and API struct layouts and the config embedding helper. Later SDK releases (`v0.4.0`, `v0.5.0`) will be used strictly for ABI 4/5 compatibility adapters and tests and are not vendored.
+- **Scope:** Public plugin SDK headers, CMake helpers and contract tests, used for the plugin service and API struct layouts and the config embedding helper.
 - **Location:** `third_party/d2rl_pluginsdk/` (vendored, license preserved at `third_party/d2rl_pluginsdk/LICENSE`)
+
+## D2RLoader / PluginSDK v0.4.0 (ABI 5 headers)
+
+- **License:** MIT License
+- **Copyright:** 2026 D2RLoader contributors
+- **Version:** `v0.4.0`, source commit `27491caea045acb3b1715ac13a95508c665163be` (no `v0.4.0` tag upstream)
+- **Scope:** The unchanged `include/` tree, used only by the ABI 5 compatibility adapter (`compat/abi5/`) and its tests.
+- **Location:** `third_party/d2rl_pluginsdk/abi5/` (vendored, license preserved at `third_party/d2rl_pluginsdk/abi5/LICENSE`)
 
 ## Zydis
 

@@ -14,6 +14,7 @@ find_program(OL_LLD_LINK NAMES lld-link REQUIRED)
 find_program(OL_LLVM_LIB NAMES llvm-lib REQUIRED)
 find_program(OL_LLVM_RC NAMES llvm-rc REQUIRED)
 find_program(OL_LLVM_MT NAMES llvm-mt REQUIRED)
+find_program(OL_LLVM_ML NAMES llvm-ml REQUIRED)
 
 set(CMAKE_C_COMPILER "${OL_CLANG_CL}")
 set(CMAKE_CXX_COMPILER "${OL_CLANG_CL}")
@@ -21,6 +22,9 @@ set(CMAKE_LINKER "${OL_LLD_LINK}")
 set(CMAKE_AR "${OL_LLVM_LIB}")
 set(CMAKE_RC_COMPILER "${OL_LLVM_RC}")
 set(CMAKE_MT "${OL_LLVM_MT}")
+# The patching engine's link thunk is MASM; llvm-ml assembles it for x64 with -m64.
+set(CMAKE_ASM_MASM_COMPILER "${OL_LLVM_ML}")
+set(CMAKE_ASM_MASM_FLAGS_INIT "-m64")
 
 set(CMAKE_C_COMPILER_TARGET x86_64-pc-windows-msvc)
 set(CMAKE_CXX_COMPILER_TARGET x86_64-pc-windows-msvc)

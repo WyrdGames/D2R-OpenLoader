@@ -24,7 +24,6 @@ function(ol_compat_add_plugin name)
   target_link_libraries(${target} PRIVATE ${P_SDK})
   target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/plugins")
   set_target_properties(${target} PROPERTIES
-    MSVC_RUNTIME_LIBRARY "MultiThreaded"
     OUTPUT_NAME "${name}"
     RUNTIME_OUTPUT_DIRECTORY "${OL_COMPAT_PLUGIN_DIR}")
   if(MSVC)
@@ -72,7 +71,6 @@ function(ol_compat_add_suite abi adapter_lib sdk)
   target_include_directories(${exe} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/harness" "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_link_libraries(${exe} PRIVATE ${adapter_lib} ${sdk})
   target_compile_definitions(${exe} PRIVATE COMPAT_TEST_ABI=${abi} "COMPAT_PATHS_HEADER=\"${paths_header}\"")
-  set_target_properties(${exe} PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
   if(MSVC)
     target_compile_options(${exe} PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Brepro /Zc:__cplusplus)
   endif()

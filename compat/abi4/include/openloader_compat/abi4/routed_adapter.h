@@ -32,7 +32,7 @@ public:
     // The query entry's body. *service is set on every path. A context that is
     // not bound (never bound, or already unbound) gets OwnerInactive.
     [[nodiscard]] QueryResult query(const void* pluginContext, uint32_t serviceId, uint32_t version,
-                                    const void** service) noexcept;
+                                    const void** service) noexcept override;
 
     [[nodiscard]] size_t boundCount() const noexcept { return bindings_.size(); }
 

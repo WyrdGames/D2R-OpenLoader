@@ -9,11 +9,13 @@
 #include <openloader_internal/registry.h>
 #include <openloader_internal/thread_queue.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
 namespace openloader::internal {
 class HookService;
+class PatchApi;
 }
 
 namespace openloader::core {
@@ -50,22 +52,36 @@ private:
 	std::map<uint32_t, std::unique_ptr<Entry>> tables_;
 };
 
-// A plugin's QueryService: the owner's ABI comes from the compat adapter's
-// binding, then the seam's routing rule decides (MVP table, unsupported, unknown).
+// Routes a plugin's QueryService through CompatAdapter::query (one routing path, one log-once set); OwnerInactive without one.
 class SeamServiceRouter final : public ServiceRouter {
 public:
-	SeamServiceRouter(internal::compat::ServiceTableSource& source, internal::HostServices& host) noexcept
-		: source_(source), host_(host) {}
-	void SetAdapter(internal::compat::CompatAdapter* adapter) noexcept { adapter_ = adapter; }
+	void SetAdapter(internal::compat::CompatAdapter* adapter) noexcept { adapter_.store(adapter); }
 
 	D2RL::ServiceQueryResult Query(const D2RL::PluginContext* context, uint32_t id, uint32_t version,
 	                               const void** service) noexcept override;
 
 private:
-	internal::compat::ServiceTableSource& source_;
-	internal::HostServices&               host_;
-	internal::compat::CompatAdapter*      adapter_ = nullptr;
-	internal::compat::UnsupportedLogOnce  once_;
+	std::atomic<internal::compat::CompatAdapter*> adapter_ {nullptr};
+};
+
+// Serves the PluginApi patch and inline-hook slots from the Runtime lane's PatchApi; every slot answers false without one.
+class SeamPatchBackend final : public PatchApiBackend {
+public:
+	void SetApi(internal::PatchApi* api) noexcept { api_.store(api); }
+
+	bool PatchBytes(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize, const void* bytes,
+	                uint32_t size) noexcept override;
+	bool PatchFill(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize, uint8_t value,
+	               uint32_t size) noexcept override;
+	bool PatchWrite(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize, uint64_t value,
+	                uint32_t size) noexcept override;
+	bool PatchRel32(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize, uint64_t targetRva,
+	                uint32_t size, D2RL::Rel32PatchKind kind) noexcept override;
+	bool CheckExpectedBytes(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize) noexcept override;
+	bool InstallInlineHook(const OwnerKey& owner, const D2RL::InlineHookRegistration& hook) noexcept override;
+
+private:
+	std::atomic<internal::PatchApi*> api_ {nullptr};
 };
 
 // One attach session of the plugin host: loads the plugins of pluginDir,
@@ -125,6 +141,7 @@ private:
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
 	SeamServiceRouter                 router_;
+	SeamPatchBackend                  patching_;
 	WorkerRegistry                    workers_;
 	internal::ThreadQueues*           queues_  = nullptr;
 	internal::HookService*            hooks_   = nullptr;

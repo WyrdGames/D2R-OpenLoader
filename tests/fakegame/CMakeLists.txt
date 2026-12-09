@@ -1,6 +1,3 @@
-if(NOT TARGET OpenLoaderCore AND EXISTS "${CMAKE_SOURCE_DIR}/core/attach/CMakeLists.txt")
-  add_subdirectory("${CMAKE_SOURCE_DIR}/core/attach" "${CMAKE_BINARY_DIR}/core/attach")
-endif()
 if(NOT TARGET ol_inspect AND EXISTS "${CMAKE_SOURCE_DIR}/tools/inspect/CMakeLists.txt")
   add_subdirectory("${CMAKE_SOURCE_DIR}/tools/inspect" "${CMAKE_BINARY_DIR}/tools/inspect")
 endif()
@@ -22,10 +19,7 @@ if(MSVC)
   target_compile_options(fakegame PRIVATE /W4 /EHsc /Brepro /utf-8)
   target_link_options(fakegame PRIVATE /FIXED:NO /DYNAMICBASE /INCREMENTAL:NO /OPT:REF /OPT:NOICF /Brepro)
 endif()
-set_target_properties(fakegame PROPERTIES
-  OUTPUT_NAME "fakegame"
-  MSVC_RUNTIME_LIBRARY "MultiThreaded"
-)
+set_target_properties(fakegame PROPERTIES OUTPUT_NAME "fakegame")
 
 add_executable(ol_fakehost
   host/fakehost.cpp
@@ -38,10 +32,7 @@ if(MSVC)
   target_compile_options(ol_fakehost PRIVATE /W4 /EHsc /Brepro /utf-8)
   target_link_options(ol_fakehost PRIVATE /DYNAMICBASE /INCREMENTAL:NO /OPT:REF /OPT:NOICF /Brepro)
 endif()
-set_target_properties(ol_fakehost PROPERTIES
-  OUTPUT_NAME "ol_fakehost"
-  MSVC_RUNTIME_LIBRARY "MultiThreaded"
-)
+set_target_properties(ol_fakehost PROPERTIES OUTPUT_NAME "ol_fakehost")
 
 set(OL_FAKEGAME_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/manifest")
 set(OL_FAKEGAME_MANIFEST_STAMP "${OL_FAKEGAME_MANIFEST}/.generated")
@@ -123,7 +114,7 @@ add_test(
 )
 set_tests_properties(attach.manifest-valid PROPERTIES LABELS "ATTACH")
 
-# The M-L1 contract tests; M-MERGE may register tests/contract itself.
+# The M-L1 contract tests.
 foreach(lane IN ITEMS attach boot)
   if(EXISTS "${CMAKE_SOURCE_DIR}/tests/contract/${lane}/CMakeLists.txt" AND NOT TARGET ol_contract_${lane})
     add_subdirectory("${CMAKE_SOURCE_DIR}/tests/contract/${lane}" "${CMAKE_BINARY_DIR}/tests/contract/${lane}")

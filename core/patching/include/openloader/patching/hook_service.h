@@ -2,6 +2,7 @@
 
 #include <openloader_internal/compat_adapter.h>
 #include <openloader_internal/hook_service.h>
+#include <openloader_internal/patch_api.h>
 #include <openloader_internal/plugin_host.h>
 #include <openloader_internal/registry.h>
 
@@ -13,6 +14,9 @@ namespace openloader::patching {
 // The HookService of hook_service.h over the chained inline engine; `attachPhase` reads true from manifest load until the first host callback.
 std::unique_ptr<internal::HookService> CreateHookService(internal::ManifestStore& manifest, internal::HostServices& host,
                                                          const std::atomic<bool>& attachPhase);
+
+// The PluginApi patch and inline-hook slots (patch_api.h) over this engine; false until PatchingServices::Link.
+std::unique_ptr<internal::PatchApi> CreatePatchApi();
 
 // Diagnostics (10) and Mutation (19) over the patching engine, owners resolved through the plugin host.
 class PatchingServices {

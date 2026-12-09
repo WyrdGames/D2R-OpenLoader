@@ -4,6 +4,7 @@
 #include <openloader/runtime/seam_sinks.h>
 
 #include <openloader_internal/hook_service.h>
+#include <openloader_internal/patch_api.h>
 
 #include <algorithm>
 #include <chrono>
@@ -59,10 +60,10 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	  settings_(LoadHostSettings(Utf8Path(attach.configPath),
 	                             attach.configPath.empty() ? Utf8Path(attach.pluginDir).parent_path()
 	                                                       : Utf8Path(attach.configPath).parent_path())),
-	  log_(host, settings_.logLevel),
-	  router_(tables_, host) {
+	  log_(host, settings_.logLevel) {
 	CoreOptions options;
 	options.log              = &log_;
+	options.patching         = &patching_;
 	options.optionalServices = false;
 	options.observer         = this;
 	options.router           = &router_;
@@ -84,6 +85,7 @@ HostSession::~HostSession() {
 	unloadAll();
 	workers_.StopAll();
 	router_.SetAdapter(nullptr);
+	patching_.SetApi(nullptr);
 	tables_.Bind(nullptr);
 	core_.reset();
 }
@@ -97,6 +99,7 @@ bool HostSession::Link() {
 		return false;
 	}
 	router_.SetAdapter(adapter_);
+	patching_.SetApi(registry_.findAs<internal::PatchApi>());
 	if (adapter_ == nullptr) {
 		log_.Write(LogLevel::Warn, "No ABI compatibility layer is present; plugins cannot be loaded.");
 	}
@@ -137,6 +140,7 @@ void HostSession::Unlink() noexcept {
 		services->thread.Attach(nullptr);
 		services->resource.SetHostVfs(nullptr);
 	}
+	patching_.SetApi(nullptr);
 	hub_ = nullptr;
 }
 

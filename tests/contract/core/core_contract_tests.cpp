@@ -206,7 +206,7 @@ void manifestMasked() {
 	image.base[kCall + 1] ^= 1;  // an unmasked byte
 	Env tampered;
 	CHECK(tampered.load(image, env.manifest) == ManifestState::Refused);
-	CHECK(tampered.host.logged("OL-MANIFEST-ENTRY call: hash mismatch"));
+	CHECK(tampered.host.logged("OL-MANIFEST-ENTRY name=call section=core reason=hash-mismatch"));
 	CHECK(tampered.store.siteCount() == 0 && !tampered.store.findSite("add", info));
 	CHECK(tampered.registry.capability(Capability::Hooks) == Availability::Refused);
 }
@@ -260,7 +260,7 @@ void manifestDirectory() {
 	dir.write("misc.toml", header("different-key") + entryToml(image, "x", kAdd, 9));
 	Env mismatch;
 	CHECK(mismatch.load(image, pathString(dir.path)) == ManifestState::Refused);
-	CHECK(mismatch.host.logged("sections disagree on [image] key"));
+	CHECK(mismatch.host.logged("reason=sections-disagree detail=\"[image] key\""));
 	fs::remove(dir.path / "misc.toml");
 	dir.write("Bad-Name.toml", header());
 	Env badStem;

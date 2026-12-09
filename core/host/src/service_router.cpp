@@ -1,5 +1,7 @@
 #include <openloader/core/host_session.h>
 
+#include <openloader_internal/patch_api.h>
+
 namespace openloader::core {
 
 namespace {
@@ -12,10 +14,6 @@ D2RL::ServiceQueryResult ToSdk(QueryResult result) noexcept {
 
 QueryResult FromSdk(D2RL::ServiceQueryResult result) noexcept {
 	return static_cast<QueryResult>(static_cast<uint32_t>(result));
-}
-
-void LogUnsupported(void* user, const char* line) noexcept {
-	static_cast<internal::HostServices*>(user)->log(OL_LOG_WARN, "plugin", line);
 }
 
 }
@@ -101,12 +99,47 @@ D2RL::ServiceQueryResult SeamServiceRouter::Query(const D2RL::PluginContext* con
 	if (context == nullptr) {
 		return D2RL::ServiceQueryResult::InvalidArgument;
 	}
-	internal::compat::PluginBinding binding;
-	if (adapter_ == nullptr || !adapter_->findBinding(context, binding)) {
+	internal::compat::CompatAdapter* adapter = adapter_.load();
+	if (adapter == nullptr) {
 		return D2RL::ServiceQueryResult::OwnerInactive;
 	}
-	return ToSdk(internal::compat::routeServiceQuery(&source_, once_, &LogUnsupported, &host_, context, binding.pluginId,
-	                                                 binding.abi, id, version, service));
+	return ToSdk(adapter->query(context, id, version, service));
+}
+
+bool SeamPatchBackend::PatchBytes(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize,
+                                  const void* bytes, uint32_t size) noexcept {
+	internal::PatchApi* api = api_.load();
+	return api != nullptr && api->patchBytes(owner.context, rva, expected, expectedSize, bytes, size);
+}
+
+bool SeamPatchBackend::PatchFill(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize,
+                                 uint8_t value, uint32_t size) noexcept {
+	internal::PatchApi* api = api_.load();
+	return api != nullptr && api->patchFill(owner.context, rva, expected, expectedSize, value, size);
+}
+
+bool SeamPatchBackend::PatchWrite(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize,
+                                  uint64_t value, uint32_t size) noexcept {
+	internal::PatchApi* api = api_.load();
+	return api != nullptr && api->patchWrite(owner.context, rva, expected, expectedSize, value, size);
+}
+
+bool SeamPatchBackend::PatchRel32(const OwnerKey& owner, uint64_t rva, const void* expected, uint32_t expectedSize,
+                                  uint64_t targetRva, uint32_t size, D2RL::Rel32PatchKind kind) noexcept {
+	internal::PatchApi* api = api_.load();
+	return api != nullptr
+	       && api->patchRel32(owner.context, rva, expected, expectedSize, targetRva, size, static_cast<uint32_t>(kind));
+}
+
+bool SeamPatchBackend::CheckExpectedBytes(const OwnerKey& owner, uint64_t rva, const void* expected,
+                                          uint32_t expectedSize) noexcept {
+	internal::PatchApi* api = api_.load();
+	return api != nullptr && api->checkExpectedBytes(owner.context, rva, expected, expectedSize);
+}
+
+bool SeamPatchBackend::InstallInlineHook(const OwnerKey& owner, const D2RL::InlineHookRegistration& hook) noexcept {
+	internal::PatchApi* api = api_.load();
+	return api != nullptr && api->installInlineHook(owner.context, &hook);
 }
 
 }

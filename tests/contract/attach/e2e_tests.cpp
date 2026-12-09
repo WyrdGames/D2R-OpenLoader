@@ -1,4 +1,4 @@
-// End-to-end through the stand-in lanes: a synthetic header-less image, a real schema-v2 manifest, real hooks.
+// End-to-end through the real lanes: a synthetic header-less image, a real schema-v2 manifest, real hooks.
 
 #include "support/helpers.hpp"
 

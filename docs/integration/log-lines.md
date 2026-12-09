@@ -10,9 +10,13 @@ when the host supplied none. Free-form debug text is not covered by this contrac
 line   = TOKEN *( SP word | SP key "=" value )
 TOKEN  = "OL-" 1*( UPPER / "-" )
 value  = bare / quoted
-bare   = 1*[A-Za-z0-9_.:/+-]
-quoted = DQUOTE *( char / "\\" / "\"" / "\n" ... ) DQUOTE      ; used for any other value, and for ""
+bare   = 1*( ALPHA / DIGIT / "_" / "." / ":" / "/" / "\" / "+" / "-" )
+quoted = DQUOTE *( char / escape ) DQUOTE                   ; any other value, and the empty value ""
+escape = "\\" / "\"" / "\n" / "\r" / "\t" / "\x" 2LOWERHEX  ; \xHH for other bytes below 0x20 and 0x7F
 ```
+
+A value that is entirely bare characters is written bare, so a Windows path such as `C:\mods\OpenLoader.toml` stays
+unquoted. `none` is a bare word meaning "absent" (no config file, no manifest).
 
 Keys are lower-case with `_`. Numbers are decimal. Booleans are `yes` / `no`. A key never changes meaning once released;
 new keys are only appended to a line. The minimum log level (`[core] log_level`, default `info`) filters by level; `error`
@@ -23,21 +27,27 @@ always passes.
 | Line | Level | Keys |
 | --- | --- | --- |
 | `OL-BOOT` | info | `stage=1 core iface image info_size services_size log post vfs` |
-| `OL-CONFIG` | info / error (`status=error`) | `status=loaded\|missing\|error\|none path log_level` |
+| `OL-CONFIG` | info / error (`status=error`) | `status=loaded\|missing\|error\|none path log_level` (`path=none` without a file) |
 | `OL-CONFIG-PROBLEM` | error | `detail` (one per rejected key; the default is kept) |
 | `OL-NO-DIALOGS` | info | `state=on source=config\|env sites` |
 | `OL-DIALOG-SUPPRESSED` | warn | `site count` |
 | `OL-HOOKS-DISABLED` | warn | `source=config` |
-| `OL-MANIFEST` | info / error | `state=verified\|refused sites` (+ `hooks=0` when refused) |
-| `OL-MANIFEST-ENTRY` | error | `name section reason [detail]` (one per failed entry; subsystem `manifest`) |
+| `OL-MANIFEST` | info / error | `state=verified\|refused\|none sites` (+ `hooks=0` when refused) |
+| `OL-MANIFEST-ENTRY` | error | `name section reason [detail]` (one per failed entry; subsystem `manifest`; reasons below) |
+| `OL-MANIFEST-VERIFIED` | info | `sites sections` (subsystem `manifest`) |
+| `OL-MANIFEST-REFUSED` | error | `errors hooks=0` (subsystem `manifest`) |
 | `OL-ATTACH-HOOK` | info | `site kind=counter\|dialog link` |
 | `OL-ATTACH-HOOK-FAILED` | error | `site kind status` |
-| `OL-READY` | info | `core iface image manifest hooks plugins no_dialogs dialog_hooks` (once per session) |
+| `OL-READY` | info | `core iface image manifest=verified\|refused\|none hooks plugins no_dialogs dialog_hooks` (once per session) |
 | `OL-READY-FILE` | info / warn | `status=written\|failed path` |
 | `OL-SHUTDOWN` | info | (none; once per session) |
 | `OL-DETACHED` | info | `hooks_removed` |
 | `OL-THREAD-VIOLATION` | error | role word `game` or `ui` (once per role per session) |
 | `OL-ATTACH-FAILED` | error | `status step lane` |
+
+`OL-MANIFEST-ENTRY` reasons: `toml-parse`, `section-invalid`, `entry-invalid`, `section-file`, `sections-disagree`,
+`image-key-mismatch`, `image-hash-missing`, `image-hash-mismatch`, `duplicate-name`, `out-of-bounds`, `unreadable`,
+`hash-mismatch` (`detail="expected X actual Y"`), `internal` and `out-of-memory`.
 
 ## Example session
 

@@ -56,10 +56,11 @@ public:
 	[[nodiscard]] size_t RegistrationCount(const core::OwnerKey& owner) const;
 
 	struct Registration;
+	using AnyCallback = void (*)();
 	enum class Kind : uint8_t { DataTables, Gameplay, MonsterDeath };
 
 	D2RL::Lifecycle::Result Register(const D2RL::PluginContext* context, Kind kind, uint32_t gameplayKind,
-	                                 const void* callback, void* userData, D2RL::Lifecycle::ListenerHandle* handle) noexcept;
+	                                 AnyCallback callback, void* userData, D2RL::Lifecycle::ListenerHandle* handle) noexcept;
 	D2RL::Lifecycle::Result Unregister(const D2RL::PluginContext* context, Kind kind,
 	                                   D2RL::Lifecycle::ListenerHandle handle) noexcept;
 

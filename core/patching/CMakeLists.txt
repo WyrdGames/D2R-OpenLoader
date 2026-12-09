@@ -21,7 +21,7 @@ if(NOT TARGET D2RLPlugin::D2RLPlugin)
 	# The SDK's own contract tests are not built here, so keep them out of this project's CTest registry.
 	block(SCOPE_FOR VARIABLES)
 		set(BUILD_TESTING OFF)
-		add_subdirectory("${D2RL_PLUGIN_SDK_DIR}" PluginSDK EXCLUDE_FROM_ALL)
+		add_subdirectory("${D2RL_PLUGIN_SDK_DIR}" PluginSDK EXCLUDE_FROM_ALL SYSTEM)
 	endblock()
 endif()
 
@@ -52,6 +52,7 @@ add_library(ol_patching_service STATIC
 	src/dispatch.cpp
 	src/hook_service.cpp
 	src/link_dispatch.asm
+	src/patch_api.cpp
 	src/patching_services.cpp
 	src/site_chain.cpp
 )

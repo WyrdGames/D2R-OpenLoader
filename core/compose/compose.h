@@ -1,6 +1,6 @@
 #pragma once
 
-// How OpenLoaderCore.dll is composed from the MVP lanes (wired at M-MERGE).
+// How OpenLoaderCore.dll is composed from the MVP lanes (core/compose/CMakeLists.txt).
 //
 // The DLL has one attach entry (M-L1, core/attach). Everything else joins it
 // through this header: each lane implements one compose/decompose pair, which
@@ -16,7 +16,8 @@
 //      only creates and publishes its own interfaces here. Then link steps in
 //      the same order: each lane looks up other lanes' interfaces and
 //      registers with them (M-L2 registers tables 10/19 with the
-//      ServiceTableRegistrar, M-L3 adds its LifecycleSink to the LifecycleHub).
+//      ServiceTableRegistrar, M-L3 adds its LifecycleSink to the LifecycleHub
+//      and serves the PluginApi patch slots through M-L2's PatchApi).
 //      A failing compose or link step makes the attach fail: already composed
 //      lanes decompose in reverse, the session is destroyed, OL_ERR_INTERNAL
 //      is returned.
@@ -74,9 +75,7 @@ using DecomposeFn = void (*)(ComposeContext& context) noexcept;
 using LinkFn = int32_t (*)(ComposeContext& context) noexcept;
 using UnlinkFn = void (*)(ComposeContext& context) noexcept;
 
-// One set per lane, defined in that lane's directory. Declared here so the
-// attach entry can reference them; until M-MERGE links all four, only a TU
-// that names them needs them.
+// One set per lane, defined in that lane's directory; OpenLoaderCore links all four.
 int32_t composeBoot(ComposeContext& context) noexcept;
 void decomposeBoot(ComposeContext& context) noexcept;
 int32_t linkBoot(ComposeContext& context) noexcept;
@@ -124,6 +123,7 @@ inline constexpr ComposeStep kComposeOrder[] = {
         case internal::ComponentId::LifecycleHub: return Lane::Boot;
         case internal::ComponentId::ServiceTableRegistrar: return Lane::Host;
         case internal::ComponentId::OwnerResolver: return Lane::Host;
+        case internal::ComponentId::PatchApi: return Lane::Runtime;
     }
     return Lane::Boot;
 }

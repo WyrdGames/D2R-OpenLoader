@@ -2,6 +2,8 @@
 
 #include "sha256.hpp"
 
+#include <openloader_boot/log_lines.hpp>
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -81,6 +83,16 @@ const char* identityReason(internal::IdentityVerdict verdict) {
 	return "";
 }
 
+const char* identityToken(internal::IdentityVerdict verdict) {
+	switch (verdict) {
+	case internal::IdentityVerdict::KeyMismatch: return "image-key-mismatch";
+	case internal::IdentityVerdict::HashMissing: return "image-hash-missing";
+	case internal::IdentityVerdict::HashMismatch: return "image-hash-mismatch";
+	case internal::IdentityVerdict::Match: break;
+	}
+	return "";
+}
+
 }
 
 ManifestStoreImpl::ManifestStoreImpl(internal::Registry& registry, internal::HostServices& host, AttachPhase& phase) noexcept
@@ -115,9 +127,19 @@ bool ManifestStoreImpl::findSite(std::string_view name, internal::SiteInfo& out)
 	}
 }
 
-void ManifestStoreImpl::error(const std::string& line) noexcept {
+void ManifestStoreImpl::error(std::string_view section, std::string_view name, const char* reason, std::string_view detail) noexcept {
 	++errors_;
-	host_.log(OL_LOG_ERROR, "manifest", line.c_str());
+	try {
+		boot::lines::Line line("OL-MANIFEST-ENTRY");
+		if (!name.empty()) line.kv("name", name);
+		if (!section.empty()) line.kv("section", section);
+		line.kv("reason", reason);
+		if (!detail.empty()) line.kv("detail", detail);
+		host_.log(OL_LOG_ERROR, "manifest", line.c_str());
+	}
+	catch (...) {
+		host_.log(OL_LOG_ERROR, "manifest", "OL-MANIFEST-ENTRY reason=out-of-memory");
+	}
 }
 
 void ManifestStoreImpl::refuse(const char* reason) noexcept {
@@ -129,7 +151,7 @@ void ManifestStoreImpl::refuse(const char* reason) noexcept {
 	registry_.setCapability(internal::Capability::Manifest, internal::Availability::Refused, reason);
 	registry_.setCapability(internal::Capability::Hooks, internal::Availability::Refused, "manifest refused");
 	char line[160];
-	std::snprintf(line, sizeof(line), "OL-MANIFEST-REFUSED errors=%zu; zero hooks will be installed", errors_);
+	std::snprintf(line, sizeof(line), "OL-MANIFEST-REFUSED errors=%zu hooks=0", errors_);
 	host_.log(OL_LOG_ERROR, "manifest", line);
 }
 
@@ -140,12 +162,12 @@ bool ManifestStoreImpl::parseSection(const std::string& name, const std::string&
 		doc = toml::parse(text, std::string_view{});
 	}
 	catch (const toml::parse_error& failure) {
-		error("OL-MANIFEST-FILE " + name + ": not valid TOML (" + std::string(failure.description()) + ")");
+		error(name, {}, "toml-parse", "not valid TOML: " + std::string(failure.description()));
 		return false;
 	}
 	bool ok   = true;
 	auto fail = [&](const std::string& what) {
-		error("OL-MANIFEST-FILE " + name + ": " + what);
+		error(name, {}, "section-invalid", what);
 		ok = false;
 	};
 
@@ -194,10 +216,10 @@ bool ManifestStoreImpl::parseSection(const std::string& name, const std::string&
 		Entry              entry;
 		entry.section = name;
 		const auto        entryName = table["name"].value<std::string>();
-		const std::string where     = "OL-MANIFEST-ENTRY " + (entryName ? *entryName : "#" + std::to_string(index)) + ": ";
+		const std::string label     = entryName ? *entryName : "#" + std::to_string(index);
 		auto              bad       = [&](const std::string& what) {
-            error(where + what);
-            ok = false;
+			error(name, label, "entry-invalid", what);
+			ok = false;
 		};
 		for (const auto& [key, value] : table) {
 			const std::string_view k = key.str();
@@ -253,12 +275,12 @@ bool ManifestStoreImpl::collect(const internal::AttachSnapshot& attach, std::vec
 			if (item.is_regular_file(kind) && item.path().extension() == ".toml") files.push_back(item.path());
 		}
 		if (ec) {
-			error("OL-MANIFEST-FILE " + pathText(root) + ": cannot list directory (" + ec.message() + ")");
+			error({}, {}, "section-file", pathText(root) + ": cannot list directory (" + ec.message() + ")");
 			return false;
 		}
 		std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return pathText(a.filename()) < pathText(b.filename()); });
 		if (files.empty()) {
-			error("OL-MANIFEST-FILE " + pathText(root) + ": no *.toml section files");
+			error({}, {}, "section-file", pathText(root) + ": no *.toml section files");
 			return false;
 		}
 	}
@@ -266,7 +288,7 @@ bool ManifestStoreImpl::collect(const internal::AttachSnapshot& attach, std::vec
 		files.push_back(root);
 	}
 	else {
-		error("OL-MANIFEST-FILE " + pathText(root) + ": no such file or directory");
+		error({}, {}, "section-file", pathText(root) + ": no such file or directory");
 		return false;
 	}
 
@@ -274,14 +296,14 @@ bool ManifestStoreImpl::collect(const internal::AttachSnapshot& attach, std::vec
 	for (const auto& file : files) {
 		const std::string stem = pathText(file.stem());
 		if (!internal::isValidSectionName(stem)) {
-			error("OL-MANIFEST-FILE " + pathText(file.filename()) + ": section file stem must match [a-z][a-z0-9_]{0,31}");
+			error({}, {}, "section-file", pathText(file.filename()) + ": section file stem must match [a-z][a-z0-9_]{0,31}");
 			ok = false;
 			continue;
 		}
 		std::string text;
 		std::string why;
 		if (!readFile(file, text, why)) {
-			error("OL-MANIFEST-FILE " + pathText(file.filename()) + ": " + why);
+			error({}, {}, "section-file", pathText(file.filename()) + ": " + why);
 			ok = false;
 			continue;
 		}
@@ -303,23 +325,23 @@ bool ManifestStoreImpl::verify(const internal::AttachSnapshot& attach, const std
 		if (section.hasBuild) builds.insert({section.buildStamp, section.buildSize});
 	}
 	if (keys.size() > 1) {
-		error("OL-MANIFEST-IDENTITY sections disagree on [image] key");
+		error({}, {}, "sections-disagree", "[image] key");
 		ok = false;
 	}
 	if (hashes.size() > 1) {
-		error("OL-MANIFEST-IDENTITY sections disagree on [image] sha256");
+		error({}, {}, "sections-disagree", "[image] sha256");
 		ok = false;
 	}
 	if (builds.size() > 1) {
-		error("OL-MANIFEST-IDENTITY sections disagree on [build]");
+		error({}, {}, "sections-disagree", "[build]");
 		ok = false;
 	}
 	if (keys.size() == 1) {
 		const std::string manifestHash = hashes.size() == 1 ? *hashes.begin() : std::string{};
 		const auto        verdict      = internal::checkImageIdentity(attach.imageKey, attach.imageHash, *keys.begin(), manifestHash);
 		if (verdict != internal::IdentityVerdict::Match) {
-			error(std::string("OL-MANIFEST-IDENTITY ") + identityReason(verdict) + " (host key '" + std::string(attach.imageKey) + "', manifest key '" +
-			      *keys.begin() + "')");
+			error({}, {}, identityToken(verdict), std::string(identityReason(verdict)) + " (host key '" + std::string(attach.imageKey) +
+			                                          "', manifest key '" + *keys.begin() + "')");
 			ok = false;
 		}
 		else if (!manifestHash.empty()) {
@@ -328,7 +350,7 @@ bool ManifestStoreImpl::verify(const internal::AttachSnapshot& attach, const std
 	}
 
 	if (!sha256SelfTest()) {
-		error("OL-MANIFEST-INTERNAL SHA-256 self-test failed");
+		error({}, {}, "internal", "SHA-256 self-test failed");
 		return false;
 	}
 
@@ -336,15 +358,14 @@ bool ManifestStoreImpl::verify(const internal::AttachSnapshot& attach, const std
 	std::vector<uint8_t>  bytes;
 	for (const Section& section : sections) {
 		for (const Entry& entry : section.entries) {
-			const std::string where = "OL-MANIFEST-ENTRY " + entry.name + ": ";
 			if (!seen.insert(entry.name).second) {
-				error(where + "duplicate entry name");
+				error(entry.section, entry.name, "duplicate-name", "duplicate entry name");
 				ok = false;
 				continue;
 			}
 			if (entry.sha256.empty()) continue;
 			if (!internal::entryInBounds(entry.rva, entry.length, attach.moduleSize)) {
-				error(where + "rva " + hexRva(entry.rva) + " length " + std::to_string(entry.length) + " is outside moduleSize " +
+				error(entry.section, entry.name, "out-of-bounds", "rva " + hexRva(entry.rva) + " length " + std::to_string(entry.length) + " is outside moduleSize " +
 				      std::to_string(attach.moduleSize));
 				ok = false;
 				continue;
@@ -353,7 +374,7 @@ bool ManifestStoreImpl::verify(const internal::AttachSnapshot& attach, const std
 			SIZE_T read = 0;
 			if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(attach.moduleBase + entry.rva), bytes.data(), bytes.size(), &read) ||
 			    read != bytes.size()) {
-				error(where + "image bytes are not readable");
+				error(entry.section, entry.name, "unreadable", "image bytes are not readable");
 				ok = false;
 				continue;
 			}
@@ -361,7 +382,7 @@ bool ManifestStoreImpl::verify(const internal::AttachSnapshot& attach, const std
 			internal::applyMask(bytes, entry.mask, masked);
 			const std::string actual = sha256Hex(masked.data(), masked.size());
 			if (actual != entry.sha256) {
-				error(where + "hash mismatch (section " + entry.section + ", expected " + entry.sha256 + ", actual " + actual + ")");
+				error(entry.section, entry.name, "hash-mismatch", "expected " + entry.sha256 + " actual " + actual);
 				ok = false;
 			}
 		}
@@ -399,11 +420,11 @@ ManifestState ManifestStoreImpl::load(const internal::AttachSnapshot& attach) no
 		host_.log(OL_LOG_INFO, "manifest", line);
 	}
 	catch (const std::exception& failure) {
-		error(std::string("OL-MANIFEST-INTERNAL ") + failure.what());
+		error({}, {}, "internal", failure.what());
 		refuse("manifest loader failed");
 	}
 	catch (...) {
-		error("OL-MANIFEST-INTERNAL unknown failure");
+		error({}, {}, "internal", "unknown failure");
 		refuse("manifest loader failed");
 	}
 	return state_;

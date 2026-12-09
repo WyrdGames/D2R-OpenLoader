@@ -12,7 +12,7 @@ endif()
 
 if(NOT TARGET D2RLPluginAbi5)
   add_library(D2RLPluginAbi5 INTERFACE)
-  target_include_directories(D2RLPluginAbi5 INTERFACE
+  target_include_directories(D2RLPluginAbi5 SYSTEM INTERFACE
     "${PROJECT_SOURCE_DIR}/third_party/d2rl_pluginsdk/abi5/include")
   target_compile_features(D2RLPluginAbi5 INTERFACE cxx_std_20)
 endif()
@@ -26,7 +26,6 @@ add_library(openloader::compat_abi5 ALIAS ol_compat_abi5)
 target_include_directories(ol_compat_abi5 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(ol_compat_abi5 PUBLIC ol_compat_abi4 PRIVATE D2RLPluginAbi5)
 target_compile_features(ol_compat_abi5 PUBLIC cxx_std_20)
-set_target_properties(ol_compat_abi5 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 if(MSVC)
   target_compile_options(ol_compat_abi5 PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Brepro /Zc:__cplusplus)
 endif()

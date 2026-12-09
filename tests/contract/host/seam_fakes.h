@@ -190,7 +190,23 @@ public:
 		out = it->second;
 		return true;
 	}
-	void resetSession() noexcept override {}
+	void resetSession() noexcept override { once.reset(); }
+	// As M-L7's RoutedAdapter: the binding, then the seam's routing rule with the host's tables and log.
+	compat::QueryResult query(const void* ctx, uint32_t id, uint32_t version, const void** service) noexcept override {
+		if (service == nullptr) return compat::QueryResult::InvalidArgument;
+		*service = nullptr;
+		const auto it = bound.find(ctx);
+		if (it == bound.end()) return compat::QueryResult::OwnerInactive;
+		return compat::routeServiceQuery(source, once, &LogLine, log, ctx, it->second.pluginId, it->second.abi, id, version, service);
+	}
+	compat::ServiceTableSource* source = nullptr;
+	internal::HostServices*     log    = nullptr;
+	compat::UnsupportedLogOnce  once;
+
+private:
+	static void LogLine(void* user, const char* line) noexcept {
+		static_cast<internal::HostServices*>(user)->log(OL_LOG_WARN, "compat", line);
+	}
 };
 
 }
