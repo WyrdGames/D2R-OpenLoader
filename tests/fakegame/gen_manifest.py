@@ -3,18 +3,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import struct
 import sys
 from pathlib import Path
 
 MACHINE_AMD64 = 0x8664
 PE32_PLUS_MAGIC = 0x020B
-SITES = (
-    ("site_frame", True),
-    ("site_ui", False),
-    ("site_create", False),
-    ("site_destroy", False),
-)
+SECTION_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def rva_to_offset(rva: int, size_of_headers: int, sections: list[tuple[int, int, int, int]], file_len: int) -> int:
@@ -87,41 +84,82 @@ def parse_exports(data: bytes) -> tuple[dict[str, int], int, list[tuple[int, int
     return exports, size_of_headers, sections
 
 
+def read_site_lists(sites_dir: Path) -> dict[str, list[str]]:
+    """One section per sites/<section>/sites.list: the exported function names the section's manifest covers."""
+    sections: dict[str, list[str]] = {}
+    owner: dict[str, str] = {}
+    for list_file in sorted(sites_dir.glob("*/sites.list")):
+        section = list_file.parent.name
+        if not SECTION_RE.fullmatch(section):
+            raise SystemExit(f"gen_manifest: bad section name {section!r}")
+        names = []
+        for raw in list_file.read_text(encoding="utf-8").splitlines():
+            name = raw.split("#", 1)[0].strip()
+            if not name:
+                continue
+            if not NAME_RE.fullmatch(name):
+                raise SystemExit(f"gen_manifest: bad site name {name!r} in {list_file}")
+            if name in owner:
+                raise SystemExit(f"gen_manifest: site {name!r} is in sections {owner[name]!r} and {section!r}")
+            owner[name] = section
+            names.append(name)
+        sections[section] = names
+    if not sections:
+        raise SystemExit(f"gen_manifest: no sites.list under {sites_dir}")
+    return sections
+
+
+def header_fields(data: bytes) -> tuple[int, int]:
+    (pe_off,) = struct.unpack_from("<I", data, 0x3C)
+    (stamp,) = struct.unpack_from("<I", data, pe_off + 8)
+    (size_of_image,) = struct.unpack_from("<I", data, pe_off + 24 + 56)
+    return stamp, size_of_image
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate fakegame manifest from a built PE64.")
+    parser = argparse.ArgumentParser(description="Generate schema-v2 fakegame manifest sections from a built PE64.")
     parser.add_argument("pe_path", type=Path)
-    parser.add_argument("output_path", type=Path)
+    parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--sites-dir", type=Path, default=Path(__file__).resolve().parent / "sites")
     parser.add_argument("--image-key", default="fakegame-phase0-x64")
     parser.add_argument("--length", type=int, default=24)
+    parser.add_argument("--no-pin-image-hash", action="store_true", help="omit [image] sha256 (the host's imageHash)")
+    parser.add_argument("--no-build", action="store_true", help="omit the advisory [build] table")
     args = parser.parse_args()
 
     data = args.pe_path.read_bytes()
     exports, size_of_headers, sections = parse_exports(data)
+    image_sha = hashlib.sha256(data).hexdigest()
+    stamp, size_of_image = header_fields(data)
 
-    lines = [
-        "schema_version = 1",
-        f'image_key = "{args.image_key}"',
-    ]
-    for name, hook in SITES:
-        if name not in exports:
-            raise SystemExit(f"gen_manifest: missing export {name!r} in {args.pe_path}")
-        rva = exports[name]
-        off = rva_to_offset(rva, size_of_headers, sections, len(data))
-        if off + args.length > len(data):
-            raise SystemExit(f"gen_manifest: export {name!r} truncated in {args.pe_path}")
-        digest = hashlib.sha256(data[off:off + args.length]).hexdigest()
-        lines.extend([
-            "",
-            "[[sites]]",
-            f'name = "{name}"',
-            f"rva = 0x{rva:08X}",
-            f"length = {args.length}",
-            f'sha256 = "{digest}"',
-            f"hook = {'true' if hook else 'false'}",
-        ])
-
-    args.output_path.parent.mkdir(parents=True, exist_ok=True)
-    args.output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    for stale in args.output_dir.glob("*.toml"):
+        stale.unlink()
+    for section, names in read_site_lists(args.sites_dir).items():
+        lines = ["schema_version = 2", "", "[image]", f'key = "{args.image_key}"']
+        if not args.no_pin_image_hash:
+            lines.append(f'sha256 = "{image_sha}"')
+        if not args.no_build:
+            lines += ["", "[build]", f"time_date_stamp = 0x{stamp:08X}", f"size_of_image = 0x{size_of_image:08X}"]
+        for name in names:
+            if name not in exports:
+                raise SystemExit(f"gen_manifest: missing export {name!r} in {args.pe_path}")
+            rva = exports[name]
+            off = rva_to_offset(rva, size_of_headers, sections, len(data))
+            if off + args.length > len(data):
+                raise SystemExit(f"gen_manifest: export {name!r} truncated in {args.pe_path}")
+            digest = hashlib.sha256(data[off:off + args.length]).hexdigest()
+            lines += [
+                "",
+                "[[entry]]",
+                f'name = "{name}"',
+                'side = "fakegame"',
+                'kind = "function"',
+                f"rva = 0x{rva:08X}",
+                f"length = {args.length}",
+                f'sha256 = "{digest}"',
+            ]
+        (args.output_dir / f"{section}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0
 
 

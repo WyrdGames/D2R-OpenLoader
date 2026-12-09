@@ -1,0 +1,248 @@
+#include "session.hpp"
+
+#include <openloader_boot/log_lines.hpp>
+#include <openloader_boot/stats.hpp>
+#include <openloader_internal/attach_contract.h>
+#include <openloader_internal/plugin_host.h>
+#include <openloader_internal/thread_queue.h>
+
+#include <atomic>
+#include <mutex>
+#include <utility>
+
+namespace openloader::attach {
+
+namespace {
+
+std::mutex g_lifecycleMutex;
+std::unique_ptr<Session> g_owner;
+std::atomic<Session*> g_active{nullptr};
+std::atomic<CallbackDispatcher*> g_dispatcher{nullptr};
+
+void OL_CALL onFrame(uint64_t frameIndex) noexcept {
+    if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->frame(frameIndex);
+}
+void OL_CALL onUiFrame(uint64_t frameIndex) noexcept {
+    if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->uiFrame(frameIndex);
+}
+void OL_CALL onGameCreate(uint32_t sessionId) noexcept {
+    if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->gameCreate(sessionId);
+}
+void OL_CALL onGameDestroy(uint32_t sessionId) noexcept {
+    if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->gameDestroy(sessionId);
+}
+void OL_CALL onShutdown() noexcept {
+    if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->shutdown();
+}
+
+} // namespace
+
+Session::Session(const ol_host_attach_info& info, const ol_host_services& services)
+    : imageKey(internal::cstrView(info.imageKey)),
+      imageHash(internal::cstrView(info.imageHash)),
+      manifestPath(internal::cstrView(info.manifestPath)),
+      configPath(internal::cstrView(info.configPath)),
+      pluginDir(internal::cstrView(info.pluginDir)),
+      hostServices(internal::snapshotServices(services)) {
+    snapshot.interfaceVersion = info.interfaceVersion;
+    snapshot.hostInfoSize = info.structSize;
+    snapshot.hostServicesSize = services.structSize;
+    snapshot.moduleBase = reinterpret_cast<uintptr_t>(info.moduleBase);
+    snapshot.moduleSize = info.moduleSize;
+    snapshot.imageKey = imageKey;
+    snapshot.imageHash = imageHash;
+    snapshot.manifestPath = manifestPath;
+    snapshot.configPath = configPath;
+    snapshot.pluginDir = pluginDir;
+}
+
+Session* activeSession() noexcept {
+    return g_active.load(std::memory_order_acquire);
+}
+
+int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
+    using internal::Availability;
+    using internal::Capability;
+    try {
+        boot::sessionStats().reset();
+        const auto supplied = [this](Capability capability, bool present, const char* detail) {
+            registry.setCapability(capability, present ? Availability::Available : Availability::NotSupplied, detail);
+        };
+        supplied(Capability::HostLog, hostServices.logSink != nullptr, "host log sink");
+        supplied(Capability::HostPostToGameThread, hostServices.postToGameThread != nullptr, "host game-thread post");
+        supplied(Capability::HostVfsRead, hostServices.vfsRead != nullptr, "host virtual file system");
+        supplied(Capability::ImageHash, !imageHash.empty(), "host image hash");
+
+        compose::ComposeContext ctx = context();
+        const auto fail = [this](const char* phase, const char* lane) noexcept {
+            if (boot != nullptr) {
+                try {
+                    const boot::lines::Line line = std::move(boot::lines::Line(boot::lines::kAttachFailed).kv("status", static_cast<int32_t>(OL_ERR_INTERNAL)).kv("step", phase).kv("lane", lane));
+                    boot->services().log(OL_LOG_ERROR, boot::lines::kSubsystemAttach, line.c_str());
+                } catch (...) {
+                }
+            }
+            rollback();
+            return static_cast<int32_t>(OL_ERR_INTERNAL);
+        };
+
+        for (const compose::ComposeStep& step : compose::kComposeOrder) {
+            if (step.compose(ctx) != OL_OK) {
+                return fail("compose", step.name);
+            }
+            ++composed_;
+        }
+        for (const compose::ComposeStep& step : compose::kComposeOrder) {
+            if (step.link(ctx) != OL_OK) {
+                return fail("link", step.name);
+            }
+            ++linked_;
+        }
+
+        auto* manifest = registry.findAs<internal::ManifestStore>();
+        if (manifest == nullptr) {
+            return fail("manifest", "runtime");
+        }
+        boot->afterManifestLoad(manifest->load(snapshot));
+        boot->installAttachHooks();
+
+        size_t plugins = 0;
+        if (auto* host = registry.findAs<internal::PluginHost>()) {
+            if (host->loadAll() != OL_OK) {
+                return fail("plugins", "host");
+            }
+            pluginsLoaded_ = true;
+            plugins = host->loadedCount();
+        }
+        boot->signalReady(plugins);
+
+        internal::writeCallbacks(outCallbacks, coreCallbacks());
+        g_dispatcher.store(dispatcher.get(), std::memory_order_release);
+        boot::sessionStats().attached.store(1);
+        return OL_OK;
+    } catch (...) {
+        rollback();
+        return OL_ERR_INTERNAL;
+    }
+}
+
+void Session::rollback() noexcept {
+    g_dispatcher.store(nullptr, std::memory_order_release);
+    boot::sessionStats().attached.store(0);
+    try {
+        if (auto* host = registry.findAs<internal::PluginHost>(); host != nullptr && pluginsLoaded_) {
+            host->unloadAll();
+        }
+        pluginsLoaded_ = false;
+        if (auto* queues = registry.findAs<internal::ThreadQueues>()) {
+            queues->shutdown();
+        }
+        if (boot != nullptr) {
+            boot->removeAttachHooks();
+            boot->removeReadyFile();
+        }
+    } catch (...) {
+    }
+    compose::ComposeContext ctx = context();
+    for (size_t i = linked_; i > 0; --i) {
+        compose::kComposeOrder[i - 1].unlink(ctx);
+    }
+    linked_ = 0;
+    for (size_t i = composed_; i > 0; --i) {
+        compose::kComposeOrder[i - 1].decompose(ctx);
+    }
+    composed_ = 0;
+}
+
+int32_t Session::stop() noexcept {
+    g_dispatcher.store(nullptr, std::memory_order_release);
+    int32_t status = OL_OK;
+    try {
+        if (dispatcher != nullptr) {
+            dispatcher->shutdown();
+        }
+        if (auto* host = registry.findAs<internal::PluginHost>(); host != nullptr && pluginsLoaded_) {
+            host->unloadAll();
+        }
+        pluginsLoaded_ = false;
+        if (auto* queues = registry.findAs<internal::ThreadQueues>()) {
+            queues->shutdown();
+        }
+        if (boot != nullptr) {
+            const uint32_t removed = boot->attachHooksInstalled();
+            boot->removeAttachHooks();
+            boot->removeReadyFile();
+            boot->logDetached(removed);
+        }
+    } catch (...) {
+        status = OL_ERR_INTERNAL;
+    }
+    compose::ComposeContext ctx = context();
+    for (size_t i = linked_; i > 0; --i) {
+        compose::kComposeOrder[i - 1].unlink(ctx);
+    }
+    linked_ = 0;
+    for (size_t i = composed_; i > 0; --i) {
+        compose::kComposeOrder[i - 1].decompose(ctx);
+    }
+    composed_ = 0;
+    boot::sessionStats().attached.store(0);
+    return status;
+}
+
+ol_core_callbacks coreCallbacks() noexcept {
+    ol_core_callbacks callbacks{};
+    callbacks.structSize = OL_CORE_CALLBACKS_V1_SIZE;
+    callbacks.onFrame = &onFrame;
+    callbacks.onUiFrame = &onUiFrame;
+    callbacks.onGameCreate = &onGameCreate;
+    callbacks.onGameDestroy = &onGameDestroy;
+    callbacks.onShutdown = &onShutdown;
+    return callbacks;
+}
+
+int32_t attachSession(const ol_host_attach_info* info, const ol_host_services* services, ol_core_callbacks* outCallbacks) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(g_lifecycleMutex);
+        const internal::AttachCheck check = internal::checkAttachInputs(info, services, outCallbacks);
+        if (check.status != OL_OK) {
+            internal::clearCallbacks(outCallbacks);
+            return check.status;
+        }
+        if (g_owner != nullptr) {
+            internal::clearCallbacks(outCallbacks);
+            return OL_ERR_ALREADY_ATTACHED;
+        }
+        g_owner = std::make_unique<Session>(*info, *services);
+        g_active.store(g_owner.get(), std::memory_order_release);
+        const int32_t status = g_owner->start(*outCallbacks);
+        if (status != OL_OK) {
+            internal::clearCallbacks(outCallbacks);
+            g_active.store(nullptr, std::memory_order_release);
+            g_owner.reset();
+        }
+        return status;
+    } catch (...) {
+        g_active.store(nullptr, std::memory_order_release);
+        g_owner.reset();
+        internal::clearCallbacks(outCallbacks);
+        return OL_ERR_INTERNAL;
+    }
+}
+
+int32_t detachSession() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(g_lifecycleMutex);
+        if (g_owner == nullptr) {
+            return OL_ERR_NOT_ATTACHED;
+        }
+        const int32_t status = g_owner->stop();
+        g_active.store(nullptr, std::memory_order_release);
+        g_owner.reset();
+        return status;
+    } catch (...) {
+        return OL_ERR_INTERNAL;
+    }
+}
+
+} // namespace openloader::attach

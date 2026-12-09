@@ -1,0 +1,10 @@
+# OpenLoader.toml the ATTACH tests pass to ol_fakehost.exe.
+[core]
+log_level = "info"
+enable_hooks = true
+
+[boot]
+attach_hooks = ["site_frame"]
+
+[diagnostics]
+probes = true

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -130,27 +131,30 @@ def cmd_inspect(args: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
-def make_corrupted_manifest(src: Path) -> Path:
-    text = src.read_text(encoding="utf-8")
+def make_corrupted_manifest(src: Path, target: str) -> Path:
+    """Copy of the manifest (file or section directory) with one sha256 digit flipped.
 
-    def flip_first_hex(match: re.Match[str]) -> str:
-        first = match.group(1)
-        replacement = "f" if first.lower() == "0" else "0"
-        return f'sha256 = "{replacement}'
+    target "entry" flips the first [[entry]] hash; "image" flips the [image] sha256 pin."""
+    work = Path(tempfile.mkdtemp(prefix="bad-hash-", dir=str(src.parent)))
+    files = sorted(src.glob("*.toml")) if src.is_dir() else [src]
+    for file in files:
+        shutil.copy2(file, work / file.name)
+    pattern = r'(\[\[entry\]\][^\[]*?sha256 = ")([0-9a-f])' if target == "entry" else r'(\[image\][^\[]*?sha256 = ")([0-9a-f])'
+    for file in sorted(work.glob("*.toml")):
+        text = file.read_text(encoding="utf-8")
+        mutated, count = re.subn(pattern, lambda m: m.group(1) + ("f" if m.group(2) == "0" else "0"), text, count=1, flags=re.S)
+        if count == 1:
+            file.write_text(mutated, encoding="utf-8")
+            return work if src.is_dir() else file
+    shutil.rmtree(work, ignore_errors=True)
+    raise RuntimeError(f"unable to corrupt the {target} sha256 in manifest {src}")
 
-    mutated, count = re.subn(r'sha256 = "([0-9a-fA-F])', flip_first_hex, text, count=1)
-    if count != 1 or mutated == text:
-        raise RuntimeError(f"unable to corrupt sha256 in manifest {src}")
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".toml",
-        prefix="bad-hash-",
-        dir=str(src.parent),
-        encoding="utf-8",
-        delete=False,
-    ) as tmp:
-        tmp.write(mutated)
-        return Path(tmp.name)
+
+def cmd_exec(args: argparse.Namespace, env: dict[str, str]) -> int:
+    exe = Path(args.exe).resolve()
+    proc = run_guest([to_guest_path(exe)] + list(args.exe_args), exe.parent, env)
+    sys.stdout.write(proc.stdout)
+    return proc.returncode
 
 
 def cmd_attach(args: argparse.Namespace, env: dict[str, str]) -> int:
@@ -159,7 +163,7 @@ def cmd_attach(args: argparse.Namespace, env: dict[str, str]) -> int:
     temp_manifest: Path | None = None
     try:
         if args.corrupt_manifest:
-            temp_manifest = make_corrupted_manifest(manifest)
+            temp_manifest = make_corrupted_manifest(manifest, args.corrupt_manifest)
             manifest = temp_manifest
         cmd = [
             to_guest_path(exe),
@@ -175,7 +179,10 @@ def cmd_attach(args: argparse.Namespace, env: dict[str, str]) -> int:
         return proc.returncode
     finally:
         if temp_manifest is not None:
-            temp_manifest.unlink(missing_ok=True)
+            if temp_manifest.is_dir():
+                shutil.rmtree(temp_manifest, ignore_errors=True)
+            else:
+                temp_manifest.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -199,11 +206,18 @@ def main() -> int:
     p_att.add_argument("--config", required=True)
     p_att.add_argument("--mode", required=True)
     p_att.add_argument("--image-key", default="fakegame-phase0-x64")
-    p_att.add_argument("--corrupt-manifest", action="store_true")
+    p_att.add_argument("--corrupt-manifest", choices=("entry", "image"))
     p_att.add_argument("--wine-prefix", type=Path)
+
+    p_exec = sub.add_parser("exec", help="run a guest executable (contract tests) with the shared wine prefix")
+    p_exec.add_argument("--exe", required=True)
+    p_exec.add_argument("--wine-prefix", type=Path)
+    p_exec.add_argument("exe_args", nargs="*")
 
     args = parser.parse_args()
     env = prepare_env(args.wine_prefix)
+    if args.kind == "exec":
+        return cmd_exec(args, env)
     if args.kind == "fakegame":
         return cmd_fakegame(args, env)
     if args.kind == "inspect":

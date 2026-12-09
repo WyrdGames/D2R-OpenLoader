@@ -1,0 +1,470 @@
+// Contract tests of core/attach against doubles of the Runtime, Host and Compat lanes.
+
+#include "support/helpers.hpp"
+
+#include <openloader_internal/attach_contract.h>
+
+#include <atomic>
+#include <chrono>
+#include <new>
+#include <thread>
+
+using namespace contract;
+
+namespace {
+
+std::atomic<long> g_failAfter{-1};
+
+void* allocate(size_t size, bool nothrowForm) {
+    if (g_noFail == 0) {
+        long left = g_failAfter.load();
+        while (left >= 0 && !g_failAfter.compare_exchange_weak(left, left == 0 ? -2 : left - 1)) {
+        }
+        if (left == 0) {
+            if (nothrowForm) return nullptr;
+            throw std::bad_alloc();
+        }
+    }
+    void* memory = std::malloc(size == 0 ? 1 : size);
+    if (memory == nullptr && !nothrowForm) throw std::bad_alloc();
+    return memory;
+}
+
+void reset() { resetDoubles(); }
+
+void expectRefused(FakeHost& host, int32_t status, const char* what) {
+    events().clear();
+    poisonCallbacks(host.callbacks);
+    const int32_t rc = ol_host_attach(&host.info, &host.services, &host.callbacks);
+    if (rc != status) {
+        throw TestFailure{std::string(what) + ": status " + std::to_string(rc) + " != " + std::to_string(status)};
+    }
+    CHECK(allCallbacksNull(host.callbacks));
+    CHECK_EQ(events().count("compose"), 0);
+    CHECK_EQ(events().count("log:"), 0);
+    CHECK_EQ(readStats().attached, 0u);
+}
+
+void interfaceVersion() { CHECK_EQ(ol_host_get_interface_version(), 1u); }
+
+void lifecycle() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    CHECK(allCallbacksSet(host.callbacks));
+    CHECK_EQ(host.callbacks.structSize, OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK_EQ(readStats().attached, 1u);
+    CHECK(ordered("compose runtime", "compose host"));
+    CHECK(ordered("compose host", "compose compat"));
+    CHECK(ordered("compose compat", "link runtime"));
+    CHECK(ordered("link compat", "manifest.load"));
+    CHECK(ordered("manifest.load", "plugins.loadAll"));
+    CHECK(ordered("plugins.loadAll", "log:OL-READY"));
+
+    FakeHost second;
+    events().clear();
+    poisonCallbacks(second.callbacks);
+    CHECK_EQ(ol_host_attach(&second.info, &second.services, &second.callbacks), OL_ERR_ALREADY_ATTACHED);
+    CHECK(allCallbacksNull(second.callbacks));
+    CHECK_EQ(events().count("compose"), 0);
+
+    events().clear();
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    CHECK_EQ(readStats().attached, 0u);
+    CHECK(ordered("plugins.unloadAll", "queues.shutdown"));
+    CHECK(ordered("queues.shutdown", "unlink compat"));
+    CHECK(ordered("unlink compat", "unlink host"));
+    CHECK(ordered("unlink host", "unlink runtime"));
+    CHECK(ordered("unlink runtime", "decompose compat"));
+    CHECK(ordered("decompose compat", "decompose host"));
+    CHECK(ordered("decompose host", "decompose runtime"));
+    CHECK_EQ(ol_host_detach(), OL_ERR_NOT_ATTACHED);
+
+    FakeHost again;
+    CHECK_EQ(again.attach(), OL_OK);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+}
+
+void badInputsRefused() {
+    FakeHost host;
+    host.refresh();
+    const ol_host_attach_info goodInfo = host.info;
+    const ol_host_services goodServices = host.services;
+
+    host.info = goodInfo;
+    events().clear();
+    CHECK_EQ(ol_host_attach(nullptr, &host.services, &host.callbacks), OL_ERR_INVALID_ARG);
+    CHECK_EQ(ol_host_attach(&host.info, nullptr, &host.callbacks), OL_ERR_INVALID_ARG);
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, nullptr), OL_ERR_INVALID_ARG);
+
+    const auto withInfo = [&](auto change, int32_t status, const char* what) {
+        host.refresh();
+        change(host.info);
+        expectRefused(host, status, what);
+    };
+    withInfo([](ol_host_attach_info& i) { i.structSize = OL_HOST_ATTACH_INFO_V1_SIZE - 8; }, OL_ERR_BAD_STRUCT_SIZE, "info size");
+    withInfo([](ol_host_attach_info& i) { i.interfaceVersion = 0; }, OL_ERR_UNSUPPORTED_VERSION, "version 0");
+    withInfo([](ol_host_attach_info& i) { i.interfaceVersion = 2; }, OL_ERR_UNSUPPORTED_VERSION, "version 2");
+    withInfo([](ol_host_attach_info& i) { i.moduleBase = nullptr; }, OL_ERR_INVALID_ARG, "base");
+    withInfo([](ol_host_attach_info& i) { i.moduleSize = 0; }, OL_ERR_INVALID_ARG, "size");
+    withInfo([](ol_host_attach_info& i) { i.moduleBase = reinterpret_cast<void*>(UINTPTR_MAX - 8); i.moduleSize = 64; }, OL_ERR_INVALID_ARG, "overflow");
+    withInfo([](ol_host_attach_info& i) { i.imageKey = nullptr; }, OL_ERR_INVALID_ARG, "null key");
+    withInfo([](ol_host_attach_info& i) { i.imageKey = "bad key"; }, OL_ERR_INVALID_ARG, "key charset");
+    withInfo([](ol_host_attach_info& i) { i.manifestPath = ""; }, OL_ERR_INVALID_ARG, "manifest path");
+    withInfo([](ol_host_attach_info& i) { i.imageHash = "NOT-A-SHA256"; }, OL_ERR_INVALID_ARG, "hash shape");
+    withInfo([](ol_host_attach_info& i) { i.imageHash = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"; }, OL_ERR_INVALID_ARG, "upper-case hash");
+
+    host.refresh();
+    host.services.structSize = 4;
+    expectRefused(host, OL_ERR_BAD_STRUCT_SIZE, "services size");
+    host.refresh();
+    host.services.reserved = 1;
+    expectRefused(host, OL_ERR_INVALID_ARG, "services reserved");
+    host.refresh();
+    host.callbacks.structSize = 0;
+    events().clear();
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_ERR_BAD_STRUCT_SIZE);
+    CHECK_EQ(events().count("compose"), 0);
+
+    (void)goodServices;
+    CHECK_EQ(host.attach(), OL_OK); // a refused attach leaves no state: a valid one works
+}
+
+void grownStructs() {
+    FakeHost host;
+    host.refresh();
+    struct GrownInfo { ol_host_attach_info v1; const char* future; } info{host.info, "future"};
+    struct GrownServices { ol_host_services v1; void* future; } services{host.services, &host};
+    struct GrownCallbacks { ol_core_callbacks v1; uint64_t sentinel; } callbacks{host.callbacks, 0x1122334455667788ull};
+    info.v1.structSize = sizeof(info);
+    services.v1.structSize = sizeof(services);
+    callbacks.v1.structSize = sizeof(callbacks);
+    CHECK_EQ(ol_host_attach(&info.v1, &services.v1, &callbacks.v1), OL_OK);
+    CHECK_EQ(callbacks.v1.structSize, OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK_EQ(callbacks.sentinel, 0x1122334455667788ull);
+    CHECK(allCallbacksSet(callbacks.v1));
+    CHECK(capturedServices()->hasLogSink());
+    CHECK_EQ(capturedSnapshot()->hostInfoSize, static_cast<uint32_t>(sizeof(GrownInfo)));
+    CHECK_EQ(capturedSnapshot()->hostServicesSize, static_cast<uint32_t>(sizeof(GrownServices)));
+}
+
+void nullServicesAreUnavailable() {
+    FakeHost host;
+    host.refresh();
+    host.services.logSink = nullptr;
+    host.services.postToGameThread = nullptr;
+    host.services.vfsRead = nullptr;
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_OK);
+    CHECK(!capturedServices()->hasLogSink());
+    CHECK(!capturedServices()->hasPostToGameThread());
+    CHECK(!capturedServices()->hasVfsRead());
+    CHECK_EQ(capturedServices()->postToGameThread(nullptr, nullptr), OL_ERR_UNAVAILABLE);
+    size_t read = 0;
+    char buffer[8];
+    CHECK_EQ(capturedServices()->vfsRead("virtual/probe.txt", buffer, sizeof(buffer), &read), OL_ERR_UNAVAILABLE);
+    CHECK_EQ(capturedRegistry()->capability(openloader::internal::Capability::HostLog), openloader::internal::Availability::NotSupplied);
+    CHECK_EQ(host.logCalls.load(), 0);
+}
+
+void stringsAreCopied() {
+    FakeHost host;
+    host.configPath = "conf\xC3\xA9/OpenLoader.toml"; // UTF-8 "é"
+    host.imageHash = std::string(64, 'a');
+    CHECK_EQ(host.attach(), OL_OK);
+    host.imageKey.assign(host.imageKey.size(), 'x');
+    host.manifestPath.assign(host.manifestPath.size(), 'x');
+    host.configPath.assign(host.configPath.size(), 'x');
+    host.pluginDir.assign(host.pluginDir.size(), 'x');
+    host.imageHash.assign(64, 'b');
+    std::memset(&host.services, 0, sizeof(host.services));
+    const auto& snapshot = *capturedSnapshot();
+    CHECK(snapshot.imageKey == "fakegame-test-x64");
+    CHECK(snapshot.manifestPath == "manifest-dir");
+    CHECK(snapshot.configPath == "conf\xC3\xA9/OpenLoader.toml");
+    CHECK(snapshot.pluginDir == "plugins");
+    CHECK(snapshot.imageHash == std::string(64, 'a'));
+    CHECK_EQ(capturedRegistry()->capability(openloader::internal::Capability::ImageHash), openloader::internal::Availability::Available);
+    capturedServices()->log(OL_LOG_ERROR, "test", "after-free");
+    CHECK(events().find("log:after-free") >= 0);
+}
+
+void imageNeverRead() {
+    FakeHost host; // moduleBase is reserved, never committed: a read faults
+    host.moduleSize = 0x4000;
+    CHECK_EQ(host.attach(), OL_OK);
+    host.callbacks.onFrame(0);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+}
+
+void composeFailuresRollBack() {
+    for (int lane = 1; lane <= 3; ++lane) {
+        FakeHost host;
+        resetDoubles();
+        cfg().failComposeAt = lane;
+        poisonCallbacks(host.callbacks);
+        host.refresh();
+        poisonCallbacks(host.callbacks);
+        CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_ERR_INTERNAL);
+        CHECK(allCallbacksNull(host.callbacks));
+        CHECK_EQ(readStats().attached, 0u);
+        CHECK_EQ(events().count("log:OL-READY"), 0);
+        CHECK_EQ(events().count("manifest.load"), 0);
+        CHECK_EQ(events().count("decompose runtime"), lane >= 2 ? 1 : 0);
+        CHECK_EQ(events().count("decompose host"), lane >= 3 ? 1 : 0);
+        CHECK_EQ(events().count("decompose compat"), 0);
+        resetDoubles();
+        CHECK_EQ(host.attach(), OL_OK);
+        CHECK_EQ(ol_host_detach(), OL_OK);
+    }
+}
+
+void linkFailuresRollBack() {
+    for (int lane = 1; lane <= 3; ++lane) {
+        FakeHost host;
+        resetDoubles();
+        cfg().failLinkAt = lane;
+        host.refresh();
+        poisonCallbacks(host.callbacks);
+        CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_ERR_INTERNAL);
+        CHECK(allCallbacksNull(host.callbacks));
+        CHECK_EQ(events().count("manifest.load"), 0);
+        CHECK_EQ(events().count("unlink runtime"), lane >= 2 ? 1 : 0);
+        CHECK_EQ(events().count("unlink compat"), 0);
+        CHECK_EQ(events().count("decompose compat"), 1);
+        CHECK(ordered("decompose compat", "decompose host"));
+        CHECK(ordered("decompose host", "decompose runtime"));
+        CHECK_EQ(readStats().attached, 0u);
+        resetDoubles();
+        CHECK_EQ(host.attach(), OL_OK);
+        CHECK_EQ(ol_host_detach(), OL_OK);
+    }
+}
+
+void pluginHostFailureRollsBack() {
+    FakeHost host;
+    cfg().pluginLoadStatus = OL_ERR_INTERNAL;
+    host.refresh();
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_ERR_INTERNAL);
+    CHECK(allCallbacksNull(host.callbacks));
+    CHECK_EQ(events().count("log:OL-READY"), 0);
+    CHECK(events().find("log:OL-ATTACH-FAILED status=-6 step=plugins lane=host") >= 0);
+    CHECK_EQ(events().count("decompose runtime"), 1);
+}
+
+// Every allocation of the attach path fails once: the result is OL_OK or OL_ERR_INTERNAL, a failure leaves no state behind.
+void allocationFailureSweep() {
+    int failures = 0;
+    for (long n = 0; n < 4000; ++n) {
+        FakeHost host;
+        resetDoubles();
+        host.refresh();
+        poisonCallbacks(host.callbacks);
+        g_failAfter.store(n);
+        const int32_t rc = ol_host_attach(&host.info, &host.services, &host.callbacks);
+        const bool exhausted = g_failAfter.load() != -2;
+        g_failAfter.store(-1);
+        if (rc == OL_OK) {
+            CHECK(allCallbacksSet(host.callbacks));
+            CHECK_EQ(ol_host_detach(), OL_OK);
+        } else {
+            ++failures;
+            CHECK_EQ(rc, OL_ERR_INTERNAL);
+            CHECK(allCallbacksNull(host.callbacks));
+            CHECK_EQ(readStats().attached, 0u);
+            CHECK_EQ(ol_host_detach(), OL_ERR_NOT_ATTACHED);
+        }
+        if (exhausted) {
+            break;
+        }
+    }
+    CHECK(failures > 0);
+    FakeHost host;
+    resetDoubles();
+    CHECK_EQ(host.attach(), OL_OK);
+}
+
+void dispatchOrder() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    events().clear();
+    host.callbacks.onGameCreate(7);
+    host.callbacks.onFrame(3);
+    host.callbacks.onUiFrame(4);
+    host.callbacks.onGameDestroy(7);
+    CHECK(ordered("queues.enter game", "sink.create 7"));
+    CHECK(ordered("queues.enter game", "queues.drain game"));
+    CHECK(ordered("queues.drain game", "sink.frame 3"));
+    CHECK(ordered("queues.enter ui", "queues.drain ui"));
+    CHECK(ordered("queues.drain ui", "sink.ui 4"));
+    CHECK(events().find("sink.destroy 7") >= 0);
+    const ol_host_stats stats = readStats();
+    CHECK_EQ(stats.frameCount, 1u);
+    CHECK_EQ(stats.uiFrameCount, 1u);
+    CHECK_EQ(stats.gameCreateCount, 1u);
+    CHECK_EQ(stats.gameDestroyCount, 1u);
+    CHECK_EQ(capturedRegistry()->capability(openloader::internal::Capability::GameThread), openloader::internal::Availability::Available);
+    CHECK_EQ(capturedRegistry()->capability(openloader::internal::Capability::UiThread), openloader::internal::Availability::Available);
+}
+
+void shutdownOnce() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    CHECK(!capturedHub()->shutdownRequested());
+    host.callbacks.onShutdown();
+    host.callbacks.onShutdown();
+    CHECK(capturedHub()->shutdownRequested());
+    CHECK_EQ(events().count("sink.shutdown"), 1);
+    CHECK_EQ(readStats().shutdownCount, 1u);
+    struct Late final : openloader::internal::LifecycleSink {} late;
+    CHECK(!capturedHub()->addSink(late));
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    CHECK_EQ(events().count("sink.shutdown"), 1);
+}
+
+void detachRunsShutdownWhenHostDidNot() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    CHECK_EQ(events().count("sink.shutdown"), 1);
+    CHECK(ordered("sink.shutdown", "plugins.unloadAll"));
+    CHECK_EQ(readStats().shutdownCount, 1u);
+}
+
+void threadViolation() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    host.callbacks.onFrame(0); // this thread is the game thread
+    events().clear();
+    std::thread other([&] {
+        host.callbacks.onFrame(1);
+        host.callbacks.onGameCreate(1);
+        host.callbacks.onUiFrame(1); // the first UI callback latches this thread as the UI thread: allowed
+    });
+    other.join();
+    CHECK_EQ(events().count("log:OL-THREAD-VIOLATION game"), 1);
+    CHECK_EQ(events().count("sink.frame"), 0);
+    CHECK_EQ(events().count("sink.create"), 0);
+    CHECK_EQ(events().count("sink.ui 1"), 1);
+    CHECK_EQ(readStats().frameCount, 1u);
+}
+
+void hooksInstalledBeforeAttachReturns() {
+    FakeHost host;
+    host.configPath = tempFile("hooks.toml", "[boot]\nattach_hooks = [\"site_a\", \"site_b\"]\n");
+    CHECK_EQ(host.attach(), OL_OK);
+    events().add("attach.returned");
+    CHECK_EQ(hookCalls().size(), 2u);
+    CHECK_EQ(hookCalls()[0].site, std::string("site_a"));
+    CHECK(hookCalls()[0].attachPhaseOpen);
+    CHECK(hookCalls()[0].placement == openloader::internal::HookPlacement::Before);
+    CHECK_EQ(hookCalls()[0].ownerName, std::string("openloader-boot"));
+    CHECK(ordered("manifest.load", "hook.install site_a"));
+    CHECK(ordered("hook.install site_b", "plugins.loadAll"));
+    CHECK(ordered("hook.install site_b", "log:OL-READY"));
+    CHECK(ordered("log:OL-READY", "attach.returned"));
+    CHECK_EQ(readStats().hooksInstalled, 2u);
+    events().clear();
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    CHECK_EQ(events().count("hook.remove"), 2);
+    CHECK_EQ(readStats().hooksInstalled, 0u);
+}
+
+void refusedManifestInstallsNothing() {
+    FakeHost host;
+    host.configPath = tempFile("hooks2.toml", "[boot]\nattach_hooks = [\"site_a\"]\n");
+    cfg().manifestState = openloader::internal::ManifestState::Refused;
+    CHECK_EQ(host.attach(), OL_OK);
+    CHECK_EQ(hookCalls().size(), 0u);
+    CHECK_EQ(events().count("hook.install"), 0);
+    CHECK_EQ(readStats().manifestVerified, 0u);
+    CHECK_EQ(readStats().hooksInstalled, 0u);
+    CHECK(events().find("log:OL-MANIFEST state=refused sites=0 hooks=0") >= 0);
+}
+
+void hookFailureIsLoggedNotFatal() {
+    FakeHost host;
+    host.configPath = tempFile("hooks3.toml", "[boot]\nattach_hooks = [\"unknown_site\"]\n");
+    cfg().installStatus = openloader::internal::HookStatus::UnknownSite;
+    CHECK_EQ(host.attach(), OL_OK);
+    CHECK(events().find("log:OL-ATTACH-HOOK-FAILED site=unknown_site kind=counter status=unknown-site") >= 0);
+    CHECK(events().find("log:OL-READY") >= 0);
+    CHECK_EQ(readStats().hooksInstalled, 0u);
+}
+
+void statsStruct() {
+    CHECK_EQ(ol_host_get_stats(nullptr), OL_ERR_INVALID_ARG);
+    ol_host_stats small{};
+    small.structSize = OL_HOST_STATS_V1_SIZE - 4;
+    CHECK_EQ(ol_host_get_stats(&small), OL_ERR_BAD_STRUCT_SIZE);
+
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    host.callbacks.onFrame(0);
+    struct Grown { ol_host_stats v1; uint64_t tail; } grown{};
+    grown.v1.structSize = sizeof(grown);
+    grown.tail = 0xABCDEF;
+    CHECK_EQ(ol_host_get_stats(&grown.v1), OL_OK);
+    CHECK_EQ(grown.v1.structSize, static_cast<uint32_t>(sizeof(grown)));
+    CHECK_EQ(grown.tail, 0xABCDEFull);
+    CHECK_EQ(grown.v1.attached, 1u);
+    CHECK_EQ(grown.v1.frameCount, 1u);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    CHECK_EQ(readStats().attached, 0u);
+    CHECK_EQ(readStats().frameCount, 1u); // counters stay readable after detach
+    FakeHost fresh;
+    CHECK_EQ(fresh.attach(), OL_OK);
+    CHECK_EQ(readStats().frameCount, 0u); // and reset on the next attach
+}
+
+void detachWaitsForHostServiceCalls() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    host.sinkDelayMs = 400;
+    openloader::internal::HostServices* services = capturedServices();
+    std::thread worker([services] { services->log(OL_LOG_ERROR, "worker", "slow-call"); });
+    while (host.sinkActive.load() == 0) {
+        std::this_thread::yield();
+    }
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    const auto waited = std::chrono::steady_clock::now() - start;
+    CHECK_EQ(host.sinkActive.load(), 0); // no host service call is running once detach returned
+    CHECK(waited > std::chrono::milliseconds(150));
+    worker.join();
+}
+
+} // namespace
+
+void* operator new(size_t size) { return allocate(size, false); }
+void* operator new[](size_t size) { return allocate(size, false); }
+void* operator new(size_t size, const std::nothrow_t&) noexcept { return allocate(size, true); }
+void* operator new[](size_t size, const std::nothrow_t&) noexcept { return allocate(size, true); }
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete[](void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
+void operator delete[](void* memory, size_t) noexcept { std::free(memory); }
+
+int main(int argc, char** argv) {
+    const std::vector<Case> cases = {
+        {"interface_version", interfaceVersion},
+        {"lifecycle", lifecycle},
+        {"bad_inputs_refused", badInputsRefused},
+        {"grown_structs", grownStructs},
+        {"null_services_are_unavailable", nullServicesAreUnavailable},
+        {"strings_are_copied", stringsAreCopied},
+        {"image_never_read", imageNeverRead},
+        {"compose_failures_roll_back", composeFailuresRollBack},
+        {"link_failures_roll_back", linkFailuresRollBack},
+        {"plugin_host_failure_rolls_back", pluginHostFailureRollsBack},
+        {"allocation_failure_sweep", allocationFailureSweep},
+        {"dispatch_order", dispatchOrder},
+        {"shutdown_once", shutdownOnce},
+        {"detach_runs_shutdown_when_host_did_not", detachRunsShutdownWhenHostDidNot},
+        {"thread_violation", threadViolation},
+        {"hooks_installed_before_attach_returns", hooksInstalledBeforeAttachReturns},
+        {"refused_manifest_installs_nothing", refusedManifestInstallsNothing},
+        {"hook_failure_is_logged_not_fatal", hookFailureIsLoggedNotFatal},
+        {"stats_struct", statsStruct},
+        {"detach_waits_for_host_service_calls", detachWaitsForHostServiceCalls},
+    };
+    return runAll(cases, argc, argv, reset);
+}
