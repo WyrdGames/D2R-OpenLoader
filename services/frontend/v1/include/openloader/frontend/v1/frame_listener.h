@@ -31,7 +31,7 @@ public:
 
     void OnUiFrame(uint64_t frameIndex, int32_t viewportW, int32_t viewportH);
 
-    uint64_t FrameCount() const noexcept { return frameCount_; }
+    uint64_t FrameCount() const;
 
 private:
     mutable std::mutex  mutex_;

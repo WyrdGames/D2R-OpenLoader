@@ -186,6 +186,27 @@ ol_result InputService::RemoveHook(ol_plugin self, ol_input_hook hook) {
     return OL_OK;
 }
 
+void OL_CALL InputService::HotkeyTrampoline(uint32_t /*hotkeyId*/,
+                                           void* callbackData) OL_NOEXCEPT_TYPE {
+    const auto* thunk = static_cast<const HotkeyThunk*>(callbackData);
+    if (thunk == nullptr || thunk->service == nullptr) return;
+    thunk->service->FireHotkey(ol_hotkey{thunk->handle});
+}
+
+bool InputService::FireHotkey(ol_hotkey hotkey) {
+    ol_hotkey_fn callback = nullptr;
+    void* userData = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        auto* rec = FindHotkeyRecord(hotkey.value);
+        if (rec == nullptr || rec->callback == nullptr) return false;
+        callback = rec->callback;
+        userData = rec->userData;
+    }
+    callback(hotkey, userData);
+    return true;
+}
+
 ol_result InputService::RegisterHotkey(ol_plugin self,
                                         const ol_hotkey_desc* desc,
                                         ol_hotkey* outHotkey) {
@@ -194,23 +215,49 @@ ol_result InputService::RegisterHotkey(ol_plugin self,
     if (desc->name == nullptr || desc->callback == nullptr)
         return OL_ERR_INVALID_ARG;
 
-    std::lock_guard lock(mutex_);
-
-    for (const auto& h : hotkeys_) {
-        if (h.name == desc->name) return OL_ERR_CONFLICT;
+    // Reserve the record first (so a concurrent registration of the same name
+    // conflicts), then call the backend without the lock held: a backend may
+    // fire the hotkey or call back into the service from registerHotkey.
+    uint64_t h = 0;
+    HotkeyThunk* thunk = nullptr;
+    const ol_input_backend* backend = nullptr;
+    void* backendUserData = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        for (const auto& existing : hotkeys_) {
+            if (existing.name == desc->name) return OL_ERR_CONFLICT;
+        }
+        h = nextHotkey_++;
+        HotkeyRecord rec;
+        rec.handle = h;
+        rec.plugin = self.value;
+        rec.name = desc->name;
+        rec.key = desc->defaultKey;
+        rec.modifiers = desc->defaultModifiers;
+        rec.callback = desc->callback;
+        rec.userData = desc->userData;
+        rec.thunk = std::make_unique<HotkeyThunk>(HotkeyThunk{this, h});
+        thunk = rec.thunk.get();
+        hotkeys_.push_back(std::move(rec));
+        backend = backend_;
+        backendUserData = backendUserData_;
     }
 
-    uint32_t backendId = 0;
-    if (backend_ && backend_->registerHotkey) {
-        int32_t rc = backend_->registerHotkey(
-            desc->defaultKey, desc->defaultModifiers, nullptr, nullptr,
-            &backendId, backendUserData_);
-        if (rc != OL_OK) return rc;
+    if (backend && backend->registerHotkey) {
+        uint32_t backendId = 0;
+        int32_t rc = backend->registerHotkey(desc->defaultKey,
+                                             desc->defaultModifiers,
+                                             &InputService::HotkeyTrampoline,
+                                             thunk, &backendId, backendUserData);
+        std::lock_guard lock(mutex_);
+        if (rc != OL_OK) {
+            std::erase_if(hotkeys_,
+                          [h](const HotkeyRecord& r) { return r.handle == h; });
+            return rc;
+        }
+        if (auto* rec = FindHotkeyRecord(h)) rec->backendId = backendId;
     }
 
-    uint64_t h = nextHotkey_++;
-    hotkeys_.push_back({h, self.value, backendId, desc->name, desc->defaultKey,
-                        desc->defaultModifiers, desc->callback, desc->userData});
     outHotkey->value = h;
     return OL_OK;
 }

@@ -347,6 +347,120 @@ static void test_batch_all_or_nothing() {
     std::printf("PASS test_batch_all_or_nothing\n");
 }
 
+static std::string read_key_in(const ol_localization_api* api, ol_plugin self,
+                               const char* key, const char* locale) {
+    char buf[256];
+    size_t len = 0;
+    ol_result rc =
+        api->getStringByKey(self, key, locale, buf, sizeof(buf), &len);
+    if (OL_FAILED(rc)) return "<NOT_FOUND>";
+    return std::string(buf, len);
+}
+
+static ol_string_entry make_entry(const char* key, const char* locale,
+                                  const char* text, uint32_t flags = 0) {
+    ol_string_entry entry {};
+    entry.structSize = OL_STRING_ENTRY_V1_SIZE;
+    entry.flags = flags;
+    entry.key = key;
+    entry.locale = locale;
+    entry.text = text;
+    return entry;
+}
+
+static void test_multi_locale_lookup() {
+    LocalizationService svc;
+    svc.SetLocale("enUS");
+    auto* api = svc.Table();
+    ol_plugin p = make_plugin(1300);
+
+    // Same key, two locales, one batch: no conflict, one id.
+    ol_string_entry entries[2] = {make_entry("greet.hello", "enUS", "Hello"),
+                                  make_entry("greet.hello", "deDE", "Hallo")};
+    uint32_t ids[2] = {0, 0};
+    ol_string_batch batch = {};
+    CHECK_OK(api->registerStrings(p, entries, 2, ids, &batch));
+    CHECK(ids[0] != 0 && ids[0] == ids[1]);
+
+    CHECK(read_key_in(api, p, "greet.hello", "enUS") == "Hello");
+    CHECK(read_key_in(api, p, "greet.hello", "deDE") == "Hallo");
+    // NULL and "" = the current locale (enUS).
+    CHECK(read_key_in(api, p, "greet.hello", nullptr) == "Hello");
+    CHECK(read_key_in(api, p, "greet.hello", "") == "Hello");
+    // A locale with no text falls back to the key.
+    CHECK(read_key_in(api, p, "greet.hello", "frFR") == "greet.hello");
+
+    char buf[64];
+    size_t len = 0;
+    CHECK_OK(api->getString(p, ids[0], "deDE", buf, sizeof(buf), &len));
+    CHECK(std::string(buf, len) == "Hallo");
+
+    svc.SetLocale("deDE");
+    CHECK(read_key_in(api, p, "greet.hello", nullptr) == "Hallo");
+
+    // Same (key, locale) again without OVERRIDE conflicts; another locale does not.
+    ol_string_entry dup = make_entry("greet.hello", "deDE", "Servus");
+    ol_string_batch b2 = {};
+    CHECK_ERR(api->registerStrings(p, &dup, 1, nullptr, &b2), OL_ERR_CONFLICT);
+    ol_string_entry fr = make_entry("greet.hello", "frFR", "Bonjour");
+    ol_string_batch b3 = {};
+    CHECK_OK(api->registerStrings(p, &fr, 1, nullptr, &b3));
+    CHECK(read_key_in(api, p, "greet.hello", "frFR") == "Bonjour");
+
+    // An all-locale entry overlaps every locale.
+    ol_string_entry all = make_entry("greet.hello", nullptr, "Hi");
+    ol_string_batch b4 = {};
+    CHECK_ERR(api->registerStrings(p, &all, 1, nullptr, &b4), OL_ERR_CONFLICT);
+
+    // Duplicate (key, locale) inside one batch conflicts and adds nothing.
+    ol_string_entry twice[2] = {make_entry("greet.bye", "enUS", "Bye"),
+                                make_entry("greet.bye", "enUS", "Bye2")};
+    ol_string_batch b5 = {};
+    CHECK_ERR(api->registerStrings(p, twice, 2, nullptr, &b5), OL_ERR_CONFLICT);
+    uint32_t id = 0;
+    CHECK_ERR(api->lookupKey(p, "greet.bye", &id), OL_ERR_NOT_FOUND);
+
+    std::printf("PASS test_multi_locale_lookup\n");
+}
+
+static void test_multi_locale_rollback() {
+    LocalizationService svc;
+    svc.SetLocale("enUS");
+    svc.SetBaseStrings({{7, "menu.start", "Start"}});
+    auto* api = svc.Table();
+    ol_plugin p1 = make_plugin(1400);
+    ol_plugin p2 = make_plugin(1401);
+
+    // p1 overrides deDE only; enUS still shows the base game.
+    ol_string_entry de = make_entry("menu.start", "deDE", "Anfangen",
+                                    OL_STRING_FLAG_OVERRIDE);
+    ol_string_batch b1 = {};
+    CHECK_OK(api->registerStrings(p1, &de, 1, nullptr, &b1));
+    CHECK(read_key_in(api, p1, "menu.start", "deDE") == "Anfangen");
+    CHECK(read_key_in(api, p1, "menu.start", "enUS") == "Start");
+
+    // p2 overrides both locales in one batch.
+    ol_string_entry both[2] = {
+        make_entry("menu.start", "deDE", "Los", OL_STRING_FLAG_OVERRIDE),
+        make_entry("menu.start", "enUS", "Go", OL_STRING_FLAG_OVERRIDE)};
+    ol_string_batch b2 = {};
+    CHECK_OK(api->registerStrings(p2, both, 2, nullptr, &b2));
+    CHECK(read_key_in(api, p2, "menu.start", "deDE") == "Los");
+    CHECK(read_key_in(api, p2, "menu.start", "enUS") == "Go");
+
+    // Remove the lower batch first: p2 still wins both locales.
+    CHECK_OK(api->unregisterStrings(p1, b1));
+    CHECK(read_key_in(api, p2, "menu.start", "deDE") == "Los");
+    CHECK(read_key_in(api, p2, "menu.start", "enUS") == "Go");
+
+    // Removing p2 drops every layer of that batch for the key.
+    CHECK_OK(api->unregisterStrings(p2, b2));
+    CHECK(read_key_in(api, p2, "menu.start", "deDE") == "Start");
+    CHECK(read_key_in(api, p2, "menu.start", "enUS") == "Start");
+
+    std::printf("PASS test_multi_locale_rollback\n");
+}
+
 int main() {
     test_base_strings();
     test_register_and_lookup();
@@ -358,6 +472,8 @@ int main() {
     test_null_args();
     test_buffer_too_small();
     test_batch_all_or_nothing();
+    test_multi_locale_lookup();
+    test_multi_locale_rollback();
 
     if (g_failures == 0) {
         std::printf("OK: all localization contract tests passed\n");

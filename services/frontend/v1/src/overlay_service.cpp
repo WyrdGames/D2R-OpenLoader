@@ -1,6 +1,7 @@
 #include <openloader/frontend/v1/overlay_service.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 namespace openloader::frontend::v1 {
@@ -42,6 +43,34 @@ ol_result OL_CALL ReleaseImageEntry(ol_plugin s,
     return g_overlay ? g_overlay->ReleaseImage(s, i) : OL_ERR_UNSUPPORTED;
 }
 
+// Built-in draw table used when the host supplies no drawing functions: every
+// call is accepted and draws nothing, so dc->api is never NULL.
+void OL_CALL NullFillRect(const ol_draw_context*, ol_rect, ol_color) OL_NOEXCEPT_TYPE {}
+void OL_CALL NullStrokeRect(const ol_draw_context*, ol_rect, ol_color, int32_t) OL_NOEXCEPT_TYPE {}
+void OL_CALL NullDrawLine(const ol_draw_context*, int32_t, int32_t, int32_t, int32_t, ol_color,
+                          int32_t) OL_NOEXCEPT_TYPE {}
+void OL_CALL NullDrawText(const ol_draw_context*, int32_t, int32_t, const char*, ol_color,
+                          uint32_t) OL_NOEXCEPT_TYPE {}
+void OL_CALL NullMeasureText(const ol_draw_context*, const char*, uint32_t, int32_t* outWidth,
+                             int32_t* outHeight) OL_NOEXCEPT_TYPE {
+    if (outWidth) *outWidth = 0;
+    if (outHeight) *outHeight = 0;
+}
+void OL_CALL NullDrawImage(const ol_draw_context*, ol_image, ol_rect, ol_color) OL_NOEXCEPT_TYPE {}
+void OL_CALL NullPushClip(const ol_draw_context*, ol_rect) OL_NOEXCEPT_TYPE {}
+void OL_CALL NullPopClip(const ol_draw_context*) OL_NOEXCEPT_TYPE {}
+
+constexpr ol_draw_api kNullDrawApi = {
+    sizeof(ol_draw_api), OL_OVERLAY_VERSION, NullFillRect, NullStrokeRect, NullDrawLine,
+    NullDrawText,        NullMeasureText,    NullDrawImage, NullPushClip,  NullPopClip,
+};
+
+bool IsCompleteDrawApi(const ol_draw_api* api) {
+    return api != nullptr && api->structSize >= sizeof(ol_draw_api) && api->fillRect &&
+           api->strokeRect && api->drawLine && api->drawText && api->measureText &&
+           api->drawImage && api->pushClip && api->popClip;
+}
+
 } // namespace
 
 OverlayService::OverlayService() {
@@ -68,6 +97,11 @@ void OverlayService::SetBackend(const ol_ui_backend* backend, void* userData) {
     backendUserData_ = userData;
 }
 
+void OverlayService::SetDrawApi(const ol_draw_api* drawApi) {
+    std::lock_guard lock(mutex_);
+    drawApi_ = IsCompleteDrawApi(drawApi) ? drawApi : nullptr;
+}
+
 void OverlayService::OnPluginUnload(ol_plugin plugin) {
     std::lock_guard lock(mutex_);
     auto it = overlays_.begin();
@@ -88,8 +122,10 @@ void OverlayService::OnPluginUnload(ol_plugin plugin) {
 void OverlayService::RunFrame(uint64_t frameIndex, int32_t viewportW,
                                int32_t viewportH) {
     std::vector<OverlayRecord> snapshot;
+    const ol_draw_api* drawApi = &kNullDrawApi;
     {
         std::lock_guard lock(mutex_);
+        if (drawApi_) drawApi = drawApi_;
         for (const auto& o : overlays_) {
             if (o.enabled && o.draw) snapshot.push_back(o);
         }
@@ -102,6 +138,7 @@ void OverlayService::RunFrame(uint64_t frameIndex, int32_t viewportW,
 
     ol_draw_context dc {};
     dc.structSize = sizeof(ol_draw_context);
+    dc.api = drawApi;
     dc.frameIndex = frameIndex;
     dc.viewportWidth = viewportW;
     dc.viewportHeight = viewportH;
@@ -135,7 +172,9 @@ ol_result OverlayService::AddOverlay(ol_plugin self,
                                       ol_overlay* outOverlay) {
     if (desc == nullptr || outOverlay == nullptr) return OL_ERR_INVALID_ARG;
     if (desc->structSize < OL_OVERLAY_DESC_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
-    if (desc->draw == nullptr) return OL_ERR_INVALID_ARG;
+    if (desc->draw == nullptr || desc->name == nullptr || desc->flags != 0)
+        return OL_ERR_INVALID_ARG;
+    if (desc->layer > OL_LAYER_IMGUI) return OL_ERR_INVALID_ARG;
     if (desc->layer == OL_LAYER_IMGUI) return OL_ERR_UNSUPPORTED;
 
     std::lock_guard lock(mutex_);
@@ -195,10 +234,16 @@ ol_result OverlayService::CreateImage(ol_plugin self, uint32_t width,
                                        ol_image* outImage) {
     if (outImage == nullptr || width == 0 || height == 0 || pixels == nullptr)
         return OL_ERR_INVALID_ARG;
+    if (width > kMaxImageDimension || height > kMaxImageDimension)
+        return OL_ERR_LIMIT;
+    // width, height <= 8192, so the product fits in 64 bits and in size_t.
+    const uint64_t count = static_cast<uint64_t>(width) * height;
+    if (count > SIZE_MAX / sizeof(uint32_t)) return OL_ERR_LIMIT;
 
+    std::vector<uint32_t> copy(pixels, pixels + static_cast<size_t>(count));
     std::lock_guard lock(mutex_);
     uint64_t h = nextImage_++;
-    images_.push_back({h, self.value, width, height});
+    images_.push_back({h, self.value, width, height, std::move(copy)});
     outImage->value = h;
     return OL_OK;
 }

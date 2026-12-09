@@ -34,6 +34,13 @@ public:
     void SetViewport(int32_t w, int32_t h);
     void SetUiModes(uint64_t modes);
 
+    /* Host side: declare a widget at '/'-separated path inside panel (from
+     * the panel's layout). findWidget resolves only declared widgets.
+     * OL_ERR_STALE_HANDLE for an unknown panel, OL_ERR_CONFLICT when the path
+     * is already declared in that panel. */
+    ol_result RegisterWidget(ol_panel panel, const char* path, uint32_t kind,
+                             ol_rect rect, ol_widget* outWidget);
+
     ol_result FindPanel(ol_plugin self, const char* name, ol_panel* outPanel);
     ol_result CreatePanel(ol_plugin self, const ol_panel_desc* desc, ol_panel* outPanel);
     ol_result DestroyPanel(ol_plugin self, ol_panel panel);
@@ -69,6 +76,7 @@ private:
         uint64_t  panel = 0;
         std::string path;
         ol_widget_state state {};
+        std::string text;
     };
 
     PanelRecord* FindPanelRecord(uint64_t handle);

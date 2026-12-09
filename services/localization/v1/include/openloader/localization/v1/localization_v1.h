@@ -20,6 +20,14 @@
  * are removed in. Ids stay reserved for the session.
  *
  * Plugin unload rolls back every batch of the plugin.
+ *
+ * Locales: every layer carries a locale tag ("" = every locale; base-game
+ * strings are ""). A lookup for locale L (NULL or "" = the current locale)
+ * takes the topmost layer tagged L or "". When the effective locale is ""
+ * (no current locale set and none asked for), the topmost layer of any
+ * locale is used. Two entries clash (OL_ERR_CONFLICT without
+ * OL_STRING_FLAG_OVERRIDE) only when their locales overlap: equal, or one
+ * of them is "".
  */
 
 #include <openloader/presentation.h>
@@ -81,7 +89,8 @@ public:
 
 private:
     struct Layer {
-        uint32_t    id;
+        uint64_t    batch;   /* 0 = base game */
+        std::string locale;  /* "" = every locale */
         std::string text;
     };
 
@@ -103,8 +112,11 @@ private:
 
     ol_result CopyOut(const std::string& text, char* buffer, size_t capacity,
                       size_t* outLength);
-    const std::string* ResolveKey(const std::string& key) const;
-    const std::string* ResolveId(uint32_t id) const;
+    static bool LocalesOverlap(const std::string& a, const std::string& b);
+    std::string EffectiveLocale(const char* locale) const;
+    const std::string* ResolveKey(const std::string& key,
+                                  const std::string& locale) const;
+    const std::string* ResolveId(uint32_t id, const std::string& locale) const;
     uint32_t AllocateId();
     uint32_t GetOrAllocateId(const std::string& key);
     void RemoveBatchLayers(const Batch& batch);

@@ -26,6 +26,11 @@ public:
 
     void SetBackend(const ol_ui_backend* backend, void* userData);
 
+    /* The host's drawing functions, handed to draw callbacks as dc->api.
+     * NULL (or a table smaller than ol_draw_api) = the built-in no-op table,
+     * so dc->api is never NULL inside a draw callback. */
+    void SetDrawApi(const ol_draw_api* drawApi);
+
     const ol_overlay_api* Table() const noexcept { return &table_; }
 
     void OnPluginUnload(ol_plugin plugin);
@@ -44,6 +49,8 @@ public:
     ol_result GetImageSize(ol_plugin self, ol_image image, uint32_t* outWidth,
                            uint32_t* outHeight);
     ol_result ReleaseImage(ol_plugin self, ol_image image);
+
+    static constexpr uint32_t kMaxImageDimension = 8192;
 
     size_t OverlayCount() const;
     size_t ImageCount() const;
@@ -65,6 +72,7 @@ private:
         uint64_t  plugin = 0;
         uint32_t  width = 0;
         uint32_t  height = 0;
+        std::vector<uint32_t> pixels;
     };
 
     OverlayRecord* FindOverlayRecord(uint64_t handle);
@@ -73,6 +81,7 @@ private:
     mutable std::mutex              mutex_;
     const ol_ui_backend*            backend_ = nullptr;
     void*                           backendUserData_ = nullptr;
+    const ol_draw_api*              drawApi_ = nullptr;
     std::vector<OverlayRecord>      overlays_;
     std::vector<ImageRecord>        images_;
     uint64_t                        nextOverlay_ = 1;

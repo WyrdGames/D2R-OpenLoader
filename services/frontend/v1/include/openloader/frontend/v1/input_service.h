@@ -11,6 +11,7 @@
 #include <openloader/host/backend/input.h>
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -32,6 +33,11 @@ public:
 
     uint32_t DispatchKey(const ol_key_event* event);
     uint32_t DispatchPointer(const ol_pointer_event* event);
+
+    /* Runs the hotkey's callback (the backend's hotkey callback lands here).
+     * Returns false when the handle is unknown. The callback runs with no
+     * service lock held. */
+    bool FireHotkey(ol_hotkey hotkey);
 
     ol_result AddKeyHook(ol_plugin self, int32_t priority,
                          ol_key_fn callback, void* userData,
@@ -66,6 +72,15 @@ private:
         void*       userData = nullptr;
     };
 
+    /* Heap-stable callbackData handed to the backend's registerHotkey. */
+    struct HotkeyThunk {
+        InputService* service = nullptr;
+        uint64_t      handle = 0;
+    };
+
+    static void OL_CALL HotkeyTrampoline(uint32_t hotkeyId,
+                                         void* callbackData) OL_NOEXCEPT_TYPE;
+
     struct HotkeyRecord {
         uint64_t    handle = 0;
         uint64_t    plugin = 0;
@@ -75,6 +90,7 @@ private:
         uint32_t    modifiers = 0;
         ol_hotkey_fn callback = nullptr;
         void*       userData = nullptr;
+        std::unique_ptr<HotkeyThunk> thunk;
     };
 
     HookRecord* FindHook(uint64_t handle);

@@ -100,7 +100,7 @@ void LocalizationService::SetBaseStrings(BaseStringTable table) {
         auto& record = keys_[entry.key];
         record.id = entry.id;
         record.layers.clear();
-        record.layers.push_back({0, std::move(entry.text)});
+        record.layers.push_back({0, std::string(), std::move(entry.text)});
         idToKey_[entry.id] = entry.key;
     }
 }
@@ -148,27 +148,47 @@ ol_result LocalizationService::CopyOut(const std::string& text, char* buffer,
     if (buffer == nullptr && capacity == 0) {
         return OL_OK;
     }
-    if (len + 1 > capacity) {
+    if (buffer == nullptr || len + 1 > capacity) {
         return OL_ERR_BUFFER_TOO_SMALL;
     }
     std::memcpy(buffer, text.c_str(), len + 1);
     return OL_OK;
 }
 
-const std::string* LocalizationService::ResolveKey(const std::string& key) const {
-    auto it = keys_.find(key);
-    if (it == keys_.end() || it->second.layers.empty()) {
-        return nullptr;
-    }
-    return &it->second.layers.back().text;
+bool LocalizationService::LocalesOverlap(const std::string& a,
+                                         const std::string& b) {
+    return a.empty() || b.empty() || a == b;
 }
 
-const std::string* LocalizationService::ResolveId(uint32_t id) const {
+std::string LocalizationService::EffectiveLocale(const char* locale) const {
+    if (locale != nullptr && *locale != '\0') {
+        return std::string(locale);
+    }
+    return locale_;
+}
+
+const std::string* LocalizationService::ResolveKey(
+    const std::string& key, const std::string& locale) const {
+    auto it = keys_.find(key);
+    if (it == keys_.end()) {
+        return nullptr;
+    }
+    const auto& layers = it->second.layers;
+    for (auto layer = layers.rbegin(); layer != layers.rend(); ++layer) {
+        if (locale.empty() || layer->locale.empty() || layer->locale == locale) {
+            return &layer->text;
+        }
+    }
+    return nullptr;
+}
+
+const std::string* LocalizationService::ResolveId(
+    uint32_t id, const std::string& locale) const {
     auto it = idToKey_.find(id);
     if (it == idToKey_.end()) {
         return nullptr;
     }
-    return ResolveKey(it->second);
+    return ResolveKey(it->second, locale);
 }
 
 void LocalizationService::RemoveBatchLayers(const Batch& batch) {
@@ -177,14 +197,9 @@ void LocalizationService::RemoveBatchLayers(const Batch& batch) {
         if (it == keys_.end()) {
             continue;
         }
-        auto& layers = it->second.layers;
-        auto layerIt = std::find_if(layers.begin(), layers.end(),
-                                     [&](const Layer& l) {
-                                         return l.id == static_cast<uint32_t>(batch.handle);
-                                     });
-        if (layerIt != layers.end()) {
-            layers.erase(layerIt);
-        }
+        std::erase_if(it->second.layers, [&](const Layer& l) {
+            return l.batch == batch.handle;
+        });
     }
 }
 
@@ -211,9 +226,8 @@ ol_result LocalizationService::GetString(ol_plugin self, uint32_t id,
                                           const char* locale, char* buffer,
                                           size_t capacity, size_t* outLength) {
     (void)self;
-    (void)locale;
     std::lock_guard lock(mutex_);
-    const std::string* text = ResolveId(id);
+    const std::string* text = ResolveId(id, EffectiveLocale(locale));
     if (text == nullptr) {
         auto idIt = idToKey_.find(id);
         if (idIt != idToKey_.end()) {
@@ -229,7 +243,6 @@ ol_result LocalizationService::GetStringByKey(ol_plugin self, const char* key,
                                                size_t capacity,
                                                size_t* outLength) {
     (void)self;
-    (void)locale;
     if (key == nullptr) {
         return OL_ERR_INVALID_ARG;
     }
@@ -238,7 +251,7 @@ ol_result LocalizationService::GetStringByKey(ol_plugin self, const char* key,
         return OL_ERR_INVALID_ARG;
     }
     std::lock_guard lock(mutex_);
-    const std::string* text = ResolveKey(std::string(key));
+    const std::string* text = ResolveKey(std::string(key), EffectiveLocale(locale));
     if (text == nullptr) {
         return CopyOut(std::string(key), buffer, capacity, outLength);
     }
@@ -271,6 +284,7 @@ ol_result LocalizationService::RegisterStrings(ol_plugin self,
 
     struct PendingEntry {
         std::string key;
+        std::string locale;
         std::string text;
         uint32_t    flags;
     };
@@ -292,15 +306,34 @@ ol_result LocalizationService::RegisterStrings(ol_plugin self,
         if (textLen >= kMaxTextBytes) {
             return OL_ERR_LIMIT;
         }
-        pending.push_back({std::string(e->key), std::string(e->text), e->flags});
+        if (e->locale != nullptr && std::strlen(e->locale) >= kMaxKeyBytes) {
+            return OL_ERR_INVALID_ARG;
+        }
+        pending.push_back({std::string(e->key),
+                           e->locale ? std::string(e->locale) : std::string(),
+                           std::string(e->text), e->flags});
     }
 
     std::lock_guard lock(mutex_);
 
-    for (const auto& p : pending) {
+    // All or nothing: check every entry before changing anything. An entry
+    // clashes with an existing layer, or an earlier entry of this batch, for
+    // the same key when the locales overlap.
+    for (size_t i = 0; i < pending.size(); ++i) {
+        const auto& p = pending[i];
+        if (p.flags & OL_STRING_FLAG_OVERRIDE) {
+            continue;
+        }
         auto it = keys_.find(p.key);
-        if (it != keys_.end() && !it->second.layers.empty()) {
-            if (!(p.flags & OL_STRING_FLAG_OVERRIDE)) {
+        if (it != keys_.end()) {
+            for (const auto& layer : it->second.layers) {
+                if (LocalesOverlap(layer.locale, p.locale)) {
+                    return OL_ERR_CONFLICT;
+                }
+            }
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (pending[j].key == p.key && LocalesOverlap(pending[j].locale, p.locale)) {
                 return OL_ERR_CONFLICT;
             }
         }
@@ -319,7 +352,7 @@ ol_result LocalizationService::RegisterStrings(ol_plugin self,
         ids.push_back(id);
 
         auto& record = keys_[p.key];
-        record.layers.push_back({static_cast<uint32_t>(batchHandle), p.text});
+        record.layers.push_back({batchHandle, p.locale, p.text});
 
         batch.entries.push_back({p.key, id});
     }

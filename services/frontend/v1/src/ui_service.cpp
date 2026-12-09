@@ -195,10 +195,8 @@ ol_result UiService::CreatePanel(ol_plugin self, const ol_panel_desc* desc,
     }
 
     uint64_t handle = nextPanel_++;
-    panels_.push_back({handle, self.value, backendId, desc->name, 0});
-    if (desc->flags & OL_PANEL_FLAG_START_HIDDEN) {
-        panels_.back().visible = 0;
-    }
+    const int32_t visible = (desc->flags & OL_PANEL_FLAG_START_HIDDEN) ? 0 : 1;
+    panels_.push_back({handle, self.value, backendId, desc->name, visible});
     outPanel->value = handle;
     return OL_OK;
 }
@@ -262,13 +260,29 @@ ol_result UiService::FindWidget(ol_plugin /*self*/, ol_panel panel,
             return OL_OK;
         }
     }
+    return OL_ERR_NOT_FOUND;
+}
+
+ol_result UiService::RegisterWidget(ol_panel panel, const char* path,
+                                     uint32_t kind, ol_rect rect,
+                                     ol_widget* outWidget) {
+    if (OL_HANDLE_IS_NULL(panel) || path == nullptr || *path == '\0' ||
+        outWidget == nullptr)
+        return OL_ERR_INVALID_ARG;
+    if (kind > OL_WIDGET_KIND_GRID) return OL_ERR_INVALID_ARG;
+    std::lock_guard lock(mutex_);
+    if (!FindPanelRecord(panel.value)) return OL_ERR_STALE_HANDLE;
+    for (const auto& w : widgets_) {
+        if (w.panel == panel.value && w.path == path) return OL_ERR_CONFLICT;
+    }
 
     uint64_t h = nextWidget_++;
     ol_widget_state state {};
     state.structSize = sizeof(ol_widget_state);
-    state.kind = OL_WIDGET_KIND_OTHER;
+    state.kind = kind;
     state.flags = OL_WIDGET_VISIBLE | OL_WIDGET_ENABLED;
-    widgets_.push_back({h, panel.value, path, state});
+    state.rect = rect;
+    widgets_.push_back({h, panel.value, path, state, {}});
     outWidget->value = h;
     return OL_OK;
 }
@@ -341,8 +355,12 @@ ol_result UiService::GetWidgetText(ol_plugin /*self*/, ol_widget widget,
     std::lock_guard lock(mutex_);
     auto* record = FindWidgetRecord(widget.value);
     if (!record) return OL_ERR_STALE_HANDLE;
-    if (outLength) *outLength = 0;
-    if (buffer && capacity > 0) buffer[0] = '\0';
+    // Text copy-out (api.h rule 4).
+    const size_t len = record->text.size();
+    if (outLength) *outLength = len;
+    if (buffer == nullptr && capacity == 0) return OL_OK;
+    if (buffer == nullptr || len + 1 > capacity) return OL_ERR_BUFFER_TOO_SMALL;
+    std::memcpy(buffer, record->text.c_str(), len + 1);
     return OL_OK;
 }
 
@@ -352,6 +370,7 @@ ol_result UiService::SetWidgetText(ol_plugin /*self*/, ol_widget widget,
     std::lock_guard lock(mutex_);
     auto* record = FindWidgetRecord(widget.value);
     if (!record) return OL_ERR_STALE_HANDLE;
+    record->text = text;
     return OL_OK;
 }
 
@@ -369,10 +388,17 @@ ol_result UiService::HitTest(ol_plugin /*self*/, int32_t x, int32_t y,
                               ol_widget* outWidget) {
     if (outWidget == nullptr) return OL_ERR_INVALID_ARG;
     std::lock_guard lock(mutex_);
-    for (const auto& w : widgets_) {
+    // Later-declared widgets are on top. Bounds in 64 bits: x + width cannot
+    // overflow there for any int32_t inputs.
+    for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
+        const auto& w = *it;
+        if (!(w.state.flags & OL_WIDGET_VISIBLE)) continue;
         const auto& r = w.state.rect;
-        if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height &&
-            (w.state.flags & OL_WIDGET_VISIBLE)) {
+        const int64_t left = r.x;
+        const int64_t top = r.y;
+        const int64_t right = left + static_cast<int64_t>(r.width);
+        const int64_t bottom = top + static_cast<int64_t>(r.height);
+        if (x >= left && x < right && y >= top && y < bottom) {
             outWidget->value = w.handle;
             return OL_OK;
         }
