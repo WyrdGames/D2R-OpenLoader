@@ -1,0 +1,40 @@
+# OpenLoader.toml: sample configuration shipped in OpenLoader.zip.
+#
+# Put this file next to OpenLoaderCore.dll. Every value below is the safe
+# default; a missing key keeps the same default. OpenLoader is offline-only:
+# it has no telemetry, no update check, no registry writes and never opens a
+# browser. Networking happens only when you join a d2rgs server yourself.
+
+[core]
+# Log verbosity: trace, debug, info, warn or error.
+log_level = "info"
+# Install the hook sites plugins ask for. false loads plugins without hooks.
+enable_hooks = true
+# Suppress the core's own message boxes (useful for unattended test runs).
+no_dialogs = false
+
+[diagnostics]
+# Startup self-checks that report into the log. Leave off for normal play.
+probes = false
+
+[plugins]
+# What happens when a plugin faults: "disable" unloads it, "report" logs and
+# keeps it running. Per-plugin overrides go in [plugins.fault_policy].
+default_fault_policy = "disable"
+
+[server_policy]
+# Pushed UI (server-sent Lua modules) stays off unless you turn it on here.
+# Even when on, a push is admitted only under a policy signed by a key you
+# pinned below. See docs/d2rgs/README.md.
+allow_ui_push = false
+# Ed25519 key fingerprints (64 hex digits each) of d2rgs servers you trust.
+# Fingerprints are pinned locally only: no key server, certificate authority
+# or online lookup is ever contacted. Empty means no server is trusted.
+trusted_keys = []
+
+# Each plugin reads its own table, named after its plugin id. Example for the
+# bundled Lua plugin. scripts is a comma-separated list of names, each loaded
+# from <data dir>/scripts/<name>.lua; empty runs no local scripts.
+[openloader-lua]
+scripts = ""
+hot_reload = false
