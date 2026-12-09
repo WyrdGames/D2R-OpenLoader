@@ -9,85 +9,69 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 using namespace ws;
 
-struct BitBuf {
-    uint8_t* data;
-    int32_t  byteLen;
-    int32_t  bitPos;
-    bool     error;
-};
-
-static void bw_init(BitBuf& b, uint8_t* data, int32_t byteLen) {
-    b.data = data; b.byteLen = byteLen; b.bitPos = 0; b.error = false;
+/* D2RLoader-owned packet buffers are plain byte arrays; wrap them in a
+ * BitCur so the same LSB-first helpers serve every format. */
+static BitCur bytes_cur(const uint8_t* data, int32_t byteLen) {
+    BitCur c{};
+    c.buf = const_cast<uint8_t*>(data);
+    c.bitLen = byteLen * 8;
+    return c;
 }
 
-static void bw_write(BitBuf& b, uint32_t val, int32_t bits) {
-    for (int32_t i = 0; i < bits; ++i) {
-        int32_t byteIdx = b.bitPos / 8;
-        int32_t bitIdx = b.bitPos % 8;
-        if (byteIdx >= b.byteLen) { b.error = true; return; }
-        if (bitIdx == 0) b.data[byteIdx] = 0;
-        if (val & (1u << i)) b.data[byteIdx] |= static_cast<uint8_t>(1u << bitIdx);
-        ++b.bitPos;
-    }
+static void write_varuint(BitCur& b, uint32_t v) {
+    if (v <= 255) { bitcur_write(b, 0, 1); bitcur_write(b, v, 8); }
+    else if (v <= 65535) { bitcur_write(b, 1, 1); bitcur_write(b, 0, 1); bitcur_write(b, v, 16); }
+    else { bitcur_write(b, 1, 1); bitcur_write(b, 1, 1); bitcur_write(b, v, 32); }
 }
 
-static uint32_t br_read(BitBuf& b, int32_t bits) {
-    uint32_t val = 0;
-    for (int32_t i = 0; i < bits; ++i) {
-        int32_t byteIdx = b.bitPos / 8;
-        int32_t bitIdx = b.bitPos % 8;
-        if (byteIdx >= b.byteLen) { b.error = true; return val; }
-        if (b.data[byteIdx] & (1u << bitIdx)) val |= (1u << i);
-        ++b.bitPos;
-    }
-    return val;
+static uint32_t read_varuint(BitCur& b) {
+    if (bitcur_read(b, 1) == 0) return bitcur_read(b, 8);
+    if (bitcur_read(b, 1) == 0) return bitcur_read(b, 16);
+    return bitcur_read(b, 32);
 }
 
-static void write_varuint(BitBuf& b, uint32_t v) {
-    if (v <= 255) { bw_write(b, 0, 1); bw_write(b, v, 8); }
-    else if (v <= 65535) { bw_write(b, 1, 1); bw_write(b, 0, 1); bw_write(b, v, 16); }
-    else { bw_write(b, 1, 1); bw_write(b, 1, 1); bw_write(b, v, 32); }
-}
-
-static uint32_t read_varuint(BitBuf& b) {
-    if (br_read(b, 1) == 0) return br_read(b, 8);
-    if (br_read(b, 1) == 0) return br_read(b, 16);
-    return br_read(b, 32);
-}
-
+/* §10.1 encoder; returns the total length or 0. */
 static int32_t encode_item_stat_pkt(uint8_t* buf, uint32_t unitId,
                                     uint8_t flag, uint32_t statId,
                                     int32_t value, uint32_t layer) {
     if (statId >= 32768) return 0;
     std::memset(buf, 0, 32);
     buf[0] = 62;
-    BitBuf bb;
-    bw_init(bb, buf + 2, 30);
+    BitCur bb = bytes_cur(buf + 2, 30);
     write_varuint(bb, unitId);
-    bw_write(bb, flag, 1);
-    bw_write(bb, statId, 16);
+    bitcur_write(bb, flag & 1u, 1);
+    bitcur_write(bb, statId, 16);
     write_varuint(bb, static_cast<uint32_t>(value));
-    bw_write(bb, layer, 32);
-    int32_t padBits = (8 - (bb.bitPos % 8)) % 8;
-    if (padBits) bw_write(bb, 0, padBits);
-    if (bb.error) return 0;
-    int32_t byteLen = (bb.bitPos + 7) / 8;
-    int32_t total = 2 + byteLen;
+    bitcur_write(bb, layer, 32);
+    int32_t padBits = (8 - (bb.pos % 8)) % 8;
+    bitcur_write(bb, 0, padBits);
+    if (bb.err) return 0;
+    int32_t total = 2 + bb.pos / 8;
     buf[1] = static_cast<uint8_t>(total);
     return total;
 }
 
-/* 1330 */ static int32_t SendWideItemStatUpdate(void* client, void* item,
-                                                uint8_t flag, uint32_t statId,
-                                                int32_t value, uint32_t layer) {
+namespace ws {
+
+int32_t send_item_stat(void* client, void* item, uint8_t flag, uint32_t statId,
+                       int32_t value, uint32_t layer) {
     if (!client || !item) return 0;
     uint8_t buf[32];
     int32_t len = encode_item_stat_pkt(buf, unit_id(item), flag, statId, value, layer);
     if (len <= 0) return 0;
     return g_ws.fn_SendToClient(client, buf, len);
+}
+
+} // namespace ws
+
+/* 1330 */ static int32_t SendWideItemStatUpdate(void* client, void* item,
+                                                uint8_t flag, uint32_t statId,
+                                                int32_t value, uint32_t layer) {
+    return send_item_stat(client, item, flag, statId, value, layer);
 }
 
 /* 1331 */ static int32_t AssignAndSendWideItemStatUpdate(void* item, void* client,
@@ -98,183 +82,185 @@ static int32_t encode_item_stat_pkt(uint8_t* buf, uint32_t unitId,
     if (!item || unit_type(item) != g_ws.c_UnitTypeItem || statId >= 32768)
         return 0;
     unit_set(item, statId, layer, value);
-    if (client) return SendWideItemStatUpdate(client, item, static_cast<uint8_t>(flag),
-                                              statId, value, layer);
+    if (client)
+        return send_item_stat(client, item, static_cast<uint8_t>(flag != 0),
+                              statId, value, layer);
     return 1;
+}
+
+static void* current_client() {
+    return g_ws.var_CurrentClient ? *g_ws.var_CurrentClient : nullptr;
 }
 
 /* 1333 */ static void ReceiveWideItemStatPacket(const uint8_t* pkt) {
     if (!pkt) return;
     int32_t len = pkt[1];
-    if (len < 2 || len > 32) return;
-    if (pkt[0] != 62) return;
-    BitBuf bb;
-    bw_init(bb, const_cast<uint8_t*>(pkt + 2), len - 2);
+    if (len < 2 || len > 32 || pkt[0] != 62) return;
+    BitCur bb = bytes_cur(pkt + 2, len - 2);
     uint32_t unitId = read_varuint(bb);
-    uint32_t flag = br_read(bb, 1);
-    uint32_t statId = br_read(bb, 16);
+    uint32_t flag = bitcur_read(bb, 1);
+    uint32_t statId = bitcur_read(bb, 16);
     uint32_t value = read_varuint(bb);
-    uint32_t layer = br_read(bb, 32);
-    if (bb.error) return;
-    int32_t leftover = (len - 2) * 8 - bb.bitPos;
-    if (leftover > 7) return;
-    for (int32_t i = 0; i < leftover; ++i)
-        if (br_read(bb, 1) != 0) return;
-    if (statId > 32767) return;
+    uint32_t layer = bitcur_read(bb, 32);
+    if (bb.err || statId > 32767) return;
+    int32_t leftover = bb.bitLen - bb.pos;
+    if (leftover > 7 || bitcur_read(bb, leftover) != 0) return;
 
     void* item = g_ws.fn_FindUnit(unitId, g_ws.c_UnitTypeItem);
     if (!item) return;
+    void* client = current_client();
 
     if (statId == 204) {
+        if (!client) return;
+        int32_t shift = 0, mask = 0;
+        if (!charge_split(unit_dataCtx(item), &shift, &mask)) return;
+        uint32_t skillId = layer >> shift;
+        if (skillId >= 32768) return;
+        set_item_charges(item, skillId, layer & static_cast<uint32_t>(mask),
+                         static_cast<int32_t>(value & 255));
         return;
     }
 
+    void* list = unit_statList(item);
+    bool wasBroken = list && eff_read(list, 72, 0) < 1;
     if (flag) unit_set(item, statId, layer, static_cast<int32_t>(value));
+    if (!client) return;
 
-    if (statId == 72 && flag) g_ws.fn_ItemAppearanceChanged(item);
-    else if (statId == 70 && value > 0) g_ws.fn_ItemNotify(item, g_ws.c_ItemNotifyStackRefresh, 0);
-    else g_ws.fn_ItemAppearanceChanged(item);
+    if (statId == 72) {
+        if (flag && list && (eff_read(list, 72, 0) < 1) != wasBroken)
+            g_ws.fn_ItemAppearanceChanged(item);
+    } else if (statId == 70) {
+        void* idata = fld<void*>(item, g_ws.f_unit_itemData);
+        if (value > 0 && idata &&
+            (fld<uint32_t>(idata, g_ws.f_idata_flags) & g_ws.c_ItemStackNotifyFlag))
+            g_ws.fn_ItemNotify(item, g_ws.c_ItemNotifyStackRefresh, 0);
+    } else {
+        g_ws.fn_ItemAppearanceChanged(item);
+    }
 }
 
-/* 1334 */ static int32_t SendAllWideStateStats(void* unit, void* client) {
-    if (!unit || !client) return 0;
-    void* list = unit_statList(unit);
-    if (!list) return 0;
-    uint8_t dc = unit_dataCtx(unit);
+/* ── Wide stat run (§10, shared by §10.4–§10.6) ───────────────────────── */
+
+static bool row_send_widths(void* row, int32_t* sb, int32_t* spb) {
+    *sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
+    *spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
+    return *sb >= 1 && *sb <= 32 && *spb >= 0 && *spb <= 32;
+}
+
+static bool decode_run(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
+    int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+    for (;;) {
+        uint32_t s = bitcur_read(c, 16);
+        if (c.err) return false;
+        if (s == 65535) return true;
+        if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return false;
+        void* row = g_ws.fn_ItemStatCostRow(dc, s);
+        if (!row) return false;
+        int32_t sb = 0, spb = 0;
+        if (!row_send_widths(row, &sb, &spb)) return false;
+        uint32_t layer = spb != 0 ? bitcur_read(c, 32) : 0;
+        uint32_t raw = bitcur_read(c, sb);
+        if (c.err) return false;
+        if (sb < 32 && cfld<int32_t>(row, g_ws.f_isc_Signed) && (raw & (1u << (sb - 1))))
+            raw |= ~0u << sb;
+        if (static_cast<int32_t>(out.size()) >= g_ws.c_WideStatSectionMaxRecords)
+            return false;
+        out.push_back({make_key(s, layer), static_cast<int32_t>(raw), 0});
+    }
+}
+
+static int32_t clamp_send(int32_t v, int32_t sb, bool isSigned) {
+    if (sb >= 32) return v;
+    if (isSigned) {
+        int32_t lo = -(1 << (sb - 1));
+        int32_t hi = (1 << (sb - 1)) - 1;
+        return std::clamp(v, lo, hi);
+    }
+    if (v <= 0) return 0;
+    uint32_t mx = (sb == 31) ? 0x7FFFFFFFu : ((1u << sb) - 1);
+    return static_cast<uint32_t>(v) > mx ? static_cast<int32_t>(mx) : v;
+}
+
+/* ── §10.4 state-stat send ────────────────────────────────────────────── */
+
+static bool send_state_packet(void* unit, void* client, int32_t stateId,
+                              uint8_t dc, int32_t rowCount) {
     int32_t utype = unit_type(unit);
+    if (utype > g_ws.c_UnitTypeMaxForStateSend) return false;
+    uint8_t pkt[256] = {};
+    pkt[0] = 168;
+    pkt[1] = static_cast<uint8_t>(utype);
+    pkt[3] = static_cast<uint8_t>(stateId & 0xFF);
+    pkt[4] = static_cast<uint8_t>((stateId >> 8) & 0xFF);
     uint32_t uid = unit_id(unit);
+    std::memcpy(&pkt[5], &uid, 4);
 
-    void* activeStates = fld<void*>(list, g_ws.f_sl_activeStates);
-    if (!activeStates) return 0;
-
-    int32_t statesCount = 256;
-    for (int32_t stateId = 0; stateId < statesCount; ++stateId) {
-        if (!g_ws.fn_StateBitsetTest(activeStates, stateId)) continue;
-        void* srow = g_ws.fn_StatesRow(dc, stateId);
-        if (srow && cfld<int32_t>(srow, g_ws.f_statesrow_noSend)) continue;
-
-        void* mod = g_ws.fn_FindStateList(unit, stateId);
-        if (!mod) {
-            g_ws.fn_SendStateOff(client, utype, uid, stateId);
-            continue;
-        }
-
-        if (utype > g_ws.c_UnitTypeMaxForStateSend) return 0;
-
-        uint8_t pkt[256] = {};
-        pkt[0] = 168;
-        pkt[1] = static_cast<uint8_t>(utype);
-        pkt[3] = static_cast<uint8_t>(stateId & 0xFF);
-        pkt[4] = static_cast<uint8_t>((stateId >> 8) & 0xFF);
-        std::memcpy(&pkt[5], &uid, 4);
-
-        BitBuf bb;
-        bw_init(bb, pkt + 9, 244);
+    BitCur bb = bytes_cur(pkt + 9, 244);
+    if (void* mod = g_ws.fn_FindStateList(unit, stateId)) {
         WideVec& base = sl_base(mod);
         for (int32_t i = 0; i < base.count; ++i) {
             uint32_t s = stat_of(base.data[i].key);
-            if (s >= 32768) return 0;
+            if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return false;
             void* row = g_ws.fn_ItemStatCostRow(dc, s);
-            if (!row) return 0;
+            if (!row) return false;
             int32_t sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
             if (sb == 0) continue;
-            int32_t spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
-            bw_write(bb, s, 16);
-            if (spb != 0) bw_write(bb, layer_of(base.data[i].key), 32);
-            int32_t v = base.data[i].value;
-            if (sb < 32) {
-                if (cfld<int32_t>(row, g_ws.f_isc_Signed)) {
-                    int32_t lo = -(1 << (sb - 1));
-                    int32_t hi = (1 << (sb - 1)) - 1;
-                    v = std::clamp(v, lo, hi);
-                } else {
-                    if (v <= 0) v = 0;
-                    else if (v > ((1 << sb) - 1)) v = (1 << sb) - 1;
-                }
-            }
-            bw_write(bb, static_cast<uint32_t>(v), sb);
+            int32_t spb = 0;
+            if (!row_send_widths(row, &sb, &spb)) return false;
+            bitcur_write(bb, s, 16);
+            if (spb != 0) bitcur_write(bb, layer_of(base.data[i].key), 32);
+            int32_t v = clamp_send(base.data[i].value, sb,
+                                   cfld<int32_t>(row, g_ws.f_isc_Signed) != 0);
+            bitcur_write(bb, static_cast<uint32_t>(v), sb);
         }
-        bw_write(bb, 0xFFFF, 16);
-        if (bb.error) return 0;
+    }
+    bitcur_write(bb, 0xFFFF, 16);
+    if (bb.err) return false;
+    int32_t length = (bb.pos + 7) / 8 + 9;
+    pkt[2] = static_cast<uint8_t>(length);
+    g_ws.fn_SendToClient(client, pkt, length);
+    return true;
+}
 
-        int32_t totalBits = bb.bitPos;
-        int32_t totalBytes = (totalBits + 7) / 8 + 9;
-        pkt[2] = static_cast<uint8_t>(totalBytes);
-        g_ws.fn_SendToClient(client, pkt, totalBytes);
+static int32_t send_state_stats(void* unit, void* client, bool all) {
+    if (!unit || !client) return 0;
+    void* list = unit_statList(unit);
+    if (!list) return 0;
+    uint8_t dc = unit_dataCtx(unit);
+    int32_t n = g_ws.fn_StatesRowCount ? g_ws.fn_StatesRowCount(dc) : 0;
+    int32_t rowCount = g_ws.fn_ItemStatCostRowCount ? g_ws.fn_ItemStatCostRowCount(dc) : 0;
+    if (n <= 0 || rowCount <= 0 || n > 32768) return 0;
+
+    void* active = fld<void*>(list, g_ws.f_sl_activeStates);
+    void* changed = fld<void*>(list, g_ws.f_sl_changedStates);
+    void* visit = all ? active : changed;
+    if (!visit || !active) return 0;
+
+    for (int32_t stateId = 0; stateId < n; ++stateId) {
+        if (!g_ws.fn_StateBitsetTest(visit, stateId)) continue;
+        void* srow = g_ws.fn_StatesRow(dc, stateId);
+        if (srow && cfld<int32_t>(srow, g_ws.f_statesrow_noSend)) continue;
+        if (!g_ws.fn_StateBitsetTest(active, stateId)) {
+            g_ws.fn_SendStateOff(client, unit_type(unit), unit_id(unit), stateId);
+            continue;
+        }
+        if (!send_state_packet(unit, client, stateId, dc, rowCount)) return 0;
+    }
+
+    if (!all && g_ws.c_StateBitsetWordBits > 0) {
+        int32_t wb = g_ws.c_StateBitsetWordBits;
+        size_t words = static_cast<size_t>((n + wb - 1) / wb);
+        std::memset(changed, 0, words * static_cast<size_t>(wb / 8));
     }
     return 1;
 }
 
+/* 1334 */ static int32_t SendAllWideStateStats(void* unit, void* client) {
+    return send_state_stats(unit, client, true);
+}
+
 /* 1335 */ static int32_t SendChangedWideStateStats(void* unit, void* client) {
-    if (!unit || !client) return 0;
-    void* list = unit_statList(unit);
-    if (!list) return 0;
-
-    void* changedStates = fld<void*>(list, g_ws.f_sl_changedStates);
-    void* activeStates = fld<void*>(list, g_ws.f_sl_activeStates);
-    if (!changedStates) return 0;
-
-    uint8_t dc = unit_dataCtx(unit);
-    int32_t utype = unit_type(unit);
-    uint32_t uid = unit_id(unit);
-    int32_t statesCount = 256;
-    for (int32_t stateId = 0; stateId < statesCount; ++stateId) {
-        if (!g_ws.fn_StateBitsetTest(changedStates, stateId)) continue;
-        void* srow = g_ws.fn_StatesRow(dc, stateId);
-        if (srow && cfld<int32_t>(srow, g_ws.f_statesrow_noSend)) continue;
-
-        bool active = g_ws.fn_StateBitsetTest(activeStates, stateId) != 0;
-        if (!active) {
-            g_ws.fn_SendStateOff(client, utype, uid, stateId);
-            continue;
-        }
-
-        if (utype > g_ws.c_UnitTypeMaxForStateSend) return 0;
-
-        void* mod = g_ws.fn_FindStateList(unit, stateId);
-        uint8_t pkt[256] = {};
-        pkt[0] = 168;
-        pkt[1] = static_cast<uint8_t>(utype);
-        pkt[3] = static_cast<uint8_t>(stateId & 0xFF);
-        pkt[4] = static_cast<uint8_t>((stateId >> 8) & 0xFF);
-        std::memcpy(&pkt[5], &uid, 4);
-
-        BitBuf bb;
-        bw_init(bb, pkt + 9, 244);
-        if (mod) {
-            WideVec& base = sl_base(mod);
-            for (int32_t i = 0; i < base.count; ++i) {
-                uint32_t s = stat_of(base.data[i].key);
-                if (s >= 32768) return 0;
-                void* row = g_ws.fn_ItemStatCostRow(dc, s);
-                if (!row) return 0;
-                int32_t sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
-                if (sb == 0) continue;
-                int32_t spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
-                bw_write(bb, s, 16);
-                if (spb != 0) bw_write(bb, layer_of(base.data[i].key), 32);
-                int32_t v = base.data[i].value;
-                if (sb < 32) {
-                    if (cfld<int32_t>(row, g_ws.f_isc_Signed)) {
-                        int32_t lo = -(1 << (sb - 1));
-                        int32_t hi = (1 << (sb - 1)) - 1;
-                        v = std::clamp(v, lo, hi);
-                    } else {
-                        if (v <= 0) v = 0;
-                        else if (v > ((1 << sb) - 1)) v = (1 << sb) - 1;
-                    }
-                }
-                bw_write(bb, static_cast<uint32_t>(v), sb);
-            }
-        }
-        bw_write(bb, 0xFFFF, 16);
-        if (bb.error) return 0;
-        int32_t totalBits = bb.bitPos;
-        int32_t totalBytes = (totalBits + 7) / 8 + 9;
-        pkt[2] = static_cast<uint8_t>(totalBytes);
-        g_ws.fn_SendToClient(client, pkt, totalBytes);
-    }
-    return 1;
+    return send_state_stats(unit, client, false);
 }
 
 /* 1336 */ static void ReceiveWideStateStatPacket(const uint8_t* pkt) {
@@ -289,74 +275,157 @@ static int32_t encode_item_stat_pkt(uint8_t* buf, uint32_t unitId,
     std::memcpy(&uid, &pkt[5], 4);
     void* unit = g_ws.fn_FindClientUnit(uid, utype);
     if (!unit) return;
-
     uint8_t dc = unit_dataCtx(unit);
-    BitBuf bb;
-    bw_init(bb, const_cast<uint8_t*>(pkt + 9), len - 9);
+    if (stateId >= g_ws.fn_StatesRowCount(dc)) return;
 
-    struct Entry { uint32_t statId; uint32_t layer; int32_t value; };
-    Entry entries[512];
-    int32_t entryCount = 0;
-
-    while (!bb.error) {
-        uint32_t s = br_read(bb, 16);
-        if (bb.error) return;
-        if (s == 0xFFFF) break;
-        if (s >= 32768) return;
-        void* row = g_ws.fn_ItemStatCostRow(dc, s);
-        if (!row) return;
-        int32_t spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
-        uint32_t layer = 0;
-        if (spb != 0) layer = br_read(bb, 32);
-        int32_t sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
-        if (sb < 1 || sb > 32) return;
-        uint32_t raw = br_read(bb, sb);
-        int32_t value = static_cast<int32_t>(raw);
-        if (sb < 32 && cfld<int32_t>(row, g_ws.f_isc_Signed)) {
-            if (raw & (1u << (sb - 1)))
-                value |= static_cast<int32_t>(~0u << sb);
-        }
-        if (entryCount < 512) entries[entryCount++] = {s, layer, value};
-    }
-
-    int32_t leftover = (len - 9) * 8 - bb.bitPos;
-    if (leftover > 7) return;
-    for (int32_t i = 0; i < leftover; ++i)
-        if (br_read(bb, 1) != 0) return;
+    BitCur bb = bytes_cur(pkt + 9, len - 9);
+    std::vector<WideEntry> entries;
+    if (!decode_run(bb, dc, entries)) return;
+    int32_t leftover = bb.bitLen - bb.pos;
+    if (leftover > 7 || bitcur_read(bb, leftover) != 0) return;
 
     g_ws.fn_ClientStateBegin(unit, stateId);
 
     void* mod = nullptr;
-    for (int32_t i = 0; i < entryCount; ++i) {
+    bool created = false;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        uint32_t s = stat_of(entries[i].key);
+        int32_t old = 0;
         if (i == 0) {
             mod = g_ws.fn_FindStateList(unit, stateId);
-            if (!mod) {
+            if (mod) {
+                old = read_with_fmin(mod, s, layer_of(entries[i].key), dc, true);
+            } else {
                 mod = g_ws.fn_CreateStatList(0, 0, utype, uid);
                 if (!mod) break;
+                created = true;
                 fld<int32_t>(mod, g_ws.f_sl_stateId) = stateId;
                 attach_list(mod, unit_statList(unit), unit, true, dc);
             }
         }
-        uint64_t key = make_key(entries[i].statId, entries[i].layer);
+        if (i != 0 || created) old = (s == 172) ? 4 : 0;
+        uint64_t key = entries[i].key;
         if (!((key >> 47) & 1))
-            list_set(dc, mod, entries[i].statId, entries[i].layer,
-                     entries[i].value, nullptr);
-
-        if (entries[i].statId == 172) {
-            int32_t old = (i == 0 && mod) ? eff_read(mod, 172, 0) : 4;
+            list_set(dc, mod, s, layer_of(key), entries[i].value, nullptr);
+        void* row = g_ws.fn_ItemStatCostRow(dc, s);
+        if (s == 172)
             g_ws.fn_ClientAlignmentChanged(unit, old, static_cast<uint8_t>(entries[i].value));
-            void* row = g_ws.fn_ItemStatCostRow(dc, 172);
-            if (row && cfld<int32_t>(row, g_ws.f_isc_clientRefresh))
-                g_ws.fn_ClientRefreshUnit(unit);
-        } else {
-            void* row = g_ws.fn_ItemStatCostRow(dc, entries[i].statId);
-            if (row && cfld<int32_t>(row, g_ws.f_isc_clientRefresh))
-                g_ws.fn_ClientRefreshUnit(unit);
-        }
+        if (row && cfld<int32_t>(row, g_ws.f_isc_clientRefresh))
+            g_ws.fn_ClientRefreshUnit(unit);
     }
 
     g_ws.fn_ClientStateEnd(unit, stateId);
 }
+
+/* ── §10.6 monster stat section ───────────────────────────────────────── */
+
+static bool stream_pre(void* s, int32_t maxBitLen) {
+    if (!s || !fld<uint8_t*>(s, g_ws.f_bs_buffer)) return false;
+    if (fld<int32_t>(s, g_ws.f_bs_error)) return false;
+    int32_t bitLen = fld<int32_t>(s, g_ws.f_bs_bitLen);
+    int32_t byteCur = fld<int32_t>(s, g_ws.f_bs_byteCursor);
+    int32_t bitCur = fld<int32_t>(s, g_ws.f_bs_bitCursor);
+    if (bitLen < 0 || bitLen >= maxBitLen) return false;
+    if (byteCur < 0 || byteCur >= g_ws.c_WideStatSectionMaxBytes) return false;
+    if (bitCur < 0 || bitCur >= 8) return false;
+    return byteCur * 8 + bitCur <= bitLen;
+}
+
+static void* monster_section_list(void* unit) {
+    return g_ws.fn_FindModifierList(unit, 0, g_ws.c_StatListFlagMonsterSection);
+}
+
+/* Reads the section at c without applying it. */
+static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
+    uint32_t present = bitcur_read(c, 1);
+    if (c.err) return false;
+    if (present && !decode_run(c, dc, out)) return false;
+    int32_t leftover = c.bitLen - c.pos;
+    if (leftover < 0 || leftover > 7) return false;
+    return bitcur_read(c, leftover) == 0 && !c.err;
+}
+
+/* 1338 */ static int32_t AppendWideMonsterStatSection(void* unit, void* w) {
+    if (!unit || !w) return 0;
+    if (!stream_pre(w, g_ws.c_WideStatSectionMaxBits + g_ws.c_WideStatSectionWriterMargin))
+        return 0;
+    uint8_t dc = unit_dataCtx(unit);
+    int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+
+    struct Inc { uint32_t s; uint32_t l; int32_t v; int32_t sb; int32_t spb; };
+    std::vector<Inc> inc;
+    if (void* list = monster_section_list(unit)) {
+        WideVec& base = sl_base(list);
+        for (int32_t i = 0; i < base.count; ++i) {
+            uint32_t s = stat_of(base.data[i].key);
+            uint32_t l = layer_of(base.data[i].key);
+            if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return 0;
+            void* row = g_ws.fn_ItemStatCostRow(dc, s);
+            if (!row) return 0;
+            int32_t sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
+            if (!cfld<int32_t>(row, g_ws.f_isc_sendOther) || sb == 0) continue;
+            int32_t spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
+            if (sb > 32 || sb < 0 || spb > 32 || spb < 0) return 0;
+            if (l != 0 && spb == 0) return 0;
+            inc.push_back({s, l, base.data[i].value, sb, spb});
+        }
+    }
+
+    BitCur c = bitcur_load(w);
+    int64_t size = 1;
+    if (!inc.empty()) {
+        for (auto& e : inc) size += 16 + (e.spb != 0 ? 32 : 0) + e.sb;
+        size += 16;
+    }
+    if (size > c.bitLen - c.pos || c.pos + size > g_ws.c_WideStatSectionMaxBits)
+        return 0;
+
+    bitcur_write(c, inc.empty() ? 0u : 1u, 1);
+    for (auto& e : inc) {
+        bitcur_write(c, e.s, 16);
+        if (e.spb != 0) bitcur_write(c, e.l, 32);
+        bitcur_write(c, static_cast<uint32_t>(e.v), e.sb);
+    }
+    if (!inc.empty()) bitcur_write(c, 0xFFFF, 16);
+    if (c.err) return 0;
+    bitcur_commit(w, c);
+    return 1;
+}
+
+/* 1339 */ static int32_t ReadWideMonsterStatSection(void* unit, void* r) {
+    if (!unit || !r) return 0;
+    if (!stream_pre(r, g_ws.c_WideStatSectionMaxBits)) return 0;
+    uint8_t dc = unit_dataCtx(unit);
+    BitCur c = bitcur_load(r);
+    std::vector<WideEntry> entries;
+    if (!read_section(c, dc, entries)) return 0;
+
+    if (!entries.empty()) {
+        int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+        for (auto& e : entries) {
+            uint32_t s = stat_of(e.key);
+            if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return 0;
+        }
+        void* list = monster_section_list(unit);
+        if (!list) {
+            list = g_ws.fn_CreateStatList(g_ws.c_StatListCreateMonsterSection, 0,
+                                          unit_type(unit), unit_id(unit));
+            if (!list) return 0;
+        }
+        if (!sl_parent(list)) {
+            fld<int32_t>(list, g_ws.f_sl_stateId) = 0;
+            attach_list(list, unit_statList(unit), unit, true, dc);
+        }
+        for (auto& e : entries) {
+            uint64_t key = e.key & 0x7FFFFFFFFFFFull;
+            list_set(dc, list, stat_of(key), layer_of(key), e.value, nullptr);
+        }
+    }
+    bitcur_commit(r, c);
+    return 1;
+}
+
+/* ── §10.7 monster spawn validation ───────────────────────────────────── */
 
 /* 1337 */ static int32_t ValidateWideMonsterSpawnPacket(const uint8_t* pkt) {
     if (!pkt || pkt[0] != static_cast<uint8_t>(g_ws.c_MonsterSpawnPacketId))
@@ -364,17 +433,44 @@ static int32_t encode_item_stat_pkt(uint8_t* buf, uint32_t unitId,
     int32_t totalLen = pkt[g_ws.c_MonsterSpawnLengthOffset];
     if (totalLen < g_ws.c_MonsterSpawnMinLength ||
         totalLen > g_ws.c_MonsterSpawnMaxLength) return 0;
-    return 1;
-}
+    if (g_ws.c_MonsterSpawnHeaderStart >= totalLen) return 0;
 
-/* 1338 */ static int32_t AppendWideMonsterStatSection(void* unit, void* w) {
-    if (!unit || !w) return 0;
-    return 1;
-}
+    uint8_t dc = 0;
+    if (void* game = g_ws.fn_GameOfThread()) {
+        dc = fld<uint8_t>(game, g_ws.f_game_dataCtx);
+    } else if (void* client = current_client()) {
+        dc = fld<uint8_t>(client, g_ws.f_client_dataCtx);
+    } else {
+        return 0;
+    }
 
-/* 1339 */ static int32_t ReadWideMonsterStatSection(void* unit, void* r) {
-    if (!unit || !r) return 0;
-    return 1;
+    uint32_t monClass = 0;
+    for (int32_t i = 0; i < g_ws.c_MonsterSpawnClassWidth && i < 4; ++i)
+        monClass |= static_cast<uint32_t>(pkt[g_ws.c_MonsterSpawnClassOffset + i]) << (8 * i);
+    if (monClass >= 32768 ||
+        static_cast<int32_t>(monClass) >= g_ws.fn_MonStatsRowCount(dc))
+        return 0;
+    const void* counts = nullptr;
+    if (void* mrow = g_ws.fn_MonStatsRow(dc, static_cast<int32_t>(monClass))) {
+        void* m2 = g_ws.fn_MonStats2Row(dc, cfld<int32_t>(mrow, g_ws.f_monstatsrow_statsIndex));
+        if (m2) counts = static_cast<const char*>(m2) + g_ws.f_monstats2row_componentCounts;
+    }
+
+    alignas(16) unsigned char reader[256] = {};
+    if (g_ws.c_BitStreamSize <= 0 ||
+        g_ws.c_BitStreamSize > static_cast<int32_t>(sizeof(reader)))
+        return 0;
+    fld<uint8_t*>(reader, g_ws.f_bs_buffer) = const_cast<uint8_t*>(pkt);
+    fld<int32_t>(reader, g_ws.f_bs_bitLen) = totalLen * 8;
+    fld<int32_t>(reader, g_ws.f_bs_byteCursor) = g_ws.c_MonsterSpawnHeaderStart;
+    fld<int32_t>(reader, g_ws.f_bs_bitCursor) = 0;
+    fld<int32_t>(reader, g_ws.f_bs_error) = 0;
+    if (!g_ws.fn_SkipMonsterSpawnHeader(reader, counts)) return 0;
+    if (!stream_pre(reader, g_ws.c_WideStatSectionMaxBits)) return 0;
+
+    BitCur c = bitcur_load(reader);
+    std::vector<WideEntry> entries;
+    return read_section(c, dc, entries) ? 1 : 0;
 }
 
 void ws_register_wire(ol_cr_export_table_t* t) {

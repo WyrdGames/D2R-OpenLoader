@@ -15,6 +15,10 @@ namespace ws {
 
 WsBindings g_ws{};
 
+thread_local uint8_t  tl_wideItemFormat  = 0;
+thread_local uint8_t  tl_itemReadFailed  = 0;
+thread_local uint8_t* tl_itemReadContext = nullptr;
+
 int32_t base_read(void* list, uint32_t s, uint32_t l) {
     if (!list) return 0;
     auto* e = sl_base(list).lookup(make_key(s, l));
@@ -75,7 +79,7 @@ void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
     }
 
     if (value > 0 && cfld<int32_t>(row, g_ws.f_isc_recomputeOnChange))
-        sl_set_flags(list, sl_flags(list) | SL_NEEDS_RECOMPUTE);
+        sl_set_flags(list, sl_flags(list) | g_ws.c_SlNeedsRecompute);
 
     if (value != old && cfld<int32_t>(row, g_ws.f_isc_fCallback)) {
         auto cb = fld<void(*)(void*, void*, void*, uint64_t, int32_t, int32_t)>(
@@ -110,8 +114,8 @@ void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
 
     void* mod = sl_firstMod(list);
     while (mod) {
-        if (!(sl_flags(mod) & SL_DISABLED_OR_REMOVED)) {
-            bool inactive = (sl_flags(mod) & SL_INACTIVE) != 0;
+        if (!(sl_flags(mod) & g_ws.c_SlDisabledOrRemoved)) {
+            bool inactive = (sl_flags(mod) & g_ws.c_SlInactive) != 0;
             bool dmgRel = is_damage_related(row);
             if (!(inactive && dmgRel)) {
                 int32_t mv = base_read(mod, statId, layer);
@@ -125,8 +129,8 @@ void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
     }
     mod = sl_secondMod(list);
     while (mod) {
-        if (!(sl_flags(mod) & SL_DISABLED_OR_REMOVED)) {
-            bool inactive = (sl_flags(mod) & SL_INACTIVE) != 0;
+        if (!(sl_flags(mod) & g_ws.c_SlDisabledOrRemoved)) {
+            bool inactive = (sl_flags(mod) & g_ws.c_SlInactive) != 0;
             bool dmgRel = is_damage_related(row);
             if (!(inactive && dmgRel)) {
                 int32_t mv = base_read(mod, statId, layer);
@@ -161,6 +165,9 @@ bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
     bool existed = (pos < base.count && base.data[pos].key == key);
 
     if (value == 0 && !existed) return false;
+    int32_t oldValue = existed ? base.data[pos].value : 0;
+    int32_t delta = static_cast<int32_t>(
+        static_cast<uint32_t>(value) - static_cast<uint32_t>(oldValue));
 
     if (!existed) {
         auto& e = base.insert_at(pos);
@@ -176,11 +183,26 @@ bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
     }
 
     void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
+    bool hasOp = row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
+                         cfld<int32_t>(row, g_ws.f_isc_hasOpInputs));
+
+    /* An extended list's own fullStats aggregates its base entries. */
+    if (is_extended(list) && row) {
+        if (hasOp) {
+            compute_op(list, s, l, dataCtx);
+        } else {
+            int32_t pv = eff_read(list, s, l);
+            write_full_entry(list, s, l,
+                static_cast<int32_t>(static_cast<uint32_t>(pv) +
+                                     static_cast<uint32_t>(delta)),
+                row, source, dataCtx);
+        }
+    }
 
     void* parent = sl_parent(list);
     while (parent) {
-        if (sl_flags(parent) & SL_DISABLED_OR_REMOVED) break;
-        if ((sl_flags(parent) & SL_INACTIVE) && row && is_damage_related(row))
+        if (sl_flags(parent) & g_ws.c_SlDisabledOrRemoved) break;
+        if ((sl_flags(parent) & g_ws.c_SlInactive) && row && is_damage_related(row))
             break;
 
         if (is_poison_stat(s) && sl_ownerType(parent) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer)) {
@@ -200,14 +222,12 @@ bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
             }
         }
 
-        if (row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
-                    cfld<int32_t>(row, g_ws.f_isc_hasOpInputs))) {
+        if (hasOp) {
             compute_op(parent, s, l, dataCtx);
         } else if (is_extended(parent)) {
             int32_t pv = eff_read(parent, s, l);
-            int32_t nv = pv + value;
-            if (!existed) nv = pv + value;
-
+            int32_t nv = static_cast<int32_t>(
+                static_cast<uint32_t>(pv) + static_cast<uint32_t>(delta));
             if (row) write_full_entry(parent, s, l, nv, row, source, dataCtx);
         }
 
@@ -275,7 +295,7 @@ void propagate_entries(void* list, void* parent, int32_t sign,
         void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
         bool dmg = row && is_damage_related(row);
         if (damageOnly && !dmg) continue;
-        if ((sl_flags(list) & SL_SKIP_DAMAGE_RELATED) && dmg) continue;
+        if ((sl_flags(list) & g_ws.c_SlSkipDamageRelated) && dmg) continue;
         int32_t v = base.data[i].value * sign;
         int32_t pv = eff_read(parent, s, l);
         if (row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
@@ -302,7 +322,7 @@ void attach_list(void* list, void* parent, void* unit, bool active,
 
     if (is_ancestor(list, parent)) return;
 
-    bool disabled = (sl_flags(list) & SL_DISABLED_OR_REMOVED) != 0;
+    bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
     void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
 
     sl_next(list) = head;
@@ -316,12 +336,12 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     if (!disabled) {
         uint32_t fl = sl_flags(list);
         if (active)
-            fl &= ~static_cast<uint32_t>(SL_INACTIVE);
+            fl &= ~g_ws.c_SlInactive;
         else
-            fl |= SL_INACTIVE;
+            fl |= g_ws.c_SlInactive;
         sl_set_flags(list, fl);
 
-        bool damageOnly = (fl & SL_SKIP_DAMAGE_RELATED) != 0;
+        bool damageOnly = (fl & g_ws.c_SlSkipDamageRelated) != 0;
         propagate_entries(list, parent, 1, dataCtx, damageOnly);
     }
 }
@@ -336,7 +356,7 @@ void detach_list(uint8_t dataCtx, void* list) {
     if (pv) sl_next(pv) = nx;
     if (nx) sl_prev(nx) = list;
 
-    bool disabled = (sl_flags(list) & SL_DISABLED_OR_REMOVED) != 0;
+    bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
     void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
     if (head == list) head = nx;
 

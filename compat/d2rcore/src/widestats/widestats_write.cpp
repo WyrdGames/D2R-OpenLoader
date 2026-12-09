@@ -61,13 +61,13 @@ using namespace ws;
     void* list = unit_statList(u);
     if (!list) return;
     uint32_t fl = sl_flags(list);
-    fl &= ~static_cast<uint32_t>(SL_TRACKED);
+    fl &= ~g_ws.c_SlTracked;
     sl_set_flags(list, fl);
     if (!is_extended(list)) return;
     uint8_t dc = unit_dataCtx(u);
     void* mod = sl_firstMod(list);
     while (mod) {
-        if (sl_flags(mod) & SL_TRACKED_MARKER) {
+        if (sl_flags(mod) & g_ws.c_SlTrackedMarker) {
             WideVec& base = sl_base(mod);
             while (base.count > 0) {
                 uint32_t s = stat_of(base.data[0].key);
@@ -111,13 +111,13 @@ using namespace ws;
     if (!u) return false;
     void* mod = g_ws.fn_FindStateList(u, stateId);
     if (!mod) return false;
-    bool cur = (sl_flags(mod) & SL_DISABLED_OR_REMOVED) != 0;
+    bool cur = (sl_flags(mod) & g_ws.c_SlDisabledOrRemoved) != 0;
     if (cur == (suppress != 0)) return false;
     uint8_t dc = unit_dataCtx(u);
     detach_list(dc, mod);
     uint32_t fl = sl_flags(mod);
-    if (suppress) fl |= SL_DISABLED_OR_REMOVED;
-    else fl &= ~static_cast<uint32_t>(SL_DISABLED_OR_REMOVED);
+    if (suppress) fl |= g_ws.c_SlDisabledOrRemoved;
+    else fl &= ~g_ws.c_SlDisabledOrRemoved;
     sl_set_flags(mod, fl);
     attach_list(mod, unit_statList(u), u, true, dc);
     return true;
@@ -148,6 +148,12 @@ using namespace ws;
     fld<void*>(clist, g_ws.f_sl_unit) = parent;
 }
 
+static void remove_modifier(uint8_t dc, void* mod) {
+    detach_list(dc, mod);
+    sl_set_flags(mod, sl_flags(mod) | g_ws.c_SlDisabledOrRemoved);
+    g_ws.fn_FreeStatList(dc, mod);
+}
+
 /* 1258 */ static void RemoveWideDeathStats(void* u) {
     if (!u) return;
     void* list = unit_statList(u);
@@ -159,15 +165,14 @@ restart:
     while (mod) {
         void* nxt = sl_next(mod);
         uint32_t fl = sl_flags(mod);
-        bool isItemOwned = (unit_type(u) == g_ws.c_UnitTypeItem);
-        bool hasDeathKeep = (fl & SL_DEATH_KEEP) != 0;
+        bool isItemOwned =
+            sl_ownerType(mod) == static_cast<uint32_t>(g_ws.c_UnitTypeItem);
+        bool hasDeathKeep = (fl & g_ws.c_SlDeathKeep) != 0;
         bool ext = is_extended(mod);
         int32_t stId = sl_stateId(mod);
         bool persists = g_ws.fn_StatePersistsOnDeath(u, stId) != 0;
         if (!isItemOwned && !hasDeathKeep && !ext && !persists) {
-            detach_list(dc, mod);
-            sl_set_flags(mod, sl_flags(mod) | SL_DISABLED_OR_REMOVED);
-            g_ws.fn_FreeStatList(dc, mod);
+            remove_modifier(dc, mod);
             goto restart;
         }
         mod = nxt;
@@ -181,56 +186,34 @@ restart:
     if (!list) return;
     uint8_t dc = unit_dataCtx(u);
 
-restart:
+    /* The successor is captured before a removal, so every modifier is
+     * visited (and its remaining time decremented) exactly once. */
     void* mod = sl_firstMod(list);
     while (mod) {
         void* nxt = sl_next(mod);
         uint32_t fl = sl_flags(mod);
-
+        bool remove = false;
         if (frame == 0) {
-            if (fl & SL_TIMED) {
+            if (fl & g_ws.c_SlTimed) {
                 float& rt = sl_remainTime(mod);
                 rt -= elapsed;
-                if (rt <= 0.0f) {
-                    if (is_extended(mod)) { mod = nxt; continue; }
-                    bool remove = true;
-                    if (fl & SL_CALLBACK_EXPIRE) {
+                if (rt <= 0.0f && !is_extended(mod)) {
+                    remove = true;
+                    if (fl & g_ws.c_SlCallbackExpire) {
                         auto cb = fld<int32_t(*)(void*, int32_t, void*)>(
                             mod, g_ws.f_sl_expireCb);
-                        if (cb) {
-                            void* lu = sl_unit(mod);
-                            remove = cb(lu, sl_stateId(mod), mod) != 0;
-                        }
-                    }
-                    if (remove) {
-                        detach_list(dc, mod);
-                        sl_set_flags(mod, sl_flags(mod) | SL_DISABLED_OR_REMOVED);
-                        g_ws.fn_FreeStatList(dc, mod);
-                        goto restart;
+                        remove = cb && cb(sl_unit(mod), sl_stateId(mod), mod) != 0;
                     }
                 }
             }
-        } else {
-            float rt = sl_remainTime(mod);
-            if (rt <= static_cast<float>(frame)) {
-                if (is_extended(mod)) { mod = nxt; continue; }
-                bool remove = false;
-                if ((fl & SL_CALLBACK_EXPIRE) && fld<void*>(mod, g_ws.f_sl_expireCb) &&
-                    sl_unit(mod)) {
-                    auto cb = fld<int32_t(*)(void*, int32_t, void*)>(
-                        mod, g_ws.f_sl_expireCb);
-                    remove = cb(sl_unit(mod), sl_stateId(mod), mod) != 0;
-                } else {
-                    remove = (fl & SL_TIMED) != 0;
-                }
-                if (remove) {
-                    detach_list(dc, mod);
-                    sl_set_flags(mod, sl_flags(mod) | SL_DISABLED_OR_REMOVED);
-                    g_ws.fn_FreeStatList(dc, mod);
-                    goto restart;
-                }
-            }
+        } else if (sl_remainTime(mod) <= static_cast<float>(frame) && !is_extended(mod)) {
+            auto cb = fld<int32_t(*)(void*, int32_t, void*)>(mod, g_ws.f_sl_expireCb);
+            if ((fl & g_ws.c_SlCallbackExpire) && cb && sl_unit(mod))
+                remove = cb(sl_unit(mod), sl_stateId(mod), mod) != 0;
+            else
+                remove = (fl & g_ws.c_SlTimed) != 0;
         }
+        if (remove) remove_modifier(dc, mod);
         mod = nxt;
     }
 }
@@ -342,9 +325,9 @@ restart:
     if (!clist || !plist) return false;
     uint8_t dc = unit_dataCtx(u);
     if (sl_parent(clist) == plist) {
-        if (!(sl_flags(clist) & SL_INACTIVE)) return false;
+        if (!(sl_flags(clist) & g_ws.c_SlInactive)) return false;
         uint32_t fl = sl_flags(clist);
-        fl &= ~static_cast<uint32_t>(SL_INACTIVE);
+        fl &= ~g_ws.c_SlInactive;
         sl_set_flags(clist, fl);
         propagate_entries(clist, plist, 1, dc, true);
         return true;
@@ -360,9 +343,9 @@ restart:
     if (!clist || !plist) return false;
     uint8_t dc = unit_dataCtx(u);
     if (sl_parent(clist) == plist) {
-        if (sl_flags(clist) & SL_INACTIVE) return false;
+        if (sl_flags(clist) & g_ws.c_SlInactive) return false;
         uint32_t fl = sl_flags(clist);
-        fl |= SL_INACTIVE;
+        fl |= g_ws.c_SlInactive;
         sl_set_flags(clist, fl);
         propagate_entries(clist, plist, -1, dc, true);
         return true;

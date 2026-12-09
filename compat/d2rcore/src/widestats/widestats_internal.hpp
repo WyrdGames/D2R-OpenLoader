@@ -128,9 +128,18 @@ struct WsBindings {
     void     (*fn_SendSkillSync)(void*, void*, int32_t);
     void     (*fn_PushCooldownReport)(void*, const void*);
     void*    (*fn_EffectCallback)(int32_t);
-    void*    (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t);
-    void     (*fn_DecodePackedStatCoord)(int32_t, int32_t*, int32_t*);
+    int32_t  (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t,
+                                           WideEntry*, int32_t, int32_t*);
+    int32_t  (*fn_DecodePackedStatCoord)(int32_t);
     int32_t  (*fn_StateBitsetTest)(const void*, int32_t);
+    int32_t  (*fn_ItemStatCostRowCount)(uint8_t);
+    int32_t  (*fn_StatesRowCount)(uint8_t);
+    int32_t  (*fn_MonStatsRowCount)(uint8_t);
+    void*    (*fn_UnitHandItem)(void*, int32_t);
+    void     (*fn_SetSkillFlags)(void*, uint32_t);
+    void*    (*fn_InventoryFirstItem)(void*);
+    void*    (*fn_InventoryNextItem)(void*);
+    int32_t  (*fn_StackRefillContext)(void*);
 
     /* ── game.field (offsets) ── */
     intptr_t f_isc_Signed;
@@ -255,9 +264,29 @@ struct WsBindings {
     intptr_t f_itemsrow_missileMinDamage;
     intptr_t f_itemsrow_missileMaxDamage;
 
-    intptr_t f_item_quality;
-    intptr_t f_item_itemData;
-    intptr_t f_item_repairFlags;
+    intptr_t f_itemsrow_itemType;
+    intptr_t f_itemtypesrow_value;
+    intptr_t f_itemtypesrow_repair;
+
+    intptr_t f_unit_itemData;
+    intptr_t f_idata_quality;
+    intptr_t f_idata_flags;
+    intptr_t f_idata_affixes;
+    intptr_t f_idata_autoAffix;
+    intptr_t f_idata_fileIndex;
+    intptr_t f_affixrow_levelReq;
+    intptr_t f_affixrow_classLevelReq;
+    intptr_t f_affixrow_charClass;
+    intptr_t f_setrow_levelReq;
+    intptr_t f_uniquerow_levelReq;
+    intptr_t f_inventory_tag;
+    intptr_t f_client_dataCtx;
+
+    intptr_t f_bs_buffer;
+    intptr_t f_bs_bitLen;
+    intptr_t f_bs_byteCursor;
+    intptr_t f_bs_bitCursor;
+    intptr_t f_bs_error;
 
     intptr_t f_monstatsrow_statsIndex;
     intptr_t f_monstatsrow_playerClass;
@@ -269,7 +298,7 @@ struct WsBindings {
 
     intptr_t f_statrenderout_done;
 
-    intptr_t f_monspawn_componentCounts;
+    intptr_t f_monstats2row_componentCounts;
 
     /* ── game.const ── */
     int32_t  c_UnitTypePlayer;
@@ -327,6 +356,22 @@ struct WsBindings {
     int32_t  c_MonsterSpawnClassWidth;
     int32_t  c_MonsterSpawnLengthOffset;
     int32_t  c_MonsterSpawnHeaderStart;
+    int32_t  c_BitStreamSize;
+    uint32_t c_ItemRepairClassFlag;
+    uint32_t c_ItemRepairExcludedFlag;
+    uint32_t c_ItemStackNotifyFlag;
+
+    uint32_t c_SlExtended;
+    uint32_t c_SlTracked;
+    uint32_t c_SlTrackedMarker;
+    uint32_t c_SlDisabledOrRemoved;
+    uint32_t c_SlTimed;
+    uint32_t c_SlCallbackExpire;
+    uint32_t c_SlInactive;
+    uint32_t c_SlNeedsRecompute;
+    uint32_t c_SlSkipDamageRelated;
+    uint32_t c_SlDeathKeep;
+    uint32_t c_SlChargeHolder;
 
     /* ── game.var (pointers) ── */
     int32_t* var_TimeOfDayScale;
@@ -335,9 +380,6 @@ struct WsBindings {
     void**   var_CurrentClient;
 
     /* ── D2RLoader state ── */
-    uint8_t* tl_wideItemFormat;
-    uint8_t* tl_itemReadFailed;
-    void**   tl_itemReadContext;
     const char* coreSourceTag;
     int32_t  debugLevel;
 
@@ -349,20 +391,13 @@ struct WsBindings {
 
 extern WsBindings g_ws;
 
-/* ── Stat list flag bits (§2.3) ── */
-enum SlFlag : uint32_t {
-    SL_EXTENDED            = 0x0001,
-    SL_TRACKED             = 0x0002,
-    SL_TRACKED_MARKER      = 0x0004,
-    SL_DISABLED_OR_REMOVED = 0x0008,
-    SL_TIMED               = 0x0010,
-    SL_CALLBACK_EXPIRE     = 0x0020,
-    SL_INACTIVE            = 0x0040,
-    SL_NEEDS_RECOMPUTE     = 0x0080,
-    SL_SKIP_DAMAGE_RELATED = 0x0100,
-    SL_DEATH_KEEP          = 0x0E00,
-    SL_CHARGE_HOLDER       = 0x1000,
-};
+/* Thread-local item-read state (§2.6, D2RLoader-owned). */
+extern thread_local uint8_t  tl_wideItemFormat;
+extern thread_local uint8_t  tl_itemReadFailed;
+extern thread_local uint8_t* tl_itemReadContext; /* points at a failure byte */
+
+/* Stat list flag bits (§2.3) are game-owned: every bit value is resolved
+ * from the seam registry (game.const.StatListFlag*) into g_ws.c_Sl*. */
 
 /* ── Helpers ── */
 
@@ -390,7 +425,7 @@ inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
 inline void* unit_statList(void* u) { return fld<void*>(u, g_ws.f_unit_statList); }
 inline uint8_t unit_dataCtx(void* u) { return fld<uint8_t>(u, g_ws.f_unit_dataCtx); }
 
-inline bool is_extended(void* list) { return (sl_flags(list) & SL_EXTENDED) != 0; }
+inline bool is_extended(void* list) { return (sl_flags(list) & g_ws.c_SlExtended) != 0; }
 inline bool is_damage_related(void* row) { return cfld<int32_t>(row, g_ws.f_isc_Damagerelated) != 0; }
 
 int32_t base_read(void* list, uint32_t s, uint32_t l);
@@ -410,6 +445,78 @@ void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
                       void* row, void* source, uint8_t dataCtx);
 void propagate_entries(void* list, void* parent, int32_t sign,
                        uint8_t dataCtx, bool damageOnly);
+
+/* ── Bit cursor over a game BitReader/BitWriter (§10 "Bit cursors") ──
+ * The stream object is game-owned; its buffer, bit length, byte/bit cursors
+ * and error flag are reached through game.field.BitStream.* bindings.
+ * Bits are least-significant-first. */
+struct BitCur {
+    uint8_t* buf;
+    int32_t  bitLen;
+    int32_t  pos;
+    bool     err;
+};
+
+inline BitCur bitcur_load(void* s) {
+    BitCur c{};
+    c.buf = fld<uint8_t*>(s, g_ws.f_bs_buffer);
+    c.bitLen = fld<int32_t>(s, g_ws.f_bs_bitLen);
+    c.pos = fld<int32_t>(s, g_ws.f_bs_byteCursor) * 8 +
+            fld<int32_t>(s, g_ws.f_bs_bitCursor);
+    c.err = fld<int32_t>(s, g_ws.f_bs_error) != 0;
+    return c;
+}
+
+inline void bitcur_commit(void* s, const BitCur& c) {
+    fld<int32_t>(s, g_ws.f_bs_byteCursor) = c.pos / 8;
+    fld<int32_t>(s, g_ws.f_bs_bitCursor) = c.pos % 8;
+}
+
+inline uint32_t bitcur_read(BitCur& c, int32_t bits) {
+    if (c.err || bits < 0 || bits > 32 || c.pos + bits > c.bitLen) {
+        c.err = true;
+        return 0;
+    }
+    uint32_t v = 0;
+    for (int32_t i = 0; i < bits; ++i) {
+        int32_t p = c.pos + i;
+        if (c.buf[p / 8] & (1u << (p % 8))) v |= (1u << i);
+    }
+    c.pos += bits;
+    return v;
+}
+
+inline void bitcur_write(BitCur& c, uint32_t v, int32_t bits) {
+    if (c.err || bits < 0 || bits > 32 || c.pos + bits > c.bitLen) {
+        c.err = true;
+        return;
+    }
+    for (int32_t i = 0; i < bits; ++i) {
+        int32_t p = c.pos + i;
+        uint8_t m = static_cast<uint8_t>(1u << (p % 8));
+        if (v & (1u << i)) c.buf[p / 8] = static_cast<uint8_t>(c.buf[p / 8] | m);
+        else c.buf[p / 8] = static_cast<uint8_t>(c.buf[p / 8] & ~m);
+    }
+    c.pos += bits;
+}
+
+/* ── Charge split (§9 shared rules) ── */
+inline bool charge_split(uint8_t dc, int32_t* outShift, int32_t* outMask) {
+    int32_t shift = g_ws.fn_ChargeLayerShift(dc);
+    int32_t mask = g_ws.fn_ChargeLayerMask(dc);
+    if (shift < 1 || shift > 8 || mask != ((1 << shift) - 1)) return false;
+    if (outShift) *outShift = shift;
+    if (outMask) *outMask = mask;
+    return true;
+}
+
+/* Cross-file helpers. */
+bool set_item_charges(void* item, uint32_t skillId, uint32_t level, int32_t current);
+int32_t send_item_stat(void* client, void* item, uint8_t flag, uint32_t statId,
+                       int32_t value, uint32_t layer);
+bool item_uses_durability(void* item);
+int32_t mastery_scan(void* u, void* item, uint32_t statId, bool throwing,
+                     int32_t* outMatched);
 
 inline int64_t saturate32(int64_t v) {
     if (v > INT32_MAX) return INT32_MAX;

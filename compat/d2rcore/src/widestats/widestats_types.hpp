@@ -164,6 +164,14 @@ struct Price3 {
     int32_t a, b, c;
 };
 
+/* §2.6 serialised stat snapshot (D2RLoader format, §7.4). The buffer is
+ * allocated with malloc and owned by the holder of the Snapshot. */
+struct Snapshot {
+    uint8_t* data;
+    int32_t  size;
+    int32_t  reserved;
+};
+
 struct ParamBlock {
     int32_t first;
     int32_t third;

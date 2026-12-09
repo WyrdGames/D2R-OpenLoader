@@ -125,6 +125,15 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_EffectCallback, "game.fn.EffectCallback");
     RESOLVE_FN(fn_StateBitsetTest, "game.fn.StateBitsetTest");
     RESOLVE_FN(fn_DecodePackedStatCoord, "game.fn.DecodePackedStatCoord");
+    RESOLVE_FN(fn_ReadLegacyItemStatGroup, "game.fn.ReadLegacyItemStatGroup");
+    RESOLVE_FN(fn_ItemStatCostRowCount, "game.fn.ItemStatCostRowCount");
+    RESOLVE_FN(fn_StatesRowCount, "game.fn.StatesRowCount");
+    RESOLVE_FN(fn_MonStatsRowCount, "game.fn.MonStatsRowCount");
+    RESOLVE_FN(fn_UnitHandItem, "game.fn.UnitHandItem");
+    RESOLVE_FN(fn_SetSkillFlags, "game.fn.SetSkillFlags");
+    RESOLVE_FN(fn_InventoryFirstItem, "game.fn.InventoryFirstItem");
+    RESOLVE_FN(fn_InventoryNextItem, "game.fn.InventoryNextItem");
+    RESOLVE_FN(fn_StackRefillContext, "game.fn.StackRefillContext");
 
     RESOLVE_FIELD(f_isc_Signed, "game.field.ItemStatCost.Signed");
     RESOLVE_FIELD(f_isc_Damagerelated, "game.field.ItemStatCost.Damagerelated");
@@ -229,6 +238,40 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_itemsrow_noDurability, "game.field.ItemsRow.noDurability");
     RESOLVE_FIELD(f_itemsrow_durability, "game.field.ItemsRow.durability");
     RESOLVE_FIELD(f_itemsrow_maxStack, "game.field.ItemsRow.maxStack");
+    RESOLVE_FIELD(f_itemsrow_minDamage, "game.field.ItemsRow.minDamage");
+    RESOLVE_FIELD(f_itemsrow_maxDamage, "game.field.ItemsRow.maxDamage");
+    RESOLVE_FIELD(f_itemsrow_twoHandMinDamage, "game.field.ItemsRow.twoHandMinDamage");
+    RESOLVE_FIELD(f_itemsrow_twoHandMaxDamage, "game.field.ItemsRow.twoHandMaxDamage");
+    RESOLVE_FIELD(f_itemsrow_missileMinDamage, "game.field.ItemsRow.missileMinDamage");
+    RESOLVE_FIELD(f_itemsrow_missileMaxDamage, "game.field.ItemsRow.missileMaxDamage");
+    RESOLVE_FIELD(f_itemsrow_itemType, "game.field.ItemsRow.itemType");
+    RESOLVE_FIELD(f_itemtypesrow_value, "game.field.ItemTypesRow.value");
+    RESOLVE_FIELD(f_itemtypesrow_repair, "game.field.ItemTypesRow.repair");
+
+    RESOLVE_FIELD(f_unit_itemData, "game.field.Unit.itemData");
+    RESOLVE_FIELD(f_idata_quality, "game.field.ItemData.quality");
+    RESOLVE_FIELD(f_idata_flags, "game.field.ItemData.flags");
+    RESOLVE_FIELD(f_idata_affixes, "game.field.ItemData.affixes");
+    RESOLVE_FIELD(f_idata_autoAffix, "game.field.ItemData.autoAffix");
+    RESOLVE_FIELD(f_idata_fileIndex, "game.field.ItemData.fileIndex");
+    RESOLVE_FIELD(f_affixrow_levelReq, "game.field.AffixRow.levelReq");
+    RESOLVE_FIELD(f_affixrow_classLevelReq, "game.field.AffixRow.classLevelReq");
+    RESOLVE_FIELD(f_affixrow_charClass, "game.field.AffixRow.charClass");
+    RESOLVE_FIELD(f_setrow_levelReq, "game.field.SetRow.levelReq");
+    RESOLVE_FIELD(f_uniquerow_levelReq, "game.field.UniqueRow.levelReq");
+    RESOLVE_FIELD(f_inventory_tag, "game.field.Inventory.tag");
+    RESOLVE_FIELD(f_client_dataCtx, "game.field.Client.dataCtx");
+
+    RESOLVE_FIELD(f_monstatsrow_statsIndex, "game.field.MonStatsRow.statsIndex");
+    RESOLVE_FIELD(f_monstatsrow_playerClass, "game.field.MonStatsRow.playerClass");
+    RESOLVE_FIELD(f_monstatsrow_monsterFlag, "game.field.MonStatsRow.monsterFlag");
+    RESOLVE_FIELD(f_monstats2row_componentCounts, "game.field.MonStats2Row.componentCounts");
+
+    RESOLVE_FIELD(f_bs_buffer, "game.field.BitStream.buffer");
+    RESOLVE_FIELD(f_bs_bitLen, "game.field.BitStream.bitLen");
+    RESOLVE_FIELD(f_bs_byteCursor, "game.field.BitStream.byteCursor");
+    RESOLVE_FIELD(f_bs_bitCursor, "game.field.BitStream.bitCursor");
+    RESOLVE_FIELD(f_bs_error, "game.field.BitStream.error");
 
     RESOLVE_FIELD(f_statesrow_noSend, "game.field.StatesRow.noSend");
     RESOLVE_FIELD(f_statesrow_onStartCb, "game.field.StatesRow.onStartCallback");
@@ -284,6 +327,29 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_MonsterSpawnClassWidth, "game.const.MonsterSpawnClassWidth");
     RESOLVE_CONST(c_MonsterSpawnLengthOffset, "game.const.MonsterSpawnLengthOffset");
     RESOLVE_CONST(c_MonsterSpawnHeaderStart, "game.const.MonsterSpawnHeaderStart");
+    RESOLVE_CONST(c_MonsterStatKey, "game.const.MonsterStatKey");
+    RESOLVE_CONST(c_DamageFlagMissile, "game.const.DamageFlagMissile");
+    RESOLVE_CONST(c_DamageFlagCritical, "game.const.DamageFlagCritical");
+    RESOLVE_CONST(c_LegacyItemVersionLimit, "game.const.LegacyItemVersionLimit");
+    RESOLVE_CONST(c_ItemStatIdBits, "game.const.ItemStatIdBits");
+    RESOLVE_CONST(c_ItemStatTerminator, "game.const.ItemStatTerminator");
+    RESOLVE_CONST(c_BitStreamSize, "game.const.BitStreamSize");
+    RESOLVE_CONST(c_ItemRepairClassFlag, "game.const.ItemRepairClassFlag");
+    RESOLVE_CONST(c_ItemRepairExcludedFlag, "game.const.ItemRepairExcludedFlag");
+    RESOLVE_CONST(c_ItemStackNotifyFlag, "game.const.ItemStackNotifyFlag");
+
+    /* Stat list flag bits (§2.3): game-owned, resolved from the registry. */
+    RESOLVE_CONST(c_SlExtended, "game.const.StatListFlagExtended");
+    RESOLVE_CONST(c_SlTracked, "game.const.StatListFlagTracked");
+    RESOLVE_CONST(c_SlTrackedMarker, "game.const.StatListFlagTrackedMarker");
+    RESOLVE_CONST(c_SlDisabledOrRemoved, "game.const.StatListFlagDisabledOrRemoved");
+    RESOLVE_CONST(c_SlTimed, "game.const.StatListFlagTimed");
+    RESOLVE_CONST(c_SlCallbackExpire, "game.const.StatListFlagCallbackExpire");
+    RESOLVE_CONST(c_SlInactive, "game.const.StatListFlagInactive");
+    RESOLVE_CONST(c_SlNeedsRecompute, "game.const.StatListFlagNeedsRecompute");
+    RESOLVE_CONST(c_SlSkipDamageRelated, "game.const.StatListFlagSkipDamageRelated");
+    RESOLVE_CONST(c_SlDeathKeep, "game.const.StatListFlagDeathKeep");
+    RESOLVE_CONST(c_SlChargeHolder, "game.const.StatListFlagChargeHolder");
 
     RESOLVE_VAR(var_TimeOfDayScale, "game.var.TimeOfDayScale");
     RESOLVE_VAR(var_FreeSkillCost, "game.var.FreeSkillCost");

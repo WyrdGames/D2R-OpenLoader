@@ -26,6 +26,5 @@ if(MSVC)
 else()
   target_compile_options(ol_cr_widestats PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic
-    -Wno-unused-parameter
   )
 endif()

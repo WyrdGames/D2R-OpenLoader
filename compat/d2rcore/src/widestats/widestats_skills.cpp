@@ -17,9 +17,6 @@ using namespace ws;
     if (!sk) return 0;
     int32_t lvl = fld<int32_t>(sk, g_ws.f_skill_baseLevel);
     if (withBonus && fld<int32_t>(sk, g_ws.f_skill_quantity) == -1) {
-        auto bonus_fn = reinterpret_cast<int32_t(*)(void*, void*, int32_t)>(
-            reinterpret_cast<void*>(&ReadWideSkillLevel));
-        (void)bonus_fn;
         if (!u) return 0;
         uint8_t dc = unit_dataCtx(u);
         int32_t skillId = g_ws.fn_SkillId(sk);
@@ -167,7 +164,7 @@ using namespace ws;
     return -1;
 }
 
-/* 1317 */ static void AppendWideClientCooldowns(uint8_t dc, void* u) {
+/* 1317 */ static void AppendWideClientCooldowns(uint8_t /*dc*/, void* u) {
     if (!u) return;
     void* cdList = g_ws.fn_FindStateList(u, 185);
     if (!cdList) return;
@@ -187,7 +184,7 @@ using namespace ws;
     }
 }
 
-/* 1318 */ static void AppendWideServerCooldowns(uint8_t dc, void* u,
+/* 1318 */ static void AppendWideServerCooldowns(uint8_t /*dc*/, void* u,
                                                 int32_t frame) {
     if (!u) return;
     void* cdList = g_ws.fn_FindStateList(u, 185);
@@ -205,72 +202,69 @@ using namespace ws;
     }
 }
 
+/* §5.5 mastery tables (D2RLoader constants). A zero entry is an invalid kind. */
 static constexpr uint32_t masteryA[] = {345, 346, 347, 166, 206, 207, 203};
-static constexpr uint32_t masteryB[] = {342, 343, 344, 0, 0, 0, 203, 0, 0, 209};
-static constexpr int masteryB_valid[] = {1, 1, 1, 0, 0, 0, 1, 1, 0, 0};
+static constexpr uint32_t masteryB[] = {342, 343, 344, 0, 0, 0, 203, 209};
 
-/* 1289 */ static int32_t ReadWideWeaponMastery(void* u, void* item,
-                                               void* /*sk*/, int32_t kind) {
-    if (!u || !item) return 0;
-    if (kind < 0 || kind > 6) return 0;
-    uint32_t statId = masteryA[kind];
+namespace ws {
+
+int32_t mastery_scan(void* u, void* item, uint32_t statId, bool throwing,
+                     int32_t* outMatched) {
     void* list = unit_statList(u);
-    if (!list) return 0;
-    WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
-    uint64_t lo = make_key(statId, 0);
-    uint64_t hi = make_key(statId + 1, 0);
-    int32_t start = arr.find(lo);
-    int32_t best = 0;
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
-        uint32_t l = layer_of(arr.data[i].key);
-        int32_t typeId = static_cast<int32_t>(l & 16383);
-        if (!g_ws.fn_IsWeapon(item)) continue;
-        if (!g_ws.fn_ItemMatchesType(item, typeId)) continue;
-        if (arr.data[i].value > best) best = arr.data[i].value;
-    }
-    return best;
-}
-
-/* 1290 */ static int32_t ReadWideThrowingMastery(void* u, void* item,
-                                                 void* /*sk*/, int32_t kind,
-                                                 int32_t* outMatched) {
-    if (!u || !item) return 0;
-    if (kind < 0 || kind > 9 || !masteryB_valid[kind]) return 0;
-    uint32_t statId = masteryB[kind];
+    if (!list || statId == 0) return 0;
     uint8_t dc = unit_dataCtx(u);
-    void* list = unit_statList(u);
-    if (!list) return 0;
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
-    int32_t start = arr.find(lo);
     int32_t best = 0;
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
-        uint32_t l = layer_of(arr.data[i].key);
-        int32_t typeId = static_cast<int32_t>(l & 16383);
+    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+        int32_t typeId = static_cast<int32_t>(layer_of(arr.data[i].key) & 16383);
         if (!g_ws.fn_IsWeapon(item)) continue;
         if (!g_ws.fn_ItemMatchesType(item, typeId)) continue;
-        if (!g_ws.fn_ItemTypeIs(dc, typeId, g_ws.c_ItemTypeThrowable)) continue;
+        if (throwing && !g_ws.fn_ItemTypeIs(dc, typeId, g_ws.c_ItemTypeThrowable))
+            continue;
         if (arr.data[i].value > best) best = arr.data[i].value;
         if (outMatched) *outMatched = 1;
     }
     return best;
 }
 
+} // namespace ws
+
+/* 1289 */ static int32_t ReadWideWeaponMastery(void* u, void* item,
+                                               void* /*sk*/, int32_t kind) {
+    if (!u || !item) return 0;
+    if (kind < 0 || kind > 6) return 0;
+    return mastery_scan(u, item, masteryA[kind], false, nullptr);
+}
+
+/* 1290 */ static int32_t ReadWideThrowingMastery(void* u, void* item,
+                                                 void* /*sk*/, int32_t kind,
+                                                 int32_t* outMatched) {
+    if (!u || !item) return 0;
+    if (kind < 0 || kind > 7 || masteryB[kind] == 0) return 0;
+    return mastery_scan(u, item, masteryB[kind], true, outMatched);
+}
+
+static void* hand_item(void* u, int32_t side) {
+    return g_ws.fn_UnitHandItem ? g_ws.fn_UnitHandItem(u, side) : nullptr;
+}
+
 /* 1291 */ static int32_t ReadWidePassiveWeaponBonus(void* u, uint32_t statId) {
     if (!u || statId >= 65536) return 0;
     void* list = unit_statList(u);
     if (!list) return 0;
+    void* left = hand_item(u, 0);
+    void* right = hand_item(u, 1);
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
-    int32_t start = arr.find(lo);
     int32_t sum = 0;
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
         int32_t hand = static_cast<int32_t>(l >> 14);
         int32_t typeId = static_cast<int32_t>(l & 16383);
-        if (g_ws.fn_PassiveWeaponMatch(u, 0, nullptr, nullptr, hand, typeId))
+        if (g_ws.fn_PassiveWeaponMatch(u, 0, left, right, hand, typeId))
             sum += arr.data[i].value;
     }
     return sum;
@@ -280,62 +274,180 @@ static constexpr int masteryB_valid[] = {1, 1, 1, 0, 0, 0, 1, 1, 0, 0};
     if (!u) return 0;
     void* list = unit_statList(u);
     if (!list) return 0;
+    void* left = hand_item(u, 0);
+    void* right = hand_item(u, 1);
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     int32_t result = eff_read(list, 348, 0);
     uint64_t lo = make_key(348, 0);
     uint64_t hi = make_key(349, 0);
-    int32_t start = arr.find(lo);
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
-        if (l == 0) continue;
-        if (l >= 32768) continue;
+        if (l == 0 || l >= 32768) continue;
         int32_t typeId = static_cast<int32_t>(l);
-        if (g_ws.fn_ItemMatchesType(nullptr, typeId))
-            if (arr.data[i].value > result)
-                result = arr.data[i].value;
+        bool match = (left && g_ws.fn_ItemMatchesType(left, typeId)) ||
+                     (right && g_ws.fn_ItemMatchesType(right, typeId));
+        if (match && arr.data[i].value > result) result = arr.data[i].value;
     }
     return result;
 }
 
+static bool any_charge_missing(void* list) {
+    if (!list) return false;
+    WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
+    uint64_t lo = make_key(204, 0);
+    uint64_t hi = make_key(205, 0);
+    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+        int32_t v = arr.data[i].value;
+        if ((v & 255) < ((v >> 8) & 255)) return true;
+    }
+    return false;
+}
+
+static void* items_row(void* item) {
+    return g_ws.fn_ItemsRow(unit_dataCtx(item), unit_classId(item));
+}
+
+static void* item_types_row(void* item) {
+    void* irow = items_row(item);
+    if (!irow) return nullptr;
+    return g_ws.fn_ItemTypesRow(unit_dataCtx(item),
+                                cfld<int32_t>(irow, g_ws.f_itemsrow_itemType));
+}
+
+/* §5.6 class test: item type, item data, repairable-class bit without the
+ * excluded bit. */
+static bool repair_class(void* item) {
+    if (!item || unit_type(item) != g_ws.c_UnitTypeItem) return false;
+    void* idata = fld<void*>(item, g_ws.f_unit_itemData);
+    if (!idata) return false;
+    uint32_t fl = fld<uint32_t>(idata, g_ws.f_idata_flags);
+    return (fl & g_ws.c_ItemRepairClassFlag) && !(fl & g_ws.c_ItemRepairExcludedFlag);
+}
+
+namespace ws {
+
+bool item_uses_durability(void* item) {
+    if (!item) return false;
+    void* list = unit_statList(item);
+    if (!list) return false;
+    void* irow = items_row(item);
+    if (!irow) return false;
+    if (cfld<int32_t>(irow, g_ws.f_itemsrow_noDurability)) return false;
+    if (cfld<int32_t>(irow, g_ws.f_itemsrow_durability) <= 0) return false;
+    uint8_t dc = unit_dataCtx(item);
+    if (read_with_fmin(list, 73, 0, dc, false) == 0) return false;
+    if (read_with_fmin(list, 73, 0, dc, true) == 0) return false;
+    return eff_read(list, 152, 0) < 1;
+}
+
+} // namespace ws
+
 /* 1293 */ static int32_t IsWideItemRepairable(void* item) {
-    if (!item) return 0;
-    if (unit_type(item) != g_ws.c_UnitTypeItem) return 0;
-    return 1;
+    if (!repair_class(item)) return 0;
+    if (any_charge_missing(unit_statList(item))) return 1;
+    void* trow = item_types_row(item);
+    if (trow && cfld<int32_t>(trow, g_ws.f_itemtypesrow_repair)) {
+        if (g_ws.fn_ItemIsSelfRepairing(item)) return 1;
+        return item_uses_durability(item) ? 1 : 0;
+    }
+    return 0;
 }
 
 /* 1294 */ static int32_t WideItemUsesDurability(void* item) {
-    if (!item) return 0;
+    return item_uses_durability(item) ? 1 : 0;
+}
+
+static int32_t affix_req(uint8_t dc, int32_t id, void* player) {
+    if (id <= 0) return 0;
+    void* row = g_ws.fn_AffixRow(dc, id);
+    if (!row) return 0;
+    int32_t cls = cfld<int32_t>(row, g_ws.f_affixrow_charClass);
+    if (player && cls == unit_classId(player))
+        return cfld<int32_t>(row, g_ws.f_affixrow_classLevelReq);
+    return cfld<int32_t>(row, g_ws.f_affixrow_levelReq);
+}
+
+static int32_t level_req_sources(void* item, void* player, int depth) {
     uint8_t dc = unit_dataCtx(item);
-    void* list = unit_statList(item);
-    if (!list) return 0;
-    void* irow = g_ws.fn_ItemsRow(dc, unit_classId(item));
-    if (!irow) return 0;
-    if (cfld<int32_t>(irow, g_ws.f_itemsrow_noDurability)) return 0;
-    if (cfld<int32_t>(irow, g_ws.f_itemsrow_durability) <= 0) return 0;
-    int32_t maxDur = read_with_fmin(list, 73, 0, dc, true);
-    if (maxDur == 0) return 0;
-    if (eff_read(list, 152, 0) >= 1) return 0;
-    return 1;
+    int32_t req = 0;
+    void* idata = fld<void*>(item, g_ws.f_unit_itemData);
+    int32_t q = idata ? fld<int32_t>(idata, g_ws.f_idata_quality) : -1;
+
+    if (idata) {
+        bool magic = q == g_ws.c_ItemQualityMagic;
+        bool rare = q == g_ws.c_ItemQualityRare;
+        bool crafted = q == g_ws.c_ItemQualityCrafted;
+        int32_t n = magic ? 2 : (rare || crafted) ? 6 : 0;
+        auto* affixes = reinterpret_cast<int32_t*>(
+            static_cast<char*>(idata) + g_ws.f_idata_affixes);
+        int32_t used = 0;
+        for (int32_t i = 0; i < n; ++i) {
+            if (affixes[i] > 0) ++used;
+            req = std::max(req, affix_req(dc, affixes[i], player));
+        }
+        if (magic || rare)
+            req = std::max(req, affix_req(dc, fld<int32_t>(idata, g_ws.f_idata_autoAffix),
+                                          player));
+        if (crafted) {
+            int32_t c = std::min(10 + 3 * used, g_ws.fn_MaxCharLevel(dc) - 1);
+            req = std::max(req, c);
+        }
+        int32_t fi = fld<int32_t>(idata, g_ws.f_idata_fileIndex);
+        if (q == g_ws.c_ItemQualitySet) {
+            if (void* r = g_ws.fn_SetRow(dc, fi))
+                req = std::max(req, cfld<int32_t>(r, g_ws.f_setrow_levelReq));
+        } else if (q == g_ws.c_ItemQualityUnique) {
+            if (void* r = g_ws.fn_UniqueRow(dc, fi))
+                req = std::max(req, cfld<int32_t>(r, g_ws.f_uniquerow_levelReq));
+        }
+    }
+
+    if (void* irow = items_row(item))
+        req = std::max(req, cfld<int32_t>(irow, g_ws.f_itemsrow_levelReq));
+
+    /* Socketed children in the item's own inventory. */
+    void* inv = fld<void*>(item, g_ws.f_unit_inventory);
+    if (inv && depth < 8 && g_ws.fn_InventoryFirstItem &&
+        cfld<int32_t>(inv, g_ws.f_inventory_tag) == g_ws.c_InventoryTag) {
+        for (void* ch = g_ws.fn_InventoryFirstItem(inv); ch;
+             ch = g_ws.fn_InventoryNextItem(ch))
+            req = std::max(req, level_req_sources(ch, player, depth + 1));
+    }
+
+    /* Skills granted by stats 107 and 97. */
+    if (void* list = unit_statList(item)) {
+        WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
+        for (uint32_t st : {107u, 97u}) {
+            uint64_t lo = make_key(st, 0);
+            uint64_t hi = make_key(st + 1, 0);
+            for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+                void* srow = g_ws.fn_SkillRow(
+                    dc, static_cast<int32_t>(layer_of(arr.data[i].key)));
+                if (!srow) continue;
+                int32_t r = g_ws.fn_SkillReqLevel(dc, srow);
+                if (st == 97) {
+                    int32_t cls = cfld<int32_t>(srow, g_ws.f_skillrow_charClass);
+                    bool own = player && cls < g_ws.c_PlayerClassCount &&
+                               cls == unit_classId(player);
+                    if (!own) r += 6;
+                }
+                req = std::max(req, r);
+            }
+        }
+    }
+    return req;
 }
 
 /* 1295 */ static int32_t ReadWideItemLevelRequirement(void* item, void* player) {
     if (!item) return 0;
-    uint8_t dc = unit_dataCtx(item);
-    int32_t maxReq = 0;
-
-    void* irow = g_ws.fn_ItemsRow(dc, unit_classId(item));
-    if (irow) {
-        int32_t v = cfld<int32_t>(irow, g_ws.f_itemsrow_levelReq);
-        if (v > maxReq) maxReq = v;
+    int32_t req = level_req_sources(item, player, 0);
+    if (void* list = unit_statList(item))
+        req += eff_read(list, 92, 0);
+    if (player) {
+        int32_t pct = mastery_scan(player, item, masteryB[7], true, nullptr);
+        req += req * pct / 100;
     }
-
-    void* list = unit_statList(item);
-    if (list) {
-        int32_t bonus = eff_read(list, 92, 0);
-        maxReq += bonus;
-    }
-
-    return std::max(maxReq, 0);
+    return std::max(req, 0);
 }
 
 /* 1296 */ static void AddWideItemSkillPrices(void* item, int32_t* outA,
@@ -343,68 +455,116 @@ static constexpr int masteryB_valid[] = {1, 1, 1, 0, 0, 0, 1, 1, 0, 0};
                                              int32_t divisor) {
     if (!item || !outA || !outB || !outC || divisor == 0) return;
     uint8_t dc = unit_dataCtx(item);
-    void* itRow = g_ws.fn_ItemTypesRow(dc, unit_classId(item));
-    if (itRow && cfld<int32_t>(itRow, 0) == g_ws.c_ItemTypeSkipSkillPrice) return;
+    void* trow = item_types_row(item);
+    if (trow && cfld<int32_t>(trow, g_ws.f_itemtypesrow_value) ==
+                    g_ws.c_ItemTypeSkipSkillPrice)
+        return;
 
     void* list = unit_statList(item);
     if (!list) return;
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(107, 0);
     uint64_t hi = make_key(108, 0);
-    int32_t start = arr.find(lo);
-    int32_t sumA = 0, sumB = 0, sumC = 0;
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
+    int64_t sumA = 0, sumB = 0, sumC = 0;
+    auto term = [](int64_t mult, int64_t in, int shiftBits, int64_t add) {
+        int64_t scaled = in >= 65536 ? (in >> shiftBits) * mult
+                                     : (mult * in) >> shiftBits;
+        return scaled + add;
+    };
+    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t skillId = static_cast<int32_t>(layer_of(arr.data[i].key));
-        int32_t n = arr.data[i].value;
+        int64_t n = arr.data[i].value;
         void* srow = g_ws.fn_SkillRow(dc, skillId);
         if (!srow) continue;
-        int32_t costMult = cfld<int32_t>(srow, g_ws.f_skillrow_costMult);
-        int32_t costAdd = cfld<int32_t>(srow, g_ws.f_skillrow_costAdd);
-        int32_t factor = (1 << n) - 1;
-
-        int32_t a = *outA;
-        int32_t termA;
-        if (a >= 65536)
-            termA = ((costMult * (a / 1024) + costAdd)) * factor;
-        else
-            termA = ((costMult * a >> 10) + costAdd) * factor;
-        sumA += termA;
-
-        int32_t b = *outB;
-        int32_t termB = ((costMult * b >> 12) + costAdd) * factor;
-        sumB += termB;
-
-        sumC += termA;
+        int64_t mult = cfld<int32_t>(srow, g_ws.f_skillrow_costMult);
+        int64_t add = cfld<int32_t>(srow, g_ws.f_skillrow_costAdd);
+        int64_t factor = 2 * n - 1;
+        sumA += term(mult, *outA, 10, add) * factor;
+        sumB += term(mult, *outB, 12, add) * factor;
+        sumC += term(mult, *outC, 10, add) * factor;
     }
-    *outA += sumA / divisor;
-    *outB += sumB / divisor;
-    *outC += sumC / divisor;
+    *outA += static_cast<int32_t>(sumA / divisor);
+    *outB += static_cast<int32_t>(sumB / divisor);
+    *outC += static_cast<int32_t>(sumC / divisor);
 }
 
 /* 1297 */ static Price3* AddWideItemPropertyPrices(Price3* out, void* item,
                                                    void* owner, Price3* in,
                                                    uint32_t divisor) {
     if (!out || !in) return out;
-    *out = *in;
-    if (divisor == 0) return out;
+    Price3 src = *in;
+    *out = src;
+    if (divisor == 0 || !item) return out;
+    void* ilist = unit_statList(item);
+    void* ou = owner ? owner : item;
+    void* olist = unit_statList(ou);
+    if (!ilist || !olist || !is_extended(ilist)) return out;
+    uint8_t dc = unit_dataCtx(item);
+
+    int64_t sums[3] = {0, 0, 0};
+    WideVec& full = sl_full(ilist);
+    for (int32_t i = 0; i < full.count; ++i) {
+        uint32_t s = stat_of(full.data[i].key);
+        uint32_t l = layer_of(full.data[i].key);
+        void* row = g_ws.fn_ItemStatCostRow(dc, s);
+        if (!row) continue;
+        int64_t d = static_cast<int64_t>(read_with_fmin(olist, s, l, dc, true)) -
+                    read_with_fmin(olist, s, l, dc, false);
+        if (d == 0) continue;
+        int64_t v = d >> cfld<int32_t>(row, g_ws.f_isc_valShift);
+        int32_t mode = cfld<int32_t>(row, g_ws.f_isc_priceMode);
+        int64_t mult, add, scale = 1024;
+        if (mode >= 1 && mode <= 3) {
+            int32_t skillId = static_cast<int32_t>(l);
+            if (mode != 1) {
+                int32_t shift = 0, mask = 0;
+                if (!charge_split(dc, &shift, &mask)) continue;
+                v = static_cast<int64_t>(l & static_cast<uint32_t>(mask));
+                skillId = static_cast<int32_t>(l >> shift);
+            }
+            if (skillId >= 32768) continue;
+            void* srow = g_ws.fn_SkillRow(dc, skillId);
+            if (!srow) continue;
+            mult = cfld<int32_t>(srow, g_ws.f_skillrow_costMult);
+            add = cfld<int32_t>(srow, g_ws.f_skillrow_costAdd);
+            scale = 4096;
+        } else {
+            if (mode == 4)
+                v = g_ws.fn_DecodePackedStatCoord(static_cast<int32_t>(v));
+            mult = cfld<int32_t>(row, g_ws.f_isc_priceMultiply);
+            add = cfld<int32_t>(row, g_ws.f_isc_priceAdd);
+        }
+        const int64_t ins[3] = {src.a, src.b, src.c};
+        const int64_t scales[3] = {1024, scale, 1024};
+        for (int k = 0; k < 3; ++k) {
+            int64_t iv = ins[k] * v;
+            int64_t t = (iv >= 65536) ? iv / scales[k] * mult
+                                      : iv * mult / scales[k];
+            sums[k] += add + t;
+        }
+    }
+    out->a = static_cast<int32_t>(static_cast<uint32_t>(src.a) +
+             static_cast<uint32_t>(sums[0]) / divisor);
+    out->b = static_cast<int32_t>(static_cast<uint32_t>(src.b) +
+             static_cast<uint32_t>(sums[1]) / divisor);
+    out->c = static_cast<int32_t>(static_cast<uint32_t>(src.c) +
+             static_cast<uint32_t>(sums[2]) / divisor);
     return out;
 }
 
 /* 1325 */ static int32_t ReadWideChargeRepairCost(void* item, int32_t mult) {
     if (!item) return 0;
     uint8_t dc = unit_dataCtx(item);
-    int32_t shift = g_ws.fn_ChargeLayerShift(dc);
-    int32_t mask = g_ws.fn_ChargeLayerMask(dc);
-    if (shift < 1 || shift > 8 || mask != ((1 << shift) - 1)) return 0;
+    int32_t shift = 0, mask = 0;
+    if (!charge_split(dc, &shift, &mask)) return 0;
 
     void* list = unit_statList(item);
     if (!list) return 0;
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(204, 0);
     uint64_t hi = make_key(205, 0);
-    int32_t start = arr.find(lo);
     int32_t total = 0;
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t v = arr.data[i].value;
         int32_t cur = v & 255;
         int32_t mx = (v >> 8) & 255;
@@ -418,8 +578,7 @@ static constexpr int masteryB_valid[] = {1, 1, 1, 0, 0, 0, 1, 1, 0, 0};
         int32_t costAdd = cfld<int32_t>(srow, g_ws.f_skillrow_costAdd);
         int32_t base = (skillId + (level / 6) * 2 + 2);
         int32_t scaledBase = (base * mult * costMult >> 10) + costAdd;
-        int32_t missing = mx - cur;
-        total += scaledBase * missing / mx;
+        total += scaledBase * (mx - cur) / mx;
     }
     return total;
 }
@@ -436,26 +595,24 @@ static constexpr int masteryB_valid[] = {1, 1, 1, 0, 0, 0, 1, 1, 0, 0};
     for (int32_t loc = 0; loc < g_ws.c_EquippedBodyLocCount; ++loc) {
         void* item = g_ws.fn_EquippedItemAt(inv, loc);
         if (!item) continue;
+        void* ilist = unit_statList(item);
+        if (!ilist) continue;
+        uint8_t dc = unit_dataCtx(item);
         bool needs = false;
-        if (WideItemUsesDurability(item) && eff_read(unit_statList(item), 152, 0) < 1) {
-            int32_t dur = eff_read(unit_statList(item), 72, 0);
-            int32_t maxdur = read_with_fmin(unit_statList(item), 73, 0,
-                                            unit_dataCtx(item), true);
+        if (repair_class(item) && item_uses_durability(item)) {
+            int32_t dur = read_with_fmin(ilist, 72, 0, dc, true);
+            int32_t maxdur = read_with_fmin(ilist, 73, 0, dc, true);
             if (dur != maxdur) needs = true;
         }
-        if (!needs) {
-            void* ilist = unit_statList(item);
-            if (ilist) {
-                WideVec& arr = is_extended(ilist) ? sl_full(ilist) : sl_base(ilist);
-                uint64_t lo = make_key(204, 0);
-                uint64_t hi = make_key(205, 0);
-                int32_t start = arr.find(lo);
-                for (int32_t j = start; j < arr.count && arr.data[j].key < hi; ++j) {
-                    int32_t v = arr.data[j].value;
-                    if ((v & 255) < ((v >> 8) & 255)) { needs = true; break; }
-                }
+        if (!needs && g_ws.fn_StackRefillContext && g_ws.fn_StackRefillContext(u)) {
+            if (void* irow = items_row(item)) {
+                int32_t cap = std::min(cfld<int32_t>(irow, g_ws.f_itemsrow_maxStack) +
+                                           eff_read(ilist, 254, 0),
+                                       g_ws.c_MaxStackQuantity);
+                if (eff_read(ilist, 70, 0) < cap) needs = true;
             }
         }
+        if (!needs && any_charge_missing(ilist)) needs = true;
         if (needs) {
             total += cost(u, item, arg, cbCtx, mode, g_ws.c_RepairPriceKind);
             if (after) after(priceCtx, item);

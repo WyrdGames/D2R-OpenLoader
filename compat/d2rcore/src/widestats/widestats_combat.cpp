@@ -9,11 +9,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 using namespace ws;
 
-/* 1298 */ static int32_t AssignWideMissileDamage(void* owner, void* missile,
+/* 1298 */ static int32_t AssignWideMissileDamage(void* /*owner*/, void* missile,
                                                  void* d, int32_t level) {
     if (!missile || unit_type(missile) != g_ws.c_UnitTypeMissile) return 0;
     if (!d) return 0;
@@ -113,20 +116,9 @@ static void log_line(const char* line) {
     return static_cast<uint64_t>(dmg_val);
 }
 
-/* 1315 */ static int32_t CaptureWideStatSnapshot(void* g, void* out,
-                                                  uint64_t selector) {
-    if (!g || !out) return 0;
-    uint8_t dc = fld<uint8_t>(g, g_ws.f_game_dataCtx);
-    int32_t frame = fld<int32_t>(g, g_ws.f_game_frame);
-    void* tmp = nullptr;
-    int32_t ok = g_ws.fn_CollectStatSnapshot(dc, selector, frame, 1, &tmp);
-    if (!ok) return 0;
-    return 1;
-}
-
-/* 1299 */ static void OnWideClientStatChanged(void* ctx, void* unit,
+/* 1299 */ static void OnWideClientStatChanged(void* /*ctx*/, void* unit,
                                               void* source, uint64_t key,
-                                              int32_t oldValue, int32_t newValue) {
+                                              int32_t /*oldValue*/, int32_t newValue) {
     if (!unit) return;
     uint32_t s = stat_of(key) & 0xFFFF;
     uint32_t l = layer_of(key);
@@ -206,9 +198,9 @@ static void log_line(const char* line) {
     }
 }
 
-/* 1300 */ static void OnWideClientMonsterStatChanged(void* ctx, void* unit,
-                                                     void* source, uint64_t key,
-                                                     int32_t oldValue,
+/* 1300 */ static void OnWideClientMonsterStatChanged(void* /*ctx*/, void* unit,
+                                                     void* /*source*/, uint64_t key,
+                                                     int32_t /*oldValue*/,
                                                      int32_t newValue) {
     uint32_t s = (key >> 32) & 0xFFFF;
     if (s != 367) return;
@@ -217,9 +209,9 @@ static void log_line(const char* line) {
     g_ws.fn_SetClientMonsterValue(unit, g_ws.fn_ConvertMonsterValue(newValue));
 }
 
-/* 1301 */ static void OnWideServerStatChanged(void* ctx, void* unit,
+/* 1301 */ static void OnWideServerStatChanged(void* /*ctx*/, void* unit,
                                               void* source, uint64_t key,
-                                              int32_t oldValue, int32_t newValue) {
+                                              int32_t /*oldValue*/, int32_t newValue) {
     if (!unit) return;
     uint32_t s = (key >> 32) & 0xFFFF;
     uint32_t l = layer_of(key);
@@ -287,10 +279,101 @@ static void log_line(const char* line) {
     }
 }
 
+/* §7.4 snapshot serialisation (D2RLoader format). */
+static bool snapshot_write(Snapshot* out, const WideVec& tmp) {
+    size_t need = 4 + static_cast<size_t>(tmp.count) * 16;
+    auto* buf = static_cast<uint8_t*>(std::malloc(need));
+    if (!buf) return false;
+    uint32_t n = static_cast<uint32_t>(tmp.count);
+    std::memcpy(buf, &n, 4);
+    for (int32_t i = 0; i < tmp.count; ++i) {
+        uint8_t* r = buf + 4 + static_cast<size_t>(i) * 16;
+        uint32_t s = stat_of(tmp.data[i].key);
+        uint32_t l = layer_of(tmp.data[i].key);
+        int64_t v = tmp.data[i].value;
+        std::memcpy(r, &s, 4);
+        std::memcpy(r + 4, &l, 4);
+        std::memcpy(r + 8, &v, 8);
+    }
+    std::free(out->data);
+    out->data = buf;
+    out->size = static_cast<int32_t>(need);
+    return true;
+}
+
+struct SnapRec {
+    uint32_t statId;
+    uint32_t param;
+    int64_t  value;
+};
+
+static bool snapshot_read(const Snapshot* in, std::vector<SnapRec>& out) {
+    if (!in || !in->data || in->size < 4) return false;
+    uint32_t n = 0;
+    std::memcpy(&n, in->data, 4);
+    if (static_cast<uint64_t>(in->size) != 4 + static_cast<uint64_t>(n) * 16)
+        return false;
+    out.resize(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint8_t* r = in->data + 4 + static_cast<size_t>(i) * 16;
+        std::memcpy(&out[i].statId, r, 4);
+        std::memcpy(&out[i].param, r + 4, 4);
+        std::memcpy(&out[i].value, r + 8, 8);
+        if (i > 0 && (out[i - 1].statId > out[i].statId ||
+                      (out[i - 1].statId == out[i].statId &&
+                       out[i - 1].param >= out[i].param)))
+            return false;
+    }
+    return true;
+}
+
+/* 1315 */ static int32_t CaptureWideStatSnapshot(void* g, Snapshot* out,
+                                                  uint64_t selector) {
+    if (!g || !out) return 0;
+    uint8_t dc = fld<uint8_t>(g, g_ws.f_game_dataCtx);
+    int32_t frame = fld<int32_t>(g, g_ws.f_game_frame);
+    WideVec tmp{};
+    int32_t ok = g_ws.fn_CollectStatSnapshot(dc, selector, frame, 1, &tmp);
+    int32_t result = 0;
+    if (ok) {
+        std::sort(tmp.data, tmp.data + tmp.count,
+                  [](const WideEntry& x, const WideEntry& y) { return x.key < y.key; });
+        result = snapshot_write(out, tmp) ? 1 : 0;
+    }
+    tmp.free_mem();
+    return result;
+}
+
 /* 1316 */ static void DrawWideStatSnapshotComparison(void* /*ctx*/,
-                                                     void* before, void* after) {
-    (void)before;
-    (void)after;
+                                                     Snapshot* before,
+                                                     Snapshot* after) {
+    std::vector<SnapRec> a, b;
+    if (!snapshot_read(before, a) || !snapshot_read(after, b)) {
+        g_ws.fn_UiTextOut("Unable to read stat snapshot.");
+        return;
+    }
+    size_t i = 0, j = 0;
+    char line[160];
+    while (i < a.size() || j < b.size()) {
+        SnapRec r{};
+        int64_t oldV = 0, newV = 0;
+        bool takeA = j >= b.size() ||
+            (i < a.size() && (a[i].statId < b[j].statId ||
+                              (a[i].statId == b[j].statId && a[i].param <= b[j].param)));
+        bool takeB = i >= a.size() ||
+            (j < b.size() && (b[j].statId < a[i].statId ||
+                              (b[j].statId == a[i].statId && b[j].param <= a[i].param)));
+        if (takeA) { r = a[i]; oldV = a[i].value; ++i; }
+        if (takeB) { r = b[j]; newV = b[j].value; ++j; }
+        if (oldV != newV)
+            std::snprintf(line, sizeof(line), "Stat %u StatParam %u: %lld -> %lld",
+                          r.statId, r.param, static_cast<long long>(oldV),
+                          static_cast<long long>(newV));
+        else
+            std::snprintf(line, sizeof(line), "Stat %u StatParam %u: %lld",
+                          r.statId, r.param, static_cast<long long>(newV));
+        g_ws.fn_UiTextOut(line);
+    }
 }
 
 /* 1319 */ static int32_t AppendWideItemStatReport(void* /*ctx*/, void* item,
@@ -299,7 +382,34 @@ static void log_line(const char* line) {
     size_t pos = 0;
     while (pos < bufSize && buf[pos] != '\0') ++pos;
     if (pos >= bufSize) return 0;
-    return 1;
+
+    std::string report;
+    void* list = unit_statList(item);
+    if (list) {
+        uint8_t dc = unit_dataCtx(item);
+        WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
+        char line[160];
+        for (int32_t i = 0; i < arr.count; ++i) {
+            uint32_t s = stat_of(arr.data[i].key);
+            uint32_t l = layer_of(arr.data[i].key);
+            void* row = g_ws.fn_ItemStatCostRow(dc, s);
+            const char* name = row ? cfld<const char*>(row, g_ws.f_isc_name) : nullptr;
+            int32_t v = arr.data[i].value >> (row ? cfld<int32_t>(row, g_ws.f_isc_valShift) : 0);
+            if (l != 0)
+                std::snprintf(line, sizeof(line), "%s (%u) %d",
+                              name ? name : "?", l, v);
+            else
+                std::snprintf(line, sizeof(line), "%s %d", name ? name : "?", v);
+            if (!report.empty()) report += '\n';
+            report += line;
+        }
+    }
+
+    size_t room = bufSize - pos - 1;
+    size_t n = std::min(room, report.size());
+    std::memcpy(buf + pos, report.data(), n);
+    buf[pos + n] = '\0';
+    return n == report.size() ? 1 : 0;
 }
 
 void ws_register_combat(ol_cr_export_table_t* t) {
