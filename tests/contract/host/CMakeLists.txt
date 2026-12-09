@@ -60,5 +60,5 @@ set(OL_HOST_CONTRACTS
 )
 foreach(scenario IN LISTS OL_HOST_CONTRACTS)
     add_test(NAME contract.host.${scenario} COMMAND ol_host_contract_tests ${scenario})
-    set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "WINE;CONTRACT")
+    set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()
