@@ -26,9 +26,17 @@ inline constexpr std::string_view kDetached = "OL-DETACHED";
 inline constexpr std::string_view kThreadViolation = "OL-THREAD-VIOLATION";
 inline constexpr std::string_view kAttachFailed = "OL-ATTACH-FAILED";
 
+// Guard log lines [LH-09..11, SP-03]
+inline constexpr std::string_view kGuardInstalled = "OL-GUARD-INSTALLED";
+inline constexpr std::string_view kGuardFired = "OL-GUARD";
+inline constexpr std::string_view kGuardFailed = "OL-GUARD-FAILED";
+inline constexpr std::string_view kGuardsDisabled = "OL-GUARDS-DISABLED";
+inline constexpr std::string_view kGuardsSummary = "OL-GUARDS";
+
 // Subsystem names the lane passes to the host's log sink.
 inline constexpr const char* kSubsystemBoot = "boot";
 inline constexpr const char* kSubsystemAttach = "attach";
+inline constexpr const char* kSubsystemGuards = "guards";
 
 class Line {
 public:

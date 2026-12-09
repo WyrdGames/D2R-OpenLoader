@@ -1,5 +1,7 @@
 #include <toml++/toml.hpp>
 
+#include "guard_settings.hpp"
+
 #include <openloader_boot/fs_utf8.hpp>
 #include <openloader_boot/settings.hpp>
 #include <openloader_internal/hook_service.h>
@@ -123,6 +125,9 @@ ConfigReport parseSettings(std::string_view tomlText, Settings& settings) {
                 report.problems.push_back("boot.ready_file must be a non-empty path of at most 1024 bytes");
             }
         }
+    }
+    if (const toml::table* guardsTable = root.get_as<toml::table>("guards")) {
+        parseGuardsTable(*guardsTable, settings.guardSettings, report.problems);
     }
     if (const toml::table* diagnostics = root.get_as<toml::table>("diagnostics")) {
         if (const toml::node* node = diagnostics->get("probes")) {

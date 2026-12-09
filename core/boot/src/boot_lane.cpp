@@ -1,3 +1,4 @@
+#include <openloader_boot/attach_plan.hpp>
 #include <openloader_boot/boot_lane.hpp>
 #include <openloader_boot/fs_utf8.hpp>
 #include <openloader_boot/log_lines.hpp>
@@ -148,7 +149,7 @@ void BootLane::installAttachHooks() noexcept {
         if (manifest_ == nullptr || hookService_ == nullptr || manifest_->state() != internal::ManifestState::Verified) {
             return;
         }
-        if (settings_.attachHooks.empty() && !(settings_.noDialogs && !settings_.dialogSites.empty())) {
+        if (attachStepIsQuiet(settings_)) {
             return;
         }
         if (!settings_.enableHooks) {
@@ -161,7 +162,19 @@ void BootLane::installAttachHooks() noexcept {
             services_.log(OL_LOG_ERROR, lines::kSubsystemBoot, line.c_str());
             return;
         }
-        (void)hooks_.install(*hookService_, services_, settings_);
+        if (wantsAttachHooks(settings_)) {
+            (void)hooks_.install(*hookService_, services_, settings_);
+        }
+        // Install safety guards [LH-09..11, SP-03]
+        if (settings_.guardSettings.enable && wantsGuards(settings_)) {
+            const auto counts = guards_.install(*hookService_, services_, effectiveGuardSettings(settings_));
+            const lines::Line line = std::move(lines::Line(lines::kGuardsSummary)
+                .kv("installed", counts.installed).kv("failed", counts.failed));
+            services_.log(OL_LOG_INFO, lines::kSubsystemBoot, line.c_str());
+        } else if (wantsGuards(settings_)) {
+            const lines::Line line = std::move(lines::Line(lines::kGuardsDisabled).kv("source", "config"));
+            services_.log(OL_LOG_INFO, lines::kSubsystemBoot, line.c_str());
+        }
     } catch (...) {
     }
 }
@@ -176,6 +189,7 @@ void BootLane::signalReady(size_t plugins) noexcept {
         line.kv("core", OPENLOADER_CORE_VERSION).kv("iface", snapshot_.interfaceVersion).kv("image", snapshot_.imageKey);
         line.kv("manifest", manifestStateName(state)).kv("hooks", hooks_.installed()).kv("plugins", static_cast<uint64_t>(plugins));
         line.flag("no_dialogs", settings_.noDialogs).kv("dialog_hooks", hooks_.installedDialogs());
+        if (guards_.installed() > 0) line.kv("guards", guards_.installed());
         services_.log(OL_LOG_INFO, lines::kSubsystemBoot, line.c_str());
 
         if (!settings_.readyFile.empty()) {
@@ -191,6 +205,7 @@ void BootLane::signalReady(size_t plugins) noexcept {
 
 void BootLane::removeAttachHooks() noexcept {
     if (hookService_ != nullptr) {
+        guards_.remove(*hookService_, services_);
         hooks_.remove(*hookService_, services_);
     }
 }
