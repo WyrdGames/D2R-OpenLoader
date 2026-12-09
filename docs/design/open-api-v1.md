@@ -9,8 +9,8 @@ The Open API is the plugin-facing C ABI of OpenLoader. It is seven MIT headers u
 | `api.h` | `OL_SERVICE_CORE` (1) | versions, conventions, results + detail, handles, thread tags, capability bits, plugin entry + manifest, plugin registry, events (all-loaded, ready, config, services, frames), service publish/acquire/unpublish, workers, typed config + loader settings, VFS read, console, image identity | LH-05..08, LH-12, LH-14, LH-16, LH-18, LH-20..23, CF-01..03, SP-01 |
 | `hooks.h` | 100 | named hook points, chains (before/after/replace, priority, exclusive), per-link owner, chain query, in-flight tracking, modules, loader-replaced list, do-not-write map, attach-time phase | LH-01..04, LH-13, LH-15, LH-24 |
 | `presentation.h` | 200..203 | panels and widgets, UI modes, UI-thread frame listener, overlays (shapes, text, images, ImGui), key and pointer hooks, hotkeys, localization key → id, run-time strings with rollback | RC-09, TT-09, TT-10 |
-| `client_world.h` | 300..302 | data tables (copy-out reads, column metadata, reversible row patches, custom text tables, digests for the join manifest), units, stats, states, areas, items, inventory grids, encounters, handle registry, item interactions | DT-01..05, DT-07, WU-01..03, WU-06, WU-12..15, IT-18, IT-19 |
-| `net.h` | 400 | the frozen `0xd0` envelope type table and `D2EM` v3 constants, plugin channel, Direct Join through the host's net backend, handshake result, ServerPolicy, wire profile | NW-01, NW-06 (transport) |
+| `client_world.h` | 300..302 | data tables (copy-out reads, column metadata, reversible row patches, custom text tables, digests for the join manifest), units, stats, states, areas, items, inventory grids, encounters, handle registry, item interactions; session (mode, frame, difficulty, act, area, town, hardcore); state and cooldown timers; client events for state set/cleared, cooldowns, hits, player death and skill cost; client cost-prediction switch | W1-L6: DT-01..05, DT-07, WU-01..03, WU-06, WU-12..15, NW-05, IT-18, IT-19 · W1-L4: WU-04, WU-05, WU-07, WU-08, UI-14, CB-03, CB-11, CB-14 |
+| `net.h` | 400 | the frozen `0xd0` envelope type table and `D2EM` v3 constants, plugin channel, Direct Join through the host's net backend, handshake result, ServerPolicy, wire profile, declared-facts receiver, must-match settings, local manifest / environment hash / group digests | W1-L4: NW-01, NW-06 |
 | `gameplay.h` | 500 (501..599 for area headers) | X6 core: game handles, unit refs, the five shapes, core game events, game/player views, relations, per-plugin random stream, deferred actions | SG-01..03, SG-06 |
 | `research.h` | 900 | research-only escape hatch: module base, address of a manifest name, guarded read/write, hooks by base-relative offset | — |
 
@@ -94,9 +94,12 @@ entries; the address ranges behind them are visible only through `research.h`. H
 
 ## Network: frozen wire table
 
+The byte-level rules are in S1B's documents: `d2rl-envelope.md`, `d2em-manifest.md`,
+`facts-wire.md` and `wire-profiles.md` (all under `docs/design/`, added by S1B).
+
 | Type | Direction | Meaning |
 |---|---|---|
-| 1–5 | both, joined only | plugin channel messages (sub-assignment in `d2rl-envelope.md`) |
+| 1–5 | both, joined only | plugin channel messages (sub-assignment in S1B's `d2rl-envelope.md`) |
 | 6 | — | reserved, never assigned |
 | 7 | both | `D2EM` v3 manifest fragment (≤ 216 data bytes, total ≤ 65536) |
 | 8 | S→C | handshake accepted (empty body) |
@@ -114,8 +117,20 @@ entries; the address ranges behind them are visible only through `research.h`. H
   in `OpenLoader.toml`, and no key server is ever contacted. Each script has an entry in a hot-reload
   list (name + SHA-256). The server admin's unlock is honoured only when the signature verified with a
   trusted key.
-- **Wire profile** (`VANILLA` or `ALIGNED_VITALS`) is selected by the handshake only. Values are never
-  clamped: a message that does not fit the selected profile ends the join.
+- **Wire profile** (`VANILLA` or `ALIGNED_VITALS`) is selected by the handshake only. The client offers
+  one profile per join (`ol_direct_join_request.wireProfile`), encoded in the CONTRACT group of the
+  `D2EM` manifest it sends in type 7. A type 8 accept selects that profile, and a type 9 refusal naming
+  the `contract` group rejects it. Type 8 has no body, and a type 16 policy only echoes the profile; a
+  differing echo ends the join. The encoding is in S1B's `wire-profiles.md`. Values are never clamped:
+  a message that does not fit the selected profile ends the join.
+- **Declared facts** (type 17) [NW-01]. The core's receiver validates each frame and applies its records
+  to the client world: state and cooldown timers, declared stats, skill costs, hits and deaths. The
+  `client_world.h` events then carry the DECLARED flags, and `OL_EVENT_FACT` fires per record. A bad frame
+  is dropped and counted; it never ends the join.
+- **Must-match settings** [NW-06]. Plugins declare keys of their own configuration table during load, and
+  those values feed the SETTING digest group. `buildManifest`, `getEnvironmentHash` and `getGroupDigest`
+  return the local manifest exactly as the handshake would send it. Tools use them to build a server's
+  reference manifest, as an `--emit-manifest` equivalent.
 
 ## Gameplay (X6) alignment
 
@@ -124,16 +139,18 @@ header, no engine type and no engine pointer. Games are 64-bit handles that are 
 (the reuse-safe token); units are `(type, id)`. It follows the game server SDK it is aligned with: the
 same layouts for the core event header, the decision `out` header, the game-create/destroy/frame/join/leave
 payloads and the player view. It also uses the same event ids 1–5 (6–14 are reserved for that SDK's other
-events), the same handler return codes, unit type numbers, 4CC item codes, fixed-point ×256 vitals and
-damage, and action caps (16 per call, 64 pending, 8 spawns). Each plugin gets its own deterministic random
+events), the same handler return codes, unit type numbers, 4CC item codes, fixed-point ×256 for damage
+amounts only, and action caps (16 per call, 64 pending, 8 spawns). Gameplay views report life, mana and
+stamina in **whole points**, as that SDK's unit view does. `client_world.h`'s `ol_unit_info.life` is fixed
+point on purpose (client precision), and S1G must not copy that into gameplay views. Each plugin gets its own deterministic random
 stream that never draws from the host's streams. The S1G area headers add events, decisions, registries,
 queries and actions in this core's shapes, in id ranges of 256 per area.
 
 ## Research escape hatch
 
 `research.h` is research-only. Samples and released plugins never use it. `queryService` answers
-`OL_ERR_DENIED` unless the loader settings enable research **and** the plugin's manifest sets
-`OL_PLUGIN_FLAG_RESEARCH`. Every write and raw hook is owner-tracked and restored on unload. The
+`OL_ERR_UNSUPPORTED` when the loader settings do not enable research (`OL_CAP_RESEARCH` clear), and
+`OL_ERR_DENIED` when research is enabled but the plugin's manifest lacks `OL_PLUGIN_FLAG_RESEARCH`. Every write and raw hook is owner-tracked and restored on unload. The
 do-not-write map applies to all of them. Bounds come from the module's mapped size, never from in-image
 headers.
 

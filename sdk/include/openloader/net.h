@@ -26,13 +26,18 @@
  *
  *  - The 0xd0 envelope ("D2RL" v1) and its FROZEN type table. The type table
  *    and the constants below are additive-only after D1-EXIT because game
- *    servers build against them. Byte-level rules: docs/design/d2rl-envelope.md
- *    and docs/design/d2em-manifest.md.
+ *    servers build against them. Byte-level rules live in S1B's docs:
+ *    docs/design/d2rl-envelope.md, docs/design/d2em-manifest.md,
+ *    docs/design/facts-wire.md and docs/design/wire-profiles.md.
  *  - The plugin channel: typed plugin messages over envelope types 1..5.
  *  - Direct Join: a request to the host's net backend (the core never opens a
  *    socket of its own for it), with state events.
  *  - The join handshake ("D2EM" v3 manifest, accept or refuse) and its result.
  *  - ServerPolicy (envelope type 16) and the wire profile.
+ *  - The declared-facts receiver (envelope type 17) [NW-01].
+ *  - Must-match settings [NW-06] and the local join manifest (the same bytes
+ *    the handshake sends, for tools that build a server's reference
+ *    manifest).
  *
  * Nothing here registers with a game browser, phones home, or listens on a
  * port. Every function is ANY unless it says otherwise; event payloads are
@@ -115,6 +120,7 @@ OL_DEFINE_HANDLE(ol_channel);
 #define OL_EVENT_HANDSHAKE     401u /* ol_event: the handshake finished; getHandshakeResult */
 #define OL_EVENT_SERVER_POLICY 402u /* ol_event: a policy arrived or changed; getServerPolicy */
 #define OL_EVENT_WIRE_PROFILE  403u /* ol_event: the wire profile changed; getWireProfile */
+#define OL_EVENT_FACT          404u /* ol_event_fact: one declared fact received [NW-01] */
 
 typedef enum ol_join_state {
     OL_JOIN_IDLE = 0,
@@ -161,6 +167,8 @@ typedef struct ol_direct_join_request {
     const char* host;       /* host name or address literal */
     uint32_t flags;         /* 0 */
     uint32_t timeoutMs;     /* 0 = the core's default */
+    uint32_t wireProfile;   /* OL_WIRE_PROFILE_* the client offers in the handshake */
+    uint32_t reserved;
 } ol_direct_join_request;
 
 typedef struct ol_join_status {
@@ -188,6 +196,13 @@ typedef struct ol_handshake_result {
     char actual[64];
 } ol_handshake_result;
 
+/* Wire profile selection (the ONLY way it is chosen). The client offers one
+ * profile per handshake, encoded in the CONTRACT group (OL_NET_GROUP_CONTRACT)
+ * of the D2EM manifest it sends in type 7 fragments. A type 8 accept selects
+ * exactly that profile; a type 9 refusal naming the "contract" group rejects
+ * it. Type 8 has no body and carries no selection of its own; a ServerPolicy
+ * (type 16) only echoes the selected profile, and an echo that differs ends
+ * the join. The encoding is in docs/design/wire-profiles.md (S1B). */
 typedef enum ol_wire_profile {
     OL_WIRE_PROFILE_VANILLA = 0,        /* the game's own message layouts */
     OL_WIRE_PROFILE_ALIGNED_VITALS = 1  /* byte-aligned 32-bit vitals messages */
@@ -214,7 +229,7 @@ typedef struct ol_server_policy {
     uint32_t policyVersion;
     uint32_t factsVersion;   /* declared-facts frame version; 0 = none */
     uint32_t maxFrameSize;   /* largest envelope the server accepts */
-    uint32_t wireProfile;    /* OL_WIRE_PROFILE_* the server selected */
+    uint32_t wireProfile;    /* echo of the handshake-selected OL_WIRE_PROFILE_* */
     uint32_t scriptCount;    /* entries for enumPolicyScripts */
     uint32_t reserved;
     char keyFingerprint[72]; /* SHA-256 hex of the signing key, "" when unsigned */
@@ -229,6 +244,60 @@ typedef struct ol_policy_script {
     char name[64];           /* module name */
     char sha256[72];         /* 64 lowercase hex digits */
 } ol_policy_script;
+
+/* ---- Declared facts [NW-01] --------------------------------------------- */
+
+/* The core's receiver validates type 17 frames (docs/design/facts-wire.md,
+ * S1B), applies each record to the client world (client_world.h timers,
+ * declared stats and costs, raising its events with the DECLARED flags) and
+ * then raises OL_EVENT_FACT per record. A frame that fails validation is
+ * dropped whole and counted; it never ends the join. */
+typedef enum ol_fact_kind {
+    OL_FACT_STATE_END = 1,    /* key = stateId, value = end frame (0 = cleared) */
+    OL_FACT_COOLDOWN_END = 2, /* key = skillId, value = end frame (0 = ready) */
+    OL_FACT_STAT = 3,         /* key = statId, layer, value = the stat */
+    OL_FACT_SKILL_COST = 4,   /* key = skillId, value = mana cost, fixed point */
+    OL_FACT_HIT = 5,          /* key = skillId, value = damage, fixed point */
+    OL_FACT_DEATH = 6         /* value = killer unit id (layer = killer type) */
+} ol_fact_kind_t;
+
+typedef struct ol_fact {
+    uint32_t structSize;
+    uint32_t kind;        /* OL_FACT_* */
+    uint32_t unitType;    /* OL_UNIT_* numbering (gameplay.h) */
+    uint32_t unitId;
+    uint32_t key;
+    uint32_t layer;
+    int32_t value;
+    uint32_t frame;       /* the server frame the fact describes */
+} ol_fact;
+
+typedef struct ol_event_fact {
+    ol_event header;
+    ol_fact fact;
+} ol_event_fact;
+
+#define OL_FACTS_ACTIVE 0x1u /* the server sends facts for this join */
+
+typedef struct ol_facts_status {
+    uint32_t structSize;
+    uint32_t version;       /* the facts frame version in use; 0 = none */
+    uint32_t flags;         /* OL_FACTS_* */
+    uint32_t lastFrame;     /* server frame of the newest accepted record */
+    uint64_t framesAccepted;
+    uint64_t framesRejected;
+} ol_facts_status;
+
+/* ---- Must-match settings [NW-06] ----------------------------------------- */
+
+/* A configuration key whose value goes into the SETTING digest group of the
+ * join manifest, so client and server must agree on it. */
+typedef struct ol_must_match {
+    uint32_t structSize;
+    uint32_t flags;         /* 0 */
+    char owner[64];         /* plugin id, or "loader" */
+    char key[128];          /* dotted key inside the owner's table */
+} ol_must_match;
 
 /* ---- The net table ------------------------------------------------------- */
 
@@ -273,24 +342,50 @@ typedef struct ol_net_api {
      * clamped to fit a profile: a message that does not fit the selected
      * profile is a protocol error that ends the join. */
     ol_result (OL_CALL *getWireProfile)(ol_plugin self, uint32_t* outProfile) OL_NOEXCEPT_TYPE;
+
+    /* -- declared facts [NW-01] -------------------------------------------- */
+
+    ol_result (OL_CALL *getFactsStatus)(ol_plugin self, ol_facts_status* out) OL_NOEXCEPT_TYPE;
+
+    /* -- must-match settings and the local manifest [NW-06] ---------------- */
+
+    /* During ol_plugin_load only (the manifest is fixed afterwards, else
+     * OL_ERR_WRONG_PHASE): add a key of the plugin's own configuration table
+     * to the SETTING group. */
+    ol_result (OL_CALL *declareMustMatch)(ol_plugin self, const char* configKey) OL_NOEXCEPT_TYPE;
+    ol_result (OL_CALL *enumMustMatch)(ol_plugin self, ol_must_match* out, uint32_t capacity,
+                                       uint32_t* outCount) OL_NOEXCEPT_TYPE;
+    /* The D2EM v3 manifest bytes the handshake would send now (byte copy-out
+     * with vfsRead semantics: size query with capacity 0, then
+     * OL_ERR_BUFFER_TOO_SMALL / OL_OK). Never more than OL_NET_MANIFEST_MAX. */
+    ol_result (OL_CALL *buildManifest)(ol_plugin self, void* buffer, size_t capacity, size_t* outSize) OL_NOEXCEPT_TYPE;
+    /* The aggregate environment hash (the OL_NET_TLV_ENVIRONMENT record). */
+    ol_result (OL_CALL *getEnvironmentHash)(ol_plugin self, uint8_t outSha256[32]) OL_NOEXCEPT_TYPE;
+    /* One digest group (OL_NET_GROUP_*); OL_ERR_NOT_FOUND when the group is
+     * empty (the memory-patch group may be). */
+    ol_result (OL_CALL *getGroupDigest)(ol_plugin self, uint32_t group, uint8_t outSha256[32]) OL_NOEXCEPT_TYPE;
 } ol_net_api;
 
 #define OL_CHANNEL_DESC_V1_SIZE \
     ((uint32_t)(offsetof(ol_channel_desc, userData) + sizeof(void*)))
 #define OL_DIRECT_JOIN_REQUEST_V1_SIZE \
-    ((uint32_t)(offsetof(ol_direct_join_request, timeoutMs) + sizeof(uint32_t)))
+    ((uint32_t)(offsetof(ol_direct_join_request, reserved) + sizeof(uint32_t)))
 #define OL_NET_API_V1_SIZE \
-    ((uint32_t)(offsetof(ol_net_api, getWireProfile) + sizeof(void (*)(void))))
+    ((uint32_t)(offsetof(ol_net_api, getGroupDigest) + sizeof(void (*)(void))))
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 OL_STATIC_ASSERT(sizeof(ol_event_join_state) == 32u, "ol_event_join_state v1 layout changed");
 OL_STATIC_ASSERT(OL_CHANNEL_DESC_V1_SIZE == 40u, "ol_channel_desc v1 layout changed");
-OL_STATIC_ASSERT(OL_DIRECT_JOIN_REQUEST_V1_SIZE == 24u, "ol_direct_join_request v1 layout changed");
+OL_STATIC_ASSERT(OL_DIRECT_JOIN_REQUEST_V1_SIZE == 32u, "ol_direct_join_request v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_join_status) == 272u, "ol_join_status v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_handshake_result) == 176u, "ol_handshake_result v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_server_policy) == 112u, "ol_server_policy v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_policy_script) == 144u, "ol_policy_script v1 layout changed");
-OL_STATIC_ASSERT(OL_NET_API_V1_SIZE == 96u, "ol_net_api v1 layout changed");
+OL_STATIC_ASSERT(OL_NET_API_V1_SIZE == 144u, "ol_net_api v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_fact) == 32u, "ol_fact v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_fact) == 56u, "ol_event_fact v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_facts_status) == 32u, "ol_facts_status v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_must_match) == 200u, "ol_must_match v1 layout changed");
 #endif
 
 #ifdef __cplusplus

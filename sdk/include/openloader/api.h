@@ -350,7 +350,7 @@ typedef struct ol_dependency {
 
 /* Declared intent; the core logs it and uses it for approval prompts. */
 #define OL_PLUGIN_FLAG_HOOKS    0x1u /* uses hooks.h */
-#define OL_PLUGIN_FLAG_RESEARCH 0x2u /* uses research.h; refused unless research is enabled */
+#define OL_PLUGIN_FLAG_RESEARCH 0x2u /* uses research.h; without it OL_ERR_DENIED */
 #define OL_PLUGIN_FLAG_GAMEPLAY 0x4u /* uses gameplay.h */
 #define OL_PLUGIN_FLAG_NETWORK  0x8u /* uses net.h */
 
@@ -512,7 +512,9 @@ typedef struct ol_core_api {
     /* -- services ---------------------------------------------------------- */
 
     /* ANY. The table for serviceId (OL_SERVICE_*) at version >= minVersion
-     * (OL_MAKE_VERSION). OL_ERR_UNSUPPORTED (capability missing),
+     * (OL_MAKE_VERSION). OL_ERR_UNSUPPORTED (the service's capability bit
+     * is clear), OL_ERR_DENIED (the capability is present but the plugin's
+     * manifest lacks the flag the service requires, e.g. research),
      * OL_ERR_UNSUPPORTED_VERSION (core's table older) or OL_ERR_NOT_FOUND
      * (unknown id). The table lives for the session. */
     ol_result (OL_CALL *queryService)(ol_plugin self, uint32_t serviceId, uint32_t minVersion,

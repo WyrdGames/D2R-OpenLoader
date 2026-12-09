@@ -29,8 +29,12 @@
  *                            reversible row patches, custom text tables,
  *                            digests for the join manifest
  *   OL_SERVICE_WORLD         units, items, inventory grids, encounters and the
- *                            handle registry [WU-01..03, WU-06, WU-12..15],
- *                            item queries [IT-18, IT-19]
+ *                            handle registry [WU-01..03, WU-06, WU-12..15,
+ *                            NW-05], item queries [IT-18, IT-19]; the session
+ *                            [WU-04, WU-05, UI-14]; state and cooldown timers
+ *                            [WU-07, WU-08]; client gameplay events: hit
+ *                            [CB-03], player death [CB-14], skill cost
+ *                            [CB-11]
  *   OL_SERVICE_ITEM_ACTIONS  item interactions the local player requests
  *
  * This is what the local client knows, including when it is joined to a
@@ -40,7 +44,7 @@
  * left the client's view gives OL_ERR_STALE_HANDLE.
  *
  * Threads: WORLD and ITEM_ACTIONS functions are UI-thread only (the client
- * snapshot is owned there); DATA reads are ANY (copy-out snapshots); DATA
+ * snapshot is owned there; getSession also allows the game thread); DATA reads are ANY (copy-out snapshots); DATA
  * patches are allowed during OL_PHASE_ATTACH or on the game thread.
  */
 
@@ -72,6 +76,19 @@ OL_DEFINE_HANDLE(ol_request);     /* one item-action request */
 #define OL_EVENT_AREA_CHANGED   304u /* ol_event_unit: the local player entered an area */
 #define OL_EVENT_ITEM_REQUEST   305u /* ol_event_item_request: a request finished */
 #define OL_EVENT_INVENTORY      306u /* ol_event_unit: an item of the local player moved */
+#define OL_EVENT_SESSION        307u /* ol_event: a field of ol_session_info changed [WU-04, WU-05] */
+#define OL_EVENT_STATE          308u /* ol_event_state: a state set or cleared [WU-07] */
+#define OL_EVENT_COOLDOWN       309u /* ol_event_cooldown: a skill cooldown started or ended [WU-08] */
+#define OL_EVENT_HIT            310u /* ol_event_hit: a hit the client saw [CB-03] */
+#define OL_EVENT_PLAYER_DEATH   311u /* ol_event_player_death [CB-14] */
+#define OL_EVENT_SKILL_COST     312u /* ol_event_skill_cost: a local skill use was paid [CB-11] */
+
+/* Unit timers and costs come from what the client sees, refined by the
+ * server's declared facts (net.h, envelope type 17) when the server sends
+ * them: OL_TIMER_DECLARED marks a value the server declared. */
+#define OL_TIMER_DECLARED 0x1u
+#define OL_TIMER_INFINITE 0x2u /* no end (auras, passives) */
+#define OL_TIMER_AURA     0x4u
 
 typedef struct ol_event_unit {
     ol_event header;
@@ -90,6 +107,68 @@ typedef struct ol_event_item_request {
     ol_result result;    /* see ol_item_actions_api.submit */
     uint32_t reserved;
 } ol_event_item_request;
+
+typedef struct ol_event_state {
+    ol_event header;
+    ol_unit unit;
+    uint32_t stateId;
+    uint32_t set;        /* 1 set, 0 cleared */
+    uint32_t endFrame;   /* game frame it ends; 0 = unknown or no end */
+    uint32_t flags;      /* OL_TIMER_* */
+} ol_event_state;
+
+typedef struct ol_event_cooldown {
+    ol_event header;
+    ol_unit unit;
+    uint32_t skillId;
+    uint32_t endFrame;   /* 0 = the cooldown ended */
+    uint32_t totalFrames;
+    uint32_t flags;      /* OL_TIMER_* */
+} ol_event_cooldown;
+
+#define OL_HIT_CRITICAL       0x1u
+#define OL_HIT_CRUSHING_BLOW  0x2u
+#define OL_HIT_DEADLY_STRIKE  0x4u
+#define OL_HIT_OPEN_WOUNDS    0x8u
+#define OL_HIT_BLOCKED        0x10u
+#define OL_HIT_KILL           0x20u
+#define OL_HIT_DECLARED       0x40u /* the amounts came from declared facts */
+
+typedef struct ol_event_hit {
+    ol_event header;
+    ol_unit attacker;    /* null when unknown */
+    ol_unit target;
+    uint32_t skillId;
+    uint32_t flags;      /* OL_HIT_* */
+    int32_t damage;      /* life lost, fixed point (OL_FIXED_ONE) */
+    int32_t lifeBefore;  /* fixed point */
+    int32_t lifeAfter;   /* fixed point */
+    uint32_t damageTypes; /* bit per damage type, as the game numbers them */
+} ol_event_hit;
+
+#define OL_DEATH_LOCAL_PLAYER 0x1u
+#define OL_DEATH_HARDCORE     0x2u
+#define OL_DEATH_PVP          0x4u
+
+typedef struct ol_event_player_death {
+    ol_event header;
+    ol_unit player;
+    ol_unit killer;      /* null when unknown */
+    uint32_t flags;      /* OL_DEATH_* */
+    uint32_t areaId;
+} ol_event_player_death;
+
+#define OL_COST_PREDICTION_OFF 0x1u /* the client did not pay it locally (see setCostPrediction) */
+#define OL_COST_DECLARED       0x2u /* declaredCost is set */
+
+typedef struct ol_event_skill_cost {
+    ol_event header;
+    ol_unit unit;        /* the local player or a pet it controls */
+    uint32_t skillId;
+    uint32_t flags;      /* OL_COST_* */
+    int32_t predictedCost; /* mana the client predicted, fixed point */
+    int32_t declaredCost;  /* mana the server declared, fixed point */
+} ol_event_skill_cost;
 
 /* ---- Data tables --------------------------------------------------------- */
 
@@ -189,7 +268,7 @@ typedef struct ol_data_api {
     ol_result (OL_CALL *unregisterCustomTable)(ol_plugin self, ol_table table) OL_NOEXCEPT_TYPE;
 
     /* ANY. SHA-256 of a table's current content, as the join manifest uses it
-     * (the content rules are in docs/design/d2em-manifest.md). */
+     * (the content rules are in S1B's docs/design/d2em-manifest.md). */
     ol_result (OL_CALL *getTableDigest)(ol_plugin self, ol_table table, uint8_t outSha256[32]) OL_NOEXCEPT_TYPE;
     /* ANY. The aggregate digest over every table the join manifest covers. */
     ol_result (OL_CALL *getDataDigest)(ol_plugin self, uint8_t outSha256[32]) OL_NOEXCEPT_TYPE;
@@ -220,7 +299,9 @@ typedef struct ol_unit_info {
     int32_t x;
     int32_t y;
     uint32_t flags;       /* OL_UNITF_* */
-    int32_t life;         /* fixed point (OL_FIXED_ONE), as the client knows it */
+    int32_t life;         /* fixed point (OL_FIXED_ONE), as the client knows it. NOTE: the
+                             gameplay.h views report life in whole points; this client
+                             view keeps the client's finer precision on purpose. */
     int32_t maxLife;
     uint32_t level;
     ol_unit owner;        /* null when unowned or unknown */
@@ -301,6 +382,45 @@ typedef struct ol_item_info {
     ol_unit owner;        /* null on the ground */
 } ol_item_info;
 
+/* ---- World: session and timers ------------------------------------------- */
+
+typedef enum ol_session_mode {
+    OL_SESSION_FRONTEND = 0,      /* no game: menus, character select */
+    OL_SESSION_SINGLE_PLAYER = 1, /* the game runs in this process, alone */
+    OL_SESSION_HOST = 2,          /* the game runs in this process and others may join */
+    OL_SESSION_JOINED = 3         /* joined to a game on another process or machine */
+} ol_session_mode_t;
+
+#define OL_SESSION_HARDCORE  0x1u /* [UI-14] */
+#define OL_SESSION_EXPANSION 0x2u
+#define OL_SESSION_LADDER    0x4u
+#define OL_SESSION_IN_TOWN   0x8u
+#define OL_SESSION_LOADING   0x10u
+
+typedef struct ol_session_info {
+    uint32_t structSize;
+    uint32_t mode;        /* OL_SESSION_* mode [WU-04] */
+    uint32_t flags;       /* OL_SESSION_* flags */
+    uint32_t frame;       /* the client's game frame [WU-05] */
+    uint32_t difficulty;  /* OL_DIFFICULTY_* */
+    uint32_t act;         /* 0-based */
+    uint32_t areaId;      /* the local player's area */
+    uint32_t areaLevel;   /* that area's monster level */
+    uint32_t playerCount;
+    uint32_t reserved;
+} ol_session_info;
+
+/* A state's or a cooldown's timer. Frames are game frames
+ * (OL_GAME_FRAMES_PER_SECOND). */
+typedef struct ol_timer_info {
+    uint32_t structSize;
+    uint32_t id;          /* stateId or skillId */
+    uint32_t remainingFrames;
+    uint32_t totalFrames; /* 0 = unknown */
+    uint32_t sourceSkill; /* states: the skill that applied it; 0 = unknown */
+    uint32_t flags;       /* OL_TIMER_* */
+} ol_timer_info;
+
 #define OL_GRID_MAX_ROWS 32u
 
 /* Occupancy of one container grid: bit x of rows[y] is set when cell (x, y)
@@ -373,6 +493,27 @@ typedef struct ol_world_api {
      * OL_ERR_NOT_FOUND when none. */
     ol_result (OL_CALL *findFreeCell)(ol_plugin self, ol_unit owner, uint32_t location, uint32_t page, uint32_t width,
                                       uint32_t height, int32_t* outX, int32_t* outY) OL_NOEXCEPT_TYPE;
+
+    /* -- session [WU-04, WU-05, UI-14] ------------------------------------- */
+
+    /* UI or game thread. Filled outside a game too (mode FRONTEND). */
+    ol_result (OL_CALL *getSession)(ol_plugin self, ol_session_info* out) OL_NOEXCEPT_TYPE;
+
+    /* -- timers [WU-07, WU-08] -------------------------------------------- */
+
+    /* OL_ERR_NOT_FOUND when the unit does not have the state. */
+    ol_result (OL_CALL *getStateTimer)(ol_plugin self, ol_unit unit, uint32_t stateId, ol_timer_info* out) OL_NOEXCEPT_TYPE;
+    /* OL_ERR_NOT_FOUND when the skill is not cooling down. */
+    ol_result (OL_CALL *getCooldown)(ol_plugin self, ol_unit unit, uint32_t skillId, ol_timer_info* out) OL_NOEXCEPT_TYPE;
+
+    /* -- skill cost [CB-11] ------------------------------------------------ */
+
+    /* Turn the client's local mana prediction for skillId (0 = every skill)
+     * off (enabled 0) or back on. Off: the client does not deduct the cost
+     * itself and shows the server's value instead, so a server-side cost
+     * rule does not make the globe bounce. Reverted when the plugin unloads;
+     * when several plugins turn it off, it stays off until all turned it on. */
+    ol_result (OL_CALL *setCostPrediction)(ol_plugin self, uint32_t skillId, int32_t enabled) OL_NOEXCEPT_TYPE;
 } ol_world_api;
 
 /* ---- Item interactions --------------------------------------------------- */
@@ -423,13 +564,20 @@ typedef struct ol_item_actions_api {
 #define OL_DATA_API_V1_SIZE \
     ((uint32_t)(offsetof(ol_data_api, getDataDigest) + sizeof(void (*)(void))))
 #define OL_WORLD_API_V1_SIZE \
-    ((uint32_t)(offsetof(ol_world_api, findFreeCell) + sizeof(void (*)(void))))
+    ((uint32_t)(offsetof(ol_world_api, setCostPrediction) + sizeof(void (*)(void))))
 #define OL_ITEM_ACTIONS_API_V1_SIZE \
     ((uint32_t)(offsetof(ol_item_actions_api, submit) + sizeof(void (*)(void))))
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 OL_STATIC_ASSERT(sizeof(ol_event_unit) == 56u, "ol_event_unit v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_event_item_request) == 40u, "ol_event_item_request v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_state) == 48u, "ol_event_state v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_cooldown) == 48u, "ol_event_cooldown v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_hit) == 64u, "ol_event_hit v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_player_death) == 48u, "ol_event_player_death v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_skill_cost) == 48u, "ol_event_skill_cost v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_session_info) == 40u, "ol_session_info v1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_timer_info) == 24u, "ol_timer_info v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_table_info) == 96u, "ol_table_info v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_column_info) == 88u, "ol_column_info v1 layout changed");
 OL_STATIC_ASSERT(OL_TABLE_PATCH_DESC_V1_SIZE == 40u, "ol_table_patch_desc v1 layout changed");
@@ -439,7 +587,7 @@ OL_STATIC_ASSERT(sizeof(ol_stat_entry) == 16u, "ol_stat_entry v1 layout changed"
 OL_STATIC_ASSERT(sizeof(ol_area_info) == 32u, "ol_area_info v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_item_info) == 72u, "ol_item_info v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_grid_info) == 272u, "ol_grid_info v1 layout changed");
-OL_STATIC_ASSERT(OL_WORLD_API_V1_SIZE == 144u, "ol_world_api v1 layout changed");
+OL_STATIC_ASSERT(OL_WORLD_API_V1_SIZE == 176u,"ol_world_api v1 layout changed");
 OL_STATIC_ASSERT(OL_ITEM_REQUEST_DESC_V1_SIZE == 48u, "ol_item_request_desc v1 layout changed");
 OL_STATIC_ASSERT(OL_ITEM_ACTIONS_API_V1_SIZE == 16u, "ol_item_actions_api v1 layout changed");
 #endif

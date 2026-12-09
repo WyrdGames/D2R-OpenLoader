@@ -56,8 +56,9 @@
  * Conventions follow the game server SDK this contract is aligned with:
  * size-first structs with the same layouts for the core events and views,
  * event ids 1..5 with the same meaning, the same handler return codes, unit
- * type numbers, 4CC item codes, fixed-point life (x256), per-plugin action
- * caps and a per-plugin deterministic random stream.
+ * type numbers, 4CC item codes, fixed-point damage amounts (x256) with
+ * whole-point life in views, per-plugin action caps and a per-plugin
+ * deterministic random stream.
  */
 
 #ifndef OPENLOADER_SDK_GAMEPLAY_H
@@ -107,7 +108,11 @@ extern "C" {
 
 #define OL_GAME_FRAMES_PER_SECOND 25u
 
-/* Fixed point for life, mana, stamina and damage: value * 256. */
+/* Fixed point for damage amounts (and the decision structs that carry
+ * them): value * 256. Gameplay VIEWS (unit, player) report life, mana and
+ * stamina in WHOLE points, as the aligned server SDK does. Area headers keep
+ * that split. client_world.h ol_unit_info.life is fixed point on purpose
+ * (client precision); do not copy it into gameplay views. */
 #define OL_FIXED_SHIFT 8
 #define OL_FIXED_ONE   256
 #define OL_TO_FIXED(whole)   ((int32_t)(whole) * OL_FIXED_ONE)

@@ -32,8 +32,9 @@
  * for shipping belongs in the named APIs (hooks.h and the service tables);
  * research findings should become manifest entries and named hook points.
  *
- * Gate: queryService answers OL_ERR_DENIED unless the loader settings enable
- * research for the session (OL_CAP_RESEARCH) AND the plugin's manifest sets
+ * Gate: queryService answers OL_ERR_UNSUPPORTED when the loader settings do
+ * not enable research for the session (OL_CAP_RESEARCH clear), and
+ * OL_ERR_DENIED when research is enabled but the plugin's manifest lacks
  * OL_PLUGIN_FLAG_RESEARCH. The core logs a warning per plugin at first use.
  *
  * Every write and hook is owner-tracked and restored when the plugin
