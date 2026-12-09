@@ -3,6 +3,7 @@ add_library(ol_boot_core STATIC
   src/attach_hooks.cpp
   src/boot_lane.cpp
   src/fs_utf8.cpp
+  src/guard_settings.cpp
   src/host_services.cpp
   src/log_lines.cpp
   src/settings.cpp

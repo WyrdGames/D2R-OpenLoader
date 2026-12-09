@@ -20,23 +20,6 @@
 
 namespace openloader::guards {
 
-inline constexpr size_t kMaxGuardSlots = 8;
-
-struct GuardDesc {
-    std::string site;
-    GuardKind kind = GuardKind::NullArg;
-    uint32_t checkIndex = 0;
-    uint64_t threshold = 0;
-    uint64_t safeReturn = 0;
-    GuardPolicy policy = GuardPolicy::Log;
-};
-
-struct GuardSettings {
-    bool enable = true;
-    GuardPolicy defaultPolicy = GuardPolicy::Log;
-    std::vector<GuardDesc> guards;
-};
-
 class GuardLane {
 public:
     struct Counts {

@@ -1,5 +1,7 @@
 #include <toml++/toml.hpp>
 
+#include "guard_settings.hpp"
+
 #include <openloader_boot/fs_utf8.hpp>
 #include <openloader_boot/settings.hpp>
 #include <openloader_internal/hook_service.h>
@@ -124,84 +126,8 @@ ConfigReport parseSettings(std::string_view tomlText, Settings& settings) {
             }
         }
     }
-    if (const toml::table* guardsTbl = root.get_as<toml::table>("guards")) {
-        if (const toml::node* node = guardsTbl->get("enable")) {
-            if (const auto value = node->value<bool>()) {
-                settings.guardSettings.enable = *value;
-            } else {
-                report.problems.push_back("guards.enable must be true or false");
-            }
-        }
-        if (const toml::node* node = guardsTbl->get("default_policy")) {
-            const auto text = node->value<std::string>();
-            guards::GuardPolicy policy;
-            if (text && guards::parseGuardPolicy(*text, policy)) {
-                settings.guardSettings.defaultPolicy = policy;
-            } else {
-                report.problems.push_back("guards.default_policy must be one of log, abort, ignore");
-            }
-        }
-        if (const toml::array* arr = guardsTbl->get_as<toml::array>("sites")) {
-            for (const toml::node& element : *arr) {
-                const toml::table* entry = element.as_table();
-                if (entry == nullptr) {
-                    report.problems.push_back("guards.sites entries must be tables");
-                    continue;
-                }
-                guards::GuardDesc desc;
-                desc.policy = settings.guardSettings.defaultPolicy;
-                if (const auto site = entry->get("site"); site != nullptr) {
-                    const auto name = site->value<std::string>();
-                    if (name && internal::isValidEntryName(*name)) {
-                        desc.site = *name;
-                    } else {
-                        report.problems.push_back("guards.sites[].site must be a valid entry name");
-                        continue;
-                    }
-                } else {
-                    report.problems.push_back("guards.sites[] requires a 'site' field");
-                    continue;
-                }
-                if (const auto node = entry->get("kind"); node != nullptr) {
-                    const auto text = node->value<std::string>();
-                    if (!text || !guards::parseGuardKind(*text, desc.kind)) {
-                        report.problems.push_back("guards.sites[].kind must be one of null_arg, range_arg, null_return, fail_return");
-                    }
-                }
-                if (const auto node = entry->get("check_index"); node != nullptr) {
-                    const auto val = node->value<int64_t>();
-                    if (val && *val >= 0 && *val <= 3) {
-                        desc.checkIndex = static_cast<uint32_t>(*val);
-                    }
-                }
-                if (const auto node = entry->get("threshold"); node != nullptr) {
-                    const auto val = node->value<int64_t>();
-                    if (val && *val >= 0) {
-                        desc.threshold = static_cast<uint64_t>(*val);
-                    }
-                }
-                if (const auto node = entry->get("safe_return"); node != nullptr) {
-                    const auto val = node->value<int64_t>();
-                    if (val) {
-                        desc.safeReturn = static_cast<uint64_t>(*val);
-                    }
-                }
-                if (const auto node = entry->get("policy"); node != nullptr) {
-                    const auto text = node->value<std::string>();
-                    guards::GuardPolicy policy;
-                    if (text && guards::parseGuardPolicy(*text, policy)) {
-                        desc.policy = policy;
-                    }
-                }
-                if (settings.guardSettings.guards.size() < guards::kMaxGuardSlots) {
-                    settings.guardSettings.guards.push_back(std::move(desc));
-                } else {
-                    report.problems.push_back("guards.sites is limited to " +
-                                              std::to_string(guards::kMaxGuardSlots) + " entries");
-                    break;
-                }
-            }
-        }
+    if (const toml::table* guardsTable = root.get_as<toml::table>("guards")) {
+        parseGuardsTable(*guardsTable, settings.guardSettings, report.problems);
     }
     if (const toml::table* diagnostics = root.get_as<toml::table>("diagnostics")) {
         if (const toml::node* node = diagnostics->get("probes")) {

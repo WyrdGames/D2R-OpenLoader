@@ -1,3 +1,4 @@
+#include <openloader_boot/attach_plan.hpp>
 #include <openloader_boot/boot_lane.hpp>
 #include <openloader_boot/fs_utf8.hpp>
 #include <openloader_boot/log_lines.hpp>
@@ -148,6 +149,9 @@ void BootLane::installAttachHooks() noexcept {
         if (manifest_ == nullptr || hookService_ == nullptr || manifest_->state() != internal::ManifestState::Verified) {
             return;
         }
+        if (attachStepIsQuiet(settings_)) {
+            return;
+        }
         if (!settings_.enableHooks) {
             const lines::Line line = std::move(lines::Line(lines::kHooksDisabled).kv("source", "config"));
             services_.log(OL_LOG_WARN, lines::kSubsystemBoot, line.c_str());
@@ -158,16 +162,16 @@ void BootLane::installAttachHooks() noexcept {
             services_.log(OL_LOG_ERROR, lines::kSubsystemBoot, line.c_str());
             return;
         }
-        if (!settings_.attachHooks.empty() || (settings_.noDialogs && !settings_.dialogSites.empty())) {
+        if (wantsAttachHooks(settings_)) {
             (void)hooks_.install(*hookService_, services_, settings_);
         }
         // Install safety guards [LH-09..11, SP-03]
-        if (settings_.guardSettings.enable && !settings_.guardSettings.guards.empty()) {
-            const auto counts = guards_.install(*hookService_, services_, settings_.guardSettings);
+        if (settings_.guardSettings.enable && wantsGuards(settings_)) {
+            const auto counts = guards_.install(*hookService_, services_, effectiveGuardSettings(settings_));
             const lines::Line line = std::move(lines::Line(lines::kGuardsSummary)
                 .kv("installed", counts.installed).kv("failed", counts.failed));
             services_.log(OL_LOG_INFO, lines::kSubsystemBoot, line.c_str());
-        } else if (!settings_.guardSettings.enable) {
+        } else if (wantsGuards(settings_)) {
             const lines::Line line = std::move(lines::Line(lines::kGuardsDisabled).kv("source", "config"));
             services_.log(OL_LOG_INFO, lines::kSubsystemBoot, line.c_str());
         }

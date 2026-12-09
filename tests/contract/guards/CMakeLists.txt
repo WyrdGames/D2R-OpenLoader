@@ -1,11 +1,14 @@
 # Contract tests for core/guards.  Standalone: no Windows deps, runs natively on Linux.
-add_executable(ol_contract_guards guards_tests.cpp)
+# guard_settings.cpp is the host-neutral [guards] parser of core/boot, compiled in so the tests need no Windows.
+add_executable(ol_contract_guards guards_tests.cpp "${CMAKE_SOURCE_DIR}/core/boot/src/guard_settings.cpp")
 target_include_directories(ol_contract_guards PRIVATE
   "${CMAKE_SOURCE_DIR}/core/guards/include"
+  "${CMAKE_SOURCE_DIR}/core/boot/include"
+  "${CMAKE_SOURCE_DIR}/core/boot/src"
   "${CMAKE_SOURCE_DIR}/sdk/include"
   "${CMAKE_SOURCE_DIR}/core/include"
 )
-target_link_libraries(ol_contract_guards PRIVATE ol_guards_core)
+target_link_libraries(ol_contract_guards PRIVATE ol_guards_core tomlplusplus_headers)
 target_compile_features(ol_contract_guards PRIVATE cxx_std_20)
 if(MSVC)
   target_compile_options(ol_contract_guards PRIVATE /W4 /permissive- /EHsc /Brepro /utf-8 /Zc:__cplusplus)

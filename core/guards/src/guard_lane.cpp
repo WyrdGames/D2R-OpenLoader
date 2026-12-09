@@ -21,6 +21,8 @@ struct GuardSlot {
     uint32_t checkIndex = 0;
     uint64_t threshold = 0;
     uint64_t safeReturn = 0;
+    uint32_t returnBits = 32;
+    bool abortAllowed = true; // false while no_dialogs is on: Abort logs at ERROR and returns the safe value
     std::string site;
     std::atomic<uint64_t> fireCount{0};
 };
@@ -38,11 +40,26 @@ uint64_t argByIndex(uint32_t index, uint64_t a0, uint64_t a1, uint64_t a2, uint6
     }
 }
 
+bool abortDowngraded(const GuardSlot& slot) noexcept {
+    return slot.policy == GuardPolicy::Abort && !slot.abortAllowed;
+}
+
 std::string guardLogLine(const char* token, const GuardSlot& slot, uint64_t count) {
-    return std::string(token) + " site=" + slot.site +
-           " kind=" + guardKindName(slot.kind) +
-           " policy=" + guardPolicyName(slot.policy) +
-           " count=" + std::to_string(count);
+    std::string line = std::string(token) + " site=" + slot.site +
+                       " kind=" + guardKindName(slot.kind) +
+                       " policy=" + guardPolicyName(slot.policy) +
+                       " count=" + std::to_string(count);
+    if (abortDowngraded(slot)) {
+        line += " action=log no_dialogs=1";
+    }
+    return line;
+}
+
+bool returnIsNegative(uint64_t result, uint32_t bits) noexcept {
+    if (bits == 32) {
+        return static_cast<int32_t>(static_cast<uint32_t>(result)) < 0;
+    }
+    return static_cast<int64_t>(result) < 0;
 }
 
 void firePolicy(GuardSlot& slot) noexcept {
@@ -59,7 +76,7 @@ void firePolicy(GuardSlot& slot) noexcept {
             g_services->log(level, kSubsystem, "OL-GUARD fire");
         }
     }
-    if (slot.policy == GuardPolicy::Abort) {
+    if (slot.policy == GuardPolicy::Abort && slot.abortAllowed) {
         std::abort();
     }
 }
@@ -99,7 +116,7 @@ uint64_t OL_CALL guardDetour(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
             }
             break;
         case GuardKind::FailReturn:
-            if (static_cast<int64_t>(result) < 0) {
+            if (returnIsNegative(result, slot.returnBits)) {
                 firePolicy(slot);
                 return slot.safeReturn;
             }
@@ -146,6 +163,9 @@ GuardLane::Counts GuardLane::install(internal::HookService& hooks, internal::Hos
         links_.reserve(settings.guards.size());
         const auto table = detourTable(std::make_index_sequence<kMaxGuardSlots>{});
         g_services = &services;
+        for (GuardSlot& slot : g_slots) {
+            slot.fireCount.store(0, std::memory_order_relaxed); // totalFired() covers this install only
+        }
 
         for (size_t i = 0; i < settings.guards.size() && i < kMaxGuardSlots; ++i) {
             const GuardDesc& desc = settings.guards[i];
@@ -155,6 +175,8 @@ GuardLane::Counts GuardLane::install(internal::HookService& hooks, internal::Hos
             g_slots[i].checkIndex = desc.checkIndex;
             g_slots[i].threshold = desc.threshold;
             g_slots[i].safeReturn = desc.safeReturn;
+            g_slots[i].returnBits = desc.returnBits == 64 ? 64u : 32u;
+            g_slots[i].abortAllowed = !settings.noDialogs;
             g_slots[i].site = desc.site;
             g_slots[i].fireCount.store(0, std::memory_order_relaxed);
 
@@ -185,6 +207,7 @@ GuardLane::Counts GuardLane::install(internal::HookService& hooks, internal::Hos
                 const std::string msg = "OL-GUARD-INSTALLED site=" + desc.site +
                                         " kind=" + guardKindName(desc.kind) +
                                         " policy=" + guardPolicyName(desc.policy) +
+                                        (abortDowngraded(g_slots[i]) ? " action=log no_dialogs=1" : "") +
                                         " link=" + std::to_string(id);
                 services.log(OL_LOG_INFO, kSubsystem, msg.c_str());
             } catch (...) {}
