@@ -29,9 +29,8 @@ target_link_libraries(ol_gamedata PUBLIC ol_core D2RLPlugin::D2RLPlugin PRIVATE 
 target_link_libraries(ol_core PUBLIC ol_gamedata)
 target_compile_options(ol_gamedata PRIVATE /W4 /permissive- /utf-8)
 
-# Open API v1 data service (ol_data_api over the host's ol_data_items_backend).
-# A separate target beside the MVP services above; it shares no symbols with them.
-add_subdirectory(v1)
+# The Open API v1 data service (v1/, ol_data_api over the host's ol_data_items_backend)
+# is host-neutral and added from the root CMakeLists.txt on every platform.
 
 if(NOT BUILD_TESTING)
     return()

@@ -568,13 +568,16 @@ void Svc9And21Tables() {
 	auto* source    = s.registry.findAs<internal::compat::ServiceTableSource>();
 	auto* registrar = s.registry.findAs<internal::compat::ServiceTableRegistrar>();
 	CHECK(source != nullptr && registrar != nullptr);
-	static const int diagnostics = 10, mutation = 19, other = 0;
+	static const int diagnostics = 10, mutation = 19, chat = 22, other = 0;
 	CHECK(registrar->registerTable(10, 1, &diagnostics));
 	CHECK(registrar->registerTable(19, 1, &mutation));
 	CHECK(!registrar->registerTable(10, 1, &other));  // already registered
 	CHECK(!registrar->registerTable(10, 1, nullptr)); // no table
-	CHECK(!registrar->registerTable(3, 1, &other));   // outside the MVP set
+	CHECK(!registrar->registerTable(0, 1, &other));   // not a ServiceId
+	CHECK(!registrar->registerTable(25, 1, &other));  // beyond ABI 5 (1..24)
 	CHECK(!registrar->registerTable(21, 1, &other));  // answered by the host's own provider
+	CHECK(registrar->registerTable(22, 1, &chat));    // ABI 5 id outside the host catalog
+	CHECK(!registrar->registerTable(22, 1, &other));  // once
 	s.Load();
 	// The ids 1, 2, 9, 10, 13, 19 and 21 each answer with a table.
 	for (const char* id : {"1", "2", "9", "10", "13", "19", "21"}) {
@@ -588,8 +591,14 @@ void Svc9And21Tables() {
 	CHECK(source->query(ctx, 10, 1, &table) == internal::compat::QueryResult::Success && table == &diagnostics);
 	CHECK(source->query(nullptr, 9, 1, &table) == internal::compat::QueryResult::InvalidArgument);
 	CHECK(source->query(ctx, 3, 1, &table) == internal::compat::QueryResult::Unavailable);
+	CHECK(source->query(ctx, 22, 1, &table) == internal::compat::QueryResult::Success && table == &chat);
+	CHECK(source->query(ctx, 22, 2, &table) == internal::compat::QueryResult::UnsupportedVersion && table == nullptr);
+	CHECK(source->query(ctx, 23, 1, &table) == internal::compat::QueryResult::Unavailable && table == nullptr);
+	CHECK(source->query(ctx, 25, 1, &table) == internal::compat::QueryResult::Unavailable && table == nullptr);
 	registrar->unregisterTable(10);
 	CHECK(source->query(ctx, 10, 1, &table) == internal::compat::QueryResult::Unavailable && table == nullptr);
+	registrar->unregisterTable(22);
+	CHECK(source->query(ctx, 22, 1, &table) == internal::compat::QueryResult::Unavailable && table == nullptr);
 }
 
 void SeamUnsupportedIds() {

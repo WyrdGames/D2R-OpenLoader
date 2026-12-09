@@ -4,9 +4,9 @@
  *   g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined \
  *       -I sdk/include lifecycle_contract_test.cpp -o lifecycle_test
  */
-/* lifecycle.h and client_world.h each define OL_SESSION_IN_TOWN and
- * OL_SESSION_HARDCORE with different values (backend flags vs Open API flags).
- * They are tested separately; never include both in one TU. */
+/* The backend session-state flags are OL_SESSION_STATE_*; client_world.h's
+ * OL_SESSION_* flags are the plugin-facing ones (different values). Both
+ * headers compile together (tests/contract/header_coexist). */
 #include <openloader/host/backend/lifecycle.h>
 
 #include <cstdio>
@@ -37,8 +37,8 @@ void test_process_mode_constants() {
 /* ---- Session state layout ----------------------------------------------- */
 
 void test_session_state_flags() {
-    CHECK_EQ(OL_SESSION_IN_TOWN, 0x1u);
-    CHECK_EQ(OL_SESSION_HARDCORE, 0x2u);
+    CHECK_EQ(OL_SESSION_STATE_IN_TOWN, 0x1u);
+    CHECK_EQ(OL_SESSION_STATE_HARDCORE, 0x2u);
 }
 
 void test_session_state_v1_size() {
@@ -52,7 +52,7 @@ void test_session_state_fields() {
     state.difficulty = 2;
     state.act = 3;
     state.areaId = 42;
-    state.flags = OL_SESSION_IN_TOWN | OL_SESSION_HARDCORE;
+    state.flags = OL_SESSION_STATE_IN_TOWN | OL_SESSION_STATE_HARDCORE;
     state.reserved = 0;
     state.pad = 0;
 
@@ -60,8 +60,8 @@ void test_session_state_fields() {
     CHECK_EQ(state.difficulty, 2u);
     CHECK_EQ(state.act, 3u);
     CHECK_EQ(state.areaId, 42u);
-    CHECK((state.flags & OL_SESSION_IN_TOWN) != 0);
-    CHECK((state.flags & OL_SESSION_HARDCORE) != 0);
+    CHECK((state.flags & OL_SESSION_STATE_IN_TOWN) != 0);
+    CHECK((state.flags & OL_SESSION_STATE_HARDCORE) != 0);
 }
 
 /* ---- Lifecycle backend layout ------------------------------------------- */
@@ -112,7 +112,7 @@ void test_backend_callback_contract() {
         out->difficulty = 1;
         out->act = 2;
         out->areaId = 50;
-        out->flags = OL_SESSION_IN_TOWN;
+        out->flags = OL_SESSION_STATE_IN_TOWN;
         return OL_OK;
     };
 
@@ -121,8 +121,8 @@ void test_backend_callback_contract() {
     CHECK(called);
     CHECK_EQ(result.frame, 42u);
     CHECK_EQ(result.act, 2u);
-    CHECK((result.flags & OL_SESSION_IN_TOWN) != 0);
-    CHECK((result.flags & OL_SESSION_HARDCORE) == 0);
+    CHECK((result.flags & OL_SESSION_STATE_IN_TOWN) != 0);
+    CHECK((result.flags & OL_SESSION_STATE_HARDCORE) == 0);
 }
 
 void test_backend_unavailable() {

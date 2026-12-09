@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 // This TU includes ONLY the backend headers (not client_world.h) to avoid
-// the ol_area_info name collision.
+// the ol_units_area_info name collision.
 #include "backend_bridge.h"
 
 #include <openloader/host/backend/units.h>
@@ -50,8 +50,8 @@ bool getArea(const void* backend, void* userData, uint32_t areaId,
              AreaSnap& out) noexcept {
     auto* b = static_cast<const ol_units_backend*>(backend);
     if (b == nullptr || b->getArea == nullptr) return false;
-    ol_area_info info{};
-    info.structSize = OL_AREA_INFO_V1_SIZE;
+    ol_units_area_info info{};
+    info.structSize = OL_UNITS_AREA_INFO_V1_SIZE;
     int32_t rc = b->getArea(areaId, &info, userData);
     if (rc != OL_OK) return false;
     out.areaId = info.areaId;

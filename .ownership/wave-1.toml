@@ -225,3 +225,24 @@ owned = [
   "tests/contract/oop/",
   "README.md",
 ]
+
+# ---- Wave 1 integration ----
+
+[lanes.W1-MERGE]
+branch = "w1/W1-MERGE"
+owned = [
+  "CMakeLists.txt",
+  ".ownership/wave-1.toml",
+  "sdk/CMakeLists.txt",
+  "sdk/include/openloader/host/backend/",
+  "core/include/openloader_internal/",
+  "core/compose/",
+  "core/host/",
+  "services/gamedata/CMakeLists.txt",
+  "services/net/wire/",
+  "services/net/tests/",
+  "services/replication/",
+  "services/units/",
+  "tests/contract/",
+  "tests/fakegame/sites/units/",
+]

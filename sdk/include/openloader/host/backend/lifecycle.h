@@ -64,8 +64,9 @@ typedef struct ol_session_state {
     uint32_t pad;
 } ol_session_state;
 
-#define OL_SESSION_IN_TOWN  0x1u
-#define OL_SESSION_HARDCORE 0x2u
+/* ol_session_state.flags. Not client_world.h's OL_SESSION_* flags (other values). */
+#define OL_SESSION_STATE_IN_TOWN  0x1u
+#define OL_SESSION_STATE_HARDCORE 0x2u
 
 #define OL_SESSION_STATE_V1_SIZE \
     ((uint32_t)(offsetof(ol_session_state, pad) + sizeof(uint32_t)))

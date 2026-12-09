@@ -42,6 +42,15 @@ foreach(dir IN ITEMS
   tools/x6
   tools/manifest_validate
   core/compose
+  # Wave 1 Open API v1 lanes that build on every platform (no Windows headers).
+  core/guards
+  core/api
+  services/net/wire
+  services/replication
+  services/units
+  services/gamedata/v1
+  services/frontend/v1
+  services/localization/v1
 )
   openloader_add_subdir_if_exists("${dir}")
 endforeach()
@@ -54,18 +63,15 @@ if(OPENLOADER_WINDOWS_TARGETS)
   foreach(dir IN ITEMS
     core/attach
     core/boot
-    core/guards
     core/runtime
     core/patching
     core/host
-    core/api
     launcher
     launcher/fetch
     proxy
     services/host
     services/runtime
     services/net
-    services/replication
     services/frontend
     services/frontend/panel
     services/frontend/widget
@@ -73,7 +79,6 @@ if(OPENLOADER_WINDOWS_TARGETS)
     services/frontend/input
     services/localization
     services/gamedata
-    services/units
     services/stash_ui
     services/strings_ui
     services/chat
@@ -115,7 +120,6 @@ if(OPENLOADER_WINDOWS_TARGETS)
     foreach(dir IN ITEMS
       compat/tests
       tests/fakegame
-      tests/contract
       tests/d2rcore
       tests/mapper
       tests/perf
@@ -125,7 +129,10 @@ if(OPENLOADER_WINDOWS_TARGETS)
   endif()
 endif()
 
+# The contract suites. Portable suites build on every platform; on Windows the lanes that
+# own a suite's Windows-only fixtures (core/patching, core/host, tests/fakegame) add it first.
 # Host-neutral checks register themselves; the M-FAKE run needs the Windows targets above.
 if(OPENLOADER_BUILD_TESTS)
+  openloader_add_subdir_if_exists("tests/contract")
   openloader_add_subdir_if_exists("tests/integration")
 endif()
