@@ -174,7 +174,8 @@ bool ParseWsUrl(std::string_view url, ParsedUrl* out, std::string* why) {
         if (host.empty() || host.size() > 253) return fail("bad host");
         for (char c : host)
             if (!IsHostNameChar(c)) return fail("bad character in host");
-        if (host.front() == '.' || host.front() == '-' || host.back() == '-')
+        if (host.front() == '.' || host.front() == '-' || host.back() == '-' || host.back() == '.' ||
+            host.find("..") != std::string_view::npos)
             return fail("bad host");
     }
     if (!port.empty()) {
@@ -191,7 +192,6 @@ bool ParseWsUrl(std::string_view url, ParsedUrl* out, std::string* why) {
     }
     out->host.reserve(host.size());
     for (char c : host) out->host.push_back(Lower(c));
-    if (!out->ipv6 && out->host.back() == '.') out->host.pop_back();
     if (resource.find('%') != std::string_view::npos) {
         for (size_t i = 0; i < resource.size(); ++i)
             if (resource[i] == '%' && (i + 2 >= resource.size() || !IsHex(resource[i + 1]) || !IsHex(resource[i + 2])))
@@ -200,6 +200,54 @@ bool ParseWsUrl(std::string_view url, ParsedUrl* out, std::string* why) {
     out->resource = resource.empty() ? std::string("/") : std::string(resource);
     if (out->resource[0] == '?') out->resource.insert(out->resource.begin(), '/');
     return true;
+}
+
+std::string CanonicalUrl(const ParsedUrl& url) {
+    std::string out = url.secure ? "wss://" : "ws://";
+    if (url.ipv6) {
+        std::array<uint16_t, 8> g{};
+        ParseIpv6(url.host, &g);
+        /* RFC 5952: the longest run (>= 2) of zero groups becomes "::". */
+        int bestStart = -1, bestLen = 0;
+        for (int i = 0; i < 8;) {
+            if (g[static_cast<size_t>(i)] != 0) {
+                ++i;
+                continue;
+            }
+            int j = i;
+            while (j < 8 && g[static_cast<size_t>(j)] == 0) ++j;
+            if (j - i > bestLen && j - i >= 2) {
+                bestStart = i;
+                bestLen = j - i;
+            }
+            i = j;
+        }
+        static const char kHex[] = "0123456789abcdef";
+        out += '[';
+        for (int i = 0; i < 8; ++i) {
+            if (i == bestStart) {
+                out += "::";
+                i += bestLen - 1;
+                continue;
+            }
+            if (i > 0 && i != bestStart + bestLen) out += ':';
+            const uint16_t v = g[static_cast<size_t>(i)];
+            bool started = false;
+            for (int shift = 12; shift >= 0; shift -= 4) {
+                const int nib = (v >> shift) & 0xF;
+                if (nib != 0 || started || shift == 0) {
+                    out += kHex[nib];
+                    started = true;
+                }
+            }
+        }
+        out += ']';
+    } else {
+        out += url.host;
+    }
+    if (url.port != (url.secure ? 443 : 80)) out += ":" + std::to_string(url.port);
+    out += url.resource;
+    return out;
 }
 
 bool IsLoopbackHost(const ParsedUrl& url) {
@@ -305,7 +353,7 @@ ol_result ResolveEndpoint(ol_plugin self, const ol_ws_connect_desc& desc, const 
     } else if (!out->parsed.secure) {
         return Deny(detail, source, "remote endpoints must use wss://");
     }
-    out->url = std::move(url);
+    out->url = CanonicalUrl(out->parsed);
     return OL_OK;
 }
 

@@ -47,6 +47,10 @@ struct WsKnobs {
     bool tlsVerified = true;        /* what it reports for wss:// */
     int32_t connectResult = 0;      /* wsConnect's result */
     bool echo = true;               /* wsSend echoes back on WsPump */
+    /* Runs inside wsConnect after the connection exists and before its id is
+     * returned (no site lock held): a test races the core here. */
+    void (*duringConnect)(void* context) = nullptr;
+    void* duringConnectContext = nullptr;
 };
 struct WsRequestSeen {
     std::string url;

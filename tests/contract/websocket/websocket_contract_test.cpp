@@ -247,6 +247,9 @@ void test_dc1_loopback_denied() {
         "ws://127.0.0.1:0/",
         "ws://127.0.0.1:99999/",
         "ws://127.0.0.1 /",
+        "ws://127.0.0.1./",          /* trailing dot: a resolver would treat it as a name */
+        "WS://127.0.0.1../",
+        "ws://.127.0.0.1/",
     };
     for (const char* url : denied) {
         const size_t logs = f.LogCount();
@@ -310,7 +313,8 @@ void test_dc1_user_config() {
     ol_websocket s{};
     auto d = UserConfig("chat.ws", &seen);
     CHECK(f.api()->connect(kA, &d, &s) == OL_OK);
-    CHECK(LastConnection() != 0 && site::WsRequests().back().url == "wss://Chat.Example.org:8443/socket");
+    /* The transport gets the canonical URL, not the configured spelling. */
+    CHECK(LastConnection() != 0 && site::WsRequests().back().url == "wss://chat.example.org:8443/socket");
     ol_result r = OL_OK;
     auto st = Status(f, kA, s, &r);
     CHECK(r == OL_OK && st.endpointSource == OL_WS_ENDPOINT_USER_CONFIG);
@@ -537,6 +541,59 @@ void test_lifecycle_and_messages() {
     CHECK(seen.Events().size() == ev.size());
 }
 
+void test_transport_gets_canonical_url() {
+    Fixture f;
+    Seen seen;
+    ol_websocket s{};
+    const std::pair<const char*, const char*> cases[] = {
+        {"WS://127.0.0.1:0080/x", "ws://127.0.0.1/x"},
+        {"ws://[0:0:0:0:0:0:0:1]:09000", "ws://[::1]:9000/"},
+        {"wss://127.0.0.1:443?q=1", "wss://127.0.0.1/?q=1"},
+        {"wSs://127.0.0.2:8443/A/b", "wss://127.0.0.2:8443/A/b"},
+    };
+    for (const auto& [given, sent] : cases) {
+        auto d = Loopback(given, &seen);
+        CHECK(f.api()->connect(kA, &d, &s) == OL_OK);
+        CHECK(!site::WsRequests().empty() && site::WsRequests().back().url == sent);
+    }
+}
+
+struct UnloadDuringConnect {
+    Fixture* f = nullptr;
+    int calls = 0;
+};
+
+void UnloadInsideConnect(void* ctx) {
+    auto* u = static_cast<UnloadDuringConnect*>(ctx);
+    ++u->calls;
+    u->f->svc.OnPluginUnload(kA);
+}
+
+void test_unload_during_connect_closes() {
+    Fixture f;
+    UnloadDuringConnect u;
+    u.f = &f;
+    site::WsKnobs k;
+    k.openInsideConnect = true; /* the open arrives for a socket that is already gone */
+    k.duringConnect = UnloadInsideConnect;
+    k.duringConnectContext = &u;
+    site::SetWsKnobs(k);
+    Seen seen;
+    ol_websocket s{};
+    s.value = 9;
+    auto d = Loopback("ws://127.0.0.1:9000/", &seen);
+    CHECK(f.api()->connect(kA, &d, &s) == OL_ERR_STALE_HANDLE);
+    CHECK(u.calls == 1);
+    CHECK(s.value == 0);
+    const uint64_t conn = LastConnection();
+    auto closed = site::WsClosedByCore();
+    CHECK(conn != 0 && closed.size() == 1 && closed[0] == conn);
+    CHECK(site::WsLastCloseCode() == 1001);
+    CHECK(f.svc.LiveSocketCount() == 0);
+    site::WsPump();
+    CHECK(seen.Events().empty()); /* nothing reaches the unloaded plugin */
+}
+
 void test_failures_before_open() {
     Fixture f;
     Seen seen;
@@ -673,6 +730,16 @@ void test_struct_size() {
     CHECK(f.api()->getStatus(kA, s, nullptr) == OL_ERR_INVALID_ARG);
     auto full = Status(f, kA, s);
     CHECK(full.structSize == sizeof(ol_ws_status));
+    /* A newer caller's bigger struct: the whole buffer is zero-filled. */
+    struct {
+        ol_ws_status st;
+        uint8_t future[16];
+    } bigOut{};
+    std::memset(&bigOut, 0xCD, sizeof(bigOut));
+    bigOut.st.structSize = sizeof(bigOut);
+    CHECK(f.api()->getStatus(kA, s, &bigOut.st) == OL_OK);
+    CHECK(bigOut.st.structSize == sizeof(ol_ws_status));
+    CHECK(std::all_of(bigOut.future, bigOut.future + 16, [](uint8_t b) { return b == 0; }));
 
     /* A host transport table that is too small is refused. */
     ol_chat_backend b = *site::Backend();
@@ -850,8 +917,22 @@ void test_concurrent_send_and_deliver() {
 void test_url_parser() {
     ws::ParsedUrl u;
     std::string why;
-    CHECK(ws::ParseWsUrl("wss://Example.COM./a/b?c=%20", &u, &why));
+    CHECK(!ws::ParseWsUrl("wss://Example.COM./a", &u, &why)); /* trailing dot */
+    CHECK(!ws::ParseWsUrl("ws://127.0.0.1./", &u, &why));
+    CHECK(!ws::ParseWsUrl("ws://a..b/", &u, &why));
+    CHECK(ws::ParseWsUrl("wss://Example.COM/a/b?c=%20", &u, &why));
     CHECK(u.secure && u.host == "example.com" && u.port == 443 && u.resource == "/a/b?c=%20");
+    CHECK(ws::CanonicalUrl(u) == "wss://example.com/a/b?c=%20");
+    CHECK(ws::ParseWsUrl("WSS://EXAMPLE.com:00443?q", &u, &why) && ws::CanonicalUrl(u) == "wss://example.com/?q");
+    CHECK(ws::ParseWsUrl("Ws://127.0.0.1:0080/x", &u, &why) && ws::CanonicalUrl(u) == "ws://127.0.0.1/x");
+    CHECK(ws::ParseWsUrl("ws://127.0.0.1:443/", &u, &why) && ws::CanonicalUrl(u) == "ws://127.0.0.1:443/");
+    CHECK(ws::ParseWsUrl("ws://[0:0:0:0:0:0:0:1]:09000", &u, &why) && ws::CanonicalUrl(u) == "ws://[::1]:9000/");
+    CHECK(ws::ParseWsUrl("ws://[2001:DB8:0:0:1:0:0:1]/", &u, &why) &&
+          ws::CanonicalUrl(u) == "ws://[2001:db8::1:0:0:1]/");
+    CHECK(ws::ParseWsUrl("ws://[::]/", &u, &why) && ws::CanonicalUrl(u) == "ws://[::]/");
+    CHECK(ws::ParseWsUrl("ws://[1::]/", &u, &why) && ws::CanonicalUrl(u) == "ws://[1::]/");
+    CHECK(ws::ParseWsUrl("ws://[1:0:2:0:3:0:4:0]/", &u, &why) &&
+          ws::CanonicalUrl(u) == "ws://[1:0:2:0:3:0:4:0]/");
     CHECK(ws::ParseWsUrl("ws://h?x", &u, &why) && u.port == 80 && u.resource == "/?x");
     CHECK(ws::ParseWsUrl("ws://[::1]:9", &u, &why) && u.ipv6 && u.host == "::1" && u.port == 9);
     CHECK(ws::IsLoopbackHost(u));
@@ -876,16 +957,22 @@ void test_url_parser() {
     CHECK(!ws::IsAllowedHeaderName("x-forwarded-host"));
 }
 
+/* An unmasked server frame (payload < 64 KiB). Sized once, then copied in:
+ * GCC 13 at -O3 misreads push_back growth as an overflow. */
 std::vector<uint8_t> ServerFrame(uint8_t first, const std::string& payload) {
-    std::vector<uint8_t> f{first};
+    uint8_t header[4] = {first, 0, 0, 0};
+    size_t headerSize = 2;
     if (payload.size() < 126) {
-        f.push_back(static_cast<uint8_t>(payload.size()));
+        header[1] = static_cast<uint8_t>(payload.size());
     } else {
-        f.push_back(126);
-        f.push_back(static_cast<uint8_t>(payload.size() >> 8));
-        f.push_back(static_cast<uint8_t>(payload.size()));
+        header[1] = 126;
+        header[2] = static_cast<uint8_t>(payload.size() >> 8);
+        header[3] = static_cast<uint8_t>(payload.size());
+        headerSize = 4;
     }
-    f.insert(f.end(), payload.begin(), payload.end());
+    std::vector<uint8_t> f(headerSize + payload.size());
+    std::memcpy(f.data(), header, headerSize);
+    if (!payload.empty()) std::memcpy(f.data() + headerSize, payload.data(), payload.size());
     return f;
 }
 
@@ -986,6 +1073,8 @@ const Case kCases[] = {
     {"tls_always_verified", test_tls_always_verified},
     {"headers_and_subprotocols", test_headers_and_subprotocols},
     {"lifecycle_and_messages", test_lifecycle_and_messages},
+    {"transport_gets_canonical_url", test_transport_gets_canonical_url},
+    {"unload_during_connect_closes", test_unload_during_connect_closes},
     {"failures_before_open", test_failures_before_open},
     {"no_transport", test_no_transport},
     {"limits", test_limits},

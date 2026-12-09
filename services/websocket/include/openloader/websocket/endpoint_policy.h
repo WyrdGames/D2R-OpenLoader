@@ -35,9 +35,17 @@ struct ParsedUrl {
 };
 
 /* Parse ws:// or wss:// (scheme case-insensitive). Refused: other schemes,
- * userinfo, fragments, percent escapes or odd characters in the host, a bad
- * port, whitespace or control bytes anywhere. why gets a short reason. */
+ * userinfo, fragments, percent escapes or odd characters in the host, a
+ * trailing dot on the host (no "127.0.0.1." that a resolver would treat as a
+ * name), a bad port, whitespace or control bytes anywhere. why gets a short
+ * reason. */
 bool ParseWsUrl(std::string_view url, ParsedUrl* out, std::string* why);
+
+/* The one URL the transport is given: lower-case scheme and host, IPv6 in
+ * RFC 5952 form inside brackets, the port only when it is not the scheme's
+ * default (as a plain number), then the resource. Built from the parsed
+ * parts, never copied from the caller's string. */
+std::string CanonicalUrl(const ParsedUrl& url);
 
 /* 127.0.0.0/8 as a strict dotted quad, or ::1 (any spelling of it). Host
  * names, "localhost" included, are never loopback: a name can resolve
@@ -61,7 +69,7 @@ struct EndpointSources {
 
 struct ResolvedEndpoint {
     uint32_t source = 0;     /* OL_WS_ENDPOINT_* */
-    std::string url;
+    std::string url;         /* CanonicalUrl(parsed): what the transport gets */
     ParsedUrl parsed;
 };
 

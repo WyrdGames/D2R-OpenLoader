@@ -23,12 +23,17 @@ These are refused with `OL_ERR_DENIED`, and each refusal writes exactly one log 
 - `ws://` to a remote host;
 - a non-loopback host on `LOOPBACK`. Host names count as non-loopback, `localhost` included, because a name can
   resolve anywhere;
-- octal, short or mapped IPv4 spellings, and zone ids;
+- octal, short or mapped IPv4 spellings, zone ids, and a trailing dot on a host (`127.0.0.1.` is a name to a
+  resolver);
 - userinfo, fragments, and control bytes or whitespace in the URL.
 
 An absent config key or an endpoint the server did not announce returns `OL_ERR_NOT_FOUND`.
 
 The DC-1 rule is checked first. A denied endpoint returns `DENIED` even when other fields are also wrong.
+
+The transport never sees the caller's spelling of a URL. It gets one canonical URL rebuilt from the parsed
+parts: lower-case scheme and host, IPv6 in RFC 5952 form inside brackets, the port as a plain number only when it
+is not the scheme's default, then the path and query.
 
 TLS is always verified. When a `wss://` connection opens, the service asks the transport for
 `wsGetTlsVerified`. If that slot is missing or does not report a verified chain, the connection is closed (1008
@@ -64,6 +69,8 @@ headers and every session-state header: the core sets them or nobody does.
   - A plugin may hold 32 live sockets.
   - Close codes must be sendable codes from 1000 to 4999. The reason may be at most 123 bytes of UTF-8.
 - **Unload.** `OnPluginUnload` closes the plugin's sockets with 1001 and drops its queued deliveries. Late
-  transport callbacks never reach the plugin.
+  transport callbacks never reach the plugin. If the plugin unloads while `wsConnect` is still running, the
+  connection the transport opened is closed with 1001 as soon as `wsConnect` returns, and `connect` returns
+  `OL_ERR_STALE_HANDLE`.
 
 Tests: `tests/contract/websocket/`. The transport is the fakegame chat site's loopback transport.

@@ -328,7 +328,12 @@ int32_t OL_CALL GetInputState(ol_chat_input_state* out, void*) noexcept {
     return OL_OK;
 }
 int32_t OL_CALL InsertItemLink(ol_unit_ref item, void*) noexcept {
-    const std::string link = "[item:" + std::to_string(item.type) + ":" + std::to_string(item.id) + "]";
+    std::string link;
+    try {
+        link = "[item:" + std::to_string(item.type) + ":" + std::to_string(item.id) + "]";
+    } catch (...) {
+        return OL_ERR_INTERNAL;
+    }
     const size_t used = strlen(g_inputText);
     if (used + link.size() >= sizeof(g_inputText)) return OL_ERR_LIMIT;
     memcpy(g_inputText + used, link.c_str(), link.size() + 1);
@@ -392,6 +397,8 @@ int32_t OL_CALL WsConnect(const ol_chat_ws_request* request, const ol_chat_ws_ev
         return OL_ERR_INVALID_ARG;
     uint64_t id = 0;
     bool openNow = false;
+    void (*during)(void*) = nullptr;
+    void* duringContext = nullptr;
     try {
         std::lock_guard lock(g_wsMutex);
         if (g_knobs.connectResult < 0) return g_knobs.connectResult;
@@ -407,9 +414,12 @@ int32_t OL_CALL WsConnect(const ol_chat_ws_request* request, const ol_chat_ws_ev
         seen.connection = id;
         g_requests.push_back(seen);
         openNow = g_knobs.openInsideConnect;
+        during = g_knobs.duringConnect;
+        duringContext = g_knobs.duringConnectContext;
     } catch (...) {
         return OL_ERR_INTERNAL;
     }
+    if (during) during(duringContext);
     if (openNow) events->opened(id, "", events->coreContext); // before *outConnection is known
     *outConnection = id;
     return OL_OK;

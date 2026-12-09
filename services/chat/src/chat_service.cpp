@@ -775,7 +775,9 @@ ol_result ChatService::EnumHistory(ol_plugin self, ol_chat_tab tab, ol_chat_hist
             std::memcpy(e.text, l.text.data(), keep);
             std::memcpy(e.text + keep, "...", 4);
         }
-        std::memcpy(dst + static_cast<size_t>(i) * stride, &e, n);
+        uint8_t* slot = dst + static_cast<size_t>(i) * stride;
+        std::memset(slot, 0, stride); /* the whole element, also a newer caller's tail */
+        std::memcpy(slot, &e, n);
     }
     return total > capacity ? OL_ERR_BUFFER_TOO_SMALL : OL_OK;
 }
@@ -813,7 +815,7 @@ ol_result ChatService::GetInputState(ol_plugin, ol_chat_input_state* out) {
     if (OL_FAILED(r)) return r;
     const uint32_t n = std::min<uint32_t>(callerSize, sizeof(full));
     full.structSize = n;
-    std::memset(out, 0, n);
+    std::memset(out, 0, callerSize); /* api.h rule 1: the callee zero-fills the caller's buffer */
     std::memcpy(out, &full, n);
     return OL_OK;
 }

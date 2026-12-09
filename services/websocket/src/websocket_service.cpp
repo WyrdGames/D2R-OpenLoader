@@ -236,22 +236,31 @@ ol_result WebSocketService::Connect(ol_plugin self, const ol_ws_connect_desc* de
     const int32_t r = t.backend->wsConnect(&request, &context->events, &connection, t.userData);
 
     std::vector<Delivery> deferred;
+    bool unloadedMeanwhile = false;
     {
         std::lock_guard lock(mutex_);
         auto it = sockets_.find(handle);
-        if (it == sockets_.end()) return OL_FAILED(r) ? r : OL_ERR_STALE_HANDLE; /* unloaded meanwhile */
-        Socket& s = it->second;
-        if (OL_FAILED(r)) {
-            s.dead = true;
-            s.state = OL_WS_FAILED;
-            s.deferred.clear();
+        if (it == sockets_.end()) {
+            unloadedMeanwhile = true;
+        } else if (OL_FAILED(r)) {
+            it->second.deferred.clear();
             sockets_.erase(it);
             return r;
+        } else {
+            Socket& s = it->second;
+            s.connection = connection;
+            s.connectionKnown = true;
+            s.inConnect = false;
+            deferred.swap(s.deferred);
         }
-        s.connection = connection;
-        s.connectionKnown = true;
-        s.inConnect = false;
-        deferred.swap(s.deferred);
+    }
+    if (unloadedMeanwhile) {
+        /* The plugin unloaded while wsConnect ran. OnPluginUnload could not
+         * close a connection whose id was not known yet, so close it here. */
+        if (OL_FAILED(r)) return r;
+        if (t.backend->wsClose) t.backend->wsClose(connection, codec::kCloseGoingAway, "plugin unloaded", t.userData);
+        Log("websocket: plugin unloaded while connecting; connection closed");
+        return OL_ERR_STALE_HANDLE;
     }
     outSocket->value = handle;
     EmitState(handle, OL_WS_CONNECTING, OL_OK);
@@ -637,7 +646,7 @@ ol_result WebSocketService::GetStatus(ol_plugin self, ol_websocket socket, ol_ws
     }
     const uint32_t n = std::min<uint32_t>(callerSize, sizeof(ol_ws_status));
     full.structSize = n;
-    std::memset(out, 0, n);
+    std::memset(out, 0, callerSize); /* api.h rule 1: the callee zero-fills the caller's buffer */
     std::memcpy(out, &full, n);
     return OL_OK;
 }

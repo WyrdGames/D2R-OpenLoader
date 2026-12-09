@@ -432,6 +432,18 @@ void test_ch04_history_copy_out() {
         CHECK(s == oldSize);
     }
     CHECK(raw[oldSize * 3] == 0xEE); /* nothing written past the array */
+    /* A newer caller's bigger stride: each element's tail is zero-filled. */
+    const uint32_t newSize = static_cast<uint32_t>(sizeof(ol_chat_history_entry) + 24);
+    std::vector<uint8_t> wide(newSize * 3, 0xCD);
+    std::memcpy(wide.data(), &newSize, sizeof(newSize));
+    CHECK(f.api()->enumHistory(kA, kMainLog, reinterpret_cast<ol_chat_history_entry*>(wide.data()), 3, &count) == OL_OK);
+    for (uint32_t i = 0; i < 3; ++i) {
+        const uint8_t* el = wide.data() + static_cast<size_t>(newSize) * i;
+        uint32_t written = 0;
+        std::memcpy(&written, el, sizeof(written));
+        CHECK(written == sizeof(ol_chat_history_entry));
+        CHECK(std::all_of(el + sizeof(ol_chat_history_entry), el + newSize, [](uint8_t b) { return b == 0; }));
+    }
     ol_chat_history_entry zero{};
     CHECK(f.api()->enumHistory(kA, kMainLog, &zero, 1, &count) == OL_ERR_BAD_STRUCT_SIZE);
     CHECK(f.api()->enumHistory(kA, kMainLog, nullptr, 1, &count) == OL_ERR_INVALID_ARG);
@@ -471,6 +483,15 @@ void test_ch05_input_state() {
     small.guard = 0xCAFEu;
     CHECK(f.api()->getInputState(kA, &small.st) == OL_OK);
     CHECK(small.st.structSize == 8 && small.st.open == 1 && small.st.channel == 0xDEADu && small.guard == 0xCAFEu);
+    struct {
+        ol_chat_input_state st;
+        uint8_t future[12];
+    } big{};
+    std::memset(&big, 0xCD, sizeof(big));
+    big.st.structSize = sizeof(big);
+    CHECK(f.api()->getInputState(kA, &big.st) == OL_OK);
+    CHECK(big.st.structSize == sizeof(ol_chat_input_state) && big.st.open == 1);
+    CHECK(std::all_of(big.future, big.future + 12, [](uint8_t b) { return b == 0; }));
     ol_chat_input_state z{};
     CHECK(f.api()->getInputState(kA, &z) == OL_ERR_BAD_STRUCT_SIZE);
     CHECK(f.api()->getInputState(kA, nullptr) == OL_ERR_INVALID_ARG);
