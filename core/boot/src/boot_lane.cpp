@@ -189,7 +189,7 @@ void BootLane::signalReady(size_t plugins) noexcept {
         line.kv("core", OPENLOADER_CORE_VERSION).kv("iface", snapshot_.interfaceVersion).kv("image", snapshot_.imageKey);
         line.kv("manifest", manifestStateName(state)).kv("hooks", hooks_.installed()).kv("plugins", static_cast<uint64_t>(plugins));
         line.flag("no_dialogs", settings_.noDialogs).kv("dialog_hooks", hooks_.installedDialogs());
-        line.kv("guards", guards_.installed());
+        if (guards_.installed() > 0) line.kv("guards", guards_.installed());
         services_.log(OL_LOG_INFO, lines::kSubsystemBoot, line.c_str());
 
         if (!settings_.readyFile.empty()) {
