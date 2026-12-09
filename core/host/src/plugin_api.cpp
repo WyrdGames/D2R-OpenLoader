@@ -245,7 +245,7 @@ D2RL::ServiceQueryResult __cdecl ApiQueryService(const D2RL::PluginContext* cont
 		*service = nullptr;
 		return D2RL::ServiceQueryResult::OwnerInactive;
 	}
-	return core->Services().Query(context, serviceId, serviceVersion, service);
+	return core->QueryService(context, serviceId, serviceVersion, service);
 }
 
 const D2RL::PluginApi PluginApiTable = [] {

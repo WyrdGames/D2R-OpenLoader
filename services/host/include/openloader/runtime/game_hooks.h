@@ -36,12 +36,6 @@ class GameHooks {
 public:
 	virtual ~GameHooks() = default;
 
-	// Thread service. The game queue needs a client, a running game, and a
-	// local authoritative server (a remote TCP/IP client has none).
-	virtual bool      HasAuthoritativeGame() noexcept { return false; }
-	// Identifies the running game; queued game work is bound to it.
-	virtual uintptr_t CurrentGame() noexcept { return 0; }
-
 	// Localization. Strings are UTF-8 and stay valid until the next refresh.
 	// Keys arrive qualified as "<namespace>:<key>".
 	virtual const char* StringById(uint32_t id) noexcept { (void)id; return nullptr; }

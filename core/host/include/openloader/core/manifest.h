@@ -12,7 +12,7 @@
 namespace openloader::core {
 
 inline constexpr uint32_t MinPluginAbi = D2RL_PLUGIN_MIN_ABI_VERSION; // 2
-inline constexpr uint32_t MaxPluginAbi = D2RL_PLUGIN_ABI_VERSION;     // 4
+inline constexpr uint32_t MaxPluginAbi = 5; // ABI 5 plugins load through the compat adapter; ABI 6 is refused
 inline constexpr uint32_t PluginInfoMinimumSize = D2RL::PluginInfoRequiredSize; // 0x34
 
 // Reads the first 32 bits of RT_RCDATA resource 0x03e9 from a resource-only

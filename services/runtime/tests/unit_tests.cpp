@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "test_support.h"
+#include "seam_fakes.h"
 
 using namespace openloader::core;
 using namespace openloader::runtime;
@@ -40,8 +41,6 @@ struct CaptureLog final : LogSink {
 };
 
 struct FakeGame final : GameHooks {
-	bool                               authoritative = true;
-	uintptr_t                          game          = 0x1000;
 	std::map<uint32_t, std::string>    byId;
 	std::map<std::string, std::string> byKey;
 	bool                               controller = false;
@@ -51,8 +50,6 @@ struct FakeGame final : GameHooks {
 	int                                removals   = 0;
 	GameplaySnapshot                   gameplay;
 
-	bool      HasAuthoritativeGame() noexcept override { return authoritative; }
-	uintptr_t CurrentGame() noexcept override { return game; }
 	const char* StringById(uint32_t id) noexcept override {
 		const auto it = byId.find(id);
 		return it != byId.end() ? it->second.c_str() : nullptr;
@@ -77,6 +74,7 @@ struct FakeGame final : GameHooks {
 struct Env {
 	CaptureLog            log;
 	FakeGame              game;
+	openloader::fake::ThreadQueues queues;
 	std::unique_ptr<Core> core;
 	RuntimeServices*      rt = nullptr;
 
@@ -87,6 +85,7 @@ struct Env {
 		rt          = ActiveRuntimeServices();
 		CHECK(rt != nullptr);
 		rt->SetGameHooks(&game);
+		rt->thread.Attach(&queues);
 	}
 	template <typename T>
 	const T* Table(ServiceId id, uint32_t version, const D2RL::PluginContext* context) {
@@ -406,25 +405,26 @@ void Threads() {
 	CHECK(table->runOnUiThread(&alpha.context, Task, a) == T::Result::Success);
 	CHECK(table->runOnUiThread(&beta.context, Task, b) == T::Result::Success);
 	CHECK(table->runOnUiThread(&alpha.context, Task, nullptr) == T::Result::Success);
-	env.rt->thread.DrainUi();
+	env.queues.drain(openloader::internal::ThreadRole::Ui);
 	CHECK((g_tasks == std::vector<std::string> {"thread.alpha:a", "thread.beta:b", "thread.alpha:null"}));
 	g_tasks.clear();
 
 	CHECK(table->runOnUiThread(&alpha.context, Task, a) == T::Result::Success);
 	CHECK(table->runOnUiThread(&beta.context, Task, b) == T::Result::Success);
-	env.rt->thread.DrainUi();
+	env.queues.drain(openloader::internal::ThreadRole::Ui);
 	CHECK((g_tasks == std::vector<std::string> {"thread.alpha:a", "thread.beta:b"}));
 
-	env.game.authoritative = false;
+	// Without queues (before link, after unlink) both calls are Unavailable.
+	env.rt->thread.Attach(nullptr);
 	CHECK(table->runOnGameThread(&alpha.context, Task, c) == T::Result::Unavailable);
-	env.game.authoritative = true;
-	env.game.game          = 0x1000;
+	env.rt->thread.Attach(&env.queues);
+	env.rt->thread.BeginSession(1);
 	CHECK(table->runOnGameThread(&alpha.context, Task, c) == T::Result::Success);
-	env.game.game = 0x2000;
+	env.rt->thread.BeginSession(2);
 	CHECK(table->runOnGameThread(&alpha.context, Task, d) == T::Result::Success);
 	g_tasks.clear();
-	// The session changed: work for game 0x1000 is dropped.
-	env.rt->thread.DrainGame(0x2000);
+	// The session changed: work for session 1 is dropped.
+	env.queues.drain(openloader::internal::ThreadRole::Game);
 	CHECK((g_tasks == std::vector<std::string> {"thread.alpha:d"}));
 
 	for (size_t i = 0; i < ThreadServiceProvider::QueueLimit; ++i) {
@@ -432,8 +432,9 @@ void Threads() {
 	}
 	CHECK(table->runOnUiThread(&beta.context, Task, b) == T::Result::Busy);
 	CHECK(table->runOnGameThread(&beta.context, Task, b) == T::Result::Success);
-	// Quiesce discards the owner's queued work.
+	// Cancelling the owner (the plugin host does it at quiesce) discards its queued work.
 	CHECK(env.core->Owners().QuiescePublished(alpha.key));
+	env.queues.cancelOwner(alpha.key.generation);
 	CHECK_EQ(env.rt->thread.PendingUi(), size_t {0});
 	CHECK_EQ(env.rt->thread.PendingGame(), size_t {1});
 	CHECK(table->runOnUiThread(&alpha.context, Task, a) == T::Result::OwnerInactive);
@@ -442,12 +443,16 @@ void Threads() {
 	CHECK(table->runOnUiThread(&beta.context, CrashTask, nullptr) == T::Result::Success);
 	CHECK(table->runOnUiThread(&beta.context, Task, b) == T::Result::Success);
 	g_tasks.clear();
-	env.rt->thread.DrainUi();
+	env.queues.drain(openloader::internal::ThreadRole::Ui);
 	CHECK(g_tasks.empty());
 	CHECK(beta.State() == OwnerState::Quiesced);
 	CHECK(env.log.Has("Plugin 'thread.beta' UI-thread task raised a structured exception."));
 	beta.Unload();
+	env.queues.cancelOwner(beta.key.generation);
 	CHECK_EQ(env.rt->thread.PendingGame(), size_t {0});
+	// After shutdown nothing is posted.
+	env.rt->thread.Shutdown();
+	CHECK(table->runOnUiThread(&beta.context, Task, b) == T::Result::OwnerInactive);
 }
 
 // --- localization -----------------------------------------------------------

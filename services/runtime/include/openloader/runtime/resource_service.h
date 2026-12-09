@@ -6,6 +6,8 @@
 #include <D2RLPlugin/resources.h>
 
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -60,6 +62,19 @@ public:
 
 	[[nodiscard]] size_t EntryCount() const;
 
+	// [LH-16] Reads one virtual "data/..." file. Order: a published plugin
+	// resource; then the host's VFS when one was supplied (its answer stands:
+	// NotFound is final); then, when the host has no VFS or reports it
+	// unavailable, the plain file under the data directory. No image anchors:
+	// the host supplies the VFS.
+	enum class ReadStatus : uint8_t { Ok, InvalidPath, NotFound, TooLarge, Failed };
+	// vfsRead as the host service: OL_OK / OL_ERR_NOT_FOUND / OL_ERR_BUFFER_TOO_SMALL / OL_ERR_UNAVAILABLE.
+	using HostVfsFn = std::function<int32_t(const char* path, void* buffer, size_t capacity, size_t* bytesRead)>;
+	void SetHostVfs(HostVfsFn fn);
+	// The directory that virtual "data/" maps to for plain files.
+	void SetDataDirectory(std::filesystem::path directory);
+	[[nodiscard]] ReadStatus ReadVirtual(std::string_view path, std::vector<uint8_t>& out);
+
 private:
 	struct Entry {
 		D2RL::Resources::RegistrationHandle handle = 0;
@@ -83,6 +98,8 @@ private:
 
 	mutable std::mutex     mutex_;
 	std::list<OwnerRecord> records_;
+	HostVfsFn              hostVfs_;
+	std::filesystem::path  dataDirectory_;
 	uint64_t               nextHandle_ = 1;
 };
 

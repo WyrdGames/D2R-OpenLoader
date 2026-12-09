@@ -7,15 +7,16 @@
 #include <openloader/core/owners.h>
 #include <openloader/core/runtime.h>
 #include <openloader/core/services.h>
-
-#include <openloader/patching/patching.h>
+#include <openloader/core/settings.h>
 
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/hooks.h>
 #include <D2RLPlugin/patching.h>
 
 #include <atomic>
+#include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,7 +29,8 @@ namespace openloader::core {
 
 // Implements the direct patch and inline-hook slots of the plugin API. The
 // core resolves the calling runtime and holds an owner use (states 0 and 2)
-// before forwarding. Without a backend these slots return false.
+// before forwarding. Without a backend these slots return false. The patching
+// lane implements it over its hook service; the core links no patching code.
 class PatchApiBackend {
 public:
 	virtual ~PatchApiBackend() = default;
@@ -43,9 +45,6 @@ public:
 	virtual bool CheckExpectedBytes(const OwnerKey& owner, uint64_t rva, const void* expected,
 	                                uint32_t expectedSize) noexcept = 0;
 	virtual bool InstallInlineHook(const OwnerKey& owner, const D2RL::InlineHookRegistration& hook) noexcept = 0;
-	// RemovePluginInlineHooks: runs after quiesce and before the
-	// unload export, and on failed loads after rollback.
-	virtual void RemoveOwnerInlineHooks(const OwnerKey& owner) noexcept = 0;
 };
 
 // PreparePluginCompanionResources. Runs after the owner is
@@ -64,19 +63,44 @@ public:
 	[[nodiscard]] virtual std::vector<std::pair<OwnerKey, OwnerKey>> ServiceHandleEdges() = 0;
 };
 
-class PatchingHost;
+// Watches one plugin's life so the seam can bind it to the compat adapter and
+// clean up what other lanes hold for it (queued tasks, hooks, workers).
+class PluginObserver {
+public:
+	virtual ~PluginObserver() = default;
+	// After the owner is registered, before the plugin's load export runs.
+	// False refuses the plugin: it is rolled back and not loaded.
+	virtual bool OnPluginPrepared(const PluginRuntime& runtime) noexcept { (void)runtime; return true; }
+	// A load that did not complete (the plugin declined, faulted or could not publish).
+	virtual void OnPluginRolledBack(const PluginRuntime& runtime) noexcept { (void)runtime; }
+	// The plugin is disabled after a fault: stop calling it.
+	virtual void OnPluginDisabled(const PluginRuntime& runtime) noexcept { (void)runtime; }
+	// Unload, after the owner drained and before the unload export.
+	virtual void OnPluginUnloading(const PluginRuntime& runtime) noexcept { (void)runtime; }
+	// Unload, after the unload export returned.
+	virtual void OnPluginUnloaded(const PluginRuntime& runtime) noexcept { (void)runtime; }
+};
+
+// Answers a plugin's service query. Without a router the registry answers.
+class ServiceRouter {
+public:
+	virtual ~ServiceRouter() = default;
+	virtual D2RL::ServiceQueryResult Query(const D2RL::PluginContext* context, uint32_t id, uint32_t version,
+	                                       const void** service) noexcept = 0;
+};
 
 struct CoreOptions {
 	LogSink*               log          = nullptr; // DefaultLogSink when null
 	ConsoleBackend*        console      = nullptr;
-	// Backend for the direct patch and hook slots. When null and
-	// builtinPatching is set, the ol_patching engine serves them.
+	// Backend for the direct patch and hook slots; null makes them return false.
 	PatchApiBackend*       patching     = nullptr;
-	// Runs the ol_patching engine inside this core: Mutation (19) and
-	// Diagnostics (10) services, owner teardown of hooks and transactions, and
-	// startup JSON memory patches.
-	bool                    builtinPatching = true;
-	patching::EngineOptions patchingEngine;
+	// Registers the Panel, Widget, Input, ... providers of the optional service
+	// libraries. The plugin host turns it off: only the MVP services answer.
+	bool                   optionalServices = true;
+	PluginObserver*        observer     = nullptr;
+	ServiceRouter*         router       = nullptr;
+	// [LH-12] The policy for a plugin id; Disable when unset.
+	std::function<FaultPolicy(std::string_view)> faultPolicy;
 	CompanionResourceHook* companions   = nullptr;
 	DependencySource*      dependencies = nullptr;
 	// Base of the host's game image, or 0
@@ -88,6 +112,19 @@ struct CoreOptions {
 	std::function<bool()> isInGameplay;
 	// Fatal path for a gameplay fault. Defaults to a fail-fast.
 	std::function<void()> fatalFault;
+};
+
+// Where a plugin directory is read and what its plugins see. [LH-07]
+struct DirectoryLoadRequest {
+	std::filesystem::path                           pluginDirectory;
+	std::filesystem::path                           configDirectory; // per-plugin <id>.toml
+	std::filesystem::path                           logDirectory;    // per-plugin <id>.log
+	std::filesystem::path                           rootDirectory;   // the context's scope root
+	std::vector<std::string>                        loadOrder;
+	std::map<std::string, std::vector<std::string>> dependencies;
+	uintptr_t                                       imageBase = 0;
+	std::string                                     buildName;
+	std::string                                     buildVersion;
 };
 
 struct LoadedPlugin {
@@ -130,6 +167,18 @@ public:
 	// LoadStartupPlugins.
 	LoadReport LoadStartupPlugins(const LoaderSettings& settings);
 
+	// Loads every plugin in one directory in load_order + dependency order. A
+	// plugin that fails is reported and skipped; the others still load.
+	LoadReport LoadPluginDirectory(const DirectoryLoadRequest& request);
+
+	// [CF-02] The plugin's own config file as a typed document. Missing file:
+	// an empty document with fileMissing() set. Null for an unknown context.
+	[[nodiscard]] std::optional<ConfigDocument> PluginConfig(const D2RL::PluginContext* context);
+
+	// Plugin service query: the router when one is set, else the registry.
+	D2RL::ServiceQueryResult QueryService(const D2RL::PluginContext* context, D2RL::ServiceId id, uint32_t version,
+	                                      const void** service) noexcept;
+
 	// UnloadLoadedPlugins. Takes all loaded records, orders them
 	// (reverse load order, then service dependencies) and per owner runs
 	// drain, inline-hook removal, the unload export, finalize. Modules stay
@@ -153,17 +202,9 @@ public:
 	D2RL::ConsoleCommandResult DispatchConsoleCommand(uint64_t token, D2R::Game::Client* client,
 	                                                  const ConsoleInvocation& invocation);
 
-	// D2R.exe base: CoreOptions::gameImageBase until the first
-	// LoadStartupPlugins call, then LoaderSettings::exeBase from the last one.
-	// The patching engine resolves RVAs against it.
+	// The hosted image's base: CoreOptions::gameImageBase until a load call
+	// supplies the one it was given.
 	[[nodiscard]] uintptr_t GameImageBase() const noexcept { return gameImageBase_.load(); }
-
-	// Startup JSON memory patch files from the last LoadStartupPlugins call,
-	// in the order they were applied or recorded as disabled.
-	[[nodiscard]] std::vector<patching::MemoryPatchFileResult> MemoryPatchResults() const;
-
-	// The built-in patching host, or null when builtinPatching is off.
-	[[nodiscard]] PatchingHost* Patching() noexcept { return patchingHost_.get(); }
 
 	[[nodiscard]] std::vector<LoadedPlugin> LoadedPlugins() const;
 	[[nodiscard]] std::optional<D2RL::LoadScope> FindLoadedScope(std::string_view id) const;
@@ -180,11 +221,24 @@ public:
 	void PluginLog(PluginRuntime& runtime, LogLevel level, const char* message) noexcept;
 
 private:
-	bool ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& settings, LoadReport& report);
+	// What one plugin's runtime record is built from.
+	struct ActivationEnv {
+		std::string           activeMod;
+		std::string           buildVersion;
+		std::string           buildName;
+		std::wstring          modDirectory;
+		std::wstring          modSupportDirectory;
+		ScopeLayout           layout;
+		uintptr_t             exeBase             = 0;
+		uint32_t              runtimeFlags        = 0;
+		uint32_t              launchPlatform      = 0;
+		uint32_t              modDataVersionBuild = 0;
+	};
+	[[nodiscard]] static ActivationEnv MakeEnv(const LoaderSettings& settings, D2RL::LoadScope scope);
+	bool ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& env, LoadReport& report);
 	void LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report);
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
-	void ApplyScopeMemoryPatches(const LoaderSettings& settings, D2RL::LoadScope scope);
 	void TeardownOwner(PluginRuntime& runtime, bool callUnload);
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	void Report(LoadReport& report, LoadEvent event);
@@ -200,10 +254,8 @@ private:
 	std::unordered_map<uint64_t, std::pair<std::weak_ptr<PluginRuntime>, size_t>>   commandTokens_;
 	uint64_t                                                                         nextToken_    = 1;
 	uint64_t                                                                         nextSequence_ = 1;
-	std::vector<patching::MemoryPatchFileResult>                                     memoryPatches_;
 
-	std::atomic<uintptr_t>        gameImageBase_ {0};
-	std::unique_ptr<PatchingHost> patchingHost_;
+	std::atomic<uintptr_t> gameImageBase_ {0};
 };
 
 }

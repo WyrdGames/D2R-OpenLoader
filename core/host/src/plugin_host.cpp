@@ -1,0 +1,281 @@
+#include <openloader/core/host_session.h>
+
+#include <openloader/runtime/runtime_services.h>
+#include <openloader/runtime/seam_sinks.h>
+
+#include <openloader_internal/hook_service.h>
+
+#include <algorithm>
+#include <chrono>
+
+namespace openloader::core {
+
+namespace {
+
+constexpr auto HookRemovalBudget = std::chrono::milliseconds(5000);
+
+std::filesystem::path Utf8Path(std::string_view text) {
+	return std::filesystem::path(Widen(text));
+}
+
+// ABI 2 and 3 plugins are served on the ABI 4 surface.
+uint32_t ServedAbi(uint32_t abi) noexcept {
+	return abi < 4 ? 4 : abi;
+}
+
+internal::OwnerRef MakeRef(const PluginRuntime& runtime) {
+	internal::OwnerRef ref;
+	ref.token       = runtime.owner.generation;
+	ref.pluginId    = runtime.id;
+	ref.abi         = runtime.abi;
+	ref.nativeHooks = D2RL::HasFlag(runtime.flags, D2RL::PluginFlags::NativeHooks);
+	return ref;
+}
+
+struct UseRecord {
+	OwnerUse use;
+};
+
+}
+
+void HostLogSink::Write(LogLevel level, std::string_view message) noexcept {
+	const bool wanted = level == LogLevel::Error || (level == LogLevel::Warn && level_ != LoaderLogLevel::Error)
+	                    || (level == LogLevel::Info && (level_ == LoaderLogLevel::Info || level_ == LoaderLogLevel::Debug));
+	if (!wanted) {
+		return;
+	}
+	try {
+		const std::string text(message);
+		host_.log(level == LogLevel::Error ? OL_LOG_ERROR : level == LogLevel::Warn ? OL_LOG_WARN : OL_LOG_INFO, "plugin-host",
+		          text.c_str());
+	} catch (...) {
+	}
+}
+
+HostSession::HostSession(internal::Registry& registry, const internal::AttachSnapshot& attach, internal::HostServices& host)
+	: registry_(registry),
+	  attach_(attach),
+	  host_(host),
+	  settings_(LoadHostSettings(Utf8Path(attach.configPath),
+	                             attach.configPath.empty() ? Utf8Path(attach.pluginDir).parent_path()
+	                                                       : Utf8Path(attach.configPath).parent_path())),
+	  log_(host, settings_.logLevel),
+	  router_(tables_, host) {
+	CoreOptions options;
+	options.log              = &log_;
+	options.optionalServices = false;
+	options.observer         = this;
+	options.router           = &router_;
+	options.faultPolicy      = [this](std::string_view id) { return settings_.FaultPolicyFor(id); };
+	options.gameImageBase    = attach.moduleBase;
+	core_                    = std::make_unique<Core>(std::move(options));
+	tables_.Bind(core_.get());
+	workers_.onStuck = [this](const std::string& name) {
+		const std::string line = "OL-WORKER-STUCK " + name;
+		host_.log(OL_LOG_ERROR, "plugin-host", line.c_str());
+	};
+	for (const std::string& warning : settings_.warnings) {
+		log_.Write(LogLevel::Warn, "OpenLoader.toml: " + warning);
+	}
+}
+
+HostSession::~HostSession() {
+	Unlink();
+	unloadAll();
+	workers_.StopAll();
+	router_.SetAdapter(nullptr);
+	tables_.Bind(nullptr);
+	core_.reset();
+}
+
+bool HostSession::Link() {
+	hub_     = registry_.findAs<internal::LifecycleHub>();
+	queues_  = registry_.findAs<internal::ThreadQueues>();
+	hooks_   = registry_.findAs<internal::HookService>();
+	adapter_ = registry_.findAs<internal::compat::CompatAdapter>();
+	if (hub_ == nullptr || queues_ == nullptr) {
+		return false;
+	}
+	router_.SetAdapter(adapter_);
+	if (adapter_ == nullptr) {
+		log_.Write(LogLevel::Warn, "No ABI compatibility layer is present; plugins cannot be loaded.");
+	}
+	runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+	if (services == nullptr) {
+		return false;
+	}
+	services->thread.Attach(queues_);
+	services->resource.SetDataDirectory(settings_.dataDirectory);
+	if (host_.hasVfsRead()) {
+		internal::HostServices* host = &host_;
+		services->resource.SetHostVfs([host](const char* path, void* buffer, size_t capacity, size_t* bytes) noexcept {
+			return host->vfsRead(path, buffer, capacity, bytes);
+		});
+	}
+	ownedSinks_.push_back(std::make_unique<ShutdownSink>(*this));
+	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
+	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
+	for (const auto& sink : ownedSinks_) {
+		if (!hub_->addSink(*sink)) {
+			Unlink();
+			return false;
+		}
+		sinks_.push_back(sink.get());
+	}
+	return true;
+}
+
+void HostSession::Unlink() noexcept {
+	if (hub_ != nullptr) {
+		for (auto it = sinks_.rbegin(); it != sinks_.rend(); ++it) {
+			hub_->removeSink(**it);
+		}
+	}
+	sinks_.clear();
+	ownedSinks_.clear();
+	if (runtime::RuntimeServices* services = runtime::ActiveRuntimeServices()) {
+		services->thread.Attach(nullptr);
+		services->resource.SetHostVfs(nullptr);
+	}
+	hub_ = nullptr;
+}
+
+void HostSession::ShutdownSink::onShutdown() noexcept {
+	session_.workers_.StopAll();
+}
+
+int32_t HostSession::loadAll() noexcept {
+	try {
+		if (loaded_) {
+			return OL_OK;
+		}
+		loaded_ = true;
+		if (attach_.pluginDir.empty()) {
+			log_.Write(LogLevel::Info, "No plugin directory was supplied; no plugins to load.");
+			return OL_OK;
+		}
+		const std::filesystem::path base = attach_.configPath.empty() ? Utf8Path(attach_.pluginDir).parent_path()
+		                                                              : Utf8Path(attach_.configPath).parent_path();
+		DirectoryLoadRequest request;
+		request.pluginDirectory = Utf8Path(attach_.pluginDir);
+		request.configDirectory = base / L"config";
+		request.logDirectory    = base / L"logs";
+		request.rootDirectory   = base;
+		request.loadOrder       = settings_.loadOrder;
+		request.dependencies    = settings_.dependencies;
+		request.imageBase       = attach_.moduleBase;
+		report_                 = core_->LoadPluginDirectory(request);
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_INTERNAL;
+	}
+}
+
+void HostSession::unloadAll() noexcept {
+	try {
+		if (core_ != nullptr) {
+			core_->UnloadLoadedPlugins(true);
+		}
+	} catch (...) {
+	}
+}
+
+size_t HostSession::loadedCount() const noexcept {
+	try {
+		return core_ != nullptr ? core_->LoadedPlugins().size() : 0;
+	} catch (...) {
+		return 0;
+	}
+}
+
+bool HostSession::find(const void* pluginContext, internal::OwnerRef& out) const noexcept {
+	try {
+		const auto* context = static_cast<const D2RL::PluginContext*>(pluginContext);
+		const auto  runtime = core_->ResolveRuntime(context);
+		if (!runtime) {
+			return false;
+		}
+		out = MakeRef(*runtime);
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+bool HostSession::acquireUse(const void* pluginContext, internal::OwnerRef& out, uintptr_t& use) noexcept {
+	try {
+		const auto* context = static_cast<const D2RL::PluginContext*>(pluginContext);
+		const auto  runtime = core_->ResolveRuntime(context);
+		if (!runtime) {
+			return false;
+		}
+		OwnerUse held = core_->Owners().Acquire(context, AcquirePolicy::Active);
+		if (!held) {
+			return false;
+		}
+		auto record = std::make_unique<UseRecord>(UseRecord {std::move(held)});
+		out         = MakeRef(*runtime);
+		use         = reinterpret_cast<uintptr_t>(record.release());
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+void HostSession::releaseUse(uintptr_t use) noexcept {
+	delete reinterpret_cast<UseRecord*>(use);
+}
+
+bool HostSession::OnPluginPrepared(const PluginRuntime& runtime) noexcept {
+	if (adapter_ == nullptr) {
+		return false;
+	}
+	const uint32_t abi = ServedAbi(runtime.abi);
+	if (!adapter_->supportsAbi(abi)) {
+		return false;
+	}
+	internal::compat::PluginBinding binding;
+	binding.pluginContext = &runtime.context;
+	binding.pluginId      = runtime.id;
+	binding.abi           = abi;
+	binding.owner         = runtime.owner.generation;
+	return adapter_->bindPlugin(binding);
+}
+
+void HostSession::ReleaseOwnerResources(const PluginRuntime& runtime) noexcept {
+	const internal::OwnerToken token = runtime.owner.generation;
+	if (queues_ != nullptr) {
+		queues_->cancelOwner(token);
+	}
+	workers_.StopOwner(token);
+	if (hooks_ != nullptr) {
+		const internal::HookStatus status = hooks_->removeOwner(token, HookRemovalBudget);
+		if (status == internal::HookStatus::Busy) {
+			runtime.keepModuleLoaded.store(true);
+			log_.Write(LogLevel::Error, "OL-HOOK-BUSY plugin=" + runtime.id + " module stays loaded");
+		}
+	}
+}
+
+void HostSession::OnPluginRolledBack(const PluginRuntime& runtime) noexcept {
+	ReleaseOwnerResources(runtime);
+	if (adapter_ != nullptr) {
+		adapter_->unbindPlugin(&runtime.context);
+	}
+}
+
+void HostSession::OnPluginDisabled(const PluginRuntime& runtime) noexcept {
+	ReleaseOwnerResources(runtime);
+}
+
+void HostSession::OnPluginUnloading(const PluginRuntime& runtime) noexcept {
+	ReleaseOwnerResources(runtime);
+}
+
+void HostSession::OnPluginUnloaded(const PluginRuntime& runtime) noexcept {
+	if (adapter_ != nullptr) {
+		adapter_->unbindPlugin(&runtime.context);
+	}
+}
+
+}

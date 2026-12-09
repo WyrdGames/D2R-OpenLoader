@@ -5,6 +5,7 @@
 
 #include <D2RLPlugin/context.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -36,6 +37,8 @@ struct PluginRuntime {
 	void*                module = nullptr; // set once the loaded record commits
 	D2RL::UnloadPluginFn unload = nullptr;
 	uint64_t             loadSequence = 0;
+	// Set when a hook removal timed out: its detour code must stay mapped.
+	mutable std::atomic<bool> keepModuleLoaded {false};
 
 	// Console commands: queued while loading, published once the loaded
 	// record commits.

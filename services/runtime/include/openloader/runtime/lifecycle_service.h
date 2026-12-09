@@ -42,6 +42,13 @@ public:
 	void DispatchGameplayEvent(const D2RL::Lifecycle::GameplayEvent& event) noexcept;
 	[[nodiscard]] uint64_t SessionGeneration() const noexcept;
 
+	// The host's game callbacks (LifecycleSink): GameJoined and GameLeft go to
+	// the Gameplay listeners with a new session generation. After Shutdown
+	// nothing is dispatched.
+	void OnGameCreate(uint32_t hostSessionId) noexcept;
+	void OnGameDestroy(uint32_t hostSessionId) noexcept;
+	void Shutdown() noexcept { shutdown_.store(true); }
+
 	// Monster-death export, after the game's own death handling.
 	void DispatchMonsterDeath(const D2RL::Lifecycle::MonsterDeathEvent& event) noexcept;
 
@@ -66,6 +73,7 @@ private:
 
 	std::atomic<uint64_t> revision_ {0};
 	std::atomic<bool>     ready_ {false};
+	std::atomic<bool>     shutdown_ {false};
 
 	// Gameplay tracking (UI thread only).
 	struct Tracked {
