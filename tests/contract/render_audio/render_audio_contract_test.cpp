@@ -1092,7 +1092,8 @@ void test_struct_size_outputs() {
     set.structSize = 1;
     CHECK(r->getSettings(P1, &set) == OL_ERR_BAD_STRUCT_SIZE);
 
-    // An older plugin's smaller buffer: only what fits is written.
+    // An older plugin's smaller buffer: only the whole fields that fit are
+    // written; the rest of the caller's buffer is zero-filled, nothing past it.
     unsigned char buf[sizeof(ol_render_stats) + 16];
     std::memset(buf, 0xCC, sizeof(buf));
     const uint32_t partial = static_cast<uint32_t>(offsetof(ol_render_stats, fpsX100));
@@ -1106,31 +1107,65 @@ void test_struct_size_outputs() {
     CHECK(width == 2560);
     CHECK(buf[partial] == 0xCC && buf[sizeof(ol_render_stats)] == 0xCC);
 
+    // structSize ending mid-field: the cut field is not written, its bytes are zeroed.
+    std::memset(buf, 0xCC, sizeof(buf));
+    const uint32_t midField = 6; // inside ol_render_stats.mode (4..8)
+    std::memcpy(buf, &midField, sizeof(midField));
+    CHECK(r->getStats(P1, reinterpret_cast<ol_render_stats*>(buf)) == OL_OK);
+    std::memcpy(&written, buf, sizeof(written));
+    CHECK(written == 4);
+    CHECK(buf[4] == 0 && buf[5] == 0 && buf[6] == 0xCC);
+    // A stats cut inside the padding before frameTimeMicros and inside it.
+    std::memset(buf, 0xCC, sizeof(buf));
+    const uint32_t midWide = static_cast<uint32_t>(offsetof(ol_render_stats, frameTimeMicros) + 4);
+    std::memcpy(buf, &midWide, sizeof(midWide));
+    CHECK(r->getStats(P1, reinterpret_cast<ol_render_stats*>(buf)) == OL_OK);
+    std::memcpy(&written, buf, sizeof(written));
+    CHECK(written == offsetof(ol_render_stats, fpsX100) + sizeof(uint32_t));
+    for (uint32_t i = written; i < midWide; ++i) CHECK(buf[i] == 0);
+    CHECK(buf[midWide] == 0xCC);
+
     unsigned char vbuf[sizeof(ol_sound_volumes) + 8];
     std::memset(vbuf, 0xCC, sizeof(vbuf));
-    const uint32_t vpartial = static_cast<uint32_t>(offsetof(ol_sound_volumes, volume) + 2 * sizeof(float));
+    const uint32_t vpartial = static_cast<uint32_t>(offsetof(ol_sound_volumes, volume) + 2 * sizeof(float) + 2);
     std::memcpy(vbuf, &vpartial, sizeof(vpartial));
     CHECK(a->getVolumes(P1, reinterpret_cast<ol_sound_volumes*>(vbuf)) == OL_OK);
     std::memcpy(&written, vbuf, sizeof(written));
-    CHECK(written == vpartial && vbuf[vpartial] == 0xCC);
+    CHECK(written == vpartial - 2); // two whole volumes
+    CHECK(vbuf[vpartial - 2] == 0 && vbuf[vpartial - 1] == 0 && vbuf[vpartial] == 0xCC);
 
-    // A newer plugin's larger buffer: structSize reports what was written.
+    // A newer plugin's larger buffer: structSize reports what was written and
+    // the declared bytes past sizeof(T) are zero-filled.
     unsigned char tbuf[sizeof(ol_sound_table_info) + 32];
     std::memset(tbuf, 0xCC, sizeof(tbuf));
-    const uint32_t bigger = static_cast<uint32_t>(sizeof(tbuf));
+    const uint32_t bigger = static_cast<uint32_t>(sizeof(ol_sound_table_info) + 16);
     std::memcpy(tbuf, &bigger, sizeof(bigger));
     CHECK(a->getSoundTableInfo(P1, reinterpret_cast<ol_sound_table_info*>(tbuf)) == OL_OK);
     std::memcpy(&written, tbuf, sizeof(written));
-    CHECK(written == sizeof(ol_sound_table_info) && tbuf[sizeof(ol_sound_table_info)] == 0xCC);
+    CHECK(written == sizeof(ol_sound_table_info));
+    for (uint32_t i = static_cast<uint32_t>(sizeof(ol_sound_table_info)); i < bigger; ++i) CHECK(tbuf[i] == 0);
+    CHECK(tbuf[bigger] == 0xCC);
+    unsigned char bigStats[sizeof(ol_render_stats) + 24];
+    std::memset(bigStats, 0xCC, sizeof(bigStats));
+    const uint32_t bigStatsSize = static_cast<uint32_t>(sizeof(bigStats));
+    std::memcpy(bigStats, &bigStatsSize, sizeof(bigStatsSize));
+    CHECK(r->getStats(P1, reinterpret_cast<ol_render_stats*>(bigStats)) == OL_OK);
+    std::memcpy(&written, bigStats, sizeof(written));
+    CHECK(written == sizeof(ol_render_stats));
+    for (size_t i = sizeof(ol_render_stats); i < sizeof(bigStats); ++i) CHECK(bigStats[i] == 0);
 
+    // The font path is one field: a buffer that cuts it gets none of it.
     unsigned char sbuf[sizeof(ol_render_settings)];
     std::memset(sbuf, 0xCC, sizeof(sbuf));
     const uint32_t spartial = static_cast<uint32_t>(offsetof(ol_render_settings, classicFontPath) + 4);
     std::memcpy(sbuf, &spartial, sizeof(spartial));
     CHECK(r->getSettings(P1, reinterpret_cast<ol_render_settings*>(sbuf)) == OL_OK);
     std::memcpy(&written, sbuf, sizeof(written));
-    CHECK(written == spartial && sbuf[spartial] == 0xCC);
-    CHECK(std::memcmp(sbuf + offsetof(ol_render_settings, classicFontPath), "font", 4) == 0);
+    CHECK(written == offsetof(ol_render_settings, classicFontPath));
+    CHECK(std::memcmp(sbuf + written, "\0\0\0\0", 4) == 0 && sbuf[spartial] == 0xCC);
+    uint32_t classicWidth = 0;
+    std::memcpy(&classicWidth, sbuf + offsetof(ol_render_settings, classicWidth), sizeof(classicWidth));
+    CHECK(classicWidth == 1024);
 }
 
 // =====================================================================================
@@ -1273,6 +1308,56 @@ void test_sound_rate_limit() { // AU-01..AU-03 per-plugin cap
     CHECK(env2.a()->play(P1, &d, &s) == OL_ERR_LIMIT);
     CHECK(env2.a()->stop(P1, s) == OL_OK);
     CHECK(env2.a()->play(P1, &d, &s) == OL_OK);
+}
+
+void test_sound_cap_without_core_hooks() { // AU-01..AU-03 without bindCore
+    // Without bindCore the host can never report a one-shot's end: one-shots
+    // must not pile up against kMaxActiveSounds.
+    Env env(false);
+    env.fake.bindCoreRc = OL_ERR_UNAVAILABLE;
+    CHECK(env.svc.bindBackend(&env.table, &env.fake) == OL_OK);
+    const ol_audio_api* a = env.a();
+    ol_sound_desc d = soundDesc(1, nullptr, nullptr);
+    const uint32_t total = RenderAudioService::kMaxActiveSounds * 3 + 7;
+    std::vector<ol_sound> played;
+    uint32_t ok = 0;
+    for (uint32_t i = 0; i < total; ++i) {
+        if (i % RenderAudioService::kSoundsPerWindow == 0) env.now += RenderAudioService::kSoundWindowMillis;
+        ol_sound s{};
+        if (a->play(P1, &d, &s) == OL_OK) {
+            ++ok;
+            played.push_back(s);
+        }
+    }
+    CHECK(ok == total);
+    // The rate limit still applies.
+    ol_sound extra{};
+    for (uint32_t i = total % RenderAudioService::kSoundsPerWindow; i < RenderAudioService::kSoundsPerWindow; ++i)
+        CHECK(a->play(P1, &d, &extra) == OL_OK);
+    CHECK(a->play(P1, &d, &extra) == OL_ERR_LIMIT);
+    // Only the newest kMaxActiveSounds one-shots stay stoppable.
+    env.now += RenderAudioService::kSoundWindowMillis;
+    CHECK(a->stop(P1, played.front()) == OL_ERR_STALE_HANDLE);
+    CHECK(a->stop(P1, extra) == OL_OK);
+    // Looping sounds can be stopped, so they still count against the cap.
+    ol_sound_desc loop = soundDesc(2, nullptr, nullptr);
+    loop.flags = OL_SOUND_FLAG_LOOP;
+    std::vector<ol_sound> loops;
+    for (uint32_t i = 0; i < RenderAudioService::kMaxActiveSounds; ++i) {
+        if (i % RenderAudioService::kSoundsPerWindow == 0) env.now += RenderAudioService::kSoundWindowMillis;
+        ol_sound s{};
+        CHECK(a->play(P1, &loop, &s) == OL_OK);
+        loops.push_back(s);
+    }
+    env.now += RenderAudioService::kSoundWindowMillis;
+    ol_sound s{};
+    CHECK(a->play(P1, &loop, &s) == OL_ERR_LIMIT);
+    CHECK(a->play(P1, &d, &s) == OL_OK); // one-shots are not blocked by the loops
+    CHECK(a->stop(P1, loops.back()) == OL_OK);
+    CHECK(a->play(P1, &loop, &s) == OL_OK);
+    // Unload stops what is still tracked.
+    env.svc.onPluginUnload(P1);
+    CHECK(a->stop(P1, s) == OL_ERR_STALE_HANDLE);
 }
 
 void test_sound_hooks() { // AU-04
@@ -1788,6 +1873,7 @@ const Case kCases[] = {
     {"play_without_path_resolver", test_play_without_path_resolver},
     {"sound_ended_event", test_sound_ended_event},
     {"sound_rate_limit", test_sound_rate_limit},
+    {"sound_cap_without_core_hooks", test_sound_cap_without_core_hooks},
     {"sound_hooks", test_sound_hooks},
     {"volumes", test_volumes},
     {"sound_table", test_sound_table},

@@ -40,14 +40,80 @@ bool outSizeOk(const T* out) noexcept {
     return callerSize >= sizeof(uint32_t);
 }
 
-// Write min(callerSize, sizeof(T)) bytes and store that count in structSize.
+// The end offset of each field of an output struct, in order: copyOut never
+// writes part of a field.
+#define OL_RA_END(T, f) static_cast<uint32_t>(offsetof(T, f) + sizeof(T::f))
+#define OL_RA_ELEM_END(T, f, i) static_cast<uint32_t>(offsetof(T, f) + sizeof(T::f[0]) * ((i) + 1u))
+
+template <class T>
+struct OutFields;
+
+template <>
+struct OutFields<ol_render_stats> {
+    using T = ol_render_stats;
+    static constexpr uint32_t ends[] = {
+        OL_RA_END(T, structSize), OL_RA_END(T, mode),           OL_RA_END(T, flags),
+        OL_RA_END(T, width),      OL_RA_END(T, height),         OL_RA_END(T, fpsX100),
+        OL_RA_END(T, frameTimeMicros), OL_RA_END(T, gpuMemoryBytes), OL_RA_END(T, poolUsedBytes),
+        OL_RA_END(T, poolCapacityBytes), OL_RA_END(T, cameraZoom), OL_RA_END(T, cameraPitchDegrees),
+    };
+};
+
+template <>
+struct OutFields<ol_render_settings> {
+    using T = ol_render_settings;
+    static constexpr uint32_t ends[] = {
+        OL_RA_END(T, structSize),          OL_RA_END(T, classicWidth),       OL_RA_END(T, classicHeight),
+        OL_RA_END(T, modelCacheEntries),   OL_RA_END(T, poolBytes),          OL_RA_END(T, poolFallbackToHeap),
+        OL_RA_END(T, classicDrawListSize), OL_RA_END(T, skipMonsterPreload), OL_RA_END(T, skipHdGroundPlane),
+        OL_RA_END(T, classicFontPath),
+    };
+};
+
+template <>
+struct OutFields<ol_sound_volumes> {
+    using T = ol_sound_volumes;
+    static constexpr uint32_t ends[] = {
+        OL_RA_END(T, structSize),         OL_RA_END(T, mutedMask),          OL_RA_ELEM_END(T, volume, 0),
+        OL_RA_ELEM_END(T, volume, 1),     OL_RA_ELEM_END(T, volume, 2),     OL_RA_ELEM_END(T, volume, 3),
+        OL_RA_ELEM_END(T, volume, 4),     OL_RA_ELEM_END(T, volume, 5),
+    };
+};
+
+template <>
+struct OutFields<ol_sound_table_info> {
+    using T = ol_sound_table_info;
+    static constexpr uint32_t ends[] = {
+        OL_RA_END(T, structSize), OL_RA_END(T, flags), OL_RA_END(T, rowCount),
+        OL_RA_END(T, reserved),   OL_RA_END(T, sha256),
+    };
+};
+
+#undef OL_RA_ELEM_END
+#undef OL_RA_END
+
+// api.h rule 1 for output structs: zero-fill the caller's structSize bytes
+// (including any bytes past sizeof(T) a newer caller declared), write the
+// whole fields that fit, and store the bytes written in structSize.
 template <class T>
 void copyOut(T* out, const T& full) noexcept {
     uint32_t callerSize = 0;
     std::memcpy(&callerSize, out, sizeof(callerSize));
-    const uint32_t n = std::min<uint32_t>(callerSize, static_cast<uint32_t>(sizeof(T)));
-    std::memcpy(out, &full, n);
-    std::memcpy(out, &n, sizeof(n));
+    uint32_t n = 0;
+    for (uint32_t end : OutFields<T>::ends)
+        if (end <= callerSize && end > n) n = end;
+    std::memset(static_cast<void*>(out), 0, callerSize);
+    std::memcpy(static_cast<void*>(out), &full, n);
+    std::memcpy(static_cast<void*>(out), &n, sizeof(n));
+}
+
+// A zero-filled output struct (padding included) with structSize = sizeof(T).
+template <class T>
+T zeroed() noexcept {
+    T v;
+    std::memset(static_cast<void*>(&v), 0, sizeof(v));
+    v.structSize = static_cast<uint32_t>(sizeof(T));
+    return v;
 }
 
 // Input structs: structSize >= V1 (all v1.1 V1 sizes are the full struct);
@@ -632,6 +698,7 @@ ol_result RenderAudioService::applyEffective(Kind kind) noexcept {
 
 ol_result RenderAudioService::pushOverride(ol_plugin self, Override record, ol_render_override* out) noexcept {
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     const bool slot = record.kind == Kind::Camera   ? b.table->setCamera != nullptr
                       : record.kind == Kind::Visual ? b.table->setVisual != nullptr
                                                     : b.table->setAspect != nullptr;
@@ -854,6 +921,7 @@ ol_result RenderAudioService::attachUnitEffect(ol_plugin self, const ol_unit_eff
         !std::isfinite(d.offsetY) || !std::isfinite(d.offsetZ) || !inRange(d.scale, 0.01f, 64.0f))
         return fail(self, OL_ERR_INVALID_ARG, "render_audio: bad unit effect");
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->attachUnitEffect == nullptr || b.table->detachUnitEffect == nullptr)
         return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host has no unit effects");
 
@@ -899,6 +967,7 @@ ol_result RenderAudioService::attachUnitEffect(ol_plugin self, const ol_unit_eff
 ol_result RenderAudioService::detachUnitEffect(ol_plugin self, ol_unit_effect effect) noexcept {
     if (const ol_result rc = checkCall(self, true); OL_FAILED(rc)) return rc;
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->detachUnitEffect == nullptr)
         return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host has no unit effects");
     uint64_t hostId = 0;
@@ -1263,9 +1332,9 @@ ol_result RenderAudioService::getStats(ol_plugin self, ol_render_stats* out) noe
     if (out == nullptr) return fail(self, OL_ERR_INVALID_ARG, "render_audio: null argument");
     if (!outSizeOk(out)) return fail(self, OL_ERR_BAD_STRUCT_SIZE, "render_audio: ol_render_stats.structSize too small");
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->getStats == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host has no stats");
-    ol_render_stats full{};
-    full.structSize = sizeof(full);
+    ol_render_stats full = zeroed<ol_render_stats>();
     const int32_t rc = b.table->getStats(&full, b.userData);
     if (rc < 0) return fail(self, rc, "render_audio: the host failed to report stats");
     full.structSize = sizeof(full);
@@ -1279,7 +1348,7 @@ ol_result RenderAudioService::getSettings(ol_plugin self, ol_render_settings* ou
     if (!outSizeOk(out))
         return fail(self, OL_ERR_BAD_STRUCT_SIZE, "render_audio: ol_render_settings.structSize too small");
     // The core's [render] values come first; a host that keeps its own reports them otherwise.
-    ol_render_settings full{};
+    ol_render_settings full = zeroed<ol_render_settings>();
     bool fromCore = false;
     {
         std::lock_guard lock(mutex_);
@@ -1377,6 +1446,7 @@ ol_result RenderAudioService::play(ol_plugin self, const ol_sound_desc* desc, ol
     if (d.path != nullptr && !vfsPathOk(d.path)) return fail(self, OL_ERR_INVALID_ARG, "render_audio: bad sound path");
 
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->playSound == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host has no mixer");
     if ((d.flags & OL_SOUND_FLAG_LOOP) && b.table->stopSound == nullptr)
         return fail(self, OL_ERR_UNSUPPORTED, "render_audio: looping needs a host that can stop sounds");
@@ -1406,13 +1476,21 @@ ol_result RenderAudioService::play(ol_plugin self, const ol_sound_desc* desc, ol
             return fail(self, rc, "render_audio: sound unit cannot be resolved");
     }
 
+    // Without bindCore the host cannot report a one-shot sound's end.
+    const bool notifiable = b.coreBound || (d.flags & OL_SOUND_FLAG_LOOP) != 0;
+
     // Per-plugin rate limit: reserve a slot, give it back when the host refuses.
     const uint64_t now = nowMillis();
     const Failure failed_ = [&]() -> Failure {
         std::lock_guard lock(mutex_);
-        uint32_t live = 0;
-        for (const Sound& s : sounds_) live += s.plugin == self.value ? 1u : 0u;
-        if (live >= kMaxActiveSounds) return Failure{OL_ERR_LIMIT, "render_audio: too many live sounds"};
+        // Only sounds whose end the service can learn count as live: every
+        // sound while the host has the core hooks (soundEnded), and looping
+        // sounds always (they end only by stop or unload).
+        if (notifiable) {
+            uint32_t live = 0;
+            for (const Sound& s : sounds_) live += (s.plugin == self.value && s.notifiable) ? 1u : 0u;
+            if (live >= kMaxActiveSounds) return Failure{OL_ERR_LIMIT, "render_audio: too many live sounds"};
+        }
         auto it = std::find_if(rates_.begin(), rates_.end(), [&](const RateWindow& r) { return r.plugin == self.value; });
         if (it == rates_.end()) {
             try {
@@ -1452,6 +1530,20 @@ ol_result RenderAudioService::play(ol_plugin self, const ol_sound_desc* desc, ol
         s.soundId = d.soundId;
         s.channel = d.channel;
         if (d.name != nullptr) s.name = d.name;
+        s.notifiable = notifiable;
+        if (!notifiable) {
+            // Keep only the newest kMaxActiveSounds un-notifiable one-shots of
+            // this plugin (so stop() can still reach a recent one); an older
+            // record is dropped and its handle answers OL_ERR_STALE_HANDLE.
+            uint32_t kept = 0;
+            for (const Sound& o : sounds_) kept += (o.plugin == self.value && !o.notifiable) ? 1u : 0u;
+            if (kept >= kMaxActiveSounds) {
+                auto oldest = std::find_if(sounds_.begin(), sounds_.end(), [&](const Sound& o) {
+                    return o.plugin == self.value && !o.notifiable;
+                });
+                if (oldest != sounds_.end()) sounds_.erase(oldest);
+            }
+        }
         sounds_.push_back(s);
         out->value = s.handle;
     } catch (...) {
@@ -1464,6 +1556,7 @@ ol_result RenderAudioService::play(ol_plugin self, const ol_sound_desc* desc, ol
 ol_result RenderAudioService::stop(ol_plugin self, ol_sound sound) noexcept {
     if (const ol_result rc = checkCall(self, true); OL_FAILED(rc)) return rc;
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->stopSound == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host cannot stop sounds");
     uint64_t hostId = 0;
     const Failure failed_ = [&]() -> Failure {
@@ -1485,6 +1578,7 @@ ol_result RenderAudioService::lookupSound(ol_plugin self, const char* name, uint
     if (name == nullptr || name[0] == '\0' || outSoundId == nullptr)
         return fail(self, OL_ERR_INVALID_ARG, "render_audio: null argument");
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->lookupSound == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: no sound table");
     uint32_t id = 0;
     const int32_t rc = b.table->lookupSound(name, &id, b.userData);
@@ -1498,9 +1592,9 @@ ol_result RenderAudioService::getVolumes(ol_plugin self, ol_sound_volumes* out) 
     if (out == nullptr) return fail(self, OL_ERR_INVALID_ARG, "render_audio: null argument");
     if (!outSizeOk(out)) return fail(self, OL_ERR_BAD_STRUCT_SIZE, "render_audio: ol_sound_volumes.structSize too small");
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->getVolumes == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host has no mixer");
-    ol_sound_volumes full{};
-    full.structSize = sizeof(full);
+    ol_sound_volumes full = zeroed<ol_sound_volumes>();
     const int32_t rc = b.table->getVolumes(&full, b.userData);
     if (rc < 0) return fail(self, rc, "render_audio: the host failed to report volumes");
     full.structSize = sizeof(full);
@@ -1516,9 +1610,9 @@ ol_result RenderAudioService::getSoundTableInfo(ol_plugin self, ol_sound_table_i
     if (!outSizeOk(out))
         return fail(self, OL_ERR_BAD_STRUCT_SIZE, "render_audio: ol_sound_table_info.structSize too small");
     const Backend b = backend();
+    if (b.table == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the backend was unbound");
     if (b.table->getSoundTableInfo == nullptr) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: no sound table");
-    ol_sound_table_info full{};
-    full.structSize = sizeof(full);
+    ol_sound_table_info full = zeroed<ol_sound_table_info>();
     const int32_t rc = b.table->getSoundTableInfo(&full, b.userData);
     if (rc < 0) return fail(self, rc, "render_audio: the host failed to report the sound table");
     full.structSize = sizeof(full);

@@ -65,7 +65,12 @@ public:
     // The core's documented per-plugin sound caps [AU-01..AU-03].
     static constexpr uint32_t kSoundsPerWindow = 16;    // play() calls ...
     static constexpr uint64_t kSoundWindowMillis = 1000; // ... per this window
-    static constexpr uint32_t kMaxActiveSounds = 64;    // live sounds per plugin
+    // Live sounds per plugin. Counted: every sound while the host has the
+    // core hooks (soundEnded reports the end), and looping sounds always.
+    // Without bindCore a one-shot's end is never reported, so one-shots are
+    // not counted then; only the newest kMaxActiveSounds of them stay
+    // stoppable (an older handle answers OL_ERR_STALE_HANDLE).
+    static constexpr uint32_t kMaxActiveSounds = 64;
     static constexpr uint32_t kTextSinkBytes = 65536;   // ol_uix_text_sink.maxBytes
     // setActiveHooks bits.
     static constexpr uint32_t kHookAsset = 0x1u;
@@ -199,6 +204,9 @@ private:
         uint32_t soundId = 0;
         uint32_t channel = 0;
         std::string name;
+        // False for a one-shot played while bindCore is unavailable: its end
+        // is never reported, so it does not count against kMaxActiveSounds.
+        bool notifiable = true;
     };
     struct RateWindow {
         uint64_t plugin = 0;

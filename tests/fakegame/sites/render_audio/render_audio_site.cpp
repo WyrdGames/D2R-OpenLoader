@@ -8,7 +8,8 @@
  * deterministic, and the half needs no C runtime.
  *
  * The "host" half: when the SDK headers are on the include path (the
- * fakegame target itself does not add them), an ol_render_audio_backend
+ * fakegame target and the render_audio contract suite both add sdk/include;
+ * a bare site build for manifest hashing does not), an ol_render_audio_backend
  * wired to those routines, ol_fakegame_render_audio_backend, plus drivers
  * that run the game's decision points (frames, unit models, item colours,
  * game sounds, sounds ending) through the bound core hooks.

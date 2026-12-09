@@ -36,7 +36,15 @@ Entry points are in
 - **Plugin sounds** are limited per plugin: `kSoundsPerWindow` (16) `play` calls per
   `kSoundWindowMillis` (1000 ms), and `kMaxActiveSounds` (64) live sounds. Past
   either limit, `play` returns `OL_ERR_LIMIT`. A play the host refuses does not count
-  toward the limit.
+  toward the limit. Only sounds whose end the service can learn count as live: every
+  sound while the host has the core hooks (`soundEnded`), and looping sounds always.
+  Without `bindCore`, a one-shot's end is never reported, so one-shots do not count
+  then. Only the newest 64 of them stay stoppable, and an older handle answers
+  `OL_ERR_STALE_HANDLE`. The rate limit still applies.
+- **Output structs** follow `api.h` rule 1 by whole fields. The caller's `structSize`
+  bytes are zero-filled, including bytes past `sizeof(T)` from a newer caller. Then
+  the fields that fit completely are written (a field cut by `structSize` is not),
+  and `structSize` reports the bytes written.
 - **Unload** removes everything the plugin owns, newest first. It detaches effects,
   stops sounds, drops hooks and restores the overrides that lie below.
 
