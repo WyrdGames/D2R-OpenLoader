@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-# Monocypher 4.0.2 (CC0-1.0 OR BSD-2-Clause), vendored unmodified, with the optional
+# Monocypher 4.0.2 (CC0-1.0 OR BSD-2-Clause), vendored with small local patches
+# (README.md: two unused functions removed, four comments reworded), with the optional
 # Ed25519 (SHA-512) functions. Only crypto_ed25519_check is used: pure Ed25519.
 add_library(ol_monocypher STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/monocypher.c"

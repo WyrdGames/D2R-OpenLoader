@@ -1,6 +1,7 @@
 # third_party/monocypher
 
-Monocypher 4.0.2 by Loup Vaillant and contributors, vendored unmodified.
+Monocypher 4.0.2 by Loup Vaillant and contributors, vendored with the local patches
+listed below (two unused functions removed, four comments reworded).
 
 - **License:** dual CC0-1.0 or BSD-2-Clause, at the user's choice (`LICENCE.md`,
   `AUTHORS.md`). SPDX: `CC0-1.0 OR BSD-2-Clause`.

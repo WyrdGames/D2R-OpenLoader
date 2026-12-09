@@ -277,6 +277,26 @@ void test_ol_bindings_mirror_oop() {
     CHECK(r.core.config["count"].kind == SandboxValue::Number && r.core.config["count"].number == 3);
 }
 
+
+/* Local scripts charge C string work to their budget too (method calls go
+ * through the same wrapped string table). */
+void test_c_string_work_is_budgeted() {
+    Rig r;
+    r.host->vm().setInstructionBudget(5000000);
+    CHECK(r.host->load(src("hud", kV1)) == LoadResult::Loaded);
+    static const char* const kPayloads[] = {
+        "string.find(string.rep('a', 60000), '.-b')",
+        "local s = string.rep('a', 60000) string.find(s, 'a*a*a*b')",
+        "local s = string.rep('a', 65536) for i = 1, 1e6 do s:upper() end",
+        "string.rep('', 1 << 53)",
+    };
+    size_t n = 0;
+    for (const char* payload : kPayloads) {
+        CHECK(r.host->load(src("hud", payload)) == LoadResult::RolledBack);
+        CHECK_EQ(r.logsContaining("stage=instruction_budget"), ++n);
+        CHECK_EQ(r.field("hud", "version"), 1.0);
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -290,6 +310,7 @@ int main(int argc, char** argv) {
         {"new_policy_rolls_back_to_allowed", test_new_policy_rolls_back_to_allowed},
         {"files_and_detached_signature", test_files_and_detached_signature},
         {"ol_bindings_mirror_oop", test_ol_bindings_mirror_oop},
+        {"c_string_work_is_budgeted", test_c_string_work_is_budgeted},
     };
     return runCases(cases, argc, argv);
 }

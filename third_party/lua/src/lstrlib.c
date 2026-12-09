@@ -25,6 +25,8 @@
 #include "lauxlib.h"
 #include "lualib.h"
 
+#include "ol_lua_budget.h"  /* OpenLoader local patch (README.md) */
+
 
 /*
 ** maximum number of captures that a pattern can do during
@@ -361,6 +363,7 @@ typedef struct MatchState {
   const char *p_end;  /* end ('\0') of pattern */
   lua_State *L;
   int matchdepth;  /* control for recursive depth (to avoid C stack overflow) */
+  size_t ol_steps;  /* OpenLoader: matcher steps not yet charged */
   unsigned char level;  /* total number of captures (finished or unfinished) */
   struct {
     const char *init;
@@ -371,6 +374,19 @@ typedef struct MatchState {
 
 /* recursive function */
 static const char *match (MatchState *ms, const char *s, const char *p);
+
+
+/* OpenLoader local patch: report matcher work to the embedder's budget. */
+void (*ol_lua_match_charge)(lua_State *L, size_t steps) = NULL;
+
+static void ol_match_steps (MatchState *ms, size_t n) {
+  ms->ol_steps += n;
+  if (l_unlikely(ms->ol_steps >= OL_LUA_MATCH_SLICE)) {
+    size_t done = ms->ol_steps;
+    ms->ol_steps = 0;
+    if (ol_lua_match_charge != NULL) ol_lua_match_charge(ms->L, done);
+  }
+}
 
 
 /* maximum recursion depth for 'match' */
@@ -508,6 +524,7 @@ static const char *max_expand (MatchState *ms, const char *s,
   ptrdiff_t i = 0;  /* counts maximum expand for item */
   while (singlematch(ms, s + i, p, ep))
     i++;
+  ol_match_steps(ms, (size_t)i);  /* OpenLoader local patch */
   /* keeps trying to match with the maximum repetitions */
   while (i>=0) {
     const char *res = match(ms, (s+i), ep+1);
@@ -571,6 +588,7 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
   if (l_unlikely(ms->matchdepth-- == 0))
     luaL_error(ms->L, "pattern too complex");
   init: /* using goto to optimize tail recursion */
+  ol_match_steps(ms, 1);  /* OpenLoader local patch */
   if (p != ms->p_end) {  /* end of pattern? */
     switch (*p) {
       case '(': {  /* start capture */
@@ -758,6 +776,7 @@ static void prepstate (MatchState *ms, lua_State *L,
                        const char *s, size_t ls, const char *p, size_t lp) {
   ms->L = L;
   ms->matchdepth = MAXCCALLS;
+  ms->ol_steps = 0;  /* OpenLoader local patch */
   ms->src_init = s;
   ms->src_end = s + ls;
   ms->p_end = p + lp;

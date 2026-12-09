@@ -73,10 +73,26 @@ public:
      * ordinary (budgeted) call. */
     static int protectedXpcall(lua_State* L);
 
+    /* Work done in C (string functions, the pattern matcher) never reaches the
+     * count hook; it is charged here instead, in instruction units. Raises the
+     * budget error when the running call's budget is spent. No effect outside a
+     * call. */
+    static void charge(lua_State* L, uint64_t units);
+    /* Bytes of string work per instruction unit. */
+    static constexpr uint64_t kBytesPerUnit = 4;
+    /* Replaces every function of the table at tableIndex (a string library) by
+     * a wrapper that charges the bytes of its string arguments before the call
+     * and of its string results after it (string.rep also its planned output
+     * up front). With table.concat, the same for one named function. */
+    static void chargeStringLibrary(lua_State* L, int tableIndex);
+    static void chargeFunction(lua_State* L, int tableIndex, const char* name);
+
 private:
     LuaVm() = default;
     static void* alloc(void* ud, void* ptr, size_t osize, size_t nsize) noexcept;
     static void hook(lua_State* L, lua_Debug* ar);
+    [[noreturn]] static void exhaust(LuaVm* vm, lua_State* L);
+    static void matchCharge(lua_State* L, size_t steps);
     static std::string errorText(lua_State* L, int index);
 
     lua_State* L_ = nullptr;

@@ -142,8 +142,9 @@ int sbRequire(lua_State* L) {
     return sb->pushRequire(L, name);
 }
 
-/* Pattern functions with bounded inputs (a pathological pattern runs in C,
- * outside the instruction budget). Upvalue 1 is the original function. */
+/* Pattern functions with bounded inputs. The matcher's steps are charged to
+ * the instruction budget (third_party/lua local patch); these limits keep each
+ * call small as well. Upvalue 1 is the original function. */
 int boundedPattern(lua_State* L) {
     size_t subject = 0, pattern = 0;
     if (lua_type(L, 1) == LUA_TSTRING) lua_tolstring(L, 1, &subject);
@@ -345,6 +346,8 @@ bool UiSandbox::build() {
         lua_insert(L, -2);
         lua_rawset(L, S2);
     }
+    /* C string work is charged to the instruction budget (lua_vm.hpp). */
+    LuaVm::chargeStringLibrary(L, S2);
     pushProxy(L, S2);
     const int SP = lua_gettop(L);
     lua_pushvalue(L, SP);
@@ -360,6 +363,7 @@ bool UiSandbox::build() {
     }
     lua_pop(L, 1);
 
+    LuaVm::chargeFunction(L, T, "concat");
     pushProxy(L, T);
     lua_setfield(L, B, "table");
     pushProxy(L, M);

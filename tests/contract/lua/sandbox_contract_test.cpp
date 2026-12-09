@@ -9,6 +9,7 @@
 
 #include "ui_sandbox.hpp"
 
+#include <chrono>
 #include <map>
 
 using namespace lua_test;
@@ -319,6 +320,54 @@ void test_syntax_error_logged_once() {
 
 }
 
+/* Work inside C string functions is charged to the instruction budget: a
+ * backtracking pattern or a loop over large strings stops at the budget instead
+ * of freezing the game thread (third_party/lua local patch, lua_vm.hpp). */
+void test_c_string_work_is_budgeted() {
+    static const char* const kPayloads[] = {
+        "string.find(string.rep('a', 60000), '.-b')",
+        "local s = string.rep('a', 60000) string.find(s, 'a*a*a*b')",
+        "local s = string.rep('a', 65536) for i = 1, 1e6 do s:upper() end",
+        "local s = string.rep('a', 65536) while true do pcall(string.find, s, 'a*a*a*b') end",
+        "local s = string.rep('a', 60000) for i = 1, 1e6 do s:gsub('a-b', 'x') end",
+        "local s = string.rep('ab', 30000) for i = 1, 1e6 do for w in s:gmatch('a.-b') do end end",
+        "string.rep('', 1 << 53)",
+        "local s = string.rep('x', 65536) for i = 1, 1e6 do local t = { s, s } table.concat(t) end",
+        "local s = string.rep('a', 65536) for i = 1, 1e6 do s:reverse() s:lower() s:byte(1, 64) "
+        "string.format('%s', s) end",
+    };
+    for (uint32_t budget : {0u, UiSandbox::kMaxInstructionBudget}) {
+        int i = 0;
+        for (const char* payload : kPayloads) {
+            FakeHost h;
+            auto sb = make(h, budget);
+            std::string name = "cpu" + std::to_string(i++);
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool applied = sb->apply(module(name, std::string(payload) + " return {}"));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+            CHECK(!applied);
+            CHECK(sb->moduleDisabled(name));
+            CHECK_EQ(h.logsContaining("module=" + name + " reason=instruction_budget"), 1u);
+            if (budget == 0) {
+                if (ms >= 1000) std::fprintf(stderr, "payload took %lld ms: %s\n", (long long)ms, payload);
+                CHECK(ms < 1000);
+            }
+        }
+    }
+    /* Ordinary string work still fits the default budget. */
+    FakeHost h;
+    auto sb = make(h);
+    CHECK(isTrue(eval(*sb, R"(
+        local n = 0
+        for i = 1, 200 do
+            local line = string.format('%s: %d/%d', 'Life', i, 200)
+            if line:find('^Life') and line:match('(%d+)/') == tostring(i) then n = n + 1 end
+            line = line:upper():gsub('LIFE', 'HP')
+        end
+        return { r = n == 200 and string.rep('ab', 3, ',') == 'ab,ab,ab' })")));
+}
+
 int main(int argc, char** argv) {
     static const Case cases[] = {
         {"dangerous_globals_absent", test_dangerous_globals_absent},
@@ -333,6 +382,7 @@ int main(int argc, char** argv) {
         {"bindings_read_and_draw", test_bindings_read_and_draw},
         {"lifetime", test_lifetime},
         {"syntax_error_logged_once", test_syntax_error_logged_once},
+        {"c_string_work_is_budgeted", test_c_string_work_is_budgeted},
     };
     return runCases(cases, argc, argv);
 }

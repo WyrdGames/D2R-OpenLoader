@@ -227,6 +227,12 @@ bool ScriptHost::build() {
     lua_getfield(L, -1, "string");
     lua_pushnil(L);
     lua_setfield(L, -2, "dump");
+    /* C string work is charged to the instruction budget (lua_vm.hpp); strings'
+     * metatable indexes this same table, so method calls are charged too. */
+    LuaVm::chargeStringLibrary(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "table");
+    LuaVm::chargeFunction(L, -1, "concat");
     lua_pop(L, 1);
 
     /* ol: mirrors the OOP SDK. */
