@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * OL_SERVICE_CHAT (1300): chat, the message log, tabs, item links and
  * slash commands [CH-01..08], over the host's ol_chat_backend.

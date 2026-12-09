@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "ui_sandbox.hpp"
 
 #include "olw_ui_push.h"

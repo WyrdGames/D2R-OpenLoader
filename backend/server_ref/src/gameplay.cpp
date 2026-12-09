@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: handles, the event and action tables, decision dispatch, the
  * action queue and the core gameplay table (OL_SERVICE_GAMEPLAY). */
 #include "internal.h"

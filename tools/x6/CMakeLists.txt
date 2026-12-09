@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # X6 contract validator: compile-time check that every gameplay area header
 # compiles cleanly in both C11 and C++20, and that struct layouts match.
 add_executable(x6_validate x6_validate.cpp)

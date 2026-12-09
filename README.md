@@ -147,6 +147,21 @@ python3 tools/scrub/scrub.py --repo . --img-free --history-content
 
 ## Licensing
 
-- **Loader core, launcher, services, and `openloader-lua`:** GNU Lesser General Public License v3.0 ([LICENSE](LICENSE)).
-- **Public SDK headers (`sdk/include/openloader/`):** MIT License ([sdk/include/openloader/LICENSE](sdk/include/openloader/LICENSE)).
+Each source file carries an `SPDX-License-Identifier` tag that matches its directory:
+
+| Directory | License |
+| --- | --- |
+| `core/` | LGPL-3.0-or-later |
+| `services/` | LGPL-3.0-or-later |
+| `compat/` | LGPL-3.0-or-later |
+| `plugins/openloader-lua/` | LGPL-3.0-or-later |
+| `backend/server_ref/` | LGPL-3.0-or-later |
+| `tools/` | LGPL-3.0-or-later |
+| `sdk/include/openloader/` | MIT |
+| `samples/` | MIT |
+| `tests/` | MIT |
+| `third_party/` | Upstream licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
+
+- **LGPL-3.0-or-later:** The GNU Lesser General Public License v3.0 is in [LICENSE](LICENSE). It adds permissions to the GNU General Public License v3.0, whose text is in [COPYING](COPYING); both files ship together.
+- **MIT:** The public SDK headers are MIT so any plugin can include them, and `samples/` and `tests/` are MIT so plugin authors can copy them freely. The MIT text is in [sdk/include/openloader/LICENSE](sdk/include/openloader/LICENSE).
 - **Third-party notices:** See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

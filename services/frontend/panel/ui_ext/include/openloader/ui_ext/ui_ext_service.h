@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // UI-ext service (OL_SERVICE_UI_EXT, id 1000, client v1.1).
 //
 // Serves <openloader/client/ui_ext.h> over the host's ol_ui_ext_backend:

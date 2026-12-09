@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * <openloader/server_ref/server.h> - server_ref: the Linux-native reference
  * host for the X6 Gameplay API [LH-19].

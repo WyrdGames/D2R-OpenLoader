@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # UI-ext service (client v1.1, OL_SERVICE_UI_EXT 1000): ol_ui_ext_api over the
 # host's ol_ui_ext_backend. Host-neutral; its contract suite
 # (tests/contract/ui_ext) is defined here, next to the service, like units.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <openloader/gamedata/v1/register.h>
 #include <openloader/gamedata/v1/data_service.h>
 

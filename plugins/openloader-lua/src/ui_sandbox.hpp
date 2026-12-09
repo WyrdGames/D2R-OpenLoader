@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * openloader-lua: the read-only sandbox for server-pushed Lua UI modules
  * (docs/design/lua-ui-push.md section 5). One sandbox per join, a separate
  * lua_State from the plugin's own.

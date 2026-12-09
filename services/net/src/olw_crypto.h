@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * Hashing and signature checks for the client v1.1 policy extension and type 18
  * (docs/design/lua-ui-push.md): SHA-256 (FIPS 180-4) and pure Ed25519 verification
  * (RFC 8032 section 5.1, through Monocypher's crypto_ed25519_check).

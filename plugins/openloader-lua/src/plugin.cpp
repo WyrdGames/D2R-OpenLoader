@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * openloader-lua: the plugin entry. It adds no hooks: everything goes through the
  * Open API v1/v1.1 tables (core, net, overlay) and its events.
  *

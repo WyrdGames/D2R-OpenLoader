@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Open API v1 data service: the ol_data_api implementation over the host's
 // ol_data_items_backend. Lives beside the MVP game-data services
 // (openloader::gamedata) in its own namespace so no symbol collides.

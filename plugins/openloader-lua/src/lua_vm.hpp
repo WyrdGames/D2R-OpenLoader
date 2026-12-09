@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * openloader-lua: one Lua 5.4 state with a heap cap (a counting lua_Alloc) and an
  * instruction budget per call (a count hook armed from the host side).
  *

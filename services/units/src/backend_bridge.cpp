@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // This TU includes ONLY the backend headers (not client_world.h) to avoid
 // the ol_units_area_info name collision.
 #include "backend_bridge.h"

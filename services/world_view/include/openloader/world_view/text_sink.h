@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Core-owned text sinks [TT-05] for the world view and automap decision
 // points. A ScratchSink is handed to one plugin callback at a time; the
 // service copies what it holds to the host's sink only when the decision

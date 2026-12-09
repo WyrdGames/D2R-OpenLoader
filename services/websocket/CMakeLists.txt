@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # OL_SERVICE_WEBSOCKET (1301) [NW-04]: managed WebSocket connections under the DC-1 endpoint rule.
 # Host-neutral: no sockets or TLS here; bytes move through the host's transport (ol_chat_backend ws* slots).
 add_library(ol_websocket_service STATIC

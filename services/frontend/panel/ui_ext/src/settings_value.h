@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Settings values as TOML value text [UI-09]: what the host shows and edits,
 // what the defaults are written in, and how they map to a plugin's typed
 // config table. Internal to the UI-ext service.

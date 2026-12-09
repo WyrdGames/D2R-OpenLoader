@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: plugin loading and the core table (OL_SERVICE_CORE) a reference
  * server gives its plugins. Workers and the VFS are not provided
  * (OL_ERR_UNSUPPORTED); everything else is. */

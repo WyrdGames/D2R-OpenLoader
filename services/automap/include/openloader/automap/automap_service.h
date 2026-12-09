@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Client v1.1 automap service (OL_SERVICE_AUTOMAP, 1601): reveal, plugin
 // markers and map layers, header and terror label providers, the automap
 // limits, terror zones and the data-sized waypoint panel [LG-04..LG-07,

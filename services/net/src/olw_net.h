@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * D2RL net service: envelope dispatcher, handshake state machine, ServerPolicy,
  * Direct Join, wire profile and must-match settings.
  * Internal header for the services/net/ implementation. */

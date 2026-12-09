@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * Client v1.1: the ServerPolicy extension block (type 16), its signatures and the
  * locally computed trust, the Lua policy view and local script admission.
  * Byte-level contract: docs/design/lua-ui-push.md sections 2.1 to 2.7.

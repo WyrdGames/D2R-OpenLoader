@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * RFC 6455 client codec for the core's own WebSocket transport [NW-04].
  *

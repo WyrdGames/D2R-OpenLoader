@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: the server side of the 0xd0 wire (handshake, facts, policy,
  * pushed UI). See <openloader/server_ref/d2rgs.h>. */
 #include <openloader/server_ref/d2rgs.h>

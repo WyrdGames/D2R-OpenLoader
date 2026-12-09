@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Stash UI service: see stash_ui_service.h.
 #include <openloader/stash_ui/stash_ui_service.h>
 

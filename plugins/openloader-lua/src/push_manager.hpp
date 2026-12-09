@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * openloader-lua: what the plugin does with OL_EVENT_UI_PUSH and with a new
  * policy (docs/design/lua-ui-push.md sections 3.6, 3.7 and 5).
  *

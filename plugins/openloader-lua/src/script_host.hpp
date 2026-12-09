@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * openloader-lua: the user's LOCAL scripts, in the plugin's own Lua state.
  *
  *  - Admission: before a script (re)loads, the policy gate answers

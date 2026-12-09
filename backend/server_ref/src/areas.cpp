@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: the twelve gameplay area tables (OL_SERVICE_STATS ..
  * OL_SERVICE_SAVES). Every function resolves the plugin and the game, checks
  * the thread and the area, then reads the model. */

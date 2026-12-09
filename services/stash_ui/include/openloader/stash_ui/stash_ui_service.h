@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Stash UI service (OL_SERVICE_STASH_UI, id 1100, client v1.1).
 //
 // Serves <openloader/client/stash_ui.h> over the host's ol_stash_ui_backend:

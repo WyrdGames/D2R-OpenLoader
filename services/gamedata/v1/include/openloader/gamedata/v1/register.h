@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Registration entry points of the Open API v1 data service (internal: the
 // core's composition calls these; plugins see only the ol_data_api table).
 #pragma once

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: the driver side (the game's part) and the host backend table.
  * Each driver call raises the events a real host raises, in the same order,
  * then applies the outcome. */
