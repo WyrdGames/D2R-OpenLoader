@@ -1,0 +1,91 @@
+/*
+ * items_types.h — Shared types for the Items compatibility group.
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#ifndef OL_CR_ITEMS_TYPES_H
+#define OL_CR_ITEMS_TYPES_H
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ol::cr::items {
+
+struct PageUse {
+    uint64_t handle   = 0;
+    uint64_t revision = 0;
+    uint32_t w        = 0;
+    uint32_t h        = 0;
+    bool is_none() const { return handle == 0 && revision == 0 && w == 0 && h == 0; }
+};
+
+struct GridClaim {
+    uint64_t owner = 0;
+    uint64_t page  = 0;
+    void*    grid  = nullptr;
+    bool     set   = false;
+};
+
+struct ResolvedPage {
+    void*    player = nullptr;
+    uint32_t w      = 0;
+    uint32_t h      = 0;
+};
+
+struct ItemList {
+    void**   items = nullptr;
+    uint32_t count = 0;
+};
+
+struct ItemSettings {
+    bool show_ground_sockets;
+    bool display_item_levels;
+    bool item_stat_ranges;
+    bool maximum_sockets;
+};
+
+enum InvResult : uint32_t {
+    kSuccess          = 0,
+    kInvalidArgument  = 1,
+    kUnsupported      = 2,
+    kUnavailable      = 3,
+    kConflict         = 4,
+    kNotFound         = 5,
+    kBusy             = 6,
+    kOwnerInactive    = 7,
+    kOwnerMismatch    = 8,
+    kStaleHandle      = 9,
+    kCallbackFault    = 10,
+    kPolicyRejected   = 11,
+};
+
+enum GridClass : uint32_t {
+    kNative           = 0,
+    kBound            = 1,
+    kNativeWhileBound = 2,
+    kOrphan           = 3,
+};
+
+enum MoveKind : uint32_t {
+    kPageToCursor = 0,
+    kCursorToPage = 1,
+};
+
+enum PolicyDecision : uint32_t {
+    kAllow  = 0,
+    kReject = 1,
+};
+
+struct Contribution {
+    int32_t  region;
+    int32_t  position;
+    int32_t  anchor;
+    int32_t  fallback;
+    int32_t  priority;
+    int32_t  slot;
+    uint64_t sequence;
+    std::string text;
+};
+
+} // namespace ol::cr::items
+#endif
