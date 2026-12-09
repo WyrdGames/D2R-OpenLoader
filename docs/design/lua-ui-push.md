@@ -111,7 +111,7 @@ is the **last** record, so it ends exactly at `bodyLength`.
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | flags: `OL_LUA_POLICY_WHITELIST` 0x1, `_SIGNATURE_REQUIRED` 0x2, `_UI_PUSH` 0x4, `_HOT_RELOAD` 0x8, `_DISABLE` 0x10; other bits must be 0 (a client ignores unknown bits) |
+| 0 | 4 | flags: `OL_LUA_POLICY_WHITELIST` 0x1, `_SIGNATURE_REQUIRED` 0x2, `_UI_PUSH` 0x4, `_HOT_RELOAD` 0x8, `_DISABLE` 0x10; reserved bits: a sender MUST set them to 0; a receiver ignores bits it does not know (forward compatibility) |
 | 4 | 4 | maxModuleBytes: largest pushed module; 0 = `OL_NET_UI_MODULE_MAX` (262 144); a larger value is clamped to it |
 | 8 | 4 | maxTotalBytes: all pushed modules and constants together; 0 = `OL_NET_UI_TOTAL_MAX` (1 048 576); clamped the same way |
 | 12 | 4 | instructionBudget: Lua VM instructions per sandbox callback; 0 = the client's default; the client may lower it, never raise it above its own maximum |
@@ -193,9 +193,11 @@ all of these hold:
 - an `ADMIN_UNLOCK` record exists;
 - the client's clock is before `notAfter`.
 
-The client re-checks `notAfter` at every use. The v1 `checkScript` uses the same
-rule: v1.1 makes the v1 admin unlock actually reachable, because the key now
-travels in `SIGNING_KEY`.
+The client re-checks `notAfter` at every use. The v1 `checkScript` (net.h) uses
+the same rule: it answers OK for a script outside the list only when the unlock is
+honoured **and** its scope includes `OL_LUA_UNLOCK_LOCAL_SCRIPTS`. v1.1 makes the v1
+admin unlock actually reachable, because the key now travels in `SIGNING_KEY`. The
+`OL_POLICY_ADMIN_UNLOCK` flag alone never unlocks anything.
 
 ### 2.7 Local script admission (`checkLuaScript`)
 
@@ -279,8 +281,11 @@ The client keeps at most **one** update in flight per join.
    - `totalLength` within limits (§3.6);
    - `offset + dataLength ≤ totalLength`, in 64-bit arithmetic.
 2. A fragment with `offset = 0` starts a new update. Its `updateId` must be greater
-   than the last **completed** update's id; otherwise drop it as a replay. Starting
-   a new update discards any unfinished one.
+   than the last **admitted** update's id (§3.6); otherwise drop it as a replay.
+   Starting a new update discards any unfinished one. The replay mark starts at 0
+   for each join (each type 8 accept) and advances only when an update is
+   admitted: an update that is discarded during reassembly or refused by §3.6
+   does not advance it, so the server may resend the same `updateId`.
 3. Every next fragment must have the same `updateId`, op, flags, policyVersion,
    totalLength, name, sha256 and signature, and `offset` = bytes received so far:
    fragments are contiguous and in order. Anything else discards the update.
@@ -327,17 +332,24 @@ hold. Otherwise it drops the update, counts it and logs one line:
 1. `[server_policy] allow_ui_push = true`;
 2. the join is accepted and a policy is in effect with `OL_POLICY_CAP_UI_UPDATE`
    (bit 2) and a `LUA` record with `OL_LUA_POLICY_UI_PUSH`;
-3. for `MODULE` and `CONSTANTS`, either:
+3. for `MODULE` and `CONSTANTS` (pushed code and data), **always**:
+   `OL_UI_PUSH_SIGNED` (the push signature verified, §3.4) **and** Lua policy
+   state `TRUSTED` (the policy's `EXT_VERIFIED` signature is by a key pinned in
+   the user's `[server_policy] trusted_keys`). This applies §1's rule: running
+   pushed code is a permission, so it always needs trust. Then, additionally,
+   either:
    - **(a) listed:** (name, hex(sha256)) equals a type 16 script entry that has
-     `OL_SCRIPT_UI_SANDBOX` (0x2). This sets `OL_UI_PUSH_LISTED`. A listed entry is
-     only as trustworthy as the policy: when the `LUA` record also has
-     `SIGNATURE_REQUIRED`, (a) additionally needs `OL_UI_PUSH_SIGNED`; or
-   - **(b) unlocked:** `OL_UI_PUSH_SIGNED`, state `TRUSTED`, and an honoured unlock
-     with scope `OL_LUA_UNLOCK_UI_PUSH`;
+     `OL_SCRIPT_UI_SANDBOX` (0x2). This sets `OL_UI_PUSH_LISTED`; or
+   - **(b) unlocked:** an honoured unlock (§2.6) with scope
+     `OL_LUA_UNLOCK_UI_PUSH`.
+
+   An unsigned push, or any push under a policy that is only `UNVERIFIED` or
+   `VERIFIED`, is never admitted, whatever the list says. `SIGNATURE_REQUIRED`
+   adds nothing here (pushes always need it); it governs local scripts (§2.7);
 4. sizes:
    - `totalLength ≤` the `LUA` record's `maxModuleBytes` (after clamping) for
      `MODULE`;
-   - `≤ 65 536` for `CONSTANTS`;
+   - `≤ OL_NET_UI_MAX_CONSTANTS_BYTES` (65 536) for `CONSTANTS`;
    - all held modules and constants together after the update stay
      `≤ maxTotalBytes`;
 5. `MODULE` without `OL_NET_UI_FLAG_REPLACE` must not name a module already held.
@@ -485,10 +497,24 @@ offset 0, name `hud_main`, with the payload above. The push signature, over the
 00c0  207469746c65203d202248554422207d0a
 ```
 
-Expected result with the policy of §6.1 and `allow_ui_push = true`: `hud_main` is
-listed with `OL_SCRIPT_UI_SANDBOX` and the signature verifies, so the update is
-admitted with `OL_UI_PUSH_LISTED | OL_UI_PUSH_SIGNED`. Without
-`allow_ui_push`, it is dropped with one log line.
+Expected results with the policy of §6.1:
+
+- **Admitted** with `OL_UI_PUSH_LISTED | OL_UI_PUSH_SIGNED` when the user's
+  `OpenLoader.toml` has both settings below. The push signature verifies, the
+  policy state is `TRUSTED` (the key is pinned), and `hud_main` is listed with
+  `OL_SCRIPT_UI_SANDBOX`.
+
+  ```toml
+  [server_policy]
+  allow_ui_push = true
+  trusted_keys = [
+      "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+  ]
+  ```
+
+- **Dropped**, with one log line, when `trusted_keys` lacks the fingerprint (state
+  `VERIFIED` only), when `allow_ui_push` is not `true`, or when the 64 signature
+  bytes at offset 120 are zeroed (unsigned), even though `hud_main` is listed.
 
 ### 6.3 A detached local-script signature
 

@@ -222,7 +222,10 @@ typedef enum ol_wire_profile {
 #define OL_POLICY_VERIFIED      0x4u  /* the signature verified */
 #define OL_POLICY_KEY_TRUSTED   0x8u  /* the signing key is pinned in the local configuration */
 #define OL_POLICY_ADMIN_UNLOCK  0x10u /* the server admin unlocked scripts outside the list;
-                                         honoured only with VERIFIED and KEY_TRUSTED */
+                                         honoured only with EXT_VERIFIED (v1.1), KEY_TRUSTED
+                                         and an unexpired ADMIN_UNLOCK record whose scope
+                                         names what is unlocked; checkScript needs scope
+                                         OL_LUA_UNLOCK_LOCAL_SCRIPTS */
 
 /* Policy capabilities the server offers. */
 #define OL_POLICY_CAP_PLUGIN_CHANNEL (UINT64_C(1) << 0)
@@ -393,6 +396,7 @@ typedef struct ol_lua_policy {
 #define OL_NET_UI_PUSH_NAME_MAX     63u
 #define OL_NET_UI_MODULE_MAX        262144u  /* largest pushed module, bytes */
 #define OL_NET_UI_TOTAL_MAX         1048576u /* all pushed modules and constants, bytes */
+#define OL_NET_UI_MAX_CONSTANTS_BYTES 65536u /* largest CONSTANTS payload, bytes */
 #define OL_NET_UI_PUSH_SIG_CONTEXT  "openloader.uipush.v1" /* 20 bytes, no NUL */
 
 #define OL_NET_UI_OP_MODULE    1u /* payload: Lua 5.4 source text (never bytecode) */
@@ -470,7 +474,10 @@ typedef struct ol_net_api {
     ol_result (OL_CALL *enumPolicyScripts)(ol_plugin self, ol_policy_script* out, uint32_t capacity,
                                            uint32_t* outCount) OL_NOEXCEPT_TYPE;
     /* OL_OK when the policy allows (re)loading the script name with this
-     * SHA-256 (64 lowercase hex); OL_ERR_DENIED otherwise. */
+     * SHA-256 (64 lowercase hex): it is in the script list, or an honoured
+     * admin unlock (OL_POLICY_ADMIN_UNLOCK) has scope
+     * OL_LUA_UNLOCK_LOCAL_SCRIPTS (docs/design/lua-ui-push.md 2.6);
+     * OL_ERR_DENIED otherwise. */
     ol_result (OL_CALL *checkScript)(ol_plugin self, const char* name, const char* sha256) OL_NOEXCEPT_TYPE;
     /* OL_WIRE_PROFILE_*. Only the handshake selects it; values are never
      * clamped to fit a profile: a message that does not fit the selected

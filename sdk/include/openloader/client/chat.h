@@ -257,7 +257,8 @@ typedef enum ol_ws_endpoint_source {
     OL_WS_ENDPOINT_LOOPBACK = 3     /* url must name 127.0.0.0/8 or ::1 */
 } ol_ws_endpoint_source_t;
 
-#define OL_WS_FLAG_ALLOW_PLAINTEXT 0x1u /* allow ws:// (USER_CONFIG and LOOPBACK only); wss:// otherwise */
+#define OL_WS_FLAG_ALLOW_PLAINTEXT 0x1u /* allow ws:// for LOOPBACK only (OL_ERR_DENIED with any other
+                                           source); remote endpoints always use wss:// */
 #define OL_WS_FLAG_NO_AUTO_PING    0x2u
 
 typedef void (OL_CALL *ol_ws_open_fn)(ol_websocket socket, const char* subprotocol, void* userData) OL_NOEXCEPT_TYPE;

@@ -143,13 +143,14 @@ The WebSocket client follows **DC-1** by construction:
   - `USER_CONFIG`: a string the user put in the plugin's own config table, read by
     the core at `configKey`.
   - `SERVER`: a named entry of the joined server's `ENDPOINTS` record
-    ([lua-ui-push.md](lua-ui-push.md) §2.5). It closes when the join ends.
+    ([lua-ui-push.md](lua-ui-push.md) §2.4). It closes when the join ends.
   - `LOOPBACK`: 127.0.0.0/8 or ::1 only.
 - Any other URL is `OL_ERR_DENIED`, with one log line. There is no default
   endpoint, no game browser, no lobby list, no registry and no registration. Unlisted
   hosting sends nothing.
-- `wss://` is required except for `USER_CONFIG` or `LOOPBACK` with
-  `OL_WS_FLAG_ALLOW_PLAINTEXT`. Certificates are always verified with the system
+- `wss://` is required for every remote endpoint (`USER_CONFIG` and `SERVER`).
+  Plain `ws://` is allowed only for `LOOPBACK` with `OL_WS_FLAG_ALLOW_PLAINTEXT`;
+  the flag on any other source is `OL_ERR_DENIED`. Certificates are always verified with the system
   trust store, and no flag turns that off. Session-state headers and the handshake headers cannot
   be set.
 - Chat text leaves the machine only through the game's own chat path, when the
