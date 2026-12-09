@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 namespace openloader::runtime {
 
@@ -45,31 +46,114 @@ void copyStr(char* dst, size_t cap, std::string_view src) noexcept {
     dst[n] = '\0';
 }
 
-uint32_t siteFlags(HooksApiProvider* p, const SiteRecord& site) noexcept {
+// Inline patch span an engine writes at a raw hook address: a 14-byte absolute
+// jump rounded up. The whole span must stay clear of do-not-write ranges.
+constexpr size_t kRawHookPatchSpan = 16;
+
+// Overflow-safe: true when [address, address + length) lies in the hosted module.
+bool inModule(const HooksApiProvider* p, uintptr_t address, size_t length) noexcept {
+    const uintptr_t base = p->moduleBase();
+    const size_t size = p->moduleSize();
+    if (length > size || address < base) return false;
+    return (address - base) <= size - length;
+}
+
+// Every link at a site, however long the chain. The chain may grow between the
+// count and the copy, so the result is clamped to what the second call wrote.
+std::vector<internal::HookLinkInfo> chainOf(HooksApiProvider* p, std::string_view site) {
+    std::vector<internal::HookLinkInfo> links;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const size_t total = p->hooks().queryChain(site, nullptr, 0);
+        links.resize(total);
+        const size_t written = p->hooks().queryChain(site, links.data(), links.size());
+        if (written <= links.size()) {
+            links.resize(written);
+            return links;
+        }
+    }
+    return links; // still racing: what fits in the last buffer
+}
+
+// Finds a link on any known site. Caller holds p->mutex().
+bool findLinkUnlocked(HooksApiProvider* p, uint64_t id, internal::HookLinkInfo& out) {
+    for (const auto& site : p->sites()) {
+        for (const auto& info : chainOf(p, site.name)) {
+            if (info.id == id) {
+                out = info;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Output structs and arrays [api.h convention 1]: the caller's structSize
+// (element 0 for arrays) is the stride. Returns false when it is too small to
+// hold structSize itself.
+template <typename T>
+bool callerStride(const T* out, uint32_t& stride) noexcept {
+    stride = out->structSize;
+    return stride >= sizeof(uint32_t);
+}
+
+// Zero-fills one caller element, copies min(stride, sizeof(T)) bytes of `full`
+// and stores that byte count in the element's structSize.
+template <typename T>
+void writeOut(T* base, uint32_t stride, uint32_t index, const T& full) noexcept {
+    auto* dst = reinterpret_cast<unsigned char*>(base) + static_cast<size_t>(stride) * index;
+    const uint32_t n = stride < sizeof(T) ? stride : static_cast<uint32_t>(sizeof(T));
+    std::memset(dst, 0, stride);
+    std::memcpy(dst, &full, n);
+    std::memcpy(dst, &n, sizeof(uint32_t));
+}
+
+// Shared prologue of every enumerator: out may be NULL only when capacity is 0.
+template <typename T>
+ol_result enumPrologue(const T* out, uint32_t capacity, uint32_t& stride) noexcept {
+    stride = 0;
+    if (capacity == 0) return R(OL_OK);
+    if (!out) return R(OL_ERR_INVALID_ARG);
+    return callerStride(out, stride) ? R(OL_OK) : R(OL_ERR_BAD_STRUCT_SIZE);
+}
+
+uint32_t siteFlags(HooksApiProvider* p, const SiteRecord& site, size_t& linkCount) {
     uint32_t flags = OL_SITE_VERIFIED;
     for (const auto& r : p->replaced()) {
         if (r.site == site.name && r.module == site.module) flags |= OL_SITE_LOADER_REPLACED;
     }
     if (p->isDnwUnlocked(site.module.c_str(), site.name.c_str())) flags |= OL_SITE_DO_NOT_WRITE;
 
-    internal::HookLinkInfo links[16];
-    const size_t count = p->hooks().queryChain(site.name, links, 16);
-    for (size_t i = 0; i < count && i < 16; ++i) {
-        if (links[i].exclusive) flags |= OL_SITE_EXCLUSIVE_HELD;
-        if (links[i].placement == internal::HookPlacement::Replace) flags |= OL_SITE_REPLACE_HELD;
+    const auto links = chainOf(p, site.name);
+    for (const auto& link : links) {
+        if (link.exclusive) flags |= OL_SITE_EXCLUSIVE_HELD;
+        if (link.placement == internal::HookPlacement::Replace) flags |= OL_SITE_REPLACE_HELD;
     }
+    linkCount = links.size();
     return flags;
 }
 
-void fillSiteInfo(ol_hook_site_info* out, const SiteRecord& site, uint32_t flags, uint32_t linkCount) noexcept {
-    std::memset(out, 0, sizeof(*out));
-    out->structSize = sizeof(ol_hook_site_info);
-    out->kind = static_cast<uint32_t>(site.kind);
-    out->flags = flags;
-    out->linkCount = linkCount;
-    copyStr(out->name, sizeof(out->name), site.name);
-    copyStr(out->section, sizeof(out->section), site.section);
-    copyStr(out->module, sizeof(out->module), site.module);
+ol_hook_site_info makeSiteInfo(HooksApiProvider* p, const SiteRecord& site) {
+    size_t linkCount = 0;
+    const uint32_t flags = siteFlags(p, site, linkCount);
+    ol_hook_site_info info{};
+    info.structSize = sizeof(ol_hook_site_info);
+    info.kind = static_cast<uint32_t>(site.kind);
+    info.flags = flags;
+    info.linkCount = static_cast<uint32_t>(linkCount);
+    copyStr(info.name, sizeof(info.name), site.name);
+    copyStr(info.section, sizeof(info.section), site.section);
+    copyStr(info.module, sizeof(info.module), site.module);
+    return info;
+}
+
+ol_module_info makeModuleInfo(const ModuleRecord& m) noexcept {
+    ol_module_info info{};
+    info.structSize = sizeof(ol_module_info);
+    info.flags = m.flags;
+    info.size = m.size;
+    info.siteCount = m.siteCount;
+    copyStr(info.name, sizeof(info.name), m.name);
+    return info;
 }
 
 // ---- ol_hooks_api function implementations ---------------------------------
@@ -78,6 +162,8 @@ ol_result OL_CALL hooks_install(ol_plugin self, const ol_hook_desc* desc, ol_hoo
     auto* p = prov();
     if (!p || !desc || !outLink) return R(OL_ERR_INVALID_ARG);
     outLink->value = 0;
+    // A null plugin token would alias kCoreOwner and grant core-link rights.
+    if (self.value == internal::kCoreOwner) return R(OL_ERR_INVALID_ARG);
     if (desc->structSize < OL_HOOK_DESC_V1_SIZE) return R(OL_ERR_BAD_STRUCT_SIZE);
     if (!desc->site || !desc->detour) return R(OL_ERR_INVALID_ARG);
     if (desc->placement > OL_HOOK_REPLACE) return R(OL_ERR_INVALID_ARG);
@@ -105,10 +191,25 @@ ol_result OL_CALL hooks_install(ol_plugin self, const ol_hook_desc* desc, ol_hoo
     return mapHookStatus(status);
 }
 
-ol_result OL_CALL hooks_remove(ol_plugin /*self*/, ol_hook link, uint32_t timeoutMs) OL_NOEXCEPT {
+// Looks up a link the caller may act on. OL_ERR_STALE_HANDLE when no known
+// site holds it, OL_ERR_DENIED when another plugin, the core or the host owns it.
+ol_result ownedLink(HooksApiProvider* p, ol_plugin self, ol_hook link, internal::HookLinkInfo& out) {
+    if (link.value == 0 || self.value == internal::kCoreOwner) return R(OL_ERR_INVALID_ARG);
+    std::lock_guard lock(p->mutex());
+    if (!findLinkUnlocked(p, link.value, out)) return R(OL_ERR_STALE_HANDLE);
+    return out.owner == self.value ? R(OL_OK) : R(OL_ERR_DENIED);
+}
+
+ol_result OL_CALL hooks_remove(ol_plugin self, ol_hook link, uint32_t timeoutMs) OL_NOEXCEPT {
     auto* p = prov();
     if (!p) return R(OL_ERR_INTERNAL);
-    if (link.value == 0) return R(OL_ERR_INVALID_ARG);
+    try {
+        internal::HookLinkInfo info;
+        const ol_result r = ownedLink(p, self, link, info);
+        if (OL_FAILED(r)) return r;
+    } catch (...) {
+        return R(OL_ERR_INTERNAL);
+    }
     return mapHookStatus(p->hooks().remove(link.value, std::chrono::milliseconds(timeoutMs)));
 }
 
@@ -116,16 +217,20 @@ ol_result OL_CALL hooks_getSite(ol_plugin /*self*/, const char* module, const ch
                                 ol_hook_site_info* out) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !site || !out) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (!callerStride(out, stride)) return R(OL_ERR_BAD_STRUCT_SIZE);
     if (!moduleIsHosted(module)) return R(OL_ERR_NOT_FOUND);
 
-    std::lock_guard lock(p->mutex());
-    for (const auto& s : p->sites()) {
-        if (s.name == site) {
-            const uint32_t f = siteFlags(p, s);
-            const size_t count = p->hooks().queryChain(s.name, nullptr, 0);
-            fillSiteInfo(out, s, f, static_cast<uint32_t>(count));
-            return R(OL_OK);
+    try {
+        std::lock_guard lock(p->mutex());
+        for (const auto& s : p->sites()) {
+            if (s.name == site) {
+                writeOut(out, stride, 0, makeSiteInfo(p, s));
+                return R(OL_OK);
+            }
         }
+    } catch (...) {
+        return R(OL_ERR_INTERNAL);
     }
     return R(OL_ERR_NOT_FOUND);
 }
@@ -134,16 +239,18 @@ ol_result OL_CALL hooks_enumSites(ol_plugin /*self*/, const char* module, ol_hoo
                                    uint32_t capacity, uint32_t* outCount) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !outCount) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (const ol_result r = enumPrologue(out, capacity, stride); OL_FAILED(r)) return r;
     if (!moduleIsHosted(module)) { *outCount = 0; return R(OL_OK); }
 
-    std::lock_guard lock(p->mutex());
-    const auto& sites = p->sites();
-    *outCount = static_cast<uint32_t>(sites.size());
-    const uint32_t n = capacity < *outCount ? capacity : *outCount;
-    for (uint32_t i = 0; i < n && out; ++i) {
-        const uint32_t f = siteFlags(p, sites[i]);
-        const size_t count = p->hooks().queryChain(sites[i].name, nullptr, 0);
-        fillSiteInfo(&out[i], sites[i], f, static_cast<uint32_t>(count));
+    try {
+        std::lock_guard lock(p->mutex());
+        const auto& sites = p->sites();
+        *outCount = static_cast<uint32_t>(sites.size());
+        const uint32_t n = std::min(capacity, *outCount);
+        for (uint32_t i = 0; i < n; ++i) writeOut(out, stride, i, makeSiteInfo(p, sites[i]));
+    } catch (...) {
+        return R(OL_ERR_INTERNAL);
     }
     return *outCount > capacity ? R(OL_ERR_BUFFER_TOO_SMALL) : R(OL_OK);
 }
@@ -153,86 +260,83 @@ ol_result OL_CALL hooks_queryChain(ol_plugin /*self*/, const char* module, const
                                     uint32_t* outCount) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !site || !outCount) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (const ol_result r = enumPrologue(out, capacity, stride); OL_FAILED(r)) return r;
     if (!moduleIsHosted(module)) { *outCount = 0; return R(OL_OK); }
 
-    internal::HookLinkInfo scratch[64];
-    const size_t total = p->hooks().queryChain(site, scratch, 64);
-    *outCount = static_cast<uint32_t>(total);
-    const uint32_t n = capacity < *outCount ? capacity : *outCount;
-    for (uint32_t i = 0; i < n && out; ++i) {
-        std::memset(&out[i], 0, sizeof(out[i]));
-        out[i].structSize = sizeof(ol_hook_link_info);
-        out[i].placement = static_cast<uint32_t>(scratch[i].placement);
-        out[i].link.value = scratch[i].id;
-        out[i].owner.value = scratch[i].owner;
-        out[i].priority = scratch[i].priority;
-        out[i].flags = scratch[i].exclusive ? OL_LINK_EXCLUSIVE : 0u;
-        if (scratch[i].owner == internal::kCoreOwner) {
-            out[i].flags |= OL_LINK_CORE_OWNED;
-            copyStr(out[i].ownerId, sizeof(out[i].ownerId), "core");
-        } else {
-            copyStr(out[i].ownerId, sizeof(out[i].ownerId),
-                    std::string_view(scratch[i].ownerName.data()));
+    try {
+        const auto links = chainOf(p, site);
+        *outCount = static_cast<uint32_t>(links.size());
+        const uint32_t n = std::min(capacity, *outCount);
+        for (uint32_t i = 0; i < n; ++i) {
+            const auto& l = links[i];
+            ol_hook_link_info info{};
+            info.structSize = sizeof(ol_hook_link_info);
+            info.placement = static_cast<uint32_t>(l.placement);
+            info.link.value = l.id;
+            info.owner.value = l.owner;
+            info.priority = l.priority;
+            info.flags = l.exclusive ? OL_LINK_EXCLUSIVE : 0u;
+            if (l.owner == internal::kCoreOwner) {
+                info.flags |= OL_LINK_CORE_OWNED;
+                copyStr(info.ownerId, sizeof(info.ownerId), "core");
+            } else {
+                const auto& name = l.ownerName;
+                copyStr(info.ownerId, sizeof(info.ownerId),
+                        std::string_view(name.data(), strnlen(name.data(), name.size())));
+            }
+            info.inFlight = static_cast<uint32_t>(l.inFlight);
+            writeOut(out, stride, i, info);
         }
-        out[i].inFlight = static_cast<uint32_t>(scratch[i].inFlight);
+    } catch (...) {
+        return R(OL_ERR_INTERNAL);
     }
     return *outCount > capacity ? R(OL_ERR_BUFFER_TOO_SMALL) : R(OL_OK);
 }
 
-ol_result OL_CALL hooks_getInFlight(ol_plugin /*self*/, ol_hook link, uint32_t* outCount) OL_NOEXCEPT {
+ol_result OL_CALL hooks_getInFlight(ol_plugin self, ol_hook link, uint32_t* outCount) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !outCount) return R(OL_ERR_INVALID_ARG);
-    if (link.value == 0) return R(OL_ERR_INVALID_ARG);
     *outCount = 0;
-
-    std::lock_guard lock(p->mutex());
-    for (const auto& site : p->sites()) {
-        internal::HookLinkInfo infos[64];
-        const size_t n = p->hooks().queryChain(site.name, infos, 64);
-        for (size_t i = 0; i < n; ++i) {
-            if (infos[i].id == link.value) {
-                *outCount = static_cast<uint32_t>(infos[i].inFlight);
-                return R(OL_OK);
-            }
-        }
+    try {
+        internal::HookLinkInfo info;
+        const ol_result r = ownedLink(p, self, link, info);
+        if (OL_FAILED(r)) return r;
+        *outCount = static_cast<uint32_t>(info.inFlight);
+    } catch (...) {
+        return R(OL_ERR_INTERNAL);
     }
-    return R(OL_ERR_STALE_HANDLE);
+    return R(OL_OK);
 }
 
 ol_result OL_CALL hooks_waitIdle(ol_plugin self, ol_hook link, uint32_t timeoutMs) OL_NOEXCEPT {
     auto* p = prov();
     if (!p) return R(OL_ERR_INTERNAL);
-    if (link.value == 0) return R(OL_ERR_INVALID_ARG);
+    if (link.value == 0 || self.value == internal::kCoreOwner) return R(OL_ERR_INVALID_ARG);
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    while (std::chrono::steady_clock::now() < deadline) {
+    for (;;) {
         uint32_t count = 0;
         const ol_result r = hooks_getInFlight(self, link, &count);
-        if (r == R(OL_ERR_STALE_HANDLE)) return R(OL_ERR_STALE_HANDLE);
         if (OL_FAILED(r)) return r;
         if (count == 0) return R(OL_OK);
+        if (std::chrono::steady_clock::now() >= deadline) return R(OL_ERR_TIMEOUT);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    return R(OL_ERR_TIMEOUT);
 }
 
 ol_result OL_CALL hooks_enumModules(ol_plugin /*self*/, ol_module_info* out, uint32_t capacity,
                                      uint32_t* outCount) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !outCount) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (const ol_result r = enumPrologue(out, capacity, stride); OL_FAILED(r)) return r;
 
     std::lock_guard lock(p->mutex());
     const auto& modules = p->modules();
     *outCount = static_cast<uint32_t>(modules.size());
-    const uint32_t n = capacity < *outCount ? capacity : *outCount;
-    for (uint32_t i = 0; i < n && out; ++i) {
-        std::memset(&out[i], 0, sizeof(out[i]));
-        out[i].structSize = sizeof(ol_module_info);
-        out[i].flags = modules[i].flags;
-        out[i].size = modules[i].size;
-        out[i].siteCount = modules[i].siteCount;
-        copyStr(out[i].name, sizeof(out[i].name), modules[i].name);
-    }
+    const uint32_t n = std::min(capacity, *outCount);
+    for (uint32_t i = 0; i < n; ++i) writeOut(out, stride, i, makeModuleInfo(modules[i]));
     return *outCount > capacity ? R(OL_ERR_BUFFER_TOO_SMALL) : R(OL_OK);
 }
 
@@ -240,18 +344,15 @@ ol_result OL_CALL hooks_getModule(ol_plugin /*self*/, const char* module,
                                    ol_module_info* out) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !out) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (!callerStride(out, stride)) return R(OL_ERR_BAD_STRUCT_SIZE);
 
     std::lock_guard lock(p->mutex());
     const bool hosted = moduleIsHosted(module);
     for (const auto& m : p->modules()) {
         if ((hosted && (m.flags & OL_MODULE_HOSTED_IMAGE)) ||
             (!hosted && m.name == module)) {
-            std::memset(out, 0, sizeof(*out));
-            out->structSize = sizeof(ol_module_info);
-            out->flags = m.flags;
-            out->size = m.size;
-            out->siteCount = m.siteCount;
-            copyStr(out->name, sizeof(out->name), m.name);
+            writeOut(out, stride, 0, makeModuleInfo(m));
             return R(OL_OK);
         }
     }
@@ -262,19 +363,22 @@ ol_result OL_CALL hooks_enumReplaced(ol_plugin /*self*/, ol_replaced_site* out, 
                                       uint32_t* outCount) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !outCount) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (const ol_result r = enumPrologue(out, capacity, stride); OL_FAILED(r)) return r;
 
     std::lock_guard lock(p->mutex());
     const auto& replaced = p->replaced();
     *outCount = static_cast<uint32_t>(replaced.size());
-    const uint32_t n = capacity < *outCount ? capacity : *outCount;
-    for (uint32_t i = 0; i < n && out; ++i) {
-        std::memset(&out[i], 0, sizeof(out[i]));
-        out[i].structSize = sizeof(ol_replaced_site);
-        out[i].flags = replaced[i].flags;
-        copyStr(out[i].site, sizeof(out[i].site), replaced[i].site);
-        copyStr(out[i].module, sizeof(out[i].module), replaced[i].module);
-        copyStr(out[i].owner, sizeof(out[i].owner), replaced[i].owner);
-        copyStr(out[i].reason, sizeof(out[i].reason), replaced[i].reason);
+    const uint32_t n = std::min(capacity, *outCount);
+    for (uint32_t i = 0; i < n; ++i) {
+        ol_replaced_site info{};
+        info.structSize = sizeof(ol_replaced_site);
+        info.flags = replaced[i].flags;
+        copyStr(info.site, sizeof(info.site), replaced[i].site);
+        copyStr(info.module, sizeof(info.module), replaced[i].module);
+        copyStr(info.owner, sizeof(info.owner), replaced[i].owner);
+        copyStr(info.reason, sizeof(info.reason), replaced[i].reason);
+        writeOut(out, stride, i, info);
     }
     return *outCount > capacity ? R(OL_ERR_BUFFER_TOO_SMALL) : R(OL_OK);
 }
@@ -283,18 +387,21 @@ ol_result OL_CALL hooks_enumDoNotWrite(ol_plugin /*self*/, ol_dnw_entry* out, ui
                                         uint32_t* outCount) OL_NOEXCEPT {
     auto* p = prov();
     if (!p || !outCount) return R(OL_ERR_INVALID_ARG);
+    uint32_t stride = 0;
+    if (const ol_result r = enumPrologue(out, capacity, stride); OL_FAILED(r)) return r;
 
     std::lock_guard lock(p->mutex());
     const auto& dnw = p->dnwEntries();
     *outCount = static_cast<uint32_t>(dnw.size());
-    const uint32_t n = capacity < *outCount ? capacity : *outCount;
-    for (uint32_t i = 0; i < n && out; ++i) {
-        std::memset(&out[i], 0, sizeof(out[i]));
-        out[i].structSize = sizeof(ol_dnw_entry);
-        out[i].reason = dnw[i].reason;
-        copyStr(out[i].name, sizeof(out[i].name), dnw[i].name);
-        copyStr(out[i].module, sizeof(out[i].module), dnw[i].module);
-        copyStr(out[i].owner, sizeof(out[i].owner), dnw[i].owner);
+    const uint32_t n = std::min(capacity, *outCount);
+    for (uint32_t i = 0; i < n; ++i) {
+        ol_dnw_entry info{};
+        info.structSize = sizeof(ol_dnw_entry);
+        info.reason = dnw[i].reason;
+        copyStr(info.name, sizeof(info.name), dnw[i].name);
+        copyStr(info.module, sizeof(info.module), dnw[i].module);
+        copyStr(info.owner, sizeof(info.owner), dnw[i].owner);
+        writeOut(out, stride, i, info);
     }
     return *outCount > capacity ? R(OL_ERR_BUFFER_TOO_SMALL) : R(OL_OK);
 }
@@ -334,9 +441,7 @@ ol_result OL_CALL research_checkWritable(ol_plugin /*self*/, uintptr_t address, 
     auto* p = prov();
     if (!p) return R(OL_ERR_INTERNAL);
     if (length == 0) return R(OL_ERR_INVALID_ARG);
-    const uintptr_t base = p->moduleBase();
-    const size_t size = p->moduleSize();
-    if (address < base || address + length > base + size) return R(OL_ERR_INVALID_ARG);
+    if (!inModule(p, address, length)) return R(OL_ERR_INVALID_ARG);
     return p->isDnwAddress(address, length) ? R(OL_ERR_DENIED) : R(OL_OK);
 }
 
@@ -345,6 +450,7 @@ ol_result OL_CALL research_readMemory(ol_plugin /*self*/, uintptr_t address, voi
     auto* p = prov();
     if (!p || !buffer) return R(OL_ERR_INVALID_ARG);
     if (length == 0) return R(OL_OK);
+    if (!inModule(p, address, length)) return R(OL_ERR_INVALID_ARG);
     auto* backend = p->memBackend();
     if (!backend) return R(OL_ERR_UNSUPPORTED);
     return backend->readMemory(address, buffer, length);
@@ -355,7 +461,9 @@ ol_result OL_CALL research_writeMemory(ol_plugin self, uintptr_t address, const 
     auto* p = prov();
     if (!p || !data || !outPatch) return R(OL_ERR_INVALID_ARG);
     outPatch->value = 0;
+    if (self.value == internal::kCoreOwner) return R(OL_ERR_INVALID_ARG);
     if (length == 0) return R(OL_ERR_INVALID_ARG);
+    if (!inModule(p, address, length)) return R(OL_ERR_INVALID_ARG);
     if (p->isDnwAddress(address, length)) return R(OL_ERR_DENIED);
     auto* backend = p->memBackend();
     if (!backend) return R(OL_ERR_UNSUPPORTED);
@@ -365,7 +473,7 @@ ol_result OL_CALL research_writeMemory(ol_plugin self, uintptr_t address, const 
 ol_result OL_CALL research_revertWrite(ol_plugin self, ol_research_patch patch) OL_NOEXCEPT {
     auto* p = prov();
     if (!p) return R(OL_ERR_INTERNAL);
-    if (patch.value == 0) return R(OL_ERR_INVALID_ARG);
+    if (patch.value == 0 || self.value == internal::kCoreOwner) return R(OL_ERR_INVALID_ARG);
     auto* backend = p->memBackend();
     if (!backend) return R(OL_ERR_UNSUPPORTED);
     return backend->revertWrite(self.value, patch.value);
@@ -376,14 +484,20 @@ ol_result OL_CALL research_installRawHook(ol_plugin self, const ol_raw_hook_desc
     auto* p = prov();
     if (!p || !desc || !outLink) return R(OL_ERR_INVALID_ARG);
     outLink->value = 0;
+    if (self.value == internal::kCoreOwner) return R(OL_ERR_INVALID_ARG);
     if (desc->structSize < OL_RAW_HOOK_DESC_V1_SIZE) return R(OL_ERR_BAD_STRUCT_SIZE);
     if (!desc->detour) return R(OL_ERR_INVALID_ARG);
+    if (desc->placement > OL_HOOK_REPLACE) return R(OL_ERR_INVALID_ARG);
+    if (desc->placement != OL_HOOK_REPLACE && !desc->nextSlot) return R(OL_ERR_INVALID_ARG);
     if (!moduleIsHosted(desc->module)) return R(OL_ERR_NOT_FOUND);
 
-    const uintptr_t base = p->moduleBase();
-    const uintptr_t address = base + desc->offset;
-    if (address < base || address >= base + p->moduleSize()) return R(OL_ERR_INVALID_ARG);
-    if (p->isDnwAddress(address, 1)) return R(OL_ERR_DENIED);
+    const size_t size = p->moduleSize();
+    if (desc->offset >= size) return R(OL_ERR_INVALID_ARG);
+    const uintptr_t address = p->moduleBase() + static_cast<uintptr_t>(desc->offset);
+    // The inline patch covers the whole span, clipped at the module end.
+    const size_t remaining = size - static_cast<size_t>(desc->offset);
+    const size_t span = std::min(kRawHookPatchSpan, remaining);
+    if (p->isDnwAddress(address, span)) return R(OL_ERR_DENIED);
 
     auto* backend = p->memBackend();
     if (!backend) return R(OL_ERR_UNSUPPORTED);
@@ -447,7 +561,11 @@ bool HooksApiProvider::isDnw(const char* module, const char* site) const noexcep
 bool HooksApiProvider::isDnwAddress(uintptr_t address, size_t length) const noexcept {
     std::lock_guard lock(mutex_);
     for (const auto& site : sites_) {
-        if (site.address < address + length && address < site.address + site.length) {
+        if (site.length == 0 || length == 0) continue;
+        // Overflow-safe overlap of [address, +length) and [site.address, +site.length).
+        const bool overlaps = address <= site.address ? (site.address - address) < length
+                                                      : (address - site.address) < site.length;
+        if (overlaps) {
             if (isDnwUnlocked(site.module.c_str(), site.name.c_str())) return true;
         }
     }

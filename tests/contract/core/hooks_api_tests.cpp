@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -342,6 +343,7 @@ void testRemoveStale() {
 void testGetSiteBasic() {
     Env e;
     ol_hook_site_info info{};
+    info.structSize = sizeof(info);
     CHECK(e.hooks().getSite(e.self(), nullptr, "add", &info) == OL_OK);
     CHECK(std::string(info.name) == "add");
     CHECK(std::string(info.section) == "core");
@@ -356,6 +358,7 @@ void testGetSiteFlags() {
     e.provider->addDnwEntry({"call", "", "host", OL_DNW_HOST_OWNED});
 
     ol_hook_site_info info{};
+    info.structSize = sizeof(info);
     CHECK(e.hooks().getSite(e.self(), nullptr, "add", &info) == OL_OK);
     CHECK((info.flags & OL_SITE_LOADER_REPLACED) != 0);
     CHECK((info.flags & OL_SITE_DO_NOT_WRITE) == 0);
@@ -368,12 +371,14 @@ void testGetSiteFlags() {
 void testGetSiteNotFound() {
     Env e;
     ol_hook_site_info info{};
+    info.structSize = sizeof(info);
     CHECK(e.hooks().getSite(e.self(), nullptr, "missing", &info) == OL_ERR_NOT_FOUND);
 }
 
 void testEnumSitesBasic() {
     Env e;
     ol_hook_site_info sites[8]{};
+    sites[0].structSize = sizeof(sites[0]);
     uint32_t count = 0;
     CHECK(e.hooks().enumSites(e.self(), nullptr, sites, 8, &count) == OL_OK);
     CHECK(count == 3);
@@ -387,6 +392,7 @@ void testEnumSitesBasic() {
 void testEnumSitesCapacity() {
     Env e;
     ol_hook_site_info sites[2]{};
+    sites[0].structSize = sizeof(sites[0]);
     uint32_t count = 0;
     CHECK(e.hooks().enumSites(e.self(), nullptr, sites, 2, &count) == OL_ERR_BUFFER_TOO_SMALL);
     CHECK(count == 3);
@@ -408,6 +414,7 @@ void testQueryChainBasic() {
     CHECK(e.hooks().install(e.self(), &desc, &link2) == OL_OK);
 
     ol_hook_link_info chain[8]{};
+    chain[0].structSize = sizeof(chain[0]);
     uint32_t count = 0;
     CHECK(e.hooks().queryChain(e.self(), nullptr, "add", chain, 8, &count) == OL_OK);
     CHECK(count == 2);
@@ -417,6 +424,7 @@ void testQueryChainBasic() {
 void testQueryChainEmpty() {
     Env e;
     ol_hook_link_info chain[2]{};
+    chain[0].structSize = sizeof(chain[0]);
     uint32_t count = 99;
     CHECK(e.hooks().queryChain(e.self(), nullptr, "add", chain, 2, &count) == OL_OK);
     CHECK(count == 0);
@@ -448,6 +456,7 @@ void testWaitIdleImmediate() {
 void testEnumModulesBasic() {
     Env e;
     ol_module_info modules[4]{};
+    modules[0].structSize = sizeof(modules[0]);
     uint32_t count = 0;
     CHECK(e.hooks().enumModules(e.self(), modules, 4, &count) == OL_OK);
     CHECK(count == 1);
@@ -461,6 +470,7 @@ void testEnumModulesBasic() {
 void testGetModuleHosted() {
     Env e;
     ol_module_info info{};
+    info.structSize = sizeof(info);
     CHECK(e.hooks().getModule(e.self(), nullptr, &info) == OL_OK);
     CHECK((info.flags & OL_MODULE_HOSTED_IMAGE) != 0);
     CHECK(e.hooks().getModule(e.self(), "", &info) == OL_OK);
@@ -470,6 +480,7 @@ void testGetModuleHosted() {
 void testGetModuleNotFound() {
     Env e;
     ol_module_info info{};
+    info.structSize = sizeof(info);
     CHECK(e.hooks().getModule(e.self(), "nonexistent", &info) == OL_ERR_NOT_FOUND);
 }
 
@@ -478,6 +489,7 @@ void testEnumReplacedBasic() {
     e.provider->addReplacedSite({"add", "", "core", "guard hook for compatibility", OL_LINK_CORE_OWNED});
 
     ol_replaced_site sites[4]{};
+    sites[0].structSize = sizeof(sites[0]);
     uint32_t count = 0;
     CHECK(e.hooks().enumReplaced(e.self(), sites, 4, &count) == OL_OK);
     CHECK(count == 1);
@@ -494,6 +506,7 @@ void testEnumDoNotWriteBasic() {
     e.provider->addDnwEntry({"slot", "", "core", OL_DNW_INTEGRITY});
 
     ol_dnw_entry entries[8]{};
+    entries[0].structSize = sizeof(entries[0]);
     uint32_t count = 0;
     CHECK(e.hooks().enumDoNotWrite(e.self(), entries, 8, &count) == OL_OK);
     CHECK(count == 2);
@@ -635,6 +648,243 @@ void testInstallRawHookOutOfBounds() {
     CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_ERR_INVALID_ARG);
 }
 
+// ---- Review regressions ------------------------------------------------------
+
+ol_hook_desc beforeDesc(const char* site, void** nextSlot) {
+    ol_hook_desc desc{};
+    desc.structSize = OL_HOOK_DESC_V1_SIZE;
+    desc.placement = OL_HOOK_BEFORE;
+    desc.site = site;
+    desc.detour = reinterpret_cast<ol_proc_fn>(0xDEAD);
+    desc.nextSlot = nextSlot;
+    return desc;
+}
+
+// More links than any fixed scratch buffer: queryChain, getInFlight and
+// getSite must stay in bounds (ASan) and report every link.
+void testLongChain() {
+    Env e;
+    constexpr uint32_t kLinks = 200;
+    for (uint32_t i = 0; i < kLinks; ++i) {
+        e.hookSvc.hooks.push_back({"add", HookPlacement::Before, static_cast<int32_t>(i), i == kLinks - 1,
+                                   42, 1000 + i, i});
+    }
+    std::vector<ol_hook_link_info> chain(kLinks + 8);
+    chain[0].structSize = sizeof(ol_hook_link_info);
+    uint32_t count = 0;
+    CHECK(e.hooks().queryChain(e.self(), nullptr, "add", chain.data(), static_cast<uint32_t>(chain.size()),
+                               &count) == OL_OK);
+    CHECK(count == kLinks);
+    CHECK(chain[kLinks - 1].link.value == 1000 + kLinks - 1);
+    CHECK(chain[kLinks - 1].inFlight == kLinks - 1);
+
+    // Capacity below the total: BUFFER_TOO_SMALL, nothing written past capacity.
+    std::vector<ol_hook_link_info> small(70);
+    small[0].structSize = sizeof(ol_hook_link_info);
+    small[69].priority = 12345;
+    CHECK(e.hooks().queryChain(e.self(), nullptr, "add", small.data(), 69, &count) == OL_ERR_BUFFER_TOO_SMALL);
+    CHECK(count == kLinks);
+    CHECK(small[68].link.value == 1000 + 68);
+    CHECK(small[69].priority == 12345);
+
+    // A link past index 64 is still found.
+    uint32_t inFlight = 0;
+    CHECK(e.hooks().getInFlight(e.self(), ol_hook{1000 + 150}, &inFlight) == OL_OK);
+    CHECK(inFlight == 150);
+
+    ol_hook_site_info info{};
+    info.structSize = sizeof(info);
+    CHECK(e.hooks().getSite(e.self(), nullptr, "add", &info) == OL_OK);
+    CHECK(info.linkCount == kLinks);
+    CHECK((info.flags & OL_SITE_EXCLUSIVE_HELD) != 0);
+}
+
+// A plugin acts only on its own links; core links (owner 0) are off limits.
+void testLinkOwnership() {
+    Env e;
+    void* nextSlot = nullptr;
+    ol_hook_desc desc = beforeDesc("add", &nextSlot);
+    ol_hook mine{};
+    CHECK(e.hooks().install(e.self(), &desc, &mine) == OL_OK);
+    e.hookSvc.hooks.push_back({"call", HookPlacement::Before, 0, false, kCoreOwner, 500, 0});
+
+    const ol_plugin other{77};
+    uint32_t inFlight = 0;
+    CHECK(e.hooks().remove(other, mine, 100) == OL_ERR_DENIED);
+    CHECK(e.hooks().getInFlight(other, mine, &inFlight) == OL_ERR_DENIED);
+    CHECK(e.hooks().waitIdle(other, mine, 10) == OL_ERR_DENIED);
+    CHECK(e.hookSvc.hooks.size() == 2);
+
+    const ol_hook core{500};
+    CHECK(e.hooks().remove(e.self(), core, 100) == OL_ERR_DENIED);
+    CHECK(e.hooks().getInFlight(e.self(), core, &inFlight) == OL_ERR_DENIED);
+    CHECK(e.hookSvc.hooks.size() == 2);
+
+    // A null token never acts as the core.
+    const ol_plugin nullSelf{0};
+    CHECK(e.hooks().remove(nullSelf, core, 100) == OL_ERR_INVALID_ARG);
+    CHECK(e.hooks().install(nullSelf, &desc, &mine) == OL_ERR_INVALID_ARG);
+    CHECK(mine.value == 0);
+    CHECK(e.hookSvc.hooks.size() == 2);
+
+    ol_hook own{e.hookSvc.hooks[0].id};
+    CHECK(e.hooks().remove(e.self(), own, 100) == OL_OK);
+    CHECK(e.hookSvc.hooks.size() == 1);
+}
+
+// A caller compiled against an older, smaller struct: stride and copy follow
+// its structSize; nothing past it is written.
+void testSmallStructSize() {
+    Env e;
+    struct SmallSite {
+        uint32_t structSize;
+        uint32_t kind;
+        uint32_t flags;
+        uint32_t linkCount;
+    };
+    constexpr uint32_t kSmall = sizeof(SmallSite);
+    // Exactly-sized heap buffer so ASan catches any write past 3 small elements.
+    auto raw = std::make_unique<unsigned char[]>(kSmall * 3);
+    std::memset(raw.get(), 0xCC, kSmall * 3);
+    std::memcpy(raw.get(), &kSmall, sizeof(kSmall));
+    auto* out = reinterpret_cast<ol_hook_site_info*>(raw.get());
+    uint32_t count = 0;
+    CHECK(e.hooks().enumSites(e.self(), nullptr, out, 3, &count) == OL_OK);
+    CHECK(count == 3);
+    for (uint32_t i = 0; i < 3; ++i) {
+        SmallSite s{};
+        std::memcpy(&s, raw.get() + kSmall * i, kSmall);
+        CHECK(s.structSize == kSmall);
+        CHECK((s.flags & OL_SITE_VERIFIED) != 0);
+    }
+
+    auto one = std::make_unique<unsigned char[]>(kSmall);
+    std::memcpy(one.get(), &kSmall, sizeof(kSmall));
+    CHECK(e.hooks().getSite(e.self(), nullptr, "add", reinterpret_cast<ol_hook_site_info*>(one.get())) == OL_OK);
+    SmallSite s{};
+    std::memcpy(&s, one.get(), kSmall);
+    CHECK(s.structSize == kSmall);
+    CHECK(s.kind == OL_SITE_FUNCTION);
+
+    // 8-byte module info prefix: structSize and flags only.
+    constexpr uint32_t kTiny = 8;
+    auto mod = std::make_unique<unsigned char[]>(kTiny);
+    std::memcpy(mod.get(), &kTiny, sizeof(kTiny));
+    CHECK(e.hooks().getModule(e.self(), nullptr, reinterpret_cast<ol_module_info*>(mod.get())) == OL_OK);
+    CHECK(e.hooks().enumModules(e.self(), reinterpret_cast<ol_module_info*>(mod.get()), 1, &count) == OL_OK);
+    uint32_t written = 0, flags = 0;
+    std::memcpy(&written, mod.get(), 4);
+    std::memcpy(&flags, mod.get() + 4, 4);
+    CHECK(written == kTiny);
+    CHECK((flags & OL_MODULE_HOSTED_IMAGE) != 0);
+
+    // A larger caller struct: zero-filled tail, structSize = what the core wrote.
+    struct Bigger {
+        ol_dnw_entry entry;
+        uint32_t tail;
+    };
+    e.provider->addDnwEntry({"call", "", "host", OL_DNW_HOST_OWNED});
+    Bigger big[2];
+    std::memset(big, 0xCC, sizeof(big));
+    big[0].entry.structSize = sizeof(Bigger);
+    CHECK(e.hooks().enumDoNotWrite(e.self(), &big[0].entry, 2, &count) == OL_OK);
+    CHECK(count == 1);
+    CHECK(big[0].entry.structSize == sizeof(ol_dnw_entry));
+    CHECK(big[0].tail == 0);
+    CHECK(big[1].tail == 0xCCCCCCCCu);
+}
+
+void testOutStructValidation() {
+    Env e;
+    uint32_t count = 0;
+    // NULL out with capacity > 0.
+    CHECK(e.hooks().enumSites(e.self(), nullptr, nullptr, 4, &count) == OL_ERR_INVALID_ARG);
+    CHECK(e.hooks().queryChain(e.self(), nullptr, "add", nullptr, 4, &count) == OL_ERR_INVALID_ARG);
+    CHECK(e.hooks().enumModules(e.self(), nullptr, 4, &count) == OL_ERR_INVALID_ARG);
+    CHECK(e.hooks().enumReplaced(e.self(), nullptr, 4, &count) == OL_ERR_INVALID_ARG);
+    CHECK(e.hooks().enumDoNotWrite(e.self(), nullptr, 4, &count) == OL_ERR_INVALID_ARG);
+    // NULL out with capacity 0 is the count query.
+    CHECK(e.hooks().enumSites(e.self(), nullptr, nullptr, 0, &count) == OL_ERR_BUFFER_TOO_SMALL);
+    CHECK(count == 3);
+    // structSize 0.
+    ol_hook_site_info info{};
+    CHECK(e.hooks().getSite(e.self(), nullptr, "add", &info) == OL_ERR_BAD_STRUCT_SIZE);
+    ol_module_info mod{};
+    CHECK(e.hooks().getModule(e.self(), nullptr, &mod) == OL_ERR_BAD_STRUCT_SIZE);
+    ol_hook_site_info sites[3]{};
+    CHECK(e.hooks().enumSites(e.self(), nullptr, sites, 3, &count) == OL_ERR_BAD_STRUCT_SIZE);
+}
+
+void testMemoryBounds() {
+    Env e;
+    // address + length wraps around: never in bounds.
+    CHECK(e.research().checkWritable(e.self(), Env::kBase, SIZE_MAX) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().checkWritable(e.self(), Env::kBase + 0x10, SIZE_MAX - 0x8) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().checkWritable(e.self(), UINTPTR_MAX, 2) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().checkWritable(e.self(), Env::kBase, Env::kSize) == OL_OK);
+    CHECK(e.research().checkWritable(e.self(), Env::kBase, Env::kSize + 1) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().checkWritable(e.self(), Env::kBase + Env::kSize - 1, 1) == OL_OK);
+
+    uint8_t buf[16]{};
+    CHECK(e.research().readMemory(e.self(), 0x1000, buf, 16) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().readMemory(e.self(), Env::kBase + Env::kSize - 8, buf, 16) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().readMemory(e.self(), Env::kBase, buf, SIZE_MAX) == OL_ERR_INVALID_ARG);
+    CHECK(e.memBackend.reads.empty());
+
+    ol_research_patch patch{};
+    CHECK(e.research().writeMemory(e.self(), 0x1000, buf, 4, &patch) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().writeMemory(e.self(), Env::kBase + Env::kSize - 2, buf, 4, &patch) == OL_ERR_INVALID_ARG);
+    CHECK(e.research().writeMemory(e.self(), Env::kBase, buf, SIZE_MAX, &patch) == OL_ERR_INVALID_ARG);
+    CHECK(e.memBackend.writes.empty());
+
+    // DNW overlap near the top of the address space does not wrap.
+    e.provider->addSite({"top", "core", "", SiteKind::Function, 0, 16, UINTPTR_MAX - 15});
+    e.provider->addDnwEntry({"top", "", "core", OL_DNW_CORE_OWNED});
+    e.provider->addDnwEntry({"add", "", "core", OL_DNW_CORE_OWNED});
+    CHECK(e.provider->isDnwAddress(UINTPTR_MAX - 4, 4));
+    CHECK(!e.provider->isDnwAddress(0, 0x100));
+    CHECK(e.provider->isDnwAddress(Env::kBase + 0x1008, SIZE_MAX - (Env::kBase + 0x1008)));
+    CHECK(!e.provider->isDnwAddress(Env::kBase + 0x1009, 4));
+    CHECK(e.provider->isDnwAddress(Env::kBase + 0xF00, 0x101));
+    CHECK(!e.provider->isDnwAddress(Env::kBase + 0xF00, 0x100));
+}
+
+// The inline patch span, not just its first byte, must clear do-not-write ranges.
+void testRawHookSpan() {
+    Env e;
+    e.provider->addDnwEntry({"add", "", "core", OL_DNW_CORE_OWNED});
+    ol_raw_hook_desc desc{};
+    desc.structSize = OL_RAW_HOOK_DESC_V1_SIZE;
+    desc.placement = OL_HOOK_BEFORE;
+    desc.offset = 0x1000 - 8; // patch would spill into "add" at 0x1000
+    desc.detour = reinterpret_cast<ol_proc_fn>(0xDEAD);
+    void* nextSlot = nullptr;
+    desc.nextSlot = &nextSlot;
+    ol_hook link{};
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_ERR_DENIED);
+    desc.offset = 0x1000 - 16; // span ends right at the entry
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_OK);
+
+    // Placement and nextSlot are validated.
+    desc.offset = 0x2000;
+    desc.placement = 7;
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_ERR_INVALID_ARG);
+    desc.placement = OL_HOOK_AFTER;
+    desc.nextSlot = nullptr;
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_ERR_INVALID_ARG);
+    desc.placement = OL_HOOK_REPLACE;
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_OK);
+
+    // Offsets at or past the module end, including ones that would wrap base + offset.
+    desc.offset = Env::kSize;
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_ERR_INVALID_ARG);
+    desc.offset = UINT64_MAX - 0x10;
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_ERR_INVALID_ARG);
+    // The last bytes of the module: span clipped, still installable.
+    desc.offset = Env::kSize - 1;
+    CHECK(e.research().installRawHook(e.self(), &desc, &link) == OL_OK);
+}
+
 // ---- Table layout checks ----------------------------------------------------
 
 void testTableLayout() {
@@ -713,14 +963,23 @@ int main(int argc, char** argv) {
         {"install_raw_hook_dnw", testInstallRawHookDnw},
         {"install_raw_hook_oob", testInstallRawHookOutOfBounds},
         {"table_layout", testTableLayout},
+        {"long_chain", testLongChain},
+        {"link_ownership", testLinkOwnership},
+        {"small_struct_size", testSmallStructSize},
+        {"out_struct_validation", testOutStructValidation},
+        {"memory_bounds", testMemoryBounds},
+        {"raw_hook_span", testRawHookSpan},
     };
     if (name == "all") {
+        int failedTests = 0;
         for (const auto& [tname, fn] : tests) {
             g_failures = 0;
             fn();
+            if (g_failures != 0) ++failedTests;
             std::printf("%s: %s\n", tname.c_str(), g_failures == 0 ? "ok" : "FAILED");
         }
-        return 0;
+        std::printf("%zu tests, %d failed\n", tests.size(), failedTests);
+        return failedTests == 0 ? 0 : 1;
     }
     if (tests.count(name) == 0) {
         std::fprintf(stderr, "unknown test: %s\n", name.c_str());
