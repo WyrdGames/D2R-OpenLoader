@@ -1,0 +1,182 @@
+/*
+ * test_compose.cpp — Composition test for all fifteen clean-room groups.
+ *
+ * Registers every group on its own and then all groups together through
+ * ol_cr_register_all(), and checks that the composite table has no ordinal
+ * collisions, no duplicate names and exactly the expected export count.
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include "cr_harness.hpp"
+#include "kernel32.h"
+#include "openloader/compat/d2rcore_compose.h"
+
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+struct Entry {
+    uint32_t    ordinal;
+    std::string name;
+};
+
+std::vector<Entry> entries_of(const ol_cr_export_table_t *t) {
+    std::vector<Entry> out;
+    const size_t n = ol_cr_export_table_count(t);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t    ord  = 0;
+        const char *name = nullptr;
+        if (ol_cr_export_table_entry_at(t, i, &ord, &name) && name)
+            out.push_back({ord, name});
+    }
+    return out;
+}
+
+/* Exports of one group registered alone into a fresh table. */
+std::vector<Entry> register_group(const ol_cr_group_desc_t &g) {
+    ol_cr_bindings_t     *b = ol_cr_bindings_create();
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    g.reg(t, b);
+    std::vector<Entry> out = entries_of(t);
+    CR_CHECK_EQ(ol_cr_export_table_name_count(t), out.size());
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+    return out;
+}
+
+void test_group_list() {
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    CR_CHECK(groups != nullptr);
+    CR_CHECK_EQ(n, static_cast<size_t>(OL_CR_GROUP_COUNT));
+    CR_CHECK_EQ(n, static_cast<size_t>(15));
+
+    std::set<std::string> names;
+    size_t expected_sum = 0;
+    for (size_t i = 0; i < n; ++i) {
+        CR_CHECK(groups[i].name != nullptr);
+        CR_CHECK(groups[i].reg != nullptr);
+        CR_CHECK(groups[i].expected > 0);
+        names.insert(groups[i].name);
+        expected_sum += groups[i].expected;
+    }
+    CR_CHECK_EQ(names.size(), n);
+    CR_CHECK_EQ(expected_sum, static_cast<size_t>(OL_CR_EXPORT_TOTAL));
+    CR_CHECK_EQ(expected_sum, static_cast<size_t>(763));
+}
+
+void test_each_group_alone() {
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    size_t sum = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const std::vector<Entry> e = register_group(groups[i]);
+        if (e.size() != groups[i].expected)
+            std::fprintf(stderr, "group %s registered %zu, expected %zu\n",
+                         groups[i].name, e.size(), groups[i].expected);
+        CR_CHECK_EQ(e.size(), groups[i].expected);
+        sum += e.size();
+    }
+    CR_CHECK_EQ(sum, static_cast<size_t>(OL_CR_EXPORT_TOTAL));
+}
+
+void test_kernel32_split() {
+    /* 269 forwarder descriptors; every other export is implemented. */
+    CR_CHECK_EQ(ol_cr_kernel32_fwd_count(), static_cast<size_t>(269));
+    CR_CHECK_EQ(OL_CR_EXPORT_TOTAL - ol_cr_kernel32_fwd_count(),
+                static_cast<size_t>(494));
+}
+
+void test_no_cross_group_collisions() {
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    std::map<uint32_t, std::string>    ord_owner;
+    std::map<std::string, std::string> name_owner;
+    size_t ord_collisions = 0, name_collisions = 0;
+    for (size_t i = 0; i < n; ++i) {
+        for (const Entry &e : register_group(groups[i])) {
+            auto [oit, onew] = ord_owner.emplace(e.ordinal, groups[i].name);
+            if (!onew) {
+                ++ord_collisions;
+                std::fprintf(stderr, "ordinal %u in %s and %s\n", e.ordinal,
+                             oit->second.c_str(), groups[i].name);
+            }
+            auto [nit, nnew] = name_owner.emplace(e.name, groups[i].name);
+            if (!nnew) {
+                ++name_collisions;
+                std::fprintf(stderr, "name %s in %s and %s\n", e.name.c_str(),
+                             nit->second.c_str(), groups[i].name);
+            }
+        }
+    }
+    CR_CHECK_EQ(ord_collisions, static_cast<size_t>(0));
+    CR_CHECK_EQ(name_collisions, static_cast<size_t>(0));
+    CR_CHECK_EQ(ord_owner.size(), static_cast<size_t>(OL_CR_EXPORT_TOTAL));
+    CR_CHECK_EQ(name_owner.size(), static_cast<size_t>(OL_CR_EXPORT_TOTAL));
+}
+
+void test_register_all() {
+    ol_cr_bindings_t     *b = ol_cr_bindings_create();
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+
+    CR_CHECK_EQ(ol_cr_register_all(nullptr, b), static_cast<size_t>(0));
+    CR_CHECK_EQ(ol_cr_register_all(t, nullptr), static_cast<size_t>(0));
+    CR_CHECK_EQ(ol_cr_export_table_count(t), static_cast<size_t>(0));
+
+    const size_t total = ol_cr_register_all(t, b);
+    CR_CHECK_EQ(total, static_cast<size_t>(OL_CR_EXPORT_TOTAL));
+    CR_CHECK_EQ(ol_cr_export_table_count(t), static_cast<size_t>(763));
+    CR_CHECK_EQ(ol_cr_export_table_name_count(t), static_cast<size_t>(763));
+
+    /* Every export is reachable by ordinal and by name, and both agree. */
+    size_t unresolved = 0;
+    for (const Entry &e : entries_of(t)) {
+        void *by_ord  = ol_cr_export_table_find_by_ordinal(t, e.ordinal);
+        void *by_name = ol_cr_export_table_find_by_name(t, e.name.c_str());
+        if (!by_ord || by_ord != by_name) ++unresolved;
+    }
+    CR_CHECK_EQ(unresolved, static_cast<size_t>(0));
+
+    /* A second pass adds nothing: every ordinal is already taken. */
+    CR_CHECK_EQ(ol_cr_register_all(t, b), static_cast<size_t>(763));
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+void test_entry_at_bounds() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    uint32_t    ord  = 0;
+    const char *name = nullptr;
+    CR_CHECK(!ol_cr_export_table_entry_at(nullptr, 0, &ord, &name));
+    CR_CHECK(!ol_cr_export_table_entry_at(t, 0, &ord, &name));
+    CR_CHECK(ol_cr_export_table_register(t, 7, "Seven", &cr_test::stub_fn));
+    CR_CHECK(ol_cr_export_table_entry_at(t, 0, &ord, &name));
+    CR_CHECK_EQ(ord, static_cast<uint32_t>(7));
+    CR_CHECK(name && std::strcmp(name, "Seven") == 0);
+    CR_CHECK(ol_cr_export_table_entry_at(t, 0, nullptr, nullptr));
+    CR_CHECK(!ol_cr_export_table_entry_at(t, 1, &ord, &name));
+    CR_CHECK_EQ(ol_cr_export_table_name_count(nullptr), static_cast<size_t>(0));
+    ol_cr_export_table_destroy(t);
+}
+
+} // namespace
+
+int main() {
+    test_group_list();
+    test_each_group_alone();
+    test_kernel32_split();
+    test_no_cross_group_collisions();
+    test_register_all();
+    test_entry_at_bounds();
+
+    std::printf("test_compose: %d checks, %d failed\n", cr_test::g_tests_run,
+                cr_test::g_tests_failed);
+    return cr_test::g_tests_failed == 0 ? 0 : 1;
+}

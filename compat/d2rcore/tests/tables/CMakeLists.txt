@@ -23,3 +23,9 @@ else()
 endif()
 
 add_test(NAME ol_cr_tables_tests COMMAND ol_cr_tables_tests)
+
+# Fatal-path vectors longjmp out of the validator, skipping the destructors of
+# its local containers by design; LeakSanitizer would report those frames.
+set_tests_properties(ol_cr_tables_tests PROPERTIES
+  ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0"
+)

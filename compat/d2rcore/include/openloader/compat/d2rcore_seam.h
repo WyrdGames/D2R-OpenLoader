@@ -109,6 +109,18 @@ void *ol_cr_export_table_find_by_name(const ol_cr_export_table_t *t,
 /* Number of registered exports. */
 size_t ol_cr_export_table_count(const ol_cr_export_table_t *t);
 
+/* Number of distinct export names (equals the count when no name repeats). */
+size_t ol_cr_export_table_name_count(const ol_cr_export_table_t *t);
+
+/*
+ * Read the entry at registration index idx (0 <= idx < count).  Either
+ * output may be null.  Returns false when t is null or idx is out of range.
+ * The name pointer stays valid until the table is destroyed.
+ */
+bool ol_cr_export_table_entry_at(const ol_cr_export_table_t *t, size_t idx,
+                                 uint32_t *out_ordinal,
+                                 const char **out_name);
+
 #ifdef __cplusplus
 }
 #endif

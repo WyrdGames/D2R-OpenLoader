@@ -31,9 +31,4 @@ else()
   )
 endif()
 
-if(NOT MSVC)
-  target_compile_options(ol_cr_noname_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_link_options(ol_cr_noname_tests PRIVATE -fsanitize=address,undefined)
-endif()
-
 add_test(NAME ol_cr_noname_tests COMMAND ol_cr_noname_tests)

@@ -45,6 +45,7 @@ endif()
 
 if(MSVC)
   target_compile_options(ol_mapper_core PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Zc:__cplusplus)
+  target_compile_definitions(ol_mapper_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
   target_compile_options(ol_mapper_core PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic
@@ -75,6 +76,7 @@ if(WIN32)
 
   if(MSVC)
     target_compile_options(ol_mapper_launch PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Zc:__cplusplus)
+    target_compile_definitions(ol_mapper_launch PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
 endif()
 
@@ -106,6 +108,7 @@ if(OPENLOADER_BUILD_TESTS)
 
   if(MSVC)
     target_compile_options(ol_mapper_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Zc:__cplusplus)
+    target_compile_definitions(ol_mapper_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   else()
     target_compile_options(ol_mapper_tests PRIVATE
       -Wall -Wextra -Wshadow -Werror -pedantic

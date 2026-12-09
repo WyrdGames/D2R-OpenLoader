@@ -21,3 +21,11 @@ else()
 endif()
 
 add_test(NAME ol_cr_seam_tests COMMAND ol_cr_seam_tests)
+set_tests_properties(ol_cr_seam_tests PROPERTIES LABELS "CR")
+
+# One suite per export group, then the composition test over all of them.
+foreach(group IN LISTS OL_CR_GROUPS)
+  add_subdirectory("${group}")
+endforeach()
+
+add_subdirectory(compose)
