@@ -13,7 +13,7 @@ target_include_directories(ol_cr_other_tests PRIVATE
 target_compile_features(ol_cr_other_tests PRIVATE cxx_std_20)
 
 if(MSVC)
-  # setjmp/longjmp intercepts the fatal path on purpose (C4611).
+  # setjmp/longjmp intercepts the fatal path on purpose (warning 4611).
   target_compile_options(ol_cr_other_tests PRIVATE /W4 /WX /wd4611)
 else()
   target_compile_options(ol_cr_other_tests PRIVATE
