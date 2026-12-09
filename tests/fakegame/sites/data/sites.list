@@ -1,0 +1,6 @@
+# Exported fakegame functions (sites/data/data_site.cpp) covered by manifests/fakegame/data_items.toml.
+data_read_row
+data_row_count
+data_table_digest
+data_game_rule
+data_read_item
