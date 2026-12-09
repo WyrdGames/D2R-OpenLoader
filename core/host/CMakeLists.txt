@@ -1,9 +1,11 @@
 # Host core: plugin discovery, manifest checks, load order, owners and the service registry.
 add_library(ol_core STATIC
+    src/approval.cpp
     src/config.cpp
     src/console.cpp
     src/core.cpp
     src/discovery.cpp
+    src/file_hash.cpp
     src/load_order.cpp
     src/log.cpp
     src/manifest.cpp
@@ -22,7 +24,7 @@ add_library(ol_core STATIC
 )
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers PRIVATE tomlplusplus_headers)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers PRIVATE tomlplusplus_headers bcrypt)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)

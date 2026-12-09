@@ -62,3 +62,25 @@ foreach(scenario IN LISTS OL_HOST_CONTRACTS)
     add_test(NAME contract.host.${scenario} COMMAND ol_host_contract_tests ${scenario})
     set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()
+
+# Open API v1 contract tests (detail store, events, leases, console, dispatch).
+add_executable(ol_api_contract_tests
+    ol_api_tests.cpp
+    "${PROJECT_SOURCE_DIR}/core/api/src/detail_store.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/event_dispatch.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/service_lease.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/ol_dispatch.cpp"
+)
+target_include_directories(ol_api_contract_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/sdk/include"
+    "${PROJECT_SOURCE_DIR}/core/api/include"
+)
+target_compile_options(ol_api_contract_tests PRIVATE /W4 /permissive- /utf-8)
+
+set(OL_API_CONTRACTS
+    detail_store event_dispatch service_leases ol_session console_commands plugin_registry config_change_event
+)
+foreach(scenario IN LISTS OL_API_CONTRACTS)
+    add_test(NAME contract.api.${scenario} COMMAND ol_api_contract_tests ${scenario})
+    set_tests_properties(contract.api.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+endforeach()
