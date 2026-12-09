@@ -20,6 +20,7 @@ endif()
 add_library(ol_compat_abi5 STATIC
   src/abi5_adapter.cpp
   src/compose_compat.cpp
+  src/core_export_twins.cpp
   src/sdk_asserts.cpp
 )
 add_library(openloader::compat_abi5 ALIAS ol_compat_abi5)

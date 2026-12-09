@@ -47,9 +47,16 @@ QueryResult RoutedAdapter::query(const void* pluginContext, uint32_t serviceId, 
     try {
         BoundPlugin plugin;
         if (!bindings_.copy(pluginContext, plugin)) return QueryResult::OwnerInactive;
+        if (!isDefinedServiceId(plugin.abi, serviceId)) return QueryResult::UnknownService;
         const Wiring w = wiring();
-        return routeServiceQuery(w.source, once_, w.logFn, w.logUser, pluginContext, plugin.pluginId, plugin.abi,
-                                 serviceId, version, service);
+        if (w.source == nullptr) return QueryResult::Unavailable;
+        const QueryResult result = w.source->query(pluginContext, serviceId, version, service);
+        if (result == QueryResult::Unavailable && w.logFn != nullptr && once_.first(plugin.pluginId, serviceId)) {
+            char line[160];
+            formatUnsupportedLine(line, sizeof(line), serviceId, plugin.pluginId);
+            w.logFn(w.logUser, line);
+        }
+        return result;
     } catch (...) {
         *service = nullptr;
         return QueryResult::Unavailable;
