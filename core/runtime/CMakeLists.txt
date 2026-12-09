@@ -14,6 +14,8 @@ endif()
 
 # The schema-v2 ManifestStore, ThreadQueues and the Runtime compose lane, on the v1 seam headers.
 add_library(ol_runtime_core STATIC
+  hooks_api.cpp
+  hooks_api.h
   manifest_store.cpp
   manifest_store.h
   runtime_compose.cpp
