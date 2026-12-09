@@ -1,0 +1,1534 @@
+/*
+ * tables_exports.cpp - All 33 Group 06 export implementations + registration.
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#include "tables_internal.h"
+#include <new>
+#include <cmath>
+
+using namespace ol::cr::tables;
+
+// =====================================================================
+// Section 2: Excel entry points (compiler entry points at contract depth)
+// =====================================================================
+
+// 2.1 InitializeDataTables (1025)
+static void Exp_InitializeDataTables(bool quiet) {
+    auto& ts = tls();
+    bool base = g_tcs.BaseSnapshotRequested ? g_tcs.BaseSnapshotRequested() : false;
+    auto get_lp = bfn<void*()>("game.fn.get_launch_parameters");
+    void* params = get_lp ? get_lp() : nullptr;
+
+    if (base && !params) {
+        TablesLog("WARN", "launch parameters are unavailable for base TXT compilation");
+        if (g_tcs.EndBaseSession) g_tcs.EndBaseSession();
+        base = false;
+    }
+
+    int passes = base ? 2 : 1;
+    auto orig = bfn<void(bool)>("game.fn.InitializeDataTables.original");
+    auto unload = bfn<void(uint32_t)>("game.fn.unload_data_tables");
+    auto txt_mode_off = bfld("game.field.launch_params.txt_mode");
+    auto txt_force_off = bfld("game.field.launch_params.txt_force");
+
+    for (int pass = 0; pass < passes; ++pass) {
+        bool is_base = (pass == 0 && base);
+        bool overlay_removed = false;
+
+        if (is_base) {
+            ++ts.base_pass_counter;
+            if (g_tcs.DetachModOverlay) overlay_removed = g_tcs.DetachModOverlay();
+        }
+
+        bool saved_txt_mode = false, saved_txt_force = false;
+        if (params && (is_base || ts.startup_trace_active)) {
+            saved_txt_mode = fr<bool>(params, txt_mode_off);
+            saved_txt_force = fr<bool>(params, txt_force_off);
+            fw(params, txt_mode_off, true);
+            fw(params, txt_force_off, true);
+            ++ts.forced_txt_counter;
+        }
+
+        if (g_tcs.BeginBank) g_tcs.BeginBank();
+        if (orig) orig(quiet);
+        if (g_tcs.ApplyBankFixups) g_tcs.ApplyBankFixups();
+        if (g_tcs.ValidateBank) g_tcs.ValidateBank();
+
+        if (!quiet && ts.forced_txt_counter > 0) {
+            if (g_tcs.WriteDataVersionBuild) g_tcs.WriteDataVersionBuild();
+        }
+
+        if (is_base) {
+            if (g_tcs.EndBaseSession) g_tcs.EndBaseSession();
+        } else {
+            if (g_tcs.CommitBank) g_tcs.CommitBank();
+        }
+
+        if (params && (is_base || ts.startup_trace_active)) {
+            fw(params, txt_mode_off, saved_txt_mode);
+            fw(params, txt_force_off, saved_txt_force);
+            --ts.forced_txt_counter;
+        }
+
+        if (overlay_removed) {
+            if (!g_tcs.ReattachModOverlay || !g_tcs.ReattachModOverlay()) {
+                TablesLog("ERROR",
+                    "Unable to restore the active mod archive overlay "
+                    "after base snapshot preparation.");
+            }
+        }
+
+        if (is_base) --ts.base_pass_counter;
+        if (pass == 0 && base && unload) unload(0);
+    }
+
+    if (g_tcs.FinishLoad) g_tcs.FinishLoad();
+    if (g_tcs.ReleaseScratch) g_tcs.ReleaseScratch();
+    if (g_tcs.PublishCompilePlan) g_tcs.PublishCompilePlan();
+}
+
+// 2.2 LoadExcelTable (1038)
+static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
+    void* a4, void* fields, size_t rowSz, void* a7) {
+    bool is_cube = name && (iequals(name, "cubemain") || iequals(name, "cubeserver"));
+    void* use_fields = fields;
+    size_t use_sz = rowSz;
+
+    std::vector<uint8_t> field_copy;
+    if (is_cube) {
+        auto orig_sz = static_cast<size_t>(bcon("game.const.cube_row_size_original"));
+        if (rowSz != orig_sz) TablesAbort();
+        auto fld_max = static_cast<size_t>(bcon("game.const.excel_field_max"));
+        auto type_off = bfld("game.field.excel_field.type");
+        auto off_off  = bfld("game.field.excel_field.offset");
+        auto end_val  = bcon("game.const.excel_field_end");
+        auto ci_val   = bcon("game.const.excel_field_cube_input");
+        auto ob_orig  = bcon("game.const.cube_output_base_original");
+        auto os_orig  = bcon("game.const.cube_output_stride_original");
+        auto ob_wide  = bcon("game.const.cube_output_base_widened");
+        auto os_wide  = bcon("game.const.cube_output_stride_widened");
+        auto fld_stride = static_cast<size_t>(bcon("game.const.excel_field_stride"));
+
+        bool found_end = false;
+        size_t count = 0;
+        for (size_t i = 0; i < fld_max; ++i) {
+            void* f = static_cast<char*>(fields) + i * fld_stride;
+            if (fr<intptr_t>(f, type_off) == end_val) { found_end = true; count = i + 1; break; }
+        }
+        if (!found_end) TablesAbort();
+
+        field_copy.resize(count * fld_stride);
+        std::memcpy(field_copy.data(), fields, count * fld_stride);
+
+        for (size_t i = 0; i < count - 1; ++i) {
+            void* f = field_copy.data() + i * fld_stride;
+            if (fr<intptr_t>(f, type_off) == ci_val) continue;
+            auto off = fr<intptr_t>(f, off_off);
+            if (off >= ob_orig) {
+                intptr_t d = off - ob_orig;
+                intptr_t noff = (d % os_orig) + (d / os_orig) * os_wide + ob_wide;
+                fw(f, off_off, noff);
+            }
+        }
+        use_fields = field_copy.data();
+        use_sz = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
+    }
+
+    if (g_tcs.LoadTable) g_tcs.LoadTable(ds, name, a3, a4, use_fields, use_sz, a7);
+}
+
+// 2.3 CompileExcelFile (1039)
+static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
+    void* fields, size_t rowSz, void* a6, bool a7) {
+    auto& ts = tls();
+    bool prev_diag = ts.string_diag_active;
+    bool prev_err  = ts.string_diag_error;
+    ts.string_diag_active = true;
+    ts.string_diag_error  = false;
+
+    TcsTablePaths tp{};
+    if (g_tcs.ResolveTablePaths) tp = g_tcs.ResolveTablePaths(ds, name);
+
+    int rows = -1;
+    auto src_rc = bfn<int(void*)>("game.fn.source_row_count");
+    if (src && src_rc) {
+        void* sd = fr<void*>(src, bfld("game.field.source.data"));
+        if (sd) rows = src_rc(src);
+    }
+
+    if (name) {
+        if (iequals(name, "monpet") && g_tcs.PrepareMonPet)
+            g_tcs.PrepareMonPet(ds, src, fields, a6);
+        else if (iequals(name, "charstats") && g_tcs.PrepareCharStats)
+            g_tcs.PrepareCharStats(ds, src, fields, a6);
+        else if (iequals(name, "levels")) {
+            if (g_tcs.CheckLevels) {
+                const char* r = g_tcs.CheckLevels(src);
+                if (r) ExcelDialogFatal(1, tp.path, r);
+            }
+            if (g_tcs.PrepareLevels) g_tcs.PrepareLevels(ds, src, fields, a6);
+        }
+    }
+
+    auto orig = bfn<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(
+        "game.fn.CompileExcelFile.original");
+    if (orig) orig(ds, src, name, fields, rowSz, a6, a7);
+
+    if (ts.string_diag_error)
+        ExcelDialogFatal(1, tp.path,
+            "a localization key is missing or the string reference pool is full; see the log");
+
+    if (g_tcs.CaptureCompiledTable)
+        g_tcs.CaptureCompiledTable(ds, name, fields, rowSz, rows);
+
+    ts.string_diag_active = prev_diag;
+    ts.string_diag_error  = prev_err;
+}
+
+// 2.4 LoadOrWriteExcelCodePage (1040)
+static void Exp_LoadOrWriteExcelCodePage(uint8_t ds, const char* name,
+                                         void* page) {
+    auto orig = bfn<void(uint8_t, const char*, void*)>(
+        "game.fn.LoadOrWriteExcelCodePage.original");
+    if (!name || name[0] == '\0' || !page) {
+        if (orig) orig(ds, name, page);
+        return;
+    }
+
+    TcsPendingPage pending{};
+    if (g_tcs.FindPendingPage) pending = g_tcs.FindPendingPage(ds, name);
+
+    const uint8_t* resolved_bytes = nullptr;
+    size_t resolved_size = 0;
+    int r = 0;
+    if (g_tcs.ResolveSharedPage)
+        r = g_tcs.ResolveSharedPage(ds, name, page, &pending,
+                                     &resolved_bytes, &resolved_size);
+
+    if (r == 1) {
+        if (!resolved_bytes || resolved_size == 0 ||
+            resolved_size > 0xFFFFFFFFULL)
+            ExcelDialogFatal(0, name,
+                "the newly compiled page is empty or too large");
+        auto vr = bfn<void(void*, int64_t)>("game.fn.vector_reserve");
+        if (vr) vr(page, static_cast<int64_t>(resolved_size));
+        auto dd = bfld("game.field.vector.data");
+        auto cc = bfld("game.field.vector.count");
+        void* d = fr<void*>(page, dd);
+        if (!d)
+            ExcelDialogFatal(0, name,
+                "the resolved compiled page could not be copied into game memory");
+        std::memcpy(d, resolved_bytes, resolved_size);
+        fw(page, cc, static_cast<int64_t>(resolved_size));
+        return;
+    }
+    if (r == 2)
+        ExcelDialogFatal(0, name,
+            "newly compiled formulas conflict with the shared page "
+            "selected by another table");
+
+    if (orig) orig(ds, name, page);
+}
+
+// 2.5 CreateExcelFile (1184)
+static void Exp_CreateExcelFile(void* text) {
+    auto dd = bfld("game.field.vector.data");
+    auto cc = bfld("game.field.vector.count");
+    auto cp = bfld("game.field.vector.capacity");
+    auto ex = bfld("game.field.vector.external");
+    auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
+    auto af = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
+    auto ff = bfn<void(void*)>("game.fn.mem_free");
+
+    char* data = static_cast<char*>(fr<void*>(text, dd));
+    int64_t cnt = fr<int64_t>(text, cc);
+
+    int64_t n = 0;
+    for (int64_t i = 0; i < cnt; ++i) {
+        if (data[i] == '\n' && (i == 0 || data[i-1] != '\r')) ++n;
+    }
+
+    if (n == 0 || cnt == 0) { if (orig) orig(text); return; }
+
+    if (cnt < 0 || cnt + n < cnt)
+        Fatal("Cannot load Excel text: line endings exceed the buffer size limit.");
+
+    int64_t newlen = cnt + n;
+    int64_t cap_val = fr<int64_t>(text, cp);
+    bool ext_val = fr<bool>(text, ex);
+
+    if (cap_val >= newlen && !ext_val) {
+        for (int64_t r = cnt - 1, w = newlen - 1; r >= 0; --r) {
+            if (data[r] == '\n' && (r == 0 || data[r-1] != '\r')) {
+                data[w--] = '\n';
+                data[w--] = '\r';
+            } else {
+                data[w--] = data[r];
+            }
+        }
+        fw(text, cc, newlen);
+        if (orig) orig(text);
+        return;
+    }
+
+    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), 16));
+    if (!nb)
+        Fatal("Cannot load Excel text: line-ending buffer allocation failed.");
+
+    int64_t w = 0;
+    for (int64_t i = 0; i < cnt; ++i) {
+        if (data[i] == '\n' && (i == 0 || data[i-1] != '\r'))
+            nb[w++] = '\r';
+        nb[w++] = data[i];
+    }
+
+    if (ext_val) {
+        uint8_t tmp_buf[128];
+        std::memset(tmp_buf, 0, sizeof(tmp_buf));
+        fw(tmp_buf, dd, static_cast<void*>(nb));
+        fw(tmp_buf, cc, newlen);
+        fw(tmp_buf, cp, newlen);
+        if (orig) orig(tmp_buf);
+        ff(nb);
+    } else {
+        ff(data);
+        fw(text, dd, static_cast<void*>(nb));
+        fw(text, cc, newlen);
+        fw(text, cp, newlen);
+        if (orig) orig(text);
+    }
+}
+
+// =====================================================================
+// Section 3: Loaders and validators
+// =====================================================================
+
+// 3.1 LoadMonPetTable (1075)
+static void Exp_LoadMonPetTable(uint32_t ds) {
+    auto orig = bfn<void(uint32_t)>("game.fn.LoadMonPetTable.original");
+    if (orig) orig(ds);
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    void* T = gt ? gt(ds) : nullptr;
+
+    auto mp_rows_off = bfld("game.field.tables.monpet_rows");
+    auto mp_cnt_off  = bfld("game.field.tables.monpet_count");
+    auto row_stride  = static_cast<size_t>(bcon("game.const.monpet_row_stride"));
+    auto alloc_fn    = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
+    auto free_fn     = bfn<void(void*)>("game.fn.mem_free");
+
+    const char* reason = nullptr;
+    bool ok = false;
+
+    do {
+        if (!T) { reason = "the data-table bank is unavailable"; break; }
+        void* tmp_rows = fr<void*>(T, mp_rows_off);
+        int32_t tmp_cnt = fr<int32_t>(T, mp_cnt_off);
+        if (!tmp_rows || tmp_cnt <= 0) {
+            reason = "the retained target loader produced no temporary rows";
+            break;
+        }
+        if (static_cast<uint32_t>(tmp_cnt) > 0xFFFFFFFFu) {
+            reason = "the temporary target row count exceeds the supported range";
+            break;
+        }
+
+        TcsMonPetCapture cap{};
+        if (g_tcs.TakeMonPetCapture) cap = g_tcs.TakeMonPetCapture(ds);
+
+        if (cap.found) {
+            if (cap.count != tmp_cnt) {
+                reason = "the compiled canonical rows do not match the temporary target rows";
+                break;
+            }
+            void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, 16);
+            if (!mem) { reason = "canonical row storage allocation failed"; break; }
+            std::memcpy(mem, cap.rows, static_cast<size_t>(tmp_cnt) * row_stride);
+
+            void* old = fr<void*>(T, mp_rows_off);
+            fw(T, mp_rows_off, mem);
+            fw(T, mp_cnt_off, tmp_cnt);
+            if (old && free_fn) free_fn(old);
+            ok = true;
+            break;
+        }
+
+        TcsViewResult view{};
+        if (g_tcs.ReadView) view = g_tcs.ReadView(ds, "MonPet");
+        if (!view.found) {
+            reason = "no canonical runtime view was published by the controlled Excel loader";
+            break;
+        }
+        if (view.row_size != row_stride) {
+            reason = "the published canonical runtime view has the wrong row size";
+            break;
+        }
+        if (view.count != tmp_cnt) {
+            reason = "the published canonical runtime view does not match the temporary target row count";
+            break;
+        }
+
+        void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, 16);
+        if (!mem) { reason = "canonical row storage allocation failed"; break; }
+        std::memcpy(mem, view.rows, static_cast<size_t>(tmp_cnt) * row_stride);
+
+        void* old = fr<void*>(T, mp_rows_off);
+        fw(T, mp_rows_off, mem);
+        fw(T, mp_cnt_off, tmp_cnt);
+        if (old && free_fn) free_fn(old);
+        ok = true;
+    } while (false);
+
+    if (!ok) {
+        if (!reason) reason = "the canonical handoff failed for an unknown reason";
+        char msg[512];
+        std::snprintf(msg, sizeof(msg),
+            "MonPet canonical rows were not installed for game version %u: %s.",
+            ds, reason);
+        TablesLog("REJECTED", msg);
+        if (g_tcs.UnpublishView) g_tcs.UnpublishView(ds, "MonPet");
+        if (T) {
+            void* old = fr<void*>(T, mp_rows_off);
+            if (old && free_fn) free_fn(old);
+            fw(T, mp_rows_off, static_cast<void*>(nullptr));
+            fw(T, mp_cnt_off, static_cast<int32_t>(0));
+        }
+    }
+}
+
+// 3.2 LoadLevelsValidated (1162)
+static void Exp_LoadLevelsValidated(uint8_t ds) {
+    auto load = bfn<void(uint8_t)>("game.fn.load_levels");
+    if (load) load(ds);
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    void* T = gt ? gt(static_cast<uint32_t>(ds)) : nullptr;
+
+    auto lr_off = bfld("game.field.tables.levels.rows");
+    auto lc_off = bfld("game.field.tables.levels.count");
+
+    if (!T) Fatal("Levels row storage is unavailable");
+    void* rows = fr<void*>(T, lr_off);
+    int32_t n = fr<int32_t>(T, lc_off);
+    if (!rows || n == 0) Fatal("Levels row storage is unavailable");
+    if (n < 1 || n > 65536)
+        Fatal("Levels requires 1-65536 rows, including reserved row 0");
+
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    auto id_off = bfld("game.field.level_row.id");
+    auto act_off = bfld("game.field.level_row.act");
+    for (int32_t i = 0; i < n; ++i) {
+        void* row = tr(rows, i);
+        int32_t id = fr<int32_t>(row, id_off);
+        int32_t act = fr<int32_t>(row, act_off);
+        if (id != i) Fatal("Levels.Id must equal its zero-based row index");
+        if (act > 4) Fatal("Levels.Act must be 0-4");
+    }
+}
+
+// 3.3 LoadLevelDefsValidated (1163)
+static void Exp_LoadLevelDefsValidated(uint8_t ds) {
+    auto load = bfn<void(uint8_t)>("game.fn.load_level_defs");
+    if (load) load(ds);
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    void* T = gt ? gt(static_cast<uint32_t>(ds)) : nullptr;
+
+    if (!T) Fatal("LevelDefs row storage is unavailable");
+    auto ldr = bfld("game.field.tables.level_defs.rows");
+    auto ldc = bfld("game.field.tables.level_defs.count");
+    void* rows = fr<void*>(T, ldr);
+    int32_t nld = fr<int32_t>(T, ldc);
+    if (!rows || nld == 0) Fatal("LevelDefs row storage is unavailable");
+
+    auto lc = bfld("game.field.tables.levels.count");
+    int32_t nl = fr<int32_t>(T, lc);
+    if (nl < 1 || nl > 65536)
+        Fatal("Levels requires 1-65536 rows, including reserved row 0");
+    if (nl != nld)
+        Fatal("Levels and LevelDefs must have matching row counts");
+}
+
+// 3.4 helpers
+static void validate_table_common(const char* id_field_name,
+    const char* tn, const void* rowspan, const void* names) {
+    auto rs_first = bfld("game.field.row_span.first");
+    auto rs_count = bfld("game.field.row_span.count");
+    void* first = fr<void*>(rowspan, rs_first);
+    auto count = static_cast<size_t>(fr<int64_t>(rowspan, rs_count));
+    auto id_off = bfld(id_field_name);
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+
+    std::unordered_set<int32_t> seen;
+    for (size_t r = 0; r < count; ++r) {
+        void* row = tr(first, static_cast<int>(r));
+        int32_t id = fr<int32_t>(row, id_off);
+        if (seen.count(id)) {
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                "Cannot load %s: row %zu repeats ID %d (zero-based rows).", tn, r, id);
+            Fatal(msg);
+        }
+        seen.insert(id);
+    }
+
+    if (!names) return;
+    auto nic = bfn<size_t(const void*)>("game.fn.name_index_count");
+    auto nie = bfn<void*(const void*)>("game.fn.name_index_entries");
+    size_t nc = nic(names);
+    if (nc == 0) return;
+
+    if (nc != count) {
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+            "Cannot load %s: %zu rows have %zu distinct names; "
+            "the counts must match.", tn, count, nc);
+        Fatal(msg);
+    }
+
+    auto ne_name = bfld("game.field.name_entry.name");
+    auto ne_id   = bfld("game.field.name_entry.id");
+    auto ne_stride = static_cast<size_t>(bcon("game.const.name_entry_stride"));
+    auto* entries = static_cast<char*>(nie(names));
+
+    std::unordered_map<int32_t, const char*> first_name;
+    for (size_t i = 0; i < nc; ++i) {
+        void* e = entries + i * ne_stride;
+        int32_t eid = fr<int32_t>(e, ne_id);
+        if (eid >= 0 && static_cast<size_t>(eid) < count && !first_name.count(eid))
+            first_name[eid] = fr<const char*>(e, ne_name);
+    }
+
+    for (size_t id = 0; id < count; ++id) {
+        auto it = first_name.find(static_cast<int32_t>(id));
+        if (it == first_name.end() || !it->second || it->second[0] == '\0') {
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                "Cannot load %s: ID %zu has a missing or empty name (zero-based IDs).",
+                tn, id);
+            Fatal(msg);
+        }
+    }
+}
+
+static void Exp_ValidateSkillsTable(const char* tn, const void* rows,
+                                    const void* names) {
+    validate_table_common("game.field.skill_row.id", tn, rows, names);
+}
+static void Exp_ValidateMissileTable(const char* tn, const void* rows,
+                                     const void* names) {
+    validate_table_common("game.field.missile_row.id", tn, rows, names);
+}
+
+// 3.5 BuildItemTypeRelationships (1182)
+static size_t Exp_BuildItemTypeRelationships(void* tbl) {
+    auto it_cnt_off = bfld("game.field.tables.item_types.count");
+    auto it_rows_off = bfld("game.field.tables.item_types.rows");
+    auto rel_off = bfld("game.field.tables.item_type_relations");
+    auto rel_wc_off = bfld("game.field.tables.item_type_relations_wc");
+    auto eq1_off = bfld("game.field.item_type_row.equiv1");
+    auto eq2_off = bfld("game.field.item_type_row.equiv2");
+    auto B = static_cast<int>(bcon("game.const.relation_word_bits"));
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+
+    int32_t N = fr<int32_t>(tbl, it_cnt_off);
+    if (N >= (1 << 30)) {
+        Fatal("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
+    }
+    int W = (N + B - 1) / B;
+    int64_t expected_wc = static_cast<int64_t>(N) * W;
+    int64_t actual_wc = fr<int64_t>(tbl, rel_wc_off);
+    if (actual_wc != expected_wc) {
+        Fatal("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
+    }
+
+    auto* words = static_cast<uint64_t*>(fr<void*>(tbl, rel_off));
+    void* rows = fr<void*>(tbl, it_rows_off);
+
+    enum State : uint8_t { UNVISITED, VISITING, DONE };
+    std::vector<State> state(static_cast<size_t>(N), UNVISITED);
+    std::vector<int32_t> order;
+    order.reserve(static_cast<size_t>(N));
+
+    struct Frame { int32_t node; int phase; };
+    std::vector<Frame> stack;
+
+    for (int32_t start = 0; start < N; ++start) {
+        if (state[start] != UNVISITED) continue;
+        stack.push_back({start, 0});
+        while (!stack.empty()) {
+            auto& f = stack.back();
+            void* row = tr(rows, f.node);
+            int32_t p1 = (f.node == 0) ? 0 : fr<int32_t>(row, eq1_off);
+            int32_t p2 = (f.node == 0 || p1 <= 0) ? 0 : fr<int32_t>(row, eq2_off);
+
+            if (f.phase == 0) {
+                state[f.node] = VISITING;
+                f.phase = 1;
+                if (p1 > 0) {
+                    if (p1 < 0 || p1 >= N) {
+                        char msg[256];
+                        std::snprintf(msg, sizeof(msg),
+                            "Cannot load itemtypes.txt: row %d has an invalid "
+                            "reference to parent ID %d (zero-based IDs).",
+                            f.node, p1);
+                        Fatal(msg);
+                    }
+                    if (state[p1] == VISITING) {
+                        char msg[256];
+                        std::snprintf(msg, sizeof(msg),
+                            "Cannot load itemtypes.txt: row %d has circular "
+                            "inheritance through parent ID %d (zero-based IDs).",
+                            f.node, p1);
+                        Fatal(msg);
+                    }
+                    if (state[p1] == UNVISITED) {
+                        stack.push_back({p1, 0});
+                        continue;
+                    }
+                }
+            }
+            if (f.phase == 1) {
+                f.phase = 2;
+                if (p2 > 0 && p2 != p1) {
+                    if (p2 < 0 || p2 >= N) {
+                        char msg[256];
+                        std::snprintf(msg, sizeof(msg),
+                            "Cannot load itemtypes.txt: row %d has an invalid "
+                            "reference to parent ID %d (zero-based IDs).",
+                            f.node, p2);
+                        Fatal(msg);
+                    }
+                    if (state[p2] == VISITING) {
+                        char msg[256];
+                        std::snprintf(msg, sizeof(msg),
+                            "Cannot load itemtypes.txt: row %d has circular "
+                            "inheritance through parent ID %d (zero-based IDs).",
+                            f.node, p2);
+                        Fatal(msg);
+                    }
+                    if (state[p2] == UNVISITED) {
+                        stack.push_back({p2, 0});
+                        continue;
+                    }
+                }
+            }
+            state[f.node] = DONE;
+            order.push_back(f.node);
+            stack.pop_back();
+        }
+    }
+
+    for (int32_t t : order) {
+        uint64_t* dst = words + static_cast<size_t>(t) * static_cast<size_t>(W);
+        void* row = tr(rows, t);
+        int32_t p1 = (t == 0) ? 0 : fr<int32_t>(row, eq1_off);
+        int32_t p2 = (t == 0 || p1 <= 0) ? 0 : fr<int32_t>(row, eq2_off);
+
+        if (p1 > 0 && p1 < N) {
+            const uint64_t* src = words + static_cast<size_t>(p1) * static_cast<size_t>(W);
+            std::memcpy(dst, src, static_cast<size_t>(W) * sizeof(uint64_t));
+        } else {
+            std::memset(dst, 0, static_cast<size_t>(W) * sizeof(uint64_t));
+        }
+        if (p2 > 0 && p2 != p1 && p2 < N) {
+            const uint64_t* src = words + static_cast<size_t>(p2) * static_cast<size_t>(W);
+            for (int i = 0; i < W; ++i) dst[i] |= src[i];
+        }
+        dst[0] |= 1ULL;
+        dst[t / B] |= (1ULL << (t % B));
+    }
+
+    return static_cast<size_t>(N);
+}
+
+// 3.6 LinkGemRows (1181)
+static void Exp_LinkGemRows(void* tbl) {
+    auto gc_off = bfld("game.field.tables.gems.count");
+    auto ic_off = bfld("game.field.tables.items.count");
+    auto gr_off = bfld("game.field.tables.gems.rows");
+    auto ir_off = bfld("game.field.tables.items.rows");
+    auto gi_off = bfld("game.field.gem_row.item_index");
+    auto ig_off = bfld("game.field.item_record.gem_index");
+    auto tr     = bfn<void*(void*, int)>("game.fn.table_row");
+
+    int32_t G = fr<int32_t>(tbl, gc_off);
+    int32_t I = fr<int32_t>(tbl, ic_off);
+    if (G >= (1 << 30) || G > I) TablesAbort();
+    if (G == 0) return;
+
+    void* gems = fr<void*>(tbl, gr_off);
+    void* items = fr<void*>(tbl, ir_off);
+
+    for (int32_t g = 0; g < G; ++g) {
+        void* gr = tr(gems, g);
+        int32_t idx = fr<int32_t>(gr, gi_off);
+        if (idx >= 0 && idx >= I) TablesAbort();
+    }
+
+    for (int32_t i = 0; i < G; ++i) {
+        void* ir = tr(items, i);
+        fw(ir, ig_off, static_cast<int32_t>(-1));
+    }
+
+    for (int32_t g = 0; g < G; ++g) {
+        void* gr = tr(gems, g);
+        int32_t idx = fr<int32_t>(gr, gi_off);
+        if (idx >= 0) {
+            void* ir = tr(items, idx);
+            fw(ir, ig_off, g);
+        }
+    }
+}
+
+// =====================================================================
+// Section 4: Container operations
+// =====================================================================
+
+// 4.1 ResizeClassicItemIndexes (1173)
+static void Exp_ResizeClassicItemIndexes(void* v, size_t n) {
+    auto es = static_cast<size_t>(bcon("game.const.classic_index_element_size"));
+    VecResize(v, static_cast<int64_t>(n), es);
+}
+
+// 4.2 ResizeCubeRows (1174)
+static void* Exp_ResizeCubeRows(void* h, const size_t* n) {
+    auto voff = bfld("game.field.cube_rows_holder.rows");
+    void* v = static_cast<char*>(h) + voff;
+    auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
+    VecResize(v, static_cast<int64_t>(*n), es);
+    return fr<void*>(v, bfld("game.field.vector.data"));
+}
+
+// 4.3 MoveCubeRows (1175)
+static void* Exp_MoveCubeRows(void* dst, void* src) {
+    auto dd = bfld("game.field.vector.data");
+    auto cc = bfld("game.field.vector.count");
+    auto cp = bfld("game.field.vector.capacity");
+    auto ex = bfld("game.field.vector.external");
+    auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
+
+    bool src_ext = fr<bool>(src, ex);
+    if (src_ext) {
+        bool dst_own = !fr<bool>(dst, ex);
+        if (dst_own) {
+            fw(dst, dd, static_cast<void*>(nullptr));
+            fw(dst, cc, static_cast<int64_t>(0));
+            fw(dst, cp, static_cast<int64_t>(0));
+            fw(dst, ex, false);
+        }
+        int64_t sc = fr<int64_t>(src, cc);
+        VecResize(dst, sc, es);
+        void* sd = fr<void*>(src, dd);
+        void* dd_p = fr<void*>(dst, dd);
+        if (sc > 0 && sd && dd_p)
+            std::memcpy(dd_p, sd, static_cast<size_t>(sc) * es);
+    } else {
+        fw(dst, dd, fr<void*>(src, dd));
+        fw(dst, cc, fr<int64_t>(src, cc));
+        fw(dst, cp, fr<int64_t>(src, cp));
+        fw(dst, ex, fr<bool>(src, ex));
+        fw(src, dd, static_cast<void*>(nullptr));
+        fw(src, cc, static_cast<int64_t>(0));
+        fw(src, cp, static_cast<int64_t>(0));
+        fw(src, ex, false);
+    }
+    return dst;
+}
+
+// 4.4 CompileCubeInputField (1178) / CompileCubeOutputField (1179)
+static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
+    uint32_t idx, void*, int32_t line) {
+    if (!text || text[0] == '\0' || !row) return;
+    auto mx = static_cast<uint32_t>(bcon("game.const.cube_input_slots"));
+    if (idx >= mx) TablesAbort();
+    auto fn = bfn<void(void*, void*, const char*, int32_t, uint32_t)>(
+        "game.fn.cube_parse_input");
+    auto inp = bfn<void*(void*, uint32_t)>("game.fn.cube_row_input");
+    if (fn && inp) fn(ctx, inp(row, idx), text, line, idx);
+}
+
+static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
+    uint32_t idx, void*, int32_t line) {
+    if (!text || text[0] == '\0' || !row) return;
+    auto mx = static_cast<uint32_t>(bcon("game.const.cube_output_slots"));
+    if (idx >= mx) TablesAbort();
+    auto fn = bfn<void(void*, void*, const char*, int32_t)>(
+        "game.fn.cube_parse_output");
+    auto out = bfn<void*(void*, uint32_t)>("game.fn.cube_row_output");
+    if (fn && out) fn(ctx, out(row, idx), text, line);
+}
+
+// 4.5 AppendTreasureClassItem (1176)
+static void* Exp_AppendTreasureClassItem(void* tc) {
+    auto ev = bfld("game.field.tc.entries");
+    void* vec = static_cast<char*>(tc) + ev;
+    auto es = static_cast<size_t>(bcon("game.const.tc_entry_element_size"));
+    auto dd = bfld("game.field.vector.data");
+    auto cc = bfld("game.field.vector.count");
+
+    int64_t cnt = fr<int64_t>(vec, cc);
+    if (cnt + 1 > VecElemLimit(es)) TablesAbort();
+    VecGrow(vec, cnt + 1, es);
+
+    void* data = fr<void*>(vec, dd);
+    void* entry = static_cast<char*>(data) + static_cast<size_t>(cnt) * es;
+    std::memset(entry, 0, es);
+
+    auto ca_off = bfld("game.field.tc_entry.cum_a");
+    auto cb_off = bfld("game.field.tc_entry.cum_b");
+    auto lk_off = bfld("game.field.tc_entry.link");
+    auto ta_off = bfld("game.field.tc.total_a");
+    auto tb_off = bfld("game.field.tc.total_b");
+
+    fw(entry, ca_off, fr<int32_t>(tc, ta_off));
+    fw(entry, cb_off, fr<int32_t>(tc, tb_off));
+    fw(entry, lk_off, static_cast<int32_t>(-1));
+    fw(vec, cc, cnt + 1);
+    return entry;
+}
+
+// 4.6 SetTreasureClassItemProbability (1177)
+static void Exp_SetTreasureClassItemProbability(void* tc, void* e,
+    int32_t p, int32_t onlyB) {
+    auto ev = bfld("game.field.tc.entries");
+    void* vec = static_cast<char*>(tc) + ev;
+    auto es = static_cast<size_t>(bcon("game.const.tc_entry_element_size"));
+    auto dd = bfld("game.field.vector.data");
+    auto cc_off = bfld("game.field.vector.count");
+    auto ca_off = bfld("game.field.tc_entry.cum_a");
+    auto cb_off = bfld("game.field.tc_entry.cum_b");
+    auto ta_off = bfld("game.field.tc.total_a");
+    auto tb_off = bfld("game.field.tc.total_b");
+
+    void* data = fr<void*>(vec, dd);
+    int64_t cnt = fr<int64_t>(vec, cc_off);
+    ptrdiff_t off = static_cast<char*>(e) - static_cast<char*>(data);
+    if (off < 0 || off % static_cast<ptrdiff_t>(es) != 0) TablesAbort();
+    int64_t k = off / static_cast<ptrdiff_t>(es);
+    if (k < 0 || k >= cnt) TablesAbort();
+
+    auto next_cum = [&](intptr_t cum_off) -> int32_t {
+        if (k + 1 < cnt) {
+            void* ne = static_cast<char*>(data) + static_cast<size_t>(k + 1) * es;
+            return fr<int32_t>(ne, cum_off);
+        }
+        return (cum_off == ca_off) ? fr<int32_t>(tc, ta_off)
+                                   : fr<int32_t>(tc, tb_off);
+    };
+
+    if (onlyB == 0) {
+        int32_t cur_a = next_cum(ca_off) - fr<int32_t>(e, ca_off);
+        int32_t dA = p - cur_a;
+        fw(tc, ta_off, fr<int32_t>(tc, ta_off) + dA);
+        for (int64_t i = k + 1; i < cnt; ++i) {
+            void* ei = static_cast<char*>(data) + static_cast<size_t>(i) * es;
+            fw(ei, ca_off, fr<int32_t>(ei, ca_off) + dA);
+        }
+    }
+    {
+        int32_t cur_b = next_cum(cb_off) - fr<int32_t>(e, cb_off);
+        int32_t dB = p - cur_b;
+        fw(tc, tb_off, fr<int32_t>(tc, tb_off) + dB);
+        for (int64_t i = k + 1; i < cnt; ++i) {
+            void* ei = static_cast<char*>(data) + static_cast<size_t>(i) * es;
+            fw(ei, cb_off, fr<int32_t>(ei, cb_off) + dB);
+        }
+    }
+}
+
+// =====================================================================
+// Section 5: Random selection
+// =====================================================================
+
+// helper: get item data, tables, seed
+struct ItemCtx {
+    void* item;
+    void* data;
+    void* T;
+    uint32_t ds;
+};
+
+static bool item_ctx(void* item, ItemCtx& c) {
+    if (!item) return false;
+    c.item = item;
+    c.data = fr<void*>(item, bfld("game.field.unit.data"));
+    if (!c.data) return false;
+    c.ds = fr<uint32_t>(item, bfld("game.field.unit.data_set"));
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    c.T = gt ? gt(c.ds) : nullptr;
+    return c.T != nullptr;
+}
+
+// 5.1 SelectExpansionMagicAffix (1232)
+static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
+    int32_t force, int32_t apply, int32_t suffix, int32_t forcedRow,
+    int32_t group) {
+    ItemCtx c{};
+    if (!item_ctx(item, c)) return 0;
+    auto ma_cnt = fr<int32_t>(c.T, bfld("game.field.tables.magic_affixes.count"));
+    if (ma_cnt <= 0) return 0;
+    auto pb = bfld("game.field.tables.magic_affixes.prefix_begin");
+    auto sb = bfld("game.field.tables.magic_affixes.suffix_begin");
+    auto ab = bfld("game.field.tables.magic_affixes.automagic_begin");
+    int32_t pref_b = fr<int32_t>(c.T, pb);
+    int32_t suf_b  = fr<int32_t>(c.T, sb);
+    int32_t auto_b = fr<int32_t>(c.T, ab);
+
+    int32_t rng_start, rng_end;
+    if (group != 0) { rng_start = auto_b; rng_end = ma_cnt; }
+    else if (suffix != 0) { rng_start = suf_b; rng_end = auto_b; }
+    else { rng_start = pref_b; rng_end = suf_b; }
+    if (rng_start == 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
+    int32_t base = rng_start;
+    int32_t range_sz = rng_end - rng_start;
+
+    void* seed = static_cast<char*>(c.data) + bfld("game.field.item_data.seed");
+    uint32_t coin = SeedStep(seed);
+    if ((coin & 1) == 0 && force == 0) return 0;
+
+    auto gir = bfn<void*(uint32_t, int32_t)>("game.fn.get_item_record");
+    int32_t cls_id = fr<int32_t>(item, bfld("game.field.unit.class_id"));
+    void* rec = gir(c.ds, cls_id);
+    if (!rec) return 0;
+
+    int32_t ilvl = fr<int32_t>(c.data, bfld("game.field.item_data.level"));
+    int32_t qlvl = fr<int32_t>(rec, bfld("game.field.item_record.level"));
+    int32_t mlvl = fr<int32_t>(rec, bfld("game.field.item_record.magic_level"));
+    if (ilvl < qlvl) ilvl = qlvl;
+
+    int32_t alvl;
+    if (mlvl != 0) alvl = ilvl + mlvl;
+    else if (ilvl < 99 - qlvl / 2) alvl = ilvl - qlvl / 2;
+    else alvl = 2 * ilvl - 99;
+    if (alvl < 1) alvl = 1;
+    if (alvl > 99) alvl = 99;
+
+    std::vector<int32_t> groups_in_use;
+    auto igp = bfn<int32_t(void*, int)>("game.fn.item_get_prefix");
+    auto igs = bfn<int32_t(void*, int)>("game.fn.item_get_suffix");
+    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    auto agroup_off = bfld("game.field.affix_row.group");
+
+    auto collect = [&](auto fn) {
+        for (int s = 0; s < 3; ++s) {
+            int32_t ai = fn(item, s);
+            if (ai <= 0 || ai > ma_cnt) break;
+            void* ar = tr(ma_rows, ai - 1);
+            groups_in_use.push_back(fr<int32_t>(ar, agroup_off));
+        }
+    };
+    if (igp) collect(igp);
+    if (igs) collect(igs);
+
+    auto icr = bfn<int32_t(void*)>("game.fn.item_class_restriction");
+    int32_t cls = icr ? icr(item)
+                      : static_cast<int32_t>(bcon("game.const.item_class_none"));
+    auto q_off = bfld("game.field.item_data.quality");
+    int32_t quality = fr<int32_t>(c.data, q_off);
+    auto roq = bcon("game.const.rare_only_qualities");
+    bool rareOnly = (quality == roq);
+
+    auto aita = bfn<bool(void*, void*)>("game.fn.affix_item_type_allowed");
+    auto aspawn = bfld("game.field.affix_row.spawnable");
+    auto aver = bfld("game.field.affix_row.version");
+    auto alvl_off = bfld("game.field.affix_row.level");
+    auto aml_off = bfld("game.field.affix_row.max_level");
+    auto afreq = bfld("game.field.affix_row.frequency");
+    auto acr_off = bfld("game.field.affix_row.class_restriction");
+    auto arare = bfld("game.field.affix_row.rare_allowed");
+    auto dver = bfld("game.field.item_data.version");
+    int32_t item_ver = fr<int32_t>(c.data, dver);
+    int32_t affix_class_none = static_cast<int32_t>(bcon("game.const.affix_class_none"));
+    int32_t item_class_none = static_cast<int32_t>(bcon("game.const.item_class_none"));
+
+    struct WE { int32_t idx; uint32_t weight; };
+    std::vector<WE> cands;
+    uint64_t total = 0;
+
+    for (int32_t i = 0; i < range_sz; ++i) {
+        void* a = tr(ma_rows, base + i);
+        if (sOnly != 0 && !fr<bool>(a, aspawn)) continue;
+        int32_t av = fr<int32_t>(a, aver);
+        if (av >= 100 && item_ver < 100) continue;
+        bool forced = (forcedRow > 0 && i == forcedRow - 1);
+        if (!forced) {
+            int32_t al = fr<int32_t>(a, alvl_off);
+            int32_t aml = fr<int32_t>(a, aml_off);
+            if (al > alvl) continue;
+            if (aml != 0 && alvl > aml) continue;
+        }
+        if (rareOnly && !fr<bool>(a, arare)) continue;
+        if (aita && !aita(item, a)) continue;
+        if (group != 0) {
+            if (group > 0 && fr<int32_t>(a, agroup_off) != group) continue;
+        }
+        int32_t freq = fr<int32_t>(a, afreq);
+        if (freq == 0) continue;
+        int32_t acr = fr<int32_t>(a, acr_off);
+        if (acr != affix_class_none && cls != item_class_none) {
+            if (cls != acr) continue;
+            int32_t ag = fr<int32_t>(a, agroup_off);
+            if (std::find(groups_in_use.begin(), groups_in_use.end(), ag) !=
+                groups_in_use.end()) continue;
+        }
+        if (forced) {
+            if (apply != 0) {
+                auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+                    "game.fn.apply_affix");
+                if (aaf) aaf(0, 0, item, base + i, 0, 0);
+            }
+            return base + i + 1;
+        }
+        uint32_t w = static_cast<uint32_t>(freq) *
+                     static_cast<uint32_t>(mlvl != 0 ? fr<int32_t>(a, alvl_off) : 1);
+        if (static_cast<int32_t>(w) < 0) return 0;
+        if (total + w > 0xFFFFFFFFULL) return 0;
+        total += w;
+        cands.push_back({i, w});
+    }
+
+    if (cands.empty() || total == 0xFFFFFFFFULL) return 0;
+    uint32_t r = SeedStep(seed) % static_cast<uint32_t>(total + 1);
+    int32_t pick = cands.back().idx;
+    for (auto& e : cands) {
+        if (r < e.weight) { pick = e.idx; break; }
+        r -= e.weight;
+    }
+    if (apply != 0) {
+        auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+            "game.fn.apply_affix");
+        if (aaf) aaf(0, 0, item, base + pick, 0, 0);
+    }
+    return base + pick + 1;
+}
+
+// 5.2 SelectClassicMagicAffix (1233)
+static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
+    int32_t force, int32_t apply, int32_t suffix, int32_t forcedRow) {
+    ItemCtx c{};
+    if (!item_ctx(item, c)) return 0;
+    auto ma_cnt = fr<int32_t>(c.T, bfld("game.field.tables.magic_affixes.count"));
+    if (ma_cnt <= 0) return 0;
+    auto sb = bfld("game.field.tables.magic_affixes.suffix_begin");
+    auto ab = bfld("game.field.tables.magic_affixes.automagic_begin");
+    auto pb = bfld("game.field.tables.magic_affixes.prefix_begin");
+    int32_t suf_b = fr<int32_t>(c.T, sb);
+    int32_t auto_b = fr<int32_t>(c.T, ab);
+    int32_t pref_b = fr<int32_t>(c.T, pb);
+
+    int32_t rng_start = suffix ? suf_b : pref_b;
+    int32_t rng_end   = suffix ? auto_b : suf_b;
+    if (rng_start == 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
+    int32_t base = rng_start;
+    int32_t range_sz = rng_end - rng_start;
+
+    void* seed = static_cast<char*>(c.data) + bfld("game.field.item_data.seed");
+    uint32_t coin = SeedStep(seed);
+    if ((coin & 1) == 0 && force == 0) return 0;
+
+    int32_t lvl = fr<int32_t>(c.data, bfld("game.field.item_data.level")) + 2;
+    if (lvl < 1) lvl = 1;
+    if (lvl > 99) lvl = 99;
+
+    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    auto aita = bfn<bool(void*, void*)>("game.fn.affix_item_type_allowed");
+    auto aspawn = bfld("game.field.affix_row.spawnable");
+    auto aver = bfld("game.field.affix_row.version");
+    auto alvl_off = bfld("game.field.affix_row.level");
+    auto dver = bfld("game.field.item_data.version");
+    int32_t item_ver = fr<int32_t>(c.data, dver);
+
+    std::vector<int32_t> cands;
+    for (int32_t i = 0; i < range_sz; ++i) {
+        void* a = tr(ma_rows, base + i);
+        if (sOnly != 0 && !fr<bool>(a, aspawn)) continue;
+        int32_t av = fr<int32_t>(a, aver);
+        if (av >= 100 && item_ver < 100) continue;
+        if (fr<int32_t>(a, alvl_off) > lvl) continue;
+        if (aita && !aita(item, a)) continue;
+        cands.push_back(i);
+    }
+
+    if (cands.empty()) return 0;
+    uint32_t pick_idx = SeedStep(seed) % static_cast<uint32_t>(cands.size());
+    int32_t pick = cands[pick_idx];
+
+    if (forcedRow > 0) {
+        bool found = false;
+        for (auto ci : cands) {
+            if (ci == forcedRow - 1) { pick = ci; found = true; break; }
+        }
+        if (!found) {
+            if (apply != 0) {
+                auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+                    "game.fn.apply_affix");
+                if (aaf) aaf(0, 0, item, base + cands[pick_idx], 0, 0);
+            }
+            return 0;
+        }
+    }
+
+    if (apply != 0) {
+        auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+            "game.fn.apply_affix");
+        if (aaf) aaf(0, 0, item, base + pick, 0, 0);
+    }
+    return static_cast<uint32_t>(base + pick + 1);
+}
+
+// 5.3 SelectRareName (1234)
+static uint32_t Exp_SelectRareName(void* item, int32_t second) {
+    ItemCtx c{};
+    if (!item_ctx(item, c)) return 0;
+    auto rn_cnt = fr<int32_t>(c.T, bfld("game.field.tables.rare_names.count"));
+    if (rn_cnt <= 0) return 0;
+    auto r0 = bfld("game.field.tables.rare_names.range0_begin");
+    auto r1 = bfld("game.field.tables.rare_names.range1_begin");
+    int32_t r0b = fr<int32_t>(c.T, r0);
+    int32_t r1b = fr<int32_t>(c.T, r1);
+
+    int32_t rng_start = second == 0 ? r0b : r1b;
+    int32_t rng_end   = second == 0 ? r1b : rn_cnt;
+    if (rng_start < 0 || rng_start >= rng_end || rng_end > rn_cnt) return 0;
+
+    auto rn_rows = fr<void*>(c.T, bfld("game.field.tables.rare_names.rows"));
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    auto rna = bfn<bool(void*, void*)>("game.fn.rare_name_item_type_allowed");
+
+    std::vector<uint32_t> cands;
+    for (int32_t i = rng_start; i < rng_end; ++i) {
+        void* row = tr(rn_rows, i);
+        if (rna && rna(item, row)) cands.push_back(static_cast<uint32_t>(i + 1));
+    }
+    if (cands.empty()) return 0;
+    void* seed = static_cast<char*>(c.data) + bfld("game.field.item_data.seed");
+    return cands[SeedStep(seed) % static_cast<uint32_t>(cands.size())];
+}
+
+// 5.4 helpers for drop row selection
+static int32_t select_drop_common(void* gm, void* seed, int32_t a3,
+    int32_t a4, int32_t a5, int32_t rng_start, int32_t rng_end,
+    bool is_misc, int32_t allowQ) {
+    if (!gm || !seed) return -1;
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    uint32_t ds = fr<uint32_t>(gm, bfld("game.field.game.data_set"));
+    void* T = gt ? gt(ds) : nullptr;
+    if (!T) return -1;
+
+    int32_t total = fr<int32_t>(T, bfld("game.field.tables.items.count"));
+    if (rng_start < 0 || rng_end <= rng_start || rng_end > total) return -1;
+    if (rng_start >= (1 << 30) || rng_end > (1 << 30)) return -1;
+    int32_t rows = rng_end - rng_start;
+    if (rows <= 0) return -1;
+
+    auto items = fr<void*>(T, bfld("game.field.tables.items.rows"));
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    auto icd = bfn<bool(uint32_t, void*, void*, int32_t, int32_t, int32_t)>(
+        "game.fn.item_can_drop");
+    auto type_off = bfld("game.field.item_record.type");
+    auto ver_off  = bfld("game.field.item_record.version");
+    auto ds_classic = static_cast<uint32_t>(bcon("game.const.data_set_classic"));
+    auto quest_type = static_cast<int32_t>(bcon("game.const.itemtype_quest"));
+
+    int32_t cap = rows < 32768 ? rows : 32768;
+    std::vector<int32_t> cands;
+
+    for (int32_t i = 0; i < rows; ++i) {
+        void* rec = tr(items, rng_start + i);
+        if (is_misc && allowQ == 0 && fr<int32_t>(rec, type_off) == quest_type)
+            continue;
+        if (!icd || !icd(ds, seed, rec, a3, a4, a5)) continue;
+        if (ds == ds_classic && fr<int32_t>(rec, ver_off) >= 100) continue;
+        if (static_cast<int32_t>(cands.size()) >= cap) return -1;
+        cands.push_back(rng_start + i);
+    }
+
+    if (cands.empty()) return -1;
+    uint32_t r = SeedStep(seed);
+    auto n = static_cast<uint32_t>(cands.size());
+    if (r >= n) r = r % n;
+    return cands[r];
+}
+
+static void get_item_ranges(void* T, int32_t& wb, int32_t& ab, int32_t& mb,
+                            int32_t& total) {
+    wb = fr<int32_t>(T, bfld("game.field.tables.items.weapons_begin"));
+    ab = fr<int32_t>(T, bfld("game.field.tables.items.armor_begin"));
+    mb = fr<int32_t>(T, bfld("game.field.tables.items.misc_begin"));
+    total = fr<int32_t>(T, bfld("game.field.tables.items.count"));
+}
+
+// 5.4 SelectArmorDropRow (1170)
+static int32_t Exp_SelectArmorDropRow(void* gm, void* seed, int32_t a3,
+    int32_t a4, int32_t a5) {
+    if (!gm || !seed) return -1;
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    uint32_t ds = fr<uint32_t>(gm, bfld("game.field.game.data_set"));
+    void* T = gt ? gt(ds) : nullptr;
+    if (!T) return -1;
+    int32_t wb, ab, mb, total;
+    get_item_ranges(T, wb, ab, mb, total);
+    return select_drop_common(gm, seed, a3, a4, a5, ab, mb, false, 1);
+}
+
+// 5.4 SelectWeaponDropRow (1171)
+static int32_t Exp_SelectWeaponDropRow(void* gm, void* seed, int32_t a3,
+    int32_t a4, int32_t a5) {
+    if (!gm || !seed) return -1;
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    uint32_t ds = fr<uint32_t>(gm, bfld("game.field.game.data_set"));
+    void* T = gt ? gt(ds) : nullptr;
+    if (!T) return -1;
+    int32_t wb, ab, mb, total;
+    get_item_ranges(T, wb, ab, mb, total);
+    return select_drop_common(gm, seed, a3, a4, a5, wb, ab, false, 1);
+}
+
+// 5.4 SelectMiscDropRow (1172)
+static int32_t Exp_SelectMiscDropRow(void* gm, void* seed, int32_t a3,
+    int32_t a4, int32_t a5, int32_t allowQ) {
+    if (!gm || !seed) return -1;
+    auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    uint32_t ds = fr<uint32_t>(gm, bfld("game.field.game.data_set"));
+    void* T = gt ? gt(ds) : nullptr;
+    if (!T) return -1;
+    int32_t wb, ab, mb, total;
+    get_item_ranges(T, wb, ab, mb, total);
+    return select_drop_common(gm, seed, a3, a4, a5, mb, total, true, allowQ);
+}
+
+// 5.5 SelectCubeItemOfType (1180)
+static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
+                                        int32_t type) {
+    uint32_t ds = fr<uint32_t>(gm, bfld("game.field.game.data_set"));
+    int32_t N = 0;
+    void* rows = nullptr;
+    {
+        auto fn = bfn<void*(uint32_t)>("game.fn.get_item_records");
+        if (!fn) return 0;
+        rows = fn(ds);
+    }
+    if (!rows) return 0;
+    N = fr<int32_t>(rows, bfld("game.field.item_records.count"));
+    void* base = fr<void*>(rows, bfld("game.field.item_records.rows"));
+    if (!base || N < 1 || N > (1 << 30)) return 0;
+
+    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    auto irit = bfn<bool(uint32_t, int32_t, int32_t)>("game.fn.item_record_is_type");
+    auto spn_off = bfld("game.field.item_record.spawnable");
+    auto ver_off = bfld("game.field.item_record.version");
+    auto lvl_off = bfld("game.field.item_record.level");
+    auto gdv_off = bfld("game.field.game.data_version");
+    int32_t game_ver = fr<int32_t>(gm, gdv_off);
+
+    void* gseed = static_cast<char*>(gm) + bfld("game.field.game.seed");
+    uint32_t s_val = SeedStep(gseed) % static_cast<uint32_t>(N);
+    int32_t s = static_cast<int32_t>(s_val);
+    int32_t stop = (s == 0) ? N : s;
+
+    std::vector<int32_t> cands;
+    int32_t i = s;
+    for (;;) {
+        if (i == stop - 1) break;
+        void* rec = tr(base, i);
+        if (irit && irit(ds, i, type) && fr<bool>(rec, spn_off)) {
+            int32_t rv = fr<int32_t>(rec, ver_off);
+            if (rv < 100 || game_ver >= 100) {
+                if (maxLvl >= 0 && fr<int32_t>(rec, lvl_off) <= maxLvl) {
+                    cands.push_back(i);
+                    if (cands.size() >= 256) break;
+                }
+            }
+        }
+        ++i;
+        if (i >= N) i = 0;
+        if (i == stop - 1) break;
+    }
+
+    if (cands.empty()) return 0;
+    return cands[SeedStep(gseed) % static_cast<uint32_t>(cands.size())];
+}
+
+// =====================================================================
+// Section 6: Namespaced strings
+// =====================================================================
+
+// 6.2 LoadNamespacedStringTableSet (1200)
+static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
+    auto orig = bfn<bool(uint8_t)>("game.fn.LoadNamespacedStringTableSet.original");
+    if (!orig || !orig(set)) return 0;
+
+    auto& st = get_store();
+    auto* ss_ptr = (set == 0)
+        ? static_cast<void*>(bvar("game.var.string_set_main"))
+        : static_cast<void*>(bvar("game.var.string_set_alt"));
+    if (!ss_ptr) return 1;
+
+    auto ss_count = bfn<int32_t(void*)>("game.fn.string_set_count");
+    auto ss_entry = bfn<void*(void*, int32_t)>("game.fn.string_set_entry");
+    auto se_key   = bfld("game.field.string_set_entry.key");
+    auto se_text  = bfld("game.field.string_set_entry.text");
+    auto se_id    = bfld("game.field.string_set_entry.id");
+
+    if (!ss_count || !ss_entry) return 1;
+    int32_t cnt = ss_count(ss_ptr);
+
+    {
+        std::lock_guard lk(st.mtx);
+        for (int32_t i = 0; i < cnt; ++i) {
+            void* e = ss_entry(ss_ptr, i);
+            const char* key = fr<const char*>(e, se_key);
+            const char* text = fr<const char*>(e, se_text);
+            uint32_t id = fr<uint32_t>(e, se_id);
+            if (!key) continue;
+            std::string qk = std::string("d2r:") + key;
+            StringEntry& se = st.by_key[qk];
+            se.text = text ? text : "";
+            se.id = id;
+            se.has_id = true;
+            st.id_to_key[id] = qk;
+            st.id_text_cache[id] = se.text;
+        }
+        st.loaded = true;
+    }
+
+    if (set == 0 && g_tcs.RebuildStringStore)
+        return g_tcs.RebuildStringStore();
+    return 1;
+}
+
+// 6.3 ResolveNamespacedStringKey (1201)
+static const char* Exp_ResolveNamespacedStringKey(const void* key) {
+    if (!key) return missing_text();
+    auto kd_off = bfld("game.field.str_view.data");
+    const char* kd = fr<const char*>(key, kd_off);
+    if (!kd) return missing_text();
+    const char* r = text_lookup("d2r", kd, true);
+    return r ? r : missing_text();
+}
+
+// 6.4 GetNamespacedStringById (1202)
+static const char* Exp_GetNamespacedStringById(uint32_t id) {
+    auto& st = get_store();
+    std::lock_guard lk(st.mtx);
+    auto ci = st.id_text_cache.find(id);
+    if (ci != st.id_text_cache.end()) return ci->second.c_str();
+    auto ki = st.id_to_key.find(id);
+    if (ki != st.id_to_key.end()) {
+        auto bi = st.by_key.find(ki->second);
+        if (bi != st.by_key.end()) {
+            st.id_text_cache[id] = bi->second.text;
+            return bi->second.text.c_str();
+        }
+    }
+    return missing_text();
+}
+
+// 6.5 GetNamespacedStringId (1203) / GetNamespacedStringIdOrDefault (1204)
+static uint32_t str_id_impl(const void* key, uint32_t def) {
+    if (!key) return def;
+    auto kd_off = bfld("game.field.str_view.data");
+    auto kl_off = bfld("game.field.str_view.length");
+    const char* kd = fr<const char*>(key, kd_off);
+    auto kl = fr<size_t>(key, kl_off);
+    if (!kd || kl == 0) return def;
+
+    std::string ks(kd, kl);
+    std::string err;
+    std::string qk = qualify_key("d2r", ks.c_str(), &err);
+    if (qk.empty()) {
+        if (!err.empty()) {
+            auto& ts = tls();
+            if (ts.string_diag_active) ts.string_diag_error = true;
+        }
+        return def;
+    }
+
+    bool starts_d2r = (qk.size() > 4 && qk.compare(0, 4, "d2r:") == 0);
+    auto& st = get_store();
+    {
+        std::lock_guard lk(st.mtx);
+        auto it = st.by_key.find(qk);
+        if (it != st.by_key.end()) {
+            if (it->second.has_id) return it->second.id;
+            uint32_t mx = static_cast<uint32_t>(bcon("game.const.string_id_max"));
+            uint32_t cur = st.pool_cursor;
+            while (cur < mx && st.id_to_key.count(cur)) ++cur;
+            if (cur >= mx) {
+                auto& ts = tls();
+                if (ts.string_diag_active) ts.string_diag_error = true;
+                return def;
+            }
+            it->second.has_id = true;
+            it->second.id = cur;
+            st.id_to_key[cur] = qk;
+            st.pool_cursor = cur + 1;
+            return cur;
+        }
+    }
+    if (starts_d2r) return def;
+    auto& ts = tls();
+    if (ts.string_diag_active) ts.string_diag_error = true;
+    return def;
+}
+
+static uint32_t Exp_GetNamespacedStringId(const void* key) {
+    auto* dv = static_cast<uint32_t*>(bvar("game.var.default_string_id"));
+    uint32_t def = dv ? *dv : 0;
+    return str_id_impl(key, def);
+}
+
+static uint32_t Exp_GetNamespacedStringIdOrDefault(const void* key,
+                                                   uint32_t def) {
+    return str_id_impl(key, def);
+}
+
+// 6.6 ResolveFatalErrorText (1205)
+static const char* Exp_ResolveFatalErrorText(uint32_t stringId) {
+    auto* rv = static_cast<int32_t*>(bvar("game.var.final_error_reason"));
+    int32_t r = rv ? *rv : 0;
+    const char* result = nullptr;
+    if (r == 36)
+        result = text_lookup("d2rloader",
+            "d2rloader:D2RLoaderEnvironmentMismatch", true);
+    else if (r == 37)
+        result = text_lookup("d2rloader",
+            "d2rloader:D2RLoaderLevelDifferenceMismatch", true);
+    else
+        result = Exp_GetNamespacedStringById(stringId);
+    return result ? result : missing_text();
+}
+
+// 6.7 SetNamespacedFieldElementFromString (1206)
+static void Exp_SetNamespacedFieldElementFromString(void* fld, void* rec,
+    const char* text, int32_t elem) {
+    auto ft_off = bfld("game.field.excel_field.type");
+    auto fstr = bcon("game.const.excel_field_string");
+    auto orig = bfn<void(void*, void*, const char*, int32_t)>(
+        "game.fn.SetNamespacedFieldElementFromString.original");
+    if (fr<intptr_t>(fld, ft_off) != fstr) {
+        if (orig) orig(fld, rec, text, elem);
+        return;
+    }
+
+    if (!text) { if (orig) orig(fld, rec, text, elem); return; }
+
+    bool has_ns_token = false;
+    for (const char* p = text; *p; ++p) {
+        if (*p == '@') {
+            const char* s = p + 1;
+            if (!*s) continue;
+            const char* q = s;
+            while (*q && *q != ' ' && *q != '\t' && *q != '@') ++q;
+            std::string tok(s, static_cast<size_t>(q - s));
+            if (tok.find(':') != std::string::npos) { has_ns_token = true; break; }
+        }
+    }
+
+    if (!has_ns_token) {
+        if (orig) orig(fld, rec, text, elem);
+        return;
+    }
+
+    std::string result;
+    bool did_at_prefix = false;
+    if (text[0] == '@' && text[1] != '\0') {
+        const char* r = text_lookup("d2r", text + 1, true);
+        if (r) {
+            result = r;
+            did_at_prefix = true;
+        } else {
+            auto& st = get_store();
+            std::lock_guard lk(st.mtx);
+            std::string qk = qualify_key("d2r", text + 1);
+            if (!qk.empty() && st.by_key.count(qk)) {
+                result = missing_text();
+                did_at_prefix = true;
+            }
+        }
+    }
+    if (!did_at_prefix) {
+        const char* p = text;
+        while (*p) {
+            if (*p == '@') {
+                const char* s = p + 1;
+                if (!*s) { result += *p++; continue; }
+                const char* q = s;
+                bool is_token = false;
+                if ((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') ||
+                    (*q >= '0' && *q <= '9') || *q == '_') {
+                    while (*q && ((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') ||
+                           (*q >= '0' && *q <= '9') || *q == '_' || *q == ':' ||
+                           *q == '.' || *q == '-' || *q == '%'))
+                        ++q;
+                    is_token = (q > s);
+                }
+                if (is_token) {
+                    std::string tok(s, static_cast<size_t>(q - s));
+                    const char* r = text_lookup("d2r", tok.c_str(), true);
+                    result += r ? r : missing_text();
+                    p = q;
+                } else {
+                    result += *p++;
+                }
+            } else {
+                result += *p++;
+            }
+        }
+    }
+
+    auto sa = bfn<void(void*, const char*, size_t)>("game.fn.string_assign");
+    auto ess = bfn<void*(void*, void*, int32_t)>("game.fn.excel_string_slot");
+    if (sa && ess) {
+        void* slot = ess(fld, rec, elem);
+        sa(slot, result.c_str(), result.size());
+    }
+}
+
+// =====================================================================
+// Registration
+// =====================================================================
+
+extern "C"
+void ol_cr_register_tables(ol_cr_export_table_t* exports,
+                           const ol_cr_bindings_t* bindings) {
+    ol::cr::tables::g_bind = bindings;
+
+    auto R = [&](uint32_t ord, const char* name, void(*fn)(void)) {
+        ol_cr_export_table_register(exports, ord, name, fn);
+    };
+
+    R(1025, "InitializeDataTables",       reinterpret_cast<void(*)(void)>(&Exp_InitializeDataTables));
+    R(1038, "LoadExcelTable",             reinterpret_cast<void(*)(void)>(&Exp_LoadExcelTable));
+    R(1039, "CompileExcelFile",           reinterpret_cast<void(*)(void)>(&Exp_CompileExcelFile));
+    R(1040, "LoadOrWriteExcelCodePage",   reinterpret_cast<void(*)(void)>(&Exp_LoadOrWriteExcelCodePage));
+    R(1184, "CreateExcelFile",            reinterpret_cast<void(*)(void)>(&Exp_CreateExcelFile));
+    R(1075, "LoadMonPetTable",            reinterpret_cast<void(*)(void)>(&Exp_LoadMonPetTable));
+    R(1162, "LoadLevelsValidated",        reinterpret_cast<void(*)(void)>(&Exp_LoadLevelsValidated));
+    R(1163, "LoadLevelDefsValidated",     reinterpret_cast<void(*)(void)>(&Exp_LoadLevelDefsValidated));
+    R(1239, "ValidateSkillsTable",        reinterpret_cast<void(*)(void)>(&Exp_ValidateSkillsTable));
+    R(1183, "ValidateMissileTable",       reinterpret_cast<void(*)(void)>(&Exp_ValidateMissileTable));
+    R(1182, "BuildItemTypeRelationships", reinterpret_cast<void(*)(void)>(&Exp_BuildItemTypeRelationships));
+    R(1181, "LinkGemRows",               reinterpret_cast<void(*)(void)>(&Exp_LinkGemRows));
+    R(1173, "ResizeClassicItemIndexes",   reinterpret_cast<void(*)(void)>(&Exp_ResizeClassicItemIndexes));
+    R(1174, "ResizeCubeRows",            reinterpret_cast<void(*)(void)>(&Exp_ResizeCubeRows));
+    R(1175, "MoveCubeRows",             reinterpret_cast<void(*)(void)>(&Exp_MoveCubeRows));
+    R(1178, "CompileCubeInputField",      reinterpret_cast<void(*)(void)>(&Exp_CompileCubeInputField));
+    R(1179, "CompileCubeOutputField",     reinterpret_cast<void(*)(void)>(&Exp_CompileCubeOutputField));
+    R(1176, "AppendTreasureClassItem",    reinterpret_cast<void(*)(void)>(&Exp_AppendTreasureClassItem));
+    R(1177, "SetTreasureClassItemProbability", reinterpret_cast<void(*)(void)>(&Exp_SetTreasureClassItemProbability));
+    R(1232, "SelectExpansionMagicAffix",  reinterpret_cast<void(*)(void)>(&Exp_SelectExpansionMagicAffix));
+    R(1233, "SelectClassicMagicAffix",    reinterpret_cast<void(*)(void)>(&Exp_SelectClassicMagicAffix));
+    R(1234, "SelectRareName",            reinterpret_cast<void(*)(void)>(&Exp_SelectRareName));
+    R(1170, "SelectArmorDropRow",         reinterpret_cast<void(*)(void)>(&Exp_SelectArmorDropRow));
+    R(1171, "SelectWeaponDropRow",        reinterpret_cast<void(*)(void)>(&Exp_SelectWeaponDropRow));
+    R(1172, "SelectMiscDropRow",          reinterpret_cast<void(*)(void)>(&Exp_SelectMiscDropRow));
+    R(1180, "SelectCubeItemOfType",       reinterpret_cast<void(*)(void)>(&Exp_SelectCubeItemOfType));
+    R(1200, "LoadNamespacedStringTableSet", reinterpret_cast<void(*)(void)>(&Exp_LoadNamespacedStringTableSet));
+    R(1201, "ResolveNamespacedStringKey", reinterpret_cast<void(*)(void)>(&Exp_ResolveNamespacedStringKey));
+    R(1202, "GetNamespacedStringById",    reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringById));
+    R(1203, "GetNamespacedStringId",      reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringId));
+    R(1204, "GetNamespacedStringIdOrDefault", reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringIdOrDefault));
+    R(1205, "ResolveFatalErrorText",      reinterpret_cast<void(*)(void)>(&Exp_ResolveFatalErrorText));
+    R(1206, "SetNamespacedFieldElementFromString", reinterpret_cast<void(*)(void)>(&Exp_SetNamespacedFieldElementFromString));
+}

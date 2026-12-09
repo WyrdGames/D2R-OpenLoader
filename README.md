@@ -69,13 +69,12 @@ flowchart TB
 
 | Stage | Status | Highlights |
 |---|---|---|
-| **Wave 0 — Foundation & CI** | **Complete** | Public repo live; 3 GitHub Actions runners (`windows-msvc`, `ubuntu-linux-x6`, `ubuntu-attach`); automated scrubber (`310` tests), hash-only scanner (`41` tests), and lane ownership gate (`7` tests). |
-| **Wave 1 · Phase 1-MVP (Open Host)** | **Complete on `main`** | Frozen MIT `host/attach.h` v1; real composed `OpenLoaderCore.dll` (attach + boot + schema-v2 `ManifestStore` + `ThreadQueues` + chained `HookService` + plugin host + ABI 4/5 `CompatAdapter` + 7 MVP ServiceIds: Lifecycle `1`, Resource `2`, SharedEvent `9`, Diagnostics `10`, Thread `13`, Mutation `19`, PluginCommunication `21`); `M-FAKE` end-to-end test passing with real ABI 4 & ABI 5 SDK plugins. |
-| **Wave 1 · Phase 1-API (Open API v1 + `d2rgs`)** | **In Progress (`S1A` merged; `S1B` & `S1G` active)** | Public Open API v1 MIT headers (`api.h`, `hooks.h`, `presentation.h`, `client_world.h`, `net.h`, `gameplay.h`, `research.h`) merged to `integration/w1` (PR #7); host backend seam & 9 design docs (`S1B`) and X6 gameplay 12-header SDK (`S1G`) in flight, unlocking 8 parallel implementation lanes (`d2rgs` TCP/IP Direct Join + `0xd0` handshake + vitals profiles, UI/overlay/input/localization, data/units/items, remaining ABI 4/5 services, C++20 OOP SDK + samples). |
-| **Wave 2 — Scripting & Extended Client** | **Planned** | `openloader-lua` + `ServerPolicy` (per-script hot-reload whitelist, Ed25519 verification, `d2rgs` admin unlock, zero external key server), WebSockets, chat tabs, item links, extended UI. |
-| **Clean-Room Core-Compat & Open Mapper** | **In Progress (17/17 specs passed; 16/16 impl lanes active/merged)** | All 17 clean-room specifications (Groups 01–15 + Excel compiler formats + Open PE64 Mapper) passed dual-gate review and published to `integration/cr`; `CR-SEAM` (PR #8) and Group 13 `world` (PR #9) merged; Open PE64 Mapper (PR #10) and Group 02 `pluginsdk` (PR #11) review-PASSED; Groups 03 & 08 PRs (#12, #13) in review; remaining 11 groups actively building in parallel. |
+| **Wave 0 — Foundation & CI** | **Complete on `main`** | Public repo live; 3 GitHub Actions runners (`windows-msvc`, `ubuntu-linux-x6`, `ubuntu-attach`); automated scrubber (`310` tests), hash-only scanner (`41` tests), and lane ownership gate (`7` tests). |
+| **Wave 1 · Phase 1-MVP (Open Host)** | **Complete on `main`** | Frozen MIT `host/attach.h` v1; real composed `OpenLoaderCore.dll` (attach + boot + schema-v2 `ManifestStore` + `ThreadQueues` + chained `HookService` + plugin host + ABI 4/5 `CompatAdapter` + 7 MVP ServiceIds); `M-FAKE` end-to-end test passing with real ABI 4 & ABI 5 SDK plugins. |
+| **Wave 1 · Phase 1-API (Open API v1 + `d2rgs`)** | **Complete on `main`** | All 3 seams (`S1A`, `S1B`, `S1G`) + all 8 implementation lanes (`W1-L1`..`W1-L8`) + `W1-MERGE` live on `main`: 7 Open API v1 headers + 12 X6 Gameplay MIT SDK headers + 8 host backend headers + `ol_core_api` dispatch + `d2rgs` `0xd0` handshake/D2EM/ServerPolicy/replication + full ABI 4/5 ServiceId `1..24` + 22 named `ol_*` core-export twins + guards & boot hardening + UI/Overlay/Input/Localization + GameData/Items/Units + C++20 OOP SDK + 10 samples + CMake package. |
+| **Clean-Room Core-Compat & Open PE64 Mapper** | **Complete on `main`** | All 17 clean-room specifications (Groups 01–15 + Excel compiler formats + Open PE64 Mapper) + all 17 Team B clean-room implementations + `CR-COMPOSE` live on `main`: `OpenLoaderCompatCore` composing all **763** exports (`269` KERNEL32 forwarders + `494` implemented exports, zero ordinal collisions / zero duplicate names) + portable `ol_mapper_core` + Windows `ol_mapper_launch.exe`; all 20 clean-room CTest suites green across Linux, Wine, and Windows MSVC. |
+| **Wave 2 — `openloader-lua`, Client v1.1 & `server_ref`** | **In Progress (`S2A` seam active locally)** | Additive Open API client v1.1 headers (`sdk/include/openloader/client/`), `ServerPolicy` Lua TLVs & type `18` sandboxed Lua UI push spec, `openloader-lua` (Lua 5.4 + Monocypher Ed25519), Linux-native `server_ref` X6 conformance shim, extended UI/stash/chat/WebSockets/audio/controller/automap. |
 | **Wave 3 — Packaging & Release** | **Planned** | Reproducible builds (`/PDBALTPATH`), signed Windows release artifacts, `release.yml`. |
-
 ---
 
 ## Repository Layout
@@ -85,7 +84,7 @@ flowchart TB
 | `sdk/include/openloader/` | Public **MIT-licensed** C11 / C++20 SDK headers (`host/attach.h`, `host/diagnostics.h`, and Open API v1 headers). |
 | `core/` | `OpenLoaderCore.dll` internals: `attach/`, `boot/`, `runtime/`, `patching/`, `host/`, `compose/`, `include/openloader_internal/`. |
 | `services/` | Core service providers (`host/`, `runtime/`, `frontend/`, `gamedata/`, `net/`). |
-| `compat/` | ABI 4 & ABI 5 compatibility adapters (`abi4/`, `abi5/`) and SDK example plugin suites (`tests/`). |
+| `compat/` | ABI 4/5 compatibility adapters (`abi4/`, `abi5/`), clean-room `OpenLoaderCompatCore` (`d2rcore/`, 15 groups / 763 exports), and Open PE64 Mapper (`mapper/`). |
 | `manifests/` | Schema v2 definition & validator (`schema/`) and synthetic `fakegame/` manifests. |
 | `tests/` | Synthetic `fakegame` + `ol_fakehost.exe`, contract suites (`contract/{attach,boot,core,host}`), and `M-FAKE` end-to-end integration test (`integration/`). |
 | `tools/` | `scrub/` (provenance & policy scrubber), `scanner/` (hash-only PE64 manifest scanner), `ownership/` (lane ownership checker). |

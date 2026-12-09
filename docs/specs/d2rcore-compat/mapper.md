@@ -1,0 +1,912 @@
+# Open PE64 Mapper & Host Launcher — Specification
+
+**Spec ID:** M-mapper
+**Scope:** Generic PE64 user-mode image mapper (`openloader_launch.exe` / `OpenLoaderMapper`) and core-handoff profile
+**Target directories:** `mapper/`, `launcher/`, `compat/d2rcore/handoff_profile/`, `tests/mapper/`
+**Licence:** LGPL v3 (mapper, launcher, handoff profile); MIT (SDK headers referenced)
+
+---
+
+## 1. Overview
+
+This specification defines a **100% open-source, clean-room, generic Windows x64 PE64 user-mode image mapper and host launcher**. The mapper:
+
+- Accepts an **already-decoded PE64 image file** on disk (supplied by the user).
+- Maps it into the current process's virtual address space using standard Windows PE/COFF operations.
+- Validates the image against a user-configured schema-v2 manifest (SHA-256 + build identity).
+- Loads `OpenLoaderCore.dll` through the host-attach interface (`ol_attach_v1` = `ol_host_attach` from `<openloader/host/attach.h>`).
+- Transfers control to the mapped image's entry point.
+
+The mapper is **generic**: it contains no game-specific code, no game-specific addresses or RVAs, no authentication or licence logic, no decode or unpack logic, and no dependency on any specific core DLL beyond the open `OpenLoaderCore.dll` host-attach interface. The core-handoff is a pluggable **profile** (`compat/d2rcore/handoff_profile/`) that configures which DLL name to redirect in the import table and what `ol_host_attach_info` fields to populate; the mapper itself is profile-agnostic.
+
+---
+
+## 2. Terminology
+
+| Term | Definition |
+|---|---|
+| **Host image** | The PE64 executable file on disk that the mapper loads. |
+| **Mapped image** | The host image after it has been mapped into virtual memory. |
+| **Mapper** | The PE64 mapping engine (`mapper/`). |
+| **Launcher** | The command-line entry point (`launcher/`, produces `openloader_launch.exe`). |
+| **Handoff profile** | A configuration module (`compat/d2rcore/handoff_profile/`) that tells the mapper which DLL import to redirect and how to call `ol_host_attach`. |
+| **Manifest** | A schema-v2 TOML file (or directory of section files) that identifies the image and its hook sites by hash. |
+| **Image guard** | The pre-launch validation step: SHA-256 and build-identity checks of the host image against the manifest. |
+
+---
+
+## 3. Inputs
+
+### 3.1 Command-line interface (`openloader_launch.exe`)
+
+```
+openloader_launch.exe --image <path> [options]
+```
+
+| Argument | Required | Description |
+|---|---|---|
+| `--image <path>` | Yes | Absolute or relative path to the PE64 host image on disk. |
+| `--manifest <path>` | No | Path to a schema-v2 manifest file or directory. Default: `manifest/` relative to the image directory. |
+| `--config <path>` | No | Path to `OpenLoader.toml`. Default: `OpenLoader.toml` in the working directory. A missing file is not an error. |
+| `--plugin-dir <path>` | No | Plugin directory. Default: `plugins/` relative to the working directory. |
+| `--mod <name>` | No | Mod name string, passed through to the core. |
+| `--log <path>` | No | Log file path. Default: stderr. |
+| `--profile <name>` | No | Handoff profile name. Default: the only registered profile, or error if more than one is registered and none is named. |
+| `--no-dialogs` | No | Sets `OPENLOADER_NO_DIALOGS=1` before the image runs. |
+| `--dry-run` | No | Validate the image and manifest, report the result, and exit without mapping or launching. Exits 0 on success, non-zero on failure. |
+
+The launcher MUST reject unrecognised arguments with a non-zero exit code and a usage message on stderr.
+
+### 3.2 Host image requirements
+
+The host image MUST be:
+- A valid PE64 file (see section 4 for validation rules).
+- Already decoded: the mapper performs no decryption, decompression, unpacking or de-protection.
+- Locally present on disk at the path given by `--image`.
+
+### 3.3 Handoff profile
+
+A handoff profile is a statically linked module that implements the `ol_handoff_profile` interface (section 9). It provides:
+- The DLL name to redirect in the import table (e.g. `OpenLoaderCompatCore.dll`).
+- The image key string for `ol_host_attach_info.imageKey`.
+- Optionally, additional DLL redirections.
+- A function to populate profile-specific fields of `ol_host_attach_info` beyond the mapper's generic fields.
+
+Multiple profiles MAY be compiled in; the `--profile` flag selects one by name.
+
+---
+
+## 4. PE64 Validation
+
+Before any mapping, the mapper validates the host image file. Validation is fail-closed: any check failure aborts the entire operation with a diagnostic message and a non-zero exit code.
+
+### 4.1 DOS header
+
+1. Read the first 64 bytes of the file.
+2. `e_magic` (bytes 0..1) MUST equal `0x5A4D` ("MZ").
+3. `e_lfanew` (bytes 60..63, little-endian uint32) MUST be in the range `[0x40, file_size - 4]`. Values below `0x40` or beyond the file are rejected.
+
+### 4.2 NT headers (PE signature + file header + optional header)
+
+1. At file offset `e_lfanew`, read the PE signature: 4 bytes MUST equal `"PE\0\0"` (`IMAGE_NT_SIGNATURE`).
+2. Immediately after the signature, read the COFF file header (20 bytes):
+   - `Machine` MUST equal `0x8664` (`IMAGE_FILE_MACHINE_AMD64`).
+   - `NumberOfSections` MUST be in `[1, 96]`. Zero sections is rejected; more than 96 is rejected as unreasonable.
+   - `SizeOfOptionalHeader` MUST be `>= 112` (the minimum for `IMAGE_OPTIONAL_HEADER64` through `NumberOfRvaAndSizes`).
+3. Read the optional header (up to `SizeOfOptionalHeader` bytes):
+   - `Magic` (2 bytes) MUST equal `0x020B` (`IMAGE_OPTIONAL_HEADER_PE32_PLUS` / PE64).
+   - `SectionAlignment` MUST be a power of two in `[0x1000, 0x10000]`. The standard value is `0x1000` (4 KiB).
+   - `FileAlignment` MUST be a power of two in `[0x200, 0x10000]` and MUST be `<= SectionAlignment`.
+   - `SizeOfImage` MUST be a multiple of `SectionAlignment` and MUST be in `[SectionAlignment, 0x80000000]` (up to 2 GiB).
+   - `SizeOfHeaders` MUST be a multiple of `FileAlignment` and MUST be `<= SizeOfImage`.
+   - `ImageBase` MUST be aligned to `0x10000` (64 KiB).
+   - `AddressOfEntryPoint` MUST be non-zero and MUST fall within one of the image's sections (checked after section parsing).
+   - `NumberOfRvaAndSizes` MUST be `>= 1` and `<= 16`.
+
+### 4.3 Section headers
+
+After the optional header, read `NumberOfSections` section headers (40 bytes each):
+
+For each section:
+1. `VirtualAddress` MUST be aligned to `SectionAlignment`.
+2. `VirtualSize` MUST be `> 0`.
+3. `VirtualAddress + max(VirtualSize, SizeOfRawData)` MUST NOT overflow and MUST NOT exceed `SizeOfImage`.
+4. If `SizeOfRawData > 0`, then `PointerToRawData` MUST be aligned to `FileAlignment` and `PointerToRawData + SizeOfRawData` MUST NOT exceed the file size.
+5. Sections MUST NOT overlap in virtual address space.
+6. Sections MUST be sorted by ascending `VirtualAddress`.
+
+### 4.4 Additional structural checks
+
+1. The `AddressOfEntryPoint` from the optional header MUST fall within the virtual range of one of the parsed sections.
+2. If `NumberOfRvaAndSizes >= 2` and the import directory RVA is non-zero, it MUST fall within a section's virtual range.
+3. The file size MUST be `>= SizeOfHeaders`.
+
+---
+
+## 5. Image Guard (DC-4 Pre-Launch Validation)
+
+Before mapping, the launcher performs image-guard validation. This is mandatory and cannot be bypassed.
+
+### 5.1 SHA-256 computation
+
+1. Read the entire host image file into memory (or stream it).
+2. Compute the SHA-256 hash of the entire file contents.
+3. Encode the hash as 64 lowercase hexadecimal characters.
+
+### 5.2 Build identity extraction
+
+From the parsed PE headers, extract:
+- `TimeDateStamp`: the COFF file header's `TimeDateStamp` field (uint32).
+- `SizeOfImage`: the optional header's `SizeOfImage` field (uint32).
+
+### 5.3 Manifest validation
+
+1. Load the manifest file (or merge the `*.toml` section files in the manifest directory).
+2. Parse the manifest as schema-v2 TOML.
+3. The manifest's `[image] key` MUST match the handoff profile's `imageKey`.
+4. If the manifest contains `[image] sha256`:
+   - It MUST be exactly 64 lowercase hexadecimal characters.
+   - It MUST equal the computed SHA-256 of the host image file.
+   - If it does not match, the launcher MUST abort with exit code 10 and a diagnostic: `"image hash mismatch: manifest expects <expected>, got <actual>"`.
+5. If the manifest contains `[build] time_date_stamp`:
+   - It MUST equal the PE header's `TimeDateStamp`.
+   - Mismatch aborts with exit code 11 and a diagnostic.
+6. If the manifest contains `[build] size_of_image`:
+   - It MUST equal the PE header's `SizeOfImage`.
+   - Mismatch aborts with exit code 11 and a diagnostic.
+
+### 5.4 Failure behaviour
+
+Any validation failure:
+- Logs the reason at ERROR level.
+- Exits with a non-zero exit code (see section 12 for the exit code table).
+- Never partially maps or hands off to the core. Fail-closed, no silent fallthrough.
+
+---
+
+## 6. PE64 Mapping
+
+After validation passes, the mapper maps the image into the current process's virtual address space.
+
+### 6.1 Virtual memory reservation
+
+1. Call `VirtualAlloc(preferredBase, SizeOfImage, MEM_RESERVE, PAGE_NOACCESS)` where `preferredBase` is the optional header's `ImageBase`.
+2. If the preferred base is unavailable (returns NULL), call `VirtualAlloc(NULL, SizeOfImage, MEM_RESERVE, PAGE_NOACCESS)` to let the OS choose a base.
+3. If both fail, abort with exit code 20.
+4. Record `actualBase` = the returned address.
+
+### 6.2 Header mapping
+
+1. Call `VirtualAlloc(actualBase, SizeOfHeaders, MEM_COMMIT, PAGE_READWRITE)` to commit the header region.
+2. Copy the first `SizeOfHeaders` bytes of the file to `actualBase`.
+3. Set the header region protection to `PAGE_READONLY` via `VirtualProtect`.
+
+### 6.3 Section mapping
+
+For each section, in order:
+
+1. Compute the section's virtual address: `sectionVA = actualBase + section.VirtualAddress`.
+2. Compute the commit size: `commitSize = align_up(max(section.VirtualSize, section.SizeOfRawData), page_size)`, but not exceeding `SizeOfImage - section.VirtualAddress`.
+3. Call `VirtualAlloc(sectionVA, commitSize, MEM_COMMIT, PAGE_READWRITE)` to commit the section's pages.
+4. If `section.SizeOfRawData > 0`, copy `min(section.SizeOfRawData, section.VirtualSize)` bytes from file offset `section.PointerToRawData` to `sectionVA`.
+5. If `section.VirtualSize > section.SizeOfRawData`, the remaining bytes are already zero (from `VirtualAlloc`).
+6. Apply the final page protection based on `section.Characteristics`:
+   - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE` → `PAGE_EXECUTE_READWRITE`
+   - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ` → `PAGE_EXECUTE_READ`
+   - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE` → `PAGE_EXECUTE_WRITECOPY`
+   - `IMAGE_SCN_MEM_EXECUTE` → `PAGE_EXECUTE`
+   - `IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE` → `PAGE_READWRITE`
+   - `IMAGE_SCN_MEM_READ` → `PAGE_READONLY`
+   - `IMAGE_SCN_MEM_WRITE` → `PAGE_WRITECOPY`
+   - No memory flags → `PAGE_NOACCESS`
+   - `IMAGE_SCN_MEM_NOT_CACHED` additionally ORs in `PAGE_NOCACHE`.
+7. If `VirtualProtect` fails, abort with exit code 21.
+
+### 6.4 Base relocation processing
+
+If `actualBase != preferredBase` (the image was not loaded at its preferred base):
+
+1. Locate the base relocation directory: data directory entry index 5 (`IMAGE_DIRECTORY_ENTRY_BASERELOC`).
+2. If the directory RVA is zero or the directory size is zero, and `actualBase != preferredBase`, abort with exit code 22 ("image requires relocation but has no relocation directory").
+3. Compute `delta = actualBase - preferredBase` (as a signed 64-bit value).
+4. Walk the relocation blocks. Each block starts with:
+   - `VirtualAddress` (uint32): the page RVA.
+   - `SizeOfBlock` (uint32): total size of this block including the header (minimum 8).
+5. The number of entries in a block is `(SizeOfBlock - 8) / 2`.
+6. For each entry (uint16):
+   - `type = entry >> 12` (high 4 bits).
+   - `offset = entry & 0x0FFF` (low 12 bits).
+   - `fixupAddress = actualBase + block.VirtualAddress + offset`.
+7. Apply the fixup by type:
+   - `IMAGE_REL_BASED_ABSOLUTE` (0): No-op; padding entry.
+   - `IMAGE_REL_BASED_HIGH` (1): Add `HIWORD(delta)` to the 16-bit value at `fixupAddress`.
+   - `IMAGE_REL_BASED_LOW` (2): Add `LOWORD(delta)` to the 16-bit value at `fixupAddress`.
+   - `IMAGE_REL_BASED_HIGHLOW` (3): Add the low 32 bits of `delta` to the 32-bit value at `fixupAddress`.
+   - `IMAGE_REL_BASED_DIR64` (10): Add `delta` to the 64-bit value at `fixupAddress`.
+   - Any other type: log a warning and skip (do not abort; unknown relocation types are non-fatal for forward compatibility).
+8. If the relocation directory is malformed (block size < 8, or extends past the directory bounds), abort with exit code 22.
+
+### 6.5 Import table resolution
+
+1. Locate the import directory: data directory entry index 1 (`IMAGE_DIRECTORY_ENTRY_IMPORT`).
+2. If the directory RVA is zero, skip import processing (the image has no imports).
+3. Walk the array of `IMAGE_IMPORT_DESCRIPTOR` structures (terminated by an all-zero entry):
+   - `dllName = actualBase + descriptor.Name` (a NUL-terminated ASCII string).
+   - Determine the DLL to load:
+     - **If `dllName` matches a redirect name from the handoff profile** (case-insensitive comparison): load the redirect target DLL instead (e.g. if the profile says `OpenLoaderCompatCore.dll` redirects to `OpenLoaderCompatCore.dll` in the launcher's directory, use that path). The redirect table is profile-defined (section 9).
+     - **Otherwise:** call `LoadLibraryA(dllName)` to load the standard system DLL.
+   - If the DLL cannot be loaded, abort with exit code 23 ("failed to load dependency: <dllName>").
+4. For each import descriptor, walk the Import Lookup Table (ILT) and the Import Address Table (IAT) in parallel:
+   - The ILT is at `actualBase + descriptor.OriginalFirstThunk` (or `descriptor.Characteristics`).
+   - The IAT is at `actualBase + descriptor.FirstThunk`.
+   - Each entry is a 64-bit value (PE64):
+     - If bit 63 is set: **ordinal import**. The ordinal is the low 16 bits. Resolve via `GetProcAddress(hModule, MAKEINTRESOURCE(ordinal))`.
+     - If bit 63 is clear: **name import**. The value is an RVA to an `IMAGE_IMPORT_BY_NAME` structure: a 2-byte `Hint` followed by a NUL-terminated ASCII name. Resolve via `GetProcAddress(hModule, name)`.
+   - Write the resolved function address into the corresponding IAT slot.
+   - If `GetProcAddress` returns NULL, abort with exit code 24 ("unresolved import: <dllName>::<name|ordinal>").
+5. The IAT pages MUST be writable during import resolution; restore their original protection afterwards.
+
+### 6.6 Delay-load import resolution
+
+1. Locate the delay-load directory: data directory entry index 13 (`IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT`).
+2. If the directory RVA is zero or its size is zero, skip delay-load processing.
+3. Walk the array of `IMAGE_DELAYLOAD_DESCRIPTOR` structures (terminated by an all-zero entry):
+   - `Attributes.AllAttributes`: if bit 0 is set, the descriptor uses RVAs (modern format); otherwise it uses virtual addresses (legacy format, also supported).
+   - `DllNameRVA`: RVA (or VA) of the DLL name string.
+   - `ModuleHandleRVA`: RVA (or VA) of the module handle storage slot.
+   - `ImportAddressTableRVA`: the delay-load IAT.
+   - `ImportNameTableRVA`: the delay-load INT (names/ordinals).
+4. For each delay-load descriptor:
+   - Load the DLL (applying import redirections from the handoff profile as in 6.5).
+   - Resolve each import (name or ordinal) exactly as in 6.5 step 4.
+   - Write the resolved address into the delay-load IAT slot.
+   - Store the loaded module handle into the `ModuleHandleRVA` slot.
+5. If a delay-load DLL or import cannot be resolved:
+   - Log a warning but do NOT abort. Delay-load failures are deferred: the image may never call the unresolved import.
+   - Leave the IAT slot with its original (unresolved) value. If the image calls it, it will fault at that point.
+
+### 6.7 Exception directory registration
+
+1. Locate the exception directory: data directory entry index 3 (`IMAGE_DIRECTORY_ENTRY_EXCEPTION`).
+2. If the directory RVA is zero or its size is zero, skip.
+3. The directory contains an array of `RUNTIME_FUNCTION` structures (12 bytes each: `BeginAddress`, `EndAddress`, `UnwindInfoAddress`, all as uint32 RVAs).
+4. Compute the number of entries: `directory.Size / sizeof(RUNTIME_FUNCTION)`.
+5. Call `RtlAddFunctionTable(functionTable, entryCount, actualBase)` where `functionTable` points to the `RUNTIME_FUNCTION` array in the mapped image.
+6. If `RtlAddFunctionTable` returns FALSE, log a warning (non-fatal; SEH may not work correctly in the mapped image but this is not necessarily a launch failure).
+7. At teardown, call `RtlDeleteFunctionTable` to unregister.
+
+### 6.8 TLS directory handling
+
+1. Locate the TLS directory: data directory entry index 9 (`IMAGE_DIRECTORY_ENTRY_TLS`).
+2. If the directory RVA is zero or its size is zero, skip.
+3. The TLS directory (PE64) has the following layout:
+   - `StartAddressOfRawData` (uint64): VA of the start of TLS template data.
+   - `EndAddressOfRawData` (uint64): VA of the end of TLS template data.
+   - `AddressOfIndex` (uint64): VA of the TLS index slot (uint32).
+   - `AddressOfCallBacks` (uint64): VA of the array of TLS callback function pointers (null-terminated).
+   - `SizeOfZeroFill` (uint32).
+   - `Characteristics` (uint32).
+4. **TLS index allocation:**
+   - Allocate a TLS index via `TlsAlloc()`.
+   - Write the allocated index into the `AddressOfIndex` slot (as a uint32 at the VA, adjusted for `actualBase` if relocated).
+   - Allocate TLS template storage (`EndAddressOfRawData - StartAddressOfRawData + SizeOfZeroFill` bytes), copy the template data, zero-fill the remainder, and store it via `TlsSetValue`.
+5. **TLS callback invocation:**
+   - If `AddressOfCallBacks` is non-zero, walk the null-terminated array of function pointers.
+   - Each callback has the signature: `void NTAPI callback(PVOID DllHandle, DWORD Reason, PVOID Reserved)`.
+   - Call each callback with `DllHandle = actualBase`, `Reason = DLL_PROCESS_ATTACH` (1), `Reserved = NULL`.
+   - Callbacks are called in array order.
+   - A callback that raises an exception is caught (via SEH `__try`/`__except`) and logged as a warning; the mapper continues to the next callback. A failing TLS callback does NOT abort the launch.
+6. At teardown, call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, then `TlsFree` the index.
+
+---
+
+## 7. Core Handoff via `ol_host_attach` (host-attach interface v1)
+
+After the image is mapped and all fixups are applied, the mapper hands off to the OpenLoader core.
+
+### 7.1 Load the core
+
+1. Determine the core DLL path: `OpenLoaderCore.dll` in the launcher's directory, or as specified by the handoff profile.
+2. Call `LoadLibraryW(coreDllPath)`.
+3. If it fails, abort with exit code 30 ("failed to load OpenLoaderCore.dll").
+4. Resolve the three exports via `GetProcAddress`:
+   - `ol_host_get_interface_version`
+   - `ol_host_attach`
+   - `ol_host_detach`
+5. If any export is missing, abort with exit code 31.
+
+### 7.2 Populate `ol_host_attach_info`
+
+```c
+ol_host_attach_info info = {0};
+info.structSize      = sizeof(ol_host_attach_info);  // >= OL_HOST_ATTACH_INFO_V1_SIZE (64)
+info.interfaceVersion = min(OL_HOST_ATTACH_INTERFACE_VERSION, ol_host_get_interface_version());
+info.moduleBase      = actualBase;                    // mapped image base address
+info.moduleSize      = SizeOfImage;                   // from the PE optional header
+info.imageKey        = profile->imageKey();           // from the handoff profile
+info.manifestPath    = manifestPath;                  // from --manifest or default
+info.configPath      = configPath;                    // from --config or default; NULL if none
+info.pluginDir       = pluginDir;                     // from --plugin-dir or default; NULL if none
+info.imageHash       = computedSHA256;                // the 64-char hex string from section 5.1
+```
+
+All string fields are NUL-terminated UTF-8. Paths use the OS path separator but the core accepts both `/` and `\` on Windows.
+
+The handoff profile MAY override or supplement these fields via its `populateAttachInfo` callback (section 9).
+
+### 7.3 Populate `ol_host_services`
+
+```c
+ol_host_services services = {0};
+services.structSize = sizeof(ol_host_services);  // >= OL_HOST_SERVICES_V1_SIZE (40)
+services.reserved   = 0;
+services.userData    = launcherContext;
+services.logSink    = mapper_log_sink;           // routes core logs to the mapper's log
+services.postToGameThread = NULL;                // the launcher has no game-thread pump
+services.vfsRead    = NULL;                      // plain files only
+```
+
+The launcher provides a `logSink` that formats log lines to stderr or the `--log` file. `postToGameThread` and `vfsRead` are NULL (unavailable); the core handles these gracefully per the host-attach contract.
+
+### 7.4 Attach
+
+1. Prepare `ol_core_callbacks`:
+   ```c
+   ol_core_callbacks callbacks = {0};
+   callbacks.structSize = sizeof(ol_core_callbacks);  // >= OL_CORE_CALLBACKS_V1_SIZE (48)
+   ```
+2. Call `ol_host_attach(&info, &services, &callbacks)`.
+3. Check the return value:
+   - `OL_OK` (0): attach succeeded. Continue to entry-point transfer.
+   - Any error (`OL_ERR_INVALID_ARG`, `OL_ERR_BAD_STRUCT_SIZE`, `OL_ERR_UNSUPPORTED_VERSION`, `OL_ERR_ALREADY_ATTACHED`, `OL_ERR_INTERNAL`): log the error code, call `FreeLibrary` on the core, and abort with exit code 32.
+
+### 7.5 Quiescence contract
+
+No thread may execute code inside the mapped image while `ol_host_attach` runs. The mapper ensures this trivially: the image's entry point has not been called yet, and no thread has been started in the image.
+
+---
+
+## 8. Entry-Point Transfer
+
+After `ol_host_attach` returns `OL_OK`:
+
+### 8.1 Compute the entry address
+
+```c
+void* entryPoint = actualBase + AddressOfEntryPoint;
+```
+
+Where `AddressOfEntryPoint` is from the PE optional header.
+
+### 8.2 Transfer control
+
+Cast the entry address to the standard PE entry-point signature and call it:
+
+```c
+typedef int (__stdcall *PeEntryPoint)(void);
+int result = ((PeEntryPoint)entryPoint)();
+```
+
+For an EXE image, this is typically `mainCRTStartup` or `WinMainCRTStartup`, which initialises the C runtime and calls `main`/`WinMain`.
+
+### 8.3 Post-execution teardown
+
+After the entry point returns (or the process is otherwise terminating):
+
+1. Call `callbacks.onShutdown()` if it is non-NULL (and has not already been called).
+2. Call `ol_host_detach()`. This restores all hooks and page protections inside the mapped image.
+3. Call `RtlDeleteFunctionTable` for the exception directory (section 6.7).
+4. Invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order and free the TLS index (section 6.8).
+5. Call `VirtualFree(actualBase, 0, MEM_RELEASE)` to release the mapped image.
+6. Call `FreeLibrary` on the core DLL.
+7. Exit with the entry point's return value, or the appropriate error code.
+
+---
+
+## 9. Handoff Profile Interface
+
+The handoff profile is a statically linked module that implements the following interface. The mapper calls it, never the reverse.
+
+### 9.1 Interface definition
+
+```c
+typedef struct ol_handoff_profile {
+    // Profile name, for --profile selection. 1..64 of [A-Za-z0-9_.-].
+    const char* name;
+
+    // The image key for ol_host_attach_info.imageKey.
+    const char* imageKey;
+
+    // Import redirect table: an array of {originalDll, redirectDll} pairs,
+    // terminated by {NULL, NULL}. Case-insensitive DLL name matching.
+    // The mapper replaces imports of `originalDll` with `redirectDll`.
+    const ol_import_redirect* importRedirects;
+
+    // Optional callback to modify ol_host_attach_info after the mapper
+    // fills the generic fields. May set additional fields introduced in
+    // future interface versions. Returns 0 on success, non-zero on error.
+    int (*populateAttachInfo)(ol_host_attach_info* info, void* profileContext);
+
+    // Optional callback for profile-specific teardown.
+    void (*teardown)(void* profileContext);
+
+    // Profile-private context, passed to callbacks.
+    void* context;
+} ol_handoff_profile;
+
+typedef struct ol_import_redirect {
+    const char* originalDll;   // DLL name as it appears in the import table
+    const char* redirectDll;   // DLL to load instead (path or just name)
+} ol_import_redirect;
+```
+
+### 9.2 Registration
+
+Profiles register at static-init time via a macro:
+
+```c
+OL_REGISTER_HANDOFF_PROFILE(profile_instance)
+```
+
+This places a pointer to the `ol_handoff_profile` in a linker section that the mapper collects at startup.
+
+### 9.3 Profile selection
+
+- If exactly one profile is registered, it is selected by default.
+- If multiple profiles are registered and `--profile` is not given, the launcher aborts with exit code 2 ("multiple profiles registered; use --profile to select one").
+- If `--profile` names a profile that is not registered, the launcher aborts with exit code 2.
+
+---
+
+## 10. Logging
+
+### 10.1 Log levels
+
+The mapper uses the same log levels as the OpenLoader core:
+
+| Level | Name | Use |
+|---|---|---|
+| 0 | TRACE | Detailed diagnostic (PE header fields, section details) |
+| 1 | DEBUG | Mapping steps, relocation counts, import resolution |
+| 2 | INFO | Startup, image path, manifest validation result, attach result, entry transfer |
+| 3 | WARN | Non-fatal issues (missing delay-load DLL, unknown relocation type, TLS callback exception) |
+| 4 | ERROR | Fatal failures (validation, mapping, attach) |
+
+### 10.2 Log sink for the core
+
+The mapper provides a `logSink` host service (section 7.3) that formats each core log line as:
+
+```
+[<timestamp>] [<level>] [<subsystem>] <message>
+```
+
+and writes it to stderr or the `--log` file.
+
+### 10.3 Mapper's own logging
+
+The mapper logs its own operations in the same format, with subsystem `OL-MAPPER`.
+
+---
+
+## 11. Error Handling
+
+### 11.1 Principles
+
+- **Fail-closed:** every error path aborts with a non-zero exit code. No partial state is left; no silent fallthrough.
+- **Diagnostic messages:** every error logs a human-readable message at ERROR level before exiting.
+- **No crash loops:** the mapper catches structured exceptions during TLS callback invocation (section 6.8) and during the core attach call. Any other unhandled exception terminates the process with exit code 99.
+
+### 11.2 SEH top-level handler
+
+The mapper installs a vectored exception handler as a last resort. If an unhandled exception occurs after mapping but before entry-point transfer, the handler:
+1. Logs the exception code and address at ERROR.
+2. Calls `ol_host_detach()` if the core is attached.
+3. Frees the mapped image.
+4. Exits with code 99.
+
+---
+
+## 12. Exit Codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success (the entry point returned 0, or `--dry-run` passed) |
+| 1 | General usage error (missing `--image`, unknown argument) |
+| 2 | Profile selection error |
+| 10 | Image hash mismatch (SHA-256) |
+| 11 | Build identity mismatch (TimeDateStamp or SizeOfImage) |
+| 12 | Manifest parse error or missing manifest |
+| 13 | Image key mismatch (manifest key vs profile key) |
+| 20 | Virtual memory reservation failed |
+| 21 | Section mapping or page protection failed |
+| 22 | Base relocation error (missing directory or malformed) |
+| 23 | Import DLL load failed |
+| 24 | Unresolved import |
+| 25 | PE validation failed (any check in section 4) |
+| 30 | Failed to load OpenLoaderCore.dll |
+| 31 | Missing export in OpenLoaderCore.dll |
+| 32 | ol_host_attach failed |
+| 99 | Unhandled exception |
+| Other | The mapped image's own exit code (passed through) |
+
+---
+
+## 13. Test Vectors
+
+All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game image is ever used in an open test.
+
+### TV-01: Minimal valid PE64 mapping
+
+**Input:** A synthetic PE64 with one `.text` section containing a `ret` instruction, no imports, no relocations.
+**Steps:** Map and transfer to entry.
+**Expected:** Entry point executes, returns 0. Exit code 0.
+
+### TV-02: Base relocation (DIR64)
+
+**Input:** A synthetic PE64 with the standard default `ImageBase` and a `.reloc` section containing one `IMAGE_REL_BASED_DIR64` entry pointing to a 64-bit absolute address in `.text`.
+**Steps:** Map at a different base (force by pre-reserving the preferred base). The relocation adjusts the pointer.
+**Expected:** The relocated pointer equals `actualBase + originalRVA`. Entry point executes correctly. Exit code 0.
+
+### TV-03: Base relocation (HIGHLOW)
+
+**Input:** A synthetic PE64 with a `.reloc` section containing one `IMAGE_REL_BASED_HIGHLOW` entry.
+**Steps:** As TV-02, but with a 32-bit fixup target.
+**Expected:** The 32-bit value is adjusted by the low 32 bits of delta. Exit code 0.
+
+### TV-04: Base relocation (ABSOLUTE / no-op)
+
+**Input:** A synthetic PE64 with a `.reloc` block containing `IMAGE_REL_BASED_ABSOLUTE` entries (padding).
+**Steps:** Map at a different base.
+**Expected:** No fixup applied for type 0. No abort. Exit code 0.
+
+### TV-05: Import resolution (standard Win32 DLL)
+
+**Input:** A synthetic PE64 that imports `kernel32.dll!GetCurrentProcessId` by name.
+**Steps:** Map and resolve imports.
+**Expected:** The IAT slot is filled with the address of `GetCurrentProcessId`. Calling it from the entry point returns a valid PID. Exit code 0.
+
+### TV-06: Import resolution (ordinal import)
+
+**Input:** A synthetic PE64 that imports a function from `kernel32.dll` by ordinal.
+**Steps:** Map and resolve imports.
+**Expected:** The IAT slot is correctly resolved. Exit code 0.
+
+### TV-07: Import redirect (handoff profile)
+
+**Input:** A synthetic PE64 that imports `TestRedirect.dll!TestFunc`. A test handoff profile redirects `TestRedirect.dll` to a mock DLL.
+**Steps:** Map with the test profile active.
+**Expected:** The import resolves to the mock DLL's `TestFunc`, not to a system `TestRedirect.dll`. Exit code 0.
+
+### TV-08: Exception directory registration
+
+**Input:** A synthetic PE64 with a `.pdata` section containing valid `RUNTIME_FUNCTION` entries covering a function that raises and catches a C++ exception via SEH.
+**Steps:** Map, register exception table, transfer to entry.
+**Expected:** The exception is caught and handled. `RtlLookupFunctionEntry` returns a valid entry for addresses inside the mapped image. Exit code 0.
+
+### TV-09: TLS callback invocation
+
+**Input:** A synthetic PE64 with a `.tls` directory pointing to two TLS callbacks. Each callback sets a global flag.
+**Steps:** Map and invoke TLS callbacks.
+**Expected:** Both flags are set before the entry point runs. Exit code 0.
+
+### TV-10: TLS callback exception resilience
+
+**Input:** A synthetic PE64 with a TLS callback that raises `STATUS_ACCESS_VIOLATION`.
+**Steps:** Map and invoke TLS callbacks.
+**Expected:** The exception is caught, logged as a warning. The mapper continues. Exit code 0 (the entry point still runs).
+
+### TV-11: Corrupted PE rejection (bad magic)
+
+**Input:** A file whose first two bytes are not "MZ".
+**Steps:** Attempt to validate.
+**Expected:** Validation fails. Exit code 25. Diagnostic mentions "invalid DOS signature".
+
+### TV-12: Corrupted PE rejection (bad machine type)
+
+**Input:** A PE file with `Machine = 0x014C` (i386, not AMD64).
+**Steps:** Attempt to validate.
+**Expected:** Validation fails. Exit code 25. Diagnostic mentions "unsupported machine type".
+
+### TV-13: Corrupted PE rejection (bad optional header magic)
+
+**Input:** A PE file with optional header `Magic = 0x010B` (PE32, not PE32+).
+**Steps:** Attempt to validate.
+**Expected:** Validation fails. Exit code 25. Diagnostic mentions "not a PE64 image".
+
+### TV-14: Corrupted PE rejection (zero sections)
+
+**Input:** A PE file with `NumberOfSections = 0`.
+**Steps:** Attempt to validate.
+**Expected:** Validation fails. Exit code 25.
+
+### TV-15: Corrupted PE rejection (overlapping sections)
+
+**Input:** A PE file where two sections overlap in virtual address space.
+**Steps:** Attempt to validate.
+**Expected:** Validation fails. Exit code 25. Diagnostic mentions "overlapping sections".
+
+### TV-16: Corrupted PE rejection (entry point outside sections)
+
+**Input:** A PE file with `AddressOfEntryPoint` pointing outside any section.
+**Steps:** Attempt to validate.
+**Expected:** Validation fails. Exit code 25.
+
+### TV-17: Manifest SHA-256 mismatch rejection
+
+**Input:** A valid synthetic PE64 and a manifest whose `[image] sha256` is a different hash.
+**Steps:** Attempt image-guard validation.
+**Expected:** Validation fails. Exit code 10. Diagnostic includes both expected and actual hashes.
+
+### TV-18: Manifest build identity mismatch
+
+**Input:** A valid synthetic PE64 and a manifest whose `[build] time_date_stamp` does not match the PE header.
+**Steps:** Attempt image-guard validation.
+**Expected:** Validation fails. Exit code 11.
+
+### TV-19: Manifest image key mismatch
+
+**Input:** A valid synthetic PE64, a valid manifest, but the manifest's `[image] key` differs from the handoff profile's `imageKey`.
+**Steps:** Attempt image-guard validation.
+**Expected:** Validation fails. Exit code 13.
+
+### TV-20: Missing relocation directory on rebase
+
+**Input:** A PE64 with no `.reloc` directory and an `ImageBase` that is pre-occupied.
+**Steps:** Attempt to map (preferred base unavailable).
+**Expected:** Mapping fails. Exit code 22. Diagnostic mentions "no relocation directory".
+
+### TV-21: Delay-load import resolution
+
+**Input:** A synthetic PE64 with a delay-load import for a mock DLL.
+**Steps:** Map and process delay-load imports.
+**Expected:** The delay-load IAT is filled. The function is callable. Exit code 0.
+
+### TV-22: Delay-load import failure (graceful)
+
+**Input:** A synthetic PE64 with a delay-load import for a non-existent DLL.
+**Steps:** Map and process delay-load imports.
+**Expected:** A warning is logged. The mapper does NOT abort. If the entry point does not call the unresolved import, exit code 0.
+
+### TV-23: Multiple sections with varied protections
+
+**Input:** A synthetic PE64 with `.text` (execute+read), `.rdata` (read-only), `.data` (read+write), and `.rsrc` (read-only).
+**Steps:** Map and verify each section's final protection.
+**Expected:** Each section has the correct page protection. The `.text` section is executable. Writing to `.rdata` faults. Exit code 0.
+
+### TV-24: dry-run mode
+
+**Input:** A valid synthetic PE64 with a matching manifest.
+**Steps:** Run with `--dry-run`.
+**Expected:** Validation passes. The image is NOT mapped. Exit code 0.
+
+### TV-25: dry-run with invalid image
+
+**Input:** A corrupted PE file and `--dry-run`.
+**Steps:** Run with `--dry-run`.
+**Expected:** Validation fails. Exit code 25.
+
+### TV-26: ol_host_attach failure
+
+**Input:** A valid synthetic PE64, but `OpenLoaderCore.dll` is replaced with a stub that returns `OL_ERR_INTERNAL` from `ol_host_attach`.
+**Steps:** Map, attempt attach.
+**Expected:** Attach fails. Exit code 32. The mapped image is freed. No entry-point transfer.
+
+### TV-27: Image with no imports
+
+**Input:** A synthetic PE64 with no import directory.
+**Steps:** Map and transfer to entry.
+**Expected:** Import processing is skipped. The entry point runs (it must not call any external function). Exit code 0.
+
+### TV-28: Large SizeOfImage boundary
+
+**Input:** A synthetic PE64 with `SizeOfImage` at the upper bound (e.g. `0x10000000` = 256 MiB, within the 2 GiB limit).
+**Steps:** Validate and map.
+**Expected:** Validation passes. Mapping succeeds if memory is available. Exit code 0.
+
+---
+
+## 14. Security Considerations
+
+### 14.1 No embedded image bytes
+
+The mapper, launcher, handoff profile and all test fixtures contain zero bytes from any real game image. Test fixtures are fully synthetic.
+
+### 14.2 No authentication, licence or DRM logic
+
+The mapper performs no licence checks, no online authentication, no login flow, no stored-credential reading or writing, and no volume-serial checking. These are explicitly out of scope and MUST NOT be added.
+
+### 14.3 No decode or unpack
+
+The mapper accepts only already-decoded PE64 images. It performs no decryption, decompression, unpacking, de-protection or self-extraction.
+
+### 14.4 No game-browser or update check
+
+The mapper and launcher contain no game-browser registration, no lobby listing, and no update check (DC-1, DC-2). Any such feature, if ever added, MUST be opt-in and disclosed per the design constraints.
+
+### 14.5 No network activity
+
+The mapper and launcher make zero network connections during normal operation. All file access is local.
+
+### 14.6 W^X awareness
+
+Section protection mapping (section 6.3) respects the principle that pages should not be both writable and executable simultaneously during normal operation. During mapping, sections are committed as `PAGE_READWRITE`, data is copied, and then the final (potentially executable) protection is applied. Import table resolution temporarily sets IAT pages to writable and restores the original protection afterwards. Base relocation processing similarly uses temporary write access.
+
+---
+
+## 15. Build & Integration
+
+### 15.1 Source layout
+
+```
+mapper/
+    mapper.h              // Public API: MapPe64Image(), FreeMappedImage()
+    mapper.cpp            // PE64 mapping engine
+    pe_validate.h         // PE64 validation
+    pe_validate.cpp
+    relocations.h         // Base relocation processing
+    relocations.cpp
+    imports.h             // Import table resolution
+    imports.cpp
+    exceptions.h          // Exception directory registration
+    exceptions.cpp
+    tls.h                 // TLS handling
+    tls.cpp
+    image_guard.h         // SHA-256 and manifest validation
+    image_guard.cpp
+    CMakeLists.txt
+
+launcher/
+    main.cpp              // CLI entry point, argument parsing
+    log.h                 // Logging utilities
+    log.cpp
+    core_loader.h         // OpenLoaderCore.dll loading and attach
+    core_loader.cpp
+    CMakeLists.txt
+
+compat/d2rcore/handoff_profile/
+    profile.h             // ol_handoff_profile struct and registration macro
+    default_profile.cpp   // Default handoff profile
+    CMakeLists.txt
+
+tests/mapper/
+    test_pe_validate.cpp
+    test_mapping.cpp
+    test_relocations.cpp
+    test_imports.cpp
+    test_exceptions.cpp
+    test_tls.cpp
+    test_image_guard.cpp
+    test_integration.cpp
+    fixtures/              // Synthetic PE64 test images
+        minimal.exe
+        reloc_dir64.exe
+        reloc_highlow.exe
+        import_kernel32.exe
+        import_ordinal.exe
+        import_redirect.exe
+        exception_pdata.exe
+        tls_callbacks.exe
+        tls_exception.exe
+        corrupt_bad_magic.bin
+        corrupt_bad_machine.exe
+        corrupt_pe32.exe
+        corrupt_no_sections.exe
+        corrupt_overlap.exe
+        corrupt_entry_outside.exe
+        no_reloc.exe
+        delayload.exe
+        delayload_missing.exe
+        multi_section.exe
+        large_image.exe
+        no_imports.exe
+    mock_core/             // Stub OpenLoaderCore.dll for testing
+        mock_core.cpp
+        mock_core_fail.cpp // Returns OL_ERR_INTERNAL from attach
+    mock_redirect/         // Mock DLL for import redirect tests
+        test_redirect.dll
+    CMakeLists.txt
+```
+
+### 15.2 Dependencies
+
+- **Windows SDK:** `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `LoadLibraryA`, `LoadLibraryW`, `GetProcAddress`, `FreeLibrary`, `RtlAddFunctionTable`, `RtlDeleteFunctionTable`, `TlsAlloc`, `TlsSetValue`, `TlsFree`.
+- **OpenLoader SDK:** `<openloader/host/attach.h>` (MIT, frozen v1).
+- **SHA-256:** A minimal, vendored SHA-256 implementation (e.g. from a public-domain or MIT-licensed source), or the Windows `BCryptHashData` API.
+- **TOML parser:** `toml++` (already a project dependency) for manifest parsing.
+- **No other external dependencies.**
+
+### 15.3 Build targets
+
+| Target | Type | Output |
+|---|---|---|
+| `openloader_mapper` | Static library | The PE64 mapping engine |
+| `openloader_launch` | Executable | `openloader_launch.exe` |
+| `openloader_handoff_profile` | Static library | Default handoff profile |
+| `mapper_tests` | Test executable | All test vectors |
+| `mock_core` | Shared library | Stub `OpenLoaderCore.dll` |
+| `mock_core_fail` | Shared library | Failing stub |
+| `mock_redirect` | Shared library | Mock redirect DLL |
+
+---
+
+## 16. Constraints and Non-Goals
+
+### 16.1 Explicitly out of scope
+
+The following are NEVER part of this specification and MUST NOT be implemented:
+
+- Any form of image decryption, decompression, unpacking or de-protection.
+- Any self-packer or protector handling.
+- Any runtime-info authentication or signature verification.
+- Any login, online authentication, licence checking, DRM, or stored-credential handling.
+- Any game-browser registration or lobby listing.
+- Any update check or auto-download.
+- Any network communication.
+- Any game-specific addresses, RVAs or struct offsets.
+- Any Blizzard struct layouts or field offsets.
+- Any module-identity redirect or module-lookup hooking.
+- PE32 (32-bit) support. Only PE64 (x64) is supported.
+- ELF, Mach-O or any non-PE format.
+- Kernel-mode mapping or driver loading.
+
+### 16.2 Core-DLL independence
+
+The mapper has no compile-time or runtime dependency on any specific core DLL implementation. It depends only on the `ol_host_attach` / `ol_host_detach` / `ol_host_get_interface_version` interface from `<openloader/host/attach.h>`. The handoff profile configures what DLL name to redirect in imports; the mapper does not know or care what that DLL does internally.
+
+### 16.3 Image is an owner input
+
+The host image is a file the user supplies. The mapper never downloads, generates, extracts or derives it. The mapper validates it (section 4, section 5) and maps it.
+
+---
+
+## Appendix A: PE/COFF Constants Referenced
+
+| Constant | Value | Used in |
+|---|---|---|
+| `IMAGE_DOS_SIGNATURE` | `0x5A4D` | Section 4.1 |
+| `IMAGE_NT_SIGNATURE` | `"PE\0\0"` | Section 4.2 |
+| `IMAGE_FILE_MACHINE_AMD64` | `0x8664` | Section 4.2 |
+| `IMAGE_OPTIONAL_HDR64_MAGIC` | `0x020B` | Section 4.2 |
+| `IMAGE_DIRECTORY_ENTRY_IMPORT` | 1 | Section 6.5 |
+| `IMAGE_DIRECTORY_ENTRY_EXCEPTION` | 3 | Section 6.7 |
+| `IMAGE_DIRECTORY_ENTRY_BASERELOC` | 5 | Section 6.4 |
+| `IMAGE_DIRECTORY_ENTRY_TLS` | 9 | Section 6.8 |
+| `IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT` | 13 | Section 6.6 |
+| `IMAGE_REL_BASED_ABSOLUTE` | 0 | Section 6.4 |
+| `IMAGE_REL_BASED_HIGH` | 1 | Section 6.4 |
+| `IMAGE_REL_BASED_LOW` | 2 | Section 6.4 |
+| `IMAGE_REL_BASED_HIGHLOW` | 3 | Section 6.4 |
+| `IMAGE_REL_BASED_DIR64` | 10 | Section 6.4 |
+| `IMAGE_SCN_MEM_EXECUTE` | `0x20000000` | Section 6.3 |
+| `IMAGE_SCN_MEM_READ` | `0x40000000` | Section 6.3 |
+| `IMAGE_SCN_MEM_WRITE` | `0x80000000` | Section 6.3 |
+| `IMAGE_SCN_MEM_NOT_CACHED` | `0x04000000` | Section 6.3 |
+| `PAGE_NOACCESS` | `0x01` | Section 6.1, 6.3 |
+| `PAGE_READONLY` | `0x02` | Section 6.2, 6.3 |
+| `PAGE_READWRITE` | `0x04` | Section 6.2, 6.3 |
+| `PAGE_WRITECOPY` | `0x08` | Section 6.3 |
+| `PAGE_EXECUTE` | `0x10` | Section 6.3 |
+| `PAGE_EXECUTE_READ` | `0x20` | Section 6.3 |
+| `PAGE_EXECUTE_READWRITE` | `0x40` | Section 6.3 |
+| `PAGE_EXECUTE_WRITECOPY` | `0x80` | Section 6.3 |
+| `PAGE_NOCACHE` | `0x200` | Section 6.3 |
+| `DLL_PROCESS_ATTACH` | 1 | Section 6.8 |
+| `DLL_PROCESS_DETACH` | 0 | Section 6.8 |
+
+---
+
+## Appendix B: Mapping to `ol_host_attach` v1 Fields
+
+This table shows how the mapper's internal state maps to the `ol_host_attach_info` struct defined in `<openloader/host/attach.h>`:
+
+| `ol_host_attach_info` field | Source |
+|---|---|
+| `structSize` | `sizeof(ol_host_attach_info)` (compile-time) |
+| `interfaceVersion` | `min(OL_HOST_ATTACH_INTERFACE_VERSION, ol_host_get_interface_version())` |
+| `moduleBase` | `actualBase` from section 6.1 |
+| `moduleSize` | `SizeOfImage` from PE optional header |
+| `imageKey` | Handoff profile's `imageKey` |
+| `manifestPath` | `--manifest` argument or default |
+| `configPath` | `--config` argument or NULL |
+| `pluginDir` | `--plugin-dir` argument or NULL |
+| `imageHash` | SHA-256 hex string computed in section 5.1 |

@@ -1,0 +1,211 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifdef _WIN32
+
+#include "core_loader.h"
+#include "ol_mapper/cli.h"
+#include "ol_mapper/handoff.h"
+#include "ol_mapper/image_guard.h"
+#include "ol_mapper/log.h"
+#include "ol_mapper/mapper.h"
+#include "ol_mapper/pe_validate.h"
+
+#include <openloader/host/attach.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace ol::mapper {
+
+static void logSinkCb(int32_t level, const char* subsystem,
+                      const char* message, void* /*userData*/) {
+    const char* lname = "?";
+    switch (level) {
+    case 0: lname = "TRACE"; break;
+    case 1: lname = "DEBUG"; break;
+    case 2: lname = "INFO";  break;
+    case 3: lname = "WARN";  break;
+    case 4: lname = "ERROR"; break;
+    }
+    std::fprintf(stderr, "[%s] [%s] %s\n", lname, subsystem, message);
+}
+
+int launcherMain(int argc, const char* const* argv) {
+    auto& log = globalLogger();
+
+    CliArgs args = parseCli(argc, argv);
+    if (!args.valid) {
+        std::fprintf(stderr, "error: %s\n", args.errorMsg.c_str());
+        return kExitUsage;
+    }
+
+    if (args.noDialogs)
+        SetEnvironmentVariableA("OPENLOADER_NO_DIALOGS", "1");
+
+    if (!args.logPath.empty()) {
+        FILE* lf = std::fopen(args.logPath.c_str(), "w");
+        if (lf) log.setOutput(lf);
+    }
+
+    HandoffProfile* profile = nullptr;
+    if (!args.profileName.empty()) {
+        profile = findProfile(args.profileName.c_str());
+        if (!profile) {
+            log.log(LogLevel::Error, "profile not found: %s", args.profileName.c_str());
+            return kExitProfile;
+        }
+    } else {
+        if (profileCount() > 1) {
+            log.log(LogLevel::Error, "multiple profiles registered; use --profile to select one");
+            return kExitProfile;
+        }
+        profile = defaultProfile();
+    }
+
+    std::ifstream file(args.imagePath, std::ios::binary | std::ios::ate);
+    if (!file) {
+        log.log(LogLevel::Error, "cannot open image: %s", args.imagePath.c_str());
+        return kExitUsage;
+    }
+    auto fileSize = file.tellg();
+    file.seekg(0);
+    std::vector<uint8_t> fileData(static_cast<size_t>(fileSize));
+    file.read(reinterpret_cast<char*>(fileData.data()), fileSize);
+    file.close();
+
+    ParsedImage img;
+    auto vr = validatePe64(fileData.data(), fileData.size(), img);
+    if (!vr.ok) {
+        log.log(LogLevel::Error, "PE validation failed: %s", vr.diagnostic.c_str());
+        return kExitValidation;
+    }
+
+    std::string manifestPath = args.manifestPath;
+    if (manifestPath.empty()) {
+        namespace fs = std::filesystem;
+        auto imageDir = fs::path(args.imagePath).parent_path();
+        manifestPath = (imageDir / "manifest").string();
+    }
+
+    std::string parseErr;
+    auto manifest = parseManifest(manifestPath, parseErr);
+    if (!parseErr.empty()) {
+        log.log(LogLevel::Error, "manifest parse error: %s", parseErr.c_str());
+        return kExitManifestParse;
+    }
+
+    std::string profileKey = profile ? profile->imageKey : "";
+    auto igr = validateImageGuard(fileData.data(), fileData.size(), img, manifest, profileKey);
+    if (!igr.ok) {
+        log.log(LogLevel::Error, "%s", igr.diagnostic.c_str());
+        return igr.exitCode;
+    }
+
+    log.log(LogLevel::Info, "image validated: %s (SHA-256: %s)",
+            args.imagePath.c_str(), igr.computedHash.c_str());
+
+    if (args.dryRun) {
+        log.log(LogLevel::Info, "dry-run: validation passed");
+        return kExitOk;
+    }
+
+    auto mr = mapPe64(fileData, img, profile);
+    if (!mr.ok) {
+        log.log(LogLevel::Error, "mapping failed: %s", mr.diagnostic.c_str());
+        if (mr.image.base) freeMappedImage(mr.image, img);
+        return mr.exitCode;
+    }
+
+    log.log(LogLevel::Info, "image mapped at %p", mr.image.base);
+
+    namespace fs = std::filesystem;
+    std::string launcherDir = fs::path(argv[0]).parent_path().string();
+
+    auto cr = loadCore(launcherDir);
+    if (!cr.ok) {
+        log.log(LogLevel::Error, "%s", cr.diagnostic.c_str());
+        freeMappedImage(mr.image, img);
+        return cr.exitCode;
+    }
+
+    uint32_t coreVer = cr.module.getVersion();
+    uint32_t ifaceVer = (OL_HOST_ATTACH_INTERFACE_VERSION < coreVer)
+                            ? OL_HOST_ATTACH_INTERFACE_VERSION : coreVer;
+
+    ol_host_attach_info info{};
+    info.structSize      = sizeof(ol_host_attach_info);
+    info.interfaceVersion = ifaceVer;
+    info.moduleBase      = mr.image.base;
+    info.moduleSize      = mr.image.sizeOfImage;
+    info.imageKey        = profileKey.c_str();
+    info.manifestPath    = manifestPath.c_str();
+    info.configPath      = args.configPath.empty() ? nullptr : args.configPath.c_str();
+    info.pluginDir       = args.pluginDir.empty() ? nullptr : args.pluginDir.c_str();
+    info.imageHash       = igr.computedHash.c_str();
+
+    if (profile && profile->populateAttachInfo) {
+        if (profile->populateAttachInfo(&info, profile->context) != 0) {
+            log.log(LogLevel::Error, "profile populateAttachInfo failed");
+            unloadCore(cr.module);
+            freeMappedImage(mr.image, img);
+            return kExitCoreAttach;
+        }
+    }
+
+    ol_host_services services{};
+    services.structSize       = sizeof(ol_host_services);
+    services.reserved         = 0;
+    services.userData          = nullptr;
+    services.logSink           = logSinkCb;
+    services.postToGameThread  = nullptr;
+    services.vfsRead           = nullptr;
+
+    ol_core_callbacks callbacks{};
+    callbacks.structSize = sizeof(ol_core_callbacks);
+
+    int32_t attachResult = cr.module.attach(&info, &services, &callbacks);
+    if (attachResult != OL_OK) {
+        log.log(LogLevel::Error, "ol_host_attach returned %d", attachResult);
+        unloadCore(cr.module);
+        freeMappedImage(mr.image, img);
+        return kExitCoreAttach;
+    }
+
+    log.log(LogLevel::Info, "core attached, transferring to entry point");
+
+    auto* entryPoint = reinterpret_cast<uint8_t*>(mr.image.base) + img.opt.AddressOfEntryPoint;
+    using PeEntryFn = int (__stdcall *)();
+    int result = reinterpret_cast<PeEntryFn>(entryPoint)();
+
+    if (callbacks.onShutdown)
+        callbacks.onShutdown();
+
+    cr.module.detach();
+    unloadCore(cr.module);
+
+    if (profile && profile->teardown)
+        profile->teardown(profile->context);
+
+    freeMappedImage(mr.image, img);
+
+    return result;
+}
+
+} // namespace ol::mapper
+
+int main(int argc, char* argv[]) {
+    return ol::mapper::launcherMain(argc, const_cast<const char* const*>(argv));
+}
+
+#else
+int main() { return 1; }
+#endif // _WIN32
