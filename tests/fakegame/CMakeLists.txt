@@ -12,6 +12,7 @@ add_executable(fakegame
   core/fakegame.cpp
   ${OL_FAKEGAME_SITE_SOURCES}
 )
+target_include_directories(fakegame PRIVATE "${CMAKE_SOURCE_DIR}/sdk/include")
 target_compile_definitions(fakegame PRIVATE
   _CRT_SECURE_NO_WARNINGS
 )
