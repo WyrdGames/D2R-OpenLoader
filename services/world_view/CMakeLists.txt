@@ -52,10 +52,3 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/contract/world_view/world_view_contract_test.cpp")
     target_link_libraries(ol_contract_world_view PRIVATE ol_world_view ol_units)
 endif()
-
-# The automap suite, when services/automap was added first.
-if(BUILD_TESTING AND TARGET ol_automap AND NOT TARGET ol_contract_automap)
-    ol_world_view_contract(ol_contract_automap
-        "${PROJECT_SOURCE_DIR}/tests/contract/automap/automap_contract_test.cpp")
-    target_link_libraries(ol_contract_automap PRIVATE ol_automap ol_units)
-endif()

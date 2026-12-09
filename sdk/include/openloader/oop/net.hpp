@@ -170,14 +170,16 @@ public:
         ol_join_status s {};
         s.structSize = sizeof(s);
         if (!slot(offsetof(ol_net_api, getJoinStatus), &ol_net_api::getJoinStatus)) return ErrorCode::Unsupported;
-        return Expected<ol_join_status>::fromResult(api_->getJoinStatus(self_, &s), s);
+        ol_result r = api_->getJoinStatus(self_, &s);
+        return Expected<ol_join_status>::fromResult(r, s);
     }
 
     [[nodiscard]] Expected<ol_server_policy> serverPolicy() const noexcept {
         ol_server_policy p {};
         p.structSize = sizeof(p);
         if (!slot(offsetof(ol_net_api, getServerPolicy), &ol_net_api::getServerPolicy)) return ErrorCode::Unsupported;
-        return Expected<ol_server_policy>::fromResult(api_->getServerPolicy(self_, &p), p);
+        ol_result r = api_->getServerPolicy(self_, &p);
+        return Expected<ol_server_policy>::fromResult(r, p);
     }
 
     [[nodiscard]] Expected<std::vector<ol_policy_script>> policyScripts() const {

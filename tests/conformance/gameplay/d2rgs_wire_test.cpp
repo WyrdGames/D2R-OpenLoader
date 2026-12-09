@@ -170,7 +170,7 @@ ClientPolicy receivePolicy(const Bytes& body, const std::vector<std::string>& tr
         if (l > len - pos - 6) return c;
         if (recs.count(tag)) return c;
         if (recs.count(OL_NET_POLICY_TLV_SIGNATURE)) sigLast = false;
-        static const std::map<uint16_t, uint32_t> kLen = {{OL_NET_POLICY_TLV_SIGNING_KEY, 32},
+        static const std::map<uint32_t, uint32_t> kLen = {{OL_NET_POLICY_TLV_SIGNING_KEY, 32},
                                                          {OL_NET_POLICY_TLV_LUA, 24},
                                                          {OL_NET_POLICY_TLV_ADMIN_UNLOCK, 32},
                                                          {OL_NET_POLICY_TLV_SIGNATURE, 64}};
@@ -395,8 +395,8 @@ void test_refuse_and_contract() {
     CHECK_EQ(r.size(), (size_t)(4 + 8 + 63 + 4));
     CHECK(std::memcmp(r.data() + 4, "contract", 8) == 0);
     /* the CONTRACT digest is SHA-256(0x01, profile, u32 LE api version) */
-    uint8_t m[6] = {1, 1, (uint8_t)OL_API_VERSION, (uint8_t)(OL_API_VERSION >> 8), (uint8_t)(OL_API_VERSION >> 16),
-                    (uint8_t)(OL_API_VERSION >> 24)};
+    uint8_t m[6] = {1, 1, (uint8_t)(OL_API_VERSION & 0xFFu), (uint8_t)((OL_API_VERSION >> 8) & 0xFFu),
+                    (uint8_t)((OL_API_VERSION >> 16) & 0xFFu), (uint8_t)(OL_API_VERSION >> 24)};
     CHECK(contractDigest(1) == crypto::sha256(m, 6));
     CHECK(contractDigest(0) != contractDigest(1));
 }

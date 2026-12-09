@@ -510,7 +510,7 @@ void test_sh06_enum_tabs_and_stride() {
         std::memcpy(&s, raw.data() + i * kOld, 4);
         std::memcpy(&kind, raw.data() + i * kOld + 4, 4);
         CHECK(s == kOld);
-        CHECK(kind == (i == 0 ? OL_STASH_TAB_PERSONAL : i == 1 ? OL_STASH_TAB_SHARED : OL_STASH_TAB_PLUGIN));
+        CHECK(kind == static_cast<uint32_t>(i == 0 ? OL_STASH_TAB_PERSONAL : i == 1 ? OL_STASH_TAB_SHARED : OL_STASH_TAB_PLUGIN));
     }
     for (size_t i = kOld * 3; i < raw.size(); ++i) CHECK(raw[i] == 0xAB);
 

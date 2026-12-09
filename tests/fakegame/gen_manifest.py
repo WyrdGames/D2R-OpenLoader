@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import re
 import struct
@@ -12,6 +13,7 @@ MACHINE_AMD64 = 0x8664
 PE32_PLUS_MAGIC = 0x020B
 SECTION_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+FUNCTION_MIN_LENGTH = 8
 
 
 def rva_to_offset(rva: int, size_of_headers: int, sections: list[tuple[int, int, int, int]], file_len: int) -> int:
@@ -131,6 +133,7 @@ def main() -> int:
     exports, size_of_headers, sections = parse_exports(data)
     image_sha = hashlib.sha256(data).hexdigest()
     stamp, size_of_image = header_fields(data)
+    starts = sorted(set(exports.values()))
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     for stale in args.output_dir.glob("*.toml"):
@@ -145,10 +148,15 @@ def main() -> int:
             if name not in exports:
                 raise SystemExit(f"gen_manifest: missing export {name!r} in {args.pe_path}")
             rva = exports[name]
+            # The window stops at the next export, so an entry never hashes a neighbouring function.
+            following = bisect.bisect_right(starts, rva)
+            length = args.length if following == len(starts) else min(args.length, starts[following] - rva)
+            if length < FUNCTION_MIN_LENGTH:
+                raise SystemExit(f"gen_manifest: export {name!r} starts {length} bytes before the next export")
             off = rva_to_offset(rva, size_of_headers, sections, len(data))
-            if off + args.length > len(data):
+            if off + length > len(data):
                 raise SystemExit(f"gen_manifest: export {name!r} truncated in {args.pe_path}")
-            digest = hashlib.sha256(data[off:off + args.length]).hexdigest()
+            digest = hashlib.sha256(data[off:off + length]).hexdigest()
             lines += [
                 "",
                 "[[entry]]",
@@ -156,7 +164,7 @@ def main() -> int:
                 'side = "fakegame"',
                 'kind = "function"',
                 f"rva = 0x{rva:08X}",
-                f"length = {args.length}",
+                f"length = {length}",
                 f'sha256 = "{digest}"',
             ]
         (args.output_dir / f"{section}.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")

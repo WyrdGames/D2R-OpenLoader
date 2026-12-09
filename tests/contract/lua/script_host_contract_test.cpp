@@ -11,6 +11,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <random>
 
 using namespace lua_test;
 using namespace openloader::lua;
@@ -200,7 +201,7 @@ void test_new_policy_rolls_back_to_allowed() {
 
 void test_files_and_detached_signature() {
     namespace fs = std::filesystem;
-    fs::path dir = fs::temp_directory_path() / ("ol-lua-test-" + std::to_string(::getpid()));
+    fs::path dir = fs::temp_directory_path() / ("ol-lua-test-" + std::to_string(std::random_device{}()));
     fs::create_directories(dir);
     auto write = [](const fs::path& p, const std::string& t) {
         std::ofstream f(p, std::ios::binary | std::ios::trunc);

@@ -51,6 +51,17 @@ foreach(dir IN ITEMS
   services/gamedata/v1
   services/frontend/v1
   services/localization/v1
+  # Wave 2 client v1.1 services and the Lua runtime: host-neutral, every platform.
+  services/frontend/panel/ui_ext
+  services/stash_ui
+  services/strings_ui
+  services/chat
+  services/websocket
+  services/render_audio
+  services/controller
+  services/world_view
+  services/automap
+  plugins/openloader-lua
 )
   openloader_add_subdir_if_exists("${dir}")
 endforeach()
@@ -79,14 +90,6 @@ if(OPENLOADER_WINDOWS_TARGETS)
     services/frontend/input
     services/localization
     services/gamedata
-    services/stash_ui
-    services/strings_ui
-    services/chat
-    services/websocket
-    services/render_audio
-    services/controller
-    services/automap
-    services/world_view
     backend/retail/lifecycle
     backend/retail/net
     backend/retail/replication
@@ -106,7 +109,6 @@ if(OPENLOADER_WINDOWS_TARGETS)
     compat/abi5
     compat/d2rcore
     mapper
-    plugins/openloader-lua
     tools/inspect
   )
     openloader_add_subdir_if_exists("${dir}")

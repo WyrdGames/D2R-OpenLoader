@@ -17,9 +17,8 @@ else()
     target_compile_options(ol_automap PRIVATE -Wall -Wextra -Wshadow -Werror)
 endif()
 
-# The contract suite uses services/world_view's helper; whichever of the two directories
-# is added second defines it (the root adds services/automap first).
-if(BUILD_TESTING AND COMMAND ol_world_view_contract AND NOT TARGET ol_contract_automap)
+# The contract suite uses services/world_view's helper: the root adds services/world_view first.
+if(BUILD_TESTING)
     ol_world_view_contract(ol_contract_automap
         "${PROJECT_SOURCE_DIR}/tests/contract/automap/automap_contract_test.cpp")
     target_link_libraries(ol_contract_automap PRIVATE ol_automap ol_units)

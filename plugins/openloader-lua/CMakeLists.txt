@@ -10,9 +10,6 @@
 #  openloader-lua  the plugin module (src/plugin.cpp).
 #
 # The contract tests live in tests/contract/lua/ and build on every platform.
-if(TARGET ol_lua_runtime)
-  return()
-endif()
 
 add_library(ol_lua_runtime STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/lua_vm.cpp"

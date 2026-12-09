@@ -95,7 +95,7 @@ __declspec(dllexport) bool __cdecl D2RLoaderLoadPlugin(const D2RL::PluginContext
 		const auto  result = context->QueryService(static_cast<D2RL::ServiceId>(id), 1, &table);
 		Record("query:%s:%u:%u:%d", FIXTURE_ID, id, static_cast<uint32_t>(result), table != nullptr ? 1 : 0);
 	}
-	context->EnsureConfig("[fixture]\nname = \"default\"\nlimit = 7\n");
+	static_cast<void>(context->EnsureConfig("[fixture]\nname = \"default\"\nlimit = 7\n"));
 	if (const auto* lifecycle = Query<D2RL::LifecycleService>(D2RL::ServiceId::Lifecycle, 1)) {
 		D2RL::Lifecycle::ListenerHandle handle = 0;
 		for (const auto kind : {D2RL::Lifecycle::GameplayEventKind::GameJoined, D2RL::Lifecycle::GameplayEventKind::GameLeft}) {

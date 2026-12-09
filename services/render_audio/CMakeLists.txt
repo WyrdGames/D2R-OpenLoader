@@ -1,7 +1,7 @@
 # Rendering, camera and audio service (client v1.1, W2-L4): ol_render_api and
 # ol_audio_api backed by the host's ol_render_audio_backend.
 #
-# Added by the root build (Windows targets). It also configures on its own
+# Added by the root build on every platform. It also configures on its own
 # (cmake -S services/render_audio) so the contract suite builds and runs on any
 # platform: the service and the suite need only the SDK headers.
 

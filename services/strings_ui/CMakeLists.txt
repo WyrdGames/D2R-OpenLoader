@@ -1,9 +1,5 @@
 # Client v1.1 strings UI service (OL_SERVICE_STRINGS_UI, 1200): ol_strings_ui_api over the
-# host's ol_strings_ui_backend. Host-neutral: builds on every platform. The root build adds
-# this directory on Windows; tests/contract/strings_ui adds it elsewhere. Either way once.
-if(TARGET ol_strings_ui)
-  return()
-endif()
+# host's ol_strings_ui_backend. Host-neutral: builds on every platform.
 
 add_library(ol_strings_ui STATIC
     src/strings_ui_service.cpp
