@@ -1,0 +1,434 @@
+/*
+ * widestats_internal.hpp — Binding cache and helpers for the wide stat exports.
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#ifndef OPENLOADER_WIDESTATS_INTERNAL_HPP
+#define OPENLOADER_WIDESTATS_INTERNAL_HPP
+
+#include "widestats_types.hpp"
+#include "openloader/compat/d2rcore_seam.h"
+
+#include <cstdint>
+#include <climits>
+
+namespace ws {
+
+template <typename T>
+inline T& fld(void* obj, intptr_t off) {
+    return *reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+}
+
+template <typename T>
+inline const T& cfld(const void* obj, intptr_t off) {
+    return *reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+}
+
+struct WsBindings {
+    /* ── game.fn ── */
+    void*    (*fn_ItemStatCostRow)(uint8_t, uint32_t);
+    void*    (*fn_StatesRow)(uint8_t, int32_t);
+    void*    (*fn_MonStatsRow)(uint8_t, int32_t);
+    void*    (*fn_MonStats2Row)(uint8_t, int32_t);
+    void*    (*fn_SkillRow)(uint8_t, int32_t);
+    void*    (*fn_SkillDescRow)(uint8_t, int32_t);
+    void*    (*fn_ItemsRow)(uint8_t, int32_t);
+    void*    (*fn_ItemTypesRow)(uint8_t, int32_t);
+    void*    (*fn_CharStatsRow)(uint8_t, int32_t);
+    void*    (*fn_UniqueRow)(uint8_t, int32_t);
+    void*    (*fn_SetRow)(uint8_t, int32_t);
+    void*    (*fn_AffixRow)(uint8_t, int32_t);
+    int32_t  (*fn_MaxSkillLevel)(uint8_t, int32_t);
+    int32_t  (*fn_MaxCharLevel)(uint8_t);
+    int32_t  (*fn_SkillReqLevel)(uint8_t, void*);
+    int32_t  (*fn_SkillMaxLevel)(uint8_t, void*);
+    int32_t  (*fn_SkillManaCost)(uint8_t, int32_t, int32_t);
+    int32_t  (*fn_UnitSkillLevel)(void*, void*, int32_t, int32_t);
+    int32_t  (*fn_ChargeLayerShift)(uint8_t);
+    int32_t  (*fn_ChargeLayerMask)(uint8_t);
+    int32_t  (*fn_BlockStatDecrease)(uint32_t, int32_t);
+    void     (*fn_StatGainPush)(void*, uint32_t, int32_t);
+    void*    (*fn_CreateStatList)(uint32_t, int32_t, int32_t, uint32_t);
+    void     (*fn_FreeStatList)(uint8_t, void*);
+    void*    (*fn_FindStateList)(void*, int32_t);
+    void*    (*fn_FindStateListAlt)(void*, int32_t);
+    void*    (*fn_FindStateListFlagged)(void*, int32_t, uint32_t);
+    void*    (*fn_FindModifierList)(void*, int32_t, uint32_t);
+    int32_t  (*fn_StateUsesAltList)(uint8_t, int32_t);
+    void     (*fn_SetStatListExpiry)(void*, int32_t);
+    int32_t  (*fn_UnitHasState)(void*, int32_t);
+    void     (*fn_SetUnitState)(void*, int32_t, int32_t);
+    int32_t  (*fn_StatePersistsOnDeath)(void*, int32_t);
+    int32_t  (*fn_UnitPendingRemoval)(void*, int32_t, int32_t);
+    void*    (*fn_UnitUsedSkill)(void*);
+    int32_t  (*fn_SkillId)(void*);
+    int32_t  (*fn_SkillOwnerItemId)(void*);
+    void*    (*fn_FindUnitSkill)(void*, int32_t, int32_t);
+    void     (*fn_AddUnitSkill)(void*, int32_t, int32_t, int32_t, const char*, int32_t);
+    void     (*fn_RemoveUnitSkill)(void*, int32_t, const char*, int32_t);
+    int32_t  (*fn_ItemBodyLocation)(void*);
+    int32_t  (*fn_IsWeapon)(void*);
+    int32_t  (*fn_ItemMatchesType)(void*, int32_t);
+    int32_t  (*fn_ItemTypeIs)(uint8_t, int32_t, int32_t);
+    int32_t  (*fn_ItemLevel)(void*);
+    void*    (*fn_ItemOwner)(void*, int32_t);
+    int32_t  (*fn_ItemIsSelfRepairing)(void*);
+    int32_t  (*fn_PassiveWeaponMatch)(void*, int32_t, void*, void*, int32_t, int32_t);
+    int32_t  (*fn_MonsterTypeIsA)(uint8_t, int32_t, int32_t);
+    void*    (*fn_EquippedItemAt)(void*, int32_t);
+    void*    (*fn_FindUnit)(uint32_t, int32_t);
+    void*    (*fn_FindClientUnit)(uint32_t, int32_t);
+    void*    (*fn_FindServerUnit)(void*, int32_t, uint32_t);
+    void*    (*fn_UnitClient)(void*);
+    void*    (*fn_UnitGame)(void*);
+    void*    (*fn_GameOfThread)();
+    int32_t  (*fn_SendToClient)(void*, const void*, int32_t);
+    void     (*fn_BitWriterInit)(void*, void*, int32_t);
+    void     (*fn_BitWriterWrite)(void*, uint32_t, int32_t);
+    int32_t  (*fn_BitWriterBitPos)(void*);
+    int32_t  (*fn_BitWriterError)(void*);
+    void     (*fn_BitReaderInit)(void*, const void*, int32_t);
+    uint32_t (*fn_BitReaderRead)(void*, int32_t);
+    int32_t  (*fn_BitReaderBitPos)(void*);
+    int32_t  (*fn_BitReaderError)(void*);
+    void     (*fn_ItemAppearanceChanged)(void*);
+    void     (*fn_ItemNotify)(void*, int32_t, int32_t);
+    void     (*fn_ClientSetLightRadius)(void*, int32_t);
+    void*    (*fn_ClientUnitLight)(void*);
+    void     (*fn_ClientSetLightColor)(void*, int32_t, int32_t);
+    void     (*fn_ClientAlignmentChanged)(void*, int32_t, uint8_t);
+    void     (*fn_ClientRefreshUnit)(void*);
+    void     (*fn_ClientStateBegin)(void*, int32_t);
+    void     (*fn_ClientStateEnd)(void*, int32_t);
+    void     (*fn_SendStateOff)(void*, int32_t, uint32_t, int32_t);
+    int32_t  (*fn_MonsterStatGate)(void*, uint64_t);
+    int32_t  (*fn_SetClientMonsterValue)(void*, int32_t);
+    int32_t  (*fn_ConvertMonsterValue)(int32_t);
+    void     (*fn_SetItemGrantedSkill)(void*, uint32_t, int32_t, int32_t, int32_t, int32_t);
+    int32_t  (*fn_SkipMonsterSpawnHeader)(void*, const void*);
+    int32_t  (*fn_CollectStatSnapshot)(uint8_t, uint64_t, int32_t, int32_t, void*);
+    uint32_t (*fn_AdvanceUnitSeed)(void*);
+    uint32_t (*fn_AdvanceItemSeed)(void*);
+    void     (*fn_CombatTrace)(void*, void*, void*, const char*);
+    int32_t  (*fn_EvalSkillCalc)(uint8_t, void*, int32_t, int32_t);
+    int32_t  (*fn_CostWaiverCheck)(void*, int32_t);
+    void     (*fn_UiTextOut)(const char*);
+    int32_t  (*fn_UiTextFilter)(const char*);
+    void     (*fn_Log)(const char*, const char*, const char*);
+    void     (*fn_VisitorVisit)(void*, const WideEntry*);
+    void*    (*fn_ReleaseVisitor)(void*);
+    void*    (*fn_Allocate)(size_t);
+    void     (*fn_Free)(void*);
+    uint32_t (*fn_SkillFlags)(void*);
+    void*    (*fn_StatListSkill)(void*);
+    void     (*fn_RecalcUnitSkills)(void*);
+    void     (*fn_RecalcSkillBonuses)(void*);
+    void     (*fn_NotifyTimedStatExpiry)(void*, void*, int32_t);
+    void     (*fn_SendSkillSync)(void*, void*, int32_t);
+    void     (*fn_PushCooldownReport)(void*, const void*);
+    void*    (*fn_EffectCallback)(int32_t);
+    void*    (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t);
+    void     (*fn_DecodePackedStatCoord)(int32_t, int32_t*, int32_t*);
+    int32_t  (*fn_StateBitsetTest)(const void*, int32_t);
+
+    /* ── game.field (offsets) ── */
+    intptr_t f_isc_Signed;
+    intptr_t f_isc_Damagerelated;
+    intptr_t f_isc_queueChanged;
+    intptr_t f_isc_fMin;
+    intptr_t f_isc_fCallback;
+    intptr_t f_isc_valShift;
+    intptr_t f_isc_minAccr;
+    intptr_t f_isc_keepZero;
+    intptr_t f_isc_hasOpSource;
+    intptr_t f_isc_hasOpInputs;
+    intptr_t f_isc_recomputeOnChange;
+    intptr_t f_isc_op;
+    intptr_t f_isc_opStat1;
+    intptr_t f_isc_opStat2;
+    intptr_t f_isc_opStat3;
+    intptr_t f_isc_dependents;
+    intptr_t f_isc_opInputs;
+    intptr_t f_isc_priceMultiply;
+    intptr_t f_isc_priceAdd;
+    intptr_t f_isc_priceMode;
+    intptr_t f_isc_name;
+    intptr_t f_isc_itemEvent;
+    intptr_t f_isc_linkedState;
+    intptr_t f_isc_sendOther;
+    intptr_t f_isc_clientRefresh;
+    intptr_t f_isc_saveBits;
+    intptr_t f_isc_saveAdd;
+    intptr_t f_isc_saveParamBits;
+    intptr_t f_isc_sendBits;
+    intptr_t f_isc_sendParamBits;
+
+    intptr_t f_sl_flags;
+    intptr_t f_sl_ownerType;
+    intptr_t f_sl_ownerUnit;
+    intptr_t f_sl_unit;
+    intptr_t f_sl_parent;
+    intptr_t f_sl_firstMod;
+    intptr_t f_sl_secondModHead;
+    intptr_t f_sl_next;
+    intptr_t f_sl_prev;
+    intptr_t f_sl_stateId;
+    intptr_t f_sl_remainingTime;
+    intptr_t f_sl_expireCb;
+    intptr_t f_sl_removeCb;
+    intptr_t f_sl_statChangeCb;
+    intptr_t f_sl_statChangeCbCtx;
+    intptr_t f_sl_baseStats;
+    intptr_t f_sl_fullStats;
+    intptr_t f_sl_changedKeys;
+    intptr_t f_sl_poisonSources;
+    intptr_t f_sl_effects;
+    intptr_t f_sl_skill;
+    intptr_t f_sl_level;
+    intptr_t f_sl_activeStates;
+    intptr_t f_sl_changedStates;
+
+    intptr_t f_unit_type;
+    intptr_t f_unit_classId;
+    intptr_t f_unit_id;
+    intptr_t f_unit_statList;
+    intptr_t f_unit_dataCtx;
+    intptr_t f_unit_clientFrozen;
+    intptr_t f_unit_clientRefreshPending;
+    intptr_t f_unit_inventory;
+
+    intptr_t f_skill_baseLevel;
+    intptr_t f_skill_quantity;
+    intptr_t f_skill_row;
+
+    intptr_t f_skillrow_charClass;
+    intptr_t f_skillrow_tab;
+    intptr_t f_skillrow_elemental;
+    intptr_t f_skillrow_calcA;
+    intptr_t f_skillrow_calcB;
+    intptr_t f_skillrow_lifeFloor;
+    intptr_t f_skillrow_lvlMana;
+    intptr_t f_skillrow_mana;
+    intptr_t f_skillrow_manaShift;
+    intptr_t f_skillrow_serverFunc;
+    intptr_t f_skillrow_costMult;
+    intptr_t f_skillrow_costAdd;
+
+    intptr_t f_dmg_flags;
+    intptr_t f_dmg_physResist;
+    intptr_t f_dmg_floorFlag;
+    intptr_t f_dmg_copyPoisonSources;
+    intptr_t f_dmg_blockOverride;
+    intptr_t f_dmg_thorns;
+    intptr_t f_dmg_lifeSteal;
+    intptr_t f_dmg_knockback;
+    intptr_t f_dmg_level;
+    intptr_t f_dmg_minDmg;
+    intptr_t f_dmg_maxDmg;
+    intptr_t f_dmg_stat_base;
+
+    intptr_t f_prop_param;
+    intptr_t f_prop_min;
+    intptr_t f_prop_max;
+
+    intptr_t f_tse_unit;
+    intptr_t f_tse_source;
+    intptr_t f_tse_stateId;
+    intptr_t f_tse_skillId;
+    intptr_t f_tse_level;
+    intptr_t f_tse_duration;
+    intptr_t f_tse_statCount;
+    intptr_t f_tse_stats;
+
+    intptr_t f_game_dataCtx;
+    intptr_t f_game_frame;
+
+    intptr_t f_itemsrow_levelReq;
+    intptr_t f_itemsrow_noDurability;
+    intptr_t f_itemsrow_durability;
+    intptr_t f_itemsrow_maxStack;
+    intptr_t f_itemsrow_minDamage;
+    intptr_t f_itemsrow_maxDamage;
+    intptr_t f_itemsrow_twoHandMinDamage;
+    intptr_t f_itemsrow_twoHandMaxDamage;
+    intptr_t f_itemsrow_missileMinDamage;
+    intptr_t f_itemsrow_missileMaxDamage;
+
+    intptr_t f_item_quality;
+    intptr_t f_item_itemData;
+    intptr_t f_item_repairFlags;
+
+    intptr_t f_monstatsrow_statsIndex;
+    intptr_t f_monstatsrow_playerClass;
+    intptr_t f_monstatsrow_monsterFlag;
+
+    intptr_t f_statesrow_noSend;
+    intptr_t f_statesrow_onStartCb;
+    intptr_t f_statesrow_onEndCb;
+
+    intptr_t f_statrenderout_done;
+
+    intptr_t f_monspawn_componentCounts;
+
+    /* ── game.const ── */
+    int32_t  c_UnitTypePlayer;
+    int32_t  c_UnitTypeMonster;
+    int32_t  c_UnitTypeObject;
+    int32_t  c_UnitTypeMissile;
+    int32_t  c_UnitTypeItem;
+    int32_t  c_UnitTypeMaxForStateSend;
+    int32_t  c_InventoryTag;
+    int32_t  c_ItemNotifyStackRefresh;
+    int32_t  c_DefaultLightColor;
+    int32_t  c_ItemTypeWeapon;
+    int32_t  c_ItemTypeThrowable;
+    uint32_t c_StatListCreateCooldown;
+    uint32_t c_StatListCreateMonsterSection;
+    int32_t  c_StateBitsetWordBits;
+    uint32_t c_StatListCreateTimed;
+    int32_t  c_MaxStackQuantity;
+    uint64_t c_MonsterStatKey;
+    int32_t  c_CooldownFrameDivisor;
+    uint32_t c_DamageFlagMissile;
+    uint32_t c_DamageFlagCritical;
+    int32_t  c_AddSkillLine97;
+    int32_t  c_RemoveSkillLine97;
+    int32_t  c_WideStatSectionMaxBytes;
+    int32_t  c_WideStatSectionWriterMargin;
+    uint32_t c_StatListFlagMonsterSection;
+    int32_t  c_MirroredBladesAltMode;
+    int32_t  c_ItemTypeSkipSkillPrice;
+    int32_t  c_CostWaiverFlag;
+    int32_t  c_ItemQualityMagic;
+    int32_t  c_ItemQualityRare;
+    int32_t  c_ItemQualitySet;
+    int32_t  c_ItemQualityUnique;
+    int32_t  c_ItemQualityCrafted;
+    int32_t  c_PlayerClassCount;
+    int32_t  c_EquippedBodyLocCount;
+    int32_t  c_RepairPriceKind;
+    int32_t  c_EffectTypeImmediate;
+    int32_t  c_CostWaiverSkillFunc;
+    int32_t  c_StateLifeForMana;
+    uint32_t c_SkillChargePending;
+    int32_t  c_CrushingBlowPlayerDivisor;
+    int32_t  c_CrushingBlowHireDivisor;
+    int32_t  c_CrushingBlowMonsterDivisor;
+    int32_t  c_LegacyItemVersionLimit;
+    int32_t  c_ItemStatIdBits;
+    int32_t  c_ItemStatTerminator;
+    int32_t  c_WideStatSectionMaxBits;
+    int32_t  c_WideStatSectionMaxRecords;
+    int32_t  c_MonsterSpawnPacketId;
+    int32_t  c_MonsterSpawnMinLength;
+    int32_t  c_MonsterSpawnMaxLength;
+    int32_t  c_MonsterSpawnClassOffset;
+    int32_t  c_MonsterSpawnClassWidth;
+    int32_t  c_MonsterSpawnLengthOffset;
+    int32_t  c_MonsterSpawnHeaderStart;
+
+    /* ── game.var (pointers) ── */
+    int32_t* var_TimeOfDayScale;
+    int32_t* var_FreeSkillCost;
+    void**   var_CurrentGame;
+    void**   var_CurrentClient;
+
+    /* ── D2RLoader state ── */
+    uint8_t* tl_wideItemFormat;
+    uint8_t* tl_itemReadFailed;
+    void**   tl_itemReadContext;
+    const char* coreSourceTag;
+    int32_t  debugLevel;
+
+    char ringBuf[128][1024];
+    int32_t ringPos;
+
+    void* crushingBlowCb;
+};
+
+extern WsBindings g_ws;
+
+/* ── Stat list flag bits (§2.3) ── */
+enum SlFlag : uint32_t {
+    SL_EXTENDED            = 0x0001,
+    SL_TRACKED             = 0x0002,
+    SL_TRACKED_MARKER      = 0x0004,
+    SL_DISABLED_OR_REMOVED = 0x0008,
+    SL_TIMED               = 0x0010,
+    SL_CALLBACK_EXPIRE     = 0x0020,
+    SL_INACTIVE            = 0x0040,
+    SL_NEEDS_RECOMPUTE     = 0x0080,
+    SL_SKIP_DAMAGE_RELATED = 0x0100,
+    SL_DEATH_KEEP          = 0x0E00,
+    SL_CHARGE_HOLDER       = 0x1000,
+};
+
+/* ── Helpers ── */
+
+inline void* sl_parent(void* list) { return fld<void*>(list, g_ws.f_sl_parent); }
+inline uint32_t sl_flags(void* list) { return fld<uint32_t>(list, g_ws.f_sl_flags); }
+inline void sl_set_flags(void* list, uint32_t f) { fld<uint32_t>(list, g_ws.f_sl_flags) = f; }
+inline uint32_t sl_ownerType(void* list) { return fld<uint32_t>(list, g_ws.f_sl_ownerType); }
+inline void* sl_ownerUnit(void* list) { return fld<void*>(list, g_ws.f_sl_ownerUnit); }
+inline void* sl_unit(void* list) { return fld<void*>(list, g_ws.f_sl_unit); }
+inline WideVec& sl_base(void* list) { return fld<WideVec>(list, g_ws.f_sl_baseStats); }
+inline WideVec& sl_full(void* list) { return fld<WideVec>(list, g_ws.f_sl_fullStats); }
+inline KeySet& sl_changed(void* list) { return fld<KeySet>(list, g_ws.f_sl_changedKeys); }
+inline PoisonSources& sl_poison(void* list) { return fld<PoisonSources>(list, g_ws.f_sl_poisonSources); }
+inline EffectRecord*& sl_effects(void* list) { return fld<EffectRecord*>(list, g_ws.f_sl_effects); }
+inline void*& sl_firstMod(void* list) { return fld<void*>(list, g_ws.f_sl_firstMod); }
+inline void*& sl_secondMod(void* list) { return fld<void*>(list, g_ws.f_sl_secondModHead); }
+inline void*& sl_next(void* list) { return fld<void*>(list, g_ws.f_sl_next); }
+inline void*& sl_prev(void* list) { return fld<void*>(list, g_ws.f_sl_prev); }
+inline int32_t sl_stateId(void* list) { return fld<int32_t>(list, g_ws.f_sl_stateId); }
+inline float& sl_remainTime(void* list) { return fld<float>(list, g_ws.f_sl_remainingTime); }
+
+inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
+inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
+inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
+inline void* unit_statList(void* u) { return fld<void*>(u, g_ws.f_unit_statList); }
+inline uint8_t unit_dataCtx(void* u) { return fld<uint8_t>(u, g_ws.f_unit_dataCtx); }
+
+inline bool is_extended(void* list) { return (sl_flags(list) & SL_EXTENDED) != 0; }
+inline bool is_damage_related(void* row) { return cfld<int32_t>(row, g_ws.f_isc_Damagerelated) != 0; }
+
+int32_t base_read(void* list, uint32_t s, uint32_t l);
+int32_t eff_read(void* list, uint32_t s, uint32_t l);
+int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx);
+int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx, bool useEff);
+
+bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
+              int32_t value, void* source);
+void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx);
+bool unit_set(void* unit, uint32_t s, uint32_t l, int32_t value);
+void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta);
+void attach_list(void* list, void* parent, void* unit, bool active, uint8_t dataCtx);
+void detach_list(uint8_t dataCtx, void* list);
+
+void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
+                      void* row, void* source, uint8_t dataCtx);
+void propagate_entries(void* list, void* parent, int32_t sign,
+                       uint8_t dataCtx, bool damageOnly);
+
+inline int64_t saturate32(int64_t v) {
+    if (v > INT32_MAX) return INT32_MAX;
+    if (v < INT32_MIN) return INT32_MIN;
+    return v;
+}
+
+inline bool is_poison_stat(uint32_t s) {
+    return s == 57 || s == 58 || s == 59 || s == 326;
+}
+
+inline bool stat_in_6_11(uint32_t s) {
+    return s >= 6 && s <= 11;
+}
+
+inline bool stat_blocked_from_changed(uint32_t s) {
+    return s == 6 || s == 8 || s == 10 || s == 13 || s == 14;
+}
+
+} // namespace ws
+
+#endif
