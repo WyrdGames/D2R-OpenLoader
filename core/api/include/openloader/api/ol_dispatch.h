@@ -9,8 +9,10 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace openloader::api {
 
@@ -56,7 +58,8 @@ public:
 
 	void AddPlugin(const OlPluginRecord& record);
 	[[nodiscard]] std::vector<OlPluginRecord> Plugins() const;
-	[[nodiscard]] const OlPluginRecord* FindPlugin(const char* id) const;
+	// Returns a copy: the registry may change as soon as the lock is dropped.
+	[[nodiscard]] std::optional<OlPluginRecord> FindPlugin(const char* id) const;
 
 	ol_result RegisterCommand(ol_plugin self, const ol_command_desc* desc, ol_command* outCmd);
 	ol_result UnregisterCommand(ol_plugin self, ol_command cmd);

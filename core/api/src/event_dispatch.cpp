@@ -8,18 +8,26 @@ namespace openloader::api {
 EventDispatch::EventDispatch() = default;
 EventDispatch::~EventDispatch() = default;
 
-std::vector<EventDispatch::Subscriber> EventDispatch::GetSubscribers(uint32_t eventId) const {
+std::vector<EventDispatch::SubscriberPtr> EventDispatch::GetSubscribers(uint32_t eventId) const {
 	std::lock_guard lock(mutex_);
-	std::vector<Subscriber> result;
+	std::vector<SubscriberPtr> result;
 	for (const auto& sub : subscribers_) {
-		if (sub.eventId == eventId) {
+		if (sub->eventId == eventId && !sub->removed) {
 			result.push_back(sub);
 		}
 	}
-	std::stable_sort(result.begin(), result.end(), [](const Subscriber& a, const Subscriber& b) {
-		return a.priority < b.priority;
+	std::stable_sort(result.begin(), result.end(), [](const SubscriberPtr& a, const SubscriberPtr& b) {
+		return a->priority < b->priority;
 	});
 	return result;
+}
+
+void EventDispatch::WaitForCallbacksLocked(std::unique_lock<std::mutex>& lock, const SubscriberPtr& sub) {
+	const auto self = std::this_thread::get_id();
+	callbacksDone_.wait(lock, [&]() {
+		return std::all_of(sub->invokers.begin(), sub->invokers.end(),
+		                   [&](const std::thread::id& id) { return id == self; });
+	});
 }
 
 ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t deliverOn, int32_t priority,
@@ -28,17 +36,17 @@ ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t de
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
+		auto sub = std::make_shared<Subscriber>();
+		sub->owner = self;
+		sub->eventId = eventId;
+		sub->deliverOn = deliverOn;
+		sub->priority = priority;
+		sub->callback = callback;
+		sub->userData = userData;
 		std::lock_guard lock(mutex_);
-		Subscriber sub {};
-		sub.handle.value = nextHandle_++;
-		sub.owner = self;
-		sub.eventId = eventId;
-		sub.deliverOn = deliverOn;
-		sub.priority = priority;
-		sub.callback = callback;
-		sub.userData = userData;
+		sub->handle.value = nextHandle_++;
 		subscribers_.push_back(sub);
-		*outSub = sub.handle;
+		*outSub = sub->handle;
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -50,13 +58,17 @@ ol_result EventDispatch::Unsubscribe(ol_plugin self, ol_subscription sub) {
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
-		std::lock_guard lock(mutex_);
-		const auto it = std::find_if(subscribers_.begin(), subscribers_.end(),
-		                             [&](const Subscriber& s) { return s.handle.value == sub.value && s.owner.value == self.value; });
+		std::unique_lock lock(mutex_);
+		const auto it = std::find_if(subscribers_.begin(), subscribers_.end(), [&](const SubscriberPtr& s) {
+			return s->handle.value == sub.value && s->owner.value == self.value;
+		});
 		if (it == subscribers_.end()) {
 			return OL_ERR_NOT_FOUND;
 		}
+		const SubscriberPtr removed = *it;
+		removed->removed = true;
 		subscribers_.erase(it);
+		WaitForCallbacksLocked(lock, removed);
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -112,8 +124,21 @@ ol_result EventDispatch::EmitEvent(ol_plugin self, uint32_t eventId, const void*
 
 void EventDispatch::Fire(const ol_event* event) {
 	const auto subs = GetSubscribers(event->eventId);
+	const auto self = std::this_thread::get_id();
 	for (const auto& sub : subs) {
-		sub.callback(event, sub.userData);
+		{
+			std::lock_guard lock(mutex_);
+			// Unsubscribed after the snapshot: the unsubscriber may already have returned.
+			if (sub->removed) continue;
+			sub->invokers.push_back(self);
+		}
+		sub->callback(event, sub->userData);
+		{
+			std::lock_guard lock(mutex_);
+			const auto mine = std::find(sub->invokers.begin(), sub->invokers.end(), self);
+			if (mine != sub->invokers.end()) sub->invokers.erase(mine);
+		}
+		callbacksDone_.notify_all();
 	}
 }
 
@@ -226,8 +251,18 @@ void EventDispatch::FireSessionDestroy(uint32_t sessionId) {
 
 void EventDispatch::RemovePlugin(ol_plugin self) {
 	try {
-		std::lock_guard lock(mutex_);
-		std::erase_if(subscribers_, [&](const Subscriber& s) { return s.owner.value == self.value; });
+		std::unique_lock lock(mutex_);
+		std::vector<SubscriberPtr> removed;
+		for (const auto& sub : subscribers_) {
+			if (sub->owner.value == self.value) {
+				sub->removed = true;
+				removed.push_back(sub);
+			}
+		}
+		std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
+		for (const auto& sub : removed) {
+			WaitForCallbacksLocked(lock, sub);
+		}
 	} catch (...) {}
 }
 

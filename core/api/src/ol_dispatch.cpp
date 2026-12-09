@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <new>
 
 namespace openloader::api {
 
@@ -19,6 +20,25 @@ void RecordDetail(ol_plugin self, ol_result code, uint32_t svc, const char* text
 ol_result Fail(ol_plugin self, ol_result code, uint32_t svc, const char* text) {
 	RecordDetail(self, code, svc, text);
 	return code;
+}
+
+// Writes one output record under the structSize convention: zero-fill callerSize bytes,
+// copy the fields that fit, store the bytes written back into structSize.
+void WriteRecord(const OlPluginRecord& src, void* dst, uint32_t callerSize) {
+	ol_plugin_record rec {};
+	rec.state = src.state;
+	rec.handle = src.handle;
+	rec.kind = src.kind;
+	rec.loadIndex = src.loadIndex;
+	rec.faultCount = src.faultCount;
+	rec.reason = src.reason;
+	std::strncpy(rec.id, src.id.c_str(), sizeof(rec.id) - 1);
+	std::strncpy(rec.name, src.name.c_str(), sizeof(rec.name) - 1);
+	std::strncpy(rec.version, src.version.c_str(), sizeof(rec.version) - 1);
+	const uint32_t writeSize = std::min(callerSize, static_cast<uint32_t>(sizeof(ol_plugin_record)));
+	rec.structSize = writeSize;
+	std::memset(dst, 0, callerSize);
+	std::memcpy(dst, &rec, writeSize);
 }
 
 // --- ol_core_api function implementations ---
@@ -121,25 +141,20 @@ ol_result OL_CALL Api_enumPlugins(ol_plugin self, ol_plugin_record* out, uint32_
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (outCount == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "outCount is null");
+	// Arrays of structs: element 0's structSize is the stride for the whole array.
+	uint32_t stride = 0;
+	if (out != nullptr && capacity > 0) {
+		stride = out->structSize;
+		if (stride < sizeof(uint32_t)) return Fail(self, OL_ERR_BAD_STRUCT_SIZE, OL_SERVICE_CORE, "structSize too small");
+	}
 	try {
 		const auto plugins = s->Plugins();
 		*outCount = static_cast<uint32_t>(plugins.size());
-		const uint32_t writeCount = std::min(capacity, *outCount);
-		if (out != nullptr) {
+		if (out != nullptr && capacity > 0) {
+			const uint32_t writeCount = std::min(capacity, *outCount);
+			auto* base = reinterpret_cast<unsigned char*>(out);
 			for (uint32_t i = 0; i < writeCount; ++i) {
-				const auto& src = plugins[i];
-				ol_plugin_record rec {};
-				rec.structSize = static_cast<uint32_t>(sizeof(ol_plugin_record));
-				rec.state = src.state;
-				rec.handle = src.handle;
-				rec.kind = src.kind;
-				rec.loadIndex = src.loadIndex;
-				rec.faultCount = src.faultCount;
-				rec.reason = src.reason;
-				std::strncpy(rec.id, src.id.c_str(), sizeof(rec.id) - 1);
-				std::strncpy(rec.name, src.name.c_str(), sizeof(rec.name) - 1);
-				std::strncpy(rec.version, src.version.c_str(), sizeof(rec.version) - 1);
-				out[i] = rec;
+				WriteRecord(plugins[i], base + static_cast<size_t>(i) * stride, stride);
 			}
 		}
 		return *outCount > capacity ? OL_ERR_BUFFER_TOO_SMALL : OL_OK;
@@ -152,21 +167,12 @@ ol_result OL_CALL Api_findPlugin(ol_plugin self, const char* id, ol_plugin_recor
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (id == nullptr || out == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "null argument");
+	const uint32_t callerSize = out->structSize;
+	if (callerSize < sizeof(uint32_t)) return Fail(self, OL_ERR_BAD_STRUCT_SIZE, OL_SERVICE_CORE, "structSize too small");
 	try {
-		const auto* found = s->FindPlugin(id);
-		if (found == nullptr) return Fail(self, OL_ERR_NOT_FOUND, OL_SERVICE_CORE, "plugin not found");
-		ol_plugin_record rec {};
-		rec.structSize = static_cast<uint32_t>(sizeof(ol_plugin_record));
-		rec.state = found->state;
-		rec.handle = found->handle;
-		rec.kind = found->kind;
-		rec.loadIndex = found->loadIndex;
-		rec.faultCount = found->faultCount;
-		rec.reason = found->reason;
-		std::strncpy(rec.id, found->id.c_str(), sizeof(rec.id) - 1);
-		std::strncpy(rec.name, found->name.c_str(), sizeof(rec.name) - 1);
-		std::strncpy(rec.version, found->version.c_str(), sizeof(rec.version) - 1);
-		*out = rec;
+		const auto found = s->FindPlugin(id);
+		if (!found) return Fail(self, OL_ERR_NOT_FOUND, OL_SERVICE_CORE, "plugin not found");
+		WriteRecord(*found, out, callerSize);
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -275,9 +281,15 @@ ol_result OL_CALL Api_configSetBool(ol_plugin self, const char* key, int32_t val
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (key == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "key is null");
 	if (s->onConfigSetBool) {
-		const ol_result r = s->onConfigSetBool(self, key, value);
-		if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
-		return r;
+		try {
+			const ol_result r = s->onConfigSetBool(self, key, value);
+			if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
+			return r;
+		} catch (const std::bad_alloc&) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "out of memory");
+		} catch (...) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "configSetBool threw");
+		}
 	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "configSetBool not available");
 }
@@ -287,9 +299,15 @@ ol_result OL_CALL Api_configSetInt(ol_plugin self, const char* key, int64_t valu
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (key == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "key is null");
 	if (s->onConfigSetInt) {
-		const ol_result r = s->onConfigSetInt(self, key, value);
-		if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
-		return r;
+		try {
+			const ol_result r = s->onConfigSetInt(self, key, value);
+			if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
+			return r;
+		} catch (const std::bad_alloc&) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "out of memory");
+		} catch (...) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "configSetInt threw");
+		}
 	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "configSetInt not available");
 }
@@ -299,9 +317,15 @@ ol_result OL_CALL Api_configSetFloat(ol_plugin self, const char* key, double val
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (key == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "key is null");
 	if (s->onConfigSetFloat) {
-		const ol_result r = s->onConfigSetFloat(self, key, value);
-		if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
-		return r;
+		try {
+			const ol_result r = s->onConfigSetFloat(self, key, value);
+			if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
+			return r;
+		} catch (const std::bad_alloc&) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "out of memory");
+		} catch (...) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "configSetFloat threw");
+		}
 	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "configSetFloat not available");
 }
@@ -311,9 +335,15 @@ ol_result OL_CALL Api_configSetString(ol_plugin self, const char* key, const cha
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (key == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "key is null");
 	if (s->onConfigSetString) {
-		const ol_result r = s->onConfigSetString(self, key, value);
-		if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
-		return r;
+		try {
+			const ol_result r = s->onConfigSetString(self, key, value);
+			if (OL_SUCCEEDED(r)) s->Events().FireConfigChanged(OL_CONFIG_PLUGIN, key);
+			return r;
+		} catch (const std::bad_alloc&) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "out of memory");
+		} catch (...) {
+			return Fail(self, OL_ERR_INTERNAL, OL_SERVICE_CORE, "configSetString threw");
+		}
 	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "configSetString not available");
 }
@@ -414,12 +444,12 @@ std::vector<OlPluginRecord> OlSession::Plugins() const {
 	return plugins_;
 }
 
-const OlPluginRecord* OlSession::FindPlugin(const char* id) const {
+std::optional<OlPluginRecord> OlSession::FindPlugin(const char* id) const {
 	std::lock_guard lock(mutex_);
 	for (const auto& p : plugins_) {
-		if (p.id == id) return &p;
+		if (p.id == id) return p;
 	}
-	return nullptr;
+	return std::nullopt;
 }
 
 ol_result OlSession::RegisterCommand(ol_plugin self, const ol_command_desc* desc, ol_command* outCmd) {
@@ -521,8 +551,11 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 }
 
 void OlSession::RemovePlugin(ol_plugin self) {
+	// Subscriptions go first (waiting out in-flight callbacks), so the departing plugin does not
+	// see its own SERVICE_WITHDRAWN events; then its services are withdrawn and leases drained.
 	events_.RemovePlugin(self);
-	leases_.RemovePlugin(self);
+	// OL_ERR_BUSY here means leases were revoked at the drain timeout; the plugin leaves anyway.
+	(void)leases_.RemovePlugin(self);
 	details_.ClearPlugin(self);
 	try {
 		std::lock_guard lock(mutex_);

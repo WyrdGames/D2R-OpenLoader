@@ -25,7 +25,12 @@ public:
 	                  ol_lease* outLease, const void** outTable);
 	ol_result Release(ol_plugin self, ol_lease lease);
 
-	void RemovePlugin(ol_plugin self);
+	// Withdraws every service the plugin published (firing OL_EVENT_SERVICE_WITHDRAWN without
+	// the registry lock held), drops the leases it holds, then waits up to drainTimeoutMs for
+	// other plugins to release their leases on its services. Returns OL_ERR_BUSY when leases
+	// had to be revoked at the timeout.
+	static constexpr uint32_t kDefaultDrainTimeoutMs = 2000;
+	ol_result RemovePlugin(ol_plugin self, uint32_t drainTimeoutMs = kDefaultDrainTimeoutMs);
 
 private:
 	struct PublishedService {
@@ -42,6 +47,8 @@ private:
 		ol_plugin holder;
 		ol_service service;
 	};
+
+	bool HasLeasesLocked(uint64_t serviceValue) const;
 
 	EventDispatch& events_;
 	mutable std::mutex mutex_;

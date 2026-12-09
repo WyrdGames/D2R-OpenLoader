@@ -3,10 +3,13 @@
 #include <openloader/api.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -19,6 +22,8 @@ public:
 
 	ol_result Subscribe(ol_plugin self, uint32_t eventId, uint32_t deliverOn, int32_t priority,
 	                    ol_event_fn callback, void* userData, ol_subscription* outSub);
+	// Returns once no other thread is still running the callback. A callback that unsubscribes
+	// itself (or another subscription) on its own thread does not wait for itself.
 	ol_result Unsubscribe(ol_plugin self, ol_subscription sub);
 	ol_result RegisterEvent(ol_plugin self, const char* name, uint32_t* outEventId);
 	ol_result EmitEvent(ol_plugin self, uint32_t eventId, const void* data, uint32_t size);
@@ -34,6 +39,8 @@ public:
 	void FireSessionCreate(uint32_t sessionId);
 	void FireSessionDestroy(uint32_t sessionId);
 
+	// Drops every subscription of the plugin and waits, as Unsubscribe does, for callbacks
+	// still running on other threads.
 	void RemovePlugin(ol_plugin self);
 
 	uint64_t NextSequence() noexcept { return sequence_.fetch_add(1); }
@@ -47,12 +54,18 @@ private:
 		int32_t priority;
 		ol_event_fn callback;
 		void* userData;
+		bool removed = false;
+		// Threads currently inside callback (a thread appears once per nested invocation).
+		std::vector<std::thread::id> invokers;
 	};
+	using SubscriberPtr = std::shared_ptr<Subscriber>;
 
-	std::vector<Subscriber> GetSubscribers(uint32_t eventId) const;
+	std::vector<SubscriberPtr> GetSubscribers(uint32_t eventId) const;
+	void WaitForCallbacksLocked(std::unique_lock<std::mutex>& lock, const SubscriberPtr& sub);
 
 	mutable std::mutex mutex_;
-	std::vector<Subscriber> subscribers_;
+	std::condition_variable callbacksDone_;
+	std::vector<SubscriberPtr> subscribers_;
 	std::unordered_map<std::string, uint32_t> namedEvents_;
 	uint64_t nextHandle_ = 1;
 	uint32_t nextCustomId_ = OL_EVENT_CUSTOM_FIRST;
