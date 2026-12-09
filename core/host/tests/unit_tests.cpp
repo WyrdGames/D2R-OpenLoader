@@ -191,7 +191,9 @@ void TestValidatePluginInfo() {
 
 	info            = MakeInfo();
 	info.abiVersion = 5;
-	ExpectReject(&info, LoadScope::Mod, "Plugin needs a newer OpenLoader version", "Plugin ABI 5; this OpenLoader supports up to ABI 4");
+	CHECK(ValidatePluginInfo(&info, LoadScope::Mod).ok);
+	info.abiVersion = 6;
+	ExpectReject(&info, LoadScope::Mod, "Plugin needs a newer OpenLoader version", "Plugin ABI 6; this OpenLoader supports up to ABI 5");
 
 	info      = MakeInfo();
 	info.name = nullptr;

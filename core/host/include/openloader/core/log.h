@@ -29,6 +29,7 @@ enum class LoadEventKind {
 	Skipped,           // A mod copy of the same id replaces this candidate.
 	Discarded,         // load_order selection dropped a duplicate candidate.
 	OrderEntryUnmatched,
+	DependencyIssue,   // A declared dependency is missing, cyclic or did not load.
 	Loaded,
 };
 

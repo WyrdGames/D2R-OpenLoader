@@ -227,6 +227,9 @@ size_t LifecycleServiceProvider::RegistrationCount(const core::OwnerKey& owner) 
 
 template <typename Invoke>
 void LifecycleServiceProvider::Dispatch(Kind kind, uint32_t gameplayKind, const char* what, Invoke&& invoke) noexcept {
+	if (shutdown_.load()) {
+		return;
+	}
 	try {
 		std::vector<std::shared_ptr<Registration>> snapshot;
 		{
@@ -302,6 +305,24 @@ void LifecycleServiceProvider::DispatchGameplayEvent(const L::GameplayEvent& eve
 	         [&](const Registration& registration, const D2RL::PluginContext* context) {
 		         reinterpret_cast<L::GameplayEventCallback>(registration.callback)(context, &event, registration.userData);
 	         });
+}
+
+void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
+	(void)hostSessionId;
+	L::GameplayEvent event {};
+	event.structSize        = sizeof(event);
+	event.kind              = L::GameplayEventKind::GameJoined;
+	event.sessionGeneration = session_.fetch_add(1) + 1;
+	DispatchGameplayEvent(event);
+}
+
+void LifecycleServiceProvider::OnGameDestroy(uint32_t hostSessionId) noexcept {
+	(void)hostSessionId;
+	L::GameplayEvent event {};
+	event.structSize        = sizeof(event);
+	event.kind              = L::GameplayEventKind::GameLeft;
+	event.sessionGeneration = session_.load();
+	DispatchGameplayEvent(event);
 }
 
 void LifecycleServiceProvider::DispatchMonsterDeath(const L::MonsterDeathEvent& event) noexcept {

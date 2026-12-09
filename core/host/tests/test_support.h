@@ -2,6 +2,8 @@
 
 #include <openloader/core/core.h>
 
+#include <filesystem>
+
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -13,6 +15,9 @@ namespace openloader::test {
 
 // Keeps crashes and abort from opening dialogs that would stall CTest.
 void DisableErrorDialogs();
+
+// Wine 9 lacks CopyFile2, which std::filesystem::copy_file needs; this uses CopyFileW.
+void CopyFile(const std::filesystem::path& from, const std::filesystem::path& to);
 
 [[noreturn]] void Fail(const char* file, int line, const std::string& message);
 

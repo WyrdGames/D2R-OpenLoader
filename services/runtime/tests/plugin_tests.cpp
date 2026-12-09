@@ -14,6 +14,7 @@
 #include <string>
 
 #include "test_support.h"
+#include "seam_fakes.h"
 #include RUNTIME_FIXTURE_PATHS_HEADER
 
 using namespace openloader::core;
@@ -28,16 +29,28 @@ namespace {
 
 struct FakeGame final : GameHooks {
 	std::map<std::string, std::string> byKey;
-	bool        HasAuthoritativeGame() noexcept override { return true; }
-	uintptr_t   CurrentGame() noexcept override { return 0x1000; }
 	const char* StringByKey(std::string_view key) noexcept override {
 		const auto it = byKey.find(std::string(key));
 		return it != byKey.end() ? it->second.c_str() : nullptr;
 	}
 };
 
+// What the plugin host does for a plugin that unloads or faults.
+struct CancelQueues final : openloader::core::PluginObserver {
+	openloader::fake::ThreadQueues& queues;
+	explicit CancelQueues(openloader::fake::ThreadQueues& q) : queues(q) {}
+	void OnPluginUnloading(const openloader::core::PluginRuntime& runtime) noexcept override {
+		queues.cancelOwner(runtime.owner.generation);
+	}
+	void OnPluginRolledBack(const openloader::core::PluginRuntime& runtime) noexcept override {
+		queues.cancelOwner(runtime.owner.generation);
+	}
+};
+
 struct Host {
 	FakeGame              game;
+	openloader::fake::ThreadQueues queues;
+	CancelQueues          cancel {queues};
 	bool                  fatal = false;
 	std::unique_ptr<Core> core;
 	RuntimeServices*      rt = nullptr;
@@ -45,10 +58,12 @@ struct Host {
 	Host() {
 		CoreOptions options;
 		options.fatalFault = [this] { fatal = true; };
+		options.observer   = &cancel;
 		core               = std::make_unique<Core>(options);
 		rt                 = ActiveRuntimeServices();
 		CHECK(rt != nullptr);
 		rt->SetGameHooks(&game);
+		rt->thread.Attach(&queues);
 	}
 	~Host() {
 		if (core) {
@@ -85,7 +100,7 @@ struct Game {
 		const fs::path directory = ResolveScope(settings, scope).pluginDirectory;
 		fs::create_directories(directory);
 		const fs::path target = directory / fileName;
-		fs::copy_file(fixture, target, fs::copy_options::overwrite_existing);
+		openloader::test::CopyFile(fixture, target);
 		return target;
 	}
 };
@@ -192,7 +207,7 @@ void Threads() {
 	const auto queue = Export<QueueFn>(module, "RuntimeFixtureQueueUi");
 	CHECK_EQ(queue(), 0u);
 	CHECK_EQ(queue(), 0u);
-	host.rt->thread.DrainUi();
+	host.queues.drain(openloader::internal::ThreadRole::Ui);
 	CHECK_EQ(RecordsMatching("task:rt.listener:1").size(), size_t {2});
 	CHECK_EQ(queue(), 0u);
 	host.core->UnloadLoadedPlugins();
@@ -309,7 +324,7 @@ void OwnerTeardown() {
 	openloader::test::ClearRecords();
 	host.rt->lifecycle.DispatchDataTablesLoaded();
 	host.rt->sharedEvent.DispatchUiMessage("Panel", "Open", nullptr, 0, 0, D2RL::SharedEvents::CharacterHardcoreMode::Unknown);
-	host.rt->thread.DrainUi();
+	host.queues.drain(openloader::internal::ThreadRole::Ui);
 	CHECK(Records().empty());
 }
 

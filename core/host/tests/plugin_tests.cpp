@@ -33,55 +33,7 @@ namespace fs = std::filesystem;
 
 extern "C" void __cdecl D2RLTestRecord(const char* line);
 
-// Patch targets for the patcher fixtures. The scenarios pass this executable
-// as exeBase, so the fixtures address these by RVA through the plugin API.
-#pragma section(".olhk", read, execute)
-#pragma section(".olpd", read)
-extern "C" {
-__declspec(dllexport) extern const unsigned char D2RLTestHookTarget[16];
-__declspec(dllexport) extern const unsigned char D2RLTestPatchTarget[32];
-}
-// mov eax, 1; ret
-__declspec(allocate(".olhk")) const unsigned char D2RLTestHookTarget[16] = {
-	0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
-};
-// 0..3 direct patchBytes 10 20 30 40 -> A1 A2 A3 A4
-// 8..11 committed Mutation 50 60 70 80 -> B1 B2 B3 B4
-// 16..23 failed Mutation commit 90 91 92 93 94 95 96 97 (unchanged)
-// 24..27 startup JSON patch D0 D1 D2 D3 -> E0 E1 E2 E3
-__declspec(allocate(".olpd")) const unsigned char D2RLTestPatchTarget[32] = {
-	0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00, 0x50, 0x60, 0x70, 0x80, 0x00, 0x00, 0x00, 0x00, /* second half */
-	0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0xD0, 0xD1, 0xD2, 0xD3, 0x00, 0x00, 0x00, 0x00,
-};
-
 namespace {
-
-using ByteList = std::vector<unsigned>;
-
-// Reads target bytes through a volatile view; the compiler sees them as const.
-ByteList Live(const unsigned char* target, size_t offset, size_t size) {
-	const volatile unsigned char* bytes = target + offset;
-	ByteList                      out;
-	for (size_t i = 0; i < size; ++i) {
-		out.push_back(bytes[i]);
-	}
-	return out;
-}
-
-int CallHookTarget() {
-	using Fn = int(__cdecl*)();
-	return reinterpret_cast<Fn>(reinterpret_cast<uintptr_t>(D2RLTestHookTarget))();
-}
-
-uint64_t TargetRva(const unsigned char* target) {
-	return reinterpret_cast<uintptr_t>(target) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-}
-
-std::string Hex(uint64_t value) {
-	char text[32] {};
-	std::snprintf(text, sizeof(text), "0x%llX", static_cast<unsigned long long>(value));
-	return text;
-}
 
 const int MutationTable = 0x19;
 
@@ -123,7 +75,12 @@ struct PatchRecorder final : PatchApiBackend {
 	}
 	bool CheckExpectedBytes(const OwnerKey&, uint64_t, const void*, uint32_t) noexcept override { return true; }
 	bool InstallInlineHook(const OwnerKey&, const D2RL::InlineHookRegistration&) noexcept override { return true; }
-	void RemoveOwnerInlineHooks(const OwnerKey& key) noexcept override { Record("removehooks:" + IdOf(key)); }
+};
+
+// Stands in for the seam's cleanup of an owner's hooks.
+struct HookRecorder final : PluginObserver {
+	void OnPluginRolledBack(const PluginRuntime& runtime) noexcept override { Record("removehooks:" + runtime.id); }
+	void OnPluginUnloading(const PluginRuntime& runtime) noexcept override { Record("removehooks:" + runtime.id); }
 };
 
 struct EdgeSource final : DependencySource {
@@ -131,33 +88,28 @@ struct EdgeSource final : DependencySource {
 	std::vector<std::pair<OwnerKey, OwnerKey>> ServiceHandleEdges() override { return edges; }
 };
 
-// Recorder: patch slots go to PatchRecorder and Mutation to MutationStub.
-// Engine: the core's built-in ol_patching engine serves both.
-enum class Backend { Recorder, Engine };
-
 struct Host {
 	InMemoryConsoleBackend console;
 	PhaseRecorder          phases;
 	PatchRecorder          patching;
+	HookRecorder           hooks;
 	EdgeSource             dependencies;
 	MutationStub           mutation;
 	bool                   inGameplay = false;
 	bool                   fatal      = false;
 	std::unique_ptr<Core>  core;
 
-	explicit Host(Backend backend = Backend::Recorder, openloader::patching::EngineOptions engine = {}, uintptr_t gameImage = 0) {
+	explicit Host(uintptr_t gameImage = 0) {
 		CoreOptions options;
 		options.gameImageBase  = gameImage;
 		options.console        = &console;
-		options.patching       = backend == Backend::Recorder ? &patching : nullptr;
-		options.patchingEngine = engine;
+		options.patching       = &patching;
+		options.observer       = &hooks;
 		options.dependencies   = &dependencies;
 		options.isInGameplay   = [this] { return inGameplay; };
 		options.fatalFault     = [this] { fatal = true; };
 		core                   = std::make_unique<Core>(options);
-		if (backend == Backend::Recorder) {
-			CHECK(core->Services().Register(mutation));
-		}
+		CHECK(core->Services().Register(mutation));
 		core->Owners().AddHook(&phases);
 	}
 	~Host() {
@@ -188,7 +140,7 @@ struct Game {
 		const fs::path directory = ResolveScope(settings, scope).pluginDirectory;
 		fs::create_directories(directory);
 		const fs::path target = directory / fileName;
-		fs::copy_file(fixture, target, fs::copy_options::overwrite_existing);
+		openloader::test::CopyFile(fixture, target);
 		return target;
 	}
 };
@@ -310,23 +262,35 @@ void BadAbi() {
 	const auto infoHi = game.Put(FIXTURE_DLL_info_abi_new, LoadScope::Mod, L"info_new.dll");
 	Host host;
 	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
-	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {0});
-	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {5});
+	// The newer fixtures declare ABI 5 or above; ABI 5 loads and anything above is refused.
+	const auto newerAbi = ReadManifestAbi(FIXTURE_DLL_abi_new);
+	CHECK(newerAbi.has_value());
+	const bool newerLoads = *newerAbi <= MaxPluginAbi;
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), newerLoads ? size_t {2} : size_t {0});
+	CHECK_EQ(report.Count(LoadEventKind::Rejected), newerLoads ? size_t {3} : size_t {5});
+	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
 	// A manifest ABI below 2 keeps the missing-manifest title; only
 	// the PluginInfo check says "Plugin is too old".
 	Expect(report, LoadEventKind::Rejected, L"abi_old.dll", "Plugin is not compatible with this OpenLoader version",
 	       "Plugin ABI 1 is too old; OpenLoader requires ABI 2 or newer");
-	Expect(report, LoadEventKind::Rejected, L"abi_new.dll", "Plugin needs a newer OpenLoader version",
-	       "Plugin ABI 5; this OpenLoader supports up to ABI 4");
+	if (!newerLoads) {
+		Expect(report, LoadEventKind::Rejected, L"abi_new.dll", "Plugin needs a newer OpenLoader version",
+		       ("Plugin ABI " + std::to_string(*newerAbi) + "; this OpenLoader supports up to ABI 5").c_str());
+	}
 	Expect(report, LoadEventKind::Rejected, L"no_manifest.dll", "Plugin is not compatible with this OpenLoader version",
 	       "This looks like an old alpha plugin. Update the plugin before using it");
 	Expect(report, LoadEventKind::Rejected, L"info_old.dll", "Plugin is too old");
-	Expect(report, LoadEventKind::Rejected, L"info_new.dll", "Plugin needs a newer OpenLoader version");
-	for (const auto& path : {old, newer, none, infoLo, infoHi}) {
+	if (!newerLoads) {
+		Expect(report, LoadEventKind::Rejected, L"info_new.dll", "Plugin needs a newer OpenLoader version");
+	}
+	for (const auto& path : {old, none, infoLo}) {
 		CHECK(!IsMapped(path));
 	}
-	CHECK(LoadSequence().empty());
-	CHECK_EQ(host.core->Owners().Count(), size_t {0});
+	if (!newerLoads) {
+		CHECK(!IsMapped(newer) && !IsMapped(infoHi));
+	}
+	CHECK_EQ(LoadSequence().empty(), !newerLoads);
+	CHECK_EQ(host.core->Owners().Count(), newerLoads ? size_t {2} : size_t {0});
 }
 
 void MissingExport() {
@@ -592,12 +556,11 @@ void UnloadDependencies() {
 	CHECK((RecordsMatching({"unload:"}) == std::vector<std::string> {"unload:dep.consumer:0", "unload:dep.provider:0"}));
 }
 
-// Services a core answers without a game image: Mutation (stub), Diagnostics
-// (patching engine) and the six runtime services.
+// Services a core answers without a game image: Mutation (stub) and the six runtime services.
 std::vector<ServiceId> CoreProvidedServices() {
 	return {
-		ServiceId::Mutation,    ServiceId::Diagnostics, ServiceId::Lifecycle,    ServiceId::Resource,
-		ServiceId::SharedEvent, ServiceId::Thread,      ServiceId::Localization, ServiceId::PluginCommunication,
+		ServiceId::Mutation,    ServiceId::Lifecycle, ServiceId::Resource,     ServiceId::SharedEvent,
+		ServiceId::Thread,      ServiceId::Localization, ServiceId::PluginCommunication,
 	};
 }
 
@@ -636,15 +599,11 @@ void ServiceQueries() {
 	CHECK(query(context, static_cast<ServiceId>(22), 1, &table) == ServiceQueryResult::UnknownService);
 	CHECK(query(context, ServiceId::Mutation, 2, &table) == ServiceQueryResult::UnsupportedVersion);
 	CHECK(query(context, ServiceId::Localization, 1, &table) == ServiceQueryResult::UnsupportedVersion);
-	// Mutation answers through the stub, Diagnostics through the built-in
-	// patching engine, and the six runtime services through their providers.
+	// Mutation answers through the stub and the six runtime services through their providers.
 	// The six frontend services need the game image
 	// (CoreOptions::gameImageBase), which this host does not have, so they
 	// stay placeholders like every other lane.
 	CheckProvidedServices(context, CoreProvidedServices());
-	CHECK(query(context, ServiceId::Diagnostics, 1, &table) == ServiceQueryResult::Success
-	      && table == &openloader::patching::DiagnosticsServiceTable());
-	CHECK(query(context, ServiceId::Diagnostics, 2, &table) == ServiceQueryResult::UnsupportedVersion && table == nullptr);
 	const D2RL::PluginContext copy = *context;
 	CHECK(query(&copy, ServiceId::Mutation, 1, &table) == ServiceQueryResult::OwnerInactive);
 
@@ -781,169 +740,6 @@ void ConsoleFault() {
 	}
 }
 
-const ByteList HookOriginal {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};
-const ByteList DirectOriginal {0x10, 0x20, 0x30, 0x40};
-const ByteList DirectPatched {0xA1, 0xA2, 0xA3, 0xA4};
-const ByteList CommitOriginal {0x50, 0x60, 0x70, 0x80};
-const ByteList CommitPatched {0xB1, 0xB2, 0xB3, 0xB4};
-const ByteList FailedOriginal {0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97};
-
-Game PatchingGame(const char* name) {
-	Game game(name);
-	game.settings.exeBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-	return game;
-}
-
-// Load-time results the patcher fixture records through the real plugin API.
-void ExpectPatcherLoad(const char* id) {
-	const std::string plugin(id);
-	CHECK(HasRecord("hook:" + plugin + ":1"));
-	CHECK(HasRecord("hook2:" + plugin + ":0"));
-	CHECK(HasRecord("patch:" + plugin + ":1"));
-	CHECK(HasRecord("mutation:query:" + plugin + ":0:1"));
-	CHECK(HasRecord("mutation:commit:" + plugin + ":0:0:0"));
-	// ExpectedBytesMismatch (7), reason ExpectedBytesMismatch (4),
-	// OriginalStateRestored, reported on the second operation.
-	CHECK(HasRecord("mutation:fail:" + plugin + ":7:4:1:1"));
-	CHECK(HasRecord("diagnostics:query:" + plugin + ":0"));
-	// Success, Tracked, InlineHook, single owner.
-	CHECK(HasRecord("hookstatus:" + plugin + ":0:1:2:" + plugin));
-}
-
-// A hook and a byte patch through the PluginApi, a committed and a failed
-// Mutation transaction through QueryService, then unload. The hook and the
-// committed transaction are undone; the direct patch stays (reference default).
-void PatchingUnload() {
-	Game game = PatchingGame("patching_unload");
-	game.Put(FIXTURE_DLL_patcher, LoadScope::Mod, L"patcher.dll");
-	Host host(Backend::Engine);
-	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
-	Expect(report, LoadEventKind::Loaded, L"patcher.dll", "Loaded mod plugin 'patch.plugin'");
-	ExpectPatcherLoad("patch.plugin");
-
-	CHECK_EQ(Live(D2RLTestHookTarget, 0, 1)[0], 0xE9u);
-	CHECK_EQ(CallHookTarget(), 42);
-	CHECK(Live(D2RLTestPatchTarget, 0, 4) == DirectPatched);
-	CHECK(Live(D2RLTestPatchTarget, 8, 4) == CommitPatched);
-	CHECK(Live(D2RLTestPatchTarget, 16, 8) == FailedOriginal);
-
-	// The failed hook install went to the plugin's log with the reference line.
-	const auto layout = ResolveScope(game.settings, LoadScope::Mod);
-	const std::string log = ReadFile(layout.logDirectory / L"patch.plugin.log");
-	CHECK(log.find("Plugin inline-hook patch failed at RVA " + Hex(TargetRva(D2RLTestHookTarget))
-	               + ": game bytes did not match what the plugin expected") != std::string::npos);
-
-	// Diagnostics reports the direct patch as a tracked byte patch.
-	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "patch.plugin")->context;
-	const D2RL::DiagnosticsService* diagnostics = nullptr;
-	CHECK(context->QueryService(ServiceId::Diagnostics, 1, reinterpret_cast<const void**>(&diagnostics)) == ServiceQueryResult::Success);
-	const unsigned char original[4] {0x10, 0x20, 0x30, 0x40};
-	D2RL::Diagnostics::HookQuery  query {D2RL::Diagnostics::HookQuerySize, 0, TargetRva(D2RLTestPatchTarget), original, 4, 0};
-	D2RL::Diagnostics::HookStatus status {};
-	status.structSize = D2RL::Diagnostics::HookStatusSize;
-	CHECK(diagnostics->queryHookStatus(context, &query, &status) == D2RL::Diagnostics::Result::Success);
-	CHECK(status.state == D2RL::Diagnostics::ModificationState::Tracked);
-	CHECK(status.kind == D2RL::Diagnostics::ModificationKind::BytePatch);
-
-	openloader::test::ClearRecords();
-	host.core->UnloadLoadedPlugins();
-	CHECK((RecordsMatching({"quiesce:", "unload:", "finalize:"})
-	       == std::vector<std::string> {"quiesce:patch.plugin", "unload:patch.plugin:0", "finalize:patch.plugin"}));
-	CHECK(Live(D2RLTestHookTarget, 0, 6) == HookOriginal);
-	CHECK_EQ(CallHookTarget(), 1);
-	CHECK(Live(D2RLTestPatchTarget, 8, 4) == CommitOriginal);
-	CHECK(Live(D2RLTestPatchTarget, 16, 8) == FailedOriginal);
-	CHECK(Live(D2RLTestPatchTarget, 0, 4) == DirectPatched);
-}
-
-// EngineOptions::restoreDirectPatchesOnQuiesce puts direct patches back too.
-void PatchingRestoreOnQuiesce() {
-	Game game = PatchingGame("patching_restore_on_quiesce");
-	game.Put(FIXTURE_DLL_patcher, LoadScope::Mod, L"patcher.dll");
-	openloader::patching::EngineOptions engine;
-	engine.restoreDirectPatchesOnQuiesce = true;
-	Host host(Backend::Engine, engine);
-	host.core->LoadStartupPlugins(game.settings);
-	ExpectPatcherLoad("patch.plugin");
-	CHECK(Live(D2RLTestPatchTarget, 0, 4) == DirectPatched);
-	CHECK_EQ(CallHookTarget(), 42);
-
-	host.core->UnloadLoadedPlugins();
-	CHECK(Live(D2RLTestPatchTarget, 0, 4) == DirectOriginal);
-	CHECK(Live(D2RLTestHookTarget, 0, 6) == HookOriginal);
-	CHECK(Live(D2RLTestPatchTarget, 8, 4) == CommitOriginal);
-	CHECK_EQ(CallHookTarget(), 1);
-}
-
-// A plugin that hooks, patches and commits, then declines to load. Its DLL is
-// released, so its hook must be gone before that.
-void PatchingFailedLoad() {
-	Game game = PatchingGame("patching_failed_load");
-	const auto path = game.Put(FIXTURE_DLL_patcher_decline, LoadScope::Mod, L"patcher_decline.dll");
-	Host host(Backend::Engine);
-	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
-	Expect(report, LoadEventKind::Failed, L"patcher_decline.dll", "Plugin could not be loaded");
-	ExpectPatcherLoad("patch.decline");
-	CHECK(!IsMapped(path));
-	CHECK_EQ(host.core->Owners().Count(), size_t {0});
-	CHECK(Live(D2RLTestHookTarget, 0, 6) == HookOriginal);
-	CHECK_EQ(CallHookTarget(), 1);
-	CHECK(Live(D2RLTestPatchTarget, 8, 4) == CommitOriginal);
-	CHECK(Live(D2RLTestPatchTarget, 0, 4) == DirectPatched);
-}
-
-void WritePatchFile(const fs::path& directory, const wchar_t* name, const std::string& text) {
-	fs::create_directories(directory);
-	std::ofstream(directory / name, std::ios::binary) << text;
-}
-
-// Startup JSON patches: mod scope, then global, both before that scope's
-// plugins; a disabled scope is recorded with the reference reason.
-void MemoryPatches() {
-	Game game = PatchingGame("memory_patches");
-	const std::string rva = Hex(TargetRva(D2RLTestPatchTarget) + 24);
-	const fs::path    modPatches = ResolveScope(game.settings, LoadScope::Mod).loaderDirectory / L"patches";
-	const fs::path    globalPatches = ResolveScope(game.settings, LoadScope::Global).loaderDirectory / L"patches";
-	WritePatchFile(modPatches, L"10-mod.json",
-	               R"({"version": 1, "name": "mod bytes", "patches": [{"rva": ")" + rva
-	                   + R"(", "op": "bytes", "expected": "D0 D1 D2 D3", "bytes": "E0 E1 E2 E3"}]})");
-	// Runs after the mod file, so its expected bytes no longer match.
-	WritePatchFile(globalPatches, L"20-global.json",
-	               R"({"version": 1, "patches": [{"rva": ")" + rva + R"(", "op": "bytes", "expected": "D0 D1", "bytes": "FF FF"}]})");
-	game.Put(FIXTURE_DLL_patcher, LoadScope::Global, L"patcher.dll");
-	{
-		Host host(Backend::Engine);
-		host.core->LoadStartupPlugins(game.settings);
-		const auto results = host.core->MemoryPatchResults();
-		CHECK_EQ(results.size(), size_t {2});
-		if (results.size() == 2) {
-			CHECK(results[0].path.filename() == L"10-mod.json");
-			CHECK(results[0].status == openloader::patching::MemoryPatchFileStatus::Applied);
-			CHECK_EQ(results[0].name, std::string("mod bytes"));
-			CHECK(results[0].fingerprintValid);
-			CHECK(results[1].path.filename() == L"20-global.json");
-			CHECK(results[1].status == openloader::patching::MemoryPatchFileStatus::Failed);
-		}
-		CHECK((Live(D2RLTestPatchTarget, 24, 4) == ByteList {0xE0, 0xE1, 0xE2, 0xE3}));
-		// The global plugin saw the mod patch already applied.
-		CHECK(HasRecord("startupbyte:patch.plugin:E0"));
-		// Startup patches have no owner: unload leaves them.
-		host.core->UnloadLoadedPlugins();
-		CHECK((Live(D2RLTestPatchTarget, 24, 4) == ByteList {0xE0, 0xE1, 0xE2, 0xE3}));
-	}
-	{
-		game.settings.allowGlobalExtensions = false;
-		Host host(Backend::Engine);
-		host.core->LoadStartupPlugins(game.settings);
-		const auto results = host.core->MemoryPatchResults();
-		CHECK_EQ(results.size(), size_t {2});
-		if (results.size() == 2) {
-			CHECK(results[1].status == openloader::patching::MemoryPatchFileStatus::Disabled);
-			CHECK_EQ(results[1].error, std::string("global plugins and patches are disabled in OpenLoader settings"));
-		}
-	}
-}
-
 }
 
 int main(int argc, char** argv) {
@@ -974,10 +770,6 @@ int main(int argc, char** argv) {
 		{"service_queries", ServiceQueries},
 		{"config_and_console", ConfigAndConsole},
 		{"console_fault", ConsoleFault},
-		{"patching_unload", PatchingUnload},
-		{"patching_restore_on_quiesce", PatchingRestoreOnQuiesce},
-		{"patching_failed_load", PatchingFailedLoad},
-		{"memory_patches", MemoryPatches},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {

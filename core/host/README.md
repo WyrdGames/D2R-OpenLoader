@@ -4,6 +4,6 @@ The host side of the loader: plugin discovery, manifest and ABI checks, load ord
 
 - `src/` and `include/openloader/core/`: the core, registries and plugin API.
 - `tests/`: unit tests (`unit_tests.cpp`) and plugin scenarios (`plugin_tests.cpp`) that load the ABI 4 fixture plugins from `compat/tests/abi4/fixtures/`.
-- Native patching comes from `core/patching`; the service providers link in from `services/`.
+- Hooks go through the seam `HookService`; the service providers link in from `services/`. Attach order and plugin ordering are in `plugin_order.h` and `host_session.h`.
 
 The scenario tests copy fixture DLLs at run time. Wine 9.0 lacks `CopyFile2`, so those scenarios fail under Wine 9.0 and pass on Windows.

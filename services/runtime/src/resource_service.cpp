@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <fstream>
 
 namespace openloader::runtime {
 
@@ -425,6 +426,98 @@ ResourceServiceProvider::Bytes ResourceServiceProvider::Resolve(std::string_view
 		}
 	}
 	return nullptr;
+}
+
+void ResourceServiceProvider::SetHostVfs(HostVfsFn fn) {
+	std::lock_guard lock(mutex_);
+	hostVfs_ = std::move(fn);
+}
+
+void ResourceServiceProvider::SetDataDirectory(std::filesystem::path directory) {
+	std::lock_guard lock(mutex_);
+	dataDirectory_ = std::move(directory);
+}
+
+ResourceServiceProvider::ReadStatus ResourceServiceProvider::ReadVirtual(std::string_view raw, std::vector<uint8_t>& out) {
+	out.clear();
+	const std::string path = resources::NormalizePath(raw.substr(0, std::min(raw.size(), MaxPathBytes + 1)));
+	if (path.empty()) {
+		return ReadStatus::InvalidPath;
+	}
+	if (const Bytes registered = Resolve(path)) {
+		out = *registered;
+		return ReadStatus::Ok;
+	}
+	HostVfsFn             vfs;
+	std::filesystem::path directory;
+	{
+		std::lock_guard lock(mutex_);
+		vfs       = hostVfs_;
+		directory = dataDirectory_;
+	}
+	if (vfs) {
+		bool unavailable = false;
+		// Size first, then the bytes; the file may change between the two calls.
+		for (int attempt = 0; attempt < 3; ++attempt) {
+			size_t     size   = 0;
+			const auto status = static_cast<int32_t>(vfs(path.c_str(), nullptr, 0, &size));
+			if (status == OL_ERR_NOT_FOUND) {
+				return ReadStatus::NotFound;
+			}
+			if (status == OL_ERR_UNAVAILABLE) {
+				unavailable = true;
+				break;
+			}
+			if (status != OL_OK && status != OL_ERR_BUFFER_TOO_SMALL) {
+				return ReadStatus::Failed;
+			}
+			if (size > MaxResourceBytes) {
+				return ReadStatus::TooLarge;
+			}
+			out.resize(size);
+			size_t     read = 0;
+			const auto got  = static_cast<int32_t>(vfs(path.c_str(), out.data(), out.size(), &read));
+			if (got == OL_OK) {
+				out.resize(read);
+				return ReadStatus::Ok;
+			}
+			out.clear();
+			if (got == OL_ERR_NOT_FOUND) {
+				return ReadStatus::NotFound;
+			}
+			if (got == OL_ERR_UNAVAILABLE) {
+				unavailable = true;
+				break;
+			}
+			if (got != OL_ERR_BUFFER_TOO_SMALL) {
+				return ReadStatus::Failed;
+			}
+		}
+		if (!unavailable) {
+			return ReadStatus::Failed;
+		}
+	}
+	// Plain file: "data/a/b" under the data directory is <directory>/a/b.
+	if (directory.empty()) {
+		return ReadStatus::NotFound;
+	}
+	const std::filesystem::path file = directory / std::filesystem::path(path.substr(5));
+	std::error_code             error;
+	const auto                  size = std::filesystem::file_size(file, error);
+	if (error) {
+		return ReadStatus::NotFound;
+	}
+	if (size > MaxResourceBytes) {
+		return ReadStatus::TooLarge;
+	}
+	out.resize(static_cast<size_t>(size));
+	std::ifstream in(file, std::ios::binary);
+	in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
+	if (!in || static_cast<uintmax_t>(in.gcount()) != size) {
+		out.clear();
+		return ReadStatus::Failed;
+	}
+	return ReadStatus::Ok;
 }
 
 std::vector<ResourceServiceProvider::StringsInput> ResourceServiceProvider::CollectStrings() const {

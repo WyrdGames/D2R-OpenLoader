@@ -28,6 +28,12 @@ void DisableErrorDialogs() {
 	_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 }
 
+void CopyFile(const std::filesystem::path& from, const std::filesystem::path& to) {
+	if (!CopyFileW(from.c_str(), to.c_str(), FALSE)) {
+		Fail(__FILE__, __LINE__, "CopyFileW failed: " + to.string());
+	}
+}
+
 void Fail(const char* file, int line, const std::string& message) {
 	std::fprintf(stderr, "%s(%d): %s\n", file, line, message.c_str());
 	std::fflush(stderr);

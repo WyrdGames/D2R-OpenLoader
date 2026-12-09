@@ -9,7 +9,7 @@ add_library(ol_runtime_impl STATIC
     src/thread_service.cpp
 )
 target_include_directories(ol_runtime_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_runtime_impl PUBLIC ol_core D2RLPlugin::D2RLPlugin)
+target_link_libraries(ol_runtime_impl PUBLIC ol_core ol_seam_headers D2RLPlugin::D2RLPlugin)
 target_compile_options(ol_runtime_impl PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)
@@ -19,7 +19,7 @@ endif()
 set(OPENLOADER_RUNTIME_TEST_SUPPORT "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
 
 add_executable(ol_runtime_unit_tests tests/unit_tests.cpp "${OPENLOADER_RUNTIME_TEST_SUPPORT}")
-target_include_directories(ol_runtime_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
+target_include_directories(ol_runtime_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests" "${PROJECT_SOURCE_DIR}/tests/contract/host")
 target_link_libraries(ol_runtime_unit_tests PRIVATE ol_runtime_host)
 target_compile_options(ol_runtime_unit_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_runtime_unit COMMAND ol_runtime_unit_tests)
@@ -56,7 +56,7 @@ string(APPEND runtime_fixture_lines "#define RUNTIME_FIXTURE_WORK_DIR L\"${CMAKE
 file(GENERATE OUTPUT "${runtime_fixture_header}" CONTENT "${runtime_fixture_lines}")
 
 add_executable(ol_runtime_plugin_tests tests/plugin_tests.cpp "${OPENLOADER_RUNTIME_TEST_SUPPORT}")
-target_include_directories(ol_runtime_plugin_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
+target_include_directories(ol_runtime_plugin_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests" "${PROJECT_SOURCE_DIR}/tests/contract/host")
 target_link_libraries(ol_runtime_plugin_tests PRIVATE ol_runtime_host)
 target_compile_options(ol_runtime_plugin_tests PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(ol_runtime_plugin_tests PRIVATE

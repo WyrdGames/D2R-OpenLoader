@@ -4,7 +4,7 @@
 
 #include <openloader/core/core.h>
 #include <openloader/core/load_order.h>
-#include <openloader/core/patching_host.h>
+#include <openloader/core/plugin_order.h>
 #include <openloader/frontend/frontend.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 
 #include "seh.h"
@@ -107,21 +108,12 @@ Core::Core(CoreOptions options)
 	}
 	gameImageBase_.store(options_.gameImageBase);
 	try {
-		if (options_.builtinPatching) {
-			patchingHost_ = std::make_unique<PatchingHost>(*this, options_.patchingEngine);
-			patchingHost_->Attach();
-			if (options_.patching == nullptr) {
-				options_.patching = patchingHost_.get();
-			}
-		}
 		runtime::register_runtime_services(*this);
-		frontend::register_frontend_services(*this);
-		gamedata::register_gamedata_services(*this);
-	} catch (...) {
-		if (patchingHost_ != nullptr && options_.patching == patchingHost_.get()) {
-			options_.patching = nullptr;
+		if (options_.optionalServices) {
+			frontend::register_frontend_services(*this);
+			gamedata::register_gamedata_services(*this);
 		}
-		patchingHost_.reset();
+	} catch (...) {
 		g_activeCore.store(nullptr);
 		throw;
 	}
@@ -139,13 +131,6 @@ Core::~Core() {
 	}
 	if (anyLoaded) {
 		UnloadLoadedPlugins();
-	}
-	// Process exit: the engine removes every remaining hook and range record.
-	if (patchingHost_ != nullptr) {
-		if (options_.patching == patchingHost_.get()) {
-			options_.patching = nullptr;
-		}
-		patchingHost_.reset();
 	}
 	Core* expected = this;
 	g_activeCore.compare_exchange_strong(expected, nullptr);
@@ -169,10 +154,6 @@ void Core::Report(LoadReport& report, LoadEvent event) {
 
 LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 	gameImageBase_.store(settings.exeBase);
-	{
-		std::lock_guard lock(mutex_);
-		memoryPatches_.clear();
-	}
 	LoadReport                   report;
 	std::vector<D2RL::LoadScope> enabled;
 	for (const auto scope : {D2RL::LoadScope::Mod, D2RL::LoadScope::Global}) {
@@ -184,18 +165,10 @@ LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 			                         Format("Skipping %s plugins", ScopeName(scope)), DescribeScopeGate(gate, scope)));
 		}
 	}
-	// The reference loader scans each scope's patches/ directory right before
-	// that scope's plugins: mod patches, mod plugins, global patches, global
-	// plugins. With an explicit load order every scope is scanned before the
-	// ordered activation.
 	if (HasExplicitPluginIds(settings.loadOrder)) {
-		for (const auto scope : {D2RL::LoadScope::Mod, D2RL::LoadScope::Global}) {
-			ApplyScopeMemoryPatches(settings, scope);
-		}
 		LoadWithExplicitOrder(settings, enabled, report);
 	} else {
 		for (const auto scope : {D2RL::LoadScope::Mod, D2RL::LoadScope::Global}) {
-			ApplyScopeMemoryPatches(settings, scope);
 			if (std::find(enabled.begin(), enabled.end(), scope) != enabled.end()) {
 				LoadScopeDirect(settings, scope, report);
 			}
@@ -203,50 +176,6 @@ LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 	}
 	log_->Write(LogLevel::Info, "Plugin loading finished.");
 	return report;
-}
-
-// ScanMemoryPatchDirectoryImpl for an enabled scope and
-// RecordDisabledMemoryPatchDirectoryImpl for a disabled one. The
-// mod scope is skipped without an active mod.
-void Core::ApplyScopeMemoryPatches(const LoaderSettings& settings, D2RL::LoadScope scope) {
-	if (patchingHost_ == nullptr) {
-		return;
-	}
-	const ScopeGate gate = GetScopeGate(settings, scope);
-	if (gate == ScopeGate::NoActiveMod) {
-		return;
-	}
-	const bool                                   allowed = gate == ScopeGate::Enabled;
-	std::vector<patching::MemoryPatchFileResult> results;
-	try {
-		patching::ScanMemoryPatchDirectory(ResolveScope(settings, scope).loaderDirectory / L"patches", allowed,
-		                                   allowed ? std::string_view {} : std::string_view {DescribeScopeGate(gate, scope)},
-		                                   patching::ResolveGameImage(settings.exeBase), results);
-	} catch (...) {
-		log_->Write(LogLevel::Error, Format("Could not check %s memory patches", ScopeName(scope)));
-	}
-	for (const auto& result : results) {
-		const std::string path = Narrow(result.path.wstring());
-		switch (result.status) {
-		case patching::MemoryPatchFileStatus::Applied:
-			log_->Write(LogLevel::Info, "Applied memory patch '" + (result.name.empty() ? Narrow(result.path.filename().wstring()) : result.name)
-			                                + "' (" + path + ")");
-			break;
-		case patching::MemoryPatchFileStatus::Failed:
-			log_->Write(LogLevel::Error, "Memory patch failed: " + result.error + " (" + path + ")");
-			break;
-		case patching::MemoryPatchFileStatus::Disabled:
-			log_->Write(LogLevel::Info, "Skipped memory patch: " + result.error + " (" + path + ")");
-			break;
-		}
-	}
-	std::lock_guard lock(mutex_);
-	memoryPatches_.insert(memoryPatches_.end(), results.begin(), results.end());
-}
-
-std::vector<patching::MemoryPatchFileResult> Core::MemoryPatchResults() const {
-	std::lock_guard lock(mutex_);
-	return memoryPatches_;
 }
 
 void Core::LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report) {
@@ -263,7 +192,7 @@ void Core::LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope
 		ProbeResult        probe = ProbePluginCandidate(path, scope, i, lookup);
 		switch (probe.outcome) {
 		case ProbeOutcome::Accepted:
-			ActivateCandidate(*probe.candidate, settings, report);
+			ActivateCandidate(*probe.candidate, MakeEnv(settings, scope), report);
 			break;
 		case ProbeOutcome::Rejected:
 			Report(report, MakeEvent(LoadEventKind::Rejected, path, scope, {}, probe.title, probe.detail));
@@ -329,11 +258,29 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 		                         Format("Plugin load order entry '%s' does not match an enabled plugin", entry.c_str())));
 	}
 	for (const size_t index : selection.ordered) {
-		ActivateCandidate(candidates[index], settings, report);
+		ActivateCandidate(candidates[index], MakeEnv(settings, candidates[index].scope), report);
 	}
 }
 
-bool Core::ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& settings, LoadReport& report) {
+Core::ActivationEnv Core::MakeEnv(const LoaderSettings& settings, D2RL::LoadScope scope) {
+	ActivationEnv env;
+	env.layout       = ResolveScope(settings, scope);
+	env.activeMod    = settings.activeMod;
+	env.buildVersion = settings.buildVersion;
+	env.buildName    = settings.buildName;
+	if (!settings.activeMod.empty()) {
+		const ScopeLayout modLayout = ResolveScope(settings, D2RL::LoadScope::Mod);
+		env.modDirectory            = modLayout.root.wstring();
+		env.modSupportDirectory     = modLayout.loaderDirectory.wstring();
+	}
+	env.exeBase             = settings.exeBase;
+	env.runtimeFlags        = settings.runtimeFlags;
+	env.launchPlatform      = settings.launchPlatform;
+	env.modDataVersionBuild = settings.modDataVersionBuild;
+	return env;
+}
+
+bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& env, LoadReport& report) {
 	const auto fail = [&](std::string title, std::string detail) {
 		Report(report, MakeEvent(LoadEventKind::Failed, candidate.path, candidate.scope, candidate.id, std::move(title), std::move(detail)));
 		candidate.module.Reset();
@@ -342,17 +289,14 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& s
 
 	std::shared_ptr<PluginRuntime> runtime;
 	try {
-		const ScopeLayout layout = ResolveScope(settings, candidate.scope);
-		runtime                  = std::make_shared<PluginRuntime>();
-		runtime->id              = candidate.id;
-		runtime->activeMod       = settings.activeMod;
-		runtime->buildVersion    = settings.buildVersion;
-		runtime->buildName       = settings.buildName;
-		if (!settings.activeMod.empty()) {
-			const ScopeLayout modLayout   = ResolveScope(settings, D2RL::LoadScope::Mod);
-			runtime->modDirectory         = modLayout.root.wstring();
-			runtime->modSupportDirectory  = modLayout.loaderDirectory.wstring();
-		}
+		const ScopeLayout& layout = env.layout;
+		runtime                   = std::make_shared<PluginRuntime>();
+		runtime->id               = candidate.id;
+		runtime->activeMod        = env.activeMod;
+		runtime->buildVersion     = env.buildVersion;
+		runtime->buildName        = env.buildName;
+		runtime->modDirectory        = env.modDirectory;
+		runtime->modSupportDirectory = env.modSupportDirectory;
 		runtime->scopeRootDirectory = layout.root.wstring();
 		runtime->pluginDirectory    = layout.pluginDirectory.wstring();
 		runtime->pluginPath         = candidate.path;
@@ -366,14 +310,13 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& s
 			std::lock_guard lock(mutex_);
 			runtime->loadSequence = nextSequence_++;
 		}
-		runtime->BindContext(&Api(), settings.exeBase, settings.runtimeFlags, settings.launchPlatform, settings.modDataVersionBuild);
+		runtime->BindContext(&Api(), env.exeBase, env.runtimeFlags, env.launchPlatform, env.modDataVersionBuild);
 	} catch (...) {
 		return fail("Could not prepare the plugin runtime", "OpenLoader could not finish loading the plugin");
 	}
 
 	{
-		// The reference host starts every loaded plugin's log afresh as an empty
-		// UTF-8 file with a byte order mark.
+		// A loaded plugin's log starts afresh as an empty UTF-8 file with a byte order mark.
 		std::error_code error;
 		std::filesystem::create_directories(std::filesystem::path(runtime->logPath).parent_path(), error);
 		std::ofstream log(std::filesystem::path(runtime->logPath), std::ios::binary | std::ios::trunc);
@@ -411,31 +354,37 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& s
 		runtimes_[&runtime->context] = runtime;
 	}
 
-	if (options_.companions != nullptr && !options_.companions->PrepareCompanion(*owner, *runtime)) {
+	// Undoes a load that did not complete: the owner, what other lanes hold for it, the record.
+	const auto rollback = [&] {
 		owners_.Rollback(*owner);
+		if (options_.observer != nullptr) {
+			options_.observer->OnPluginRolledBack(*runtime);
+		}
+	};
+
+	if (options_.companions != nullptr && !options_.companions->PrepareCompanion(*owner, *runtime)) {
+		rollback();
 		ForgetRuntime(&runtime->context);
 		return fail("Plugin resources could not be loaded", "OpenLoader could not prepare the plugin's companion resources");
 	}
+	if (options_.observer != nullptr && !options_.observer->OnPluginPrepared(*runtime)) {
+		rollback();
+		ForgetRuntime(&runtime->context);
+		return fail("Plugin could not be bound", Format("No compatibility layer accepted a plugin of ABI %u", runtime->abi));
+	}
 
-	bool             loaded = false;
-	const auto       status = detail::GuardedLoad(candidate.load, &runtime->context, &loaded);
-	PatchApiBackend* patching = options_.patching;
+	bool       loaded = false;
+	const auto status = detail::GuardedLoad(candidate.load, &runtime->context, &loaded);
 	if (status == detail::CallStatus::Faulted) {
 		const unsigned long code = detail::LastFaultCode();
-		owners_.Rollback(*owner);
-		if (patching != nullptr) {
-			patching->RemoveOwnerInlineHooks(*owner);
-		}
+		rollback();
 		ForgetRuntime(&runtime->context);
 		return fail("Plugin crashed while loading", Format("D2RLoaderLoadPlugin raised exception 0x%08lx", code));
 	}
 	if (!loaded) {
 		Report(report, MakeEvent(LoadEventKind::Failed, candidate.path, candidate.scope, candidate.id, "Plugin could not be loaded",
 		                         "The plugin reported that it could not load"));
-		owners_.Rollback(*owner);
-		if (patching != nullptr) {
-			patching->RemoveOwnerInlineHooks(*owner);
-		}
+		rollback();
 		ForgetRuntime(&runtime->context);
 		candidate.module.Reset();
 		return false;
@@ -453,14 +402,18 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& s
 		}
 	}
 	if (!published || !stored) {
+		// A failed Publish already drained the owner; a stored-record failure has not.
 		if (published) {
 			owners_.Drain(*owner);
 		}
-		if (patching != nullptr) {
-			patching->RemoveOwnerInlineHooks(*owner);
+		if (options_.observer != nullptr) {
+			options_.observer->OnPluginRolledBack(*runtime);
 		}
 		if (runtime->unload != nullptr && detail::GuardedUnload(runtime->unload) != detail::CallStatus::Ok) {
 			log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown", candidate.id.c_str()));
+		}
+		if (options_.observer != nullptr) {
+			options_.observer->OnPluginUnloaded(*runtime);
 		}
 		owners_.Finalize(*owner);
 		ForgetRuntime(&runtime->context);
@@ -475,6 +428,108 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const LoaderSettings& s
 		log_->Write(LogLevel::Warn, "Some plugin console commands could not be registered.");
 	}
 	return true;
+}
+
+LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
+	gameImageBase_.store(request.imageBase);
+	LoadReport report;
+
+	ActivationEnv env;
+	env.layout.root            = request.rootDirectory;
+	env.layout.loaderDirectory = request.rootDirectory;
+	env.layout.pluginDirectory = request.pluginDirectory;
+	env.layout.configDirectory = request.configDirectory;
+	env.layout.logDirectory    = request.logDirectory;
+	env.buildName              = request.buildName;
+	env.buildVersion           = request.buildVersion;
+	env.exeBase                = request.imageBase;
+
+	const EnumerationResult files = EnumeratePluginDlls(request.pluginDirectory);
+	if (!files.ok) {
+		Report(report, MakeEvent(LoadEventKind::ScopeError, request.pluginDirectory.wstring(), D2RL::LoadScope::Global, {},
+		                         Format("Could not check plugins: Windows error %lu", files.windowsError), {}));
+		return report;
+	}
+	std::vector<PluginCandidate> candidates;
+	const LoadedScopeLookup      lookup = [this](std::string_view id) { return FindLoadedScope(id); };
+	for (size_t i = 0; i < files.files.size(); ++i) {
+		const std::wstring path  = files.files[i].wstring();
+		ProbeResult        probe = ProbePluginCandidate(path, D2RL::LoadScope::Global, i, lookup);
+		if (probe.outcome == ProbeOutcome::Accepted) {
+			candidates.push_back(std::move(*probe.candidate));
+			continue;
+		}
+		const LoadEventKind kind = probe.outcome == ProbeOutcome::Failed    ? LoadEventKind::Failed
+		                           : probe.outcome == ProbeOutcome::Skipped ? LoadEventKind::Skipped
+		                                                                    : LoadEventKind::Rejected;
+		Report(report, MakeEvent(kind, path, D2RL::LoadScope::Global, {}, probe.title, probe.detail));
+	}
+
+	std::vector<OrderInput> inputs;
+	inputs.reserve(candidates.size());
+	for (const auto& candidate : candidates) {
+		OrderInput input;
+		input.id = candidate.id;
+		if (const auto found = request.dependencies.find(candidate.id); found != request.dependencies.end()) {
+			input.dependsOn = found->second;
+		}
+		inputs.push_back(std::move(input));
+	}
+	const OrderResult order = OrderPlugins(inputs, request.loadOrder);
+	for (const auto& [index, reason] : order.dropped) {
+		(void)reason;
+		PluginCandidate& candidate = candidates[index];
+		Report(report, MakeEvent(LoadEventKind::Discarded, candidate.path, candidate.scope, candidate.id,
+		                         "Another plugin with this id was discovered",
+		                         Format("Plugin id '%s' is already in use", candidate.id.c_str())));
+		candidate.module.Reset();
+	}
+	for (const OrderIssue& issue : order.issues) {
+		if (issue.kind == OrderIssueKind::UnmatchedOrderEntry) {
+			Report(report, MakeEvent(LoadEventKind::OrderEntryUnmatched, {}, std::nullopt, issue.id, "Plugin load order",
+			                         Format("Plugin load order entry '%s' does not match an installed plugin", issue.id.c_str())));
+		} else if (issue.kind != OrderIssueKind::DuplicateId) {
+			Report(report, MakeEvent(LoadEventKind::DependencyIssue, {}, std::nullopt, issue.id, issue.text, {}));
+		}
+	}
+	for (const size_t index : order.excluded) {
+		candidates[index].module.Reset();
+	}
+	std::set<std::string> loadedIds;
+	for (const size_t index : order.ordered) {
+		PluginCandidate& candidate = candidates[index];
+		// A dependency that failed to load keeps its dependents out as well.
+		const auto missing = std::find_if(inputs[index].dependsOn.begin(), inputs[index].dependsOn.end(),
+		                                  [&](const std::string& id) { return !loadedIds.contains(id); });
+		if (missing != inputs[index].dependsOn.end()) {
+			Report(report, MakeEvent(LoadEventKind::DependencyIssue, candidate.path, candidate.scope, candidate.id,
+			                         "OL-ORDER-BLOCKED " + candidate.id + " requires " + *missing, {}));
+			candidate.module.Reset();
+			continue;
+		}
+		if (ActivateCandidate(candidate, env, report)) {
+			loadedIds.insert(candidate.id);
+		}
+	}
+	log_->Write(LogLevel::Info, "Plugin loading finished.");
+	return report;
+}
+
+std::optional<ConfigDocument> Core::PluginConfig(const D2RL::PluginContext* context) {
+	const auto runtime = ResolveRuntime(context);
+	if (!runtime || runtime->configPath.empty()) {
+		return std::nullopt;
+	}
+	std::lock_guard lock(runtime->configMutex);
+	return ConfigDocument::ReadFile(std::filesystem::path(runtime->configPath));
+}
+
+D2RL::ServiceQueryResult Core::QueryService(const D2RL::PluginContext* context, D2RL::ServiceId id, uint32_t version,
+                                            const void** service) noexcept {
+	if (options_.router != nullptr) {
+		return options_.router->Query(context, static_cast<uint32_t>(id), version, service);
+	}
+	return services_.Query(context, id, version, service);
 }
 
 void Core::ForgetRuntime(const D2RL::PluginContext* context) {
@@ -507,14 +562,17 @@ void Core::ForgetRuntime(const D2RL::PluginContext* context) {
 void Core::TeardownOwner(PluginRuntime& runtime, bool callUnload) {
 	// BeginPluginServiceTeardown
 	owners_.Drain(runtime.owner);
-	// RemovePluginInlineHooks
-	if (options_.patching != nullptr) {
-		options_.patching->RemoveOwnerInlineHooks(runtime.owner);
+	// Queued tasks, hooks and workers of the owner go before its unload export.
+	if (options_.observer != nullptr) {
+		options_.observer->OnPluginUnloading(runtime);
 	}
 	// InvokePluginUnload
 	if (callUnload && runtime.unload != nullptr && detail::GuardedUnload(runtime.unload) != detail::CallStatus::Ok) {
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
 		                                    detail::LastFaultCode()));
+	}
+	if (options_.observer != nullptr) {
+		options_.observer->OnPluginUnloaded(runtime);
 	}
 	// FinishPluginServiceTeardown
 	owners_.Finalize(runtime.owner);
@@ -544,7 +602,7 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 		}
 		PluginRuntime& runtime = **record;
 		TeardownOwner(runtime, true);
-		if (freeLibrary && runtime.module != nullptr) {
+		if (freeLibrary && runtime.module != nullptr && !runtime.keepModuleLoaded.load()) {
 			FreeLibrary(static_cast<HMODULE>(runtime.module));
 			runtime.module = nullptr;
 		}
@@ -555,8 +613,8 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 	try {
 		const auto  runtime = ResolveRuntime(context);
 		const char* id      = runtime ? runtime->id.c_str() : "<unknown>";
-		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 		if (options_.isInGameplay && options_.isInGameplay()) {
+			log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 			log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a crash report.");
 			if (options_.fatalFault) {
 				options_.fatalFault();
@@ -565,10 +623,19 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 			}
 			return;
 		}
-		// The reference handler quiesces whatever owner the context has
-		// (QuiescePublishedPluginOwner), loaded plugin or not.
+		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
+		const FaultPolicy policy = runtime && options_.faultPolicy ? options_.faultPolicy(runtime->id) : FaultPolicy::Disable;
+		log_->Write(LogLevel::Error, Format("OL-PLUGIN-FAULT %s policy=%s where=%.*s", id, FaultPolicyName(policy),
+		                                    static_cast<int>(what.size()), what.data()));
+		if (policy == FaultPolicy::Report) {
+			return;
+		}
+		// Quiesces whatever owner the context has (QuiescePublishedPluginOwner), loaded plugin or not.
 		if (const auto owner = owners_.Find(context)) {
 			owners_.QuiescePublished(owner->key);
+		}
+		if (runtime && options_.observer != nullptr) {
+			options_.observer->OnPluginDisabled(*runtime);
 		}
 	} catch (...) {
 	}

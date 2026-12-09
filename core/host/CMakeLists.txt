@@ -1,5 +1,6 @@
 # Host core: plugin discovery, manifest checks, load order, owners and the service registry.
 add_library(ol_core STATIC
+    src/config.cpp
     src/console.cpp
     src/core.cpp
     src/discovery.cpp
@@ -7,16 +8,21 @@ add_library(ol_core STATIC
     src/log.cpp
     src/manifest.cpp
     src/owners.cpp
-    src/patching_host.cpp
     src/plugin_api.cpp
     src/plugin_id.cpp
+    src/plugin_order.cpp
+    src/plugin_host.cpp
+    src/compose_host.cpp
+    src/service_router.cpp
     src/runtime.cpp
     src/seh.cpp
     src/services.cpp
+    src/settings.cpp
+    src/workers.cpp
 )
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_patching PRIVATE tomlplusplus_headers)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers PRIVATE tomlplusplus_headers)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)
@@ -69,12 +75,10 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     service_queries
     config_and_console
     console_fault
-    patching_unload
-    patching_restore_on_quiesce
-    patching_failed_load
-    memory_patches
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)
     add_test(NAME ol_core_plugin_${scenario} COMMAND ol_core_plugin_tests ${scenario})
     set_tests_properties(ol_core_plugin_${scenario} PROPERTIES TIMEOUT 60)
 endforeach()
+
+add_subdirectory("${PROJECT_SOURCE_DIR}/tests/contract/host" "${CMAKE_BINARY_DIR}/tests/contract/host")
