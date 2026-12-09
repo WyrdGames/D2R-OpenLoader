@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef OL_MAPPER_CLI_H
+#define OL_MAPPER_CLI_H
+
+#include <string>
+
+namespace ol::mapper {
+
+struct CliArgs {
+    std::string imagePath;
+    std::string manifestPath;
+    std::string configPath;
+    std::string pluginDir;
+    std::string modName;
+    std::string logPath;
+    std::string profileName;
+    bool        noDialogs{false};
+    bool        dryRun{false};
+    bool        valid{false};
+    std::string errorMsg;
+};
+
+CliArgs parseCli(int argc, const char* const* argv);
+
+} // namespace ol::mapper
+
+#endif
