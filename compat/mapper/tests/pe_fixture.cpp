@@ -1,0 +1,327 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "pe_fixture.h"
+#include <algorithm>
+#include <cstring>
+
+namespace mt {
+
+using namespace ol::mapper;
+
+static uint32_t alignUp(uint32_t v, uint32_t a) {
+    return (v + a - 1) & ~(a - 1);
+}
+
+void Pe64Builder::addSection(const char* name, uint32_t chars,
+                             const std::vector<uint8_t>& data) {
+    SectionSpec s;
+    std::memset(s.name, 0, 8);
+    size_t len = std::strlen(name);
+    if (len > 8) len = 8;
+    std::memcpy(s.name, name, len);
+    s.characteristics = chars;
+    s.data = data;
+    sections.push_back(std::move(s));
+}
+
+void Pe64Builder::setDataDir(int index, uint32_t rva, uint32_t size) {
+    dataDirs.push_back({index, {rva, size}});
+}
+
+std::vector<uint8_t> Pe64Builder::build() const {
+    uint32_t dosSize = 64;
+    uint32_t peOff = alignUp(dosSize, 8);
+    uint32_t coffOff = peOff + 4;
+    uint32_t optOff = coffOff + 20;
+    uint32_t optSize = static_cast<uint32_t>(
+        offsetof(OptionalHeader64, DataDirectories) + numRvaAndSizes * sizeof(DataDirectory));
+    uint32_t secTableOff = optOff + optSize;
+    uint32_t numSec = static_cast<uint32_t>(sections.size());
+    uint32_t headersEnd = secTableOff + numSec * 40;
+    uint32_t sizeOfHeaders = alignUp(headersEnd, fileAlign);
+
+    uint32_t nextVA = alignUp(sizeOfHeaders, sectionAlign);
+    struct SecLayout {
+        uint32_t va, vsize, rawOff, rawSize;
+    };
+    std::vector<SecLayout> layouts;
+    uint32_t nextRaw = sizeOfHeaders;
+
+    for (auto& sec : sections) {
+        uint32_t dataSize = static_cast<uint32_t>(sec.data.size());
+        uint32_t vsize = std::max(dataSize, 1u);
+        uint32_t rawAligned = alignUp(dataSize, fileAlign);
+
+        layouts.push_back({nextVA, vsize, dataSize > 0 ? nextRaw : 0, dataSize > 0 ? rawAligned : 0});
+        nextVA += alignUp(vsize, sectionAlign);
+        if (dataSize > 0)
+            nextRaw += rawAligned;
+    }
+
+    uint32_t sizeOfImage = alignUp(nextVA, sectionAlign);
+    uint32_t totalFileSize = nextRaw;
+
+    std::vector<uint8_t> out(totalFileSize, 0);
+
+    DosHeader dos{};
+    dos.e_magic = kDosMagic;
+    dos.e_lfanew = static_cast<int32_t>(peOff);
+    std::memcpy(out.data(), &dos, sizeof(dos));
+
+    uint32_t peSig = kNtSignature;
+    std::memcpy(out.data() + peOff, &peSig, 4);
+
+    CoffFileHeader coff{};
+    coff.Machine = machine;
+    coff.NumberOfSections = static_cast<uint16_t>(numSec);
+    coff.TimeDateStamp = timeDateStamp;
+    coff.SizeOfOptionalHeader = static_cast<uint16_t>(optSize);
+    std::memcpy(out.data() + coffOff, &coff, sizeof(coff));
+
+    OptionalHeader64 opt{};
+    opt.Magic = optMagic;
+    opt.ImageBase = imageBase;
+    opt.SectionAlignment = sectionAlign;
+    opt.FileAlignment = fileAlign;
+    opt.SizeOfImage = sizeOfImage;
+    opt.SizeOfHeaders = sizeOfHeaders;
+    opt.NumberOfRvaAndSizes = numRvaAndSizes;
+
+    if (autoEntryPoint && !layouts.empty()) {
+        opt.AddressOfEntryPoint = layouts[0].va;
+    } else {
+        opt.AddressOfEntryPoint = entryPointRva;
+    }
+
+    for (auto& [idx, dir] : dataDirs) {
+        if (idx < static_cast<int>(numRvaAndSizes))
+            opt.DataDirectories[idx] = dir;
+    }
+
+    size_t copySize = std::min<size_t>(optSize, sizeof(opt));
+    std::memcpy(out.data() + optOff, &opt, copySize);
+
+    for (uint32_t i = 0; i < numSec; ++i) {
+        SectionHeader sh{};
+        std::memcpy(sh.Name, sections[i].name, 8);
+        sh.VirtualSize = layouts[i].vsize;
+        sh.VirtualAddress = layouts[i].va;
+        sh.SizeOfRawData = layouts[i].rawSize;
+        sh.PointerToRawData = layouts[i].rawOff;
+        sh.Characteristics = sections[i].characteristics;
+
+        std::memcpy(out.data() + secTableOff + i * 40, &sh, sizeof(sh));
+
+        if (!sections[i].data.empty() && layouts[i].rawOff > 0) {
+            std::memcpy(out.data() + layouts[i].rawOff,
+                        sections[i].data.data(), sections[i].data.size());
+        }
+    }
+
+    return out;
+}
+
+Pe64Builder minimalPe64() {
+    Pe64Builder b;
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+    return b;
+}
+
+Pe64Builder minimalPe64WithReloc(uint16_t relocType, uint32_t targetOffset) {
+    Pe64Builder b;
+
+    std::vector<uint8_t> textData(32, 0);
+    textData[0] = 0xC3;
+    uint64_t placeholder = b.imageBase + 0x1000 + targetOffset;
+    std::memcpy(textData.data() + targetOffset, &placeholder,
+                relocType == kRelocDir64 ? 8 : 4);
+
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+
+    uint32_t textRva = 0x1000;
+    uint32_t relocRva = 0x2000;
+
+    BaseRelocBlock block;
+    block.VirtualAddress = textRva;
+    uint16_t entry = static_cast<uint16_t>((relocType << 12) | (targetOffset & 0xFFF));
+    uint16_t padEntry = 0;
+    block.SizeOfBlock = 8 + 4;
+
+    std::vector<uint8_t> relocData(block.SizeOfBlock, 0);
+    std::memcpy(relocData.data(), &block, 8);
+    std::memcpy(relocData.data() + 8, &entry, 2);
+    std::memcpy(relocData.data() + 10, &padEntry, 2);
+
+    b.addSection(".reloc", kScnMemRead, relocData);
+    b.setDataDir(kDirEntryBaseReloc, relocRva, block.SizeOfBlock);
+
+    return b;
+}
+
+Pe64Builder pe64WithImport(const std::string& dllName, const std::string& funcName) {
+    Pe64Builder b;
+
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+
+    uint32_t idataRva = 0x2000;
+    std::vector<uint8_t> idata(0x1000, 0);
+
+    uint32_t descOff = 0;
+    uint32_t iltOff  = 0x100;
+    uint32_t iatOff  = 0x200;
+    uint32_t nameOff = 0x300;
+    uint32_t hintOff = 0x400;
+
+    std::memcpy(idata.data() + nameOff, dllName.c_str(), dllName.size() + 1);
+
+    uint16_t hint = 0;
+    std::memcpy(idata.data() + hintOff, &hint, 2);
+    std::memcpy(idata.data() + hintOff + 2, funcName.c_str(), funcName.size() + 1);
+
+    uint64_t iltEntry = idataRva + hintOff;
+    std::memcpy(idata.data() + iltOff, &iltEntry, 8);
+    uint64_t iltTerm = 0;
+    std::memcpy(idata.data() + iltOff + 8, &iltTerm, 8);
+
+    std::memcpy(idata.data() + iatOff, &iltEntry, 8);
+    std::memcpy(idata.data() + iatOff + 8, &iltTerm, 8);
+
+    ImportDescriptor desc{};
+    desc.OriginalFirstThunk = idataRva + iltOff;
+    desc.Name = idataRva + nameOff;
+    desc.FirstThunk = idataRva + iatOff;
+    std::memcpy(idata.data() + descOff, &desc, sizeof(desc));
+
+    b.addSection(".idata", kScnMemRead | kScnMemWrite, idata);
+    b.setDataDir(kDirEntryImport, idataRva, sizeof(ImportDescriptor) * 2);
+
+    return b;
+}
+
+Pe64Builder pe64WithOrdinalImport(const std::string& dllName, uint16_t ordinal) {
+    Pe64Builder b;
+
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+
+    uint32_t idataRva = 0x2000;
+    std::vector<uint8_t> idata(0x1000, 0);
+
+    uint32_t descOff = 0;
+    uint32_t iltOff  = 0x100;
+    uint32_t iatOff  = 0x200;
+    uint32_t nameOff = 0x300;
+
+    std::memcpy(idata.data() + nameOff, dllName.c_str(), dllName.size() + 1);
+
+    uint64_t iltEntry = kImportOrdinalFlag64 | ordinal;
+    std::memcpy(idata.data() + iltOff, &iltEntry, 8);
+    uint64_t iltTerm = 0;
+    std::memcpy(idata.data() + iltOff + 8, &iltTerm, 8);
+
+    std::memcpy(idata.data() + iatOff, &iltEntry, 8);
+    std::memcpy(idata.data() + iatOff + 8, &iltTerm, 8);
+
+    ImportDescriptor desc{};
+    desc.OriginalFirstThunk = idataRva + iltOff;
+    desc.Name = idataRva + nameOff;
+    desc.FirstThunk = idataRva + iatOff;
+    std::memcpy(idata.data() + descOff, &desc, sizeof(desc));
+
+    b.addSection(".idata", kScnMemRead | kScnMemWrite, idata);
+    b.setDataDir(kDirEntryImport, idataRva, sizeof(ImportDescriptor) * 2);
+
+    return b;
+}
+
+Pe64Builder pe64WithDelayImport(const std::string& dllName, const std::string& funcName) {
+    Pe64Builder b;
+
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+
+    uint32_t dataRva = 0x2000;
+    std::vector<uint8_t> data(0x1000, 0);
+
+    uint32_t descOff   = 0;
+    uint32_t nameOff   = 0x100;
+    uint32_t modOff    = 0x180;
+    uint32_t intOff    = 0x200;
+    uint32_t iatOff    = 0x300;
+    uint32_t hintOff   = 0x400;
+
+    std::memcpy(data.data() + nameOff, dllName.c_str(), dllName.size() + 1);
+
+    uint16_t hint = 0;
+    std::memcpy(data.data() + hintOff, &hint, 2);
+    std::memcpy(data.data() + hintOff + 2, funcName.c_str(), funcName.size() + 1);
+
+    uint64_t intEntry = dataRva + hintOff;
+    std::memcpy(data.data() + intOff, &intEntry, 8);
+    uint64_t intTerm = 0;
+    std::memcpy(data.data() + intOff + 8, &intTerm, 8);
+
+    std::memcpy(data.data() + iatOff, &intEntry, 8);
+    std::memcpy(data.data() + iatOff + 8, &intTerm, 8);
+
+    DelayLoadDescriptor desc{};
+    desc.Attributes = 1;
+    desc.DllNameRVA = dataRva + nameOff;
+    desc.ModuleHandleRVA = dataRva + modOff;
+    desc.ImportNameTableRVA = dataRva + intOff;
+    desc.ImportAddressTableRVA = dataRva + iatOff;
+    std::memcpy(data.data() + descOff, &desc, sizeof(desc));
+
+    b.addSection(".didat", kScnMemRead | kScnMemWrite, data);
+    b.setDataDir(kDirEntryDelayImport, dataRva, sizeof(DelayLoadDescriptor) * 2);
+
+    return b;
+}
+
+Pe64Builder pe64MultiSection() {
+    Pe64Builder b;
+
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+
+    std::vector<uint8_t> rdataData = {0x42};
+    b.addSection(".rdata", kScnMemRead, rdataData);
+
+    std::vector<uint8_t> dataData = {0x00, 0x00, 0x00, 0x00};
+    b.addSection(".data", kScnMemRead | kScnMemWrite, dataData);
+
+    std::vector<uint8_t> rsrcData = {0x01};
+    b.addSection(".rsrc", kScnMemRead, rsrcData);
+
+    return b;
+}
+
+Pe64Builder pe64LargeImage(uint32_t sizeOfImage) {
+    Pe64Builder b;
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+
+    uint32_t lastSectionVA = sizeOfImage - b.sectionAlign;
+    std::vector<uint8_t> padData(1, 0);
+
+    SectionSpec pad;
+    std::memset(pad.name, 0, 8);
+    std::memcpy(pad.name, ".pad", 4);
+    pad.characteristics = kScnMemRead;
+    pad.data = padData;
+    b.sections.push_back(std::move(pad));
+
+    (void)lastSectionVA;
+    return b;
+}
+
+Pe64Builder pe64NoImports() {
+    Pe64Builder b;
+    b.numRvaAndSizes = 1;
+    std::vector<uint8_t> textData = {0xC3};
+    b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
+    return b;
+}
+
+} // namespace mt
