@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <openloader/controller/controller_service.h>
 
 #include <algorithm>

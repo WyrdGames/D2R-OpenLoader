@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * Portable 0xd0 envelope, D2EM manifest, facts-frame and ServerPolicy codec.
  * No platform dependencies: stdint.h, stddef.h, string.h only. */
 #ifndef OPENLOADER_OLW_WIRE_H

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Resolvers over the Wave 1 services: ol_unit handles come from the units
 // service's handle registry, ol_table names from the Open API v1 data
 // service. Either service may be absent; its handles then read as stale.

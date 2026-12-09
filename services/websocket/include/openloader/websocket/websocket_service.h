@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * OL_SERVICE_WEBSOCKET (1301): managed RFC 6455 client connections [NW-04].
  *

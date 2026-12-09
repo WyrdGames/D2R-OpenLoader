@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * <openloader/server_ref/d2rgs.h> - the server side of the OpenLoader wire,
  * as a d2rgs (or any game server) needs it. This is the reference for the

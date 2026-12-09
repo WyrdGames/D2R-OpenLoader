@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * A core-owned ol_uix_text_sink [TT-05] and helpers for sinks other code hands in.
  */
 #pragma once

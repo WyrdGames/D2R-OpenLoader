@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "lua_vm.hpp"
 
 #include <ol_lua_budget.h>

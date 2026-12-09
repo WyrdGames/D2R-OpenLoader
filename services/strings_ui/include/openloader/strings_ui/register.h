@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Registration entry points of the strings UI service (internal: the core's
 // composition calls these; plugins see only the ol_strings_ui_api table).
 #pragma once

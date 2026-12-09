@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Stash UI service (client v1.1, OL_SERVICE_STASH_UI 1100): ol_stash_ui_api over
 # the host's ol_stash_ui_backend. Host-neutral; its contract suite
 # (tests/contract/stash_ui) is defined here, next to the service, like units.

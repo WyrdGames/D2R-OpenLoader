@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * DC-1 endpoint rule for managed WebSockets [NW-04].
  *

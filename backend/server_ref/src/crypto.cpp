@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref crypto: SHA-256, SHA-512 and Ed25519 (RFC 8032 section 5.1).
  *
  * The Ed25519 field and group code follows the public-domain TweetNaCl

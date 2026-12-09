@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <openloader/websocket/websocket_service.h>
 #include <openloader/websocket/ws_codec.h>
 

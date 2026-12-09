@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * X6 contract validator.
  *
  * Checks that every gameplay area header compiles and that the struct layouts

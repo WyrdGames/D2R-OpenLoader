@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * <openloader/server_ref/crypto.h> - the hashes and signatures server_ref needs
  * to emit a signed ServerPolicy (type 16) and signed UI pushes (type 18).

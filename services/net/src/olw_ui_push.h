@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * Client v1.1: envelope type 18, server-pushed Lua UI updates. Header validation,
  * reassembly with replay protection, the push signature, the constants payload and
  * admission. Byte-level contract: docs/design/lua-ui-push.md section 3.

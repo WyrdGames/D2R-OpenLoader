@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # server_ref: the Linux-native reference host for the X6 Gameplay API [LH-19],
 # with the reference d2rgs wire layer (handshake, facts, policy, pushed UI).
 # Host-neutral: it builds wherever a C++20 compiler does.

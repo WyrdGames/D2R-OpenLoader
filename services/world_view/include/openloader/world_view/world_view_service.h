@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Client v1.1 world view service (OL_SERVICE_WORLD_VIEW, 1600) and the
 // state it shares with the automap service (OL_SERVICE_AUTOMAP, 1601):
 // the ol_world_view_backend binding, the decision chains of all four host

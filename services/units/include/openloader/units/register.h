@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // Registration entry points of the units service (internal: the core's
 // composition calls these; plugins see only the ol_world_api and
 // ol_item_actions_api tables).

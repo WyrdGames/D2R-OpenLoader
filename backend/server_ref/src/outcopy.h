@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: the Open API copy-out conventions (api.h, conventions 1, 4, 5). */
 #pragma once
 

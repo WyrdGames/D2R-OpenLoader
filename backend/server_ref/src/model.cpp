@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LGPL-3.0-or-later
  * server_ref: model changes shared by the driver and the actions, and the
  * action checks (at submit) and effects (at the safe point). */
 #include "internal.h"

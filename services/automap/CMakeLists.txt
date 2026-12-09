@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Automap service (client v1.1, OL_SERVICE_AUTOMAP 1601): reveal, markers, map layers,
 # header and terror label providers, limits, terror zones and the waypoint panel. It
 # shares the world view's backend binding and decision chains (services/world_view).

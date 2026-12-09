@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 // UI-ext service: see ui_ext_service.h.
 #include <openloader/ui_ext/ui_ext_service.h>
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # OL_SERVICE_CHAT (1300) [CH-01..08]: chat filters, tabs and history, item links, slash commands and
 # sending, over the host's ol_chat_backend. Host-neutral (no Windows headers).
 add_library(ol_chat_service STATIC

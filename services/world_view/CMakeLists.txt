@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # World view service (client v1.1, OL_SERVICE_WORLD_VIEW 1600): projections, line of
 # sight, level facts, unit display hooks, ground labels and the show-items votes, plus
 # the backend binding and decision chains the automap service (services/automap) shares.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # openloader-lua (W2-L7): Lua 5.4 for OpenLoader. No hooks: it uses only the Open API
 # v1/v1.1 tables (core, net, overlay). docs/design/lua-ui-push.md.
 #
