@@ -88,3 +88,16 @@ owned = [
   "third_party/tomlplusplus/CMakeLists.txt",
   "tools/inspect/CMakeLists.txt",
 ]
+
+[lanes.S1A]
+branch = "w1/S1A"
+owned = [
+  "sdk/include/openloader/api.h",
+  "sdk/include/openloader/hooks.h",
+  "sdk/include/openloader/presentation.h",
+  "sdk/include/openloader/client_world.h",
+  "sdk/include/openloader/net.h",
+  "sdk/include/openloader/research.h",
+  "sdk/include/openloader/gameplay.h",
+  "docs/design/open-api-v1.md",
+]
