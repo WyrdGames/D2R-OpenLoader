@@ -1,0 +1,87 @@
+# Example schema-v2 section for the fakegame stash UI sites (tests/fakegame/sites/stash_ui, the "stash_ui" section),
+# made with tests/fakegame/gen_manifest.py (--no-pin-image-hash --no-build) from a clang/lld-link PE64 of the
+# site sources. Hashes are toolchain specific: the tests generate their own copy at build time and do not read this file.
+schema_version = 2
+
+[image]
+key = "fakegame-phase0-x64"
+
+[[entry]]
+name = "stash_ui_add_tab"
+side = "fakegame"
+kind = "function"
+rva = 0x00001000
+length = 24
+sha256 = "bafa2e6aa8acb135168c85f48e30ff8167f978206e4740c8c2547bd92932d15f"
+
+[[entry]]
+name = "stash_ui_remove_tab"
+side = "fakegame"
+kind = "function"
+rva = 0x00001330
+length = 24
+sha256 = "1de40527b7e271ae31776e614d8ef0aa99aeba1052ba48c449d3a2d61ec4d213"
+
+[[entry]]
+name = "stash_ui_select_tab"
+side = "fakegame"
+kind = "function"
+rva = 0x00001540
+length = 24
+sha256 = "90a9fddf052a1e89f326f5b53b2ecf35bb6d687c483badfc71e195822caa545a"
+
+[[entry]]
+name = "stash_ui_enum_page_items"
+side = "fakegame"
+kind = "function"
+rva = 0x000016C0
+length = 24
+sha256 = "02a5236f3a7a8631fdbde52956d791178ef15620083714653c1c7a28061e3fd3"
+
+[[entry]]
+name = "stash_ui_get_belt"
+side = "fakegame"
+kind = "function"
+rva = 0x000017A0
+length = 24
+sha256 = "102b1873903ee205335b3b8ff012edeffbbb453aa4df84b7731b533bb9872c73"
+
+[[entry]]
+name = "stash_ui_route_to_belt"
+side = "fakegame"
+kind = "function"
+rva = 0x00001860
+length = 24
+sha256 = "a40363dc78899425626fef2863bbe8822caf0ddc80ffa7c4e0a0c204abb72a6f"
+
+[[entry]]
+name = "uix_stock_panel"
+side = "fakegame"
+kind = "function"
+rva = 0x000018A0
+length = 24
+sha256 = "5e6b659303f67a7b932b269390ff25baf2a45157ea055dca9aa15b24169addd2"
+
+[[entry]]
+name = "uix_build_layout"
+side = "fakegame"
+kind = "function"
+rva = 0x000018E0
+length = 24
+sha256 = "7c83b1b171f16a608b8a9ee2e3d85e562fac7997e8d415ed651c2c41e92caebc"
+
+[[entry]]
+name = "uix_hit_test_all"
+side = "fakegame"
+kind = "function"
+rva = 0x00001AD0
+length = 24
+sha256 = "3555df201ece2602008ba83c85fef17b3c203eeee7c997a93eb25a91e7addb9f"
+
+[[entry]]
+name = "uix_widget_path"
+side = "fakegame"
+kind = "function"
+rva = 0x00001C10
+length = 24
+sha256 = "7f0ed32c8cbcd0e73c8e0e182da8f55d5995eef815007ee353182b288725818f"
