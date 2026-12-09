@@ -38,6 +38,10 @@
  *  - Must-match settings [NW-06] and the local join manifest (the same bytes
  *    the handshake sends, for tools that build a server's reference
  *    manifest).
+ *  - v1.1 (client v1.1, additive): the ServerPolicy extension block (Lua
+ *    policy, signing key, admin unlock, server endpoints, a signature over
+ *    the whole body) and the type 18 server-pushed Lua UI update. Byte-level
+ *    rules: docs/design/lua-ui-push.md. Wave 1 receivers ignore both.
  *
  * Nothing here registers with a game browser, phones home, or listens on a
  * port. Every function is ANY unless it says otherwise; event payloads are
@@ -54,6 +58,10 @@ extern "C" {
 #endif
 
 #define OL_NET_VERSION OL_MAKE_VERSION(1, 0)
+/* The v1.1 table adds trailing functions (getServerPolicyBody .. getEndpoint).
+ * A provider that fills them reports this version; callers still check
+ * OL_STRUCT_HAS_FIELD. */
+#define OL_NET_VERSION_1_1 OL_MAKE_VERSION(1, 1)
 
 /* ---- The 0xd0 envelope (frozen) ------------------------------------------ */
 
@@ -299,6 +307,132 @@ typedef struct ol_must_match {
     char key[128];          /* dotted key inside the owner's table */
 } ol_must_match;
 
+/* ---- v1.1: ServerPolicy extension block (Lua policy) --------------------- */
+
+/* Appended to the type 16 body after the script entries (Wave 1 receivers
+ * stop reading there). Layout, little-endian: "OLPX"; u16 version (1); u16
+ * reserved (0); u32 length of the records; then records (u16 tag; u32
+ * length; value), each tag at most once, unknown tags skipped. SIGNATURE,
+ * when present, is the last record. docs/design/lua-ui-push.md. */
+#define OL_NET_POLICY_EXT_MAGIC        "OLPX"
+#define OL_NET_POLICY_EXT_VERSION      1u
+#define OL_NET_POLICY_EXT_HEADER_SIZE  12u
+#define OL_NET_POLICY_TLV_HEADER_SIZE  6u
+#define OL_NET_POLICY_EXT_MAX          8192u /* header + records */
+
+#define OL_NET_POLICY_TLV_SIGNING_KEY  0x0101u /* 32 bytes: Ed25519 public key */
+#define OL_NET_POLICY_TLV_LUA          0x0102u /* 24 bytes: the Lua policy record */
+#define OL_NET_POLICY_TLV_ADMIN_UNLOCK 0x0103u /* 32 bytes: scope, expiry, nonce */
+#define OL_NET_POLICY_TLV_ENDPOINTS    0x0104u /* named wss:// endpoints (DC-1) */
+#define OL_NET_POLICY_TLV_SIGNATURE    0x01FFu /* 64 bytes: Ed25519 over context + body before it */
+
+#define OL_NET_POLICY_KEY_SIZE         32u
+#define OL_NET_POLICY_SIGNATURE_SIZE   64u
+#define OL_NET_POLICY_LUA_RECORD_SIZE  24u
+#define OL_NET_POLICY_UNLOCK_RECORD_SIZE 32u
+#define OL_NET_POLICY_ENDPOINTS_MAX    16u
+#define OL_NET_POLICY_SIG_CONTEXT      "openloader.policy.v1" /* 20 bytes, no NUL */
+#define OL_NET_POLICY_SIG_CONTEXT_SIZE 20u
+
+/* Server capability bits past v1's (bits 0..3). */
+#define OL_POLICY_CAP_LUA       (UINT64_C(1) << 4) /* the block carries a LUA record */
+#define OL_POLICY_CAP_ENDPOINTS (UINT64_C(1) << 5) /* the block carries an ENDPOINTS record */
+
+/* Client-computed policy flags past v1's; a server sends them as 0 and a
+ * client clears them on receipt. */
+#define OL_POLICY_EXT_PRESENT   0x20u /* an extension block parsed */
+#define OL_POLICY_EXT_VERIFIED  0x40u /* its SIGNATURE verified with the SIGNING_KEY,
+                                         whose SHA-256 equals keyFingerprint */
+
+/* LUA record flags (the server's rules while this join lasts). */
+#define OL_LUA_POLICY_WHITELIST          0x1u  /* local scripts run only when (name, sha256) is listed */
+#define OL_LUA_POLICY_SIGNATURE_REQUIRED 0x2u  /* local scripts need a detached signature by the policy key */
+#define OL_LUA_POLICY_UI_PUSH            0x4u  /* the server may send type 18 updates */
+#define OL_LUA_POLICY_HOT_RELOAD         0x8u  /* local dev hot reload allowed while joined */
+#define OL_LUA_POLICY_DISABLE            0x10u /* no local scripts while joined (pushed UI still per UI_PUSH) */
+
+/* ADMIN_UNLOCK scopes. Honoured only with OL_POLICY_ADMIN_UNLOCK set,
+ * OL_POLICY_EXT_VERIFIED, OL_POLICY_KEY_TRUSTED and an unexpired record. */
+#define OL_LUA_UNLOCK_LOCAL_SCRIPTS 0x1u /* local scripts outside the list may run */
+#define OL_LUA_UNLOCK_UI_PUSH       0x2u /* signed pushes outside the list may run */
+
+#define OL_LUA_SCRIPT_SIG_CONTEXT      "openloader.script.v1" /* 20 bytes, no NUL */
+
+typedef enum ol_lua_policy_state {
+    OL_LUA_POLICY_NONE = 0,       /* no policy, or no LUA record: local rules only */
+    OL_LUA_POLICY_UNVERIFIED = 1, /* a LUA record without a verified signature */
+    OL_LUA_POLICY_VERIFIED = 2,   /* signature verified; key not pinned locally */
+    OL_LUA_POLICY_TRUSTED = 3     /* signature verified and the key pinned locally */
+} ol_lua_policy_state_t;
+
+/* The client's view of the LUA record and its trust. */
+typedef struct ol_lua_policy {
+    uint32_t structSize;
+    uint32_t state;              /* OL_LUA_POLICY_* state */
+    uint32_t flags;              /* OL_LUA_POLICY_* flags as sent */
+    uint32_t unlockScope;        /* OL_LUA_UNLOCK_* honoured now; 0 = none */
+    uint64_t unlockNotAfter;     /* Unix seconds; 0 = no unlock record */
+    uint32_t maxModuleBytes;     /* largest pushed module (<= OL_NET_UI_MODULE_MAX) */
+    uint32_t maxTotalBytes;      /* all pushed modules and constants together */
+    uint32_t instructionBudget;  /* per sandbox callback; 0 = the client's default */
+    uint32_t memoryKiB;          /* sandbox heap; 0 = the client's default */
+    uint8_t signingKey[32];      /* the SIGNING_KEY record; zero when none */
+} ol_lua_policy;
+
+/* ---- v1.1: type 18, server-pushed Lua UI updates ------------------------- */
+
+/* Body: a 184-byte header, then a fragment of the update's payload.
+ *   0 "OLUP"  4 u8 version (1)  5 u8 op  6 u16 flags  8 u32 policyVersion
+ *  12 u32 updateId  16 u32 totalLength  20 u32 offset  24 name[64]
+ *  88 sha256[32] of the whole payload  120 signature[64] (zero = unsigned)
+ * docs/design/lua-ui-push.md has the signed message and the admission rules. */
+#define OL_NET_UI_PUSH_MAGIC        "OLUP"
+#define OL_NET_UI_PUSH_VERSION      1u
+#define OL_NET_UI_PUSH_HEADER_SIZE  184u
+#define OL_NET_UI_PUSH_DATA_MAX     (OL_NET_ENVELOPE_BODY_MAX - OL_NET_UI_PUSH_HEADER_SIZE)
+#define OL_NET_UI_PUSH_NAME_MAX     63u
+#define OL_NET_UI_MODULE_MAX        262144u  /* largest pushed module, bytes */
+#define OL_NET_UI_TOTAL_MAX         1048576u /* all pushed modules and constants, bytes */
+#define OL_NET_UI_PUSH_SIG_CONTEXT  "openloader.uipush.v1" /* 20 bytes, no NUL */
+
+#define OL_NET_UI_OP_MODULE    1u /* payload: Lua 5.4 source text (never bytecode) */
+#define OL_NET_UI_OP_CONSTANTS 2u /* payload: a constants table (below) */
+#define OL_NET_UI_OP_UNLOAD    3u /* no payload: unload module `name` */
+#define OL_NET_UI_OP_RESET     4u /* no payload: unload every pushed module and constant */
+
+#define OL_NET_UI_FLAG_REPLACE 0x1u /* MODULE: replaces a loaded module of the same name */
+
+/* CONSTANTS payload: u32 count; then per entry u8 type; u8 keyLength; u16
+ * reserved (0); u32 valueLength; key; value. */
+#define OL_NET_UI_CONST_BOOL   1u /* 1 byte, 0 or 1 */
+#define OL_NET_UI_CONST_INT    2u /* 8 bytes, int64 LE */
+#define OL_NET_UI_CONST_NUMBER 3u /* 8 bytes, IEEE 754 binary64 LE */
+#define OL_NET_UI_CONST_STRING 4u /* UTF-8, <= 4096 bytes */
+#define OL_NET_UI_CONST_COLOR  5u /* 4 bytes, 0xAARRGGBB LE */
+#define OL_NET_UI_CONST_MAX    1024u /* entries */
+
+/* CLIENT_CAPS (OL_NET_TLV_CLIENT_CAPS, u32 LE) bits a v1.1 client may send. */
+#define OL_NET_CLIENT_CAP_POLICY_EXT 0x1u /* reads the policy extension block */
+#define OL_NET_CLIENT_CAP_LUA        0x2u /* runs openloader-lua */
+#define OL_NET_CLIENT_CAP_UI_PUSH    0x4u /* the user allowed server-pushed UI */
+
+#define OL_EVENT_UI_PUSH 405u /* ol_event_ui_push: an admitted, complete type 18 update */
+
+#define OL_UI_PUSH_LISTED 0x1u /* (name, sha256) is in the policy's script list with OL_SCRIPT_UI_SANDBOX */
+#define OL_UI_PUSH_SIGNED 0x2u /* the push signature verified with the policy key */
+#define OL_UI_PUSH_REPLACE 0x4u /* OL_NET_UI_FLAG_REPLACE was set */
+
+typedef struct ol_event_ui_push {
+    ol_event header;
+    uint32_t op;             /* OL_NET_UI_OP_* */
+    uint32_t updateId;
+    uint32_t flags;          /* OL_UI_PUSH_* */
+    uint32_t size;           /* payload bytes */
+    const void* payload;     /* the reassembled, hash-checked payload; valid during the callback */
+    char name[64];
+    uint8_t sha256[32];
+} ol_event_ui_push;
+
 /* ---- The net table ------------------------------------------------------- */
 
 typedef struct ol_net_api {
@@ -364,6 +498,23 @@ typedef struct ol_net_api {
     /* One digest group (OL_NET_GROUP_*); OL_ERR_NOT_FOUND when the group is
      * empty (the memory-patch group may be). */
     ol_result (OL_CALL *getGroupDigest)(ol_plugin self, uint32_t group, uint8_t outSha256[32]) OL_NOEXCEPT_TYPE;
+
+    /* -- v1.1: policy extension and Lua (OL_NET_VERSION_1_1) -------------- */
+
+    /* The raw type 16 body of the policy in effect (byte copy-out as
+     * buildManifest). OL_ERR_NOT_FOUND when the server sent none. */
+    ol_result (OL_CALL *getServerPolicyBody)(ol_plugin self, void* buffer, size_t capacity, size_t* outSize) OL_NOEXCEPT_TYPE;
+    /* The LUA record and its trust; state OL_LUA_POLICY_NONE when absent. */
+    ol_result (OL_CALL *getLuaPolicy)(ol_plugin self, ol_lua_policy* out) OL_NOEXCEPT_TYPE;
+    /* OL_OK when the Lua policy lets a LOCAL script (name, sha256 as 64
+     * lowercase hex) run now; signature = its detached 64-byte signature or
+     * NULL. OL_ERR_DENIED otherwise (with a detail line naming the rule). */
+    ol_result (OL_CALL *checkLuaScript)(ol_plugin self, const char* name, const char* sha256,
+                                        const uint8_t* signature) OL_NOEXCEPT_TYPE;
+    /* The URL of a named ENDPOINTS entry of the joined server (text
+     * copy-out); OL_ERR_NOT_FOUND when not announced. */
+    ol_result (OL_CALL *getEndpoint)(ol_plugin self, const char* name, char* buffer, size_t capacity,
+                                     size_t* outLength) OL_NOEXCEPT_TYPE;
 } ol_net_api;
 
 #define OL_CHANNEL_DESC_V1_SIZE \
@@ -372,6 +523,8 @@ typedef struct ol_net_api {
     ((uint32_t)(offsetof(ol_direct_join_request, reserved) + sizeof(uint32_t)))
 #define OL_NET_API_V1_SIZE \
     ((uint32_t)(offsetof(ol_net_api, getGroupDigest) + sizeof(void (*)(void))))
+#define OL_NET_API_V1_1_SIZE \
+    ((uint32_t)(offsetof(ol_net_api, getEndpoint) + sizeof(void (*)(void))))
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 OL_STATIC_ASSERT(sizeof(ol_event_join_state) == 32u, "ol_event_join_state v1 layout changed");
@@ -386,6 +539,9 @@ OL_STATIC_ASSERT(sizeof(ol_fact) == 32u, "ol_fact v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_event_fact) == 56u, "ol_event_fact v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_facts_status) == 32u, "ol_facts_status v1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_must_match) == 200u, "ol_must_match v1 layout changed");
+OL_STATIC_ASSERT(OL_NET_API_V1_1_SIZE == 176u, "ol_net_api v1.1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_lua_policy) == 72u, "ol_lua_policy v1.1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_event_ui_push) == 144u, "ol_event_ui_push v1.1 layout changed");
 #endif
 
 #ifdef __cplusplus

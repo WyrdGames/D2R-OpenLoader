@@ -114,3 +114,6 @@ foreach(target IN ITEMS ol_contract_gameplay_headers_c ol_contract_gameplay_head
   add_test(NAME contract.headers.${target} COMMAND ${target})
   set_tests_properties(contract.headers.${target} PROPERTIES LABELS "CONTRACT" TIMEOUT 30)
 endforeach()
+
+# ---- Client v1.1 headers (S2A) -------------------------------------------------
+add_subdirectory(client_v1_1)

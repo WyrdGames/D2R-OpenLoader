@@ -9,7 +9,8 @@
 // interfaces.
 //
 // ComponentId range 256..263 and Capability range 256..263 are reserved for
-// these backends. Registry publish order: Boot composes first and publishes
+// these backends; 264..279 for the client v1.1 backends (S2A), of which
+// 264..270 are assigned below. Registry publish order: Boot composes first and publishes
 // the backends it finds in ol_host_services; later lanes find them. A null
 // backend pointer or a pointer past the host's structSize sets the matching
 // Capability to NotSupplied.
@@ -24,6 +25,14 @@
 #include <openloader/host/backend/input.h>
 #include <openloader/host/backend/data_items.h>
 #include <openloader/host/backend/units.h>
+// Client v1.1 backends (S2A).
+#include <openloader/host/backend/ui_ext.h>
+#include <openloader/host/backend/stash_ui.h>
+#include <openloader/host/backend/strings_ui.h>
+#include <openloader/host/backend/chat.h>
+#include <openloader/host/backend/render_audio.h>
+#include <openloader/host/backend/controller.h>
+#include <openloader/host/backend/world_view.h>
 
 #include <cstdint>
 
@@ -64,6 +73,36 @@ inline constexpr Capability kCapDataItemsBackend =
     static_cast<Capability>(262);
 inline constexpr Capability kCapUnitsBackend =
     static_cast<Capability>(263);
+
+// Client v1.1 ComponentIds and Capabilities (264..270; 271..279 stay free).
+inline constexpr ComponentId kComponentUiExtBackend =
+    static_cast<ComponentId>(264);
+inline constexpr ComponentId kComponentStashUiBackend =
+    static_cast<ComponentId>(265);
+inline constexpr ComponentId kComponentStringsUiBackend =
+    static_cast<ComponentId>(266);
+inline constexpr ComponentId kComponentChatBackend =
+    static_cast<ComponentId>(267);
+inline constexpr ComponentId kComponentRenderAudioBackend =
+    static_cast<ComponentId>(268);
+inline constexpr ComponentId kComponentControllerBackend =
+    static_cast<ComponentId>(269);
+inline constexpr ComponentId kComponentWorldViewBackend =
+    static_cast<ComponentId>(270);
+inline constexpr Capability kCapUiExtBackend =
+    static_cast<Capability>(264);
+inline constexpr Capability kCapStashUiBackend =
+    static_cast<Capability>(265);
+inline constexpr Capability kCapStringsUiBackend =
+    static_cast<Capability>(266);
+inline constexpr Capability kCapChatBackend =
+    static_cast<Capability>(267);
+inline constexpr Capability kCapRenderAudioBackend =
+    static_cast<Capability>(268);
+inline constexpr Capability kCapControllerBackend =
+    static_cast<Capability>(269);
+inline constexpr Capability kCapWorldViewBackend =
+    static_cast<Capability>(270);
 
 // Thin wrappers that hold a snapshot of the host's C backend struct, bound
 // to the session's userData. Each is published into the Registry at compose
@@ -146,6 +185,80 @@ public:
 
     virtual ~UnitsBackendService() = default;
     [[nodiscard]] virtual const ol_units_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+// Client v1.1 backend wrappers. Boot publishes one when the host supplies the
+// backend; the owning Wave 2 lane's service binds its core hooks (bindCore)
+// once, during attach, before any plugin loads.
+
+class UiExtBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentUiExtBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~UiExtBackendService() = default;
+    [[nodiscard]] virtual const ol_ui_ext_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+class StashUiBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentStashUiBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~StashUiBackendService() = default;
+    [[nodiscard]] virtual const ol_stash_ui_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+class StringsUiBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentStringsUiBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~StringsUiBackendService() = default;
+    [[nodiscard]] virtual const ol_strings_ui_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+class ChatBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentChatBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~ChatBackendService() = default;
+    [[nodiscard]] virtual const ol_chat_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+class RenderAudioBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentRenderAudioBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~RenderAudioBackendService() = default;
+    [[nodiscard]] virtual const ol_render_audio_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+class ControllerBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentControllerBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~ControllerBackendService() = default;
+    [[nodiscard]] virtual const ol_controller_backend& backend() const noexcept = 0;
+    [[nodiscard]] virtual void* userData() const noexcept = 0;
+};
+
+class WorldViewBackendService {
+public:
+    static constexpr ComponentId kComponentId = kComponentWorldViewBackend;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~WorldViewBackendService() = default;
+    [[nodiscard]] virtual const ol_world_view_backend& backend() const noexcept = 0;
     [[nodiscard]] virtual void* userData() const noexcept = 0;
 };
 
