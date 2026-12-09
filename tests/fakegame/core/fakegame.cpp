@@ -23,6 +23,14 @@ void NTAPI fakegameTlsCallback(PVOID, DWORD reason, PVOID) {
 #pragma comment(linker, "/INCLUDE:_tls_used")
 #pragma comment(linker, "/INCLUDE:p_fakegame_tls_callback")
 
+// Fakegame marker. ol_fakehost.exe reads the section table of the file it is
+// given and refuses to map it unless a section named ".olfake" starts with
+// this exact text, so the test host only ever maps the open fakegame.
+// Keep the text and section name in sync with tests/fakegame/host/fakehost.cpp.
+#pragma section(".olfake", read)
+extern "C" __declspec(allocate(".olfake")) const char ol_fakegame_marker[32] = "OpenLoader fakegame marker v1";
+#pragma comment(linker, "/INCLUDE:ol_fakegame_marker")
+
 #pragma const_seg(".CRT$XLB")
 extern "C" const PIMAGE_TLS_CALLBACK p_fakegame_tls_callback = fakegameTlsCallback;
 #pragma const_seg()

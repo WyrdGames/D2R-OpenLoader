@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WyrdGames/D2R-OpenLoader/manifests/schema/schema-v2.json",
+  "title": "OpenLoader manifest section, schema v2",
+  "description": "One section file (TOML, shown here as its JSON data model). A manifest is one section file or a directory of them; see docs/design/manifest-schema.md. Hash-only: raw bytes never appear. validate_manifest.py adds the rules JSON Schema cannot state (mask length = 2*length, unmasked-byte minimums, cross-file merge rules).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "image"],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "build": {
+      "description": "Advisory provenance written by tools/scanner. The core never checks it against in-image headers.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time_date_stamp", "size_of_image"],
+      "properties": {
+        "time_date_stamp": { "$ref": "#/$defs/u32" },
+        "size_of_image": { "$ref": "#/$defs/u32" }
+      }
+    },
+    "entry": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "side", "rva", "length", "sha256"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+          "side": { "enum": ["client", "fakegame"] },
+          "kind": { "enum": ["function", "iat_slot", "pointer_slot"], "default": "function" },
+          "rva": { "$ref": "#/$defs/u32" },
+          "length": { "type": "integer", "minimum": 1, "maximum": 4096 },
+          "mask": { "type": "string", "pattern": "^(00|ff)+$" },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "notes": { "type": "string", "pattern": "^[\\x20-\\x7e]{0,200}$" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+  }
+}
