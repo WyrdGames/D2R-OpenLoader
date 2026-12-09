@@ -73,24 +73,24 @@ OrderResult OrderPlugins(const std::vector<OrderInput>& plugins, const std::vect
 	}
 
 	// Cycles: a node is on one when a walk along dependencies returns to it.
-	// The smallest node of each cycle starts the walk so the report is stable.
+	// The smallest node of each cycle starts the walk so the report is stable; a node is entered
+	// once per walk (unvisited/on-path/dead), so dense graphs stay polynomial.
 	std::vector<bool> inCycle(n, false);
 	std::set<std::vector<size_t>> reported;
 	for (size_t start = 0; start < n; ++start) {
 		std::vector<size_t> path;
-		std::vector<bool>   onPath(n, false);
+		std::vector<bool>   seen(n, false);
 		std::function<bool(size_t)> walk = [&](size_t node) -> bool {
 			path.push_back(node);
-			onPath[node] = true;
+			seen[node] = true;
 			for (const size_t next : edges[node]) {
 				if (next == start) {
 					return true;
 				}
-				if (next > start && !onPath[next] && walk(next)) {
+				if (next > start && !seen[next] && walk(next)) {
 					return true;
 				}
 			}
-			onPath[node] = false;
 			path.pop_back();
 			return false;
 		};

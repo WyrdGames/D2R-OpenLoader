@@ -623,6 +623,7 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 			}
 			return;
 		}
+		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 		const FaultPolicy policy = runtime && options_.faultPolicy ? options_.faultPolicy(runtime->id) : FaultPolicy::Disable;
 		log_->Write(LogLevel::Error, Format("OL-PLUGIN-FAULT %s policy=%s where=%.*s", id, FaultPolicyName(policy),
 		                                    static_cast<int>(what.size()), what.data()));

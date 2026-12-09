@@ -27,7 +27,7 @@ internal::OwnerRef MakeRef(const PluginRuntime& runtime) {
 	internal::OwnerRef ref;
 	ref.token       = runtime.owner.generation;
 	ref.pluginId    = runtime.id;
-	ref.abi         = runtime.abi;
+	ref.abi         = ServedAbi(runtime.abi);
 	ref.nativeHooks = D2RL::HasFlag(runtime.flags, D2RL::PluginFlags::NativeHooks);
 	return ref;
 }
@@ -247,7 +247,10 @@ void HostSession::ReleaseOwnerResources(const PluginRuntime& runtime) noexcept {
 	if (queues_ != nullptr) {
 		queues_->cancelOwner(token);
 	}
-	workers_.StopOwner(token);
+	if (workers_.StopOwner(token) > 0) {
+		runtime.keepModuleLoaded.store(true);
+		log_.Write(LogLevel::Error, "OL-WORKER-STUCK plugin=" + runtime.id + " module stays loaded");
+	}
 	if (hooks_ != nullptr) {
 		const internal::HookStatus status = hooks_->removeOwner(token, HookRemovalBudget);
 		if (status == internal::HookStatus::Busy) {

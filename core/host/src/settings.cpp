@@ -1,6 +1,7 @@
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/settings.h>
+#include <openloader/core/log.h>
 
 namespace openloader::core {
 
@@ -109,7 +110,7 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 	}
 
 	if (const auto dir = document.GetString("paths.data_dir"); dir.ok() && !dir.value.empty()) {
-		const std::filesystem::path path(dir.value);
+		const std::filesystem::path path(Widen(dir.value));
 		settings.dataDirectory = path.is_absolute() ? path : baseDirectory / path;
 	} else {
 		note("paths.data_dir", dir.status);
