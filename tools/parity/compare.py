@@ -172,7 +172,7 @@ def _volatile(rva: int, volatile) -> bool:
 
 
 class _Writes:
-    """One result's image writes outside volatile pages: post and pre bytes by RVA, slot labels and bulk runs."""
+    """One result's image writes outside volatile pages: post and pre bytes by RVA, run RVAs, slot labels, bulk runs."""
 
     def __init__(self, res: dict, volatile: frozenset[int] | set[int]):
         writes = res.get("image_writes") or []
@@ -183,13 +183,16 @@ class _Writes:
                 start = int(w["ctx_rva"], 16)
                 self.new.update((start + i, b) for i, b in enumerate(bytes.fromhex(w["ctx"])))
         self.old = dict(self.new)
+        self.run: set[int] = set()
         for w in runs:
             base = int(w["rva"], 16)
             for i, (o, n) in enumerate(zip(bytes.fromhex(w["old"]), bytes.fromhex(w["new"]))):
                 self.old[base + i], self.new[base + i] = o, n
+                self.run.add(base + i)
         for m in (self.new, self.old):
             for rva in [r for r in m if _volatile(r, volatile)]:
                 del m[rva]
+        self.run = {r for r in self.run if not _volatile(r, volatile)}
         self.slots: dict[int, Key | None] = {}
         for w in runs:
             for s in w.get("slots") or []:
@@ -225,7 +228,7 @@ def _compare_image(ref: dict, lbl: dict, volatile, d: _Diff) -> None:
     a, b = _Writes(ref, volatile), _Writes(lbl, volatile)
     _compare_bulk(a, b, d)
     old = {**b.old, **a.old}
-    written = {r - r % 8 for r in set(a.new) | set(b.new)}
+    written = {r - r % 8 for r in a.run | b.run}
     bad = {r - r % 8 for r in set(a.new) | set(b.new) if a.new.get(r, old[r]) != b.new.get(r, old[r])}
     differing: list[int] = []
     for q in sorted(bad):

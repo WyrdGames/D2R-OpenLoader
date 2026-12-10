@@ -168,12 +168,15 @@ def _run(check: Check, obj: Any, root: str) -> Errors:
 
 # writes-<phase>.jsonl
 
+_SLOT = _obj({"off": _hex, "space": _enum(ADDR_SPACES), "offset": _nullable(_hex), "ord": _nullable(_nonneg)})
+
 _WRITE = _obj({
     "k": _const("write"), "phase": _enum(PHASES), "rva": _hex, "len": _nonneg,
-    "old": _bytes, "new": _bytes, "ctx_rva": _hex, "ctx": _bytes, "sec": _nullable(_str),
+    "old": _bytes, "new": _bytes, "ctx_rva": _hex, "ctx": _bytes, "sec": _nullable(_str), "slots": _list_of(_SLOT),
 }, {"partial": _const(True)})
 _BULK = _obj({
     "k": _const("bulk"), "phase": _enum(PHASES), "rva": _hex, "len": _nonneg, "pages": _nonneg, "fnv_new": _hex,
+    "slots": _list_of(_SLOT),
 }, {"partial": _const(True)})
 _PROTECT = _obj({
     "k": _const("protect"), "phase": _enum(PHASES), "rva": _hex, "size": _nonneg, "old": _prot, "new": _prot,
@@ -189,6 +192,7 @@ def validate_write(obj: Any) -> Errors:
         if n > BULK_THRESHOLD:
             errs.append(f"write: runs over {BULK_THRESHOLD} bytes must be bulk records")
         _check_ctx(obj, "write", errs)
+        _check_slots(obj, "write", errs)
     return errs
 
 
@@ -204,6 +208,8 @@ def validate_bulk(obj: Any) -> Errors:
     errs = _run(_BULK, obj, "bulk")
     if not errs and obj["len"] <= BULK_THRESHOLD:
         errs.append(f"bulk: len must exceed {BULK_THRESHOLD}")
+    if not errs and obj["slots"]:
+        errs.append("bulk: slots must be empty")
     return errs
 
 
@@ -332,8 +338,6 @@ def validate_case(obj: Any) -> Errors:
             errs.append(f"case.bufs.{name}: hex longer than size")
     return errs
 
-
-_SLOT = _obj({"off": _hex, "space": _enum(ADDR_SPACES), "offset": _nullable(_hex), "ord": _nullable(_nonneg)})
 
 _RESULT = _obj(
     {

@@ -150,7 +150,7 @@ def validated(path: Path, validate) -> dict:
     return obj
 
 
-def check_workers(out: Path) -> None:
+def check_workers(out: Path, fix: dict[str, int]) -> None:
     for label in (REF, OURS):
         d = out / "workers" / label
         worker = validated(d / "worker.json", parity_schema.validate_worker)
@@ -173,6 +173,10 @@ def check_workers(out: Path) -> None:
     check(any(r["k"] == "protect" and r["old"] == "RX" and r["new"] == "RWX" for r in ref_prep),
           "ref: no RX->RWX protect record at prepare")
     check(not any(r["k"] == "protect" for r in ours_prep), "ours: unexpected protect record at prepare")
+    for label, recs in ((REF, ref_prep), (OURS, ours_prep)):
+        check(any(s["off"] == hex(fix["vt_h"]) and s["space"] == "core" and s["ord"] == 13
+                  for r in recs if r["k"] == "write" for s in r["slots"]),
+              f"{label}: writes-prepare has no core ordinal 13 slot at vt_h")
     check(read_jsonl(out / "workers" / REF / "writes-initialize.jsonl"), "ref: no image write at initialize")
     check(not read_jsonl(out / "workers" / OURS / "writes-initialize.jsonl"), "ours: image write at initialize")
 
@@ -266,8 +270,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(proc.stdout)
         sys.stderr.write(proc.stderr)
         check(proc.returncode == 0, f"run_parity.py all exited {proc.returncode}")
-        check_workers(out)
-        check_sites(out, read_fix_table(Path(cfg["image"]["path"])))
+        fix = read_fix_table(Path(cfg["image"]["path"]))
+        check_workers(out, fix)
+        check_sites(out, fix)
         check_calls(out)
         check_report(out, proc.stdout)
     except (Failed, subprocess.SubprocessError, OSError) as exc:

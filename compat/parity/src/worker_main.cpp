@@ -445,7 +445,8 @@ private:
 
     Snapshot captureImage() const;
     MemMap memmap() const;
-    void writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after, bool partial);
+    void writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after, const MemMap& map,
+                       bool partial);
     void writePageHashes(olpar_phase phase, const Snapshot& snap);
     void writeFile(const std::wstring& name, const std::string& data);
     void writeWorkerJson(int exitCode);
@@ -472,6 +473,7 @@ private:
     Value phases_ = Value::array();
     Value phaseStatus_ = Value::object();
     std::vector<std::string> memmapPhases_;
+    MemMap lastMap_;
     Snapshot prevImage_;
     PageSet volatile_;
 
@@ -569,9 +571,10 @@ void Worker::armPhase(olpar_phase phase, LARGE_INTEGER t0) {
         double ms = msSince(t0);
         std::string why = std::string("phase ") + olpar_phase_name(phase) + " timed out";
         recordPhase(phase, OLPAR_TIMEOUT, ms, nullptr, why, nullptr, 0);
+        // No new memmap here: capture() takes the loader lock, which the stuck main thread may hold.
         if (phase == OLPAR_HOST || phase == OLPAR_PREPARE || phase == OLPAR_INITIALIZE) {
-            afterPhase(phase);
-            writeDiffFile(phase, prevImage_, captureImage(), true);
+            std::lock_guard<std::mutex> lk(stateMutex_);
+            writeDiffFile(phase, prevImage_, captureImage(), lastMap_, true);
         }
         fail(OLPAR_EXIT_TIMEOUT, why);
     });
@@ -587,9 +590,11 @@ Snapshot Worker::captureImage() const {
 }
 
 void Worker::afterPhase(olpar_phase phase) {
-    std::string mm = toJson(memmap(), olpar_phase_name(phase));
+    MemMap map = memmap();
+    std::string mm = toJson(map, olpar_phase_name(phase));
     std::lock_guard<std::mutex> lk(stateMutex_);
     memmapPhases_.push_back(std::move(mm));
+    lastMap_ = std::move(map);
 }
 
 std::string Worker::sectionName(uint64_t rva) const {
@@ -602,7 +607,8 @@ std::string Worker::sectionName(uint64_t rva) const {
     return {};
 }
 
-void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after, bool partial) {
+void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after, const MemMap& map,
+                           bool partial) {
     if (!opt_.tier2Files) return;
     std::vector<WriteRun> writes;
     std::vector<ProtectChange> protects;
@@ -621,6 +627,7 @@ void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snap
         if (w.bulk) {
             r.set("pages", Value::integer(w.pages));
             r.set("fnv_new", Value::string(json::hex(w.fnvNew)));
+            r.set("slots", Value::array());
         } else {
             r.set("old", Value::string(json::hexBytes(w.oldBytes.data(), w.oldBytes.size())));
             r.set("new", Value::string(json::hexBytes(w.newBytes.data(), w.newBytes.size())));
@@ -629,6 +636,7 @@ void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snap
             r.set("ctx", Value::string(json::hexBytes(ctx.bytes.data(), ctx.bytes.size())));
             std::string sec = sectionName(addr - base);
             r.set("sec", sec.empty() ? Value() : Value::string(sec));
+            r.set("slots", slotsOf(ctx, base, map));
         }
         if (partial) r.set("partial", Value::boolean(true));
         out += json::emit(r);
@@ -781,7 +789,7 @@ void Worker::driverPhase(olpar_phase phase) {
                 clean ? nullptr : &c.excCode, c.excAddr);
     afterPhase(phase);
     Snapshot snap = captureImage();
-    writeDiffFile(phase, prevImage_, snap, false);
+    writeDiffFile(phase, prevImage_, snap, lastMap_, false);
     writePageHashes(phase, snap);
     prevImage_ = std::move(snap);
     if (status == OLPAR_TIMEOUT) fail(OLPAR_EXIT_TIMEOUT, std::string("phase ") + olpar_phase_name(phase) + " timed out");

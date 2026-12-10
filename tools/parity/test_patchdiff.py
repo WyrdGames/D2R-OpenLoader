@@ -43,6 +43,7 @@ def build_pe() -> bytes:
     put(0x1140, jmp_rel(0x1140, BASE + 0x1000))
     put(0x1180, b"\xe8" + jmp_rel(0x1180, BASE + 0x1040)[1:])
     put(0x11C0, b"\xff\x25" + bytes(4) + struct.pack("<Q", BASE + 0x1000))
+    put(0x11E0, b"\xe8\x11\x74\x22")
     put(0x4000, b"".join(struct.pack("<III", b, e, 0) for b, e in FUNCS))
 
     dirs = [(0, 0)] * 16
@@ -83,8 +84,9 @@ def write(rva: int, new: bytes, old: bytes | None = None, phase: str = "prepare"
     stop = min((max(rva + len(new), rva + 32) + 7) & ~7, start + ps.CTX_BYTES, len(mem))
     post = bytearray(mem)
     post[rva:rva + len(new)] = new
+    slots = [{"off": hex(q), "space": "other", "offset": None, "ord": None} for q in range(start, stop - 7, 8)]
     return {"k": "write", "phase": phase, "rva": hex(rva), "len": len(new), "old": old.hex(), "new": new.hex(),
-            "ctx_rva": hex(start), "ctx": post[start:stop].hex(), "sec": None}
+            "ctx_rva": hex(start), "ctx": post[start:stop].hex(), "sec": None, "slots": slots}
 
 
 def jmp_rel(src: int, dst: int) -> bytes:
@@ -271,13 +273,18 @@ class ClassifyTests(unittest.TestCase):
     def test_hook_with_unchanged_first_byte_keys_at_hook_start(self):
         mov = patch(0x1100, mov_jmp(CORE + 0x1230))
         thunk = patch(0x1140, jmp_rel(0x1140, CORE + 0x1230))
-        call = patch(0x1180, b"\xe8" + jmp_rel(0x1180, CORE + 0x1230)[1:])
-        slot = patch(0x11C0, b"\xff\x25" + bytes(4) + struct.pack("<Q", CORE + 0x1230))
-        self.assertEqual([r["rva"] for r in (mov, thunk, call, slot)], ["0x1101", "0x1141", "0x1181", "0x11c6"])
-        out = self.run_both([mov, thunk, call, slot], [])
-        self.assertEqual(self.code_sites(out), [("0x1100", "inline_hook"), ("0x1140", "inline_hook"),
-                                                ("0x1180", "inline_hook_mid"), ("0x11c0", "inline_hook_mid")])
+        self.assertEqual([r["rva"] for r in (mov, thunk)], ["0x1101", "0x1141"])
+        out = self.run_both([mov, thunk], [])
+        self.assertEqual(self.code_sites(out), [("0x1100", "inline_hook"), ("0x1140", "inline_hook")])
         self.assertTrue(all(s["by"]["ref"]["target"] == {"space": "core", "ord": 7} for s in out["sites"]))
+
+    def test_unchanged_call_at_ctx_start_is_not_a_hook(self):
+        mem = bytearray(MAPPED)
+        flip = patch(0x11E0, b"\xe8\x11\xeb\x22", mem)
+        self.assertEqual((flip["rva"], flip["ctx_rva"]), ("0x11e2", "0x11e0"))
+        call = patch(0x11E8, b"\xe8" + jmp_rel(0x11E8, CORE + 0x1230)[1:], mem)
+        out = self.run_both([flip, call], [])
+        self.assertEqual(self.code_sites(out), [("0x11e2", "code_patch"), ("0x11e8", "inline_hook_mid")])
 
     def test_hook_split_over_two_writes_reads_earlier_bytes(self):
         mem = bytearray(MAPPED)
@@ -305,7 +312,7 @@ class ClassifyTests(unittest.TestCase):
         def rec(value: int, space: str | None) -> dict:
             r = write(0x3010, struct.pack("<Q", value))
             if space is not None:
-                r["slots"] = [{"off": "0x3010", "space": space, "offset": None, "ord": None}]
+                r["slots"][0]["space"] = space
             return r
         out = self.run_both([rec(0x2A0000123450, "heap")], [rec(0x2B0000999990, "heap")], sub="heap")
         s = self.site(out, 0x3010)
@@ -317,7 +324,8 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual((s["kind"], s["verdict"]), ("data", "differ"))
 
     def test_volatile_pages_and_bulk(self):
-        bulk = {"k": "bulk", "phase": "initialize", "rva": "0x1000", "len": 4097, "pages": 2, "fnv_new": "0xabc"}
+        bulk = {"k": "bulk", "phase": "initialize", "rva": "0x1000", "len": 4097, "pages": 2, "fnv_new": "0xabc",
+                "slots": []}
         ref = [write(0x3010, b"\x01"), bulk]
         ours = [write(0x3018, b"\x01"), dict(bulk, fnv_new="0xdef")]
         out = self.run_both(ref, ours, ref_volatile=["0x3000"])
@@ -325,6 +333,23 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(out["sites"][0]["kind"], "code_patch")
         self.assertEqual(out["sites"][0]["verdict"], "differ")
         self.assertEqual(out["volatile_pages"], {"ref": ["0x3000"], "ours": []})
+
+    def test_timed_out_phase_uses_previous_map(self):
+        rec = dict(write(0x1000, jmp_rel(0x1000, CORE + 0x1230), phase="initialize"), partial=True)
+        d = write_worker(self.root / "ref", "ref", self.sha, [rec])
+        worker = json.loads((d / "worker.json").read_text())
+        worker["phases"] = [dict(p, status="timeout") if p["phase"] == "initialize" else p
+                            for p in worker["phases"] if p["phase"] != "settle"]
+        (d / "worker.json").write_text(json.dumps(worker))
+        prev = memmap_phase("prepare")
+        prev["core_exports"] = [{"ord": 9, "rva": "0x1230"}]
+        early = [memmap_phase(p) for p in ps.PHASES[:3]]
+        (d / "memmap.json").write_text(json.dumps({"v": 1, "phases": early + [prev]}))
+        out = patchdiff.classify({"ref": d}, self.image, self.names, {})
+        self.assertEqual(self.site(out, 0x1000)["by"]["ref"]["target"], {"space": "core", "ord": 9})
+        (d / "memmap.json").write_text(json.dumps({"v": 1, "phases": early}))
+        with self.assertRaises(patchdiff.PatchdiffError):
+            patchdiff.classify({"ref": d}, self.image, self.names, {})
 
     def test_rejects_other_image(self):
         dirs = {"ref": write_worker(self.root / "ref", "ref", "00" * 32, [])}

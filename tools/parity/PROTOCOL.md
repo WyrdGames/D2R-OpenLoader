@@ -81,7 +81,7 @@ The phases run in this order, and every phase runs on the main thread:
   "core_exports":[{"ord":1,"rva":"0x…"}]}]}
 ```
 
-The file has one entry per phase. `exec_regions` lists the private executable regions that lie outside every module and outside the image. `core_exports` is read from the export directory of the loaded core, from its headers only.
+The file has one entry per completed phase; a phase that timed out has none. `exec_regions` lists the private executable regions that lie outside every module and outside the image. `core_exports` is read from the export directory of the loaded core, from its headers only.
 
 The protection names are `NA R RW WC X RX RWX WCX`, optionally followed by `+G` (guard) and `+NC` (no-cache).
 
@@ -90,8 +90,9 @@ The protection names are `NA R RW WC X RX RWX WCX`, optionally followed by `+G` 
 These files exist for the `host`, `prepare` and `initialize` phases. Each records the image diff from the previous phase's snapshot.
 
 ```
-{"k":"write","phase":"prepare","rva":"0x…","len":14,"old":"<hex>","new":"<hex>","ctx_rva":"0x…","ctx":"<hex>","sec":".text"|null}
-{"k":"bulk","phase":"initialize","rva":"0x…","len":N,"pages":P,"fnv_new":"0x…"}
+{"k":"write","phase":"prepare","rva":"0x…","len":14,"old":"<hex>","new":"<hex>","ctx_rva":"0x…","ctx":"<hex>","sec":".text"|null,
+ "slots":[{"off":"0x…","space":"<address space>","offset":"0x…"|null,"ord":N|null}]}
+{"k":"bulk","phase":"initialize","rva":"0x…","len":N,"pages":P,"fnv_new":"0x…","slots":[]}
 {"k":"protect","phase":"prepare","rva":"0x…","size":N,"old":"RX","new":"RWX"}
 ```
 
@@ -99,7 +100,8 @@ These files exist for the `host`, `prepare` and `initialize` phases. Each record
 - A run of more than 4096 bytes becomes a `bulk` record, which stores no bytes. Its `fnv_new` is the FNV-1a-64 hash of the new bytes.
 - `ctx_rva` and `ctx` give the post-write context window (see [Write context](#write-context)).
 - `sec` is the image section name, or null when the run lies outside every section.
-- When a phase times out, the watchdog still diffs the image against the previous snapshot and writes this file, and every record in it carries `"partial":true`. It then writes `worker.json` and exits 66.
+- `slots` classifies every whole qword of `ctx` exactly as in [result `image_writes`](#result-stdout), against that phase's `memmap.json` entry. A `bulk` record has empty `slots`.
+- When a phase times out, the watchdog still diffs the image against the previous snapshot and writes this file, and every record in it carries `"partial":true`. It builds no new memory map, because that takes the loader lock, which the stuck phase may hold, so `slots` is classified against the previous phase's map, and readers use that `memmap.json` entry for the timed-out phase. It then writes `worker.json` and exits 66.
 
 ### `pagehash-<phase>.bin`
 

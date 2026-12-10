@@ -17,7 +17,8 @@ import run_parity
 
 def write_rec(**kw):
     rec = {"k": "write", "phase": "prepare", "rva": "0x1a2b30", "len": 2, "old": "4889", "new": "e900",
-           "ctx_rva": "0x1a2b30", "ctx": "e9000000", "sec": ".text"}
+           "ctx_rva": "0x1a2b30", "ctx": "e900000000000000", "sec": ".text",
+           "slots": [{"off": "0x1a2b30", "space": "other", "offset": None, "ord": None}]}
     rec.update(kw)
     return rec
 
@@ -66,8 +67,12 @@ class SchemaTests(unittest.TestCase):
         self.assertTrue(ps.validate_write_record(write_rec(ctx_rva="0x1a2b28")))
         self.assertTrue(ps.validate_write_record(write_rec(ctx_rva="0x1a2b31")))
         self.assertTrue(ps.validate_write_record(write_rec(ctx="00" * (ps.CTX_BYTES + 1))))
-        bulk = {"k": "bulk", "phase": "initialize", "rva": "0x2000", "len": 8192, "pages": 2, "fnv_new": "0xabc"}
+        self.assertTrue(ps.validate_write_record(write_rec(slots=[])))
+        self.assertTrue(ps.validate_write_record({k: v for k, v in write_rec().items() if k != "slots"}))
+        bulk = {"k": "bulk", "phase": "initialize", "rva": "0x2000", "len": 8192, "pages": 2, "fnv_new": "0xabc",
+                "slots": []}
         self.assertEqual(ps.validate_write_record(bulk), [])
+        self.assertTrue(ps.validate_write_record(dict(bulk, slots=write_rec()["slots"])))
         self.assertTrue(ps.validate_write_record(dict(bulk, len=16)))
         self.assertEqual(ps.validate_write_record(dict(bulk, partial=True)), [])
         self.assertTrue(ps.validate_write_record(write_rec(partial=False)))

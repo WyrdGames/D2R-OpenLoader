@@ -197,11 +197,16 @@ def load_label(name: str, d: Path, sha256: str) -> Label:
         raise PatchdiffError(f"{d / 'memmap.json'}: {'; '.join(errs[:3])}")
     maps = {p["phase"]: AddressMap(p) for p in memmap["phases"] if p["image"] is not None}
     lab = Label(name, list(worker["volatile_pages"]), maps)
-    ran = {p["phase"] for p in worker["phases"]}
-    for phase in ps.DIFF_PHASES:
-        path = d / f"writes-{phase}.jsonl"
-        if phase not in ran:
+    ran = {p["phase"]: p["status"] for p in worker["phases"]}
+    prev_map = None
+    for phase in ps.PHASES:
+        if phase in maps:
+            prev_map = maps[phase]
+        elif ran.get(phase) == "timeout" and prev_map is not None:
+            maps[phase] = prev_map
+        if phase not in ps.DIFF_PHASES or phase not in ran:
             continue
+        path = d / f"writes-{phase}.jsonl"
         if not path.is_file():
             raise PatchdiffError(f"{path} is missing although phase {phase} ran")
         if phase not in maps:
@@ -280,14 +285,17 @@ class Entry:
 
 def _find_hook(rva: int, start: int, post: bytes, img: Image, amap: AddressMap,
                known: dict[int, int]) -> tuple[int, bytes, str, int, int] | None:
-    """(start, post bytes, how, addr, end) of a hook covering rva, tried at its function start, ctx start, then rva."""
-    for c in dict.fromkeys(x for x in (img.func(rva), start, rva) if x is not None and 0 <= rva - x < MAX_HOOK):
+    """(start, post bytes, how, addr, end) of a hook covering rva, tried at its .pdata function start, then at rva."""
+    func = img.func(rva)
+    for c in dict.fromkeys(x for x in (func, rva) if x is not None and 0 <= rva - x < MAX_HOOK):
         lead = bytes(known.get(a, img.file_byte(a)) for a in range(c, start))
         buf = lead + post[max(c - start, 0):]
         hook = decode_hook(buf, amap.base + c)
         if hook is None:
             continue
         how, addr, length = hook
+        if length == 2 and c != func:
+            continue  # a jmp short away from a function start is a branch edit (jcc -> jmp), not a detour
         if how == "slot" and addr == amap.base + c + length:
             length += 8
         if rva < c + length:
@@ -329,7 +337,7 @@ def _slot_entries(rec: dict, img: Image, amap: AddressMap, known: dict[int, int]
     rva, old = _i(rec["rva"]), bytes.fromhex(rec["old"])
     start, post = _post(rec)
     end = rva + len(old)
-    slots = {_i(s["off"]): s["space"] for s in rec.get("slots", ())}
+    slots = {_i(s["off"]): s["space"] for s in rec["slots"]}
 
     def before(a: int) -> int:
         if rva <= a < end:

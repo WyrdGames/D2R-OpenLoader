@@ -251,6 +251,14 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(verdict(c, q(0x7ff000010, host), q(0x7ff000010, host))[0], "match")
         self.assertEqual(verdict(c, q(0x5, OTHER), q(0x6, OTHER))[0], "differ")
 
+    def test_void_heap_pointer_with_unchanged_ctx_neighbours_is_opaque(self):
+        void = {"ret": {"kind": "void"}, "args": []}
+        heap = ("heap", None, None)
+        neighbours = bytes(range(1, 25))
+        q = lambda v: wres(iw(0x3000, v.to_bytes(8, "little"), post=v.to_bytes(8, "little") + neighbours,
+                              slots={0: heap}))
+        self.assertEqual(verdict(case("c", 1), q(0x2000000), q(0x3000000), void), ("opaque", "opaque: image heap"))
+
     def test_slot_written_on_one_side_compares_by_value(self):
         heap = ("heap", None, None)
         a = wres(iw(0x3000, (0x2000000).to_bytes(8, "little"), slots={0: heap}))
