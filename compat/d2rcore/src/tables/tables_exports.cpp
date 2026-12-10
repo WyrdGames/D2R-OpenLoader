@@ -1380,16 +1380,16 @@ static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
 // =====================================================================
 
 // 6.2 step 3: set 0 merges mod and loader strings over the imported game strings.
-static uint32_t RebuildAfterStringImport(uint8_t set) {
+static bool RebuildAfterStringImport(uint8_t set) {
     if (set == 0 && g_tcs.RebuildStringStore)
-        return g_tcs.RebuildStringStore();
-    return 1;
+        return g_tcs.RebuildStringStore() != 0;
+    return true;
 }
 
 // 6.2 LoadNamespacedStringTableSet (1200)
-static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
+static bool Exp_LoadNamespacedStringTableSet(uint8_t set) {
     auto orig = bfn<bool(uint8_t)>("game.fn.LoadNamespacedStringTableSet.original");
-    if (!orig || !orig(set)) return 0;
+    if (!orig || !orig(set)) return false;
 
     static constexpr const char* kLayout[] = {
         "game.field.string_set.bucket_count", "game.field.string_set.buckets",

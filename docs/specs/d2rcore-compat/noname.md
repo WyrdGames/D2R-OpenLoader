@@ -89,7 +89,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 129 | LOCALE | `__cdecl` | Locale data-path builder | yes |
 | 130 | LOCALE | `__cdecl` | Register language packs by name | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
-| 132 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
+| 132 | LOCALE | `__cdecl` | Apply the text locale through the game's setter, with loader and launcher overrides | yes |
 | 133 | EXCEL | `__cdecl` | TLS-scoped wrapper of game archive-open | yes |
 | 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
 | 135 | LOGIC | `__cdecl` | Shift/Ctrl step size for list scrolling | yes |
@@ -204,11 +204,11 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 1210 | STUB | `__cdecl` | Register-adapter stub; save volatile regs, map id ranges | yes |
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
 | 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
-| 1361 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
+| 1361 | TASKS | `__cdecl` | Cancel and drain a game task container at teardown | yes |
 | 1362 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1367 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1368 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
-| 1369 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
+| 1369 | TIME | `__cdecl` | Nanoseconds to Winsock `timeval` for the network poll loop | yes |
 | 1370 | PLUGIN | `__cdecl` | Dispatch monster-death events to plugins with fault isolation | yes |
 
 **Totals:** 151 ordinals. 150 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
@@ -370,7 +370,25 @@ then keeps its current one; both exports return that value when their binding is
 The original exports could override the game's locale from the loader's own `text_locale` and
 `audio_locale` settings. The compat exports drop that override and report the game's locale.
 
-132 validates the locale code. If the code is null it returns false; otherwise true.
+```
+void apply_text_locale(int32_t text_locale_index)   // 132
+```
+
+132 applies a text locale through the game's own "set current text locale" setter, which only stores
+the value. It returns nothing; the return register is unspecified and the game never reads it.
+
+1. If `game.fn.set_text_locale` is unbound, log `ApplyTextLocale: game.fn.set_text_locale is unbound` at ERROR and return.
+2. **Loader override.** If `[d2rcore.locale] text_locale` is set (a locale code such as `enUS`; unset by
+   default), convert it with `game.fn.locale_code_to_index`. A result in 0–12 is applied instead of the
+   argument. Any other result logs a `WARN` naming the code, and the code is ignored. If the lookup is
+   unbound, log it at ERROR and ignore the code.
+3. **Battle.net launcher override.** If there is no usable loader override, ask `game.fn.launcher_text_locale`
+   (the game's reader of the launcher's `LOCALE` option; −1 outside Battle.net launcher mode or with no
+   value). A result in 0–12 is applied instead of the argument. If that function is unbound, skip this step.
+4. Otherwise apply the argument unchanged. Arguments outside 0–12 are not validated and reach the setter as they are.
+
+The loader override comes from the host as `core.config.text_locale`: the address of a NUL-terminated
+string, empty when the key is unset.
 
 ### 4.3 Locale data-path builders (ordinals 128, 129)
 
@@ -994,30 +1012,99 @@ uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* reader)
 4. At the first other column, return 0 if the row's field is exactly `Expansion`, otherwise 1.
 5. If every column is a comment column, or `column_count` is 0, return 1.
 
-## 14. SRW-locked table accessors (ordinals 1361, 1362, 1367, 1368, 1369)
+## 14. Task container drain, time conversion and table accessors (ordinals 1361, 1362, 1367, 1368, 1369)
 
-Each is a **reader-writer-locked accessor** to a game data table.
+None of 1361 or 1369 is a table accessor, and neither can fail: they never call `game.fn.fatal_error`.
+
+### 14.1 1361: cancel and drain a game task container
+
+```
+void cancel_drain_task_container(void* container)
+```
+
+`container` is a full 64-bit pointer to a game-owned container of asynchronous work items; the game passes
+the address of a member of the owning object. 1361 replaces a whole game function that runs only on
+teardown paths, each followed by the destruction of the container's lock or members.
+
+The container's layout belongs to the host. 1361 works through six host functions (`core.fn.*`), each of
+which takes the container's lock itself where it needs it. 1361 never holds a container lock while it calls
+an item:
+
+| Binding | Contract |
+|-|-|
+| `task_container_snapshot(container, items, capacity) -> total` | Under the lock, store up to `capacity` live items, each with its reference count raised, and return the total number of entries. |
+| `task_item_claim_cancel(item) -> bool` | Atomically set the item's "cancel requested" state; true only when the item was neither finished nor already cancelled. |
+| `task_item_cancel(item)` | The item's cancel virtual method. |
+| `task_item_finished(item) -> bool` | Whether the item has completed. |
+| `task_container_remove(container, item)` | Under the lock, remove the item's id→item entry only if it still refers to that same item. |
+| `task_item_release(item)` | Drop the reference taken by the snapshot. |
+
+Algorithm:
+1. Mark the calling thread as draining `container` (§14.2).
+2. Take a snapshot. If it reports no entries, restore the mark and return.
+3. For each item held: when `claim_cancel` succeeds, call `cancel` (so every item is cancelled exactly once);
+   when `finished` reports true, call `remove`; then release the item. An exception from an item call is
+   caught and the item counts as still running.
+4. Take the next snapshot. Items registered during the drain are found by it and handled the same way. The
+   snapshot buffer grows when the container holds more entries than it. After a pass that leaves an item
+   running, wait 1 ms first. The wait is not observable to the game.
+5. Return only when a snapshot reports no entries.
+
+If any of the six functions is unbound, 1361 logs `CancelDrainTaskContainer: <name> is unbound` at ERROR and
+returns without touching the container. It never raises a fatal error.
+
+### 14.2 The draining mark (shared with 1362)
+
+Each thread carries a stack of the containers it is currently draining. Draining pushes the container and
+restores the previous top on exit, so nested drains work. `ol_cr_noname_thread_is_draining(container)` is
+true while the calling thread is inside a drain of that container. 1362 will return at once under that
+condition; its spec is still being written, so 1362, 1367 and 1368 keep the accessor behaviour of §14.3.
+
+### 14.3 1362, 1367, 1368: table accessors (unchanged)
 
 ```
 void* table_accessor_N(uint32_t index)
 ```
 
-Pattern:
 1. Acquire `SRWLock` in shared mode.
 2. Look up the entry at `index` in the table.
 3. Release the lock.
-4. Return the entry pointer (or null if out of bounds).
+4. Return the entry pointer.
 
 | Ordinal | Table | Notes |
 |-|-|-|
-| 1361 | Game table A | — |
 | 1362 | Game table B | Used by the encounter system; called from both game and core threads. |
 | 1367 | Game table C | Entry-hooked from a game function. |
 | 1368 | Game table D | — |
-| 1369 | Game table E | — |
 
 **Fatal case:** if the index exceeds the table's capacity, `game.fn.fatal_error` is called
-with `"Table accessor out of bounds"`. This never returns.
+with `"Table accessor out of bounds"`. This never returns. Specs for these three ordinals are in progress
+and replace this section.
+
+### 14.4 1369: nanoseconds to `timeval`
+
+```
+void nanos_to_timeval(int64_t nanoseconds, timeval32* out)
+```
+
+`nanoseconds` is the full 64-bit value in the first argument. `out` points to two consecutive signed 32-bit
+ints in the Winsock `struct timeval` layout. The game's network poll loop passes 1 000 000 000 (no pending
+work) or its next deadline capped at 8 000 000, then hands `out` to `select()`.
+
+- `out.seconds = nanoseconds / 1 000 000 000`, signed, truncated toward zero, kept as its low 32 bits.
+- `out.microseconds = (nanoseconds % 1 000 000 000) / 1000`, signed, truncated toward zero. Negative input
+  gives fields that are both ≤ 0.
+- Both fields are always written. A null `out` writes nothing. No locks, allocation or error path, and no
+  game binding is read.
+
+| Input (ns) | seconds | microseconds |
+|-|-|-|
+| 1 000 000 000 | 1 | 0 |
+| 8 000 000 | 0 | 8000 |
+| 1 500 000 | 0 | 1500 |
+| 999 | 0 | 0 |
+
+The return register is unspecified.
 
 ## 15. Render-maths exports (ordinals 220, 221, 222)
 
@@ -1037,15 +1124,15 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
+| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `task_container_snapshot`, `task_container_remove`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
-| `core.config` | `max_level`, `game_port`, `automatic_port_mapping` |
+| `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
 
 ### 16.1 Required bindings
@@ -1162,13 +1249,13 @@ is false on return.
 **Call:** ordinal 1342.
 **Expected:** returns `0x100000`.
 
-#### V15-10: Table accessor bounds (ordinal 1361)
+#### V15-10: Table accessor bounds (ordinal 1362)
 
-**Setup:** table A has 10 entries.
-**Call:** ordinal 1361 with index 5.
+**Setup:** table B has 10 entries.
+**Call:** ordinal 1362 with index 5.
 **Expected:** returns a non-null pointer to entry 5. Lock was acquired and released.
 
-**Call:** ordinal 1361 with index 100.
+**Call:** ordinal 1362 with index 100.
 **Expected:** `game.fn.fatal_error` is called. The function does not return.
 
 #### V15-11: Monster-death dispatch with fault isolation (ordinal 1370)
@@ -1283,10 +1370,10 @@ the game slot is not bound).
 **Call:** ordinal 104 (console frame).
 **Expected:** returns without printing any lines.
 
-#### V15-Z05: Table accessor with zero-capacity table
+#### V15-Z05: Table accessor with zero-capacity table (ordinal 1362)
 
-**Setup:** table A has capacity 0.
-**Call:** ordinal 1361 with index 0.
+**Setup:** table B has capacity 0.
+**Call:** ordinal 1362 with index 0.
 **Expected:** `game.fn.fatal_error` is called.
 
 #### V15-Z06: Platform factory unbound
@@ -1316,3 +1403,34 @@ fields are unbound.
 **Setup:** `game.slot.load_string_file` is absent.
 **Call:** ordinal 161 with `data/local/lng/strings/ui.json` and set 0.
 **Expected:** false; one ERROR line `LoadStringFile: game.slot.load_string_file is unbound`.
+
+### 17.2 Ordinals 132, 1361 and 1369
+
+#### V15-Q1: Text locale (ordinal 132)
+
+**Setup:** `set_text_locale` records its argument; `launcher_text_locale` returns a configurable value; `locale_code_to_index` returns a configurable value; `core.config.text_locale` is empty.
+**Call and expected:**
+- `132(5)` → the setter gets 5. Arguments `0, 12, 13, 99, −1, INT32_MIN, INT32_MAX` reach the setter unchanged.
+- Launcher returns 8, 0 or 12 → the setter gets that value. Launcher returns −1, 13, −2 or INT32_MAX → the setter gets the argument, with no log line.
+- `text_locale = "frFR"`, lookup returns 3, launcher returns 8 → the setter gets 3; the lookup saw `"frFR"`. Lookup returning 0 or 12 is accepted.
+- Lookup returns −1, 13 or INT32_MIN → one `WARN` line naming the code. The launcher value (8) is applied; with the launcher at −1 the argument is applied.
+- `set_text_locale` unbound → nothing applied, one ERROR line naming it, no fatal error. `locale_code_to_index` unbound with a code set → one ERROR line, then the launcher value is applied. `launcher_text_locale` and `core.config.text_locale` unbound → the argument is applied with no log.
+
+#### V15-Q3a: Nanoseconds to timeval (ordinal 1369)
+
+**Setup:** no game bindings are needed. `out` sits between guard words.
+**Expected `(seconds, microseconds)`:** `1 000 000 000` → (1, 0); `8 000 000` → (0, 8000); `1 500 000` → (0, 1500); `999` → (0, 0); `1000` → (0, 1); `0` → (0, 0); `999 999 999` → (0, 999999); `1 999 999 999` → (1, 999999); `1 000 001 000` → (1, 1); `61 000 000 000` → (61, 0); `−1` → (0, 0); `−1000` → (0, −1); `−1 500 000` → (0, −1500); `−1 000 000 000` → (−1, 0); `−1 000 001 000` → (−1, −1); `−1 999 999 999` → (−1, −999999). `INT64_MAX` and `INT64_MIN` give microseconds 854775 and −854775 and the low 32 bits of the seconds. `2^32 + 1 000 000 000` → (5, 294967). The guard words never change. A null `out` writes nothing and raises no fatal error.
+
+#### V15-Q3b: Cancel and drain (ordinal 1361)
+
+**Setup:** a fake container holds items with a cancel-requested flag, a finished flag, a reference count and a cancel counter; the six task functions are bound to fakes.
+**Expected:**
+- 5 items, then 100 items (more than the first snapshot buffer): each is cancelled once, each is removed, every reference count returns to 0, the container ends empty.
+- An empty container: one snapshot, no item calls, no log line.
+- An item that is already finished is removed without a cancel. An item whose cancel was already requested is not cancelled again and is waited for. A running item that finishes only after several snapshots is cancelled once and 1361 returns after it finishes.
+- An item registered from inside a cancel call is cancelled and removed by the same drain.
+- An item that finishes on another thread 30 ms after its cancel: 1361 returns only after it has finished.
+- Inside a cancel call, `ol_cr_noname_thread_is_draining` is true for the container, false for another container and false on another thread; it is false before and after. A nested drain of a second container sees both marks and restores the first on exit.
+- An item whose cancel throws once is retried until it finishes. No `fatal_error` call in any case.
+- All six task functions unbound → one ERROR line naming the first missing one; `fn(&x)` and `fn(nullptr)` return.
+- A container pointer with 64 significant bits reaches `task_container_snapshot` unchanged.

@@ -16,11 +16,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
 #include <initializer_list>
 #include <new>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -34,6 +37,9 @@ struct NonameBindings {
     intptr_t (*fn_parse_launch_params)(uint32_t, void*, void*);
     uintptr_t (*fn_begin_thread)(void*, uint32_t, void*, void*, uint32_t, uint32_t*);
     uint32_t (*fn_text_locale)(void);
+    void (*fn_set_text_locale)(int32_t);
+    int32_t (*fn_launcher_text_locale)(void);
+    int32_t (*fn_locale_code_to_index)(const char*);
     uint32_t (*fn_audio_locale)(void);
     void* (*fn_memory_budget)(void*, void*);
     void* (*fn_table_bin_build)(void*, uintptr_t, void*);
@@ -163,6 +169,7 @@ struct NonameBindings {
     uint32_t* config_max_level;
     uint16_t* config_game_port;
     bool* config_automatic_port_mapping;
+    const char* config_text_locale;
 
     /* core.tls (accessible per-thread; for the test harness we use globals) */
     bool* tls_capture_mode;
@@ -197,13 +204,21 @@ struct NonameBindings {
     void (**plugin_callbacks)(void*, void*);
     void (*log_plugin_fault)(uint32_t index, const char* msg);
 
-    /* SRW table accessors */
+    /* SRW table accessors for 1362, 1367 and 1368 (table id = slot) */
     struct {
         void** entries;
         uint32_t capacity;
-    } tables[5]; /* A=0, B=1, C=2, D=3, E=4 */
+    } tables[4];
     void (*srw_acquire_shared)(int table_id);
     void (*srw_release_shared)(int table_id);
+
+    /* Game task container operations behind ordinal 1361 */
+    uint32_t (*task_container_snapshot)(void*, void**, uint32_t);
+    void (*task_container_remove)(void*, void*);
+    bool (*task_item_claim_cancel)(void*);
+    void (*task_item_cancel)(void*);
+    bool (*task_item_finished)(void*);
+    void (*task_item_release)(void*);
 
     /* Startup stage log */
     void (*log_init_stage)(const char* label);
@@ -488,12 +503,41 @@ static uint32_t NONAME_127(void) {
     return locale < kLocaleCount ? locale : 0;
 }
 
-static bool NONAME_132(const char* code) {
+/* A loader-config or launcher locale is used only when it names one of the game's locale indices. */
+static bool valid_locale_index(int32_t index) {
+    return index >= 0 && index < static_cast<int32_t>(kLocaleCount);
+}
+
+static int32_t locale_override_index() {
+    const char* code = g_nb.config_text_locale;
+    if (code && code[0]) {
+        if (!g_nb.fn_locale_code_to_index) {
+            log_unbound("ApplyTextLocale", "game.fn.locale_code_to_index");
+        } else {
+            const int32_t index = g_nb.fn_locale_code_to_index(code);
+            if (valid_locale_index(index)) return index;
+            char line[160];
+            std::snprintf(line, sizeof(line),
+                          "ApplyTextLocale: [d2rcore.locale] text_locale \"%.32s\" is not a game locale code; ignored", code);
+            log_line("WARN", line);
+        }
+    }
+    if (g_nb.fn_launcher_text_locale) {
+        const int32_t index = g_nb.fn_launcher_text_locale();
+        if (valid_locale_index(index)) return index;
+    }
+    return -1;
+}
+
+static void NONAME_132(int32_t index) {
     try {
-        if (!code) return false;
-        return true;
+        if (!g_nb.fn_set_text_locale) {
+            log_unbound("ApplyTextLocale", "game.fn.set_text_locale");
+            return;
+        }
+        const int32_t override_index = locale_override_index();
+        g_nb.fn_set_text_locale(override_index >= 0 ? override_index : index);
     } catch (...) {}
-    return false;
 }
 
 static const char* NONAME_128(const char* /*locale*/) {
@@ -1449,7 +1493,7 @@ static uint32_t NONAME_1342(void) {
     return 0x100000;
 }
 
-/* ── §14: SRW-locked table accessors ─────────────────────────────────── */
+/* ── §14: SRW-locked table accessors (1362, 1367, 1368 until their specs land) ── */
 
 static void* table_accessor(int table_id, uint32_t index) {
     if (index >= g_nb.tables[table_id].capacity) {
@@ -1463,11 +1507,6 @@ static void* table_accessor(int table_id, uint32_t index) {
     if (g_nb.srw_release_shared)
         g_nb.srw_release_shared(table_id);
     return result;
-}
-
-static void* NONAME_1361(uint32_t index) {
-    try { return table_accessor(0, index); } catch (...) {}
-    return nullptr;
 }
 
 static void* NONAME_1362(uint32_t index) {
@@ -1485,9 +1524,82 @@ static void* NONAME_1368(uint32_t index) {
     return nullptr;
 }
 
-static void* NONAME_1369(uint32_t index) {
-    try { return table_accessor(4, index); } catch (...) {}
+/* Winsock struct timeval layout: ordinal 1369 fills the game's select() timeout. */
+struct Timeval32 {
+    int32_t seconds;
+    int32_t microseconds;
+};
+
+static void NONAME_1369(int64_t nanoseconds, Timeval32* out) {
+    if (!out) return;
+    constexpr int64_t kNanosPerSecond = 1000000000;
+    constexpr int64_t kNanosPerMicro = 1000;
+    out->seconds = static_cast<int32_t>(nanoseconds / kNanosPerSecond);
+    out->microseconds = static_cast<int32_t>((nanoseconds % kNanosPerSecond) / kNanosPerMicro);
+}
+
+/* ── Task container drain (1361) ─────────────────────────────────────── */
+
+struct DrainFrame {
+    const void* container;
+    const DrainFrame* previous;
+};
+
+thread_local const DrainFrame* t_drain_head = nullptr;
+
+class DrainScope {
+public:
+    explicit DrainScope(const void* container) : frame_{container, t_drain_head} { t_drain_head = &frame_; }
+    ~DrainScope() { t_drain_head = frame_.previous; }
+    DrainScope(const DrainScope&) = delete;
+    DrainScope& operator=(const DrainScope&) = delete;
+
+private:
+    DrainFrame frame_;
+};
+
+static const char* missing_task_binding() {
+    if (!g_nb.task_container_snapshot) return "core.fn.task_container_snapshot";
+    if (!g_nb.task_container_remove) return "core.fn.task_container_remove";
+    if (!g_nb.task_item_claim_cancel) return "core.fn.task_item_claim_cancel";
+    if (!g_nb.task_item_cancel) return "core.fn.task_item_cancel";
+    if (!g_nb.task_item_finished) return "core.fn.task_item_finished";
+    if (!g_nb.task_item_release) return "core.fn.task_item_release";
     return nullptr;
+}
+
+enum class DrainPass { Empty, Progress, Running };
+
+/* One snapshot-cancel-remove pass; never holds the container lock across an item call. */
+static DrainPass drain_pass(void* container, std::vector<void*>& items) {
+    const uint32_t total = g_nb.task_container_snapshot(container, items.data(), static_cast<uint32_t>(items.size()));
+    if (total == 0) return DrainPass::Empty;
+    const size_t held = total < items.size() ? total : items.size();
+    bool running = false;
+    for (size_t i = 0; i < held; ++i) {
+        void* item = items[i];
+        try {
+            if (g_nb.task_item_claim_cancel(item)) g_nb.task_item_cancel(item);
+            if (g_nb.task_item_finished(item)) g_nb.task_container_remove(container, item);
+            else running = true;
+        } catch (...) { running = true; }
+        g_nb.task_item_release(item);
+    }
+    if (total > items.size()) items.resize(total);
+    return running ? DrainPass::Running : DrainPass::Progress;
+}
+
+static void NONAME_1361(void* container) {
+    try {
+        if (const char* missing = missing_task_binding()) {
+            log_unbound("CancelDrainTaskContainer", missing);
+            return;
+        }
+        DrainScope scope(container);
+        std::vector<void*> items(16);
+        for (DrainPass pass; (pass = drain_pass(container, items)) != DrainPass::Empty;)
+            if (pass == DrainPass::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } catch (...) {}
 }
 
 /* ── §15: Render-maths exports ───────────────────────────────────────── */
@@ -1564,6 +1676,15 @@ extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* 
     return is_expansion_row(header, row, reader->column_count) ? 0u : 1u;
 }
 
+/* ── §14: task container drain mark shared with 1362 ─────────────────── */
+
+/* True while the calling thread is inside a 1361 drain of this container; 1362 shares this mark. */
+extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
+    for (const DrainFrame* f = t_drain_head; f; f = f->previous)
+        if (f->container == container) return true;
+    return false;
+}
+
 #if defined(_MSC_VER)
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 #endif
@@ -1608,6 +1729,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_begin_thread = get_slot<decltype(g_nb.fn_begin_thread)>(bindings, "game.fn.begin_thread");
     g_nb.fn_text_locale = get_slot<decltype(g_nb.fn_text_locale)>(bindings, "game.fn.text_locale");
     g_nb.fn_audio_locale = get_slot<decltype(g_nb.fn_audio_locale)>(bindings, "game.fn.audio_locale");
+    g_nb.fn_set_text_locale = get_slot<decltype(g_nb.fn_set_text_locale)>(bindings, "game.fn.set_text_locale");
+    g_nb.fn_launcher_text_locale = get_slot<decltype(g_nb.fn_launcher_text_locale)>(bindings, "game.fn.launcher_text_locale");
+    g_nb.fn_locale_code_to_index = get_slot<decltype(g_nb.fn_locale_code_to_index)>(bindings, "game.fn.locale_code_to_index");
     g_nb.fn_memory_budget = get_slot<decltype(g_nb.fn_memory_budget)>(bindings, "game.fn.memory_budget");
     g_nb.fn_table_bin_build = get_slot<decltype(g_nb.fn_table_bin_build)>(bindings, "game.fn.table_bin_build");
     g_nb.fn_native_game_task = get_slot<decltype(g_nb.fn_native_game_task)>(bindings, "game.fn.native_game_task");
@@ -1733,6 +1857,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.config_max_level = static_cast<uint32_t*>(get_var(bindings, "core.config.max_level"));
     g_nb.config_game_port = static_cast<uint16_t*>(get_var(bindings, "core.config.game_port"));
     g_nb.config_automatic_port_mapping = static_cast<bool*>(get_var(bindings, "core.config.automatic_port_mapping"));
+    g_nb.config_text_locale = static_cast<const char*>(get_var(bindings, "core.config.text_locale"));
 
     /* core.tls */
     g_nb.tls_capture_mode = static_cast<bool*>(get_var(bindings, "core.tls.capture_mode"));
@@ -1766,7 +1891,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.log_plugin_fault = get_slot<decltype(g_nb.log_plugin_fault)>(bindings, "core.fn.log_plugin_fault");
 
     /* SRW table accessors */
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 1; i < 4; ++i) {
         char name_entries[64];
         char name_capacity[64];
         std::snprintf(name_entries, sizeof(name_entries), "core.table.%d.entries", i);
@@ -1776,6 +1901,14 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     }
     g_nb.srw_acquire_shared = get_slot<decltype(g_nb.srw_acquire_shared)>(bindings, "core.fn.srw_acquire_shared");
     g_nb.srw_release_shared = get_slot<decltype(g_nb.srw_release_shared)>(bindings, "core.fn.srw_release_shared");
+
+    /* Game task container operations */
+    g_nb.task_container_snapshot = get_slot<decltype(g_nb.task_container_snapshot)>(bindings, "core.fn.task_container_snapshot");
+    g_nb.task_container_remove = get_slot<decltype(g_nb.task_container_remove)>(bindings, "core.fn.task_container_remove");
+    g_nb.task_item_claim_cancel = get_slot<decltype(g_nb.task_item_claim_cancel)>(bindings, "core.fn.task_item_claim_cancel");
+    g_nb.task_item_cancel = get_slot<decltype(g_nb.task_item_cancel)>(bindings, "core.fn.task_item_cancel");
+    g_nb.task_item_finished = get_slot<decltype(g_nb.task_item_finished)>(bindings, "core.fn.task_item_finished");
+    g_nb.task_item_release = get_slot<decltype(g_nb.task_item_release)>(bindings, "core.fn.task_item_release");
 
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");
@@ -1840,7 +1973,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(129, "BuildLocalePath129", NONAME_129);
     REG(130, "RegisterLanguagePack", NONAME_130);
     REG(131, "LocaleSetterStub", NONAME_131);
-    REG(132, "SetLocale132", NONAME_132);
+    REG(132, "ApplyTextLocale", NONAME_132);
 
     /* §5 CASC/TACT diagnostics wrappers (18 ordinals) */
     REG(165, "CASCFileManager", NONAME_165);
@@ -1971,11 +2104,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 #endif
 
     /* §14 SRW-locked table accessors (5 ordinals) */
-    REG(1361, "TableAccessorA", NONAME_1361);
+    REG(1361, "CancelDrainTaskContainer", NONAME_1361);
     REG(1362, "TableAccessorB", NONAME_1362);
     REG(1367, "TableAccessorC", NONAME_1367);
     REG(1368, "TableAccessorD", NONAME_1368);
-    REG(1369, "TableAccessorE", NONAME_1369);
+    REG(1369, "NanosToTimeval", NONAME_1369);
 
     /* §15 Render-maths exports (3 ordinals) */
     REG(220, "RenderMathPPR", NONAME_220);

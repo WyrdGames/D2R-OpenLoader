@@ -10,6 +10,8 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <atomic>
+#include <chrono>
 #include <csetjmp>
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +21,10 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
                                       const ol_cr_bindings_t* bindings);
@@ -609,27 +614,27 @@ static void test_V15_09() {
     CR_CHECK_EQ(fn_1342(), 0x100000u);
 }
 
-/* ── V15-10: Table accessor bounds (ordinal 1361) ────────────────────── */
+/* ── V15-10: Table accessor bounds (ordinal 1362) ────────────────────── */
 
 static void test_V15_10() {
-    std::fprintf(stderr, "V15-10: Table accessor bounds\n");
+    std::fprintf(stderr, "V15-10: Table accessor bounds (1362)\n");
     reset_state();
 
     int entry5_data = 55;
-    g_table_entries[0][5] = &entry5_data;
-    g_table_capacity[0] = 10;
+    g_table_entries[1][5] = &entry5_data;
+    g_table_capacity[1] = 10;
 
     ol::cr::Bindings bind = make_bindings();
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    auto fn_1361 = exports.find_by_ordinal<void*(uint32_t)>(1361);
-    CR_CHECK(fn_1361 != nullptr);
+    auto fn_1362 = exports.find_by_ordinal<void*(uint32_t)>(1362);
+    CR_CHECK(fn_1362 != nullptr);
 
     /* Valid index */
     g_srw_acquire_count = 0;
     g_srw_release_count = 0;
-    void* result = fn_1361(5);
+    void* result = fn_1362(5);
     CR_CHECK_EQ(result, static_cast<void*>(&entry5_data));
     CR_CHECK(g_srw_acquire_count > 0);
     CR_CHECK(g_srw_release_count > 0);
@@ -637,7 +642,7 @@ static void test_V15_10() {
     /* Out of bounds: fatal_error */
     g_fatal_error_calls = 0;
     if (setjmp(g_fatal_jmp) == 0) {
-        fn_1361(100);
+        fn_1362(100);
         CR_CHECK(false);
     } else {
         CR_CHECK_EQ(g_fatal_error_calls, 1);
@@ -771,24 +776,24 @@ static void test_V15_Z04() {
     CR_CHECK_EQ(g_console_lines_printed, 0);
 }
 
-/* ── V15-Z05: Table accessor with zero-capacity table ────────────────── */
+/* ── V15-Z05: Table accessor with zero-capacity table (ordinal 1362) ─── */
 
 static void test_V15_Z05() {
-    std::fprintf(stderr, "V15-Z05: Table accessor zero capacity\n");
+    std::fprintf(stderr, "V15-Z05: Table accessor zero capacity (1362)\n");
     reset_state();
 
-    g_table_capacity[0] = 0;
+    g_table_capacity[1] = 0;
 
     ol::cr::Bindings bind = make_bindings();
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    auto fn_1361 = exports.find_by_ordinal<void*(uint32_t)>(1361);
-    CR_CHECK(fn_1361 != nullptr);
+    auto fn_1362 = exports.find_by_ordinal<void*(uint32_t)>(1362);
+    CR_CHECK(fn_1362 != nullptr);
 
     g_fatal_error_calls = 0;
     if (setjmp(g_fatal_jmp) == 0) {
-        fn_1361(0);
+        fn_1362(0);
         CR_CHECK(false);
     } else {
         CR_CHECK_EQ(g_fatal_error_calls, 1);
@@ -1599,6 +1604,678 @@ static void test_V15_Z08() {
     CR_CHECK(g_log_text.find("archive request fields are unbound") != std::string::npos);
 }
 
+/* ── Q1: text locale (ordinal 132) ───────────────────────────────────── */
+
+std::vector<int32_t> g_locale_applied;
+int32_t g_launcher_locale = -1;
+int g_launcher_calls = 0;
+int32_t g_code_index = -1;
+std::string g_code_seen;
+char g_text_locale_config[16] = {};
+
+static void fake_set_text_locale(int32_t index) { g_locale_applied.push_back(index); }
+
+static int32_t fake_launcher_locale() {
+    ++g_launcher_calls;
+    return g_launcher_locale;
+}
+
+static int32_t fake_code_to_index(const char* code) {
+    g_code_seen = code;
+    return g_code_index;
+}
+
+static void reset_locale_state() {
+    g_locale_applied.clear();
+    g_launcher_locale = -1;
+    g_launcher_calls = 0;
+    g_code_index = -1;
+    g_code_seen.clear();
+    std::memset(g_text_locale_config, 0, sizeof(g_text_locale_config));
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+struct LocaleOptions {
+    bool setter = true;
+    bool launcher = true;
+    bool lookup = true;
+    bool config = true;
+};
+
+static ol::cr::Bindings make_locale_bindings(const LocaleOptions& o) {
+    ol::cr::Bindings b = make_bindings();
+    if (o.setter) b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_set_text_locale));
+    if (o.launcher) b.set_fn("game.fn.launcher_text_locale", reinterpret_cast<void(*)(void)>(&fake_launcher_locale));
+    if (o.lookup) b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_code_to_index));
+    if (o.config) b.set_var("core.config.text_locale", g_text_locale_config);
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    return b;
+}
+
+using ApplyLocaleExport = void(int32_t);
+
+static void test_Q1_132_plain() {
+    std::fprintf(stderr, "Q1-132: argument applied through the setter\n");
+    reset_state();
+    reset_locale_state();
+    ol::cr::Bindings bind = make_locale_bindings({});
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+    CR_CHECK(fn != nullptr);
+
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+    CR_CHECK_EQ(g_locale_applied[0], 5);
+    CR_CHECK_EQ(g_launcher_calls, 1);
+    CR_CHECK(g_code_seen.empty());
+    CR_CHECK(g_log_text.empty());
+
+    /* No validation of its own: out-of-range arguments reach the setter unchanged. */
+    g_locale_applied.clear();
+    for (int32_t v : {0, 12, 13, 99, -1, INT32_MIN, INT32_MAX}) fn(v);
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{7});
+    CR_CHECK_EQ(g_locale_applied[2], 13);
+    CR_CHECK_EQ(g_locale_applied[4], -1);
+    CR_CHECK_EQ(g_locale_applied[5], INT32_MIN);
+    CR_CHECK_EQ(g_locale_applied[6], INT32_MAX);
+}
+
+static void test_Q1_132_launcher() {
+    std::fprintf(stderr, "Q1-132: Battle.net launcher locale\n");
+    reset_state();
+    reset_locale_state();
+    ol::cr::Bindings bind = make_locale_bindings({});
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+    CR_CHECK(fn != nullptr);
+
+    g_launcher_locale = 8;
+    fn(5);
+    g_launcher_locale = 0;
+    fn(5);
+    g_launcher_locale = 12;
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{3});
+    CR_CHECK_EQ(g_locale_applied[0], 8);
+    CR_CHECK_EQ(g_locale_applied[1], 0);
+    CR_CHECK_EQ(g_locale_applied[2], 12);
+
+    /* -1 (not Battle.net, or no LOCALE value) and any other out-of-range result leave the argument alone. */
+    g_locale_applied.clear();
+    for (int32_t v : {-1, 13, -2, INT32_MAX}) {
+        g_launcher_locale = v;
+        fn(4);
+    }
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{4});
+    for (int32_t applied : g_locale_applied) CR_CHECK_EQ(applied, 4);
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q1_132_config() {
+    std::fprintf(stderr, "Q1-132: [d2rcore.locale] text_locale override\n");
+    reset_state();
+    reset_locale_state();
+    ol::cr::Bindings bind = make_locale_bindings({});
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+    CR_CHECK(fn != nullptr);
+
+    /* Unset (empty string): the lookup is never asked. */
+    fn(5);
+    CR_CHECK(g_code_seen.empty());
+    CR_CHECK_EQ(g_locale_applied.back(), 5);
+
+    /* A valid code wins over the argument and over the launcher. */
+    std::strcpy(g_text_locale_config, "frFR");
+    g_code_index = 3;
+    g_launcher_locale = 8;
+    fn(5);
+    CR_CHECK(g_code_seen == "frFR");
+    CR_CHECK_EQ(g_locale_applied.back(), 3);
+
+    /* Both ends of the valid range. */
+    g_code_index = 0;
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.back(), 0);
+    g_code_index = 12;
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.back(), 12);
+    CR_CHECK(g_log_text.empty());
+
+    /* An invalid code is logged as a warning and ignored; the launcher is then consulted. */
+    for (int32_t bad : {-1, 13, INT32_MIN}) {
+        g_log_levels.clear();
+        g_log_text.clear();
+        std::strcpy(g_text_locale_config, "xxXX");
+        g_code_index = bad;
+        g_launcher_locale = 8;
+        fn(5);
+        CR_CHECK_EQ(g_locale_applied.back(), 8);
+        CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+        CR_CHECK(g_log_text.find("xxXX") != std::string::npos);
+        g_launcher_locale = -1;
+        fn(5);
+        CR_CHECK_EQ(g_locale_applied.back(), 5);
+    }
+}
+
+static void test_Q1_132_unbound() {
+    std::fprintf(stderr, "Q1-132: unbound game functions\n");
+    reset_state();
+    reset_locale_state();
+    {
+        LocaleOptions o;
+        o.setter = false;
+        ol::cr::Bindings bind = make_locale_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        CR_CHECK(fn != nullptr);
+        g_fatal_error_calls = 0;
+        fn(5);
+        CR_CHECK(g_locale_applied.empty());
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK(g_log_text.find("game.fn.set_text_locale") != std::string::npos);
+    }
+    reset_locale_state();
+    {
+        LocaleOptions o;
+        o.lookup = false;
+        ol::cr::Bindings bind = make_locale_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        std::strcpy(g_text_locale_config, "deDE");
+        g_launcher_locale = 6;
+        fn(5);
+        CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+        CR_CHECK_EQ(g_locale_applied[0], 6);
+        CR_CHECK(g_log_text.find("game.fn.locale_code_to_index") != std::string::npos);
+    }
+    reset_locale_state();
+    {
+        LocaleOptions o;
+        o.launcher = false;
+        o.config = false;
+        ol::cr::Bindings bind = make_locale_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        fn(9);
+        CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+        CR_CHECK_EQ(g_locale_applied[0], 9);
+        CR_CHECK(g_log_text.empty());
+    }
+}
+
+/* ── Q3: 1369 nanoseconds to timeval ─────────────────────────────────── */
+
+struct TimevalProbe {
+    int32_t before;
+    int32_t seconds;
+    int32_t microseconds;
+    int32_t after;
+};
+
+using NanosToTimevalExport = void(int64_t, void*);
+
+static TimevalProbe run_1369(NanosToTimevalExport* fn, int64_t nanoseconds) {
+    TimevalProbe probe{0x11111111, 0x22222222, 0x33333333, 0x44444444};
+    fn(nanoseconds, &probe.seconds);
+    CR_CHECK_EQ(probe.before, 0x11111111);
+    CR_CHECK_EQ(probe.after, 0x44444444);
+    return probe;
+}
+
+static void test_Q3_1369() {
+    std::fprintf(stderr, "Q3-1369: nanoseconds to timeval\n");
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<NanosToTimevalExport>(1369);
+    CR_CHECK(fn != nullptr);
+
+    struct Row { int64_t ns; int32_t sec; int32_t usec; };
+    const Row rows[] = {
+        {1000000000, 1, 0},
+        {8000000, 0, 8000},
+        {1500000, 0, 1500},
+        {999, 0, 0},
+        {1000, 0, 1},
+        {0, 0, 0},
+        {1, 0, 0},
+        {999999999, 0, 999999},
+        {1999999999, 1, 999999},
+        {1000001000, 1, 1},
+        {61000000000LL, 61, 0},
+        {-1, 0, 0},
+        {-999, 0, 0},
+        {-1000, 0, -1},
+        {-1500000, 0, -1500},
+        {-1000000000, -1, 0},
+        {-1000001000, -1, -1},
+        {-1999999999, -1, -999999},
+    };
+    for (const Row& r : rows) {
+        const TimevalProbe p = run_1369(fn, r.ns);
+        CR_CHECK_EQ(p.seconds, r.sec);
+        CR_CHECK_EQ(p.microseconds, r.usec);
+    }
+
+    /* Extremes of the 64-bit input: both fields are written, the seconds keep their low 32 bits. */
+    const TimevalProbe hi = run_1369(fn, INT64_MAX);
+    CR_CHECK_EQ(hi.seconds, static_cast<int32_t>(INT64_MAX / 1000000000));
+    CR_CHECK_EQ(hi.microseconds, 854775);
+    const TimevalProbe lo = run_1369(fn, INT64_MIN);
+    CR_CHECK_EQ(lo.seconds, static_cast<int32_t>(INT64_MIN / 1000000000));
+    CR_CHECK_EQ(lo.microseconds, -854775);
+
+    /* The nanosecond count is a full 64-bit value, not an index: bits above 32 count. */
+    const TimevalProbe wide = run_1369(fn, (int64_t{1} << 32) + 1000000000);
+    CR_CHECK_EQ(wide.seconds, 5);
+    CR_CHECK_EQ(wide.microseconds, 294967);
+
+    /* Never fatal, never needs a binding, tolerates a null output. */
+    g_fatal_error_calls = 0;
+    fn(1000000000, nullptr);
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+static void test_Q3_1369_bare_bindings() {
+    std::fprintf(stderr, "Q3-1369: works with no game bindings\n");
+    ol::cr::Bindings bind;
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<NanosToTimevalExport>(1369);
+    CR_CHECK(fn != nullptr);
+    const TimevalProbe p = run_1369(fn, 1000000000);
+    CR_CHECK_EQ(p.seconds, 1);
+    CR_CHECK_EQ(p.microseconds, 0);
+}
+
+/* ── Q3: 1361 cancel and drain of a task container ───────────────────── */
+
+extern "C" bool ol_cr_noname_thread_is_draining(const void* container);
+
+struct FakeTask {
+    bool finished = false;
+    bool cancel_requested = false;
+    bool finish_on_cancel = true;
+    bool throw_on_cancel = false;
+    int finish_after_snapshots = -1;
+    int cancels = 0;
+    int refs = 0;
+};
+
+struct FakeContainer {
+    std::vector<FakeTask*> items;
+    int snapshots = 0;
+    int removals = 0;
+    int passes_to_finish_all = -1;
+    void (*on_cancel)(FakeContainer&, FakeTask&) = nullptr;
+    std::mutex mutex;
+};
+
+FakeContainer* g_container = nullptr;
+std::vector<FakeTask> g_tasks;
+
+static FakeContainer& as_container(void* p) { return *static_cast<FakeContainer*>(p); }
+
+static uint32_t fake_snapshot(void* c, void** out, uint32_t capacity) {
+    FakeContainer& fc = as_container(c);
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    ++fc.snapshots;
+    for (FakeTask* t : fc.items)
+        if (t->finish_after_snapshots >= 0 && fc.snapshots > t->finish_after_snapshots) t->finished = true;
+    uint32_t n = 0;
+    for (FakeTask* t : fc.items) {
+        if (n < capacity) {
+            ++t->refs;
+            out[n] = t;
+        }
+        ++n;
+    }
+    return n;
+}
+
+static void fake_remove(void* c, void* item) {
+    FakeContainer& fc = as_container(c);
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    for (size_t i = 0; i < fc.items.size(); ++i)
+        if (fc.items[i] == item) {
+            fc.items.erase(fc.items.begin() + static_cast<std::ptrdiff_t>(i));
+            ++fc.removals;
+            return;
+        }
+}
+
+static bool fake_claim(void* item) {
+    FakeTask* t = static_cast<FakeTask*>(item);
+    if (t->finished || t->cancel_requested) return false;
+    t->cancel_requested = true;
+    return true;
+}
+
+static void fake_cancel(void* item) {
+    FakeTask* t = static_cast<FakeTask*>(item);
+    ++t->cancels;
+    if (g_container && g_container->on_cancel) g_container->on_cancel(*g_container, *t);
+    if (t->throw_on_cancel) {
+        t->throw_on_cancel = false;
+        throw 1;
+    }
+    if (t->finish_on_cancel) t->finished = true;
+}
+
+static bool fake_finished(void* item) { return static_cast<FakeTask*>(item)->finished; }
+static void fake_release(void* item) { --static_cast<FakeTask*>(item)->refs; }
+
+static ol::cr::Bindings make_task_bindings() {
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(&fake_snapshot));
+    b.set_fn("core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove));
+    b.set_fn("core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim));
+    b.set_fn("core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel));
+    b.set_fn("core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished));
+    b.set_fn("core.fn.task_item_release", reinterpret_cast<void(*)(void)>(&fake_release));
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    return b;
+}
+
+using DrainExport = void(void*);
+
+static void fill_container(FakeContainer& fc, size_t count) {
+    g_tasks.assign(count, FakeTask{});
+    fc.items.clear();
+    for (FakeTask& t : g_tasks) fc.items.push_back(&t);
+}
+
+static void test_Q3_1361_drain() {
+    std::fprintf(stderr, "Q3-1361: every item cancelled once, container emptied\n");
+    reset_state();
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+    CR_CHECK(fn != nullptr);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 5);
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(fc.removals, 5);
+    for (const FakeTask& t : g_tasks) {
+        CR_CHECK_EQ(t.cancels, 1);
+        CR_CHECK_EQ(t.refs, 0);
+        CR_CHECK(t.cancel_requested);
+    }
+
+    /* More items than the first snapshot buffer holds. */
+    fill_container(fc, 100);
+    fc.removals = 0;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(fc.removals, 100);
+    for (const FakeTask& t : g_tasks) {
+        CR_CHECK_EQ(t.cancels, 1);
+        CR_CHECK_EQ(t.refs, 0);
+    }
+
+    /* Empty container: returns at once. */
+    fill_container(fc, 0);
+    fc.snapshots = 0;
+    fn(&fc);
+    CR_CHECK_EQ(fc.snapshots, 1);
+    CR_CHECK(g_log_text.empty());
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_states() {
+    std::fprintf(stderr, "Q3-1361: finished and already-cancelled items are not cancelled again\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 3);
+    g_tasks[0].finished = true;                     /* finished, still in the map */
+    g_tasks[1].cancel_requested = true;             /* cancel requested elsewhere, completes on its own */
+    g_tasks[1].finish_after_snapshots = 3;
+    g_tasks[2].finish_on_cancel = false;            /* running: only a later snapshot sees it finish */
+    g_tasks[2].finish_after_snapshots = 5;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(g_tasks[0].cancels, 0);
+    CR_CHECK_EQ(g_tasks[1].cancels, 0);
+    CR_CHECK_EQ(g_tasks[2].cancels, 1);
+    CR_CHECK(fc.snapshots >= 5);
+    for (const FakeTask& t : g_tasks) CR_CHECK_EQ(t.refs, 0);
+    g_container = nullptr;
+}
+
+static void register_during_cancel(FakeContainer& fc, FakeTask& t) {
+    if (&t != &g_tasks[0]) return;
+    static FakeTask late;
+    late = FakeTask{};
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    fc.items.push_back(&late);
+}
+
+static void test_Q3_1361_registered_during_drain() {
+    std::fprintf(stderr, "Q3-1361: items registered while draining are cancelled and drained\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 2);
+    fc.on_cancel = &register_during_cancel;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(fc.removals, 3);
+    g_container = nullptr;
+}
+
+static std::thread g_finisher;
+
+static void finish_later(FakeContainer& fc, FakeTask& t) {
+    g_finisher = std::thread([&fc, &t] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        std::lock_guard<std::mutex> lock(fc.mutex);
+        t.finished = true;
+    });
+}
+
+static void test_Q3_1361_async_completion() {
+    std::fprintf(stderr, "Q3-1361: waits for an item that finishes on another thread\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 1);
+    g_tasks[0].finish_on_cancel = false;
+    fc.on_cancel = &finish_later;
+    fn(&fc);
+    CR_CHECK(g_tasks[0].finished);
+    CR_CHECK(fc.items.empty());
+    g_finisher.join();
+    CR_CHECK_EQ(g_tasks[0].cancels, 1);
+    CR_CHECK_EQ(g_tasks[0].refs, 0);
+    g_container = nullptr;
+}
+
+static bool g_mark_in_cancel = false;
+static bool g_mark_other_in_cancel = true;
+static bool g_mark_on_other_thread = true;
+static bool g_nested_inner = false;
+static bool g_nested_outer_after_inner = false;
+static bool g_nested_inner_seen_outer = false;
+static FakeContainer g_other_container;
+static void (*g_inner_drain)(void*) = nullptr;
+static FakeTask g_inner_task;
+
+static void probe_marks(FakeContainer& fc, FakeTask&) {
+    g_mark_in_cancel = ol_cr_noname_thread_is_draining(&fc);
+    g_mark_other_in_cancel = ol_cr_noname_thread_is_draining(&g_other_container);
+    bool other = true;
+    std::thread t([&] { other = ol_cr_noname_thread_is_draining(&fc); });
+    t.join();
+    g_mark_on_other_thread = other;
+}
+
+static void test_Q3_1361_thread_mark() {
+    std::fprintf(stderr, "Q3-1361: per-thread draining mark\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 1);
+    fc.on_cancel = &probe_marks;
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&fc));
+    fn(&fc);
+    CR_CHECK(g_mark_in_cancel);
+    CR_CHECK(!g_mark_other_in_cancel);
+    CR_CHECK(!g_mark_on_other_thread);
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&fc));
+    g_container = nullptr;
+}
+
+static FakeContainer* g_outer = nullptr;
+
+static void nested_cancel(FakeContainer& fc, FakeTask&) {
+    if (g_nested_inner) {
+        g_nested_inner_seen_outer = ol_cr_noname_thread_is_draining(&g_other_container) &&
+                                    ol_cr_noname_thread_is_draining(g_outer);
+        return;
+    }
+    g_outer = &fc;
+    g_nested_inner = true;
+    g_other_container.items.assign(1, &g_inner_task);
+    g_inner_task = FakeTask{};
+    g_container = &g_other_container;
+    g_other_container.on_cancel = &nested_cancel;
+    g_inner_drain(&g_other_container);
+    g_container = &fc;
+    g_nested_outer_after_inner = ol_cr_noname_thread_is_draining(&fc) &&
+                                 !ol_cr_noname_thread_is_draining(&g_other_container);
+}
+
+static void test_Q3_1361_nested() {
+    std::fprintf(stderr, "Q3-1361: nested drains restore the previous mark\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+    g_inner_drain = fn;
+
+    g_nested_inner = false;
+    g_nested_outer_after_inner = false;
+    g_nested_inner_seen_outer = false;
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 1);
+    fc.on_cancel = &nested_cancel;
+    fn(&fc);
+    CR_CHECK(g_nested_inner);
+    CR_CHECK(g_nested_inner_seen_outer);
+    CR_CHECK(g_nested_outer_after_inner);
+    CR_CHECK(g_other_container.items.empty());
+    CR_CHECK(fc.items.empty());
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&fc));
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&g_other_container));
+    g_other_container.on_cancel = nullptr;
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_never_fatal() {
+    std::fprintf(stderr, "Q3-1361: never fatal\n");
+    reset_state();
+    g_log_levels.clear();
+    g_log_text.clear();
+
+    /* Operations unbound: logged, returns, no fatal error. */
+    {
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DrainExport>(1361);
+        CR_CHECK(fn != nullptr);
+        g_fatal_error_calls = 0;
+        int dummy = 0;
+        fn(&dummy);
+        fn(nullptr);
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK(g_log_text.find("core.fn.task_container_snapshot") != std::string::npos);
+    }
+
+    /* An item that throws on cancel is retried until it finishes. */
+    {
+        ol::cr::Bindings bind = make_task_bindings();
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DrainExport>(1361);
+        FakeContainer fc;
+        g_container = &fc;
+        fill_container(fc, 1);
+        g_tasks[0].throw_on_cancel = true;
+        g_tasks[0].finish_on_cancel = false;
+        g_tasks[0].finish_after_snapshots = 3;
+        g_fatal_error_calls = 0;
+        fn(&fc);
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK(fc.items.empty());
+        CR_CHECK_EQ(g_tasks[0].cancels, 1);
+        CR_CHECK_EQ(g_tasks[0].refs, 0);
+        g_container = nullptr;
+    }
+}
+
+static void test_Q3_1361_full_pointer() {
+    std::fprintf(stderr, "Q3-1361: the container is a full 64-bit pointer\n");
+    reset_state();
+    static void* seen = nullptr;
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(+[](void* c, void**, uint32_t) -> uint32_t {
+        seen = c;
+        return 0;
+    }));
+    bind.set_fn("core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove));
+    bind.set_fn("core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim));
+    bind.set_fn("core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel));
+    bind.set_fn("core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished));
+    bind.set_fn("core.fn.task_item_release", reinterpret_cast<void(*)(void)>(&fake_release));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+    void* wide = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(void*) == 8 ? 0x00007F1234567890ull : 0x12345678u));
+    fn(wide);
+    CR_CHECK(seen == wide);
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -1646,6 +2323,20 @@ int main() {
     test_V15_Z08();
     test_V15_Z08_wrong_kind();
     test_V15_Z09();
+    test_Q1_132_plain();
+    test_Q1_132_launcher();
+    test_Q1_132_config();
+    test_Q1_132_unbound();
+    test_Q3_1369();
+    test_Q3_1369_bare_bindings();
+    test_Q3_1361_drain();
+    test_Q3_1361_states();
+    test_Q3_1361_registered_during_drain();
+    test_Q3_1361_async_completion();
+    test_Q3_1361_thread_mark();
+    test_Q3_1361_nested();
+    test_Q3_1361_never_fatal();
+    test_Q3_1361_full_pointer();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

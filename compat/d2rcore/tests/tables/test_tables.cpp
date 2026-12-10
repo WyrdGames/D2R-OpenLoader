@@ -1905,15 +1905,15 @@ static void test_v75_v76() {
 }
 
 static void test_v77_v78() {
-    auto fn = get_exp<uint32_t(uint8_t)>(1200);
+    auto fn = get_exp<bool(uint8_t)>(1200);
 
     // V77: original returns false -> 0
     ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
         "game.fn.LoadNamespacedStringTableSet.original",
         reinterpret_cast<void(*)(void)>(+[](uint8_t) -> bool { return false; }));
     { INTERCEPT_BEGIN()
-        uint32_t r = fn(1);
-        CR_CHECK_EQ(r, (uint32_t)0);
+        bool r = fn(1);
+        CR_CHECK(!r);
       INTERCEPT_EXPECT_OK()
     }
 
@@ -1930,8 +1930,8 @@ static void test_v77_v78() {
     ol_cr_bindings_set_var(bind, "game.var.string_set_alt", &set);
 
     { INTERCEPT_BEGIN()
-        uint32_t r = fn(1);
-        CR_CHECK(r != 0);
+        bool r = fn(1);
+        CR_CHECK(r);
         auto& st = get_store(0);
         CR_CHECK_EQ(st.by_key.size(), (size_t)3);
         auto it = st.by_key.find("d2r:Foo");
@@ -1962,8 +1962,8 @@ static void test_v77_v78() {
     ol_cr_bindings_set_const(bind, "game.field.string_set_node.id", 0);
     g_log.clear();
     { INTERCEPT_BEGIN()
-        uint32_t r = fn(1);
-        CR_CHECK(r != 0);
+        bool r = fn(1);
+        CR_CHECK(r);
         CR_CHECK(get_store(0).by_key.empty());
       INTERCEPT_EXPECT_OK()
     }
@@ -1976,8 +1976,8 @@ static void test_v77_v78() {
     g_tcs.RebuildStringStore = []() -> uint32_t { ++v94_rebuilds; return 5; };
     g_log.clear();
     { INTERCEPT_BEGIN()
-        uint32_t r = fn(0);
-        CR_CHECK_EQ(r, (uint32_t)5);
+        bool r = fn(0);
+        CR_CHECK(r);
         CR_CHECK_EQ(v94_rebuilds, 1);
         CR_CHECK(get_store(0).by_key.empty());
       INTERCEPT_EXPECT_OK()
