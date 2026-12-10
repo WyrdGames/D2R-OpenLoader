@@ -4017,6 +4017,135 @@ static void test_export_count() {
 
 } /* anonymous namespace */
 
+/* ── Ordinal 1106: set and unique item rows ──────────────────────────── */
+
+#if defined(_MSC_VER)
+extern "C" const void* ol_cr_noname_1106_call_with_rdi(void* entry, uint32_t data_ctx, uint32_t id, void* item);
+#endif
+
+namespace item_rows {
+
+constexpr size_t kSetRowSize = 0x30;
+constexpr size_t kUniqueRowSize = 0x24;
+constexpr intptr_t kQualitySet = 5;
+constexpr intptr_t kQualityUnique = 7;
+
+struct FakeItem {
+    void* data;
+};
+
+struct World {
+    std::vector<uint8_t> tables = std::vector<uint8_t>(0x40);
+    std::vector<uint8_t> set_rows = std::vector<uint8_t>(4 * kSetRowSize);
+    std::vector<uint8_t> unique_rows = std::vector<uint8_t>(3 * kUniqueRowSize);
+    int32_t quality_data[2] = {0, 0};
+    FakeItem item{quality_data};
+    int last_ctx = -1;
+};
+
+World* g_world = nullptr;
+
+static void* fake_get_data_tables(uint8_t ctx) {
+    g_world->last_ctx = ctx;
+    return g_world->tables.data();
+}
+
+static void* fake_item_get_data(void* item) {
+    return static_cast<FakeItem*>(item)->data;
+}
+
+static void setup(World& w) {
+    const uint64_t set_count = 4, unique_count = 3;
+    void* set_base = w.set_rows.data();
+    void* unique_base = w.unique_rows.data();
+    std::memcpy(w.tables.data() + 0x08, &set_base, sizeof(set_base));
+    std::memcpy(w.tables.data() + 0x10, &set_count, sizeof(set_count));
+    std::memcpy(w.tables.data() + 0x18, &unique_base, sizeof(unique_base));
+    std::memcpy(w.tables.data() + 0x20, &unique_count, sizeof(unique_count));
+    g_world = &w;
+}
+
+static ol::cr::Bindings make_bindings(bool with_tables) {
+    ol::cr::Bindings b = ::make_bindings();
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    b.set_const("game.const.item_quality_set", kQualitySet);
+    b.set_const("game.const.item_quality_unique", kQualityUnique);
+    if (!with_tables) return b;
+    b.set_const("game.const.setitems_row_size", static_cast<intptr_t>(kSetRowSize));
+    b.set_const("game.const.uniqueitems_row_size", static_cast<intptr_t>(kUniqueRowSize));
+    b.set_field("game.field.item_data.quality", 0);
+    b.set_field("game.field.data_tables.setitems_rows", 0x08);
+    b.set_field("game.field.data_tables.setitems_count", 0x10);
+    b.set_field("game.field.data_tables.uniqueitems_rows", 0x18);
+    b.set_field("game.field.data_tables.uniqueitems_count", 0x20);
+    b.set_fn("game.fn.get_data_tables", reinterpret_cast<void(*)(void)>(&fake_get_data_tables));
+    b.set_fn("game.fn.item_get_data", reinterpret_cast<void(*)(void)>(&fake_item_get_data));
+    return b;
+}
+
+/* On the Windows target the item reaches the entry only through rdi, as at the game's call site. */
+static const void* call(ol::cr::ExportTable& exports, uint32_t ctx, uint32_t id, void* item) {
+#if defined(_MSC_VER)
+    auto* entry = exports.find_by_ordinal<void(void)>(1106);
+    CR_CHECK(entry != nullptr);
+    return ol_cr_noname_1106_call_with_rdi(reinterpret_cast<void*>(entry), ctx, id, item);
+#else
+    auto* fn = exports.find_by_ordinal<const void*(uint32_t, uint32_t, void*)>(1106);
+    CR_CHECK(fn != nullptr);
+    return fn(ctx, id, item);
+#endif
+}
+
+} /* namespace item_rows */
+
+static void test_1106_item_rows() {
+    std::fprintf(stderr, "1106: set and unique item rows\n");
+    reset_state();
+    reset_factory_state();
+    item_rows::World w;
+    item_rows::setup(w);
+    ol::cr::Bindings bind = item_rows::make_bindings(true);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(exports.find_by_name<void(void)>("ItemQualityRecord") ==
+             exports.find_by_ordinal<void(void)>(1106));
+
+    w.quality_data[0] = static_cast<int32_t>(item_rows::kQualitySet);
+    CR_CHECK(item_rows::call(exports, 3, 2, &w.item) == w.set_rows.data() + 2 * item_rows::kSetRowSize);
+    CR_CHECK_EQ(w.last_ctx, 3);
+    CR_CHECK(item_rows::call(exports, 0, 0, &w.item) == w.set_rows.data());
+    CR_CHECK(item_rows::call(exports, 0, 3, &w.item) == w.set_rows.data() + 3 * item_rows::kSetRowSize);
+    CR_CHECK(item_rows::call(exports, 0, 4, &w.item) == nullptr);
+
+    w.quality_data[0] = static_cast<int32_t>(item_rows::kQualityUnique);
+    CR_CHECK(item_rows::call(exports, 1, 2, &w.item) == w.unique_rows.data() + 2 * item_rows::kUniqueRowSize);
+    CR_CHECK_EQ(w.last_ctx, 1);
+    CR_CHECK(item_rows::call(exports, 0, 3, &w.item) == nullptr);
+
+    /* Ids at or above 0x10000, a missing item and any other quality have no row. */
+    CR_CHECK(item_rows::call(exports, 0, 0x10000, &w.item) == nullptr);
+    CR_CHECK(item_rows::call(exports, 0, 1, nullptr) == nullptr);
+    w.quality_data[0] = 2;
+    CR_CHECK(item_rows::call(exports, 0, 1, &w.item) == nullptr);
+    CR_CHECK(g_log_text.empty());
+    item_rows::g_world = nullptr;
+}
+
+static void test_1106_item_rows_unbound() {
+    std::fprintf(stderr, "1106: unbound bindings\n");
+    reset_state();
+    reset_factory_state();
+    item_rows::World w;
+    item_rows::setup(w);
+    w.quality_data[0] = static_cast<int32_t>(item_rows::kQualitySet);
+    ol::cr::Bindings bind = item_rows::make_bindings(false);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(item_rows::call(exports, 0, 1, &w.item) == nullptr);
+    CR_CHECK(g_log_text.find("ItemQualityRecord: game.field.item_data.quality is unbound") != std::string::npos);
+    item_rows::g_world = nullptr;
+}
+
 /* ── 191: client-to-server packet hand-off ───────────────────────────── */
 
 struct ClientMessageCall {
@@ -4373,6 +4502,8 @@ int main() {
     test_Q6_inventory_grid_unbound();
 
     test_1135_forwards_all_arguments();
+    test_1106_item_rows();
+    test_1106_item_rows_unbound();
     test_191_forwards_and_returns();
     test_191_plugin_channel_guard();
     test_191_unbound();

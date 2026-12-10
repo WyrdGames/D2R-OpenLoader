@@ -1106,6 +1106,8 @@ void test_read_family() {
         CR_CHECK(fn != nullptr);
         if (fn) CR_CHECK_EQ(fn(&u, 7, 5), 1);
         CR_CHECK_EQ(ex<ReadEffFn>(1282)(0, &sl, 7, 5), 1);
+        /* 1281 takes three arguments and always reads layer 0, whatever r9 holds */
+        CR_CHECK_EQ(ex<ReadEffFn>(1281)(0, &sl, 7, 5), 320);
     }
     /* R2 */ {
         reset_test_state();
