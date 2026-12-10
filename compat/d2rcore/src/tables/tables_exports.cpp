@@ -800,12 +800,10 @@ static void* Exp_ResizeCubeRows(void* h, const size_t* n) {
     static constexpr const char* kRows = "game.field.cube_rows_holder.rows";
     if (!ol_cr_bindings_is_bound(g_bind, kRows, OL_CR_BIND_FIELD)) {
         TableFatal("cubemain", kNoRow, "cube rows vector is not bound");
-        return nullptr;
     }
     void* v = h ? fr<void*>(h, bfld(kRows)) : nullptr;
     if (!v) {
         TableFatal("cubemain", kNoRow, "cube rows vector is missing");
-        return nullptr;
     }
     auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
     VecResize(v, static_cast<int64_t>(*n), es);
