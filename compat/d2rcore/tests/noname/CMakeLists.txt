@@ -67,3 +67,25 @@ else()
 endif()
 
 add_test(NAME ol_cr_session_tests COMMAND ol_cr_session_tests)
+
+add_executable(ol_cr_q7_tests
+  test_q7.cpp
+)
+
+find_package(Threads REQUIRED)
+target_link_libraries(ol_cr_q7_tests PRIVATE ol_cr_noname ol_cr_seam Threads::Threads)
+
+target_include_directories(ol_cr_q7_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+)
+
+target_compile_features(ol_cr_q7_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+  target_compile_options(ol_cr_q7_tests PRIVATE /W4 /WX)
+else()
+  target_compile_options(ol_cr_q7_tests PRIVATE -Wall -Wextra -Wshadow -Werror -pedantic)
+endif()
+
+add_test(NAME ol_cr_q7_tests COMMAND ol_cr_q7_tests)

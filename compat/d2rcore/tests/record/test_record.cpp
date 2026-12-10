@@ -69,7 +69,7 @@ std::filesystem::path temp_file(const char *name) {
 using PlaceBorderFn = bool (*)(uint8_t, void *, void *, void *);
 using LoadLevelsFn = void (*)(uint8_t);
 using IsCharmUsableFn = int32_t (*)(void *, void *);
-using DrawLabelFn = void (*)(void *);
+using PlaceholderFn = void (*)(void);
 // Table checks stop startup with this exit code (tables_internal.h).
 constexpr int kTableCheckExitCode = 211;
 const char *const kLevelsUnavailable =
@@ -128,13 +128,13 @@ void test_record_mode(ol::cr::ExportTable &off) {
     // Checks that can stop the run are guarded only in record mode; other exports are unchanged.
     CR_CHECK(on.find_by_ordinal<void()>(1355) != off.find_by_ordinal<void()>(1355));
     CR_CHECK(on.find_by_ordinal<void()>(1162) != off.find_by_ordinal<void()>(1162));
-    CR_CHECK(on.find_by_ordinal<void()>(112) == off.find_by_ordinal<void()>(112));
+    CR_CHECK(on.find_by_ordinal<void()>(124) == off.find_by_ordinal<void()>(124));
 
-    auto draw = on.find_by_ordinal<std::remove_pointer_t<DrawLabelFn>>(112);
-    draw(nullptr);
-    draw(nullptr);
-    draw(nullptr);
-    CR_CHECK(find_row(read_rows(path), 112, "placeholder", "") != nullptr);
+    auto placeholder = on.find_by_ordinal<std::remove_pointer_t<PlaceholderFn>>(124);
+    placeholder();
+    placeholder();
+    placeholder();
+    CR_CHECK(find_row(read_rows(path), 124, "placeholder", "") != nullptr);
 
     auto charm = on.find_by_ordinal<std::remove_pointer_t<IsCharmUsableFn>>(1054);
     CR_CHECK_EQ(charm(nullptr, nullptr), 0);
@@ -172,7 +172,7 @@ void test_record_mode(ol::cr::ExportTable &off) {
     const Row *req = find_row(rows, 0, "required", "game.fn.platform_factory");
     CR_CHECK(req && req->count == 1);
 
-    const Row *label = find_row(rows, 112, "placeholder", "");
+    const Row *label = find_row(rows, 124, "placeholder", "");
     CR_CHECK(label && label->count == 3);
     CR_CHECK(caller_in_test(label));
 
