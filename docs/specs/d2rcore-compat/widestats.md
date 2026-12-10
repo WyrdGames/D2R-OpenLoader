@@ -401,7 +401,7 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 | `TimedStatEffect` | `game.field.TimedStatEffect.unit`, `.source`, `.stateId`, `.skillId`, `.level`, `.duration`, `.statCount`, `.statIdAt(i)`, `.statValAt(i)` |
 | `Visitor` | game interface; dispatch through `game.fn.VisitorVisit` |
 | Cooldown report vector | game object; records appended via `game.fn.PushCooldownReport` |
-| `StatRenderOut` | `game.field.StatRenderOut.done(out)` |
+| `StatRenderOut` | 16-byte optional count `game.field.StatRenderOut.count(out)` (u64) and `game.field.StatRenderOut.done(out)` (u8 "present"); size `game.const.StatRenderOutSize` |
 
 **Thread-local state (D2RLoader-owned):**
 
@@ -973,7 +973,7 @@ The stat-204 encoding: `layer = (skillId << shift) | level`, using the charge la
 | 1328 | ConsumeWideSkillResource | `(Game* g, Unit* unit, i32 skillId, i32 level)` → bool | §9.5. Null g → false. |
 | 1329 | ClearWideDepletedItemSkill | `(Unit* unit)` → void | §9.5 |
 | 1332 | RefillWideItemCharges | `(Game* g, Unit* unit, Unit* item)` → bool | §9.6. Null g → false. |
-| 1341 | RenderWideItemStatList | `ItemStatRenderFn` (matches the game's render-callback shape; item is argument 5, output is argument 9) | Null item → write the byte `game.field.StatRenderOut.done(out) = 0` when out is non-null, and return. **The render path is not implemented:** with an item the export does nothing, so no stat list is drawn. D2RCore formats each wide-stat entry of the item into the output with its own renderer. |
+| 1341 | RenderWideItemStatList | `(u8 dataCtx, char* text, i32 capacity, Unit* unit, StatList* statList, i32 lineMode, i32* emitted, const PropertyRecord* props, StatRenderOut* out, u8 bullet)` → void | §9.7. Null `statList` → write the byte `game.field.StatRenderOut.done(out) = 0` when out is non-null, and return. Otherwise render every wide stat entry of the list as text lines through the game's own formatters. |
 
 Shared rules for §9:
 - **Charge split.** `shift = game.fn.ChargeLayerShift(dataCtx)`, `mask = game.fn.ChargeLayerMask(dataCtx)`; valid only when shift ∈ 1..8 and `mask == 2^shift − 1`. Every export that needs it returns its failure value on an invalid split.
@@ -1061,6 +1061,41 @@ As §9.2 steps 1–2 and 5, with these differences:
 | C17 | property {param 10, min 5}, set-mode flag 0, statId < row count, valShift 3 | AssignWideTriggeredProperty | chance = 5; value = 5 << 3 = 40; AddWideListStat(list, statId, 40, layer); returns 5 |
 | C18 | item with stat report "str 10\nlife 50"; buf = "prefix\\0padding", size 30 | AppendWideItemStatReport | buf = "prefix\\0str 10\\nlife 50\\0"; returns true |
 | C19 | null buf | AppendWideItemStatReport | false |
+
+### 9.7 Item stat line renderer
+
+The export replaces the game's item stat-line routine so that the wide stat entries of the list, not the game's own per-stat collection, supply the values. Everything after a value is found (property matching, formatting, separators) is the game's own logic, called in the game's own order. The renderer is one function with nested loops; it does not recurse and none of its callees call back into it.
+
+**Arguments.** `dataCtx` selects the data tables. `text` and `capacity` are the output buffer and its size. `unit` is the item; `statList` is its stat list. `lineMode` nonzero gives every line a trailing newline token; zero joins lines with separators. `emitted` points at a flag that is read and set to 1 once a line has been written. `props` is an optional array of property records, and `out` holds how many records it has (`count`, valid when `done` is set). `bullet` prefixes each line with the bullet token.
+
+**Bindings used.** `game.fn.get_data_tables`, `game.fn.ItemStatCostRow`, `game.fn.ItemPropertyRangeCollect(unit, statList, rangeTable, props, optCount)`, `game.fn.LookupStringByName(&{ptr, len})`, `game.fn.StringAppendBounded(dst, cap, src)`, `game.fn.PropertyAssignsStat(dataCtx, propId, statId)`, `game.fn.PropertyFunction(dataCtx, propId)`, `game.fn.FormatGroupedRangeLine(rangeTable, statId, text, cap, bullet)`, `game.fn.FormatStatPairLine(unit, statList, statId, layer, a, b, line, kind)`, `game.fn.ScaleStatDisplayValue(unit, statId, value, row, opt, 0)`, `game.fn.StatGroupCheck(unit, statList, statId, scaled, row, &last)`, `game.fn.FormatStatLine(unit, row, scaled, layer, grouped, line, kind)`. Fields: `StatList.statVector`, `StatList.extendedStatVector` (each `{entry*, i64 count, i64 capacity}`), `data_tables.stat_order`, `.stat_order_count`, `.itemstatcost_count`, `.layer_shift_word`, `StatPropertyRecord.id/.match/.min/.max`, `StatRenderOut.count/.done`. Constants: `StatRenderOutSize`, `StatRangeTableSize`, `StatPropertyRecordSize`. The stat reads use §3 `read_with_fmin` (base values). When any function, field size or constant above is not bound, the export draws nothing.
+
+**Algorithm.**
+1. `out` null: return. Copy the 16-byte `out` to a local `optCopy`; `hasProps = props != null && optCopy.done`; then **clear `out.done`**. This happens before any other check, so the caller always sees the byte cleared.
+2. Return (no output) when `unit`, `statList`, `text` or `emitted` is null, or `capacity ≤ 0`. `tables = get_data_tables(dataCtx)`; null: return.
+3. `ItemPropertyRangeCollect(unit, statList, rangeTable, props, &optCopy)` with a zeroed range table. Its table is opaque here; it is handed back to the grouped-range hook.
+4. Look up, in this order, the strings `newline`, `KeyComma` and `space`; when `bullet` is set also `ChroniclePropertyGroupListBullet` (otherwise the bullet token is empty). A missing string is empty.
+5. `span = statList.flags has StatListFlagExtended ? extendedStatVector : statVector`. Walk the data tables' stat order list (i16 ids). A zero count returns here. Skip an id that is negative or `≥ itemstatcost_count`. Find the first span entry with key `≥ id << 32` (an empty or negative-count span finds nothing) and visit entries while `(u16)(key >> 32) == id`. For each entry, `layer = (u32)key`, `value` = the entry's i32; skip `value == 0`.
+6. **Match.** `!hasProps`: `a = b = 0`, `kind = 4`, found. `hasProps` with a zero record count: not found. Otherwise `shifted = (i32)layer >> (layer_shift_word & 31)`, and the records are scanned in order; a record is skipped when its `id > 32767`, when `PropertyAssignsStat` is false, or when `PropertyFunction` is negative. With `k` the function: `k == 6` needs `match == shifted`, and gives `a = b = 0` when `max != 0`, else `a = min, b = max`; `k == 5` needs `match == (i32)layer` and gives `a = min, b = max`; `k` in 2..4 gives `a = b = 0`; any other `k` gives `a = min, b = max`. The first record that matches ends the scan (found, `kind = k`).
+7. **Grouped-range hook.** For every entry that passed step 5 (found or not) call `FormatGroupedRangeLine(rangeTable, id, text, capacity, bullet)`. A nonzero result, or not found: next entry.
+8. **Format.** Zero a 256-byte line. If `a != b`: `FormatStatPairLine(.., a, b, line, kind)`. If that did not format and `kind == 1`: `FormatStatPairLine(.., value, value, line, 1)`. If still unformatted: when `a != b` next entry; else `row = ItemStatCostRow(dataCtx, id)` (null: next entry), `scaled = ScaleStatDisplayValue(unit, id, value, row, &zeroQword, 0)`, `last = 1`, `grouped = StatGroupCheck(unit, statList, id, scaled, row, &last)`; `grouped != 0 && last == 0` is skipped (a later group member prints it); `FormatStatLine(unit, row, scaled, layer, grouped != 0, line, kind)` must return nonzero.
+9. **Folded damage.** Stat 24 is skipped when the base value of stat 22 is nonzero, and stat 23 when the base value of stat 21 is nonzero.
+10. **Emit.** `lineMode`: append the newline token to `line`. Otherwise, when `*emitted != 0`, append the comma and then the space token to `text`. With `bullet`, append the bullet token to `text`. Set `*emitted = 1` and append `line` to `text`. Text appends use the caller's `capacity`; the line append uses 256.
+
+**Test vectors** (the render tests, `test_render.cpp`; every game function is a fake that logs its arguments, so each vector checks call order and arguments)
+
+| ID | Setup | Expected |
+|---|---|---|
+| P1–P7 | one plain stat; inline, joined, line mode, bullet, missing bullet string, small capacity, data selector 200 | exact call order of §9.7 steps 3–10, separators and token order, capacity and data selector forwarded to every call |
+| M1–M2 | records given but `done` clear or no array; records enabled with zero count | plain path; not found (grouped hook only) |
+| M3–M8 | kinds 5 (match and mismatch), 6 (hit, `max != 0`, top-bit layer, shift mask), 2..4, 0/1/7/9, equal range ends | arguments to the pair formatter and the plain path as in step 6 |
+| M9 | kind 1: retry succeeds; equal ends with retry failing; unequal ends with both failing; first attempt succeeding | step 8 attempts, in order, with no extra calls |
+| M10 | records with an id past `0x7fff`, a non-assigning id, a negative kind, a layer mismatch, then a match | the scan order of step 6; records after the match are not consulted |
+| F1–F4 | grouped-range hook handles a stat; group check (flag and deferral); missing row; failing line; stats 23/24 with and without the primary stat | steps 7–9 |
+| W1 | one stat over layers `0`, `2` (value 0), 2147483649 (value `INT32_MIN`), 4294967295 | zero skipped; layers and values pass through as unsigned/32-bit |
+| W2 | order list with `-1`, `-32768`, count, count + 1, count − 1 | ids outside `0 ≤ id < count` skipped without a call |
+| W3–W6 | extended flag; empty and negative-count span; a stat in the middle of 39; zero order count | second vector only with the flag; nothing found; search finds the run; return after the token lookups |
+| G1–G4 | null unit, list, text, emitted, capacity 0 and −4; null tables; null out; a missing or oversized binding | `out.done` cleared and its neighbours unchanged (null out excepted); no callee runs, except the table lookup; nothing drawn |
 
 ## 10. Wire formats (9 exports)
 
