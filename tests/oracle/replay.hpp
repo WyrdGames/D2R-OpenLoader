@@ -48,6 +48,13 @@ struct OrdinalRule {
     // Names the fake data this ordinal's answer comes from when the core cached its binding at registration, where the per-call
     // lookup tag of the fake game cannot see it. The verdict then reads fake_agrees or fake_differs.
     const char *fake_data = nullptr;
+    // Arg k (0 or more) that, when zero, ends the call before it reads any other pointer argument: those need no dump.
+    int null_guard = -1;
+    // The call's answer depends on state a recorded success of a `prepares_game` call left. When the replay could not reproduce
+    // that success, an agreement of this call may be an early failure of a path the recording never took.
+    bool needs_prepared_game = false;
+    // A recorded success of this call leaves the game prepared for the `needs_prepared_game` calls after it.
+    bool prepares_game = false;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);
@@ -139,6 +146,10 @@ public:
     // The verdict of a call that cannot or must not run (forwarder, no export, unreplayable ordinal, malformed ret), else nothing.
     std::optional<Outcome> preflight(const Call &c) const;
 
+    // preflight, and a call it settled is remembered when it was a recorded success of a game-preparing ordinal that the replay
+    // therefore never ran: later calls that depend on that preparation cannot be judged on an early failure agreeing.
+    std::optional<Outcome> settle(const Call &c);
+
     // Replays one call; a crash inside the core ends the process (the runner isolates it).
     Outcome step(const Call &c, RawPointers *raw);
 
@@ -160,6 +171,7 @@ private:
         std::array<bool, kArgSlots> in_shadow{};
         std::string blocked;
     };
+    Outcome step_call(const Call &c, RawPointers *raw);
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v);
     std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
@@ -181,6 +193,7 @@ private:
     std::unordered_map<uint64_t, uint64_t> ours_to_rec_;
     uint64_t opaque_base_ = 0;
     size_t opaque_used_ = 0;
+    bool prepare_unreplayed_ = false;
 };
 
 std::string hex(uint64_t v);

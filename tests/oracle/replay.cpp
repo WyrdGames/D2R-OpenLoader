@@ -44,9 +44,12 @@ constexpr OrdinalRule kRules[] = {
     {1369, 'v', nullptr},
     // Both return a bool in AL with noise above it (handoff.md, sections 2.1 and 2.2), so only AL is compared. Their success paths
     // need what the harness lacks; a recorded failure (a null image, or InitializeGame before PrepareGame) is replayed.
-    {2040, 'b', nullptr, nullptr, 0, "recorded true: the success path needs a prepared core, and PrepareGame cannot run here"},
+    {2040, 'b', nullptr, nullptr, 0, "recorded true: the success path needs a prepared core, and PrepareGame cannot run here", nullptr,
+     -1, true},
+    // PrepareGame rejects a null image first (handoff.md, section 2.2), before it reads the path or anything else.
     {2042, 'b', nullptr, nullptr, 0,
-     "recorded true: the success path takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks"},
+     "recorded true: the success path takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks",
+     nullptr, 0, false, true},
 };
 
 // The packet decoders of the widestats spec (docs/specs/d2rcore-compat/widestats.md, section 10): 1333 reads the length at
@@ -87,8 +90,11 @@ std::optional<uint64_t> sized_arg_value(const Call &c, const Proto &proto, int a
     }
 }
 
-// True when the call is told to read none of the pointer argument `arg`: its size argument is 0, so the buffer needs no dump.
+// True when the call reads none of the pointer argument `arg`: it returns on a null guard argument first, or its size argument is 0.
 bool pointer_unread(const Call &c, const Proto *proto, int arg) {
+    if (const OrdinalRule *rule = ordinal_rule(c.ord); rule && rule->null_guard >= 0 && rule->null_guard != arg &&
+                                                      c.a[static_cast<size_t>(rule->null_guard)] == 0)
+        return true;
     const SizedBuffer *sized = proto ? sized_buffer(c.ord, arg) : nullptr;
     if (!sized) return false;
     const std::optional<uint64_t> size = sized_arg_value(c, *proto, sized->size);
@@ -428,17 +434,41 @@ std::optional<Outcome> Engine::preflight(const Call &c) const {
     return std::nullopt;
 }
 
+std::optional<Outcome> Engine::settle(const Call &c) {
+    auto pre = preflight(c);
+    // A call that returned (no unwind) with a success, or whose return record is malformed (success unknown), prepared the game.
+    if (pre) {
+        const OrdinalRule *rule = ordinal_rule(c.ord);
+        if (rule && rule->prepares_game && c.unwind.empty() && (!c.ret_error.empty() || (c.has_ret && (c.rax & 0xff) != 0)))
+            prepare_unreplayed_ = true;
+    }
+    return pre;
+}
+
 const std::string *Engine::registration_miss(uint32_t ord) const {
     auto it = registration_misses_.find(ord);
     return it == registration_misses_.end() ? nullptr : &it->second;
 }
 
 Outcome Engine::step(const Call &c, RawPointers *raw) {
+    Outcome o = step_call(c, raw);
+    const OrdinalRule *rule = ordinal_rule(c.ord);
+    // Only an agreement is in doubt: a difference is real whatever state the replay lacks.
+    if (!rule || !rule->needs_prepared_game || !prepare_unreplayed_ || (o.status != kMatch && o.status != kFakeAgrees)) return o;
+    std::string detail = "needs_game_registration: the recording had a PrepareGame success the replay cannot reproduce, so this call ran"
+                         " an unprepared core (then " + std::string(o.status);
+    if (!o.detail.empty()) detail += ": " + o.detail;
+    o.status = kNeedsGameRegistration;
+    o.detail = detail + ")";
+    return o;
+}
+
+Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     auto out = [&](std::string_view status, std::string detail) {
         return Outcome{status, with_context(c, std::move(detail))};
     };
 
-    if (auto pre = preflight(c)) return *pre;
+    if (auto pre = settle(c)) return *pre;
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
     const OrdinalRule *rule = ordinal_rule(c.ord);
     const Proto *proto = protos_.find(c.ord);

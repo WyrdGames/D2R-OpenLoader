@@ -145,7 +145,10 @@ header marks `exec:false` are never listed as never called.
   reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
   inputs the spec does not name. 2042 (PrepareGame) and 2040 (InitializeGame) are unreplayable only when the recording says they succeeded: the success
   path takes the game's mapped image and needs the host's static TLS block (2042), or a core PrepareGame prepared (2040), and
-  neither exists here. A recorded failure (2042 rejecting a null image, 2040 before PrepareGame) is replayed. Both return a bool
+  neither exists here. A recorded failure (2042 rejecting a null image, 2040 before PrepareGame) is replayed. A null image ends 2042 before it
+  reads anything else, so its other pointer arguments (the path) need no dump. Once a recorded 2042 success has been skipped, every later
+  2040 that agrees with its recording is `needs_game_registration` (`the recording had a PrepareGame success the replay cannot reproduce`):
+  the unprepared replay fails early, which says nothing about the path the recording took. A disagreement stays a `differ`. Both return a bool
   in AL with noise above it, so only AL is compared. 1106 and 1342 are register-adapter stubs too, but their sections give
   them ordinary arguments, so they are replayed.
 - **Byte buffers typed as strings**: the signature table calls a `const uint8_t *` packet a string, and the shim dumps a

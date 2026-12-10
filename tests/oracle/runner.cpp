@@ -221,7 +221,7 @@ struct Chain {
             if (i > begin && (i - begin) % opt.batch == 0) return i;
             if (skip.count(i)) continue;
             const Call &c = trace.calls[i];
-            if (auto pre = engine.preflight(c)) {
+            if (auto pre = engine.settle(c)) {
                 emit(i, *pre);
                 continue;
             }

@@ -36,6 +36,13 @@ int g_run = 0;
         }                                                                          \
     } while (0)
 
+std::string read_all(const std::string &path) {
+    std::ifstream f(path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
 uint64_t bits_of(float f) {
     uint32_t b;
     std::memcpy(&b, &f, sizeof b);
@@ -601,6 +608,119 @@ void test_prepare_game_rules() {
     ol_cr_export_table_destroy(noisy);
 }
 
+// PrepareGame (2042) rejects a null image before it reads anything else, so a recorded failure with a null image replays even when
+// its path argument has no dump. InitializeGame (2040) after a PrepareGame success that the replay could not reproduce runs an
+// unprepared core: an agreement is then an early failure of a path the recording never took, and stays out of the strict match.
+void test_prepare_game_state() {
+    oracle::Protos protos;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "2040":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},"args":[]},
+      "2042":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},
+              "args":[{"kind":"ptr","type":"void *"},{"kind":"int","size":8,"type":"uint64_t"},
+                      {"kind":"wstr","type":"const wchar_t *","const":true,"elem":2,"max":512},
+                      {"kind":"int","size":4,"type":"uint32_t"}]}}})J";
+    std::string why;
+    CHECK(protos.load_sigtable_text(table, &why));
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 2040, "InitializeGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+    ol_cr_export_table_register(t, 2042, "PrepareGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+    auto prepare = [&](uint64_t seq, uint64_t image, uint64_t path, uint64_t rax) {
+        oracle::Call c = plain_call(seq, 2042, rax);
+        c.a[0] = image;
+        c.a[1] = image ? 0x1000000 : 0;
+        c.a[2] = path;
+        c.a[3] = image ? 0x1234 : 0;
+        return c;
+    };
+    {
+        // The recorded failure with a null image: the path pointer has no dump and is never read.
+        oracle::Engine e(t, {}, protos);
+        g_gate_runs = 0;
+        oracle::Outcome o = e.step(prepare(1, 0, 0x7f0000200000ULL, 0), nullptr);
+        CHECK(o.status == oracle::kMatch && g_gate_runs == 1);
+        // With an image, the pointers are read: no dump means no verdict.
+        o = e.step(prepare(2, 0x7f0000100000ULL, 0x7f0000200000ULL, 0), nullptr);
+        CHECK(o.status == oracle::kUnreplayable && o.detail.find("no dump") != std::string::npos && g_gate_runs == 1);
+        // A null image that the recording says succeeded is a malformed or foreign record, and stays unreplayable as before.
+        o = e.step(prepare(3, 0, 0x7f0000200000ULL, 1), nullptr);
+        CHECK(o.status == oracle::kUnreplayable && g_gate_runs == 1);
+    }
+    {
+        // InitializeGame before any PrepareGame success: the unprepared core is what the recording had; strict match.
+        oracle::Engine e(t, {}, protos);
+        g_gate_runs = 0;
+        CHECK(e.step(plain_call(1, 2040, 0), nullptr).status == oracle::kMatch);
+        // A PrepareGame failure does not prepare anything either.
+        CHECK(e.step(prepare(2, 0, 0, 0), nullptr).status == oracle::kMatch);
+        CHECK(e.step(plain_call(3, 2040, 0), nullptr).status == oracle::kMatch);
+        CHECK(g_gate_runs == 3);
+    }
+    {
+        // After a recorded PrepareGame success the replay never ran, a failing InitializeGame that the unprepared replay agrees with
+        // is not evidence, and a disagreement still is.
+        oracle::Engine e(t, {}, protos);
+        g_gate_runs = 0;
+        CHECK(e.step(plain_call(1, 2040, 0), nullptr).status == oracle::kMatch);
+        CHECK(e.step(prepare(2, 0x7f0000100000ULL, 0x7f0000200000ULL, 1), nullptr).status == oracle::kUnreplayable);
+        const int before = g_gate_runs;
+        oracle::Outcome o = e.step(plain_call(3, 2040, 0), nullptr);
+        CHECK(o.status == oracle::kNeedsGameRegistration && g_gate_runs == before + 1);
+        CHECK(o.detail.find("PrepareGame success") != std::string::npos && o.detail.find("then match") != std::string::npos);
+        // A recorded success of InitializeGame was and is unreplayable.
+        CHECK(e.step(plain_call(4, 2040, 1), nullptr).status == oracle::kUnreplayable);
+    }
+    {
+        // A disagreement is real whatever state the replay lacks: the core returned true where the recording had false.
+        ol_cr_export_table_t *loud = ol_cr_export_table_create();
+        ol_cr_export_table_register(loud, 2040, "InitializeGame", reinterpret_cast<void (*)(void)>(&returns_noise_true));
+        ol_cr_export_table_register(loud, 2042, "PrepareGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+        oracle::Engine e(loud, {}, protos);
+        CHECK(e.step(prepare(1, 0x7f0000100000ULL, 0x7f0000200000ULL, 1), nullptr).status == oracle::kUnreplayable);
+        CHECK(e.step(plain_call(2, 2040, 0), nullptr).status == oracle::kDiffer);
+        ol_cr_export_table_destroy(loud);
+    }
+    {
+        // A malformed return record of PrepareGame leaves its success unknown: later calls are excluded too.
+        oracle::Engine e(t, {}, protos);
+        oracle::Call bad = prepare(1, 0x7f0000100000ULL, 0x7f0000200000ULL, 0);
+        bad.ret_error = "ret record has a missing or malformed rax";
+        CHECK(e.step(bad, nullptr).status == oracle::kUnreplayable);
+        CHECK(e.step(plain_call(2, 2040, 0), nullptr).status == oracle::kNeedsGameRegistration);
+    }
+    ol_cr_export_table_destroy(t);
+
+    // The runner settles calls the same way: the verdict of 2040 follows the PrepareGame success skipped before it.
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_prep_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    ol_cr_export_table_t *rt = ol_cr_export_table_create();
+    ol_cr_export_table_register(rt, 2040, "InitializeGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+    ol_cr_export_table_register(rt, 2042, "PrepareGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+    oracle::Engine re(rt, {}, protos);
+    oracle::Trace trace;
+    trace.calls.push_back(plain_call(1, 2040, 0));
+    trace.calls.push_back(prepare(2, 0x7f0000100000ULL, 0x7f0000200000ULL, 1));
+    trace.calls.push_back(plain_call(3, 2040, 0));
+    for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    opt.batch = 2;
+    std::string error;
+    CHECK(oracle::run_isolated(trace, re, opt, &error));
+    const std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    CHECK(line_of(1).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(3).find("\"status\":\"needs_game_registration\"") != std::string::npos);
+    ol_cr_export_table_destroy(rt);
+    fs::remove_all(dir);
+}
+
 // A uint8_t buffer the table calls a string is dumped up to its first NUL; a call that depends on the rest is not judged.
 void test_byte_string_arg() {
     oracle::Protos t;
@@ -837,12 +957,6 @@ uint64_t faults_when_run() {
     std::abort();
 }
 
-std::string read_all(const std::string &path) {
-    std::ifstream f(path);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
-}
 
 uint64_t reads_arg0(uint64_t p) { return *reinterpret_cast<volatile uint64_t *>(p + 8); }
 
@@ -1338,6 +1452,7 @@ int main() {
     test_exact_unless_pointer();
     test_unreplayable_ordinal();
     test_prepare_game_rules();
+    test_prepare_game_state();
     test_malformed_registers();
     test_byte_string_arg();
     test_sized_buffer();
