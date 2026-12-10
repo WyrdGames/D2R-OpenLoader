@@ -18,16 +18,36 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <initializer_list>
 #include <type_traits>
 #include <new>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+/* Draining mark shared by 1361 and 1362; defined with the other exported C entries below. */
+extern "C" bool ol_cr_noname_thread_is_draining(const void* container);
 
 namespace {
 
 /* ── Binding cache (resolved once at registration) ───────────────────── */
+
+/* A struct offset that may legitimately be 0, so boundness is kept apart from the value. */
+struct FieldBinding {
+    bool bound;
+    intptr_t offset;
+};
+
+/* A constant that may legitimately be 0, so boundness is kept apart from the value. */
+struct ConstBinding {
+    bool bound;
+    intptr_t value;
+};
 
 struct NonameBindings {
     /* game.fn */
@@ -37,6 +57,9 @@ struct NonameBindings {
     intptr_t (*fn_parse_launch_params)(uint32_t, void*, void*);
     uintptr_t (*fn_begin_thread)(void*, uint32_t, void*, void*, uint32_t, uint32_t*);
     uint32_t (*fn_text_locale)(void);
+    void (*fn_set_text_locale)(int32_t);
+    int32_t (*fn_launcher_text_locale)(void);
+    int32_t (*fn_locale_code_to_index)(const char*);
     uint32_t (*fn_audio_locale)(void);
     void* (*fn_memory_budget)(void*, void*);
     void* (*fn_table_bin_build)(void*, uintptr_t, void*);
@@ -178,8 +201,8 @@ struct NonameBindings {
     intptr_t c_unit_state_1072;
     intptr_t c_item_quality_set;
     intptr_t c_item_quality_unique;
-    intptr_t c_inventory_page_stash;
-    intptr_t c_inventory_grid_sentinel;
+    ConstBinding c_inventory_page_stash;
+    ConstBinding c_inventory_grid_sentinel;
 
     /* core.fn */
     void (*core_parse_cheatsettings)(void);
@@ -201,6 +224,7 @@ struct NonameBindings {
     /* core.config */
     uint16_t* config_game_port;
     bool* config_automatic_port_mapping;
+    const char* config_text_locale;
 
     /* core.tls (accessible per-thread; for the test harness we use globals) */
     bool* tls_capture_mode;
@@ -210,7 +234,11 @@ struct NonameBindings {
     uint32_t* tls_capture_offset;
 
     /* core state storage */
-    uint32_t* core_plugin_host_value;
+    intptr_t* core_stored_state_a;
+    intptr_t* core_stored_state_b;
+    bool* core_stored_state_flag;
+    bool* core_ui_combined_state;
+    uint32_t* config_floor_item_display_limit;
     const char* core_host_override_string;
 
     /* Debug queue interface (for console frame, ordinal 104) */
@@ -226,18 +254,43 @@ struct NonameBindings {
     void (*console_scroll_up)(void);
     void (*console_scroll_down)(void);
 
-    /* Plugin death-dispatch */
-    uint32_t* plugin_count;
-    void (**plugin_callbacks)(void*, void*);
-    void (*log_plugin_fault)(uint32_t index, const char* msg);
+    /* Monster-death hook (ordinal 1370) */
+    void (*slot_monster_death_original)(void*, void*);
+    void (*core_dispatch_monster_death)(const void*);
+    FieldBinding f_death_event_unit;
+    FieldBinding f_death_event_killer;
+    FieldBinding f_game_id;
+    FieldBinding f_game_difficulty;
+    FieldBinding f_unit_kind;
+    FieldBinding f_unit_class_id;
+    FieldBinding f_unit_id;
+    FieldBinding f_unit_data;
+    FieldBinding f_monster_level_id;
+    ConstBinding c_unit_kind_monster;
 
-    /* SRW table accessors */
-    struct {
-        void** entries;
-        uint32_t capacity;
-    } tables[5]; /* A=0, B=1, C=2, D=3, E=4 */
-    void (*srw_acquire_shared)(int table_id);
-    void (*srw_release_shared)(int table_id);
+    /* Game task container operations behind ordinal 1361 */
+    uint32_t (*task_container_snapshot)(void*, void**, uint32_t);
+    void (*task_container_remove)(void*, void*);
+    bool (*task_container_close_if_empty)(void*);
+    bool (*task_item_claim_cancel)(void*);
+    void (*task_item_cancel)(void*);
+    bool (*task_item_finished)(void*);
+    void (*task_item_release)(void*);
+
+    /* Package-cache async operations: 1362, 1367 and 1368 */
+    void (*slot_async_cancel_by_id)(void*, uint64_t);
+    void (*slot_data_request_complete)(void*, void*, uint8_t, uint32_t, void*, void*, uint32_t);
+    bool (*fn_request_queue_withdraw)(void*, void*);
+    void (*fn_span_op_complete)(void*, void*, uint32_t);
+    void (*fn_payload_release)(void*);
+    FieldBinding f_manager_container;
+    FieldBinding f_op_cancel_flag;
+    FieldBinding f_span_state;
+    FieldBinding f_span_pending_request;
+    FieldBinding f_span_owner;
+    FieldBinding f_span_completion_interface;
+    FieldBinding f_owner_request_queue;
+    ConstBinding c_span_state_finished;
 
     /* Startup stage log */
     void (*log_init_stage)(const char* label);
@@ -275,8 +328,31 @@ static intptr_t get_const(const ol_cr_bindings_t* b, const char* name) {
     return ol_cr_bindings_get_const(b, name);
 }
 
+static ConstBinding get_const_binding(const ol_cr_bindings_t* b, const char* name) {
+    return ConstBinding{ol_cr_bindings_is_bound(b, name, OL_CR_BIND_CONST), get_const(b, name)};
+}
+
 static intptr_t get_field(const ol_cr_bindings_t* b, const char* name) {
     return ol_cr_bindings_get_field(b, name);
+}
+
+static FieldBinding get_field_binding(const ol_cr_bindings_t* b, const char* name) {
+    return FieldBinding{ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD), get_field(b, name)};
+}
+
+static const char* missing_field(std::initializer_list<std::pair<const FieldBinding*, const char*>> fields) {
+    for (const auto& f : fields)
+        if (!f.first->bound) return f.second;
+    return nullptr;
+}
+
+static char* at_offset(void* base, const FieldBinding& f) { return static_cast<char*>(base) + f.offset; }
+
+template<typename T>
+static T read_at(void* base, const FieldBinding& f) {
+    T value;
+    std::memcpy(&value, at_offset(base, f), sizeof(value));
+    return value;
 }
 
 /* ── §2: Startup stages ─────────────────────────────────────────────── */
@@ -458,6 +534,14 @@ static void log_unbound(const char* export_name, const char* binding) {
     (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, binding, nullptr);
 }
 
+/* Paths that run on every call (death events, span cancels) report an unbound binding once per registration. */
+static std::atomic<bool> g_span_unbound_logged{false};
+static std::atomic<bool> g_death_unbound_logged{false};
+
+static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
+    if (!logged.exchange(true)) log_unbound(export_name, binding);
+}
+
 constexpr uintptr_t kPlatformModeMask = 3;
 constexpr uintptr_t kPlatformModePc = 1;
 constexpr uintptr_t kPlatformModeSteam = 0;
@@ -522,12 +606,41 @@ static uint32_t NONAME_127(void) {
     return locale < kLocaleCount ? locale : 0;
 }
 
-static bool NONAME_132(const char* code) {
+/* A loader-config or launcher locale is used only when it names one of the game's locale indices. */
+static bool valid_locale_index(int32_t index) {
+    return index >= 0 && index < static_cast<int32_t>(kLocaleCount);
+}
+
+static int32_t locale_override_index() {
+    const char* code = g_nb.config_text_locale;
+    if (code && code[0]) {
+        if (!g_nb.fn_locale_code_to_index) {
+            log_unbound("ApplyTextLocale", "game.fn.locale_code_to_index");
+        } else {
+            const int32_t index = g_nb.fn_locale_code_to_index(code);
+            if (valid_locale_index(index)) return index;
+            char line[160];
+            std::snprintf(line, sizeof(line),
+                          "ApplyTextLocale: [d2rcore.locale] text_locale \"%.32s\" is not a game locale code; ignored", code);
+            log_line("WARN", line);
+        }
+    }
+    if (g_nb.fn_launcher_text_locale) {
+        const int32_t index = g_nb.fn_launcher_text_locale();
+        if (valid_locale_index(index)) return index;
+    }
+    return -1;
+}
+
+static void NONAME_132(int32_t index) {
     try {
-        if (!code) return false;
-        return true;
+        if (!g_nb.fn_set_text_locale) {
+            log_unbound("ApplyTextLocale", "game.fn.set_text_locale");
+            return;
+        }
+        const int32_t override_index = locale_override_index();
+        g_nb.fn_set_text_locale(override_index >= 0 ? override_index : index);
     } catch (...) {}
-    return false;
 }
 
 static const char* NONAME_128(const char* /*locale*/) {
@@ -1462,70 +1575,130 @@ static void NONAME_194(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
+constexpr uint32_t kFloorItemLimitDefault = 32;
+constexpr uint32_t kFloorItemLimitMax = 128;
+
+/* The host may rewrite the setting on a config reload while the game thread reads it; a load of an in-range value never returns 0. */
 static uint32_t NONAME_217(void) {
     try {
-        if (g_nb.core_plugin_host_value)
-            return *g_nb.core_plugin_host_value;
+        if (g_nb.config_floor_item_display_limit) {
+            const uint32_t limit = std::atomic_ref<uint32_t>(*g_nb.config_floor_item_display_limit).load(std::memory_order_relaxed);
+            if (limit >= kFloorItemLimitDefault && limit <= kFloorItemLimitMax) return limit;
+        }
     } catch (...) {}
-    return 0;
+    return kFloorItemLimitDefault;
 }
 
-static void NONAME_1370(void* unit, void* killer,
-                        intptr_t extra_a, intptr_t extra_b) {
+/* The monster-death event handed to plugin listeners: the same 0x38-byte layout as the plugin SDK's. */
+struct MonsterDeathEventWire {
+    uint32_t size;
+    uint32_t flags;
+    uint32_t game_id;
+    uint32_t difficulty;
+    int32_t level_id;
+    uint32_t reserved;
+    uint32_t monster_type;
+    uint32_t monster_id;
+    uint32_t monster_class;
+    uint32_t monster_reserved;
+    int32_t killer_type;
+    int32_t killer_id;
+    int32_t killer_class;
+    uint32_t killer_reserved;
+};
+static_assert(sizeof(MonsterDeathEventWire) == 0x38, "monster-death event layout");
+
+constexpr int32_t kNoUnit = -1;
+
+static const char* missing_death_binding() {
+    if (const char* field = missing_field({
+        {&g_nb.f_death_event_unit, "game.field.death_event.unit"},
+        {&g_nb.f_death_event_killer, "game.field.death_event.killer"},
+        {&g_nb.f_game_id, "game.field.game.id"},
+        {&g_nb.f_game_difficulty, "game.field.game.difficulty"},
+        {&g_nb.f_unit_kind, "game.field.unit.kind"},
+        {&g_nb.f_unit_class_id, "game.field.unit.class_id"},
+        {&g_nb.f_unit_id, "game.field.unit.id"},
+        {&g_nb.f_unit_data, "game.field.unit.data"},
+        {&g_nb.f_monster_level_id, "game.field.monster_data.level_id"},
+    })) return field;
+    return g_nb.c_unit_kind_monster.bound ? nullptr : "game.const.unit_kind_monster";
+}
+
+/* True when a plugin event is due; fills it from the game objects, which the game's own handler may change afterwards. */
+static bool capture_death_event(void* game, void* death_event, MonsterDeathEventWire& event) {
+    if (!game || !death_event) return false;
+    void* unit = read_at<void*>(death_event, g_nb.f_death_event_unit);
+    if (!unit || read_at<uint32_t>(unit, g_nb.f_unit_kind) != static_cast<uint32_t>(g_nb.c_unit_kind_monster.value))
+        return false;
+    void* killer = read_at<void*>(death_event, g_nb.f_death_event_killer);
+    void* unit_data = read_at<void*>(unit, g_nb.f_unit_data);
+    event = MonsterDeathEventWire{};
+    event.size = sizeof(event);
+    event.game_id = read_at<uint16_t>(game, g_nb.f_game_id);
+    event.difficulty = read_at<uint8_t>(game, g_nb.f_game_difficulty);
+    event.level_id = unit_data ? read_at<int32_t>(unit_data, g_nb.f_monster_level_id) : kNoUnit;
+    event.monster_type = 1;
+    event.monster_id = read_at<uint32_t>(unit, g_nb.f_unit_id);
+    event.monster_class = read_at<uint32_t>(unit, g_nb.f_unit_class_id);
+    event.killer_type = killer ? read_at<int32_t>(killer, g_nb.f_unit_kind) : kNoUnit;
+    event.killer_id = killer ? read_at<int32_t>(killer, g_nb.f_unit_id) : kNoUnit;
+    event.killer_class = killer ? read_at<int32_t>(killer, g_nb.f_unit_class_id) : kNoUnit;
+    return true;
+}
+
+/* The game's own handler always runs first; plugin listeners see the death after it. */
+static void NONAME_1370(void* game, void* death_event) {
     try {
-        if (!g_nb.plugin_count || !g_nb.plugin_callbacks)
+        if (!g_nb.slot_monster_death_original) {
+            log_unbound_once(g_death_unbound_logged, "DispatchMonsterDeath", "game.slot.monster_death_original");
             return;
-        uint32_t count = *g_nb.plugin_count;
-        for (uint32_t i = 0; i < count; ++i) {
-            try {
-                if (g_nb.plugin_callbacks[i])
-                    g_nb.plugin_callbacks[i](unit, killer);
-            } catch (...) {
-                if (g_nb.log_plugin_fault)
-                    g_nb.log_plugin_fault(i, "exception in death callback");
+        }
+        MonsterDeathEventWire event;
+        bool dispatch = false;
+        if (g_nb.core_dispatch_monster_death) {
+            if (const char* missing = missing_death_binding()) {
+                log_unbound_once(g_death_unbound_logged, "DispatchMonsterDeath", missing);
+            } else {
+                dispatch = capture_death_event(game, death_event, event);
             }
         }
-        (void)extra_a; (void)extra_b;
+        g_nb.slot_monster_death_original(game, death_event);
+        if (dispatch) g_nb.core_dispatch_monster_death(&event);
     } catch (...) {}
 }
 
 /* ── §13: Register-adapter stubs ─────────────────────────────────────── */
 
+/* The stash page answers with the sentinel only when both constants are bound; a constant that is
+ * not bound is not 0, so with either missing every page goes to the game's own routine. */
+static uint32_t inventory_grid_hook(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
+    if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
+        g_nb.core_check_inventory_page && g_nb.core_check_inventory_page(reg_value) &&
+        reg_value == g_nb.c_inventory_page_stash.value) {
+        return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
+    }
+    if (g_nb.slot_inventory_grid) return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+    return 0;
+}
+
 static uint32_t NONAME_1047(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
-        if (g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reg_value) &&
-            reg_value == g_nb.c_inventory_page_stash) {
-            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel);
-        }
-        if (g_nb.slot_inventory_grid)
-            return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+        return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
 }
 
 static uint32_t NONAME_1051(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
-        if (g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reg_value) &&
-            reg_value == g_nb.c_inventory_page_stash) {
-            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel);
-        }
-        if (g_nb.slot_inventory_grid)
-            return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+        return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
 }
 
 static uint32_t NONAME_1052(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
-        if (g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reg_value) &&
-            reg_value == g_nb.c_inventory_page_stash) {
-            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel);
-        }
-        if (g_nb.slot_inventory_grid)
-            return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+        return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
 }
@@ -1585,45 +1758,156 @@ static uint32_t NONAME_1342(void) {
     return 0x100000;
 }
 
-/* ── §14: SRW-locked table accessors ─────────────────────────────────── */
+/* ── §14: package-cache async operations (1361, 1362, 1367, 1368) and time (1369) ── */
 
-static void* table_accessor(int table_id, uint32_t index) {
-    if (index >= g_nb.tables[table_id].capacity) {
-        if (g_nb.fn_fatal_error && !ol_cr_record(0, OL_CR_KIND_FATAL, "Table accessor out of bounds", nullptr))
-            g_nb.fn_fatal_error("Table accessor out of bounds");
-        return nullptr;
+/* Winsock struct timeval layout: ordinal 1369 fills the game's select() timeout. */
+struct Timeval32 {
+    int32_t seconds;
+    int32_t microseconds;
+};
+
+static void NONAME_1369(int64_t nanoseconds, Timeval32* out) {
+    if (!out) return;
+    constexpr int64_t kNanosPerSecond = 1000000000;
+    constexpr int64_t kNanosPerMicro = 1000;
+    out->seconds = static_cast<int32_t>(nanoseconds / kNanosPerSecond);
+    out->microseconds = static_cast<int32_t>((nanoseconds % kNanosPerSecond) / kNanosPerMicro);
+}
+
+/* ── Task container drain (1361) ─────────────────────────────────────── */
+
+struct DrainFrame {
+    const void* container;
+    const DrainFrame* previous;
+};
+
+thread_local const DrainFrame* t_drain_head = nullptr;
+
+class DrainScope {
+public:
+    explicit DrainScope(const void* container) : frame_{container, t_drain_head} { t_drain_head = &frame_; }
+    ~DrainScope() { t_drain_head = frame_.previous; }
+    DrainScope(const DrainScope&) = delete;
+    DrainScope& operator=(const DrainScope&) = delete;
+
+private:
+    DrainFrame frame_;
+};
+
+static const char* missing_task_binding() {
+    if (!g_nb.task_container_snapshot) return "core.fn.task_container_snapshot";
+    if (!g_nb.task_container_remove) return "core.fn.task_container_remove";
+    if (!g_nb.task_container_close_if_empty) return "core.fn.task_container_close_if_empty";
+    if (!g_nb.task_item_claim_cancel) return "core.fn.task_item_claim_cancel";
+    if (!g_nb.task_item_cancel) return "core.fn.task_item_cancel";
+    if (!g_nb.task_item_finished) return "core.fn.task_item_finished";
+    if (!g_nb.task_item_release) return "core.fn.task_item_release";
+    return nullptr;
+}
+
+enum class DrainPass { Empty, Progress, Running };
+
+/* One snapshot-cancel-remove pass; never holds the container lock across an item call. */
+static DrainPass drain_pass(void* container, std::vector<void*>& items) {
+    const uint32_t total = g_nb.task_container_snapshot(container, items.data(), static_cast<uint32_t>(items.size()));
+    if (total == 0) {
+        /* The emptiness check and the closing of registration share one lock hold; a later registration restarts the drain. */
+        return g_nb.task_container_close_if_empty(container) ? DrainPass::Empty : DrainPass::Progress;
     }
-    if (g_nb.srw_acquire_shared)
-        g_nb.srw_acquire_shared(table_id);
-    void* result = g_nb.tables[table_id].entries[index];
-    if (g_nb.srw_release_shared)
-        g_nb.srw_release_shared(table_id);
-    return result;
+    const size_t held = total < items.size() ? total : items.size();
+    bool running = false;
+    for (size_t i = 0; i < held; ++i) {
+        void* item = items[i];
+        try {
+            if (g_nb.task_item_claim_cancel(item)) g_nb.task_item_cancel(item);
+            if (g_nb.task_item_finished(item)) g_nb.task_container_remove(container, item);
+            else running = true;
+        } catch (...) { running = true; }
+        g_nb.task_item_release(item);
+    }
+    if (total > items.size()) items.resize(total);
+    return running ? DrainPass::Running : DrainPass::Progress;
 }
 
-static void* NONAME_1361(uint32_t index) {
-    try { return table_accessor(0, index); } catch (...) {}
-    return nullptr;
+static void NONAME_1361(void* container) {
+    try {
+        if (const char* missing = missing_task_binding()) {
+            log_unbound("CancelDrainTaskContainer", missing);
+            return;
+        }
+        DrainScope scope(container);
+        std::vector<void*> items(16);
+        for (DrainPass pass; (pass = drain_pass(container, items)) != DrainPass::Empty;)
+            if (pass == DrainPass::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } catch (...) {}
 }
 
-static void* NONAME_1362(uint32_t index) {
-    try { return table_accessor(1, index); } catch (...) {}
-    return nullptr;
+/* A cancel by id is skipped while this thread drains the manager's own container: the drain reaps every operation anyway. */
+static void NONAME_1362(void* manager, uint64_t op_id) {
+    try {
+        if (!g_nb.slot_async_cancel_by_id) {
+            log_unbound("CancelAsyncOpById", "game.slot.async_cancel_by_id");
+            return;
+        }
+        if (manager) {
+            if (!g_nb.f_manager_container.bound) {
+                log_unbound("CancelAsyncOpById", "game.field.async_manager.container");
+                return;
+            }
+            if (ol_cr_noname_thread_is_draining(at_offset(manager, g_nb.f_manager_container))) return;
+        }
+        g_nb.slot_async_cancel_by_id(manager, op_id);
+    } catch (...) {}
 }
 
-static void* NONAME_1367(uint32_t index) {
-    try { return table_accessor(2, index); } catch (...) {}
-    return nullptr;
+/* The game's cancel method for a span-stream download only withdrew the request; this also completes the operation. */
+static void NONAME_1367(void* op) {
+    try {
+        if (!op) return;
+        const char* missing = missing_field({
+            {&g_nb.f_span_state, "game.field.span_op.state"},
+            {&g_nb.f_span_pending_request, "game.field.span_op.pending_request"},
+            {&g_nb.f_span_owner, "game.field.span_op.owner"},
+            {&g_nb.f_span_completion_interface, "game.field.span_op.completion_interface"},
+            {&g_nb.f_owner_request_queue, "game.field.span_owner.request_queue"},
+        });
+        if (!missing && !g_nb.fn_request_queue_withdraw) missing = "game.fn.request_queue_withdraw";
+        if (!missing && !g_nb.fn_span_op_complete) missing = "game.fn.span_op_complete";
+        if (!missing && !g_nb.c_span_state_finished.bound) missing = "game.const.span_op_state_finished";
+        if (missing) {
+            log_unbound_once(g_span_unbound_logged, "CancelSpanStreamOp", missing);
+            return;
+        }
+        if (read_at<uint8_t>(op, g_nb.f_span_state) == static_cast<uint8_t>(g_nb.c_span_state_finished.value)) return;
+        void* request = read_at<void*>(op, g_nb.f_span_pending_request);
+        if (!request) return;
+        void* owner = read_at<void*>(op, g_nb.f_span_owner);
+        if (!owner) return;
+        if (g_nb.fn_request_queue_withdraw(at_offset(owner, g_nb.f_owner_request_queue), request))
+            g_nb.fn_span_op_complete(at_offset(op, g_nb.f_span_completion_interface), request, 0);
+    } catch (...) {}
 }
 
-static void* NONAME_1368(uint32_t index) {
-    try { return table_accessor(3, index); } catch (...) {}
-    return nullptr;
-}
-
-static void* NONAME_1369(uint32_t index) {
-    try { return table_accessor(4, index); } catch (...) {}
-    return nullptr;
+/* A request that was cancelled drops its late result and only frees the payload. */
+static void NONAME_1368(void* request, void* handle, uint8_t result, uint32_t detail,
+                        void* payload, void* ranges, uint32_t range_count) {
+    try {
+        if (!g_nb.f_op_cancel_flag.bound) {
+            log_unbound("DataRequestCompletionFilter", "game.field.async_op.cancel_flag");
+            return;
+        }
+        if (!request) return;
+        if (read_at<uint8_t>(request, g_nb.f_op_cancel_flag) & 1u) {
+            if (!payload) return;
+            if (g_nb.fn_payload_release) g_nb.fn_payload_release(payload);
+            else log_unbound("DataRequestCompletionFilter", "game.fn.payload_release");
+            return;
+        }
+        if (g_nb.slot_data_request_complete)
+            g_nb.slot_data_request_complete(request, handle, result, detail, payload, ranges, range_count);
+        else
+            log_unbound("DataRequestCompletionFilter", "game.slot.data_request_complete");
+    } catch (...) {}
 }
 
 /* ── §15: Render-maths exports ───────────────────────────────────────── */
@@ -1707,6 +1991,15 @@ extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* 
     return is_expansion_row(header, row, reader->column_count) ? 0u : 1u;
 }
 
+/* ── §14: task container drain mark shared with 1362 ─────────────────── */
+
+/* True while the calling thread is inside a 1361 drain of this container; 1362 shares this mark. */
+extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
+    for (const DrainFrame* f = t_drain_head; f; f = f->previous)
+        if (f->container == container) return true;
+    return false;
+}
+
 #if defined(_MSC_VER)
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 #endif
@@ -1769,6 +2062,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_label_unbound_logged.store(false);
     g_counter_unbound_logged.store(false);
     g_address_unbound_logged.store(false);
+    g_span_unbound_logged.store(false);
+    g_death_unbound_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
@@ -1778,6 +2073,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_begin_thread = get_slot<decltype(g_nb.fn_begin_thread)>(bindings, "game.fn.begin_thread");
     g_nb.fn_text_locale = get_slot<decltype(g_nb.fn_text_locale)>(bindings, "game.fn.text_locale");
     g_nb.fn_audio_locale = get_slot<decltype(g_nb.fn_audio_locale)>(bindings, "game.fn.audio_locale");
+    g_nb.fn_set_text_locale = get_slot<decltype(g_nb.fn_set_text_locale)>(bindings, "game.fn.set_text_locale");
+    g_nb.fn_launcher_text_locale = get_slot<decltype(g_nb.fn_launcher_text_locale)>(bindings, "game.fn.launcher_text_locale");
+    g_nb.fn_locale_code_to_index = get_slot<decltype(g_nb.fn_locale_code_to_index)>(bindings, "game.fn.locale_code_to_index");
     g_nb.fn_memory_budget = get_slot<decltype(g_nb.fn_memory_budget)>(bindings, "game.fn.memory_budget");
     g_nb.fn_table_bin_build = get_slot<decltype(g_nb.fn_table_bin_build)>(bindings, "game.fn.table_bin_build");
     g_nb.fn_key_down = get_slot<decltype(g_nb.fn_key_down)>(bindings, "game.fn.key_down");
@@ -1856,10 +2154,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_apply_monster_tier = get_slot<decltype(g_nb.fn_apply_monster_tier)>(bindings, "game.fn.apply_monster_tier");
     g_nb.fn_roll_monster_modifiers = get_slot<decltype(g_nb.fn_roll_monster_modifiers)>(bindings, "game.fn.roll_monster_modifiers");
     g_nb.fn_assign_monster_modifier = get_slot<decltype(g_nb.fn_assign_monster_modifier)>(bindings, "game.fn.assign_monster_modifier");
-    g_nb.level_table_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_table", OL_CR_BIND_FIELD);
-    g_nb.level_count_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_entry.activation_count", OL_CR_BIND_FIELD);
-    g_nb.f_level_table = get_field(bindings, "game.field.level_table");
-    g_nb.f_level_entry_activation_count = get_field(bindings, "game.field.level_entry.activation_count");
 
     /* game.fn — title screen and boot; 113 alone is optional */
     g_nb.fn_label_set_text = get_slot<decltype(g_nb.fn_label_set_text)>(bindings, "game.fn.label_set_text");
@@ -1874,8 +2168,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_keybind_action_name = get_slot<decltype(g_nb.fn_keybind_action_name)>(bindings, "game.fn.keybind_action_name");
     g_nb.fn_keybind_key_text = get_slot<decltype(g_nb.fn_keybind_key_text)>(bindings, "game.fn.keybind_key_text");
     g_nb.fn_keybind_is_bound = get_slot<decltype(g_nb.fn_keybind_is_bound)>(bindings, "game.fn.keybind_is_bound");
-    g_nb.listener_slot_bound = ol_cr_bindings_is_bound(bindings, "game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST);
-    g_nb.c_start_listener_slot = get_const(bindings, "game.const.server_manager.start_listener_slot");
     g_nb.fn_net_client_session_start = get_slot<decltype(g_nb.fn_net_client_session_start)>(bindings, "game.fn.net_client_session_start");
     g_nb.fn_mp_panel_refresh_password = get_slot<decltype(g_nb.fn_mp_panel_refresh_password)>(bindings, "game.fn.mp_panel_refresh_password");
     g_nb.fn_mp_panel_on_message = get_slot<decltype(g_nb.fn_mp_panel_on_message)>(bindings, "game.fn.mp_panel_on_message");
@@ -1909,8 +2201,16 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
-    g_nb.c_inventory_page_stash = get_const(bindings, "game.const.inventory_page_stash");
-    g_nb.c_inventory_grid_sentinel = get_const(bindings, "game.const.inventory_grid_sentinel");
+    g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
+    g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
+
+    /* Looked up after the session field so a missed binding is reported in the same order as before. */
+    g_nb.level_table_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_table", OL_CR_BIND_FIELD);
+    g_nb.level_count_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_entry.activation_count", OL_CR_BIND_FIELD);
+    g_nb.f_level_table = get_field(bindings, "game.field.level_table");
+    g_nb.f_level_entry_activation_count = get_field(bindings, "game.field.level_entry.activation_count");
+    g_nb.listener_slot_bound = ol_cr_bindings_is_bound(bindings, "game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST);
+    g_nb.c_start_listener_slot = get_const(bindings, "game.const.server_manager.start_listener_slot");
 
     /* core.fn */
     g_nb.core_parse_cheatsettings = get_slot<decltype(g_nb.core_parse_cheatsettings)>(bindings, "core.fn.parse_cheatsettings");
@@ -1929,6 +2229,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* core.config */
     g_nb.config_game_port = static_cast<uint16_t*>(get_var(bindings, "core.config.game_port"));
     g_nb.config_automatic_port_mapping = static_cast<bool*>(get_var(bindings, "core.config.automatic_port_mapping"));
+    g_nb.config_text_locale = static_cast<const char*>(get_var(bindings, "core.config.text_locale"));
 
     /* core.tls */
     g_nb.tls_capture_mode = static_cast<bool*>(get_var(bindings, "core.tls.capture_mode"));
@@ -1938,7 +2239,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.tls_capture_offset = static_cast<uint32_t*>(get_var(bindings, "core.tls.capture_offset"));
 
     /* core state storage */
-    g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
+    g_nb.core_stored_state_a = static_cast<intptr_t*>(get_var(bindings, "core.stored_state_a"));
+    g_nb.core_stored_state_b = static_cast<intptr_t*>(get_var(bindings, "core.stored_state_b"));
+    g_nb.core_stored_state_flag = static_cast<bool*>(get_var(bindings, "core.stored_state_flag"));
+    g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
+    g_nb.config_floor_item_display_limit = static_cast<uint32_t*>(get_var(bindings, "core.config.floor_item_display_limit"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
     /* Debug queue interface */
@@ -1952,22 +2257,43 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.console_scroll_up = get_slot<decltype(g_nb.console_scroll_up)>(bindings, "core.fn.console_scroll_up");
     g_nb.console_scroll_down = get_slot<decltype(g_nb.console_scroll_down)>(bindings, "core.fn.console_scroll_down");
 
-    /* Plugin death-dispatch */
-    g_nb.plugin_count = static_cast<uint32_t*>(get_var(bindings, "core.plugin_count"));
-    g_nb.plugin_callbacks = static_cast<void(**)(void*, void*)>(get_var(bindings, "core.plugin_callbacks"));
-    g_nb.log_plugin_fault = get_slot<decltype(g_nb.log_plugin_fault)>(bindings, "core.fn.log_plugin_fault");
+    /* Monster-death hook */
+    g_nb.slot_monster_death_original = get_slot<decltype(g_nb.slot_monster_death_original)>(bindings, "game.slot.monster_death_original");
+    g_nb.core_dispatch_monster_death = get_slot<decltype(g_nb.core_dispatch_monster_death)>(bindings, "core.fn.dispatch_monster_death");
+    g_nb.f_death_event_unit = get_field_binding(bindings, "game.field.death_event.unit");
+    g_nb.f_death_event_killer = get_field_binding(bindings, "game.field.death_event.killer");
+    g_nb.f_game_id = get_field_binding(bindings, "game.field.game.id");
+    g_nb.f_game_difficulty = get_field_binding(bindings, "game.field.game.difficulty");
+    g_nb.f_unit_kind = get_field_binding(bindings, "game.field.unit.kind");
+    g_nb.f_unit_class_id = get_field_binding(bindings, "game.field.unit.class_id");
+    g_nb.f_unit_id = get_field_binding(bindings, "game.field.unit.id");
+    g_nb.f_unit_data = get_field_binding(bindings, "game.field.unit.data");
+    g_nb.f_monster_level_id = get_field_binding(bindings, "game.field.monster_data.level_id");
+    g_nb.c_unit_kind_monster = get_const_binding(bindings, "game.const.unit_kind_monster");
 
-    /* SRW table accessors */
-    for (int i = 0; i < 5; ++i) {
-        char name_entries[64];
-        char name_capacity[64];
-        std::snprintf(name_entries, sizeof(name_entries), "core.table.%d.entries", i);
-        std::snprintf(name_capacity, sizeof(name_capacity), "core.table.%d.capacity", i);
-        g_nb.tables[i].entries = static_cast<void**>(get_var(bindings, name_entries));
-        g_nb.tables[i].capacity = static_cast<uint32_t>(ol_cr_bindings_get_const(bindings, name_capacity));
-    }
-    g_nb.srw_acquire_shared = get_slot<decltype(g_nb.srw_acquire_shared)>(bindings, "core.fn.srw_acquire_shared");
-    g_nb.srw_release_shared = get_slot<decltype(g_nb.srw_release_shared)>(bindings, "core.fn.srw_release_shared");
+    /* Game task container operations */
+    g_nb.task_container_snapshot = get_slot<decltype(g_nb.task_container_snapshot)>(bindings, "core.fn.task_container_snapshot");
+    g_nb.task_container_remove = get_slot<decltype(g_nb.task_container_remove)>(bindings, "core.fn.task_container_remove");
+    g_nb.task_container_close_if_empty = get_slot<decltype(g_nb.task_container_close_if_empty)>(bindings, "core.fn.task_container_close_if_empty");
+    g_nb.task_item_claim_cancel = get_slot<decltype(g_nb.task_item_claim_cancel)>(bindings, "core.fn.task_item_claim_cancel");
+    g_nb.task_item_cancel = get_slot<decltype(g_nb.task_item_cancel)>(bindings, "core.fn.task_item_cancel");
+    g_nb.task_item_finished = get_slot<decltype(g_nb.task_item_finished)>(bindings, "core.fn.task_item_finished");
+    g_nb.task_item_release = get_slot<decltype(g_nb.task_item_release)>(bindings, "core.fn.task_item_release");
+
+    /* Package-cache async operations */
+    g_nb.slot_async_cancel_by_id = get_slot<decltype(g_nb.slot_async_cancel_by_id)>(bindings, "game.slot.async_cancel_by_id");
+    g_nb.slot_data_request_complete = get_slot<decltype(g_nb.slot_data_request_complete)>(bindings, "game.slot.data_request_complete");
+    g_nb.fn_request_queue_withdraw = get_slot<decltype(g_nb.fn_request_queue_withdraw)>(bindings, "game.fn.request_queue_withdraw");
+    g_nb.fn_span_op_complete = get_slot<decltype(g_nb.fn_span_op_complete)>(bindings, "game.fn.span_op_complete");
+    g_nb.fn_payload_release = get_slot<decltype(g_nb.fn_payload_release)>(bindings, "game.fn.payload_release");
+    g_nb.f_manager_container = get_field_binding(bindings, "game.field.async_manager.container");
+    g_nb.f_op_cancel_flag = get_field_binding(bindings, "game.field.async_op.cancel_flag");
+    g_nb.f_span_state = get_field_binding(bindings, "game.field.span_op.state");
+    g_nb.f_span_pending_request = get_field_binding(bindings, "game.field.span_op.pending_request");
+    g_nb.f_span_owner = get_field_binding(bindings, "game.field.span_op.owner");
+    g_nb.f_span_completion_interface = get_field_binding(bindings, "game.field.span_op.completion_interface");
+    g_nb.f_owner_request_queue = get_field_binding(bindings, "game.field.span_owner.request_queue");
+    g_nb.c_span_state_finished = get_const_binding(bindings, "game.const.span_op_state_finished");
 
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");
@@ -2034,7 +2360,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(129, "BuildLocalePath129", NONAME_129);
     REG(130, "EnumerateLanguagePack", NONAME_130);
     REG(131, "LocaleSetterStub", NONAME_131);
-    REG(132, "SetLocale132", NONAME_132);
+    REG(132, "ApplyTextLocale", NONAME_132);
 
     /* §5 CASC/TACT diagnostics wrappers (18 ordinals) */
     REG(165, "CASCFileManager", NONAME_165);
@@ -2138,7 +2464,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(191, "PluginChannelFilter", NONAME_191);
     REG(193, "PluginDispatchOutbound", NONAME_193);
     REG(194, "PluginDispatchInbound", NONAME_194);
-    REG(217, "GetPluginHostValue", NONAME_217);
+    REG(217, "FloorItemDisplayLimit", NONAME_217);
     REG(1370, "DispatchMonsterDeath", NONAME_1370);
 
     /* §13 Register-adapter stubs (12 ordinals) */
@@ -2158,12 +2484,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 
-    /* §14 SRW-locked table accessors (5 ordinals) */
-    REG(1361, "TableAccessorA", NONAME_1361);
-    REG(1362, "TableAccessorB", NONAME_1362);
-    REG(1367, "TableAccessorC", NONAME_1367);
-    REG(1368, "TableAccessorD", NONAME_1368);
-    REG(1369, "TableAccessorE", NONAME_1369);
+    /* §14 Package-cache async operations and time conversion (5 ordinals) */
+    REG(1361, "CancelDrainTaskContainer", NONAME_1361);
+    REG(1362, "CancelAsyncOpById", NONAME_1362);
+    REG(1367, "CancelSpanStreamOp", NONAME_1367);
+    REG(1368, "DataRequestCompletionFilter", NONAME_1368);
+    REG(1369, "NanosToTimeval", NONAME_1369);
 
     /* §15 Render-maths exports (3 ordinals) */
     REG(220, "RenderMathPPR", NONAME_220);

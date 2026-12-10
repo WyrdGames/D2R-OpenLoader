@@ -17,7 +17,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 /* ── Declaration for the registration function ───────────────────────── */
@@ -79,9 +81,10 @@ constexpr intptr_t OFF_PDATA_NAME        = 0;  // char*
 
 /* Game object layout: */
 constexpr intptr_t OFF_GAME_REGIONS      = 0;   // void*
-constexpr intptr_t OFF_GAME_SU_SPAWNED   = 8;   // uint8_t*
-constexpr intptr_t OFF_GAME_VERSION      = 16;  // int32_t
-constexpr intptr_t GAME_SIZE             = 24;
+constexpr intptr_t OFF_GAME_VERSION      = 8;   // int32_t
+constexpr intptr_t OFF_GAME_SU_SPAWNED   = 16;  // uint8_t[16], inline
+constexpr intptr_t SU_SPAWNED_SIZE       = 16;
+constexpr intptr_t GAME_SIZE             = 32;
 
 /* Data tables layout: */
 constexpr intptr_t OFF_DT_SU_COUNT       = 0;   // int32_t
@@ -136,6 +139,12 @@ std::vector<void*> g_herald_forget_game;
 void* g_level_record_ret = nullptr;
 void* g_data_tables_ret = nullptr;
 bool g_build_regions_called = false;
+// Guards the 1156 fakes, which V-1156-4 calls from several threads.
+std::mutex g_regions_mu;
+// What the 1156 callbacks saw in the game object when they ran.
+std::vector<void*> g_build_saw_regions;
+std::vector<uint8_t> g_build_saw_bitset0;
+std::vector<bool> g_created_saw_cleared;
 bool g_free_regions_called = false;
 uint32_t g_free_regions_a1 = 0;
 void* g_free_regions_regions = nullptr;
@@ -251,8 +260,11 @@ std::string g_fatal_text;
 /* ── Fake function implementations ───────────────────────────────────── */
 
 void fake_core_log_error(const char* text) {
-    g_log_lines.emplace_back(text);
-    g_fatal_text = text;
+    {
+        std::lock_guard<std::mutex> lock(g_regions_mu);
+        g_log_lines.emplace_back(text);
+        g_fatal_text = text;
+    }
     if (g_expect_fatal) std::longjmp(g_fatal_jmp, 1);
 }
 
@@ -261,14 +273,26 @@ bool fake_mod_disabled_debug() { return g_mod_debug_disabled; }
 void fake_suppress_unit(uint32_t id) { g_suppressed_units.push_back(id); }
 void fake_suppress_instance(void* key) { g_suppressed_instances.push_back(key); }
 
-void fake_on_game_created(void* game) { g_on_game_created.push_back(game); }
+void fake_on_game_created(void* game) {
+    std::lock_guard<std::mutex> lock(g_regions_mu);
+    g_on_game_created.push_back(game);
+    const uint8_t* bitset = static_cast<uint8_t*>(game) + OFF_GAME_SU_SPAWNED;
+    g_created_saw_cleared.push_back(std::all_of(bitset, bitset + 9, [](uint8_t v) { return v == 0; }));
+}
 void fake_on_regions_releasing(void* r) { g_on_regions_releasing.push_back(r); }
 void fake_herald_forget_game(void* r) { g_herald_forget_game.push_back(r); }
 
 void* fake_get_level_record(uint64_t, int32_t) { return g_level_record_ret; }
 void* fake_get_data_tables(int32_t) { return g_data_tables_ret; }
 
-void fake_build_monster_regions(void*) { g_build_regions_called = true; }
+void fake_build_monster_regions(void* game) {
+    std::lock_guard<std::mutex> lock(g_regions_mu);
+    g_build_regions_called = true;
+    void* regions;
+    std::memcpy(&regions, static_cast<uint8_t*>(game) + OFF_GAME_REGIONS, sizeof(void*));
+    g_build_saw_regions.push_back(regions);
+    g_build_saw_bitset0.push_back(static_cast<uint8_t*>(game)[OFF_GAME_SU_SPAWNED]);
+}
 
 void fake_free_monster_regions(uint32_t a1, void* r) {
     g_free_regions_called = true;
@@ -426,6 +450,9 @@ void reset_state() {
     g_level_record_ret = nullptr;
     g_data_tables_ret = nullptr;
     g_build_regions_called = false;
+    g_build_saw_regions.clear();
+    g_build_saw_bitset0.clear();
+    g_created_saw_cleared.clear();
     g_free_regions_called = false;
     g_free_regions_a1 = 0;
     g_free_regions_regions = nullptr;
@@ -476,7 +503,7 @@ void reset_state() {
 
 /* ── Build test bindings and register ────────────────────────────────── */
 
-ol::cr::Bindings make_bindings() {
+ol::cr::Bindings make_bindings(bool bind_superunique_spawned = true) {
     ol::cr::Bindings b;
 
     /* Functions (originals) */
@@ -515,7 +542,7 @@ ol::cr::Bindings make_bindings() {
     /* Fields */
     b.set_field("game.field.level_record.act", OFF_LREC_ACT);
     b.set_field("game.field.game.monster_regions", OFF_GAME_REGIONS);
-    b.set_field("game.field.game.superunique_spawned", OFF_GAME_SU_SPAWNED);
+    if (bind_superunique_spawned) b.set_field("game.field.game.superunique_spawned", OFF_GAME_SU_SPAWNED);
     b.set_field("game.field.game.game_version", OFF_GAME_VERSION);
     b.set_field("game.field.data_tables.superunique_count", OFF_DT_SU_COUNT);
     b.set_field("game.field.level.seed", OFF_LEVEL_SEED);
@@ -724,10 +751,10 @@ void test_V_1156_1() {
     std::fprintf(stderr, "V-1156-1\n");
     reset_state();
     uint8_t game[GAME_SIZE] = {};
-    uint8_t bitset[16];
-    std::memset(bitset, 255, sizeof(bitset));
-    uint8_t* bsp = bitset;
-    std::memcpy(game + OFF_GAME_SU_SPAWNED, &bsp, sizeof(uint8_t*));
+    uint8_t* bitset = game + OFF_GAME_SU_SPAWNED;
+    std::memset(bitset, 255, SU_SPAWNED_SIZE);
+    const int32_t version = 0x5a5a5a5a;
+    std::memcpy(game + OFF_GAME_VERSION, &version, 4);
 
     int32_t dt_count = 66;
     uint8_t dt[8] = {};
@@ -741,10 +768,19 @@ void test_V_1156_1() {
     std::memcpy(&regions, game + OFF_GAME_REGIONS, sizeof(void*));
     CR_CHECK(regions != nullptr);
     CR_CHECK(g_build_regions_called);
+    CR_CHECK_EQ(g_build_saw_regions.size(), 1u);
+    CR_CHECK(g_build_saw_regions[0] == regions);
+    CR_CHECK_EQ(g_build_saw_bitset0[0], 255);
+    CR_CHECK_EQ(g_created_saw_cleared.size(), 1u);
+    CR_CHECK(g_created_saw_cleared[0]);
 
     for (int i = 0; i < 9; ++i)
         CR_CHECK_EQ(bitset[i], 0);
-    CR_CHECK_EQ(bitset[9], 255);
+    for (int i = 9; i < SU_SPAWNED_SIZE; ++i)
+        CR_CHECK_EQ(bitset[i], 255);
+    int32_t version_after = 0;
+    std::memcpy(&version_after, game + OFF_GAME_VERSION, 4);
+    CR_CHECK_EQ(version_after, version);
 
     CR_CHECK_EQ(g_on_game_created.size(), 1u);
     CR_CHECK(g_on_game_created[0] == game);
@@ -756,10 +792,8 @@ void test_V_1156_2() {
     std::fprintf(stderr, "V-1156-2\n");
     reset_state();
     uint8_t game[GAME_SIZE] = {};
-    uint8_t bitset[16];
-    std::memset(bitset, 0xAA, sizeof(bitset));
-    uint8_t* bsp = bitset;
-    std::memcpy(game + OFF_GAME_SU_SPAWNED, &bsp, sizeof(uint8_t*));
+    uint8_t* bitset = game + OFF_GAME_SU_SPAWNED;
+    std::memset(bitset, 0xAA, SU_SPAWNED_SIZE);
 
     int32_t dt_count = 0;
     uint8_t dt[8] = {};
@@ -778,6 +812,78 @@ void test_V_1156_2() {
     void* regions;
     std::memcpy(&regions, game + OFF_GAME_REGIONS, sizeof(void*));
     ::operator delete(regions);
+}
+
+void test_V_1156_3() {
+    std::fprintf(stderr, "V-1156-3\n");
+    reset_state();
+    ol::cr::Bindings b = make_bindings(false);
+    ol::cr::ExportTable t;
+    ol_cr_register_world(t.get(), b.get());
+
+    uint8_t game[GAME_SIZE];
+    std::memset(game, 0xAA, sizeof(game));
+    std::memset(game + OFF_GAME_REGIONS, 0, sizeof(void*));
+    int32_t dt_count = 66;
+    uint8_t dt[8] = {};
+    std::memcpy(dt + OFF_DT_SU_COUNT, &dt_count, 4);
+    g_data_tables_ret = dt;
+
+    auto fn = t.find_by_ordinal<InitRegionsFn>(1156);
+    for (int call = 0; call < 2; ++call) {
+        fn(game);
+        void* regions;
+        std::memcpy(&regions, game + OFF_GAME_REGIONS, sizeof(void*));
+        CR_CHECK(regions != nullptr);
+        ::operator delete(regions);
+    }
+
+    for (intptr_t i = sizeof(void*); i < GAME_SIZE; ++i)
+        CR_CHECK_EQ(game[i], 0xAA);
+    CR_CHECK(g_build_regions_called);
+    CR_CHECK_EQ(g_on_game_created.size(), 2u);
+    CR_CHECK_EQ(g_log_lines.size(), 1u);
+    CR_CHECK(g_log_lines[0].find("game.field.game.superunique_spawned") != std::string::npos);
+
+    ol::cr::Bindings b2 = make_bindings();
+    ol_cr_register_world(g_exports.get(), b2.get());
+}
+
+void test_V_1156_4() {
+    std::fprintf(stderr, "V-1156-4\n");
+    reset_state();
+    ol::cr::Bindings b = make_bindings(false);
+    ol::cr::ExportTable t;
+    ol_cr_register_world(t.get(), b.get());
+
+    int32_t dt_count = 66;
+    uint8_t dt[8] = {};
+    std::memcpy(dt + OFF_DT_SU_COUNT, &dt_count, 4);
+    g_data_tables_ret = dt;
+
+    constexpr int kThreads = 8;
+    uint8_t games[kThreads][GAME_SIZE];
+    auto fn = t.find_by_ordinal<InitRegionsFn>(1156);
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; ++i) {
+        std::memset(games[i], 0xAA, GAME_SIZE);
+        threads.emplace_back([&, i] { fn(games[i]); });
+    }
+    for (auto& th : threads) th.join();
+
+    CR_CHECK_EQ(g_on_game_created.size(), static_cast<size_t>(kThreads));
+    CR_CHECK_EQ(g_log_lines.size(), 1u);
+    for (int i = 0; i < kThreads; ++i) {
+        for (intptr_t j = sizeof(void*); j < GAME_SIZE; ++j)
+            CR_CHECK_EQ(games[i][j], 0xAA);
+        void* regions;
+        std::memcpy(&regions, games[i] + OFF_GAME_REGIONS, sizeof(void*));
+        CR_CHECK(regions != nullptr);
+        ::operator delete(regions);
+    }
+
+    ol::cr::Bindings b2 = make_bindings();
+    ol_cr_register_world(g_exports.get(), b2.get());
 }
 
 void test_V_1157_1() {
@@ -1876,6 +1982,8 @@ int main() {
     test_V_1155_4();
     test_V_1156_1();
     test_V_1156_2();
+    test_V_1156_3();
+    test_V_1156_4();
     test_V_1157_1();
     test_V_1157_2();
     test_V_1166_1();

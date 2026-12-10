@@ -32,6 +32,10 @@ This file describes the saves group as OpenLoader implements it. Code comments r
 Signatures and layouts below follow the game image wherever it disagrees with the released spec text:
 
 - **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
+- **1213** takes a fifth argument, the end of the write buffer, and returns a result the game checks: 0 is success, anything else fails the save.
+- **1218** takes seven arguments (item, buffer, a 64-bit capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
+- **1141** takes a third argument, a one-byte flag; it goes to the original.
+- **1211**'s fifth argument is an optional pointer to a 32-bit value the decoder fills, not to a unit pointer.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
 - **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
 - **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
@@ -281,7 +285,9 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 
 ### 3.3 `WritePlayerSaveIntro` (1213)
 
-Call original. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. A missing original marks the write failed. The export returns nothing.
+Arguments: three pass-through arguments, the write cursor and the end of the write buffer.
+
+Call original with all five. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. Return the original's result. A missing original marks the write failed and returns 1.
 
 ### 3.4 `ReadOfflineCharacterSummaryWithEnvironment` (1063)
 
@@ -308,10 +314,10 @@ Call original with the path and return 0; the game's delete returns nothing (§0
 
 ### 3.7 `FindFrontendLaunchCachedSaveFile` (1141)
 
-Arguments: the front-end save cache, the requested save name.
+Arguments: the front-end save cache, the requested save name, a one-byte flag the original uses when it compares names.
 
 1. A null cache, a null name or an empty name: return null.
-2. Call original. A non-null answer is returned as is.
+2. Call original with all three. A non-null answer is returned as is.
 3. Otherwise take the character name from the request: drop any directory part and a trailing `.d2s` (case-insensitive). Walk the cache entries (`game.field.save_cache.entries`, `game.field.save_cache.count`) and reduce the path (`game.field.save_cache_entry.path`) of each `.d2s` entry the same way. Return the entry whose character name equals the requested one, ignoring ASCII case, only when exactly one does. No match, or two or more: return null.
 
 There is no single-entry fallback. A cache holding one save never answers for a different character, because that could overwrite the other character's cached copy.
@@ -324,13 +330,13 @@ When `core.settings.china_region()` is true, replace the name with `"Diablo II R
 
 ### 4.1 `DecodeItem` (1211)
 
-Arguments: context, item bytes, byte length, from-save flag, out unit, version, out error flag (may be null).
+Arguments: context, item bytes, byte length, from-save flag, an optional 32-bit out value, version, out error flag. Either out pointer may be null.
 
 **Format probe.** The flags dword is at byte 0, or at byte 2 when the from-save flag is set and the version is below `0x61` (old records carry a two-byte prefix). Then:
 - bit 19 clear: a retail item;
 - bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear or the read context is wide.
 
-A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the out unit becomes null, and the result is 0.
+A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the 32-bit out value becomes 0, and the result is 0.
 
 Otherwise, save the item-read state, set it to (*wide* = the probe's answer, *failed* = false), and call original. For a wide item, a result of 0 or less, or an error flag set by the game, marks the read context failed. When the item-read *failed* flag is set afterwards, the result becomes 0 and the error flag becomes 1. Restore the item-read state and return the result.
 
@@ -399,7 +405,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 
 ### 4.7 `SerializeItem` (1218)
 
-Arguments: item, writer, a pass-through argument, for-save flag.
+Arguments: item, buffer, 64-bit capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
 
 1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
 2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
@@ -674,8 +680,9 @@ The bindings every save write needs are listed in §1.7.
 | V-1141-1 | original misses; cache holds `Saves/foo.d2s`; name `"FOO.D2S"` | 1141 | that entry |
 | V-1141-2 | original misses; cache holds only `Bar.d2s`; name `"Foo.d2s"` | 1141 | null |
 | V-1141-3 | original misses; cache holds `a/Foo.d2s` and `b/foo.d2s`; name `"Foo.d2s"` | 1141 | null |
+| V-1141-4 | any flag value | 1141 | the original receives it |
 | V-1211-3 | a wide item whose decoder calls 1320 | 1211 | 1320 reads wide; a truncated property list fails the decode |
-| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, unit null |
+| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, the 32-bit out value 0 and nothing beside it written |
 | V-1211-2 | bit 19 set, next byte 5, version `0x60` | 1211 | 0, error flag 1 |
 | V-1207-1 | stream bytes `10 00 88 00 05` | 1207 | flags with bytes `10 00 80 00`; 40 bits read; no failure |
 | V-1207-2 | stream bytes `10 00 88 00 03` | 1207 | flags with bytes `10 00 80 00`; item failed |
@@ -695,7 +702,10 @@ The bindings every save write needs are listed in §1.7.
 | V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort`, or, when that is the missing binding, logs that the batch could not be cancelled |
 | V-1.7-2 | setting extended, gate closed, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
 | V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
+| V-1213-1 | original returns 0, 1 or 3 | 1213 with five distinct arguments | the original receives all five; 1213 returns its result |
+| V-1213-2 | `WritePlayerSaveIntro.original` unbound | 1213 | returns 1; the write is failed |
 | V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |
+| V-1218-2 | either | 1218 with seven distinct arguments, a capacity above 32 bits | the original receives all seven unchanged |
 | V-1208-1 | wide / retail; file index 300 | 1208 | 16 bits `0x012C` / 12 bits `0x12C` |
 | V-1208-2 | wide / retail; file index −1 | 1208 | 16 bits `0xFFFF` / 12 bits `0xFFF` |
 | V-1208-3 | wide; ids 32767, 32768, 36864, 65534 | 1208 | written; fails; fails; fails (nothing written, stream and write failed) |

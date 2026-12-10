@@ -4,6 +4,7 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_order.h>
 #include <openloader/frontend/frontend.h>
@@ -132,6 +133,9 @@ Core::Core(CoreOptions options)
 		throw std::logic_error("another openloader::core::Core is already active");
 	}
 	gameImageBase_.store(options_.gameImageBase);
+	// Everything the gameplay-fault path needs from the loader (where the dump helper is) is looked up now, not when
+	// a plugin has just faulted.
+	PrepareCrashDump();
 	try {
 		openApi_ = std::make_unique<api::OlSession>();
 		if (api::OlSession::Active() != openApi_.get()) {
@@ -143,15 +147,10 @@ Core::Core(CoreOptions options)
 			}
 		};
 		openApi_->Events().SetCallbackGuard(
-		    [](ol_event_fn callback, const ol_event* event, void* userData) noexcept {
-			    return detail::GuardedEventCallback(callback, event, userData) == detail::CallStatus::Ok;
+		    [](ol_event_fn callback, const ol_event* event, void* userData, api::FaultCapture* fault) noexcept {
+			    return detail::GuardedEventCallback(callback, event, userData, fault) == detail::CallStatus::Ok;
 		    },
-		    [this](ol_plugin owner, uint32_t eventId) {
-			    const auto  runtime = ResolveOpenRuntime(owner);
-			    const std::string id = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
-			    log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
-			                                        id.c_str(), eventId, detail::LastFaultCode()));
-		    });
+		    [this](ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) { HandleOpenEventFault(owner, eventId, fault); });
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
@@ -484,9 +483,20 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		return fail(std::move(loadTitle), std::move(loadDetail));
 	}
 
+	if (options_.beforePublish) {
+		options_.beforePublish(*runtime);
+	}
 	const bool published = owners_.Publish(*owner);
-	bool       stored    = false;
-	if (published) {
+	// The fault check comes after the publication, not before: a fault marks the runtime and then quiesces the owner
+	// through the owner registry's lock, and publication settles the owner's state under that same lock. So either the
+	// fault is already marked when this check runs (the plugin is rolled back here), or the owner was already published
+	// when the fault quiesces it. A check made before the publish would leave a gap in which a fault is marked, finds
+	// nothing to quiesce, and the plugin is published and kept anyway.
+	std::string faultTitle;
+	std::string faultDetail;
+	const bool  faultedMeanwhile = published && FaultedDuringLoad(*runtime, faultTitle, faultDetail);
+	bool        stored           = false;
+	if (published && !faultedMeanwhile) {
 		try {
 			std::lock_guard lock(mutex_);
 			loaded_.push_back(runtime);
@@ -509,11 +519,17 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		}
 		owners_.Finalize(*owner);
 		ForgetRuntime(&runtime->context);
+		if (faultedMeanwhile) {
+			return fail(std::move(faultTitle), std::move(faultDetail));
+		}
 		return fail(published ? "Could not save the loaded plugin record" : "Could not finish registering plugin services",
 		            "OpenLoader could not finish loading the plugin");
 	}
 
 	runtime->module = candidate.module.Release();
+	if (options_.afterFaultCheck) {
+		options_.afterFaultCheck(*runtime);
+	}
 	if (open) {
 		try {
 			const OpenManifestCopy& manifest = candidate.open.manifest;
@@ -539,6 +555,16 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 	return true;
 }
 
+// A plugin that faulted while its load export was running is not loaded, whatever the export returned.
+bool Core::FaultedDuringLoad(const PluginRuntime& runtime, std::string& failTitle, std::string& failDetail) {
+	if (!runtime.faulted.load()) {
+		return false;
+	}
+	failTitle  = "Plugin crashed while loading";
+	failDetail = Format("A callback of the plugin raised exception 0x%08lx while it was loading", runtime.faultCode.load());
+	return true;
+}
+
 bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail) {
 	if (candidate.kind == PluginKind::Abi) {
 		bool loaded = false;
@@ -550,8 +576,9 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		if (!loaded) {
 			failTitle  = "Plugin could not be loaded";
 			failDetail = "The plugin reported that it could not load";
+			return false;
 		}
-		return loaded;
+		return !FaultedDuringLoad(runtime, failTitle, failDetail);
 	}
 
 	std::string pluginPath;
@@ -588,7 +615,7 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		if (OL_SUCCEEDED(openApi_->Details().GetLast(runtime.openHandle, &last)) && last.text[0] != '\0') {
 			failDetail += Format(" (%s)", std::string(last.text, strnlen(last.text, sizeof(last.text))).c_str());
 		}
-	} else {
+	} else if (!FaultedDuringLoad(runtime, failTitle, failDetail)) {
 		return true;
 	}
 	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
@@ -604,6 +631,8 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		}
 		openApi_->RemovePlugin(runtime.openHandle);
 		openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
+		// Host code, outside every plugin call: a detached plugin that could not be finished earlier may be now.
+		openApi_->SweepDetached();
 	} else if (runtime.unload != nullptr) {
 		status = detail::GuardedUnload(runtime.unload);
 	}
@@ -833,27 +862,70 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 	}
 }
 
-void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept {
+namespace {
+
+// Ends the process through the dump helper, handing it the exception of the guard that caught this fault, when that
+// guard kept one. The capture is the caller's own and stays alive while the helper reads it.
+void EndProcessWithFaultDump(const CrashDumpOptions& base, const api::FaultCapture* fault) noexcept {
+	CrashDumpOptions options = base;
+	if (fault != nullptr && fault->valid) {
+		options.exceptionPointers = fault->Pointers();
+		options.threadId          = fault->threadId;
+	}
+	EndProcessWithLocalCrashDump(options);
+}
+
+}
+
+bool Core::RunFatalPathInGameplay(const char* id, std::string_view what, const api::FaultCapture* fault) noexcept {
+	try {
+		if (!options_.isInGameplay || !options_.isInGameplay()) {
+			return false;
+		}
+	} catch (...) {
+		return false;
+	}
+	try {
+		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
+		log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a local crash dump and ending the process.");
+	} catch (...) {
+	}
+	try {
+		if (options_.fatalFault) {
+			options_.fatalFault();
+		} else {
+			EndProcessWithFaultDump(options_.crashDump, fault);
+		}
+	} catch (...) {
+		EndProcessWithFaultDump(options_.crashDump, fault);
+	}
+	return true;
+}
+
+void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what, const api::FaultCapture* fault) noexcept {
 	try {
 		const auto  runtime = ResolveRuntime(context);
 		const char* id      = runtime ? runtime->id.c_str() : "<unknown>";
-		if (options_.isInGameplay && options_.isInGameplay()) {
-			log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
-			log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a crash report.");
-			if (options_.fatalFault) {
-				options_.fatalFault();
-			} else {
-				__fastfail(FAST_FAIL_FATAL_APP_EXIT);
-			}
+		if (RunFatalPathInGameplay(id, what, fault)) {
 			return;
 		}
+		DisableFaultedPlugin(context, runtime, what);
+	} catch (...) {
+	}
+}
+
+// Outside gameplay: logs the fault and stops the plugin.
+void Core::DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
+                                std::string_view what) noexcept {
+	try {
+		if (runtime) {
+			runtime->faulted = true;
+		}
+		const char* id = runtime ? runtime->id.c_str() : "<unknown>";
 		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 		const FaultPolicy policy = runtime && options_.faultPolicy ? options_.faultPolicy(runtime->id) : FaultPolicy::Disable;
 		log_->Write(LogLevel::Error, Format("OL-PLUGIN-FAULT %s policy=%s where=%.*s", id, FaultPolicyName(policy),
 		                                    static_cast<int>(what.size()), what.data()));
-		if (policy == FaultPolicy::Report) {
-			return;
-		}
 		// Quiesces whatever owner the context has (QuiescePublishedPluginOwner), loaded plugin or not.
 		if (const auto owner = owners_.Find(context)) {
 			owners_.QuiescePublished(owner->key);
@@ -861,6 +933,37 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 		if (runtime && options_.observer != nullptr) {
 			options_.observer->OnPluginDisabled(*runtime);
 		}
+	} catch (...) {
+	}
+}
+
+// A subscriber callback of an Open API plugin faulted, on the firing thread, after its subscription was dropped.
+// During gameplay the fatal path runs; otherwise the whole plugin is stopped and marked faulted, not only that
+// subscription: its other subscriptions, commands and services go, and its hooks are quiesced like any other fault.
+void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) noexcept {
+	const unsigned long code = fault.code;
+	try {
+		// First of all: from here on the plugin can register nothing, and a load still running cannot complete.
+		openApi_->ClosePlugin(owner);
+		const auto        runtime = ResolveOpenRuntime(owner);
+		if (runtime) {
+			runtime->faultCode = code;
+			runtime->faulted   = true;
+		}
+		const std::string id      = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
+		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
+		                                    id.c_str(), eventId, code));
+		if (RunFatalPathInGameplay(id.c_str(), "an event callback", &fault)) {
+			return;
+		}
+		if (!runtime) {
+			return;
+		}
+		DisableFaultedPlugin(&runtime->context, runtime, "an event callback");
+		// This thread is inside event callbacks, maybe of other plugins that fault right now on other threads, each
+		// waiting for the other: nothing here may wait for a callback. The drain happens when this thread is out of them.
+		openApi_->DetachPlugin(runtime->openHandle);
+		openApi_->SetPluginState(runtime->openHandle, OL_PLUGIN_STATE_FAULTED);
 	} catch (...) {
 	}
 }
@@ -919,7 +1022,11 @@ bool Core::RegisterConsoleCommand(PluginRuntime& runtime, const D2RL::ConsoleCom
 bool Core::PublishConsoleCommands(PluginRuntime& runtime) {
 	std::lock_guard commandLock(runtime.commandMutex);
 	runtime.deferConsole = false;
-	bool all             = true;
+	// A plugin that faulted after its load was accepted is already disabled; nothing of it gets published now.
+	if (runtime.faulted.load()) {
+		return true;
+	}
+	bool all = true;
 	for (auto& record : runtime.commands) {
 		if (record.published) {
 			continue;
@@ -981,9 +1088,10 @@ D2RL::ConsoleCommandResult Core::DispatchConsoleCommand(uint64_t token, D2R::Gam
 	command.plugin      = &runtime->context;
 
 	D2RL::ConsoleCommandResult result = D2RL::ConsoleCommandResult::Failed;
-	if (detail::GuardedConsoleCommand(record.callback, client, &command, record.userData, &result) != detail::CallStatus::Ok) {
+	api::FaultCapture          fault;
+	if (detail::GuardedConsoleCommand(record.callback, client, &command, record.userData, &result, &fault) != detail::CallStatus::Ok) {
 		use.Release();
-		HandleRuntimeFault(&runtime->context, "console command '" + record.name + "'");
+		HandleRuntimeFault(&runtime->context, "console command '" + record.name + "'", &fault);
 		return D2RL::ConsoleCommandResult::Failed;
 	}
 	return result;

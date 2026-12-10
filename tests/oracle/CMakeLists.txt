@@ -13,6 +13,7 @@ add_library(ol_oracle_replay_lib STATIC
   runner.cpp
   fake_game.cpp
   binding_hook.cpp
+  value_bindings.cpp
 )
 target_include_directories(ol_oracle_replay_lib PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -41,6 +42,7 @@ foreach(tgt IN ITEMS ol_oracle_replay_lib ol_oracle_replay ol_oracle_unit)
 endforeach()
 
 set(_oracle_synth_out "${CMAKE_CURRENT_BINARY_DIR}/synthetic")
+set(_oracle_bind_out "${CMAKE_CURRENT_BINARY_DIR}/synthetic-bindings")
 set(_oracle_sig_out "${CMAKE_CURRENT_BINARY_DIR}/synthetic-sigtable")
 set(_oracle_fix "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
@@ -52,9 +54,14 @@ add_test(NAME oracle_replay_synthetic_sigtable
   COMMAND ol_oracle_replay --trace "${_oracle_fix}/synthetic" --out "${_oracle_sig_out}" --batch 4
     --sigtable "${_oracle_fix}/sigtable.json")
 set_tests_properties(oracle_replay_synthetic_sigtable PROPERTIES FIXTURES_SETUP oracle_synthetic_sigtable)
+add_test(NAME oracle_replay_synthetic_bindings
+  COMMAND ol_oracle_replay --trace "${_oracle_fix}/synthetic" --out "${_oracle_bind_out}" --batch 4 --no-sigtable
+    --bindings "${_oracle_fix}/bindings.toml")
+set_tests_properties(oracle_replay_synthetic_bindings PROPERTIES FIXTURES_SETUP oracle_synthetic_bindings
+  PASS_REGULAR_EXPRESSION "private values: 1 constants and 1 fields bound")
 add_test(NAME oracle_replay_real COMMAND ol_oracle_replay --from-env ORACLE_TRACE)
 set_tests_properties(oracle_replay_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 14400)
-set_tests_properties(oracle_replay_unit oracle_replay_synthetic oracle_replay_synthetic_sigtable oracle_replay_real
+set_tests_properties(oracle_replay_unit oracle_replay_synthetic oracle_replay_synthetic_sigtable oracle_replay_synthetic_bindings oracle_replay_real
   PROPERTIES LABELS "ORACLE")
 
 find_package(Python3 COMPONENTS Interpreter)
@@ -69,6 +76,11 @@ if(Python3_Interpreter_FOUND)
       --called 133 160 1202 1369 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
   set_tests_properties(oracle_replay_synthetic_sigtable_expect PROPERTIES
     FIXTURES_REQUIRED oracle_synthetic_sigtable LABELS "ORACLE")
+  add_test(NAME oracle_replay_synthetic_bindings_check
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_bound.py"
+      "${_oracle_bind_out}/results.jsonl" "${_oracle_synth_out}/results.jsonl" game.field.console.lines.data)
+  set_tests_properties(oracle_replay_synthetic_bindings_check PROPERTIES
+    FIXTURES_REQUIRED "oracle_synthetic;oracle_synthetic_bindings" LABELS "ORACLE")
   add_test(NAME oracle_gap_report_synthetic
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/oracle/gap_report.py"
       "${_oracle_synth_out}/results.jsonl" --top 5)
