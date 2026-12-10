@@ -335,5 +335,14 @@ class TrampolineTargetTests(unittest.TestCase):
         self.assertEqual(imd._target_key({"space": "heap"}), imd._target_key(ours))
 
 
+class NeedsGameStatusTests(unittest.TestCase):
+    def test_needs_game_maps_to_unreplayable_and_keeps_reason(self):
+        rec = {"seq": 7, "ord": 13, "phase": "ingame", "tid": 1, "status": "needs_game", "detail": "no world"}
+        row = rep.to_row(rec, "stamp", "ref", "ours", "plugin", {})
+        self.assertIsNone(row["results"]["ours"])
+        self.assertEqual(row["verdicts"]["ours"]["status"], "unreplayable")
+        self.assertEqual(row["verdicts"]["ours"]["detail"], "needs_game: no world")
+
+
 if __name__ == "__main__":
     unittest.main()

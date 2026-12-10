@@ -22,9 +22,11 @@ import parity_schema as ps
 RECORDED_SUFFIX = " (recorded)"
 RESULTS = Path("replay") / "results.jsonl"
 COUNTS = "counts.json"
-REPLAY_STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable")
+REPLAY_STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game")
 OURS_RESULT = {"match": "ok", "differ": "ok", "crash": "exception", "unimplemented": "missing_export",
-               "unreplayable": None}
+               "unreplayable": None, "needs_game": None}
+# Replay statuses with no call-verdict of their own; the original status is kept at the front of the detail.
+VERDICT_STATUS = {"needs_game": "unreplayable"}
 UNWIND = "unwind:"
 EXIT_SKIP = 77
 
@@ -91,7 +93,9 @@ def to_row(rec: dict, stamp: str, ref: str, ours: str, area: str, capped: dict[i
         "k": "call", "case": f"recorded/{stamp}/{rec['ord']}/{rec['seq']:06d}", "ord": rec["ord"], "area": area,
         "batch": f"recorded/{stamp}", "source": f"trace:{stamp}#{rec['seq']}", "ref": ref,
         "results": {ref: "exception" if detail and UNWIND in detail else "ok", ours: OURS_RESULT[status]},
-        "verdicts": {ours: {"status": status, "detail": detail}},
+        "verdicts": {ours: {"status": VERDICT_STATUS.get(status, status),
+                            "detail": f"{status}: {detail}" if status in VERDICT_STATUS and detail
+                            else (status if status in VERDICT_STATUS else detail)}},
         "reason": f"recorder capped this ordinal after {cap} calls; later calls are not in the trace" if cap else None,
         "phase": rec["phase"], "tid": rec["tid"], "seq": rec["seq"],
     }
