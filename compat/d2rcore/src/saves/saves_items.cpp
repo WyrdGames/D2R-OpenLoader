@@ -50,19 +50,19 @@ static bool probe_item(const uint8_t* data, int64_t size, int32_t fromSave,
 
 /* 1211 */
 static uint32_t DecodeItem(void* ctx, const uint8_t* data, int64_t size, int32_t fromSave,
-                           void** outUnit, uint32_t version, int32_t* outError) {
-    auto orig = original<uint32_t(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t,
+                           int32_t* outValue, uint32_t version, int32_t* outError) {
+    auto orig = original<uint32_t(void*, const uint8_t*, int64_t, int32_t, int32_t*, uint32_t,
                                   int32_t*)>("game.fn.DecodeItem.original");
     bool wide = false;
     if (!orig || !probe_item(data, size, fromSave, version, &wide)) {
         tl_item_read.failed = true;
         if (outError) *outError = 1;
-        if (outUnit) *outUnit = nullptr;
+        if (outValue) *outValue = 0;
         return 0;
     }
     ItemReadState saved = tl_item_read;
     tl_item_read = ItemReadState{wide, false, 0};
-    uint32_t r = orig(ctx, data, size, fromSave, outUnit, version, outError);
+    uint32_t r = orig(ctx, data, size, fromSave, outValue, version, outError);
     if (wide && (static_cast<int32_t>(r) <= 0 || (outError && *outError))) mark_read_failed();
     if (tl_item_read.failed) {
         r = 0;
@@ -223,9 +223,11 @@ static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
     if (!ok || stream_failed(writer)) fail_write(writer);
 }
 
-/* 1218 */
-static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave) {
-    auto orig = original<int32_t(void*, void*, void*, int32_t)>("game.fn.SerializeItem.original");
+/* 1218: the game passes seven arguments, three of them on the stack; all are forwarded. */
+static int32_t SerializeItem(void* item, void* buffer, int64_t capacity, int32_t forSave, int32_t a5,
+                             int32_t a6, void* a7) {
+    auto orig = original<int32_t(void*, void*, int64_t, int32_t, int32_t, int32_t, void*)>(
+        "game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
     if (settings().writeBlocker) {
         if (forSave != 0) write_refused();
@@ -236,7 +238,7 @@ static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave
     CtxScope scope(tls().write, wide, forSave != 0);
     void* savedItem = tls().writeItem;
     tls().writeItem = item;
-    int32_t r = orig ? orig(item, writer, a3, forSave) : 0;
+    int32_t r = orig ? orig(item, buffer, capacity, forSave, a5, a6, a7) : 0;
     tls().writeItem = savedItem;
     if (r <= 0 && outer) outer->failed = true;
     if (scope.ctx().failed) r = 0;
