@@ -834,6 +834,38 @@ void v249_139_fourth_argument() {
     CR_CHECK_EQ(M.orig_calls, 2);
 }
 
+/* V271: without the handle field 139 only forwards: nothing hidden, detached or tracked. */
+void v271_139_without_instance_key() {
+    setup({"game.field.unit.instance_key"});
+    ItemWorld w;
+    CR_CHECK(!w.translate());
+    CR_CHECK(w.rec.unit == &w.item);
+    CR_CHECK(!zeroed(w.out));
+    CR_CHECK(!ol::cr::stash::is_detached(&w.handle_obj));
+    w.rec.unit = &w.tab_a;
+    CR_CHECK(!w.translate());
+    CR_CHECK(!ol::cr::stash::is_tab_body(w.tab_a.id));
+    CR_CHECK_EQ(count_logs("ERROR", "game.field.unit.instance_key is unbound"), size_t{1});
+}
+
+/* V272: 135 steps from the tab 138 selected on the same panel. */
+void v272_135_steps_from_selected_tab() {
+    setup();
+    Tabs t;
+    int p1 = 0, p2 = 0;
+    auto step = exp<StepFn>(135);
+    auto select = exp<SelectFn>(138);
+    select(&p1, &t.bodies[5]);
+    CR_CHECK_EQ(step(&p1, 1, 0), 6);
+    select(&p1, &t.bodies[5]);
+    CR_CHECK_EQ(step(&p1, 0, 0), 4);
+    FUnit stray{static_cast<int32_t>(kPlayer), 9999};
+    select(&p1, &stray);
+    select(&p1, nullptr);
+    CR_CHECK_EQ(step(&p1, 1, 0), 5);
+    CR_CHECK_EQ(step(&p2, 1, 0), 1);
+}
+
 } // namespace
 
 int main() {
@@ -882,6 +914,8 @@ int main() {
     v247_136_no_entity();
     v248_143_six_arguments();
     v249_139_fourth_argument();
+    v271_139_without_instance_key();
+    v272_135_steps_from_selected_tab();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

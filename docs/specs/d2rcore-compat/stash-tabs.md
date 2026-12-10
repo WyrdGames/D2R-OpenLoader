@@ -101,6 +101,8 @@ Without the original, return null.
 
 The game calls this to translate a client unit into its render entity. `outHandle` is a 16-byte handle the game reads back, or null; `record` is the translation record, whose `game.field.unit_translation.unit` is the unit; `a4` is a flag the game passes and the export only forwards.
 
+Without `game.field.unit.instance_key` the export has no behaviour of its own and only forwards: it could not mark a hidden item's entity as detached.
+
 1. If the record has a unit, track it.
 2. Decide whether the unit is a **hidden item**. Only an item (`game.field.unit.kind` = `game.const.unit_kind_item`) in mode 0 (`game.field.unit.mode`, stored in an inventory) can be hidden. Its item data is `game.field.unit.data`. The item is:
    - **in a tab** when the owner (`game.field.inventory.owner`) of its inventory (`game.field.item_data.owner_inventory`) is in the shared-stash state;
@@ -135,14 +137,14 @@ A pure forward with no behaviour of its own. Without the original, return 0.
 
 ### 4.7 `SelectStashPanelUnit` (138)
 
-The game calls this when the stash panel selects the unit whose tab it shows. If `unit` is non-null and has a non-zero unit id, the shown tab becomes *body* with that id; otherwise *unresolved*. Then forward. Without the original, return 0.
+The game calls this when the stash panel selects the unit whose tab it shows. If `unit` is non-null and has a non-zero unit id, the shown tab becomes *body* with that id; otherwise *unresolved*. When the panel's tab list (4.8) holds an entry with that id, its position becomes the panel's tab index, so 135 steps from it; otherwise the index is unchanged. Then forward. Without the original, return 0.
 
 ### 4.8 `StepSharedStashTab` (135)
 
 The game's previous/next shared-tab step. It replaces the game function and calls no original of its own.
 
 1. A null `panel`, or a panel without a tab list (`game.fn.stash_panel_tab_list(panel)` null or with no entries), returns 0.
-2. The current index is the panel's own tab index (0 for a panel not seen before), kept within 0 to count−1.
+2. The current index is the panel's own tab index, as last set by 135 or 138 (0 for a panel neither has set), kept within 0 to count−1.
 3. Step size: with `wrap` non-zero always 1; otherwise 10 while Ctrl is held, else 5 while Shift is held, else 1. A key is held when `core.fn.get_async_key_state(vk)` has bit 15 set (Ctrl = virtual key 17, Shift = 16).
 4. `direction` non-zero steps forward, zero steps back. Without wrap the index stops at the ends; with wrap it rolls over at both ends.
 5. If the index changed: store it, set the shown tab from the entry's unit as in 138 (the unit is `game.fn.client_find_unit(entry id, game.const.unit_kind_player)`), and refresh the panel by calling 138's original with `(panel, unit)` when the unit was found. Return the new index. Otherwise return the old index.
@@ -251,6 +253,8 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V247 | 136 | entity id 0xFFFFF, even when that id is noted as a tab body and finds a unit in the state; developer log on | forwarded with `modelRef` unchanged; the asset is read through `modelRef`; no skip line |
 | V248 | 143 | unit not in the state; arguments 3 to 6 are 11, 12, 13, 0 | all six forwarded unchanged |
 | V249 | 139 | visible item, 4th argument true then false | forwarded with that flag each time |
+| V271 | 139 | `game.field.unit.instance_key` unbound; an item that would be hidden, and a tab body | both forwarded untouched; nothing detached or tracked |
+| V272 | 138, 135 | 138 selects tab 5 on one panel, then next and back; a second panel | 6, then 5; the second panel starts at 0; a selection not in the list keeps the index |
 
 ## 9. Choices where the source was silent
 

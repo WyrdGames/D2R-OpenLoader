@@ -180,11 +180,50 @@ bool track_tab_body(const char* hook, void* unit) {
     return true;
 }
 
-void set_shown_from_unit(void* unit) {
+uint32_t set_shown_from_unit(void* unit) {
     uint32_t id = unit && g_b.unit_id.bound ? rd<uint32_t>(unit, g_b.unit_id) : 0;
     std::lock_guard lock(st().mu);
     st().shown = id ? Shown::Body : Shown::Unresolved;
     st().shown_id = id;
+    return id;
+}
+
+struct PanelTabs {
+    const uint8_t* entries = nullptr;
+    int32_t count = 0;
+    uint32_t unit_id(int32_t i) const {
+        return rd<uint32_t>(entries + static_cast<size_t>(i) * g_b.tab_entry_size, g_b.tab_entry_unit_id);
+    }
+};
+
+PanelTabs panel_tabs(const char* hook, void* panel) {
+    if (!g_b.stash_panel_tab_list) {
+        log_unbound_once(hook, "game.fn.stash_panel_tab_list");
+        return {};
+    }
+    void* list = g_b.stash_panel_tab_list(panel);
+    if (!list || !fields_bound(hook, {&g_b.tab_list_entries, &g_b.tab_list_count, &g_b.tab_entry_unit_id}))
+        return {};
+    const uint64_t raw_count = rd<uint64_t>(list, g_b.tab_list_count);
+    const auto* entries = rd<const uint8_t*>(list, g_b.tab_list_entries);
+    if (!entries) return {};
+    return {entries, static_cast<int32_t>(raw_count > static_cast<uint64_t>(INT32_MAX) ? INT32_MAX : raw_count)};
+}
+
+// Stores the selected tab's index, so 135 steps from the tab on screen.
+void note_selected_tab(const char* hook, void* panel, uint32_t unit_id) {
+    if (!panel || !unit_id) return;
+    if (!g_b.tab_entry_size) {
+        log_unbound_once(hook, "game.const.shared_tab_entry_size");
+        return;
+    }
+    const PanelTabs tabs = panel_tabs(hook, panel);
+    for (int32_t i = 0; i < tabs.count; ++i)
+        if (tabs.unit_id(i) == unit_id) {
+            std::lock_guard lock(st().mu);
+            st().panel_index[panel] = i;
+            return;
+        }
 }
 
 void reattach(void* handle) {
@@ -308,11 +347,13 @@ bool item_hidden(void* item) {
 intptr_t TranslateClientUnit(void* ctx, void* out_handle, void* record, bool a4) {
     static constexpr const char* kName = "TranslateClientUnit";
     try {
-        void* unit = record && fields_bound(kName, {&g_b.translation_unit}) ? rd<void*>(record, g_b.translation_unit)
-                                                                            : nullptr;
+        // Without the handle field a hidden item's entity could not be protected from release, so do nothing.
+        void* unit = record && fields_bound(kName, {&g_b.unit_instance_key, &g_b.translation_unit})
+                         ? rd<void*>(record, g_b.translation_unit)
+                         : nullptr;
         if (unit) {
             track_tab_body(kName, unit);
-            void* handle = g_b.unit_instance_key.bound ? rd<void*>(unit, g_b.unit_instance_key) : nullptr;
+            void* handle = rd<void*>(unit, g_b.unit_instance_key);
             if (item_hidden(unit)) {
                 ol::cr::stash::detach_entity(handle);
                 if (out_handle) std::memset(out_handle, 0, kOutHandleBytes);
@@ -400,7 +441,7 @@ intptr_t SharedStashForward142(intptr_t a1, intptr_t a2, intptr_t a3) {
 /* 138 */
 intptr_t SelectStashPanelUnit(void* panel, void* unit) {
     try {
-        set_shown_from_unit(unit);
+        note_selected_tab("SelectStashPanelUnit", panel, set_shown_from_unit(unit));
     } catch (...) {}
     if (!g_b.select_stash_panel_unit) {
         log_unbound_once("SelectStashPanelUnit", "game.slot.select_stash_panel_unit");
@@ -418,17 +459,9 @@ int32_t StepSharedStashTab(void* panel, int32_t direction, int32_t wrap) {
     static constexpr const char* kName = "StepSharedStashTab";
     try {
         if (!panel) return 0;
-        if (!g_b.stash_panel_tab_list) {
-            log_unbound_once(kName, "game.fn.stash_panel_tab_list");
-            return 0;
-        }
-        void* list = g_b.stash_panel_tab_list(panel);
-        if (!list || !fields_bound(kName, {&g_b.tab_list_entries, &g_b.tab_list_count, &g_b.tab_entry_unit_id}))
-            return 0;
-        const uint64_t raw_count = rd<uint64_t>(list, g_b.tab_list_count);
-        const auto count = static_cast<int32_t>(raw_count > static_cast<uint64_t>(INT32_MAX) ? INT32_MAX : raw_count);
-        auto* entries = rd<uint8_t*>(list, g_b.tab_list_entries);
-        if (count <= 0 || !entries) return 0;
+        const PanelTabs tabs = panel_tabs(kName, panel);
+        const int32_t count = tabs.count;
+        if (count <= 0) return 0;
 
         int32_t index;
         {
@@ -448,9 +481,7 @@ int32_t StepSharedStashTab(void* panel, int32_t direction, int32_t wrap) {
         }
         if (next == index) return index;
 
-        uint32_t id = 0;
-        if (g_b.tab_entry_size)
-            id = rd<uint32_t>(entries + static_cast<size_t>(next) * g_b.tab_entry_size, g_b.tab_entry_unit_id);
+        const uint32_t id = g_b.tab_entry_size ? tabs.unit_id(next) : 0;
         void* unit = id && g_b.client_find_unit && g_b.kinds_bound ? g_b.client_find_unit(id, g_b.kind_player) : nullptr;
         set_shown_from_unit(unit);
         if (unit && g_b.select_stash_panel_unit) g_b.select_stash_panel_unit(panel, unit);
