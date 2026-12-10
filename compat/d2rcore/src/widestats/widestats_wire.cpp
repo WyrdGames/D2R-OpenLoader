@@ -460,7 +460,7 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
     if (g_ws.c_BitStreamSize <= 0 ||
         g_ws.c_BitStreamSize > static_cast<int32_t>(sizeof(reader)))
         return 0;
-    fld<uint8_t*>(reader, g_ws.f_bs_buffer) = const_cast<uint8_t*>(pkt);
+    fld<uint8_t*>(reader, g_ws.f_bs_buffer) = const_cast<uint8_t*>(pkt) + g_ws.c_MonsterSpawnHeaderStart;
     fld<int32_t>(reader, g_ws.f_bs_bitLen) = totalLen * 8;
     fld<int32_t>(reader, g_ws.f_bs_byteCursor) = g_ws.c_MonsterSpawnHeaderStart;
     fld<int32_t>(reader, g_ws.f_bs_bitCursor) = 0;

@@ -1223,7 +1223,7 @@ The decoder rejects the packet when any of these holds:
 | 1338 | AppendWideMonsterStatSection | `(Unit* unit, BitWriter* w)` → bool | §10.6 (writer) |
 | 1339 | ReadWideMonsterStatSection | `(Unit* unit, BitReader* r)` → bool | §10.6 (reader); commits r only on success |
 
-**Bit cursors.** A BitWriter or BitReader exposes {buffer, `bitLen`, `byteCursor`, `bitCursor`, `error`}; the absolute position is `byteCursor × 8 + bitCursor`.
+**Bit cursors.** A BitWriter or BitReader exposes {buffer, `bitLen`, `byteCursor`, `bitCursor`, `error`}; the absolute position is `byteCursor × 8 + bitCursor`. The game advances `buffer` together with `byteCursor`, so `buffer` points at the byte under the cursor and the stream starts at `buffer − byteCursor`. Reading bits indexes from that start. Committing a cursor writes `byteCursor`, `bitCursor` and `buffer` = start + `byteCursor`, so a game routine that reads the stream next starts at the committed byte.
 
 **Wide stat run (D2RLoader format).** Shared by §10.4–§10.6. A run is a sequence of records ended by a 16-bit 65535:
 - statId: 16 bits; must be < 32768 and below the ItemStatCost row count;
@@ -1274,7 +1274,7 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 1. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`. It must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` and equal the actual packet length.
 2. `monClass` = the unsigned integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; must be < 32768 and below the MonStats row count. Its MonStats2 row (via `game.field.MonStatsRow.statsIndex`) supplies the component counts, or is absent.
 3. dataCtx: from `game.fn.GameOfThread()` when it resolves a game, else from `game.var.CurrentClient`; neither → false.
-4. Init a BitReader at byte `game.const.MonsterSpawnHeaderStart`. Read the game's spawn header with `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)`. It fails when the header needs component counts and the MonStats2 row is absent, or on any read overrun.
+4. Init a BitReader at byte `game.const.MonsterSpawnHeaderStart`: `buffer` = pkt + that offset, `byteCursor` = that offset, `bitCursor` = 0, `bitLen` = total length × 8. Read the game's spawn header with `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)`. It fails when the header needs component counts and the MonStats2 row is absent, or on any read overrun.
 5. Read the §10.6 section with the reader rules, without applying it. Return its result.
 
 **Test vectors**

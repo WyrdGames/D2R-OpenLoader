@@ -641,9 +641,11 @@ void propagate_entries(void* list, void* parent, int32_t sign,
                        uint8_t dataCtx, bool damageOnly);
 
 /* ── Bit cursor over a game BitReader/BitWriter (§10 "Bit cursors") ──
- * The stream object is game-owned; its buffer, bit length, byte/bit cursors
- * and error flag are reached through game.field.BitStream.* bindings.
- * Bits are least-significant-first. */
+ * The stream object is game-owned; its byte pointer, bit length, byte/bit
+ * cursors and error flag are reached through game.field.BitStream.*
+ * bindings. The game advances the byte pointer together with byteCursor, so
+ * it points at the byte under the cursor and the stream starts at
+ * pointer − byteCursor. Bits are least-significant-first. */
 struct BitCur {
     uint8_t* buf;
     int32_t  bitLen;
@@ -653,10 +655,11 @@ struct BitCur {
 
 inline BitCur bitcur_load(void* s) {
     BitCur c{};
-    c.buf = fld<uint8_t*>(s, g_ws.f_bs_buffer);
+    uint8_t* cur = fld<uint8_t*>(s, g_ws.f_bs_buffer);
+    const int32_t byteCur = fld<int32_t>(s, g_ws.f_bs_byteCursor);
+    c.buf = cur ? cur - byteCur : nullptr;
     c.bitLen = fld<int32_t>(s, g_ws.f_bs_bitLen);
-    c.pos = fld<int32_t>(s, g_ws.f_bs_byteCursor) * 8 +
-            fld<int32_t>(s, g_ws.f_bs_bitCursor);
+    c.pos = byteCur * 8 + fld<int32_t>(s, g_ws.f_bs_bitCursor);
     c.err = fld<int32_t>(s, g_ws.f_bs_error) != 0;
     return c;
 }
@@ -664,6 +667,7 @@ inline BitCur bitcur_load(void* s) {
 inline void bitcur_commit(void* s, const BitCur& c) {
     fld<int32_t>(s, g_ws.f_bs_byteCursor) = c.pos / 8;
     fld<int32_t>(s, g_ws.f_bs_bitCursor) = c.pos % 8;
+    if (c.buf) fld<uint8_t*>(s, g_ws.f_bs_buffer) = c.buf + c.pos / 8;
 }
 
 inline uint32_t bitcur_read(BitCur& c, int32_t bits) {
