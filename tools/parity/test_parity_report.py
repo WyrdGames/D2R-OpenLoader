@@ -215,6 +215,33 @@ class BuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"bad\.jsonl:1"):
             pr.build(self.coverage, None, None, bad, SIG)
 
+    def test_opaque_is_counted_apart_from_the_headline(self) -> None:
+        coverage = self.dir / "cov-o.tsv"
+        coverage.write_text("1\tAlpha\tpluginsdk\tplugin\ta\n2\tBeta\tpluginsdk\tplugin\ta\n"
+                            "3\tGamma\tnoname\tboot\ta\n4\tDelta\tnoname\tboot\ta\n", encoding="utf-8")
+        calls = self.dir / "calls-o.jsonl"
+        recs = [call(1, 0, "opaque", rr="opaque"), call(1, 1, "opaque", rr="opaque"),
+                call(2, 0, "match"), call(2, 1, "opaque"),
+                call(3, 0, "bad_case"), call(4, 0, "differ")]
+        calls.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        sig = {"ordinals": {str(o): {"args": [], "ret": "int"} for o in (1, 2, 3, 4)}}
+        parity, md = pr.build(coverage, None, None, calls, sig)
+        self.assertEqual(ps.validate_parity(parity), [])
+        rows = self.rows(parity)
+        self.assertEqual({o: r["status"] for o, r in rows.items()},
+                         {1: "opaque", 2: "match", 3: "untested", 4: "mismatch"})
+        self.assertEqual(rows[3]["untested_reason"], "bad case")
+        self.assertEqual(rows[1]["t3"]["others"]["rr"], {"status": "opaque"})
+        h = parity["headline"]
+        self.assertEqual((h["match"], h["mismatch"], h["opaque"], h["tested"], h["untested"], h["pct"]),
+                         (1, 1, 1, 2, 1, 50.0))
+        self.assertEqual(parity["areas"]["plugin"]["opaque"], 1)
+        self.assertEqual(parity["areas"]["plugin"]["pct"], 100.0)
+        self.assertIn("opaque (not comparable under D-3): 1 ordinals", md)
+        self.assertIn("| plugin | 2 | 1 | 0 | 0 | 1 | 0 | 100.0% |", md)
+        self.assertIn("| bad case | 1 |", md)
+        self.assertIn("| rr | 0 | 0 | 1 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

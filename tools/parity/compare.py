@@ -1,8 +1,10 @@
 """Per-case comparison of worker results against the reference core (lane F, SPEC §5.4).
 
 Verdicts use parity_schema.CALL_STATUSES, which extend the oracle gap report's match/differ/crash/unimplemented/unreplayable.
-Pointers are compared by address space, never by raw value: image by RVA, arena by offset, core by export ordinal.
-Heap, exec-region and core-internal pointers are opaque, and a match through them carries a "match-opaque" detail.
+Pointers are compared by the worker's own space labels (ret_ptr, image write slots), never by classifying raw values here:
+image and arena by offset, core exports by ordinal, null as null. Heap, alloc and core-internal pointers are opaque; every
+other space and every non-pointer byte compares by value. A verdict whose equality rests only on opaque pointers is
+"opaque"; a match that also rests on concrete evidence carries a "match-opaque" detail.
 """
 
 from __future__ import annotations
@@ -11,10 +13,6 @@ from typing import Any
 
 import parity_schema as ps
 
-ARENA_BASE = 0x60000000000
-ARENA_SIZE = 64 << 20
-USER_MIN = 0x10000
-USER_MAX = 0x800000000000
 DETAIL_ITEMS = 4
 
 Key = tuple
@@ -67,61 +65,27 @@ def _str_prefix(raw: bytes, unit: int) -> bytes:
     return raw
 
 
-class _Spaces:
-    """Classifies a 64-bit value by address space from one label's memmap phase record (PROTOCOL.md memmap.json)."""
+LABELED = ("null", "image", "arena", "core")
+OPAQUE = ("heap", "alloc")
 
-    def __init__(self, memmap: dict | None):
-        self.image = None
-        self.modules: list[tuple[int, int, str, str]] = []
-        self.exports: dict[int, int] = {}
-        self.regions: list[tuple[int, int]] = []
-        if not memmap:
-            return
-        if memmap.get("image"):
-            self.image = (int(memmap["image"]["base"], 16), int(memmap["image"]["size"], 16))
-        core_base = None
-        for m in memmap.get("modules", []):
-            base, size = int(m["base"], 16), int(m["size"], 16)
-            self.modules.append((base, size, m["role"], m["name"].lower()))
-            if m["role"] == "core":
-                core_base = base
-        if core_base is not None:
-            self.exports = {core_base + int(e["rva"], 16): e["ord"] for e in memmap.get("core_exports", [])}
-        self.regions = [(int(r["base"], 16), int(r["size"], 16)) for r in memmap.get("exec_regions", [])]
 
-    def key(self, v: int) -> Key:
-        if v == 0:
-            return ("null",)
-        if ARENA_BASE <= v < ARENA_BASE + ARENA_SIZE:
-            return ("arena", v - ARENA_BASE)
-        if self.image and self.image[0] <= v < self.image[0] + self.image[1]:
-            return ("image", v - self.image[0])
-        if v in self.exports:
-            return ("core", self.exports[v])
-        for base, size, role, name in self.modules:
-            if base <= v < base + size:
-                if role == "core":
-                    return ("opaque", "core")
-                return (role, name, v - base)
-        if any(b <= v < b + s for b, s in self.regions):
-            return ("opaque", "alloc")
-        if USER_MIN <= v < USER_MAX:
-            return ("opaque", "heap")
-        return ("raw", v)
+def _space_key(space: str, offset: str | None, ordinal: int | None) -> Key | None:
+    """A worker space label as a comparison key; None when the space compares by value."""
+    if space == "null":
+        return ("null",)
+    if space in ("image", "arena"):
+        return (space, _int(offset))
+    if space == "core":
+        return ("core", ordinal) if ordinal is not None else ("opaque", "core")
+    if space in OPAQUE:
+        return ("opaque", space)
+    return None
 
 
 def _ret_ptr_key(res: dict) -> Key:
     rp = res.get("ret_ptr")
-    if rp is None:
-        return ("raw", _int(res.get("rax")))
-    space = rp["space"]
-    if space == "null":
-        return ("null",)
-    if space == "heap":
-        return ("opaque", "heap")
-    if space == "core":
-        return ("core", rp["ord"]) if rp.get("ord") is not None else ("opaque", "core")
-    return (space, rp.get("rva"))
+    key = _space_key(rp["space"], rp.get("rva"), rp.get("ord")) if rp else None
+    return key if key is not None else ("raw", _int(res.get("rax")))
 
 
 def _show(key: Key) -> str:
@@ -134,29 +98,32 @@ class _Diff:
     def __init__(self) -> None:
         self.diffs: list[str] = []
         self.opaque: set[str] = set()
+        self.notes: list[str] = []
+        self.concrete = False
 
     def note_key(self, what: str, a: Key, b: Key) -> None:
         if a != b:
             self.diffs.append(f"{what}: ref {_show(a)}, ours {_show(b)}")
         elif a[0] == "opaque":
             self.opaque.add(f"{what} {a[1]}")
+        else:
+            self.concrete = True
 
 
 def _compare_ret(kind: str, size: int | None, ref: dict, lbl: dict, d: _Diff) -> None:
     if kind == "void":
         return
-    if kind in ("int", "bool"):
-        a, b = _mask(_int(ref.get("rax")) or 0, size), _mask(_int(lbl.get("rax")) or 0, size)
-        if kind == "bool":
-            a, b = int((a & 0xff) != 0), int((b & 0xff) != 0)
+    if kind in ("int", "bool", "f32", "f64"):
+        if kind in ("f32", "f64"):
+            n = 4 if kind == "f32" else 8
+            a, b = _mask(_int(ref.get("xmm0")) or 0, n), _mask(_int(lbl.get("xmm0")) or 0, n)
+        else:
+            a, b = _mask(_int(ref.get("rax")) or 0, size), _mask(_int(lbl.get("rax")) or 0, size)
+            if kind == "bool":
+                a, b = int((a & 0xff) != 0), int((b & 0xff) != 0)
         if a != b:
             d.diffs.append(f"ret: ref {a:#x}, ours {b:#x}")
-        return
-    if kind in ("f32", "f64"):
-        n = 4 if kind == "f32" else 8
-        a, b = _mask(_int(ref.get("xmm0")) or 0, n), _mask(_int(lbl.get("xmm0")) or 0, n)
-        if a != b:
-            d.diffs.append(f"ret: ref {a:#x}, ours {b:#x}")
+        d.concrete = True
         return
     if kind in ("cstr", "wstr", "fixed"):
         ra, rb = ref.get("ret_deref"), lbl.get("ret_deref")
@@ -170,6 +137,7 @@ def _compare_ret(kind: str, size: int | None, ref: dict, lbl: dict, d: _Diff) ->
                 a, b = _str_prefix(a, unit), _str_prefix(b, unit)
             if a != b:
                 d.diffs.append(f"ret {kind}: ref {a.hex()}, ours {b.hex()}")
+            d.concrete = True
             return
         d.note_key("ret", _ret_ptr_key(ref), _ret_ptr_key(lbl))
         if (ra is None) != (rb is None):
@@ -188,6 +156,7 @@ def _compare_bufs(case: dict, sig: dict | None, ref: dict, lbl: dict, d: _Diff) 
             continue
         if name not in ref_bufs:
             continue
+        d.concrete = True
         a, b = bytes.fromhex(ref_bufs[name]), bytes.fromhex(lbl_bufs[name])
         if buf_kind.get(name) in ("cstr", "wstr"):
             unit = 1 if buf_kind[name] == "cstr" else 2
@@ -198,52 +167,83 @@ def _compare_bufs(case: dict, sig: dict | None, ref: dict, lbl: dict, d: _Diff) 
         d.diffs.append(f"buf {name}[{at:#x}]: ref {a[at:at + 8].hex()}, ours {b[at:at + 8].hex()}")
 
 
-def _write_maps(res: dict, volatile: frozenset[int] | set[int]) -> tuple[dict[int, int], dict[int, int]]:
-    """Post and pre bytes by RVA; ctx bytes outside every run are unchanged, so they count as both."""
-    writes = res.get("image_writes") or []
-    new: dict[int, int] = {}
-    for w in writes:
-        if "ctx" in w:
-            start = int(w["ctx_rva"], 16)
-            new.update((start + i, b) for i, b in enumerate(bytes.fromhex(w["ctx"])))
-    old = dict(new)
-    for w in writes:
-        base = int(w["rva"], 16)
-        for i, (o, n) in enumerate(zip(bytes.fromhex(w["old"]), bytes.fromhex(w["new"]))):
-            old[base + i], new[base + i] = o, n
-    for m in (new, old):
-        for rva in [r for r in m if r - r % ps.PAGE_SIZE in volatile]:
-            del m[rva]
-    return new, old
+def _volatile(rva: int, volatile) -> bool:
+    return rva - rva % ps.PAGE_SIZE in volatile
 
 
-def _compare_image(ref: dict, lbl: dict, sp_ref: _Spaces, sp_lbl: _Spaces, volatile, d: _Diff) -> None:
+class _Writes:
+    """One result's image writes outside volatile pages: post and pre bytes by RVA, slot labels and bulk runs."""
+
+    def __init__(self, res: dict, volatile: frozenset[int] | set[int]):
+        writes = res.get("image_writes") or []
+        runs = [w for w in writes if "fnv_new" not in w]
+        self.new: dict[int, int] = {}
+        for w in runs:
+            if "ctx" in w:
+                start = int(w["ctx_rva"], 16)
+                self.new.update((start + i, b) for i, b in enumerate(bytes.fromhex(w["ctx"])))
+        self.old = dict(self.new)
+        for w in runs:
+            base = int(w["rva"], 16)
+            for i, (o, n) in enumerate(zip(bytes.fromhex(w["old"]), bytes.fromhex(w["new"]))):
+                self.old[base + i], self.new[base + i] = o, n
+        for m in (self.new, self.old):
+            for rva in [r for r in m if _volatile(r, volatile)]:
+                del m[rva]
+        self.slots: dict[int, Key | None] = {}
+        for w in runs:
+            for s in w.get("slots") or []:
+                off = int(s["off"], 16)
+                if not _volatile(off, volatile):
+                    self.slots[off] = _space_key(s["space"], s.get("offset"), s.get("ord"))
+        self.bulk: dict[int, tuple[int, str]] = {}
+        for w in writes:
+            if "fnv_new" in w:
+                rva, n = int(w["rva"], 16), w["len"]
+                pages = range(rva - rva % ps.PAGE_SIZE, rva + max(n, 1), ps.PAGE_SIZE)
+                if not all(p in volatile for p in pages):
+                    self.bulk[rva] = (n, w["fnv_new"])
+
+
+def _compare_bulk(a: _Writes, b: _Writes, d: _Diff) -> None:
+    for rva in sorted(set(a.bulk) | set(b.bulk)):
+        ra, rb = a.bulk.get(rva), b.bulk.get(rva)
+        if ra is None or rb is None:
+            d.diffs.append(f"image bulk write at {rva:#x} on {'ours' if ra is None else 'ref'} only")
+        elif ra != rb:
+            d.diffs.append(f"image bulk write at {rva:#x}: ref len {ra[0]} fnv {ra[1]}, ours len {rb[0]} fnv {rb[1]}")
+        else:
+            d.concrete = True
+
+
+def _compare_image(ref: dict, lbl: dict, volatile, d: _Diff) -> None:
     tot_a, tot_b = ref.get("image_writes_total", 0), lbl.get("image_writes_total", 0)
     trunc = tot_a > len(ref.get("image_writes") or []) or tot_b > len(lbl.get("image_writes") or [])
     if trunc and tot_a != tot_b:
         d.diffs.append(f"image: {tot_a} write runs on ref, {tot_b} on ours")
         return
-    new_a, old_a = _write_maps(ref, volatile)
-    new_b, old_b = _write_maps(lbl, volatile)
-    old = {**old_b, **old_a}
-    bad = sorted(r for r in set(new_a) | set(new_b) if new_a.get(r, old[r]) != new_b.get(r, old[r]))
+    a, b = _Writes(ref, volatile), _Writes(lbl, volatile)
+    _compare_bulk(a, b, d)
+    old = {**b.old, **a.old}
+    written = {r - r % 8 for r in set(a.new) | set(b.new)}
+    bad = {r - r % 8 for r in set(a.new) | set(b.new) if a.new.get(r, old[r]) != b.new.get(r, old[r])}
     differing: list[int] = []
-    for q in sorted({r - r % 8 for r in bad}):
-        span = range(q, q + 8)
-        if all(r in old for r in span):
-            ka = sp_ref.key(int.from_bytes(bytes(new_a.get(r, old[r]) for r in span), "little"))
-            kb = sp_lbl.key(int.from_bytes(bytes(new_b.get(r, old[r]) for r in span), "little"))
-            if ka == kb and ka[0] != "raw":
-                if ka[0] == "opaque":
-                    d.opaque.add(f"image {ka[1]}")
-                continue
+    for q in sorted(bad):
+        ka, kb = a.slots.get(q), b.slots.get(q)
+        if ka is not None and ka == kb:
+            if ka[0] == "opaque":
+                d.opaque.add(f"image {ka[1]}")
+                written.discard(q)
+            continue
         differing.append(q)
+    if written - set(differing):
+        d.concrete = True
     if differing:
         shown = ", ".join(f"{q:#x}" for q in differing[:DETAIL_ITEMS])
         more = f" (+{len(differing) - DETAIL_ITEMS})" if len(differing) > DETAIL_ITEMS else ""
         d.diffs.append(f"image writes differ at {shown}{more}")
     elif trunc:
-        d.opaque.add(f"image writes truncated at {ps.MAX_RESULT_WRITES} runs on both")
+        d.notes.append(f"image writes truncated at {ps.MAX_RESULT_WRITES} runs on both")
 
 
 def _exc(res: dict) -> str:
@@ -255,12 +255,16 @@ def _exc(res: dict) -> str:
 
 
 def _verdict(case: dict, ref_res: dict | None, res: dict | None, sig: dict | None,
-             sp_ref: _Spaces, sp_lbl: _Spaces, volatile) -> tuple[str, str | None]:
+             volatile) -> tuple[str, str | None]:
     if res is None:
         return "n/a", None
     if ref_res is None:
         return "n/a", "the reference did not run this case"
     rs, ls = ref_res["status"], res["status"]
+    if "bad_case" in (rs, ls):
+        bad = ref_res if rs == "bad_case" else res
+        who = "the reference" if rs == "bad_case" else "this core"
+        return "bad_case", f"{who} rejected the case: {bad.get('reason') or '?'}"
     if "denied" in (rs, ls):
         return "denied", f"denied by {'the reference' if rs == 'denied' else 'this core'}"
     if ls == "missing_export":
@@ -282,10 +286,15 @@ def _verdict(case: dict, ref_res: dict | None, res: dict | None, sig: dict | Non
     kind, size = ret_spec(case, sig)
     _compare_ret(kind, size, ref_res, res, d)
     _compare_bufs(case, sig, ref_res, res, d)
-    _compare_image(ref_res, res, sp_ref, sp_lbl, volatile, d)
+    _compare_image(ref_res, res, volatile, d)
     if d.diffs:
         return "differ", "; ".join(d.diffs)
-    return "match", ("match-opaque: " + ", ".join(sorted(d.opaque))) if d.opaque else None
+    notes = d.notes + ([", ".join(sorted(d.opaque))] if d.opaque else [])
+    if d.opaque and not d.concrete:
+        return "opaque", "opaque: " + "; ".join(notes)
+    if d.opaque:
+        return "match", "match-opaque: " + "; ".join(notes)
+    return "match", "; ".join(notes) or None
 
 
 def _fidelity(case: dict, ref_res: dict | None, sig: dict | None) -> str | None:
@@ -314,7 +323,7 @@ def _fidelity(case: dict, ref_res: dict | None, sig: dict | None) -> str | None:
 
 
 def compare(case: dict, results: dict[str, dict | None], sig: dict | None, ref: str, *,
-            volatile: frozenset[int] | set[int] = frozenset(), memmaps: dict[str, dict] | None = None) -> dict:
+            volatile: frozenset[int] | set[int] = frozenset()) -> dict:
     """Compare one case's results.
 
     case: the case record sent to the workers (parity_schema.validate_case).
@@ -323,17 +332,14 @@ def compare(case: dict, results: dict[str, dict | None], sig: dict | None, ref: 
     sig: the case ordinal's sigtable entry, or None; the return is normalised from case["ret"] when sig is None.
     ref: the reference label.
     volatile: image page RVAs excluded from the image-write comparison (every label's volatile set, merged).
-    memmaps: label -> memmap.json phase record used to resolve pointer qwords in image writes by space.
     Returns one calls.jsonl record (parity_schema.validate_call), with fidelity set when case has "recorded".
     """
-    memmaps = memmaps or {}
     ref_res = results.get(ref)
-    sp_ref = _Spaces(memmaps.get(ref))
     verdicts: dict[str, dict[str, Any]] = {}
     for label, res in results.items():
         if label == ref:
             continue
-        status, detail = _verdict(case, ref_res, res, sig, sp_ref, _Spaces(memmaps.get(label)), volatile)
+        status, detail = _verdict(case, ref_res, res, sig, volatile)
         verdicts[label] = {"status": status, "detail": detail}
     return {
         "k": "call", "case": case["case"], "ord": case["ord"], "area": case["area"], "batch": case["batch"],

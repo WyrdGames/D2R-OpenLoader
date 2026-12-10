@@ -69,7 +69,8 @@ def run_tier2(cfg: dict, out: Path) -> dict[str, Path]:
     """Run one worker per image-mode core without --serve, in parallel, into out/workers/<label>/.
 
     Returns label -> worker dir for every image-mode core whose worker.json was written, reference label first.
-    Core-only labels are not run here. A worker that writes no worker.json raises RuntimeError naming its label and exit.
+    Core-only labels are not run here. A non-reference worker that writes no worker.json raises RuntimeError naming its
+    label and exit; a missing reference worker.json is left to run_parity.check_gate.
     """
     labels = [label for label in _labels(cfg) if cfg["cores"][label]["mode"] == "image"]
 
@@ -90,6 +91,8 @@ def run_tier2(cfg: dict, out: Path) -> dict[str, Path]:
     dirs: dict[str, Path] = {}
     for label, wdir, code in done:
         if not (wdir / "worker.json").is_file():
+            if label == cfg["reference"]:
+                continue
             raise RuntimeError(f"tier 2 worker {label} wrote no worker.json (exit {code})")
         dirs[label] = wdir
     return dirs
@@ -194,6 +197,7 @@ class _BatchRun:
         self.wdir = out / "workers-t3" / label / _slug(batch)
         self.results: dict[str, dict] = {}
         self.na: dict[str, str] = {}
+        self.broken: dict[str, tuple[str, str]] = {}
         self.spawns = 0
 
     def _check(self, rec: dict, case: dict | None) -> dict:
@@ -240,10 +244,13 @@ class _BatchRun:
         return rec, True
 
     def run(self) -> None:
+        """Runs the batch; a WorkerProtocolError marks the case in flight crash and the rest unreplayable."""
         preludes_done: list[dict] = []
         w: _Worker | None = None
+        i, inflight = 0, False
         try:
             for i, case in enumerate(self.cases):
+                inflight = False
                 if w is None:
                     w, why = self._spawn()
                     for p in preludes_done if w else []:
@@ -255,32 +262,38 @@ class _BatchRun:
                         for rest in self.cases[i:]:
                             self.na[rest["case"]] = why or "worker unavailable"
                         return
+                inflight = True
                 rec, alive = self._call(w, case)
+                inflight = False
                 self.results[case["case"]] = rec
                 if case["prelude"]:
                     preludes_done.append(case)
                 if not alive:
                     w = None
+        except WorkerProtocolError as exc:
+            if w is not None:
+                w.close(kill=True)
+                w = None
+            why = str(exc)
+            for j, rest in enumerate(self.cases[i:]):
+                if j == 0 and inflight:
+                    self.broken[rest["case"]] = ("crash", why)
+                else:
+                    self.broken[rest["case"]] = ("unreplayable", f"batch abandoned: {why}")
         finally:
             if w is not None:
                 w.close()
 
 
-def _tier2_context(cfg: dict, out: Path) -> tuple[frozenset[int], dict[str, dict]]:
-    """Merged volatile pages and each label's last memmap phase from tier 2's worker dirs, where present."""
+def _tier2_volatile(cfg: dict, out: Path) -> frozenset[int]:
+    """Merged volatile pages from tier 2's worker dirs, where present."""
     volatile: set[int] = set()
-    memmaps: dict[str, dict] = {}
     for label in cfg["cores"]:
         wdir = out / "workers" / label
         if (wdir / "worker.json").is_file():
             worker = json.loads((wdir / "worker.json").read_text(encoding="utf-8"))
             volatile.update(int(p, 16) for p in worker.get("volatile_pages", []))
-        if (wdir / "memmap.json").is_file():
-            phases = json.loads((wdir / "memmap.json").read_text(encoding="utf-8")).get("phases") or []
-            by_phase = {p["phase"]: p for p in phases}
-            if by_phase:
-                memmaps[label] = by_phase.get("initialize") or phases[-1]
-    return frozenset(volatile), memmaps
+    return frozenset(volatile)
 
 
 def _load_sig(cfg: dict) -> dict:
@@ -297,6 +310,8 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
         batch's prelude cases first. Each batch runs on a fresh --serve worker per core; jobs bounds workers per core.
         A core-only core only runs ordinals in its "allow" file; every other case is n/a for it with cfg's na_reason.
         After a timeout (exit 66) or a closed stdout, the case is marked and a new worker replays the batch's preludes.
+        A "bad_case" result is recorded and the worker carries on. A WorkerProtocolError abandons only that label's
+        batch: the case in flight is crash, the rest unreplayable; a broken reference makes them unreplayable for all.
     Each calls.jsonl line is one parity_schema.validate_call record built with compare.compare.
     """
     if jobs < 1:
@@ -330,10 +345,12 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
             pool.shutdown(wait=True)
 
     results: dict[str, dict[str, dict]] = {label: {} for label in labels}
+    broken: dict[str, dict[str, tuple[str, str]]] = {label: {} for label in labels}
     for r in runs:
         results[r.label].update(r.results)
         skipped[r.label].update(r.na)
-    volatile, memmaps = _tier2_context(cfg, out)
+        broken[r.label].update(r.broken)
+    volatile = _tier2_volatile(cfg, out)
     sig = _load_sig(cfg)
     path = out / "calls.jsonl"
     with path.open("w", encoding="utf-8") as fh:
@@ -341,12 +358,17 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
             for case in bcases:
                 cid = case["case"]
                 per_label = {label: results[label].get(cid) for label in labels}
-                call = cmp.compare(case, per_label, sig.get(str(case["ord"])), ref, volatile=volatile,
-                                   memmaps=memmaps)
+                call = cmp.compare(case, per_label, sig.get(str(case["ord"])), ref, volatile=volatile)
                 for label, v in call["verdicts"].items():
-                    if v["status"] == "n/a" and per_label[label] is None and cid in skipped[label]:
+                    if cid in broken[label]:
+                        v["status"], v["detail"] = broken[label][cid]
+                    elif v["status"] == "n/a" and per_label[label] is None and cid in skipped[label]:
                         v["detail"] = skipped[label][cid]
-                if per_label[ref] is None:
+                if cid in broken[ref]:
+                    call["reason"] = f"reference worker protocol error: {broken[ref][cid][1]}"
+                    for v in call["verdicts"].values():
+                        v["status"], v["detail"] = "unreplayable", call["reason"]
+                elif per_label[ref] is None:
                     call["reason"] = skipped[ref].get(cid, "the reference did not run this case")
                 errs = ps.validate_call(call)
                 if errs:

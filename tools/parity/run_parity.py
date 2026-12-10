@@ -7,7 +7,8 @@
 
 The config is JSON (PROTOCOL.md "Config"); --config falls back to OL_PARITY_CONFIG. Every input it names is private, so
 when the config or a required input is absent the command prints one line naming it and exits 77 (ctest skip).
-Exit: 0 ok, 2 usage or input error, 3 the reference core's prepare/initialize gate failed, 77 private inputs absent.
+Exit: 0 ok, 2 usage, input, worker protocol or patchdiff error, 3 the reference core's tier 2 run is missing, partial
+or its prepare/initialize did not return ok (checked by tier2 and all before patchdiff), 77 private inputs absent.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import sys
 from pathlib import Path
 
 import parity_schema
+from diffcall import WorkerProtocolError
+from patchdiff import PatchdiffError
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG_ENV = "OL_PARITY_CONFIG"
@@ -164,6 +167,7 @@ def cmd_tier2(cfg: dict, out: Path) -> int:
 
     image = Path(cfg["image"]["path"])
     worker_dirs = diffcall.run_tier2(cfg, out)
+    check_gate(cfg, out)
     names = _optional(cfg, "names")
     na = {label: core.get("na_reason", "core-only") for label, core in cfg["cores"].items() if core["mode"] == "core-only"}
     sites = patchdiff.classify(worker_dirs, image, names, na)
@@ -182,7 +186,12 @@ def check_gate(cfg: dict, out: Path) -> None:
     worker_json = out / "workers" / ref / "worker.json"
     if not worker_json.is_file():
         raise GateFailed(f"{worker_json} was not written")
-    worker = json.loads(worker_json.read_text(encoding="utf-8"))
+    try:
+        worker = json.loads(worker_json.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GateFailed(f"{worker_json}: {exc}") from exc
+    if worker.get("partial"):
+        raise GateFailed(f"reference {ref}: tier 2 worker stopped early (partial, exit {worker.get('exit')})")
     statuses = {p["phase"]: p["status"] for p in worker.get("phases", [])}
     bad = {ph: statuses.get(ph, "missing") for ph in ("prepare", "initialize") if statuses.get(ph) != "ok"}
     if bad:
@@ -270,7 +279,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "report":
             return cmd_report(cfg, out)
         cmd_tier2(cfg, out)
-        check_gate(cfg, out)
         cmd_tier3(cfg, out, args.wave, args.jobs)
         return cmd_report(cfg, out)
     except Skip as exc:
@@ -284,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_GATE
     except NotImplementedError as exc:
         print(f"run_parity: error: not implemented yet: {exc}", file=sys.stderr)
+        return EXIT_INPUT
+    except (PatchdiffError, WorkerProtocolError, RuntimeError) as exc:
+        print(f"run_parity: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_INPUT
 
 

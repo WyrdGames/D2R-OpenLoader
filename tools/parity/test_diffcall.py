@@ -13,6 +13,7 @@ from unittest import mock
 import compare as cmp
 import diffcall
 import parity_schema as ps
+import run_parity
 
 FAKE_WORKER = r'''
 import json, os, sys, time
@@ -39,8 +40,9 @@ if "--serve" not in args:
                    "core": {"path": opt("--core"), "base": "0x180000000"},
                    "image": {"path": opt("--image"), "sha256": "00", "base": "0x140000000", "size": "0x100000"},
                    "arena": {"base": "0x60000000000", "size": "0x4000000"}, "settle_ms": 0,
-                   "phases": [{"phase": "load", "status": "ok", "ms": 0}],
-                   "volatile_pages": mine.get("volatile", []), "exit": 0}, open(os.path.join(out, "worker.json"), "w"))
+                   "phases": [{"phase": p, "status": "ok", "ms": 0} for p in mine.get("phases", ["load"])],
+                   "volatile_pages": mine.get("volatile", []), "exit": 0,
+                   **({"partial": True} if mine.get("partial") else {})}, open(os.path.join(out, "worker.json"), "w"))
     sys.exit(0)
 print(json.dumps({"k": "ready", "label": label, "mode": mode, "phases": {"load": "ok"}}), flush=True)
 for line in sys.stdin:
@@ -54,6 +56,9 @@ for line in sys.stdin:
         os._exit(b["crash"])
     if "hang" in b:
         time.sleep(b["hang"])
+    if "garbage" in b:
+        print(b["garbage"], flush=True)
+        continue
     res = {"k": "result", "case": case["case"], "label": label, "status": "ok", "rax": b.get("rax", "0x0"),
            "xmm0": "0x0", "ret_ptr": None, "ret_deref": None,
            "bufs": {n: b.get("bufs", {}).get(n, v["hex"].ljust(2 * v["size"], "0")) for n, v in case["bufs"].items()},
@@ -65,6 +70,11 @@ for line in sys.stdin:
                "exc": {"code": b["exc"], "space": "core", "rva": "0x10"}}
     if b.get("missing"):
         res = {"k": "result", "case": case["case"], "label": label, "status": "missing_export", "ms": 0}
+    if "bad_case" in b:
+        res = {"k": "result", "case": case["case"], "label": label, "status": "bad_case", "ms": 0,
+               "reason": b["bad_case"]}
+    if "ret_ptr" in b:
+        res["ret_ptr"] = b["ret_ptr"]
     print(json.dumps(res), flush=True)
     if b.get("timeout"):
         sys.exit(66)
@@ -87,13 +97,32 @@ def res(label="ref", status="ok", **kw):
     return rec
 
 
-def iw(rva: int, new: bytes, old: bytes | None = None, post: bytes = b"") -> dict:
-    """One result image write; post is the qword-aligned post-write window, zeros by default."""
+OTHER = ("other", None, None)
+
+
+def iw(rva: int, new: bytes, old: bytes | None = None, post: bytes = b"", slots: dict | None = None) -> dict:
+    """One result image write; post is the qword-aligned post-write window, zeros by default.
+
+    slots: qword index in the window -> (space, offset, ord); unnamed qwords are labelled ("other", None, None).
+    """
     old = old if old is not None else bytes(len(new))
     start = rva & ~7
     if not post:
         post = bytes(rva - start) + new + bytes(-(rva + len(new)) % 8)
-    return {"rva": hex(rva), "old": old.hex(), "new": new.hex(), "ctx_rva": hex(start), "ctx": post.hex()}
+    labels = [(slots or {}).get(i, OTHER) for i in range(len(post) // 8)]
+    return {"rva": hex(rva), "old": old.hex(), "new": new.hex(), "ctx_rva": hex(start), "ctx": post.hex(),
+            "slots": [{"off": hex(start + 8 * i), "space": sp, "offset": off, "ord": o}
+                      for i, (sp, off, o) in enumerate(labels)]}
+
+
+def bulk(rva: int, n: int, fnv: str) -> dict:
+    return {"rva": hex(rva), "len": n, "fnv_new": fnv, "slots": []}
+
+
+def wres(*writes: dict, **kw) -> dict:
+    r = res(image_writes=list(writes), image_writes_total=len(writes), **kw)
+    assert ps.validate_result(r) == [], ps.validate_result(r)
+    return r
 
 
 def verdict(c, ref, ours, sig=None, **kw):
@@ -130,12 +159,38 @@ class CompareTests(unittest.TestCase):
                          "match")
         heap = {"space": "heap", "rva": None, "ord": None}
         self.assertEqual(verdict(c, res(rax="0x1234", ret_ptr=heap), res(rax="0x9999", ret_ptr=heap)),
-                         ("match", "match-opaque: ret heap"))
+                         ("opaque", "opaque: ret heap"))
         core = lambda o: {"space": "core", "rva": "0x50", "ord": o}
         self.assertEqual(verdict(c, res(ret_ptr=core(7)), res(ret_ptr=core(7)))[0], "match")
         self.assertEqual(verdict(c, res(ret_ptr=core(7)), res(ret_ptr=core(8))), ("differ", "ret: ref core:7, ours core:8"))
+        self.assertEqual(verdict(c, res(ret_ptr=core(None)), res(ret_ptr=core(None))), ("opaque", "opaque: ret core"))
         self.assertEqual(verdict(c, res(ret_ptr={"space": "null", "rva": None, "ord": None}), res(ret_ptr=img))[0],
                          "differ")
+
+    def test_ret_other_compares_rax_by_value(self):
+        c = case("c", 1, ret={"kind": "ptr", "size": 8})
+        other = {"space": "other", "rva": None, "ord": None}
+        self.assertEqual(verdict(c, res(rax="0x7ff000", ret_ptr=other), res(rax="0x7ff008", ret_ptr=other)),
+                         ("differ", "ret: ref raw:0x7ff000, ours raw:0x7ff008"))
+        self.assertEqual(verdict(c, res(rax="0x7ff000", ret_ptr=other), res(rax="0x7ff000", ret_ptr=other)),
+                         ("match", None))
+        self.assertEqual(verdict(c, res(rax="0x5", ret_ptr=None), res(rax="0x6", ret_ptr=None))[0], "differ")
+
+    def test_opaque_spaces_never_match_across_spaces(self):
+        c = case("c", 1, ret={"kind": "ptr", "size": 8})
+        sp = lambda s: {"space": s, "rva": "0x10" if s == "alloc" else None, "ord": None}
+        self.assertEqual(verdict(c, res(ret_ptr=sp("alloc")), res(ret_ptr=sp("alloc"))), ("opaque", "opaque: ret alloc"))
+        self.assertEqual(verdict(c, res(ret_ptr=sp("heap")), res(ret_ptr=sp("alloc")))[0], "differ")
+        self.assertEqual(verdict(c, res(rax="0x1", ret_ptr=sp("heap")), res(rax="0x1", ret_ptr=sp("other")))[0],
+                         "differ")
+
+    def test_opaque_with_concrete_evidence_is_a_match(self):
+        c = case("c", 1, ret={"kind": "ptr", "size": 8}, args=[{"k": "buf", "buf": "b0"}],
+                 bufs={"b0": {"size": 4, "hex": ""}})
+        heap = {"space": "heap", "rva": None, "ord": None}
+        a = res(rax="0x1234", ret_ptr=heap, bufs={"b0": "01020304"})
+        b = res(rax="0x9999", ret_ptr=heap, bufs={"b0": "01020304"})
+        self.assertEqual(verdict(c, a, b), ("match", "match-opaque: ret heap"))
 
     def test_cstr_compares_to_the_terminator(self):
         sig = {"ret": {"kind": "cstr", "max": 256}, "args": []}
@@ -173,41 +228,65 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(verdict(c, a, b, volatile={0x2000})[0], "match")
         self.assertEqual(verdict(c, a, res())[0], "differ")
 
-    def test_image_pointer_qwords_resolve_by_space(self):
-        def mm(core_base):
-            return {"phase": "initialize", "image": {"base": "0x140000000", "size": "0x100000"},
-                    "modules": [{"name": "core.dll", "role": "core", "base": hex(core_base), "size": "0x10000"}],
-                    "exec_regions": [], "core_exports": [{"ord": 7, "rva": "0x100"}]}
-        q = lambda v: [iw(0x3000, v.to_bytes(8, "little"))]
-        memmaps = {"ref": mm(0x180000000), "ours": mm(0x190000000)}
-        a = res(image_writes=q(0x180000100), image_writes_total=1)
-        self.assertEqual(verdict(c := case("c", 1), a, res(image_writes=q(0x190000100), image_writes_total=1),
-                                 memmaps=memmaps)[0], "match")
-        self.assertEqual(verdict(c, a, res(image_writes=q(0x140000100), image_writes_total=1), memmaps=memmaps)[0],
-                         "differ")
-        self.assertEqual(verdict(c, a, res(image_writes=q(0x190000100), image_writes_total=1))[0], "match")
-        img = lambda v: res(image_writes=q(v), image_writes_total=1)
-        self.assertEqual(verdict(c, img(0x140000200), img(0x140000200), memmaps=memmaps)[0], "match")
-        self.assertEqual(verdict(c, img(0x140000200), img(0x140000208), memmaps=memmaps)[0], "differ")
+    def test_image_slots_compare_by_worker_label(self):
+        void = {"ret": {"kind": "void"}, "args": []}
+        c = case("c", 1)
+        q = lambda v, label: wres(iw(0x3000, v.to_bytes(8, "little"), slots={0: label}))
+        core7 = ("core", "0x100", 7)
+        self.assertEqual(verdict(c, q(0x180000100, core7), q(0x190000100, core7)), ("match", None))
+        self.assertEqual(verdict(c, q(0x180000100, core7), q(0x190000100, ("core", "0x100", 8))),
+                         ("differ", "image writes differ at 0x3000"))
+        self.assertEqual(verdict(c, q(0x180000100, core7), q(0x140000100, ("image", "0x100", None)))[0], "differ")
+        img = lambda off: ("image", off, None)
+        self.assertEqual(verdict(c, q(0x140000200, img("0x200")), q(0x140000200, img("0x200")))[0], "match")
+        self.assertEqual(verdict(c, q(0x140000200, img("0x200")), q(0x140000208, img("0x208")))[0], "differ")
+        arena = lambda off: ("arena", off, None)
+        self.assertEqual(verdict(c, q(0x60000000010, arena("0x10")), q(0x60000000010, arena("0x10")))[0], "match")
+        heap = ("heap", None, None)
+        self.assertEqual(verdict(c, q(0x2000000, heap), q(0x3000000, heap), void), ("opaque", "opaque: image heap"))
+        self.assertEqual(verdict(c, q(0x2000000, heap), q(0x3000000, heap)), ("match", "match-opaque: image heap"))
+        self.assertEqual(verdict(c, q(0x2000000, heap), q(0x3000000, ("alloc", "0x10", None)), void)[0], "differ")
+        host = ("host", "0x10", None)
+        self.assertEqual(verdict(c, q(0x7ff000010, host), q(0x7ff100010, host))[0], "differ")
+        self.assertEqual(verdict(c, q(0x7ff000010, host), q(0x7ff000010, host))[0], "match")
+        self.assertEqual(verdict(c, q(0x5, OTHER), q(0x6, OTHER))[0], "differ")
 
-    def test_low_byte_pointer_writes_rebuild_from_ctx(self):
-        mm = lambda core: {"phase": "initialize", "image": {"base": "0x140000000", "size": "0x100000"},
-                           "modules": [{"name": "core.dll", "role": "core", "base": hex(core), "size": "0x10000"}],
-                           "exec_regions": [], "core_exports": [{"ord": 7, "rva": "0x100"}]}
-        memmaps = {"ref": mm(0x180000000), "ours": mm(0x190000000)}
+    def test_slot_written_on_one_side_compares_by_value(self):
+        heap = ("heap", None, None)
+        a = wres(iw(0x3000, (0x2000000).to_bytes(8, "little"), slots={0: heap}))
+        self.assertEqual(verdict(case("c", 1), a, wres())[0], "differ")
+
+    def test_low_byte_pointer_writes_use_the_slot_label(self):
         before = (0x140001000).to_bytes(8, "little")
 
-        def low(v: int) -> dict:
+        def low(v: int, label) -> dict:
             post = v.to_bytes(8, "little")
             lo, hi = 1, 4
             self.assertEqual(before[:lo] + before[hi:], post[:lo] + post[hi:])
-            w = iw(0x3000 + lo, post[lo:hi], before[lo:hi], post)
-            return res(image_writes=[w], image_writes_total=1)
+            return wres(iw(0x3000 + lo, post[lo:hi], before[lo:hi], post, slots={0: label}))
 
         c = case("c", 1)
-        self.assertEqual(verdict(c, low(0x180000100), low(0x190000100), memmaps=memmaps)[0], "match")
-        self.assertEqual(verdict(c, low(0x180000100), low(0x190000200), memmaps=memmaps),
+        self.assertEqual(verdict(c, low(0x140100100, ("core", "0x100", 7)), low(0x140200100, ("core", "0x100", 7)))[0],
+                         "match")
+        self.assertEqual(verdict(c, low(0x140100100, ("core", "0x100", 7)), low(0x140200200, ("core", "0x200", 9))),
                          ("differ", "image writes differ at 0x3000"))
+
+    def test_bulk_writes_compare_len_and_fnv(self):
+        c = case("c", 1)
+        b1 = bulk(0x10000, 5000, "0xabc")
+        self.assertEqual(verdict(c, wres(b1), wres(bulk(0x10000, 5000, "0xabc"))), ("match", None))
+        self.assertEqual(verdict(c, wres(b1), wres(bulk(0x10000, 5000, "0xabd"))),
+                         ("differ", "image bulk write at 0x10000: ref len 5000 fnv 0xabc, ours len 5000 fnv 0xabd"))
+        self.assertEqual(verdict(c, wres(b1), wres(bulk(0x10000, 5008, "0xabc")))[0], "differ")
+        self.assertEqual(verdict(c, wres(b1), wres()), ("differ", "image bulk write at 0x10000 on ref only"))
+        self.assertEqual(verdict(c, wres(), wres(b1)), ("differ", "image bulk write at 0x10000 on ours only"))
+        self.assertEqual(verdict(c, wres(b1), wres(), volatile={0x10000, 0x11000})[0], "match")
+
+    def test_bad_case(self):
+        c = case("c", 1)
+        bad = res(status="bad_case", reason="buf b9 not in bufs")
+        self.assertEqual(verdict(c, res(), bad), ("bad_case", "this core rejected the case: buf b9 not in bufs"))
+        self.assertEqual(verdict(c, bad, res())[0], "bad_case")
 
     def test_truncated_image_writes(self):
         many = [iw(0x1000 + 16 * i, b"\x01") for i in range(64)]
@@ -243,7 +322,9 @@ class CompareTests(unittest.TestCase):
         self.assertIsNone(cmp.compare(case("c", 1), {"ref": res()}, None, "ref")["fidelity"])
 
 
-class DiffcallTests(unittest.TestCase):
+class WorkerFixture(unittest.TestCase):
+    """A temp root with fake-worker stages for ref, ours (image) and rr (core-only)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -281,6 +362,8 @@ class DiffcallTests(unittest.TestCase):
             self.assertEqual(ps.validate_call(row), [])
         return {row["case"]: row for row in rows}
 
+
+class DiffcallTests(WorkerFixture):
     def test_worker_command(self):
         cfg = self.config({})
         argv, env, cwd = diffcall.worker_command(cfg, "ref", self.out / "w", serve=True)
@@ -372,6 +455,67 @@ class DiffcallTests(unittest.TestCase):
         (self.out / "workers" / "ref" / "worker.json").unlink()
         calls = self.calls(diffcall.run([case("a", 1)], cfg, self.out, jobs=1))
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "differ")
+
+    def test_bad_case_result_keeps_the_worker(self):
+        cfg = self.config({"labels": {"ours": {"ords": {"2": {"bad_case": "arg 3 out of range"}}}}})
+        calls = self.calls(diffcall.run([case("a", 2), case("b", 1)], cfg, self.out, jobs=1))
+        self.assertEqual(calls["a"]["verdicts"]["ours"],
+                         {"status": "bad_case", "detail": "this core rejected the case: arg 3 out of range"})
+        self.assertEqual(calls["a"]["results"]["ours"], "bad_case")
+        self.assertEqual(calls["b"]["verdicts"]["ours"]["status"], "match")
+        pids = {r["pid"] for r in self.log_lines() if r["label"] == "ours" and "case" in r}
+        self.assertEqual(len(pids), 1)
+
+    def test_protocol_error_abandons_only_that_batch(self):
+        cfg = self.config({"labels": {"ours": {"ords": {"2": {"garbage": "not json"}}}}})
+        cases = [case("A/1", 1, batch="A/s"), case("A/2", 2, batch="A/s"), case("A/3", 3, batch="A/s"),
+                 case("B/1", 1, batch="B/s")]
+        calls = self.calls(diffcall.run(cases, cfg, self.out, jobs=1))
+        status = {cid: row["verdicts"]["ours"]["status"] for cid, row in calls.items()}
+        self.assertEqual(status, {"A/1": "match", "A/2": "crash", "A/3": "unreplayable", "B/1": "match"})
+        self.assertIn("non-JSON line", calls["A/2"]["verdicts"]["ours"]["detail"])
+        self.assertTrue(calls["A/3"]["verdicts"]["ours"]["detail"].startswith("batch abandoned: "))
+        self.assertIsNone(calls["A/2"]["results"]["ours"])
+
+    def test_reference_protocol_error_is_unreplayable_for_all(self):
+        cfg = self.config({"labels": {"ref": {"ords": {"2": {"garbage": "{\"k\":\"result\"}"}}}}})
+        calls = self.calls(diffcall.run([case("a", 2), case("b", 1)], cfg, self.out, jobs=1))
+        for cid in ("a", "b"):
+            self.assertEqual(calls[cid]["verdicts"]["ours"]["status"], "unreplayable")
+            self.assertTrue(calls[cid]["reason"].startswith("reference worker protocol error: "))
+        self.assertEqual(calls["a"]["verdicts"]["rr"]["status"], "unreplayable")
+
+
+class RunParityExitTests(WorkerFixture):
+    """run_parity maps tier 2 failures to exit codes instead of tracebacks."""
+
+    def run_cfg(self, spec: dict, command: str = "tier2") -> int:
+        cfg = self.config(spec)
+        for name in ("sigtable", "coverage"):
+            path = self.root / name
+            path.write_text("{\"ordinals\": {}}" if name == "sigtable" else "")
+            cfg[name] = str(path)
+        cfg_path = self.root / "cfg.json"
+        cfg_path.write_text(json.dumps(cfg))
+        with mock.patch("sys.stderr"):
+            return run_parity.main([command, "--config", str(cfg_path), "--out", str(self.out)])
+
+    def test_partial_reference_fails_the_gate(self):
+        ok = ["load", "map", "prepare", "initialize"]
+        for command in ("tier2", "all"):
+            self.assertEqual(self.run_cfg({"labels": {"ref": {"phases": ok, "partial": True}}}, command),
+                             run_parity.EXIT_GATE)
+        self.assertEqual(self.run_cfg({"labels": {"ref": {"phases": ["load", "map"]}}}), run_parity.EXIT_GATE)
+        self.assertEqual(self.run_cfg({"labels": {"ref": {"no_worker_json": True}}}), run_parity.EXIT_GATE)
+
+    def test_tool_errors_exit_2(self):
+        ok = {"phases": ["load", "map", "prepare", "initialize"]}
+        self.assertEqual(self.run_cfg({"labels": {"ref": ok, "ours": {"no_worker_json": True}}}),
+                         run_parity.EXIT_INPUT)
+        import patchdiff
+        for exc in (patchdiff.PatchdiffError("bad"), diffcall.WorkerProtocolError("bad"), RuntimeError("bad")):
+            with mock.patch.object(patchdiff, "classify", side_effect=exc):
+                self.assertEqual(self.run_cfg({"labels": {"ref": ok}}), run_parity.EXIT_INPUT)
 
 
 if __name__ == "__main__":

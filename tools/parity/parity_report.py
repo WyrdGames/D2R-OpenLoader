@@ -15,6 +15,8 @@ NOT_RUN = "not run"
 
 COMPARABLE = ("match", "differ", "crash", "timeout", "unimplemented")
 FAILING = ("differ", "crash", "timeout", "unimplemented")
+OPAQUE = "opaque"
+OPAQUE_LINE = "opaque (not comparable under D-3)"
 STUB_CLASSES = ("c", "d")
 CLASS_NAMES = {"a": "real", "b": "forwarded", "c": "stub", "d": "unbound"}
 SITE_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
@@ -205,8 +207,8 @@ def _t2(sites: list[dict]) -> dict:
 def _rollup_label(statuses: list[str]) -> str:
     if any(s in FAILING for s in statuses):
         return "differ"
-    if statuses and all(s == "match" for s in statuses):
-        return "match"
+    if statuses and all(s in ("match", OPAQUE) for s in statuses):
+        return "match" if "match" in statuses else OPAQUE
     if statuses and all(s == "n/a" for s in statuses):
         return "n/a"
     return "untested"
@@ -237,7 +239,7 @@ def _rollup(cls: str | None, t2: dict | None, t3: dict | None) -> str:
     st = t3["by_status"]
     comparable = sum(st.get(s, 0) for s in COMPARABLE)
     if not comparable:
-        return "untested"
+        return OPAQUE if st.get(OPAQUE) else "untested"
     if not any(st.get(s, 0) for s in FAILING):
         return "match"
     if cls in STUB_CLASSES or cls is None or st.get("unimplemented") or (t2 and t2["verdict"] == "ref_only"):
@@ -256,8 +258,9 @@ def _untested_reason(o, cov_row, row, surf_rows, ref, typed, t3_ran) -> str:
     st = row["t3"]["by_status"]
     if not row["t3"]["cases"]:
         return "no cases"
-    for reason in ("denied", "unreplayable", "n/a"):
-        if st.get(reason):
+    for status, reason in (("denied", "denied"), ("unreplayable", "unreplayable"), ("bad_case", "bad case"),
+                           ("n/a", "n/a")):
+        if st.get(status):
             return reason
     return "not run for ours"
 
@@ -266,7 +269,7 @@ def _counts(rows: list[dict], denom: int) -> dict:
     n = Counter(r["status"] for r in rows)
     tested = n["match"] + n["mismatch"] + n["missing"]
     return {"match": n["match"], "mismatch": n["mismatch"], "missing": n["missing"], "untested": n["untested"],
-            "tested": tested, "pct": round(100.0 * n["match"] / tested, 1) if tested else None,
+            "opaque": n[OPAQUE], "tested": tested, "pct": round(100.0 * n["match"] / tested, 1) if tested else None,
             "coverage_pct": round(100.0 * tested / denom, 1) if denom else None, "denominator": denom}
 
 
@@ -348,13 +351,17 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
     md += ["## Headline", "", "```", ps.headline_line(h), "```", "",
            f"Parity = match / (match + mismatch + missing) over the {h['tested']} tested ordinals: {_pct(h['pct'])}. "
            f"Coverage = tested / {h['denominator']} {src}: {_pct(h['coverage_pct'])}. "
-           f"{h['untested']} of {len(rows)} ordinal rows are not tested.", ""]
+           f"{h['untested']} of {len(rows)} ordinal rows are not tested.", "",
+           f"{OPAQUE_LINE}: {h['opaque']} ordinals whose cases agree only through heap, alloc or core-internal "
+           "pointers; they count in neither parity nor its denominator.", ""]
 
-    md += ["## Per area", "", "| Area | Ordinals | Match | Mismatch | Missing | Not tested | Parity | Coverage |",
-           "|---|---|---|---|---|---|---|---|"]
+    md += ["## Per area", "",
+           "| Area | Ordinals | Match | Mismatch | Missing | Opaque | Not tested | Parity | Coverage |",
+           "|---|---|---|---|---|---|---|---|---|"]
     for a, c in parity["areas"].items():
-        total = c["tested"] + c["untested"]
-        md.append(f"| {a} | {total} | {c['match']} | {c['mismatch']} | {c['missing']} | {c['untested']} | "
+        total = c["tested"] + c["opaque"] + c["untested"]
+        md.append(f"| {a} | {total} | {c['match']} | {c['mismatch']} | {c['missing']} | {c['opaque']} | "
+                  f"{c['untested']} | "
                   f"{_pct(c['pct'])} | {_pct(c['coverage_pct'])} of {c['denominator']} |")
     md.append("")
 
@@ -423,7 +430,7 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
     if not others:
         md += ["None.", ""]
     else:
-        md += ["| Core | Match | Differ | n/a | Not tested | Reason |", "|---|---|---|---|---|---|"]
+        md += ["| Core | Match | Differ | Opaque | n/a | Not tested | Reason |", "|---|---|---|---|---|---|---|"]
         for lbl in others:
             n: Counter = Counter()
             reasons = set()
@@ -435,7 +442,7 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
                         reasons.add(e["reason"])
             if sites and lbl in sites["na"]:
                 reasons.add(sites["na"][lbl])
-            md.append(f"| {lbl} | {n['match']} | {n['differ']} | {n['n/a']} | {n['untested']} | "
+            md.append(f"| {lbl} | {n['match']} | {n['differ']} | {n[OPAQUE]} | {n['n/a']} | {n['untested']} | "
                       f"{_cell('; '.join(sorted(reasons)))} |")
         md.append("")
 
