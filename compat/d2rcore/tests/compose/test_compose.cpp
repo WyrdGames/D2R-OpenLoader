@@ -166,6 +166,35 @@ void test_entry_at_bounds() {
     ol_cr_export_table_destroy(t);
 }
 
+void test_required_bindings() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+
+    const char *missing = ol_cr_first_unbound_required(b);
+    CR_CHECK(missing && std::strcmp(missing, "game.fn.platform_factory") == 0);
+    missing = ol_cr_first_unbound_required(nullptr);
+    CR_CHECK(missing && std::strcmp(missing, "game.fn.platform_factory") == 0);
+
+    CR_CHECK(ol_cr_bindings_set_fn(b, "game.fn.platform_factory", nullptr));
+    missing = ol_cr_first_unbound_required(b);
+    CR_CHECK(missing && std::strcmp(missing, "game.fn.platform_factory") == 0);
+
+    ol_cr_bindings_destroy(b);
+    b = ol_cr_bindings_create();
+    CR_CHECK(ol_cr_bindings_set_fn(b, "game.fn.platform_factory", &cr_test::stub_fn));
+    CR_CHECK(ol_cr_first_unbound_required(b) == nullptr);
+    ol_cr_bindings_destroy(b);
+
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    size_t with_required = 0;
+    for (size_t i = 0; i < n; ++i)
+        if (groups[i].required) {
+            ++with_required;
+            CR_CHECK(std::strcmp(groups[i].name, "noname") == 0);
+        }
+    CR_CHECK_EQ(with_required, static_cast<size_t>(1));
+}
+
 } // namespace
 
 int main() {
@@ -175,6 +204,7 @@ int main() {
     test_no_cross_group_collisions();
     test_register_all();
     test_entry_at_bounds();
+    test_required_bindings();
 
     std::printf("test_compose: %d checks, %d failed\n", cr_test::g_tests_run,
                 cr_test::g_tests_failed);
