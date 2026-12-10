@@ -32,6 +32,10 @@ This file describes the saves group as OpenLoader implements it. Code comments r
 Signatures and layouts below follow the game image wherever it disagrees with the released spec text:
 
 - **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
+- **1213** takes a fifth argument, the end of the write buffer, and returns a result the game checks: 0 is success, anything else fails the save.
+- **1218** takes seven arguments (item, buffer, a 64-bit capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
+- **1141** takes a third argument, a one-byte flag; it goes to the original.
+- **1211**'s fifth argument is an optional pointer to a 32-bit value the decoder fills, not to a unit pointer.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
 - **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
 - **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
@@ -282,7 +286,9 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 
 ### 3.3 `WritePlayerSaveIntro` (1213)
 
-Call original. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. A missing original marks the write failed. The export returns nothing.
+Arguments: three pass-through arguments, the write cursor and the end of the write buffer.
+
+Call original with all five. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. Return the original's result. A missing original marks the write failed and returns 1.
 
 ### 3.4 `ReadOfflineCharacterSummaryWithEnvironment` (1063)
 
@@ -309,10 +315,10 @@ Call original with the path and return 0; the game's delete returns nothing (§0
 
 ### 3.7 `FindFrontendLaunchCachedSaveFile` (1141)
 
-Arguments: the front-end save cache, the requested save name.
+Arguments: the front-end save cache, the requested save name, a one-byte flag the original uses when it compares names.
 
 1. A null cache, a null name or an empty name: return null.
-2. Call original. A non-null answer is returned as is.
+2. Call original with all three. A non-null answer is returned as is.
 3. Otherwise take the character name from the request: drop any directory part and a trailing `.d2s` (case-insensitive). Walk the cache entries (`game.field.save_cache.entries`, `game.field.save_cache.count`) and reduce the path (`game.field.save_cache_entry.path`) of each `.d2s` entry the same way. Return the entry whose character name equals the requested one, ignoring ASCII case, only when exactly one does. No match, or two or more: return null.
 
 There is no single-entry fallback. A cache holding one save never answers for a different character, because that could overwrite the other character's cached copy.
@@ -345,13 +351,13 @@ The reader accepts 0 and 1 and rejects every other code. 1210 needs no binding a
 
 ### 4.1 `DecodeItem` (1211)
 
-Arguments: context, item bytes, byte length, from-save flag, out unit, version, out error flag (may be null).
+Arguments: context, item bytes, byte length, from-save flag, an optional 32-bit out value, version, out error flag. Either out pointer may be null.
 
 **Format probe.** The flags dword is at byte 0, or at byte 2 when the from-save flag is set and the version is below `0x61` (old records carry a two-byte prefix). Then:
 - bit 19 clear: a retail item;
 - bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear or the read context is wide.
 
-A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the out unit becomes null, and the result is 0.
+A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the 32-bit out value becomes 0, and the result is 0.
 
 Otherwise, save the item-read state, set it to (*wide* = the probe's answer, *failed* = false), and call original. For a wide item, a result of 0 or less, or an error flag set by the game, marks the read context failed. When the item-read *failed* flag is set afterwards, the result becomes 0 and the error flag becomes 1. Restore the item-read state and return the result.
 
@@ -373,7 +379,7 @@ The same probe and item-read handling as 1211, around the game's header reader (
 - **Largest id.** `0x7FFF` wide, `0xFFE` retail. A larger id fails the stream, marks the write failed and writes nothing for the field. A null or non-item unit fails the same way.
 - **No room.** The game's bit writer returns nothing. When it leaves the stream failed (an id or "none" that does not fit), the write is marked failed. The same holds for every field 1059, 1060, 1222, 1224, 1225, 1235 and 1236 write.
 
-What a refused id means for the player: through 1218 the item's result becomes 0 (§4.7). In a save, that fails the character or stash-page save and sets batch-failed, and 1221 cancels the batch, so no file is replaced and the previous save stays on disk. The item is never dropped, clamped or rewritten as "none"; the save keeps failing while the item exists. Outside a save (for-save flag clear) the failure stays inside that one serialization.
+What a refused id means for the player: through 1218 the item's result becomes 0 (§4.7). In a save, that fails the character or stash-page save and sets its latch (§1.7), and 1221 cancels the batch, so no file is replaced and the previous save stays on disk. The item is never dropped, clamped or rewritten as "none"; the save keeps failing while the item exists. Outside a save (for-save flag clear) the failure stays inside that one serialization.
 
 **1209** reads the set or unique id: 16 bits when the item is wide, otherwise the game's width. A value of all ones for that width means "none" and is returned as `0xFFFFFFFF`. For a wide item, a value in `0x8000…0xFFFE` or a failed stream marks the item failed; the value is still returned.
 
@@ -420,7 +426,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 
 ### 4.7 `SerializeItem` (1218)
 
-Arguments: item, writer, a pass-through argument, for-save flag.
+Arguments: item, buffer, 64-bit capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
 
 1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
 2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
@@ -460,7 +466,7 @@ Arguments: game, player, output buffer, out byte count, buffer capacity, one pas
 2. Cap the capacity at `0x100000` when extended is enabled, `0xFFFF` otherwise, and call original with the capped value.
 3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1 or above the capped capacity. On failure:
    - log ERROR `"Character save failed before the disk write: character=\"%s\" mod=\"%s\" format=%s native-result=%d encoding-error=%s output-bytes=%s capacity=%d. The save was cancelled. Check earlier save errors and the mod's item and stat data."` with `retail` or `extended`, `yes` or `no`, and the output size (`<unavailable>` when original failed or gave no count pointer);
-   - set batch-failed;
+   - set the character latch;
    - set the out count to 0 when the pointer exists;
    - return original's result when non-zero, else 1.
 4. **Level byte.** Read the player's base level (stat 12, parameter 0, through export 1242). When it exceeds 255 and the buffer's header is well-formed (§1.3), set header byte 27 to 255 and recompute the checksum. When the header is not well-formed, log WARN `"Unable to saturate the character save's front-end level byte."`
@@ -532,7 +538,7 @@ The tag 27229 stands in for a stored 0 on sets and uniques.
 Arguments: the discovery sets, in/out cursor, buffer end. The three lists (`game.field.chronicle_sets.sets`, `.uniques`, `.runewords`) are hash tables (`game.field.chronicle_table.buckets`, `.bucket_count`) of linked nodes (`game.field.chronicle_node.next`, `.category`, `.id`, `.tag`, `.value`).
 
 1. A null argument, a cursor past the end, or less than 20 bytes of room: return 0.
-2. Every binding named above, `game.fn.get_data_tables`, `game.const.chronicle_data_edition`, the two row counts and `game.fn.runeword_id_valid` must be bound, and there must be data tables when the set or unique list has a node. Otherwise no discovery would be saved correctly: write nothing, mark the write failed, set batch-failed, log ERROR `"Chronicle save refused: %s. The save batch was cancelled."` and return 0.
+2. Every binding named above, `game.fn.get_data_tables`, `game.const.chronicle_data_edition`, the two row counts and `game.fn.runeword_id_valid` must be bound, and there must be data tables when the set or unique list has a node. Otherwise no discovery would be saved correctly: write nothing, mark the write failed, set the stash latch, log ERROR `"Chronicle save refused: %s. The save batch was cancelled."` and return 0.
 3. Walk the lists in category order. Skip a node that is invalid or whose category differs from its list. Write each valid node as a record until either its category reaches `0xFFFF` records or the buffer is full; nodes beyond that are dropped.
 4. On sets and uniques, a tag of 0 is written as 27229. Runewords are written with tag 0.
 5. Write the header with the counts actually written, move the cursor past the last record, and return 1.
@@ -561,8 +567,8 @@ Arguments: game, client, player (the player is passed through to original). Retu
 Arguments: two pass-through arguments, then the page's 64-byte header; 1216 takes a fourth pass-through argument after it (§0.2). Despite its name, 1216 writes every tab page: each normal tab (kind 0) and the advanced-stash page (kind 1), one call per page, and its error line names the section `advanced stash` for both kinds. 1217 writes the expansion player-data page holding the Chronicle block (kind 2), which is always the last page.
 
 1. While saving is disabled (§1.7): log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
-2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set batch-failed; return 0.
-3. A section longer than 65,535 bytes does not fit the header's u16 length (§1.4): log ERROR `"Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the %d a stash page header can record. The save batch was cancelled."`, set batch-failed and return 0.
+2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set the stash latch; return 0.
+3. A section longer than 65,535 bytes does not fit the header's u16 length (§1.4): log ERROR `"Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the %d a stash page header can record. The save batch was cancelled."`, set the stash latch and return 0.
 4. Success: write the header's version field (bytes 8–11): the extended value when extended is enabled, 105 otherwise. Return the section length.
 
 ### 7.3 `WriteStashItemList` (1220)
@@ -695,8 +701,9 @@ The bindings every save write needs are listed in §1.7.
 | V-1141-1 | original misses; cache holds `Saves/foo.d2s`; name `"FOO.D2S"` | 1141 | that entry |
 | V-1141-2 | original misses; cache holds only `Bar.d2s`; name `"Foo.d2s"` | 1141 | null |
 | V-1141-3 | original misses; cache holds `a/Foo.d2s` and `b/foo.d2s`; name `"Foo.d2s"` | 1141 | null |
+| V-1141-4 | any flag value | 1141 | the original receives it |
 | V-1211-3 | a wide item whose decoder calls 1320 | 1211 | 1320 reads wide; a truncated property list fails the decode |
-| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, unit null |
+| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, the 32-bit out value 0 and nothing beside it written |
 | V-1211-2 | bit 19 set, next byte 5, version `0x60` | 1211 | 0, error flag 1 |
 | V-1207-1 | stream bytes `10 00 88 00 05` | 1207 | flags with bytes `10 00 80 00`; 40 bits read; no failure |
 | V-1207-2 | stream bytes `10 00 88 00 03` | 1207 | flags with bytes `10 00 80 00`; item failed |
@@ -710,18 +717,21 @@ The bindings every save write needs are listed in §1.7.
 | V-6-1 | one set discovery (row 4, tag 0, value 1778384896) | 1104 | `C0 ED EA C0 01 00 01 00 00 00 00 00` + 8 zero bytes + `04 00 00 00 5D 6A 00 00 00 6A`; 30 bytes; returns 1 |
 | V-6-2 | the block from V-6-1 | 1105 | one entry (4, category 0, tag 27229, 1778384896); valid 1 |
 | V-6-3 | header with version 2 | 1105 | list empty, valid 0, cursor unchanged |
-| V-1216-1 | original returns 0 | 1216 | 0; batch-failed; then 1221 calls `save_batch_abort` and logs ERROR |
+| V-1216-1 | original returns 0 | 1216 | 0; stash latch set; then 1221 calls `save_batch_abort` and logs ERROR |
 | V-1216-2 | extended enabled, original returns 500 | 1216 | 500; header version 1146224645 |
 | V-1216-3 | extended enabled; a kind-0 tab page, then a kind-1 page | 1216 twice | both headers get version 1146224645 |
 | V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort`, or, when that is the missing binding, logs that the batch could not be cancelled |
 | V-1.7-2 | setting extended, gate closed, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
 | V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
+| V-1213-1 | original returns 0, 1 or 3 | 1213 with five distinct arguments | the original receives all five; 1213 returns its result |
+| V-1213-2 | `WritePlayerSaveIntro.original` unbound | 1213 | returns 1; the write is failed |
 | V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |
+| V-1218-2 | either | 1218 with seven distinct arguments, a capacity above 32 bits | the original receives all seven unchanged |
 | V-1208-1 | wide / retail; file index 300 | 1208 | 16 bits `0x012C` / 12 bits `0x12C` |
 | V-1208-2 | wide / retail; file index −1 | 1208 | 16 bits `0xFFFF` / 12 bits `0xFFF` |
 | V-1208-3 | wide; ids 32767, 32768, 36864, 65534 | 1208 | written; fails; fails; fails (nothing written, stream and write failed) |
 | V-1208-4 | retail; ids `0xFFE`, `0xFFF` | 1208 | written; fails |
-| V-1208-5 | extended save whose item has unique id `0x9000` | 1058, then 1221 | 1058 returns 1, batch-failed; 1221 calls `save_batch_abort` |
+| V-1208-5 | extended save whose item has unique id `0x9000` | 1058, then 1221 | 1058 returns 1, character latch set; 1221 calls `save_batch_abort` |
 | V-1.4-2 | empty extended kind-0 page | page check | 68 bytes: `55 AA 55 AA 02 00 00 00 05 00 52 44 00 00 00 00 44 00 00 00 00 00 00 00`, 40 zero bytes, `4A 4D 00 00`; passes |
 | V-5.3-4 | wide; stat 0 = 30, `CSvBits` 10 | 1227 | `67 66 00 00 1E FC FF 03` |
 | V-1222-2 | retail / wide; flags bytes `10 00 80 00` | 1222 | `10 00 80 00` / `10 00 88 00 05` |

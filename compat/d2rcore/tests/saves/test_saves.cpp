@@ -213,10 +213,10 @@ void observe_orig() {
     if (g_orig_body) g_orig_body();
 }
 
-uint32_t orig_decode_item(void*, const uint8_t*, int64_t, int32_t, void** out, uint32_t version, int32_t*) {
+uint32_t orig_decode_item(void*, const uint8_t*, int64_t, int32_t, int32_t* out, uint32_t version, int32_t*) {
     g_orig_version = version;
     observe_orig();
-    if (out) *out = reinterpret_cast<void*>(0x17E);
+    if (out) *out = 0x17E;
     return static_cast<uint32_t>(g_orig_ret);
 }
 
@@ -226,8 +226,15 @@ int32_t orig_read_item_header(void*, const uint8_t*, int64_t, int32_t, void*, ui
     return g_orig_ret;
 }
 
-int32_t orig_serialize_item(void*, void*, void*, int32_t) {
+uintptr_t g_serialize_args[7] = {};
+int32_t orig_serialize_item(void* item, void* buffer, int64_t capacity, int32_t forSave, int32_t a5, int32_t a6,
+                            void* a7) {
     observe_orig();
+    const uintptr_t args[7] = {reinterpret_cast<uintptr_t>(item), reinterpret_cast<uintptr_t>(buffer),
+                               static_cast<uintptr_t>(capacity),
+                               static_cast<uintptr_t>(forSave), static_cast<uintptr_t>(a5),
+                               static_cast<uintptr_t>(a6), reinterpret_cast<uintptr_t>(a7)};
+    std::copy(std::begin(args), std::end(args), g_serialize_args);
     return g_orig_ret;
 }
 
@@ -443,8 +450,10 @@ uint8_t orig_summary(void*, void*, void*, void*, void*) {
     observe_orig();
     return static_cast<uint8_t>(g_orig_ret);
 }
-void* orig_find_cached(void*, const char*) {
+int g_find_flag = -1;
+void* orig_find_cached(void*, const char*, uint8_t flag) {
     ++g_orig_calls;
+    g_find_flag = flag;
     return g_cache_hit;
 }
 void orig_set_dir(const char* name) {
@@ -480,8 +489,13 @@ int32_t orig_write_player_save(void*, void*, uint8_t* buffer, int32_t* outSize, 
     if (outSize) *outSize = static_cast<int32_t>(g_save_image.size());
     return g_orig_ret;
 }
-int32_t orig_intro(void*, void*, void*, uint8_t**) {
+uintptr_t g_intro_args[5] = {};
+int32_t orig_intro(void* a1, void* player, void* a3, uint8_t** cursor, uint8_t* end) {
     observe_orig();
+    const uintptr_t args[5] = {reinterpret_cast<uintptr_t>(a1), reinterpret_cast<uintptr_t>(player),
+                               reinterpret_cast<uintptr_t>(a3), reinterpret_cast<uintptr_t>(cursor),
+                               reinterpret_cast<uintptr_t>(end)};
+    std::copy(std::begin(args), std::end(args), g_intro_args);
     return g_orig_ret;
 }
 uintptr_t g_list_args[6] = {};
@@ -1579,7 +1593,7 @@ void test_V179_write_item_stat_list() {
     tls().capture = nullptr;
 }
 
-using SerializeFn = int32_t(void*, void*, void*, int32_t);
+using SerializeFn = int32_t(void*, void*, int64_t, int32_t, int32_t, int32_t, void*);
 
 void body_mark_write_failed() { mark_write_failed(); }
 
@@ -1597,27 +1611,27 @@ void test_V180_serialize_item() {
     reset_fakes();
     ExtendedOn extendedOn;
     g_orig_ret = 40;
-    CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 40);
+    CR_CHECK_EQ(f(nullptr, &s, 0, 1, 0, 0, nullptr), 40);
     CR_CHECK(g_orig_saw_write_wide);
     {
         CtxScope outer(tls().write, false);
-        CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 40);
+        CR_CHECK_EQ(f(nullptr, &s, 0, 1, 0, 0, nullptr), 40);
         CR_CHECK(!g_orig_saw_write_wide);
-        CR_CHECK_EQ(f(nullptr, &s, nullptr, 0), 40);
+        CR_CHECK_EQ(f(nullptr, &s, 0, 0, 0, 0, nullptr), 40);
         CR_CHECK(g_orig_saw_write_wide);
         CR_CHECK(!outer.ctx().failed);
 
         g_orig_ret = 0;
-        CR_CHECK_EQ(f(nullptr, &s, nullptr, 0), 0);
+        CR_CHECK_EQ(f(nullptr, &s, 0, 0, 0, 0, nullptr), 0);
         CR_CHECK(outer.ctx().failed);
     }
     {
         CtxScope outer(tls().write, true);
         g_orig_ret = 40;
         g_orig_body = &body_mark_write_failed;
-        CR_CHECK_EQ(f(nullptr, &s, nullptr, 0), 0);
+        CR_CHECK_EQ(f(nullptr, &s, 0, 0, 0, 0, nullptr), 0);
         CR_CHECK(!outer.ctx().failed);
-        CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 0);
+        CR_CHECK_EQ(f(nullptr, &s, 0, 1, 0, 0, nullptr), 0);
         CR_CHECK(outer.ctx().failed);
         CR_CHECK(tls().write == &outer.ctx());
     }
@@ -1629,12 +1643,12 @@ void test_V180_serialize_item() {
         item.kind = kKindItem;
         item.data = &data;
         g_orig_body = &body_write_runeword_affix;
-        CR_CHECK_EQ(f(&item, &s, nullptr, 1), 21);
+        CR_CHECK_EQ(f(&item, &s, 0, 1, 0, 0, nullptr), 21);
         CR_CHECK(tls().writeItem == nullptr);
     }
 }
 
-using DecodeFn = uint32_t(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*);
+using DecodeFn = uint32_t(void*, const uint8_t*, int64_t, int32_t, int32_t*, uint32_t, int32_t*);
 
 std::vector<uint8_t> item_bytes(uint32_t flags, int marker, bool jm = false) {
     std::vector<uint8_t> d;
@@ -1652,7 +1666,7 @@ void body_fail_item() { mark_item_failed(); }
 /* V181: 1211 DecodeItem probe vectors. */
 void test_V181_decode_item() {
     REQUIRE_EXPORT(f, DecodeFn, 1211);
-    void* unit = nullptr;
+    int32_t unit = 0;
     int32_t err = 0;
     reset_fakes();
     g_orig_ret = 27;
@@ -1679,11 +1693,11 @@ void test_V181_decode_item() {
     reset_fakes();
     {
         CtxScope rc(tl_read_context, false);
-        unit = reinterpret_cast<void*>(1);
+        unit = 1;
         err = 0;
         CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
-        CR_CHECK(unit == nullptr);
+        CR_CHECK_EQ(unit, 0);
         CR_CHECK_EQ(g_orig_calls, 0);
     }
 
@@ -1691,11 +1705,11 @@ void test_V181_decode_item() {
     auto bad = item_bytes(0x00880010u, 4);
     {
         CtxScope rc(tl_read_context, true);
-        unit = reinterpret_cast<void*>(1);
+        unit = 1;
         err = 0;
         CR_CHECK_EQ(f(nullptr, bad.data(), 13, 1, &unit, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
-        CR_CHECK(unit == nullptr);
+        CR_CHECK_EQ(unit, 0);
         CR_CHECK(tl_item_read.failed);
         CR_CHECK_EQ(g_orig_calls, 0);
 
@@ -2219,7 +2233,7 @@ void test_V188_write_player_save() {
     set_extended(false);
 }
 
-using IntroFn = void(void*, void*, void*, uint8_t**);
+using IntroFn = int32_t(void*, void*, void*, uint8_t**, uint8_t*);
 using StashListFn = int32_t(void*, void*, uint8_t*, uint32_t, int32_t, intptr_t);
 
 /* V189: 1213 header version, 1216/1217 page versions and failures, 1220. */
@@ -2233,16 +2247,16 @@ void test_V189_write_versions_and_sections() {
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
     g_orig_ret = 0;
-    intro(nullptr, nullptr, nullptr, &cur);
+    intro(nullptr, nullptr, nullptr, &cur, nullptr);
     CR_CHECK_EQ(rd32(hdr + 4), kExtendedVersion);
     {
         CtxScope wc(tls().write, false);
-        intro(nullptr, nullptr, nullptr, &cur);
+        intro(nullptr, nullptr, nullptr, &cur, nullptr);
         CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
     }
     wr32(hdr + 4, 0x1234);
     g_orig_ret = 1;
-    intro(nullptr, nullptr, nullptr, &cur);
+    intro(nullptr, nullptr, nullptr, &cur, nullptr);
     CR_CHECK_EQ(rd32(hdr + 4), 0x1234u);
 
     for (bool ext : {false, true}) {
@@ -2579,7 +2593,7 @@ void test_V193_gold_limit() {
     g_tab_count = 0;
 }
 
-using FindCachedFn = void*(void*, const char*);
+using FindCachedFn = void*(void*, const char*, uint8_t);
 
 /* V194: 1141 cached save lookup: original first, then name match, never a single-entry fallback. */
 void test_V194_find_cached_save() {
@@ -2596,18 +2610,18 @@ void test_V194_find_cached_save() {
 
     FakeCacheEntry hit;
     g_cache_hit = &hit;
-    CR_CHECK(f(&cache, "Foo.d2s") == &hit);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == &hit);
     g_cache_hit = nullptr;
-    CR_CHECK(f(&cache, "Foo.d2s") == nullptr);
-    CR_CHECK(f(&cache, "Foo.D2S") == nullptr);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == nullptr);
+    CR_CHECK(f(&cache, "Foo.D2S", 0) == nullptr);
 
     FakeCacheEntry* two[2] = {&other, &foo};
     cache.entries = two;
     cache.count = 2;
-    CR_CHECK(f(&cache, "Foo.D2S") == &foo);
-    CR_CHECK(f(&cache, "FOO") == &foo);
-    CR_CHECK(f(&cache, "other.d2s") == &other);
-    CR_CHECK(f(&cache, "Fo.d2s") == nullptr);
+    CR_CHECK(f(&cache, "Foo.D2S", 0) == &foo);
+    CR_CHECK(f(&cache, "FOO", 0) == &foo);
+    CR_CHECK(f(&cache, "other.d2s", 0) == &other);
+    CR_CHECK(f(&cache, "Fo.d2s", 0) == nullptr);
 
     /* Two saves under one basename: no guess. A non-.d2s entry is not a candidate. */
     FakeCacheEntry twin;
@@ -2617,16 +2631,16 @@ void test_V194_find_cached_save() {
     FakeCacheEntry* three[3] = {&other, &foo, &twin};
     cache.entries = three;
     cache.count = 3;
-    CR_CHECK(f(&cache, "Foo.d2s") == nullptr);
-    CR_CHECK(f(&cache, "Foo") == nullptr);
-    CR_CHECK(f(&cache, "other.d2s") == &other);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == nullptr);
+    CR_CHECK(f(&cache, "Foo", 0) == nullptr);
+    CR_CHECK(f(&cache, "other.d2s", 0) == &other);
     three[2] = &bare;
-    CR_CHECK(f(&cache, "Foo.d2s") == &foo);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == &foo);
 
     g_orig_calls = 0;
-    CR_CHECK(f(&cache, "") == nullptr);
-    CR_CHECK(f(&cache, nullptr) == nullptr);
-    CR_CHECK(f(nullptr, "Foo.d2s") == nullptr);
+    CR_CHECK(f(&cache, "", 0) == nullptr);
+    CR_CHECK(f(&cache, nullptr, 0) == nullptr);
+    CR_CHECK(f(nullptr, "Foo.d2s", 0) == nullptr);
     CR_CHECK_EQ(g_orig_calls, 0);
 }
 
@@ -2969,7 +2983,7 @@ void test_V151_gate_closed() {
     reset_file_fakes();
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
-    ex<IntroFn>(1213)(nullptr, nullptr, nullptr, &cur);
+    ex<IntroFn>(1213)(nullptr, nullptr, nullptr, &cur, nullptr);
     CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
     auto page = stash_page(0, 68, 0);
     g_orig_ret = 68;
@@ -3013,7 +3027,7 @@ void test_V154_extended_write_bound() {
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
     g_orig_ret = 0;
-    intro(nullptr, nullptr, nullptr, &cur);
+    intro(nullptr, nullptr, nullptr, &cur, nullptr);
     CR_CHECK_EQ(rd32(hdr + 4), kExtendedVersion);
 
     auto page = stash_page(0, 68, 1);
@@ -3027,7 +3041,7 @@ void test_V154_extended_write_bound() {
 
     reset_file_fakes();
     g_orig_ret = 7;
-    CR_CHECK_EQ(ser(nullptr, &s, nullptr, 0), 7);
+    CR_CHECK_EQ(ser(nullptr, &s, 0, 0, 0, 0, nullptr), 7);
     CR_CHECK(g_orig_saw_write_wide);
     set_extended(false);
     CR_CHECK(!settings().extended);
@@ -3142,14 +3156,14 @@ void test_V257_set_unique_fails_save() {
         CtxScope outer(tls().write, true);
         g_orig_ret = 50;
         g_orig_body = &body_write_unique_9000;
-        CR_CHECK_EQ(ser(id_item(0x9000), &s, nullptr, 1), 0);
+        CR_CHECK_EQ(ser(id_item(0x9000), &s, 0, 1, 0, 0, nullptr), 0);
         CR_CHECK(outer.ctx().failed);
         CR_CHECK_EQ(g_id_stream.pos, size_t{0});
         CR_CHECK(g_id_stream.error != 0);
     }
     {
         CtxScope outer(tls().write, true);
-        CR_CHECK_EQ(ser(id_item(0x9000), &s, nullptr, 0), 0);
+        CR_CHECK_EQ(ser(id_item(0x9000), &s, 0, 0, 0, 0, nullptr), 0);
         CR_CHECK(!outer.ctx().failed);
     }
 
@@ -3241,12 +3255,12 @@ void test_V260_write_bindings_and_packets() {
         reset_fakes();
         g_orig_ret = 7;
         FakeStream s;
-        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 0), 7);
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, 0, 0, 0, 0, nullptr), 7);
         CR_CHECK(g_orig_saw_write_wide);
         CtxScope outer(tls().write, false);
-        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 0), 7);
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, 0, 0, 0, 0, nullptr), 7);
         CR_CHECK(g_orig_saw_write_wide);
-        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 1), 7);
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, 0, 1, 0, 0, nullptr), 7);
         CR_CHECK(!g_orig_saw_write_wide);
     }
     set_extended(false);
@@ -3269,7 +3283,7 @@ void expect_saving_refused(const char* missing) {
     CR_CHECK_EQ(ex<SectionFn>(1217)(nullptr, &g_player, page.data()), 0);
     CR_CHECK(page == before);
     FakeStream s;
-    CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 1), 0);
+    CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, 0, 1, 0, 0, nullptr), 0);
     {
         CtxScope wc(tls().write, true);
         write_id(ex<SetUniqueFn>(1208), 300, &s);
@@ -3692,7 +3706,7 @@ void test_V279_overflow_fails_save() {
                 g_orig_ret = 50;
                 g_orig_body = &body_write_unique_short;
                 FakeStream s;
-                CR_CHECK_EQ(ser(nullptr, &s, nullptr, 1), 0);
+                CR_CHECK_EQ(ser(nullptr, &s, 0, 1, 0, 0, nullptr), 0);
                 CR_CHECK(outer.ctx().failed);
                 CR_CHECK_EQ(g_id_stream.pos, size_t{0});
                 CR_CHECK(g_id_stream.error != 0);
@@ -3866,6 +3880,85 @@ void test_V284_missing_stat_list_fails_write() {
     }
 }
 
+/* V285: 1213 and 1218 forward every argument the game passes; 1213 returns the original's result. */
+void test_V285_stack_arguments() {
+    REQUIRE_EXPORT(intro, IntroFn, 1213);
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    set_extended(false);
+    reset_file_fakes();
+    int a1 = 0, player = 0, a3 = 0, item = 0, object = 0;
+    uint8_t buffer[16] = {};
+    uint8_t* cur = buffer;
+
+    for (int32_t result : {3, 1, 0}) {
+        std::fill(std::begin(g_intro_args), std::end(g_intro_args), uintptr_t{0});
+        g_orig_ret = result;
+        CR_CHECK_EQ(intro(&a1, &player, &a3, &cur, buffer + sizeof(buffer)), result);
+        const uintptr_t want[5] = {reinterpret_cast<uintptr_t>(&a1), reinterpret_cast<uintptr_t>(&player),
+                                   reinterpret_cast<uintptr_t>(&a3), reinterpret_cast<uintptr_t>(&cur),
+                                   reinterpret_cast<uintptr_t>(buffer + sizeof(buffer))};
+        for (size_t i = 0; i < 5; ++i) CR_CHECK_EQ(g_intro_args[i], want[i]);
+    }
+
+    for (int32_t forSave : {0, 1}) {
+        std::fill(std::begin(g_serialize_args), std::end(g_serialize_args), uintptr_t{0});
+        g_orig_ret = 40;
+        // A capacity above 32 bits shows the whole register is forwarded.
+        CR_CHECK_EQ(ser(&item, buffer, int64_t{0x100004000}, forSave, 0x51, 0x62, &object), 40);
+        const uintptr_t want[7] = {reinterpret_cast<uintptr_t>(&item), reinterpret_cast<uintptr_t>(buffer),
+                                   uintptr_t{0x100004000},
+                                   static_cast<uintptr_t>(forSave), 0x51, 0x62,
+                                   reinterpret_cast<uintptr_t>(&object)};
+        for (size_t i = 0; i < 7; ++i) CR_CHECK_EQ(g_serialize_args[i], want[i]);
+    }
+
+    ol::cr::Bindings sparse;
+    Binder sb{sparse};
+    bind_logs(sb);
+    bind_layout(sb);
+    resolve_bindings(sparse.get(), nullptr);
+    reset_file_fakes();
+    {
+        CtxScope wc(tls().write, false);
+        CR_CHECK_EQ(intro(nullptr, nullptr, nullptr, &cur, buffer), 1);
+        CR_CHECK(wc.ctx().failed);
+    }
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
+/* V286: 1141 forwards the flag the game passes with the name. */
+void test_V286_cached_save_flag() {
+    REQUIRE_EXPORT(f, FindCachedFn, 1141);
+    reset_file_fakes();
+    FakeCache cache;
+    FakeCacheEntry hit;
+    g_cache_hit = &hit;
+    for (int flag : {1, 0, 0x5A}) {
+        g_find_flag = -1;
+        CR_CHECK(f(&cache, "Foo.d2s", static_cast<uint8_t>(flag)) == &hit);
+        CR_CHECK_EQ(g_find_flag, flag);
+    }
+    g_cache_hit = nullptr;
+    reset_file_fakes();
+}
+
+/* V287: a refused item zeroes the 32-bit out value and nothing next to it. */
+void test_V287_decode_refusal_width() {
+    REQUIRE_EXPORT(f, DecodeFn, 1211);
+    reset_fakes();
+    auto wide = item_bytes(0x00880010u, 5);
+    int32_t slot[2] = {7, 0x5A5A5A5A};
+    int32_t err = 0;
+    CtxScope rc(tl_read_context, false);
+    CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &slot[0], 0x69, &err), 0u);
+    CR_CHECK_EQ(g_orig_calls, 0);
+    CR_CHECK_EQ(slot[0], 0);
+    CR_CHECK_EQ(slot[1], 0x5A5A5A5A);
+    CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, nullptr, 0x69, nullptr), 0u);
+    reset_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3906,8 +3999,8 @@ void test_V199_unbound_bindings() {
     if (auto* dec = ex<DecodeFn>(1211)) {
         auto retail = item_bytes(0x00800010u, -1);
         int32_t err = 0;
-        void* unit = nullptr;
-        CR_CHECK_EQ(dec(nullptr, retail.data(), 12, 1, &unit, 0x69, &err), 0u);
+        int32_t value = 0;
+        CR_CHECK_EQ(dec(nullptr, retail.data(), 12, 1, &value, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
     }
     if (auto* stats = ex<void(void*, void*, void*)>(1224)) {
@@ -3922,7 +4015,7 @@ void test_V199_unbound_bindings() {
     }
     if (auto* ser = ex<SerializeFn>(1218)) {
         CtxScope wc(tls().write, true);
-        CR_CHECK_EQ(ser(nullptr, nullptr, nullptr, 1), 0);
+        CR_CHECK_EQ(ser(nullptr, nullptr, 0, 1, 0, 0, nullptr), 0);
         CR_CHECK(wc.ctx().failed);
     }
     if (auto* id = ex<SetUniqueFn>(1208)) {
@@ -4023,6 +4116,9 @@ int main() {
         test_V282_abort_binding_required();
         test_V283_failed_batch_holds_until_finished();
         test_V284_missing_stat_list_fails_write();
+        test_V285_stack_arguments();
+        test_V286_cached_save_flag();
+        test_V287_decode_refusal_width();
 
         test_V199_unbound_bindings();
         reset_fakes();
