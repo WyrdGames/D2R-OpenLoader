@@ -17,3 +17,5 @@
 {"seq":17,"ord":1013,"phase":"exit","tid":100,"status":"unreplayable","detail":"ptr arg0 (no dump, not a known handle)"}
 {"seq":18,"ord":1003,"phase":"exit","tid":100,"status":"differ","detail":"recorded call unwound (unwind: C++ exception); replay returned"}
 {"seq":19,"ord":1229,"phase":"stash","tid":100,"status":"unreplayable","detail":"ptr arg0 (no dump, not a known handle)"}
+{"seq":20,"ord":133,"phase":"stash","tid":100,"status":"forwarded","detail":"game.slot.archive_open"}
+{"seq":21,"ord":160,"phase":"stash","tid":100,"status":"forwarded","detail":"game.slot.archive_open_logged"}

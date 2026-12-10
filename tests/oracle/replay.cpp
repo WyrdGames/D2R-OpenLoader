@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "replay.hpp"
 
+#include "fake_game.hpp"
+
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <sys/mman.h>
 
 namespace oracle {
 
@@ -13,6 +16,8 @@ namespace {
 constexpr uint64_t kPtrLo = 0x10000;
 constexpr uint64_t kPtrHi = 0x7fffffffffffULL;
 constexpr size_t kMinRegion = 64;
+constexpr size_t kOpaqueStride = 16;
+constexpr size_t kOpaqueHandles = 1 << 20;
 
 uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); }
 
@@ -79,9 +84,61 @@ void Shadow::store(uint64_t rec, const std::vector<uint8_t> &bytes) {
 }
 
 Engine::Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders, const Protos &protos)
-    : exports_(exports), forwarders_(std::move(forwarders)), protos_(protos) {}
+    : exports_(exports), forwarders_(std::move(forwarders)), protos_(protos) {
+    void *p = mmap(nullptr, kOpaqueHandles * kOpaqueStride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p != MAP_FAILED) opaque_base_ = addr(p);
+}
+
+Engine::~Engine() {
+    if (opaque_base_) munmap(reinterpret_cast<void *>(opaque_base_), kOpaqueHandles * kOpaqueStride);
+}
 
 bool Engine::has_export(uint32_t ord) const { return ol_cr_export_table_find_by_ordinal(exports_, ord) != nullptr; }
+
+bool Engine::opaque_handle(uint64_t a) const {
+    return opaque_base_ && a >= opaque_base_ && a < opaque_base_ + kOpaqueHandles * kOpaqueStride;
+}
+
+// What a passthrough slot hands back for a recorded rax: a known handle, dumped memory, or a fresh opaque token.
+uint64_t Engine::slot_return(uint64_t rec, char ret, bool *fresh) const {
+    *fresh = false;
+    if (!pointer_like(rec) || !(ret == 'p' || ret == 'q')) return rec;
+    if (auto it = rec_to_ours_.find(rec); it != rec_to_ours_.end()) return it->second;
+    if (uint64_t local = shadow_.translate(rec)) return local;
+    if (!opaque_base_ || opaque_used_ >= kOpaqueHandles) return 0;
+    *fresh = true;
+    return opaque_base_ + opaque_used_ * kOpaqueStride;
+}
+
+Outcome Engine::judge_forward(const Call &c, const Proto *proto, const Packed &packed, const InvokeResult &r,
+                              uint64_t slot_ret, bool fresh) {
+    const Forwarded &fw = fake_game_forwarded();
+    std::string slot = fw.slot;
+    if (slot_ret == 0 && c.rax != 0)
+        return {kUnreplayable, with_context(c, "forwarded to " + slot + "; no opaque handle left for the recorded return")};
+    std::string args;
+    for (int k = 0; k < fw.argc; ++k) {
+        uint64_t want = packed.ints[static_cast<size_t>(k)];
+        uint64_t got = fw.args[static_cast<size_t>(k)];
+        if (want != got)
+            args += (args.empty() ? "" : ", ") + std::string("arg") + std::to_string(k) + " core got " + hex(want) +
+                    ", slot got " + hex(got);
+    }
+    if (fw.count > 1) args += (args.empty() ? "" : ", ") + std::string("called ") + std::to_string(fw.count) + " times";
+    if (!args.empty()) return {kForwardArgsDiffer, with_context(c, slot + ": " + args)};
+
+    const char ret = proto ? proto->ret : 'q';
+    const uint64_t mask = ret == 'b' ? 0xff : ret == 'h' ? 0xffff : ret == 'i' ? 0xffffffffULL : ~0ULL;
+    if (ret != 'v' && (r.rax & mask) != (slot_ret & mask))
+        return {kDiffer, with_context(c, "forwarded to " + slot + " but returned " + hex(r.rax & mask) +
+                                             " instead of the slot's " + hex(slot_ret & mask))};
+    if (fresh) {
+        rec_to_ours_[c.rax] = slot_ret;
+        ours_to_rec_[slot_ret] = c.rax;
+        ++opaque_used_;
+    }
+    return {kForwarded, with_context(c, slot)};
+}
 
 uint64_t Engine::resolve(uint64_t v) {
     if (v == 0) return 0;
@@ -191,11 +248,16 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
     Prepared p = prepare(c, proto, raw);
     if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
 
-    InvokeResult r = invoke(fn, pack_args(proto, p.args, c.x), proto ? proto->ret : 'q');
+    bool fresh = false;
+    const uint64_t slot_ret = slot_return(c.rax, proto ? proto->ret : 'q', &fresh);
+    const Packed packed = pack_args(proto, p.args, c.x);
+    fake_game_begin_call(slot_ret);
+    InvokeResult r = invoke(fn, packed, proto ? proto->ret : 'q');
     if (raw) raw->mask = 0;
 
     if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
+    if (fake_game_forwarded().count) return judge_forward(c, proto, packed, r, slot_ret, fresh);
 
     std::string diffs = compare_ret(c, proto, r);
     for (const auto &[k, dump] : c.out) {

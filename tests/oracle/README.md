@@ -32,8 +32,12 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 | `unimplemented` | the open core has no export at this ordinal |
 | `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, or the recording has no `ret` |
 | `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
+| `forwarded` | the core passed the call to a passthrough game slot with exactly the args it got, and returned what the slot returned; `detail` names the slot |
+| `forward_args_differ` | the core reached a passthrough slot with other args than it got, or reached it more than once; `detail` lists the args |
 
-`needs_game` wins over `match`, `differ` and `crash`: a call that touched an unbound binding says nothing
+`forwarded` and `forward_args_differ` are not a verdict on the return value: the slot's stand-in hands back
+the recorded return, so comparing it would only measure the stand-in. Keep both out of match %. A
+forwarded call whose core returns something else than the slot is `differ`. `needs_game` wins over `match`, `differ` and `crash`: a call that touched an unbound binding says nothing
 about the open core, whatever it returned. Its detail reads `needs_game: game.slot.a, game.fn.b`, followed
 by `(then ...)` with what the call did after the miss.
 
@@ -51,8 +55,20 @@ header marks `exec:false` are never listed as never called.
 
 - **Export lookup**: `ol_cr_register_all()` fills an `ol_cr_export_table_t`, then
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
-- **Fake game**: `fake_game.cpp` binds an allocator, the debug and frame-advance flags, a command line
-  and a bit reader before the core registers.
+- **Fake game**: `fake_game.cpp` binds, before the core registers:
+  - an allocator, the debug and frame-advance flags, a command line and a bit reader;
+  - *data bindings* the core computes with, as synthetic, deterministic stand-ins: an 11-slot builtin font
+    table with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
+    a text system with no font map, `get_language` (always 0: no export returns the recorded language),
+    a `missing_text` string, 256 level records (40 levels per act, 5 acts), a client session that is in no
+    game, and no-op `core.fn.devlog` and `game.fn.native_log_sink`. Their calls are scored as usual, so a
+    `differ` can come from the fake data (font metrics, a string store the fake game never loaded);
+  - *passthrough slots* the core only forwards to (`game.slot.casc_file_lookup`, `archive_open`,
+    `archive_lookup`, `archive_open_logged`, `build_layout`, `suppressed_118`, `suppressed_119`,
+    `save_136`). Each stand-in records the args it got and returns the running call's recorded return: a
+    known handle through the handle map, a pointer into the call's dumps translated, and any other
+    pointer as a fresh *opaque handle* in an inaccessible range, entered in the handle map when the call
+    is `forwarded`. A later call that dereferences one is `unreplayable`, not `crash`.
 - **Binding misses**: the harness links with `-Wl,--wrap` around `ol_cr_bindings_get_fn`,
   `ol_cr_bindings_get_var` and `ol_cr_bindings_get` (`binding_hook.cpp`). A lookup of an unbound
   `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
@@ -98,16 +114,18 @@ without dumps).
 
 | test | what |
 | --- | --- |
-| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook |
+| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook, passthrough scoring |
 | `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
 | `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |
 | `oracle_replay_synthetic_sigtable_expect` | checks it against `fixtures/synthetic/expected-sigtable.jsonl` |
 | `oracle_gap_report_synthetic` | runs `tools/oracle/gap_report.py` over those results |
+| `oracle_gap_report_unit` | the `tools/oracle/tests` unit tests |
 | `oracle_replay_real` | replays `$ORACLE_TRACE`; skipped when unset |
 
 The synthetic trace is written by hand from the open core's own behaviour with invented pointers and
-values. It covers each status, a nested call, two threads with lines grouped by thread, marks from both files,
-a `drop` line, a data export, two unwound calls, a `needs_game` call, a pointer into an earlier call's
+values. It covers each status but `forward_args_differ` (the open core forwards correctly, so `oracle_replay_unit`
+drives that one with test exports), a nested call, two threads with lines grouped by thread, marks from both files,
+a `drop` line, a data export, two unwound calls, a `needs_game` call, two `forwarded` calls sharing one handle, a pointer into an earlier call's
 dump and a phase outside the known eight. `fixtures/sigtable.json` is a hand-written signature
 table for six of its ordinals. Never commit a recorded trace or results made from one.

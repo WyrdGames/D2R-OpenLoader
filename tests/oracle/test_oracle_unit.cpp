@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "binding_hook.hpp"
+#include "fake_game.hpp"
 #include "json.hpp"
 #include "protos.hpp"
 #include "replay.hpp"
@@ -163,6 +164,80 @@ void test_hook() {
     ol_cr_bindings_destroy(b);
 }
 
+using OpenFn = void *(*)(const char *);
+OpenFn g_open_slot = nullptr;
+
+void *forwards_unchanged(const char *path) { return g_open_slot(path); }
+
+void *forwards_shifted(const char *path) { return g_open_slot(path + 1); }
+
+void *forwards_twice(const char *path) {
+    g_open_slot(path);
+    return g_open_slot(path);
+}
+
+void *drops_return(const char *path) {
+    g_open_slot(path);
+    return nullptr;
+}
+
+oracle::Call path_call(uint64_t seq, uint32_t ord, uint64_t path, uint64_t rax) {
+    oracle::Call c;
+    c.seq = seq;
+    c.ord = ord;
+    c.a[0] = path;
+    c.in[0] = oracle::Dump{path, {'a', '.', 'd', 0}};
+    c.has_ret = true;
+    c.rax = rax;
+    return c;
+}
+
+void test_forward() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_open_slot = reinterpret_cast<OpenFn>(ol_cr_bindings_get_fn(b, "game.slot.archive_open"));
+    CHECK(g_open_slot != nullptr);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9101, "ForwardsUnchanged", reinterpret_cast<void (*)(void)>(&forwards_unchanged));
+    ol_cr_export_table_register(t, 9102, "ForwardsShifted", reinterpret_cast<void (*)(void)>(&forwards_shifted));
+    ol_cr_export_table_register(t, 9103, "ForwardsTwice", reinterpret_cast<void (*)(void)>(&forwards_twice));
+    ol_cr_export_table_register(t, 9104, "DropsReturn", reinterpret_cast<void (*)(void)>(&drops_return));
+    oracle::Protos protos;
+    CHECK(protos.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "9101":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]},
+      "9102":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]},
+      "9103":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]},
+      "9104":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]}}})",
+                                    nullptr));
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome o = e.step(path_call(1, 9101, 0x20000100, 0x7000a000), nullptr);
+    CHECK(o.status == oracle::kForwarded && o.detail == "game.slot.archive_open");
+    CHECK(oracle::fake_game_forwarded().count == 1 && oracle::fake_game_forwarded().argc == 1);
+    oracle::Outcome again = e.step(path_call(2, 9101, 0x20000200, 0x7000a000), nullptr);
+    CHECK(again.status == oracle::kForwarded);
+
+    oracle::Call takes_handle;
+    takes_handle.seq = 3;
+    takes_handle.ord = 9101;
+    takes_handle.a[0] = 0x7000a000;
+    takes_handle.has_ret = true;
+    oracle::Outcome passed = e.step(takes_handle, nullptr);
+    CHECK(passed.status == oracle::kForwarded);
+    CHECK(e.opaque_handle(oracle::fake_game_forwarded().args[0]));
+
+    o = e.step(path_call(4, 9102, 0x20000100, 0x0), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("arg0 core got") != std::string::npos);
+    o = e.step(path_call(5, 9103, 0x20000100, 0x0), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("called 2 times") != std::string::npos);
+    o = e.step(path_call(6, 9104, 0x20000100, 0x7000b000), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("instead of the slot's") != std::string::npos);
+    CHECK(!e.opaque_handle(0x7000b000));
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
 } // namespace
 
 int main() {
@@ -171,6 +246,7 @@ int main() {
     test_invoke();
     test_shadow();
     test_hook();
+    test_forward();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

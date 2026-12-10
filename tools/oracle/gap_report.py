@@ -9,9 +9,12 @@ from collections import Counter
 from pathlib import Path
 
 PHASES = ("boot", "title", "charselect", "create", "ingame", "act1walk", "save", "exit")
-STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game")
-# match % counts only calls the open core itself decided; unreplayable and needs_game stay out of it.
+STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game", "forwarded", "forward_args_differ")
+# match % counts only calls the open core itself decided; unreplayable, needs_game and passthrough calls stay out of it.
 JUDGED = ("match", "differ", "crash", "unimplemented")
+# A passthrough call returns what the fake game's slot returned, so it is judged only on the args it forwarded.
+FORWARD = ("forwarded", "forward_args_differ")
+OK = ("match", "forwarded")
 DETAIL_LIMIT = 3
 
 
@@ -120,7 +123,7 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
         for call in rows:
             ordinal = call["ord"]
             statuses.setdefault(ordinal, Counter())[call["status"]] += 1
-            if call["status"] == "match":
+            if call["status"] in OK:
                 continue
             if call["status"] != "needs_game":
                 first = first or call
@@ -138,6 +141,7 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             "phase": name,
             "counts": {s: total[s] for s in STATUSES},
             "match_pct": _match_pct(total),
+            "forward_pct": _forward_pct(total),
             "first_divergence": first and {k: first[k] for k in ("seq", "ord", "tid", "status", "detail")},
             "ordinals": ordinals[:top],
             "omitted_ordinals": len(ordinals) - len(ordinals[:top]),
@@ -160,6 +164,15 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
 def _match_pct(counts):
     judged = sum(counts[s] for s in JUDGED)
     return round(100 * counts["match"] / judged, 1) if judged else None
+
+
+def _forward_pct(counts):
+    forwarded = sum(counts[s] for s in FORWARD)
+    return round(100 * counts["forwarded"] / forwarded, 1) if forwarded else None
+
+
+def _pct(value):
+    return "-" if value is None else f"{value:.1f}"
 
 
 def _code(text):
@@ -185,11 +198,12 @@ def render_markdown(report):
         if len(rows) > 1:
             rows.append(["**total**", *(sum(column) for column in list(zip(*rows))[1:])])
         for row in rows:
-            pct = _match_pct(Counter(dict(zip(STATUSES, row[2:]))))
-            row.append("-" if pct is None else f"{pct:.1f}")
-        out += _table(["phase", "calls", *STATUSES, "match %"], rows)
-        out += ["", "match % = match / (match + differ + crash + unimplemented); unreplayable and needs_game "
-                "calls are left out."]
+            counts = Counter(dict(zip(STATUSES, row[2:])))
+            row += [_pct(_match_pct(counts)), _pct(_forward_pct(counts))]
+        out += _table(["phase", "calls", *STATUSES, "match %", "forward %"], rows)
+        out += ["", "match % = match / (match + differ + crash + unimplemented); unreplayable, needs_game, forwarded "
+                "and forward_args_differ calls are left out. forward % = forwarded / (forwarded + "
+                "forward_args_differ): the share of passthrough calls whose core handed the game slot the args it got."]
     else:
         out.append("No replayed calls.")
     if recorded:

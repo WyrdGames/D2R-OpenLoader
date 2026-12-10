@@ -22,6 +22,8 @@ inline constexpr std::string_view kCrash = "crash";
 inline constexpr std::string_view kUnimplemented = "unimplemented";
 inline constexpr std::string_view kUnreplayable = "unreplayable";
 inline constexpr std::string_view kNeedsGame = "needs_game";
+inline constexpr std::string_view kForwarded = "forwarded";
+inline constexpr std::string_view kForwardArgsDiffer = "forward_args_differ";
 
 bool pointer_like(uint64_t v);
 
@@ -62,11 +64,17 @@ class Engine {
 public:
     // forwarders maps ordinals the core forwards to a system DLL onto their target names.
     Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders, const Protos &protos);
+    ~Engine();
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
 
     // Replays one call; a crash inside the core ends the process (the runner isolates it).
     Outcome step(const Call &c, RawPointers *raw);
 
     bool has_export(uint32_t ord) const;
+
+    // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
+    bool opaque_handle(uint64_t addr) const;
 
 private:
     struct Prepared {
@@ -79,6 +87,9 @@ private:
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, const Proto *proto, const InvokeResult &r);
+    uint64_t slot_return(uint64_t rec, char ret, bool *fresh) const;
+    Outcome judge_forward(const Call &c, const Proto *proto, const Packed &packed, const InvokeResult &r,
+                          uint64_t slot_ret, bool fresh);
 
     const ol_cr_export_table_t *exports_;
     std::map<uint32_t, std::string> forwarders_;
@@ -86,6 +97,8 @@ private:
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
     std::unordered_map<uint64_t, uint64_t> ours_to_rec_;
+    uint64_t opaque_base_ = 0;
+    size_t opaque_used_ = 0;
 };
 
 std::string hex(uint64_t v);

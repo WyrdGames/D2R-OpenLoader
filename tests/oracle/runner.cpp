@@ -83,7 +83,7 @@ Outcome needs_game(const Call &c, const std::string &then) {
     return {kNeedsGame, with_context(c, std::move(detail))};
 }
 
-Outcome crash_outcome(const Call &c, int status, unsigned timeout_s) {
+Outcome crash_outcome(const Call &c, const Engine &engine, int status, unsigned timeout_s) {
     auto out = [&](std::string_view st, std::string detail) {
         if (g_sh->sink.len) return needs_game(c, detail);
         if (!c.unwind.empty()) detail += "; recorded call unwound (" + c.unwind + ")";
@@ -95,6 +95,8 @@ Outcome crash_outcome(const Call &c, int status, unsigned timeout_s) {
     if (sig == SIGALRM) return out(kCrash, "timeout after " + std::to_string(timeout_s) + "s");
     if ((sig == SIGSEGV || sig == SIGBUS) && g_sh->fault_sig == sig) {
         uint64_t fault = g_sh->fault_addr;
+        if (engine.opaque_handle(fault))
+            return out(kUnreplayable, "dereferenced an opaque game handle returned by a passthrough slot");
         for (int k = 0; k < kArgSlots; ++k)
             if ((g_sh->raw.mask >> k & 1u) && near(fault, g_sh->raw.value[static_cast<size_t>(k)]))
                 return out(kUnreplayable, "ptr arg" + std::to_string(k) + " faulted (no prototype)");
@@ -173,7 +175,7 @@ struct Chain {
                 if (WIFEXITED(status) && WEXITSTATUS(status) == 0) _exit(0);
                 if (g_sh->cur < 0) _exit(8);
                 size_t j = static_cast<size_t>(g_sh->cur);
-                emit(j, crash_outcome(trace.calls[j], status, opt.timeout_s));
+                emit(j, crash_outcome(trace.calls[j], engine, status, opt.timeout_s));
                 skip.insert(j);
             }
         }
