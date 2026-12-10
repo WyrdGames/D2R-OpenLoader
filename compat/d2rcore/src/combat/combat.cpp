@@ -46,6 +46,28 @@ extern "C" const ol_cr_required_binding_t ol_cr_combat_required[] = {
 static const ol_cr_bindings_t* B = nullptr;
 static CrCombatCore* Core = nullptr;
 
+/* core.combat services. The host may not provide the table (or one of its
+ * entries); each call then takes the vanilla answer instead of calling
+ * through a null pointer: no 32-aura or bind rules, mod debugging not
+ * disabled, no pending herald, no encounter policy, no string, no log line. */
+static bool core_aura_rules_32() { return Core && Core->aura_rules_32 && Core->aura_rules_32(); }
+static bool core_bind_rules_32() { return Core && Core->bind_rules_32 && Core->bind_rules_32(); }
+static bool core_mod_disabled_debug() {
+    return Core && Core->mod_disabled_debug && Core->mod_disabled_debug();
+}
+static bool core_consume_pending_herald(void* game, void* missile) {
+    return Core && Core->consume_pending_herald && Core->consume_pending_herald(game, missile);
+}
+static CrModifierPolicy* core_applied_policy(void* game, void* monster) {
+    return Core && Core->applied_policy ? Core->applied_policy(game, monster) : nullptr;
+}
+static void core_log_info(const char* text) {
+    if (Core && Core->log_info) Core->log_info(text);
+}
+static const char* core_strings_lookup(const char* key) {
+    return Core && Core->strings_lookup ? Core->strings_lookup(key) : nullptr;
+}
+
 template<typename Fn>
 static Fn* gfn(const char* n) {
     return reinterpret_cast<Fn*>(ol_cr_bindings_get_fn(B, n));
@@ -425,8 +447,8 @@ static int64_t Export_SendDebugMissileUpdateToObservers(
     int64_t a1, int64_t a2, int64_t a3, int64_t a4)
 {
     try {
-        bool mod_dis = Core->mod_disabled_debug();
-        auto* dvar = static_cast<int32_t*>(gv("game.var.debug_disabled"));
+        bool mod_dis = core_mod_disabled_debug();
+        auto* dvar = static_cast<const uint8_t*>(gv("game.var.debug_disabled"));
         if (!mod_dis && dvar && *dvar == 0) {
             auto orig = gfn<int64_t(int64_t, int64_t, int64_t, int64_t)>(
                 "game.fn.orig_SendDebugMissileUpdateToObservers");
@@ -636,7 +658,7 @@ static void Export_ApplyBindDemonBoundStats(void* owner, void* monster) {
         if (!owner || !monster) return;
 
         if (is_monster(monster) && udata(monster) &&
-            (Core->aura_rules_32() || Core->bind_rules_32())) {
+            (core_aura_rules_32() || core_bind_rules_32())) {
             void* md = udata(monster);
             uint32_t tf = rd<uint32_t>(md, gf("game.field.monster_data.type_flags"));
             tf |= static_cast<uint32_t>(gc("game.const.monster_flag_bind_rules"));
@@ -680,7 +702,7 @@ static void Export_ApplyBindDemonBoundStats(void* owner, void* monster) {
             }
         }
 check_aura:
-        if (Core->aura_rules_32() && is_monster(monster) && udata(monster)) {
+        if (core_aura_rules_32() && is_monster(monster) && udata(monster)) {
             uint8_t ae = static_cast<uint8_t>(gc("game.const.monumod_aura_enchanted"));
             if (has_modifier_id(udata(monster), ae))
                 Export_ApplyAuraEnchanted(monster,
@@ -768,7 +790,7 @@ static uint64_t Export_FinalizeMissileLinkSpawn(
 /* 1084 HitSpawnHerald */
 static int64_t Export_HitSpawnHerald(void* game, void* missile) {
     try {
-        if (Core->consume_pending_herald(game, missile)) return 1;
+        if (core_consume_pending_herald(game, missile)) return 1;
         if (!game) return 1;
         if (!missile || !is_missile(missile)) return 1;
         void* path = rd<void*>(missile, gf("game.field.unit.path"));
@@ -1105,7 +1127,7 @@ static int nth_set_bit(uint32_t mask, int n) {
 
 static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, int32_t apply) {
     try {
-        bool ar32 = Core->aura_rules_32();
+        bool ar32 = core_aura_rules_32();
 
         if (!monster) {
             if (ar32) return;
@@ -1121,7 +1143,7 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
         if (is_mon_data && apply != 0) {
             auto ugame = gfn<void*(void*)>("game.fn.unit_game");
             void* game = ugame ? ugame(monster) : nullptr;
-            CrModifierPolicy* pol = Core->applied_policy(game, monster);
+            CrModifierPolicy* pol = core_applied_policy(game, monster);
             if (pol) {
                 if (!game) return;
                 auto gs = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.get_unit_stat_signed");
@@ -1208,7 +1230,7 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
                     "Encounter auras: unit %u, class %d, primary %d level %d, secondary %d level %d.",
                     uid(monster), static_cast<int>(uclass(monster)),
                     primary_skill, primary_level, secondary_skill, secondary_level);
-                Core->log_info(buf);
+                core_log_info(buf);
                 return;
             }
         }
@@ -1311,7 +1333,7 @@ static void Export_PrepareBindDemonRules(void* unit, uint16_t value) {
         auto orig = gfn<void(void*, uint16_t)>("game.fn.orig_PrepareBindDemonRules");
         if (orig) orig(unit, value);
         if (is_monster(unit) && udata(unit) &&
-            (Core->aura_rules_32() || Core->bind_rules_32())) {
+            (core_aura_rules_32() || core_bind_rules_32())) {
             void* md = udata(unit);
             uint32_t tf = rd<uint32_t>(md, gf("game.field.monster_data.type_flags"));
             tf |= static_cast<uint32_t>(gc("game.const.monster_flag_bind_rules"));
@@ -1705,13 +1727,13 @@ static size_t Export_FormatItemDamageWithChronicleRanges(
         if (rel) rel(pv_buf);
 
         const char* labels[] = {"ItemStats1l", "ItemStats1m", "strItemStatThrowDamageRange"};
-        const char* fmt_str = Core->strings_lookup("ChronicleModifierRange");
+        const char* fmt_str = core_strings_lookup("ChronicleModifierRange");
         if (!fmt_str || !fmt_str[0]) return n;
-        const char* nl_str = Core->strings_lookup("newline");
+        const char* nl_str = core_strings_lookup("newline");
 
         std::string result(text, n);
         for (const char* lkey : labels) {
-            const char* raw_label = Core->strings_lookup(lkey);
+            const char* raw_label = core_strings_lookup(lkey);
             if (!raw_label) continue;
             std::string label(raw_label);
             auto pct = label.find('%');
@@ -1827,6 +1849,13 @@ extern "C" void ol_cr_register_combat(
 {
     B = bindings;
     Core = static_cast<CrCombatCore*>(ol_cr_bindings_get_var(bindings, "core.combat"));
+    if (!Core) {
+        auto log_error = reinterpret_cast<void (*)(const char*)>(
+            ol_cr_bindings_get_fn(bindings, "core.log.error"));
+        if (log_error)
+            log_error("Combat: core.combat is not bound. Aura and bind rules, herald, encounter "
+                      "policy and chronicle range strings use the vanilla behaviour.");
+    }
 
 #define REG(ord, name, fn) \
     ol_cr_export_table_register(exports, (ord), (name), \

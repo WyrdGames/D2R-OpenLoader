@@ -920,6 +920,56 @@ static void test_1069_all() {
     CR_CHECK_EQ(fn(1,2,3,4), 0);
 }
 
+/* V-1069-3: the debug-disabled flag is one byte; a set neighbouring byte does not disable. */
+static void test_1069_byte_flag() {
+    auto fn = EXP<int64_t(int64_t,int64_t,int64_t,int64_t)>(1069);
+    reset_all();
+    g_mod_dis = false;
+    static uint32_t word = 0x0100;   /* flag byte 0, next byte 1 */
+    G_B->set_var("game.var.debug_disabled", &word);
+    ol_cr_register_combat(G_E->get(), G_B->get());
+    M.orig_ret = 7;
+    CR_CHECK_EQ(fn(1,2,3,4), 7);
+    CR_CHECK_EQ(M.orig_calls, 1);
+    static int32_t dbg0 = 0;
+    G_B->set_var("game.var.debug_disabled", &dbg0);
+    ol_cr_register_combat(G_E->get(), G_B->get());
+}
+
+/* V-CORE-UNBOUND: without core.combat every export that asks the core for
+ * a rule or service takes the vanilla answer instead of calling through null. */
+static void test_core_unbound() {
+    reset_all();
+    g_mod_dis = false;
+    G_B->set_var("core.combat", nullptr);
+    ol_cr_register_combat(G_E->get(), G_B->get());
+
+    /* 1069: mod debugging is not disabled, debug flag clear -> original. */
+    M.orig_ret = 5;
+    CR_CHECK_EQ((EXP<int64_t(int64_t,int64_t,int64_t,int64_t)>(1069))(1,2,3,4), 5);
+
+    /* 1084: no pending herald; a null missile is ignored. */
+    FU game; game.kind(0);
+    CR_CHECK_EQ((EXP<int64_t(void*, void*)>(1084))(game.ptr(), nullptr), 1);
+
+    /* 1091: no 32-aura rules, so a null monster goes to the original. */
+    reset_all();
+    (EXP<void(void*, uint32_t, int32_t)>(1091))(nullptr, 0, 1);
+    CR_CHECK_EQ(M.orig_calls, 1);
+
+    /* 1092 and 1078: no bind rules, so the monster's type flags are unchanged. */
+    reset_all();
+    FU mon; mon.kind(K::MONSTER).cls(0).data().tflags(0);
+    (EXP<void(void*, uint16_t)>(1092))(mon.ptr(), 1);
+    CR_CHECK_EQ(R<uint32_t>(mon.md, o::MD_TF), 0u);
+    FU owner; owner.kind(0).data();
+    (EXP<void(void*, void*)>(1078))(owner.ptr(), mon.ptr());
+    CR_CHECK_EQ(R<uint32_t>(mon.md, o::MD_TF), 0u);
+
+    G_B->set_var("core.combat", &G_CORE);
+    ol_cr_register_combat(G_E->get(), G_B->get());
+}
+
 static void test_1027_all() {
     auto fn = EXP<void*(void*,void*,void*,void*,uint32_t,void*)>(1027);
     CR_CHECK(fn != nullptr);
@@ -1455,6 +1505,8 @@ int main() {
     test_1088_all();
     test_1089_all();
     test_1069_all();
+    test_1069_byte_flag();
+    test_core_unbound();
     test_1027_all();
     test_1092_all();
     test_1095_all();
