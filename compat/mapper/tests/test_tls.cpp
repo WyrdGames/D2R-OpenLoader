@@ -509,6 +509,30 @@ static void tv35_tls_alignment_and_fit() {
     MT_CHECK_STR_CONTAINS(bad.diagnostic, "alignment");
 }
 
+// The host template starts with the image's non-zero template bytes and is zero everywhere behind them, stale contents included.
+static void tv36_static_tls_template_composition() {
+    auto b = pe64WithTls(kTlsSection + kIndexOff);
+    auto file = b.build();
+    ParsedImage img;
+    MT_CHECK(parse(file, img));
+    auto mapped = mt::mapFlat(file, img);
+    auto tls = resolveTlsLayout(mapped.data(), img, img.opt.ImageBase);
+    MT_CHECK(tls.ok);
+    if (!tls.ok) return;
+
+    constexpr uint32_t kCapacity = 0x40;
+    std::vector<uint8_t> host(kCapacity, 0xFF);
+    composeStaticTlsTemplate(mapped.data(), tls, host.data(), kCapacity);
+
+    bool tmplOk = true, zeroOk = true;
+    for (uint32_t i = 0; i < kTemplateSize; ++i)
+        tmplOk = tmplOk && host[i] == static_cast<uint8_t>(0xA0 + i);
+    for (uint32_t i = kTemplateSize; i < kCapacity; ++i)
+        zeroOk = zeroOk && host[i] == 0;
+    MT_CHECK(tmplOk);
+    MT_CHECK(zeroOk);
+}
+
 static void tv32_no_tls_directory() {
     auto file = mt::minimalPe64().build();
     ParsedImage img;
@@ -531,4 +555,5 @@ void run_tls_tests() {
     MT_RUN(tv33_static_tls_threads);
     MT_RUN(tv34_static_tls_refusals);
     MT_RUN(tv35_tls_alignment_and_fit);
+    MT_RUN(tv36_static_tls_template_composition);
 }

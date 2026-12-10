@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -1878,10 +1879,10 @@ static bool EXPORT_ToggleServerOverlay() noexcept {
 }
 
 /* §3.23 1134 SendClientGameplayPacket */
-static int64_t EXPORT_SendClientGameplayPacket(
+static void EXPORT_SendClientGameplayPacket(
     const uint8_t *packet, uint32_t size) noexcept
 {
-    if (!packet || size < 1) return 0;
+    if (!packet || size < 1) return;
 
     intptr_t single_max = g_const("game.const.packet_single_max");
     intptr_t large_lim  = g_const("game.const.packet_large_limit");
@@ -1904,7 +1905,7 @@ static int64_t EXPORT_SendClientGameplayPacket(
             if (dpl && dpl(packet) == size) is_valid = true;
         }
     }
-    if (!is_valid) return 0;
+    if (!is_valid) return;
 
     auto cf = reinterpret_cast<int64_t (*)()>(g_fn("game.fn.client_frame"));
     int64_t frame = cf ? cf() : 0;
@@ -1914,7 +1915,7 @@ static int64_t EXPORT_SendClientGameplayPacket(
         packet[0] != static_cast<uint8_t>(never_dd) &&
         s_last_sent.bytes.size() == size &&
         std::memcmp(s_last_sent.bytes.data(), packet, size) == 0) {
-        return 0;
+        return;
     }
 
     s_last_sent.bytes.assign(packet, packet + size);
@@ -1970,7 +1971,6 @@ static int64_t EXPORT_SendClientGameplayPacket(
     auto acs = reinterpret_cast<void (*)(uint8_t, uint32_t)>(
         g_fn("game.fn.after_client_send"));
     if (acs) acs(packet[0], size);
-    return 0;
 }
 
 /* §3.24 1143 ProcessTcpSocketPendingReadsSynchronized */
@@ -2255,6 +2255,9 @@ bool ol_cr_register_network(ol_cr_export_table_t *exports,
         &EXPORT_StopServerPacketQueueManager);
     REG(1121, "ToggleServerOverlay",
         &EXPORT_ToggleServerOverlay);
+    static_assert(std::is_same_v<decltype(&EXPORT_SendClientGameplayPacket),
+                                 void (*)(const uint8_t*, uint32_t) noexcept>,
+                  "1134 must keep the game routine's void(const uint8_t*, uint32_t) prototype");
     REG(1134, "SendClientGameplayPacket",
         &EXPORT_SendClientGameplayPacket);
     REG(1143, "ProcessTcpSocketPendingReadsSynchronized",

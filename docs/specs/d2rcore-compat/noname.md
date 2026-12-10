@@ -280,10 +280,14 @@ When the flag is false, it delegates to the corresponding game slot:
 
 | Ordinal | Game slot | Returns when suppressed |
 |-|-|-|
-| 118 | `game.slot.suppressed_118` | 0 |
+| 118 | `game.slot.suppressed_118` | nothing (`void`) |
 | 119 | `game.slot.suppressed_119` | 0 |
 | 120 | `game.slot.suppressed_120` | 0 |
 | 195 | `game.slot.suppressed_195` | 0 |
+
+Ordinal 118 returns nothing: it is `void suppressed_118(void *self, float value, int32_t mode)`, and
+the game slot it delegates to has the same signature. `value` arrives in the second floating-point
+argument register, so the gate must forward it as a `float`, not as an integer.
 
 ### 3.2 Cheat-settings reload (ordinal 101)
 

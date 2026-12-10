@@ -77,6 +77,10 @@ int g_srw_acquire_count = 0;
 int g_srw_release_count = 0;
 
 /* Call tracking */
+int g_suppressed_118_calls = 0;
+void* g_suppressed_118_last_self = nullptr;
+float g_suppressed_118_last_value = 0.0f;
+int32_t g_suppressed_118_last_mode = 0;
 int g_suppressed_119_calls = 0;
 intptr_t g_suppressed_119_last_a = 0;
 intptr_t g_suppressed_119_last_b = 0;
@@ -98,6 +102,13 @@ int g_init_stage_calls = 0;
 std::string g_last_init_stage;
 
 /* ── Fakegame callbacks ──────────────────────────────────────────────── */
+
+static void fake_suppressed_118(void* self, float value, int32_t mode) {
+    g_suppressed_118_calls++;
+    g_suppressed_118_last_self = self;
+    g_suppressed_118_last_value = value;
+    g_suppressed_118_last_mode = mode;
+}
 
 static intptr_t fake_suppressed_119(intptr_t a, intptr_t b, intptr_t c) {
     g_suppressed_119_calls++;
@@ -210,6 +221,10 @@ static void reset_state() {
     g_ui_combined_state = false;
     g_plugin_host_value = 0;
     g_host_override_string = nullptr;
+    g_suppressed_118_calls = 0;
+    g_suppressed_118_last_self = nullptr;
+    g_suppressed_118_last_value = 0.0f;
+    g_suppressed_118_last_mode = 0;
     g_suppressed_119_calls = 0;
     g_suppressed_119_last_a = 0;
     g_suppressed_119_last_b = 0;
@@ -248,6 +263,8 @@ static ol::cr::Bindings make_bindings() {
              reinterpret_cast<void(*)(void)>(&fake_fatal_error));
 
     /* game.slot — suppress gates */
+    b.set_fn("game.slot.suppressed_118",
+             reinterpret_cast<void(*)(void)>(&fake_suppressed_118));
     b.set_fn("game.slot.suppressed_119",
              reinterpret_cast<void(*)(void)>(&fake_suppressed_119));
 
@@ -370,6 +387,32 @@ static void test_V15_01() {
     CR_CHECK_EQ(g_suppressed_119_last_a, static_cast<intptr_t>(10));
     CR_CHECK_EQ(g_suppressed_119_last_b, static_cast<intptr_t>(20));
     CR_CHECK_EQ(g_suppressed_119_last_c, static_cast<intptr_t>(30));
+}
+
+/* ── Ordinal 118: void setter, the float travels in the second slot ── */
+
+static void test_118_forwards_float() {
+    std::fprintf(stderr, "118: Suppress gate forwards (self, float, int)\n");
+    reset_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_118 = exports.find_by_ordinal<void(void*, float, int32_t)>(118);
+    CR_CHECK(fn_118 != nullptr);
+    int obj = 0;
+
+    g_startup_suppress = true;
+    fn_118(&obj, 0.3f, 2);
+    CR_CHECK_EQ(g_suppressed_118_calls, 0);
+
+    g_startup_suppress = false;
+    fn_118(&obj, 0.3f, 2);
+    CR_CHECK_EQ(g_suppressed_118_calls, 1);
+    CR_CHECK(g_suppressed_118_last_self == &obj);
+    CR_CHECK(g_suppressed_118_last_value == 0.3f);
+    CR_CHECK_EQ(g_suppressed_118_last_mode, 2);
 }
 
 /* ── V15-02: Cheat-settings dirty reload ─────────────────────────────── */
@@ -1609,6 +1652,7 @@ static void test_export_count() {
 int main() {
     test_export_count();
     test_V15_01();
+    test_118_forwards_float();
     test_V15_02();
     test_V15_03();
     test_V15_04();
