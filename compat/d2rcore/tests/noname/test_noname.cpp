@@ -904,6 +904,7 @@ struct ForwardCall {
 };
 ForwardCall g_fwd[9];
 uint32_t g_audio_locale_value = 0;
+uintptr_t g_thread_result = 0;
 
 enum ForwardIndex { F_PARSE, F_THREAD, F_TEXT, F_AUDIO, F_BUDGET, F_BIN, F_TASK, F_DOWN, F_UP };
 
@@ -930,7 +931,7 @@ static intptr_t fake_parse_launch_params(uint32_t argc, void* argv, void* params
 static uintptr_t fake_begin_thread(void* security, uint32_t stack, void* start, void* arg,
                                    uint32_t flags, uint32_t* id) {
     record(F_THREAD, u(security), stack, u(start), u(arg), flags, u(id));
-    return kThreadHandle;
+    return g_thread_result;
 }
 static uint32_t fake_text_locale(void) { record(F_TEXT); return kTextLocale; }
 static uint32_t fake_audio_locale(void) { record(F_AUDIO); return g_audio_locale_value; }
@@ -952,6 +953,7 @@ static intptr_t fake_key_up(void* message) { record(F_UP, u(message)); return kK
 static void reset_forward_state() {
     for (auto& r : g_fwd) r = ForwardCall{};
     g_audio_locale_value = 0;
+    g_thread_result = kThreadHandle;
     g_log_levels.clear();
     g_log_text.clear();
 }
@@ -1024,6 +1026,28 @@ static void test_V15_13() {
     CR_CHECK(args_are(F_UP, {u(&b)}));
 
     CR_CHECK(g_log_levels.empty());
+}
+
+static void test_V15_13_no_handle() {
+    std::fprintf(stderr, "V15-13: Bound thread start that returns no handle\n");
+    reset_state();
+    reset_forward_state();
+    g_thread_result = 0;
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind_forwards(bind);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    int a = 0;
+    uint32_t thread_id = 0;
+    auto fn_223 = exports.find_by_ordinal<uintptr_t(void*, uint32_t, void*, void*, uint32_t, uint32_t*)>(223);
+    CR_CHECK(fn_223 && fn_223(nullptr, 0, &a, &a, 0, &thread_id) == 0);
+    CR_CHECK_EQ(g_fwd[F_THREAD].calls, 1);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("returned no handle") != std::string::npos);
+    CR_CHECK(g_log_text.find("is unbound") == std::string::npos);
 }
 
 static void test_V15_14() {
@@ -1128,7 +1152,8 @@ static intptr_t fake_archive_init(intptr_t request, intptr_t, intptr_t, intptr_t
 
 using ArchiveInitExport = intptr_t(intptr_t, intptr_t, intptr_t, intptr_t);
 
-static ArchiveInitExport* archive_init_export(ol::cr::ExportTable& exports, bool bind_fields) {
+static ArchiveInitExport* archive_init_export(ol::cr::ExportTable& exports, bool bind_fields,
+                                              const char* fn_bound_field = nullptr) {
     ol::cr::Bindings bind = make_bindings();
     bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
     bind.set_fn("game.slot.casc_archive_init", reinterpret_cast<void(*)(void)>(&fake_archive_init));
@@ -1138,6 +1163,7 @@ static ArchiveInitExport* archive_init_export(ol::cr::ExportTable& exports, bool
         bind.set_field("game.field.archive_request.app_id_backed", kReqAppIdBacked);
         bind.set_field("game.field.archive_request.static_config", kReqStaticConfig);
     }
+    if (fn_bound_field) bind.set_fn(fn_bound_field, reinterpret_cast<void(*)(void)>(&fake_archive_init));
     ol_cr_register_noname(exports.get(), bind.get());
     return exports.find_by_ordinal<ArchiveInitExport>(168);
 }
@@ -1209,6 +1235,64 @@ static void test_V15_15() {
     fs::remove_all(root, ec);
 }
 
+static void test_V15_15_data_path_length() {
+    std::fprintf(stderr, "V15-15: Archive-manager data path length limit\n");
+    reset_state();
+    reset_archive_state();
+    ol::cr::ExportTable exports;
+    auto fn_168 = archive_init_export(exports, true);
+    CR_CHECK(fn_168 != nullptr);
+
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("ol_v15_15l_" + std::to_string(reinterpret_cast<uintptr_t>(&root)));
+    std::error_code ec;
+    fs::create_directories(root / "data", ec);
+    std::ofstream(root / "data" / ".build.config") << "x";
+
+    constexpr size_t kLongest = 1009;
+    std::string prefix = root.generic_string();
+    const std::string tail = "/data";
+    while (prefix.size() + tail.size() + 2 <= kLongest) prefix += "/.";
+    if (prefix.size() + tail.size() < kLongest) prefix += "/";
+    const std::string path = prefix + tail;
+    CR_CHECK_EQ(path.size(), kLongest);
+
+    FakeRequest req;
+    req.set_paths("c:/game/.build.info", path);
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(1));
+
+    reset_archive_state();
+    req = FakeRequest{};
+    req.set_paths("c:/game/.build.info", prefix + "/" + tail);
+    CR_CHECK_EQ(req.data_path.size(), kLongest + 1);
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(0));
+
+    fs::remove_all(root, ec);
+}
+
+static void test_V15_Z08_wrong_kind() {
+    std::fprintf(stderr, "V15-Z08: Archive-manager request field bound as a function\n");
+    reset_state();
+    reset_archive_state();
+    ol::cr::ExportTable exports;
+    auto fn_168 = archive_init_export(exports, true, "game.field.archive_request.data_path");
+    CR_CHECK(fn_168 != nullptr);
+
+    FakeRequest req;
+    req.set_paths("c:/game/.build.info", "c:/game/data");
+    req.bytes[kReqStaticConfig] = 1;
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_archive_init_calls, 1);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("archive request fields are unbound") != std::string::npos);
+}
+
 static void test_V15_Z08() {
     std::fprintf(stderr, "V15-Z08: Archive-manager request fields unbound\n");
     reset_state();
@@ -1258,8 +1342,10 @@ int main() {
     test_V15_11();
     test_V15_12();
     test_V15_13();
+    test_V15_13_no_handle();
     test_V15_14();
     test_V15_15();
+    test_V15_15_data_path_length();
     test_V15_Z01();
     test_V15_Z02();
     test_V15_Z03();
@@ -1268,6 +1354,7 @@ int main() {
     test_V15_Z06();
     test_V15_Z07();
     test_V15_Z08();
+    test_V15_Z08_wrong_kind();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

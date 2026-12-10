@@ -348,6 +348,13 @@ The game hands its launch-parameter parse to this ordinal. Call
 its result unchanged. The export writes nothing into `params` and applies no locale of its own:
 the parameters stand exactly as the game parsed them.
 
+The original export did more around that call. The compat export leaves out all of it:
+- the four fixed values it wrote into the params block;
+- the five params fields it copied from the loader's own settings;
+- the one game flag it set from a loader flag;
+- publishing the params pointer;
+- the text and audio locale overrides it applied from the loader's settings.
+
 ### 4.2 Locale indices (ordinals 126, 127) and setter (132)
 
 ```
@@ -359,6 +366,8 @@ bool set_locale_132(const char* code)
 126 returns `game.fn.text_locale()` unchanged. 127 returns `game.fn.audio_locale()` when it is
 below 13 (the locale count) and 0 otherwise. The game treats `0xFFFFFFFF` as "no locale" and
 then keeps its current one; both exports return that value when their binding is unbound.
+The original exports could override the game's locale from the loader's own `text_locale` and
+`audio_locale` settings. The compat exports drop that override and report the game's locale.
 
 132 validates the locale code. If the code is null it returns false; otherwise true.
 
