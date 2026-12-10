@@ -279,12 +279,15 @@ static void Exp_LoadOrWriteExcelCodePage(uint8_t ds, const char* name,
 }
 
 // 2.5 CreateExcelFile (1184)
-static void Exp_CreateExcelFile(void* text) {
+// Returns the game's parsed Excel file; the game uses it straight after the call.
+static void* Exp_CreateExcelFile(void* text) {
+    auto orig = bfn<void*(void*)>("game.fn.CreateExcelFile.original");
+    if (!orig) {
+        TablesLog("ERROR", "CreateExcelFile: game.fn.CreateExcelFile.original is not bound");
+        return nullptr;
+    }
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
-    auto af = mem_alloc_fn();
-    auto ff = mem_free_fn();
 
     char* data = static_cast<char*>(fr<void*>(text, dd));
     int64_t cnt = fr<int64_t>(text, cc);
@@ -294,7 +297,7 @@ static void Exp_CreateExcelFile(void* text) {
         if (data[i] == '\n' && (i == 0 || data[i-1] != '\r')) ++n;
     }
 
-    if (n == 0 || cnt == 0) { if (orig) orig(text); return; }
+    if (n == 0 || cnt == 0) return orig(text);
 
     if (cnt < 0 || cnt + n < cnt)
         TableFatalHard("Excel text", kNoRow, "line endings exceed the buffer size limit");
@@ -313,11 +316,11 @@ static void Exp_CreateExcelFile(void* text) {
             }
         }
         fw(text, cc, newlen);
-        if (orig) orig(text);
-        return;
+        return orig(text);
     }
 
-    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
+    auto ff = mem_free_fn();
+    char* nb = static_cast<char*>(mem_alloc_fn()(static_cast<size_t>(newlen), kTableAlign));
     if (!nb)
         TableFatalHard("Excel text", kNoRow, "line-ending buffer allocation failed");
 
@@ -334,15 +337,15 @@ static void Exp_CreateExcelFile(void* text) {
         fw(tmp_buf, dd, static_cast<void*>(nb));
         fw(tmp_buf, cc, newlen);
         VecSetCapacity(tmp_buf, newlen, false);
-        if (orig) orig(tmp_buf);
+        void* file = orig(tmp_buf);
         ff(nb);
-    } else {
-        ff(data);
-        fw(text, dd, static_cast<void*>(nb));
-        fw(text, cc, newlen);
-        VecSetCapacity(text, newlen, false);
-        if (orig) orig(text);
+        return file;
     }
+    ff(data);
+    fw(text, dd, static_cast<void*>(nb));
+    fw(text, cc, newlen);
+    VecSetCapacity(text, newlen, false);
+    return orig(text);
 }
 
 // =====================================================================
@@ -1451,10 +1454,10 @@ static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
 // 6.3 ResolveNamespacedStringKey (1201)
 static const char* Exp_ResolveNamespacedStringKey(const void* key) {
     if (!key) return missing_text();
-    auto kd_off = bfld("game.field.str_view.data");
-    const char* kd = fr<const char*>(key, kd_off);
+    const char* kd = fr<const char*>(key, bfld("game.field.str_view.data"));
+    auto kl = fr<size_t>(key, bfld("game.field.str_view.length"));
     if (!kd) return missing_text();
-    const char* r = text_lookup("d2r", kd, true);
+    const char* r = text_lookup("d2r", std::string(kd, kl).c_str(), true);
     return r ? r : missing_text();
 }
 
