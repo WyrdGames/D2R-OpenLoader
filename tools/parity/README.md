@@ -5,6 +5,9 @@ Stdlib-only Python 3.11+. A static loader-parity surface diff that reads PE head
     python3 tools/parity/surface.py --core NAME=PATH [--core NAME=PATH ...] --ours TSV --out-dir DIR \
         [--image PATH] [--image-file PATH] [--extra PATH ...]
     python3 -m unittest discover -s tools/parity -v
+    python3 tools/parity/run_private_tests.py
+
+The second command runs only the tests that need private inputs. It exits 77 when all of them skip, and CTest runs it under the `PRIVATE` label.
 
 ## Inputs
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import surface
+from private_case import PrivateTestCase
 from pe_surface import PeError, read_surface
 
 SECTION_RVA = 0x1000
@@ -212,7 +213,7 @@ class PeSurfaceTests(unittest.TestCase):
         self.assertFalse((self.dir / "tree" / "out").exists())
 
 
-class PrivateInputTests(unittest.TestCase):
+class PrivateInputTests(PrivateTestCase):
     def setUp(self):
         env = os.environ
         if not all(env.get(k) for k in ("OL_PARITY_CORES", "OL_PARITY_OURS")):

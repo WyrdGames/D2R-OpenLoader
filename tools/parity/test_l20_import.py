@@ -13,6 +13,7 @@ import diffcall
 import l20_imgdiff as imd
 import l20_replay as rep
 import parity_schema as ps
+from private_case import PrivateTestCase
 import run_parity
 REF_LABEL = "Ref-1.0 (recorded)"
 CORE = "RefCore.dll"
@@ -317,7 +318,7 @@ class RunParityL20Test(unittest.TestCase):
             self.assertIn(run_parity.IMAGE_MODE_NA, md)
 
 
-class PrivateRunTest(unittest.TestCase):
+class PrivateRunTest(PrivateTestCase):
     def private_file(self, relative: Path) -> Path:
         raw = os.environ.get("OL_PARITY_L20_RUN")
         if not raw:

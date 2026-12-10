@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-# Loader-parity worker and its seam. Only the JSON lines library and its test build off Windows.
+# Loader-parity worker and its seam. Off Windows only the JSON lines library, its test and the private runner exist.
 
 function(ol_parity_warnings target)
   target_compile_features(${target} PRIVATE cxx_std_20)
@@ -26,6 +26,14 @@ if(OPENLOADER_BUILD_TESTS)
   target_link_libraries(ol_parity_tests_jsonl PRIVATE ol_parity_jsonl)
   ol_parity_warnings(ol_parity_tests_jsonl)
   ol_parity_add_test(ol_parity_tests_jsonl)
+
+  find_package(Python3 3.11 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME ol_parity_private
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/parity/run_private_tests.py")
+    set_tests_properties(ol_parity_private PROPERTIES LABELS "PARITY;PRIVATE" SKIP_RETURN_CODE 77
+      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+  endif()
 endif()
 
 if(NOT WIN32)
@@ -83,7 +91,6 @@ target_include_directories(ol_parity_make_fake_image PRIVATE "${CMAKE_CURRENT_SO
 target_link_libraries(ol_parity_make_fake_image PRIVATE ol_mapper_core)
 ol_parity_warnings(ol_parity_make_fake_image)
 
-find_package(Python3 3.11 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME ol_parity_e2e
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e_parity.py"
