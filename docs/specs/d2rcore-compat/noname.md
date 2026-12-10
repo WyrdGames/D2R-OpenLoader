@@ -69,7 +69,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 104 | INPUT | `__cdecl` | Console input loop (Esc closes, Tab completes, arrow keys scroll) | yes |
 | 105 | PLUGIN | `__cdecl` | UI layout builder with plugin child layouts | yes |
 | 106 | INIT | `__cdecl` | UI extensions init stage | yes |
-| 107 | DIAG | `__cdecl` | Assert/crash dialog (stack capture, TaskDialogIndirect) | yes |
+| 107 | DIAG | `__cdecl` | Game assert report: always returns false (§10.1) | yes |
 | 108 | LOGIC | `__cdecl` | Native game-creation task: per-game reset, forward, debug/cheat policy (`session.cpp`) | yes |
 | 109 | LOGIC | `__cdecl` | Material stack limit check (`session.cpp`) | yes |
 | 110 | LOGIC | `__cdecl` | Material stack limit companion (`session.cpp`) | yes |
@@ -84,7 +84,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 121 | INPUT | `__cdecl` | Input-handler registration: forwards to the game (§7.2) | yes |
 | 122 | EXCEL | `__cdecl` | Excel read from CASC or the mod archive (logged) | yes |
 | 123 | CONFIG | `__cdecl` | Thunk to cheatsettings.json parser | yes |
-| 124 | CONFIG | `__cdecl` | Write cheatsettings.json to config directory | yes |
+| 124 | CONFIG | `__cdecl` | Debug menu "Save Cheat Settings": no-op (§3.4) | yes |
 | 125 | CONFIG | `__cdecl` | Platform factory: forwards to the game's own factory and logs the mode it reports | yes |
 | 126 | LOCALE | `__cdecl` | Text locale index from the game | yes |
 | 127 | LOCALE | `__cdecl` | Audio locale index from the game, kept in range | yes |
@@ -157,28 +157,28 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 194 | PLUGIN | `__cdecl` | Plugin channel: wrap game dispatcher (inbound) | yes |
 | 195 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
 | 196 | INPUT | `__cdecl` | Key-up: forwards to the game's key-up handler | yes |
-| 197 | UI | `__cdecl` | Add D2RLoader input actions to Controls menu | yes |
-| 198 | INPUT | `__cdecl` | Key-binding store | yes |
-| 199 | INPUT | `__cdecl` | Key-binding store | yes |
-| 200 | INPUT | `__cdecl` | Key-binding store | yes |
-| 201 | INPUT | `__cdecl` | Key-binding store | yes |
-| 202 | INPUT | `__cdecl` | Key-binding write (bindings text) | yes |
-| 203 | INPUT | `__cdecl` | Key-binding write (bindings text) | yes |
+| 197 | UI | `__cdecl` | Key-binding panel: build the bindings list; forwards (§8.4) | yes |
+| 198 | INPUT | `__cdecl` | Key-binding panel message handler; forwards (§7.5) | yes |
+| 199 | INPUT | `__cdecl` | Assign a key to a game action; forwards, returns its bool (§7.5) | yes |
+| 200 | INPUT | `__cdecl` | Clear one binding slot; forwards, returns its bool (§7.5) | yes |
+| 201 | INPUT | `__cdecl` | Display name of a game action; forwards, returns its string (§7.5) | yes |
+| 202 | INPUT | `__cdecl` | Key text of one binding slot; forwards, returns its string (§7.6) | yes |
+| 203 | INPUT | `__cdecl` | Is this binding slot bound; forwards, returns its bool (§7.6) | yes |
 | 204 | INIT | `__cdecl` | Shutdown; close leftover archive handles | yes |
-| 205 | NET | `__cdecl` | TCP/IP listener start on game_port | yes |
-| 206 | NET | `__cdecl` | TCP/IP join on game_port | yes |
+| 205 | NET | `__cdecl` | TCP/IP host: start the server manager's listener; forwards (§9.3) | yes |
+| 206 | NET | `__cdecl` | TCP/IP join: start the client network session; forwards (§9.3) | yes |
 | 207 | NET | `__cdecl` | Host parameter override (hook under mutex; delegates to game slot) | yes |
 | 208 | NET | `__cdecl` | Host parameter getter (hook under mutex; delegates to game slot) | yes |
 | 209 | UI | `__cdecl` | Show Items pressed: vanilla press, then remember the latched state (`session.cpp`) | yes |
 | 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
-| 211 | UI | `__cdecl` | Game-info panel: GameNameText, show/hide public IP | yes |
+| 211 | UI | `__cdecl` | Multiplayer game panel: refresh the password text; forwards (§8.6) | yes |
 | 212 | UI | `__cdecl` | Game-info panel companion | yes |
-| 213 | UI | `__cdecl` | Multiplayer panel messages (ToggleGameId/Password/PublicEndpoint) | yes |
-| 214 | NET | `__cdecl` | Hosting object update (player list) | yes |
-| 215 | NET | `__cdecl` | Hosting object update companion | yes |
+| 213 | UI | `__cdecl` | Multiplayer game panel message handler; forwards every message (§8.7) | yes |
+| 214 | NET | `__cdecl` | Multiplayer game panel: build the info text; forwards (§9.6) | yes |
+| 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
 | 216 | LOGIC | `__cdecl` | Toggle the automap and remember its state for the next game (`session.cpp`) | yes |
 | 217 | PLUGIN | `__cdecl` | Return a global (getter) | yes |
-| 218 | LOGIC | `__cdecl` | Data-table reload with save-and-quit; uses MessageBoxA | yes |
+| 218 | LOGIC | `__cdecl` | Debug overlay layout step: no-op (§11.7) | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
 | 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
 | 221 | RENDER | `__cdecl` | Render maths companion | yes |
@@ -307,14 +307,14 @@ void parse_cheat_settings_thunk(void)
 Direct thunk to `core.fn.parse_cheatsettings`, which reads and parses
 `<config_dir>/cheatsettings.json`.
 
-### 3.4 Cheat-settings write (ordinal 124)
+### 3.4 Debug-menu "Save Cheat Settings" (ordinal 124)
 
 ```
-void write_cheat_settings(void)
+void save_cheat_settings_button(void* scratch, void* job_data)
 ```
 
-Serialises the current cheat settings to `<config_dir>/cheatsettings.json` using the core's
-generic file writer (`CREATE_ALWAYS` mode).
+No-op: both arguments are ignored, so the button does nothing. The game uses neither the result nor the scratch
+output afterwards. No binding.
 
 ### 3.5 Platform factory (ordinal 125)
 
@@ -607,24 +607,30 @@ intptr_t on_key_release(void* message)
 
 Calls `game.fn.key_up(message)` and returns its result unchanged.
 
-### 7.5 Key-binding store (ordinals 198–201)
+### 7.5 Key-binding panel and actions (ordinals 198–201)
 
-Each manages a portion of the key-binding configuration:
+Options → Controls reaches these. Every call is forwarded to the game with every argument unchanged, whatever the
+action id: OpenLoader has no mod key bindings, and a no-op would hand the game a bad string pointer.
 
-```
-void keybind_store_N(...)
-```
+| Ordinal | Prototype | Forwards to | Result |
+|-|-|-|-|
+| 198 | `void (Panel* p, const Message* msg)` | `game.fn.keybind_panel_on_message` | none |
+| 199 | `bool (int32_t action, int32_t slot, uint32_t key, const char** err_out)` | `game.fn.keybind_assign(action, slot, key)` | the game's bool; `*err_out` is never written |
+| 200 | `bool (int32_t action, int32_t slot)` | `game.fn.keybind_clear` | the game's bool (whether the slot had a key) |
+| 201 | `const char* (int32_t action)` | `game.fn.keybind_action_name` | the game's string |
 
-They read and write key bindings from/to the in-memory binding table. The write
-operations serialise to the `[bindings]` section of the config file.
+All four are **required bindings** (§16.1). If one is unbound at call time anyway, the export logs
+`<Export>: <binding> is unbound` at ERROR and returns false, or for 201 an empty string, without calling the game.
 
-### 7.6 Key-binding write (ordinals 202, 203)
+### 7.6 Key text and bound query (ordinals 202, 203)
 
-```
-void keybind_write_N(...)
-```
+| Ordinal | Prototype | Forwards to | Result |
+|-|-|-|-|
+| 202 | `const char* (int32_t action, int32_t slot, bool flag)` | `game.fn.keybind_key_text` (all three arguments) | the game's string |
+| 203 | `bool (int32_t action, int32_t slot)` | `game.fn.keybind_is_bound` (slots 0–5; 2–5 are controller slots) | the game's bool |
 
-Serialise the key-binding table to the `[bindings]` text format for config persistence.
+Both are required bindings. Unbound at call time, 202 returns a valid empty string and 203 returns false, after the
+same ERROR line.
 
 ## 8. UI exports (ordinals 102, 103, 105, 106, 112–115, 186–190, 197, 209, 211–213, 1068)
 
@@ -671,14 +677,13 @@ unchanged to the game's original method through its `game.fn` binding, so title 
 updates and draws run as in the unmodified game. The loader's own menu items and overlay
 elements are not added. 1068 is reached from inside the original that 189 forwards to.
 
-### 8.4 Controls-menu hook (ordinal 197)
+### 8.4 Key-binding panel list (ordinal 197)
 
 ```
-void add_input_actions(void* menu_ctx)
+void keybind_panel_build_list(Panel* p)
 ```
 
-Adds D2RLoader's input actions (console toggle, reload, etc.) to the game's
-Controls settings menu.
+Forwards to `game.fn.keybind_panel_build_list(p)`, which builds the panel's binding rows. Required binding (§16.1).
 
 ### 8.5 Show Items pressed (ordinal 209)
 
@@ -691,25 +696,18 @@ press, then remembers 1 when the Item Name Display setting is toggle (1) and `ga
 non-zero, else 0. The remembered value starts at 0, and 108's re-apply (§11.6) uses it. When the key handler is
 unbound it logs an ERROR and changes nothing.
 
-### 8.6 Game-info panel (ordinals 211, 212)
+### 8.6 Multiplayer game panel (ordinals 211, 212, 213)
 
-```
-void game_info_panel_N(...)
-```
+The reference's public-endpoint, password and game-ID display is not implemented: the panel shows what the
+unmodified game shows.
 
-| Ordinal | Behaviour |
-|-|-|
-| 211 | Populates the `GameNameText` widget and conditionally shows/hides the public IP display. |
-| 212 | Companion: populates secondary game-info fields (game id, password state). |
+| Ordinal | Prototype | Behaviour |
+|-|-|-|
+| 211 | `void (Panel* p, bool show_plain)` | Forwards to `game.fn.mp_panel_refresh_password`, which sets the password text (censored unless `show_plain`) and its tooltip. Required binding. |
+| 212 | still a recorded placeholder | Must not change the panel's display flags (open question O4, with the saves work). |
+| 213 | `void (Panel* p, const Message* msg)` | The panel's message handler. Forwards **every** message, unfiltered, to `game.fn.mp_panel_on_message`. Required binding. |
 
-### 8.7 Multiplayer panel messages (ordinal 213)
-
-```
-void multiplayer_panel_messages(...)
-```
-
-Dispatches `ToggleGameId`, `TogglePassword` and `TogglePublicEndpoint` messages
-to the multiplayer panel's widget tree.
+Unbound at call time, 211 and 213 log the ERROR line and do nothing.
 
 ## 9. Network/hosting exports (ordinals 137, 192, 205, 206, 207, 208, 210, 214, 215)
 
@@ -736,14 +734,18 @@ its result.
 ### 9.3 TCP/IP host and join (ordinals 205, 206)
 
 ```
-void start_tcpip_host(uint16_t port, bool auto_map)   // 205
-void join_tcpip_game(const char* host, uint16_t port)  // 206
+void* start_tcpip_listener(void* mgr, uint16_t port)                       // 205
+void* join_tcpip_game(int32_t mode, const char* host, uint16_t port)       // 206
 ```
 
 | Ordinal | Behaviour |
 |-|-|
-| 205 | Loads `game_port` and `automatic_port_mapping` from core config. Passes them to the hosting subsystem, which opens the game's server manager through the game vtable. The listener-ready callback records the bound port. |
-| 206 | Joins a TCP/IP game at the given host and port. |
+| 205 | Calls the server manager's start-listener method with both arguments unchanged and returns its result. The method is found through `mgr`: `game.const.server_manager.start_listener_slot` is a **byte offset** into the method table that `mgr` points at (the table pointer is the first pointer-sized field of `mgr`). The port is always the `port` argument. A null `mgr` or null table returns null without a call. |
+| 206 | Forwards all three arguments unchanged to `game.fn.net_client_session_start` and returns its result. A null `host` is passed through. |
+
+The game's own port is used everywhere; a configurable port is a later feature. `game.const.server_manager.start_listener_slot`
+(a constant) and `game.fn.net_client_session_start` are **required bindings** (§16.1). The 205 target is an inference
+still to be confirmed against an unmodified game. Unbound at call time, both log the ERROR line and return null.
 
 ### 9.4 Host parameter override (ordinals 207, 208)
 
@@ -774,26 +776,29 @@ stack slots, so forwarding them as pointer-sized integers keeps their bits whate
 OpenLoader has no TCP/IP host branch, so it never substitutes arguments. If the binding is unbound, it logs an
 ERROR and returns 0.
 
-### 9.6 Hosting object update (ordinals 214, 215)
+### 9.6 Multiplayer panel info text (ordinals 214, 215)
 
 ```
-void hosting_update_N(...)
+const char* mp_panel_build_text(Panel* p)                      // 214
+const char* mp_panel_address_text(char* buf, const void* addr)  // 215
 ```
 
-Called by the hosting subsystem when the player list changes. Each calls the hosting-
-object update function and passes the current player roster.
+| Ordinal | Behaviour |
+|-|-|
+| 214 | Forwards to `game.fn.mp_panel_build_text(p)` and returns its result. It never changes the panel's display flags and never appends to its info text, before or after the call. Required binding; unbound at call time it logs the ERROR line and returns an empty string. |
+| 215 | The host-address line. Forwards both arguments to `game.fn.net_address_to_text` and returns its string, which the game reads. **Optional binding** (the target is unconfirmed). While unbound it returns the same valid, static, empty NUL-terminated string every time, leaves `buf` untouched, and logs once at WARN naming `game.fn.net_address_to_text`. It never returns null. |
 
 ## 10. Diagnostics exports (ordinals 107, 223)
 
-### 10.1 Assert/crash dialog (ordinal 107)
+### 10.1 Game assert report (ordinal 107)
 
 ```
-void assert_dialog(const char* expression, const char* file, int line, const char* message)
+bool assert_report(...)
 ```
 
-Captures the current stack, formats a crash/assert message, and shows it via
-`TaskDialogIndirect`. This is the core's assertion dialog, also installed as the
-game's assert handler (see group 01).
+The game calls this at about ninety assert sites and breaks into the debugger when the result is non-zero. It reads
+none of its arguments and always returns false (zero in the low byte); OpenLoader's launcher already turns the game's
+assert dialogs off. No binding.
 
 ### 10.2 Thread-creation failure logger (ordinal 223)
 
@@ -907,15 +912,14 @@ such frame:
   forget the remembered value (it becomes off). Either way the re-apply is done. Ordinal 209 sets the remembered
   value (§8.5).
 
-### 11.7 Data-table reload (ordinal 218)
+### 11.7 Debug overlay layout step (ordinal 218)
 
 ```
-void reload_data_tables(void)
+void debug_overlay_layout_step(void)
 ```
 
-Triggers a data-table reload. This saves the current game, quits to the frontend,
-reloads all data tables from the mod overlay, then re-enters the game. Uses
-`MessageBoxA` to confirm the operation with the user.
+No-op. The only visible effect is one lost "same line" layout step in the game's debug overlay, which ordinary play
+never opens. No binding.
 
 ### 11.8 Memory budget (ordinals 184, 185)
 
@@ -1128,19 +1132,19 @@ void render_math_N(...)
 |-|-|
 | 220 | PPR (physically-based rendering) reflective-plane computation. |
 | 221 | Companion computation. |
-| 222 | Size check: validates that the reflective-plane dimensions are within the allowed range. |
+| 222 | Renderer warning to the game's logger. Its arguments and the logger's prototype are not specified yet, so it is a recorded no-op for now (open item O6). |
 
-These are pure compute functions with no side effects beyond their output parameters.
+220 and 221 are pure compute functions with no side effects beyond their output parameters.
 
 ## 16. Game-side bindings
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
-| `game.const` | `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
+| `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
@@ -1158,7 +1162,10 @@ The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, the field `game.field.level_table`,
 then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
 `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `register_input_handler` and
-`enumerate_language_pack`. `game.fn.label_set_text` (§8.2) and `game.field.level_entry.activation_count` (§11.10) are deliberately absent. Each entry names the kind it expects: function for
+`enumerate_language_pack`, then `game.fn.keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`,
+`keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, the constant
+`game.const.server_manager.start_listener_slot`, then `game.fn.net_client_session_start`,
+`mp_panel_refresh_password`, `mp_panel_on_message` and `mp_panel_build_text`. `game.fn.label_set_text` (§8.2), `game.field.level_entry.activation_count` (§11.10) and `game.fn.net_address_to_text` (§9.6) are deliberately absent. Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
 name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
@@ -1397,6 +1404,23 @@ to 0.
 **Call:** 1117 three times.
 **Expected:** the same level ids as V15-Q7-2, every counter and every other entry byte unchanged, and exactly one
 WARN line naming the field. The zero-result cases of V15-Q7-2 still return 0 and log nothing more.
+
+#### V15-Q7-5: Key-binding panel, TCP/IP and multiplayer-panel forwards
+
+**Setup:** every binding of §7.5, §7.6, §8.4, §8.6, §9.3 and §9.6 is bound to a fake that records its arguments; the
+start-listener constant is 16 and `mgr` points at a method table of four distinct methods.
+**Call:** 197–203 (slots 0–5, `flag` both ways), 205 with port 4000 and with 0xFFFF, 206 (null and non-null host),
+211 (both bools), 213 with a hundred messages, 214 and 215.
+**Expected:** each fake is called once per call with every argument in its position; the bool and string results come
+back unchanged; 199 leaves `*err_out` as set; 205 calls only the method at byte offset 16 (the same holds for 0, 8
+and 24); 214 leaves the panel's bytes unchanged.
+
+#### V15-Q7-6: Optional 215, no-ops and the assert report
+
+**Setup:** `game.fn.net_address_to_text` unbound.
+**Call:** 215 three times with different arguments; 107 with no arguments and with six; 124 and 218.
+**Expected:** 215 returns the same non-null empty string each time, leaves `buf` unchanged, and logs exactly one
+WARN line naming the binding; 107 returns false each time; 124 and 218 change nothing and log nothing.
 
 #### V15-Q7-4: Missing bindings
 
