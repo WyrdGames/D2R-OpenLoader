@@ -1,7 +1,7 @@
 /*
  * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 151 exports).
  *
- * All 23 vectors from docs/specs/d2rcore-compat/noname.md §17.
+ * The vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -50,8 +50,6 @@ intptr_t g_stored_state_b = 0;
 bool g_stored_state_flag = false;
 bool g_ui_combined_state = false;
 uint32_t g_plugin_host_value = 0;
-char g_plugin_string_a[256] = {};
-char g_plugin_string_b[256] = {};
 const char* g_host_override_string = nullptr;
 
 /* Debug queue */
@@ -211,8 +209,6 @@ static void reset_state() {
     g_stored_state_flag = false;
     g_ui_combined_state = false;
     g_plugin_host_value = 0;
-    std::memset(g_plugin_string_a, 0, sizeof(g_plugin_string_a));
-    std::memset(g_plugin_string_b, 0, sizeof(g_plugin_string_b));
     g_host_override_string = nullptr;
     g_suppressed_119_calls = 0;
     g_suppressed_119_last_a = 0;
@@ -318,8 +314,6 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
     b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.plugin_host_value", &g_plugin_host_value);
-    b.set_var("core.plugin_string_a", g_plugin_string_a);
-    b.set_var("core.plugin_string_b", g_plugin_string_b);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
 
     /* Plugin death */
@@ -1230,6 +1224,66 @@ static void test_V15_16() {
     }
 }
 
+/* ── V15-18 / V15-Z09: String file loader (ordinal 161) ─────────────── */
+
+int g_string_file_calls = 0;
+const char* g_string_file_path = nullptr;
+uint32_t g_string_file_set = 0;
+bool g_string_file_result = false;
+
+static bool fake_load_string_file(const char* path, uint8_t set) {
+    ++g_string_file_calls;
+    g_string_file_path = path;
+    g_string_file_set = set;
+    return g_string_file_result;
+}
+
+static void test_V15_18() {
+    std::fprintf(stderr, "V15-18: String file loader forwards to the game\n");
+    reset_state();
+    g_string_file_calls = 0;
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.slot.load_string_file", reinterpret_cast<void(*)(void)>(&fake_load_string_file));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto load = exports.find_by_ordinal<bool(const char*, uint8_t)>(161);
+    CR_CHECK(load == exports.find_by_name<bool(const char*, uint8_t)>("LoadStringFile"));
+
+    static const char kAlt[] = "data/local/lng/strings-legacy/mercenaries.json";
+    static const char kMain[] = "data/local/lng/strings/mercenaries.json";
+    g_string_file_result = true;
+    CR_CHECK(load(kAlt, 1));
+    CR_CHECK_EQ(g_string_file_calls, 1);
+    CR_CHECK(g_string_file_path == kAlt);
+    CR_CHECK_EQ(g_string_file_set, 1u);
+
+    g_string_file_result = false;
+    CR_CHECK(!load(kMain, 0));
+    CR_CHECK_EQ(g_string_file_calls, 2);
+    CR_CHECK(g_string_file_path == kMain);
+    CR_CHECK_EQ(g_string_file_set, 0u);
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_V15_Z09() {
+    std::fprintf(stderr, "V15-Z09: String file loader unbound\n");
+    reset_state();
+    g_string_file_calls = 0;
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(!exports.find_by_ordinal<bool(const char*, uint8_t)>(161)("data/local/lng/strings/ui.json", 0));
+    CR_CHECK_EQ(g_string_file_calls, 0);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("LoadStringFile: game.slot.load_string_file is unbound") != std::string::npos);
+}
+
 /* ── V15-17: TXT "Expansion" row test (ordinal 1344) ───────────────────── */
 
 extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* reader);
@@ -1601,6 +1655,7 @@ static void test_V15_19() {
 
     for (int i = 0; i < 4; ++i) {
         auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(kCascForwards[i].ordinal);
+        CR_CHECK(fn != nullptr);
         CR_CHECK_EQ(fn(11 + i, 22, 33, 44), static_cast<intptr_t>(0x100 + i));
         CR_CHECK_EQ(g_casc_calls[i].calls, 1);
         CR_CHECK_EQ(g_casc_calls[i].args[0], static_cast<intptr_t>(11 + i));
@@ -1612,6 +1667,7 @@ static void test_V15_19() {
     static const char kPath[] = "data/global/excel/levels.txt";
     for (int i = 0; i < 3; ++i) {
         auto fn = exports.find_by_ordinal<void*(const char*)>(kArchiveForwards[i].ordinal);
+        CR_CHECK(fn != nullptr);
         CR_CHECK(fn(kPath) == &g_archive_objects[i]);
         CR_CHECK_EQ(g_archive_calls[i], 1);
         CR_CHECK(g_archive_last[i] == kPath);
@@ -1628,11 +1684,16 @@ static void test_V15_Z01() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    for (const auto& c : kCascForwards)
-        CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(c.ordinal)(1, 2, 3, 4),
-                    static_cast<intptr_t>(0));
-    for (const auto& c : kArchiveForwards)
-        CR_CHECK(exports.find_by_ordinal<void*(const char*)>(c.ordinal)("data/global/ui.dc6") == nullptr);
+    for (const auto& c : kCascForwards) {
+        auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(c.ordinal);
+        CR_CHECK(fn != nullptr);
+        CR_CHECK_EQ(fn(1, 2, 3, 4), static_cast<intptr_t>(0));
+    }
+    for (const auto& c : kArchiveForwards) {
+        auto fn = exports.find_by_ordinal<void*(const char*)>(c.ordinal);
+        CR_CHECK(fn != nullptr);
+        CR_CHECK(fn("data/global/ui.dc6") == nullptr);
+    }
 
     CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
     for (const char* line : {"CASCFileManager: game.slot.casc_file_manager is unbound",
@@ -1685,6 +1746,7 @@ int main() {
     test_V15_15();
     test_V15_16();
     test_V15_17();
+    test_V15_18();
     test_V15_19();
     test_V15_15_data_path_length();
     test_V15_Z01();
@@ -1696,6 +1758,7 @@ int main() {
     test_V15_Z07();
     test_V15_Z08();
     test_V15_Z08_wrong_kind();
+    test_V15_Z09();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,
