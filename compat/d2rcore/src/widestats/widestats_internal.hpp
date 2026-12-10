@@ -460,8 +460,17 @@ extern WsBindings g_ws;
 /* ── Helpers ── */
 
 inline void* sl_parent(void* list) { return fld<void*>(list, g_ws.f_sl_parent); }
-inline uint32_t sl_flags(void* list) { return fld<uint32_t>(list, g_ws.f_sl_flags); }
-inline void sl_set_flags(void* list, uint32_t f) { fld<uint32_t>(list, g_ws.f_sl_flags) = f; }
+/* While the layout is blocked, the list flags and the unit's list and data
+ * context read as empty and are never written, whether or not their own
+ * offsets are bound. */
+inline uint32_t sl_flags(void* list) {
+    if (g_ws.layoutBlocker) return 0;
+    return fld<uint32_t>(list, g_ws.f_sl_flags);
+}
+inline void sl_set_flags(void* list, uint32_t f) {
+    if (g_ws.layoutBlocker) return;
+    fld<uint32_t>(list, g_ws.f_sl_flags) = f;
+}
 inline uint32_t sl_ownerType(void* list) { return fld<uint32_t>(list, g_ws.f_sl_ownerType); }
 inline void* sl_ownerUnit(void* list) { return fld<void*>(list, g_ws.f_sl_ownerUnit); }
 inline void* sl_unit(void* list) { return fld<void*>(list, g_ws.f_sl_unit); }
@@ -494,8 +503,14 @@ inline float& sl_remainTime(void* list) { return fld<float>(list, g_ws.f_sl_rema
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
 inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
 inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
-inline void* unit_statList(void* u) { return fld<void*>(u, g_ws.f_unit_statList); }
-inline uint8_t unit_dataCtx(void* u) { return fld<uint8_t>(u, g_ws.f_unit_dataCtx); }
+inline void* unit_statList(void* u) {
+    if (g_ws.layoutBlocker) return nullptr;
+    return fld<void*>(u, g_ws.f_unit_statList);
+}
+inline uint8_t unit_dataCtx(void* u) {
+    if (g_ws.layoutBlocker) return 0;
+    return fld<uint8_t>(u, g_ws.f_unit_dataCtx);
+}
 
 inline bool is_extended(void* list) { return (sl_flags(list) & g_ws.c_SlExtended) != 0; }
 // The game image keeps "Signed" as a flags bit, not the field the spec names.

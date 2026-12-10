@@ -399,7 +399,7 @@ used for them.
 `game.field.Unit.statList` and `game.field.Unit.dataCtx`. If one is missing it logs, once:
 "Wide stats are disabled: <name> is not bound. Stat values will not be stored or read." From then on every list
 write is refused and every list read sees an empty array, so nothing is read from or written to an unbound offset.
-This holds for every export, not only the list writers: each one gets an empty scratch array of the right type,
+While blocked, list flags read as 0 and are never written, a unit's stat list reads as null and its data context as 0, and attaching, detaching and writing aggregate entries do nothing. This holds for every export, not only the list writers: each one gets an empty scratch array of the right type,
 writes into it are dropped, and the scratch keeps its block, so repeated writes do not leak.
 
 **Unbound fields and functions.** Any other game field the bindings do not name resolves to a sentinel offset
@@ -425,6 +425,8 @@ throws instead of wrapping to a small allocation. Searches return 64-bit positio
 | V-WL-8 | an unbound function is a non-null stub: it returns zero or does nothing, and its name is logged once however often it is called |
 | V-WL-9 | with the layout blocked, 1248 and 1251 leave the list unchanged, and the scratch key set keeps one block across uses |
 | V-WL-10 | growth saturates at the element limit, a request past it throws, and `find` returns a 64-bit position |
+| V-WL-11 | with `game.field.StatList.flags` or `game.field.Unit.statList` unbound, 1249, 1250, 1252, 1254 and 1255 leave the unit and every list unchanged |
+| V-WL-12 | growing an array whose count is negative throws and allocates nothing |
 
 **Types owned by the game (accessed through bindings):**
 

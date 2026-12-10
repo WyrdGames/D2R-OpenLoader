@@ -2828,6 +2828,60 @@ void test_growth_limits() {
     CR_CHECK((std::is_same_v<decltype(ks.find(0)), int64_t>));
 }
 
+/* V-WL-11: with StatList.flags or Unit.statList unbound, the unit-level,
+ * attach, detach and tracked-stat exports touch neither the unit nor any
+ * list. */
+void test_layout_blocked_unit_paths() {
+    for (const char* missing : {"game.field.StatList.flags", "game.field.Unit.statList"}) {
+        reset_test_state();
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings);
+        bindings.set_fn(missing, nullptr);
+        ol_cr_register_widestats(exports.get(), bindings.get());
+        CR_CHECK(ws::g_ws.layoutBlocker != nullptr);
+
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeStatList mod(kExt, kPlayer, nullptr);
+        FakeUnit u{};
+        u.type = kPlayer;
+        u.statList = &sl;
+        unsigned char slBefore[sizeof(FakeStatList)], modBefore[sizeof(FakeStatList)];
+        unsigned char uBefore[sizeof(FakeUnit)];
+        std::memcpy(slBefore, static_cast<void*>(&sl), sizeof(slBefore));
+        std::memcpy(modBefore, static_cast<void*>(&mod), sizeof(modBefore));
+        std::memcpy(uBefore, static_cast<void*>(&u), sizeof(uBefore));
+
+        auto find = [&](uint32_t ord) { return ol_cr_export_table_find_by_ordinal(exports.get(), ord); };
+        auto setUnit = reinterpret_cast<bool (*)(void*, uint32_t, int32_t, uint32_t)>(find(1249));
+        auto addUnit = reinterpret_cast<void (*)(void*, uint32_t, int32_t, uint32_t)>(find(1250));
+        auto clearTracked = reinterpret_cast<void (*)(void*)>(find(1252));
+        auto attach = reinterpret_cast<void (*)(void*, void*, int32_t)>(find(1254));
+        auto detach = reinterpret_cast<void (*)(uint8_t, void*)>(find(1255));
+        CR_CHECK(setUnit && addUnit && clearTracked && attach && detach);
+        if (setUnit) CR_CHECK(!setUnit(&u, 5, 50, 0));
+        if (addUnit) addUnit(&u, 5, 7, 0);
+        if (clearTracked) clearTracked(&u);
+        if (attach) attach(&u, &mod, 1);
+        if (detach) detach(0, &mod);
+        CR_CHECK(std::memcmp(slBefore, static_cast<void*>(&sl), sizeof(slBefore)) == 0);
+        CR_CHECK(std::memcmp(modBefore, static_cast<void*>(&mod), sizeof(modBefore)) == 0);
+        CR_CHECK(std::memcmp(uBefore, static_cast<void*>(&u), sizeof(uBefore)) == 0);
+        CR_CHECK_EQ(ws::sl_flags(&sl), 0u);
+        CR_CHECK(ws::unit_statList(&u) == nullptr);
+    }
+}
+
+/* V-WL-12: growing from a negative count is refused. */
+void test_growth_negative_count() {
+    ws::WideVec v{};
+    v.count = -1;
+    bool threw = false;
+    try { v.grow(); } catch (const std::bad_alloc&) { threw = true; }
+    CR_CHECK(threw);
+    CR_CHECK(v.data == nullptr);
+}
+
 } // anonymous namespace
 
 int main() {
@@ -2861,6 +2915,10 @@ int main() {
         test_layout_blocked_everywhere();
         reset_test_state();
         test_growth_limits();
+        reset_test_state();
+        test_layout_blocked_unit_paths();
+        reset_test_state();
+        test_growth_negative_count();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
                      cr_test::g_tests_run, cr_test::g_tests_failed);

@@ -53,6 +53,7 @@ int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
 
 void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
                       void* row, void* source, uint8_t /*dataCtx*/) {
+    if (g_ws.layoutBlocker) return;
     WideVec& full = sl_full(list);
     uint64_t key = make_key(s, l);
     int64_t pos = full.find(key);
@@ -315,6 +316,7 @@ static bool is_ancestor(void* list, void* target) {
 
 void attach_list(void* list, void* parent, void* unit, bool active,
                  uint8_t dataCtx) {
+    if (g_ws.layoutBlocker) return;
     detach_list(dataCtx, list);
 
     if (is_ancestor(list, parent)) return;
@@ -344,7 +346,7 @@ void attach_list(void* list, void* parent, void* unit, bool active,
 }
 
 void detach_list(uint8_t dataCtx, void* list) {
-    if (!list) return;
+    if (g_ws.layoutBlocker || !list) return;
     void* parent = sl_parent(list);
     if (!parent) return;
 

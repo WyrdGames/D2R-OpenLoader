@@ -112,7 +112,7 @@ inline int64_t grown_capacity(int64_t capacity, int64_t needed, int64_t limit,
 
 template <typename T>
 inline void grow_storage(T*& data, int64_t count, int64_t& capacity) {
-    if (count >= max_elements<T>()) throw std::bad_alloc();
+    if (count < 0 || count >= max_elements<T>()) throw std::bad_alloc();
     int64_t nc = grown_capacity(capacity, count + 1, max_elements<T>());
     auto* nd = static_cast<T*>(game_alloc(static_cast<size_t>(nc) * sizeof(T)));
     if (count > 0) std::memcpy(nd, data, static_cast<size_t>(count) * sizeof(T));
@@ -277,6 +277,7 @@ struct PoisonSources {
     PoisonBucket& ensure_bucket(int32_t srcId) {
         if (auto* b = find_bucket(srcId)) return *b;
         if (count >= capacity_size(capacity)) {
+            if (count < 0 || count >= max_elements<PoisonBucket>()) throw std::bad_alloc();
             /* Grows by half, and by at least one. */
             int64_t nc = grown_capacity(capacity, count + 1,
                                         max_elements<PoisonBucket>(), 1);
