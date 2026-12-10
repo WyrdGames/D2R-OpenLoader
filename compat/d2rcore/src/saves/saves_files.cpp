@@ -264,6 +264,13 @@ static int32_t DeleteCharacterSaveFile(const char* path) {
 
 /* ---- Reading a character ----------------------------------------------- */
 
+/* 1210: settings().extended is false while the gate is closed, so extended files are refused. */
+extern "C" int32_t ol_cr_saves_version_code(uint32_t version) {
+    if (version == kExtendedVersion) return settings().extended ? 1 : -1;
+    if (version < kOldestVersion || version > kRetailVersion) return -1;
+    return static_cast<int32_t>(version) - static_cast<int32_t>(kRetailVersion - 1);
+}
+
 /* 1219 */
 static uint32_t ReadSavePreviewBytes(void* a1, const uint8_t* data, void* a3, int64_t notCharacter) {
     auto orig = need_original<uint32_t(void*, const uint8_t*, void*, int64_t)>(
@@ -686,6 +693,11 @@ void register_file_exports(ol_cr_export_table_t* t) {
         {1141, "FindFrontendLaunchCachedSaveFile",
          reinterpret_cast<void (*)(void)>(&FindFrontendLaunchCachedSaveFile)},
         {1142, "SetSavedGameDirectoryName", reinterpret_cast<void (*)(void)>(&SetSavedGameDirectoryName)},
+#if defined(_MSC_VER)
+        {1210, "ValidateSaveVersion", &ol_cr_saves_1210_entry},
+#else
+        {1210, "ValidateSaveVersion", reinterpret_cast<void (*)(void)>(&ol_cr_saves_version_code)},
+#endif
         {1213, "WritePlayerSaveIntro", reinterpret_cast<void (*)(void)>(&WritePlayerSaveIntro)},
         {1214, "ReadSharedStashStreams", reinterpret_cast<void (*)(void)>(&ReadSharedStashStreams)},
         {1215, "ProcessSaveFile", reinterpret_cast<void (*)(void)>(&ProcessSaveFile)},

@@ -1,5 +1,5 @@
 /*
- * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 150 exports).
+ * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 149 exports).
  *
  * The vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
@@ -10,6 +10,8 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <atomic>
+#include <chrono>
 #include <csetjmp>
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +22,10 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
                                       const ol_cr_bindings_t* bindings);
@@ -49,7 +54,7 @@ uint32_t g_tls_capture_offset = 0;
 intptr_t g_stored_state_a = 0;
 intptr_t g_stored_state_b = 0;
 bool g_stored_state_flag = false;
-uint32_t g_plugin_host_value = 0;
+bool g_ui_combined_state = false;
 const char* g_host_override_string = nullptr;
 
 /* Debug queue */
@@ -63,18 +68,6 @@ int g_dbg_read_idx[2] = {};
 /* Console */
 bool g_console_visible = false;
 int g_console_lines_printed = 0;
-
-/* Plugin death-dispatch */
-using PluginCallback = void(*)(void*, void*);
-PluginCallback g_plugin_cbs[8] = {};
-uint32_t g_plugin_cb_count = 0;
-int g_plugin_fault_count = 0;
-
-/* SRW tables */
-void* g_table_entries[5][16] = {};
-uint32_t g_table_capacity[5] = {};
-int g_srw_acquire_count = 0;
-int g_srw_release_count = 0;
 
 /* Call tracking */
 int g_suppressed_118_calls = 0;
@@ -182,18 +175,6 @@ static void fake_console_print_line(const char* /*text*/, uint32_t /*colour*/) {
     g_console_lines_printed++;
 }
 
-static void fake_log_plugin_fault(uint32_t /*index*/, const char* /*msg*/) {
-    g_plugin_fault_count++;
-}
-
-static void fake_srw_acquire_shared(int /*table_id*/) {
-    g_srw_acquire_count++;
-}
-
-static void fake_srw_release_shared(int /*table_id*/) {
-    g_srw_release_count++;
-}
-
 static void fake_log_init_stage(const char* label) {
     g_init_stage_calls++;
     g_last_init_stage = label ? label : "";
@@ -218,7 +199,7 @@ static void reset_state() {
     g_stored_state_a = 0;
     g_stored_state_b = 0;
     g_stored_state_flag = false;
-    g_plugin_host_value = 0;
+    g_ui_combined_state = false;
     g_host_override_string = nullptr;
     g_suppressed_118_calls = 0;
     g_suppressed_118_last_self = nullptr;
@@ -239,13 +220,6 @@ static void reset_state() {
     g_init_stage_calls = 0;
     g_last_init_stage.clear();
     g_console_lines_printed = 0;
-    g_plugin_cb_count = 0;
-    std::memset(g_plugin_cbs, 0, sizeof(g_plugin_cbs));
-    g_plugin_fault_count = 0;
-    std::memset(g_table_entries, 0, sizeof(g_table_entries));
-    std::memset(g_table_capacity, 0, sizeof(g_table_capacity));
-    g_srw_acquire_count = 0;
-    g_srw_release_count = 0;
     for (int i = 0; i < 2; ++i) {
         g_dbg_dropped[i] = 0;
         g_dbg_count[i] = 0;
@@ -298,12 +272,6 @@ static ol::cr::Bindings make_bindings() {
              reinterpret_cast<void(*)(void)>(&fake_dbg_pop_oldest));
     b.set_fn("core.fn.console_print_line",
              reinterpret_cast<void(*)(void)>(&fake_console_print_line));
-    b.set_fn("core.fn.log_plugin_fault",
-             reinterpret_cast<void(*)(void)>(&fake_log_plugin_fault));
-    b.set_fn("core.fn.srw_acquire_shared",
-             reinterpret_cast<void(*)(void)>(&fake_srw_acquire_shared));
-    b.set_fn("core.fn.srw_release_shared",
-             reinterpret_cast<void(*)(void)>(&fake_srw_release_shared));
     b.set_fn("core.fn.log_init_stage",
              reinterpret_cast<void(*)(void)>(&fake_log_init_stage));
 
@@ -328,21 +296,8 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_a", &g_stored_state_a);
     b.set_var("core.stored_state_b", &g_stored_state_b);
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
-    b.set_var("core.plugin_host_value", &g_plugin_host_value);
+    b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
-
-    /* Plugin death */
-    b.set_var("core.plugin_count", &g_plugin_cb_count);
-    b.set_var("core.plugin_callbacks", g_plugin_cbs);
-
-    /* Tables */
-    for (int i = 0; i < 5; ++i) {
-        char name_e[64], name_c[64];
-        std::snprintf(name_e, sizeof(name_e), "core.table.%d.entries", i);
-        std::snprintf(name_c, sizeof(name_c), "core.table.%d.capacity", i);
-        b.set_var(name_e, g_table_entries[i]);
-        b.set_const(name_c, static_cast<intptr_t>(g_table_capacity[i]));
-    }
 
     /* game.const */
     b.set_const("game.const.max_level_default", 99);
@@ -642,85 +597,6 @@ static void test_V15_09() {
     CR_CHECK_EQ(fn_1342(), 0x100000u);
 }
 
-/* ── V15-10: Table accessor bounds (ordinal 1361) ────────────────────── */
-
-static void test_V15_10() {
-    std::fprintf(stderr, "V15-10: Table accessor bounds\n");
-    reset_state();
-
-    int entry5_data = 55;
-    g_table_entries[0][5] = &entry5_data;
-    g_table_capacity[0] = 10;
-
-    ol::cr::Bindings bind = make_bindings();
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_1361 = exports.find_by_ordinal<void*(uint32_t)>(1361);
-    CR_CHECK(fn_1361 != nullptr);
-
-    /* Valid index */
-    g_srw_acquire_count = 0;
-    g_srw_release_count = 0;
-    void* result = fn_1361(5);
-    CR_CHECK_EQ(result, static_cast<void*>(&entry5_data));
-    CR_CHECK(g_srw_acquire_count > 0);
-    CR_CHECK(g_srw_release_count > 0);
-
-    /* Out of bounds: fatal_error */
-    g_fatal_error_calls = 0;
-    if (setjmp(g_fatal_jmp) == 0) {
-        fn_1361(100);
-        CR_CHECK(false);
-    } else {
-        CR_CHECK_EQ(g_fatal_error_calls, 1);
-    }
-}
-
-/* ── V15-11: Monster-death dispatch with fault isolation ─────────────── */
-
-static int g_plugin_a_calls = 0;
-static int g_plugin_c_calls = 0;
-
-static void plugin_a_callback(void* /*unit*/, void* /*killer*/) {
-    g_plugin_a_calls++;
-}
-
-static void plugin_b_throw(void* /*unit*/, void* /*killer*/) {
-    throw 42;
-}
-
-static void plugin_c_callback(void* /*unit*/, void* /*killer*/) {
-    g_plugin_c_calls++;
-}
-
-static void test_V15_11() {
-    std::fprintf(stderr, "V15-11: Monster-death dispatch with fault isolation\n");
-    reset_state();
-
-    g_plugin_a_calls = 0;
-    g_plugin_c_calls = 0;
-
-    g_plugin_cbs[0] = &plugin_a_callback;
-    g_plugin_cbs[1] = &plugin_b_throw;
-    g_plugin_cbs[2] = &plugin_c_callback;
-    g_plugin_cb_count = 3;
-
-    ol::cr::Bindings bind = make_bindings();
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_1370 = exports.find_by_ordinal<
-        void(void*, void*, intptr_t, intptr_t)>(1370);
-    CR_CHECK(fn_1370 != nullptr);
-
-    int unit = 1, killer = 2;
-    fn_1370(&unit, &killer, 0, 0);
-
-    CR_CHECK_EQ(g_plugin_a_calls, 1);
-    CR_CHECK_EQ(g_plugin_c_calls, 1);
-    CR_CHECK_EQ(g_plugin_fault_count, 1);
-}
 
 /* ── V15-Z02: Archive open with empty CASC ───────────────────────────── */
 
@@ -783,30 +659,6 @@ static void test_V15_Z04() {
     g_console_lines_printed = 0;
     fn_104();
     CR_CHECK_EQ(g_console_lines_printed, 0);
-}
-
-/* ── V15-Z05: Table accessor with zero-capacity table ────────────────── */
-
-static void test_V15_Z05() {
-    std::fprintf(stderr, "V15-Z05: Table accessor zero capacity\n");
-    reset_state();
-
-    g_table_capacity[0] = 0;
-
-    ol::cr::Bindings bind = make_bindings();
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_1361 = exports.find_by_ordinal<void*(uint32_t)>(1361);
-    CR_CHECK(fn_1361 != nullptr);
-
-    g_fatal_error_calls = 0;
-    if (setjmp(g_fatal_jmp) == 0) {
-        fn_1361(0);
-        CR_CHECK(false);
-    } else {
-        CR_CHECK_EQ(g_fatal_error_calls, 1);
-    }
 }
 
 /* ── V15-12 / V15-Z06: Platform factory (ordinal 125) ───────────────── */
@@ -1613,6 +1465,1726 @@ static void test_V15_Z08() {
     CR_CHECK(g_log_text.find("archive request fields are unbound") != std::string::npos);
 }
 
+/* ── Q1: text locale (ordinal 132) ───────────────────────────────────── */
+
+std::vector<int32_t> g_locale_applied;
+int32_t g_launcher_locale = -1;
+int g_launcher_calls = 0;
+int32_t g_code_index = -1;
+std::string g_code_seen;
+char g_text_locale_config[16] = {};
+
+static void fake_set_text_locale(int32_t index) { g_locale_applied.push_back(index); }
+
+static int32_t fake_launcher_locale() {
+    ++g_launcher_calls;
+    return g_launcher_locale;
+}
+
+static int32_t fake_code_to_index(const char* code) {
+    g_code_seen = code;
+    return g_code_index;
+}
+
+static void reset_locale_state() {
+    g_locale_applied.clear();
+    g_launcher_locale = -1;
+    g_launcher_calls = 0;
+    g_code_index = -1;
+    g_code_seen.clear();
+    std::memset(g_text_locale_config, 0, sizeof(g_text_locale_config));
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+struct LocaleOptions {
+    bool setter = true;
+    bool launcher = true;
+    bool lookup = true;
+    bool config = true;
+};
+
+static ol::cr::Bindings make_locale_bindings(const LocaleOptions& o) {
+    ol::cr::Bindings b = make_bindings();
+    if (o.setter) b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_set_text_locale));
+    if (o.launcher) b.set_fn("game.fn.launcher_text_locale", reinterpret_cast<void(*)(void)>(&fake_launcher_locale));
+    if (o.lookup) b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_code_to_index));
+    if (o.config) b.set_var("core.config.text_locale", g_text_locale_config);
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    return b;
+}
+
+using ApplyLocaleExport = void(int32_t);
+
+static void test_Q1_132_plain() {
+    std::fprintf(stderr, "Q1-132: argument applied through the setter\n");
+    reset_state();
+    reset_locale_state();
+    ol::cr::Bindings bind = make_locale_bindings({});
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+    CR_CHECK(fn != nullptr);
+
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+    CR_CHECK_EQ(g_locale_applied[0], 5);
+    CR_CHECK_EQ(g_launcher_calls, 1);
+    CR_CHECK(g_code_seen.empty());
+    CR_CHECK(g_log_text.empty());
+
+    /* No validation of its own: out-of-range arguments reach the setter unchanged. */
+    g_locale_applied.clear();
+    for (int32_t v : {0, 12, 13, 99, -1, INT32_MIN, INT32_MAX}) fn(v);
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{7});
+    CR_CHECK_EQ(g_locale_applied[2], 13);
+    CR_CHECK_EQ(g_locale_applied[4], -1);
+    CR_CHECK_EQ(g_locale_applied[5], INT32_MIN);
+    CR_CHECK_EQ(g_locale_applied[6], INT32_MAX);
+}
+
+static void test_Q1_132_launcher() {
+    std::fprintf(stderr, "Q1-132: Battle.net launcher locale\n");
+    reset_state();
+    reset_locale_state();
+    ol::cr::Bindings bind = make_locale_bindings({});
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+    CR_CHECK(fn != nullptr);
+
+    g_launcher_locale = 8;
+    fn(5);
+    g_launcher_locale = 0;
+    fn(5);
+    g_launcher_locale = 12;
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{3});
+    CR_CHECK_EQ(g_locale_applied[0], 8);
+    CR_CHECK_EQ(g_locale_applied[1], 0);
+    CR_CHECK_EQ(g_locale_applied[2], 12);
+
+    /* -1 (not Battle.net, or no LOCALE value) and any other out-of-range result leave the argument alone. */
+    g_locale_applied.clear();
+    for (int32_t v : {-1, 13, -2, INT32_MAX}) {
+        g_launcher_locale = v;
+        fn(4);
+    }
+    CR_CHECK_EQ(g_locale_applied.size(), size_t{4});
+    for (int32_t applied : g_locale_applied) CR_CHECK_EQ(applied, 4);
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q1_132_config() {
+    std::fprintf(stderr, "Q1-132: [d2rcore.locale] text_locale override\n");
+    reset_state();
+    reset_locale_state();
+    ol::cr::Bindings bind = make_locale_bindings({});
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+    CR_CHECK(fn != nullptr);
+
+    /* Unset (empty string): the lookup is never asked. */
+    fn(5);
+    CR_CHECK(g_code_seen.empty());
+    CR_CHECK_EQ(g_locale_applied.back(), 5);
+
+    /* A valid code wins over the argument and over the launcher. */
+    std::strcpy(g_text_locale_config, "frFR");
+    g_code_index = 3;
+    g_launcher_locale = 8;
+    fn(5);
+    CR_CHECK(g_code_seen == "frFR");
+    CR_CHECK_EQ(g_locale_applied.back(), 3);
+
+    /* Both ends of the valid range. */
+    g_code_index = 0;
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.back(), 0);
+    g_code_index = 12;
+    fn(5);
+    CR_CHECK_EQ(g_locale_applied.back(), 12);
+    CR_CHECK(g_log_text.empty());
+
+    /* An invalid code is logged as a warning and ignored; the launcher is then consulted. */
+    for (int32_t bad : {-1, 13, INT32_MIN}) {
+        g_log_levels.clear();
+        g_log_text.clear();
+        std::strcpy(g_text_locale_config, "xxXX");
+        g_code_index = bad;
+        g_launcher_locale = 8;
+        fn(5);
+        CR_CHECK_EQ(g_locale_applied.back(), 8);
+        CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+        CR_CHECK(g_log_text.find("xxXX") != std::string::npos);
+        g_launcher_locale = -1;
+        fn(5);
+        CR_CHECK_EQ(g_locale_applied.back(), 5);
+    }
+}
+
+static void test_Q1_132_unbound() {
+    std::fprintf(stderr, "Q1-132: unbound game functions\n");
+    reset_state();
+    reset_locale_state();
+    {
+        LocaleOptions o;
+        o.setter = false;
+        ol::cr::Bindings bind = make_locale_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        CR_CHECK(fn != nullptr);
+        g_fatal_error_calls = 0;
+        fn(5);
+        CR_CHECK(g_locale_applied.empty());
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK(g_log_text.find("game.fn.set_text_locale") != std::string::npos);
+    }
+    reset_locale_state();
+    {
+        LocaleOptions o;
+        o.lookup = false;
+        ol::cr::Bindings bind = make_locale_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        std::strcpy(g_text_locale_config, "deDE");
+        g_launcher_locale = 6;
+        fn(5);
+        CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+        CR_CHECK_EQ(g_locale_applied[0], 6);
+        CR_CHECK(g_log_text.find("game.fn.locale_code_to_index") != std::string::npos);
+    }
+    reset_locale_state();
+    {
+        LocaleOptions o;
+        o.launcher = false;
+        o.config = false;
+        ol::cr::Bindings bind = make_locale_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        fn(9);
+        CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+        CR_CHECK_EQ(g_locale_applied[0], 9);
+        CR_CHECK(g_log_text.empty());
+    }
+}
+
+/* ── Q3: 1369 nanoseconds to timeval ─────────────────────────────────── */
+
+struct TimevalProbe {
+    int32_t before;
+    int32_t seconds;
+    int32_t microseconds;
+    int32_t after;
+};
+
+using NanosToTimevalExport = void(int64_t, void*);
+
+static TimevalProbe run_1369(NanosToTimevalExport* fn, int64_t nanoseconds) {
+    TimevalProbe probe{0x11111111, 0x22222222, 0x33333333, 0x44444444};
+    fn(nanoseconds, &probe.seconds);
+    CR_CHECK_EQ(probe.before, 0x11111111);
+    CR_CHECK_EQ(probe.after, 0x44444444);
+    return probe;
+}
+
+static void test_Q3_1369() {
+    std::fprintf(stderr, "Q3-1369: nanoseconds to timeval\n");
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<NanosToTimevalExport>(1369);
+    CR_CHECK(fn != nullptr);
+
+    struct Row { int64_t ns; int32_t sec; int32_t usec; };
+    const Row rows[] = {
+        {1000000000, 1, 0},
+        {8000000, 0, 8000},
+        {1500000, 0, 1500},
+        {999, 0, 0},
+        {1000, 0, 1},
+        {0, 0, 0},
+        {1, 0, 0},
+        {999999999, 0, 999999},
+        {1999999999, 1, 999999},
+        {1000001000, 1, 1},
+        {61000000000LL, 61, 0},
+        {-1, 0, 0},
+        {-999, 0, 0},
+        {-1000, 0, -1},
+        {-1500000, 0, -1500},
+        {-1000000000, -1, 0},
+        {-1000001000, -1, -1},
+        {-1999999999, -1, -999999},
+    };
+    for (const Row& r : rows) {
+        const TimevalProbe p = run_1369(fn, r.ns);
+        CR_CHECK_EQ(p.seconds, r.sec);
+        CR_CHECK_EQ(p.microseconds, r.usec);
+    }
+
+    /* Extremes of the 64-bit input: both fields are written, the seconds keep their low 32 bits. */
+    const TimevalProbe hi = run_1369(fn, INT64_MAX);
+    CR_CHECK_EQ(hi.seconds, static_cast<int32_t>(INT64_MAX / 1000000000));
+    CR_CHECK_EQ(hi.microseconds, 854775);
+    const TimevalProbe lo = run_1369(fn, INT64_MIN);
+    CR_CHECK_EQ(lo.seconds, static_cast<int32_t>(INT64_MIN / 1000000000));
+    CR_CHECK_EQ(lo.microseconds, -854775);
+
+    /* The nanosecond count is a full 64-bit value, not an index: bits above 32 count. */
+    const TimevalProbe wide = run_1369(fn, (int64_t{1} << 32) + 1000000000);
+    CR_CHECK_EQ(wide.seconds, 5);
+    CR_CHECK_EQ(wide.microseconds, 294967);
+
+    /* Never fatal, never needs a binding, tolerates a null output. */
+    g_fatal_error_calls = 0;
+    fn(1000000000, nullptr);
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+static void test_Q3_1369_bare_bindings() {
+    std::fprintf(stderr, "Q3-1369: works with no game bindings\n");
+    ol::cr::Bindings bind;
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<NanosToTimevalExport>(1369);
+    CR_CHECK(fn != nullptr);
+    const TimevalProbe p = run_1369(fn, 1000000000);
+    CR_CHECK_EQ(p.seconds, 1);
+    CR_CHECK_EQ(p.microseconds, 0);
+}
+
+/* ── Q3: 1361 cancel and drain of a task container ───────────────────── */
+
+extern "C" bool ol_cr_noname_thread_is_draining(const void* container);
+
+struct FakeTask {
+    bool finished = false;
+    bool cancel_requested = false;
+    bool finish_on_cancel = true;
+    bool throw_on_cancel = false;
+    int finish_after_snapshots = -1;
+    int cancels = 0;
+    int refs = 0;
+};
+
+struct FakeContainer {
+    std::vector<FakeTask*> items;
+    int snapshots = 0;
+    int removals = 0;
+    int passes_to_finish_all = -1;
+    void (*on_cancel)(FakeContainer&, FakeTask&) = nullptr;
+    void (*in_gap)(FakeContainer&) = nullptr;   /* runs after an empty snapshot has dropped the lock */
+    bool closed = false;
+    std::mutex mutex;
+};
+
+FakeContainer* g_container = nullptr;
+std::vector<FakeTask> g_tasks;
+
+static FakeContainer& as_container(void* p) { return *static_cast<FakeContainer*>(p); }
+
+static uint32_t fake_snapshot(void* c, void** out, uint32_t capacity) {
+    FakeContainer& fc = as_container(c);
+    uint32_t n = 0;
+    {
+        std::lock_guard<std::mutex> lock(fc.mutex);
+        ++fc.snapshots;
+        for (FakeTask* t : fc.items)
+            if (t->finish_after_snapshots >= 0 && fc.snapshots > t->finish_after_snapshots) t->finished = true;
+        for (FakeTask* t : fc.items) {
+            if (n < capacity) {
+                ++t->refs;
+                out[n] = t;
+            }
+            ++n;
+        }
+    }
+    if (n == 0 && fc.in_gap) fc.in_gap(fc);
+    return n;
+}
+
+/* Registration is refused once the container has been closed. */
+static bool fake_register(FakeContainer& fc, FakeTask& task) {
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    if (fc.closed) return false;
+    fc.items.push_back(&task);
+    return true;
+}
+
+static bool fake_close_if_empty(void* c) {
+    FakeContainer& fc = as_container(c);
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    if (!fc.items.empty()) return false;
+    fc.closed = true;
+    return true;
+}
+
+static void fake_remove(void* c, void* item) {
+    FakeContainer& fc = as_container(c);
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    for (size_t i = 0; i < fc.items.size(); ++i)
+        if (fc.items[i] == item) {
+            fc.items.erase(fc.items.begin() + static_cast<std::ptrdiff_t>(i));
+            ++fc.removals;
+            return;
+        }
+}
+
+static bool fake_claim(void* item) {
+    FakeTask* t = static_cast<FakeTask*>(item);
+    if (t->finished || t->cancel_requested) return false;
+    t->cancel_requested = true;
+    return true;
+}
+
+static void fake_cancel(void* item) {
+    FakeTask* t = static_cast<FakeTask*>(item);
+    ++t->cancels;
+    if (g_container && g_container->on_cancel) g_container->on_cancel(*g_container, *t);
+    if (t->throw_on_cancel) {
+        t->throw_on_cancel = false;
+        throw 1;
+    }
+    if (t->finish_on_cancel) t->finished = true;
+}
+
+static bool fake_finished(void* item) { return static_cast<FakeTask*>(item)->finished; }
+static void fake_release(void* item) { --static_cast<FakeTask*>(item)->refs; }
+
+static ol::cr::Bindings make_task_bindings() {
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(&fake_snapshot));
+    b.set_fn("core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove));
+    b.set_fn("core.fn.task_container_close_if_empty", reinterpret_cast<void(*)(void)>(&fake_close_if_empty));
+    b.set_fn("core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim));
+    b.set_fn("core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel));
+    b.set_fn("core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished));
+    b.set_fn("core.fn.task_item_release", reinterpret_cast<void(*)(void)>(&fake_release));
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    return b;
+}
+
+using DrainExport = void(void*);
+
+static void fill_container(FakeContainer& fc, size_t count) {
+    g_tasks.assign(count, FakeTask{});
+    fc.items.clear();
+    for (FakeTask& t : g_tasks) fc.items.push_back(&t);
+}
+
+static void test_Q3_1361_drain() {
+    std::fprintf(stderr, "Q3-1361: every item cancelled once, container emptied\n");
+    reset_state();
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+    CR_CHECK(fn != nullptr);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 5);
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(fc.removals, 5);
+    for (const FakeTask& t : g_tasks) {
+        CR_CHECK_EQ(t.cancels, 1);
+        CR_CHECK_EQ(t.refs, 0);
+        CR_CHECK(t.cancel_requested);
+    }
+
+    /* More items than the first snapshot buffer holds. */
+    fill_container(fc, 100);
+    fc.removals = 0;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(fc.removals, 100);
+    for (const FakeTask& t : g_tasks) {
+        CR_CHECK_EQ(t.cancels, 1);
+        CR_CHECK_EQ(t.refs, 0);
+    }
+
+    /* Empty container: returns at once. */
+    fill_container(fc, 0);
+    fc.snapshots = 0;
+    fn(&fc);
+    CR_CHECK_EQ(fc.snapshots, 1);
+    CR_CHECK(g_log_text.empty());
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_states() {
+    std::fprintf(stderr, "Q3-1361: finished and already-cancelled items are not cancelled again\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 3);
+    g_tasks[0].finished = true;                     /* finished, still in the map */
+    g_tasks[1].cancel_requested = true;             /* cancel requested elsewhere, completes on its own */
+    g_tasks[1].finish_after_snapshots = 3;
+    g_tasks[2].finish_on_cancel = false;            /* running: only a later snapshot sees it finish */
+    g_tasks[2].finish_after_snapshots = 5;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(g_tasks[0].cancels, 0);
+    CR_CHECK_EQ(g_tasks[1].cancels, 0);
+    CR_CHECK_EQ(g_tasks[2].cancels, 1);
+    CR_CHECK(fc.snapshots >= 5);
+    for (const FakeTask& t : g_tasks) CR_CHECK_EQ(t.refs, 0);
+    g_container = nullptr;
+}
+
+static void register_during_cancel(FakeContainer& fc, FakeTask& t) {
+    if (&t != &g_tasks[0]) return;
+    static FakeTask late;
+    late = FakeTask{};
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    fc.items.push_back(&late);
+}
+
+static void test_Q3_1361_registered_during_drain() {
+    std::fprintf(stderr, "Q3-1361: items registered while draining are cancelled and drained\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 2);
+    fc.on_cancel = &register_during_cancel;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(fc.removals, 3);
+    g_container = nullptr;
+}
+
+static FakeTask g_gap_task;
+
+static void register_in_gap(FakeContainer& fc) {
+    g_gap_task = FakeTask{};
+    CR_CHECK(fake_register(fc, g_gap_task));
+    fc.in_gap = nullptr;
+}
+
+static void test_Q3_1361_registered_in_final_gap() {
+    std::fprintf(stderr, "Q3-1361: an item registered after the empty snapshot is drained, not left live\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 0);
+    fc.in_gap = &register_in_gap;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(g_gap_task.cancels, 1);
+    CR_CHECK_EQ(g_gap_task.refs, 0);
+    CR_CHECK_EQ(fc.removals, 1);
+    CR_CHECK(fc.closed);
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_closed_on_return() {
+    std::fprintf(stderr, "Q3-1361: registration is refused once the drain has returned\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 3);
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK(fc.closed);
+    FakeTask late;
+    CR_CHECK(!fake_register(fc, late));
+    CR_CHECK(fc.items.empty());
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_each_binding_required() {
+    std::fprintf(stderr, "Q3-1361: each task binding is required; unbound means no container access\n");
+    struct Slot { const char* name; void (*fn)(void); };
+    const Slot slots[] = {
+        {"core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(&fake_snapshot)},
+        {"core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove)},
+        {"core.fn.task_container_close_if_empty", reinterpret_cast<void(*)(void)>(&fake_close_if_empty)},
+        {"core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim)},
+        {"core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel)},
+        {"core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished)},
+        {"core.fn.task_item_release", reinterpret_cast<void(*)(void)>(&fake_release)},
+    };
+    for (const Slot& missing : slots) {
+        reset_state();
+        g_log_levels.clear();
+        g_log_text.clear();
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        for (const Slot& slot : slots)
+            if (&slot != &missing) bind.set_fn(slot.name, slot.fn);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DrainExport>(1361);
+        FakeContainer fc;
+        g_container = &fc;
+        fill_container(fc, 2);
+        g_fatal_error_calls = 0;
+        fn(&fc);
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK_EQ(fc.snapshots, 0);
+        CR_CHECK_EQ(fc.items.size(), size_t{2});
+        CR_CHECK(!fc.closed);
+        CR_CHECK(g_log_text.find(std::string("CancelDrainTaskContainer: ") + missing.name + " is unbound") != std::string::npos);
+        g_container = nullptr;
+    }
+}
+
+static std::thread g_finisher;
+
+static void finish_later(FakeContainer& fc, FakeTask& t) {
+    g_finisher = std::thread([&fc, &t] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        std::lock_guard<std::mutex> lock(fc.mutex);
+        t.finished = true;
+    });
+}
+
+static void test_Q3_1361_async_completion() {
+    std::fprintf(stderr, "Q3-1361: waits for an item that finishes on another thread\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 1);
+    g_tasks[0].finish_on_cancel = false;
+    fc.on_cancel = &finish_later;
+    fn(&fc);
+    CR_CHECK(g_tasks[0].finished);
+    CR_CHECK(fc.items.empty());
+    g_finisher.join();
+    CR_CHECK_EQ(g_tasks[0].cancels, 1);
+    CR_CHECK_EQ(g_tasks[0].refs, 0);
+    g_container = nullptr;
+}
+
+static bool g_mark_in_cancel = false;
+static bool g_mark_other_in_cancel = true;
+static bool g_mark_on_other_thread = true;
+static bool g_nested_inner = false;
+static bool g_nested_outer_after_inner = false;
+static bool g_nested_inner_seen_outer = false;
+static FakeContainer g_other_container;
+static void (*g_inner_drain)(void*) = nullptr;
+static FakeTask g_inner_task;
+
+static void probe_marks(FakeContainer& fc, FakeTask&) {
+    g_mark_in_cancel = ol_cr_noname_thread_is_draining(&fc);
+    g_mark_other_in_cancel = ol_cr_noname_thread_is_draining(&g_other_container);
+    bool other = true;
+    std::thread t([&] { other = ol_cr_noname_thread_is_draining(&fc); });
+    t.join();
+    g_mark_on_other_thread = other;
+}
+
+static void test_Q3_1361_thread_mark() {
+    std::fprintf(stderr, "Q3-1361: per-thread draining mark\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 1);
+    fc.on_cancel = &probe_marks;
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&fc));
+    fn(&fc);
+    CR_CHECK(g_mark_in_cancel);
+    CR_CHECK(!g_mark_other_in_cancel);
+    CR_CHECK(!g_mark_on_other_thread);
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&fc));
+    g_container = nullptr;
+}
+
+static FakeContainer* g_outer = nullptr;
+
+static void nested_cancel(FakeContainer& fc, FakeTask&) {
+    if (g_nested_inner) {
+        g_nested_inner_seen_outer = ol_cr_noname_thread_is_draining(&g_other_container) &&
+                                    ol_cr_noname_thread_is_draining(g_outer);
+        return;
+    }
+    g_outer = &fc;
+    g_nested_inner = true;
+    g_other_container.items.assign(1, &g_inner_task);
+    g_inner_task = FakeTask{};
+    g_container = &g_other_container;
+    g_other_container.on_cancel = &nested_cancel;
+    g_inner_drain(&g_other_container);
+    g_container = &fc;
+    g_nested_outer_after_inner = ol_cr_noname_thread_is_draining(&fc) &&
+                                 !ol_cr_noname_thread_is_draining(&g_other_container);
+}
+
+static void test_Q3_1361_nested() {
+    std::fprintf(stderr, "Q3-1361: nested drains restore the previous mark\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+    g_inner_drain = fn;
+
+    g_nested_inner = false;
+    g_nested_outer_after_inner = false;
+    g_nested_inner_seen_outer = false;
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 1);
+    fc.on_cancel = &nested_cancel;
+    fn(&fc);
+    CR_CHECK(g_nested_inner);
+    CR_CHECK(g_nested_inner_seen_outer);
+    CR_CHECK(g_nested_outer_after_inner);
+    CR_CHECK(g_other_container.items.empty());
+    CR_CHECK(fc.items.empty());
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&fc));
+    CR_CHECK(!ol_cr_noname_thread_is_draining(&g_other_container));
+    g_other_container.on_cancel = nullptr;
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_never_fatal() {
+    std::fprintf(stderr, "Q3-1361: never fatal\n");
+    reset_state();
+    g_log_levels.clear();
+    g_log_text.clear();
+
+    /* Operations unbound: logged, returns, no fatal error. */
+    {
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DrainExport>(1361);
+        CR_CHECK(fn != nullptr);
+        g_fatal_error_calls = 0;
+        int dummy = 0;
+        fn(&dummy);
+        fn(nullptr);
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK(g_log_text.find("core.fn.task_container_snapshot") != std::string::npos);
+    }
+
+    /* An item that throws on cancel is retried until it finishes. */
+    {
+        ol::cr::Bindings bind = make_task_bindings();
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DrainExport>(1361);
+        FakeContainer fc;
+        g_container = &fc;
+        fill_container(fc, 1);
+        g_tasks[0].throw_on_cancel = true;
+        g_tasks[0].finish_on_cancel = false;
+        g_tasks[0].finish_after_snapshots = 3;
+        g_fatal_error_calls = 0;
+        fn(&fc);
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK(fc.items.empty());
+        CR_CHECK_EQ(g_tasks[0].cancels, 1);
+        CR_CHECK_EQ(g_tasks[0].refs, 0);
+        g_container = nullptr;
+    }
+}
+
+static void test_Q3_1361_full_pointer() {
+    std::fprintf(stderr, "Q3-1361: the container is a full 64-bit pointer\n");
+    reset_state();
+    static void* seen = nullptr;
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(+[](void* c, void**, uint32_t) -> uint32_t {
+        seen = c;
+        return 0;
+    }));
+    bind.set_fn("core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove));
+    bind.set_fn("core.fn.task_container_close_if_empty", reinterpret_cast<void(*)(void)>(+[](void* c) -> bool {
+        CR_CHECK(seen == c);
+        return true;
+    }));
+    bind.set_fn("core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim));
+    bind.set_fn("core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel));
+    bind.set_fn("core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished));
+    bind.set_fn("core.fn.task_item_release", reinterpret_cast<void(*)(void)>(&fake_release));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+    void* wide = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(void*) == 8 ? 0x00007F1234567890ull : 0x12345678u));
+    fn(wide);
+    CR_CHECK(seen == wide);
+}
+
+/* ── Q4: 217 floor-item label limit ──────────────────────────────────── */
+
+static void test_Q4_217() {
+    std::fprintf(stderr, "Q4-217: floor-item display limit\n");
+    reset_state();
+    uint32_t limit = 0;
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_var("core.config.floor_item_display_limit", &limit);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<uint32_t(void)>(217);
+    CR_CHECK(fn != nullptr);
+
+    /* Before any config is read the host variable is still 0: 217 answers the default, never 0. */
+    CR_CHECK_EQ(fn(), 32u);
+    limit = 32;
+    CR_CHECK_EQ(fn(), 32u);
+    limit = 33;
+    CR_CHECK_EQ(fn(), 33u);
+    limit = 64;
+    CR_CHECK_EQ(fn(), 64u);
+    limit = 128;
+    CR_CHECK_EQ(fn(), 128u);
+
+    /* A reload is seen by the next call. */
+    limit = 50;
+    CR_CHECK_EQ(fn(), 50u);
+    limit = 100;
+    CR_CHECK_EQ(fn(), 100u);
+
+    /* Values the config would have rejected never reach the game. */
+    for (uint32_t bad : {0u, 1u, 31u, 129u, 1000u, 0xFFFFFFFFu, 0x80000020u}) {
+        limit = bad;
+        CR_CHECK_EQ(fn(), 32u);
+    }
+}
+
+static void test_Q4_217_unbound() {
+    std::fprintf(stderr, "Q4-217: setting unbound\n");
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<uint32_t(void)>(217);
+    CR_CHECK(fn != nullptr);
+    g_fatal_error_calls = 0;
+    CR_CHECK_EQ(fn(), 32u);
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+static void test_Q4_217_concurrent_reload() {
+    std::fprintf(stderr, "Q4-217: a reload on another thread never shows a partial value\n");
+    reset_state();
+    alignas(4) uint32_t limit = 32;
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_var("core.config.floor_item_display_limit", &limit);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<uint32_t(void)>(217);
+
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        std::atomic_ref<uint32_t> ref(limit);
+        uint32_t v = 32;
+        while (!stop.load()) {
+            v = v == 32 ? 128 : 32;
+            ref.store(v, std::memory_order_relaxed);
+        }
+    });
+    int bad = 0;
+    for (int i = 0; i < 200000; ++i) {
+        const uint32_t v = fn();
+        if (v != 32 && v != 128) ++bad;
+    }
+    stop.store(true);
+    writer.join();
+    CR_CHECK_EQ(bad, 0);
+}
+
+/* ── Q5: package-cache async operations (1362, 1367, 1368) ───────────── */
+
+constexpr intptr_t kManagerContainerOffset = 0x18;
+constexpr intptr_t kOpCancelFlagOffset = 0x2B;
+constexpr intptr_t kSpanStateOffset = 0x21;
+constexpr intptr_t kSpanPendingOffset = 0x28;
+constexpr intptr_t kSpanOwnerOffset = 0x38;
+constexpr intptr_t kSpanCompletionOffset = 0x60;
+constexpr intptr_t kOwnerQueueOffset = 0x70;
+constexpr uint8_t kSpanStateFinished = 9;
+
+struct CancelCall { void* manager; uint64_t id; };
+std::vector<CancelCall> g_cancel_calls;
+struct WithdrawCall { void* queue; void* request; };
+std::vector<WithdrawCall> g_withdraw_calls;
+bool g_withdraw_result = false;
+struct CompleteCall { void* iface; void* request; uint32_t result; };
+std::vector<CompleteCall> g_complete_calls;
+std::vector<void*> g_payload_releases;
+struct DataCompleteCall {
+    void* request; void* handle; uint8_t result; uint32_t detail; void* payload; void* ranges; uint32_t count;
+};
+std::vector<DataCompleteCall> g_data_complete_calls;
+
+static void fake_cancel_by_id(void* manager, uint64_t id) { g_cancel_calls.push_back({manager, id}); }
+
+static bool fake_withdraw(void* queue, void* request) {
+    g_withdraw_calls.push_back({queue, request});
+    return g_withdraw_result;
+}
+
+static void fake_span_complete(void* iface, void* request, uint32_t result) {
+    g_complete_calls.push_back({iface, request, result});
+}
+
+static void fake_payload_release(void* payload) { g_payload_releases.push_back(payload); }
+
+static void fake_data_complete(void* request, void* handle, uint8_t result, uint32_t detail,
+                               void* payload, void* ranges, uint32_t count) {
+    g_data_complete_calls.push_back({request, handle, result, detail, payload, ranges, count});
+}
+
+static void reset_async_state() {
+    g_cancel_calls.clear();
+    g_withdraw_calls.clear();
+    g_withdraw_result = false;
+    g_complete_calls.clear();
+    g_payload_releases.clear();
+    g_data_complete_calls.clear();
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+struct AsyncOptions {
+    bool cancel_by_id = true;
+    bool container_field = true;
+    bool cancel_flag_field = true;
+    bool span_fields = true;
+    bool span_state_const = true;
+    bool withdraw = true;
+    bool span_complete = true;
+    bool payload_release = true;
+    bool data_complete = true;
+};
+
+static ol::cr::Bindings make_async_bindings(const AsyncOptions& o = {}) {
+    ol::cr::Bindings b = make_task_bindings();
+    if (o.cancel_by_id) b.set_fn("game.slot.async_cancel_by_id", reinterpret_cast<void(*)(void)>(&fake_cancel_by_id));
+    if (o.container_field) b.set_field("game.field.async_manager.container", kManagerContainerOffset);
+    if (o.cancel_flag_field) b.set_field("game.field.async_op.cancel_flag", kOpCancelFlagOffset);
+    if (o.span_fields) {
+        b.set_field("game.field.span_op.state", kSpanStateOffset);
+        b.set_field("game.field.span_op.pending_request", kSpanPendingOffset);
+        b.set_field("game.field.span_op.owner", kSpanOwnerOffset);
+        b.set_field("game.field.span_op.completion_interface", kSpanCompletionOffset);
+        b.set_field("game.field.span_owner.request_queue", kOwnerQueueOffset);
+    }
+    if (o.span_state_const) b.set_const("game.const.span_op_state_finished", kSpanStateFinished);
+    if (o.withdraw) b.set_fn("game.fn.request_queue_withdraw", reinterpret_cast<void(*)(void)>(&fake_withdraw));
+    if (o.span_complete) b.set_fn("game.fn.span_op_complete", reinterpret_cast<void(*)(void)>(&fake_span_complete));
+    if (o.payload_release) b.set_fn("game.fn.payload_release", reinterpret_cast<void(*)(void)>(&fake_payload_release));
+    if (o.data_complete) b.set_fn("game.slot.data_request_complete", reinterpret_cast<void(*)(void)>(&fake_data_complete));
+    return b;
+}
+
+using CancelByIdExport = void(void*, uint64_t);
+
+static void test_Q5_1362_forwards() {
+    std::fprintf(stderr, "Q5-1362: cancel by id forwards unchanged\n");
+    reset_state();
+    reset_async_state();
+    ol::cr::Bindings bind = make_async_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<CancelByIdExport>(1362);
+    CR_CHECK(fn != nullptr);
+
+    alignas(16) unsigned char manager[0x40] = {};
+    const uint64_t wide_id = 0xFEDCBA9876543210ull;
+    fn(manager, wide_id);
+    CR_CHECK_EQ(g_cancel_calls.size(), size_t{1});
+    CR_CHECK(g_cancel_calls[0].manager == manager);
+    CR_CHECK_EQ(g_cancel_calls[0].id, wide_id);
+
+    /* A null manager still goes to the game routine, which logs its own error. */
+    fn(nullptr, 7);
+    CR_CHECK_EQ(g_cancel_calls.size(), size_t{2});
+    CR_CHECK(g_cancel_calls[1].manager == nullptr);
+    CR_CHECK_EQ(g_cancel_calls[1].id, uint64_t{7});
+
+    /* A full 64-bit manager pointer reaches the game unchanged. */
+    void* wide_manager = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(void*) == 8 ? 0x00007F1234567000ull : 0x12345000u));
+    g_cancel_calls.clear();
+    // Not draining it, so the game sees it without 1362 ever dereferencing it.
+    fn(wide_manager, 0);
+    CR_CHECK_EQ(g_cancel_calls.size(), size_t{1});
+    CR_CHECK(g_cancel_calls[0].manager == wide_manager);
+    CR_CHECK_EQ(g_cancel_calls[0].id, uint64_t{0});
+    CR_CHECK(g_log_text.empty());
+}
+
+/* The manager the game would hold for a container that sits kManagerContainerOffset into it. */
+static void* manager_of(const FakeContainer& fc) {
+    return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fc) - static_cast<uintptr_t>(kManagerContainerOffset));
+}
+
+static std::vector<size_t> g_probe_calls_during;
+static void (*g_probe_fn)(void*, uint64_t) = nullptr;
+static void* g_probe_other_manager = nullptr;
+static bool g_probe_other_thread_forwarded = false;
+static bool g_probe_nested = false;
+
+static void probe_1362_in_drain(FakeContainer& fc, FakeTask&) {
+    void* manager = manager_of(fc);
+    const size_t before = g_cancel_calls.size();
+    g_probe_fn(manager, 1);
+    g_probe_calls_during.push_back(g_cancel_calls.size() - before);
+    const size_t before_other = g_cancel_calls.size();
+    g_probe_fn(g_probe_other_manager, 2);
+    g_probe_calls_during.push_back(g_cancel_calls.size() - before_other);
+    std::thread t([&] {
+        const size_t b = g_cancel_calls.size();
+        g_probe_fn(manager, 3);
+        g_probe_other_thread_forwarded = g_cancel_calls.size() == b + 1;
+    });
+    t.join();
+}
+
+static void test_Q5_1362_draining() {
+    std::fprintf(stderr, "Q5-1362: skipped while this thread drains the manager's container\n");
+    reset_state();
+    reset_async_state();
+    ol::cr::Bindings bind = make_async_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<CancelByIdExport>(1362);
+    auto drain = exports.find_by_ordinal<DrainExport>(1361);
+    g_probe_fn = fn;
+    g_probe_calls_during.clear();
+    g_probe_other_thread_forwarded = false;
+
+    static FakeContainer fc;
+    void* manager = manager_of(fc);
+    unsigned char other_manager[0x40] = {};
+    g_probe_other_manager = other_manager;
+
+    g_container = &fc;
+    fill_container(fc, 1);
+    fc.on_cancel = &probe_1362_in_drain;
+    drain(&fc);
+    CR_CHECK_EQ(g_probe_calls_during.size(), size_t{2});
+    CR_CHECK_EQ(g_probe_calls_during[0], size_t{0});   /* same manager, same thread: skipped */
+    CR_CHECK_EQ(g_probe_calls_during[1], size_t{1});   /* another manager: forwarded */
+    CR_CHECK(g_probe_other_thread_forwarded);          /* another thread: forwarded */
+
+    /* After the drain the same call is forwarded again. */
+    g_cancel_calls.clear();
+    fn(manager, 5);
+    CR_CHECK_EQ(g_cancel_calls.size(), size_t{1});
+    g_container = nullptr;
+    fc.on_cancel = nullptr;
+}
+
+static void nested_1362_probe(FakeContainer& fc, FakeTask&) {
+    static FakeContainer inner;
+    static FakeTask inner_task;
+    if (g_probe_nested) {
+        /* Inside the inner drain: both managers count as draining. */
+        void* outer_mgr = g_probe_other_manager;
+        void* inner_mgr = manager_of(fc);
+        const size_t before = g_cancel_calls.size();
+        g_probe_fn(outer_mgr, 1);
+        g_probe_fn(inner_mgr, 2);
+        g_probe_calls_during.push_back(g_cancel_calls.size() - before);
+        return;
+    }
+    g_probe_nested = true;
+    inner_task = FakeTask{};
+    inner.items.assign(1, &inner_task);
+    inner.on_cancel = &nested_1362_probe;
+    FakeContainer* saved = g_container;
+    g_container = &inner;
+    g_inner_drain(&inner);
+    g_container = saved;
+    /* Back in the outer drain only the outer manager is marked. */
+    void* outer_mgr = g_probe_other_manager;
+    void* inner_mgr = manager_of(inner);
+    const size_t before = g_cancel_calls.size();
+    g_probe_fn(outer_mgr, 3);
+    g_probe_fn(inner_mgr, 4);
+    g_probe_calls_during.push_back(g_cancel_calls.size() - before);
+    inner.on_cancel = nullptr;
+}
+
+static void test_Q5_1362_nested() {
+    std::fprintf(stderr, "Q5-1362: nested drains mark both containers\n");
+    reset_state();
+    reset_async_state();
+    ol::cr::Bindings bind = make_async_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<CancelByIdExport>(1362);
+    auto drain = exports.find_by_ordinal<DrainExport>(1361);
+    g_probe_fn = fn;
+    g_inner_drain = drain;
+    g_probe_calls_during.clear();
+    g_probe_nested = false;
+
+    static FakeContainer fc;
+    g_probe_other_manager = manager_of(fc);
+    g_container = &fc;
+    fill_container(fc, 1);
+    fc.on_cancel = &nested_1362_probe;
+    drain(&fc);
+    CR_CHECK_EQ(g_probe_calls_during.size(), size_t{2});
+    CR_CHECK_EQ(g_probe_calls_during[0], size_t{0});   /* inner drain: both skipped */
+    CR_CHECK_EQ(g_probe_calls_during[1], size_t{1});   /* outer again: outer skipped, inner forwarded */
+    g_container = nullptr;
+    fc.on_cancel = nullptr;
+}
+
+static void test_Q5_1362_unbound() {
+    std::fprintf(stderr, "Q5-1362: unbound bindings\n");
+    reset_state();
+    reset_async_state();
+    g_fatal_error_calls = 0;
+    {
+        AsyncOptions o;
+        o.cancel_by_id = false;
+        ol::cr::Bindings bind = make_async_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<CancelByIdExport>(1362);
+        unsigned char manager[0x40] = {};
+        fn(manager, 1);
+        CR_CHECK(g_cancel_calls.empty());
+        CR_CHECK(g_log_text.find("game.slot.async_cancel_by_id") != std::string::npos);
+    }
+    reset_async_state();
+    {
+        AsyncOptions o;
+        o.container_field = false;
+        ol::cr::Bindings bind = make_async_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<CancelByIdExport>(1362);
+        unsigned char manager[0x40] = {};
+        fn(manager, 1);
+        CR_CHECK(g_cancel_calls.empty());
+        CR_CHECK(g_log_text.find("game.field.async_manager.container") != std::string::npos);
+        g_log_text.clear();
+        fn(nullptr, 2);   /* no manager to inspect: the game routine still runs */
+        CR_CHECK_EQ(g_cancel_calls.size(), size_t{1});
+        CR_CHECK(g_log_text.empty());
+    }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+struct SpanOp {
+    alignas(16) unsigned char bytes[0x100];
+    unsigned char owner_bytes[0x100];
+};
+
+static void init_span_op(SpanOp& op, uint8_t state, void* request) {
+    std::memset(op.bytes, 0xFF, sizeof(op.bytes));
+    std::memset(op.owner_bytes, 0, sizeof(op.owner_bytes));
+    op.bytes[kSpanStateOffset] = state;
+    std::memcpy(op.bytes + kSpanPendingOffset, &request, sizeof(request));
+    void* owner = op.owner_bytes;
+    std::memcpy(op.bytes + kSpanOwnerOffset, &owner, sizeof(owner));
+}
+
+using SpanCancelExport = void(void*);
+
+static void test_Q5_1367() {
+    std::fprintf(stderr, "Q5-1367: span-stream cancel withdraws the request and completes the operation\n");
+    reset_state();
+    reset_async_state();
+    ol::cr::Bindings bind = make_async_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<SpanCancelExport>(1367);
+    CR_CHECK(fn != nullptr);
+
+    int request_object = 0;
+    void* request = &request_object;
+    SpanOp op;
+
+    /* Finished operation: nothing happens at all. */
+    init_span_op(op, kSpanStateFinished, request);
+    fn(op.bytes);
+    CR_CHECK(g_withdraw_calls.empty());
+    CR_CHECK(g_complete_calls.empty());
+
+    /* No pending request: nothing happens. */
+    init_span_op(op, 2, nullptr);
+    fn(op.bytes);
+    CR_CHECK(g_withdraw_calls.empty());
+    CR_CHECK(g_complete_calls.empty());
+
+    /* Request already handed to a worker: withdrawn is refused and the operation is left alone. */
+    init_span_op(op, 2, request);
+    g_withdraw_result = false;
+    fn(op.bytes);
+    CR_CHECK_EQ(g_withdraw_calls.size(), size_t{1});
+    CR_CHECK(g_withdraw_calls[0].queue == op.owner_bytes + kOwnerQueueOffset);
+    CR_CHECK(g_withdraw_calls[0].request == request);
+    CR_CHECK(g_complete_calls.empty());
+
+    /* Request still waiting: withdrawn, and the operation completes at once with result 0. */
+    g_withdraw_calls.clear();
+    g_withdraw_result = true;
+    fn(op.bytes);
+    CR_CHECK_EQ(g_withdraw_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_complete_calls.size(), size_t{1});
+    CR_CHECK(g_complete_calls[0].iface == op.bytes + kSpanCompletionOffset);
+    CR_CHECK(g_complete_calls[0].request == request);
+    CR_CHECK_EQ(g_complete_calls[0].result, 0u);
+
+    /* Any state byte other than the finished one takes the same path; only that one byte counts. */
+    for (uint8_t state : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}, uint8_t{8}, uint8_t{10}, uint8_t{255}}) {
+        g_withdraw_calls.clear();
+        g_complete_calls.clear();
+        init_span_op(op, state, request);
+        fn(op.bytes);
+        CR_CHECK_EQ(g_withdraw_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_complete_calls.size(), size_t{1});
+    }
+
+    /* No owner: nothing to ask. Null operation: tolerated. */
+    g_withdraw_calls.clear();
+    g_complete_calls.clear();
+    init_span_op(op, 2, request);
+    void* no_owner = nullptr;
+    std::memcpy(op.bytes + kSpanOwnerOffset, &no_owner, sizeof(no_owner));
+    fn(op.bytes);
+    fn(nullptr);
+    CR_CHECK(g_withdraw_calls.empty());
+    CR_CHECK(g_complete_calls.empty());
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q5_1367_unbound() {
+    std::fprintf(stderr, "Q5-1367: unbound bindings are logged, never fatal\n");
+    reset_state();
+    g_fatal_error_calls = 0;
+    int request_object = 0;
+    SpanOp op;
+    struct Case { AsyncOptions options; const char* name; };
+    Case cases[4];
+    cases[3].options.span_state_const = false;
+    cases[3].name = "game.const.span_op_state_finished";
+    cases[0].options.span_fields = false;
+    cases[0].name = "game.field.span_op.state";
+    cases[1].options.withdraw = false;
+    cases[1].name = "game.fn.request_queue_withdraw";
+    cases[2].options.span_complete = false;
+    cases[2].name = "game.fn.span_op_complete";
+    for (const Case& c : cases) {
+        reset_async_state();
+        ol::cr::Bindings bind = make_async_bindings(c.options);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<SpanCancelExport>(1367);
+        init_span_op(op, 2, &request_object);
+        g_withdraw_result = true;
+        fn(op.bytes);
+        CR_CHECK(g_withdraw_calls.empty());
+        CR_CHECK(g_complete_calls.empty());
+        CR_CHECK(g_log_text.find(c.name) != std::string::npos);
+    }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+/* A state byte of 0 must not read as "finished" when the finished-state constant is unbound. */
+static void test_Q5_1367_unbound_constant() {
+    std::fprintf(stderr, "Q5-1367: unbound finished-state constant never acts on 0, logged once\n");
+    reset_state();
+    reset_async_state();
+    g_fatal_error_calls = 0;
+    AsyncOptions options;
+    options.span_state_const = false;
+    ol::cr::Bindings bind = make_async_bindings(options);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<SpanCancelExport>(1367);
+    int request_object = 0;
+    SpanOp op;
+    g_withdraw_result = true;
+    for (uint8_t state : {uint8_t{0}, uint8_t{2}}) {
+        init_span_op(op, state, &request_object);
+        fn(op.bytes);
+        fn(op.bytes);
+    }
+    CR_CHECK(g_withdraw_calls.empty());
+    CR_CHECK(g_complete_calls.empty());
+    size_t lines = 0;
+    for (size_t at = g_log_text.find("game.const.span_op_state_finished"); at != std::string::npos;
+         at = g_log_text.find("game.const.span_op_state_finished", at + 1))
+        ++lines;
+    CR_CHECK_EQ(lines, size_t{1});
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+using DataFilterExport = void(void*, void*, uint8_t, uint32_t, void*, void*, uint32_t);
+
+static void test_Q5_1368() {
+    std::fprintf(stderr, "Q5-1368: completion filter\n");
+    reset_state();
+    reset_async_state();
+    ol::cr::Bindings bind = make_async_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DataFilterExport>(1368);
+    CR_CHECK(fn != nullptr);
+
+    unsigned char request[0x80];
+    int handle = 0, payload = 0, ranges = 0;
+
+    /* Cancel flag clear (other bits of the byte may be set): the game's handler gets every argument unchanged. */
+    for (uint8_t flag_byte : {uint8_t{0}, uint8_t{0xFE}, uint8_t{0x80}}) {
+        g_data_complete_calls.clear();
+        std::memset(request, 0, sizeof(request));
+        request[kOpCancelFlagOffset] = flag_byte;
+        fn(request, &handle, 0x11, 0xDEADBEEFu, &payload, &ranges, 3);
+        CR_CHECK_EQ(g_data_complete_calls.size(), size_t{1});
+        const DataCompleteCall& c = g_data_complete_calls[0];
+        CR_CHECK(c.request == request);
+        CR_CHECK(c.handle == &handle);
+        CR_CHECK_EQ(c.result, uint8_t{0x11});
+        CR_CHECK_EQ(c.detail, 0xDEADBEEFu);
+        CR_CHECK(c.payload == &payload);
+        CR_CHECK(c.ranges == &ranges);
+        CR_CHECK_EQ(c.count, 3u);
+        CR_CHECK(g_payload_releases.empty());
+    }
+
+    /* Cancel flag set: only the payload is freed, with no handler call. */
+    for (uint8_t flag_byte : {uint8_t{1}, uint8_t{0xFF}, uint8_t{0x81}}) {
+        g_data_complete_calls.clear();
+        g_payload_releases.clear();
+        std::memset(request, 0, sizeof(request));
+        request[kOpCancelFlagOffset] = flag_byte;
+        fn(request, &handle, 0, 0, &payload, &ranges, 3);
+        CR_CHECK(g_data_complete_calls.empty());
+        CR_CHECK_EQ(g_payload_releases.size(), size_t{1});
+        CR_CHECK(g_payload_releases[0] == &payload);
+    }
+
+    /* Cancelled with no payload: nothing at all, and no fault. */
+    g_payload_releases.clear();
+    fn(request, &handle, 5, 6, nullptr, nullptr, 0);
+    CR_CHECK(g_payload_releases.empty());
+    CR_CHECK(g_data_complete_calls.empty());
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q5_1368_unbound() {
+    std::fprintf(stderr, "Q5-1368: unbound bindings are logged, never fatal\n");
+    reset_state();
+    g_fatal_error_calls = 0;
+    unsigned char request[0x80] = {};
+    int payload = 0;
+
+    struct Case { AsyncOptions options; bool cancelled; const char* name; };
+    Case cases[3];
+    cases[0].options.cancel_flag_field = false;
+    cases[0].cancelled = false;
+    cases[0].name = "game.field.async_op.cancel_flag";
+    cases[1].options.data_complete = false;
+    cases[1].cancelled = false;
+    cases[1].name = "game.slot.data_request_complete";
+    cases[2].options.payload_release = false;
+    cases[2].cancelled = true;
+    cases[2].name = "game.fn.payload_release";
+    for (const Case& c : cases) {
+        reset_async_state();
+        ol::cr::Bindings bind = make_async_bindings(c.options);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DataFilterExport>(1368);
+        request[kOpCancelFlagOffset] = c.cancelled ? 1 : 0;
+        fn(request, nullptr, 0, 0, &payload, nullptr, 0);
+        CR_CHECK(g_data_complete_calls.empty());
+        CR_CHECK(g_payload_releases.empty());
+        CR_CHECK(g_log_text.find(c.name) != std::string::npos);
+    }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+static void test_Q5_no_dead_ordinals() {
+    std::fprintf(stderr, "Q5: ordinals 1363-1366 are not defined\n");
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    for (uint32_t ord : {1363u, 1364u, 1365u, 1366u})
+        CR_CHECK(exports.find_by_ordinal<void(void)>(ord) == nullptr);
+}
+
+/* ── Q5: 1370 monster-death hook ─────────────────────────────────────── */
+
+constexpr intptr_t kDeathEventUnitOffset = 0x28;
+constexpr intptr_t kDeathEventKillerOffset = 0x30;
+constexpr intptr_t kGameIdOffset = 0x18;
+constexpr intptr_t kGameDifficultyOffset = 0x44;
+constexpr intptr_t kUnitKindOffset = 0x04;
+constexpr intptr_t kUnitClassOffset = 0x10;
+constexpr intptr_t kUnitIdOffset = 0x18;
+constexpr intptr_t kUnitDataOffset = 0x20;
+constexpr intptr_t kMonsterLevelOffset = 0x4C;
+constexpr intptr_t kMonsterKind = 6;
+
+struct FakeUnit {
+    alignas(16) unsigned char bytes[0x80];
+};
+
+static void init_unit(FakeUnit& u, uint32_t kind, uint32_t cls, uint32_t id, void* data) {
+    std::memset(u.bytes, 0xAA, sizeof(u.bytes));
+    std::memcpy(u.bytes + kUnitKindOffset, &kind, 4);
+    std::memcpy(u.bytes + kUnitClassOffset, &cls, 4);
+    std::memcpy(u.bytes + kUnitIdOffset, &id, 4);
+    std::memcpy(u.bytes + kUnitDataOffset, &data, sizeof(data));
+}
+
+struct DeathWorld {
+    alignas(16) unsigned char game[0x100];
+    alignas(16) unsigned char death_event[0x80];
+    alignas(16) unsigned char monster_data[0x80];
+    FakeUnit monster;
+    FakeUnit killer;
+};
+
+static void init_world(DeathWorld& w, bool with_killer, bool with_monster_data) {
+    std::memset(w.game, 0, sizeof(w.game));
+    std::memset(w.monster_data, 0, sizeof(w.monster_data));
+    const uint16_t game_id = 0x1234;
+    const uint8_t difficulty = 2;
+    const int32_t level = 83;
+    std::memcpy(w.game + kGameIdOffset, &game_id, 2);
+    std::memcpy(w.game + kGameDifficultyOffset, &difficulty, 1);
+    std::memcpy(w.monster_data + kMonsterLevelOffset, &level, 4);
+    init_unit(w.monster, static_cast<uint32_t>(kMonsterKind), 0x2A1, 0x7001, with_monster_data ? w.monster_data : nullptr);
+    init_unit(w.killer, 0, 0x03, 0x9002, nullptr);
+    void* unit = w.monster.bytes;
+    void* killer = with_killer ? static_cast<void*>(w.killer.bytes) : nullptr;
+    std::memset(w.death_event, 0, sizeof(w.death_event));
+    std::memcpy(w.death_event + kDeathEventUnitOffset, &unit, sizeof(unit));
+    std::memcpy(w.death_event + kDeathEventKillerOffset, &killer, sizeof(killer));
+}
+
+struct DeathTrace {
+    std::vector<std::string> order;
+    void* original_game = nullptr;
+    void* original_event = nullptr;
+    uint32_t words[14] = {};
+    size_t dispatch_count = 0;
+    DeathWorld* world = nullptr;
+    bool mutate_in_original = false;
+};
+DeathTrace g_death;
+
+static void fake_monster_death_original(void* game, void* event) {
+    g_death.order.push_back("original");
+    g_death.original_game = game;
+    g_death.original_event = event;
+    if (g_death.mutate_in_original && g_death.world) {
+        const uint32_t other = 0xDEAD;
+        std::memcpy(g_death.world->monster.bytes + kUnitClassOffset, &other, 4);
+        std::memcpy(g_death.world->monster.bytes + kUnitIdOffset, &other, 4);
+    }
+}
+
+static void fake_dispatch_monster_death(const void* event) {
+    g_death.order.push_back("dispatch");
+    ++g_death.dispatch_count;
+    std::memcpy(g_death.words, event, sizeof(g_death.words));
+}
+
+struct DeathOptions {
+    bool original = true;
+    bool dispatch = true;
+    bool fields = true;
+    bool kind_const = true;
+};
+
+static ol::cr::Bindings make_death_bindings(const DeathOptions& o = {}) {
+    ol::cr::Bindings b = make_bindings();
+    if (o.original) b.set_fn("game.slot.monster_death_original", reinterpret_cast<void(*)(void)>(&fake_monster_death_original));
+    if (o.dispatch) b.set_fn("core.fn.dispatch_monster_death", reinterpret_cast<void(*)(void)>(&fake_dispatch_monster_death));
+    if (o.fields) {
+        b.set_field("game.field.death_event.unit", kDeathEventUnitOffset);
+        b.set_field("game.field.death_event.killer", kDeathEventKillerOffset);
+        b.set_field("game.field.game.id", kGameIdOffset);
+        b.set_field("game.field.game.difficulty", kGameDifficultyOffset);
+        b.set_field("game.field.unit.kind", kUnitKindOffset);
+        b.set_field("game.field.unit.class_id", kUnitClassOffset);
+        b.set_field("game.field.unit.id", kUnitIdOffset);
+        b.set_field("game.field.unit.data", kUnitDataOffset);
+        b.set_field("game.field.monster_data.level_id", kMonsterLevelOffset);
+    }
+    if (o.kind_const) b.set_const("game.const.unit_kind_monster", kMonsterKind);
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    return b;
+}
+
+using MonsterDeathExport = void(void*, void*);
+
+static void reset_death() {
+    g_death = DeathTrace{};
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+static void test_Q5_1370_event() {
+    std::fprintf(stderr, "Q5-1370: original first, then the 0x38-byte event\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+    CR_CHECK(fn != nullptr);
+
+    DeathWorld w;
+    init_world(w, true, true);
+    g_death.world = &w;
+    g_death.mutate_in_original = true;   /* the event holds the values from before the game's handler ran */
+    fn(w.game, w.death_event);
+
+    CR_CHECK_EQ(g_death.order.size(), size_t{2});
+    CR_CHECK(g_death.order[0] == "original");
+    CR_CHECK(g_death.order[1] == "dispatch");
+    CR_CHECK(g_death.original_game == w.game);
+    CR_CHECK(g_death.original_event == w.death_event);
+    const uint32_t expected[14] = {
+        0x38, 0, 0x1234, 2, 83, 0,
+        1, 0x7001, 0x2A1, 0,
+        0, 0x9002, 0x03, 0,
+    };
+    for (int i = 0; i < 14; ++i) CR_CHECK_EQ(g_death.words[i], expected[i]);
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q5_1370_absent_parts() {
+    std::fprintf(stderr, "Q5-1370: no killer, no monster data\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+
+    DeathWorld w;
+    init_world(w, false, false);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{1});
+    CR_CHECK_EQ(g_death.words[4], 0xFFFFFFFFu);          /* level */
+    CR_CHECK_EQ(g_death.words[10], 0xFFFFFFFFu);         /* killer type */
+    CR_CHECK_EQ(g_death.words[11], 0xFFFFFFFFu);         /* killer id */
+    CR_CHECK_EQ(g_death.words[12], 0xFFFFFFFFu);         /* killer class */
+    CR_CHECK_EQ(g_death.words[13], 0u);
+}
+
+static void test_Q5_1370_no_event() {
+    std::fprintf(stderr, "Q5-1370: the game's handler still runs when no event is due\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+
+    DeathWorld w;
+    /* A unit that is not a monster. */
+    init_world(w, true, true);
+    const uint32_t player = 0;
+    std::memcpy(w.monster.bytes + kUnitKindOffset, &player, 4);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.order.size(), size_t{1});
+    CR_CHECK(g_death.order[0] == "original");
+
+    /* Null game, null event, null dying unit. */
+    reset_death();
+    init_world(w, true, true);
+    fn(nullptr, w.death_event);
+    CR_CHECK(g_death.original_game == nullptr);
+    CR_CHECK(g_death.original_event == w.death_event);
+    fn(w.game, nullptr);
+    CR_CHECK(g_death.original_game == w.game);
+    CR_CHECK(g_death.original_event == nullptr);
+    void* no_unit = nullptr;
+    std::memcpy(w.death_event + kDeathEventUnitOffset, &no_unit, sizeof(no_unit));
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.order.size(), size_t{3});
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{0});
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q5_1370_unbound() {
+    std::fprintf(stderr, "Q5-1370: unbound bindings\n");
+    reset_state();
+    DeathWorld w;
+    g_fatal_error_calls = 0;
+
+    /* No plugin host: only the game's handler runs, silently. */
+    reset_death();
+    {
+        DeathOptions o;
+        o.dispatch = false;
+        ol::cr::Bindings bind = make_death_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+        init_world(w, true, true);
+        fn(w.game, w.death_event);
+        CR_CHECK_EQ(g_death.order.size(), size_t{1});
+        CR_CHECK(g_log_text.empty());
+    }
+    /* Layout fields missing: the game's handler runs, no event, one ERROR line. */
+    reset_death();
+    {
+        DeathOptions o;
+        o.fields = false;
+        ol::cr::Bindings bind = make_death_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+        init_world(w, true, true);
+        fn(w.game, w.death_event);
+        CR_CHECK_EQ(g_death.order.size(), size_t{1});
+        CR_CHECK_EQ(g_death.dispatch_count, size_t{0});
+        CR_CHECK(g_log_text.find("game.field.death_event.unit") != std::string::npos);
+    }
+    /* The game's handler unbound: logged; no plugin event without the real death. */
+    reset_death();
+    {
+        DeathOptions o;
+        o.original = false;
+        ol::cr::Bindings bind = make_death_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+        init_world(w, true, true);
+        fn(w.game, w.death_event);
+        CR_CHECK(g_death.order.empty());
+        CR_CHECK(g_log_text.find("game.slot.monster_death_original") != std::string::npos);
+    }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+/* A unit of kind 0 (a player) must not read as a monster when the monster-kind constant is unbound. */
+static void test_Q5_1370_unbound_constant() {
+    std::fprintf(stderr, "Q5-1370: unbound monster-kind constant never dispatches, logged once\n");
+    reset_state();
+    reset_death();
+    g_fatal_error_calls = 0;
+    DeathOptions o;
+    o.kind_const = false;
+    ol::cr::Bindings bind = make_death_bindings(o);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+    DeathWorld w;
+    init_world(w, true, true);
+    const uint32_t player = 0;
+    std::memcpy(w.monster.bytes + kUnitKindOffset, &player, 4);
+    fn(w.game, w.death_event);
+    init_world(w, true, true);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.order.size(), size_t{2});
+    CR_CHECK(g_death.order[0] == "original");
+    CR_CHECK(g_death.order[1] == "original");
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{0});
+    size_t lines = 0;
+    for (size_t at = g_log_text.find("game.const.unit_kind_monster"); at != std::string::npos;
+         at = g_log_text.find("game.const.unit_kind_monster", at + 1))
+        ++lines;
+    CR_CHECK_EQ(lines, size_t{1});
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+/* ── Q6: inventory-grid hooks (1047, 1051, 1052) with unbound constants ─ */
+
+struct InventoryGridOptions {
+    bool stash_const = true;
+    bool sentinel_const = true;
+    intptr_t stash_page = 12;
+};
+
+static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions& o) {
+    ol::cr::Bindings b;
+    b.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
+    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+    if (o.stash_const) b.set_const("game.const.inventory_page_stash", o.stash_page);
+    if (o.sentinel_const)
+        b.set_const("game.const.inventory_grid_sentinel", static_cast<intptr_t>(0x80000000u));
+    return b;
+}
+
+static void check_inventory_grid_hooks(const InventoryGridOptions& o, intptr_t page, uint32_t expected) {
+    reset_state();
+    ol::cr::Bindings bind = make_inventory_grid_bindings(o);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    for (int ordinal : {1047, 1051, 1052}) {
+        auto fn = exports.find_by_ordinal<uint32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(
+            static_cast<uint32_t>(ordinal));
+        CR_CHECK(fn != nullptr);
+        if (fn) CR_CHECK_EQ(fn(0, 0, 0, page), expected);
+    }
+}
+
+static void test_Q6_inventory_grid_bound() {
+    std::fprintf(stderr, "Q6-1047/1051/1052: bound constants answer the stash page, pass other pages through\n");
+    InventoryGridOptions o;
+    check_inventory_grid_hooks(o, 12, 0x80000000u);
+    check_inventory_grid_hooks(o, 5, 0x12345678u);
+}
+
+static void test_Q6_inventory_grid_unbound() {
+    std::fprintf(stderr, "Q6-1047/1051/1052: an unbound constant never answers for the stash page\n");
+    /* Stash bound, sentinel unbound: the sentinel is not 0, so the game's routine runs. */
+    InventoryGridOptions o;
+    o.sentinel_const = false;
+    check_inventory_grid_hooks(o, 12, 0x12345678u);
+    check_inventory_grid_hooks(o, 5, 0x12345678u);
+    /* Stash unbound: page 0 must not match as if the stash were page 0. */
+    o = InventoryGridOptions{};
+    o.stash_const = false;
+    check_inventory_grid_hooks(o, 0, 0x12345678u);
+    check_inventory_grid_hooks(o, 12, 0x12345678u);
+    /* Both unbound. */
+    o.sentinel_const = false;
+    check_inventory_grid_hooks(o, 0, 0x12345678u);
+}
+
 /* ── V15-19 / V15-Z01: CASC and archive forwards (165, 166, 179, 181, 133, 134, 160) ── */
 
 struct CascForwardCall {
@@ -1820,7 +3392,7 @@ static void test_export_count() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    CR_CHECK_EQ(exports.count(), static_cast<size_t>(150));
+    CR_CHECK_EQ(exports.count(), static_cast<size_t>(149));
 }
 
 } /* anonymous namespace */
@@ -1837,8 +3409,6 @@ int main() {
     test_V15_07();
     test_V15_08();
     test_V15_09();
-    test_V15_10();
-    test_V15_11();
     test_V15_12();
     test_V15_13();
     test_V15_13_no_handle();
@@ -1853,12 +3423,49 @@ int main() {
     test_V15_Z02();
     test_V15_Z03();
     test_V15_Z04();
-    test_V15_Z05();
     test_V15_Z06();
     test_V15_Z07();
     test_V15_Z08();
     test_V15_Z08_wrong_kind();
     test_V15_Z09();
+    test_Q1_132_plain();
+    test_Q1_132_launcher();
+    test_Q1_132_config();
+    test_Q1_132_unbound();
+    test_Q3_1369();
+    test_Q3_1369_bare_bindings();
+    test_Q3_1361_drain();
+    test_Q3_1361_states();
+    test_Q3_1361_registered_during_drain();
+    test_Q3_1361_registered_in_final_gap();
+    test_Q3_1361_closed_on_return();
+    test_Q3_1361_each_binding_required();
+    test_Q3_1361_async_completion();
+    test_Q3_1361_thread_mark();
+    test_Q3_1361_nested();
+    test_Q3_1361_never_fatal();
+    test_Q3_1361_full_pointer();
+    test_Q4_217();
+    test_Q4_217_unbound();
+    test_Q4_217_concurrent_reload();
+    test_Q5_1362_forwards();
+    test_Q5_1362_draining();
+    test_Q5_1362_nested();
+    test_Q5_1362_unbound();
+    test_Q5_1367();
+    test_Q5_1367_unbound();
+    test_Q5_1367_unbound_constant();
+    test_Q5_1368();
+    test_Q5_1368_unbound();
+    test_Q5_no_dead_ordinals();
+    test_Q5_1370_event();
+    test_Q5_1370_absent_parts();
+    test_Q5_1370_no_event();
+    test_Q5_1370_unbound();
+    test_Q5_1370_unbound_constant();
+    test_Q6_inventory_grid_bound();
+    test_Q6_inventory_grid_unbound();
+
     test_1135_forwards_all_arguments();
 
     std::fprintf(stderr, "\n%d/%d passed\n",

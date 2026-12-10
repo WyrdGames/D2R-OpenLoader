@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <new>
+#include <thread>
 
 namespace openloader::api {
 
@@ -20,6 +22,14 @@ void RecordDetail(ol_plugin self, ol_result code, uint32_t svc, const char* text
 ol_result Fail(ol_plugin self, ol_result code, uint32_t svc, const char* text) {
 	RecordDetail(self, code, svc, text);
 	return code;
+}
+
+// A plugin stopped after a fault gets nothing new: no subscriptions, events, services, commands or work.
+// This is the early check; each registry checks again under its own lock at insert time, which is the one that counts.
+bool Refused(OlSession* s, ol_plugin self) {
+	if (s->IsClosed(self)) return true;
+	if (s->afterRegistrationCheck) s->afterRegistrationCheck(self);
+	return false;
 }
 
 // Writes one output record under the structSize convention: zero-fill callerSize bytes,
@@ -109,6 +119,7 @@ ol_result OL_CALL Api_publishService(ol_plugin self, const char* name, uint32_t 
                                      const void* table, ol_service* outService) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	const ol_result r = s->Leases().Publish(self, name, version, table, outService);
 	if (OL_FAILED(r)) RecordDetail(self, r, OL_SERVICE_CORE, "publishService failed");
 	return r;
@@ -126,6 +137,7 @@ ol_result OL_CALL Api_acquireService(ol_plugin self, const char* name, uint32_t 
                                      ol_lease* outLease, const void** outTable) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	const ol_result r = s->Leases().Acquire(self, name, minVersion, outLease, outTable);
 	if (OL_FAILED(r)) RecordDetail(self, r, OL_SERVICE_CORE, "acquireService failed");
 	return r;
@@ -183,6 +195,7 @@ ol_result OL_CALL Api_subscribe(ol_plugin self, uint32_t eventId, uint32_t deliv
                                 ol_event_fn callback, void* userData, ol_subscription* outSub) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->Events().Subscribe(self, eventId, deliverOn, priority, callback, userData, outSub);
 }
 
@@ -195,12 +208,14 @@ ol_result OL_CALL Api_unsubscribe(ol_plugin self, ol_subscription sub) OL_NOEXCE
 ol_result OL_CALL Api_registerEvent(ol_plugin self, const char* name, uint32_t* outEventId) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->Events().RegisterEvent(self, name, outEventId);
 }
 
 ol_result OL_CALL Api_emitEvent(ol_plugin self, uint32_t eventId, const void* data, uint32_t size) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->Events().EmitEvent(self, eventId, data, size);
 }
 
@@ -214,18 +229,30 @@ uint32_t OL_CALL Api_currentThread(ol_plugin self) OL_NOEXCEPT {
 ol_result OL_CALL Api_postTask(ol_plugin self, uint32_t thread, ol_task_fn task, void* taskContext) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	if (task == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "task is null");
-	if (s->onPostTask) return s->onPostTask(self, thread, task, taskContext);
+	if (s->onPostTask) {
+		// The check that counts: made while ClosePlugin cannot complete, so a task queued here is queued before
+		// the plugin's teardown sweeps the queue.
+		std::shared_lock gate(s->WorkGate());
+		if (s->IsClosed(self)) return OL_ERR_STALE_HANDLE;
+		return s->onPostTask(self, thread, task, taskContext);
+	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "postTask not available");
 }
 
 ol_result OL_CALL Api_startWorker(ol_plugin self, const ol_worker_desc* desc, ol_worker* outWorker) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	if (desc == nullptr || outWorker == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "null argument");
 	if (desc->structSize < OL_WORKER_DESC_V1_SIZE) return Fail(self, OL_ERR_BAD_STRUCT_SIZE, OL_SERVICE_CORE, "worker desc too small");
 	if (desc->run == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "worker run is null");
-	if (s->onStartWorker) return s->onStartWorker(self, desc, outWorker);
+	if (s->onStartWorker) {
+		std::shared_lock gate(s->WorkGate());
+		if (s->IsClosed(self)) return OL_ERR_STALE_HANDLE;
+		return s->onStartWorker(self, desc, outWorker);
+	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "startWorker not available");
 }
 
@@ -359,6 +386,7 @@ ol_result OL_CALL Api_vfsRead(ol_plugin self, const char* virtualPath, void* buf
 ol_result OL_CALL Api_registerCommand(ol_plugin self, const ol_command_desc* desc, ol_command* outCommand) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->RegisterCommand(self, desc, outCommand);
 }
 
@@ -381,11 +409,14 @@ ol_result OL_CALL Api_runCommand(ol_plugin self, const char* line, char* outputB
 
 OlSession::OlSession() : leases_(events_) {
 	BuildTable();
+	events_.SetIdleHook([this] { SweepDetached(); });
 	OlSession* expected = nullptr;
 	g_activeSession.compare_exchange_strong(expected, this);
 }
 
 OlSession::~OlSession() {
+	// Time-limited: a plugin callback that never returns must not hang the teardown.
+	(void)DrainDetached(2000);
 	OlSession* expected = this;
 	g_activeSession.compare_exchange_strong(expected, nullptr);
 }
@@ -437,10 +468,17 @@ void OlSession::BuildTable() {
 void OlSession::AddPlugin(const OlPluginRecord& record) {
 	std::lock_guard lock(mutex_);
 	plugins_.push_back(record);
+	// A fault recorded before the record existed stands: the plugin is listed as faulted, never as loaded.
+	if (faultedPlugins_.count(record.handle.value) != 0) {
+		plugins_.back().state = OL_PLUGIN_STATE_FAULTED;
+	}
 }
 
 void OlSession::SetPluginState(ol_plugin handle, uint32_t state) {
 	std::lock_guard lock(mutex_);
+	if (state == OL_PLUGIN_STATE_FAULTED) {
+		faultedPlugins_.insert(handle.value);
+	}
 	for (auto& p : plugins_) {
 		if (p.handle.value == handle.value) p.state = state;
 	}
@@ -472,6 +510,10 @@ ol_result OlSession::RegisterCommand(ol_plugin self, const ol_command_desc* desc
 	try {
 		const std::string name(desc->name);
 		std::lock_guard lock(mutex_);
+		// Under the lock the insert happens under, so a close cannot fall between the two.
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		for (const auto& cmd : commands_) {
 			if (cmd.name == name) {
 				return Fail(self, OL_ERR_CONFLICT, OL_SERVICE_CORE, "command name already registered");
@@ -557,16 +599,134 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 	}
 }
 
+void OlSession::ClosePlugin(ol_plugin self) {
+	try {
+		{
+			std::lock_guard lock(mutex_);
+			closed_.insert(self.value);
+		}
+		events_.Close(self);
+		leases_.Close(self);
+		// Barrier: a postTask or startWorker call that read "open" before the close holds the gate shared until its
+		// hook returns; new ones see the close. Nothing is held across the barrier.
+		std::unique_lock barrier(workGate_);
+	} catch (...) {}
+}
+
+bool OlSession::IsClosed(ol_plugin self) const {
+	try {
+		std::lock_guard lock(mutex_);
+		return closed_.count(self.value) != 0;
+	} catch (...) {
+		return true;
+	}
+}
+
+void OlSession::DetachPlugin(ol_plugin self) {
+	ClosePlugin(self);
+	events_.DetachPlugin(self);
+	try {
+		std::lock_guard lock(mutex_);
+		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
+		detachedPlugins_.push_back(self.value);
+		hasDetached_ = true;
+	} catch (...) {}
+}
+
+void OlSession::DropPluginRemnants(ol_plugin self) {
+	details_.ClearPlugin(self);
+	try {
+		std::lock_guard lock(mutex_);
+		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
+	} catch (...) {}
+}
+
+bool OlSession::TryFinishPlugin(ol_plugin self) {
+	if (!events_.TryRemovePlugin(self)) return false;
+	if (!leases_.TryRemovePlugin(self)) return false;
+	DropPluginRemnants(self);
+	return true;
+}
+
+void OlSession::SweepDetached() {
+	if (!hasDetached_.load()) return;
+	// The withdrawals a finished plugin fires end a firing on this thread, which comes back here; another thread that
+	// finishes a firing meanwhile has nothing to add. Neither waits for the sweep that is running.
+	if (sweeping_.exchange(true)) return;
+	struct Done {
+		std::atomic<bool>& flag;
+		~Done() { flag.store(false); }
+	} done {sweeping_};
+	std::vector<uint64_t> plugins;
+	try {
+		std::lock_guard lock(mutex_);
+		plugins = detachedPlugins_;
+	} catch (...) {
+		return;
+	}
+	std::vector<uint64_t> finished;
+	for (const uint64_t value : plugins) {
+		try {
+			if (TryFinishPlugin(ol_plugin {value})) finished.push_back(value);
+		} catch (...) {}
+	}
+	try {
+		std::lock_guard lock(mutex_);
+		std::erase_if(detachedPlugins_, [&](uint64_t v) {
+			return std::find(finished.begin(), finished.end(), v) != finished.end();
+		});
+		hasDetached_.store(!detachedPlugins_.empty());
+	} catch (...) {}
+}
+
+size_t OlSession::DetachedCount() const {
+	try {
+		std::lock_guard lock(mutex_);
+		return detachedPlugins_.size();
+	} catch (...) {
+		return 0;
+	}
+}
+
+bool OlSession::DrainDetached(uint32_t timeoutMs) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	for (;;) {
+		SweepDetached();
+		if (!hasDetached_.load()) return true;
+		if (std::chrono::steady_clock::now() >= deadline) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	std::vector<uint64_t> left;
+	try {
+		std::lock_guard lock(mutex_);
+		left.swap(detachedPlugins_);
+		hasDetached_.store(false);
+	} catch (...) {
+		return false;
+	}
+	for (const uint64_t value : left) {
+		// Out of time: revoke what the plugin still holds instead of waiting for it.
+		(void)leases_.RemovePlugin(ol_plugin {value}, 0);
+		DropPluginRemnants(ol_plugin {value});
+	}
+	return left.empty();
+}
+
 void OlSession::RemovePlugin(ol_plugin self) {
+	// Close first: from here no registration of this plugin can start, and any that was already past its early check
+	// has either landed (and is swept below) or is refused at its insert.
+	ClosePlugin(self);
 	// Subscriptions go first (waiting out in-flight callbacks), so the departing plugin does not
 	// see its own SERVICE_WITHDRAWN events; then its services are withdrawn and leases drained.
 	events_.RemovePlugin(self);
 	// OL_ERR_BUSY here means leases were revoked at the drain timeout; the plugin leaves anyway.
 	(void)leases_.RemovePlugin(self);
-	details_.ClearPlugin(self);
+	DropPluginRemnants(self);
+	// Whatever DetachPlugin left pending for this plugin is finished now.
 	try {
 		std::lock_guard lock(mutex_);
-		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
+		std::erase_if(detachedPlugins_, [&](uint64_t v) { return v == self.value; });
+		hasDetached_.store(!detachedPlugins_.empty());
 	} catch (...) {}
 }
 

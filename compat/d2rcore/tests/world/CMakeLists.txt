@@ -14,7 +14,8 @@ add_executable(ol_cr_world_tests
   test_world.cpp
 )
 
-target_link_libraries(ol_cr_world_tests PRIVATE ol_cr_world ol_cr_seam)
+find_package(Threads REQUIRED)
+target_link_libraries(ol_cr_world_tests PRIVATE ol_cr_world ol_cr_seam Threads::Threads)
 
 target_include_directories(ol_cr_world_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."

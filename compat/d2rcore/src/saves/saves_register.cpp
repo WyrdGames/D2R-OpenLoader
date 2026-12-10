@@ -1,5 +1,5 @@
 /*
- * saves_register.cpp -- Registration of the saves group (41 exports).
+ * saves_register.cpp -- Registration of the saves group (42 exports).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */

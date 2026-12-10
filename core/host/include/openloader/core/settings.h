@@ -11,10 +11,10 @@
 
 namespace openloader::core {
 
-// [LH-12] What the host does when a plugin faults in a callback it runs.
+// [LH-12] A plugin fault outside gameplay stops the plugin and marks it failed under either policy; during gameplay it ends the process.
 enum class FaultPolicy : uint8_t {
-	Disable, // quiesce the plugin: cancel its tasks, remove its hooks, stop calling it; others keep running
-	Report   // log it and keep calling the plugin
+	Disable, // the default; the log line says policy=disable
+	Report   // accepted so existing configs load; the log line says policy=report
 };
 
 [[nodiscard]] const char* FaultPolicyName(FaultPolicy policy) noexcept;
