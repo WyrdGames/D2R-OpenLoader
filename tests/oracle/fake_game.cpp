@@ -235,38 +235,59 @@ void fake_fatal_error(const char *message) {
 // Passthrough slots: the core forwards these to the game unchanged; the stand-in records what it was handed.
 struct PassSlot {
     const char *name;
-    int argc;
+    const char *classes;
 };
 
+constexpr char kSuppressed118[] = "game.slot.suppressed_118";
+
 constexpr PassSlot kPassSlots[] = {
-    {"game.slot.casc_file_lookup", 4},
-    {"game.slot.archive_open", 1},
-    {"game.slot.archive_lookup", 1},
-    {"game.slot.archive_open_logged", 1},
-    {"game.slot.build_layout", 4},
-    {"game.slot.suppressed_118", 3},
-    {"game.slot.suppressed_119", 3},
-    {"game.slot.save_136", 3},
-    {"game.slot.load_panel", 4},
-    {"game.slot.load_controller_layout", 4},
-    {"game.fn.orig_FinalizeImGuiFrameWithPluginOverlays", 0},
+    {"game.slot.casc_file_lookup", "qqqq"},
+    {"game.slot.archive_open", "q"},
+    {"game.slot.archive_lookup", "q"},
+    {"game.slot.archive_open_logged", "q"},
+    {"game.slot.build_layout", "qqqq"},
+    {kSuppressed118, "qfi"},
+    {"game.slot.suppressed_119", "qqq"},
+    {"game.slot.save_136", "qqq"},
+    {"game.slot.load_panel", "qqqq"},
+    {"game.slot.load_controller_layout", "qqqq"},
+    {"game.fn.orig_FinalizeImGuiFrameWithPluginOverlays", ""},
 };
+
+constexpr size_t slot_index(const char *name) {
+    for (size_t k = 0; k < std::size(kPassSlots); ++k) {
+        const char *a = kPassSlots[k].name;
+        const char *b = name;
+        while (*a && *a == *b) ++a, ++b;
+        if (*a == *b) return k;
+    }
+    return std::size(kPassSlots);
+}
 
 Forwarded g_forwarded;
 uint64_t g_slot_ret = 0;
 
-uint64_t on_forward(size_t slot, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+uint64_t on_forward(size_t slot, const std::array<uint64_t, 4> &ints, const std::array<uint64_t, 4> &floats) {
     if (g_forwarded.count++ == 0) {
         g_forwarded.slot = kPassSlots[slot].name;
-        g_forwarded.argc = kPassSlots[slot].argc;
-        g_forwarded.args = {a, b, c, d};
+        g_forwarded.classes = kPassSlots[slot].classes;
+        g_forwarded.args = ints;
+        g_forwarded.floats = floats;
     }
     return g_slot_ret;
 }
 
 template <size_t I>
 uint64_t pass_slot(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    return on_forward(I, a, b, c, d);
+    return on_forward(I, {a, b, c, d}, {});
+}
+
+// Slot 118 is (void*, float, int32_t): the float arrives in an XMM register, which the integer stand-in cannot read.
+void pass_118(void *self, float value, int32_t mode) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    on_forward(slot_index(kSuppressed118), {reinterpret_cast<uintptr_t>(self), static_cast<uint32_t>(mode), 0, 0},
+               {bits, 0, 0, 0});
 }
 
 template <class F>
@@ -277,6 +298,7 @@ void (*as_fn(F *f))(void) {
 template <size_t... I>
 void install_pass_slots(ol_cr_bindings_t *b, std::index_sequence<I...>) {
     (ol_cr_bindings_set_fn(b, kPassSlots[I].name, as_fn(&pass_slot<I>)), ...);
+    ol_cr_bindings_set_fn(b, kSuppressed118, as_fn(&pass_118));
 }
 
 intptr_t offset(size_t off) { return static_cast<intptr_t>(off); }

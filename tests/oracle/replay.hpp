@@ -112,7 +112,7 @@ private:
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
     uint64_t slot_return(uint64_t rec, char ret, bool *fresh) const;
-    Outcome judge_forward(const Call &c, char ret, const Packed &packed, const InvokeResult &r, uint64_t slot_ret,
+    Outcome judge_forward(const Call &c, const Proto *proto, char ret, const Packed &packed, const InvokeResult &r, uint64_t slot_ret,
                           bool fresh);
 
     const ol_cr_export_table_t *exports_;

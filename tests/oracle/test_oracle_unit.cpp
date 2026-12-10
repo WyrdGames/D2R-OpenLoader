@@ -263,7 +263,7 @@ void test_forward() {
 
     oracle::Outcome o = e.step(path_call(1, 9101, 0x20000100, 0x7000a000), nullptr);
     CHECK(o.status == oracle::kForwarded && o.detail == "game.slot.archive_open");
-    CHECK(oracle::fake_game_forwarded().count == 1 && oracle::fake_game_forwarded().argc == 1);
+    CHECK(oracle::fake_game_forwarded().count == 1 && std::string(oracle::fake_game_forwarded().classes) == "q");
     oracle::Outcome again = e.step(path_call(2, 9101, 0x20000200, 0x7000a000), nullptr);
     CHECK(again.status == oracle::kForwarded);
 
@@ -283,6 +283,60 @@ void test_forward() {
     o = e.step(path_call(6, 9104, 0x20000100, 0x7000b000), nullptr);
     CHECK(o.status == oracle::kDiffer && o.detail.find("instead of the slot's") != std::string::npos);
     CHECK(!e.opaque_handle(0x7000b000));
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+using FloatSlotFn = void (*)(void *, float, int32_t);
+FloatSlotFn g_float_slot = nullptr;
+
+void forwards_float(void *self, float value, int32_t mode) { g_float_slot(self, value, mode); }
+
+void forwards_wrong_float(void *self, float value, int32_t mode) { g_float_slot(self, value + 1.0f, mode); }
+
+void forwards_wrong_mode(void *self, float value, int32_t mode) { g_float_slot(self, value, mode + 1); }
+
+oracle::Call float_call(uint64_t seq, uint32_t ord, float value, uint64_t mode) {
+    oracle::Call c;
+    c.seq = seq;
+    c.ord = ord;
+    c.has_ret = true;
+    c.a[2] = mode;
+    c.x[1] = bits_of(value);
+    return c;
+}
+
+void test_float_slot() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_float_slot = reinterpret_cast<FloatSlotFn>(ol_cr_bindings_get_fn(b, "game.slot.suppressed_118"));
+    CHECK(g_float_slot != nullptr);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9801, "ForwardsFloat", reinterpret_cast<void (*)(void)>(&forwards_float));
+    ol_cr_export_table_register(t, 9802, "ForwardsWrongFloat", reinterpret_cast<void (*)(void)>(&forwards_wrong_float));
+    ol_cr_export_table_register(t, 9803, "ForwardsWrongMode", reinterpret_cast<void (*)(void)>(&forwards_wrong_mode));
+    std::string sigs;
+    for (int ord = 9801; ord <= 9803; ++ord)
+        sigs += std::string(sigs.empty() ? "" : ",") + "\"" + std::to_string(ord) +
+                R"J(":{"sret":false,"variadic":false,"ret":{"kind":"void"},"args":[{"kind":"ptr","type":"void *"},{"kind":"float","type":"float"},{"kind":"int","size":4,"type":"int"}]})J";
+    oracle::Protos typed;
+    CHECK(typed.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{)" + sigs + "}}", nullptr));
+    oracle::Protos none;
+
+    oracle::Engine e(t, {}, typed);
+    oracle::Outcome o = e.step(float_call(1, 9801, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kForwarded && o.detail == "game.slot.suppressed_118");
+    CHECK(std::string(oracle::fake_game_forwarded().classes) == "qfi");
+    CHECK(float_of(oracle::fake_game_forwarded().floats[0]) == 2.5f && oracle::fake_game_forwarded().args[1] == 7);
+    o = e.step(float_call(2, 9802, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("float1 core got") != std::string::npos);
+    o = e.step(float_call(3, 9803, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("arg2 core got 0x7, slot got 0x8") != std::string::npos);
+
+    oracle::Engine blind(t, {}, none);
+    o = blind.step(float_call(4, 9801, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("no prototype") != std::string::npos);
 
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(b);
@@ -551,6 +605,7 @@ int main() {
     test_hook_values();
     test_registration_misses();
     test_forward();
+    test_float_slot();
     test_fake_data();
     test_return_rules();
     test_exact_unless_pointer();

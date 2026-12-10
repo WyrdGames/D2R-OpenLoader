@@ -139,19 +139,24 @@ uint64_t Engine::slot_return(uint64_t rec, char ret, bool *fresh) const {
     return opaque_base_ + opaque_used_ * kOpaqueStride;
 }
 
-Outcome Engine::judge_forward(const Call &c, char ret, const Packed &packed, const InvokeResult &r,
+Outcome Engine::judge_forward(const Call &c, const Proto *proto, char ret, const Packed &packed, const InvokeResult &r,
                               uint64_t slot_ret, bool fresh) {
     const Forwarded &fw = fake_game_forwarded();
     std::string slot = fw.slot;
     if (slot_ret == 0 && c.rax != 0)
         return {kUnreplayable, with_context(c, "forwarded to " + slot + "; no opaque handle left for the recorded return")};
     std::string args;
-    for (int k = 0; k < fw.argc; ++k) {
-        uint64_t want = packed.ints[static_cast<size_t>(k)];
-        uint64_t got = fw.args[static_cast<size_t>(k)];
+    size_t ni = 0, nf = 0, k = 0;
+    for (const char *cls = fw.classes; *cls; ++cls, ++k) {
+        const bool is_float = *cls == 'f';
+        if (is_float && !proto) return {kUnreplayable, with_context(c, slot + " takes a float and there is no prototype to place one")};
+        const uint64_t mask = *cls == 'i' || is_float ? 0xffffffffULL : ~0ULL;
+        const uint64_t want = (is_float ? packed.floats[nf] : packed.ints[ni]) & mask;
+        const uint64_t got = (is_float ? fw.floats[nf] : fw.args[ni]) & mask;
+        (is_float ? nf : ni)++;
         if (want != got)
-            args += (args.empty() ? "" : ", ") + std::string("arg") + std::to_string(k) + " core got " + hex(want) +
-                    ", slot got " + hex(got);
+            args += (args.empty() ? "" : ", ") + std::string(is_float ? "float" : "arg") + std::to_string(k) + " core got " +
+                    hex(want) + ", slot got " + hex(got);
     }
     if (fw.count > 1) args += (args.empty() ? "" : ", ") + std::string("called ") + std::to_string(fw.count) + " times";
     if (!args.empty()) return {kForwardArgsDiffer, with_context(c, slot + ": " + args)};
@@ -305,7 +310,7 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
     if (!fake_game_fatal().empty())
         return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
-    if (fake_game_forwarded().count) return judge_forward(c, host_ret, packed, r, slot_ret, fresh);
+    if (fake_game_forwarded().count) return judge_forward(c, proto, host_ret, packed, r, slot_ret, fresh);
 
     std::string diffs = compare_ret(c, ret, r);
     for (const auto &[k, dump] : c.out) {

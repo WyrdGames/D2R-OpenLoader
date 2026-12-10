@@ -13,10 +13,12 @@ namespace oracle {
 void fake_game_install(ol_cr_bindings_t *bindings);
 
 // What the core handed to a passthrough slot during the running call; args are host values (local pointers).
+// classes lists the slot's args in order: 'q' 64-bit int, 'i' 32-bit int (args holds it zero-extended), 'f' float (floats holds its bits).
 struct Forwarded {
     const char *slot = nullptr;
-    int argc = 0;
+    const char *classes = "";
     std::array<uint64_t, 4> args{};
+    std::array<uint64_t, 4> floats{};
     int count = 0;
 };
 

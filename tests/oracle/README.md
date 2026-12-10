@@ -78,7 +78,7 @@ header marks `exec:false` are never listed as never called.
     keeps the message and returns;
   - *passthrough slots* the core only forwards to (`game.slot.casc_file_lookup`, `archive_open`,
     `archive_lookup`, `archive_open_logged`, `build_layout`, `suppressed_118`, `suppressed_119`,
-    `save_136`, `load_panel`, `load_controller_layout`, `game.fn.orig_FinalizeImGuiFrameWithPluginOverlays`). Each stand-in records the args it got and returns the running call's recorded return: a
+    `save_136`, `load_panel`, `load_controller_layout`, `game.fn.orig_FinalizeImGuiFrameWithPluginOverlays`). Each stand-in records the args it got (integers, plus the float of `suppressed_118`, which is `(void*, float, int32)`; a slot with a float needs a prototype to be judged) and returns the running call's recorded return: a
     known handle through the handle map, a pointer into the call's dumps translated, and any other
     pointer as a fresh *opaque handle* in an inaccessible range, entered in the handle map when the call
     is `forwarded`. A later call that dereferences one is `unreplayable`, not `crash`.
@@ -130,8 +130,9 @@ header marks `exec:false` are never listed as never called.
   them ordinary arguments, so they are replayed.
 - **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
   `unreplayable` without running it; it is never read as 0. Calls that cannot or must not run (forwarders,
-  missing exports, unreplayable ordinals, malformed `ret`) are judged by `Engine::preflight` before any worker
-  forks, so no later crash or binding miss can change their verdict.
+  missing exports, unreplayable ordinals, malformed `ret`) are judged by `Engine::preflight`. The forked worker
+  asks it before it calls the export and skips the call when it answers, and the checkpoint asks it again for a call
+  whose worker failed, so no crash or binding miss can change their verdict.
 
 ## Crash isolation
 
