@@ -431,6 +431,8 @@ void UiExtService::Unbind() noexcept {
     WithdrawHooks();
     DiscardHostUi();
     std::lock_guard lock(mutex_);
+    // A patch still waiting for the UI thread lost its task above: its handle goes with it.
+    std::erase_if(patches_, [](const PatchRecord& p) { return !p.committed; });
     backend_ = ol_ui_ext_backend {};
     userData_ = nullptr;
     bound_ = false;

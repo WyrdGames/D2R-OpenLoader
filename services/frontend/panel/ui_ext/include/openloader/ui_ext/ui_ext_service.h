@@ -28,6 +28,8 @@
 // queued and registerSettingsPage and registerLayoutPatch answer OL_ERR_UNAVAILABLE), queued tasks are
 // cancelled and the running one waited out, the core hooks are withdrawn and the running ones waited out,
 // and the host then drops everything it built, before the call returns.
+// A layout patch still queued for the UI thread is dropped with its task, also when another backend takes
+// over: its handle is stale (removeLayoutPatch answers OL_ERR_STALE_HANDLE) and the plugin registers again.
 // The host drops it in discardSessionUi. For a table without that slot (a structSize short of it) the core
 // removes the settings pages and patches itself, on the UI thread: a teardown from another thread posts the
 // removals there and waits up to kTeardownUiWait for them to start. If the UI thread does not get to them

@@ -2236,6 +2236,33 @@ void test_teardown_ui_thread_gone() {
     CHECK(g_host.pages.size() == 1);
 }
 
+// A patch whose commit was still queued at a rebind is gone, handle included; a committed one stays.
+void test_rebind_drops_queued_patch() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    std::vector<std::function<void()>> tasks;
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    service.SetPhase(OL_PHASE_ATTACH);
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_layout_patch committed {};
+    CHECK(service.RegisterLayoutPatch(kPluginA, &d, &committed) == OL_OK);
+    ol_layout_patch queued {};
+    std::thread([&] { CHECK(service.RegisterLayoutPatch(kPluginA, &d, &queued) == OL_OK); }).join();
+    CHECK(tasks.size() == 1 && service.PatchCount() == 2);
+
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    CHECK(service.PatchCount() == 1);
+    const int calls = g_host.setLayoutCalls;
+    for (auto& task : tasks) task();
+    CHECK(g_host.setLayoutCalls == calls);
+    CHECK(service.RemoveLayoutPatch(kPluginA, queued) == OL_ERR_STALE_HANDLE);
+    CHECK(service.RemoveLayoutPatch(kPluginA, committed) == OL_OK);
+    CHECK(service.PatchCount() == 0);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2279,6 +2306,7 @@ const Case kCases[] = {
     {"teardown_partial_slot", test_teardown_partial_slot},
     {"teardown_v1_table", test_teardown_v1_table},
     {"teardown_ui_thread_gone", test_teardown_ui_thread_gone},
+    {"rebind_drops_queued_patch", test_rebind_drops_queued_patch},
     {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
