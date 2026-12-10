@@ -1,0 +1,24 @@
+{
+    "dependencies": {
+        "particles": [],
+        "models": [],
+        "skeletons": [],
+        "animations": [],
+        "textures": [],
+        "physics": [],
+        "json": [],
+        "variantdata": [],
+        "objecteffects": [],
+        "other": []
+    },
+    "type": "UnitDefinition",
+    "name": "openloader_stash_tab_body",
+    "entities": [
+        {
+            "type": "Entity",
+            "name": "entity_root",
+            "id": 1,
+            "components": []
+        }
+    ]
+}

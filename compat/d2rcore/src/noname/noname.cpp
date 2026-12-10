@@ -1,5 +1,5 @@
 /*
- * noname.cpp — Group 15: Internal NONAME slots (149 exports).
+ * noname.cpp — Group 15: Internal NONAME slots (141 exports; 135–143 are in the stash group).
  *
  * Clean-room implementation from docs/specs/d2rcore-compat/noname.md.
  *
@@ -10,6 +10,7 @@
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "session.h"
+#include "stash_state.hpp"
 
 #include <cctype>
 #include <cstddef>
@@ -114,13 +115,6 @@ struct NonameBindings {
     uint32_t (*slot_inventory_grid)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_draw_name_icon)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
-
-    /* game.slot — unit/stash */
-    intptr_t (*slot_unit_query_a)(void*);
-    intptr_t (*slot_unit_query_b)(void*);
-    void (*slot_unit_store)(void*, intptr_t);
-    void (*slot_unit_original_138)(void*, intptr_t, intptr_t);
-    void* (*slot_save_136)(intptr_t, intptr_t, intptr_t);
 
     /* game.slot — game state */
     bool (*slot_query_1135)(void** out, void* name, const char* const* names, uint32_t count);
@@ -529,13 +523,15 @@ static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
 
 /* ── §4: Locale exports ──────────────────────────────────────────────── */
 
-// The loader's own settings writes and locale override are left out: the game's launch parameters stand as parsed.
+// The loader's locale override is left out; only add_shared_tabs is written over the parsed parameters.
 static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
     if (!g_nb.fn_parse_launch_params) {
         log_unbound("ParseLaunchParams", "game.fn.parse_launch_params");
         return 0;
     }
-    return g_nb.fn_parse_launch_params(argc, argv, params);
+    const intptr_t parsed = g_nb.fn_parse_launch_params(argc, argv, params);
+    ol::cr::stash::apply_shared_tabs(params);
+    return parsed;
 }
 
 constexpr uint32_t kLocaleNone = 0xFFFFFFFFu;
@@ -1176,76 +1172,6 @@ static uintptr_t NONAME_223(void* security, uint32_t stack_size, void* start, vo
 
 /* ── §11: Game-logic exports ─────────────────────────────────────────── */
 
-static int32_t NONAME_135(uint32_t modifier_keys) {
-    try {
-        if (modifier_keys & 0x01) return 10;
-        if (modifier_keys & 0x02) return 100;
-        return 1;
-    } catch (...) {}
-    return 1;
-}
-
-static void NONAME_138(void* unit, intptr_t a, intptr_t b) {
-    try {
-        if (g_nb.slot_unit_query_a && g_nb.slot_unit_query_b && g_nb.slot_unit_store) {
-            intptr_t va = g_nb.slot_unit_query_a(unit);
-            intptr_t vb = g_nb.slot_unit_query_b(unit);
-            g_nb.slot_unit_store(unit, va + vb);
-        }
-        if (g_nb.slot_unit_original_138)
-            g_nb.slot_unit_original_138(unit, a, b);
-    } catch (...) {}
-}
-
-static bool log_stash_proxy_pending(const char* export_name) {
-    char line[160];
-    std::snprintf(line, sizeof(line), "%s: not implemented (stash-proxy, spec pending)", export_name);
-    log_line("WARN", line);
-    return true;
-}
-
-static void NONAME_139(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(139);
-    try {
-        static const bool logged = log_stash_proxy_pending("SharedStashProxy139");
-        (void)logged; (void)a; (void)b; (void)c;
-    } catch (...) {}
-}
-
-static void NONAME_140(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(140);
-    try {
-        static const bool logged = log_stash_proxy_pending("SharedStashProxy140");
-        (void)logged; (void)a; (void)b; (void)c;
-    } catch (...) {}
-}
-
-static void NONAME_141(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(141);
-    try {
-        static const bool logged = log_stash_proxy_pending("SharedStashProxy141");
-        (void)logged; (void)a; (void)b; (void)c;
-    } catch (...) {}
-}
-
-static void NONAME_142(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(142);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
-}
-
-static void NONAME_143(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(143);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
-}
-
-static void* NONAME_136(intptr_t a, intptr_t b, intptr_t c) {
-    try {
-        if (g_nb.slot_save_136)
-            return g_nb.slot_save_136(a, b, c);
-    } catch (...) {}
-    return nullptr;
-}
-
 static void NONAME_218(void) {
     OL_CR_RECORD_PLACEHOLDER(218);
     try {} catch (...) {}
@@ -1883,13 +1809,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_draw_name_icon = get_slot<decltype(g_nb.slot_draw_name_icon)>(bindings, "game.slot.draw_name_icon");
     g_nb.slot_unit_state_1072 = get_slot<decltype(g_nb.slot_unit_state_1072)>(bindings, "game.slot.unit_state_1072");
 
-    /* game.slot — unit/stash */
-    g_nb.slot_unit_query_a = get_slot<decltype(g_nb.slot_unit_query_a)>(bindings, "game.slot.unit_query_a");
-    g_nb.slot_unit_query_b = get_slot<decltype(g_nb.slot_unit_query_b)>(bindings, "game.slot.unit_query_b");
-    g_nb.slot_unit_store = get_slot<decltype(g_nb.slot_unit_store)>(bindings, "game.slot.unit_store");
-    g_nb.slot_unit_original_138 = get_slot<decltype(g_nb.slot_unit_original_138)>(bindings, "game.slot.unit_original_138");
-    g_nb.slot_save_136 = get_slot<decltype(g_nb.slot_save_136)>(bindings, "game.slot.save_136");
-
     /* game.slot — game state */
     g_nb.slot_query_1135 = get_slot<decltype(g_nb.slot_query_1135)>(bindings, "game.slot.query_1135");
     g_nb.slot_release_1135 = get_slot<decltype(g_nb.slot_release_1135)>(bindings, "game.slot.release_1135");
@@ -2024,7 +1943,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
     g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
-    /* ── Register all 149 exports ──────────────────────────────────────── */
+    /* ── Register all 141 exports ──────────────────────────────────────── */
 
 #define REG(ord, name, fn) \
     ol_cr_export_table_register(exports, (ord), (name), \
@@ -2148,16 +2067,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(107, "AssertDialog", NONAME_107);
     REG(223, "BeginThread", NONAME_223);
 
-    /* §11 Game-logic exports (21 ordinals) */
+    /* §11 Game-logic exports (135–143 are registered by the stash group) */
     ol_cr_session_register(exports, bindings);
-    REG(135, "GetScrollStep", NONAME_135);
-    REG(136, "SaveHook136", NONAME_136);
-    REG(138, "UnitQueryStore138", NONAME_138);
-    REG(139, "SharedStashProxy139", NONAME_139);
-    REG(140, "SharedStashProxy140", NONAME_140);
-    REG(141, "SharedStashProxy141", NONAME_141);
-    REG(142, "SharedStashProxy142", NONAME_142);
-    REG(143, "SharedStashProxy143", NONAME_143);
+    ol_cr_session_set_stash_tab_reset(&ol::cr::stash::reset_tab_tracking);
     REG(184, "MemoryBudget", NONAME_184);
     REG(185, "InitBudgetRecord", NONAME_185);
     REG(218, "ReloadDataTables", NONAME_218);

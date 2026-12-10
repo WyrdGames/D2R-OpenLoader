@@ -37,7 +37,7 @@ They are read through `core.settings.aura_rules_32()` and `core.settings.bind_ru
 | `core.monpet.evaluate(bank, offset, resolvers)` | evaluates the MonPet calc expression that starts at code offset `offset`; returns a value or "failed". Fails when `offset >= code_length`. Calls `resolvers.param(id)` and `resolvers.func(id, args)`, each returning a value or "unhandled"; an unhandled term fails the evaluation. | a scripted evaluator: each offset maps to one expression of the forms `const v`, `param p`, `func f(a…)`, `add e1 e2`; anything else fails |
 | `core.encounters.applied_policy(game, monster)` | the PluginSDK `ModifierPolicy` the Encounter service recorded for a monster that received encounter tier modifiers, or none | table keyed by unit id |
 | `core.encounters.consume_pending_herald(game, missile)` | see `HitSpawnHerald` | scripted result |
-| `core.mirror.suppress_unit(unitId)`, `core.mirror.suppress_instance(key)` | add to the two shared sets of units whose mirrored instance is suppressed | recording sets |
+| `stash.note_tab_body(unitId)`, `stash.detach_entity(handle)` | the stash group's shared-stash tab state (`stash-tabs.md` §2): remember a tab body; mark an instance handle as detached (null is ignored). Direct calls into the stash group, not bindings | the stash group's own state, read back with `is_tab_body` and `is_detached` |
 | `core.debug.mod_disabled_debug()` | true while the active mod contains `data/global/.DISABLE_DEBUG` | fixed boolean |
 | `core.log.info(text)` | one `INFO` line in the core log | captured lines |
 | `core.strings.lookup(key)` | localized text for `key` in the game's `d2r` string namespace; missing keys give the game's missing-string text or an empty string | map |
@@ -345,7 +345,7 @@ Effects, with `dmg` = the component value and the threat window ending 250 frame
 
 ### 1027 `CreateMirroredUnitInstance`
 
-If `source` is non-null and in state `game.const.state_mirror_suppressed` (`game.fn.unit_has_state`): `core.mirror.suppress_unit(game.field.unit.id)`; if `game.field.unit.instance_key` is non-null, `core.mirror.suppress_instance(key)`; set `*out` to the empty result (`game.fn.mirror_result_clear(out)`) and return `out`, or null when `out` is null. The original is not called. Otherwise forward all six arguments.
+If `source` is non-null and in state `game.const.state_shared_stash` (`game.fn.unit_has_state`), it is a shared-stash tab body: `stash.note_tab_body(game.field.unit.id)`; `stash.detach_entity(game.field.unit.instance_key)`; set `*out` to the empty result (`game.fn.mirror_result_clear(out)`) and return `out`, or null when `out` is null. The original is not called. Otherwise forward all six arguments.
 
 ### 1069 `SendDebugMissileUpdateToObservers`
 
@@ -375,7 +375,7 @@ If `core.debug.mod_disabled_debug()` is false and `game.var.debug_disabled` is 0
 | `game.field.monster_data.type_flags`, `.superunique_id`, `.modifier_ids`, `.fixed_tier_set`, `.fixed_tier` | fields | monster data |
 | `game.const.monster_flag_champion`, `_superunique`, `_minion`, `_unique`, `_rank_a`, `_rank_b`, `_bind_rules`, `monster_flags_unbindable`, `monumod_aura_enchanted`, `tier_query_kind` | constants | monster flags and ids |
 | `game.const.stat_life`, `stat_max_life`, `stat_level`, `stat_threat`, `stat_aura`, `stat_bound_skill`, `stat_bound_target`, `stat_tether_kind`, `stat_tether_id`, `stat_bind_refreshes`, `stats_fixed_point`, `stat_change_kind`, `stat_change_mode` | constants | stat ids and modes |
-| `game.const.state_mirror_suppressed`, `state_bind_demon`, `state_prime_evil_threat`, `event_statlist_expire` | constants | states and events |
+| `game.const.state_shared_stash`, `state_bind_demon`, `state_prime_evil_threat`, `event_statlist_expire` | constants | states and events |
 | `game.const.statlist_kind_timed`, `statlist_kind_plain`, `statlist_attach_mode`, `statlist_flag_aura`, `game.field.statlist.source_id`, `.source_class` | constants, fields | stat lists |
 | `game.const.seed_multiplier`, `seed_increment` | constants | seed arithmetic |
 | `game.const.item_flag_chronicle_preview`, `_chronicle_excluded`, `_range_variant`, `damage_text_capacity`, `game.field.item_data.flags`, `.quality`, `.file_index`, `.item_level` | constants, fields | Chronicle items |
@@ -488,7 +488,7 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Unles
 | V-1133-2 | `FormatItemDamageWithChronicleRanges` | alt `Damage: 15 to 25` | `Damage: 10 (15) to 20 (25)` |
 | V-1133-3 | `FormatItemDamageWithChronicleRanges` | alt `Damage: 5 to 20` | unchanged |
 | V-1133-4 | `FormatItemDamageWithChronicleRanges` | item without the preview flag | original text and length |
-| V-1027-1 | `CreateMirroredUnitInstance` | source in mirror state, id 9, instance key K | ids {9} and keys {K} recorded; `out` cleared and returned; original not called |
+| V-1027-1 | `CreateMirroredUnitInstance` | source in the shared-stash state, id 9, instance key K | 9 is a tab body and K is detached; `out` cleared and returned; original not called |
 | V-1027-2 | `CreateMirroredUnitInstance` | same, `out` null | null |
 | V-1027-3 | `CreateMirroredUnitInstance` | source not in the state | original's result |
 | V-1069-1 | `SendDebugMissileUpdateToObservers` | marker false, debug flag 0 | original's result |

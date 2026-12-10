@@ -1,7 +1,7 @@
 /*
  * d2rcore_compose.h — Composite initializer for every clean-room export group.
  *
- * ol_cr_register_all() registers the exports of all fifteen groups into one
+ * ol_cr_register_all() registers the exports of all sixteen groups into one
  * export table.  The group list is exposed so callers and tests can register
  * a single group in isolation.
  *
@@ -20,9 +20,9 @@ extern "C" {
 #endif
 
 /* Number of export groups composed by ol_cr_register_all(). */
-#define OL_CR_GROUP_COUNT 15u
+#define OL_CR_GROUP_COUNT 16u
 
-/* Total exports the fifteen groups register together. */
+/* Total exports the sixteen groups register together. */
 #define OL_CR_EXPORT_TOTAL 763u
 
 typedef void (*ol_cr_group_register_fn)(ol_cr_export_table_t *exports,
@@ -35,7 +35,7 @@ typedef struct ol_cr_group_desc {
     const ol_cr_required_binding_t *required;  /* bindings the group needs, ended by a null name, or null */
 } ol_cr_group_desc_t;
 
-/* The fifteen groups in registration order; *out_count receives 15. */
+/* The sixteen groups in registration order; *out_count receives 16. */
 const ol_cr_group_desc_t *ol_cr_groups(size_t *out_count);
 
 /*
