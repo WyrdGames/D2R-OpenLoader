@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+
+#include "protos.hpp"
+#include "trace.hpp"
+
+#include "openloader/compat/d2rcore_seam.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace oracle {
+
+inline constexpr std::string_view kMatch = "match";
+inline constexpr std::string_view kDiffer = "differ";
+inline constexpr std::string_view kCrash = "crash";
+inline constexpr std::string_view kUnimplemented = "unimplemented";
+inline constexpr std::string_view kUnreplayable = "unreplayable";
+inline constexpr std::string_view kNeedsGame = "needs_game";
+inline constexpr std::string_view kNeedsGameRegistration = "needs_game_registration";
+inline constexpr std::string_view kForwarded = "forwarded";
+inline constexpr std::string_view kForwardArgsDiffer = "forward_args_differ";
+inline constexpr std::string_view kFakeAgrees = "fake_agrees";
+inline constexpr std::string_view kFakeDiffers = "fake_differs";
+
+bool pointer_like(uint64_t v);
+
+// Released per-ordinal rule applied after the signature: ret 'v' ignores rax, 'b' compares AL, 0 keeps the signature's; unreplayable says why a call cannot run.
+struct OrdinalRule {
+    uint32_t ord;
+    char ret;
+    const char *unreplayable;
+    // The known argument classes (ret is the known return class); a prototype that disagrees makes the call unreplayable.
+    const char *args = nullptr;
+};
+
+const OrdinalRule *ordinal_rule(uint32_t ord);
+
+struct Outcome {
+    Outcome(std::string_view s, std::string d, std::string miss = {})
+        : status(s), detail(std::move(d)), registration_miss(std::move(miss)) {}
+    std::string_view status;
+    std::string detail;
+    // Unbound game fields and constants the call's group looked up while registering; the verdict above stands.
+    std::string registration_miss;
+};
+
+// Raw pointer-like args passed through untranslated (no prototype), for blaming a later fault.
+struct RawPointers {
+    uint32_t mask = 0;
+    std::array<uint64_t, kArgSlots> value{};
+};
+
+// The current call's dumped game memory; earlier calls' buffers stay alive but are never looked up again.
+class Shadow {
+public:
+    uint64_t translate(uint64_t rec) const;
+    uint64_t load(const Dump &d);
+    uint64_t reserve(uint64_t p, size_t n);
+    void store(uint64_t rec, const std::vector<uint8_t> &bytes);
+    bool covers(uint64_t rec, size_t n) const;
+    void begin_call();
+
+private:
+    struct Region {
+        uint64_t base = 0;
+        size_t len = 0;
+        std::unique_ptr<uint8_t[]> buf;
+    };
+    const Region *find(uint64_t rec) const;
+    Region *make(uint64_t p, size_t n);
+    std::map<uint64_t, Region> regions_;
+    std::vector<std::unique_ptr<uint8_t[]>> retired_;
+};
+
+class Engine {
+public:
+    // forwarders maps ordinals the core forwards to a system DLL onto their target names.
+    Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders, const Protos &protos);
+    ~Engine();
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
+
+    // The verdict of a call that cannot or must not run (forwarder, no export, unreplayable ordinal, malformed ret), else nothing.
+    std::optional<Outcome> preflight(const Call &c) const;
+
+    // Replays one call; a crash inside the core ends the process (the runner isolates it).
+    Outcome step(const Call &c, RawPointers *raw);
+
+    // Ordinals whose group looked up an unbound field or constant at registration, each mapped to the names missed.
+    void set_registration_misses(std::map<uint32_t, std::string> misses) { registration_misses_ = std::move(misses); }
+    const std::string *registration_miss(uint32_t ord) const;
+
+    bool has_export(uint32_t ord) const;
+
+    // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
+    bool opaque_handle(uint64_t addr) const;
+
+private:
+    struct Prepared {
+        std::array<uint64_t, kArgSlots> args{};
+        std::array<bool, kArgSlots> in_shadow{};
+        std::string blocked;
+    };
+    Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
+    uint64_t resolve(uint64_t v);
+    void capture(const Call &c);
+    std::string compare_ptr(uint64_t rec, uint64_t ours);
+    std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
+    uint64_t slot_return(uint64_t rec, char ret, bool *fresh) const;
+    Outcome judge_forward(const Call &c, const Proto *proto, char ret, const Packed &packed, const InvokeResult &r, uint64_t slot_ret,
+                          bool fresh);
+
+    const ol_cr_export_table_t *exports_;
+    std::map<uint32_t, std::string> forwarders_;
+    std::map<uint32_t, std::string> registration_misses_;
+    const Protos &protos_;
+    Shadow shadow_;
+    std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
+    std::unordered_map<uint64_t, uint64_t> ours_to_rec_;
+    uint64_t opaque_base_ = 0;
+    size_t opaque_used_ = 0;
+};
+
+std::string hex(uint64_t v);
+
+// Prefixes detail with "reentrant depth D in seq P" for a nested call.
+std::string with_context(const Call &c, std::string detail);
+
+} // namespace oracle

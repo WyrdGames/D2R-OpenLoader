@@ -1,0 +1,640 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "binding_hook.hpp"
+#include "fake_game.hpp"
+#include "json.hpp"
+#include "protos.hpp"
+#include "replay.hpp"
+#include "runner.hpp"
+#include "trace.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" const char *__asan_default_options() { return "detect_leaks=0"; }
+#endif
+
+namespace {
+
+int g_failed = 0;
+int g_run = 0;
+
+#define CHECK(expr)                                                                \
+    do {                                                                           \
+        ++g_run;                                                                   \
+        if (!(expr)) {                                                             \
+            ++g_failed;                                                            \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr);   \
+        }                                                                          \
+    } while (0)
+
+uint64_t bits_of(float f) {
+    uint32_t b;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+float float_of(uint64_t v) {
+    uint32_t b = static_cast<uint32_t>(v);
+    float f;
+    std::memcpy(&f, &b, sizeof f);
+    return f;
+}
+
+int64_t ptr_float(void *p, float f) { return static_cast<int64_t>(reinterpret_cast<uintptr_t>(p)) + static_cast<int64_t>(f * 10.0f); }
+
+float int_int_float(int32_t a, int32_t b, float c) { return static_cast<float>(a - b) * c; }
+
+uint64_t twelve(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
+                uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11) {
+    return a0 + 2 * a1 + 3 * a2 + 4 * a3 + 5 * a4 + 6 * a5 + 7 * a6 + 8 * a7 + 9 * a8 + 10 * a9 + 11 * a10 + 12 * a11;
+}
+
+void test_json() {
+    std::string err;
+    auto v = oracle::json::parse(R"({"k":"call","n":-5,"s":"a\"bé","arr":[1,2.5,true,null],"o":{}})", &err);
+    CHECK(v.has_value());
+    CHECK(v->get("k")->str == "call");
+    CHECK(v->get("n")->is_int() && v->get("n")->i == -5);
+    CHECK(v->get("s")->str == "a\"b\xc3\xa9");
+    CHECK(v->get("arr")->arr.size() == 4 && !v->get("arr")->arr[1].is_int());
+    CHECK(!oracle::json::parse("{\"a\":1,}", &err).has_value());
+    CHECK(!oracle::json::parse("{\"a\":1} x", &err).has_value());
+    std::string out;
+    oracle::json::append_string(out, "q\"\n\x01");
+    CHECK(out == "\"q\\\"\\n\\u0001\"");
+}
+
+void test_protos() {
+    std::string why;
+    oracle::Protos builtin = oracle::Protos::builtin();
+    CHECK(builtin.find(1003) && builtin.find(1003)->ret == 'b');
+    CHECK(builtin.find(1) == nullptr);
+    for (uint32_t ord : {1003u, 1005u, 1085u, 1169u, 1229u, 1259u, 1355u, 2073u, 2074u})
+        CHECK(builtin.find(ord) && oracle::proto_valid(*builtin.find(ord), &why));
+
+    oracle::Protos t;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "10":{"name":"A","sret":false,"variadic":false,"ret":{"kind":"int","size":2,"type":"int16_t"},
+            "args":[{"kind":"ptr","type":"void *","const":false},{"kind":"float","type":"float"},
+                    {"kind":"float","type":"double"},{"kind":"int","size":1,"type":"bool"},
+                    {"kind":"fixed","size":8,"dump":8,"type":"T *","const":true},
+                    {"kind":"cstr","type":"char *","const":true,"elem":1,"max":256},
+                    {"kind":"fnptr","type":"void (*)(void)","const":false}]},
+      "11":{"sret":true,"variadic":false,"ret":{"kind":"byref","type":"S"},
+            "args":[{"kind":"int","size":4,"type":"int"},{"kind":"byref","type":"S"}]},
+      "12":{"sret":false,"variadic":false,"ret":{"kind":"wstr","type":"wchar_t *","elem":2,"max":512},"args":[]}}})J";
+    CHECK(t.load_sigtable_text(table, &why));
+    CHECK(t.size() == 3);
+    CHECK(t.find(10) && t.find(10)->args == "pfdbppp" && t.find(10)->ret == 'h');
+    CHECK(t.find(11) && t.find(11)->args == "pir" && t.find(11)->ret == 'p');
+    CHECK(t.find(12) && t.find(12)->args.empty() && t.find(12)->ret == 'p');
+    CHECK(t.find(1003) == nullptr);
+
+    oracle::Protos bad;
+    CHECK(!bad.load_sigtable_text(R"({"v":2,"abi":"win64","ordinals":{}})", &why));
+    CHECK(!bad.load_sigtable_text(R"({"v":1,"abi":"sysv","ordinals":{}})", &why));
+    CHECK(!bad.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{"1":{"args":[{"kind":"int","size":3}],"ret":{"kind":"void"}}}})", &why));
+    CHECK(why.find("ordinal 1") != std::string::npos);
+    CHECK(!bad.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{"1":{"args":[],"ret":{"kind":"blob"}}}})", &why));
+}
+
+void test_invoke() {
+    std::array<uint64_t, oracle::kArgSlots> a{};
+    std::array<uint64_t, 4> x{};
+
+    oracle::Proto pf{"pf", 'q'};
+    a[0] = 1000;
+    x[1] = bits_of(2.5f);
+    auto r = oracle::invoke(reinterpret_cast<void *>(&ptr_float), oracle::pack_args(&pf, a, x), pf.ret);
+    CHECK(r.rax == 1025);
+
+    oracle::Proto iif{"iif", 'f'};
+    a = {};
+    x = {};
+    a[0] = 0xdead000000000007ULL;
+    a[1] = 3;
+    x[2] = bits_of(1.5f);
+    r = oracle::invoke(reinterpret_cast<void *>(&int_int_float), oracle::pack_args(&iif, a, x), iif.ret);
+    CHECK(float_of(r.x0) == 6.0f);
+
+    for (size_t k = 0; k < a.size(); ++k) a[k] = k + 1;
+    r = oracle::invoke(reinterpret_cast<void *>(&twelve), oracle::pack_args(nullptr, a, x), 'q');
+    CHECK(r.rax == 650);
+}
+
+void test_shadow() {
+    oracle::Shadow s;
+    oracle::Dump d{0x5000, {1, 2, 3, 4}};
+    uint64_t local = s.load(d);
+    CHECK(local != 0);
+    CHECK(s.translate(0x5002) == local + 2);
+    CHECK(s.translate(0x5004) == 0);
+    CHECK(s.covers(0x5000, 4) && !s.covers(0x5002, 4));
+    CHECK(s.load(oracle::Dump{0x5000, {9, 9}}) == local);
+    CHECK(reinterpret_cast<uint8_t *>(local)[0] == 9 && reinterpret_cast<uint8_t *>(local)[2] == 3);
+    uint64_t grown = s.reserve(0x5000, 128);
+    CHECK(grown != local && s.covers(0x5000, 128));
+    s.begin_call();
+    CHECK(s.translate(0x5002) == 0 && !s.covers(0x5000, 4));
+    CHECK(reinterpret_cast<uint8_t *>(local)[2] == 3);
+    CHECK(oracle::pointer_like(0x10000) && !oracle::pointer_like(0xffff) && !oracle::pointer_like(0xffffffffffffffffULL));
+}
+
+void test_hook() {
+    CHECK(oracle::hook::install());
+    static oracle::hook::Sink sink{};
+    oracle::hook::set_sink(&sink);
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    void *fn = ol_cr_bindings_get_fn(b, "game.fn.unit_probe");
+    CHECK(oracle::hook::active());
+    CHECK(fn != nullptr);
+    CHECK(ol_cr_bindings_get_fn(b, "core.fn.unit_probe") != nullptr);
+    CHECK(ol_cr_bindings_get_fn(b, "other.fn.unit_probe") == nullptr);
+    void *var = ol_cr_bindings_get_var(b, "game.var.unit_probe");
+    CHECK(var != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(var) + 8), "game.var.unit_probe") == 0);
+    CHECK(sink.len == 0);
+    sink.in_call = 1;
+    CHECK(reinterpret_cast<uint64_t (*)()>(fn)() == 0);
+    reinterpret_cast<uint64_t (*)()>(fn)();
+    ol_cr_binding_kind_t kind{};
+    ol_cr_binding_value_t value{};
+    CHECK(ol_cr_bindings_get(b, "game.slot.unit_probe", &kind, &value) && kind == OL_CR_BIND_FN && value.fn);
+    oracle::hook::note("game.var.unit_probe");
+    sink.in_call = 0;
+    CHECK(std::string(sink.names, sink.len) == "game.fn.unit_probe, game.slot.unit_probe, game.var.unit_probe");
+    ol_cr_bindings_destroy(b);
+}
+
+void test_hook_values() {
+    static oracle::hook::Sink sink{};
+    oracle::hook::set_sink(&sink);
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    ol_cr_bindings_set_field(b, "game.field.unit_zero", 0);
+    ol_cr_bindings_set_field(b, "game.field.unit_set", 24);
+    ol_cr_bindings_set_const(b, "game.const.unit_set", 7);
+    sink.len = 0;
+    sink.in_call = 1;
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_set") == 24);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_zero") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_set") == 7);
+    CHECK(sink.len == 0);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_absent") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_absent") == 0);
+    CHECK(ol_cr_bindings_get_field(b, "game.const.unit_set") == 0);
+    CHECK(ol_cr_bindings_get_field(b, "other.field.unit_absent") == 0);
+    sink.in_call = 0;
+    CHECK(std::string(sink.names, sink.len) ==
+          "game.field.unit_absent, game.const.unit_absent, game.const.unit_set");
+    ol_cr_bindings_destroy(b);
+}
+
+void test_registration_misses() {
+    static oracle::hook::Sink sink{};
+    oracle::hook::set_sink(&sink);
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    ol_cr_bindings_set_const(b, "game.const.unit_reg_set", 3);
+    sink.in_call = 0;
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_before") == 0);
+    oracle::hook::begin_registration();
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_reg_set") == 3);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_reg_absent") == 0);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_reg_absent") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_reg_absent") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "other.const.unit_reg_absent") == 0);
+    CHECK(oracle::hook::end_registration() == "game.const.unit_reg_absent, game.field.unit_reg_absent");
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_after") == 0);
+    CHECK(oracle::hook::end_registration().empty());
+    CHECK(sink.len == 0);
+    ol_cr_bindings_destroy(b);
+}
+
+using OpenFn = void *(*)(const char *);
+OpenFn g_open_slot = nullptr;
+
+void *forwards_unchanged(const char *path) { return g_open_slot(path); }
+
+void *forwards_shifted(const char *path) { return g_open_slot(path + 1); }
+
+void *forwards_twice(const char *path) {
+    g_open_slot(path);
+    return g_open_slot(path);
+}
+
+void *drops_return(const char *path) {
+    g_open_slot(path);
+    return nullptr;
+}
+
+oracle::Call path_call(uint64_t seq, uint32_t ord, uint64_t path, uint64_t rax) {
+    oracle::Call c;
+    c.seq = seq;
+    c.ord = ord;
+    c.a[0] = path;
+    c.in[0] = oracle::Dump{path, {'a', '.', 'd', 0}};
+    c.has_ret = true;
+    c.rax = rax;
+    return c;
+}
+
+void test_forward() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_open_slot = reinterpret_cast<OpenFn>(ol_cr_bindings_get_fn(b, "game.slot.archive_open"));
+    CHECK(g_open_slot != nullptr);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9101, "ForwardsUnchanged", reinterpret_cast<void (*)(void)>(&forwards_unchanged));
+    ol_cr_export_table_register(t, 9102, "ForwardsShifted", reinterpret_cast<void (*)(void)>(&forwards_shifted));
+    ol_cr_export_table_register(t, 9103, "ForwardsTwice", reinterpret_cast<void (*)(void)>(&forwards_twice));
+    ol_cr_export_table_register(t, 9104, "DropsReturn", reinterpret_cast<void (*)(void)>(&drops_return));
+    oracle::Protos protos;
+    CHECK(protos.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "9101":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]},
+      "9102":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]},
+      "9103":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]},
+      "9104":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[{"kind":"cstr","type":"char *","elem":1,"max":256}]}}})",
+                                    nullptr));
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome o = e.step(path_call(1, 9101, 0x20000100, 0x7000a000), nullptr);
+    CHECK(o.status == oracle::kForwarded && o.detail == "game.slot.archive_open");
+    CHECK(oracle::fake_game_forwarded().count == 1 && std::string(oracle::fake_game_forwarded().classes) == "q");
+    oracle::Outcome again = e.step(path_call(2, 9101, 0x20000200, 0x7000a000), nullptr);
+    CHECK(again.status == oracle::kForwarded);
+
+    oracle::Call takes_handle;
+    takes_handle.seq = 3;
+    takes_handle.ord = 9101;
+    takes_handle.a[0] = 0x7000a000;
+    takes_handle.has_ret = true;
+    oracle::Outcome passed = e.step(takes_handle, nullptr);
+    CHECK(passed.status == oracle::kForwarded);
+    CHECK(e.opaque_handle(oracle::fake_game_forwarded().args[0]));
+
+    o = e.step(path_call(4, 9102, 0x20000100, 0x0), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("arg0 core got") != std::string::npos);
+    o = e.step(path_call(5, 9103, 0x20000100, 0x0), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("called 2 times") != std::string::npos);
+    o = e.step(path_call(6, 9104, 0x20000100, 0x7000b000), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("instead of the slot's") != std::string::npos);
+    CHECK(!e.opaque_handle(0x7000b000));
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+using FloatSlotFn = void (*)(void *, float, int32_t);
+FloatSlotFn g_float_slot = nullptr;
+
+void forwards_float(void *self, float value, int32_t mode) { g_float_slot(self, value, mode); }
+
+void forwards_wrong_float(void *self, float value, int32_t mode) { g_float_slot(self, value + 1.0f, mode); }
+
+void forwards_wrong_mode(void *self, float value, int32_t mode) { g_float_slot(self, value, mode + 1); }
+
+oracle::Call float_call(uint64_t seq, uint32_t ord, float value, uint64_t mode) {
+    oracle::Call c;
+    c.seq = seq;
+    c.ord = ord;
+    c.has_ret = true;
+    c.a[2] = mode;
+    c.x[1] = bits_of(value);
+    return c;
+}
+
+void test_float_slot() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_float_slot = reinterpret_cast<FloatSlotFn>(ol_cr_bindings_get_fn(b, "game.slot.suppressed_118"));
+    CHECK(g_float_slot != nullptr);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9801, "ForwardsFloat", reinterpret_cast<void (*)(void)>(&forwards_float));
+    ol_cr_export_table_register(t, 9802, "ForwardsWrongFloat", reinterpret_cast<void (*)(void)>(&forwards_wrong_float));
+    ol_cr_export_table_register(t, 9803, "ForwardsWrongMode", reinterpret_cast<void (*)(void)>(&forwards_wrong_mode));
+    std::string sigs;
+    for (int ord = 9801; ord <= 9803; ++ord)
+        sigs += std::string(sigs.empty() ? "" : ",") + "\"" + std::to_string(ord) +
+                R"J(":{"sret":false,"variadic":false,"ret":{"kind":"void"},"args":[{"kind":"ptr","type":"void *"},{"kind":"float","type":"float"},{"kind":"int","size":4,"type":"int"}]})J";
+    oracle::Protos typed;
+    CHECK(typed.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{)" + sigs + "}}", nullptr));
+    oracle::Protos none;
+
+    oracle::Engine e(t, {}, typed);
+    oracle::Outcome o = e.step(float_call(1, 9801, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kForwarded && o.detail == "game.slot.suppressed_118");
+    CHECK(std::string(oracle::fake_game_forwarded().classes) == "qfi");
+    CHECK(float_of(oracle::fake_game_forwarded().floats[0]) == 2.5f && oracle::fake_game_forwarded().args[1] == 7);
+    o = e.step(float_call(2, 9802, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("float1 core got") != std::string::npos);
+    o = e.step(float_call(3, 9803, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("arg2 core got 0x7, slot got 0x8") != std::string::npos);
+
+    ol_cr_export_table_register(t, 118, "ForwardsKnownFloatSlot", reinterpret_cast<void (*)(void)>(&forwards_float));
+    oracle::Protos stale;
+    CHECK(stale.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{"118":{"sret":false,"variadic":false,"ret":{"kind":"void"},"args":[{"kind":"int","size":8},{"kind":"int","size":8},{"kind":"int","size":4}]}}})J",
+        nullptr));
+    oracle::Protos right;
+    CHECK(right.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{"118":{"sret":false,"variadic":false,"ret":{"kind":"void"},"args":[{"kind":"ptr"},{"kind":"float","type":"float"},{"kind":"int","size":4}]}}})J",
+        nullptr));
+    oracle::Call known118 = float_call(5, 118, 1.25f, 3);
+    oracle::Engine stale_engine(t, {}, stale);
+    o = stale_engine.step(known118, nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("prototype mismatch") != std::string::npos);
+    CHECK(stale_engine.preflight(known118).has_value());
+    oracle::Engine right_engine(t, {}, right);
+    o = right_engine.step(known118, nullptr);
+    CHECK(o.status == oracle::kForwarded);
+    CHECK(float_of(oracle::fake_game_forwarded().floats[0]) == 1.25f && oracle::fake_game_forwarded().args[1] == 3);
+    oracle::Engine unknown_engine(t, {}, none);
+    o = unknown_engine.step(known118, nullptr);
+    CHECK(o.status == oracle::kForwarded);
+
+    oracle::Engine blind(t, {}, none);
+    o = blind.step(float_call(4, 9801, 2.5f, 7), nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("no prototype") != std::string::npos);
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+using LanguageFn = int (*)();
+using FatalFn = void (*)(const char *);
+LanguageFn g_language = nullptr;
+FatalFn g_fatal = nullptr;
+const ol_cr_bindings_t *g_fake_bindings = nullptr;
+
+uint64_t returns_language() { return static_cast<uint64_t>(g_language()); }
+
+uint64_t reads_session() { return ol_cr_bindings_get_var(g_fake_bindings, "game.var.client_session") ? 1 : 0; }
+
+uint64_t raises_fatal() {
+    g_fatal("unit fatal");
+    return 0;
+}
+
+oracle::Call plain_call(uint64_t seq, uint32_t ord, uint64_t rax) {
+    oracle::Call c;
+    c.seq = seq;
+    c.ord = ord;
+    c.has_ret = true;
+    c.rax = rax;
+    return c;
+}
+
+void test_fake_data() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_fake_bindings = b;
+    g_language = reinterpret_cast<LanguageFn>(ol_cr_bindings_get_fn(b, "game.fn.get_language"));
+    g_fatal = reinterpret_cast<FatalFn>(ol_cr_bindings_get_fn(b, "game.fn.fatal_error"));
+    CHECK(g_language && g_fatal);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9201, "ReturnsLanguage", reinterpret_cast<void (*)(void)>(&returns_language));
+    ol_cr_export_table_register(t, 9202, "ReadsSession", reinterpret_cast<void (*)(void)>(&reads_session));
+    ol_cr_export_table_register(t, 9203, "RaisesFatal", reinterpret_cast<void (*)(void)>(&raises_fatal));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome o = e.step(plain_call(1, 9201, 0), nullptr);
+    CHECK(o.status == oracle::kFakeAgrees && o.detail == "fake data: game.fn.get_language");
+    o = e.step(plain_call(2, 9201, 7), nullptr);
+    CHECK(o.status == oracle::kFakeDiffers && o.detail.find("rax: want 0x7 got 0x0") != std::string::npos);
+    o = e.step(plain_call(3, 9202, 1), nullptr);
+    CHECK(o.status == oracle::kFakeAgrees && o.detail == "fake data: game.var.client_session");
+    o = e.step(plain_call(4, 9203, 0), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("fatal_error(\"unit fatal\")") != std::string::npos);
+    o = e.step(plain_call(5, 9202, 1), nullptr);
+    CHECK(oracle::fake_game_fatal().empty());
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+uint64_t dirty_one() { return 0x1; }
+
+uint64_t returns_zero() { return 0; }
+
+uint64_t returns_all_ones() { return 0xffffffffULL; }
+
+uint64_t returns_seven() { return 7; }
+
+uint64_t returns_local_object() { return 0x20000; }
+
+int g_gate_runs = 0;
+
+uint64_t counts_runs() {
+    ++g_gate_runs;
+    return 0;
+}
+
+void test_return_rules() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 132, "ApplyLocale", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 1200, "BoolResult", reinterpret_cast<void (*)(void)>(&dirty_one));
+    oracle::Protos none;
+    oracle::Protos typed;
+    CHECK(typed.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "132":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},"args":[{"kind":"int","size":4,"type":"int"}]},
+      "1200":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"uint32_t"},"args":[{"kind":"int","size":1,"type":"bool"}]}}})",
+                                   nullptr));
+    for (const oracle::Protos *protos : {&none, &typed}) {
+        oracle::Engine e(t, {}, *protos);
+        CHECK(e.step(plain_call(1, 1200, 0x101), nullptr).status == oracle::kMatch);
+        CHECK(e.step(plain_call(2, 1200, 0xffffff01), nullptr).status == oracle::kMatch);
+        oracle::Outcome o = e.step(plain_call(3, 1200, 0x0), nullptr);
+        CHECK(o.status == oracle::kDiffer && o.detail.find("ret8: want 0x0 got 0x1") != std::string::npos);
+        CHECK(e.step(plain_call(4, 1200, 0x100), nullptr).status == oracle::kDiffer);
+        CHECK(e.step(plain_call(5, 132, 0xffffffffULL), nullptr).status == oracle::kMatch);
+        CHECK(e.step(plain_call(6, 132, 0x5), nullptr).status == oracle::kMatch);
+    }
+    ol_cr_export_table_destroy(t);
+}
+
+void test_exact_unless_pointer() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9301, "AllOnes", reinterpret_cast<void (*)(void)>(&returns_all_ones));
+    ol_cr_export_table_register(t, 9302, "Seven", reinterpret_cast<void (*)(void)>(&returns_seven));
+    ol_cr_export_table_register(t, 9303, "LocalObject", reinterpret_cast<void (*)(void)>(&returns_local_object));
+    oracle::Protos protos;
+    CHECK(protos.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "9302":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[]},
+      "9303":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[]}}})",
+                                    nullptr));
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome o = e.step(plain_call(1, 9301, 0x10001), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("rax: want 0x10001 got 0xffffffff") != std::string::npos);
+    CHECK(e.step(plain_call(2, 9301, 0xffffffffULL), nullptr).status == oracle::kMatch);
+    CHECK(e.step(plain_call(3, 9301, 0x10001), nullptr).status == oracle::kDiffer);
+
+    CHECK(e.step(plain_call(4, 9302, 5), nullptr).status == oracle::kDiffer);
+    CHECK(e.step(plain_call(5, 9302, 7), nullptr).status == oracle::kMatch);
+    CHECK(e.step(plain_call(6, 9303, 0x10001), nullptr).status == oracle::kMatch);
+    CHECK(e.step(plain_call(7, 9303, 0x10002), nullptr).status == oracle::kDiffer);
+    ol_cr_export_table_destroy(t);
+}
+
+void test_unreplayable_ordinal() {
+    struct Case {
+        uint32_t ord;
+        const char *reason;
+    };
+    const Case cases[] = {{1047, "RSI"}, {1051, "RBP"}, {1052, "RDI"}, {1064, "register-forwarded"},
+                          {1065, "register-forwarded"}, {1072, "register-forwarded"}, {1073, "register-derived"},
+                          {1208, "writer via caller stack; return unused"},
+                          {1210, "stack frame"}, {1344, "RSI"}};
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    for (const Case &c : cases)
+        ol_cr_export_table_register(t, c.ord, "RegisterInput", reinterpret_cast<void (*)(void)>(&counts_runs));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+    g_gate_runs = 0;
+    uint64_t seq = 0;
+    for (const Case &c : cases) {
+        oracle::Outcome o = e.step(plain_call(++seq, c.ord, 1), nullptr);
+        CHECK(o.status == oracle::kUnreplayable && o.detail.find(c.reason) != std::string::npos);
+        CHECK(e.preflight(plain_call(++seq, c.ord, 1)).has_value());
+    }
+    CHECK(g_gate_runs == 0);
+    CHECK(e.step(plain_call(++seq, 1211, 0), nullptr).status == oracle::kUnimplemented);
+    ol_cr_export_table_destroy(t);
+}
+
+void test_malformed_registers() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_unit_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    {
+        std::ofstream f(dir / "trace.jsonl");
+        const char *regs = R"("a":["0x0","0x0","0x0","0x0"],"s":[],"x":[])";
+        auto call = [&](int seq) {
+            f << R"({"k":"call","seq":)" << seq << R"(,"tid":1,"depth":0,"ord":9401,"t":)" << seq << "," << regs << "}\n";
+        };
+        call(1);
+        f << R"({"k":"ret","seq":1,"rax":"0xzz","x0":"0x0"})" "\n";
+        call(2);
+        f << R"({"k":"ret","seq":2,"x0":"0x0"})" "\n";
+        call(3);
+        f << R"({"k":"ret","seq":3,"rax":"0x0","x0":"bad"})" "\n";
+        call(4);
+        f << R"({"k":"ret","seq":4,"rax":"0x0","x0":"0x0"})" "\n";
+    }
+    oracle::TracePaths paths;
+    oracle::Trace trace;
+    std::string error;
+    CHECK(oracle::resolve_paths(dir.string(), &paths, &error) && oracle::load_trace(paths, &trace, &error));
+    CHECK(trace.calls.size() == 4);
+    if (trace.calls.size() == 4) {
+        CHECK(!trace.calls[0].ret_error.empty() && !trace.calls[1].ret_error.empty() && !trace.calls[2].ret_error.empty());
+        CHECK(trace.calls[3].ret_error.empty());
+        ol_cr_export_table_t *t = ol_cr_export_table_create();
+        ol_cr_export_table_register(t, 9401, "CountsRuns", reinterpret_cast<void (*)(void)>(&counts_runs));
+        oracle::Protos protos;
+        oracle::Engine e(t, {}, protos);
+        g_gate_runs = 0;
+        for (size_t k = 0; k < 3; ++k) {
+            CHECK(e.preflight(trace.calls[k]).has_value());
+            oracle::Outcome o = e.step(trace.calls[k], nullptr);
+            CHECK(o.status == oracle::kUnreplayable && o.detail.find("ret record has a missing or malformed") != std::string::npos);
+        }
+        CHECK(g_gate_runs == 0);
+        CHECK(!e.preflight(trace.calls[3]).has_value());
+        CHECK(e.step(trace.calls[3], nullptr).status == oracle::kMatch);
+        CHECK(g_gate_runs == 1);
+        ol_cr_export_table_destroy(t);
+    }
+    fs::remove_all(dir);
+}
+
+uint64_t faults_when_run() {
+    std::abort();
+}
+
+std::string read_all(const std::string &path) {
+    std::ifstream f(path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+void test_runner_verdicts() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_run_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9501, "ReturnsZero", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 9502, "AbortsWhenRun", reinterpret_cast<void (*)(void)>(&faults_when_run));
+    ol_cr_export_table_register(t, 9503, "ReturnsOne", reinterpret_cast<void (*)(void)>(&dirty_one));
+    ol_cr_export_table_register(t, 9504, "ReturnsZeroOutsideTheGroup", reinterpret_cast<void (*)(void)>(&returns_zero));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+    e.set_registration_misses({{9501, "game.const.unit_a"}, {9502, "game.const.unit_a"}, {9503, "game.const.unit_a"}});
+
+    oracle::Trace trace;
+    trace.calls.push_back(plain_call(1, 9501, 0));
+    trace.calls.push_back(plain_call(2, 9503, 0));
+    oracle::Call bad = plain_call(3, 9502, 0);
+    bad.ret_error = "ret record has a missing or malformed rax";
+    trace.calls.push_back(bad);
+    trace.calls.push_back(plain_call(4, 9502, 0));
+    oracle::Call missing_export = plain_call(5, 9599, 0);
+    trace.calls.push_back(missing_export);
+    trace.calls.push_back(plain_call(6, 9504, 0));
+    for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
+
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    opt.batch = 2;
+    std::string error;
+    CHECK(oracle::run_isolated(trace, e, opt, &error));
+    std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    CHECK(line_of(1).find("\"status\":\"needs_game_registration\"") != std::string::npos);
+    CHECK(line_of(1).find("game.const.unit_a (then match") != std::string::npos);
+    CHECK(line_of(1).find("\"registration_miss\":\"game.const.unit_a\"") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"differ\"") != std::string::npos);
+    CHECK(line_of(2).find("\"registration_miss\":\"game.const.unit_a\"") != std::string::npos);
+    CHECK(line_of(3).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(3).find("registration_miss") == std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"crash\"") != std::string::npos);
+    CHECK(line_of(4).find("\"registration_miss\":\"game.const.unit_a\"") != std::string::npos);
+    CHECK(line_of(6).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(6).find("registration_miss") == std::string::npos);
+    CHECK(line_of(5).find("\"status\":\"unimplemented\"") != std::string::npos);
+    ol_cr_export_table_destroy(t);
+    fs::remove_all(dir);
+}
+
+} // namespace
+
+int main() {
+    test_json();
+    test_protos();
+    test_invoke();
+    test_shadow();
+    test_hook();
+    test_hook_values();
+    test_registration_misses();
+    test_forward();
+    test_float_slot();
+    test_fake_data();
+    test_return_rules();
+    test_exact_unless_pointer();
+    test_unreplayable_ordinal();
+    test_malformed_registers();
+    test_runner_verdicts();
+    std::printf("%d checks, %d failed\n", g_run, g_failed);
+    return g_failed ? 1 : 0;
+}
