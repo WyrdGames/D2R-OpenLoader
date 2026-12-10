@@ -324,7 +324,7 @@ Arguments forwarded unchanged to `game.fn.item_build_compared_tooltip`; returns 
 
 `void UpdateInventoryItemControllerLegend(Widget* widget)`.
 
-1. Call original with `widget`; `item = game.fn.ui_hovered_item(widget)`.
+1. Call original with `widget`; `item = game.fn.ui_hovered_item(widget, null)`. The second parameter of `ui_hovered_item` is an optional out pointer for the hovered grid cell; the function writes through it whenever it is non-null, so it must be passed explicitly.
 2. Stop unless `ItemStatRanges` is on.
 3. Continue only when `item` is identified, `AnalyseRanges(item)` is true, and `InputSource()` is Controller.
 4. `legend = game.fn.ui_controller_legend()`; stop if null. `t = Localize("d2rloader:D2RLoaderControllerPromptItemRanges")`; stop if empty. `controller = game.fn.input_current_controller()`; stop if null. `glyph = game.fn.input_button_glyph(controller, game.const.button_right_trigger)`; stop if 0.

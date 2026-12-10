@@ -272,6 +272,8 @@ struct TS {
     const char* msg_target = nullptr;
     const char* msg_arg = nullptr;
     void*   hovered_item_ret = nullptr;
+    void*   hovered_widget = nullptr;
+    void*   hovered_cell_out = this;
     void*   controller_legend_ret = nullptr;
     void*   controller_ret = nullptr;
     int32_t button_glyph_ret = 0;
@@ -460,7 +462,11 @@ static void fake_msg_init(void*) {}
 static void fake_msg_target(void*, const char* t) { ts.msg_target = t; }
 static void fake_msg_arg(void*, const char* a) { ts.msg_arg = a; }
 static void fake_msg_post(void*) { ts.msg_count++; }
-static void* fake_hovered_item(void*) { return ts.hovered_item_ret; }
+static void* fake_hovered_item(void* widget, void* cellOut) {
+    ts.hovered_widget = widget;
+    ts.hovered_cell_out = cellOut;
+    return ts.hovered_item_ret;
+}
 static void* fake_controller_legend() { return ts.controller_legend_ret; }
 static void* fake_current_controller() { return ts.controller_ret; }
 static int32_t fake_button_glyph(void*, intptr_t) { return ts.button_glyph_ret; }
@@ -1745,6 +1751,8 @@ static void V59() {
     int dummy;
     EX<void(void*)>(1102)(&dummy);
     CR_CHECK(ts.orig_called);
+    CR_CHECK(ts.hovered_widget == &dummy);
+    CR_CHECK(ts.hovered_cell_out == nullptr);
     CR_CHECK(!ts.legend_added);
 }
 
