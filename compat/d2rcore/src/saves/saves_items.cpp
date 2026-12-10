@@ -205,7 +205,7 @@ static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
 static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave) {
     auto orig = original<int32_t(void*, void*, void*, int32_t)>("game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
-    bool wide = (forSave != 0 && outer) ? outer->wide : true;
+    bool wide = (forSave != 0 && outer) ? outer->wide : wide_write_available();
     CtxScope scope(tls().write, wide, forSave != 0);
     void* savedItem = tls().writeItem;
     tls().writeItem = item;
@@ -236,8 +236,11 @@ public:
     PageLoadScope& operator=(const PageLoadScope&) = delete;
 
     int32_t finish(int32_t result) {
-        if (token_ && g().page_load_end && !g().page_load_end(token_, result == 0) && result == 0)
+        if (token_ && g().page_load_end && !g().page_load_end(token_, result == 0) && result == 0) {
+            log_line(kError, "Character item-list load failed because its custom player inventory "
+                             "could not be restored safely.");
             return 1;
+        }
         return result;
     }
 
@@ -252,7 +255,7 @@ private:
 /* 1043 */
 static int32_t ReadItemsByVersion(void* game, void* player, void* a3, uint32_t version,
                                   uint32_t a5, uint32_t a6, uint32_t* outCount) {
-    if (!version_accepted(version, settings().extended)) {
+    if (!version_accepted(version, settings().extendedRead)) {
         if (outCount) *outCount = 0;
         return 1;
     }

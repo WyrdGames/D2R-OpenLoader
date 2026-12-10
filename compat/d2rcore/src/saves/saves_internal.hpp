@@ -39,6 +39,8 @@ inline constexpr size_t kD2sNameOffset = 0x12B;
 inline constexpr size_t kD2sNameMax = 61;
 inline constexpr uint32_t kStashPageHeaderBytes = 0x40;
 inline constexpr uint8_t kStashKindMax = 2;
+inline constexpr uint32_t kStashHeaderFormatMax = 2;
+inline constexpr uint32_t kStashGoldMax = 0x7FFFFFFFu;
 inline constexpr int kResultBadSave = 9;
 inline constexpr int kResultItemRejected = 12;
 inline constexpr int kResultStatsFailed = 18;
@@ -129,7 +131,7 @@ inline constexpr uint32_t kChronicleMagic = 0xC0EAEDC0u;
 inline constexpr uint16_t kChronicleVersion = 1;
 inline constexpr uint32_t kChronicleHeaderBytes = 20;
 inline constexpr uint32_t kChronicleRecordBytes = 10;
-inline constexpr uint16_t kChronicleZeroTag = 0x6A5D;
+inline constexpr uint16_t kChronicleZeroTag = 27229;
 
 enum ChronicleCategory : uint8_t { kChronicleSets = 0, kChronicleUniques = 1, kChronicleRunewords = 2 };
 
@@ -213,6 +215,7 @@ private:
     SaveCtx ctx_{};
 };
 
+bool wide_write_available();
 bool write_wide();
 void mark_write_failed();
 bool read_wide();
@@ -222,7 +225,8 @@ void mark_item_failed();
 /* ---- Settings, read once at registration ----------------------------- */
 
 struct Settings {
-    bool extended = false;
+    bool extendedRead = false;
+    bool extendedWrite = false;
     uint32_t materialsLimit = 99;
 };
 
@@ -289,6 +293,8 @@ struct Bindings {
     const char* (*mod_name)() = nullptr;
     bool (*china_region)() = nullptr;
     bool (*handle_path)(void*, char*, size_t) = nullptr;
+
+    void* write_set_unique_id_wide = nullptr;
 };
 
 Bindings& g();

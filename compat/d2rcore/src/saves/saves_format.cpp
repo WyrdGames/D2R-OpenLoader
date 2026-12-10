@@ -25,7 +25,9 @@ bool stash_stream_valid(const uint8_t* data, uint32_t len, bool extendedEnabled)
     if (!data || len < 4) return false;
     if (rd32(data) != kSaveSignature) return true;
     if (len < kStashPageHeaderBytes) return false;
+    if (rd32(data + 4) > kStashHeaderFormatMax) return false;
     if (!version_accepted(rd32(data + 8), extendedEnabled)) return false;
+    if (rd32(data + 0x0C) > kStashGoldMax) return false;
     if (rd16(data + 0x10) != len) return false;
     return data[0x14] <= kStashKindMax;
 }
@@ -281,7 +283,8 @@ ChronicleWriteStats write_chronicle(const std::vector<Discovery> lists[3],
                                     const ChronicleLimits& limits,
                                     uint8_t* out, size_t room) {
     ChronicleWriteStats st{};
-    size_t capacity = (room - kChronicleHeaderBytes) / kChronicleRecordBytes;
+    size_t capacity = room < kChronicleHeaderBytes
+                          ? 0 : (room - kChronicleHeaderBytes) / kChronicleRecordBytes;
     uint16_t counts[3] = {0, 0, 0};
     for (uint8_t cat = 0; cat < 3; ++cat) {
         for (const Discovery& d : lists[cat]) {

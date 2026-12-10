@@ -85,7 +85,7 @@ const char* format_name(bool wide) { return wide ? "extended" : "retail"; }
 /* Pages 1..n of a client's save upload, as §0.5 checks them. */
 bool stash_streams_valid(const std::vector<SaveStream>& streams) {
     for (size_t i = 1; i < streams.size(); ++i)
-        if (!stash_stream_valid(streams[i].data, streams[i].size, settings().extended)) return false;
+        if (!stash_stream_valid(streams[i].data, streams[i].size, settings().extendedRead)) return false;
     return true;
 }
 
@@ -244,7 +244,7 @@ static uint32_t ReadSavePreviewBytes(void* a1, const uint8_t* data, void* a3, in
     if (n < 8 || notCharacter != 0) return n;
     if (!data || rd32(data) != kSaveSignature) return 0;
     uint32_t version = rd32(data + 4);
-    if (!version_accepted(version, settings().extended) || n > size_cap(version)) return 0;
+    if (!version_accepted(version, settings().extendedRead) || n > size_cap(version)) return 0;
     if (SaveCtx* c = tls().read) c->wide = version == kExtendedVersion;
     return n;
 }
@@ -259,7 +259,7 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         kName, "game.fn.ProcessSaveFile.original");
     if (size < 8 || !data || !outPlayer) return kResultBadSave;
     uint32_t fileVersion = rd32(data + 4);
-    if (rd32(data) != kSaveSignature || !version_accepted(fileVersion, settings().extended) ||
+    if (rd32(data) != kSaveSignature || !version_accepted(fileVersion, settings().extendedRead) ||
         size > size_cap(fileVersion) || fileVersion != version) {
         *outPlayer = nullptr;
         log_line(kError, "Character save rejected: its save format is unsupported or disabled for "
@@ -329,7 +329,7 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
     ThreadState& t = tls();
     t.batchFailed = false;
     CaptureScope capture;
-    bool wide = settings().extended;
+    bool wide = settings().extendedWrite;
     int32_t cap = capacity;
     int32_t limit = static_cast<int32_t>(size_cap(wide ? kExtendedVersion : kRetailVersion));
     if (cap > limit) cap = limit;
@@ -439,7 +439,7 @@ static int32_t CloseD2sFileWithEnvironment(void* holder) {
 static int32_t write_stash_section(const char* exportName, const char* binding, const char* section,
                                    void* a1, void* owner, uint8_t* pageHeader) {
     auto orig = need_original<int32_t(void*, void*)>(exportName, binding);
-    bool wide = settings().extended;
+    bool wide = settings().extendedWrite;
     int32_t r = 0;
     bool encodingError = false;
     {
@@ -461,7 +461,7 @@ static int32_t write_stash_section(const char* exportName, const char* binding, 
     return r;
 }
 
-/* 1216 */
+/* 1216: the game writes every tab body through here, kind-0 tab pages and the kind-1 page alike. */
 static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_t* pageHeader) {
     return write_stash_section("WriteAdvancedStashProxySaveToBuffer",
                                "game.fn.WriteAdvancedStashProxySaveToBuffer.original",
@@ -516,7 +516,7 @@ static uint64_t AppendSaveInputBytes(uint32_t clientId, const uint8_t* bytes, in
         head[i] = i < existing.size ? existing.data[i] : bytes[i - existing.size];
     bool signed_ = rd32(head) == kSaveSignature;
     bool forward = index == 0
-                       ? settings().extended && total <= kExtendedSizeCap && signed_ &&
+                       ? settings().extendedRead && total <= kExtendedSizeCap && signed_ &&
                              rd32(head + 4) == kExtendedVersion
                        : !signed_;
     return forward ? orig(clientId, bytes, count, startNew) : 0;
@@ -561,6 +561,7 @@ static int32_t GetSharedStashGoldLimit() {
         log_unbound("GetSharedStashGoldLimit", "game.fn.shared_stash_tab_count");
         return 0;
     }
+    // The game's total normal-tab count (3, or 5 in RotW, plus add_shared_tabs), not add_shared_tabs.
     uint32_t n = g().shared_tab_count();
     return n < kGoldTabLimit ? static_cast<int32_t>(n) * kGoldPerSharedTab : kGoldMax;
 }

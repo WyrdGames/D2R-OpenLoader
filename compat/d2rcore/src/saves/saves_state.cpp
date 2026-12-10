@@ -17,9 +17,13 @@ ThreadState& tls() {
     return s;
 }
 
+bool wide_write_available() {
+    return g().write_set_unique_id_wide != nullptr;
+}
+
 bool write_wide() {
     SaveCtx* c = tls().write;
-    return c ? c->wide : true;
+    return c ? c->wide : wide_write_available();
 }
 
 void mark_write_failed() {
@@ -158,6 +162,7 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     fn(r.mod_name, b, "core.mod.name");
     fn(r.china_region, b, "core.settings.china_region");
     fn(r.handle_path, b, "core.fs.handle_path");
+    r.write_set_unique_id_wide = ol_cr_bindings_get_fn(b, "game.fn.write_set_unique_id_wide");
 
     Settings& s = settings();
     s = Settings{};
@@ -165,7 +170,11 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     uint32_t (*materials)() = nullptr;
     fn(extended, b, "core.settings.save_format_extended");
     fn(materials, b, "core.settings.stash_set_materials_limit");
-    if (extended) s.extended = extended();
+    s.extendedRead = extended && extended();
+    s.extendedWrite = s.extendedRead && wide_write_available();
+    if (s.extendedRead && !s.extendedWrite)
+        log_line(kError, "extended save format: writing disabled, set/unique id writer not available; "
+                         "saves are written in retail format");
     if (materials) {
         uint32_t m = materials();
         s.materialsLimit = m > 255 ? 255 : m;

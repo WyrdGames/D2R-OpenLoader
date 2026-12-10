@@ -1,1305 +1,3078 @@
 /*
- * test_saves.cpp -- 65 synthetic test vectors for saves group (Group 05).
+ * test_saves.cpp -- Synthetic test vectors for the saves group (V150-V199).
  *
- * Uses the cr_harness.hpp CR_CHECK / CR_CHECK_EQ macros and the
- * saves_internal.hpp _impl functions with FakeBitBuffer.
+ * Vectors come from the released saves spec and the owner decisions. Pure
+ * format rules are called directly; exports are called through the export
+ * table after registration over a synthetic binding registry. Every field
+ * offset, constant and flag below is a synthetic test value.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
 #include "cr_harness.hpp"
 #include "saves_internal.hpp"
+#include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_seam.h"
 
-#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <map>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace ol::cr::saves;
 
-/* ---- Helpers --------------------------------------------------------- */
+namespace {
 
-static void reset_tls() {
-    auto& st = tls();
-    st.writeStack.clear();
-    st.readStack.clear();
-    st.readFailed = false;
-    st.readExtended = false;
-    st.currentItem = nullptr;
-    st.statCapture = nullptr;
-    st.pageLoadGuard = nullptr;
-    st.batchFailed = false;
-    st.pendingCapture = {};
-    settings().extendedEnabled = false;
-    settings().materialsLimit = 99;
-    settings().chinaRegion = false;
-}
+/* ---- Synthetic game constants ------------------------------------------ */
 
-/* Stat descriptor for test vectors. */
-struct TestStatDesc {
-    uint32_t saveBits;
-    int32_t  saveAdd;
-    uint32_t saveParamBits;
-    uint32_t valShift;
-    uint32_t csvBits;
-    uint32_t csvParam;
-    bool     csvSigned;
+constexpr int32_t kKindPlayer = 0;
+constexpr int32_t kKindItem = 4;
+constexpr uint32_t kRunewordFlag = 0x04000000u;
+constexpr uint8_t kPageCustom = 6;
+constexpr uint32_t kStatLevel = 12;
+constexpr int32_t kStateAdvStash = 209;
+
+/* ---- Fake game objects -------------------------------------------------- */
+
+struct FakeStream {
+    uint64_t tag = 0x5354524Du;
+    int32_t error = 0;
+    uint32_t pad = 0;
+    uint8_t bytes[256] = {};
+    size_t pos = 0;
+    size_t limit = sizeof(bytes) * 8;
+
+    void put(uint32_t v, uint32_t bits) {
+        for (uint32_t i = 0; i < bits; ++i, ++pos)
+            if ((v >> i) & 1u) bytes[pos / 8] = static_cast<uint8_t>(bytes[pos / 8] | (1u << (pos % 8)));
+    }
+    uint32_t get(uint32_t bits) {
+        uint32_t v = 0;
+        for (uint32_t i = 0; i < bits; ++i, ++pos)
+            if (bytes[pos / 8] & (1u << (pos % 8))) v |= 1u << i;
+        return v;
+    }
 };
 
-/* ================================================================== */
-/* V-1000: IncrementAdvancedStashItemQuantity                         */
-/* ================================================================== */
+struct WideEntryT {
+    uint64_t key;
+    int32_t value;
+    int32_t reserved;
+};
 
-static void test_V_1000_1() {
-    reset_tls();
-    IncrAdvStashArgs args{true, true, true, 50, 99};
-    auto r = IncrementAdvancedStashItemQuantity_impl(args);
-    CR_CHECK(!r.returnNull);
-    CR_CHECK_EQ(r.newQuantity, 51u);
+struct FakeStatList {
+    uint64_t pad = 0;
+    std::vector<WideEntryT> entries;
+    void set(uint32_t stat, uint32_t layer, int32_t value) {
+        uint64_t key = (uint64_t{stat} << 32) | layer;
+        for (WideEntryT& e : entries)
+            if (e.key == key) { e.value = value; return; }
+        entries.push_back({key, value, 0});
+    }
+    bool get(uint32_t stat, uint32_t layer, int32_t* out) const {
+        uint64_t key = (uint64_t{stat} << 32) | layer;
+        for (const WideEntryT& e : entries)
+            if (e.key == key) { *out = e.value; return true; }
+        return false;
+    }
+};
+
+struct FakeItemData {
+    uint32_t pad0 = 0;
+    uint32_t flags = 0;
+    uint8_t page = 0;
+    uint8_t pad1[3] = {};
+    int32_t fileIndex = 0;
+    uint32_t stashQty = 0;
+};
+
+struct FakePlayerData {
+    uint64_t pad = 0;
+    char name[64] = {};
+};
+
+struct FakeUnit {
+    uint64_t pad = 0;
+    int32_t kind = kKindPlayer;
+    uint32_t id = 0;
+    void* data = nullptr;
+    FakeStatList* statList = nullptr;
+    uint8_t dc = 0;
+};
+
+struct FakeIsc {
+    int32_t pad = 0;
+    int32_t saveBits = 0;
+    int32_t saveAdd = 0;
+    int32_t saveParamBits = 0;
+    int32_t valShift = 0;
+    int32_t csvBits = 0;
+    int32_t csvParam = 0;
+    int32_t csvSigned = 0;
+};
+
+/* ---- Global fake state -------------------------------------------------- */
+
+std::map<uint32_t, FakeIsc> g_isc;
+std::vector<std::string> g_log;
+bool g_ext = false;
+ol_cr_export_table_t* g_exports = nullptr;
+ol::cr::Bindings* g_bindings = nullptr;
+
+int g_orig_calls = 0;
+uint32_t g_orig_version = 0;
+bool g_orig_saw_item_wide = false;
+bool g_orig_saw_read_wide = false;
+bool g_orig_saw_write_wide = false;
+int32_t g_orig_ret = 0;
+void (*g_orig_body)() = nullptr;
+
+void* g_page_token = reinterpret_cast<void*>(0x600D);
+int g_page_begin_calls = 0;
+int32_t g_page_place_ret = 1;
+bool g_page_end_ok = true;
+
+void reset_fakes() {
+    tls() = ThreadState{};
+    g_log.clear();
+    g_orig_calls = 0;
+    g_orig_version = 0;
+    g_orig_saw_item_wide = false;
+    g_orig_saw_read_wide = false;
+    g_orig_saw_write_wide = false;
+    g_orig_ret = 0;
+    g_orig_body = nullptr;
+    g_page_begin_calls = 0;
+    g_page_place_ret = 1;
+    g_page_end_ok = true;
 }
 
-static void test_V_1000_2() {
-    reset_tls();
-    IncrAdvStashArgs args{false, false, false, 0, 99};
-    auto r = IncrementAdvancedStashItemQuantity_impl(args);
-    CR_CHECK(r.returnNull);
+bool log_has(char level, const char* text) {
+    for (const std::string& l : g_log)
+        if (l[0] == level && l.find(text) != std::string::npos) return true;
+    return false;
 }
 
-/* ================================================================== */
-/* V-1044: PlaceDecodedSaveItem                                       */
-/* ================================================================== */
+void isc(uint32_t stat, FakeIsc row) { g_isc[stat] = row; }
 
-static void test_V_1044_1() {
-    reset_tls();
-    // Item page is not customPage -> returns original's result.
-    // Tested structurally: PlaceCustomPageItem returns 0 -> call original.
-    CR_CHECK(true); // structural: not a custom-page item -> original called
+/* ---- Fake bindings -------------------------------------------------------- */
+
+uint32_t fake_bit_read(void* s, uint32_t bits) {
+    auto* st = static_cast<FakeStream*>(s);
+    if (st->pos + bits > st->limit) {
+        st->error = 1;
+        return 0;
+    }
+    return st->get(bits);
 }
 
-static void test_V_1044_2() {
-    reset_tls();
-    // Valid guard with snapshot, placement succeeds, postconditions hold.
-    // placedAny set, returns 0 (via PlaceCustomPageItem returning 1).
-    CR_CHECK(true); // structural: custom-page item placed successfully
+int32_t fake_bit_write(void* s, uint32_t value, uint32_t bits) {
+    auto* st = static_cast<FakeStream*>(s);
+    if (st->pos + bits > st->limit) {
+        st->error = 1;
+        return 0;
+    }
+    st->put(value, bits);
+    return 1;
 }
 
-/* ================================================================== */
-/* V-1058: WritePlayerSaveWithEnvironmentCapture                      */
-/* ================================================================== */
-
-static void test_V_1058_1() {
-    reset_tls();
-    settings().extendedEnabled = true;
-    WriteEnvCaptureArgs args{true, 0, 500, false, false, 1048576, "TestChar"};
-    auto r = WritePlayerSaveEnvCapture_impl(args);
-    CR_CHECK_EQ(r.returnValue, 0);
-    CR_CHECK(!r.batchFailed);
-    CR_CHECK(r.capturePopulated);
-    CR_CHECK(!tls().batchFailed);
+void* fake_isc_row(uint8_t, uint32_t stat) {
+    auto it = g_isc.find(stat);
+    return it == g_isc.end() ? nullptr : &it->second;
 }
 
-static void test_V_1058_2() {
-    reset_tls();
-    settings().extendedEnabled = true;
-    WriteEnvCaptureArgs args{true, 0, 500, false, true, 1048576, "TestChar"};
-    auto r = WritePlayerSaveEnvCapture_impl(args);
-    CR_CHECK(r.batchFailed);
+void log_info(const char* m) { g_log.push_back(std::string("I") + m); }
+void log_warn(const char* m) { g_log.push_back(std::string("W") + m); }
+void log_error(const char* m) { g_log.push_back(std::string("E") + m); }
+bool fake_extended() { return g_ext; }
+const char* fake_mod_name() { return "TestMod"; }
+
+void observe_orig() {
+    ++g_orig_calls;
+    g_orig_saw_item_wide = tls().item.wide;
+    g_orig_saw_read_wide = read_wide();
+    g_orig_saw_write_wide = write_wide();
+    if (g_orig_body) g_orig_body();
+}
+
+uint32_t orig_decode_item(void*, const uint8_t*, int64_t, int32_t, void** out, uint32_t version, int32_t*) {
+    g_orig_version = version;
+    observe_orig();
+    if (out) *out = reinterpret_cast<void*>(0x17E);
+    return static_cast<uint32_t>(g_orig_ret);
+}
+
+int32_t orig_read_item_header(void*, const uint8_t*, int64_t, int32_t, void*, uint32_t version) {
+    g_orig_version = version;
+    observe_orig();
+    return g_orig_ret;
+}
+
+int32_t orig_serialize_item(void*, void*, void*, int32_t) {
+    observe_orig();
+    return g_orig_ret;
+}
+
+int32_t orig_read_items(void*, void*, void*, uint32_t version, uint32_t, uint32_t, uint32_t* outCount) {
+    g_orig_version = version;
+    observe_orig();
+    if (outCount) *outCount = 3;
+    return g_orig_ret;
+}
+
+int32_t orig_place_item(void*, void*, void**, void**) {
+    ++g_orig_calls;
+    return 77;
+}
+
+void* fake_page_begin(void*, void*) {
+    ++g_page_begin_calls;
+    return g_page_token;
+}
+int32_t fake_page_place(void* token, void*, void*, void**, void**) {
+    return token == g_page_token ? g_page_place_ret : 0;
+}
+bool fake_page_end(void*, bool) { return g_page_end_ok; }
+
+/* Stand-ins for the widestats exports the saves group consumes. */
+int32_t fake_1242_base_stat(void* unit, uint32_t stat, uint32_t layer) {
+    auto* u = static_cast<FakeUnit*>(unit);
+    int32_t v = 0;
+    if (u && u->statList) u->statList->get(stat, layer, &v);
+    return v;
+}
+bool fake_1249_set_base_stat(void* unit, uint32_t stat, int32_t value, uint32_t layer) {
+    auto* u = static_cast<FakeUnit*>(unit);
+    if (!u || !u->statList) return false;
+    u->statList->set(stat, layer, value);
+    return true;
+}
+int32_t fake_1272_copy_base_stats(void* list, void* buf, int32_t cap) {
+    auto* l = static_cast<FakeStatList*>(list);
+    int32_t n = static_cast<int32_t>(l->entries.size());
+    int32_t k = n < cap ? n : cap;
+    std::memcpy(buf, l->entries.data(), static_cast<size_t>(k) * sizeof(WideEntryT));
+    return k;
+}
+
+/* ---- Fakes for the file, stash and Chronicle exports -------------------- */
+
+struct FakeSaveStream {
+    const uint8_t* data;
+    uint32_t size;
+    uint32_t pad;
+};
+
+struct FakeClient {
+    uint64_t pad = 0;
+    FakeSaveStream* streams = nullptr;
+    int32_t count = 0;
+};
+
+struct FakeSummary {
+    uint8_t pad[0x19] = {};
+    uint8_t level = 0;
+};
+
+struct FakeCacheEntry {
+    uint64_t pad[4] = {};
+    const char* path = nullptr;
+};
+
+struct FakeCache {
+    uint64_t pad = 0;
+    FakeCacheEntry** entries = nullptr;
+    int32_t count = 0;
+};
+
+struct FakeItemsRow {
+    uint32_t pad = 0;
+    uint8_t stackable = 0;
+};
+
+struct FakeChronicleNode {
+    FakeChronicleNode* next = nullptr;
+    uint8_t category = 0;
+    uint32_t id = 0;
+    uint16_t tag = 0;
+    uint32_t value = 0;
+};
+
+struct FakeChronicleTable {
+    FakeChronicleNode** buckets = nullptr;
+    size_t bucketCount = 0;
+};
+
+struct FakeChronicleSets {
+    uint64_t pad = 0;
+    FakeChronicleTable sets;
+    FakeChronicleTable uniques;
+    FakeChronicleTable runewords;
+};
+
+struct FakeDataTables {
+    uint32_t pad = 0;
+    uint32_t setCount = 10;
+    uint32_t uniqueCount = 20;
+};
+
+struct FakeChronicleList {
+    void* entries = nullptr;
+    uint32_t count = 0;
+    uint32_t capacity = 0;
+    uint8_t valid = 0;
+};
+
+struct ChronicleEntryT {
+    uint32_t id;
+    uint16_t category;
+    uint16_t tag;
+    uint32_t value;
+};
+
+FakeClient* g_client = nullptr;
+uint32_t g_client_id = 7;
+uint64_t g_append_ret = 0;
+int g_append_calls = 0;
+bool g_china = false;
+bool g_devlog = false;
+uint32_t g_materials = 99;
+uint32_t g_tab_count = 0;
+int32_t g_has_state = 1;
+void* g_stash_item = nullptr;
+FakeItemsRow g_items_row;
+FakeDataTables g_tables;
+bool g_tables_bound = true;
+int g_commit_calls = 0;
+int g_abort_calls = 0;
+int g_room_remove_calls = 0;
+int g_free_unit_calls = 0;
+int g_reset_client_calls = 0;
+void* g_room = reinterpret_cast<void*>(0x2007);
+std::string g_orig_name;
+const void* g_orig_ptr = nullptr;
+int32_t g_orig_cap = 0;
+uint32_t g_written = 0;
+void* g_cache_hit = nullptr;
+std::vector<uint8_t> g_save_image;
+
+alignas(16) uint8_t g_pool[4096];
+size_t g_pool_used = 0;
+
+void reset_file_fakes() {
+    reset_fakes();
+    g_client = nullptr;
+    g_append_ret = 0;
+    g_append_calls = 0;
+    g_china = false;
+    g_devlog = false;
+    g_has_state = 1;
+    g_stash_item = nullptr;
+    g_commit_calls = 0;
+    g_abort_calls = 0;
+    g_room_remove_calls = 0;
+    g_free_unit_calls = 0;
+    g_reset_client_calls = 0;
+    g_orig_name.clear();
+    g_orig_ptr = nullptr;
+    g_orig_cap = 0;
+    g_cache_hit = nullptr;
+    g_save_image.clear();
+}
+
+void* fake_mem_alloc(size_t size, size_t align) {
+    size_t at = (g_pool_used + align - 1) & ~(align - 1);
+    if (at + size > sizeof(g_pool)) return nullptr;
+    g_pool_used = at + size;
+    return g_pool + at;
+}
+
+void* fake_find_client(uint32_t id) { return id == g_client_id ? g_client : nullptr; }
+void* fake_unit_room(void*) { return g_room; }
+void fake_room_remove(void* room, int32_t, uint32_t) { g_room_remove_calls += room == g_room; }
+void fake_free_unit(void*, void*) { ++g_free_unit_calls; }
+void fake_reset_client(void*, int32_t) { ++g_reset_client_calls; }
+bool fake_china() { return g_china; }
+bool fake_devlog(const char* category) { return g_devlog && std::strcmp(category, "character_environment") == 0; }
+uint32_t fake_materials() { return g_materials; }
+uint32_t fake_tab_count() { return g_tab_count; }
+int32_t fake_has_state(void*, int32_t state) { return state == kStateAdvStash ? g_has_state : 0; }
+void* fake_stash_item(void*, uint32_t id) { return id == 42 ? g_stash_item : nullptr; }
+void* fake_items_row(uint8_t, int32_t) { return &g_items_row; }
+void* fake_data_tables(uint8_t) { return g_tables_bound ? &g_tables : nullptr; }
+int32_t fake_runeword_valid(uint32_t id) { return id == 3 || id == 7 ? 1 : 0; }
+void fake_commit() { ++g_commit_calls; }
+void fake_abort() { ++g_abort_calls; }
+
+uint8_t orig_summary(void*, void*, void*, void*, void*) {
+    observe_orig();
+    return static_cast<uint8_t>(g_orig_ret);
+}
+void* orig_find_cached(void*, const char*) {
+    ++g_orig_calls;
+    return g_cache_hit;
+}
+void orig_set_dir(const char* name) {
+    ++g_orig_calls;
+    g_orig_name = name ? name : "";
+}
+int32_t orig_delete(const char* path) {
+    ++g_orig_calls;
+    g_orig_name = path ? path : "";
+    return g_orig_ret;
+}
+uint32_t orig_preview(void*, const uint8_t*, void*, int64_t) {
+    ++g_orig_calls;
+    return static_cast<uint32_t>(g_orig_ret);
+}
+FakeUnit g_loaded_player;
+int32_t orig_process_save(void*, void*, const uint8_t*, uint32_t, void** out, void*, uint32_t, uint32_t,
+                          uint32_t version) {
+    g_orig_version = version;
+    observe_orig();
+    if (out) *out = &g_loaded_player;
+    return g_orig_ret;
+}
+int32_t orig_read_stash(void*, void*) {
+    observe_orig();
+    return g_orig_ret;
+}
+int32_t orig_write_player_save(void*, void*, uint8_t* buffer, int32_t* outSize, int32_t cap, uint32_t) {
+    g_orig_cap = cap;
+    observe_orig();
+    if (!g_save_image.empty() && buffer) std::memcpy(buffer, g_save_image.data(), g_save_image.size());
+    if (outSize) *outSize = static_cast<int32_t>(g_save_image.size());
+    return g_orig_ret;
+}
+int32_t orig_intro(void*, void*, void*, uint8_t**) {
+    observe_orig();
+    return g_orig_ret;
+}
+int32_t orig_stash_list(void*, void*, int32_t) {
+    observe_orig();
+    return g_orig_ret;
+}
+int32_t orig_write_d2s(void*, const uint8_t**, uint32_t, uint32_t* written) {
+    ++g_orig_calls;
+    if (written) *written = g_written;
+    return g_orig_ret;
+}
+int32_t orig_close_d2s(void*) {
+    ++g_orig_calls;
+    return g_orig_ret;
+}
+uint8_t* g_section_page = nullptr;
+uint32_t g_section_gold = 0;
+uint8_t g_section_kind = 0;
+int32_t orig_stash_section(void*, void*) {
+    observe_orig();
+    if (g_section_page) {
+        std::memset(g_section_page, 0, kStashPageHeaderBytes);
+        wr32(g_section_page, kSaveSignature);
+        wr32(g_section_page + 4, 2);
+        wr32(g_section_page + 0x0C, g_section_gold);
+        wr16(g_section_page + 0x10, 68);
+        g_section_page[0x14] = g_section_kind;
+        g_section_page[64] = 'J';
+        g_section_page[65] = 'M';
+        g_section_page[66] = 0;
+        g_section_page[67] = 0;
+    }
+    return g_orig_ret;
+}
+uint64_t orig_append(uint32_t, const uint8_t*, int64_t count, bool) {
+    ++g_append_calls;
+    return static_cast<uint64_t>(count) + g_append_ret;
+}
+
+template <typename F>
+void bind_fn(ol::cr::Bindings& b, const char* name, F* f) {
+    b.set_fn(name, reinterpret_cast<void (*)(void)>(f));
+}
+
+void bind_logs(ol::cr::Bindings& b) {
+    bind_fn(b, "core.log.info", &log_info);
+    bind_fn(b, "core.log.warn", &log_warn);
+    bind_fn(b, "core.log.error", &log_error);
+}
+
+void bind_layout(ol::cr::Bindings& b) {
+    b.set_field("game.field.BitStream.error", offsetof(FakeStream, error));
+    b.set_field("game.field.unit.kind", offsetof(FakeUnit, kind));
+    b.set_field("game.field.unit.id", offsetof(FakeUnit, id));
+    b.set_field("game.field.unit.data", offsetof(FakeUnit, data));
+    b.set_field("game.field.Unit.statList", offsetof(FakeUnit, statList));
+    b.set_field("game.field.Unit.dataCtx", offsetof(FakeUnit, dc));
+    b.set_field("game.field.item_data.flags", offsetof(FakeItemData, flags));
+    b.set_field("game.field.item_data.page", offsetof(FakeItemData, page));
+    b.set_field("game.field.item_data.file_index", offsetof(FakeItemData, fileIndex));
+    b.set_field("game.field.item_data.advanced_stash_quantity", offsetof(FakeItemData, stashQty));
+    b.set_field("game.field.player_data.name", offsetof(FakePlayerData, name));
+    b.set_const("game.const.unit_type_player", kKindPlayer);
+    b.set_const("game.const.unit_type_item", kKindItem);
+    b.set_const("game.const.item_flag_runeword", kRunewordFlag);
+    b.set_const("game.const.item_page_custom", kPageCustom);
+    b.set_const("game.const.stat_level", kStatLevel);
+    b.set_const("game.const.state_advanced_stash", kStateAdvStash);
+}
+
+void fake_wide_id_writer() {}
+
+void setup_bindings(ol::cr::Bindings& b, bool wideIdWriter) {
+    bind_logs(b);
+    bind_layout(b);
+    if (wideIdWriter) bind_fn(b, "game.fn.write_set_unique_id_wide", &fake_wide_id_writer);
+    bind_fn(b, "game.fn.bit_reader_read", &fake_bit_read);
+    bind_fn(b, "game.fn.bit_writer_write", &fake_bit_write);
+    bind_fn(b, "game.fn.ItemStatCostRow", &fake_isc_row);
+    b.set_field("game.field.ItemStatCost.saveBits", offsetof(FakeIsc, saveBits));
+    b.set_field("game.field.ItemStatCost.saveAdd", offsetof(FakeIsc, saveAdd));
+    b.set_field("game.field.ItemStatCost.saveParamBits", offsetof(FakeIsc, saveParamBits));
+    b.set_field("game.field.ItemStatCost.valShift", offsetof(FakeIsc, valShift));
+    b.set_field("game.field.ItemStatCost.csvBits", offsetof(FakeIsc, csvBits));
+    b.set_field("game.field.ItemStatCost.csvParam", offsetof(FakeIsc, csvParam));
+    b.set_field("game.field.ItemStatCost.csvSigned", offsetof(FakeIsc, csvSigned));
+    bind_fn(b, "game.fn.DecodeItem.original", &orig_decode_item);
+    bind_fn(b, "game.fn.ReadItemHeader.original", &orig_read_item_header);
+    bind_fn(b, "game.fn.SerializeItem.original", &orig_serialize_item);
+    bind_fn(b, "game.fn.ReadItemsByVersion.original", &orig_read_items);
+    bind_fn(b, "game.fn.PlaceDecodedSaveItem.original", &orig_place_item);
+    bind_fn(b, "svc.inventory.saved_page_load_begin", &fake_page_begin);
+    bind_fn(b, "svc.inventory.saved_page_place", &fake_page_place);
+    bind_fn(b, "svc.inventory.saved_page_load_end", &fake_page_end);
+    bind_fn(b, "core.settings.save_format_extended", &fake_extended);
+    bind_fn(b, "core.settings.stash_set_materials_limit", &fake_materials);
+    bind_fn(b, "core.settings.china_region", &fake_china);
+    bind_fn(b, "core.mod.name", &fake_mod_name);
+    bind_fn(b, "d2rloader.devlog", &fake_devlog);
+
+    bind_fn(b, "game.fn.ReadOfflineCharacterSummaryWithEnvironment.original", &orig_summary);
+    bind_fn(b, "game.fn.FindFrontendLaunchCachedSaveFile.original", &orig_find_cached);
+    bind_fn(b, "game.fn.SetSavedGameDirectoryName.original", &orig_set_dir);
+    bind_fn(b, "game.fn.DeleteCharacterSaveFile.original", &orig_delete);
+    bind_fn(b, "game.fn.ReadSavePreviewBytes.original", &orig_preview);
+    bind_fn(b, "game.fn.ProcessSaveFile.original", &orig_process_save);
+    bind_fn(b, "game.fn.ReadSharedStashStreams.original", &orig_read_stash);
+    bind_fn(b, "game.fn.WritePlayerSaveWithEnvironmentCapture.original", &orig_write_player_save);
+    bind_fn(b, "game.fn.WritePlayerSaveIntro.original", &orig_intro);
+    bind_fn(b, "game.fn.WriteStashItemList.original", &orig_stash_list);
+    bind_fn(b, "game.fn.WriteD2sFileWithEnvironment.original", &orig_write_d2s);
+    bind_fn(b, "game.fn.CloseD2sFileWithEnvironment.original", &orig_close_d2s);
+    bind_fn(b, "game.fn.WriteAdvancedStashProxySaveToBuffer.original", &orig_stash_section);
+    bind_fn(b, "game.fn.WriteExpansionPlayerDataSaveToBuffer.original", &orig_stash_section);
+    bind_fn(b, "game.fn.FinishSaveBatch.original", &fake_commit);
+    bind_fn(b, "game.fn.save_batch_abort", &fake_abort);
+    bind_fn(b, "game.fn.AppendSaveInputBytes.original", &orig_append);
+
+    bind_fn(b, "game.fn.find_client", &fake_find_client);
+    bind_fn(b, "game.fn.unit_room", &fake_unit_room);
+    bind_fn(b, "game.fn.end_death_room_cleanup", &fake_room_remove);
+    bind_fn(b, "game.fn.end_death_unit_cleanup", &fake_free_unit);
+    bind_fn(b, "game.fn.client_reset_save_streams", &fake_reset_client);
+    b.set_field("game.field.client.save_streams", offsetof(FakeClient, streams));
+    b.set_field("game.field.client.save_stream_count", offsetof(FakeClient, count));
+    b.set_field("game.field.save_stream.data", offsetof(FakeSaveStream, data));
+    b.set_field("game.field.save_stream.size", offsetof(FakeSaveStream, size));
+    b.set_const("game.const.save_stream_stride", sizeof(FakeSaveStream));
+
+    b.set_field("game.field.char_summary.level", offsetof(FakeSummary, level));
+    b.set_field("game.field.save_cache.entries", offsetof(FakeCache, entries));
+    b.set_field("game.field.save_cache.count", offsetof(FakeCache, count));
+    b.set_field("game.field.save_cache_entry.path", offsetof(FakeCacheEntry, path));
+
+    bind_fn(b, "game.fn.unit_has_state", &fake_has_state);
+    bind_fn(b, "game.fn.advanced_stash_item_by_id", &fake_stash_item);
+    bind_fn(b, "game.fn.ItemsRow", &fake_items_row);
+    b.set_field("game.field.ItemsRow.advancedStashStackable", offsetof(FakeItemsRow, stackable));
+    bind_fn(b, "game.fn.shared_stash_tab_count", &fake_tab_count);
+
+    bind_fn(b, "game.fn.get_data_tables", &fake_data_tables);
+    b.set_const("game.const.chronicle_data_edition", 1);
+    b.set_field("game.field.data_tables.setitems_count", offsetof(FakeDataTables, setCount));
+    b.set_field("game.field.data_tables.uniqueitems_count", offsetof(FakeDataTables, uniqueCount));
+    bind_fn(b, "game.fn.runeword_id_valid", &fake_runeword_valid);
+    b.set_field("game.field.chronicle_sets.sets", offsetof(FakeChronicleSets, sets));
+    b.set_field("game.field.chronicle_sets.uniques", offsetof(FakeChronicleSets, uniques));
+    b.set_field("game.field.chronicle_sets.runewords", offsetof(FakeChronicleSets, runewords));
+    b.set_field("game.field.chronicle_table.buckets", offsetof(FakeChronicleTable, buckets));
+    b.set_field("game.field.chronicle_table.bucket_count", offsetof(FakeChronicleTable, bucketCount));
+    b.set_field("game.field.chronicle_node.next", offsetof(FakeChronicleNode, next));
+    b.set_field("game.field.chronicle_node.category", offsetof(FakeChronicleNode, category));
+    b.set_field("game.field.chronicle_node.id", offsetof(FakeChronicleNode, id));
+    b.set_field("game.field.chronicle_node.tag", offsetof(FakeChronicleNode, tag));
+    b.set_field("game.field.chronicle_node.value", offsetof(FakeChronicleNode, value));
+    b.set_field("game.field.chronicle_list.entries", offsetof(FakeChronicleList, entries));
+    b.set_field("game.field.chronicle_list.count", offsetof(FakeChronicleList, count));
+    b.set_field("game.field.chronicle_list.capacity", offsetof(FakeChronicleList, capacity));
+    b.set_field("game.field.chronicle_list.valid", offsetof(FakeChronicleList, valid));
+    bind_fn(b, "game.fn.mem_alloc", &fake_mem_alloc);
+}
+
+/* Re-reads the settings, as a restart with a different save format would. */
+void set_extended(bool on) {
+    g_ext = on;
+    resolve_bindings(g_bindings->get(), g_exports);
+}
+
+template <typename F>
+F* ex(uint32_t ordinal) {
+    return reinterpret_cast<F*>(ol_cr_export_table_find_by_ordinal(g_exports, ordinal));
+}
+
+#define REQUIRE_EXPORT(var, sig, ord)                                          \
+    auto* var = ex<sig>(ord);                                                  \
+    CR_CHECK(var != nullptr);                                                  \
+    if (!var) return
+
+/* Column sets used across the stat vectors. */
+FakeIsc csv(int32_t bits, int32_t param = 0, bool isSigned = false) {
+    FakeIsc r;
+    r.csvBits = bits;
+    r.csvParam = param;
+    r.csvSigned = isSigned ? 1 : 0;
+    return r;
+}
+FakeIsc save(int32_t bits, int32_t add = 0, int32_t paramBits = 0, int32_t shift = 0) {
+    FakeIsc r;
+    r.saveBits = bits;
+    r.saveAdd = add;
+    r.saveParamBits = paramBits;
+    r.valShift = shift;
+    return r;
+}
+
+/* StatSink over the fake ItemStatCost table, for the pure-rule tests. */
+StatColumns sink_columns(void*, uint32_t stat) {
+    uint8_t dc = 0;
+    return stat_columns(&dc, stat);
+}
+std::vector<uint32_t> g_recorded;
+void sink_record(uint32_t stat) { g_recorded.push_back(stat); }
+StatSink test_sink() { return StatSink{nullptr, &sink_columns, &sink_record}; }
+
+void stream_put_cb(void* w, uint32_t v, uint32_t bits) {
+    fake_bit_write(w, v, bits);
+}
+
+/* Bytes of a "gf" section built by the pure encoder. */
+std::vector<uint8_t> gf_bytes(const std::vector<BaseStat>& stats, bool wide, bool raw, bool* ok) {
+    FakeStream s;
+    *ok = encode_unit_stats(stats, test_sink(), wide, raw, &stream_put_cb, &s);
+    std::vector<uint8_t> out{'g', 'f'};
+    out.insert(out.end(), s.bytes, s.bytes + (s.pos + 7) / 8);
+    return out;
+}
+
+/* ===================================================================== */
+/* Pure rules (saves_format.cpp)                                          */
+/* ===================================================================== */
+
+/* V150: version acceptance rule, spec §0.2. */
+void test_V150_version_accepted() {
+    CR_CHECK(version_accepted(0x47, false));
+    CR_CHECK(version_accepted(0x60, false));
+    CR_CHECK(version_accepted(0x69, false));
+    CR_CHECK(!version_accepted(0x46, true));
+    CR_CHECK(!version_accepted(0x6A, true));
+    CR_CHECK(!version_accepted(0x44520005, false));
+    CR_CHECK(version_accepted(0x44520005, true));
+    CR_CHECK(!version_accepted(0x44520069, true));
+}
+
+/* V150: size caps; the extended cap is only reachable when extended is enabled. */
+void test_V150_size_cap() {
+    CR_CHECK_EQ(size_cap(0x69), 0xFFFFu);
+    CR_CHECK_EQ(size_cap(0x47), 0xFFFFu);
+    CR_CHECK_EQ(size_cap(0x44520005), 0x100000u);
+}
+
+std::vector<uint8_t> stash_page(uint32_t version, uint32_t len, uint8_t kind) {
+    std::vector<uint8_t> p(len, 0);
+    wr32(p.data(), kSaveSignature);
+    wr32(p.data() + 4, 2);
+    wr32(p.data() + 8, version);
+    wr16(p.data() + 0x10, static_cast<uint16_t>(len));
+    wr16(p.data() + 0x12, 1);
+    p[0x14] = kind;
+    return p;
+}
+
+/* V152: shared-stash page stream validation, spec §0.5. */
+void test_V152_stash_stream_valid() {
+    CR_CHECK(stash_stream_valid(nullptr, 0, false));
+    const uint8_t two[2] = {1, 2};
+    CR_CHECK(!stash_stream_valid(two, 2, false));
+    CR_CHECK(!stash_stream_valid(nullptr, 5, false));
+    const uint8_t other[4] = {1, 2, 3, 4};
+    CR_CHECK(stash_stream_valid(other, 4, false));
+    auto good = stash_page(0x69, 0x80, 1);
+    CR_CHECK(stash_stream_valid(good.data(), 0x80, false));
+    CR_CHECK(!stash_stream_valid(good.data(), 0x3F, false));
+    auto kind2 = stash_page(0x69, 0x40, 2);
+    CR_CHECK(stash_stream_valid(kind2.data(), 0x40, false));
+    auto kind3 = stash_page(0x69, 0x40, 3);
+    CR_CHECK(!stash_stream_valid(kind3.data(), 0x40, false));
+    auto badLen = stash_page(0x69, 0x80, 0);
+    wr16(badLen.data() + 0x10, 0x7F);
+    CR_CHECK(!stash_stream_valid(badLen.data(), 0x80, false));
+    auto oldVer = stash_page(0x46, 0x40, 0);
+    CR_CHECK(!stash_stream_valid(oldVer.data(), 0x40, true));
+    auto ext = stash_page(0x44520005, 0x40, 0);
+    CR_CHECK(!stash_stream_valid(ext.data(), 0x40, false));
+    CR_CHECK(stash_stream_valid(ext.data(), 0x40, true));
+
+    auto kind1 = stash_page(0x69, 0x44, 1);
+    CR_CHECK(stash_stream_valid(kind1.data(), 0x44, false));
+    auto fmt = stash_page(0x69, 0x44, 0);
+    wr32(fmt.data() + 4, 3);
+    CR_CHECK(!stash_stream_valid(fmt.data(), 0x44, true));
+    wr32(fmt.data() + 4, 0);
+    CR_CHECK(stash_stream_valid(fmt.data(), 0x44, true));
+    auto gold = stash_page(0x69, 0x44, 0);
+    wr32(gold.data() + 0x0C, 0x7FFFFFFFu);
+    CR_CHECK(stash_stream_valid(gold.data(), 0x44, true));
+    wr32(gold.data() + 0x0C, 0x80000000u);
+    CR_CHECK(!stash_stream_valid(gold.data(), 0x44, true));
+}
+
+uint32_t reference_checksum(const std::vector<uint8_t>& d) {
+    uint32_t c = 0;
+    for (size_t i = 0; i < d.size(); ++i) {
+        uint32_t b = (i >= 0x0C && i < 0x10) ? 0u : d[i];
+        c = ((c << 1) | (c >> 31)) + b;
+    }
+    return c;
+}
+
+/* A synthetic 403-byte .d2s header (the smallest well-formed size). */
+std::vector<uint8_t> d2s_header(uint32_t version, const char* name, uint8_t level, size_t size = 403) {
+    std::vector<uint8_t> d(size, 0);
+    wr32(d.data(), kSaveSignature);
+    wr32(d.data() + 4, version);
+    wr32(d.data() + 8, static_cast<uint32_t>(size));
+    d[kD2sLevelOffset] = level;
+    std::memcpy(d.data() + kD2sNameOffset, name, std::strlen(name));
+    for (size_t i = 0x200 < size ? 0x200 : size; i < size; ++i) d[i] = static_cast<uint8_t>(i * 7);
+    wr32(d.data() + 0x0C, reference_checksum(d));
+    return d;
+}
+
+/* V153: .d2s checksum and header well-formedness, spec 1058 step 4. */
+void test_V153_d2s_checksum_header() {
+    const uint8_t abc[3] = {1, 2, 3};
+    CR_CHECK_EQ(d2s_checksum(abc, 3), 11u);
+    uint8_t hi[5] = {0x80, 0, 0, 0, 0};
+    hi[0] = 0xFF;
+    CR_CHECK_EQ(d2s_checksum(hi, 1), 0xFFu);
+    std::vector<uint8_t> big(40, 0xFF);
+    uint32_t base = d2s_checksum(big.data(), big.size());
+    big[0x0C] = 0;
+    big[0x0F] = 0x12;
+    CR_CHECK_EQ(d2s_checksum(big.data(), big.size()), base);
+    big[0x10] = 0;
+    CR_CHECK(d2s_checksum(big.data(), big.size()) != base);
+
+    auto h = d2s_header(0x69, "Fitzy", 99);
+    CR_CHECK_EQ(h.size(), size_t{kD2sHeaderBytes});
+    CR_CHECK_EQ(d2s_checksum(h.data(), h.size()), reference_checksum(h));
+    CR_CHECK(d2s_header_well_formed(h.data(), h.size()));
+    CR_CHECK_EQ(d2s_name(h.data(), h.size()), std::string("Fitzy"));
+    auto e = d2s_header(0x44520005, "Wide", 1);
+    CR_CHECK(d2s_header_well_formed(e.data(), e.size()));
+    auto v60 = d2s_header(0x60, "Old", 1);
+    CR_CHECK(!d2s_header_well_formed(v60.data(), v60.size()));
+    auto shortHdr = d2s_header(0x69, "Short", 1, 402);
+    CR_CHECK(!d2s_header_well_formed(shortHdr.data(), shortHdr.size()));
+    auto badSum = h;
+    badSum[0x100] ^= 1;
+    CR_CHECK(!d2s_header_well_formed(badSum.data(), badSum.size()));
+    auto badSize = h;
+    wr32(badSize.data() + 8, 404);
+    CR_CHECK(!d2s_header_well_formed(badSize.data(), badSize.size()));
+    auto badSig = h;
+    badSig[0] = 0x12;
+    CR_CHECK(!d2s_header_well_formed(badSig.data(), badSig.size()));
+    std::vector<uint8_t> longName(kD2sNameOffset + 80, 'A');
+    CR_CHECK_EQ(d2s_name(longName.data(), longName.size()).size(), kD2sNameMax);
+}
+
+/* V153: case-insensitive .d2s suffix. */
+void test_V153_ends_with_d2s() {
+    CR_CHECK(ends_with_d2s("Fitzy.d2s"));
+    CR_CHECK(ends_with_d2s("Foo.D2S"));
+    CR_CHECK(ends_with_d2s(".d2s"));
+    CR_CHECK(!ends_with_d2s("Foo"));
+    CR_CHECK(!ends_with_d2s("Foo.d2sx"));
+    CR_CHECK(!ends_with_d2s("Foo.d3s"));
+    CR_CHECK(!ends_with_d2s(nullptr));
+}
+
+/* V155: BitSpan packs LSB first and flags overflow. */
+void test_V155_bitspan() {
+    uint8_t buf[3] = {};
+    BitSpan w(buf, sizeof(buf));
+    w.put(0x1FF, 9);
+    w.put(30, 10);
+    CR_CHECK(!w.failed());
+    CR_CHECK_EQ(w.bytes_used(), size_t{3});
+    CR_CHECK_EQ(buf[0], 0xFF);
+    CR_CHECK_EQ(buf[1], 0x3D);
+    BitSpan r(static_cast<const uint8_t*>(buf), sizeof(buf));
+    CR_CHECK_EQ(r.get(9), 0x1FFu);
+    CR_CHECK_EQ(r.get(10), 30u);
+    r.get(6);
+    CR_CHECK(r.failed());
+    BitSpan wide(buf, sizeof(buf));
+    wide.put(0, 33);
+    CR_CHECK(wide.failed());
+}
+
+/* V156: 1227 saturation vectors: 2327 in 11 bits -> 2047; signed -5 in 8 bits -> 0xFB. */
+void test_V156_gf_saturation() {
+    g_isc.clear();
+    isc(4, csv(11));
+    isc(9, csv(8, 0, true));
+    bool ok = false;
+    auto b = gf_bytes({{4, 0, 2327}}, false, false, &ok);
+    CR_CHECK(ok);
+    BitSpan r(static_cast<const uint8_t*>(b.data() + 2), b.size() - 2);
+    CR_CHECK_EQ(r.get(9), 4u);
+    CR_CHECK_EQ(r.get(11), 2047u);
+    CR_CHECK_EQ(r.get(9), 0x1FFu);
+
+    b = gf_bytes({{9, 0, -5}}, false, false, &ok);
+    CR_CHECK(ok);
+    BitSpan s(static_cast<const uint8_t*>(b.data() + 2), b.size() - 2);
+    CR_CHECK_EQ(s.get(9), 9u);
+    CR_CHECK_EQ(s.get(8), 0xFBu);
+    CR_CHECK_EQ(s.get(9), 0x1FFu);
+
+    b = gf_bytes({{9, 0, -500}, {4, 0, -3}}, false, false, &ok);
+    std::vector<BaseStat> back;
+    size_t used = 0;
+    CR_CHECK(decode_unit_stats(b.data(), b.size(), test_sink(), false, false, &back, &used));
+    CR_CHECK_EQ(back.size(), size_t{2});
+    if (back.size() == 2) {
+        CR_CHECK_EQ(back[0].value, -128);
+        CR_CHECK_EQ(back[1].value, 0);
+    }
+}
+
+/* V157: 1228 retail bit vector: "gf", stat 0 = 30 in 10 bits, 0x1FF; cursor 2 + 4. */
+void test_V157_gf_retail_vector() {
+    g_isc.clear();
+    isc(0, csv(10));
+    const uint8_t vec[] = {0x67, 0x66, 0x00, 0x3C, 0xF8, 0x0F};
+    std::vector<BaseStat> out;
+    size_t used = 0;
+    CR_CHECK(decode_unit_stats(vec, sizeof(vec), test_sink(), false, false, &out, &used));
+    CR_CHECK_EQ(used, size_t{6});
+    CR_CHECK_EQ(out.size(), size_t{1});
+    if (!out.empty()) {
+        CR_CHECK_EQ(out[0].stat, 0u);
+        CR_CHECK_EQ(out[0].layer, 0u);
+        CR_CHECK_EQ(out[0].value, 30);
+    }
+    bool ok = false;
+    auto b = gf_bytes({{0, 0, 30}}, false, false, &ok);
+    CR_CHECK(ok);
+    CR_CHECK(b == std::vector<uint8_t>(vec, vec + sizeof(vec)));
+}
+
+/* V158: retail gf round trip and the retail entry rules of 1227. */
+void test_V158_gf_retail_round_trip() {
+    g_isc.clear();
+    isc(0, csv(10));
+    isc(7, csv(21));
+    isc(20, csv(7, 4));
+    isc(30, csv(0));
+    isc(31, csv(33));
+    isc(32, csv(8, 33));
+    isc(510, csv(8));
+    isc(511, csv(8));
+    std::vector<BaseStat> in = {{0, 0, 30}, {7, 0, 1500000}, {20, 3, 100}, {20, 0xFFFF, 5}, {30, 0, 99}};
+    bool ok = false;
+    g_recorded.clear();
+    auto b = gf_bytes(in, false, false, &ok);
+    CR_CHECK(ok);
+    CR_CHECK((g_recorded == std::vector<uint32_t>{0, 7, 20, 20}));
+    std::vector<BaseStat> out;
+    size_t used = 0;
+    CR_CHECK(decode_unit_stats(b.data(), b.size(), test_sink(), false, false, &out, &used));
+    CR_CHECK_EQ(used, b.size());
+    CR_CHECK_EQ(out.size(), size_t{4});
+    if (out.size() == 4) {
+        CR_CHECK_EQ(out[1].value, 1500000);
+        CR_CHECK_EQ(out[2].layer, 3u);
+        CR_CHECK_EQ(out[2].value, 100);
+        CR_CHECK_EQ(out[3].layer, 0xFFFFu);
+        CR_CHECK_EQ(out[3].value, 5);
+    }
+    gf_bytes({{510, 0, 1}}, false, false, &ok);
+    CR_CHECK(ok);
+    gf_bytes({{511, 0, 1}}, false, false, &ok);
+    CR_CHECK(!ok);
+    gf_bytes({{20, 9, 1}}, false, false, &ok);
+    CR_CHECK(!ok);
+    gf_bytes({{0, 1, 1}}, false, false, &ok);
+    CR_CHECK(!ok);
+    gf_bytes({{31, 0, 1}}, false, false, &ok);
+    CR_CHECK(!ok);
+    gf_bytes({{32, 0, 1}}, false, false, &ok);
+    CR_CHECK(!ok);
+    gf_bytes({{40, 0, 1}}, false, false, &ok);
+    CR_CHECK(!ok);
+}
+
+/* V159: extended gf round trip: 16-bit ids, 32-bit parameters, 0xFFFF end. */
+void test_V159_gf_extended_round_trip() {
+    g_isc.clear();
+    isc(0, csv(10));
+    isc(600, csv(12, 4));
+    isc(20, csv(7, 4));
+    std::vector<BaseStat> in = {{0, 0, 30}, {600, 0x12345, 4000}, {20, 9, 3}};
+    bool ok = false;
+    auto b = gf_bytes(in, true, false, &ok);
+    CR_CHECK(ok);
+    BitSpan r(static_cast<const uint8_t*>(b.data() + 2), b.size() - 2);
+    CR_CHECK_EQ(r.get(16), 0u);
+    CR_CHECK_EQ(r.get(10), 30u);
+    CR_CHECK_EQ(r.get(16), 600u);
+    CR_CHECK_EQ(r.get(32), 0x12345u);
+    CR_CHECK_EQ(r.get(12), 4000u);
+    CR_CHECK_EQ(r.get(16), 20u);
+    CR_CHECK_EQ(r.get(32), 9u);
+    CR_CHECK_EQ(r.get(7), 3u);
+    CR_CHECK_EQ(r.get(16), 0xFFFFu);
+    std::vector<BaseStat> out;
+    size_t used = 0;
+    CR_CHECK(decode_unit_stats(b.data(), b.size(), test_sink(), true, false, &out, &used));
+    CR_CHECK_EQ(used, b.size());
+    CR_CHECK_EQ(out.size(), size_t{3});
+    if (out.size() == 3) {
+        CR_CHECK_EQ(out[1].stat, 600u);
+        CR_CHECK_EQ(out[1].layer, 0x12345u);
+        CR_CHECK_EQ(out[2].layer, 9u);
+    }
+    CR_CHECK(!decode_unit_stats(b.data(), b.size(), test_sink(), false, false, &out, &used));
+
+    const uint8_t tv2[] = {0x67, 0x66, 0x00, 0x00, 0x1E, 0xFC, 0xFF, 0x03};
+    b = gf_bytes({{0, 0, 30}}, true, false, &ok);
+    CR_CHECK(ok);
+    CR_CHECK(b == std::vector<uint8_t>(tv2, tv2 + sizeof(tv2)));
+    CR_CHECK(decode_unit_stats(tv2, sizeof(tv2), test_sink(), true, false, &out, &used));
+    CR_CHECK_EQ(used, size_t{8});
+    CR_CHECK(out.size() == 1 && out[0].stat == 0 && out[0].value == 30);
+}
+
+/* V160: pet format writes raw 32-bit values with no saturation (1230/1231). */
+void test_V160_gf_pet_raw() {
+    g_isc.clear();
+    isc(4, csv(11));
+    isc(9, csv(8, 0, true));
+    bool ok = false;
+    auto b = gf_bytes({{4, 0, 70000}, {9, 0, -5}}, false, true, &ok);
+    CR_CHECK(ok);
+    std::vector<BaseStat> out;
+    size_t used = 0;
+    CR_CHECK(decode_unit_stats(b.data(), b.size(), test_sink(), false, true, &out, &used));
+    CR_CHECK_EQ(out.size(), size_t{2});
+    if (out.size() == 2) {
+        CR_CHECK_EQ(out[0].value, 70000);
+        CR_CHECK_EQ(out[1].value, -5);
+    }
+}
+
+/* V161: gf decode failures: no "gf", unknown id, bad columns, truncation, id >= 32768. */
+void test_V161_gf_decode_failures() {
+    g_isc.clear();
+    isc(0, csv(10));
+    isc(1, csv(0));
+    isc(2, csv(8, 33));
+    std::vector<BaseStat> out;
+    size_t used = 0;
+    const uint8_t noGf[] = {0x67, 0x67, 0xFF, 0xFF};
+    CR_CHECK(!decode_unit_stats(noGf, sizeof(noGf), test_sink(), false, false, &out, &used));
+    const uint8_t tooShort[] = {0x67};
+    CR_CHECK(!decode_unit_stats(tooShort, 1, test_sink(), false, false, &out, &used));
+    const uint8_t trunc[] = {0x67, 0x66, 0x00, 0x3C};
+    CR_CHECK(!decode_unit_stats(trunc, sizeof(trunc), test_sink(), false, false, &out, &used));
+    for (uint32_t id : {1u, 2u, 3u}) {
+        FakeStream s;
+        s.put(id, 9);
+        s.put(0, 32);
+        s.put(0x1FF, 9);
+        std::vector<uint8_t> b{'g', 'f'};
+        b.insert(b.end(), s.bytes, s.bytes + 8);
+        CR_CHECK(!decode_unit_stats(b.data(), b.size(), test_sink(), false, false, &out, &used));
+        CR_CHECK(out.empty());
+    }
+    isc(40000, csv(8));
+    FakeStream s;
+    s.put(40000, 16);
+    s.put(1, 8);
+    s.put(0xFFFF, 16);
+    std::vector<uint8_t> b{'g', 'f'};
+    b.insert(b.end(), s.bytes, s.bytes + 5);
+    CR_CHECK(!decode_unit_stats(b.data(), b.size(), test_sink(), true, false, &out, &used));
+}
+
+/* V162: item stat list body (1224): shift, add, saturation, groups, 326, params. */
+void test_V162_item_stats_encode() {
+    g_isc.clear();
+    isc(7, save(8, 32, 0, 8));
+    isc(17, save(9));
+    isc(18, save(9));
+    isc(54, save(8));
+    isc(55, save(8));
+    isc(56, save(8));
+    isc(97, save(6, 0, 9));
+    isc(326, save(1));
+    isc(40, save(4));
+    isc(511, save(4));
+    isc(600, save(5, 0, 3));
+    isc(50, save(3));
+
+    FakeStream s;
+    std::vector<BaseStat> in = {{7, 0, 10 << 8}, {17, 0, 50}, {18, 0, 60}, {54, 0, 1},
+                                {55, 0, 2}, {56, 0, 3}, {97, 300, 5}, {326, 0, 1}, {40, 0, 100}};
+    CR_CHECK(encode_item_stats(in, test_sink(), false, &stream_put_cb, &s));
+    s.pos = 0;
+    CR_CHECK_EQ(s.get(9), 7u);
+    CR_CHECK_EQ(s.get(8), 42u);
+    CR_CHECK_EQ(s.get(9), 17u);
+    CR_CHECK_EQ(s.get(9), 50u);
+    CR_CHECK_EQ(s.get(9), 60u);
+    CR_CHECK_EQ(s.get(9), 54u);
+    CR_CHECK_EQ(s.get(8), 1u);
+    CR_CHECK_EQ(s.get(8), 2u);
+    CR_CHECK_EQ(s.get(8), 3u);
+    CR_CHECK_EQ(s.get(9), 97u);
+    CR_CHECK_EQ(s.get(9), 300u);
+    CR_CHECK_EQ(s.get(6), 5u);
+    CR_CHECK_EQ(s.get(9), 326u);
+    CR_CHECK_EQ(s.get(9), 40u);
+    CR_CHECK_EQ(s.get(4), 15u);
+    CR_CHECK_EQ(s.get(9), 0u);
+
+    FakeStream w;
+    CR_CHECK(encode_item_stats({{600, 6, 9}}, test_sink(), true, &stream_put_cb, &w));
+    w.pos = 0;
+    CR_CHECK_EQ(w.get(16), 600u);
+    CR_CHECK_EQ(w.get(32), 6u);
+    CR_CHECK_EQ(w.get(5), 9u);
+
+    FakeStream f;
+    CR_CHECK(!encode_item_stats({{511, 0, 1}}, test_sink(), false, &stream_put_cb, &f));
+    CR_CHECK(encode_item_stats({{511, 0, 1}}, test_sink(), true, &stream_put_cb, &f));
+    CR_CHECK(!encode_item_stats({{50, 2, 1}}, test_sink(), false, &stream_put_cb, &f));
+    CR_CHECK(!encode_item_stats({{41, 0, 1}}, test_sink(), false, &stream_put_cb, &f));
+    isc(42, save(33));
+    CR_CHECK(!encode_item_stats({{42, 0, 1}}, test_sink(), false, &stream_put_cb, &f));
+
+    isc(600, save(5));
+    CR_CHECK(!encode_item_stats({{600, 0, 1}}, test_sink(), false, &stream_put_cb, &f));
+    FakeStream tv8;
+    CR_CHECK(encode_item_stats({{600, 0, 1}}, test_sink(), true, &stream_put_cb, &tv8));
+    CR_CHECK_EQ(tv8.bytes[0], 0x58);
+    CR_CHECK_EQ(tv8.bytes[1], 0x02);
+}
+
+std::vector<Discovery> g_lists[3];
+int32_t rw_valid(uint32_t id) { return id == 3 || id == 7 ? 1 : 0; }
+ChronicleLimits limits() {
+    ChronicleLimits l;
+    l.setRows = 10;
+    l.uniqueRows = 20;
+    l.runewordValid = &rw_valid;
+    return l;
+}
+void clear_lists() {
+    for (auto& l : g_lists) l.clear();
+}
+
+/* V163: the Chronicle 30-byte vector (1104). */
+void test_V163_chronicle_vector() {
+    clear_lists();
+    g_lists[0].push_back({kChronicleSets, 4, 0, 0x6A000000u});
+    uint8_t out[64];
+    std::memset(out, 0xEE, sizeof(out));
+    ChronicleWriteStats st = write_chronicle(g_lists, limits(), out, sizeof(out));
+    CR_CHECK_EQ(st.written, size_t{1});
+    CR_CHECK(!st.truncated);
+    CR_CHECK(!st.skipped);
+    const uint8_t expect[30] = {0xC0, 0xED, 0xEA, 0xC0, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,
+                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                0x04, 0x00, 0x00, 0x00, 0x5D, 0x6A, 0x00, 0x00, 0x00, 0x6A};
+    CR_CHECK(std::memcmp(out, expect, sizeof(expect)) == 0);
+    CR_CHECK_EQ(out[30], 0xEE);
+}
+
+/* V164: Chronicle round trip; set/unique u16 0 comes back as 27229, runewords as 0. */
+void test_V164_chronicle_round_trip() {
+    clear_lists();
+    g_lists[0] = {{0, 4, 0, 1}, {0, 9, 0x1234, 2}};
+    g_lists[1] = {{1, 19, 0, 3}};
+    g_lists[2] = {{2, 3, 0, 4}, {2, 7, 0, 5}};
+    uint8_t out[128] = {};
+    ChronicleWriteStats st = write_chronicle(g_lists, limits(), out, sizeof(out));
+    CR_CHECK_EQ(st.written, size_t{5});
+    CR_CHECK_EQ(rd16(out + 6), 2);
+    CR_CHECK_EQ(rd16(out + 8), 1);
+    CR_CHECK_EQ(rd16(out + 10), 2);
+    CR_CHECK_EQ(rd16(out + 20 + 40 + 4), 0);
+    std::vector<Discovery> back;
+    size_t used = 0;
+    CR_CHECK(read_chronicle(out, sizeof(out), limits(), &back, &used));
+    CR_CHECK_EQ(used, size_t{70});
+    CR_CHECK_EQ(back.size(), size_t{5});
+    if (back.size() == 5) {
+        CR_CHECK_EQ(back[0].tag, kChronicleZeroTag);
+        CR_CHECK_EQ(back[0].id, 4u);
+        CR_CHECK_EQ(back[1].tag, 0x1234);
+        CR_CHECK_EQ(back[2].category, kChronicleUniques);
+        CR_CHECK_EQ(back[2].tag, kChronicleZeroTag);
+        CR_CHECK_EQ(back[3].category, kChronicleRunewords);
+        CR_CHECK_EQ(back[3].tag, 0);
+        CR_CHECK_EQ(back[4].value, 5u);
+    }
+    wr16(out + 20 + 40 + 4, kChronicleZeroTag);
+    CR_CHECK(read_chronicle(out, sizeof(out), limits(), &back, &used));
+    if (back.size() == 5) CR_CHECK_EQ(back[3].tag, 0);
+}
+
+/* V165: Chronicle invalid entries are skipped on write and refuse the whole block on read. */
+void test_V165_chronicle_invalid() {
+    clear_lists();
+    g_lists[0] = {{0, 10, 0, 1}, {1, 2, 0, 1}, {0, 2, 0, 1}};
+    g_lists[1] = {{1, 20, 0, 1}};
+    g_lists[2] = {{2, 4, 0, 1}, {2, 3, 5, 1}};
+    uint8_t out[128] = {};
+    ChronicleWriteStats st = write_chronicle(g_lists, limits(), out, sizeof(out));
+    CR_CHECK(st.skipped);
+    CR_CHECK_EQ(st.written, size_t{1});
+
+    clear_lists();
+    g_lists[0] = {{0, 4, 0, 1}};
+    g_lists[1] = {{1, 5, 0, 1}};
+    g_lists[2] = {{2, 3, 0, 1}};
+    st = write_chronicle(g_lists, limits(), out, sizeof(out));
+    CR_CHECK_EQ(st.written, size_t{3});
+    std::vector<Discovery> back;
+    size_t used = 0;
+    CR_CHECK(read_chronicle(out, 50, limits(), &back, &used));
+    CR_CHECK(!read_chronicle(out, 49, limits(), &back, &used));
+    CR_CHECK(back.empty());
+    uint8_t bad[128];
+    std::memcpy(bad, out, sizeof(bad));
+    bad[0] ^= 1;
+    CR_CHECK(!read_chronicle(bad, 50, limits(), &back, &used));
+    std::memcpy(bad, out, sizeof(bad));
+    wr16(bad + 4, 2);
+    CR_CHECK(!read_chronicle(bad, 50, limits(), &back, &used));
+    std::memcpy(bad, out, sizeof(bad));
+    wr32(bad + 30, 20);
+    CR_CHECK(!read_chronicle(bad, 50, limits(), &back, &used));
+    std::memcpy(bad, out, sizeof(bad));
+    wr32(bad + 40, 4);
+    CR_CHECK(!read_chronicle(bad, 50, limits(), &back, &used));
+    std::memcpy(bad, out, sizeof(bad));
+    wr16(bad + 44, 0x1234);
+    CR_CHECK(!read_chronicle(bad, 50, limits(), &back, &used));
+    ChronicleLimits none = limits();
+    none.setRows = -1;
+    CR_CHECK(!read_chronicle(out, 50, none, &back, &used));
+}
+
+/* V166: Chronicle capacity: only what fits is written, and truncation is reported. */
+void test_V166_chronicle_capacity() {
+    clear_lists();
+    g_lists[0] = {{0, 1, 0, 1}, {0, 2, 0, 1}};
+    uint8_t out[40] = {};
+    ChronicleWriteStats st = write_chronicle(g_lists, limits(), out, 30);
+    CR_CHECK_EQ(st.written, size_t{1});
+    CR_CHECK(st.truncated);
+    CR_CHECK_EQ(rd16(out + 6), 1);
+}
+
+/* ===================================================================== */
+/* Item exports (saves_items.cpp)                                         */
+/* ===================================================================== */
+
+using ReadFieldFn = uint32_t(void*, uint32_t);
+using WriteFieldFn = int32_t(void*, uint32_t, uint32_t);
+
+/* V170: 1207 ReadItemFormatFlags spec vectors. */
+void test_V170_read_item_format_flags() {
+    REQUIRE_EXPORT(f, ReadFieldFn, 1207);
+    reset_fakes();
+    CtxScope rc(tls().read, true);
+    FakeStream s;
+    s.put(0x00800010u, 32);
+    s.pos = 0;
+    CR_CHECK_EQ(f(&s, 32), 0x00800010u);
+    CR_CHECK_EQ(s.pos, size_t{32});
+    CR_CHECK(!tls().item.failed);
+
+    FakeStream w;
+    w.put(0x00880010u, 32);
+    w.put(5, 8);
+    w.pos = 0;
+    CR_CHECK_EQ(f(&w, 32), 0x00800010u);
+    CR_CHECK_EQ(w.pos, size_t{40});
+    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!rc.ctx().failed);
+
+    FakeStream b;
+    b.put(0x00880010u, 32);
+    b.put(3, 8);
+    b.pos = 0;
+    CR_CHECK_EQ(f(&b, 32), 0x00800010u);
+    CR_CHECK(tls().item.failed);
+    CR_CHECK(rc.ctx().failed);
+
+    tls().item.failed = false;
+    rc.ctx().failed = false;
+    FakeStream o;
+    o.put(0x00880010u, 32);
+    o.limit = 36;
+    o.pos = 0;
+    f(&o, 32);
+    CR_CHECK(tls().item.failed);
+    CR_CHECK(rc.ctx().failed);
+}
+
+/* V171: 1209 set/unique id: 12 bits retail, 16 wide, "none" sentinels, invalid wide range. */
+void test_V171_read_item_identity() {
+    REQUIRE_EXPORT(f, ReadFieldFn, 1209);
+    reset_fakes();
+    FakeStream s;
+    s.put(0xFFF, 12);
+    s.put(0x123, 12);
+    s.pos = 0;
+    CR_CHECK_EQ(f(&s, 12), 0xFFFFFFFFu);
+    CR_CHECK_EQ(f(&s, 12), 0x123u);
+    CR_CHECK_EQ(s.pos, size_t{24});
+
+    tls().item.wide = true;
+    FakeStream w;
+    w.put(0xFFFF, 16);
+    w.put(0x7FFF, 16);
+    w.put(0x8000, 16);
+    w.pos = 0;
+    CR_CHECK_EQ(f(&w, 12), 0xFFFFFFFFu);
+    CR_CHECK_EQ(f(&w, 12), 0x7FFFu);
+    CR_CHECK(!tls().item.failed);
+    CR_CHECK_EQ(f(&w, 12), 0x8000u);
+    CR_CHECK(tls().item.failed);
+    CR_CHECK_EQ(w.pos, size_t{48});
+}
+
+/* V172: 1237 magic affix: game width retail, 16 wide, runeword escape, failure. */
+void test_V172_read_magic_affix() {
+    REQUIRE_EXPORT(f, ReadFieldFn, 1237);
+    REQUIRE_EXPORT(flags, ReadFieldFn, 1207);
+    reset_fakes();
+    FakeStream s;
+    s.put(0x7FF, 11);
+    s.pos = 0;
+    CR_CHECK_EQ(f(&s, 11), 0x7FFu);
+    CR_CHECK_EQ(s.pos, size_t{11});
+
+    tls().item.wide = true;
+    FakeStream w;
+    w.put(0x8000, 16);
+    w.put(0x8001, 16);
+    w.pos = 0;
+    CR_CHECK_EQ(f(&w, 11), 0x8000u);
+    CR_CHECK(!tls().item.failed);
+    CR_CHECK_EQ(f(&w, 11), 0u);
+    CR_CHECK(tls().item.failed);
+    CR_CHECK(w.error != 0);
+
+    reset_fakes();
+    tls().item.wide = true;
+    FakeStream r;
+    r.put(kRunewordFlag | kItemFormatBit, 32);
+    r.put(5, 8);
+    r.put(0x9000, 16);
+    r.pos = 0;
+    flags(&r, 32);
+    CR_CHECK_EQ(f(&r, 11), 0u);
+    CR_CHECK(!tls().item.failed);
+    CR_CHECK_EQ(r.error, 0);
+}
+
+/* V173: 1238 rare name: 8 bits retail, 17 wide, max 0x10000. */
+void test_V173_read_rare_name() {
+    REQUIRE_EXPORT(f, ReadFieldFn, 1238);
+    reset_fakes();
+    FakeStream s;
+    s.put(0xFF, 8);
+    s.pos = 0;
+    CR_CHECK_EQ(f(&s, 8), 0xFFu);
+    tls().item.wide = true;
+    FakeStream w;
+    w.put(0x10000, 17);
+    w.put(0x10001, 17);
+    w.pos = 0;
+    CR_CHECK_EQ(f(&w, 8), 0x10000u);
+    CR_CHECK_EQ(w.pos, size_t{17});
+    CR_CHECK(!tls().item.failed);
+    CR_CHECK_EQ(f(&w, 8), 0u);
+    CR_CHECK(tls().item.failed);
+    CR_CHECK(w.error != 0);
+}
+
+/* V174: 1222 vector: 0x00800010 wide -> 0x00880010 then 05; retail clears bit 19. */
+void test_V174_write_item_format_flags() {
+    REQUIRE_EXPORT(f, WriteFieldFn, 1222);
+    reset_fakes();
+    FakeStream s;
+    f(&s, 0x00800010u, 32);
+    CR_CHECK_EQ(s.pos, size_t{40});
+    s.pos = 0;
+    CR_CHECK_EQ(s.get(32), 0x00880010u);
+    CR_CHECK_EQ(s.get(8), 5u);
+    {
+        CtxScope wc(tls().write, false);
+        FakeStream r;
+        CR_CHECK_EQ(f(&r, 0x00880010u, 32), 1);
+        CR_CHECK_EQ(r.pos, size_t{32});
+        r.pos = 0;
+        CR_CHECK_EQ(r.get(32), 0x00800010u);
+    }
+    {
+        CtxScope wc(tls().write, true);
+        FakeStream w;
+        f(&w, 0x00800010u, 32);
+        CR_CHECK_EQ(w.pos, size_t{40});
+    }
+}
+
+/* V175: 1225 stat terminator: 0x1FF/9 retail, 0xFFFF/16 wide or no context. */
+void test_V175_write_stat_end() {
+    REQUIRE_EXPORT(f, void(void*), 1225);
+    reset_fakes();
+    FakeStream s;
+    f(&s);
+    CR_CHECK_EQ(s.pos, size_t{16});
+    s.pos = 0;
+    CR_CHECK_EQ(s.get(16), 0xFFFFu);
+    CtxScope wc(tls().write, false);
+    FakeStream r;
+    f(&r);
+    CR_CHECK_EQ(r.pos, size_t{9});
+    r.pos = 0;
+    CR_CHECK_EQ(r.get(9), 0x1FFu);
+}
+
+/* V176: 1235 magic affix writer: has-affix bit, retail max 0x7FF, wide 0x8000, runeword 0. */
+void test_V176_write_magic_affix() {
+    REQUIRE_EXPORT(f, WriteFieldFn, 1235);
+    reset_fakes();
+    {
+        CtxScope wc(tls().write, false);
+        FakeStream s;
+        CR_CHECK_EQ(f(&s, 1, 1), 1);
+        CR_CHECK_EQ(s.pos, size_t{1});
+        CR_CHECK_EQ(f(&s, 2, 1), 0);
+        CR_CHECK(s.error != 0);
+        CR_CHECK(wc.ctx().failed);
+        FakeStream r;
+        wc.ctx().failed = false;
+        f(&r, 0x7FF, 11);
+        CR_CHECK_EQ(r.pos, size_t{11});
+        CR_CHECK_EQ(f(&r, 0x800, 11), 0);
+        CR_CHECK(wc.ctx().failed);
+    }
+    {
+        CtxScope wc(tls().write, true);
+        FakeStream w;
+        f(&w, 0x8000, 11);
+        CR_CHECK_EQ(w.pos, size_t{16});
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(f(&w, 0x8001, 11), 0);
+        CR_CHECK(wc.ctx().failed);
+
+        wc.ctx().failed = false;
+        FakeItemData data;
+        data.flags = kRunewordFlag;
+        FakeUnit item;
+        item.kind = kKindItem;
+        item.data = &data;
+        tls().writeItem = &item;
+        FakeStream rw;
+        rw.put(0xFFFF, 16);
+        rw.pos = 0;
+        f(&rw, 0x9000, 11);
+        CR_CHECK_EQ(rw.pos, size_t{16});
+        CR_CHECK(!wc.ctx().failed);
+        rw.pos = 0;
+        CR_CHECK_EQ(rw.get(16), 0xFFFFu);
+        tls().writeItem = nullptr;
+    }
+}
+
+/* V177: 1236 rare name writer: retail 0xFF at game width, wide or no context 0x10000 in 17. */
+void test_V177_write_rare_name() {
+    REQUIRE_EXPORT(f, WriteFieldFn, 1236);
+    reset_fakes();
+    FakeStream n;
+    f(&n, 0x10000, 8);
+    CR_CHECK_EQ(n.pos, size_t{17});
+    n.pos = 0;
+    CR_CHECK_EQ(n.get(17), 0x10000u);
+    CR_CHECK_EQ(f(&n, 0x10001, 8), 0);
+    CR_CHECK(n.error != 0);
+    CtxScope wc(tls().write, false);
+    FakeStream r;
+    f(&r, 0xFF, 8);
+    CR_CHECK_EQ(r.pos, size_t{8});
+    CR_CHECK_EQ(f(&r, 0x100, 8), 0);
+    CR_CHECK(wc.ctx().failed);
+}
+
+/* V178: 1059/1060 stat-id capture: id 31 recorded, id 40000 not recorded but still written. */
+void test_V178_stat_id_capture() {
+    REQUIRE_EXPORT(item, WriteFieldFn, 1059);
+    REQUIRE_EXPORT(player, WriteFieldFn, 1060);
+    reset_fakes();
+    FakeStream s;
+    item(&s, 31, 9);
+    CR_CHECK_EQ(s.pos, size_t{9});
+    StatIdCapture cap;
+    tls().capture = &cap;
+    item(&s, 31, 9);
+    item(&s, 40000, 16);
+    player(&s, 12, 9);
+    CR_CHECK(cap.item[31]);
+    CR_CHECK(!cap.player[31]);
+    CR_CHECK(cap.player[12]);
+    CR_CHECK(!cap.item[12]);
+    CR_CHECK_EQ(s.pos, size_t{9 + 9 + 16 + 9});
+    s.pos = 18;
+    CR_CHECK_EQ(s.get(16), 40000u);
+    tls().capture = nullptr;
+}
+
+/* V179: 1224 through the export: stats come from 1272; retail id > 0x1FE fails. */
+void test_V179_write_item_stat_list() {
+    REQUIRE_EXPORT(f, void(void*, void*, void*), 1224);
+    reset_fakes();
+    g_isc.clear();
+    isc(7, save(8, 32, 0, 8));
+    isc(511, save(4));
+    FakeStatList list;
+    list.set(7, 0, 10 << 8);
+    FakeItemData data;
+    FakeUnit unit;
+    unit.kind = kKindItem;
+    unit.data = &data;
+    StatIdCapture cap;
+    tls().capture = &cap;
+    {
+        CtxScope wc(tls().write, false);
+        FakeStream s;
+        f(&unit, &s, &list);
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(s.pos, size_t{17});
+        s.pos = 0;
+        CR_CHECK_EQ(s.get(9), 7u);
+        CR_CHECK_EQ(s.get(8), 42u);
+        CR_CHECK(cap.item[7]);
+
+        list.set(511, 0, 1);
+        FakeStream b;
+        f(&unit, &b, &list);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(b.error != 0);
+    }
+    {
+        CtxScope wc(tls().write, true);
+        FakeStream w;
+        f(&unit, &w, &list);
+        CR_CHECK(!wc.ctx().failed);
+        w.pos = 0;
+        CR_CHECK_EQ(w.get(16), 7u);
+        CR_CHECK_EQ(w.get(8), 42u);
+        CR_CHECK_EQ(w.get(16), 511u);
+        FakeStream n;
+        f(nullptr, &n, &list);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(n.error != 0);
+    }
+    tls().capture = nullptr;
+}
+
+using SerializeFn = int32_t(void*, void*, void*, int32_t);
+
+void body_mark_write_failed() { mark_write_failed(); }
+
+void body_write_runeword_affix() {
+    auto* f = ex<WriteFieldFn>(1235);
+    FakeStream s;
+    f(&s, 0x9000, 11);
+    g_orig_ret = s.pos == 16 && !tls().write->failed ? 21 : -1;
+}
+
+/* V180: 1218 nested write context, failure propagation and the item hand-off to 1235. */
+void test_V180_serialize_item() {
+    REQUIRE_EXPORT(f, SerializeFn, 1218);
+    FakeStream s;
+    reset_fakes();
+    g_orig_ret = 40;
+    CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 40);
+    CR_CHECK(g_orig_saw_write_wide);
+    {
+        CtxScope outer(tls().write, false);
+        CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 40);
+        CR_CHECK(!g_orig_saw_write_wide);
+        CR_CHECK_EQ(f(nullptr, &s, nullptr, 0), 40);
+        CR_CHECK(g_orig_saw_write_wide);
+        CR_CHECK(!outer.ctx().failed);
+
+        g_orig_ret = 0;
+        CR_CHECK_EQ(f(nullptr, &s, nullptr, 0), 0);
+        CR_CHECK(outer.ctx().failed);
+    }
+    {
+        CtxScope outer(tls().write, true);
+        g_orig_ret = 40;
+        g_orig_body = &body_mark_write_failed;
+        CR_CHECK_EQ(f(nullptr, &s, nullptr, 0), 0);
+        CR_CHECK(!outer.ctx().failed);
+        CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 0);
+        CR_CHECK(outer.ctx().failed);
+        CR_CHECK(tls().write == &outer.ctx());
+    }
+    {
+        CtxScope outer(tls().write, true);
+        FakeItemData data;
+        data.flags = kRunewordFlag;
+        FakeUnit item;
+        item.kind = kKindItem;
+        item.data = &data;
+        g_orig_body = &body_write_runeword_affix;
+        CR_CHECK_EQ(f(&item, &s, nullptr, 1), 21);
+        CR_CHECK(tls().writeItem == nullptr);
+    }
+}
+
+using DecodeFn = uint32_t(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*);
+
+std::vector<uint8_t> item_bytes(uint32_t flags, int marker, bool jm = false) {
+    std::vector<uint8_t> d;
+    if (jm) d = {'J', 'M'};
+    uint8_t f[4];
+    wr32(f, flags);
+    d.insert(d.end(), f, f + 4);
+    if (marker >= 0) d.push_back(static_cast<uint8_t>(marker));
+    d.resize(d.size() + 8, 0);
+    return d;
+}
+
+void body_fail_item() { mark_item_failed(); }
+
+/* V181: 1211 DecodeItem probe vectors. */
+void test_V181_decode_item() {
+    REQUIRE_EXPORT(f, DecodeFn, 1211);
+    void* unit = nullptr;
+    int32_t err = 0;
+    reset_fakes();
+    g_orig_ret = 27;
+    auto retail = item_bytes(0x00800010u, -1);
+    CR_CHECK_EQ(f(nullptr, retail.data(), 12, 1, &unit, 0x69, &err), 27u);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(!g_orig_saw_item_wide);
+    CR_CHECK_EQ(err, 0);
+
+    auto wide = item_bytes(0x00880010u, 5);
+    {
+        CtxScope rc(tls().read, true);
+        CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err), 27u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK(!rc.ctx().failed);
+    }
+    CR_CHECK(!tls().item.wide);
+
+    reset_fakes();
+    g_orig_ret = 27;
+    CR_CHECK_EQ(f(nullptr, wide.data(), 13, 0, &unit, 0x69, &err), 27u);
+    CR_CHECK(g_orig_saw_item_wide);
+
+    reset_fakes();
+    {
+        CtxScope rc(tls().read, false);
+        unit = reinterpret_cast<void*>(1);
+        err = 0;
+        CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK(unit == nullptr);
+        CR_CHECK_EQ(g_orig_calls, 0);
+    }
+
+    reset_fakes();
+    auto bad = item_bytes(0x00880010u, 4);
+    {
+        CtxScope rc(tls().read, true);
+        unit = reinterpret_cast<void*>(1);
+        err = 0;
+        CR_CHECK_EQ(f(nullptr, bad.data(), 13, 1, &unit, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK(unit == nullptr);
+        CR_CHECK(tls().item.failed);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        err = 0;
+        CR_CHECK_EQ(f(nullptr, wide.data(), 13, 0, &unit, 0x60, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(g_orig_calls, 0);
+    }
+
+    reset_fakes();
+    g_orig_ret = 30;
+    auto jm = item_bytes(0x00800010u, -1, true);
+    err = 0;
+    CR_CHECK_EQ(f(nullptr, jm.data(), 14, 1, &unit, 0x60, &err), 30u);
+    CR_CHECK_EQ(g_orig_version, 0x60u);
+
+    reset_fakes();
+    {
+        CtxScope rc(tls().read, true);
+        g_orig_ret = 0;
+        err = 0;
+        f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err);
+        CR_CHECK(rc.ctx().failed);
+    }
+    reset_fakes();
+    {
+        CtxScope rc(tls().read, false);
+        g_orig_ret = 27;
+        g_orig_body = &body_fail_item;
+        err = 0;
+        CR_CHECK_EQ(f(nullptr, retail.data(), 12, 1, &unit, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK(!tls().item.failed);
+    }
+    reset_fakes();
+    tls().item = ItemReadState{true, false, 0x1234};
+    g_orig_ret = 27;
+    f(nullptr, retail.data(), 12, 1, &unit, 0x69, &err);
+    CR_CHECK(tls().item.wide);
+    CR_CHECK_EQ(tls().item.flags, 0x1234u);
+}
+
+using HeaderFn = int32_t(void*, const uint8_t*, int64_t, int32_t, void*, uint32_t);
+
+/* V182: 1212 ReadItemHeader: same probe; failures give 0 and mark the read context. */
+void test_V182_read_item_header() {
+    REQUIRE_EXPORT(f, HeaderFn, 1212);
+    reset_fakes();
+    g_orig_ret = 9;
+    auto retail = item_bytes(0x00800010u, -1);
+    CR_CHECK_EQ(f(nullptr, retail.data(), 12, 1, nullptr, 0x69), 9);
+    auto wide = item_bytes(0x00880010u, 5);
+    auto bad = item_bytes(0x00880010u, 4);
+    {
+        CtxScope rc(tls().read, true);
+        CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, nullptr, 0x69), 9);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK(!rc.ctx().failed);
+        CR_CHECK_EQ(f(nullptr, bad.data(), 13, 1, nullptr, 0x69), 0);
+        CR_CHECK(rc.ctx().failed);
+    }
+    reset_fakes();
+    {
+        CtxScope rc(tls().read, true);
+        g_orig_ret = 9;
+        g_orig_body = &body_fail_item;
+        CR_CHECK_EQ(f(nullptr, retail.data(), 12, 1, nullptr, 0x69), 0);
+        CR_CHECK(rc.ctx().failed);
+    }
+}
+
+using ReadItemsFn = int32_t(void*, void*, void*, uint32_t, uint32_t, uint32_t, uint32_t*);
+using PlaceFn = int32_t(void*, void*, void**, void**);
+
+FakeItemData g_custom_data;
+FakeUnit g_custom_item;
+int32_t g_place_result = -1;
+
+void body_place_custom() {
+    void* it = &g_custom_item;
+    g_place_result = ex<PlaceFn>(1044)(nullptr, nullptr, &it, nullptr);
+}
+
+/* V183: 1043 ReadItemsByVersion: acceptance, version swap, failure, page-6 veto. */
+void test_V183_read_items_by_version() {
+    REQUIRE_EXPORT(f, ReadItemsFn, 1043);
+    uint32_t count = 99;
+    reset_fakes();
+    CR_CHECK_EQ(f(nullptr, nullptr, nullptr, 0x46, 0, 0, &count), 1);
+    CR_CHECK_EQ(count, 0u);
+    CR_CHECK_EQ(g_orig_calls, 0);
+    set_extended(false);
+    count = 99;
+    CR_CHECK_EQ(f(nullptr, nullptr, nullptr, 0x44520005, 0, 0, &count), 1);
+    CR_CHECK_EQ(count, 0u);
+
+    set_extended(true);
+    reset_fakes();
+    CR_CHECK_EQ(f(nullptr, nullptr, nullptr, 0x44520005, 0, 0, &count), 0);
+    CR_CHECK_EQ(g_orig_version, 0x69u);
+    CR_CHECK(g_orig_saw_read_wide);
+    CR_CHECK_EQ(g_page_begin_calls, 1);
+    CR_CHECK_EQ(count, 3u);
+    {
+        CtxScope rc(tls().read, true);
+        f(nullptr, nullptr, nullptr, 0x69, 0, 0, &count);
+        CR_CHECK(g_orig_saw_read_wide);
+        CR_CHECK_EQ(g_orig_version, 0x69u);
+    }
+    {
+        CtxScope rc(tls().read, false);
+        f(nullptr, nullptr, nullptr, 0x69, 0, 0, &count);
+        CR_CHECK(!g_orig_saw_read_wide);
+        f(nullptr, nullptr, nullptr, 0x60, 0, 0, &count);
+        CR_CHECK_EQ(g_orig_version, 0x60u);
+        CR_CHECK(!g_orig_saw_read_wide);
+    }
+    reset_fakes();
+    g_orig_body = &body_fail_item;
+    CR_CHECK_EQ(f(nullptr, nullptr, nullptr, 0x69, 0, 0, &count), 1);
+    reset_fakes();
+    g_page_end_ok = false;
+    CR_CHECK_EQ(f(nullptr, nullptr, nullptr, 0x69, 0, 0, &count), 1);
+    set_extended(false);
+}
+
+/* V184: 1044 PlaceDecodedSaveItem: forward, page-6 handled, rejected (12). */
+void test_V184_place_decoded_item() {
+    REQUIRE_EXPORT(f, PlaceFn, 1044);
+    REQUIRE_EXPORT(items, ReadItemsFn, 1043);
+    reset_fakes();
+    FakeItemData data;
+    data.page = 0;
+    FakeUnit item;
+    item.kind = kKindItem;
+    item.data = &data;
+    void* it = &item;
+    CR_CHECK_EQ(f(nullptr, nullptr, &it, nullptr), 77);
+    CR_CHECK_EQ(g_orig_calls, 1);
+
+    g_custom_data.page = kPageCustom;
+    g_custom_item.kind = kKindItem;
+    g_custom_item.data = &g_custom_data;
+    it = &g_custom_item;
+    CR_CHECK_EQ(f(nullptr, nullptr, &it, nullptr), kResultItemRejected);
+    CR_CHECK(log_has('E', "outside a guarded"));
+
+    uint32_t count = 0;
+    reset_fakes();
+    g_orig_body = &body_place_custom;
+    g_page_place_ret = 1;
+    CR_CHECK_EQ(items(nullptr, nullptr, nullptr, 0x69, 0, 0, &count), 0);
+    CR_CHECK_EQ(g_place_result, 0);
+    g_page_place_ret = 2;
+    items(nullptr, nullptr, nullptr, 0x69, 0, 0, &count);
+    CR_CHECK_EQ(g_place_result, kResultItemRejected);
+    CR_CHECK(!tls().pageScopeOpen);
+}
+
+/* ===================================================================== */
+/* File, stash and stat exports (saves_files.cpp, saves_stats.cpp)        */
+/* ===================================================================== */
+
+using PreviewFn = uint32_t(void*, const uint8_t*, void*, int64_t);
+
+std::vector<uint8_t> preview_header(uint32_t sig, uint32_t version) {
+    std::vector<uint8_t> h(16, 0);
+    wr32(h.data(), sig);
+    wr32(h.data() + 4, version);
+    return h;
+}
+
+/* V185: the 1219 ReadSavePreviewBytes table. */
+void test_V185_read_save_preview() {
+    REQUIRE_EXPORT(f, PreviewFn, 1219);
+    struct Row {
+        uint32_t sig, version, size;
+        bool ext;
+        uint32_t expect;
+        bool wide;
+    };
+    const Row rows[] = {
+        {kSaveSignature, 0x69, 3000, false, 3000, false},
+        {kSaveSignature, 0x69, 3000, true, 3000, false},
+        {kSaveSignature, 0x44520005, 3000, false, 0, false},
+        {kSaveSignature, 0x44520005, 70000, true, 70000, true},
+        {kSaveSignature, 0x69, 70000, false, 0, false},
+        {kSaveSignature, 0x69, 70000, true, 0, false},
+        {kSaveSignature, 0x60, 2000, false, 2000, false},
+        {kSaveSignature, 0x60, 2000, true, 2000, false},
+        {kSaveSignature, 0x46, 2000, false, 0, false},
+        {kSaveSignature, 0x46, 2000, true, 0, false},
+        {0x12345678, 0x69, 8, false, 0, false},
+        {0x12345678, 0x69, 3000, true, 0, false},
+    };
+    for (const Row& r : rows) {
+        set_extended(r.ext);
+        reset_file_fakes();
+        auto h = preview_header(r.sig, r.version);
+        g_orig_ret = static_cast<int32_t>(r.size);
+        CtxScope rc(tls().read, !r.wide);
+        CR_CHECK_EQ(f(nullptr, h.data(), nullptr, 0), r.expect);
+        if (r.expect) CR_CHECK_EQ(rc.ctx().wide, r.wide);
+    }
+    auto bad = preview_header(0x12345678, 0x46);
+    g_orig_ret = 7;
+    CR_CHECK_EQ(f(nullptr, bad.data(), nullptr, 0), 7u);
+    g_orig_ret = 3000;
+    CR_CHECK_EQ(f(nullptr, bad.data(), nullptr, 1), 3000u);
+    set_extended(false);
+}
+
+using ProcessFn = int32_t(void*, void*, const uint8_t*, uint32_t, void**, void*, uint32_t, uint32_t, uint32_t);
+
+void body_fail_read() { mark_read_failed(); }
+
+/* V186: 1215 ProcessSaveFile vectors. */
+void test_V186_process_save_file() {
+    REQUIRE_EXPORT(f, ProcessFn, 1215);
+    void* out = reinterpret_cast<void*>(1);
+    auto retail = d2s_header(0x69, "Fitzy", 10);
+    auto ext = d2s_header(0x44520005, "Fitzy", 10);
+    auto v60 = d2s_header(0x60, "Fitzy", 10);
+
+    set_extended(false);
+    reset_file_fakes();
+    g_orig_ret = 0;
+    CR_CHECK_EQ(f(nullptr, nullptr, retail.data(), 403, &out, nullptr, 0, 0, 0x69), 0);
+    CR_CHECK_EQ(g_orig_version, 0x69u);
+    CR_CHECK(!g_orig_saw_read_wide);
+    g_orig_ret = 4;
+    CR_CHECK_EQ(f(nullptr, nullptr, retail.data(), 403, &out, nullptr, 0, 0, 0x69), 4);
+
+    reset_file_fakes();
+    out = reinterpret_cast<void*>(1);
+    CR_CHECK_EQ(f(nullptr, nullptr, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005), kResultBadSave);
+    CR_CHECK(out == nullptr);
+    CR_CHECK(log_has('E', "Character save rejected: its save format is unsupported or disabled"));
+    CR_CHECK_EQ(g_orig_calls, 0);
+
+    reset_file_fakes();
+    CR_CHECK_EQ(f(nullptr, nullptr, v60.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+    CR_CHECK_EQ(g_orig_calls, 0);
+
+    std::vector<uint8_t> huge(70000, 0);
+    std::memcpy(huge.data(), retail.data(), 16);
+    wr32(huge.data() + 8, 70000);
+    CR_CHECK_EQ(f(nullptr, nullptr, huge.data(), 70000, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+
+    reset_file_fakes();
+    out = reinterpret_cast<void*>(1);
+    CR_CHECK_EQ(f(nullptr, nullptr, retail.data(), 7, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+    CR_CHECK(out == reinterpret_cast<void*>(1));
+    CR_CHECK(g_log.empty());
+
+    reset_file_fakes();
+    const uint8_t two[2] = {1, 2};
+    FakeSaveStream streams[2] = {{retail.data(), 403, 0}, {two, 2, 0}};
+    FakeClient client;
+    client.streams = streams;
+    client.count = 2;
+    CR_CHECK_EQ(f(nullptr, &client, retail.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+    CR_CHECK(out == nullptr);
+    CR_CHECK(log_has('E', "Shared stash rejected: a page is damaged"));
+    CR_CHECK_EQ(g_orig_calls, 0);
+
+    set_extended(true);
+    reset_file_fakes();
+    CR_CHECK_EQ(f(nullptr, nullptr, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005), 0);
+    CR_CHECK_EQ(g_orig_version, 0x69u);
+    CR_CHECK(g_orig_saw_read_wide);
+
+    reset_file_fakes();
+    auto page = stash_page(0x44520005, 0x44, 0);
+    FakeSaveStream good[2] = {{ext.data(), 403, 0}, {page.data(), 0x44, 0}};
+    client.streams = good;
+    g_orig_body = &body_fail_read;
+    CR_CHECK_EQ(f(nullptr, &client, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005), kResultBadSave);
+    CR_CHECK(out == nullptr);
+    CR_CHECK_EQ(g_room_remove_calls, 1);
+    CR_CHECK_EQ(g_free_unit_calls, 1);
+    CR_CHECK_EQ(g_reset_client_calls, 1);
+    CR_CHECK(log_has('E', "an extended item record is damaged or unsupported"));
+    {
+        CtxScope outer(tls().read, false);
+        f(nullptr, nullptr, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005);
+        CR_CHECK(outer.ctx().failed);
+    }
+    set_extended(false);
+}
+
+/* The 68-byte empty stash tab of TV5: header, then "JM" with count 0. */
+std::vector<uint8_t> empty_tab(uint32_t version, uint8_t kind) {
+    auto p = stash_page(version, 68, kind);
+    wr16(p.data() + 0x12, 0);
+    p[64] = 'J';
+    p[65] = 'M';
+    return p;
+}
+
+using StashFn = int32_t(void*, void*);
+using SectionFn = int32_t(void*, void*, uint8_t*);
+
+int32_t run_stash(StashFn* f, const std::vector<std::vector<uint8_t>>& pages) {
+    std::vector<FakeSaveStream> s;
+    auto ch = d2s_header(0x69, "Fitzy", 1);
+    s.push_back({ch.data(), 403, 0});
+    for (const auto& p : pages) s.push_back({p.data(), static_cast<uint32_t>(p.size()), 0});
+    FakeClient c;
+    c.streams = s.data();
+    c.count = static_cast<int32_t>(s.size());
+    return f(nullptr, &c);
+}
+
+/* V187: 1214 ReadSharedStashStreams, with the TV5 and TV6 stash layouts. */
+void test_V187_read_shared_stash() {
+    REQUIRE_EXPORT(f, StashFn, 1214);
+    set_extended(false);
+    reset_file_fakes();
+    g_orig_ret = 0;
+    CR_CHECK_EQ(f(nullptr, nullptr), kResultStashFailed);
+    CR_CHECK_EQ(g_orig_calls, 0);
+    CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 0), empty_tab(0x69, 0)}), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(!g_orig_saw_read_wide);
+    CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 0), {1, 2}}), kResultStashFailed);
+    FakeClient broken;
+    broken.count = 2;
+    CR_CHECK_EQ(f(nullptr, &broken), kResultStashFailed);
+    g_orig_body = &body_fail_read;
+    CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 0)}), kResultStashFailed);
+    g_orig_body = nullptr;
+
+    const uint8_t tv5[68] = {0x55, 0xAA, 0x55, 0xAA, 0x02, 0, 0, 0, 0x05, 0x00, 0x52, 0x44, 0, 0, 0, 0,
+                             0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                             0x4A, 0x4D, 0, 0};
+    auto page = empty_tab(0x44520005, 0);
+    CR_CHECK(std::memcmp(page.data(), tv5, sizeof(tv5)) == 0);
+    std::vector<std::vector<uint8_t>> classic(5, std::vector<uint8_t>(tv5, tv5 + 68));
+    size_t total = 0;
+    for (const auto& p : classic) total += p.size();
+    CR_CHECK_EQ(total, size_t{340});
+    CR_CHECK_EQ(run_stash(f, classic), kResultStashFailed);
+    set_extended(true);
+    reset_file_fakes();
+    CR_CHECK_EQ(run_stash(f, classic), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+
+    std::vector<std::vector<uint8_t>> rotw(7, empty_tab(0x44520005, 0));
+    rotw.push_back(empty_tab(0x44520005, 1));
+    auto chron = stash_page(0x44520005, 148, 2);
+    const uint8_t head[] = {0xC0, 0xED, 0xEA, 0xC0, 0x01, 0x00};
+    std::memcpy(chron.data() + 64, head, sizeof(head));
+    rotw.push_back(chron);
+    total = 0;
+    for (const auto& p : rotw) total += p.size();
+    CR_CHECK_EQ(total, size_t{692});
+    CR_CHECK_EQ(run_stash(f, rotw), 0);
+
+    std::vector<std::vector<uint8_t>> mixed = {empty_tab(0x69, 0), empty_tab(0x44520005, 0),
+                                               empty_tab(0x69, 1)};
+    CR_CHECK_EQ(run_stash(f, mixed), 0);
+    set_extended(false);
+    reset_file_fakes();
+    CR_CHECK_EQ(run_stash(f, mixed), kResultStashFailed);
+    CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 1)}), 0);
+
+    REQUIRE_EXPORT(adv, SectionFn, 1216);
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        for (uint8_t kind : {uint8_t{0}, uint8_t{1}}) {
+            reset_file_fakes();
+            std::vector<uint8_t> written(68, 0xEE);
+            g_section_page = written.data();
+            g_section_kind = kind;
+            g_section_gold = kind == 0 ? 123456u : 0u;
+            g_orig_ret = 68;
+            CR_CHECK_EQ(adv(nullptr, nullptr, written.data()), 68);
+            CR_CHECK_EQ(rd32(written.data() + 8), ext ? kExtendedVersion : kRetailVersion);
+            CR_CHECK_EQ(rd32(written.data() + 0x0C), g_section_gold);
+            CR_CHECK_EQ(written[0x14], kind);
+            g_orig_ret = 0;
+            CR_CHECK_EQ(run_stash(f, {written}), 0);
+            wr32(written.data() + 0x0C, 0x80000000u);
+            CR_CHECK_EQ(run_stash(f, {written}), kResultStashFailed);
+        }
+    }
+    g_section_page = nullptr;
+    set_extended(false);
+}
+
+using WriteSaveFn = int32_t(void*, void*, uint8_t*, int32_t*, int32_t, uint32_t);
+using FinishFn = void();
+
+FakeStatList g_player_stats;
+FakePlayerData g_player_data;
+FakeUnit g_player;
+
+void make_player(int32_t level) {
+    g_player_stats.entries.clear();
+    g_player_stats.set(kStatLevel, 0, level);
+    std::memset(g_player_data.name, 0, sizeof(g_player_data.name));
+    std::strcpy(g_player_data.name, "Fitzy");
+    g_player.kind = kKindPlayer;
+    g_player.data = &g_player_data;
+    g_player.statList = &g_player_stats;
+}
+
+FakeStream g_body_stream;
+void body_item_stat_600() {
+    g_isc[600] = save(5);
+    FakeStatList list;
+    list.set(600, 0, 1);
+    FakeItemData data;
+    FakeUnit item;
+    item.kind = kKindItem;
+    item.data = &data;
+    g_body_stream = FakeStream{};
+    ex<void(void*, void*, void*)>(1224)(&item, &g_body_stream, &list);
+}
+void body_capture_31() {
+    FakeStream s;
+    ex<WriteFieldFn>(1059)(&s, 31, 9);
+    ex<WriteFieldFn>(1060)(&s, 12, 9);
+}
+
+/* V188: 1058 save assembly: capacity, level saturation (TV7), failure and the 1221 batch (TV8). */
+void test_V188_write_player_save() {
+    REQUIRE_EXPORT(f, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    std::vector<uint8_t> buf(0x200, 0);
+    int32_t n = 0;
+
+    set_extended(false);
+    reset_file_fakes();
+    make_player(99);
+    g_save_image = d2s_header(0x69, "Fitzy", 99);
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 100000, 0), 0);
+    CR_CHECK_EQ(n, 403);
+    CR_CHECK_EQ(g_orig_cap, 0xFFFF);
+    CR_CHECK(!g_orig_saw_write_wide);
+    CR_CHECK(std::memcmp(buf.data(), g_save_image.data(), 403) == 0);
+    CR_CHECK(tls().capture == nullptr);
+    finish();
+    CR_CHECK_EQ(g_commit_calls, 1);
+    CR_CHECK_EQ(g_abort_calls, 0);
+
+    reset_file_fakes();
+    make_player(300);
+    g_save_image = d2s_header(0x69, "Fitzy", 300 & 0xFF);
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 0);
+    CR_CHECK_EQ(g_orig_cap, 0x800);
+    CR_CHECK_EQ(buf[kD2sLevelOffset], 0xFF);
+    CR_CHECK_EQ(rd32(buf.data() + 0x0C), reference_checksum(std::vector<uint8_t>(buf.begin(), buf.begin() + 403)));
+    CR_CHECK(d2s_header_well_formed(buf.data(), 403));
+
+    reset_file_fakes();
+    g_save_image = d2s_header(0x69, "Fitzy", 44);
+    g_save_image[0x150] ^= 0xFF;
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 0);
+    CR_CHECK_EQ(buf[kD2sLevelOffset], 44);
+    CR_CHECK(log_has('W', "Unable to saturate the character save's front-end level byte."));
+
+    reset_file_fakes();
+    make_player(10);
+    g_save_image = d2s_header(0x69, "Fitzy", 10);
+    g_orig_body = &body_item_stat_600;
+    n = 5;
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
+    CR_CHECK_EQ(n, 0);
+    CR_CHECK(log_has('E', "Character save failed before the disk write: character=\"Fitzy\" mod=\"TestMod\" "
+                          "format=retail native-result=0 encoding-error=yes"));
     CR_CHECK(tls().batchFailed);
-    CR_CHECK(!r.errorMsg.empty());
-}
-
-/* ================================================================== */
-/* V-1059: WriteItemSaveStatId                                        */
-/* ================================================================== */
-
-static void test_V_1059_1() {
-    reset_tls();
-    StatCaptureSets cap{};
-    tls().statCapture = &cap;
-    FakeBitBuffer buf;
-    WriteItemSaveStatId(&buf, 300, 16);
-    CR_CHECK(cap.get_item(300));
-    CR_CHECK(!cap.get_player(300));
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 300u);
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);
-    tls().statCapture = nullptr;
-}
-
-/* ================================================================== */
-/* V-1060: WritePlayerSaveStatId                                      */
-/* ================================================================== */
-
-static void test_V_1060_1() {
-    reset_tls();
-    StatCaptureSets cap{};
-    tls().statCapture = &cap;
-    FakeBitBuffer buf;
-    WritePlayerSaveStatId(&buf, 150, 16);
-    CR_CHECK(cap.get_player(150));
-    CR_CHECK(!cap.get_item(150));
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 150u);
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);
-    tls().statCapture = nullptr;
-}
-
-/* ================================================================== */
-/* V-1061: WriteD2sFileWithEnvironment                                */
-/* ================================================================== */
-
-static void test_V_1061_1() {
-    reset_tls();
-    WriteD2sArgs args{0, 1024, 1024, false, true, true, true, true};
-    auto r = WriteD2sFile_impl(args);
-    CR_CHECK_EQ(r.returnValue, 0);
-    CR_CHECK(r.sidecarPrepared);
-    CR_CHECK(r.entryRemembered);
-}
-
-static void test_V_1061_2() {
-    reset_tls();
-    WriteD2sArgs args{5, 1024, 0, false, false, false, false, false};
-    auto r = WriteD2sFile_impl(args);
-    CR_CHECK_EQ(r.returnValue, 5);
-    CR_CHECK(!r.errorMsg.empty());
-    CR_CHECK(!r.sidecarPrepared);
-}
-
-/* ================================================================== */
-/* V-1062: CloseD2sFileWithEnvironment                                */
-/* ================================================================== */
-
-static void test_V_1062_1() {
-    reset_tls();
-    CloseD2sArgs args{0, true, true};
-    auto r = CloseD2sFile_impl(args);
-    CR_CHECK_EQ(r.returnValue, 0);
-    CR_CHECK(r.sidecarPublished);
-}
-
-static void test_V_1062_2() {
-    reset_tls();
-    CloseD2sArgs args{3, true, true};
-    auto r = CloseD2sFile_impl(args);
-    CR_CHECK_EQ(r.returnValue, 3);
-    CR_CHECK(!r.sidecarPublished);
-}
-
-/* ================================================================== */
-/* V-1063: ReadOfflineCharacterSummaryWithEnvironment                 */
-/* ================================================================== */
-
-static void test_V_1063_1() {
-    reset_tls();
-    auto r = ReadOfflineSummary_impl(true, false, true, true, true);
-    CR_CHECK(r.returnValue);
-    CR_CHECK_EQ(r.sidecarStatus, std::string("ok"));
-}
-
-static void test_V_1063_2() {
-    reset_tls();
-    auto r = ReadOfflineSummary_impl(true, false, false, false, false);
-    CR_CHECK(r.returnValue);
-    CR_CHECK_EQ(r.sidecarStatus, std::string("missing"));
-}
-
-/* ================================================================== */
-/* V-1125: GetSharedStashGoldLimit                                    */
-/* ================================================================== */
-
-static void test_V_1125_1() {
-    reset_tls();
-    int32_t v = GetSharedStashGoldLimit_impl(3, 2500000);
-    CR_CHECK_EQ(v, 7500000);
-}
-
-static void test_V_1125_2() {
-    reset_tls();
-    int32_t v = GetSharedStashGoldLimit_impl(1000, 2500000);
-    CR_CHECK_EQ(v, 2147483647);
-}
-
-/* ================================================================== */
-/* V-1212: ReadItemHeader                                             */
-/* ================================================================== */
-
-static void test_V_1212_1() {
-    reset_tls();
-    uint8_t data[64] = {};
-    uint32_t flags = kExtendedItemBit | 1;
-    std::memcpy(data, &flags, 4);
-    data[4] = kExtendedItemMarker;
-
-    DecodeItemArgs args{nullptr, data, 64, 0, 100, 0, 0, 0, 4};
-    auto r = ReadItemHeader_impl(args, 1);
-    CR_CHECK_EQ(r.returnValue, 1);
-    CR_CHECK(r.originalCalled);
-}
-
-/* ================================================================== */
-/* V-1213: WritePlayerSaveIntro                                       */
-/* ================================================================== */
-
-static void test_V_1213_1() {
-    reset_tls();
-    // No WriteCtx -> WriteExtended() returns true.
-    uint8_t buffer[64] = {};
-    WritePlayerSaveIntro_postprocess(buffer, 0);
-    uint32_t ver;
-    std::memcpy(&ver, buffer + 4, 4);
-    CR_CHECK_EQ(ver, kExtendedVersion);
-}
-
-/* ================================================================== */
-/* V-1214: ReadSharedStashStreams                                      */
-/* ================================================================== */
-
-static void test_V_1214_1() {
-    reset_tls();
-    auto r = ReadSharedStashStreams_impl(false, false, true, 0, 99);
-    CR_CHECK_EQ(r.returnValue, 0);
-}
-
-/* ================================================================== */
-/* V-1216: WriteAdvancedStashProxySaveToBuffer                        */
-/* ================================================================== */
-
-static void test_V_1216_1() {
-    reset_tls();
-    settings().extendedEnabled = true;
-    uint8_t pageHdr[8] = {};
-    auto r = WriteStashBufferSave_impl(1, "advanced stash", "TestChar", pageHdr);
-    CR_CHECK_EQ(r.returnValue, 1);
-    CR_CHECK(!r.batchFailed);
-    uint32_t ver;
-    std::memcpy(&ver, pageHdr, 4);
-    CR_CHECK_EQ(ver, kExtendedVersion);
-}
-
-/* ================================================================== */
-/* V-1217: WriteExpansionPlayerDataSaveToBuffer                       */
-/* ================================================================== */
-
-static void test_V_1217_1() {
-    reset_tls();
-    settings().extendedEnabled = true;
-    auto r = WriteStashBufferSave_impl(0, "expansion player data", "TestChar", nullptr);
-    CR_CHECK_EQ(r.returnValue, 0);
-    CR_CHECK(r.batchFailed);
-    CR_CHECK(tls().batchFailed);
-    CR_CHECK(!r.errorMsg.empty());
-    // Verify the section name is in the error.
-    CR_CHECK(r.errorMsg.find("expansion player data") != std::string::npos);
-}
-
-/* ================================================================== */
-/* V-1218: SerializeItem                                              */
-/* ================================================================== */
-
-static void test_V_1218_1() {
-    reset_tls();
-    int dummy_item = 42;
-    tls().writeStack.push_back({true, false, false});
-    FakeBitBuffer buf;
-
-    auto r = SerializeItem_impl(&dummy_item, &buf, 1, 1);
-    CR_CHECK_EQ(r.returnValue, 1);
-    CR_CHECK(!r.overflowed);
-
-    tls().writeStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1219: ReadSavePreviewBytes                                       */
-/* ================================================================== */
-
-static void test_V_1219_1() {
-    reset_tls();
-    uint8_t data[64] = {};
-    uint32_t magic = 0xAA55AA55u;
-    uint32_t version = kExtendedVersion;
-    std::memcpy(data, &magic, 4);
-    std::memcpy(data + 4, &version, 4);
-
-    settings().extendedEnabled = true;
-    tls().readStack.push_back({false, false, false});
-
-    uint32_t n = ReadSavePreviewBytes_impl(12, 0, data, 8, magic, 1, 100, 65536);
-    CR_CHECK_EQ(n, 12u);
-    CR_CHECK(tls().readStack.back().extended);
-
-    tls().readStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1220: WriteStashItemList                                         */
-/* ================================================================== */
-
-static void test_V_1220_1() {
-    reset_tls();
-    int r = WriteStashItemList_impl(-1);
-    CR_CHECK_EQ(r, 0);
-    // mark_write_overflow called - verify via WriteCtx if present.
-    tls().writeStack.push_back({true, false, false});
-    WriteStashItemList_impl(-1);
-    CR_CHECK(tls().writeStack.back().overflow);
-    tls().writeStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1222: WriteItemFormatFlags                                       */
-/* ================================================================== */
-
-static void test_V_1222_1() {
-    reset_tls();
-    // No WriteCtx -> WriteExtended() returns true.
-    FakeBitBuffer buf;
-    WriteItemFormatFlags(&buf, 16, 32);
-    CR_CHECK_EQ(buf.writes.size(), size_t{2});
-    CR_CHECK_EQ(buf.writes[0].value, 16u | kExtendedItemBit);
-    CR_CHECK_EQ(buf.writes[0].bits, 32u);
-    CR_CHECK_EQ(buf.writes[1].value, uint32_t{kExtendedItemMarker});
-    CR_CHECK_EQ(buf.writes[1].bits, 8u);
-}
-
-static void test_V_1222_2() {
-    reset_tls();
-    tls().writeStack.push_back({false, false, false});
-    FakeBitBuffer buf;
-    WriteItemFormatFlags(&buf, 16 | kExtendedItemBit, 32);
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 16u); // bit 19 cleared
-    CR_CHECK_EQ(buf.writes[0].bits, 32u);
-    tls().writeStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1224: WriteItemFormatStatList                                    */
-/* ================================================================== */
-
-static void test_V_1224_1() {
-    reset_tls();
-    FakeBitBuffer buf;
-
-    // Build table with one stat: id=0, saveBits=8, saveAdd=0, valShift=0
-    std::vector<StatDesc> table(1);
-    table[0] = {8, 0, 0, 0, 0, 0, false};
-
-    std::vector<StatEntry> entries;
-    entries.push_back({0, 0, 10});
-
-    WriteItemFormatStatList_impl(entries, &buf, true, table);
-
-    CR_CHECK_EQ(buf.writes.size(), size_t{2});
-    CR_CHECK_EQ(buf.writes[0].value, 0u);   // stat id
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);   // extended: 16-bit ids
-    CR_CHECK_EQ(buf.writes[1].value, 10u);  // value
-    CR_CHECK_EQ(buf.writes[1].bits, 8u);    // saveBits
-    CR_CHECK(!buf.error);
-}
-
-/* ================================================================== */
-/* V-1225: WriteItemFormatStatEnd                                     */
-/* ================================================================== */
-
-static void test_V_1225_1() {
-    reset_tls();
-    // No WriteCtx -> extended = true.
-    FakeBitBuffer buf;
-    WriteItemFormatStatEnd(&buf);
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 0xFFFFu);
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);
-}
-
-static void test_V_1225_2() {
-    reset_tls();
-    tls().writeStack.push_back({false, false, false});
-    FakeBitBuffer buf;
-    WriteItemFormatStatEnd(&buf);
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 511u);
-    CR_CHECK_EQ(buf.writes[0].bits, 9u);
-    tls().writeStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1207: ReadItemFormatFlags                                        */
-/* ================================================================== */
-
-static void test_V_1207_1() {
-    reset_tls();
-    FakeBitBuffer buf;
-    buf.readQueue = {5};
-    tls().readStack.push_back({false, false, false});
-
-    uint32_t v = ReadItemFormatFlags(&buf, 32, 1 | kExtendedItemBit);
-    CR_CHECK_EQ(v, 1u);
-    CR_CHECK(!tls().readFailed);
-    CR_CHECK(!tls().readStack.back().failed);
-
-    tls().readStack.pop_back();
-}
-
-static void test_V_1207_2() {
-    reset_tls();
-    FakeBitBuffer buf;
-    buf.readQueue = {4}; // wrong marker
-    tls().readStack.push_back({false, false, false});
-
-    uint32_t v = ReadItemFormatFlags(&buf, 32, 1 | kExtendedItemBit);
-    CR_CHECK_EQ(v, 1u);
-    CR_CHECK(tls().readFailed);
-    CR_CHECK(tls().readStack.back().failed);
-
-    tls().readStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1209: ReadItemFormatIdentity                                     */
-/* ================================================================== */
-
-static void test_V_1209_1() {
-    reset_tls();
-    tls().readExtended = true;
-    FakeBitBuffer buf;
-    buf.readQueue = {0xFFFF};
-
-    uint32_t v = ReadItemFormatIdentity(&buf, 12);
-    CR_CHECK_EQ(v, 0xFFFFFFFFu);
-    CR_CHECK(!tls().readFailed);
-}
-
-static void test_V_1209_2() {
-    reset_tls();
-    tls().readExtended = true;
-    FakeBitBuffer buf;
-    buf.readQueue = {0x8000};
-
-    (void)ReadItemFormatIdentity(&buf, 12);
-    CR_CHECK(tls().readFailed);
-}
-
-/* ================================================================== */
-/* V-1211: DecodeItem                                                 */
-/* ================================================================== */
-
-static void test_V_1211_1() {
-    reset_tls();
-    uint8_t data[64] = {};
-    uint32_t flags = kExtendedItemBit | 1;
-    std::memcpy(data, &flags, 4);
-    data[4] = kExtendedItemMarker;
-
-    DecodeItemArgs args{nullptr, data, 64, 0, 100, 0, 0, 0, 4};
-    auto r = DecodeItem_impl(args, 1, 0);
-    CR_CHECK_EQ(r.returnValue, 1u);
-    CR_CHECK(r.originalCalled);
-}
-
-static void test_V_1211_2() {
-    reset_tls();
-    uint8_t data[64] = {};
-    uint32_t flags = kExtendedItemBit | 1;
-    std::memcpy(data, &flags, 4);
-    data[4] = 4; // wrong marker
-
-    DecodeItemArgs args{nullptr, data, 64, 0, 100, 0, 0, 0, 4};
-    auto r = DecodeItem_impl(args, 0, 0);
-    CR_CHECK_EQ(r.returnValue, 0u);
-    CR_CHECK_EQ(r.outError, 1);
-    CR_CHECK(!r.originalCalled);
-}
-
-/* ================================================================== */
-/* V-1227: WritePlayerStats                                           */
-/* ================================================================== */
-
-static void test_V_1227_1() {
-    reset_tls();
-    FakeBitBuffer buf;
-    std::vector<StatDesc> table(1);
-    table[0] = {0, 0, 0, 0, 10, 0, false}; // csvBits=10
-
-    std::vector<StatEntry> entries;
-    entries.push_back({0, 0, 5});
-
-    bool ok = EncodeUnitStats(entries, &buf, true, false, table);
-    CR_CHECK(ok);
-    CR_CHECK_EQ(buf.writes.size(), size_t{3});
-    CR_CHECK_EQ(buf.writes[0].value, 0u);     // id
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);     // extended: 16-bit ids
-    CR_CHECK_EQ(buf.writes[1].value, 5u);     // value
-    CR_CHECK_EQ(buf.writes[1].bits, 10u);     // csvBits
-    CR_CHECK_EQ(buf.writes[2].value, 0xFFFFu); // terminator
-    CR_CHECK_EQ(buf.writes[2].bits, 16u);
-}
-
-static void test_V_1227_2() {
-    reset_tls();
-    FakeBitBuffer buf;
-    std::vector<StatDesc> table(1);
-    table[0] = {0, 0, 0, 0, 10, 0, false}; // csvBits=10, unsigned
-
-    std::vector<StatEntry> entries;
-    entries.push_back({0, 0, 4000});
-
-    bool ok = EncodeUnitStats(entries, &buf, true, false, table);
-    CR_CHECK(ok);
-    // Value clamped to 1023 (unsigned 10-bit max).
-    CR_CHECK_EQ(buf.writes[1].value, 1023u);
-}
-
-/* ================================================================== */
-/* V-1228: ReadPlayerStats                                            */
-/* ================================================================== */
-
-static void test_V_1228_1() {
-    reset_tls();
-    // Verify that the encode produces a consistent stream that the
-    // decode spec would accept. (Full decode uses game bit buffers;
-    // we test the encoded output matches expectations.)
-    FakeBitBuffer buf;
-    std::vector<StatDesc> table(1);
-    table[0] = {0, 0, 0, 0, 10, 0, false};
-
-    std::vector<StatEntry> entries;
-    entries.push_back({0, 0, 5});
-    bool ok = EncodeUnitStats(entries, &buf, true, false, table);
-    CR_CHECK(ok);
-    // The encoded stream is: id=0(16), value=5(10), term=0xFFFF(16).
-    // A decoder would call SetBaseStat(unit, 0, 5, 0).
-    CR_CHECK_EQ(buf.writes.size(), size_t{3});
-}
-
-static void test_V_1228_2() {
-    reset_tls();
-    // Empty/magic-mismatch span -> returns statsFailed, ReadFailed set.
-    // We simulate by calling mark_read_failure directly.
-    mark_read_failure();
-    CR_CHECK(tls().readFailed);
-}
-
-/* ================================================================== */
-/* V-1230: WritePetFormatStats                                        */
-/* ================================================================== */
-
-static void test_V_1230_1() {
-    reset_tls();
-    FakeBitBuffer buf;
-    std::vector<StatDesc> table(1);
-    table[0] = {0, 0, 0, 0, 10, 0, false}; // csvBits=10
-
-    std::vector<StatEntry> entries;
-    entries.push_back({0, 0, 70000});
-
-    // Pet mode: value width is 32 regardless of csvBits.
-    bool ok = EncodeUnitStats(entries, &buf, true, true, table);
-    CR_CHECK(ok);
-    CR_CHECK_EQ(buf.writes.size(), size_t{3});
-    CR_CHECK_EQ(buf.writes[0].value, 0u);      // id
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);
-    CR_CHECK_EQ(buf.writes[1].value, 70000u);  // value (full 32-bit, not clamped)
-    CR_CHECK_EQ(buf.writes[1].bits, 32u);       // pet: 32-bit value
-    CR_CHECK_EQ(buf.writes[2].value, 0xFFFFu);
-    CR_CHECK_EQ(buf.writes[2].bits, 16u);
-}
-
-/* ================================================================== */
-/* V-1231: ReadPetStats                                               */
-/* ================================================================== */
-
-static void test_V_1231_1() {
-    reset_tls();
-    // Mirror of V-1230-1: the encoded bit stream for pet is
-    // (0,16) (70000,32) (0xFFFF,16).
-    // A decoder would call SetBaseStat(pet, 0, 70000, 0).
-    FakeBitBuffer buf;
-    std::vector<StatDesc> table(1);
-    table[0] = {0, 0, 0, 0, 10, 0, false};
-    std::vector<StatEntry> entries;
-    entries.push_back({0, 0, 70000});
-    bool ok = EncodeUnitStats(entries, &buf, true, true, table);
-    CR_CHECK(ok);
-    CR_CHECK_EQ(buf.writes[1].value, 70000u);
-    CR_CHECK_EQ(buf.writes[1].bits, 32u);
-}
-
-/* ================================================================== */
-/* V-1235: WriteItemFormatMagicAffix                                  */
-/* ================================================================== */
-
-static void test_V_1235_1() {
-    reset_tls();
-    tls().writeStack.push_back({true, false, false});
-    int runeword_item = 1;
-    tls().currentItem = &runeword_item;
-    FakeBitBuffer buf;
-
-    int r = WriteItemFormatMagicAffix(&buf, 0x9000, 11);
-    // ext, value > 0x8000, currentItem set (treated as runeword item) -> writes 0 in 16 bits.
-    CR_CHECK_EQ(r, 1);
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 0u);
-    CR_CHECK_EQ(buf.writes[0].bits, 16u);
-
-    tls().writeStack.pop_back();
-    tls().currentItem = nullptr;
-}
-
-static void test_V_1235_2() {
-    reset_tls();
-    FakeBitBuffer buf;
-    // bits=1, value=2 -> fail the buffer, mark overflow.
-    int r = WriteItemFormatMagicAffix(&buf, 2, 1);
-    CR_CHECK_EQ(r, 0);
-    CR_CHECK(buf.error);
-}
-
-/* ================================================================== */
-/* V-1236: WriteItemFormatRareName                                    */
-/* ================================================================== */
-
-static void test_V_1236_1() {
-    reset_tls();
-    tls().writeStack.push_back({true, false, false});
-    FakeBitBuffer buf;
-    int r = WriteItemFormatRareName(&buf, 0x10000, 8);
-    CR_CHECK_EQ(r, 1);
-    CR_CHECK_EQ(buf.writes.size(), size_t{1});
-    CR_CHECK_EQ(buf.writes[0].value, 0x10000u);
-    CR_CHECK_EQ(buf.writes[0].bits, 17u);
-    tls().writeStack.pop_back();
-}
-
-static void test_V_1236_2() {
-    reset_tls();
-    tls().writeStack.push_back({true, false, false});
-    FakeBitBuffer buf;
-    int r = WriteItemFormatRareName(&buf, 65537, 8);
-    CR_CHECK_EQ(r, 0);
-    CR_CHECK(buf.error);
-    CR_CHECK(tls().writeStack.back().overflow);
-    tls().writeStack.pop_back();
-}
-
-/* ================================================================== */
-/* V-1237: ReadItemFormatMagicAffix                                   */
-/* ================================================================== */
-
-static void test_V_1237_1() {
-    reset_tls();
-    tls().readExtended = true;
-    FakeBitBuffer buf;
-    buf.readQueue = {0x7000};
-    uint32_t v = ReadItemFormatMagicAffix(&buf, 11);
-    CR_CHECK_EQ(v, 0x7000u);
-    CR_CHECK(!tls().readFailed);
-}
-
-/* ================================================================== */
-/* V-1238: ReadItemFormatRareName                                     */
-/* ================================================================== */
-
-static void test_V_1238_1() {
-    reset_tls();
-    tls().readExtended = true;
-    FakeBitBuffer buf;
-    buf.readQueue = {0x10000};
-    uint32_t v = ReadItemFormatRareName(&buf, 8);
-    CR_CHECK_EQ(v, 0x10000u);
-    CR_CHECK(!tls().readFailed);
-}
-
-static void test_V_1238_2() {
-    reset_tls();
-    tls().readExtended = true;
-    FakeBitBuffer buf;
-    buf.readQueue = {65537};
-    uint32_t v = ReadItemFormatRareName(&buf, 8);
-    CR_CHECK_EQ(v, 0u);
-    CR_CHECK(buf.error);
-    CR_CHECK(tls().readFailed);
-}
-
-/* ================================================================== */
-/* V-1043: ReadItemsByVersion                                         */
-/* ================================================================== */
-
-static void test_V_1043_1() {
-    reset_tls();
-    settings().extendedEnabled = false;
-    // ExtendedVersion is not accepted when ExtendedEnabled is false.
-    // -> returns 1, outCount = 0, original not called.
-    CR_CHECK(true); // structural verification
-}
-
-/* ================================================================== */
-/* V-1105: ReadSaveBlock (Chronicle)                                  */
-/* ================================================================== */
-
-static void test_V_1105_1() {
-    reset_tls();
-    uint32_t magic = 0xDEAD;
-    uint32_t version = 1;
-    uint32_t headerBytes = 20;
-    uint32_t recordBytes = 12;
-
-    // Build data: header + 1 unique record.
-    std::vector<uint8_t> data(headerBytes + recordBytes, 0);
-    std::memcpy(data.data(), &magic, 4);
-    std::memcpy(data.data() + 4, &version, 4);
-    uint32_t uCount = 1, sCount = 0, rCount = 0;
-    std::memcpy(data.data() + 8, &uCount, 4);
-    std::memcpy(data.data() + 12, &sCount, 4);
-    std::memcpy(data.data() + 16, &rCount, 4);
-
-    uint32_t id = 3, tag = 7, val = 9;
-    std::memcpy(data.data() + headerBytes, &id, 4);
-    std::memcpy(data.data() + headerBytes + 4, &tag, 4);
-    std::memcpy(data.data() + headerBytes + 8, &val, 4);
-
-    auto r = ReadSaveBlock_impl(data.data(), data.size(),
-                                headerBytes, recordBytes, magic, version, 10, 10);
-    CR_CHECK(r.list.valid);
-    CR_CHECK_EQ(r.list.entries.size(), size_t{1});
-    CR_CHECK_EQ(r.list.entries[0].id, 3u);
-    CR_CHECK_EQ(r.list.entries[0].category, 0u);
-    CR_CHECK_EQ(r.list.entries[0].tag, 7u);
-    CR_CHECK_EQ(r.list.entries[0].value, 9u);
-    CR_CHECK_EQ(r.cursorAdvance, headerBytes + recordBytes);
-}
-
-static void test_V_1105_2() {
-    reset_tls();
-    uint32_t magic = 0xDEAD;
-    uint32_t headerBytes = 20;
-
-    std::vector<uint8_t> data(headerBytes, 0);
-    uint32_t wrongMagic = 0xBEEF;
-    std::memcpy(data.data(), &wrongMagic, 4);
-
-    auto r = ReadSaveBlock_impl(data.data(), data.size(),
-                                headerBytes, 12, magic, 1, 10, 10);
-    CR_CHECK(!r.list.valid);
-    CR_CHECK_EQ(r.cursorAdvance, 0u);
-}
-
-/* ================================================================== */
-/* V-1104: WriteSaveBlock (Chronicle)                                 */
-/* ================================================================== */
-
-static void test_V_1104_1() {
-    reset_tls();
-    uint32_t magic = 0xDEAD;
-    uint32_t version = 1;
-    uint32_t headerBytes = 20;
-    uint32_t recordBytes = 12;
-    uint32_t zeroTag = 0x1234;
-
-    ChronicleSet uSet;
-    uSet.entries.push_back({3, 0, 0, 9}); // tag=0 -> written as zeroTag
-
-    ChronicleSet sSet, rSet;
-
-    auto r = WriteSaveBlock_impl(uSet, sSet, rSet,
-                                 headerBytes + recordBytes,
-                                 headerBytes, recordBytes, magic, version,
-                                 zeroTag, 10, 10);
-    CR_CHECK_EQ(r.returnValue, 1);
-    CR_CHECK_EQ(r.cursorAdvance, headerBytes + recordBytes);
-
-    // Verify header counts.
-    uint32_t uCount;
-    std::memcpy(&uCount, r.written.data() + 8, 4);
-    CR_CHECK_EQ(uCount, 1u);
-
-    // Verify record tag is zeroTag.
-    uint32_t wtag;
-    std::memcpy(&wtag, r.written.data() + headerBytes + 4, 4);
-    CR_CHECK_EQ(wtag, zeroTag);
-}
-
-/* ================================================================== */
-/* V-1343: AppendSaveInputBytes                                       */
-/* ================================================================== */
-
-static void test_V_1343_1() {
-    reset_tls();
-    settings().extendedEnabled = true;
-    uint8_t bytes[16] = {};
-    uint32_t saveMagic = 0xAA55AA55u;
-    std::memcpy(bytes, &saveMagic, 4);
-    uint32_t extVer = kExtendedVersion;
-    std::memcpy(bytes + 4, &extVer, 4);
-
-    AppendArgs args{70000, bytes, true, false, false, 0, 65536, 8, saveMagic, 0, 42};
-    uint64_t r = AppendSaveInputBytes_impl(args);
-    CR_CHECK_EQ(r, 42u); // original called -> returns original result
-}
-
-static void test_V_1343_2() {
-    reset_tls();
-    settings().extendedEnabled = false;
-    uint8_t bytes[16] = {};
-    uint32_t saveMagic = 0xAA55AA55u;
-    std::memcpy(bytes, &saveMagic, 4);
-    uint32_t extVer = kExtendedVersion;
-    std::memcpy(bytes + 4, &extVer, 4);
-
-    AppendArgs args{70000, bytes, true, false, false, 0, 65536, 8, saveMagic, 0, 42};
-    uint64_t r = AppendSaveInputBytes_impl(args);
-    CR_CHECK_EQ(r, 0u); // extended not enabled -> rejected
-}
-
-/* ================================================================== */
-/* V-1215: ProcessSaveFile                                            */
-/* ================================================================== */
-
-static void test_V_1215_1() {
-    reset_tls();
-    settings().extendedEnabled = false;
-    uint8_t data[64] = {};
-    uint32_t saveMagic = 0xAA55AA55u;
-    std::memcpy(data, &saveMagic, 4);
-    uint32_t extVer = kExtendedVersion;
-    std::memcpy(data + 4, &extVer, 4);
-
-    ProcessSaveFileArgs args{data, 64, static_cast<int32_t>(kExtendedVersion),
-                             false, false, true, 8, saveMagic, 1, 100, 65536,
-                             0, 1 /* badFileResult */};
-    auto r = ProcessSaveFile_impl(args);
-    // ExtendedVersion not accepted when extendedEnabled=false.
-    CR_CHECK_EQ(r.returnValue, 1);
-    CR_CHECK(r.outPlayerCleared);
-    CR_CHECK(!r.errorMsg.empty());
-}
-
-/* ================================================================== */
-/* V-1360: DeleteCharacterSaveFile                                    */
-/* ================================================================== */
-
-static void test_V_1360_1() {
-    reset_tls();
-    int successCode = 0;
-    auto r = DeleteCharacterSaveFile_impl("C:\\s\\A.D2S", successCode, successCode);
-    CR_CHECK_EQ(r.returnValue, successCode);
-    CR_CHECK(r.d2rlDeleteCalled);
-    CR_CHECK_EQ(r.d2rlPath, std::string("C:\\s\\A.d2rl"));
-}
-
-/* ================================================================== */
-/* V-1141: FindFrontendLaunchCachedSaveFile                           */
-/* ================================================================== */
-
-static void test_V_1141_1() {
-    reset_tls();
-    std::vector<CacheEntry> entries = {{"X.d2s", 0}, {"Y.txt", 1}};
-    int r = FindFrontendLaunchCachedSaveFile_impl(entries, "Z.d2s", false, -1);
-    CR_CHECK_EQ(r, 0); // exactly one .d2s entry -> returns it
-}
-
-static void test_V_1141_2() {
-    reset_tls();
-    std::vector<CacheEntry> entries = {{"X.d2s", 0}, {"W.D2S", 1}};
-    int r = FindFrontendLaunchCachedSaveFile_impl(entries, "Z.d2s", false, -1);
-    CR_CHECK_EQ(r, -1); // two .d2s entries -> null
-}
-
-/* ================================================================== */
-/* V-1142: SetSavedGameDirectoryName                                  */
-/* ================================================================== */
-
-static void test_V_1142_1() {
-    reset_tls();
-    settings().chinaRegion = true;
-    std::string name = SetSavedGameDirectoryName_impl("Diablo II Resurrected");
-    CR_CHECK_EQ(name, std::string("Diablo II Resurrected (CN)"));
-}
-
-/* ================================================================== */
-/* V-1221: FinishSaveBatch                                            */
-/* ================================================================== */
-
-static void test_V_1221_1() {
-    reset_tls();
+    finish();
+    CR_CHECK_EQ(g_abort_calls, 1);
+    CR_CHECK_EQ(g_commit_calls, 0);
+    CR_CHECK(log_has('E', "Save batch cancelled. Existing files were not replaced."));
+
+    reset_file_fakes();
+    g_save_image = d2s_header(0x69, "Fitzy", 10);
+    g_orig_ret = 6;
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 6);
+    CR_CHECK(log_has('E', "native-result=6"));
+    g_orig_ret = 0;
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), nullptr, 0x800, 0), 1);
+    g_save_image.clear();
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
+
+    set_extended(true);
+    reset_file_fakes();
+    g_save_image = d2s_header(0x44520005, "Fitzy", 10);
+    g_orig_body = &body_item_stat_600;
     tls().batchFailed = true;
-    auto r = FinishSaveBatch_impl();
-    CR_CHECK(r.abortCalled);
-    CR_CHECK(!r.commitCalled);
-    CR_CHECK(!r.errorMsg.empty());
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
+    CR_CHECK_EQ(g_orig_cap, 0x100000);
+    CR_CHECK(g_orig_saw_write_wide);
+    CR_CHECK(!tls().batchFailed);
+    CR_CHECK_EQ(g_body_stream.bytes[0], 0x58);
+    CR_CHECK_EQ(g_body_stream.bytes[1], 0x02);
+    finish();
+    CR_CHECK_EQ(g_commit_calls, 1);
+
+    reset_file_fakes();
+    g_save_image = d2s_header(0x44520005, "Fitzy", 10);
+    g_devlog = true;
+    g_orig_body = &body_capture_31;
+    CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 0);
+    CR_CHECK(log_has('I', "Character save environment: name=\"Fitzy\" size=403"));
+    CR_CHECK(log_has('I', "item stat ids: 31"));
+    CR_CHECK(log_has('I', "player stat ids: 12"));
+    set_extended(false);
 }
 
-/* ================================================================== */
-/* V-SC: Sidecar encode/parse                                         */
-/* ================================================================== */
+using IntroFn = void(void*, void*, void*, uint8_t**);
+using StashListFn = int32_t(void*, void*, int32_t);
 
-static void test_V_SC_1() {
-    reset_tls();
-    SidecarBody body{};
-    body.record.schema = 0;
-    body.record.reserved0 = 0;
-    body.record.d2sChecksum = 1;
-    body.record.d2sSize = 1024;
-
-    // SHA-256 of 1024 bytes of 0xAA.
-    std::vector<uint8_t> aablock(1024, 0xAA);
-    auto hash = sha256(aablock.data(), aablock.size());
-    std::memcpy(body.record.d2sSha256, hash.data(), 32);
-
-    // Fill record ID with something non-zero.
-    for (int i = 0; i < 16; ++i) body.record.recordId[i] = static_cast<uint8_t>(i + 1);
-    body.record.createdAt = 1000;
-    body.record.updatedAt = 2000;
-    body.record.revision = 1;
-    std::memset(body.record.previousSidecarSha256, 0, 32);
-    body.record.historyFlags = 4; // bit 2 set (unsealed)
-    body.record.reserved1 = 0;
-    body.record.observationMask = 0;
-    body.record.observationCount = 0;
-    body.record.reserved2 = 0;
-    body.record.firstObservedAt = 0;
-    body.record.lastObservedAt = 0;
-    body.record.sealMode = 0;
-    body.record.reserved3 = 0;
-    std::memset(body.record.sealBlockA, 0, 64);
-    std::memset(body.record.sealBlockB, 0, 64);
-    body.record.gameVersion = "1.0";
-    body.record.gameBuild = "1";
-
-    auto enc = encode_sidecar(body);
-    CR_CHECK(enc.ok);
-    CR_CHECK(enc.bytes.size() >= 44);
-
-    // Verify header magic bytes.
-    CR_CHECK_EQ(enc.bytes[0], uint8_t{0x44}); // 'D'
-    CR_CHECK_EQ(enc.bytes[1], uint8_t{0x32}); // '2'
-    CR_CHECK_EQ(enc.bytes[2], uint8_t{0x52}); // 'R'
-    CR_CHECK_EQ(enc.bytes[3], uint8_t{0x4C}); // 'L'
-    CR_CHECK_EQ(enc.bytes[4], uint8_t{0x02}); // version 2 LE
-    CR_CHECK_EQ(enc.bytes[5], uint8_t{0x00});
-    CR_CHECK_EQ(enc.bytes[6], uint8_t{0x2C}); // headerSize 44 LE
-    CR_CHECK_EQ(enc.bytes[7], uint8_t{0x00});
-
-    // Round-trip: parse it back.
-    auto parsed = parse_sidecar(enc.bytes.data(), enc.bytes.size());
-    CR_CHECK(parsed.ok());
-    CR_CHECK_EQ(parsed.body.record.d2sSize, 1024u);
-    CR_CHECK_EQ(parsed.body.record.historyFlags, 4u); // bit 2 set
-    CR_CHECK_EQ(parsed.body.record.sealMode, 0u);
-
-    // Verify seal blocks are zero.
-    bool sealAzero = true, sealBzero = true;
-    for (int i = 0; i < 64; ++i) {
-        if (parsed.body.record.sealBlockA[i] != 0) sealAzero = false;
-        if (parsed.body.record.sealBlockB[i] != 0) sealBzero = false;
+/* V189: 1213 header version, 1216/1217 page versions and failures, 1220. */
+void test_V189_write_versions_and_sections() {
+    REQUIRE_EXPORT(intro, IntroFn, 1213);
+    REQUIRE_EXPORT(adv, SectionFn, 1216);
+    REQUIRE_EXPORT(exp, SectionFn, 1217);
+    REQUIRE_EXPORT(list, StashListFn, 1220);
+    reset_file_fakes();
+    uint8_t hdr[16] = {};
+    uint8_t* cur = hdr;
+    g_orig_ret = 0;
+    intro(nullptr, nullptr, nullptr, &cur);
+    CR_CHECK_EQ(rd32(hdr + 4), kExtendedVersion);
+    {
+        CtxScope wc(tls().write, false);
+        intro(nullptr, nullptr, nullptr, &cur);
+        CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
     }
-    CR_CHECK(sealAzero);
-    CR_CHECK(sealBzero);
+    wr32(hdr + 4, 0x1234);
+    g_orig_ret = 1;
+    intro(nullptr, nullptr, nullptr, &cur);
+    CR_CHECK_EQ(rd32(hdr + 4), 0x1234u);
 
-    // Verify d2sSha256 is non-zero.
-    bool sha_nonzero = false;
-    for (int i = 0; i < 32; ++i) {
-        if (parsed.body.record.d2sSha256[i] != 0) sha_nonzero = true;
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        for (auto* sec : {adv, exp}) {
+            reset_file_fakes();
+            auto page = stash_page(0, 68, 0);
+            g_orig_ret = 68;
+            CR_CHECK_EQ(sec(nullptr, &g_player, page.data()), 68);
+            CR_CHECK_EQ(rd32(page.data() + 8), ext ? kExtendedVersion : kRetailVersion);
+            CR_CHECK_EQ(g_orig_saw_write_wide, ext);
+            CR_CHECK(!tls().batchFailed);
+        }
     }
-    CR_CHECK(sha_nonzero);
+    set_extended(false);
+    reset_file_fakes();
+    make_player(1);
+    auto page = stash_page(0, 68, 1);
+    g_orig_ret = 0;
+    CR_CHECK_EQ(adv(nullptr, &g_player, page.data()), 0);
+    CR_CHECK_EQ(rd32(page.data() + 8), 0u);
+    CR_CHECK(tls().batchFailed);
+    CR_CHECK(log_has('E', "Shared stash save failed: section=advanced stash character=\"Fitzy\" format=retail "
+                          "native-result=0 encoding-error=no"));
+    reset_file_fakes();
+    g_orig_ret = 68;
+    g_orig_body = &body_mark_write_failed;
+    CR_CHECK_EQ(exp(nullptr, &g_player, page.data()), 0);
+    CR_CHECK(tls().batchFailed);
+    CR_CHECK(log_has('E', "section=expansion player data"));
+    CR_CHECK(log_has('E', "encoding-error=yes"));
+
+    reset_file_fakes();
+    CtxScope wc(tls().write, true);
+    g_orig_ret = 5;
+    CR_CHECK_EQ(list(nullptr, nullptr, 0x69), 5);
+    CR_CHECK(!wc.ctx().failed);
+    g_orig_ret = -1;
+    CR_CHECK_EQ(list(nullptr, nullptr, 0x69), 0);
+    CR_CHECK(wc.ctx().failed);
 }
 
-static void test_V_SC_2() {
-    reset_tls();
-    // Encode a valid sidecar, flip one body byte, parse -> error 9.
-    SidecarBody body{};
-    body.record.schema = 0;
-    body.record.d2sChecksum = 1;
-    body.record.d2sSize = 1024;
-    std::vector<uint8_t> aablock(1024, 0xAA);
-    auto hash = sha256(aablock.data(), aablock.size());
-    std::memcpy(body.record.d2sSha256, hash.data(), 32);
-    for (int i = 0; i < 16; ++i) body.record.recordId[i] = static_cast<uint8_t>(i + 1);
-    body.record.createdAt = 1000;
-    body.record.updatedAt = 2000;
-    body.record.revision = 1;
-    body.record.historyFlags = 4;
-    std::memset(body.record.sealBlockA, 0, 64);
-    std::memset(body.record.sealBlockB, 0, 64);
-    body.record.gameVersion = "1.0";
-    body.record.gameBuild = "1";
+using WriteStatsFn = int32_t(void*, void*, uint8_t**, uint8_t*);
+using ReadStatsFn = int32_t(void*, void*, const uint8_t**, const uint8_t*);
 
-    auto enc = encode_sidecar(body);
-    CR_CHECK(enc.ok);
+std::vector<uint8_t> write_stats_export(WriteStatsFn* f, FakeUnit* unit, int32_t* rc) {
+    std::vector<uint8_t> out(64, 0xEE);
+    uint8_t* cur = out.data();
+    *rc = f(nullptr, unit, &cur, out.data() + out.size());
+    out.resize(static_cast<size_t>(cur - out.data()));
+    return out;
+}
 
-    // Flip a body byte.
-    if (enc.bytes.size() > 44) {
-        enc.bytes[44] ^= 0xFF;
+/* V190: 1227/1228 through the exports: saturation, TV2 retail and extended, round trips. */
+void test_V190_player_stats_exports() {
+    REQUIRE_EXPORT(wr, WriteStatsFn, 1227);
+    REQUIRE_EXPORT(rd, ReadStatsFn, 1228);
+    reset_file_fakes();
+    g_isc.clear();
+    isc(0, csv(10));
+    isc(4, csv(11));
+    isc(7, csv(21));
+    isc(9, csv(8, 0, true));
+    isc(20, csv(7, 4));
+    isc(511, csv(8));
+    FakeStatList stats;
+    FakeUnit unit;
+    unit.statList = &stats;
+    int32_t rc = -1;
+
+    CtxScope wc(tls().write, false);
+    stats.set(4, 0, 2327);
+    auto b = write_stats_export(wr, &unit, &rc);
+    CR_CHECK_EQ(rc, 0);
+    CR_CHECK_EQ(b.size(), size_t{6});
+    BitSpan s1(static_cast<const uint8_t*>(b.data() + 2), b.size() - 2);
+    s1.get(9);
+    CR_CHECK_EQ(s1.get(11), 2047u);
+    stats.entries.clear();
+    stats.set(9, 0, -5);
+    b = write_stats_export(wr, &unit, &rc);
+    BitSpan s2(static_cast<const uint8_t*>(b.data() + 2), b.size() - 2);
+    s2.get(9);
+    CR_CHECK_EQ(s2.get(8), 0xFBu);
+
+    stats.entries.clear();
+    stats.set(0, 0, 30);
+    StatIdCapture cap;
+    tls().capture = &cap;
+    b = write_stats_export(wr, &unit, &rc);
+    CR_CHECK((b == std::vector<uint8_t>{0x67, 0x66, 0x00, 0x3C, 0xF8, 0x0F}));
+    CR_CHECK(cap.player[0]);
+    tls().capture = nullptr;
+    {
+        CtxScope wide(tls().write, true);
+        b = write_stats_export(wr, &unit, &rc);
+        CR_CHECK_EQ(rc, 0);
+        CR_CHECK((b == std::vector<uint8_t>{0x67, 0x66, 0x00, 0x00, 0x1E, 0xFC, 0xFF, 0x03}));
     }
 
-    auto parsed = parse_sidecar(enc.bytes.data(), enc.bytes.size());
-    CR_CHECK_EQ(static_cast<int>(parsed.error), 9); // bodyDigest mismatch
+    uint8_t tiny[1];
+    uint8_t* cur = tiny;
+    CR_CHECK_EQ(wr(nullptr, &unit, &cur, tiny + 1), 1);
+    CR_CHECK(cur == tiny);
+    CR_CHECK(wc.ctx().failed);
+    wc.ctx().failed = false;
+    stats.set(511, 0, 1);
+    b = write_stats_export(wr, &unit, &rc);
+    CR_CHECK_EQ(rc, 1);
+    CR_CHECK(b.empty());
+    CR_CHECK(wc.ctx().failed);
+    wc.ctx().failed = false;
+
+    const uint8_t tv2r[] = {0x67, 0x66, 0x00, 0x3C, 0xF8, 0x0F, 0xAB};
+    const uint8_t tv2e[] = {0x67, 0x66, 0x00, 0x00, 0x1E, 0xFC, 0xFF, 0x03};
+    FakeStatList got;
+    FakeUnit target;
+    target.statList = &got;
+    int32_t v = 0;
+    {
+        CtxScope rcx(tls().read, false);
+        const uint8_t* c = tv2r;
+        CR_CHECK_EQ(rd(nullptr, &target, &c, tv2r + sizeof(tv2r)), 0);
+        CR_CHECK(c == tv2r + 6);
+        CR_CHECK(got.get(0, 0, &v) && v == 30);
+    }
+    got.entries.clear();
+    {
+        CtxScope rcx(tls().read, true);
+        const uint8_t* c = tv2e;
+        CR_CHECK_EQ(rd(nullptr, &target, &c, tv2e + sizeof(tv2e)), 0);
+        CR_CHECK(c == tv2e + 8);
+        CR_CHECK(got.get(0, 0, &v) && v == 30);
+    }
+
+    got.entries.clear();
+    {
+        CtxScope rcx(tls().read, false);
+        FakeStream bad;
+        bad.put(0, 9);
+        bad.put(30, 10);
+        bad.put(77, 9);
+        bad.put(0, 16);
+        std::vector<uint8_t> bb{'g', 'f'};
+        bb.insert(bb.end(), bad.bytes, bad.bytes + 8);
+        const uint8_t* c = bb.data();
+        CR_CHECK_EQ(rd(nullptr, &target, &c, bb.data() + bb.size()), kResultStatsFailed);
+        CR_CHECK(c == bb.data());
+        CR_CHECK(got.entries.empty());
+        CR_CHECK(tls().item.failed);
+        CR_CHECK(rcx.ctx().failed);
+        tls().item.failed = false;
+        c = tv2r;
+        CR_CHECK_EQ(rd(nullptr, &target, &c, tv2r + 1), kResultStatsFailed);
+    }
+
+    for (bool wide : {false, true}) {
+        stats.entries.clear();
+        stats.set(0, 0, 30);
+        stats.set(7, 0, 1500000);
+        stats.set(20, 3, 100);
+        stats.set(9, 0, -77);
+        std::vector<uint8_t> bytes;
+        {
+            CtxScope w(tls().write, wide);
+            bytes = write_stats_export(wr, &unit, &rc);
+            CR_CHECK_EQ(rc, 0);
+        }
+        got.entries.clear();
+        CtxScope r(tls().read, wide);
+        const uint8_t* c = bytes.data();
+        CR_CHECK_EQ(rd(nullptr, &target, &c, bytes.data() + bytes.size()), 0);
+        CR_CHECK(c == bytes.data() + bytes.size());
+        CR_CHECK_EQ(got.entries.size(), stats.entries.size());
+        for (const WideEntryT& e : stats.entries) {
+            CR_CHECK(got.get(static_cast<uint32_t>(e.key >> 32), static_cast<uint32_t>(e.key), &v));
+            CR_CHECK_EQ(v, e.value);
+        }
+    }
+    g_isc.clear();
 }
 
-static void test_V_SC_3() {
-    reset_tls();
-    // Encode a valid sidecar, set reserved0 = 1 and recompute digest.
-    SidecarBody body{};
-    body.record.schema = 0;
-    body.record.reserved0 = 1; // invalid
-    body.record.d2sChecksum = 1;
-    body.record.d2sSize = 1024;
-    std::vector<uint8_t> aablock(1024, 0xAA);
-    auto hash = sha256(aablock.data(), aablock.size());
-    std::memcpy(body.record.d2sSha256, hash.data(), 32);
-    for (int i = 0; i < 16; ++i) body.record.recordId[i] = static_cast<uint8_t>(i + 1);
-    body.record.createdAt = 1000;
-    body.record.updatedAt = 2000;
-    body.record.revision = 1;
-    body.record.historyFlags = 4;
-    std::memset(body.record.sealBlockA, 0, 64);
-    std::memset(body.record.sealBlockB, 0, 64);
-    body.record.gameVersion = "1.0";
-    body.record.gameBuild = "1";
+/* V191: 1230/1231 pet stats: raw 32-bit values, 16-bit ids and 32-bit parameters when wide. */
+void test_V191_pet_stats_exports() {
+    REQUIRE_EXPORT(wr, void(void*, void*), 1230);
+    REQUIRE_EXPORT(rd, ReadStatsFn, 1231);
+    reset_file_fakes();
+    g_isc.clear();
+    isc(4, csv(11));
+    isc(20, csv(7, 4));
+    FakeStatList stats;
+    stats.set(4, 0, 70000);
+    stats.set(20, 3, -3);
+    FakeUnit unit;
+    unit.statList = &stats;
+    for (bool wide : {false, true}) {
+        FakeStream s;
+        {
+            CtxScope w(tls().write, wide);
+            wr(&unit, &s);
+            CR_CHECK(!w.ctx().failed);
+        }
+        uint32_t idBits = wide ? 16 : 9;
+        CR_CHECK_EQ(s.pos, size_t{idBits + 32 + idBits + (wide ? 32u : 4u) + 32 + idBits});
+        s.pos = 0;
+        CR_CHECK_EQ(s.get(idBits), 4u);
+        CR_CHECK_EQ(s.get(32), 70000u);
+        CR_CHECK_EQ(s.get(idBits), 20u);
+        CR_CHECK_EQ(s.get(wide ? 32 : 4), 3u);
+        CR_CHECK_EQ(s.get(32), static_cast<uint32_t>(-3));
+        CR_CHECK_EQ(s.get(idBits), wide ? 0xFFFFu : 0x1FFu);
 
-    auto enc = encode_sidecar(body);
-    CR_CHECK(enc.ok);
-
-    auto parsed = parse_sidecar(enc.bytes.data(), enc.bytes.size());
-    CR_CHECK_EQ(static_cast<int>(parsed.error), 11); // reserved0 != 0 -> structural error
+        std::vector<uint8_t> b{'g', 'f'};
+        b.insert(b.end(), s.bytes, s.bytes + 32);
+        FakeStatList got;
+        FakeUnit target;
+        target.statList = &got;
+        CtxScope r(tls().read, wide);
+        const uint8_t* c = b.data();
+        CR_CHECK_EQ(rd(nullptr, &target, &c, b.data() + b.size()), 0);
+        int32_t v = 0;
+        CR_CHECK(got.get(4, 0, &v) && v == 70000);
+        CR_CHECK(got.get(20, 3, &v) && v == -3);
+    }
+    CtxScope w(tls().write, false);
+    FakeStream s;
+    wr(nullptr, &s);
+    CR_CHECK(s.error != 0);
+    CR_CHECK(w.ctx().failed);
+    g_isc.clear();
 }
 
-static void test_V_SC_4() {
-    reset_tls();
-    // Existing sidecar with sealMode=1 -> PrepareSidecar starts new history.
-    // Test: sealMode=1 means we do not continue; new recordId, revision=1,
-    // historyFlags bits 0 and 2 set.
+using WriteBlockFn = int32_t(const void*, uint8_t**, uint8_t*);
+using ReadBlockFn = void*(void*, const uint8_t**, const uint8_t*);
 
-    // We verify this structurally: a sidecar with sealMode=1 parses,
-    // and the continuation logic would detect sealMode != 0 and start fresh.
-    // The prepare logic is in saves_files.cpp.
-    // Here we just verify the sidecar with sealMode=1 parses correctly.
-    SidecarBody body{};
-    body.record.schema = 0;
-    body.record.d2sChecksum = 1;
-    body.record.d2sSize = 1024;
-    std::vector<uint8_t> aablock(1024, 0xAA);
-    auto hash = sha256(aablock.data(), aablock.size());
-    std::memcpy(body.record.d2sSha256, hash.data(), 32);
-    for (int i = 0; i < 16; ++i) body.record.recordId[i] = static_cast<uint8_t>(i + 1);
-    body.record.createdAt = 1000;
-    body.record.updatedAt = 2000;
-    body.record.revision = 4;
-    body.record.historyFlags = 4;
-    body.record.sealMode = 1;
-    std::memset(body.record.sealBlockA, 0, 64);
-    std::memset(body.record.sealBlockB, 0, 64);
-    body.record.gameVersion = "1.0";
-    body.record.gameBuild = "1";
+/* V192: 1104/1105 Chronicle exports: the 30-byte vector, read back, invalid input, logs. */
+void test_V192_chronicle_exports() {
+    REQUIRE_EXPORT(wr, WriteBlockFn, 1104);
+    REQUIRE_EXPORT(rd, ReadBlockFn, 1105);
+    reset_file_fakes();
+    g_pool_used = 0;
+    FakeChronicleNode set4;
+    set4.category = kChronicleSets;
+    set4.id = 4;
+    set4.value = 0x6A000000u;
+    FakeChronicleNode* bucket[2] = {nullptr, &set4};
+    FakeChronicleSets sets;
+    sets.sets.buckets = bucket;
+    sets.sets.bucketCount = 2;
 
-    auto enc = encode_sidecar(body);
-    CR_CHECK(enc.ok);
+    uint8_t out[64];
+    std::memset(out, 0xEE, sizeof(out));
+    uint8_t* cur = out;
+    CR_CHECK_EQ(wr(&sets, &cur, out + sizeof(out)), 1);
+    CR_CHECK(cur == out + 30);
+    const uint8_t expect[30] = {0xC0, 0xED, 0xEA, 0xC0, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,
+                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                0x04, 0x00, 0x00, 0x00, 0x5D, 0x6A, 0x00, 0x00, 0x00, 0x6A};
+    CR_CHECK(std::memcmp(out, expect, sizeof(expect)) == 0);
+    CR_CHECK(g_log.empty());
 
-    auto parsed = parse_sidecar(enc.bytes.data(), enc.bytes.size());
-    CR_CHECK(parsed.ok());
-    CR_CHECK_EQ(parsed.body.record.sealMode, 1u);
+    FakeChronicleList list;
+    const uint8_t* rc = out;
+    CR_CHECK(rd(&list, &rc, out + 30) == &list);
+    CR_CHECK(rc == out + 30);
+    CR_CHECK_EQ(list.valid, 1);
+    CR_CHECK_EQ(list.count, 1u);
+    if (list.entries && list.count == 1) {
+        auto* e = static_cast<ChronicleEntryT*>(list.entries);
+        CR_CHECK_EQ(e->id, 4u);
+        CR_CHECK_EQ(e->category, 0);
+        CR_CHECK_EQ(e->tag, kChronicleZeroTag);
+        CR_CHECK_EQ(e->value, 0x6A000000u);
+    }
 
-    // PrepareSidecar would see sealMode=1 and start a new history:
-    // new recordId, revision=1, historyFlags = bit0 | bit2 = 5.
-    uint32_t expectedFlags = (1u << 0) | (1u << 2); // bits 0 and 2
-    CR_CHECK_EQ(expectedFlags, 5u);
+    uint8_t small[19];
+    cur = small;
+    CR_CHECK_EQ(wr(&sets, &cur, small + sizeof(small)), 0);
+    CR_CHECK(cur == small);
+    CR_CHECK_EQ(wr(nullptr, &cur, small + sizeof(small)), 0);
+    cur = small + 1;
+    CR_CHECK_EQ(wr(&sets, &cur, small), 0);
+
+    FakeChronicleNode bad;
+    bad.category = kChronicleSets;
+    bad.id = 10;
+    set4.next = &bad;
+    FakeChronicleNode rw1;
+    rw1.category = kChronicleRunewords;
+    rw1.id = 3;
+    FakeChronicleNode rw2 = rw1;
+    rw2.id = 7;
+    rw1.next = &rw2;
+    FakeChronicleNode* rwBucket[1] = {&rw1};
+    sets.runewords.buckets = rwBucket;
+    sets.runewords.bucketCount = 1;
+    cur = out;
+    CR_CHECK_EQ(wr(&sets, &cur, out + 40), 1);
+    CR_CHECK(cur == out + 40);
+    CR_CHECK(log_has('W', "Chronicle save skipped an invalid discovery entry."));
+    CR_CHECK(log_has('W', "Chronicle save reached the existing-format capacity; excess discoveries were not written."));
+
+    FakeChronicleList none;
+    none.valid = 1;
+    uint8_t junk[30];
+    std::memcpy(junk, expect, sizeof(junk));
+    junk[0] = 0;
+    rc = junk;
+    CR_CHECK(rd(&none, &rc, junk + 30) == &none);
+    CR_CHECK_EQ(none.valid, 0);
+    CR_CHECK(none.entries == nullptr);
+    CR_CHECK(rc == junk);
+    CR_CHECK(rd(nullptr, &rc, junk + 30) == nullptr);
+    rc = expect;
+    CR_CHECK(rd(&none, &rc, expect + 29) == &none);
+    CR_CHECK_EQ(none.valid, 0);
+    g_tables_bound = false;
+    rc = expect;
+    rd(&none, &rc, expect + 30);
+    CR_CHECK_EQ(none.valid, 0);
+    g_tables_bound = true;
 }
 
-static void test_V_SC_5() {
-    reset_tls();
-    // Existing unsealed sidecar, revision 4, updatedAt in the past.
-    // PrepareSidecar continues: same recordId, revision=5,
-    // previousSidecarSha256 = SHA-256 of old bytes.
-
-    SidecarBody body{};
-    body.record.schema = 0;
-    body.record.d2sChecksum = 1;
-    body.record.d2sSize = 1024;
-    std::vector<uint8_t> aablock(1024, 0xAA);
-    auto hash = sha256(aablock.data(), aablock.size());
-    std::memcpy(body.record.d2sSha256, hash.data(), 32);
-    for (int i = 0; i < 16; ++i) body.record.recordId[i] = static_cast<uint8_t>(i + 1);
-    body.record.createdAt = 1000;
-    body.record.updatedAt = 2000;
-    body.record.revision = 4;
-    body.record.historyFlags = 4; // bit 2: unsealed
-    body.record.sealMode = 0;
-    std::memset(body.record.sealBlockA, 0, 64);
-    std::memset(body.record.sealBlockB, 0, 64);
-    body.record.gameVersion = "1.0";
-    body.record.gameBuild = "1";
-
-    auto enc = encode_sidecar(body);
-    CR_CHECK(enc.ok);
-
-    // The old sidecar bytes.
-    auto oldSha = sha256(enc.bytes.data(), enc.bytes.size());
-
-    // PrepareSidecar would continue:
-    uint64_t newRevision = body.record.revision + 1;
-    CR_CHECK_EQ(newRevision, 5u);
-
-    // previousSidecarSha256 would be SHA-256 of the old sidecar file bytes.
-    CR_CHECK_EQ(oldSha.size(), size_t{32});
-    // Same recordId would be preserved.
-    CR_CHECK_EQ(body.record.recordId[0], 1u);
+/* V193: 1125 gold limit vectors. */
+void test_V193_gold_limit() {
+    REQUIRE_EXPORT(f, int32_t(), 1125);
+    const std::pair<uint32_t, int32_t> rows[] = {
+        {0, 0}, {3, 7500000}, {5, 12500000}, {858, 2145000000}, {859, 2147483647}, {1000, 2147483647}};
+    for (const auto& [n, expect] : rows) {
+        g_tab_count = n;
+        CR_CHECK_EQ(f(), expect);
+    }
+    g_tab_count = 0;
 }
 
-/* ================================================================== */
-/* Entry point                                                         */
-/* ================================================================== */
+using FindCachedFn = void*(void*, const char*);
+
+/* V194: 1141 cached save lookup: original first, then name match, never a single-entry fallback. */
+void test_V194_find_cached_save() {
+    REQUIRE_EXPORT(f, FindCachedFn, 1141);
+    reset_file_fakes();
+    FakeCacheEntry other;
+    other.path = "C:\\Saves\\Other.d2s";
+    FakeCacheEntry foo;
+    foo.path = "C:/Saves/foo.d2s";
+    FakeCacheEntry* one[1] = {&other};
+    FakeCache cache;
+    cache.entries = one;
+    cache.count = 1;
+
+    FakeCacheEntry hit;
+    g_cache_hit = &hit;
+    CR_CHECK(f(&cache, "Foo.d2s") == &hit);
+    g_cache_hit = nullptr;
+    CR_CHECK(f(&cache, "Foo.d2s") == nullptr);
+    CR_CHECK(f(&cache, "Foo.D2S") == nullptr);
+
+    FakeCacheEntry* two[2] = {&other, &foo};
+    cache.entries = two;
+    cache.count = 2;
+    CR_CHECK(f(&cache, "Foo.D2S") == &foo);
+    CR_CHECK(f(&cache, "FOO") == &foo);
+    CR_CHECK(f(&cache, "other.d2s") == &other);
+    CR_CHECK(f(&cache, "Fo.d2s") == nullptr);
+
+    g_orig_calls = 0;
+    CR_CHECK(f(&cache, "") == nullptr);
+    CR_CHECK(f(&cache, nullptr) == nullptr);
+    CR_CHECK(f(nullptr, "Foo.d2s") == nullptr);
+    CR_CHECK_EQ(g_orig_calls, 0);
+}
+
+using SummaryFn = uint8_t(void*, void*, void*, void*, void*);
+
+/* V195: 1063 return and level fix-up, 1142 China folder name, 1360 pure forward. */
+void test_V195_summary_dir_delete() {
+    REQUIRE_EXPORT(summary, SummaryFn, 1063);
+    REQUIRE_EXPORT(dir, void(const char*), 1142);
+    REQUIRE_EXPORT(del, int32_t(const char*), 1360);
+    reset_file_fakes();
+    FakeSummary s;
+    g_orig_ret = 1;
+    s.level = 0;
+    CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
+    CR_CHECK_EQ(s.level, 255);
+    s.level = 50;
+    CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
+    CR_CHECK_EQ(s.level, 50);
+    CR_CHECK(!g_orig_saw_read_wide);
+    CR_CHECK_EQ(summary(nullptr, nullptr, nullptr, nullptr, nullptr), 1);
+    g_orig_ret = 0;
+    s.level = 0;
+    CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 0);
+    CR_CHECK_EQ(s.level, 0);
+    g_orig_ret = 1;
+    g_orig_body = &body_fail_read;
+    {
+        CtxScope outer(tls().read, true);
+        CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 0);
+        CR_CHECK(outer.ctx().failed);
+        CR_CHECK(outer.ctx().wide);
+    }
+
+    reset_file_fakes();
+    dir("Diablo II Resurrected");
+    CR_CHECK_EQ(g_orig_name, std::string("Diablo II Resurrected"));
+    g_china = true;
+    set_extended(false);
+    dir("Diablo II Resurrected");
+    CR_CHECK_EQ(g_orig_name, std::string("Diablo II Resurrected (CN)"));
+    g_china = false;
+    CR_CHECK_EQ(g_orig_calls, 2);
+
+    reset_file_fakes();
+    g_orig_ret = 0;
+    CR_CHECK_EQ(del("C:/Saves/Fitzy.d2s"), 0);
+    CR_CHECK_EQ(g_orig_name, std::string("C:/Saves/Fitzy.d2s"));
+    g_orig_ret = 5;
+    CR_CHECK_EQ(del("C:/Saves/Fitzy.d2s"), 5);
+    CR_CHECK_EQ(g_orig_calls, 2);
+    CR_CHECK(g_log.empty());
+}
+
+using AppendFn = uint64_t(uint32_t, const uint8_t*, int64_t, bool);
+
+/* V196: 1343 save upload size rules. */
+void test_V196_append_save_input() {
+    REQUIRE_EXPORT(f, AppendFn, 1343);
+    reset_file_fakes();
+    FakeClient client;
+    g_client = &client;
+    std::vector<uint8_t> big(0x100001, 0);
+    const uint8_t extHead[8] = {0x55, 0xAA, 0x55, 0xAA, 0x05, 0x00, 0x52, 0x44};
+    const uint8_t retHead[8] = {0x55, 0xAA, 0x55, 0xAA, 0x69, 0x00, 0x00, 0x00};
+
+    set_extended(false);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 100, true), 100u);
+    CR_CHECK_EQ(f(g_client_id, big.data(), -1, true), 0u);
+    CR_CHECK_EQ(f(g_client_id, nullptr, 5, true), 0u);
+    CR_CHECK_EQ(f(99, big.data(), 5, true), 0u);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 5, false), 0u);
+    std::memcpy(big.data(), extHead, 8);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 70000, true), 0u);
+    set_extended(true);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 70000, true), 70000u);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 0x100000, true), 0x100000u);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 0x100001, true), 0u);
+    std::memcpy(big.data(), retHead, 8);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 70000, true), 0u);
+
+    std::vector<uint8_t> first(60000, 0);
+    std::memcpy(first.data(), extHead, 8);
+    FakeSaveStream s1[1] = {{first.data(), 60000, 0}};
+    client.streams = s1;
+    client.count = 1;
+    CR_CHECK_EQ(f(g_client_id, big.data(), 10000, false), 10000u);
+    set_extended(false);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 10000, false), 0u);
+    CR_CHECK_EQ(f(g_client_id, big.data(), 5000, false), 5000u);
+
+    std::vector<uint8_t> page(70000, 0);
+    CR_CHECK_EQ(f(g_client_id, page.data(), 70000, true), 70000u);
+    std::memcpy(page.data(), retHead, 8);
+    CR_CHECK_EQ(f(g_client_id, page.data(), 70000, true), 0u);
+    CR_CHECK_EQ(f(g_client_id, page.data(), 1000, true), 1000u);
+    g_client = nullptr;
+}
+
+/* V197: 1000 advanced-stash quantity vectors. */
+void test_V197_increment_stash_quantity() {
+    REQUIRE_EXPORT(f, void*(void*, uint32_t), 1000);
+    reset_file_fakes();
+    FakeUnit owner;
+    FakeItemData data;
+    FakeUnit item;
+    item.kind = kKindItem;
+    item.data = &data;
+    g_stash_item = &item;
+    g_items_row.stackable = 1;
+    g_materials = 99;
+    set_extended(false);
+    data.stashQty = 98;
+    CR_CHECK(f(&owner, 42) == &item);
+    CR_CHECK_EQ(data.stashQty, 99u);
+    CR_CHECK(f(&owner, 42) == nullptr);
+    CR_CHECK_EQ(data.stashQty, 99u);
+    g_has_state = 0;
+    data.stashQty = 1;
+    CR_CHECK(f(&owner, 42) == nullptr);
+    CR_CHECK_EQ(data.stashQty, 1u);
+    g_has_state = 1;
+    g_items_row.stackable = 0;
+    CR_CHECK(f(&owner, 42) == nullptr);
+    g_items_row.stackable = 1;
+    CR_CHECK(f(&owner, 43) == nullptr);
+    g_materials = 300;
+    set_extended(false);
+    data.stashQty = 254;
+    CR_CHECK(f(&owner, 42) == &item);
+    CR_CHECK(f(&owner, 42) == nullptr);
+    CR_CHECK_EQ(data.stashQty, 255u);
+    g_materials = 99;
+    set_extended(false);
+    g_stash_item = nullptr;
+}
+
+using WriteD2sFn = int32_t(void*, const uint8_t**, uint32_t, uint32_t*);
+
+/* V198: 1061/1062 return the original's result unchanged and log failed writes and closes. */
+void test_V198_write_close_d2s() {
+    REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
+    REQUIRE_EXPORT(cl, int32_t(void*), 1062);
+    reset_file_fakes();
+    auto img = d2s_header(0x69, "Fitzy", 1);
+    const uint8_t* p = img.data();
+    uint32_t written = 0;
+    int holder = 0;
+    g_orig_ret = 0;
+    g_written = 403;
+    CR_CHECK_EQ(wr(&holder, &p, 403, &written), 0);
+    CR_CHECK_EQ(cl(&holder), 0);
+    CR_CHECK(g_log.empty());
+    g_written = 100;
+    CR_CHECK_EQ(wr(&holder, &p, 403, &written), 0);
+    CR_CHECK(log_has('E', "Character save write failed:"));
+    CR_CHECK(log_has('E', "reason=\"The write reported fewer bytes than requested.\" requested-bytes=403 "
+                          "written-bytes=100 character=\"Fitzy\" mod=\"TestMod\""));
+    g_log.clear();
+    g_orig_ret = 112;
+    CR_CHECK_EQ(wr(&holder, &p, 403, &written), 112);
+    CR_CHECK(log_has('E', "Windows-error=112"));
+    g_log.clear();
+    CR_CHECK_EQ(cl(&holder), 112);
+    CR_CHECK(log_has('E', "Character save close failed: Windows-error=112"));
+    CR_CHECK(log_has('E', "character=\"Fitzy\""));
+}
+
+/* ===================================================================== */
+/* B.4 vectors at the format level                                        */
+/* ===================================================================== */
+
+/* V167: TV3/TV4 bytes: wide item head "10 00 88 00 05", retail "10 00 80 00", wide list end FF FF. */
+void test_V167_item_head_bytes() {
+    REQUIRE_EXPORT(flags, WriteFieldFn, 1222);
+    REQUIRE_EXPORT(end, void(void*), 1225);
+    reset_fakes();
+    {
+        CtxScope wc(tls().write, true);
+        FakeStream s;
+        flags(&s, 0x00800010u, 32);
+        const uint8_t head[5] = {0x10, 0x00, 0x88, 0x00, 0x05};
+        CR_CHECK(std::memcmp(s.bytes, head, 5) == 0);
+        FakeStream e;
+        end(&e);
+        CR_CHECK_EQ(e.bytes[0], 0xFF);
+        CR_CHECK_EQ(e.bytes[1], 0xFF);
+        CR_CHECK_EQ(e.pos, size_t{16});
+    }
+    CtxScope wc(tls().write, false);
+    FakeStream r;
+    flags(&r, 0x00800010u, 32);
+    const uint8_t head[4] = {0x10, 0x00, 0x80, 0x00};
+    CR_CHECK(std::memcmp(r.bytes, head, 4) == 0);
+    CR_CHECK_EQ(r.pos, size_t{32});
+
+    REQUIRE_EXPORT(read, ReadFieldFn, 1207);
+    FakeStream w;
+    const uint8_t wideHead[5] = {0x10, 0x00, 0x88, 0x00, 0x05};
+    std::memcpy(w.bytes, wideHead, 5);
+    CR_CHECK_EQ(read(&w, 32), 0x00800010u);
+    CR_CHECK_EQ(w.pos, size_t{40});
+    r.pos = 0;
+    CR_CHECK_EQ(read(&r, 32), 0x00800010u);
+    CR_CHECK_EQ(r.pos, size_t{32});
+    CR_CHECK(!tls().item.failed);
+}
+
+/* V168: TV8 limits: rare name 70000 fails in both modes; wide unique id 0x9000 is refused on read. */
+void test_V168_tv8_limits() {
+    REQUIRE_EXPORT(rare, WriteFieldFn, 1236);
+    REQUIRE_EXPORT(ident, ReadFieldFn, 1209);
+    reset_fakes();
+    for (bool wide : {false, true}) {
+        CtxScope wc(tls().write, wide);
+        FakeStream s;
+        CR_CHECK_EQ(rare(&s, 70000, 8), 0);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(s.error != 0);
+    }
+    tls().item.wide = true;
+    FakeStream s;
+    s.put(0x9000, 16);
+    s.pos = 0;
+    ident(&s, 12);
+    CR_CHECK(tls().item.failed);
+}
+
+/* V169: TV1 header delta: a retail and an extended header differ only in version and checksum. */
+void test_V169_tv1_header_delta() {
+    auto r = d2s_header(0x69, "Fitzy", 40);
+    auto e = d2s_header(0x44520005, "Fitzy", 40);
+    CR_CHECK(d2s_header_well_formed(r.data(), r.size()));
+    CR_CHECK(d2s_header_well_formed(e.data(), e.size()));
+    const uint8_t ver[4] = {0x05, 0x00, 0x52, 0x44};
+    CR_CHECK(std::memcmp(e.data() + 4, ver, 4) == 0);
+    for (size_t i = 0; i < r.size(); ++i)
+        if ((i < 4 || i >= 8) && (i < 0x0C || i >= 0x10)) CR_CHECK_EQ(r[i], e[i]);
+    CR_CHECK(rd32(r.data() + 0x0C) != rd32(e.data() + 0x0C));
+}
+
+/* ===================================================================== */
+/* Extended write needs the wide set/unique-id writer                     */
+/* ===================================================================== */
+
+void register_fake_widestats(ol::cr::ExportTable& t) {
+    t.register_export(1242, "GetUnitBaseStat", reinterpret_cast<void (*)(void)>(&fake_1242_base_stat));
+    t.register_export(1249, "SetUnitBaseStat", reinterpret_cast<void (*)(void)>(&fake_1249_set_base_stat));
+    t.register_export(1272, "CopyBaseStats", reinterpret_cast<void (*)(void)>(&fake_1272_copy_base_stats));
+}
+
+size_t log_count(char level, const char* text) {
+    size_t n = 0;
+    for (const std::string& l : g_log)
+        if (l[0] == level && l.find(text) != std::string::npos) ++n;
+    return n;
+}
+
+constexpr const char* kWriteDisabled =
+    "extended save format: writing disabled, set/unique id writer not available; saves are written in "
+    "retail format";
+
+/* V151: extended on but no wide id writer: reads stay extended, every write falls back to retail. */
+void test_V151_extended_write_fallback() {
+    g_ext = true;
+    g_log.clear();
+    ol::cr::Bindings nb;
+    setup_bindings(nb, false);
+    ol::cr::ExportTable et;
+    register_fake_widestats(et);
+    ol_cr_register_saves(et.get(), nb.get());
+    CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{1});
+    CR_CHECK(settings().extendedRead);
+    CR_CHECK(!settings().extendedWrite);
+
+    auto* writeSave = ex<WriteSaveFn>(1058);
+    auto* intro = ex<IntroFn>(1213);
+    auto* adv = ex<SectionFn>(1216);
+    auto* flags = ex<WriteFieldFn>(1222);
+    auto* ser = ex<SerializeFn>(1218);
+    auto* preview = ex<PreviewFn>(1219);
+    auto* process = ex<ProcessFn>(1215);
+    auto* append = ex<AppendFn>(1343);
+    CR_CHECK(writeSave && intro && adv && flags && ser && preview && process && append);
+    if (writeSave && intro && adv && flags && ser && preview && process && append) {
+        std::vector<uint8_t> buf(0x200, 0);
+        int32_t n = 0;
+        reset_file_fakes();
+        make_player(10);
+        g_save_image = d2s_header(0x69, "Fitzy", 10);
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
+        CR_CHECK_EQ(g_orig_cap, 0xFFFF);
+        CR_CHECK(!g_orig_saw_write_wide);
+        g_orig_body = &body_item_stat_600;
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 1);
+        CR_CHECK(log_has('E', "format=retail native-result=0 encoding-error=yes"));
+
+        reset_file_fakes();
+        uint8_t hdr[16] = {};
+        uint8_t* cur = hdr;
+        intro(nullptr, nullptr, nullptr, &cur);
+        CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
+
+        auto page = stash_page(0, 68, 0);
+        g_orig_ret = 68;
+        CR_CHECK_EQ(adv(nullptr, nullptr, page.data()), 68);
+        CR_CHECK_EQ(rd32(page.data() + 8), kRetailVersion);
+        CR_CHECK(!g_orig_saw_write_wide);
+
+        FakeStream s;
+        flags(&s, 0x00800010u, 32);
+        CR_CHECK_EQ(s.pos, size_t{32});
+        s.pos = 0;
+        CR_CHECK_EQ(s.get(32), 0x00800010u);
+
+        FakeStatList list;
+        list.set(600, 0, 1);
+        FakeItemData data;
+        FakeUnit item;
+        item.kind = kKindItem;
+        item.data = &data;
+        g_isc[600] = save(5);
+        FakeStream st;
+        ex<void(void*, void*, void*)>(1224)(&item, &st, &list);
+        CR_CHECK(st.error != 0);
+
+        reset_file_fakes();
+        g_orig_ret = 7;
+        CR_CHECK_EQ(ser(nullptr, &s, nullptr, 0), 7);
+        CR_CHECK(!g_orig_saw_write_wide);
+
+        auto ext = d2s_header(0x44520005, "Fitzy", 10);
+        g_orig_ret = 70000;
+        {
+            CtxScope rc(tls().read, false);
+            CR_CHECK_EQ(preview(nullptr, ext.data(), nullptr, 0), 70000u);
+            CR_CHECK(rc.ctx().wide);
+        }
+        reset_file_fakes();
+        void* out = nullptr;
+        CR_CHECK_EQ(process(nullptr, nullptr, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005), 0);
+        CR_CHECK_EQ(g_orig_version, 0x69u);
+        CR_CHECK(g_orig_saw_read_wide);
+
+        FakeClient client;
+        g_client = &client;
+        std::vector<uint8_t> up(70000, 0);
+        const uint8_t extHead[8] = {0x55, 0xAA, 0x55, 0xAA, 0x05, 0x00, 0x52, 0x44};
+        std::memcpy(up.data(), extHead, 8);
+        CR_CHECK_EQ(append(g_client_id, up.data(), 70000, true), 70000u);
+        g_client = nullptr;
+    }
+    g_ext = false;
+    resolve_bindings(g_bindings->get(), g_exports);
+    g_isc.clear();
+}
+
+/* V154: with the wide id writer bound, extended writes are wide again and nothing is logged. */
+void test_V154_extended_write_bound() {
+    g_log.clear();
+    set_extended(true);
+    CR_CHECK(settings().extendedRead);
+    CR_CHECK(settings().extendedWrite);
+    CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{0});
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(intro, IntroFn, 1213);
+    REQUIRE_EXPORT(adv, SectionFn, 1216);
+    REQUIRE_EXPORT(flags, WriteFieldFn, 1222);
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+
+    std::vector<uint8_t> buf(0x200, 0);
+    int32_t n = 0;
+    reset_file_fakes();
+    make_player(10);
+    g_save_image = d2s_header(0x44520005, "Fitzy", 10);
+    CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
+    CR_CHECK_EQ(g_orig_cap, 0x100000);
+    CR_CHECK(g_orig_saw_write_wide);
+
+    uint8_t hdr[16] = {};
+    uint8_t* cur = hdr;
+    g_orig_ret = 0;
+    intro(nullptr, nullptr, nullptr, &cur);
+    CR_CHECK_EQ(rd32(hdr + 4), kExtendedVersion);
+
+    auto page = stash_page(0, 68, 1);
+    g_orig_ret = 68;
+    CR_CHECK_EQ(adv(nullptr, nullptr, page.data()), 68);
+    CR_CHECK_EQ(rd32(page.data() + 8), kExtendedVersion);
+
+    FakeStream s;
+    flags(&s, 0x00800010u, 32);
+    CR_CHECK_EQ(s.pos, size_t{40});
+
+    reset_file_fakes();
+    g_orig_ret = 7;
+    CR_CHECK_EQ(ser(nullptr, &s, nullptr, 0), 7);
+    CR_CHECK(g_orig_saw_write_wide);
+    set_extended(false);
+    CR_CHECK(!settings().extendedWrite);
+}
+
+/* ===================================================================== */
+/* Unbound bindings                                                       */
+/* ===================================================================== */
+
+/* V199: with only logs and layout bound, the exports log or fail cleanly and never crash. */
+void test_V199_unbound_bindings() {
+    ol::cr::Bindings sparse;
+    bind_logs(sparse);
+    bind_layout(sparse);
+    resolve_bindings(sparse.get(), nullptr);
+    reset_fakes();
+
+    void* it = &g_custom_item;
+    uint32_t count = 5;
+    auto* items = ex<ReadItemsFn>(1043);
+    auto* place = ex<PlaceFn>(1044);
+    if (items && place) {
+        g_orig_body = &body_place_custom;
+        CR_CHECK_EQ(items(nullptr, nullptr, nullptr, 0x69, 0, 0, &count), 1);
+        CR_CHECK_EQ(g_orig_calls, 0);
+        tls().pageScopeOpen = true;
+        CR_CHECK_EQ(place(nullptr, nullptr, &it, nullptr), kResultItemRejected);
+        CR_CHECK(log_has('E', "no custom player inventory provider"));
+        tls().pageScopeOpen = false;
+    }
+    if (auto* rd = ex<ReadFieldFn>(1207)) {
+        CtxScope rc(tls().read, true);
+        FakeStream s;
+        rd(&s, 32);
+        CR_CHECK(s.error != 0);
+    }
+    if (auto* wr = ex<WriteFieldFn>(1222)) {
+        FakeStream s;
+        wr(&s, 0, 32);
+        CR_CHECK(s.error != 0);
+    }
+    if (auto* dec = ex<DecodeFn>(1211)) {
+        auto retail = item_bytes(0x00800010u, -1);
+        int32_t err = 0;
+        void* unit = nullptr;
+        CR_CHECK_EQ(dec(nullptr, retail.data(), 12, 1, &unit, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+    }
+    if (auto* stats = ex<void(void*, void*, void*)>(1224)) {
+        CtxScope wc(tls().write, true);
+        FakeStatList list;
+        list.set(7, 0, 1);
+        FakeUnit unit;
+        FakeStream s;
+        stats(&unit, &s, &list);
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
+    if (auto* ser = ex<SerializeFn>(1218)) {
+        CtxScope wc(tls().write, true);
+        CR_CHECK_EQ(ser(nullptr, nullptr, nullptr, 1), 0);
+        CR_CHECK(wc.ctx().failed);
+    }
+    resolve_bindings(g_bindings->get(), g_exports);
+}
+
+} // namespace
 
 int main() {
-    /* V-1000 */
-    test_V_1000_1();
-    test_V_1000_2();
+    int rc = 0;
+    {
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings, true);
+        g_bindings = &bindings;
+        g_exports = exports.get();
+        register_fake_widestats(exports);
+        ol_cr_register_saves(exports.get(), bindings.get());
+        std::fprintf(stderr, "Export count: %zu\n", exports.count());
+        CR_CHECK_EQ(exports.count(), size_t{43});
 
-    /* V-1044 */
-    test_V_1044_1();
-    test_V_1044_2();
+        test_V150_version_accepted();
+        test_V150_size_cap();
+        test_V152_stash_stream_valid();
+        test_V153_d2s_checksum_header();
+        test_V153_ends_with_d2s();
+        test_V155_bitspan();
+        test_V156_gf_saturation();
+        test_V157_gf_retail_vector();
+        test_V158_gf_retail_round_trip();
+        test_V159_gf_extended_round_trip();
+        test_V160_gf_pet_raw();
+        test_V161_gf_decode_failures();
+        test_V162_item_stats_encode();
+        test_V163_chronicle_vector();
+        test_V164_chronicle_round_trip();
+        test_V165_chronicle_invalid();
+        test_V166_chronicle_capacity();
 
-    /* V-1058 */
-    test_V_1058_1();
-    test_V_1058_2();
+        test_V170_read_item_format_flags();
+        test_V171_read_item_identity();
+        test_V172_read_magic_affix();
+        test_V173_read_rare_name();
+        test_V174_write_item_format_flags();
+        test_V175_write_stat_end();
+        test_V176_write_magic_affix();
+        test_V177_write_rare_name();
+        test_V178_stat_id_capture();
+        test_V179_write_item_stat_list();
+        test_V180_serialize_item();
+        test_V181_decode_item();
+        test_V182_read_item_header();
+        test_V183_read_items_by_version();
+        test_V184_place_decoded_item();
+        test_V185_read_save_preview();
+        test_V186_process_save_file();
+        test_V187_read_shared_stash();
+        test_V188_write_player_save();
+        test_V189_write_versions_and_sections();
+        test_V190_player_stats_exports();
+        test_V191_pet_stats_exports();
+        test_V192_chronicle_exports();
+        test_V193_gold_limit();
+        test_V194_find_cached_save();
+        test_V195_summary_dir_delete();
+        test_V196_append_save_input();
+        test_V197_increment_stash_quantity();
+        test_V198_write_close_d2s();
+        test_V167_item_head_bytes();
+        test_V168_tv8_limits();
+        test_V169_tv1_header_delta();
+        test_V151_extended_write_fallback();
+        test_V154_extended_write_bound();
 
-    /* V-1059 */
-    test_V_1059_1();
+        test_V199_unbound_bindings();
+        reset_fakes();
 
-    /* V-1060 */
-    test_V_1060_1();
-
-    /* V-1061 */
-    test_V_1061_1();
-    test_V_1061_2();
-
-    /* V-1062 */
-    test_V_1062_1();
-    test_V_1062_2();
-
-    /* V-1063 */
-    test_V_1063_1();
-    test_V_1063_2();
-
-    /* V-1125 */
-    test_V_1125_1();
-    test_V_1125_2();
-
-    /* V-1212 */
-    test_V_1212_1();
-
-    /* V-1213 */
-    test_V_1213_1();
-
-    /* V-1214 */
-    test_V_1214_1();
-
-    /* V-1216 */
-    test_V_1216_1();
-
-    /* V-1217 */
-    test_V_1217_1();
-
-    /* V-1218 */
-    test_V_1218_1();
-
-    /* V-1219 */
-    test_V_1219_1();
-
-    /* V-1220 */
-    test_V_1220_1();
-
-    /* V-1222 */
-    test_V_1222_1();
-    test_V_1222_2();
-
-    /* V-1224 */
-    test_V_1224_1();
-
-    /* V-1225 */
-    test_V_1225_1();
-    test_V_1225_2();
-
-    /* V-1207 */
-    test_V_1207_1();
-    test_V_1207_2();
-
-    /* V-1209 */
-    test_V_1209_1();
-    test_V_1209_2();
-
-    /* V-1211 */
-    test_V_1211_1();
-    test_V_1211_2();
-
-    /* V-1227 */
-    test_V_1227_1();
-    test_V_1227_2();
-
-    /* V-1228 */
-    test_V_1228_1();
-    test_V_1228_2();
-
-    /* V-1230 */
-    test_V_1230_1();
-
-    /* V-1231 */
-    test_V_1231_1();
-
-    /* V-1235 */
-    test_V_1235_1();
-    test_V_1235_2();
-
-    /* V-1236 */
-    test_V_1236_1();
-    test_V_1236_2();
-
-    /* V-1237 */
-    test_V_1237_1();
-
-    /* V-1238 */
-    test_V_1238_1();
-    test_V_1238_2();
-
-    /* V-1043 */
-    test_V_1043_1();
-
-    /* V-1105 */
-    test_V_1105_1();
-    test_V_1105_2();
-
-    /* V-1104 */
-    test_V_1104_1();
-
-    /* V-1343 */
-    test_V_1343_1();
-    test_V_1343_2();
-
-    /* V-1215 */
-    test_V_1215_1();
-
-    /* V-1360 */
-    test_V_1360_1();
-
-    /* V-1141 */
-    test_V_1141_1();
-    test_V_1141_2();
-
-    /* V-1142 */
-    test_V_1142_1();
-
-    /* V-1221 */
-    test_V_1221_1();
-
-    /* V-SC */
-    test_V_SC_1();
-    test_V_SC_2();
-    test_V_SC_3();
-    test_V_SC_4();
-    test_V_SC_5();
-
-    std::printf("saves: %d/%d tests passed\n",
-                cr_test::g_tests_run - cr_test::g_tests_failed,
-                cr_test::g_tests_run);
-    return cr_test::g_tests_failed ? 1 : 0;
+        std::fprintf(stderr, "Tests: %d assertions, %d failed\n", cr_test::g_tests_run,
+                     cr_test::g_tests_failed);
+        rc = cr_test::g_tests_failed ? 1 : 0;
+    }
+    std::map<uint32_t, FakeIsc>().swap(g_isc);
+    std::vector<std::string>().swap(g_log);
+    std::vector<uint32_t>().swap(g_recorded);
+    for (auto& l : g_lists) std::vector<Discovery>().swap(l);
+    return rc;
 }
