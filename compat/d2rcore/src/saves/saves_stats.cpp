@@ -141,7 +141,7 @@ static_assert(sizeof(ChronicleEntry) == 12);
 int32_t cancel_chronicle(const std::string& reason) {
     log_line(kError, "Chronicle save refused: %s. The save batch was cancelled.", reason.c_str());
     mark_write_failed();
-    tls().batchFailed = true;
+    tls().stashFailed = true;
     return 0;
 }
 

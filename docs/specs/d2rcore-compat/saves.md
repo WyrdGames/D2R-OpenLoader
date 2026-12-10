@@ -225,6 +225,8 @@ When any of them is missing, registration logs one ERROR naming the first: `"Sav
 
 **Cancelling.** Saving is refused up front without `game.fn.save_batch_abort`, because a failed batch could not be cancelled; 1221 then calls neither commit nor abort and logs ERROR `"Save batch could not be cancelled: game.fn.save_batch_abort is not bound. See the earlier save errors."`
 
+**Batch-failed.** A failed write is remembered per thread in two latches, because a stash section can be written before the character (1058) in the same batch. 1058 clears only the character latch when it starts; the stash latch is cleared only by 1221, after it has read it. A stash failure that never reaches 1221 therefore cancels the next batch once.
+
 ### 1.8 Result codes
 
 | Code | Meaning | Returned by |
@@ -242,7 +244,7 @@ Each thread keeps:
 - **Read context** (current pointer, may be null). Flags: *wide* and *failed*, plus the header version 1219 accepted. With no read context open, readers behave as retail.
 - **Item-read state**: *wide*, *failed*, and the flags dword last returned by 1207. 1211 and 1212 set it for one item and restore the previous value afterwards. The wide-stats export 1320 reads the same state when the game calls it from inside a decode.
 - **Item being written**: the item 1218 is serializing, so 1235 can check its runeword flag.
-- **Batch-failed flag**: cleared at the start of 1058, set by any character or stash write failure, read by 1221.
+- **Batch-failed**: two latches (§1.7). The character latch is set when 1058 fails and cleared at the start of the next 1058. The stash latch is set when 1216, 1217 or 1104 fails. 1221 aborts if either is set, then clears both.
 - **Stat-id capture**: two sets of stat ids (item and player), each covering ids 0…32767. 1058 installs a fresh pair for one save. 1059, 1060, 1224 and the `gf` writer add to them. Ids of 32768 and above are never recorded.
 - **Custom-page load scope**: the token from the inventory service for page-6 items, and whether a scope is open (§4.8).
 
@@ -399,7 +401,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 
 Arguments: item, writer, a pass-through argument, for-save flag.
 
-1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write and set batch-failed.
+1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
 2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
 3. Remember the item as the item being written (§2) and call original.
 4. A result of 0 or less marks the outer context failed. A failure inside the nested context makes the result 0.
@@ -433,7 +435,7 @@ For a custom-page item:
 
 Arguments: game, player, output buffer, out byte count, buffer capacity, one pass-through argument.
 
-1. Clear batch-failed. While saving is disabled (§1.7): set batch-failed, set the out count to 0, log ERROR `"Character save refused: %s is not bound. The existing save of \"%s\" was left unchanged."` and return 1 without calling original. Otherwise install fresh stat-id sets and open a write context whose *wide* is "extended is enabled" (§1.1).
+1. Clear the character latch (§2). While saving is disabled (§1.7): set the out count to 0, log ERROR `"Character save refused: %s is not bound. The existing save of \"%s\" was left unchanged."` and return 1 without calling original. Otherwise install fresh stat-id sets and open a write context whose *wide* is "extended is enabled" (§1.1).
 2. Cap the capacity at `0x100000` when extended is enabled, `0xFFFF` otherwise, and call original with the capped value.
 3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1 or above the capped capacity. On failure:
    - log ERROR `"Character save failed before the disk write: character=\"%s\" mod=\"%s\" format=%s native-result=%d encoding-error=%s output-bytes=%s capacity=%d. The save was cancelled. Check earlier save errors and the mod's item and stat data."` with `retail` or `extended`, `yes` or `no`, and the output size (`<unavailable>` when original failed or gave no count pointer);
@@ -537,7 +539,7 @@ Arguments: game, client, player (the player is passed through to original). Retu
 
 Arguments: two pass-through arguments, then the page's 64-byte header; 1216 takes a fourth pass-through argument after it (§0.2). Despite its name, 1216 writes every tab page: each normal tab (kind 0) and the advanced-stash page (kind 1), one call per page, and its error line names the section `advanced stash` for both kinds. 1217 writes the expansion player-data page holding the Chronicle block (kind 2), which is always the last page.
 
-1. While saving is disabled (§1.7): set batch-failed, log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
+1. While saving is disabled (§1.7): log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
 2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set batch-failed; return 0.
 3. A section longer than 65,535 bytes does not fit the header's u16 length (§1.4): log ERROR `"Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the %d a stash page header can record. The save batch was cancelled."`, set batch-failed and return 0.
 4. Success: write the header's version field (bytes 8–11): the extended value when extended is enabled, 105 otherwise. Return the section length.
@@ -548,7 +550,7 @@ Arguments: game, stash body, buffer, capacity, flag, and a trailing argument (§
 
 ### 7.4 `FinishSaveBatch` (1221)
 
-Argument: the client (§0.2). When batch-failed is set or saving is disabled (§1.7), call `game.fn.save_batch_abort(client)` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` (when that function is unbound, log the §1.7 ERROR instead). Otherwise call original with the client, which commits the batch.
+Argument: the client (§0.2). When either batch-failed latch is set or saving is disabled (§1.7), call `game.fn.save_batch_abort(client)` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` (when that function is unbound, log the §1.7 ERROR instead). Otherwise call original with the client, which commits the batch. Both latches are cleared either way.
 
 The character (1058) and every stash section (1216, 1217) of one save are produced before 1221, so a failure anywhere leaves every file on disk as it was.
 
@@ -690,7 +692,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1216-1 | original returns 0 | 1216 | 0; batch-failed; then 1221 calls `save_batch_abort` and logs ERROR |
 | V-1216-2 | extended enabled, original returns 500 | 1216 | 500; header version 1146224645 |
 | V-1216-3 | extended enabled; a kind-0 tab page, then a kind-1 page | 1216 twice | both headers get version 1146224645 |
-| V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort` |
+| V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort`, or, when that is the missing binding, logs that the batch could not be cancelled |
 | V-1.7-2 | setting extended, gate closed, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
 | V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
 | V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |

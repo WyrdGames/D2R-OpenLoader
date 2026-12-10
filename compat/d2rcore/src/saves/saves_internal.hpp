@@ -176,7 +176,8 @@ struct StatIdCapture {
 struct ThreadState {
     SaveCtx* write = nullptr;
     void* writeItem = nullptr;
-    bool batchFailed = false;
+    bool characterFailed = false;  // set by 1058; the next 1058 or 1221 clears it
+    bool stashFailed = false;      // set by 1216, 1217 and 1104; only 1221 clears it
     StatIdCapture* capture = nullptr;
     void* pageScope = nullptr;
     bool pageScopeOpen = false;

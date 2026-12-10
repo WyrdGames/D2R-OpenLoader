@@ -31,7 +31,6 @@ void mark_write_failed() {
 bool write_refused() {
     if (!settings().writeBlocker) return false;
     mark_write_failed();
-    tls().batchFailed = true;
     return true;
 }
 

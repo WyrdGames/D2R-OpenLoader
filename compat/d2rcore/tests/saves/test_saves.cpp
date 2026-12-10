@@ -2176,7 +2176,7 @@ void test_V188_write_player_save() {
     CR_CHECK_EQ(n, 0);
     CR_CHECK(log_has('E', "Character save failed before the disk write: character=\"Rogue\" mod=\"TestMod\" "
                           "format=retail native-result=0 encoding-error=yes"));
-    CR_CHECK(tls().batchFailed);
+    CR_CHECK(tls().characterFailed);
     g_batch_client = nullptr;
     finish(&client);
     CR_CHECK_EQ(g_abort_calls, 1);
@@ -2198,11 +2198,11 @@ void test_V188_write_player_save() {
     reset_file_fakes();
     g_save_image = d2s_header(0x44520005, "Rogue", 10);
     g_orig_body = &body_item_stat_600;
-    tls().batchFailed = true;
+    tls().characterFailed = true;
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
     CR_CHECK_EQ(g_orig_cap, 0x100000);
     CR_CHECK(g_orig_saw_write_wide);
-    CR_CHECK(!tls().batchFailed);
+    CR_CHECK(!tls().characterFailed);
     CR_CHECK_EQ(g_body_stream.bytes[0], 0x58);
     CR_CHECK_EQ(g_body_stream.bytes[1], 0x02);
     finish(&client);
@@ -2255,7 +2255,7 @@ void test_V189_write_versions_and_sections() {
                         68);
             CR_CHECK_EQ(rd32(page.data() + 8), ext ? kExtendedVersion : kRetailVersion);
             CR_CHECK_EQ(g_orig_saw_write_wide, ext);
-            CR_CHECK(!tls().batchFailed);
+            CR_CHECK(!tls().stashFailed);
         }
     }
     set_extended(false);
@@ -2265,14 +2265,14 @@ void test_V189_write_versions_and_sections() {
     g_orig_ret = 0;
     CR_CHECK_EQ(adv(nullptr, &g_player, page.data(), 0), 0);
     CR_CHECK_EQ(rd32(page.data() + 8), 0u);
-    CR_CHECK(tls().batchFailed);
+    CR_CHECK(tls().stashFailed);
     CR_CHECK(log_has('E', "Shared stash save failed: section=advanced stash character=\"Rogue\" format=retail "
                           "native-result=0 encoding-error=no"));
     reset_file_fakes();
     g_orig_ret = 68;
     g_orig_body = &body_mark_write_failed;
     CR_CHECK_EQ(exp(nullptr, &g_player, page.data()), 0);
-    CR_CHECK(tls().batchFailed);
+    CR_CHECK(tls().stashFailed);
     CR_CHECK(log_has('E', "section=expansion player data"));
     CR_CHECK(log_has('E', "encoding-error=yes"));
 
@@ -3161,7 +3161,7 @@ void test_V257_set_unique_fails_save() {
     g_orig_body = &body_write_unique_9000;
     CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
     CR_CHECK_EQ(n, 0);
-    CR_CHECK(tls().batchFailed);
+    CR_CHECK(tls().characterFailed);
     CR_CHECK(log_has('E', "format=extended native-result=0 encoding-error=yes"));
     g_batch_client = nullptr;
     finish(&client);
@@ -3277,7 +3277,7 @@ void expect_saving_refused(const char* missing) {
     }
     CR_CHECK_EQ(s.pos, size_t{0});
     CR_CHECK_EQ(g_orig_calls, 0);
-    tls().batchFailed = false;
+    tls().characterFailed = tls().stashFailed = false;
     ex<FinishFn>(1221)(nullptr);
     const bool canAbort = std::strcmp(missing, "game.fn.save_batch_abort") != 0;
     CR_CHECK_EQ(g_commit_calls, 0);
@@ -3406,7 +3406,7 @@ void test_V264_game_arity() {
     finish(&client);
     CR_CHECK_EQ(g_commit_calls, 1);
     CR_CHECK(g_batch_client == &client);
-    tls().batchFailed = true;
+    tls().stashFailed = true;
     g_batch_client = nullptr;
     finish(&client);
     CR_CHECK_EQ(g_abort_calls, 1);
@@ -3450,7 +3450,7 @@ void test_V265_oversized_stash_section() {
                 const bool fits = len <= 0xFFFF;
                 CR_CHECK_EQ(isAdv ? adv(nullptr, &g_player, page.data(), 0) : exp(nullptr, &g_player, page.data()),
                             fits ? len : 0);
-                CR_CHECK_EQ(tls().batchFailed, !fits);
+                CR_CHECK_EQ(tls().stashFailed, !fits);
                 CR_CHECK_EQ(page == before, !fits);
                 CR_CHECK_EQ(log_has('E', "a stash page header can record"), !fits);
                 finish(nullptr);
@@ -3598,7 +3598,7 @@ void test_V278_chronicle_bindings_required() {
         }
         CR_CHECK(cur == out);
         CR_CHECK_EQ(out[0], 0xEE);
-        CR_CHECK(tls().batchFailed);
+        CR_CHECK(tls().stashFailed);
         CR_CHECK(log_has('E', "Chronicle save refused"));
         finish(&client);
         CR_CHECK_EQ(g_abort_calls, 1);
@@ -3731,6 +3731,55 @@ void test_V282_abort_binding_required() {
     expect_saving_refused("game.fn.save_batch_abort");
     resolve_bindings(g_bindings->get(), g_exports);
     reset_file_fakes();
+}
+
+/* V283: a failure holds until 1221 reads it, whatever order the batch's writes come in. */
+void test_V283_failed_batch_holds_until_finished() {
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(exp, SectionFn, 1217);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    set_extended(false);
+    reset_file_fakes();
+    make_player(10);
+    std::vector<uint8_t> buf(0x200, 0);
+    auto page = stash_page(0, 68, 0);
+    int client = 0;
+    auto character = [&](bool ok) {
+        g_save_image = d2s_header(0x69, "Rogue", 10);
+        g_orig_ret = ok ? 0 : 6;
+        int32_t n = 0;
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 0x800, 0), ok ? 0 : 6);
+    };
+    auto section = [&](bool isAdv, bool ok) {
+        g_orig_ret = ok ? 68 : 0;
+        CR_CHECK_EQ(isAdv ? adv(nullptr, &g_player, page.data(), 0) : exp(nullptr, &g_player, page.data()),
+                    ok ? 68 : 0);
+    };
+    auto finishes = [&](bool commits) {
+        g_commit_calls = g_abort_calls = 0;
+        finish(&client);
+        CR_CHECK_EQ(g_commit_calls, commits ? 1 : 0);
+        CR_CHECK_EQ(g_abort_calls, commits ? 0 : 1);
+    };
+    for (bool isAdv : {true, false}) {
+        section(isAdv, false);
+        character(true);
+        finishes(false);
+        section(isAdv, true);
+        finishes(true);
+    }
+    character(false);
+    finishes(false);
+    finishes(true);
+
+    section(true, false);
+    character(true);
+    section(true, true);
+    finishes(false);
+    character(true);
+    section(true, true);
+    finishes(true);
 }
 
 /* ===================================================================== */
@@ -3887,6 +3936,7 @@ int main() {
         test_V280_oversized_save_count();
         test_V281_rejected_save_is_named();
         test_V282_abort_binding_required();
+        test_V283_failed_batch_holds_until_finished();
 
         test_V199_unbound_bindings();
         reset_fakes();
