@@ -44,6 +44,9 @@ ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t de
 		sub->callback = callback;
 		sub->userData = userData;
 		std::lock_guard lock(mutex_);
+		if (removedPlugins_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		sub->handle.value = nextHandle_++;
 		subscribers_.push_back(sub);
 		*outSub = sub->handle;
@@ -272,6 +275,7 @@ void EventDispatch::FireSessionDestroy(uint32_t sessionId) {
 void EventDispatch::RemovePlugin(ol_plugin self) {
 	try {
 		std::unique_lock lock(mutex_);
+		removedPlugins_.insert(self.value);
 		std::vector<SubscriberPtr> removed;
 		for (const auto& sub : subscribers_) {
 			if (sub->owner.value == self.value) {

@@ -68,6 +68,9 @@ public:
 	ol_result RunCommand(ol_plugin self, const char* line, char* outputBuffer,
 	                     size_t capacity, size_t* outLength);
 
+	// Stops delivering the plugin's event callbacks and waits out those in flight on other threads.
+	// Call before the plugin's unload export; RemovePlugin repeats it and then removes the rest.
+	void StopPluginCallbacks(ol_plugin self);
 	void RemovePlugin(ol_plugin self);
 
 	using LogFn = std::function<void(ol_plugin, int32_t, const char*)>;

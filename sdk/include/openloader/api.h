@@ -390,9 +390,9 @@ typedef const ol_plugin_manifest* (OL_CALL *ol_plugin_query_fn)(void) OL_NOEXCEP
  * unload. Runs on the attach thread during OL_PHASE_ATTACH (the image is
  * quiesced: attach-time hooks go in here). */
 typedef ol_result (OL_CALL *ol_plugin_load_fn)(const ol_load_params* params) OL_NOEXCEPT_TYPE;
-/* ol_plugin_unload: once, after the plugin's last callback, in reverse load
- * order. Workers are already stopped. Registrations left over are removed by
- * the core after it returns. */
+/* ol_plugin_unload: once, after the plugin's last callback (none runs once
+ * unload starts), in reverse load order. Workers are already stopped.
+ * Registrations left over are removed by the core after it returns. */
 typedef void (OL_CALL *ol_plugin_unload_fn)(ol_plugin self) OL_NOEXCEPT_TYPE;
 
 #define OL_PLUGIN_QUERY_SYMBOL  "ol_plugin_query"
@@ -550,7 +550,7 @@ typedef struct ol_core_api {
     /* ANY. deliverOn = OL_THREAD_*: GAME/UI deliver on that thread (inline
      * when raised there, else queued to its next frame); ANY delivers inline
      * on the raising thread. Lower priority runs first; ties in subscription
-     * order. */
+     * order. OL_ERR_STALE_HANDLE once the plugin's unload started. */
     ol_result (OL_CALL *subscribe)(ol_plugin self, uint32_t eventId, uint32_t deliverOn, int32_t priority,
                                    ol_event_fn callback, void* userData,
                                    ol_subscription* outSubscription) OL_NOEXCEPT_TYPE;

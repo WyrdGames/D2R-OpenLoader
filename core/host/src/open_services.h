@@ -1,11 +1,14 @@
 #pragma once
 
 #include <openloader/api.h>
+#include <openloader/host/backend/ui.h>
+#include <openloader/host/backend/ui_ext.h>
 #include <openloader/frontend/v1/ui_service.h>
 #include <openloader/net.h>
 #include <openloader/ui_ext/ui_ext_service.h>
 
 #include <cstdint>
+#include <thread>
 
 namespace openloader::core {
 
@@ -14,20 +17,31 @@ struct ServiceTable {
 	uint32_t    version = 0;
 };
 
-// The service tables OpenLoaderCore serves to Open API plugins besides OL_SERVICE_CORE.
+// The service tables OpenLoaderCore serves to Open API plugins.
 class OpenServices {
 public:
-	explicit OpenServices(uint32_t phase);
+	OpenServices(const ol_core_api& core, uint32_t phase);
 	~OpenServices();
 	OpenServices(const OpenServices&)            = delete;
 	OpenServices& operator=(const OpenServices&) = delete;
 
+	// Serves the UI tables over the host's backend; their calls must come from uiThread. Until
+	// then OL_SERVICE_UI answers UNSUPPORTED. A null backend withdraws the table again.
+	void BindUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread);
+	// Serves OL_SERVICE_UI_EXT over the host's backend; see UiExtService::Bind for the results.
+	ol_result BindUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept;
+
 	// The table of a served service id, or a null table.
 	[[nodiscard]] ServiceTable Find(uint32_t serviceId) const noexcept;
-	// Drops what the plugin left registered in the UI services.
+	// queryService: NOT_FOUND for an id the API never assigned, UNSUPPORTED for an assigned id
+	// this core does not serve (or serves only over a backend it lacks), UNSUPPORTED_VERSION
+	// when minVersion is not met.
+	[[nodiscard]] ol_result Query(uint32_t serviceId, uint32_t minVersion, const void** outTable) const noexcept;
+	// Drops what the plugin left registered in the UI services and refuses its later registrations.
 	void RemovePlugin(ol_plugin plugin) noexcept;
 
 private:
+	const ol_core_api*      core_;
 	frontend::v1::UiService ui_;
 	ui_ext::UiExtService    uiExt_;
 };

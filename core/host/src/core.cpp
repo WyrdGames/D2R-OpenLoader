@@ -156,18 +156,9 @@ Core::Core(CoreOptions options)
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
-		openServices_ = std::make_unique<OpenServices>(openApi_->Phase());
-		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) -> ol_result {
-			const ServiceTable found =
-			    id == OL_SERVICE_CORE ? ServiceTable {&openApi_->Table(), OL_API_VERSION} : openServices_->Find(id);
-			if (found.table == nullptr) {
-				return OL_ERR_UNSUPPORTED;
-			}
-			if (OL_VERSION_MAJOR_OF(minVersion) != OL_VERSION_MAJOR_OF(found.version) || minVersion > found.version) {
-				return OL_ERR_UNSUPPORTED_VERSION;
-			}
-			*table = found.table;
-			return OL_OK;
+		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase());
+		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) {
+			return openServices_->Query(id, minVersion, table);
 		};
 		runtime::register_runtime_services(*this);
 		if (options_.optionalServices) {
@@ -604,6 +595,8 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 void Core::InvokeUnload(PluginRuntime& runtime) {
 	detail::CallStatus status = detail::CallStatus::Ok;
 	if (runtime.kind == PluginKind::OpenApi) {
+		// No callback of the plugin runs once its unload export starts, and nothing it registered outlives the sweep.
+		openApi_->StopPluginCallbacks(runtime.openHandle);
 		if (runtime.openUnload != nullptr) {
 			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
 		}
@@ -616,6 +609,14 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
 		                                    detail::LastFaultCode()));
 	}
+}
+
+void Core::BindOpenUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread) {
+	openServices_->BindUi(backend, userData, uiThread);
+}
+
+ol_result Core::BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept {
+	return openServices_->BindUiExt(backend, userData);
 }
 
 void Core::RemoveOpenPlugin(ol_plugin self) {

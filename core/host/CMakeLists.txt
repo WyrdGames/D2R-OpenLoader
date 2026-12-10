@@ -73,6 +73,7 @@ ol_add_open_fixture(open_long_id OPEN_ID="${OL_LONG_OPEN_ID}")
 ol_add_open_fixture(open_null_deps OPEN_ID="open.nulldeps" OPEN_DEPS=1)
 ol_add_open_fixture(open_wide_deps OPEN_ID="open.widedeps" OPEN_DEPS=2)
 ol_add_open_fixture(open_event_fault OPEN_ID="open.efault" OPEN_EVENT=1)
+ol_add_open_fixture(open_race OPEN_ID="open.race" OPEN_RACE=1)
 
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
@@ -129,6 +130,8 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_load_failures
     open_api_directory
     open_api_event_fault
+    open_api_unload_race
+    open_api_ui_unsupported
     open_api_real_plugins
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)

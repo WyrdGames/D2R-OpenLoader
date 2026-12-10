@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <thread>
 
 namespace openloader::frontend::v1 {
 
@@ -9,76 +10,84 @@ namespace {
 
 UiService* g_ui = nullptr;
 
+// Table calls reach the active service on its UI thread only.
+template <typename Fn>
+ol_result OnUi(Fn&& call) {
+    UiService* ui = g_ui;
+    if (ui == nullptr) return OL_ERR_UNSUPPORTED;
+    if (!ui->OnUiThread()) return OL_ERR_WRONG_THREAD;
+    return call(*ui);
+}
+
 ol_result OL_CALL FindPanelEntry(ol_plugin s, const char* name,
                                   ol_panel* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->FindPanel(s, name, out) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.FindPanel(s, name, out); });
 }
 ol_result OL_CALL CreatePanelEntry(ol_plugin s, const ol_panel_desc* d,
                                     ol_panel* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->CreatePanel(s, d, out) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.CreatePanel(s, d, out); });
 }
 ol_result OL_CALL DestroyPanelEntry(ol_plugin s,
                                      ol_panel p) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->DestroyPanel(s, p) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.DestroyPanel(s, p); });
 }
 ol_result OL_CALL SetPanelVisibleEntry(ol_plugin s, ol_panel p,
                                         int32_t v) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetPanelVisible(s, p, v) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetPanelVisible(s, p, v); });
 }
 ol_result OL_CALL GetPanelVisibleEntry(ol_plugin s, ol_panel p,
                                         int32_t* v) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->GetPanelVisible(s, p, v) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.GetPanelVisible(s, p, v); });
 }
 ol_result OL_CALL FindWidgetEntry(ol_plugin s, ol_panel p, const char* path,
                                    ol_widget* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->FindWidget(s, p, path, out) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.FindWidget(s, p, path, out); });
 }
 ol_result OL_CALL GetWidgetStateEntry(ol_plugin s, ol_widget w,
                                        ol_widget_state* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->GetWidgetState(s, w, out) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.GetWidgetState(s, w, out); });
 }
 ol_result OL_CALL SetWidgetVisibleEntry(ol_plugin s, ol_widget w,
                                          int32_t v) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetWidgetVisible(s, w, v) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetWidgetVisible(s, w, v); });
 }
 ol_result OL_CALL SetWidgetEnabledEntry(ol_plugin s, ol_widget w,
                                          int32_t e) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetWidgetEnabled(s, w, e) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetWidgetEnabled(s, w, e); });
 }
 ol_result OL_CALL SetWidgetRectEntry(ol_plugin s, ol_widget w,
                                       ol_rect r) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetWidgetRect(s, w, r) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetWidgetRect(s, w, r); });
 }
 ol_result OL_CALL SetWidgetTextColorEntry(ol_plugin s, ol_widget w,
                                            ol_color c) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetWidgetTextColor(s, w, c) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetWidgetTextColor(s, w, c); });
 }
 ol_result OL_CALL GetWidgetTextEntry(ol_plugin s, ol_widget w, char* buf,
                                       size_t cap,
                                       size_t* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->GetWidgetText(s, w, buf, cap, out)
-                : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.GetWidgetText(s, w, buf, cap, out); });
 }
 ol_result OL_CALL SetWidgetTextEntry(ol_plugin s, ol_widget w,
                                       const char* t) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetWidgetText(s, w, t) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetWidgetText(s, w, t); });
 }
 ol_result OL_CALL SetWidgetImageEntry(ol_plugin s, ol_widget w,
                                        const char* p,
                                        uint32_t f) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->SetWidgetImage(s, w, p, f) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.SetWidgetImage(s, w, p, f); });
 }
 ol_result OL_CALL HitTestEntry(ol_plugin s, int32_t x, int32_t y,
                                 ol_widget* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->HitTest(s, x, y, out) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.HitTest(s, x, y, out); });
 }
 ol_result OL_CALL GetUiModesEntry(ol_plugin s,
                                    uint64_t* out) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->GetUiModes(s, out) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.GetUiModes(s, out); });
 }
 ol_result OL_CALL GetViewportEntry(ol_plugin s, int32_t* w,
                                     int32_t* h) OL_NOEXCEPT_TYPE {
-    return g_ui ? g_ui->GetViewport(s, w, h) : OL_ERR_UNSUPPORTED;
+    return OnUi([&](UiService& u) { return u.GetViewport(s, w, h); });
 }
 
 } // namespace
@@ -117,6 +126,21 @@ void UiService::SetBackend(const ol_ui_backend* backend, void* userData) {
     backendUserData_ = userData;
 }
 
+bool UiService::HasBackend() const {
+    std::lock_guard lock(mutex_);
+    return backend_ != nullptr;
+}
+
+void UiService::SetUiThread(std::thread::id id) {
+    std::lock_guard lock(mutex_);
+    uiThread_ = id;
+}
+
+bool UiService::OnUiThread() const {
+    std::lock_guard lock(mutex_);
+    return uiThread_ == std::thread::id {} || uiThread_ == std::this_thread::get_id();
+}
+
 void UiService::SetViewport(int32_t w, int32_t h) {
     std::lock_guard lock(mutex_);
     viewportW_ = w;
@@ -130,6 +154,7 @@ void UiService::SetUiModes(uint64_t modes) {
 
 void UiService::OnPluginUnload(ol_plugin plugin) {
     std::lock_guard lock(mutex_);
+    closedPlugins_.insert(plugin.value);
     auto it = panels_.begin();
     while (it != panels_.end()) {
         if (it->plugin == plugin.value) {
@@ -183,6 +208,7 @@ ol_result UiService::CreatePanel(ol_plugin self, const ol_panel_desc* desc,
     if (desc->name == nullptr) return OL_ERR_INVALID_ARG;
 
     std::lock_guard lock(mutex_);
+    if (closedPlugins_.count(self.value) != 0) return OL_ERR_STALE_HANDLE;
     for (const auto& p : panels_) {
         if (p.name == desc->name) return OL_ERR_CONFLICT;
     }

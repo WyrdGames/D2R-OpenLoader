@@ -557,10 +557,14 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 	}
 }
 
+void OlSession::StopPluginCallbacks(ol_plugin self) {
+	events_.RemovePlugin(self);
+}
+
 void OlSession::RemovePlugin(ol_plugin self) {
 	// Subscriptions go first (waiting out in-flight callbacks), so the departing plugin does not
 	// see its own SERVICE_WITHDRAWN events; then its services are withdrawn and leases drained.
-	events_.RemovePlugin(self);
+	StopPluginCallbacks(self);
 	// OL_ERR_BUSY here means leases were revoked at the drain timeout; the plugin leaves anyway.
 	(void)leases_.RemovePlugin(self);
 	details_.ClearPlugin(self);

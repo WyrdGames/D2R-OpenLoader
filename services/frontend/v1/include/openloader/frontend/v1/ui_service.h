@@ -5,6 +5,10 @@
  *
  * Panels, widgets, UI modes and viewport, driven through ol_ui_backend.
  * All functions are UI-thread only unless marked ANY.
+ *
+ * Table calls answer OL_ERR_WRONG_THREAD off the UI thread once SetUiThread
+ * named one (default: unset, no check). Once OnPluginUnload swept a plugin,
+ * createPanel from that plugin answers OL_ERR_STALE_HANDLE.
  */
 
 #include <openloader/presentation.h>
@@ -12,6 +16,8 @@
 
 #include <cstdint>
 #include <mutex>
+#include <thread>
+#include <unordered_set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +32,9 @@ public:
     UiService& operator=(const UiService&) = delete;
 
     void SetBackend(const ol_ui_backend* backend, void* userData);
+    bool HasBackend() const;
+    void SetUiThread(std::thread::id id);
+    bool OnUiThread() const;
 
     const ol_ui_api* Table() const noexcept { return &table_; }
 
@@ -87,6 +96,8 @@ private:
     void*                           backendUserData_ = nullptr;
     std::vector<PanelRecord>        panels_;
     std::vector<WidgetRecord>       widgets_;
+    std::unordered_set<uint64_t>    closedPlugins_;
+    std::thread::id                 uiThread_ {};
     uint64_t                        nextPanel_ = 1;
     uint64_t                        nextWidget_ = 1;
     int32_t                         viewportW_ = 0;

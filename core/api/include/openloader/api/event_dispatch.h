@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::api {
@@ -48,7 +49,8 @@ public:
 	void FireSessionDestroy(uint32_t sessionId);
 
 	// Drops every subscription of the plugin and waits, as Unsubscribe does, for callbacks
-	// still running on other threads.
+	// still running on other threads. The plugin's later Subscribe calls fail with
+	// OL_ERR_STALE_HANDLE, so no callback of it runs once this returned.
 	void RemovePlugin(ol_plugin self);
 
 	uint64_t NextSequence() noexcept { return sequence_.fetch_add(1); }
@@ -75,6 +77,7 @@ private:
 	std::condition_variable callbacksDone_;
 	std::vector<SubscriberPtr> subscribers_;
 	std::unordered_map<std::string, uint32_t> namedEvents_;
+	std::unordered_set<uint64_t> removedPlugins_;
 	uint64_t nextHandle_ = 1;
 	uint32_t nextCustomId_ = OL_EVENT_CUSTOM_FIRST;
 	std::atomic<uint64_t> sequence_ {1};

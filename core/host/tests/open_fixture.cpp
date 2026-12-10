@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <string>
+#include <thread>
 
 #ifndef OPEN_ID
 #define OPEN_ID "open.fixture"
@@ -32,6 +33,10 @@
 // 0 none (or OPEN_REQUIRES), 1 a count with a NULL array, 2 entries with an oversized stride
 #ifndef OPEN_DEPS
 #define OPEN_DEPS 0
+#endif
+// 0 none, 1 creates UI panels at load and in a READY callback that outlives the start of an unload
+#ifndef OPEN_RACE
+#define OPEN_RACE 0
 #endif
 #ifndef OPEN_REQUIRED_CAPS
 #define OPEN_REQUIRED_CAPS 0
@@ -96,6 +101,47 @@ void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 	}
 }
 
+#if OPEN_RACE
+const ol_ui_api* g_ui = nullptr;
+
+std::string CreatePanel(const char* name) {
+	ol_panel_desc desc {};
+	desc.structSize = OL_PANEL_DESC_V1_SIZE;
+	desc.name       = name;
+	ol_panel panel {};
+	return std::to_string(g_ui->createPanel(g_self, &desc, &panel));
+}
+
+// The callback is slow on purpose: an unload that starts meanwhile has to wait for it.
+void OL_CALL OnReady(const ol_event*, void*) OL_NOEXCEPT {
+	Record("openready:" OPEN_ID ":start");
+	Sleep(300);
+	Record("openready:" OPEN_ID ":late:" + CreatePanel("race.late"));
+	Record("openready:" OPEN_ID ":end");
+}
+
+void RaceLoad() {
+	const void* table = nullptr;
+	const ol_result found = g_api->queryService(g_self, OL_SERVICE_UI, OL_UI_VERSION, &table);
+	if (OL_FAILED(found)) {
+		Record("openrace:" OPEN_ID ":noui:" + std::to_string(found));
+		return;
+	}
+	g_ui = static_cast<const ol_ui_api*>(table);
+	int32_t width = 0;
+	int32_t height = 0;
+	ol_result offThread = OL_OK;
+	std::thread([&] { offThread = g_ui->getViewport(g_self, &width, &height); }).join();
+	ol_subscription ready {};
+	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &ready);
+	// The late panel exists only when an earlier load left it behind.
+	ol_panel late {};
+	const ol_result leftover = g_ui->findPanel(g_self, "race.late", &late);
+	Record("openrace:" OPEN_ID ":load:" + CreatePanel("race.panel") + ":" + std::to_string(leftover) + ":"
+	       + std::to_string(offThread) + ":" + std::to_string(subscribed));
+}
+#endif
+
 }
 
 extern "C" {
@@ -133,9 +179,13 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	const void* other = nullptr;
 	const ol_result gameplayResult = g_api->queryService(g_self, OL_SERVICE_GAMEPLAY, OL_API_VERSION, &other);
 	const ol_result oldUiResult = g_api->queryService(g_self, OL_SERVICE_UI, 1, &other);
+	const ol_result unknownResult = g_api->queryService(g_self, 0xFFFFu, OL_API_VERSION, &other);
 	Record("openservices:" OPEN_ID ":" + std::to_string(subscribed) + ":" + std::to_string(coreResult) + ":"
 	       + (core == params->api ? "same" : "other") + ":" + std::to_string(uiResult) + ":" + std::to_string(uiExtResult) + ":"
-	       + std::to_string(gameplayResult) + ":" + std::to_string(oldUiResult));
+	       + std::to_string(gameplayResult) + ":" + std::to_string(oldUiResult) + ":" + std::to_string(unknownResult));
+#if OPEN_RACE
+	RaceLoad();
+#endif
 	const void* netTable = nullptr;
 	if (OL_SUCCEEDED(g_api->queryService(g_self, OL_SERVICE_NET, OL_NET_VERSION_1_1, &netTable))) {
 		const auto* net = static_cast<const ol_net_api*>(netTable);

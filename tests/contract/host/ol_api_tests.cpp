@@ -374,6 +374,83 @@ void TestUnsubscribeInFlight() {
 	RunWithDeadline("unsubscribe_in_flight", UnsubscribeInFlightBody);
 }
 
+// --- Stopping a plugin's callbacks before its unload export ---
+
+struct UnloadState {
+	std::atomic<bool> entered {false};
+	std::atomic<bool> finished {false};
+	std::atomic<bool> alive {true};
+	std::atomic<int> calls {0};
+	std::atomic<int> afterFree {0};
+	std::chrono::milliseconds hold {0};
+};
+
+void OL_CALL UnloadStateCallback(const ol_event* event, void* userData) OL_NOEXCEPT {
+	(void)event;
+	auto* s = static_cast<UnloadState*>(userData);
+	s->entered = true;
+	if (!s->alive) ++s->afterFree;
+	++s->calls;
+	if (s->hold.count() > 0) std::this_thread::sleep_for(s->hold);
+	if (!s->alive) ++s->afterFree;
+	s->finished = true;
+}
+
+void TestStopCallbacksBeforeUnload() {
+	using namespace openloader::api;
+	ol_plugin p1 {500};
+
+	// A callback in flight finishes before StopPluginCallbacks returns; the plugin's state is freed only after.
+	{
+		OlSession session;
+		UnloadState state;
+		state.hold = std::chrono::milliseconds(150);
+		ol_subscription sub {};
+		CHECK(session.Events().Subscribe(p1, OL_EVENT_READY, OL_THREAD_ANY, 0, UnloadStateCallback, &state, &sub) == OL_OK);
+		std::thread firer([&]() { session.Events().FireReady(); });
+		while (!state.entered) std::this_thread::yield();
+		session.StopPluginCallbacks(p1);
+		CHECK(state.finished.load());
+		state.alive = false;
+		firer.join();
+		session.Events().FireReady();
+		session.Events().FireReady();
+		CHECK(state.calls == 1);
+		CHECK(state.afterFree == 0);
+		// The unload export may not bring callbacks back.
+		CHECK(session.Events().Subscribe(p1, OL_EVENT_READY, OL_THREAD_ANY, 0, UnloadStateCallback, &state, &sub) == OL_ERR_STALE_HANDLE);
+		// A plugin loaded later gets its own handle and subscribes as usual.
+		ol_plugin reloaded {501};
+		CHECK(session.Events().Subscribe(reloaded, OL_EVENT_READY, OL_THREAD_ANY, 0, UnloadStateCallback, &state, &sub) == OL_OK);
+		session.RemovePlugin(reloaded);
+		session.RemovePlugin(p1);
+	}
+
+	// Events firing without pause on other threads never reach a callback once the plugin's state is gone.
+	{
+		OlSession session;
+		UnloadState state;
+		ol_subscription sub {};
+		CHECK(session.Events().Subscribe(p1, OL_EVENT_READY, OL_THREAD_ANY, 0, UnloadStateCallback, &state, &sub) == OL_OK);
+		std::atomic<bool> stop {false};
+		std::vector<std::thread> firers;
+		for (int i = 0; i < 4; ++i) {
+			firers.emplace_back([&]() {
+				while (!stop) session.Events().FireReady();
+			});
+		}
+		while (state.calls < 100) std::this_thread::yield();
+		session.StopPluginCallbacks(p1);
+		state.alive = false;
+		const int callsAtStop = state.calls;
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		stop = true;
+		for (auto& firer : firers) firer.join();
+		CHECK(state.afterFree == 0);
+		CHECK(state.calls == callsAtStop);
+	}
+}
+
 // --- configSet* exceptions ---
 
 void TestConfigSetThrows() {
@@ -628,6 +705,7 @@ int main(int argc, char** argv) {
 	run("service_lease_remove_plugin", TestServiceLeaseRemovePlugin);
 	run("unsubscribe_in_flight", TestUnsubscribeInFlight);
 	run("config_set_throws", TestConfigSetThrows);
+	run("stop_callbacks_before_unload", TestStopCallbacksBeforeUnload);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail > 0 ? 1 : 0;

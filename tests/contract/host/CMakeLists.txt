@@ -91,10 +91,39 @@ endif()
 set(OL_API_CONTRACTS
     detail_store event_dispatch service_leases ol_session console_commands plugin_registry config_change_event
     plugin_record_stride service_lease_reentrancy service_lease_remove_plugin unsubscribe_in_flight config_set_throws
+    stop_callbacks_before_unload
 )
 foreach(scenario IN LISTS OL_API_CONTRACTS)
     add_test(NAME contract.api.${scenario} COMMAND ol_api_contract_tests ${scenario})
     set_tests_properties(contract.api.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+endforeach()
+
+# Open API v1 service tables of the core (queryService results, UI availability and thread rule, net getters).
+add_executable(ol_open_services_contract_tests
+    open_services_tests.cpp
+    "${PROJECT_SOURCE_DIR}/core/host/src/open_services.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/detail_store.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/event_dispatch.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/service_lease.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/ol_dispatch.cpp"
+)
+target_include_directories(ol_open_services_contract_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/core/host/src"
+    "${PROJECT_SOURCE_DIR}/core/api/include"
+    "${PROJECT_SOURCE_DIR}/sdk/include"
+)
+target_link_libraries(ol_open_services_contract_tests PRIVATE ol_frontend_v1 ol_ui_ext Threads::Threads)
+target_compile_features(ol_open_services_contract_tests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(ol_open_services_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(ol_open_services_contract_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(ol_open_services_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
+endif()
+foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_worker_threads
+        unloaded_plugin_leaves_no_panels net_struct_size)
+    add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
+    set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()
 
 # Plugin archive tests [SP-05]: approval gating, ZIP hardening, mount hygiene.

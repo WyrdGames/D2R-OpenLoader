@@ -9,6 +9,9 @@
 #include <openloader/core/services.h>
 #include <openloader/core/settings.h>
 
+#include <openloader/host/backend/ui.h>
+#include <openloader/host/backend/ui_ext.h>
+
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/hooks.h>
 #include <D2RLPlugin/patching.h>
@@ -21,6 +24,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -164,6 +168,12 @@ public:
 	[[nodiscard]] const CoreOptions& Options() const noexcept { return options_; }
 	// The Open API v1 session: the ol_core_api table Open API plugins receive at load.
 	[[nodiscard]] api::OlSession& OpenApi() noexcept { return *openApi_; }
+
+	// Serves OL_SERVICE_UI over the host's UI backend (null withdraws it); its calls must come
+	// from uiThread. Until a backend is bound, queryService answers OL_ERR_UNSUPPORTED for it.
+	void BindOpenUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread);
+	// Serves OL_SERVICE_UI_EXT over the host's UI-ext backend; returns the bind result.
+	ol_result BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.

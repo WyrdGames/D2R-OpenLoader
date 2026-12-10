@@ -5,11 +5,13 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/host/backend/ui.h>
 #include <openloader/net.h>
 
 #include <D2RLPlugin/diagnostics.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -20,6 +22,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include "test_support.h"
 #include FIXTURE_PATHS_HEADER
@@ -787,8 +790,11 @@ void OpenApiLoad() {
 	CHECK(HasRecord("load:good.plugin:200:4:1"));
 
 	CHECK(HasRecord("openload:open.good:" + std::to_string(OL_API_VERSION) + ":" + std::to_string(OL_PHASE_ATTACH) + ":ok"));
-	CHECK(HasRecord("openservices:open.good:0:0:same:0:0:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
-	                + std::to_string(OL_ERR_UNSUPPORTED_VERSION)));
+	// No UI backend is bound: the UI tables, an unserved id and a version mismatch on a UI id are UNSUPPORTED;
+	// an id the API never assigned is NOT_FOUND.
+	CHECK(HasRecord("openservices:open.good:0:0:same:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNSUPPORTED) + ":" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNSUPPORTED) + ":" + std::to_string(OL_ERR_NOT_FOUND)));
 	CHECK(HasRecord("opennet:open.good:" + std::to_string(OL_NET_API_V1_1_SIZE) + ":0:" + std::to_string(OL_JOIN_IDLE) + ":0:"
 	                + std::to_string(OL_LUA_POLICY_NONE) + ":0:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
 	                + std::to_string(OL_ERR_UNAVAILABLE)));
@@ -931,6 +937,80 @@ void OpenApiEventFault() {
 	CHECK(HasRecord("openunload:open.efault:self"));
 }
 
+
+// A UI backend that accepts every panel, for plugins that only need the UI table to answer.
+int32_t OL_CALL FakeCreatePanel(const char*, uint32_t, ol_ui_panel_id* outId, void*) OL_NOEXCEPT {
+	static std::atomic<uint64_t> next {1};
+	*outId = next++;
+	return OL_OK;
+}
+
+int32_t OL_CALL FakeDestroyPanel(ol_ui_panel_id, void*) OL_NOEXCEPT {
+	return OL_OK;
+}
+
+ol_ui_backend MakeFakeUiBackend() {
+	ol_ui_backend backend {};
+	backend.structSize   = OL_UI_BACKEND_V1_SIZE;
+	backend.createPanel  = FakeCreatePanel;
+	backend.destroyPanel = FakeDestroyPanel;
+	return backend;
+}
+
+void OpenApiUiUnsupported() {
+	Game game("open_api_ui_unsupported");
+	game.Put(FIXTURE_DLL_open_race, LoadScope::Mod, L"open_race.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	// Without a backend the UI table is UNSUPPORTED: the plugin gets no table to call.
+	CHECK(HasRecord("openrace:open.race:noui:" + std::to_string(OL_ERR_UNSUPPORTED)));
+	host.core->UnloadLoadedPlugins();
+
+	// Once the host binds a backend a plugin loaded later gets the table, and a call from another thread is WRONG_THREAD.
+	openloader::test::ClearRecords();
+	const ol_ui_backend backend = MakeFakeUiBackend();
+	host.core->BindOpenUi(&backend, nullptr, std::this_thread::get_id());
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
+	host.core->UnloadLoadedPlugins();
+}
+
+// A callback in flight when an unload starts finishes before the plugin's unload export runs, and the panel it
+// creates is swept with the rest, so the plugin loads again in the same session without a name conflict.
+void OpenApiUnloadRace() {
+	Game game("open_api_unload_race");
+	game.Put(FIXTURE_DLL_open_race, LoadScope::Mod, L"open_race.dll");
+	Host host;
+	const ol_ui_backend backend = MakeFakeUiBackend();
+	host.core->BindOpenUi(&backend, nullptr, std::this_thread::get_id());
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
+
+	// The READY callback sleeps; the unload begins while it runs (this thread is the UI thread the panel call needs).
+	std::thread unloader([&] {
+		while (FindRecord("openready:open.race:start") < 0) {
+			std::this_thread::yield();
+		}
+		host.core->UnloadLoadedPlugins();
+	});
+	host.core->OpenApi().Events().FireReady();
+	unloader.join();
+
+	const int start  = FindRecord("openready:open.race:start");
+	const int end    = FindRecord("openready:open.race:end");
+	const int unload = FindRecord("openunload:open.race");
+	CHECK(start >= 0 && end > start);
+	CHECK(unload > end);
+	CHECK(HasRecord("openready:open.race:late:0"));
+	CHECK(HasRecord("openunload:open.race:self"));
+
+	// Same session, same panel names: nothing of the first load is left behind.
+	openloader::test::ClearRecords();
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
+	host.core->UnloadLoadedPlugins();
+}
+
 void OpenApiDirectory() {
 	Game game("open_api_directory");
 	const fs::path plugins = game.root / L"plugins";
@@ -977,11 +1057,10 @@ void OpenApiRealPlugins() {
 	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {0});
 	Expect(report, LoadEventKind::Loaded, L"openloader-menu.dll", "Loaded global plugin 'openloader-menu'");
 	Expect(report, LoadEventKind::Loaded, L"good.dll", "Loaded global plugin 'good.plugin'");
-	// The offline net table lets the Lua runtime load; the UI tables let the menu past its UI checks.
+	// The offline net table lets the Lua runtime load; without a UI backend the menu loads with its title menu off.
 	Expect(report, LoadEventKind::Loaded, L"openloader-lua.dll", "Loaded global plugin 'openloader-lua'");
 	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
-	CHECK(LoggedContaining(host, "[openloader-menu] Direct TCP/IP is off"));
-	CHECK(!LoggedContaining(host, "the title menu is off"));
+	CHECK(LoggedContaining(host, "the title menu is off: the UI service is unavailable (" + std::to_string(OL_ERR_UNSUPPORTED)));
 	host.core->UnloadLoadedPlugins();
 #else
 	CHECK(!"the openloader-lua and openloader-menu targets are not part of this build");
@@ -1023,6 +1102,8 @@ int main(int argc, char** argv) {
 		{"open_api_load_failures", OpenApiLoadFailures},
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
+		{"open_api_unload_race", OpenApiUnloadRace},
+		{"open_api_ui_unsupported", OpenApiUiUnsupported},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);

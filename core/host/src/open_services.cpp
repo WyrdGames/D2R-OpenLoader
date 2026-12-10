@@ -1,13 +1,30 @@
 #include "open_services.h"
 
-#include <openloader/client/ui_ext.h>
+#include <openloader/client/client.h>
+#include <openloader/client_world.h>
+#include <openloader/gameplay.h>
+#include <openloader/hooks.h>
 #include <openloader/presentation.h>
+#include <openloader/research.h>
 
 #include <cstring>
 
 namespace openloader::core {
 
 namespace {
+
+// Writes one output record under the structSize convention: the caller's bytes are zeroed, the
+// fields are copied and structSize is the number of bytes written.
+template <typename T>
+ol_result WriteRecord(T* out, T value) {
+	if (out == nullptr) return OL_ERR_INVALID_ARG;
+	const uint32_t callerSize = out->structSize;
+	if (callerSize < sizeof(T)) return OL_ERR_BAD_STRUCT_SIZE;
+	value.structSize = static_cast<uint32_t>(sizeof(T));
+	std::memset(out, 0, callerSize);
+	std::memcpy(out, &value, sizeof(T));
+	return OL_OK;
+}
 
 // Calls that need a joined server answer UNAVAILABLE; the join manifest is not built (UNSUPPORTED).
 ol_result OL_CALL OpenChannel(ol_plugin, const ol_channel_desc*, ol_channel*) OL_NOEXCEPT {
@@ -31,14 +48,10 @@ ol_result OL_CALL Leave(ol_plugin) OL_NOEXCEPT {
 }
 
 ol_result OL_CALL GetJoinStatus(ol_plugin, ol_join_status* out) OL_NOEXCEPT {
-	if (out == nullptr) return OL_ERR_INVALID_ARG;
-	if (out->structSize < sizeof(ol_join_status)) return OL_ERR_BAD_STRUCT_SIZE;
-	const uint32_t size = out->structSize;
-	std::memset(out, 0, sizeof(ol_join_status));
-	out->structSize = size;
-	out->state      = OL_JOIN_IDLE;
-	out->lastResult = OL_OK;
-	return OL_OK;
+	ol_join_status status {};
+	status.state      = OL_JOIN_IDLE;
+	status.lastResult = OL_OK;
+	return WriteRecord(out, status);
 }
 
 ol_result OL_CALL GetHandshakeResult(ol_plugin, ol_handshake_result*) OL_NOEXCEPT {
@@ -94,13 +107,9 @@ ol_result OL_CALL GetServerPolicyBody(ol_plugin, void*, size_t, size_t* outSize)
 }
 
 ol_result OL_CALL GetLuaPolicy(ol_plugin, ol_lua_policy* out) OL_NOEXCEPT {
-	if (out == nullptr) return OL_ERR_INVALID_ARG;
-	if (out->structSize < sizeof(ol_lua_policy)) return OL_ERR_BAD_STRUCT_SIZE;
-	const uint32_t size = out->structSize;
-	std::memset(out, 0, sizeof(ol_lua_policy));
-	out->structSize = size;
-	out->state      = OL_LUA_POLICY_NONE;
-	return OL_OK;
+	ol_lua_policy policy {};
+	policy.state = OL_LUA_POLICY_NONE;
+	return WriteRecord(out, policy);
 }
 
 ol_result OL_CALL CheckLuaScript(ol_plugin self, const char* name, const char* sha256, const uint8_t*) OL_NOEXCEPT {
@@ -147,7 +156,51 @@ const ol_net_api& OfflineNetTable() noexcept {
 	return table;
 }
 
-OpenServices::OpenServices(uint32_t phase) {
+// Every service id the Open API assigns, served or not.
+bool IsAssignedServiceId(uint32_t serviceId) noexcept {
+	switch (serviceId) {
+	case OL_SERVICE_CORE:
+	case OL_SERVICE_HOOKS:
+	case OL_SERVICE_UI:
+	case OL_SERVICE_OVERLAY:
+	case OL_SERVICE_INPUT:
+	case OL_SERVICE_LOCALIZATION:
+	case OL_SERVICE_DATA:
+	case OL_SERVICE_WORLD:
+	case OL_SERVICE_ITEM_ACTIONS:
+	case OL_SERVICE_NET:
+	case OL_SERVICE_GAMEPLAY:
+	// 501..512: the gameplay area tables, whose headers cannot share a translation unit.
+	case OL_SERVICE_GAMEPLAY + 1u:
+	case OL_SERVICE_GAMEPLAY + 2u:
+	case OL_SERVICE_GAMEPLAY + 3u:
+	case OL_SERVICE_GAMEPLAY + 4u:
+	case OL_SERVICE_GAMEPLAY + 5u:
+	case OL_SERVICE_GAMEPLAY + 6u:
+	case OL_SERVICE_GAMEPLAY + 7u:
+	case OL_SERVICE_GAMEPLAY + 8u:
+	case OL_SERVICE_GAMEPLAY + 9u:
+	case OL_SERVICE_GAMEPLAY + 10u:
+	case OL_SERVICE_GAMEPLAY + 11u:
+	case OL_SERVICE_GAMEPLAY + 12u:
+	case OL_SERVICE_RESEARCH:
+	case OL_SERVICE_UI_EXT:
+	case OL_SERVICE_STASH_UI:
+	case OL_SERVICE_STRINGS_UI:
+	case OL_SERVICE_CHAT:
+	case OL_SERVICE_WEBSOCKET:
+	case OL_SERVICE_RENDER:
+	case OL_SERVICE_AUDIO:
+	case OL_SERVICE_CONTROLLER:
+	case OL_SERVICE_WORLD_VIEW:
+	case OL_SERVICE_AUTOMAP:
+		return true;
+	default:
+		return false;
+	}
+}
+
+OpenServices::OpenServices(const ol_core_api& core, uint32_t phase) : core_(&core) {
 	uiExt_.SetPhase(phase);
 	uiExt_.Install();
 }
@@ -156,17 +209,44 @@ OpenServices::~OpenServices() {
 	uiExt_.Uninstall();
 }
 
+void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread) {
+	ui_.SetUiThread(uiThread);
+	uiExt_.SetUiThread(uiThread);
+	ui_.SetBackend(backend, userData);
+}
+
+ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept {
+	return uiExt_.Bind(backend, userData);
+}
+
 ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {
 	switch (serviceId) {
+	case OL_SERVICE_CORE:
+		return {core_, OL_API_VERSION};
 	case OL_SERVICE_NET:
 		return {&OfflineNetTable(), OL_NET_VERSION_1_1};
 	case OL_SERVICE_UI:
-		return {ui_.Table(), OL_UI_VERSION};
+		return ui_.HasBackend() ? ServiceTable {ui_.Table(), OL_UI_VERSION} : ServiceTable {};
 	case OL_SERVICE_UI_EXT:
-		return {uiExt_.Table(), OL_UI_EXT_VERSION};
+		return uiExt_.Bound() ? ServiceTable {uiExt_.Table(), OL_UI_EXT_VERSION} : ServiceTable {};
 	default:
 		return {};
 	}
+}
+
+ol_result OpenServices::Query(uint32_t serviceId, uint32_t minVersion, const void** outTable) const noexcept {
+	if (!IsAssignedServiceId(serviceId)) {
+		return OL_ERR_NOT_FOUND;
+	}
+	const ServiceTable found = Find(serviceId);
+	if (found.table == nullptr) {
+		return OL_ERR_UNSUPPORTED;
+	}
+	if (OL_VERSION_MAJOR_OF(minVersion) != OL_VERSION_MAJOR_OF(found.version) || minVersion > found.version) {
+		return OL_ERR_UNSUPPORTED_VERSION;
+	}
+	*outTable = found.table;
+	return OL_OK;
 }
 
 void OpenServices::RemovePlugin(ol_plugin plugin) noexcept {
