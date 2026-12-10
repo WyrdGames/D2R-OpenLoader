@@ -421,7 +421,7 @@ static void log_unbound(const char* export_name, const char* binding) {
     char line[160];
     std::snprintf(line, sizeof(line), "%s: %s is unbound", export_name, binding);
     log_line("ERROR", line);
-    (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, binding, nullptr);
+    (void)ol_cr_record_at(0, OL_CR_KIND_UNBOUND, binding, nullptr, OL_CR_RETURN_ADDRESS());
 }
 
 constexpr uintptr_t kPlatformModeMask = 3;

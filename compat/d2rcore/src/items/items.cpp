@@ -494,7 +494,7 @@ void BuildItemStatDescriptionOrder(void* tables) {
     if (rows > 32768) {
         std::fprintf(stderr,
             "Cannot load ItemStatCost: the table exceeds 32,768 rows.\n");
-        ol::cr::record::fatal(1223, "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
+        ol::cr::record::fatal_hard(1223, "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
         std::abort();
     }
 

@@ -3,6 +3,7 @@
 #include "openloader/compat/d2rcore_record.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -43,11 +44,29 @@ struct Entry {
 };
 
 using Key = std::tuple<uint32_t, std::string, std::string>;
+using Entries = std::map<Key, Entry>;
+
+// A record without an explicit ordinal is resolved by a stack walk once per call site, kind and detail.
+struct SiteKey {
+    uintptr_t site;
+    std::string kind, detail;
+    bool operator==(const SiteKey &) const = default;
+};
+
+struct SiteHash {
+    size_t operator()(const SiteKey &k) const noexcept {
+        size_t h = std::hash<uintptr_t>{}(k.site);
+        h ^= std::hash<std::string>{}(k.kind) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h ^= std::hash<std::string>{}(k.detail) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return h;
+    }
+};
 
 struct State {
     std::mutex mu;
     std::filesystem::path path;
-    std::map<Key, Entry> entries;
+    Entries entries;
+    std::unordered_map<SiteKey, Entries::iterator, SiteHash> sites;
     uint64_t dropped = 0;
     std::unordered_map<uintptr_t, uint32_t> export_starts;
     bool write_failed = false;
@@ -55,7 +74,6 @@ struct State {
 
 std::atomic<bool> g_enabled{false};
 std::once_flag g_init_once;
-State *g_state = nullptr;
 thread_local int t_guard_depth = 0;
 
 State &state() {
@@ -102,13 +120,23 @@ void write_locked(State &s) {
     }
 }
 
+template <typename Char>
+bool is_off_word(const Char *v) {
+    std::string word;
+    for (; *v; ++v) {
+        if (*v > 0x7f || word.size() > 5) return false;
+        word += static_cast<char>(std::tolower(static_cast<unsigned char>(*v)));
+    }
+    return word == "0" || word == "off" || word == "false" || word == "no";
+}
+
 std::filesystem::path env_path() {
 #if defined(_WIN32)
     const wchar_t *v = _wgetenv(L"" OL_CR_RECORD_ENV);
 #else
     const char *v = std::getenv(OL_CR_RECORD_ENV);
 #endif
-    if (!v || !*v) return {};
+    if (!v || !*v || is_off_word(v)) return {};
     return std::filesystem::path(v);
 }
 
@@ -117,17 +145,18 @@ bool open_path(const std::filesystem::path &p) {
     std::lock_guard<std::mutex> lock(s.mu);
     std::filesystem::path old_path = std::exchange(s.path, p);
     auto old_entries = std::exchange(s.entries, {});
+    auto old_sites = std::exchange(s.sites, {});
     uint64_t old_dropped = std::exchange(s.dropped, 0);
     bool old_failed = std::exchange(s.write_failed, false);
     write_locked(s);
     if (s.write_failed) {
         s.path = std::move(old_path);
         s.entries = std::move(old_entries);
+        s.sites = std::move(old_sites);
         s.dropped = old_dropped;
         s.write_failed = old_failed;
         return false;
     }
-    g_state = &s;
     g_enabled.store(true, std::memory_order_release);
     return true;
 }
@@ -263,17 +292,18 @@ extern "C" bool ol_cr_record_open(const char *path) {
 
 extern "C" void ol_cr_record_close(void) {
     init_once();
-    if (!g_state) return;
-    std::lock_guard<std::mutex> lock(g_state->mu);
-    write_locked(*g_state);
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    write_locked(s);
     g_enabled.store(false, std::memory_order_release);
-    g_state->path.clear();
+    s.path.clear();
 }
 
 extern "C" void ol_cr_record_flush(void) {
-    if (!g_state || !g_enabled.load(std::memory_order_acquire)) return;
-    std::lock_guard<std::mutex> lock(g_state->mu);
-    write_locked(*g_state);
+    if (!g_enabled.load(std::memory_order_acquire)) return;
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    write_locked(s);
 }
 
 extern "C" void ol_cr_record_attach(const ol_cr_export_table_t *exports) {
@@ -290,24 +320,49 @@ extern "C" void ol_cr_record_attach(const ol_cr_export_table_t *exports) {
     }
 }
 
-extern "C" bool ol_cr_record(uint32_t ordinal, const char *kind, const char *detail,
-                             const void *caller) {
+namespace {
+
+Entries::iterator find_or_add(State &s, uint32_t ordinal, std::string kind, std::string detail,
+                              uintptr_t caller) {
+    if (ordinal == 0 || caller == 0) resolve(s, ordinal, caller);
+    Key key{ordinal, std::move(kind), std::move(detail)};
+    auto it = s.entries.find(key);
+    if (it != s.entries.end() || s.entries.size() >= kMaxEntries) return it;
+    return s.entries.emplace(std::move(key), Entry{0, describe(caller)}).first;
+}
+
+} // namespace
+
+extern "C" bool ol_cr_record_at(uint32_t ordinal, const char *kind, const char *detail,
+                                const void *caller, const void *site) {
     if (!ol_cr_record_enabled()) return false;
-    State &s = *g_state;
+    State &s = state();
     std::lock_guard<std::mutex> lock(s.mu);
     auto addr = reinterpret_cast<uintptr_t>(caller);
-    if (ordinal == 0 || addr == 0) resolve(s, ordinal, addr);
-    Key key{ordinal, sanitize(kind), sanitize(detail)};
-    auto it = s.entries.find(key);
-    if (it == s.entries.end()) {
-        if (s.entries.size() >= kMaxEntries) {
-            if (is_power_of_two(++s.dropped)) write_locked(s);
-            return true;
+    Entries::iterator it;
+    if (site && (ordinal == 0 || addr == 0)) {
+        SiteKey sk{reinterpret_cast<uintptr_t>(site), sanitize(kind), sanitize(detail)};
+        auto cached = s.sites.find(sk);
+        if (cached != s.sites.end()) {
+            it = cached->second;
+        } else {
+            it = find_or_add(s, ordinal, sk.kind, sk.detail, addr);
+            if (it != s.entries.end()) s.sites.emplace(std::move(sk), it);
         }
-        it = s.entries.emplace(std::move(key), Entry{0, describe(addr)}).first;
+    } else {
+        it = find_or_add(s, ordinal, sanitize(kind), sanitize(detail), addr);
+    }
+    if (it == s.entries.end()) {
+        if (is_power_of_two(++s.dropped)) write_locked(s);
+        return true;
     }
     if (is_power_of_two(++it->second.count)) write_locked(s);
     return true;
+}
+
+extern "C" bool ol_cr_record(uint32_t ordinal, const char *kind, const char *detail,
+                             const void *caller) {
+    return ol_cr_record_at(ordinal, kind, detail, caller, nullptr);
 }
 
 namespace ol::cr::record {
@@ -318,6 +373,10 @@ void guard_leave() noexcept { --t_guard_depth; }
 void fatal(uint32_t ordinal, const char *detail) {
     if (!ol_cr_record(ordinal, OL_CR_KIND_FATAL, detail, nullptr)) return;
     if (t_guard_depth > 0) throw Recover{};
+}
+
+void fatal_hard(uint32_t ordinal, const char *detail) {
+    if (ol_cr_record(ordinal, OL_CR_KIND_ABORT, detail, nullptr)) ol_cr_record_flush();
 }
 
 } // namespace ol::cr::record

@@ -29,6 +29,9 @@ void guard_leave() noexcept;
 // Records a fatal check; in record mode under an export guard it unwinds to that guard instead of returning.
 void fatal(uint32_t ordinal, const char *detail);
 
+// Records and flushes a memory-safety check that must still end the run; the caller aborts afterwards.
+void fatal_hard(uint32_t ordinal, const char *detail);
+
 template <auto Fn>
 struct Guard;
 

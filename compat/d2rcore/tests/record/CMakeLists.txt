@@ -28,3 +28,11 @@ set_tests_properties(test_record_env PROPERTIES
   LABELS "CR"
   ENVIRONMENT "OL_COMPAT_RECORD=${CMAKE_CURRENT_BINARY_DIR}/record_env.tsv"
 )
+
+add_test(NAME test_record_env_empty COMMAND ol_cr_record_tests env-off)
+set_tests_properties(test_record_env_empty PROPERTIES LABELS "CR" ENVIRONMENT "OL_COMPAT_RECORD=")
+
+foreach(value IN ITEMS 0 off FALSE No)
+  add_test(NAME test_record_env_off_${value} COMMAND ol_cr_record_tests env-off)
+  set_tests_properties(test_record_env_off_${value} PROPERTIES LABELS "CR" ENVIRONMENT "OL_COMPAT_RECORD=${value}")
+endforeach()

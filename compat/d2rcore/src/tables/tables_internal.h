@@ -75,6 +75,9 @@ extern thread_local constinit bool g_did_abort;
 [[noreturn]] void Fatal(const char* msg);
 // Logs reason as an ERROR before aborting.
 [[noreturn]] void TablesAbort(const char* reason);
+// The same for memory-safety checks: record mode records them but never recovers.
+[[noreturn]] void FatalHard(const char* msg);
+[[noreturn]] void TablesAbortHard(const char* reason);
 [[noreturn]] void TablesExit(int code);
 void TablesLog(const char* cat, const char* msg);
 

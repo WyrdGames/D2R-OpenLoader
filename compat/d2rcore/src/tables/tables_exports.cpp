@@ -457,7 +457,7 @@ static void Exp_LoadLevelsValidated(uint8_t ds) {
     int32_t n = fr<int32_t>(T, lc_off);
     if (!rows || n == 0) Fatal("Levels row storage is unavailable");
     if (n < 1 || n > 65536)
-        Fatal("Levels requires 1-65536 rows, including reserved row 0");
+        FatalHard("Levels requires 1-65536 rows, including reserved row 0");
 
     TableRows tr("game.const.level_row_stride");
     auto id_off = bfld("game.field.level_row.id");
@@ -467,7 +467,7 @@ static void Exp_LoadLevelsValidated(uint8_t ds) {
         int32_t id = fr<uint16_t>(row, id_off);
         int32_t act = fr<uint8_t>(row, act_off);
         if (id != i) Fatal("Levels.Id must equal its zero-based row index");
-        if (act > 4) Fatal("Levels.Act must be 0-4");
+        if (act > 4) FatalHard("Levels.Act must be 0-4");
     }
 }
 
@@ -488,9 +488,9 @@ static void Exp_LoadLevelDefsValidated(uint8_t ds) {
     auto lc = bfld("game.field.tables.levels.count");
     int32_t nl = fr<int32_t>(T, lc);
     if (nl < 1 || nl > 65536)
-        Fatal("Levels requires 1-65536 rows, including reserved row 0");
+        FatalHard("Levels requires 1-65536 rows, including reserved row 0");
     if (nl != nld)
-        Fatal("Levels and LevelDefs must have matching row counts");
+        FatalHard("Levels and LevelDefs must have matching row counts");
 }
 
 // 3.4 helpers
@@ -585,13 +585,13 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
 
     int32_t N = fr<int32_t>(tbl, it_cnt_off);
     if (N >= (1 << 30)) {
-        Fatal("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
+        FatalHard("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
     }
     int W = (N + B - 1) / B;
     int64_t expected_wc = static_cast<int64_t>(N) * W;
     int64_t actual_wc = fr<int64_t>(tbl, rel_wc_off);
     if (actual_wc != expected_wc) {
-        Fatal("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
+        FatalHard("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
     }
 
     auto* words = static_cast<uint32_t*>(fr<void*>(tbl, rel_off));
@@ -707,7 +707,7 @@ static void Exp_LinkGemRows(void* tbl) {
 
     int32_t G = fr<int32_t>(tbl, gc_off);
     int32_t I = fr<int32_t>(tbl, ic_off);
-    if (G >= (1 << 30) || G > I) TablesAbort("gem row count exceeds the item row count");
+    if (G >= (1 << 30) || G > I) TablesAbortHard("gem row count exceeds the item row count");
     if (G == 0) return;
 
     void* gems = fr<void*>(tbl, gr_off);
@@ -716,7 +716,7 @@ static void Exp_LinkGemRows(void* tbl) {
     for (int32_t g = 0; g < G; ++g) {
         void* gr = gem_row(gems, g);
         int32_t idx = fr<int32_t>(gr, gi_off);
-        if (idx >= 0 && idx >= I) TablesAbort("gem row references an item index past the item table");
+        if (idx >= 0 && idx >= I) TablesAbortHard("gem row references an item index past the item table");
     }
 
     for (int32_t i = 0; i < G; ++i) {

@@ -142,6 +142,17 @@ void test_record_mode(ol::cr::ExportTable &off) {
     auto levels = on.find_by_ordinal<std::remove_pointer_t<LoadLevelsFn>>(1162);
     levels(0);
 
+#if defined(__unix__)
+    // A memory-safety check still aborts in record mode, after its record reaches the file.
+    auto stat_order = on.find_by_ordinal<void(void *)>(1223);
+    int32_t oversized[4] = {32769, 0, 0, 0};
+    CR_CHECK(child_aborts([&] { stat_order(oversized); }));
+    const auto flushed = read_rows(path);
+    const Row *hard = find_row(flushed, 1223, "abort",
+                               "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
+    CR_CHECK(hard && hard->count == 1);
+#endif
+
     ol_cr_record_close();
     CR_CHECK(!ol_cr_record_enabled());
     CR_CHECK(!ol_cr_record(1, OL_CR_KIND_FATAL, "after close", nullptr));
@@ -206,9 +217,19 @@ int run_env_mode() {
 
 } // namespace
 
+// An empty OL_COMPAT_RECORD, or 0, off, false or no in any case, leaves record mode off.
+void run_env_off_mode() {
+    CR_CHECK(std::getenv(OL_CR_RECORD_ENV) != nullptr);
+    CR_CHECK(!ol_cr_record_enabled());
+    CR_CHECK(!ol_cr_record(7, OL_CR_KIND_FATAL, "ignored", nullptr));
+}
+
 int main(int argc, char **argv) {
-    if (argc > 1 && std::string(argv[1]) == "env") {
+    const std::string mode = argc > 1 ? argv[1] : "";
+    if (mode == "env") {
         run_env_mode();
+    } else if (mode == "env-off") {
+        run_env_off_mode();
     } else {
         ol::cr::ExportTable off;
         test_off_mode(off);

@@ -22,23 +22,34 @@ static thread_local ThreadState t_state{};
 ThreadState& tls() { return t_state; }
 
 // ── Error handling ──────────────────────────────────────────
-[[noreturn]] void Fatal(const char* msg) {
+namespace {
+
+[[noreturn]] void fatal_with(const char* msg, bool hard) {
     std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", msg ? msg : "");
     TablesLog("ERROR", g_last_fatal);
-    ol::cr::record::fatal(0, g_last_fatal);
+    if (hard) ol::cr::record::fatal_hard(0, g_last_fatal);
+    else ol::cr::record::fatal(0, g_last_fatal);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 1);
     std::abort();
 }
 
-[[noreturn]] void TablesAbort(const char* reason) {
+[[noreturn]] void abort_with(const char* reason, bool hard) {
     std::snprintf(g_last_fatal, sizeof(g_last_fatal), "Table load aborted: %s",
                   reason ? reason : "no reason given");
     TablesLog("ERROR", g_last_fatal);
     g_did_abort = true;
-    ol::cr::record::fatal(0, g_last_fatal);
+    if (hard) ol::cr::record::fatal_hard(0, g_last_fatal);
+    else ol::cr::record::fatal(0, g_last_fatal);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 2);
     std::abort();
 }
+
+} // namespace
+
+[[noreturn]] void Fatal(const char* msg) { fatal_with(msg, false); }
+[[noreturn]] void FatalHard(const char* msg) { fatal_with(msg, true); }
+[[noreturn]] void TablesAbort(const char* reason) { abort_with(reason, false); }
+[[noreturn]] void TablesAbortHard(const char* reason) { abort_with(reason, true); }
 
 [[noreturn]] void TablesExit(int code) {
     g_last_exit_code = code;
@@ -145,7 +156,7 @@ void VecGrow(void* v, int64_t n, size_t es) {
     auto af = mem_alloc_fn();
     auto ff = mem_free_fn();
     void* nb = af(static_cast<size_t>(nc) * es, kTableAlign);
-    if (!nb) TablesAbort("vector storage allocation failed");
+    if (!nb) TablesAbortHard("vector storage allocation failed");
     int64_t cnt = fr<int64_t>(v, cc);
     void* old = fr<void*>(v, dd);
     if (old && cnt > 0)
@@ -156,7 +167,7 @@ void VecGrow(void* v, int64_t n, size_t es) {
 }
 
 void VecResize(void* v, int64_t n, size_t es) {
-    if (n > VecElemLimit(es)) TablesAbort("vector element count exceeds the size limit");
+    if (n > VecElemLimit(es)) TablesAbortHard("vector element count exceeds the size limit");
     VecGrow(v, n, es);
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");

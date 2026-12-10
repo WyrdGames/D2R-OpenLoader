@@ -5,6 +5,10 @@
  */
 #include "cr_harness.hpp"
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -136,8 +140,10 @@ static void mock_noop_u32(uint32_t) {}
 static void mock_noop() {}
 
 
+static bool g_alloc_fails = false;
 static void* mock_alloc(size_t sz, size_t align) {
     if (align == 0 || (align & (align - 1)) != 0 || align > OL_CR_MEM_ALIGN_MAX) std::abort();
+    if (g_alloc_fails) return nullptr;
     return std::calloc(1, sz);
 }
 static void mock_free(void* p) { std::free(p); }
@@ -1943,6 +1949,89 @@ static void test_relation_words_are_32_bit() {
     }
 }
 
+static std::string read_text(const std::filesystem::path& p) {
+    std::ifstream in(p);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// Runs one memory-safety case through the guarded export: it must still abort, flushed as an abort record.
+static void run_hard_case(const char* what, void (*run)(ol::cr::ExportTable&), ol::cr::ExportTable& rec,
+                          const std::filesystem::path& path) {
+    { INTERCEPT_BEGIN()
+        run(rec);
+      INTERCEPT_EXPECT_FATAL(what)
+    }
+    g_alloc_fails = false;
+    std::istringstream lines(read_text(path));
+    bool found = false;
+    for (std::string line; std::getline(lines, line);)
+        if (line.find(what) != std::string::npos && line.find("\tabort\t") != std::string::npos) found = true;
+    CR_CHECK(found);
+}
+
+// Record mode recovers validation checks but must still end the run on memory-safety checks, after flushing.
+static void test_record_mode_keeps_memory_safety_aborts() {
+    const auto path = std::filesystem::current_path() / "tables_record.tsv";
+    CR_CHECK(ol_cr_record_open(path.string().c_str()));
+    ol::cr::ExportTable rec;
+    ol_cr_register_tables(rec.get(), g_bindings->get());
+    auto levels = rec.find_by_ordinal<void(uint8_t)>(1162);
+    CR_CHECK(levels != get_exp<void(uint8_t)>(1162));
+
+    // A validation check recovers: the guarded export returns.
+    FakeLevelRow bad_id[] = {{0,0},{2,0}};
+    FakeTableBank tb{}; tb.levels_rows = bad_id; tb.levels_count = 2;
+    g_tbl = &tb;
+    { INTERCEPT_BEGIN()
+        levels(0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    struct Hard { const char* what; void (*run)(ol::cr::ExportTable&); };
+    static FakeTableBank hb{};
+    const Hard cases[] = {
+        {"Levels.Act must be 0-4", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow rows[] = {{0,0},{1,5}};
+            hb = {}; hb.levels_rows = rows; hb.levels_count = 2; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1162)(0); }},
+        {"Levels requires 1-65536 rows", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow rows[] = {{0,0}};
+            hb = {}; hb.levels_rows = rows; hb.levels_count = 0;
+            hb.level_defs_rows = rows; hb.level_defs_count = 1; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1163)(0); }},
+        {"Levels and LevelDefs must have matching row counts", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow l[] = {{0,0},{1,0},{2,0}};
+            static FakeLevelRow d[] = {{0,0},{1,0}};
+            hb = {}; hb.levels_rows = l; hb.levels_count = 3;
+            hb.level_defs_rows = d; hb.level_defs_count = 2; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1163)(0); }},
+        {"gem row references an item index past the item table", [](ol::cr::ExportTable& t) {
+            static FakeItemRecord items[1] = {};
+            static FakeGemRow gems[1] = {{5}};
+            hb = {}; hb.gems_rows = gems; hb.gems_count = 1; hb.items_rows = items; hb.items_count = 1;
+            t.find_by_ordinal<void(void*)>(1181)(&hb); }},
+        {"relationship storage does not match the loaded row count", [](ol::cr::ExportTable& t) {
+            static std::vector<FakeItemTypeRow> it(40, FakeItemTypeRow{0, 0});
+            static std::vector<uint32_t> rels(40, 0);
+            hb = {}; hb.item_types_rows = it.data(); hb.item_types_count = 40;
+            hb.item_type_rels = rels.data(); hb.item_type_rels_wc = 40;
+            t.find_by_ordinal<size_t(void*)>(1182)(&hb); }},
+        {"vector element count exceeds the size limit", [](ol::cr::ExportTable& t) {
+            static FakeVec v{nullptr, 0, 0};
+            t.find_by_ordinal<void(void*, size_t)>(1173)(&v, static_cast<size_t>(INT64_MAX)); }},
+        {"vector storage allocation failed", [](ol::cr::ExportTable& t) {
+            static FakeVec v{nullptr, 0, 0};
+            g_alloc_fails = true;
+            t.find_by_ordinal<void(void*, size_t)>(1173)(&v, 1000); }},
+    };
+    for (const auto& c : cases) run_hard_case(c.what, c.run, rec, path);
+    ol_cr_record_close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 static void test_vector_external_is_capacity_bit() {
     // Grow an external vector: the old storage is copied, not freed, and the flag clears.
     auto resize = get_exp<void(void*, size_t)>(1173);
@@ -2143,6 +2232,7 @@ int main() {
     test_vector_external_is_capacity_bit();
     test_row_strides_and_widths();
     test_name_index_chains();
+    test_record_mode_keeps_memory_safety_aborts();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);
