@@ -1022,8 +1022,9 @@ The stored state starts as closed. 216 has no caller in the game.
 
 **Re-apply** (`ol_cr_session_ui_frame_restore`, run every frame from 1002 on the panel manager). Nothing happens
 until a client session exists (the object `game.var.client_session` has a non-null
-`game.field.client_session_active_game`) and `game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, on each
-such frame:
+`game.field.client_session_active_game`) and the local player's unit,
+`game.fn.client_player_by_index(game.fn.client_local_player_index())`, is non-null with `game.field.unit.kind` 0.
+The index getter takes no argument and returns the 32-bit index the lookup takes. Then, on each such frame:
 - **Automap**, while armed: if flag 10 differs from the stored state, call `ui_toggle_automap` once. When the flag
   matches the stored state, disarm. A blocked toggle is tried again on the next frame. Before any 216 call the
   stored state is closed, so the next game starts with the automap closed.
