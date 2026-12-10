@@ -262,6 +262,9 @@ static void apply_patches_from(const fs::path& dir) {
 /* ── Game directory resolution ───────────────────────────────────────── */
 
 static std::string resolve_game_dir() {
+    // OPENLOADER_GAME_DIR is what the open launcher sets from --game-dir; the older name still works.
+    const char* open_env = std::getenv("OPENLOADER_GAME_DIR");
+    if (open_env && open_env[0]) return open_env;
     const char* env = std::getenv("D2RCORE_GAME_DIR");
     if (env && env[0]) return env;
     return fs::path(g_state.game_path).parent_path().string();
