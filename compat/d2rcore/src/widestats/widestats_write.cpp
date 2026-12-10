@@ -226,7 +226,7 @@ restart:
     if (autoRelease)
         visitor = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(visitor) & ~uintptr_t(1));
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
-    for (int32_t i = 0; i < arr.count; ++i)
+    for (int64_t i = 0; i < arr.count; ++i)
         g_ws.fn_VisitorVisit(visitor, &arr.data[i]);
     if (autoRelease)
         g_ws.fn_ReleaseVisitor(visitor);
@@ -240,7 +240,7 @@ restart:
     void* u2 = sl_unit(list);
     if (u2) dc = unit_dataCtx(u2);
     WideVec& base = sl_base(list);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         uint32_t s = stat_of(base.data[i].key);
         uint32_t l = layer_of(base.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
@@ -265,7 +265,7 @@ restart:
     void* oList = unit_statList(owner);
     if (!oList || !is_extended(oList)) return;
     WideVec& full = sl_full(sList);
-    for (int32_t i = 0; i < full.count; ++i) {
+    for (int64_t i = 0; i < full.count; ++i) {
         uint32_t s = stat_of(full.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
         if (!row) continue;
@@ -284,7 +284,7 @@ restart:
 /* 1263 */ static void AddWideListStats(uint8_t dc, void* dst, void* src) {
     if (!dst || !src) return;
     WideVec& base = sl_base(src);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         if (base.data[i].value == 0) continue;
         uint32_t s = stat_of(base.data[i].key);
         uint32_t l = layer_of(base.data[i].key);
@@ -311,7 +311,7 @@ restart:
     void* list = unit_statList(u);
     if (!list) return;
     KeySet& changed = sl_changed(list);
-    for (int32_t i = 0; i < changed.count; ++i) {
+    for (int64_t i = 0; i < changed.count; ++i) {
         uint32_t s = stat_of(changed.keys[i]);
         int32_t v = base_read(list, s, 0);
         cb(u, s, v, ctx, 0);

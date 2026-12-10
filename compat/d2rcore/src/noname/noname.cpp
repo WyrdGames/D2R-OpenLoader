@@ -7,6 +7,8 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_noname_stage_abi.hpp"
+#include "openloader/compat/d2rcore_noname_abi.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "session.h"
@@ -32,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+namespace noname_abi = ol::cr::noname_abi;
+
 /* Draining mark shared by 1361 and 1362; defined with the other exported C entries below. */
 extern "C" bool ol_cr_noname_thread_is_draining(const void* container);
 
@@ -53,7 +57,6 @@ struct ConstBinding {
 
 struct NonameBindings {
     /* game.fn */
-    void (*fn_network_init)(void*);
     void (*fn_fatal_error)(const char*);
     uintptr_t* (*fn_platform_factory)(void*, uintptr_t*);
     intptr_t (*fn_parse_launch_params)(uint32_t, void*, void*);
@@ -75,6 +78,29 @@ struct NonameBindings {
     void (*fn_panel_1068)(void*);
     int32_t (*fn_server_dispatch_client_message)(void*, void*, const uint8_t*, int32_t);
     void (*fn_mp_panel_refresh_game_name)(void*);
+    int32_t (*fn_client_main_loop)(int32_t, void*, void*);
+
+    /* game.fn — startup stages */
+    noname_abi::stage::UiExtensions* fn_stage_ui_extensions;
+    noname_abi::stage::ConsoleAndPlugins* fn_stage_console_and_plugins;
+    noname_abi::stage::MountArchives* fn_stage_mount_archives;
+    noname_abi::stage::CommonDataOverlay* fn_stage_common_data_overlay;
+    noname_abi::stage::FrontendLaunchTask* fn_stage_frontend_launch_task;
+    noname_abi::stage::PlatformServices* fn_stage_platform_services;
+    noname_abi::stage::NetworkInit* fn_network_init;
+    noname_abi::stage::TaskManager* fn_stage_task_manager;
+    noname_abi::stage::JobSystem* fn_stage_job_system;
+    noname_abi::stage::HuffmanTables* fn_stage_huffman_tables;
+    noname_abi::stage::LanguageSettings* fn_stage_language_settings;
+    noname_abi::stage::StartupAction* fn_stage_startup_action;
+    noname_abi::stage::InputEvents* fn_stage_input_events;
+    noname_abi::stage::UiSystem* fn_stage_ui_system;
+    noname_abi::stage::SoundTables* fn_stage_sound_tables;
+    noname_abi::stage::UiPanels* fn_stage_ui_panels;
+    noname_abi::stage::StringTables* fn_stage_string_tables;
+    noname_abi::stage::GraphicsContext* fn_stage_graphics_context;
+    noname_abi::stage::RenderContext* fn_stage_render_context;
+    noname_abi::stage::Shutdown* fn_stage_shutdown;
 
     /* game.slot — startup-suppress gates */
     void (*slot_suppressed_118)(void*, float, int32_t);
@@ -84,8 +110,8 @@ struct NonameBindings {
 
     /* game.slot — Excel/archive */
     void (*slot_excel_read_archive)(uint32_t, void*, void*);
-    void* (*slot_archive_open)(const char*);
-    void* (*slot_archive_lookup)(const char*);
+    void* (*slot_archive_open)(const char*, bool);
+    void* (*slot_archive_lookup)(const char*, bool);
     void* (*slot_archive_open_logged)(const char*);
     uint32_t (*slot_write_original)(void* const*, const void*, uint32_t, uint32_t*);
 
@@ -186,8 +212,17 @@ struct NonameBindings {
 
     /* game.slot — UI state */
 
+    /* game.fn — item quality records (1106) */
+    void* (*fn_get_data_tables)(uint8_t data_ctx);
+    void* (*fn_item_get_data)(void* item);
+
     /* game.field */
     intptr_t field_session_protocol_byte;
+    FieldBinding f_item_quality;
+    FieldBinding f_setitems_rows;
+    FieldBinding f_setitems_count;
+    FieldBinding f_uniqueitems_rows;
+    FieldBinding f_uniqueitems_count;
 
     /* game.const */
     intptr_t c_protocol_marker;
@@ -196,8 +231,10 @@ struct NonameBindings {
     intptr_t c_loader_plugin_frame_size;
     ConstBinding c_plugin_channel_packet_id;
     intptr_t c_unit_state_1072;
-    intptr_t c_item_quality_set;
-    intptr_t c_item_quality_unique;
+    ConstBinding c_item_quality_set;
+    ConstBinding c_item_quality_unique;
+    ConstBinding c_setitems_row_size;
+    ConstBinding c_uniqueitems_row_size;
     ConstBinding c_inventory_page_stash;
     ConstBinding c_inventory_grid_sentinel;
 
@@ -358,101 +395,6 @@ static void log_stage(const char* label) {
     if (g_nb.log_init_stage) {
         g_nb.log_init_stage(label);
     }
-}
-
-static void NONAME_100(void* ctx) {
-    try {
-        if (!ctx) {
-            if (g_nb.fn_fatal_error && !ol_cr_record(100, OL_CR_KIND_FATAL, "MainInit: null game context", OL_CR_RETURN_ADDRESS()))
-                g_nb.fn_fatal_error("MainInit: null game context");
-            return;
-        }
-        log_stage("MainInit");
-    } catch (...) {}
-}
-
-static void NONAME_106(void* /*ctx*/) {
-    try { log_stage("UIExtensions"); } catch (...) {}
-}
-
-static void NONAME_144(void* /*ctx*/) {
-    try { log_stage("ConsoleAndPlugins"); } catch (...) {}
-}
-
-static void NONAME_145(void* /*ctx*/) {
-    try { log_stage("MountArchives"); } catch (...) {}
-}
-
-static void NONAME_146(void* /*ctx*/) {
-    try { log_stage("CommonDataOverlay"); } catch (...) {}
-}
-
-static void NONAME_147(void* /*ctx*/) {
-    try { log_stage("FrontendLaunchTask"); } catch (...) {}
-}
-
-static void NONAME_148(void* /*ctx*/) {
-    try { log_stage("PlatformServices"); } catch (...) {}
-}
-
-static void NONAME_149(void* ctx) {
-    try {
-        log_stage("NetworkInit");
-        if (g_nb.fn_network_init)
-            g_nb.fn_network_init(ctx);
-    } catch (...) {}
-}
-
-static void NONAME_150(void* /*ctx*/) {
-    try { log_stage("TaskManager"); } catch (...) {}
-}
-
-static void NONAME_151(void* /*ctx*/) {
-    try { log_stage("JobSystem"); } catch (...) {}
-}
-
-static void NONAME_152(void* /*ctx*/) {
-    try { log_stage("HuffmanTables"); } catch (...) {}
-}
-
-static void NONAME_153(void* /*ctx*/) {
-    try { log_stage("LanguageSettings"); } catch (...) {}
-}
-
-static void NONAME_154(void* /*ctx*/) {
-    try { log_stage("StartupAction"); } catch (...) {}
-}
-
-static void NONAME_155(void* /*ctx*/) {
-    try { log_stage("InputEvents"); } catch (...) {}
-}
-
-static void NONAME_156(void* /*ctx*/) {
-    try { log_stage("UISystem"); } catch (...) {}
-}
-
-static void NONAME_157(void* /*ctx*/) {
-    try { log_stage("SoundTables"); } catch (...) {}
-}
-
-static void NONAME_158(void* /*ctx*/) {
-    try { log_stage("UIPanels"); } catch (...) {}
-}
-
-static void NONAME_162(void* /*ctx*/) {
-    try { log_stage("StringTables"); } catch (...) {}
-}
-
-static void NONAME_163(void* /*ctx*/) {
-    try { log_stage("GraphicsContext"); } catch (...) {}
-}
-
-static void NONAME_164(void* /*ctx*/) {
-    try { log_stage("RenderContext"); } catch (...) {}
-}
-
-static void NONAME_204(void* /*ctx*/) {
-    try { log_stage("Shutdown"); } catch (...) {}
 }
 
 /* ── §3: Configuration exports ───────────────────────────────────────── */
@@ -690,6 +632,121 @@ static R forward_required_slot(R (*slot)(Args...), const char* export_name, cons
     return R{};
 }
 
+/* ── §2: Startup stage forwards ─────────────────────────────────────── */
+
+/* Logs the stage, then forwards every argument to the bound game original and returns its result unchanged. */
+template <class R, class... Args>
+static R forward_stage(const char* label, R (*original)(Args...), const char* binding, Args... args) {
+    try { log_stage(label); } catch (...) {}
+    return forward_required_slot(original, label, binding, args...);
+}
+
+static intptr_t NONAME_106() {
+    return forward_stage("UIExtensions", g_nb.fn_stage_ui_extensions, "game.fn.stage_ui_extensions");
+}
+
+static intptr_t NONAME_144(int32_t a, void* b) {
+    return forward_stage("ConsoleAndPlugins", g_nb.fn_stage_console_and_plugins, "game.fn.stage_console_and_plugins", a, b);
+}
+
+static bool NONAME_145(void* a) {
+    return forward_stage("MountArchives", g_nb.fn_stage_mount_archives, "game.fn.stage_mount_archives", a);
+}
+
+static bool NONAME_146(void* a) {
+    return forward_stage("CommonDataOverlay", g_nb.fn_stage_common_data_overlay, "game.fn.stage_common_data_overlay", a);
+}
+
+static void* NONAME_147(void* a, int32_t b, void* c) {
+    return forward_stage("FrontendLaunchTask", g_nb.fn_stage_frontend_launch_task, "game.fn.stage_frontend_launch_task", a, b, c);
+}
+
+static intptr_t NONAME_148(int32_t a, void* b) {
+    return forward_stage("PlatformServices", g_nb.fn_stage_platform_services, "game.fn.stage_platform_services", a, b);
+}
+
+static intptr_t NONAME_149() {
+    return forward_stage("NetworkInit", g_nb.fn_network_init, "game.fn.network_init");
+}
+
+static intptr_t NONAME_150(void* a, void* b) {
+    return forward_stage("TaskManager", g_nb.fn_stage_task_manager, "game.fn.stage_task_manager", a, b);
+}
+
+static intptr_t NONAME_151(void* a) {
+    return forward_stage("JobSystem", g_nb.fn_stage_job_system, "game.fn.stage_job_system", a);
+}
+
+static intptr_t NONAME_152() {
+    return forward_stage("HuffmanTables", g_nb.fn_stage_huffman_tables, "game.fn.stage_huffman_tables");
+}
+
+static intptr_t NONAME_153() {
+    return forward_stage("LanguageSettings", g_nb.fn_stage_language_settings, "game.fn.stage_language_settings");
+}
+
+static intptr_t NONAME_154(void* a, void* b) {
+    return forward_stage("StartupAction", g_nb.fn_stage_startup_action, "game.fn.stage_startup_action", a, b);
+}
+
+static intptr_t NONAME_155(void* a, int32_t b, int32_t c) {
+    return forward_stage("InputEvents", g_nb.fn_stage_input_events, "game.fn.stage_input_events", a, b, c);
+}
+
+static bool NONAME_156() {
+    return forward_stage("UISystem", g_nb.fn_stage_ui_system, "game.fn.stage_ui_system");
+}
+
+static intptr_t NONAME_157() {
+    return forward_stage("SoundTables", g_nb.fn_stage_sound_tables, "game.fn.stage_sound_tables");
+}
+
+static intptr_t NONAME_158() {
+    return forward_stage("UIPanels", g_nb.fn_stage_ui_panels, "game.fn.stage_ui_panels");
+}
+
+static intptr_t NONAME_162() {
+    return forward_stage("StringTables", g_nb.fn_stage_string_tables, "game.fn.stage_string_tables");
+}
+
+static int32_t NONAME_163(void* a, void* b) {
+    return forward_stage("GraphicsContext", g_nb.fn_stage_graphics_context, "game.fn.stage_graphics_context", a, b);
+}
+
+static intptr_t NONAME_164(void* a) {
+    return forward_stage("RenderContext", g_nb.fn_stage_render_context, "game.fn.stage_render_context", a);
+}
+
+static intptr_t NONAME_204() {
+    return forward_stage("Shutdown", g_nb.fn_stage_shutdown, "game.fn.stage_shutdown");
+}
+
+static_assert(std::is_same_v<decltype(NONAME_106), noname_abi::stage::UiExtensions>);
+static_assert(std::is_same_v<decltype(NONAME_144), noname_abi::stage::ConsoleAndPlugins>);
+static_assert(std::is_same_v<decltype(NONAME_145), noname_abi::stage::MountArchives>);
+static_assert(std::is_same_v<decltype(NONAME_146), noname_abi::stage::CommonDataOverlay>);
+static_assert(std::is_same_v<decltype(NONAME_147), noname_abi::stage::FrontendLaunchTask>);
+static_assert(std::is_same_v<decltype(NONAME_148), noname_abi::stage::PlatformServices>);
+static_assert(std::is_same_v<decltype(NONAME_149), noname_abi::stage::NetworkInit>);
+static_assert(std::is_same_v<decltype(NONAME_150), noname_abi::stage::TaskManager>);
+static_assert(std::is_same_v<decltype(NONAME_151), noname_abi::stage::JobSystem>);
+static_assert(std::is_same_v<decltype(NONAME_152), noname_abi::stage::HuffmanTables>);
+static_assert(std::is_same_v<decltype(NONAME_153), noname_abi::stage::LanguageSettings>);
+static_assert(std::is_same_v<decltype(NONAME_154), noname_abi::stage::StartupAction>);
+static_assert(std::is_same_v<decltype(NONAME_155), noname_abi::stage::InputEvents>);
+static_assert(std::is_same_v<decltype(NONAME_156), noname_abi::stage::UiSystem>);
+static_assert(std::is_same_v<decltype(NONAME_157), noname_abi::stage::SoundTables>);
+static_assert(std::is_same_v<decltype(NONAME_158), noname_abi::stage::UiPanels>);
+static_assert(std::is_same_v<decltype(NONAME_162), noname_abi::stage::StringTables>);
+static_assert(std::is_same_v<decltype(NONAME_163), noname_abi::stage::GraphicsContext>);
+static_assert(std::is_same_v<decltype(NONAME_164), noname_abi::stage::RenderContext>);
+static_assert(std::is_same_v<decltype(NONAME_204), noname_abi::stage::Shutdown>);
+
+static int32_t NONAME_100(int32_t a, void* b, void* c) {
+    try { log_stage("MainInit"); } catch (...) {}
+    return forward_required_slot(g_nb.fn_client_main_loop, "MainInit", "game.fn.client_main_loop", a, b, c);
+}
+
 static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return forward_required_slot(g_nb.slot_casc_file_manager, "CASCFileManager",
                                  "game.slot.casc_file_manager", a, b, c, d);
@@ -887,13 +944,17 @@ static void NONAME_122(uint32_t mode, void* name, void* out) {
     } catch (...) {}
 }
 
-static void* NONAME_133(const char* path) {
-    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path);
+static void* NONAME_133(const char* path, bool flag) {
+    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path, flag);
 }
 
-static void* NONAME_134(const char* name) {
-    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name);
+static void* NONAME_134(const char* name, bool flag) {
+    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name, flag);
 }
+
+static_assert(std::is_same_v<decltype(NONAME_100), ol::cr::noname_abi::MainInit>);
+static_assert(std::is_same_v<decltype(NONAME_133), ol::cr::noname_abi::TlsArchiveOpen>);
+static_assert(std::is_same_v<decltype(NONAME_134), ol::cr::noname_abi::ArchiveLookup>);
 
 static void* NONAME_160(const char* path) {
     return forward_required_slot(g_nb.slot_archive_open_logged, "ArchiveOpenLogged",
@@ -1678,17 +1739,6 @@ static void NONAME_1073(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
-static intptr_t NONAME_1106(intptr_t id, intptr_t a, intptr_t b) {
-    try {
-        (void)a; (void)b;
-        if (id < 0x10000) {
-            return g_nb.c_item_quality_set;
-        }
-        return g_nb.c_item_quality_unique;
-    } catch (...) {}
-    return 0;
-}
-
 static uint32_t NONAME_1342(void) {
     try {
         if (g_nb.flag_extended_limits && *g_nb.flag_extended_limits)
@@ -2012,7 +2062,60 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     return false;
 }
 
+/* ── §13.5: set and unique item rows (ordinal 1106) ───────────────────── */
+
+namespace {
+
+constexpr uint32_t kItemRecordIdLimit = 0x10000;
+std::atomic<bool> g_item_record_unbound_logged{false};
+
+const void* item_table_row(void* tables, const FieldBinding& rows, const FieldBinding& count,
+                           const ConstBinding& row_size, uint32_t id) {
+    if (id >= read_at<uint64_t>(tables, count)) return nullptr;
+    char* base = read_at<char*>(tables, rows);
+    if (!base) return nullptr;
+    return base + static_cast<uintptr_t>(id) * static_cast<uintptr_t>(row_size.value);
+}
+
+} /* anonymous namespace */
+
+/* The game reads the result in rax as a row pointer; `item` is the caller's rdi, captured by the entry stub. */
+extern "C" const void* ol_cr_noname_1106_row(uint32_t data_ctx, uint32_t id, void* item) {
+    try {
+        if (!item || id >= kItemRecordIdLimit) return nullptr;
+        const char* missing = missing_field({
+            {&g_nb.f_item_quality, "game.field.item_data.quality"},
+            {&g_nb.f_setitems_rows, "game.field.data_tables.setitems_rows"},
+            {&g_nb.f_setitems_count, "game.field.data_tables.setitems_count"},
+            {&g_nb.f_uniqueitems_rows, "game.field.data_tables.uniqueitems_rows"},
+            {&g_nb.f_uniqueitems_count, "game.field.data_tables.uniqueitems_count"},
+        });
+        if (!missing && !g_nb.fn_get_data_tables) missing = "game.fn.get_data_tables";
+        if (!missing && !g_nb.fn_item_get_data) missing = "game.fn.item_get_data";
+        if (!missing && !g_nb.c_item_quality_set.bound) missing = "game.const.item_quality_set";
+        if (!missing && !g_nb.c_item_quality_unique.bound) missing = "game.const.item_quality_unique";
+        if (!missing && !g_nb.c_setitems_row_size.bound) missing = "game.const.setitems_row_size";
+        if (!missing && !g_nb.c_uniqueitems_row_size.bound) missing = "game.const.uniqueitems_row_size";
+        if (missing) {
+            log_unbound_once(g_item_record_unbound_logged, "ItemQualityRecord", missing);
+            return nullptr;
+        }
+        void* tables = g_nb.fn_get_data_tables(static_cast<uint8_t>(data_ctx));
+        void* data = g_nb.fn_item_get_data(item);
+        if (!tables || !data) return nullptr;
+        const intptr_t quality = read_at<int32_t>(data, g_nb.f_item_quality);
+        if (quality == g_nb.c_item_quality_set.value)
+            return item_table_row(tables, g_nb.f_setitems_rows, g_nb.f_setitems_count,
+                                  g_nb.c_setitems_row_size, id);
+        if (quality == g_nb.c_item_quality_unique.value)
+            return item_table_row(tables, g_nb.f_uniqueitems_rows, g_nb.f_uniqueitems_count,
+                                  g_nb.c_uniqueitems_row_size, id);
+    } catch (...) {}
+    return nullptr;
+}
+
 #if defined(_MSC_VER)
+extern "C" const void* ol_cr_noname_1106_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 extern "C" void ol_cr_noname_1064_entry(void);
 extern "C" void ol_cr_noname_1065_entry(void);
@@ -2035,7 +2138,28 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.panel_189", OL_CR_BIND_FN},
     {"game.fn.panel_190", OL_CR_BIND_FN},
     {"game.fn.panel_1068", OL_CR_BIND_FN},
+    {"game.fn.stage_ui_extensions", OL_CR_BIND_FN},
+    {"game.fn.stage_console_and_plugins", OL_CR_BIND_FN},
+    {"game.fn.stage_mount_archives", OL_CR_BIND_FN},
+    {"game.fn.stage_common_data_overlay", OL_CR_BIND_FN},
+    {"game.fn.stage_frontend_launch_task", OL_CR_BIND_FN},
+    {"game.fn.stage_platform_services", OL_CR_BIND_FN},
+    {"game.fn.network_init", OL_CR_BIND_FN},
+    {"game.fn.stage_task_manager", OL_CR_BIND_FN},
+    {"game.fn.stage_job_system", OL_CR_BIND_FN},
+    {"game.fn.stage_huffman_tables", OL_CR_BIND_FN},
+    {"game.fn.stage_language_settings", OL_CR_BIND_FN},
+    {"game.fn.stage_startup_action", OL_CR_BIND_FN},
+    {"game.fn.stage_input_events", OL_CR_BIND_FN},
+    {"game.fn.stage_ui_system", OL_CR_BIND_FN},
+    {"game.fn.stage_sound_tables", OL_CR_BIND_FN},
+    {"game.fn.stage_ui_panels", OL_CR_BIND_FN},
+    {"game.fn.stage_string_tables", OL_CR_BIND_FN},
+    {"game.fn.stage_graphics_context", OL_CR_BIND_FN},
+    {"game.fn.stage_render_context", OL_CR_BIND_FN},
+    {"game.fn.stage_shutdown", OL_CR_BIND_FN},
     {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
+    {"game.fn.client_main_loop", OL_CR_BIND_FN},
     {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -2079,12 +2203,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_address_unbound_logged.store(false);
     g_span_unbound_logged.store(false);
     g_death_unbound_logged.store(false);
+    g_item_record_unbound_logged.store(false);
     g_dispatch_unbound_logged.store(false);
     g_plugin_channel_logged.store(false);
     g_game_name_unbound_logged.store(false);
 
     /* game.fn */
-    g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
     g_nb.fn_fatal_error = get_slot<decltype(g_nb.fn_fatal_error)>(bindings, "game.fn.fatal_error");
     g_nb.fn_platform_factory = get_slot<decltype(g_nb.fn_platform_factory)>(bindings, "game.fn.platform_factory");
     g_nb.fn_parse_launch_params = get_slot<decltype(g_nb.fn_parse_launch_params)>(bindings, "game.fn.parse_launch_params");
@@ -2104,8 +2228,29 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
     g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
     g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
+    g_nb.fn_stage_ui_extensions = get_slot<decltype(g_nb.fn_stage_ui_extensions)>(bindings, "game.fn.stage_ui_extensions");
+    g_nb.fn_stage_console_and_plugins = get_slot<decltype(g_nb.fn_stage_console_and_plugins)>(bindings, "game.fn.stage_console_and_plugins");
+    g_nb.fn_stage_mount_archives = get_slot<decltype(g_nb.fn_stage_mount_archives)>(bindings, "game.fn.stage_mount_archives");
+    g_nb.fn_stage_common_data_overlay = get_slot<decltype(g_nb.fn_stage_common_data_overlay)>(bindings, "game.fn.stage_common_data_overlay");
+    g_nb.fn_stage_frontend_launch_task = get_slot<decltype(g_nb.fn_stage_frontend_launch_task)>(bindings, "game.fn.stage_frontend_launch_task");
+    g_nb.fn_stage_platform_services = get_slot<decltype(g_nb.fn_stage_platform_services)>(bindings, "game.fn.stage_platform_services");
+    g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
+    g_nb.fn_stage_task_manager = get_slot<decltype(g_nb.fn_stage_task_manager)>(bindings, "game.fn.stage_task_manager");
+    g_nb.fn_stage_job_system = get_slot<decltype(g_nb.fn_stage_job_system)>(bindings, "game.fn.stage_job_system");
+    g_nb.fn_stage_huffman_tables = get_slot<decltype(g_nb.fn_stage_huffman_tables)>(bindings, "game.fn.stage_huffman_tables");
+    g_nb.fn_stage_language_settings = get_slot<decltype(g_nb.fn_stage_language_settings)>(bindings, "game.fn.stage_language_settings");
+    g_nb.fn_stage_startup_action = get_slot<decltype(g_nb.fn_stage_startup_action)>(bindings, "game.fn.stage_startup_action");
+    g_nb.fn_stage_input_events = get_slot<decltype(g_nb.fn_stage_input_events)>(bindings, "game.fn.stage_input_events");
+    g_nb.fn_stage_ui_system = get_slot<decltype(g_nb.fn_stage_ui_system)>(bindings, "game.fn.stage_ui_system");
+    g_nb.fn_stage_sound_tables = get_slot<decltype(g_nb.fn_stage_sound_tables)>(bindings, "game.fn.stage_sound_tables");
+    g_nb.fn_stage_ui_panels = get_slot<decltype(g_nb.fn_stage_ui_panels)>(bindings, "game.fn.stage_ui_panels");
+    g_nb.fn_stage_string_tables = get_slot<decltype(g_nb.fn_stage_string_tables)>(bindings, "game.fn.stage_string_tables");
+    g_nb.fn_stage_graphics_context = get_slot<decltype(g_nb.fn_stage_graphics_context)>(bindings, "game.fn.stage_graphics_context");
+    g_nb.fn_stage_render_context = get_slot<decltype(g_nb.fn_stage_render_context)>(bindings, "game.fn.stage_render_context");
+    g_nb.fn_stage_shutdown = get_slot<decltype(g_nb.fn_stage_shutdown)>(bindings, "game.fn.stage_shutdown");
     g_nb.fn_mp_panel_refresh_game_name = get_slot<decltype(g_nb.fn_mp_panel_refresh_game_name)>(bindings, "game.fn.mp_panel_refresh_game_name");
     g_nb.fn_server_dispatch_client_message = get_slot<decltype(g_nb.fn_server_dispatch_client_message)>(bindings, "game.fn.server_dispatch_client_message");
+    g_nb.fn_client_main_loop = get_slot<decltype(g_nb.fn_client_main_loop)>(bindings, "game.fn.client_main_loop");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -2212,8 +2357,17 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
     g_nb.c_plugin_channel_packet_id = get_const_binding(bindings, "game.const.plugin_channel_packet_id");
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
-    g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
-    g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
+    g_nb.c_item_quality_set = get_const_binding(bindings, "game.const.item_quality_set");
+    g_nb.c_item_quality_unique = get_const_binding(bindings, "game.const.item_quality_unique");
+    g_nb.c_setitems_row_size = get_const_binding(bindings, "game.const.setitems_row_size");
+    g_nb.c_uniqueitems_row_size = get_const_binding(bindings, "game.const.uniqueitems_row_size");
+    g_nb.fn_get_data_tables = get_slot<decltype(g_nb.fn_get_data_tables)>(bindings, "game.fn.get_data_tables");
+    g_nb.fn_item_get_data = get_slot<decltype(g_nb.fn_item_get_data)>(bindings, "game.fn.item_get_data");
+    g_nb.f_item_quality = get_field_binding(bindings, "game.field.item_data.quality");
+    g_nb.f_setitems_rows = get_field_binding(bindings, "game.field.data_tables.setitems_rows");
+    g_nb.f_setitems_count = get_field_binding(bindings, "game.field.data_tables.setitems_count");
+    g_nb.f_uniqueitems_rows = get_field_binding(bindings, "game.field.data_tables.uniqueitems_rows");
+    g_nb.f_uniqueitems_count = get_field_binding(bindings, "game.field.data_tables.uniqueitems_count");
     g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
     g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
 
@@ -2492,11 +2646,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 #endif
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
-    REG(1106, "ItemQualityRecord", NONAME_1106);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
+    REG(1106, "ItemQualityRecord", ol_cr_noname_1106_entry);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);
 #else
+    REG(1106, "ItemQualityRecord", ol_cr_noname_1106_row);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 

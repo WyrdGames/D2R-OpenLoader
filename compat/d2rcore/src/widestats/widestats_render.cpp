@@ -32,11 +32,6 @@ constexpr uint32_t kStatMaxDamage = 22;
 constexpr uint32_t kStatSecondaryMinDamage = 23;
 constexpr uint32_t kStatSecondaryMaxDamage = 24;
 
-struct StatSpan {
-    const WideEntry* data;
-    int64_t          count;
-};
-
 struct PropertyHit {
     bool    found;
     int32_t func;
@@ -51,12 +46,11 @@ struct Tokens {
     const char* bullet;
 };
 
+/* The render bindings are checked once, at registration (renderBlocker); only
+ * the sizes the renderer copies into fixed buffers are range-checked here. */
 bool bindings_ready() {
     const WsBindings& g = g_ws;
-    return g.fn_ItemStatCostRow && g.fn_DataTables && g.fn_StatRangeCollect &&
-           g.fn_LookupString && g.fn_StringAppend && g.fn_PropertyAssignsStat &&
-           g.fn_PropertyFunction && g.fn_FormatGroupedRange && g.fn_FormatStatPair &&
-           g.fn_ScaleDisplayValue && g.fn_StatGroupCheck && g.fn_FormatStatLine &&
+    return !g.renderBlocker && !g.layoutBlocker &&
            g.c_StatPropertyRecordSize > 0 && g.c_StatRenderOutSize > 0 &&
            g.c_StatRenderOutSize <= static_cast<int32_t>(kMaxOutBytes) &&
            g.c_StatRangeTableSize > 0 &&
@@ -70,17 +64,13 @@ const char* lookup_token(const char (&name)[N]) {
     return text ? text : "";
 }
 
-/* The span is the stat list's own sorted vector: the extended list keeps its wide entries in a second vector. */
-StatSpan span_of(void* statList) {
-    const intptr_t off = is_extended(statList) ? g_ws.f_sl_extendedStatVector
-                                               : g_ws.f_sl_statVector;
-    StatSpan s{};
-    s.data = cfld<const WideEntry*>(statList, off);
-    s.count = cfld<int64_t>(statList, off + static_cast<intptr_t>(sizeof(void*)));
-    return s;
+/* The list's sorted wide-entry array: the extended list keeps its wide entries in its
+ * full array, a plain one in its base array. */
+const WideVec& span_of(void* statList) {
+    return is_extended(statList) ? sl_full(statList) : sl_base(statList);
 }
 
-const WideEntry* first_entry_of(const StatSpan& span, uint32_t statId) {
+const WideEntry* first_entry_of(const WideVec& span, uint32_t statId) {
     const uint64_t key = static_cast<uint64_t>(statId) << 32;
     int64_t lo = 0, hi = span.count;
     while (lo < hi) {
@@ -217,7 +207,7 @@ void Renderer::run() {
     if (orderCount == 0) return;
     const auto* order = cfld<const int16_t*>(tables_, g_ws.f_dt_statOrder);
     const uint64_t statCount = cfld<uint64_t>(tables_, g_ws.f_dt_itemStatCostCount);
-    const StatSpan span = span_of(req_.statList);
+    const WideVec& span = span_of(req_.statList);
     const uint64_t cap = static_cast<uint64_t>(static_cast<uint32_t>(req_.capacity));
 
     for (uint64_t n = 0; n < orderCount; ++n) {
@@ -248,14 +238,22 @@ void Renderer::run() {
 } // namespace
 
 void render_item_stat_list(const StatRenderRequest& req) {
-    if (!req.out || !bindings_ready()) return;
+    if (!req.out) return;
 
+    /* The out struct's present byte is cleared before any other check, so the caller
+     * always sees it cleared. The copy is taken first, and only when its layout is bound. */
+    const bool ready = bindings_ready();
     uint8_t optCopy[kMaxOutBytes] = {};
-    std::memcpy(optCopy, req.out, static_cast<size_t>(g_ws.c_StatRenderOutSize));
-    const bool present = cfld<uint8_t>(req.out, g_ws.f_statrenderout_done) != 0;
-    const uint64_t propCount = cfld<uint64_t>(req.out, g_ws.f_statrenderout_count);
+    bool present = false;
+    uint64_t propCount = 0;
+    if (ready) {
+        std::memcpy(optCopy, req.out, static_cast<size_t>(g_ws.c_StatRenderOutSize));
+        present = cfld<uint8_t>(req.out, g_ws.f_statrenderout_done) != 0;
+        propCount = cfld<uint64_t>(req.out, g_ws.f_statrenderout_count);
+    }
     fld<uint8_t>(req.out, g_ws.f_statrenderout_done) = 0;
 
+    if (!ready) return;
     if (!req.unit || !req.statList || !req.text || !req.emitted || req.capacity <= 0) return;
     void* tables = g_ws.fn_DataTables(req.dataCtx);
     if (!tables) return;

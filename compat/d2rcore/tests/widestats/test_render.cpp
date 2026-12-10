@@ -43,19 +43,16 @@ constexpr uint32_t kFlagExtended = 0x1;
 constexpr int32_t kRowCount = 300;
 constexpr size_t kTextBytes = 512;
 
-struct SpanVec {
-    const WideEntry* data;
-    int64_t          count;
-    int64_t          cap;
-};
-
+/* The wide arrays the renderer reads sit at the layout's own bindings: the base array
+ * for a plain list, the full array for an extended one. The other members exist so the
+ * layout bindings have offsets to name. */
 struct FakeList {
     uint32_t flags;
     uint32_t pad;
     WideVec  base;
     WideVec  full;
-    SpanVec  vec;
-    SpanVec  ext;
+    KeySet   changed;
+    PoisonSources poison;
 };
 
 struct FakeTables {
@@ -92,7 +89,7 @@ struct FakeProp {
     int32_t  match;
 };
 
-struct FakeUnit { int32_t tag; };
+struct FakeUnit { int32_t tag; void* statList; uint8_t dataCtx; };
 
 /* ── Fake world state ────────────────────────────────────────────────── */
 
@@ -102,9 +99,9 @@ FakeTables g_tables;
 FakeList   g_list;
 FakeUnit   g_unit;
 std::vector<int16_t>   g_order;
-std::vector<WideEntry> g_vec;
-std::vector<WideEntry> g_ext;
-std::vector<WideEntry> g_base;
+std::vector<WideEntry> g_base;   /* the plain list's wide array */
+std::vector<WideEntry> g_full;   /* the extended list's wide array */
+const char* g_omit;              /* a binding name setup_bindings leaves out */
 bool       g_tables_null;
 char*      g_text;
 const void* g_range;
@@ -243,13 +240,22 @@ uint8_t fake_line(void* unit, void* row, int32_t scaled, uint32_t layer, uint8_t
 
 /* ── Registration and per-test reset ─────────────────────────────────── */
 
-#define REG_FN(b, name, fn) (b).set_fn(name, reinterpret_cast<void (*)(void)>(fn))
-#define FIELD(b, name, T, m) (b).set_field(name, static_cast<intptr_t>(offsetof(T, m)))
+bool kept(const char* name) { return !g_omit || std::strcmp(g_omit, name) != 0; }
 
-void setup_bindings(ol::cr::Bindings& b, bool withCollect = true, intptr_t rangeSize = 0x60) {
+void* fake_allocator() { return nullptr; }
+
+#define REG_FN(b, name, fn) \
+    do { if (kept(name)) (b).set_fn(name, reinterpret_cast<void (*)(void)>(fn)); } while (0)
+#define FIELD(b, name, T, m) \
+    do { if (kept(name)) (b).set_field(name, static_cast<intptr_t>(offsetof(T, m))); } while (0)
+#define CONST(b, name, v) \
+    do { if (kept(name)) (b).set_const(name, v); } while (0)
+
+void setup_bindings(ol::cr::Bindings& b, intptr_t rangeSize = 0x60) {
     REG_FN(b, "game.fn.get_data_tables", fake_tables);
     REG_FN(b, "game.fn.ItemStatCostRow", fake_row);
-    if (withCollect) REG_FN(b, "game.fn.ItemPropertyRangeCollect", fake_collect);
+    REG_FN(b, "game.fn.ItemPropertyRangeCollect", fake_collect);
+    REG_FN(b, "game.fn.default_allocator", fake_allocator);
     REG_FN(b, "game.fn.LookupStringByName", fake_lookup);
     REG_FN(b, "game.fn.StringAppendBounded", fake_append);
     REG_FN(b, "game.fn.PropertyAssignsStat", fake_assigns);
@@ -265,8 +271,10 @@ void setup_bindings(ol::cr::Bindings& b, bool withCollect = true, intptr_t range
     FIELD(b, "game.field.StatList.flags", FakeList, flags);
     FIELD(b, "game.field.StatList.baseStats", FakeList, base);
     FIELD(b, "game.field.StatList.fullStats", FakeList, full);
-    FIELD(b, "game.field.StatList.statVector", FakeList, vec);
-    FIELD(b, "game.field.StatList.extendedStatVector", FakeList, ext);
+    FIELD(b, "game.field.StatList.changedKeys", FakeList, changed);
+    FIELD(b, "game.field.StatList.poisonSources", FakeList, poison);
+    FIELD(b, "game.field.Unit.statList", FakeUnit, statList);
+    FIELD(b, "game.field.Unit.dataCtx", FakeUnit, dataCtx);
     FIELD(b, "game.field.data_tables.stat_order", FakeTables, order);
     FIELD(b, "game.field.data_tables.stat_order_count", FakeTables, orderCount);
     FIELD(b, "game.field.data_tables.itemstatcost_count", FakeTables, statCount);
@@ -276,26 +284,25 @@ void setup_bindings(ol::cr::Bindings& b, bool withCollect = true, intptr_t range
     FIELD(b, "game.field.StatPropertyRecord.min", FakeProp, lo);
     FIELD(b, "game.field.StatPropertyRecord.max", FakeProp, hi);
     FIELD(b, "game.field.ItemStatCost.fMin", FakeRow, fMin);
-    b.set_const("game.const.StatListFlagExtended", kFlagExtended);
-    b.set_const("game.const.StatRenderOutSize", 16);
-    b.set_const("game.const.StatRangeTableSize", rangeSize);
-    b.set_const("game.const.StatPropertyRecordSize", static_cast<intptr_t>(sizeof(FakeProp)));
+    CONST(b, "game.const.StatListFlagExtended", kFlagExtended);
+    CONST(b, "game.const.StatRenderOutSize", 16);
+    CONST(b, "game.const.StatRangeTableSize", rangeSize);
+    CONST(b, "game.const.StatPropertyRecordSize", static_cast<intptr_t>(sizeof(FakeProp)));
 }
 
 void sync_list() {
-    g_list.vec = {g_vec.data(), static_cast<int64_t>(g_vec.size()), 0};
-    g_list.ext = {g_ext.data(), static_cast<int64_t>(g_ext.size()), 0};
-    g_list.base = {g_base.data(), static_cast<int32_t>(g_base.size()),
-                   static_cast<int32_t>(g_base.size())};
+    const auto n = static_cast<int64_t>(g_base.size());
+    const auto m = static_cast<int64_t>(g_full.size());
+    g_list.base = {g_base.data(), n, n};
+    g_list.full = {g_full.data(), m, m};
 }
 
 void reset() {
     g_log.clear();
     for (int32_t i = 0; i < kRowCount; ++i) g_rows[i] = {i, 0};
     g_order.clear();
-    g_vec.clear();
-    g_ext.clear();
     g_base.clear();
+    g_full.clear();
     g_tables_null = false;
     g_range = nullptr;
     g_assigns.clear();
@@ -348,7 +355,7 @@ struct Call {
         out.rec.present = present;
         g_text = nullText ? nullptr : text;
         sync_list();
-        if (negativeSpan) g_list.vec.count = -3;
+        if (negativeSpan) g_list.base.count = -3;
         g_log.clear();
         fn(dc, g_text, cap, nullUnit ? nullptr : &g_unit, nullList ? nullptr : &g_list,
            lineMode ? 1 : 0, nullEmitted ? nullptr : &emitted,
@@ -409,7 +416,7 @@ void test_plain_path() {
     /* P1: no property records; a plain stat is scaled, group-checked and formatted. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call c;
     c.run(render());
     Log want = opening(kCollectPlain);
@@ -424,7 +431,7 @@ void test_plain_path() {
     /* P2: a later line in inline mode is joined by comma and space. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call c2;
     c2.emitted = 1;
     std::strcpy(c2.text, "x");
@@ -438,7 +445,7 @@ void test_plain_path() {
     /* P3: line mode appends the newline token to the line first, never a comma. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call c3;
     c3.lineMode = true;
     c3.emitted = 1;
@@ -452,7 +459,7 @@ void test_plain_path() {
     /* P4: the bullet comes before the text; it is looked up only when asked for. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call c4;
     c4.lineMode = true;
     c4.bullet = true;
@@ -467,7 +474,7 @@ void test_plain_path() {
     /* P5: inline order is comma, space, bullet, text; a missing bullet string is empty. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_bullet_null = true;
     Call c5;
     c5.bullet = true;
@@ -478,7 +485,7 @@ void test_plain_path() {
     /* P6: the capacity argument reaches every text append and bounds the text. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call c6;
     c6.cap = 5;
     c6.run(render());
@@ -492,7 +499,7 @@ void test_plain_path() {
     /* P7: the data selector byte reaches every table and row lookup. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call c7;
     c7.dc = 0xC8;
     c7.run(render());
@@ -507,7 +514,7 @@ void test_property_matching() {
     /* M1: records passed but the optional flag clear, or flag set but no array: plain. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     FakeProp rec{5, 9, 10, 0};
     Call a;
     a.useProps = true;
@@ -533,7 +540,7 @@ void test_property_matching() {
     /* M2: records enabled with a zero count: nothing matches, but the grouped hook still runs. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     Call z;
     z.useProps = true;
     z.props = {rec};
@@ -548,7 +555,7 @@ void test_property_matching() {
     /* M3: kind 5 matches the layer exactly and carries the record's range. */
     reset();
     order({7});
-    entry(g_vec, 7, 3, 100);
+    entry(g_base, 7, 3, 100);
     g_assigns = {{10, 7}};
     g_funcs[10] = 5;
     g_pair_default = 1;
@@ -578,7 +585,7 @@ void test_property_matching() {
     /* M5: kind 6 compares the layer shifted right by the table's low five shift bits. */
     reset();
     order({7});
-    entry(g_vec, 7, 0x1230, 100);
+    entry(g_base, 7, 0x1230, 100);
     g_tables.layerShiftWord = 0x24; /* low five bits: 4 */
     g_assigns = {{10, 7}};
     g_funcs[10] = 6;
@@ -608,7 +615,7 @@ void test_property_matching() {
     /* M7: kind 6 shifts a layer with the top bit set arithmetically. */
     reset();
     order({7});
-    entry(g_vec, 7, 0xFFFFFF00u, 100);
+    entry(g_base, 7, 0xFFFFFF00u, 100);
     g_tables.layerShiftWord = 8;
     g_assigns = {{10, 7}};
     g_funcs[10] = 6;
@@ -629,7 +636,7 @@ void test_property_matching() {
     for (int32_t kind : {2, 3, 4}) {
         reset();
         order({7});
-        entry(g_vec, 7, 0, 100);
+        entry(g_base, 7, 0, 100);
         g_assigns = {{10, 7}};
         g_funcs[10] = kind;
         Call k;
@@ -655,7 +662,7 @@ void test_property_matching() {
     for (int32_t kind : {0, 7, 9}) {
         reset();
         order({7});
-        entry(g_vec, 7, 0, 100);
+        entry(g_base, 7, 0, 100);
         g_assigns = {{10, 7}};
         g_funcs[10] = kind;
         g_pair_default = 1;
@@ -675,7 +682,7 @@ void test_property_matching() {
     /* Equal range ends: no pair attempt, the plain path with that kind. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_assigns = {{10, 7}};
     g_funcs[10] = 7;
     g_pair_default = 1;
@@ -694,7 +701,7 @@ void test_property_matching() {
     /* M9: kind 1 retries the pair with the stat's own value on both ends. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_assigns = {{10, 7}};
     g_funcs[10] = 1;
     g_pair_results = {0, 1};
@@ -712,7 +719,7 @@ void test_property_matching() {
     /* Equal ends: only the retry is tried; when it fails the plain path runs with kind 1. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_assigns = {{10, 7}};
     g_funcs[10] = 1;
     Call k1b;
@@ -730,7 +737,7 @@ void test_property_matching() {
     /* Unequal ends and both attempts fail: the entry is dropped before any row lookup. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_assigns = {{10, 7}};
     g_funcs[10] = 1;
     Call k1c;
@@ -748,7 +755,7 @@ void test_property_matching() {
     /* A successful first attempt is not retried. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_assigns = {{10, 7}};
     g_funcs[10] = 1;
     g_pair_default = 1;
@@ -767,7 +774,7 @@ void test_property_matching() {
      * and the first record that matches ends the scan. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_assigns = {{20, 7}, {30, 7}, {40, 7}};
     g_funcs[20] = -1;
     g_funcs[30] = 5;   /* wrong layer */
@@ -791,8 +798,8 @@ void test_fallback_and_hooks() {
     /* F1: the grouped-range hook short-circuits the entry; the next entry still renders. */
     reset();
     order({7, 8});
-    entry(g_vec, 7, 0, 100);
-    entry(g_vec, 8, 0, 50);
+    entry(g_base, 7, 0, 100);
+    entry(g_base, 8, 0, 50);
     g_grouped_sids = {7};
     Call c;
     c.run(render());
@@ -805,7 +812,7 @@ void test_fallback_and_hooks() {
     /* F2: the group check decides the flag and can defer the line to a later member. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_group_ok = 1;
     g_group_chk = 0;
     Call d;
@@ -830,7 +837,7 @@ void test_fallback_and_hooks() {
     /* F3: a missing cost row or a failed line drops the entry without touching the output. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 100);
+    entry(g_base, 7, 0, 100);
     g_row_missing = {7};
     Call e;
     e.run(render());
@@ -846,10 +853,10 @@ void test_fallback_and_hooks() {
     /* F4: stats 23 and 24 fold into 21 and 22 when the primary is present. */
     reset();
     order({24, 23});
-    entry(g_vec, 23, 0, 8);
-    entry(g_vec, 24, 0, 9);
     entry(g_base, 21, 0, 1);
     entry(g_base, 22, 0, 2);
+    entry(g_base, 23, 0, 8);
+    entry(g_base, 24, 0, 9);
     Call f;
     f.run(render());
     want = opening(kCollectPlain);
@@ -863,11 +870,15 @@ void test_fallback_and_hooks() {
     /* When the primary figures are zero, both lines are drawn. */
     g_base.clear();
     entry(g_base, 22, 0, 0);
+    entry(g_base, 23, 0, 8);
+    entry(g_base, 24, 0, 9);
     f.run(render());
     text_is(f, "L24=10, L23=9", "F4b");
     /* 24 folds only into 22, and 23 only into 21. */
     g_base.clear();
     entry(g_base, 21, 0, 4);
+    entry(g_base, 23, 0, 8);
+    entry(g_base, 24, 0, 9);
     f.text[0] = 0;
     f.emitted = 0;
     f.run(render());
@@ -878,12 +889,12 @@ void test_wide_entries() {
     /* W1: a run of one stat over several layers; zero values skipped; full 32-bit values. */
     reset();
     order({7});
-    entry(g_vec, 6, 9, 1);
-    entry(g_vec, 7, 0, 0x7ffffffe);
-    entry(g_vec, 7, 2, 0);
-    entry(g_vec, 7, 0x80000001u, INT32_MIN);
-    entry(g_vec, 7, 0xffffffffu, -3);
-    entry(g_vec, 8, 0, 5);
+    entry(g_base, 6, 9, 1);
+    entry(g_base, 7, 0, 0x7ffffffe);
+    entry(g_base, 7, 2, 0);
+    entry(g_base, 7, 0x80000001u, INT32_MIN);
+    entry(g_base, 7, 0xffffffffu, -3);
+    entry(g_base, 8, 0, 5);
     Call c;
     c.run(render());
     text_is(c, "L7=2147483647, L7=-2147483647, L7=-2", "W1");
@@ -902,9 +913,9 @@ void test_wide_entries() {
      * are skipped without any call. */
     reset();
     order({-1, -32768, 300, 301, 299, 7});
-    entry(g_vec, 7, 0, 10);
-    entry(g_vec, 299, 0, 20);
-    entry(g_vec, 300, 0, 30);
+    entry(g_base, 7, 0, 10);
+    entry(g_base, 299, 0, 20);
+    entry(g_base, 300, 0, 30);
     Call d;
     d.run(render());
     text_is(d, "L299=21, L7=11", "W2");
@@ -919,8 +930,8 @@ void test_wide_entries() {
     /* W3: the extended flag selects the second vector; otherwise the first. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 11);
-    entry(g_ext, 7, 0, 22);
+    entry(g_base, 7, 0, 11);
+    entry(g_full, 7, 0, 22);
     Call e;
     e.run(render());
     text_is(e, "L7=12", "W3 plain");
@@ -935,7 +946,7 @@ void test_wide_entries() {
     Call f;
     f.run(render());
     CR_CHECK_EQ(f.emitted, 0);
-    entry(g_vec, 7, 0, 10);
+    entry(g_base, 7, 0, 10);
     Call f2;
     f2.negativeSpan = true;
     f2.run(render());
@@ -946,9 +957,9 @@ void test_wide_entries() {
      * first match lies in the middle is found by the search. */
     reset();
     order({33, 40});
-    for (uint32_t s = 1; s <= 39; ++s) entry(g_vec, s, 0, 100 + static_cast<int32_t>(s));
-    entry(g_vec, 33, 7, 5);
-    std::sort(g_vec.begin(), g_vec.end(),
+    for (uint32_t s = 1; s <= 39; ++s) entry(g_base, s, 0, 100 + static_cast<int32_t>(s));
+    entry(g_base, 33, 7, 5);
+    std::sort(g_base.begin(), g_base.end(),
               [](const WideEntry& a, const WideEntry& b) { return a.key < b.key; });
     Call h;
     h.run(render());
@@ -957,7 +968,7 @@ void test_wide_entries() {
     /* W6: no order entries: the renderer returns after setting up its tokens. */
     reset();
     g_tables.orderCount = 0;
-    entry(g_vec, 7, 0, 10);
+    entry(g_base, 7, 0, 10);
     Call i;
     i.run(render());
     log_is(opening(kCollectPlain), "W6");
@@ -978,7 +989,7 @@ void test_guards() {
     for (const Case& k : cases) {
         reset();
         order({7});
-        entry(g_vec, 7, 0, 10);
+        entry(g_base, 7, 0, 10);
         Call c;
         c.present = 1;
         c.propCount = 2;
@@ -999,7 +1010,7 @@ void test_guards() {
     /* G2: no data tables: only the table lookup happens; present is cleared. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 10);
+    entry(g_base, 7, 0, 10);
     g_tables_null = true;
     Call t;
     t.present = 1;
@@ -1010,40 +1021,65 @@ void test_guards() {
     /* G3: a null out pointer renders nothing. */
     reset();
     order({7});
-    entry(g_vec, 7, 0, 10);
+    entry(g_base, 7, 0, 10);
     Call n;
     n.nullOut = true;
     n.run(render());
     CR_CHECK(g_log.empty());
     CR_CHECK_EQ(n.emitted, 0);
 
-    /* G4: a missing binding draws nothing and calls nothing. */
-    {
+    /* G4: a binding the renderer needs is missing: nothing is drawn and no callee runs, but
+     * a set present byte is still cleared and the count is left alone. Each name below is
+     * left out in turn: a function, a field, a constant, and the layout bindings. */
+    static const char* const kOmitted[] = {
+        "game.fn.ItemPropertyRangeCollect", "game.fn.FormatStatLine", "game.fn.get_data_tables",
+        "game.field.StatPropertyRecord.max", "game.field.data_tables.layer_shift_word",
+        "game.const.StatPropertyRecordSize", "game.const.StatListFlagExtended",
+        "game.fn.default_allocator", "game.field.StatList.fullStats", "game.field.Unit.statList",
+    };
+    for (const char* omitted : kOmitted) {
+        g_omit = omitted;
         ol::cr::Bindings partial;
-        setup_bindings(partial, false);
+        setup_bindings(partial);
+        g_omit = nullptr;
         ol::cr::ExportTable table;
         ol_cr_register_widestats(table.get(), partial.get());
         auto fn = reinterpret_cast<RenderFn>(
             ol_cr_export_table_find_by_ordinal(table.get(), 1341));
         reset();
         order({7});
-        entry(g_vec, 7, 0, 10);
+        entry(g_base, 7, 0, 10);
         Call m;
+        m.present = 1;
+        m.propCount = 2;
         m.run(fn);
-        CR_CHECK(g_log.empty());
-        CR_CHECK_EQ(m.emitted, 0);
-        text_is(m, "", "G4");
+        ++cr_test::g_tests_run;
+        const bool ok = g_log.empty() && m.emitted == 0 && m.text[0] == 0 &&
+                        m.out.rec.present == 0 && m.out.rec.count == 2;
+        if (!ok) {
+            ++cr_test::g_tests_failed;
+            std::fprintf(stderr, "FAIL G4 without %s: drew, called a callee, or left present set\n",
+                         omitted);
+            for (const auto& l : g_log) std::fprintf(stderr, "    %s\n", l.c_str());
+        }
+    }
 
-        /* An oversized range-table constant is refused as well. */
+    /* An oversized range-table constant is refused as well. */
+    {
         ol::cr::Bindings big;
-        setup_bindings(big, true, 4096);
+        setup_bindings(big, 4096);
         ol::cr::ExportTable table2;
         ol_cr_register_widestats(table2.get(), big.get());
         auto fn2 = reinterpret_cast<RenderFn>(
             ol_cr_export_table_find_by_ordinal(table2.get(), 1341));
+        reset();
+        order({7});
+        entry(g_base, 7, 0, 10);
         Call m2;
+        m2.present = 1;
         m2.run(fn2);
         CR_CHECK(g_log.empty());
+        CR_CHECK_EQ(m2.out.rec.present, 0);
     }
 }
 

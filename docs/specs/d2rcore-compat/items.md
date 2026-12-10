@@ -71,10 +71,10 @@ No errors are reported; any failed precondition leaves the original text.
 
 `void BuildItemStatDescriptionOrder(Tables* tables)` — called once the ItemStatCost table has loaded.
 
-1. `rows = game.field.tables.item_stat_cost_count`. If `rows > 32768` (D2RLoader's own limit): report the fatal message `Cannot load ItemStatCost: the table exceeds 32,768 rows.` through the core's fatal-error path and terminate the process (`abort`).
-2. Collect, in ascending row order, every stat id whose `game.field.item_stat_cost.desc_func` is non-zero.
-3. Stable-sort the ids ascending by their `game.field.item_stat_cost.desc_priority` (compared as signed integers). Ties keep row order.
-4. Size the game's description-order list `game.field.tables.item_stat_desc_order` with `game.fn.stat_desc_order_resize(list, count)` and store each id in order with `game.fn.stat_desc_order_set(list, index, id)`.
+1. `rows = game.field.tables.item_stat_cost_count`, an unsigned 64-bit count. If `rows > 32768` (D2RLoader's own limit): report the fatal message `Cannot load ItemStatCost: the table exceeds 32,768 rows.` through the core's fatal-error path and terminate the process (`abort`).
+2. Collect, in ascending row order, every stat id whose `game.field.item_stat_cost.desc_func` byte is non-zero.
+3. Stable-sort the ids ascending by their `game.field.item_stat_cost.desc_priority`, a signed 16-bit value. Ties keep row order.
+4. The description order is a vector of 16-bit ids, `{data, size, capacity}`, embedded in the tables object at `game.field.tables.item_stat_desc_order`. Pass its address to `game.fn.stat_desc_order_resize(&list, count)`, which sizes it with the game's own storage, then copy the ids in order into `list.data`. The core never allocates or frees that storage. If the field or the resize is unbound, the list is left alone.
 
 ## 3. Inventory grids, custom player page and belt
 
@@ -405,7 +405,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 
 ## 10. Game-side bindings
 
-`game.fn`: `original_<export>` for every export except 1042, 1053, 1054, 1057, 1080, 1081, 1082, 1094, 1101, 1109, 1115, 1126 and 1223; `string_lookup_by_key`, `string_assign`, `string_free`, `stat_desc_order_resize`, `stat_desc_order_set`, `unit_get_type`, `unit_get_mode`, `unit_get_base_stat`, `unit_get_inventory`, `unit_has_state`, `item_get_data`, `item_get_page`, `item_get_location`, `item_is_type`, `item_is_usable`, `item_check_requirements`, `item_format_properties`, `item_build_compared_tooltip`, `item_data_recipient_count`, `item_data_recipient_at`, `inventory_get_belt_item`, `inventory_get_equipped_item`, `inventory_get_cursor_item`, `inventory_find_placement`, `client_local_player_index`, `client_player_by_index`, `client_local_player_unit`, `client_find_unit`, `client_send_command`, `client_local_recipient_id`, `client_unit_feedback`, `chronicle_get_tracker`, `chronicle_find_entry`, `chronicle_reward_state`, `profile_read_int`, `profile_write_int`, `ui_item_at_grid_cell`, `ui_hovered_item`, `ui_find_panel`, `ui_message_init`, `ui_message_set_target`, `ui_message_set_argument`, `ui_message_post`, `ui_controller_legend`, `ui_legend_add`, `ui_show_modifier_hints`, `widget_set_active`, `widget_leave`, `widget_detach`, `loot_filter_entry_children`, `loot_filter_entry_set_mode`, `loot_filter_view_refresh`, `input_key_down`, `input_current_controller`, `input_button_glyph`.
+`game.fn`: `original_<export>` for every export except 1042, 1053, 1054, 1057, 1080, 1081, 1082, 1094, 1101, 1109, 1115, 1126 and 1223; `string_lookup_by_key`, `string_assign`, `string_free`, `stat_desc_order_resize`, `unit_get_type`, `unit_get_mode`, `unit_get_base_stat`, `unit_get_inventory`, `unit_has_state`, `item_get_data`, `item_get_page`, `item_get_location`, `item_is_type`, `item_is_usable`, `item_check_requirements`, `item_format_properties`, `item_build_compared_tooltip`, `item_data_recipient_count`, `item_data_recipient_at`, `inventory_get_belt_item`, `inventory_get_equipped_item`, `inventory_get_cursor_item`, `inventory_find_placement`, `client_local_player_index`, `client_player_by_index`, `client_local_player_unit`, `client_find_unit`, `client_send_command`, `client_local_recipient_id`, `client_unit_feedback`, `chronicle_get_tracker`, `chronicle_find_entry`, `chronicle_reward_state`, `profile_read_int`, `profile_write_int`, `ui_item_at_grid_cell`, `ui_hovered_item`, `ui_find_panel`, `ui_message_init`, `ui_message_set_target`, `ui_message_set_argument`, `ui_message_post`, `ui_controller_legend`, `ui_legend_add`, `ui_show_modifier_hints`, `widget_set_active`, `widget_leave`, `widget_detach`, `loot_filter_entry_children`, `loot_filter_entry_set_mode`, `loot_filter_view_refresh`, `input_key_down`, `input_current_controller`, `input_button_glyph`.
 
 `game.var`: `missing_string_text`, `root_ui`, `session`.
 
@@ -429,7 +429,8 @@ Vectors use the fakegame's own constant values; names below are the `game.const`
 | V1 | 1006 | `ShowGroundSockets` on; item Normal, OnGround, base sockets 3; original writes `"Test Blade"`; key text `" (%d)"` | `GetItemName(item, buf)` | `buf == "Test Blade (3)"` |
 | V2 | 1006 | as V1, quality Magic | same | `buf == "Test Blade"` |
 | V3 | 1006 | as V1, setting off | same | `buf == "Test Blade"` |
-| V4 | 1223 | 5 rows; desc_func `[1,0,1,1,1]`; desc_priority `[5,9,2,5,-1]` | build | order `[4,2,0,3]` |
+| V4 | 1223 | 5 rows; desc_func `[1,0,1,1,1]`; desc_priority `[5,9,2,5,-1]` | build | resize gets the embedded list's address and 4; data holds `[4,2,0,3]` |
+| V4b | 1223 | row 0: priority 1, function 1, next byte 0x40; row 1: function 0, next byte 0x7f; row 2: priority 2, function 1 | build | row 1 left out; order `[0,2]` |
 | V5 | 1223 | 32769 rows | build | fatal message; process aborts |
 | V6 | 1054 | charm on InventoryPage; policy PlayerPageOnly active; requirements 1 | call | 0 |
 | V7 | 1054 | charm on CustomPage; same policy | call | 1 |
