@@ -148,6 +148,9 @@ struct NonameBindings {
     const char* (*fn_mp_panel_build_text)(void* panel);
     const char* (*fn_net_address_to_text)(char* buf, const void* address);
 
+    /* game.fn — renderer warning (222); optional, 222 is a no-op without it */
+    void (*fn_log_message)(const char* file, int32_t level, const char* category, int32_t line, const char* fmt, ...);
+
 
     /* game.slot — UI panel/layout */
     bool (*slot_load_panel)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -1269,8 +1272,11 @@ static void* NONAME_136(intptr_t a, intptr_t b, intptr_t c) {
     return nullptr;
 }
 
-/* One debug-overlay layout step is dropped. */
-static void NONAME_218(void) {}
+/* The two layout floats are dropped; the overlay loses one same-line step. */
+static void NONAME_218(float offset, float spacing) {
+    (void)offset;
+    (void)spacing;
+}
 
 static void* NONAME_184(void* device, void* adapter) {
     if (!g_nb.fn_memory_budget) {
@@ -1631,10 +1637,16 @@ static void NONAME_221(intptr_t a, intptr_t b, intptr_t c) {
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
-/* The renderer-warning arguments and the logger's prototype are not specified yet, so this stays a recorded no-op. */
-static void NONAME_222(intptr_t a, intptr_t b) {
-    OL_CR_RECORD_PLACEHOLDER(222);
-    try { (void)a; (void)b; } catch (...) {}
+/* A reflective plane is too small: forward the warning to the game's logger, or do nothing if it is unbound. */
+static void NONAME_222(const char* mesh, int32_t index) {
+    constexpr int32_t kWarnLevel = 4;
+    try {
+        if (!g_nb.fn_log_message)
+            return;
+        g_nb.fn_log_message("OpenLoader", kWarnLevel, "OpenLoader", 0,
+                            "Reflective plane %d in mesh '%s' is smaller than the minimum size.", index,
+                            mesh ? mesh : "(null)");
+    } catch (...) {}
 }
 
 } /* anonymous namespace */
@@ -1868,6 +1880,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_mp_panel_on_message = get_slot<decltype(g_nb.fn_mp_panel_on_message)>(bindings, "game.fn.mp_panel_on_message");
     g_nb.fn_mp_panel_build_text = get_slot<decltype(g_nb.fn_mp_panel_build_text)>(bindings, "game.fn.mp_panel_build_text");
     g_nb.fn_net_address_to_text = get_slot<decltype(g_nb.fn_net_address_to_text)>(bindings, "game.fn.net_address_to_text");
+    g_nb.fn_log_message = get_slot<decltype(g_nb.fn_log_message)>(bindings, "game.fn.log_message");
 
     /* game.slot — UI panel/layout */
     g_nb.slot_load_panel = get_slot<decltype(g_nb.slot_load_panel)>(bindings, "game.slot.load_panel");
