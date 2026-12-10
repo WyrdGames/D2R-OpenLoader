@@ -12,8 +12,27 @@ namespace {
 
 thread_local unsigned long t_lastFaultCode = 0;
 
-int Capture(unsigned long code) noexcept {
-	t_lastFaultCode = code;
+// A copy of the last exception, kept for the crash dump: the system's own records live on the stack, which the handler
+// unwinds. The dump helper reads these from this process's memory while the faulting thread waits.
+struct alignas(16) FaultSnapshot {
+	EXCEPTION_RECORD   record {};
+	CONTEXT            context {};
+	EXCEPTION_POINTERS pointers {};
+};
+thread_local FaultSnapshot t_snapshot;
+thread_local bool          t_hasSnapshot = false;
+
+int Capture(EXCEPTION_POINTERS* info) noexcept {
+	t_lastFaultCode = info != nullptr && info->ExceptionRecord != nullptr ? info->ExceptionRecord->ExceptionCode : 0;
+	t_hasSnapshot   = false;
+	if (info != nullptr && info->ExceptionRecord != nullptr && info->ContextRecord != nullptr) {
+		t_snapshot.record                   = *info->ExceptionRecord;
+		t_snapshot.record.ExceptionRecord   = nullptr; // a nested record would point into the dead stack
+		t_snapshot.context                  = *info->ContextRecord;
+		t_snapshot.pointers.ExceptionRecord = &t_snapshot.record;
+		t_snapshot.pointers.ContextRecord   = &t_snapshot.context;
+		t_hasSnapshot                       = true;
+	}
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -74,11 +93,15 @@ unsigned long LastFaultCode() noexcept {
 	return t_lastFaultCode;
 }
 
+uintptr_t LastFaultPointers() noexcept {
+	return t_hasSnapshot ? reinterpret_cast<uintptr_t>(&t_snapshot.pointers) : 0;
+}
+
 CallStatus GuardedGetInfo(D2RL::GetPluginInfoFn getInfo, const D2RL::PluginInfo** info) noexcept {
 	*info = nullptr;
 	__try {
 		*info = getInfo();
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*info = nullptr;
 		return CallStatus::Faulted;
 	}
@@ -89,7 +112,7 @@ CallStatus GuardedLoad(D2RL::LoadPluginFn load, const D2RL::PluginContext* conte
 	*result = false;
 	__try {
 		*result = load(context);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*result = false;
 		return CallStatus::Faulted;
 	}
@@ -99,7 +122,7 @@ CallStatus GuardedLoad(D2RL::LoadPluginFn load, const D2RL::PluginContext* conte
 CallStatus GuardedUnload(D2RL::UnloadPluginFn unload) noexcept {
 	__try {
 		unload();
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -111,7 +134,7 @@ CallStatus GuardedConsoleCommand(D2RL::ConsoleCommandCallback callback, D2R::Gam
 	*result = D2RL::ConsoleCommandResult::Failed;
 	__try {
 		*result = callback(client, command, userData);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*result = D2RL::ConsoleCommandResult::Failed;
 		return CallStatus::Faulted;
 	}
@@ -124,7 +147,7 @@ CallStatus GuardedOpenQuery(ol_plugin_query_fn query, OpenManifestCopy* copy) no
 		if (manifest != nullptr) {
 			CopyManifest(manifest, copy);
 		}
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -134,7 +157,7 @@ CallStatus GuardedOpenLoad(ol_plugin_load_fn load, const ol_load_params* params,
 	*result = OL_ERR_INTERNAL;
 	__try {
 		*result = load(params);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*result = OL_ERR_FAULTED;
 		return CallStatus::Faulted;
 	}
@@ -144,7 +167,7 @@ CallStatus GuardedOpenLoad(ol_plugin_load_fn load, const ol_load_params* params,
 CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, void* userData) noexcept {
 	__try {
 		callback(event, userData);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -153,7 +176,7 @@ CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, voi
 CallStatus GuardedOpenUnload(ol_plugin_unload_fn unload, ol_plugin self) noexcept {
 	__try {
 		unload(self);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;

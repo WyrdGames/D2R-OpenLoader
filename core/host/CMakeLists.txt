@@ -23,9 +23,17 @@ add_library(ol_core STATIC
     src/settings.cpp
     src/workers.cpp
 )
+# The dump helper: everything that runs in the helper process, as a library so tests can drive it, plus its executable.
+add_library(ol_dump_helper_lib STATIC src/crash_dump_helper.cpp)
+target_include_directories(ol_dump_helper_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(ol_dump_helper_lib PUBLIC dbghelp shell32 ole32)
+target_compile_options(ol_dump_helper_lib PRIVATE /W4 /permissive- /utf-8)
+add_executable(openloader-dump src/dump_helper_main.cpp)
+target_link_libraries(openloader-dump PRIVATE ol_dump_helper_lib)
+target_compile_options(openloader-dump PRIVATE /W4 /permissive- /utf-8)
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE tomlplusplus_headers bcrypt dbghelp shell32 ole32)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api ol_dump_helper_lib PRIVATE tomlplusplus_headers bcrypt dbghelp shell32 ole32)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)
@@ -39,6 +47,18 @@ target_link_libraries(ol_core_unit_tests PRIVATE ol_core)
 target_compile_options(ol_core_unit_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_unit COMMAND ol_core_unit_tests)
 set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 180)
+
+# The crash dump helper and the faulting side that launches it.
+add_executable(ol_core_crash_dump_tests tests/crash_dump_tests.cpp tests/test_support.cpp)
+target_link_libraries(ol_core_crash_dump_tests PRIVATE ol_core)
+target_compile_options(ol_core_crash_dump_tests PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(ol_core_crash_dump_tests PRIVATE "OL_DUMP_HELPER_PATH=L\"$<TARGET_FILE:openloader-dump>\"")
+add_dependencies(ol_core_crash_dump_tests openloader-dump)
+foreach(scenario IN ITEMS local_dump directory refuses_remote unwritable worker_thread deadline linked_folder redirected_file
+        blocked_folder helper_kills_target end_spawn_fails end_helper_exits end_helper_hangs end_spawn_blocks end_helper_missing end_to_end)
+    add_test(NAME ol_core_crash_dump_${scenario} COMMAND ol_core_crash_dump_tests ${scenario})
+    set_tests_properties(ol_core_crash_dump_${scenario} PROPERTIES TIMEOUT 120)
+endforeach()
 
 # Open API v1 fixture plugins: open_fixture.cpp built once per scenario.
 set(OL_OPEN_FIXTURES "")

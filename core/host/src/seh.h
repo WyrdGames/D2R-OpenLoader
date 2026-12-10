@@ -3,6 +3,7 @@
 #include <D2RLPlugin/console.h>
 #include <D2RLPlugin/context.h>
 
+#include <cstdint>
 #include <openloader/api.h>
 #include <openloader/core/manifest.h>
 
@@ -26,5 +27,7 @@ CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, voi
 
 // Exception code captured by the most recent fault on this thread.
 unsigned long LastFaultCode() noexcept;
+// EXCEPTION_POINTERS of a copy of the most recent exception caught on this thread, in this process's memory; 0 when none.
+uintptr_t LastFaultPointers() noexcept;
 
 }

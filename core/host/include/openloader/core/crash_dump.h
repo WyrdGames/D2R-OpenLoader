@@ -1,39 +1,59 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
+// A gameplay fault ends the game and keeps a local crash dump that is never sent anywhere. The dump is written by a
+// separate helper process, so nothing in the faulting process (which the dump suspends) has to keep a deadline.
+//
+//   faulting process: EndProcessWithLocalCrashDump launches the helper with an inherited handle to itself, waits for it
+//                     for a bounded time, then ends itself whatever happened.
+//   helper process:   RunDumpHelper does every path and file step, writes the dump under its own deadline, then ends the
+//                     faulting process whether the dump worked, failed or timed out.
 namespace openloader::core {
 
 constexpr unsigned kDriveTypeFixed = 3; // DRIVE_FIXED
+// The exit code of a process ended by a plugin fault during gameplay.
+constexpr unsigned kCrashExitCode = 0xD2F0;
 
-using DriveTypeProbe = unsigned (*)(const wchar_t* root);
-using DumpWriter     = bool (*)(void* fileHandle);
-using ProcessEnder   = void (*)();
-// File attributes of a path, or 0xFFFFFFFF when it does not exist (GetFileAttributesW).
-using AttributeProbe = unsigned long (*)(const wchar_t* path);
+constexpr unsigned long kAttributeDirectory    = 0x10;          // FILE_ATTRIBUTE_DIRECTORY
+constexpr unsigned long kAttributeReparsePoint = 0x400;         // FILE_ATTRIBUTE_REPARSE_POINT
+constexpr unsigned long kAttributeInvalid      = 0xFFFFFFFFul;  // INVALID_FILE_ATTRIBUTES
+
+// The process to dump, as the helper sees it.
+struct DumpTarget {
+	void*         process           = nullptr; // handle with query, read, duplicate and terminate access
+	unsigned long processId         = 0;
+	unsigned long threadId          = 0;       // the faulting thread; 0 when there is no exception to record
+	uintptr_t     exceptionPointers = 0;       // EXCEPTION_POINTERS in the target's own address space; 0 when none
+};
+
+// ---- Helper side ---------------------------------------------------------------------------------------------------
+
+using DriveTypeProbe     = unsigned (*)(const wchar_t* root);
+using DumpWriter         = bool (*)(void* fileHandle, const DumpTarget& target);
+using TargetTerminator   = void (*)(const DumpTarget& target, unsigned exitCode);
+// File attributes of a directory component (0xFFFFFFFF when unknown); null reads them from the open handle.
+using DirectoryInspector = unsigned long (*)(const wchar_t* path, void* handle);
 // Creates one directory (CreateDirectoryW); false when it could not.
-using DirectoryCreator = bool (*)(const wchar_t* path);
-// The final path of an open file, resolved through links and mounts (GetFinalPathNameByHandleW, DOS volume name); false when unknown.
-using FinalPathProbe = bool (*)(void* fileHandle, std::wstring& finalPath);
-
-constexpr unsigned long kAttributeDirectory   = 0x10;  // FILE_ATTRIBUTE_DIRECTORY
-constexpr unsigned long kAttributeReparsePoint = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
-constexpr unsigned long kAttributeInvalid     = 0xFFFFFFFFul; // INVALID_FILE_ATTRIBUTES
+using DirectoryCreator   = bool (*)(const wchar_t* path);
+// The final path of an open file, resolved through links and mounts; false when unknown.
+using FinalPathProbe     = bool (*)(void* fileHandle, std::wstring& finalPath);
 
 // Null members use the real thing; tests substitute them.
-struct CrashDumpOptions {
-	// Empty means DefaultCrashDumpDirectory(); never taken from a config file or plugin directory.
+struct DumpHelperOptions {
+	// Empty means DefaultCrashDumpDirectory(); the helper's command line cannot name a folder.
 	std::filesystem::path     directory;
-	// How long the dump may take before the process ends without it.
-	std::chrono::milliseconds timeout {5000};
-	DriveTypeProbe            driveType = nullptr;
-	DumpWriter                writeDump = nullptr;
-	ProcessEnder              endProcess = nullptr;
-	AttributeProbe            attributes = nullptr;
+	// How long the helper may spend on the dump before it ends the target without one.
+	std::chrono::milliseconds deadline {5000};
+	DriveTypeProbe            driveType       = nullptr;
+	DumpWriter                writeDump       = nullptr;
+	TargetTerminator          terminate       = nullptr;
+	DirectoryInspector        inspect         = nullptr;
 	DirectoryCreator          createDirectory = nullptr;
-	FinalPathProbe            finalPath = nullptr;
+	FinalPathProbe            finalPath       = nullptr;
 };
 
 // The per-user local dump folder, %LOCALAPPDATA%\OpenLoader\crashdumps; empty when it cannot be found.
@@ -45,13 +65,35 @@ struct CrashDumpOptions {
 // True only for a final path of the form \\?\X:\... on a fixed drive: UNC, volume-GUID, device and non-fixed drives are refused.
 [[nodiscard]] bool IsLocalFinalPath(const std::wstring& finalPath, DriveTypeProbe driveType = nullptr) noexcept;
 
-// Writes a minidump and returns its path, or empty on refusal, failure or timeout; nothing is sent. Every file system step,
-// including finding and creating the folder, runs on a helper thread inside the timeout, never on the calling thread. The
-// folder is walked one component at a time and refused if any component is a link or junction; the opened file's real
-// location must be a local fixed drive path, or the file is deleted and no dump is written.
-[[nodiscard]] std::filesystem::path WriteLocalCrashDump(const CrashDumpOptions& options = {}) noexcept;
+// Writes the target's dump and returns its path, or empty on refusal, failure or timeout; nothing is sent. Every file
+// system step, including finding and creating the folder, runs on a worker thread inside the deadline. The folder is
+// refused if any component is a link or junction, and the opened file's real location must be a local fixed drive
+// path, or the file is removed and no dump is written. The target is ended afterwards, unconditionally.
+[[nodiscard]] std::filesystem::path RunDumpHelper(const DumpTarget& target, const DumpHelperOptions& options = {}) noexcept;
 
-// WriteLocalCrashDump, then ends the process whatever the dump did or did not do, without the unhandled-exception filter or fail-fast.
+// The helper executable's entry: reads the request from the command line and runs it. Returns the process exit code.
+int DumpHelperMain(int argc, wchar_t** argv) noexcept;
+
+// ---- Faulting-process side -----------------------------------------------------------------------------------------
+
+// Starts the helper for the request and returns a handle to wait on, or null when it could not be started.
+using HelperSpawner = void* (*)(const DumpTarget& request, const std::filesystem::path& helperPath);
+using ProcessEnder  = void (*)();
+
+struct CrashDumpOptions {
+	// The helper executable; empty means the one next to the module this code is in.
+	std::filesystem::path     helperPath;
+	// How long to wait for the helper, spawn included, before ending this process anyway.
+	std::chrono::milliseconds timeout {10000};
+	// The faulting thread and the exception it raised, when there is one: EXCEPTION_POINTERS in this process.
+	unsigned long             threadId          = 0;
+	uintptr_t                 exceptionPointers = 0;
+	HelperSpawner             spawn             = nullptr;
+	ProcessEnder              endProcess        = nullptr;
+};
+
+// Launches the dump helper and waits for it for at most the timeout, then ends this process whatever happened: no
+// dump, a failed helper or a helper that never started all end the process too. Never sends anything.
 void EndProcessWithLocalCrashDump(const CrashDumpOptions& options = {}) noexcept;
 
 }

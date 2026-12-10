@@ -840,6 +840,18 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 	}
 }
 
+namespace {
+
+// Ends the process through the dump helper, handing it the exception this thread just caught, when there was one.
+void EndProcessWithFaultDump() noexcept {
+	CrashDumpOptions options;
+	options.exceptionPointers = detail::LastFaultPointers();
+	options.threadId          = options.exceptionPointers != 0 ? GetCurrentThreadId() : 0;
+	EndProcessWithLocalCrashDump(options);
+}
+
+}
+
 bool Core::RunFatalPathInGameplay(const char* id, std::string_view what) noexcept {
 	try {
 		if (!options_.isInGameplay || !options_.isInGameplay()) {
@@ -857,10 +869,10 @@ bool Core::RunFatalPathInGameplay(const char* id, std::string_view what) noexcep
 		if (options_.fatalFault) {
 			options_.fatalFault();
 		} else {
-			EndProcessWithLocalCrashDump();
+			EndProcessWithFaultDump();
 		}
 	} catch (...) {
-		EndProcessWithLocalCrashDump();
+		EndProcessWithFaultDump();
 	}
 	return true;
 }
