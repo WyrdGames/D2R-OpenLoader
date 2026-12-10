@@ -124,7 +124,7 @@ No side effects.
 1. Allocate a zero-filled array of 65,536 pointer-sized entries, one per 16-bit level id, from the core's C runtime heap (`operator new`/`malloc` family). If the allocation fails, the process terminates.
 2. Store its address in `game.field.game.monster_regions`.
 3. `game.fn.build_monster_regions(game)`: the game fills the per-level region entries and consumes its own seed draws.
-4. `n = game.field.data_tables.superunique_count` of `game.fn.get_data_tables(game.field.game.game_version)`. If `n > 0`, clear the first `n` bits of the game's superunique-spawned bitset, rounded up to whole bytes (that is, zero `ceil(n / 8)` bytes from its start). The bitset is stored inline in the game object: it starts at `game + game.field.game.superunique_spawned`, and the field holds no pointer. The host guarantees the bitset can hold `n` bits. If the field is unbound, leave the game object untouched and log one error through `core.log.error` per registration.
+4. `n = game.field.data_tables.superunique_count` of `game.fn.get_data_tables(game.field.game.game_version)`. If `n > 0`, clear the first `n` bits of the game's superunique-spawned bitset, rounded up to whole bytes (that is, zero `ceil(n / 8)` bytes from its start). The bitset is stored inline in the game object: it starts at `game + game.field.game.superunique_spawned`, and the field holds no pointer. The host guarantees the bitset can hold `n` bits. If the field is unbound, leave the game object untouched and log one error through `core.log.error` per registration (once, even when several game-server threads create games at the same time). The released launch-session addendum sums 1156 up as clearing "one bit per level". The game's own superunique spawn code indexes this bitset by superunique id: it looks up the SuperUniques record for the id, tests that bit, and sets it after the spawn. So the clear covers the SuperUniques row count, and the addendum's one-line summary does not match.
 5. `core.reload.on_game_created(game)`.
 
 ### 3.2 `FreeMonsterRegions` (1157)
@@ -413,9 +413,10 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. All c
 | V-1155-2 | `GetActFromLevelId` | levelId 1, record act 2 | 2; lookup called with `(bankArg, 1)` |
 | V-1155-3 | `GetActFromLevelId` | levelId 65535, record act 4 | 0 |
 | V-1155-4 | `GetActFromLevelId` | levelId 7, record null | 0 |
-| V-1156-1 | `InitializeGameMonsterRegions` | superunique count 66; the inline bitset pre-filled with 255 | `monster_regions` = new 65,536-entry zeroed array; builder called once after it is stored; bitset bytes 0–8 zero, bytes 9 onward still 255, other game fields unchanged; then `on_game_created(game)` |
+| V-1156-1 | `InitializeGameMonsterRegions` | superunique count 66; the inline bitset pre-filled with 255 | `monster_regions` = new 65,536-entry zeroed array; builder called once after it is stored; the builder sees the stored array and the bitset not yet cleared; bitset bytes 0–8 zero, bytes 9 onward still 255, other game fields unchanged; then `on_game_created(game)`, which sees the bitset already cleared |
 | V-1156-2 | `InitializeGameMonsterRegions` | superunique count 0 | bitset untouched; hooks called in the same order |
 | V-1156-3 | `InitializeGameMonsterRegions` | superunique count 66; `game.field.game.superunique_spawned` unbound; called twice | the game object past `monster_regions` untouched; regions built and `on_game_created` called each time; one error logged |
+| V-1156-4 | `InitializeGameMonsterRegions` | field unbound; 8 threads each create a game at once | every game past `monster_regions` untouched; 8 `on_game_created` calls; exactly one error logged |
 | V-1157-1 | `FreeMonsterRegions` | a1 7, regions R | calls in order: `on_regions_releasing(R)`, `forget_game(R)`, `free_monster_regions(7, R)`; then R released |
 | V-1157-2 | `FreeMonsterRegions` | regions null | the three calls with null; no release |
 | V-1166-1 | `AllocateActiveRoom` | flags 1; `room_flags` returns 5; original returns P | original gets `(act, room, a3, a4, a5, 5)`; returns P |
