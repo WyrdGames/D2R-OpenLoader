@@ -86,6 +86,16 @@ inline bool writeSlot(uint8_t* p, uint64_t value) {
     return true;
 }
 
+inline uint8_t* sectionStart(uint8_t* base, const char* name) {
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
+        if (std::strncmp(reinterpret_cast<const char*>(sec->Name), name, sizeof sec->Name) == 0)
+            return base + sec->VirtualAddress;
+    }
+    return nullptr;
+}
+
 inline bool hookAbs(uint8_t* p, uint64_t target) {
     uint8_t code[14] = {0xFF, 0x25, 0, 0, 0, 0};
     std::memcpy(code + 6, &target, 8);

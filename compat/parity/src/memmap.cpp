@@ -316,6 +316,15 @@ AddrRef classify(const MemMap& map, uint64_t addr) {
         const ExecRegion& r = map.execRegions[i];
         if (contains(r.base, r.size, addr)) return {Space::Alloc, addr - r.base, -1, static_cast<int32_t>(i)};
     }
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) != 0 && mbi.State == MEM_COMMIT &&
+        mbi.Type == MEM_PRIVATE) {
+        if ((mbi.Protect & kExecutable) != 0)
+            return {Space::Alloc, addr - reinterpret_cast<uint64_t>(mbi.BaseAddress), -1, -1};
+        return {Space::Heap, 0, -1, -1};
+    }
+#endif
     return {Space::Other, 0, -1, -1};
 }
 

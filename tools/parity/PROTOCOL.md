@@ -99,6 +99,7 @@ These files exist for the `host`, `prepare` and `initialize` phases. Each record
 - A run of more than 4096 bytes becomes a `bulk` record, which stores no bytes. Its `fnv_new` is the FNV-1a-64 hash of the new bytes.
 - `ctx_rva` and `ctx` give the post-write context window (see [Write context](#write-context)).
 - `sec` is the image section name, or null when the run lies outside every section.
+- When a phase times out, the watchdog still diffs the image against the previous snapshot and writes this file, and every record in it carries `"partial":true`. It then writes `worker.json` and exits 66.
 
 ### `pagehash-<phase>.bin`
 
@@ -125,7 +126,7 @@ stdin and stdout carry one JSON object per line. The first line on stdout is eit
 ```
 
 - A case has at most 12 arguments.
-- Strings and buffers are placed in the arena in argument order, 16-byte aligned, from the arena start. A buffer's `hex` may be shorter than its `size`, and the rest of the buffer is zero.
+- Strings and buffers are placed in the arena in argument order, 16-byte aligned, from the arena start, or from where the last `prelude` case left off. A buffer's `hex` may be shorter than its `size`, and the rest of the buffer is zero.
 - `img` passes `imageBase + rva`.
 - An `sret` ordinal takes its return buffer as argument 0.
 - After the call, the worker restores the image and the arena to the checkpoint. The exception is a `prelude` case, after which the worker takes a new checkpoint instead.
@@ -133,16 +134,23 @@ stdin and stdout carry one JSON object per line. The first line on stdout is eit
 ### Result (stdout)
 
 ```
-{"k":"result","case":"…","label":"ref","status":"ok|exception|timeout|missing_export|denied",
+{"k":"result","case":"…","label":"ref","status":"ok|exception|timeout|missing_export|denied|bad_case",
  "exc":{"code":"0xc0000005","space":"core|image|other","rva":"0x…"|null},"rax":"0x…","xmm0":"0x…",
- "ret_ptr":{"space":"image|arena|core|heap|null|other","rva":"0x…"|null,"ord":N|null},"ret_deref":"<hex>"|null,
- "bufs":{"b0":"<hex after>"},"image_writes":[{"rva":"0x…","old":"…","new":"…","ctx_rva":"0x…","ctx":"…"}],"image_writes_total":N,"ms":1.2}
+ "ret_ptr":{"space":"image|arena|core|alloc|heap|null|other","rva":"0x…"|null,"ord":N|null},"ret_deref":"<hex>"|null,
+ "bufs":{"b0":"<hex after>"},
+ "image_writes":[{"rva":"0x…","old":"…","new":"…","ctx_rva":"0x…","ctx":"…",
+                  "slots":[{"off":"0x…","space":"<address space>","offset":"0x…"|null,"ord":N|null}]},
+                 {"rva":"0x…","old":"","new":"","len":N,"fnv_new":"0x…","slots":[]}],
+ "image_writes_total":N,"ms":1.2}
+{"k":"result","case":"…","label":"ref","status":"bad_case","reason":"…","ms":0}
 ```
 
 - `exc` is required when `status` is `exception`, and `rax` is required when `status` is `ok`.
 - `image_writes` holds at most 64 runs, and `image_writes_total` counts every run.
-- Each run carries `ctx_rva` and `ctx` (see [Write context](#write-context)). A bulk run has empty `old` and `new` and no `ctx`.
+- Each run carries `ctx_rva` and `ctx` (see [Write context](#write-context)), and `slots`: one entry for every whole 8-byte qword of `ctx`, in order. `off` is the qword's image RVA, and `space`, `offset` and `ord` classify the post-write qword as a pointer (see [Address spaces](#address-spaces)). `offset` is null for `null`, `heap` and `other`, and `ord` is set only for an exact core export.
+- A bulk run (more than 4096 bytes) has empty or absent `old` and `new`, no `ctx`, `len`, `fnv_new` (FNV-1a-64 of the new bytes, as in `writes-<phase>.jsonl`) and empty `slots`.
 - `ret_deref` holds at most 256 bytes, or the `ret.size` bytes. It is read only from arena, image or heap addresses.
+- A case the worker cannot run (bad JSON, a missing or mistyped field, an `img` argument in core-only mode, an `img` RVA outside the image, arguments that overflow the arena) gets a `bad_case` result with a `reason`. Its `case` is empty when the line has none. The arena is restored and the worker keeps serving.
 - After a `timeout` result, the worker exits with code 66.
 
 ## Write context
@@ -157,16 +165,17 @@ Every non-bulk write record, in `writes-<phase>.jsonl` and in a result's `image_
 
 ## Address spaces
 
-The worker resolves pointers by address arithmetic only. It never dereferences an address inside a core module or an exec region.
+The worker resolves pointers by address arithmetic and page metadata (`VirtualQuery`) only. It never dereferences an address inside a core module or an exec region.
 
 | Space | Identity |
 |---|---|
 | `image` | RVA from the image base |
 | `arena` | offset from `0x60000000000` |
 | `core` | export ordinal when the address equals an export exactly, else the RVA |
-| `alloc` | exec region base plus offset |
+| `alloc` | committed private executable memory outside every module: offset from its region base |
 | `host`, `tlshost`, `worker`, `system` | module name plus RVA |
-| `heap` | any other non-null address |
+| `heap` | committed private memory that is not executable |
+| `other` | anything else, such as free, reserved or mapped-file memory |
 | `null` | zero |
 
 ## Tool records
@@ -176,12 +185,13 @@ The worker resolves pointers by address arithmetic only. It never dereferences a
 ```
 {"k":"call","case":"…","ord":1,"area":"plugin","batch":"plugin/synthetic","source":"synthetic","ref":"ref",
  "results":{"ref":"ok","ours":"exception","rr":null},
- "verdicts":{"ours":{"status":"match|differ|crash|timeout|unimplemented|unreplayable|denied|n/a","detail":"…"|null}},
+ "verdicts":{"ours":{"status":"match|differ|crash|timeout|unimplemented|unreplayable|denied|n/a|opaque|bad_case","detail":"…"|null}},
  "fidelity":"recorded_match|recorded_differ"|null,"reason":"…"|null}
 ```
 
 - `results` holds each label's raw result status, or null when the label did not run the case.
 - `verdicts` compares each label other than the reference with the reference.
+- `opaque` means the results agree only on values that the worker may not read, such as heap or alloc pointers. `bad_case` means either side's result was `bad_case`.
 
 ### `patchsites.json` (written by `patchdiff`, read by `parity_report`)
 
@@ -210,7 +220,7 @@ A target's fields depend on its space:
 `parity.json` holds:
 
 - `headline` and `areas` counts: `match`, `mismatch`, `missing`, `untested`, `tested`, `pct` and `coverage_pct`;
-- one `ordinals[]` row per ordinal, with its `status` (`match|mismatch|missing|untested`);
+- one `ordinals[]` row per ordinal, with its `status` (`match|mismatch|missing|untested|opaque`). An ordinal is `opaque` when every comparable verdict is `opaque`; one real `match` among otherwise opaque verdicts makes it `match`;
 - `takeovers_ref_only`.
 
 `run_parity.py` prints `parity_schema.headline_line(headline)`:

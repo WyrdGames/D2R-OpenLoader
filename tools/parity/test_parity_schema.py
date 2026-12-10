@@ -36,7 +36,8 @@ def case_rec(**kw):
 def result_rec(**kw):
     rec = {"k": "result", "case": "c", "label": "ref", "status": "ok", "rax": "0x1", "xmm0": "0x0",
            "ret_ptr": None, "ret_deref": None, "bufs": {"b0": "00ff"},
-           "image_writes": [{"rva": "0x13", "old": "00", "new": "01", "ctx_rva": "0x10", "ctx": "00000001"}],
+           "image_writes": [{"rva": "0x13", "old": "00", "new": "01", "ctx_rva": "0x10", "ctx": "0000000100000000",
+                             "slots": [{"off": "0x10", "space": "other", "offset": None, "ord": None}]}],
            "image_writes_total": 1, "ms": 1.2}
     rec.update(kw)
     return rec
@@ -68,6 +69,8 @@ class SchemaTests(unittest.TestCase):
         bulk = {"k": "bulk", "phase": "initialize", "rva": "0x2000", "len": 8192, "pages": 2, "fnv_new": "0xabc"}
         self.assertEqual(ps.validate_write_record(bulk), [])
         self.assertTrue(ps.validate_write_record(dict(bulk, len=16)))
+        self.assertEqual(ps.validate_write_record(dict(bulk, partial=True)), [])
+        self.assertTrue(ps.validate_write_record(write_rec(partial=False)))
         prot = {"k": "protect", "phase": "prepare", "rva": "0x1000", "size": 4096, "old": "RX", "new": "RWX"}
         self.assertEqual(ps.validate_write_record(prot), [])
         self.assertTrue(ps.validate_write_record(dict(prot, new="rwx")))
@@ -104,9 +107,25 @@ class SchemaTests(unittest.TestCase):
         no_ctx = {k: v for k, v in w.items() if not k.startswith("ctx")}
         self.assertTrue(ps.validate_result(result_rec(image_writes=[no_ctx])))
         self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(w, ctx_rva="0x8")])))
-        bulk = {"rva": "0x2000", "old": "", "new": ""}
+        self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(w, slots=[])])))
+        heap_slot = {"off": "0x10", "space": "heap", "offset": None, "ord": None}
+        self.assertEqual(ps.validate_result(result_rec(image_writes=[dict(w, slots=[heap_slot])])), [])
+        self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(w, slots=[dict(heap_slot, space="stack")])])))
+        self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(w, slots=[dict(heap_slot, off="0x18")])])))
+        bulk = {"rva": "0x2000", "old": "", "new": "", "len": 8192, "fnv_new": "0xabc", "slots": []}
         self.assertEqual(ps.validate_result(result_rec(image_writes=[bulk])), [])
+        bare = {k: v for k, v in bulk.items() if k not in ("old", "new")}
+        self.assertEqual(ps.validate_result(result_rec(image_writes=[bare])), [])
         self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(bulk, ctx_rva="0x2000", ctx="")])))
+        self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(bulk, len=16)])))
+        self.assertTrue(ps.validate_result(result_rec(image_writes=[dict(bulk, slots=[heap_slot])])))
+        self.assertTrue(ps.validate_result(result_rec(image_writes=[{"rva": "0x2000", "old": "", "new": "",
+                                                                     "slots": []}])))
+        ret_alloc = {"space": "alloc", "rva": None, "ord": None}
+        self.assertEqual(ps.validate_result(result_rec(ret_ptr=ret_alloc)), [])
+        bad = {"k": "result", "case": "", "label": "ref", "status": "bad_case", "reason": "bad case line", "ms": 0}
+        self.assertEqual(ps.validate_worker_line(bad), [])
+        self.assertTrue(ps.validate_result({k: v for k, v in bad.items() if k != "reason"}))
         too_many = [w] * 65
         self.assertTrue(ps.validate_result(result_rec(image_writes=too_many, image_writes_total=65)))
         self.assertTrue(ps.validate_worker_line({"k": "nope"}))
@@ -128,6 +147,9 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(ps.validate_call(call), [])
         self.assertTrue(ps.validate_call(dict(call, verdicts={"ref": {"status": "match"}})))
         self.assertTrue(ps.validate_call(dict(call, verdicts={"ours": {"status": "same"}})))
+        for status in ("opaque", "bad_case"):
+            self.assertEqual(ps.validate_call(dict(call, verdicts={"ours": {"status": status}})), [])
+        self.assertEqual(ps.validate_call(dict(call, results={"ref": "bad_case", "ours": "ok"})), [])
 
     def test_patchsites(self):
         site = {"site": "0x1000", "family": "code", "kind": "inline_hook", "section": ".text", "func": "0x1000",
@@ -148,6 +170,8 @@ class SchemaTests(unittest.TestCase):
                "ordinals": [{"ordinal": 1, "name": "Version", "area": "plugin", "status": "match"}],
                "takeovers_ref_only": []}
         self.assertEqual(ps.validate_parity(doc), [])
+        opaque_row = {"ordinal": 2, "name": None, "area": None, "status": "opaque"}
+        self.assertEqual(ps.validate_parity(dict(doc, ordinals=[opaque_row])), [])
         self.assertTrue(ps.validate_parity(dict(doc, ordinals=[{"ordinal": 1, "name": None, "area": None,
                                                                 "status": "ok"}])))
         self.assertEqual(ps.headline_line(counts),

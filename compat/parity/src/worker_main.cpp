@@ -375,9 +375,28 @@ const char* retSpace(Space s) {
     case Space::Image: return "image";
     case Space::Arena: return "arena";
     case Space::Core: return "core";
+    case Space::Alloc: return "alloc";
     case Space::Heap: return "heap";
     default: return "other";
     }
+}
+
+// One entry per whole qword of the post-write context window, classified against the live map.
+Value slotsOf(const CtxWindow& ctx, uint64_t imageBase, const MemMap& map) {
+    Value slots = Value::array();
+    for (size_t i = 0; i + 8 <= ctx.bytes.size(); i += 8) {
+        uint64_t q = 0;
+        std::memcpy(&q, ctx.bytes.data() + i, sizeof q);
+        const AddrRef ref = classify(map, q);
+        const bool hasOffset = ref.space != Space::Null && ref.space != Space::Heap && ref.space != Space::Other;
+        Value s = Value::object();
+        s.set("off", Value::string(json::hex(ctx.addr - imageBase + i)));
+        s.set("space", Value::string(spaceName(ref.space)));
+        s.set("offset", hasOffset ? Value::string(json::hex(ref.offset)) : Value());
+        s.set("ord", ref.ord >= 0 ? Value::integer(ref.ord) : Value());
+        slots.push(std::move(s));
+    }
+    return slots;
 }
 
 struct CaseError {
@@ -426,7 +445,7 @@ private:
 
     Snapshot captureImage() const;
     MemMap memmap() const;
-    void writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after);
+    void writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after, bool partial);
     void writePageHashes(olpar_phase phase, const Snapshot& snap);
     void writeFile(const std::wstring& name, const std::string& data);
     void writeWorkerJson(int exitCode);
@@ -435,6 +454,7 @@ private:
     void checkpoint();
     void serve();
     Value runCase(const Value& c);
+    Value badCase(const Value& c, const std::string& reason) const;
     uint64_t placeArg(const void* data, size_t size);
 
     Options opt_;
@@ -458,6 +478,7 @@ private:
     Snapshot imageCheckpoint_;
     Snapshot arenaCheckpoint_;
     ArenaLayout layout_;
+    ArenaLayout preludeLayout_;
 };
 
 void Worker::fail(int code, const std::string& why) {
@@ -548,6 +569,10 @@ void Worker::armPhase(olpar_phase phase, LARGE_INTEGER t0) {
         double ms = msSince(t0);
         std::string why = std::string("phase ") + olpar_phase_name(phase) + " timed out";
         recordPhase(phase, OLPAR_TIMEOUT, ms, nullptr, why, nullptr, 0);
+        if (phase == OLPAR_HOST || phase == OLPAR_PREPARE || phase == OLPAR_INITIALIZE) {
+            afterPhase(phase);
+            writeDiffFile(phase, prevImage_, captureImage(), true);
+        }
         fail(OLPAR_EXIT_TIMEOUT, why);
     });
 }
@@ -577,7 +602,7 @@ std::string Worker::sectionName(uint64_t rva) const {
     return {};
 }
 
-void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after) {
+void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snapshot& after, bool partial) {
     if (!opt_.tier2Files) return;
     std::vector<WriteRun> writes;
     std::vector<ProtectChange> protects;
@@ -605,6 +630,7 @@ void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snap
             std::string sec = sectionName(addr - base);
             r.set("sec", sec.empty() ? Value() : Value::string(sec));
         }
+        if (partial) r.set("partial", Value::boolean(true));
         out += json::emit(r);
         out += '\n';
     }
@@ -616,6 +642,7 @@ void Worker::writeDiffFile(olpar_phase phase, const Snapshot& before, const Snap
         r.set("size", Value::integer(static_cast<int64_t>(p.size)));
         r.set("old", Value::string(protectName(p.oldProtect)));
         r.set("new", Value::string(protectName(p.newProtect)));
+        if (partial) r.set("partial", Value::boolean(true));
         out += json::emit(r);
         out += '\n';
     }
@@ -754,7 +781,7 @@ void Worker::driverPhase(olpar_phase phase) {
                 clean ? nullptr : &c.excCode, c.excAddr);
     afterPhase(phase);
     Snapshot snap = captureImage();
-    writeDiffFile(phase, prevImage_, snap);
+    writeDiffFile(phase, prevImage_, snap, false);
     writePageHashes(phase, snap);
     prevImage_ = std::move(snap);
     if (status == OLPAR_TIMEOUT) fail(OLPAR_EXIT_TIMEOUT, std::string("phase ") + olpar_phase_name(phase) + " timed out");
@@ -850,13 +877,29 @@ void Worker::serve() {
         if (line.find_first_not_of(" \t") == std::string::npos) continue;
         Value c;
         std::string err;
-        if (!json::parse(line, c, &err)) fail(OLPAR_EXIT_USAGE, "bad case line: " + err);
+        if (!json::parse(line, c, &err)) {
+            emitLine(badCase(Value(), "bad case line: " + err));
+            continue;
+        }
         try {
             emitLine(runCase(c));
         } catch (const CaseError& e) {
-            fail(OLPAR_EXIT_USAGE, "bad case: " + e.why);
+            arenaCheckpoint_.restore(nullptr);
+            emitLine(badCase(c, e.why));
         }
     }
+}
+
+Value Worker::badCase(const Value& c, const std::string& reason) const {
+    const Value* id = c.find("case");
+    Value r = Value::object();
+    r.set("k", Value::string("result"));
+    r.set("case", Value::string(id && id->type() == Type::String ? id->asString() : std::string()));
+    r.set("label", Value::string(utf8(opt_.label)));
+    r.set("status", Value::string("bad_case"));
+    r.set("reason", Value::string(reason));
+    r.set("ms", Value::number(0));
+    return r;
 }
 
 uint64_t Worker::placeArg(const void* data, size_t size) {
@@ -899,7 +942,7 @@ Value Worker::runCase(const Value& c) {
         return result;
     }
 
-    layout_.reset();
+    layout_ = preludeLayout_;
     std::vector<PlacedBuf> placed;
     auto placeBuf = [&](const std::string& name) -> uint64_t {
         for (const auto& p : placed)
@@ -964,9 +1007,10 @@ Value Worker::runCase(const Value& c) {
     CallOutcome out = guardedInvoke(fn, packed);
     watchdog_.disarm();
     double ms = msSince(t0);
+    const MemMap map = memmap();
 
     if (out.exception) {
-        AddrRef ref = classify(memmap(), out.address);
+        AddrRef ref = classify(map, out.address);
         Value exc = Value::object();
         exc.set("code", Value::string(json::hex(out.code)));
         exc.set("space", Value::string(excSpace(ref.space)));
@@ -980,7 +1024,7 @@ Value Worker::runCase(const Value& c) {
         result.set("xmm0", Value::string(json::hex(out.xmm0)));
         const bool pointerKind = retKind == "ptr" || retKind == "cstr" || retKind == "wstr" || retKind == "fixed";
         if (pointerKind) {
-            AddrRef ref = classify(memmap(), out.rax);
+            AddrRef ref = classify(map, out.rax);
             Value rp = Value::object();
             rp.set("space", Value::string(retSpace(ref.space)));
             bool hasRva = ref.space == Space::Image || ref.space == Space::Arena || ref.space == Space::Core;
@@ -1030,10 +1074,15 @@ Value Worker::runCase(const Value& c) {
             w.set("rva", Value::string(json::hex(addr - base)));
             w.set("old", Value::string(json::hexBytes(run.oldBytes.data(), run.oldBytes.size())));
             w.set("new", Value::string(json::hexBytes(run.newBytes.data(), run.newBytes.size())));
-            if (!run.bulk) {
+            if (run.bulk) {
+                w.set("len", Value::integer(static_cast<int64_t>(run.len)));
+                w.set("fnv_new", Value::string(json::hex(run.fnvNew)));
+                w.set("slots", Value::array());
+            } else {
                 CtxWindow ctx = ctxWindow(addr, run.len, base + mapped_.sizeOfImage);
                 w.set("ctx_rva", Value::string(json::hex(ctx.addr - base)));
                 w.set("ctx", Value::string(json::hexBytes(ctx.bytes.data(), ctx.bytes.size())));
+                w.set("slots", slotsOf(ctx, base, map));
             }
             iw.push(std::move(w));
         }
@@ -1044,6 +1093,7 @@ Value Worker::runCase(const Value& c) {
 
     if (prelude) {
         checkpoint();
+        preludeLayout_ = layout_;
     } else {
         if (imageMode()) imageCheckpoint_.restore(&volatile_);
         arenaCheckpoint_.restore(nullptr);

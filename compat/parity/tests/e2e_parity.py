@@ -42,9 +42,12 @@ ORDINALS = {
 # The rest of cases_synth's W1 plan: in the sigtable (the plan requires it) but denied, since the fakes do not export them.
 DENIED = (2, 3, 7, 220, 221, 222, 1344, 2073)
 
-EXPECT_CALLS = {1: "match", 2074: "match", 13: "differ", 127: "differ", 126: "unimplemented"}
-EXPECT_ROLLUP = {1: "match", 2074: "match", 13: "mismatch", 127: "missing", 126: "missing", 1202: "untested"}
-EXPECT_HEADLINE = {"match": 2, "mismatch": 1, "missing": 2, "untested": 1, "tested": 5}
+# 1 differs only in its heap string, 13 only in a bulk image write ours makes during the call.
+EXPECT_CALLS = {1: "differ", 2074: "match", 13: "differ", 127: "differ", 126: "unimplemented"}
+EXPECT_DETAIL = {1: "ret", 13: "image"}
+EXPECT_ROLLUP = {1: "mismatch", 2074: "match", 13: "mismatch", 127: "missing", 126: "missing", 1202: "untested"}
+EXPECT_HEADLINE = {"match": 1, "mismatch": 2, "missing": 2, "untested": 1, "tested": 5}
+EXPECT_PCT = 20.0
 
 # site name (fake_core.h) -> (family, kind, verdict, ref target, ours target); a target of ... is checked for presence only.
 CORE = "core"
@@ -210,13 +213,18 @@ def check_sites(out: Path, fix: dict[str, int]) -> None:
 def check_calls(out: Path) -> None:
     calls = read_jsonl(out / "calls.jsonl")
     seen: dict[int, set[str]] = {}
+    details: dict[int, list[str]] = {}
     for call in calls:
         errs = parity_schema.validate_call(call)
         check(not errs, f"calls.jsonl {call.get('case')}: " + "; ".join(errs))
         check(call["ref"] == REF and call["results"].get(REF) == "ok", f"{call['case']}: reference result {call['results']}")
         seen.setdefault(call["ord"], set()).add(call["verdicts"][OURS]["status"])
+        details.setdefault(call["ord"], []).append(call["verdicts"][OURS].get("detail") or "")
     for ordinal, status in EXPECT_CALLS.items():
         check(seen.get(ordinal) == {status}, f"ordinal {ordinal}: ours verdicts {seen.get(ordinal)}, want {{{status!r}}}")
+    for ordinal, word in EXPECT_DETAIL.items():
+        check(all(word in d for d in details.get(ordinal, [""])),
+              f"ordinal {ordinal}: ours detail {details.get(ordinal)} does not name {word!r}")
     check(set(seen) == set(EXPECT_CALLS), f"cases for unexpected ordinals {sorted(set(seen) - set(EXPECT_CALLS))}")
 
 
@@ -226,7 +234,7 @@ def check_report(out: Path, stdout: str) -> None:
     check(rollup == EXPECT_ROLLUP, f"rollup {rollup}, want {EXPECT_ROLLUP}")
     head = parity["headline"]
     check({k: head[k] for k in EXPECT_HEADLINE} == EXPECT_HEADLINE, f"headline {head}")
-    check(head.get("pct") == 40.0, f"headline pct {head.get('pct')}, want 40.0")
+    check(head.get("pct") == EXPECT_PCT, f"headline pct {head.get('pct')}, want {EXPECT_PCT}")
     line = parity_schema.headline_line(head)
     check(line in stdout, f"run_parity did not print {line!r}")
     check((out / "REPORT.md").is_file() and (out / "patchsites.md").is_file(), "REPORT.md or patchsites.md missing")

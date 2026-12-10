@@ -73,7 +73,7 @@ MemMap capture(const void* imageBase, size_t imageSize, HMODULE core);
 // One memmap.json phase object, PROTOCOL.md "memmap.json".
 std::string toJson(const MemMap& map, const char* phase);
 
-// Address arithmetic only: never dereferences addr. Arena is OLPAR_ARENA_BASE..+OLPAR_ARENA_SIZE.
+// Never dereferences addr; outside the map it asks VirtualQuery: committed private non-exec is Heap, exec is Alloc.
 AddrRef classify(const MemMap& map, uint64_t addr);
 
 } // namespace ol::parity

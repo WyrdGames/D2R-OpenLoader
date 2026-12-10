@@ -24,12 +24,13 @@ WORKER_EXIT = {
 MODULE_ROLES = ("core", "image", "tlshost", "worker", "host", "system")
 ADDR_SPACES = ("null", "image", "arena", "core", "alloc", "host", "tlshost", "worker", "system", "heap", "other")
 EXC_SPACES = ("core", "image", "other")
-RET_PTR_SPACES = ("image", "arena", "core", "heap", "null", "other")
+RET_PTR_SPACES = ("image", "arena", "core", "alloc", "heap", "null", "other")
 
 ARG_KINDS = ("int", "f64", "f32", "cstr", "wstr", "buf", "img", "null")
 RET_KINDS = ("int", "ptr", "cstr", "wstr", "fixed", "void", "f32", "f64")
-RESULT_STATUSES = ("ok", "exception", "timeout", "missing_export", "denied")
-CALL_STATUSES = ("match", "differ", "crash", "timeout", "unimplemented", "unreplayable", "denied", "n/a")
+RESULT_STATUSES = ("ok", "exception", "timeout", "missing_export", "denied", "bad_case")
+CALL_STATUSES = ("match", "differ", "crash", "timeout", "unimplemented", "unreplayable", "denied", "n/a", "opaque",
+                 "bad_case")
 FIDELITY = ("recorded_match", "recorded_differ")
 
 CODE_KINDS = ("inline_hook", "inline_hook_mid", "ret_patch", "nop_patch", "code_patch")
@@ -37,7 +38,7 @@ SLOT_KINDS = ("iat", "vtable", "fnptr", "data_ptr", "data")
 SITE_FAMILIES = ("code", "slot")
 TARGET_SPACES = ("core", "image", "alloc", "host", "tlshost", "system", "heap", "null")
 SITE_VERDICTS = ("match", "differ", "ref_only", "ours_only", "host_only")
-ROLLUP = ("match", "mismatch", "missing", "untested")
+ROLLUP = ("match", "mismatch", "missing", "untested", "opaque")
 
 MAX_RESULT_WRITES = 64
 CTX_BYTES = 64
@@ -170,13 +171,13 @@ def _run(check: Check, obj: Any, root: str) -> Errors:
 _WRITE = _obj({
     "k": _const("write"), "phase": _enum(PHASES), "rva": _hex, "len": _nonneg,
     "old": _bytes, "new": _bytes, "ctx_rva": _hex, "ctx": _bytes, "sec": _nullable(_str),
-})
+}, {"partial": _const(True)})
 _BULK = _obj({
     "k": _const("bulk"), "phase": _enum(PHASES), "rva": _hex, "len": _nonneg, "pages": _nonneg, "fnv_new": _hex,
-})
+}, {"partial": _const(True)})
 _PROTECT = _obj({
     "k": _const("protect"), "phase": _enum(PHASES), "rva": _hex, "size": _nonneg, "old": _prot, "new": _prot,
-})
+}, {"partial": _const(True)})
 
 
 def validate_write(obj: Any) -> Errors:
@@ -332,6 +333,8 @@ def validate_case(obj: Any) -> Errors:
     return errs
 
 
+_SLOT = _obj({"off": _hex, "space": _enum(ADDR_SPACES), "offset": _nullable(_hex), "ord": _nullable(_nonneg)})
+
 _RESULT = _obj(
     {
         "k": _const("result"), "case": _str, "label": _str, "status": _enum(RESULT_STATUSES), "ms": _num,
@@ -342,9 +345,11 @@ _RESULT = _obj(
         "ret_ptr": _nullable(_obj({"space": _enum(RET_PTR_SPACES), "rva": _nullable(_hex), "ord": _nullable(_nonneg)})),
         "ret_deref": _nullable(_bytes),
         "bufs": _map_of(_bytes),
-        "image_writes": _list_of(_obj({"rva": _hex, "old": _bytes, "new": _bytes},
-                                      {"ctx_rva": _hex, "ctx": _bytes})),
+        "image_writes": _list_of(_obj({"rva": _hex, "slots": _list_of(_SLOT)},
+                                      {"old": _bytes, "new": _bytes, "ctx_rva": _hex, "ctx": _bytes,
+                                       "len": _nonneg, "fnv_new": _hex})),
         "image_writes_total": _nonneg,
+        "reason": _str,
     },
 )
 
@@ -357,6 +362,8 @@ def validate_result(obj: Any) -> Errors:
         errs.append("result.exc: required when status is exception")
     if obj["status"] == "ok" and "rax" not in obj:
         errs.append("result.rax: required when status is ok")
+    if obj["status"] == "bad_case" and "reason" not in obj:
+        errs.append("result.reason: required when status is bad_case")
     writes = obj.get("image_writes", [])
     if len(writes) > MAX_RESULT_WRITES:
         errs.append(f"result.image_writes: at most {MAX_RESULT_WRITES} runs")
@@ -364,16 +371,33 @@ def validate_result(obj: Any) -> Errors:
         errs.append("result.image_writes_total: must count every run")
     for i, w in enumerate(writes):
         p = f"result.image_writes[{i}]"
-        if len(w["old"]) != len(w["new"]):
-            errs.append(f"{p}: old and new must be the same length")
-        elif not w["new"]:
-            if "ctx" in w or "ctx_rva" in w:
-                errs.append(f"{p}: bulk runs carry no ctx")
+        if "fnv_new" in w:
+            _check_result_bulk(w, p, errs)
+        elif not w.get("new") or len(w.get("old", "")) != len(w["new"]):
+            errs.append(f"{p}: old and new must be non-empty and the same length")
         elif "ctx" not in w or "ctx_rva" not in w:
             errs.append(f"{p}: ctx and ctx_rva are required")
         else:
             _check_ctx(w, p, errs)
+            _check_slots(w, p, errs)
     return errs
+
+
+def _check_result_bulk(w: dict, p: str, errs: Errors) -> None:
+    if w.get("len", 0) <= BULK_THRESHOLD:
+        errs.append(f"{p}.len: a bulk run needs len over {BULK_THRESHOLD}")
+    if w.get("old") or w.get("new"):
+        errs.append(f"{p}: bulk runs carry no old or new bytes")
+    if "ctx" in w or "ctx_rva" in w or w["slots"]:
+        errs.append(f"{p}: bulk runs carry no ctx and no slots")
+
+
+def _check_slots(w: dict, p: str, errs: Errors) -> None:
+    start = int(w["ctx_rva"], 16)
+    want = [hex(start + CTX_ALIGN * i) for i in range(len(w["ctx"]) // (2 * CTX_ALIGN))]
+    got = [s["off"] for s in w["slots"]]
+    if got != want:
+        errs.append(f"{p}.slots: off must step by {CTX_ALIGN} over every whole qword of ctx, got {got}")
 
 
 def validate_worker_line(obj: Any) -> Errors:
