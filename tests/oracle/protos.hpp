@@ -16,6 +16,9 @@ namespace oracle {
 struct Proto {
     std::string args;
     char ret = 'q';
+    // Bit k is set when arg k is a byte buffer that the table typed as a string (kind cstr, element uint8_t or
+    // unsigned char). The shim dumps such an arg up to its first NUL, so the bytes after it were never recorded.
+    uint32_t byte_string_args = 0;
 };
 
 class Protos {

@@ -37,6 +37,8 @@ constexpr OrdinalRule kRules[] = {
     {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
     {1361, 'v', nullptr},
     {1369, 'v', nullptr},
+    {2040, 0, "needs a prepared core, and PrepareGame cannot run here; the recorded eax holds a bool in AL and noise above it"},
+    {2042, 0, "takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks"},
 };
 
 // The class the call is judged by: the ordinal's rule, else the signature's, else '?' (no prototype).
@@ -200,6 +202,12 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
             p.blocked = "struct arg" + std::to_string(k) + " by hidden pointer (host ABI passes it by value)";
             return p;
         }
+        // A 64-bit int the table does not call a pointer may still be one the core reads through; it is passed as it is, and a fault near it is
+        // then the game memory the trace did not dump, not a crash of the core.
+        if (cls == 'q' && raw && pointer_like(v)) {
+            raw->mask |= 1u << k;
+            raw->value[static_cast<size_t>(k)] = v;
+        }
         if (cls == 0 || cls == 'f' || cls == 'd' || cls == 'i' || cls == 'h' || cls == 'b' || cls == 'q') continue;
         bool dumped = c.in.count(k) || c.out.count(k);
         if (cls == '?' && !dumped && !(k < 4 && pointer_like(v))) continue;
@@ -215,6 +223,13 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         }
     }
     if (!unresolved.empty()) p.blocked = "ptr " + unresolved + " (no dump, not a known handle)";
+    // A byte buffer the signature table calls a string was dumped up to its first NUL; the core may read past it.
+    for (int k = 0; proto && p.blocked.empty() && k < kArgSlots; ++k) {
+        auto dump = c.in.find(k);
+        if ((proto->byte_string_args >> k & 1u) && dump != c.in.end() && !dump->second.bytes.empty() &&
+            dump->second.bytes.back() == 0)
+            p.blocked = "arg" + std::to_string(k) + " is a byte buffer typed as a string; its dump stops at the first NUL";
+    }
     return p;
 }
 

@@ -6,6 +6,7 @@
 #include "replay.hpp"
 #include "runner.hpp"
 #include "trace.hpp"
+#include "value_bindings.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -158,6 +159,10 @@ void test_hook() {
     CHECK(ol_cr_bindings_get_fn(b, "other.fn.unit_probe") == nullptr);
     void *var = ol_cr_bindings_get_var(b, "game.var.unit_probe");
     CHECK(var != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(var) + 8), "game.var.unit_probe") == 0);
+    // Loader-host state the core reads is named core.<group>.<name>, not core.var.*: unbound, it is as absent.
+    void *flag = ol_cr_bindings_get_var(b, "core.flag.unit_probe");
+    CHECK(flag != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(flag)), "core.flag.unit_probe") == 0);
+    CHECK(ol_cr_bindings_get_var(b, "other.var.unit_probe") == nullptr);
     CHECK(sink.len == 0);
     sink.in_call = 1;
     CHECK(reinterpret_cast<uint64_t (*)()>(fn)() == 0);
@@ -168,6 +173,15 @@ void test_hook() {
     oracle::hook::note("game.var.unit_probe");
     sink.in_call = 0;
     CHECK(std::string(sink.names, sink.len) == "game.fn.unit_probe, game.slot.unit_probe, game.var.unit_probe");
+    // A guarded slot is retried against zeros once unguarded; arming again clears what the call stored there.
+    oracle::hook::arm();
+    CHECK(oracle::hook::unguard(reinterpret_cast<uintptr_t>(var) + 8));
+    CHECK(*static_cast<volatile int *>(var) == 0);
+    *static_cast<volatile int *>(var) = 5;
+    CHECK(!oracle::hook::unguard(0x1000));
+    oracle::hook::arm();
+    CHECK(oracle::hook::unguard(reinterpret_cast<uintptr_t>(var)));
+    CHECK(*static_cast<volatile int *>(var) == 0);
     ol_cr_bindings_destroy(b);
 }
 
@@ -489,7 +503,8 @@ void test_unreplayable_ordinal() {
     const Case cases[] = {{1047, "RSI"}, {1051, "RBP"}, {1052, "RDI"}, {1064, "register-forwarded"},
                           {1065, "register-forwarded"}, {1072, "register-forwarded"}, {1073, "register-derived"},
                           {1208, "writer via caller stack; return unused"},
-                          {1210, "stack frame"}, {1344, "RSI"}};
+                          {1210, "stack frame"}, {1344, "RSI"},
+                          {2040, "PrepareGame cannot run"}, {2042, "mapped image"}};
     ol_cr_export_table_t *t = ol_cr_export_table_create();
     for (const Case &c : cases)
         ol_cr_export_table_register(t, c.ord, "RegisterInput", reinterpret_cast<void (*)(void)>(&counts_runs));
@@ -505,6 +520,37 @@ void test_unreplayable_ordinal() {
     CHECK(g_gate_runs == 0);
     CHECK(e.step(plain_call(++seq, 1211, 0), nullptr).status == oracle::kUnimplemented);
     ol_cr_export_table_destroy(t);
+}
+
+// A uint8_t buffer the table calls a string is dumped up to its first NUL; a call that depends on the rest is not judged.
+void test_byte_string_arg() {
+    oracle::Protos t;
+    std::string why;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "9601":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},
+              "args":[{"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256}]},
+      "9602":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},
+              "args":[{"kind":"cstr","type":"const char *","const":true,"elem":1,"max":256}]}}})J";
+    CHECK(t.load_sigtable_text(table, &why));
+    CHECK(t.find(9601) && t.find(9601)->byte_string_args == 1u);
+    CHECK(t.find(9602) && t.find(9602)->byte_string_args == 0u);
+    ol_cr_export_table_t *tab = ol_cr_export_table_create();
+    ol_cr_export_table_register(tab, 9601, "ByteString", reinterpret_cast<void (*)(void)>(&counts_runs));
+    ol_cr_export_table_register(tab, 9602, "Text", reinterpret_cast<void (*)(void)>(&counts_runs));
+    oracle::Engine e(tab, {}, t);
+    auto call_with = [&](uint64_t seq, uint32_t ord, std::vector<uint8_t> bytes) {
+        oracle::Call c = plain_call(seq, ord, 0);
+        c.a[0] = 0x7000 + seq * 0x100;
+        c.in[0] = oracle::Dump{c.a[0], std::move(bytes)};
+        return c;
+    };
+    g_gate_runs = 0;
+    oracle::Outcome o = e.step(call_with(1, 9601, {0xac, 0x06, 0x00}), nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("stops at the first NUL") != std::string::npos);
+    CHECK(g_gate_runs == 0);
+    CHECK(e.step(call_with(2, 9601, {0xac, 0x06, 0x01}), nullptr).status != oracle::kUnreplayable);
+    CHECK(e.step(call_with(3, 9602, {'a', 'b', 0}), nullptr).status != oracle::kUnreplayable);
+    ol_cr_export_table_destroy(tab);
 }
 
 void test_malformed_registers() {
@@ -564,6 +610,8 @@ std::string read_all(const std::string &path) {
     return ss.str();
 }
 
+uint64_t reads_arg0(uint64_t p) { return *reinterpret_cast<volatile uint64_t *>(p + 8); }
+
 void test_runner_verdicts() {
     namespace fs = std::filesystem;
     fs::path dir = fs::temp_directory_path() / ("ol_oracle_run_" + std::to_string(::getpid()));
@@ -573,7 +621,12 @@ void test_runner_verdicts() {
     ol_cr_export_table_register(t, 9502, "AbortsWhenRun", reinterpret_cast<void (*)(void)>(&faults_when_run));
     ol_cr_export_table_register(t, 9503, "ReturnsOne", reinterpret_cast<void (*)(void)>(&dirty_one));
     ol_cr_export_table_register(t, 9504, "ReturnsZeroOutsideTheGroup", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 9505, "ReadsThroughAnIntArg", reinterpret_cast<void (*)(void)>(&reads_arg0));
     oracle::Protos protos;
+    std::string proto_error;
+    CHECK(protos.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{"9505":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+              "args":[{"kind":"int","size":8,"type":"uint64_t"}]}}})J", &proto_error));
     oracle::Engine e(t, {}, protos);
     e.set_registration_misses({{9501, "game.const.unit_a"}, {9502, "game.const.unit_a"}, {9503, "game.const.unit_a"}});
 
@@ -587,6 +640,9 @@ void test_runner_verdicts() {
     oracle::Call missing_export = plain_call(5, 9599, 0);
     trace.calls.push_back(missing_export);
     trace.calls.push_back(plain_call(6, 9504, 0));
+    oracle::Call int_ptr = plain_call(7, 9505, 0);
+    int_ptr.a[0] = 0x7f0000100000ULL;
+    trace.calls.push_back(int_ptr);
     for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
 
     oracle::RunOptions opt;
@@ -613,10 +669,95 @@ void test_runner_verdicts() {
     CHECK(line_of(6).find("\"status\":\"match\"") != std::string::npos);
     CHECK(line_of(6).find("registration_miss") == std::string::npos);
     CHECK(line_of(5).find("\"status\":\"unimplemented\"") != std::string::npos);
+    // An int arg that looks like a pointer and faults near it is game memory the trace did not dump, not a crash.
+    CHECK(line_of(7).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(7).find("ptr arg0 faulted") != std::string::npos);
     ol_cr_export_table_destroy(t);
     fs::remove_all(dir);
 }
 
+// An invented bindings table: only const and field values are read, and the fake game's own bindings win.
+void test_value_bindings() {
+    const char *toml = R"(# invented table for the unit test
+schema = "olp-bindings/1"
+
+[image]
+key = "unit-image"
+size_of_image = 0x1000
+
+[[binding]]
+name = "game.const.unit_vb_hex"
+kind = "const"
+value = 0x2A
+evidence_ref = "unit:ignored"
+
+[[binding]]
+name = "game.const.unit_vb_neg"
+kind = "const"
+value = -3 # comment
+
+[[binding]]
+name = "game.field.unit_vb_off"
+kind = "field"
+value = 1_6
+
+[[binding]]
+name = "game.fn.unit_vb_fn"
+kind = "fn"
+rva = 0x10
+
+[[binding]]
+name = "game.var.unit_vb_var"
+kind = "var"
+value = 7
+
+[[binding]]
+name = "game.const.unit_vb_wrongkind"
+kind = "field"
+value = 5
+
+[[binding]]
+name = "game.const.unit_vb_bad"
+kind = "const"
+value = "text"
+
+[[binding]]
+name = "game.const.act_count"
+kind = "const"
+value = 99
+
+[[stub]]
+name = "game.const.unit_vb_stub"
+policy = "off"
+value = 4
+)";
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    const intptr_t fake_acts = ol_cr_bindings_get_const(b, "game.const.act_count");
+    CHECK(fake_acts != 99);
+    std::istringstream in(toml);
+    oracle::ValueBindingStats st;
+    std::string err;
+    CHECK(oracle::apply_value_bindings(in, b, &st, &err));
+    CHECK(st.consts == 2 && st.fields == 1 && st.kept_fake == 1);
+    CHECK(st.ignored == 4);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_vb_hex") == 42);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_vb_neg") == -3);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_off") == 16);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.act_count") == fake_acts);
+    ol_cr_binding_kind_t kind;
+    ol_cr_binding_value_t value{};
+    CHECK(!ol_cr_bindings_get(b, "game.const.unit_vb_bad", &kind, &value));
+    CHECK(!ol_cr_bindings_get(b, "game.const.unit_vb_wrongkind", &kind, &value));
+    CHECK(!ol_cr_bindings_get(b, "game.const.unit_vb_stub", &kind, &value));
+    // Functions and variables stay unbound: the lookup hands out the miss-recording stand-in, never a table value.
+    CHECK(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(ol_cr_bindings_get_var(b, "game.var.unit_vb_var"))) !=
+          nullptr);
+    CHECK(!oracle::load_value_bindings("/nonexistent/dir/table.toml", b, &st, &err));
+    CHECK(!oracle::load_value_bindings("/some/where/evidence/table.toml", b, &st, &err) &&
+          err.find("evidence") != std::string::npos);
+    ol_cr_bindings_destroy(b);
+}
 } // namespace
 
 int main() {
@@ -627,6 +768,7 @@ int main() {
     test_hook();
     test_hook_values();
     test_registration_misses();
+    test_value_bindings();
     test_forward();
     test_float_slot();
     test_fake_data();
@@ -634,6 +776,7 @@ int main() {
     test_exact_unless_pointer();
     test_unreplayable_ordinal();
     test_malformed_registers();
+    test_byte_string_arg();
     test_runner_verdicts();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;

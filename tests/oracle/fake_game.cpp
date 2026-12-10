@@ -51,8 +51,6 @@ constexpr char kMissingText[] = "game.var.missing_text";
 constexpr char kLoadStringTableSet[] = "game.fn.LoadNamespacedStringTableSet.original";
 constexpr char kStringSetMain[] = "game.var.string_set_main";
 constexpr char kStringSetAlt[] = "game.var.string_set_alt";
-constexpr char kStringSetCount[] = "game.fn.string_set_count";
-constexpr char kStringSetEntry[] = "game.fn.string_set_entry";
 constexpr char kGetLevelRecord[] = "game.fn.get_level_record";
 constexpr char kClientSession[] = "game.var.client_session";
 constexpr char kDevlog[] = "core.fn.devlog";
@@ -105,7 +103,6 @@ struct FakeTextSystem {
 
 FakeFtFace g_faces[kBuiltinFonts];
 FakeFontSlot g_font_slots[kBuiltinFonts];
-void *g_builtin_font_table[kBuiltinFonts];
 const char *g_builtin_font_paths[kBuiltinFonts];
 FakeTextSystem g_text_system;
 
@@ -135,40 +132,39 @@ int fake_get_language() {
 
 const char *g_missing_text = "[fake missing text]";
 
-// A synthetic string table per set (main and alt) that the original-loader stand-in reports as loaded.
+// A synthetic string set per game set (main and alt); the original-loader stand-in reports it as loaded. The core reads
+// it as the game's chained hash set: a bucket array of singly linked nodes, each with a key view, an id and a text view.
+// The layout is the fake's own, and every offset bound below wins over a bindings file.
 constexpr int32_t kFakeStrings = 16;
+constexpr size_t kFakeBuckets = 4;
 constexpr uint32_t kFakeStringIdBase[2] = {1, 101};
 
-struct FakeStringEntry {
-    const char *key = nullptr;
-    const char *text = nullptr;
-    uint32_t id = 0;
+struct FakeStrView {
+    const char *data = nullptr;
+    size_t length = 0;
+};
+
+struct FakeStrNode {
+    FakeStrNode *next = nullptr;
+    FakeStrView key;
+    uint16_t id = 0;
+    FakeStrView text;
 };
 
 struct FakeStringSet {
-    int32_t count = 0;
-    FakeStringEntry *entries = nullptr;
+    uint64_t bucket_count = 0;
+    FakeStrNode **buckets = nullptr;
 };
 
 char g_string_keys[2][kFakeStrings][32];
 char g_string_texts[2][kFakeStrings][32];
-FakeStringEntry g_string_entries[2][kFakeStrings];
+FakeStrNode g_string_nodes[2][kFakeStrings];
+FakeStrNode *g_string_buckets[2][kFakeBuckets];
 FakeStringSet g_string_sets[2];
 
 bool fake_load_string_table_set(uint8_t) {
     used(kLoadStringTableSet);
     return true;
-}
-
-int32_t fake_string_set_count(void *set) {
-    used(kStringSetCount);
-    return static_cast<FakeStringSet *>(set)->count;
-}
-
-void *fake_string_set_entry(void *set, int32_t i) {
-    used(kStringSetEntry);
-    auto *s = static_cast<FakeStringSet *>(set);
-    return i >= 0 && i < s->count ? &s->entries[i] : nullptr;
 }
 
 // Level records: synthetic layout and acts (40 levels per act), not the game's table.
@@ -307,10 +303,11 @@ void install_fonts(ol_cr_bindings_t *b) {
     for (size_t i = 0; i < kBuiltinFonts; ++i) {
         g_faces[i].size = &g_faces[i].size_storage;
         g_font_slots[i].face = &g_faces[i];
-        g_builtin_font_table[i] = &g_font_slots[i];
         g_builtin_font_paths[i] = "fake/font.ttf";
     }
-    ol_cr_bindings_set_var(b, kBuiltinFontTable, g_builtin_font_table);
+    // The core reads the table as an inline array of slots spaced by the stride, not as an array of pointers.
+    ol_cr_bindings_set_var(b, kBuiltinFontTable, g_font_slots);
+    ol_cr_bindings_set_const(b, "game.const.font_slot_stride", offset(sizeof(FakeFontSlot)));
     ol_cr_bindings_set_var(b, kBuiltinFontPaths, g_builtin_font_paths);
     ol_cr_bindings_set_field(b, "game.field.font_slot.face", offset(offsetof(FakeFontSlot, face)));
     ol_cr_bindings_set_field(b, "game.field.font_slot.size", offset(offsetof(FakeFontSlot, size)));
@@ -327,24 +324,33 @@ void install_fonts(ol_cr_bindings_t *b) {
 void install_strings(ol_cr_bindings_t *b) {
     for (size_t set = 0; set < 2; ++set) {
         for (int32_t i = 0; i < kFakeStrings; ++i) {
-            char *key = g_string_keys[set][i];
-            char *text = g_string_texts[set][i];
-            std::snprintf(key, sizeof g_string_keys[set][i], "Fake%sKey%d", set ? "Alt" : "", i);
-            std::snprintf(text, sizeof g_string_texts[set][i], "fake %s text %d", set ? "alt" : "main", i);
-            g_string_entries[set][i] = {key, text, kFakeStringIdBase[set] + static_cast<uint32_t>(i)};
+            char *text_buf = g_string_texts[set][i];
+            char *name_buf = g_string_keys[set][i];
+            std::snprintf(name_buf, sizeof g_string_keys[set][i], "Fake%sKey%d", set ? "Alt" : "", i);
+            std::snprintf(text_buf, sizeof g_string_texts[set][i], "fake %s text %d", set ? "alt" : "main", i);
+            FakeStrNode &item = g_string_nodes[set][i];
+            item.key = {name_buf, std::strlen(name_buf)};
+            item.text = {text_buf, std::strlen(text_buf)};
+            item.id = static_cast<uint16_t>(kFakeStringIdBase[set] + static_cast<uint32_t>(i));
+            FakeStrNode *&head = g_string_buckets[set][static_cast<size_t>(i) % kFakeBuckets];
+            item.next = head;
+            head = &item;
         }
-        g_string_sets[set] = {kFakeStrings, g_string_entries[set]};
+        g_string_sets[set] = {kFakeBuckets, g_string_buckets[set]};
     }
     ol_cr_bindings_set_fn(b, kGetLanguage, as_fn(&fake_get_language));
     ol_cr_bindings_set_var(b, kMissingText, &g_missing_text);
     ol_cr_bindings_set_fn(b, kLoadStringTableSet, as_fn(&fake_load_string_table_set));
     ol_cr_bindings_set_var(b, kStringSetMain, &g_string_sets[0]);
     ol_cr_bindings_set_var(b, kStringSetAlt, &g_string_sets[1]);
-    ol_cr_bindings_set_fn(b, kStringSetCount, as_fn(&fake_string_set_count));
-    ol_cr_bindings_set_fn(b, kStringSetEntry, as_fn(&fake_string_set_entry));
-    ol_cr_bindings_set_field(b, "game.field.string_set_entry.key", offset(offsetof(FakeStringEntry, key)));
-    ol_cr_bindings_set_field(b, "game.field.string_set_entry.text", offset(offsetof(FakeStringEntry, text)));
-    ol_cr_bindings_set_field(b, "game.field.string_set_entry.id", offset(offsetof(FakeStringEntry, id)));
+    ol_cr_bindings_set_field(b, "game.field.string_set.bucket_count", offset(offsetof(FakeStringSet, bucket_count)));
+    ol_cr_bindings_set_field(b, "game.field.string_set.buckets", offset(offsetof(FakeStringSet, buckets)));
+    ol_cr_bindings_set_field(b, "game.field.string_set_node.next", offset(offsetof(FakeStrNode, next)));
+    ol_cr_bindings_set_field(b, "game.field.string_set_node.key", offset(offsetof(FakeStrNode, key)));
+    ol_cr_bindings_set_field(b, "game.field.string_set_node.id", offset(offsetof(FakeStrNode, id)));
+    ol_cr_bindings_set_field(b, "game.field.string_set_node.text", offset(offsetof(FakeStrNode, text)));
+    ol_cr_bindings_set_field(b, "game.field.str_view.data", offset(offsetof(FakeStrView, data)));
+    ol_cr_bindings_set_field(b, "game.field.str_view.length", offset(offsetof(FakeStrView, length)));
 }
 
 void install_levels(ol_cr_bindings_t *b) {

@@ -78,6 +78,11 @@ bool game_value(const char *name) {
 
 bool game_var(const char *name) { return name && (starts_with(name, "game.var.") || starts_with(name, "core.var.")); }
 
+// A name looked up as a variable. The loader-host state the core reads (core.flag.*, core.config.*, core.plugin_host_value
+// and the like) is not named core.var.*, but an unbound one is as absent as an unbound game.var.*: the core tests the
+// pointer and falls back to a default, which would pass for the host's answer.
+bool var_lookup(const char *name) { return game_var(name) || (name && starts_with(name, "core.")); }
+
 void (*fn_stand_in(const char *name))(void) {
     size_t i = fn_names().get(name);
     note(name);
@@ -101,7 +106,17 @@ bool install() {
 }
 
 void arm() {
-    if (g_vars) mprotect(g_vars, kVarSlots * kVarSlotSize, PROT_NONE);
+    if (!g_vars) return;
+    // Zero every slot again, so a call reads the same nothing whatever an earlier call stored there, then fault on any access.
+    madvise(g_vars, kVarSlots * kVarSlotSize, MADV_DONTNEED);
+    mprotect(g_vars, kVarSlots * kVarSlotSize, PROT_NONE);
+}
+
+bool unguard(uint64_t addr) {
+    uint64_t base = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_vars));
+    if (!g_vars || addr < base || addr >= base + kVarSlots * kVarSlotSize) return false;
+    const uint64_t slot = base + (addr - base) / kVarSlotSize * kVarSlotSize;
+    return mprotect(reinterpret_cast<void *>(static_cast<uintptr_t>(slot)), kVarSlotSize, PROT_READ | PROT_WRITE) == 0;
 }
 
 void set_sink(Sink *sink) { g_sink = sink; }
@@ -161,6 +176,7 @@ using oracle::hook::fn_stand_in;
 using oracle::hook::game_fn;
 using oracle::hook::game_value;
 using oracle::hook::game_var;
+using oracle::hook::var_lookup;
 using oracle::hook::var_stand_in;
 
 extern "C" {
@@ -185,7 +201,7 @@ void *__wrap_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name)
     oracle::hook::g_active = true;
     void *p = __real_ol_cr_bindings_get_var(b, name);
     if (p) oracle::fake_game_note_lookup(name);
-    if (p || !game_var(name)) return p;
+    if (p || !var_lookup(name)) return p;
     return var_stand_in(name);
 }
 

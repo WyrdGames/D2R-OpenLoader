@@ -1,0 +1,21 @@
+# Invented bindings table for the replay's tests: the layout of a private table, none of its values.
+schema = "olp-bindings/1"
+
+[image]
+key = "invented"
+
+[[binding]]
+name = "game.field.console.lines.data"
+kind = "field"
+value = 0x10
+evidence_ref = "invented"
+
+[[binding]]
+name = "game.fn.invented_fn"
+kind = "fn"
+rva = 0x1000
+
+[[binding]]
+name = "game.const.invented_const"
+kind = "const"
+value = 7

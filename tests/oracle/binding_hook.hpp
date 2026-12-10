@@ -17,8 +17,13 @@ struct Sink {
 // Reserves the guard region that stands in for unbound game.var.* and core.var.* bindings; call before the core registers.
 bool install();
 
-// Makes the guard region fault, so a read through an unbound game.var.* is caught; call in each worker.
+// Zeroes the guard region and makes it fault, so a read through an unbound game.var.* is caught; call in each worker
+// and before each call.
 void arm();
+
+// Makes the slot holding addr readable and writable (async-signal-safe), so the faulting access can be retried and
+// reads the slot's zeros. False when addr is outside the guard region.
+bool unguard(uint64_t addr);
 
 void set_sink(Sink *sink);
 

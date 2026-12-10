@@ -32,9 +32,20 @@ Shared *g_sh = nullptr;
 constexpr size_t kAltStack = 256 * 1024;
 
 void on_fault(int sig, siginfo_t *info, void *) {
-    g_sh->fault_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info->si_addr));
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info->si_addr));
+    // A read or write through an unbound variable names the binding, then retries against the slot's zeros: the call
+    // carries on and is judged needs_game, instead of the worker dying and the batch running again from its start.
+    if (const char *name = hook::var_for_address(addr)) {
+        hook::note(name);
+        if (hook::unguard(addr)) return;
+    }
+    g_sh->fault_addr = addr;
     g_sh->fault_sig = sig;
-    hook::note(hook::var_for_address(g_sh->fault_addr));
+    // Not ours to retry: the access faults again under the default action and ends the worker.
+    struct sigaction dfl {};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, nullptr);
 }
 
 void on_retire(int) { _exit(0); }
@@ -54,7 +65,7 @@ void install_fault_handlers() {
     sigaltstack(&ss, nullptr);
     struct sigaction sa {};
     sa.sa_sigaction = &on_fault;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, nullptr);
     sigaction(SIGBUS, &sa, nullptr);
@@ -152,6 +163,7 @@ struct Chain {
             g_sh->cur = static_cast<int64_t>(i);
             g_sh->fault_sig = 0;
             g_sh->raw = RawPointers{};
+            hook::arm();
             dprintf(STDERR_FILENO, "== seq %llu ord %u\n", static_cast<unsigned long long>(trace.calls[i].seq),
                     trace.calls[i].ord);
             g_sh->sink.len = 0;

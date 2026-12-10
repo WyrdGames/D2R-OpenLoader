@@ -7,11 +7,18 @@ per-phase gap report. Linux only.
 
 ```sh
 ol_oracle_replay --trace RUN_DIR_OR_TRACE_JSONL [--out DIR] [--batch N] [--timeout SECONDS]
-                 [--sigtable FILE | --no-sigtable]
+                 [--sigtable FILE | --no-sigtable] [--bindings FILE]
 ol_oracle_replay --from-env ORACLE_TRACE   # exits 77 (skip) when the variable is unset or the path is missing
 ```
 
 A run directory that holds no `trace.jsonl` (an empty or not yet recorded directory) also exits 77.
+
+`--bindings FILE` (else `$ORACLE_BINDINGS`) names a private bindings table in the `olp-bindings/1` layout. Only its
+`game.const.*` and `game.field.*` values are read: each `[[binding]]` table's `name`, `kind` and `value` keys, nothing
+else. Function and variable entries, addresses, evidence references and stubs are skipped unread, and a path with an
+`evidence` component is refused. A name the fake game already binds keeps the fake's value, because the fake lays out
+its own structs. The file is the caller's and never part of the repository; without the flag the replay behaves as
+before. The run summary says how many constants and fields were bound.
 
 `--out` defaults to `<run dir>/replay`, so results of a real recording stay next to it, outside the
 repository. Compressed traces are refused: run `zstd -d` first (the repository has no zstd dependency).
@@ -65,10 +72,10 @@ header marks `exec:false` are never listed as never called.
 - **Fake game**: `fake_game.cpp` binds, before the core registers:
   - an allocator, the debug and frame-advance flags, a command line and a bit reader;
   - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
-    table with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
+    table (an inline array of slots, bound with its own stride) with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
     a text system with no font map, `get_language` (always 0: no export returns the recorded language),
     a `missing_text` string, the original string-table loader with a 16-entry synthetic table per set
-    (`string_set_main`/`alt`, `string_set_count`/`entry`), 256 level records (40 levels per act, 5 acts), a
+    (`string_set_main`/`alt`, as a chained hash set the way the core reads it), 256 level records (40 levels per act, 5 acts), a
     client session that is in no game, `core.fn.devlog` (off), empty debug queues and no key down for the
     console frame, and a `query_1135` that always succeeds. A tagged function reports itself when called and
     a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
@@ -85,7 +92,8 @@ header marks `exec:false` are never listed as never called.
 - **Binding misses**: the harness links with `-Wl,--wrap` around `ol_cr_bindings_get_fn`,
   `ol_cr_bindings_get_var` and `ol_cr_bindings_get` (`binding_hook.cpp`). A lookup of an unbound
   `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
-  returns 0; an unbound `game.var.*` or `core.var.*` gets a per-name slot in a guard region that is readable
+  returns 0; an unbound `game.var.*` or `core.var.*`, or any other `core.*` name looked up as a variable (the loader-host flags, config and
+  state the core reads, such as `core.flag.*`), gets a per-name slot in a guard region that is readable
   while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
   name. Groups that cache bindings at registration are therefore still caught at call time. An unbound
   `game.field.*` or `game.const.*` (or one bound as another kind) is recorded when the core looks it up during a
@@ -126,8 +134,15 @@ header marks `exec:false` are never listed as never called.
   hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
   1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
   reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
-  inputs the spec does not name. 1106 and 1342 are register-adapter stubs too, but their sections give
+  inputs the spec does not name. 2042 (PrepareGame) takes the game's mapped image and needs the host's static TLS
+  block, which the fake game lacks, and 2040 (InitializeGame) needs a prepared core; its recorded return is a bool in AL
+  with noise above it. 1106 and 1342 are register-adapter stubs too, but their sections give
   them ordinary arguments, so they are replayed.
+- **Byte buffers typed as strings**: the signature table calls a `const uint8_t *` packet a string, and the shim dumps a
+  string up to its first NUL. A call whose such argument's dump ends in NUL is `unreplayable` (`stops at the first NUL`):
+  the core may read the bytes after it, which were never recorded.
+- **Integer args that look like pointers**: a 64-bit integer argument that is a plausible pointer is passed as it is. A fault
+  near it is `unreplayable` (game memory the trace did not dump), not a `crash`.
 - **Known signatures**: the same table fixes the signature of 118, `(void*, float, int32_t)` returning nothing, because
   its passthrough slot takes a float. The call is packed with that signature whatever the trace's table says, and
   a table that disagrees makes the call `unreplayable` with a `prototype mismatch` detail.
