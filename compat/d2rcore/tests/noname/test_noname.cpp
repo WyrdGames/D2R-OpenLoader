@@ -1786,6 +1786,8 @@ struct FakeContainer {
     int removals = 0;
     int passes_to_finish_all = -1;
     void (*on_cancel)(FakeContainer&, FakeTask&) = nullptr;
+    void (*in_gap)(FakeContainer&) = nullptr;   /* runs after an empty snapshot has dropped the lock */
+    bool closed = false;
     std::mutex mutex;
 };
 
@@ -1796,19 +1798,38 @@ static FakeContainer& as_container(void* p) { return *static_cast<FakeContainer*
 
 static uint32_t fake_snapshot(void* c, void** out, uint32_t capacity) {
     FakeContainer& fc = as_container(c);
-    std::lock_guard<std::mutex> lock(fc.mutex);
-    ++fc.snapshots;
-    for (FakeTask* t : fc.items)
-        if (t->finish_after_snapshots >= 0 && fc.snapshots > t->finish_after_snapshots) t->finished = true;
     uint32_t n = 0;
-    for (FakeTask* t : fc.items) {
-        if (n < capacity) {
-            ++t->refs;
-            out[n] = t;
+    {
+        std::lock_guard<std::mutex> lock(fc.mutex);
+        ++fc.snapshots;
+        for (FakeTask* t : fc.items)
+            if (t->finish_after_snapshots >= 0 && fc.snapshots > t->finish_after_snapshots) t->finished = true;
+        for (FakeTask* t : fc.items) {
+            if (n < capacity) {
+                ++t->refs;
+                out[n] = t;
+            }
+            ++n;
         }
-        ++n;
     }
+    if (n == 0 && fc.in_gap) fc.in_gap(fc);
     return n;
+}
+
+/* Registration is refused once the container has been closed. */
+static bool fake_register(FakeContainer& fc, FakeTask& task) {
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    if (fc.closed) return false;
+    fc.items.push_back(&task);
+    return true;
+}
+
+static bool fake_close_if_empty(void* c) {
+    FakeContainer& fc = as_container(c);
+    std::lock_guard<std::mutex> lock(fc.mutex);
+    if (!fc.items.empty()) return false;
+    fc.closed = true;
+    return true;
 }
 
 static void fake_remove(void* c, void* item) {
@@ -1847,6 +1868,7 @@ static ol::cr::Bindings make_task_bindings() {
     ol::cr::Bindings b = make_bindings();
     b.set_fn("core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(&fake_snapshot));
     b.set_fn("core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove));
+    b.set_fn("core.fn.task_container_close_if_empty", reinterpret_cast<void(*)(void)>(&fake_close_if_empty));
     b.set_fn("core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim));
     b.set_fn("core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel));
     b.set_fn("core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished));
@@ -1956,6 +1978,92 @@ static void test_Q3_1361_registered_during_drain() {
     CR_CHECK(fc.items.empty());
     CR_CHECK_EQ(fc.removals, 3);
     g_container = nullptr;
+}
+
+static FakeTask g_gap_task;
+
+static void register_in_gap(FakeContainer& fc) {
+    g_gap_task = FakeTask{};
+    CR_CHECK(fake_register(fc, g_gap_task));
+    fc.in_gap = nullptr;
+}
+
+static void test_Q3_1361_registered_in_final_gap() {
+    std::fprintf(stderr, "Q3-1361: an item registered after the empty snapshot is drained, not left live\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 0);
+    fc.in_gap = &register_in_gap;
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(g_gap_task.cancels, 1);
+    CR_CHECK_EQ(g_gap_task.refs, 0);
+    CR_CHECK_EQ(fc.removals, 1);
+    CR_CHECK(fc.closed);
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_closed_on_return() {
+    std::fprintf(stderr, "Q3-1361: registration is refused once the drain has returned\n");
+    reset_state();
+    ol::cr::Bindings bind = make_task_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<DrainExport>(1361);
+
+    FakeContainer fc;
+    g_container = &fc;
+    fill_container(fc, 3);
+    fn(&fc);
+    CR_CHECK(fc.items.empty());
+    CR_CHECK(fc.closed);
+    FakeTask late;
+    CR_CHECK(!fake_register(fc, late));
+    CR_CHECK(fc.items.empty());
+    g_container = nullptr;
+}
+
+static void test_Q3_1361_each_binding_required() {
+    std::fprintf(stderr, "Q3-1361: each task binding is required; unbound means no container access\n");
+    struct Slot { const char* name; void (*fn)(void); };
+    const Slot slots[] = {
+        {"core.fn.task_container_snapshot", reinterpret_cast<void(*)(void)>(&fake_snapshot)},
+        {"core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove)},
+        {"core.fn.task_container_close_if_empty", reinterpret_cast<void(*)(void)>(&fake_close_if_empty)},
+        {"core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim)},
+        {"core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel)},
+        {"core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished)},
+        {"core.fn.task_item_release", reinterpret_cast<void(*)(void)>(&fake_release)},
+    };
+    for (const Slot& missing : slots) {
+        reset_state();
+        g_log_levels.clear();
+        g_log_text.clear();
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        for (const Slot& slot : slots)
+            if (&slot != &missing) bind.set_fn(slot.name, slot.fn);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<DrainExport>(1361);
+        FakeContainer fc;
+        g_container = &fc;
+        fill_container(fc, 2);
+        g_fatal_error_calls = 0;
+        fn(&fc);
+        CR_CHECK_EQ(g_fatal_error_calls, 0);
+        CR_CHECK_EQ(fc.snapshots, 0);
+        CR_CHECK_EQ(fc.items.size(), size_t{2});
+        CR_CHECK(!fc.closed);
+        CR_CHECK(g_log_text.find(std::string("CancelDrainTaskContainer: ") + missing.name + " is unbound") != std::string::npos);
+        g_container = nullptr;
+    }
 }
 
 static std::thread g_finisher;
@@ -2132,6 +2240,10 @@ static void test_Q3_1361_full_pointer() {
         return 0;
     }));
     bind.set_fn("core.fn.task_container_remove", reinterpret_cast<void(*)(void)>(&fake_remove));
+    bind.set_fn("core.fn.task_container_close_if_empty", reinterpret_cast<void(*)(void)>(+[](void* c) -> bool {
+        CR_CHECK(seen == c);
+        return true;
+    }));
     bind.set_fn("core.fn.task_item_claim_cancel", reinterpret_cast<void(*)(void)>(&fake_claim));
     bind.set_fn("core.fn.task_item_cancel", reinterpret_cast<void(*)(void)>(&fake_cancel));
     bind.set_fn("core.fn.task_item_finished", reinterpret_cast<void(*)(void)>(&fake_finished));
@@ -3146,6 +3258,9 @@ int main() {
     test_Q3_1361_drain();
     test_Q3_1361_states();
     test_Q3_1361_registered_during_drain();
+    test_Q3_1361_registered_in_final_gap();
+    test_Q3_1361_closed_on_return();
+    test_Q3_1361_each_binding_required();
     test_Q3_1361_async_completion();
     test_Q3_1361_thread_mark();
     test_Q3_1361_nested();

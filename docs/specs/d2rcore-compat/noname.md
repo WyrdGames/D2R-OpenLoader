@@ -1099,13 +1099,14 @@ void cancel_drain_task_container(void* container)
 the address of a member of the owning object. 1361 replaces a whole game function that runs only on
 teardown paths, each followed by the destruction of the container's lock or members.
 
-The container's layout belongs to the host. 1361 works through six host functions (`core.fn.*`), each of
+The container's layout belongs to the host. 1361 works through seven host functions (`core.fn.*`), each of
 which takes the container's lock itself where it needs it. 1361 never holds a container lock while it calls
 an item:
 
 | Binding | Contract |
 |-|-|
 | `task_container_snapshot(container, items, capacity) -> total` | Under the lock, store up to `capacity` live items, each with its reference count raised, and return the total number of entries. |
+| `task_container_close_if_empty(container) -> bool` | In one lock hold: when the container has no entries, close it so every later registration is refused, and return true; otherwise leave it open and return false. |
 | `task_item_claim_cancel(item) -> bool` | Atomically set the item's "cancel requested" state; true only when the item was neither finished nor already cancelled. |
 | `task_item_cancel(item)` | The item's cancel virtual method. |
 | `task_item_finished(item) -> bool` | Whether the item has completed. |
@@ -1114,16 +1115,16 @@ an item:
 
 Algorithm:
 1. Mark the calling thread as draining `container` (§14.2).
-2. Take a snapshot. If it reports no entries, restore the mark and return.
+2. Take a snapshot. If it reports no entries, call `close_if_empty`. When that returns true, restore the mark and return; when it returns false, an item was registered after the snapshot, so continue with step 4.
 3. For each item held: when `claim_cancel` succeeds, call `cancel` (so every item is cancelled exactly once);
    when `finished` reports true, call `remove`; then release the item. An exception from an item call is
    caught and the item counts as still running.
 4. Take the next snapshot. Items registered during the drain are found by it and handled the same way. The
    snapshot buffer grows when the container holds more entries than it. After a pass that leaves an item
    running, wait 1 ms first. The wait is not observable to the game.
-5. Return only when a snapshot reports no entries.
+5. Return only when a snapshot reports no entries and `close_if_empty` has closed the container. The snapshot's lock is dropped before it returns, so the emptiness that counts is the one `close_if_empty` confirms under its own lock hold; nothing can be registered between that check and the closing, and nothing is live in the container when 1361 returns.
 
-If any of the six functions is unbound, 1361 logs `CancelDrainTaskContainer: <name> is unbound` at ERROR and
+If any of the seven functions is unbound, 1361 logs `CancelDrainTaskContainer: <name> is unbound` at ERROR and
 returns without touching the container. It never raises a fatal error.
 
 ### 14.2 The draining mark (shared by 1361 and 1362)
@@ -1249,7 +1250,7 @@ These are pure compute functions with no side effects beyond their output parame
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
@@ -1542,10 +1543,11 @@ fields are unbound.
 - An empty container: one snapshot, no item calls, no log line.
 - An item that is already finished is removed without a cancel. An item whose cancel was already requested is not cancelled again and is waited for. A running item that finishes only after several snapshots is cancelled once and 1361 returns after it finishes.
 - An item registered from inside a cancel call is cancelled and removed by the same drain.
+- An item registered after an empty snapshot has dropped its lock, before `close_if_empty` runs, is cancelled and removed by the same drain. When 1361 returns the container is closed, empty, and refuses a later registration.
 - An item that finishes on another thread 30 ms after its cancel: 1361 returns only after it has finished.
 - Inside a cancel call, `ol_cr_noname_thread_is_draining` is true for the container, false for another container and false on another thread; it is false before and after. A nested drain of a second container sees both marks and restores the first on exit.
 - An item whose cancel throws once is retried until it finishes. No `fatal_error` call in any case.
-- All six task functions unbound → one ERROR line naming the first missing one; `fn(&x)` and `fn(nullptr)` return.
+- Each of the seven task functions unbound in turn → one ERROR line naming it, no snapshot taken, no item touched; `fn(&x)` and `fn(nullptr)` return.
 - A container pointer with 64 significant bits reaches `task_container_snapshot` unchanged.
 
 #### V15-Q4: Floor-item label limit (ordinal 217)

@@ -228,6 +228,7 @@ struct NonameBindings {
     /* Game task container operations behind ordinal 1361 */
     uint32_t (*task_container_snapshot)(void*, void**, uint32_t);
     void (*task_container_remove)(void*, void*);
+    bool (*task_container_close_if_empty)(void*);
     bool (*task_item_claim_cancel)(void*);
     void (*task_item_cancel)(void*);
     bool (*task_item_finished)(void*);
@@ -1633,6 +1634,7 @@ private:
 static const char* missing_task_binding() {
     if (!g_nb.task_container_snapshot) return "core.fn.task_container_snapshot";
     if (!g_nb.task_container_remove) return "core.fn.task_container_remove";
+    if (!g_nb.task_container_close_if_empty) return "core.fn.task_container_close_if_empty";
     if (!g_nb.task_item_claim_cancel) return "core.fn.task_item_claim_cancel";
     if (!g_nb.task_item_cancel) return "core.fn.task_item_cancel";
     if (!g_nb.task_item_finished) return "core.fn.task_item_finished";
@@ -1645,7 +1647,10 @@ enum class DrainPass { Empty, Progress, Running };
 /* One snapshot-cancel-remove pass; never holds the container lock across an item call. */
 static DrainPass drain_pass(void* container, std::vector<void*>& items) {
     const uint32_t total = g_nb.task_container_snapshot(container, items.data(), static_cast<uint32_t>(items.size()));
-    if (total == 0) return DrainPass::Empty;
+    if (total == 0) {
+        /* The emptiness check and the closing of registration share one lock hold; a later registration restarts the drain. */
+        return g_nb.task_container_close_if_empty(container) ? DrainPass::Empty : DrainPass::Progress;
+    }
     const size_t held = total < items.size() ? total : items.size();
     bool running = false;
     for (size_t i = 0; i < held; ++i) {
@@ -2041,6 +2046,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* Game task container operations */
     g_nb.task_container_snapshot = get_slot<decltype(g_nb.task_container_snapshot)>(bindings, "core.fn.task_container_snapshot");
     g_nb.task_container_remove = get_slot<decltype(g_nb.task_container_remove)>(bindings, "core.fn.task_container_remove");
+    g_nb.task_container_close_if_empty = get_slot<decltype(g_nb.task_container_close_if_empty)>(bindings, "core.fn.task_container_close_if_empty");
     g_nb.task_item_claim_cancel = get_slot<decltype(g_nb.task_item_claim_cancel)>(bindings, "core.fn.task_item_claim_cancel");
     g_nb.task_item_cancel = get_slot<decltype(g_nb.task_item_cancel)>(bindings, "core.fn.task_item_cancel");
     g_nb.task_item_finished = get_slot<decltype(g_nb.task_item_finished)>(bindings, "core.fn.task_item_finished");
