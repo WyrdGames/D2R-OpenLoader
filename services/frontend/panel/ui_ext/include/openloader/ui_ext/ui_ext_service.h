@@ -178,7 +178,8 @@ public:
     // bindCore answers; a refused backend leaves the one bound before in place.
     // beforeBind runs once that one is gone and before the replacement serves
     // calls, so the replacement's UI thread (SetUiThread) is set there: the old
-    // backend is torn down under its own.
+    // backend is torn down under its own. The event mask for the listeners and
+    // hover providers already registered is posted there when Bind is not on it.
     ol_result Bind(const ol_ui_ext_backend* backend, void* userData,
                    const std::function<void()>& beforeBind = {}) noexcept;
     void Unbind() noexcept;

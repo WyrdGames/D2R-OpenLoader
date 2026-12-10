@@ -2364,6 +2364,42 @@ void test_rebind_refused_keeps_backend() {
     CHECK(g_host.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, g_host.core) == OL_OK);
 }
 
+// A rebind from another thread tells the new backend about the registered listeners on its UI thread.
+std::vector<std::thread::id> g_maskThreads;
+
+void test_rebind_sends_mask_on_ui_thread() {
+    g_host = FakeHost {};
+    g_maskThreads.clear();
+    ol_ui_ext_backend backend = fullBackend();
+    backend.setWidgetEventMask = [](uint32_t, int32_t, void*) OL_NOEXCEPT -> int32_t {
+        g_maskThreads.push_back(std::this_thread::get_id());
+        return OL_OK;
+    };
+    // With this slot the old backend's teardown off the UI thread posts nothing there.
+    backend.discardSessionUi = [](void*) OL_NOEXCEPT -> int32_t { return OL_OK; };
+    std::vector<std::function<void()>> tasks;
+    const auto post = [&](std::function<void()> task) { tasks.push_back(std::move(task)); };
+    const std::thread::id ui = std::this_thread::get_id();
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(ui, post);
+    ListenerProbe probe;
+    ol_uix_widget_listener_desc d {};
+    d.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+    d.eventMask = OL_WIDGET_EV_ALL;
+    d.callback = [](const ol_uix_widget_event*, void*) OL_NOEXCEPT {};
+    d.userData = &probe;
+    ol_widget_listener listener {};
+    CHECK(service.AddWidgetListener(kPluginA, &d, &listener) == OL_OK);
+    CHECK(g_maskThreads.size() == 1 && tasks.empty());
+
+    g_maskThreads.clear();
+    std::thread([&] { CHECK(service.Bind(&backend, nullptr, [&] { service.SetUiThread(ui, post); }) == OL_OK); }).join();
+    CHECK(g_maskThreads.empty() && tasks.size() == 1);
+    for (auto& task : tasks) task();
+    CHECK(g_maskThreads == std::vector<std::thread::id> {ui});
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2410,6 +2446,7 @@ const Case kCases[] = {
     {"teardown_ui_thread_gone", test_teardown_ui_thread_gone},
     {"rebind_drops_queued_patch", test_rebind_drops_queued_patch},
     {"rebind_refused_keeps_backend", test_rebind_refused_keeps_backend},
+    {"rebind_sends_mask_on_ui_thread", test_rebind_sends_mask_on_ui_thread},
     {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };

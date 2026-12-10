@@ -426,7 +426,12 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
         sentMask_ = 0;
         sentHover_ = 0;
     }
-    RefreshEventMask();
+    // Registered listeners and providers: the new backend hears of them on its UI thread.
+    if (OnUiThread()) {
+        RefreshEventMask();
+    } else {
+        PostToUi([](UiExtService& service) { service.RefreshEventMask(); });
+    }
     return OL_OK;
 }
 
