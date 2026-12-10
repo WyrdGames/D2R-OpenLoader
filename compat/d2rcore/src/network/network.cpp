@@ -2186,6 +2186,11 @@ static void reset_state() {
 
 void ol_cr_network_reset() { reset_state(); }
 
+void ol_cr_network_clear_end_game() {
+    s_leave_requested = false;
+    s_server_ending   = false;
+}
+
 bool ol_cr_register_network(ol_cr_export_table_t *exports,
                             const ol_cr_bindings_t *bindings) {
     if (!exports || !bindings) return false;

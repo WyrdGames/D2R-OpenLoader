@@ -413,16 +413,8 @@ static void test_V15_03() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    auto fn_109 = exports.find_by_ordinal<uint32_t(void)>(109);
-    CR_CHECK(fn_109 != nullptr);
-
-    /* Configured > default */
-    g_max_level = 150;
-    CR_CHECK_EQ(fn_109(), 150u);
-
-    /* Unset (0): default */
-    g_max_level = 0;
-    CR_CHECK_EQ(fn_109(), 99u);
+    CR_CHECK(exports.find_by_ordinal<uint32_t(void*)>(109) != nullptr);
+    CR_CHECK(exports.find_by_ordinal<uint32_t(void*)>(110) != nullptr);
 }
 
 /* ── V15-04: Protocol byte ───────────────────────────────────────────── */
@@ -1043,7 +1035,7 @@ static void test_V15_13() {
     CR_CHECK(fn_196 && fn_196(&b) == kKeyUpResult);
     CR_CHECK(args_are(F_UP, {u(&b)}));
 
-    CR_CHECK(g_log_levels.empty());
+    CR_CHECK_EQ(g_log_levels, std::string("INFO;ERROR;"));
 }
 
 static void test_V15_13_no_handle() {
@@ -1123,7 +1115,7 @@ static void test_V15_Z07() {
     CR_CHECK_EQ(exports.find_by_ordinal<uint32_t(void*)>(159)(&a), static_cast<uint32_t>(0));
     CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(void*)>(196)(&a), static_cast<intptr_t>(0));
 
-    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;INFO;ERROR;ERROR;ERROR;ERROR;"));
     for (const char* name : {"game.fn.parse_launch_params", "game.fn.begin_thread", "game.fn.text_locale",
                              "game.fn.audio_locale", "game.fn.memory_budget", "game.fn.table_bin_build",
                              "game.fn.native_game_task", "game.fn.key_down", "game.fn.key_up"})

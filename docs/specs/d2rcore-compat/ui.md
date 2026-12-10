@@ -45,7 +45,6 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 | `core.net.ui_pump()` / `core.net.ui_pump_requested()` | the TCP/IP session UI pump (group 10) and its "run on the next widget update" request flag | recorder |
 | `core.thread.set_ui_thread(id)` / `core.thread.drain_ui_queue()` | records the UI thread and runs every queued "run on UI thread" task (Thread service) | recorder |
 | `core.lifecycle.ui_frame()` | per-frame gameplay lifecycle dispatch to plugin listeners | recorder |
-| `core.session.ui_frame_restore()` | re-applies the remembered game options after a native game creation (group 10) | recorder |
 | `core.notify.ui_frame()` | posts pending D2RLoader status notifications into the chat log | recorder |
 | `core.overlay.render_plugin_frame()` | draws the plugin Overlay service's queued draw lists for this frame (§8.2) | recorder |
 
@@ -286,7 +285,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 
 `void UpdateWidget(Widget* w)` — replaces the game's base widget update.
 
-1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; `core.session.ui_frame_restore()`; `core.notify.ui_frame()`.
+1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; the 216 re-apply `ol_cr_session_ui_frame_restore()` (group 15); the main-menu tick `ol_cr_frontend_tick()` (group 09); `core.notify.ui_frame()`.
 2. Otherwise: if `core.net.ui_pump_requested()`, call `core.net.ui_pump()`. Then, if `w` is null, return.
 3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry).
 

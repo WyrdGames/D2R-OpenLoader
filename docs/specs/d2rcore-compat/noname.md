@@ -42,12 +42,14 @@ implementation therefore has no auth/DRM/licence surface in this group.
 - **Group 01 (handoff):** startup stages are called by the init sequence after
   `D2RCore_InitializeGame` has set up the core root and configuration paths.
 - **Group 09 (frontend):** ordinal 108 creates a native game task that the frontend launch uses.
+- **Group 10 (network):** ordinal 108 clears the network end-game state (`ol_cr_network_clear_end_game`).
+- **Group 11 (ui):** `UpdateWidget` (1002) runs the 216 re-apply each frame (`ol_cr_session_ui_frame_restore`).
 - **Group 11 (UI):** ordinals 102, 103, 105, 106, 186–190, 1068 load UI panels and layouts.
   Ordinals 112–115 draw the loader label overlay.
 - **Group 12 (console):** ordinal 104 is the console input loop; ordinal 159 opens it on key-down;
   ordinal 121 registers key handlers. The console frame routine drains the two debug queues
   described in group 12 §7.3.
-- **Group 13 (world):** ordinals 109, 110 enforce the level cap.
+- **Group 05 (saves):** ordinals 109, 110 apply the advanced-stash material stack limit.
 
 ## 1. Complete ordinal index
 
@@ -67,9 +69,9 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 105 | PLUGIN | `__cdecl` | UI layout builder with plugin child layouts | yes |
 | 106 | INIT | `__cdecl` | UI extensions init stage | yes |
 | 107 | DIAG | `__cdecl` | Assert/crash dialog (stack capture, TaskDialogIndirect) | yes |
-| 108 | LOGIC | `__cdecl` | Native game-creation task: forwards to the game's own task builder | yes |
-| 109 | LOGIC | `__cdecl` | Level cap (stock 99 vs configured max) | yes |
-| 110 | LOGIC | `__cdecl` | Level cap companion | yes |
+| 108 | LOGIC | `__cdecl` | Native game-creation task: per-game reset, forward, debug/cheat policy (`session.cpp`) | yes |
+| 109 | LOGIC | `__cdecl` | Material stack limit check (`session.cpp`) | yes |
+| 110 | LOGIC | `__cdecl` | Material stack limit companion (`session.cpp`) | yes |
 | 111 | LOCALE | `__cdecl` | Parse launch parameters: forwards to the game's own parser | yes |
 | 112 | UI | `__cdecl` | Draw "D2RLoader" label (colour-coded) | yes |
 | 113 | UI | `__cdecl` | Draw version label "v1.3.1-beta" (colour-coded) | yes |
@@ -167,13 +169,13 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 207 | NET | `__cdecl` | Host parameter override (hook under mutex; delegates to game slot) | yes |
 | 208 | NET | `__cdecl` | Host parameter getter (hook under mutex; delegates to game slot) | yes |
 | 209 | UI | `__cdecl` | Store combined bool from four game calls | yes |
-| 210 | NET | `__cdecl` | Native game creation; logs name/description | yes |
+| 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
 | 211 | UI | `__cdecl` | Game-info panel: GameNameText, show/hide public IP | yes |
 | 212 | UI | `__cdecl` | Game-info panel companion | yes |
 | 213 | UI | `__cdecl` | Multiplayer panel messages (ToggleGameId/Password/PublicEndpoint) | yes |
 | 214 | NET | `__cdecl` | Hosting object update (player list) | yes |
 | 215 | NET | `__cdecl` | Hosting object update companion | yes |
-| 216 | LOGIC | `__cdecl` | Store game state values | yes |
+| 216 | LOGIC | `__cdecl` | Store game flag 10 for re-apply after the next game creation (`session.cpp`) | yes |
 | 217 | PLUGIN | `__cdecl` | Return a global (getter) | yes |
 | 218 | LOGIC | `__cdecl` | Data-table reload with save-and-quit; uses MessageBoxA | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
@@ -710,11 +712,15 @@ The override is set by the host-launch sequence and cleared by the host-stop seq
 ### 9.5 Native game creation (ordinal 210)
 
 ```
-void native_game_create(const char* name, const char* desc, const char* password, ...)
+uintptr_t native_game_create(name, password, description, flags, version, max_level_difference, max_players,
+                             platform, creator, a10, a11, terror_zones, options, out_game_id)
 ```
 
-Logs the game name and description. The password is logged as `"<redacted>"`.
-Delegates to the game's native creation path.
+The game calls this in place of its 14-argument game create. All 14 arguments go unchanged to
+`game.fn.native_game_create`, and its result comes back unchanged (0 = failure). Arguments 5–14 are passed in
+stack slots, so forwarding them as pointer-sized integers keeps their bits whatever their real types are.
+OpenLoader has no TCP/IP host branch, so it never substitutes arguments. If the binding is unbound, it logs an
+ERROR and returns 0.
 
 ### 9.6 Hosting object update (ordinals 214, 215)
 
@@ -750,26 +756,39 @@ six arguments unchanged and return the handle it returns. A zero handle also log
 
 ## 11. Game-logic exports
 
-### 11.1 Level cap (ordinals 109, 110)
+### 11.1 Material stack limit (ordinals 109, 110)
 
 ```
-uint32_t get_level_cap(void)              // 109
-uint32_t get_level_cap_companion(void)    // 110
+uint32_t check_109(void* unit)
+uint32_t check_110(void* unit)
 ```
 
-| Ordinal | Behaviour |
-|-|-|
-| 109 | Returns `core.config.max_level` when it is set and greater than `game.const.max_level_default`. Otherwise returns `game.const.max_level_default`. |
-| 110 | Same logic as 109. These two are called at different sites but share the same value. |
+`q` is the dword at `game.field.item_data.material_quantity` in the record from `game.fn.item_get_data(unit)`.
+`L` is `[d2rcore.stash] set_materials_limit` (host var `core.config.set_materials_limit`), default 99, at most 255.
+
+| Case | 109 | 110 |
+|-|-|-|
+| null unit, or no record | 99 | 99 |
+| `q == 0` | 0 if `L > 0`, else 99 | 0 |
+| `0 < q < min(99, L)` | 0 | `q` |
+| `99 ≤ q < L` | 0 | 99 |
+| `q ≥ L`, `q > 0` | 99 | 98 |
 
 ### 11.2 Native game-creation task (ordinal 108)
 
 ```
-void* create_native_game_task(void* task, void* params)
+void* create_native_game_task(void* a1, void* launch_params)
 ```
 
-Calls `game.fn.native_game_task(task, params)` and returns its result unchanged. The frontend
-launch sequence (group 09) consumes this task.
+1. Per-game reset: clear the network end-game state (`leave_requested`, `server_ending`), and arm the 216
+   re-apply. TODO: D2RCore also discards some per-game cached lookups, which are not specified yet.
+2. Log INFO `Preparing the native game-creation task.`
+3. Return `game.fn.native_game_task(a1, launch_params)` unchanged. It is null, with an ERROR, when unbound.
+4. Debug/cheat policy: if `core.config.debug_disabled` is set, or `*game.var.debug_disabled == 1`, zero every byte
+   in `core.debug.toggle_bytes` (a null-terminated list) and call `game.fn.set_cheats_enabled(0)`. Otherwise call
+   it with 1. TODO: the config key and the byte list come from the clean-room addendum.
+
+A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 
 ### 11.3 List scroll step (ordinal 135)
 
@@ -804,12 +823,18 @@ Game-imported save-related hook. Delegates to `game.slot.save_136`.
 ### 11.6 Game state storage (ordinal 216)
 
 ```
-void store_game_state(void)
+uint8_t store_game_state(void)
 ```
 
-Calls `game.slot.state_query` and stores its result in `core.stored_state_a`.
-Calls `game.slot.table_query(game.const.stored_table_index)` and stores it in `core.stored_state_b`.
-Clears `core.stored_state_flag`.
+1. Disarm the re-apply.
+2. `r = game.fn.game_state_query()`. This may toggle game flag 10.
+3. Store `game.fn.game_flag_query(10) != 0` as the stored state, and return `r`.
+
+**Re-apply** (`ol_cr_session_ui_frame_restore`, run every frame from 1002). This applies only while armed and
+after a state has been stored; armed with nothing stored, it just disarms. It waits until
+`game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, if flag 10
+differs from the stored state, it calls `game_state_query` once per arming. Once the flag matches, it disarms.
+TODO: the game bindings of the two routines, and the second per-frame caller, come from the clean-room addendum.
 
 ### 11.7 Data-table reload (ordinal 218)
 
@@ -1026,14 +1051,14 @@ These are pure compute functions with no side effects beyond their output parame
 | Kind | Names |
 |-|-|
 | `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
-| `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
+| `game.const` | `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting`, `plugin_string` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
-| `core.config` | `max_level`, `game_port`, `automatic_port_mapping` |
+| `core.config` | `game_port`, `automatic_port_mapping`; session (§11): `set_materials_limit`, `debug_disabled` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
 
 ### 16.1 Required bindings
@@ -1080,15 +1105,10 @@ returns fixed values for all `game.slot.*` and `game.fn.*` calls.
 **Expected:** `core.fn.parse_cheatsettings` is called once; `core.cheatsettings_dirty`
 is false on return.
 
-#### V15-03: Level cap
+#### V15-03: Session ordinals registered
 
-**Setup:** `core.config.max_level = 150`.
-**Call:** ordinal 109.
-**Expected:** returns 150.
-
-**Setup:** `core.config.max_level = 0` (unset), `game.const.max_level_default = 99` (synthetic).
-**Call:** ordinal 109.
-**Expected:** returns `99`.
+109 and 110 are registered. The behaviour vectors S1–S11 are in `tests/noname/test_session.cpp`: they cover the 108
+reset, log and cheat policy, the 210 forward, the 109/110 table, 216 and its re-apply, and the unbound paths.
 
 #### V15-04: Protocol byte
 

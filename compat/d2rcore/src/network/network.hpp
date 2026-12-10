@@ -50,6 +50,9 @@ bool ol_cr_register_network(ol_cr_export_table_t *exports,
 
 void ol_cr_network_reset(void);
 
+/* Clears the end-game state that 1020–1024 and 1031 act on (per-game reset of 108). */
+void ol_cr_network_clear_end_game(void);
+
 #ifdef __cplusplus
 }
 #endif

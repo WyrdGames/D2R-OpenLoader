@@ -5,6 +5,9 @@
 #include "ui_exports.h"
 #include "ui_internal.hpp"
 
+#include "frontend.h"
+#include "session.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
@@ -1482,9 +1485,8 @@ static void ui_UpdateWidget(void *w) {
                 "core.lifecycle.ui_frame");
             if (lc) lc();
 
-            auto sess = get_fn<void()>(
-                "core.session.ui_frame_restore");
-            if (sess) sess();
+            ol_cr_session_ui_frame_restore();
+            ol_cr_frontend_tick();
 
             auto ntf = get_fn<void()>(
                 "core.notify.ui_frame");

@@ -5,6 +5,11 @@ if(NOT TARGET ol_cr_seam)
                    "${CMAKE_CURRENT_BINARY_DIR}/ol_cr_seam_root")
 endif()
 
+if(NOT TARGET ol_cr_network)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../src/network"
+                   "${CMAKE_CURRENT_BINARY_DIR}/ol_cr_network")
+endif()
+
 if(NOT TARGET ol_cr_noname)
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../src/noname"
                    "${CMAKE_CURRENT_BINARY_DIR}/ol_cr_noname")
@@ -39,3 +44,24 @@ else()
 endif()
 
 add_test(NAME ol_cr_noname_tests COMMAND ol_cr_noname_tests)
+
+add_executable(ol_cr_session_tests
+  test_session.cpp
+)
+
+target_link_libraries(ol_cr_session_tests PRIVATE ol_cr_noname ol_cr_network ol_cr_seam)
+
+target_include_directories(ol_cr_session_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+)
+
+target_compile_features(ol_cr_session_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+  target_compile_options(ol_cr_session_tests PRIVATE /W4 /WX)
+else()
+  target_compile_options(ol_cr_session_tests PRIVATE -Wall -Wextra -Wshadow -Werror -pedantic)
+endif()
+
+add_test(NAME ol_cr_session_tests COMMAND ol_cr_session_tests)

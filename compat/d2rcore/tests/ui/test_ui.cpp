@@ -88,7 +88,6 @@ struct MockState {
     int set_ui_thread_calls = 0;
     int drain_calls = 0;
     int lifecycle_calls = 0;
-    int session_restore_calls = 0;
     int notify_calls = 0;
     bool hold_cleared = false;
     int imgui_begin_result = 1;
@@ -170,7 +169,6 @@ static bool m_ui_pump_requested() { return g_m.ui_pump_requested; }
 static void m_set_ui_thread(uint32_t) { g_m.set_ui_thread_calls++; }
 static void m_drain_ui_queue() { g_m.drain_calls++; }
 static void m_lifecycle_ui_frame() { g_m.lifecycle_calls++; }
-static void m_session_ui_frame_restore() { g_m.session_restore_calls++; }
 static void m_notify_ui_frame() { g_m.notify_calls++; }
 static void m_overlay_render() { g_m.overlay_render_calls++; }
 
@@ -363,7 +361,6 @@ static void setup_once() {
     SF("core.thread.set_ui_thread", &m_set_ui_thread);
     SF("core.thread.drain_ui_queue", &m_drain_ui_queue);
     SF("core.lifecycle.ui_frame", &m_lifecycle_ui_frame);
-    SF("core.session.ui_frame_restore", &m_session_ui_frame_restore);
     SF("core.notify.ui_frame", &m_notify_ui_frame);
     SF("core.overlay.render_plugin_frame", &m_overlay_render);
     SF("core.herald.copy_snapshot", &m_herald_copy);
@@ -1223,7 +1220,6 @@ static void test_V52() {
     CR_CHECK_EQ(g_m.set_ui_thread_calls, 1);
     CR_CHECK_EQ(g_m.drain_calls, 1);
     CR_CHECK_EQ(g_m.lifecycle_calls, 1);
-    CR_CHECK_EQ(g_m.session_restore_calls, 1);
     CR_CHECK_EQ(g_m.notify_calls, 1);
     CR_CHECK_EQ(g_m.updated_widgets.size(), size_t{1});
     CR_CHECK_EQ(g_m.updated_widgets[0], static_cast<void *>(&child_a));
