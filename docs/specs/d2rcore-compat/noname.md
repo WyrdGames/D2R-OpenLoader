@@ -1,13 +1,13 @@
 # D2RCore compatibility spec — Group 15: Internal NONAME slots
 
-Exports: 142 (141 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
+Exports: 141 (140 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
 The shared-stash tab ordinals 135, 136 and 138–143 are listed below for reference but are registered by
 the stash group (`stash-tabs.md`).
 
 ## 0. Conventions
 
 - **Interface facts.** Ordinals, calling conventions and signatures come from the export table of
-  D2RCore.dll 1.3.1-beta. All 150 exports are unnamed (NONAME); only their ordinals identify them.
+  D2RCore.dll 1.3.1-beta. All 149 exports are unnamed (NONAME); only their ordinals identify them.
 - **Normative text.** Every rule in this document is normative.
 - **Calling convention.** All exports use the Microsoft x64 calling convention.
 - **Game-side dependencies** are named only through the binding registry, using neutral names:
@@ -56,7 +56,7 @@ implementation therefore has no auth/DRM/licence surface in this group.
 
 ## 1. Complete ordinal index
 
-150 ordinals, of which this group registers 142 (the eight **STASH** rows are the stash group's). Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
+149 ordinals, of which this group registers 141 (the eight **STASH** rows are the stash group's). Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
 **CASC** = CASC/TACT diagnostics wrapper, **EXCEL** = Excel/archive, **CONFIG** = configuration,
 **UI** = user interface, **INPUT** = input/key handling, **DIAG** = diagnostics/logging,
 **NET** = network/hosting, **LOGIC** = game logic, **PLUGIN** = plugin host, **STUB** = register-
@@ -206,7 +206,6 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor,
 | 1147 | LOGIC | `__cdecl` | Encounter clone | yes |
 | 1164 | LOGIC | `__cdecl` | Encounter clone (Herald loot override) | yes |
 | 1165 | LOGIC | `__cdecl` | Encounter clone | yes |
-| 1210 | STUB | `__cdecl` | Register-adapter stub; save volatile regs, map id ranges | yes |
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
 | 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
 | 1361 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
@@ -216,8 +215,8 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor,
 | 1369 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1370 | PLUGIN | `__cdecl` | Dispatch monster-death events to plugins with fault isolation | yes |
 
-**Totals:** 150 ordinals. 149 in-scope (game-imported), 1 out-of-scope (131, not game-imported). This
-group registers 142 of them; the stash group registers the eight **STASH** ordinals (135, 136, 138–143).
+**Totals:** 149 ordinals. 148 in-scope (game-imported), 1 out-of-scope (131, not game-imported). This
+group registers 141 of them; the stash group registers the eight **STASH** ordinals (135, 136, 138–143).
 
 ## 2. Startup stages (ordinals 100, 106, 144–158, 162–164, 204)
 
@@ -908,7 +907,7 @@ is invoked inside a fault-isolation guard: if a plugin's callback raises an
 exception, the exception is caught, logged, and the remaining plugins still receive
 the event.
 
-## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1210, 1342, 1344)
+## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1342, 1344)
 
 These exports have no standard prologue. They read the game's non-volatile registers
 (`rbp`, `rsi`, `rdi`, `r12`–`r15`) at the patched call site and forward them as ordinary
@@ -947,11 +946,6 @@ Forwards register-derived arguments to `core.fn.encounter_cheat_helper`.
 
 Returns the item-quality record for item ids below `0x10000`. Selects `game.const.item_quality_set` or
 `game.const.item_quality_unique` tables depending on the id range.
-
-### 13.7 Full-save register stub (ordinal 1210)
-
-Saves all volatile registers and XMM0–XMM5, then calls `core.fn.map_id_ranges`
-which maps mod-specific id constants and extended id ranges.
 
 ### 13.8 Limit getter (ordinal 1342)
 
@@ -1033,7 +1027,7 @@ These are pure compute functions with no side effects beyond their output parame
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping` |
