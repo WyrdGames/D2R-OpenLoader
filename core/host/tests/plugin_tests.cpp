@@ -156,7 +156,8 @@ struct Game {
 	LoaderSettings settings;
 
 	explicit Game(const std::string& name) {
-		root = fs::path(FIXTURE_WORK_DIR) / name;
+		// One folder per run: the same scenario started twice at once (ctest -j, two builds) must not share it.
+		root = fs::path(FIXTURE_WORK_DIR) / (name + "-" + std::to_string(GetCurrentProcessId()));
 		std::error_code error;
 		fs::remove_all(root, error);
 		fs::create_directories(root);
@@ -165,6 +166,13 @@ struct Game {
 		settings.exeBase       = 0x140000000;
 		settings.buildVersion  = "3.3";
 		settings.buildName     = "test";
+	}
+
+	Game(const Game&)            = delete;
+	Game& operator=(const Game&) = delete;
+	~Game() {
+		std::error_code error;
+		fs::remove_all(root, error);
 	}
 
 	fs::path Put(const wchar_t* fixture, LoadScope scope, const std::wstring& fileName) const {
