@@ -139,7 +139,7 @@ class PackageTests(ReleaseFixture):
             "THIRD_PARTY_NOTICES.md", "data/stash/openloader_stash_tab_body.json", "docs/d2rgs/README.md",
             "docs/integration/host-attach.md",
             "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "ol_tls_host.dll",
-            "openloader-lua.dll",
+            "openloader-dump.exe", "openloader-lua.dll",
         ]))
         self.assertEqual(runtime["OpenLoader.toml"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
         sdk = self.members(pr.SDK_ZIP)

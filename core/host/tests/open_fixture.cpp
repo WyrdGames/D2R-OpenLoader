@@ -26,6 +26,14 @@
 #ifndef OPEN_EVENT
 #define OPEN_EVENT 0
 #endif
+// 1 also subscribes to READY, and to a second, later ALL_LOADED subscription, each recording a line
+#ifndef OPEN_SECOND
+#define OPEN_SECOND 0
+#endif
+// 1 on READY, 2 during load: emits a custom event whose callback faults, then subscribes again and records the result
+#ifndef OPEN_NESTED
+#define OPEN_NESTED 0
+#endif
 // 0 none (or OPEN_REQUIRES), 1 a count with a NULL array, 2 entries with an oversized stride
 #ifndef OPEN_DEPS
 #define OPEN_DEPS 0
@@ -93,6 +101,40 @@ void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 	}
 }
 
+void OL_CALL OnAllLoadedSecond(const ol_event* event, void*) OL_NOEXCEPT {
+	const auto* all = reinterpret_cast<const ol_event_all_loaded*>(event);
+	Record("openall2:" OPEN_ID ":" + std::to_string(all->loadedCount) + ":" + std::to_string(all->notLoadedCount));
+}
+
+void OL_CALL OnNestedCrash(const ol_event*, void*) OL_NOEXCEPT {
+	*static_cast<volatile int*>(nullptr) = 4;
+}
+
+void OL_CALL OnLate(const ol_event*, void*) OL_NOEXCEPT {
+	Record("openlate:" OPEN_ID);
+}
+
+// Faults inside a nested event, then tries to carry on as if nothing happened.
+void NestedFault(const char* tag) {
+	uint32_t        eventId = 0;
+	ol_subscription sub {};
+	(void)g_api->registerEvent(g_self, OPEN_ID ".nested", &eventId);
+	(void)g_api->subscribe(g_self, eventId, OL_THREAD_ANY, 0, &OnNestedCrash, nullptr, &sub);
+	(void)g_api->emitEvent(g_self, eventId, nullptr, 0);
+	ol_subscription again {};
+	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 0, &OnLate, nullptr, &again);
+	uint32_t        other = 0;
+	const ol_result registered = g_api->registerEvent(g_self, OPEN_ID ".other", &other);
+	Record(std::string(tag) + ":" OPEN_ID ":" + std::to_string(subscribed) + ":" + std::to_string(registered));
+}
+
+void OL_CALL OnReady(const ol_event*, void*) OL_NOEXCEPT {
+	Record("openready:" OPEN_ID);
+	if (OPEN_NESTED == 1) {
+		NestedFault("opennested");
+	}
+}
+
 }
 
 extern "C" {
@@ -115,6 +157,18 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	       + (params->structSize >= OL_LOAD_PARAMS_V1_SIZE && !OL_HANDLE_IS_NULL(params->self) ? "ok" : "bad"));
 	ol_subscription subscription {};
 	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 0, &OnAllLoaded, nullptr, &subscription);
+	if (OPEN_SECOND == 1) {
+		ol_subscription second {};
+		(void)g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 1, &OnAllLoadedSecond, nullptr, &second);
+		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &second);
+	}
+	if (OPEN_NESTED == 1) {
+		ol_subscription ready {};
+		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &ready);
+	}
+	if (OPEN_NESTED == 2) {
+		NestedFault("openloadnested");
+	}
 	if (OPEN_LOAD == 1) {
 		return OL_ERR_DENIED;
 	}

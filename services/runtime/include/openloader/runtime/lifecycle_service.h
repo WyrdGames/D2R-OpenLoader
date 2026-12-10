@@ -47,7 +47,13 @@ public:
 	// nothing is dispatched.
 	void OnGameCreate(uint32_t hostSessionId) noexcept;
 	void OnGameDestroy(uint32_t hostSessionId) noexcept;
-	void Shutdown() noexcept { shutdown_.store(true); }
+	void Shutdown() noexcept {
+		shutdown_.store(true);
+		inGame_.store(false);
+	}
+
+	// True from before the GameJoined listeners until after the GameLeft listeners, and cleared by Shutdown: a plugin fault in it ends the process.
+	[[nodiscard]] bool InActiveGame() const noexcept { return inGame_.load(); }
 
 	// Monster-death export, after the game's own death handling.
 	void DispatchMonsterDeath(const D2RL::Lifecycle::MonsterDeathEvent& event) noexcept;
@@ -75,6 +81,7 @@ private:
 	std::atomic<uint64_t> revision_ {0};
 	std::atomic<bool>     ready_ {false};
 	std::atomic<bool>     shutdown_ {false};
+	std::atomic<bool>     inGame_ {false};
 
 	// Gameplay tracking (UI thread only).
 	struct Tracked {

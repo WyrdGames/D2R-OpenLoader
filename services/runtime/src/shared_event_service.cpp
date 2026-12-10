@@ -129,9 +129,11 @@ const D2RL::SharedEventService g_table {
 	.unregisterUiMessageListener   = UnregisterListener<Provider_t::Kind::UiMessage>,
 };
 
-void ReportListenerFault(const D2RL::PluginContext* context, const char* what) noexcept {
+void ReportListenerFault(const D2RL::PluginContext* context, const char* what, const api::FaultCapture& fault) noexcept {
 	Log(core::LogLevel::Error, Format("Plugin %s failed in its %s listener.", PluginIdOf(context), what));
-	ReportRuntimeFault(context, "A shared-event listener failed while running.");
+	// The capture holds an exception only when the listener raised one; a listener that returned something invalid
+	// has no fault to describe, and the core then writes the dump without an exception record.
+	ReportRuntimeFault(context, "A shared-event listener failed while running.", &fault);
 }
 
 }
@@ -299,14 +301,15 @@ std::vector<SharedEventServiceProvider::TooltipContribution> SharedEventServiceP
 			const D2RL::PluginContext* context  = registration->owner.context;
 			const Registration*        previous = t_current;
 			t_current                           = registration.get();
-			const bool ran = Guarded([&] { registration->tooltip(context, &event, registration->userData); });
+			api::FaultCapture fault;
+			const bool ran = Guarded([&] { registration->tooltip(context, &event, registration->userData); }, &fault);
 			t_current      = previous;
 			Leave(registration);
 			const bool valid = ran && event.text == buffer.data() && event.capacity == TooltipCapacity
 			                && event.length <= 0xFFFF && buffer[event.length] == '\0';
 			if (!valid) {
 				use.Release();
-				ReportListenerFault(context, "item-tooltip");
+				ReportListenerFault(context, "item-tooltip", fault);
 				continue;
 			}
 			if (event.length == 0) {
@@ -367,12 +370,13 @@ bool SharedEventServiceProvider::DispatchUiMessage(const char* target, const cha
 			const Registration*        previous = t_current;
 			t_current                           = registration.get();
 			S::UiMessageAction action           = S::UiMessageAction::Continue;
-			const bool ran = Guarded([&] { action = registration->message(context, &event, registration->userData); });
+			api::FaultCapture fault;
+			const bool ran = Guarded([&] { action = registration->message(context, &event, registration->userData); }, &fault);
 			t_current      = previous;
 			Leave(registration);
 			if (!ran || (action != S::UiMessageAction::Continue && action != S::UiMessageAction::Consume)) {
 				use.Release();
-				ReportListenerFault(context, "UI-message");
+				ReportListenerFault(context, "UI-message", fault);
 				continue;
 			}
 			if (action == S::UiMessageAction::Consume) {

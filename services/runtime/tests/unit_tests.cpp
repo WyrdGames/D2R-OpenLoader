@@ -1,9 +1,16 @@
 // Unit tests for the runtime services, driven through their plugin tables with
 // owners registered straight in the core's owner registry and a fake game.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <openloader/core/core.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/runtime/runtime_services.h>
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -71,16 +78,52 @@ struct FakeGame final : GameHooks {
 	GameplaySnapshot ReadGameplay() noexcept override { return gameplay; }
 };
 
+// What the dump helper would have been asked to dump, read from this process while the faulting thread waits.
+struct DumpRequest {
+	bool          hasException = false;
+	unsigned long code         = 0;
+	uintptr_t     address      = 0;
+	unsigned long threadId     = 0;
+};
+std::vector<DumpRequest> g_dumpRequests;
+
+void* RecordingSpawn(const DumpTarget& request, const std::filesystem::path&) {
+	DumpRequest seen;
+	seen.threadId = request.threadId;
+	if (request.exceptionPointers != 0) {
+		const auto* pointers = reinterpret_cast<const EXCEPTION_POINTERS*>(request.exceptionPointers);
+		seen.hasException    = true;
+		seen.code            = pointers->ExceptionRecord->ExceptionCode;
+		seen.address         = reinterpret_cast<uintptr_t>(pointers->ExceptionRecord->ExceptionAddress);
+	}
+	g_dumpRequests.push_back(seen);
+	return CreateEventW(nullptr, TRUE, TRUE, nullptr); // a helper that has already finished
+}
+
+void NoEnd() {}
+
 struct Env {
 	CaptureLog            log;
 	FakeGame              game;
 	openloader::fake::ThreadQueues queues;
 	std::unique_ptr<Core> core;
 	RuntimeServices*      rt = nullptr;
+	bool                  fatal      = false;
 
-	Env() {
+	// `realFatalPath`: the default gameplay-fault path runs, with the dump helper's spawn and the process end replaced
+	// (RecordingSpawn, NoEnd) so a test can read the request it would have sent.
+	explicit Env(bool realFatalPath = false) {
 		CoreOptions options;
 		options.log = &log;
+		options.isInGameplay = [this] { return rt != nullptr && rt->lifecycle.InActiveGame(); };
+		if (realFatalPath) {
+			options.crashDump.helperPath = L"unused-helper.exe";
+			options.crashDump.timeout    = std::chrono::seconds(30);
+			options.crashDump.spawn      = &RecordingSpawn;
+			options.crashDump.endProcess = &NoEnd;
+		} else {
+			options.fatalFault = [this] { fatal = true; };
+		}
 		core        = std::make_unique<Core>(options);
 		rt          = ActiveRuntimeServices();
 		CHECK(rt != nullptr);
@@ -182,6 +225,30 @@ void __cdecl OnDeath(const D2RL::PluginContext*, const L::MonsterDeathEvent* eve
 
 void __cdecl OnTablesCrash(const D2RL::PluginContext*, const L::DataTablesLoadedEvent*, void*) noexcept {
 	*static_cast<volatile int*>(nullptr) = 1;
+}
+
+struct FlagProbe {
+	Env*              env = nullptr;
+	std::vector<bool> seen;
+};
+
+void __cdecl OnGameplayFlagProbe(const D2RL::PluginContext*, const L::GameplayEvent*, void* userData) noexcept {
+	auto* probe = static_cast<FlagProbe*>(userData);
+	probe->seen.push_back(probe->env->rt->lifecycle.InActiveGame());
+}
+
+void __cdecl OnGameplayCrash(const D2RL::PluginContext*, const L::GameplayEvent*, void*) noexcept {
+	*static_cast<volatile int*>(nullptr) = 1;
+}
+
+void __cdecl OnDeathCrash(const D2RL::PluginContext*, const L::MonsterDeathEvent*, void*) noexcept {
+	*static_cast<volatile int*>(nullptr) = 1;
+}
+
+constexpr unsigned long kSecondFaultCode = 0xE0D2F002;
+
+void __cdecl OnDeathRaise(const D2RL::PluginContext*, const L::MonsterDeathEvent*, void*) noexcept {
+	RaiseException(kSecondFaultCode, 0, 0, nullptr);
 }
 
 struct SelfRemove {
@@ -351,6 +418,140 @@ void Lifecycle() {
 	alpha.Unload();
 	CHECK_EQ(env.rt->lifecycle.RegistrationCount(alpha.key), size_t {0});
 	CHECK(table->unregisterGameplayEventListener(&alpha.context, gameplayHandles[0]) == L::Result::OwnerInactive);
+}
+
+// A monster-death listener that faults. Outside gameplay the plugin is stopped and the game
+// carries on; during gameplay the fatal path (a local dump and the end of the process) runs.
+void MonsterDeathFault() {
+	L::MonsterDeathEvent deathEvent {};
+	deathEvent.monster = {L::UnitType::Monster, 42, 5, 0};
+	deathEvent.levelId = -1;
+	{
+		Env          env;
+		Owner        faulty(env, "death.faulty");
+		Owner        healthy(env, "death.healthy");
+		const auto*  table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &faulty.context);
+		LifecycleLog log;
+		L::ListenerHandle handle = 0;
+		L::MonsterDeathListener crash {L::MonsterDeathListenerSize, 0, OnDeathCrash, nullptr};
+		CHECK(table->registerMonsterDeathListener(&faulty.context, &crash, &handle) == L::Result::Success);
+		L::MonsterDeathListener ok {L::MonsterDeathListenerSize, 0, OnDeath, &log};
+		CHECK(table->registerMonsterDeathListener(&healthy.context, &ok, &handle) == L::Result::Success);
+		faulty.Publish();
+		healthy.Publish();
+
+		env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+		CHECK(!env.fatal);
+		CHECK(env.log.Has("Plugin 'death.faulty' monster-death listener raised a structured exception."));
+		CHECK(faulty.State() == OwnerState::Quiesced);
+		CHECK(healthy.State() == OwnerState::Published);
+		CHECK((log.lines == std::vector<std::string> {"death:42:-1"}));
+
+		// The stopped plugin is skipped from now on; the other listener still runs.
+		log.lines.clear();
+		env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+		CHECK(!env.fatal);
+		CHECK((log.lines == std::vector<std::string> {"death:42:-1"}));
+	}
+	{
+		Env          env;
+		Owner        faulty(env, "death.fatal");
+		const auto*  table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &faulty.context);
+		L::ListenerHandle handle = 0;
+		L::MonsterDeathListener crash {L::MonsterDeathListenerSize, 0, OnDeathCrash, nullptr};
+		CHECK(table->registerMonsterDeathListener(&faulty.context, &crash, &handle) == L::Result::Success);
+		faulty.Publish();
+
+		// A game is active: the fault takes the fatal path, which here is only recorded.
+		env.rt->lifecycle.OnGameCreate(1);
+		CHECK(env.rt->lifecycle.InActiveGame());
+		env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+		CHECK(env.fatal);
+		CHECK(env.log.Has("A plugin faulted during gameplay; writing a local crash dump"));
+
+		env.rt->lifecycle.OnGameDestroy(1);
+		CHECK(!env.rt->lifecycle.InActiveGame());
+	}
+}
+
+// The dump request of a gameplay fault describes that fault: an earlier fault on the same thread, which the dump
+// helper was also asked about, leaves nothing behind that the next one could be mistaken for.
+void FatalDumpCarriesOwnFault() {
+	L::MonsterDeathEvent deathEvent {};
+	deathEvent.monster = {L::UnitType::Monster, 42, 5, 0};
+	deathEvent.levelId = -1;
+	Env         env(true);
+	Owner       first(env, "dump.first");
+	Owner       second(env, "dump.second");
+	const auto* firstTable  = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &first.context);
+	const auto* secondTable = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &second.context);
+	L::ListenerHandle       handle = 0;
+	L::MonsterDeathListener access {L::MonsterDeathListenerSize, 0, OnDeathCrash, nullptr};
+	L::MonsterDeathListener raise {L::MonsterDeathListenerSize, 0, OnDeathRaise, nullptr};
+	CHECK(firstTable->registerMonsterDeathListener(&first.context, &access, &handle) == L::Result::Success);
+	CHECK(secondTable->registerMonsterDeathListener(&second.context, &raise, &handle) == L::Result::Success);
+	first.Publish();
+	second.Publish();
+
+	g_dumpRequests.clear();
+	env.rt->lifecycle.OnGameCreate(1);
+	env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+	CHECK_EQ(g_dumpRequests.size(), size_t {2});
+	if (g_dumpRequests.size() == 2) {
+		const DumpRequest& a = g_dumpRequests[0];
+		const DumpRequest& b = g_dumpRequests[1];
+		CHECK(a.hasException && b.hasException);
+		CHECK_EQ(a.code, static_cast<unsigned long>(EXCEPTION_ACCESS_VIOLATION));
+		// The second request is the second fault's code and address, not the first's.
+		CHECK_EQ(b.code, kSecondFaultCode);
+		CHECK(a.address != 0 && b.address != 0 && a.address != b.address);
+		CHECK_EQ(a.threadId, GetCurrentThreadId());
+		CHECK_EQ(b.threadId, GetCurrentThreadId());
+	}
+	env.rt->lifecycle.OnGameDestroy(1);
+}
+
+// The gameplay window opens before the GameJoined listeners and closes after the GameLeft listeners.
+void GameplayFaultWindow() {
+	{
+		Env         env;
+		Owner       alpha(env, "window.probe");
+		const auto* table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &alpha.context);
+		FlagProbe   probe;
+		probe.env = &env;
+		L::ListenerHandle handle = 0;
+		for (auto kind : {L::GameplayEventKind::GameJoined, L::GameplayEventKind::GameLeft}) {
+			L::GameplayEventListener listener {L::GameplayEventListenerSize, 0, kind, 0, OnGameplayFlagProbe, &probe};
+			CHECK(table->registerGameplayEventListener(&alpha.context, &listener, &handle) == L::Result::Success);
+		}
+		alpha.Publish();
+		CHECK(!env.rt->lifecycle.InActiveGame());
+		env.rt->lifecycle.OnGameCreate(1);
+		CHECK((probe.seen == std::vector<bool> {true}));
+		env.rt->lifecycle.OnGameDestroy(1);
+		CHECK((probe.seen == std::vector<bool> {true, true}));
+		CHECK(!env.rt->lifecycle.InActiveGame());
+	}
+	for (auto kind : {L::GameplayEventKind::GameJoined, L::GameplayEventKind::GameLeft}) {
+		Env         env;
+		Owner       alpha(env, "window.fault");
+		const auto* table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &alpha.context);
+		L::ListenerHandle handle = 0;
+		L::GameplayEventListener crash {L::GameplayEventListenerSize, 0, kind, 0, OnGameplayCrash, nullptr};
+		CHECK(table->registerGameplayEventListener(&alpha.context, &crash, &handle) == L::Result::Success);
+		alpha.Publish();
+		env.rt->lifecycle.OnGameCreate(1);
+		CHECK_EQ(env.fatal, kind == L::GameplayEventKind::GameJoined);
+		env.fatal = false;
+		env.rt->lifecycle.OnGameDestroy(1);
+		CHECK_EQ(env.fatal, kind == L::GameplayEventKind::GameLeft);
+	}
+	// Shutdown ends the window even when no game-destroy came.
+	Env env;
+	env.rt->lifecycle.OnGameCreate(1);
+	CHECK(env.rt->lifecycle.InActiveGame());
+	env.rt->lifecycle.Shutdown();
+	CHECK(!env.rt->lifecycle.InActiveGame());
 }
 
 void GameplayJoin() {
@@ -1159,6 +1360,9 @@ int main() {
 	const std::vector<std::pair<const char*, void (*)()>> tests {
 		{"tables", Tables},
 		{"lifecycle", Lifecycle},
+		{"monster_death_fault", MonsterDeathFault},
+		{"fatal_dump_own_fault", FatalDumpCarriesOwnFault},
+		{"gameplay_fault_window", GameplayFaultWindow},
 		{"gameplay_join", GameplayJoin},
 		{"threads", Threads},
 		{"localization", Localization},
