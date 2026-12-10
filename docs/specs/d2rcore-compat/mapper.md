@@ -301,17 +301,20 @@ If `actualBase != preferredBase` (the image was not loaded at its preferred base
    - `AddressOfCallBacks` (uint64): VA of the array of TLS callback function pointers (null-terminated).
    - `SizeOfZeroFill` (uint32).
    - `Characteristics` (uint32).
-5. **TLS index allocation:**
-   - Allocate a TLS index via `TlsAlloc()`.
-   - Write the allocated index into the `AddressOfIndex` slot (a uint32 at that relocated VA).
-   - Allocate TLS template storage (`EndAddressOfRawData - StartAddressOfRawData + SizeOfZeroFill` bytes), copy the template data, zero-fill the remainder, and store it via `TlsSetValue`.
-6. **TLS callback invocation:**
-   - If `AddressOfCallBacks` is non-zero, walk the null-terminated array of function pointers.
+5. **Static TLS host:** game images are built by MSVC and reach their TLS through the static TLS array, `gs:[0x58][_tls_index]`, so a `TlsAlloc` slot is never visible to them. The mapper instead lends the image the static TLS block of `ol_tls_host.dll`, a no-CRT DLL shipped next to the launcher whose own TLS template is a 64 KiB, 16-byte-aligned reservation and whose TLS directory has no callbacks.
+   - Load `ol_tls_host.dll` from the launcher's directory and pin it (`GET_MODULE_HANDLE_EX_FLAG_PIN`); it is never unloaded. Its exports `ol_tls_host_query` and `ol_tls_host_bind` follow `ol_mapper/tls_host_abi.h`.
+   - Refuse the image with exit code 26 when `EndAddressOfRawData - StartAddressOfRawData + SizeOfZeroFill` exceeds the host capacity, when the alignment in `Characteristics` (`IMAGE_SCN_ALIGN_*` bits) exceeds 16 bytes, when the host cannot be loaded, or when it already serves another mapped image. An alignment code above 14 is malformed and fails with exit code 25.
+   - Overwrite the host's TLS template with the image template followed by zeros up to the host capacity. The loader copies that template into every thread created afterwards.
+   - Copy the new template into the mapping thread's block, `TEB->ThreadLocalStoragePointer[hostIndex]`. Then, for every other thread of the process: open it for suspend/resume and limited query, suspend it, confirm it is still running (`STILL_ACTIVE`), read its TEB and copy the template into its block under SEH, then resume it and close the handle. A thread without a block yet receives it from the rewritten template. A fault while copying refuses the image with exit code 26.
+   - Write the host's TLS index into the `AddressOfIndex` slot.
+   All of this happens before any image code runs.
+6. **Protection:** apply the final section protections (section 6.3) and call `FlushInstructionCache` before any image code runs, so TLS callbacks execute from their executable pages.
+7. **TLS callback invocation:**
+   - Take the loader lock (`LdrLockLoaderLock`, resolved from ntdll at run time) and hold it while binding and running the process-attach callbacks. Bind the image to the host with its base and its null-terminated callback array. The host then forwards `DLL_THREAD_ATTACH` (2) and `DLL_THREAD_DETACH` (3) for every thread to each image callback, in array order, each call guarded by SEH (`__C_specific_handler` from ntdll, since the host has no CRT). Thread notifications also run under the loader lock, so none reaches the image before its process attach has finished.
    - Each callback has the signature: `void NTAPI callback(PVOID DllHandle, DWORD Reason, PVOID Reserved)`.
-   - Call each callback with `DllHandle = actualBase`, `Reason = DLL_PROCESS_ATTACH` (1), `Reserved = NULL`.
-   - Callbacks are called in array order.
-   - A callback that raises an exception is caught (via SEH `__try`/`__except`) and logged as a warning; the mapper continues to the next callback. A failing TLS callback does NOT abort the launch.
-7. At teardown, call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, then `TlsFree` the index.
+   - Call each callback with `DllHandle = actualBase`, `Reason = DLL_PROCESS_ATTACH` (1), `Reserved = NULL`, in array order.
+   - A callback that raises an exception during `DLL_PROCESS_ATTACH` is caught (via SEH `__try`/`__except`) and logged as a warning; the mapper continues to the next callback. A failing TLS callback does NOT abort the launch.
+8. At teardown, under the loader lock, unbind the image from the host and then call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, so no thread notification follows process detach. The host's TLS index is not freed and no TLS storage is released: the loader owns every thread's block.
 
 ---
 
@@ -410,8 +413,8 @@ After the entry point returns (or the process is otherwise terminating):
 
 1. Call `callbacks.onShutdown()` if it is non-NULL (and has not already been called).
 2. Call `ol_host_detach()`. This restores all hooks and page protections inside the mapped image.
-3. Call `RtlDeleteFunctionTable` for the exception directory (section 6.7).
-4. Invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order and free the TLS index (section 6.8).
+3. Unbind the image from the static TLS host and invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order (section 6.8), while their unwind data is still registered.
+4. Call `RtlDeleteFunctionTable` for the exception directory (section 6.7).
 5. Call `VirtualFree(actualBase, 0, MEM_RELEASE)` to release the mapped image.
 6. Call `FreeLibrary` on the core DLL.
 7. Exit with the entry point's return value, or the appropriate error code.
@@ -541,6 +544,7 @@ The mapper installs a vectored exception handler as a last resort. If an unhandl
 | 23 | Import DLL load failed |
 | 24 | Unresolved import |
 | 25 | PE validation failed (any check in section 4) |
+| 26 | Static TLS host refused the image's TLS (section 6.8) |
 | 30 | Failed to load OpenLoaderCore.dll |
 | 31 | Missing export in OpenLoaderCore.dll |
 | 32 | ol_host_attach failed |
@@ -603,15 +607,15 @@ All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game im
 
 ### TV-09: TLS callback invocation
 
-**Input:** A synthetic PE64 with a `.tls` directory pointing to two TLS callbacks. Each callback sets a global flag.
-**Steps:** Map and invoke TLS callbacks.
-**Expected:** Both flags are set before the entry point runs. Exit code 0.
+**Input:** A synthetic PE64 with a `.tls` directory pointing to two TLS callbacks in its executable section. Each callback counts its reason.
+**Steps:** Map, then create and join a thread, then free the image and create and join another thread.
+**Expected:** Both callbacks see `DLL_PROCESS_ATTACH` during mapping, from a page that is `PAGE_EXECUTE_READ`. The first thread reaches both callbacks with `DLL_THREAD_ATTACH` and `DLL_THREAD_DETACH`; the thread after teardown reaches neither.
 
 ### TV-10: TLS callback exception resilience
 
-**Input:** A synthetic PE64 with a TLS callback that raises `STATUS_ACCESS_VIOLATION`.
+**Input:** A synthetic PE64 with a TLS callback that raises `STATUS_ACCESS_VIOLATION` on `DLL_PROCESS_ATTACH`, followed by a counting callback.
 **Steps:** Map and invoke TLS callbacks.
-**Expected:** The exception is caught, logged as a warning. The mapper continues. Exit code 0 (the entry point still runs).
+**Expected:** The exception is caught and the warning is logged. The mapper continues and the second callback runs. Mapping succeeds.
 
 ### TV-11: Corrupted PE rejection (bad magic)
 
@@ -744,6 +748,24 @@ All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game im
 **Input:** A minimal synthetic PE64 with no TLS directory.
 **Steps:** Resolve the TLS layout.
 **Expected:** Resolution succeeds and reports no TLS directory.
+
+### TV-33: Static TLS on pre-existing and new threads
+
+**Input:** A synthetic PE64 whose TLS template is 0x40 non-zero bytes with 0x30 bytes of zero fill and 16-byte alignment.
+**Steps:** Start a thread that waits, map the image, then read the block behind the image's index slot on the mapping thread, on the waiting thread, and on a thread created after mapping.
+**Expected:** All three blocks are distinct (the waiting thread stays alive until the third has been read), 16-byte aligned, start with the template bytes and continue with zeros.
+
+### TV-34: Static TLS refusals
+
+**Input:** A synthetic PE64 whose template plus zero fill exceeds 64 KiB, and one whose TLS alignment is 32 bytes.
+**Steps:** Map each.
+**Expected:** Both fail with exit code 26 and a diagnostic naming the capacity or the alignment. Mapping a second TLS image while the first is still bound fails with exit code 26, and so does a copy of the test executable started from a directory without `ol_tls_host.dll`.
+
+### TV-35: TLS alignment and capacity check
+
+**Input:** The TV-29 image with TLS `Characteristics` set to 32-byte alignment, then to the malformed alignment code 15.
+**Steps:** Resolve the TLS layout and check it against a static TLS capacity and alignment.
+**Expected:** Alignment 32 and the callback array RVA are reported; the check fails on alignment above the limit and on a capacity one byte short, and passes otherwise. Code 15 fails resolution.
 
 ---
 
