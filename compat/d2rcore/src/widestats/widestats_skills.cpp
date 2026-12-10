@@ -13,85 +13,51 @@
 
 using namespace ws;
 
-/* 1285 */ static int32_t ReadWideSkillLevel(void* u, void* sk, int32_t withBonus) {
-    if (!sk) return 0;
-    int32_t lvl = fld<int32_t>(sk, g_ws.f_skill_baseLevel);
-    if (withBonus && fld<int32_t>(sk, g_ws.f_skill_quantity) == -1) {
-        if (!u) return 0;
-        uint8_t dc = unit_dataCtx(u);
-        int32_t skillId = g_ws.fn_SkillId(sk);
-        void* row = g_ws.fn_SkillRow(dc, skillId);
-        if (!row || skillId < 0) return 0;
-        void* list = unit_statList(u);
-        if (!list) return std::max(0, std::min(lvl, g_ws.fn_MaxSkillLevel(dc, 0)));
-
-        int32_t bonus = 0;
-        if (g_ws.fn_UnitHasState(u, 134)) bonus += 2;
-        bonus += eff_read(list, 127, 0);
-
-        int32_t charClass = fld<int32_t>(row, g_ws.f_skillrow_charClass);
-        int32_t uClass = unit_classId(u);
-        if (uClass < g_ws.c_PlayerClassCount &&
-            unit_type(u) == g_ws.c_UnitTypePlayer &&
-            uClass == charClass) {
-            bonus += eff_read(list, 83, static_cast<uint32_t>(uClass));
-            int32_t tab = cfld<int32_t>(row, g_ws.f_skillrow_tab);
-            if (tab != 0)
-                bonus += eff_read(list, 188, static_cast<uint32_t>(uClass * 8 + tab - 1));
-            bonus += eff_read(list, 97, static_cast<uint32_t>(skillId));
-        } else {
-            int32_t v97 = eff_read(list, 97, static_cast<uint32_t>(skillId));
-            if (unit_type(u) != g_ws.c_UnitTypePlayer && v97 > 3) v97 = 3;
-            bonus += v97;
-        }
-
-        if (cfld<int32_t>(row, g_ws.f_skillrow_elemental))
-            bonus += eff_read(list, 126, 0);
-        bonus += eff_read(list, 107, static_cast<uint32_t>(skillId));
-
-        lvl += bonus;
-    }
-    if (!u) return std::max(0, lvl);
-    uint8_t dc = unit_dataCtx(u);
-    int32_t cap = g_ws.fn_MaxSkillLevel(dc, 0);
-    return std::clamp(lvl, 0, cap);
-}
-
-/* 1286 */ static int32_t ReadWideSkillBonusLevel(void* u, void* sk, int32_t ownOnly) {
+/* 1286 */ static int32_t ReadWideSkillBonusLevel(void* u, void* sk, bool storedOnly) {
     if (!u || !sk) return 0;
-    int32_t skillId = g_ws.fn_SkillId(sk);
-    uint8_t dc = unit_dataCtx(u);
-    void* row = g_ws.fn_SkillRow(dc, skillId);
-    if (!row || skillId < 0) return 0;
-    if (ownOnly) return fld<int32_t>(sk, g_ws.f_skill_baseLevel);
+    const void* row = fld<void*>(sk, g_ws.f_skill_row);
+    if (!row) return 0;
+    const int32_t skillId = g_ws.fn_SkillId(sk);
+    const uint8_t dc = unit_dataCtx(u);
+    if (skillId < 0 || !g_ws.fn_SkillRow(dc, skillId)) return 0;
+    int32_t bonus = fld<int32_t>(sk, g_ws.f_skill_bonusLevel);
+    if (storedOnly) return bonus;
 
     void* list = unit_statList(u);
-    if (!list) return 0;
-    int32_t bonus = 0;
     if (g_ws.fn_UnitHasState(u, 134)) bonus += 2;
     bonus += eff_read(list, 127, 0);
 
-    int32_t charClass = fld<int32_t>(row, g_ws.f_skillrow_charClass);
-    int32_t uClass = unit_classId(u);
-    if (uClass < g_ws.c_PlayerClassCount &&
-        (unit_type(u) == g_ws.c_UnitTypePlayer) &&
-        uClass == charClass) {
+    const bool classMonster = unit_type(u) == g_ws.c_UnitTypeMonster &&
+        (fld<uint32_t>(u, g_ws.f_unit_flags) & g_ws.c_UnitFlagPlayerClassMonster) != 0;
+    const int32_t uClass = classMonster ? g_ws.fn_UnitPlayerClass(u) : unit_classId(u);
+    const bool hasPlayerClass = uClass < g_ws.c_PlayerClassCount &&
+        (classMonster || unit_type(u) == g_ws.c_UnitTypePlayer);
+    const bool ownClass = hasPlayerClass && uClass == skillrow_charClass(row);
+
+    if (ownClass) {
         bonus += eff_read(list, 83, static_cast<uint32_t>(uClass));
-        int32_t tab = cfld<int32_t>(row, g_ws.f_skillrow_tab);
+        const void* desc = g_ws.fn_SkillDescRow(dc, skillId);
+        const int32_t tab = desc ? cfld<int8_t>(desc, g_ws.f_skilldescrow_tab) : 0;
         if (tab != 0)
             bonus += eff_read(list, 188, static_cast<uint32_t>(uClass * 8 + tab - 1));
-        bonus += eff_read(list, 97, static_cast<uint32_t>(skillId));
-    } else {
-        int32_t v97 = eff_read(list, 97, static_cast<uint32_t>(skillId));
-        if (unit_type(u) != g_ws.c_UnitTypePlayer && v97 > 3) v97 = 3;
-        bonus += v97;
     }
+    int32_t oskill = eff_read(list, 97, static_cast<uint32_t>(skillId));
+    if (ownClass || (!hasPlayerClass && fld<int32_t>(sk, g_ws.f_skill_baseLevel) > 0))
+        oskill = std::min(oskill, 3);
+    bonus += oskill;
 
-    if (cfld<int32_t>(row, g_ws.f_skillrow_elemental))
-        bonus += eff_read(list, 126, 0);
-    bonus += eff_read(list, 107, static_cast<uint32_t>(skillId));
+    const uint8_t element = cfld<uint8_t>(row, g_ws.f_skillrow_elemental);
+    if (element) bonus += eff_read(list, 126, element);
+    return bonus + eff_read(list, 107, static_cast<uint32_t>(skillId));
+}
 
-    return bonus;
+/* 1285 */ static int32_t ReadWideSkillLevel(void* u, void* sk, int32_t withBonus,
+                                            bool storedBonusOnly) {
+    if (!u || !sk) return 0;
+    int32_t lvl = fld<int32_t>(sk, g_ws.f_skill_baseLevel);
+    if (withBonus && g_ws.fn_SkillOwnerItemId(sk) == -1)
+        lvl += ReadWideSkillBonusLevel(u, sk, storedBonusOnly);
+    return std::min(std::max(lvl, 0), g_ws.fn_MaxSkillLevel(unit_dataCtx(u), 0));
 }
 
 /* 1287 */ static int32_t SetWideSkillCooldown(void* u, int32_t expiryFrame,
@@ -113,7 +79,7 @@ using namespace ws;
     } else {
         WideVec& base = sl_base(cdList);
         int32_t minVal = INT32_MAX;
-        for (int32_t i = 0; i < base.count; ++i) {
+        for (int64_t i = 0; i < base.count; ++i) {
             int32_t v = apply_fmin(cdList, stat_of(base.data[i].key),
                                    base.data[i].value, dc);
             if (v < minVal) minVal = v;
@@ -138,7 +104,7 @@ using namespace ws;
     int32_t minRemain = INT32_MAX;
     bool anyRemain = false;
 
-    for (int32_t i = base.count - 1; i >= 0; --i) {
+    for (int32_t i = static_cast<int32_t>(base.count) - 1; i >= 0; --i) {
         if (stat_of(base.data[i].key) != 359) continue;
         uint64_t key = base.data[i].key;
         bool neverExpire = (key >> 47) & 1;
@@ -151,7 +117,7 @@ using namespace ws;
         if (base.data[i].value <= frame) {
             uint32_t l = layer_of(key);
             list_set(dc, cdList, 359, l, 0, nullptr);
-            i = base.count;
+            i = static_cast<int32_t>(base.count);
         } else {
             if (base.data[i].value < minRemain)
                 minRemain = base.data[i].value;
@@ -172,7 +138,7 @@ using namespace ws;
     if (!game) return;
     int32_t curFrame = fld<int32_t>(game, g_ws.f_game_frame);
     WideVec& base = sl_base(cdList);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         if (stat_of(base.data[i].key) != 359) continue;
         uint8_t rec[16] = {};
         rec[0] = 1;
@@ -190,7 +156,7 @@ using namespace ws;
     void* cdList = g_ws.fn_FindStateList(u, 185);
     if (!cdList) return;
     WideVec& base = sl_base(cdList);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         if (stat_of(base.data[i].key) != 359) continue;
         uint8_t rec[16] = {};
         rec[0] = 1;
@@ -217,7 +183,7 @@ int32_t mastery_scan(void* u, void* item, uint32_t statId, bool throwing,
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
     int32_t best = 0;
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t typeId = static_cast<int32_t>(layer_of(arr.data[i].key) & 16383);
         if (!g_ws.fn_IsWeapon(item)) continue;
         if (!g_ws.fn_ItemMatchesType(item, typeId)) continue;
@@ -260,7 +226,7 @@ static void* hand_item(void* u, int32_t side) {
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
     int32_t sum = 0;
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
         int32_t hand = static_cast<int32_t>(l >> 14);
         int32_t typeId = static_cast<int32_t>(l & 16383);
@@ -280,7 +246,7 @@ static void* hand_item(void* u, int32_t side) {
     int32_t result = eff_read(list, 348, 0);
     uint64_t lo = make_key(348, 0);
     uint64_t hi = make_key(349, 0);
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
         if (l == 0 || l >= 32768) continue;
         int32_t typeId = static_cast<int32_t>(l);
@@ -296,7 +262,7 @@ static bool any_charge_missing(void* list) {
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(204, 0);
     uint64_t hi = make_key(205, 0);
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t v = arr.data[i].value;
         if ((v & 255) < ((v >> 8) & 255)) return true;
     }
@@ -378,8 +344,8 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         bool rare = q == g_ws.c_ItemQualityRare;
         bool crafted = q == g_ws.c_ItemQualityCrafted;
         int32_t n = magic ? 2 : (rare || crafted) ? 6 : 0;
-        auto* affixes = reinterpret_cast<int32_t*>(
-            static_cast<char*>(idata) + g_ws.f_idata_affixes);
+        const int32_t* affixes = cfld_ptr<int32_t>(idata, g_ws.f_idata_affixes);
+        if (!affixes) n = 0;
         int32_t used = 0;
         for (int32_t i = 0; i < n; ++i) {
             if (affixes[i] > 0) ++used;
@@ -420,13 +386,13 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         for (uint32_t st : {107u, 97u}) {
             uint64_t lo = make_key(st, 0);
             uint64_t hi = make_key(st + 1, 0);
-            for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+            for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
                 void* srow = g_ws.fn_SkillRow(
                     dc, static_cast<int32_t>(layer_of(arr.data[i].key)));
                 if (!srow) continue;
                 int32_t r = g_ws.fn_SkillReqLevel(dc, srow);
                 if (st == 97) {
-                    int32_t cls = cfld<int32_t>(srow, g_ws.f_skillrow_charClass);
+                    int32_t cls = skillrow_charClass(srow);
                     bool own = player && cls < g_ws.c_PlayerClassCount &&
                                cls == unit_classId(player);
                     if (!own) r += 6;
@@ -471,7 +437,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
                                      : (mult * in) >> shiftBits;
         return scaled + add;
     };
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t skillId = static_cast<int32_t>(layer_of(arr.data[i].key));
         int64_t n = arr.data[i].value;
         void* srow = g_ws.fn_SkillRow(dc, skillId);
@@ -503,7 +469,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
 
     int64_t sums[3] = {0, 0, 0};
     WideVec& full = sl_full(ilist);
-    for (int32_t i = 0; i < full.count; ++i) {
+    for (int64_t i = 0; i < full.count; ++i) {
         uint32_t s = stat_of(full.data[i].key);
         uint32_t l = layer_of(full.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
@@ -564,7 +530,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
     uint64_t lo = make_key(204, 0);
     uint64_t hi = make_key(205, 0);
     int32_t total = 0;
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t v = arr.data[i].value;
         int32_t cur = v & 255;
         int32_t mx = (v >> 8) & 255;

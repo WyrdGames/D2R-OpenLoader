@@ -53,9 +53,10 @@ int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
 
 void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
                       void* row, void* source, uint8_t /*dataCtx*/) {
+    if (g_ws.layoutBlocker) return;
     WideVec& full = sl_full(list);
     uint64_t key = make_key(s, l);
-    int32_t pos = full.find(key);
+    int64_t pos = full.find(key);
     int32_t old = 0;
     bool existed = (pos < full.count && full.data[pos].key == key);
     if (existed) old = full.data[pos].value;
@@ -155,9 +156,10 @@ void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
 
 bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
               int32_t value, void* source) {
+    if (g_ws.layoutBlocker) return false;
     WideVec& base = sl_base(list);
     uint64_t key = make_key(s, l);
-    int32_t pos = base.find(key);
+    int64_t pos = base.find(key);
     bool existed = (pos < base.count && base.data[pos].key == key);
 
     if (value == 0 && !existed) return false;
@@ -210,7 +212,7 @@ bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
             if (pe)
                 pe->value = value;
             else if (value != 0) {
-                int32_t pi = bucket.entries.find(key);
+                int64_t pi = bucket.entries.find(key);
                 auto& ne = bucket.entries.insert_at(pi);
                 ne.key = key;
                 ne.value = value;
@@ -285,7 +287,7 @@ void propagate_entries(void* list, void* parent, int32_t sign,
                        uint8_t dataCtx, bool damageOnly) {
     WideVec& base = sl_base(list);
     void* source = sl_ownerUnit(list);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         uint32_t s = stat_of(base.data[i].key);
         uint32_t l = layer_of(base.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
@@ -314,6 +316,7 @@ static bool is_ancestor(void* list, void* target) {
 
 void attach_list(void* list, void* parent, void* unit, bool active,
                  uint8_t dataCtx) {
+    if (g_ws.layoutBlocker) return;
     detach_list(dataCtx, list);
 
     if (is_ancestor(list, parent)) return;
@@ -343,7 +346,7 @@ void attach_list(void* list, void* parent, void* unit, bool active,
 }
 
 void detach_list(uint8_t dataCtx, void* list) {
-    if (!list) return;
+    if (g_ws.layoutBlocker || !list) return;
     void* parent = sl_parent(list);
     if (!parent) return;
 

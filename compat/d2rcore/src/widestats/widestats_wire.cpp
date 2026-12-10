@@ -198,7 +198,7 @@ static bool send_state_packet(void* unit, void* client, int32_t stateId,
     BitCur bb = bytes_cur(pkt + 9, 244);
     if (void* mod = g_ws.fn_FindStateList(unit, stateId)) {
         WideVec& base = sl_base(mod);
-        for (int32_t i = 0; i < base.count; ++i) {
+        for (int64_t i = 0; i < base.count; ++i) {
             uint32_t s = stat_of(base.data[i].key);
             if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return false;
             void* row = g_ws.fn_ItemStatCostRow(dc, s);
@@ -356,7 +356,7 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
     std::vector<Inc> inc;
     if (void* list = monster_section_list(unit)) {
         WideVec& base = sl_base(list);
-        for (int32_t i = 0; i < base.count; ++i) {
+        for (int64_t i = 0; i < base.count; ++i) {
             uint32_t s = stat_of(base.data[i].key);
             uint32_t l = layer_of(base.data[i].key);
             if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return 0;
@@ -453,7 +453,7 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
     const void* counts = nullptr;
     if (void* mrow = g_ws.fn_MonStatsRow(dc, static_cast<int32_t>(monClass))) {
         void* m2 = g_ws.fn_MonStats2Row(dc, cfld<int32_t>(mrow, g_ws.f_monstatsrow_statsIndex));
-        if (m2) counts = static_cast<const char*>(m2) + g_ws.f_monstats2row_componentCounts;
+        if (m2) counts = cfld_ptr<char>(m2, g_ws.f_monstats2row_componentCounts);
     }
 
     alignas(16) unsigned char reader[256] = {};

@@ -568,6 +568,10 @@ static uint32_t mock_orig_add(void *, void *, void *) {
     return static_cast<uint32_t>(g_mock.orig_return);
 }
 static void mock_orig_void_v(void *) { ++g_mock.orig_call_count; }
+static bool mock_orig_bool_v(void *) {
+    ++g_mock.orig_call_count;
+    return g_mock.orig_return != 0;
+}
 static void mock_orig_void_vb(void *, uint8_t) { ++g_mock.orig_call_count; }
 static int64_t mock_orig_i64_vp(void *, uint16_t) {
     ++g_mock.orig_call_count;
@@ -644,7 +648,7 @@ static void setup_bindings(ol::cr::Bindings &b) {
     b.set_fn("game.fn.orig_RemoveClientFromGame",
              reinterpret_cast<void(*)(void)>(&mock_orig_void_v4));
     b.set_fn("game.fn.orig_ResetPacketStreamParser",
-             reinterpret_cast<void(*)(void)>(&mock_orig_void_v));
+             reinterpret_cast<void(*)(void)>(&mock_orig_bool_v));
 
     /* Game functions */
     b.set_fn("game.fn.server_instance",
@@ -2445,16 +2449,28 @@ static void V_1358_1() {
     reset();
     FakePacketReader rd{}; rd.state = READER_STOPPING; rd.pending = 0;
     g_mock.has_thread_record = true;
-    auto fn = g_exports.find_by_ordinal<void(void*)>(1358);
-    fn(&rd);
+    g_mock.orig_return = 1;
+    auto fn = g_exports.find_by_ordinal<bool(void*)>(1358);
+    CR_CHECK(fn(&rd));
     CR_CHECK_EQ(g_mock.log_reader_stop_count, 1);
     CR_CHECK_EQ(g_mock.orig_call_count, 1);
 }
 
 static void V_1358_2() {
     reset();
-    auto fn = g_exports.find_by_ordinal<void(void*)>(1358);
-    fn(nullptr);
+    g_mock.orig_return = 1;
+    auto fn = g_exports.find_by_ordinal<bool(void*)>(1358);
+    CR_CHECK(fn(nullptr));
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);
+}
+
+static void V_1358_3() {
+    reset();
+    FakePacketReader rd{}; rd.state = READER_STOPPING; rd.pending = 0;
+    g_mock.has_thread_record = true;
+    g_mock.orig_return = 0;
+    auto fn = g_exports.find_by_ordinal<bool(void*)>(1358);
+    CR_CHECK(!fn(&rd));
     CR_CHECK_EQ(g_mock.orig_call_count, 1);
 }
 
@@ -2497,7 +2513,7 @@ int main() {
     V_1149_1(); V_1149_2(); V_1149_3();
     V_1148_1();
     V_1357_1(); V_1357_2();
-    V_1358_1(); V_1358_2();
+    V_1358_1(); V_1358_2(); V_1358_3();
 
     std::fprintf(stderr, "\n%d tests run, %d failed.\n",
                  g_tests_run, g_tests_failed);

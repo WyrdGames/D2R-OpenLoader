@@ -70,6 +70,8 @@ enum : intptr_t {
     C_LOC_SIZE          = 32,
     C_OPTS_SIZE         = 64,
     C_LEGEND_SZ         = 64,
+    C_STRING_INLINE_CAP = 15,
+    C_ALLOCATOR_FREE_SLOT = 4,
     C_CMD_CHRON_SZ      = 16,
     C_INPUT_CONTROLLER  = 1,
     C_BTN_RT            = 10,
@@ -109,9 +111,9 @@ struct FItemData {
     int32_t  quality;
     uint32_t flags;
     int32_t  file_index;
-    int32_t  body_location;
+    uint8_t  body_location;
     uint8_t  page;
-    uint8_t  pad_[7];
+    uint8_t  pad_[10];
     void*    owner_inventory;
 };
 
@@ -128,37 +130,53 @@ struct FItemLoc {
     int32_t kind;
     uint8_t page;
     uint8_t pad_[3];
-    int32_t x;
-    int32_t y;
-    int32_t body_location;
+    uint16_t x;
+    uint16_t y;
+    uint8_t body_location;
+    uint8_t tail[3];
+};
+
+/* The game's description-order vector: {data, size, capacity}. */
+struct FDescVec {
+    uint16_t* data;
+    uint64_t  size;
+    uint64_t  capacity;
 };
 
 struct FTables {
-    int32_t isc_count;
-    int32_t pad_;
-    void*   isc_data;
-    void*   desc_order;
+    uint64_t isc_count;
+    void*    isc_data;
+    FDescVec desc_order;
 };
 
+/* A 16-bit priority, then the one-byte description function. `tail` and
+ * `junk` sit right after them, so a wider read of either field picks them
+ * up and changes the result. */
 struct FStatRow {
-    int32_t desc_func;
-    int32_t desc_priority;
+    int16_t desc_priority;
+    uint8_t desc_func;
+    uint8_t tail;
+    int32_t junk;
 };
+static_assert(sizeof(FStatRow) == 8);
 
 struct FUniqueRec { int32_t carry_one_group; };
-struct FCompare   { int32_t active; };
-struct FOpts      { int32_t has_footer; uint8_t rest[60]; };
-struct FLegend    { int32_t button; int32_t count; void* text; uint8_t rest[48]; };
+struct FCompare   { uint8_t active; uint8_t other[3]; };
+struct FOpts      { uint8_t has_footer; uint8_t rest[63]; };
+struct FString    { char* data; uint64_t size; uint64_t capacity; char inline_buffer[16]; };
+struct FLegend    { int32_t button; int32_t pad_; uint64_t count; FString text; uint8_t rest[8]; };
 struct FGridInfo  { int32_t columns; int32_t rows; uint8_t rest[56]; };
-struct FChronPanel { void* owner; int32_t tab; int32_t pad_; void* reward_state; };
-struct FChronOwner { int32_t reward_toggle; };
-struct FChronUpdate { int32_t kind; int32_t unit_id; };
+struct FChronPanel { void* owner; uint8_t tab; uint8_t pad_[7]; void* reward_state; };
+struct FChronOwner { uint8_t reward_toggle; uint8_t pad_[3]; };
+#pragma pack(push, 1)
+struct FChronUpdate { uint8_t head; uint8_t kind; int32_t unit_id; uint8_t tail[4]; };
+#pragma pack(pop)
 struct FCmdChron   { int32_t opcode; int32_t state; int32_t value; int32_t flag; };
-struct FSession    { int32_t role; };
+struct FSession    { uint8_t head[20]; int32_t role; };
 struct FRootUi     { int32_t input_source; };
 struct FGridW      { int32_t columns; int32_t rows; };
 struct FStrView    { const char* data; uint32_t size; };
-struct FPlayerData { void* chronicle_reward_state; };
+struct FPlayerData { char name[16]; uint8_t chronicle_reward_state[16]; };
 struct FLFOwner    { uint32_t mode; uint32_t pad_; void* entry; };
 struct FLFEntry    { void* preview; void* widget; void* root; };
 struct FLFPanel    { void* owner; void* entry; void* controller; void* view_host; };
@@ -245,9 +263,10 @@ struct TS {
     const char* orig_dispatch_footer = nullptr;
     void*   orig_dispatch_opts = nullptr;
     bool    orig_dispatch_has_footer = false;
+    FOpts   orig_dispatch_options{};
     void*   compared_tooltip_ret = nullptr;
     void*   compared_args[9] = {};
-    int32_t item_loc_x = 0, item_loc_y = 0;
+    uint16_t item_loc_x = 0, item_loc_y = 0;
     void*   ui_panel_ret = nullptr;
     int     msg_count = 0;
     const char* msg_target = nullptr;
@@ -262,12 +281,19 @@ struct TS {
     int32_t button_glyph_ret = 0;
     bool    legend_added = false;
     bool    string_assigned = false;
-    bool    string_freed = false;
+    bool    assign_saw_empty_inline_string = false;
+    FLegend legend_entry = {};
+    std::string legend_text;
+    void*   released = nullptr;
 
     /* desc order capture */
-    int32_t desc_order_ids[64] = {};
+    uint16_t desc_order_storage[64] = {};
+    void*    desc_order_vec = nullptr;
     int32_t desc_order_count = 0;
-    int32_t desc_order_resized = 0;
+    int64_t desc_order_resized = -1;
+
+    const void* chronicle_reward_arg = nullptr;
+    std::vector<std::string> errors;
 
     /* chronicle cmd capture */
     bool cmd_sent = false;
@@ -334,7 +360,8 @@ static int32_t fake_recipient_count(void*) { return ts.recipient_count; }
 static int32_t fake_recipient_at(void*, int32_t i) { return ts.recipients[i]; }
 static void* fake_tracker(void*) { return ts.tracker_ret; }
 static void* fake_chron_find(void*, intptr_t, int32_t) { return ts.chronicle_find_ret; }
-static float fake_chron_reward(void*, intptr_t cat) {
+static float fake_chron_reward(void* state, intptr_t cat) {
+    ts.chronicle_reward_arg = state;
     if (ts.chronicle_reward_per_cat_on && cat >= 0 && cat < 4)
         return ts.chronicle_reward_per_cat[cat];
     return ts.chronicle_reward_state_ret;
@@ -459,9 +486,31 @@ static void* fake_hovered_item(void*) { return ts.hovered_item_ret; }
 static void* fake_controller_legend() { return ts.controller_legend_ret; }
 static void* fake_current_controller() { return ts.controller_ret; }
 static int32_t fake_button_glyph(void*, intptr_t) { return ts.button_glyph_ret; }
-static void fake_legend_add(void*, void*) { ts.legend_added = true; }
-static void fake_string_assign(void*, const char*) { ts.string_assigned = true; }
-static void fake_string_free(void*) { ts.string_freed = true; }
+static void fake_legend_add(void*, void* entry) {
+    ts.legend_added = true;
+    std::memcpy(&ts.legend_entry, entry, sizeof(FLegend));
+    const FString& text = static_cast<FLegend*>(entry)->text;
+    ts.legend_text.assign(text.data, text.size);
+}
+static char g_heap_text[128];
+static void fake_string_assign(void* str, const char* text, size_t len) {
+    FString* s = static_cast<FString*>(str);
+    ts.string_assigned = true;
+    ts.assign_saw_empty_inline_string = s->data == s->inline_buffer && s->size == 0 &&
+                                        s->capacity == (C_STRING_INLINE_CAP | (uint64_t{1} << 63));
+    if (!ts.assign_saw_empty_inline_string || len >= sizeof(g_heap_text)) return;
+    if (len > C_STRING_INLINE_CAP) { s->data = g_heap_text; s->capacity = len; }
+    std::memcpy(s->data, text, len);
+    s->size = len;
+}
+static void fake_release(void*, void* data) { ts.released = data; }
+static void* g_allocator_vtable[C_ALLOCATOR_FREE_SLOT + 1];
+static void** g_allocator = g_allocator_vtable;
+static void* fake_default_allocator() {
+    g_allocator_vtable[C_ALLOCATOR_FREE_SLOT] = reinterpret_cast<void*>(&fake_release);
+    return &g_allocator;
+}
+static void fake_log_error(const char* line) { ts.errors.emplace_back(line); }
 static void fake_item_location(void* dst, void* item) {
     FUnit* u = static_cast<FUnit*>(item);
     FItemData* d = static_cast<FItemData*>(u->data);
@@ -472,10 +521,13 @@ static void fake_item_location(void* dst, void* item) {
     loc->y = ts.item_loc_y;
     loc->body_location = d->body_location;
 }
-static void fake_desc_resize(void*, int32_t n) { ts.desc_order_resized = n; }
-static void fake_desc_set(void*, int32_t idx, int32_t id) {
-    ts.desc_order_ids[idx] = id;
-    if (idx + 1 > ts.desc_order_count) ts.desc_order_count = idx + 1;
+static void fake_desc_resize(void* vec, uint64_t n) {
+    ts.desc_order_resized = static_cast<int64_t>(n);
+    ts.desc_order_vec = vec;
+    auto* v = static_cast<FDescVec*>(vec);
+    v->data = n ? ts.desc_order_storage : nullptr;
+    v->size = n;
+    v->capacity = 64;
 }
 static ItemSettings fake_settings() { return ts.settings; }
 static void* fake_compared(void* a, char* b, void* c, void* d, uint32_t e,
@@ -533,8 +585,10 @@ static uint64_t fake_orig_dispatch(const char* text, void*, void* opts,
     ts.orig_dispatch_text = text;
     ts.orig_dispatch_footer = footer;
     ts.orig_dispatch_opts = opts;
-    if (opts) ts.orig_dispatch_has_footer =
-        (static_cast<FOpts*>(opts)->has_footer != 0);
+    if (opts) {
+        ts.orig_dispatch_options = *static_cast<FOpts*>(opts);
+        ts.orig_dispatch_has_footer = ts.orig_dispatch_options.has_footer != 0;
+    }
     return ts.orig_dispatch_ret;
 }
 static uint64_t fake_orig_persist_chron(void*, void*, void*, void*) {
@@ -561,7 +615,8 @@ static void register_all(ol::cr::Bindings& b) {
     };
     S("game.fn.string_lookup_by_key",        fake_string_lookup);
     S("game.fn.string_assign",               fake_string_assign);
-    S("game.fn.string_free",                 fake_string_free);
+    S("game.fn.default_allocator",           fake_default_allocator);
+    S("core.log.error",                      fake_log_error);
     S("game.fn.unit_get_type",               fake_unit_get_type);
     S("game.fn.unit_get_mode",               fake_unit_get_mode);
     S("game.fn.unit_get_base_stat",          fake_base_stat);
@@ -594,7 +649,6 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.profile_read_int",            fake_profile_read);
     S("game.fn.profile_write_int",           fake_profile_write);
     S("game.fn.stat_desc_order_resize",      fake_desc_resize);
-    S("game.fn.stat_desc_order_set",         fake_desc_set);
     S("game.fn.ui_item_at_grid_cell",        fake_ui_item_at_cell);
     S("game.fn.ui_hovered_item",             fake_hovered_item);
     S("game.fn.ui_find_panel",               fake_ui_panel);
@@ -700,6 +754,10 @@ static void register_all(ol::cr::Bindings& b) {
     b.set_field("game.field.legend_entry.button",         static_cast<intptr_t>(offsetof(FLegend, button)));
     b.set_field("game.field.legend_entry.count",          static_cast<intptr_t>(offsetof(FLegend, count)));
     b.set_field("game.field.legend_entry.text",           static_cast<intptr_t>(offsetof(FLegend, text)));
+    b.set_field("game.field.string.data",                 static_cast<intptr_t>(offsetof(FString, data)));
+    b.set_field("game.field.string.size",                 static_cast<intptr_t>(offsetof(FString, size)));
+    b.set_field("game.field.string.capacity",             static_cast<intptr_t>(offsetof(FString, capacity)));
+    b.set_field("game.field.string.inline_buffer",        static_cast<intptr_t>(offsetof(FString, inline_buffer)));
     b.set_field("game.field.root_ui.input_source",        static_cast<intptr_t>(offsetof(FRootUi, input_source)));
     b.set_field("game.field.session.role",                static_cast<intptr_t>(offsetof(FSession, role)));
     b.set_field("game.field.string_view.data",            static_cast<intptr_t>(offsetof(FStrView, data)));
@@ -767,6 +825,8 @@ static void register_all(ol::cr::Bindings& b) {
     C("game.const.item_location_size",       C_LOC_SIZE);
     C("game.const.tooltip_options_size",     C_OPTS_SIZE);
     C("game.const.legend_entry_size",        C_LEGEND_SZ);
+    C("game.const.string_inline_capacity",   C_STRING_INLINE_CAP);
+    C("game.const.allocator_free_slot",      C_ALLOCATOR_FREE_SLOT);
     C("game.const.cmd_chronicle_reward_size",C_CMD_CHRON_SZ);
     C("game.const.input_source_controller",  C_INPUT_CONTROLLER);
     C("game.const.button_right_trigger",     C_BTN_RT);
@@ -860,15 +920,29 @@ static void V3() {
 /* V4: BuildItemStatDescriptionOrder — sort */
 static void V4() {
     ts.reset();
-    FStatRow rows[5] = {{1,5},{0,9},{1,2},{1,5},{1,-1}};
-    int dummy = 0;
-    FTables tab{}; tab.isc_count = 5; tab.isc_data = rows; tab.desc_order = &dummy;
+    FStatRow rows[5] = {{5, 1, 0, 0}, {9, 0, 0, 0}, {2, 1, 0, 0}, {5, 1, 0, 0}, {-1, 1, 0, 0}};
+    FTables tab{}; tab.isc_count = 5; tab.isc_data = rows;
     EX<void(void*)>(1223)(&tab);
-    CR_CHECK_EQ(ts.desc_order_resized, 4);
-    CR_CHECK_EQ(ts.desc_order_ids[0], 4);
-    CR_CHECK_EQ(ts.desc_order_ids[1], 2);
-    CR_CHECK_EQ(ts.desc_order_ids[2], 0);
-    CR_CHECK_EQ(ts.desc_order_ids[3], 3);
+    CR_CHECK_EQ(ts.desc_order_resized, int64_t{4});
+    CR_CHECK(ts.desc_order_vec == static_cast<void*>(&tab.desc_order));
+    CR_CHECK_EQ(tab.desc_order.size, uint64_t{4});
+    CR_CHECK_EQ(ts.desc_order_storage[0], 4);
+    CR_CHECK_EQ(ts.desc_order_storage[1], 2);
+    CR_CHECK_EQ(ts.desc_order_storage[2], 0);
+    CR_CHECK_EQ(ts.desc_order_storage[3], 3);
+}
+
+/* V4b: the description function is one byte and the priority 16 bits. A
+ * row with a zero function byte but set bytes after it is left out, and
+ * set bytes above the priority do not change the order. */
+static void V4b() {
+    ts.reset();
+    FStatRow rows[3] = {{1, 1, 0x40, 7}, {0, 0, 0x7f, 7}, {2, 1, 0, 0}};
+    FTables tab{}; tab.isc_count = 3; tab.isc_data = rows;
+    EX<void(void*)>(1223)(&tab);
+    CR_CHECK_EQ(ts.desc_order_resized, int64_t{2});
+    CR_CHECK_EQ(ts.desc_order_storage[0], 0);
+    CR_CHECK_EQ(ts.desc_order_storage[1], 2);
 }
 
 /* V5: BuildItemStatDescriptionOrder — abort on >32768 rows.
@@ -1146,7 +1220,7 @@ static uint32_t run_1045(uint32_t owner_flags, uint32_t owner_flags2, int32_t ro
     ts.reset();
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 42;
     player.flags = owner_flags; player.flags2 = owner_flags2; player.data_version = C_DV_LOD;
-    FPlayerData pdata{}; pdata.chronicle_reward_state = nullptr;
+    FPlayerData pdata{};
     player.data = &pdata;
 
     FInventory inv{}; inv.owner = &player; inv.cursor_item = nullptr;
@@ -1156,13 +1230,16 @@ static uint32_t run_1045(uint32_t owner_flags, uint32_t owner_flags2, int32_t ro
     FItemData id{}; id.quality = C_QUALITY_NORMAL; id.flags = 0;
     id.body_location = C_BL_NONE; id.page = C_PAGE_CUSTOM;
     id.owner_inventory = &inv;
+    std::memset(id.pad_, 0xA5, sizeof(id.pad_));
 
     FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_STORED;
     item.data = &id;
 
     FItemLoc loc{}; loc.kind = C_LOC_KIND_STORED; loc.page = C_PAGE_CUSTOM;
     loc.x = 1; loc.y = 2; loc.body_location = C_BL_NONE;
+    std::memset(loc.tail, 0xA5, sizeof(loc.tail));
 
+    std::memset(g_session_obj.head, 0xA5, sizeof(g_session_obj.head));
     g_session_obj.role = role;
 
     ts.player_by_idx_ret = &player;
@@ -1285,27 +1362,28 @@ static void V32() {
     CR_CHECK(ts.orig_called);
 }
 
-/* V33: CanEquipItemPairTargetDefault — stub returns true */
-static void V33() {
-    ts.reset(); ts.can_equip_ret = true;
-    int A=1,B=2,C=3; int32_t D=4; uint32_t E=5;
-    int32_t r = EX<int32_t(void*,void*,void*,int32_t,uint32_t)>(1080)(&A,&B,&C,D,E);
-    CR_CHECK_EQ(r, 1);
-    CR_CHECK(ts.equip_pair_args[0] == &A);
-    CR_CHECK(ts.equip_pair_args[1] == &B);
-    CR_CHECK(ts.equip_pair_args[2] == &C);
-    CR_CHECK(ts.equip_pair_args[3] == reinterpret_cast<void*>(intptr_t(4)));
-    CR_CHECK(ts.equip_pair_args[4] == reinterpret_cast<void*>(uintptr_t(5)));
+// The game writes four arguments, so the fifth slot holds whatever was there; r9 only defines its low half.
+using EquipPairCall = int32_t(void*, void*, void*, uint64_t, uint32_t);
+
+static void check_equip_pair(uint32_t ordinal, bool stubResult, uint32_t expectedFlags) {
+    for (uint32_t junk : {0u, 1u, 0xFFFFFFFFu, 0xDEADBEEEu}) {
+        ts.reset(); ts.can_equip_ret = stubResult;
+        int A=1,B=2,C=3;
+        int32_t r = EX<EquipPairCall>(ordinal)(&A,&B,&C,0xAAAAAAAA00000004ull,junk);
+        CR_CHECK_EQ(r, stubResult ? 1 : 0);
+        CR_CHECK(ts.equip_pair_args[0] == &A);
+        CR_CHECK(ts.equip_pair_args[1] == &B);
+        CR_CHECK(ts.equip_pair_args[2] == &C);
+        CR_CHECK(ts.equip_pair_args[3] == reinterpret_cast<void*>(intptr_t(4)));
+        CR_CHECK(ts.equip_pair_args[4] == reinterpret_cast<void*>(uintptr_t(expectedFlags)));
+    }
 }
 
-/* V34: CanEquipItemPairTargetLocationModel — stub returns false */
-static void V34() {
-    ts.reset(); ts.can_equip_ret = false;
-    int A=1,B=2,C=3; int32_t D=4; uint32_t E=5;
-    int32_t r = EX<int32_t(void*,void*,void*,int32_t,uint32_t)>(1081)(&A,&B,&C,D,E);
-    CR_CHECK_EQ(r, 0);
-    CR_CHECK(ts.equip_pair_args[0] == &A);
-}
+/* V33: CanEquipItemPairTargetDefault — passes the enforce flag itself */
+static void V33() { check_equip_pair(1080, true, C_EQUIP_ENFORCE); }
+
+/* V34: CanEquipItemPairTargetLocationModel — passes no flags */
+static void V34() { check_equip_pair(1081, false, 0u); }
 
 /* V35: ActivateBeltItem — slot == belt_slot_count → original */
 static void V35() {
@@ -1450,8 +1528,7 @@ static void V45() {
 static void V46() {
     ts.reset();
     FChronUpdate msg{}; msg.kind = C_CHRON_KIND_REWARD; msg.unit_id = 1;
-    FPlayerData pd{}; float rs_dummy;
-    pd.chronicle_reward_state = &rs_dummy;
+    FPlayerData pd{};
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
     player.data_version = C_DV_ROTW; player.data = &pd;
     ts.client_find_unit_ret = &player;
@@ -1475,8 +1552,7 @@ static void V46() {
 static void V47() {
     ts.reset();
     FChronUpdate msg{}; msg.kind = C_CHRON_KIND_REWARD; msg.unit_id = 1;
-    FPlayerData pd{}; float rs_dummy;
-    pd.chronicle_reward_state = &rs_dummy;
+    FPlayerData pd{};
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
     player.data_version = C_DV_ROTW; player.data = &pd;
     ts.client_find_unit_ret = &player;
@@ -1508,8 +1584,10 @@ static void V48() {
 static void V49() {
     ts.reset();
     FChronOwner cowner{}; cowner.reward_toggle = 1;
+    std::memset(cowner.pad_, 0xA5, sizeof(cowner.pad_));
     float rs_dummy;
     FChronPanel panel{}; panel.owner = &cowner;
+    std::memset(panel.pad_, 0xA5, sizeof(panel.pad_));
     panel.tab = C_CHRON_CAT_UNI; panel.reward_state = &rs_dummy;
     ts.chronicle_reward_state_ret = 1.0f;
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
@@ -1768,6 +1846,142 @@ static void V62() {
 /* ================================================================
  * Main
  * ================================================================ */
+/* Layout of the data behind 1098 and 1102 */
+static FUnit chronicle_player(FPlayerData* pd) {
+    FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
+    player.data_version = C_DV_ROTW | 0x5A5A00; player.data = pd;
+    return player;
+}
+
+static void run_chronicle_update(FUnit& player) {
+    FChronUpdate msg{}; msg.kind = C_CHRON_KIND_REWARD; msg.unit_id = 0x01010101;
+    ts.client_find_unit_ret = &player;
+    ts.player_by_idx_ret = &player;
+    ts.chronicle_reward_state_ret = 1.0f;
+    ts.has_state_ret = true;
+    EX<void(const void*)>(1098)(&msg);
+}
+
+static void test_chronicle_reward_layout() {
+    ts.reset();
+    FPlayerData pd{};
+    FUnit player = chronicle_player(&pd);
+    run_chronicle_update(player);
+    CR_CHECK(ts.cmd_sent);
+    CR_CHECK_EQ(ts.chronicle_reward_arg, static_cast<const void*>(pd.chronicle_reward_state));
+}
+
+static void test_legend_prompt(const char* text, bool heap) {
+    ts.reset();
+    int legend = 0;
+    ol::cr::items::AddControllerLegendPrompt(&legend, 77, text);
+    CR_CHECK(ts.assign_saw_empty_inline_string);
+    CR_CHECK(ts.legend_added);
+    CR_CHECK_EQ(ts.legend_entry.button, 77);
+    CR_CHECK_EQ(ts.legend_entry.count, uint64_t{1});
+    CR_CHECK(ts.legend_text == text);
+    CR_CHECK_EQ(ts.released, heap ? static_cast<void*>(g_heap_text) : nullptr);
+}
+
+static ol::cr::ExportTable register_without(const char* name, ol::cr::Bindings& b) {
+    register_all(b);
+    b.set_fn(name, nullptr);
+    ol::cr::ExportTable t;
+    ol_cr_register_items(t.get(), b.get());
+    return t;
+}
+
+static void check_one_error_naming(const char* name) {
+    CR_CHECK_EQ(ts.errors.size(), size_t{1});
+    CR_CHECK(!ts.errors.empty() && ts.errors[0].find(name) != std::string::npos);
+}
+
+static void test_unbound_layouts() {
+    for (const char* name : {"game.field.player_data.chronicle_reward_state", "game.field.chronicle_update.kind"}) {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without(name, b);
+        FPlayerData pd{};
+        FUnit player = chronicle_player(&pd);
+        ts.client_find_unit_ret = &player;
+        ts.player_by_idx_ret = &player;
+        ts.chronicle_reward_state_ret = 1.0f;
+        FChronUpdate msg{}; msg.kind = C_CHRON_KIND_REWARD; msg.unit_id = 1;
+        t.find_by_ordinal<void(const void*)>(1098)(&msg);
+        CR_CHECK(ts.orig_called);
+        CR_CHECK(!ts.cmd_sent);
+        CR_CHECK_EQ(ts.chronicle_reward_arg, static_cast<const void*>(nullptr));
+        check_one_error_naming(name);
+    }
+    for (const char* name : {"game.field.string.inline_buffer", "game.fn.default_allocator"}) {
+        ts.reset();
+        ol::cr::Bindings b;
+        register_without(name, b);
+        int legend = 0;
+        ol::cr::items::AddControllerLegendPrompt(&legend, 77, "text");
+        CR_CHECK(!ts.string_assigned);
+        CR_CHECK(!ts.legend_added);
+        check_one_error_naming(name);
+    }
+}
+
+static const char* const kHintText = "hinted";
+
+static void run_hinted_tooltip(const ol::cr::ExportTable& t, FOpts& opts) {
+    loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s");
+    loc("holdShift", "Shift");
+    loc("newline", "\n");
+    std::memset(&opts, 0xA5, sizeof(opts));
+    opts.has_footer = 0;
+    ol::cr::items::RecordTooltipText(nullptr, kHintText, true);
+    t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(kHintText, nullptr, &opts, "F");
+}
+
+static void test_tooltip_footer_flag_is_one_byte() {
+    ts.reset();
+    FOpts opts;
+    run_hinted_tooltip(*g_et, opts);
+    CR_CHECK(ts.orig_dispatch_opts != static_cast<void*>(&opts));
+    CR_CHECK_EQ(ts.orig_dispatch_options.has_footer, 1);
+    CR_CHECK(std::memcmp(ts.orig_dispatch_options.rest, opts.rest, sizeof(opts.rest)) == 0);
+}
+
+static void test_unbound_fields() {
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.field.tooltip_options.has_footer", b);
+        FOpts opts;
+        run_hinted_tooltip(t, opts);
+        CR_CHECK(ts.orig_dispatch_opts == static_cast<void*>(&opts));
+        CR_CHECK_EQ(opts.has_footer, 0);
+        check_one_error_naming("game.field.tooltip_options.has_footer");
+    }
+    for (const char* name : {"game.field.chronicle_panel.tab", "game.field.chronicle_owner.reward_toggle"}) {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without(name, b);
+        FChronOwner cowner{}; cowner.reward_toggle = 1;
+        float rs_dummy = 0;
+        FChronPanel panel{}; panel.owner = &cowner; panel.tab = C_CHRON_CAT_UNI; panel.reward_state = &rs_dummy;
+        FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
+        ts.player_by_idx_ret = &player;
+        ts.chronicle_reward_state_ret = 1.0f;
+        t.find_by_ordinal<uint64_t(void*,void*,void*,void*)>(1097)(&panel, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_called);
+        CR_CHECK(!ts.profile_written);
+        check_one_error_naming(name);
+    }
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.field.unique_record.carry_one_group", b);
+        FUniqueRec first{3}, second{3};
+        CR_CHECK(!t.find_by_ordinal<bool(const void*, const void*)>(1094)(&first, &second));
+        check_one_error_naming("game.field.unique_record.carry_one_group");
+    }
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -1782,7 +1996,7 @@ int main(int argc, char** argv) {
 
     CR_CHECK_EQ(exports.count(), 28u);
 
-    V1();  V2();  V3();  V4();  V5();
+    V1();  V2();  V3();  V4();  V4b(); V5();
     V6();  V7();  V8();  V9();
     V10(); V11(); V12(); V13(); V14(); V15();
     V16(); V17();
@@ -1807,6 +2021,12 @@ int main(int argc, char** argv) {
     V58(); V59();
     V60();
     V61(); V62();
+    test_chronicle_reward_layout();
+    test_legend_prompt("Item ranges", false);
+    test_legend_prompt("Show the item stat ranges", true);
+    test_tooltip_footer_flag_is_one_byte();
+    test_unbound_layouts();
+    test_unbound_fields();
 
     std::printf("\n%d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

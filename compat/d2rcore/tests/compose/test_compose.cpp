@@ -197,13 +197,17 @@ void bind_other_groups_required(ol_cr_bindings_t *b) {
     }
 }
 
-const char *first_required_name() {
+std::vector<ol_cr_required_binding_t> data_required() {
     size_t n = 0;
     const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    std::vector<ol_cr_required_binding_t> out;
     for (size_t i = 0; i < n; ++i)
-        if (groups[i].required) return groups[i].required->name;
-    return nullptr;
+        if (groups[i].required && std::strcmp(groups[i].name, "noname") != 0)
+            for (const ol_cr_required_binding_t *r = groups[i].required; r->name; ++r) out.push_back(*r);
+    return out;
 }
+
+void bind_value(ol_cr_bindings_t *b, const ol_cr_required_binding_t &r) { bind_one(b, &r); }
 
 ol_cr_bindings_t *bind_all_required() {
     ol_cr_bindings_t *b = ol_cr_bindings_create();
@@ -295,9 +299,18 @@ void test_required_bindings() {
     ol_cr_bindings_t *b = ol_cr_bindings_create();
 
     const char *missing = ol_cr_first_unbound_required(b);
-    CR_CHECK(missing && std::strcmp(missing, first_required_name()) == 0);
+    const std::vector<ol_cr_required_binding_t> data_list = data_required();
+    CR_CHECK(!data_list.empty());
+    CR_CHECK(missing && std::strcmp(missing, data_list.front().name) == 0);
     missing = ol_cr_first_unbound_required(nullptr);
-    CR_CHECK(missing && std::strcmp(missing, first_required_name()) == 0);
+    CR_CHECK(missing && std::strcmp(missing, data_list.front().name) == 0);
+
+    for (const ol_cr_required_binding_t &r : data_list) {
+        if (ol_cr_bindings_is_bound(b, r.name, r.kind)) continue;
+        missing = ol_cr_first_unbound_required(b);
+        CR_CHECK(missing && std::strcmp(missing, r.name) == 0);
+        bind_value(b, r);
+    }
 
     ol_cr_bindings_destroy(b);
     b = ol_cr_bindings_create();
@@ -323,6 +336,28 @@ void test_required_bindings() {
         {"game.fn.panel_186", OL_CR_BIND_FN},           {"game.fn.panel_187", OL_CR_BIND_FN},
         {"game.fn.panel_188", OL_CR_BIND_FN},           {"game.fn.panel_189", OL_CR_BIND_FN},
         {"game.fn.panel_190", OL_CR_BIND_FN},           {"game.fn.panel_1068", OL_CR_BIND_FN},
+        {"game.fn.stage_ui_extensions", OL_CR_BIND_FN},
+        {"game.fn.stage_console_and_plugins", OL_CR_BIND_FN},
+        {"game.fn.stage_mount_archives", OL_CR_BIND_FN},
+        {"game.fn.stage_common_data_overlay", OL_CR_BIND_FN},
+        {"game.fn.stage_frontend_launch_task", OL_CR_BIND_FN},
+        {"game.fn.stage_platform_services", OL_CR_BIND_FN},
+        {"game.fn.network_init", OL_CR_BIND_FN},
+        {"game.fn.stage_task_manager", OL_CR_BIND_FN},
+        {"game.fn.stage_job_system", OL_CR_BIND_FN},
+        {"game.fn.stage_huffman_tables", OL_CR_BIND_FN},
+        {"game.fn.stage_language_settings", OL_CR_BIND_FN},
+        {"game.fn.stage_startup_action", OL_CR_BIND_FN},
+        {"game.fn.stage_input_events", OL_CR_BIND_FN},
+        {"game.fn.stage_ui_system", OL_CR_BIND_FN},
+        {"game.fn.stage_sound_tables", OL_CR_BIND_FN},
+        {"game.fn.stage_ui_panels", OL_CR_BIND_FN},
+        {"game.fn.stage_string_tables", OL_CR_BIND_FN},
+        {"game.fn.stage_graphics_context", OL_CR_BIND_FN},
+        {"game.fn.stage_render_context", OL_CR_BIND_FN},
+        {"game.fn.stage_shutdown", OL_CR_BIND_FN},
+        {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
+        {"game.fn.client_main_loop", OL_CR_BIND_FN},
         {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -381,9 +416,10 @@ void test_required_bindings() {
             ++with_required;
             const char *name = groups[i].name;
             CR_CHECK(std::strcmp(name, "noname") == 0 || std::strcmp(name, "combat") == 0 ||
-                     std::strcmp(name, "items") == 0 || std::strcmp(name, "network") == 0);
+                     std::strcmp(name, "items") == 0 || std::strcmp(name, "network") == 0 ||
+                     std::strcmp(name, "world") == 0);
         }
-    CR_CHECK_EQ(with_required, static_cast<size_t>(4));
+    CR_CHECK_EQ(with_required, static_cast<size_t>(5));
 }
 
 const ol_cr_required_binding_t *required_of(const char *group) {
@@ -415,7 +451,7 @@ void test_game_contract_required() {
     CR_CHECK(!lists("items", "game.fn.ui_message_init", OL_CR_BIND_FN));
     CR_CHECK(!lists("items", "game.fn.ui_message_set_target", OL_CR_BIND_FN));
 
-    const char *const groups[] = {"combat", "items", "network"};
+    const char *const groups[] = {"combat", "items", "network", "world"};
     for (const char *group : groups) {
         const ol_cr_required_binding_t *list = required_of(group);
         CR_CHECK(list != nullptr);

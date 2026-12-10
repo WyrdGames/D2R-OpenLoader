@@ -91,9 +91,43 @@ using namespace ws;
     sl_effects(list) = nullptr;
 }
 
-/* 1307 */ static int32_t DispatchWideEffects(void* arg, uint8_t type, void* u,
-                                             int32_t p1, int32_t p2,
-                                             int32_t p3, int32_t p4) {
+using EffectCallback = int32_t (*)(void* game, int32_t event, void* unit, int64_t arg4, void* arg5,
+                                   uint64_t ownerParam, int32_t a, int32_t b, ParamBlock* params);
+
+// Slot 1 of the game's hook object: it takes every callback argument by pointer, and the callback last.
+using EffectHookInvoke = int32_t (*)(void* self, void** game, int32_t* event, void** unit, int64_t* arg4,
+                                     void** arg5, uint64_t* ownerParam, int32_t* a, int32_t* b,
+                                     ParamBlock* params, EffectCallback* callback);
+
+// With bit 0 set the holder is a tagged pointer (no pointer: no hook), otherwise it is the hook object.
+static void* effect_hook_object(void* holder) {
+    if (!holder) return nullptr;
+    const uintptr_t word = *static_cast<const uintptr_t*>(holder);
+    return (word & 1) ? reinterpret_cast<void*>(word & ~uintptr_t{1}) : holder;
+}
+
+// Marks a record busy for one call. Releasing it in the destructor also covers a call that throws.
+class DispatchGuard {
+public:
+    DispatchGuard(void* list, EffectRecord* rec) : list_(list), rec_(rec) { rec_->state |= EFFECT_DISPATCHING; }
+    ~DispatchGuard() {
+        rec_->state &= ~EFFECT_DISPATCHING;
+        if (!(rec_->state & EFFECT_PENDING_DELETE) && rec_->kind != 0) return;
+        if (rec_->prev) rec_->prev->next = rec_->next;
+        else sl_effects(list_) = rec_->next;
+        if (rec_->next) rec_->next->prev = rec_->prev;
+        g_ws.fn_Free(rec_);
+    }
+    DispatchGuard(const DispatchGuard&) = delete;
+    DispatchGuard& operator=(const DispatchGuard&) = delete;
+
+private:
+    void* list_;
+    EffectRecord* rec_;
+};
+
+/* 1307 */ static int32_t DispatchWideEffects(void* game, int32_t event, void* u,
+                                             int64_t arg4, void* arg5, void* hookHolder) {
     if (!u) return 0;
     void* list = unit_statList(u);
     if (!list) return 0;
@@ -101,22 +135,31 @@ using namespace ws;
 
     EffectRecord* cur = sl_effects(list);
     while (cur) {
-        EffectRecord* nxt = cur->next;
-        if (cur->type == type && !(cur->state & EFFECT_DISPATCHING)) {
-            cur->state |= EFFECT_DISPATCHING;
-            auto cb = reinterpret_cast<int32_t(*)(void*, void*, EffectRecord*,
-                                                  int32_t, int32_t, int32_t, int32_t)>(
-                cur->callback);
-            if (cb) result = cb(arg, u, cur, p1, p2, p3, p4);
-            cur->state &= ~EFFECT_DISPATCHING;
-            if ((cur->state & EFFECT_PENDING_DELETE) || cur->kind == 0) {
-                if (cur->prev) cur->prev->next = cur->next;
-                else sl_effects(list) = cur->next;
-                if (cur->next) cur->next->prev = cur->prev;
-                g_ws.fn_Free(cur);
-            }
+        if (static_cast<int32_t>(cur->type) != event || (cur->state & EFFECT_DISPATCHING)) {
+            cur = cur->next;
+            continue;
         }
-        cur = nxt;
+        const DispatchGuard busy(list, cur);
+        auto callback = reinterpret_cast<EffectCallback>(cur->callback);
+        uint64_t ownerParam = cur->ownerParam;
+        int32_t a = cur->a;
+        int32_t b = cur->b;
+        ParamBlock params = cur->paramBlock;
+        if (void* hook = effect_hook_object(hookHolder)) {
+            void* hookGame = game;
+            int32_t hookEvent = event;
+            void* hookUnit = u;
+            int64_t hookArg4 = arg4;
+            void* hookArg5 = arg5;
+            auto invoke = (*static_cast<EffectHookInvoke**>(hook))[1];
+            result = invoke(hook, &hookGame, &hookEvent, &hookUnit, &hookArg4, &hookArg5,
+                            &ownerParam, &a, &b, &params, &callback);
+        } else {
+            result = callback(game, event, u, arg4, arg5, ownerParam, a, b, &params);
+        }
+        // Read after the call: the callback may have unregistered the following record.
+        // The guard releases this one after the read.
+        cur = cur->next;
     }
     return result;
 }
@@ -218,7 +261,8 @@ using namespace ws;
         cfld<intptr_t>(stateRow, g_ws.f_statesrow_onEndCb));
 
     int32_t statCount = fld<int32_t>(e, g_ws.f_tse_statCount);
-    auto* stats = reinterpret_cast<int32_t*>(static_cast<char*>(e) + g_ws.f_tse_stats);
+    const int32_t* stats = cfld_ptr<int32_t>(e, g_ws.f_tse_stats);
+    if (!stats) statCount = 0;
     for (int32_t i = 0; i < statCount; ++i) {
         int32_t sid = stats[i * 2];
         int32_t sv = stats[i * 2 + 1];

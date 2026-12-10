@@ -93,6 +93,45 @@ struct FakeISCRow {
 
 /* Owns its arrays: the destructor releases every allocation the library
  * made on its behalf, so LSan sees no leaks. */
+/* ── Fake game allocator ──────────────────────────────────────────────
+ * The object's first slot points at a table: entry 1 allocates
+ * (bytes, alignment) and entry 4 frees. Counters let tests check that the
+ * wide arrays go through it. */
+
+struct FakeAllocator;
+struct FakeAllocTable {
+    void* slot0;
+    void* (*alloc)(FakeAllocator*, size_t, size_t);
+    void* slot2;
+    void* slot3;
+    void  (*release)(FakeAllocator*, void*);
+};
+
+struct FakeAllocator {
+    const FakeAllocTable* table;
+    int64_t allocs;
+    int64_t frees;
+    size_t  lastBytes;
+    size_t  lastAlign;
+};
+
+void* fake_alloc(FakeAllocator* self, size_t bytes, size_t align) {
+    ++self->allocs;
+    self->lastBytes = bytes;
+    self->lastAlign = align;
+    return std::malloc(bytes);
+}
+
+void fake_release(FakeAllocator* self, void* p) {
+    ++self->frees;
+    std::free(p);
+}
+
+const FakeAllocTable g_alloc_table{nullptr, fake_alloc, nullptr, nullptr, fake_release};
+FakeAllocator g_alloc{&g_alloc_table, 0, 0, 0, 0};
+
+void* stub_DefaultAllocator() { return &g_alloc; }
+
 struct FakeStatList {
     uint32_t flags = 0;
     uint32_t ownerType = 0;
@@ -127,9 +166,7 @@ struct FakeStatList {
         baseStats.free_mem();
         fullStats.free_mem();
         changedKeys.free_mem();
-        for (int32_t i = 0; i < poisonSources.count; ++i)
-            poisonSources.buckets[i].entries.free_mem();
-        std::free(poisonSources.buckets);
+        poisonSources.free_mem();
         for (EffectRecord* e = effects; e;) {
             EffectRecord* n = e->next;
             std::free(e);
@@ -148,6 +185,7 @@ struct FakeUnit {
     int32_t  clientRefreshPending;
     void*    inventory;
     void*    itemData;
+    uint32_t flags = 0;
 };
 
 struct FakeItemData {
@@ -162,18 +200,23 @@ struct FakeAffixRow { int32_t levelReq; int32_t classLevelReq; int32_t charClass
 struct FakeLevelRow { int32_t levelReq; };
 struct FakeInventory { int32_t tag; };
 struct FakeClient { uint8_t dataCtx; };
-struct FakeRenderOut { int32_t done; };
+struct FakeRenderOut { uint8_t head[8]; uint8_t done; uint8_t tail[3]; };
 
 struct FakeSkill {
     int32_t  baseLevel;
     int32_t  quantity;
     void*    row;
+    int32_t  bonusLevel = 0;
+};
+
+struct FakeSkillDescRow {
+    int8_t pad[2];
+    int8_t tab;
 };
 
 struct FakeSkillRow {
-    int32_t charClass;
-    int32_t tab;
-    int32_t elemental;
+    int8_t  charClass;
+    uint8_t elemental;
     int32_t costMult;
     int32_t costAdd;
     int32_t lvlMana;
@@ -207,7 +250,7 @@ struct FakeStatesRow {
     intptr_t onEndCb;
 };
 
-struct FakeMonStatsRow { int32_t statsIndex; int32_t playerClass; int32_t monsterFlag; };
+struct FakeMonStatsRow { int32_t statsIndex; };
 struct FakeMonStats2Row { int32_t componentCounts[4]; };
 
 struct FakeGame {
@@ -283,6 +326,8 @@ uint8_t g_cooldown_reports[16][16];
 int32_t g_effect_cb_called;
 int32_t g_timed_notify_called;
 std::map<int32_t, FakeSkillRow*> g_skill_rows;
+FakeSkillDescRow g_skill_desc;
+int32_t g_unit_player_class;
 int32_t g_skill_id;
 void* g_used_skill;
 int32_t g_owner_item_id;
@@ -374,6 +419,8 @@ void reset_test_state() {
     g_effect_cb_called = 0;
     g_timed_notify_called = 0;
     g_skill_rows.clear();
+    g_skill_desc = {};
+    g_unit_player_class = 8;
     g_skill_id = 0;
     g_used_skill = nullptr;
     g_owner_item_id = -1;
@@ -418,7 +465,7 @@ void reset_test_state() {
     g_pending_removal = 0;
     g_persist_on_death = 0;
     g_seed = 42;
-    g_monstats_row = {1, 0, 0};
+    g_monstats_row = {1};
     g_monstats2_row = {};
     g_read_ctx = {};
     ws::g_ws.debugLevel = 0;
@@ -428,7 +475,7 @@ void reset_test_state() {
 
 void put(WideVec& v, uint32_t s, uint32_t l, int32_t val) {
     uint64_t key = make_key(s, l);
-    int32_t pos = v.find(key);
+    int64_t pos = v.find(key);
     if (pos < v.count && v.data[pos].key == key) { v.data[pos].value = val; return; }
     auto& e = v.insert_at(pos);
     e.key = key;
@@ -660,7 +707,8 @@ int32_t stub_StateBitsetTest(const void* b, int32_t i) {
 int32_t stub_DecodePackedStatCoord(int32_t v) { return v; }
 int32_t stub_ReadLegacyItemStatGroup(void*, uint32_t, uint32_t, uint8_t, WideEntry*,
                                      int32_t, int32_t*) { return -1; }
-void* stub_SkillDescRow(uint8_t, int32_t) { return nullptr; }
+void* stub_SkillDescRow(uint8_t, int32_t) { return &g_skill_desc; }
+int32_t stub_UnitPlayerClass(void*) { return g_unit_player_class; }
 FakeLevelRow g_set_row{0}, g_unique_row{0};
 void* stub_UniqueRow(uint8_t, int32_t) { return &g_unique_row; }
 void* stub_SetRow(uint8_t, int32_t) { return &g_set_row; }
@@ -679,6 +727,7 @@ int32_t stub_StackRefillContext(void*) { return 0; }
 #define FIELD(b, name, T, m) (b).set_field(name, static_cast<intptr_t>(offsetof(T, m)))
 
 void setup_bindings(ol::cr::Bindings& b) {
+    REG_FN(b, "game.fn.default_allocator", stub_DefaultAllocator);
     REG_FN(b, "game.fn.ItemStatCostRow", stub_ItemStatCostRow);
     REG_FN(b, "game.fn.ItemStatCostRowCount", stub_ItemStatCostRowCount);
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
@@ -777,6 +826,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.DecodePackedStatCoord", stub_DecodePackedStatCoord);
     REG_FN(b, "game.fn.ReadLegacyItemStatGroup", stub_ReadLegacyItemStatGroup);
     REG_FN(b, "game.fn.SkillDescRow", stub_SkillDescRow);
+    REG_FN(b, "game.fn.UnitPlayerClass", stub_UnitPlayerClass);
     REG_FN(b, "game.fn.UniqueRow", stub_UniqueRow);
     REG_FN(b, "game.fn.SetRow", stub_SetRow);
     REG_FN(b, "game.fn.AffixRow", stub_AffixRow);
@@ -865,7 +915,9 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.Skill.quantity", FakeSkill, quantity);
     FIELD(b, "game.field.Skill.row", FakeSkill, row);
     FIELD(b, "game.field.SkillRow.charClass", FakeSkillRow, charClass);
-    FIELD(b, "game.field.SkillRow.tab", FakeSkillRow, tab);
+    FIELD(b, "game.field.SkillDescRow.tab", FakeSkillDescRow, tab);
+    FIELD(b, "game.field.Skill.bonusLevel", FakeSkill, bonusLevel);
+    FIELD(b, "game.field.unit.flags", FakeUnit, flags);
     FIELD(b, "game.field.SkillRow.elemental", FakeSkillRow, elemental);
     FIELD(b, "game.field.SkillRow.costMult", FakeSkillRow, costMult);
     FIELD(b, "game.field.SkillRow.costAdd", FakeSkillRow, costAdd);
@@ -913,8 +965,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemTypesRow.repair", FakeItemTypesRow, repair);
 
     FIELD(b, "game.field.MonStatsRow.statsIndex", FakeMonStatsRow, statsIndex);
-    FIELD(b, "game.field.MonStatsRow.playerClass", FakeMonStatsRow, playerClass);
-    FIELD(b, "game.field.MonStatsRow.monsterFlag", FakeMonStatsRow, monsterFlag);
     FIELD(b, "game.field.MonStats2Row.componentCounts", FakeMonStats2Row, componentCounts);
 
     FIELD(b, "game.field.StatesRow.noSend", FakeStatesRow, noSend);
@@ -973,6 +1023,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.ItemQualityUnique", 8);
     b.set_const("game.const.ItemQualityCrafted", 9);
     b.set_const("game.const.PlayerClassCount", 7);
+    b.set_const("game.const.UnitFlagPlayerClassMonster", 0x40);
     b.set_const("game.const.EquippedBodyLocCount", 13);
     b.set_const("game.const.RepairPriceKind", 1);
     b.set_const("game.const.EffectTypeImmediate", 14);
@@ -1024,7 +1075,9 @@ using RegFn      = int32_t (*)(void*, void*, uint8_t, uint64_t, int32_t, int32_t
                                int32_t, uint64_t, ParamBlock*);
 using HasFn      = int32_t (*)(void*, void*, int32_t, uint64_t, uint64_t);
 using UnregFn    = void (*)(void*, void*, int32_t, uint64_t);
-using DispatchFn = int32_t (*)(void*, uint8_t, void*, int32_t, int32_t, int32_t, int32_t);
+using DispatchFn = int32_t (*)(void*, int32_t, void*, int64_t, void*, void*);
+using EffectCbFn = int32_t (*)(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*);
+using ReadPropsFn = bool (*)(void*, void*, void*, uint32_t);
 using FreeFxFn   = void (*)(void*, void*);
 using PropFn     = int32_t (*)(uint8_t, void*, void*, void*, const void*, int32_t, int16_t,
                                int32_t, int32_t, int32_t, uint32_t);
@@ -1053,6 +1106,8 @@ void test_read_family() {
         CR_CHECK(fn != nullptr);
         if (fn) CR_CHECK_EQ(fn(&u, 7, 5), 1);
         CR_CHECK_EQ(ex<ReadEffFn>(1282)(0, &sl, 7, 5), 1);
+        /* 1281 takes three arguments and always reads layer 0, whatever r9 holds */
+        CR_CHECK_EQ(ex<ReadEffFn>(1281)(0, &sl, 7, 5), 320);
     }
     /* R2 */ {
         reset_test_state();
@@ -1392,11 +1447,11 @@ void test_write_family() {
 bool g_fx_flag;
 int32_t g_fx_a;
 
-int32_t cb_count(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_count(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     return 7;
 }
-int32_t cb_unregister_self(void*, void* u, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_unregister_self(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     ex<UnregFn>(1304)(nullptr, u, 5, 9);
     auto* sl = static_cast<FakeStatList*>(static_cast<FakeUnit*>(u)->statList);
@@ -1404,7 +1459,7 @@ int32_t cb_unregister_self(void*, void* u, EffectRecord*, int32_t, int32_t, int3
                 ex<HasFn>(1305)(nullptr, u, 5, 9, 0) == 0;
     return 1;
 }
-int32_t cb_free_all(void*, void* u, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_free_all(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     ex<FreeFxFn>(1306)(nullptr, u);
     return 1;
@@ -1414,21 +1469,196 @@ int32_t cb_immediate(void*, void*, EffectRecord* r) {
     g_fx_a = r ? r->a : -1;
     return 1;
 }
-int32_t cb_ret_a(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_ret_a(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 1;
     return 11;
 }
-int32_t cb_ret_b(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_ret_b(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 10;
     return 22;
 }
-int32_t cb_ret_c(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_ret_c(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 100;
     return 33;
 }
 
-void* fnp(int32_t (*f)(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t)) {
-    return reinterpret_cast<void*>(f);
+void* fnp(EffectCbFn f) { return reinterpret_cast<void*>(f); }
+
+struct EffectArgs {
+    int calls = 0;
+    void* game = nullptr;
+    int32_t event = 0;
+    void* unit = nullptr;
+    int64_t arg4 = 0;
+    void* arg5 = nullptr;
+    uint64_t ownerParam = 0;
+    int32_t a = 0, b = 0;
+    ParamBlock params{};
+    EffectCbFn callback = nullptr;
+    void* self = nullptr;
+};
+EffectArgs g_cb_args, g_hook_args;
+
+int32_t cb_capture(void* game, int32_t event, void* unit, int64_t arg4, void* arg5, uint64_t ownerParam,
+                   int32_t a, int32_t b, ParamBlock* params) {
+    g_cb_args = EffectArgs{g_cb_args.calls + 1, game, event, unit, arg4, arg5, ownerParam, a, b,
+                           params ? *params : ParamBlock{}, nullptr, nullptr};
+    if (params) *params = ParamBlock{-1000, -2000};
+    return 0x5A5A;
+}
+
+int32_t hook_destroy(void*) { return 0; }
+int32_t hook_capture(void* self, void** game, int32_t* event, void** unit, int64_t* arg4, void** arg5,
+                     uint64_t* ownerParam, int32_t* a, int32_t* b, ParamBlock* params, EffectCbFn* callback) {
+    g_hook_args = EffectArgs{g_hook_args.calls + 1, *game, *event, *unit, *arg4, *arg5, *ownerParam, *a, *b,
+                             *params, *callback, self};
+    *params = ParamBlock{-3000, -4000};
+    return 0x600D;
+}
+
+void test_effect_dispatch_shape() {
+    auto reg = ex<RegFn>(1303);
+    auto dispatch = ex<DispatchFn>(1307);
+    void* game = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1111222233334444ULL));
+    void* arg5 = reinterpret_cast<void*>(static_cast<uintptr_t>(0x5555666677778888ULL));
+    const int64_t arg4 = 0x7777666655554444LL;
+    const uint64_t ownerParam = 0x99990000AAAABBBBULL;
+    ParamBlock pb{41, -42};
+
+    reset_test_state();
+    FakeStatList sl(kExt, kPlayer, nullptr);
+    FakeUnit u = make_unit(kPlayer, &sl);
+    reg(nullptr, &u, 12, ownerParam, 301, 302, fnp(cb_capture), 1, 7, &pb);
+
+    auto check_args = [&](const EffectArgs& got) {
+        CR_CHECK_EQ(got.calls, 1);
+        CR_CHECK(got.game == game);
+        CR_CHECK_EQ(got.event, 12);
+        CR_CHECK(got.unit == &u);
+        CR_CHECK_EQ(got.arg4, arg4);
+        CR_CHECK(got.arg5 == arg5);
+        CR_CHECK(got.ownerParam == ownerParam);
+        CR_CHECK(got.a == 301 && got.b == 302);
+        CR_CHECK(got.params.first == 41 && got.params.third == -42);
+    };
+
+    /* E12: no holder, or a tagged holder with no object, calls the record's callback; the holder is not written. */
+    uint64_t holder[4] = {1, 0, 0, 0};
+    for (void* h : {static_cast<void*>(nullptr), static_cast<void*>(holder)}) {
+        g_cb_args = {};
+        CR_CHECK_EQ(dispatch(game, 12, &u, arg4, arg5, h), 0x5A5A);
+        check_args(g_cb_args);
+        CR_CHECK(holder[0] == 1 && holder[1] == 0 && holder[2] == 0 && holder[3] == 0);
+        CR_CHECK(sl.effects->paramBlock.first == 41 && sl.effects->paramBlock.third == -42);
+    }
+
+    /* E13: a hook object, inline in the holder or behind a tagged pointer, replaces the direct call. */
+    void* vtable[2] = {reinterpret_cast<void*>(hook_destroy), reinterpret_cast<void*>(hook_capture)};
+    void* object[2] = {vtable, nullptr};
+    uint64_t inlineHolder = reinterpret_cast<uintptr_t>(vtable);
+    uint64_t taggedHolder = reinterpret_cast<uintptr_t>(object) | 1;
+    const std::pair<uint64_t*, void*> hooks[] = {{&inlineHolder, &inlineHolder}, {&taggedHolder, object}};
+    for (const auto& [h, self] : hooks) {
+        const uint64_t before = *h;
+        g_cb_args = {};
+        g_hook_args = {};
+        CR_CHECK_EQ(dispatch(game, 12, &u, arg4, arg5, h), 0x600D);
+        check_args(g_hook_args);
+        CR_CHECK(g_hook_args.self == self);
+        CR_CHECK(g_hook_args.callback == &cb_capture);
+        CR_CHECK_EQ(g_cb_args.calls, 0);
+        CR_CHECK(*h == before);
+        CR_CHECK(sl.effects->paramBlock.first == 41 && sl.effects->paramBlock.third == -42);
+    }
+
+    /* The event is compared at 32 bits: it must not match the record's type byte after truncation. */
+    g_cb_args = {};
+    CR_CHECK_EQ(dispatch(game, 0x10C, &u, arg4, arg5, nullptr), 0);
+    CR_CHECK_EQ(g_cb_args.calls, 0);
+
+    /* A null unit and a unit without records return 0. */
+    CR_CHECK_EQ(dispatch(game, 12, nullptr, arg4, arg5, nullptr), 0);
+    FakeStatList empty(kExt, kPlayer, nullptr);
+    FakeUnit idle = make_unit(kPlayer, &empty);
+    CR_CHECK_EQ(dispatch(game, 12, &idle, arg4, arg5, nullptr), 0);
+}
+
+int32_t cb_redispatch(void*, int32_t event, void* u, int64_t, void*, uint64_t, int32_t a, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    auto* sl = static_cast<FakeStatList*>(static_cast<FakeUnit*>(u)->statList);
+    for (EffectRecord* r = sl->effects; r; r = r->next)
+        if (r->a == a) g_fx_flag = (r->state & EFFECT_DISPATCHING) != 0;
+    g_fx_a = ex<DispatchFn>(1307)(nullptr, event, u, 0, nullptr, nullptr);
+    return 44;
+}
+
+int32_t cb_unregister_next(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    ex<UnregFn>(1304)(nullptr, u, 6, 6);
+    return 1;
+}
+
+struct EffectThrow {};
+
+int32_t cb_throw(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    throw EffectThrow{};
+}
+
+int32_t cb_unregister_self_throw(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t,
+                                 ParamBlock*) {
+    ++g_effect_cb_called;
+    ex<UnregFn>(1304)(nullptr, u, 5, 9);
+    throw EffectThrow{};
+}
+
+int32_t hook_throw(void*, void**, int32_t*, void**, int64_t*, void**, uint64_t*, int32_t*, int32_t*,
+                   ParamBlock*, EffectCbFn*) {
+    ++g_effect_cb_called;
+    throw EffectThrow{};
+}
+
+void test_effect_dispatch_throw() {
+    auto reg = ex<RegFn>(1303);
+    auto dispatch = ex<DispatchFn>(1307);
+    auto freeFx = ex<FreeFxFn>(1306);
+
+    void* vtable[2] = {reinterpret_cast<void*>(hook_destroy), reinterpret_cast<void*>(hook_throw)};
+    uint64_t inlineHolder = reinterpret_cast<uintptr_t>(vtable);
+
+    auto throws = [&](FakeUnit& u, void* holder) {
+        try {
+            dispatch(nullptr, 2, &u, 0, nullptr, holder);
+        } catch (const EffectThrow&) {
+            return true;
+        }
+        return false;
+    };
+
+    /* E16: the call throws, direct or through the hook */
+    for (void* holder : {static_cast<void*>(nullptr), static_cast<void*>(&inlineHolder)}) {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(holder ? cb_count : cb_throw), 3, 4, nullptr);
+        CR_CHECK(throws(u, holder));
+        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+        CR_CHECK(throws(u, holder));
+        CR_CHECK_EQ(g_effect_cb_called, 2);
+        freeFx(nullptr, &u);
+        CR_CHECK(sl.effects == nullptr);
+    }
+    /* E17: the record is pending-delete or one-shot when the call throws */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_self_throw), 5, 9, nullptr);
+        CR_CHECK(throws(u, nullptr));
+        CR_CHECK(sl.effects == nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_throw), 0, 1, nullptr);
+        CR_CHECK(throws(u, nullptr));
+        CR_CHECK(sl.effects == nullptr);
+    }
 }
 
 void test_effects_family() {
@@ -1451,10 +1681,10 @@ void test_effects_family() {
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_count), 0, 7, nullptr);
-        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, 0, 0, 0), 7);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 7);
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK(sl.effects == nullptr);
-        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, 0, 0, 0), 0);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 0);
         CR_CHECK_EQ(g_effect_cb_called, 1);
     }
     /* E4: unregister from inside its own callback */ {
@@ -1463,7 +1693,7 @@ void test_effects_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         g_fx_flag = false;
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_self), 5, 9, nullptr);
-        dispatch(nullptr, 2, &u, 0, 0, 0, 0);
+        dispatch(nullptr, 2, &u, 0, nullptr, nullptr);
         CR_CHECK(g_fx_flag);
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK(sl.effects == nullptr);
@@ -1473,7 +1703,7 @@ void test_effects_family() {
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_free_all), 3, 4, nullptr);
-        dispatch(nullptr, 2, &u, 0, 0, 0, 0);
+        dispatch(nullptr, 2, &u, 0, nullptr, nullptr);
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK(sl.effects != nullptr);
         CR_CHECK_EQ(has(nullptr, &u, 3, 4, 0), 1);
@@ -1564,11 +1794,143 @@ void test_effects_family() {
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_b), 0, 1, nullptr);  /* B, one-shot */
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_a), 1, 2, nullptr);  /* A */
         reg(nullptr, &u, 3, 0, 0, 0, fnp(cb_ret_c), 1, 3, nullptr);  /* C */
-        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, 0, 0, 0), 22);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 22);
         CR_CHECK_EQ(g_fx_a, 11);
         CR_CHECK_EQ(has(nullptr, &u, 0, 1, 0), 0);
         CR_CHECK_EQ(has(nullptr, &u, 1, 2, 0), 1);
         CR_CHECK_EQ(has(nullptr, &u, 1, 3, 0), 1);
+    }
+    /* E14: a callback unregisters the record after its own */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        g_fx_a = 0;
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_a), 1, 1, nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_b), 6, 6, nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_next), 1, 2, nullptr);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 11);
+        CR_CHECK_EQ(g_fx_a, 1);
+    }
+    /* E15: a record is busy during its call, and a nested dispatch skips it */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        g_fx_flag = false;
+        reg(nullptr, &u, 2, 0, 5, 0, fnp(cb_redispatch), 1, 1, nullptr);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 44);
+        CR_CHECK_EQ(g_effect_cb_called, 1);
+        CR_CHECK_EQ(g_fx_a, 0);
+        CR_CHECK(g_fx_flag);
+        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+    }
+}
+
+/* The skill bonus shared by 1285 and 1286. Flags are passed with junk above the bits the export may read. */
+struct SkillBonusFixture {
+    FakeSkillRow row{};
+    FakeStatList sl{kExt, kPlayer, nullptr};
+    FakeUnit u;
+    FakeSkill sk{5, 0, &row};
+
+    SkillBonusFixture() {
+        reset_test_state();
+        row.charClass = 1;
+        g_skill_rows[20] = &row;
+        g_skill_id = 20;
+        g_skill_desc.tab = 2;
+        u = make_unit(kPlayer, &sl);
+        u.classId = 1;
+    }
+    int32_t bonus(uint32_t storedOnly = 0xAAAAAA00u) {
+        return ex<int32_t (*)(void*, void*, uint32_t)>(1286)(&u, &sk, storedOnly);
+    }
+    int32_t level(uint64_t withBonus = 1, uint32_t storedOnly = 0xAAAAAA00u) {
+        return ex<int32_t (*)(void*, void*, uint64_t, uint32_t)>(1285)(&u, &sk, withBonus, storedOnly);
+    }
+};
+
+void test_skill_bonus() {
+    /* gate: only a skill no item owns takes the bonus; the charge count is irrelevant */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 127, 0, 2);
+        g_owner_item_id = 77;
+        f.sk.quantity = -1;
+        CR_CHECK_EQ(f.level(), 5);
+        g_owner_item_id = -1;
+        f.sk.quantity = 3;
+        CR_CHECK_EQ(f.level(), 7);
+        CR_CHECK_EQ(f.level(0xAAAAAAAA00000000ull), 5);
+    }
+    /* the sum starts from the stored bonus, and the flag returns it alone */ {
+        SkillBonusFixture f;
+        f.sk.bonusLevel = 4;
+        add_full_entry(&f.sl, 127, 0, 2);
+        g_states_on = {134};
+        CR_CHECK_EQ(f.bonus(), 8);
+        CR_CHECK_EQ(f.bonus(0x100u), 8);
+        CR_CHECK_EQ(f.bonus(0xAAAAAA01u), 4);
+        CR_CHECK_EQ(f.level(), 13);
+        CR_CHECK_EQ(f.level(1, 0x100u), 13);
+        CR_CHECK_EQ(f.level(1, 0xAAAAAA01u), 9);
+        f.u.statList = nullptr;
+        CR_CHECK_EQ(f.bonus(), 6);
+        g_max_skill_level = 8;
+        CR_CHECK_EQ(f.level(1, 1u), 8);
+        f.sk.bonusLevel = -9;
+        CR_CHECK_EQ(f.level(1, 1u), 0);
+    }
+    /* stat 97: own class is capped at 3, another class's player is not */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 97, 20, 5);
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.u.classId = 2;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* stat 97: a unit without a player class is capped only when it has the skill itself */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 97, 20, 5);
+        f.u.type = kMonster;
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.sk.baseLevel = 0;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* stat 126 is read for the row's element */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 126, 0, 7);
+        add_full_entry(&f.sl, 126, 2, 1);
+        CR_CHECK_EQ(f.bonus(), 0);
+        f.row.elemental = 2;
+        CR_CHECK_EQ(f.bonus(), 1);
+    }
+    /* a flagged monster takes its class from the lookup and gets the class and tab terms */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 83, 1, 2);
+        add_full_entry(&f.sl, 188, 9, 1);
+        add_full_entry(&f.sl, 97, 20, 5);
+        f.u.type = kMonster;
+        f.u.classId = 400;
+        f.u.flags = 0x40;
+        g_unit_player_class = 1;
+        CR_CHECK_EQ(f.bonus(), 6);
+        g_unit_player_class = 2;
+        CR_CHECK_EQ(f.bonus(), 5);
+        g_unit_player_class = 8;
+        CR_CHECK_EQ(f.bonus(), 3);
+        g_unit_player_class = 1;
+        f.u.flags = 0;
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.u.type = kPlayer;
+        f.u.classId = 2;
+        f.u.flags = 0x40;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* null unit or skill */ {
+        SkillBonusFixture f;
+        auto level = ex<int32_t (*)(void*, void*, int32_t, bool)>(1285);
+        CR_CHECK_EQ(level(nullptr, &f.sk, 0, false), 0);
+        CR_CHECK_EQ(level(nullptr, &f.sk, 1, true), 0);
+        CR_CHECK_EQ(level(&f.u, nullptr, 1, false), 0);
+        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, bool)>(1286)(nullptr, &f.sk, true)), 0);
     }
 }
 
@@ -1579,7 +1941,7 @@ void test_skills_family() {
         reset_test_state();
         FakeSkillRow row{};
         row.charClass = 1;
-        row.tab = 2;
+        g_skill_desc.tab = 2;
         g_skill_rows[20] = &row;
         g_skill_id = 20;
         FakeStatList sl(kExt, kPlayer, nullptr);
@@ -1590,14 +1952,13 @@ void test_skills_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         u.classId = 1;
         FakeSkill sk{5, 0, &row};
-        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, int32_t)>(1286)(&u, &sk, 0)), 5);
-        sk.quantity = -1;
-        auto lvl = ex<int32_t (*)(void*, void*, int32_t)>(1285);
-        CR_CHECK_EQ(lvl(&u, &sk, 1), 10);
-        CR_CHECK_EQ(lvl(&u, &sk, 0), 5);
+        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, bool)>(1286)(&u, &sk, false)), 5);
+        auto lvl = ex<int32_t (*)(void*, void*, int32_t, bool)>(1285);
+        CR_CHECK_EQ(lvl(&u, &sk, 1, false), 10);
+        CR_CHECK_EQ(lvl(&u, &sk, 0, false), 5);
         g_max_skill_level = 20;
         sk.baseLevel = 18;
-        CR_CHECK_EQ(lvl(&u, &sk, 1), 20);
+        CR_CHECK_EQ(lvl(&u, &sk, 1, false), 20);
     }
     /* S3, S3b, S3c */ {
         reset_test_state();
@@ -1890,42 +2251,29 @@ void test_combat_family() {
         CR_CHECK_EQ(g_log_calls, 2);
         ws::g_ws.debugLevel = 0;
     }
-    /* M7-M9: snapshot */ {
+    /* M7-M9: snapshot. The game's serialiser object is not bound yet, so
+     * 1315 records nothing and leaves the object untouched, and 1316 says it
+     * cannot read a snapshot. */ {
         reset_test_state();
         FakeGame game{0, 10};
-        auto cap = ex<int32_t (*)(void*, Snapshot*, uint64_t)>(1315);
+        auto cap = ex<int32_t (*)(void*, void*, uint64_t)>(1315);
         g_snapshot_src = {{K(7, 0), 200, 0}, {K(6, 0), 100, 0}};
-        Snapshot before{};
-        CR_CHECK(cap(&game, &before, 0) != 0);
-        const uint8_t expect[] = {
-            0x02, 0, 0, 0,
-            0x06, 0, 0, 0, 0, 0, 0, 0, 0x64, 0, 0, 0, 0, 0, 0, 0,
-            0x07, 0, 0, 0, 0, 0, 0, 0, 0xC8, 0, 0, 0, 0, 0, 0, 0};
-        CR_CHECK_EQ(before.size, static_cast<int32_t>(sizeof(expect)));
-        CR_CHECK(before.size == static_cast<int32_t>(sizeof(expect)) &&
-                 std::memcmp(before.data, expect, sizeof(expect)) == 0);
+        unsigned char writer[64];
+        std::memset(writer, 0xA5, sizeof(writer));
+        unsigned char writerBefore[sizeof(writer)];
+        std::memcpy(writerBefore, writer, sizeof(writer));
+        /* M7 */
+        CR_CHECK_EQ(cap(&game, writer, 0), 0);
+        CR_CHECK(std::memcmp(writer, writerBefore, sizeof(writer)) == 0);
         /* M8 */
-        g_snapshot_src = {{K(6, 0), 150, 0}, {K(7, 0), 200, 0}};
-        Snapshot after{};
-        CR_CHECK(cap(&game, &after, 0) != 0);
-        auto draw = ex<void (*)(void*, Snapshot*, Snapshot*)>(1316);
-        draw(nullptr, &before, &after);
-        CR_CHECK_EQ(g_ui_lines.size(), 2u);
-        CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[0] == "Stat 6 StatParam 0: 100 -> 150");
-        CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[1] == "Stat 7 StatParam 0: 200");
+        auto draw = ex<void (*)(void*, void*, void*)>(1316);
         g_ui_lines.clear();
-        Snapshot bad{};
-        uint8_t junk[5] = {9, 0, 0, 0, 0};
-        bad.data = junk;
-        bad.size = 5;
-        draw(nullptr, &bad, &after);
+        draw(nullptr, writer, writer);
         CR_CHECK(g_ui_lines.size() == 1 && g_ui_lines[0] == "Unable to read stat snapshot.");
+        CR_CHECK(std::memcmp(writer, writerBefore, sizeof(writer)) == 0);
+        g_ui_lines.clear();
         /* M9 */
-        CR_CHECK_EQ(cap(nullptr, &after, 0), 0);
-        g_snapshot_ok = 0;
-        CR_CHECK_EQ(cap(&game, &after, 0), 0);
-        std::free(before.data);
-        std::free(after.data);
+        CR_CHECK_EQ(cap(nullptr, writer, 0), 0);
     }
 }
 
@@ -2102,8 +2450,8 @@ void test_charges_family() {
         w.write(65535, 16);
         FakeBitStream r{buf, 80, 0, 0, 0};
         ol::cr::tl_item_read.wide = true;
-        auto readProps = ex<void (*)(void*, void*, void*, uint32_t)>(1320);
-        readProps(&item, &target, &r, 100);
+        auto readProps = ex<ReadPropsFn>(1320);
+        CR_CHECK(readProps(&item, &target, &r, 100));
         CR_CHECK_EQ(basev(target, 204, 3465), 777);
         CR_CHECK(r.byteCursor == 10 && r.bitCursor == 0 && r.error == 0);
         CR_CHECK(!ol::cr::tl_item_read.failed);
@@ -2111,21 +2459,29 @@ void test_charges_family() {
         FakeStatList target2(0, kItem, nullptr);
         FakeBitStream r2{buf, 64, 0, 0, 0};
         ol::cr::tl_read_context = &g_read_ctx;
-        readProps(&item, &target2, &r2, 100);
+        CR_CHECK(!readProps(&item, &target2, &r2, 100));
         CR_CHECK_EQ(target2.baseStats.count, 0);
         CR_CHECK_EQ(r2.error, 1);
         CR_CHECK(r2.byteCursor == 0 && r2.bitCursor == 0);
         CR_CHECK(ol::cr::tl_item_read.failed);
         CR_CHECK(g_read_ctx.failed);
+        CR_CHECK(!readProps(nullptr, &target2, &r2, 100));
+        CR_CHECK(!readProps(&item, nullptr, &r2, 100));
+        CR_CHECK(!readProps(&item, &target2, nullptr, 100));
+        FakeUnit player = make_unit(kPlayer, &isl);
+        CR_CHECK(!readProps(&player, &target2, &r2, 100));
         ol::cr::tl_item_read = {};
         ol::cr::tl_read_context = nullptr;
     }
     /* C15 */ {
         reset_test_state();
-        FakeRenderOut out{7};
+        FakeRenderOut out;
+        std::memset(&out, 0xEE, sizeof(out));
         ex<void (*)(void*, void*, void*, void*, void*, void*, void*, void*, void*)>(1341)(
             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &out);
         CR_CHECK_EQ(out.done, 0);
+        for (uint8_t byte : out.head) CR_CHECK_EQ(byte, 0xEE);
+        for (uint8_t byte : out.tail) CR_CHECK_EQ(byte, 0xEE);
     }
     /* C16 */ {
         reset_test_state();
@@ -2481,7 +2837,7 @@ void* g_nested_list = nullptr;
 FakeBitStream* g_nested_stream = nullptr;
 
 uint32_t nested_decode_item(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*) {
-    ex<void (*)(void*, void*, void*, uint32_t)>(1320)(g_nested_item, g_nested_list, g_nested_stream, 100);
+    ex<ReadPropsFn>(1320)(g_nested_item, g_nested_list, g_nested_stream, 100);
     return 10;
 }
 
@@ -2535,6 +2891,369 @@ void test_decode_item_shares_wide_state() {
     reset_test_state();
 }
 
+
+/* ── Wide array layout and the game allocator (V-WL-*) ──────────────── */
+
+std::vector<std::string> g_error_lines;
+void stub_LogError(const char* line) { g_error_lines.emplace_back(line); }
+
+uint64_t entry_key(const WideVec& v, int64_t i) { return v.data[i].key; }
+
+void test_layout_family() {
+    /* V-WL-1: the layout is {data, count, capacity} in 24 bytes, and a
+     * poison bucket is 160 bytes with eight inline entries. */
+    CR_CHECK_EQ(static_cast<int>(sizeof(WideVec)), 24);
+    CR_CHECK_EQ(static_cast<int>(offsetof(WideVec, count)), 8);
+    CR_CHECK_EQ(static_cast<int>(offsetof(WideVec, capacity)), 16);
+    CR_CHECK_EQ(static_cast<int>(sizeof(KeySet)), 24);
+    CR_CHECK_EQ(static_cast<int>(sizeof(PoisonSources)), 24);
+    CR_CHECK_EQ(static_cast<int>(sizeof(PoisonBucket)), 0xa0);
+
+    /* V-WL-2: a base array in storage it does not own (negative capacity)
+     * fills in place, then moves to a block from the game allocator. The
+     * inline storage is never freed; an owned block is freed on the next
+     * growth. Growth is 1.5x, and never less than one more element. */
+    {
+        reset_test_state();
+        FakeStatList sl(0, kPlayer, nullptr);
+        WideEntry inlineBuf[2]{};
+        sl.baseStats.data = inlineBuf;
+        sl.baseStats.count = 0;
+        sl.baseStats.capacity = kCapacityNotOwned | 2;
+        auto setFn = ex<SetListFn>(1246);
+        const int64_t allocs = g_alloc.allocs, frees = g_alloc.frees;
+
+        CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 1);
+        CR_CHECK_EQ(setFn(0, &sl, 1, 10, 0), 1);
+        CR_CHECK(sl.baseStats.data == inlineBuf);
+        CR_CHECK_EQ(g_alloc.allocs, allocs);
+        CR_CHECK_EQ(inlineBuf[0].value, 10);
+        CR_CHECK_EQ(inlineBuf[1].value, 50);
+
+        CR_CHECK_EQ(setFn(0, &sl, 3, 30, 0), 1);
+        CR_CHECK(sl.baseStats.data != inlineBuf);
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 1);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastBytes), 3 * 16);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastAlign), 16);
+        CR_CHECK_EQ(g_alloc.frees, frees);
+        CR_CHECK_EQ(sl.baseStats.count, 3);
+        CR_CHECK_EQ(sl.baseStats.capacity, 3);
+        CR_CHECK(entry_key(sl.baseStats, 0) == make_key(1, 0));
+        CR_CHECK(entry_key(sl.baseStats, 1) == make_key(3, 0));
+        CR_CHECK(entry_key(sl.baseStats, 2) == make_key(5, 0));
+        CR_CHECK_EQ(basev(sl, 3), 30);
+
+        CR_CHECK_EQ(setFn(0, &sl, 7, 70, 0), 1);
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 2);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastBytes), 4 * 16);
+        CR_CHECK_EQ(g_alloc.frees, frees + 1);
+        CR_CHECK_EQ(sl.baseStats.capacity, 4);
+
+        CR_CHECK_EQ(setFn(0, &sl, 9, 90, 0), 1);
+        CR_CHECK_EQ(sl.baseStats.capacity, 6);
+        CR_CHECK_EQ(basev(sl, 1), 10);
+        CR_CHECK_EQ(basev(sl, 9), 90);
+    }
+
+    /* V-WL-3: lookups search the whole 64-bit count. */
+    {
+        reset_test_state();
+        FakeStatList sl(0, kPlayer, nullptr);
+        for (uint32_t s = 0; s < 40; ++s) add_base_entry(&sl, s, 0, static_cast<int32_t>(s) + 100);
+        CR_CHECK_EQ(sl.baseStats.count, 40);
+        CR_CHECK_EQ(basev(sl, 0), 100);
+        CR_CHECK_EQ(basev(sl, 39), 139);
+        CR_CHECK(sl.baseStats.lookup(make_key(40, 0)) == nullptr);
+    }
+
+    /* V-WL-4: the changed-key set grows through the game allocator and
+     * stays sorted. */
+    {
+        KeySet ks{};
+        const int64_t allocs = g_alloc.allocs, frees = g_alloc.frees;
+        ks.insert(make_key(9, 0));
+        ks.insert(make_key(2, 0));
+        ks.insert(make_key(5, 1));
+        ks.insert(make_key(2, 0));
+        CR_CHECK_EQ(ks.count, 3);
+        CR_CHECK(ks.keys[0] == make_key(2, 0));
+        CR_CHECK(ks.keys[1] == make_key(5, 1));
+        CR_CHECK(ks.keys[2] == make_key(9, 0));
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 3);
+        CR_CHECK_EQ(g_alloc.frees, frees + 2);
+        ks.free_mem();
+        CR_CHECK_EQ(g_alloc.frees, frees + 3);
+    }
+
+    /* V-WL-5: growing the bucket array keeps each bucket's inline entries
+     * in that bucket's own buffer, and moves an owned block by pointer. */
+    {
+        PoisonSources ps{};
+        PoisonBucket& first = ps.ensure_bucket(11);
+        CR_CHECK(first.entries.data == first.inlineEntries);
+        CR_CHECK(first.entries.capacity == (kCapacityNotOwned | kPoisonInline));
+        first.entries.insert_at(0) = WideEntry{make_key(3, 0), 33, 0};
+        PoisonBucket& second = ps.ensure_bucket(12);
+        for (int64_t i = 0; i < kPoisonInline + 1; ++i)
+            second.entries.insert_at(i) = WideEntry{make_key(static_cast<uint32_t>(i), 0), static_cast<int32_t>(i), 0};
+        CR_CHECK(second.entries.data != second.inlineEntries);
+        WideEntry* secondBlock = second.entries.data;
+        for (int32_t id = 13; id < 20; ++id) ps.ensure_bucket(id);
+        PoisonBucket* moved1 = ps.find_bucket(11);
+        PoisonBucket* moved2 = ps.find_bucket(12);
+        CR_CHECK(moved1 != nullptr && moved2 != nullptr);
+        CR_CHECK(moved1->entries.data == moved1->inlineEntries);
+        CR_CHECK_EQ(moved1->entries.count, 1);
+        CR_CHECK_EQ(moved1->entries.data[0].value, 33);
+        CR_CHECK(moved2->entries.data == secondBlock);
+        CR_CHECK_EQ(moved2->entries.count, kPoisonInline + 1);
+        CR_CHECK_EQ(ps.count, 9);
+        ps.free_mem();
+        CR_CHECK_EQ(ps.count, 0);
+    }
+    reset_test_state();
+}
+
+/* V-WL-6: with a required layout binding missing, registration logs it
+ * once and every list write is refused without touching the list. */
+void test_layout_fail_closed() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.field.StatList.baseStats", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    bool namedBlocker = false;
+    for (const auto& line : g_error_lines)
+        if (line.find("Wide stats are disabled: game.field.StatList.baseStats") != std::string::npos)
+            namedBlocker = true;
+    CR_CHECK(namedBlocker);
+
+    FakeStatList sl(0, kPlayer, nullptr);
+    unsigned char before[sizeof(FakeStatList)];
+    std::memcpy(before, static_cast<void*>(&sl), sizeof(before));
+    auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
+    CR_CHECK(setFn != nullptr);
+    if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
+    CR_CHECK(std::memcmp(before, static_cast<void*>(&sl), sizeof(before)) == 0);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
+static int count_lines_with(const char* needle) {
+    int n = 0;
+    for (const auto& line : g_error_lines)
+        if (line.find(needle) != std::string::npos) ++n;
+    return n;
+}
+
+/* V-WL-7: an unbound field never touches the object. Reads give zero,
+ * writes are dropped, and the first touch logs the name once. */
+void test_unbound_field() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.field.ItemStatCost.queueChanged", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    intptr_t off = ws::g_ws.f_isc_queueChanged;
+    CR_CHECK(ws::field_unbound(off));
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 0);
+
+    unsigned char obj[32];
+    std::memset(obj, 0x5A, sizeof(obj));
+    unsigned char objBefore[sizeof(obj)];
+    std::memcpy(objBefore, obj, sizeof(obj));
+    CR_CHECK_EQ(ws::cfld<int32_t>(obj, off), 0);
+    ws::fld<int32_t>(obj, off) = 7;
+    CR_CHECK_EQ(ws::fld<int32_t>(obj, off), 0);
+    CR_CHECK_EQ(ws::cfld<void*>(obj, off), static_cast<void*>(nullptr));
+    CR_CHECK(std::memcmp(obj, objBefore, sizeof(obj)) == 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 1);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
+/* V-WL-8: an unbound function is a stub, never a null pointer. It does
+ * nothing, returns zero, and logs its name once. */
+void test_unbound_fn() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.fn.UiText", nullptr);
+    bindings.set_fn("game.fn.ItemStatCostRow", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.fn_UiTextOut != nullptr);
+    CR_CHECK(ws::g_ws.fn_ItemStatCostRow != nullptr);
+    CR_CHECK(count_lines_with("game functions are not bound") == 1);
+
+    g_ui_lines.clear();
+    auto draw = reinterpret_cast<void (*)(void*, void*, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1316));
+    CR_CHECK(draw != nullptr);
+    if (draw) { draw(nullptr, nullptr, nullptr); draw(nullptr, nullptr, nullptr); }
+    CR_CHECK(g_ui_lines.empty());
+    CR_CHECK_EQ(count_lines_with("game.fn.UiText is not bound"), 1);
+
+    CR_CHECK(ws::g_ws.fn_ItemStatCostRow(0, 5) == nullptr);
+    FakeStatList sl(0, kPlayer, nullptr);
+    auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
+    if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
+    CR_CHECK_EQ(count_lines_with("game.fn.ItemStatCostRow is not bound"), 1);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
+/* V-WL-9: with the layout blocked, exports other than 1246 leave the list
+ * alone too, and the scratch arrays they write into do not leak. */
+void test_layout_blocked_everywhere() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    bindings.set_fn("game.field.StatList.changedKeys", nullptr);
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.layoutBlocker != nullptr);
+
+    FakeStatList sl(kExt, kPlayer, nullptr);
+    unsigned char before[sizeof(FakeStatList)];
+    std::memcpy(before, static_cast<void*>(&sl), sizeof(before));
+    using AddListFn = void (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+    auto addFn = reinterpret_cast<AddListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1248));
+    auto clearFn = reinterpret_cast<void (*)(uint8_t, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1251));
+    CR_CHECK(addFn != nullptr && clearFn != nullptr);
+    for (int i = 0; i < 64; ++i) {
+        if (addFn) addFn(0, &sl, 5, 3, static_cast<uint32_t>(i));
+        if (clearFn) clearFn(0, &sl);
+    }
+    CR_CHECK(std::memcmp(before, static_cast<void*>(&sl), sizeof(before)) == 0);
+    ws::KeySet& changed = ws::sl_changed(&sl);
+    changed.insert(K(5, 1));
+    CR_CHECK_EQ(ws::sl_changed(&sl).count, 0);
+    CR_CHECK(&ws::sl_changed(&sl) == &changed);
+}
+
+/* V-WL-10: growth saturates instead of overflowing, and a request past
+ * the largest block throws instead of wrapping to a small allocation. */
+void test_growth_limits() {
+    const int64_t lim = ws::max_elements<ws::WideEntry>();
+    CR_CHECK(lim > 0);
+    CR_CHECK(static_cast<uint64_t>(lim) <= SIZE_MAX / sizeof(ws::WideEntry));
+    CR_CHECK_EQ(ws::grown_capacity(lim - 2, lim - 1, lim), lim);
+    CR_CHECK_EQ(ws::grown_capacity(INT64_MAX, 10, lim), lim);
+    CR_CHECK_EQ(ws::grown_capacity(0, 1, lim, 1), int64_t{1});
+    CR_CHECK_EQ(ws::grown_capacity(4, 5, lim), int64_t{6});
+    bool threw = false;
+    try { (void)ws::grown_capacity(0, lim + 1 > lim ? lim + 1 : lim, lim); }
+    catch (const std::bad_alloc&) { threw = true; }
+    CR_CHECK(threw || lim == INT64_MAX);
+    /* find() keeps 64-bit positions. */
+    ws::WideVec v{};
+    CR_CHECK((std::is_same_v<decltype(v.find(0)), int64_t>));
+    ws::KeySet ks{};
+    CR_CHECK((std::is_same_v<decltype(ks.find(0)), int64_t>));
+}
+
+/* V-WL-11: with StatList.flags or Unit.statList unbound, the unit-level,
+ * attach, detach and tracked-stat exports touch neither the unit nor any
+ * list. */
+void test_layout_blocked_unit_paths() {
+    for (const char* missing : {"game.field.StatList.flags", "game.field.Unit.statList"}) {
+        reset_test_state();
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings);
+        bindings.set_fn(missing, nullptr);
+        ol_cr_register_widestats(exports.get(), bindings.get());
+        CR_CHECK(ws::g_ws.layoutBlocker != nullptr);
+
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeStatList mod(kExt, kPlayer, nullptr);
+        FakeUnit u{};
+        u.type = kPlayer;
+        u.statList = &sl;
+        unsigned char slBefore[sizeof(FakeStatList)], modBefore[sizeof(FakeStatList)];
+        unsigned char uBefore[sizeof(FakeUnit)];
+        std::memcpy(slBefore, static_cast<void*>(&sl), sizeof(slBefore));
+        std::memcpy(modBefore, static_cast<void*>(&mod), sizeof(modBefore));
+        std::memcpy(uBefore, static_cast<void*>(&u), sizeof(uBefore));
+
+        auto find = [&](uint32_t ord) { return ol_cr_export_table_find_by_ordinal(exports.get(), ord); };
+        auto setUnit = reinterpret_cast<bool (*)(void*, uint32_t, int32_t, uint32_t)>(find(1249));
+        auto addUnit = reinterpret_cast<void (*)(void*, uint32_t, int32_t, uint32_t)>(find(1250));
+        auto clearTracked = reinterpret_cast<void (*)(void*)>(find(1252));
+        auto attach = reinterpret_cast<void (*)(void*, void*, int32_t)>(find(1254));
+        auto detach = reinterpret_cast<void (*)(uint8_t, void*)>(find(1255));
+        CR_CHECK(setUnit && addUnit && clearTracked && attach && detach);
+        if (setUnit) CR_CHECK(!setUnit(&u, 5, 50, 0));
+        if (addUnit) addUnit(&u, 5, 7, 0);
+        if (clearTracked) clearTracked(&u);
+        if (attach) attach(&u, &mod, 1);
+        if (detach) detach(0, &mod);
+        CR_CHECK(std::memcmp(slBefore, static_cast<void*>(&sl), sizeof(slBefore)) == 0);
+        CR_CHECK(std::memcmp(modBefore, static_cast<void*>(&mod), sizeof(modBefore)) == 0);
+        CR_CHECK(std::memcmp(uBefore, static_cast<void*>(&u), sizeof(uBefore)) == 0);
+        CR_CHECK_EQ(ws::sl_flags(&sl), 0u);
+        CR_CHECK(ws::unit_statList(&u) == nullptr);
+    }
+}
+
+/* V-WL-12: growing from a negative count is refused. */
+void test_growth_negative_count() {
+    ws::WideVec v{};
+    v.count = -1;
+    bool threw = false;
+    try { v.grow(); } catch (const std::bad_alloc&) { threw = true; }
+    CR_CHECK(threw);
+    CR_CHECK(v.data == nullptr);
+}
+
+/* V-WL-13: 1295 on a magic item with ItemData.affixes unbound sees no
+ * affixes: it returns the base item's requirement, leaves the item data
+ * alone, and logs the field once. */
+void test_unbound_affixes() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.field.ItemData.affixes", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.layoutBlocker == nullptr);
+
+    FakeAffixRow a1{12, 0, -1}, a2{30, 0, -1};
+    g_affix_rows[1] = &a1;
+    g_affix_rows[2] = &a2;
+    FakeItemsRow irow{};
+    irow.levelReq = 5;
+    g_items_row = &irow;
+    FakeItemData idata{};
+    idata.quality = 5;
+    idata.affixes[0] = 1;
+    idata.affixes[1] = 2;
+    unsigned char idataBefore[sizeof(FakeItemData)];
+    std::memcpy(idataBefore, static_cast<void*>(&idata), sizeof(idataBefore));
+    FakeStatList sl(kExt, kItem, nullptr);
+    FakeUnit item = make_unit(kItem, &sl);
+    item.itemData = &idata;
+    auto req = reinterpret_cast<int32_t (*)(void*, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1295));
+    CR_CHECK(req != nullptr);
+    if (req) {
+        CR_CHECK_EQ(req(&item, nullptr), 5);
+        CR_CHECK_EQ(req(&item, nullptr), 5);
+    }
+    CR_CHECK(std::memcmp(idataBefore, static_cast<void*>(&idata), sizeof(idataBefore)) == 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemData.affixes is not bound"), 1);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
 } // anonymous namespace
 
 int main() {
@@ -2552,12 +3271,31 @@ int main() {
         test_read_family();
         test_write_family();
         test_effects_family();
+        test_effect_dispatch_shape();
+        test_effect_dispatch_throw();
         test_skills_family();
+        test_skill_bonus();
         test_combat_family();
         test_charges_family();
         test_wire_family();
         test_decode_item_shares_wide_state();
+        test_layout_family();
         reset_test_state();
+        test_layout_fail_closed();
+        reset_test_state();
+        test_unbound_field();
+        reset_test_state();
+        test_unbound_fn();
+        reset_test_state();
+        test_layout_blocked_everywhere();
+        reset_test_state();
+        test_growth_limits();
+        reset_test_state();
+        test_layout_blocked_unit_paths();
+        reset_test_state();
+        test_growth_negative_count();
+        reset_test_state();
+        test_unbound_affixes();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
                      cr_test::g_tests_run, cr_test::g_tests_failed);

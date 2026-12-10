@@ -5,10 +5,16 @@ add_library(ol_cr_noname STATIC
   session.cpp
 )
 
-# Ordinal 1344 is entered with its reader in rsi, which only a MASM stub can pick up on the Windows target.
+# Ordinals 1064 and 1065 take their icon context from the caller's registers.
 if(MSVC)
   enable_language(ASM_MASM)
-  target_sources(ol_cr_noname PRIVATE noname_1344.asm)
+  target_sources(ol_cr_noname PRIVATE noname_name_icon.asm)
+endif()
+
+# Ordinal 1344 is entered with its reader in rsi and 1106 with its item in rdi, which only MASM stubs can pick up on the Windows target.
+if(MSVC)
+  enable_language(ASM_MASM)
+  target_sources(ol_cr_noname PRIVATE noname_1106.asm noname_1344.asm)
 endif()
 
 target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam ol_cr_network ol_cr_stash)
