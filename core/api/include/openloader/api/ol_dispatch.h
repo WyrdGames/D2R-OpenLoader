@@ -57,6 +57,8 @@ public:
 	[[nodiscard]] const ol_image_identity& ImageIdentity() const noexcept { return image_; }
 
 	void AddPlugin(const OlPluginRecord& record);
+	// Sets the state of the record with this handle; no-op when there is none.
+	void SetPluginState(ol_plugin handle, uint32_t state);
 	[[nodiscard]] std::vector<OlPluginRecord> Plugins() const;
 	// Returns a copy: the registry may change as soon as the lock is dropped.
 	[[nodiscard]] std::optional<OlPluginRecord> FindPlugin(const char* id) const;

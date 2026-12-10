@@ -16,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <utility>
 #include <new>
 #include <vector>
 
@@ -113,6 +114,48 @@ void TestEventDispatch() {
 	CHECK(customCap.callCount == 1);
 
 	CHECK(events.EmitEvent(p1, OL_EVENT_READY, nullptr, 0) == OL_ERR_DENIED);
+}
+
+// A stand-in for the host's SEH guard: the callback's userData says whether it "faults".
+bool FaultingGuard(ol_event_fn callback, const ol_event* event, void* userData) noexcept {
+	callback(event, userData);
+	return static_cast<EventCapture*>(userData)->sequence != 0xfa;
+}
+
+void OL_CALL FaultMarkCallback(const ol_event* event, void* userData) OL_NOEXCEPT {
+	auto* capture = static_cast<EventCapture*>(userData);
+	capture->eventId = event->eventId;
+	capture->callCount++;
+}
+
+void TestEventCallbackGuard() {
+	using namespace openloader::api;
+	EventDispatch events;
+	std::vector<std::pair<uint64_t, uint32_t>> faults;
+	events.SetCallbackGuard(&FaultingGuard, [&](ol_plugin owner, uint32_t eventId) { faults.emplace_back(owner.value, eventId); });
+
+	ol_plugin bad {20};
+	ol_plugin good {21};
+	EventCapture badCap {};
+	badCap.sequence = 0xfa;
+	EventCapture goodCap {};
+	ol_subscription badSub {};
+	ol_subscription goodSub {};
+	CHECK(events.Subscribe(bad, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 0, FaultMarkCallback, &badCap, &badSub) == OL_OK);
+	CHECK(events.Subscribe(good, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 1, FaultMarkCallback, &goodCap, &goodSub) == OL_OK);
+
+	events.FireAllLoaded(2, 0);
+	CHECK(badCap.callCount == 1);
+	CHECK(goodCap.callCount == 1);
+	CHECK(faults.size() == 1);
+	CHECK(faults.size() == 1 && faults[0].first == 20 && faults[0].second == OL_EVENT_ALL_LOADED);
+
+	// The faulted subscription is gone; the other one still delivers.
+	events.FireAllLoaded(2, 0);
+	CHECK(badCap.callCount == 1);
+	CHECK(goodCap.callCount == 2);
+	CHECK(events.Unsubscribe(bad, badSub) == OL_ERR_NOT_FOUND);
+	CHECK(events.Unsubscribe(good, goodSub) == OL_OK);
 }
 
 // --- Service Leases ---
@@ -574,6 +617,7 @@ int main(int argc, char** argv) {
 
 	run("detail_store", TestDetailStore);
 	run("event_dispatch", TestEventDispatch);
+	run("event_callback_guard", TestEventCallbackGuard);
 	run("service_leases", TestServiceLeases);
 	run("ol_session", TestOlSession);
 	run("console_commands", TestConsoleCommands);

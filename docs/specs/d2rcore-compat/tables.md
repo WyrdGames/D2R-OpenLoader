@@ -363,7 +363,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 `uint32 LoadNamespacedStringTableSet(uint8 set)`.
 
 1. Call original; on false return 0.
-2. Under the store lock: import every string of the game's set (`set == 0` → `game.var.string_set_main`, else `game.var.string_set_alt`) for the current language into the store under namespace `d2r`, keeping each string's original id; mark the set loaded.
+2. Under the store lock: import every string of the game's set (`set == 0` → `game.var.string_set_main`, else `game.var.string_set_alt`) for the current language into the store under namespace `d2r`, keeping each string's original id; mark the set loaded. The set is the game's key → string hash: `string_set.buckets` points to `string_set.bucket_count` (64-bit) chain heads, and each node has `string_set_node.next` (null ends the chain), `string_set_node.key` and `string_set_node.text` (each a `StrView` read through `str_view.data` and `str_view.length`; null data reads as empty) and `string_set_node.id` (unsigned 16-bit). Every bucket's chain is walked in bucket order; a node with an empty key is skipped. If the set variable or any of these fields is unbound, import nothing, log at `ERROR` `Game string set <set> is not imported: <binding> is not bound.` and continue with step 3.
 3. `set == 0`: `TCS.RebuildStringStore()` rebuilds the merged store (game, D2RLoader `d2rloader.json` and mod string JSON files); return its result. Otherwise return a non-zero value.
 
 ### 6.3 `ResolveNamespacedStringKey` (1201)
@@ -378,7 +378,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 `uint32 GetNamespacedStringId(const StrView* key)` and `uint32 GetNamespacedStringIdOrDefault(const StrView* key, uint32 def)`.
 
-- Default: `game.var.default_string_id` (1203) or `def` (1204).
+- Default: `game.var.default_string_id` (1203; an unsigned 16-bit value, so the bytes after it are not read) or `def` (1204).
 - `key` null, null data or zero length → default.
 - Else resolve `Q("d2r", key)` to an id (§6.1). A qualified key starting with `d2r:` that no table defines returns the default with no warning. Any other failure logs the diagnostic and returns the default.
 
@@ -413,9 +413,9 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 **Functions:** `get_data_tables`, `get_launch_parameters`, `unload_data_tables`, `load_levels`, `load_level_defs`, `source_row_count`, `vector_reserve`, `mem_alloc`, `mem_free`, `cube_parse_input`, `cube_parse_output`, `get_item_record`, `get_item_records`, `item_get_prefix`, `item_get_suffix`, `item_class_restriction`, `affix_item_type_allowed`, `rare_name_item_type_allowed`, `apply_affix`, `item_can_drop`, `item_record_is_type`, `get_language`, `string_assign`, `excel_string_slot`, and the original of exports 1025, 1038, 1039, 1040, 1075, 1184, 1200, 1206.
 
-**Fields:** `unit.data`, `unit.class_id`, `unit.data_set`; `item_data.seed`, `item_data.level`, `item_data.quality`, `item_data.version`; `game.data_set`, `game.seed`, `game.data_version`; `launch_params.txt_mode`, `launch_params.controller_ui`; `tables.levels` (rows, count), `tables.level_defs` (rows, count), `level_row.id`, `level_row.act`; `tables.item_types` (rows, count), `tables.item_type_relations` (words, word count), `item_type_row.equiv1`, `item_type_row.equiv2`; `tables.gems` (rows, count), `gem_row.item_index`; `tables.items` (rows, count, row-pointer bounds `weapons_begin`, `armor_begin`, `misc_begin`), `item_record.gem_index`, `.version`, `.level`, `.magic_level`, `.type`, `.spawnable`; `tables.magic_affixes` (rows, count, row-pointer bounds `prefix_begin`, `suffix_begin`, `automagic_begin`), `affix_row.spawnable`, `.version`, `.level`, `.max_level`, `.group`, `.frequency`, `.class_restriction`, `.rare_allowed`; `tables.rare_names` (rows, count, row-pointer bounds `range0_begin`, `range1_begin`); `tables.monpet_rows`, `tables.monpet_count`, `tables.monpet_code`; `skill_row.id`, `missile_row.id`; `name_index.count`, `.buckets`, `.bucket_count`, `name_node.next`, `.name`, `.id`; `tc.entries`, `tc.total_a`, `tc.total_b`, `tc_entry.cum_a`, `.cum_b`, `.link`; `cube_rows_holder.rows` (pointer to a game vector), `source.data` (the handle), `cube_row.input(i)`, `cube_row.output(i)`; `vector.data`, `.count`, `.capacity`; `excel_field.type`, `excel_field.offset`.
+**Fields:** `unit.data`, `unit.class_id`, `unit.data_set`; `item_data.seed`, `item_data.level`, `item_data.quality`, `item_data.version`; `game.data_set`, `game.seed`, `game.data_version`; `launch_params.txt_mode`, `launch_params.controller_ui`; `tables.levels` (rows, count), `tables.level_defs` (rows, count), `level_row.id`, `level_row.act`; `tables.item_types` (rows, count), `tables.item_type_relations` (words, word count), `item_type_row.equiv1`, `item_type_row.equiv2`; `tables.gems` (rows, count), `gem_row.item_index`; `tables.items` (rows, count, row-pointer bounds `weapons_begin`, `armor_begin`, `misc_begin`), `item_record.gem_index`, `.version`, `.level`, `.magic_level`, `.type`, `.spawnable`; `tables.magic_affixes` (rows, count, row-pointer bounds `prefix_begin`, `suffix_begin`, `automagic_begin`), `affix_row.spawnable`, `.version`, `.level`, `.max_level`, `.group`, `.frequency`, `.class_restriction`, `.rare_allowed`; `tables.rare_names` (rows, count, row-pointer bounds `range0_begin`, `range1_begin`); `tables.monpet_rows`, `tables.monpet_count`, `tables.monpet_code`; `skill_row.id`, `missile_row.id`; `name_index.count`, `.buckets`, `.bucket_count`, `name_node.next`, `.name`, `.id`; `string_set.buckets`, `.bucket_count`, `string_set_node.next`, `.key`, `.text`, `.id`; `str_view.data`, `.length`; `tc.entries`, `tc.total_a`, `tc.total_b`, `tc_entry.cum_a`, `.cum_b`, `.link`; `cube_rows_holder.rows` (pointer to a game vector), `source.data` (the handle), `cube_row.input(i)`, `cube_row.output(i)`; `vector.data`, `.count`, `.capacity`; `excel_field.type`, `excel_field.offset`.
 
-**Variables:** `missing_text`, `default_string_id`, `final_error_reason`, `controller_kind`, `string_set_main`, `string_set_alt`.
+**Variables:** `missing_text`, `default_string_id` (16-bit), `final_error_reason`, `controller_kind`, `string_set_main`, `string_set_alt`.
 
 **Constants:** `excel_field_end`, `excel_field_cube_input`, `excel_field_string`, `cube_row_size_original`, `cube_row_size_widened`, `cube_output_base_original`, `cube_output_stride_original`, `cube_output_base_widened`, `cube_output_stride_widened`, `excel_field_max`, `cube_input_slots`, `cube_output_slots`, `string_id_max`, `rare_only_qualities`, `affix_class_none`, `item_class_none`, `itemtype_quest`, `classic_index_element_size`, `data_set_classic`, the row strides listed in §0, and the element sizes of each game vector.
 
@@ -471,7 +471,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V46 | 1201 | store `d2r:Hello`=`"Hi"` | resolve(`"Hello"`) | `"Hi"` |
 | V47 | 1201 | key not found; missing text null | resolve | `""` |
 | V48 | 1203 | key `"mod:New"` defined; pool cursor 1, ids 1–3 used | get id | 4; a second call → 4 |
-| V49 | 1203 | key `"a:b:c"` | get id | default; warning "more than one ':'" |
+| V49 | 1203 | key `"a:b:c"`; default id 0 followed by the word `0xBEEF` | get id | default (0); warning "more than one ':'" |
 | V50 | 1203 | key `"d2r:Unknown"` undefined | get id | default; no warning |
 | V51 | 1204 | key empty | get(def=9) | 9 |
 | V52 | 1205 | reason 36 | resolve(5) | text of `d2rloader:D2RLoaderEnvironmentMismatch` |
@@ -500,7 +500,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V75 | 1179 | `cube_output_slots` 3; index 3, text `"x"` | call | `abort()` |
 | V76 | 1179 | index 1, text `"x"`, line 12 | call | `cube_parse_output(ctx, cube_row.output(1), "x", 12)` |
 | V77 | 1200 | original returns false | call(1) | 0; store unchanged |
-| V78 | 1200 | original true; alt set holds key `Foo`, id 7, text `"Bar"` | call(1) | store has `d2r:Foo` = `"Bar"` with id 7; returns non-zero; `RebuildStringStore` not called |
+| V78 | 1200 | original true; alt set has 3 buckets: bucket 0 chains `Foo` (id 7, text `"Bar"` as a 3-byte view) → `Hireling2` (4001), bucket 2 holds `Hireling1` (4000); keys are views into one buffer | call(1), then 1203 for `Hireling1` and `Hireling2` | store has 3 keys, `d2r:Foo` = `"Bar"` with id 7; returns non-zero; `RebuildStringStore` not called; 1203 returns 4000 then 4001 |
 | V79 | 1202 | id 7 registered as `d2r:Foo` = `"Bar"` | get(7) | `"Bar"` |
 | V80 | 1202 | id 9 unregistered; missing text `"?"` | get(9) | `"?"` |
 | V81 | 1038 | no TCS loader; original bound; table `levels` | load | original called once with every argument unchanged; a cube table reaches it widened |
@@ -513,7 +513,9 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V88 | 1038 | no TCS loader; original bound; `txt_mode` false, `txt_force` false or true | load | original sees `txt_mode` true and `txt_force` unchanged; afterwards `txt_mode` false and `txt_force` unchanged; `txt_mode` also restored when the original throws; with a TCS loader the flags are untouched |
 | V89 | 1038 | no TCS loader; `launch_params.txt_mode` not bound as a field | load | no flag written; original called once; `ERROR` names `game.field.launch_params.txt_mode`. With only `txt_force` unbound, `txt_mode` is still forced and nothing is logged |
 | V90 | 1025 | `BaseSnapshotRequested` false; params non-null; startup trace active; `txt_mode` false, `txt_force` false or true | call(quiet=0) | one pass; the original sees `txt_mode` true and `txt_force` unchanged; `WriteDataVersionBuild` called; afterwards `txt_mode` false, `txt_force` unchanged and the forced TXT counter 0 |
-| V95 | 1170 / 1172 | items row stride wider than the record; bounds are row pointers `rows + 3×stride`, `rows + 6×stride`; `misc_begin` moved 1 byte off a row boundary | select | armor picks index 3 + k; misc returns −1 (invalid bound) |
-| V96 | 1232 / 1233 | affix bounds are row pointers; `prefix_begin` null, or `suffix_begin` past `rows + count×stride` | select (prefix) | 0 |
-| V97 | 1234 | rare-name bounds are row pointers; `range1_begin` = end pointer `rows + count×stride` | select(0) | range `[0, count)` is used; select(1) → 0 (empty range) |
-| V98 | 1039 | `source` holds handle `H` in `source.data`; `source_row_count` returns 7 and records its argument | call | `source_row_count` called once with `H`, not `source`; `CaptureCompiledTable` receives rows 7 |
+| V94 | 1200 | original true; `string_set_node.id` not bound as a field | call(1) | non-zero; nothing imported; `ERROR` names `game.field.string_set_node.id` |
+| V94b | 1200 | as V94, set variable for set 0 bound; `RebuildStringStore` installed | call(0) | `RebuildStringStore` called once and its result returned; nothing imported; `ERROR` names the set |
+| V96 | 1170 / 1172 | items row stride wider than the record; bounds are row pointers `rows + 3×stride`, `rows + 6×stride`; `misc_begin` moved 1 byte off a row boundary | select | armor picks index 3 + k; misc returns −1 (invalid bound) |
+| V97 | 1232 / 1233 | affix bounds are row pointers; `prefix_begin` null, or `suffix_begin` past `rows + count×stride` | select (prefix) | 0 |
+| V98 | 1234 | rare-name bounds are row pointers; `range1_begin` = end pointer `rows + count×stride` | select(0) | range `[0, count)` is used; select(1) → 0 (empty range) |
+| V99 | 1039 | `source` holds handle `H` in `source.data`; `source_row_count` returns 7 and records its argument | call | `source_row_count` called once with `H`, not `source`; `CaptureCompiledTable` receives rows 7 |

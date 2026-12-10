@@ -31,6 +31,20 @@ bool IsValidPluginId(std::string_view id) noexcept {
 	return !previousSeparator;
 }
 
+bool IsValidOpenPluginId(std::string_view id) noexcept {
+	constexpr size_t MaxOpenPluginIdLength = 63;
+	if (id.empty() || id.size() > MaxOpenPluginIdLength) {
+		return false;
+	}
+	for (const char c : id) {
+		const bool word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+		if (!word && !IsIdSeparator(c)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool IsReservedPluginId(std::string_view id) noexcept {
 	constexpr std::string_view reserved = "d2rloader";
 	if (id == reserved) {
