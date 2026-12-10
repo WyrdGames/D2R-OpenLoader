@@ -5,6 +5,7 @@
  */
 
 #include "cr_harness.hpp"
+#include "stash_state.hpp"
 #include "combat_core.hpp"
 #include <cstring>
 #include <cstdio>
@@ -81,7 +82,7 @@ namespace K {
     constexpr intptr_t PM_DEATH=10, PM_DEAD=11;
     constexpr intptr_t S_LIFE=1, S_MAXLIFE=2, S_LEVEL=3, S_THREAT=4, S_AURA=5,
         S_BSKILL=6, S_BTARGET=7, S_TKIND=8, S_TID=9, S_BREFRESH=10;
-    constexpr intptr_t STATE_MIRROR=1, STATE_BIND=2, STATE_PE_THREAT=3;
+    constexpr intptr_t STATE_SHARED_STASH=1, STATE_BIND=2, STATE_PE_THREAT=3;
     constexpr intptr_t SLK_TIMED=1, SLK_PLAIN=2, SL_AMODE=1, SLF_AURA=1;
     constexpr intptr_t SEED_M=5, SEED_I=7;
     constexpr intptr_t EV_SL_EXP=1;
@@ -163,8 +164,6 @@ static struct MockS {
     int detach_calls=0, free_calls=0;
     int32_t cleared_states[16]{}; int cleared_count=0;
     // 1027
-    int suppress_unit_calls=0; uint32_t suppress_unit_id=0;
-    int suppress_inst_calls=0;
     int mirror_clear_calls=0;
     // 1085
     void* path_ptr=nullptr;
@@ -367,8 +366,6 @@ static bool g_mod_dis = false;
 static std::vector<std::string> g_log_lines;
 static CrModifierPolicy* g_policy = nullptr;
 static bool g_consume_ret = false;
-static std::vector<uint32_t> g_supp_units;
-static std::vector<void*> g_supp_inst;
 
 struct ScriptExpr { enum{NONE,CONST,PARAM,FUNC}kind=NONE; int32_t v=0; int32_t id=0; int32_t args[4]{}; int32_t argc=0; };
 static ScriptExpr g_script[32]; static int g_script_n=0;
@@ -399,8 +396,6 @@ static bool core_mpeval(uint8_t, uint32_t off, const CrResolvers* r, int32_t* ou
 }
 static CrModifierPolicy* core_policy(void*, void*) { return g_policy; }
 static bool core_consume(void*, void*) { return g_consume_ret; }
-static void core_supp_unit(uint32_t id) { ++M.suppress_unit_calls; M.suppress_unit_id=id; g_supp_units.push_back(id); }
-static void core_supp_inst(void* k) { ++M.suppress_inst_calls; g_supp_inst.push_back(k); }
 static bool core_moddis() { return g_mod_dis; }
 static void core_log(const char* t) { g_log_lines.emplace_back(t); }
 static const char* core_lookup(const char* k) {
@@ -424,8 +419,7 @@ static void reset_all() {
     g_log_lines.clear();
     g_policy = nullptr;
     g_consume_ret = false;
-    g_supp_units.clear();
-    g_supp_inst.clear();
+    ol::cr::stash::reset_for_tests();
     for (auto& s : g_script) s = ScriptExpr{};
     g_script_n = 0;
 }
@@ -550,7 +544,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     b.set_const("game.const.stat_tether_kind", K::S_TKIND);
     b.set_const("game.const.stat_tether_id", K::S_TID);
     b.set_const("game.const.stat_bind_refreshes", K::S_BREFRESH);
-    b.set_const("game.const.state_mirror_suppressed", K::STATE_MIRROR);
+    b.set_const("game.const.state_shared_stash", K::STATE_SHARED_STASH);
     b.set_const("game.const.state_bind_demon", K::STATE_BIND);
     b.set_const("game.const.state_prime_evil_threat", K::STATE_PE_THREAT);
     b.set_const("game.const.statlist_kind_timed", K::SLK_TIMED);
@@ -699,8 +693,6 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     core.monpet_evaluate = core_mpeval;
     core.applied_policy = core_policy;
     core.consume_pending_herald = core_consume;
-    core.suppress_unit = core_supp_unit;
-    core.suppress_instance = core_supp_inst;
     core.mod_disabled_debug = core_moddis;
     core.log_info = core_log;
     core.strings_lookup = core_lookup;
@@ -896,27 +888,27 @@ static void test_1027_all() {
     auto fn = EXP<void*(void*,void*,void*,void*,uint32_t,void*)>(1027);
     CR_CHECK(fn != nullptr);
 
-    /* V-1027-1: source in mirror state, id 9, ikey K */
+    /* V-1027-1: source in the shared-stash state, id 9, ikey K */
     reset_all();
     int dummy_key = 7;
     FU src; src.kind(K::MONSTER).id(9).ikey(&dummy_key);
-    M.has_state_id = K::STATE_MIRROR; M.has_state_val = true;
+    M.has_state_id = K::STATE_SHARED_STASH; M.has_state_val = true;
     uint8_t out_buf[64]{};
     void* r = fn(nullptr, out_buf, nullptr, nullptr, 0, src.ptr());
     CR_CHECK(r == out_buf);
-    CR_CHECK_EQ(M.suppress_unit_id, 9u);
-    CR_CHECK_EQ(M.suppress_inst_calls, 1);
+    CR_CHECK(ol::cr::stash::is_tab_body(9));
+    CR_CHECK(ol::cr::stash::is_detached(&dummy_key));
     CR_CHECK_EQ(M.orig_calls, 0);
 
     /* V-1027-2: same but out null -> null */
     reset_all();
-    M.has_state_id = K::STATE_MIRROR; M.has_state_val = true;
+    M.has_state_id = K::STATE_SHARED_STASH; M.has_state_val = true;
     r = fn(nullptr, nullptr, nullptr, nullptr, 0, src.ptr());
     CR_CHECK(r == nullptr);
 
     /* V-1027-3: source not in state -> original called */
     reset_all();
-    M.has_state_id = K::STATE_MIRROR; M.has_state_val = false;
+    M.has_state_id = K::STATE_SHARED_STASH; M.has_state_val = false;
     fn(nullptr, out_buf, nullptr, nullptr, 0, src.ptr());
     CR_CHECK_EQ(M.orig_calls, 1);
 }

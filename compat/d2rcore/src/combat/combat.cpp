@@ -5,6 +5,7 @@
  */
 
 #include "combat_core.hpp"
+#include "stash_state.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <algorithm>
@@ -382,10 +383,9 @@ static void* Export_CreateMirroredUnitInstance(
     try {
         if (source) {
             auto has = gfn<int32_t(void*, int32_t)>("game.fn.unit_has_state");
-            if (has && has(source, static_cast<int32_t>(gc("game.const.state_mirror_suppressed")))) {
-                Core->suppress_unit(uid(source));
-                void* ikey = rd<void*>(source, gf("game.field.unit.instance_key"));
-                if (ikey) Core->suppress_instance(ikey);
+            if (has && has(source, static_cast<int32_t>(gc("game.const.state_shared_stash")))) {
+                ol::cr::stash::note_tab_body(uid(source));
+                ol::cr::stash::detach_entity(rd<void*>(source, gf("game.field.unit.instance_key")));
                 auto clr = gfn<void*(void*)>("game.fn.mirror_result_clear");
                 if (clr && out) clr(out);
                 return out;

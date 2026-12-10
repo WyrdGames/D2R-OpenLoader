@@ -8,6 +8,7 @@
 
 #include "network.hpp"
 #include "openloader/compat/d2rcore_record.h"
+#include "stash_state.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -147,6 +148,7 @@ void reapply_item_names() {
 
 void* NONAME_108(void* task, void* params) {
     per_game_reset();
+    ol::cr::stash::apply_shared_tabs(nullptr);
     log_line("INFO", "Preparing the native game-creation task.");
     void* result = nullptr;
     if (g_sb.native_game_task)
