@@ -35,6 +35,7 @@ Signatures and layouts below follow the game image wherever it disagrees with th
 - **1213** takes a fifth argument, the end of the write buffer, and returns a result the game checks: 0 is success, anything else fails the save.
 - **1218** takes seven arguments (item, buffer, capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
 - **1141** takes a third argument, a one-byte flag; it goes to the original.
+- **1211**'s fifth argument is an optional pointer to a 32-bit value the decoder fills, not to a unit pointer.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
 - **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
 - **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
@@ -329,13 +330,13 @@ When `core.settings.china_region()` is true, replace the name with `"Diablo II R
 
 ### 4.1 `DecodeItem` (1211)
 
-Arguments: context, item bytes, byte length, from-save flag, out unit, version, out error flag (may be null).
+Arguments: context, item bytes, byte length, from-save flag, an optional 32-bit out value, version, out error flag. Either out pointer may be null.
 
 **Format probe.** The flags dword is at byte 0, or at byte 2 when the from-save flag is set and the version is below `0x61` (old records carry a two-byte prefix). Then:
 - bit 19 clear: a retail item;
 - bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear or the read context is wide.
 
-A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the out unit becomes null, and the result is 0.
+A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the 32-bit out value becomes 0, and the result is 0.
 
 Otherwise, save the item-read state, set it to (*wide* = the probe's answer, *failed* = false), and call original. For a wide item, a result of 0 or less, or an error flag set by the game, marks the read context failed. When the item-read *failed* flag is set afterwards, the result becomes 0 and the error flag becomes 1. Restore the item-read state and return the result.
 
@@ -681,7 +682,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1141-3 | original misses; cache holds `a/Foo.d2s` and `b/foo.d2s`; name `"Foo.d2s"` | 1141 | null |
 | V-1141-4 | any flag value | 1141 | the original receives it |
 | V-1211-3 | a wide item whose decoder calls 1320 | 1211 | 1320 reads wide; a truncated property list fails the decode |
-| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, unit null |
+| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, the 32-bit out value 0 and nothing beside it written |
 | V-1211-2 | bit 19 set, next byte 5, version `0x60` | 1211 | 0, error flag 1 |
 | V-1207-1 | stream bytes `10 00 88 00 05` | 1207 | flags with bytes `10 00 80 00`; 40 bits read; no failure |
 | V-1207-2 | stream bytes `10 00 88 00 03` | 1207 | flags with bytes `10 00 80 00`; item failed |

@@ -50,19 +50,19 @@ static bool probe_item(const uint8_t* data, int64_t size, int32_t fromSave,
 
 /* 1211 */
 static uint32_t DecodeItem(void* ctx, const uint8_t* data, int64_t size, int32_t fromSave,
-                           void** outUnit, uint32_t version, int32_t* outError) {
-    auto orig = original<uint32_t(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t,
+                           int32_t* outValue, uint32_t version, int32_t* outError) {
+    auto orig = original<uint32_t(void*, const uint8_t*, int64_t, int32_t, int32_t*, uint32_t,
                                   int32_t*)>("game.fn.DecodeItem.original");
     bool wide = false;
     if (!orig || !probe_item(data, size, fromSave, version, &wide)) {
         tl_item_read.failed = true;
         if (outError) *outError = 1;
-        if (outUnit) *outUnit = nullptr;
+        if (outValue) *outValue = 0;
         return 0;
     }
     ItemReadState saved = tl_item_read;
     tl_item_read = ItemReadState{wide, false, 0};
-    uint32_t r = orig(ctx, data, size, fromSave, outUnit, version, outError);
+    uint32_t r = orig(ctx, data, size, fromSave, outValue, version, outError);
     if (wide && (static_cast<int32_t>(r) <= 0 || (outError && *outError))) mark_read_failed();
     if (tl_item_read.failed) {
         r = 0;

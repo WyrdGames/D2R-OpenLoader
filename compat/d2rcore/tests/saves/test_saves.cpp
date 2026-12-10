@@ -213,10 +213,10 @@ void observe_orig() {
     if (g_orig_body) g_orig_body();
 }
 
-uint32_t orig_decode_item(void*, const uint8_t*, int64_t, int32_t, void** out, uint32_t version, int32_t*) {
+uint32_t orig_decode_item(void*, const uint8_t*, int64_t, int32_t, int32_t* out, uint32_t version, int32_t*) {
     g_orig_version = version;
     observe_orig();
-    if (out) *out = reinterpret_cast<void*>(0x17E);
+    if (out) *out = 0x17E;
     return static_cast<uint32_t>(g_orig_ret);
 }
 
@@ -1647,7 +1647,7 @@ void test_V180_serialize_item() {
     }
 }
 
-using DecodeFn = uint32_t(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*);
+using DecodeFn = uint32_t(void*, const uint8_t*, int64_t, int32_t, int32_t*, uint32_t, int32_t*);
 
 std::vector<uint8_t> item_bytes(uint32_t flags, int marker, bool jm = false) {
     std::vector<uint8_t> d;
@@ -1665,7 +1665,7 @@ void body_fail_item() { mark_item_failed(); }
 /* V181: 1211 DecodeItem probe vectors. */
 void test_V181_decode_item() {
     REQUIRE_EXPORT(f, DecodeFn, 1211);
-    void* unit = nullptr;
+    int32_t unit = 0;
     int32_t err = 0;
     reset_fakes();
     g_orig_ret = 27;
@@ -1692,11 +1692,11 @@ void test_V181_decode_item() {
     reset_fakes();
     {
         CtxScope rc(tl_read_context, false);
-        unit = reinterpret_cast<void*>(1);
+        unit = 1;
         err = 0;
         CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
-        CR_CHECK(unit == nullptr);
+        CR_CHECK_EQ(unit, 0);
         CR_CHECK_EQ(g_orig_calls, 0);
     }
 
@@ -1704,11 +1704,11 @@ void test_V181_decode_item() {
     auto bad = item_bytes(0x00880010u, 4);
     {
         CtxScope rc(tl_read_context, true);
-        unit = reinterpret_cast<void*>(1);
+        unit = 1;
         err = 0;
         CR_CHECK_EQ(f(nullptr, bad.data(), 13, 1, &unit, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
-        CR_CHECK(unit == nullptr);
+        CR_CHECK_EQ(unit, 0);
         CR_CHECK(tl_item_read.failed);
         CR_CHECK_EQ(g_orig_calls, 0);
 
@@ -3882,6 +3882,22 @@ void test_V286_cached_save_flag() {
     reset_file_fakes();
 }
 
+/* V287: a refused item zeroes the 32-bit out value and nothing next to it. */
+void test_V287_decode_refusal_width() {
+    REQUIRE_EXPORT(f, DecodeFn, 1211);
+    reset_fakes();
+    auto wide = item_bytes(0x00880010u, 5);
+    int32_t slot[2] = {7, 0x5A5A5A5A};
+    int32_t err = 0;
+    CtxScope rc(tl_read_context, false);
+    CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &slot[0], 0x69, &err), 0u);
+    CR_CHECK_EQ(g_orig_calls, 0);
+    CR_CHECK_EQ(slot[0], 0);
+    CR_CHECK_EQ(slot[1], 0x5A5A5A5A);
+    CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, nullptr, 0x69, nullptr), 0u);
+    reset_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3922,8 +3938,8 @@ void test_V199_unbound_bindings() {
     if (auto* dec = ex<DecodeFn>(1211)) {
         auto retail = item_bytes(0x00800010u, -1);
         int32_t err = 0;
-        void* unit = nullptr;
-        CR_CHECK_EQ(dec(nullptr, retail.data(), 12, 1, &unit, 0x69, &err), 0u);
+        int32_t value = 0;
+        CR_CHECK_EQ(dec(nullptr, retail.data(), 12, 1, &value, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
     }
     if (auto* stats = ex<void(void*, void*, void*)>(1224)) {
@@ -4040,6 +4056,7 @@ int main() {
         test_V284_missing_stat_list_fails_write();
         test_V285_stack_arguments();
         test_V286_cached_save_flag();
+        test_V287_decode_refusal_width();
 
         test_V199_unbound_bindings();
         reset_fakes();
