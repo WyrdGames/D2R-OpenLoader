@@ -550,6 +550,8 @@ The character (1058) and every stash section (1216, 1217) of one save are produc
 
 Arguments: client id, bytes, length, start-new-stream flag. It guards the TCP/IP upload of a joining player's save.
 
+The stream bindings of §1.4 and `game.fn.find_client` must all be bound. Otherwise return 0 without calling original; the first refusal for each missing binding logs ERROR `"Save upload rejected: %s is not bound, so the upload cannot be checked."`.
+
 Return 0 when:
 - the length is negative, or the bytes are null with a non-zero length;
 - `game.fn.find_client(id)` finds no client;
@@ -627,8 +629,7 @@ The bindings every save write needs are listed in §1.7.
 
 **Missing bindings.** The first time an export finds a binding it needs unbound, it logs ERROR `"%s: binding %s is not bound; the export runs without its added checks."` (once per export and binding). Then:
 - a missing original makes the export return its failure value (§1.8, or 0, null or 1 as its section states);
-- 1214 and 1215 refuse the load without calling original when a binding their checks need is missing (§7.1, §3.2);
-- 1343 calls original without its stream checks when those bindings are missing;
+- 1214, 1215 and 1343 refuse without calling original when a binding their checks need is missing, with their own ERROR instead of the one above (§7.1, §3.2, §7.5);
 - every other export takes its documented failure path.
 
 ## 10. Cross-group dependencies
@@ -698,6 +699,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1224-2 | item stat id 600, value non-zero | 1224 | retail: fails; wide: id written as `58 02` |
 | V-1343-1 | stream 0 grows past 64 KiB, starts `55 AA 55 AA 05 00 52 44`, extended enabled | 1343 | original's result |
 | V-1343-2 | stream 1 grows past 64 KiB, starts with the signature | 1343 | 0 |
+| V-1343-3 | a stream binding or `game.fn.find_client` unbound; two chunks | 1343 | 0 both times; original not called; one ERROR |
 | V-1125-1 | tab counts 0, 3, 858, 859 | 1125 | 0; 7,500,000; 2,145,000,000; 2,147,483,647 |
 | V-1000-1 | owner in the advanced-stash state, stackable item, quantity 98, limit 99 | 1000 | quantity 99; returns the item |
 | V-1000-2 | same, quantity 99 | 1000 | null; quantity unchanged |

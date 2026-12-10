@@ -35,14 +35,15 @@ const char* first_unbound(std::initializer_list<Need> needs) {
     return first_unbound(needs.begin(), needs.end());
 }
 
-void log_unbound(const char* exportName, const char* binding) {
+bool first_report(const char* exportName, const char* binding) {
     static std::mutex m;
-    static std::set<std::string> logged;
-    std::string key = std::string(exportName) + '/' + binding;
-    {
-        std::lock_guard<std::mutex> lock(m);
-        if (!logged.insert(key).second) return;
-    }
+    static std::set<std::string> reported;
+    std::lock_guard<std::mutex> lock(m);
+    return reported.insert(std::string(exportName) + '/' + binding).second;
+}
+
+void log_unbound(const char* exportName, const char* binding) {
+    if (!first_report(exportName, binding)) return;
     log_line(kError, "%s: binding %s is not bound; the export runs without its added checks.",
              exportName, binding);
 }
@@ -578,8 +579,10 @@ static uint64_t AppendSaveInputBytes(uint32_t clientId, const uint8_t* bytes, in
     const char* missing = unbound_stream_binding();
     if (!missing) missing = first_unbound({{"game.fn.find_client", OL_CR_BIND_FN}});
     if (missing) {
-        log_unbound(kName, missing);
-        return orig(clientId, bytes, count, startNew);
+        // Once per binding: the game calls this for every chunk of an upload.
+        if (first_report(kName, missing))
+            log_line(kError, "Save upload rejected: %s is not bound, so the upload cannot be checked.", missing);
+        return 0;
     }
     void* client = g().find_client(clientId);
     if (!client) return 0;
