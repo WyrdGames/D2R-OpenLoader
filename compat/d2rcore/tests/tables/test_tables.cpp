@@ -1535,15 +1535,24 @@ static void test_v70_v71() {
 
 static int g_v91_frees = 0;
 static void v91_free(void*) { ++g_v91_frees; }
+static void v91_load_excel_noop(uint32_t, const char*, void*, void*, void*, size_t, void*) {}
+// Like the game's MonPet loader: the rows come from a 1038 load of MonPet.
+static void v91_monpet_orig(uint32_t ds) {
+    get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038)(
+        ds, "MonPet", nullptr, nullptr, nullptr, 16, nullptr);
+}
+static void* v94_null_lp() { return nullptr; }
 
 static void test_v91_v92() {
     auto fn = get_exp<void(uint32_t)>(1075);
     g_tcs = {};
     g_v71_unpub = false;
     g_bindings->set_fn("game.fn.mem_free", reinterpret_cast<void(*)(void)>(&v91_free));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", reinterpret_cast<void(*)(void)>(&v91_load_excel_noop));
+    g_bindings->set_fn("game.fn.LoadMonPetTable.original", reinterpret_cast<void(*)(void)>(&v91_monpet_orig));
 
-    // V91: no table compiler; the game's rows (compiled by its own loader through 1038) stay.
-    uint8_t rows[4 * 0x44] = {0x5A};
+    // V91: no table compiler; the game's rows, loaded through 1038 with txt_mode forced, stay.
+    uint8_t rows[4 * 16] = {0x5A};
     FakeTableBank tb{};
     tb.monpet_rows = rows; tb.monpet_count = 4;
     g_tbl = &tb;
@@ -1573,6 +1582,23 @@ static void test_v91_v92() {
     CR_CHECK_EQ(g_v91_frees, 0);
     CR_CHECK(log_has("WARN", "MonPet has no rows for game version 0"));
 
+    // V94: 1038 could not force txt_mode for MonPet, so the rows may be from a BIN: the REJECTED path.
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&v94_null_lp));
+    tb.monpet_rows = rows; tb.monpet_count = 4;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == nullptr);
+    CR_CHECK_EQ(tb.monpet_count, 0);
+    CR_CHECK_EQ(g_v91_frees, 1);
+    CR_CHECK(log_has("REJECTED", "MonPet canonical rows were not installed for game version 0: "
+                                 "the game's rows were not compiled from TXT and no table compiler is installed."));
+
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&mock_get_lp));
+    g_bindings->set_fn("game.fn.LoadMonPetTable.original", reinterpret_cast<void(*)(void)>(&mock_noop_u32));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", nullptr);
     g_bindings->set_fn("game.fn.mem_free", reinterpret_cast<void(*)(void)>(&mock_free));
 }
 

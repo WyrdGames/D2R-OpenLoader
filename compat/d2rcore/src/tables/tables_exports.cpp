@@ -115,6 +115,7 @@ public:
     ~ForcedTxtScope() {
         if (params_) fw(params_, mode_off_, saved_mode_);
     }
+    bool forced() const { return params_ != nullptr; }
     ForcedTxtScope(const ForcedTxtScope&) = delete;
     ForcedTxtScope& operator=(const ForcedTxtScope&) = delete;
 
@@ -182,6 +183,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
     }
     // The image's field lists need not match the shipped compiled tables, so compile from TXT instead.
     ForcedTxtScope txt(name);
+    if (name && iequals(name, "monpet")) tls().monpet_txt_forced = txt.forced();
     orig(ds, name, a3, a4, use_fields, use_sz, a7);
 }
 
@@ -352,6 +354,8 @@ static void Exp_CreateExcelFile(void* text) {
 // 3.1 LoadMonPetTable (1075)
 static void Exp_LoadMonPetTable(uint32_t ds) {
     auto orig = bfn<void(uint32_t)>("game.fn.LoadMonPetTable.original");
+    auto& ts = tls();
+    ts.monpet_txt_forced = false;
     if (orig) orig(ds);
     auto gt = bfn<void*(uint32_t)>("game.fn.get_data_tables");
     void* T = gt ? gt(ds) : nullptr;
@@ -359,8 +363,9 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
     auto mp_rows_off = bfld("game.field.tables.monpet_rows");
     auto mp_cnt_off  = bfld("game.field.tables.monpet_count");
 
-    // The original loads MonPet through 1038, which compiles the TXT with the image's own field list.
-    if (!g_tcs.TakeMonPetCapture && !g_tcs.ReadView) {
+    // The original loads MonPet through 1038; the rows are kept only if 1038 forced txt_mode for that load.
+    const bool no_tcs = !g_tcs.TakeMonPetCapture && !g_tcs.ReadView;
+    if (no_tcs && ts.monpet_txt_forced) {
         void* rows = T ? fr<void*>(T, mp_rows_off) : nullptr;
         int32_t n = T ? fr<int32_t>(T, mp_cnt_off) : 0;
         char msg[192];
@@ -390,6 +395,10 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
         int32_t tmp_cnt = fr<int32_t>(T, mp_cnt_off);
         if (!tmp_rows || tmp_cnt <= 0) {
             reason = "the retained target loader produced no temporary rows";
+            break;
+        }
+        if (no_tcs) {
+            reason = "the game's rows were not compiled from TXT and no table compiler is installed";
             break;
         }
         if (static_cast<uint32_t>(tmp_cnt) > 0xFFFFFFFFu) {
@@ -592,15 +601,23 @@ static void validate_table_common(const char* id_field_name, const char* stride_
     }
 }
 
+[[noreturn]] static void ValidationIncompleteFatal(const char* tn) {
+    TableFatal(tn, kNoRow, "table validation could not complete");
+}
+
 static void Exp_ValidateSkillsTable(const char* tn, const void* rows,
                                     const void* names) {
-    validate_table_common("game.field.skill_row.id", "game.const.skill_row_stride",
-                          tn, rows, names);
+    try {
+        validate_table_common("game.field.skill_row.id", "game.const.skill_row_stride",
+                              tn, rows, names);
+    } catch (...) { ValidationIncompleteFatal(tn); }
 }
 static void Exp_ValidateMissileTable(const char* tn, const void* rows,
                                      const void* names) {
-    validate_table_common("game.field.missile_row.id", "game.const.missile_row_stride",
-                          tn, rows, names);
+    try {
+        validate_table_common("game.field.missile_row.id", "game.const.missile_row_stride",
+                              tn, rows, names);
+    } catch (...) { ValidationIncompleteFatal(tn); }
 }
 
 // 3.5 BuildItemTypeRelationships (1182)
@@ -620,7 +637,7 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     TableFatal("itemtypes", row, msg);
 }
 
-static size_t Exp_BuildItemTypeRelationships(void* tbl) {
+static size_t BuildItemTypeRelationships(void* tbl) {
     auto it_cnt_off = bfld("game.field.tables.item_types.count");
     auto it_rows_off = bfld("game.field.tables.item_types.rows");
     auto rel_off = bfld("game.field.tables.item_type_relations");
@@ -715,6 +732,12 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
     }
 
     return static_cast<size_t>(N);
+}
+
+static size_t Exp_BuildItemTypeRelationships(void* tbl) {
+    try {
+        return BuildItemTypeRelationships(tbl);
+    } catch (...) { ValidationIncompleteFatal("itemtypes"); }
 }
 
 // 3.6 LinkGemRows (1181)

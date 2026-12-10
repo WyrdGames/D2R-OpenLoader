@@ -170,6 +170,7 @@ struct ThreadState {
     bool startup_trace_active = false;
     int forced_txt_counter = 0;
     int base_pass_counter = 0;
+    bool monpet_txt_forced = false;
 };
 ThreadState& tls();
 
