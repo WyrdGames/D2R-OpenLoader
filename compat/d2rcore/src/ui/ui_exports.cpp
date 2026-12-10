@@ -33,6 +33,10 @@ static intptr_t get_field(const char *name) {
     return ol_cr_bindings_get_field(g_ui_bindings, name);
 }
 
+static intptr_t get_const(const char *name) {
+    return ol_cr_bindings_get_const(g_ui_bindings, name);
+}
+
 template <typename T>
 static T field_read(const void *obj, intptr_t off) {
     T v{};
@@ -485,35 +489,32 @@ static void rebuild_font_registry() {
 
 /* ── Shared helpers ──────────────────────────────────────────────────── */
 
+// The built-in font table is an inline array of slots in the game global, not an array of pointers.
+static void *builtin_font_slot(uint32_t i) {
+    auto *table = static_cast<char *>(get_var("game.var.builtin_font_table"));
+    intptr_t stride = get_const("game.const.font_slot_stride");
+    if (!table || stride <= 0 || i >= 11) return nullptr;
+    return table + static_cast<size_t>(i) * static_cast<size_t>(stride);
+}
+
+static void *builtin_face(uint32_t i) {
+    void *slot = builtin_font_slot(i);
+    return slot ? field_read<void *>(slot, get_field("game.field.font_slot.face"))
+                : nullptr;
+}
+
 static void *face_by_index(uint32_t idx) {
-    auto face_off = get_field("game.field.font_slot.face");
     if (idx < 11) {
-        auto **table = static_cast<void **>(
-            get_var("game.var.builtin_font_table"));
-        if (table && table[idx]) {
-            void *f = field_read<void *>(table[idx], face_off);
-            if (f) return f;
-        }
-    }
-    if (idx >= 11) {
+        if (void *f = builtin_face(idx)) return f;
+    } else {
         std::shared_lock rl(g_ui_font_registry.mtx);
         for (auto &e : g_ui_font_registry.entries) {
             if (e.index == idx && e.active && e.face)
                 return e.face;
         }
     }
-    auto **table = static_cast<void **>(
-        get_var("game.var.builtin_font_table"));
-    if (table) {
-        if (table[2]) {
-            void *f = field_read<void *>(table[2], face_off);
-            if (f) return f;
-        }
-        if (table[0]) {
-            return field_read<void *>(table[0], face_off);
-        }
-    }
-    return nullptr;
+    if (void *f = builtin_face(2)) return f;
+    return builtin_face(0);
 }
 
 static void *face_for_key(int64_t fontKey) {
@@ -656,8 +657,6 @@ static void ui_ReloadTextRenderResourcesAndFonts() {
         if (orig) orig();
 
         if (font_logging()) {
-            auto **table = static_cast<void **>(
-                get_var("game.var.builtin_font_table"));
             auto **paths = static_cast<const char **>(
                 get_var("game.var.builtin_font_paths"));
             auto face_off =
@@ -667,14 +666,11 @@ static void ui_ReloadTextRenderResourcesAndFonts() {
             auto from_mod_fn =
                 get_fn<bool(const char *)>(
                     "core.assets.from_mod");
-            if (table && paths) {
+            if (builtin_font_slot(0) && paths) {
                 for (int i = 0; i < 11; ++i) {
-                    void *slot = table[i];
-                    void *fc =
-                        slot ? field_read<void *>(slot, face_off)
-                             : nullptr;
-                    uint64_t sz =
-                        slot ? field_read<uint64_t>(slot, size_off) : 0;
+                    void *slot = builtin_font_slot(i);
+                    void *fc = field_read<void *>(slot, face_off);
+                    uint32_t sz = field_read<uint32_t>(slot, size_off);
                     const char *p = paths[i] ? paths[i] : "<null>";
                     const char *state =
                         fc ? "loaded" : "not loaded";

@@ -21,9 +21,13 @@ using namespace ol_cr_ui;
 
 /* ── Mock objects ────────────────────────────────────────────────────── */
 
+// Inline slot with synthetic offsets; the non-zero tail catches a size read wider than 32 bits.
 struct MockFontSlot {
+    void *bytes;
+    uint32_t sz;
+    uint32_t tail = 0xA5A5A5A5u;
+    void *pad;
     void *face;
-    uint64_t sz;
 };
 
 struct MockFTSize {
@@ -122,7 +126,6 @@ struct MockState {
     std::string mod_data_dir;
 
     MockFontSlot font_slots[11] = {};
-    void *font_table[11] = {};
     const char *font_paths[11] = {};
 
     MockTextSystem text_sys{};
@@ -144,7 +147,6 @@ struct MockState {
 
     void reset() {
         *this = MockState{};
-        for (int i = 0; i < 11; ++i) font_table[i] = &font_slots[i];
     }
 };
 
@@ -339,8 +341,6 @@ static void setup_once() {
     if (g_setup_done) return;
     g_setup_done = true;
 
-    for (int i = 0; i < 11; ++i) g_m.font_table[i] = &g_m.font_slots[i];
-
 #define SF(name, fn) \
     g_bindings.set_fn(name, reinterpret_cast<void (*)(void)>(fn))
 
@@ -432,7 +432,9 @@ static void setup_once() {
     g_bindings.set_var("game.var.invalid_texture_secondary",
                        &g_m.invalid_tex_b);
     g_bindings.set_var("game.var.ft_library", &g_m.ft_library);
-    g_bindings.set_var("game.var.builtin_font_table", g_m.font_table);
+    g_bindings.set_var("game.var.builtin_font_table", g_m.font_slots);
+    g_bindings.set_const("game.const.font_slot_stride",
+                         static_cast<intptr_t>(sizeof(MockFontSlot)));
     g_bindings.set_var("game.var.builtin_font_paths", g_m.font_paths);
     g_bindings.set_var("game.var.panel_manager", &g_m.panel_manager);
 
@@ -1014,6 +1016,29 @@ static void test_V39() {
     clear_font_registry();
 }
 
+/* ── V60: built-in font slots are inline, logged with a 32-bit size ──── */
+
+static void test_V60() {
+    g_m.reset();
+    clear_font_registry();
+    g_m.font_logging_on = true;
+    int f7 = 0xF7;
+    g_m.font_slots[7].face = &f7;
+    g_m.font_slots[7].sz = 1234;
+    g_m.font_paths[7] = "data/hd/ui/fonts/iris.ttf";
+    auto get = g_exports.find_by_ordinal<void *(uint32_t)>(1010);
+    CR_CHECK_EQ(get(7), static_cast<void *>(&f7));
+
+    auto reload = g_exports.find_by_ordinal<void()>(1007);
+    reload();
+    char want[96];
+    std::snprintf(want, sizeof(want), "built-in [7] Iris loaded from %s (1234 bytes, face=%p)",
+                  g_m.font_paths[7], static_cast<void *>(&f7));
+    CR_CHECK(has_line(g_m.log_info_lines, want));
+    CR_CHECK(has_line(g_m.log_info_lines, "built-in [6] KoDia not loaded from <null> (0 bytes"));
+    clear_font_registry();
+}
+
 /* ── V40–V43: ReloadTextRenderResourcesAndFonts ─────────────────────── */
 
 static void test_V40() {
@@ -1443,6 +1468,7 @@ int main() {
     test_V57();
     test_V58();
     test_V59();
+    test_V60();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,
