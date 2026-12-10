@@ -28,6 +28,7 @@ foreach(group IN LISTS OL_CR_GROUPS)
   add_subdirectory("${group}")
 endforeach()
 
+add_subdirectory(combat_host)
 add_subdirectory(compose)
 add_subdirectory(unit_inline)
 add_subdirectory(record)
