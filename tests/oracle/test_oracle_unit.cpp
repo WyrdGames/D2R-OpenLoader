@@ -522,6 +522,46 @@ void test_unreplayable_ordinal() {
     ol_cr_export_table_destroy(t);
 }
 
+// 2040 and 2042 return a bool in AL with noise above it. Only a recorded success is unreplayable (it needs a prepared core and the
+// mapped image); a recorded failure runs, so a rejected null image or an InitializeGame before PrepareGame is still compared.
+uint64_t returns_noise_false() { return 0x21846200; }
+
+uint64_t returns_noise_true() { return 0xe2db1901; }
+
+void test_prepare_game_rules() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 2040, "InitializeGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+    ol_cr_export_table_register(t, 2042, "PrepareGame", reinterpret_cast<void (*)(void)>(&counts_runs));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+    g_gate_runs = 0;
+    for (uint32_t ord : {2040u, 2042u}) {
+        const int none = g_gate_runs;
+        oracle::Outcome o = e.step(plain_call(1, ord, 0x21846201), nullptr);
+        CHECK(o.status == oracle::kUnreplayable && o.detail.find("recorded true") != std::string::npos);
+        CHECK(e.preflight(plain_call(2, ord, 1)).has_value());
+        CHECK(g_gate_runs == none);
+        // A recorded false, with noise above AL or without, runs and is compared on AL alone.
+        for (uint64_t recorded : {uint64_t{0}, uint64_t{0x21846200}, uint64_t{0xffffff00}}) {
+            CHECK(!e.preflight(plain_call(3, ord, recorded)).has_value());
+            const int before = g_gate_runs;
+            CHECK(e.step(plain_call(4, ord, recorded), nullptr).status == oracle::kMatch);
+            CHECK(g_gate_runs == before + 1);
+        }
+    }
+    ol_cr_export_table_destroy(t);
+
+    // The replay returning noise above AL agrees with a recorded bool in AL; a different AL differs.
+    ol_cr_export_table_t *noisy = ol_cr_export_table_create();
+    ol_cr_export_table_register(noisy, 2040, "InitializeGame", reinterpret_cast<void (*)(void)>(&returns_noise_false));
+    ol_cr_export_table_register(noisy, 2042, "PrepareGame", reinterpret_cast<void (*)(void)>(&returns_noise_true));
+    oracle::Engine n(noisy, {}, protos);
+    CHECK(n.step(plain_call(5, 2040, 0x1100), nullptr).status == oracle::kMatch);
+    oracle::Outcome o = n.step(plain_call(6, 2042, 0), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("ret8: want 0x0 got 0x1") != std::string::npos);
+    ol_cr_export_table_destroy(noisy);
+}
+
 // A uint8_t buffer the table calls a string is dumped up to its first NUL; a call that depends on the rest is not judged.
 void test_byte_string_arg() {
     oracle::Protos t;
@@ -989,6 +1029,7 @@ int main() {
     test_return_rules();
     test_exact_unless_pointer();
     test_unreplayable_ordinal();
+    test_prepare_game_rules();
     test_malformed_registers();
     test_byte_string_arg();
     test_packet_rule();

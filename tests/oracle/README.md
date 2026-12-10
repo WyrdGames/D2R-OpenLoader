@@ -137,9 +137,10 @@ header marks `exec:false` are never listed as never called.
   hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
   1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
   reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
-  inputs the spec does not name. 2042 (PrepareGame) takes the game's mapped image and needs the host's static TLS
-  block, which the fake game lacks, and 2040 (InitializeGame) needs a prepared core; its recorded return is a bool in AL
-  with noise above it. 1106 and 1342 are register-adapter stubs too, but their sections give
+  inputs the spec does not name. 2042 (PrepareGame) and 2040 (InitializeGame) are unreplayable only when the recording says they succeeded: the success
+  path takes the game's mapped image and needs the host's static TLS block (2042), or a core PrepareGame prepared (2040), and
+  neither exists here. A recorded failure (2042 rejecting a null image, 2040 before PrepareGame) is replayed. Both return a bool
+  in AL with noise above it, so only AL is compared. 1106 and 1342 are register-adapter stubs too, but their sections give
   them ordinary arguments, so they are replayed.
 - **Byte buffers typed as strings**: the signature table calls a `const uint8_t *` packet a string, and the shim dumps a
   string up to its first NUL. The widestats packet decoders (1333, 1336, 1337; `docs/specs/d2rcore-compat/widestats.md`

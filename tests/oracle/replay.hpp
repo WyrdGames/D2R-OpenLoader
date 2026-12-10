@@ -42,6 +42,9 @@ struct OrdinalRule {
     // Bit k: arg k is documented as a pointer although the capture types it as an integer (or the call has no prototype). A fault
     // near such an argument is game memory the trace did not dump. A fault near any other value is a crash.
     uint32_t ptr_args = 0;
+    // Why a call whose recorded return is true (AL nonzero) cannot run: its success path needs state the harness lacks. A
+    // call that recorded false is replayed, since a failure before that state is reached needs none of it.
+    const char *unreplayable_if_true = nullptr;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);

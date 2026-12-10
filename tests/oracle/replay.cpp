@@ -39,8 +39,11 @@ constexpr OrdinalRule kRules[] = {
     {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
     {1361, 'v', nullptr},
     {1369, 'v', nullptr},
-    {2040, 0, "needs a prepared core, and PrepareGame cannot run here; the recorded eax holds a bool in AL and noise above it"},
-    {2042, 0, "takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks"},
+    // Both return a bool in AL with noise above it (handoff.md, sections 2.1 and 2.2), so only AL is compared. Their success paths
+    // need what the harness lacks; a recorded failure (a null image, or InitializeGame before PrepareGame) is replayed.
+    {2040, 'b', nullptr, nullptr, 0, "recorded true: the success path needs a prepared core, and PrepareGame cannot run here"},
+    {2042, 'b', nullptr, nullptr, 0,
+     "recorded true: the success path takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks"},
 };
 
 // The packet decoders of the widestats spec (docs/specs/d2rcore-compat/widestats.md, section 10): 1333 reads the length at
@@ -363,6 +366,7 @@ std::optional<Outcome> Engine::preflight(const Call &c) const {
     if (!ol_cr_export_table_find_by_ordinal(exports_, c.ord)) return out(kUnimplemented, "no export in the open core");
     const OrdinalRule *rule = ordinal_rule(c.ord);
     if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
+    if (rule && rule->unreplayable_if_true && (c.rax & 0xff) != 0) return out(kUnreplayable, rule->unreplayable_if_true);
     if (const Proto *given = rule && rule->args ? protos_.find(c.ord) : nullptr;
         given && (given->args != rule->args || given->ret != rule->ret))
         return out(kUnreplayable, "prototype mismatch: the trace's " + given->args + "->" + std::string(1, given->ret) +
