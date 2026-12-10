@@ -52,7 +52,9 @@ reported with its code. The core then removes what the plugin registered and doe
 |---|---|
 | `log` | Served. Lines go to the plugin's own log. |
 | `getPath` | Served. `DATA_DIR` is `<plugin folder>/<id>`. `CONFIG_FILE` is `NOT_FOUND` and `GAME_DIR` is `UNAVAILABLE`. |
-| `queryService` | Answers `OL_SERVICE_CORE` only. Every other id is `UNSUPPORTED` for now. |
+| `queryService` | Answers `OL_SERVICE_CORE` and `OL_SERVICE_NET`, and `OL_SERVICE_UI` and `OL_SERVICE_UI_EXT` once the host bound their backends. An id the API never assigned is `NOT_FOUND`. Every other assigned id is `UNSUPPORTED` for now, as are the UI ids without a backend. |
+| `OL_SERVICE_NET` (v1.1) | Offline. The core has no net backend and opens no socket. `getJoinStatus` is `IDLE`, `getLuaPolicy` is `NONE`, and `checkScript` / `checkLuaScript` allow every local script (not joined: local rules only). `requestDirectJoin` is `UNSUPPORTED`. Channels, `leave`, the handshake, the wire profile and facts are `UNAVAILABLE`. Server policy, its body and endpoints are `NOT_FOUND`. Must-match settings and the join manifest are `UNSUPPORTED`. |
+| `OL_SERVICE_UI`, `OL_SERVICE_UI_EXT` | Served by the v1 UI and UI-ext services once the host binds a UI backend (`Core::BindOpenUi`, `Core::BindOpenUiExt`). Without one, `queryService` answers `UNSUPPORTED`, as `presentation.h` promises. Their calls answer `WRONG_THREAD` off the UI thread the host named. |
 | events, named events, service leases | Served. `OL_EVENT_ALL_LOADED` fires once per session, after the first load round. A callback that faults loses its subscription and is logged. |
 | `enumPlugins`, `findPlugin` | Served for Open API plugins that loaded. After teardown they stay listed as `UNLOADED`. |
 | console commands | Kept among Open API plugins (`runCommand`). They are not on the game console yet. |
@@ -114,6 +116,24 @@ covers hooks (unlinked, then in-flight calls drained), subscriptions, services (
 (stop requested, then joined), commands, panels, overlays, input hooks, string batches (rolled back), table
 patches (reverted), channels and research patches. A worker that never returns marks the plugin faulted,
 and its library stays mapped. Shutdown starts with `OL_EVENT_SHUTDOWN` and a stop request to every worker.
+
+An unload runs in this order:
+
+1. The plugin's event callbacks, console commands, widget listeners and hover providers stop, and the calls
+   running on other threads finish, including a callback that already unsubscribed or removed itself.
+2. Its services are withdrawn (no new leases), and the core waits for other plugins to release theirs.
+3. `ol_plugin_unload` runs.
+4. The core sweeps what is left (panels, UI-ext registrations, services, commands).
+
+Nothing calls into the plugin once its unload export starts. From then on `subscribe`, `registerCommand`,
+`publishService` and the UI-ext register calls answer `OL_ERR_STALE_HANDLE`, and after the sweep
+`createPanel` does too, so a plugin reloaded in the same session never meets its old registrations
+(`OL_ERR_CONFLICT`).
+
+A service still leased when the wait ends keeps its provider whole: the core logs `OL-LEASE-BUSY`, does not
+call `ol_plugin_unload`, keeps the provider's own leases, and leaves its library mapped. The same holds when a
+refused load is rolled back. UI backend cleanup runs on the UI thread; an unload on another thread posts it
+there.
 
 ## Hooks by name
 

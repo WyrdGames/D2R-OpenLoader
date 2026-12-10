@@ -21,9 +21,10 @@ else()
   target_compile_options(ol_cr_seam PRIVATE -Wall -Wextra -Wshadow -Werror -pedantic)
 endif()
 
-# ── The fifteen export groups ────────────────────────────────────────────────
+# ── The sixteen export groups ────────────────────────────────────────────────
 
 set(OL_CR_GROUPS
+  stash
   handoff
   pluginsdk
   kernel32
@@ -65,6 +66,13 @@ if(MSVC)
 else()
   target_compile_options(ol_compat_core PRIVATE -Wall -Wextra -Wshadow -Werror -pedantic)
 endif()
+
+# OpenLoader's own placeholder UnitDefinition for shared-stash tab bodies, under the data dir next to the core.
+add_custom_command(TARGET ol_compat_core POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../data/stash/openloader_stash_tab_body.json"
+          "$<TARGET_FILE_DIR:ol_compat_core>/data/stash/openloader_stash_tab_body.json"
+)
 
 if(OPENLOADER_BUILD_TESTS)
   add_subdirectory(tests)

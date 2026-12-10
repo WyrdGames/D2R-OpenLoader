@@ -390,9 +390,13 @@ void TestUnloadOrder() {
 	auto order = OrderOwnersForUnload(reverse, {{keys[1], keys[3]}});
 	CHECK(order == (std::vector<OwnerKey> {keys[2], keys[1], keys[3], keys[0]}));
 
-	// A cycle appends the rest unchanged.
+	// A cycle is broken at its first owner.
 	order = OrderOwnersForUnload(reverse, {{keys[3], keys[2]}, {keys[2], keys[3]}});
 	CHECK(order == (std::vector<OwnerKey> {keys[1], keys[0], keys[3], keys[2]}));
+
+	// What a cycle consumes still waits for it, though it comes first in reverse load order.
+	order = OrderOwnersForUnload(reverse, {{keys[1], keys[0]}, {keys[0], keys[1]}, {keys[0], keys[3]}});
+	CHECK(order == (std::vector<OwnerKey> {keys[2], keys[1], keys[0], keys[3]}));
 
 	// Consumers outside the list do not block.
 	D2RL::PluginContext outside {};

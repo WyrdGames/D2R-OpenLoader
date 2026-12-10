@@ -1,5 +1,5 @@
 /*
- * noname.cpp — Group 15: Internal NONAME slots (150 exports).
+ * noname.cpp — Group 15: Internal NONAME slots (141 exports; 135–143 are in the stash group).
  *
  * Clean-room implementation from docs/specs/d2rcore-compat/noname.md.
  *
@@ -11,10 +11,12 @@
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "session.h"
+#include "stash_state.hpp"
 
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -139,19 +141,57 @@ struct NonameBindings {
     void (*slot_draw_name_icon)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
 
-    /* game.slot — unit/stash */
-    intptr_t (*slot_unit_query_a)(void*);
-    intptr_t (*slot_unit_query_b)(void*);
-    void (*slot_unit_store)(void*, intptr_t);
-    void (*slot_unit_original_138)(void*, intptr_t, intptr_t);
-    void* (*slot_save_136)(intptr_t, intptr_t, intptr_t);
-
     /* game.slot — game state */
     bool (*slot_query_1135)(void** out, void* name, const char* const* names, uint32_t count);
     void (*slot_release_1135)(void*);
 
     /* game.slot — encounter */
     void (*slot_encounter_1070)(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* game.fn — encounter and spawn (1111, 1117, 1145-1147, 1164, 1165) */
+    void (*fn_broadcast_to_clients)(void* game, const void* message);
+    int32_t (*fn_room_level_id)(void* room);
+    int32_t (*fn_room_level_id_drlg)(void* room);
+    void (*fn_spawn_monster_minions)(void* request, void* monster);
+    uint16_t (*fn_monster_treasure_class)(void* game, void* monster, int32_t difficulty, uint8_t alt);
+    void (*fn_apply_monster_tier)(void* monster, int32_t a, int32_t b, int32_t c, int32_t d);
+    void (*fn_roll_monster_modifiers)(void* game, void* monster, int32_t a, int32_t lo, int32_t hi, void* ctx);
+    void (*fn_assign_monster_modifier)(void* game, void* monster, int32_t modifier, int32_t flag);
+
+    /* game.field — level table read by 1117 */
+    bool level_table_bound;
+    bool level_count_bound;
+    intptr_t f_level_table;
+    intptr_t f_level_entry_activation_count;
+
+    /* game.fn — title screen and boot (113, 121, 130) */
+    void (*fn_label_set_text)(void* label, const void* text);
+    void (*fn_register_input_handler)(int32_t msg_id, void (*handler)(void));
+    void (*fn_enumerate_language_pack)(int32_t locale, void* callable);
+
+    /* game.fn — key-binding panel (197-203) */
+    void (*fn_keybind_panel_build_list)(void* panel);
+    void (*fn_keybind_panel_on_message)(void* panel, const void* message);
+    bool (*fn_keybind_assign)(int32_t action, int32_t slot, uint32_t key);
+    bool (*fn_keybind_clear)(int32_t action, int32_t slot);
+    const char* (*fn_keybind_action_name)(int32_t action);
+    const char* (*fn_keybind_key_text)(int32_t action, int32_t slot, bool flag);
+    bool (*fn_keybind_is_bound)(int32_t action, int32_t slot);
+
+    /* game.fn and game.const — TCP/IP hosting (205, 206) */
+    bool listener_slot_bound;
+    intptr_t c_start_listener_slot;
+    void* (*fn_net_client_session_start)(int32_t mode, const char* host, uint16_t port);
+
+    /* game.fn — multiplayer game panel (211, 213-215); 215 alone is optional */
+    void (*fn_mp_panel_refresh_password)(void* panel, bool show_plain);
+    void (*fn_mp_panel_on_message)(void* panel, const void* message);
+    const char* (*fn_mp_panel_build_text)(void* panel);
+    const char* (*fn_net_address_to_text)(char* buf, const void* address);
+
+    /* game.fn — renderer warning (222); optional, 222 is a no-op without it */
+    void (*fn_log_message)(const char* file, int32_t level, const char* category, int32_t line, const char* fmt, ...);
+
 
     /* game.slot — UI panel/layout */
     bool (*slot_load_panel)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -186,7 +226,6 @@ struct NonameBindings {
     void (*core_parse_cheatsettings)(void);
     bool (*core_check_inventory_page)(intptr_t);
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*core_map_id_ranges)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*core_is_loader_plugin_message)(void*);
 
     /* core.mutex (simulated as void*) */
@@ -285,6 +324,11 @@ struct NonameBindings {
 };
 
 static NonameBindings g_nb{};
+
+/* Once-only warnings: the exports run on several game threads. */
+static std::atomic<bool> g_label_unbound_logged{false};
+static std::atomic<bool> g_counter_unbound_logged{false};
+static std::atomic<bool> g_address_unbound_logged{false};
 
 /* ── Helper: get binding typed values ─────────────────────────────────── */
 
@@ -405,12 +449,8 @@ static void NONAME_123(void) {
     } catch (...) {}
 }
 
-static void NONAME_124(void) {
-    OL_CR_RECORD_PLACEHOLDER(124);
-    try {
-        /* Serialise current cheat settings — delegated to core */
-    } catch (...) {}
-}
+/* The debug menu's "Save Cheat Settings" button does nothing. */
+static void NONAME_124(void* /*scratch*/, void* /*job_data*/) {}
 
 static void log_line(const char* level, const char* message) {
     if (g_nb.core_log) {
@@ -470,13 +510,15 @@ static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
 
 /* ── §4: Locale exports ──────────────────────────────────────────────── */
 
-// The loader's own settings writes and locale override are left out: the game's launch parameters stand as parsed.
+// The loader's locale override is left out; only add_shared_tabs is written over the parsed parameters.
 static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
     if (!g_nb.fn_parse_launch_params) {
         log_unbound("ParseLaunchParams", "game.fn.parse_launch_params");
         return 0;
     }
-    return g_nb.fn_parse_launch_params(argc, argv, params);
+    const intptr_t parsed = g_nb.fn_parse_launch_params(argc, argv, params);
+    ol::cr::stash::apply_shared_tabs(params);
+    return parsed;
 }
 
 constexpr uint32_t kLocaleNone = 0xFFFFFFFFu;
@@ -552,10 +594,13 @@ static const char* NONAME_129(const char* /*locale*/) {
     return nullptr;
 }
 
-static void NONAME_130(const char* /*name*/) {
-    OL_CR_RECORD_PLACEHOLDER(130);
+static void NONAME_130(int32_t locale, void* callable) {
     try {
-        /* Register language pack by name */
+        if (!g_nb.fn_enumerate_language_pack) {
+            log_unbound("EnumerateLanguagePack", "game.fn.enumerate_language_pack");
+            return;
+        }
+        g_nb.fn_enumerate_language_pack(locale, callable);
     } catch (...) {}
 }
 
@@ -965,10 +1010,13 @@ static void NONAME_104(void) {
     } catch (...) {}
 }
 
-static void NONAME_121(void) {
-    OL_CR_RECORD_PLACEHOLDER(121);
+static void NONAME_121(int32_t msg_id, void (*handler)(void)) {
     try {
-        /* Register key handlers for console key-code range */
+        if (!g_nb.fn_register_input_handler) {
+            log_unbound("RegisterInputHandler", "game.fn.register_input_handler");
+            return;
+        }
+        g_nb.fn_register_input_handler(msg_id, handler);
     } catch (...) {}
 }
 
@@ -988,34 +1036,73 @@ static intptr_t NONAME_196(void* message) {
     return g_nb.fn_key_up(message);
 }
 
-static void NONAME_198(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(198);
-    try {} catch (...) {}
+static const char* const kEmptyText = "";
+
+static void NONAME_198(void* panel, const void* message) {
+    try {
+        if (!g_nb.fn_keybind_panel_on_message) {
+            log_unbound("KeyBindPanelMessage", "game.fn.keybind_panel_on_message");
+            return;
+        }
+        g_nb.fn_keybind_panel_on_message(panel, message);
+    } catch (...) {}
 }
 
-static void NONAME_199(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(199);
-    try {} catch (...) {}
+/* err_out stays as the caller set it: only a mod key binding would write an error id there. */
+static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** /*err_out*/) {
+    try {
+        if (!g_nb.fn_keybind_assign) {
+            log_unbound("KeyBindAssign", "game.fn.keybind_assign");
+            return false;
+        }
+        return g_nb.fn_keybind_assign(action, slot, key);
+    } catch (...) {}
+    return false;
 }
 
-static void NONAME_200(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(200);
-    try {} catch (...) {}
+static bool NONAME_200(int32_t action, int32_t slot) {
+    try {
+        if (!g_nb.fn_keybind_clear) {
+            log_unbound("KeyBindClear", "game.fn.keybind_clear");
+            return false;
+        }
+        return g_nb.fn_keybind_clear(action, slot);
+    } catch (...) {}
+    return false;
 }
 
-static void NONAME_201(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(201);
-    try {} catch (...) {}
+/* The game reads the string, so a failure still returns a valid empty one. */
+static const char* NONAME_201(int32_t action) {
+    try {
+        if (!g_nb.fn_keybind_action_name) {
+            log_unbound("KeyBindActionName", "game.fn.keybind_action_name");
+            return kEmptyText;
+        }
+        return g_nb.fn_keybind_action_name(action);
+    } catch (...) {}
+    return kEmptyText;
 }
 
-static void NONAME_202(intptr_t /*a*/, intptr_t /*b*/) {
-    OL_CR_RECORD_PLACEHOLDER(202);
-    try {} catch (...) {}
+static const char* NONAME_202(int32_t action, int32_t slot, bool flag) {
+    try {
+        if (!g_nb.fn_keybind_key_text) {
+            log_unbound("KeyBindKeyText", "game.fn.keybind_key_text");
+            return kEmptyText;
+        }
+        return g_nb.fn_keybind_key_text(action, slot, flag);
+    } catch (...) {}
+    return kEmptyText;
 }
 
-static void NONAME_203(intptr_t /*a*/, intptr_t /*b*/) {
-    OL_CR_RECORD_PLACEHOLDER(203);
-    try {} catch (...) {}
+static bool NONAME_203(int32_t action, int32_t slot) {
+    try {
+        if (!g_nb.fn_keybind_is_bound) {
+            log_unbound("KeyBindIsBound", "game.fn.keybind_is_bound");
+            return false;
+        }
+        return g_nb.fn_keybind_is_bound(action, slot);
+    } catch (...) {}
+    return false;
 }
 
 /* ── §8: UI exports ──────────────────────────────────────────────────── */
@@ -1044,26 +1131,22 @@ static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return false;
 }
 
-static void NONAME_112(void* /*ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(112);
+/* The build-version label keeps the text and colour of the game's layout. */
+static void NONAME_112(void* /*label*/, const void* /*text*/) {}
+
+/* Runs every frame, so an unbound set-text routine is logged once. */
+static void NONAME_113(void* label, const void* text) {
     try {
-        /* Draw "D2RLoader" label in colour {0xaa, 0x3e, 0x3e} */
+        if (!g_nb.fn_label_set_text) {
+            if (!g_label_unbound_logged.exchange(true)) log_unbound("EnvironmentLabel", "game.fn.label_set_text");
+            return;
+        }
+        g_nb.fn_label_set_text(label, text);
     } catch (...) {}
 }
 
-static void NONAME_113(void* /*ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(113);
-    try {
-        /* Draw version label */
-    } catch (...) {}
-}
-
-static void NONAME_114(void* /*ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(114);
-    try {
-        /* Draw a stored string */
-    } catch (...) {}
-}
+/* Leaving the string empty makes the game skip the BGS address label. */
+static void NONAME_114(void* /*out*/, void* /*unused*/) {}
 
 static intptr_t NONAME_115(void) {
     return 0;
@@ -1117,14 +1200,24 @@ static void NONAME_1068(void* panel) {
     g_nb.fn_panel_1068(panel);
 }
 
-static void NONAME_197(void* /*menu_ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(197);
-    try {} catch (...) {}
+static void NONAME_197(void* panel) {
+    try {
+        if (!g_nb.fn_keybind_panel_build_list) {
+            log_unbound("KeyBindPanelBuildList", "game.fn.keybind_panel_build_list");
+            return;
+        }
+        g_nb.fn_keybind_panel_build_list(panel);
+    } catch (...) {}
 }
 
-static void NONAME_211(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(211);
-    try {} catch (...) {}
+static void NONAME_211(void* panel, bool show_plain) {
+    try {
+        if (!g_nb.fn_mp_panel_refresh_password) {
+            log_unbound("MultiplayerPanelPassword", "game.fn.mp_panel_refresh_password");
+            return;
+        }
+        g_nb.fn_mp_panel_refresh_password(panel, show_plain);
+    } catch (...) {}
 }
 
 static void NONAME_212(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
@@ -1132,9 +1225,15 @@ static void NONAME_212(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
     try {} catch (...) {}
 }
 
-static void NONAME_213(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(213);
-    try {} catch (...) {}
+/* Every message goes to the game; none is filtered. */
+static void NONAME_213(void* panel, const void* message) {
+    try {
+        if (!g_nb.fn_mp_panel_on_message) {
+            log_unbound("MultiplayerPanelMessages", "game.fn.mp_panel_on_message");
+            return;
+        }
+        g_nb.fn_mp_panel_on_message(panel, message);
+    } catch (...) {}
 }
 
 /* ── §9: Network/hosting exports ─────────────────────────────────────── */
@@ -1163,14 +1262,34 @@ static bool NONAME_192(void* frame) {
     return false;
 }
 
-static void NONAME_205(uint16_t /*port*/, bool /*auto_map*/) {
-    OL_CR_RECORD_PLACEHOLDER(205);
-    try {} catch (...) {}
+/* Calls the server manager's start-listener method: a byte offset into the method table that mgr points at. */
+static void* NONAME_205(void* mgr, uint16_t port) {
+    try {
+        if (!g_nb.listener_slot_bound) {
+            log_unbound("StartTCPIPHost", "game.const.server_manager.start_listener_slot");
+            return nullptr;
+        }
+        if (!mgr) return nullptr;
+        char* table = nullptr;
+        std::memcpy(&table, mgr, sizeof(table));
+        if (!table) return nullptr;
+        void* method = nullptr;
+        std::memcpy(&method, table + g_nb.c_start_listener_slot, sizeof(method));
+        if (!method) return nullptr;
+        return reinterpret_cast<void* (*)(void*, uint16_t)>(method)(mgr, port);
+    } catch (...) {}
+    return nullptr;
 }
 
-static void NONAME_206(const char* /*host*/, uint16_t /*port*/) {
-    OL_CR_RECORD_PLACEHOLDER(206);
-    try {} catch (...) {}
+static void* NONAME_206(int32_t mode, const char* host, uint16_t port) {
+    try {
+        if (!g_nb.fn_net_client_session_start) {
+            log_unbound("JoinTCPIPGame", "game.fn.net_client_session_start");
+            return nullptr;
+        }
+        return g_nb.fn_net_client_session_start(mode, host, port);
+    } catch (...) {}
+    return nullptr;
 }
 
 static void* NONAME_207(void* ctx, const char* param, intptr_t extra) {
@@ -1196,23 +1315,37 @@ static uint8_t NONAME_208(void* ctx) {
     return 0;
 }
 
-static void NONAME_214(intptr_t /*a*/, intptr_t /*b*/) {
-    OL_CR_RECORD_PLACEHOLDER(214);
-    try {} catch (...) {}
+/* The panel's display flags and info text belong to the game: nothing is changed before or after the call. */
+static const char* NONAME_214(void* panel) {
+    try {
+        if (!g_nb.fn_mp_panel_build_text) {
+            log_unbound("MultiplayerPanelText", "game.fn.mp_panel_build_text");
+            return kEmptyText;
+        }
+        return g_nb.fn_mp_panel_build_text(panel);
+    } catch (...) {}
+    return kEmptyText;
 }
 
-static void NONAME_215(intptr_t /*a*/, intptr_t /*b*/) {
-    OL_CR_RECORD_PLACEHOLDER(215);
-    try {} catch (...) {}
+/* The forward target is unconfirmed, so unbound is not fatal: an empty line, buf untouched, one log. */
+static const char* NONAME_215(char* buf, const void* address) {
+    try {
+        if (!g_nb.fn_net_address_to_text) {
+            if (!g_address_unbound_logged.exchange(true)) {
+                log_line("WARN", "MultiplayerPanelAddress: game.fn.net_address_to_text is unbound; the host-address line stays empty");
+                (void)ol_cr_record(215, OL_CR_KIND_UNBOUND, "game.fn.net_address_to_text", OL_CR_RETURN_ADDRESS());
+            }
+            return kEmptyText;
+        }
+        return g_nb.fn_net_address_to_text(buf, address);
+    } catch (...) {}
+    return kEmptyText;
 }
 
 /* ── §10: Diagnostics exports ────────────────────────────────────────── */
 
-static void NONAME_107(const char* /*expression*/, const char* /*file*/,
-                       int /*line*/, const char* /*message*/) {
-    OL_CR_RECORD_PLACEHOLDER(107);
-    try {} catch (...) {}
-}
+/* Reads no argument and never asks the caller to break into the debugger. */
+static bool NONAME_107(void) { return false; }
 
 static uintptr_t NONAME_223(void* security, uint32_t stack_size, void* start, void* arg,
                             uint32_t init_flags, uint32_t* thread_id) {
@@ -1227,79 +1360,10 @@ static uintptr_t NONAME_223(void* security, uint32_t stack_size, void* start, vo
 
 /* ── §11: Game-logic exports ─────────────────────────────────────────── */
 
-static int32_t NONAME_135(uint32_t modifier_keys) {
-    try {
-        if (modifier_keys & 0x01) return 10;
-        if (modifier_keys & 0x02) return 100;
-        return 1;
-    } catch (...) {}
-    return 1;
-}
-
-static void NONAME_138(void* unit, intptr_t a, intptr_t b) {
-    try {
-        if (g_nb.slot_unit_query_a && g_nb.slot_unit_query_b && g_nb.slot_unit_store) {
-            intptr_t va = g_nb.slot_unit_query_a(unit);
-            intptr_t vb = g_nb.slot_unit_query_b(unit);
-            g_nb.slot_unit_store(unit, va + vb);
-        }
-        if (g_nb.slot_unit_original_138)
-            g_nb.slot_unit_original_138(unit, a, b);
-    } catch (...) {}
-}
-
-static bool log_stash_proxy_pending(const char* export_name) {
-    char line[160];
-    std::snprintf(line, sizeof(line), "%s: not implemented (stash-proxy, spec pending)", export_name);
-    log_line("WARN", line);
-    return true;
-}
-
-static void NONAME_139(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(139);
-    try {
-        static const bool logged = log_stash_proxy_pending("SharedStashProxy139");
-        (void)logged; (void)a; (void)b; (void)c;
-    } catch (...) {}
-}
-
-static void NONAME_140(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(140);
-    try {
-        static const bool logged = log_stash_proxy_pending("SharedStashProxy140");
-        (void)logged; (void)a; (void)b; (void)c;
-    } catch (...) {}
-}
-
-static void NONAME_141(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(141);
-    try {
-        static const bool logged = log_stash_proxy_pending("SharedStashProxy141");
-        (void)logged; (void)a; (void)b; (void)c;
-    } catch (...) {}
-}
-
-static void NONAME_142(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(142);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
-}
-
-static void NONAME_143(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(143);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
-}
-
-static void* NONAME_136(intptr_t a, intptr_t b, intptr_t c) {
-    try {
-        if (g_nb.slot_save_136)
-            return g_nb.slot_save_136(a, b, c);
-    } catch (...) {}
-    return nullptr;
-}
-
-static void NONAME_218(void) {
-    OL_CR_RECORD_PLACEHOLDER(218);
-    try {} catch (...) {}
+/* The two layout floats are dropped; the overlay loses one same-line step. */
+static void NONAME_218(float offset, float spacing) {
+    (void)offset;
+    (void)spacing;
 }
 
 static void* NONAME_184(void* device, void* adapter) {
@@ -1347,44 +1411,111 @@ static void NONAME_1070(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
-static void NONAME_1071(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    OL_CR_RECORD_PLACEHOLDER(1071);
-    try { (void)a; (void)b; (void)c; (void)d; } catch (...) {}
+/* The monster-death observer only watches; the desecrated-zone encounter feature is not implemented. */
+static void NONAME_1071(void* /*game*/, void* /*monster*/, void* /*room*/) {}
+
+static void NONAME_1111(void* game, const void* message) {
+    try {
+        if (!g_nb.fn_broadcast_to_clients) {
+            log_unbound("BroadcastToClients", "game.fn.broadcast_to_clients");
+            return;
+        }
+        g_nb.fn_broadcast_to_clients(game, message);
+    } catch (...) {}
 }
 
-static void NONAME_1111(intptr_t a, intptr_t b) {
-    OL_CR_RECORD_PLACEHOLDER(1111);
-    try { (void)a; (void)b; } catch (...) {}
+/* A failing warning must not change the result: the game skips room population on 0. */
+static void warn_counter_unbound(const void* caller) {
+    if (g_counter_unbound_logged.exchange(true)) return;
+    try {
+        log_line("WARN", "RoomActivation: game.field.level_entry.activation_count is unbound; the room activation count is not advanced");
+        (void)ol_cr_record(1117, OL_CR_KIND_UNBOUND, "game.field.level_entry.activation_count", caller);
+    } catch (...) {}
 }
 
-static void NONAME_1117(intptr_t a, intptr_t b) {
-    OL_CR_RECORD_PLACEHOLDER(1117);
-    try { (void)a; (void)b; } catch (...) {}
+/* Counts the room activation (when its counter is bound) and returns the room's level id; the game skips room population on 0. */
+static int32_t NONAME_1117(void* game, void* room) {
+    const void* const caller = OL_CR_RETURN_ADDRESS();
+    try {
+        if (!game || !room) return 0;
+        const char* const unbound = !g_nb.fn_room_level_id ? "game.fn.room_level_id"
+            : !g_nb.fn_room_level_id_drlg ? "game.fn.room_level_id_drlg"
+            : !g_nb.level_table_bound ? "game.field.level_table"
+            : nullptr;
+        if (unbound) {
+            log_unbound("RoomActivation", unbound);
+            return 0;
+        }
+        const int32_t id = g_nb.fn_room_level_id(room);
+        if (id < 1 || id > 0xFFFF) return 0;
+        char* const* table = nullptr;
+        std::memcpy(&table, static_cast<char*>(game) + g_nb.f_level_table, sizeof(table));
+        if (!table) return 0;
+        char* const entry = table[id];
+        if (!entry) return 0;
+        if (g_nb.level_count_bound) {
+            uint32_t count = 0;
+            std::memcpy(&count, entry + g_nb.f_level_entry_activation_count, sizeof(count));
+            ++count;
+            std::memcpy(entry + g_nb.f_level_entry_activation_count, &count, sizeof(count));
+        } else {
+            warn_counter_unbound(caller);
+        }
+        const int32_t level = g_nb.fn_room_level_id_drlg(room);
+        return level < 1 ? 0 : level;
+    } catch (...) {}
+    return 0;
 }
 
-static void NONAME_1145(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1145);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1145(void* request, void* monster) {
+    try {
+        if (!g_nb.fn_spawn_monster_minions) {
+            log_unbound("SpawnMonsterMinions", "game.fn.spawn_monster_minions");
+            return;
+        }
+        g_nb.fn_spawn_monster_minions(request, monster);
+    } catch (...) {}
 }
 
-static void NONAME_1146(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1146);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static uint16_t NONAME_1146(void* game, void* monster, int32_t difficulty, uint8_t alt) {
+    try {
+        if (!g_nb.fn_monster_treasure_class) {
+            log_unbound("MonsterTreasureClass", "game.fn.monster_treasure_class");
+            return 0;
+        }
+        return g_nb.fn_monster_treasure_class(game, monster, difficulty, alt);
+    } catch (...) {}
+    return 0;
 }
 
-static void NONAME_1147(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1147);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1147(void* monster, int32_t a, int32_t b, int32_t c, int32_t d) {
+    try {
+        if (!g_nb.fn_apply_monster_tier) {
+            log_unbound("ApplyMonsterTier", "game.fn.apply_monster_tier");
+            return;
+        }
+        g_nb.fn_apply_monster_tier(monster, a, b, c, d);
+    } catch (...) {}
 }
 
-static void NONAME_1164(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1164);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1164(void* game, void* monster, int32_t a, int32_t lo, int32_t hi, void* ctx) {
+    try {
+        if (!g_nb.fn_roll_monster_modifiers) {
+            log_unbound("RollMonsterModifiers", "game.fn.roll_monster_modifiers");
+            return;
+        }
+        g_nb.fn_roll_monster_modifiers(game, monster, a, lo, hi, ctx);
+    } catch (...) {}
 }
 
-static void NONAME_1165(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1165);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1165(void* game, void* monster, int32_t modifier, int32_t flag) {
+    try {
+        if (!g_nb.fn_assign_monster_modifier) {
+            log_unbound("AssignMonsterModifier", "game.fn.assign_monster_modifier");
+            return;
+        }
+        g_nb.fn_assign_monster_modifier(game, monster, modifier, flag);
+    } catch (...) {}
 }
 
 /* ── §12: Plugin-host exports ────────────────────────────────────────── */
@@ -1586,13 +1717,6 @@ static intptr_t NONAME_1106(intptr_t id, intptr_t a, intptr_t b) {
     return 0;
 }
 
-static void NONAME_1210(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.core_map_id_ranges)
-            g_nb.core_map_id_ranges(a, b, c, d);
-    } catch (...) {}
-}
-
 static uint32_t NONAME_1342(void) {
     try {
         if (g_nb.flag_extended_limits && *g_nb.flag_extended_limits)
@@ -1766,9 +1890,16 @@ static void NONAME_221(intptr_t a, intptr_t b, intptr_t c) {
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
-static void NONAME_222(intptr_t a, intptr_t b) {
-    OL_CR_RECORD_PLACEHOLDER(222);
-    try { (void)a; (void)b; } catch (...) {}
+/* A reflective plane is too small: forward the warning to the game's logger, or do nothing if it is unbound. */
+static void NONAME_222(const char* mesh, int32_t index) {
+    constexpr int32_t kWarnLevel = 4;
+    try {
+        if (!g_nb.fn_log_message)
+            return;
+        g_nb.fn_log_message("OpenLoader", kWarnLevel, "OpenLoader", 0,
+                            "Reflective plane %d in mesh '%s' is smaller than the minimum size.", index,
+                            mesh ? mesh : "(null)");
+    } catch (...) {}
 }
 
 } /* anonymous namespace */
@@ -1882,6 +2013,30 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
     {"game.field.archive_request.static_config", OL_CR_BIND_FIELD},
+    /* Encounter, title-screen and language-pack forwards: no safe fallback, so a missing one stops start-up. */
+    {"game.fn.broadcast_to_clients", OL_CR_BIND_FN},
+    {"game.fn.room_level_id", OL_CR_BIND_FN},
+    {"game.fn.room_level_id_drlg", OL_CR_BIND_FN},
+    {"game.field.level_table", OL_CR_BIND_FIELD},
+    {"game.fn.spawn_monster_minions", OL_CR_BIND_FN},
+    {"game.fn.monster_treasure_class", OL_CR_BIND_FN},
+    {"game.fn.apply_monster_tier", OL_CR_BIND_FN},
+    {"game.fn.roll_monster_modifiers", OL_CR_BIND_FN},
+    {"game.fn.assign_monster_modifier", OL_CR_BIND_FN},
+    {"game.fn.register_input_handler", OL_CR_BIND_FN},
+    {"game.fn.enumerate_language_pack", OL_CR_BIND_FN},
+    {"game.fn.keybind_panel_build_list", OL_CR_BIND_FN},
+    {"game.fn.keybind_panel_on_message", OL_CR_BIND_FN},
+    {"game.fn.keybind_assign", OL_CR_BIND_FN},
+    {"game.fn.keybind_clear", OL_CR_BIND_FN},
+    {"game.fn.keybind_action_name", OL_CR_BIND_FN},
+    {"game.fn.keybind_key_text", OL_CR_BIND_FN},
+    {"game.fn.keybind_is_bound", OL_CR_BIND_FN},
+    {"game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST},
+    {"game.fn.net_client_session_start", OL_CR_BIND_FN},
+    {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
+    {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
+    {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -1892,6 +2047,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
 
     std::memset(&g_nb, 0, sizeof(g_nb));
+    g_label_unbound_logged.store(false);
+    g_counter_unbound_logged.store(false);
+    g_address_unbound_logged.store(false);
     g_span_unbound_logged.store(false);
     g_death_unbound_logged.store(false);
 
@@ -1980,19 +2138,42 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_draw_name_icon = get_slot<decltype(g_nb.slot_draw_name_icon)>(bindings, "game.slot.draw_name_icon");
     g_nb.slot_unit_state_1072 = get_slot<decltype(g_nb.slot_unit_state_1072)>(bindings, "game.slot.unit_state_1072");
 
-    /* game.slot — unit/stash */
-    g_nb.slot_unit_query_a = get_slot<decltype(g_nb.slot_unit_query_a)>(bindings, "game.slot.unit_query_a");
-    g_nb.slot_unit_query_b = get_slot<decltype(g_nb.slot_unit_query_b)>(bindings, "game.slot.unit_query_b");
-    g_nb.slot_unit_store = get_slot<decltype(g_nb.slot_unit_store)>(bindings, "game.slot.unit_store");
-    g_nb.slot_unit_original_138 = get_slot<decltype(g_nb.slot_unit_original_138)>(bindings, "game.slot.unit_original_138");
-    g_nb.slot_save_136 = get_slot<decltype(g_nb.slot_save_136)>(bindings, "game.slot.save_136");
-
     /* game.slot — game state */
     g_nb.slot_query_1135 = get_slot<decltype(g_nb.slot_query_1135)>(bindings, "game.slot.query_1135");
     g_nb.slot_release_1135 = get_slot<decltype(g_nb.slot_release_1135)>(bindings, "game.slot.release_1135");
 
     /* game.slot — encounter */
     g_nb.slot_encounter_1070 = get_slot<decltype(g_nb.slot_encounter_1070)>(bindings, "game.slot.encounter_1070");
+
+    /* game.fn — encounter and spawn */
+    g_nb.fn_broadcast_to_clients = get_slot<decltype(g_nb.fn_broadcast_to_clients)>(bindings, "game.fn.broadcast_to_clients");
+    g_nb.fn_room_level_id = get_slot<decltype(g_nb.fn_room_level_id)>(bindings, "game.fn.room_level_id");
+    g_nb.fn_room_level_id_drlg = get_slot<decltype(g_nb.fn_room_level_id_drlg)>(bindings, "game.fn.room_level_id_drlg");
+    g_nb.fn_spawn_monster_minions = get_slot<decltype(g_nb.fn_spawn_monster_minions)>(bindings, "game.fn.spawn_monster_minions");
+    g_nb.fn_monster_treasure_class = get_slot<decltype(g_nb.fn_monster_treasure_class)>(bindings, "game.fn.monster_treasure_class");
+    g_nb.fn_apply_monster_tier = get_slot<decltype(g_nb.fn_apply_monster_tier)>(bindings, "game.fn.apply_monster_tier");
+    g_nb.fn_roll_monster_modifiers = get_slot<decltype(g_nb.fn_roll_monster_modifiers)>(bindings, "game.fn.roll_monster_modifiers");
+    g_nb.fn_assign_monster_modifier = get_slot<decltype(g_nb.fn_assign_monster_modifier)>(bindings, "game.fn.assign_monster_modifier");
+
+    /* game.fn — title screen and boot; 113 alone is optional */
+    g_nb.fn_label_set_text = get_slot<decltype(g_nb.fn_label_set_text)>(bindings, "game.fn.label_set_text");
+    g_nb.fn_register_input_handler = get_slot<decltype(g_nb.fn_register_input_handler)>(bindings, "game.fn.register_input_handler");
+    g_nb.fn_enumerate_language_pack = get_slot<decltype(g_nb.fn_enumerate_language_pack)>(bindings, "game.fn.enumerate_language_pack");
+
+    /* game.fn — key-binding panel, TCP/IP hosting and the multiplayer game panel */
+    g_nb.fn_keybind_panel_build_list = get_slot<decltype(g_nb.fn_keybind_panel_build_list)>(bindings, "game.fn.keybind_panel_build_list");
+    g_nb.fn_keybind_panel_on_message = get_slot<decltype(g_nb.fn_keybind_panel_on_message)>(bindings, "game.fn.keybind_panel_on_message");
+    g_nb.fn_keybind_assign = get_slot<decltype(g_nb.fn_keybind_assign)>(bindings, "game.fn.keybind_assign");
+    g_nb.fn_keybind_clear = get_slot<decltype(g_nb.fn_keybind_clear)>(bindings, "game.fn.keybind_clear");
+    g_nb.fn_keybind_action_name = get_slot<decltype(g_nb.fn_keybind_action_name)>(bindings, "game.fn.keybind_action_name");
+    g_nb.fn_keybind_key_text = get_slot<decltype(g_nb.fn_keybind_key_text)>(bindings, "game.fn.keybind_key_text");
+    g_nb.fn_keybind_is_bound = get_slot<decltype(g_nb.fn_keybind_is_bound)>(bindings, "game.fn.keybind_is_bound");
+    g_nb.fn_net_client_session_start = get_slot<decltype(g_nb.fn_net_client_session_start)>(bindings, "game.fn.net_client_session_start");
+    g_nb.fn_mp_panel_refresh_password = get_slot<decltype(g_nb.fn_mp_panel_refresh_password)>(bindings, "game.fn.mp_panel_refresh_password");
+    g_nb.fn_mp_panel_on_message = get_slot<decltype(g_nb.fn_mp_panel_on_message)>(bindings, "game.fn.mp_panel_on_message");
+    g_nb.fn_mp_panel_build_text = get_slot<decltype(g_nb.fn_mp_panel_build_text)>(bindings, "game.fn.mp_panel_build_text");
+    g_nb.fn_net_address_to_text = get_slot<decltype(g_nb.fn_net_address_to_text)>(bindings, "game.fn.net_address_to_text");
+    g_nb.fn_log_message = get_slot<decltype(g_nb.fn_log_message)>(bindings, "game.fn.log_message");
 
     /* game.slot — UI panel/layout */
     g_nb.slot_load_panel = get_slot<decltype(g_nb.slot_load_panel)>(bindings, "game.slot.load_panel");
@@ -2023,11 +2204,18 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
     g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
 
+    /* Looked up after the session field so a missed binding is reported in the same order as before. */
+    g_nb.level_table_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_table", OL_CR_BIND_FIELD);
+    g_nb.level_count_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_entry.activation_count", OL_CR_BIND_FIELD);
+    g_nb.f_level_table = get_field(bindings, "game.field.level_table");
+    g_nb.f_level_entry_activation_count = get_field(bindings, "game.field.level_entry.activation_count");
+    g_nb.listener_slot_bound = ol_cr_bindings_is_bound(bindings, "game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST);
+    g_nb.c_start_listener_slot = get_const(bindings, "game.const.server_manager.start_listener_slot");
+
     /* core.fn */
     g_nb.core_parse_cheatsettings = get_slot<decltype(g_nb.core_parse_cheatsettings)>(bindings, "core.fn.parse_cheatsettings");
     g_nb.core_check_inventory_page = get_slot<decltype(g_nb.core_check_inventory_page)>(bindings, "core.fn.check_inventory_page");
     g_nb.core_encounter_cheat_helper = get_slot<decltype(g_nb.core_encounter_cheat_helper)>(bindings, "core.fn.encounter_cheat_helper");
-    g_nb.core_map_id_ranges = get_slot<decltype(g_nb.core_map_id_ranges)>(bindings, "core.fn.map_id_ranges");
     g_nb.core_is_loader_plugin_message = get_slot<decltype(g_nb.core_is_loader_plugin_message)>(bindings, "core.fn.is_loader_plugin_message");
 
     /* core.flag (stored as vars pointing to bool) */
@@ -2122,7 +2310,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
     g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
-    /* ── Register all 150 exports ──────────────────────────────────────── */
+    /* ── Register all 141 exports ──────────────────────────────────────── */
 
 #define REG(ord, name, fn) \
     ol_cr_export_table_register(exports, (ord), (name), \
@@ -2159,7 +2347,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(119, "SuppressedGate119", NONAME_119);
     REG(120, "SuppressedGate120", NONAME_120);
     REG(123, "ParseCheatSettingsThunk", NONAME_123);
-    REG(124, "WriteCheatSettings", NONAME_124);
+    REG(124, "SaveCheatSettingsButton", NONAME_124);
     REG(125, "InstallSteamCallbacks", NONAME_125);
     REG(195, "SuppressedGate195", NONAME_195);
 
@@ -2169,7 +2357,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(127, "AudioLocale", NONAME_127);
     REG(128, "BuildLocalePath128", NONAME_128);
     REG(129, "BuildLocalePath129", NONAME_129);
-    REG(130, "RegisterLanguagePack", NONAME_130);
+    REG(130, "EnumerateLanguagePack", NONAME_130);
     REG(131, "LocaleSetterStub", NONAME_131);
     REG(132, "ApplyTextLocale", NONAME_132);
 
@@ -2203,31 +2391,31 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §7 Console and input (10 ordinals) */
     REG(104, "ConsoleInputLoop", NONAME_104);
-    REG(121, "RegisterConsoleKeys", NONAME_121);
+    REG(121, "RegisterInputHandler", NONAME_121);
     REG(159, "OnKeyDown", NONAME_159);
     REG(196, "OnKeyRelease", NONAME_196);
-    REG(198, "KeyBindStore198", NONAME_198);
-    REG(199, "KeyBindStore199", NONAME_199);
-    REG(200, "KeyBindStore200", NONAME_200);
-    REG(201, "KeyBindStore201", NONAME_201);
-    REG(202, "KeyBindWrite202", NONAME_202);
-    REG(203, "KeyBindWrite203", NONAME_203);
+    REG(198, "KeyBindPanelMessage", NONAME_198);
+    REG(199, "KeyBindAssign", NONAME_199);
+    REG(200, "KeyBindClear", NONAME_200);
+    REG(201, "KeyBindActionName", NONAME_201);
+    REG(202, "KeyBindKeyText", NONAME_202);
+    REG(203, "KeyBindIsBound", NONAME_203);
 
     /* §8 UI exports (17 ordinals) */
     REG(102, "LoadPanel", NONAME_102);
     REG(103, "LoadControllerLayout", NONAME_103);
     REG(105, "UILayoutBuilder", NONAME_105);
-    REG(112, "DrawLoaderLabel", NONAME_112);
-    REG(113, "DrawVersionLabel", NONAME_113);
-    REG(114, "DrawStoredString", NONAME_114);
+    REG(112, "BuildVersionLabel", NONAME_112);
+    REG(113, "EnvironmentLabel", NONAME_113);
+    REG(114, "BgsAddressText", NONAME_114);
     REG(115, "StubReturn0", NONAME_115);
     REG(186, "MainMenuPanelHook186", NONAME_186);
     REG(187, "MainMenuPanelHook187", NONAME_187);
     REG(188, "MainMenuPanelHook188", NONAME_188);
     REG(189, "ControllerOverlayHook189", NONAME_189);
     REG(190, "ControllerOverlayHook190", NONAME_190);
-    REG(197, "AddInputActions", NONAME_197);
-    REG(211, "GameInfoPanel", NONAME_211);
+    REG(197, "KeyBindPanelBuildList", NONAME_197);
+    REG(211, "MultiplayerPanelPassword", NONAME_211);
     REG(212, "GameInfoPanelCompanion", NONAME_212);
     REG(213, "MultiplayerPanelMessages", NONAME_213);
     REG(1068, "PanelHook1068", NONAME_1068);
@@ -2235,40 +2423,33 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* §9 Network/hosting exports (9 ordinals) */
     REG(137, "SetProtocolByte", NONAME_137);
     REG(192, "PluginMessagePassthrough", NONAME_192);
-    REG(205, "StartTCPIPHost", NONAME_205);
+    REG(205, "StartTCPIPListener", NONAME_205);
     REG(206, "JoinTCPIPGame", NONAME_206);
     REG(207, "HostParamOverride", NONAME_207);
     REG(208, "HostParamGetter", NONAME_208);
-    REG(214, "HostingUpdate214", NONAME_214);
-    REG(215, "HostingUpdate215", NONAME_215);
+    REG(214, "MultiplayerPanelText", NONAME_214);
+    REG(215, "MultiplayerPanelAddress", NONAME_215);
 
     /* §10 Diagnostics exports (2 ordinals) */
-    REG(107, "AssertDialog", NONAME_107);
+    REG(107, "AssertReport", NONAME_107);
     REG(223, "BeginThread", NONAME_223);
 
-    /* §11 Game-logic exports (21 ordinals) */
+    /* §11 Game-logic exports (135–143 are registered by the stash group) */
     ol_cr_session_register(exports, bindings);
-    REG(135, "GetScrollStep", NONAME_135);
-    REG(136, "SaveHook136", NONAME_136);
-    REG(138, "UnitQueryStore138", NONAME_138);
-    REG(139, "SharedStashProxy139", NONAME_139);
-    REG(140, "SharedStashProxy140", NONAME_140);
-    REG(141, "SharedStashProxy141", NONAME_141);
-    REG(142, "SharedStashProxy142", NONAME_142);
-    REG(143, "SharedStashProxy143", NONAME_143);
+    ol_cr_session_set_stash_tab_reset(&ol::cr::stash::reset_tab_tracking);
     REG(184, "MemoryBudget", NONAME_184);
     REG(185, "InitBudgetRecord", NONAME_185);
-    REG(218, "ReloadDataTables", NONAME_218);
+    REG(218, "DebugOverlayLayoutStep", NONAME_218);
     REG(1070, "EncounterSpawnTable1070", NONAME_1070);
-    REG(1071, "EncounterSpawnTable1071", NONAME_1071);
-    REG(1111, "EncounterHelper1111", NONAME_1111);
-    REG(1117, "EncounterHelper1117", NONAME_1117);
+    REG(1071, "MonsterDeathObserver", NONAME_1071);
+    REG(1111, "BroadcastToClients", NONAME_1111);
+    REG(1117, "RoomActivation", NONAME_1117);
     REG(1135, "CreateTextureArray", NONAME_1135);
-    REG(1145, "EncounterClone1145", NONAME_1145);
-    REG(1146, "EncounterClone1146", NONAME_1146);
-    REG(1147, "EncounterClone1147", NONAME_1147);
-    REG(1164, "EncounterCloneHerald1164", NONAME_1164);
-    REG(1165, "EncounterClone1165", NONAME_1165);
+    REG(1145, "SpawnMonsterMinions", NONAME_1145);
+    REG(1146, "MonsterTreasureClass", NONAME_1146);
+    REG(1147, "ApplyMonsterTier", NONAME_1147);
+    REG(1164, "RollMonsterModifiers", NONAME_1164);
+    REG(1165, "AssignMonsterModifier", NONAME_1165);
 
     /* §12 Plugin-host exports (6 ordinals) */
     REG(161, "LoadStringFile", NONAME_161);
@@ -2287,7 +2468,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1106, "ItemQualityRecord", NONAME_1106);
-    REG(1210, "MapIdRanges", NONAME_1210);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);

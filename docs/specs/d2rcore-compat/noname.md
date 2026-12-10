@@ -1,11 +1,13 @@
 # D2RCore compatibility spec — Group 15: Internal NONAME slots
 
-Exports: 150 (149 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
+Exports: 141 (140 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
+The shared-stash tab ordinals 135, 136 and 138–143 are listed below for reference but are registered by
+the stash group (`stash-tabs.md`).
 
 ## 0. Conventions
 
 - **Interface facts.** Ordinals, calling conventions and signatures come from the export table of
-  D2RCore.dll 1.3.1-beta. All 150 exports are unnamed (NONAME); only their ordinals identify them.
+  D2RCore.dll 1.3.1-beta. All 149 exports are unnamed (NONAME); only their ordinals identify them.
 - **Normative text.** Every rule in this document is normative.
 - **Calling convention.** All exports use the Microsoft x64 calling convention.
 - **Game-side dependencies** are named only through the binding registry, using neutral names:
@@ -33,7 +35,7 @@ The following ordinal is **out of scope** for any open implementation.
 | 131 | locale setter (not game-imported) | Not game-imported (the only slot with no import-table reference). An open implementation exports a no-op stub at this ordinal. |
 
 No NONAME ordinal performs authentication, login, licence checking, DRM interaction,
-credential access, self-packer interaction, or volume-serial access. None of the 150 slots
+credential access, self-packer interaction, or volume-serial access. None of the slots
 invokes external network, process, registry, or outside-game filesystem APIs. An open
 implementation therefore has no auth/DRM/licence surface in this group.
 
@@ -46,20 +48,23 @@ implementation therefore has no auth/DRM/licence surface in this group.
 - **Group 11 (ui):** `UpdateWidget` (1002) runs the automap and item-names re-apply each frame (`ol_cr_session_ui_frame_restore`).
 - **Group 05 (saves):** the stash-tab hooks register their tracking reset with `ol_cr_session_set_stash_tab_reset`; 108 runs it.
 - **Group 11 (UI):** ordinals 102, 103, 105, 106, 186–190, 1068 load UI panels and layouts.
-  Ordinals 112–115 draw the loader label overlay.
+  Ordinals 112–114 act on the title-screen labels (§8.2).
 - **Group 12 (console):** ordinal 104 is the console input loop; ordinal 159 opens it on key-down;
-  ordinal 121 registers key handlers. The console frame routine drains the two debug queues
+  ordinal 121 forwards the game's own input-handler registration (§7.2). The console frame routine drains the two debug queues
   described in group 12 §7.3.
 - **Group 05 (saves):** ordinals 109, 110 apply the advanced-stash material stack limit.
+- **Stash group (`stash-tabs.md`):** ordinals 135, 136 and 138–143 live there. Ordinal 108 resets its
+  tab state at game creation, and 108 and 111 write the `add_shared_tabs` setting into the launch
+  parameters through it.
 
 ## 1. Complete ordinal index
 
-150 ordinals. Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
+149 ordinals, of which this group registers 141 (the eight **STASH** rows are the stash group's). Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
 **CASC** = CASC/TACT diagnostics wrapper, **EXCEL** = Excel/archive, **CONFIG** = configuration,
 **UI** = user interface, **INPUT** = input/key handling, **DIAG** = diagnostics/logging,
 **NET** = network/hosting, **LOGIC** = game logic, **PLUGIN** = plugin host, **STUB** = register-
 adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operations, **TIME** = time conversion,
-**ITEMS** = item display setting.
+**ITEMS** = item display setting, **STASH** = shared-stash tab hook registered by the stash group.
 
 | Ordinal | Category | Calling conv | Brief | In-scope |
 |-|-|-|-|-|
@@ -70,41 +75,41 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 104 | INPUT | `__cdecl` | Console input loop (Esc closes, Tab completes, arrow keys scroll) | yes |
 | 105 | PLUGIN | `__cdecl` | UI layout builder with plugin child layouts | yes |
 | 106 | INIT | `__cdecl` | UI extensions init stage | yes |
-| 107 | DIAG | `__cdecl` | Assert/crash dialog (stack capture, TaskDialogIndirect) | yes |
+| 107 | DIAG | `__cdecl` | Game assert report: always returns false (§10.1) | yes |
 | 108 | LOGIC | `__cdecl` | Native game-creation task: per-game reset, forward, debug/cheat policy (`session.cpp`) | yes |
 | 109 | LOGIC | `__cdecl` | Material stack limit check (`session.cpp`) | yes |
 | 110 | LOGIC | `__cdecl` | Material stack limit companion (`session.cpp`) | yes |
 | 111 | LOCALE | `__cdecl` | Parse launch parameters: forwards to the game's own parser | yes |
-| 112 | UI | `__cdecl` | Draw "D2RLoader" label (colour-coded) | yes |
-| 113 | UI | `__cdecl` | Draw version label "v1.3.1-beta" (colour-coded) | yes |
-| 114 | UI | `__cdecl` | Draw a stored string | yes |
+| 112 | UI | `__cdecl` | Title-screen build-version label: no-op (§8.2) | yes |
+| 113 | UI | `__cdecl` | Title-screen environment label: forwards to the game's set-text routine (§8.2) | yes |
+| 114 | UI | `__cdecl` | Title-screen BGS-address text source: no-op, leaves the string empty (§8.2) | yes |
 | 115 | UI | `__cdecl` | Return 0 (stub) | yes |
 | 118 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
 | 119 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
 | 120 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
-| 121 | INPUT | `__cdecl` | Register key handlers for console keys | yes |
+| 121 | INPUT | `__cdecl` | Input-handler registration: forwards to the game (§7.2) | yes |
 | 122 | EXCEL | `__cdecl` | Excel read from CASC or the mod archive (logged) | yes |
 | 123 | CONFIG | `__cdecl` | Thunk to cheatsettings.json parser | yes |
-| 124 | CONFIG | `__cdecl` | Write cheatsettings.json to config directory | yes |
+| 124 | CONFIG | `__cdecl` | Debug menu "Save Cheat Settings": no-op (§3.4) | yes |
 | 125 | CONFIG | `__cdecl` | Platform factory: forwards to the game's own factory and logs the mode it reports | yes |
 | 126 | LOCALE | `__cdecl` | Text locale index from the game | yes |
 | 127 | LOCALE | `__cdecl` | Audio locale index from the game, kept in range | yes |
 | 128 | LOCALE | `__cdecl` | Locale data-path builder | yes |
 | 129 | LOCALE | `__cdecl` | Locale data-path builder | yes |
-| 130 | LOCALE | `__cdecl` | Register language packs by name | yes |
+| 130 | LOCALE | `__cdecl` | Language-pack enumeration: forwards to the game (§4.4) | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
 | 132 | LOCALE | `__cdecl` | Apply the text locale through the game's setter, with loader and launcher overrides | yes |
 | 133 | EXCEL | `__cdecl` | Archive-open wrapper (forwards to game slot) | yes |
 | 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
-| 135 | LOGIC | `__cdecl` | Shift/Ctrl step size for list scrolling | yes |
-| 136 | LOGIC | `__cdecl` | Save-related hook | yes |
+| 135 | STASH | `__cdecl` | Shared-stash tab step (stash group) | yes |
+| 136 | STASH | `__cdecl` | Model-component create; skips tab bodies (stash group) | yes |
 | 137 | NET | `__cdecl` | Set protocol byte then delegate to game slot | yes |
-| 138 | LOGIC | `__cdecl` | Query unit value and store it, then delegate to game slot | yes |
-| 139 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 140 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 141 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 142 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 143 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook (save subsystem) | yes |
+| 138 | STASH | `__cdecl` | Stash panel selects the shown tab (stash group) | yes |
+| 139 | STASH | `__cdecl` | Client unit translation; hides items of other tabs (stash group) | yes |
+| 140 | STASH | `__cdecl` | Render-entity release; swallows detached handles (stash group) | yes |
+| 141 | STASH | `__cdecl` | Shared-tab list; drops empty tabs (stash group) | yes |
+| 142 | STASH | `__cdecl` | Pure forward (stash group) | yes |
+| 143 | STASH | `__cdecl` | Unit definition load; placeholder for tab bodies (stash group) | yes |
 | 144 | INIT | `__cdecl` | Register console and Cube input actions; load startup plugins | yes |
 | 145 | INIT | `__cdecl` | Mount data archives and mod overlays | yes |
 | 146 | INIT | `__cdecl` | Common data overlay | yes |
@@ -158,32 +163,32 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 194 | PLUGIN | `__cdecl` | Plugin channel: wrap game dispatcher (inbound) | yes |
 | 195 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
 | 196 | INPUT | `__cdecl` | Key-up: forwards to the game's key-up handler | yes |
-| 197 | UI | `__cdecl` | Add D2RLoader input actions to Controls menu | yes |
-| 198 | INPUT | `__cdecl` | Key-binding store | yes |
-| 199 | INPUT | `__cdecl` | Key-binding store | yes |
-| 200 | INPUT | `__cdecl` | Key-binding store | yes |
-| 201 | INPUT | `__cdecl` | Key-binding store | yes |
-| 202 | INPUT | `__cdecl` | Key-binding write (bindings text) | yes |
-| 203 | INPUT | `__cdecl` | Key-binding write (bindings text) | yes |
+| 197 | UI | `__cdecl` | Key-binding panel: build the bindings list; forwards (§8.4) | yes |
+| 198 | INPUT | `__cdecl` | Key-binding panel message handler; forwards (§7.5) | yes |
+| 199 | INPUT | `__cdecl` | Assign a key to a game action; forwards, returns its bool (§7.5) | yes |
+| 200 | INPUT | `__cdecl` | Clear one binding slot; forwards, returns its bool (§7.5) | yes |
+| 201 | INPUT | `__cdecl` | Display name of a game action; forwards, returns its string (§7.5) | yes |
+| 202 | INPUT | `__cdecl` | Key text of one binding slot; forwards, returns its string (§7.6) | yes |
+| 203 | INPUT | `__cdecl` | Is this binding slot bound; forwards, returns its bool (§7.6) | yes |
 | 204 | INIT | `__cdecl` | Shutdown; close leftover archive handles | yes |
-| 205 | NET | `__cdecl` | TCP/IP listener start on game_port | yes |
-| 206 | NET | `__cdecl` | TCP/IP join on game_port | yes |
+| 205 | NET | `__cdecl` | TCP/IP host: start the server manager's listener; forwards (§9.3) | yes |
+| 206 | NET | `__cdecl` | TCP/IP join: start the client network session; forwards (§9.3) | yes |
 | 207 | NET | `__cdecl` | Host parameter override (hook under mutex; delegates to game slot) | yes |
 | 208 | NET | `__cdecl` | Host parameter getter (hook under mutex; delegates to game slot) | yes |
 | 209 | UI | `__cdecl` | Show Items pressed: vanilla press, then remember the latched state (`session.cpp`) | yes |
 | 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
-| 211 | UI | `__cdecl` | Game-info panel: GameNameText, show/hide public IP | yes |
+| 211 | UI | `__cdecl` | Multiplayer game panel: refresh the password text; forwards (§8.6) | yes |
 | 212 | UI | `__cdecl` | Game-info panel companion | yes |
-| 213 | UI | `__cdecl` | Multiplayer panel messages (ToggleGameId/Password/PublicEndpoint) | yes |
-| 214 | NET | `__cdecl` | Hosting object update (player list) | yes |
-| 215 | NET | `__cdecl` | Hosting object update companion | yes |
+| 213 | UI | `__cdecl` | Multiplayer game panel message handler; forwards every message (§8.7) | yes |
+| 214 | NET | `__cdecl` | Multiplayer game panel: build the info text; forwards (§9.6) | yes |
+| 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
 | 216 | LOGIC | `__cdecl` | Toggle the automap and remember its state for the next game (`session.cpp`) | yes |
 | 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
-| 218 | LOGIC | `__cdecl` | Data-table reload with save-and-quit; uses MessageBoxA | yes |
+| 218 | LOGIC | `__cdecl` | Debug overlay layout step: no-op that takes the two layout floats (§11.7) | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
 | 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
 | 221 | RENDER | `__cdecl` | Render maths companion | yes |
-| 222 | RENDER | `__cdecl` | Render maths companion (size check) | yes |
+| 222 | RENDER | `__cdecl` | Renderer warning: forwards to the game's logger (§15) | yes |
 | 223 | DIAG | `__cdecl` | Thread start: forwards to the game's thread starter, logs a failure | yes |
 | 1047 | STUB | `__cdecl` | Register-adapter stub; forwards rsi as 4th arg | yes |
 | 1051 | STUB | `__cdecl` | Register-adapter stub; forwards rbp as 4th arg | yes |
@@ -192,19 +197,18 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1065 | STUB | `__cdecl` | Register-adapter stub; draws ModIcon/PluginIcon | yes |
 | 1068 | UI | `__cdecl` | Main-menu/ControllerOverlay panel hook | yes |
 | 1070 | LOGIC | `__cdecl` | Encounter/monster-spawn table hook | yes |
-| 1071 | LOGIC | `__cdecl` | Encounter/monster-spawn table hook | yes |
+| 1071 | LOGIC | `__cdecl` | Monster-death observer: no-op (§11.10) | yes |
 | 1072 | STUB | `__cdecl` | Register-adapter stub; sets unit state then delegates | yes |
 | 1073 | STUB | `__cdecl` | Register-adapter stub; encounter/cheat helper | yes |
 | 1106 | STUB | `__cdecl` | Register-adapter stub; item quality record for ids < 65536 | yes |
-| 1111 | LOGIC | `__cdecl` | Encounter helper | yes |
-| 1117 | LOGIC | `__cdecl` | Encounter helper | yes |
+| 1111 | LOGIC | `__cdecl` | Game-wide message broadcast: forwards (§11.10) | yes |
+| 1117 | LOGIC | `__cdecl` | Room activation: counts the activation, returns the room's level id (§11.10) | yes |
 | 1135 | LOGIC | `__cdecl` | Query game slot; on false, clear and release | yes |
-| 1145 | LOGIC | `__cdecl` | Encounter clone | yes |
-| 1146 | LOGIC | `__cdecl` | Encounter clone | yes |
-| 1147 | LOGIC | `__cdecl` | Encounter clone | yes |
-| 1164 | LOGIC | `__cdecl` | Encounter clone (Herald loot override) | yes |
-| 1165 | LOGIC | `__cdecl` | Encounter clone | yes |
-| 1210 | STUB | `__cdecl` | Register-adapter stub; save volatile regs, map id ranges | yes |
+| 1145 | LOGIC | `__cdecl` | After a monster spawn, spawn its minions: forwards (§11.10) | yes |
+| 1146 | LOGIC | `__cdecl` | Monster treasure-class selection: forwards, returns its result (§11.10) | yes |
+| 1147 | LOGIC | `__cdecl` | Apply a unique or champion monster's tier settings: forwards (§11.10) | yes |
+| 1164 | LOGIC | `__cdecl` | Roll a unique or champion monster's random modifiers: forwards (§11.10) | yes |
+| 1165 | LOGIC | `__cdecl` | Add one modifier to a monster and run its handler: forwards (§11.10) | yes |
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
 | 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
 | 1361 | TASKS | `__cdecl` | Cancel and drain a game task container at teardown | yes |
@@ -214,7 +218,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1369 | TIME | `__cdecl` | Nanoseconds to Winsock `timeval` for the network poll loop | yes |
 | 1370 | PLUGIN | `__cdecl` | Run the game's monster-death routine, then send the 56-byte event to plugin listeners | yes |
 
-**Totals:** 150 ordinals. 149 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
+**Totals:** 149 ordinals. 148 in-scope (game-imported), 1 out-of-scope (131, not game-imported). This
+group registers 141 of them; the stash group registers the eight **STASH** ordinals (135, 136, 138–143).
 
 ## 2. Startup stages (ordinals 106, 144–158, 162–164, 204)
 
@@ -378,14 +383,14 @@ void parse_cheat_settings_thunk(void)
 Direct thunk to `core.fn.parse_cheatsettings`, which reads and parses
 `<config_dir>/cheatsettings.json`.
 
-### 3.4 Cheat-settings write (ordinal 124)
+### 3.4 Debug-menu "Save Cheat Settings" (ordinal 124)
 
 ```
-void write_cheat_settings(void)
+void save_cheat_settings_button(void* scratch, void* job_data)
 ```
 
-Serialises the current cheat settings to `<config_dir>/cheatsettings.json` using the core's
-generic file writer (`CREATE_ALWAYS` mode).
+No-op: both arguments are ignored, so the button does nothing. The game uses neither the result nor the scratch
+output afterwards. No binding.
 
 ### 3.5 Platform factory (ordinal 125)
 
@@ -422,9 +427,10 @@ intptr_t parse_launch_params(uint32_t argc, void* argv, void* params)
 ```
 
 The game hands its launch-parameter parse to this ordinal. Call
-`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged and return
-its result unchanged. The export writes nothing into `params` and applies no locale of its own:
-the parameters stand exactly as the game parsed them.
+`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged. Then have the
+stash group write the `add_shared_tabs` setting into `params` (`stash-tabs.md` §3, so the setting
+overrides the command line from the moment the parameters exist), and return the parse result
+unchanged. The export applies no locale of its own and writes nothing else into `params`.
 
 The original export did more around that call. The compat export leaves out all of it:
 - the four fixed values it wrote into the params block;
@@ -477,14 +483,19 @@ Returns a pointer to an internal buffer containing the data path for the given l
 The buffer is valid until the next call to the same ordinal. Used by the archive mount
 to find locale-specific data directories.
 
-### 4.4 Language-pack registration (ordinal 130)
+### 4.4 Language-pack enumeration (ordinal 130)
 
 ```
-void register_language_pack(const char* name)
+void enumerate_language_pack(int32_t locale, Callable* cb)
 ```
 
-Registers a language pack by its name. The pack is added to the mount overlay so
-locale-specific string tables and sound tables resolve through it.
+Forwards both arguments unchanged to `game.fn.enumerate_language_pack(locale, cb)`. `cb` is the game's own
+stack callable; for locales 1–12 the game routine calls it once with that locale's pack, and in every case it
+destroys the callable. The export never touches `cb`, so it is destroyed exactly once. Locale 0 (English) and
+out-of-range values add no pack.
+
+`game.fn.enumerate_language_pack` is a **required binding** (§16.1). A loader-level locale override is not part of
+this export: it would be a separate opt-in feature, off by default.
 
 ## 5. CASC/TACT diagnostics wrappers (ordinals 165–182)
 
@@ -660,14 +671,20 @@ Each frame it drains the two debug queues (the debug queue and the combat queue)
    appropriate colour attribute.
 4. If `TakeDropped()` returned a non-zero count, print a `"[<n> messages dropped]"` line.
 
-### 7.2 Key handler registration (ordinal 121)
+### 7.2 Input-handler registration (ordinal 121)
 
 ```
-void register_console_keys(void)
+void register_input_handler(int32_t msg_id, Handler fn)
 ```
 
-Registers key handlers for the console key-code range. Each handler maps
-to a console action (open, close, toggle, page up, page down, etc.).
+Called once during game start-up with the game's own handler for an input message (the key-down message and
+the handler for the game's built-in developer console). Forwards both arguments unchanged to
+`game.fn.register_input_handler(msg_id, fn)`, which adds the pair to the game's sorted handler list. Several
+handlers may share one id; the game asserts on a null `fn` or on the same pair registered twice.
+
+`game.fn.register_input_handler` is a **required binding** (§16.1). Any console handler of OpenLoader's own is
+registered through the same routine in addition to the forward, never instead of it, and never as a duplicate
+pair.
 
 ### 7.3 Key-down hook (ordinal 159)
 
@@ -685,24 +702,30 @@ intptr_t on_key_release(void* message)
 
 Calls `game.fn.key_up(message)` and returns its result unchanged.
 
-### 7.5 Key-binding store (ordinals 198–201)
+### 7.5 Key-binding panel and actions (ordinals 198–201)
 
-Each manages a portion of the key-binding configuration:
+Options → Controls reaches these. Every call is forwarded to the game with every argument unchanged, whatever the
+action id: OpenLoader has no mod key bindings, and a no-op would hand the game a bad string pointer.
 
-```
-void keybind_store_N(...)
-```
+| Ordinal | Prototype | Forwards to | Result |
+|-|-|-|-|
+| 198 | `void (Panel* p, const Message* msg)` | `game.fn.keybind_panel_on_message` | none |
+| 199 | `bool (int32_t action, int32_t slot, uint32_t key, const char** err_out)` | `game.fn.keybind_assign(action, slot, key)` | the game's bool; `*err_out` is never written |
+| 200 | `bool (int32_t action, int32_t slot)` | `game.fn.keybind_clear` | the game's bool (whether the slot had a key) |
+| 201 | `const char* (int32_t action)` | `game.fn.keybind_action_name` | the game's string |
 
-They read and write key bindings from/to the in-memory binding table. The write
-operations serialise to the `[bindings]` section of the config file.
+All four are **required bindings** (§16.1). If one is unbound at call time anyway, the export logs
+`<Export>: <binding> is unbound` at ERROR and returns false, or for 201 an empty string, without calling the game.
 
-### 7.6 Key-binding write (ordinals 202, 203)
+### 7.6 Key text and bound query (ordinals 202, 203)
 
-```
-void keybind_write_N(...)
-```
+| Ordinal | Prototype | Forwards to | Result |
+|-|-|-|-|
+| 202 | `const char* (int32_t action, int32_t slot, bool flag)` | `game.fn.keybind_key_text` (all three arguments) | the game's string |
+| 203 | `bool (int32_t action, int32_t slot)` | `game.fn.keybind_is_bound` (slots 0–5; 2–5 are controller slots) | the game's bool |
 
-Serialise the key-binding table to the `[bindings]` text format for config persistence.
+Both are required bindings. Unbound at call time, 202 returns a valid empty string and 203 returns false, after the
+same ERROR line.
 
 ## 8. UI exports (ordinals 102, 103, 105, 106, 112–115, 186–190, 197, 209, 211–213, 1068)
 
@@ -720,14 +743,18 @@ Each passes its four arguments to its game slot and returns the slot's bool (fal
 | 103 | Controller layouts; hook that delegates to `game.slot.load_controller_layout`. |
 | 105 | UI layout builder; calls `game.slot.build_layout` then inserts plugin child layouts. |
 
-### 8.2 Label overlay (ordinals 112–115)
+### 8.2 Title-screen labels (ordinals 112–115)
 
-| Ordinal | Behaviour |
-|-|-|
-| 112 | Draws the text "D2RLoader" in colour `{r=0xaa, g=0x3e, b=0x3e}`. |
-| 113 | Draws the version string (e.g. "v1.3.1-beta") in the same colour. |
-| 114 | Draws a stored string (set by other UI code). |
-| 115 | Returns 0 (no-op stub; placeholder for a disabled overlay). |
+| Ordinal | Prototype | Behaviour |
+|-|-|-|
+| 112 | `void (Widget* label, const StrView* text)` | Build-version label. No-op: the label keeps the text and colour of the game's layout, and `text` is never displayed. |
+| 113 | `void (Widget* label, const StrView* text)` | Environment label, called every frame. Forwards both arguments unchanged to `game.fn.label_set_text`. `text` belongs to the caller and is not kept. |
+| 114 | `void (GameString* out, void* unused)` | BGS-address text source. No-op: `out` stays empty, so the game skips the label update. `unused` is never read. |
+| 115 | `intptr_t (void)` | Returns 0 (no-op stub). |
+
+112 and 114 need no binding. `game.fn.label_set_text` is **not** a required binding: when it is unbound, 113 is a
+no-op that logs once at ERROR (`EnvironmentLabel: game.fn.label_set_text is unbound`) and the label keeps its
+layout text.
 
 ### 8.3 Main-menu and ControllerOverlay panel hooks (ordinals 186–190, 1068)
 
@@ -745,14 +772,13 @@ unchanged to the game's original method through its `game.fn` binding, so title 
 updates and draws run as in the unmodified game. The loader's own menu items and overlay
 elements are not added. 1068 is reached from inside the original that 189 forwards to.
 
-### 8.4 Controls-menu hook (ordinal 197)
+### 8.4 Key-binding panel list (ordinal 197)
 
 ```
-void add_input_actions(void* menu_ctx)
+void keybind_panel_build_list(Panel* p)
 ```
 
-Adds D2RLoader's input actions (console toggle, reload, etc.) to the game's
-Controls settings menu.
+Forwards to `game.fn.keybind_panel_build_list(p)`, which builds the panel's binding rows. Required binding (§16.1).
 
 ### 8.5 Show Items pressed (ordinal 209)
 
@@ -765,25 +791,18 @@ press, then remembers 1 when the Item Name Display setting is toggle (1) and `ga
 non-zero, else 0. The remembered value starts at 0, and 108's re-apply (§11.6) uses it. When the key handler is
 unbound it logs an ERROR and changes nothing.
 
-### 8.6 Game-info panel (ordinals 211, 212)
+### 8.6 Multiplayer game panel (ordinals 211, 212, 213)
 
-```
-void game_info_panel_N(...)
-```
+The reference's public-endpoint, password and game-ID display is not implemented: the panel shows what the
+unmodified game shows.
 
-| Ordinal | Behaviour |
-|-|-|
-| 211 | Populates the `GameNameText` widget and conditionally shows/hides the public IP display. |
-| 212 | Companion: populates secondary game-info fields (game id, password state). |
+| Ordinal | Prototype | Behaviour |
+|-|-|-|
+| 211 | `void (Panel* p, bool show_plain)` | Forwards to `game.fn.mp_panel_refresh_password`, which sets the password text (censored unless `show_plain`) and its tooltip. Required binding. |
+| 212 | still a recorded placeholder | Must not change the panel's display flags (open question O4, with the saves work). |
+| 213 | `void (Panel* p, const Message* msg)` | The panel's message handler. Forwards **every** message, unfiltered, to `game.fn.mp_panel_on_message`. Required binding. |
 
-### 8.7 Multiplayer panel messages (ordinal 213)
-
-```
-void multiplayer_panel_messages(...)
-```
-
-Dispatches `ToggleGameId`, `TogglePassword` and `TogglePublicEndpoint` messages
-to the multiplayer panel's widget tree.
+Unbound at call time, 211 and 213 log the ERROR line and do nothing.
 
 ## 9. Network/hosting exports (ordinals 137, 192, 205, 206, 207, 208, 210, 214, 215)
 
@@ -810,14 +829,18 @@ its result.
 ### 9.3 TCP/IP host and join (ordinals 205, 206)
 
 ```
-void start_tcpip_host(uint16_t port, bool auto_map)   // 205
-void join_tcpip_game(const char* host, uint16_t port)  // 206
+void* start_tcpip_listener(void* mgr, uint16_t port)                       // 205
+void* join_tcpip_game(int32_t mode, const char* host, uint16_t port)       // 206
 ```
 
 | Ordinal | Behaviour |
 |-|-|
-| 205 | Loads `game_port` and `automatic_port_mapping` from core config. Passes them to the hosting subsystem, which opens the game's server manager through the game vtable. The listener-ready callback records the bound port. |
-| 206 | Joins a TCP/IP game at the given host and port. |
+| 205 | Calls the server manager's start-listener method with both arguments unchanged and returns its result. The method is found through `mgr`: `game.const.server_manager.start_listener_slot` is a **byte offset** into the method table that `mgr` points at (the table pointer is the first pointer-sized field of `mgr`). The port is always the `port` argument. A null `mgr` or null table returns null without a call. |
+| 206 | Forwards all three arguments unchanged to `game.fn.net_client_session_start` and returns its result. A null `host` is passed through. |
+
+The game's own port is used everywhere; a configurable port is a later feature. `game.const.server_manager.start_listener_slot`
+(a constant) and `game.fn.net_client_session_start` are **required bindings** (§16.1). The 205 target is an inference
+still to be confirmed against an unmodified game. Unbound at call time, both log the ERROR line and return null.
 
 ### 9.4 Host parameter override (ordinals 207, 208)
 
@@ -848,26 +871,29 @@ stack slots, so forwarding them as pointer-sized integers keeps their bits whate
 OpenLoader has no TCP/IP host branch, so it never substitutes arguments. If the binding is unbound, it logs an
 ERROR and returns 0.
 
-### 9.6 Hosting object update (ordinals 214, 215)
+### 9.6 Multiplayer panel info text (ordinals 214, 215)
 
 ```
-void hosting_update_N(...)
+const char* mp_panel_build_text(Panel* p)                      // 214
+const char* mp_panel_address_text(char* buf, const void* addr)  // 215
 ```
 
-Called by the hosting subsystem when the player list changes. Each calls the hosting-
-object update function and passes the current player roster.
+| Ordinal | Behaviour |
+|-|-|
+| 214 | Forwards to `game.fn.mp_panel_build_text(p)` and returns its result. It never changes the panel's display flags and never appends to its info text, before or after the call. Required binding; unbound at call time it logs the ERROR line and returns an empty string. |
+| 215 | The host-address line. Forwards both arguments to `game.fn.net_address_to_text` and returns its string, which the game reads. **Optional binding** (the target is unconfirmed). While unbound it returns the same valid, static, empty NUL-terminated string every time, leaves `buf` untouched, and logs once at WARN naming `game.fn.net_address_to_text`. It never returns null. |
 
 ## 10. Diagnostics exports (ordinals 107, 223)
 
-### 10.1 Assert/crash dialog (ordinal 107)
+### 10.1 Game assert report (ordinal 107)
 
 ```
-void assert_dialog(const char* expression, const char* file, int line, const char* message)
+bool assert_report(...)
 ```
 
-Captures the current stack, formats a crash/assert message, and shows it via
-`TaskDialogIndirect`. This is the core's assertion dialog, also installed as the
-game's assert handler (see group 01).
+The game calls this at about ninety assert sites and breaks into the debugger when the result is non-zero. It reads
+none of its arguments and always returns false (zero in the low byte); OpenLoader's launcher already turns the game's
+assert dialogs off. No binding.
 
 ### 10.2 Thread-creation failure logger (ordinal 223)
 
@@ -909,9 +935,10 @@ void* create_native_game_task(void* a1, void* launch_params)
 1. Per-game reset, before the game's factory runs:
    - clear the network end-game state (`leave_requested`, `server_ending`), so the new game is never "ending";
    - arm the automap re-apply and the item-names re-apply (§11.6);
-   - run the stash-tab tracking reset that the stash hooks registered with `ol_cr_session_set_stash_tab_reset`. It
-     forgets every known tab body and detached entity, releases nothing through the game, and sets the shown tab to
-     none. Until the stash hooks register one, there is nothing to reset.
+   - run the stash group's tracking reset, which this group hands to `ol_cr_session_set_stash_tab_reset` when it
+     registers. It forgets every known tab body and detached entity, releases nothing through the game, sets the shown
+     tab to none, and keeps the tab index of each stash panel (`stash-tabs.md` §2);
+   - write the current `add_shared_tabs` setting into the game's launch parameters (`stash-tabs.md` §3).
 2. Log INFO `Preparing the native game-creation task.`
 3. Return `game.fn.native_game_task(a1, launch_params)` unchanged. It is null, with an ERROR, when unbound.
 4. Debug/cheat policy. Debug is off when `core.debug.mod_disabled_debug()` is true (the active mod ships
@@ -922,35 +949,18 @@ void* create_native_game_task(void* a1, void* launch_params)
 
 A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 
-### 11.3 List scroll step (ordinal 135)
+### 11.3 Shared-stash tab step (ordinal 135)
 
-```
-int32_t get_scroll_step(uint32_t modifier_keys)
-```
+Registered by the stash group; see `stash-tabs.md` §4.8.
 
-Returns the scroll-step size for a list control. When Shift is held, returns a large
-step; when Ctrl is held, returns a page-sized step. Otherwise returns 1.
+### 11.4 Shared-stash tab hooks (ordinals 138–143)
 
-### 11.4 Shared-stash proxy hooks (ordinals 138–143)
+Registered by the stash group; see `stash-tabs.md` §4.
 
-These six ordinals manage the shared-stash proxy unit state.
+### 11.5 Model-component create (ordinal 136)
 
-| Ordinal | Behaviour |
-|-|-|
-| 138 | Queries the unit's current value via `game.slot.unit_query_a` and `game.slot.unit_query_b`, stores it in `game.slot.unit_store`, then delegates to `game.slot.unit_original_138`. |
-| 139 | Shared-stash proxy: hooks the unit-state transition. |
-| 140 | Shared-stash proxy: hooks the unit-state accessor. |
-| 141 | Shared-stash proxy: hooks the unit-state setter. |
-| 142 | Shared-stash proxy: hooks the unit-state init. |
-| 143 | Shared-stash proxy: hooks the save-subsystem path for unit state. |
-
-### 11.5 Save-related hook (ordinal 136)
-
-```
-void* save_hook_136(...)
-```
-
-Game-imported save-related hook. Delegates to `game.slot.save_136`.
+Registered by the stash group; see `stash-tabs.md` §4.2. Despite its old coverage name it is not a
+save function.
 
 ### 11.6 Game state storage (ordinal 216)
 
@@ -981,15 +991,14 @@ such frame:
   forget the remembered value (it becomes off). Either way the re-apply is done. Ordinal 209 sets the remembered
   value (§8.5).
 
-### 11.7 Data-table reload (ordinal 218)
+### 11.7 Debug overlay layout step (ordinal 218)
 
 ```
-void reload_data_tables(void)
+void debug_overlay_layout_step(float offset, float spacing)
 ```
 
-Triggers a data-table reload. This saves the current game, quits to the frontend,
-reloads all data tables from the mod overlay, then re-enters the game. Uses
-`MessageBoxA` to confirm the operation with the user.
+No-op that takes the two layout floats the game passes. The only visible effect is one lost "same line" layout step in the game's debug overlay, which ordinary play
+never opens. No binding.
 
 ### 11.8 Memory budget (ordinals 184, 185)
 
@@ -1017,20 +1026,46 @@ nothing.
 
 ### 11.10 Encounter and spawn hooks (ordinals 1070, 1071, 1111, 1117, 1145–1147, 1164, 1165)
 
-These ordinals manage encounter spawning tables, monster-spawn overrides and the
-Herald loot override.
+Ordinal 1070 is described by its own slot (`game.slot.encounter_1070`). The others are the game's encounter and
+spawn call sites. The offline "desecrated zone" encounter feature is not implemented: nothing here adds monsters,
+changes treasure classes, tier settings or modifiers, or alters a broadcast. Every forward passes **every argument
+unchanged and in the same position**, stack arguments included. A game routine's result is returned only where the
+game reads it (1117, 1146); everywhere else the return register is unspecified.
 
-| Ordinal | Behaviour |
-|-|-|
-| 1070 | Encounter/monster-spawn table: adds entries then delegates to `game.slot.encounter_1070`. |
-| 1071 | Encounter table companion: adds complementary entries. |
-| 1111 | Encounter helper: processes encounter state. |
-| 1117 | Encounter helper: processes encounter state (companion). |
-| 1145 | Encounter clone: duplicates encounter data for instanced zones. |
-| 1146 | Encounter clone: companion with logging. |
-| 1147 | Encounter clone: companion. |
-| 1164 | Encounter clone: applies the Herald loot override table. |
-| 1165 | Encounter clone: finalises the override. |
+| Ordinal | Prototype | Behaviour |
+|-|-|-|
+| 1071 | `void (Game* game, Unit* monster, Room* room)` | Last step of the game's monster-death handling. No-op; no binding. |
+| 1111 | `void (Game* game, const void* message)` | Unique-monster announcement. Forwards to `game.fn.broadcast_to_clients`, which sends it to every client. |
+| 1117 | `int32_t (Game* game, Room* room)` | Room activation; the game uses the result and skips room population on 0. See below. |
+| 1145 | `void (SpawnRequest* req, Unit* monster)` | After a monster spawn. Forwards to `game.fn.spawn_monster_minions`. |
+| 1146 | `uint16_t (Game* game, Unit* monster, int32_t difficulty, uint8_t alt)` | Treasure-class selection; the game uses the result. Returns `game.fn.monster_treasure_class(game, monster, difficulty, alt)` unchanged. |
+| 1147 | `void (Unit* monster, int32_t a, int32_t b, int32_t c, int32_t d)` | Tier settings of a unique or champion monster; `d` is a stack argument. Forwards to `game.fn.apply_monster_tier`. |
+| 1164 | `void (Game* game, Unit* monster, int32_t a, int32_t lo, int32_t hi, void* ctx)` | Random modifiers of a unique or champion monster; `hi` and `ctx` are stack arguments, and `ctx` is passed through untouched. Forwards to `game.fn.roll_monster_modifiers`. |
+| 1165 | `void (Game* game, Unit* monster, int32_t modifier, int32_t flag)` | Adds one modifier and runs its handler. Forwards to `game.fn.assign_monster_modifier`. |
+
+`a`, `b`, `c`, `d`, `lo` and `hi` are positional names only; a forward does not depend on their meaning.
+
+**1117 body.**
+
+1. A null `game` or `room` returns 0.
+2. `id = game.fn.room_level_id(room)`. Return 0 when `id` is outside `1..0xFFFF`, when the level table read from
+   `game` through `game.field.level_table` is null, or when the table holds no entry for `id`.
+3. Add 1 (32-bit, wrapping) to that entry's activation counter, `game.field.level_entry.activation_count`. This
+   happens before the map-level read, so it counts even when the result is 0. When that field is unbound the update
+   is skipped, one WARN line is logged (`RoomActivation: game.field.level_entry.activation_count is unbound; ...`)
+   and the rest of the body runs.
+4. `level = game.fn.room_level_id_drlg(room)`: the level id read through the room's map-level record.
+5. Return `level`, or 0 when `level < 1`.
+
+`game.field.level_table` is the offset in a Game of a pointer to the level table, an array of entry pointers
+indexed by level id (a null element is a missing entry). `game.field.level_entry.activation_count` is the offset of
+the 32-bit counter in an entry. Whether the counter update belongs to this export is still to be confirmed against
+an unmodified game (open item O1 of the Q7 encounter spec); until then step 3 stays.
+
+Every binding named above except `label_set_text` and `game.field.level_entry.activation_count` is a **required
+binding** (§16.1); the counter field stays optional until open item O1 is confirmed. If one is unbound at call
+time anyway, the export logs `<Export>: <binding> is unbound` at ERROR and returns 0 (nothing for a `void` export)
+without calling the game.
 
 ## 12. Plugin-host exports (ordinals 191, 193, 194, 217, 1370)
 
@@ -1123,7 +1158,7 @@ runtime fault:
   an error-reporting or fail-fast path and never sends anything off the machine, so the game cannot save a
   half-mutated state and the session's unsaved progress is lost.
 
-## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1210, 1342, 1344)
+## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1342, 1344)
 
 These exports have no standard prologue. They read the game's non-volatile registers
 (`rbp`, `rsi`, `rdi`, `r12`–`r15`) at the patched call site and forward them as ordinary
@@ -1162,11 +1197,6 @@ Forwards register-derived arguments to `core.fn.encounter_cheat_helper`.
 
 Returns the item-quality record for item ids below `0x10000`. Selects `game.const.item_quality_set` or
 `game.const.item_quality_unique` tables depending on the id range.
-
-### 13.7 Full-save register stub (ordinal 1210)
-
-Saves all volatile registers and XMM0–XMM5, then calls `core.fn.map_id_ranges`
-which maps mod-specific id constants and extended id ranges.
 
 ### 13.8 Limit getter (ordinal 1342)
 
@@ -1353,26 +1383,27 @@ The return register is unspecified.
 
 ```
 void render_math_N(...)
+void renderer_plane_warning(const char* mesh, int32_t plane_index)   // 222
 ```
 
 | Ordinal | Behaviour |
 |-|-|
 | 220 | PPR (physically-based rendering) reflective-plane computation. |
 | 221 | Companion computation. |
-| 222 | Size check: validates that the reflective-plane dimensions are within the allowed range. |
+| 222 | Renderer warning: reflective plane `plane_index` of mesh `mesh` is smaller than the minimum size. Calls the optional `game.fn.log_message` (`void (const char* file, int32 level, const char* category, int32 line, const char* fmt, ...)`) with level 4 (warning), OpenLoader's own file and category names, line 0 and a message naming both; a null `mesh` is logged as `(null)`. The return is unused. When the logger is unbound it is a silent no-op, since the warning is diagnostic only, and an exception from the logger does not leave the export. |
 
-These are pure compute functions with no side effects beyond their output parameters.
+220 and 221 are pure compute functions with no side effects beyond their output parameters.
 
 ## 16. Game-side bindings
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
-| `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
+| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
+| `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
@@ -1386,7 +1417,14 @@ The group's descriptor lists the bindings it cannot run without, in this order:
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
 `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, the 20 startup-stage originals in the order of
 §2.3 (`stage_ui_extensions` to `stage_shutdown`, with `network_init` in the place of 149), then the four
-`game.field.archive_request.*` fields (§5.1). Each entry names the kind it expects: function for
+`game.field.archive_request.*` fields (§5.1), then the encounter, input and language-pack bindings in this order:
+`game.fn.broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, the field `game.field.level_table`,
+then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
+`apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `register_input_handler` and
+`enumerate_language_pack`, then `game.fn.keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`,
+`keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, the constant
+`game.const.server_manager.start_listener_slot`, then `game.fn.net_client_session_start`,
+`mp_panel_refresh_password`, `mp_panel_on_message` and `mp_panel_build_text`. `game.fn.label_set_text` (§8.2), `game.field.level_entry.activation_count` (§11.10) and `game.fn.net_address_to_text` (§9.6) and `game.fn.log_message` (§15) are deliberately absent. Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
 name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
@@ -1583,6 +1621,82 @@ arguments; the CASC fakes return distinct values, the archive fakes distinct obj
 **Call:** each CASC ordinal with four arguments; each archive ordinal with one path.
 **Expected:** each fake is called once with the arguments unchanged, and each export returns its
 fake's result unchanged; nothing is logged.
+
+#### V15-Q7-1: Encounter and title forwards
+
+**Setup:** every binding of §11.10, §8.2, §7.2 and §4.4 is bound to a fake that records its arguments and returns
+a fixed value.
+**Call:** 1111, 1145, 1146 (difficulty 0 and 2, alt 0 and 1), 1147 (four distinct values after the unit), 1164
+(`a` 0, then `lo`, `hi` and a context pointer), 1165, 113, 121 and 130 (locale 0 and 7), each with distinct
+arguments.
+**Expected:** each fake is called once per call with every argument in its own position, stack arguments
+included; 1146 returns the fake's 16-bit value; 130 leaves the callable's bytes unchanged; nothing is logged.
+
+#### V15-Q7-2: Room activation
+
+**Setup:** a level table with entries for levels 1 and 5 (counters 0), a room for each whose map-level id is 1 and
+2, and the two level-id fakes.
+**Call:** 1117 with the first room, then the second, then the first four more times.
+**Expected:** results 1, 2, 1…; the counters end at 5 and 1 and no other byte of an entry changes. A null game or
+room, an id of 0, a negative id, 0x10000, a null table, or an id with no entry returns 0 and leaves every counter
+as it was; a map-level id of 0 or below returns 0 after the counter has moved. A counter at its maximum wraps
+to 0.
+
+#### V15-Q7-3: No-ops
+
+**Setup:** no binding set.
+**Call:** 1071, 112 and 114 with memory-filled arguments.
+**Expected:** nothing is called, nothing is logged and no argument byte changes.
+
+#### V15-Q7-2b: Room activation without the counter field
+
+**Setup:** as V15-Q7-2, with `game.field.level_entry.activation_count` unbound.
+**Call:** 1117 three times.
+**Expected:** the same level ids as V15-Q7-2, every counter and every other entry byte unchanged, and exactly one
+WARN line naming the field. The zero-result cases of V15-Q7-2 still return 0 and log nothing more.
+
+#### V15-Q7-5: Key-binding panel, TCP/IP and multiplayer-panel forwards
+
+**Setup:** every binding of §7.5, §7.6, §8.4, §8.6, §9.3 and §9.6 is bound to a fake that records its arguments; the
+start-listener constant is 16 and `mgr` points at a method table of four distinct methods.
+**Call:** 197–203 (slots 0–5, `flag` both ways), 205 with port 4000 and with 0xFFFF, 206 (null and non-null host),
+211 (both bools), 213 with a hundred messages, 214 and 215.
+**Expected:** each fake is called once per call with every argument in its position; the bool and string results come
+back unchanged; 199 leaves `*err_out` as set; 205 calls only the method at byte offset 16 (the same holds for 0, 8
+and 24); 214 leaves the panel's bytes unchanged.
+
+#### V15-Q7-6: Optional 215, no-ops and the assert report
+
+**Setup:** `game.fn.net_address_to_text` unbound.
+**Call:** 215 three times with different arguments; 107 with no arguments and with six; 124 and 218 (with two floats).
+**Expected:** 215 returns the same non-null empty string each time, leaves `buf` unchanged, and logs exactly one
+WARN line naming the binding; 107 returns false each time; 124 and 218 change nothing and log nothing.
+
+#### V15-Q7-7: Renderer warning (222)
+
+**Setup:** `game.fn.log_message` bound to a fake that formats its message.
+**Call:** 222 with (`"Moor"`, 7), (`"Fen"`, -2) and (null, 0).
+**Expected:** three logger calls at level 4, naming plane 7 and `'Moor'`, plane -2 and `'Fen'`, and `'(null)'`. With the
+binding unbound, the same calls log nothing and do nothing.
+
+#### V15-Q7-3b: Failures inside an export
+
+**Setup:** a log sink that throws, or a game routine that throws.
+**Call:** each forward with its binding unbound (log sink) or bound (game routine); 1117 with its counter field
+unbound.
+**Expected:** no exception leaves any export; each returns its failure value (nothing, false, null, an empty string or 0).
+A failing warning about the unbound counter does not change 1117's result: it still returns the level id. Eight
+threads calling 1117 on distinct games with the counter unbound log one warning in total, and every call returns its
+level id; 113's unbound warning is likewise logged once across threads.
+
+#### V15-Q7-4: Missing bindings
+
+**Setup:** all bindings of V15-Q7-1 except one.
+**Call:** the dependent export.
+**Expected:** for each required binding, `ol_cr_first_unbound_required` returns its name while it is the only one
+missing, and the export (if called anyway) logs one ERROR line naming it, calls nothing and returns 0. With
+`game.fn.label_set_text` missing, 113 called five times logs one ERROR line and calls nothing, and the binding is not
+in the required list.
 
 ### 17.2 Zero-game / zero-CASC vectors
 

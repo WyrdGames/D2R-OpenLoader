@@ -1,5 +1,5 @@
 /*
- * test_compose.cpp — Composition test for all fifteen clean-room groups.
+ * test_compose.cpp — Composition test for all sixteen clean-room groups.
  *
  * Registers every group on its own and then all groups together through
  * ol_cr_register_all(), and checks that the composite table has no ordinal
@@ -55,7 +55,7 @@ void test_group_list() {
     const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
     CR_CHECK(groups != nullptr);
     CR_CHECK_EQ(n, static_cast<size_t>(OL_CR_GROUP_COUNT));
-    CR_CHECK_EQ(n, static_cast<size_t>(15));
+    CR_CHECK_EQ(n, static_cast<size_t>(16));
 
     std::set<std::string> names;
     size_t expected_sum = 0;
@@ -179,6 +179,8 @@ ol_cr_bindings_t *bind_all_required() {
     for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
         if (r->kind == OL_CR_BIND_FIELD)
             CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+        else if (r->kind == OL_CR_BIND_CONST)
+            CR_CHECK(ol_cr_bindings_set_const(b, r->name, 0));
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
     }
@@ -213,6 +215,59 @@ void test_required_binding_wrong_kind() {
         ol_cr_bindings_destroy(b);
     }
     CR_CHECK(!ol_cr_bindings_is_bound(nullptr, "game.fn.key_up", OL_CR_BIND_FN));
+}
+
+// A missing forward binding of the encounter, input and language-pack exports stops start-up with its own name.
+void test_q7_required_bindings() {
+    const char *const names[] = {"game.fn.broadcast_to_clients",
+                                 "game.fn.room_level_id",
+                                 "game.fn.room_level_id_drlg",
+                                 "game.field.level_table",
+                                 "game.fn.spawn_monster_minions",
+                                 "game.fn.monster_treasure_class",
+                                 "game.fn.apply_monster_tier",
+                                 "game.fn.roll_monster_modifiers",
+                                 "game.fn.assign_monster_modifier",
+                                 "game.fn.register_input_handler",
+                                 "game.fn.enumerate_language_pack",
+                                 "game.fn.keybind_panel_build_list",
+                                 "game.fn.keybind_panel_on_message",
+                                 "game.fn.keybind_assign",
+                                 "game.fn.keybind_clear",
+                                 "game.fn.keybind_action_name",
+                                 "game.fn.keybind_key_text",
+                                 "game.fn.keybind_is_bound",
+                                 "game.const.server_manager.start_listener_slot",
+                                 "game.fn.net_client_session_start",
+                                 "game.fn.mp_panel_refresh_password",
+                                 "game.fn.mp_panel_on_message",
+                                 "game.fn.mp_panel_build_text"};
+    for (const char *name : names) {
+        ol_cr_bindings_t *b = ol_cr_bindings_create();
+        for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
+            if (std::strcmp(r->name, name) == 0) continue;
+            if (r->kind == OL_CR_BIND_FIELD)
+                CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+            else if (r->kind == OL_CR_BIND_CONST)
+                CR_CHECK(ol_cr_bindings_set_const(b, r->name, 0));
+            else
+                CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
+        }
+        const char *missing = ol_cr_first_unbound_required(b);
+        CR_CHECK(missing && std::strcmp(missing, name) == 0);
+        ol_cr_bindings_destroy(b);
+    }
+
+    // 113 only labels the title screen, and 1117 still returns its level id without the counter field.
+    for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
+        CR_CHECK(std::strcmp(r->name, "game.fn.label_set_text") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.field.level_entry.activation_count") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.net_address_to_text") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.log_message") != 0);
+    }
+    ol_cr_bindings_t *all = bind_all_required();
+    CR_CHECK(ol_cr_first_unbound_required(all) == nullptr);
+    ol_cr_bindings_destroy(all);
 }
 
 void test_required_bindings() {
@@ -265,12 +320,37 @@ void test_required_bindings() {
         {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
         {"game.field.archive_request.static_config", OL_CR_BIND_FIELD},
+        {"game.fn.broadcast_to_clients", OL_CR_BIND_FN},
+        {"game.fn.room_level_id", OL_CR_BIND_FN},
+        {"game.fn.room_level_id_drlg", OL_CR_BIND_FN},
+        {"game.field.level_table", OL_CR_BIND_FIELD},
+        {"game.fn.spawn_monster_minions", OL_CR_BIND_FN},
+        {"game.fn.monster_treasure_class", OL_CR_BIND_FN},
+        {"game.fn.apply_monster_tier", OL_CR_BIND_FN},
+        {"game.fn.roll_monster_modifiers", OL_CR_BIND_FN},
+        {"game.fn.assign_monster_modifier", OL_CR_BIND_FN},
+        {"game.fn.register_input_handler", OL_CR_BIND_FN},
+        {"game.fn.enumerate_language_pack", OL_CR_BIND_FN},
+        {"game.fn.keybind_panel_build_list", OL_CR_BIND_FN},
+        {"game.fn.keybind_panel_on_message", OL_CR_BIND_FN},
+        {"game.fn.keybind_assign", OL_CR_BIND_FN},
+        {"game.fn.keybind_clear", OL_CR_BIND_FN},
+        {"game.fn.keybind_action_name", OL_CR_BIND_FN},
+        {"game.fn.keybind_key_text", OL_CR_BIND_FN},
+        {"game.fn.keybind_is_bound", OL_CR_BIND_FN},
+        {"game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST},
+        {"game.fn.net_client_session_start", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
     };
     for (const auto &r : required) {
         missing = ol_cr_first_unbound_required(b);
         CR_CHECK(missing && std::strcmp(missing, r.name) == 0);
         if (r.kind == OL_CR_BIND_FIELD)
             CR_CHECK(ol_cr_bindings_set_field(b, r.name, 0));
+        else if (r.kind == OL_CR_BIND_CONST)
+            CR_CHECK(ol_cr_bindings_set_const(b, r.name, 0));
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r.name, &cr_test::stub_fn));
     }
@@ -308,6 +388,7 @@ int main() {
     test_required_binding_wrong_kind();
     test_entry_at_bounds();
     test_required_bindings();
+    test_q7_required_bindings();
 
     std::printf("test_compose: %d checks, %d failed\n", cr_test::g_tests_run,
                 cr_test::g_tests_failed);

@@ -59,6 +59,7 @@ void lifecycle() {
     CHECK(ordered("link compat", "manifest.load"));
     CHECK(ordered("manifest.load", "plugins.loadAll"));
     CHECK(ordered("plugins.loadAll", "log:OL-READY"));
+    CHECK(ordered("log:OL-READY", "plugins.running"));
 
     FakeHost second;
     events().clear();
