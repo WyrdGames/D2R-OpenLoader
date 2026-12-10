@@ -268,6 +268,7 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 6. When original returned 0 but the read context failed:
    - remove the new player unit from its room (`game.fn.unit_room`, then `game.fn.end_death_room_cleanup`) and free it (`game.fn.end_death_unit_cleanup`);
    - clear the out pointer;
+   - take the file name from the data, which the next step can release;
    - reset the client's upload streams with `game.fn.client_reset_save_streams(client, null)`;
    - log ERROR `"Character save rejected: an extended item record is damaged or unsupported. File \"%s\" was left unchanged."`;
    - return 9.

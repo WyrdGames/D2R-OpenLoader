@@ -409,7 +409,11 @@ void* fake_find_client(uint32_t id) { return id == g_client_id ? g_client : null
 void* fake_unit_room(void*) { return g_room; }
 void fake_room_remove(void* room, int32_t, uint32_t) { g_room_remove_calls += room == g_room; }
 void fake_free_unit(void*, void*) { ++g_free_unit_calls; }
-void fake_reset_client(void*, void*) { ++g_reset_client_calls; }
+std::vector<uint8_t>* g_reset_releases = nullptr;
+void fake_reset_client(void*, void*) {
+    ++g_reset_client_calls;
+    if (g_reset_releases) std::fill(g_reset_releases->begin(), g_reset_releases->end(), uint8_t{0});
+}
 bool fake_china() { return g_china; }
 bool fake_devlog(const char* category) { return g_devlog && std::strcmp(category, "character_environment") == 0; }
 uint32_t fake_materials() { return g_materials; }
@@ -3685,6 +3689,25 @@ void test_V280_oversized_save_count() {
     }
 }
 
+/* V281: 1215 names the rejected file even though resetting the client's streams releases its bytes. */
+void test_V281_rejected_save_is_named() {
+    REQUIRE_EXPORT(process, ProcessFn, 1215);
+    set_extended(false);
+    reset_file_fakes();
+    auto upload = d2s_header(0x69, "Rogue", 10);
+    FakeSaveStream streams[1] = {{upload.data(), 403, 0}};
+    FakeClient client;
+    client.streams = streams;
+    client.count = 1;
+    g_reset_releases = &upload;
+    g_orig_body = &body_fail_read;
+    void* out = nullptr;
+    CR_CHECK_EQ(process(nullptr, &client, upload.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+    CR_CHECK_EQ(g_reset_client_calls, 1);
+    CR_CHECK(log_has('E', "File \"Rogue.d2s\" was left unchanged."));
+    g_reset_releases = nullptr;
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3837,6 +3860,7 @@ int main() {
         test_V278_chronicle_bindings_required();
         test_V279_overflow_fails_save();
         test_V280_oversized_save_count();
+        test_V281_rejected_save_is_named();
 
         test_V199_unbound_bindings();
         reset_fakes();
