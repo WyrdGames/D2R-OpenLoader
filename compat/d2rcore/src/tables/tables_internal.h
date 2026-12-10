@@ -77,6 +77,8 @@ inline constexpr int kTableCheckExitCode = 211;
 
 // Both stop startup: log at ERROR, show a modal error box unless OPENLOADER_NO_DIALOGS, then exit.
 [[noreturn]] void TableFatal(const char* table, int64_t row, const char* check);
+// The same for memory-safety checks: record mode records them but never recovers.
+[[noreturn]] void TableFatalHard(const char* table, int64_t row, const char* check);
 // kind 0=page, 1=txt
 [[noreturn]] void ExcelDialogFatal(int kind, const char* table, const char* reason);
 void TablesLog(const char* cat, const char* msg);

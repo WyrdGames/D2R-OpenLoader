@@ -5,6 +5,7 @@
  */
 
 #include "openloader/compat/d2rcore_compose.h"
+#include "openloader/compat/d2rcore_record.h"
 
 namespace ol::cr::saves {
 void ol_cr_register_saves(ol_cr_export_table_t *exports,
@@ -68,7 +69,9 @@ extern "C" const char *ol_cr_first_unbound_required(const ol_cr_bindings_t *bind
     for (const auto &g : kGroups) {
         if (!g.required) continue;
         for (const ol_cr_required_binding_t *r = g.required; r->name; ++r)
-            if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind)) return r->name;
+            if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind) &&
+                !ol_cr_record(0, OL_CR_KIND_REQUIRED, r->name, nullptr))
+                return r->name;
     }
     return nullptr;
 }
@@ -77,5 +80,6 @@ extern "C" size_t ol_cr_register_all(ol_cr_export_table_t *exports,
                                      const ol_cr_bindings_t *bindings) {
     if (!exports || !bindings) return 0;
     for (const auto &g : kGroups) g.reg(exports, bindings);
+    if (ol_cr_record_enabled()) ol_cr_record_attach(exports);
     return ol_cr_export_table_count(exports);
 }
