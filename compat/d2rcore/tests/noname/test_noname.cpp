@@ -2096,7 +2096,6 @@ struct FakeContainer {
     int passes_to_finish_all = -1;
     void (*on_cancel)(FakeContainer&, FakeTask&) = nullptr;
     void (*in_gap)(FakeContainer&) = nullptr;   /* runs after an empty snapshot has dropped the lock */
-    bool closed = false;
     std::mutex mutex;
 };
 
@@ -2125,20 +2124,18 @@ static uint32_t fake_snapshot(void* c, void** out, uint32_t capacity) {
     return n;
 }
 
-/* Registration is refused once the container has been closed. */
+/* The game container has no closed state: registration is always accepted. */
 static bool fake_register(FakeContainer& fc, FakeTask& task) {
     std::lock_guard<std::mutex> lock(fc.mutex);
-    if (fc.closed) return false;
     fc.items.push_back(&task);
     return true;
 }
 
+/* True when the container has no entries, checked under its lock; nothing is closed. */
 static bool fake_close_if_empty(void* c) {
     FakeContainer& fc = as_container(c);
     std::lock_guard<std::mutex> lock(fc.mutex);
-    if (!fc.items.empty()) return false;
-    fc.closed = true;
-    return true;
+    return fc.items.empty();
 }
 
 static void fake_remove(void* c, void* item) {
@@ -2314,12 +2311,11 @@ static void test_Q3_1361_registered_in_final_gap() {
     CR_CHECK_EQ(g_gap_task.cancels, 1);
     CR_CHECK_EQ(g_gap_task.refs, 0);
     CR_CHECK_EQ(fc.removals, 1);
-    CR_CHECK(fc.closed);
     g_container = nullptr;
 }
 
-static void test_Q3_1361_closed_on_return() {
-    std::fprintf(stderr, "Q3-1361: registration is refused once the drain has returned\n");
+static void test_Q3_1361_empty_on_return() {
+    std::fprintf(stderr, "Q3-1361: the container is empty on return and keeps accepting registrations\n");
     reset_state();
     ol::cr::Bindings bind = make_task_bindings();
     ol::cr::ExportTable exports;
@@ -2331,10 +2327,9 @@ static void test_Q3_1361_closed_on_return() {
     fill_container(fc, 3);
     fn(&fc);
     CR_CHECK(fc.items.empty());
-    CR_CHECK(fc.closed);
     FakeTask late;
-    CR_CHECK(!fake_register(fc, late));
-    CR_CHECK(fc.items.empty());
+    CR_CHECK(fake_register(fc, late));
+    CR_CHECK_EQ(fc.items.size(), size_t{1});
     g_container = nullptr;
 }
 
@@ -2369,7 +2364,6 @@ static void test_Q3_1361_each_binding_required() {
         CR_CHECK_EQ(g_fatal_error_calls, 0);
         CR_CHECK_EQ(fc.snapshots, 0);
         CR_CHECK_EQ(fc.items.size(), size_t{2});
-        CR_CHECK(!fc.closed);
         CR_CHECK(g_log_text.find(std::string("CancelDrainTaskContainer: ") + missing.name + " is unbound") != std::string::npos);
         g_container = nullptr;
     }
@@ -4662,7 +4656,7 @@ int main() {
     test_Q3_1361_states();
     test_Q3_1361_registered_during_drain();
     test_Q3_1361_registered_in_final_gap();
-    test_Q3_1361_closed_on_return();
+    test_Q3_1361_empty_on_return();
     test_Q3_1361_each_binding_required();
     test_Q3_1361_async_completion();
     test_Q3_1361_thread_mark();

@@ -10,6 +10,7 @@
 #include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "stash_state.hpp"
+#include "openloader/compat/d2rcore_unit_inline.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <algorithm>
@@ -123,7 +124,6 @@ struct WorldBindings {
     int   (*unit_has_state)(void*, int32_t);
     void* (*get_state_stat_list)(void*, int32_t);
     int32_t (*get_stat_in_list)(int32_t, void*, int32_t, int32_t);
-    void  (*mirror_result_clear)(void*);
     void  (*send_to_client)(void*, const void*, int32_t);
     void  (*set_portal_owner_name)(void*, const void*);
     void  (*client_link_portal_owner)(uint32_t, uint32_t, uint32_t);
@@ -747,7 +747,7 @@ static bool hide_tab_body_instance(void* source, void* out) {
         return false;
     ol::cr::stash::note_tab_body(fld<uint32_t>(source, g_wb.f_unit_id));
     ol::cr::stash::detach_entity(fld<void*>(source, g_wb.f_unit_instance_key));
-    if (out) g_wb.mirror_result_clear(out);
+    ol::cr::unit_inline::mirror_result_clear(out);
     return true;
 }
 
@@ -849,7 +849,6 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.unit_has_state = reinterpret_cast<decltype(g_wb.unit_has_state)>(get_fn("game.fn.unit_has_state"));
     g_wb.get_state_stat_list = reinterpret_cast<decltype(g_wb.get_state_stat_list)>(get_fn("game.fn.get_state_stat_list"));
     g_wb.get_stat_in_list = reinterpret_cast<decltype(g_wb.get_stat_in_list)>(get_fn("game.fn.get_stat_in_list"));
-    g_wb.mirror_result_clear = reinterpret_cast<decltype(g_wb.mirror_result_clear)>(get_fn("game.fn.mirror_result_clear"));
     g_wb.send_to_client = reinterpret_cast<decltype(g_wb.send_to_client)>(get_fn("game.fn.send_to_client"));
     g_wb.set_portal_owner_name = reinterpret_cast<decltype(g_wb.set_portal_owner_name)>(get_fn("game.fn.set_portal_owner_name"));
     g_wb.client_link_portal_owner = reinterpret_cast<decltype(g_wb.client_link_portal_owner)>(get_fn("game.fn.client_link_portal_owner"));

@@ -22,7 +22,7 @@ Scope: 28 exports. Implementation target: `compat/d2rcore/combat/` inside `OpenL
 
 They are read through `core.settings.aura_rules_32()` and `core.settings.bind_rules_32()`.
 
-**Seed arithmetic.** `hash(x) = (x * game.const.seed_multiplier + game.const.seed_increment) mod 2^32`. A *seed state* `s` is a non-negative integer below 2^64; one *step* is `s' = (s mod 2^32) * game.const.seed_multiplier + floor(s / 2^32)` and the *draw* is `s' mod 2^32`. Unit random draws use `game.fn.unit_rng_next(unit)`, which performs one step on the unit's own seed and returns the draw.
+**Seed arithmetic.** `hash(x) = (x * game.const.seed_multiplier + game.const.seed_increment) mod 2^32`. A *seed state* `s` is a non-negative integer below 2^64; one *step* is `s' = (s mod 2^32) * game.const.seed_multiplier + floor(s / 2^32)` and the *draw* is `s' mod 2^32`. Unit random draws are made in our own code (`unit_inline::rng_next`, see Inline unit helpers): one step on the 64-bit seed at `game.field.unit.seed`, written back, and the draw returned. There is no game function for it.
 
 **Level clamp.** `clampLevel(x, max)`: `x < 1` gives 1; then `x > max` gives `max`.
 
@@ -181,7 +181,7 @@ If the list cannot be created, return 0 with no effects.
 
 **Other target** (list exists, different id): `game.fn.set_unit_state(caster, game.const.state_bind_demon, 0)`; return 0.
 
-**Tether.** If `game.field.skill_record.server_missile < 0`, there is none. Otherwise `game.fn.create_server_missile(game, …)` with owner = caster, target = target, missile class = `server_missile`, position = target position (`game.fn.unit_position`), skill id and level, and create flags `game.const.missile_create_default`. When created, the list records the tether kind and id (stats `game.const.stat_tether_kind`, `game.const.stat_tether_id`), and the missile data gets `game.const.missile_flag_has_link` with link kind/id fields (`game.field.missile_data.link_kind`, `.link_id`) set to the target's.
+**Tether.** If `game.field.skill_record.server_missile < 0`, there is none. Otherwise `game.fn.create_server_missile(game, …)` with owner = caster, target = target, missile class = `server_missile`, position = target position (`game.fn.unit_position_xy`, one pointer to a pair of 32-bit integers), skill id and level, and create flags `game.const.missile_create_default`. When created, the list records the tether kind and id (stats `game.const.stat_tether_kind`, `game.const.stat_tether_id`), and the missile data gets `game.const.missile_flag_has_link` with link kind/id fields (`game.field.missile_data.link_kind`, `.link_id`) set to the target's.
 
 **Extending the tether.** The tether is found when the list's tether kind is missile and its tether id is neither 0 nor the all-ones value (`game.fn.find_unit(game, kind, id)`). With missile data: `t = ceil(life_value / 40)` where `life_value = game.field.missile_data.life_value`; if `t < game.field.missile_data.life_total - t + 7`, set `life_value = (t + 7) * 40`.
 
@@ -192,7 +192,7 @@ If the list cannot be created, return 0 with no effects.
 1. Null owner or monster → return.
 2. If the monster is a monster with data and `AuraRules32 or BindRules32`, add `game.const.monster_flag_bind_rules`.
 3. Forward.
-4. **Bound stats.** When the monster has a MonPet row, its stat list exists (`game.fn.unit_statlist(monster)` non-null), its game (`game.fn.unit_game`) and the data tables exist: for each `k` in 0…4 whose `bound_stat[k]` is below `game.field.data_tables.itemstatcost_count` (its row is `game.fn.itemstatcost_row(tables, stat)`), the monster's base stat `bound_stat[k]` becomes `EvalMonPet(bank, monster, owner, bound_stat_formula[k])`, shifted left by 8 when the stat is in `game.const.stats_fixed_point`; the change is written with `game.fn.set_unit_base_stat(monster, stat, value, 0)` and announced with `game.fn.broadcast_stat_change(game, monster, stat, game.const.stat_change_kind, game.fn.stat_update_token(monster), row, game.const.stat_change_mode)` where `row` is the stat's ItemStatCost row.
+4. **Bound stats.** When the monster has a MonPet row, its stat list exists (`game.fn.unit_statlist(monster)` non-null), its game (`game.fn.unit_game`) and the data tables exist: for each `k` in 0…4 whose `bound_stat[k]` is below the 64-bit count `game.field.data_tables.itemstatcost_count` (its row is the entry of the array behind `game.field.data_tables.itemstatcost_rows`, `game.const.itemstatcost_row_size` bytes apart), the monster's base stat `bound_stat[k]` becomes `EvalMonPet(bank, monster, owner, bound_stat_formula[k])`, shifted left by 8 when the stat is in one of the two fixed-point ranges (`game.const.stats_fixed_point_low_first` for `_low_count` ids, and `_high_first` for `_high_count` ids); the change is written with `game.fn.set_unit_base_stat(monster, stat, value, 0)` and announced with `game.fn.broadcast_stat_change(game, monster, stat, game.const.stat_change_kind, game.fn.stat_update_token(monster), row, game.const.stat_change_mode)` where `row` is the stat's ItemStatCost row.
 5. If `AuraRules32`, the monster is a monster with data, and `game.const.monumod_aura_enchanted` is among its modifier ids, call `ApplyAuraEnchanted(monster, game.const.monumod_aura_enchanted, 1)`.
 
 ### 1095 `ServerSkillDoHexBane`
@@ -203,15 +203,15 @@ Forward and keep `r`. If game and caster are non-null, `r > 0` and `game.fn.get_
 
 1. Null game or caster → 0.
 2. `(x, y) = game.fn.server_skill_target_point(game, caster)`.
-3. If `x != 0` and `y != 0`: `(cx, cy) = game.fn.unit_position(caster)`, `dx = |x − cx|`, `dy = |y − cy|`, `d = max(dx, dy) + floor(min(dx, dy) / 2)`. If `d <= 100`, forward and return.
+3. If `x != 0` and `y != 0`: `(cx, cy) = game.fn.unit_position_xy(caster, &xy)`, `dx = |x − cx|`, `dy = |y − cy|`, `d = max(dx, dy) + floor(min(dx, dy) / 2)`. If `d <= 100`, forward and return.
 4. Otherwise add `game.const.unit_flag_skill_aborted` to `game.field.unit.flags` and return 0.
 
 ### 1153 `RemoveRemHitStates`
 
-1. Null unit → return. Do nothing unless the data tables of `game.fn.unit_data_context(unit)` exist, the unit has a state set (`game.field.unit.state_set`), the table state count is at most `game.const.max_state_count`, and the table's remove-on-hit set (`game.field.data_tables.remhit_states`) exists.
-2. Take a snapshot of the unit's active states (`game.fn.unit_state_snapshot(unit)`, the set of active state ids). For every state id, in ascending order, that is both in the snapshot and in the remove-on-hit set (`game.fn.remhit_contains(tables, state)`): if a stat list carries that state (find by state), detach it (`game.fn.statlist_detach(unit, list)`) and free it (`game.fn.statlist_free(context, list)`); then clear the state (`game.fn.set_unit_state(unit, state, 0)`).
+1. Null unit → return. Do nothing unless the data tables of `game.fn.unit_data_context(unit)` exist, the unit has a state set (`game.field.unit.state_set`), the table state count (a 64-bit value) is at most `game.const.max_state_count`, and the table's remove-on-hit bitset (`game.field.data_tables.remhit_states`) exists.
+2. Take the state ids whose bit is set both in the unit's state bitset (`game.field.state_set.bits`) and in the remove-on-hit bitset, over `(count + 31) / 32` 32-bit words (`unit_inline::remhit_states_set_on`, see Inline unit helpers). For every such id, in ascending order: if a stat list carries that state (find by state), detach it (`game.fn.statlist_detach(unit, list)`) and free it (`game.fn.statlist_free(context, list)`); then clear the state (`game.fn.set_unit_state(unit, state, 0)`).
 
-Using the snapshot means a state cleared as a side effect of an earlier removal is still visited.
+The ids are collected before the first removal, so a state cleared as a side effect of an earlier removal is still visited.
 
 ### 1132 `ProgressClientLeapWithLandingRecovery`
 
@@ -226,7 +226,7 @@ The original takes the same three arguments.
 Never calls the original. Returns 0 if a precondition fails, else 1.
 
 1. Preconditions: game, missile and damage non-null; missile is a missile with class id ≥ 0; `rec = game.fn.get_missile_record(game's bank, class id)` non-null.
-2. `owner` = `game.fn.find_unit(game, game.field.unit.owner_kind, game.field.unit.owner_id)` when the unit flags have `game.const.unit_flag_has_owner`, else null.
+2. `owner` = `game.fn.find_unit(game, game.field.unit.owner_kind, game.field.unit.owner_id)` when the second flags dword (`game.field.unit.flags2`) has `game.const.unit_flag_has_owner`, else null.
 3. Add `game.field.missile_record.damage_flags` to `game.field.damage_info.flags` and `game.field.missile_record.damage_flags2` to `game.field.damage_info.flags2`.
 4. No missile data → return 1. Otherwise:
    - first hit: if the missile-data flags lack `game.const.missile_flag_first_hit_done`: when there is an owner, `game.fn.run_skill_hit_event(game, game.const.skill_event_hit, owner, target, damage)`; then add the flag.
@@ -317,7 +317,7 @@ Forward first, passing all three arguments unchanged (the original reads `flag`,
 Threat is recorded only when: `dc`, `comp` and `game.field.resist_component.value` are non-null; `game.field.damage_ctx.game` and `game.field.damage_ctx.defender` are non-null; the defender is a monster with class id ≥ 0 whose MonStats row has `game.const.monstats_flag_prime_evil`; and the attacker (`game.field.damage_ctx.attacker`) is a player, or is a missile with an owner that is found and is a player. That player is the *holder*; the defender is the *boss*.
 
 Effects, with `dmg` = the component value and the threat window ending 250 frames after the current frame:
-- The holder carries exactly one threat list per boss: a timed stat list in state `game.const.state_prime_evil_threat` whose source fields (`game.field.statlist.source_id`, `.source_class`) equal the boss's id and class id. It is found with `game.fn.statlist_find_by_state_and_source(holder, state, boss id, boss class id)`, so two Prime Evil bosses on one player keep separate lists. A new one starts with `game.const.stat_threat` = 1 and a no-op expiry callback; for an existing one, the first pending event on the holder (walk `game.field.unit.events`, then `game.field.event.next`) whose `game.field.event.kind` is `game.const.event_statlist_expire`, `game.field.event.state` is the threat state, and `game.field.event.source_id` / `.source_class` equal the boss's id and class id is cancelled (`game.fn.cancel_event(game, event)`), and the list's expiry moves to the new window end.
+- The holder carries exactly one threat list per boss: a timed stat list in state `game.const.state_prime_evil_threat` whose source fields (`game.field.statlist.source_id`, `.source_class`) equal the boss's id and class id. It is found by walking the holder's stat lists (`unit_inline::statlist_find_by_state_and_source`, see Inline unit helpers) for the state and the source id and class, so two Prime Evil bosses on one player keep separate lists. A new one starts with `game.const.stat_threat` = 1 and a no-op expiry callback; for an existing one, the first pending event on the holder (walk `game.field.unit.events`, then `game.field.event.next`) whose `game.field.event.kind` is `game.const.event_statlist_expire`, `game.field.event.state` is the threat state, and `game.field.event.source_id` / `.source_class` equal the boss's id and class id is cancelled (`game.fn.cancel_event(game, event)`), and the list's expiry moves to the new window end.
 - An expiry event is scheduled: `game.fn.schedule_unit_event(game, holder, game.const.event_statlist_expire, end, state, boss id, boss class)`.
 - The threat stat becomes `min(threat + trunc(dmg / 256), 2147483647)`, truncating toward zero.
 
@@ -329,7 +329,7 @@ Effects, with `dmg` = the component value and the threat window ending 250 frame
 
 `r` = forward of all four arguments; the fourth is a pointer the original reads and the bonus does not use. Return `r + ThreatBonus(game, boss, target)`.
 
-`ThreatBonus(game, boss, target)` is 0 unless: boss and target are non-null; target is a player without `game.const.unit_flag_threat_excluded`; the target's mode (`game.field.unit.mode`) is neither `game.const.player_mode_death` nor `game.const.player_mode_dead`; the target holds a threat list for this boss (`game.fn.statlist_find_by_state_and_source(target, game.const.state_prime_evil_threat, boss id, boss class id)`) with threat (`game.const.stat_threat`) ≠ 0; game is non-null; `game.field.game.difficulty` is below 3; the boss class id is ≥ 0 and its MonStats row exists. Then `range = game.field.monstats_record.threat_range` for that difficulty, `dist = game.fn.unit_distance_to(boss, target x, target y)`. If `range == 0`, `f = 100`; else `p = 0` when `dist > range`, otherwise `p = (range − max(dist, 0)) × 100 / range`, and `f = clamp(p × 100 / (295 − 2p), 0, 100)`. Result `f × threat / 100` (integer division throughout).
+`ThreatBonus(game, boss, target)` is 0 unless: boss and target are non-null; target is a player without `game.const.unit_flag_threat_excluded`; the target's mode (`game.field.unit.mode`) is neither `game.const.player_mode_death` nor `game.const.player_mode_dead`; the target holds a threat list for this boss (`unit_inline::statlist_find_by_state_and_source(target, game.const.state_prime_evil_threat, boss id, boss class id)`) with threat (`game.const.stat_threat`) ≠ 0; game is non-null; `game.field.game.difficulty` is below 3; the boss class id is ≥ 0 and its MonStats row exists. Then `range = game.field.monstats_record.threat_range` for that difficulty, `dist = game.fn.unit_distance_to(boss, target x, target y)`. If `range == 0`, `f = 100`; else `p = 0` when `dist > range`, otherwise `p = (range − max(dist, 0)) × 100 / range`, and `f = clamp(p × 100 / (295 − 2p), 0, 100)`. Result `f × threat / 100` (integer division throughout).
 
 ### 1133 `FormatItemDamageWithChronicleRanges`
 
@@ -350,6 +350,22 @@ If `source` is non-null and in state `game.const.state_shared_stash` (`game.fn.u
 ### 1069 `SendDebugMissileUpdateToObservers`
 
 If `core.debug.mod_disabled_debug()` is false and `game.var.debug_disabled` is 0, forward and return. Otherwise return 0 without calling the original.
+
+### Inline unit helpers
+
+The game does these steps inline, with no function to bind, so the group does them in `d2rcore_unit_inline.hpp` (`ol::cr::unit_inline`). Each helper reports failure when a binding it needs is absent, and the group's required list (`ol_cr_combat_required`) names all of them, so the host does not attach with one unbound.
+
+| Helper | What it does |
+|---|---|
+| `position` | calls `game.fn.unit_position_xy(unit, int32_t xy[2])`: one pointer, one pair written |
+| `rng_next` | `n = (seed mod 2^32) * game.const.seed_multiplier + (seed >> 32)` on the 64-bit seed at `game.field.unit.seed`; stores `n`, returns its low 32 bits |
+| `mirror_result_clear` | zeroes the 16-byte mirror result (also used by group 13) |
+| `flag2` | tests a flag constant against `game.field.unit.flags2`; the has-owner, dead and pending-removal flags all live there, not in `game.field.unit.flags` |
+| `statlist_find_by_state_and_source`, `statlist_set_source` | walk `game.field.unit_statlist.first_list` through `game.field.statlist.next` comparing `.state`, `.source_id` and `.source_class`; the setter writes the source fields |
+| `calc_entry` | the calc table lives inline at `game.var.calc_function_table`; entries are `{function, int64 argument count}` and ids above `game.const.calc_function_last_id` are refused; a negative count accepts any |
+| `itemstatcost_row` | `stat` below the 64-bit count, then the row at `rows + stat * game.const.itemstatcost_row_size` |
+| `stat_is_fixed_point` | the two id ranges bound as `game.const.stats_fixed_point_*` |
+| `remhit_states_set_on` | the bitset intersection of 1153 |
 
 ## 4. Coverage
 
@@ -380,21 +396,24 @@ If `core.debug.mod_disabled_debug()` is false and `game.var.debug_disabled` is 0
 | `game.const.seed_multiplier`, `seed_increment` | constants | seed arithmetic |
 | `game.const.item_flag_chronicle_preview`, `_chronicle_excluded`, `_range_variant`, `damage_text_capacity`, `game.field.item_data.flags`, `.quality`, `.file_index`, `.item_level` | constants, fields | Chronicle items |
 | `game.field.calc_context.header`, `.subject`, `.other`, `.level`; `game.var.calc_context_header`, `game.var.calc_function_table` | fields, globals | calc evaluation |
-| `game.field.data_tables.itemstatcost_count`, `game.fn.itemstatcost_row`, `game.fn.unit_statlist` | field, functions | ItemStatCost row lookup and unit stat list (1078) |
-| `game.fn.unit_state_snapshot`, `game.fn.remhit_contains` | functions | active-state snapshot and remove-on-hit membership (1153) |
+| `game.field.data_tables.itemstatcost_count`, `.itemstatcost_rows`, `game.const.itemstatcost_row_size`, `game.fn.unit_statlist` | fields, constant, function | ItemStatCost rows and unit stat list (1078) |
+| `game.const.stats_fixed_point_low_first`, `_low_count`, `_high_first`, `_high_count` | constants | the two fixed-point stat id ranges (1078) |
+| `game.field.state_set.bits` | field | the unit's state bitset (1153) |
 | `game.field.event.next`, `.kind`, `.state`, `.source_id`, `.source_class` | fields | pending unit events (1128) |
-| `game.fn.statlist_find_by_state_and_source` | function | per-boss threat list lookup (1128, `ThreatBonus`) |
+| `game.field.unit_statlist.first_list`, `game.field.statlist.state`, `.source_id`, `.source_class`, `.next` | fields | per-boss threat list walk (1128, `ThreatBonus`) |
+| `game.field.unit.seed`, `game.field.unit.flags2` | fields | inline random step and the second flags dword |
+| `game.const.calc_function_last_id`, `game.var.calc_function_table` | constant, global | calc function table (an inline array of function and argument count) |
 | `game.var.debug_disabled`, `game.var.missile_link_callback`, `game.var.missile_link_closure_fn` | globals | debug gate, link callbacks |
 | `game.field.leap.landed`, `.recovery_armed`; `game.field.link_spawn.missile`, `.owner`; `game.field.collision_ctx.game`; `game.field.damage_ctx.game`, `.attacker`, `.defender`; `game.field.resist_component.value`; `game.field.damage_info.flags`, `.flags2`; `game.field.missile_create_params.carried_a`, `.carried_b` | fields | call contexts |
 | `game.fn.get_unit_stat`, `get_unit_stat_signed`, `set_unit_base_stat`, `broadcast_stat_change`, `stat_update_token` | functions | stats |
 | `game.fn.statlist_find_by_state`, `statlist_find_by_flag`, `statlist_create`, `statlist_attach`, `statlist_detach`, `statlist_free`, `statlist_refresh`, `statlist_get_stat`, `statlist_set_stat`, `statlist_set_expiry`, `statlist_set_state`, `statlist_set_expire_callback` | functions | stat lists |
 | `game.fn.set_unit_state`, `set_unit_state_synced`, `unit_has_state`, `schedule_unit_event`, `cancel_event` | functions | states and events |
-| `game.fn.unit_game`, `unit_room`, `unit_position`, `unit_distance_to`, `find_unit`, `unit_data_context`, `unit_rng_next`, `unit_is_dying`, `unit_can_be_targeted`, `unit_set_action_flag`, `unit_update_flags` | functions | units |
+| `game.fn.unit_game`, `unit_room`, `unit_position_xy`, `unit_distance_to`, `find_unit`, `unit_data_context`, `unit_is_dying`, `unit_can_be_targeted`, `unit_set_action_flag`, `unit_update_flags` | functions | units |
 | `game.fn.monster_has_type_flags`, `monster_is_bind_immune`, `monster_matches_tier`, `monster_aura_seed`, `monster_base_id`, `add_unit_skill`, `set_active_skill` | functions | monsters and skills |
 | `game.fn.server_skill_target`, `server_skill_target_point`, `client_skill_target`, `client_skill_fail`, `client_complete_landing`, `run_skill_hit_event`, `owner_follow_up`, `apply_owner_follow_up` | functions | skill flow |
 | `game.fn.create_server_missile`, `create_client_missile`, `client_missile_init`, `client_missile_context`, `eval_missile_calc`, `missile_level`, `missile_lifetime`, `missile_frame`, `missile_owner`, `attach_missile_link`, `find_collision_target`, `missile_set_target`, `missile_mark_hit`, `path_x`, `path_y`, `path_set_flags`, `room_check_collision`, `spawn_herald_at` | functions | missiles and paths |
 | `game.fn.end_death_room_cleanup`, `end_death_unit_cleanup` | functions | special end death |
-| `game.fn.chronicle_build_preview`, `chronicle_release_preview`, `item_refresh_preview_stats`, `context_current`, `context_derive`, `mirror_result_clear` | functions | Chronicle preview, mirror result |
+| `game.fn.chronicle_build_preview`, `chronicle_release_preview`, `item_refresh_preview_stats`, `context_current`, `context_derive` | functions | Chronicle preview |
 
 ## 6. Synthetic behaviour test vectors
 
@@ -435,7 +454,7 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Unles
 | V-1077-3 | `ServerSkillStartBindDemon` | V-1077-2 then same target at frame 1010 | 1; expiry 1017; refreshes 2 |
 | V-1077-4 | `ServerSkillStartBindDemon` | refresh with tether `life_value` 200, `life_total` 30 | `life_value` 480 |
 | V-1077-5 | `ServerSkillStartBindDemon` | existing list, other target | 0; bind state cleared |
-| V-1078-1 | `ApplyBindDemonBoundStats` | `bound_stat` {stat_max_life (in `stats_fixed_point`), 1000, …}, ItemStatCost count 400, formula 0 = `const 40` | base max life 10240; stat 1000 skipped; original called once |
+| V-1078-1 | `ApplyBindDemonBoundStats` | `bound_stat` {stat_max_life (in a fixed-point range), 1000, …}, ItemStatCost count 400, formula 0 = `const 40` | base max life 10240; stat 1000 skipped; original called once |
 | V-1078-2 | `ApplyBindDemonBoundStats` | `AuraRules32`, monster with Aura Enchanted modifier | aura logic of 1091 runs after the bound stats |
 | V-1095-1 | `ServerSkillDoHexBane` | original returns 0 | 0, no state change |
 | V-1095-2 | `ServerSkillDoHexBane` | original returns 1, skill state id 99 | 1; state 99 set on caster |

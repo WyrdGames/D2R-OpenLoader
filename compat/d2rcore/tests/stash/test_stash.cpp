@@ -89,7 +89,7 @@ struct Mock {
     const char* last_path = nullptr;
     void* last_a = nullptr;
     void* last_b = nullptr;
-    intptr_t last_c = 0, last_d = 0, last_e = 0, last_f = 0;
+    intptr_t last_c = 0, last_d = 0, last_e = 0, last_f = 0, last_g = 0, last_h = 0;
     bool last_flag = false;
     intptr_t ret = 0x5150;
 };
@@ -122,14 +122,19 @@ uint32_t f_key(uint32_t vk) { return M.keys.count(vk) ? M.keys[vk] : 0; }
 int32_t f_setting() { return M.setting; }
 const char* f_placeholder() { return M.placeholder; }
 
-intptr_t o_load_def(void* unit, const char* path, intptr_t c, intptr_t d, intptr_t e, intptr_t f) {
+intptr_t o_load_def(void* a1, void* a2, const char* path, void* a4, uint64_t a5, void* unit, int32_t a7, uint64_t a8,
+                    bool a9, uint64_t a10) {
     ++M.orig_calls;
-    M.last_a = unit;
+    M.last_a = a1;
+    M.last_b = a2;
     M.last_path = path;
-    M.last_c = c;
-    M.last_d = d;
-    M.last_e = e;
-    M.last_f = f;
+    M.last_c = reinterpret_cast<intptr_t>(a4);
+    M.last_d = static_cast<intptr_t>(a5);
+    M.last_e = reinterpret_cast<intptr_t>(unit);
+    M.last_f = a7;
+    M.last_g = static_cast<intptr_t>(a8);
+    M.last_flag = a9;
+    M.last_h = static_cast<intptr_t>(a10);
     return M.ret;
 }
 void* o_create_model(void* ctx, void* comp, uint32_t id) {
@@ -249,7 +254,11 @@ size_t count_logs(const char* level, const char* needle) {
     return n;
 }
 
-using LoadDefFn = intptr_t(void*, const char*, intptr_t, intptr_t, intptr_t, intptr_t);
+using LoadDefFn = intptr_t(void*, void*, const char*, void*, uint64_t, void*, int32_t, uint64_t, bool, uint64_t);
+
+intptr_t load_def(void* unit, const char* path) {
+    return g_exports->find_by_ordinal<LoadDefFn>(143)(nullptr, nullptr, path, nullptr, 0, unit, 0, 0, false, 0);
+}
 using CreateFn = void*(void*, void*, uint32_t);
 using SelectFn = intptr_t(void*, void*);
 using TranslateFn = void(void*, void*, void*, bool);
@@ -358,14 +367,19 @@ void v210_143_tab_body_gets_placeholder() {
     FUnit body{static_cast<int32_t>(kPlayer), 41};
     M.in_state.insert(&body);
     const char* game_path = "data/hd/character/player.json";
-    intptr_t r = exp<LoadDefFn>(143)(&body, game_path, 3, 4, 5, 0);
+    int ctx = 0, other = 0;
+    intptr_t r = exp<LoadDefFn>(143)(&ctx, &other, game_path, &body, 4, &body, 7, 8, true, 10);
     CR_CHECK_EQ(r, M.ret);
-    CR_CHECK(M.last_a == &body);
+    CR_CHECK(M.last_a == &ctx);
+    CR_CHECK(M.last_b == &other);
     CR_CHECK(M.last_path && std::strcmp(M.last_path, kPlaceholder) == 0);
-    CR_CHECK_EQ(M.last_c, 3);
+    CR_CHECK(M.last_c == reinterpret_cast<intptr_t>(&body));
     CR_CHECK_EQ(M.last_d, 4);
-    CR_CHECK_EQ(M.last_e, 5);
-    CR_CHECK_EQ(M.last_f, 0);
+    CR_CHECK(M.last_e == reinterpret_cast<intptr_t>(&body));
+    CR_CHECK_EQ(M.last_f, 7);
+    CR_CHECK_EQ(M.last_g, 8);
+    CR_CHECK(M.last_flag);
+    CR_CHECK_EQ(M.last_h, 10);
     CR_CHECK(ol::cr::stash::is_tab_body(41));
 }
 
@@ -373,7 +387,7 @@ void v211_143_other_unit_unchanged() {
     setup();
     FUnit hero{static_cast<int32_t>(kPlayer), 5};
     const char* game_path = "data/hd/character/player.json";
-    exp<LoadDefFn>(143)(&hero, game_path, 0, 0, 0, 0);
+    load_def(&hero, game_path);
     CR_CHECK(M.last_path == game_path);
     CR_CHECK(!ol::cr::stash::is_tab_body(5));
 }
@@ -383,8 +397,8 @@ void v212_143_placeholder_unavailable() {
     FUnit body{static_cast<int32_t>(kPlayer), 42};
     M.in_state.insert(&body);
     const char* game_path = "data/hd/character/player.json";
-    exp<LoadDefFn>(143)(&body, game_path, 0, 0, 0, 0);
-    exp<LoadDefFn>(143)(&body, game_path, 0, 0, 0, 0);
+    load_def(&body, game_path);
+    load_def(&body, game_path);
     CR_CHECK(M.last_path == game_path);
     CR_CHECK_EQ(M.orig_calls, 2);
     CR_CHECK(ol::cr::stash::is_tab_body(42));
@@ -394,7 +408,7 @@ void v212_143_placeholder_unavailable() {
 void v213_143_original_unbound() {
     setup({"game.slot.load_unit_definition"});
     FUnit body{static_cast<int32_t>(kPlayer), 43};
-    CR_CHECK_EQ(exp<LoadDefFn>(143)(&body, "x", 0, 0, 0, 0), 0);
+    CR_CHECK_EQ(load_def(&body, "x"), 0);
     CR_CHECK_EQ(count_logs("ERROR", "game.slot.load_unit_definition is unbound"), size_t{1});
 }
 
@@ -813,17 +827,37 @@ void v247_136_no_entity() {
     CR_CHECK_EQ(count_logs("INFO", "skipped"), size_t{0});
 }
 
-void v248_143_six_arguments() {
+void v248_143_ten_arguments() {
     setup();
     FUnit hero{static_cast<int32_t>(kPlayer), 6};
     const char* game_path = "data/hd/character/player.json";
-    CR_CHECK_EQ(exp<LoadDefFn>(143)(&hero, game_path, 11, 12, 13, 0), M.ret);
-    CR_CHECK(M.last_a == &hero);
+    int ctx = 0, other = 0;
+    CR_CHECK_EQ(exp<LoadDefFn>(143)(&ctx, &other, game_path, &other, 0x1122334455667788ull, &hero, -5,
+                                    0x8877665544332211ull, true, 0xCAFEF00DCAFEF00Dull),
+                M.ret);
+    CR_CHECK(M.last_a == &ctx);
+    CR_CHECK(M.last_b == &other);
     CR_CHECK(M.last_path == game_path);
-    CR_CHECK_EQ(M.last_c, 11);
-    CR_CHECK_EQ(M.last_d, 12);
-    CR_CHECK_EQ(M.last_e, 13);
-    CR_CHECK_EQ(M.last_f, 0);
+    CR_CHECK(M.last_c == reinterpret_cast<intptr_t>(&other));
+    CR_CHECK_EQ(static_cast<uint64_t>(M.last_d), 0x1122334455667788ull);
+    CR_CHECK(M.last_e == reinterpret_cast<intptr_t>(&hero));
+    CR_CHECK_EQ(M.last_f, -5);
+    CR_CHECK_EQ(static_cast<uint64_t>(M.last_g), 0x8877665544332211ull);
+    CR_CHECK(M.last_flag);
+    CR_CHECK_EQ(static_cast<uint64_t>(M.last_h), 0xCAFEF00DCAFEF00Dull);
+}
+
+/* V281: 143 reads the unit from its sixth argument, not the first. */
+void v281_143_unit_is_argument_six() {
+    setup();
+    FUnit body{static_cast<int32_t>(kPlayer), 64};
+    FUnit hero{static_cast<int32_t>(kPlayer), 65};
+    M.in_state.insert(&body);
+    const char* game_path = "data/hd/character/player.json";
+    exp<LoadDefFn>(143)(&body, &body, game_path, &body, 0, &hero, 0, 0, false, 0);
+    CR_CHECK(M.last_path == game_path);
+    CR_CHECK(!ol::cr::stash::is_tab_body(64));
+    CR_CHECK(!ol::cr::stash::is_tab_body(65));
 }
 
 void v249_139_fourth_argument() {
@@ -899,12 +933,12 @@ void v275_tab_body_relearned_after_game_creation() {
     FUnit body{static_cast<int32_t>(kPlayer), 63};
     M.in_state.insert(&body);
     Model c{"data/hd/character/model/body.model"};
-    exp<LoadDefFn>(143)(&body, "x", 0, 0, 0, 0);
+    load_def(&body, "x");
     ol::cr::stash::reset_tab_tracking();
     int before = M.orig_calls;
     CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 63) != nullptr);
     CR_CHECK_EQ(M.orig_calls, before + 1);
-    exp<LoadDefFn>(143)(&body, "x", 0, 0, 0, 0);
+    load_def(&body, "x");
     before = M.orig_calls;
     CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 63) == nullptr);
     CR_CHECK_EQ(M.orig_calls, before);
@@ -1023,7 +1057,8 @@ int main() {
     v245_game_creation_resets();
     v246_registers_eight();
     v247_136_no_entity();
-    v248_143_six_arguments();
+    v248_143_ten_arguments();
+    v281_143_unit_is_argument_six();
     v249_139_fourth_argument();
     v271_139_without_instance_key();
     v272_135_steps_from_selected_tab();

@@ -1770,7 +1770,7 @@ enum class DrainPass { Empty, Progress, Running };
 static DrainPass drain_pass(void* container, std::vector<void*>& items) {
     const uint32_t total = g_nb.task_container_snapshot(container, items.data(), static_cast<uint32_t>(items.size()));
     if (total == 0) {
-        /* The emptiness check and the closing of registration share one lock hold; a later registration restarts the drain. */
+        /* The binding answers true when the container is empty under its exclusive lock; a later registration restarts the drain. */
         return g_nb.task_container_close_if_empty(container) ? DrainPass::Empty : DrainPass::Progress;
     }
     const size_t held = total < items.size() ? total : items.size();

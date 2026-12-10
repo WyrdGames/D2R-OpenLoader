@@ -30,7 +30,11 @@ namespace o {
     /* Unit */
     constexpr intptr_t U_KIND=0, U_ID=4, U_CLS=8, U_BANK=10, U_DATA=16,
         U_PATH=24, U_FLAGS=32, U_MODE=36, U_OKIND=40, U_OID=44,
-        U_SSET=48, U_EV=56, U_IKEY=64, U_COK=72;
+        U_SSET=48, U_EV=56, U_IKEY=64, U_COK=72, U_FLAGS2=80, U_SEED=88;
+    /* State set: the bitset sits behind a header */
+    constexpr intptr_t SS_BITS=16;
+    /* Unit stat lists and a stat list node */
+    constexpr intptr_t UL_FIRST=8, SLN_STATE=0, SLN_ID=8, SLN_CLS=12, SLN_NEXT=16;
     /* MonsterData */
     constexpr intptr_t MD_TF=0, MD_SUID=4, MD_MODS=8, MD_FTSET=264, MD_FT=268;
     /* Game */
@@ -42,7 +46,8 @@ namespace o {
     /* SuperUniqueRecord */
     constexpr intptr_t SU_MPL=0;
     /* DataTables */
-    constexpr intptr_t DT_SCOUNT=0, DT_REMHIT=8, DT_ISC=16;
+    constexpr intptr_t DT_SCOUNT=0, DT_REMHIT=8, DT_ISC=16, DT_ISCROWS=24;
+    constexpr intptr_t ISC_ROW_SIZE=24;
     /* MissileRecord */
     constexpr intptr_t MR_DF=0, MR_DF2=4, MR_OFU=8, MR_BC=12, MR_LC=16,
         MR_HC=20, MR_HTO=24, MR_BM=28, MR_BF=32, MR_TM=36, MR_TC=40, MR_TCNT=44;
@@ -68,8 +73,6 @@ namespace o {
     constexpr intptr_t ID_F=0, ID_Q=4, ID_FI=8, ID_IL=12;
     /* Event */
     constexpr intptr_t EV_NX=0, EV_K=8, EV_S=12, EV_SI=16, EV_SC=20;
-    /* StatList source */
-    constexpr intptr_t SL_SI=0, SL_SC=4;
 }
 /* ── Constant values ──────────────────────────────────────────────── */
 namespace K {
@@ -77,7 +80,7 @@ namespace K {
     constexpr intptr_t F_CHAMP=0x1, F_SU=0x2, F_MINION=0x4, F_UNIQUE=0x8,
         F_RANKA=0x10, F_RANKB=0x20, F_BINDR=0x40;
     constexpr intptr_t UNBINDABLE=0x80;
-    constexpr intptr_t HAS_OWNER=0x100, SKILL_ABORT=0x200, THREAT_EXCL=0x400,
+    constexpr intptr_t HAS_OWNER=0x400, SKILL_ABORT=0x200, THREAT_EXCL=0x400,
         CHAN_REFRESH=0x800;
     constexpr intptr_t PM_DEATH=10, PM_DEAD=11;
     constexpr intptr_t S_LIFE=1, S_MAXLIFE=2, S_LEVEL=3, S_THREAT=4, S_AURA=5,
@@ -112,7 +115,6 @@ static struct MockS {
     int32_t has_state_id=-1; bool has_state_val=false;
     void* target_unit=nullptr;
     void* game_ptr=nullptr;
-    int32_t rng_seq[16]{}; int rng_idx=0;
     void* found_unit=nullptr;
     // statlist
     void* sl_find_state_ret=nullptr;
@@ -150,6 +152,7 @@ static struct MockS {
     void* fct_ret=nullptr;
     int mst_calls=0, mmh_calls=0;
     // 1128
+    int rsh_calls=0;
     int32_t resist_flag=0;
     void* sl_find_src_ret=nullptr;
     int sl_set_src_calls=0;
@@ -159,15 +162,15 @@ static struct MockS {
     int format_call=0;
     const char* format_texts[4]{};
     // 1153
-    uint8_t snapshot[256]{};
-    uint8_t remhit_set[256]{};
+    uint32_t remhit_bits[16]{};
     int detach_calls=0, free_calls=0;
     int32_t cleared_states[16]{}; int cleared_count=0;
-    // 1027
-    int mirror_clear_calls=0;
     // 1085
     void* path_ptr=nullptr;
     int32_t path_x_val=0, path_y_val=0;
+    int32_t unit_x=0, unit_y=0;
+    int32_t unit_pos_calls=0;
+    int32_t unit_pos_canary=0;
     int psf_calls=0;
     // action
     int action_flag_calls=0, update_flags_calls=0;
@@ -175,8 +178,9 @@ static struct MockS {
     // shared
     int set_base_calls=0;
     int bcast_calls=0;
+    int32_t bcast_stats[8]{}; void* bcast_rows[8]{};
     // 1078
-    void* isc_row_ret=nullptr;
+    uint8_t isc_rows[8 * 24]{};
     int32_t stat_token_ret=0;
     void* unit_statlist_ret=nullptr;
 
@@ -211,13 +215,12 @@ static int32_t mock_has_state(void*, int32_t st) {
 }
 static void* mock_unit_game(void*) { return M.game_ptr; }
 static void* mock_unit_room(void*) { return M.room_ptr; }
-static void mock_unit_pos(void*, int32_t* x, int32_t* y) {
-    *x = M.path_x_val; *y = M.path_y_val;
+/* The game fills one pair of 32-bit integers through a single pointer. */
+static void mock_unit_pos(void*, int32_t* xy) {
+    ++M.unit_pos_calls;
+    xy[0] = M.unit_x; xy[1] = M.unit_y;
 }
 static void* mock_find_unit(void*, int32_t, int32_t) { return M.found_unit; }
-static uint32_t mock_rng(void*) {
-    return static_cast<uint32_t>(M.rng_seq[M.rng_idx++ % 16]);
-}
 static void mock_set_state(void*, int32_t st, int32_t v) {
     ++M.state_set_calls; M.state_set_last_st = st; M.state_set_last_v = v;
 }
@@ -278,15 +281,13 @@ static void mock_edu(void*, void*) { ++M.edu_calls; }
 static void* mock_fct(void*, void*, int32_t, void*, int32_t) { return M.fct_ret; }
 static void mock_mst(void*, void*) { ++M.mst_calls; }
 static void mock_mmh(void*, void*) { ++M.mmh_calls; }
-static void* mock_sl_find_src(void*, int32_t, uint32_t, int16_t) { return M.sl_find_src_ret; }
-static void mock_sl_set_src(void*, uint32_t, int16_t) { ++M.sl_set_src_calls; }
 static void mock_ccl(void*, int32_t) { ++M.ccl_calls; }
 static void* mock_cmc(void*) { return nullptr; }
 static void* mock_ccm(int32_t, int32_t, int32_t, void*, int32_t, int32_t, uint32_t, uint32_t) {
     ++M.ccm_calls; return M.ccm_ret;
 }
 static void mock_cmi(void*) { ++M.cmi_calls; }
-static void mock_rsh(void*, int32_t, void*, void*, void*) {}
+static void mock_rsh(void*, int32_t, void*, void*, void*) { ++M.rsh_calls; }
 static void* mock_ofu(void*) { return nullptr; }
 static void mock_afu(void*, void*, void*) {}
 static int32_t mock_match_tier(uint8_t, int32_t, void*, int32_t, int32_t) { return 0; }
@@ -298,18 +299,15 @@ static int32_t mock_attach_link(void*, void*, int32_t, int32_t, int32_t, int32_t
 }
 static void* mock_udc(void*) { return reinterpret_cast<void*>(1); }
 static void* mock_ctx_dt(void*) { return M.dt_ok ? M.dt_buf : nullptr; }
-static void* mock_snap(void*) { return M.snapshot; }
-static int32_t mock_remhit(void*, int32_t s) {
-    return (s >= 0 && s < 256) ? M.remhit_set[s] : 0;
-}
 static void mock_detach(void*, void*) { ++M.detach_calls; }
 static void mock_free(void*, void*) { ++M.free_calls; }
 static void mock_set_base(void*, int32_t, int32_t, int32_t) { ++M.set_base_calls; }
-static void mock_bcast(void*, void*, int32_t, int32_t, int32_t, void*, int32_t) { ++M.bcast_calls; }
-static void* mock_isc_row(void*, int32_t) { return M.isc_row_ret; }
+static void mock_bcast(void*, void*, int32_t stat, int32_t, int32_t, void* row, int32_t) {
+    if (M.bcast_calls < 8) { M.bcast_stats[M.bcast_calls] = stat; M.bcast_rows[M.bcast_calls] = row; }
+    ++M.bcast_calls;
+}
 static int32_t mock_stat_token(void*) { return M.stat_token_ret; }
 static void* mock_unit_statlist(void*) { return M.unit_statlist_ret; }
-static void* mock_mirror_clear(void*) { ++M.mirror_clear_calls; return nullptr; }
 static void mock_stp(void*, void*, int32_t* x, int32_t* y) {
     *x = M.path_x_val; *y = M.path_y_val;
 }
@@ -429,6 +427,13 @@ static void reset_all() {
     g_script_n = 0;
 }
 
+/* The calc function table is laid out inline: a function and its argument count per entry. */
+struct CalcEnt { void (*fn)(void); int64_t arity; };
+static CalcEnt g_calc_table[9];
+static int32_t calc_fn2(uint8_t bank, int32_t a0, int32_t a1, int32_t a2, void*) {
+    return bank * 1000 + a0 * 10 + a1 + a2 * 100;
+}
+
 #define FN(name, fn) b.set_fn(name, reinterpret_cast<void(*)(void)>(fn))
 
 static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& core) {
@@ -442,6 +447,14 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     b.set_field("game.field.unit.data", o::U_DATA);
     b.set_field("game.field.unit.path", o::U_PATH);
     b.set_field("game.field.unit.flags", o::U_FLAGS);
+    b.set_field("game.field.unit.flags2", o::U_FLAGS2);
+    b.set_field("game.field.unit.seed", o::U_SEED);
+    b.set_field("game.field.state_set.bits", o::SS_BITS);
+    b.set_field("game.field.unit_statlist.first_list", o::UL_FIRST);
+    b.set_field("game.field.statlist.state", o::SLN_STATE);
+    b.set_field("game.field.statlist.source_id", o::SLN_ID);
+    b.set_field("game.field.statlist.source_class", o::SLN_CLS);
+    b.set_field("game.field.statlist.next", o::SLN_NEXT);
     b.set_field("game.field.unit.mode", o::U_MODE);
     b.set_field("game.field.unit.owner_kind", o::U_OKIND);
     b.set_field("game.field.unit.owner_id", o::U_OID);
@@ -469,6 +482,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     b.set_field("game.field.data_tables.state_count", o::DT_SCOUNT);
     b.set_field("game.field.data_tables.remhit_states", o::DT_REMHIT);
     b.set_field("game.field.data_tables.itemstatcost_count", o::DT_ISC);
+    b.set_field("game.field.data_tables.itemstatcost_rows", o::DT_ISCROWS);
     b.set_field("game.field.missile_record.damage_flags", o::MR_DF);
     b.set_field("game.field.missile_record.damage_flags2", o::MR_DF2);
     b.set_field("game.field.missile_record.owner_follow_up", o::MR_OFU);
@@ -516,8 +530,6 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     b.set_field("game.field.event.state", o::EV_S);
     b.set_field("game.field.event.source_id", o::EV_SI);
     b.set_field("game.field.event.source_class", o::EV_SC);
-    b.set_field("game.field.statlist.source_id", o::SL_SI);
-    b.set_field("game.field.statlist.source_class", o::SL_SC);
 
     /* constants */
     b.set_const("game.const.unit_kind_player", K::PLAYER);
@@ -586,7 +598,12 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     b.set_const("game.const.monumod_aura_enchanted", K::MONUMOD_AE);
     b.set_const("game.const.stat_change_kind", K::SC_KIND);
     b.set_const("game.const.stat_change_mode", K::SC_MODE);
-    b.set_const("game.const.stats_fixed_point", 0);
+    b.set_const("game.const.calc_function_last_id", 8);
+    b.set_const("game.const.itemstatcost_row_size", o::ISC_ROW_SIZE);
+    b.set_const("game.const.stats_fixed_point_low_first", 2);
+    b.set_const("game.const.stats_fixed_point_low_count", 2);
+    b.set_const("game.const.stats_fixed_point_high_first", 6);
+    b.set_const("game.const.stats_fixed_point_high_count", 1);
 
     /* functions */
     FN("game.fn.get_monstats_record", mock_get_ms);
@@ -609,7 +626,6 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.set_unit_state_synced", mock_set_state_synced);
     FN("game.fn.schedule_unit_event", mock_sched);
     FN("game.fn.cancel_event", mock_cancel_event);
-    FN("game.fn.unit_rng_next", mock_rng);
     FN("game.fn.statlist_find_by_state", mock_sl_find_state);
     FN("game.fn.statlist_find_by_flag", mock_sl_find_flag);
     FN("game.fn.statlist_create", mock_sl_create);
@@ -644,8 +660,6 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.find_collision_target", mock_fct);
     FN("game.fn.missile_set_target", mock_mst);
     FN("game.fn.missile_mark_hit", mock_mmh);
-    FN("game.fn.statlist_find_by_state_and_source", mock_sl_find_src);
-    FN("game.fn.statlist_set_source", mock_sl_set_src);
     FN("game.fn.client_complete_landing", mock_ccl);
     FN("game.fn.client_missile_context", mock_cmc);
     FN("game.fn.create_client_missile", mock_ccm);
@@ -658,16 +672,12 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.attach_missile_link", mock_attach_link);
     FN("game.fn.unit_data_context", mock_udc);
     FN("game.fn.context_data_tables", mock_ctx_dt);
-    FN("game.fn.unit_state_snapshot", mock_snap);
-    FN("game.fn.remhit_contains", mock_remhit);
     FN("game.fn.statlist_detach", mock_detach);
     FN("game.fn.statlist_free", mock_free);
     FN("game.fn.set_unit_base_stat", mock_set_base);
     FN("game.fn.broadcast_stat_change", mock_bcast);
-    FN("game.fn.itemstatcost_row", mock_isc_row);
     FN("game.fn.stat_update_token", mock_stat_token);
     FN("game.fn.unit_statlist", mock_unit_statlist);
-    FN("game.fn.mirror_result_clear", mock_mirror_clear);
     FN("game.fn.server_skill_target_point", mock_stp);
     FN("game.fn.unit_distance_to", mock_udist);
     /* originals */
@@ -702,6 +712,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     core.log_info = core_log;
     core.strings_lookup = core_lookup;
     b.set_var("core.combat", &core);
+    b.set_var("game.var.calc_function_table", g_calc_table);
 
     ol_cr_register_combat(e.get(), b.get());
 }
@@ -716,6 +727,8 @@ struct FU {
     FU& bank(uint8_t b) { W<uint8_t>(buf, o::U_BANK, b); return *this; }
     FU& data() { W<void*>(buf, o::U_DATA, md); return *this; }
     FU& flags(uint32_t f) { W<uint32_t>(buf, o::U_FLAGS, f); return *this; }
+    FU& flags2(uint32_t f) { W<uint32_t>(buf, o::U_FLAGS2, f); return *this; }
+    FU& seed(uint64_t v) { W<uint64_t>(buf, o::U_SEED, v); return *this; }
     FU& mode(int32_t m) { W<int32_t>(buf, o::U_MODE, m); return *this; }
     FU& path(void* p) { W<void*>(buf, o::U_PATH, p); return *this; }
     FU& ikey(void* k) { W<void*>(buf, o::U_IKEY, k); return *this; }
@@ -790,6 +803,24 @@ static void test_1074_all() {
     FU s6; s6.kind(K::MONSTER).cls(0).data().tflags(K::F_CHAMP | K::F_UNIQUE);
     g_script[10] = {ScriptExpr::PARAM, 0, 3, {}, 0}; g_script_n = 32;
     CR_CHECK_EQ(fn(0, s6.ptr(), nullptr, 10), 2);
+
+    /* V-1074-8: a calc table entry is {function, argument count} at a 16-byte stride; an argument count of -1 takes any */
+    reset_all();
+    g_calc_table[2] = {reinterpret_cast<void (*)(void)>(calc_fn2), 2};
+    g_calc_table[3] = {reinterpret_cast<void (*)(void)>(calc_fn2), -1};
+    g_calc_table[4] = {nullptr, 0};
+    FU s8; s8.kind(K::MONSTER).cls(0).data();
+    g_script[10] = {ScriptExpr::FUNC, 0, 2, {3, 4}, 2}; g_script_n = 32;
+    CR_CHECK_EQ(fn(7, s8.ptr(), nullptr, 10), 7 * 1000 + 3 * 10 + 4);
+    g_script[10] = {ScriptExpr::FUNC, 0, 2, {3, 4, 5}, 3};
+    CR_CHECK_EQ(fn(7, s8.ptr(), nullptr, 10), 0);
+    g_script[10] = {ScriptExpr::FUNC, 0, 3, {3, 4, 5}, 3};
+    CR_CHECK_EQ(fn(7, s8.ptr(), nullptr, 10), 7 * 1000 + 3 * 10 + 4 + 500);
+    g_script[10] = {ScriptExpr::FUNC, 0, 4, {1, 2}, 2};
+    CR_CHECK_EQ(fn(7, s8.ptr(), nullptr, 10), 0);
+    g_script[10] = {ScriptExpr::FUNC, 0, 9, {1, 2}, 2};
+    CR_CHECK_EQ(fn(7, s8.ptr(), nullptr, 10), 0);
+    g_calc_table[2] = {}; g_calc_table[3] = {};
 
     /* V-1074-7: table missing -> 0 */
     g_mp_valid = false;
@@ -898,9 +929,12 @@ static void test_1027_all() {
     int dummy_key = 7;
     FU src; src.kind(K::MONSTER).id(9).ikey(&dummy_key);
     M.has_state_id = K::STATE_SHARED_STASH; M.has_state_val = true;
-    uint8_t out_buf[64]{};
+    uint8_t out_buf[64];
+    std::memset(out_buf, 0xFF, sizeof(out_buf));
     void* r = fn(nullptr, out_buf, nullptr, nullptr, 0, src.ptr());
     CR_CHECK(r == out_buf);
+    for (int i = 0; i < 16; ++i) CR_CHECK_EQ(out_buf[i], 0);
+    CR_CHECK_EQ(out_buf[16], 0xFF);
     CR_CHECK(ol::cr::stash::is_tab_body(9));
     CR_CHECK(ol::cr::stash::is_detached(&dummy_key));
     CR_CHECK_EQ(M.orig_calls, 0);
@@ -949,25 +983,36 @@ static void test_1131_all() {
     auto fn = EXP<int64_t(void*,void*,int32_t,int32_t)>(1131);
     CR_CHECK(fn != nullptr);
 
-    /* V-1131-1: caster(100,100) target(160,180) -> d=max(60,80)+min(60,80)/2=80+30=110>100 -> abort */
+    /* V-1131-1: caster (100,100), target (160,180): 80 + 60/2 = 110 > 100 -> abort, original not called */
     reset_all();
     uint8_t game[64]{}; M.game_ptr = game;
     FU cas; cas.kind(K::PLAYER);
-    M.path_x_val = 160; M.path_y_val = 180; // target point
-    /* We need unit_position_xy for caster to return (100,100) */
-    /* The mock returns M.path_x_val for both. We need separate values. */
-    /* Let me work around: target point uses server_skill_target_point which uses mock_stp. */
-    /* Then caster position uses unit_position_xy. Both return (M.path_x_val, M.path_y_val). */
-    /* So we need mock_stp to return target and mock_unit_pos to return caster pos. */
-    /* Current mock_stp and mock_unit_pos both use M.path_x_val, M.path_y_val. */
-    /* This is a problem. Let me fix by using separate state variables. */
-    /* For now, let me skip this test and come back to fix the mock. */
-    // This test requires separate position mocks - will be fixed below.
+    M.unit_x = 100; M.unit_y = 100;
+    M.path_x_val = 160; M.path_y_val = 180;
+    CR_CHECK_EQ(fn(game, cas.ptr(), 1, 1), 0);
+    CR_CHECK_EQ(M.orig_calls, 0);
+    CR_CHECK_EQ(M.unit_pos_calls, 1);
+    CR_CHECK(R<uint32_t>(cas.ptr(), o::U_FLAGS) & static_cast<uint32_t>(K::SKILL_ABORT));
 
-    /* V-1131-2: d <= 100 -> original called */
-    /* V-1131-3: target(0,50) -> abort */
-    // Deferred to fix mock infrastructure
-    CR_CHECK(true); // placeholder
+    /* V-1131-2: target (130,100): distance 30 -> original called */
+    reset_all();
+    M.game_ptr = game;
+    FU cas2; cas2.kind(K::PLAYER);
+    M.unit_x = 100; M.unit_y = 100;
+    M.path_x_val = 130; M.path_y_val = 100;
+    fn(game, cas2.ptr(), 1, 1);
+    CR_CHECK_EQ(M.orig_calls, 1);
+    CR_CHECK(!(R<uint32_t>(cas2.ptr(), o::U_FLAGS) & static_cast<uint32_t>(K::SKILL_ABORT)));
+
+    /* V-1131-3: target x 0 -> abort without reading the caster position */
+    reset_all();
+    M.game_ptr = game;
+    FU cas3; cas3.kind(K::PLAYER);
+    M.path_x_val = 0; M.path_y_val = 50;
+    fn(game, cas3.ptr(), 1, 1);
+    CR_CHECK_EQ(M.orig_calls, 0);
+    CR_CHECK_EQ(M.unit_pos_calls, 0);
+    CR_CHECK(R<uint32_t>(cas3.ptr(), o::U_FLAGS) & static_cast<uint32_t>(K::SKILL_ABORT));
 }
 
 static void test_1095_all() {
@@ -1267,35 +1312,135 @@ static void test_1153_all() {
     auto fn = EXP<void(void*)>(1153);
     CR_CHECK(fn != nullptr);
 
-    /* V-1153-1: remhit {3,9,34}; active {3,34,35}; list on state 3 */
+    /* V-1153-1: the unit's state bitset is ANDed with the RemHit bitset: remhit {3,9,34}, active {3,34,35} */
     reset_all();
     M.dt_ok = true;
-    W<int32_t>(M.dt_buf, o::DT_SCOUNT, 40);
-    uint8_t remhit_marker = 1;
-    W<void*>(M.dt_buf, o::DT_REMHIT, &remhit_marker);
-    M.remhit_set[3] = 1; M.remhit_set[9] = 1; M.remhit_set[34] = 1;
-    M.snapshot[3] = 1; M.snapshot[34] = 1; M.snapshot[35] = 1;
-    FU u; u.kind(K::PLAYER).sset(reinterpret_cast<void*>(0x1));
+    W<uint64_t>(M.dt_buf, o::DT_SCOUNT, 40);
+    W<void*>(M.dt_buf, o::DT_REMHIT, M.remhit_bits);
+    M.remhit_bits[0] |= 1u << 3;  M.remhit_bits[0] |= 1u << 9;  M.remhit_bits[1] |= 1u << 2;
+    uint8_t state_set[256]{};
+    uint32_t active[2] = {1u << 3, (1u << 2) | (1u << 3)};
+    std::memcpy(state_set + o::SS_BITS, active, sizeof(active));
+    FU u; u.kind(K::PLAYER).sset(state_set);
     uint8_t fake_list[64]{};
     M.sl_find_state_ret = fake_list;
     fn(u.ptr());
-    /* state 3: in snapshot and remhit -> detach+free+clear */
-    /* state 9: in remhit but not snapshot -> skip */
-    /* state 34: in both -> detach+free+clear */
-    /* state 35: in snapshot but not remhit -> skip */
+    /* state 3 and 34 are in both; 9 is only in remhit and 35 only on the unit */
     CR_CHECK_EQ(M.detach_calls, 2);
     CR_CHECK_EQ(M.free_calls, 2);
-    CR_CHECK(M.state_set_calls >= 2);
+    CR_CHECK_EQ(M.state_set_calls, 2);
+    CR_CHECK_EQ(M.state_set_last_st, 34);
+    CR_CHECK_EQ(M.state_set_last_v, 0);
 
-    /* V-1153-2: state_count > max_state_count -> no change */
+    /* V-1153-2: the count is 64 bits wide; any count over max_state_count -> no change */
     reset_all();
     M.dt_ok = true;
-    W<int32_t>(M.dt_buf, o::DT_SCOUNT, 300);
-    uint8_t rh2 = 1;
-    W<void*>(M.dt_buf, o::DT_REMHIT, &rh2);
-    FU u2; u2.kind(K::PLAYER).sset(reinterpret_cast<void*>(0x1));
+    W<uint64_t>(M.dt_buf, o::DT_SCOUNT, 300);
+    W<void*>(M.dt_buf, o::DT_REMHIT, M.remhit_bits);
+    FU u2; u2.kind(K::PLAYER).sset(state_set);
     fn(u2.ptr());
     CR_CHECK_EQ(M.detach_calls, 0);
+    reset_all();
+    M.dt_ok = true;
+    W<uint64_t>(M.dt_buf, o::DT_SCOUNT, 0x100000000ull + 8);
+    W<void*>(M.dt_buf, o::DT_REMHIT, M.remhit_bits);
+    M.remhit_bits[0] = 0xFFFFFFFFu;
+    FU u3; u3.kind(K::PLAYER).sset(state_set);
+    fn(u3.ptr());
+    CR_CHECK_EQ(M.state_set_calls, 0);
+}
+
+/* The owner of a missile is found only when the second flags dword says it has one. */
+static void test_1086_owner_flag() {
+    auto fn = EXP<int64_t(void*,void*,void*,void*)>(1086);
+    CR_CHECK(fn != nullptr);
+    for (int via_flags2 = 0; via_flags2 < 2; ++via_flags2) {
+        reset_all();
+        uint8_t game[64]{}; M.game_ptr = game;
+        M.mr_ok = true;
+        FU owner; owner.kind(K::PLAYER);
+        M.found_unit = owner.ptr();
+        FU missile; missile.kind(K::MISSILE).cls(3).data();
+        if (via_flags2) missile.flags2(static_cast<uint32_t>(K::HAS_OWNER));
+        else missile.flags(static_cast<uint32_t>(K::HAS_OWNER));
+        uint8_t damage[64]{};
+        CR_CHECK_EQ(fn(game, missile.ptr(), nullptr, damage), 1);
+        CR_CHECK_EQ(M.rsh_calls, via_flags2);
+    }
+}
+
+/* The unit's seed steps as low * multiplier + high; the new low word is the roll. */
+static void test_1086_seed_step() {
+    auto fn = EXP<int64_t(void*,void*,void*,void*)>(1086);
+    reset_all();
+    uint8_t game[64]{}; M.game_ptr = game;
+    M.mr_ok = true;
+    W<int32_t>(M.mr_buf, o::MR_BC, 9);
+    M.eval_mc_ret = 100;
+    FU missile; missile.kind(K::MISSILE).cls(3).data().seed((0x7ull << 32) | 20u);
+    W<uint32_t>(missile.md, o::MD2_F2, static_cast<uint32_t>(K::MF_BEN));
+    uint8_t damage[64]{};
+    fn(game, missile.ptr(), nullptr, damage);
+    const uint64_t stepped = 20ull * static_cast<uint64_t>(K::SEED_M) + 7ull;
+    CR_CHECK_EQ(R<uint64_t>(missile.ptr(), o::U_SEED), stepped);
+}
+
+/* A threat bonus needs the boss's own list: state, source id and source class all match. */
+static void test_1129_threat_list() {
+    auto fn = EXP<int64_t(void*,void*,int64_t,int64_t)>(1129);
+    CR_CHECK(fn != nullptr);
+    reset_all();
+    uint8_t game[64]{}; M.game_ptr = game;
+    M.ms_ok = true;
+    W<int32_t>(M.ms_buf, o::MS_TRANGE, 100);
+    M.sl_get_stat_map[K::S_THREAT] = 50;
+    M.unit_x = 10; M.unit_y = 20;
+    FU boss; boss.kind(K::MONSTER).id(500).cls(7);
+    FU target; target.kind(K::PLAYER);
+    uint8_t other[64]{}, mine[64]{};
+    W<int32_t>(other, o::SLN_STATE, static_cast<int32_t>(K::STATE_PE_THREAT));
+    W<uint32_t>(other, o::SLN_ID, 500); W<int32_t>(other, o::SLN_CLS, 8);
+    W<void*>(other, o::SLN_NEXT, mine);
+    W<int32_t>(mine, o::SLN_STATE, static_cast<int32_t>(K::STATE_PE_THREAT));
+    W<uint32_t>(mine, o::SLN_ID, 500); W<int32_t>(mine, o::SLN_CLS, 7);
+    uint8_t unit_lists[64]{};
+    M.unit_statlist_ret = unit_lists;
+    W<void*>(unit_lists, o::UL_FIRST, other);
+    CR_CHECK(fn(boss.ptr(), target.ptr(), 0, 0) > M.orig_ret);
+    CR_CHECK_EQ(M.unit_pos_calls, 1);
+
+    W<int32_t>(mine, o::SLN_CLS, 9);
+    M.unit_pos_calls = 0;
+    CR_CHECK_EQ(fn(boss.ptr(), target.ptr(), 0, 0), M.orig_ret);
+    CR_CHECK_EQ(M.unit_pos_calls, 0);
+}
+
+/* A stat marked as fixed point is stored shifted by 8; the stat's row comes from an array behind a pointer. */
+static void test_1078_stat_rows() {
+    auto fn = EXP<void(void*, void*)>(1078);
+    CR_CHECK(fn != nullptr);
+    reset_all();
+    uint8_t game[64]{}; M.game_ptr = game;
+    M.dt_ok = true;
+    W<uint64_t>(M.dt_buf, o::DT_ISC, 8);
+    W<void*>(M.dt_buf, o::DT_ISCROWS, M.isc_rows);
+    M.unit_statlist_ret = M.isc_rows;
+    FU monster; monster.kind(K::MONSTER).cls(0).data().bank(0);
+    M.ms_ok = true; W<int32_t>(M.ms_buf, o::MS_MPL, 1);
+    g_mp_rows[1].bound_stat[0] = 2;   g_mp_rows[1].bound_stat_formula[0] = 10;
+    g_mp_rows[1].bound_stat[1] = 4;   g_mp_rows[1].bound_stat_formula[1] = 10;
+    g_mp_rows[1].bound_stat[2] = 8;   g_mp_rows[1].bound_stat_formula[2] = 10;
+    g_mp_rows[1].bound_stat[3] = -1;  g_mp_rows[1].bound_stat_formula[3] = 10;
+    g_mp_rows[1].bound_stat[4] = 6;   g_mp_rows[1].bound_stat_formula[4] = 10;
+    FU owner; owner.kind(K::PLAYER);
+    fn(owner.ptr(), monster.ptr());
+    CR_CHECK_EQ(M.set_base_calls, 3);
+    CR_CHECK_EQ(M.bcast_calls, 3);
+    const int32_t expected[3] = {2, 4, 6};
+    for (int i = 0; i < 3; ++i) {
+        CR_CHECK_EQ(M.bcast_stats[i], expected[i]);
+        CR_CHECK(M.bcast_rows[i] == M.isc_rows + expected[i] * o::ISC_ROW_SIZE);
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════════ */
@@ -1324,6 +1469,10 @@ int main() {
     test_1090_all();
     test_1091_basic();
     test_1153_all();
+    test_1086_owner_flag();
+    test_1086_seed_step();
+    test_1129_threat_list();
+    test_1078_stat_rows();
 
     std::printf("combat: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,
