@@ -67,6 +67,8 @@ public:
     // fail the attach: OL_OK. OL_ERR_INTERNAL only when the host itself cannot
     // run (the attach entry then rolls the session back).
     virtual int32_t loadAll() noexcept = 0;
+    // The attach entry is about to return: the session leaves OL_PHASE_ATTACH.
+    virtual void attachEnded() noexcept {}
     // Reverse load order; for each owner: cancel its queued tasks, remove its
     // hooks (waiting for in-flight calls), call its unload export. Idempotent.
     virtual void unloadAll() noexcept = 0;

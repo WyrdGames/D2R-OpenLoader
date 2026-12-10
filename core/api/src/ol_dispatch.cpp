@@ -410,6 +410,10 @@ ol_result OL_CALL Api_runCommand(ol_plugin self, const char* line, char* outputB
 OlSession::OlSession() : leases_(events_) {
 	BuildTable();
 	events_.SetIdleHook([this] { SweepDetached(); });
+	// The idle hook above sweeps once the firing is over; this only keeps a running sweep from missing it.
+	events_.SetDrainedHook([this] { sweepAgain_.store(true); });
+	commandCalls_.OnClosedIdle([this] { NotifyDrained(); });
+	leases_.SetDrainedHook([this] { NotifyDrained(); });
 	OlSession* expected = nullptr;
 	g_activeSession.compare_exchange_strong(expected, this);
 }
@@ -511,8 +515,8 @@ ol_result OlSession::RegisterCommand(ol_plugin self, const ol_command_desc* desc
 		const std::string name(desc->name);
 		std::lock_guard lock(mutex_);
 		// Under the lock the insert happens under, so a close cannot fall between the two.
-		if (closed_.count(self.value) != 0) {
-			return OL_ERR_STALE_HANDLE;
+		if (closed_.count(self.value) != 0 || commandCalls_.Closed(self.value)) {
+			return Fail(self, OL_ERR_STALE_HANDLE, OL_SERVICE_CORE, "plugin is unloading");
 		}
 		for (const auto& cmd : commands_) {
 			if (cmd.name == name) {
@@ -570,6 +574,8 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 			if (it == commands_.end()) return Fail(self, OL_ERR_NOT_FOUND, OL_SERVICE_CORE, "command not found");
 			found = *it;
 		}
+		const PluginCallGate::Call call(commandCalls_, found.owner.value);
+		if (!call) return Fail(self, OL_ERR_NOT_FOUND, OL_SERVICE_CORE, "command not found");
 
 		std::string captured;
 		ol_console_output sink {};
@@ -607,6 +613,7 @@ void OlSession::ClosePlugin(ol_plugin self) {
 		}
 		events_.Close(self);
 		leases_.Close(self);
+		if (onClosePlugin) onClosePlugin(self);
 		// Barrier: a postTask or startWorker call that read "open" before the close holds the gate shared until its
 		// hook returns; new ones see the close. Nothing is held across the barrier.
 		std::unique_lock barrier(workGate_);
@@ -624,6 +631,7 @@ bool OlSession::IsClosed(ol_plugin self) const {
 
 void OlSession::DetachPlugin(ol_plugin self) {
 	ClosePlugin(self);
+	commandCalls_.Close(self.value);
 	events_.DetachPlugin(self);
 	try {
 		std::lock_guard lock(mutex_);
@@ -642,21 +650,33 @@ void OlSession::DropPluginRemnants(ol_plugin self) {
 }
 
 bool OlSession::TryFinishPlugin(ol_plugin self) {
-	if (!events_.TryRemovePlugin(self)) return false;
+	if (!events_.TryRemovePlugin(self) || !commandCalls_.Idle(self.value)) return false;
+	if (onPluginIdle && !onPluginIdle(self)) return false;
 	if (!leases_.TryRemovePlugin(self)) return false;
 	DropPluginRemnants(self);
 	return true;
 }
 
+void OlSession::NotifyDrained() {
+	sweepAgain_.store(true);
+	SweepDetached();
+}
+
 void OlSession::SweepDetached() {
-	if (!hasDetached_.load()) return;
-	// The withdrawals a finished plugin fires end a firing on this thread, which comes back here; another thread that
-	// finishes a firing meanwhile has nothing to add. Neither waits for the sweep that is running.
-	if (sweeping_.exchange(true)) return;
-	struct Done {
-		std::atomic<bool>& flag;
-		~Done() { flag.store(false); }
-	} done {sweeping_};
+	// One sweeper at a time, and nobody waits for it: it goes round again for whatever drained meanwhile. The
+	// withdrawals it fires end a firing on this thread, which comes back here and returns at once.
+	while (hasDetached_.load()) {
+		if (sweeping_.exchange(true)) return;
+		do {
+			sweepAgain_.store(false);
+			SweepOnce();
+		} while (sweepAgain_.load() && hasDetached_.load());
+		sweeping_.store(false);
+		if (!sweepAgain_.load()) return;
+	}
+}
+
+void OlSession::SweepOnce() noexcept {
 	std::vector<uint64_t> plugins;
 	try {
 		std::lock_guard lock(mutex_);
@@ -706,21 +726,29 @@ bool OlSession::DrainDetached(uint32_t timeoutMs) {
 	}
 	for (const uint64_t value : left) {
 		// Out of time: revoke what the plugin still holds instead of waiting for it.
-		(void)leases_.RemovePlugin(ol_plugin {value}, 0);
+		(void)leases_.Withdraw(ol_plugin {value}, 0);
+		leases_.Forget(ol_plugin {value});
 		DropPluginRemnants(ol_plugin {value});
 	}
 	return left.empty();
 }
 
-void OlSession::RemovePlugin(ol_plugin self) {
+bool OlSession::QuiescePlugin(ol_plugin self, uint32_t leaseTimeoutMs) {
+	commandCalls_.Close(self.value);
+	// Subscriptions go before the withdrawal, so the plugin does not see its own SERVICE_WITHDRAWN events.
+	events_.RemovePlugin(self);
+	commandCalls_.Drain(self.value);
+	const bool released = leases_.Withdraw(self, leaseTimeoutMs) == OL_OK;
+	std::lock_guard lock(mutex_);
+	if (!released) retained_.insert(self.value);
+	return retained_.count(self.value) == 0;
+}
+
+void OlSession::RemovePlugin(ol_plugin self, uint32_t leaseTimeoutMs) {
 	// Close first: from here no registration of this plugin can start, and any that was already past its early check
 	// has either landed (and is swept below) or is refused at its insert.
 	ClosePlugin(self);
-	// Subscriptions go first (waiting out in-flight callbacks), so the departing plugin does not
-	// see its own SERVICE_WITHDRAWN events; then its services are withdrawn and leases drained.
-	events_.RemovePlugin(self);
-	// OL_ERR_BUSY here means leases were revoked at the drain timeout; the plugin leaves anyway.
-	(void)leases_.RemovePlugin(self);
+	if (QuiescePlugin(self, leaseTimeoutMs)) leases_.Forget(self);
 	DropPluginRemnants(self);
 	// Whatever DetachPlugin left pending for this plugin is finished now.
 	try {
