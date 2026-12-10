@@ -416,26 +416,70 @@ static int32_t initialize_game() {
 
 /* ── Export: D2RCore_InitializeNgxD3D12 (ordinal 2041) ───────────────── */
 
-using NgxInitFn = int32_t (*)(void*, void*, void*, void*, int32_t);
+/* The game's NGX wrapper takes four pointers and the NGX version flags and returns an NVSDK NGX result: 1 is success and
+   a code whose top twelve bits are 0xBAD is a failure (what NVSDK_NGX_FAILED() tests). The export has the wrapper's own
+   body: no original is bound, because the game entry is the call into this export. */
+using NgxPrepareFn = int32_t (*)(void* b, void* c, void* d, int32_t flags);
+using NgxInitPlainFn = int32_t (*)(void* a, void* b, void* c, int32_t flags);
+using NgxInitExtFn = int32_t (*)(void* a, void* b, void* c, int32_t flags, void* project);
 
-/* NVSDK_NGX_FAILED() tests (result & 0xFFF00000) == 0xBAD00000; the plain Fail code is the base of that range. */
-static constexpr int32_t kNvsdkResultFail = static_cast<int32_t>(0xBAD00000u);
+static constexpr int32_t kNvsdkResultOk = 1;
+static constexpr int32_t kNvsdkResultNotInitialized = static_cast<int32_t>(0xBAD00007u);
+static constexpr int32_t kNvsdkResultOutOfDate = static_cast<int32_t>(0xBAD0000Cu);
 
-/* The game's wrapper returns an NVSDK result: 1 is success and 0xBAD000xx a failure; the caller reads it as that. */
-static int32_t initialize_ngx_d3d12(void* a, void* b, void* c, void* params, int32_t flags) {
+/* The 40-byte block the extended initialiser takes: the caller's block, with the pointer at +0x10 replaced by one to a
+   zero 16-bit value. The caller's block is zeros when it passes none. */
+struct NgxProjectBlock {
+    unsigned char bytes[0x28];
+};
+
+static int32_t initialize_ngx_d3d12(void* a, void* b, void* c, void* d, int32_t flags) {
     try {
-        auto* original = g_state.bindings
-            ? reinterpret_cast<NgxInitFn>(ol_cr_bindings_get_fn(
-                  g_state.bindings, "game.fn.orig_InitializeNgxD3D12"))
-            : nullptr;
-        if (!original) {
-            log_msg("InitializeNgxD3D12: the game's NGX initialiser is not bound");
-            return kNvsdkResultFail;
+        if (!g_state.bindings) {
+            log_msg("InitializeNgxD3D12: no bindings");
+            return kNvsdkResultNotInitialized;
         }
-        return original(a, b, c, params, flags);
+        auto* prepare = reinterpret_cast<NgxPrepareFn>(
+            ol_cr_bindings_get_fn(g_state.bindings, "game.fn.ngx_init_prepare"));
+        void* const* plain_var = static_cast<void* const*>(
+            ol_cr_bindings_get_var(g_state.bindings, "game.var.ngx_init"));
+        void* const* ext_var = static_cast<void* const*>(
+            ol_cr_bindings_get_var(g_state.bindings, "game.var.ngx_init_ext"));
+        if (!prepare || !plain_var || !ext_var) {
+            log_msg("InitializeNgxD3D12: the game's NGX routines are not bound");
+            return kNvsdkResultNotInitialized;
+        }
+
+        /* Loads the NGX runtime and fills the game's pointers; its result is returned as it is unless it is success. */
+        const int32_t prepared = prepare(b, c, d, flags);
+        if (prepared != kNvsdkResultOk) return prepared;
+
+        if (void* ext = *ext_var) {
+            NgxProjectBlock project{};
+            if (d) std::memcpy(project.bytes, d, sizeof project.bytes);
+            uint16_t zero = 0;
+            void* zero_ptr = &zero;
+            std::memcpy(project.bytes + 0x10, &zero_ptr, sizeof zero_ptr);
+            return reinterpret_cast<NgxInitExtFn>(ext)(a, b, c, flags, &project);
+        }
+
+        /* The plain initialiser has no way to take a project: the game refuses a block that names one. */
+        if (d) {
+            void* name = nullptr;
+            uint32_t count = 0;
+            std::memcpy(&name, d, sizeof name);
+            std::memcpy(&count, static_cast<const unsigned char*>(d) + 8, sizeof count);
+            if (name && count > 0) return kNvsdkResultOutOfDate;
+        }
+        void* plain = *plain_var;
+        if (!plain) {
+            log_msg("InitializeNgxD3D12: the game's NGX initialiser pointer is not set");
+            return kNvsdkResultNotInitialized;
+        }
+        return reinterpret_cast<NgxInitPlainFn>(plain)(a, b, c, flags);
     } catch (...) {
         log_msg("InitializeNgxD3D12: unhandled exception");
-        return kNvsdkResultFail;
+        return kNvsdkResultNotInitialized;
     }
 }
 
