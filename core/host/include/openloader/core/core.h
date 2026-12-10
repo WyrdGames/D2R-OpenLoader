@@ -114,11 +114,8 @@ struct CoreOptions {
 	uintptr_t              gameImageBase = 0;
 	// True during active gameplay; runtime faults then take the fatal path.
 	std::function<bool()> isInGameplay;
-	// Fatal path for a gameplay fault. Defaults to WriteLocalCrashDump into
-	// crashDumpDirectory, then ending the process. Nothing is ever sent anywhere.
+	// Gameplay-fault fatal path; the default writes a local dump to the per-user crash folder, then ends the process.
 	std::function<void()> fatalFault;
-	// Where the default fatal path writes its local dump; the current directory when empty.
-	std::filesystem::path crashDumpDirectory;
 };
 
 // Where a plugin directory is read and what its plugins see. [LH-07]

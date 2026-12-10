@@ -25,7 +25,7 @@ add_library(ol_core STATIC
 )
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE tomlplusplus_headers bcrypt dbghelp)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE tomlplusplus_headers bcrypt dbghelp shell32 ole32)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)
@@ -38,7 +38,7 @@ add_executable(ol_core_unit_tests tests/unit_tests.cpp tests/test_support.cpp)
 target_link_libraries(ol_core_unit_tests PRIVATE ol_core)
 target_compile_options(ol_core_unit_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_unit COMMAND ol_core_unit_tests)
-set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 60)
+set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 180)
 
 # Open API v1 fixture plugins: open_fixture.cpp built once per scenario.
 set(OL_OPEN_FIXTURES "")

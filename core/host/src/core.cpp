@@ -844,7 +844,7 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 			if (options_.fatalFault) {
 				options_.fatalFault();
 			} else {
-				EndProcessWithLocalCrashDump(options_.crashDumpDirectory);
+				EndProcessWithLocalCrashDump();
 			}
 			return;
 		}

@@ -69,7 +69,6 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	options.router           = &router_;
 	options.faultPolicy      = [this](std::string_view id) { return settings_.FaultPolicyFor(id); };
 	options.gameImageBase    = attach.moduleBase;
-	options.crashDumpDirectory = settings_.crashDirectory;
 	options.isInGameplay     = [] {
 		const runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
 		return services != nullptr && services->lifecycle.InActiveGame();

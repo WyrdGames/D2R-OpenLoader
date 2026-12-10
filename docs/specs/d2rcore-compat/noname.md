@@ -993,10 +993,13 @@ runtime fault:
 
 - **Outside active gameplay** (no game between the host's game-create and game-destroy callbacks) the plugin is
   stopped and marked failed, and the game carries on.
-- **During active gameplay** the process ends. The host first writes a **local** minidump to its crash
-  directory (`crashes` beside `OpenLoader.toml` unless the host overrides it), then terminates the process
-  directly. It never starts an error-reporting or fail-fast path and never sends anything off the machine, so
-  the game cannot save a half-mutated state and the session's unsaved progress is lost.
+- **During active gameplay** the process ends. The host first writes a **local** minidump to a fixed per-user
+  folder (`%LOCALAPPDATA%\OpenLoader\crashdumps`), never one named by a config file or plugin directory. A UNC
+  path, a device path, a relative path or a drive that is not a fixed drive is refused: no dump, and the process
+  still ends. The dump is written by a helper thread, never the faulting one, and waited for at most 5 seconds;
+  the host then terminates the process directly, whether the dump succeeded, failed or timed out. It never starts
+  an error-reporting or fail-fast path and never sends anything off the machine, so the game cannot save a
+  half-mutated state and the session's unsaved progress is lost.
 
 ## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1208, 1210, 1342, 1344)
 
@@ -1594,4 +1597,4 @@ fields are unbound.
 - No killer and no monster data: level and the three killer fields are −1; the other fields are unchanged.
 - A unit that is not a monster, a null game, a null event, or a null dying unit: the game's routine still runs with the same arguments; no event is sent.
 - Dispatch function unbound: only the game's routine runs, with no log line. Layout fields or the monster-kind constant unbound: the game's routine runs, no event even for a unit whose kind reads 0, one ERROR line naming the first missing name however many deaths follow. The game's routine unbound: one ERROR line, nothing else runs. No fatal error in any case.
-- Host side (runtime unit test `monster_death_fault`): a listener that faults while no game is active quiesces its plugin and the game carries on, other plugins' listeners still run, and the fatal path is not taken. The same fault between game-create and game-destroy takes the fatal path and logs `A plugin faulted during gameplay; writing a local crash dump and ending the process.` The core unit test writes a local dump into a temporary directory and checks the file exists and is not empty.
+- Host side (runtime unit test `monster_death_fault`): a listener that faults while no game is active quiesces its plugin and the game carries on, other plugins' listeners still run, and the fatal path is not taken. The same fault between game-create and game-destroy takes the fatal path and logs `A plugin faulted during gameplay; writing a local crash dump and ending the process.` The core unit tests write a real local dump into a temporary directory and check the file exists and is not empty; refuse UNC, device, relative and non-fixed-drive folders without calling the dump writer; and check that a folder that cannot be created, a writer that fails and a writer that hangs past the timeout each still end the process once, with the dump written off the calling thread.

@@ -8,6 +8,11 @@
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -481,17 +486,172 @@ void TestApiTable() {
 
 }
 
-// The local dump is written to disk and nothing else; ending the process is left to the caller.
-void TestLocalCrashDump() {
+// Counters for the injected dump pieces.
+int           g_writeCalls = 0;
+int           g_endCalls   = 0;
+unsigned long g_writerThread = 0;
+std::atomic<bool> g_releaseWriter {false};
+unsigned      g_driveType = kDriveTypeFixed;
+
+bool CountingWriter(void*) {
+	++g_writeCalls;
+	return true;
+}
+
+bool FailingWriter(void*) {
+	++g_writeCalls;
+	return false;
+}
+
+bool ThreadRecordingWriter(void*) {
+	g_writerThread = GetCurrentThreadId();
+	return true;
+}
+
+// Blocks until released, then reports failure so the late file is removed.
+bool HangingWriter(void*) {
+	++g_writeCalls;
+	while (!g_releaseWriter.load()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return false;
+}
+
+void CountEnd() {
+	++g_endCalls;
+}
+
+unsigned ProbedDriveType(const wchar_t*) {
+	return g_driveType;
+}
+
+void ResetDumpCounters() {
+	g_writeCalls    = 0;
+	g_endCalls      = 0;
+	g_writerThread  = 0;
+	g_releaseWriter = false;
+	g_driveType     = kDriveTypeFixed;
+}
+
+CrashDumpOptions TestDumpOptions(const std::filesystem::path& directory, DumpWriter writer) {
+	CrashDumpOptions options;
+	options.directory  = directory;
+	options.timeout    = std::chrono::milliseconds(2000);
+	options.driveType  = &ProbedDriveType;
+	options.writeDump  = writer;
+	options.endProcess = &CountEnd;
+	return options;
+}
+
+std::filesystem::path FreshDumpDirectory() {
 	const auto dir = std::filesystem::temp_directory_path() / L"ol_crash_dump_test";
 	std::error_code ignored;
 	std::filesystem::remove_all(dir, ignored);
-	const auto file = WriteLocalCrashDump(dir / L"nested");
+	return dir;
+}
+
+// The real dump is written to disk, and nothing else; ending the process is left to the caller.
+void TestLocalCrashDump() {
+	const auto dir = FreshDumpDirectory();
+	CrashDumpOptions options;
+	options.directory = dir / L"nested";
+	options.timeout   = std::chrono::minutes(1);
+	const auto file   = WriteLocalCrashDump(options);
 	CHECK(!file.empty());
 	CHECK(file.parent_path() == dir / L"nested");
 	CHECK(file.extension() == L".dmp");
 	CHECK(std::filesystem::exists(file));
 	CHECK(std::filesystem::file_size(file) > 0);
+	std::error_code ignored;
+	std::filesystem::remove_all(dir, ignored);
+}
+
+// The folder is a fixed local per-user one; nothing a config or plugin directory can name.
+void TestCrashDumpDirectory() {
+	const auto folder = DefaultCrashDumpDirectory();
+	CHECK(!folder.empty());
+	CHECK(folder.filename() == L"crashdumps");
+	CHECK(folder.parent_path().filename() == L"OpenLoader");
+	CHECK(IsLocalDumpDirectory(folder));
+}
+
+// UNC, device, relative and non-fixed drives are refused: no dump is attempted and the process still ends.
+void TestCrashDumpRefusesRemote() {
+	for (const wchar_t* path : {L"\\\\server\\share\\dumps", L"//server/share/dumps", L"\\\\?\\UNC\\server\\share\\dumps",
+	                            L"\\\\?\\C:\\dumps", L"\\\\.\\C:\\dumps", L"dumps", L"C:dumps", L"\\dumps"}) {
+		CHECK(!IsLocalDumpDirectory(path));
+		ResetDumpCounters();
+		CHECK(WriteLocalCrashDump(TestDumpOptions(path, &CountingWriter)).empty());
+		CHECK_EQ(g_writeCalls, 0);
+	}
+	for (const unsigned type : {0u, 1u, 2u, 4u, 5u, 6u}) {
+		ResetDumpCounters();
+		g_driveType = type;
+		const auto dir = FreshDumpDirectory();
+		CHECK(!IsLocalDumpDirectory(dir, &ProbedDriveType));
+		EndProcessWithLocalCrashDump(TestDumpOptions(dir, &CountingWriter));
+		CHECK_EQ(g_writeCalls, 0);
+		CHECK_EQ(g_endCalls, 1);
+		CHECK(!std::filesystem::exists(dir));
+	}
+	ResetDumpCounters();
+	CHECK(IsLocalDumpDirectory(FreshDumpDirectory(), &ProbedDriveType));
+}
+
+// A folder that cannot be created, or a writer that fails, still ends the process and leaves no file.
+void TestCrashDumpUnwritableStillExits() {
+	const auto dir = FreshDumpDirectory();
+	std::error_code ignored;
+	std::filesystem::create_directories(dir, ignored);
+	const auto blocker = dir / L"not_a_folder";
+	{
+		std::ofstream out(blocker, std::ios::binary);
+		out << "x";
+	}
+	ResetDumpCounters();
+	EndProcessWithLocalCrashDump(TestDumpOptions(blocker / L"under", &CountingWriter));
+	CHECK_EQ(g_writeCalls, 0);
+	CHECK_EQ(g_endCalls, 1);
+
+	ResetDumpCounters();
+	const auto failing = dir / L"failing";
+	CHECK(WriteLocalCrashDump(TestDumpOptions(failing, &FailingWriter)).empty());
+	CHECK_EQ(g_writeCalls, 1);
+	CHECK(std::filesystem::is_empty(failing));
+	ResetDumpCounters();
+	EndProcessWithLocalCrashDump(TestDumpOptions(failing, &FailingWriter));
+	CHECK_EQ(g_endCalls, 1);
+	std::filesystem::remove_all(dir, ignored);
+}
+
+// The dump never runs on the faulting thread, and a normal dump ends the process once.
+void TestCrashDumpRunsOnHelperThread() {
+	const auto dir = FreshDumpDirectory();
+	ResetDumpCounters();
+	EndProcessWithLocalCrashDump(TestDumpOptions(dir, &ThreadRecordingWriter));
+	CHECK(g_writerThread != 0);
+	CHECK(g_writerThread != GetCurrentThreadId());
+	CHECK_EQ(g_endCalls, 1);
+	std::error_code ignored;
+	std::filesystem::remove_all(dir, ignored);
+}
+
+// A dump that never finishes costs only the timeout: the process still ends.
+void TestCrashDumpTimeoutStillExits() {
+	const auto dir = FreshDumpDirectory();
+	ResetDumpCounters();
+	CrashDumpOptions options = TestDumpOptions(dir, &HangingWriter);
+	options.timeout          = std::chrono::milliseconds(150);
+	const auto started       = std::chrono::steady_clock::now();
+	EndProcessWithLocalCrashDump(options);
+	const auto elapsed = std::chrono::steady_clock::now() - started;
+	CHECK_EQ(g_endCalls, 1);
+	CHECK_EQ(g_writeCalls, 1);
+	CHECK(elapsed >= std::chrono::milliseconds(140));
+	CHECK(elapsed < std::chrono::milliseconds(1500));
+	g_releaseWriter = true;
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	std::error_code ignored;
 	std::filesystem::remove_all(dir, ignored);
 }
 
@@ -509,6 +669,11 @@ int main() {
 	TestEnumerationJoinAndOrder();
 	TestApiTable();
 	TestLocalCrashDump();
+	TestCrashDumpDirectory();
+	TestCrashDumpRefusesRemote();
+	TestCrashDumpUnwritableStillExits();
+	TestCrashDumpRunsOnHelperThread();
+	TestCrashDumpTimeoutStillExits();
 	std::puts("ol_core unit tests passed");
 	return 0;
 }

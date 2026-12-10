@@ -39,7 +39,6 @@ FaultPolicy HostSettings::FaultPolicyFor(std::string_view pluginId) const {
 HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesystem::path& baseDirectory) {
 	HostSettings settings;
 	settings.dataDirectory = baseDirectory / L"data";
-	settings.crashDirectory = baseDirectory / L"crashes";
 
 	// Reads one typed key; a wrong type is a warning and keeps the default.
 	const auto note = [&](std::string_view key, ConfigStatus status) {
