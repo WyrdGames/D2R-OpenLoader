@@ -9,6 +9,7 @@
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
+#include "stash_state.hpp"
 
 #include <csetjmp>
 #include <cstddef>
@@ -1032,7 +1033,13 @@ static void test_V15_13() {
     CR_CHECK(args_are(F_BIN, {u(&c), 0x18300, u(&d)}));
 
     auto fn_108 = exports.find_by_ordinal<void*(void*, void*)>(108);
+    int detached_handle = 0;
+    ol::cr::stash::note_tab_body(4242);
+    ol::cr::stash::detach_entity(&detached_handle);
     CR_CHECK(fn_108 && fn_108(&d, &a) == &d);
+    // V250: game creation (108) runs the stash-tab reset: bodies and detached entities are cleared.
+    CR_CHECK(!ol::cr::stash::is_tab_body(4242));
+    CR_CHECK(!ol::cr::stash::is_detached(&detached_handle));
     CR_CHECK(args_are(F_TASK, {u(&d), u(&a)}));
 
     auto fn_159 = exports.find_by_ordinal<uint32_t(void*)>(159);
