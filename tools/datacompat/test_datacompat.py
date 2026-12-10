@@ -164,6 +164,14 @@ class CompareTests(unittest.TestCase):
         self.assertNotIn("[[data]]", out)
         self.assertIn("resolve the REVIEW items", err)
 
+    def test_dropped_duplicate_column_is_not_a_reorder(self):
+        old, new = base_tree(self), base_tree(self)
+        old.put("data/global/excel/runes.txt", excel_txt(["Name", "Rune1", "Name"], []))
+        new.put("data/global/excel/runes.txt", excel_txt(["Rune1", "Name"], []))
+        code, out, _ = run(old, new)
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("removed ['Name']", out)
+
     def test_reordered_columns_are_content_only(self):
         old, new = base_tree(self), base_tree(self)
         new.put("data/global/excel/runes.txt", excel_txt(["Rune1", "Name", "T1Code1"], [["r01", "a", "dmg"]]))
@@ -236,10 +244,14 @@ class FingerprintVerifyTests(unittest.TestCase):
         self.assertEqual(fp["build"], 1000)
         self.assertEqual(fp["tables"]["data/global/excel/runes.txt"], {"columns": ["Name", "Rune1", "T1Code1"]})
         self.assertEqual(fp["tables"]["data/global/excel/runes.bin"], {"record_size": 232})
-        self.assertEqual(fp["tables"]["data/global/excel/itemscode.bin"], {"record_size": 0})
+        self.assertEqual(fp["tables"]["data/global/excel/itemscode.bin"], {"layout": "irregular"})
         self.assertEqual(fp["headers"]["sprite"], [dc.header_value("sprite", sprite())])
         self.assertEqual(sorted(fp["headers"]), ["granny", "particles", "sprite"])
         self.assertEqual(list(fp["files"]), ["data/hd/env/a.cloth"])
+        self.assertEqual(sorted(fp["json"]), ["data/hd/layout/a.json", "data/local/lng/strings/ui.json"])
+        self.assertTrue(fp["json"]["data/hd/layout/a.json"].startswith("keys:"))
+        self.assertEqual(fp["magic"], {"data/hd/same.bin": b"unch".hex()})
+        self.assertNotIn("data/global/dataversionbuild.txt", str(fp))
 
     def test_same_data_is_compatible(self):
         tree = fp_tree(self)
@@ -251,7 +263,9 @@ class FingerprintVerifyTests(unittest.TestCase):
         schema, new = self.schema_of(fp_tree(self)), fp_tree(self, build="1100")
         new.put("data/global/excel/runes.txt", excel_txt(["Rune1", "Name", "T1Code1"], [["r02", "b", "x"]]))
         new.put("data/global/excel/runes.bin", excel_bin(5, 232))
-        new.put("data/global/excel/itemscode.bin", b"\x07\x06\x00")
+        new.put("data/global/excel/itemscode.bin", b"\x07\x06\x00\x08\xee\x01")
+        new.put("data/hd/layout/a.json", json.dumps({"dependencies": {"textures": [{"path": "y"}, {"path": "z"}]}}))
+        new.put("data/hd/same.bin", b"unchanged, longer")
         new.put("data/hd/global/ui/a.sprite", sprite(width=9, tail=b"\1" * 32))
         new.put("data/hd/char/b.model", granny(body=b"\3" * 40))
         code, out, _ = self.verify(schema, new, "--policy-entry")
@@ -293,17 +307,68 @@ class FingerprintVerifyTests(unittest.TestCase):
         schema = self.schema_of(fp_tree(self))
         code, out, _ = self.verify(schema, fp_tree(self).put("data/global/excel/itemscode.bin", excel_bin(2, 8)))
         self.assertEqual(code, dc.EXIT_REVIEW, out)
-        self.assertIn("old: no record layout", out)
+        self.assertIn("old: size is not count * record size; new: record size 8", out)
 
-    def test_added_files_and_uncovered_families_do_not_block(self):
+    def test_irregular_tables_need_review_unless_code_tables_keep_their_layout(self):
+        base = fp_tree(self).put("data/global/excel/odd.bin", struct.pack("<I", 2) + b"\0" * 5)
+        schema = self.schema_of(base)
+        new = fp_tree(self).put("data/global/excel/odd.bin", struct.pack("<I", 2) + b"\0" * 7)
+        code, out, _ = self.verify(schema, new)
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("odd.bin: old: size is not count * record size; new: size is not count * record size", out)
+        self.assertNotIn("itemscode", out)
+
+        new = fp_tree(self).put("data/global/excel/odd.bin", struct.pack("<I", 2) + b"\0" * 5)
+        new.put("data/global/excel/itemscode.bin", b"\x07\x05")
+        code, out, _ = self.verify(schema, new)
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("itemscode.bin: old: size is not count * record size; new: too short", out)
+
+    def test_json_key_schema_and_unknown_magic_changes_need_review(self):
+        schema = self.schema_of(fp_tree(self).put("data/hd/broken.json", b"{not json"))
+        cases = (("data/hd/layout/a.json", json.dumps({"dependencies": {"meshes": []}}), "key schema differs"),
+                 ("data/local/lng/strings/ui.json", json.dumps([{"id": 1, "Key": "a"}]), "key schema differs"),
+                 ("data/hd/broken.json", b"{still not json", "key schema differs"),
+                 ("data/hd/same.bin", b"CHANGED", "magic differs from the schema"))
+        for rel, data, detail in cases:
+            with self.subTest(rel=rel):
+                new = fp_tree(self).put("data/hd/broken.json", b"{not json").put(rel, data)
+                code, out, _ = self.verify(schema, new)
+                self.assertEqual(code, dc.EXIT_REVIEW, out)
+                self.assertIn(detail, out)
+        new = fp_tree(self).put("data/hd/broken.json", b"{not json")
+        self.assertEqual(self.verify(schema, new)[0], dc.EXIT_COMPATIBLE)
+        (new.root / "data/hd/broken.json").unlink()
+        code, out, _ = self.verify(schema, new)
+        self.assertEqual(code, dc.EXIT_REVIEW)
+        self.assertIn("REVIEW removed      data/hd/broken.json", out)
+
+    def test_dropped_duplicate_column_needs_review(self):
+        schema = self.schema_of(fp_tree(self).put("data/global/excel/dup.txt", excel_txt(["A", "B", "A"], [])))
+        code, out, _ = self.verify(schema, fp_tree(self).put("data/global/excel/dup.txt", excel_txt(["B", "A"], [])))
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("columns added [] removed ['A']", out)
+
+    def test_added_files_of_covered_families_do_not_block(self):
         schema = self.schema_of(fp_tree(self))
         new = fp_tree(self).put("data/global/excel/newtable.txt", excel_txt(["A"], []))
-        new.put("data/hd/env/b.cloth", b"\1" * 16)
-        new.put("data/hd/a.texture", b"TEXTURE!" + b"\0" * 8)
+        new.put("data/hd/env/b.cloth", b"\1" * 16).put("data/hd/new.json", "{}").put("data/hd/new.bin", b"x")
         code, out, _ = self.verify(schema, new)
         self.assertEqual(code, dc.EXIT_COMPATIBLE, out)
-        self.assertIn("added 2", out)
-        self.assertIn("not covered by the schema, not checked: texture 1 files", out)
+        self.assertIn("added 4", out)
+
+    def test_families_the_schema_does_not_cover_need_review(self):
+        schema = self.schema_of(fp_tree(self))
+        for rel, family in (("data/hd/a.texture", "texture"), ("data/hd/a.flac", "other:flac")):
+            with self.subTest(rel=rel):
+                code, out, _ = self.verify(schema, fp_tree(self).put(rel, b"TEXTURE!" + b"\0" * 8))
+                self.assertEqual(code, dc.EXIT_REVIEW, out)
+                self.assertIn("REVIEW %-12s (1 files): the schema has no files of this family" % family, out)
+
+    def test_fingerprint_names_header_families_it_has_no_files_of(self):
+        code, out, _ = call("fingerprint", fp_tree(self).root, "-o", Tree(self).root / "s.toml")
+        self.assertEqual(code, dc.EXIT_COMPATIBLE)
+        self.assertIn("note: no files of lod-desc, texture", out)
 
     def test_json_report(self):
         schema, new = self.schema_of(fp_tree(self)), fp_tree(self)
@@ -317,7 +382,7 @@ class FingerprintVerifyTests(unittest.TestCase):
     def test_toml_strings_round_trip(self):
         cols = ['quo"te', "back\\slash", "caf\xe9", "del\x7f", "tab\tin"]
         fp = {"schema": 1, "build": None, "build_key": "ab", "tables": {"data/global/excel/x.txt": {"columns": cols}},
-              "headers": {}, "files": {}}
+              "headers": {}, "files": {}, "json": {}, "magic": {}}
         self.assertEqual(dc.load_schema(dc.schema_toml(fp))["tables"]["data/global/excel/x.txt"]["columns"], cols)
 
     def test_bad_schemas_are_input_errors(self):
@@ -326,6 +391,15 @@ class FingerprintVerifyTests(unittest.TestCase):
         bad = {"version": good.replace("schema = 1", "schema = 2"),
                "unknown key": good + "\nextra = 1\n",
                "table key": good.replace("record_size = 232", "rows = 232"),
+               "record size zero": good.replace("record_size = 232", "record_size = 0"),
+               "record size negative": good.replace("record_size = 232", "record_size = -4"),
+               "record size bool": good.replace("record_size = 232", "record_size = true"),
+               "record size text": good.replace("record_size = 232", 'record_size = "232"'),
+               "layout": good.replace('layout = "irregular"', 'layout = "code"'),
+               "columns not strings": good.replace('columns = ["Name"', 'columns = [1, "Name"'),
+               "columns not a list": good.replace('columns = ["Name", "Rune1", "T1Code1"]', 'columns = "Name"'),
+               "json path": good.replace("[json]", '[json]\n"data/hd/a.sprite" = "keys:00"'),
+               "magic path": good.replace("[magic]", '[magic]\n"data/hd/a.json" = "00"'),
                "syntax": good + "\n[tables\n",
                "no tables": "schema = 1\n",
                "header family": good.replace("[headers]", '[headers]\n"cloth" = ["00"]'),

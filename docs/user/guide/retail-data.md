@@ -70,21 +70,29 @@ python3 tools/datacompat/datacompat.py verify --casclib <CascLib shared library>
     --schema schema.toml --policy-entry
 ```
 
-The fingerprint holds, for every Excel table, its `.txt` column names and its `.bin` record size (0 for a
-`.bin` with no row-count layout, such as compiled formula code), the list of tables, and the header fields
-of the format families in the table below: the set of values each family uses (sprite, particles, Granny,
-texture format stamps), or the value per file where the header is an offset table (cloth, LOD descriptor).
-It is derived from game data, so keep it next to the policy, never in this repository. Fingerprint a full
-install (`--casclib`) where you can: a family the schema has no files of is reported as not covered and is
-not checked.
+The fingerprint holds:
 
-`verify` grades the new data the way `compare` does:
+- for every Excel table, its `.txt` column names and its `.bin` record size, or why no record size can be
+  derived (`short`, `empty`, `irregular`);
+- for sprite, particles, Granny and texture files, the set of format-stamp header values the family uses;
+- for cloth and the LOD descriptor, whose headers are offset tables, the header of each file;
+- for every JSON file (`.json`, `.timelines`), a digest of its key schema;
+- for every other file, its first four bytes.
+
+The data build stamp and the `.txt` string tables are left out: `compare` grades their changes as content
+only. The schema is derived from game data, so keep it next to the policy, never in this repository.
+
+`verify` grades the new data the way `compare` does, and anything the schema does not cover needs review:
 
 | Result | Exit | Policy entry |
 |---|---|---|
-| Same columns (any order), record sizes and known headers; tables or files only added | 0, `compatible` | `status = "compatible"` |
+| Same columns (any order), record sizes, known headers, JSON key schemas and leading bytes; files only added to families the schema has | 0, `compatible` | `status = "compatible"` |
 | A `.bin` record size changed, or a header value the schema does not have | 1, `incompatible` | `status = "incompatible"` |
-| Columns added or removed, a table or per-file header file removed, a record size that can no longer be derived | 3, `review` | none: a person decides |
+| Columns added or removed; a file removed; a record size that cannot be derived in either build (only a formula-code `*code.bin` table may keep the same reason); a changed JSON key schema or leading bytes; files of a family or extension the schema has none of | 3, `review` | none: a person decides |
+
+Fingerprint a full install through `--casclib`. An extracted tree that holds only part of the data
+gives a schema that sends every family it lacks to review; `fingerprint` names the header families it
+found no files of.
 
 `verify` reads an install the way the game does, through CASC. Loose files under `Data/` outside the CASC
 storage folders are listed in a note and not read: the game uses them only when started with `-direct`.

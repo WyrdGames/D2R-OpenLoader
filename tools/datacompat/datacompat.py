@@ -86,7 +86,7 @@ class Entry:
 
 
 class TreeSource:
-    """Files under a directory, keyed by lower-case forward-slash path relative to it."""
+    """Game files (``data/``, ``locales/``) under a directory, keyed by lower-case forward-slash path."""
 
     def __init__(self, root: Path):
         self.root = root
@@ -94,7 +94,9 @@ class TreeSource:
         for dirpath, _dirs, files in os.walk(root):
             for name in files:
                 p = Path(dirpath) / name
-                self._paths[p.relative_to(root).as_posix().lower()] = p
+                key = p.relative_to(root).as_posix().lower()
+                if key.startswith(("data/", "locales/")):
+                    self._paths[key] = p
 
     def paths(self) -> list[str]:
         return list(self._paths)
@@ -229,9 +231,10 @@ def check_excel_txt(path: str, old: bytes, new: bytes) -> Finding:
 def check_columns(path: str, a: list[str], b: list[str]) -> Finding:
     if a == b:
         return Finding(path, "excel-txt", "info", "same %d columns" % len(a))
-    added, removed = [c for c in b if c not in a], [c for c in a if c not in b]
-    if not added and not removed:
+    ca, cb = Counter(a), Counter(b)
+    if ca == cb:
         return Finding(path, "excel-txt", "info", "columns reordered (read by name)")
+    added, removed = sorted((cb - ca).elements()), sorted((ca - cb).elements())
     return Finding(path, "excel-txt", "review", "columns added %s removed %s" % (added, removed))
 
 
@@ -244,21 +247,26 @@ def _bin_record(data: bytes) -> tuple[int, float] | None:
     return (count, (len(data) - 4) / count)
 
 
+LAYOUTS = {"short": "too short for a record count", "empty": "empty table",
+           "irregular": "size is not count * record size"}
+
+
 def record_size(data: bytes) -> tuple[int | None, str]:
-    """The BIN record size, or None and the reason it cannot be derived from the u32 row-count header."""
+    """The BIN record size, or None and why (a LAYOUTS key) it cannot be derived from the u32 row-count header."""
     rec = _bin_record(data)
     if rec is None:
-        return None, "too short for a record count"
+        return None, "short"
     if rec[0] == 0:
-        return None, "empty table"
+        return None, "empty"
     if rec[1] != int(rec[1]):
-        return None, "size is not count * record size"
+        return None, "irregular"
     return int(rec[1]), ""
 
 
 def check_record_size(path: str, a: tuple[int | None, str], b: tuple[int | None, str]) -> Finding:
     if a[0] is None or b[0] is None:
-        return Finding(path, "excel-bin", "review", "old: %s; new: %s" % (a[1] or "ok", b[1] or "ok"))
+        return Finding(path, "excel-bin", "review", "old: %s; new: %s"
+                       % (LAYOUTS.get(a[1], "record size %s" % a[0]), LAYOUTS.get(b[1], "record size %s" % b[0])))
     if a[0] != b[0]:
         return Finding(path, "excel-bin", "format", "record size %d -> %d" % (a[0], b[0]))
     return Finding(path, "excel-bin", "info", "record size %d" % a[0])
@@ -357,6 +365,14 @@ def classify(path: str):
     return None
 
 
+def family_of(path: str) -> str:
+    rule = classify(path)
+    if rule is not None:
+        return rule[0]
+    name = path.rsplit("/", 1)[-1]
+    return "other:" + (name.rsplit(".", 1)[-1] if "." in name else "(none)")
+
+
 # ── comparison ───────────────────────────────────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -407,10 +423,9 @@ def compare(old, new) -> Report:
     for path in changed:
         rule = classify(path)
         if rule is None:
-            ext = path.rsplit("/", 1)[-1].split(".", 1)[-1] if "." in path.rsplit("/", 1)[-1] else "(none)"
             ha, hb = old.read(path, 4), new.read(path, 4)
             grade = "info" if ha == hb else "review"
-            rep.findings.append(Finding(path, "other:" + ext, grade,
+            rep.findings.append(Finding(path, family_of(path), grade,
                                         "no format rule; magic %s" % ("same" if ha == hb else "differs")))
             continue
         family, check, whole = rule
@@ -422,31 +437,51 @@ def compare(old, new) -> Report:
 # ── schema fingerprint ───────────────────────────────────────────────────────────────────────────────────────
 
 SCHEMA_VERSION = 1
-TABLE_FAMILIES = ("excel-txt", "excel-bin")
+MAGIC_BYTES = 4
+# compare grades these info whatever changes, so verify does not need a baseline for them
+EXEMPT_FAMILIES = {"version-stamp", "strings"}
+# the compiled formula tables (itemscode.bin, ...) hold bytecode, not count * record-size rows
+CODE_TABLE_SUFFIX = "code.bin"
+
+
+def json_digest(data: bytes) -> str:
+    """A digest of a JSON file's key schema, or of its bytes when it does not parse."""
+    try:
+        keys = "\n".join(sorted(json_schema(_load_json(data))))
+    except ValueError:
+        return "raw:" + hashlib.sha256(data).hexdigest()[:32]
+    return "keys:" + hashlib.sha256(keys.encode("utf-8")).hexdigest()[:32]
+
+
+def _table_entry(data: bytes) -> dict:
+    size, layout = record_size(data)
+    return {"record_size": size} if size is not None else {"layout": layout}
 
 
 def fingerprint(src) -> dict:
     """The format facts of one build's data: what ``verify`` later checks another build against."""
-    tables: dict[str, dict] = {}
-    headers: dict[str, set[str]] = defaultdict(set)
-    files: dict[str, str] = {}
+    fp: dict = {"schema": SCHEMA_VERSION, "build": src.build(), "build_key": src.build_key(),
+                "tables": {}, "headers": defaultdict(set), "files": {}, "json": {}, "magic": {}}
     for path in sorted(src.paths()):
-        rule = classify(path)
-        family = rule[0] if rule else None
+        family = family_of(path)
+        if family in EXEMPT_FAMILIES:
+            continue
         if family == "excel-txt":
-            tables[path] = {"columns": _excel_columns(src.read(path))}
+            fp["tables"][path] = {"columns": _excel_columns(src.read(path))}
         elif family == "excel-bin":
-            tables[path] = {"record_size": record_size(src.read(path))[0] or 0}
+            fp["tables"][path] = _table_entry(src.read(path))
+        elif family in PER_FILE_HEADERS:
+            fp["files"][path] = header_value(family, src.read(path, HEADER_BYTES))
         elif family in HEADER_SPANS:
-            value = header_value(family, src.read(path, HEADER_BYTES))
-            if family in PER_FILE_HEADERS:
-                files[path] = value
-            else:
-                headers[family].add(value)
-    if not tables:
+            fp["headers"][family].add(header_value(family, src.read(path, HEADER_BYTES)))
+        elif family == "json":
+            fp["json"][path] = json_digest(src.read(path))
+        else:
+            fp["magic"][path] = src.read(path, MAGIC_BYTES).hex()
+    if not fp["tables"]:
         raise ValueError("no Excel tables (data/global/excel/) found to fingerprint")
-    return {"schema": SCHEMA_VERSION, "build": src.build(), "build_key": src.build_key(),
-            "tables": tables, "headers": {k: sorted(v) for k, v in headers.items()}, "files": files}
+    fp["headers"] = {k: sorted(v) for k, v in fp["headers"].items()}
+    return fp
 
 
 def _toml_str(s: str) -> str:
@@ -466,16 +501,35 @@ def schema_toml(fp: dict) -> str:
         out.append("build_key = %s" % _toml_str(fp["build_key"]))
     out += ["", "[headers]"]
     out += ["%s = %s" % (_toml_str(k), _toml_list(v)) for k, v in sorted(fp["headers"].items())]
-    out += ["", "[files]"]
-    out += ["%s = %s" % (_toml_str(k), _toml_str(v)) for k, v in sorted(fp["files"].items())]
+    for section in ("files", "json", "magic"):
+        out += ["", "[%s]" % section]
+        out += ["%s = %s" % (_toml_str(k), _toml_str(v)) for k, v in sorted(fp[section].items())]
     for path, t in sorted(fp["tables"].items()):
         out += ["", "[tables.%s]" % _toml_str(path)]
         if "columns" in t:
             out.append("columns = %s" % _toml_list(t["columns"]))
+        elif "record_size" in t:
+            out.append("record_size = %d" % t["record_size"])
         else:
-            out.append("record_size = %d  # 0: no count * record-size layout (empty, or compiled formula code)"
-                       % t["record_size"])
+            out.append("layout = %s  # %s" % (_toml_str(t["layout"]), LAYOUTS[t["layout"]]))
     return "\n".join(out) + "\n"
+
+
+def _is_str_list(v) -> bool:
+    return isinstance(v, list) and all(isinstance(i, str) for i in v)
+
+
+def _bad_table(path: str, t) -> bool:
+    if not isinstance(t, dict):
+        return True
+    if family_of(path) == "excel-txt":
+        return set(t) != {"columns"} or not _is_str_list(t["columns"])
+    if family_of(path) != "excel-bin":
+        return True
+    if set(t) == {"record_size"}:
+        v = t["record_size"]
+        return not isinstance(v, int) or isinstance(v, bool) or v <= 0
+    return set(t) != {"layout"} or t["layout"] not in LAYOUTS
 
 
 def load_schema(text: str) -> dict:
@@ -485,76 +539,82 @@ def load_schema(text: str) -> dict:
         raise ValueError("schema: %s" % e) from None
     if fp.get("schema") != SCHEMA_VERSION:
         raise ValueError("schema: schema must be %d" % SCHEMA_VERSION)
-    unknown = set(fp) - {"schema", "build", "build_key", "tables", "headers", "files"}
+    unknown = set(fp) - {"schema", "build", "build_key", "tables", "headers", "files", "json", "magic"}
     if unknown:
         raise ValueError("schema: unknown keys %s" % sorted(unknown))
-    fp.setdefault("headers", {})
-    fp.setdefault("files", {})
-    if not fp.get("tables"):
+    for section in ("headers", "files", "json", "magic"):
+        fp.setdefault(section, {})
+        if not isinstance(fp[section], dict):
+            raise ValueError("schema: %s must be a table" % section)
+    if not fp.get("tables") or not isinstance(fp["tables"], dict):
         raise ValueError("schema: no [tables.*] entries")
     for path, t in fp["tables"].items():
-        want, key = ("excel-txt", "columns") if path.endswith(".txt") else ("excel-bin", "record_size")
-        rule = classify(path)
-        if rule is None or rule[0] != want or set(t) != {key}:
+        if _bad_table(path, t):
             raise ValueError("schema: bad table entry %s" % path)
-    for family in fp["headers"]:
-        if family not in HEADER_SPANS or family in PER_FILE_HEADERS:
+    for family, values in fp["headers"].items():
+        if family not in HEADER_SPANS or family in PER_FILE_HEADERS or not _is_str_list(values):
             raise ValueError("schema: [headers] has no family %s" % family)
-    for path in fp["files"]:
-        if (classify(path) or ("",))[0] not in PER_FILE_HEADERS:
-            raise ValueError("schema: [files] entry %s is not a per-file header" % path)
+    belongs = {"files": lambda p: family_of(p) in PER_FILE_HEADERS,
+               "json": lambda p: family_of(p) == "json",
+               "magic": lambda p: family_of(p).startswith("other:")}
+    for section, check in belongs.items():
+        for path, value in fp[section].items():
+            if not check(path) or not isinstance(value, str):
+                raise ValueError("schema: [%s] entry %s does not belong there" % (section, path))
     return fp
 
 
+def _verify_file(fp: dict, path: str, family: str, src) -> Finding:
+    if family == "excel-txt":
+        return check_columns(path, fp["tables"][path]["columns"], _excel_columns(src.read(path)))
+    if family == "excel-bin":
+        base = fp["tables"][path]
+        base_size = (base.get("record_size"), base.get("layout", ""))
+        size = record_size(src.read(path))
+        if base_size[0] is None and base_size == size and path.endswith(CODE_TABLE_SUFFIX):
+            return Finding(path, family, "info", "formula code table (%s)" % LAYOUTS[size[1]])
+        return check_record_size(path, base_size, size)
+    if family in PER_FILE_HEADERS:
+        same = header_value(family, src.read(path, HEADER_BYTES)) == fp["files"][path]
+        return Finding(path, family, "info" if same else "format",
+                       "same header" if same else "header differs from the schema")
+    if family == "json":
+        same = json_digest(src.read(path)) == fp["json"][path]
+        return Finding(path, family, "info" if same else "review",
+                       "same key schema" if same else "key schema differs from the schema")
+    same = src.read(path, MAGIC_BYTES).hex() == fp["magic"][path]
+    return Finding(path, family, "info" if same else "review",
+                   "no format rule; magic %s" % ("same" if same else "differs from the schema"))
+
+
 def verify(fp: dict, src) -> Report:
+    """Grade one build's data against a fingerprint: anything the schema does not cover needs review."""
     paths = set(src.paths())
     if not paths:
         raise ValueError("no game files found")
-    tables, headers, files = fp["tables"], fp["headers"], fp["files"]
-    rep = Report(fp.get("build"), src.build(), len(tables) + len(files), len(paths), 0, kind="verify")
-    present_tables, unchecked = set(), Counter()
-    file_families = {classify(p)[0] for p in files}
+    entries = set(fp["tables"]) | set(fp["files"]) | set(fp["json"]) | set(fp["magic"])
+    covered = {family_of(p) for p in entries} | set(fp["headers"])
+    rep = Report(fp.get("build"), src.build(), len(entries), len(paths), 0, kind="verify")
+    uncovered: Counter = Counter()
     for path in sorted(paths):
-        rule = classify(path)
-        family = rule[0] if rule else None
-        if family in TABLE_FAMILIES:
-            base = tables.get(path)
-            if base is None:
-                rep.added.append(path)
-                continue
-            present_tables.add(path)
-            if family == "excel-txt":
-                rep.findings.append(check_columns(path, base["columns"], _excel_columns(src.read(path))))
-                continue
-            size = record_size(src.read(path))
-            if base["record_size"] == 0 and size[0] is None:
-                rep.findings.append(Finding(path, "excel-bin", "info", "no record layout in either build"))
-            else:
-                base_size = (base["record_size"] or None, "" if base["record_size"] else "no record layout")
-                rep.findings.append(check_record_size(path, base_size, size))
-        elif family in PER_FILE_HEADERS:
-            if family not in file_families:
-                unchecked[family] += 1
-            elif path not in files:
-                rep.added.append(path)
-            elif header_value(family, src.read(path, HEADER_BYTES)) != files[path]:
-                rep.findings.append(Finding(path, family, "format", "header differs from the schema"))
-            else:
-                rep.findings.append(Finding(path, family, "info", "same header"))
-        elif family in HEADER_SPANS:
-            if family not in headers:
-                unchecked[family] += 1
-                continue
+        family = family_of(path)
+        if family in EXEMPT_FAMILIES:
+            continue
+        if family not in covered:
+            uncovered[family] += 1
+        elif family in fp["headers"]:
             value = header_value(family, src.read(path, HEADER_BYTES))
-            if value in headers[family]:
-                rep.findings.append(Finding(path, family, "info", "known header"))
-            else:
-                rep.findings.append(Finding(path, family, "format", "header %s is not in the schema" % value))
-    rep.removed = sorted((set(tables) - present_tables) | (set(files) - paths))
+            known = value in fp["headers"][family]
+            rep.findings.append(Finding(path, family, "info" if known else "format",
+                                        "known header" if known else "header %s is not in the schema" % value))
+        elif path not in entries:
+            rep.added.append(path)
+        else:
+            rep.findings.append(_verify_file(fp, path, family, src))
+    for family, n in sorted(uncovered.items()):
+        rep.findings.append(Finding("(%d files)" % n, family, "review", "the schema has no files of this family"))
+    rep.removed = sorted(entries - paths)
     rep.changed = sum(1 for f in rep.findings if f.grade != "info")
-    if unchecked:
-        rep.notes.append("not covered by the schema, not checked: %s"
-                         % ", ".join("%s %d files" % kv for kv in sorted(unchecked.items())))
     return rep
 
 
@@ -670,9 +730,12 @@ def main(argv: Iterable[str] | None = None) -> int:
             fp = fingerprint(_open(args.data, lib))
             fp["build"] = args.build or fp["build"]
             Path(args.output).write_text(schema_toml(fp), encoding="utf-8")
-            print("schema: %d tables, header families %s, %d per-file headers -> %s"
+            print("schema: %d tables, header families %s, %d per-file headers, %d JSON, %d other files -> %s"
                   % (len(fp["tables"]), ", ".join("%s %d" % (k, len(v)) for k, v in sorted(fp["headers"].items()))
-                     or "none", len(fp["files"]), args.output))
+                     or "none", len(fp["files"]), len(fp["json"]), len(fp["magic"]), args.output))
+            missing = sorted(set(HEADER_SPANS) - set(fp["headers"]) - {family_of(p) for p in fp["files"]})
+            if missing:
+                print("note: no files of %s: verify grades data that has them as review" % ", ".join(missing))
             note = loose_note(Path(args.data)) if lib is not None else None
             if note:
                 print("note: %s" % note)
