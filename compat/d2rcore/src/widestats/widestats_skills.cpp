@@ -552,9 +552,8 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
 /* 1340 */ static int32_t ReadWideEquippedRepairCost(void* priceCtx, void* u,
                                                     int16_t mode, int32_t arg,
                                                     void* cbCtx,
-                                                    void (*after)(void*, void*),
-                                                    int32_t (*cost)(void*, void*, int32_t, void*, int16_t, int32_t)) {
-    if (!u || !cost) return 0;
+                                                    void (*after)(void*, void*, void*)) {
+    if (!u) return 0;
     void* inv = fld<void*>(u, g_ws.f_unit_inventory);
     if (!inv) return 0;
     int32_t total = 0;
@@ -580,8 +579,9 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         }
         if (!needs && any_charge_missing(ilist)) needs = true;
         if (needs) {
-            total += cost(u, item, arg, cbCtx, mode, g_ws.c_RepairPriceKind);
-            if (after) after(priceCtx, item);
+            total += g_ws.fn_ItemRepairCost(u, item, arg, cbCtx, static_cast<int32_t>(mode),
+                                            g_ws.c_RepairPriceKind);
+            if (after) after(priceCtx, item, u);
         }
     }
     return total;

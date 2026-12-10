@@ -18,7 +18,7 @@ Exports: 28. Target directory: `compat/d2rcore/items/`.
 - **Input source.** `InputSource()` is Controller when `*game.var.root_ui` is non-null and `game.field.root_ui.input_source` equals `game.const.input_source_controller`; otherwise KeyboardMouse.
 - **Custom page record id.** D2RLoader reports the custom player page's grid to the game as grid record id `INT32_MIN` (−2147483648). Read as an unsigned 32-bit value this is `2147483648`.
 
-**Unbound fields.** No export reads or writes through an unbound field: it skips its added work, or calls only the original, and logs one error per export and binding. Start-up requires the fields `string_view.data`, `unique_record.carry_one_group` and `item_data.flags`.
+**Unbound fields.** No export reads or writes through an unbound field: it skips its added work, or calls only the original, and logs one error per export and binding. Start-up requires the bindings of §2.2 and the fields `string_view.data`, `unique_record.carry_one_group` and `item_data.flags`.
 
 ## 1. Export index
 
@@ -76,7 +76,9 @@ No errors are reported; any failed precondition leaves the original text.
 1. `rows = game.field.tables.item_stat_cost_count`, an unsigned 64-bit count. If `rows > 32768` (D2RLoader's own limit): report the fatal message `Cannot load ItemStatCost: the table exceeds 32,768 rows.` through the core's fatal-error path and terminate the process (`abort`).
 2. Collect, in ascending row order, every stat id whose `game.field.item_stat_cost.desc_func` byte is non-zero.
 3. Stable-sort the ids ascending by their `game.field.item_stat_cost.desc_priority`, a signed 16-bit value. Ties keep row order.
-4. The description order is a vector of 16-bit ids, `{data, size, capacity}`, embedded in the tables object at `game.field.tables.item_stat_desc_order`. Pass its address to `game.fn.stat_desc_order_resize(&list, count)`, which sizes it with the game's own storage, then copy the ids in order into `list.data`. The core never allocates or frees that storage. If the field or the resize is unbound, the list is left alone.
+4. The description order is a vector of 16-bit ids, `{data, size, capacity}`, embedded in the tables object at `game.field.tables.item_stat_desc_order`. Pass its address to `game.fn.stat_desc_order_resize(&list, count)`, which sizes it with the game's own storage, then copy the ids in order into `list.data`. The core never allocates or frees that storage.
+
+Start-up requires every binding these steps use. Should one still be unbound at run time, the export logs one error and leaves the list alone, without reading the tables.
 
 ## 3. Inventory grids, custom player page and belt
 
@@ -433,6 +435,7 @@ Vectors use the fakegame's own constant values; names below are the `game.const`
 | V3 | 1006 | as V1, setting off | same | `buf == "Test Blade"` |
 | V4 | 1223 | 5 rows; desc_func `[1,0,1,1,1]`; desc_priority `[5,9,2,5,-1]` | build | resize gets the embedded list's address and 4; data holds `[4,2,0,3]` |
 | V4b | 1223 | row 0: priority 1, function 1, next byte 0x40; row 1: function 0, next byte 0x7f; row 2: priority 2, function 1 | build | row 1 left out; order `[0,2]` |
+| V4c | 1223 | no rows | build | resize gets 0; no id is written |
 | V5 | 1223 | 32769 rows | build | fatal message; process aborts |
 | V6 | 1054 | charm on InventoryPage; policy PlayerPageOnly active; requirements 1 | call | 0 |
 | V7 | 1054 | charm on CustomPage; same policy | call | 1 |

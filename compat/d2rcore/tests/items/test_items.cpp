@@ -1952,6 +1952,44 @@ static void test_unbound_fields() {
     }
 }
 
+static void test_desc_order_unbound() {
+    for (const char* name : {"game.field.tables.item_stat_desc_order", "game.fn.stat_desc_order_resize",
+                             "game.field.tables.item_stat_cost_count", "game.field.tables.item_stat_cost_data",
+                             "game.const.item_stat_cost_row_size", "game.field.item_stat_cost.desc_func",
+                             "game.field.item_stat_cost.desc_priority"}) {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without(name, b);
+        FStatRow row{1, 1, 0, 0};
+        uint16_t kept[2] = {7, 8};
+        FTables tab{}; tab.isc_count = 1; tab.isc_data = &row;
+        tab.desc_order.data = kept; tab.desc_order.size = 2;
+        auto* build = t.find_by_ordinal<void(void*)>(1223);
+        build(&tab);
+        build(&tab);
+        CR_CHECK_EQ(ts.desc_order_resized, int64_t{-1});
+        CR_CHECK(tab.desc_order.data == kept);
+        CR_CHECK_EQ(tab.desc_order.size, uint64_t{2});
+        CR_CHECK_EQ(kept[0], 7);
+        CR_CHECK_EQ(kept[1], 8);
+        check_one_error_naming(name);
+    }
+}
+
+/* V4c: an empty table empties the list */
+static void test_desc_order_no_rows() {
+    ts.reset();
+    ts.desc_order_storage[0] = 7;
+    uint16_t old_ids[1] = {9};
+    FTables tab{}; tab.isc_count = 0; tab.isc_data = nullptr;
+    tab.desc_order.data = old_ids; tab.desc_order.size = 1;
+    EX<void(void*)>(1223)(&tab);
+    CR_CHECK_EQ(ts.desc_order_resized, int64_t{0});
+    CR_CHECK_EQ(tab.desc_order.size, uint64_t{0});
+    CR_CHECK_EQ(old_ids[0], 9);
+    CR_CHECK_EQ(ts.desc_order_storage[0], 7);
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -1996,7 +2034,9 @@ int main(int argc, char** argv) {
     test_chronicle_reward_layout();
     test_legend_prompt("Item ranges", false);
     test_legend_prompt("Show the item stat ranges", true);
+    test_desc_order_no_rows();
     test_tooltip_footer_flag_is_one_byte();
+    test_desc_order_unbound();
     test_unbound_layouts();
     test_unbound_fields();
 

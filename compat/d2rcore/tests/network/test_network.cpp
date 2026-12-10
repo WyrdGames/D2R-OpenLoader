@@ -39,10 +39,9 @@ static constexpr int64_t  CHAT_STYLE_NORMAL  = 10;
 static constexpr int64_t  CHAT_STYLE_NOTICE  = 11;
 static constexpr int64_t  CHAT_COLOR_PLAYER  = 20;
 static constexpr int64_t  CHAT_COLOR_NOTICE  = 21;
-static constexpr int64_t  CHAT_ENTRY_DEFAULTS= 99;
 static constexpr int64_t  CHAT_KEEP_FRAMES   = 1200;
 static constexpr int64_t  CHAT_TEXT_MAX       = 200;
-static constexpr int64_t  CHAT_LINE_MAX       = 200;
+static constexpr int64_t  CHAT_LINE_MAX       = 240;
 static constexpr int64_t  SENDER_MAX         = 15;
 static constexpr int64_t  TEXT_MAX            = 100;
 static constexpr int64_t  ALT_NAME_MAX       = 15;
@@ -143,17 +142,48 @@ struct FakeRosterRecord {
     char social_name[32];
 };
 
+/* The dirty flag is one byte; the bytes after it belong to other fields
+ * and must not change. */
 struct FakeChatData {
-    int32_t dirty;
+    uint8_t dirty;
+    uint8_t neighbour[7];
 };
 
+/* The game's string record: {data, size, capacity}. */
 struct FakeChatText {
-    int64_t length;
+    const char *data;
+    int64_t     length;
+    int64_t     capacity;
 };
 
+struct FakeInlineRecord {
+    int64_t  kind;
+    uint8_t *data;
+    int64_t  size;
+    int64_t  capacity;
+};
+
+struct FakeZeroRecord {
+    uint64_t a;
+    uint64_t b;
+};
+
+/* What the last chat push received, checked field by field. */
+struct PushShape {
+    int64_t text_size = -1;
+    int64_t text_capacity = 0;
+    bool    text_terminated = false;
+    int64_t channel = -1;
+    bool    extra_ok = false;
+    bool    zeros_ok = false;
+    int     flag = -1;
+};
+
+/* The game's string record: text pointer, length, capacity (bit 63 = not owned). */
 struct FakeChatFormat {
-    char    text[200];
-    int64_t length;
+    const char *text;
+    int64_t     length;
+    int64_t     capacity;
 };
 
 struct FakeChatArg {
@@ -161,9 +191,11 @@ struct FakeChatArg {
     bool     present;
 };
 
+/* Starts with the string record; owns is reached through its bound field. */
 struct FakeOwnedString {
     char   *data;
     int64_t size;
+    int64_t capacity;
     bool    owns;
 };
 
@@ -297,6 +329,7 @@ struct Mock {
     /* Game functions */
     int  orig_call_count = 0;
     int64_t orig_return = 0;
+    int64_t push_return = 1;   /* whatever the fake push leaves in RAX */
     std::vector<std::vector<uint8_t>> broadcasts;
     std::vector<std::pair<void *, std::vector<uint8_t>>> client_sends;
     std::vector<std::pair<int32_t, std::vector<uint8_t>>> raw_sends;
@@ -311,6 +344,7 @@ struct Mock {
     int push_chat_count = 0;
     std::string last_pushed_text;
     int64_t last_pushed_color = 0;
+    PushShape push_shape{};
 
     /* Stat receivers */
     struct StatSet { intptr_t stat; int64_t val; };
@@ -581,18 +615,32 @@ static void mock_orig_void_v4(void *, int32_t, int64_t, int64_t) {
     ++g_mock.orig_call_count;
 }
 
-/* PushChatEntry orig that tracks channelFlags and pushed text */
+/* PushChatEntry orig that checks every argument's shape and records the text */
 static int64_t g_orig_push_channelFlags = -1;
-static int64_t mock_orig_pushchat_full(void *, const void *text, int64_t color,
-    int64_t cf, int64_t, int64_t, int64_t, int64_t, int64_t, uint8_t) {
+static bool zero16(const FakeZeroRecord *z) { return z && z->a == 0 && z->b == 0; }
+static int64_t mock_orig_pushchat_full(void *, const FakeChatText *text,
+    int64_t color, int64_t cf, FakeInlineRecord *extra, FakeZeroRecord *z0,
+    FakeZeroRecord *z1, FakeZeroRecord *z2, FakeZeroRecord *z3, uint8_t flag) {
     g_orig_push_channelFlags = cf;
     ++g_mock.orig_call_count;
-    if (text) {
-        g_mock.last_pushed_text = static_cast<const char *>(text);
+    PushShape &sh = g_mock.push_shape;
+    sh.channel = cf;
+    sh.flag = flag;
+    sh.zeros_ok = zero16(z0) && zero16(z1) && zero16(z2) && zero16(z3) &&
+                  z0 != z1 && z1 != z2 && z2 != z3;
+    sh.extra_ok = extra && extra->kind == 4 && extra->data && extra->size == 0 &&
+                  extra->capacity == (INT64_MIN | 15);
+    if (extra && extra->data)
+        for (int i = 0; i < 16; ++i) sh.extra_ok = sh.extra_ok && extra->data[i] == 0;
+    if (text && text->data) {
+        sh.text_size = text->length;
+        sh.text_capacity = text->capacity;
+        sh.text_terminated = text->data[text->length] == '\0';
+        g_mock.last_pushed_text.assign(text->data, static_cast<size_t>(text->length));
         ++g_mock.push_chat_count;
         g_mock.last_pushed_color = color;
     }
-    return 1;
+    return g_mock.push_return;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -838,18 +886,10 @@ static void setup_bindings(ol::cr::Bindings &b) {
                 offsetof(FakeChatData, dirty));
     b.set_field("game.field.chat_text.length",
                 offsetof(FakeChatText, length));
-    b.set_field("game.field.chat_format.text",
-                offsetof(FakeChatFormat, text));
-    b.set_field("game.field.chat_format.length",
-                offsetof(FakeChatFormat, length));
     b.set_field("game.field.chat_arg.value",
                 offsetof(FakeChatArg, value));
     b.set_field("game.field.chat_arg.present",
                 offsetof(FakeChatArg, present));
-    b.set_field("game.field.owned_string.data",
-                offsetof(FakeOwnedString, data));
-    b.set_field("game.field.owned_string.size",
-                offsetof(FakeOwnedString, size));
     b.set_field("game.field.owned_string.owns",
                 offsetof(FakeOwnedString, owns));
     b.set_field("game.field.server_chat_packet.kind",
@@ -927,7 +967,6 @@ static void setup_bindings(ol::cr::Bindings &b) {
     b.set_const("game.const.color_escape_text", ESC_TEXT);
     b.set_const("game.const.chat_line_max", CHAT_LINE_MAX);
     b.set_const("game.const.chat_text_max", CHAT_TEXT_MAX);
-    b.set_const("game.const.chat_entry_defaults", CHAT_ENTRY_DEFAULTS);
     b.set_const("game.const.chat_keep_visible_frames", CHAT_KEEP_FRAMES);
     b.set_const("game.const.packet_server_error", OPCODE_SERVER_ERROR);
     b.set_const("game.const.server_error_packet_size", sizeof(FakeServerError));
@@ -1298,6 +1337,35 @@ static void V_1015_3() {
     expected += ESC_TEXT;
     expected += "hello";
     CR_CHECK(g_mock.last_pushed_text == expected);
+    /* Normal chat: a not-owned string record of chat_line_max capacity
+     * and the same extra records as PushChatText. */
+    CR_CHECK_EQ(g_mock.push_shape.text_size, static_cast<int64_t>(expected.size()));
+    CR_CHECK_EQ(g_mock.push_shape.text_capacity, INT64_MIN | CHAT_LINE_MAX);
+    CR_CHECK(g_mock.push_shape.text_terminated);
+    CR_CHECK_EQ(g_mock.push_shape.channel, int64_t{0});
+    CR_CHECK(g_mock.push_shape.extra_ok);
+    CR_CHECK(g_mock.push_shape.zeros_ok);
+    CR_CHECK_EQ(g_mock.push_shape.flag, 0);
+}
+
+/* The game's push returns nothing: a negative value left in RAX must not
+ * make 1015 treat the line as unhandled and show it again through the
+ * original. */
+static void V_1015_3b() {
+    reset();
+    g_mock.push_return = -1;
+    FakeServerChat pkt{};
+    pkt.opcode = OPCODE_SERVER_CHAT;
+    pkt.kind = static_cast<uint8_t>(CHAT_KIND_NORMAL);
+    pkt.unit_kind = static_cast<int16_t>(UNIT_KIND_PLAYER);
+    std::strcpy(pkt.sender, "Ann");
+    std::strcpy(pkt.text, "Ann: hello");
+    pkt.color = 3;
+    auto fn = g_exports.find_by_ordinal<int64_t(const uint8_t*)>(1015);
+    fn(reinterpret_cast<const uint8_t *>(&pkt));
+    CR_CHECK_EQ(g_mock.push_chat_count, 1);
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);   /* the push only */
+    g_mock.push_return = 1;
 }
 
 static void V_1015_4() {
@@ -1325,12 +1393,14 @@ static void V_1015_5() {
 static void V_1016_1() {
     reset();
     FakeChatData cd{}; cd.dirty = 0;
-    FakeChatText tx{}; tx.length = 3;
+    std::memset(cd.neighbour, 0xAA, sizeof(cd.neighbour));
+    FakeChatText tx{}; tx.data = "abc"; tx.length = 3;
     auto fn = g_exports.find_by_ordinal<
         void(void*, void*, int64_t, int64_t,
              int64_t, int64_t, int64_t, int64_t, int64_t, uint8_t)>(1016);
     fn(&cd, &tx, 5, 7, 0, 0, 0, 0, 0, 0);
     CR_CHECK_EQ(cd.dirty, 1);
+    CR_CHECK(cd.neighbour[0] == 0xAA && cd.neighbour[2] == 0xAA);
     CR_CHECK_EQ(g_orig_push_channelFlags, int64_t{0});
     CR_CHECK_EQ(ol::cr::network::chat_keep_visible(), int(CHAT_KEEP_FRAMES));
 }
@@ -1338,7 +1408,7 @@ static void V_1016_1() {
 static void V_1016_2() {
     reset();
     FakeChatData cd{}; cd.dirty = 0;
-    FakeChatText tx{}; tx.length = 0;
+    FakeChatText tx{}; tx.data = ""; tx.length = 0;
     ol::cr::network::chat_keep_visible() = 0;
     auto fn = g_exports.find_by_ordinal<
         void(void*, void*, int64_t, int64_t,
@@ -1372,6 +1442,18 @@ static void V_1017_2() {
     fn(reinterpret_cast<const uint8_t*>(&sp));
     CR_CHECK_EQ(g_mock.push_chat_count, 1);
     CR_CHECK(g_mock.last_pushed_text == "Cid joined");
+    /* PushChatText: a not-owned string record of chat_text_max capacity,
+     * a not-owned inline record, four distinct zeroed records, channel 0,
+     * flag 0, and the dirty flag set as one byte. */
+    CR_CHECK_EQ(g_mock.push_shape.text_size, int64_t{10});
+    CR_CHECK_EQ(g_mock.push_shape.text_capacity, INT64_MIN | CHAT_TEXT_MAX);
+    CR_CHECK(g_mock.push_shape.text_terminated);
+    CR_CHECK_EQ(g_mock.push_shape.channel, int64_t{0});
+    CR_CHECK(g_mock.push_shape.extra_ok);
+    CR_CHECK(g_mock.push_shape.zeros_ok);
+    CR_CHECK_EQ(g_mock.push_shape.flag, 0);
+    CR_CHECK_EQ(g_mock.chat_data.dirty, 1);
+    CR_CHECK(g_mock.chat_data.neighbour[0] == 0 && g_mock.chat_data.neighbour[6] == 0);
 }
 
 static void V_1017_3() {
@@ -1511,9 +1593,9 @@ static void V_1019_1() {
     uint64_t tagged = (54005ULL << 48) | 4ULL;
     g_roster_map[4] = &rec;
 
-    FakeChatFormat fmt{};
-    std::strcpy(fmt.text, "%s left");
-    fmt.length = static_cast<int64_t>(std::strlen(fmt.text));
+    // The text sits behind a pointer; the record's own bytes are not text.
+    static const char kLeft[] = "%s left";
+    FakeChatFormat fmt{kLeft, 7, 7};
     FakeChatArg arg1{tagged, true}, arg2{0, false};
     FakeOwnedString s1{}, s2{};
 
@@ -1527,9 +1609,9 @@ static void V_1019_1() {
 
 static void V_1019_2() {
     reset();
-    FakeChatFormat fmt{};
-    std::strcpy(fmt.text, "plain");
-    fmt.length = 5;
+    // No %s: exactly `length` bytes of the text are used.
+    static const char kPlain[] = "plain text";
+    FakeChatFormat fmt{kPlain, 5, 10};
     FakeChatArg arg1{0, false}, arg2{0, false};
 
     auto fn = g_exports.find_by_ordinal<
@@ -1544,7 +1626,7 @@ static void V_1019_3() {
     FakeChatFormat fmt{};
     fmt.length = 0;
     char owned_data[] = "hello";
-    FakeOwnedString s1{owned_data, 5, true};
+    FakeOwnedString s1{owned_data, 5, 5, true};
     FakeChatArg arg1{0, false}, arg2{0, false};
 
     auto fn = g_exports.find_by_ordinal<
@@ -1552,6 +1634,25 @@ static void V_1019_3() {
     fn(&fmt, 3, 0, &arg1, &arg2, &s1, nullptr);
     CR_CHECK_EQ(g_mock.push_chat_count, 0);
     CR_CHECK(!g_freed_ptrs.empty());
+    CR_CHECK(!s1.owns);
+}
+
+/* A string whose capacity carries the not-owned bit is used as an argument
+ * but never freed; its owns flag is still cleared. */
+static void V_1019_4() {
+    reset();
+    static const char kJoined[] = "%s joined";
+    FakeChatFormat fmt{kJoined, 9, 9};
+    char name[] = "Akara";
+    FakeOwnedString s1{name, 5, 5 | INT64_MIN, true};
+    FakeChatArg arg1{0, true}, arg2{0, false};
+
+    auto fn = g_exports.find_by_ordinal<
+        void(void*, uint8_t, int64_t, void*, void*, void*, void*)>(1019);
+    fn(&fmt, 3, 0, &arg1, &arg2, &s1, nullptr);
+    CR_CHECK_EQ(g_mock.push_chat_count, 1);
+    CR_CHECK(g_mock.last_pushed_text == "Akara joined");
+    CR_CHECK(g_freed_ptrs.empty());
     CR_CHECK(!s1.owns);
 }
 
@@ -2487,12 +2588,12 @@ int main() {
     V_1012_1(); V_1012_2(); V_1012_3(); V_1012_4(); V_1012_5();
     V_1012_6(); V_1012_7(); V_1012_8(); V_1012_9(); V_1012_10();
     V_1013_1(); V_1013_2(); V_1013_3();
-    V_1015_1(); V_1015_2(); V_1015_3(); V_1015_4(); V_1015_5();
+    V_1015_1(); V_1015_2(); V_1015_3(); V_1015_3b(); V_1015_4(); V_1015_5();
     V_1016_1(); V_1016_2();
     V_1017_1(); V_1017_2(); V_1017_3(); V_1017_4(); V_1017_5();
     V_1017_6(); V_1017_7();
     V_1018_1(); V_1018_2(); V_1018_3();
-    V_1019_1(); V_1019_2(); V_1019_3();
+    V_1019_1(); V_1019_2(); V_1019_3(); V_1019_4();
     V_1020_1(); V_1020_2();
     V_1021_1(); V_1021_2();
     V_1022_1(); V_1022_2(); V_1022_3();
