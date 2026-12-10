@@ -29,7 +29,6 @@ wchar_t g_command_line_w[] = L"fakegame.exe -replay";
 
 constexpr intptr_t kBitReaderOverflow = 4;
 constexpr intptr_t kStatIdTerminator = 511;
-constexpr intptr_t kLoaderPluginFrameSize = 64;
 
 struct FakeStatDescOrderVec {
     uint16_t *data = nullptr;
@@ -39,8 +38,12 @@ struct FakeStatDescOrderVec {
 
 std::vector<uint16_t> g_stat_desc_order_buf;
 
+void used(const char *name);
+
 // Sizes the embedded description-order vector in host storage without touching any recorded pointer in vec->data.
+// Tagged as fake data: it writes host storage into recorded memory that the call's out bytes are compared on.
 void fake_stat_desc_order_resize(void *vec, uint64_t count) {
+    used("game.fn.stat_desc_order_resize");
     if (!vec) return;
     g_stat_desc_order_buf.resize(static_cast<size_t>(count));
     auto *v = static_cast<FakeStatDescOrderVec *>(vec);
@@ -448,8 +451,6 @@ void install_levels(ol_cr_bindings_t *b) {
     }
     ol_cr_bindings_set_fn(b, kGetLevelRecord, as_fn(&fake_get_level_record));
     ol_cr_bindings_set_field(b, "game.field.level_record.act", offset(offsetof(FakeLevelRecord, act)));
-    ol_cr_bindings_set_field(b, "game.field.level_entry.activation_count",
-                             offset(offsetof(FakeLevelEntry, activation_count)));
     ol_cr_bindings_set_const(b, "game.const.act_count", kActCount);
 }
 
@@ -489,7 +490,6 @@ void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_fn(b, "game.fn.bit_reader_read", as_fn(&fake_bit_reader_read));
     ol_cr_bindings_set_field(b, "game.field.bit_reader.overflow", kBitReaderOverflow);
     ol_cr_bindings_set_const(b, "game.const.player_stat_id_terminator", kStatIdTerminator);
-    ol_cr_bindings_set_const(b, "game.const.loader_plugin_frame_size", kLoaderPluginFrameSize);
     ol_cr_bindings_set_fn(b, "game.fn.stat_desc_order_resize", as_fn(&fake_stat_desc_order_resize));
 
     install_fonts(b);
