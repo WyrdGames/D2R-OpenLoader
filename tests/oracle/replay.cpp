@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "replay.hpp"
+
+#include "fake_game.hpp"
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstring>
+#include <sys/mman.h>
+
+namespace oracle {
+
+namespace {
+
+constexpr uint64_t kPtrLo = 0x10000;
+constexpr uint64_t kPtrHi = 0x7fffffffffffULL;
+constexpr size_t kMinRegion = 64;
+constexpr size_t kOpaqueStride = 16;
+constexpr size_t kOpaqueHandles = 1 << 20;
+
+uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); }
+
+constexpr OrdinalRule kRules[] = {
+    {118, 'v', nullptr, "pfi"},
+    {132, 'v', nullptr},
+    {1047, 0, "its 4th input is RSI at the patched game site, and the trace records R9 there"},
+    {1051, 0, "its 4th input is RBP at the patched game site, and the trace records R9 there"},
+    {1052, 0, "its 4th input is RDI at the patched game site, and the trace records R9 there"},
+    {1064, 0, "takes a register-forwarded context from the patched game site, which the trace does not capture"},
+    {1065, 0, "takes a register-forwarded context from the patched game site, which the trace does not capture"},
+    {1072, 0, "takes a register-forwarded unit pointer from the patched game site, which the trace does not capture"},
+    {1073, 0, "takes register-derived arguments from the patched game site, which the trace does not capture"},
+    {1200, 'b', nullptr},
+    {1208, 0, "writer via caller stack; return unused (the trace does not capture the caller's stack)"},
+    {1210, 0, "entered from a patched game site that reads the caller's stack frame, which the trace does not capture"},
+    {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
+    {1361, 'v', nullptr},
+    {1369, 'v', nullptr},
+};
+
+// The class the call is judged by: the ordinal's rule, else the signature's, else '?' (no prototype).
+char return_class(uint32_t ord, const Proto *proto) {
+    const OrdinalRule *rule = ordinal_rule(ord);
+    if (rule && rule->ret) return rule->ret;
+    return proto ? proto->ret : '?';
+}
+
+} // namespace
+
+const OrdinalRule *ordinal_rule(uint32_t ord) {
+    for (const OrdinalRule &r : kRules)
+        if (r.ord == ord) return &r;
+    return nullptr;
+}
+
+std::string hex(uint64_t v) {
+    char buf[24];
+    std::snprintf(buf, sizeof buf, "0x%" PRIx64, v);
+    return buf;
+}
+
+bool pointer_like(uint64_t v) { return v >= kPtrLo && v <= kPtrHi; }
+
+const Shadow::Region *Shadow::find(uint64_t rec) const {
+    auto it = regions_.upper_bound(rec);
+    if (it == regions_.begin()) return nullptr;
+    --it;
+    return rec < it->second.base + it->second.len ? &it->second : nullptr;
+}
+
+bool Shadow::covers(uint64_t rec, size_t n) const {
+    const Region *r = find(rec);
+    return r && rec + n <= r->base + r->len;
+}
+
+uint64_t Shadow::translate(uint64_t rec) const {
+    const Region *r = find(rec);
+    return r ? addr(r->buf.get()) + (rec - r->base) : 0;
+}
+
+Shadow::Region *Shadow::make(uint64_t p, size_t n) {
+    auto it = regions_.find(p);
+    if (it != regions_.end()) {
+        if (it->second.len >= n) return &it->second;
+        retired_.push_back(std::move(it->second.buf));
+        regions_.erase(it);
+    }
+    Region r;
+    r.base = p;
+    r.len = n;
+    r.buf = std::make_unique<uint8_t[]>(std::max(n, kMinRegion));
+    return &regions_.emplace(p, std::move(r)).first->second;
+}
+
+uint64_t Shadow::reserve(uint64_t p, size_t n) {
+    if (covers(p, n)) return translate(p);
+    return addr(make(p, n)->buf.get());
+}
+
+uint64_t Shadow::load(const Dump &d) {
+    uint64_t local = reserve(d.p, d.bytes.size());
+    if (!d.bytes.empty()) std::memcpy(reinterpret_cast<void *>(local), d.bytes.data(), d.bytes.size());
+    return local;
+}
+
+void Shadow::begin_call() {
+    for (auto &[base, r] : regions_) retired_.push_back(std::move(r.buf));
+    regions_.clear();
+}
+
+void Shadow::store(uint64_t rec, const std::vector<uint8_t> &bytes) {
+    Dump d{rec, bytes};
+    load(d);
+}
+
+Engine::Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders, const Protos &protos)
+    : exports_(exports), forwarders_(std::move(forwarders)), protos_(protos) {
+    void *p = mmap(nullptr, kOpaqueHandles * kOpaqueStride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p != MAP_FAILED) opaque_base_ = addr(p);
+}
+
+Engine::~Engine() {
+    if (opaque_base_) munmap(reinterpret_cast<void *>(opaque_base_), kOpaqueHandles * kOpaqueStride);
+}
+
+bool Engine::has_export(uint32_t ord) const { return ol_cr_export_table_find_by_ordinal(exports_, ord) != nullptr; }
+
+bool Engine::opaque_handle(uint64_t a) const {
+    return opaque_base_ && a >= opaque_base_ && a < opaque_base_ + kOpaqueHandles * kOpaqueStride;
+}
+
+// What a passthrough slot hands back for a recorded rax: a known handle, dumped memory, or a fresh opaque token.
+uint64_t Engine::slot_return(uint64_t rec, char ret, bool *fresh) const {
+    *fresh = false;
+    if (!pointer_like(rec) || !(ret == 'p' || ret == 'q')) return rec;
+    if (auto it = rec_to_ours_.find(rec); it != rec_to_ours_.end()) return it->second;
+    if (uint64_t local = shadow_.translate(rec)) return local;
+    if (!opaque_base_ || opaque_used_ >= kOpaqueHandles) return 0;
+    *fresh = true;
+    return opaque_base_ + opaque_used_ * kOpaqueStride;
+}
+
+Outcome Engine::judge_forward(const Call &c, const Proto *proto, char ret, const Packed &packed, const InvokeResult &r,
+                              uint64_t slot_ret, bool fresh) {
+    const Forwarded &fw = fake_game_forwarded();
+    std::string slot = fw.slot;
+    if (slot_ret == 0 && c.rax != 0)
+        return {kUnreplayable, with_context(c, "forwarded to " + slot + "; no opaque handle left for the recorded return")};
+    std::string args;
+    size_t ni = 0, nf = 0, k = 0;
+    for (const char *cls = fw.classes; *cls; ++cls, ++k) {
+        const bool is_float = *cls == 'f';
+        if (is_float && !proto) return {kUnreplayable, with_context(c, slot + " takes a float and there is no prototype to place one")};
+        const uint64_t mask = *cls == 'i' || is_float ? 0xffffffffULL : ~0ULL;
+        const uint64_t want = (is_float ? packed.floats[nf] : packed.ints[ni]) & mask;
+        const uint64_t got = (is_float ? fw.floats[nf] : fw.args[ni]) & mask;
+        (is_float ? nf : ni)++;
+        if (want != got)
+            args += (args.empty() ? "" : ", ") + std::string(is_float ? "float" : "arg") + std::to_string(k) + " core got " +
+                    hex(want) + ", slot got " + hex(got);
+    }
+    if (fw.count > 1) args += (args.empty() ? "" : ", ") + std::string("called ") + std::to_string(fw.count) + " times";
+    if (!args.empty()) return {kForwardArgsDiffer, with_context(c, slot + ": " + args)};
+
+    const uint64_t mask = ret == 'b' ? 0xff : ret == 'h' ? 0xffff : ret == 'i' ? 0xffffffffULL : ~0ULL;
+    if (ret != 'v' && (r.rax & mask) != (slot_ret & mask))
+        return {kDiffer, with_context(c, "forwarded to " + slot + " but returned " + hex(r.rax & mask) +
+                                             " instead of the slot's " + hex(slot_ret & mask))};
+    if (fresh) {
+        rec_to_ours_[c.rax] = slot_ret;
+        ours_to_rec_[slot_ret] = c.rax;
+        ++opaque_used_;
+    }
+    return {kForwarded, with_context(c, slot)};
+}
+
+uint64_t Engine::resolve(uint64_t v) {
+    if (v == 0) return 0;
+    if (auto it = rec_to_ours_.find(v); it != rec_to_ours_.end()) return it->second;
+    return shadow_.translate(v);
+}
+
+void Engine::capture(const Call &c) {
+    shadow_.begin_call();
+    for (const auto &[k, d] : c.in)
+        if (!d.bytes.empty()) shadow_.load(d);
+    for (const auto &[k, d] : c.out)
+        if (!d.bytes.empty() && !shadow_.covers(d.p, d.bytes.size())) shadow_.reserve(d.p, d.bytes.size());
+}
+
+Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
+    Prepared p;
+    p.args = c.a;
+    std::string unresolved;
+    for (int k = 0; k < kArgSlots; ++k) {
+        uint64_t v = c.a[static_cast<size_t>(k)];
+        char cls = proto ? (static_cast<size_t>(k) < proto->args.size() ? proto->args[static_cast<size_t>(k)] : 0) : '?';
+        if (cls == 'r') {
+            p.blocked = "struct arg" + std::to_string(k) + " by hidden pointer (host ABI passes it by value)";
+            return p;
+        }
+        if (cls == 0 || cls == 'f' || cls == 'd' || cls == 'i' || cls == 'h' || cls == 'b' || cls == 'q') continue;
+        bool dumped = c.in.count(k) || c.out.count(k);
+        if (cls == '?' && !dumped && !(k < 4 && pointer_like(v))) continue;
+        uint64_t local = resolve(v);
+        if (local) {
+            p.args[static_cast<size_t>(k)] = local;
+            p.in_shadow[static_cast<size_t>(k)] = rec_to_ours_.find(v) == rec_to_ours_.end();
+        } else if (v != 0 && cls == 'p') {
+            unresolved += (unresolved.empty() ? "" : ",") + std::string("arg") + std::to_string(k);
+        } else if (v != 0 && raw) {
+            raw->mask |= 1u << k;
+            raw->value[static_cast<size_t>(k)] = v;
+        }
+    }
+    if (!unresolved.empty()) p.blocked = "ptr " + unresolved + " (no dump, not a known handle)";
+    return p;
+}
+
+std::string Engine::compare_ptr(uint64_t rec, uint64_t ours) {
+    if (rec == 0 || ours == 0)
+        return rec == ours ? "" : (rec == 0 ? "ptr: recorded null, replay non-null" : "ptr: recorded non-null, replay null");
+    if (uint64_t local = shadow_.translate(rec))
+        return local == ours ? "" : "ptr: recorded points into dumped game memory, replay returned another object";
+    if (auto it = rec_to_ours_.find(rec); it != rec_to_ours_.end())
+        return it->second == ours ? "" : "ptr: recorded handle maps to a different replay object";
+    if (auto it = ours_to_rec_.find(ours); it != ours_to_rec_.end())
+        return "ptr: replay returned an object already mapped to another recorded handle";
+    rec_to_ours_[rec] = ours;
+    ours_to_rec_[ours] = rec;
+    return "";
+}
+
+std::string Engine::compare_ret(const Call &c, char ret, const InvokeResult &r) {
+    auto masked = [&](uint64_t mask, const char *what) -> std::string {
+        if ((c.rax & mask) == (r.rax & mask)) return "";
+        return std::string(what) + ": want " + hex(c.rax & mask) + " got " + hex(r.rax & mask);
+    };
+    switch (ret) {
+    case 'v': return "";
+    case 'b': return masked(0xff, "ret8");
+    case 'h': return masked(0xffff, "ret16");
+    case 'i': return masked(0xffffffffULL, "ret32");
+    case 'q': return masked(~0ULL, "rax");
+    case 'p':
+        // Correspondence is for pointers; a value that cannot be one must match exactly.
+        if (c.rax == 0 || r.rax == 0 || (pointer_like(c.rax) && pointer_like(r.rax))) return compare_ptr(c.rax, r.rax);
+        return masked(~0ULL, "ptr");
+    case 'f':
+    case 'd': {
+        uint64_t mask = ret == 'f' ? 0xffffffffULL : ~0ULL;
+        if ((c.x0 & mask) == (r.x0 & mask)) return "";
+        return std::string("x0: want ") + hex(c.x0 & mask) + " got " + hex(r.x0 & mask);
+    }
+    default:
+        break;
+    }
+    if (c.rax == r.rax) return "";
+    std::string d = "rax: want " + hex(c.rax) + " got " + hex(r.rax);
+    if ((c.rax & 0xffffffffULL) == (r.rax & 0xffffffffULL)) d += " (low 32 bits match; no prototype)";
+    return d;
+}
+
+std::string with_context(const Call &c, std::string detail) {
+    if (c.depth <= 0) return detail;
+    std::string s = "reentrant depth " + std::to_string(c.depth);
+    if (c.parent_seq) s += " in seq " + std::to_string(*c.parent_seq);
+    return detail.empty() ? s : s + "; " + detail;
+}
+
+std::optional<Outcome> Engine::preflight(const Call &c) const {
+    auto out = [&](std::string_view status, std::string detail) {
+        return Outcome{status, with_context(c, std::move(detail))};
+    };
+    if (auto f = forwarders_.find(c.ord); f != forwarders_.end())
+        return out(kUnreplayable, "forwarder " + f->second);
+    if (!ol_cr_export_table_find_by_ordinal(exports_, c.ord)) return out(kUnimplemented, "no export in the open core");
+    const OrdinalRule *rule = ordinal_rule(c.ord);
+    if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
+    if (const Proto *given = rule && rule->args ? protos_.find(c.ord) : nullptr;
+        given && (given->args != rule->args || given->ret != rule->ret))
+        return out(kUnreplayable, "prototype mismatch: the trace's " + given->args + "->" + std::string(1, given->ret) +
+                                      " is not the known " + rule->args + "->" + std::string(1, rule->ret));
+    if (!c.ret_error.empty()) return out(kUnreplayable, c.ret_error + " (call not run)");
+    return std::nullopt;
+}
+
+const std::string *Engine::registration_miss(uint32_t ord) const {
+    auto it = registration_misses_.find(ord);
+    return it == registration_misses_.end() ? nullptr : &it->second;
+}
+
+Outcome Engine::step(const Call &c, RawPointers *raw) {
+    auto out = [&](std::string_view status, std::string detail) {
+        return Outcome{status, with_context(c, std::move(detail))};
+    };
+
+    if (auto pre = preflight(c)) return *pre;
+    void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
+    const OrdinalRule *rule = ordinal_rule(c.ord);
+    const Proto *proto = protos_.find(c.ord);
+    std::optional<Proto> known;
+    if (rule && rule->args) proto = &known.emplace(Proto{rule->args, rule->ret});
+    const char ret = return_class(c.ord, proto);
+    const char host_ret = ret == '?' ? 'q' : ret;
+    capture(c);
+    Prepared p = prepare(c, proto, raw);
+    if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
+
+    bool fresh = false;
+    const uint64_t slot_ret = slot_return(c.rax, host_ret, &fresh);
+    const Packed packed = pack_args(proto, p.args, c.x);
+    fake_game_begin_call(slot_ret);
+    InvokeResult r = invoke(fn, packed, host_ret);
+    if (raw) raw->mask = 0;
+
+    if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
+    if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
+    if (!fake_game_fatal().empty())
+        return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
+    if (fake_game_forwarded().count) return judge_forward(c, proto, host_ret, packed, r, slot_ret, fresh);
+
+    std::string diffs = compare_ret(c, ret, r);
+    for (const auto &[k, dump] : c.out) {
+        size_t idx = static_cast<size_t>(k);
+        if (!p.in_shadow[idx] || dump.p != c.a[idx]) continue;
+        if (!shadow_.covers(dump.p, dump.bytes.size())) {
+            diffs += std::string(diffs.empty() ? "" : "; ") + "out arg" + std::to_string(k) + " not compared (past dumped memory)";
+            continue;
+        }
+        const auto *ours = reinterpret_cast<const uint8_t *>(p.args[idx]);
+        auto mismatch = std::mismatch(dump.bytes.begin(), dump.bytes.end(), ours);
+        if (mismatch.first != dump.bytes.end()) {
+            if (!diffs.empty()) diffs += "; ";
+            diffs += "out arg" + std::to_string(k) + " differs at +" +
+                     std::to_string(mismatch.first - dump.bytes.begin()) + " of " + std::to_string(dump.bytes.size());
+        }
+        shadow_.store(dump.p, dump.bytes);
+    }
+    if (const std::string &fake = fake_game_fake_data(); !fake.empty()) {
+        std::string detail = "fake data: " + fake;
+        if (!diffs.empty()) detail += "; " + diffs;
+        return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);
+    }
+    if (ret == '?' && diffs.empty()) return out(kMatch, "no prototype");
+    return diffs.empty() ? out(kMatch, "") : out(kDiffer, diffs);
+}
+
+} // namespace oracle

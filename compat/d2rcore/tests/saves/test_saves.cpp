@@ -3559,6 +3559,39 @@ void test_V267_version_gate() {
     set_extended(false);
 }
 
+/* V268: 1343 refuses without calling the game when a binding its checks need is missing. */
+void test_V268_upload_bindings_required() {
+    const char* const names[] = {
+        "game.field.client.save_streams", "game.field.client.save_stream_count",
+        "game.field.save_stream.data",    "game.field.save_stream.size",
+        "game.const.save_stream_stride",  "game.fn.find_client",
+    };
+    FakeClient client;
+    const uint8_t chunk[16] = {};
+    for (const char* name : names) {
+        g_ext = false;
+        ol::cr::Bindings nb;
+        setup_bindings(nb, name);
+        ol::cr::ExportTable et;
+        register_fake_widestats(et);
+        ol_cr_register_saves(et.get(), nb.get());
+        auto* append = reinterpret_cast<AppendFn*>(ol_cr_export_table_find_by_ordinal(et.get(), 1343));
+        reset_file_fakes();
+        g_client = &client;
+        CR_CHECK_EQ(append(g_client_id, chunk, 16, true), 0u);
+        CR_CHECK_EQ(g_append_calls, 0);
+        CR_CHECK(log_has('E', "so the upload cannot be checked"));
+        CR_CHECK(log_has('E', name));
+        const size_t logged = g_log.size();
+        CR_CHECK_EQ(append(g_client_id, chunk, 16, true), 0u);
+        CR_CHECK_EQ(g_append_calls, 0);
+        CR_CHECK_EQ(g_log.size(), logged);
+    }
+    g_client = nullptr;
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3708,6 +3741,7 @@ int main() {
         test_V265_oversized_stash_section();
         test_V266_load_bindings_required();
         test_V267_version_gate();
+        test_V268_upload_bindings_required();
 
         test_V199_unbound_bindings();
         reset_fakes();

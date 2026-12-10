@@ -55,6 +55,7 @@ struct State {
     // Return address -> export ordinal, or 0 when its function is not an export; the function lookup is the slow part.
     std::unordered_map<uintptr_t, uint32_t> frame_ordinals;
     bool write_failed = false;
+    std::unordered_map<uintptr_t, ol::cr::record::ForwardingCheck> forwarding;
 };
 
 std::atomic<bool> g_enabled{false};
@@ -341,6 +342,19 @@ extern "C" bool ol_cr_record(uint32_t ordinal, const char *kind, const char *det
 }
 
 namespace ol::cr::record {
+
+void register_forwarding_check(void (*entry)(void), ForwardingCheck check) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    s.forwarding[reinterpret_cast<uintptr_t>(entry)] = check;
+}
+
+ForwardingCheck forwarding_check(void (*entry)(void)) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    auto it = s.forwarding.find(reinterpret_cast<uintptr_t>(entry));
+    return it == s.forwarding.end() ? nullptr : it->second;
+}
 
 void guard_enter() noexcept { ++t_guard_depth; }
 void guard_leave() noexcept { --t_guard_depth; }

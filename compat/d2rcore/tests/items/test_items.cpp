@@ -420,7 +420,11 @@ static bool fake_snapshot(void*, PageUse, ItemList* out) {
     return ts.snap_ok;
 }
 static bool fake_snap_consistent(void*, const ItemList*) { return ts.snap_consistent; }
-static void fake_item_format(void* item) { ts.item_format_arg = item; }
+static uint64_t fake_item_format(void* item, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                 uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+    ts.item_format_arg = item;
+    return 0;
+}
 static void* fake_ui_item_at_cell(void*, const uint64_t*) {
     return ts.ui_item_at_cell_ret;
 }
@@ -1234,8 +1238,8 @@ static void V32() {
 static void V33() {
     ts.reset(); ts.can_equip_ret = true;
     int A=1,B=2,C=3; int32_t D=4; uint32_t E=5;
-    bool r = EX<bool(void*,void*,void*,int32_t,uint32_t)>(1080)(&A,&B,&C,D,E);
-    CR_CHECK(r);
+    int32_t r = EX<int32_t(void*,void*,void*,int32_t,uint32_t)>(1080)(&A,&B,&C,D,E);
+    CR_CHECK_EQ(r, 1);
     CR_CHECK(ts.equip_pair_args[0] == &A);
     CR_CHECK(ts.equip_pair_args[1] == &B);
     CR_CHECK(ts.equip_pair_args[2] == &C);
@@ -1247,8 +1251,8 @@ static void V33() {
 static void V34() {
     ts.reset(); ts.can_equip_ret = false;
     int A=1,B=2,C=3; int32_t D=4; uint32_t E=5;
-    bool r = EX<bool(void*,void*,void*,int32_t,uint32_t)>(1081)(&A,&B,&C,D,E);
-    CR_CHECK(!r);
+    int32_t r = EX<int32_t(void*,void*,void*,int32_t,uint32_t)>(1081)(&A,&B,&C,D,E);
+    CR_CHECK_EQ(r, 0);
     CR_CHECK(ts.equip_pair_args[0] == &A);
 }
 
@@ -1485,6 +1489,9 @@ static void V51() {
     CR_CHECK(r[0] == '\0');
 }
 
+using Format1109 = uint64_t(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                            uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+
 /* V52: FormatItemPropertiesWithTooltipOverlay — overlay {A, B}, call(A) → format(B) */
 static void V52() {
     ts.reset();
@@ -1504,7 +1511,7 @@ static void V52() {
        we can't access it. So we test the "no overlay" path instead, which is
        the common path. */
     ts.item_format_arg = nullptr;
-    EX<void(void*)>(1109)(&A);
+    EX<Format1109>(1109)(&A, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     CR_CHECK(ts.item_format_arg == &A);
     (void)B;
 }
@@ -1514,7 +1521,7 @@ static void V53() {
     ts.reset();
     int C;
     ts.item_format_arg = nullptr;
-    EX<void(void*)>(1109)(&C);
+    EX<Format1109>(1109)(&C, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     CR_CHECK(ts.item_format_arg == &C);
 }
 

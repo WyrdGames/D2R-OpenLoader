@@ -3,6 +3,7 @@
 Stdlib-only Python 3 scrubber for the D2R-OpenLoader tree (`SCRUB` gate; `IMG-FREE` with `--img-free`; `SCRUB-PRIV` when given a private pattern file).
 
     python3 tools/scrub/scrub.py [--repo DIR] [--staged] [--history] [--history-content]
+                                 [--range REVLIST] [--pre-push]
                                  [--message-file FILE] [--private-patterns FILE] [--img-free]
     python3 -m unittest discover -s tools/scrub -v
 
@@ -15,6 +16,8 @@ Exit codes: 0 clean, 1 violations, 2 usage or environment error. Each violation 
 | `--message-file F` | a commit message file (commit-msg) and the configured author identity |
 | `--history` | every commit: author must be exactly the required identity, no co-author or tool attribution trailer, no banned term in message or committer |
 | `--history-content` | every file version ever committed |
+| `--range REVLIST` | limit `--history` and `--history-content` to the given `git rev-list` arguments (skips the worktree scan) |
+| `--pre-push` | read `git pre-push` ref updates from stdin, exclude locally-present remote-old OIDs advertised for the push (shared across all refs pushed together, so a new branch scans only ancestry the destination has not advertised), and run public, `IMG-FREE` and private scans over one shared git read |
 | `--img-free` | the same tree (or `--staged`, `--history-content`) but only the image-related rule families, see below |
 
 `--history`, `--history-content` and the default tree scan combine. `--repo` should be the repository root.

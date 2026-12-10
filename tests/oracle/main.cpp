@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "binding_hook.hpp"
+#include "fake_game.hpp"
+#include "json.hpp"
+#include "kernel32.h"
+#include "replay.hpp"
+#include "runner.hpp"
+#include "trace.hpp"
+
+#include "openloader/compat/d2rcore_compose.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" const char *__asan_default_options() {
+    return "detect_leaks=0:handle_segv=0:handle_sigbus=0:handle_abort=0:allow_user_segv_handler=1";
+}
+#endif
+
+namespace {
+
+constexpr int kExitOk = 0;
+constexpr int kExitUsage = 2;
+constexpr int kExitInternal = 3;
+constexpr int kExitSkip = 77;
+
+int usage() {
+    std::fprintf(stderr,
+                 "usage: ol_oracle_replay (--trace PATH | --from-env VAR) [--out DIR] [--batch N] [--timeout SECONDS]\n"
+                 "                        [--sigtable FILE | --no-sigtable]\n"
+                 "  PATH is a run directory holding trace.jsonl (and marks.jsonl), or a trace.jsonl file.\n"
+                 "  --from-env VAR reads PATH from the environment and exits 77 (skip) when it is unset or missing.\n"
+                 "  A run directory without trace.jsonl also exits 77 (skip).\n"
+                 "  --out defaults to <run dir>/replay; it receives results.jsonl and replay.stderr.log.\n"
+                 "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
+                 "  when present, else the built-in table; --no-sigtable forces the built-in table.\n");
+    return kExitUsage;
+}
+
+// A directory that holds neither trace.jsonl nor trace.jsonl.zst: nothing was recorded there yet.
+bool is_empty_run_dir(const std::string &arg) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir(arg);
+    return fs::is_directory(dir, ec) && !fs::exists(dir / "trace.jsonl", ec) && !fs::exists(dir / "trace.jsonl.zst", ec);
+}
+
+struct Summary {
+    std::map<std::string, std::map<std::string, size_t>> by_phase;
+    std::map<std::string, size_t> total;
+    std::vector<std::string> order;
+};
+
+bool summarize(const std::string &path, Summary *s, std::string *error) {
+    std::ifstream in(path);
+    std::string line;
+    size_t number = 0;
+    while (std::getline(in, line)) {
+        ++number;
+        if (line.empty() || line.find("\"kind\"") != std::string::npos) continue;
+        auto rec = oracle::json::parse(line, error);
+        const oracle::json::Value *phase = rec ? rec->get("phase") : nullptr;
+        const oracle::json::Value *status = rec ? rec->get("status") : nullptr;
+        if (!phase || !status || !phase->is_string() || !status->is_string()) {
+            *error = path + ":" + std::to_string(number) + ": bad result line";
+            return false;
+        }
+        if (!s->by_phase.count(phase->str)) s->order.push_back(phase->str);
+        ++s->by_phase[phase->str][status->str];
+        ++s->total[status->str];
+    }
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    std::string trace_arg, out_dir, env_name, sigtable;
+    bool no_sigtable = false;
+    size_t batch = 4096;
+    unsigned timeout_s = 10;
+    for (int k = 1; k < argc; ++k) {
+        std::string a = argv[k];
+        auto value = [&]() -> const char * { return k + 1 < argc ? argv[++k] : nullptr; };
+        const char *v = nullptr;
+        if (a == "--trace" && (v = value())) trace_arg = v;
+        else if (a == "--from-env" && (v = value())) env_name = v;
+        else if (a == "--out" && (v = value())) out_dir = v;
+        else if (a == "--sigtable" && (v = value())) sigtable = v;
+        else if (a == "--no-sigtable") no_sigtable = true;
+        else if (a == "--batch" && (v = value())) batch = std::strtoul(v, nullptr, 10);
+        else if (a == "--timeout" && (v = value())) timeout_s = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
+        else return usage();
+    }
+    if (!env_name.empty()) {
+        const char *env = std::getenv(env_name.c_str());
+        std::error_code ec;
+        if (!env || !*env || !std::filesystem::exists(env, ec)) {
+            std::printf("SKIP: %s is unset or names a missing path\n", env_name.c_str());
+            return kExitSkip;
+        }
+        trace_arg = env;
+    }
+    if (trace_arg.empty() || batch == 0 || timeout_s == 0) return usage();
+    if (is_empty_run_dir(trace_arg)) {
+        std::printf("SKIP: %s holds no trace.jsonl\n", trace_arg.c_str());
+        return kExitSkip;
+    }
+
+    oracle::TracePaths paths;
+    oracle::Trace trace;
+    std::string error;
+    if (!oracle::resolve_paths(trace_arg, &paths, &error) || !oracle::load_trace(paths, &trace, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: %s\n", error.c_str());
+        return kExitUsage;
+    }
+    oracle::Protos protos = oracle::Protos::builtin();
+    if (!no_sigtable) {
+        std::error_code sec;
+        const char *env_sig = std::getenv("ORACLE_SIGTABLE");
+        if (sigtable.empty() && env_sig && *env_sig) sigtable = env_sig;
+        if (sigtable.empty()) {
+            auto guess = std::filesystem::path(paths.run_dir) / ".." / ".." / "d2rcore-sigtable.json";
+            if (std::filesystem::is_regular_file(guess, sec)) sigtable = guess.lexically_normal().string();
+        }
+        if (!sigtable.empty() && !protos.load_sigtable(sigtable, &error)) {
+            std::fprintf(stderr, "ol_oracle_replay: signature table: %s\n", error.c_str());
+            return kExitUsage;
+        }
+    }
+    if (out_dir.empty()) out_dir = (std::filesystem::path(paths.run_dir) / "replay").string();
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir, ec);
+
+    ol_cr_bindings_t *bindings = ol_cr_bindings_create();
+    ol_cr_export_table_t *exports = ol_cr_export_table_create();
+    if (!oracle::hook::install()) {
+        std::fprintf(stderr, "ol_oracle_replay: cannot reserve the binding stand-in region\n");
+        return kExitInternal;
+    }
+    oracle::fake_game_install(bindings);
+    std::map<uint32_t, std::string> registration_misses;
+    size_t group_count = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&group_count);
+    for (size_t g = 0; g < group_count; ++g) {
+        const size_t first = ol_cr_export_table_count(exports);
+        oracle::hook::begin_registration();
+        groups[g].reg(exports, bindings);
+        const std::string missed = oracle::hook::end_registration();
+        for (size_t k = first; !missed.empty() && k < ol_cr_export_table_count(exports); ++k) {
+            uint32_t ord = 0;
+            if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr)) registration_misses[ord] = missed;
+        }
+    }
+
+    std::map<uint32_t, std::string> forwarders;
+    const ol_cr_k32_fwd_t *fwd = ol_cr_kernel32_fwd_table();
+    for (size_t k = 0; k < ol_cr_kernel32_fwd_count(); ++k) forwarders[fwd[k].ordinal] = fwd[k].target;
+
+    const size_t registration_missed = registration_misses.size();
+    oracle::Engine engine(exports, std::move(forwarders), protos);
+    engine.set_registration_misses(std::move(registration_misses));
+    oracle::RunOptions opt;
+    opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();
+    opt.stderr_path = (std::filesystem::path(out_dir) / "replay.stderr.log").string();
+    opt.batch = batch;
+    opt.timeout_s = timeout_s;
+    if (!oracle::run_isolated(trace, engine, opt, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: %s\n", error.c_str());
+        return kExitInternal;
+    }
+
+    std::vector<uint32_t> never;
+    for (size_t k = 0; k < ol_cr_export_table_count(exports); ++k) {
+        uint32_t ord = 0;
+        if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr) && !trace.called_ords.count(ord) &&
+            !trace.data_ords.count(ord))
+            never.push_back(ord);
+    }
+    std::sort(never.begin(), never.end());
+    {
+        std::ofstream res(opt.results_path, std::ios::app);
+        for (uint32_t ord : never) res << "{\"kind\":\"never_called\",\"ord\":" << ord << "}\n";
+        if (!res) {
+            std::fprintf(stderr, "ol_oracle_replay: %s: write failed\n", opt.results_path.c_str());
+            return kExitInternal;
+        }
+    }
+
+    Summary sum;
+    if (!summarize(opt.results_path, &sum, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: %s\n", error.c_str());
+        return kExitInternal;
+    }
+    std::printf("oracle replay: %zu calls from %s\n", trace.calls.size(), paths.trace.c_str());
+    std::printf("  prototypes: %zu from %s\n", protos.size(), protos.source().c_str());
+    std::vector<std::string_view> seen(sum.order.begin(), sum.order.end());
+    std::vector<std::string_view> phases = seen;
+    std::stable_sort(phases.begin(), phases.end(),
+                     [&](std::string_view a, std::string_view b) { return oracle::phase_before(a, b, seen); });
+    for (std::string_view phase : phases) {
+        auto it = sum.by_phase.find(std::string(phase));
+        std::printf("  %-10.*s", static_cast<int>(phase.size()), phase.data());
+        for (const auto &[status, n] : it->second) std::printf(" %s=%zu", status.c_str(), n);
+        std::printf("\n");
+    }
+    std::printf("  ordinals whose group missed a game field or constant at registration: %zu\n", registration_missed);
+    std::printf("  total     ");
+    for (const auto &[status, n] : sum.total) std::printf(" %s=%zu", status.c_str(), n);
+    std::printf("\n  never_called=%zu dropped_by_cap=%llu skipped_records=%llu\n", never.size(),
+                static_cast<unsigned long long>(trace.dropped_calls),
+                static_cast<unsigned long long>(trace.skipped_records));
+    if (const char *unbound = ol_cr_first_unbound_required(bindings))
+        std::printf("  note: the fake game leaves required binding %s unbound\n", unbound);
+    std::printf("  results: %s\n", opt.results_path.c_str());
+    return kExitOk;
+}
