@@ -34,6 +34,8 @@ The tests use only invented ordinals and values.
 - `detail` may be left out
 - `registration_miss` (optional string): the unbound game fields and constants the call's group looked up while it
   registered. Any verdict can carry it; only a `match` or `fake_agrees` becomes `needs_game_registration`
+- `secondary` (optional string): on a `needs_game` call, the status it would have had had the unbound lookups not decided it.
+  The report ignores it
 
 Any other line stops the run with its line number.
 

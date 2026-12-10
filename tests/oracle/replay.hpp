@@ -14,6 +14,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#include <vector>
 
 namespace oracle {
 
@@ -38,9 +39,65 @@ struct OrdinalRule {
     const char *unreplayable;
     // The known argument classes (ret is the known return class); a prototype that disagrees makes the call unreplayable.
     const char *args = nullptr;
+    // Bit k: arg k is documented as a pointer although the capture types it as an integer (or the call has no prototype). A fault
+    // near such an argument is game memory the trace did not dump. A fault near any other value is a crash.
+    uint32_t ptr_args = 0;
+    // Why a call whose recorded return is true (AL nonzero) cannot run: its success path needs state the harness lacks. A
+    // call that recorded false is replayed, since a failure before that state is reached needs none of it.
+    const char *unreplayable_if_true = nullptr;
+    // Names the fake data this ordinal's answer comes from when the core cached its binding at registration, where the per-call
+    // lookup tag of the fake game cannot see it. The verdict then reads fake_agrees or fake_differs.
+    const char *fake_data = nullptr;
+    // Arg k (0 or more) that, when zero, ends the call before it reads any other pointer argument: those need no dump.
+    int null_guard = -1;
+    // The call's answer depends on state a recorded success of a `prepares_game` call left. When the replay could not reproduce
+    // that success, an agreement of this call may be an early failure of a path the recording never took.
+    bool needs_prepared_game = false;
+    // A recorded success of this call leaves the game prepared for the `needs_prepared_game` calls after it.
+    bool prepares_game = false;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);
+
+// A fixed number, or the name of a game constant a bindings table supplies.
+struct Bound {
+    int fixed = -1;
+    const char *constant = nullptr;
+};
+
+// How the public spec reads a packet argument, so that a call is judged unreplayable only when the bytes it reads lie
+// beyond the captured dump (the shim dumps a string-typed buffer up to its first NUL). The core first checks the opcode at
+// byte 0, then reads the length byte at length_offset, rejects a length outside [min_length, max_length], and else reads the
+// packet's length bytes. length_first marks a decoder that reads the length byte before it checks the opcode.
+struct PacketRule {
+    uint32_t ord;
+    int arg;
+    Bound opcode;
+    Bound length_offset;
+    Bound min_length;
+    Bound max_length;
+    bool length_first;
+};
+
+const PacketRule *packet_rule(uint32_t ord);
+
+// A byte buffer argument the released spec gives a separate size argument: the call reads at most `size` bytes of it (none when
+// the size is 0). The shim dumps a string-typed buffer only up to its first NUL, so a call is judged by whether the dump covers
+// the size it was given, not by whether the dump ends in a NUL. A decoder whose spec rejects early, before it reads the payload,
+// names the constants it checks: a size at or below min_size reads none of the buffer, and an opcode other than `opcode` at
+// byte 0 is rejected from that byte alone, so the size then needs no cover. Both stay open when the bindings do not supply them.
+struct SizedBuffer {
+    uint32_t ord;
+    int buf;
+    int size;
+    Bound min_size = {};
+    Bound opcode = {};
+};
+
+const SizedBuffer *sized_buffer(uint32_t ord, int arg);
+
+// The names of the game constants the packet rules may read; main binds them from the bindings table when it has one.
+std::vector<const char *> packet_rule_constants();
 
 struct Outcome {
     Outcome(std::string_view s, std::string d, std::string miss = {})
@@ -49,9 +106,12 @@ struct Outcome {
     std::string detail;
     // Unbound game fields and constants the call's group looked up while registering; the verdict above stands.
     std::string registration_miss;
+    // For a needs_game call that ran on past its unbound lookups: what the call returned or did, as a status. The binding
+    // misses decide the verdict, and this keeps the outcome that came after them.
+    std::string secondary;
 };
 
-// Raw pointer-like args passed through untranslated (no prototype), for blaming a later fault.
+// Documented pointer args the capture typed as integers, passed through untranslated, for blaming a later fault.
 struct RawPointers {
     uint32_t mask = 0;
     std::array<uint64_t, kArgSlots> value{};
@@ -90,6 +150,10 @@ public:
     // The verdict of a call that cannot or must not run (forwarder, no export, unreplayable ordinal, malformed ret), else nothing.
     std::optional<Outcome> preflight(const Call &c) const;
 
+    // preflight, and a call it settled is remembered when it was a recorded success of a game-preparing ordinal that the replay
+    // therefore never ran: later calls that depend on that preparation cannot be judged on an early failure agreeing.
+    std::optional<Outcome> settle(const Call &c);
+
     // Replays one call; a crash inside the core ends the process (the runner isolates it).
     Outcome step(const Call &c, RawPointers *raw);
 
@@ -98,6 +162,9 @@ public:
     const std::string *registration_miss(uint32_t ord) const;
 
     bool has_export(uint32_t ord) const;
+
+    // Values of the game constants the packet rules name (packet_rule_constants); a name left out is unknown.
+    void set_constants(std::map<std::string, intptr_t> values) { constants_ = std::move(values); }
 
     // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
     bool opaque_handle(uint64_t addr) const;
@@ -108,8 +175,13 @@ private:
         std::array<bool, kArgSlots> in_shadow{};
         std::string blocked;
     };
+    Outcome step_call(const Call &c, RawPointers *raw);
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v);
+    std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
+    std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const;
+    bool bound_value(const Bound &b, int *out) const;
+    bool pointer_unread(const Call &c, const Proto *proto, int arg) const;
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
@@ -120,12 +192,14 @@ private:
     const ol_cr_export_table_t *exports_;
     std::map<uint32_t, std::string> forwarders_;
     std::map<uint32_t, std::string> registration_misses_;
+    std::map<std::string, intptr_t> constants_;
     const Protos &protos_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
     std::unordered_map<uint64_t, uint64_t> ours_to_rec_;
     uint64_t opaque_base_ = 0;
     size_t opaque_used_ = 0;
+    bool prepare_unreplayed_ = false;
 };
 
 std::string hex(uint64_t v);

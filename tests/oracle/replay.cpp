@@ -23,7 +23,12 @@ uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uin
 
 constexpr OrdinalRule kRules[] = {
     {118, 'v', nullptr, "pfi"},
+    // The archive manager's request: arg 0 is the game's request struct (noname.md, section 5.1), which the capture types intptr_t.
+    {168, 0, nullptr, nullptr, 1u},
     {132, 'v', nullptr},
+    // The plugin-host getter returns the host's floor-item label limit, which holds its documented default (a guaranteed nonzero
+    // value) until a config is read (released ordinal 217 note). The fake game binds that default; the call is checked against it.
+    {217, 0, nullptr, nullptr, 0, nullptr, "core.plugin_host_value (documented default)"},
     {1047, 0, "its 4th input is RSI at the patched game site, and the trace records R9 there"},
     {1051, 0, "its 4th input is RBP at the patched game site, and the trace records R9 there"},
     {1052, 0, "its 4th input is RDI at the patched game site, and the trace records R9 there"},
@@ -37,6 +42,34 @@ constexpr OrdinalRule kRules[] = {
     {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
     {1361, 'v', nullptr},
     {1369, 'v', nullptr},
+    // Both return a bool in AL with noise above it (handoff.md, sections 2.1 and 2.2), so only AL is compared. Their success paths
+    // need what the harness lacks; a recorded failure (a null image, or InitializeGame before PrepareGame) is replayed.
+    {2040, 'b', nullptr, nullptr, 0, "recorded true: the success path needs a prepared core, and PrepareGame cannot run here", nullptr,
+     -1, true},
+    // PrepareGame rejects a null image first (handoff.md, section 2.2), before it reads the path or anything else.
+    {2042, 'b', nullptr, nullptr, 0,
+     "recorded true: the success path takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks",
+     nullptr, 0, false, true},
+};
+
+// The packet decoders of the widestats spec (docs/specs/d2rcore-compat/widestats.md, section 10): 1333 reads the length at
+// byte 1 before it checks the opcode 62 and rejects a length outside 2..32; 1336 checks the opcode 168, then reads the length at
+// byte 2 (11..253); 1337 checks game.const.MonsterSpawnPacketId, then reads the length at game.const.MonsterSpawnLengthOffset
+// and rejects one outside [MonsterSpawnMinLength, MonsterSpawnMaxLength].
+constexpr PacketRule kPacketRules[] = {
+    {1333, 0, {62, nullptr}, {1, nullptr}, {2, nullptr}, {32, nullptr}, true},
+    {1336, 0, {168, nullptr}, {2, nullptr}, {11, nullptr}, {253, nullptr}, false},
+    {1337, 0, {-1, "game.const.MonsterSpawnPacketId"}, {-1, "game.const.MonsterSpawnLengthOffset"},
+     {-1, "game.const.MonsterSpawnMinLength"}, {-1, "game.const.MonsterSpawnMaxLength"}, false},
+};
+
+// Buffers the released network spec pairs with a size argument (docs/specs/d2rcore-compat/network.md, sections 3.2 and 3.23):
+// 1012 takes (game, sender, packet, size) and 1134 takes (packet, size). Both read at most `size` bytes of the packet.
+// 1012 returns before it touches the packet when size <= client_chat_min_size, and rejects an opcode other than
+// packet_client_chat at byte 0 before it reads any more (network.md, section 3.2).
+constexpr SizedBuffer kSizedBuffers[] = {
+    {1012, 2, 3, {-1, "game.const.client_chat_min_size"}, {-1, "game.const.packet_client_chat"}},
+    {1134, 0, 1},
 };
 
 // The class the call is judged by: the ordinal's rule, else the signature's, else '?' (no prototype).
@@ -46,12 +79,48 @@ char return_class(uint32_t ord, const Proto *proto) {
     return proto ? proto->ret : '?';
 }
 
+// The value of the size argument `arg`, in the width its class has (the upper bits of a 32-bit argument's register are noise).
+std::optional<uint64_t> sized_arg_value(const Call &c, const Proto &proto, int arg) {
+    if (arg < 0 || static_cast<size_t>(arg) >= proto.args.size()) return std::nullopt;
+    const uint64_t v = c.a[static_cast<size_t>(arg)];
+    switch (proto.args[static_cast<size_t>(arg)]) {
+    case 'b': return v & 0xff;
+    case 'h': return v & 0xffff;
+    case 'i': return v & 0xffffffffULL;
+    case 'q': return v;
+    default: return std::nullopt;
+    }
+}
+
 } // namespace
 
 const OrdinalRule *ordinal_rule(uint32_t ord) {
     for (const OrdinalRule &r : kRules)
         if (r.ord == ord) return &r;
     return nullptr;
+}
+
+const PacketRule *packet_rule(uint32_t ord) {
+    for (const PacketRule &r : kPacketRules)
+        if (r.ord == ord) return &r;
+    return nullptr;
+}
+
+const SizedBuffer *sized_buffer(uint32_t ord, int arg) {
+    for (const SizedBuffer &r : kSizedBuffers)
+        if (r.ord == ord && r.buf == arg) return &r;
+    return nullptr;
+}
+
+std::vector<const char *> packet_rule_constants() {
+    std::vector<const char *> names;
+    for (const PacketRule &r : kPacketRules)
+        for (const Bound *b : {&r.opcode, &r.length_offset, &r.min_length, &r.max_length})
+            if (b->constant) names.push_back(b->constant);
+    for (const SizedBuffer &r : kSizedBuffers)
+        for (const Bound *b : {&r.min_size, &r.opcode})
+            if (b->constant) names.push_back(b->constant);
+    return names;
 }
 
 std::string hex(uint64_t v) {
@@ -192,6 +261,7 @@ void Engine::capture(const Call &c) {
 Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
     Prepared p;
     p.args = c.a;
+    const OrdinalRule *rule = ordinal_rule(c.ord);
     std::string unresolved;
     for (int k = 0; k < kArgSlots; ++k) {
         uint64_t v = c.a[static_cast<size_t>(k)];
@@ -200,6 +270,13 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
             p.blocked = "struct arg" + std::to_string(k) + " by hidden pointer (host ABI passes it by value)";
             return p;
         }
+        // An argument the released spec documents as a pointer, though the capture typed it as an integer, is passed as it is;
+        // a fault near it is then the game memory the trace did not dump, not a crash of the core. No other value gets this.
+        const bool documented_ptr = rule && (rule->ptr_args >> k & 1u) && (cls == 'q' || cls == '?');
+        if (documented_ptr && raw && pointer_like(v)) {
+            raw->mask |= 1u << k;
+            raw->value[static_cast<size_t>(k)] = v;
+        }
         if (cls == 0 || cls == 'f' || cls == 'd' || cls == 'i' || cls == 'h' || cls == 'b' || cls == 'q') continue;
         bool dumped = c.in.count(k) || c.out.count(k);
         if (cls == '?' && !dumped && !(k < 4 && pointer_like(v))) continue;
@@ -207,15 +284,104 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         if (local) {
             p.args[static_cast<size_t>(k)] = local;
             p.in_shadow[static_cast<size_t>(k)] = rec_to_ours_.find(v) == rec_to_ours_.end();
-        } else if (v != 0 && cls == 'p') {
+        } else if (v != 0 && cls == 'p' && !pointer_unread(c, proto, k)) {
             unresolved += (unresolved.empty() ? "" : ",") + std::string("arg") + std::to_string(k);
-        } else if (v != 0 && raw) {
-            raw->mask |= 1u << k;
-            raw->value[static_cast<size_t>(k)] = v;
         }
     }
     if (!unresolved.empty()) p.blocked = "ptr " + unresolved + " (no dump, not a known handle)";
+    // A byte buffer the signature table calls a string was dumped up to its first NUL; the core may read past it. A
+    // packet decoder the spec describes is judged by what it reads (packet_gap); any other such buffer has no known layout.
+    for (int k = 0; p.blocked.empty() && k < kArgSlots; ++k) {
+        auto dump = c.in.find(k);
+        if (dump == c.in.end() || dump->second.bytes.empty()) continue;
+        if (const PacketRule *packet = packet_rule(c.ord); packet && packet->arg == k) {
+            p.blocked = packet_gap(*packet, dump->second);
+        } else if (const SizedBuffer *sized = proto && (proto->byte_string_args >> k & 1u) ? sized_buffer(c.ord, k) : nullptr;
+                   sized && sized_arg_value(c, *proto, sized->size)) {
+            // The size argument says how much is read, so the dump is judged against it, NUL or not.
+            p.blocked = sized_gap(*sized, c, *proto, dump->second);
+        } else if (proto && (proto->byte_string_args >> k & 1u) && dump->second.bytes.back() == 0) {
+            p.blocked = "arg" + std::to_string(k) + " is a byte buffer typed as a string; its dump stops at the first NUL";
+        }
+    }
     return p;
+}
+
+// True when the call reads none of the pointer argument `arg`: it returns on a null guard argument first, its size argument is 0,
+// or its size is at or below the bound minimum the decoder rejects on before it touches the buffer.
+bool Engine::pointer_unread(const Call &c, const Proto *proto, int arg) const {
+    if (const OrdinalRule *rule = ordinal_rule(c.ord); rule && rule->null_guard >= 0 && rule->null_guard != arg &&
+                                                      c.a[static_cast<size_t>(rule->null_guard)] == 0)
+        return true;
+    const SizedBuffer *sized = proto ? sized_buffer(c.ord, arg) : nullptr;
+    if (!sized) return false;
+    const std::optional<uint64_t> size = sized_arg_value(c, *proto, sized->size);
+    if (!size) return false;
+    int bound = 0;
+    return *size == 0 || (bound_value(sized->min_size, &bound) && *size <= static_cast<uint64_t>(bound));
+}
+
+// The number a bound stands for: its fixed value, or its game constant when the bindings supplied one.
+bool Engine::bound_value(const Bound &b, int *out) const {
+    if (b.fixed >= 0) return *out = b.fixed, true;
+    if (b.constant) {
+        if (auto it = constants_.find(b.constant); it != constants_.end() && it->second >= 0 && it->second < (1 << 20))
+            return *out = static_cast<int>(it->second), true;
+    }
+    return false;
+}
+
+// "" when every byte the decoder reads for this packet is in the dump, else what lies beyond it.
+std::string Engine::packet_gap(const PacketRule &rule, const Dump &dump) const {
+    const std::vector<uint8_t> &d = dump.bytes;
+    const std::string where = "arg" + std::to_string(rule.arg) + " is a packet and its dump holds " + std::to_string(d.size()) +
+                              " byte" + (d.size() == 1 ? "" : "s") + "; ";
+    auto value = [&](const Bound &b, int *out, std::string *missing) {
+        if (bound_value(b, out)) return true;
+        if (b.constant) *missing += (missing->empty() ? "" : ", ") + std::string(b.constant);
+        return false;
+    };
+    std::string missing;
+    int opcode = 0, len_at = 0, min_len = 0, max_len = 0;
+    const bool have_opcode = value(rule.opcode, &opcode, &missing);
+    const bool have_len_at = value(rule.length_offset, &len_at, &missing);
+    // A missing minimum or maximum leaves that side of the length check open; the opcode and the offset are needed.
+    std::string ignored;
+    const bool have_min = value(rule.min_length, &min_len, &ignored);
+    const bool have_max = value(rule.max_length, &max_len, &ignored);
+    auto needs_layout = [&] { return where + "its layout needs " + missing + ", which no bindings table supplied"; };
+    if (!have_opcode) return needs_layout();
+    if (d.empty()) return where + "the opcode byte was not captured";
+    // A decoder that checks the opcode first rejects a wrong one from byte 0 alone, whatever the layout constants are.
+    if (!rule.length_first && d[0] != opcode) return "";
+    if (!have_len_at) return needs_layout();
+    auto length_byte_missing = [&] {
+        return where + "the length byte at +" + std::to_string(len_at) + " lies beyond the dump";
+    };
+    // The decoder that reads the length before the opcode needs that byte whatever the opcode is.
+    if (rule.length_first && d.size() <= static_cast<size_t>(len_at)) return length_byte_missing();
+    if (d[0] != opcode) return "";
+    if (d.size() <= static_cast<size_t>(len_at)) return length_byte_missing();
+    const int length = d[static_cast<size_t>(len_at)];
+    if ((have_min && length < min_len) || (have_max && length > max_len)) return "";
+    const size_t need = std::max<size_t>(static_cast<size_t>(length), static_cast<size_t>(len_at) + 1);
+    if (d.size() < need)
+        return where + "the packet declares " + std::to_string(length) + " bytes, past the dump";
+    return "";
+}
+
+// "" when the dump covers the bytes the call is told to read, else how far its size argument reaches past the dump.
+std::string Engine::sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const {
+    const uint64_t size = *sized_arg_value(c, proto, rule.size);
+    if (size <= dump.bytes.size()) return "";
+    // A documented early exit decides the call before the declared size is read: a size at or below the minimum touches none
+    // of the buffer, and a wrong opcode is rejected from byte 0 alone, so the missing payload cannot matter.
+    int bound = 0;
+    if (bound_value(rule.min_size, &bound) && size <= static_cast<uint64_t>(bound)) return "";
+    if (!dump.bytes.empty() && bound_value(rule.opcode, &bound) && dump.bytes[0] != static_cast<uint8_t>(bound)) return "";
+    return "arg" + std::to_string(rule.buf) + " is a byte buffer typed as a string whose dump holds " +
+           std::to_string(dump.bytes.size()) + " byte" + (dump.bytes.size() == 1 ? "" : "s") + ", and its size argument (arg" +
+           std::to_string(rule.size) + ") reads " + std::to_string(size);
 }
 
 std::string Engine::compare_ptr(uint64_t rec, uint64_t ours) {
@@ -278,6 +444,7 @@ std::optional<Outcome> Engine::preflight(const Call &c) const {
     if (!ol_cr_export_table_find_by_ordinal(exports_, c.ord)) return out(kUnimplemented, "no export in the open core");
     const OrdinalRule *rule = ordinal_rule(c.ord);
     if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
+    if (rule && rule->unreplayable_if_true && (c.rax & 0xff) != 0) return out(kUnreplayable, rule->unreplayable_if_true);
     if (const Proto *given = rule && rule->args ? protos_.find(c.ord) : nullptr;
         given && (given->args != rule->args || given->ret != rule->ret))
         return out(kUnreplayable, "prototype mismatch: the trace's " + given->args + "->" + std::string(1, given->ret) +
@@ -286,17 +453,41 @@ std::optional<Outcome> Engine::preflight(const Call &c) const {
     return std::nullopt;
 }
 
+std::optional<Outcome> Engine::settle(const Call &c) {
+    auto pre = preflight(c);
+    // A call that returned (no unwind) with a success, or whose return record is malformed (success unknown), prepared the game.
+    if (pre) {
+        const OrdinalRule *rule = ordinal_rule(c.ord);
+        if (rule && rule->prepares_game && c.unwind.empty() && (!c.ret_error.empty() || (c.has_ret && (c.rax & 0xff) != 0)))
+            prepare_unreplayed_ = true;
+    }
+    return pre;
+}
+
 const std::string *Engine::registration_miss(uint32_t ord) const {
     auto it = registration_misses_.find(ord);
     return it == registration_misses_.end() ? nullptr : &it->second;
 }
 
 Outcome Engine::step(const Call &c, RawPointers *raw) {
+    Outcome o = step_call(c, raw);
+    const OrdinalRule *rule = ordinal_rule(c.ord);
+    // Only an agreement is in doubt: a difference is real whatever state the replay lacks.
+    if (!rule || !rule->needs_prepared_game || !prepare_unreplayed_ || (o.status != kMatch && o.status != kFakeAgrees)) return o;
+    std::string detail = "needs_game_registration: the recording had a PrepareGame success the replay cannot reproduce, so this call ran"
+                         " an unprepared core (then " + std::string(o.status);
+    if (!o.detail.empty()) detail += ": " + o.detail;
+    o.status = kNeedsGameRegistration;
+    o.detail = detail + ")";
+    return o;
+}
+
+Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     auto out = [&](std::string_view status, std::string detail) {
         return Outcome{status, with_context(c, std::move(detail))};
     };
 
-    if (auto pre = preflight(c)) return *pre;
+    if (auto pre = settle(c)) return *pre;
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
     const OrdinalRule *rule = ordinal_rule(c.ord);
     const Proto *proto = protos_.find(c.ord);
@@ -338,7 +529,9 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
         }
         shadow_.store(dump.p, dump.bytes);
     }
-    if (const std::string &fake = fake_game_fake_data(); !fake.empty()) {
+    std::string fake = fake_game_fake_data();
+    if (rule && rule->fake_data) fake += (fake.empty() ? "" : ", ") + std::string(rule->fake_data);
+    if (!fake.empty()) {
         std::string detail = "fake data: " + fake;
         if (!diffs.empty()) detail += "; " + diffs;
         return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);
