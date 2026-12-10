@@ -56,12 +56,13 @@ jobs:
       - name: Test
         run: ctest --preset linux-x6 --no-tests=ignore --output-on-failure
 
-      - name: Tool unit tests (ownership, scrub, scanner, datacompat)
+      - name: Tool unit tests (ownership, scrub, scanner, datacompat, parity)
         run: |
           python3 -m unittest discover -s tools/ownership -v
           python3 -m unittest discover -s tools/scrub -v
           python3 -m unittest discover -s tools/scanner -v
           python3 -m unittest discover -s tools/datacompat -v
+          python3 -m unittest discover -s tools/parity -v
 
       - name: SCRUB check (tree + history + history-content)
         run: python3 tools/scrub/scrub.py --repo . --history --history-content

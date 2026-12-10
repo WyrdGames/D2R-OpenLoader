@@ -1,0 +1,237 @@
+# Loader-parity worker protocol (v1)
+
+This document is the seam between the worker (`compat/parity/`) and the Python tools in `tools/parity/`. `parity_schema.py` validates every record described here, and it and this file change together. All addresses and RVAs are lowercase `0x` hex strings, and byte strings are lowercase hex pairs with no prefix.
+
+Labels such as `ref` and `ours` come from the private config. Nothing in this repository names a real core, image or build.
+
+## Driver ABI
+
+The driver ABI is defined in `compat/parity/include/ol_parity/protocol.h` (`OLPAR_DRIVER_ABI 1`).
+
+- A driver DLL exports `olpar_get_driver(uint32_t abi)`. For an ABI it does not serve, it returns null. The worker has a built-in driver named `handoff`.
+- Each driver function returns an `olpar_status`:
+  - `OLPAR_OK` when the step ran;
+  - `OLPAR_RETURNED_ZERO` when the core reported failure;
+  - `OLPAR_SKIPPED` when the step does not apply.
+
+  On any other result, the driver writes a NUL-terminated reason into `err`, at most `cap` bytes. The worker catches exceptions, so drivers do not.
+- `load` must set `ctx->coreModule` to the module that serves the core DLL name.
+- `host` runs after `map`. It may be a no-op that returns `OLPAR_SKIPPED`.
+- `prepare` calls the core export at ordinal `OLPAR_ORD_PREPARE` with `(imageBase, imageSize, gamePath, tlsDirRva)`. `initialize` calls the export at `OLPAR_ORD_INITIALIZE` with no arguments. Each stores the core's return value in `*ret`. The worker records `returned_zero` when `*ret == 0`.
+- Public code never names a core. Exports are resolved by ordinal, and the image's import DLL name comes from `--import-name`.
+- In core-only mode (`flags` bit 0), the worker maps no image, and it calls only `load`.
+
+## Worker CLI
+
+```
+ol_parity_worker.exe --label L --driver handoff|<dll> [--driver-config S] --core <dll>
+   (--image <pe> --image-sha256 H --import-name <dll> | --core-only) --game-dir <dir> [--game-path <w>] --out <dir>
+   [--serve] [--settle-ms 250] [--phase-timeout-ms 30000] [--call-timeout-ms 2000] [--no-tier2-files]
+```
+
+The phases run in this order, and every phase runs on the main thread:
+
+| Phase | What runs |
+|---|---|
+| `load` | arena reserve, then driver `load` |
+| `map` | map the image at its preferred base, redirecting its `--import-name` imports to `--core` |
+| `host` | driver `host` |
+| `prepare` | driver `prepare` |
+| `initialize` | driver `initialize` |
+| `settle` | sleep `--settle-ms`, then snapshot again |
+
+`--game-path` defaults to `<game-dir>\D2R.exe`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | ok |
+| 60 | usage |
+| 61 | image not at its preferred base (never relocated) |
+| 62 | arena not at `0x60000000000` |
+| 63 | image sha256 mismatch |
+| 64 | driver load failed |
+| 65 | phase failed (`worker.json` is still written) |
+| 66 | call or phase timeout |
+
+## Worker output files (`--out`, omitted with `--no-tier2-files`)
+
+### `worker.json`
+
+```
+{"v":1,"label":"ref","mode":"image|core-only","driver":"handoff",
+ "core":{"path":"…","base":"0x…"|null},
+ "image":{"path":"…","sha256":"…","base":"0x…","size":"0x…"}|null,
+ "arena":{"base":"0x60000000000","size":"0x4000000"},"settle_ms":250,
+ "phases":[{"phase":"load","status":"ok|returned_zero|exception|timeout|skipped","ms":1.5,
+            "ret":"0x1"|null,"threads":3,"err":"…"|null,
+            "exc":{"code":"0xc0000005","space":"core|image|other","rva":"0x…"|null}|null}],
+ "volatile_pages":["0x…"],"exit":0}
+```
+
+- `phases` lists the phases that ran, in phase order.
+- `volatile_pages` holds the image RVAs of the 4 KiB pages that changed between `initialize` and `settle`. They are excluded from every later diff.
+- `image` is null only in core-only mode.
+
+### `memmap.json`
+
+```
+{"v":1,"phases":[{"phase":"initialize","image":{"base":"0x…","size":"0x…"}|null,
+  "modules":[{"name":"core.dll","role":"core|image|tlshost|worker|host|system","base":"0x…","size":"0x…"}],
+  "exec_regions":[{"base":"0x…","size":"0x…","protect":"RX","alloc_base":"0x…"}],
+  "core_exports":[{"ord":1,"rva":"0x…"}]}]}
+```
+
+The file has one entry per phase. `exec_regions` lists the private executable regions that lie outside every module and outside the image. `core_exports` is read from the export directory of the loaded core, from its headers only.
+
+The protection names are `NA R RW WC X RX RWX WCX`, optionally followed by `+G` (guard) and `+NC` (no-cache).
+
+### `writes-<phase>.jsonl`
+
+These files exist for the `host`, `prepare` and `initialize` phases. Each records the image diff from the previous phase's snapshot.
+
+```
+{"k":"write","phase":"prepare","rva":"0x…","len":14,"old":"<hex>","new":"<hex>","ctx_rva":"0x…","ctx":"<hex>","sec":".text"|null}
+{"k":"bulk","phase":"initialize","rva":"0x…","len":N,"pages":P,"fnv_new":"0x…"}
+{"k":"protect","phase":"prepare","rva":"0x…","size":N,"old":"RX","new":"RWX"}
+```
+
+- Changed bytes are coalesced into runs. Any gap under 8 bytes is merged into the run.
+- A run of more than 4096 bytes becomes a `bulk` record, which stores no bytes. Its `fnv_new` is the FNV-1a-64 hash of the new bytes.
+- `ctx_rva` and `ctx` give the post-write context window (see [Write context](#write-context)).
+- `sec` is the image section name, or null when the run lies outside every section.
+
+### `pagehash-<phase>.bin`
+
+This file holds one little-endian `uint64` FNV-1a-64 hash for each 4 KiB page of the image, in RVA order.
+
+## Serve protocol (`--serve`)
+
+stdin and stdout carry one JSON object per line. The first line on stdout is either `ready` or `fatal`.
+
+```
+{"k":"ready","label":"ref","mode":"image","phases":{"load":"ok","map":"ok",…}}
+{"k":"fatal","exit":61,"why":"…"}
+```
+
+### Case (stdin)
+
+```
+{"k":"case","case":"strings/synthetic/1202/0003","ord":1202,"area":"strings","batch":"strings/synthetic","prelude":false,
+ "source":"synthetic"|"trace:<stamp>#<seq>",
+ "args":[{"k":"int","v":"0x5"},{"k":"f64","v":"0x3ff0000000000000"},{"k":"f32","v":"0x3f800000"},{"k":"cstr","s":"abc"},
+         {"k":"wstr","s":"abc"},{"k":"buf","buf":"b0"},{"k":"img","rva":"0x1234"},{"k":"null"}],
+ "bufs":{"b0":{"size":64,"hex":"…"}},"ret":{"kind":"int|ptr|cstr|wstr|fixed|void|f32|f64","size":4},
+ "recorded":{"rax":"0x…","out":{"5":{"n":16,"hex":"…"}}}}
+```
+
+- A case has at most 12 arguments.
+- Strings and buffers are placed in the arena in argument order, 16-byte aligned, from the arena start. A buffer's `hex` may be shorter than its `size`, and the rest of the buffer is zero.
+- `img` passes `imageBase + rva`.
+- An `sret` ordinal takes its return buffer as argument 0.
+- After the call, the worker restores the image and the arena to the checkpoint. The exception is a `prelude` case, after which the worker takes a new checkpoint instead.
+
+### Result (stdout)
+
+```
+{"k":"result","case":"…","label":"ref","status":"ok|exception|timeout|missing_export|denied",
+ "exc":{"code":"0xc0000005","space":"core|image|other","rva":"0x…"|null},"rax":"0x…","xmm0":"0x…",
+ "ret_ptr":{"space":"image|arena|core|heap|null|other","rva":"0x…"|null,"ord":N|null},"ret_deref":"<hex>"|null,
+ "bufs":{"b0":"<hex after>"},"image_writes":[{"rva":"0x…","old":"…","new":"…","ctx_rva":"0x…","ctx":"…"}],"image_writes_total":N,"ms":1.2}
+```
+
+- `exc` is required when `status` is `exception`, and `rax` is required when `status` is `ok`.
+- `image_writes` holds at most 64 runs, and `image_writes_total` counts every run.
+- Each run carries `ctx_rva` and `ctx` (see [Write context](#write-context)). A bulk run has empty `old` and `new` and no `ctx`.
+- `ret_deref` holds at most 256 bytes, or the `ret.size` bytes. It is read only from arena, image or heap addresses.
+- After a `timeout` result, the worker exits with code 66.
+
+## Write context
+
+Every non-bulk write record, in `writes-<phase>.jsonl` and in a result's `image_writes`, carries a post-write context window, so a reader can rebuild a whole 8-byte value when a write changed only some of its bytes.
+
+- `ctx_rva` is `rva` rounded down to a multiple of 8.
+- `ctx` holds the post-write image bytes from `ctx_rva` up to `max(rva + len, rva + 32)`, rounded up to a multiple of 8. It is capped at 64 bytes and at the image end.
+- Bytes of `ctx` outside every run are unchanged, so they are both the pre-write and the post-write bytes. Runs are at least 8 bytes apart, so the qwords that hold a run's first and last bytes hold no other run.
+- A run longer than 56 bytes can end past the window, so the bytes after such a run are unknown.
+- The worker reads `ctx` from image memory only.
+
+## Address spaces
+
+The worker resolves pointers by address arithmetic only. It never dereferences an address inside a core module or an exec region.
+
+| Space | Identity |
+|---|---|
+| `image` | RVA from the image base |
+| `arena` | offset from `0x60000000000` |
+| `core` | export ordinal when the address equals an export exactly, else the RVA |
+| `alloc` | exec region base plus offset |
+| `host`, `tlshost`, `worker`, `system` | module name plus RVA |
+| `heap` | any other non-null address |
+| `null` | zero |
+
+## Tool records
+
+### `calls.jsonl` (written by `diffcall`, read by `parity_report`)
+
+```
+{"k":"call","case":"…","ord":1,"area":"plugin","batch":"plugin/synthetic","source":"synthetic","ref":"ref",
+ "results":{"ref":"ok","ours":"exception","rr":null},
+ "verdicts":{"ours":{"status":"match|differ|crash|timeout|unimplemented|unreplayable|denied|n/a","detail":"…"|null}},
+ "fidelity":"recorded_match|recorded_differ"|null,"reason":"…"|null}
+```
+
+- `results` holds each label's raw result status, or null when the label did not run the case.
+- `verdicts` compares each label other than the reference with the reference.
+
+### `patchsites.json` (written by `patchdiff`, read by `parity_report`)
+
+```
+{"v":1,"image":{"sha256":"…"},"labels":["ref","ours"],"na":{"<label>":"<reason>"},
+ "volatile_pages":{"ref":["0x…"]},
+ "sites":[{"site":"0x…","family":"code|slot","kind":"inline_hook|inline_hook_mid|ret_patch|nop_patch|code_patch|iat|vtable|fnptr|data_ptr|data",
+   "section":".text","func":"0x…"|null,"func_name":"…"|null,
+   "by":{"ref":{"phase":"prepare","kind":"inline_hook","target":{"space":"core","ord":7}},"ours":null},
+   "verdict":"match|differ|ref_only|ours_only|host_only"}],
+ "summary":{"by_verdict":{…},"by_kind":{…},"by_section":{…}}}
+```
+
+A target's fields depend on its space:
+
+| Target space | Fields |
+|---|---|
+| `core` | `ord`, or `rva` |
+| `image` | `rva` |
+| `alloc` | `region`, `offset` |
+| `host`, `tlshost`, `system` | `module` |
+| `data` slot | `bytes` |
+
+### `parity.json` (written by `parity_report`)
+
+`parity.json` holds:
+
+- `headline` and `areas` counts: `match`, `mismatch`, `missing`, `untested`, `tested`, `pct` and `coverage_pct`;
+- one `ordinals[]` row per ordinal, with its `status` (`match|mismatch|missing|untested`);
+- `takeovers_ref_only`.
+
+`run_parity.py` prints `parity_schema.headline_line(headline)`:
+
+```
+PARITY headline=NN.N% (match M / mismatch X / missing Y of T tested; U untested)
+```
+
+## Config (`OL_PARITY_CONFIG`)
+
+```
+{"v":1,"wine":["<wine>"],"env":{"WINEPREFIX":"…"},
+ "image":{"path":"…","sha256":"…","import_name":"<dll the image imports the core as>"},"game_dir":"…","game_path":"<windows path>",
+ "reference":"ref",
+ "cores":{"ref":{"stage":"…","driver":"handoff","core":"core.dll","mode":"image"},
+          "ours":{"stage":"…","driver":"driver.dll","core":"ours.dll","mode":"image","driver_config":"k=v;k=v"},
+          "rr":{"stage":"…","driver":"handoff","core":"other.dll","mode":"core-only","allow":"…","na_reason":"…"}},
+ "sigtable":"…","coverage":"…","surface":"…","names":"…","deny":"…","overlays":"…","traces":"…","out":"…"}
+```
+
+- `image` and `game_dir` are required only when a core runs in image mode.
+- `surface`, `names`, `deny`, `overlays` and `traces` are optional.
+
+When the config or any required input is absent, `run_parity.py` exits 77.

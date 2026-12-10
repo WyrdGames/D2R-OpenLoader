@@ -1,0 +1,273 @@
+"""Patchdiff tests on a synthetic PE image and synthetic worker output (no real image, core or trace)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import parity_schema as ps
+import patchdiff
+
+BASE = 0x140000000
+CORE = 0x180000000
+REGION = 0x7FF000000000
+SECTIONS = [(".text", 0x1000, 0x60000020), (".rdata", 0x2000, 0xC0000040), (".data", 0x3000, 0xC0000040),
+            (".pdata", 0x4000, 0x40000040)]
+FUNCS = [(0x1000, 0x1040), (0x1040, 0x1100)]
+VT_OLD = BASE + 0x1040
+MAPPED = bytearray(0x5000)
+
+
+def build_pe() -> bytes:
+    raw = {name: bytearray(0x200) for name, _, _ in SECTIONS}
+
+    def put(rva: int, data: bytes) -> None:
+        for name, srva, _ in SECTIONS:
+            if srva <= rva < srva + 0x200:
+                raw[name][rva - srva:rva - srva + len(data)] = data
+                MAPPED[rva:rva + len(data)] = data
+                return
+        raise AssertionError(hex(rva))
+
+    put(0x2000, struct.pack("<QQQ", 0x2180, 1 << 63 | 5, 0))
+    put(0x2040, struct.pack("<QQQ", 0x2180, 1 << 63 | 5, 0))
+    put(0x2100, struct.pack("<IIIII", 0x2040, 0, 0, 0x21A0, 0x2000) + bytes(20))
+    put(0x2180, b"\0\0Foo\0")
+    put(0x21A0, b"core.dll\0")
+    put(0x21C0, struct.pack("<Q", VT_OLD))
+    put(0x4000, b"".join(struct.pack("<III", b, e, 0) for b, e in FUNCS))
+
+    dirs = [(0, 0)] * 16
+    dirs[1] = (0x2100, 40)
+    dirs[3] = (0x4000, 12 * len(FUNCS))
+    dirs[12] = (0x2000, 0x18)
+    opt = bytearray(240)
+    struct.pack_into("<H", opt, 0, 0x20B)
+    struct.pack_into("<Q", opt, 24, BASE)
+    struct.pack_into("<I", opt, 56, 0x5000)
+    struct.pack_into("<H", opt, 68, 2)
+    struct.pack_into("<I", opt, 108, 16)
+    for i, (rva, size) in enumerate(dirs):
+        struct.pack_into("<II", opt, 112 + 8 * i, rva, size)
+    hdr = bytearray(0x400)
+    struct.pack_into("<2s58xI", hdr, 0, b"MZ", 0x80)
+    hdr[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", hdr, 0x84, 0x8664, len(SECTIONS), 0, 0, 0, len(opt), 0x22)
+    hdr[0x98:0x98 + len(opt)] = opt
+    sec = 0x98 + len(opt)
+    for i, (name, rva, chars) in enumerate(SECTIONS):
+        struct.pack_into("<8sIIII12xI", hdr, sec + 40 * i, name.encode(), 0x200, rva, 0x200, 0x400 + 0x200 * i, chars)
+    return bytes(hdr) + b"".join(bytes(raw[n]) for n, _, _ in SECTIONS)
+
+
+def memmap_phase(phase: str) -> dict:
+    return {"phase": phase, "image": {"base": hex(BASE), "size": "0x5000"},
+            "modules": [{"name": "core.dll", "role": "core", "base": hex(CORE), "size": "0x10000"},
+                        {"name": "kernel32.dll", "role": "system", "base": "0x7ffa00000000", "size": "0x100000"}],
+            "exec_regions": [{"base": hex(REGION), "size": "0x1000", "protect": "RX", "alloc_base": hex(REGION)}],
+            "core_exports": [{"ord": 7, "rva": "0x1230"}]}
+
+
+def write(rva: int, new: bytes, old: bytes | None = None, phase: str = "prepare") -> dict:
+    """A tier-2 write whose ctx is the worker's window over the mapped image with this run applied."""
+    old = old if old is not None else bytes(len(new))
+    start = rva & ~7
+    stop = min((max(rva + len(new), rva + 32) + 7) & ~7, start + ps.CTX_BYTES, len(MAPPED))
+    post = bytearray(MAPPED)
+    post[rva:rva + len(new)] = new
+    return {"k": "write", "phase": phase, "rva": hex(rva), "len": len(new), "old": old.hex(), "new": new.hex(),
+            "ctx_rva": hex(start), "ctx": post[start:stop].hex(), "sec": None}
+
+
+def jmp_rel(src: int, dst: int) -> bytes:
+    return b"\xe9" + struct.pack("<i", dst - (BASE + src + 5))
+
+
+def write_worker(d: Path, label: str, sha: str, writes: list[dict], volatile: list[str] = ()) -> Path:
+    d.mkdir(parents=True)
+    phases = [{"phase": p, "status": "ok", "ms": 1.0} for p in ps.PHASES]
+    (d / "worker.json").write_text(json.dumps({
+        "v": 1, "label": label, "mode": "image", "driver": "handoff", "core": {"path": "core.dll", "base": hex(CORE)},
+        "image": {"path": "img.exe", "sha256": sha, "base": hex(BASE), "size": "0x5000"},
+        "arena": {"base": "0x60000000000", "size": "0x4000000"}, "settle_ms": 250, "phases": phases,
+        "volatile_pages": list(volatile), "exit": 0}))
+    (d / "memmap.json").write_text(json.dumps({"v": 1, "phases": [memmap_phase(p) for p in ps.PHASES]}))
+    for phase in ps.DIFF_PHASES:
+        lines = [json.dumps(w) for w in writes if w["phase"] == phase]
+        (d / f"writes-{phase}.jsonl").write_text("".join(line + "\n" for line in lines))
+    return d
+
+
+class DecodeTests(unittest.TestCase):
+    def test_forms(self):
+        self.assertEqual(patchdiff.decode_hook(b"\xe9\x10\x00\x00\x00", 0x1000), ("abs", 0x1015))
+        self.assertEqual(patchdiff.decode_hook(b"\xe8\xfb\xff\xff\xff", 0x1000), ("abs", 0x1000))
+        self.assertEqual(patchdiff.decode_hook(b"\xeb\xfe", 0x1000), ("abs", 0x1000))
+        self.assertEqual(patchdiff.decode_hook(b"\xff\x25\x00\x00\x00\x00", 0x1000), ("slot", 0x1006))
+        imm = struct.pack("<Q", 0x123456789A)
+        self.assertEqual(patchdiff.decode_hook(b"\x48\xb8" + imm + b"\xff\xe0", 0), ("abs", 0x123456789A))
+        self.assertEqual(patchdiff.decode_hook(b"\x49\xbb" + imm + b"\x41\xff\xe3", 0), ("abs", 0x123456789A))
+        push = b"\x68" + struct.pack("<I", 0x9A785634) + b"\xc7\x44\x24\x04" + struct.pack("<I", 0x12) + b"\xc3"
+        self.assertEqual(patchdiff.decode_hook(push, 0), ("abs", 0x129A785634))
+        self.assertIsNone(patchdiff.decode_hook(b"\x48\x89\x5c\x24", 0))
+        self.assertIsNone(patchdiff.decode_hook(b"\xe9\x00", 0))
+
+
+class ClassifyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        data = build_pe()
+        self.image = self.root / "img.exe"
+        self.image.write_bytes(data)
+        self.sha = hashlib.sha256(data).hexdigest()
+        self.names = self.root / "names.tsv"
+        self.names.write_text("# rva\tname\n0x1000\tHookedStart\n0x1040\tOther\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_both(self, ref: list[dict], ours: list[dict], **kw) -> dict:
+        sub = self.root / kw.get("sub", "w")
+        dirs = {"ref": write_worker(sub / "ref", "ref", self.sha, ref, kw.get("ref_volatile", ())),
+                "ours": write_worker(sub / "ours", "ours", self.sha, ours)}
+        out = patchdiff.classify(dirs, self.image, kw.get("names", self.names), {"rr": "image build differs"})
+        self.assertEqual(ps.validate_patchsites(out), [])
+        return out
+
+    @staticmethod
+    def site(out: dict, rva: int) -> dict:
+        return next(s for s in out["sites"] if s["site"] == hex(rva))
+
+    def test_three_way_join(self):
+        export = jmp_rel(0x1000, CORE + 0x1230)
+        abs_alloc = b"\x48\xb8" + struct.pack("<Q", REGION + 0x40) + b"\xff\xe0"
+        ff25 = b"\xff\x25\x00\x00\x00\x00" + struct.pack("<Q", REGION + 0x80)
+        ref = [
+            write(0x1000, export),
+            write(0x1050, abs_alloc),
+            write(0x1080, ff25),
+            write(0x2008, struct.pack("<Q", CORE + 0x2000), old=struct.pack("<Q", 0x7FFA00001000)),
+            write(0x3010, b"\x01\x00\x00\x00"),
+            write(0x3100, b"\x02", phase="host"),
+        ]
+        ours = [
+            write(0x1000, export),
+            write(0x1080, ff25[:6] + struct.pack("<Q", REGION + 0x200)),
+            write(0x2008, struct.pack("<Q", CORE + 0x1230), old=struct.pack("<Q", 0x7FFA00001000)),
+            write(0x21C0, struct.pack("<Q", CORE + 0x500), old=struct.pack("<Q", VT_OLD)),
+            write(0x3010, b"\x01\x00\x00\x00"),
+            write(0x10C0, b"\xc3"),
+            write(0x10D0, b"\x90\x90\x90"),
+        ]
+        out = self.run_both(ref, ours)
+        self.assertEqual(out["labels"], ["ref", "ours"])
+        self.assertEqual(out["na"], {"rr": "image build differs"})
+
+        s = self.site(out, 0x1000)
+        self.assertEqual((s["kind"], s["verdict"], s["func"], s["func_name"]), ("inline_hook", "match", "0x1000",
+                                                                               "HookedStart"))
+        self.assertEqual(s["by"]["ref"]["target"], {"space": "core", "ord": 7})
+
+        s = self.site(out, 0x1050)
+        self.assertEqual((s["kind"], s["verdict"], s["func"]), ("inline_hook_mid", "ref_only", "0x1040"))
+        self.assertEqual(s["by"]["ref"]["target"], {"space": "alloc", "region": hex(REGION), "offset": "0x40"})
+        self.assertIsNone(s["by"]["ours"])
+
+        s = self.site(out, 0x1080)
+        self.assertEqual(s["by"]["ref"]["target"], {"space": "alloc", "region": hex(REGION), "offset": "0x80"})
+        self.assertEqual(s["verdict"], "match")
+
+        s = self.site(out, 0x2008)
+        self.assertEqual((s["kind"], s["family"], s["verdict"], s["func_name"]), ("iat", "slot", "differ", "core.dll#5"))
+        self.assertEqual(s["by"]["ref"]["target"], {"space": "core", "rva": "0x2000"})
+
+        s = self.site(out, 0x21C0)
+        self.assertEqual((s["kind"], s["verdict"], s["section"]), ("vtable", "ours_only", ".rdata"))
+
+        s = self.site(out, 0x3010)
+        self.assertEqual((s["kind"], s["verdict"]), ("data", "match"))
+        self.assertEqual(s["by"]["ref"]["target"], {"space": "heap", "bytes": "0100000000000000"})
+
+        self.assertEqual(self.site(out, 0x3100)["verdict"], "host_only")
+        self.assertEqual((self.site(out, 0x10C0)["kind"], self.site(out, 0x10C0)["verdict"]), ("ret_patch", "ours_only"))
+        self.assertEqual(self.site(out, 0x10D0)["kind"], "nop_patch")
+        self.assertEqual(out["summary"]["by_verdict"],
+                         {"match": 3, "ref_only": 1, "differ": 1, "ours_only": 3, "host_only": 1})
+
+        md = patchdiff.render_markdown(out)
+        self.assertLess(md.index("## ref_only"), md.index("## differ"))
+        self.assertLess(md.index("## differ"), md.index("## match"))
+        self.assertIn("`rr`: image build differs", md)
+        self.assertIn(f"alloc {hex(REGION)}+0x40", md)
+        self.assertIn("core#7", md)
+
+    def test_fnptr_and_data_ptr(self):
+        ref = [
+            write(0x3200, struct.pack("<Q", CORE + 0x1230), old=struct.pack("<Q", BASE + 0x1000)),
+            write(0x3300, struct.pack("<Q", BASE + 0x3400)),
+            write(0x3308, struct.pack("<Q", 0x7FFA00000010)),
+        ]
+        out = self.run_both(ref, [], names=None)
+        self.assertEqual(self.site(out, 0x3200)["kind"], "fnptr")
+        self.assertEqual(self.site(out, 0x3200)["by"]["ref"]["target"], {"space": "core", "ord": 7})
+        self.assertEqual(self.site(out, 0x3300)["kind"], "data_ptr")
+        self.assertEqual(self.site(out, 0x3308)["by"]["ref"]["target"], {"space": "system", "module": "kernel32.dll"})
+        self.assertTrue(all(s["func_name"] is None for s in out["sites"]))
+
+    def test_unaligned_run_splits_into_qwords(self):
+        out = self.run_both([write(0x3006, b"\x01\x02\x03\x04")], [])
+        self.assertEqual([s["site"] for s in out["sites"]], ["0x3000", "0x3008"])
+        self.assertEqual(self.site(out, 0x3000)["by"]["ref"]["target"]["bytes"], "0000000000000102")
+
+    def test_low_byte_slot_write_rebuilds_from_ctx(self):
+        rec = write(0x21C1, b"\x11", old=b"\x10")
+        self.assertEqual(rec["ctx_rva"], "0x21c0")
+        out = self.run_both([rec], [], names=None)
+        self.assertEqual(self.site(out, 0x21C0)["kind"], "vtable")
+        self.assertEqual(self.site(out, 0x21C0)["by"]["ref"]["target"], {"space": "image", "rva": "0x1140"})
+
+    def test_post_splices_run_past_ctx(self):
+        rec = write(0x3003, bytes(range(1, 71)))
+        start, post = patchdiff._post(rec)
+        self.assertEqual((start, len(rec["ctx"]) // 2), (0x3000, ps.CTX_BYTES))
+        self.assertEqual(post, bytes(3) + bytes(range(1, 71)))
+
+    def test_ff25_slot_resolution(self):
+        near = b"\xff\x25" + struct.pack("<i", 0x200)
+        out = self.run_both([write(0x1000, near)], [], sub="unwritten")
+        self.assertIsNone(self.site(out, 0x1000)["by"]["ref"]["target"])
+        out = self.run_both([write(0x1000, near), write(0x1206, struct.pack("<Q", CORE + 0x1230))], [], sub="written")
+        self.assertEqual(self.site(out, 0x1000)["by"]["ref"]["target"], {"space": "core", "ord": 7})
+        far = b"\xff\x25" + struct.pack("<i", CORE + 0x3000 - (BASE + 0x1000 + 6))
+        out = self.run_both([write(0x1000, far)], [], sub="outside")
+        self.assertEqual(self.site(out, 0x1000)["by"]["ref"]["target"], {"space": "core", "rva": "0x3000"})
+
+    def test_volatile_pages_and_bulk(self):
+        bulk = {"k": "bulk", "phase": "initialize", "rva": "0x1000", "len": 4097, "pages": 2, "fnv_new": "0xabc"}
+        ref = [write(0x3010, b"\x01"), bulk]
+        ours = [write(0x3018, b"\x01"), dict(bulk, fnv_new="0xdef")]
+        out = self.run_both(ref, ours, ref_volatile=["0x3000"])
+        self.assertEqual([s["site"] for s in out["sites"]], ["0x1000"])
+        self.assertEqual(out["sites"][0]["kind"], "code_patch")
+        self.assertEqual(out["sites"][0]["verdict"], "differ")
+        self.assertEqual(out["volatile_pages"], {"ref": ["0x3000"], "ours": []})
+
+    def test_rejects_other_image(self):
+        dirs = {"ref": write_worker(self.root / "ref", "ref", "00" * 32, [])}
+        with self.assertRaises(patchdiff.PatchdiffError):
+            patchdiff.classify(dirs, self.image, None, {})
+
+    def test_missing_writes_file(self):
+        d = write_worker(self.root / "ref", "ref", self.sha, [])
+        (d / "writes-prepare.jsonl").unlink()
+        with self.assertRaises(patchdiff.PatchdiffError):
+            patchdiff.classify({"ref": d}, self.image, None, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
