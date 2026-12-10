@@ -1356,7 +1356,7 @@ an item:
 | Binding | Contract |
 |-|-|
 | `task_container_snapshot(container, items, capacity) -> total` | Under the lock, store up to `capacity` live items, each with its reference count raised, and return the total number of entries. |
-| `task_container_close_if_empty(container) -> bool` | In one lock hold: when the container has no entries, close it so every later registration is refused, and return true; otherwise leave it open and return false. |
+| `task_container_close_if_empty(container) -> bool` | Under the container's exclusive lock: return true when the container has no entries, false otherwise. The game container has no closed state, so nothing is closed and later registrations are still accepted. |
 | `task_item_claim_cancel(item) -> bool` | Atomically set the item's "cancel requested" state; true only when the item was neither finished nor already cancelled. |
 | `task_item_cancel(item)` | The item's cancel virtual method. |
 | `task_item_finished(item) -> bool` | Whether the item has completed. |
@@ -1372,7 +1372,7 @@ Algorithm:
 4. Take the next snapshot. Items registered during the drain are found by it and handled the same way. The
    snapshot buffer grows when the container holds more entries than it. After a pass that leaves an item
    running, wait 1 ms first. The wait is not observable to the game.
-5. Return only when a snapshot reports no entries and `close_if_empty` has closed the container. The snapshot's lock is dropped before it returns, so the emptiness that counts is the one `close_if_empty` confirms under its own lock hold; nothing can be registered between that check and the closing, and nothing is live in the container when 1361 returns.
+5. Return only when a snapshot reports no entries and `close_if_empty` returns true. The snapshot's lock is dropped before it returns, so the emptiness that counts is the one `close_if_empty` confirms under the container's exclusive lock; nothing is live in the container at that check. Registration is not blocked afterwards, as in the game.
 
 If any of the seven functions is unbound, 1361 logs `CancelDrainTaskContainer: <name> is unbound` at ERROR and
 returns without touching the container. It never raises a fatal error.
@@ -1956,7 +1956,7 @@ fields are unbound.
 - An empty container: one snapshot, no item calls, no log line.
 - An item that is already finished is removed without a cancel. An item whose cancel was already requested is not cancelled again and is waited for. A running item that finishes only after several snapshots is cancelled once and 1361 returns after it finishes.
 - An item registered from inside a cancel call is cancelled and removed by the same drain.
-- An item registered after an empty snapshot has dropped its lock, before `close_if_empty` runs, is cancelled and removed by the same drain. When 1361 returns the container is closed, empty, and refuses a later registration.
+- An item registered after an empty snapshot has dropped its lock, before `close_if_empty` runs, is cancelled and removed by the same drain. When 1361 returns the container was empty at the final check, and a later registration is still accepted.
 - An item that finishes on another thread 30 ms after its cancel: 1361 returns only after it has finished.
 - Inside a cancel call, `ol_cr_noname_thread_is_draining` is true for the container, false for another container and false on another thread; it is false before and after. A nested drain of a second container sees both marks and restores the first on exit.
 - An item whose cancel throws once is retried until it finishes. No `fatal_error` call in any case.

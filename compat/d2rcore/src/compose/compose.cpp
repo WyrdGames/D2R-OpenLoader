@@ -30,6 +30,8 @@ void ol_cr_register_noname(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_stash(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 extern const ol_cr_required_binding_t ol_cr_items_required[];
 extern const ol_cr_required_binding_t ol_cr_noname_required[];
+extern const ol_cr_required_binding_t ol_cr_combat_required[];
+extern const ol_cr_required_binding_t ol_cr_network_required[];
 extern const ol_cr_required_binding_t ol_cr_world_required[];
 }
 
@@ -50,10 +52,10 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"widestats", &ol_cr_register_widestats, 103, nullptr},
     {"saves",     &reg_saves,                42, nullptr},
     {"tables",    &ol_cr_register_tables,    33, nullptr},
-    {"combat",    &ol_cr_register_combat,    28, nullptr},
+    {"combat",    &ol_cr_register_combat,    28, ol_cr_combat_required},
     {"items",     &ol_cr_register_items,     28, ol_cr_items_required},
     {"frontend",  &ol_cr_register_frontend,  3, nullptr},
-    {"network",   &reg_network,              34, nullptr},
+    {"network",   &reg_network,              34, ol_cr_network_required},
     {"ui",        &ol_cr_register_ui,        19, nullptr},
     {"console",   &ol_cr_register_console,   8, nullptr},
     {"world",     &ol_cr_register_world,     18, ol_cr_world_required},
