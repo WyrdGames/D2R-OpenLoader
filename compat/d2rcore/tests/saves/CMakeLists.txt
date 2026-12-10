@@ -4,6 +4,11 @@ add_executable(ol_cr_saves_tests
   test_saves.cpp
 )
 
+if(MSVC)
+  enable_language(ASM_MASM)
+  target_sources(ol_cr_saves_tests PRIVATE call_1210.asm)
+endif()
+
 target_link_libraries(ol_cr_saves_tests PRIVATE ol_cr_saves ol_cr_seam)
 
 target_include_directories(ol_cr_saves_tests PRIVATE
@@ -14,7 +19,7 @@ target_include_directories(ol_cr_saves_tests PRIVATE
 target_compile_features(ol_cr_saves_tests PRIVATE cxx_std_20)
 
 if(MSVC)
-  target_compile_options(ol_cr_saves_tests PRIVATE /W4 /WX)
+  target_compile_options(ol_cr_saves_tests PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/WX>")
 else()
   target_compile_options(ol_cr_saves_tests PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic

@@ -1,5 +1,5 @@
 /*
- * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 150 exports).
+ * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 141 exports).
  *
  * The vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
@@ -9,6 +9,7 @@
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
+#include "stash_state.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -29,8 +30,14 @@
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
                                       const ol_cr_bindings_t* bindings);
+extern "C" void ol_cr_register_stash(ol_cr_export_table_t* exports,
+                                     const ol_cr_bindings_t* bindings);
 
 namespace {
+
+int32_t g_launch_extra_tabs = 0;
+void* fake_launch_parameters() { return &g_launch_extra_tabs; }
+int32_t fake_add_shared_tabs() { return 3; }
 
 /* ── Fakegame state ──────────────────────────────────────────────────── */
 
@@ -892,7 +899,21 @@ static void test_V15_13() {
     CR_CHECK(args_are(F_BIN, {u(&c), 0x18300, u(&d)}));
 
     auto fn_108 = exports.find_by_ordinal<void*(void*, void*)>(108);
+    int detached_handle = 0;
+    ol::cr::stash::note_tab_body(4242);
+    ol::cr::stash::detach_entity(&detached_handle);
+    ol::cr::Bindings stash_bind;
+    stash_bind.set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&fake_launch_parameters));
+    stash_bind.set_fn("core.settings.add_shared_tabs", reinterpret_cast<void(*)(void)>(&fake_add_shared_tabs));
+    stash_bind.set_field("game.field.launch_params.extra_shared_tabs", 0);
+    ol::cr::ExportTable stash_exports;
+    ol_cr_register_stash(stash_exports.get(), stash_bind.get());
     CR_CHECK(fn_108 && fn_108(&d, &a) == &d);
+    // V277: game creation (108) writes add_shared_tabs into the game's launch parameters.
+    CR_CHECK_EQ(g_launch_extra_tabs, 3);
+    // V250: game creation (108) runs the stash-tab reset: bodies and detached entities are cleared.
+    CR_CHECK(!ol::cr::stash::is_tab_body(4242));
+    CR_CHECK(!ol::cr::stash::is_detached(&detached_handle));
     CR_CHECK(args_are(F_TASK, {u(&d), u(&a)}));
 
     auto fn_159 = exports.find_by_ordinal<uint32_t(void*)>(159);
@@ -3392,7 +3413,7 @@ static void test_export_count() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    CR_CHECK_EQ(exports.count(), static_cast<size_t>(150));
+    CR_CHECK_EQ(exports.count(), static_cast<size_t>(141));
 }
 
 } /* anonymous namespace */
