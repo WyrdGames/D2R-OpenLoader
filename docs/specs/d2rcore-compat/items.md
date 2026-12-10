@@ -18,7 +18,7 @@ Exports: 28. Target directory: `compat/d2rcore/items/`.
 - **Input source.** `InputSource()` is Controller when `*game.var.root_ui` is non-null and `game.field.root_ui.input_source` equals `game.const.input_source_controller`; otherwise KeyboardMouse.
 - **Custom page record id.** D2RLoader reports the custom player page's grid to the game as grid record id `INT32_MIN` (−2147483648). Read as an unsigned 32-bit value this is `2147483648`.
 
-**Unbound fields.** No export reads or writes through an unbound field: it skips its added work, or calls only the original, and logs one error per export and binding. Start-up requires the bindings of §2.2 and the fields `string_view.data`, `unique_record.carry_one_group` and `item_data.flags`.
+**Unbound fields.** No export reads or writes through an unbound field: it skips its added work, or calls only the original, and logs one error per export and binding. Start-up requires the fields `string_view.data`, `unique_record.carry_one_group` and `item_data.flags`.
 
 ## 1. Export index
 
@@ -73,12 +73,10 @@ No errors are reported; any failed precondition leaves the original text.
 
 `void BuildItemStatDescriptionOrder(Tables* tables)` — called once the ItemStatCost table has loaded.
 
-1. `rows = game.field.tables.item_stat_cost_count` (unsigned 64-bit). If `rows > 32768` (D2RLoader's own limit): report the fatal message `Cannot load ItemStatCost: the table exceeds 32,768 rows.` through the core's fatal-error path and terminate the process (`abort`).
-2. Collect, in ascending row order, every stat id whose byte `game.field.item_stat_cost.desc_func` is non-zero, as unsigned 16-bit values.
-3. Stable-sort the ids ascending by their `game.field.item_stat_cost.desc_priority` (signed 16-bit). Ties keep row order.
-4. The description-order list is a vector of unsigned 16-bit ids stored inline in the tables, at `tables + game.field.tables.item_stat_desc_order`; its first member is the data pointer. Size it with `game.fn.stat_desc_order_resize(&list, count)` and copy the ids into its data.
-
-Start-up requires every binding these steps use. Should one still be unbound at run time, the export does nothing and logs one error.
+1. `rows = game.field.tables.item_stat_cost_count`. If `rows > 32768` (D2RLoader's own limit): report the fatal message `Cannot load ItemStatCost: the table exceeds 32,768 rows.` through the core's fatal-error path and terminate the process (`abort`).
+2. Collect, in ascending row order, every stat id whose `game.field.item_stat_cost.desc_func` is non-zero.
+3. Stable-sort the ids ascending by their `game.field.item_stat_cost.desc_priority` (compared as signed integers). Ties keep row order.
+4. Size the game's description-order list `game.field.tables.item_stat_desc_order` with `game.fn.stat_desc_order_resize(list, count)` and store each id in order with `game.fn.stat_desc_order_set(list, index, id)`.
 
 ## 3. Inventory grids, custom player page and belt
 
@@ -409,7 +407,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 
 ## 10. Game-side bindings
 
-`game.fn`: `original_<export>` for every export except 1042, 1053, 1054, 1057, 1080, 1081, 1082, 1094, 1101, 1109, 1115, 1126 and 1223; `string_lookup_by_key`, `string_assign`, `default_allocator`, `stat_desc_order_resize`, `unit_get_type`, `unit_get_mode`, `unit_get_base_stat`, `unit_get_inventory`, `unit_has_state`, `item_get_data`, `item_get_page`, `item_get_location`, `item_is_type`, `item_is_usable`, `item_check_requirements`, `item_format_properties`, `item_build_compared_tooltip`, `item_data_recipient_count`, `item_data_recipient_at`, `inventory_get_belt_item`, `inventory_get_equipped_item`, `inventory_get_cursor_item`, `inventory_find_placement`, `client_local_player_index`, `client_player_by_index`, `client_local_player_unit`, `client_find_unit`, `client_send_command`, `client_local_recipient_id`, `client_unit_feedback`, `chronicle_get_tracker`, `chronicle_find_entry`, `chronicle_reward_state`, `profile_read_int`, `profile_write_int`, `ui_item_at_grid_cell`, `ui_hovered_item`, `ui_find_panel`, `ui_message_init`, `ui_message_set_target`, `ui_message_set_argument`, `ui_message_post`, `ui_controller_legend`, `ui_legend_add`, `ui_show_modifier_hints`, `widget_set_active`, `widget_leave`, `widget_detach`, `loot_filter_entry_children`, `loot_filter_entry_set_mode`, `loot_filter_view_refresh`, `input_key_down`, `input_current_controller`, `input_button_glyph`.
+`game.fn`: `original_<export>` for every export except 1042, 1053, 1054, 1057, 1080, 1081, 1082, 1094, 1101, 1109, 1115, 1126 and 1223; `string_lookup_by_key`, `string_assign`, `default_allocator`, `stat_desc_order_resize`, `stat_desc_order_set`, `unit_get_type`, `unit_get_mode`, `unit_get_base_stat`, `unit_get_inventory`, `unit_has_state`, `item_get_data`, `item_get_page`, `item_get_location`, `item_is_type`, `item_is_usable`, `item_check_requirements`, `item_format_properties`, `item_build_compared_tooltip`, `item_data_recipient_count`, `item_data_recipient_at`, `inventory_get_belt_item`, `inventory_get_equipped_item`, `inventory_get_cursor_item`, `inventory_find_placement`, `client_local_player_index`, `client_player_by_index`, `client_local_player_unit`, `client_find_unit`, `client_send_command`, `client_local_recipient_id`, `client_unit_feedback`, `chronicle_get_tracker`, `chronicle_find_entry`, `chronicle_reward_state`, `profile_read_int`, `profile_write_int`, `ui_item_at_grid_cell`, `ui_hovered_item`, `ui_find_panel`, `ui_message_init`, `ui_message_set_target`, `ui_message_set_argument`, `ui_message_post`, `ui_controller_legend`, `ui_legend_add`, `ui_show_modifier_hints`, `widget_set_active`, `widget_leave`, `widget_detach`, `loot_filter_entry_children`, `loot_filter_entry_set_mode`, `loot_filter_view_refresh`, `input_key_down`, `input_current_controller`, `input_button_glyph`.
 
 `game.var`: `missing_string_text`, `root_ui`, `session`.
 

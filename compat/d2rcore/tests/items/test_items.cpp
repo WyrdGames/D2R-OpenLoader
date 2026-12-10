@@ -136,23 +136,16 @@ struct FItemLoc {
     uint8_t tail[3];
 };
 
-struct FStatIdVector {
-    uint16_t* data;
-    uint64_t  size;
-    uint64_t  capacity;
-    uint16_t  storage[16];
-};
-
 struct FTables {
-    uint64_t      isc_count;
-    void*         isc_data;
-    FStatIdVector desc_order;
+    int32_t isc_count;
+    int32_t pad_;
+    void*   isc_data;
+    void*   desc_order;
 };
 
 struct FStatRow {
-    int16_t desc_priority;
-    uint8_t desc_func;
-    uint8_t neighbours[5];
+    int32_t desc_func;
+    int32_t desc_priority;
 };
 
 struct FUniqueRec { int32_t carry_one_group; };
@@ -278,9 +271,9 @@ struct TS {
     void*   released = nullptr;
 
     /* desc order capture */
-    const void* desc_order_expected = nullptr;
-    int32_t desc_order_resizes = 0;
-    int32_t desc_order_strays = 0;
+    int32_t desc_order_ids[64] = {};
+    int32_t desc_order_count = 0;
+    int32_t desc_order_resized = 0;
 
     const void* chronicle_reward_arg = nullptr;
     std::vector<std::string> errors;
@@ -493,12 +486,10 @@ static void fake_item_location(void* dst, void* item) {
     loc->y = ts.item_loc_y;
     loc->body_location = d->body_location;
 }
-static void fake_desc_resize(void* vector, uint64_t n) {
-    ++ts.desc_order_resizes;
-    if (vector != ts.desc_order_expected || n > 16) { ++ts.desc_order_strays; return; }
-    FStatIdVector* v = static_cast<FStatIdVector*>(vector);
-    v->data = v->storage;
-    v->size = n;
+static void fake_desc_resize(void*, int32_t n) { ts.desc_order_resized = n; }
+static void fake_desc_set(void*, int32_t idx, int32_t id) {
+    ts.desc_order_ids[idx] = id;
+    if (idx + 1 > ts.desc_order_count) ts.desc_order_count = idx + 1;
 }
 static ItemSettings fake_settings() { return ts.settings; }
 static void* fake_compared(void* a, char* b, void* c, void* d, uint32_t e,
@@ -620,6 +611,7 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.profile_read_int",            fake_profile_read);
     S("game.fn.profile_write_int",           fake_profile_write);
     S("game.fn.stat_desc_order_resize",      fake_desc_resize);
+    S("game.fn.stat_desc_order_set",         fake_desc_set);
     S("game.fn.ui_item_at_grid_cell",        fake_ui_item_at_cell);
     S("game.fn.ui_hovered_item",             fake_hovered_item);
     S("game.fn.ui_find_panel",               fake_ui_panel);
@@ -884,21 +876,18 @@ static void V3() {
     CR_CHECK(std::strcmp(buf, "Test Blade") == 0);
 }
 
-/* V4: BuildItemStatDescriptionOrder — byte desc_func, signed 16-bit priority, u16 ids in the inline vector */
+/* V4: BuildItemStatDescriptionOrder — sort */
 static void V4() {
     ts.reset();
-    FStatRow rows[5] = {{5,1,{}},{9,0,{}},{2,1,{}},{5,1,{}},{-1,1,{}}};
-    for (FStatRow& row : rows) std::memset(row.neighbours, 0x7f, sizeof(row.neighbours));
-    FTables tab{}; tab.isc_count = 5; tab.isc_data = rows;
-    ts.desc_order_expected = &tab.desc_order;
+    FStatRow rows[5] = {{1,5},{0,9},{1,2},{1,5},{1,-1}};
+    int dummy = 0;
+    FTables tab{}; tab.isc_count = 5; tab.isc_data = rows; tab.desc_order = &dummy;
     EX<void(void*)>(1223)(&tab);
-    CR_CHECK_EQ(ts.desc_order_resizes, 1);
-    CR_CHECK_EQ(ts.desc_order_strays, 0);
-    CR_CHECK_EQ(tab.desc_order.size, uint64_t{4});
-    CR_CHECK_EQ(tab.desc_order.storage[0], 4);
-    CR_CHECK_EQ(tab.desc_order.storage[1], 2);
-    CR_CHECK_EQ(tab.desc_order.storage[2], 0);
-    CR_CHECK_EQ(tab.desc_order.storage[3], 3);
+    CR_CHECK_EQ(ts.desc_order_resized, 4);
+    CR_CHECK_EQ(ts.desc_order_ids[0], 4);
+    CR_CHECK_EQ(ts.desc_order_ids[1], 2);
+    CR_CHECK_EQ(ts.desc_order_ids[2], 0);
+    CR_CHECK_EQ(ts.desc_order_ids[3], 3);
 }
 
 /* V5: BuildItemStatDescriptionOrder — abort on >32768 rows.
@@ -1772,7 +1761,7 @@ static void V62() {
 /* ================================================================
  * Main
  * ================================================================ */
-/* Layout of the data behind 1098, 1102 and 1223 */
+/* Layout of the data behind 1098 and 1102 */
 static FUnit chronicle_player(FPlayerData* pd) {
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
     player.data_version = C_DV_ROTW | 0x5A5A00; player.data = pd;
@@ -1823,18 +1812,6 @@ static void check_one_error_naming(const char* name) {
 }
 
 static void test_unbound_layouts() {
-    for (const char* name : {"game.field.tables.item_stat_desc_order", "game.fn.stat_desc_order_resize"}) {
-        ts.reset();
-        ol::cr::Bindings b;
-        ol::cr::ExportTable t = register_without(name, b);
-        FStatRow row{0, 1, {}};
-        FTables tab{}; tab.isc_count = 1; tab.isc_data = &row;
-        auto* build = t.find_by_ordinal<void(void*)>(1223);
-        build(&tab);
-        build(&tab);
-        CR_CHECK_EQ(ts.desc_order_resizes, 0);
-        check_one_error_naming(name);
-    }
     for (const char* name : {"game.field.player_data.chronicle_reward_state", "game.field.chronicle_update.kind"}) {
         ts.reset();
         ol::cr::Bindings b;

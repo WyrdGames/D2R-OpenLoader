@@ -299,9 +299,9 @@ void test_required_bindings() {
     ol_cr_bindings_t *b = ol_cr_bindings_create();
 
     const char *missing = ol_cr_first_unbound_required(b);
-    CR_CHECK(missing && std::strcmp(missing, "game.field.tables.item_stat_cost_count") == 0);
+    CR_CHECK(missing && std::strcmp(missing, "game.field.string_view.data") == 0);
     missing = ol_cr_first_unbound_required(nullptr);
-    CR_CHECK(missing && std::strcmp(missing, "game.field.tables.item_stat_cost_count") == 0);
+    CR_CHECK(missing && std::strcmp(missing, "game.field.string_view.data") == 0);
 
     for (const ol_cr_required_binding_t &r : data_required()) {
         missing = ol_cr_first_unbound_required(b);

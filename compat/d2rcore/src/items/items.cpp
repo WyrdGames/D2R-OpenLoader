@@ -20,21 +20,8 @@
 
 using namespace ol::cr::items;
 
-// Export 1223 has no original and runs at every start, so start-up requires its bindings.
-#define OL_CR_DESC_ORDER_NEEDS \
-    {"game.field.tables.item_stat_cost_count", OL_CR_BIND_FIELD}, \
-    {"game.field.tables.item_stat_cost_data", OL_CR_BIND_FIELD}, \
-    {"game.field.tables.item_stat_desc_order", OL_CR_BIND_FIELD}, \
-    {"game.field.item_stat_cost.desc_func", OL_CR_BIND_FIELD}, \
-    {"game.field.item_stat_cost.desc_priority", OL_CR_BIND_FIELD}, \
-    {"game.const.item_stat_cost_row_size", OL_CR_BIND_CONST}, \
-    {"game.fn.stat_desc_order_resize", OL_CR_BIND_FN},
-
-static const ol_cr_required_binding_t kDescOrderNeeds[] = {OL_CR_DESC_ORDER_NEEDS {nullptr, OL_CR_BIND_FN}};
-
-// Start-up also requires the fields of other exports that have no original to fall back on.
+// Start-up requires the fields of the exports that have no original to fall back on.
 extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
-    OL_CR_DESC_ORDER_NEEDS
     {"game.field.string_view.data", OL_CR_BIND_FIELD},
     {"game.field.unique_record.carry_one_group", OL_CR_BIND_FIELD},
     {"game.field.item_data.flags", OL_CR_BIND_FIELD},
@@ -58,12 +45,12 @@ ol::cr::Field BFld(const char* n) { return ol::cr::find_field(g_b, n); }
 intptr_t BCst(const char* n) { return ol_cr_bindings_get_const(g_b, n); }
 
 template <typename T>
-T& F_(void* p, const ol::cr::Field& field) {
-    return *reinterpret_cast<T*>(ol::cr::field_at(p, field));
+T& F_(void* p, intptr_t off) {
+    return *reinterpret_cast<T*>(reinterpret_cast<char*>(p) + off);
 }
 template <typename T>
-const T& CF_(const void* p, const ol::cr::Field& field) {
-    return *reinterpret_cast<const T*>(ol::cr::field_at(p, field));
+const T& CF_(const void* p, intptr_t off) {
+    return *reinterpret_cast<const T*>(reinterpret_cast<const char*>(p) + off);
 }
 
 uint8_t DataVersion(void* unit) {
@@ -586,10 +573,8 @@ void GetItemName(void* item, char* name) {
 
 /* 2.2 BuildItemStatDescriptionOrder (1223) */
 void BuildItemStatDescriptionOrder(void* tables) {
-    if (!Ready("BuildItemStatDescriptionOrder", kDescOrderNeeds))
-        return;
-    uint64_t rows = F_<uint64_t>(tables,
-                        BFld("game.field.tables.item_stat_cost_count"));
+    int32_t rows = F_<int32_t>(tables,
+                       BFld("game.field.tables.item_stat_cost_count"));
     if (rows > 32768) {
         std::fprintf(stderr,
             "Cannot load ItemStatCost: the table exceeds 32,768 rows.\n");
@@ -600,24 +585,31 @@ void BuildItemStatDescriptionOrder(void* tables) {
     char* base = F_<char*>(tables,
                      BFld("game.field.tables.item_stat_cost_data"));
     intptr_t rowSz = BCst("game.const.item_stat_cost_row_size");
-    ol::cr::Field dfOff = BFld("game.field.item_stat_cost.desc_func");
-    ol::cr::Field dpOff = BFld("game.field.item_stat_cost.desc_priority");
+    intptr_t dfOff = BFld("game.field.item_stat_cost.desc_func");
+    intptr_t dpOff = BFld("game.field.item_stat_cost.desc_priority");
 
-    std::vector<uint16_t> ids;
-    for (uint64_t i = 0; i < rows; ++i)
-        if (F_<uint8_t>(base + i * rowSz, dfOff) != 0)
-            ids.push_back(static_cast<uint16_t>(i));
+    struct Entry { int32_t id; int32_t prio; };
+    std::vector<Entry> collected;
+    for (int32_t i = 0; i < rows; ++i) {
+        char* row = base + i * rowSz;
+        int32_t df = *reinterpret_cast<int32_t*>(row + dfOff);
+        if (df != 0) {
+            int32_t dp = *reinterpret_cast<int32_t*>(row + dpOff);
+            collected.push_back({i, dp});
+        }
+    }
 
-    std::stable_sort(ids.begin(), ids.end(), [&](uint16_t a, uint16_t b) {
-        return F_<int16_t>(base + a * rowSz, dpOff) < F_<int16_t>(base + b * rowSz, dpOff);
-    });
+    std::stable_sort(collected.begin(), collected.end(),
+        [](const Entry& a, const Entry& b) { return a.prio < b.prio; });
 
-    // The list is a u16 vector stored inline in the tables; its first member is the data pointer.
-    char* order = ol::cr::field_at(tables, BFld("game.field.tables.item_stat_desc_order"));
-    BFn<void(void*, uint64_t)>("game.fn.stat_desc_order_resize")(order, ids.size());
-    if (!ids.empty())
-        std::memcpy(*reinterpret_cast<uint16_t**>(order), ids.data(),
-                    ids.size() * sizeof(uint16_t));
+    void* desc_order = F_<void*>(tables,
+                           BFld("game.field.tables.item_stat_desc_order"));
+    auto resize = BFn<void(void*, int32_t)>("game.fn.stat_desc_order_resize");
+    auto setFn  = BFn<void(void*, int32_t, int32_t)>("game.fn.stat_desc_order_set");
+    int32_t count = static_cast<int32_t>(collected.size());
+    if (resize) resize(desc_order, count);
+    for (int32_t i = 0; i < count; ++i)
+        if (setFn) setFn(desc_order, i, collected[static_cast<size_t>(i)].id);
 }
 
 /* 3.1 ActivateInventoryGridWidget (1048) */

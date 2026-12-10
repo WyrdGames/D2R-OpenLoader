@@ -18,24 +18,28 @@
 
 namespace ol::cr {
 
+// Reaching an unbound field means a caller skipped its check, so this stops rather than use offset 0.
 struct Field {
     intptr_t    off   = 0;
     bool        bound = false;
     const char* name  = "";
+
+    operator intptr_t() const {
+        if (!bound) {
+            std::fprintf(stderr, "unbound field %s was accessed\n", name);
+            record::fatal_hard(0, name);
+            std::abort();
+        }
+        return off;
+    }
 };
 
 inline Field find_field(const ol_cr_bindings_t* b, const char* name) {
     return {ol_cr_bindings_get_field(b, name), ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD), name};
 }
 
-// Reaching an unbound field means a caller skipped its check, so this stops rather than use offset 0.
-inline char* field_at(const void* base, const Field& f) {
-    if (!f.bound) {
-        std::fprintf(stderr, "unbound field %s was accessed\n", f.name);
-        record::fatal_hard(0, f.name);
-        std::abort();
-    }
-    return const_cast<char*>(static_cast<const char*>(base)) + f.off;
+inline char* field_at(const void* base, intptr_t off) {
+    return const_cast<char*>(static_cast<const char*>(base)) + off;
 }
 
 /* Reports each export's missing binding once. */
