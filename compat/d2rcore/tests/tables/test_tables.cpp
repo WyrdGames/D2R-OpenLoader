@@ -1393,6 +1393,61 @@ static void test_v61_v63() {
     g_tcs = {};
 }
 
+struct V62Seen { int calls; bool txt_mode[2]; bool txt_force[2]; };
+static V62Seen g_v62_seen{};
+static void v62_orig(bool) {
+    if (g_v62_seen.calls < 2) {
+        g_v62_seen.txt_mode[g_v62_seen.calls] = g_lp.txt_mode;
+        g_v62_seen.txt_force[g_v62_seen.calls] = g_lp.txt_force;
+    }
+    ++g_v62_seen.calls;
+}
+
+static bool g_v62_base = false;
+
+// One 1025 call: txt_mode is forced for the base pass or the trace-active pass, txt_force never changes.
+static void run_1025_txt_case(bool base, bool force) {
+    auto fn = get_exp<void(bool)>(1025);
+    g_v62_base = base;
+    g_lp = {};
+    g_lp.txt_force = force;
+    g_v62_seen = {};
+    g_tcs_calls.clear();
+    tls().startup_trace_active = !base;
+    { INTERCEPT_BEGIN()
+        fn(false);
+        CR_CHECK_EQ(g_v62_seen.calls, base ? 2 : 1);
+        CR_CHECK(g_v62_seen.txt_mode[0]);
+        CR_CHECK_EQ(g_v62_seen.txt_force[0], force);
+        if (base) {
+            CR_CHECK(!g_v62_seen.txt_mode[1]);
+            CR_CHECK_EQ(g_v62_seen.txt_force[1], force);
+        }
+        CR_CHECK(!g_lp.txt_mode);
+        CR_CHECK_EQ(g_lp.txt_force, force);
+        CR_CHECK_EQ(tls().forced_txt_counter, 0);
+        bool wdvb = false;
+        for (auto& c : g_tcs_calls) if (c == "WriteDataVersionBuild") wdvb = true;
+        CR_CHECK(wdvb);
+      INTERCEPT_EXPECT_OK()
+    }
+    tls().startup_trace_active = false;
+}
+
+static void test_v62_v90_txt_flags() {
+    g_tcs = {};
+    g_tcs.BaseSnapshotRequested = []() -> bool { return g_v62_base; };
+    g_tcs.WriteDataVersionBuild = &tcs_rec_wdvb;
+    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
+        "game.fn.InitializeDataTables.original", reinterpret_cast<void(*)(void)>(&v62_orig));
+    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
+        "game.fn.unload_data_tables", reinterpret_cast<void(*)(void)>(+[](uint32_t) {}));
+    for (bool base : {true, false})
+        for (bool force : {false, true}) run_1025_txt_case(base, force);
+    g_lp = {};
+    g_tcs = {};
+}
+
 static bool g_v66_orig = false;
 static bool g_v66_cap = false;
 static void v64_orig(uint8_t, void*, const char*, void*, size_t, void*, bool) {
@@ -1660,7 +1715,7 @@ static void test_v77_v78() {
     get_store(0).id_to_key.clear();
     get_store(0).id_text_cache.clear();
 
-    // V90: a layout field is unbound: nothing is imported and the missing binding is logged.
+    // V94: a layout field is unbound: nothing is imported and the missing binding is logged.
     ol_cr_bindings_set_const(bind, "game.field.string_set_node.id", 0);
     g_log.clear();
     { INTERCEPT_BEGIN()
@@ -1671,16 +1726,16 @@ static void test_v77_v78() {
     }
     CR_CHECK(log_has("ERROR", "game.field.string_set_node.id is not bound"));
 
-    // V90, set 0: the import is skipped but step 3 still rebuilds the store.
-    static int v90_rebuilds;
-    v90_rebuilds = 0;
+    // V94b, set 0: the import is skipped but step 3 still rebuilds the store.
+    static int v94_rebuilds;
+    v94_rebuilds = 0;
     ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
-    g_tcs.RebuildStringStore = []() -> uint32_t { ++v90_rebuilds; return 5; };
+    g_tcs.RebuildStringStore = []() -> uint32_t { ++v94_rebuilds; return 5; };
     g_log.clear();
     { INTERCEPT_BEGIN()
         uint32_t r = fn(0);
         CR_CHECK_EQ(r, (uint32_t)5);
-        CR_CHECK_EQ(v90_rebuilds, 1);
+        CR_CHECK_EQ(v94_rebuilds, 1);
         CR_CHECK(get_store(0).by_key.empty());
       INTERCEPT_EXPECT_OK()
     }
@@ -2120,6 +2175,7 @@ int main() {
     test_v54_v57();
     test_v58_v60();
     test_v61_v63();
+    test_v62_v90_txt_flags();
     test_v64_v66();
     test_v67_v69();
     test_v70_v71();
