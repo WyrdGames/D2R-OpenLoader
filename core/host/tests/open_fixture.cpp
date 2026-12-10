@@ -34,6 +34,10 @@
 #ifndef OPEN_SECOND
 #define OPEN_SECOND 0
 #endif
+// 1 registers a UI-ext widget listener during load, which records each call
+#ifndef OPEN_LISTEN
+#define OPEN_LISTEN 0
+#endif
 // 1 on READY, 2 during load: emits a custom event whose callback faults, then subscribes again and records the result
 #ifndef OPEN_NESTED
 #define OPEN_NESTED 0
@@ -105,6 +109,12 @@ ol_plugin_manifest MakeManifest() {
 }
 
 const ol_plugin_manifest kManifest = MakeManifest();
+
+#if OPEN_LISTEN
+void OL_CALL OnWidget(const ol_uix_widget_event*, void*) OL_NOEXCEPT {
+	Record("openwidget:" OPEN_ID);
+}
+#endif
 
 void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 	const auto* all = reinterpret_cast<const ol_event_all_loaded*>(event);
@@ -291,6 +301,17 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	const ol_result uiResult = g_api->queryService(g_self, OL_SERVICE_UI, OL_UI_VERSION, &ui);
 	const void* uiExt = nullptr;
 	const ol_result uiExtResult = g_api->queryService(g_self, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &uiExt);
+#if OPEN_LISTEN
+	ol_uix_widget_listener_desc listen {};
+	listen.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+	listen.eventMask  = OL_WIDGET_EV_CLICK;
+	listen.callback   = &OnWidget;
+	ol_widget_listener listener {};
+	const ol_result listening = uiExt != nullptr
+	    ? static_cast<const ol_ui_ext_api*>(uiExt)->addWidgetListener(g_self, &listen, &listener)
+	    : uiExtResult;
+	Record("openlisten:" OPEN_ID ":" + std::to_string(listening));
+#endif
 	const void* other = nullptr;
 	const ol_result gameplayResult = g_api->queryService(g_self, OL_SERVICE_GAMEPLAY, OL_API_VERSION, &other);
 	const ol_result oldUiResult = g_api->queryService(g_self, OL_SERVICE_UI, 1, &other);

@@ -1907,8 +1907,23 @@ ol_result UiExtService::OnSettingValue(uint64_t pageId, const char* key, const o
 
 // ---- unload ---------------------------------------------------------------------------
 
+void UiExtService::ClosePlugin(ol_plugin plugin) noexcept {
+    try {
+        calls_.Close(plugin.value);
+    } catch (...) {
+    }
+}
+
+bool UiExtService::PluginIdle(ol_plugin plugin) const noexcept {
+    try {
+        return calls_.Idle(plugin.value);
+    } catch (...) {
+        return false;
+    }
+}
+
 void UiExtService::QuiescePlugin(ol_plugin plugin) noexcept {
-    calls_.Close(plugin.value);
+    ClosePlugin(plugin);
     calls_.Drain(plugin.value);
 }
 

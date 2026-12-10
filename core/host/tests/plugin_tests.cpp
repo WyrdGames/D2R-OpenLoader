@@ -1229,6 +1229,37 @@ void OpenApiHooksWithdrawn() {
 	CHECK(settingValue(g_openMenu.page, "x", &sink, context) == OL_ERR_UNAVAILABLE);
 }
 
+// A plugin stopped for a fault gets no further UI callbacks.
+void OpenApiEventFaultStopsUiCallbacks() {
+	Game game("open_api_event_fault_stops_ui_callbacks");
+	game.Put(FIXTURE_DLL_open_ui_fault, LoadScope::Mod, L"ui_fault.dll");
+	UiQueue ui;
+	Host host;
+	g_openMenu = {};
+	ol_ui_ext_backend backend {};
+	backend.structSize = sizeof(backend);
+	backend.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.hooks   = hooks;
+		g_openMenu.context = context;
+		return OL_OK;
+	};
+	backend.setWidgetEventMask = [](uint32_t, int32_t, void*) OL_NOEXCEPT -> int32_t { return OL_OK; };
+	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openlisten:open.uifault:0"));
+	CHECK(Logged(host, "OL-PLUGIN-FAULT open.uifault policy=disable where=an event callback"));
+	CHECK(!host.fatal);
+	CHECK(g_openMenu.hooks != nullptr);
+	if (g_openMenu.hooks == nullptr) return;
+	ol_ui_ext_be_widget_event event {};
+	event.structSize = sizeof(event);
+	event.kind       = OL_WIDGET_EV_CLICK;
+	g_openMenu.hooks->widgetEvent(&event, g_openMenu.context);
+	CHECK(FindRecord("openwidget:open.uifault") < 0);
+	const auto faulted = host.core->OpenApi().FindPlugin("open.uifault");
+	CHECK(faulted.has_value() && faulted->state == static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+}
+
 // A callback in flight when an unload starts finishes before the plugin's unload export runs, and the panel it
 // creates is swept with the rest, so the plugin loads again in the same session without a name conflict.
 void OpenApiUnloadRace() {
@@ -1601,6 +1632,7 @@ int main(int argc, char** argv) {
 		{"open_api_event_fault_nested", OpenApiEventFaultNested},
 		{"open_api_event_fault_during_load", OpenApiEventFaultDuringLoad},
 		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
+		{"open_api_event_fault_stops_ui_callbacks", OpenApiEventFaultStopsUiCallbacks},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);

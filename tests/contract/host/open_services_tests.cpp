@@ -508,6 +508,81 @@ void TestUiExtRebindKeepsOldThread() {
 
 } // namespace
 
+struct FaultedUi {
+	openloader::api::OlSession* session = nullptr;
+	const ol_ui_ext_api* ext = nullptr;
+	const ol_ui_ext_core_hooks* hooks = nullptr;
+	void* context = nullptr;
+	ol_plugin plugin {61};
+	int calls = 0;
+	size_t pendingInside = 0;
+	size_t leasesInside = 0;
+	ol_result addedInside = OL_OK;
+};
+
+FaultedUi g_faultedUi;
+
+// The plugin is stopped (a fault on another thread) while this listener of it runs.
+void OL_CALL ListenerStoppedWhileRunning(const ol_uix_widget_event*, void*) OL_NOEXCEPT {
+	++g_faultedUi.calls;
+	g_faultedUi.session->DetachPlugin(g_faultedUi.plugin);
+	g_faultedUi.session->SweepDetached();
+	g_faultedUi.pendingInside = g_faultedUi.session->DetachedCount();
+	g_faultedUi.leasesInside  = g_faultedUi.session->Leases().Held().size();
+	g_faultedUi.addedInside   = AddListener(g_faultedUi.ext, g_faultedUi.plugin);
+}
+
+void TestUiExtStoppedPluginIsDrained() {
+	g_faultedUi = FaultedUi {};
+	BackendLog log;
+	g_backend = &log;
+	openloader::api::OlSession session;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		services.Connect(session);
+		ol_ui_ext_backend backend = MakeExtBackend();
+		backend.bindCore = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+			g_faultedUi.hooks   = hooks;
+			g_faultedUi.context = context;
+			return OL_OK;
+		};
+		backend.structSize = sizeof(backend);
+		CHECK(services.BindUiExt(&backend, nullptr, UiHost {}.Binding()) == OL_OK);
+		g_faultedUi.session = &session;
+		g_faultedUi.ext     = UiExtTable(services);
+		CHECK(g_faultedUi.ext != nullptr && g_faultedUi.hooks != nullptr);
+		if (g_faultedUi.ext == nullptr || g_faultedUi.hooks == nullptr) return;
+
+		// What the listener may be calling: a service the plugin holds a lease on.
+		static const int kTable = 0;
+		ol_service service {};
+		ol_lease lease {};
+		const void* out = nullptr;
+		CHECK(session.Leases().Publish(ol_plugin {62}, "provider.svc", 1, &kTable, &service) == OL_OK);
+		CHECK(session.Leases().Acquire(g_faultedUi.plugin, "provider.svc", 1, &lease, &out) == OL_OK);
+		ol_uix_widget_listener_desc desc {};
+		desc.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+		desc.eventMask  = OL_WIDGET_EV_CLICK;
+		desc.callback   = ListenerStoppedWhileRunning;
+		ol_widget_listener listener {};
+		CHECK(g_faultedUi.ext->addWidgetListener(g_faultedUi.plugin, &desc, &listener) == OL_OK);
+
+		ol_ui_ext_be_widget_event event {};
+		event.structSize = sizeof(event);
+		event.kind       = OL_WIDGET_EV_CLICK;
+		g_faultedUi.hooks->widgetEvent(&event, g_faultedUi.context);
+		CHECK(g_faultedUi.calls == 1);
+		CHECK(g_faultedUi.pendingInside == 1 && g_faultedUi.leasesInside == 1);
+		CHECK(g_faultedUi.addedInside == OL_ERR_STALE_HANDLE);
+		// The listener's return finished the plugin; it is not called again.
+		CHECK(session.DetachedCount() == 0 && session.Leases().Held().empty());
+		g_faultedUi.hooks->widgetEvent(&event, g_faultedUi.context);
+		CHECK(g_faultedUi.calls == 1);
+		services.RemovePlugin(g_faultedUi.plugin);
+	}
+	g_backend = nullptr;
+}
+
 int main(int argc, char** argv) {
 	const std::vector<std::pair<const char*, void (*)()>> cases {
 	    {"unknown_service_ids", TestUnknownServiceIds},
@@ -520,6 +595,7 @@ int main(int argc, char** argv) {
 	    {"panel_swept_during_create", TestPanelSweptDuringCreate},
 	    {"ui_ext_alone_rejects_worker_threads", TestUiExtAloneRejectsWorkerThreads},
 	    {"ui_ext_rebind_keeps_old_thread", TestUiExtRebindKeepsOldThread},
+	    {"ui_ext_stopped_plugin_is_drained", TestUiExtStoppedPluginIsDrained},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

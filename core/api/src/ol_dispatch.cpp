@@ -613,6 +613,7 @@ void OlSession::ClosePlugin(ol_plugin self) {
 		}
 		events_.Close(self);
 		leases_.Close(self);
+		if (onClosePlugin) onClosePlugin(self);
 		// Barrier: a postTask or startWorker call that read "open" before the close holds the gate shared until its
 		// hook returns; new ones see the close. Nothing is held across the barrier.
 		std::unique_lock barrier(workGate_);
@@ -650,6 +651,7 @@ void OlSession::DropPluginRemnants(ol_plugin self) {
 
 bool OlSession::TryFinishPlugin(ol_plugin self) {
 	if (!events_.TryRemovePlugin(self) || !commandCalls_.Idle(self.value)) return false;
+	if (onPluginIdle && !onPluginIdle(self)) return false;
 	if (!leases_.TryRemovePlugin(self)) return false;
 	DropPluginRemnants(self);
 	return true;

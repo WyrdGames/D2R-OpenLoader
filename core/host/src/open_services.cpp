@@ -1,5 +1,7 @@
 #include "open_services.h"
 
+#include <openloader/api/ol_dispatch.h>
+
 #include <openloader/client/client.h>
 #include <openloader/client_world.h>
 #include <openloader/gameplay.h>
@@ -207,6 +209,18 @@ OpenServices::OpenServices(const ol_core_api& core, uint32_t phase) : core_(&cor
 
 OpenServices::~OpenServices() {
 	uiExt_.Uninstall();
+	if (session_ != nullptr) {
+		uiExt_.Unbind(); // waits out the host's calls, which may be running a plugin's
+		session_->onClosePlugin = nullptr;
+		session_->onPluginIdle  = nullptr;
+	}
+}
+
+void OpenServices::Connect(api::OlSession& session) {
+	session_              = &session;
+	session.onClosePlugin = [this](ol_plugin plugin) { uiExt_.ClosePlugin(plugin); };
+	session.onPluginIdle  = [this](ol_plugin plugin) { return uiExt_.PluginIdle(plugin); };
+	uiExt_.SetDrainedHook([&session] { session.NotifyDrained(); });
 }
 
 void OpenServices::SetPhase(uint32_t phase) noexcept {

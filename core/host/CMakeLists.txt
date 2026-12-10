@@ -95,6 +95,7 @@ ol_add_open_fixture(open_long_id OPEN_ID="${OL_LONG_OPEN_ID}")
 ol_add_open_fixture(open_null_deps OPEN_ID="open.nulldeps" OPEN_DEPS=1)
 ol_add_open_fixture(open_wide_deps OPEN_ID="open.widedeps" OPEN_DEPS=2)
 ol_add_open_fixture(open_event_fault OPEN_ID="open.efault" OPEN_EVENT=1)
+ol_add_open_fixture(open_ui_fault OPEN_ID="open.uifault" OPEN_EVENT=1 OPEN_LISTEN=1)
 ol_add_open_fixture(open_race OPEN_ID="open.race" OPEN_RACE=1)
 ol_add_open_fixture(open_provider OPEN_ID="open.provider" OPEN_SERVICE=1)
 ol_add_open_fixture(open_provider_refuse OPEN_ID="open.provider" OPEN_SERVICE=1 OPEN_LOAD=1)
@@ -180,6 +181,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_event_fault_nested
     open_api_event_fault_during_load
     open_api_event_fault_gameplay
+    open_api_event_fault_stops_ui_callbacks
     open_api_real_plugins
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)

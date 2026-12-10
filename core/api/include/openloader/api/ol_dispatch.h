@@ -117,6 +117,12 @@ public:
 	void ClosePlugin(ol_plugin self);
 	[[nodiscard]] bool IsClosed(ol_plugin self) const;
 
+	// A host service that calls into plugins, next to events and commands, connects here before plugins load.
+	// onClosePlugin: start no further call into this plugin, without waiting (any thread, inside callbacks too).
+	// onPluginIdle: none of those calls is running; call NotifyDrained when the last one of a closed plugin returns.
+	std::function<void(ol_plugin)> onClosePlugin;
+	std::function<bool(ol_plugin)> onPluginIdle;
+
 	// Test seam: called, with the handle, after a registering API call passed its first closed check and before the
 	// call inserts anything. Lets a test run a teardown inside that window.
 	std::function<void(ol_plugin)> afterRegistrationCheck;

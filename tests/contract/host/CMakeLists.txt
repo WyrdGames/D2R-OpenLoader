@@ -128,7 +128,7 @@ endif()
 foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_worker_threads
         unloaded_plugin_leaves_no_panels net_struct_size cleanup_runs_on_ui_thread backend_reentry
         panel_swept_during_create ui_ext_alone_rejects_worker_threads
-        ui_ext_rebind_keeps_old_thread)
+        ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained)
     add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
     set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()

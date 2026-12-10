@@ -10,6 +10,10 @@
 
 #include <cstdint>
 
+namespace openloader::api {
+class OlSession;
+}
+
 namespace openloader::core {
 
 struct ServiceTable {
@@ -25,6 +29,9 @@ public:
 	OpenServices(const OpenServices&)            = delete;
 	OpenServices& operator=(const OpenServices&) = delete;
 
+	// Lets the session stop the services' calls into a plugin it closes, and wait for the running ones before it
+	// reclaims the plugin. The session outlives this object.
+	void Connect(api::OlSession& session);
 	// The session phase (OL_PHASE_*) the services' thread rules follow.
 	void SetPhase(uint32_t phase) noexcept;
 	// Serves the UI tables over the host's backend; their calls must come from ui.id. Until
@@ -46,6 +53,7 @@ public:
 
 private:
 	const ol_core_api*      core_;
+	api::OlSession*         session_ = nullptr;
 	frontend::v1::UiService ui_;
 	ui_ext::UiExtService    uiExt_;
 };

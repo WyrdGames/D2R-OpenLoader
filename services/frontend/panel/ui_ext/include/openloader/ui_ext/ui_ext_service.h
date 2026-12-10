@@ -206,6 +206,12 @@ public:
 
     // Call before the plugin's unload export (see "Unload" above).
     void QuiescePlugin(ol_plugin plugin) noexcept;
+    // For a plugin stopped after a fault: QuiescePlugin without the wait. No later listener or hover call of it
+    // starts and it registers nothing; PluginIdle says when the running ones are done.
+    void ClosePlugin(ol_plugin plugin) noexcept;
+    [[nodiscard]] bool PluginIdle(ol_plugin plugin) const noexcept;
+    // Told, on the leaving thread, when the last call of a closed plugin returns. Set before plugins register.
+    void SetDrainedHook(std::function<void()> hook) { calls_.OnClosedIdle(std::move(hook)); }
     // Quiesces, then drops everything the plugin registered, newest first: listeners, hover
     // providers, settings pages, layout patches (the layouts are rebuilt),
     // overlay settings and child layout names.
