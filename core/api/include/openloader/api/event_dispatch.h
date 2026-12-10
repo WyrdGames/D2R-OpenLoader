@@ -71,6 +71,9 @@ public:
 	// on a firing thread inside any number of callbacks.
 	void DetachPlugin(ol_plugin self);
 
+	// Told, from inside Fire, when the last callback of a detached or removed plugin returns. Call before any event fires.
+	void SetDrainedHook(std::function<void()> hook) { calls_.OnClosedIdle(std::move(hook)); }
+
 	// Called on a thread each time its outermost Fire returns, i.e. when that thread is inside none of this
 	// process's event callbacks. A hook that waits for callbacks (RemovePlugin) is only safe from here. Call before
 	// any event fires.

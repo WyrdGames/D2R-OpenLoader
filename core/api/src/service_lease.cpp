@@ -33,6 +33,15 @@ bool ServiceLeaseRegistry::OwnsLocked(ol_plugin self, ol_service service) const 
 	});
 }
 
+bool ServiceLeaseRegistry::HoldsOnClosedLocked(ol_plugin self, uint64_t lease) const {
+	return std::any_of(leases_.begin(), leases_.end(), [&](const Lease& l) {
+		if (l.holder.value != self.value || (lease != 0 && l.handle.value != lease)) return false;
+		return std::any_of(services_.begin(), services_.end(), [&](const PublishedService& s) {
+			return s.handle.value == l.service.value && s.owner.value != self.value && closed_.count(s.owner.value) != 0;
+		});
+	});
+}
+
 bool ServiceLeaseRegistry::HasLeasesLocked(uint64_t serviceValue) const {
 	return std::any_of(leases_.begin(), leases_.end(),
 	                   [&](const Lease& l) { return l.service.value == serviceValue; });
@@ -136,7 +145,7 @@ ol_result ServiceLeaseRegistry::Acquire(ol_plugin self, const char* name, uint32
 			return OL_ERR_STALE_HANDLE;
 		}
 		const auto it = std::find_if(services_.begin(), services_.end(), [&](const PublishedService& s) {
-			return !s.withdrawn && s.name == name;
+			return !s.withdrawn && closed_.count(s.owner.value) == 0 && s.name == name;
 		});
 		if (it == services_.end()) {
 			return OL_ERR_NOT_FOUND;
@@ -162,14 +171,19 @@ ol_result ServiceLeaseRegistry::Release(ol_plugin self, ol_lease lease) {
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
-		std::lock_guard lock(mutex_);
-		const auto it = std::find_if(leases_.begin(), leases_.end(),
-		                             [&](const Lease& l) { return l.handle.value == lease.value && l.holder.value == self.value; });
-		if (it == leases_.end()) {
-			return OL_ERR_NOT_FOUND;
+		bool drained = false;
+		{
+			std::lock_guard lock(mutex_);
+			const auto it = std::find_if(leases_.begin(), leases_.end(),
+			                             [&](const Lease& l) { return l.handle.value == lease.value && l.holder.value == self.value; });
+			if (it == leases_.end()) {
+				return OL_ERR_NOT_FOUND;
+			}
+			drained = HoldsOnClosedLocked(self, lease.value);
+			leases_.erase(it);
+			leasesDrained_.notify_all();
 		}
-		leases_.erase(it);
-		leasesDrained_.notify_all();
+		if (drained && drained_) drained_();
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -191,8 +205,10 @@ bool ServiceLeaseRegistry::TryRemovePlugin(ol_plugin self) {
 	};
 	try {
 		std::vector<Withdrawal> withdrawn;
+		bool drained = false;
 		{
 			std::lock_guard lock(mutex_);
+			drained = HoldsOnClosedLocked(self);
 			std::erase_if(leases_, [&](const Lease& l) { return l.holder.value == self.value; });
 			leasesDrained_.notify_all();
 			for (auto& svc : services_) {
@@ -201,6 +217,7 @@ bool ServiceLeaseRegistry::TryRemovePlugin(ol_plugin self) {
 				withdrawn.push_back(Withdrawal {svc.handle, svc.version, svc.name});
 			}
 		}
+		if (drained && drained_) drained_();
 		for (const auto& w : withdrawn) {
 			events_.FireServiceWithdrawn(w.handle, w.version, w.name.c_str());
 		}
@@ -270,12 +287,15 @@ ol_result ServiceLeaseRegistry::Withdraw(ol_plugin self, uint32_t drainTimeoutMs
 }
 
 void ServiceLeaseRegistry::Forget(ol_plugin self) {
+	bool drained = false;
 	{
 		std::lock_guard lock(mutex_);
+		drained = HoldsOnClosedLocked(self);
 		std::erase_if(leases_, [&](const Lease& l) { return l.holder.value == self.value || OwnsLocked(self, l.service); });
 		std::erase_if(services_, [&](const PublishedService& s) { return s.owner.value == self.value; });
 	}
 	leasesDrained_.notify_all();
+	if (drained && drained_) drained_();
 }
 
 } // namespace openloader::api

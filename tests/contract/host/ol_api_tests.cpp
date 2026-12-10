@@ -1368,6 +1368,120 @@ void TestSweepSkipsLeasedServiceThenFinishes() {
 
 // Teardown finishes every detached plugin: with nothing busy nothing is left, and one whose callback never returns
 // costs only the time limit.
+struct ReclaimState {
+	openloader::api::OlSession session;
+	ol_plugin p {940}, other {941}, consumer {942}, watcher {943};
+	std::atomic<int> withdrawn {0};
+	ol_result acquiredWhileRunning = OL_OK;
+	std::atomic<bool> inCommand {false}, release {false};
+	std::thread running;
+};
+
+// Detaches its own plugin, as a fault in an event the command emitted would, and is still running.
+ol_result OL_CALL DetachSelfCommand(const char*, const ol_console_output*, void* userData) OL_NOEXCEPT {
+	auto* st = static_cast<ReclaimState*>(userData);
+	st->session.DetachPlugin(st->p);
+	st->session.SweepDetached();
+	ol_lease lease {};
+	const void* out = nullptr;
+	st->acquiredWhileRunning = st->session.Table().acquireService(st->consumer, "reclaim.svc", 1, &lease, &out);
+	return OL_OK;
+}
+
+ol_result OL_CALL BlockingCommand(const char*, const ol_console_output*, void* userData) OL_NOEXCEPT {
+	auto* st = static_cast<ReclaimState*>(userData);
+	st->inCommand = true;
+	while (!st->release) std::this_thread::yield();
+	return OL_OK;
+}
+
+// Ends the blocking command in the middle of the sweep that is withdrawing another plugin's service.
+void OL_CALL FinishCommandDuringSweep(const ol_event*, void* userData) OL_NOEXCEPT {
+	auto* st = static_cast<ReclaimState*>(userData);
+	st->release = true;
+	if (st->running.joinable()) st->running.join();
+}
+
+void TestDetachedPluginIsReclaimedWhenCallsEnd() {
+	using namespace openloader::api;
+	static const int kTable = 0;
+	const auto command = [](const char* name, ol_command_fn handler, void* userData) {
+		ol_command_desc desc {};
+		desc.structSize = sizeof(desc);
+		desc.name = name;
+		desc.handler = handler;
+		desc.userData = userData;
+		return desc;
+	};
+	char output[16];
+	size_t length = 0;
+	// The end of a command sweeps again.
+	{
+		ReclaimState st;
+		const auto& table = st.session.Table();
+		ol_service service {};
+		ol_command handle {};
+		ol_subscription sub {};
+		CHECK(table.subscribe(st.watcher, OL_EVENT_SERVICE_WITHDRAWN, OL_THREAD_ANY, 0, CountWithdrawn, &st.withdrawn, &sub) ==
+		      OL_OK);
+		CHECK(table.publishService(st.p, "reclaim.svc", 1, &kTable, &service) == OL_OK);
+		const ol_command_desc desc = command("reclaim.self", DetachSelfCommand, &st);
+		CHECK(table.registerCommand(st.p, &desc, &handle) == OL_OK);
+		CHECK(table.runCommand(st.consumer, "reclaim.self", output, sizeof(output), &length) == OL_OK);
+		// A stopped provider grants nothing, even before it is reclaimed.
+		CHECK(st.acquiredWhileRunning == OL_ERR_NOT_FOUND);
+		CHECK(st.session.DetachedCount() == 0);
+		CHECK(st.withdrawn.load() == 1);
+	}
+	// So does the release of the last lease on its service.
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin p {944}, consumer {945};
+		ol_service service {};
+		ol_lease lease {};
+		const void* out = nullptr;
+		CHECK(table.publishService(p, "released.svc", 1, &kTable, &service) == OL_OK);
+		CHECK(table.acquireService(consumer, "released.svc", 1, &lease, &out) == OL_OK);
+		session.DetachPlugin(p);
+		session.SweepDetached();
+		CHECK(session.DetachedCount() == 1);
+		CHECK(table.releaseService(consumer, lease) == OL_OK);
+		CHECK(session.DetachedCount() == 0);
+	}
+	// A command that ends while a sweep is running is not missed by it.
+	{
+		ReclaimState st;
+		const auto& table = st.session.Table();
+		ol_service service {};
+		ol_command handle {};
+		ol_subscription sub {};
+		ol_lease lease {};
+		const void* out = nullptr;
+		const ol_command_desc desc = command("reclaim.block", BlockingCommand, &st);
+		CHECK(table.registerCommand(st.p, &desc, &handle) == OL_OK);
+		CHECK(table.publishService(st.other, "other.svc", 1, &kTable, &service) == OL_OK);
+		CHECK(table.acquireService(st.consumer, "other.svc", 1, &lease, &out) == OL_OK);
+		CHECK(table.subscribe(st.watcher, OL_EVENT_SERVICE_WITHDRAWN, OL_THREAD_ANY, 0, FinishCommandDuringSweep, &st, &sub) ==
+		      OL_OK);
+		st.running = std::thread([&] {
+			char buffer[16];
+			size_t written = 0;
+			(void)st.session.Table().runCommand(st.consumer, "reclaim.block", buffer, sizeof(buffer), &written);
+		});
+		while (!st.inCommand) std::this_thread::yield();
+		st.session.DetachPlugin(st.p);
+		st.session.DetachPlugin(st.other);
+		st.session.SweepDetached();
+		// Only the leased provider is left.
+		CHECK(st.session.DetachedCount() == 1);
+		if (st.running.joinable()) {
+			st.release = true;
+			st.running.join();
+		}
+	}
+}
+
 void TestTeardownFinalizesDetachedPlugins() {
 	using namespace openloader::api;
 	static const int kTable = 0;
@@ -1525,6 +1639,7 @@ int main(int argc, char** argv) {
 	run("detached_plugin_is_drained", TestDetachedPluginIsDrainedAfterTheCallbacks);
 	run("sweep_does_not_block_in_plugin_call", TestSweepDoesNotBlockInAnotherPluginsCall);
 	run("sweep_skips_leased_service_then_finishes", TestSweepSkipsLeasedServiceThenFinishes);
+	run("detached_plugin_reclaimed_when_calls_end", TestDetachedPluginIsReclaimedWhenCallsEnd);
 	run("teardown_finalizes_detached_plugins", TestTeardownFinalizesDetachedPlugins);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);

@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace openloader::api {
@@ -30,6 +32,10 @@ public:
 		uint64_t plugin_;
 		bool admitted_;
 	};
+
+	// Runs on the leaving thread, outside the gate's lock, when the last call of a closed plugin returns. Set before
+	// the first call.
+	void OnClosedIdle(std::function<void()> hook) { closedIdle_ = std::move(hook); }
 
 	void Close(uint64_t plugin) {
 		std::lock_guard lock(mutex_);
@@ -75,17 +81,27 @@ private:
 	}
 
 	void Leave(uint64_t plugin) noexcept {
+		bool drained = false;
 		{
 			std::lock_guard lock(mutex_);
 			const auto it = inside_.find(plugin);
 			it->second.erase(std::find(it->second.begin(), it->second.end(), std::this_thread::get_id()));
-			if (it->second.empty()) inside_.erase(it);
+			if (it->second.empty()) {
+				inside_.erase(it);
+				drained = closed_.count(plugin) != 0;
+			}
 		}
 		left_.notify_all();
+		if (drained && closedIdle_) {
+			try {
+				closedIdle_();
+			} catch (...) {}
+		}
 	}
 
 	mutable std::mutex mutex_;
 	std::condition_variable left_;
+	std::function<void()> closedIdle_;
 	std::unordered_set<uint64_t> closed_;
 	// The threads inside each plugin, once per nested call.
 	std::unordered_map<uint64_t, std::vector<std::thread::id>> inside_;

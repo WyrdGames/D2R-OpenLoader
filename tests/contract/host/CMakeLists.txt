@@ -94,6 +94,7 @@ set(OL_API_CONTRACTS
     config_set_throws registration_races_teardown registries_refuse_closed_plugin fault_before_record_stands
     emit_after_source_closed concurrent_faults_do_not_deadlock detached_plugin_is_drained
     sweep_does_not_block_in_plugin_call sweep_skips_leased_service_then_finishes teardown_finalizes_detached_plugins
+    detached_plugin_reclaimed_when_calls_end
     stop_callbacks_before_unload one_shot_callback_drained command_handlers_drained leases_drained_before_unload
 )
 foreach(scenario IN LISTS OL_API_CONTRACTS)

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -26,10 +27,13 @@ public:
 	                  ol_lease* outLease, const void** outTable);
 	ol_result Release(ol_plugin self, ol_lease lease);
 
-	// After this returns the plugin can publish and acquire nothing: both refuse it with OL_ERR_STALE_HANDLE. The
-	// check and the insert share one lock, so a call already past an earlier check cannot land after a RemovePlugin
-	// that follows this call.
+	// After this returns the plugin can publish and acquire nothing: both refuse it with OL_ERR_STALE_HANDLE. Its
+	// services can no longer be acquired either (OL_ERR_NOT_FOUND); leases already out stay. The check and the insert
+	// share one lock, so a call already past an earlier check cannot land after a RemovePlugin that follows this call.
 	void Close(ol_plugin self);
+
+	// Told, without the lock, when a lease on a closed plugin's service goes. Set before use.
+	void SetDrainedHook(std::function<void()> hook) { drained_ = std::move(hook); }
 
 	// (holder, publisher) for every lease one plugin holds on another's service.
 	[[nodiscard]] std::vector<std::pair<ol_plugin, ol_plugin>> Held() const;
@@ -64,10 +68,13 @@ private:
 
 	bool HasLeasesLocked(uint64_t serviceValue) const;
 	bool OwnsLocked(ol_plugin self, ol_service service) const;
+	// A lease self holds (any holder for lease 0) on the service of another, closed plugin.
+	bool HoldsOnClosedLocked(ol_plugin self, uint64_t lease = 0) const;
 
 	EventDispatch& events_;
 	mutable std::mutex mutex_;
 	std::condition_variable leasesDrained_;
+	std::function<void()> drained_;
 	std::vector<PublishedService> services_;
 	std::vector<Lease> leases_;
 	std::unordered_set<uint64_t> closed_;    // Close: no publish, no acquire

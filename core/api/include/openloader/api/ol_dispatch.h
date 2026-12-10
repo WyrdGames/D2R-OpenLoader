@@ -91,13 +91,17 @@ public:
 	// Finishes the DetachPlugin calls that can be finished right now, and never waits: a detached plugin with a
 	// callback still running on any thread, or a lease still held on one of its services, is skipped and stays
 	// pending for a later sweep. Runs by itself when a thread's outermost event firing returns (the dispatcher's idle
-	// hook) - which is often inside another plugin's API call, holding that plugin's locks, so it must not block -
-	// and the host runs it at plugin unload. A sweep that starts while another is running returns at once.
+	// hook), when a detached plugin's last command or a lease on its service ends (NotifyDrained) - often inside
+	// another plugin's API call, holding that plugin's locks, so it must not block - and the host runs it at plugin
+	// unload. A sweep that starts while another is running returns at once.
 	void SweepDetached();
 	// Sweeps until every detached plugin is finished, for at most timeoutMs (session teardown; also runs from the
 	// destructor). Returns true when none is left. What remains at the limit has its leases revoked and its commands
 	// and details removed; callbacks that are still running cannot be waited for any longer.
 	bool DrainDetached(uint32_t timeoutMs);
+	// Something a detached plugin was waiting for ended (a call into it, or a lease on its service): sweeps again,
+	// and a sweep already running goes round once more instead of missing it. Never waits.
+	void NotifyDrained();
 	// How many detached plugins a sweep has not finished yet.
 	[[nodiscard]] size_t DetachedCount() const;
 
@@ -163,6 +167,7 @@ public:
 private:
 	// One non-waiting attempt to finish a detached plugin; false while it still has a callback running or a lease out.
 	bool TryFinishPlugin(ol_plugin self);
+	void SweepOnce() noexcept;
 	void DropPluginRemnants(ol_plugin self);
 	void BuildTable();
 
@@ -184,6 +189,7 @@ private:
 	std::vector<uint64_t> detachedPlugins_;
 	std::atomic<bool> hasDetached_ {false};
 	std::atomic<bool> sweeping_ {false};
+	std::atomic<bool> sweepAgain_ {false};
 	std::unordered_set<uint64_t> closed_;
 	std::shared_mutex workGate_;
 	uint64_t nextCommandHandle_ = 1;

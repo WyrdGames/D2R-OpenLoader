@@ -410,6 +410,10 @@ ol_result OL_CALL Api_runCommand(ol_plugin self, const char* line, char* outputB
 OlSession::OlSession() : leases_(events_) {
 	BuildTable();
 	events_.SetIdleHook([this] { SweepDetached(); });
+	// The idle hook above sweeps once the firing is over; this only keeps a running sweep from missing it.
+	events_.SetDrainedHook([this] { sweepAgain_.store(true); });
+	commandCalls_.OnClosedIdle([this] { NotifyDrained(); });
+	leases_.SetDrainedHook([this] { NotifyDrained(); });
 	OlSession* expected = nullptr;
 	g_activeSession.compare_exchange_strong(expected, this);
 }
@@ -651,15 +655,26 @@ bool OlSession::TryFinishPlugin(ol_plugin self) {
 	return true;
 }
 
+void OlSession::NotifyDrained() {
+	sweepAgain_.store(true);
+	SweepDetached();
+}
+
 void OlSession::SweepDetached() {
-	if (!hasDetached_.load()) return;
-	// The withdrawals a finished plugin fires end a firing on this thread, which comes back here; another thread that
-	// finishes a firing meanwhile has nothing to add. Neither waits for the sweep that is running.
-	if (sweeping_.exchange(true)) return;
-	struct Done {
-		std::atomic<bool>& flag;
-		~Done() { flag.store(false); }
-	} done {sweeping_};
+	// One sweeper at a time, and nobody waits for it: it goes round again for whatever drained meanwhile. The
+	// withdrawals it fires end a firing on this thread, which comes back here and returns at once.
+	while (hasDetached_.load()) {
+		if (sweeping_.exchange(true)) return;
+		do {
+			sweepAgain_.store(false);
+			SweepOnce();
+		} while (sweepAgain_.load() && hasDetached_.load());
+		sweeping_.store(false);
+		if (!sweepAgain_.load()) return;
+	}
+}
+
+void OlSession::SweepOnce() noexcept {
 	std::vector<uint64_t> plugins;
 	try {
 		std::lock_guard lock(mutex_);
