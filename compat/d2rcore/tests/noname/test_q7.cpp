@@ -14,8 +14,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <initializer_list>
+#include <mutex>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -33,8 +37,13 @@ Fn as_fn(F* f) {
 /* ── Log sink ────────────────────────────────────────────────────────── */
 
 std::vector<std::string> g_log;
+std::mutex g_log_mutex;
+bool g_log_throws = false;
+bool g_game_throws = false;
 
 void fake_log(const char* level, const char* message) {
+    if (g_log_throws) throw std::runtime_error("log sink failed");
+    std::lock_guard<std::mutex> lock(g_log_mutex);
     g_log.push_back(std::string(level ? level : "") + ": " + (message ? message : ""));
 }
 
@@ -69,9 +78,10 @@ LevelEntry g_moor{0x33, 0, 0x44};
 LevelEntry* g_table[kEntries] = {};
 FakeGame g_game{};
 
-int g_drlg_calls = 0;
+std::atomic<int> g_drlg_calls{0};
 
 int32_t fake_room_level_id(void* room) {
+    if (g_game_throws) throw std::runtime_error("game routine failed");
     return static_cast<FakeRoom*>(room)->level_id;
 }
 
@@ -82,6 +92,8 @@ int32_t fake_room_level_id_drlg(void* room) {
 
 void reset_world() {
     g_log.clear();
+    g_log_throws = false;
+    g_game_throws = false;
     g_town = LevelEntry{0x11, 0, 0x22};
     g_moor = LevelEntry{0x33, 0, 0x44};
     std::memset(g_table, 0, sizeof(g_table));
@@ -89,7 +101,7 @@ void reset_world() {
     g_table[5] = &g_moor;
     g_game = FakeGame{};
     g_game.level_table = g_table;
-    g_drlg_calls = 0;
+    g_drlg_calls.store(0);
 }
 
 /* ── Argument-capturing forwards ─────────────────────────────────────── */
@@ -102,6 +114,7 @@ struct Capture {
 Capture g_cap;
 
 uintptr_t u(const void* p) { return reinterpret_cast<uintptr_t>(p); }
+uintptr_t s(int64_t v) { return static_cast<uintptr_t>(static_cast<intptr_t>(v)); }
 
 void note(uintptr_t a0 = 0, uintptr_t a1 = 0, uintptr_t a2 = 0, uintptr_t a3 = 0, uintptr_t a4 = 0,
           uintptr_t a5 = 0) {
@@ -112,9 +125,13 @@ void note(uintptr_t a0 = 0, uintptr_t a1 = 0, uintptr_t a2 = 0, uintptr_t a3 = 0
 
 uint16_t g_treasure_result = 0;
 
-void fake_broadcast(void* game, const void* message) { note(u(game), u(message)); }
+void fake_broadcast(void* game, const void* message) {
+    if (g_game_throws) throw std::runtime_error("game routine failed");
+    note(u(game), u(message));
+}
 void fake_minions(void* req, void* monster) { note(u(req), u(monster)); }
 uint16_t fake_treasure(void* game, void* monster, int32_t difficulty, uint8_t alt) {
+    if (g_game_throws) throw std::runtime_error("game routine failed");
     note(u(game), u(monster), static_cast<uintptr_t>(difficulty), alt);
     return g_treasure_result;
 }
@@ -131,7 +148,7 @@ void fake_assign(void* game, void* monster, int32_t modifier, int32_t flag) {
          static_cast<uintptr_t>(static_cast<intptr_t>(flag)));
 }
 void fake_label_set_text(void* label, const void* text) { note(u(label), u(text)); }
-void fake_register_handler(uint32_t id, void (*fn)(void)) { note(id, u(reinterpret_cast<const void*>(fn))); }
+void fake_register_handler(int32_t id, void (*fn)(void)) { note(s(id), u(reinterpret_cast<const void*>(fn))); }
 void fake_enumerate_pack(int32_t locale, void* cb) { note(static_cast<uintptr_t>(static_cast<intptr_t>(locale)), u(cb)); }
 
 struct Fakes {
@@ -259,6 +276,16 @@ void test_roll_1164() {
     CR_CHECK_EQ(g_cap.a[3], uintptr_t{3});
     CR_CHECK_EQ(g_cap.a[4], uintptr_t{7});
     CR_CHECK_EQ(g_cap.a[5], u(&ctx));
+
+    int other_ctx = 0;
+    fn(&monster, &game, -5, 11, 19, &other_ctx);
+    CR_CHECK_EQ(g_cap.calls, 2);
+    CR_CHECK_EQ(g_cap.a[0], u(&monster));
+    CR_CHECK_EQ(g_cap.a[1], u(&game));
+    CR_CHECK_EQ(g_cap.a[2], s(-5));
+    CR_CHECK_EQ(g_cap.a[3], uintptr_t{11});
+    CR_CHECK_EQ(g_cap.a[4], uintptr_t{19});
+    CR_CHECK_EQ(g_cap.a[5], u(&other_ctx));
 }
 
 void test_assign_1165() {
@@ -272,6 +299,11 @@ void test_assign_1165() {
     CR_CHECK_EQ(g_cap.a[1], u(&monster));
     CR_CHECK_EQ(g_cap.a[2], uintptr_t{0x9C});
     CR_CHECK_EQ(g_cap.a[3], uintptr_t{1});
+    fn(&monster, &game, 0x31, 0);
+    CR_CHECK_EQ(g_cap.a[0], u(&monster));
+    CR_CHECK_EQ(g_cap.a[1], u(&game));
+    CR_CHECK_EQ(g_cap.a[2], uintptr_t{0x31});
+    CR_CHECK_EQ(g_cap.a[3], uintptr_t{0});
 }
 
 void test_label_113() {
@@ -287,15 +319,20 @@ void test_label_113() {
 }
 
 void game_key_handler() {}
+void second_handler() {}
 
 void test_input_handler_121() {
     std::fprintf(stderr, "121: message id and handler forwarded\n");
     Fixture f;
-    auto fn = f.get<void(uint32_t, void (*)(void))>(121);
+    auto fn = f.get<void(int32_t, void (*)(void))>(121);
     fn(0x10010, &game_key_handler);
     CR_CHECK_EQ(g_cap.calls, 1);
     CR_CHECK_EQ(g_cap.a[0], uintptr_t{0x10010});
     CR_CHECK_EQ(g_cap.a[1], u(reinterpret_cast<const void*>(&game_key_handler)));
+    fn(-3, &second_handler);
+    CR_CHECK_EQ(g_cap.calls, 2);
+    CR_CHECK_EQ(g_cap.a[0], s(-3));
+    CR_CHECK_EQ(g_cap.a[1], u(reinterpret_cast<const void*>(&second_handler)));
 }
 
 void test_language_pack_130() {
@@ -511,11 +548,152 @@ void test_required_unbound_at_call() {
     expect_unbound<void(void*, void*, int32_t, int32_t, int32_t, void*)>(1164, "game.fn.roll_monster_modifiers", &p, &q, 0,
                                                                          1, 2, &p);
     expect_unbound<void(void*, void*, int32_t, int32_t)>(1165, "game.fn.assign_monster_modifier", &p, &q, 3, 0);
-    expect_unbound<void(uint32_t, void (*)(void))>(121, "game.fn.register_input_handler", 0x10010u, &game_key_handler);
+    expect_unbound<void(int32_t, void (*)(void))>(121, "game.fn.register_input_handler", 0x10010, &game_key_handler);
     expect_unbound<void(int32_t, void*)>(130, "game.fn.enumerate_language_pack", 0, &p);
     for (const char* name : {"game.fn.room_level_id", "game.fn.room_level_id_drlg", "game.field.level_table"})
         expect_unbound<int32_t(void*, void*)>(1117, name, &g_game, &town);
     CR_CHECK_EQ(g_town.activation_count, uint32_t{0});
+}
+
+/* ── Exceptions never leave an export ────────────────────────────────── */
+
+template <typename F>
+bool no_throw(F&& call) {
+    try {
+        call();
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+void test_throwing_log_contained() {
+    std::fprintf(stderr, "a throwing log sink: no exception leaves, the failure value comes back\n");
+    int p = 0, q = 0;
+    FakeRoom town{1, 1};
+    auto contained = [&](const char* binding, auto call) {
+        Fixture f(binding);
+        g_log_throws = true;
+        CR_CHECK(no_throw([&] { call(f); }));
+        CR_CHECK_EQ(g_cap.calls, 0);
+    };
+    contained("game.fn.broadcast_to_clients", [&](Fixture& f) { f.get<void(void*, const void*)>(1111)(&p, &q); });
+    contained("game.fn.spawn_monster_minions", [&](Fixture& f) { f.get<void(void*, void*)>(1145)(&p, &q); });
+    contained("game.fn.apply_monster_tier",
+              [&](Fixture& f) { f.get<void(void*, int32_t, int32_t, int32_t, int32_t)>(1147)(&p, 1, 2, 3, 4); });
+    contained("game.fn.roll_monster_modifiers", [&](Fixture& f) {
+        f.get<void(void*, void*, int32_t, int32_t, int32_t, void*)>(1164)(&p, &q, 1, 2, 3, &p);
+    });
+    contained("game.fn.assign_monster_modifier",
+              [&](Fixture& f) { f.get<void(void*, void*, int32_t, int32_t)>(1165)(&p, &q, 1, 0); });
+    contained("game.fn.register_input_handler",
+              [&](Fixture& f) { f.get<void(int32_t, void (*)(void))>(121)(0x10010, &game_key_handler); });
+    contained("game.fn.enumerate_language_pack", [&](Fixture& f) { f.get<void(int32_t, void*)>(130)(7, &p); });
+    {
+        Fixture f("game.fn.monster_treasure_class");
+        g_log_throws = true;
+        auto fn = f.get<uint16_t(void*, void*, int32_t, uint8_t)>(1146);
+        uint16_t result = 0xFFFF;
+        CR_CHECK(no_throw([&] { result = fn(&p, &q, 1, 0); }));
+        CR_CHECK_EQ(result, uint16_t{0});
+    }
+    for (const char* binding : {"game.fn.room_level_id", "game.fn.room_level_id_drlg", "game.field.level_table"}) {
+        Fixture f(binding);
+        g_log_throws = true;
+        auto fn = f.get<int32_t(void*, void*)>(1117);
+        int32_t result = -1;
+        CR_CHECK(no_throw([&] { result = fn(&g_game, &town); }));
+        CR_CHECK_EQ(result, 0);
+    }
+    {
+        Fixture f("game.fn.label_set_text");
+        g_log_throws = true;
+        auto fn = f.get<void(void*, const void*)>(113);
+        CR_CHECK(no_throw([&] { fn(&p, &q); }));
+    }
+    {
+        /* The warning is only a diagnostic: a failing log must not turn the level id into 0. */
+        Fixture f("game.field.level_entry.activation_count");
+        g_log_throws = true;
+        auto fn = f.get<int32_t(void*, void*)>(1117);
+        int32_t result = -1;
+        CR_CHECK(no_throw([&] { result = fn(&g_game, &town); }));
+        CR_CHECK_EQ(result, 1);
+        CR_CHECK_EQ(g_town.activation_count, uint32_t{0});
+    }
+}
+
+void test_throwing_game_routine_contained() {
+    std::fprintf(stderr, "a throwing game routine: no exception leaves, the failure value comes back\n");
+    Fixture f;
+    int p = 0, q = 0;
+    g_game_throws = true;
+    CR_CHECK(no_throw([&] { f.get<void(void*, const void*)>(1111)(&p, &q); }));
+    uint16_t treasure = 0xFFFF;
+    CR_CHECK(no_throw([&] { treasure = f.get<uint16_t(void*, void*, int32_t, uint8_t)>(1146)(&p, &q, 0, 0); }));
+    CR_CHECK_EQ(treasure, uint16_t{0});
+    FakeRoom town{1, 1};
+    int32_t level = -1;
+    CR_CHECK(no_throw([&] { level = f.get<int32_t(void*, void*)>(1117)(&g_game, &town); }));
+    CR_CHECK_EQ(level, 0);
+    CR_CHECK_EQ(g_town.activation_count, uint32_t{0});
+}
+
+/* ── Concurrency ─────────────────────────────────────────────────────── */
+
+void test_counter_unbound_concurrent_1117() {
+    std::fprintf(stderr, "1117: unbound counter warns once across threads, every caller gets its level id\n");
+    Fixture f("game.field.level_entry.activation_count");
+    auto fn = f.get<int32_t(void*, void*)>(1117);
+
+    constexpr int kThreads = 8;
+    constexpr int kCalls = 500;
+    struct World {
+        LevelEntry entry{0, 0, 0};
+        LevelEntry* table[4] = {};
+        FakeGame game{};
+    };
+    std::vector<World> worlds(kThreads);
+    for (auto& w : worlds) {
+        w.table[2] = &w.entry;
+        w.game.level_table = w.table;
+    }
+    std::atomic<int> wrong{0};
+    std::atomic<bool> go{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            while (!go.load()) {
+            }
+            FakeRoom room{2, 10 + t};
+            for (int i = 0; i < kCalls; ++i)
+                if (fn(&worlds[static_cast<size_t>(t)].game, &room) != 10 + t) ++wrong;
+        });
+    }
+    go.store(true);
+    for (auto& th : threads) th.join();
+    CR_CHECK_EQ(wrong.load(), 0);
+    CR_CHECK_EQ(g_log.size(), size_t{1});
+    CR_CHECK(logged("game.field.level_entry.activation_count"));
+    for (auto& w : worlds) CR_CHECK_EQ(w.entry.activation_count, uint32_t{0});
+}
+
+void test_label_unbound_concurrent_113() {
+    std::fprintf(stderr, "113: unbound set-text warns once across threads\n");
+    Fixture f("game.fn.label_set_text");
+    auto fn = f.get<void(void*, const void*)>(113);
+    std::atomic<bool> go{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t)
+        threads.emplace_back([&] {
+            int x = 0;
+            while (!go.load()) {
+            }
+            for (int i = 0; i < 200; ++i) fn(&x, &x);
+        });
+    go.store(true);
+    for (auto& th : threads) th.join();
+    CR_CHECK_EQ(g_log.size(), size_t{1});
 }
 
 } // namespace
@@ -538,6 +716,10 @@ int main() {
     test_optional_label_unbound_113();
     test_counter_unbound_1117();
     test_required_unbound_at_call();
+    test_throwing_log_contained();
+    test_throwing_game_routine_contained();
+    test_counter_unbound_concurrent_1117();
+    test_label_unbound_concurrent_113();
 
     std::fprintf(stderr, "\n%d/%d passed\n", cr_test::g_tests_run - cr_test::g_tests_failed, cr_test::g_tests_run);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

@@ -11,12 +11,16 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -37,8 +41,13 @@ uintptr_t s(int64_t v) { return static_cast<uintptr_t>(static_cast<intptr_t>(v))
 /* ── Log sink ────────────────────────────────────────────────────────── */
 
 std::vector<std::string> g_log;
+std::mutex g_log_mutex;
+bool g_log_throws = false;
+bool g_game_throws = false;
 
 void fake_log(const char* level, const char* message) {
+    if (g_log_throws) throw std::runtime_error("log sink failed");
+    std::lock_guard<std::mutex> lock(g_log_mutex);
     g_log.push_back(std::string(level ? level : "") + ": " + (message ? message : ""));
 }
 
@@ -69,7 +78,10 @@ bool g_bool_result = false;
 const char* g_text_result = nullptr;
 void* g_ptr_result = nullptr;
 
-void fake_build_list(void* panel) { note(u(panel)); }
+void fake_build_list(void* panel) {
+    if (g_game_throws) throw std::runtime_error("game routine failed");
+    note(u(panel));
+}
 void fake_on_message(void* panel, const void* msg) { note(u(panel), u(msg)); }
 bool fake_assign(int32_t action, int32_t slot, uint32_t key) {
     note(s(action), s(slot), key);
@@ -80,6 +92,7 @@ bool fake_clear(int32_t action, int32_t slot) {
     return g_bool_result;
 }
 const char* fake_action_name(int32_t action) {
+    if (g_game_throws) throw std::runtime_error("game routine failed");
     note(s(action));
     return g_text_result;
 }
@@ -154,6 +167,8 @@ struct Fixture {
 
     explicit Fixture(const char* without = nullptr, intptr_t listener_offset = 16) {
         g_log.clear();
+        g_log_throws = false;
+        g_game_throws = false;
         g_cap = Capture{};
         std::memset(g_method_hits, 0, sizeof(g_method_hits));
         g_method_result = nullptr;
@@ -229,13 +244,19 @@ void test_keybind_panel() {
     std::fprintf(stderr, "197, 198: panel and message forwarded\n");
     Fixture f;
     int panel = 0, msg = 0;
+    int other_panel = 0;
     f.get<void(void*)>(197)(&panel);
     CR_CHECK_EQ(g_cap.calls, 1);
     CR_CHECK_EQ(g_cap.a[0], u(&panel));
+    f.get<void(void*)>(197)(&other_panel);
+    CR_CHECK_EQ(g_cap.a[0], u(&other_panel));
     f.get<void(void*, const void*)>(198)(&panel, &msg);
-    CR_CHECK_EQ(g_cap.calls, 2);
+    CR_CHECK_EQ(g_cap.calls, 3);
     CR_CHECK_EQ(g_cap.a[0], u(&panel));
     CR_CHECK_EQ(g_cap.a[1], u(&msg));
+    f.get<void(void*, const void*)>(198)(&msg, &panel);
+    CR_CHECK_EQ(g_cap.a[0], u(&msg));
+    CR_CHECK_EQ(g_cap.a[1], u(&panel));
 }
 
 void test_keybind_assign_199() {
@@ -281,6 +302,8 @@ void test_keybind_text() {
     g_text_result = name;
     CR_CHECK(f.get<const char*(int32_t)>(201)(3) == name);
     CR_CHECK_EQ(g_cap.a[0], uintptr_t{3});
+    CR_CHECK(f.get<const char*(int32_t)>(201)(41) == name);
+    CR_CHECK_EQ(g_cap.a[0], uintptr_t{41});
     g_text_result = key;
     auto text = f.get<const char*(int32_t, int32_t, bool)>(202);
     CR_CHECK(text(3, 1, false) == key);
@@ -447,6 +470,94 @@ void test_unbound_at_call() {
     expect_unbound<const char*(void*)>(214, "game.fn.mp_panel_build_text", &p);
 }
 
+/* ── Exceptions never leave an export ────────────────────────────────── */
+
+template <typename F>
+bool no_throw(F&& call) {
+    try {
+        call();
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+void test_throwing_log_contained() {
+    std::fprintf(stderr, "a throwing log sink: no exception leaves, the failure value comes back\n");
+    int p = 0, q = 0;
+    FakeManager mgr{g_method_table, 0};
+    auto contained = [&](const char* binding, auto call) {
+        Fixture f(binding);
+        g_log_throws = true;
+        CR_CHECK(no_throw([&] { call(f); }));
+        CR_CHECK_EQ(g_cap.calls, 0);
+    };
+    contained("game.fn.keybind_panel_build_list", [&](Fixture& f) { f.get<void(void*)>(197)(&p); });
+    contained("game.fn.keybind_panel_on_message", [&](Fixture& f) { f.get<void(void*, const void*)>(198)(&p, &q); });
+    contained("game.fn.keybind_assign", [&](Fixture& f) {
+        CR_CHECK(!f.get<bool(int32_t, int32_t, uint32_t, const char**)>(199)(1, 0, 5, nullptr));
+    });
+    contained("game.fn.keybind_clear", [&](Fixture& f) { CR_CHECK(!f.get<bool(int32_t, int32_t)>(200)(1, 0)); });
+    contained("game.fn.keybind_action_name", [&](Fixture& f) {
+        const char* r = f.get<const char*(int32_t)>(201)(1);
+        CR_CHECK(r != nullptr && r[0] == '\0');
+    });
+    contained("game.fn.keybind_key_text", [&](Fixture& f) {
+        const char* r = f.get<const char*(int32_t, int32_t, bool)>(202)(1, 0, false);
+        CR_CHECK(r != nullptr && r[0] == '\0');
+    });
+    contained("game.fn.keybind_is_bound", [&](Fixture& f) { CR_CHECK(!f.get<bool(int32_t, int32_t)>(203)(1, 0)); });
+    contained("game.const.server_manager.start_listener_slot",
+              [&](Fixture& f) { CR_CHECK(f.get<void*(void*, uint16_t)>(205)(&mgr, 4000) == nullptr); });
+    contained("game.fn.net_client_session_start", [&](Fixture& f) {
+        CR_CHECK(f.get<void*(int32_t, const char*, uint16_t)>(206)(0, "h", 4000) == nullptr);
+    });
+    contained("game.fn.mp_panel_refresh_password", [&](Fixture& f) { f.get<void(void*, bool)>(211)(&p, true); });
+    contained("game.fn.mp_panel_on_message", [&](Fixture& f) { f.get<void(void*, const void*)>(213)(&p, &q); });
+    contained("game.fn.mp_panel_build_text", [&](Fixture& f) {
+        const char* r = f.get<const char*(void*)>(214)(&p);
+        CR_CHECK(r != nullptr && r[0] == '\0');
+    });
+    contained("game.fn.net_address_to_text", [&](Fixture& f) {
+        char buf[8] = {};
+        const char* r = f.get<const char*(char*, const void*)>(215)(buf, &q);
+        CR_CHECK(r != nullptr && r[0] == '\0');
+    });
+}
+
+void test_throwing_game_routine_contained() {
+    std::fprintf(stderr, "a throwing game routine: no exception leaves, the failure value comes back\n");
+    Fixture f;
+    int p = 0;
+    g_game_throws = true;
+    CR_CHECK(no_throw([&] { f.get<void(void*)>(197)(&p); }));
+    const char* name = reinterpret_cast<const char*>(uintptr_t{1});
+    CR_CHECK(no_throw([&] { name = f.get<const char*(int32_t)>(201)(1); }));
+    CR_CHECK(name != nullptr && name[0] == '\0');
+}
+
+void test_address_unbound_concurrent_215() {
+    std::fprintf(stderr, "215: unbound warns once across threads and always returns the same empty string\n");
+    Fixture f("game.fn.net_address_to_text");
+    auto fn = f.get<const char*(char*, const void*)>(215);
+    std::atomic<bool> go{false};
+    std::atomic<int> wrong{0};
+    const char* first = fn(nullptr, nullptr);
+    g_log.clear();
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t)
+        threads.emplace_back([&] {
+            while (!go.load()) {
+            }
+            for (int i = 0; i < 200; ++i)
+                if (fn(nullptr, nullptr) != first) ++wrong;
+        });
+    go.store(true);
+    for (auto& th : threads) th.join();
+    CR_CHECK_EQ(wrong.load(), 0);
+    CR_CHECK(g_log.empty());
+}
+
 } // namespace
 
 int main() {
@@ -464,6 +575,9 @@ int main() {
     test_address_215();
     test_address_unbound_215();
     test_unbound_at_call();
+    test_throwing_log_contained();
+    test_throwing_game_routine_contained();
+    test_address_unbound_concurrent_215();
 
     std::fprintf(stderr, "\n%d/%d passed\n", cr_test::g_tests_run - cr_test::g_tests_failed, cr_test::g_tests_run);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

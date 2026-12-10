@@ -71,7 +71,8 @@ add_executable(ol_cr_q7_tests
   test_q7.cpp
 )
 
-target_link_libraries(ol_cr_q7_tests PRIVATE ol_cr_noname ol_cr_seam)
+find_package(Threads REQUIRED)
+target_link_libraries(ol_cr_q7_tests PRIVATE ol_cr_noname ol_cr_seam Threads::Threads)
 
 target_include_directories(ol_cr_q7_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."
@@ -92,7 +93,7 @@ add_executable(ol_cr_p3_tests
   test_p3.cpp
 )
 
-target_link_libraries(ol_cr_p3_tests PRIVATE ol_cr_noname ol_cr_seam)
+target_link_libraries(ol_cr_p3_tests PRIVATE ol_cr_noname ol_cr_seam Threads::Threads)
 
 target_include_directories(ol_cr_p3_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."
