@@ -10,7 +10,7 @@ Scope: 18 exports. Implementation target: `compat/d2rcore/world/` inside `OpenLo
 - **Core interfaces.** `core.*` names are interfaces of the compat core that other groups provide, reached through the cross-group dispatch table (§0.2). Tests replace them with the stand-ins described there.
 - **Exceptions.** No C++ exception escapes an export. The only ways an export of this group stops the process are the outdoor fatal path (§0.1.3) and allocation failure in `InitializeGameMonsterRegions`.
 - **Preconditions.** Where a section says "precondition", the game guarantees it at every call site. The export does not check it, and its behaviour when it is violated is undefined. Tests must not exercise a violated precondition, and an implementation must not add a silent fallback for one.
-- **Threads.** The outdoor exports (1350–1354), the region and room exports (1156, 1157, 1166, 1167), 1154 and 1160 run on the game-server thread of the game they act on. The message handlers 1159 and 1161, 1158 when the client calls it, 1028 and 1029 run on the client thread. 1122 runs on the client main thread. Apart from the `core.*` providers, none of them keeps state of its own between calls.
+- **Threads.** The outdoor exports (1350–1354), the region and room exports (1156, 1157, 1166, 1167), 1154 and 1160 run on the game-server thread of the game they act on. The message handlers 1159 and 1161, 1158 when the client calls it, 1028 and 1029 run on the client thread. 1122 runs on the client main thread. Apart from the `core.*` providers and the stash group's tab state, none of them keeps state of its own between calls.
 
 ### 0.1 Shared definitions
 
@@ -69,7 +69,7 @@ Used by 1352 and 1353. `ctx` is passed to the game as a single byte (its low byt
 |---|---|---|
 | `core.log.error(text)` | one `ERROR` line in the core log | captured lines |
 | `core.debug.mod_disabled_debug()` | true while the active mod contains the marker file `data/global/.DISABLE_DEBUG` (shared with group 07) | fixed boolean |
-| `core.mirror.suppress_unit(unitId)`, `core.mirror.suppress_instance(key)` | add a unit id, or an instance key, to the two shared sets of units whose client instance is suppressed (shared with group 07, `CreateMirroredUnitInstance`). Each takes its own lock. | recording sets |
+| `stash.note_tab_body(unitId)`, `stash.detach_entity(handle)` | the shared-stash tab state owned by the stash group (`stash-tabs.md` §2): remember a unit id as a tab body; mark an instance handle as detached by OpenLoader (null is ignored). Shared with group 07 (`CreateMirroredUnitInstance`). These are direct calls into the stash group, not bindings. | the stash group's own state, read back with `is_tab_body` and `is_detached` |
 | `core.reload.on_game_created(game)` | Reload restore hook, see §3.3 | recorder |
 | `core.reload.on_regions_releasing(regions)` | Reload capture/reset hook, see §3.3 | recorder |
 | `core.reload.room_flags(act, room, flags)` → flags | Reload restore query, see §4.3 | scripted mapping |
@@ -101,7 +101,7 @@ Used by 1352 and 1353. `ctx` is passed to the game as a single byte (its low byt
 
 `Game*`, `Level*`, `Unit*`, `InstanceResult*` and `Point*` are opaque game pointers. A `Point` is the game's position pair (`x`, `y`); the export only reads `hint.x` and `hint.y` and copies whole points. `bool` is a one-byte 0/1 result in `AL`.
 
-**Purpose of the group.** D2RLoader widens level ids from 8 to 16 bits (65,536 level ids). That covers the act lookup, the per-level monster-region array, and the portal and warp destinations carried on objects and in two portal messages. The group also replaces the outdoor-level placement passes so that they work on outdoor layouts of any size, with bounds checks that stop the process cleanly. It adds four hooks that let the Reload feature restore a level after a data-table reload. Finally, it suppresses client instances of units in the mirror-suppressed state, finds a nearby free spot for ground drops whose spot is blocked, and gates one debug toggle.
+**Purpose of the group.** D2RLoader widens level ids from 8 to 16 bits (65,536 level ids). That covers the act lookup, the per-level monster-region array, and the portal and warp destinations carried on objects and in two portal messages. The group also replaces the outdoor-level placement passes so that they work on outdoor layouts of any size, with bounds checks that stop the process cleanly. It adds four hooks that let the Reload feature restore a level after a data-table reload. Finally, it gives shared-stash tab bodies no client instance, finds a nearby free spot for ground drops whose spot is blocked, and gates one debug toggle.
 
 ## 2. Levels and acts
 
@@ -315,11 +315,11 @@ Let `data = game.field.unit.data`. Store bits 0–7 of `value` in `game.field.ob
 `InstanceResult* CreateUnitClone(void* a1, InstanceResult* out, void* a3, void* a4, Unit* source, uint8_t a6)`
 `InstanceResult* ReinstanceUnit(void* a1, InstanceResult* out, Unit* source, void* a4, void* a5)`
 
-Both replace the game's routines that build a client-side instance for a unit, and both return the result through `out` (returned in `RAX`). They behave like group 07's `CreateMirroredUnitInstance`:
+Both replace the game's routines that build a client-side instance for a unit, and both return the result through `out` (returned in `RAX`). They behave like group 07's `CreateMirroredUnitInstance`. A unit in the shared-stash state is a shared-stash tab body (`stash-tabs.md`), which never gets a client instance:
 
-1. If `source` is non-null and `game.fn.unit_has_state(source, game.const.state_mirror_suppressed)` is non-zero:
-   - `core.mirror.suppress_unit(game.field.unit.id of source)`;
-   - if `game.field.unit.instance_key` of `source` is non-null, `core.mirror.suppress_instance(that key)`;
+1. If `source` is non-null and `game.fn.unit_has_state(source, game.const.state_shared_stash)` is non-zero:
+   - `stash.note_tab_body(game.field.unit.id of source)`;
+   - `stash.detach_entity(game.field.unit.instance_key of source)` (a null key is ignored);
    - if `out` is non-null, set it to the empty result (`game.fn.mirror_result_clear(out)`) and return `out`; otherwise return null;
    - the original is not called.
 2. Otherwise forward all arguments (six for 1028, five for 1029) to the original and return its result.
@@ -388,7 +388,7 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.fn.portal_owner_id(portal)`, `game.fn.get_player_data(unit)`, `game.field.player_data.name` | functions, field | portal owner; character name (C string) |
 | `game.fn.unit_has_state(unit, state)`, `game.fn.get_state_stat_list(unit, state)`, `game.fn.get_stat_in_list(gameVersion, list, stat, layer)` | functions | state test; state stat list; stat value in a list |
 | `game.const.state_portal_flag`, `game.const.stat_portal_flag` | constants | state and stat that supply the portal flag |
-| `game.const.state_mirror_suppressed` | constant | state whose units get no client instance (shared with group 07) |
+| `game.const.state_shared_stash` | constant | the shared-stash state of tab bodies, which get no client instance (shared with group 07 and the stash group) |
 | `game.fn.mirror_result_clear(out)` | function | set an instance result to empty (shared with group 07) |
 | `game.fn.send_to_client(client, bytes, length)` | function | queue a server-to-client message |
 | `game.fn.set_portal_owner_name(unit, name)`, `game.fn.client_link_portal_owner(ownerId, portalId, twinId)` | functions | client-side portal ownership |
@@ -453,8 +453,8 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. All c
 | V-1161-1 | `HandleLinkTownPortal16` | the V-1160-1 message; portal 41 and twin 42 exist | 41: owner name "Abc", target (10, 20), level 300, flag 0; 42: name and flag only; then `client_link_portal_owner(9, 41, 42)` |
 | V-1161-2 | `HandleLinkTownPortal16` | twin field 4294967295 | portal 41 updated; no twin lookup; no link call |
 | V-1161-3 | `HandleLinkTownPortal16` | neither unit found, twin 42 | no writes; `client_link_portal_owner(9, 41, 42)` still called |
-| V-1028-1 | `CreateUnitClone` | source with id 77 in `state_mirror_suppressed`, instance key K; out non-null | `suppress_unit(77)`, `suppress_instance(K)`; out cleared; returns out; original not called |
-| V-1028-2 | `CreateUnitClone` | as V-1028-1, key null, out null | `suppress_unit(77)` only; returns null |
+| V-1028-1 | `CreateUnitClone` | source with id 77 in `state_shared_stash`, instance key K; out non-null | 77 is a tab body and K is detached; out cleared; returns out; original not called |
+| V-1028-2 | `CreateUnitClone` | as V-1028-1, key null, out null | 77 is a tab body, nothing is detached; returns null |
 | V-1028-3 | `CreateUnitClone` | source not in the state | original called with all six arguments; its result returned |
 | V-1029-1 | `ReinstanceUnit` | as V-1028-1 with the unit as the third argument | same as V-1028-1 |
 | V-1029-2 | `ReinstanceUnit` | source null | original called with all five arguments |

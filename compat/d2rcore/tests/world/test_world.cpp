@@ -9,6 +9,7 @@
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
+#include "stash_state.hpp"
 
 #include <algorithm>
 #include <csetjmp>
@@ -120,15 +121,13 @@ constexpr intptr_t CONST_UNIT_KIND_OBJECT         = 1;
 constexpr intptr_t CONST_PORTAL_STATE_MASK        = 1;
 constexpr intptr_t CONST_STATE_PORTAL_FLAG        = 55;
 constexpr intptr_t CONST_STAT_PORTAL_FLAG         = 66;
-constexpr intptr_t CONST_STATE_MIRROR_SUPPRESSED  = 77;
+constexpr intptr_t CONST_STATE_SHARED_STASH  = 77;
 constexpr intptr_t CONST_DROP_EXTRA_COLL_MASK     = 0x00FF;
 
 /* ── Global test state ───────────────────────────────────────────────── */
 
 std::vector<std::string> g_log_lines;
 bool g_mod_debug_disabled = false;
-std::vector<uint32_t> g_suppressed_units;
-std::vector<void*> g_suppressed_instances;
 std::vector<void*> g_on_game_created;
 std::vector<void*> g_on_regions_releasing;
 std::vector<void*> g_herald_forget_game;
@@ -258,8 +257,6 @@ void fake_core_log_error(const char* text) {
 
 bool fake_mod_disabled_debug() { return g_mod_debug_disabled; }
 
-void fake_suppress_unit(uint32_t id) { g_suppressed_units.push_back(id); }
-void fake_suppress_instance(void* key) { g_suppressed_instances.push_back(key); }
 
 void fake_on_game_created(void* game) { g_on_game_created.push_back(game); }
 void fake_on_regions_releasing(void* r) { g_on_regions_releasing.push_back(r); }
@@ -418,8 +415,7 @@ bool fake_suppress_population(void*, void*) {
 void reset_state() {
     g_log_lines.clear();
     g_mod_debug_disabled = false;
-    g_suppressed_units.clear();
-    g_suppressed_instances.clear();
+    ol::cr::stash::reset_for_tests();
     g_on_game_created.clear();
     g_on_regions_releasing.clear();
     g_herald_forget_game.clear();
@@ -570,7 +566,7 @@ ol::cr::Bindings make_bindings() {
     b.set_const("game.const.portal_state_mask", CONST_PORTAL_STATE_MASK);
     b.set_const("game.const.state_portal_flag", CONST_STATE_PORTAL_FLAG);
     b.set_const("game.const.stat_portal_flag", CONST_STAT_PORTAL_FLAG);
-    b.set_const("game.const.state_mirror_suppressed", CONST_STATE_MIRROR_SUPPRESSED);
+    b.set_const("game.const.state_shared_stash", CONST_STATE_SHARED_STASH);
     b.set_const("game.const.drop_extra_collision_mask", CONST_DROP_EXTRA_COLL_MASK);
 
     /* Variables */
@@ -580,8 +576,6 @@ ol::cr::Bindings make_bindings() {
     /* Core interfaces */
     b.set_fn("core.log.error", reinterpret_cast<void(*)(void)>(&fake_core_log_error));
     b.set_fn("core.debug.mod_disabled_debug", reinterpret_cast<void(*)(void)>(&fake_mod_disabled_debug));
-    b.set_fn("core.mirror.suppress_unit", reinterpret_cast<void(*)(void)>(&fake_suppress_unit));
-    b.set_fn("core.mirror.suppress_instance", reinterpret_cast<void(*)(void)>(&fake_suppress_instance));
     b.set_fn("core.reload.on_game_created", reinterpret_cast<void(*)(void)>(&fake_on_game_created));
     b.set_fn("core.reload.on_regions_releasing", reinterpret_cast<void(*)(void)>(&fake_on_regions_releasing));
     b.set_fn("core.reload.room_flags", reinterpret_cast<void(*)(void)>(&fake_room_flags));
@@ -1617,7 +1611,7 @@ void test_V_1028_1() {
     int key_obj = 42;
     void* key = &key_obj;
     std::memcpy(source + OFF_UNIT_INSTANCE_KEY, &key, sizeof(void*));
-    g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_MIRROR_SUPPRESSED), 1});
+    g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_SHARED_STASH), 1});
 
     uint8_t out_buf[16] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     int a1 = 1, a3 = 3, a4 = 4;
@@ -1625,10 +1619,8 @@ void test_V_1028_1() {
     void* r = fn(&a1, out_buf, &a3, &a4, source, 5);
 
     CR_CHECK(r == out_buf);
-    CR_CHECK_EQ(g_suppressed_units.size(), 1u);
-    CR_CHECK_EQ(g_suppressed_units[0], 77u);
-    CR_CHECK_EQ(g_suppressed_instances.size(), 1u);
-    CR_CHECK(g_suppressed_instances[0] == key);
+    CR_CHECK(ol::cr::stash::is_tab_body(77));
+    CR_CHECK(ol::cr::stash::is_detached(key));
     CR_CHECK(g_mirror_clear_called);
     CR_CHECK_EQ(g_orig_clone_calls.size(), 0u);
 }
@@ -1642,16 +1634,15 @@ void test_V_1028_2() {
     std::memcpy(source + OFF_UNIT_ID, &uid, 4);
     void* null_key = nullptr;
     std::memcpy(source + OFF_UNIT_INSTANCE_KEY, &null_key, sizeof(void*));
-    g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_MIRROR_SUPPRESSED), 1});
+    g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_SHARED_STASH), 1});
 
     int a1 = 1, a3 = 3, a4 = 4;
     auto fn = g_exports.find_by_ordinal<CloneFn>(1028);
     void* r = fn(&a1, nullptr, &a3, &a4, source, 5);
 
     CR_CHECK(r == nullptr);
-    CR_CHECK_EQ(g_suppressed_units.size(), 1u);
-    CR_CHECK_EQ(g_suppressed_units[0], 77u);
-    CR_CHECK_EQ(g_suppressed_instances.size(), 0u);
+    CR_CHECK(ol::cr::stash::is_tab_body(77));
+    CR_CHECK(!ol::cr::stash::is_detached(nullptr));
     CR_CHECK(!g_mirror_clear_called);
 }
 
@@ -1686,7 +1677,7 @@ void test_V_1029_1() {
     int key_obj = 42;
     void* key = &key_obj;
     std::memcpy(source + OFF_UNIT_INSTANCE_KEY, &key, sizeof(void*));
-    g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_MIRROR_SUPPRESSED), 1});
+    g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_SHARED_STASH), 1});
 
     uint8_t out_buf[16] = {0xFF};
     int a1 = 1, a4 = 4, a5 = 5;
@@ -1694,9 +1685,8 @@ void test_V_1029_1() {
     void* r = fn(&a1, out_buf, source, &a4, &a5);
 
     CR_CHECK(r == out_buf);
-    CR_CHECK_EQ(g_suppressed_units.size(), 1u);
-    CR_CHECK_EQ(g_suppressed_units[0], 77u);
-    CR_CHECK_EQ(g_suppressed_instances.size(), 1u);
+    CR_CHECK(ol::cr::stash::is_tab_body(77));
+    CR_CHECK(ol::cr::stash::is_detached(key));
     CR_CHECK(g_mirror_clear_called);
     CR_CHECK_EQ(g_orig_reinst_calls.size(), 0u);
 }

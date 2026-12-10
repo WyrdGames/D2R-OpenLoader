@@ -73,7 +73,7 @@ if(OPENLOADER_BUILD_TESTS)
 endif()
 
 if(OPENLOADER_BUILD_CR_COMPAT)
-  # The fifteen export groups, ol_compat_core and their suites build on every platform.
+  # The sixteen export groups, ol_compat_core and their suites build on every platform.
   openloader_add_subdir_if_exists("compat/d2rcore")
   # ol_mapper_core and ol_mapper_tests build everywhere; ol_mapper_launch only on Windows.
   openloader_add_subdir_if_exists("compat/mapper")

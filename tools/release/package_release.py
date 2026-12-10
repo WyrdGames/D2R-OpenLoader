@@ -75,7 +75,7 @@ LAYOUTS = {
     RUNTIME_ZIP: Layout(
         files=("README.md",) + LEGAL,
         optional_files=OPTIONAL_LEGAL,
-        trees=("docs/user", "docs/integration", "docs/d2rgs"),
+        trees=("docs/user", "docs/integration", "docs/d2rgs", "data"),
         optional_trees=(),
         config=True,
     ),

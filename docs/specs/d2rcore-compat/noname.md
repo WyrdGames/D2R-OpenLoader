@@ -1,6 +1,8 @@
 # D2RCore compatibility spec — Group 15: Internal NONAME slots
 
-Exports: 151 (150 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
+Exports: 143 (142 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
+The shared-stash tab ordinals 135, 136 and 138–143 are listed below for reference but are registered by
+the stash group (`stash-tabs.md`).
 
 ## 0. Conventions
 
@@ -33,7 +35,7 @@ The following ordinal is **out of scope** for any open implementation.
 | 131 | locale setter (not game-imported) | Not game-imported (the only slot with no import-table reference). An open implementation exports a no-op stub at this ordinal. |
 
 No NONAME ordinal performs authentication, login, licence checking, DRM interaction,
-credential access, self-packer interaction, or volume-serial access. None of the 151 slots
+credential access, self-packer interaction, or volume-serial access. None of the slots
 invokes external network, process, registry, or outside-game filesystem APIs. An open
 implementation therefore has no auth/DRM/licence surface in this group.
 
@@ -48,14 +50,18 @@ implementation therefore has no auth/DRM/licence surface in this group.
   ordinal 121 registers key handlers. The console frame routine drains the two debug queues
   described in group 12 §7.3.
 - **Group 13 (world):** ordinals 109, 110 enforce the level cap.
+- **Stash group (`stash-tabs.md`):** ordinals 135, 136 and 138–143 live there. Ordinal 108 resets its
+  tab state at game creation, and 108 and 111 write the `add_shared_tabs` setting into the launch
+  parameters through it.
 
 ## 1. Complete ordinal index
 
-151 ordinals. Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
+151 ordinals, of which this group registers 143 (the nine **STASH** rows are the stash group's). Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
 **CASC** = CASC/TACT diagnostics wrapper, **EXCEL** = Excel/archive, **CONFIG** = configuration,
 **UI** = user interface, **INPUT** = input/key handling, **DIAG** = diagnostics/logging,
 **NET** = network/hosting, **LOGIC** = game logic, **PLUGIN** = plugin host, **STUB** = register-
-adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
+adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor,
+**STASH** = shared-stash tab hook registered by the stash group.
 
 | Ordinal | Category | Calling conv | Brief | In-scope |
 |-|-|-|-|-|
@@ -92,15 +98,15 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 132 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
 | 133 | EXCEL | `__cdecl` | TLS-scoped wrapper of game archive-open | yes |
 | 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
-| 135 | LOGIC | `__cdecl` | Shift/Ctrl step size for list scrolling | yes |
-| 136 | LOGIC | `__cdecl` | Save-related hook | yes |
+| 135 | STASH | `__cdecl` | Shared-stash tab step (stash group) | yes |
+| 136 | STASH | `__cdecl` | Model-component create; skips tab bodies (stash group) | yes |
 | 137 | NET | `__cdecl` | Set protocol byte then delegate to game slot | yes |
-| 138 | LOGIC | `__cdecl` | Query unit value and store it, then delegate to game slot | yes |
-| 139 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 140 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 141 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 142 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook | yes |
-| 143 | LOGIC | `__cdecl` | Shared-stash proxy/unit-state hook (save subsystem) | yes |
+| 138 | STASH | `__cdecl` | Stash panel selects the shown tab (stash group) | yes |
+| 139 | STASH | `__cdecl` | Client unit translation; hides items of other tabs (stash group) | yes |
+| 140 | STASH | `__cdecl` | Render-entity release; swallows detached handles (stash group) | yes |
+| 141 | STASH | `__cdecl` | Shared-tab list; drops empty tabs (stash group) | yes |
+| 142 | STASH | `__cdecl` | Pure forward (stash group) | yes |
+| 143 | STASH | `__cdecl` | Unit definition load; placeholder for tab bodies (stash group) | yes |
 | 144 | INIT | `__cdecl` | Register console and Cube input actions; load startup plugins | yes |
 | 145 | INIT | `__cdecl` | Mount data archives and mod overlays | yes |
 | 146 | INIT | `__cdecl` | Common data overlay | yes |
@@ -211,7 +217,8 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 1369 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1370 | PLUGIN | `__cdecl` | Dispatch monster-death events to plugins with fault isolation | yes |
 
-**Totals:** 151 ordinals. 150 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
+**Totals:** 151 ordinals. 150 in-scope (game-imported), 1 out-of-scope (131, not game-imported). This
+group registers 143 of them; the stash group registers the eight **STASH** ordinals (135, 136, 138–143).
 
 ## 2. Startup stages (ordinals 100, 106, 144–158, 162–164, 204)
 
@@ -345,9 +352,10 @@ intptr_t parse_launch_params(uint32_t argc, void* argv, void* params)
 ```
 
 The game hands its launch-parameter parse to this ordinal. Call
-`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged and return
-its result unchanged. The export writes nothing into `params` and applies no locale of its own:
-the parameters stand exactly as the game parsed them.
+`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged. Then have the
+stash group write the `add_shared_tabs` setting into `params` (`stash-tabs.md` §3, so the setting
+overrides the command line from the moment the parameters exist), and return the parse result
+unchanged. The export applies no locale of its own and writes nothing else into `params`.
 
 The original export did more around that call. The compat export leaves out all of it:
 - the four fixed values it wrote into the params block;
@@ -768,38 +776,23 @@ uint32_t get_level_cap_companion(void)    // 110
 void* create_native_game_task(void* task, void* params)
 ```
 
-Calls `game.fn.native_game_task(task, params)` and returns its result unchanged. The frontend
-launch sequence (group 09) consumes this task.
+First tells the stash group that a game is being created: it forgets every known tab body, sets the
+shown tab to *none*, and writes the current `add_shared_tabs` setting into the game's launch
+parameters (`stash-tabs.md` §2 and §3). Then calls `game.fn.native_game_task(task, params)` and
+returns its result unchanged. The frontend launch sequence (group 09) consumes this task.
 
-### 11.3 List scroll step (ordinal 135)
+### 11.3 Shared-stash tab step (ordinal 135)
 
-```
-int32_t get_scroll_step(uint32_t modifier_keys)
-```
+Registered by the stash group; see `stash-tabs.md` §4.8.
 
-Returns the scroll-step size for a list control. When Shift is held, returns a large
-step; when Ctrl is held, returns a page-sized step. Otherwise returns 1.
+### 11.4 Shared-stash tab hooks (ordinals 138–143)
 
-### 11.4 Shared-stash proxy hooks (ordinals 138–143)
+Registered by the stash group; see `stash-tabs.md` §4.
 
-These six ordinals manage the shared-stash proxy unit state.
+### 11.5 Model-component create (ordinal 136)
 
-| Ordinal | Behaviour |
-|-|-|
-| 138 | Queries the unit's current value via `game.slot.unit_query_a` and `game.slot.unit_query_b`, stores it in `game.slot.unit_store`, then delegates to `game.slot.unit_original_138`. |
-| 139 | Shared-stash proxy: hooks the unit-state transition. |
-| 140 | Shared-stash proxy: hooks the unit-state accessor. |
-| 141 | Shared-stash proxy: hooks the unit-state setter. |
-| 142 | Shared-stash proxy: hooks the unit-state init. |
-| 143 | Shared-stash proxy: hooks the save-subsystem path for unit state. |
-
-### 11.5 Save-related hook (ordinal 136)
-
-```
-void* save_hook_136(...)
-```
-
-Game-imported save-related hook. Delegates to `game.slot.save_136`.
+Registered by the stash group; see `stash-tabs.md` §4.2. Despite its old coverage name it is not a
+save function.
 
 ### 11.6 Game state storage (ordinal 216)
 
@@ -1026,7 +1019,7 @@ These are pure compute functions with no side effects beyond their output parame
 | Kind | Names |
 |-|-|
 | `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
