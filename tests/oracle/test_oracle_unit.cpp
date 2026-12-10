@@ -466,6 +466,7 @@ void test_unreplayable_ordinal() {
     };
     const Case cases[] = {{1047, "RSI"}, {1051, "RBP"}, {1052, "RDI"}, {1064, "register-forwarded"},
                           {1065, "register-forwarded"}, {1072, "register-forwarded"}, {1073, "register-derived"},
+                          {1208, "writer via caller stack; return unused"},
                           {1210, "stack frame"}, {1344, "RSI"}};
     ol_cr_export_table_t *t = ol_cr_export_table_create();
     for (const Case &c : cases)

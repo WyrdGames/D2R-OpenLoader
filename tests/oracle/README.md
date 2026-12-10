@@ -125,8 +125,8 @@ header marks `exec:false` are never listed as never called.
 - **Unreplayable ordinals**: the same table marks these `unreplayable` without running them, because the game
   hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
   1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
-  reader from RSI; 1210 reads the caller's stack frame; 1064, 1065, 1072 and 1073 take register-forwarded
-  inputs the spec does not name. 1106, 1208 and 1342 are register-adapter stubs too, but their sections give
+  reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
+  inputs the spec does not name. 1106 and 1342 are register-adapter stubs too, but their sections give
   them ordinary arguments, so they are replayed.
 - **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
   `unreplayable` without running it; it is never read as 0. Calls that cannot or must not run (forwarders,

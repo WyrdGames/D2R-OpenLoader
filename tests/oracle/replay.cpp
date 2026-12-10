@@ -31,6 +31,7 @@ constexpr OrdinalRule kRules[] = {
     {1072, 0, "takes a register-forwarded unit pointer from the patched game site, which the trace does not capture"},
     {1073, 0, "takes register-derived arguments from the patched game site, which the trace does not capture"},
     {1200, 'b', nullptr},
+    {1208, 0, "writer via caller stack; return unused (the trace does not capture the caller's stack)"},
     {1210, 0, "entered from a patched game site that reads the caller's stack frame, which the trace does not capture"},
     {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
     {1361, 'v', nullptr},
