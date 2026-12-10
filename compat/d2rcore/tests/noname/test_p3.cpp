@@ -9,13 +9,17 @@
 
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_record.h"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <atomic>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <mutex>
 #include <stdexcept>
@@ -119,6 +123,30 @@ const char* fake_address_text(char* buf, const void* addr) {
     return g_text_result;
 }
 
+struct LogMessage {
+    int calls = 0;
+    int32_t level = 0;
+    int32_t line = 0;
+    std::string file, category, text;
+};
+
+LogMessage g_logmsg;
+
+void fake_log_message(const char* file, int32_t level, const char* category, int32_t line, const char* fmt, ...) {
+    if (g_game_throws) throw std::runtime_error("game routine failed");
+    char buf[256];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    ++g_logmsg.calls;
+    g_logmsg.level = level;
+    g_logmsg.line = line;
+    g_logmsg.file = file ? file : "(null)";
+    g_logmsg.category = category ? category : "(null)";
+    g_logmsg.text = buf;
+}
+
 /* ── A server manager whose method table holds distinct methods ──────── */
 
 int g_method_hits[4] = {};
@@ -159,6 +187,7 @@ const Fakes kAll[] = {
     {"game.fn.mp_panel_on_message", OL_CR_BIND_FN, as_fn(&fake_panel_message)},
     {"game.fn.mp_panel_build_text", OL_CR_BIND_FN, as_fn(&fake_build_text)},
     {"game.fn.net_address_to_text", OL_CR_BIND_FN, as_fn(&fake_address_text)},
+    {"game.fn.log_message", OL_CR_BIND_FN, as_fn(&fake_log_message)},
 };
 
 struct Fixture {
@@ -170,6 +199,7 @@ struct Fixture {
         g_log_throws = false;
         g_game_throws = false;
         g_cap = Capture{};
+        g_logmsg = LogMessage{};
         std::memset(g_method_hits, 0, sizeof(g_method_hits));
         g_method_result = nullptr;
         g_bool_result = false;
@@ -218,15 +248,17 @@ void test_debug_no_ops() {
     std::memcpy(scratch0, scratch, sizeof(scratch));
     std::memcpy(job0, job, sizeof(job));
     f.get<void(void*, void*)>(124)(scratch, job);
-    f.get<void()>(218)();
+    f.get<void(float, float)>(218)(0.0f, 8.0f);
+    f.get<void(float, float)>(218)(-1.5f, 3.25f);
     CR_CHECK(std::memcmp(scratch0, scratch, sizeof(scratch)) == 0);
     CR_CHECK(std::memcmp(job0, job, sizeof(job)) == 0);
     CR_CHECK_EQ(g_cap.calls, 0);
+    CR_CHECK_EQ(g_logmsg.calls, 0);
     CR_CHECK(g_log.empty());
 }
 
 void test_no_binding_needed() {
-    std::fprintf(stderr, "107, 124, 218: need no binding\n");
+    std::fprintf(stderr, "107, 124, 218, 222: need no binding\n");
     g_log.clear();
     ol::cr::Bindings bind;
     bind.set_fn("core.fn.log", as_fn(&fake_log));
@@ -234,7 +266,8 @@ void test_no_binding_needed() {
     ol_cr_register_noname(exports.get(), bind.get());
     CR_CHECK(!exports.find_by_ordinal<bool()>(107)());
     exports.find_by_ordinal<void(void*, void*)>(124)(nullptr, nullptr);
-    exports.find_by_ordinal<void()>(218)();
+    exports.find_by_ordinal<void(float, float)>(218)(0.5f, 2.0f);
+    exports.find_by_ordinal<void(const char*, int32_t)>(222)("Moor", 3);
     CR_CHECK(g_log.empty());
 }
 
@@ -560,6 +593,103 @@ void test_address_unbound_concurrent_215() {
 
 } // namespace
 
+/* ── 222: renderer warning ───────────────────────────────────────────── */
+
+void test_renderer_warning_222() {
+    std::fprintf(stderr, "222: the mesh name and plane index reach the game's logger at warning level\n");
+    Fixture f;
+    auto fn = f.get<void(const char*, int32_t)>(222);
+    fn("Moor", 7);
+    CR_CHECK_EQ(g_logmsg.calls, 1);
+    CR_CHECK_EQ(g_logmsg.level, 4);
+    CR_CHECK(g_logmsg.text.find("plane 7") != std::string::npos);
+    CR_CHECK(g_logmsg.text.find("'Moor'") != std::string::npos);
+    CR_CHECK(g_logmsg.text.find("smaller than the minimum size") != std::string::npos);
+    fn("Fen", -2);
+    CR_CHECK_EQ(g_logmsg.calls, 2);
+    CR_CHECK(g_logmsg.text.find("plane -2") != std::string::npos);
+    CR_CHECK(g_logmsg.text.find("'Fen'") != std::string::npos);
+    fn(nullptr, 0);
+    CR_CHECK_EQ(g_logmsg.calls, 3);
+    CR_CHECK(g_logmsg.text.find("'(null)'") != std::string::npos);
+    CR_CHECK_EQ(g_cap.calls, 0);
+    CR_CHECK(g_log.empty());
+}
+
+void test_renderer_warning_unbound_222() {
+    std::fprintf(stderr, "222: without a logger it is a silent no-op\n");
+    Fixture f("game.fn.log_message");
+    auto fn = f.get<void(const char*, int32_t)>(222);
+    fn("Moor", 7);
+    fn(nullptr, 1);
+    CR_CHECK_EQ(g_logmsg.calls, 0);
+    CR_CHECK(g_log.empty());
+}
+
+void test_renderer_warning_throwing_logger_222() {
+    std::fprintf(stderr, "222: a throwing game logger does not escape\n");
+    Fixture f;
+    g_game_throws = true;
+    f.get<void(const char*, int32_t)>(222)("Moor", 7);
+    CR_CHECK_EQ(g_logmsg.calls, 0);
+}
+
+/* ── The recorded caller is the game's call site, not the export ─────── */
+
+#if defined(_MSC_VER)
+#define CR_NOINLINE __declspec(noinline)
+#else
+#define CR_NOINLINE __attribute__((noinline))
+#endif
+
+volatile uintptr_t g_sink = 0;
+
+/* Stands in for the game's call site: the work after the call keeps the return address inside this function. */
+CR_NOINLINE const char* synthetic_caller_215(const char* (*fn)(char*, const void*), char* buf, const void* addr) {
+    const char* const text = fn(buf, addr);
+    g_sink = u(text);
+    return text;
+}
+
+/* The caller column reads "module+0xOFFSET"; two rows of one module give the distance between their addresses. */
+bool caller_offset(const std::string& line, uintptr_t& offset) {
+    const size_t plus = line.find("+0x");
+    if (plus == std::string::npos) return false;
+    offset = static_cast<uintptr_t>(std::stoull(line.substr(plus + 3), nullptr, 16));
+    return true;
+}
+
+void test_address_unbound_caller_215() {
+    std::fprintf(stderr, "215: the unbound-address record names the caller of the export\n");
+    const auto path = std::filesystem::current_path() / "p3_record.tsv";
+    CR_CHECK(ol_cr_record_open(path.string().c_str()));
+    Fixture f("game.fn.net_address_to_text");
+    auto fn = f.get<const char*(char*, const void*)>(215);
+    char buf[64] = {};
+    int addr = 0;
+    (void)synthetic_caller_215(fn, buf, &addr);
+    (void)synthetic_caller_215(fn, buf, &addr);
+    const auto anchor = reinterpret_cast<uintptr_t>(&synthetic_caller_215);
+    (void)ol_cr_record(1, OL_CR_KIND_UNBOUND, "p3 anchor", reinterpret_cast<const void*>(anchor));
+    ol_cr_record_close();
+
+    std::ifstream in(path);
+    std::string line, unbound, anchor_row;
+    while (std::getline(in, line)) {
+        if (line.rfind("215\t", 0) == 0 && line.find("net_address_to_text") != std::string::npos) unbound = line;
+        if (line.find("p3 anchor") != std::string::npos) anchor_row = line;
+    }
+    uintptr_t at_unbound = 0, at_anchor = 0;
+    CR_CHECK(caller_offset(unbound, at_unbound));
+    CR_CHECK(caller_offset(anchor_row, at_anchor));
+    /* The warning is once-only, so the row has one hit, at an address just after the anchor. */
+    CR_CHECK(unbound.rfind("215\t1\t", 0) == 0);
+    CR_CHECK(at_unbound > at_anchor);
+    CR_CHECK(at_unbound - at_anchor < 512);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 int main() {
     test_assert_report_107();
     test_debug_no_ops();
@@ -578,6 +708,10 @@ int main() {
     test_throwing_log_contained();
     test_throwing_game_routine_contained();
     test_address_unbound_concurrent_215();
+    test_renderer_warning_222();
+    test_renderer_warning_unbound_222();
+    test_renderer_warning_throwing_logger_222();
+    test_address_unbound_caller_215();
 
     std::fprintf(stderr, "\n%d/%d passed\n", cr_test::g_tests_run - cr_test::g_tests_failed, cr_test::g_tests_run);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

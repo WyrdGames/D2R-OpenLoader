@@ -263,6 +263,7 @@ void test_q7_required_bindings() {
         CR_CHECK(std::strcmp(r->name, "game.fn.label_set_text") != 0);
         CR_CHECK(std::strcmp(r->name, "game.field.level_entry.activation_count") != 0);
         CR_CHECK(std::strcmp(r->name, "game.fn.net_address_to_text") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.log_message") != 0);
     }
     ol_cr_bindings_t *all = bind_all_required();
     CR_CHECK(ol_cr_first_unbound_required(all) == nullptr);

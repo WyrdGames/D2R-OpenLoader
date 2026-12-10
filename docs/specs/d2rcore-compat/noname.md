@@ -178,11 +178,11 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
 | 216 | LOGIC | `__cdecl` | Toggle the automap and remember its state for the next game (`session.cpp`) | yes |
 | 217 | PLUGIN | `__cdecl` | Return a global (getter) | yes |
-| 218 | LOGIC | `__cdecl` | Debug overlay layout step: no-op (§11.7) | yes |
+| 218 | LOGIC | `__cdecl` | Debug overlay layout step: no-op that takes the two layout floats (§11.7) | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
 | 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
 | 221 | RENDER | `__cdecl` | Render maths companion | yes |
-| 222 | RENDER | `__cdecl` | Render maths companion (size check) | yes |
+| 222 | RENDER | `__cdecl` | Renderer warning: forwards to the game's logger (§15) | yes |
 | 223 | DIAG | `__cdecl` | Thread start: forwards to the game's thread starter, logs a failure | yes |
 | 1047 | STUB | `__cdecl` | Register-adapter stub; forwards rsi as 4th arg | yes |
 | 1051 | STUB | `__cdecl` | Register-adapter stub; forwards rbp as 4th arg | yes |
@@ -915,10 +915,10 @@ such frame:
 ### 11.7 Debug overlay layout step (ordinal 218)
 
 ```
-void debug_overlay_layout_step(void)
+void debug_overlay_layout_step(float offset, float spacing)
 ```
 
-No-op. The only visible effect is one lost "same line" layout step in the game's debug overlay, which ordinary play
+No-op that takes the two layout floats the game passes. The only visible effect is one lost "same line" layout step in the game's debug overlay, which ordinary play
 never opens. No binding.
 
 ### 11.8 Memory budget (ordinals 184, 185)
@@ -1126,13 +1126,14 @@ with `"Table accessor out of bounds"`. This never returns.
 
 ```
 void render_math_N(...)
+void renderer_plane_warning(const char* mesh, int32_t plane_index)   // 222
 ```
 
 | Ordinal | Behaviour |
 |-|-|
 | 220 | PPR (physically-based rendering) reflective-plane computation. |
 | 221 | Companion computation. |
-| 222 | Renderer warning to the game's logger. Its arguments and the logger's prototype are not specified yet, so it is a recorded no-op for now (open item O6). |
+| 222 | Renderer warning: reflective plane `plane_index` of mesh `mesh` is smaller than the minimum size. Calls the optional `game.fn.log_message` (`void (const char* file, int32 level, const char* category, int32 line, const char* fmt, ...)`) with level 4 (warning), OpenLoader's own file and category names, line 0 and a message naming both; a null `mesh` is logged as `(null)`. The return is unused. When the logger is unbound it is a silent no-op, since the warning is diagnostic only, and an exception from the logger does not leave the export. |
 
 220 and 221 are pure compute functions with no side effects beyond their output parameters.
 
@@ -1165,7 +1166,7 @@ then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
 `enumerate_language_pack`, then `game.fn.keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`,
 `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, the constant
 `game.const.server_manager.start_listener_slot`, then `game.fn.net_client_session_start`,
-`mp_panel_refresh_password`, `mp_panel_on_message` and `mp_panel_build_text`. `game.fn.label_set_text` (§8.2), `game.field.level_entry.activation_count` (§11.10) and `game.fn.net_address_to_text` (§9.6) are deliberately absent. Each entry names the kind it expects: function for
+`mp_panel_refresh_password`, `mp_panel_on_message` and `mp_panel_build_text`. `game.fn.label_set_text` (§8.2), `game.field.level_entry.activation_count` (§11.10) and `game.fn.net_address_to_text` (§9.6) and `game.fn.log_message` (§15) are deliberately absent. Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
 name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
@@ -1418,9 +1419,16 @@ and 24); 214 leaves the panel's bytes unchanged.
 #### V15-Q7-6: Optional 215, no-ops and the assert report
 
 **Setup:** `game.fn.net_address_to_text` unbound.
-**Call:** 215 three times with different arguments; 107 with no arguments and with six; 124 and 218.
+**Call:** 215 three times with different arguments; 107 with no arguments and with six; 124 and 218 (with two floats).
 **Expected:** 215 returns the same non-null empty string each time, leaves `buf` unchanged, and logs exactly one
 WARN line naming the binding; 107 returns false each time; 124 and 218 change nothing and log nothing.
+
+#### V15-Q7-7: Renderer warning (222)
+
+**Setup:** `game.fn.log_message` bound to a fake that formats its message.
+**Call:** 222 with (`"Moor"`, 7), (`"Fen"`, -2) and (null, 0).
+**Expected:** three logger calls at level 4, naming plane 7 and `'Moor'`, plane -2 and `'Fen'`, and `'(null)'`. With the
+binding unbound, the same calls log nothing and do nothing.
 
 #### V15-Q7-3b: Failures inside an export
 
