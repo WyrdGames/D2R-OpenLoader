@@ -334,6 +334,7 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
     int32_t r = orig(game, client, data, size, outPlayer, a6, a7, a8, wide ? kRetailVersion : version);
     if (r != 0 || !scope.ctx().failed) return r;
 
+    const std::string label = file_label(data, size);  // data can be a client stream the cleanup releases
     const Bindings& b = g();
     if (void* unit = *outPlayer) {
         if (void* room = b.unit_room(unit))
@@ -341,7 +342,6 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         b.free_unit(game, unit);
     }
     *outPlayer = nullptr;
-    const std::string label = file_label(data, size);  // resetting the streams can release data
     if (client) b.reset_client_saves(client, nullptr);
     log_line(kError, "Character save rejected: an extended item record is damaged or unsupported. "
                      "File \"%s\" was left unchanged.", label.c_str());

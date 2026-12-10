@@ -266,9 +266,9 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 4. When a client is given, check its stash page streams 1…n (§1.4). A damaged list or a failing page: clear the out pointer, log ERROR `"Shared stash rejected: a page is damaged or its save format is unsupported or disabled for this mod. The stash of \"%s\" was left unchanged."` and return 9.
 5. Open a read context whose *wide* is "the version is the extended value". Call original. For an extended file, pass `0x69` in place of the version argument, so the game reads it as a retail file and the wide fields come through this group's item and stat readers.
 6. When original returned 0 but the read context failed:
+   - take the file name from the data first: the data can be a client upload stream that the cleanup releases;
    - remove the new player unit from its room (`game.fn.unit_room`, then `game.fn.end_death_room_cleanup`) and free it (`game.fn.end_death_unit_cleanup`);
    - clear the out pointer;
-   - take the file name from the data, which the next step can release;
    - reset the client's upload streams with `game.fn.client_reset_save_streams(client, null)`;
    - log ERROR `"Character save rejected: an extended item record is damaged or unsupported. File \"%s\" was left unchanged."`;
    - return 9.
