@@ -264,10 +264,10 @@ Every tool refuses to write inside a git work tree, after following symlinks.
 ### Runs (`run.json`)
 
 ```
-{"v":1,"run":"<id>","stages":{"tier2":{"patchsites.json":"<sha256>"},"tier3":{"calls.jsonl":"<sha256>"}}}
+{"v":1,"run":"<id>","created":["workers/<dir>","cases/<file>"],"stages":{"tier2":{"patchsites.json":"<sha256>"},"tier3":{"calls.jsonl":"<sha256>"}}}
 ```
 
 - `all` and `tier2` start a new run. `tier3` joins the current run when it has completed tier 2 and not tier 3, and otherwise starts one.
-- Starting a run deletes the earlier outputs, including the earlier worker run directories.
+- Starting a run deletes the fixed-name outputs and exactly the worker directories and case files the earlier `run.json` lists under `created`. Nothing else is deleted.
 - A stage is listed only once it has completed. A tier 2 that is not applicable lists no file.
 - `report` exits 3 unless one run has completed every applicable tier and each input still has the digest that tier recorded.

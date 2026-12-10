@@ -201,7 +201,7 @@ def cmd_tier2(cfg: dict, out: Path, run: dict) -> int:
         run_manifest.complete(out, run, run_manifest.TIER2)
         return EXIT_OK
     image = Path(cfg["image"]["path"])
-    workers = diffcall.run_tier2(cfg, out)
+    workers = diffcall.run_tier2(cfg, run_manifest.new_worker_dir(out, run, "workers"))
     check_gate(cfg, workers)
     names = _optional(cfg, "names")
     na = {label: core.get("na_reason", "core-only") for label, core in cfg["cores"].items() if core["mode"] == "core-only"}
@@ -251,7 +251,7 @@ def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | Non
     for w in waves:
         if w in SYNTH_WAVES:
             batch = cases_synth.generate(sig, coverage, deny, w, _optional(cfg, "overlays"))
-            private_out.write_jsonl(out / "cases" / f"synthetic-{w}.jsonl", batch)
+            private_out.write_jsonl(run_manifest.case_file(out, run, f"synthetic-{w}.jsonl"), batch)
             cases.extend(batch)
         elif w == TRACE_WAVE:
             try:
@@ -261,7 +261,7 @@ def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | Non
                 continue
             for run_dir in runs:
                 batch, stats = cases_trace.from_run(run_dir, sig, coverage, deny, Path(cfg["image"]["path"]))
-                private_out.write_jsonl(out / "cases" / f"trace-{run_dir.name}.jsonl", batch)
+                private_out.write_jsonl(run_manifest.case_file(out, run, f"trace-{run_dir.name}.jsonl"), batch)
                 trace_stats[run_dir.name] = stats
                 cases.extend(batch)
     for case in cases:
@@ -269,9 +269,9 @@ def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | Non
         if errs:
             raise InputError(f"invalid case {case.get('case')!r}: " + "; ".join(errs[:5]))
     if trace_stats:
-        private_out.write_json(out / "cases" / "trace-stats.json", trace_stats)
+        private_out.write_json(run_manifest.case_file(out, run, "trace-stats.json"), trace_stats)
     default_jobs = min(16, max(1, (os.cpu_count() or 2) // 2))
-    diffcall.run(cases, cfg, out, jobs or default_jobs)
+    diffcall.run(cases, cfg, out, jobs or default_jobs, run_manifest.new_worker_dir(out, run, "workers-t3"))
     run_manifest.complete(out, run, run_manifest.TIER3, "calls.jsonl")
     return EXIT_OK
 

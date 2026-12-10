@@ -15,9 +15,8 @@ TIER2 = "tier2"
 TIER3 = "tier3"
 REPORT_OUTPUTS = ("parity.json", "REPORT.md", "recorded/calls.jsonl", "recorded/calls.meta.json",
                   "recorded/patchsites.json")
-STAGE_OUTPUTS = ("patchsites.json", "patchsites.md", "calls.jsonl", "cases/synthetic-*.jsonl", "cases/trace-*.jsonl",
-                 "cases/trace-stats.json")
-WORKER_DIRS = ("workers", "workers-t3")
+STAGE_OUTPUTS = ("patchsites.json", "patchsites.md", "calls.jsonl")
+CREATED_IN = ("cases", "workers", "workers-t3")
 
 
 class RunRefused(Exception):
@@ -31,16 +30,43 @@ def clear_report(out: Path) -> None:
 
 def start(out: Path) -> dict:
     """A new run: every earlier output goes before anything is produced."""
+    _remove_created(out, load(out))
     private_out.remove(out / NAME)
     clear_report(out)
-    for pattern in STAGE_OUTPUTS:
-        for path in out.glob(pattern):
-            private_out.remove(path)
-    for name in WORKER_DIRS:
-        private_out.remove_runs(out / name)
-    run = {"v": 1, "run": f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}", "stages": {}}
+    for name in STAGE_OUTPUTS:
+        private_out.remove(out / name)
+    run = {"v": 1, "run": f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}", "created": [],
+           "stages": {}}
     private_out.write_json(out / NAME, run)
     return run
+
+
+def _remove_created(out: Path, run: dict | None) -> None:
+    """Removes exactly what an earlier run recorded creating; nothing is found by name or pattern."""
+    for entry in run["created"] if run else ():
+        parent, _, name = str(entry).partition("/")
+        if parent not in CREATED_IN:
+            raise private_out.OutputRefused(f"{out / NAME} lists {entry!r}, which no run creates")
+        delete = private_out.remove if parent == "cases" else private_out.remove_tree
+        delete(private_out.join(out / parent, name))
+
+
+def _record(out: Path, run: dict, entry: str) -> None:
+    if entry not in run["created"]:
+        run["created"].append(entry)
+        private_out.write_json(out / NAME, run)
+
+
+def new_worker_dir(out: Path, run: dict, parent: str) -> Path:
+    """A fresh worker directory under out/parent, recorded so that the next run removes it."""
+    path = private_out.new_dir(out / parent)
+    _record(out, run, f"{parent}/{path.name}")
+    return path
+
+
+def case_file(out: Path, run: dict, name: str) -> Path:
+    _record(out, run, f"cases/{name}")
+    return out / "cases" / name
 
 
 def load(out: Path) -> dict | None:
@@ -48,7 +74,8 @@ def load(out: Path) -> dict | None:
         run = json.loads((out / NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    ok = isinstance(run, dict) and isinstance(run.get("run"), str) and isinstance(run.get("stages"), dict)
+    shape = {"run": str, "created": list, "stages": dict}
+    ok = isinstance(run, dict) and all(isinstance(run.get(k), t) for k, t in shape.items())
     return run if ok else None
 
 

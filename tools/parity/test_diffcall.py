@@ -16,6 +16,7 @@ from unittest import mock
 import compare as cmp
 import diffcall
 import parity_schema as ps
+import private_out
 import run_parity
 
 FAKE_WORKER = r'''
@@ -365,6 +366,12 @@ class WorkerFixture(unittest.TestCase):
                 "image": {"path": str(self.root / "img.pe"), "sha256": "ab", "import_name": "core.dll"},
                 "game_dir": str(self.root), "reference": "ref", "cores": cores}
 
+    def tier2(self, cfg: dict, out: Path | None = None) -> diffcall.Tier2Run:
+        return diffcall.run_tier2(cfg, private_out.new_dir((out or self.out) / "workers"))
+
+    def tier3(self, cases: list[dict], cfg: dict, jobs: int) -> Path:
+        return diffcall.run(cases, cfg, self.out, jobs, private_out.new_dir(self.out / "workers-t3"))
+
     def log_lines(self) -> list[dict]:
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
@@ -396,14 +403,6 @@ class DiffcallTests(WorkerFixture):
         self.assertEqual(diffcall.windows_path(PureWindowsPath("//host/share/img.pe")), "\\\\host\\share\\img.pe")
         self.assertEqual(diffcall.windows_path(PurePosixPath("/work/img.pe")), "Z:\\work\\img.pe")
 
-    def test_each_run_gets_new_worker_directories(self):
-        cfg = self.config({})
-        first, second = (diffcall.run_tier2(cfg, self.out) for _ in range(2))
-        self.assertNotEqual(first.dirs["ref"], second.dirs["ref"])
-        for _ in range(2):
-            diffcall.run([case("a", 1)], cfg, self.out, jobs=1)
-        self.assertEqual(len(list((self.out / "workers-t3").iterdir())), 2)
-
     def test_batches_put_preludes_first(self):
         got = diffcall.batches([case("a", 1), case("b", 2, batch="x/s"), case("p", 3, prelude=True)])
         self.assertEqual({k: [c["case"] for c in v] for k, v in got.items()},
@@ -413,14 +412,14 @@ class DiffcallTests(WorkerFixture):
 
     def test_tier2(self):
         cfg = self.config({"labels": {"ref": {"volatile": ["0x5000"]}}})
-        run = diffcall.run_tier2(cfg, self.out)
+        run = self.tier2(cfg)
         self.assertEqual(list(run.dirs), ["ref", "ours"])
         self.assertEqual(run.exits, {"ref": 0, "ours": 0})
         self.assertTrue((run.dirs["ref"] / "worker.json").is_file())
         self.assertFalse(any("--serve" in r["argv"] for r in self.log_lines()))
         cfg = self.config({"labels": {"ours": {"no_worker_json": True}}})
         with self.assertRaisesRegex(RuntimeError, "ours wrote no worker.json"):
-            diffcall.run_tier2(cfg, self.root / "out2")
+            self.tier2(cfg, self.root / "out2")
 
     def test_run_match_differ_crash_timeout_na(self):
         cfg = self.config({
@@ -433,7 +432,7 @@ class DiffcallTests(WorkerFixture):
                  case("A/5", 5, batch="A/s"), case("A/6", 6, batch="A/s"),
                  case("B/1", 1, batch="B/s"), case("B/7", 7, batch="B/s")]
         t0 = time.monotonic()
-        calls = self.calls(diffcall.run(cases, cfg, self.out, jobs=2))
+        calls = self.calls(self.tier3(cases, cfg, 2))
         self.assertLess(time.monotonic() - t0, 20)
         status = {cid: row["verdicts"]["ours"]["status"] for cid, row in calls.items()}
         self.assertEqual(status, {"A/p": "match", "A/1": "match", "A/2": "differ", "A/3": "crash", "A/4": "timeout",
@@ -455,21 +454,21 @@ class DiffcallTests(WorkerFixture):
 
     def test_fatal_worker_marks_cases_na(self):
         cfg = self.config({"labels": {"ours": {"fatal": 61}}})
-        calls = self.calls(diffcall.run([case("a", 1), case("b", 2)], cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3([case("a", 1), case("b", 2)], cfg, 1))
         self.assertEqual(calls["a"]["verdicts"]["ours"],
                          {"status": "n/a", "detail": "ours worker fatal exit 61: fake fatal"})
         self.assertIsNone(calls["a"]["results"]["ours"])
 
     def test_reference_fatal_sets_reason(self):
         cfg = self.config({"labels": {"ref": {"fatal": 63}}})
-        calls = self.calls(diffcall.run([case("a", 1)], cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3([case("a", 1)], cfg, 1))
         self.assertEqual(calls["a"]["reason"], "ref worker fatal exit 63: fake fatal")
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "n/a")
 
     def test_hung_worker_is_killed(self):
         cfg = self.config({"labels": {"ours": {"ords": {"2": {"hang": 30}}}}})
         with mock.patch.object(diffcall, "CALL_TIMEOUT_S", 1.0):
-            calls = self.calls(diffcall.run([case("a", 2), case("b", 1)], cfg, self.out, jobs=1))
+            calls = self.calls(self.tier3([case("a", 2), case("b", 1)], cfg, 1))
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "timeout")
         self.assertEqual(calls["b"]["verdicts"]["ours"]["status"], "match")
 
@@ -477,15 +476,15 @@ class DiffcallTests(WorkerFixture):
         w = [iw(0x5010, b"\x01")]
         cfg = self.config({"labels": {"ref": {"volatile": ["0x5000"], "ords": {"1": {"writes": w}}}}})
         (self.out / "patchsites.json").write_text(json.dumps({"volatile_pages": {"ref": ["0x5000"], "ours": []}}))
-        calls = self.calls(diffcall.run([case("a", 1)], cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3([case("a", 1)], cfg, 1))
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "match")
         (self.out / "patchsites.json").unlink()
-        calls = self.calls(diffcall.run([case("a", 1)], cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3([case("a", 1)], cfg, 1))
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "differ")
 
     def test_bad_case_result_keeps_the_worker(self):
         cfg = self.config({"labels": {"ours": {"ords": {"2": {"bad_case": "arg 3 out of range"}}}}})
-        calls = self.calls(diffcall.run([case("a", 2), case("b", 1)], cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3([case("a", 2), case("b", 1)], cfg, 1))
         self.assertEqual(calls["a"]["verdicts"]["ours"],
                          {"status": "bad_case", "detail": "this core rejected the case: arg 3 out of range"})
         self.assertEqual(calls["a"]["results"]["ours"], "bad_case")
@@ -497,7 +496,7 @@ class DiffcallTests(WorkerFixture):
         cfg = self.config({"labels": {"ours": {"ords": {"2": {"garbage": "not json"}}}}})
         cases = [case("A/1", 1, batch="A/s"), case("A/2", 2, batch="A/s"), case("A/3", 3, batch="A/s"),
                  case("B/1", 1, batch="B/s")]
-        calls = self.calls(diffcall.run(cases, cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3(cases, cfg, 1))
         status = {cid: row["verdicts"]["ours"]["status"] for cid, row in calls.items()}
         self.assertEqual(status, {"A/1": "match", "A/2": "crash", "A/3": "unreplayable", "B/1": "match"})
         self.assertIn("non-JSON line", calls["A/2"]["verdicts"]["ours"]["detail"])
@@ -506,7 +505,7 @@ class DiffcallTests(WorkerFixture):
 
     def test_reference_protocol_error_is_unreplayable_for_all(self):
         cfg = self.config({"labels": {"ref": {"ords": {"2": {"garbage": "{\"k\":\"result\"}"}}}}})
-        calls = self.calls(diffcall.run([case("a", 2), case("b", 1)], cfg, self.out, jobs=1))
+        calls = self.calls(self.tier3([case("a", 2), case("b", 1)], cfg, 1))
         for cid in ("a", "b"):
             self.assertEqual(calls[cid]["verdicts"]["ours"]["status"], "unreplayable")
             self.assertTrue(calls[cid]["reason"].startswith("reference worker protocol error: "))
@@ -615,6 +614,30 @@ class RunParityExitTests(WorkerFixture):
             self.assertEqual(self.stage("report"), run_parity.EXIT_GATE)
         self.assertEqual(len([p for p in (self.out / "workers").iterdir() if p != mine]), 1)
         self.assertTrue(mine.is_dir())
+
+    def test_a_new_run_removes_only_what_the_earlier_run_recorded(self):
+        kept = ["workers/20261210T010203Z-manual-backup/notes", "workers-t3/20261210T010203Z-mine/notes",
+                "workers/mine/notes", "cases/trace-mine.jsonl", "cases/synthetic-W9.jsonl"]
+        for rel in kept:
+            (self.out / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.out / rel).write_text("mine")
+        created = lambda: json.loads((self.out / "run.json").read_text())["created"]
+        with self.synthetic_tiers():
+            self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+            first = created()
+            self.assertEqual({e.split("/")[0] for e in first}, {"cases", "workers", "workers-t3"})
+            self.assertTrue(all((self.out / e).exists() for e in first))
+            self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+        self.assertEqual([e for e in first if e.startswith("workers") and (self.out / e).exists()], [])
+        self.assertEqual([rel for rel in kept if not (self.out / rel).is_file()], [])
+
+    def test_a_tampered_run_record_deletes_nothing_outside_the_run_outputs(self):
+        (self.root / "precious").mkdir()
+        (self.out / "mine").mkdir()
+        for entry in ("../precious", "mine/x", "workers/..", "workers/../mine", str(self.root / "precious")):
+            (self.out / "run.json").write_text(json.dumps({"v": 1, "run": "x", "created": [entry], "stages": {}}))
+            self.assertEqual(self.stage("tier2"), run_parity.EXIT_INPUT, entry)
+            self.assertTrue((self.root / "precious").is_dir() and (self.out / "mine").is_dir(), entry)
 
     def test_reference_worker_must_exit_0(self):
         spec = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"], "exit": 65}}}

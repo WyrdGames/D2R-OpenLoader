@@ -4,7 +4,7 @@ Workers are launched from the config: argv = cfg["wine"] + [<stage>/ol_parity_wo
 with --import-name from cfg["image"]["import_name"] in image mode,
 env = os.environ + cfg["env"], cwd = the core's stage dir. Every worker speaks the stdin/stdout protocol in PROTOCOL.md.
 Host paths passed to a worker are native drive paths on Windows and Wine Z: drive paths elsewhere.
-Each tier run's workers write into a new directory, so no earlier run's files are read as the current one's.
+Each tier run's workers write into a new directory the caller gives, so no earlier run's files are read as current.
 """
 
 from __future__ import annotations
@@ -82,14 +82,13 @@ class Tier2Run:
     exits: dict[str, int | str]
 
 
-def run_tier2(cfg: dict, out: Path) -> Tier2Run:
-    """Run one worker per image-mode core without --serve, in parallel, into out/workers/<new run>/<label>/.
+def run_tier2(cfg: dict, root: Path) -> Tier2Run:
+    """Run one worker per image-mode core without --serve, in parallel, into root/<label>/; root is new.
 
     The reference label comes first. Core-only labels are not run here. A non-reference worker that writes no
     worker.json raises RuntimeError naming its label and exit; the reference is judged by run_parity.check_gate.
     """
     labels = [label for label in _labels(cfg) if cfg["cores"][label]["mode"] == "image"]
-    root = private_out.new_dir(out / "workers")
 
     def one(label: str) -> tuple[str, Path, int | str]:
         wdir = private_out.make_dir(private_out.join(root, label))
@@ -319,8 +318,8 @@ def _load_sig(cfg: dict) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8")).get("ordinals") or {}
 
 
-def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
-    """Run every case on every core and write out/calls.jsonl; returns its path.
+def run(cases: list[dict], cfg: dict, out: Path, jobs: int, workers: Path) -> Path:
+    """Run every case on every core, with worker files under the new directory workers, and write out/calls.jsonl.
 
     cases: case records (parity_schema.validate_case), grouped into batches by case["batch"] in list order, with each
         batch's prelude cases first. Each batch runs on a fresh --serve worker per core; jobs bounds workers per core.
@@ -337,7 +336,6 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
     ref = cfg["reference"]
     skipped: dict[str, dict[str, str]] = {label: {} for label in labels}
     runs: list[_BatchRun] = []
-    root = private_out.new_dir(out / "workers-t3")
     for label in labels:
         core = cfg["cores"][label]
         allow = load_allow(core["allow"]) if core["mode"] == "core-only" and core.get("allow") else None
@@ -350,7 +348,7 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
                 if c["case"] not in sent:
                     skipped[label][c["case"]] = reason
             if send:
-                runs.append(_BatchRun(cfg, label, batch, send, root))
+                runs.append(_BatchRun(cfg, label, batch, send, workers))
 
     pools = {label: ThreadPoolExecutor(max_workers=jobs) for label in labels}
     try:

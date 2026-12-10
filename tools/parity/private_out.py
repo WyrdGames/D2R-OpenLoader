@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import secrets
 import shutil
 import tempfile
@@ -13,9 +12,6 @@ import time
 from collections.abc import Iterator
 from pathlib import Path, PureWindowsPath
 from typing import IO
-
-
-RUN_DIR = re.compile(r"\d{8}T\d{6}Z-")
 
 
 class OutputRefused(ValueError):
@@ -52,15 +48,6 @@ def new_dir(parent: Path | str) -> Path:
     """A directory no earlier run has written to."""
     stamp = time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime())
     return Path(tempfile.mkdtemp(prefix=stamp, dir=make_dir(parent)))
-
-
-def remove_runs(parent: Path | str) -> None:
-    """Deletes the directories new_dir made under parent, and nothing else."""
-    real = resolve(parent)
-    if real.is_dir():
-        for child in real.iterdir():
-            if RUN_DIR.match(child.name) and child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child)
 
 
 def _target(path: Path | str) -> Path:
@@ -105,3 +92,10 @@ def write_jsonl(path: Path | str, records: list[dict]) -> None:
 def remove(path: Path) -> None:
     """Drops an earlier run's output file; a symlink is removed itself, never its target."""
     (resolve(path.parent) / path.name).unlink(missing_ok=True)
+
+
+def remove_tree(path: Path) -> None:
+    """Drops a directory an earlier run made; a symlink in its place is left alone."""
+    real = resolve(path.parent) / path.name
+    if real.is_dir() and not real.is_symlink():
+        shutil.rmtree(real)
