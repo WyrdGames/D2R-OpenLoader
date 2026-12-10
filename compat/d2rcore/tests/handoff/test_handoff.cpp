@@ -42,7 +42,7 @@ static bool unusable_tls_index(uint32_t) { return false; }
 
 using PrepareFn  = int32_t(*)(void*, uint64_t, const wchar_t*, uint32_t);
 using InitGameFn = int32_t(*)();
-using InitNgxFn  = int32_t(*)();
+using InitNgxFn  = int32_t(*)(void*, void*, void*, void*, int32_t);
 
 static PrepareFn get_prepare(ExportTable& t) {
     return reinterpret_cast<PrepareFn>(
@@ -450,14 +450,193 @@ static void test_v02_5() {
 }
 
 /* ════════════════════════════════════════════════════════════════════════
-   D2RCore_InitializeNgxD3D12 — V-03-1
+   D2RCore_InitializeNgxD3D12 — V-03-1 .. V-03-3
    ════════════════════════════════════════════════════════════════════ */
 
+struct NgxMock {
+    int prepare_count = 0;
+    void* prepare_args[3] = {};
+    int32_t prepare_flags = 0;
+    int32_t prepare_result = 1;
+    int plain_count = 0;
+    void* plain_args[3] = {};
+    int32_t plain_flags = 0;
+    int32_t plain_result = 1;
+    int ext_count = 0;
+    void* ext_args[3] = {};
+    int32_t ext_flags = 0;
+    int32_t ext_result = 1;
+    unsigned char ext_project[0x28] = {};
+    void* ext_project_ptr = nullptr;
+    uint16_t ext_project_word = 0xFFFF;
+};
+static NgxMock g_ngx;
+
+static int32_t mock_ngx_prepare(void* b, void* c, void* d, int32_t flags) {
+    ++g_ngx.prepare_count;
+    g_ngx.prepare_args[0] = b; g_ngx.prepare_args[1] = c; g_ngx.prepare_args[2] = d;
+    g_ngx.prepare_flags = flags;
+    return g_ngx.prepare_result;
+}
+
+static int32_t mock_ngx_plain(void* a, void* b, void* c, int32_t flags) {
+    ++g_ngx.plain_count;
+    g_ngx.plain_args[0] = a; g_ngx.plain_args[1] = b; g_ngx.plain_args[2] = c;
+    g_ngx.plain_flags = flags;
+    return g_ngx.plain_result;
+}
+
+static int32_t mock_ngx_ext(void* a, void* b, void* c, int32_t flags, void* project) {
+    ++g_ngx.ext_count;
+    g_ngx.ext_args[0] = a; g_ngx.ext_args[1] = b; g_ngx.ext_args[2] = c;
+    g_ngx.ext_flags = flags;
+    std::memcpy(g_ngx.ext_project, project, sizeof g_ngx.ext_project);
+    std::memcpy(&g_ngx.ext_project_ptr, g_ngx.ext_project + 0x10, sizeof g_ngx.ext_project_ptr);
+    if (g_ngx.ext_project_ptr) std::memcpy(&g_ngx.ext_project_word, g_ngx.ext_project_ptr, sizeof g_ngx.ext_project_word);
+    return g_ngx.ext_result;
+}
+
+static void* g_plain_var = nullptr;
+static void* g_ext_var = nullptr;
+
+static void bind_ngx(Bindings& b, bool prepare, bool plain, bool ext) {
+    g_ngx = NgxMock{};
+    g_plain_var = plain ? reinterpret_cast<void*>(&mock_ngx_plain) : nullptr;
+    g_ext_var = ext ? reinterpret_cast<void*>(&mock_ngx_ext) : nullptr;
+    if (prepare) b.set_fn("game.fn.ngx_init_prepare", reinterpret_cast<void(*)(void)>(&mock_ngx_prepare));
+    b.set_var("game.var.ngx_init", &g_plain_var);
+    b.set_var("game.var.ngx_init_ext", &g_ext_var);
+}
+
+static bool is_nvsdk_failure(int32_t r) {
+    return (static_cast<uint32_t>(r) & 0xFFF00000u) == 0xBAD00000u;
+}
+
+/* V-03-1: a binding the body needs is missing. */
 static void test_v03_1() {
     reset_state();
+    int s1, s2, s3;
+    unsigned char s4[0x28] = {};
+    {
+        Bindings b; ExportTable t;
+        bind_ngx(b, /*prepare*/ false, true, true);
+        ol_cr_register_handoff(t.get(), b.get());
+        const int32_t r = get_init_ngx(t)(&s1, &s2, &s3, s4, 7);
+        CR_CHECK(is_nvsdk_failure(r));
+        CR_CHECK_EQ(g_ngx.plain_count + g_ngx.ext_count, 0);
+    }
+    {
+        Bindings b; ExportTable t;
+        g_ngx = NgxMock{};
+        ol_cr_register_handoff(t.get(), b.get());
+        CR_CHECK(is_nvsdk_failure(get_init_ngx(t)(&s1, &s2, &s3, s4, 7)));
+        CR_CHECK_EQ(g_ngx.prepare_count, 0);
+    }
+    {
+        /* Prepared, but neither initialiser pointer is set. */
+        Bindings b; ExportTable t;
+        bind_ngx(b, true, /*plain*/ false, /*ext*/ false);
+        ol_cr_register_handoff(t.get(), b.get());
+        CR_CHECK(is_nvsdk_failure(get_init_ngx(t)(&s1, &s2, &s3, s4, 7)));
+        CR_CHECK_EQ(g_ngx.prepare_count, 1);
+    }
+}
+
+/* V-03-2: the check succeeds and the plain initialiser is set: it receives a, b, c and the flags. */
+static void test_v03_2() {
+    reset_state();
     Bindings b; ExportTable t;
+    bind_ngx(b, true, true, false);
     ol_cr_register_handoff(t.get(), b.get());
-    CR_CHECK_EQ(get_init_ngx(t)(), int32_t{0});
+    int s1, s2, s3;
+    unsigned char s4[0x28] = {};
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, s4, 7), int32_t{1});
+    CR_CHECK_EQ(g_ngx.prepare_count, 1);
+    CR_CHECK(g_ngx.prepare_args[0] == &s2);
+    CR_CHECK(g_ngx.prepare_args[1] == &s3);
+    CR_CHECK(g_ngx.prepare_args[2] == s4);
+    CR_CHECK_EQ(g_ngx.prepare_flags, int32_t{7});
+    CR_CHECK_EQ(g_ngx.plain_count, 1);
+    CR_CHECK(g_ngx.plain_args[0] == &s1);
+    CR_CHECK(g_ngx.plain_args[1] == &s2);
+    CR_CHECK(g_ngx.plain_args[2] == &s3);
+    CR_CHECK_EQ(g_ngx.plain_flags, int32_t{7});
+    CR_CHECK_EQ(g_ngx.ext_count, 0);
+
+    /* The initialiser's failure is the result. */
+    g_ngx.plain_result = static_cast<int32_t>(0xBAD00002u);
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, s4, 7), static_cast<int32_t>(0xBAD00002u));
+}
+
+/* V-03-3: the check fails: its code is returned and no initialiser runs. */
+static void test_v03_3() {
+    reset_state();
+    Bindings b; ExportTable t;
+    bind_ngx(b, true, true, true);
+    g_ngx.prepare_result = static_cast<int32_t>(0xBAD0000Fu);
+    ol_cr_register_handoff(t.get(), b.get());
+    int s1, s2, s3;
+    unsigned char s4[0x28] = {};
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, s4, 7), static_cast<int32_t>(0xBAD0000Fu));
+    CR_CHECK_EQ(g_ngx.prepare_count, 1);
+    CR_CHECK_EQ(g_ngx.plain_count + g_ngx.ext_count, 0);
+}
+
+/* V-03-4: the extended initialiser is preferred and gets a copy of the caller's block with a zero-word pointer at +0x10. */
+static void test_v03_4() {
+    reset_state();
+    Bindings b; ExportTable t;
+    bind_ngx(b, true, true, true);
+    ol_cr_register_handoff(t.get(), b.get());
+    int s1, s2, s3;
+    unsigned char info[0x28];
+    for (size_t i = 0; i < sizeof info; ++i) info[i] = static_cast<unsigned char>(i + 1);
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, info, 9), int32_t{1});
+    CR_CHECK_EQ(g_ngx.plain_count, 0);
+    CR_CHECK_EQ(g_ngx.ext_count, 1);
+    CR_CHECK(g_ngx.ext_args[0] == &s1);
+    CR_CHECK(g_ngx.ext_args[1] == &s2);
+    CR_CHECK(g_ngx.ext_args[2] == &s3);
+    CR_CHECK_EQ(g_ngx.ext_flags, int32_t{9});
+    for (size_t i = 0; i < sizeof info; ++i) {
+        if (i >= 0x10 && i < 0x18) continue;
+        CR_CHECK_EQ(static_cast<int>(g_ngx.ext_project[i]), static_cast<int>(info[i]));
+    }
+    CR_CHECK(g_ngx.ext_project_ptr != nullptr);
+    CR_CHECK_EQ(static_cast<int>(g_ngx.ext_project_word), 0);
+    CR_CHECK_EQ(static_cast<int>(info[0x10]), 0x11);   /* the caller's block is left alone */
+
+    /* No block from the caller: the initialiser still gets a zeroed one. */
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, nullptr, 9), int32_t{1});
+    CR_CHECK_EQ(g_ngx.ext_count, 2);
+    CR_CHECK_EQ(static_cast<int>(g_ngx.ext_project[0]), 0);
+    CR_CHECK_EQ(static_cast<int>(g_ngx.ext_project[0x27]), 0);
+    CR_CHECK_EQ(static_cast<int>(g_ngx.ext_project_word), 0);
+
+    g_ngx.ext_result = static_cast<int32_t>(0xBAD00005u);
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, nullptr, 9), static_cast<int32_t>(0xBAD00005u));
+}
+
+/* V-03-5: only the plain initialiser is set and the block names a project: refused. */
+static void test_v03_5() {
+    reset_state();
+    Bindings b; ExportTable t;
+    bind_ngx(b, true, true, false);
+    ol_cr_register_handoff(t.get(), b.get());
+    int s1, s2, s3;
+    unsigned char info[0x28] = {};
+    const char* name = "project";
+    std::memcpy(info, &name, sizeof name);
+    const uint32_t count = 4;
+    std::memcpy(info + 8, &count, sizeof count);
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, info, 9), static_cast<int32_t>(0xBAD0000Cu));
+    CR_CHECK_EQ(g_ngx.plain_count, 0);
+
+    /* A name with no count is not a project. */
+    const uint32_t none = 0;
+    std::memcpy(info + 8, &none, sizeof none);
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, info, 9), int32_t{1});
+    CR_CHECK_EQ(g_ngx.plain_count, 1);
 }
 
 /* ── Entry point ─────────────────────────────────────────────────────── */
@@ -485,6 +664,10 @@ int main() {
     test_v02_5();
 
     test_v03_1();
+    test_v03_2();
+    test_v03_3();
+    test_v03_4();
+    test_v03_5();
 
     std::printf("cr_handoff: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,
