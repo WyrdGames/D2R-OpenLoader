@@ -12,6 +12,7 @@
 #include "session.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -71,6 +72,7 @@ struct NonameBindings {
     void (*fn_panel_190)(void*, void*);
     void (*fn_panel_1068)(void*);
     int32_t (*fn_server_dispatch_client_message)(void*, void*, const uint8_t*, int32_t);
+    void (*fn_mp_panel_refresh_game_name)(void*);
 
     /* game.slot — startup-suppress gates */
     void (*slot_suppressed_118)(void*, float, int32_t);
@@ -493,6 +495,7 @@ static std::atomic<bool> g_span_unbound_logged{false};
 static std::atomic<bool> g_death_unbound_logged{false};
 static std::atomic<bool> g_dispatch_unbound_logged{false};
 static std::atomic<bool> g_plugin_channel_logged{false};
+static std::atomic<bool> g_game_name_unbound_logged{false};
 
 static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
     if (!logged.exchange(true)) log_unbound(export_name, binding);
@@ -1080,9 +1083,15 @@ static void NONAME_211(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
     try {} catch (...) {}
 }
 
-static void NONAME_212(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(212);
-    try {} catch (...) {}
+/* Cosmetic: fills the panel's game-name line, which every reader skips while it is empty. */
+static void NONAME_212(void* panel) {
+    try {
+        if (!g_nb.fn_mp_panel_refresh_game_name) {
+            log_unbound_once(g_game_name_unbound_logged, "GameInfoPanelCompanion", "game.fn.mp_panel_refresh_game_name");
+            return;
+        }
+        g_nb.fn_mp_panel_refresh_game_name(panel);
+    } catch (...) {}
 }
 
 static void NONAME_213(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
@@ -1720,14 +1729,75 @@ static void NONAME_1368(void* request, void* handle, uint8_t result, uint32_t de
 
 /* ── §15: Render-maths exports ───────────────────────────────────────── */
 
-static void NONAME_220(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(220);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+/* A bounding box is two float4: min at +0x00 and max at +0x10, with w written as 1. Matrices are 16 floats in row-vector layout. */
+struct BoxMath {
+    static constexpr float kHalf = 0.5f;
+
+    static float load(const void* base, size_t index) {
+        float v;
+        std::memcpy(&v, static_cast<const char*>(base) + index * sizeof(float), sizeof(v));
+        return v;
+    }
+
+    static void store(void* base, size_t index, float v) {
+        std::memcpy(static_cast<char*>(base) + index * sizeof(float), &v, sizeof(v));
+    }
+
+    /* Output axis j of the point (x, y, z) mapped through the matrix: x*row0 + y*row1 + z*row2 + row3. */
+    static float centre(const void* m, size_t j, float x, float y, float z) {
+        return ((x * load(m, j) + y * load(m, 4 + j)) + z * load(m, 8 + j)) + load(m, 12 + j);
+    }
+
+    /* Output axis j of the half-extents (x, y, z) taken through the matrix with absolute values. */
+    static float extent(const void* m, size_t j, float x, float y, float z) {
+        return (std::fabs(x * load(m, j)) + std::fabs(y * load(m, 4 + j))) + std::fabs(z * load(m, 8 + j));
+    }
+};
+
+/* Transforms an axis-aligned box by a matrix: the new box holds the transformed centre plus and minus the rotated half-extents. */
+static void NONAME_220(const void* box, const void* matrix, void* out) {
+    try {
+        if (!box || !matrix || !out) return;
+        float c[3], e[3];
+        for (size_t i = 0; i < 3; ++i) {
+            const float lo = BoxMath::load(box, i);
+            const float hi = BoxMath::load(box, 4 + i);
+            c[i] = (lo + hi) * BoxMath::kHalf;
+            e[i] = (hi - lo) * BoxMath::kHalf;
+        }
+        for (size_t j = 0; j < 3; ++j) {
+            const float centre = BoxMath::centre(matrix, j, c[0], c[1], c[2]);
+            const float extent = BoxMath::extent(matrix, j, e[0], e[1], e[2]);
+            BoxMath::store(out, j, centre - extent);
+            BoxMath::store(out, 4 + j, extent + centre);
+        }
+        BoxMath::store(out, 3, 1.0f);
+        BoxMath::store(out, 7, 1.0f);
+    } catch (...) {}
 }
 
-static void NONAME_221(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(221);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+/* A reflection plane is flat in its local y: only its centre (x, y, z at +0x00), width (+0x18) and depth (+0x20) matter. */
+static void NONAME_221(const void* plane, const void* matrix, void* out_box, void* out_centre) {
+    try {
+        if (!plane || !matrix || !out_box || !out_centre) return;
+        constexpr size_t kWidth = 6;
+        constexpr size_t kDepth = 8;
+        const float half_width = BoxMath::load(plane, kWidth) * BoxMath::kHalf;
+        const float half_depth = BoxMath::load(plane, kDepth) * BoxMath::kHalf;
+        const float x = BoxMath::load(plane, 0);
+        const float y = BoxMath::load(plane, 1);
+        const float z = BoxMath::load(plane, 2);
+        for (size_t j = 0; j < 3; ++j) {
+            const float centre = BoxMath::centre(matrix, j, x, y, z);
+            const float extent = BoxMath::extent(matrix, j, half_width, 0.0f, half_depth);
+            BoxMath::store(out_centre, j, centre);
+            BoxMath::store(out_box, j, centre - extent);
+            BoxMath::store(out_box, 4 + j, extent + centre);
+        }
+        BoxMath::store(out_centre, 3, 1.0f);
+        BoxMath::store(out_box, 3, 1.0f);
+        BoxMath::store(out_box, 7, 1.0f);
+    } catch (...) {}
 }
 
 static void NONAME_222(intptr_t a, intptr_t b) {
@@ -1841,6 +1911,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_death_unbound_logged.store(false);
     g_dispatch_unbound_logged.store(false);
     g_plugin_channel_logged.store(false);
+    g_game_name_unbound_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
@@ -1863,6 +1934,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
     g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
     g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
+    g_nb.fn_mp_panel_refresh_game_name = get_slot<decltype(g_nb.fn_mp_panel_refresh_game_name)>(bindings, "game.fn.mp_panel_refresh_game_name");
     g_nb.fn_server_dispatch_client_message = get_slot<decltype(g_nb.fn_server_dispatch_client_message)>(bindings, "game.fn.server_dispatch_client_message");
 
     /* game.slot — suppress gates */

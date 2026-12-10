@@ -173,7 +173,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 209 | UI | `__cdecl` | Show Items pressed: vanilla press, then remember the latched state (`session.cpp`) | yes |
 | 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
 | 211 | UI | `__cdecl` | Game-info panel: GameNameText, show/hide public IP | yes |
-| 212 | UI | `__cdecl` | Game-info panel companion | yes |
+| 212 | UI | `__cdecl` | Multiplayer panel: refresh the game-name text | yes |
 | 213 | UI | `__cdecl` | Multiplayer panel messages (ToggleGameId/Password/PublicEndpoint) | yes |
 | 214 | NET | `__cdecl` | Hosting object update (player list) | yes |
 | 215 | NET | `__cdecl` | Hosting object update companion | yes |
@@ -181,8 +181,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
 | 218 | LOGIC | `__cdecl` | Data-table reload with save-and-quit; uses MessageBoxA | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
-| 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
-| 221 | RENDER | `__cdecl` | Render maths companion | yes |
+| 220 | RENDER | `__cdecl` | Planar-reflection system: transform a bounding box by a matrix | yes |
+| 221 | RENDER | `__cdecl` | Planar-reflection system: world box and centre of a reflection plane | yes |
 | 222 | RENDER | `__cdecl` | Render maths companion (size check) | yes |
 | 223 | DIAG | `__cdecl` | Thread start: forwards to the game's thread starter, logs a failure | yes |
 | 1047 | STUB | `__cdecl` | Register-adapter stub; forwards rsi as 4th arg | yes |
@@ -698,13 +698,20 @@ unbound it logs an ERROR and changes nothing.
 ### 8.6 Game-info panel (ordinals 211, 212)
 
 ```
-void game_info_panel_N(...)
+void game_info_panel_211(...)
+void game_info_panel_212(void* panel)
 ```
 
 | Ordinal | Behaviour |
 |-|-|
 | 211 | Populates the `GameNameText` widget and conditionally shows/hides the public IP display. |
-| 212 | Companion: populates secondary game-info fields (game id, password state). |
+| 212 | Refreshes the multiplayer game panel's game-name text: calls `game.fn.mp_panel_refresh_game_name` with the panel and returns nothing. |
+
+Ordinal 212 takes only the panel. The game fills the panel's game-name string from its session state and, when
+censoring applies, replaces it with the localized `CensorGameNameAndPassword` text (through ordinal 1201). Every
+reader of that string first checks that it is not empty, so an unbound refresh only leaves the line out. The
+hosted-session text and the game id and password state belong to 211, 213 and 214, not to 212. With
+`game.fn.mp_panel_refresh_game_name` unbound, 212 logs the missing binding once and returns.
 
 ### 8.7 Multiplayer panel messages (ordinal 213)
 
@@ -1301,16 +1308,52 @@ The return register is unspecified.
 ## 15. Render-maths exports (ordinals 220, 221, 222)
 
 ```
-void render_math_N(...)
+void box_transform_220(const void* box, const void* matrix, void* out_box)
+void plane_box_221(const void* plane, const void* matrix, void* out_box, void* out_centre)
 ```
+
+"PPR" here is the planar-reflection system of the renderer, which builds the screen-space reflection plane list.
 
 | Ordinal | Behaviour |
 |-|-|
-| 220 | PPR (physically-based rendering) reflective-plane computation. |
-| 221 | Companion computation. |
+| 220 | Transforms an axis-aligned box by a matrix (§15.1). |
+| 221 | World box and centre of one of a mesh's reflection planes (§15.2). Takes four arguments. |
 | 222 | Size check: validates that the reflective-plane dimensions are within the allowed range. |
 
-These are pure compute functions with no side effects beyond their output parameters.
+220 and 221 are pure compute functions with no side effects beyond their output parameters, and neither returns a
+value. The game passes stack buffers and reads them straight after the call, so every output field below is written
+on every call.
+
+A box is two float4 values: the minimum at offset 0 and the maximum at offset 16, each as x, y, z, w. A matrix is 16
+floats in rows of 16 bytes with the row-vector convention: a point `p` maps to `p.x·row0 + p.y·row1 + p.z·row2 +
+row3`. All arithmetic is single precision, evaluated in the order written. `|v|` is the absolute value.
+
+### 15.1 Box transform (ordinal 220)
+
+Input w values are not read. For each component `i` of x, y, z, the centre is `c[i] = (min[i] + max[i]) · 0.5` and
+the half-extent is `e[i] = (max[i] − min[i]) · 0.5`. For each output axis `j` of x, y, z:
+
+- `C[j] = ((c[0]·m[0][j] + c[1]·m[1][j]) + c[2]·m[2][j]) + m[3][j]`
+- `E[j] = (|e[0]·m[0][j]| + |e[1]·m[1][j]|) + |e[2]·m[2][j]|`
+- `out.min[j] = C[j] − E[j]` and `out.max[j] = E[j] + C[j]`
+
+Both output w values are 1. The game feeds the result to the renderer's frustum-against-box test and, when the box is
+visible, calls 221 for each of the mesh's reflection planes.
+
+### 15.2 Plane box and centre (ordinal 221)
+
+The plane record is 36 bytes. Only its centre x, y, z (offsets 0, 4 and 8), its width (offset 24) and its depth
+(offset 32) are read; the plane is flat in its local y. With half-extents `hx = width · 0.5`, `hy = 0` and
+`hz = depth · 0.5`, for each output axis `j`:
+
+- `centre[j]` is `C[j]` of §15.1 for the plane's centre point;
+- `E[j] = (|m[0][j]·hx| + |m[1][j]·hy|) + |m[2][j]·hz|`;
+- `out_box.min[j] = centre[j] − E[j]` and `out_box.max[j] = E[j] + centre[j]`.
+
+Both box w values and `out_centre.w` are 1. The game then takes the box size: when both the x and z sizes are below a
+small threshold and the box is visible, the plane is too small to use and the game calls 222 and skips it. Otherwise it
+uses the centre height and the box to merge with, or append to, the frame's list of reflection planes, which holds at
+most 15 entries.
 
 ## 16. Game-side bindings
 
