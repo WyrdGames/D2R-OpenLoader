@@ -201,7 +201,7 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     auto src_rc = bfn<int(void*)>("game.fn.source_row_count");
     if (src && src_rc) {
         void* sd = fr<void*>(src, bfld("game.field.source.data"));
-        if (sd) rows = src_rc(src);
+        if (sd) rows = src_rc(sd);
     }
 
     if (name) {
@@ -745,8 +745,7 @@ static void Exp_ResizeClassicItemIndexes(void* v, size_t n) {
 
 // 4.2 ResizeCubeRows (1174)
 static void* Exp_ResizeCubeRows(void* h, const size_t* n) {
-    auto voff = bfld("game.field.cube_rows_holder.rows");
-    void* v = static_cast<char*>(h) + voff;
+    void* v = fr<void*>(h, bfld("game.field.cube_rows_holder.rows"));
     auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
     VecResize(v, static_cast<int64_t>(*n), es);
     return fr<void*>(v, bfld("game.field.vector.data"));
@@ -894,6 +893,17 @@ struct ItemCtx {
     uint32_t ds;
 };
 
+// A range bound is a row pointer into the table; -1 when it is not a row boundary in [rows, rows + count].
+static int32_t RangeIndex(void* T, const char* bound, void* rows, int32_t count,
+                          const TableRows& tr) {
+    auto* p = fr<char*>(T, bfld(bound));
+    auto* base = static_cast<char*>(rows);
+    if (!p || !base || p < base || count < 0) return -1;
+    auto off = static_cast<size_t>(p - base);
+    if (off % tr.stride != 0 || off / tr.stride > static_cast<size_t>(count)) return -1;
+    return static_cast<int32_t>(off / tr.stride);
+}
+
 static bool item_ctx(void* item, ItemCtx& c) {
     if (!item) return false;
     c.item = item;
@@ -913,18 +923,17 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     if (!item_ctx(item, c)) return 0;
     auto ma_cnt = fr<int32_t>(c.T, bfld("game.field.tables.magic_affixes.count"));
     if (ma_cnt <= 0) return 0;
-    auto pb = bfld("game.field.tables.magic_affixes.prefix_begin");
-    auto sb = bfld("game.field.tables.magic_affixes.suffix_begin");
-    auto ab = bfld("game.field.tables.magic_affixes.automagic_begin");
-    int32_t pref_b = fr<int32_t>(c.T, pb);
-    int32_t suf_b  = fr<int32_t>(c.T, sb);
-    int32_t auto_b = fr<int32_t>(c.T, ab);
+    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
+    TableRows tr("game.const.affix_row_stride");
+    int32_t pref_b = RangeIndex(c.T, "game.field.tables.magic_affixes.prefix_begin", ma_rows, ma_cnt, tr);
+    int32_t suf_b  = RangeIndex(c.T, "game.field.tables.magic_affixes.suffix_begin", ma_rows, ma_cnt, tr);
+    int32_t auto_b = RangeIndex(c.T, "game.field.tables.magic_affixes.automagic_begin", ma_rows, ma_cnt, tr);
 
     int32_t rng_start, rng_end;
     if (group != 0) { rng_start = auto_b; rng_end = ma_cnt; }
     else if (suffix != 0) { rng_start = suf_b; rng_end = auto_b; }
     else { rng_start = pref_b; rng_end = suf_b; }
-    if (rng_start == 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
+    if (rng_start <= 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
     int32_t base = rng_start;
     int32_t range_sz = rng_end - rng_start;
 
@@ -952,8 +961,6 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     std::vector<int32_t> groups_in_use;
     auto igp = bfn<int32_t(void*, int)>("game.fn.item_get_prefix");
     auto igs = bfn<int32_t(void*, int)>("game.fn.item_get_suffix");
-    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
-    TableRows tr("game.const.affix_row_stride");
     auto agroup_off = bfld("game.field.affix_row.group");
 
     auto collect = [&](auto fn) {
@@ -1056,16 +1063,15 @@ static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
     if (!item_ctx(item, c)) return 0;
     auto ma_cnt = fr<int32_t>(c.T, bfld("game.field.tables.magic_affixes.count"));
     if (ma_cnt <= 0) return 0;
-    auto sb = bfld("game.field.tables.magic_affixes.suffix_begin");
-    auto ab = bfld("game.field.tables.magic_affixes.automagic_begin");
-    auto pb = bfld("game.field.tables.magic_affixes.prefix_begin");
-    int32_t suf_b = fr<int32_t>(c.T, sb);
-    int32_t auto_b = fr<int32_t>(c.T, ab);
-    int32_t pref_b = fr<int32_t>(c.T, pb);
+    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
+    TableRows tr("game.const.affix_row_stride");
+    int32_t pref_b = RangeIndex(c.T, "game.field.tables.magic_affixes.prefix_begin", ma_rows, ma_cnt, tr);
+    int32_t suf_b  = RangeIndex(c.T, "game.field.tables.magic_affixes.suffix_begin", ma_rows, ma_cnt, tr);
+    int32_t auto_b = RangeIndex(c.T, "game.field.tables.magic_affixes.automagic_begin", ma_rows, ma_cnt, tr);
 
     int32_t rng_start = suffix ? suf_b : pref_b;
     int32_t rng_end   = suffix ? auto_b : suf_b;
-    if (rng_start == 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
+    if (rng_start <= 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
     int32_t base = rng_start;
     int32_t range_sz = rng_end - rng_start;
 
@@ -1077,8 +1083,6 @@ static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
     if (lvl < 1) lvl = 1;
     if (lvl > 99) lvl = 99;
 
-    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
-    TableRows tr("game.const.affix_row_stride");
     auto aita = bfn<bool(void*, void*)>("game.fn.affix_item_type_allowed");
     auto aspawn = bfld("game.field.affix_row.spawnable");
     auto aver = bfld("game.field.affix_row.version");
@@ -1130,17 +1134,15 @@ static uint32_t Exp_SelectRareName(void* item, int32_t second) {
     if (!item_ctx(item, c)) return 0;
     auto rn_cnt = fr<int32_t>(c.T, bfld("game.field.tables.rare_names.count"));
     if (rn_cnt <= 0) return 0;
-    auto r0 = bfld("game.field.tables.rare_names.range0_begin");
-    auto r1 = bfld("game.field.tables.rare_names.range1_begin");
-    int32_t r0b = fr<int32_t>(c.T, r0);
-    int32_t r1b = fr<int32_t>(c.T, r1);
+    auto rn_rows = fr<void*>(c.T, bfld("game.field.tables.rare_names.rows"));
+    TableRows tr("game.const.rare_name_row_stride");
+    int32_t r0b = RangeIndex(c.T, "game.field.tables.rare_names.range0_begin", rn_rows, rn_cnt, tr);
+    int32_t r1b = RangeIndex(c.T, "game.field.tables.rare_names.range1_begin", rn_rows, rn_cnt, tr);
 
     int32_t rng_start = second == 0 ? r0b : r1b;
     int32_t rng_end   = second == 0 ? r1b : rn_cnt;
     if (rng_start < 0 || rng_start >= rng_end || rng_end > rn_cnt) return 0;
 
-    auto rn_rows = fr<void*>(c.T, bfld("game.field.tables.rare_names.rows"));
-    TableRows tr("game.const.rare_name_row_stride");
     auto rna = bfn<bool(void*, void*)>("game.fn.rare_name_item_type_allowed");
 
     std::vector<uint32_t> cands;
@@ -1200,10 +1202,12 @@ static int32_t select_drop_common(void* gm, void* seed, int32_t a3,
 
 static void get_item_ranges(void* T, int32_t& wb, int32_t& ab, int32_t& mb,
                             int32_t& total) {
-    wb = fr<int32_t>(T, bfld("game.field.tables.items.weapons_begin"));
-    ab = fr<int32_t>(T, bfld("game.field.tables.items.armor_begin"));
-    mb = fr<int32_t>(T, bfld("game.field.tables.items.misc_begin"));
     total = fr<int32_t>(T, bfld("game.field.tables.items.count"));
+    auto rows = fr<void*>(T, bfld("game.field.tables.items.rows"));
+    TableRows tr("game.const.item_record_stride");
+    wb = RangeIndex(T, "game.field.tables.items.weapons_begin", rows, total, tr);
+    ab = RangeIndex(T, "game.field.tables.items.armor_begin", rows, total, tr);
+    mb = RangeIndex(T, "game.field.tables.items.misc_begin", rows, total, tr);
 }
 
 // 5.4 SelectArmorDropRow (1170)
