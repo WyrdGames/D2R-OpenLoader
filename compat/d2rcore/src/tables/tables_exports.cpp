@@ -272,6 +272,54 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
 }
 
 // 2.3 CompileExcelFile (1039)
+static uint32_t StringIdFieldLookup(const char* text);
+
+static constexpr const char* kStringIdLookup = "game.fn.excel_string_id_lookup";
+
+// A copy of the field list that routes the game's string id lookup to ours; empty when there is nothing to replace.
+static std::vector<uint8_t> WithOwnStringIdLookup(const char* table, const void* fields) {
+    static constexpr const char* kLookupField = "game.field.excel_field.lookup";
+    static constexpr const char* kDefaultId = "game.var.default_string_id";
+    if (!fields) return {};
+    void* game_lookup = reinterpret_cast<void*>(bfn<uint32_t(const char*)>(kStringIdLookup));
+    const char* missing = nullptr;
+    if (!game_lookup) missing = kStringIdLookup;
+    else if (!ol_cr_bindings_is_bound(g_bind, kLookupField, OL_CR_BIND_FIELD)) missing = kLookupField;
+    else if (!bvar(kDefaultId)) missing = kDefaultId;
+    if (missing) {
+        char msg[320];
+        std::snprintf(msg, sizeof(msg),
+            "Excel table %s compiles unknown string keys with the game's own fallback id: %s is not bound.",
+            table ? table : "(null)", missing);
+        TablesLog("ERROR", msg);
+        return {};
+    }
+
+    const auto max = static_cast<size_t>(bcon("game.const.excel_field_max"));
+    const auto stride = static_cast<size_t>(bcon("game.const.excel_field_stride"));
+    const auto type_off = bfld("game.field.excel_field.type");
+    const auto end_val = bcon("game.const.excel_field_end");
+    const auto lookup_off = bfld(kLookupField);
+    const auto* first = static_cast<const uint8_t*>(fields);
+
+    size_t count = 0;
+    bool replace = false;
+    while (count < max && fr<int32_t>(first + count * stride, type_off) != end_val) {
+        replace |= fr<void*>(first + count * stride, lookup_off) == game_lookup;
+        ++count;
+    }
+    if (count == max) TableFatal(table ? table : "(null)", kNoRow, "field list has no end entry");
+    if (!replace) return {};
+
+    std::vector<uint8_t> copy(first, first + (count + 1) * stride);
+    for (size_t i = 0; i < count; ++i) {
+        void* field = copy.data() + i * stride;
+        if (fr<void*>(field, lookup_off) == game_lookup)
+            fw(field, lookup_off, reinterpret_cast<void*>(&StringIdFieldLookup));
+    }
+    return copy;
+}
+
 static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     void* fields, size_t rowSz, void* a6, bool a7) {
     auto& ts = tls();
@@ -306,7 +354,8 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
 
     auto orig = bfn<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(
         "game.fn.CompileExcelFile.original");
-    if (orig) orig(ds, src, name, fields, rowSz, a6, a7);
+    std::vector<uint8_t> field_copy = WithOwnStringIdLookup(name, fields);
+    if (orig) orig(ds, src, name, field_copy.empty() ? fields : field_copy.data(), rowSz, a6, a7);
 
     if (ts.string_diag_error)
         ExcelDialogFatal(1, tp.path,
@@ -1599,12 +1648,7 @@ static const char* Exp_GetNamespacedStringById(uint32_t id_in) {
 }
 
 // 6.5 GetNamespacedStringId (1203) / GetNamespacedStringIdOrDefault (1204)
-static uint32_t str_id_impl(const void* key, uint32_t def) {
-    if (!key) return def;
-    auto kd_off = bfld("game.field.str_view.data");
-    auto kl_off = bfld("game.field.str_view.length");
-    const char* kd = fr<const char*>(key, kd_off);
-    auto kl = fr<size_t>(key, kl_off);
+static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
     if (!kd || kl == 0) return def;
 
     std::string ks(kd, kl);
@@ -1646,10 +1690,26 @@ static uint32_t str_id_impl(const void* key, uint32_t def) {
     return def;
 }
 
-static uint32_t Exp_GetNamespacedStringId(const void* key) {
+static uint32_t str_id_impl(const void* key, uint32_t def) {
+    if (!key) return def;
+    auto kd_off = bfld("game.field.str_view.data");
+    auto kl_off = bfld("game.field.str_view.length");
+    return str_id_for(fr<const char*>(key, kd_off), fr<size_t>(key, kl_off), def);
+}
+
+static uint32_t game_default_string_id() {
     auto* dv = static_cast<const uint16_t*>(bvar("game.var.default_string_id"));
-    uint32_t def = dv ? *dv : 0;
-    return str_id_impl(key, def);
+    return dv ? *dv : 0;
+}
+
+// The compiler stores the low 16 bits for the NUL-terminated cell; an empty cell keeps the game's own id.
+static uint32_t StringIdFieldLookup(const char* text) {
+    if (!*text) return bfn<uint32_t(const char*)>(kStringIdLookup)(text);
+    return str_id_for(text, std::strlen(text), game_default_string_id());
+}
+
+static uint32_t Exp_GetNamespacedStringId(const void* key) {
+    return str_id_impl(key, game_default_string_id());
 }
 
 static uint32_t Exp_GetNamespacedStringIdOrDefault(const void* key,
