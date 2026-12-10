@@ -1542,9 +1542,8 @@ bool __fastcall sdk_CanEquipItemPair(
                 void* other = w1 ? second : first;
                 if (sdk_GetItemHandednessForUnit(unit, weapon, 0) == RE::ItemHandednessTwoHanded) {
                     auto columns = charstats_columns(b, unit);
-                    if (!columns) return false;
-                    uint16_t required = item_type_by_code(b, unit_edition(b, unit),
-                        columns->restrict_item_type_code);
+                    uint16_t required = columns ? item_type_by_code(b, unit_edition(b, unit),
+                        columns->restrict_item_type_code) : kNoItemType;
                     if (required != 0 && required != kNoItemType
                         && !item_is_type(b, other, required))
                         return false;

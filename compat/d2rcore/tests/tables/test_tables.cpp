@@ -2278,6 +2278,68 @@ static void test_charstats_two_handed_capture() {
                        reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
 }
 
+// Stock CharStats: eight class rows, only the last names a restriction type; no custom table anywhere.
+static void stock_charstats_load(uint32_t, const char*, void*, void*, void* fields, size_t row_size,
+                                 void* sink) {
+    if (row_size != sizeof(ol::cr::charstats::TwoHanded)) return;
+    ++g_capture.calls;
+    auto* d = static_cast<const FakeFieldDesc*>(fields);
+    struct Vtbl { void (*release)(void*, int); void* (*allocate)(void*, const uint32_t*); };
+    const Vtbl* vtbl = *static_cast<const Vtbl* const*>(sink);
+    const uint32_t count = 8;
+    auto* rows = static_cast<uint8_t*>(vtbl->allocate(sink, &count));
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t code = i + 1 == count ? 0x6D697267u : 0x20202020u;
+        std::memcpy(rows + i * row_size + d[0].offset, &code, sizeof(uint32_t));
+        rows[i * row_size + d[1].offset] = 0;
+    }
+    vtbl->release(sink, 0);
+    *static_cast<uintptr_t*>(sink) = 1;
+}
+
+static void test_charstats_stock_rows_are_captured() {
+    namespace charstats = ol::cr::charstats;
+    auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
+    FakeExcelField fields[] = {{0, 4}, {-1, 0}};
+    char bin[] = "charstats";
+    g_tcs.LoadTable = nullptr;
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&stock_charstats_load));
+    g_bindings->set_const("game.const.excel_field_stride", sizeof(FakeFieldDesc));
+    g_bindings->set_const("game.const.excel_field_code", 9);
+    g_bindings->set_const("game.const.excel_field_byte", 4);
+    g_bindings->set_field("game.field.excel_field.name", offsetof(FakeFieldDesc, name));
+    g_bindings->set_field("game.field.excel_field.type", offsetof(FakeFieldDesc, type));
+    g_bindings->set_field("game.field.excel_field.offset", offsetof(FakeFieldDesc, offset));
+
+    g_lp = {};
+    g_capture = {};
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", bin, bin, fields, 64, nullptr);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(g_capture.calls, 1);
+    for (uint32_t cls = 0; cls < 7; ++cls) {
+        auto row = charstats::find(0, cls);
+        CR_CHECK(row.has_value());
+        if (row) CR_CHECK_EQ(row->restrict_item_type_code, 0x20202020u);
+    }
+    auto last = charstats::find(0, 7);
+    CR_CHECK(last.has_value());
+    if (last) {
+        CR_CHECK_EQ(last->restrict_item_type_code, 0x6D697267u);
+        CR_CHECK_EQ(static_cast<int>(last->damage_as_one_handed), 0);
+    }
+    CR_CHECK(!charstats::find(0, 8));
+
+    charstats::publish(0, {});
+    g_bindings->set_const("game.const.excel_field_stride", sizeof(FakeExcelField));
+    g_bindings->set_field("game.field.excel_field.type", offsetof(FakeExcelField, type));
+    g_bindings->set_field("game.field.excel_field.offset", offsetof(FakeExcelField, offset));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+}
+
 static void test_load_excel_table_forces_txt() {
     auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
     FakeExcelField fields[] = {{0, 4}, {-1, 0}};
@@ -2736,6 +2798,7 @@ int main() {
     test_load_excel_table_forwards();
     test_load_excel_table_forces_txt();
     test_charstats_two_handed_capture();
+    test_charstats_stock_rows_are_captured();
     test_abort_and_fatal_are_logged();
     test_relation_words_are_32_bit();
     test_vector_external_is_capacity_bit();

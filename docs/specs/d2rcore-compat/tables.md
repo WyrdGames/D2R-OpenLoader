@@ -535,3 +535,4 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V102 | 1179 | `cube_parse_output` unbound | call | `TableFatal("cubemain", none, "cube field parser is not bound (game.fn.cube_parse_output)")` |
 | V103 | 1038 | no TCS loader; table `CharStats`; the loader asks its sink for 2 rows | load | a second call with the two columns and an empty fourth argument; both rows kept for that data set |
 | V104 | 1038 | as V103, `excel_field_code` unbound | load | one call; the data set has no captured rows; `ERROR` |
+| V105 | 1038 | stock CharStats: 8 class rows, only the last naming `grim`; no custom table | load | all 8 rows kept; the last carries `grim` and 0, the rest the blank code |

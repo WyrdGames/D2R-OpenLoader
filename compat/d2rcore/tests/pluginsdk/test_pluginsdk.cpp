@@ -1259,7 +1259,8 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     /* The off-hand class: a two-handed sword goes only with the type its CharStats row names. */
     set_at<uint8_t>(cs_player, OFF_UNIT_GAME_VER, 2);
     ol::cr::charstats::publish(2, {});
-    CR_CHECK(!fn(&cs_player, &w_cs, &off_good, 0, 1));
+    CR_CHECK(fn(&cs_player, &w_cs, &off_bad, 0, 1));
+    CR_CHECK(fn(&cs_player, &w_cs, &off_good, 0, 1));
 
     publish_charstats(2, kGrimCode, 0);
     CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));

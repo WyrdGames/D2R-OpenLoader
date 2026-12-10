@@ -588,7 +588,9 @@ If a binding this export needs is unbound, it returns 1 and reads nothing.
 **CharStats columns.** `TwoHandedOffHandRestrictItemType` and `TwoHandedDamageAsOneHanded` are in
 the CharStats data, but the game's own CharStats rows do not carry them and are never read for them.
 They are the rows captured when the table loads (tables.md §2.2), found by the unit's game version and
-player class. `damageAsOneHanded` counts as 0 when no row was captured.
+player class. With no captured row, `damageAsOneHanded` counts as 0 and there is no off-hand
+restriction. Stock CharStats data carries both columns, so on stock data the rule applies to the
+class whose row names a restriction type.
 
 A mod's custom-table override of these two columns is not read yet.
 
@@ -625,10 +627,10 @@ type id is negative or past the count, or there is no table.
    player class is `game.const.class_charstats_offhand`.
    1. If both items are weapons → false.
    2. If exactly one is a weapon, call it W and call the other O. If
-      `GetItemHandednessForUnit(unit, W, 0) = 2` and the class has no captured CharStats row → false.
-      Otherwise let `V` be the item type whose `game.field.itemtype_record_code` equals the row's
-      restriction code, in the item-type table of the unit's game version. A blank code, or one that
-      names no item type, gives no restriction. If `V` is not 0 and `game.fn.item_is_type(O, V)` is
+      `GetItemHandednessForUnit(unit, W, 0) = 2`, let `V` be the item type whose
+      `game.field.itemtype_record_code` equals the class's captured restriction code, in the item-type
+      table of the unit's game version. No captured row, a blank code, or a code that names no item
+      type gives no restriction. If `V` is not 0 and `game.fn.item_is_type(O, V)` is
       false → false.
    3. Otherwise continue to rule 6.
 6. **Weapon pairing outside dual wield.** If not both items are weapons, or `bodyLocation` is not a
@@ -892,7 +894,7 @@ literal strings. Not a single game, archive or image byte is used.
 | V-2003-16 | `CanEquipItemPair` | two one-handed weapons, hand slot, unit null | false (rule 7) |
 | V-2003-17 | `CanEquipItemPair` | monster whose record names types P and S; right hand, first of P, second of S / left hand, same items | true / false (rule 7) |
 | V-2003-18 | `CanEquipItemPair` | a needed binding unbound, two items / `second` null | false / true |
-| V-2003-19 | `CanEquipItemPair` | as V-2003-7, no captured CharStats row | false (rule 5.2) |
+| V-2003-19 | `CanEquipItemPair` | as V-2003-6, no captured CharStats row | true (rule 6) |
 | V-2003-20 | `CanEquipItemPair` | as V-2003-6, code blank, empty or naming no item type | true (rule 6) |
 | V-2004-1 | `GenerateUnitCastId` | null | `UINT32_MAX` |
 | V-2004-2 | `GenerateUnitCastId` | counter 5 | returns 6; counter 6 |
