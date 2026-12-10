@@ -63,8 +63,8 @@ uint64_t item_format_properties(void *item, uintptr_t a2, uintptr_t a3, uintptr_
 bool g_can_equip = false;
 bool can_equip_item_pair(void *, void *, void *, int32_t, uint32_t) { return g_can_equip; }
 
-void bind_game(ol::cr::Bindings &b) {
-    b.set_fn("game.fn.CreateExcelFile.original", erase(&create_excel_file));
+void bind_game(ol::cr::Bindings &b, bool create_bound = true) {
+    if (create_bound) b.set_fn("game.fn.CreateExcelFile.original", erase(&create_excel_file));
     b.set_fn("game.fn.mem_alloc", erase(&mem_alloc));
     b.set_fn("game.fn.mem_free", erase(&mem_free));
     b.set_field("game.field.vector.data", offsetof(FakeVec, data));
@@ -129,6 +129,25 @@ void check_can_equip_item_pair(ol::cr::ExportTable &t) {
     }
 }
 
+// 1184 without its original logs that and returns null before it reads or changes the text.
+void check_create_excel_file_unbound() {
+    ol::cr::Bindings unbound;
+    bind_game(unbound, false);
+    ol::cr::ExportTable t;
+    ol_cr_register_all(t.get(), unbound.get());
+    auto create = t.find_by_ordinal<void *(void *)>(1184);
+
+    char *owned = static_cast<char *>(std::malloc(3));
+    std::memcpy(owned, "a\nb", 3);
+    FakeVec v{owned, 3, 3};
+    g_create_arg = nullptr;
+    CR_CHECK(create(&v) == nullptr);
+    CR_CHECK(g_create_arg == nullptr);
+    CR_CHECK(v.data == owned && v.count == 3 && v.capacity == 3);
+    CR_CHECK(std::memcmp(owned, "a\nb", 3) == 0);
+    std::free(owned);
+}
+
 void check_game_results(ol::cr::ExportTable &t) {
     check_create_excel_file(t);
     check_format_item_properties(t);
@@ -167,6 +186,7 @@ int main() {
     CR_CHECK(!ol_cr_record_enabled());
     ol_cr_register_all(off.get(), b.get());
     check_game_results(off);
+    check_create_excel_file_unbound();
 
     const auto path = std::filesystem::current_path() / "forwarding.tsv";
     CR_CHECK(ol_cr_record_open(path.string().c_str()));
@@ -174,6 +194,7 @@ int main() {
     ol_cr_register_all(on.get(), b.get());
     check_every_guard(on, off);
     check_game_results(on);
+    check_create_excel_file_unbound();
     ol_cr_record_close();
 
     std::error_code ec;

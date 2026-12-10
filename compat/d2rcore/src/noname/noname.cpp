@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
+#include <type_traits>
 #include <new>
 #include <string>
 #include <system_error>
@@ -48,7 +49,7 @@ struct NonameBindings {
     void (*fn_panel_1068)(void*);
 
     /* game.slot — startup-suppress gates */
-    intptr_t (*slot_suppressed_118)(intptr_t, intptr_t, intptr_t);
+    void (*slot_suppressed_118)(void*, float, int32_t);
     intptr_t (*slot_suppressed_119)(intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_suppressed_120)(intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_suppressed_195)(intptr_t, intptr_t, intptr_t);
@@ -112,6 +113,9 @@ struct NonameBindings {
     bool (*slot_load_controller_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*slot_build_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
 
+    /* game.slot — string files */
+    bool (*slot_load_string_file)(const char*, uint8_t);
+
     /* game.slot — plugin dispatchers */
     void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -148,7 +152,6 @@ struct NonameBindings {
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
-    void* core_mutex_plugin_string;
 
     /* core.flag */
     bool* flag_startup_suppress;
@@ -175,8 +178,6 @@ struct NonameBindings {
     bool* core_stored_state_flag;
     bool* core_ui_combined_state;
     uint32_t* core_plugin_host_value;
-    char* core_plugin_string_a;
-    char* core_plugin_string_b;
     const char* core_host_override_string;
 
     /* Debug queue interface (for console frame, ordinal 104) */
@@ -345,14 +346,13 @@ static void NONAME_204(void* /*ctx*/) {
 
 /* ── §3: Configuration exports ───────────────────────────────────────── */
 
-static intptr_t NONAME_118(intptr_t a, intptr_t b, intptr_t c) {
+static void NONAME_118(void* self, float value, int32_t mode) {
     try {
         if (g_nb.flag_startup_suppress && *g_nb.flag_startup_suppress)
-            return 0;
+            return;
         if (g_nb.slot_suppressed_118)
-            return g_nb.slot_suppressed_118(a, b, c);
+            g_nb.slot_suppressed_118(self, value, mode);
     } catch (...) {}
-    return 0;
 }
 
 static intptr_t NONAME_119(intptr_t a, intptr_t b, intptr_t c) {
@@ -525,20 +525,27 @@ static void NONAME_131(void) {
 
 /* ── §5: CASC/TACT diagnostics wrappers ──────────────────────────────── */
 
-static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+template <class R, class... Args>
+static R forward_required_slot(R (*slot)(Args...), const char* export_name, const char* binding,
+                               Args... args) {
+    if (!slot) {
+        log_unbound(export_name, binding);
+        return R{};
+    }
     try {
-        if (g_nb.slot_casc_file_manager)
-            return g_nb.slot_casc_file_manager(a, b, c, d);
+        return slot(args...);
     } catch (...) {}
-    return 0;
+    return R{};
+}
+
+static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    return forward_required_slot(g_nb.slot_casc_file_manager, "CASCFileManager",
+                                 "game.slot.casc_file_manager", a, b, c, d);
 }
 
 static intptr_t NONAME_166(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_casc_prefetch_summary)
-            return g_nb.slot_casc_prefetch_summary(a, b, c, d);
-    } catch (...) {}
-    return 0;
+    return forward_required_slot(g_nb.slot_casc_prefetch_summary, "CASCPrefetchSummary",
+                                 "game.slot.casc_prefetch_summary", a, b, c, d);
 }
 
 static intptr_t NONAME_167(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -693,11 +700,8 @@ static intptr_t NONAME_178(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 }
 
 static intptr_t NONAME_179(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_casc_tvfs_parse)
-            return g_nb.slot_casc_tvfs_parse(a, b, c, d);
-    } catch (...) {}
-    return 0;
+    return forward_required_slot(g_nb.slot_casc_tvfs_parse, "CASCTVFSParse", "game.slot.casc_tvfs_parse",
+                                 a, b, c, d);
 }
 
 static intptr_t NONAME_180(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -709,11 +713,8 @@ static intptr_t NONAME_180(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 }
 
 static intptr_t NONAME_181(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_casc_open_tact)
-            return g_nb.slot_casc_open_tact(a, b, c, d);
-    } catch (...) {}
-    return 0;
+    return forward_required_slot(g_nb.slot_casc_open_tact, "CASCOpenTactPath", "game.slot.casc_open_tact",
+                                 a, b, c, d);
 }
 
 static intptr_t NONAME_182(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -734,27 +735,16 @@ static void NONAME_122(uint32_t mode, void* name, void* out) {
 }
 
 static void* NONAME_133(const char* path) {
-    try {
-        if (g_nb.slot_archive_open)
-            return g_nb.slot_archive_open(path);
-    } catch (...) {}
-    return nullptr;
+    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path);
 }
 
 static void* NONAME_134(const char* name) {
-    try {
-        if (g_nb.slot_archive_lookup)
-            return g_nb.slot_archive_lookup(name);
-    } catch (...) {}
-    return nullptr;
+    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name);
 }
 
 static void* NONAME_160(const char* path) {
-    try {
-        if (g_nb.slot_archive_open_logged)
-            return g_nb.slot_archive_open_logged(path);
-    } catch (...) {}
-    return nullptr;
+    return forward_required_slot(g_nb.slot_archive_open_logged, "ArchiveOpenLogged",
+                                 "game.slot.archive_open_logged", path);
 }
 
 static void* NONAME_183(void* out, uintptr_t flags, void* source) {
@@ -1284,15 +1274,12 @@ static void NONAME_1165(intptr_t a, intptr_t b, intptr_t c) {
 
 /* ── §12: Plugin-host exports ────────────────────────────────────────── */
 
-static void NONAME_161(const char* source) {
-    try {
-        if (source && g_nb.core_plugin_string_a && g_nb.core_plugin_string_b) {
-            std::strncpy(g_nb.core_plugin_string_a, source, 255);
-            g_nb.core_plugin_string_a[255] = '\0';
-            std::strncpy(g_nb.core_plugin_string_b, source, 255);
-            g_nb.core_plugin_string_b[255] = '\0';
-        }
-    } catch (...) {}
+static bool NONAME_161(const char* path, uint8_t set) {
+    if (!g_nb.slot_load_string_file) {
+        log_unbound("LoadStringFile", "game.slot.load_string_file");
+        return false;
+    }
+    return g_nb.slot_load_string_file(path, set);
 }
 
 static bool NONAME_191(void* /*frame*/) {
@@ -1688,6 +1675,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_load_controller_layout = get_slot<decltype(g_nb.slot_load_controller_layout)>(bindings, "game.slot.load_controller_layout");
     g_nb.slot_build_layout = get_slot<decltype(g_nb.slot_build_layout)>(bindings, "game.slot.build_layout");
 
+    /* game.slot — string files */
+    g_nb.slot_load_string_file = get_slot<decltype(g_nb.slot_load_string_file)>(bindings, "game.slot.load_string_file");
+
     /* game.slot — plugin dispatchers */
     g_nb.slot_dispatch_outbound = get_slot<decltype(g_nb.slot_dispatch_outbound)>(bindings, "game.slot.dispatch_outbound");
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
@@ -1747,8 +1737,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_stored_state_flag = static_cast<bool*>(get_var(bindings, "core.stored_state_flag"));
     g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
     g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
-    g_nb.core_plugin_string_a = static_cast<char*>(get_var(bindings, "core.plugin_string_a"));
-    g_nb.core_plugin_string_b = static_cast<char*>(get_var(bindings, "core.plugin_string_b"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
     /* Debug queue interface */
@@ -1826,6 +1814,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §3 Configuration exports (8 ordinals) */
     REG(101, "ReloadCheatSettings", NONAME_101);
+    static_assert(std::is_same_v<decltype(&NONAME_118), void (*)(void*, float, int32_t)>,
+                  "118 must keep the game routine's void(void*, float, int32_t) prototype");
     REG(118, "SuppressedGate118", NONAME_118);
     REG(119, "SuppressedGate119", NONAME_119);
     REG(120, "SuppressedGate120", NONAME_120);
@@ -1947,7 +1937,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1165, "EncounterClone1165", NONAME_1165);
 
     /* §12 Plugin-host exports (6 ordinals) */
-    REG(161, "CopyPluginString", NONAME_161);
+    REG(161, "LoadStringFile", NONAME_161);
     REG(191, "PluginChannelFilter", NONAME_191);
     REG(193, "PluginDispatchOutbound", NONAME_193);
     REG(194, "PluginDispatchInbound", NONAME_194);
