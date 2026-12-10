@@ -431,22 +431,16 @@ static void setup_bindings(ol::cr::Bindings& b) {
 #define INTERCEPT_BEGIN() \
     g_intercept_active = true; \
     g_last_fatal[0] = '\0'; \
-    g_did_abort = false; \
     g_last_exit_code = 0; \
     int _jv = setjmp(g_intercept_jmp); \
     if (_jv == 0) {
 
+// A table check failure: the exact text names the table, the row and the check.
 #define INTERCEPT_EXPECT_FATAL(substr) \
         CR_CHECK(false && "expected fatal"); \
     } else { \
         CR_CHECK(std::strstr(g_last_fatal, substr) != nullptr); \
-    } \
-    g_intercept_active = false;
-
-#define INTERCEPT_EXPECT_ABORT() \
-        CR_CHECK(false && "expected abort"); \
-    } else { \
-        CR_CHECK(g_did_abort); \
+        CR_CHECK_EQ(g_last_exit_code, kTableCheckExitCode); \
     } \
     g_intercept_active = false;
 
@@ -488,13 +482,13 @@ static void test_v1_v3() {
     tb.levels_rows = rows2; tb.levels_count = 3;
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels.Id must equal its zero-based row index")
+      INTERCEPT_EXPECT_FATAL("Levels, row 1: Levels.Id must equal its zero-based row index (Id is 2).")
     }
     FakeLevelRow rows3[] = {{0,0},{1,5}};
     tb.levels_rows = rows3; tb.levels_count = 2;
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels.Act must be 0-4")
+      INTERCEPT_EXPECT_FATAL("Levels, row 1: Levels.Act must be 0-4 (Act is 5).")
     }
 }
 
@@ -509,13 +503,13 @@ static void test_v4_v5() {
     // V4
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels and LevelDefs must have matching row counts")
+      INTERCEPT_EXPECT_FATAL("LevelDefs: Levels and LevelDefs must have matching row counts (Levels 3, LevelDefs 2).")
     }
     // V5: levels 0
     tb.levels_count = 0;
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels requires 1-65536 rows")
+      INTERCEPT_EXPECT_FATAL("LevelDefs: Levels requires 1-65536 rows, including reserved row 0 (Levels has 0).")
     }
 }
 
@@ -526,7 +520,7 @@ static void test_v6_v9() {
     auto fn = get_exp<void(const char*, const void*, const void*)>(1239);
     { INTERCEPT_BEGIN()
         fn("skills", &rs, nullptr);
-      INTERCEPT_EXPECT_FATAL("row 2 repeats ID 1")
+      INTERCEPT_EXPECT_FATAL("skills, row 2: repeats ID 1.")
     }
 
     // V7: missiles 3 rows, 2 names -> count mismatch
@@ -536,7 +530,7 @@ static void test_v6_v9() {
     auto mfn = get_exp<void(const char*, const void*, const void*)>(1183);
     { INTERCEPT_BEGIN()
         mfn("missiles", &mrs, &ni.ni);
-      INTERCEPT_EXPECT_FATAL("3 rows have 2 distinct names")
+      INTERCEPT_EXPECT_FATAL("missiles: 3 rows have 2 distinct names; the counts must match.")
     }
 
     // V8: 2 rows, names {"a":0, "":1} -> empty name
@@ -545,7 +539,7 @@ static void test_v6_v9() {
     NameIndexFixture ni2({{"a", 0}, {"", 1}});
     { INTERCEPT_BEGIN()
         fn("skills", &rs2, &ni2.ni);
-      INTERCEPT_EXPECT_FATAL("ID 1 has a missing or empty name")
+      INTERCEPT_EXPECT_FATAL("skills: ID 1 has a missing or empty name.")
     }
 
     // V9: 2 rows, names null -> success
@@ -583,7 +577,7 @@ static void test_v10_v13() {
     tb.item_type_rels = rels2; tb.item_type_rels_wc = 3;
     { INTERCEPT_BEGIN()
         fn(&tb);
-      INTERCEPT_EXPECT_FATAL("circular inheritance through parent ID")
+      INTERCEPT_EXPECT_FATAL("itemtypes, row 2: circular inheritance through parent ID 1 (zero-based IDs).")
     }
 
     // V12: N=2, equiv1 [0,5] -> invalid ref
@@ -593,7 +587,7 @@ static void test_v10_v13() {
     tb.item_type_rels = rels3; tb.item_type_rels_wc = 2;
     { INTERCEPT_BEGIN()
         fn(&tb);
-      INTERCEPT_EXPECT_FATAL("invalid reference to parent ID 5")
+      INTERCEPT_EXPECT_FATAL("itemtypes, row 1: invalid reference to parent ID 5 (zero-based IDs).")
     }
 
     // V13: N=3, row 2 equiv1=0, equiv2=1 -> equiv2 ignored (since equiv1<=0)
@@ -626,11 +620,11 @@ static void test_v14_v15() {
       INTERCEPT_EXPECT_OK()
     }
 
-    // V15: items 1, gems 2 -> abort
+    // V15: items 1, gems 2 -> fatal
     tb.items_count = 1;
     { INTERCEPT_BEGIN()
         fn(&tb);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("Table check failed: gems: 2 gem rows exceed the 1 item rows.")
     }
 }
 
@@ -757,7 +751,7 @@ static void test_v23_v24() {
     int ctx = 0;
     { INTERCEPT_BEGIN()
         fn(&ctx, "x", row, 7, nullptr, 0);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("cubemain: input slot 7 is out of range (7 slots) on TXT line 0")
     }
 
     // V24: text "" -> no effect
@@ -836,7 +830,7 @@ static void test_v28_v29() {
     { INTERCEPT_BEGIN()
         auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
         fn(0, "CubeMain", nullptr, nullptr, nullptr, 50, nullptr);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("CubeMain: row size does not match the original cube row size")
     }
 
     FakeExcelField fields[] = {
@@ -1598,6 +1592,102 @@ static void test_v70_v71() {
     g_tcs = {};
 }
 
+static int g_v91_frees = 0;
+static void v91_free(void*) { ++g_v91_frees; }
+static void v91_load_excel_noop(uint32_t, const char*, void*, void*, void*, size_t, void*) {}
+// Like the game's MonPet loader: the rows come from a 1038 load of MonPet.
+static void v91_monpet_orig(uint32_t ds) {
+    get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038)(
+        ds, "MonPet", nullptr, nullptr, nullptr, 16, nullptr);
+}
+static void* v95_null_lp() { return nullptr; }
+
+static void test_v91_v92() {
+    auto fn = get_exp<void(uint32_t)>(1075);
+    g_tcs = {};
+    g_v71_unpub = false;
+    g_bindings->set_fn("game.fn.mem_free", reinterpret_cast<void(*)(void)>(&v91_free));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", reinterpret_cast<void(*)(void)>(&v91_load_excel_noop));
+    g_bindings->set_fn("game.fn.LoadMonPetTable.original", reinterpret_cast<void(*)(void)>(&v91_monpet_orig));
+
+    // V91: no table compiler; the game's rows, loaded through 1038 with txt_mode forced, stay.
+    uint8_t rows[4 * 16] = {0x5A};
+    FakeTableBank tb{};
+    tb.monpet_rows = rows; tb.monpet_count = 4;
+    g_tbl = &tb;
+    g_v91_frees = 0;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == rows);
+    CR_CHECK_EQ(tb.monpet_count, 4);
+    CR_CHECK_EQ(rows[0], 0x5A);
+    CR_CHECK_EQ(g_v91_frees, 0);
+    CR_CHECK(!g_v71_unpub);
+    CR_CHECK(log_has("INFO", "MonPet keeps the 4 rows the game loaded for game version 0; no table compiler is installed."));
+    CR_CHECK(!log_has("REJECTED", "MonPet"));
+
+    // V92: no table compiler and no rows from the game: a warning, nothing freed or written.
+    tb.monpet_rows = nullptr; tb.monpet_count = 0;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == nullptr);
+    CR_CHECK_EQ(tb.monpet_count, 0);
+    CR_CHECK_EQ(g_v91_frees, 0);
+    CR_CHECK(log_has("WARN", "MonPet has no rows for game version 0"));
+
+    // V95: 1038 could not force txt_mode for MonPet, so the rows may be from a BIN: the REJECTED path.
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&v95_null_lp));
+    tb.monpet_rows = rows; tb.monpet_count = 4;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == nullptr);
+    CR_CHECK_EQ(tb.monpet_count, 0);
+    CR_CHECK_EQ(g_v91_frees, 1);
+    CR_CHECK(log_has("REJECTED", "MonPet canonical rows were not installed for game version 0: "
+                                 "the game's rows were not compiled from TXT and no table compiler is installed."));
+
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&mock_get_lp));
+    g_bindings->set_fn("game.fn.LoadMonPetTable.original", reinterpret_cast<void(*)(void)>(&mock_noop_u32));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", nullptr);
+    g_bindings->set_fn("game.fn.mem_free", reinterpret_cast<void(*)(void)>(&mock_free));
+}
+
+static void test_v93_fatal_path() {
+    // V93: a table check without a row, and one with neither table nor row, use the same path and exit code.
+    FakeTableBank tb{};
+    tb.levels_rows = nullptr; tb.levels_count = 0;
+    g_tbl = &tb;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        get_exp<void(uint8_t)>(1162)(0);
+      INTERCEPT_EXPECT_FATAL("Table check failed: Levels: row storage is unavailable. D2RLoader stopped startup")
+    }
+    CR_CHECK(log_has("ERROR", "Table check failed: Levels: row storage is unavailable."));
+
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        TableFatal(nullptr, kNoRow, "game vector storage allocation failed");
+      INTERCEPT_EXPECT_FATAL("Table check failed: game vector storage allocation failed. D2RLoader stopped startup")
+    }
+
+    // The Excel dialog keeps its own text and exit code on the same path.
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        ExcelDialogFatal(1, "levels.txt", "R");
+      INTERCEPT_EXPECT_EXIT(kExcelDialogExitCode)
+    }
+    CR_CHECK(log_has("ERROR", "Excel TXT table could not be loaded: levels.txt (reason=R)."));
+}
+
 static void test_v72_v73() {
     auto fn = get_exp<int32_t(void*, void*, int32_t, int32_t, int32_t)>(1171);
     FakeItemRecord items[10] = {};
@@ -1780,7 +1870,7 @@ static void test_v75_v76() {
     // V75: cube_output_slots=3, index 3 -> abort
     { INTERCEPT_BEGIN()
         fn(&ctx, "x", row, 3, nullptr, 0);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("cubemain: output slot 3 is out of range (3 slots) on TXT line 0")
     }
 
     // V76: index 1, text "x", line 12 -> cube_parse_output called
@@ -1973,9 +2063,9 @@ static void test_load_excel_table_forwards() {
     g_log.clear();
     { INTERCEPT_BEGIN()
         fn(0, "levels", nullptr, nullptr, fields, 64, nullptr);
-      INTERCEPT_EXPECT_FATAL("Cannot load Excel table levels: the game's table loader is not bound")
+      INTERCEPT_EXPECT_FATAL("levels: the game's table loader is not bound (game.fn.LoadExcelTable.original).")
     }
-    CR_CHECK(log_has("ERROR", "Cannot load Excel table levels"));
+    CR_CHECK(log_has("ERROR", "Table check failed: levels: the game's table loader is not bound"));
 }
 
 static void test_load_excel_table_forces_txt() {
@@ -2061,7 +2151,7 @@ static void test_load_excel_table_forces_txt() {
 }
 
 static void test_abort_and_fatal_are_logged() {
-    // A validator failure reaches the log before the process would end.
+    // A validator failure reaches the log, naming the table, the row and the check, before the process ends.
     FakeLevelRow rows[] = {{0,0},{2,0}};
     FakeTableBank tb{}; tb.levels_rows = rows; tb.levels_count = 2;
     g_tbl = &tb;
@@ -2070,9 +2160,13 @@ static void test_abort_and_fatal_are_logged() {
         get_exp<void(uint8_t)>(1162)(0);
       INTERCEPT_EXPECT_FATAL("Levels.Id must equal")
     }
-    CR_CHECK(log_has("ERROR", "Levels.Id must equal its zero-based row index"));
+    const char* want =
+        "Table check failed: Levels, row 1: Levels.Id must equal its zero-based row index (Id is 2). "
+        "D2RLoader stopped startup instead of running the game with this table.";
+    CR_CHECK(std::strcmp(g_last_fatal, want) == 0);
+    CR_CHECK(log_has("ERROR", want));
 
-    // Aborts carry and log a reason.
+    // Every other table check takes the same path.
     FakeItemRecord items[1] = {};
     FakeGemRow gems[1] = {{5}};
     FakeTableBank tb2{};
@@ -2081,18 +2175,9 @@ static void test_abort_and_fatal_are_logged() {
     g_log.clear();
     { INTERCEPT_BEGIN()
         get_exp<void(void*)>(1181)(&tb2);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("Table check failed: gems, row 0: item index 5 is past the 1 item rows.")
     }
-    CR_CHECK(std::strstr(g_last_fatal, "gem row references an item index past the item table") != nullptr);
-    CR_CHECK(log_has("ERROR", "gem row references an item index past the item table"));
-
-    // Exits are logged too.
-    g_log.clear();
-    { INTERCEPT_BEGIN()
-        TablesExit(7);
-      INTERCEPT_EXPECT_EXIT(7)
-    }
-    CR_CHECK(log_has("ERROR", "exit code 7"));
+    CR_CHECK(log_has("ERROR", "Table check failed: gems, row 0: item index 5 is past the 1 item rows."));
 }
 
 static void test_relation_words_are_32_bit() {
@@ -2217,7 +2302,7 @@ static void test_row_strides_and_widths() {
     g_bindings->set_const("game.const.level_row_stride", 0);
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Table row stride game.const.level_row_stride is not bound")
+      INTERCEPT_EXPECT_FATAL("Table check failed: Levels: row stride game.const.level_row_stride is not bound.")
     }
     g_bindings->set_const("game.const.level_row_stride", static_cast<intptr_t>(sizeof(FakeLevelRow)));
 
@@ -2226,7 +2311,7 @@ static void test_row_strides_and_widths() {
     FakeRowSpan rs{s, 2};
     { INTERCEPT_BEGIN()
         get_exp<void(const char*, const void*, const void*)>(1239)("skills", &rs, nullptr);
-      INTERCEPT_EXPECT_FATAL("row 1 repeats ID 1")
+      INTERCEPT_EXPECT_FATAL("skills, row 1: repeats ID 1.")
     }
 
     // Item type parents are 16-bit: equiv2 next to equiv1 does not leak into it.
@@ -2312,6 +2397,8 @@ int main() {
     test_v64_v66();
     test_v67_v69();
     test_v70_v71();
+    test_v91_v92();
+    test_v93_fatal_path();
     test_v72_v73();
     test_v74();
     test_v96_item_bounds_are_row_pointers();
