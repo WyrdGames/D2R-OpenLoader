@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -379,7 +380,8 @@ class DiffcallTests(WorkerFixture):
         cfg = self.config({})
         argv, env, cwd = diffcall.worker_command(cfg, "ref", self.out / "w", serve=True)
         self.assertEqual(argv[:2], [sys.executable, str(self.root / "stage" / "ref" / diffcall.WORKER_EXE)])
-        self.assertEqual(argv[argv.index("--image") + 1], "Z:" + str((self.root / "img.pe").resolve()).replace("/", "\\"))
+        image = str((self.root / "img.pe").resolve())
+        self.assertEqual(argv[argv.index("--image") + 1], image if os.name == "nt" else "Z:" + image.replace("/", "\\"))
         self.assertEqual(argv[argv.index("--import-name") + 1], "core.dll")
         self.assertIn("--serve", argv)
         self.assertEqual(env["FAKE_ENV"], "1")
