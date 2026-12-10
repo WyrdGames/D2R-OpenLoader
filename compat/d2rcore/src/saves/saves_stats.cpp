@@ -101,11 +101,15 @@ static int32_t ReadPetStats(void*, void* unit, const uint8_t** cursor, const uin
 
 namespace {
 
-ChronicleLimits chronicle_limits() {
+void* chronicle_tables() {
+    const Bindings& b = g();
+    return b.data_tables ? b.data_tables(static_cast<uint8_t>(b.c_chronicle_edition)) : nullptr;
+}
+
+ChronicleLimits chronicle_limits(const void* tables) {
     const Bindings& b = g();
     ChronicleLimits lim;
     lim.runewordValid = b.runeword_valid;
-    void* tables = b.data_tables ? b.data_tables(static_cast<uint8_t>(b.c_chronicle_edition)) : nullptr;
     if (tables) {
         lim.setRows = fr<uint32_t>(tables, b.f_tables_set_count);
         lim.uniqueRows = fr<uint32_t>(tables, b.f_tables_unique_count);
@@ -134,6 +138,13 @@ struct ChronicleEntry {
 };
 static_assert(sizeof(ChronicleEntry) == 12);
 
+int32_t cancel_chronicle(const std::string& reason) {
+    log_line(kError, "Chronicle save refused: %s. The save batch was cancelled.", reason.c_str());
+    mark_write_failed();
+    tls().batchFailed = true;
+    return 0;
+}
+
 void clear_list(void* out) {
     const Bindings& b = g();
     fw<void*>(out, b.f_cl_entries, nullptr);
@@ -149,13 +160,18 @@ static int32_t WriteSaveBlock(const void* sets, uint8_t** cursor, uint8_t* end) 
     if (!sets || !cursor || !*cursor || !end || end < *cursor) return 0;
     size_t room = static_cast<size_t>(end - *cursor);
     if (room < kChronicleHeaderBytes) return 0;
+    if (const char* missing = settings().chronicleBlocker)
+        return cancel_chronicle(std::string(missing) + " is not bound");
     const Bindings& b = g();
     const auto* base = static_cast<const char*>(sets);
     std::vector<Discovery> lists[3];
     collect_table(base + b.f_cs_sets, &lists[kChronicleSets]);
     collect_table(base + b.f_cs_uniques, &lists[kChronicleUniques]);
     collect_table(base + b.f_cs_runewords, &lists[kChronicleRunewords]);
-    ChronicleWriteStats st = write_chronicle(lists, chronicle_limits(), *cursor, room);
+    const void* tables = chronicle_tables();
+    if (!tables && (!lists[kChronicleSets].empty() || !lists[kChronicleUniques].empty()))
+        return cancel_chronicle("the data tables are not available");
+    ChronicleWriteStats st = write_chronicle(lists, chronicle_limits(tables), *cursor, room);
     if (st.truncated)
         log_line(kWarn, "Chronicle save reached the existing-format capacity; excess discoveries were not written.");
     if (st.skipped) log_line(kWarn, "Chronicle save skipped an invalid discovery entry.");
@@ -170,7 +186,8 @@ static void* ReadSaveBlock(void* out, const uint8_t** cursor, const uint8_t* end
     if (!cursor || !*cursor || !end || end < *cursor) return out;
     std::vector<Discovery> list;
     size_t consumed = 0;
-    if (!read_chronicle(*cursor, static_cast<size_t>(end - *cursor), chronicle_limits(), &list, &consumed))
+    if (!read_chronicle(*cursor, static_cast<size_t>(end - *cursor), chronicle_limits(chronicle_tables()), &list,
+                        &consumed))
         return out;
     const Bindings& b = g();
     if (!list.empty()) {

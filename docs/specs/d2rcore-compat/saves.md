@@ -269,6 +269,7 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 6. When original returned 0 but the read context failed:
    - remove the new player unit from its room (`game.fn.unit_room`, then `game.fn.end_death_room_cleanup`) and free it (`game.fn.end_death_unit_cleanup`);
    - clear the out pointer;
+   - take the file name from the data, which the next step can release;
    - reset the client's upload streams with `game.fn.client_reset_save_streams(client, null)`;
    - log ERROR `"Character save rejected: an extended item record is damaged or unsupported. File \"%s\" was left unchanged."`;
    - return 9.
@@ -365,6 +366,7 @@ The same probe and item-read handling as 1211, around the game's header reader (
 - **Width.** 16 bits when the write is wide, 12 bits otherwise. Wide follows the current write context; with none open, the write is wide. While saving is disabled (§1.7) it writes nothing and fails the write.
 - **"None"** is written as all ones for the width: `0xFFFF` wide, `0xFFF` retail.
 - **Largest id.** `0x7FFF` wide, `0xFFE` retail. A larger id fails the stream, marks the write failed and writes nothing for the field. A null or non-item unit fails the same way.
+- **No room.** The game's bit writer returns nothing. When it leaves the stream failed (an id or "none" that does not fit), the write is marked failed. The same holds for every field 1059, 1060, 1222, 1224, 1225, 1235 and 1236 write.
 
 What a refused id means for the player: through 1218 the item's result becomes 0 (§4.7). In a save, that fails the character or stash-page save and sets batch-failed, and 1221 cancels the batch, so no file is replaced and the previous save stays on disk. The item is never dropped, clamped or rewritten as "none"; the save keeps failing while the item exists. Outside a save (for-save flag clear) the failure stays inside that one serialization.
 
@@ -451,7 +453,7 @@ Arguments: game, player, output buffer, out byte count, buffer capacity, one pas
 
 1. Clear batch-failed. While saving is disabled (§1.7): set batch-failed, set the out count to 0, log ERROR `"Character save refused: %s is not bound. The existing save of \"%s\" was left unchanged."` and return 1 without calling original. Otherwise install fresh stat-id sets and open a write context whose *wide* is "extended is enabled" (§1.1).
 2. Cap the capacity at `0x100000` when extended is enabled, `0xFFFF` otherwise, and call original with the capped value.
-3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1. On failure:
+3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1 or above the capped capacity. On failure:
    - log ERROR `"Character save failed before the disk write: character=\"%s\" mod=\"%s\" format=%s native-result=%d encoding-error=%s output-bytes=%s capacity=%d. The save was cancelled. Check earlier save errors and the mod's item and stat data."` with `retail` or `extended`, `yes` or `no`, and the output size (`<unavailable>` when original failed or gave no count pointer);
    - set batch-failed;
    - set the out count to 0 when the pointer exists;
@@ -525,10 +527,11 @@ The tag 27229 stands in for a stored 0 on sets and uniques.
 Arguments: the discovery sets, in/out cursor, buffer end. The three lists (`game.field.chronicle_sets.sets`, `.uniques`, `.runewords`) are hash tables (`game.field.chronicle_table.buckets`, `.bucket_count`) of linked nodes (`game.field.chronicle_node.next`, `.category`, `.id`, `.tag`, `.value`).
 
 1. A null argument, a cursor past the end, or less than 20 bytes of room: return 0.
-2. Walk the lists in category order. Skip a node that is invalid or whose category differs from its list. Write each valid node as a record until either its category reaches `0xFFFF` records or the buffer is full; nodes beyond that are dropped.
-3. On sets and uniques, a tag of 0 is written as 27229. Runewords are written with tag 0.
-4. Write the header with the counts actually written, move the cursor past the last record, and return 1.
-5. When nodes were dropped, log WARN `"Chronicle save reached the existing-format capacity; excess discoveries were not written."` When nodes were skipped, log WARN `"Chronicle save skipped an invalid discovery entry."`
+2. Every binding named above, `game.fn.get_data_tables`, `game.const.chronicle_data_edition`, the two row counts and `game.fn.runeword_id_valid` must be bound, and there must be data tables when the set or unique list has a node. Otherwise no discovery would be saved correctly: write nothing, mark the write failed, set batch-failed, log ERROR `"Chronicle save refused: %s. The save batch was cancelled."` and return 0.
+3. Walk the lists in category order. Skip a node that is invalid or whose category differs from its list. Write each valid node as a record until either its category reaches `0xFFFF` records or the buffer is full; nodes beyond that are dropped.
+4. On sets and uniques, a tag of 0 is written as 27229. Runewords are written with tag 0.
+5. Write the header with the counts actually written, move the cursor past the last record, and return 1.
+6. When nodes were dropped, log WARN `"Chronicle save reached the existing-format capacity; excess discoveries were not written."` When nodes were skipped, log WARN `"Chronicle save skipped an invalid discovery entry."`
 
 ### 6.3 `ReadSaveBlock` (1105)
 

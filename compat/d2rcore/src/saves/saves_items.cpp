@@ -17,13 +17,17 @@ static uint32_t bit_read(void* reader, uint32_t bits) {
     return g().bit_read(reader, bits);
 }
 
+static int32_t fail_write(void* writer) {
+    fail_stream(writer);
+    mark_write_failed();
+    return 0;
+}
+
+// The game's writer returns nothing, so a field that does not fit has to fail the save here.
 static int32_t bit_write(void* writer, uint32_t value, uint32_t bits) {
-    if (!g().bit_write) {
-        fail_stream(writer);
-        return 0;
-    }
+    if (!g().bit_write) return fail_write(writer);
     g().bit_write(writer, value, bits);
-    return stream_failed(writer) ? 0 : 1;
+    return stream_failed(writer) ? fail_write(writer) : 1;
 }
 
 static void put_stream(void* writer, uint32_t value, uint32_t bits) {
@@ -139,12 +143,6 @@ static uint32_t ReadItemFormatRareName(void* reader, uint32_t bits) {
 }
 
 /* ---- Widened item fields: writes -------------------------------------- */
-
-static int32_t fail_write(void* writer) {
-    fail_stream(writer);
-    mark_write_failed();
-    return 0;
-}
 
 /* 1222 */
 static int32_t WriteItemFormatFlags(void* writer, uint32_t flags, uint32_t bits) {

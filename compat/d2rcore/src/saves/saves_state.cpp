@@ -79,9 +79,34 @@ const ol_cr_required_binding_t kWriteBindings[] = {
     {nullptr, OL_CR_BIND_FN},
 };
 
+/* Everything 1104 reads to find and validate discoveries. */
+static const ol_cr_required_binding_t kChronicleWriteBindings[] = {
+    {"game.fn.get_data_tables", OL_CR_BIND_FN},
+    {"game.fn.runeword_id_valid", OL_CR_BIND_FN},
+    {"game.const.chronicle_data_edition", OL_CR_BIND_CONST},
+    {"game.field.data_tables.setitems_count", OL_CR_BIND_FIELD},
+    {"game.field.data_tables.uniqueitems_count", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_sets.sets", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_sets.uniques", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_sets.runewords", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_table.buckets", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_table.bucket_count", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_node.next", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_node.category", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_node.id", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_node.tag", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_node.value", OL_CR_BIND_FIELD},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+static const char* first_missing(const ol_cr_required_binding_t* list) {
+    for (; list->name; ++list)
+        if (!ol_cr_bindings_is_bound(g().raw, list->name, list->kind)) return list->name;
+    return nullptr;
+}
+
 static const char* first_missing_write_binding() {
-    for (const ol_cr_required_binding_t* r = kWriteBindings; r->name; ++r)
-        if (!ol_cr_bindings_is_bound(g().raw, r->name, r->kind)) return r->name;
+    if (const char* missing = first_missing(kWriteBindings)) return missing;
     return g().copy_base_stats ? nullptr : "export 1272";
 }
 
@@ -202,6 +227,7 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     bool requested = extended && extended();
     s.extended = requested && g_extendedFormatVerified;
     s.writeBlocker = first_missing_write_binding();
+    s.chronicleBlocker = first_missing(kChronicleWriteBindings);
     if (requested && !s.extended)
         log_line(kError, "Extended save support is disabled until it is verified against the game. "
                          "Extended saves are refused and left unchanged; retail characters load and "
