@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cctype>
@@ -111,6 +112,9 @@ struct NonameBindings {
     bool (*slot_load_controller_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*slot_build_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
 
+    /* game.slot — string files */
+    bool (*slot_load_string_file)(const char*, uint8_t);
+
     /* game.slot — plugin dispatchers */
     void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -147,7 +151,6 @@ struct NonameBindings {
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
-    void* core_mutex_plugin_string;
 
     /* core.flag */
     bool* flag_startup_suppress;
@@ -174,8 +177,6 @@ struct NonameBindings {
     bool* core_stored_state_flag;
     bool* core_ui_combined_state;
     uint32_t* core_plugin_host_value;
-    char* core_plugin_string_a;
-    char* core_plugin_string_b;
     const char* core_host_override_string;
 
     /* Debug queue interface (for console frame, ordinal 104) */
@@ -250,7 +251,7 @@ static void log_stage(const char* label) {
 static void NONAME_100(void* ctx) {
     try {
         if (!ctx) {
-            if (g_nb.fn_fatal_error)
+            if (g_nb.fn_fatal_error && !ol_cr_record(100, OL_CR_KIND_FATAL, "MainInit: null game context", OL_CR_RETURN_ADDRESS()))
                 g_nb.fn_fatal_error("MainInit: null game context");
             return;
         }
@@ -402,6 +403,7 @@ static void NONAME_123(void) {
 }
 
 static void NONAME_124(void) {
+    OL_CR_RECORD_PLACEHOLDER(124);
     try {
         /* Serialise current cheat settings — delegated to core */
     } catch (...) {}
@@ -419,6 +421,7 @@ static void log_unbound(const char* export_name, const char* binding) {
     char line[160];
     std::snprintf(line, sizeof(line), "%s: %s is unbound", export_name, binding);
     log_line("ERROR", line);
+    (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, binding, nullptr);
 }
 
 constexpr uintptr_t kPlatformModeMask = 3;
@@ -429,6 +432,7 @@ constexpr uintptr_t kPlatformModeSteamAlt = 3;
 static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
     if (!g_nb.fn_platform_factory) {
         log_line("ERROR", "PlatformFactory: game.fn.platform_factory is unbound; the platform mode is left unset");
+        (void)ol_cr_record(125, OL_CR_KIND_UNBOUND, "game.fn.platform_factory", OL_CR_RETURN_ADDRESS());
         return out;
     }
     uintptr_t* result = g_nb.fn_platform_factory(ctx, out);
@@ -509,6 +513,7 @@ static const char* NONAME_129(const char* /*locale*/) {
 }
 
 static void NONAME_130(const char* /*name*/) {
+    OL_CR_RECORD_PLACEHOLDER(130);
     try {
         /* Register language pack by name */
     } catch (...) {}
@@ -588,6 +593,7 @@ static intptr_t NONAME_168(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     bool static_config = false;
     if (request && !g_nb.archive_request_bound) {
         log_line("ERROR", "CASCArchiveManagerInit: the archive request fields are unbound; storage left as requested");
+        (void)ol_cr_record(168, OL_CR_KIND_UNBOUND, "game.field.archive_request.*", OL_CR_RETURN_ADDRESS());
     } else if (request &&
                ends_with_build_info(read_request_path(request, g_nb.f_request_build_info_path))) {
         static_config = static_build_config_present(read_request_path(request, g_nb.f_request_data_path));
@@ -820,6 +826,7 @@ static void NONAME_104(void) {
 }
 
 static void NONAME_121(void) {
+    OL_CR_RECORD_PLACEHOLDER(121);
     try {
         /* Register key handlers for console key-code range */
     } catch (...) {}
@@ -842,26 +849,32 @@ static intptr_t NONAME_196(void* message) {
 }
 
 static void NONAME_198(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(198);
     try {} catch (...) {}
 }
 
 static void NONAME_199(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(199);
     try {} catch (...) {}
 }
 
 static void NONAME_200(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(200);
     try {} catch (...) {}
 }
 
 static void NONAME_201(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(201);
     try {} catch (...) {}
 }
 
 static void NONAME_202(intptr_t /*a*/, intptr_t /*b*/) {
+    OL_CR_RECORD_PLACEHOLDER(202);
     try {} catch (...) {}
 }
 
 static void NONAME_203(intptr_t /*a*/, intptr_t /*b*/) {
+    OL_CR_RECORD_PLACEHOLDER(203);
     try {} catch (...) {}
 }
 
@@ -892,18 +905,21 @@ static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 }
 
 static void NONAME_112(void* /*ctx*/) {
+    OL_CR_RECORD_PLACEHOLDER(112);
     try {
         /* Draw "D2RLoader" label in colour {0xaa, 0x3e, 0x3e} */
     } catch (...) {}
 }
 
 static void NONAME_113(void* /*ctx*/) {
+    OL_CR_RECORD_PLACEHOLDER(113);
     try {
         /* Draw version label */
     } catch (...) {}
 }
 
 static void NONAME_114(void* /*ctx*/) {
+    OL_CR_RECORD_PLACEHOLDER(114);
     try {
         /* Draw a stored string */
     } catch (...) {}
@@ -962,6 +978,7 @@ static void NONAME_1068(void* panel) {
 }
 
 static void NONAME_197(void* /*menu_ctx*/) {
+    OL_CR_RECORD_PLACEHOLDER(197);
     try {} catch (...) {}
 }
 
@@ -977,14 +994,17 @@ static void NONAME_209(void) {
 }
 
 static void NONAME_211(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(211);
     try {} catch (...) {}
 }
 
 static void NONAME_212(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(212);
     try {} catch (...) {}
 }
 
 static void NONAME_213(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
+    OL_CR_RECORD_PLACEHOLDER(213);
     try {} catch (...) {}
 }
 
@@ -1015,10 +1035,12 @@ static bool NONAME_192(void* frame) {
 }
 
 static void NONAME_205(uint16_t /*port*/, bool /*auto_map*/) {
+    OL_CR_RECORD_PLACEHOLDER(205);
     try {} catch (...) {}
 }
 
 static void NONAME_206(const char* /*host*/, uint16_t /*port*/) {
+    OL_CR_RECORD_PLACEHOLDER(206);
     try {} catch (...) {}
 }
 
@@ -1047,14 +1069,17 @@ static uint8_t NONAME_208(void* ctx) {
 
 static void NONAME_210(const char* /*name*/, const char* /*desc*/,
                        const char* /*password*/, intptr_t /*extra*/) {
+    OL_CR_RECORD_PLACEHOLDER(210);
     try {} catch (...) {}
 }
 
 static void NONAME_214(intptr_t /*a*/, intptr_t /*b*/) {
+    OL_CR_RECORD_PLACEHOLDER(214);
     try {} catch (...) {}
 }
 
 static void NONAME_215(intptr_t /*a*/, intptr_t /*b*/) {
+    OL_CR_RECORD_PLACEHOLDER(215);
     try {} catch (...) {}
 }
 
@@ -1062,6 +1087,7 @@ static void NONAME_215(intptr_t /*a*/, intptr_t /*b*/) {
 
 static void NONAME_107(const char* /*expression*/, const char* /*file*/,
                        int /*line*/, const char* /*message*/) {
+    OL_CR_RECORD_PLACEHOLDER(107);
     try {} catch (...) {}
 }
 
@@ -1130,22 +1156,27 @@ static void NONAME_138(void* unit, intptr_t a, intptr_t b) {
 }
 
 static void NONAME_139(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(139);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_140(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(140);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_141(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(141);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_142(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(142);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_143(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(143);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
@@ -1169,6 +1200,7 @@ static void NONAME_216(void) {
 }
 
 static void NONAME_218(void) {
+    OL_CR_RECORD_PLACEHOLDER(218);
     try {} catch (...) {}
 }
 
@@ -1211,51 +1243,57 @@ static void NONAME_1070(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 }
 
 static void NONAME_1071(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    OL_CR_RECORD_PLACEHOLDER(1071);
     try { (void)a; (void)b; (void)c; (void)d; } catch (...) {}
 }
 
 static void NONAME_1111(intptr_t a, intptr_t b) {
+    OL_CR_RECORD_PLACEHOLDER(1111);
     try { (void)a; (void)b; } catch (...) {}
 }
 
 static void NONAME_1117(intptr_t a, intptr_t b) {
+    OL_CR_RECORD_PLACEHOLDER(1117);
     try { (void)a; (void)b; } catch (...) {}
 }
 
 static void NONAME_1145(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(1145);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_1146(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(1146);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_1147(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(1147);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_1164(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(1164);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_1165(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(1165);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 /* ── §12: Plugin-host exports ────────────────────────────────────────── */
 
-static void NONAME_161(const char* source) {
-    try {
-        if (source && g_nb.core_plugin_string_a && g_nb.core_plugin_string_b) {
-            std::strncpy(g_nb.core_plugin_string_a, source, 255);
-            g_nb.core_plugin_string_a[255] = '\0';
-            std::strncpy(g_nb.core_plugin_string_b, source, 255);
-            g_nb.core_plugin_string_b[255] = '\0';
-        }
-    } catch (...) {}
+static bool NONAME_161(const char* path, uint8_t set) {
+    if (!g_nb.slot_load_string_file) {
+        log_unbound("LoadStringFile", "game.slot.load_string_file");
+        return false;
+    }
+    return g_nb.slot_load_string_file(path, set);
 }
 
 static bool NONAME_191(void* /*frame*/) {
+    OL_CR_RECORD_PLACEHOLDER(191);
     try {
         return true;
     } catch (...) {}
@@ -1415,7 +1453,7 @@ static uint32_t NONAME_1342(void) {
 
 static void* table_accessor(int table_id, uint32_t index) {
     if (index >= g_nb.tables[table_id].capacity) {
-        if (g_nb.fn_fatal_error)
+        if (g_nb.fn_fatal_error && !ol_cr_record(0, OL_CR_KIND_FATAL, "Table accessor out of bounds", nullptr))
             g_nb.fn_fatal_error("Table accessor out of bounds");
         return nullptr;
     }
@@ -1455,14 +1493,17 @@ static void* NONAME_1369(uint32_t index) {
 /* ── §15: Render-maths exports ───────────────────────────────────────── */
 
 static void NONAME_220(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(220);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_221(intptr_t a, intptr_t b, intptr_t c) {
+    OL_CR_RECORD_PLACEHOLDER(221);
     try { (void)a; (void)b; (void)c; } catch (...) {}
 }
 
 static void NONAME_222(intptr_t a, intptr_t b) {
+    OL_CR_RECORD_PLACEHOLDER(222);
     try { (void)a; (void)b; } catch (...) {}
 }
 
@@ -1644,6 +1685,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_load_controller_layout = get_slot<decltype(g_nb.slot_load_controller_layout)>(bindings, "game.slot.load_controller_layout");
     g_nb.slot_build_layout = get_slot<decltype(g_nb.slot_build_layout)>(bindings, "game.slot.build_layout");
 
+    /* game.slot — string files */
+    g_nb.slot_load_string_file = get_slot<decltype(g_nb.slot_load_string_file)>(bindings, "game.slot.load_string_file");
+
     /* game.slot — plugin dispatchers */
     g_nb.slot_dispatch_outbound = get_slot<decltype(g_nb.slot_dispatch_outbound)>(bindings, "game.slot.dispatch_outbound");
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
@@ -1703,8 +1747,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_stored_state_flag = static_cast<bool*>(get_var(bindings, "core.stored_state_flag"));
     g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
     g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
-    g_nb.core_plugin_string_a = static_cast<char*>(get_var(bindings, "core.plugin_string_a"));
-    g_nb.core_plugin_string_b = static_cast<char*>(get_var(bindings, "core.plugin_string_b"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
     /* Debug queue interface */
@@ -1903,7 +1945,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1165, "EncounterClone1165", NONAME_1165);
 
     /* §12 Plugin-host exports (6 ordinals) */
-    REG(161, "CopyPluginString", NONAME_161);
+    REG(161, "LoadStringFile", NONAME_161);
     REG(191, "PluginChannelFilter", NONAME_191);
     REG(193, "PluginDispatchOutbound", NONAME_193);
     REG(194, "PluginDispatchInbound", NONAME_194);

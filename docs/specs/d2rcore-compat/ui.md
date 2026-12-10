@@ -24,6 +24,10 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 - **ImGui multilingual font file.** `data/d2rloader/fonts/blizzardglobaltcunicode.ttf` in D2RLoader's resource store.
 - **Classic control marker.** Code point `0xE07E`.
 
+### 0.2.1 Built-in font slots
+
+`game.var.builtin_font_table` is the game's inline array of 11 built-in font slots, not an array of pointers to slots. Slot `i` (0–10) is the address `game.var.builtin_font_table + i × game.const.font_slot_stride`; it is never dereferenced to find the slot. A slot's face is `game.field.font_slot.face` (pointer) and its byte size is `game.field.font_slot.size` (unsigned 32-bit). When the variable is null or the stride is unbound or not positive, every built-in slot reads as absent (no face, size 0) and the step 4 log of §4.2 is skipped.
+
 ### 0.3 Core interfaces (stubbable)
 
 | Interface | Contract | Test stand-in |
@@ -141,7 +145,7 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 1. If `core.startup.in_progress()`: `core.startup.announce("Loading text and font resources")`.
 2. Under the write lock: clear `size`, `bytes` and `face` of every registry entry (without releasing them; they were released by the game's text reset in step 3 or by the previous step 5).
 3. `orig()` (the game's own text resource and built-in font load).
-4. If font logging is on: for each built-in slot `i` = 0…10, with `slot = game.var.builtin_font_table[i]` and `p = game.var.builtin_font_paths[i]`, log `Font load: built-in [<i>] <label> <state> from <p or "<null>"> (<game.field.font_slot.size> bytes, face=<game.field.font_slot.face as pointer>).` where `<label>` is the slot's name (§0.2) and `<state>` is `loaded` when the slot's face is non-null, else `not loaded`. The line's source tag is `MOD` when the face is loaded, `p` is non-empty and `core.assets.from_mod(p)`; `CASC` when loaded and not from the mod; otherwise `UNKNOWN`.
+4. If font logging is on: for each built-in slot `i` = 0…10, with built-in slot `i` (§0.2.1) and `p = game.var.builtin_font_paths[i]`, log `Font load: built-in [<i>] <label> <state> from <p or "<null>"> (<game.field.font_slot.size> bytes, face=<game.field.font_slot.face as pointer>).` where `<label>` is the slot's name (§0.2) and `<state>` is `loaded` when the slot's face is non-null, else `not loaded`. The line's source tag is `MOD` when the face is loaded, `p` is non-empty and `core.assets.from_mod(p)`; `CASC` when loaded and not from the mod; otherwise `UNKNOWN`.
 5. `RebuildFontRegistry()` (§4.1.1), including the enum registration.
 6. Under the write lock: if `*game.var.ft_library` is null, warn `Font load: FreeType library is unavailable; custom fonts were not loaded.` Otherwise, for each entry with `active` set, in registry order:
    1. Release any loaded font (`ft_done_face(face)` if non-null, `game_free(bytes)` if non-null) and clear the three fields.
@@ -157,7 +161,7 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 
 `FT_Face GetLoadedTextFontFace(uint32_t faceIndex)` — `FaceByIndex(faceIndex)`:
 
-1. If `faceIndex < 11` and built-in slot `faceIndex` has a non-null face: return it.
+1. If `faceIndex < 11` and built-in slot `faceIndex` (§0.2.1) has a non-null face: return it.
 2. If `faceIndex ≥ 11`: under the read lock, return the face of the first registry entry with `index == faceIndex`, `active` set and a non-null face.
 3. Otherwise return the face of built-in slot 2; if that is null, the face of slot 0 (which may be null).
 
@@ -318,7 +322,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 | `game.fn` (other) | `console_execute`, `texture_release`, `game_alloc`, `game_free`, `file_open`, `file_size`, `file_read`, `file_close`, `text_system`, `current_language`, `font_map_resolve_face`, `reflection_enum_add_value`, `panel_find_child`, `panel_create_child`, `panel_screen_rect`, `draw_filled_rect`, `widget_update`, `widget_draw`, `widget_type_chain` |
 | `game.var` | `debug_disabled`, `overlay_room_bounds` (optional), `overlay_collision` (optional), `overlay_logical_rooms` (optional), `overlay_environment_details` (optional), `overlay_pathing_details` (optional), `invalid_texture_primary` (optional), `invalid_texture_secondary` (optional), `ft_library`, `builtin_font_table`, `builtin_font_paths`, `panel_manager` |
 | `game.field` | `debug_panel_host.desecrated_zones_open`; `font_slot.face`, `font_slot.size`; `text_system.font_map`; `ft_face.size`; `ft_size.ascender`, `ft_size.descender`, `ft_size.height`, `ft_size.max_advance`; `widget.active`, `widget.visible`, `widget.name`, `widget.parent`, `widget.children`, `widget.children_count`; `type_node.name`, `type_node.next` |
-| `game.const` | none |
+| `game.const` | `font_slot_stride` (byte distance between built-in font slots, §0.2.1) |
 
 ## 11. Synthetic test vectors (fakegame)
 
@@ -385,3 +389,4 @@ All inputs are synthetic. Font vectors use a generated two-glyph test font; no g
 | V57 | 1168 | phase active; visible child `X` with `Modal` in its type chain | call | orig only |
 | V58 | 1168 | phase Idle; hold set; LoadScreenPanel absent | call | orig; hold cleared |
 | V59 | 1168 | phase Idle; hold set; LoadScreenPanel visible | call | orig; hold kept |
+| V60 | 1010 / 1007 | built-in slots inline at a synthetic stride; slot 7 face F7, 32-bit size 1234 followed by non-zero bytes; font logging on | `(7)`; reload | F7; log `built-in [7] Iris loaded from <p> (1234 bytes, face=F7)`; slot 6 logs `not loaded from <null> (0 bytes` |
