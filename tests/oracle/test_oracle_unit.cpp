@@ -428,14 +428,19 @@ void test_malformed_registers() {
         CHECK(!trace.calls[0].ret_error.empty() && !trace.calls[1].ret_error.empty() && !trace.calls[2].ret_error.empty());
         CHECK(trace.calls[3].ret_error.empty());
         ol_cr_export_table_t *t = ol_cr_export_table_create();
-        ol_cr_export_table_register(t, 9401, "ReturnsZero", reinterpret_cast<void (*)(void)>(&returns_zero));
+        ol_cr_export_table_register(t, 9401, "CountsRuns", reinterpret_cast<void (*)(void)>(&counts_runs));
         oracle::Protos protos;
         oracle::Engine e(t, {}, protos);
+        g_gate_runs = 0;
         for (size_t k = 0; k < 3; ++k) {
+            CHECK(e.preflight(trace.calls[k]).has_value());
             oracle::Outcome o = e.step(trace.calls[k], nullptr);
             CHECK(o.status == oracle::kUnreplayable && o.detail.find("ret record has a missing or malformed") != std::string::npos);
         }
+        CHECK(g_gate_runs == 0);
+        CHECK(!e.preflight(trace.calls[3]).has_value());
         CHECK(e.step(trace.calls[3], nullptr).status == oracle::kMatch);
+        CHECK(g_gate_runs == 1);
         ol_cr_export_table_destroy(t);
     }
     fs::remove_all(dir);

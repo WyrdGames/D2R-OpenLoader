@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -78,6 +79,9 @@ public:
     ~Engine();
     Engine(const Engine &) = delete;
     Engine &operator=(const Engine &) = delete;
+
+    // The verdict of a call that cannot or must not run (forwarder, no export, unreplayable ordinal, malformed ret), else nothing.
+    std::optional<Outcome> preflight(const Call &c) const;
 
     // Replays one call; a crash inside the core ends the process (the runner isolates it).
     Outcome step(const Call &c, RawPointers *raw);

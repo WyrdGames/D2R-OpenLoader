@@ -23,3 +23,5 @@
 {"seq":23,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"fake data: game.fn.get_language"}
 {"seq":24,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"rax: want 0x5000e000"}
 {"seq":25,"ord":1369,"phase":"stash","tid":100,"status":"differ","detail":"core called game.fn.fatal_error(\"Table accessor out of bounds\")"}
+{"seq":26,"ord":1355,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed rax (call not run)"}
+{"seq":27,"ord":1013,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed x0 (call not run)"}

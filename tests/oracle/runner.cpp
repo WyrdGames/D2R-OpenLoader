@@ -84,6 +84,7 @@ Outcome needs_game(const Call &c, const std::string &then) {
 }
 
 Outcome crash_outcome(const Call &c, const Engine &engine, int status, unsigned timeout_s) {
+    if (auto pre = engine.preflight(c)) return *pre;
     auto out = [&](std::string_view st, std::string detail) {
         if (g_sh->sink.len) return needs_game(c, detail);
         if (!c.unwind.empty()) detail += "; recorded call unwound (" + c.unwind + ")";
@@ -131,6 +132,10 @@ struct Chain {
         for (size_t i = begin; i < n; ++i) {
             if (i > begin && (i - begin) % opt.batch == 0) return i;
             if (skip.count(i)) continue;
+            if (auto pre = engine.preflight(trace.calls[i])) {
+                emit(i, *pre);
+                continue;
+            }
             g_sh->cur = static_cast<int64_t>(i);
             g_sh->fault_sig = 0;
             g_sh->raw = RawPointers{};

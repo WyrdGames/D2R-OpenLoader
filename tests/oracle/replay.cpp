@@ -255,18 +255,26 @@ std::string with_context(const Call &c, std::string detail) {
     return detail.empty() ? s : s + "; " + detail;
 }
 
+std::optional<Outcome> Engine::preflight(const Call &c) const {
+    auto out = [&](std::string_view status, std::string detail) {
+        return Outcome{status, with_context(c, std::move(detail))};
+    };
+    if (auto f = forwarders_.find(c.ord); f != forwarders_.end())
+        return out(kUnreplayable, "forwarder " + f->second);
+    if (!ol_cr_export_table_find_by_ordinal(exports_, c.ord)) return out(kUnimplemented, "no export in the open core");
+    const OrdinalRule *rule = ordinal_rule(c.ord);
+    if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
+    if (!c.ret_error.empty()) return out(kUnreplayable, c.ret_error + " (call not run)");
+    return std::nullopt;
+}
+
 Outcome Engine::step(const Call &c, RawPointers *raw) {
     auto out = [&](std::string_view status, std::string detail) {
         return Outcome{status, with_context(c, std::move(detail))};
     };
 
-    if (auto f = forwarders_.find(c.ord); f != forwarders_.end())
-        return out(kUnreplayable, "forwarder " + f->second);
+    if (auto pre = preflight(c)) return *pre;
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
-    if (!fn) return out(kUnimplemented, "no export in the open core");
-
-    const OrdinalRule *rule = ordinal_rule(c.ord);
-    if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
     const Proto *proto = protos_.find(c.ord);
     const char ret = return_class(c.ord, proto);
     const char host_ret = ret == '?' ? 'q' : ret;
@@ -283,7 +291,6 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
 
     if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
-    if (!c.ret_error.empty()) return out(kUnreplayable, c.ret_error + " (call ran for state only)");
     if (!fake_game_fatal().empty())
         return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
     if (fake_game_forwarded().count) return judge_forward(c, host_ret, packed, r, slot_ret, fresh);

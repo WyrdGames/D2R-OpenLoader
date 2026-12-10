@@ -120,7 +120,9 @@ header marks `exec:false` are never listed as never called.
   other assembly entry stub; its other register-adapter exports are plain functions that take their inputs in
   the four integer argument registers the trace records.
 - **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
-  `unreplayable` (after running it for state); it is never read as 0.
+  `unreplayable` without running it; it is never read as 0. Calls that cannot or must not run (forwarders,
+  missing exports, unreplayable ordinals, malformed `ret`) are judged by `Engine::preflight` before any worker
+  forks, so no later crash or binding miss can change their verdict.
 
 ## Crash isolation
 
