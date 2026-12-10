@@ -1090,7 +1090,7 @@ The export replaces the game's item stat-line routine so that the wide stat entr
 | M1–M2 | records given but `done` clear or no array; records enabled with zero count | plain path; not found (grouped hook only) |
 | M3–M8 | kinds 5 (match and mismatch), 6 (hit, `max != 0`, top-bit layer, shift mask), 2..4, 0/1/7/9, equal range ends | arguments to the pair formatter and the plain path as in step 6 |
 | M9 | kind 1: retry succeeds; equal ends with retry failing; unequal ends with both failing; first attempt succeeding | step 8 attempts, in order, with no extra calls |
-| M10 | records with an id past `0x7fff`, a non-assigning id, a negative kind, a layer mismatch, then a match | the scan order of step 6; records after the match are not consulted |
+| M10 | records with an id past 32767, a non-assigning id, a negative kind, a layer mismatch, then a match | the scan order of step 6; records after the match are not consulted |
 | F1–F4 | grouped-range hook handles a stat; group check (flag and deferral); missing row; failing line; stats 23/24 with and without the primary stat | steps 7–9 |
 | W1 | one stat over layers `0`, `2` (value 0), 2147483649 (value `INT32_MIN`), 4294967295 | zero skipped; layers and values pass through as unsigned/32-bit |
 | W2 | order list with `-1`, `-32768`, count, count + 1, count − 1 | ids outside `0 ≤ id < count` skipped without a call |
