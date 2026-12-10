@@ -1,0 +1,28 @@
+{"seq":1,"ord":1003,"phase":"boot","tid":100,"status":"needs_game_registration","detail":"needs_game_registration: game.field.console.lines.data","registration_miss":"game.field.console.lines.data"}
+{"seq":2,"ord":2073,"phase":"boot","tid":100,"status":"match","detail":""}
+{"seq":3,"ord":2073,"phase":"boot","tid":100,"status":"match","detail":""}
+{"seq":4,"ord":2073,"phase":"title","tid":100,"status":"differ","detail":"already mapped to another recorded handle"}
+{"seq":5,"ord":1003,"phase":"title","tid":100,"status":"differ","detail":"ret8: want 0x1 got 0x0","registration_miss":"game.field.console.lines.data"}
+{"seq":6,"ord":1229,"phase":"title","tid":200,"status":"match","detail":""}
+{"seq":7,"ord":1229,"phase":"title","tid":200,"status":"differ","detail":"ret32: want 0x1ff got 0xffff; out arg0 differs at +4 of 8"}
+{"seq":8,"ord":1229,"phase":"charselect","tid":100,"status":"unreplayable","detail":"ptr arg0"}
+{"seq":9,"ord":1355,"phase":"charselect","tid":100,"status":"crash","detail":"Aborted"}
+{"seq":10,"ord":1169,"phase":"charselect","tid":100,"status":"needs_game","detail":"needs_game: game.fn.original_ShowTerrorZoneLevelMessage; recorded call unwound (unwind: exception 0xc0000005)","registration_miss":"game.field.console.lines.data"}
+{"seq":11,"ord":9999,"phase":"charselect","tid":100,"status":"unimplemented","detail":"no export"}
+{"seq":12,"ord":2102,"phase":"charselect","tid":100,"status":"unreplayable","detail":"forwarder KERNEL32.GetLastError"}
+{"seq":13,"ord":1003,"phase":"ingame","tid":100,"status":"needs_game_registration","detail":"needs_game_registration: game.field.console.lines.data","registration_miss":"game.field.console.lines.data"}
+{"seq":14,"ord":2073,"phase":"ingame","tid":100,"status":"match","detail":"reentrant depth 1 in seq 13"}
+{"seq":15,"ord":1003,"phase":"ingame","tid":200,"status":"unreplayable","detail":"no ret record","registration_miss":"game.field.console.lines.data"}
+{"seq":16,"ord":1003,"phase":"ingame","tid":200,"status":"needs_game_registration","detail":"needs_game_registration: game.field.console.lines.data","registration_miss":"game.field.console.lines.data"}
+{"seq":17,"ord":1013,"phase":"exit","tid":100,"status":"unreplayable","detail":"ptr arg0 (no dump, not a known handle)"}
+{"seq":18,"ord":1003,"phase":"exit","tid":100,"status":"differ","detail":"recorded call unwound (unwind: C++ exception); replay returned","registration_miss":"game.field.console.lines.data"}
+{"seq":19,"ord":1229,"phase":"stash","tid":100,"status":"unreplayable","detail":"ptr arg0 (no dump, not a known handle)"}
+{"seq":20,"ord":133,"phase":"stash","tid":100,"status":"forwarded","detail":"game.slot.archive_open","registration_miss":"game.field.session.protocol_byte"}
+{"seq":21,"ord":160,"phase":"stash","tid":100,"status":"forwarded","detail":"game.slot.archive_open_logged","registration_miss":"game.field.session.protocol_byte"}
+{"seq":22,"ord":1202,"phase":"stash","tid":100,"status":"fake_agrees","detail":"fake data: game.fn.get_language"}
+{"seq":23,"ord":1202,"phase":"stash","tid":100,"status":"fake_agrees","detail":"fake data: game.fn.get_language"}
+{"seq":24,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"already mapped to another recorded handle"}
+{"seq":25,"ord":1369,"phase":"stash","tid":100,"status":"differ","detail":"core called game.fn.fatal_error(\"Table accessor out of bounds\")","registration_miss":"game.field.session.protocol_byte"}
+{"seq":26,"ord":1355,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed rax (call not run)"}
+{"seq":27,"ord":1013,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed x0 (call not run)"}
+{"seq":28,"ord":1106,"phase":"stash","tid":100,"status":"needs_game_registration","detail":"game.const.item_quality_set","registration_miss":"game.field.session.protocol_byte"}

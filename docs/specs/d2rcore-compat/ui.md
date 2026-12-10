@@ -28,6 +28,19 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 
 `game.var.builtin_font_table` is the game's inline array of 11 built-in font slots, not an array of pointers to slots. Slot `i` (0–10) is the address `game.var.builtin_font_table + i × game.const.font_slot_stride`; it is never dereferenced to find the slot. A slot's face is `game.field.font_slot.face` (pointer) and its byte size is `game.field.font_slot.size` (unsigned 32-bit). When the variable is null or the stride is unbound or not positive, every built-in slot reads as absent (no face, size 0) and the step 4 log of §4.2 is skipped.
 
+### 0.2.2 Unbound font bindings
+
+1008, 1009 and 1010 only read game data: the built-in font table, the text system's font map and FreeType's size metrics. They never make up a face or metrics. Before a path uses its bindings, the export checks that each is bound with its kind. On the first one that is not, it logs the error `<Export>: <binding> is unbound` (to stderr when `core.log.error` is itself unbound), records an `unbound` event with the export's ordinal and the binding name as detail (a no-op outside record mode), and returns its empty result: 1010 null, 1008 with `out` zeroed, 1009 false.
+
+The sets are: text system = `game.fn.text_system`; font-map field = `game.field.text_system.font_map`; font map = `game.fn.font_map_resolve_face`, `game.fn.current_language`; built-in table = `game.var.builtin_font_table`, `game.const.font_slot_stride`, `game.field.font_slot.face`; metrics = `game.fn.ft_set_pixel_sizes`, `game.field.ft_face.size`, `game.field.ft_size.ascender/descender/height/max_advance`; glyph = `game.fn.ft_get_char_index`. Each set is checked only where it is used:
+
+- 1008 checks text system and metrics on entry, after zeroing `out`. An unbound `game.fn.ft_set_pixel_sizes` therefore leaves `out` zeroed on purpose: the size metrics are never read for a size that was not set.
+- 1009 checks text system and glyph on entry, after the classic control marker test (§0.2).
+- `FaceForKey` checks font-map field only after `game.fn.text_system()` returns non-null, and checks font map only when the font map is non-null. A null text system falls back to slot 2 without the font-map field or the font map functions; a null font map falls back to slot 2 without the font map functions.
+- `FaceByIndex` checks built-in table only before it reads a built-in slot, never before the registry lookup. A loaded custom font (index 11 and up) resolves without the built-in table.
+
+Null values at run time (no text system, no font map, no face) keep the fallbacks of §4.3.
+
 ### 0.3 Core interfaces (stubbable)
 
 | Interface | Contract | Test stand-in |
@@ -49,7 +62,6 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 | `core.net.ui_pump()` / `core.net.ui_pump_requested()` | the TCP/IP session UI pump (group 10) and its "run on the next widget update" request flag | recorder |
 | `core.thread.set_ui_thread(id)` / `core.thread.drain_ui_queue()` | records the UI thread and runs every queued "run on UI thread" task (Thread service) | recorder |
 | `core.lifecycle.ui_frame()` | per-frame gameplay lifecycle dispatch to plugin listeners | recorder |
-| `core.session.ui_frame_restore()` | re-applies the remembered game options after a native game creation (group 10) | recorder |
 | `core.notify.ui_frame()` | posts pending D2RLoader status notifications into the chat log | recorder |
 | `core.overlay.render_plugin_frame()` | draws the plugin Overlay service's queued draw lists for this frame (§8.2) | recorder |
 
@@ -69,7 +81,7 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 | 1123 | `ToggleEnvironmentDetailsOverlay` | `bool (void)` | 6.1 |
 | 1124 | `TogglePathingDetailsOverlay` | `bool (void)` | 6.1 |
 | 1136 | `FindOrLoadTextureForNullSafeCaller` | `uint64_t (void* a1, Texture** out, void* a3, void* a4)` | 7.2 |
-| 1137 | `FindOrLoadMeshTextureForNullSafeCaller` | `uint64_t (void* a1, Texture** out, void* a3, void* a4)` | 7.2 |
+| 1137 | `FindOrLoadMeshTextureForNullSafeCaller` | `uint64_t (void* cache, Texture** out, void* arrayName, void* memberNames, uint32_t count, uint32_t state, uint8_t flag)` | 7.2 |
 | 1138 | `LoadVfxTextureWithoutInvalidSlot` | `uint64_t (uint8_t** owner, void* a2, void* a3, void* a4, uint32_t slotOffset, uint32_t a6)` | 7.3 |
 | 1139 | `LoadPopcornTextureWithoutInvalidOutput` | `uint64_t (void* a1, Texture** out, void* a3, void* a4)` | 7.2 |
 | 1140 | `GetNullInvalid3DTexture` | `void (void* a1, Texture** out)` | 7.4 |
@@ -77,7 +89,7 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 | 1168 | `DrawPanelManagerWithReloadScreen` | `void (Widget* panelManager)` | 8.4 |
 | 1372 | `FinalizeImGuiFrameWithPluginOverlays` | `void (void)` | 8.2 |
 
-`Widget*`, `DebugPanelHost*`, `Texture*` and `FT_Face` are opaque game pointers. In 1144, `a2`–`a6` are forwarded untouched; `a5` and `a6` are the first two stack arguments.
+`Widget*`, `DebugPanelHost*`, `Texture*` and `FT_Face` are opaque game pointers. In 1144, `a2`–`a6` are forwarded untouched; `a5` and `a6` are the first two stack arguments. 1137 forwards all seven arguments; `count`, `state` and `flag` are stack arguments 5–7.
 
 ## 2. Threads
 
@@ -159,20 +171,20 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 
 ### 4.3 `GetLoadedTextFontFace` (1010)
 
-`FT_Face GetLoadedTextFontFace(uint32_t faceIndex)` — `FaceByIndex(faceIndex)`:
+`FT_Face GetLoadedTextFontFace(uint32_t faceIndex)` — `FaceByIndex(faceIndex)`, which checks the built-in table bindings (§0.2.2) before step 1 or 3 reads a built-in slot:
 
 1. If `faceIndex < 11` and built-in slot `faceIndex` (§0.2.1) has a non-null face: return it.
 2. If `faceIndex ≥ 11`: under the read lock, return the face of the first registry entry with `index == faceIndex`, `active` set and a non-null face.
 3. Otherwise return the face of built-in slot 2; if that is null, the face of slot 0 (which may be null).
 
-`FaceForKey(fontKey)`: `ts = game.fn.text_system()`; if `ts` or `game.field.text_system.font_map` of `ts` is null, return the step-3 fallback; else return `FaceByIndex(game.fn.font_map_resolve_face(fontMap, fontKey, game.fn.current_language()))`.
+`FaceForKey(fontKey)`: `ts = game.fn.text_system()`; if `ts` is null, return the step-3 fallback; else check the font-map field binding (§0.2.2) and read `fontMap = game.field.text_system.font_map` of `ts`; if `fontMap` is null, return the step-3 fallback; else check the font map bindings (§0.2.2) and return `FaceByIndex(game.fn.font_map_resolve_face(fontMap, fontKey, game.fn.current_language()))`.
 
 ### 4.4 `GetHDTextFontMetrics` (1008)
 
 `void GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize, int32_t* out, void* a4)`.
 
 1. If `out` is null: return.
-2. Zero `out[0..3]`.
+2. Zero `out[0..3]`; return if a text system or metrics binding of §0.2.2 is unbound. With `game.fn.ft_set_pixel_sizes` unbound, `out` stays zeroed.
 3. `face = FaceForKey(fontKey)`; if null, return.
 4. `px = trunc(float(pointSize) * 100 / 72 + 0.5)`, computed in single precision. `game.fn.ft_set_pixel_sizes(face, px, px)`.
 5. `size = game.field.ft_face.size` of `face`; if null, return.
@@ -263,7 +275,7 @@ The game hands out placeholder textures (`*game.var.invalid_texture_primary`, `*
 
 ### 7.2 `FindOrLoadTextureForNullSafeCaller` (1136), `FindOrLoadMeshTextureForNullSafeCaller` (1137), `LoadPopcornTextureWithoutInvalidOutput` (1139)
 
-`r = orig(a1, out, a3, a4)` (forward). Then `ClearInvalid(out)`. Return `r`.
+1136 and 1139: `r = orig(a1, out, a3, a4)` (forward). 1137: `r = orig(cache, out, arrayName, memberNames, count, state, flag)` (forward, all seven; the original reads the stack arguments, and dropping them hands it a garbage count). Then `ClearInvalid(out)`. Return `r`.
 
 ### 7.3 `LoadVfxTextureWithoutInvalidSlot` (1138)
 
@@ -290,9 +302,10 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 
 `void UpdateWidget(Widget* w)` — replaces the game's base widget update.
 
-1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; `core.session.ui_frame_restore()`; `core.notify.ui_frame()`.
+1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; the 216 re-apply `ol_cr_session_ui_frame_restore()` (group 15); `core.notify.ui_frame()`.
 2. Otherwise: if `core.net.ui_pump_requested()`, call `core.net.ui_pump()`. Then, if `w` is null, return.
-3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry).
+3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry). A child's update can add, remove or reorder children, so the walk goes over the children present when it started, each at most once, and skips any that have since been removed. A child added during the walk is first updated on the next one.
+4. After the children update, if the vtable pointer of `w` equals `game.var.main_menu_panel_vtable`, run the main-menu tick `ol_cr_frontend_tick(w)` (group 09).
 
 ### 8.4 `DrawPanelManagerWithReloadScreen` (1168)
 
@@ -320,7 +333,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 | `game.fn` (ImGui) | `imgui_atlas_add_font`, `imgui_begin`, `imgui_end`, `imgui_text`, `imgui_button`, `imgui_same_line`, `imgui_separator`, `imgui_collapsing_header` |
 | `game.fn` (FreeType) | `ft_new_memory_face`, `ft_done_face`, `ft_set_pixel_sizes`, `ft_get_char_index` |
 | `game.fn` (other) | `console_execute`, `texture_release`, `game_alloc`, `game_free`, `file_open`, `file_size`, `file_read`, `file_close`, `text_system`, `current_language`, `font_map_resolve_face`, `reflection_enum_add_value`, `panel_find_child`, `panel_create_child`, `panel_screen_rect`, `draw_filled_rect`, `widget_update`, `widget_draw`, `widget_type_chain` |
-| `game.var` | `debug_disabled`, `overlay_room_bounds` (optional), `overlay_collision` (optional), `overlay_logical_rooms` (optional), `overlay_environment_details` (optional), `overlay_pathing_details` (optional), `invalid_texture_primary` (optional), `invalid_texture_secondary` (optional), `ft_library`, `builtin_font_table`, `builtin_font_paths`, `panel_manager` |
+| `game.var` | `debug_disabled`, `main_menu_panel_vtable`, `overlay_room_bounds` (optional), `overlay_collision` (optional), `overlay_logical_rooms` (optional), `overlay_environment_details` (optional), `overlay_pathing_details` (optional), `invalid_texture_primary` (optional), `invalid_texture_secondary` (optional), `ft_library`, `builtin_font_table`, `builtin_font_paths`, `panel_manager` |
 | `game.field` | `debug_panel_host.desecrated_zones_open`; `font_slot.face`, `font_slot.size`; `text_system.font_map`; `ft_face.size`; `ft_size.ascender`, `ft_size.descender`, `ft_size.height`, `ft_size.max_advance`; `widget.active`, `widget.visible`, `widget.name`, `widget.parent`, `widget.children`, `widget.children_count`; `type_node.name`, `type_node.next` |
 | `game.const` | `font_slot_stride` (byte distance between built-in font slots, §0.2.1) |
 
@@ -389,4 +402,10 @@ All inputs are synthetic. Font vectors use a generated two-glyph test font; no g
 | V57 | 1168 | phase active; visible child `X` with `Modal` in its type chain | call | orig only |
 | V58 | 1168 | phase Idle; hold set; LoadScreenPanel absent | call | orig; hold cleared |
 | V59 | 1168 | phase Idle; hold set; LoadScreenPanel visible | call | orig; hold kept |
+| V61 | 1008 | font map resolves key 2 to slot 5; size metrics asc 51×64+10, desc −13×64, height 62×64, adv 70×64 | `(2, 32, out)` | `ft_set_pixel_sizes(face, 44, 44)`; `out = {51, −13, 62, 70}`; no error |
+| V62 | 1010 | only `core.log.error` bound | `(0)` | null; error `GetLoadedTextFontFace: game.var.builtin_font_table is unbound` |
+| V63 | 1008 / 1009 | text system, font map and built-in table bound; FreeType bindings unbound | 1008 `(2, 32, out)`; 1009 `(65, 2)` and `(marker, 2)` | `out` zeroed, error names `game.fn.ft_set_pixel_sizes`; 1009 false with error naming `game.fn.ft_get_char_index`, true for the marker; two errors in all |
+| V64 | 1010 / 1008 / 1009 | custom font registered at index 11; font map resolves key 2 to 11; built-in table unbound; size metrics asc 20×64, desc −4×64, height 24×64, adv 18×64 | 1010 `(11)` and `(12)`; 1008 `(2, 32, out)`; 1009 `(65, 2)` | 1010 `(11)` returns the custom face; `out = {20, −4, 24, 18}`; 1009 true; 1010 `(12)` null with error naming `game.var.builtin_font_table`; one error in all |
+| V65 | 1008 | font map functions unbound; slot 2 face with asc 10×64, desc −2×64, height 12×64, adv 9×64 | `(2, 32, out)` with a null font map, then with a non-null font map | first `out = {10, −2, 12, 9}`, no error; then `out` zeroed with error naming `game.fn.font_map_resolve_face` |
+| V66 | 1010 | record mode on; only `core.log.error` bound | `(0)` | null; record file has an `unbound` row for 1010 with detail `game.var.builtin_font_table` |
 | V60 | 1010 / 1007 | built-in slots inline at a synthetic stride; slot 7 face F7, 32-bit size 1234 followed by non-zero bytes; font logging on | `(7)`; reload | F7; log `built-in [7] Iris loaded from <p> (1234 bytes, face=F7)`; slot 6 logs `not loaded from <null> (0 bytes` |

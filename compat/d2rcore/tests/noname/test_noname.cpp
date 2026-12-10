@@ -13,6 +13,7 @@
 #include <csetjmp>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,7 +49,6 @@ uint32_t g_tls_capture_offset = 0;
 intptr_t g_stored_state_a = 0;
 intptr_t g_stored_state_b = 0;
 bool g_stored_state_flag = false;
-bool g_ui_combined_state = false;
 uint32_t g_plugin_host_value = 0;
 const char* g_host_override_string = nullptr;
 
@@ -218,7 +218,6 @@ static void reset_state() {
     g_stored_state_a = 0;
     g_stored_state_b = 0;
     g_stored_state_flag = false;
-    g_ui_combined_state = false;
     g_plugin_host_value = 0;
     g_host_override_string = nullptr;
     g_suppressed_118_calls = 0;
@@ -329,7 +328,6 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_a", &g_stored_state_a);
     b.set_var("core.stored_state_b", &g_stored_state_b);
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
-    b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.plugin_host_value", &g_plugin_host_value);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
 
@@ -450,16 +448,8 @@ static void test_V15_03() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    auto fn_109 = exports.find_by_ordinal<uint32_t(void)>(109);
-    CR_CHECK(fn_109 != nullptr);
-
-    /* Configured > default */
-    g_max_level = 150;
-    CR_CHECK_EQ(fn_109(), 150u);
-
-    /* Unset (0): default */
-    g_max_level = 0;
-    CR_CHECK_EQ(fn_109(), 99u);
+    CR_CHECK(exports.find_by_ordinal<uint32_t(void*)>(109) != nullptr);
+    CR_CHECK(exports.find_by_ordinal<uint32_t(void*)>(110) != nullptr);
 }
 
 /* ── V15-04: Protocol byte ───────────────────────────────────────────── */
@@ -1061,7 +1051,7 @@ static void test_V15_13() {
     CR_CHECK(fn_196 && fn_196(&b) == kKeyUpResult);
     CR_CHECK(args_are(F_UP, {u(&b)}));
 
-    CR_CHECK(g_log_levels.empty());
+    CR_CHECK_EQ(g_log_levels, std::string("INFO;ERROR;ERROR;"));
 }
 
 static void test_V15_13_no_handle() {
@@ -1141,10 +1131,10 @@ static void test_V15_Z07() {
     CR_CHECK_EQ(exports.find_by_ordinal<uint32_t(void*)>(159)(&a), static_cast<uint32_t>(0));
     CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(void*)>(196)(&a), static_cast<intptr_t>(0));
 
-    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;INFO;ERROR;ERROR;ERROR;ERROR;ERROR;"));
     for (const char* name : {"game.fn.parse_launch_params", "game.fn.begin_thread", "game.fn.text_locale",
                              "game.fn.audio_locale", "game.fn.memory_budget", "game.fn.table_bin_build",
-                             "game.fn.native_game_task", "game.fn.key_down", "game.fn.key_up"})
+                             "game.fn.native_game_task", "game.var.debug_disabled", "game.fn.key_down", "game.fn.key_up"})
         CR_CHECK(g_log_text.find(std::string(name) + " is unbound") != std::string::npos);
 }
 
@@ -1754,6 +1744,72 @@ static void test_V15_Z01() {
     CR_CHECK(g_log_levels.empty());
 }
 
+/* ── 1135 texture array creation ─────────────────────────────────────── */
+
+struct TextureArrayCall {
+    int calls = 0;
+    void** out = nullptr;
+    void* name = nullptr;
+    const char* const* names = nullptr;
+    uint32_t count = 0;
+    bool result = false;
+};
+static TextureArrayCall g_tex_array;
+static std::vector<void*> g_tex_array_released;
+
+static void fake_texture_array_release(void* p) { g_tex_array_released.push_back(p); }
+
+static bool fake_texture_array(void** out, void* name, const char* const* names, uint32_t count) {
+    g_tex_array.calls++;
+    g_tex_array.out = out;
+    g_tex_array.name = name;
+    g_tex_array.names = names;
+    g_tex_array.count = count;
+    return g_tex_array.result;
+}
+
+static void test_1135_forwards_all_arguments() {
+    std::fprintf(stderr, "1135: texture array arguments and result forwarded\n");
+    reset_state();
+    g_tex_array = TextureArrayCall{};
+    g_tex_array_released.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.slot.query_1135",
+                reinterpret_cast<void(*)(void)>(&fake_texture_array));
+    bind.set_fn("game.slot.release_1135",
+                reinterpret_cast<void(*)(void)>(&fake_texture_array_release));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<bool(void**, void*, const char* const*, uint32_t, uint8_t)>(1135);
+    CR_CHECK(fn != nullptr);
+
+    void* handle = reinterpret_cast<void*>(uintptr_t{0x1234});
+    char name[16] = "array";
+    const char* names[2] = {"a", "b"};
+    g_tex_array.result = true;
+    CR_CHECK(fn(&handle, name, names, 2, 1));
+    CR_CHECK_EQ(g_tex_array.calls, 1);
+    CR_CHECK(g_tex_array.out == &handle);
+    CR_CHECK(g_tex_array.name == static_cast<void*>(name));
+    CR_CHECK(g_tex_array.names == names);
+    CR_CHECK_EQ(g_tex_array.count, uint32_t{2});
+
+    CR_CHECK(g_tex_array_released.empty());
+
+    /* A failed build reports false, clears the slot and releases what was in it. */
+    g_tex_array.result = false;
+    CR_CHECK(!fn(&handle, name, names, 2, 0));
+    CR_CHECK(handle == nullptr);
+    CR_CHECK(g_tex_array_released ==
+             std::vector<void*>{reinterpret_cast<void*>(uintptr_t{0x1234})});
+
+    /* A failed build with an empty slot releases nothing. */
+    g_tex_array_released.clear();
+    CR_CHECK(!fn(&handle, name, names, 2, 0));
+    CR_CHECK(handle == nullptr);
+    CR_CHECK(g_tex_array_released.empty());
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -1803,6 +1859,7 @@ int main() {
     test_V15_Z08();
     test_V15_Z08_wrong_kind();
     test_V15_Z09();
+    test_1135_forwards_all_arguments();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

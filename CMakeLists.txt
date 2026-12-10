@@ -77,6 +77,7 @@ if(OPENLOADER_BUILD_CR_COMPAT)
   openloader_add_subdir_if_exists("compat/d2rcore")
   # ol_mapper_core and ol_mapper_tests build everywhere; ol_mapper_launch only on Windows.
   openloader_add_subdir_if_exists("compat/mapper")
+  openloader_add_subdir_if_exists("compat/parity")
 endif()
 
 if(OPENLOADER_WINDOWS_TARGETS)
@@ -145,4 +146,5 @@ endif()
 if(OPENLOADER_BUILD_TESTS)
   openloader_add_subdir_if_exists("tests/contract")
   openloader_add_subdir_if_exists("tests/integration")
+  openloader_add_subdir_if_exists("tests/oracle")
 endif()

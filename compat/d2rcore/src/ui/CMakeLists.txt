@@ -8,7 +8,7 @@ target_include_directories(ol_cr_ui PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-target_link_libraries(ol_cr_ui PUBLIC ol_cr_seam)
+target_link_libraries(ol_cr_ui PUBLIC ol_cr_seam ol_cr_frontend ol_cr_noname)
 
 target_compile_features(ol_cr_ui PUBLIC cxx_std_20)
 

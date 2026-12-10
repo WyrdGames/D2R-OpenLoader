@@ -1,10 +1,12 @@
 /*
- * test_ui.cpp — 59 synthetic test vectors for Group 11 (UI) compat exports.
+ * test_ui.cpp — 65 synthetic test vectors for Group 11 (UI) compat exports.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
 #include "ui_exports.h"
 #include "ui_internal.hpp"
+
+#include "openloader/compat/d2rcore_record.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -92,7 +94,6 @@ struct MockState {
     int set_ui_thread_calls = 0;
     int drain_calls = 0;
     int lifecycle_calls = 0;
-    int session_restore_calls = 0;
     int notify_calls = 0;
     bool hold_cleared = false;
     int imgui_begin_result = 1;
@@ -106,6 +107,12 @@ struct MockState {
 
     void *orig_tex_write = nullptr;
     uint64_t orig_tex_ret = 0;
+    void *orig_tex_a1 = nullptr;
+    void *orig_tex_a3 = nullptr;
+    void *orig_tex_a4 = nullptr;
+    uint32_t orig_tex_count = 0;
+    uint32_t orig_tex_state = 0;
+    uint8_t orig_tex_flag = 0;
 
     bool resource_read_ok = false;
     const uint8_t *resource_bytes = nullptr;
@@ -172,7 +179,6 @@ static bool m_ui_pump_requested() { return g_m.ui_pump_requested; }
 static void m_set_ui_thread(uint32_t) { g_m.set_ui_thread_calls++; }
 static void m_drain_ui_queue() { g_m.drain_calls++; }
 static void m_lifecycle_ui_frame() { g_m.lifecycle_calls++; }
-static void m_session_ui_frame_restore() { g_m.session_restore_calls++; }
 static void m_notify_ui_frame() { g_m.notify_calls++; }
 static void m_overlay_render() { g_m.overlay_render_calls++; }
 
@@ -215,6 +221,19 @@ static void m_orig_pm(void *) { g_m.orig_calls++; }
 
 static uint64_t m_orig_tex4(void *, void **out, void *, void *) {
     if (out && g_m.orig_tex_write) *out = g_m.orig_tex_write;
+    g_m.orig_calls++;
+    return g_m.orig_tex_ret;
+}
+
+static uint64_t m_orig_tex7(void *a1, void **out, void *a3, void *a4,
+                            uint32_t count, uint32_t state, uint8_t flag) {
+    g_m.orig_tex_a1 = a1;
+    g_m.orig_tex_a3 = a3;
+    g_m.orig_tex_a4 = a4;
+    if (out && g_m.orig_tex_write) *out = g_m.orig_tex_write;
+    g_m.orig_tex_count = count;
+    g_m.orig_tex_state = state;
+    g_m.orig_tex_flag = flag;
     g_m.orig_calls++;
     return g_m.orig_tex_ret;
 }
@@ -363,7 +382,6 @@ static void setup_once() {
     SF("core.thread.set_ui_thread", &m_set_ui_thread);
     SF("core.thread.drain_ui_queue", &m_drain_ui_queue);
     SF("core.lifecycle.ui_frame", &m_lifecycle_ui_frame);
-    SF("core.session.ui_frame_restore", &m_session_ui_frame_restore);
     SF("core.notify.ui_frame", &m_notify_ui_frame);
     SF("core.overlay.render_plugin_frame", &m_overlay_render);
     SF("core.herald.copy_snapshot", &m_herald_copy);
@@ -377,7 +395,7 @@ static void setup_once() {
     SF("game.fn.orig_ReloadTextRenderResourcesAndFonts", &m_orig_void);
     SF("game.fn.orig_DrawDesecratedZonesDebugPanel", &m_orig_host);
     SF("game.fn.orig_FindOrLoadTextureForNullSafeCaller", &m_orig_tex4);
-    SF("game.fn.orig_FindOrLoadMeshTextureForNullSafeCaller", &m_orig_tex4);
+    SF("game.fn.orig_FindOrLoadMeshTextureForNullSafeCaller", &m_orig_tex7);
     SF("game.fn.orig_LoadVfxTextureWithoutInvalidSlot", &m_orig_vfx);
     SF("game.fn.orig_LoadPopcornTextureWithoutInvalidOutput", &m_orig_tex4);
     SF("game.fn.orig_AddDefaultImGuiFontWithUnicode", &m_orig_add_font);
@@ -598,10 +616,16 @@ static void test_V11() {
     g_m.invalid_tex_b = &pb;
     g_m.orig_tex_write = &pb;
     void *out_val = nullptr;
-    auto fn =
-        g_exports.find_by_ordinal<uint64_t(void *, void **, void *, void *)>(
-            1137);
-    fn(nullptr, &out_val, nullptr, nullptr);
+    auto fn = g_exports.find_by_ordinal<uint64_t(
+        void *, void **, void *, void *, uint32_t, uint32_t, uint8_t)>(1137);
+    int cache = 0, array_name = 0, member_names = 0;
+    fn(&cache, &out_val, &array_name, &member_names, 7, 5, 1);
+    CR_CHECK_EQ(g_m.orig_tex_a1, static_cast<void *>(&cache));
+    CR_CHECK_EQ(g_m.orig_tex_a3, static_cast<void *>(&array_name));
+    CR_CHECK_EQ(g_m.orig_tex_a4, static_cast<void *>(&member_names));
+    CR_CHECK_EQ(g_m.orig_tex_count, uint32_t{7});
+    CR_CHECK_EQ(g_m.orig_tex_state, uint32_t{5});
+    CR_CHECK_EQ(g_m.orig_tex_flag, uint8_t{1});
     CR_CHECK_EQ(out_val, nullptr);
     CR_CHECK_EQ(g_m.released_textures.size(), size_t{1});
     CR_CHECK_EQ(g_m.released_textures[0], static_cast<void *>(&pb));
@@ -1248,7 +1272,6 @@ static void test_V52() {
     CR_CHECK_EQ(g_m.set_ui_thread_calls, 1);
     CR_CHECK_EQ(g_m.drain_calls, 1);
     CR_CHECK_EQ(g_m.lifecycle_calls, 1);
-    CR_CHECK_EQ(g_m.session_restore_calls, 1);
     CR_CHECK_EQ(g_m.notify_calls, 1);
     CR_CHECK_EQ(g_m.updated_widgets.size(), size_t{1});
     CR_CHECK_EQ(g_m.updated_widgets[0], static_cast<void *>(&child_a));
@@ -1407,6 +1430,401 @@ static void test_V59() {
     CR_CHECK(!g_m.hold_cleared);
 }
 
+/* ── V61–V63: font exports read only bound game data ────────────────── */
+
+static uint32_t g_px_seen = 0;
+static int m_ft_set_pixel_sizes_rec(void *, uint32_t w, uint32_t) {
+    g_px_seen = w;
+    return 0;
+}
+
+static void test_V61() {
+    g_m.reset();
+    g_px_seen = 0;
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {51 * 64 + 10, -13 * 64, 62 * 64, 70 * 64};
+    g_m.font_slots[5].face = &face;
+    int map = 1;
+    g_m.text_sys.font_map = &map;
+    g_m.resolved_face = 5;
+    g_bindings.set_fn("game.fn.ft_set_pixel_sizes",
+                      reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes_rec));
+    int32_t out[4] = {-1, -1, -1, -1};
+    g_exports.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(
+        2, 32, out, nullptr);
+    g_bindings.set_fn("game.fn.ft_set_pixel_sizes",
+                      reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes));
+    CR_CHECK_EQ(g_px_seen, 44u);
+    CR_CHECK_EQ(out[0], 51);
+    CR_CHECK_EQ(out[1], -13);
+    CR_CHECK_EQ(out[2], 62);
+    CR_CHECK_EQ(out[3], 70);
+    CR_CHECK(g_m.log_error_lines.empty());
+}
+
+static void test_V62() {
+    g_m.reset();
+    int f0 = 0xF0;
+    g_m.font_slots[0].face = &f0;
+    ol::cr::Bindings partial;
+    partial.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    void *face = ex.find_by_ordinal<void *(uint32_t)>(1010)(0);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(face, nullptr);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+}
+
+static void test_V63() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {640, -640, 1280, 640};
+    g_m.font_slots[2].face = &face;
+    g_m.text_sys.font_map = nullptr;
+    ol::cr::Bindings partial;
+    partial.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    partial.set_fn("game.fn.text_system", reinterpret_cast<void (*)(void)>(&m_text_system));
+    partial.set_fn("game.fn.current_language",
+                   reinterpret_cast<void (*)(void)>(&m_current_language));
+    partial.set_fn("game.fn.font_map_resolve_face",
+                   reinterpret_cast<void (*)(void)>(&m_font_map_resolve));
+    partial.set_field("game.field.text_system.font_map",
+                      static_cast<intptr_t>(offsetof(MockTextSystem, font_map)));
+    partial.set_var("game.var.builtin_font_table", g_m.font_slots);
+    partial.set_const("game.const.font_slot_stride",
+                      static_cast<intptr_t>(sizeof(MockFontSlot)));
+    partial.set_field("game.field.font_slot.face",
+                      static_cast<intptr_t>(offsetof(MockFontSlot, face)));
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    int32_t out[4] = {-1, -1, -1, -1};
+    ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(2, 32, out,
+                                                                        nullptr);
+    bool glyph = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        0x41, 2, nullptr, nullptr);
+    bool marker = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        0xE07E, 2, nullptr, nullptr);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(out[0], 0);
+    CR_CHECK_EQ(out[2], 0);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetHDTextFontMetrics: game.fn.ft_set_pixel_sizes is unbound"));
+    CR_CHECK(!glyph);
+    CR_CHECK(marker);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "HasGlyphOrClassicControlMarker: game.fn.ft_get_char_index is unbound"));
+    CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{2});
+}
+
+/* ── V64–V67: guard placement and record mode ───────────────────────── */
+
+static void *m_text_system_null() { return nullptr; }
+
+static void bind_font_exports(ol::cr::Bindings &b, bool builtin_table,
+                              bool font_map_fns, bool font_map_field = true,
+                              void *(*text_system)() = &m_text_system) {
+    b.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    b.set_fn("game.fn.text_system", reinterpret_cast<void (*)(void)>(text_system));
+    if (font_map_field)
+        b.set_field("game.field.text_system.font_map",
+                    static_cast<intptr_t>(offsetof(MockTextSystem, font_map)));
+    b.set_fn("game.fn.ft_set_pixel_sizes",
+             reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes));
+    b.set_fn("game.fn.ft_get_char_index",
+             reinterpret_cast<void (*)(void)>(&m_ft_get_char_index));
+    b.set_field("game.field.ft_face.size",
+                static_cast<intptr_t>(offsetof(MockFTFace, size_ptr)));
+    b.set_field("game.field.ft_size.ascender",
+                static_cast<intptr_t>(offsetof(MockFTSize, ascender)));
+    b.set_field("game.field.ft_size.descender",
+                static_cast<intptr_t>(offsetof(MockFTSize, descender)));
+    b.set_field("game.field.ft_size.height",
+                static_cast<intptr_t>(offsetof(MockFTSize, height)));
+    b.set_field("game.field.ft_size.max_advance",
+                static_cast<intptr_t>(offsetof(MockFTSize, max_advance)));
+    if (font_map_fns) {
+        b.set_fn("game.fn.font_map_resolve_face",
+                 reinterpret_cast<void (*)(void)>(&m_font_map_resolve));
+        b.set_fn("game.fn.current_language",
+                 reinterpret_cast<void (*)(void)>(&m_current_language));
+    }
+    if (builtin_table) {
+        b.set_var("game.var.builtin_font_table", g_m.font_slots);
+        b.set_const("game.const.font_slot_stride",
+                    static_cast<intptr_t>(sizeof(MockFontSlot)));
+        b.set_field("game.field.font_slot.face",
+                    static_cast<intptr_t>(offsetof(MockFontSlot, face)));
+    }
+}
+
+static void set_custom_font(uint32_t index, void *face) {
+    std::unique_lock wl(g_ui_font_registry.mtx);
+    g_ui_font_registry.entries.clear();
+    if (!face) return;
+    FontRegistryEntry e;
+    e.name = "CustomFont";
+    e.index = index;
+    e.active = true;
+    e.face = face;
+    g_ui_font_registry.entries.push_back(std::move(e));
+}
+
+// A loaded custom font resolves without the built-in font table.
+static void test_V64() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {20 * 64, -4 * 64, 24 * 64, 18 * 64};
+    g_m.ft_char_index_result = 7;
+    set_custom_font(11, &face);
+    int map = 1;
+    g_m.text_sys.font_map = &map;
+    g_m.resolved_face = 11;
+    ol::cr::Bindings partial;
+    bind_font_exports(partial, false, true);
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    void *got = ex.find_by_ordinal<void *(uint32_t)>(1010)(11);
+    int32_t out[4] = {-1, -1, -1, -1};
+    ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(2, 32, out,
+                                                                        nullptr);
+    bool glyph = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        'A', 2, nullptr, nullptr);
+    void *fallback = ex.find_by_ordinal<void *(uint32_t)>(1010)(12);
+    g_ui_bindings = g_bindings.get();
+    set_custom_font(0, nullptr);
+    CR_CHECK_EQ(got, static_cast<void *>(&face));
+    CR_CHECK_EQ(out[0], 20);
+    CR_CHECK_EQ(out[1], -4);
+    CR_CHECK_EQ(out[2], 24);
+    CR_CHECK_EQ(out[3], 18);
+    CR_CHECK(glyph);
+    CR_CHECK_EQ(fallback, nullptr);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+    CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{1});
+}
+
+// The slot 2 fallback for a null font map never asks for the language.
+static void test_V65() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {10 * 64, -2 * 64, 12 * 64, 9 * 64};
+    g_m.font_slots[2].face = &face;
+    g_m.text_sys.font_map = nullptr;
+    ol::cr::Bindings partial;
+    bind_font_exports(partial, true, false);
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    auto metrics = ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008);
+    int32_t out[4] = {-1, -1, -1, -1};
+    metrics(2, 32, out, nullptr);
+    CR_CHECK_EQ(out[0], 10);
+    CR_CHECK_EQ(out[1], -2);
+    CR_CHECK_EQ(out[2], 12);
+    CR_CHECK_EQ(out[3], 9);
+    CR_CHECK(g_m.log_error_lines.empty());
+
+    int map = 1;
+    g_m.text_sys.font_map = &map;
+    metrics(2, 32, out, nullptr);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(out[0], 0);
+    CR_CHECK_EQ(out[3], 0);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetHDTextFontMetrics: game.fn.font_map_resolve_face is unbound"));
+    CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{1});
+}
+
+
+// A null text system falls back to slot 2 without the font-map field binding.
+static void test_V67() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {10 * 64, -2 * 64, 12 * 64, 9 * 64};
+    g_m.ft_char_index_result = 5;
+    g_m.font_slots[2].face = &face;
+    ol::cr::Bindings partial;
+    bind_font_exports(partial, true, false, false, &m_text_system_null);
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    int32_t out[4] = {-1, -1, -1, -1};
+    ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(2, 32, out,
+                                                                        nullptr);
+    bool glyph = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        'A', 2, nullptr, nullptr);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(out[0], 10);
+    CR_CHECK_EQ(out[1], -2);
+    CR_CHECK_EQ(out[2], 12);
+    CR_CHECK_EQ(out[3], 9);
+    CR_CHECK(glyph);
+    CR_CHECK(g_m.log_error_lines.empty());
+}
+
+// Record mode lists each unbound font binding with its export ordinal.
+static void test_V66() {
+    g_m.reset();
+    const auto path = std::filesystem::current_path() / "ui_record.tsv";
+    CR_CHECK(ol_cr_record_open(path.string().c_str()));
+    ol::cr::Bindings partial;
+    partial.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    void *face = ex.find_by_ordinal<void *(uint32_t)>(1010)(0);
+    g_ui_bindings = g_bindings.get();
+    ol_cr_record_flush();
+    std::ifstream in(path);
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    in.close();
+    ol_cr_record_close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    CR_CHECK_EQ(face, nullptr);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+    CR_CHECK(text.find("1010\t1\tunbound\t") != std::string::npos);
+    CR_CHECK(text.find("\tgame.var.builtin_font_table\n") != std::string::npos);
+}
+
+// An unchanged 1,000-child walk checks each child once; a single removal re-syncs in O(n).
+static void test_V68() {
+    g_m.reset();
+    constexpr size_t kN = 1000;
+    std::vector<MockWidget> kids(kN);
+    std::vector<void *> ptrs(kN);
+    for (size_t i = 0; i < kN; ++i) {
+        kids[i].active = 1;
+        ptrs[i] = &kids[i];
+    }
+
+    size_t comparisons = 0;
+    size_t cursor = 0;
+    auto eq = [&](void *a, void *b) {
+        ++comparisons;
+        return a == b;
+    };
+    for (void *child : ptrs)
+        CR_CHECK(ol_cr_ui_child_is_live(ptrs.data(), static_cast<int32_t>(kN),
+                                        child, cursor, eq));
+    CR_CHECK_EQ(comparisons, kN);
+
+    std::vector<void *> live = ptrs;
+    comparisons = 0;
+    cursor = 0;
+    for (size_t i = 0; i < kN; ++i) {
+        if (i == 10) live.erase(live.begin() + 10);
+        const bool alive = ol_cr_ui_child_is_live(
+            live.data(), static_cast<int32_t>(live.size()), ptrs[i], cursor,
+            eq);
+        CR_CHECK_EQ(alive, i != 10);
+    }
+    CR_CHECK_EQ(comparisons, 2 * kN - 2);
+
+    MockWidget root{};
+    root.active = 1;
+    root.children = ptrs.data();
+    root.children_count = static_cast<int32_t>(kN);
+    g_m.panel_manager = nullptr;
+    g_exports.find_by_ordinal<void(void *)>(1002)(&root);
+    CR_CHECK(g_m.updated_widgets == ptrs);
+}
+
+struct WalkMutationCtx {
+    MockWidget *root = nullptr;
+    MockWidget *kids = nullptr;
+    MockWidget *added = nullptr;
+    std::vector<void *> live;
+    bool mutate = false;
+
+    void sync() {
+        root->children = live.empty() ? nullptr : live.data();
+        root->children_count = static_cast<int32_t>(live.size());
+    }
+
+    void erase_ptr(void *p) {
+        live.erase(std::remove(live.begin(), live.end(), p), live.end());
+    }
+};
+
+static WalkMutationCtx *g_walk_ctx = nullptr;
+
+static void m_widget_update_mutating(void *w) {
+    g_m.updated_widgets.push_back(w);
+    auto *ctx = g_walk_ctx;
+    if (!ctx || !ctx->mutate) return;
+    if (w == &ctx->kids[0]) {
+        ctx->erase_ptr(&ctx->kids[0]);
+        ctx->live.push_back(&ctx->kids[0]);
+        ctx->live.push_back(ctx->added);
+        ctx->kids[4].active = 0;
+        ctx->sync();
+    } else if (w == &ctx->kids[1]) {
+        ctx->erase_ptr(&ctx->kids[2]);
+        ctx->erase_ptr(&ctx->kids[1]);
+        ctx->sync();
+    } else if (w == &ctx->kids[3]) {
+        ctx->erase_ptr(&ctx->kids[7]);
+        ctx->live.insert(ctx->live.begin(), &ctx->kids[7]);
+        auto it5 = std::find(ctx->live.begin(), ctx->live.end(), &ctx->kids[5]);
+        auto it6 = std::find(ctx->live.begin(), ctx->live.end(), &ctx->kids[6]);
+        if (it5 != ctx->live.end() && it6 != ctx->live.end())
+            std::iter_swap(it5, it6);
+        ctx->sync();
+    } else if (w == &ctx->kids[5]) {
+        ctx->erase_ptr(&ctx->kids[3]);
+        ctx->live.push_back(&ctx->kids[3]);
+        ctx->sync();
+    }
+}
+
+// Reorders, removals, deactivation and additions mid-walk still visit each surviving snapshot child once.
+static void test_V69() {
+    g_m.reset();
+    MockWidget root{};
+    root.active = 1;
+    MockWidget kids[8]{};
+    for (auto &k : kids) k.active = 1;
+    MockWidget added{};
+    added.active = 1;
+
+    WalkMutationCtx ctx;
+    ctx.root = &root;
+    ctx.kids = kids;
+    ctx.added = &added;
+    for (auto &k : kids) ctx.live.push_back(&k);
+    ctx.sync();
+    ctx.mutate = true;
+
+    g_walk_ctx = &ctx;
+    g_m.panel_manager = nullptr;
+    g_bindings.set_fn("game.fn.widget_update",
+                      reinterpret_cast<void (*)(void)>(&m_widget_update_mutating));
+    auto fn = g_exports.find_by_ordinal<void(void *)>(1002);
+    fn(&root);
+    const std::vector<void *> expected_frame1 = {
+        &kids[0], &kids[1], &kids[3], &kids[5], &kids[6], &kids[7]};
+    CR_CHECK(g_m.updated_widgets == expected_frame1);
+
+    g_m.updated_widgets.clear();
+    ctx.mutate = false;
+    fn(&root);
+    g_bindings.set_fn("game.fn.widget_update",
+                      reinterpret_cast<void (*)(void)>(&m_widget_update));
+    g_walk_ctx = nullptr;
+
+    const std::vector<void *> expected_frame2 = {
+        &kids[7], &kids[6], &kids[5], &kids[0], &added, &kids[3]};
+    CR_CHECK(g_m.updated_widgets == expected_frame2);
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1473,6 +1891,15 @@ int main() {
     test_V58();
     test_V59();
     test_V60();
+    test_V61();
+    test_V62();
+    test_V63();
+    test_V64();
+    test_V65();
+    test_V66();
+    test_V67();
+    test_V68();
+    test_V69();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

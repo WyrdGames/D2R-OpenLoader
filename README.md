@@ -132,6 +132,7 @@ ctest --preset msvc-wine -L "WINE|ATTACH|MFAKE" --output-on-failure
 python3 -m unittest discover -s tools/ownership -v
 python3 -m unittest discover -s tools/scrub -v
 python3 -m unittest discover -s tools/scanner -v
+python3 -m unittest discover -s tools/parity -v
 python3 tools/scrub/scrub.py --repo . --history --history-content
 python3 tools/scrub/scrub.py --repo . --img-free --history-content
 ```

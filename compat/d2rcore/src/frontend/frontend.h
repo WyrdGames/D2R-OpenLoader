@@ -1,5 +1,5 @@
 /*
- * frontend.h — Clean-room frontend character-launch exports (Group 09).
+ * frontend.h — Clean-room character-launch exports 1103, 1066 and 1067 (group 09).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -15,48 +15,34 @@ extern "C" {
 
 #define OL_CR_FRONTEND_REF_MAX 64
 
-/* ── Cross-group result types ───────────────────────────────────────── */
+/* Character refresh results; the numbers are the spec's result codes. */
+typedef enum ol_cr_refresh_result {
+    OL_CR_REFRESH_RELOADED                   = 0,
+    OL_CR_REFRESH_ADDED                      = 1,
+    OL_CR_REFRESH_ONLINE                     = 2,
+    OL_CR_REFRESH_INVALID_CHARACTER          = 3,
+    OL_CR_REFRESH_CHARACTER_CHANGED          = 4,
+    OL_CR_REFRESH_DISK_READ_FAILED           = 5,
+    OL_CR_REFRESH_CACHE_FILE_NOT_FOUND       = 6,
+    OL_CR_REFRESH_SAVE_CONTAINER_UNAVAILABLE = 7,
+    OL_CR_REFRESH_RECORD_ADD_FAILED          = 8,
+} ol_cr_refresh_result_t;
 
-typedef struct ol_cr_charenv_resolve_result {
-    uint8_t  ref[OL_CR_FRONTEND_REF_MAX];
-    void*    record;
-    uint8_t  status;
-} ol_cr_charenv_resolve_result_t;
-
-typedef struct ol_cr_charenv_check_result {
-    uint8_t  sidecar_status;
-    uint32_t issues;
-} ol_cr_charenv_check_result_t;
-
-/* ── Launch context (process-wide slots) ────────────────────────────── */
-
-typedef struct ol_cr_frontend_launch_ctx {
-    uint8_t  ref[OL_CR_FRONTEND_REF_MAX];
-    char     name[256];
-    intptr_t tag;
-    uint64_t arg;
-    uint32_t launchArg;
-    uint8_t  route;
-} ol_cr_frontend_launch_ctx_t;
-
-/* ── Public API ─────────────────────────────────────────────────────── */
+/* Bindings the pre-launch re-read and its cancel paths touch, ended by a null name; optional for attach. */
+extern const ol_cr_required_binding_t ol_cr_frontend_launch_required[];
 
 void ol_cr_register_frontend(ol_cr_export_table_t* exports,
                              const ol_cr_bindings_t* bindings);
 
-/* State accessors (testing). */
-const ol_cr_frontend_launch_ctx_t* ol_cr_frontend_get_pending(void);
-const ol_cr_frontend_launch_ctx_t* ol_cr_frontend_get_approved(void);
-const ol_cr_frontend_launch_ctx_t* ol_cr_frontend_get_warning(void);
-const char* ol_cr_frontend_get_remembered_name(void);
-bool ol_cr_frontend_get_difficulty_panel_open(void);
-bool ol_cr_frontend_get_refresh_requested(void);
+/* Main-menu tick; UpdateWidget (1002) runs it for the game's main-menu panel, once per frame. */
+void ol_cr_frontend_tick(void* main_menu);
 
-/* UI message handlers (triggered by game message dispatch). */
-void ol_cr_frontend_on_continue(void);
-void ol_cr_frontend_on_cancel(void);
-
-/* Reset all state (test isolation). */
+/* Test accessors. */
+bool ol_cr_frontend_has_pending(void);
+const char* ol_cr_frontend_pending_name(void);
+const char* ol_cr_frontend_reselect_name(void);
+bool ol_cr_frontend_difficulty_modal_open(void);
+bool ol_cr_frontend_load_failed(void);
 void ol_cr_frontend_reset_state(void);
 
 #ifdef __cplusplus
