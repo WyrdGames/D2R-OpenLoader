@@ -108,7 +108,8 @@ struct FakeTableBank {
 static FakeTableBank* g_tbl = nullptr;
 static FakeLaunchParams g_lp{};
 static const char* g_missing_text_val = nullptr;
-static uint32_t g_default_string_id = 0;
+// The game's default string id is 16 bits; the word after it must not leak into 1203's result.
+static struct { uint16_t id; uint16_t next_word; } g_default_sid{0, 0xBEEF};
 static int32_t g_final_error_reason = 0;
 static int g_controller_kind = 0;
 static int g_language = 0;
@@ -235,11 +236,9 @@ static void* mock_get_item_records(uint32_t) {
     return &s;
 }
 
-// String set mocks
-struct FakeStringSetEntry { const char* key; const char* text; uint32_t id; };
-static std::vector<FakeStringSetEntry> g_string_set;
-static int32_t mock_ss_count(void*) { return static_cast<int32_t>(g_string_set.size()); }
-static void* mock_ss_entry(void*, int32_t i) { return &g_string_set[i]; }
+// String set mocks: the game's key -> string hash, chains of nodes per bucket
+struct FakeStringNode { FakeStringNode* next; FakeStrView key; uint16_t id; uint16_t pad; FakeStrView text; };
+struct FakeStringSet { uint64_t bucket_count; FakeStringNode** buckets; uint64_t count; };
 
 // =====================================================================
 // Binding setup
@@ -278,8 +277,6 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_fn("game.fn.LoadMonPetTable.original",         reinterpret_cast<void(*)(void)>(&mock_noop_u32));
     b.set_fn("game.fn.LoadNamespacedStringTableSet.original", reinterpret_cast<void(*)(void)>(&mock_orig_bool));
     b.set_fn("game.fn.SetNamespacedFieldElementFromString.original", reinterpret_cast<void(*)(void)>(&mock_noop));
-    b.set_fn("game.fn.string_set_count",   reinterpret_cast<void(*)(void)>(&mock_ss_count));
-    b.set_fn("game.fn.string_set_entry",   reinterpret_cast<void(*)(void)>(&mock_ss_entry));
 
     // Table bank fields
     b.set_field("game.field.tables.levels.rows",      offsetof(FakeTableBank, levels_rows));
@@ -382,15 +379,18 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.launch_params.txt_force",     offsetof(FakeLaunchParams, txt_force));
     b.set_field("game.field.launch_params.controller_ui", offsetof(FakeLaunchParams, controller_ui));
     b.set_field("game.field.source.data", 0);
-    b.set_field("game.field.string_set_entry.key",  offsetof(FakeStringSetEntry, key));
-    b.set_field("game.field.string_set_entry.text", offsetof(FakeStringSetEntry, text));
-    b.set_field("game.field.string_set_entry.id",   offsetof(FakeStringSetEntry, id));
+    b.set_field("game.field.string_set.bucket_count", offsetof(FakeStringSet, bucket_count));
+    b.set_field("game.field.string_set.buckets",      offsetof(FakeStringSet, buckets));
+    b.set_field("game.field.string_set_node.next", offsetof(FakeStringNode, next));
+    b.set_field("game.field.string_set_node.key",  offsetof(FakeStringNode, key));
+    b.set_field("game.field.string_set_node.id",   offsetof(FakeStringNode, id));
+    b.set_field("game.field.string_set_node.text", offsetof(FakeStringNode, text));
     b.set_field("game.field.item_records.rows",  offsetof(FakeItemRecordSet, rows));
     b.set_field("game.field.item_records.count", offsetof(FakeItemRecordSet, count));
 
     // Variables
     b.set_var("game.var.missing_text",      &g_missing_text_val);
-    b.set_var("game.var.default_string_id", &g_default_string_id);
+    b.set_var("game.var.default_string_id", &g_default_sid);
     b.set_var("game.var.final_error_reason", &g_final_error_reason);
     b.set_var("game.var.controller_kind",   &g_controller_kind);
     b.set_var("game.var.string_set_main",   nullptr);
@@ -1180,7 +1180,7 @@ static void test_v48_v50() {
     st.by_key["mod:New"] = {"val", 0, false};
     st.id_to_key[1] = "x"; st.id_to_key[2] = "y"; st.id_to_key[3] = "z";
     st.pool_cursor = 1;
-    g_default_string_id = 0;
+    g_default_sid.id = 0;
 
     FakeStrView sv{"mod:New", 7};
     { INTERCEPT_BEGIN()
@@ -1195,7 +1195,7 @@ static void test_v48_v50() {
     FakeStrView sv2{"a:b:c", 5};
     { INTERCEPT_BEGIN()
         uint32_t id = fn(&sv2);
-        CR_CHECK_EQ(id, g_default_string_id);
+        CR_CHECK_EQ(id, (uint32_t)g_default_sid.id);
       INTERCEPT_EXPECT_OK()
     }
 
@@ -1203,7 +1203,7 @@ static void test_v48_v50() {
     FakeStrView sv3{"d2r:Unknown", 11};
     { INTERCEPT_BEGIN()
         uint32_t id = fn(&sv3);
-        CR_CHECK_EQ(id, g_default_string_id);
+        CR_CHECK_EQ(id, (uint32_t)g_default_sid.id);
       INTERCEPT_EXPECT_OK()
     }
     st.by_key.clear(); st.id_to_key.clear(); st.pool_cursor = 1;
@@ -1680,29 +1680,77 @@ static void test_v77_v78() {
       INTERCEPT_EXPECT_OK()
     }
 
-    // V78: original true; alt set has Foo/7/"Bar"
-    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
-        "game.fn.LoadNamespacedStringTableSet.original",
+    // V78: original true; the alt set's chains hold Foo/7/"Bar", Hireling1/4000 and Hireling2/4001.
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.LoadNamespacedStringTableSet.original",
         reinterpret_cast<void(*)(void)>(+[](uint8_t) -> bool { return true; }));
-    g_string_set = {{"Foo", "Bar", 7}};
-    FakeStringSetEntry* ss_ptr = g_string_set.data();
-    ol_cr_bindings_set_var(const_cast<ol_cr_bindings_t*>(g_bind),
-        "game.var.string_set_alt", ss_ptr);
+    static const char keybuf[] = "FooXHireling1Hireling2";
+    FakeStringNode h2{nullptr, {keybuf + 13, 9}, 4001, 0xBEEF, {"Merc B", 6}};
+    FakeStringNode foo{&h2, {keybuf, 3}, 7, 0xBEEF, {"BarZ", 3}};
+    FakeStringNode h1{nullptr, {keybuf + 4, 9}, 4000, 0xBEEF, {"Merc A", 6}};
+    FakeStringNode* buckets[3] = {&foo, nullptr, &h1};
+    FakeStringSet set{3, buckets, 3};
+    ol_cr_bindings_set_var(bind, "game.var.string_set_alt", &set);
 
     { INTERCEPT_BEGIN()
         uint32_t r = fn(1);
         CR_CHECK(r != 0);
         auto& st = get_store(0);
+        CR_CHECK_EQ(st.by_key.size(), (size_t)3);
         auto it = st.by_key.find("d2r:Foo");
         CR_CHECK(it != st.by_key.end());
         CR_CHECK(it->second.text == "Bar");
         CR_CHECK_EQ(it->second.id, (uint32_t)7);
+        CR_CHECK(st.by_key.count("d2r:Hireling2"));
+        CR_CHECK(st.by_key["d2r:Hireling2"].text == "Merc B");
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // 1203 answers with the game's own ids, so a row's two name keys keep the game's order.
+    auto get_id = get_exp<uint32_t(const void*)>(1203);
+    FakeStrView first{"Hireling1", 9}, last{"Hireling2", 9};
+    { INTERCEPT_BEGIN()
+        uint32_t id1 = get_id(&first);
+        uint32_t id2 = get_id(&last);
+        CR_CHECK_EQ(id1, (uint32_t)4000);
+        CR_CHECK_EQ(id2, (uint32_t)4001);
+        CR_CHECK(id1 != 0 && id2 > id1);
       INTERCEPT_EXPECT_OK()
     }
     get_store(0).by_key.clear();
     get_store(0).id_to_key.clear();
     get_store(0).id_text_cache.clear();
-    g_string_set.clear();
+
+    // V94: a layout field is unbound: nothing is imported and the missing binding is logged.
+    ol_cr_bindings_set_const(bind, "game.field.string_set_node.id", 0);
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        uint32_t r = fn(1);
+        CR_CHECK(r != 0);
+        CR_CHECK(get_store(0).by_key.empty());
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", "game.field.string_set_node.id is not bound"));
+
+    // V94b, set 0: the import is skipped but step 3 still rebuilds the store.
+    static int v94_rebuilds;
+    v94_rebuilds = 0;
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
+    g_tcs.RebuildStringStore = []() -> uint32_t { ++v94_rebuilds; return 5; };
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        uint32_t r = fn(0);
+        CR_CHECK_EQ(r, (uint32_t)5);
+        CR_CHECK_EQ(v94_rebuilds, 1);
+        CR_CHECK(get_store(0).by_key.empty());
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", "Game string set 0 is not imported"));
+    g_tcs.RebuildStringStore = nullptr;
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", nullptr);
+
+    ol_cr_bindings_set_field(bind, "game.field.string_set_node.id", offsetof(FakeStringNode, id));
+    ol_cr_bindings_set_var(bind, "game.var.string_set_alt", nullptr);
 }
 
 static void test_v79_v80() {

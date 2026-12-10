@@ -31,6 +31,39 @@ missing is `SKIPPED`. `OL_EVENT_ALL_LOADED` fires once after the last load retur
 `OL_EVENT_READY` fires at the first frame after that. Unload runs in reverse order. Lease holders unload
 before the services they hold.
 
+### What OpenLoaderCore serves today
+
+OpenLoaderCore loads Open API plugins from the same plugin folder as ABI 2..5 plugins. A DLL without the
+PluginSDK manifest resource whose export table names `ol_plugin_query` is an Open API plugin. The core
+reads the export table from a resource-only mapping, so no plugin code runs until the core calls
+`ol_plugin_query`. It refuses the plugin, with one warning line naming the reason and the file, when:
+
+- the query returns NULL, faults, or returns a manifest smaller than `OL_PLUGIN_MANIFEST_V1_SIZE`;
+- the id breaks the id rule or is reserved (`d2rloader`, `d2rloader.*`);
+- the API major differs, or the minor is newer than the core's;
+- the dependency array is malformed: missing, an entry stride under `OL_DEPENDENCY_V1_SIZE` or over 256 bytes,
+  more than 32 entries, or an entry with an unknown kind or a bad id;
+- `ol_plugin_load` is missing.
+
+A plugin whose `requiredCaps` the session lacks is `SKIPPED`. A load that returns an error or faults is
+reported with its code. The core then removes what the plugin registered and does not call `ol_plugin_unload`.
+
+| Part of the core table | State in OpenLoaderCore |
+|---|---|
+| `log` | Served. Lines go to the plugin's own log. |
+| `getPath` | Served. `DATA_DIR` is `<plugin folder>/<id>`. `CONFIG_FILE` is `NOT_FOUND` and `GAME_DIR` is `UNAVAILABLE`. |
+| `queryService` | Answers `OL_SERVICE_CORE` only. Every other id is `UNSUPPORTED` for now. |
+| events, named events, service leases | Served. `OL_EVENT_ALL_LOADED` fires once per session, after the first load round. A callback that faults loses its subscription and is logged. |
+| `enumPlugins`, `findPlugin` | Served for Open API plugins that loaded. After teardown they stay listed as `UNLOADED`. |
+| console commands | Kept among Open API plugins (`runCommand`). They are not on the game console yet. |
+| configuration, workers, `postTask`, `vfsRead` | Not served yet (`UNSUPPORTED`). |
+| capabilities, phase | Capabilities are 0, and the phase stays `OL_PHASE_ATTACH`. |
+
+`REQUIRES` dependencies order a plugin-folder load (`LoadPluginDirectory`). The startup scope paths
+(`LoadStartupPlugins` over the mod and global plugin folders) ignore `REQUIRES`: they load in discovery
+or load-order sequence, and a plugin whose required plugin is missing still loads. `AFTER`, `BEFORE`,
+`priority` and a REQUIRES `minVersion` are not used yet.
+
 ## ABI stability: additive only
 
 - **`structSize` first.** Input structs must be at least `OL_*_V1_SIZE`, and the callee ignores fields

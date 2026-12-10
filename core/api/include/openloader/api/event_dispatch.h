@@ -28,6 +28,14 @@ public:
 	ol_result RegisterEvent(ol_plugin self, const char* name, uint32_t* outEventId);
 	ol_result EmitEvent(ol_plugin self, uint32_t eventId, const void* data, uint32_t size);
 
+	// Runs one subscriber callback and returns false when it faulted. Without a guard the
+	// callback is called directly.
+	using CallbackGuard = bool (*)(ol_event_fn callback, const ol_event* event, void* userData) noexcept;
+	// Told about each faulted callback, on the firing thread, after its subscription is dropped.
+	using FaultFn = std::function<void(ol_plugin owner, uint32_t eventId)>;
+	// Call before any event fires; Fire reads both without the lock.
+	void SetCallbackGuard(CallbackGuard guard, FaultFn onFault);
+
 	void Fire(const ol_event* event);
 	void FireAllLoaded(uint32_t loadedCount, uint32_t notLoadedCount);
 	void FireReady();
@@ -70,6 +78,8 @@ private:
 	uint64_t nextHandle_ = 1;
 	uint32_t nextCustomId_ = OL_EVENT_CUSTOM_FIRST;
 	std::atomic<uint64_t> sequence_ {1};
+	CallbackGuard guard_ = nullptr;
+	FaultFn onFault_;
 };
 
 } // namespace openloader::api
