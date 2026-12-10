@@ -5,6 +5,10 @@
  */
 #include "cr_harness.hpp"
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -54,6 +58,9 @@ struct NameIndexFixture {
     }
 };
 struct FakeRowSpan { void* first; int64_t count; };
+// The holder points at the cube rows vector; the pad keeps the pointer off offset 0.
+struct FakeCubeRowsHolder { void* vtable; void* rows; };
+struct FakeSource { void* handle; };
 struct FakeVec {
     void* data; int64_t count; int64_t capacity;
 };
@@ -89,11 +96,11 @@ struct FakeTableBank {
     void* item_type_rels;     int64_t item_type_rels_wc;
     void* gems_rows;          int32_t gems_count;
     void* items_rows;         int32_t items_count;
-    int32_t weapons_begin;    int32_t armor_begin;    int32_t misc_begin;
+    void* weapons_begin;      void* armor_begin;      void* misc_begin;
     void* affixes_rows;       int32_t affixes_count;
-    int32_t prefix_begin;     int32_t suffix_begin;   int32_t automagic_begin;
+    void* prefix_begin;       void* suffix_begin;     void* automagic_begin;
     void* rnames_rows;        int32_t rnames_count;
-    int32_t range0_begin;     int32_t range1_begin;
+    void* range0_begin;       void* range1_begin;
     void* monpet_rows;        int32_t monpet_count;
     FakeVec monpet_code;
 };
@@ -129,6 +136,7 @@ static void* g_orig_text_arg = nullptr;
 static bool g_cube_parse_called = false;
 static int32_t g_cube_parse_line = 0;
 static uint32_t g_cube_parse_idx = 0;
+static void* g_cube_parse_slot = nullptr;
 
 // ── Mock functions ──────────────────────────────────────────
 static void* mock_get_tables(uint32_t) { return g_tbl; }
@@ -137,8 +145,10 @@ static void mock_noop_u32(uint32_t) {}
 static void mock_noop() {}
 
 
+static bool g_alloc_fails = false;
 static void* mock_alloc(size_t sz, size_t align) {
     if (align == 0 || (align & (align - 1)) != 0 || align > OL_CR_MEM_ALIGN_MAX) std::abort();
+    if (g_alloc_fails) return nullptr;
     return std::calloc(1, sz);
 }
 static void mock_free(void* p) { std::free(p); }
@@ -180,20 +190,16 @@ static void mock_apply_affix(int, int, void*, int32_t row, int, int) {
 
 static void* mock_get_lp() { return &g_lp; }
 
-static void mock_cube_parse_input(void*, void*, const char*, int32_t l, uint32_t i) {
+static void mock_cube_parse_input(void*, void* slot, const char*, int32_t l, uint32_t i) {
     g_cube_parse_called = true;
+    g_cube_parse_slot = slot;
     g_cube_parse_line = l;
     g_cube_parse_idx = i;
 }
-static void mock_cube_parse_output(void*, void*, const char*, int32_t l) {
+static void mock_cube_parse_output(void*, void* slot, const char*, int32_t l) {
     g_cube_parse_called = true;
+    g_cube_parse_slot = slot;
     g_cube_parse_line = l;
-}
-static void* mock_cube_row_input(void* row, uint32_t i) {
-    return static_cast<char*>(row) + i * 4;
-}
-static void* mock_cube_row_output(void* row, uint32_t i) {
-    return static_cast<char*>(row) + 100 + i * 4;
 }
 
 static bool mock_orig_bool(uint8_t) {
@@ -208,7 +214,8 @@ static void mock_create_orig(void* text) {
 
 static void mock_orig_void(bool) { g_orig_called = true; }
 
-static int mock_source_row_count(void*) { return 10; }
+static void* g_row_count_arg = nullptr;
+static int mock_source_row_count(void* h) { g_row_count_arg = h; return 7; }
 
 static void mock_vector_reserve(void* v, int64_t n) {
     auto dd = bfld("game.field.vector.data");
@@ -260,8 +267,6 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_fn("game.fn.vector_reserve",     reinterpret_cast<void(*)(void)>(&mock_vector_reserve));
     b.set_fn("game.fn.cube_parse_input",   reinterpret_cast<void(*)(void)>(&mock_cube_parse_input));
     b.set_fn("game.fn.cube_parse_output",  reinterpret_cast<void(*)(void)>(&mock_cube_parse_output));
-    b.set_fn("game.fn.cube_row_input",     reinterpret_cast<void(*)(void)>(&mock_cube_row_input));
-    b.set_fn("game.fn.cube_row_output",    reinterpret_cast<void(*)(void)>(&mock_cube_row_output));
     b.set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&mock_get_lp));
     b.set_fn("game.fn.unload_data_tables", reinterpret_cast<void(*)(void)>(&mock_noop_u32));
     b.set_fn("core.fn.log",                reinterpret_cast<void(*)(void)>(&mock_log));
@@ -356,7 +361,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.tc_entry.link",  offsetof(FakeTcEntry, link));
 
     // Misc fields
-    b.set_field("game.field.cube_rows_holder.rows", 0);
+    b.set_field("game.field.cube_rows_holder.rows", offsetof(FakeCubeRowsHolder, rows));
     b.set_field("game.field.row_span.first",  offsetof(FakeRowSpan, first));
     b.set_field("game.field.row_span.count",  offsetof(FakeRowSpan, count));
     b.set_field("game.field.name_index.buckets",      offsetof(FakeNameIndex, buckets));
@@ -372,7 +377,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.launch_params.txt_mode",      offsetof(FakeLaunchParams, txt_mode));
     b.set_field("game.field.launch_params.txt_force",     offsetof(FakeLaunchParams, txt_force));
     b.set_field("game.field.launch_params.controller_ui", offsetof(FakeLaunchParams, controller_ui));
-    b.set_field("game.field.source.data", 0);
+    b.set_field("game.field.source.data", offsetof(FakeSource, handle));
     b.set_field("game.field.string_set.bucket_count", offsetof(FakeStringSet, bucket_count));
     b.set_field("game.field.string_set.buckets",      offsetof(FakeStringSet, buckets));
     b.set_field("game.field.string_set_node.next", offsetof(FakeStringNode, next));
@@ -404,6 +409,8 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.excel_field_string", 42);
     b.set_const("game.const.excel_field_stride", static_cast<intptr_t>(sizeof(FakeExcelField)));
     b.set_const("game.const.cube_input_slots", 7);
+    b.set_field("game.field.cube_row.input", 20);
+    b.set_const("game.const.cube_input_stride", 10);
     b.set_const("game.const.cube_output_slots", 3);
     b.set_const("game.const.string_id_max", 100);
     b.set_const("game.const.rare_only_qualities", 7);
@@ -427,22 +434,16 @@ static void setup_bindings(ol::cr::Bindings& b) {
 #define INTERCEPT_BEGIN() \
     g_intercept_active = true; \
     g_last_fatal[0] = '\0'; \
-    g_did_abort = false; \
     g_last_exit_code = 0; \
     int _jv = setjmp(g_intercept_jmp); \
     if (_jv == 0) {
 
+// A table check failure: the exact text names the table, the row and the check.
 #define INTERCEPT_EXPECT_FATAL(substr) \
         CR_CHECK(false && "expected fatal"); \
     } else { \
         CR_CHECK(std::strstr(g_last_fatal, substr) != nullptr); \
-    } \
-    g_intercept_active = false;
-
-#define INTERCEPT_EXPECT_ABORT() \
-        CR_CHECK(false && "expected abort"); \
-    } else { \
-        CR_CHECK(g_did_abort); \
+        CR_CHECK_EQ(g_last_exit_code, kTableCheckExitCode); \
     } \
     g_intercept_active = false;
 
@@ -484,13 +485,13 @@ static void test_v1_v3() {
     tb.levels_rows = rows2; tb.levels_count = 3;
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels.Id must equal its zero-based row index")
+      INTERCEPT_EXPECT_FATAL("Levels, row 1: Levels.Id must equal its zero-based row index (Id is 2).")
     }
     FakeLevelRow rows3[] = {{0,0},{1,5}};
     tb.levels_rows = rows3; tb.levels_count = 2;
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels.Act must be 0-4")
+      INTERCEPT_EXPECT_FATAL("Levels, row 1: Levels.Act must be 0-4 (Act is 5).")
     }
 }
 
@@ -505,13 +506,13 @@ static void test_v4_v5() {
     // V4
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels and LevelDefs must have matching row counts")
+      INTERCEPT_EXPECT_FATAL("LevelDefs: Levels and LevelDefs must have matching row counts (Levels 3, LevelDefs 2).")
     }
     // V5: levels 0
     tb.levels_count = 0;
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Levels requires 1-65536 rows")
+      INTERCEPT_EXPECT_FATAL("LevelDefs: Levels requires 1-65536 rows, including reserved row 0 (Levels has 0).")
     }
 }
 
@@ -522,7 +523,7 @@ static void test_v6_v9() {
     auto fn = get_exp<void(const char*, const void*, const void*)>(1239);
     { INTERCEPT_BEGIN()
         fn("skills", &rs, nullptr);
-      INTERCEPT_EXPECT_FATAL("row 2 repeats ID 1")
+      INTERCEPT_EXPECT_FATAL("skills, row 2: repeats ID 1.")
     }
 
     // V7: missiles 3 rows, 2 names -> count mismatch
@@ -532,7 +533,7 @@ static void test_v6_v9() {
     auto mfn = get_exp<void(const char*, const void*, const void*)>(1183);
     { INTERCEPT_BEGIN()
         mfn("missiles", &mrs, &ni.ni);
-      INTERCEPT_EXPECT_FATAL("3 rows have 2 distinct names")
+      INTERCEPT_EXPECT_FATAL("missiles: 3 rows have 2 distinct names; the counts must match.")
     }
 
     // V8: 2 rows, names {"a":0, "":1} -> empty name
@@ -541,7 +542,7 @@ static void test_v6_v9() {
     NameIndexFixture ni2({{"a", 0}, {"", 1}});
     { INTERCEPT_BEGIN()
         fn("skills", &rs2, &ni2.ni);
-      INTERCEPT_EXPECT_FATAL("ID 1 has a missing or empty name")
+      INTERCEPT_EXPECT_FATAL("skills: ID 1 has a missing or empty name.")
     }
 
     // V9: 2 rows, names null -> success
@@ -579,7 +580,7 @@ static void test_v10_v13() {
     tb.item_type_rels = rels2; tb.item_type_rels_wc = 3;
     { INTERCEPT_BEGIN()
         fn(&tb);
-      INTERCEPT_EXPECT_FATAL("circular inheritance through parent ID")
+      INTERCEPT_EXPECT_FATAL("itemtypes, row 2: circular inheritance through parent ID 1 (zero-based IDs).")
     }
 
     // V12: N=2, equiv1 [0,5] -> invalid ref
@@ -589,7 +590,7 @@ static void test_v10_v13() {
     tb.item_type_rels = rels3; tb.item_type_rels_wc = 2;
     { INTERCEPT_BEGIN()
         fn(&tb);
-      INTERCEPT_EXPECT_FATAL("invalid reference to parent ID 5")
+      INTERCEPT_EXPECT_FATAL("itemtypes, row 1: invalid reference to parent ID 5 (zero-based IDs).")
     }
 
     // V13: N=3, row 2 equiv1=0, equiv2=1 -> equiv2 ignored (since equiv1<=0)
@@ -622,11 +623,11 @@ static void test_v14_v15() {
       INTERCEPT_EXPECT_OK()
     }
 
-    // V15: items 1, gems 2 -> abort
+    // V15: items 1, gems 2 -> fatal
     tb.items_count = 1;
     { INTERCEPT_BEGIN()
         fn(&tb);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("Table check failed: gems: 2 gem rows exceed the 1 item rows.")
     }
 }
 
@@ -753,7 +754,7 @@ static void test_v23_v24() {
     int ctx = 0;
     { INTERCEPT_BEGIN()
         fn(&ctx, "x", row, 7, nullptr, 0);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("cubemain: input slot 7 is out of range (7 slots) on TXT line 0")
     }
 
     // V24: text "" -> no effect
@@ -763,6 +764,28 @@ static void test_v23_v24() {
         CR_CHECK(!g_cube_parse_called);
       INTERCEPT_EXPECT_OK()
     }
+
+    // V100: input slot 2 is row + cube_row.input + 2 * cube_input_stride.
+    g_cube_parse_called = false;
+    g_cube_parse_slot = nullptr;
+    { INTERCEPT_BEGIN()
+        fn(&ctx, "x", row, 2, nullptr, 5);
+        CR_CHECK(g_cube_parse_called);
+        CR_CHECK(g_cube_parse_slot == row + 20 + 2 * 10);
+        CR_CHECK_EQ(g_cube_parse_idx, 2u);
+        CR_CHECK_EQ(g_cube_parse_line, 5);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // V101: an unbound input stride stops startup; the parser is not called.
+    g_bindings->set_fn("game.const.cube_input_stride", nullptr);
+    g_cube_parse_called = false;
+    { INTERCEPT_BEGIN()
+        fn(&ctx, "x", row, 0, nullptr, 0);
+      INTERCEPT_EXPECT_FATAL("cubemain: cube slot layout is not bound (game.field.cube_row.input, game.const.cube_input_stride)")
+    }
+    CR_CHECK(!g_cube_parse_called);
+    g_bindings->set_const("game.const.cube_input_stride", 10);
 }
 
 static void test_v25_v27() {
@@ -832,7 +855,7 @@ static void test_v28_v29() {
     { INTERCEPT_BEGIN()
         auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
         fn(0, "CubeMain", nullptr, nullptr, nullptr, 50, nullptr);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("CubeMain: row size does not match the original cube row size")
     }
 
     FakeExcelField fields[] = {
@@ -858,7 +881,7 @@ static void test_v30_v31() {
     FakeRareNameRow rr[3] = {};
     FakeTableBank tb{};
     tb.rnames_rows = rr; tb.rnames_count = 3;
-    tb.range0_begin = 0; tb.range1_begin = 3;
+    tb.range0_begin = &rr[0]; tb.range1_begin = &rr[3];
     g_tbl = &tb;
 
     static int rna_call = 0;
@@ -904,7 +927,7 @@ static void test_v32_v34() {
     for (auto& a : affixes) { a.spawnable = true; a.version = 0; a.level = 1; }
     FakeTableBank tb{};
     tb.affixes_rows = affixes; tb.affixes_count = 5;
-    tb.prefix_begin = 1; tb.suffix_begin = 4; tb.automagic_begin = 5;
+    tb.prefix_begin = &affixes[1]; tb.suffix_begin = &affixes[4]; tb.automagic_begin = &affixes[5];
     g_tbl = &tb;
 
     FakeItemData idata{};
@@ -961,7 +984,7 @@ static void test_v35_v39() {
     }
     FakeTableBank tb{};
     tb.affixes_rows = affixes; tb.affixes_count = 10;
-    tb.prefix_begin = 1; tb.suffix_begin = 6; tb.automagic_begin = 8;
+    tb.prefix_begin = &affixes[1]; tb.suffix_begin = &affixes[6]; tb.automagic_begin = &affixes[8];
     g_tbl = &tb;
 
     static FakeItemRecord s_rec{};
@@ -1053,7 +1076,7 @@ static void test_v40_v42() {
     for (auto& i : items) { i.spawnable = true; i.version = 0; i.level = 1; }
     FakeTableBank tb{};
     tb.items_rows = items; tb.items_count = 10;
-    tb.weapons_begin = 0; tb.armor_begin = 3; tb.misc_begin = 6;
+    tb.weapons_begin = &items[0]; tb.armor_begin = &items[3]; tb.misc_begin = &items[6];
     g_tbl = &tb;
     g_can_drop_result = true;
 
@@ -1594,13 +1617,109 @@ static void test_v70_v71() {
     g_tcs = {};
 }
 
+static int g_v91_frees = 0;
+static void v91_free(void*) { ++g_v91_frees; }
+static void v91_load_excel_noop(uint32_t, const char*, void*, void*, void*, size_t, void*) {}
+// Like the game's MonPet loader: the rows come from a 1038 load of MonPet.
+static void v91_monpet_orig(uint32_t ds) {
+    get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038)(
+        ds, "MonPet", nullptr, nullptr, nullptr, 16, nullptr);
+}
+static void* v95_null_lp() { return nullptr; }
+
+static void test_v91_v92() {
+    auto fn = get_exp<void(uint32_t)>(1075);
+    g_tcs = {};
+    g_v71_unpub = false;
+    g_bindings->set_fn("game.fn.mem_free", reinterpret_cast<void(*)(void)>(&v91_free));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", reinterpret_cast<void(*)(void)>(&v91_load_excel_noop));
+    g_bindings->set_fn("game.fn.LoadMonPetTable.original", reinterpret_cast<void(*)(void)>(&v91_monpet_orig));
+
+    // V91: no table compiler; the game's rows, loaded through 1038 with txt_mode forced, stay.
+    uint8_t rows[4 * 16] = {0x5A};
+    FakeTableBank tb{};
+    tb.monpet_rows = rows; tb.monpet_count = 4;
+    g_tbl = &tb;
+    g_v91_frees = 0;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == rows);
+    CR_CHECK_EQ(tb.monpet_count, 4);
+    CR_CHECK_EQ(rows[0], 0x5A);
+    CR_CHECK_EQ(g_v91_frees, 0);
+    CR_CHECK(!g_v71_unpub);
+    CR_CHECK(log_has("INFO", "MonPet keeps the 4 rows the game loaded for game version 0; no table compiler is installed."));
+    CR_CHECK(!log_has("REJECTED", "MonPet"));
+
+    // V92: no table compiler and no rows from the game: a warning, nothing freed or written.
+    tb.monpet_rows = nullptr; tb.monpet_count = 0;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == nullptr);
+    CR_CHECK_EQ(tb.monpet_count, 0);
+    CR_CHECK_EQ(g_v91_frees, 0);
+    CR_CHECK(log_has("WARN", "MonPet has no rows for game version 0"));
+
+    // V95: 1038 could not force txt_mode for MonPet, so the rows may be from a BIN: the REJECTED path.
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&v95_null_lp));
+    tb.monpet_rows = rows; tb.monpet_count = 4;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(tb.monpet_rows == nullptr);
+    CR_CHECK_EQ(tb.monpet_count, 0);
+    CR_CHECK_EQ(g_v91_frees, 1);
+    CR_CHECK(log_has("REJECTED", "MonPet canonical rows were not installed for game version 0: "
+                                 "the game's rows were not compiled from TXT and no table compiler is installed."));
+
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&mock_get_lp));
+    g_bindings->set_fn("game.fn.LoadMonPetTable.original", reinterpret_cast<void(*)(void)>(&mock_noop_u32));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", nullptr);
+    g_bindings->set_fn("game.fn.mem_free", reinterpret_cast<void(*)(void)>(&mock_free));
+}
+
+static void test_v93_fatal_path() {
+    // V93: a table check without a row, and one with neither table nor row, use the same path and exit code.
+    FakeTableBank tb{};
+    tb.levels_rows = nullptr; tb.levels_count = 0;
+    g_tbl = &tb;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        get_exp<void(uint8_t)>(1162)(0);
+      INTERCEPT_EXPECT_FATAL("Table check failed: Levels: row storage is unavailable. D2RLoader stopped startup")
+    }
+    CR_CHECK(log_has("ERROR", "Table check failed: Levels: row storage is unavailable."));
+
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        TableFatal(nullptr, kNoRow, "game vector storage allocation failed");
+      INTERCEPT_EXPECT_FATAL("Table check failed: game vector storage allocation failed. D2RLoader stopped startup")
+    }
+
+    // The Excel dialog keeps its own text and exit code on the same path.
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        ExcelDialogFatal(1, "levels.txt", "R");
+      INTERCEPT_EXPECT_EXIT(kExcelDialogExitCode)
+    }
+    CR_CHECK(log_has("ERROR", "Excel TXT table could not be loaded: levels.txt (reason=R)."));
+}
+
 static void test_v72_v73() {
     auto fn = get_exp<int32_t(void*, void*, int32_t, int32_t, int32_t)>(1171);
     FakeItemRecord items[10] = {};
     for (auto& i : items) { i.spawnable = true; i.version = 0; i.level = 1; }
     FakeTableBank tb{};
     tb.items_rows = items; tb.items_count = 10;
-    tb.weapons_begin = 2; tb.armor_begin = 4; tb.misc_begin = 7;
+    tb.weapons_begin = &items[2]; tb.armor_begin = &items[4]; tb.misc_begin = &items[7];
     g_tbl = &tb;
     g_can_drop_result = true;
 
@@ -1613,7 +1732,7 @@ static void test_v72_v73() {
     }
 
     // V73: weapons_begin == armor_begin -> -1
-    tb.weapons_begin = 4; // same as armor_begin
+    tb.weapons_begin = &items[4]; // same as armor_begin
     sp = {1, 0};
     { INTERCEPT_BEGIN()
         int32_t r = fn(&gm, &sp, 0, 0, 0);
@@ -1627,16 +1746,159 @@ static void test_v74() {
     uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, 120));
     buf[0] = 0xFF;
     FakeVec vec{buf, 1, 1};
+    int vtable_tag = 0;
+    FakeCubeRowsHolder h{&vtable_tag, &vec};
     size_t n = 3;
     { INTERCEPT_BEGIN()
-        void* r = fn(&vec, &n);
+        void* r = fn(&h, &n);
         CR_CHECK(r != nullptr);
+        CR_CHECK(r == vec.data);
         CR_CHECK_EQ(vec.count, (int64_t)3);
+        CR_CHECK(h.vtable == &vtable_tag);
+        CR_CHECK(h.rows == &vec);
         auto* d = static_cast<uint8_t*>(r);
         CR_CHECK_EQ(d[0], 0xFF);
+        for (int i = 120; i < 360; ++i) CR_CHECK_EQ(d[i], 0);
       INTERCEPT_EXPECT_OK()
     }
     std::free(vec.data);
+}
+
+// V74b: a holder whose rows pointer is null stops startup instead of resizing through null.
+static void test_v74b_null_cube_rows() {
+    auto fn = get_exp<void*(void*, const size_t*)>(1174);
+    int vtable_tag = 0;
+    FakeCubeRowsHolder h{&vtable_tag, nullptr};
+    size_t n = 3;
+    { INTERCEPT_BEGIN()
+        fn(&h, &n);
+      INTERCEPT_EXPECT_FATAL("cubemain: cube rows vector is missing")
+    }
+    CR_CHECK(h.rows == nullptr);
+    CR_CHECK(h.vtable == &vtable_tag);
+}
+
+// V96: item range bounds are row pointers at a stride wider than the record.
+static void test_v96_item_bounds_are_row_pointers() {
+    constexpr int kStep = 2;
+    ol_cr_bindings_set_const(const_cast<ol_cr_bindings_t*>(g_bind), "game.const.item_record_stride",
+        static_cast<intptr_t>(kStep * sizeof(FakeItemRecord)));
+    FakeItemRecord items[10 * kStep] = {};
+    for (auto& i : items) { i.spawnable = true; i.version = 0; i.level = 1; }
+    FakeTableBank tb{};
+    tb.items_rows = items; tb.items_count = 10;
+    tb.weapons_begin = &items[0]; tb.armor_begin = &items[3 * kStep]; tb.misc_begin = &items[6 * kStep];
+    g_tbl = &tb;
+    g_can_drop_result = true;
+    FakeGame gm{0, {0, 0}, 0};
+
+    auto afn = get_exp<int32_t(void*, void*, int32_t, int32_t, int32_t)>(1170);
+    FakeSeedPair sp{5, 0};
+    { INTERCEPT_BEGIN()
+        int32_t r = afn(&gm, &sp, 0, 0, 0);
+        CR_CHECK_EQ(r, 3 + 1);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    auto mfn = get_exp<int32_t(void*, void*, int32_t, int32_t, int32_t, int32_t)>(1172);
+    sp = {1, 0};
+    { INTERCEPT_BEGIN()
+        int32_t r = mfn(&gm, &sp, 0, 0, 0, 1);
+        CR_CHECK(r >= 6 && r < 10);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.misc_begin = reinterpret_cast<char*>(&items[6 * kStep]) + 1;
+    sp = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(mfn(&gm, &sp, 0, 0, 0, 1), -1);
+        CR_CHECK_EQ(afn(&gm, &sp, 0, 0, 0), -1);
+      INTERCEPT_EXPECT_OK()
+    }
+    ol_cr_bindings_set_const(const_cast<ol_cr_bindings_t*>(g_bind), "game.const.item_record_stride",
+        static_cast<intptr_t>(sizeof(FakeItemRecord)));
+}
+
+// V97: an invalid affix bound (null, or past the end pointer) makes the range empty.
+static void test_v97_affix_bounds_invalid() {
+    FakeAffixRow affixes[8] = {};
+    for (auto& a : affixes) { a.spawnable = true; a.level = 1; a.frequency = 1; a.rare_allowed = true; }
+    FakeTableBank tb{};
+    tb.affixes_rows = affixes; tb.affixes_count = 6;
+    tb.prefix_begin = &affixes[1]; tb.suffix_begin = &affixes[4]; tb.automagic_begin = &affixes[5];
+    g_tbl = &tb;
+    FakeItemData idata{}; idata.level = 50;
+    FakeUnit unit{}; unit.data = &idata;
+    auto cfn = get_exp<uint32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(1233);
+    auto efn = get_exp<int32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(1232);
+
+    idata.seed = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK(cfn(&unit, 0, 1, 0, 0, 0) != 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.prefix_begin = nullptr;
+    idata.seed = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(cfn(&unit, 0, 1, 0, 0, 0), (uint32_t)0);
+        CR_CHECK_EQ(efn(&unit, 0, 1, 0, 0, 0, 0), 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.prefix_begin = &affixes[1];
+    tb.suffix_begin = &affixes[7];
+    idata.seed = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(cfn(&unit, 0, 1, 0, 0, 0), (uint32_t)0);
+        CR_CHECK_EQ(efn(&unit, 0, 1, 0, 0, 0, 0), 0);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
+// V98: the end pointer is a valid bound; the range after it is empty.
+static void test_v98_rare_name_end_pointer() {
+    auto fn = get_exp<uint32_t(void*, int32_t)>(1234);
+    FakeRareNameRow store[4] = {};
+    FakeRareNameRow* rr = &store[1];
+    FakeTableBank tb{};
+    tb.rnames_rows = rr; tb.rnames_count = 3;
+    tb.range0_begin = &rr[0]; tb.range1_begin = &rr[3];
+    g_tbl = &tb;
+    FakeItemData idata{}; idata.seed = {1, 0};
+    FakeUnit unit{}; unit.data = &idata;
+    { INTERCEPT_BEGIN()
+        uint32_t r = fn(&unit, 0);
+        CR_CHECK(r >= 1 && r <= 3);
+        CR_CHECK_EQ(fn(&unit, 1), (uint32_t)0);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.range0_begin = &store[0];
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(fn(&unit, 0), (uint32_t)0);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
+// V99: source_row_count takes the handle stored in the source, not the source.
+static void test_v99_source_row_count_takes_handle() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    static int s_rows = -1;
+    s_rows = -1;
+    g_tcs.ResolveTablePaths = [](uint8_t, const char*) -> TcsTablePaths { return {"test.txt", ""}; };
+    g_tcs.CaptureCompiledTable = [](uint8_t, const char*, void*, size_t, int rows) -> TcsCaptureStatus {
+        s_rows = rows;
+        return {true, "", "", true, true, true, ""};
+    };
+    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
+        "game.fn.CompileExcelFile.original", reinterpret_cast<void(*)(void)>(&v66_orig));
+    int handle_tag = 0;
+    FakeSource src{&handle_tag};
+    g_row_count_arg = nullptr;
+    { INTERCEPT_BEGIN()
+        fn(0, &src, "armor", nullptr, 0, nullptr, false);
+        CR_CHECK(g_row_count_arg == &handle_tag);
+        CR_CHECK_EQ(s_rows, 7);
+      INTERCEPT_EXPECT_OK()
+    }
+    g_tcs = {};
 }
 
 static void test_v75_v76() {
@@ -1647,7 +1909,7 @@ static void test_v75_v76() {
     // V75: cube_output_slots=3, index 3 -> abort
     { INTERCEPT_BEGIN()
         fn(&ctx, "x", row, 3, nullptr, 0);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("cubemain: output slot 3 is out of range (3 slots) on TXT line 0")
     }
 
     // V76: index 1, text "x", line 12 -> cube_parse_output called
@@ -1657,8 +1919,17 @@ static void test_v75_v76() {
         fn(&ctx, "x", row, 1, nullptr, 12);
         CR_CHECK(g_cube_parse_called);
         CR_CHECK_EQ(g_cube_parse_line, 12);
+        CR_CHECK(g_cube_parse_slot == row + 12 + 1 * 6);
       INTERCEPT_EXPECT_OK()
     }
+
+    // V102: an unbound output parser stops startup.
+    g_bindings->set_fn("game.fn.cube_parse_output", nullptr);
+    { INTERCEPT_BEGIN()
+        fn(&ctx, "x", row, 0, nullptr, 0);
+      INTERCEPT_EXPECT_FATAL("cubemain: cube field parser is not bound (game.fn.cube_parse_output)")
+    }
+    g_bindings->set_fn("game.fn.cube_parse_output", reinterpret_cast<void(*)(void)>(&mock_cube_parse_output));
 }
 
 static void test_v77_v78() {
@@ -1840,9 +2111,9 @@ static void test_load_excel_table_forwards() {
     g_log.clear();
     { INTERCEPT_BEGIN()
         fn(0, "levels", nullptr, nullptr, fields, 64, nullptr);
-      INTERCEPT_EXPECT_FATAL("Cannot load Excel table levels: the game's table loader is not bound")
+      INTERCEPT_EXPECT_FATAL("levels: the game's table loader is not bound (game.fn.LoadExcelTable.original).")
     }
-    CR_CHECK(log_has("ERROR", "Cannot load Excel table levels"));
+    CR_CHECK(log_has("ERROR", "Table check failed: levels: the game's table loader is not bound"));
 }
 
 static void test_load_excel_table_forces_txt() {
@@ -1928,7 +2199,7 @@ static void test_load_excel_table_forces_txt() {
 }
 
 static void test_abort_and_fatal_are_logged() {
-    // A validator failure reaches the log before the process would end.
+    // A validator failure reaches the log, naming the table, the row and the check, before the process ends.
     FakeLevelRow rows[] = {{0,0},{2,0}};
     FakeTableBank tb{}; tb.levels_rows = rows; tb.levels_count = 2;
     g_tbl = &tb;
@@ -1937,9 +2208,13 @@ static void test_abort_and_fatal_are_logged() {
         get_exp<void(uint8_t)>(1162)(0);
       INTERCEPT_EXPECT_FATAL("Levels.Id must equal")
     }
-    CR_CHECK(log_has("ERROR", "Levels.Id must equal its zero-based row index"));
+    const char* want =
+        "Table check failed: Levels, row 1: Levels.Id must equal its zero-based row index (Id is 2). "
+        "D2RLoader stopped startup instead of running the game with this table.";
+    CR_CHECK(std::strcmp(g_last_fatal, want) == 0);
+    CR_CHECK(log_has("ERROR", want));
 
-    // Aborts carry and log a reason.
+    // Every other table check takes the same path.
     FakeItemRecord items[1] = {};
     FakeGemRow gems[1] = {{5}};
     FakeTableBank tb2{};
@@ -1948,18 +2223,9 @@ static void test_abort_and_fatal_are_logged() {
     g_log.clear();
     { INTERCEPT_BEGIN()
         get_exp<void(void*)>(1181)(&tb2);
-      INTERCEPT_EXPECT_ABORT()
+      INTERCEPT_EXPECT_FATAL("Table check failed: gems, row 0: item index 5 is past the 1 item rows.")
     }
-    CR_CHECK(std::strstr(g_last_fatal, "gem row references an item index past the item table") != nullptr);
-    CR_CHECK(log_has("ERROR", "gem row references an item index past the item table"));
-
-    // Exits are logged too.
-    g_log.clear();
-    { INTERCEPT_BEGIN()
-        TablesExit(7);
-      INTERCEPT_EXPECT_EXIT(7)
-    }
-    CR_CHECK(log_has("ERROR", "exit code 7"));
+    CR_CHECK(log_has("ERROR", "Table check failed: gems, row 0: item index 5 is past the 1 item rows."));
 }
 
 static void test_relation_words_are_32_bit() {
@@ -1989,6 +2255,120 @@ static void test_relation_words_are_32_bit() {
         fn(&tb);
       INTERCEPT_EXPECT_FATAL("relationship storage does not match the loaded row count")
     }
+}
+
+static std::string read_text(const std::filesystem::path& p) {
+    std::ifstream in(p);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// Runs one memory-safety case through the guarded export: it must still abort, flushed as an abort record.
+static void run_hard_case(const char* what, void (*run)(ol::cr::ExportTable&), ol::cr::ExportTable& rec,
+                          const std::filesystem::path& path) {
+    { INTERCEPT_BEGIN()
+        run(rec);
+      INTERCEPT_EXPECT_FATAL(what)
+    }
+    g_alloc_fails = false;
+    std::istringstream lines(read_text(path));
+    bool found = false;
+    for (std::string line; std::getline(lines, line);)
+        if (line.find(what) != std::string::npos && line.find("\tabort\t") != std::string::npos) found = true;
+    CR_CHECK(found);
+}
+
+// Record mode recovers validation checks but must still end the run on memory-safety checks, after flushing.
+static void test_record_mode_keeps_memory_safety_aborts() {
+    const auto path = std::filesystem::current_path() / "tables_record.tsv";
+    CR_CHECK(ol_cr_record_open(path.string().c_str()));
+    ol::cr::ExportTable rec;
+    ol_cr_register_tables(rec.get(), g_bindings->get());
+    auto levels = rec.find_by_ordinal<void(uint8_t)>(1162);
+    CR_CHECK(levels != get_exp<void(uint8_t)>(1162));
+
+    // A validation check recovers: the guarded export returns.
+    FakeTableBank tb{};
+    g_tbl = &tb;
+    { INTERCEPT_BEGIN()
+        levels(0);
+      INTERCEPT_EXPECT_OK()
+    }
+    // A circular parent chain is a validation check too.
+    {
+        FakeItemTypeRow it[] = {{0,0},{2,0},{1,0}};
+        uint32_t rels[3] = {};
+        FakeTableBank cb{};
+        cb.item_types_rows = it; cb.item_types_count = 3;
+        cb.item_type_rels = rels; cb.item_type_rels_wc = 3;
+        auto build = rec.find_by_ordinal<size_t(void*)>(1182);
+        volatile size_t built = 1;
+        { INTERCEPT_BEGIN()
+            built = build(&cb);
+          INTERCEPT_EXPECT_OK()
+        }
+        CR_CHECK_EQ(static_cast<size_t>(built), size_t{0});
+        CR_CHECK(read_text(path).find("circular inheritance") != std::string::npos);
+    }
+
+    struct Hard { const char* what; void (*run)(ol::cr::ExportTable&); };
+    static FakeTableBank hb{};
+    const Hard cases[] = {
+        {"Levels.Id must equal its zero-based row index", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow rows[] = {{0,0},{2,0}};
+            hb = {}; hb.levels_rows = rows; hb.levels_count = 2; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1162)(0); }},
+        {"invalid reference to parent ID 99", [](ol::cr::ExportTable& t) {
+            static std::vector<FakeItemTypeRow> it(40, FakeItemTypeRow{0, 0});
+            static std::vector<uint32_t> rels(80, 0);
+            it[3].equiv1 = 99;
+            hb = {}; hb.item_types_rows = it.data(); hb.item_types_count = 40;
+            hb.item_type_rels = rels.data(); hb.item_type_rels_wc = 80;
+            t.find_by_ordinal<size_t(void*)>(1182)(&hb); }},
+        {"Levels.Act must be 0-4", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow rows[] = {{0,0},{1,5}};
+            hb = {}; hb.levels_rows = rows; hb.levels_count = 2; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1162)(0); }},
+        {"Levels requires 1-65536 rows", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow rows[] = {{0,0}};
+            hb = {}; hb.levels_rows = rows; hb.levels_count = 0;
+            hb.level_defs_rows = rows; hb.level_defs_count = 1; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1163)(0); }},
+        {"Levels and LevelDefs must have matching row counts", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow l[] = {{0,0},{1,0},{2,0}};
+            static FakeLevelRow d[] = {{0,0},{1,0}};
+            hb = {}; hb.levels_rows = l; hb.levels_count = 3;
+            hb.level_defs_rows = d; hb.level_defs_count = 2; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1163)(0); }},
+        {"item index 5 is past the 1 item rows", [](ol::cr::ExportTable& t) {
+            static FakeItemRecord items[1] = {};
+            static FakeGemRow gems[1] = {{5}};
+            hb = {}; hb.gems_rows = gems; hb.gems_count = 1; hb.items_rows = items; hb.items_count = 1;
+            t.find_by_ordinal<void(void*)>(1181)(&hb); }},
+        {"relationship storage does not match the loaded row count", [](ol::cr::ExportTable& t) {
+            static std::vector<FakeItemTypeRow> it(40, FakeItemTypeRow{0, 0});
+            static std::vector<uint32_t> rels(40, 0);
+            hb = {}; hb.item_types_rows = it.data(); hb.item_types_count = 40;
+            hb.item_type_rels = rels.data(); hb.item_type_rels_wc = 40;
+            t.find_by_ordinal<size_t(void*)>(1182)(&hb); }},
+        {"vector element count exceeds the size limit", [](ol::cr::ExportTable& t) {
+            static FakeVec v{nullptr, 0, 0};
+            t.find_by_ordinal<void(void*, size_t)>(1173)(&v, static_cast<size_t>(INT64_MAX)); }},
+        {"line-ending buffer allocation failed", [](ol::cr::ExportTable& t) {
+            static char text[] = "a\nb";
+            static FakeVec v{text, 3, 3};
+            g_alloc_fails = true;
+            t.find_by_ordinal<void(void*)>(1184)(&v); }},
+        {"vector storage allocation failed", [](ol::cr::ExportTable& t) {
+            static FakeVec v{nullptr, 0, 0};
+            g_alloc_fails = true;
+            t.find_by_ordinal<void(void*, size_t)>(1173)(&v, 1000); }},
+    };
+    for (const auto& c : cases) run_hard_case(c.what, c.run, rec, path);
+    ol_cr_record_close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
 }
 
 static void test_vector_external_is_capacity_bit() {
@@ -2084,7 +2464,7 @@ static void test_row_strides_and_widths() {
     g_bindings->set_const("game.const.level_row_stride", 0);
     { INTERCEPT_BEGIN()
         fn(0);
-      INTERCEPT_EXPECT_FATAL("Table row stride game.const.level_row_stride is not bound")
+      INTERCEPT_EXPECT_FATAL("Table check failed: Levels: row stride game.const.level_row_stride is not bound.")
     }
     g_bindings->set_const("game.const.level_row_stride", static_cast<intptr_t>(sizeof(FakeLevelRow)));
 
@@ -2093,7 +2473,7 @@ static void test_row_strides_and_widths() {
     FakeRowSpan rs{s, 2};
     { INTERCEPT_BEGIN()
         get_exp<void(const char*, const void*, const void*)>(1239)("skills", &rs, nullptr);
-      INTERCEPT_EXPECT_FATAL("row 1 repeats ID 1")
+      INTERCEPT_EXPECT_FATAL("skills, row 1: repeats ID 1.")
     }
 
     // Item type parents are 16-bit: equiv2 next to equiv1 does not leak into it.
@@ -2179,8 +2559,15 @@ int main() {
     test_v64_v66();
     test_v67_v69();
     test_v70_v71();
+    test_v91_v92();
+    test_v93_fatal_path();
     test_v72_v73();
     test_v74();
+    test_v74b_null_cube_rows();
+    test_v96_item_bounds_are_row_pointers();
+    test_v97_affix_bounds_invalid();
+    test_v98_rare_name_end_pointer();
+    test_v99_source_row_count_takes_handle();
     test_v75_v76();
     test_v77_v78();
     test_v79_v80();
@@ -2191,6 +2578,7 @@ int main() {
     test_vector_external_is_capacity_bit();
     test_row_strides_and_widths();
     test_name_index_chains();
+    test_record_mode_keeps_memory_safety_aborts();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

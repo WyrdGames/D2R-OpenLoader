@@ -8,6 +8,7 @@
 #include "saves_internal.hpp"
 
 #include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
@@ -24,10 +25,14 @@ struct Need {
     ol_cr_binding_kind_t kind;
 };
 
-const char* first_unbound(std::initializer_list<Need> needs) {
-    for (const Need& n : needs)
-        if (!g().raw || !ol_cr_bindings_is_bound(g().raw, n.name, n.kind)) return n.name;
+const char* first_unbound(const Need* begin, const Need* end) {
+    for (const Need* n = begin; n != end; ++n)
+        if (!g().raw || !ol_cr_bindings_is_bound(g().raw, n->name, n->kind)) return n->name;
     return nullptr;
+}
+
+const char* first_unbound(std::initializer_list<Need> needs) {
+    return first_unbound(needs.begin(), needs.end());
 }
 
 void log_unbound(const char* exportName, const char* binding) {
@@ -65,10 +70,8 @@ constexpr Need kStreamNeeds[] = {
     {"game.const.save_stream_stride", OL_CR_BIND_CONST},
 };
 
-bool streams_ready(const char* exportName) {
-    for (const Need& n : kStreamNeeds)
-        if (!ready(exportName, {n})) return false;
-    return true;
+const char* unbound_stream_binding() {
+    return first_unbound(std::begin(kStreamNeeds), std::end(kStreamNeeds));
 }
 
 std::string player_name(void* unit) {
@@ -82,10 +85,26 @@ std::string player_name(void* unit) {
 
 const char* format_name(bool wide) { return wide ? "extended" : "retail"; }
 
+std::string file_label(const uint8_t* data, size_t len) {
+    std::string name = d2s_name(data, len);
+    return name.empty() ? "<unknown>" : name + ".d2s";
+}
+
+void log_stash_unchecked(const char* binding, const std::string& character) {
+    log_line(kError, "Shared stash rejected: %s is not bound, so its pages cannot be checked. The "
+                     "stash of \"%s\" was left unchanged.", binding, character.c_str());
+}
+
+void log_stash_rejected(const std::string& character) {
+    log_line(kError, "Shared stash rejected: a page is damaged or its save format is unsupported or "
+                     "disabled for this mod. The stash of \"%s\" was left unchanged.",
+             character.c_str());
+}
+
 /* Pages 1..n of a client's save upload, as §0.5 checks them. */
 bool stash_streams_valid(const std::vector<SaveStream>& streams) {
     for (size_t i = 1; i < streams.size(); ++i)
-        if (!stash_stream_valid(streams[i].data, streams[i].size, settings().extendedRead)) return false;
+        if (!stash_stream_valid(streams[i].data, streams[i].size, settings().extended)) return false;
     return true;
 }
 
@@ -181,10 +200,13 @@ static uint8_t ReadOfflineCharacterSummaryWithEnvironment(void* request, void* s
     auto orig = need_original<uint8_t(void*, void*, void*, void*, void*)>(
         kName, "game.fn.ReadOfflineCharacterSummaryWithEnvironment.original");
     if (!orig) return 0;
-    CtxScope scope(tls().read, false);
+    CtxScope scope(tl_read_context, false);
     bool ok = orig(request, summary, a3, a4, a5) != 0 && !scope.ctx().failed;
     if (!ok) return 0;
-    if (summary && ready(kName, {{"game.field.char_summary.level", OL_CR_BIND_FIELD}}) &&
+    // The version 1219 accepted during this read; older layouts store a real level 0.
+    uint32_t version = scope.ctx().version;
+    if (summary && (version == kRetailVersion || version == kExtendedVersion) &&
+        ready(kName, {{"game.field.char_summary.level", OL_CR_BIND_FIELD}}) &&
         fr<uint8_t>(summary, g().f_summary_level) == 0)
         fw<uint8_t>(summary, g().f_summary_level, kLevelMax);
     return 1;
@@ -209,11 +231,15 @@ static void* FindFrontendLaunchCachedSaveFile(void* cache, const char* name) {
     auto* entries = fr<void**>(cache, b.f_cache_entries);
     int32_t count = fr<int32_t>(cache, b.f_cache_count);
     if (!entries) return nullptr;
+    void* match = nullptr;
     for (int32_t i = 0; i < count; ++i) {
         void* e = entries[i];
-        if (e && character_key(fr<const char*>(e, b.f_cache_entry_path)) == want) return e;
+        const char* path = e ? fr<const char*>(e, b.f_cache_entry_path) : nullptr;
+        if (!ends_with_d2s(path) || character_key(path) != want) continue;
+        if (match) return nullptr;
+        match = e;
     }
-    return nullptr;
+    return match;
 }
 
 /* 1142 */
@@ -226,11 +252,13 @@ static void SetSavedGameDirectoryName(const char* name) {
     orig(name);
 }
 
-/* 1360 */
+/* 1360: the game's delete returns nothing, so a call that reached it counts as success. */
 static int32_t DeleteCharacterSaveFile(const char* path) {
-    auto orig = need_original<int32_t(const char*)>("DeleteCharacterSaveFile",
-                                                    "game.fn.DeleteCharacterSaveFile.original");
-    return orig ? orig(path) : static_cast<int32_t>(kNoOriginalError);
+    auto orig = need_original<void(const char*)>("DeleteCharacterSaveFile",
+                                                 "game.fn.DeleteCharacterSaveFile.original");
+    if (!orig) return static_cast<int32_t>(kNoOriginalError);
+    orig(path);
+    return 0;
 }
 
 /* ---- Reading a character ----------------------------------------------- */
@@ -242,10 +270,18 @@ static uint32_t ReadSavePreviewBytes(void* a1, const uint8_t* data, void* a3, in
     if (!orig) return 0;
     uint32_t n = orig(a1, data, a3, notCharacter);
     if (n < 8 || notCharacter != 0) return n;
-    if (!data || rd32(data) != kSaveSignature) return 0;
+    if (!data) return 0;
     uint32_t version = rd32(data + 4);
-    if (!version_accepted(version, settings().extendedRead) || n > size_cap(version)) return 0;
-    if (SaveCtx* c = tls().read) c->wide = version == kExtendedVersion;
+    if (rd32(data) != kSaveSignature || !version_accepted(version, settings().extended) ||
+        n > size_cap(version)) {
+        log_line(kError, "Save rejected: its save format is unsupported or disabled for this mod. "
+                         "File \"%s\" was left unchanged.", file_label(data, n).c_str());
+        return 0;
+    }
+    if (tl_read_context) {
+        tl_read_context->wide = version == kExtendedVersion;
+        tl_read_context->version = version;
+    }
     return n;
 }
 
@@ -259,36 +295,41 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         kName, "game.fn.ProcessSaveFile.original");
     if (size < 8 || !data || !outPlayer) return kResultBadSave;
     uint32_t fileVersion = rd32(data + 4);
-    if (rd32(data) != kSaveSignature || !version_accepted(fileVersion, settings().extendedRead) ||
+    if (rd32(data) != kSaveSignature || !version_accepted(fileVersion, settings().extended) ||
         size > size_cap(fileVersion) || fileVersion != version) {
         *outPlayer = nullptr;
         log_line(kError, "Character save rejected: its save format is unsupported or disabled for "
-                         "this mod.");
+                         "this mod. File \"%s\" was left unchanged.", file_label(data, size).c_str());
         return kResultBadSave;
     }
     if (!orig) {
         *outPlayer = nullptr;
         return kResultBadSave;
     }
-    bool guarded = streams_ready(kName) &&
-                   ready(kName, {{"game.fn.unit_room", OL_CR_BIND_FN},
+    const char* missing = unbound_stream_binding();
+    if (!missing)
+        missing = first_unbound({{"game.fn.unit_room", OL_CR_BIND_FN},
                                  {"game.fn.end_death_room_cleanup", OL_CR_BIND_FN},
                                  {"game.fn.end_death_unit_cleanup", OL_CR_BIND_FN},
                                  {"game.fn.client_reset_save_streams", OL_CR_BIND_FN},
                                  {"game.field.unit.kind", OL_CR_BIND_FIELD},
                                  {"game.field.unit.id", OL_CR_BIND_FIELD}});
-    if (!guarded) return orig(game, client, data, size, outPlayer, a6, a7, a8, version);
+    if (missing) {
+        *outPlayer = nullptr;
+        log_line(kError, "Character save rejected: %s is not bound, so the load cannot be checked. "
+                         "File \"%s\" was left unchanged.", missing, file_label(data, size).c_str());
+        return kResultBadSave;
+    }
 
     std::vector<SaveStream> streams;
     if (client && (!client_streams(client, &streams) || !stash_streams_valid(streams))) {
         *outPlayer = nullptr;
-        log_line(kError, "Shared stash rejected: a page is damaged or its save format is "
-                         "unsupported or disabled for this mod.");
+        log_stash_rejected(file_label(data, size));
         return kResultBadSave;
     }
 
     bool wide = version == kExtendedVersion;
-    CtxScope scope(tls().read, wide);
+    CtxScope scope(tl_read_context, wide);
     int32_t r = orig(game, client, data, size, outPlayer, a6, a7, a8, wide ? kRetailVersion : version);
     if (r != 0 || !scope.ctx().failed) return r;
 
@@ -300,7 +341,8 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
     }
     *outPlayer = nullptr;
     if (client) b.reset_client_saves(client, nullptr);
-    log_line(kError, "Character save rejected: an extended item record is damaged or unsupported.");
+    log_line(kError, "Character save rejected: an extended item record is damaged or unsupported. "
+                     "File \"%s\" was left unchanged.", file_label(data, size).c_str());
     return kResultBadSave;
 }
 
@@ -309,10 +351,16 @@ static int32_t ReadSharedStashStreams(void* game, void* client, void* player) {
     static constexpr const char* kName = "ReadSharedStashStreams";
     auto orig = need_original<int32_t(void*, void*, void*)>(kName, "game.fn.ReadSharedStashStreams.original");
     if (!orig || !client) return kResultStashFailed;
-    if (!streams_ready(kName)) return orig(game, client, player);
+    if (const char* missing = unbound_stream_binding()) {
+        log_stash_unchecked(missing, player_name(player));
+        return kResultStashFailed;
+    }
     std::vector<SaveStream> streams;
-    if (!client_streams(client, &streams) || !stash_streams_valid(streams)) return kResultStashFailed;
-    CtxScope scope(tls().read, false);
+    if (!client_streams(client, &streams) || !stash_streams_valid(streams)) {
+        log_stash_rejected(player_name(player));
+        return kResultStashFailed;
+    }
+    CtxScope scope(tl_read_context, false);
     int32_t r = orig(game, client, player);
     return scope.ctx().failed ? kResultStashFailed : r;
 }
@@ -328,8 +376,14 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
         kName, "game.fn.WritePlayerSaveWithEnvironmentCapture.original");
     ThreadState& t = tls();
     t.batchFailed = false;
+    if (write_refused()) {
+        log_line(kError, "Character save refused: %s is not bound. The existing save of \"%s\" was "
+                         "left unchanged.", settings().writeBlocker, player_name(player).c_str());
+        if (outSize) *outSize = 0;
+        return 1;
+    }
     CaptureScope capture;
-    bool wide = settings().extendedWrite;
+    bool wide = settings().extended;
     int32_t cap = capacity;
     int32_t limit = static_cast<int32_t>(size_cap(wide ? kExtendedVersion : kRetailVersion));
     if (cap > limit) cap = limit;
@@ -381,32 +435,38 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
 static void WritePlayerSaveIntro(void* a1, void* player, void* a3, uint8_t** cursor) {
     auto orig = need_original<int32_t(void*, void*, void*, uint8_t**)>(
         "WritePlayerSaveIntro", "game.fn.WritePlayerSaveIntro.original");
-    if (!orig) return;
+    if (!orig) {
+        mark_write_failed();
+        return;
+    }
     uint8_t* start = cursor ? *cursor : nullptr;
+    // A file is never stamped wider than the save being written, so no context follows the setting.
+    bool wide = tls().write ? tls().write->wide : settings().extended;
     if (orig(a1, player, a3, cursor) == 0 && start)
-        wr32(start + 4, write_wide() ? kExtendedVersion : kRetailVersion);
+        wr32(start + 4, wide ? kExtendedVersion : kRetailVersion);
 }
 
-/* 1220 */
-static int32_t WriteStashItemList(void* writer, void* owner, int32_t version) {
-    auto orig = need_original<int32_t(void*, void*, int32_t)>(
+/* 1220: the game passes six arguments where the spec lists none; all are forwarded. */
+static int32_t WriteStashItemList(void* game, void* body, uint8_t* buffer, uint32_t capacity,
+                                  int32_t flag, intptr_t reserved) {
+    auto orig = need_original<int32_t(void*, void*, uint8_t*, uint32_t, int32_t, intptr_t)>(
         "WriteStashItemList", "game.fn.WriteStashItemList.original");
-    int32_t r = orig ? orig(writer, owner, version) : -1;
+    if (write_refused()) return 0;
+    int32_t r = orig ? orig(game, body, buffer, capacity, flag, reserved) : -1;
     if (r >= 0) return r;
     mark_write_failed();
     return 0;
 }
 
-/* 1061 */
-static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t** data, uint32_t requested,
+/* 1061: the game passes the buffer itself, not the pointer-to-pointer the spec describes. */
+static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t* data, uint32_t requested,
                                            uint32_t* written) {
-    auto orig = need_original<int32_t(void*, const uint8_t**, uint32_t, uint32_t*)>(
+    auto orig = need_original<int32_t(void*, const uint8_t*, uint32_t, uint32_t*)>(
         "WriteD2sFileWithEnvironment", "game.fn.WriteD2sFileWithEnvironment.original");
     int32_t r = orig ? orig(holder, data, requested, written) : static_cast<int32_t>(kNoOriginalError);
-    const uint8_t* buf = data ? *data : nullptr;
     LastWrite& last = last_write();
     last.holder = holder;
-    last.character = buf ? d2s_name(buf, requested) : std::string();
+    last.character = data ? d2s_name(data, requested) : std::string();
     last.requested = requested;
     last.written = written ? *written : 0;
     if (r == 0 && written && *written == requested) return r;
@@ -419,32 +479,38 @@ static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t** data, u
     return r;
 }
 
-/* 1062 */
+/* 1062: the game's close returns nothing, so only a missing original can fail here. */
 static int32_t CloseD2sFileWithEnvironment(void* holder) {
-    auto orig = need_original<int32_t(void*)>("CloseD2sFileWithEnvironment",
-                                              "game.fn.CloseD2sFileWithEnvironment.original");
-    int32_t r = orig ? orig(holder) : static_cast<int32_t>(kNoOriginalError);
+    auto orig = need_original<void(void*)>("CloseD2sFileWithEnvironment",
+                                           "game.fn.CloseD2sFileWithEnvironment.original");
     LastWrite last;
     if (last_write().holder == holder) last = std::move(last_write());
     last_write() = LastWrite{};
-    if (r == 0) return r;
-    unsigned long err = static_cast<unsigned long>(static_cast<uint32_t>(r));
-    std::string reason = "Windows error " + std::to_string(err) + ".";
-    log_file_failure("close", err, reason.c_str(), last.requested, last.written, last.character, holder);
-    return r;
+    if (orig) {
+        orig(holder);
+        return 0;
+    }
+    std::string reason = "Windows error " + std::to_string(kNoOriginalError) + ".";
+    log_file_failure("close", kNoOriginalError, reason.c_str(), last.requested, last.written,
+                     last.character, holder);
+    return static_cast<int32_t>(kNoOriginalError);
 }
 
 /* ---- Shared-stash sections and the save batch -------------------------- */
 
-static int32_t write_stash_section(const char* exportName, const char* binding, const char* section,
-                                   void* a1, void* owner, uint8_t* pageHeader) {
-    auto orig = need_original<int32_t(void*, void*)>(exportName, binding);
-    bool wide = settings().extendedWrite;
+template <typename Call>
+static int32_t write_stash_section(const char* section, void* owner, uint8_t* pageHeader, Call call) {
+    if (write_refused()) {
+        log_line(kError, "Shared stash save refused: section=%s, %s is not bound. The existing stash "
+                         "was left unchanged.", section, settings().writeBlocker);
+        return 0;
+    }
+    bool wide = settings().extended;
     int32_t r = 0;
     bool encodingError = false;
     {
         CtxScope scope(tls().write, wide);
-        if (orig) r = orig(a1, owner);
+        r = call();
         encodingError = scope.ctx().failed;
     }
     if (r <= 0 || encodingError) {
@@ -457,32 +523,44 @@ static int32_t write_stash_section(const char* exportName, const char* binding, 
         tls().batchFailed = true;
         return 0;
     }
+    if (r > kStashPageMaxBytes) {
+        log_line(kError,
+                 "Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the "
+                 "%d a stash page header can record. The save batch was cancelled.",
+                 section, player_name(owner).c_str(), r, kStashPageMaxBytes);
+        tls().batchFailed = true;
+        return 0;
+    }
     if (pageHeader) wr32(pageHeader + 8, wide ? kExtendedVersion : kRetailVersion);
     return r;
 }
 
-/* 1216: the game writes every tab body through here, kind-0 tab pages and the kind-1 page alike. */
-static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_t* pageHeader) {
-    return write_stash_section("WriteAdvancedStashProxySaveToBuffer",
-                               "game.fn.WriteAdvancedStashProxySaveToBuffer.original",
-                               "advanced stash", a1, owner, pageHeader);
+/* 1216: every tab body, kind 0 and kind 1; the game passes a fourth argument the spec omits. */
+static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_t* pageHeader,
+                                                   intptr_t a4) {
+    auto orig = need_original<int32_t(void*, void*, uint8_t*, intptr_t)>(
+        "WriteAdvancedStashProxySaveToBuffer", "game.fn.WriteAdvancedStashProxySaveToBuffer.original");
+    return write_stash_section("advanced stash", owner, pageHeader,
+                               [&] { return orig ? orig(a1, owner, pageHeader, a4) : 0; });
 }
 
 /* 1217 */
 static int32_t WriteExpansionPlayerDataSaveToBuffer(void* a1, void* owner, uint8_t* pageHeader) {
-    return write_stash_section("WriteExpansionPlayerDataSaveToBuffer",
-                               "game.fn.WriteExpansionPlayerDataSaveToBuffer.original",
-                               "expansion player data", a1, owner, pageHeader);
+    auto orig = need_original<int32_t(void*, void*)>(
+        "WriteExpansionPlayerDataSaveToBuffer", "game.fn.WriteExpansionPlayerDataSaveToBuffer.original");
+    return write_stash_section("expansion player data", owner, pageHeader,
+                               [&] { return orig ? orig(a1, owner) : 0; });
 }
 
-/* 1221 */
-static void FinishSaveBatch() {
+/* 1221: the game passes the client, which the spec omits; commit and abort both receive it. */
+static void FinishSaveBatch(void* client) {
     static constexpr const char* kName = "FinishSaveBatch";
-    if (!tls().batchFailed) {
-        if (auto commit = need_original<void()>(kName, "game.fn.FinishSaveBatch.original")) commit();
+    if (!tls().batchFailed && !settings().writeBlocker) {
+        if (auto commit = need_original<void(void*)>(kName, "game.fn.FinishSaveBatch.original"))
+            commit(client);
         return;
     }
-    if (g().save_batch_abort) g().save_batch_abort();
+    if (g().save_batch_abort) g().save_batch_abort(client);
     else log_unbound(kName, "game.fn.save_batch_abort");
     log_line(kError, "Save batch cancelled. Existing files were not replaced. See the earlier "
                      "character or shared stash save error for the failed step.");
@@ -497,8 +575,12 @@ static uint64_t AppendSaveInputBytes(uint32_t clientId, const uint8_t* bytes, in
     auto orig = need_original<uint64_t(uint32_t, const uint8_t*, int64_t, bool)>(
         kName, "game.fn.AppendSaveInputBytes.original");
     if (!orig || count < 0 || (!bytes && count != 0)) return 0;
-    if (!streams_ready(kName) || !ready(kName, {{"game.fn.find_client", OL_CR_BIND_FN}}))
+    const char* missing = unbound_stream_binding();
+    if (!missing) missing = first_unbound({{"game.fn.find_client", OL_CR_BIND_FN}});
+    if (missing) {
+        log_unbound(kName, missing);
         return orig(clientId, bytes, count, startNew);
+    }
     void* client = g().find_client(clientId);
     if (!client) return 0;
     std::vector<SaveStream> streams;
@@ -516,7 +598,7 @@ static uint64_t AppendSaveInputBytes(uint32_t clientId, const uint8_t* bytes, in
         head[i] = i < existing.size ? existing.data[i] : bytes[i - existing.size];
     bool signed_ = rd32(head) == kSaveSignature;
     bool forward = index == 0
-                       ? settings().extendedRead && total <= kExtendedSizeCap && signed_ &&
+                       ? settings().extended && total <= kExtendedSizeCap && signed_ &&
                              rd32(head + 4) == kExtendedVersion
                        : !signed_;
     return forward ? orig(clientId, bytes, count, startNew) : 0;

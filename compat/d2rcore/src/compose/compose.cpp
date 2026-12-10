@@ -5,6 +5,7 @@
  */
 
 #include "openloader/compat/d2rcore_compose.h"
+#include "openloader/compat/d2rcore_record.h"
 
 namespace ol::cr::saves {
 void ol_cr_register_saves(ol_cr_export_table_t *exports,
@@ -45,7 +46,7 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"pluginsdk", &ol_cr_register_pluginsdk, 22, nullptr},
     {"kernel32",  &ol_cr_register_kernel32,  271, nullptr},
     {"widestats", &ol_cr_register_widestats, 103, nullptr},
-    {"saves",     &reg_saves,                40, nullptr},
+    {"saves",     &reg_saves,                41, nullptr},
     {"tables",    &ol_cr_register_tables,    33, nullptr},
     {"combat",    &ol_cr_register_combat,    28, nullptr},
     {"items",     &ol_cr_register_items,     28, nullptr},
@@ -55,7 +56,7 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"console",   &ol_cr_register_console,   8, nullptr},
     {"world",     &ol_cr_register_world,     18, nullptr},
     {"other",     &ol_cr_register_other,     2, nullptr},
-    {"noname",    &ol_cr_register_noname,    143, ol_cr_noname_required},
+    {"noname",    &ol_cr_register_noname,    142, ol_cr_noname_required},
     {"stash",     &ol_cr_register_stash,     8, nullptr},
 };
 
@@ -70,7 +71,9 @@ extern "C" const char *ol_cr_first_unbound_required(const ol_cr_bindings_t *bind
     for (const auto &g : kGroups) {
         if (!g.required) continue;
         for (const ol_cr_required_binding_t *r = g.required; r->name; ++r)
-            if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind)) return r->name;
+            if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind) &&
+                !ol_cr_record(0, OL_CR_KIND_REQUIRED, r->name, nullptr))
+                return r->name;
     }
     return nullptr;
 }
@@ -79,5 +82,6 @@ extern "C" size_t ol_cr_register_all(ol_cr_export_table_t *exports,
                                      const ol_cr_bindings_t *bindings) {
     if (!exports || !bindings) return 0;
     for (const auto &g : kGroups) g.reg(exports, bindings);
+    if (ol_cr_record_enabled()) ol_cr_record_attach(exports);
     return ol_cr_export_table_count(exports);
 }

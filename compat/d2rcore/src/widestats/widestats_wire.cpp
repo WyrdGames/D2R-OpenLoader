@@ -161,7 +161,7 @@ static bool decode_run(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
         uint32_t layer = spb != 0 ? bitcur_read(c, 32) : 0;
         uint32_t raw = bitcur_read(c, sb);
         if (c.err) return false;
-        if (sb < 32 && cfld<int32_t>(row, g_ws.f_isc_Signed) && (raw & (1u << (sb - 1))))
+        if (sb < 32 && is_signed_stat(row) && (raw & (1u << (sb - 1))))
             raw |= ~0u << sb;
         if (static_cast<int32_t>(out.size()) >= g_ws.c_WideStatSectionMaxRecords)
             return false;
@@ -210,7 +210,7 @@ static bool send_state_packet(void* unit, void* client, int32_t stateId,
             bitcur_write(bb, s, 16);
             if (spb != 0) bitcur_write(bb, layer_of(base.data[i].key), 32);
             int32_t v = clamp_send(base.data[i].value, sb,
-                                   cfld<int32_t>(row, g_ws.f_isc_Signed) != 0);
+                                   is_signed_stat(row));
             bitcur_write(bb, static_cast<uint32_t>(v), sb);
         }
     }

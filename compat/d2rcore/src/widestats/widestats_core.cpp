@@ -15,10 +15,6 @@ namespace ws {
 
 WsBindings g_ws{};
 
-thread_local constinit uint8_t  tl_wideItemFormat  = 0;
-thread_local constinit uint8_t  tl_itemReadFailed  = 0;
-thread_local constinit uint8_t* tl_itemReadContext = nullptr;
-
 int32_t base_read(void* list, uint32_t s, uint32_t l) {
     if (!list) return 0;
     auto* e = sl_base(list).lookup(make_key(s, l));
@@ -42,7 +38,7 @@ int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx) {
     if (unit_type(owner) > g_ws.c_UnitTypeMonster) return value;
     int32_t minAccr = cfld<int32_t>(row, g_ws.f_isc_minAccr);
     if (value >= minAccr) return value;
-    int32_t shift = cfld<int32_t>(row, g_ws.f_isc_valShift);
+    int32_t shift = cfld<uint8_t>(row, g_ws.f_isc_valShift);
     return minAccr << shift;
 }
 

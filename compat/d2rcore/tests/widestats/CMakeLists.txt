@@ -14,7 +14,7 @@ add_executable(ol_cr_widestats_tests
   test_widestats.cpp
 )
 
-target_link_libraries(ol_cr_widestats_tests PRIVATE ol_cr_widestats ol_cr_seam)
+target_link_libraries(ol_cr_widestats_tests PRIVATE ol_cr_widestats ol_cr_saves ol_cr_seam)
 
 target_include_directories(ol_cr_widestats_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."

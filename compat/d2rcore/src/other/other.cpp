@@ -10,6 +10,8 @@
 
 #include "other.hpp"
 
+#include "openloader/compat/d2rcore_record.hpp"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -67,6 +69,7 @@ void wr(void *base, intptr_t off, T val) {
         s_fatal_handler(buf);
     }
     std::fprintf(stderr, "%s\n", buf);
+    ol::cr::record::fatal(0, buf);
     std::abort();
 }
 
@@ -358,8 +361,8 @@ void ol_cr_register_other(ol_cr_export_table_t *exports,
     s_bindings = bindings;
     ol_cr_export_table_register(
         exports, 1229, "ReadPlayerFormatStatId",
-        reinterpret_cast<void (*)(void)>(ReadPlayerFormatStatId));
+        ol::cr::record::export_fn<&ReadPlayerFormatStatId>());
     ol_cr_export_table_register(
         exports, 1355, "PlaceSecondaryBorderGroup",
-        reinterpret_cast<void (*)(void)>(PlaceSecondaryBorderGroup));
+        ol::cr::record::export_fn<&PlaceSecondaryBorderGroup>());
 }

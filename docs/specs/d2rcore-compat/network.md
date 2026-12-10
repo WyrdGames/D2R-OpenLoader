@@ -357,6 +357,8 @@ The original is not called. If `core.debug.mod_disabled_debug()`: return false. 
 
 ### 3.23 1134 `SendClientGameplayPacket`
 
+`void SendClientGameplayPacket(const uint8_t *packet, uint32_t size)`. It returns nothing, like the game routine it replaces.
+
 Do nothing unless `packet` is non-null and `size >= 1`, and either `size <= game.const.packet_single_max` or the packet is a valid large packet: `size < game.const.packet_large_limit`, its opcode is in `game.const.large_packet_opcodes`, and `size` equals the length that opcode's header declares (`game.fn.declared_packet_length(packet)`).
 
 1. `frame = game.fn.client_frame()`. If `frame` equals the frame in `LastSent`, the packet is byte-identical to `LastSent`, and the opcode is not `game.const.client_opcode_never_dedupe`: return (duplicate dropped).

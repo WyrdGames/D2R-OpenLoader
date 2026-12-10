@@ -237,7 +237,8 @@ The `game.const.Legacy*` names are a family prefix: each member (e.g. `LegacySki
 
 Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorthand `row.*`):
 
-- `Signed`, `Damagerelated`, `queueChanged`, `fMin`, `fCallback`
+- `flags`: a four-byte dword. "The row is `Signed`" below means `flags & game.const.isc_flag_signed` is non-zero. The game image has no `Signed` field of its own; the bit stands in for it.
+- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`
 - `valShift`, `minAccr`, `keepZero`
 - `hasOpSource`, `hasOpInputs`, `recomputeOnChange`
 - `op`, `opStat1..3`, `dependents[≤64]`, `opInputs[≤16]`
@@ -247,7 +248,7 @@ Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorth
 - `itemEvent` (§8.2): non-negative when the stat links an effect-type event
 - `linkedState`: when present, the state toggled by §8.2's state-toggle rule
 - `sendOther` (include in monster sections) and `clientRefresh` (refresh the unit after a received state stat)
-- Save and send widths: `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
+- Save and send widths (`saveBits` and `valShift` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
 
 The numeric bit positions of every flag above are supplied by the binding layer.
 
@@ -406,7 +407,7 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 
 | Name | Type | Purpose |
 |---|---|---|
-| `wideItemFormat` | u8 | set by the item-read caller; controls wide vs native stat-id widths in §9.1 |
+| `wideItemFormat` | u8 | set by the saves group's 1211 and 1212 for one item (saves.md §2); controls wide vs native stat-id widths in §9.1 |
 | `itemReadFailed` | u8 | set to 1 when `readProps` returns false |
 | `itemReadContext` | pointer | when non-null, its failure byte is set on read failure |
 

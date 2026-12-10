@@ -43,7 +43,8 @@ const ol_cr_group_desc_t *ol_cr_groups(size_t *out_count);
  * with another kind, or a null function), or null when every required
  * binding is set.  A host
  * must refuse to attach while this returns a name.  A null bindings
- * reports the first required name.
+ * reports the first required name.  In record mode it records each
+ * unbound name and returns null.
  */
 const char *ol_cr_first_unbound_required(const ol_cr_bindings_t *bindings);
 

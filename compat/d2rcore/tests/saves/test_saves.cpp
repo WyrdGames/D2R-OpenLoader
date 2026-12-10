@@ -1,5 +1,5 @@
 /*
- * test_saves.cpp -- Synthetic test vectors for the saves group (V150-V199).
+ * test_saves.cpp -- Synthetic test vectors for the saves group (V150-V199, V255-V270).
  *
  * Vectors come from the released saves spec and the owner decisions. Pure
  * format rules are called directly; exports are called through the export
@@ -17,13 +17,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 using namespace ol::cr::saves;
+using ol::cr::ItemReadState;
+using ol::cr::mark_item_failed;
+using ol::cr::tl_item_read;
+using ol::cr::tl_read_context;
 
 namespace {
 
@@ -104,15 +111,21 @@ struct FakeUnit {
     uint8_t dc = 0;
 };
 
+constexpr uint32_t kIscCsvSigned = 1u << 12;
+
+/* The one-byte columns sit between other bytes, as in the game's row. */
 struct FakeIsc {
     int32_t pad = 0;
-    int32_t saveBits = 0;
+    uint32_t flags = 0;
     int32_t saveAdd = 0;
     int32_t saveParamBits = 0;
-    int32_t valShift = 0;
-    int32_t csvBits = 0;
-    int32_t csvParam = 0;
-    int32_t csvSigned = 0;
+    uint8_t before = 0;
+    uint8_t saveBits = 0;
+    uint8_t valShift = 0;
+    uint8_t between = 0;
+    uint8_t csvBits = 0;
+    uint8_t csvParam = 0;
+    uint8_t after[2] = {};
 };
 
 /* ---- Global fake state -------------------------------------------------- */
@@ -138,6 +151,8 @@ bool g_page_end_ok = true;
 
 void reset_fakes() {
     tls() = ThreadState{};
+    tl_read_context = nullptr;
+    tl_item_read = {};
     g_log.clear();
     g_orig_calls = 0;
     g_orig_version = 0;
@@ -192,7 +207,7 @@ const char* fake_mod_name() { return "TestMod"; }
 
 void observe_orig() {
     ++g_orig_calls;
-    g_orig_saw_item_wide = tls().item.wide;
+    g_orig_saw_item_wide = tl_item_read.wide;
     g_orig_saw_read_wide = read_wide();
     g_orig_saw_write_wide = write_wide();
     if (g_orig_body) g_orig_body();
@@ -404,8 +419,15 @@ void* fake_stash_item(void*, uint32_t id) { return id == 42 ? g_stash_item : nul
 void* fake_items_row(uint8_t, int32_t) { return &g_items_row; }
 void* fake_data_tables(uint8_t) { return g_tables_bound ? &g_tables : nullptr; }
 int32_t fake_runeword_valid(uint32_t id) { return id == 3 || id == 7 ? 1 : 0; }
-void fake_commit() { ++g_commit_calls; }
-void fake_abort() { ++g_abort_calls; }
+void* g_batch_client = nullptr;
+void fake_commit(void* client) {
+    ++g_commit_calls;
+    g_batch_client = client;
+}
+void fake_abort(void* client) {
+    ++g_abort_calls;
+    g_batch_client = client;
+}
 
 uint8_t orig_summary(void*, void*, void*, void*, void*) {
     observe_orig();
@@ -419,10 +441,9 @@ void orig_set_dir(const char* name) {
     ++g_orig_calls;
     g_orig_name = name ? name : "";
 }
-int32_t orig_delete(const char* path) {
+void orig_delete(const char* path) {
     ++g_orig_calls;
     g_orig_name = path ? path : "";
-    return g_orig_ret;
 }
 uint32_t orig_preview(void*, const uint8_t*, void*, int64_t) {
     ++g_orig_calls;
@@ -453,22 +474,29 @@ int32_t orig_intro(void*, void*, void*, uint8_t**) {
     observe_orig();
     return g_orig_ret;
 }
-int32_t orig_stash_list(void*, void*, int32_t) {
+uintptr_t g_list_args[6] = {};
+int32_t orig_stash_list(void* game, void* body, uint8_t* buffer, uint32_t capacity, int32_t flag,
+                        intptr_t reserved) {
     observe_orig();
+    const uintptr_t args[6] = {reinterpret_cast<uintptr_t>(game), reinterpret_cast<uintptr_t>(body),
+                               reinterpret_cast<uintptr_t>(buffer), capacity,
+                               static_cast<uintptr_t>(flag), static_cast<uintptr_t>(reserved)};
+    std::memcpy(g_list_args, args, sizeof(args));
     return g_orig_ret;
 }
-int32_t orig_write_d2s(void*, const uint8_t**, uint32_t, uint32_t* written) {
+const uint8_t* g_write_d2s_data = nullptr;
+int32_t orig_write_d2s(void*, const uint8_t* data, uint32_t, uint32_t* written) {
     ++g_orig_calls;
+    g_write_d2s_data = data;
     if (written) *written = g_written;
     return g_orig_ret;
 }
-int32_t orig_close_d2s(void*) {
-    ++g_orig_calls;
-    return g_orig_ret;
-}
+void orig_close_d2s(void*) { ++g_orig_calls; }
 uint8_t* g_section_page = nullptr;
 uint32_t g_section_gold = 0;
 uint8_t g_section_kind = 0;
+uint8_t* g_section_seen_header = nullptr;
+intptr_t g_section_seen_a4 = -1;
 int32_t orig_stash_section(void*, void*) {
     observe_orig();
     if (g_section_page) {
@@ -485,23 +513,44 @@ int32_t orig_stash_section(void*, void*) {
     }
     return g_orig_ret;
 }
+int32_t orig_adv_section(void* a1, void* owner, uint8_t* header, intptr_t a4) {
+    g_section_seen_header = header;
+    g_section_seen_a4 = a4;
+    return orig_stash_section(a1, owner);
+}
 uint64_t orig_append(uint32_t, const uint8_t*, int64_t count, bool) {
     ++g_append_calls;
     return static_cast<uint64_t>(count) + g_append_ret;
 }
 
+/* Binds into a registry, leaving out one name so a test can see that binding missing. */
+struct Binder {
+    ol::cr::Bindings& b;
+    const char* omit = nullptr;
+    bool keep(const char* name) const { return !omit || std::strcmp(name, omit) != 0; }
+    void set_fn(const char* name, void (*f)(void)) {
+        if (keep(name)) b.set_fn(name, f);
+    }
+    void set_field(const char* name, intptr_t v) {
+        if (keep(name)) b.set_field(name, v);
+    }
+    void set_const(const char* name, intptr_t v) {
+        if (keep(name)) b.set_const(name, v);
+    }
+};
+
 template <typename F>
-void bind_fn(ol::cr::Bindings& b, const char* name, F* f) {
+void bind_fn(Binder& b, const char* name, F* f) {
     b.set_fn(name, reinterpret_cast<void (*)(void)>(f));
 }
 
-void bind_logs(ol::cr::Bindings& b) {
+void bind_logs(Binder& b) {
     bind_fn(b, "core.log.info", &log_info);
     bind_fn(b, "core.log.warn", &log_warn);
     bind_fn(b, "core.log.error", &log_error);
 }
 
-void bind_layout(ol::cr::Bindings& b) {
+void bind_layout(Binder& b) {
     b.set_field("game.field.BitStream.error", offsetof(FakeStream, error));
     b.set_field("game.field.unit.kind", offsetof(FakeUnit, kind));
     b.set_field("game.field.unit.id", offsetof(FakeUnit, id));
@@ -521,12 +570,10 @@ void bind_layout(ol::cr::Bindings& b) {
     b.set_const("game.const.state_advanced_stash", kStateAdvStash);
 }
 
-void fake_wide_id_writer() {}
-
-void setup_bindings(ol::cr::Bindings& b, bool wideIdWriter) {
+void setup_bindings(ol::cr::Bindings& reg, const char* omit = nullptr) {
+    Binder b{reg, omit};
     bind_logs(b);
     bind_layout(b);
-    if (wideIdWriter) bind_fn(b, "game.fn.write_set_unique_id_wide", &fake_wide_id_writer);
     bind_fn(b, "game.fn.bit_reader_read", &fake_bit_read);
     bind_fn(b, "game.fn.bit_writer_write", &fake_bit_write);
     bind_fn(b, "game.fn.ItemStatCostRow", &fake_isc_row);
@@ -536,7 +583,8 @@ void setup_bindings(ol::cr::Bindings& b, bool wideIdWriter) {
     b.set_field("game.field.ItemStatCost.valShift", offsetof(FakeIsc, valShift));
     b.set_field("game.field.ItemStatCost.csvBits", offsetof(FakeIsc, csvBits));
     b.set_field("game.field.ItemStatCost.csvParam", offsetof(FakeIsc, csvParam));
-    b.set_field("game.field.ItemStatCost.csvSigned", offsetof(FakeIsc, csvSigned));
+    b.set_field("game.field.ItemStatCost.flags", offsetof(FakeIsc, flags));
+    b.set_const("game.const.isc_flag_csv_signed", kIscCsvSigned);
     bind_fn(b, "game.fn.DecodeItem.original", &orig_decode_item);
     bind_fn(b, "game.fn.ReadItemHeader.original", &orig_read_item_header);
     bind_fn(b, "game.fn.SerializeItem.original", &orig_serialize_item);
@@ -563,7 +611,7 @@ void setup_bindings(ol::cr::Bindings& b, bool wideIdWriter) {
     bind_fn(b, "game.fn.WriteStashItemList.original", &orig_stash_list);
     bind_fn(b, "game.fn.WriteD2sFileWithEnvironment.original", &orig_write_d2s);
     bind_fn(b, "game.fn.CloseD2sFileWithEnvironment.original", &orig_close_d2s);
-    bind_fn(b, "game.fn.WriteAdvancedStashProxySaveToBuffer.original", &orig_stash_section);
+    bind_fn(b, "game.fn.WriteAdvancedStashProxySaveToBuffer.original", &orig_adv_section);
     bind_fn(b, "game.fn.WriteExpansionPlayerDataSaveToBuffer.original", &orig_stash_section);
     bind_fn(b, "game.fn.FinishSaveBatch.original", &fake_commit);
     bind_fn(b, "game.fn.save_batch_abort", &fake_abort);
@@ -619,6 +667,14 @@ void set_extended(bool on) {
     resolve_bindings(g_bindings->get(), g_exports);
 }
 
+/* Extended writing on for one test, so writes with no context open are wide. */
+struct ExtendedOn {
+    ExtendedOn() { set_extended(true); }
+    ~ExtendedOn() { set_extended(false); }
+    ExtendedOn(const ExtendedOn&) = delete;
+    ExtendedOn& operator=(const ExtendedOn&) = delete;
+};
+
 template <typename F>
 F* ex(uint32_t ordinal) {
     return reinterpret_cast<F*>(ol_cr_export_table_find_by_ordinal(g_exports, ordinal));
@@ -630,14 +686,14 @@ F* ex(uint32_t ordinal) {
     if (!var) return
 
 /* Column sets used across the stat vectors. */
-FakeIsc csv(int32_t bits, int32_t param = 0, bool isSigned = false) {
+FakeIsc csv(uint8_t bits, uint8_t param = 0, bool isSigned = false) {
     FakeIsc r;
     r.csvBits = bits;
     r.csvParam = param;
-    r.csvSigned = isSigned ? 1 : 0;
+    r.flags = isSigned ? kIscCsvSigned : 0;
     return r;
 }
-FakeIsc save(int32_t bits, int32_t add = 0, int32_t paramBits = 0, int32_t shift = 0) {
+FakeIsc save(uint8_t bits, int32_t add = 0, int32_t paramBits = 0, uint8_t shift = 0) {
     FakeIsc r;
     r.saveBits = bits;
     r.saveAdd = add;
@@ -1211,13 +1267,13 @@ using WriteFieldFn = int32_t(void*, uint32_t, uint32_t);
 void test_V170_read_item_format_flags() {
     REQUIRE_EXPORT(f, ReadFieldFn, 1207);
     reset_fakes();
-    CtxScope rc(tls().read, true);
+    CtxScope rc(tl_read_context, true);
     FakeStream s;
     s.put(0x00800010u, 32);
     s.pos = 0;
     CR_CHECK_EQ(f(&s, 32), 0x00800010u);
     CR_CHECK_EQ(s.pos, size_t{32});
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
 
     FakeStream w;
     w.put(0x00880010u, 32);
@@ -1225,7 +1281,7 @@ void test_V170_read_item_format_flags() {
     w.pos = 0;
     CR_CHECK_EQ(f(&w, 32), 0x00800010u);
     CR_CHECK_EQ(w.pos, size_t{40});
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
     CR_CHECK(!rc.ctx().failed);
 
     FakeStream b;
@@ -1233,17 +1289,17 @@ void test_V170_read_item_format_flags() {
     b.put(3, 8);
     b.pos = 0;
     CR_CHECK_EQ(f(&b, 32), 0x00800010u);
-    CR_CHECK(tls().item.failed);
+    CR_CHECK(tl_item_read.failed);
     CR_CHECK(rc.ctx().failed);
 
-    tls().item.failed = false;
+    tl_item_read.failed = false;
     rc.ctx().failed = false;
     FakeStream o;
     o.put(0x00880010u, 32);
     o.limit = 36;
     o.pos = 0;
     f(&o, 32);
-    CR_CHECK(tls().item.failed);
+    CR_CHECK(tl_item_read.failed);
     CR_CHECK(rc.ctx().failed);
 }
 
@@ -1259,7 +1315,7 @@ void test_V171_read_item_identity() {
     CR_CHECK_EQ(f(&s, 12), 0x123u);
     CR_CHECK_EQ(s.pos, size_t{24});
 
-    tls().item.wide = true;
+    tl_item_read.wide = true;
     FakeStream w;
     w.put(0xFFFF, 16);
     w.put(0x7FFF, 16);
@@ -1267,9 +1323,9 @@ void test_V171_read_item_identity() {
     w.pos = 0;
     CR_CHECK_EQ(f(&w, 12), 0xFFFFFFFFu);
     CR_CHECK_EQ(f(&w, 12), 0x7FFFu);
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
     CR_CHECK_EQ(f(&w, 12), 0x8000u);
-    CR_CHECK(tls().item.failed);
+    CR_CHECK(tl_item_read.failed);
     CR_CHECK_EQ(w.pos, size_t{48});
 }
 
@@ -1284,19 +1340,19 @@ void test_V172_read_magic_affix() {
     CR_CHECK_EQ(f(&s, 11), 0x7FFu);
     CR_CHECK_EQ(s.pos, size_t{11});
 
-    tls().item.wide = true;
+    tl_item_read.wide = true;
     FakeStream w;
     w.put(0x8000, 16);
     w.put(0x8001, 16);
     w.pos = 0;
     CR_CHECK_EQ(f(&w, 11), 0x8000u);
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
     CR_CHECK_EQ(f(&w, 11), 0u);
-    CR_CHECK(tls().item.failed);
+    CR_CHECK(tl_item_read.failed);
     CR_CHECK(w.error != 0);
 
     reset_fakes();
-    tls().item.wide = true;
+    tl_item_read.wide = true;
     FakeStream r;
     r.put(kRunewordFlag | kItemFormatBit, 32);
     r.put(5, 8);
@@ -1304,7 +1360,7 @@ void test_V172_read_magic_affix() {
     r.pos = 0;
     flags(&r, 32);
     CR_CHECK_EQ(f(&r, 11), 0u);
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
     CR_CHECK_EQ(r.error, 0);
 }
 
@@ -1316,16 +1372,16 @@ void test_V173_read_rare_name() {
     s.put(0xFF, 8);
     s.pos = 0;
     CR_CHECK_EQ(f(&s, 8), 0xFFu);
-    tls().item.wide = true;
+    tl_item_read.wide = true;
     FakeStream w;
     w.put(0x10000, 17);
     w.put(0x10001, 17);
     w.pos = 0;
     CR_CHECK_EQ(f(&w, 8), 0x10000u);
     CR_CHECK_EQ(w.pos, size_t{17});
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
     CR_CHECK_EQ(f(&w, 8), 0u);
-    CR_CHECK(tls().item.failed);
+    CR_CHECK(tl_item_read.failed);
     CR_CHECK(w.error != 0);
 }
 
@@ -1333,6 +1389,7 @@ void test_V173_read_rare_name() {
 void test_V174_write_item_format_flags() {
     REQUIRE_EXPORT(f, WriteFieldFn, 1222);
     reset_fakes();
+    ExtendedOn extendedOn;
     FakeStream s;
     f(&s, 0x00800010u, 32);
     CR_CHECK_EQ(s.pos, size_t{40});
@@ -1359,6 +1416,7 @@ void test_V174_write_item_format_flags() {
 void test_V175_write_stat_end() {
     REQUIRE_EXPORT(f, void(void*), 1225);
     reset_fakes();
+    ExtendedOn extendedOn;
     FakeStream s;
     f(&s);
     CR_CHECK_EQ(s.pos, size_t{16});
@@ -1419,10 +1477,11 @@ void test_V176_write_magic_affix() {
     }
 }
 
-/* V177: 1236 rare name writer: retail 0xFF at game width, wide or no context 0x10000 in 17. */
+/* V177: 1236 rare name writer: retail 0xFF at game width, wide (or no context) 0x10000 in 17. */
 void test_V177_write_rare_name() {
     REQUIRE_EXPORT(f, WriteFieldFn, 1236);
     reset_fakes();
+    ExtendedOn extendedOn;
     FakeStream n;
     f(&n, 0x10000, 8);
     CR_CHECK_EQ(n.pos, size_t{17});
@@ -1526,6 +1585,7 @@ void test_V180_serialize_item() {
     REQUIRE_EXPORT(f, SerializeFn, 1218);
     FakeStream s;
     reset_fakes();
+    ExtendedOn extendedOn;
     g_orig_ret = 40;
     CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 40);
     CR_CHECK(g_orig_saw_write_wide);
@@ -1594,12 +1654,12 @@ void test_V181_decode_item() {
 
     auto wide = item_bytes(0x00880010u, 5);
     {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err), 27u);
         CR_CHECK(g_orig_saw_item_wide);
         CR_CHECK(!rc.ctx().failed);
     }
-    CR_CHECK(!tls().item.wide);
+    CR_CHECK(!tl_item_read.wide);
 
     reset_fakes();
     g_orig_ret = 27;
@@ -1608,7 +1668,7 @@ void test_V181_decode_item() {
 
     reset_fakes();
     {
-        CtxScope rc(tls().read, false);
+        CtxScope rc(tl_read_context, false);
         unit = reinterpret_cast<void*>(1);
         err = 0;
         CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err), 0u);
@@ -1620,13 +1680,13 @@ void test_V181_decode_item() {
     reset_fakes();
     auto bad = item_bytes(0x00880010u, 4);
     {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         unit = reinterpret_cast<void*>(1);
         err = 0;
         CR_CHECK_EQ(f(nullptr, bad.data(), 13, 1, &unit, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
         CR_CHECK(unit == nullptr);
-        CR_CHECK(tls().item.failed);
+        CR_CHECK(tl_item_read.failed);
         CR_CHECK_EQ(g_orig_calls, 0);
 
         err = 0;
@@ -1644,7 +1704,7 @@ void test_V181_decode_item() {
 
     reset_fakes();
     {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         g_orig_ret = 0;
         err = 0;
         f(nullptr, wide.data(), 13, 1, &unit, 0x69, &err);
@@ -1652,20 +1712,20 @@ void test_V181_decode_item() {
     }
     reset_fakes();
     {
-        CtxScope rc(tls().read, false);
+        CtxScope rc(tl_read_context, false);
         g_orig_ret = 27;
         g_orig_body = &body_fail_item;
         err = 0;
         CR_CHECK_EQ(f(nullptr, retail.data(), 12, 1, &unit, 0x69, &err), 0u);
         CR_CHECK_EQ(err, 1);
-        CR_CHECK(!tls().item.failed);
+        CR_CHECK(!tl_item_read.failed);
     }
     reset_fakes();
-    tls().item = ItemReadState{true, false, 0x1234};
+    tl_item_read = ItemReadState{true, false, 0x1234};
     g_orig_ret = 27;
     f(nullptr, retail.data(), 12, 1, &unit, 0x69, &err);
-    CR_CHECK(tls().item.wide);
-    CR_CHECK_EQ(tls().item.flags, 0x1234u);
+    CR_CHECK(tl_item_read.wide);
+    CR_CHECK_EQ(tl_item_read.flags, 0x1234u);
 }
 
 using HeaderFn = int32_t(void*, const uint8_t*, int64_t, int32_t, void*, uint32_t);
@@ -1680,7 +1740,7 @@ void test_V182_read_item_header() {
     auto wide = item_bytes(0x00880010u, 5);
     auto bad = item_bytes(0x00880010u, 4);
     {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         CR_CHECK_EQ(f(nullptr, wide.data(), 13, 1, nullptr, 0x69), 9);
         CR_CHECK(g_orig_saw_item_wide);
         CR_CHECK(!rc.ctx().failed);
@@ -1689,7 +1749,7 @@ void test_V182_read_item_header() {
     }
     reset_fakes();
     {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         g_orig_ret = 9;
         g_orig_body = &body_fail_item;
         CR_CHECK_EQ(f(nullptr, retail.data(), 12, 1, nullptr, 0x69), 0);
@@ -1730,13 +1790,13 @@ void test_V183_read_items_by_version() {
     CR_CHECK_EQ(g_page_begin_calls, 1);
     CR_CHECK_EQ(count, 3u);
     {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         f(nullptr, nullptr, nullptr, 0x69, 0, 0, &count);
         CR_CHECK(g_orig_saw_read_wide);
         CR_CHECK_EQ(g_orig_version, 0x69u);
     }
     {
-        CtxScope rc(tls().read, false);
+        CtxScope rc(tl_read_context, false);
         f(nullptr, nullptr, nullptr, 0x69, 0, 0, &count);
         CR_CHECK(!g_orig_saw_read_wide);
         f(nullptr, nullptr, nullptr, 0x60, 0, 0, &count);
@@ -1792,7 +1852,7 @@ void test_V184_place_decoded_item() {
 using PreviewFn = uint32_t(void*, const uint8_t*, void*, int64_t);
 
 std::vector<uint8_t> preview_header(uint32_t sig, uint32_t version) {
-    std::vector<uint8_t> h(16, 0);
+    std::vector<uint8_t> h(0x200, 0);
     wr32(h.data(), sig);
     wr32(h.data() + 4, version);
     return h;
@@ -1826,7 +1886,7 @@ void test_V185_read_save_preview() {
         reset_file_fakes();
         auto h = preview_header(r.sig, r.version);
         g_orig_ret = static_cast<int32_t>(r.size);
-        CtxScope rc(tls().read, !r.wide);
+        CtxScope rc(tl_read_context, !r.wide);
         CR_CHECK_EQ(f(nullptr, h.data(), nullptr, 0), r.expect);
         if (r.expect) CR_CHECK_EQ(rc.ctx().wide, r.wide);
     }
@@ -1910,7 +1970,7 @@ void test_V186_process_save_file() {
     CR_CHECK_EQ(g_reset_client_calls, 1);
     CR_CHECK(log_has('E', "an extended item record is damaged or unsupported"));
     {
-        CtxScope outer(tls().read, false);
+        CtxScope outer(tl_read_context, false);
         f(nullptr, nullptr, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005);
         CR_CHECK(outer.ctx().failed);
     }
@@ -1928,6 +1988,7 @@ std::vector<uint8_t> empty_tab(uint32_t version, uint8_t kind) {
 
 using StashFn = int32_t(void*, void*, void*);
 using SectionFn = int32_t(void*, void*, uint8_t*);
+using AdvSectionFn = int32_t(void*, void*, uint8_t*, intptr_t);
 
 int32_t run_stash(StashFn* f, const std::vector<std::vector<uint8_t>>& pages) {
     std::vector<FakeSaveStream> s;
@@ -1937,7 +1998,7 @@ int32_t run_stash(StashFn* f, const std::vector<std::vector<uint8_t>>& pages) {
     FakeClient c;
     c.streams = s.data();
     c.count = static_cast<int32_t>(s.size());
-    static int player;
+    static FakeUnit player;
     return f(nullptr, &c, &player);
 }
 
@@ -1998,7 +2059,7 @@ void test_V187_read_shared_stash() {
     CR_CHECK_EQ(run_stash(f, mixed), kResultStashFailed);
     CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 1)}), 0);
 
-    REQUIRE_EXPORT(adv, SectionFn, 1216);
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
     for (bool ext : {false, true}) {
         set_extended(ext);
         for (uint8_t kind : {uint8_t{0}, uint8_t{1}}) {
@@ -2008,7 +2069,7 @@ void test_V187_read_shared_stash() {
             g_section_kind = kind;
             g_section_gold = kind == 0 ? 123456u : 0u;
             g_orig_ret = 68;
-            CR_CHECK_EQ(adv(nullptr, nullptr, written.data()), 68);
+            CR_CHECK_EQ(adv(nullptr, nullptr, written.data(), 0), 68);
             CR_CHECK_EQ(rd32(written.data() + 8), ext ? kExtendedVersion : kRetailVersion);
             CR_CHECK_EQ(rd32(written.data() + 0x0C), g_section_gold);
             CR_CHECK_EQ(written[0x14], kind);
@@ -2023,7 +2084,7 @@ void test_V187_read_shared_stash() {
 }
 
 using WriteSaveFn = int32_t(void*, void*, uint8_t*, int32_t*, int32_t, uint32_t);
-using FinishFn = void();
+using FinishFn = void(void*);
 
 FakeStatList g_player_stats;
 FakePlayerData g_player_data;
@@ -2061,6 +2122,7 @@ void body_capture_31() {
 void test_V188_write_player_save() {
     REQUIRE_EXPORT(f, WriteSaveFn, 1058);
     REQUIRE_EXPORT(finish, FinishFn, 1221);
+    int client = 0;
     std::vector<uint8_t> buf(0x200, 0);
     int32_t n = 0;
 
@@ -2074,9 +2136,10 @@ void test_V188_write_player_save() {
     CR_CHECK(!g_orig_saw_write_wide);
     CR_CHECK(std::memcmp(buf.data(), g_save_image.data(), 403) == 0);
     CR_CHECK(tls().capture == nullptr);
-    finish();
+    finish(&client);
     CR_CHECK_EQ(g_commit_calls, 1);
     CR_CHECK_EQ(g_abort_calls, 0);
+    CR_CHECK(g_batch_client == &client);
 
     reset_file_fakes();
     make_player(300);
@@ -2104,9 +2167,11 @@ void test_V188_write_player_save() {
     CR_CHECK(log_has('E', "Character save failed before the disk write: character=\"Rogue\" mod=\"TestMod\" "
                           "format=retail native-result=0 encoding-error=yes"));
     CR_CHECK(tls().batchFailed);
-    finish();
+    g_batch_client = nullptr;
+    finish(&client);
     CR_CHECK_EQ(g_abort_calls, 1);
     CR_CHECK_EQ(g_commit_calls, 0);
+    CR_CHECK(g_batch_client == &client);
     CR_CHECK(log_has('E', "Save batch cancelled. Existing files were not replaced."));
 
     reset_file_fakes();
@@ -2130,7 +2195,7 @@ void test_V188_write_player_save() {
     CR_CHECK(!tls().batchFailed);
     CR_CHECK_EQ(g_body_stream.bytes[0], 0x58);
     CR_CHECK_EQ(g_body_stream.bytes[1], 0x02);
-    finish();
+    finish(&client);
     CR_CHECK_EQ(g_commit_calls, 1);
 
     reset_file_fakes();
@@ -2145,15 +2210,16 @@ void test_V188_write_player_save() {
 }
 
 using IntroFn = void(void*, void*, void*, uint8_t**);
-using StashListFn = int32_t(void*, void*, int32_t);
+using StashListFn = int32_t(void*, void*, uint8_t*, uint32_t, int32_t, intptr_t);
 
 /* V189: 1213 header version, 1216/1217 page versions and failures, 1220. */
 void test_V189_write_versions_and_sections() {
     REQUIRE_EXPORT(intro, IntroFn, 1213);
-    REQUIRE_EXPORT(adv, SectionFn, 1216);
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
     REQUIRE_EXPORT(exp, SectionFn, 1217);
     REQUIRE_EXPORT(list, StashListFn, 1220);
     reset_file_fakes();
+    ExtendedOn extendedOn;
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
     g_orig_ret = 0;
@@ -2171,11 +2237,12 @@ void test_V189_write_versions_and_sections() {
 
     for (bool ext : {false, true}) {
         set_extended(ext);
-        for (auto* sec : {adv, exp}) {
+        for (bool isAdv : {true, false}) {
             reset_file_fakes();
             auto page = stash_page(0, 68, 0);
             g_orig_ret = 68;
-            CR_CHECK_EQ(sec(nullptr, &g_player, page.data()), 68);
+            CR_CHECK_EQ(isAdv ? adv(nullptr, &g_player, page.data(), 0) : exp(nullptr, &g_player, page.data()),
+                        68);
             CR_CHECK_EQ(rd32(page.data() + 8), ext ? kExtendedVersion : kRetailVersion);
             CR_CHECK_EQ(g_orig_saw_write_wide, ext);
             CR_CHECK(!tls().batchFailed);
@@ -2186,7 +2253,7 @@ void test_V189_write_versions_and_sections() {
     make_player(1);
     auto page = stash_page(0, 68, 1);
     g_orig_ret = 0;
-    CR_CHECK_EQ(adv(nullptr, &g_player, page.data()), 0);
+    CR_CHECK_EQ(adv(nullptr, &g_player, page.data(), 0), 0);
     CR_CHECK_EQ(rd32(page.data() + 8), 0u);
     CR_CHECK(tls().batchFailed);
     CR_CHECK(log_has('E', "Shared stash save failed: section=advanced stash character=\"Rogue\" format=retail "
@@ -2202,10 +2269,10 @@ void test_V189_write_versions_and_sections() {
     reset_file_fakes();
     CtxScope wc(tls().write, true);
     g_orig_ret = 5;
-    CR_CHECK_EQ(list(nullptr, nullptr, 0x69), 5);
+    CR_CHECK_EQ(list(nullptr, nullptr, nullptr, 0, 0, 0), 5);
     CR_CHECK(!wc.ctx().failed);
     g_orig_ret = -1;
-    CR_CHECK_EQ(list(nullptr, nullptr, 0x69), 0);
+    CR_CHECK_EQ(list(nullptr, nullptr, nullptr, 0, 0, 0), 0);
     CR_CHECK(wc.ctx().failed);
 }
 
@@ -2287,7 +2354,7 @@ void test_V190_player_stats_exports() {
     target.statList = &got;
     int32_t v = 0;
     {
-        CtxScope rcx(tls().read, false);
+        CtxScope rcx(tl_read_context, false);
         const uint8_t* c = tv2r;
         CR_CHECK_EQ(rd(nullptr, &target, &c, tv2r + sizeof(tv2r)), 0);
         CR_CHECK(c == tv2r + 6);
@@ -2295,7 +2362,7 @@ void test_V190_player_stats_exports() {
     }
     got.entries.clear();
     {
-        CtxScope rcx(tls().read, true);
+        CtxScope rcx(tl_read_context, true);
         const uint8_t* c = tv2e;
         CR_CHECK_EQ(rd(nullptr, &target, &c, tv2e + sizeof(tv2e)), 0);
         CR_CHECK(c == tv2e + 8);
@@ -2304,7 +2371,7 @@ void test_V190_player_stats_exports() {
 
     got.entries.clear();
     {
-        CtxScope rcx(tls().read, false);
+        CtxScope rcx(tl_read_context, false);
         FakeStream bad;
         bad.put(0, 9);
         bad.put(30, 10);
@@ -2316,9 +2383,9 @@ void test_V190_player_stats_exports() {
         CR_CHECK_EQ(rd(nullptr, &target, &c, bb.data() + bb.size()), kResultStatsFailed);
         CR_CHECK(c == bb.data());
         CR_CHECK(got.entries.empty());
-        CR_CHECK(tls().item.failed);
+        CR_CHECK(tl_item_read.failed);
         CR_CHECK(rcx.ctx().failed);
-        tls().item.failed = false;
+        tl_item_read.failed = false;
         c = tv2r;
         CR_CHECK_EQ(rd(nullptr, &target, &c, tv2r + 1), kResultStatsFailed);
     }
@@ -2336,7 +2403,7 @@ void test_V190_player_stats_exports() {
             CR_CHECK_EQ(rc, 0);
         }
         got.entries.clear();
-        CtxScope r(tls().read, wide);
+        CtxScope r(tl_read_context, wide);
         const uint8_t* c = bytes.data();
         CR_CHECK_EQ(rd(nullptr, &target, &c, bytes.data() + bytes.size()), 0);
         CR_CHECK(c == bytes.data() + bytes.size());
@@ -2384,7 +2451,7 @@ void test_V191_pet_stats_exports() {
         FakeStatList got;
         FakeUnit target;
         target.statList = &got;
-        CtxScope r(tls().read, wide);
+        CtxScope r(tl_read_context, wide);
         const uint8_t* c = b.data();
         CR_CHECK_EQ(rd(nullptr, &target, &c, b.data() + b.size()), 0);
         int32_t v = 0;
@@ -2532,6 +2599,20 @@ void test_V194_find_cached_save() {
     CR_CHECK(f(&cache, "other.d2s") == &other);
     CR_CHECK(f(&cache, "Fo.d2s") == nullptr);
 
+    /* Two saves under one basename: no guess. A non-.d2s entry is not a candidate. */
+    FakeCacheEntry twin;
+    twin.path = "C:/Backup/FOO.d2s";
+    FakeCacheEntry bare;
+    bare.path = "C:/Saves/foo";
+    FakeCacheEntry* three[3] = {&other, &foo, &twin};
+    cache.entries = three;
+    cache.count = 3;
+    CR_CHECK(f(&cache, "Foo.d2s") == nullptr);
+    CR_CHECK(f(&cache, "Foo") == nullptr);
+    CR_CHECK(f(&cache, "other.d2s") == &other);
+    three[2] = &bare;
+    CR_CHECK(f(&cache, "Foo.d2s") == &foo);
+
     g_orig_calls = 0;
     CR_CHECK(f(&cache, "") == nullptr);
     CR_CHECK(f(&cache, nullptr) == nullptr);
@@ -2541,7 +2622,18 @@ void test_V194_find_cached_save() {
 
 using SummaryFn = uint8_t(void*, void*, void*, void*, void*);
 
-/* V195: 1063 return and level fix-up, 1142 China folder name, 1360 pure forward. */
+uint32_t g_summary_version = 0x69;
+
+/* The game's summary reader checks the header through 1219, as inside 1063. */
+void body_preview_header() {
+    auto header = d2s_header(g_summary_version, "Rogue", 0);
+    int32_t result = g_orig_ret;
+    g_orig_ret = static_cast<int32_t>(header.size());
+    ex<PreviewFn>(1219)(nullptr, header.data(), nullptr, 0);
+    g_orig_ret = result;
+}
+
+/* V195: 1063 return and level fix-up, 1142 China folder name, 1360 forward returning 0. */
 void test_V195_summary_dir_delete() {
     REQUIRE_EXPORT(summary, SummaryFn, 1063);
     REQUIRE_EXPORT(dir, void(const char*), 1142);
@@ -2549,9 +2641,17 @@ void test_V195_summary_dir_delete() {
     reset_file_fakes();
     FakeSummary s;
     g_orig_ret = 1;
-    s.level = 0;
-    CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
-    CR_CHECK_EQ(s.level, 255);
+    g_orig_body = &body_preview_header;
+    set_extended(true);
+    for (uint32_t v : {0x69u, kExtendedVersion, 0x68u, 0x60u, 0x47u}) {
+        g_summary_version = v;
+        s.level = 0;
+        CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
+        CR_CHECK_EQ(s.level, v == 0x69u || v == kExtendedVersion ? 255 : 0);
+    }
+    set_extended(false);
+    g_summary_version = 0x69;
+    g_orig_body = nullptr;
     s.level = 50;
     CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
     CR_CHECK_EQ(s.level, 50);
@@ -2564,7 +2664,7 @@ void test_V195_summary_dir_delete() {
     g_orig_ret = 1;
     g_orig_body = &body_fail_read;
     {
-        CtxScope outer(tls().read, true);
+        CtxScope outer(tl_read_context, true);
         CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 0);
         CR_CHECK(outer.ctx().failed);
         CR_CHECK(outer.ctx().wide);
@@ -2581,12 +2681,10 @@ void test_V195_summary_dir_delete() {
     CR_CHECK_EQ(g_orig_calls, 2);
 
     reset_file_fakes();
-    g_orig_ret = 0;
+    g_orig_ret = 5;
     CR_CHECK_EQ(del("C:/Saves/Rogue.d2s"), 0);
     CR_CHECK_EQ(g_orig_name, std::string("C:/Saves/Rogue.d2s"));
-    g_orig_ret = 5;
-    CR_CHECK_EQ(del("C:/Saves/Rogue.d2s"), 5);
-    CR_CHECK_EQ(g_orig_calls, 2);
+    CR_CHECK_EQ(g_orig_calls, 1);
     CR_CHECK(g_log.empty());
 }
 
@@ -2673,9 +2771,9 @@ void test_V197_increment_stash_quantity() {
     g_stash_item = nullptr;
 }
 
-using WriteD2sFn = int32_t(void*, const uint8_t**, uint32_t, uint32_t*);
+using WriteD2sFn = int32_t(void*, const uint8_t*, uint32_t, uint32_t*);
 
-/* V198: 1061/1062 return the original's result unchanged and log failed writes and closes. */
+/* V198: 1061 returns the original's result and logs failed writes; 1062 returns 0 after the close. */
 void test_V198_write_close_d2s() {
     REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
     REQUIRE_EXPORT(cl, int32_t(void*), 1062);
@@ -2683,25 +2781,27 @@ void test_V198_write_close_d2s() {
     auto img = d2s_header(0x69, "Rogue", 1);
     const uint8_t* p = img.data();
     uint32_t written = 0;
+    CR_CHECK_EQ(wr(nullptr, nullptr, 0, &written), 0);
+    CR_CHECK(g_log.empty());
     int holder = 0;
     g_orig_ret = 0;
     g_written = 403;
-    CR_CHECK_EQ(wr(&holder, &p, 403, &written), 0);
+    CR_CHECK_EQ(wr(&holder, p, 403, &written), 0);
+    CR_CHECK(g_write_d2s_data == p);
     CR_CHECK_EQ(cl(&holder), 0);
     CR_CHECK(g_log.empty());
     g_written = 100;
-    CR_CHECK_EQ(wr(&holder, &p, 403, &written), 0);
+    CR_CHECK_EQ(wr(&holder, p, 403, &written), 0);
     CR_CHECK(log_has('E', "Character save write failed:"));
     CR_CHECK(log_has('E', "reason=\"The write reported fewer bytes than requested.\" requested-bytes=403 "
                           "written-bytes=100 character=\"Rogue\" mod=\"TestMod\""));
     g_log.clear();
     g_orig_ret = 112;
-    CR_CHECK_EQ(wr(&holder, &p, 403, &written), 112);
+    CR_CHECK_EQ(wr(&holder, p, 403, &written), 112);
     CR_CHECK(log_has('E', "Windows-error=112"));
     g_log.clear();
-    CR_CHECK_EQ(cl(&holder), 112);
-    CR_CHECK(log_has('E', "Character save close failed: Windows-error=112"));
-    CR_CHECK(log_has('E', "character=\"Rogue\""));
+    CR_CHECK_EQ(cl(&holder), 0);
+    CR_CHECK(g_log.empty());
 }
 
 /* ===================================================================== */
@@ -2741,7 +2841,7 @@ void test_V167_item_head_bytes() {
     r.pos = 0;
     CR_CHECK_EQ(read(&r, 32), 0x00800010u);
     CR_CHECK_EQ(r.pos, size_t{32});
-    CR_CHECK(!tls().item.failed);
+    CR_CHECK(!tl_item_read.failed);
 }
 
 /* V168: TV8 limits: rare name 70000 fails in both modes; wide unique id 0x9000 is refused on read. */
@@ -2756,12 +2856,12 @@ void test_V168_tv8_limits() {
         CR_CHECK(wc.ctx().failed);
         CR_CHECK(s.error != 0);
     }
-    tls().item.wide = true;
+    tl_item_read.wide = true;
     FakeStream s;
     s.put(0x9000, 16);
     s.pos = 0;
     ident(&s, 12);
-    CR_CHECK(tls().item.failed);
+    CR_CHECK(tl_item_read.failed);
 }
 
 /* V169: TV1 header delta: a retail and an extended header differ only in version and checksum. */
@@ -2778,7 +2878,7 @@ void test_V169_tv1_header_delta() {
 }
 
 /* ===================================================================== */
-/* Extended write needs the wide set/unique-id writer                     */
+/* Extended write needs every wide-write binding                          */
 /* ===================================================================== */
 
 void register_fake_widestats(ol::cr::ExportTable& t) {
@@ -2794,115 +2894,100 @@ size_t log_count(char level, const char* text) {
     return n;
 }
 
-constexpr const char* kWriteDisabled =
-    "extended save format: writing disabled, set/unique id writer not available; saves are written in "
-    "retail format";
 
-/* V151: extended on but no wide id writer: reads stay extended, every write falls back to retail. */
-void test_V151_extended_write_fallback() {
-    g_ext = true;
-    g_log.clear();
-    ol::cr::Bindings nb;
-    setup_bindings(nb, false);
-    ol::cr::ExportTable et;
-    register_fake_widestats(et);
-    ol_cr_register_saves(et.get(), nb.get());
-    CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{1});
-    CR_CHECK(settings().extendedRead);
-    CR_CHECK(!settings().extendedWrite);
-
-    auto* writeSave = ex<WriteSaveFn>(1058);
-    auto* intro = ex<IntroFn>(1213);
-    auto* adv = ex<SectionFn>(1216);
-    auto* flags = ex<WriteFieldFn>(1222);
-    auto* ser = ex<SerializeFn>(1218);
-    auto* preview = ex<PreviewFn>(1219);
-    auto* process = ex<ProcessFn>(1215);
-    auto* append = ex<AppendFn>(1343);
-    CR_CHECK(writeSave && intro && adv && flags && ser && preview && process && append);
-    if (writeSave && intro && adv && flags && ser && preview && process && append) {
-        std::vector<uint8_t> buf(0x200, 0);
-        int32_t n = 0;
-        reset_file_fakes();
-        make_player(10);
-        g_save_image = d2s_header(0x69, "Rogue", 10);
-        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
-        CR_CHECK_EQ(g_orig_cap, 0xFFFF);
-        CR_CHECK(!g_orig_saw_write_wide);
-        g_orig_body = &body_item_stat_600;
-        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 1);
-        CR_CHECK(log_has('E', "format=retail native-result=0 encoding-error=yes"));
-
-        reset_file_fakes();
-        uint8_t hdr[16] = {};
-        uint8_t* cur = hdr;
-        intro(nullptr, nullptr, nullptr, &cur);
-        CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
-
-        auto page = stash_page(0, 68, 0);
-        g_orig_ret = 68;
-        CR_CHECK_EQ(adv(nullptr, nullptr, page.data()), 68);
-        CR_CHECK_EQ(rd32(page.data() + 8), kRetailVersion);
-        CR_CHECK(!g_orig_saw_write_wide);
-
-        FakeStream s;
-        flags(&s, 0x00800010u, 32);
-        CR_CHECK_EQ(s.pos, size_t{32});
-        s.pos = 0;
-        CR_CHECK_EQ(s.get(32), 0x00800010u);
-
-        FakeStatList list;
-        list.set(600, 0, 1);
-        FakeItemData data;
-        FakeUnit item;
-        item.kind = kKindItem;
-        item.data = &data;
-        g_isc[600] = save(5);
-        FakeStream st;
-        ex<void(void*, void*, void*)>(1224)(&item, &st, &list);
-        CR_CHECK(st.error != 0);
-
-        reset_file_fakes();
-        g_orig_ret = 7;
-        CR_CHECK_EQ(ser(nullptr, &s, nullptr, 0), 7);
-        CR_CHECK(!g_orig_saw_write_wide);
-
-        auto ext = d2s_header(0x44520005, "Rogue", 10);
-        g_orig_ret = 70000;
-        {
-            CtxScope rc(tls().read, false);
-            CR_CHECK_EQ(preview(nullptr, ext.data(), nullptr, 0), 70000u);
-            CR_CHECK(rc.ctx().wide);
-        }
-        reset_file_fakes();
-        void* out = nullptr;
-        CR_CHECK_EQ(process(nullptr, nullptr, ext.data(), 403, &out, nullptr, 0, 0, 0x44520005), 0);
-        CR_CHECK_EQ(g_orig_version, 0x69u);
-        CR_CHECK(g_orig_saw_read_wide);
-
-        FakeClient client;
-        g_client = &client;
-        std::vector<uint8_t> up(70000, 0);
-        const uint8_t extHead[8] = {0x55, 0xAA, 0x55, 0xAA, 0x05, 0x00, 0x52, 0x44};
-        std::memcpy(up.data(), extHead, 8);
-        CR_CHECK_EQ(append(g_client_id, up.data(), 70000, true), 70000u);
-        g_client = nullptr;
-    }
-    g_ext = false;
-    resolve_bindings(g_bindings->get(), g_exports);
-    g_isc.clear();
+std::string saving_disabled(const char* binding) {
+    return std::string("Saving is disabled: ") + binding + " is not bound.";
 }
 
-/* V154: with the wide id writer bound, extended writes are wide again and nothing is logged. */
+constexpr const char* kGateClosed = "Extended save support is disabled until it is verified";
+
+std::vector<uint8_t> read_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void write_file(const std::filesystem::path& p, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+/* The game's load, then one save session that rewrites the file; a refused load never saves. */
+bool play_session(const std::filesystem::path& file, uint32_t version) {
+    std::vector<uint8_t> bytes = read_file(file);
+    uint32_t size = static_cast<uint32_t>(bytes.size());
+    g_orig_ret = static_cast<int32_t>(size);
+    uint32_t previewed = ex<PreviewFn>(1219)(nullptr, bytes.data(), nullptr, 0);
+    reset_file_fakes();
+    void* player = nullptr;
+    int32_t loaded = ex<ProcessFn>(1215)(nullptr, nullptr, bytes.data(), size, &player, nullptr, 0, 0, version);
+    if (previewed == 0 || loaded != 0) return false;
+    reset_file_fakes();
+    make_player(10);
+    g_save_image = d2s_header(settings().extended ? kExtendedVersion : kRetailVersion, "Rogue", 11);
+    std::vector<uint8_t> buf(0x200, 0);
+    int32_t n = 0;
+    if (ex<WriteSaveFn>(1058)(nullptr, &g_player, buf.data(), &n, 2000000, 0) != 0) return false;
+    ex<FinishFn>(1221)(nullptr);
+    if (g_commit_calls != 1) return false;
+    buf.resize(static_cast<size_t>(n));
+    write_file(file, buf);
+    return true;
+}
+
+/* V151: with the gate closed an extended save is refused and stays byte-identical; retail stays retail. */
+void test_V151_gate_closed() {
+    g_extendedFormatVerified = false;
+    g_log.clear();
+    set_extended(true);
+    CR_CHECK(!settings().extended);
+    CR_CHECK(!settings().writeBlocker);
+    CR_CHECK_EQ(log_count('E', kGateClosed), size_t{1});
+
+    auto dir = std::filesystem::current_path();
+    auto ext = dir / "ol_gate_extended.d2s";
+    auto retail = dir / "ol_gate_retail.d2s";
+    auto extBytes = d2s_header(kExtendedVersion, "Sorceress", 10);
+    write_file(ext, extBytes);
+    write_file(retail, d2s_header(kRetailVersion, "Rogue", 10));
+
+    CR_CHECK(!play_session(ext, kExtendedVersion));
+    CR_CHECK(log_has('E', "File \"Sorceress.d2s\" was left unchanged"));
+    CR_CHECK(play_session(retail, kRetailVersion));
+    CR_CHECK(read_file(ext) == extBytes);
+    CR_CHECK_EQ(rd32(read_file(retail).data() + 4), kRetailVersion);
+
+    reset_file_fakes();
+    uint8_t hdr[16] = {};
+    uint8_t* cur = hdr;
+    ex<IntroFn>(1213)(nullptr, nullptr, nullptr, &cur);
+    CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
+    auto page = stash_page(0, 68, 0);
+    g_orig_ret = 68;
+    CR_CHECK_EQ(ex<AdvSectionFn>(1216)(nullptr, nullptr, page.data(), 0), 68);
+    CR_CHECK_EQ(rd32(page.data() + 8), kRetailVersion);
+
+    /* The same harness does rewrite the extended file once the gate is armed. */
+    g_extendedFormatVerified = true;
+    set_extended(true);
+    CR_CHECK(play_session(ext, kExtendedVersion));
+    CR_CHECK(read_file(ext) != extBytes);
+
+    std::error_code ec;
+    std::filesystem::remove(ext, ec);
+    std::filesystem::remove(retail, ec);
+    set_extended(false);
+    reset_file_fakes();
+}
+
+/* V154: with the gate armed and every write binding present, extended writes are wide. */
 void test_V154_extended_write_bound() {
     g_log.clear();
     set_extended(true);
-    CR_CHECK(settings().extendedRead);
-    CR_CHECK(settings().extendedWrite);
-    CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{0});
+    CR_CHECK(settings().extended);
+    CR_CHECK_EQ(log_count('E', kGateClosed), size_t{0});
     REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
     REQUIRE_EXPORT(intro, IntroFn, 1213);
-    REQUIRE_EXPORT(adv, SectionFn, 1216);
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
     REQUIRE_EXPORT(flags, WriteFieldFn, 1222);
     REQUIRE_EXPORT(ser, SerializeFn, 1218);
 
@@ -2923,7 +3008,7 @@ void test_V154_extended_write_bound() {
 
     auto page = stash_page(0, 68, 1);
     g_orig_ret = 68;
-    CR_CHECK_EQ(adv(nullptr, nullptr, page.data()), 68);
+    CR_CHECK_EQ(adv(nullptr, nullptr, page.data(), 0), 68);
     CR_CHECK_EQ(rd32(page.data() + 8), kExtendedVersion);
 
     FakeStream s;
@@ -2935,7 +3020,485 @@ void test_V154_extended_write_bound() {
     CR_CHECK_EQ(ser(nullptr, &s, nullptr, 0), 7);
     CR_CHECK(g_orig_saw_write_wide);
     set_extended(false);
-    CR_CHECK(!settings().extendedWrite);
+    CR_CHECK(!settings().extended);
+}
+
+/* ===================================================================== */
+/* Set/unique id writer (1208) and the write gate                         */
+/* ===================================================================== */
+
+using SetUniqueFn = void(void*, void*, void*, void*, void*, void*);
+
+FakeItemData g_id_data;
+FakeUnit g_id_item;
+
+FakeUnit* id_item(int32_t fileIndex) {
+    g_id_data = FakeItemData{};
+    g_id_data.fileIndex = fileIndex;
+    g_id_item = FakeUnit{};
+    g_id_item.kind = kKindItem;
+    g_id_item.data = &g_id_data;
+    return &g_id_item;
+}
+
+/* Runs 1208 the way the game's patch site does: item first, bit writer in the sixth slot. */
+void write_id(SetUniqueFn* f, int32_t fileIndex, FakeStream* s) {
+    f(id_item(fileIndex), nullptr, nullptr, nullptr, nullptr, s);
+}
+
+/* V255: 1208 widths and the "none" values: 16 bits wide, 12 retail; with no context, 16. */
+void test_V255_set_unique_widths() {
+    REQUIRE_EXPORT(f, SetUniqueFn, 1208);
+    reset_fakes();
+    struct Row {
+        bool wide;
+        int32_t id;
+        size_t bits;
+        uint32_t expect;
+    } const rows[] = {
+        {true, 300, 16, 0x012C}, {true, -1, 16, 0xFFFF}, {true, 0, 16, 0},
+        {false, 300, 12, 0x12C}, {false, -1, 12, 0xFFF}, {false, 0, 12, 0},
+    };
+    for (const Row& r : rows) {
+        CtxScope wc(tls().write, r.wide);
+        FakeStream s;
+        write_id(f, r.id, &s);
+        CR_CHECK_EQ(s.pos, r.bits);
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(s.error, 0);
+        s.pos = 0;
+        CR_CHECK_EQ(s.get(static_cast<uint32_t>(r.bits)), r.expect);
+    }
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        FakeStream s;
+        write_id(f, 300, &s);
+        CR_CHECK_EQ(s.pos, size_t{16});
+    }
+    set_extended(false);
+    FakeStream s;
+    {
+        CtxScope wc(tls().write, true);
+        f(nullptr, nullptr, nullptr, nullptr, nullptr, &s);
+        CR_CHECK(wc.ctx().failed);
+    }
+    CR_CHECK(s.error != 0);
+    CR_CHECK_EQ(s.pos, size_t{0});
+}
+
+/* V256: 1208 bounds: the wide and retail maximums are written; anything above fails and writes nothing. */
+void test_V256_set_unique_bounds() {
+    REQUIRE_EXPORT(f, SetUniqueFn, 1208);
+    reset_fakes();
+    struct Row {
+        bool wide;
+        int32_t id;
+        bool ok;
+    } const rows[] = {
+        {true, 0x7FFF, true},   {true, 0x8000, false}, {true, 0x9000, false},
+        {true, 0xFFFE, false},  {true, 0xFFFF, false}, {false, 0xFFE, true},
+        {false, 0xFFF, false},  {false, 0x1000, false}, {false, 0x7FFF, false},
+    };
+    for (const Row& r : rows) {
+        CtxScope wc(tls().write, r.wide);
+        FakeStream s;
+        write_id(f, r.id, &s);
+        CR_CHECK_EQ(!wc.ctx().failed, r.ok);
+        CR_CHECK_EQ(s.error == 0, r.ok);
+        CR_CHECK_EQ(s.pos, r.ok ? size_t{r.wide ? 16u : 12u} : size_t{0});
+        if (r.ok) {
+            s.pos = 0;
+            CR_CHECK_EQ(s.get(r.wide ? 16 : 12), static_cast<uint32_t>(r.id));
+        }
+    }
+}
+
+FakeStream g_id_stream;
+void body_write_unique_9000() {
+    g_id_stream = FakeStream{};
+    write_id(ex<SetUniqueFn>(1208), 0x9000, &g_id_stream);
+}
+
+/* V257: a rejected id fails the item (0 bytes), the character save and the batch; old files are kept. */
+void test_V257_set_unique_fails_save() {
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    int client = 0;
+    set_extended(true);
+    reset_fakes();
+    FakeStream s;
+    {
+        CtxScope outer(tls().write, true);
+        g_orig_ret = 50;
+        g_orig_body = &body_write_unique_9000;
+        CR_CHECK_EQ(ser(id_item(0x9000), &s, nullptr, 1), 0);
+        CR_CHECK(outer.ctx().failed);
+        CR_CHECK_EQ(g_id_stream.pos, size_t{0});
+        CR_CHECK(g_id_stream.error != 0);
+    }
+    {
+        CtxScope outer(tls().write, true);
+        CR_CHECK_EQ(ser(id_item(0x9000), &s, nullptr, 0), 0);
+        CR_CHECK(!outer.ctx().failed);
+    }
+
+    std::vector<uint8_t> buf(0x200, 0);
+    int32_t n = 5;
+    reset_file_fakes();
+    make_player(10);
+    g_save_image = d2s_header(0x44520005, "Rogue", 10);
+    g_orig_body = &body_write_unique_9000;
+    CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
+    CR_CHECK_EQ(n, 0);
+    CR_CHECK(tls().batchFailed);
+    CR_CHECK(log_has('E', "format=extended native-result=0 encoding-error=yes"));
+    g_batch_client = nullptr;
+    finish(&client);
+    CR_CHECK_EQ(g_abort_calls, 1);
+    CR_CHECK_EQ(g_commit_calls, 0);
+    CR_CHECK(g_batch_client == &client);
+    CR_CHECK(log_has('E', "Save batch cancelled. Existing files were not replaced."));
+    set_extended(false);
+}
+
+/* V258: TV8 as corrected: id 0x9000, like any id above the wide maximum, fails the wide write; the reader rejects it too. */
+void test_V258_tv8_corrected() {
+    REQUIRE_EXPORT(write, SetUniqueFn, 1208);
+    REQUIRE_EXPORT(read, ReadFieldFn, 1209);
+    reset_fakes();
+    for (int32_t id : {0x7FFF, 0x8000, 0x9000, 0xFFFE}) {
+        bool valid = id <= 0x7FFF;
+        CtxScope wc(tls().write, true);
+        FakeStream w;
+        write_id(write, id, &w);
+        CR_CHECK_EQ(!wc.ctx().failed, valid);
+
+        tl_item_read = ItemReadState{true, false, 0};
+        FakeStream r;
+        r.put(static_cast<uint32_t>(id), 16);
+        r.pos = 0;
+        read(&r, 12);
+        CR_CHECK_EQ(!tl_item_read.failed, valid);
+    }
+    tl_item_read = ItemReadState{true, false, 0};
+    FakeStream r;
+    r.put(0xFFFF, 16);
+    r.pos = 0;
+    CR_CHECK_EQ(read(&r, 12), 0xFFFFFFFFu);
+    CR_CHECK(!tl_item_read.failed);
+    tl_item_read = ItemReadState{};
+}
+
+/* The write bindings, listed here independently of the implementation. */
+const std::pair<const char*, ol_cr_binding_kind_t> kExpectedWrite[] = {
+    {"game.fn.bit_writer_write", OL_CR_BIND_FN},
+    {"game.field.BitStream.error", OL_CR_BIND_FIELD},
+    {"game.field.unit.kind", OL_CR_BIND_FIELD},
+    {"game.field.unit.data", OL_CR_BIND_FIELD},
+    {"game.const.unit_type_item", OL_CR_BIND_CONST},
+    {"game.field.item_data.file_index", OL_CR_BIND_FIELD},
+    {"game.field.item_data.flags", OL_CR_BIND_FIELD},
+    {"game.const.item_flag_runeword", OL_CR_BIND_CONST},
+    {"game.field.Unit.statList", OL_CR_BIND_FIELD},
+    {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
+    {"game.fn.ItemStatCostRow", OL_CR_BIND_FN},
+    {"game.field.ItemStatCost.saveBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveAdd", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveParamBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.valShift", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
+    {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
+};
+
+/* V260: the write bindings, and packet items staying wide whatever the file format. */
+void test_V260_write_bindings_and_packets() {
+    size_t n = 0;
+    for (const ol_cr_required_binding_t* r = kWriteBindings; r->name; ++r, ++n) {
+        CR_CHECK(n < std::size(kExpectedWrite));
+        if (n >= std::size(kExpectedWrite)) break;
+        CR_CHECK(std::strcmp(r->name, kExpectedWrite[n].first) == 0);
+        CR_CHECK_EQ(r->kind, kExpectedWrite[n].second);
+    }
+    CR_CHECK_EQ(n, std::size(kExpectedWrite));
+
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        CR_CHECK(!settings().writeBlocker);
+        reset_fakes();
+        g_orig_ret = 7;
+        FakeStream s;
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 0), 7);
+        CR_CHECK(g_orig_saw_write_wide);
+        CtxScope outer(tls().write, false);
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 0), 7);
+        CR_CHECK(g_orig_saw_write_wide);
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 1), 7);
+        CR_CHECK(!g_orig_saw_write_wide);
+    }
+    set_extended(false);
+}
+
+/* Registered over `nb`: every writer refuses, nothing is called or stamped, and the batch aborts. */
+void expect_saving_refused(const char* missing) {
+    CR_CHECK(settings().writeBlocker && std::strcmp(settings().writeBlocker, missing) == 0);
+    CR_CHECK_EQ(log_count('E', saving_disabled(missing).c_str()), size_t{1});
+    reset_file_fakes();
+    make_player(10);
+    g_orig_ret = 68;
+    std::vector<uint8_t> buf(0x200, 0);
+    int32_t size = 403;
+    CR_CHECK_EQ(ex<WriteSaveFn>(1058)(nullptr, &g_player, buf.data(), &size, 2000000, 0), 1);
+    CR_CHECK_EQ(size, 0);
+    auto page = stash_page(kExtendedVersion, 68, 0);
+    auto before = page;
+    CR_CHECK_EQ(ex<AdvSectionFn>(1216)(nullptr, &g_player, page.data(), 0), 0);
+    CR_CHECK_EQ(ex<SectionFn>(1217)(nullptr, &g_player, page.data()), 0);
+    CR_CHECK(page == before);
+    FakeStream s;
+    CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 1), 0);
+    {
+        CtxScope wc(tls().write, true);
+        write_id(ex<SetUniqueFn>(1208), 300, &s);
+        CR_CHECK(wc.ctx().failed);
+    }
+    CR_CHECK_EQ(s.pos, size_t{0});
+    CR_CHECK_EQ(g_orig_calls, 0);
+    tls().batchFailed = false;
+    ex<FinishFn>(1221)(nullptr);
+    CR_CHECK_EQ(g_commit_calls, 0);
+    CR_CHECK_EQ(g_abort_calls, 1);
+}
+
+/* V261: each write binding left out on its own, in both formats: the save is refused, never rewritten. */
+void test_V261_missing_binding_refused() {
+    for (bool ext : {false, true}) {
+        for (const auto& need : kExpectedWrite) {
+            g_ext = ext;
+            g_log.clear();
+            ol::cr::Bindings nb;
+            setup_bindings(nb, need.first);
+            ol::cr::ExportTable et;
+            register_fake_widestats(et);
+            ol_cr_register_saves(et.get(), nb.get());
+            CR_CHECK_EQ(settings().extended, ext);
+            expect_saving_refused(need.first);
+        }
+    }
+    g_ext = false;
+    g_log.clear();
+    ol::cr::Bindings all;
+    setup_bindings(all);
+    resolve_bindings(all.get(), nullptr);
+    expect_saving_refused("export 1272");
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
+/* V262: one-byte ItemStatCost columns read right with garbage in the bytes around them. */
+void test_V262_isc_byte_columns() {
+    reset_fakes();
+    g_isc.clear();
+    FakeIsc r = save(7, 1, 0, 2);
+    r.csvBits = 9;
+    r.csvParam = 3;
+    r.before = 0xFF;
+    r.between = 0xFF;
+    r.after[0] = 0xFF;
+    r.after[1] = 0xFF;
+    r.flags = ~kIscCsvSigned;
+    g_isc[5] = r;
+    StatColumns c = sink_columns(nullptr, 5);
+    CR_CHECK(c.present);
+    CR_CHECK_EQ(c.saveBits, 7);
+    CR_CHECK_EQ(c.saveAdd, 1);
+    CR_CHECK_EQ(c.valShift, 2);
+    CR_CHECK_EQ(c.csvBits, 9);
+    CR_CHECK_EQ(c.csvParam, 3);
+    CR_CHECK(!c.csvSigned);
+
+    FakeStream s;
+    CR_CHECK(encode_item_stats({{5, 0, 40}}, test_sink(), false, &stream_put_cb, &s));
+    CR_CHECK_EQ(s.pos, size_t{9 + 7});
+    BitSpan in(s.bytes, sizeof(s.bytes));
+    CR_CHECK_EQ(in.get(9), 5u);
+    CR_CHECK_EQ(in.get(7), 11u);
+    g_isc.clear();
+}
+
+/* V263: CSvSigned is bit 12 of the row flags; other flag bits leave values unsigned. */
+void test_V263_isc_csv_signed_flag() {
+    reset_fakes();
+    g_isc.clear();
+    g_isc[4] = csv(4, 0, true);
+    CR_CHECK(sink_columns(nullptr, 4).csvSigned);
+    bool ok = false;
+    auto b = gf_bytes({{4, 0, -3}}, false, false, &ok);
+    CR_CHECK(ok);
+    std::vector<BaseStat> back;
+    size_t used = 0;
+    CR_CHECK(decode_unit_stats(b.data(), b.size(), test_sink(), false, false, &back, &used));
+    CR_CHECK_EQ(back.size(), size_t{1});
+    if (back.size() == 1) CR_CHECK_EQ(back[0].value, -3);
+
+    g_isc[4].flags = ~kIscCsvSigned;
+    CR_CHECK(!sink_columns(nullptr, 4).csvSigned);
+    CR_CHECK(decode_unit_stats(b.data(), b.size(), test_sink(), false, false, &back, &used));
+    CR_CHECK_EQ(back.size(), size_t{1});
+    if (back.size() == 1) CR_CHECK_EQ(back[0].value, 13);
+    b = gf_bytes({{4, 0, -3}}, false, false, &ok);
+    CR_CHECK(ok);
+    BitSpan in(b.data() + 2, b.size() - 2);
+    CR_CHECK_EQ(in.get(9), 4u);
+    CR_CHECK_EQ(in.get(4), 0u);
+    g_isc.clear();
+}
+
+/* V264: 1220, 1216 and 1221 forward every argument the game passes; 1061/1062/1360 unbound return 1. */
+void test_V264_game_arity() {
+    REQUIRE_EXPORT(list, StashListFn, 1220);
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    set_extended(false);
+    reset_file_fakes();
+    int game = 0, body = 0;
+    uint8_t buffer[8] = {};
+    g_orig_ret = 9;
+    CR_CHECK_EQ(list(&game, &body, buffer, 0x1234, 1, 0), 9);
+    CR_CHECK_EQ(g_list_args[0], reinterpret_cast<uintptr_t>(&game));
+    CR_CHECK_EQ(g_list_args[1], reinterpret_cast<uintptr_t>(&body));
+    CR_CHECK_EQ(g_list_args[2], reinterpret_cast<uintptr_t>(buffer));
+    CR_CHECK_EQ(g_list_args[3], uintptr_t{0x1234});
+    CR_CHECK_EQ(g_list_args[4], uintptr_t{1});
+    CR_CHECK_EQ(g_list_args[5], uintptr_t{0});
+
+    reset_file_fakes();
+    make_player(1);
+    auto page = stash_page(0, 68, 0);
+    g_orig_ret = 68;
+    g_section_seen_header = nullptr;
+    g_section_seen_a4 = -1;
+    CR_CHECK_EQ(adv(nullptr, &g_player, page.data(), 0), 68);
+    CR_CHECK(g_section_seen_header == page.data());
+    CR_CHECK_EQ(g_section_seen_a4, intptr_t{0});
+    CR_CHECK_EQ(adv(nullptr, &g_player, page.data(), 77), 68);
+    CR_CHECK_EQ(g_section_seen_a4, intptr_t{77});
+
+    reset_file_fakes();
+    int client = 0;
+    g_batch_client = nullptr;
+    finish(&client);
+    CR_CHECK_EQ(g_commit_calls, 1);
+    CR_CHECK(g_batch_client == &client);
+    tls().batchFailed = true;
+    g_batch_client = nullptr;
+    finish(&client);
+    CR_CHECK_EQ(g_abort_calls, 1);
+    CR_CHECK(g_batch_client == &client);
+
+    ol::cr::Bindings sparse;
+    Binder sb{sparse};
+    bind_logs(sb);
+    bind_layout(sb);
+    resolve_bindings(sparse.get(), nullptr);
+    reset_file_fakes();
+    uint32_t written = 0;
+    if (auto* wr = ex<WriteD2sFn>(1061)) {
+        CR_CHECK_EQ(wr(nullptr, nullptr, 0, &written), 1);
+        CR_CHECK(log_has('E', "Character save write failed: Windows-error=1"));
+    }
+    if (auto* cl = ex<int32_t(void*)>(1062)) {
+        CR_CHECK_EQ(cl(nullptr), 1);
+        CR_CHECK(log_has('E', "Character save close failed: Windows-error=1"));
+    }
+    if (auto* del = ex<int32_t(const char*)>(1360)) CR_CHECK_EQ(del("C:/Saves/Rogue.d2s"), 1);
+    CR_CHECK_EQ(g_orig_calls, 0);
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
+/* V265: a stash section the u16 page length cannot hold is refused and the batch aborts. */
+void test_V265_oversized_stash_section() {
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(exp, SectionFn, 1217);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        for (bool isAdv : {true, false}) {
+            for (int32_t len : {65535, 65536, 0x100000}) {
+                reset_file_fakes();
+                make_player(1);
+                auto page = stash_page(0, 68, 0);
+                const auto before = page;
+                g_orig_ret = len;
+                const bool fits = len <= 0xFFFF;
+                CR_CHECK_EQ(isAdv ? adv(nullptr, &g_player, page.data(), 0) : exp(nullptr, &g_player, page.data()),
+                            fits ? len : 0);
+                CR_CHECK_EQ(tls().batchFailed, !fits);
+                CR_CHECK_EQ(page == before, !fits);
+                CR_CHECK_EQ(log_has('E', "a stash page header can record"), !fits);
+                finish(nullptr);
+                CR_CHECK_EQ(g_commit_calls, fits ? 1 : 0);
+                CR_CHECK_EQ(g_abort_calls, fits ? 0 : 1);
+            }
+        }
+    }
+    set_extended(false);
+}
+
+/* V266: 1214 and 1215 refuse without calling the game when a binding their checks need is missing. */
+void test_V266_load_bindings_required() {
+    const char* const streamNames[] = {
+        "game.field.client.save_streams", "game.field.client.save_stream_count",
+        "game.field.save_stream.data",    "game.field.save_stream.size",
+        "game.const.save_stream_stride",
+    };
+    const char* const loadNames[] = {
+        "game.fn.unit_room",
+        "game.fn.end_death_room_cleanup",
+        "game.fn.end_death_unit_cleanup",
+        "game.fn.client_reset_save_streams",
+        "game.field.unit.kind",
+        "game.field.unit.id",
+    };
+    auto retail = d2s_header(0x69, "Rogue", 10);
+    auto tab = empty_tab(0x69, 0);
+    FakeSaveStream streams[2] = {{retail.data(), 403, 0}, {tab.data(), 68, 0}};
+    FakeClient client;
+    client.streams = streams;
+    client.count = 2;
+
+    auto run = [&](const char* omit, bool stashRefused) {
+        g_ext = false;
+        ol::cr::Bindings nb;
+        setup_bindings(nb, omit);
+        ol::cr::ExportTable et;
+        register_fake_widestats(et);
+        ol_cr_register_saves(et.get(), nb.get());
+        auto find = [&](uint32_t ordinal) { return ol_cr_export_table_find_by_ordinal(et.get(), ordinal); };
+        auto* process = reinterpret_cast<ProcessFn*>(find(1215));
+        auto* stash = reinterpret_cast<StashFn*>(find(1214));
+
+        for (FakeClient* c : {&client, static_cast<FakeClient*>(nullptr)}) {
+            reset_file_fakes();
+            void* out = &client;
+            CR_CHECK_EQ(process(nullptr, c, retail.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+            CR_CHECK(out == nullptr);
+            CR_CHECK_EQ(g_orig_calls, 0);
+            CR_CHECK(log_has('E', "so the load cannot be checked"));
+            CR_CHECK(log_has('E', omit));
+        }
+        reset_file_fakes();
+        CR_CHECK_EQ(stash(nullptr, &client, &g_player), stashRefused ? kResultStashFailed : 0);
+        CR_CHECK_EQ(g_orig_calls, stashRefused ? 0 : 1);
+        CR_CHECK_EQ(log_has('E', "so its pages cannot be checked"), stashRefused);
+    };
+    for (const char* name : streamNames) run(name, true);
+    for (const char* name : loadNames) run(name, false);
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
 }
 
 /* ===================================================================== */
@@ -2945,8 +3508,9 @@ void test_V154_extended_write_bound() {
 /* V199: with only logs and layout bound, the exports log or fail cleanly and never crash. */
 void test_V199_unbound_bindings() {
     ol::cr::Bindings sparse;
-    bind_logs(sparse);
-    bind_layout(sparse);
+    Binder sb{sparse};
+    bind_logs(sb);
+    bind_layout(sb);
     resolve_bindings(sparse.get(), nullptr);
     reset_fakes();
 
@@ -2964,7 +3528,7 @@ void test_V199_unbound_bindings() {
         tls().pageScopeOpen = false;
     }
     if (auto* rd = ex<ReadFieldFn>(1207)) {
-        CtxScope rc(tls().read, true);
+        CtxScope rc(tl_read_context, true);
         FakeStream s;
         rd(&s, 32);
         CR_CHECK(s.error != 0);
@@ -2996,6 +3560,13 @@ void test_V199_unbound_bindings() {
         CR_CHECK_EQ(ser(nullptr, nullptr, nullptr, 1), 0);
         CR_CHECK(wc.ctx().failed);
     }
+    if (auto* id = ex<SetUniqueFn>(1208)) {
+        CtxScope wc(tls().write, true);
+        FakeStream s;
+        write_id(id, 300, &s);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
     resolve_bindings(g_bindings->get(), g_exports);
 }
 
@@ -3006,13 +3577,14 @@ int main() {
     {
         ol::cr::Bindings bindings;
         ol::cr::ExportTable exports;
-        setup_bindings(bindings, true);
+        g_extendedFormatVerified = true;
+        setup_bindings(bindings);
         g_bindings = &bindings;
         g_exports = exports.get();
         register_fake_widestats(exports);
         ol_cr_register_saves(exports.get(), bindings.get());
         std::fprintf(stderr, "Export count: %zu\n", exports.count());
-        CR_CHECK_EQ(exports.count(), size_t{43});
+        CR_CHECK_EQ(exports.count(), size_t{44});
 
         test_V150_version_accepted();
         test_V150_size_cap();
@@ -3064,8 +3636,19 @@ int main() {
         test_V167_item_head_bytes();
         test_V168_tv8_limits();
         test_V169_tv1_header_delta();
-        test_V151_extended_write_fallback();
+        test_V151_gate_closed();
         test_V154_extended_write_bound();
+        test_V255_set_unique_widths();
+        test_V256_set_unique_bounds();
+        test_V257_set_unique_fails_save();
+        test_V258_tv8_corrected();
+        test_V260_write_bindings_and_packets();
+        test_V261_missing_binding_refused();
+        test_V262_isc_byte_columns();
+        test_V263_isc_csv_signed_flag();
+        test_V264_game_arity();
+        test_V265_oversized_stash_section();
+        test_V266_load_bindings_required();
 
         test_V199_unbound_bindings();
         reset_fakes();

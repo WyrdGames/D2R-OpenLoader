@@ -17,31 +17,30 @@ ThreadState& tls() {
     return s;
 }
 
-bool wide_write_available() {
-    return g().write_set_unique_id_wide != nullptr;
-}
+bool g_extendedFormatVerified = false;
 
 bool write_wide() {
     SaveCtx* c = tls().write;
-    return c ? c->wide : wide_write_available();
+    return c ? c->wide : true;
 }
 
 void mark_write_failed() {
     if (SaveCtx* c = tls().write) c->failed = true;
 }
 
+bool write_refused() {
+    if (!settings().writeBlocker) return false;
+    mark_write_failed();
+    tls().batchFailed = true;
+    return true;
+}
+
 bool read_wide() {
-    SaveCtx* c = tls().read;
-    return c ? c->wide : false;
+    return tl_read_context && tl_read_context->wide;
 }
 
 void mark_read_failed() {
-    if (SaveCtx* c = tls().read) c->failed = true;
-}
-
-void mark_item_failed() {
-    tls().item.failed = true;
-    mark_read_failed();
+    if (tl_read_context) tl_read_context->failed = true;
 }
 
 Settings& settings() {
@@ -55,6 +54,36 @@ Bindings& g() {
 }
 
 /* ---- Binding resolution ------------------------------------------------ */
+
+/* Everything 1208, 1222, 1224, 1225, 1235, 1236, 1059, 1060, 1227 and 1230 read when writing. */
+const ol_cr_required_binding_t kWriteBindings[] = {
+    {"game.fn.bit_writer_write", OL_CR_BIND_FN},
+    {"game.field.BitStream.error", OL_CR_BIND_FIELD},
+    {"game.field.unit.kind", OL_CR_BIND_FIELD},
+    {"game.field.unit.data", OL_CR_BIND_FIELD},
+    {"game.const.unit_type_item", OL_CR_BIND_CONST},
+    {"game.field.item_data.file_index", OL_CR_BIND_FIELD},
+    {"game.field.item_data.flags", OL_CR_BIND_FIELD},
+    {"game.const.item_flag_runeword", OL_CR_BIND_CONST},
+    {"game.field.Unit.statList", OL_CR_BIND_FIELD},
+    {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
+    {"game.fn.ItemStatCostRow", OL_CR_BIND_FN},
+    {"game.field.ItemStatCost.saveBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveAdd", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveParamBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.valShift", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
+    {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+static const char* first_missing_write_binding() {
+    for (const ol_cr_required_binding_t* r = kWriteBindings; r->name; ++r)
+        if (!ol_cr_bindings_is_bound(g().raw, r->name, r->kind)) return r->name;
+    return g().copy_base_stats ? nullptr : "export 1272";
+}
 
 template <typename Fn>
 static void fn(Fn*& slot, const ol_cr_bindings_t* b, const char* name) {
@@ -101,7 +130,8 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     r.f_isc_valShift = fld("game.field.ItemStatCost.valShift");
     r.f_isc_csvBits = fld("game.field.ItemStatCost.csvBits");
     r.f_isc_csvParam = fld("game.field.ItemStatCost.csvParam");
-    r.f_isc_csvSigned = fld("game.field.ItemStatCost.csvSigned");
+    r.f_isc_flags = fld("game.field.ItemStatCost.flags");
+    r.c_isc_csv_signed = cst("game.const.isc_flag_csv_signed");
 
     fn(r.unit_has_state, b, "game.fn.unit_has_state");
     fn(r.unit_room, b, "game.fn.unit_room");
@@ -162,7 +192,6 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     fn(r.mod_name, b, "core.mod.name");
     fn(r.china_region, b, "core.settings.china_region");
     fn(r.handle_path, b, "core.fs.handle_path");
-    r.write_set_unique_id_wide = ol_cr_bindings_get_fn(b, "game.fn.write_set_unique_id_wide");
 
     Settings& s = settings();
     s = Settings{};
@@ -170,11 +199,16 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     uint32_t (*materials)() = nullptr;
     fn(extended, b, "core.settings.save_format_extended");
     fn(materials, b, "core.settings.stash_set_materials_limit");
-    s.extendedRead = extended && extended();
-    s.extendedWrite = s.extendedRead && wide_write_available();
-    if (s.extendedRead && !s.extendedWrite)
-        log_line(kError, "extended save format: writing disabled, set/unique id writer not available; "
-                         "saves are written in retail format");
+    bool requested = extended && extended();
+    s.extended = requested && g_extendedFormatVerified;
+    s.writeBlocker = first_missing_write_binding();
+    if (requested && !s.extended)
+        log_line(kError, "Extended save support is disabled until it is verified against the game. "
+                         "Extended saves are refused and left unchanged; retail characters load and "
+                         "save as retail.");
+    if (s.writeBlocker)
+        log_line(kError, "Saving is disabled: %s is not bound. Existing save files will be left "
+                         "unchanged.", s.writeBlocker);
     if (materials) {
         uint32_t m = materials();
         s.materialsLimit = m > 255 ? 255 : m;
@@ -211,14 +245,14 @@ void stream_put(void* stream, uint32_t value, uint32_t bits) {
     else fail_stream(stream);
 }
 
-static void* item_data_of(void* unit) {
+void* item_data(void* unit) {
     const Bindings& b = g();
     if (!unit || fr<int32_t>(unit, b.f_unit_kind) != static_cast<int32_t>(b.c_unit_item)) return nullptr;
     return fr<void*>(unit, b.f_unit_data);
 }
 
 bool is_runeword_item(void* unit) {
-    void* data = item_data_of(unit);
+    void* data = item_data(unit);
     return data && (fr<uint32_t>(data, g().f_item_flags) & static_cast<uint32_t>(g().c_item_runeword)) != 0;
 }
 
@@ -250,13 +284,14 @@ StatColumns stat_columns(void* dcPtr, uint32_t stat) {
     void* row = b.isc_row(*static_cast<uint8_t*>(dcPtr), stat);
     if (!row) return c;
     c.present = true;
-    c.saveBits = fr<int32_t>(row, b.f_isc_saveBits);
+    // The game image stores these four columns as single bytes and "CSvSigned" as a flags bit; the spec names neither.
+    c.saveBits = fr<uint8_t>(row, b.f_isc_saveBits);
     c.saveAdd = fr<int32_t>(row, b.f_isc_saveAdd);
     c.saveParamBits = fr<int32_t>(row, b.f_isc_saveParamBits);
-    c.valShift = fr<int32_t>(row, b.f_isc_valShift);
-    c.csvBits = fr<int32_t>(row, b.f_isc_csvBits);
-    c.csvParam = fr<int32_t>(row, b.f_isc_csvParam);
-    c.csvSigned = fr<int32_t>(row, b.f_isc_csvSigned) != 0;
+    c.valShift = fr<uint8_t>(row, b.f_isc_valShift);
+    c.csvBits = fr<uint8_t>(row, b.f_isc_csvBits);
+    c.csvParam = fr<uint8_t>(row, b.f_isc_csvParam);
+    c.csvSigned = (fr<uint32_t>(row, b.f_isc_flags) & static_cast<uint32_t>(b.c_isc_csv_signed)) != 0;
     return c;
 }
 

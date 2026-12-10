@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_record.hpp"
 #include "stash_state.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
@@ -168,6 +169,7 @@ const T& fld(const void* base, intptr_t offset) {
     // a 256-byte buffer (255 chars + NUL).
     if (g_wb.core_log_error)
         g_wb.core_log_error(buf);
+    ol::cr::record::fatal(0, buf);
 
     RaiseFailFastException(nullptr, nullptr, 0);
     TerminateProcess(GetCurrentProcess(), 13);
@@ -830,39 +832,39 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
 
     /* Register all 18 exports */
     ol_cr_export_table_register(exports, 1028, "CreateUnitClone",
-        reinterpret_cast<void(*)(void)>(&WORLD_CreateUnitClone));
+        ol::cr::record::export_fn<&WORLD_CreateUnitClone>());
     ol_cr_export_table_register(exports, 1029, "ReinstanceUnit",
-        reinterpret_cast<void(*)(void)>(&WORLD_ReinstanceUnit));
+        ol::cr::record::export_fn<&WORLD_ReinstanceUnit>());
     ol_cr_export_table_register(exports, 1122, "ToggleTranslatedUnitPaths",
-        reinterpret_cast<void(*)(void)>(&WORLD_ToggleTranslatedUnitPaths));
+        ol::cr::record::export_fn<&WORLD_ToggleTranslatedUnitPaths>());
     ol_cr_export_table_register(exports, 1154, "FindGroundDropPosition",
-        reinterpret_cast<void(*)(void)>(&WORLD_FindGroundDropPosition));
+        ol::cr::record::export_fn<&WORLD_FindGroundDropPosition>());
     ol_cr_export_table_register(exports, 1155, "GetActFromLevelId",
-        reinterpret_cast<void(*)(void)>(&WORLD_GetActFromLevelId));
+        ol::cr::record::export_fn<&WORLD_GetActFromLevelId>());
     ol_cr_export_table_register(exports, 1156, "InitializeGameMonsterRegions",
-        reinterpret_cast<void(*)(void)>(&WORLD_InitializeGameMonsterRegions));
+        ol::cr::record::export_fn<&WORLD_InitializeGameMonsterRegions>());
     ol_cr_export_table_register(exports, 1157, "FreeMonsterRegions",
-        reinterpret_cast<void(*)(void)>(&WORLD_FreeMonsterRegions));
+        ol::cr::record::export_fn<&WORLD_FreeMonsterRegions>());
     ol_cr_export_table_register(exports, 1158, "SetObjectInteraction16",
-        reinterpret_cast<void(*)(void)>(&WORLD_SetObjectInteraction16));
+        ol::cr::record::export_fn<&WORLD_SetObjectInteraction16>());
     ol_cr_export_table_register(exports, 1159, "HandleSetWarpDestination16",
-        reinterpret_cast<void(*)(void)>(&WORLD_HandleSetWarpDestination16));
+        ol::cr::record::export_fn<&WORLD_HandleSetWarpDestination16>());
     ol_cr_export_table_register(exports, 1160, "SendLinkTownPortal16",
-        reinterpret_cast<void(*)(void)>(&WORLD_SendLinkTownPortal16));
+        ol::cr::record::export_fn<&WORLD_SendLinkTownPortal16>());
     ol_cr_export_table_register(exports, 1161, "HandleLinkTownPortal16",
-        reinterpret_cast<void(*)(void)>(&WORLD_HandleLinkTownPortal16));
+        ol::cr::record::export_fn<&WORLD_HandleLinkTownPortal16>());
     ol_cr_export_table_register(exports, 1166, "AllocateActiveRoom",
-        reinterpret_cast<void(*)(void)>(&WORLD_AllocateActiveRoom));
+        ol::cr::record::export_fn<&WORLD_AllocateActiveRoom>());
     ol_cr_export_table_register(exports, 1167, "PopulateRoomSpecialMonsters",
-        reinterpret_cast<void(*)(void)>(&WORLD_PopulateRoomSpecialMonsters));
+        ol::cr::record::export_fn<&WORLD_PopulateRoomSpecialMonsters>());
     ol_cr_export_table_register(exports, 1350, "GenerateOutdoorLevel",
-        reinterpret_cast<void(*)(void)>(&WORLD_GenerateOutdoorLevel));
+        ol::cr::record::export_fn<&WORLD_GenerateOutdoorLevel>());
     ol_cr_export_table_register(exports, 1351, "PlaceOutdoorShrines",
-        reinterpret_cast<void(*)(void)>(&WORLD_PlaceOutdoorShrines));
+        ol::cr::record::export_fn<&WORLD_PlaceOutdoorShrines>());
     ol_cr_export_table_register(exports, 1352, "PlaceRandomOutdoorPreset",
-        reinterpret_cast<void(*)(void)>(&WORLD_PlaceRandomOutdoorPreset));
+        ol::cr::record::export_fn<&WORLD_PlaceRandomOutdoorPreset>());
     ol_cr_export_table_register(exports, 1353, "PlaceOutdoorPresetGroup",
-        reinterpret_cast<void(*)(void)>(&WORLD_PlaceOutdoorPresetGroup));
+        ol::cr::record::export_fn<&WORLD_PlaceOutdoorPresetGroup>());
     ol_cr_export_table_register(exports, 1354, "PlaceOutdoorWaypoint",
-        reinterpret_cast<void(*)(void)>(&WORLD_PlaceOutdoorWaypoint));
+        ol::cr::record::export_fn<&WORLD_PlaceOutdoorWaypoint>());
 }

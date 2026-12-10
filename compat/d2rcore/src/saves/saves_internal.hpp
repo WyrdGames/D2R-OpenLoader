@@ -1,5 +1,5 @@
 /*
- * saves_internal.hpp -- Internal declarations for the saves group (40 exports).
+ * saves_internal.hpp -- Internal declarations for the saves group (41 exports).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -7,6 +7,7 @@
 #ifndef OPENLOADER_COMPAT_D2RCORE_SAVES_INTERNAL_HPP
 #define OPENLOADER_COMPAT_D2RCORE_SAVES_INTERNAL_HPP
 
+#include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cstddef>
@@ -33,11 +34,16 @@ inline constexpr uint32_t kRetailStatIdBits = 9;
 inline constexpr uint32_t kWideStatEnd = 0xFFFFu;
 inline constexpr uint32_t kWideStatIdBits = 16;
 inline constexpr uint32_t kStatIdCaptureLimit = 32768;
+inline constexpr uint32_t kRetailSetUniqueBits = 12;
+inline constexpr uint32_t kRetailSetUniqueMax = 0xFFEu;
+inline constexpr uint32_t kWideSetUniqueBits = 16;
+inline constexpr uint32_t kWideSetUniqueMax = 0x7FFFu;
 inline constexpr uint32_t kD2sHeaderBytes = 0x193;
 inline constexpr size_t kD2sLevelOffset = 0x1B;
 inline constexpr size_t kD2sNameOffset = 0x12B;
 inline constexpr size_t kD2sNameMax = 61;
 inline constexpr uint32_t kStashPageHeaderBytes = 0x40;
+inline constexpr int32_t kStashPageMaxBytes = 0xFFFF;
 inline constexpr uint8_t kStashKindMax = 2;
 inline constexpr uint32_t kStashHeaderFormatMax = 2;
 inline constexpr uint32_t kStashGoldMax = 0x7FFFFFFFu;
@@ -87,15 +93,15 @@ private:
     bool failed_ = false;
 };
 
-/* ItemStatCost columns the save formats use. */
+/* ItemStatCost columns the save formats use, at the widths the game stores them. */
 struct StatColumns {
     bool present = false;
-    int32_t saveBits = 0;
+    uint8_t saveBits = 0;
     int32_t saveAdd = 0;
     int32_t saveParamBits = 0;
-    int32_t valShift = 0;
-    int32_t csvBits = 0;
-    int32_t csvParam = 0;
+    uint8_t valShift = 0;
+    uint8_t csvBits = 0;
+    uint8_t csvParam = 0;
     bool csvSigned = false;
 };
 
@@ -162,17 +168,6 @@ bool read_chronicle(const uint8_t* data, size_t len, const ChronicleLimits& limi
 
 /* ---- Per-thread save state (public spec §2) -------------------------- */
 
-struct SaveCtx {
-    bool wide = false;
-    bool failed = false;
-};
-
-struct ItemReadState {
-    bool wide = false;
-    bool failed = false;
-    uint32_t flags = 0;
-};
-
 struct StatIdCapture {
     std::vector<bool> item = std::vector<bool>(kStatIdCaptureLimit);
     std::vector<bool> player = std::vector<bool>(kStatIdCaptureLimit);
@@ -180,8 +175,6 @@ struct StatIdCapture {
 
 struct ThreadState {
     SaveCtx* write = nullptr;
-    SaveCtx* read = nullptr;
-    ItemReadState item{};
     void* writeItem = nullptr;
     bool batchFailed = false;
     StatIdCapture* capture = nullptr;
@@ -215,22 +208,29 @@ private:
     SaveCtx ctx_{};
 };
 
-bool wide_write_available();
 bool write_wide();
 void mark_write_failed();
 bool read_wide();
 void mark_read_failed();
-void mark_item_failed();
 
 /* ---- Settings, read once at registration ----------------------------- */
 
 struct Settings {
-    bool extendedRead = false;
-    bool extendedWrite = false;
+    bool extended = false;                // extended mode selected and the gate open
+    const char* writeBlocker = nullptr;   // first missing write binding: every save is refused
     uint32_t materialsLimit = 99;
 };
 
 Settings& settings();
+
+// Hard gate: no binding or setting opens it; only tests set it until 1208 and 1210 are verified.
+extern bool g_extendedFormatVerified;
+
+/* The bindings every save write needs, ended by a null name. */
+extern const ol_cr_required_binding_t kWriteBindings[];
+
+/* True when saving is blocked; also fails the current write and the batch. */
+bool write_refused();
 
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
@@ -249,7 +249,8 @@ struct Bindings {
 
     void* (*isc_row)(uint8_t, uint32_t) = nullptr;
     intptr_t f_isc_saveBits = 0, f_isc_saveAdd = 0, f_isc_saveParamBits = 0, f_isc_valShift = 0;
-    intptr_t f_isc_csvBits = 0, f_isc_csvParam = 0, f_isc_csvSigned = 0;
+    intptr_t f_isc_csvBits = 0, f_isc_csvParam = 0, f_isc_flags = 0;
+    intptr_t c_isc_csv_signed = 0;
 
     int32_t (*unit_has_state)(void*, int32_t) = nullptr;
     void* (*unit_room)(void*) = nullptr;
@@ -276,7 +277,7 @@ struct Bindings {
     void* (*items_row)(uint8_t, int32_t) = nullptr;
     intptr_t f_items_adv_stackable = 0;
     uint32_t (*shared_tab_count)() = nullptr;
-    void (*save_batch_abort)() = nullptr;
+    void (*save_batch_abort)(void*) = nullptr;  // (client)
 
     int32_t (*base_stat)(void*, uint32_t, uint32_t) = nullptr;
     bool (*set_base_stat)(void*, uint32_t, int32_t, uint32_t) = nullptr;
@@ -293,8 +294,6 @@ struct Bindings {
     const char* (*mod_name)() = nullptr;
     bool (*china_region)() = nullptr;
     bool (*handle_path)(void*, char*, size_t) = nullptr;
-
-    void* write_set_unique_id_wide = nullptr;
 };
 
 Bindings& g();
@@ -324,6 +323,7 @@ enum { kInfo = 0, kWarn = 1, kError = 2 };
 bool stream_failed(void* stream);
 void fail_stream(void* stream);
 void stream_put(void* stream, uint32_t value, uint32_t bits);
+void* item_data(void* unit);
 bool is_runeword_item(void* unit);
 std::string unit_name(void* unit);
 std::string mod_name();

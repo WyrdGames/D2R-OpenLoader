@@ -51,20 +51,20 @@ static uint32_t DecodeItem(void* ctx, const uint8_t* data, int64_t size, int32_t
                                   int32_t*)>("game.fn.DecodeItem.original");
     bool wide = false;
     if (!orig || !probe_item(data, size, fromSave, version, &wide)) {
-        tls().item.failed = true;
+        tl_item_read.failed = true;
         if (outError) *outError = 1;
         if (outUnit) *outUnit = nullptr;
         return 0;
     }
-    ItemReadState saved = tls().item;
-    tls().item = ItemReadState{wide, false, 0};
+    ItemReadState saved = tl_item_read;
+    tl_item_read = ItemReadState{wide, false, 0};
     uint32_t r = orig(ctx, data, size, fromSave, outUnit, version, outError);
     if (wide && (static_cast<int32_t>(r) <= 0 || (outError && *outError))) mark_read_failed();
-    if (tls().item.failed) {
+    if (tl_item_read.failed) {
         r = 0;
         if (outError) *outError = 1;
     }
-    tls().item = saved;
+    tl_item_read = saved;
     return r;
 }
 
@@ -78,15 +78,15 @@ static int32_t ReadItemHeader(void* ctx, const uint8_t* data, int64_t size, int3
         mark_item_failed();
         return 0;
     }
-    ItemReadState saved = tls().item;
-    tls().item = ItemReadState{wide, false, 0};
+    ItemReadState saved = tl_item_read;
+    tl_item_read = ItemReadState{wide, false, 0};
     int32_t r = orig(ctx, data, size, fromSave, a5, version);
     if (wide && r <= 0) mark_read_failed();
-    if (tls().item.failed) {
+    if (tl_item_read.failed) {
         r = 0;
         mark_read_failed();
     }
-    tls().item = saved;
+    tl_item_read = saved;
     return r;
 }
 
@@ -100,13 +100,13 @@ static uint32_t ReadItemFormatFlags(void* reader, uint32_t bits) {
         if (marker != kItemFormatByte || stream_failed(reader)) mark_item_failed();
     }
     v &= ~kItemFormatBit;
-    tls().item.flags = v;
+    tl_item_read.flags = v;
     return v;
 }
 
 /* 1209 */
 static uint32_t ReadItemFormatIdentity(void* reader, uint32_t bits) {
-    bool wide = tls().item.wide;
+    bool wide = tl_item_read.wide;
     uint32_t width = wide ? 16u : bits;
     uint32_t v = bit_read(reader, width);
     uint32_t none = width >= 32 ? 0xFFFFFFFFu : ((1u << width) - 1);
@@ -116,11 +116,11 @@ static uint32_t ReadItemFormatIdentity(void* reader, uint32_t bits) {
 
 /* 1237 */
 static uint32_t ReadItemFormatMagicAffix(void* reader, uint32_t bits) {
-    bool wide = tls().item.wide;
+    bool wide = tl_item_read.wide;
     uint32_t v = bit_read(reader, wide ? 16u : bits);
     bool clean = !stream_failed(reader);
     if (v <= 0x8000u && clean) return v;
-    bool runeword = (tls().item.flags & static_cast<uint32_t>(g().c_item_runeword)) != 0;
+    bool runeword = (tl_item_read.flags & static_cast<uint32_t>(g().c_item_runeword)) != 0;
     if (wide && clean && runeword) return 0;
     fail_stream(reader);
     mark_item_failed();
@@ -129,7 +129,7 @@ static uint32_t ReadItemFormatMagicAffix(void* reader, uint32_t bits) {
 
 /* 1238 */
 static uint32_t ReadItemFormatRareName(void* reader, uint32_t bits) {
-    uint32_t v = bit_read(reader, tls().item.wide ? 17u : bits);
+    uint32_t v = bit_read(reader, tl_item_read.wide ? 17u : bits);
     if (v > 0x10000u || stream_failed(reader)) {
         fail_stream(reader);
         mark_item_failed();
@@ -170,6 +170,29 @@ static int32_t WriteItemFormatMagicAffix(void* writer, uint32_t value, uint32_t 
     return value <= 0x7FFu ? bit_write(writer, value, bits) : fail_write(writer);
 }
 
+/* 1208: rcx is the item; the serializer's bit writer arrives in the sixth argument slot. */
+static void WriteItemFormatSetUniqueId(void* item, void*, void*, void*, void*, void* writer) {
+    if (write_refused()) return;
+    bool wide = write_wide();
+    uint32_t bits = wide ? kWideSetUniqueBits : kRetailSetUniqueBits;
+    uint32_t max = wide ? kWideSetUniqueMax : kRetailSetUniqueMax;
+    void* data = item_data(item);
+    if (!data) {
+        fail_write(writer);
+        return;
+    }
+    int32_t id = fr<int32_t>(data, g().f_item_file_index);
+    if (id < 0) {
+        bit_write(writer, (1u << bits) - 1, bits);
+        return;
+    }
+    if (static_cast<uint32_t>(id) > max) {
+        fail_write(writer);
+        return;
+    }
+    bit_write(writer, static_cast<uint32_t>(id), bits);
+}
+
 /* 1236 */
 static int32_t WriteItemFormatRareName(void* writer, uint32_t value, uint32_t bits) {
     bool wide = write_wide();
@@ -206,7 +229,12 @@ static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
 static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave) {
     auto orig = original<int32_t(void*, void*, void*, int32_t)>("game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
-    bool wide = (forSave != 0 && outer) ? outer->wide : wide_write_available();
+    if (settings().writeBlocker) {
+        if (forSave != 0) write_refused();
+        return 0;
+    }
+    // Packet items are always wide; a save item never goes wider than the save being written.
+    bool wide = forSave == 0 || (outer ? outer->wide : settings().extended);
     CtxScope scope(tls().write, wide, forSave != 0);
     void* savedItem = tls().writeItem;
     tls().writeItem = item;
@@ -256,15 +284,15 @@ private:
 /* 1043 */
 static int32_t ReadItemsByVersion(void* game, void* player, void* a3, uint32_t version,
                                   uint32_t a5, uint32_t a6, uint32_t* outCount) {
-    if (!version_accepted(version, settings().extendedRead)) {
+    if (!version_accepted(version, settings().extended)) {
         if (outCount) *outCount = 0;
         return 1;
     }
     auto orig = original<int32_t(void*, void*, void*, uint32_t, uint32_t, uint32_t, uint32_t*)>(
         "game.fn.ReadItemsByVersion.original");
     bool wide = version == kExtendedVersion;
-    if (version == kRetailVersion && tls().read) wide = tls().read->wide;
-    CtxScope scope(tls().read, wide);
+    if (version == kRetailVersion && tl_read_context) wide = tl_read_context->wide;
+    CtxScope scope(tl_read_context, wide);
     PageLoadScope pages(game, player);
     int32_t r = orig ? orig(game, player, a3, wide ? kRetailVersion : version, a5, a6, outCount) : 1;
     if (scope.ctx().failed) r = 1;
@@ -312,6 +340,7 @@ void register_item_exports(ol_cr_export_table_t* t) {
         {1059, "WriteItemSaveStatId", reinterpret_cast<void (*)(void)>(&WriteItemSaveStatId)},
         {1060, "WritePlayerSaveStatId", reinterpret_cast<void (*)(void)>(&WritePlayerSaveStatId)},
         {1207, "ReadItemFormatFlags", reinterpret_cast<void (*)(void)>(&ReadItemFormatFlags)},
+        {1208, "WriteItemFormatSetUniqueId", reinterpret_cast<void (*)(void)>(&WriteItemFormatSetUniqueId)},
         {1209, "ReadItemFormatIdentity", reinterpret_cast<void (*)(void)>(&ReadItemFormatIdentity)},
         {1211, "DecodeItem", reinterpret_cast<void (*)(void)>(&DecodeItem)},
         {1212, "ReadItemHeader", reinterpret_cast<void (*)(void)>(&ReadItemHeader)},
