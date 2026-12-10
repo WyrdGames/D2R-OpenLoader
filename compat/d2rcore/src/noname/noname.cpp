@@ -1,5 +1,5 @@
 /*
- * noname.cpp — Group 15: Internal NONAME slots (150 exports).
+ * noname.cpp — Group 15: Internal NONAME slots (149 exports).
  *
  * Clean-room implementation from docs/specs/d2rcore-compat/noname.md.
  *
@@ -147,7 +147,6 @@ struct NonameBindings {
     void (*core_parse_cheatsettings)(void);
     bool (*core_check_inventory_page)(intptr_t);
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*core_map_id_ranges)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*core_is_loader_plugin_message)(void*);
 
     /* core.mutex (simulated as void*) */
@@ -1437,13 +1436,6 @@ static intptr_t NONAME_1106(intptr_t id, intptr_t a, intptr_t b) {
     return 0;
 }
 
-static void NONAME_1210(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.core_map_id_ranges)
-            g_nb.core_map_id_ranges(a, b, c, d);
-    } catch (...) {}
-}
-
 static uint32_t NONAME_1342(void) {
     try {
         if (g_nb.flag_extended_limits && *g_nb.flag_extended_limits)
@@ -1723,7 +1715,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_parse_cheatsettings = get_slot<decltype(g_nb.core_parse_cheatsettings)>(bindings, "core.fn.parse_cheatsettings");
     g_nb.core_check_inventory_page = get_slot<decltype(g_nb.core_check_inventory_page)>(bindings, "core.fn.check_inventory_page");
     g_nb.core_encounter_cheat_helper = get_slot<decltype(g_nb.core_encounter_cheat_helper)>(bindings, "core.fn.encounter_cheat_helper");
-    g_nb.core_map_id_ranges = get_slot<decltype(g_nb.core_map_id_ranges)>(bindings, "core.fn.map_id_ranges");
     g_nb.core_is_loader_plugin_message = get_slot<decltype(g_nb.core_is_loader_plugin_message)>(bindings, "core.fn.is_loader_plugin_message");
 
     /* core.flag (stored as vars pointing to bool) */
@@ -1797,7 +1788,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
     g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
-    /* ── Register all 150 exports ──────────────────────────────────────── */
+    /* ── Register all 149 exports ──────────────────────────────────────── */
 
 #define REG(ord, name, fn) \
     ol_cr_export_table_register(exports, (ord), (name), \
@@ -1967,7 +1958,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1106, "ItemQualityRecord", NONAME_1106);
-    REG(1210, "MapIdRanges", NONAME_1210);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);

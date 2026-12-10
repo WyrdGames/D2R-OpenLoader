@@ -1,6 +1,6 @@
 # D2RCore compatibility spec — Group 05: Save files and item serialization
 
-Exports: 41. Target directory: `compat/d2rcore/src/saves/`.
+Exports: 42. Target directory: `compat/d2rcore/src/saves/`.
 
 This file describes the saves group as OpenLoader implements it. Code comments refer to its sections by number (§1 formats, §2 per-thread state, §4.6 item stat lists, §5.3 character stat lists, §6 Chronicle block), so keep the numbering stable.
 
@@ -59,6 +59,7 @@ Signatures and layouts below follow the game image wherever it disagrees with th
 | 1207 | `ReadItemFormatFlags` | 4.3 |
 | 1208 | `WriteItemFormatSetUniqueId` | 4.4 |
 | 1209 | `ReadItemFormatIdentity` | 4.4 |
+| 1210 | `ValidateSaveVersion` | 3.9 |
 | 1211 | `DecodeItem` | 4.1 |
 | 1212 | `ReadItemHeader` | 4.2 |
 | 1213 | `WritePlayerSaveIntro` | 3.3 |
@@ -206,7 +207,7 @@ There is no converter. A retail save loaded while extended is enabled is written
 ### 1.7 The extended-format gate and the write bindings
 
 **The gate.** The extended format stays off until 1208 and 1210 have been verified against the game. The gate is a flag in the code: no setting and no binding opens it, and only the tests set it. While it is closed, extended is disabled even when the setting asks for it:
-- an extended file is refused when it is loaded (1219, 1215, 1043, the page check of §1.4) and is never rewritten;
+- an extended file is refused when it is loaded (1219, 1210, 1215, 1043, the page check of §1.4) and is never rewritten;
 - retail characters load and save as retail, and packet items are still wide (§4.7).
 
 When the setting asks for extended and the gate is closed, registration logs one ERROR: `"Extended save support is disabled until it is verified against the game. Extended saves are refused and left unchanged; retail characters load and save as retail."`
@@ -313,6 +314,26 @@ There is no single-entry fallback. A cache holding one save never answers for a 
 ### 3.8 `SetSavedGameDirectoryName` (1142)
 
 When `core.settings.china_region()` is true, replace the name with `"Diablo II Resurrected (CN)"`. Then call original with the (possibly replaced) name.
+
+### 3.9 `ValidateSaveVersion` (1210)
+
+The game's character-file reader calls 1210 from a patched site, in place of inline code that only wrote EAX. It is not a C call:
+
+- no argument is passed in a register;
+- the input is the file's version dword in the reader's own frame, at the caller's RBP − 92;
+- the result is a signed 32-bit code in EAX;
+- only EAX and the flags may change: RCX, RDX, R8–R11, XMM0–XMM5 and every callee-saved register are kept.
+
+A MASM entry reads the slot, saves the volatile registers, aligns the stack, calls the C++ return-code function and restores them. Builds without MASM register that function itself.
+
+| Version | Result |
+|-|-|
+| extended value, extended enabled | 1 |
+| extended value, extended disabled (including a closed gate, §1.7) | −1 |
+| `0x47`…`0x69` | version − `0x68`: `0x68` gives 0, `0x69` gives 1, older versions are negative |
+| anything else | −1 |
+
+The reader accepts 0 and 1 and rejects every other code. 1210 needs no binding and calls nothing in the game.
 
 ## 4. Items
 

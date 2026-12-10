@@ -3501,6 +3501,64 @@ void test_V266_load_bindings_required() {
     reset_file_fakes();
 }
 
+#if defined(_MSC_VER)
+struct Probe1210 {
+    uint64_t gpr[6];
+    uint8_t xmm[6][16];
+    uint64_t rax;
+    uint64_t rbp;
+};
+static_assert(offsetof(Probe1210, xmm) == 0x30 && offsetof(Probe1210, rax) == 0x90 &&
+              offsetof(Probe1210, rbp) == 0x98);
+extern "C" void ol_cr_saves_call_1210(void (*entry)(void), Probe1210* probe, const void* callerRbp,
+                                      uint64_t misalign);
+
+/* Enters 1210 as the game does and checks that only eax changed, at both stack alignments. */
+int32_t call_1210(uint32_t version) {
+    auto* entry = reinterpret_cast<void (*)(void)>(ol_cr_export_table_find_by_ordinal(g_exports, 1210));
+    alignas(16) uint8_t frame[0x100] = {};
+    uint8_t* callerRbp = frame + 0x80;
+    wr32(callerRbp - 0x5C, version);
+    uint32_t result = 0;
+    for (uint64_t misalign : {uint64_t{0}, uint64_t{8}}) {
+        Probe1210 probe{};
+        for (size_t i = 0; i < 6; ++i) {
+            probe.gpr[i] = 0x1122334455667700u + i;
+            std::memset(probe.xmm[i], static_cast<int>(0xA0 + i), 16);
+        }
+        const Probe1210 before = probe;
+        ol_cr_saves_call_1210(entry, &probe, callerRbp, misalign);
+        CR_CHECK(std::memcmp(probe.gpr, before.gpr, sizeof(probe.gpr)) == 0);
+        CR_CHECK(std::memcmp(probe.xmm, before.xmm, sizeof(probe.xmm)) == 0);
+        CR_CHECK_EQ(probe.rbp, reinterpret_cast<uint64_t>(callerRbp));
+        CR_CHECK_EQ(probe.rax >> 32, uint64_t{0});
+        result = static_cast<uint32_t>(probe.rax);
+    }
+    return static_cast<int32_t>(result);
+}
+#else
+int32_t call_1210(uint32_t version) { return ex<int32_t(uint32_t)>(1210)(version); }
+#endif
+
+/* V267: 1210 return codes, with the gate closed, open and the setting off. */
+void test_V267_version_gate() {
+    CR_CHECK(ol_cr_export_table_find_by_ordinal(g_exports, 1210) != nullptr);
+    const std::pair<uint32_t, int32_t> retail[] = {
+        {0x47, -33}, {0x60, -8}, {0x67, -1}, {0x68, 0}, {0x69, 1},
+        {0x46, -1},  {0x6A, -1}, {0, -1},    {0xFFFFFFFFu, -1},
+    };
+    for (bool verified : {false, true}) {
+        for (bool setting : {false, true}) {
+            g_extendedFormatVerified = verified;
+            set_extended(setting);
+            for (const auto& [version, code] : retail) CR_CHECK_EQ(call_1210(version), code);
+            CR_CHECK_EQ(call_1210(kExtendedVersion), verified && setting ? 1 : -1);
+        }
+    }
+    g_extendedFormatVerified = true;
+    set_extended(false);
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3584,7 +3642,7 @@ int main() {
         register_fake_widestats(exports);
         ol_cr_register_saves(exports.get(), bindings.get());
         std::fprintf(stderr, "Export count: %zu\n", exports.count());
-        CR_CHECK_EQ(exports.count(), size_t{44});
+        CR_CHECK_EQ(exports.count(), size_t{45});
 
         test_V150_version_accepted();
         test_V150_size_cap();
@@ -3649,6 +3707,7 @@ int main() {
         test_V264_game_arity();
         test_V265_oversized_stash_section();
         test_V266_load_bindings_required();
+        test_V267_version_gate();
 
         test_V199_unbound_bindings();
         reset_fakes();

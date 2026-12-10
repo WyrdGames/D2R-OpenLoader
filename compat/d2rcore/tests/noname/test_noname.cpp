@@ -1,5 +1,5 @@
 /*
- * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 150 exports).
+ * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 149 exports).
  *
  * The vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
@@ -1652,7 +1652,7 @@ static void test_export_count() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    CR_CHECK_EQ(exports.count(), static_cast<size_t>(150));
+    CR_CHECK_EQ(exports.count(), static_cast<size_t>(149));
 }
 
 } /* anonymous namespace */
