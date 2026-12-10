@@ -248,7 +248,7 @@ PARITY headline=NN.N% (match M / mismatch X / missing Y of T tested; U untested)
 ```
 
 - `image` and `game_dir` are required only when a core runs in image mode. With no image-mode core, tier 2 is not applicable.
-- `surface`, `names`, `deny`, `overlays` and `traces` are optional. `--wave W3` needs `traces` and `image.path`.
+- `surface`, `names`, `deny`, `overlays` and `traces` are optional. `--wave W3` needs `traces` and `image.path`, and exits 2 when no trace yields a case.
 - A label of `cores` names output directories, so it must be one plain path component.
 
 `core`, and a `driver` other than `handoff`, are host paths, relative to `stage` or absolute. Each stage holds the worker.

@@ -271,6 +271,9 @@ def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | Non
             raise InputError(f"invalid case {case.get('case')!r}: " + "; ".join(errs[:5]))
     if trace_stats:
         private_out.write_json(run_manifest.case_file(out, run, "trace-stats.json"), trace_stats)
+    if wave == TRACE_WAVE and not cases:
+        why = "; ".join(f"{name}: {stats['refused'] or 'no replayable call'}" for name, stats in trace_stats.items())
+        raise InputError(f"--wave {TRACE_WAVE}: no trace yields a case ({why})")
     default_jobs = min(16, max(1, (os.cpu_count() or 2) // 2))
     diffcall.run(cases, cfg, out, jobs or default_jobs, run_manifest.new_worker_dir(out, run, "workers-t3"))
     run_manifest.complete(out, run, cfg, run_manifest.TIER3, "calls.jsonl")

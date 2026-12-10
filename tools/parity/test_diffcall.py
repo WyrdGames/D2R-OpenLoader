@@ -18,6 +18,7 @@ import diffcall
 import parity_schema as ps
 import private_out
 import run_parity
+from test_cases import build_pe
 
 FAKE_WORKER = r'''
 import json, os, sys, time
@@ -692,6 +693,29 @@ class RunParityExitTests(WorkerFixture):
         with self.synthetic_tiers(), mock.patch("cases_synth.generate", side_effect=replace_core):
             self.assertEqual(self.run_cfg(ok, "all"), run_parity.EXIT_GATE)
         self.assertNotIn("tier3", json.loads((self.out / "run.json").read_text())["stages"])
+
+    def test_an_explicit_trace_wave_with_no_usable_trace_is_an_input_error(self):
+        traces = self.root / "traces"
+        for name, text in (("empty", ""), ("headerless", '{"k":"call","seq":1,"ret_addr":"0x1000"}\n')):
+            (traces / name).mkdir(parents=True)
+            (traces / name / "trace.jsonl").write_text(text)
+        ok = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"]}}}
+
+        def recorded(cfg):
+            cfg["traces"] = str(traces)
+            Path(cfg["image"]["path"]).write_bytes(build_pe())
+            Path(cfg["coverage"]).write_text("1\tOne\tg\tplugin\ta\n")
+
+        with self.synthetic_tiers():
+            for command in ("tier3", "all"):
+                self.assertEqual(self.run_cfg(ok, command, "--wave", "W3", edit=recorded), run_parity.EXIT_INPUT)
+                self.assertIn("empty: bad_header; headerless: bad_header", self.stderr.getvalue())
+                self.assertNotIn("tier3", json.loads((self.out / "run.json").read_text())["stages"])
+                self.assertFalse((self.out / "parity.json").exists())
+            self.assertEqual(self.run_cfg(ok, "all", edit=recorded), run_parity.EXIT_OK)
+            usable = lambda run_dir, *args: ([case(f"T/{run_dir.name}", 1)], {"refused": None})
+            with mock.patch("cases_trace.from_run", side_effect=usable):
+                self.assertEqual(self.run_cfg(ok, "all", "--wave", "W3", edit=recorded), run_parity.EXIT_OK)
 
     def test_a_tampered_run_record_deletes_nothing_outside_the_run_outputs(self):
         (self.root / "precious").mkdir()
