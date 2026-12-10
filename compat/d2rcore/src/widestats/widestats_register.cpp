@@ -194,7 +194,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_NotifyTimedStatExpiry, "game.fn.NotifyTimedStatExpiry");
     RESOLVE_FN(fn_SendSkillSync, "game.fn.SendSkillSync");
     RESOLVE_FN(fn_PushCooldownReport, "game.fn.PushCooldownReport");
-    RESOLVE_FN(fn_EffectCallback, "game.fn.EffectCallback");
     RESOLVE_FN(fn_StateBitsetTest, "game.fn.StateBitsetTest");
     RESOLVE_FN(fn_DecodePackedStatCoord, "game.fn.DecodePackedStatCoord");
     RESOLVE_FN(fn_ReadLegacyItemStatGroup, "game.fn.ReadLegacyItemStatGroup");
@@ -442,6 +441,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_VAR(var_FreeSkillCost, "game.var.FreeSkillCost");
     RESOLVE_VAR(var_CurrentGame, "game.var.CurrentGame");
     RESOLVE_VAR(var_CurrentClient, "game.var.CurrentClient");
+    RESOLVE_VAR(var_GameEffectTable, "game.var.EffectCallbackTable");
 
     ws::g_ws.coreSourceTag = "D2RLoader.WideStat";
 }
