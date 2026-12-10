@@ -112,7 +112,12 @@ struct AnswerTable {
 };
 #endif
 #if OPEN_SERVICE == 1 || OPEN_SERVICE == 3
+// A leased function that needs its plugin's host state.
 int Answer() {
+	char   path[MAX_PATH * 3] {};
+	size_t length = 0;
+	const ol_result got = g_api->getPath(g_self, OL_PATH_PLUGIN_FILE, path, sizeof(path), &length);
+	Record("openlease:" OPEN_ID ":path:" + std::to_string(got) + ":" + std::string(path, got == OL_OK ? length : 0));
 	return 42;
 }
 const AnswerTable kAnswerTable {Answer};

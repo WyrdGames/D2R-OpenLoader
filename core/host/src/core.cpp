@@ -209,6 +209,7 @@ Core::~Core() {
 	if (anyLoaded) {
 		UnloadLoadedPlugins();
 	}
+	SweepRetainedPlugins();
 	Core* expected = this;
 	g_activeCore.compare_exchange_strong(expected, nullptr);
 }
@@ -619,8 +620,9 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		return true;
 	}
 	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
-	(void)QuiesceOpenPlugin(runtime);
-	RemoveOpenPlugin(runtime.openHandle);
+	if (QuiesceOpenPlugin(runtime)) {
+		RemoveOpenPlugin(runtime.openHandle);
+	}
 	return false;
 }
 
@@ -628,11 +630,14 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 	detail::CallStatus status = detail::CallStatus::Ok;
 	if (runtime.kind == PluginKind::OpenApi) {
 		// Nothing calls into the plugin once its unload export starts, and nothing it registered outlives the sweep.
-		if (QuiesceOpenPlugin(runtime) && runtime.openUnload != nullptr) {
-			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
+		// A plugin still leased from is neither unloaded nor swept: its lessees keep calling it.
+		if (QuiesceOpenPlugin(runtime)) {
+			if (runtime.openUnload != nullptr) {
+				status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
+			}
+			RemoveOpenPlugin(runtime.openHandle);
+			openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
 		}
-		RemoveOpenPlugin(runtime.openHandle);
-		openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
 	} else if (runtime.unload != nullptr) {
 		status = detail::GuardedUnload(runtime.unload);
 	}
@@ -656,6 +661,7 @@ bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
 		return true;
 	}
 	runtime.keepModuleLoaded.store(true);
+	runtime.leaseRetained.store(true);
 	log_->Write(LogLevel::Error, "OL-LEASE-BUSY plugin=" + runtime.id + " module stays loaded");
 	return false;
 }
@@ -817,7 +823,7 @@ void Core::ForgetRuntime(const D2RL::PluginContext* context) {
 	{
 		std::lock_guard lock(mutex_);
 		const auto      it = runtimes_.find(context);
-		if (it == runtimes_.end()) {
+		if (it == runtimes_.end() || it->second->leaseRetained.load()) {
 			return;
 		}
 		const PluginRuntime* runtime = it->second.get();
@@ -836,6 +842,23 @@ void Core::ForgetRuntime(const D2RL::PluginContext* context) {
 		for (const uint64_t token : tokens) {
 			options_.console->UnregisterCommand(token);
 		}
+	}
+}
+
+void Core::SweepRetainedPlugins() {
+	std::vector<std::shared_ptr<PluginRuntime>> retained;
+	{
+		std::lock_guard lock(mutex_);
+		for (const auto& [context, runtime] : runtimes_) {
+			if (runtime->leaseRetained.load()) {
+				retained.push_back(runtime);
+			}
+		}
+	}
+	for (const auto& runtime : retained) {
+		RemoveOpenPlugin(runtime->openHandle);
+		runtime->leaseRetained.store(false);
+		ForgetRuntime(&runtime->context);
 	}
 }
 

@@ -1091,6 +1091,37 @@ void OpenApiLeaseCycle() {
 	CHECK(IsLeaseBusy(host, "open.cycle.b"));
 }
 
+// A provider retained after the lease timeout keeps its record and panel: a call through the lease still
+// reaches the host. The session's end sweeps them.
+void OpenApiRetainedState() {
+	Game game("open_api_retained_state");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider_ui, LoadScope::Mod, L"provider.dll");
+	UiQueue ui;
+	Host host;
+	const ol_ui_backend backend = MakeFakeUiBackend();
+	host.core->BindOpenUi(&backend, nullptr, ui.Binding());
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+
+	// The test holds the lease and never releases it.
+	ol_lease    lease {};
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Leases().Acquire(ol_plugin {9999}, "open.answer", 1, &lease, &table) == OL_OK);
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(IsLeaseBusy(host, "open.provider"));
+	CHECK(!HasRecord("openunload:open.provider:self"));
+	CHECK_EQ(g_panelsDestroyed.load(), 0);
+
+	struct AnswerTable {
+		int (*answer)();
+	};
+	CHECK_EQ(static_cast<const AnswerTable*>(table)->answer(), 42);
+	CHECK(HasRecord("openlease:open.provider:path:0:" + Utf8(provider)));
+
+	host.core.reset();
+	CHECK_EQ(g_panelsDestroyed.load(), 1);
+	CHECK(IsMapped(provider));
+}
+
 // A provider that refused its load while another plugin leases from it keeps its code: no unload export, no unmap.
 void OpenApiRefusedProvider() {
 	Game game("open_api_refused_provider");
@@ -1203,6 +1234,7 @@ int main(int argc, char** argv) {
 		{"open_api_unload_race", OpenApiUnloadRace},
 		{"open_api_lease_order", OpenApiLeaseOrder},
 		{"open_api_lease_cycle", OpenApiLeaseCycle},
+		{"open_api_retained_state", OpenApiRetainedState},
 		{"open_api_refused_provider", OpenApiRefusedProvider},
 		{"open_api_ui_unsupported", OpenApiUiUnsupported},
 		{"open_api_real_plugins", OpenApiRealPlugins},

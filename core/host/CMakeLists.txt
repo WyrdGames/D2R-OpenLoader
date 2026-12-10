@@ -76,6 +76,7 @@ ol_add_open_fixture(open_event_fault OPEN_ID="open.efault" OPEN_EVENT=1)
 ol_add_open_fixture(open_race OPEN_ID="open.race" OPEN_RACE=1)
 ol_add_open_fixture(open_provider OPEN_ID="open.provider" OPEN_SERVICE=1)
 ol_add_open_fixture(open_provider_refuse OPEN_ID="open.provider" OPEN_SERVICE=1 OPEN_LOAD=1)
+ol_add_open_fixture(open_provider_ui OPEN_ID="open.provider" OPEN_SERVICE=1 OPEN_RACE=1)
 ol_add_open_fixture(open_holder OPEN_ID="open.holder" OPEN_SERVICE=2)
 ol_add_open_fixture(open_cycle_a OPEN_ID="open.cycle.a" OPEN_SERVICE=3 OPEN_PUBLISH="cycle.a" OPEN_ACQUIRE="cycle.b")
 ol_add_open_fixture(open_cycle_b OPEN_ID="open.cycle.b" OPEN_SERVICE=3 OPEN_PUBLISH="cycle.b" OPEN_ACQUIRE="cycle.a")
@@ -138,6 +139,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_unload_race
     open_api_lease_order
     open_api_lease_cycle
+    open_api_retained_state
     open_api_refused_provider
     open_api_ui_unsupported
     open_api_real_plugins

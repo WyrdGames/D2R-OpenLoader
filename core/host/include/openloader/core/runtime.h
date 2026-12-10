@@ -44,6 +44,9 @@ struct PluginRuntime {
 	uint64_t             loadSequence = 0;
 	// Set when a hook removal timed out: its detour code must stay mapped.
 	mutable std::atomic<bool> keepModuleLoaded {false};
+	// Open API plugins only: another plugin still leased from this one at its teardown, so the record
+	// and what it registered stay until the session ends.
+	std::atomic<bool> leaseRetained {false};
 
 	// Console commands: queued while loading, published once the loaded
 	// record commits.

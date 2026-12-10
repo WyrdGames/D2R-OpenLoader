@@ -202,7 +202,8 @@ public:
 	// UnloadLoadedPlugins. Takes all loaded records, orders them
 	// (reverse load order, then service dependencies and live leases) and per owner runs
 	// drain, inline-hook removal, the unload export, finalize. Modules stay
-	// mapped unless freeLibrary is set.
+	// mapped unless freeLibrary is set. A plugin still leased from keeps its
+	// record and registrations until the Core is destroyed.
 	void UnloadLoadedPlugins(bool freeLibrary = false);
 
 	// Runtime fault handler. Outside gameplay a published owner is
@@ -273,7 +274,10 @@ private:
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
+	// Keeps the record of a lease-retained plugin; SweepRetainedPlugins drops it.
 	void ForgetRuntime(const D2RL::PluginContext* context);
+	// Session end: removes what the lease-retained plugins registered, and their records.
+	void SweepRetainedPlugins();
 	void Report(LoadReport& report, LoadEvent event);
 
 	CoreOptions     options_;
