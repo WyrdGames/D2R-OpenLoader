@@ -48,7 +48,6 @@ uint32_t g_tls_capture_offset = 0;
 intptr_t g_stored_state_a = 0;
 intptr_t g_stored_state_b = 0;
 bool g_stored_state_flag = false;
-bool g_ui_combined_state = false;
 uint32_t g_plugin_host_value = 0;
 const char* g_host_override_string = nullptr;
 
@@ -218,7 +217,6 @@ static void reset_state() {
     g_stored_state_a = 0;
     g_stored_state_b = 0;
     g_stored_state_flag = false;
-    g_ui_combined_state = false;
     g_plugin_host_value = 0;
     g_host_override_string = nullptr;
     g_suppressed_118_calls = 0;
@@ -329,7 +327,6 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_a", &g_stored_state_a);
     b.set_var("core.stored_state_b", &g_stored_state_b);
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
-    b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.plugin_host_value", &g_plugin_host_value);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
 

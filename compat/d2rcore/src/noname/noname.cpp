@@ -119,10 +119,6 @@ struct NonameBindings {
     void (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — UI state */
-    bool (*slot_ui_state_a)(void);
-    bool (*slot_ui_state_b)(void);
-    bool (*slot_ui_state_c)(void);
-    bool (*slot_ui_state_d)(void);
 
     /* game.field */
     intptr_t field_session_protocol_byte;
@@ -168,7 +164,6 @@ struct NonameBindings {
     uint32_t* tls_capture_offset;
 
     /* core state storage */
-    bool* core_ui_combined_state;
     uint32_t* core_plugin_host_value;
     const char* core_host_override_string;
 
@@ -974,17 +969,6 @@ static void NONAME_197(void* /*menu_ctx*/) {
     try {} catch (...) {}
 }
 
-static void NONAME_209(void) {
-    try {
-        bool a = g_nb.slot_ui_state_a ? g_nb.slot_ui_state_a() : false;
-        bool b = g_nb.slot_ui_state_b ? g_nb.slot_ui_state_b() : false;
-        bool c = g_nb.slot_ui_state_c ? g_nb.slot_ui_state_c() : false;
-        bool d = g_nb.slot_ui_state_d ? g_nb.slot_ui_state_d() : false;
-        if (g_nb.core_ui_combined_state)
-            *g_nb.core_ui_combined_state = (a && b && c && d);
-    } catch (...) {}
-}
-
 static void NONAME_211(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
     OL_CR_RECORD_PLACEHOLDER(211);
     try {} catch (...) {}
@@ -1635,10 +1619,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
 
     /* game.slot — UI state */
-    g_nb.slot_ui_state_a = get_slot<decltype(g_nb.slot_ui_state_a)>(bindings, "game.slot.ui_state_a");
-    g_nb.slot_ui_state_b = get_slot<decltype(g_nb.slot_ui_state_b)>(bindings, "game.slot.ui_state_b");
-    g_nb.slot_ui_state_c = get_slot<decltype(g_nb.slot_ui_state_c)>(bindings, "game.slot.ui_state_c");
-    g_nb.slot_ui_state_d = get_slot<decltype(g_nb.slot_ui_state_d)>(bindings, "game.slot.ui_state_d");
 
     /* game.field */
     g_nb.field_session_protocol_byte = get_field(bindings, "game.field.session.protocol_byte");
@@ -1681,7 +1661,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.tls_capture_offset = static_cast<uint32_t*>(get_var(bindings, "core.tls.capture_offset"));
 
     /* core state storage */
-    g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
     g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
@@ -1834,7 +1813,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(189, "ControllerOverlayHook189", NONAME_189);
     REG(190, "ControllerOverlayHook190", NONAME_190);
     REG(197, "AddInputActions", NONAME_197);
-    REG(209, "StoreUIState", NONAME_209);
     REG(211, "GameInfoPanel", NONAME_211);
     REG(212, "GameInfoPanelCompanion", NONAME_212);
     REG(213, "MultiplayerPanelMessages", NONAME_213);

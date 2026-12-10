@@ -1,5 +1,5 @@
 /*
- * session.h — Session ordinals 108, 109, 110, 210 and 216 (group 15).
+ * session.h — Session ordinals 108, 109, 110, 209, 210 and 216 (group 15).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */

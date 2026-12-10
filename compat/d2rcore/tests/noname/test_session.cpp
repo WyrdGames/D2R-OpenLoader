@@ -101,6 +101,8 @@ void fake_names_set(uint8_t index, uint8_t value) {
 
 void fake_names_apply() { ++g_names_apply_calls; }
 
+void fake_key_show_items() { g_names_byte = g_name_mode == 1 ? static_cast<uint8_t>(!g_names_byte) : 1; }
+
 uintptr_t fake_create(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7,
                       uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12, uintptr_t a13,
                       uintptr_t a14) {
@@ -120,6 +122,7 @@ struct Fixture {
     uintptr_t (*f210)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
                       uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t) = nullptr;
     uint8_t (*f216)() = nullptr;
+    void (*f209)() = nullptr;
     void (*update_widget)(void*) = nullptr;
 
     explicit Fixture(bool bind_all = true, const char* unbound = nullptr) {
@@ -159,6 +162,7 @@ struct Fixture {
             b.set_fn("game.fn.showitems_apply_panel", reinterpret_cast<V>(fake_names_apply));
             b.set_fn("game.fn.setting_item_name_display", reinterpret_cast<V>(fake_item_name_display));
             b.set_fn("game.fn.setting_get_value", reinterpret_cast<V>(fake_setting_value));
+            b.set_fn("game.fn.key_show_items", reinterpret_cast<V>(fake_key_show_items));
             b.set_fn("game.fn.client_local_player_unit", reinterpret_cast<V>(fake_local_player));
             b.set_fn("core.debug.mod_disabled_debug", reinterpret_cast<V>(fake_mod_disabled));
             b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
@@ -183,6 +187,7 @@ struct Fixture {
                                            uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
                                            uintptr_t)>(210);
         f216 = t.find_by_ordinal<uint8_t()>(216);
+        f209 = t.find_by_ordinal<void()>(209);
     }
 
     void frame() { update_widget(g_panel_manager); }
@@ -448,6 +453,44 @@ void test_S17_109_110_fail_closed_without_quantity_field() {
     CR_CHECK(logged("ERROR GetLevelCap: game.field.item_data.material_quantity is unbound"));
 }
 
+void test_S18_209_latched_names_carry_into_the_next_game() {
+    Fixture f;
+    int task = 0;
+    enter_game();
+    f.f209();
+    CR_CHECK_EQ(g_names_byte, 1);
+    f.f108(&task, nullptr);
+    g_names_byte = 0;
+    f.frame();
+    CR_CHECK_EQ(g_names_byte, 1);
+    f.f209();
+    CR_CHECK_EQ(g_names_byte, 0);
+    f.f108(&task, nullptr);
+    g_names_byte = 1;
+    f.frame();
+    CR_CHECK_EQ(g_names_byte, 0);
+}
+
+void test_S19_209_remembers_nothing_in_hold_mode() {
+    Fixture f;
+    int task = 0;
+    g_name_mode = 0;
+    f.f209();
+    CR_CHECK_EQ(g_names_byte, 1);
+    g_name_mode = 1;
+    f.f108(&task, nullptr);
+    enter_game();
+    f.frame();
+    CR_CHECK_EQ(g_names_byte, 0);
+}
+
+void test_S20_209_unbound() {
+    Fixture f(true, "game.fn.key_show_items");
+    f.f209();
+    CR_CHECK_EQ(g_names_byte, 0);
+    CR_CHECK(logged("ERROR ShowItemsPressed: game.fn.key_show_items is unbound"));
+}
+
 } // namespace
 
 int main() {
@@ -469,6 +512,9 @@ int main() {
     test_S15_108_turns_item_names_off_before_any_209();
     test_S16_restore_waits_for_a_client_session();
     test_S17_109_110_fail_closed_without_quantity_field();
+    test_S18_209_latched_names_carry_into_the_next_game();
+    test_S19_209_remembers_nothing_in_hold_mode();
+    test_S20_209_unbound();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }

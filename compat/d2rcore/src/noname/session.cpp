@@ -1,5 +1,5 @@
 /*
- * session.cpp — Session ordinals 108, 109, 110, 210 and 216 (group 15).
+ * session.cpp — Session ordinals 108, 109, 110, 209, 210 and 216 (group 15).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -37,6 +37,7 @@ struct SessionBindings {
     uint8_t (*showitems_get)(uint8_t);
     void (*showitems_set)(uint8_t, uint8_t);
     void (*showitems_apply)(void);
+    void (*key_show_items)(void);
     void* (*item_name_display)(void);
     int32_t (*setting_value)(void*);
     void* (*local_player_unit)(void);
@@ -60,7 +61,6 @@ SessionBindings g_sb{};
 std::atomic<bool> g_automap_armed{false};
 std::atomic<bool> g_automap_stored{false};
 std::atomic<bool> g_names_armed{false};
-// TODO(209): ordinal 209 sets this; until it is implemented it keeps its process-start value, off.
 std::atomic<bool> g_names_remembered{false};
 void (*g_stash_tab_reset)(void) = nullptr;
 
@@ -125,13 +125,17 @@ void reapply_automap() {
     if (automap_open() == g_automap_stored) g_automap_armed = false;
 }
 
+bool item_names_toggle_mode() {
+    void* setting = g_sb.item_name_display();
+    return setting && g_sb.setting_value(setting) == kItemNamesToggleMode;
+}
+
 void reapply_item_names() {
     if (!g_names_armed || !g_sb.item_name_display || !g_sb.setting_value || !g_sb.showitems_get ||
         !g_sb.showitems_set || !g_sb.showitems_apply)
         return;
     g_names_armed = false;
-    void* setting = g_sb.item_name_display();
-    if (!setting || g_sb.setting_value(setting) != kItemNamesToggleMode) {
+    if (!item_names_toggle_mode()) {
         g_names_remembered = false;
         return;
     }
@@ -193,6 +197,17 @@ uint32_t NONAME_110(void* unit) {
     if (level < (cap < kLevelCapStock ? cap : kLevelCapStock)) return level;
     if (level >= kLevelCapStock && level < cap) return kLevelCapStock;
     return kLevelCapStock - 1;
+}
+
+/* Sits in the "pressed" slot of the Show Items key command. */
+void NONAME_209() {
+    if (!g_sb.key_show_items) {
+        log_unbound("ShowItemsPressed", "game.fn.key_show_items");
+        return;
+    }
+    g_sb.key_show_items();
+    g_names_remembered = g_sb.item_name_display && g_sb.setting_value && g_sb.showitems_get &&
+                         item_names_toggle_mode() && g_sb.showitems_get(kItemNamesIndex) != 0;
 }
 
 uintptr_t NONAME_210(uintptr_t name, uintptr_t password, uintptr_t description, uintptr_t flags,
@@ -259,6 +274,7 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
     g_sb.showitems_get = get_fn<decltype(g_sb.showitems_get)>(b, "game.fn.showitems_state_get");
     g_sb.showitems_set = get_fn<decltype(g_sb.showitems_set)>(b, "game.fn.showitems_state_set");
     g_sb.showitems_apply = get_fn<decltype(g_sb.showitems_apply)>(b, "game.fn.showitems_apply_panel");
+    g_sb.key_show_items = get_fn<decltype(g_sb.key_show_items)>(b, "game.fn.key_show_items");
     g_sb.item_name_display = get_fn<decltype(g_sb.item_name_display)>(b, "game.fn.setting_item_name_display");
     g_sb.setting_value = get_fn<decltype(g_sb.setting_value)>(b, "game.fn.setting_get_value");
     g_sb.local_player_unit = get_fn<decltype(g_sb.local_player_unit)>(b, "game.fn.client_local_player_unit");
@@ -284,6 +300,7 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
     ol_cr_export_table_register(exports, 108, "CreateNativeGameTask", reinterpret_cast<V>(&NONAME_108));
     ol_cr_export_table_register(exports, 109, "GetLevelCap", reinterpret_cast<V>(&NONAME_109));
     ol_cr_export_table_register(exports, 110, "GetLevelCapCompanion", reinterpret_cast<V>(&NONAME_110));
+    ol_cr_export_table_register(exports, 209, "StoreUIState", reinterpret_cast<V>(&NONAME_209));
     ol_cr_export_table_register(exports, 210, "NativeGameCreate", reinterpret_cast<V>(&NONAME_210));
     ol_cr_export_table_register(exports, 216, "StoreGameState", reinterpret_cast<V>(&NONAME_216));
 }

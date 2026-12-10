@@ -169,7 +169,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 206 | NET | `__cdecl` | TCP/IP join on game_port | yes |
 | 207 | NET | `__cdecl` | Host parameter override (hook under mutex; delegates to game slot) | yes |
 | 208 | NET | `__cdecl` | Host parameter getter (hook under mutex; delegates to game slot) | yes |
-| 209 | UI | `__cdecl` | Store combined bool from four game calls | yes |
+| 209 | UI | `__cdecl` | Show Items pressed: vanilla press, then remember the latched state (`session.cpp`) | yes |
 | 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
 | 211 | UI | `__cdecl` | Game-info panel: GameNameText, show/hide public IP | yes |
 | 212 | UI | `__cdecl` | Game-info panel companion | yes |
@@ -656,14 +656,16 @@ void add_input_actions(void* menu_ctx)
 Adds D2RLoader's input actions (console toggle, reload, etc.) to the game's
 Controls settings menu.
 
-### 8.5 UI state helpers (ordinal 209)
+### 8.5 Show Items pressed (ordinal 209)
 
 ```
-void store_ui_state(...)
+void show_items_pressed(void)
 ```
 
-Makes four game calls (`game.slot.ui_state_a` through `game.slot.ui_state_d`),
-combines the boolean results, and stores the combined value in `core.ui_combined_state`.
+Sits in the "pressed" slot of the game's Show Items key command. It calls `game.fn.key_show_items()`, the full vanilla
+press, then remembers 1 when the Item Name Display setting is toggle (1) and `game.fn.showitems_state_get(0)` is
+non-zero, else 0. The remembered value starts at 0, and 108's re-apply (§11.6) uses it. When the key handler is
+unbound it logs an ERROR and changes nothing.
 
 ### 8.6 Game-info panel (ordinals 211, 212)
 
@@ -878,9 +880,8 @@ such frame:
   `game.fn.setting_get_value(game.fn.setting_item_name_display())`. In toggle mode (1), if
   `game.fn.showitems_state_get(0)` differs from the remembered value, write the remembered value with
   `game.fn.showitems_state_set(0, value)` and apply it with `game.fn.showitems_apply_panel()`. In any other mode,
-  forget the remembered value (it becomes off). Either way the re-apply is done. In D2RCore ordinal 209 sets the
-  remembered value. It is not implemented here yet (TODO), so the value stays off, its process-start value: in toggle
-  mode every new game starts with item names off.
+  forget the remembered value (it becomes off). Either way the re-apply is done. Ordinal 209 sets the remembered
+  value (§8.5).
 
 ### 11.7 Data-table reload (ordinal 218)
 
@@ -1087,8 +1088,8 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
@@ -1145,9 +1146,9 @@ is false on return.
 
 #### V15-03: Session ordinals registered
 
-109 and 110 are registered. The behaviour vectors S1–S17 are in `tests/noname/test_session.cpp`: they cover the 108
+109 and 110 are registered. The behaviour vectors S1–S20 are in `tests/noname/test_session.cpp`: they cover the 108
 reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
-the game byte, the mod marker and an unbound game byte, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
+the game byte, the mod marker and an unbound game byte, the 209 press and what it remembers, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
 toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and
 the unbound paths.
 
