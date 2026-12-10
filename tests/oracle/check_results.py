@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Check replay results.jsonl against an expected file: same calls, fields and statuses; detail must contain the expected text."""
+"""Check replay results.jsonl against an expected file: same calls, fields and statuses; detail and registration_miss must contain the expected text."""
 
 import argparse
 import json
@@ -34,6 +34,9 @@ def main(argv=None):
         for key in KEYS:
             if got.get(key) != want[key]:
                 errors.append(f"seq {want['seq']}: {key} {got.get(key)!r} != {want[key]!r} (detail {got.get('detail')!r})")
+        miss = got.get("registration_miss", "")
+        if want.get("registration_miss", "") not in miss or (bool(want.get("registration_miss")) != bool(miss)):
+            errors.append(f"seq {want['seq']}: registration_miss {miss!r} does not match {want.get('registration_miss', '')!r}")
         detail = got.get("detail", "")
         if (want["detail"] == "" and detail != "") or want["detail"] not in detail:
             errors.append(f"seq {want['seq']}: detail {detail!r} lacks {want['detail']!r}")

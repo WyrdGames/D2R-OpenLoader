@@ -26,12 +26,14 @@ The tests use only invented ordinals and values.
 - `phase`: any non-empty name. `boot`, `title`, `charselect`, `create`, `ingame`, `act1walk`, `save` and
   `exit` are listed first in that order, other names after them in order of their first `seq`
 - `status`: `match`, `differ`, `crash`, `unimplemented`, `unreplayable`, `needs_game` (the call looked
-  up a game binding the replay does not provide; the detail names them), `needs_game_registration` (the
-  call's group looked up an unbound game field or constant while it registered, so the core cached a 0; every call
-  of that group's ordinals gets this status, whatever the core returned), `forwarded` (the core passed the
+  up a game binding the replay does not provide; the detail names them), `needs_game_registration` (a `match` or
+  `fake_agrees` of a call whose group looked up an unbound game field or constant while it registered, so the core
+  cached a 0 that may be what agreed; the detail names them), `forwarded` (the core passed the
   call to a passthrough game slot with the args it got), `forward_args_differ` (it passed other args),
   `fake_agrees` or `fake_differs` (a match or a difference that came from the replay's synthetic game data)
 - `detail` may be left out
+- `registration_miss` (optional string): the unbound game fields and constants the call's group looked up while it
+  registered. Any verdict can carry it; only a `match` or `fake_agrees` becomes `needs_game_registration`
 
 Any other line stops the run with its line number.
 

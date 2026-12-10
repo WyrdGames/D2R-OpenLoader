@@ -83,21 +83,25 @@ Outcome needs_game(const Call &c, const std::string &then) {
     return {kNeedsGame, with_context(c, std::move(detail))};
 }
 
-// A call the core ran, whose group missed a game field or constant at registration, cannot be judged: the core cached the 0.
-Outcome apply_registration_miss(const Call &c, const Engine &engine, Outcome o) {
+// Notes the group's registration miss on the call; only an agreement becomes needs_game_registration, since the cached 0 may be what agreed.
+Outcome annotate_registration_miss(const Call &c, const Engine &engine, Outcome o) {
     const std::string *miss = engine.registration_miss(c.ord);
-    if (!miss || o.status == kUnreplayable || o.status == kUnimplemented || o.status == kNeedsGame) return o;
+    if (!miss) return o;
+    o.registration_miss = *miss;
+    if (o.status != kMatch && o.status != kFakeAgrees) return o;
     std::string detail = "needs_game_registration: " + *miss + " (then " + std::string(o.status);
     if (!o.detail.empty()) detail += ": " + o.detail;
-    return {kNeedsGameRegistration, with_context(c, detail + ")")};
+    o.status = kNeedsGameRegistration;
+    o.detail = detail + ")";
+    return o;
 }
 
 Outcome crash_outcome(const Call &c, const Engine &engine, int status, unsigned timeout_s) {
     if (auto pre = engine.preflight(c)) return *pre;
     auto out = [&](std::string_view st, std::string detail) {
-        if (g_sh->sink.len) return needs_game(c, detail);
+        if (g_sh->sink.len) return annotate_registration_miss(c, engine, needs_game(c, detail));
         if (!c.unwind.empty()) detail += "; recorded call unwound (" + c.unwind + ")";
-        return apply_registration_miss(c, engine, Outcome{st, with_context(c, std::move(detail))});
+        return annotate_registration_miss(c, engine, Outcome{st, with_context(c, std::move(detail))});
     };
     if (WIFEXITED(status))
         return out(kCrash, "exit " + std::to_string(WEXITSTATUS(status)) + " (see replay.stderr.log)");
@@ -156,7 +160,8 @@ struct Chain {
             Outcome o = engine.step(trace.calls[i], &g_sh->raw);
             alarm(0);
             g_sh->sink.in_call = 0;
-            o = g_sh->sink.len ? needs_game(trace.calls[i], "") : apply_registration_miss(trace.calls[i], engine, std::move(o));
+            if (g_sh->sink.len) o = needs_game(trace.calls[i], "");
+            o = annotate_registration_miss(trace.calls[i], engine, std::move(o));
             emit(i, o);
         }
         return n;
@@ -205,6 +210,10 @@ std::string result_line(const Call &c, const Outcome &o) {
     json::append_string(s, o.status);
     s += ",\"detail\":";
     json::append_string(s, o.detail);
+    if (!o.registration_miss.empty()) {
+        s += ",\"registration_miss\":";
+        json::append_string(s, o.registration_miss);
+    }
     s += "}\n";
     return s;
 }

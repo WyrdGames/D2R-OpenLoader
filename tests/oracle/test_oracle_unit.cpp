@@ -495,6 +495,7 @@ void test_runner_verdicts() {
     ol_cr_export_table_register(t, 9501, "ReturnsZero", reinterpret_cast<void (*)(void)>(&returns_zero));
     ol_cr_export_table_register(t, 9502, "AbortsWhenRun", reinterpret_cast<void (*)(void)>(&faults_when_run));
     ol_cr_export_table_register(t, 9503, "ReturnsOne", reinterpret_cast<void (*)(void)>(&dirty_one));
+    ol_cr_export_table_register(t, 9504, "ReturnsZeroOutsideTheGroup", reinterpret_cast<void (*)(void)>(&returns_zero));
     oracle::Protos protos;
     oracle::Engine e(t, {}, protos);
     e.set_registration_misses({{9501, "game.const.unit_a"}, {9502, "game.const.unit_a"}, {9503, "game.const.unit_a"}});
@@ -508,6 +509,7 @@ void test_runner_verdicts() {
     trace.calls.push_back(plain_call(4, 9502, 0));
     oracle::Call missing_export = plain_call(5, 9599, 0);
     trace.calls.push_back(missing_export);
+    trace.calls.push_back(plain_call(6, 9504, 0));
     for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
 
     oracle::RunOptions opt;
@@ -524,11 +526,15 @@ void test_runner_verdicts() {
     };
     CHECK(line_of(1).find("\"status\":\"needs_game_registration\"") != std::string::npos);
     CHECK(line_of(1).find("game.const.unit_a (then match") != std::string::npos);
-    CHECK(line_of(2).find("\"status\":\"needs_game_registration\"") != std::string::npos);
-    CHECK(line_of(2).find("(then differ: ") != std::string::npos);
+    CHECK(line_of(1).find("\"registration_miss\":\"game.const.unit_a\"") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"differ\"") != std::string::npos);
+    CHECK(line_of(2).find("\"registration_miss\":\"game.const.unit_a\"") != std::string::npos);
     CHECK(line_of(3).find("\"status\":\"unreplayable\"") != std::string::npos);
-    CHECK(line_of(4).find("\"status\":\"needs_game_registration\"") != std::string::npos);
-    CHECK(line_of(4).find("(then crash: ") != std::string::npos);
+    CHECK(line_of(3).find("registration_miss") == std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"crash\"") != std::string::npos);
+    CHECK(line_of(4).find("\"registration_miss\":\"game.const.unit_a\"") != std::string::npos);
+    CHECK(line_of(6).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(6).find("registration_miss") == std::string::npos);
     CHECK(line_of(5).find("\"status\":\"unimplemented\"") != std::string::npos);
     ol_cr_export_table_destroy(t);
     fs::remove_all(dir);

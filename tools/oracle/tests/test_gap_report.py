@@ -135,6 +135,31 @@ class ReportTest(Case):
         self.assertIn("| boot | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 100.0 | 100.0 | - |", out)
         self.assertIn("`needs_game_registration: game.const.a`", out)
 
+    def test_registration_miss_annotation_keeps_the_verdict_and_is_shown(self):
+        miss = "game.const.a, game.field.b"
+        records = [call(1, 7001, "needs_game_registration", detail="needs_game_registration: " + miss + " (then match)"),
+                   call(2, 7001, "differ", detail="ret8: want 0x1 got 0x0"),
+                   call(3, 7002, "forwarded", detail="game.slot.s"), call(4, 7003)]
+        for record in records[:3]:
+            record["registration_miss"] = miss
+        boot = self.report(records)["phases"][0]
+        self.assertEqual(boot["counts"]["differ"], 1)
+        self.assertEqual(boot["counts"]["forwarded"], 1)
+        self.assertEqual((boot["match_pct"], boot["forward_pct"]), (50.0, 100.0))
+        self.assertEqual(boot["first_divergence"]["seq"], 2)
+        self.assertEqual((boot["registration_miss_calls"], boot["registration_miss_ordinals"]), (3, [7001, 7002]))
+        self.assertEqual(boot["ordinals"][0]["registration_miss"], [miss])
+        out = self.run_main(self.results(records))[1]
+        self.assertIn("3 calls, ordinals 7001, 7002, are in groups that missed", out)
+        self.assertIn("`registration miss: game.const.a, game.field.b`", out)
+
+    def test_registration_miss_must_be_a_string(self):
+        record = call(1, 7001)
+        record["registration_miss"] = 3
+        code, _, err = self.run_main(self.results([record]))
+        self.assertEqual(code, 2)
+        self.assertIn("'registration_miss' must be a string", err)
+
     def test_forwarded_calls_have_their_own_columns_outside_match_pct(self):
         records = [call(1, 7001, "forwarded", detail="game.slot.a"), call(2, 7002),
                    call(3, 7001, "forwarded", detail="game.slot.a"), call(4, 7003, "differ", detail="d"),

@@ -34,7 +34,7 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 | `unimplemented` | the open core has no export at this ordinal |
 | `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, the recording has no `ret` or a malformed one, or the ordinal reads registers the trace does not record |
 | `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
-| `needs_game_registration` | the call's ordinal belongs to a group that looked up an unbound `game.field.*` or `game.const.*` while registering, so the core cached a 0; `detail` lists the names, then `(then <status>)` with what the call did |
+| `needs_game_registration` | a `match` or `fake_agrees` of a call whose group looked up an unbound `game.field.*` or `game.const.*` while registering, so the core cached a 0 that may be what agreed; `detail` lists the names, then `(then <status>)` |
 | `forwarded` | the core passed the call to a passthrough game slot with exactly the args it got, and returned what the slot returned; `detail` names the slot |
 | `forward_args_differ` | the core reached a passthrough slot with other args than it got, or reached it more than once; `detail` lists the args |
 | `fake_agrees` | would be `match`, but the call used a binding the fake game tags as synthetic data, so the agreement is the fake data's; `detail` reads `fake data: <bindings>` |
@@ -91,9 +91,11 @@ header marks `exec:false` are never listed as never called.
   `game.field.*` or `game.const.*` (or one bound as another kind) is recorded when the core looks it up during a
   call, because the 0 it reads back would otherwise pass for a real offset. The core also caches such values while
   it registers its exports, where no call is running: `main.cpp` registers the groups one by one and collects
-  the field and constant misses of each. An exact per-ordinal dependency is not known, so every ordinal the
-  group registered gets the status `needs_game_registration` on any call that ran, whatever the core returned,
-  and the gap report leaves those calls out of the match percentages. Misses are recorded against the running
+  the field and constant misses of each. An exact per-ordinal dependency is not known, so every call of an ordinal
+  the group registered carries the names as `registration_miss` in `results.jsonl`, and the gap report shows them.
+  The verdict stands: a `differ`, `crash`, `forwarded` or `needs_game` is real evidence either way. Only a
+  `match` or `fake_agrees`, which the cached 0 may have produced, becomes `needs_game_registration` and drops out
+  of the match percentages. Misses are recorded against the running
   call's `seq`.
 - **Prototypes**: from the shim's signature table (libclang over the compat sources; schema in the shim
   README): `--sigtable FILE`, else `$ORACLE_SIGTABLE`, else `<run dir>/../../d2rcore-sigtable.json` when it

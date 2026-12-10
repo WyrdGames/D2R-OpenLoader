@@ -66,6 +66,8 @@ def load_results(path):
             raise InputError(f"{where}: unknown status {record.get('status')!r}")
         if not isinstance(record.setdefault("detail", ""), str):
             raise InputError(f"{where}: 'detail' must be a string")
+        if not isinstance(record.setdefault("registration_miss", ""), str):
+            raise InputError(f"{where}: 'registration_miss' must be a string")
         calls.append(record)
     return calls, sorted(never_called)
 
@@ -132,8 +134,11 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
                 continue
             if call["status"] not in NOT_CORE:
                 first = first or call
-            entry = failing.setdefault(ordinal, {"ord": ordinal, "first_failing_seq": call["seq"], "details": []})
+            entry = failing.setdefault(ordinal, {"ord": ordinal, "first_failing_seq": call["seq"], "details": [],
+                                                 "registration_miss": []})
             details = entry["details"]
+            if call["registration_miss"] and call["registration_miss"] not in entry["registration_miss"]:
+                entry["registration_miss"].append(call["registration_miss"])
             if call["detail"] and call["detail"] not in details and len(details) < DETAIL_LIMIT:
                 details.append(call["detail"])
         ordinals = list(failing.values())
@@ -149,6 +154,8 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             "raw_match_pct": _raw_match_pct(total),
             "forward_pct": _forward_pct(total),
             "first_divergence": first and {k: first[k] for k in ("seq", "ord", "tid", "status", "detail")},
+            "registration_miss_calls": sum(1 for c in rows if c["registration_miss"]),
+            "registration_miss_ordinals": sorted({c["ord"] for c in rows if c["registration_miss"]}),
             "ordinals": ordinals[:top],
             "omitted_ordinals": len(ordinals) - len(ordinals[:top]),
         })
@@ -231,6 +238,10 @@ def render_markdown(report):
                        f"{first['status']}{detail}")
         else:
             out.append("First divergence: none.")
+        if p["registration_miss_calls"]:
+            out += ["", f"{p['registration_miss_calls']} calls, ordinals {', '.join(map(str, p['registration_miss_ordinals']))}, "
+                    "are in groups that missed a game field or constant while registering. Their verdicts stand; only a "
+                    "match became `needs_game_registration`."]
         if not p["ordinals"]:
             continue
         out.append("")
@@ -243,7 +254,9 @@ def render_markdown(report):
             row = [entry["ord"], entry["first_failing_seq"], *(entry["counts"][s] for s in STATUSES)]
             if recorded:
                 row.append("-" if entry["recorded_calls"] is None else entry["recorded_calls"])
-            row.append("<br>".join(_code(d) for d in entry["details"]))
+            cells = [_code(d) for d in entry["details"]]
+            cells += [_code("registration miss: " + m) for m in entry["registration_miss"]]
+            row.append("<br>".join(cells))
             rows.append(row)
         out += _table(header, rows)
         if p["omitted_ordinals"]:

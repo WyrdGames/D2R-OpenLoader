@@ -41,8 +41,12 @@ struct OrdinalRule {
 const OrdinalRule *ordinal_rule(uint32_t ord);
 
 struct Outcome {
+    Outcome(std::string_view s, std::string d, std::string miss = {})
+        : status(s), detail(std::move(d)), registration_miss(std::move(miss)) {}
     std::string_view status;
     std::string detail;
+    // Unbound game fields and constants the call's group looked up while registering; the verdict above stands.
+    std::string registration_miss;
 };
 
 // Raw pointer-like args passed through untranslated (no prototype), for blaming a later fault.
