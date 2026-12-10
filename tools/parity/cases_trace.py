@@ -26,6 +26,29 @@ class TraceError(Exception):
     """The trace can't be read; the run is refused with this reason."""
 
 
+class BadRecord(Exception):
+    """A record lacks a field or holds an unusable one; the run is refused naming it."""
+
+
+def _field(rec: dict, name: str, parse):
+    try:
+        return parse(rec[name])
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        raise BadRecord(f"bad_record: {rec.get('k')}.{name}") from exc
+
+
+def _hex(value) -> int:
+    return int(value, 16)
+
+
+def _dump(dump) -> dict | None:
+    """An argument dump, when it holds bytes."""
+    if not dump or int(dump.get("n", 0)) <= 0:
+        return None
+    bytes.fromhex(dump["hex"])
+    return dump
+
+
 @dataclass(frozen=True)
 class ImageLayout:
     base: int
@@ -111,7 +134,10 @@ def _marks(run_dir: Path) -> list[dict]:
     path = run_dir / "marks.jsonl"
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    try:
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except json.JSONDecodeError as exc:
+        raise BadRecord(f"bad_record: marks.jsonl line {exc.lineno}") from exc
 
 
 class _Phases:
@@ -121,9 +147,9 @@ class _Phases:
         points = []
         for m in marks:
             if "t" in m:
-                points.append((int(m["t"]), m["phase"]))
+                points.append((_field(m, "t", int), _field(m, "phase", str)))
             elif "unix_ns" in m and clock_unix is not None:
-                points.append((int(m["unix_ns"]) - clock_unix, m["phase"]))
+                points.append((_field(m, "unix_ns", int) - clock_unix, _field(m, "phase", str)))
         self.points = sorted(points, key=lambda p: p[0])
 
     def at(self, t: int) -> str:
@@ -146,16 +172,15 @@ def check_base(ret_addrs: Iterator[int], layout: ImageLayout) -> bool:
     return hits > 0
 
 
-def _slot(call: dict, index: int) -> str:
-    regs = call["a"] if index < 4 else call["s"]
-    i = index if index < 4 else index - 4
-    if i >= len(regs):
+def _slot(call: dict, index: int) -> int:
+    name, i = ("a", index) if index < 4 else ("s", index - 4)
+    if i >= len(_field(call, name, list)):
         raise TraceError("short_arg_slots")
-    return regs[i]
+    return _field(call, name, lambda regs: _hex(regs[i]))
 
 
 def _float_slot(call: dict, index: int, f32: bool) -> str:
-    raw = int(call["x"][index] if index < 4 else _slot(call, index), 16)
+    raw = _field(call, "x", lambda regs: _hex(regs[index])) if index < 4 else _slot(call, index)
     return hex(raw & 0xFFFFFFFF if f32 else raw)
 
 
@@ -166,18 +191,18 @@ class Unreplayable(Exception):
 def _arg(call: dict, index: int, a: dict, layout: ImageLayout, bufs: dict, over_image: list[int]) -> dict:
     kind = a["kind"]
     if kind == "int":
-        return {"k": "int", "v": hex(int(_slot(call, index), 16))}
+        return {"k": "int", "v": hex(_slot(call, index))}
     if kind == "float":
         f32 = a.get("type") == "float"
         return {"k": "f32" if f32 else "f64", "v": _float_slot(call, index, f32)}
     if kind not in POINTER_KINDS:
         raise ValueError(f"unknown sigtable arg kind {kind!r}")
-    value = int(_slot(call, index), 16)
+    value = _slot(call, index)
     if value == 0:
         return {"k": "null"}
-    dump = call.get("in", {}).get(str(index))
-    if kind in DUMPED_KINDS and dump and dump.get("n", 0) > 0:
-        n = dump["n"]
+    dump = _field(call, "in", lambda v: _dump(v.get(str(index)))) if "in" in call else None
+    if kind in DUMPED_KINDS and dump:
+        n = int(dump["n"])
         if kind in ("cstr", "wstr"):
             size = max(a["max"], n + a["elem"])
         else:
@@ -211,8 +236,9 @@ def recorded(ret: dict, ret_kind: dict) -> dict:
     """The case "recorded" from a ret record; a float return has no rax to record."""
     rec: dict = {}
     if ret_kind["kind"] not in ("f32", "f64"):
-        rec["rax"] = hex(int(ret["rax"], 16))
-    out = {k: {"n": v["n"], "hex": v["hex"]} for k, v in (ret.get("out") or {}).items()}
+        rec["rax"] = hex(_field(ret, "rax", _hex))
+    out = (_field(ret, "out", lambda v: {k: {"n": d["n"], "hex": d["hex"]} for k, d in v.items()})
+           if ret.get("out") else {})
     if out:
         rec["out"] = out
     return rec
@@ -246,9 +272,9 @@ def _scan(run_dir: Path, bad: list[int]) -> tuple[dict, int | None, list[int]]:
         if kind == "header" and header is None:
             header = rec
         elif kind == "clock" and clock_unix is None:
-            clock_unix = int(rec["unix_ns"])
+            clock_unix = _field(rec, "unix_ns", int)
         elif kind == "call":
-            ret_addrs.append(int(rec["ret_addr"], 16))
+            ret_addrs.append(_field(rec, "ret_addr", _hex))
     if header is None or header.get("v") != 1:
         raise TraceError("bad_header")
     return header, clock_unix, ret_addrs
@@ -267,7 +293,8 @@ def from_run(run_dir: Path, sig: dict, coverage: dict[int, dict], deny: set[int]
               "dump_over_image": int}; refused is "image_base_unverified"
     when the base check fails (then cases is empty), and reasons include foreign_pointer, reentrant, denied, data_export,
     phase_export and variadic.
-    Other refusals: no_trace, zstd_unavailable, decompress_failed, bad_header. Other skip reasons: unknown_export,
+    Other refusals: no_trace, zstd_unavailable, decompress_failed, bad_header, and "bad_record: <kind>.<field>" for a
+    record lacking a field or holding an unusable one. Other skip reasons: unknown_export,
     no_signature, too_many_args, duplicate, cap (over max_per_ordinal distinct cases), shim_cap (the shim's own drops),
     torn_line. dump_over_image counts kept-case arguments whose image pointer became an arena copy of its in dump
     (spec order: the dump wins), so pointer identity is lost there.
@@ -278,13 +305,14 @@ def from_run(run_dir: Path, sig: dict, coverage: dict[int, dict], deny: set[int]
     bad = [0]
     try:
         header, clock_unix, ret_addrs = _scan(run_dir, bad)
-    except TraceError as exc:
+        if not check_base(iter(ret_addrs), layout):
+            stats.data["calls"] = len(ret_addrs)
+            return stats.refuse("image_base_unverified")
+        exports = {"exports": [], **header}
+        exec_exports = _field(exports, "exports", lambda v: {int(e["ord"]): bool(e["exec"]) for e in v})
+        phases = _Phases(_marks(run_dir), clock_unix)
+    except (TraceError, BadRecord) as exc:
         return stats.refuse(str(exc))
-    if not check_base(iter(ret_addrs), layout):
-        stats.data["calls"] = len(ret_addrs)
-        return stats.refuse("image_base_unverified")
-    exec_exports = {int(e["ord"]): bool(e["exec"]) for e in header.get("exports", [])}
-    phases = _Phases(_marks(run_dir), clock_unix)
 
     kept: dict[int, dict] = {}
     seen: set[str] = set()
@@ -313,8 +341,8 @@ def from_run(run_dir: Path, sig: dict, coverage: dict[int, dict], deny: set[int]
                 case = kept[rec["seq"]]
                 case["recorded"] = recorded(rec, case["ret"])
             elif kind == "drop":
-                stats.skip(rec.get("ord"), "shim_cap", int(rec.get("count", 0)))
-    except TraceError as exc:
+                stats.skip(rec.get("ord"), "shim_cap", _field(rec, "count", int) if "count" in rec else 0)
+    except (TraceError, BadRecord) as exc:
         return stats.refuse(str(exc))
     if bad[0]:
         stats.skip(None, "torn_line", bad[0])
@@ -334,7 +362,7 @@ def from_run(run_dir: Path, sig: dict, coverage: dict[int, dict], deny: set[int]
 def _case(call: dict, run: str, sig: dict, coverage: dict[int, dict], deny: set[int], exec_exports: dict[int, bool],
           layout: ImageLayout, phases: _Phases, stats: _Stats) -> tuple[dict, int] | None:
     """(case, dump_over_image) for one call record, or None after counting why it is skipped."""
-    ordinal = int(call["ord"])
+    ordinal = _field(call, "ord", int)
     entry = sig["ordinals"].get(str(ordinal))
     reason = None
     if ordinal not in exec_exports:
@@ -347,7 +375,7 @@ def _case(call: dict, run: str, sig: dict, coverage: dict[int, dict], deny: set[
         reason = "denied"
     elif entry is None:
         reason = "no_signature"
-    elif int(call.get("depth", 0)) > 0:
+    elif "depth" in call and _field(call, "depth", int) > 0:
         reason = "reentrant"
     else:
         reason = cases_synth.callable_reason(entry)
@@ -359,9 +387,9 @@ def _case(call: dict, run: str, sig: dict, coverage: dict[int, dict], deny: set[
     if reason:
         stats.skip(ordinal, reason)
         return None
-    seq = int(call["seq"])
+    seq = _field(call, "seq", int)
     area = coverage.get(ordinal, {}).get("area") or "unknown"
-    batch = f"{area}/trace:{run}/{phases.at(int(call['t']))}"
+    batch = f"{area}/trace:{run}/{phases.at(_field(call, 't', int))}"
     return {
         "k": "case", "case": f"{batch}/{ordinal}/{seq}", "ord": ordinal, "area": area, "batch": batch,
         "prelude": False, "source": f"trace:{run}#{seq}", "args": args, "bufs": bufs,

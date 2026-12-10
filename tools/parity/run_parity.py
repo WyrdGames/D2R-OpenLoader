@@ -265,6 +265,8 @@ def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | Non
                 batch, stats = cases_trace.from_run(run_dir, sig, coverage, deny, Path(cfg["image"]["path"]))
                 private_out.write_jsonl(run_manifest.case_file(out, run, f"trace-{run_dir.name}.jsonl"), batch)
                 trace_stats[run_dir.name] = stats
+                if stats["refused"]:
+                    print(f"run_parity: note: trace {run_dir.name} refused: {stats['refused']}")
                 cases.extend(batch)
     for case in cases:
         errs = parity_schema.validate_case(case)

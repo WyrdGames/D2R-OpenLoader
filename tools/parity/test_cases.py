@@ -337,6 +337,27 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)[1]["refused"],
                          "bad_header")
 
+    def test_a_record_missing_a_field_refuses_the_run_naming_it(self):
+        def without(kind, field):
+            recs = self.records()
+            del next(r for r in recs if r["k"] == kind and r.get("seq", 1) == 1)[field]
+            return recs
+
+        for kind, field in (("call", "ret_addr"), ("call", "ord"), ("call", "seq"), ("call", "t"), ("call", "a"),
+                            ("ret", "rax"), ("clock", "unix_ns")):
+            self.write(without(kind, field))
+            cases, stats = cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)
+            self.assertEqual((cases, stats["refused"]), ([], f"bad_record: {kind}.{field}"))
+        recs = self.records()
+        recs[2]["in"]["1"]["hex"] = "zz"
+        self.write(recs)
+        self.assertEqual(cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)[1]["refused"],
+                         "bad_record: call.in")
+        self.write(self.records())
+        (self.run / "marks.jsonl").write_text('{"k":"mark","t":1}\n')
+        self.assertEqual(cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)[1]["refused"],
+                         "bad_record: mark.phase")
+
     def test_zst_matches_plain(self):
         if shutil.which("zstd") is None:
             self.skipTest("zstd is not on PATH")

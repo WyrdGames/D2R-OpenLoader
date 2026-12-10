@@ -18,7 +18,7 @@ import diffcall
 import parity_schema as ps
 import private_out
 import run_parity
-from test_cases import build_pe
+from test_cases import build_pe, call, header, invented_sig
 
 FAKE_WORKER = r'''
 import json, os, sys, time
@@ -717,6 +717,31 @@ class RunParityExitTests(WorkerFixture):
             usable = lambda run_dir, *args: ([case(f"T/{run_dir.name}", 1)], {"refused": None})
             with mock.patch("cases_trace.from_run", side_effect=usable):
                 self.assertEqual(self.run_cfg(ok, "all", "--wave", "W3", edit=recorded), run_parity.EXIT_OK)
+
+    def test_a_malformed_trace_is_recorded_and_the_others_still_run(self):
+        traces = self.root / "traces"
+        broken = call(1, 500, a=(5, 0, 0, 0))
+        del broken["ret_addr"]
+        for name, record in (("a-broken", broken), ("b-good", call(1, 500, a=(5, 0, 0, 0)))):
+            (traces / name).mkdir(parents=True)
+            (traces / name / "trace.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (header([500]), record)))
+        ok = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"]}}}
+
+        def recorded(cfg):
+            cfg["traces"] = str(traces)
+            Path(cfg["image"]["path"]).write_bytes(build_pe())
+            Path(cfg["sigtable"]).write_text(json.dumps(invented_sig()))
+            Path(cfg["coverage"]).write_text("500\tFive\tg\tplugin\ta\n")
+
+        with self.synthetic_tiers():
+            self.assertEqual(self.run_cfg(ok, "all", "--wave", "W3", edit=recorded), run_parity.EXIT_OK)
+            self.assertIn("trace a-broken refused: bad_record: call.ret_addr", self.stdout.getvalue())
+            stats = json.loads((self.out / "cases" / "trace-stats.json").read_text())
+            self.assertEqual(stats["a-broken"]["refused"], "bad_record: call.ret_addr")
+            self.assertEqual((stats["b-good"]["refused"], stats["b-good"]["cases"]), (None, 1))
+            (traces / "b-good" / "trace.jsonl").write_text("")
+            self.assertEqual(self.run_cfg(ok, "all", "--wave", "W3", edit=recorded), run_parity.EXIT_INPUT)
+            self.assertIn("a-broken: bad_record: call.ret_addr; b-good: bad_header", self.stderr.getvalue())
 
     def test_a_tampered_run_record_deletes_nothing_outside_the_run_outputs(self):
         (self.root / "precious").mkdir()
