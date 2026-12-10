@@ -121,13 +121,13 @@ bool copyIntoSuspendedThread(DWORD tid, const OlTlsHostInfo& info,
             tbi.TebBaseAddress) {
             ok = copyBlockGuarded(static_cast<uint8_t*>(tbi.TebBaseAddress), info.tlsIndex,
                                   info.templateStart, info.capacity);
-            if (!ok)
-                diagnostic = "static TLS host: faulted copying the template into thread " +
-                             std::to_string(tid);
         }
         ResumeThread(th);
     }
     CloseHandle(th);
+    // Built after ResumeThread: the suspended thread may hold the heap lock.
+    if (!ok)
+        diagnostic = "static TLS host: faulted copying the template into thread " + std::to_string(tid);
     return ok;
 }
 
