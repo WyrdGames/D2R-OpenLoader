@@ -20,7 +20,7 @@ Scope: 18 exports. Implementation target: `compat/d2rcore/world/` inside `OpenLo
 
 #### 0.1.2 Outdoor grids
 
-`game.field.level.outdoor` is the level's outdoor layout (null when the level has none). It has two cell grids. The bindings `game.field.outdoor.main_grid` and `game.field.outdoor.mark_grid` each yield a grid handle, which the export passes to the game's grid functions. The grid size in cells is `game.field.outdoor.width_cells` by `game.field.outdoor.height_cells`. Cells are addressed `(x, y)` with `0 ≤ x < width`, `0 ≤ y < height`.
+`game.field.level.outdoor` is the level's outdoor layout (null when the level has none). It has two cell grids. Both are stored inline in the layout: the export passes the address `layout + game.field.outdoor.main_grid` or `layout + game.field.outdoor.mark_grid` to the game's grid functions, and the field holds no pointer. The grid size in cells is `game.field.outdoor.width_cells` by `game.field.outdoor.height_cells`. Cells are addressed `(x, y)` with `0 ≤ x < width`, `0 ≤ y < height`.
 
 - `cell(grid, x, y)` = `game.fn.outdoor_grid_get(grid, x, y)`, a flag word.
 - `mark(grid, x, y, bits)` = `game.fn.outdoor_grid_alter(grid, x, y, bits, game.const.grid_op_or)`, which ORs `bits` into the cell.
@@ -101,6 +101,8 @@ Used by 1352 and 1353. `ctx` is passed to the game as a single byte (its low byt
 
 `Game*`, `Level*`, `Unit*`, `InstanceResult*` and `Point*` are opaque game pointers. A `Point` is the game's position pair (`x`, `y`); the export only reads `hint.x` and `hint.y` and copies whole points. `bool` is a one-byte 0/1 result in `AL`.
 
+No export reads or writes through an unbound field. Start-up requires the fields of 1155, 1156 and 1158 to 1161, except `game.field.game.superunique_spawned` (§3), which is checked at run time only. Should a field these exports need still be unbound at run time, the export returns without effect (1155 returns 0) and logs one error per export and binding.
+
 **Purpose of the group.** D2RLoader widens level ids from 8 to 16 bits (65,536 level ids). That covers the act lookup, the per-level monster-region array, and the portal and warp destinations carried on objects and in two portal messages. The group also replaces the outdoor-level placement passes so that they work on outdoor layouts of any size, with bounds checks that stop the process cleanly. It adds four hooks that let the Reload feature restore a level after a data-table reload. Finally, it gives shared-stash tab bodies no client instance, finds a nearby free spot for ground drops whose spot is blocked, and gates one debug toggle.
 
 ## 2. Levels and acts
@@ -124,7 +126,7 @@ No side effects.
 1. Allocate a zero-filled array of 65,536 pointer-sized entries, one per 16-bit level id, from the core's C runtime heap (`operator new`/`malloc` family). If the allocation fails, the process terminates.
 2. Store its address in `game.field.game.monster_regions`.
 3. `game.fn.build_monster_regions(game)`: the game fills the per-level region entries and consumes its own seed draws.
-4. `n = game.field.data_tables.superunique_count` of `game.fn.get_data_tables(game.field.game.game_version)`. If `n > 0`, clear the first `n` bits of the game's superunique-spawned bitset, rounded up to whole bytes (that is, zero `ceil(n / 8)` bytes from its start). The bitset is stored inline in the game object: it starts at `game + game.field.game.superunique_spawned`, and the field holds no pointer. The host guarantees the bitset can hold `n` bits. If the field is unbound, leave the game object untouched and log one error through `core.log.error` per registration (once, even when several game-server threads create games at the same time). The released launch-session addendum sums 1156 up as clearing "one bit per level". The game's own superunique spawn code indexes this bitset by superunique id: it looks up the SuperUniques record for the id, tests that bit, and sets it after the spawn. So the clear covers the SuperUniques row count, and the addendum's one-line summary does not match.
+4. `n = game.field.data_tables.superunique_count` of `game.fn.get_data_tables(game.field.game.game_version)` (one byte). If `n > 0`, clear the first `n` bits of the game's superunique-spawned bitset, rounded up to whole bytes (that is, zero `ceil(n / 8)` bytes from its start). The bitset is stored inline in the game object: it starts at `game + game.field.game.superunique_spawned`, and the field holds no pointer. The host guarantees the bitset can hold `n` bits. If the field is unbound, leave the game object untouched and log one error through `core.log.error` per registration (once, even when several game-server threads create games at the same time). The released launch-session addendum sums 1156 up as clearing "one bit per level". The game's own superunique spawn code indexes this bitset by superunique id: it looks up the SuperUniques record for the id, tests that bit, and sets it after the spawn. So the clear covers the SuperUniques row count, and the addendum's one-line summary does not match.
 5. `core.reload.on_game_created(game)`.
 
 ### 3.2 `FreeMonsterRegions` (1157)
@@ -174,6 +176,8 @@ Neither hook may throw. Both serialize on the provider's own lock.
 
 All five exports act on a level whose outdoor layout the game is building. They change only the level seed (§0.1.1) and the two outdoor grids (§0.1.2), and they place presets through the game.
 
+Start-up requires every layout field and constant these exports read: `game.field.level.{outdoor,seed,size_x,size_y,id,generator}`, `game.field.level_links.target`, `game.field.outdoor.{width_cells,height_cells,main_grid,mark_grid}` and the constants of §9. Should one still be unbound at run time, 1350 only forwards to the original, 1351 and 1354 return without effect, 1352 and 1353 return 0, and one error naming the binding is logged per registration.
+
 ### 5.1 `GenerateOutdoorLevel` (1350)
 
 `void GenerateOutdoorLevel(void* a1, Level* level)`. This is a bounds guard in front of the game's outdoor generator.
@@ -187,14 +191,14 @@ All five exports act on a level whose outdoor layout the game is building. They 
 
 ### 5.2 `PlaceOutdoorShrines` (1351)
 
-`void PlaceOutdoorShrines(Level* level, int32_t count)`. Marks up to `count` free interior cells as shrine spots, rotating through the four shrine marks `game.const.mark_shrine[0..3]`.
+`void PlaceOutdoorShrines(Level* level, int32_t count)`. Marks up to `count` free interior cells as shrine spots, rotating through the four shrine marks `game.const.mark_shrine_0..3`.
 
 1. `dims = OutdoorDims(level)`.
 2. `k = draw(level) AND 3`. This draw happens even when `C = 0`.
 3. If `C = 0`: return.
 4. `list = ShuffledInterior(level, dims)`. `remaining = count`.
 5. For every `(x, y)` in list order, read `f = cell(main_grid, x, y)` (every listed cell is read, even after `remaining` reaches 0). If `remaining > 0` and the cell is free (`f AND grid_blocked_mask = 0`):
-   - `mark(mark_grid, x, y, game.const.mark_shrine[k])`,
+   - `mark(mark_grid, x, y, game.const.mark_shrine_k)`,
    - `mark(main_grid, x, y, game.const.grid_shrine_taken)`,
    - `k = (k + 1) AND 3`, then `remaining = remaining − 1`.
 6. Release the list.
@@ -225,7 +229,7 @@ All five exports act on a level whose outdoor layout the game is building. They 
 1. `dims = OutdoorDims(level)`.
 2. **Linked-exit placement.** This step applies only when `game.field.level.id` equals `game.const.level_special_waypoint`.
    1. `gen = game.field.level.generator`. If it is null: `OutdoorFatal("the special waypoint has no level generator", 0)`.
-   2. `links = game.fn.get_level_links(ctx, gen, game.const.level_special_waypoint)`, the level's exit links. If it is null: `OutdoorFatal("the special waypoint has no visibility data", 0)`. `target(e)` is `game.field.level_links.target[e]`, the level id that exit `e` leads to, for `e = 0 … game.const.exit_link_count − 1`.
+   2. `links = game.fn.get_level_links(ctx, gen, game.const.level_special_waypoint)`, the level's exit links. If it is null: `OutdoorFatal("the special waypoint has no visibility data", 0)`. `target(e)` is entry `e` of the id array at `game.field.level_links.target`, the level id that exit `e` leads to, for `e = 0 … game.const.exit_link_count − 1`.
    3. `e` = the first exit index whose `target(e)` equals `game.const.level_special_waypoint_link`. `bit = 1 << (game.const.mark_exit_link_base + e)` when one exists, else `bit = game.const.mark_exit_link_default`.
    4. Scan `y = 0 … H−1` (outer) and `x = 0 … W−1` (inner). Take the first cell where `cell(mark_grid, x, y) AND bit` and `cell(main_grid, x, y) AND game.const.grid_waypoint_ground` are both non-zero. Clamp it into the interior:
       - `x1 = x + 1` if `x = 0`, else `x`; then `x2 = x1 − 1` if `x1 = W − 1`, else `x1`.
@@ -288,10 +292,10 @@ Let `data = game.field.unit.data`. Store bits 0–7 of `value` in `game.field.ob
 
 1. `portal = game.fn.server_find_unit(game, game.const.unit_kind_object, portalId)`. If it is null, return without sending.
 2. `ownerId = game.fn.portal_owner_id(portal)`, then `owner = game.fn.server_find_unit(game, game.const.unit_kind_player, ownerId)`. If it is null, return without sending.
-3. `name = game.field.player_data.name` of `game.fn.get_player_data(owner)`, a NUL-terminated string.
+3. `name` is the NUL-terminated string stored inline at `game.field.player_data.name` in `game.fn.get_player_data(owner)`; the field is the characters themselves, not a pointer.
 4. Build the 81-byte message of 6.1, zero-filled first:
    - the owner id is `game.field.unit.id` of `owner`;
-   - the name is the first `min(strlen(name), 60)` bytes of `name`;
+   - the name is the bytes of `name` before its NUL, at most 60; nothing past the 60th byte is read;
    - `portalId`, `twinId`, `destLevel`, `twinX` and `twinY` go in their fields;
    - the portal flag: if `game.fn.unit_has_state(owner, game.const.state_portal_flag)` is non-zero and `list = game.fn.get_state_stat_list(owner, game.const.state_portal_flag)` is non-null, the flag is the low byte of `game.fn.get_stat_in_list(game.field.game.game_version, list, game.const.stat_portal_flag, 0)`. Otherwise it is 0.
 5. `game.fn.send_to_client(client, message, 81)`.
@@ -360,7 +364,7 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.fn.get_data_tables(gameVersion)`, `game.field.data_tables.superunique_count` | function, field | data tables; SuperUniques row count |
 | `game.field.game.monster_regions` | field | the per-level monster-region array |
 | `game.field.game.superunique_spawned` | field | start of the superunique "already spawned" bitset, stored inline in the game object |
-| `game.field.game.game_version` | field | game-version selector (data bank) |
+| `game.field.game.game_version` | field | game-version selector byte (data bank) |
 | `game.fn.build_monster_regions(game)`, `game.fn.free_monster_regions(a1, regions)` | functions | the game's per-level region build and release |
 | `game.field.drlg_room.level`, `game.field.level.id` | fields | the room's level; the level id (used by `core.reload` providers and by 5.5) |
 | `game.field.level.seed` | field | the level seed state |
@@ -368,16 +372,16 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.field.level.outdoor`, `game.field.level.size_x`, `game.field.level.size_y`, `game.field.level.generator` | fields | outdoor layout; level size; the level's generator object |
 | `game.const.outdoor_min_level_size`, `game.const.outdoor_cell_shift` | constants | level size a valid outdoor level must exceed; shift from level size to grid cells |
 | `game.field.outdoor.width_cells`, `game.field.outdoor.height_cells` | fields | outdoor grid size in cells |
-| `game.field.outdoor.main_grid`, `game.field.outdoor.mark_grid` | fields | each yields a grid handle for the grid functions |
+| `game.field.outdoor.main_grid`, `game.field.outdoor.mark_grid` | fields | offset of each inline grid in the outdoor layout |
 | `game.fn.outdoor_grid_get(grid, x, y)`, `game.fn.outdoor_grid_alter(grid, x, y, bits, op)`, `game.const.grid_op_or` | functions, constant | cell read; cell update; the OR operation code |
 | `game.const.grid_blocked_mask` | constant | main-grid bits that make a cell not free |
 | `game.const.grid_preset_anchor` | constant | main-grid preset anchor bit |
-| `game.const.grid_shrine_taken`, `game.const.mark_shrine[0..3]` | constants | main-grid shrine bit; the four mark-grid shrine bits |
+| `game.const.grid_shrine_taken`, `game.const.mark_shrine_0..3` | constants | main-grid shrine bit; the four mark-grid shrine bits |
 | `game.const.grid_waypoint_ground`, `game.const.grid_waypoint_taken` | constants | main-grid waypoint ground and taken bits |
 | `game.const.mark_waypoint`, `game.const.mark_waypoint_linked` | constants | mark-grid waypoint bits (random and linked placement) |
 | `game.const.mark_exit_link_base`, `game.const.mark_exit_link_default` | constants | bit index of exit 0's mark-grid exit bit; the mark bit used when no exit matches |
 | `game.const.level_special_waypoint`, `game.const.level_special_waypoint_link` | constants | level that places its waypoint by an exit link; the linked level id searched for |
-| `game.fn.get_level_links(ctx, generator, levelId)`, `game.field.level_links.target[e]`, `game.const.exit_link_count` | function, field, constant | the level's exit links, or null; the level id exit `e` leads to; number of exits |
+| `game.fn.get_level_links(ctx, generator, levelId)`, `game.field.level_links.target`, `game.const.exit_link_count` | function, field, constant | the level's exit links, or null; the level id exit `e` leads to; number of exits |
 | `game.fn.get_level_preset_record(ctx, presetId)` | function | preset record lookup (result unused) |
 | `game.fn.outdoor_test_preset(ctx, level, x, y, presetId, a, b)`, `game.fn.outdoor_place_preset(ctx, level, x, y, presetId, a4, flag)`, `game.const.preset_anywhere_flags` | functions, constant | can the preset go here; place it; the test flags of the anywhere fallback in 5.3 |
 | `game.fn.server_find_unit(game, kind, id)`, `game.fn.client_find_unit(id, kind)` | functions | unit lookup on server and client |
@@ -385,7 +389,7 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.field.unit.id`, `game.field.unit.data`, `game.field.unit.instance_key` | fields | unit id; unit data; client instance key (shared with group 07) |
 | `game.field.unit.warp_dest_level`, `.warp_target_x`, `.warp_target_y`, `game.field.unit.portal_flag` | fields | a portal unit's warp destination level, twin position and flag |
 | `game.field.object_data.interact_type`, `.interact_type_high`, `.portal_state`, `game.const.portal_state_mask` | fields, constant | lower and upper halves of the 16-bit interact value; portal state bits; the state bits a set-warp message may set |
-| `game.fn.portal_owner_id(portal)`, `game.fn.get_player_data(unit)`, `game.field.player_data.name` | functions, field | portal owner; character name (C string) |
+| `game.fn.portal_owner_id(portal)`, `game.fn.get_player_data(unit)`, `game.field.player_data.name` | functions, field | portal owner; character name (inline C string) |
 | `game.fn.unit_has_state(unit, state)`, `game.fn.get_state_stat_list(unit, state)`, `game.fn.get_stat_in_list(gameVersion, list, stat, layer)` | functions | state test; state stat list; stat value in a list |
 | `game.const.state_portal_flag`, `game.const.stat_portal_flag` | constants | state and stat that supply the portal flag |
 | `game.const.state_shared_stash` | constant | the shared-stash state of tab bodies, which get no client instance (shared with group 07 and the stash group) |
@@ -426,8 +430,8 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. All c
 | V-1350-2 | `GenerateOutdoorLevel` | size_x 7 | fatal: `Outdoor map generation stopped because the outdoor dimensions are too small to contain the map border (detail=0).`; process stops; original not called |
 | V-1350-3 | `GenerateOutdoorLevel` | outdoor null | fatal text ends `the outdoor layout is null (detail=0).` |
 | V-1350-4 | `GenerateOutdoorLevel` | size_x 2^31−1, size_y 2^31−1 | fatal `the game grid allocation would overflow`, detail = (2^29−1)^2 = 288230375077969921 |
-| V-1351-1 | `PlaceOutdoorShrines` | count 2; all cells free | first draw 3 → k = 3; (1,1): mark `mark_shrine[3]` and main `grid_shrine_taken`; (2,1): `mark_shrine[0]` and `grid_shrine_taken`; no others; seed low word 19683 after 9 draws |
-| V-1351-2 | `PlaceOutdoorShrines` | count 2; main (1,1) has a `grid_blocked_mask` bit | shrines at (2,1) with `mark_shrine[3]` and at (1,2) with `mark_shrine[0]` |
+| V-1351-1 | `PlaceOutdoorShrines` | count 2; all cells free | first draw 3 → k = 3; (1,1): mark `mark_shrine_3` and main `grid_shrine_taken`; (2,1): `mark_shrine_0` and `grid_shrine_taken`; no others; seed low word 19683 after 9 draws |
+| V-1351-2 | `PlaceOutdoorShrines` | count 2; main (1,1) has a `grid_blocked_mask` bit | shrines at (2,1) with `mark_shrine_3` and at (1,2) with `mark_shrine_0` |
 | V-1351-3 | `PlaceOutdoorShrines` | grid 2×5 (C = 0) | one draw; no grid writes |
 | V-1351-4 | `PlaceOutdoorShrines` | count 0 | no grid writes; 9 draws; every interior cell read once |
 | V-1351-5 | `PlaceOutdoorShrines` | width_cells 1 | fatal `the outdoor dimensions are too small to contain the map border` |
@@ -452,6 +456,7 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. All c
 | V-1160-2 | `SendLinkTownPortal16` | owner name of 70 characters | bytes 5–64 hold the first 60 characters; byte 65 = 0 |
 | V-1160-3 | `SendLinkTownPortal16` | owner in `state_portal_flag`; list stat `stat_portal_flag` = 513 | flag byte 1 |
 | V-1160-4 | `SendLinkTownPortal16` | portal missing; or owner missing | nothing sent |
+| V-1160-5 | `SendLinkTownPortal16` | 60 name bytes without a NUL, followed by unreadable memory | bytes 5–64 hold them; byte 65 = 0; no fault |
 | V-1161-1 | `HandleLinkTownPortal16` | the V-1160-1 message; portal 41 and twin 42 exist | 41: owner name "Abc", target (10, 20), level 300, flag 0; 42: name and flag only; then `client_link_portal_owner(9, 41, 42)` |
 | V-1161-2 | `HandleLinkTownPortal16` | twin field 4294967295 | portal 41 updated; no twin lookup; no link call |
 | V-1161-3 | `HandleLinkTownPortal16` | neither unit found, twin 42 | no writes; `client_link_portal_owner(9, 41, 42)` still called |

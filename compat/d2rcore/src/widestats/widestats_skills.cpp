@@ -13,85 +13,51 @@
 
 using namespace ws;
 
-/* 1285 */ static int32_t ReadWideSkillLevel(void* u, void* sk, int32_t withBonus) {
-    if (!sk) return 0;
-    int32_t lvl = fld<int32_t>(sk, g_ws.f_skill_baseLevel);
-    if (withBonus && fld<int32_t>(sk, g_ws.f_skill_quantity) == -1) {
-        if (!u) return 0;
-        uint8_t dc = unit_dataCtx(u);
-        int32_t skillId = g_ws.fn_SkillId(sk);
-        void* row = g_ws.fn_SkillRow(dc, skillId);
-        if (!row || skillId < 0) return 0;
-        void* list = unit_statList(u);
-        if (!list) return std::max(0, std::min(lvl, g_ws.fn_MaxSkillLevel(dc, 0)));
-
-        int32_t bonus = 0;
-        if (g_ws.fn_UnitHasState(u, 134)) bonus += 2;
-        bonus += eff_read(list, 127, 0);
-
-        int32_t charClass = fld<int32_t>(row, g_ws.f_skillrow_charClass);
-        int32_t uClass = unit_classId(u);
-        if (uClass < g_ws.c_PlayerClassCount &&
-            unit_type(u) == g_ws.c_UnitTypePlayer &&
-            uClass == charClass) {
-            bonus += eff_read(list, 83, static_cast<uint32_t>(uClass));
-            int32_t tab = cfld<int32_t>(row, g_ws.f_skillrow_tab);
-            if (tab != 0)
-                bonus += eff_read(list, 188, static_cast<uint32_t>(uClass * 8 + tab - 1));
-            bonus += eff_read(list, 97, static_cast<uint32_t>(skillId));
-        } else {
-            int32_t v97 = eff_read(list, 97, static_cast<uint32_t>(skillId));
-            if (unit_type(u) != g_ws.c_UnitTypePlayer && v97 > 3) v97 = 3;
-            bonus += v97;
-        }
-
-        if (cfld<int32_t>(row, g_ws.f_skillrow_elemental))
-            bonus += eff_read(list, 126, 0);
-        bonus += eff_read(list, 107, static_cast<uint32_t>(skillId));
-
-        lvl += bonus;
-    }
-    if (!u) return std::max(0, lvl);
-    uint8_t dc = unit_dataCtx(u);
-    int32_t cap = g_ws.fn_MaxSkillLevel(dc, 0);
-    return std::clamp(lvl, 0, cap);
-}
-
-/* 1286 */ static int32_t ReadWideSkillBonusLevel(void* u, void* sk, int32_t ownOnly) {
+/* 1286 */ static int32_t ReadWideSkillBonusLevel(void* u, void* sk, bool storedOnly) {
     if (!u || !sk) return 0;
-    int32_t skillId = g_ws.fn_SkillId(sk);
-    uint8_t dc = unit_dataCtx(u);
-    void* row = g_ws.fn_SkillRow(dc, skillId);
-    if (!row || skillId < 0) return 0;
-    if (ownOnly) return fld<int32_t>(sk, g_ws.f_skill_baseLevel);
+    const void* row = fld<void*>(sk, g_ws.f_skill_row);
+    if (!row) return 0;
+    const int32_t skillId = g_ws.fn_SkillId(sk);
+    const uint8_t dc = unit_dataCtx(u);
+    if (skillId < 0 || !g_ws.fn_SkillRow(dc, skillId)) return 0;
+    int32_t bonus = fld<int32_t>(sk, g_ws.f_skill_bonusLevel);
+    if (storedOnly) return bonus;
 
     void* list = unit_statList(u);
-    if (!list) return 0;
-    int32_t bonus = 0;
     if (g_ws.fn_UnitHasState(u, 134)) bonus += 2;
     bonus += eff_read(list, 127, 0);
 
-    int32_t charClass = fld<int32_t>(row, g_ws.f_skillrow_charClass);
-    int32_t uClass = unit_classId(u);
-    if (uClass < g_ws.c_PlayerClassCount &&
-        (unit_type(u) == g_ws.c_UnitTypePlayer) &&
-        uClass == charClass) {
+    const bool classMonster = unit_type(u) == g_ws.c_UnitTypeMonster &&
+        (fld<uint32_t>(u, g_ws.f_unit_flags) & g_ws.c_UnitFlagPlayerClassMonster) != 0;
+    const int32_t uClass = classMonster ? g_ws.fn_UnitPlayerClass(u) : unit_classId(u);
+    const bool hasPlayerClass = uClass < g_ws.c_PlayerClassCount &&
+        (classMonster || unit_type(u) == g_ws.c_UnitTypePlayer);
+    const bool ownClass = hasPlayerClass && uClass == skillrow_charClass(row);
+
+    if (ownClass) {
         bonus += eff_read(list, 83, static_cast<uint32_t>(uClass));
-        int32_t tab = cfld<int32_t>(row, g_ws.f_skillrow_tab);
+        const void* desc = g_ws.fn_SkillDescRow(dc, skillId);
+        const int32_t tab = desc ? cfld<int8_t>(desc, g_ws.f_skilldescrow_tab) : 0;
         if (tab != 0)
             bonus += eff_read(list, 188, static_cast<uint32_t>(uClass * 8 + tab - 1));
-        bonus += eff_read(list, 97, static_cast<uint32_t>(skillId));
-    } else {
-        int32_t v97 = eff_read(list, 97, static_cast<uint32_t>(skillId));
-        if (unit_type(u) != g_ws.c_UnitTypePlayer && v97 > 3) v97 = 3;
-        bonus += v97;
     }
+    int32_t oskill = eff_read(list, 97, static_cast<uint32_t>(skillId));
+    if (ownClass || (!hasPlayerClass && fld<int32_t>(sk, g_ws.f_skill_baseLevel) > 0))
+        oskill = std::min(oskill, 3);
+    bonus += oskill;
 
-    if (cfld<int32_t>(row, g_ws.f_skillrow_elemental))
-        bonus += eff_read(list, 126, 0);
-    bonus += eff_read(list, 107, static_cast<uint32_t>(skillId));
+    const uint8_t element = cfld<uint8_t>(row, g_ws.f_skillrow_elemental);
+    if (element) bonus += eff_read(list, 126, element);
+    return bonus + eff_read(list, 107, static_cast<uint32_t>(skillId));
+}
 
-    return bonus;
+/* 1285 */ static int32_t ReadWideSkillLevel(void* u, void* sk, int32_t withBonus,
+                                            bool storedBonusOnly) {
+    if (!u || !sk) return 0;
+    int32_t lvl = fld<int32_t>(sk, g_ws.f_skill_baseLevel);
+    if (withBonus && g_ws.fn_SkillOwnerItemId(sk) == -1)
+        lvl += ReadWideSkillBonusLevel(u, sk, storedBonusOnly);
+    return std::min(std::max(lvl, 0), g_ws.fn_MaxSkillLevel(unit_dataCtx(u), 0));
 }
 
 /* 1287 */ static int32_t SetWideSkillCooldown(void* u, int32_t expiryFrame,
@@ -426,7 +392,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
                 if (!srow) continue;
                 int32_t r = g_ws.fn_SkillReqLevel(dc, srow);
                 if (st == 97) {
-                    int32_t cls = cfld<int32_t>(srow, g_ws.f_skillrow_charClass);
+                    int32_t cls = skillrow_charClass(srow);
                     bool own = player && cls < g_ws.c_PlayerClassCount &&
                                cls == unit_classId(player);
                     if (!own) r += 6;

@@ -10,6 +10,10 @@
 #include <openloader/core/runtime.h>
 #include <openloader/core/services.h>
 #include <openloader/core/settings.h>
+#include <openloader/core/ui_thread.h>
+
+#include <openloader/host/backend/ui.h>
+#include <openloader/host/backend/ui_ext.h>
 
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/hooks.h>
@@ -23,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,6 +37,8 @@ class OlSession;
 }
 
 namespace openloader::core {
+
+class OpenServices;
 
 // Implements the direct patch and inline-hook slots of the plugin API. The
 // core resolves the calling runtime and holds an owner use (states 0 and 2)
@@ -154,7 +161,8 @@ struct LoadedPlugin {
 
 // Orders owners for unload: input in reverse load order; repeatedly take the
 // first remaining owner whose consumers are already taken or not in the list.
-// When none qualifies the rest is appended unchanged.
+// When none qualifies, a cycle that nothing outside it consumes is broken at
+// its first owner.
 [[nodiscard]] std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&                      reverseLoadOrder,
                                                          const std::vector<std::pair<OwnerKey, OwnerKey>>& edges);
 
@@ -175,6 +183,12 @@ public:
 	[[nodiscard]] const CoreOptions& Options() const noexcept { return options_; }
 	// The Open API v1 session: the ol_core_api table Open API plugins receive at load.
 	[[nodiscard]] api::OlSession& OpenApi() noexcept { return *openApi_; }
+
+	// Serves OL_SERVICE_UI over the host's UI backend (null withdraws it); its calls must come
+	// from ui.id. Until a backend is bound, queryService answers OL_ERR_UNSUPPORTED for it.
+	void BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui);
+	// Serves OL_SERVICE_UI_EXT over the host's UI-ext backend, on the same thread rule; returns the bind result.
+	ol_result BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.
@@ -199,9 +213,10 @@ public:
 	                                      const void** service) noexcept;
 
 	// UnloadLoadedPlugins. Takes all loaded records, orders them
-	// (reverse load order, then service dependencies) and per owner runs
+	// (reverse load order, then service dependencies and live leases) and per owner runs
 	// drain, inline-hook removal, the unload export, finalize. Modules stay
-	// mapped unless freeLibrary is set.
+	// mapped unless freeLibrary is set. A plugin still leased from keeps its
+	// record and registrations until the Core is destroyed.
 	void UnloadLoadedPlugins(bool freeLibrary = false);
 
 	// Runtime fault handler. Outside gameplay a published owner is quiesced and the plugin is marked failed,
@@ -264,6 +279,10 @@ private:
 	bool InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Runs the unload export of either kind; for an Open API plugin then removes what it left registered.
 	void InvokeUnload(PluginRuntime& runtime);
+	// Stops every way into an Open API plugin. False when another plugin still leases from it: its module then stays.
+	[[nodiscard]] bool QuiesceOpenPlugin(PluginRuntime& runtime);
+	// Removes what an Open API plugin left registered in the session and in the served services.
+	void RemoveOpenPlugin(ol_plugin self);
 	// True, with the failure text set, when the plugin faulted while its load export ran.
 	static bool FaultedDuringLoad(const PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
@@ -281,7 +300,12 @@ private:
 	void DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
 	                          std::string_view what) noexcept;
 	void HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) noexcept;
+	// A lease-retained plugin keeps its id and module path until the session ends.
+	[[nodiscard]] bool HeldFromEarlierLoad(const PluginCandidate& candidate) const;
+	// Keeps the record of a lease-retained plugin; SweepRetainedPlugins drops it.
 	void ForgetRuntime(const D2RL::PluginContext* context);
+	// Session end: removes what the lease-retained plugins registered, and their records.
+	void SweepRetainedPlugins();
 	void Report(LoadReport& report, LoadEvent event);
 
 	CoreOptions     options_;
@@ -289,6 +313,7 @@ private:
 	OwnerRegistry   owners_;
 	ServiceRegistry services_;
 	std::unique_ptr<api::OlSession> openApi_;
+	std::unique_ptr<OpenServices>   openServices_;
 
 	mutable std::mutex                                                               mutex_;
 	std::unordered_map<const D2RL::PluginContext*, std::shared_ptr<PluginRuntime>> runtimes_;

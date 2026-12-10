@@ -1,5 +1,6 @@
 #include <openloader/core/host_session.h>
 
+#include <openloader/api/ol_dispatch.h>
 #include <openloader/runtime/runtime_services.h>
 #include <openloader/runtime/seam_sinks.h>
 
@@ -177,6 +178,10 @@ int32_t HostSession::loadAll() noexcept {
 	} catch (...) {
 		return OL_ERR_INTERNAL;
 	}
+}
+
+void HostSession::attachEnded() noexcept {
+	core_->OpenApi().SetPhase(OL_PHASE_RUNNING);
 }
 
 void HostSession::unloadAll() noexcept {

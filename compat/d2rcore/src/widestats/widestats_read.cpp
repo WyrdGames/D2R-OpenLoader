@@ -133,8 +133,8 @@ using namespace ws;
 }
 
 /* 1281 */ int32_t ReadWideEffectiveStatZero(uint8_t dataCtx, void* list,
-                                            uint32_t statId, uint32_t l) {
-    return read_with_fmin(list, statId, l, dataCtx, true);
+                                            uint32_t statId) {
+    return read_with_fmin(list, statId, 0, dataCtx, true);
 }
 
 /* 1282 */ int32_t ReadWideEffectiveStat(uint8_t dataCtx, void* list,

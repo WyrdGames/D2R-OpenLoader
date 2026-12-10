@@ -117,7 +117,17 @@ struct FakeClient {
 struct FakeUnit {
     int16_t kind;
     int32_t id;
-    char    name[32];
+    void   *data;
+};
+
+/* The player's name sits inline at the start of the player data, exactly UNIT_NAME_MAX bytes with no guaranteed terminator. */
+struct FakePlayerData {
+    char name[UNIT_NAME_MAX];
+};
+
+struct FakeSpan {
+    const uint8_t *begin;
+    const uint8_t *end;
 };
 
 struct FakeGame {
@@ -290,6 +300,8 @@ struct Mock {
     std::vector<std::vector<uint8_t>> broadcasts;
     std::vector<std::pair<void *, std::vector<uint8_t>>> client_sends;
     std::vector<std::pair<int32_t, std::vector<uint8_t>>> raw_sends;
+    std::vector<const void *> raw_send_servers;
+    std::vector<int32_t> player_unit_flags;
     int  leave_request_count = 0;
     int64_t end_screen_shown = -1;
     int  debug_command_count = 0;
@@ -400,10 +412,9 @@ static void mock_log_reader_stop(void *) {
 
 /* Game function mocks */
 static void *mock_server_instance() { return (void *)0xBEEF; }
-static void mock_server_send_raw(void *, int32_t id, const uint8_t *d) {
-    size_t sz = 4;
-    if (d[0] == OPCODE_SERVER_ERROR) sz = sizeof(FakeServerError);
-    g_mock.raw_sends.push_back({id, {d, d + sz}});
+static void mock_server_send_raw(void *server, int32_t id, const FakeSpan *span) {
+    g_mock.raw_send_servers.push_back(server);
+    g_mock.raw_sends.push_back({id, {span->begin, span->end}});
 }
 static void mock_server_broadcast(void *, const uint8_t *d) {
     g_mock.broadcasts.emplace_back(d, d + sizeof(FakeServerChat));
@@ -448,7 +459,8 @@ static int32_t mock_client_id(void *c) {
     return static_cast<FakeClient *>(c)->unit_id;
 }
 
-static void *mock_client_player_unit(void *c) {
+static void *mock_client_player_unit(void *c, int32_t flag) {
+    g_mock.player_unit_flags.push_back(flag);
     return static_cast<FakeClient *>(c)->player_unit;
 }
 
@@ -556,6 +568,10 @@ static uint32_t mock_orig_add(void *, void *, void *) {
     return static_cast<uint32_t>(g_mock.orig_return);
 }
 static void mock_orig_void_v(void *) { ++g_mock.orig_call_count; }
+static bool mock_orig_bool_v(void *) {
+    ++g_mock.orig_call_count;
+    return g_mock.orig_return != 0;
+}
 static void mock_orig_void_vb(void *, uint8_t) { ++g_mock.orig_call_count; }
 static int64_t mock_orig_i64_vp(void *, uint16_t) {
     ++g_mock.orig_call_count;
@@ -633,7 +649,7 @@ static void setup_bindings(ol::cr::Bindings &b) {
     b.set_fn("game.fn.orig_RemoveClientFromGame",
              reinterpret_cast<void(*)(void)>(&mock_orig_void_v4));
     b.set_fn("game.fn.orig_ResetPacketStreamParser",
-             reinterpret_cast<void(*)(void)>(&mock_orig_void_v));
+             reinterpret_cast<void(*)(void)>(&mock_orig_bool_v));
 
     /* Game functions */
     b.set_fn("game.fn.server_instance",
@@ -814,8 +830,10 @@ static void setup_bindings(ol::cr::Bindings &b) {
                 offsetof(FakeUnit, kind));
     b.set_field("game.field.unit.id",
                 offsetof(FakeUnit, id));
-    b.set_field("game.field.unit.name",
-                offsetof(FakeUnit, name));
+    b.set_field("game.field.unit.data",
+                offsetof(FakeUnit, data));
+    b.set_field("game.field.player_data.name",
+                offsetof(FakePlayerData, name));
     b.set_field("game.field.chat_data.dirty",
                 offsetof(FakeChatData, dirty));
     b.set_field("game.field.chat_text.length",
@@ -1564,8 +1582,13 @@ static void V_1021_1() {
     CR_CHECK_EQ(r, int64_t{1});
     CR_CHECK_EQ(g_mock.orig_call_count, 0);
     CR_CHECK_EQ(g_mock.raw_sends.size(), size_t{1});
-    if (!g_mock.raw_sends.empty())
+    if (!g_mock.raw_sends.empty()) {
         CR_CHECK_EQ(g_mock.raw_sends[0].first, 4);
+        /* The game takes a begin/end span, not a bare packet pointer. */
+        CR_CHECK_EQ(g_mock.raw_sends[0].second.size(), size_t{4});
+        CR_CHECK_EQ(g_mock.raw_sends[0].second[0], OPCODE_SERVER_GAME_EXIT);
+        CR_CHECK(g_mock.raw_send_servers[0] == reinterpret_cast<void *>(0xBEEF));
+    }
 }
 
 static void V_1021_2() {
@@ -1647,7 +1670,8 @@ static void V_1024_1() {
 
 static void V_1030_1() {
     reset();
-    FakeUnit pu{}; std::strcpy(pu.name, "Eve");
+    FakePlayerData pd{}; std::strcpy(pd.name, "Eve");
+    FakeUnit pu{}; pu.data = &pd;
     FakeClient cli{}; cli.unit_id = 1; cli.player_unit = &pu;
     std::strcpy(cli.name, "Eve");
     FakeClient other{}; other.unit_id = 2; other.player_unit = nullptr;
@@ -1735,6 +1759,19 @@ static void V_1030_5() {
         uint32_t(void*, void*, void*)>(1030);
     uint32_t r = fn(&cli, &game, nullptr);
     CR_CHECK_EQ(r, uint32_t(61956));
+    /* The error packet reaches server_send_raw as a span of exactly the packet size. */
+    CR_CHECK_EQ(g_mock.raw_sends.size(), size_t{1});
+    if (!g_mock.raw_sends.empty()) {
+        const auto &sent = g_mock.raw_sends[0];
+        CR_CHECK_EQ(sent.first, 1);
+        CR_CHECK_EQ(sent.second.size(), sizeof(FakeServerError));
+        if (sent.second.size() == sizeof(FakeServerError)) {
+            FakeServerError pkt;
+            std::memcpy(&pkt, sent.second.data(), sizeof pkt);
+            CR_CHECK_EQ(pkt.opcode, OPCODE_SERVER_ERROR);
+            CR_CHECK_EQ(pkt.error, int64_t{61956});
+        }
+    }
 }
 
 static void V_1030_6() {
@@ -1774,6 +1811,80 @@ static void V_1030_7() {
     CR_CHECK_EQ(r, uint32_t{17});
     CR_CHECK(!g_mock.raw_sends.empty());
     CR_CHECK(!g_mock.tcpenv_forget_ids.empty());
+}
+
+/* The name is read through unit.data, bounded by unit_name_max, and client_player_unit gets an explicit 0 flag. */
+static void V_1030_8() {
+    reset();
+    FakePlayerData own_pd{}; std::strcpy(own_pd.name, "Eve");
+    FakePlayerData other_pd{}; std::strcpy(other_pd.name, "EVE");
+    FakeUnit own_u{}; own_u.data = &own_pd;
+    FakeUnit other_u{}; other_u.data = &other_pd;
+    FakeClient cli{}; cli.unit_id = 1; cli.player_unit = &own_u; std::strcpy(cli.name, "a");
+    FakeClient other{}; other.unit_id = 2; other.player_unit = &other_u; std::strcpy(other.name, "b");
+    cli.next = &other;
+    FakeGame game{}; game.first_client = &cli;
+    game.content_tier = CT_EXPANSION;
+    game.level_base = -1;
+    game.level_spread = static_cast<int32_t>(LEVEL_SPREAD_NONE);
+    cli.game = &game; other.game = &game;
+    g_mock.admit_result = true;
+
+    auto fn = g_exports.find_by_ordinal<uint32_t(void*, void*, void*)>(1030);
+    CR_CHECK_EQ(fn(&cli, &game, nullptr), uint32_t(61953));
+    CR_CHECK_EQ(g_mock.orig_call_count, 0);
+    CR_CHECK_EQ(g_mock.player_unit_flags.size(), size_t{2});
+    for (int32_t f : g_mock.player_unit_flags) CR_CHECK_EQ(f, int32_t{0});
+
+    /* A different name in the player data admits the player. */
+    reset();
+    std::strcpy(other_pd.name, "Zed");
+    g_mock.admit_result = true;
+    CR_CHECK_EQ(fn(&cli, &game, nullptr), uint32_t(0));
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);
+}
+
+static void V_1030_9() {
+    reset();
+    /* No terminator within unit_name_max: the read must stop at the bound, not run on. */
+    auto *own_pd = new FakePlayerData;
+    auto *other_pd = new FakePlayerData;
+    std::memset(own_pd->name, 'A', sizeof own_pd->name);
+    std::memset(other_pd->name, 'a', sizeof other_pd->name);
+    FakeUnit own_u{}; own_u.data = own_pd;
+    FakeUnit other_u{}; other_u.data = other_pd;
+    FakeClient cli{}; cli.unit_id = 1; cli.player_unit = &own_u;
+    FakeClient other{}; other.unit_id = 2; other.player_unit = &other_u;
+    cli.next = &other;
+    FakeGame game{}; game.first_client = &cli;
+    game.content_tier = CT_EXPANSION;
+    game.level_base = -1;
+    game.level_spread = static_cast<int32_t>(LEVEL_SPREAD_NONE);
+    cli.game = &game; other.game = &game;
+    g_mock.admit_result = true;
+
+    auto fn = g_exports.find_by_ordinal<uint32_t(void*, void*, void*)>(1030);
+    CR_CHECK_EQ(fn(&cli, &game, nullptr), uint32_t(61953));
+    delete own_pd;
+    delete other_pd;
+}
+
+static void V_1030_10() {
+    reset();
+    /* A unit without player data falls back to the client name. */
+    FakeUnit own_u{}; own_u.data = nullptr;
+    FakeClient cli{}; cli.unit_id = 1; cli.player_unit = &own_u; std::strcpy(cli.name, "Bob");
+    FakeClient other{}; other.unit_id = 2; other.player_unit = nullptr; std::strcpy(other.name, "bob");
+    cli.next = &other;
+    FakeGame game{}; game.first_client = &cli;
+    game.content_tier = CT_EXPANSION;
+    game.level_base = -1;
+    game.level_spread = static_cast<int32_t>(LEVEL_SPREAD_NONE);
+    cli.game = &game; other.game = &game;
+    g_mock.admit_result = true;
+
+    auto fn = g_exports.find_by_ordinal<uint32_t(void*, void*, void*)>(1030);
+    CR_CHECK_EQ(fn(&cli, &game, nullptr), uint32_t(61953));
 }
 
 static void V_1031_1() {
@@ -2339,16 +2450,28 @@ static void V_1358_1() {
     reset();
     FakePacketReader rd{}; rd.state = READER_STOPPING; rd.pending = 0;
     g_mock.has_thread_record = true;
-    auto fn = g_exports.find_by_ordinal<void(void*)>(1358);
-    fn(&rd);
+    g_mock.orig_return = 1;
+    auto fn = g_exports.find_by_ordinal<bool(void*)>(1358);
+    CR_CHECK(fn(&rd));
     CR_CHECK_EQ(g_mock.log_reader_stop_count, 1);
     CR_CHECK_EQ(g_mock.orig_call_count, 1);
 }
 
 static void V_1358_2() {
     reset();
-    auto fn = g_exports.find_by_ordinal<void(void*)>(1358);
-    fn(nullptr);
+    g_mock.orig_return = 1;
+    auto fn = g_exports.find_by_ordinal<bool(void*)>(1358);
+    CR_CHECK(fn(nullptr));
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);
+}
+
+static void V_1358_3() {
+    reset();
+    FakePacketReader rd{}; rd.state = READER_STOPPING; rd.pending = 0;
+    g_mock.has_thread_record = true;
+    g_mock.orig_return = 0;
+    auto fn = g_exports.find_by_ordinal<bool(void*)>(1358);
+    CR_CHECK(!fn(&rd));
     CR_CHECK_EQ(g_mock.orig_call_count, 1);
 }
 
@@ -2376,7 +2499,7 @@ int main() {
     V_1023_1(); V_1023_2();
     V_1024_1();
     V_1030_1(); V_1030_2(); V_1030_3(); V_1030_4(); V_1030_5();
-    V_1030_6(); V_1030_7();
+    V_1030_6(); V_1030_7(); V_1030_8(); V_1030_9(); V_1030_10();
     V_1031_1(); V_1031_2(); V_1031_3(); V_1031_4();
     V_1035_1(); V_1036_1(); V_1037_1();
     V_1032_1(); V_1032_2(); V_1032_3(); V_1032_4(); V_1032_5();
@@ -2391,7 +2514,7 @@ int main() {
     V_1149_1(); V_1149_2(); V_1149_3();
     V_1148_1();
     V_1357_1(); V_1357_2();
-    V_1358_1(); V_1358_2();
+    V_1358_1(); V_1358_2(); V_1358_3();
 
     std::fprintf(stderr, "\n%d tests run, %d failed.\n",
                  g_tests_run, g_tests_failed);

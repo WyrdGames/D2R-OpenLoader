@@ -1290,11 +1290,11 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
 }
 
 /* 1092 PrepareBindDemonRules */
-static void Export_PrepareBindDemonRules(void* unit) {
+static void Export_PrepareBindDemonRules(void* unit, uint16_t value) {
     try {
         if (!unit) return;
-        auto orig = gfn<void(void*)>("game.fn.orig_PrepareBindDemonRules");
-        if (orig) orig(unit);
+        auto orig = gfn<void(void*, uint16_t)>("game.fn.orig_PrepareBindDemonRules");
+        if (orig) orig(unit, value);
         if (is_monster(unit) && udata(unit) &&
             (Core->aura_rules_32() || Core->bind_rules_32())) {
             void* md = udata(unit);
@@ -1529,12 +1529,12 @@ static int64_t Export_ScoreBaalTargetWithPrimeEvilThreat(
 
 /* 1130 ScoreAiThink4TargetWithPrimeEvilThreat */
 static int64_t Export_ScoreAiThink4TargetWithPrimeEvilThreat(
-    void* game, void* boss, void* target)
+    void* game, void* boss, void* target, void* targetInfo)
 {
     try {
-        auto orig = gfn<int64_t(void*, void*, void*)>(
+        auto orig = gfn<int64_t(void*, void*, void*, void*)>(
             "game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat");
-        int64_t r = orig ? orig(game, boss, target) : 0;
+        int64_t r = orig ? orig(game, boss, target, targetInfo) : 0;
         return r + threat_bonus(game, boss, target);
     } catch (...) { return 0; }
 }
@@ -1572,16 +1572,13 @@ static int64_t Export_ServerSkillDoSigilDeath(
 }
 
 /* 1132 ProgressClientLeapWithLandingRecovery */
-static void Export_ProgressClientLeapWithLandingRecovery(
+static int32_t Export_ProgressClientLeapWithLandingRecovery(
     void* unit, void* leap, int32_t arg3)
 {
     try {
         auto orig = gfn<int32_t(void*, void*, int32_t)>(
             "game.fn.orig_ProgressClientLeapWithLandingRecovery");
-        if (!leap) {
-            if (orig) orig(unit, leap, arg3);
-            return;
-        }
+        if (!leap) return orig ? orig(unit, leap, arg3) : 0;
         intptr_t landed_off = gf("game.field.leap.landed");
         intptr_t armed_off = gf("game.field.leap.recovery_armed");
         if (unit && rd<uint8_t>(leap, landed_off) && rd<uint8_t>(leap, armed_off)) {
@@ -1591,7 +1588,8 @@ static void Export_ProgressClientLeapWithLandingRecovery(
         }
         int32_t r = orig ? orig(unit, leap, arg3) : 0;
         wr<uint8_t>(leap, armed_off, r == 0 ? 1 : 0);
-    } catch (...) {}
+        return r;
+    } catch (...) { return 0; }
 }
 
 /* 1133 FormatItemDamageWithChronicleRanges */

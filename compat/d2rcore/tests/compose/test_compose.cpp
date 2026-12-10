@@ -174,11 +174,37 @@ const ol_cr_required_binding_t *noname_required() {
     return nullptr;
 }
 
+std::vector<ol_cr_required_binding_t> data_required() {
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    std::vector<ol_cr_required_binding_t> out;
+    for (size_t i = 0; i < n; ++i)
+        if (groups[i].required && std::strcmp(groups[i].name, "noname") != 0)
+            for (const ol_cr_required_binding_t *r = groups[i].required; r->name; ++r) out.push_back(*r);
+    return out;
+}
+
+void bind_value(ol_cr_bindings_t *b, const ol_cr_required_binding_t &r) {
+    if (r.kind == OL_CR_BIND_CONST)
+        CR_CHECK(ol_cr_bindings_set_const(b, r.name, 0));
+    else if (r.kind == OL_CR_BIND_FIELD)
+        CR_CHECK(ol_cr_bindings_set_field(b, r.name, 0));
+    else
+        CR_CHECK(ol_cr_bindings_set_fn(b, r.name, &cr_test::stub_fn));
+}
+
+void bind_data_required(ol_cr_bindings_t *b) {
+    for (const ol_cr_required_binding_t &r : data_required()) bind_value(b, r);
+}
+
 ol_cr_bindings_t *bind_all_required() {
     ol_cr_bindings_t *b = ol_cr_bindings_create();
+    bind_data_required(b);
     for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
         if (r->kind == OL_CR_BIND_FIELD)
             CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+        else if (r->kind == OL_CR_BIND_CONST)
+            CR_CHECK(ol_cr_bindings_set_const(b, r->name, 0));
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
     }
@@ -227,13 +253,28 @@ void test_q7_required_bindings() {
                                  "game.fn.roll_monster_modifiers",
                                  "game.fn.assign_monster_modifier",
                                  "game.fn.register_input_handler",
-                                 "game.fn.enumerate_language_pack"};
+                                 "game.fn.enumerate_language_pack",
+                                 "game.fn.keybind_panel_build_list",
+                                 "game.fn.keybind_panel_on_message",
+                                 "game.fn.keybind_assign",
+                                 "game.fn.keybind_clear",
+                                 "game.fn.keybind_action_name",
+                                 "game.fn.keybind_key_text",
+                                 "game.fn.keybind_is_bound",
+                                 "game.const.server_manager.start_listener_slot",
+                                 "game.fn.net_client_session_start",
+                                 "game.fn.mp_panel_refresh_password",
+                                 "game.fn.mp_panel_on_message",
+                                 "game.fn.mp_panel_build_text"};
     for (const char *name : names) {
         ol_cr_bindings_t *b = ol_cr_bindings_create();
+        bind_data_required(b);
         for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
             if (std::strcmp(r->name, name) == 0) continue;
             if (r->kind == OL_CR_BIND_FIELD)
                 CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+            else if (r->kind == OL_CR_BIND_CONST)
+                CR_CHECK(ol_cr_bindings_set_const(b, r->name, 0));
             else
                 CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
         }
@@ -246,6 +287,8 @@ void test_q7_required_bindings() {
     for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
         CR_CHECK(std::strcmp(r->name, "game.fn.label_set_text") != 0);
         CR_CHECK(std::strcmp(r->name, "game.field.level_entry.activation_count") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.net_address_to_text") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.log_message") != 0);
     }
     ol_cr_bindings_t *all = bind_all_required();
     CR_CHECK(ol_cr_first_unbound_required(all) == nullptr);
@@ -256,9 +299,15 @@ void test_required_bindings() {
     ol_cr_bindings_t *b = ol_cr_bindings_create();
 
     const char *missing = ol_cr_first_unbound_required(b);
-    CR_CHECK(missing && std::strcmp(missing, "game.fn.platform_factory") == 0);
+    CR_CHECK(missing && std::strcmp(missing, "game.field.string_view.data") == 0);
     missing = ol_cr_first_unbound_required(nullptr);
-    CR_CHECK(missing && std::strcmp(missing, "game.fn.platform_factory") == 0);
+    CR_CHECK(missing && std::strcmp(missing, "game.field.string_view.data") == 0);
+
+    for (const ol_cr_required_binding_t &r : data_required()) {
+        missing = ol_cr_first_unbound_required(b);
+        CR_CHECK(missing && std::strcmp(missing, r.name) == 0);
+        bind_value(b, r);
+    }
 
     CR_CHECK(ol_cr_bindings_set_fn(b, "game.fn.platform_factory", nullptr));
     missing = ol_cr_first_unbound_required(b);
@@ -266,6 +315,7 @@ void test_required_bindings() {
 
     ol_cr_bindings_destroy(b);
     b = ol_cr_bindings_create();
+    bind_data_required(b);
     const struct {
         const char          *name;
         ol_cr_binding_kind_t kind;
@@ -278,6 +328,28 @@ void test_required_bindings() {
         {"game.fn.panel_186", OL_CR_BIND_FN},           {"game.fn.panel_187", OL_CR_BIND_FN},
         {"game.fn.panel_188", OL_CR_BIND_FN},           {"game.fn.panel_189", OL_CR_BIND_FN},
         {"game.fn.panel_190", OL_CR_BIND_FN},           {"game.fn.panel_1068", OL_CR_BIND_FN},
+        {"game.fn.stage_ui_extensions", OL_CR_BIND_FN},
+        {"game.fn.stage_console_and_plugins", OL_CR_BIND_FN},
+        {"game.fn.stage_mount_archives", OL_CR_BIND_FN},
+        {"game.fn.stage_common_data_overlay", OL_CR_BIND_FN},
+        {"game.fn.stage_frontend_launch_task", OL_CR_BIND_FN},
+        {"game.fn.stage_platform_services", OL_CR_BIND_FN},
+        {"game.fn.network_init", OL_CR_BIND_FN},
+        {"game.fn.stage_task_manager", OL_CR_BIND_FN},
+        {"game.fn.stage_job_system", OL_CR_BIND_FN},
+        {"game.fn.stage_huffman_tables", OL_CR_BIND_FN},
+        {"game.fn.stage_language_settings", OL_CR_BIND_FN},
+        {"game.fn.stage_startup_action", OL_CR_BIND_FN},
+        {"game.fn.stage_input_events", OL_CR_BIND_FN},
+        {"game.fn.stage_ui_system", OL_CR_BIND_FN},
+        {"game.fn.stage_sound_tables", OL_CR_BIND_FN},
+        {"game.fn.stage_ui_panels", OL_CR_BIND_FN},
+        {"game.fn.stage_string_tables", OL_CR_BIND_FN},
+        {"game.fn.stage_graphics_context", OL_CR_BIND_FN},
+        {"game.fn.stage_render_context", OL_CR_BIND_FN},
+        {"game.fn.stage_shutdown", OL_CR_BIND_FN},
+        {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
+        {"game.fn.client_main_loop", OL_CR_BIND_FN},
         {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -293,12 +365,26 @@ void test_required_bindings() {
         {"game.fn.assign_monster_modifier", OL_CR_BIND_FN},
         {"game.fn.register_input_handler", OL_CR_BIND_FN},
         {"game.fn.enumerate_language_pack", OL_CR_BIND_FN},
+        {"game.fn.keybind_panel_build_list", OL_CR_BIND_FN},
+        {"game.fn.keybind_panel_on_message", OL_CR_BIND_FN},
+        {"game.fn.keybind_assign", OL_CR_BIND_FN},
+        {"game.fn.keybind_clear", OL_CR_BIND_FN},
+        {"game.fn.keybind_action_name", OL_CR_BIND_FN},
+        {"game.fn.keybind_key_text", OL_CR_BIND_FN},
+        {"game.fn.keybind_is_bound", OL_CR_BIND_FN},
+        {"game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST},
+        {"game.fn.net_client_session_start", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
     };
     for (const auto &r : required) {
         missing = ol_cr_first_unbound_required(b);
         CR_CHECK(missing && std::strcmp(missing, r.name) == 0);
         if (r.kind == OL_CR_BIND_FIELD)
             CR_CHECK(ol_cr_bindings_set_field(b, r.name, 0));
+        else if (r.kind == OL_CR_BIND_CONST)
+            CR_CHECK(ol_cr_bindings_set_const(b, r.name, 0));
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r.name, &cr_test::stub_fn));
     }
@@ -320,9 +406,10 @@ void test_required_bindings() {
     for (size_t i = 0; i < n; ++i)
         if (groups[i].required) {
             ++with_required;
-            CR_CHECK(std::strcmp(groups[i].name, "noname") == 0);
+            CR_CHECK(std::strcmp(groups[i].name, "items") == 0 || std::strcmp(groups[i].name, "noname") == 0 ||
+                     std::strcmp(groups[i].name, "world") == 0);
         }
-    CR_CHECK_EQ(with_required, static_cast<size_t>(1));
+    CR_CHECK_EQ(with_required, static_cast<size_t>(3));
 }
 
 } // namespace

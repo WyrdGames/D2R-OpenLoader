@@ -157,7 +157,7 @@ static void log_line(const char* line) {
                 bl = std::clamp(bl, 0, cap);
                 if (bl < 1) {
                     void* list = unit_statList(unit);
-                    int32_t charClass = cfld<int32_t>(srow, g_ws.f_skillrow_charClass);
+                    int32_t charClass = skillrow_charClass(srow);
                     int32_t own = (unit_classId(unit) == charClass)
                         ? eff_read(list, 107, l) : 0;
                     int32_t total = eff_read(list, 97, l) + own;
@@ -168,7 +168,7 @@ static void log_line(const char* line) {
             }
         } else {
             if (!sk) {
-                int32_t charClass = cfld<int32_t>(srow, g_ws.f_skillrow_charClass);
+                int32_t charClass = skillrow_charClass(srow);
                 if (s == 97 || unit_classId(unit) == charClass)
                     g_ws.fn_AddUnitSkill(unit, static_cast<int32_t>(l), 0, 0,
                                          g_ws.coreSourceTag, g_ws.c_AddSkillLine97);
@@ -258,7 +258,7 @@ static void log_line(const char* line) {
                                  g_ws.coreSourceTag, g_ws.c_AddSkillLine97);
         else if (newValue == 0) {
             void* list = unit_statList(unit);
-            int32_t charClass = cfld<int32_t>(srow, g_ws.f_skillrow_charClass);
+            int32_t charClass = skillrow_charClass(srow);
             int32_t own = (unit_classId(unit) == charClass)
                 ? eff_read(list, 107, l) : 0;
             int32_t total = eff_read(list, 97, l) + own;

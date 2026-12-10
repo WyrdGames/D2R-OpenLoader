@@ -100,16 +100,16 @@ Returns an integer; 0 on any failure.
 | 1089 | `GetMonPetRecordForSuperUnique` | `MonPetRow* (uint8 bank, uint32 superUniqueId)` |
 | 1090 | `ValidateBindDemonTargetRuntime` | `bool (Unit* caster, Unit* target, SkillRecord* skill)` |
 | 1091 | `ApplyAuraEnchanted` | `void (Unit* monster, uint32 modifierId, int32 apply)` |
-| 1092 | `PrepareBindDemonRules` | `void (Unit* unit)` |
+| 1092 | `PrepareBindDemonRules` | `void (Unit* unit, uint16_t value)` |
 | 1093 | `ReconstructCreatedMissile` | `Unit* (void* a1, void* a2, void* a3, MissileCreateParams* params, uint32 a5)` |
 | 1095 | `ServerSkillDoHexBane` | `int64 (Game* game, Unit* caster, int32 skillId, int32 skillLevel)` |
 | 1096 | `ProcessMonsterSpecialEndDeath` | `void (Game* game, Unit* monster)` |
 | 1127 | `ResolveMiasmaChainCollisionTarget` | `int64 (CollisionContext* ctx, Unit* missile)` |
 | 1128 | `ApplyResistanceComponentWithPrimeEvilThreat` | `int64 (DamageContext* dc, ResistComponent* comp)` |
 | 1129 | `ScoreBaalTargetWithPrimeEvilThreat` | `int64 (Unit* boss, Unit* target, int64 a3, int64 a4)` |
-| 1130 | `ScoreAiThink4TargetWithPrimeEvilThreat` | `int64 (Game* game, Unit* boss, Unit* target)` |
+| 1130 | `ScoreAiThink4TargetWithPrimeEvilThreat` | `int64 (Game* game, Unit* boss, Unit* target, void* targetInfo)` |
 | 1131 | `ServerSkillDoSigilDeath` | `int64 (Game* game, Unit* caster, int32 skillId, int32 skillLevel)` |
-| 1132 | `ProgressClientLeapWithLandingRecovery` | `void (Unit* unit, LeapProgress* leap, int32 arg3)` |
+| 1132 | `ProgressClientLeapWithLandingRecovery` | `int32 (Unit* unit, LeapProgress* leap, int32 arg3)` |
 | 1133 | `FormatItemDamageWithChronicleRanges` | `size_t (uint8 bank, Unit* item, char* text, int64 a4)` |
 | 1153 | `RemoveRemHitStates` | `void (Unit* unit)` |
 
@@ -153,7 +153,7 @@ Null caster → false. Else `ValidateBindDemonTarget(caster's bank, caster, targ
 
 ### 1092 `PrepareBindDemonRules`
 
-Null `unit` → return without calling the original. Else forward; then, if `unit` is a monster with data and `AuraRules32 or BindRules32`, add `game.const.monster_flag_bind_rules` to its monster-data type flags.
+Null `unit` → return without calling the original. Else forward `(unit, value)` (the original stores `value` in the monster data); then, if `unit` is a monster with data and `AuraRules32 or BindRules32`, add `game.const.monster_flag_bind_rules` to its monster-data type flags.
 
 ### 1079 `ClientSkillStartBindDemon`
 
@@ -219,7 +219,7 @@ The original takes the same three arguments.
 
 1. `leap` null: forward and return.
 2. If `unit` is non-null and `game.field.leap.landed` and `game.field.leap.recovery_armed` are both set: `game.fn.client_complete_landing(unit, 1)`, then clear `recovery_armed`.
-3. `r` = forward. Set `recovery_armed` to `r == 0`. Returns nothing.
+3. `r` = forward. Set `recovery_armed` to `r == 0`. Returns `r`, which the game tests; with `leap` null the forwarded result is returned as is, and 0 when the original is unbound.
 
 ### 1086 `DamageSoaringStrike`
 
@@ -327,7 +327,7 @@ Effects, with `dmg` = the component value and the threat window ending 250 frame
 
 ### 1130 `ScoreAiThink4TargetWithPrimeEvilThreat`
 
-`r` = forward. Return `r + ThreatBonus(game, boss, target)`.
+`r` = forward of all four arguments; the fourth is a pointer the original reads and the bonus does not use. Return `r + ThreatBonus(game, boss, target)`.
 
 `ThreatBonus(game, boss, target)` is 0 unless: boss and target are non-null; target is a player without `game.const.unit_flag_threat_excluded`; the target's mode (`game.field.unit.mode`) is neither `game.const.player_mode_death` nor `game.const.player_mode_dead`; the target holds a threat list for this boss (`game.fn.statlist_find_by_state_and_source(target, game.const.state_prime_evil_threat, boss id, boss class id)`) with threat (`game.const.stat_threat`) ≠ 0; game is non-null; `game.field.game.difficulty` is below 3; the boss class id is ≥ 0 and its MonStats row exists. Then `range = game.field.monstats_record.threat_range` for that difficulty, `dist = game.fn.unit_distance_to(boss, target x, target y)`. If `range == 0`, `f = 100`; else `p = 0` when `dist > range`, otherwise `p = (range − max(dist, 0)) × 100 / range`, and `f = clamp(p × 100 / (295 − 2p), 0, 100)`. Result `f × threat / 100` (integer division throughout).
 
@@ -446,7 +446,8 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Unles
 | V-1153-2 | `RemoveRemHitStates` | state count above `max_state_count` | no change |
 | V-1132-1 | `ProgressClientLeapWithLandingRecovery` | landed 1, armed 1, original returns 1 | landing completed once; armed 0 |
 | V-1132-2 | `ProgressClientLeapWithLandingRecovery` | landed 0, original returns 0 | no landing call; armed 1 |
-| V-1132-3 | `ProgressClientLeapWithLandingRecovery` | leap null | original called with `(unit, null, arg3)` |
+| V-1132-3 | `ProgressClientLeapWithLandingRecovery` | leap null | original called with `(unit, null, arg3)`; its result is returned |
+| V-1132-4 | `ProgressClientLeapWithLandingRecovery` | original returns a nonzero negative value | the same value is returned |
 | V-1086-1 | `DamageSoaringStrike` | `bonus_calc` gives 70, rng draws 69 | 1; bonus-hit flag set |
 | V-1086-2 | `DamageSoaringStrike` | calc 69, draw 69 | not set |
 | V-1086-3 | `DamageSoaringStrike` | calc 0 | rng not called |
@@ -484,6 +485,7 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Unles
 | V-1129-1 | `ScoreBaalTargetWithPrimeEvilThreat` | original 7, range 20, dist 10, threat 40 | 17 |
 | V-1130-1 | `ScoreAiThink4TargetWithPrimeEvilThreat` | (range, dist, threat) (0,5,40), (20,0,40), (20,25,40), (30,6,1000) | original + 40, + 40, + 0, + 590 |
 | V-1130-2 | `ScoreAiThink4TargetWithPrimeEvilThreat` | target in death mode | original only |
+| V-1130-3 | `ScoreAiThink4TargetWithPrimeEvilThreat` | four arguments | the original receives all four; its result is returned |
 | V-1133-1 | `FormatItemDamageWithChronicleRanges` | label `Damage: `, format `%s (%s)`, text `Damage: 10 to 20`, alt `Damage: 15 to 20` | `Damage: 10 (15) to 20`; length 21 |
 | V-1133-2 | `FormatItemDamageWithChronicleRanges` | alt `Damage: 15 to 25` | `Damage: 10 (15) to 20 (25)` |
 | V-1133-3 | `FormatItemDamageWithChronicleRanges` | alt `Damage: 5 to 20` | unchanged |

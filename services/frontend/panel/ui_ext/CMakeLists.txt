@@ -7,7 +7,9 @@ add_library(ol_ui_ext STATIC
   src/ui_ext_service.cpp
   src/settings_value.cpp)
 add_library(openloader::ui_ext ALIAS ol_ui_ext)
-target_include_directories(ol_ui_ext PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# The repository root, from this directory (works with any enclosing project).
+cmake_path(SET _ol_root NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
+target_include_directories(ol_ui_ext PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_ol_root}/core/api/include")
 target_link_libraries(ol_ui_ext PUBLIC ol_sdk_headers)
 target_compile_features(ol_ui_ext PUBLIC cxx_std_20)
 if(MSVC)
@@ -17,8 +19,6 @@ else()
 endif()
 
 if(BUILD_TESTING)
-  # The repository root, from this directory (works with any enclosing project).
-  cmake_path(SET _ol_root NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
   set(_ui_ext_suite "${_ol_root}/tests/contract/ui_ext/ui_ext_contract_test.cpp")
   add_executable(ol_contract_ui_ext "${_ui_ext_suite}"
     "${_ol_root}/tests/fakegame/sites/stash_ui/ui_ext_site.cpp")
