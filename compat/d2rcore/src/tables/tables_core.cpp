@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include <new>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -39,8 +40,10 @@ static bool DialogsSuppressed() {
 }
 #endif
 
-[[noreturn]] static void StopStartup(const char* title, int exit_code) {
+[[noreturn]] static void StopStartup(const char* title, int exit_code, bool hard = false) {
     TablesLog("ERROR", g_last_fatal);
+    if (hard) ol::cr::record::fatal_hard(0, g_last_fatal);
+    else ol::cr::record::fatal(0, g_last_fatal);
     g_last_exit_code = exit_code;
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 1);
 #ifdef _WIN32
@@ -54,7 +57,7 @@ static bool DialogsSuppressed() {
     std::_Exit(exit_code);
 }
 
-[[noreturn]] void TableFatal(const char* table, int64_t row, const char* check) {
+static void FormatTableFatal(const char* table, int64_t row, const char* check) {
     if (!check) check = "an unspecified check failed";
     int n = 0;
     if (table && row >= 0)
@@ -68,7 +71,16 @@ static bool DialogsSuppressed() {
     if (n > 0 && static_cast<size_t>(n) < sizeof(g_last_fatal))
         std::snprintf(g_last_fatal + n, sizeof(g_last_fatal) - static_cast<size_t>(n),
             " D2RLoader stopped startup instead of running the game with this table.");
+}
+
+[[noreturn]] void TableFatal(const char* table, int64_t row, const char* check) {
+    FormatTableFatal(table, row, check);
     StopStartup("D2RLoader Table Error", kTableCheckExitCode);
+}
+
+[[noreturn]] void TableFatalHard(const char* table, int64_t row, const char* check) {
+    FormatTableFatal(table, row, check);
+    StopStartup("D2RLoader Table Error", kTableCheckExitCode, true);
 }
 
 void TablesLog(const char* level, const char* msg) {
@@ -160,7 +172,7 @@ void VecGrow(void* v, int64_t n, size_t es) {
     auto af = mem_alloc_fn();
     auto ff = mem_free_fn();
     void* nb = af(static_cast<size_t>(nc) * es, kTableAlign);
-    if (!nb) TableFatal(nullptr, kNoRow, "game vector storage allocation failed");
+    if (!nb) TableFatalHard(nullptr, kNoRow, "game vector storage allocation failed");
     int64_t cnt = fr<int64_t>(v, cc);
     void* old = fr<void*>(v, dd);
     if (old && cnt > 0)
@@ -171,7 +183,7 @@ void VecGrow(void* v, int64_t n, size_t es) {
 }
 
 void VecResize(void* v, int64_t n, size_t es) {
-    if (n > VecElemLimit(es)) TableFatal(nullptr, kNoRow, "game vector element count exceeds the size limit");
+    if (n > VecElemLimit(es)) TableFatalHard(nullptr, kNoRow, "game vector element count exceeds the size limit");
     VecGrow(v, n, es);
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");

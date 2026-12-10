@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include <new>
 #include <cmath>
 
@@ -296,7 +297,7 @@ static void Exp_CreateExcelFile(void* text) {
     if (n == 0 || cnt == 0) { if (orig) orig(text); return; }
 
     if (cnt < 0 || cnt + n < cnt)
-        TableFatal("Excel text", kNoRow, "line endings exceed the buffer size limit");
+        TableFatalHard("Excel text", kNoRow, "line endings exceed the buffer size limit");
 
     int64_t newlen = cnt + n;
     int64_t cap_val = VecCapacity(text);
@@ -318,7 +319,7 @@ static void Exp_CreateExcelFile(void* text) {
 
     char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
     if (!nb)
-        TableFatal("Excel text", kNoRow, "line-ending buffer allocation failed");
+        TableFatalHard("Excel text", kNoRow, "line-ending buffer allocation failed");
 
     int64_t w = 0;
     for (int64_t i = 0; i < cnt; ++i) {
@@ -470,7 +471,7 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
     char msg[128];
     std::snprintf(msg, sizeof(msg),
         "Levels requires 1-65536 rows, including reserved row 0 (Levels has %d)", levels);
-    TableFatal(table, kNoRow, msg);
+    TableFatalHard(table, kNoRow, msg);
 }
 
 // 3.2 LoadLevelsValidated (1162)
@@ -500,11 +501,11 @@ static void Exp_LoadLevelsValidated(uint8_t ds) {
         if (id != i) {
             std::snprintf(msg, sizeof(msg),
                 "Levels.Id must equal its zero-based row index (Id is %d)", id);
-            TableFatal("Levels", i, msg);
+            TableFatalHard("Levels", i, msg);
         }
         if (act > 4) {
             std::snprintf(msg, sizeof(msg), "Levels.Act must be 0-4 (Act is %d)", act);
-            TableFatal("Levels", i, msg);
+            TableFatalHard("Levels", i, msg);
         }
     }
 }
@@ -530,7 +531,7 @@ static void Exp_LoadLevelDefsValidated(uint8_t ds) {
         char msg[160];
         std::snprintf(msg, sizeof(msg),
             "Levels and LevelDefs must have matching row counts (Levels %d, LevelDefs %d)", nl, nld);
-        TableFatal("LevelDefs", kNoRow, msg);
+        TableFatalHard("LevelDefs", kNoRow, msg);
     }
 }
 
@@ -607,6 +608,7 @@ static void Exp_ValidateSkillsTable(const char* tn, const void* rows,
     try {
         validate_table_common("game.field.skill_row.id", "game.const.skill_row_stride",
                               tn, rows, names);
+    } catch (const ol::cr::record::Recover&) { throw;
     } catch (...) { ValidationIncompleteFatal(tn); }
 }
 static void Exp_ValidateMissileTable(const char* tn, const void* rows,
@@ -614,6 +616,7 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     try {
         validate_table_common("game.field.missile_row.id", "game.const.missile_row_stride",
                               tn, rows, names);
+    } catch (const ol::cr::record::Recover&) { throw;
     } catch (...) { ValidationIncompleteFatal(tn); }
 }
 
@@ -623,7 +626,7 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     std::snprintf(msg, sizeof(msg),
         "relationship storage does not match the loaded row count (%d rows, %lld words)",
         rows, static_cast<long long>(words));
-    TableFatal("itemtypes", kNoRow, msg);
+    TableFatalHard("itemtypes", kNoRow, msg);
 }
 
 [[noreturn]] static void ItemTypeParentFatal(int32_t row, int32_t parent, bool circular) {
@@ -631,7 +634,9 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     std::snprintf(msg, sizeof(msg), circular
         ? "circular inheritance through parent ID %d (zero-based IDs)"
         : "invalid reference to parent ID %d (zero-based IDs)", parent);
-    TableFatal("itemtypes", row, msg);
+    // A parent outside the table is a memory-safety check; a cycle is not.
+    if (circular) TableFatal("itemtypes", row, msg);
+    TableFatalHard("itemtypes", row, msg);
 }
 
 static size_t BuildItemTypeRelationships(void* tbl) {
@@ -734,6 +739,7 @@ static size_t BuildItemTypeRelationships(void* tbl) {
 static size_t Exp_BuildItemTypeRelationships(void* tbl) {
     try {
         return BuildItemTypeRelationships(tbl);
+    } catch (const ol::cr::record::Recover&) { throw;
     } catch (...) { ValidationIncompleteFatal("itemtypes"); }
 }
 
@@ -753,7 +759,7 @@ static void Exp_LinkGemRows(void* tbl) {
     if (G >= (1 << 30) || G > I) {
         char msg[128];
         std::snprintf(msg, sizeof(msg), "%d gem rows exceed the %d item rows", G, I);
-        TableFatal("gems", kNoRow, msg);
+        TableFatalHard("gems", kNoRow, msg);
     }
     if (G == 0) return;
 
@@ -766,7 +772,7 @@ static void Exp_LinkGemRows(void* tbl) {
         if (idx >= 0 && idx >= I) {
             char msg[128];
             std::snprintf(msg, sizeof(msg), "item index %d is past the %d item rows", idx, I);
-            TableFatal("gems", g, msg);
+            TableFatalHard("gems", g, msg);
         }
     }
 
@@ -1627,41 +1633,41 @@ void ol_cr_register_tables(ol_cr_export_table_t* exports,
                            const ol_cr_bindings_t* bindings) {
     ol::cr::tables::g_bind = bindings;
 
-    auto R = [&](uint32_t ord, const char* name, void(*fn)(void)) {
-        ol_cr_export_table_register(exports, ord, name, fn);
-    };
+#define R(ord, name, fn) \
+    ol_cr_export_table_register(exports, ord, name, ol::cr::record::export_fn<fn>())
 
-    R(1025, "InitializeDataTables",       reinterpret_cast<void(*)(void)>(&Exp_InitializeDataTables));
-    R(1038, "LoadExcelTable",             reinterpret_cast<void(*)(void)>(&Exp_LoadExcelTable));
-    R(1039, "CompileExcelFile",           reinterpret_cast<void(*)(void)>(&Exp_CompileExcelFile));
-    R(1040, "LoadOrWriteExcelCodePage",   reinterpret_cast<void(*)(void)>(&Exp_LoadOrWriteExcelCodePage));
-    R(1184, "CreateExcelFile",            reinterpret_cast<void(*)(void)>(&Exp_CreateExcelFile));
-    R(1075, "LoadMonPetTable",            reinterpret_cast<void(*)(void)>(&Exp_LoadMonPetTable));
-    R(1162, "LoadLevelsValidated",        reinterpret_cast<void(*)(void)>(&Exp_LoadLevelsValidated));
-    R(1163, "LoadLevelDefsValidated",     reinterpret_cast<void(*)(void)>(&Exp_LoadLevelDefsValidated));
-    R(1239, "ValidateSkillsTable",        reinterpret_cast<void(*)(void)>(&Exp_ValidateSkillsTable));
-    R(1183, "ValidateMissileTable",       reinterpret_cast<void(*)(void)>(&Exp_ValidateMissileTable));
-    R(1182, "BuildItemTypeRelationships", reinterpret_cast<void(*)(void)>(&Exp_BuildItemTypeRelationships));
-    R(1181, "LinkGemRows",               reinterpret_cast<void(*)(void)>(&Exp_LinkGemRows));
-    R(1173, "ResizeClassicItemIndexes",   reinterpret_cast<void(*)(void)>(&Exp_ResizeClassicItemIndexes));
-    R(1174, "ResizeCubeRows",            reinterpret_cast<void(*)(void)>(&Exp_ResizeCubeRows));
-    R(1175, "MoveCubeRows",             reinterpret_cast<void(*)(void)>(&Exp_MoveCubeRows));
-    R(1178, "CompileCubeInputField",      reinterpret_cast<void(*)(void)>(&Exp_CompileCubeInputField));
-    R(1179, "CompileCubeOutputField",     reinterpret_cast<void(*)(void)>(&Exp_CompileCubeOutputField));
-    R(1176, "AppendTreasureClassItem",    reinterpret_cast<void(*)(void)>(&Exp_AppendTreasureClassItem));
-    R(1177, "SetTreasureClassItemProbability", reinterpret_cast<void(*)(void)>(&Exp_SetTreasureClassItemProbability));
-    R(1232, "SelectExpansionMagicAffix",  reinterpret_cast<void(*)(void)>(&Exp_SelectExpansionMagicAffix));
-    R(1233, "SelectClassicMagicAffix",    reinterpret_cast<void(*)(void)>(&Exp_SelectClassicMagicAffix));
-    R(1234, "SelectRareName",            reinterpret_cast<void(*)(void)>(&Exp_SelectRareName));
-    R(1170, "SelectArmorDropRow",         reinterpret_cast<void(*)(void)>(&Exp_SelectArmorDropRow));
-    R(1171, "SelectWeaponDropRow",        reinterpret_cast<void(*)(void)>(&Exp_SelectWeaponDropRow));
-    R(1172, "SelectMiscDropRow",          reinterpret_cast<void(*)(void)>(&Exp_SelectMiscDropRow));
-    R(1180, "SelectCubeItemOfType",       reinterpret_cast<void(*)(void)>(&Exp_SelectCubeItemOfType));
-    R(1200, "LoadNamespacedStringTableSet", reinterpret_cast<void(*)(void)>(&Exp_LoadNamespacedStringTableSet));
-    R(1201, "ResolveNamespacedStringKey", reinterpret_cast<void(*)(void)>(&Exp_ResolveNamespacedStringKey));
-    R(1202, "GetNamespacedStringById",    reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringById));
-    R(1203, "GetNamespacedStringId",      reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringId));
-    R(1204, "GetNamespacedStringIdOrDefault", reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringIdOrDefault));
-    R(1205, "ResolveFatalErrorText",      reinterpret_cast<void(*)(void)>(&Exp_ResolveFatalErrorText));
-    R(1206, "SetNamespacedFieldElementFromString", reinterpret_cast<void(*)(void)>(&Exp_SetNamespacedFieldElementFromString));
+    R(1025, "InitializeDataTables",       &Exp_InitializeDataTables);
+    R(1038, "LoadExcelTable",             &Exp_LoadExcelTable);
+    R(1039, "CompileExcelFile",           &Exp_CompileExcelFile);
+    R(1040, "LoadOrWriteExcelCodePage",   &Exp_LoadOrWriteExcelCodePage);
+    R(1184, "CreateExcelFile",            &Exp_CreateExcelFile);
+    R(1075, "LoadMonPetTable",            &Exp_LoadMonPetTable);
+    R(1162, "LoadLevelsValidated",        &Exp_LoadLevelsValidated);
+    R(1163, "LoadLevelDefsValidated",     &Exp_LoadLevelDefsValidated);
+    R(1239, "ValidateSkillsTable",        &Exp_ValidateSkillsTable);
+    R(1183, "ValidateMissileTable",       &Exp_ValidateMissileTable);
+    R(1182, "BuildItemTypeRelationships", &Exp_BuildItemTypeRelationships);
+    R(1181, "LinkGemRows",               &Exp_LinkGemRows);
+    R(1173, "ResizeClassicItemIndexes",   &Exp_ResizeClassicItemIndexes);
+    R(1174, "ResizeCubeRows",            &Exp_ResizeCubeRows);
+    R(1175, "MoveCubeRows",             &Exp_MoveCubeRows);
+    R(1178, "CompileCubeInputField",      &Exp_CompileCubeInputField);
+    R(1179, "CompileCubeOutputField",     &Exp_CompileCubeOutputField);
+    R(1176, "AppendTreasureClassItem",    &Exp_AppendTreasureClassItem);
+    R(1177, "SetTreasureClassItemProbability", &Exp_SetTreasureClassItemProbability);
+    R(1232, "SelectExpansionMagicAffix",  &Exp_SelectExpansionMagicAffix);
+    R(1233, "SelectClassicMagicAffix",    &Exp_SelectClassicMagicAffix);
+    R(1234, "SelectRareName",            &Exp_SelectRareName);
+    R(1170, "SelectArmorDropRow",         &Exp_SelectArmorDropRow);
+    R(1171, "SelectWeaponDropRow",        &Exp_SelectWeaponDropRow);
+    R(1172, "SelectMiscDropRow",          &Exp_SelectMiscDropRow);
+    R(1180, "SelectCubeItemOfType",       &Exp_SelectCubeItemOfType);
+    R(1200, "LoadNamespacedStringTableSet", &Exp_LoadNamespacedStringTableSet);
+    R(1201, "ResolveNamespacedStringKey", &Exp_ResolveNamespacedStringKey);
+    R(1202, "GetNamespacedStringById",    &Exp_GetNamespacedStringById);
+    R(1203, "GetNamespacedStringId",      &Exp_GetNamespacedStringId);
+    R(1204, "GetNamespacedStringIdOrDefault", &Exp_GetNamespacedStringIdOrDefault);
+    R(1205, "ResolveFatalErrorText",      &Exp_ResolveFatalErrorText);
+    R(1206, "SetNamespacedFieldElementFromString", &Exp_SetNamespacedFieldElementFromString);
+#undef R
 }
