@@ -287,7 +287,7 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 
 Arguments: three pass-through arguments, the write cursor and the end of the write buffer.
 
-Call original with all five. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. Return the original's result. A missing original marks the write failed and returns 1.
+Call original with all five. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. Return the original's result. When the original returns 0 but fewer than 8 bytes lie between the header start and the end of the buffer, stamp nothing, log ERROR, mark the write failed and return 1. A missing original marks the write failed and returns 1.
 
 ### 3.4 `ReadOfflineCharacterSummaryWithEnvironment` (1063)
 
@@ -704,6 +704,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
 | V-1213-1 | original returns 0, 1 or 3 | 1213 with five distinct arguments | the original receives all five; 1213 returns its result |
 | V-1213-2 | `WritePlayerSaveIntro.original` unbound | 1213 | returns 1; the write is failed |
+| V-1213-3 | original returns 0; 7, then 8 bytes from the header start to the buffer end | 1213 | returns 1, nothing stamped, the write is failed; returns 0, version stamped |
 | V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |
 | V-1218-2 | either | 1218 with seven distinct arguments, a capacity above 32 bits | the original receives all seven unchanged |
 | V-1208-1 | wide / retail; file index 300 | 1208 | 16 bits `0x012C` / 12 bits `0x12C` |
