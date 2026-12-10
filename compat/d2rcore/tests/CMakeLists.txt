@@ -30,4 +30,5 @@ endforeach()
 
 add_subdirectory(compose)
 add_subdirectory(unit_inline)
+add_subdirectory(equip_pair)
 add_subdirectory(record)
