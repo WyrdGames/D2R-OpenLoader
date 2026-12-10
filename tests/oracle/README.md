@@ -115,8 +115,10 @@ header marks `exec:false` are never listed as never called.
 - **Return rules**: a small per-ordinal table in `replay.cpp` from the released specs, applied after the
   signature picks the class: 132, 1361 and 1369 return nothing (class `v`, the register is not compared) and
   1200 returns a `bool` (class `b`, AL only).
-- **Unreplayable ordinals**: the same table marks 1210 `unreplayable` without running it: the core entry reads
-  the caller's stack frame, which the trace does not capture.
+- **Unreplayable ordinals**: the same table marks 1210 and 1344 `unreplayable` without running them: 1210 reads
+  the caller's stack frame and 1344 the game's TXT reader in RSI, and the trace captures neither. The core has no
+  other assembly entry stub; its other register-adapter exports are plain functions that take their inputs in
+  the four integer argument registers the trace records.
 - **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
   `unreplayable` (after running it for state); it is never read as 0.
 

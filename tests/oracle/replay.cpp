@@ -25,6 +25,7 @@ constexpr OrdinalRule kRules[] = {
     {132, 'v', nullptr},
     {1200, 'b', nullptr},
     {1210, 0, "entered from a patched game site that reads the caller's stack frame, which the trace does not capture"},
+    {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
     {1361, 'v', nullptr},
     {1369, 'v', nullptr},
 };

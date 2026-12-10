@@ -386,11 +386,15 @@ void test_exact_unless_pointer() {
 void test_unreplayable_ordinal() {
     ol_cr_export_table_t *t = ol_cr_export_table_create();
     ol_cr_export_table_register(t, 1210, "FrameInput", reinterpret_cast<void (*)(void)>(&counts_runs));
+    ol_cr_export_table_register(t, 1344, "TextReaderInRsi", reinterpret_cast<void (*)(void)>(&counts_runs));
     oracle::Protos protos;
     oracle::Engine e(t, {}, protos);
     g_gate_runs = 0;
     oracle::Outcome o = e.step(plain_call(1, 1210, 0), nullptr);
     CHECK(o.status == oracle::kUnreplayable && o.detail.find("stack frame") != std::string::npos);
+    CHECK(g_gate_runs == 0);
+    o = e.step(plain_call(3, 1344, 1), nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("RSI") != std::string::npos);
     CHECK(g_gate_runs == 0);
     CHECK(e.step(plain_call(2, 1211, 0), nullptr).status == oracle::kUnimplemented);
     ol_cr_export_table_destroy(t);
