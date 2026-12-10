@@ -955,7 +955,9 @@ void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::Fa
 			return;
 		}
 		DisableFaultedPlugin(&runtime->context, runtime, "an event callback");
-		openApi_->RemovePlugin(runtime->openHandle);
+		// This thread is inside event callbacks, maybe of other plugins that fault right now on other threads, each
+		// waiting for the other: nothing here may wait for a callback. The drain happens when this thread is out of them.
+		openApi_->DetachPlugin(runtime->openHandle);
 		openApi_->SetPluginState(runtime->openHandle, OL_PLUGIN_STATE_FAULTED);
 	} catch (...) {
 	}

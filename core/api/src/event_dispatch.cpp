@@ -5,6 +5,12 @@
 
 namespace openloader::api {
 
+namespace {
+// How many Fire calls this thread is inside, across all dispatchers. Callbacks only ever run inside Fire, so a thread
+// at depth 0 is inside none of them.
+thread_local int t_fireDepth = 0;
+}
+
 EventDispatch::EventDispatch() = default;
 EventDispatch::~EventDispatch() = default;
 
@@ -141,7 +147,22 @@ void EventDispatch::SetCallbackGuard(CallbackGuard guard, FaultFn onFault) {
 	onFault_ = std::move(onFault);
 }
 
+void EventDispatch::SetIdleHook(std::function<void()> hook) {
+	idleHook_ = std::move(hook);
+}
+
 void EventDispatch::Fire(const ol_event* event) {
+	struct DepthGuard {
+		explicit DepthGuard(const EventDispatch& owner) : owner_(owner) { ++t_fireDepth; }
+		~DepthGuard() {
+			if (--t_fireDepth == 0 && owner_.idleHook_) {
+				try {
+					owner_.idleHook_();
+				} catch (...) {}
+			}
+		}
+		const EventDispatch& owner_;
+	} depth(*this);
 	const auto subs = GetSubscribers(event->eventId);
 	const auto self = std::this_thread::get_id();
 	// One capture for the whole firing: a guard fills it only when its callback faults, and the fault handler below
@@ -297,10 +318,27 @@ void EventDispatch::Close(ol_plugin self) {
 	} catch (...) {}
 }
 
+void EventDispatch::DetachPlugin(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		for (const auto& sub : subscribers_) {
+			if (sub->owner.value == self.value) {
+				sub->removed = true;
+				detached_.push_back(sub);
+			}
+		}
+		std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
+	} catch (...) {}
+}
+
 void EventDispatch::RemovePlugin(ol_plugin self) {
 	try {
 		std::unique_lock lock(mutex_);
 		std::vector<SubscriberPtr> removed;
+		for (const auto& sub : detached_) {
+			if (sub->owner.value == self.value) removed.push_back(sub);
+		}
+		std::erase_if(detached_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
 		for (const auto& sub : subscribers_) {
 			if (sub->owner.value == self.value) {
 				sub->removed = true;

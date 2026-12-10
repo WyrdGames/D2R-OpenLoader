@@ -5,6 +5,7 @@
 #include <openloader/api/event_dispatch.h>
 #include <openloader/api/service_lease.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -70,7 +71,18 @@ public:
 	ol_result RunCommand(ol_plugin self, const char* line, char* outputBuffer,
 	                     size_t capacity, size_t* outLength);
 
+	// Waits for the plugin's callbacks still running on other threads and for service leases to drain, so never call
+	// it from inside a plugin callback (see DetachPlugin).
 	void RemovePlugin(ol_plugin self);
+
+	// What a fault handler does instead of RemovePlugin: closes the plugin and drops its subscriptions and commands
+	// without waiting for anything, then leaves the rest (waiting out callbacks, withdrawing services, draining
+	// leases) to SweepDetached. Safe on a thread that is inside event callbacks: two plugins faulting on two threads,
+	// each waiting for the other's callback, would otherwise never return.
+	void DetachPlugin(ol_plugin self);
+	// Finishes every DetachPlugin as RemovePlugin does. Runs by itself when a thread's outermost event firing returns
+	// (the dispatcher's idle hook), which is outside any callback; a host can also call it at any other point that is.
+	void SweepDetached();
 
 	// A closed handle belongs to a plugin that was stopped after a fault, or that is being torn down: the calls
 	// that register something, emit or start work refuse it with OL_ERR_STALE_HANDLE. Handles are never reused, so
@@ -143,6 +155,8 @@ private:
 	mutable std::mutex mutex_;
 	std::vector<OlPluginRecord> plugins_;
 	std::vector<OlConsoleCommand> commands_;
+	std::vector<uint64_t> detachedPlugins_;
+	std::atomic<bool> hasDetached_ {false};
 	std::unordered_set<uint64_t> closed_;
 	std::shared_mutex workGate_;
 	uint64_t nextCommandHandle_ = 1;

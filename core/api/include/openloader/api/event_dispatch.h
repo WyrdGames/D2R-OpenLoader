@@ -56,8 +56,20 @@ public:
 	void Close(ol_plugin self);
 
 	// Drops every subscription of the plugin and waits, as Unsubscribe does, for callbacks
-	// still running on other threads.
+	// still running on other threads. Also waits for the callbacks of subscriptions DetachPlugin dropped earlier.
+	// Never call this from inside a callback: the callbacks of two plugins faulting on two threads would wait for
+	// each other.
 	void RemovePlugin(ol_plugin self);
+
+	// The part of RemovePlugin that does not wait: every subscription of the plugin is dropped (no new delivery
+	// starts), and the callbacks still running are left for the RemovePlugin that follows. Safe in a fault handler,
+	// on a firing thread inside any number of callbacks.
+	void DetachPlugin(ol_plugin self);
+
+	// Called on a thread each time its outermost Fire returns, i.e. when that thread is inside none of this
+	// process's event callbacks. A hook that waits for callbacks (RemovePlugin) is only safe from here. Call before
+	// any event fires.
+	void SetIdleHook(std::function<void()> hook);
 
 	uint64_t NextSequence() noexcept { return sequence_.fetch_add(1); }
 
@@ -82,6 +94,8 @@ private:
 	mutable std::mutex mutex_;
 	std::condition_variable callbacksDone_;
 	std::vector<SubscriberPtr> subscribers_;
+	// Subscriptions DetachPlugin dropped whose callbacks may still be running; RemovePlugin waits them out.
+	std::vector<SubscriberPtr> detached_;
 	std::unordered_map<std::string, uint32_t> namedEvents_;
 	std::unordered_set<uint64_t> closed_;
 	uint64_t nextHandle_ = 1;
@@ -89,6 +103,7 @@ private:
 	std::atomic<uint64_t> sequence_ {1};
 	CallbackGuard guard_ = nullptr;
 	FaultFn onFault_;
+	std::function<void()> idleHook_;
 };
 
 } // namespace openloader::api

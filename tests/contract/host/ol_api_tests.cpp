@@ -822,6 +822,174 @@ void TestRegistriesRefuseClosedPlugin() {
 	CHECK(events.Subscribe(other, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_OK);
 }
 
+// --- Two plugins faulting at once ---
+
+// What the host does when a plugin's callback faults outside gameplay, and what it must never do: wait, on the firing
+// thread, for the callbacks of the plugin that are still running on other threads.
+struct FaultRace {
+	openloader::api::OlSession session;
+	uint32_t outerP = 0, outerQ = 0, innerP = 0, innerQ = 0;
+	ol_plugin driver {902};
+	ol_plugin p {900};
+	ol_plugin q {901};
+	std::atomic<int> inOuter {0};
+	std::atomic<int> done {0};
+};
+
+thread_local bool t_callbackFaulted = false;
+
+// userData is a FaultRace* with `emit` set: an outer callback, which waits until both threads are inside one and then
+// emits the other plugin's inner event. Without `emit`: an inner callback, which "faults".
+struct FaultRaceCall {
+	FaultRace* race = nullptr;
+	const uint32_t* emit = nullptr;
+};
+
+void OL_CALL FaultRaceCallback(const ol_event*, void* userData) OL_NOEXCEPT {
+	auto* call = static_cast<FaultRaceCall*>(userData);
+	if (call->emit == nullptr) {
+		t_callbackFaulted = true;
+		return;
+	}
+	call->race->inOuter++;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (call->race->inOuter.load() < 2 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+	call->race->session.Table().emitEvent(call->race->driver, *call->emit, nullptr, 0);
+}
+
+bool FaultRaceGuard(ol_event_fn callback, const ol_event* event, void* userData, openloader::api::FaultCapture* fault) noexcept {
+	t_callbackFaulted = false;
+	callback(event, userData);
+	if (!t_callbackFaulted) return true;
+	fault->code = 0xC0000005;
+	fault->valid = false;
+	return false;
+}
+
+void TestConcurrentFaultsDoNotDeadlock() {
+	using namespace openloader::api;
+	// Leaked on a failure: the threads that are stuck in it must not outlive what they use.
+	auto* race = new FaultRace();
+	auto* callQ = new FaultRaceCall {race, &race->innerP};  // Q's outer callback emits P's inner event
+	auto* callP = new FaultRaceCall {race, &race->innerQ};
+	auto* inner = new FaultRaceCall {race, nullptr};
+	race->session.Events().SetCallbackGuard(&FaultRaceGuard, [race](ol_plugin owner, uint32_t, const FaultCapture&) {
+		race->session.DetachPlugin(owner);  // what Core::HandleOpenEventFault does outside gameplay
+	});
+	const auto& table = race->session.Table();
+	CHECK(table.registerEvent(race->driver, "race.outer.p", &race->outerP) == OL_OK);
+	CHECK(table.registerEvent(race->driver, "race.outer.q", &race->outerQ) == OL_OK);
+	CHECK(table.registerEvent(race->driver, "race.inner.p", &race->innerP) == OL_OK);
+	CHECK(table.registerEvent(race->driver, "race.inner.q", &race->innerQ) == OL_OK);
+	ol_subscription s[4] {};
+	CHECK(table.subscribe(race->p, race->outerP, OL_THREAD_ANY, 0, FaultRaceCallback, callP, &s[0]) == OL_OK);
+	CHECK(table.subscribe(race->q, race->outerQ, OL_THREAD_ANY, 0, FaultRaceCallback, callQ, &s[1]) == OL_OK);
+	CHECK(table.subscribe(race->p, race->innerP, OL_THREAD_ANY, 0, FaultRaceCallback, inner, &s[2]) == OL_OK);
+	CHECK(table.subscribe(race->q, race->innerQ, OL_THREAD_ANY, 0, FaultRaceCallback, inner, &s[3]) == OL_OK);
+
+	// T1 is in Q's callback, which emits P's event; P's callback faults on T1. T2 is in P's callback, which emits Q's
+	// event; Q's callback faults on T2. A handler that waited for the other plugin's callbacks would wait for the
+	// other thread, which waits for this one.
+	std::thread t1([race] {
+		race->session.Table().emitEvent(race->driver, race->outerQ, nullptr, 0);
+		race->done++;
+	});
+	std::thread t2([race] {
+		race->session.Table().emitEvent(race->driver, race->outerP, nullptr, 0);
+		race->done++;
+	});
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (race->done.load() < 2 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	const bool finished = race->done.load() == 2;
+	CHECK(finished);
+	if (!finished) {
+		t1.detach();
+		t2.detach();
+		return;
+	}
+	t1.join();
+	t2.join();
+	CHECK(race->session.IsClosed(race->p));
+	CHECK(race->session.IsClosed(race->q));
+	// Both are fully torn down once the threads are out of their callbacks: nothing of either is left to fire.
+	EventCapture cap {};
+	ol_subscription gone {};
+	CHECK(table.subscribe(race->p, race->outerP, OL_THREAD_ANY, 0, TestEventCallback, &cap, &gone) == OL_ERR_STALE_HANDLE);
+	CHECK(race->session.Events().Unsubscribe(race->p, s[0]) == OL_ERR_NOT_FOUND);
+	CHECK(race->session.Events().Unsubscribe(race->q, s[1]) == OL_ERR_NOT_FOUND);
+	delete race;
+	delete callQ;
+	delete callP;
+	delete inner;
+}
+
+// The fault handler does not wait, but the plugin is still drained: the sweep that follows, once the faulting thread
+// is out of its callbacks, waits for a callback of the plugin that is still running on another thread.
+void TestDetachedPluginIsDrainedAfterTheCallbacks() {
+	using namespace openloader::api;
+	struct State {
+		OlSession session;
+		ol_plugin p {910};
+		ol_plugin driver {911};
+		uint32_t blockEvent = 0, faultEvent = 0;
+		std::mutex mutex;
+		std::condition_variable changed;
+		bool inCallback = false, release = false;
+		std::atomic<bool> firingDone {false};
+	};
+	auto* st = new State();
+	st->session.Events().SetCallbackGuard(&FaultRaceGuard, [st](ol_plugin owner, uint32_t, const FaultCapture&) {
+		st->session.DetachPlugin(owner);
+	});
+	const auto& table = st->session.Table();
+	CHECK(table.registerEvent(st->driver, "drain.block", &st->blockEvent) == OL_OK);
+	CHECK(table.registerEvent(st->driver, "drain.fault", &st->faultEvent) == OL_OK);
+	ol_subscription sb {}, sf {};
+	CHECK(table.subscribe(st->p, st->blockEvent, OL_THREAD_ANY, 0, [](const ol_event*, void* user) OL_NOEXCEPT {
+		auto* state = static_cast<State*>(user);
+		std::unique_lock lock(state->mutex);
+		state->inCallback = true;
+		state->changed.notify_all();
+		state->changed.wait(lock, [&] { return state->release; });
+	}, st, &sb) == OL_OK);
+	FaultRaceCall faulting {nullptr, nullptr};
+	CHECK(table.subscribe(st->p, st->faultEvent, OL_THREAD_ANY, 0, FaultRaceCallback, &faulting, &sf) == OL_OK);
+
+	std::thread blocker([st] { st->session.Table().emitEvent(st->driver, st->blockEvent, nullptr, 0); });
+	{
+		std::unique_lock lock(st->mutex);
+		st->changed.wait(lock, [&] { return st->inCallback; });
+	}
+	std::thread firer([st] {
+		st->session.Table().emitEvent(st->driver, st->faultEvent, nullptr, 0);
+		st->firingDone = true;
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	// Still waiting for the blocked callback, in the sweep after its firing, not in the handler.
+	CHECK(!st->firingDone.load());
+	CHECK(st->session.IsClosed(st->p));
+	{
+		std::lock_guard lock(st->mutex);
+		st->release = true;
+	}
+	st->changed.notify_all();
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!st->firingDone.load() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	const bool finished = st->firingDone.load();
+	CHECK(finished);
+	blocker.join();
+	if (finished) {
+		firer.join();
+		delete st;
+	} else {
+		firer.detach();
+	}
+}
+
 // An emit is not delivered once its source plugin is closed: not by a call that passed the API's early check before
 // the teardown, and not to the callbacks that come after the source was closed in the middle of its own firing.
 void TestEmitAfterSourceClosed() {
@@ -922,6 +1090,8 @@ int main(int argc, char** argv) {
 	run("registration_races_teardown", TestRegistrationRacesTeardown);
 	run("registries_refuse_closed_plugin", TestRegistriesRefuseClosedPlugin);
 	run("emit_after_source_closed", TestEmitAfterSourceClosed);
+	run("concurrent_faults_do_not_deadlock", TestConcurrentFaultsDoNotDeadlock);
+	run("detached_plugin_is_drained", TestDetachedPluginIsDrainedAfterTheCallbacks);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail > 0 ? 1 : 0;

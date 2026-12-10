@@ -407,6 +407,7 @@ ol_result OL_CALL Api_runCommand(ol_plugin self, const char* line, char* outputB
 
 OlSession::OlSession() : leases_(events_) {
 	BuildTable();
+	events_.SetIdleHook([this] { SweepDetached(); });
 	OlSession* expected = nullptr;
 	g_activeSession.compare_exchange_strong(expected, this);
 }
@@ -607,6 +608,33 @@ bool OlSession::IsClosed(ol_plugin self) const {
 		return closed_.count(self.value) != 0;
 	} catch (...) {
 		return true;
+	}
+}
+
+void OlSession::DetachPlugin(ol_plugin self) {
+	ClosePlugin(self);
+	events_.DetachPlugin(self);
+	try {
+		std::lock_guard lock(mutex_);
+		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
+		detachedPlugins_.push_back(self.value);
+		hasDetached_ = true;
+	} catch (...) {}
+}
+
+void OlSession::SweepDetached() {
+	if (!hasDetached_) return;
+	std::vector<uint64_t> plugins;
+	try {
+		std::lock_guard lock(mutex_);
+		plugins.swap(detachedPlugins_);
+		hasDetached_ = false;
+	} catch (...) {
+		return;
+	}
+	// Taken off the list first: the withdrawals RemovePlugin fires finish a firing on this thread, which comes back here.
+	for (const uint64_t value : plugins) {
+		RemovePlugin(ol_plugin {value});
 	}
 }
 
