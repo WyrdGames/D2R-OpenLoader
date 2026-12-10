@@ -203,7 +203,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 1208 | STUB | `__cdecl` | Register-adapter stub; clamp value by TLS mode flag | yes |
 | 1210 | STUB | `__cdecl` | Register-adapter stub; save volatile regs, map id ranges | yes |
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
-| 1344 | STUB | `__cdecl` | Register-adapter stub; bounds-checked span compare | yes |
+| 1344 | STUB | `__cdecl` | Register-adapter stub; TXT "Expansion" row test (reader in rsi) | yes |
 | 1361 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1362 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1367 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
@@ -453,12 +453,11 @@ ERROR and forwards without selecting.
 ### 6.1 Excel read (ordinal 122)
 
 ```
-void* read_excel_from_archive(const char* name, uint32_t* out_size)
+void read_excel_from_archive(uint32_t mode, void* name, void* out)
 ```
 
-Reads an Excel BIN from CASC storage or the active mod archive. Logs the read.
-Delegates to `game.slot.excel_read_archive`. Returns the data pointer
-(null on failure) and writes the size through `out_size`.
+Reads an Excel BIN from CASC storage or the active mod archive. Passes all three arguments
+unchanged to `game.slot.excel_read_archive`; the game writes the result through `out`.
 
 ### 6.2 TLS archive wrapper (ordinal 133)
 
@@ -583,8 +582,10 @@ Serialise the key-binding table to the `[bindings]` text format for config persi
 ### 8.1 Panel and layout loaders (ordinals 102, 103, 105)
 
 ```
-void load_panel_N(...)
+bool load_panel_N(a, b, c, d)
 ```
+
+Each passes its four arguments to its game slot and returns the slot's bool (false while unbound).
 
 | Ordinal | What it loads |
 |-|-|
@@ -604,12 +605,18 @@ void load_panel_N(...)
 ### 8.3 Main-menu and ControllerOverlay panel hooks (ordinals 186–190, 1068)
 
 ```
-void panel_hook_N(PanelContext* ctx)
+void panel_hook_186(void* panel, void* message)   -> game.fn.panel_186
+void panel_hook_187(void* panel, void* message)   -> game.fn.panel_187
+void panel_hook_188(void* panel)                  -> game.fn.panel_188
+void panel_hook_189(void* panel)                  -> game.fn.panel_189
+void panel_hook_190(void* panel, void* message)   -> game.fn.panel_190
+void panel_hook_1068(void* panel)                 -> game.fn.panel_1068
 ```
 
-Each hooks a specific panel lifecycle event (create, show, hide, update, destroy)
-for the main menu or the ControllerOverlay. They extend the panel with D2RLoader's
-menu items and overlay elements.
+Each replaces a title or overlay panel method in the game's vtables. Each forwards its arguments
+unchanged to the game's original method through its `game.fn` binding, so title panel messages,
+updates and draws run as in the unmodified game. The loader's own menu items and overlay
+elements are not added. 1068 is reached from inside the original that 189 forwards to.
 
 ### 8.4 Controls-menu hook (ordinal 197)
 
@@ -950,10 +957,29 @@ uint32_t get_extended_limit(void)
 
 Returns `0xffff` when `core.flag.extended_limits` is true, otherwise `0x100000`.
 
-### 13.9 Bounds-checked span compare (ordinal 1344)
+### 13.9 TXT "Expansion" row test (ordinal 1344)
 
-Performs a bounds-checked comparison of two memory spans. Returns the comparison
-result as a signed integer.
+The game calls this from its TXT reader where it would compare the current row with the literal
+`Expansion`, and branches on `eax != 0` like a `strcmp`. The export takes no usable arguments:
+`rcx` holds the row cursor and `rsi` holds the game's reader. The reader begins with the text's
+base pointer and size, and also holds the header's column count; `TxtRowReader` in the source
+fixes the layout. The text holds NUL-terminated fields, with the header row starting at `base`.
+
+On Windows the export is a MASM entry that passes `rcx` and `rsi` to
+`ol_cr_noname_1344_row_check(cursor, reader)` and returns its `eax`. On other hosts the export is
+that function itself, taking the two arguments in the normal way.
+
+```
+uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* reader)
+```
+
+1. Return 1 if `cursor`, `reader` or `base` is null, or if `cursor` is outside `[base, base + size)`.
+2. Walk the header (from `base`) and the row (from `cursor`, to `base + size`) field by field, at most
+   `column_count` fields. A field ends at its NUL. If a newline or the end of the text comes first,
+   the row is malformed: return 1.
+3. Skip each column whose header field starts with `*` (a comment column).
+4. At the first other column, return 0 if the row's field is exactly `Expansion`, otherwise 1.
+5. If every column is a comment column, or `column_count` is 0, return 1.
 
 ## 14. SRW-locked table accessors (ordinals 1361, 1362, 1367, 1368, 1369)
 
@@ -998,7 +1024,7 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up` |
+| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
@@ -1013,7 +1039,8 @@ These are pure compute functions with no side effects beyond their output parame
 
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
-`memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, then the four
+`memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
+`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, then the four
 `game.field.archive_request.*` fields (§5.1). Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
@@ -1155,6 +1182,28 @@ Steam mode is not supported`.
 **Call:** ordinals 111, 223, 126, 184, 183, 108, 159 and 196 with distinct arguments.
 **Expected:** each binding is called once with the arguments unchanged; each export returns the
 binding's value unchanged; nothing is logged.
+
+#### V15-16: Title panels and UI loaders
+
+**Setup:** the six panel bindings, the three loader slots and `excel_read_archive` record their
+arguments; the loader slots return true, false, true.
+**Call:** ordinals 186–190, 1068, 102, 103, 105 and 122 with distinct arguments.
+**Expected:** each binding is called once with the arguments unchanged; 102, 103 and 105 return
+true, false, true; nothing is logged.
+**Call:** 186, 1068 and 102 with nothing bound.
+**Expected:** 102 returns false; two ERROR lines naming `game.fn.panel_186` and `game.fn.panel_1068`.
+
+#### V15-17: TXT "Expansion" row test
+
+**Setup:** header `Name\0Value\0`, rows `Expansion\0\0` and `Sword\0\0`, two columns.
+**Expected:** 0 for the `Expansion` row, 1 for `Sword`, 1 at the header itself.
+**Expected:** 1 for a null cursor, a null reader, a null base, a cursor at `base + size`, and a cursor before `base`.
+**Expected:** 0 for a cursor at `base` when the first field there is `Expansion`.
+**Setup:** header `*note\0Name\0`. **Expected:** the second column decides (0 for `Expansion`);
+with one column or zero columns, 1. With only comment columns, 1.
+**Expected:** 1 for `Expansions`, `Expansio`, a field ending in a newline, and an unterminated field.
+**Call:** the 1344 export itself, on Windows entered with the reader in `rsi` and `rdx` cleared.
+**Expected:** the same results as the direct calls.
 
 #### V15-15: Archive-manager storage selection
 
