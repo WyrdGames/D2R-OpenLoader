@@ -246,6 +246,8 @@ private:
 	bool InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Runs the unload export of either kind; for an Open API plugin then removes what it left registered.
 	void InvokeUnload(PluginRuntime& runtime);
+	// True, with the failure text set, when the plugin faulted while its load export ran.
+	static bool FaultedDuringLoad(const PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
 	// candidates OrderPlugins left out, which carry no per-plugin event.
 	void FinishLoadRound(const LoadReport& report, size_t excluded = 0);

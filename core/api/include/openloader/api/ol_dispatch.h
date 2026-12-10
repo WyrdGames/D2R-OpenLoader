@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::api {
@@ -70,6 +71,11 @@ public:
 
 	void RemovePlugin(ol_plugin self);
 
+	// A closed handle belongs to a plugin that was stopped after a fault: the calls that register something, emit
+	// or start work refuse it with OL_ERR_STALE_HANDLE. Handles are never reused, so a close is permanent.
+	void ClosePlugin(ol_plugin self);
+	[[nodiscard]] bool IsClosed(ol_plugin self) const;
+
 	using LogFn = std::function<void(ol_plugin, int32_t, const char*)>;
 	using PathFn = std::function<ol_result(ol_plugin, uint32_t, char*, size_t, size_t*)>;
 	using ThreadFn = std::function<uint32_t(ol_plugin)>;
@@ -122,6 +128,7 @@ private:
 	mutable std::mutex mutex_;
 	std::vector<OlPluginRecord> plugins_;
 	std::vector<OlConsoleCommand> commands_;
+	std::unordered_set<uint64_t> closed_;
 	uint64_t nextCommandHandle_ = 1;
 };
 

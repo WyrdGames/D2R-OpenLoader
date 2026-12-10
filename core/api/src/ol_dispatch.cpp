@@ -22,6 +22,11 @@ ol_result Fail(ol_plugin self, ol_result code, uint32_t svc, const char* text) {
 	return code;
 }
 
+// A plugin stopped after a fault gets nothing new: no subscriptions, events, services, commands or work.
+bool Refused(const OlSession* s, ol_plugin self) {
+	return s->IsClosed(self);
+}
+
 // Writes one output record under the structSize convention: zero-fill callerSize bytes,
 // copy the fields that fit, store the bytes written back into structSize.
 void WriteRecord(const OlPluginRecord& src, void* dst, uint32_t callerSize) {
@@ -109,6 +114,7 @@ ol_result OL_CALL Api_publishService(ol_plugin self, const char* name, uint32_t 
                                      const void* table, ol_service* outService) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	const ol_result r = s->Leases().Publish(self, name, version, table, outService);
 	if (OL_FAILED(r)) RecordDetail(self, r, OL_SERVICE_CORE, "publishService failed");
 	return r;
@@ -126,6 +132,7 @@ ol_result OL_CALL Api_acquireService(ol_plugin self, const char* name, uint32_t 
                                      ol_lease* outLease, const void** outTable) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	const ol_result r = s->Leases().Acquire(self, name, minVersion, outLease, outTable);
 	if (OL_FAILED(r)) RecordDetail(self, r, OL_SERVICE_CORE, "acquireService failed");
 	return r;
@@ -183,6 +190,7 @@ ol_result OL_CALL Api_subscribe(ol_plugin self, uint32_t eventId, uint32_t deliv
                                 ol_event_fn callback, void* userData, ol_subscription* outSub) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->Events().Subscribe(self, eventId, deliverOn, priority, callback, userData, outSub);
 }
 
@@ -195,12 +203,14 @@ ol_result OL_CALL Api_unsubscribe(ol_plugin self, ol_subscription sub) OL_NOEXCE
 ol_result OL_CALL Api_registerEvent(ol_plugin self, const char* name, uint32_t* outEventId) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->Events().RegisterEvent(self, name, outEventId);
 }
 
 ol_result OL_CALL Api_emitEvent(ol_plugin self, uint32_t eventId, const void* data, uint32_t size) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->Events().EmitEvent(self, eventId, data, size);
 }
 
@@ -214,6 +224,7 @@ uint32_t OL_CALL Api_currentThread(ol_plugin self) OL_NOEXCEPT {
 ol_result OL_CALL Api_postTask(ol_plugin self, uint32_t thread, ol_task_fn task, void* taskContext) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	if (task == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "task is null");
 	if (s->onPostTask) return s->onPostTask(self, thread, task, taskContext);
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "postTask not available");
@@ -222,6 +233,7 @@ ol_result OL_CALL Api_postTask(ol_plugin self, uint32_t thread, ol_task_fn task,
 ol_result OL_CALL Api_startWorker(ol_plugin self, const ol_worker_desc* desc, ol_worker* outWorker) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	if (desc == nullptr || outWorker == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "null argument");
 	if (desc->structSize < OL_WORKER_DESC_V1_SIZE) return Fail(self, OL_ERR_BAD_STRUCT_SIZE, OL_SERVICE_CORE, "worker desc too small");
 	if (desc->run == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "worker run is null");
@@ -359,6 +371,7 @@ ol_result OL_CALL Api_vfsRead(ol_plugin self, const char* virtualPath, void* buf
 ol_result OL_CALL Api_registerCommand(ol_plugin self, const ol_command_desc* desc, ol_command* outCommand) OL_NOEXCEPT {
 	auto* s = S();
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
+	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	return s->RegisterCommand(self, desc, outCommand);
 }
 
@@ -554,6 +567,22 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 		return cmdResult;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
+	}
+}
+
+void OlSession::ClosePlugin(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		closed_.insert(self.value);
+	} catch (...) {}
+}
+
+bool OlSession::IsClosed(ol_plugin self) const {
+	try {
+		std::lock_guard lock(mutex_);
+		return closed_.count(self.value) != 0;
+	} catch (...) {
+		return true;
 	}
 }
 

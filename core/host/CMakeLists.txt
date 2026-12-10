@@ -75,6 +75,8 @@ ol_add_open_fixture(open_wide_deps OPEN_ID="open.widedeps" OPEN_DEPS=2)
 ol_add_open_fixture(open_event_fault OPEN_ID="open.efault" OPEN_EVENT=1)
 ol_add_open_fixture(open_event_fault_multi OPEN_ID="open.emulti" OPEN_EVENT=1 OPEN_SECOND=1)
 ol_add_open_fixture(open_second OPEN_ID="open.second" OPEN_SECOND=1)
+ol_add_open_fixture(open_nested_fault OPEN_ID="open.nested" OPEN_NESTED=1)
+ol_add_open_fixture(open_load_nested_fault OPEN_ID="open.lnested" OPEN_NESTED=2)
 
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
@@ -134,6 +136,8 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_directory
     open_api_event_fault
     open_api_event_fault_stops_plugin
+    open_api_event_fault_nested
+    open_api_event_fault_during_load
     open_api_event_fault_gameplay
     open_api_real_plugins
 )

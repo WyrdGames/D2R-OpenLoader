@@ -535,6 +535,16 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 	return true;
 }
 
+// A plugin that faulted while its load export was running is not loaded, whatever the export returned.
+bool Core::FaultedDuringLoad(const PluginRuntime& runtime, std::string& failTitle, std::string& failDetail) {
+	if (!runtime.faulted.load()) {
+		return false;
+	}
+	failTitle  = "Plugin crashed while loading";
+	failDetail = Format("A callback of the plugin raised exception 0x%08lx while it was loading", runtime.faultCode.load());
+	return true;
+}
+
 bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail) {
 	if (candidate.kind == PluginKind::Abi) {
 		bool loaded = false;
@@ -546,8 +556,9 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		if (!loaded) {
 			failTitle  = "Plugin could not be loaded";
 			failDetail = "The plugin reported that it could not load";
+			return false;
 		}
-		return loaded;
+		return !FaultedDuringLoad(runtime, failTitle, failDetail);
 	}
 
 	std::string pluginPath;
@@ -584,7 +595,7 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		if (OL_SUCCEEDED(openApi_->Details().GetLast(runtime.openHandle, &last)) && last.text[0] != '\0') {
 			failDetail += Format(" (%s)", std::string(last.text, strnlen(last.text, sizeof(last.text))).c_str());
 		}
-	} else {
+	} else if (!FaultedDuringLoad(runtime, failTitle, failDetail)) {
 		return true;
 	}
 	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
@@ -870,6 +881,9 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 void Core::DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
                                 std::string_view what) noexcept {
 	try {
+		if (runtime) {
+			runtime->faulted = true;
+		}
 		const char* id = runtime ? runtime->id.c_str() : "<unknown>";
 		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 		const FaultPolicy policy = runtime && options_.faultPolicy ? options_.faultPolicy(runtime->id) : FaultPolicy::Disable;
@@ -891,7 +905,13 @@ void Core::DisableFaultedPlugin(const D2RL::PluginContext* context, const std::s
 // subscription: its other subscriptions, commands and services go, and its hooks are quiesced like any other fault.
 void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, unsigned long code) noexcept {
 	try {
+		// First of all: from here on the plugin can register nothing, and a load still running cannot complete.
+		openApi_->ClosePlugin(owner);
 		const auto        runtime = ResolveOpenRuntime(owner);
+		if (runtime) {
+			runtime->faultCode = code;
+			runtime->faulted   = true;
+		}
 		const std::string id      = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
 		                                    id.c_str(), eventId, code));

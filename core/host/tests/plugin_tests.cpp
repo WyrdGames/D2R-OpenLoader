@@ -1003,6 +1003,57 @@ void OpenApiEventFaultStopsPlugin() {
 	CHECK(HasRecord("openunload:open.emulti:self"));
 }
 
+// A callback that faults inside a nested event closes the plugin at once: when the outer callback carries on,
+// everything it tries to register is refused, and the other plugin is unaffected.
+void OpenApiEventFaultNested() {
+	Game game("open_api_event_fault_nested");
+	game.Put(FIXTURE_DLL_open_nested_fault, LoadScope::Mod, L"nested_fault.dll");
+	game.Put(FIXTURE_DLL_open_second, LoadScope::Mod, L"second.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireReady();
+	CHECK(HasRecord("openready:open.nested"));
+	CHECK(HasRecord("openready:open.second"));
+	const std::string stale = std::to_string(OL_ERR_STALE_HANDLE);
+	CHECK(HasRecord("opennested:open.nested:" + stale + ":" + stale));
+	const auto faulted = host.core->OpenApi().FindPlugin("open.nested");
+	CHECK(faulted.has_value());
+	if (faulted) CHECK_EQ(faulted->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	// The refused subscription never runs; the other plugin keeps running.
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireAllLoaded(5, 5);
+	host.core->OpenApi().Events().FireReady();
+	CHECK(FindRecord("openlate:open.nested") < 0);
+	CHECK(FindRecord("openready:open.nested") < 0);
+	CHECK(HasRecord("openready:open.second"));
+	CHECK(HasRecord("openall:open.second:5:5"));
+}
+
+// A fault during ol_plugin_load comes before any registry record exists; it still stops the load from completing.
+void OpenApiEventFaultDuringLoad() {
+	Game game("open_api_event_fault_during_load");
+	const auto path = game.Put(FIXTURE_DLL_open_load_nested_fault, LoadScope::Mod, L"load_nested.dll");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	Expect(report, LoadEventKind::Failed, L"load_nested.dll", "Plugin crashed while loading");
+	const std::string stale = std::to_string(OL_ERR_STALE_HANDLE);
+	CHECK(HasRecord("openloadnested:open.lnested:" + stale + ":" + stale));
+	// Never loaded: no record, no later events, no unload, nothing left registered, module released.
+	CHECK(!host.core->OpenApi().FindPlugin("open.lnested").has_value());
+	CHECK(host.core->LoadedPlugins().size() == 1);
+	CHECK(FindRecord("openall:open.lnested") < 0);
+	CHECK(FindRecord("openlate:open.lnested") < 0);
+	CHECK(HasRecord("openall:open.good:1:1"));
+	CHECK_EQ(host.core->Owners().Count(), size_t {1});
+	CHECK(!IsMapped(path));
+	host.core->UnloadLoadedPlugins();
+	CHECK(FindRecord("openunload:open.lnested") < 0);
+}
+
 void OpenApiEventFaultGameplay() {
 	Game game("open_api_event_fault_gameplay");
 	game.Put(FIXTURE_DLL_open_event_fault, LoadScope::Mod, L"event_fault.dll");
@@ -1109,6 +1160,8 @@ int main(int argc, char** argv) {
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
 		{"open_api_event_fault_stops_plugin", OpenApiEventFaultStopsPlugin},
+		{"open_api_event_fault_nested", OpenApiEventFaultNested},
+		{"open_api_event_fault_during_load", OpenApiEventFaultDuringLoad},
 		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
