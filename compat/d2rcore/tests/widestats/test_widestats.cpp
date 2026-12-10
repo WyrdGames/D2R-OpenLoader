@@ -58,7 +58,7 @@ struct FakeISCRow {
     int32_t  queueChanged;
     int32_t  fMin;
     int32_t  fCallback;
-    int32_t  valShift;
+    uint8_t  valShift;
     int32_t  minAccr;
     int32_t  keepZero;
     int32_t  hasOpSource;
@@ -76,7 +76,7 @@ struct FakeISCRow {
     int32_t  linkedState;
     int32_t  sendOther;
     int32_t  clientRefresh;
-    int32_t  saveBits;
+    uint8_t  saveBits;
     int32_t  saveAdd;
     int32_t  saveParamBits;
     int32_t  sendBits;

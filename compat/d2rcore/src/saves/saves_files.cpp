@@ -226,11 +226,13 @@ static void SetSavedGameDirectoryName(const char* name) {
     orig(name);
 }
 
-/* 1360 */
+/* 1360: the game's delete returns nothing, so a call that reached it counts as success. */
 static int32_t DeleteCharacterSaveFile(const char* path) {
-    auto orig = need_original<int32_t(const char*)>("DeleteCharacterSaveFile",
-                                                    "game.fn.DeleteCharacterSaveFile.original");
-    return orig ? orig(path) : static_cast<int32_t>(kNoOriginalError);
+    auto orig = need_original<void(const char*)>("DeleteCharacterSaveFile",
+                                                 "game.fn.DeleteCharacterSaveFile.original");
+    if (!orig) return static_cast<int32_t>(kNoOriginalError);
+    orig(path);
+    return 0;
 }
 
 /* ---- Reading a character ----------------------------------------------- */
@@ -399,26 +401,26 @@ static void WritePlayerSaveIntro(void* a1, void* player, void* a3, uint8_t** cur
         wr32(start + 4, write_wide() ? kExtendedVersion : kRetailVersion);
 }
 
-/* 1220 */
-static int32_t WriteStashItemList(void* writer, void* owner, int32_t version) {
-    auto orig = need_original<int32_t(void*, void*, int32_t)>(
+/* 1220: the game passes six arguments where the spec lists none; all are forwarded. */
+static int32_t WriteStashItemList(void* game, void* body, uint8_t* buffer, uint32_t capacity,
+                                  int32_t flag, intptr_t reserved) {
+    auto orig = need_original<int32_t(void*, void*, uint8_t*, uint32_t, int32_t, intptr_t)>(
         "WriteStashItemList", "game.fn.WriteStashItemList.original");
-    int32_t r = orig ? orig(writer, owner, version) : -1;
+    int32_t r = orig ? orig(game, body, buffer, capacity, flag, reserved) : -1;
     if (r >= 0) return r;
     mark_write_failed();
     return 0;
 }
 
-/* 1061 */
-static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t** data, uint32_t requested,
+/* 1061: the game passes the buffer itself, not the pointer-to-pointer the spec describes. */
+static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t* data, uint32_t requested,
                                            uint32_t* written) {
-    auto orig = need_original<int32_t(void*, const uint8_t**, uint32_t, uint32_t*)>(
+    auto orig = need_original<int32_t(void*, const uint8_t*, uint32_t, uint32_t*)>(
         "WriteD2sFileWithEnvironment", "game.fn.WriteD2sFileWithEnvironment.original");
     int32_t r = orig ? orig(holder, data, requested, written) : static_cast<int32_t>(kNoOriginalError);
-    const uint8_t* buf = data ? *data : nullptr;
     LastWrite& last = last_write();
     last.holder = holder;
-    last.character = buf ? d2s_name(buf, requested) : std::string();
+    last.character = data ? d2s_name(data, requested) : std::string();
     last.requested = requested;
     last.written = written ? *written : 0;
     if (r == 0 && written && *written == requested) return r;
@@ -431,32 +433,33 @@ static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t** data, u
     return r;
 }
 
-/* 1062 */
+/* 1062: the game's close returns nothing, so only a missing original can fail here. */
 static int32_t CloseD2sFileWithEnvironment(void* holder) {
-    auto orig = need_original<int32_t(void*)>("CloseD2sFileWithEnvironment",
-                                              "game.fn.CloseD2sFileWithEnvironment.original");
-    int32_t r = orig ? orig(holder) : static_cast<int32_t>(kNoOriginalError);
+    auto orig = need_original<void(void*)>("CloseD2sFileWithEnvironment",
+                                           "game.fn.CloseD2sFileWithEnvironment.original");
     LastWrite last;
     if (last_write().holder == holder) last = std::move(last_write());
     last_write() = LastWrite{};
-    if (r == 0) return r;
-    unsigned long err = static_cast<unsigned long>(static_cast<uint32_t>(r));
-    std::string reason = "Windows error " + std::to_string(err) + ".";
-    log_file_failure("close", err, reason.c_str(), last.requested, last.written, last.character, holder);
-    return r;
+    if (orig) {
+        orig(holder);
+        return 0;
+    }
+    std::string reason = "Windows error " + std::to_string(kNoOriginalError) + ".";
+    log_file_failure("close", kNoOriginalError, reason.c_str(), last.requested, last.written,
+                     last.character, holder);
+    return static_cast<int32_t>(kNoOriginalError);
 }
 
 /* ---- Shared-stash sections and the save batch -------------------------- */
 
-static int32_t write_stash_section(const char* exportName, const char* binding, const char* section,
-                                   void* a1, void* owner, uint8_t* pageHeader) {
-    auto orig = need_original<int32_t(void*, void*)>(exportName, binding);
+template <typename Call>
+static int32_t write_stash_section(const char* section, void* owner, uint8_t* pageHeader, Call call) {
     bool wide = settings().extendedWrite;
     int32_t r = 0;
     bool encodingError = false;
     {
         CtxScope scope(tls().write, wide);
-        if (orig) r = orig(a1, owner);
+        r = call();
         encodingError = scope.ctx().failed;
     }
     if (r <= 0 || encodingError) {
@@ -473,28 +476,32 @@ static int32_t write_stash_section(const char* exportName, const char* binding, 
     return r;
 }
 
-/* 1216: the game writes every tab body through here, kind-0 tab pages and the kind-1 page alike. */
-static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_t* pageHeader) {
-    return write_stash_section("WriteAdvancedStashProxySaveToBuffer",
-                               "game.fn.WriteAdvancedStashProxySaveToBuffer.original",
-                               "advanced stash", a1, owner, pageHeader);
+/* 1216: every tab body, kind 0 and kind 1; the game passes a fourth argument the spec omits. */
+static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_t* pageHeader,
+                                                   intptr_t a4) {
+    auto orig = need_original<int32_t(void*, void*, uint8_t*, intptr_t)>(
+        "WriteAdvancedStashProxySaveToBuffer", "game.fn.WriteAdvancedStashProxySaveToBuffer.original");
+    return write_stash_section("advanced stash", owner, pageHeader,
+                               [&] { return orig ? orig(a1, owner, pageHeader, a4) : 0; });
 }
 
 /* 1217 */
 static int32_t WriteExpansionPlayerDataSaveToBuffer(void* a1, void* owner, uint8_t* pageHeader) {
-    return write_stash_section("WriteExpansionPlayerDataSaveToBuffer",
-                               "game.fn.WriteExpansionPlayerDataSaveToBuffer.original",
-                               "expansion player data", a1, owner, pageHeader);
+    auto orig = need_original<int32_t(void*, void*)>(
+        "WriteExpansionPlayerDataSaveToBuffer", "game.fn.WriteExpansionPlayerDataSaveToBuffer.original");
+    return write_stash_section("expansion player data", owner, pageHeader,
+                               [&] { return orig ? orig(a1, owner) : 0; });
 }
 
-/* 1221 */
-static void FinishSaveBatch() {
+/* 1221: the game passes the client, which the spec omits; commit and abort both receive it. */
+static void FinishSaveBatch(void* client) {
     static constexpr const char* kName = "FinishSaveBatch";
     if (!tls().batchFailed) {
-        if (auto commit = need_original<void()>(kName, "game.fn.FinishSaveBatch.original")) commit();
+        if (auto commit = need_original<void(void*)>(kName, "game.fn.FinishSaveBatch.original"))
+            commit(client);
         return;
     }
-    if (g().save_batch_abort) g().save_batch_abort();
+    if (g().save_batch_abort) g().save_batch_abort(client);
     else log_unbound(kName, "game.fn.save_batch_abort");
     log_line(kError, "Save batch cancelled. Existing files were not replaced. See the earlier "
                      "character or shared stash save error for the failed step.");

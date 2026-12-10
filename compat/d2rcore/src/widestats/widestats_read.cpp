@@ -191,7 +191,7 @@ using namespace ws;
     const char* name = cfld<const char*>(row, g_ws.f_isc_name);
     if (!name) return;
     if (!g_ws.fn_UiTextFilter(name)) return;
-    int32_t shift = cfld<int32_t>(row, g_ws.f_isc_valShift);
+    int32_t shift = cfld<uint8_t>(row, g_ws.f_isc_valShift);
     int32_t raw = e->value >> shift;
     char buf[256];
     if (l == 0) {

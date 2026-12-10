@@ -92,15 +92,15 @@ private:
     bool failed_ = false;
 };
 
-/* ItemStatCost columns the save formats use. */
+/* ItemStatCost columns the save formats use, at the widths the game stores them. */
 struct StatColumns {
     bool present = false;
-    int32_t saveBits = 0;
+    uint8_t saveBits = 0;
     int32_t saveAdd = 0;
     int32_t saveParamBits = 0;
-    int32_t valShift = 0;
-    int32_t csvBits = 0;
-    int32_t csvParam = 0;
+    uint8_t valShift = 0;
+    uint8_t csvBits = 0;
+    uint8_t csvParam = 0;
     bool csvSigned = false;
 };
 
@@ -260,7 +260,8 @@ struct Bindings {
 
     void* (*isc_row)(uint8_t, uint32_t) = nullptr;
     intptr_t f_isc_saveBits = 0, f_isc_saveAdd = 0, f_isc_saveParamBits = 0, f_isc_valShift = 0;
-    intptr_t f_isc_csvBits = 0, f_isc_csvParam = 0, f_isc_csvSigned = 0;
+    intptr_t f_isc_csvBits = 0, f_isc_csvParam = 0, f_isc_flags = 0;
+    intptr_t c_isc_csv_signed = 0;
 
     int32_t (*unit_has_state)(void*, int32_t) = nullptr;
     void* (*unit_room)(void*) = nullptr;
@@ -287,7 +288,7 @@ struct Bindings {
     void* (*items_row)(uint8_t, int32_t) = nullptr;
     intptr_t f_items_adv_stackable = 0;
     uint32_t (*shared_tab_count)() = nullptr;
-    void (*save_batch_abort)() = nullptr;
+    void (*save_batch_abort)(void*) = nullptr;  // (client)
 
     int32_t (*base_stat)(void*, uint32_t, uint32_t) = nullptr;
     bool (*set_base_stat)(void*, uint32_t, int32_t, uint32_t) = nullptr;

@@ -71,7 +71,8 @@ const ol_cr_required_binding_t kWideWriteBindings[] = {
     {"game.field.ItemStatCost.valShift", OL_CR_BIND_FIELD},
     {"game.field.ItemStatCost.csvBits", OL_CR_BIND_FIELD},
     {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
-    {"game.field.ItemStatCost.csvSigned", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
+    {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -127,7 +128,8 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     r.f_isc_valShift = fld("game.field.ItemStatCost.valShift");
     r.f_isc_csvBits = fld("game.field.ItemStatCost.csvBits");
     r.f_isc_csvParam = fld("game.field.ItemStatCost.csvParam");
-    r.f_isc_csvSigned = fld("game.field.ItemStatCost.csvSigned");
+    r.f_isc_flags = fld("game.field.ItemStatCost.flags");
+    r.c_isc_csv_signed = cst("game.const.isc_flag_csv_signed");
 
     fn(r.unit_has_state, b, "game.fn.unit_has_state");
     fn(r.unit_room, b, "game.fn.unit_room");
@@ -276,13 +278,14 @@ StatColumns stat_columns(void* dcPtr, uint32_t stat) {
     void* row = b.isc_row(*static_cast<uint8_t*>(dcPtr), stat);
     if (!row) return c;
     c.present = true;
-    c.saveBits = fr<int32_t>(row, b.f_isc_saveBits);
+    // The game image stores these four columns as single bytes and "CSvSigned" as a flags bit; the spec names neither.
+    c.saveBits = fr<uint8_t>(row, b.f_isc_saveBits);
     c.saveAdd = fr<int32_t>(row, b.f_isc_saveAdd);
     c.saveParamBits = fr<int32_t>(row, b.f_isc_saveParamBits);
-    c.valShift = fr<int32_t>(row, b.f_isc_valShift);
-    c.csvBits = fr<int32_t>(row, b.f_isc_csvBits);
-    c.csvParam = fr<int32_t>(row, b.f_isc_csvParam);
-    c.csvSigned = fr<int32_t>(row, b.f_isc_csvSigned) != 0;
+    c.valShift = fr<uint8_t>(row, b.f_isc_valShift);
+    c.csvBits = fr<uint8_t>(row, b.f_isc_csvBits);
+    c.csvParam = fr<uint8_t>(row, b.f_isc_csvParam);
+    c.csvSigned = (fr<uint32_t>(row, b.f_isc_flags) & static_cast<uint32_t>(b.c_isc_csv_signed)) != 0;
     return c;
 }
 

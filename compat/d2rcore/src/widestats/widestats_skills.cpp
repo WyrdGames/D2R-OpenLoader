@@ -511,7 +511,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         int64_t d = static_cast<int64_t>(read_with_fmin(olist, s, l, dc, true)) -
                     read_with_fmin(olist, s, l, dc, false);
         if (d == 0) continue;
-        int64_t v = d >> cfld<int32_t>(row, g_ws.f_isc_valShift);
+        int64_t v = d >> cfld<uint8_t>(row, g_ws.f_isc_valShift);
         int32_t mode = cfld<int32_t>(row, g_ws.f_isc_priceMode);
         int64_t mult, add, scale = 1024;
         if (mode >= 1 && mode <= 3) {
