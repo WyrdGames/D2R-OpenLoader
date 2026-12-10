@@ -22,6 +22,11 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, Sequence
 
 try:
+    import re._parser as _re_parser
+except ImportError:
+    _re_parser = None
+
+try:
     import tomllib
 except ImportError:
     tomllib = None
@@ -51,6 +56,41 @@ class Violation:
         return f"{loc}:{self.line}: {self.rule}: {self.message}"
 
 
+_NON_ASCII_FOLD = str.maketrans({0x0130: "i", 0x0131: "i", 0x017F: "s", 0x212A: "k"})
+
+
+def _fold_ascii_lower(text: str) -> str:
+    return text.lower() if text.isascii() else text.translate(_NON_ASCII_FOLD).lower()
+
+
+def _required_ascii_literal(pattern: str, flags: int) -> str:
+    if _re_parser is None:
+        return ""
+    try:
+        parsed = _re_parser.parse(pattern, flags)
+    except re.error:
+        return ""
+    best = ""
+
+    def collect(sub) -> None:
+        nonlocal best
+        cur: list = []
+        for op, av in sub:
+            if op == _re_parser.LITERAL and av < 128:
+                cur.append(chr(av).lower())
+            else:
+                if len(cur) > len(best):
+                    best = "".join(cur)
+                cur.clear()
+                if op == _re_parser.SUBPATTERN and av[3]:
+                    collect(av[3])
+        if len(cur) > len(best):
+            best = "".join(cur)
+
+    collect(parsed)
+    return best
+
+
 @dataclass
 class Rule:
     id: str
@@ -65,10 +105,12 @@ class Rule:
     exempt: Optional[Callable] = None
     regex: "re.Pattern[str]" = field(init=False, repr=False, compare=False)
     skip_regex: Optional["re.Pattern[str]"] = field(init=False, repr=False, compare=False)
+    required_literal: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.regex = re.compile(self.pattern, self.flags)
         self.skip_regex = re.compile(self.line_skip, re.IGNORECASE) if self.line_skip else None
+        self.required_literal = _required_ascii_literal(self.pattern, self.flags)
 
 
 def _ban(rule_id: str, pattern: str, what: str, **kw) -> Rule:
@@ -687,15 +729,32 @@ class Scrubber:
         self.public_content_rules = tuple(r for r in self.public if r.in_content)
         self.private_content_rules = tuple(r for r in self.private if r.in_content)
         self.content_rules = tuple(r for r in self.rules if r.in_content)
+        self._private_cacheable = all(
+            not r.paths and r.line_skip is None and r.exempt is None for r in self.private_content_rules
+        ) and not any(
+            fnmatch.fnmatchcase(r.id, pat) for r in self.private_content_rules for e in self.allow for pat in e.rules
+        )
 
     def scan_text(
-        self, text: str, rules: Iterable[Rule], allow_path: str, location: str, line_offset: int = 0, oid: str = ""
+        self,
+        text: str,
+        rules: Iterable[Rule],
+        allow_path: str,
+        location: str,
+        line_offset: int = 0,
+        oid: str = "",
+        folded: Optional[str] = None,
     ) -> list:
         out: list = []
         seen: set = set()
         for rule in rules:
             if rule.paths and not any(path_matches(g, allow_path) for g in rule.paths):
                 continue
+            if rule.required_literal:
+                if folded is None:
+                    folded = _fold_ascii_lower(text)
+                if rule.required_literal not in folded:
+                    continue
             for m in rule.regex.finditer(text):
                 lstart, lend = _line_bounds(text, m.start())
                 line_text = text[lstart:lend]
@@ -717,19 +776,37 @@ class Scrubber:
                 out.append(Violation(location, lineno, rule.id, msg, oid=oid))
         return out
 
-    def _content_rules(self, text: str, path: str) -> list:
+    def _public_content_rules(self, text: str, path: str, blob_cache: Optional[dict] = None) -> list:
         pub = [r for r in self.public_content_rules if not r.paths or any(path_matches(g, path) for g in r.paths)]
         key = tuple(r.id for r in pub)
+        ckey = ("pub_hit", id(self), key)
+        if blob_cache is not None and ckey in blob_cache:
+            return pub if blob_cache[ckey] else []
         prefilter = self._prefilters.get(key)
         if prefilter is None:
             joined = "|".join(f"(?:{r.pattern})" for r in pub)
             prefilter = self._prefilters[key] = re.compile(joined or r"(?!)", re.IGNORECASE | re.MULTILINE)
-        if prefilter.search(text):
-            return pub + list(self.private_content_rules)
-        return list(self.private_content_rules)
+        hit = prefilter.search(text) is not None
+        if blob_cache is not None:
+            blob_cache[ckey] = hit
+        return pub if hit else []
+
+    def _content_rules(self, text: str, path: str) -> list:
+        return self._public_content_rules(text, path) + list(self.private_content_rules)
 
     def matches_private(self, text: str) -> bool:
-        return any(r.regex.search(text) for r in self.private)
+        if not self.private:
+            return False
+        folded: Optional[str] = None
+        for r in self.private:
+            if r.required_literal:
+                if folded is None:
+                    folded = _fold_ascii_lower(text)
+                if r.required_literal not in folded:
+                    continue
+            if r.regex.search(text):
+                return True
+        return False
 
     def matches_private_path(self, path: str) -> bool:
         if not self.private:
@@ -759,7 +836,14 @@ class Scrubber:
             out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem, oid=oid, redact=redact))
         return out
 
-    def check_file(self, path: str, data: bytes, location: Optional[str] = None, oid: str = "") -> list:
+    def check_file(
+        self,
+        path: str,
+        data: bytes,
+        location: Optional[str] = None,
+        oid: str = "",
+        blob_cache: Optional[dict] = None,
+    ) -> list:
         loc = location or path
         redact = self.matches_private_path(path)
         out = self.check_path(path, loc, oid=oid)
@@ -768,36 +852,83 @@ class Scrubber:
             return out
         if is_manifest_path(path):
             out += self.check_manifest(path, data, loc, oid=oid)
-        if is_native_executable(data):
+        if blob_cache is not None and "is_exe" in blob_cache:
+            is_exe = blob_cache["is_exe"]
+        else:
+            is_exe = is_native_executable(data)
+            if blob_cache is not None:
+                blob_cache["is_exe"] = is_exe
+        if is_exe:
             out.append(Violation(loc, 0, "BIN-EXECUTABLE", "native executable or object image", oid=oid, redact=redact))
             return [Violation(v.location, v.line, v.rule, v.message, oid=oid, redact=redact or v.redact) for v in out] if redact else out
-        if find_embedded_pe(data):
+        if blob_cache is not None and "has_pe" in blob_cache:
+            has_pe = blob_cache["has_pe"]
+        else:
+            has_pe = find_embedded_pe(data)
+            if blob_cache is not None:
+                blob_cache["has_pe"] = has_pe
+        if has_pe:
             out.append(Violation(loc, 0, "IMG-EMBEDDED-PE", "a PE image is embedded in this file", oid=oid, redact=redact))
-        if b"\0" in data[:BINARY_SNIFF_BYTES]:
+        if blob_cache is not None and "is_bin" in blob_cache:
+            is_bin = blob_cache["is_bin"]
+        else:
+            is_bin = b"\0" in data[:BINARY_SNIFF_BYTES]
+            if blob_cache is not None:
+                blob_cache["is_bin"] = is_bin
+        if is_bin:
             if self._binary_allowed(path, data):
                 out += self.check_allowed_binary(path, data, loc, oid=oid)
             elif not any(v.rule == "EXT-BANNED" for v in out):
                 out.append(Violation(loc, 0, "BIN-NOTALLOWED", "binary file is not on the binary allowlist", oid=oid, redact=redact))
             return [Violation(v.location, v.line, v.rule, v.message, oid=oid, redact=redact or v.redact) for v in out] if redact else out
-        text = data.decode("utf-8", "replace")
-        out += self.scan_text(text, self._content_rules(text, path), path, loc, oid=oid)
-        out += self.check_encoded_blobs(text, path, loc, oid=oid)
+        if blob_cache is not None and "text" in blob_cache:
+            text = blob_cache["text"]
+            folded = blob_cache["folded"]
+        else:
+            text = data.decode("utf-8", "replace")
+            folded = _fold_ascii_lower(text)
+            if blob_cache is not None:
+                blob_cache["text"] = text
+                blob_cache["folded"] = folded
+        pub_rules = self._public_content_rules(text, path, blob_cache=blob_cache)
+        if pub_rules:
+            out += self.scan_text(text, pub_rules, path, loc, oid=oid, folded=folded)
+        if self.private_content_rules:
+            if blob_cache is not None and self._private_cacheable:
+                pkey = ("priv", id(self))
+                raw_priv = blob_cache.get(pkey)
+                if raw_priv is None:
+                    raw_priv = [
+                        (v.line, v.rule, v.message)
+                        for v in self.scan_text(text, self.private_content_rules, "", "", folded=folded)
+                    ]
+                    blob_cache[pkey] = raw_priv
+                out += [Violation(loc, line, rule, msg, oid=oid) for line, rule, msg in raw_priv]
+            else:
+                out += self.scan_text(text, self.private_content_rules, path, loc, oid=oid, folded=folded)
+        out += self.check_encoded_blobs(text, path, loc, oid=oid, blob_cache=blob_cache)
         return [Violation(v.location, v.line, v.rule, v.message, oid=oid, redact=redact or v.redact) for v in out] if redact else out
 
-    def check_encoded_blobs(self, text: str, path: str, loc: str, oid: str = "") -> list:
-        out: list = []
-        for lineno, blob in base64_blobs(text):
-            found = []
-            if len(blob) >= B64_BLOB_CHARS:
-                found.append(("IMG-B64-BLOB", "large base64 byte array (image bytes must never be embedded)"))
-            decoded = decode_base64_blob(blob)
-            if is_native_executable(decoded) or find_embedded_pe(decoded):
-                found.append(("IMG-EMBEDDED-PE", "a PE image is embedded in this file (base64)"))
-            out += [
-                Violation(loc, lineno, rule, msg, oid=oid) for rule, msg in found
-                if not is_allowed(self.allow, path, rule, "")
-            ]
-        return out
+    def check_encoded_blobs(
+        self, text: str, path: str, loc: str, oid: str = "", blob_cache: Optional[dict] = None
+    ) -> list:
+        if blob_cache is not None and "b64" in blob_cache:
+            raw_hits = blob_cache["b64"]
+        else:
+            raw_hits = []
+            for lineno, blob in base64_blobs(text):
+                if len(blob) >= B64_BLOB_CHARS:
+                    raw_hits.append((lineno, "IMG-B64-BLOB", "large base64 byte array (image bytes must never be embedded)"))
+                decoded = decode_base64_blob(blob)
+                if is_native_executable(decoded) or find_embedded_pe(decoded):
+                    raw_hits.append((lineno, "IMG-EMBEDDED-PE", "a PE image is embedded in this file (base64)"))
+            if blob_cache is not None:
+                blob_cache["b64"] = raw_hits
+        return [
+            Violation(loc, lineno, rule, msg, oid=oid)
+            for lineno, rule, msg in raw_hits
+            if not is_allowed(self.allow, path, rule, "")
+        ]
 
     def check_manifest(self, path: str, data: bytes, loc: str, oid: str = "") -> list:
         name = path.rsplit("/", 1)[-1]
@@ -1500,9 +1631,11 @@ def scan_history_blobs_multi(
     try:
         last_sha: Optional[str] = None
         last_data: Optional[bytes] = None
+        last_cache: Optional[dict] = None
         for sha, path in pairs:
             if sha != last_sha:
                 last_sha, last_data = sha, active.read(sha)
+                last_cache = {}
             oid = sha[:7]
             if last_data is None:
                 for scrubber, out_list in zip(scrubbers, results):
@@ -1512,12 +1645,14 @@ def scan_history_blobs_multi(
                 continue
             scanned += 1
             for scrubber, out_list in zip(scrubbers, results):
-                out_list += scrubber.check_file(path, last_data, oid=oid)
+                out_list += scrubber.check_file(path, last_data, oid=oid, blob_cache=last_cache)
         last_sha = None
         last_obj: Optional[tuple] = None
+        last_cache = None
         for sha, path in extra:
             if sha != last_sha:
                 last_sha, last_obj = sha, active.read_object(sha)
+                last_cache = {}
             if last_obj is None:
                 continue
             objtype, data = last_obj
@@ -1525,7 +1660,7 @@ def scan_history_blobs_multi(
             if objtype == "blob":
                 scanned += 1
                 for scrubber, out_list in zip(scrubbers, results):
-                    out_list += scrubber.check_file(path, data, oid=oid)
+                    out_list += scrubber.check_file(path, data, oid=oid, blob_cache=last_cache)
             elif objtype == "tree" and path != "<unnamed>":
                 for scrubber, out_list in zip(scrubbers, results):
                     out_list += scrubber.check_path(path, is_tree=True, oid=oid)
@@ -1574,11 +1709,41 @@ def git_object_type(top: Path, sha: str) -> Optional[str]:
     return proc.stdout.decode("ascii", "replace").strip() if proc.returncode == 0 else None
 
 
-def parse_pre_push_stdin(top: Path, stream) -> tuple:
+def remote_refs_readable(top: Path, remote: str) -> bool:
+    if not remote or remote.startswith("-"):
+        return False
+    try:
+        fmt = subprocess.run(
+            ["git", "-C", str(top), "check-ref-format", f"refs/remotes/{remote}/head"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if fmt.returncode != 0:
+            return False
+        refs = subprocess.run(
+            ["git", "-C", str(top), "--no-replace-objects", "for-each-ref", "--format=%(objectname)", f"refs/remotes/{remote}"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if refs.returncode != 0 or refs.stderr.strip():
+            return False
+        lines = refs.stdout.decode("utf-8", "surrogateescape").splitlines()
+        if not any(HEX_OBJECT_RE.fullmatch(line) for line in lines):
+            return False
+        verify = subprocess.run(
+            ["git", "-C", str(top), "--no-replace-objects", "rev-list", "--max-count=0", f"--remotes={remote}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        return verify.returncode == 0 and not verify.stderr.strip()
+    except OSError:
+        return False
+
+
+def parse_pre_push_stdin(top: Path, stream, remote: Optional[str] = None) -> tuple:
+    remote_name = "origin" if remote is None else remote
     new_shas: list = []
     seen_new: set = set()
     exclude_shas: list = []
     seen_exclude: set = set()
+    has_new_ref = False
     tag_refs: list = []
     seen_tags: set = set()
     dest_refs: list = []
@@ -1598,7 +1763,9 @@ def parse_pre_push_stdin(top: Path, stream) -> tuple:
         if local_sha not in seen_new:
             seen_new.add(local_sha)
             new_shas.append(local_sha)
-        if not ZERO_OID_RE.fullmatch(remote_sha) and remote_sha not in seen_exclude and git_object_type(top, remote_sha) is not None:
+        if ZERO_OID_RE.fullmatch(remote_sha):
+            has_new_ref = True
+        elif remote_sha not in seen_exclude and git_object_type(top, remote_sha) is not None:
             seen_exclude.add(remote_sha)
             exclude_shas.append(remote_sha)
         if remote_ref.startswith("refs/tags/"):
@@ -1623,8 +1790,11 @@ def parse_pre_push_stdin(top: Path, stream) -> tuple:
                     tag_refs.append(tag_key)
     if not new_shas:
         return [], [], []
-    # Only exclude remote-old OIDs reported by git on stdin; local tracking refs may be stale or point elsewhere.
-    rev_args = [*new_shas, "--not", *exclude_shas] if exclude_shas else list(new_shas)
+    excludes = list(exclude_shas)
+    # Fail closed to full scan whenever the remote's tracking refs are missing or unreadable.
+    if has_new_ref and remote_refs_readable(top, remote_name):
+        excludes.append(f"--remotes={remote_name}")
+    rev_args = [*new_shas, "--not", *excludes] if excludes else list(new_shas)
     return rev_args, tag_refs, dest_refs
 
 
@@ -1688,6 +1858,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--pre-push", action="store_true",
         help="read git pre-push ref updates from stdin and run public, img-free, and private scans over one git read",
     )
+    p.add_argument(
+        "--remote", default=None,
+        help="remote name whose tracking refs bound new-branch --pre-push scans (default: origin)",
+    )
     p.add_argument("--message-file", help="scan a commit message file and the author identity (commit-msg)")
     p.add_argument("--private-patterns", help="local-only private pattern file kept outside the repository")
     p.add_argument(
@@ -1713,38 +1887,26 @@ def _emit_result(scrubber: Scrubber, violations: list, out) -> int:
     return 0
 
 
-def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out) -> int:
-    rev_args, tag_refs, dest_refs = parse_pre_push_stdin(top, stdin)
-    public_scrubber = Scrubber()
-    img_free_scrubber = Scrubber(img_free=True)
-    private_scrubber = Scrubber(private_rules) if private_rules else None
-    scrubbers = [public_scrubber, img_free_scrubber] + ([private_scrubber] if private_scrubber else [])
+def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out, remote: Optional[str] = None) -> int:
+    rev_args, tag_refs, dest_refs = parse_pre_push_stdin(top, stdin, remote=remote)
+    scrubber = Scrubber(private_rules)
     with BlobReader(top) as reader:
         commits = read_commits(top, rev_args, reader=reader)
         tags = read_tags(top, tag_refs, reader=reader)
         pairs, extra, path_only = list_history_blobs(top, rev_args, reader=reader)
         blob_results, blob_count = scan_history_blobs_multi(
-            scrubbers, top, pairs, extra, path_only, reader=reader,
+            (scrubber,), top, pairs, extra, path_only, reader=reader,
         )
-    violations: list = []
-    violations += (
-        audit_commit_records(public_scrubber, commits)
-        + audit_tag_records(public_scrubber, tags)
-        + audit_dest_refs(public_scrubber, dest_refs)
+    violations = (
+        audit_commit_records(scrubber, commits)
+        + audit_tag_records(scrubber, tags)
+        + audit_dest_refs(scrubber, dest_refs)
+        + blob_results[0]
     )
-    violations += blob_results[0]
-    violations += [v for v in blob_results[1] if is_img_free_rule(v.rule)]
-    if private_scrubber is not None:
-        violations += (
-            audit_commit_records(private_scrubber, commits)
-            + audit_tag_records(private_scrubber, tags)
-            + audit_dest_refs(private_scrubber, dest_refs)
-        )
-        violations += blob_results[2]
     print(f"scrub: {len(commits)} commit(s) audited", file=out)
     print(f"scrub: {blob_count} historical file version(s) scanned", file=out)
     print(f"scrub: {len(private_rules)} private pattern(s) loaded, 0 file(s) scanned", file=out)
-    return _emit_result(private_scrubber or public_scrubber, violations, out)
+    return _emit_result(scrubber, violations, out)
 
 
 def run(args: argparse.Namespace, out, stdin=None) -> int:
@@ -1754,6 +1916,8 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
         args.private_patterns or os.environ.get(PRIVATE_ENV_VAR) or args.history or args.message_file or args.pre_push
     ):
         raise ScrubError("--img-free cannot be combined with private patterns, --history, --message-file or --pre-push")
+    if args.remote is not None and not args.pre_push:
+        raise ScrubError("--remote requires --pre-push")
     if args.pre_push and (args.staged or args.message_file or args.range is not None):
         raise ScrubError("--pre-push cannot be combined with --staged, --message-file or --range")
     if args.range is not None:
@@ -1770,7 +1934,7 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
     private_rules = load_private_rules(Path(private_path), top, root) if private_path else []
     if args.pre_push:
         assert top is not None
-        return run_pre_push(top, private_rules, sys.stdin if stdin is None else stdin, out)
+        return run_pre_push(top, private_rules, sys.stdin if stdin is None else stdin, out, remote=args.remote)
     rev_args = parse_range_args(args.range) if args.range is not None else None
     scrubber = Scrubber(private_rules, img_free=args.img_free)
     violations: list = []

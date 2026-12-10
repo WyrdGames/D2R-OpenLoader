@@ -2207,7 +2207,7 @@ class IncrementalPushTests(ScrubTestCase):
         stdin = f"refs/heads/clean-lane {head} refs/heads/clean-lane {self.ZERO_SHA}\n"
         code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
         self.assertEqual(code, 0, out)
-        self.assertIn("2 commit(s) audited", out)
+        self.assertIn("1 commit(s) audited", out)
 
     def test_pre_push_branch_deletion_scans_nothing(self):
         self.init_repo()
@@ -2229,28 +2229,99 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertIn("0 commit(s) audited", out)
         self.assertIn("0 historical file version(s) scanned", out)
 
-    def test_pre_push_does_not_trust_stale_remote_tracking_refs(self):
+    def test_pre_push_new_branch_catches_bad_commit_on_top_of_main(self):
+        self.init_repo()
+        self.commit("base clean", {"base.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("bad commit with ghidra", {"leak.txt": "ghidra and private_needle_99\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 commit(s) audited", out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("private_needle_99", out)
+
+    def test_pre_push_new_branch_does_not_rescan_bad_commit_already_on_main(self):
         self.init_repo()
         self.commit("base bad", {"old.txt": "ghidra and private_needle_99\n"})
         bad_base = self.set_origin("main")
+        self.git("checkout", "-q", "-b", "feat")
         self.commit("clean child", {"new.txt": "clean\n"})
         head = self.git("rev-parse", "HEAD").strip()
         priv = self.write_private("private_needle_99\n")
-        # New branch (remote_sha all zeros): must scan full ancestry even though origin/main points at bad_base.
         stdin_new = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
         code, out, _ = self.run_scrub_stdin(
             stdin_new, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
         )
-        self.assertEqual(code, 1, out)
-        self.assertIn("BAN-GHIDRA", out)
-        self.assertIn("PRIV-001", out)
-        # Updating an existing remote ref at bad_base excludes only bad_base (from stdin) and passes.
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
         stdin_update = f"refs/heads/feat {head} refs/heads/feat {bad_base}\n"
         code, out, _ = self.run_scrub_stdin(
             stdin_update, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
         )
         self.assertEqual(code, 0, out)
         self.assertIn("1 commit(s) audited", out)
+
+    def test_pre_push_new_branch_fails_closed_when_remote_refs_unreadable(self):
+        self.init_repo()
+        self.commit("base bad", {"old.txt": "ghidra and private_needle_99\n"})
+        bad_base = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("clean child", {"new.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        # No remote tracking refs: must fall back to full scan and catch the bad ancestor.
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 commit(s) audited", out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        # Named remote with readable tracking ref skips its ancestry; URL or unknown remote falls back to full scan.
+        self.git("update-ref", "refs/remotes/upstream/main", bad_base)
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", "--remote", "upstream", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+        for bad_remote in ("origin", "https://example.com/repo.git", "--all", ""):
+            code, out, _ = self.run_scrub_stdin(
+                stdin, "--repo", str(self.root), "--pre-push", f"--remote={bad_remote}", "--private-patterns", str(priv),
+            )
+            self.assertEqual(code, 1, (bad_remote, out))
+            self.assertIn("2 commit(s) audited", out)
+        # Corrupt remote tracking ref must fall back to full scan instead of skipping or failing silently.
+        self.set_origin("main", bad_base)
+        broken_ref = self.root / ".git" / "refs" / "remotes" / "origin" / "broken"
+        broken_ref.write_text("deadbeef" * 5 + "\n", encoding="utf-8")
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 commit(s) audited", out)
+        broken_ref.unlink()
+        # Unreadable remote refs (subprocess failure) must also fall back to full scan.
+        orig_run = subprocess.run
+
+        def fail_for_each_ref(cmd, *a, **kw):
+            if "for-each-ref" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: cannot read refs\n")
+            return orig_run(cmd, *a, **kw)
+
+        with mock.patch.object(scrub.subprocess, "run", side_effect=fail_for_each_ref):
+            code, out, _ = self.run_scrub_stdin(
+                stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 commit(s) audited", out)
 
     def test_pre_push_and_history_audit_embedded_tag_header_names(self):
         self.init_repo()
@@ -3118,6 +3189,7 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertEqual(self.run_scrub_stdin("bad line\n", "--repo", str(self.root), "--pre-push")[0], 2)
         self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--img-free")[0], 2)
         self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--range", "HEAD")[0], 2)
+        self.assertEqual(self.scan("--remote", "origin")[0], 2)
         priv = self.write_private("secret\n")
         with mock.patch.dict(os.environ, {"CI": "true"}):
             self.assertEqual(
@@ -3140,6 +3212,38 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertIn("PRIV-250", out)
         self.assertIn("PRIV-251", out)
         self.assertIn("PRIV-252", out)
+
+    def test_blob_dedupe_and_literal_prefilter_preserve_findings(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.set_origin("main")
+        payload = "ghidra and secret_\u212a_\u017f_\u0130\n"
+        self.commit("reuse blob", {"tools/scrub/scrub.py": payload, "leaked.py": payload})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:(?<![a-z])secret_k_s_i(?![a-z])\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        priv_calls = 0
+        orig_scan_text = scrub.Scrubber.scan_text
+
+        def counted_scan(scrubber_self, text, rules, *a, **kw):
+            nonlocal priv_calls
+            rules_list = list(rules)
+            if any(r.id.startswith("PRIV-") for r in rules_list) and text == payload:
+                priv_calls += 1
+            return orig_scan_text(scrubber_self, text, rules_list, *a, **kw)
+
+        with mock.patch.object(scrub.Scrubber, "scan_text", autospec=True, side_effect=counted_scan):
+            code, out, _ = self.run_scrub_stdin(
+                stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )
+        self.assertEqual(code, 1, out)
+        self.assertEqual(priv_calls, 1)
+        self.assertIn("leaked.py@", out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("tools/scrub/scrub.py@", out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("secret_", out)
+        self.assertNotEqual(head, base)
 
     def test_githooks_pre_push_end_to_end(self):
         repo_root = SCRUB_PY.parents[2]
@@ -3164,6 +3268,7 @@ class IncrementalPushTests(ScrubTestCase):
             cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.assertEqual(push_clean.returncode, 0, push_clean.stdout + push_clean.stderr)
+        self.assertIn("1 commit(s) audited", push_clean.stdout + push_clean.stderr)
         self.commit("bad priv", {"leak.txt": "private_hook_needle\n"})
         push_bad = subprocess.run(
             ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "good-push"],
