@@ -103,6 +103,7 @@ constexpr const char *kCoreVars[] = {
     "core.tls.capture_limit",
     "core.tls.capture_mode",
     "core.tls.capture_offset",
+    "core.tls.capture_ok",
     "core.ui_combined_state",
     "core.var.debug_disabled_by_mod",
     "core.var.reload_restart_active",
