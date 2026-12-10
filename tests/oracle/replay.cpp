@@ -73,17 +73,18 @@ void Shadow::store(uint64_t rec, const std::vector<uint8_t> &bytes) {
     load(d);
 }
 
-Engine::Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders)
-    : exports_(exports), forwarders_(std::move(forwarders)) {}
+Engine::Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders, const Protos &protos)
+    : exports_(exports), forwarders_(std::move(forwarders)), protos_(protos) {}
 
 bool Engine::has_export(uint32_t ord) const { return ol_cr_export_table_find_by_ordinal(exports_, ord) != nullptr; }
 
 uint64_t Engine::resolve(uint64_t v, const Call &c, int k) {
     if (v == 0) return 0;
     if (auto it = rec_to_ours_.find(v); it != rec_to_ours_.end()) return it->second;
-    if (auto in = c.in.find(k); in != c.in.end() && in->second.p == v) return shadow_.load(in->second);
+    if (auto in = c.in.find(k); in != c.in.end() && in->second.p == v && !in->second.bytes.empty())
+        return shadow_.load(in->second);
     if (uint64_t local = shadow_.translate(v)) return local;
-    if (auto out = c.out.find(k); out != c.out.end() && out->second.p == v)
+    if (auto out = c.out.find(k); out != c.out.end() && out->second.p == v && !out->second.bytes.empty())
         return shadow_.reserve(v, out->second.bytes.size());
     return 0;
 }
@@ -95,7 +96,11 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
     for (int k = 0; k < kArgSlots; ++k) {
         uint64_t v = c.a[static_cast<size_t>(k)];
         char cls = proto ? (static_cast<size_t>(k) < proto->args.size() ? proto->args[static_cast<size_t>(k)] : 0) : '?';
-        if (cls == 0 || cls == 'f' || cls == 'd' || cls == 'i' || cls == 'b' || cls == 'q') continue;
+        if (cls == 'r') {
+            p.blocked = "struct arg" + std::to_string(k) + " by hidden pointer (host ABI passes it by value)";
+            return p;
+        }
+        if (cls == 0 || cls == 'f' || cls == 'd' || cls == 'i' || cls == 'h' || cls == 'b' || cls == 'q') continue;
         bool dumped = c.in.count(k) || c.out.count(k);
         if (cls == '?' && !dumped && !(k < 4 && pointer_like(v))) continue;
         uint64_t local = resolve(v, c, k);
@@ -136,6 +141,7 @@ std::string Engine::compare_ret(const Call &c, const Proto *proto, const InvokeR
     switch (ret) {
     case 'v': return "";
     case 'b': return masked(0xff, "ret8");
+    case 'h': return masked(0xffff, "ret16");
     case 'i': return masked(0xffffffffULL, "ret32");
     case 'q': return masked(~0ULL, "rax");
     case 'p': return compare_ptr(c.rax, r.rax);
@@ -172,13 +178,14 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
     if (!fn) return out(kUnimplemented, "no export in the open core");
 
-    const Proto *proto = find_proto(c.ord);
+    const Proto *proto = protos_.find(c.ord);
     Prepared p = prepare(c, proto, raw);
     if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
 
     InvokeResult r = invoke(fn, pack_args(proto, p.args, c.x), proto ? proto->ret : 'q');
     if (raw) raw->mask = 0;
 
+    if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
 
     std::string diffs = compare_ret(c, proto, r);

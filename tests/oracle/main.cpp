@@ -32,9 +32,12 @@ constexpr int kExitSkip = 77;
 int usage() {
     std::fprintf(stderr,
                  "usage: ol_oracle_replay (--trace PATH | --from-env VAR) [--out DIR] [--batch N] [--timeout SECONDS]\n"
+                 "                        [--sigtable FILE | --no-sigtable]\n"
                  "  PATH is a run directory holding trace.jsonl (and marks.jsonl), or a trace.jsonl file.\n"
                  "  --from-env VAR reads PATH from the environment and exits 77 (skip) when it is unset or missing.\n"
-                 "  --out defaults to <run dir>/replay; it receives results.jsonl and replay.stderr.log.\n");
+                 "  --out defaults to <run dir>/replay; it receives results.jsonl and replay.stderr.log.\n"
+                 "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
+                 "  when present, else the built-in table; --no-sigtable forces the built-in table.\n");
     return kExitUsage;
 }
 
@@ -66,7 +69,8 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string trace_arg, out_dir, env_name;
+    std::string trace_arg, out_dir, env_name, sigtable;
+    bool no_sigtable = false;
     size_t batch = 4096;
     unsigned timeout_s = 10;
     for (int k = 1; k < argc; ++k) {
@@ -76,6 +80,8 @@ int main(int argc, char **argv) {
         if (a == "--trace" && (v = value())) trace_arg = v;
         else if (a == "--from-env" && (v = value())) env_name = v;
         else if (a == "--out" && (v = value())) out_dir = v;
+        else if (a == "--sigtable" && (v = value())) sigtable = v;
+        else if (a == "--no-sigtable") no_sigtable = true;
         else if (a == "--batch" && (v = value())) batch = std::strtoul(v, nullptr, 10);
         else if (a == "--timeout" && (v = value())) timeout_s = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
         else return usage();
@@ -91,19 +97,26 @@ int main(int argc, char **argv) {
     }
     if (trace_arg.empty() || batch == 0 || timeout_s == 0) return usage();
 
-    std::string_view proto_err;
-    if (!oracle::proto_table_valid(&proto_err)) {
-        std::fprintf(stderr, "ol_oracle_replay: prototype table: %.*s\n", static_cast<int>(proto_err.size()),
-                     proto_err.data());
-        return kExitInternal;
-    }
-
     oracle::TracePaths paths;
     oracle::Trace trace;
     std::string error;
     if (!oracle::resolve_paths(trace_arg, &paths, &error) || !oracle::load_trace(paths, &trace, &error)) {
         std::fprintf(stderr, "ol_oracle_replay: %s\n", error.c_str());
         return kExitUsage;
+    }
+    oracle::Protos protos = oracle::Protos::builtin();
+    if (!no_sigtable) {
+        std::error_code sec;
+        const char *env_sig = std::getenv("ORACLE_SIGTABLE");
+        if (sigtable.empty() && env_sig && *env_sig) sigtable = env_sig;
+        if (sigtable.empty()) {
+            auto guess = std::filesystem::path(paths.run_dir) / ".." / ".." / "d2rcore-sigtable.json";
+            if (std::filesystem::is_regular_file(guess, sec)) sigtable = guess.lexically_normal().string();
+        }
+        if (!sigtable.empty() && !protos.load_sigtable(sigtable, &error)) {
+            std::fprintf(stderr, "ol_oracle_replay: signature table: %s\n", error.c_str());
+            return kExitUsage;
+        }
     }
     if (out_dir.empty()) out_dir = (std::filesystem::path(paths.run_dir) / "replay").string();
     std::error_code ec;
@@ -118,7 +131,7 @@ int main(int argc, char **argv) {
     const ol_cr_k32_fwd_t *fwd = ol_cr_kernel32_fwd_table();
     for (size_t k = 0; k < ol_cr_kernel32_fwd_count(); ++k) forwarders[fwd[k].ordinal] = fwd[k].target;
 
-    oracle::Engine engine(exports, std::move(forwarders));
+    oracle::Engine engine(exports, std::move(forwarders), protos);
     oracle::RunOptions opt;
     opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();
     opt.stderr_path = (std::filesystem::path(out_dir) / "replay.stderr.log").string();
@@ -152,6 +165,7 @@ int main(int argc, char **argv) {
         return kExitInternal;
     }
     std::printf("oracle replay: %zu calls from %s\n", trace.calls.size(), paths.trace.c_str());
+    std::printf("  prototypes: %zu from %s\n", protos.size(), protos.source().c_str());
     for (std::string_view phase : oracle::kPhases) {
         auto it = sum.by_phase.find(std::string(phase));
         if (it == sum.by_phase.end()) continue;

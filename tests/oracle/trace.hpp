@@ -35,6 +35,7 @@ struct Call {
     uint64_t rax = 0;
     uint64_t x0 = 0;
     std::map<int, Dump> out;
+    std::string unwind;
     std::string_view phase = kPhases[0];
     std::optional<uint64_t> parent_seq;
 };

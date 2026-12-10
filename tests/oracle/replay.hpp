@@ -59,7 +59,7 @@ private:
 class Engine {
 public:
     // forwarders maps ordinals the core forwards to a system DLL onto their target names.
-    Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders);
+    Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders, const Protos &protos);
 
     // Replays one call; a crash inside the core ends the process (the runner isolates it).
     Outcome step(const Call &c, RawPointers *raw);
@@ -79,6 +79,7 @@ private:
 
     const ol_cr_export_table_t *exports_;
     std::map<uint32_t, std::string> forwarders_;
+    const Protos &protos_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
     std::unordered_map<uint64_t, uint64_t> ours_to_rec_;

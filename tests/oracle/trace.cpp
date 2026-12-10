@@ -169,6 +169,12 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
     std::vector<RawMark> raw_marks;
     std::unordered_map<uint64_t, size_t> by_seq;
     std::optional<std::pair<int64_t, int64_t>> clock;
+    struct Ret {
+        uint64_t seq = 0, rax = 0, x0 = 0;
+        std::map<int, Dump> out;
+    };
+    std::vector<Ret> rets;
+    std::vector<std::pair<uint64_t, std::string>> unwinds;
 
     auto on_record = [&](const json::Value &rec, std::string *why) -> bool {
         const json::Value *k = rec.get("k");
@@ -193,15 +199,17 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
             tr.called_ords.insert(c.ord);
             tr.calls.push_back(std::move(c));
         } else if (kind == "ret") {
+            Ret r;
+            if (!to_u64(rec.get("seq"), &r.seq)) return *why = "ret without seq", false;
+            to_u64(rec.get("rax"), &r.rax);
+            to_u64(rec.get("x0"), &r.x0);
+            if (!dumps(rec.get("out"), &r.out, why)) return false;
+            rets.push_back(std::move(r));
+        } else if (kind == "cb") {
+            const json::Value *note = rec.get("note");
             uint64_t seq = 0;
-            if (!to_u64(rec.get("seq"), &seq)) return *why = "ret without seq", false;
-            auto it = by_seq.find(seq);
-            if (it == by_seq.end()) return *why = "ret for unknown seq " + std::to_string(seq), false;
-            Call &c = tr.calls[it->second];
-            c.has_ret = true;
-            to_u64(rec.get("rax"), &c.rax);
-            to_u64(rec.get("x0"), &c.x0);
-            if (!dumps(rec.get("out"), &c.out, why)) return false;
+            if (note && note->is_string() && note->str.rfind("unwind", 0) == 0 && to_u64(rec.get("seq"), &seq))
+                unwinds.emplace_back(seq, note->str);
         } else if (kind == "mark") {
             RawMark m;
             if (!read_mark(rec, &m, why)) return false;
@@ -233,6 +241,20 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
     };
 
     if (!each_line(paths.trace, error, on_record)) return false;
+    for (Ret &r : rets) {
+        auto it = by_seq.find(r.seq);
+        if (it == by_seq.end()) return *error = paths.trace + ": ret for unknown seq " + std::to_string(r.seq), false;
+        Call &c = tr.calls[it->second];
+        c.has_ret = true;
+        c.rax = r.rax;
+        c.x0 = r.x0;
+        c.out = std::move(r.out);
+    }
+    for (auto &[seq, note] : unwinds) {
+        auto it = by_seq.find(seq);
+        if (it == by_seq.end()) return *error = paths.trace + ": unwind for unknown seq " + std::to_string(seq), false;
+        tr.calls[it->second].unwind = std::move(note);
+    }
     if (!paths.marks.empty() &&
         !each_line(paths.marks, error, [&](const json::Value &rec, std::string *why) {
             const json::Value *k = rec.get("k");

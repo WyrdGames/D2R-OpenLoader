@@ -5,21 +5,39 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace oracle {
 
-// Classes: 'p' pointer, 'q' 64-bit int, 'i' 32-bit int, 'b' 8-bit int, 'f' float, 'd' double, 'v' void (return only).
+// Classes: 'p' pointer, 'q'/'i'/'h'/'b' 64/32/16/8-bit int, 'f' float, 'd' double, 'r' struct by hidden pointer
+// (arg only, not replayable), 'v' void (return only). Win64 positions: a sret buffer is arg 0.
 struct Proto {
-    uint32_t ord;
-    std::string_view args;
-    char ret;
+    std::string args;
+    char ret = 'q';
 };
 
-// The replay's prototype for ord, or null when the replay falls back to all-integer args and a 64-bit return.
-const Proto *find_proto(uint32_t ord);
+class Protos {
+public:
+    // The hand-kept table in protos.cpp, used when no signature table is given (CI).
+    static Protos builtin();
 
-bool proto_table_valid(std::string_view *why);
+    // Reads a signature table (shim README schema, v1, abi win64); on failure returns false and sets *error.
+    bool load_sigtable_text(std::string_view text, std::string *error);
+    bool load_sigtable(const std::string &path, std::string *error);
+
+    // The prototype for ord, or null: the replay then passes all-integer args and compares the full rax.
+    const Proto *find(uint32_t ord) const;
+    size_t size() const { return map_.size(); }
+    const std::string &source() const { return source_; }
+
+private:
+    std::unordered_map<uint32_t, Proto> map_;
+    std::string source_;
+};
+
+bool proto_valid(const Proto &p, std::string *why);
 
 struct Packed {
     std::array<uint64_t, kArgSlots> ints{};

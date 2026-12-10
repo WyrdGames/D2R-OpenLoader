@@ -62,23 +62,50 @@ void test_json() {
 }
 
 void test_protos() {
-    std::string_view why;
-    CHECK(oracle::proto_table_valid(&why));
-    CHECK(oracle::find_proto(1003) && oracle::find_proto(1003)->ret == 'b');
-    CHECK(oracle::find_proto(1) == nullptr);
+    std::string why;
+    oracle::Protos builtin = oracle::Protos::builtin();
+    CHECK(builtin.find(1003) && builtin.find(1003)->ret == 'b');
+    CHECK(builtin.find(1) == nullptr);
+    for (uint32_t ord : {1003u, 1005u, 1085u, 1169u, 1229u, 1259u, 1355u, 2073u, 2074u})
+        CHECK(builtin.find(ord) && oracle::proto_valid(*builtin.find(ord), &why));
+
+    oracle::Protos t;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "10":{"name":"A","sret":false,"variadic":false,"ret":{"kind":"int","size":2,"type":"int16_t"},
+            "args":[{"kind":"ptr","type":"void *","const":false},{"kind":"float","type":"float"},
+                    {"kind":"float","type":"double"},{"kind":"int","size":1,"type":"bool"},
+                    {"kind":"fixed","size":8,"dump":8,"type":"T *","const":true},
+                    {"kind":"cstr","type":"char *","const":true,"elem":1,"max":256},
+                    {"kind":"fnptr","type":"void (*)(void)","const":false}]},
+      "11":{"sret":true,"variadic":false,"ret":{"kind":"byref","type":"S"},
+            "args":[{"kind":"int","size":4,"type":"int"},{"kind":"byref","type":"S"}]},
+      "12":{"sret":false,"variadic":false,"ret":{"kind":"wstr","type":"wchar_t *","elem":2,"max":512},"args":[]}}})J";
+    CHECK(t.load_sigtable_text(table, &why));
+    CHECK(t.size() == 3);
+    CHECK(t.find(10) && t.find(10)->args == "pfdbppp" && t.find(10)->ret == 'h');
+    CHECK(t.find(11) && t.find(11)->args == "pir" && t.find(11)->ret == 'p');
+    CHECK(t.find(12) && t.find(12)->args.empty() && t.find(12)->ret == 'p');
+    CHECK(t.find(1003) == nullptr);
+
+    oracle::Protos bad;
+    CHECK(!bad.load_sigtable_text(R"({"v":2,"abi":"win64","ordinals":{}})", &why));
+    CHECK(!bad.load_sigtable_text(R"({"v":1,"abi":"sysv","ordinals":{}})", &why));
+    CHECK(!bad.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{"1":{"args":[{"kind":"int","size":3}],"ret":{"kind":"void"}}}})", &why));
+    CHECK(why.find("ordinal 1") != std::string::npos);
+    CHECK(!bad.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{"1":{"args":[],"ret":{"kind":"blob"}}}})", &why));
 }
 
 void test_invoke() {
     std::array<uint64_t, oracle::kArgSlots> a{};
     std::array<uint64_t, 4> x{};
 
-    oracle::Proto pf{0, "pf", 'q'};
+    oracle::Proto pf{"pf", 'q'};
     a[0] = 1000;
     x[1] = bits_of(2.5f);
     auto r = oracle::invoke(reinterpret_cast<void *>(&ptr_float), oracle::pack_args(&pf, a, x), pf.ret);
     CHECK(r.rax == 1025);
 
-    oracle::Proto iif{0, "iif", 'f'};
+    oracle::Proto iif{"iif", 'f'};
     a = {};
     x = {};
     a[0] = 0xdead000000000007ULL;

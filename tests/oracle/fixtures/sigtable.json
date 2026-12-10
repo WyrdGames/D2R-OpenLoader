@@ -1,0 +1,164 @@
+{
+ "v": 1,
+ "source": "synthetic fixture",
+ "source_rev": "synthetic",
+ "abi": "win64",
+ "limits": {
+  "max_fixed": 4096,
+  "cstr_max": 256
+ },
+ "note": "hand-written for tests/oracle; not generated",
+ "conflicts": {},
+ "parse_errors": {},
+ "ordinals": {
+  "1003": {
+   "name": "ToggleFrameAdvance",
+   "fn": "ToggleFrameAdvance",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "int",
+    "size": 1,
+    "type": "bool"
+   },
+   "args": []
+  },
+  "1013": {
+   "name": "ResolveSocialPlayerRecordName",
+   "fn": "ResolveSocialPlayerRecordName",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "void",
+    "type": "void"
+   },
+   "args": [
+    {
+     "kind": "ptr",
+     "type": "void *",
+     "const": false
+    }
+   ]
+  },
+  "1169": {
+   "name": "ShowTerrorZoneLevelMessage",
+   "fn": "ShowTerrorZoneLevelMessage",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "void",
+    "type": "void"
+   },
+   "args": [
+    {
+     "kind": "int",
+     "size": 8,
+     "type": "int64_t"
+    },
+    {
+     "kind": "int",
+     "size": 8,
+     "type": "int64_t"
+    },
+    {
+     "kind": "int",
+     "size": 8,
+     "type": "int64_t"
+    },
+    {
+     "kind": "int",
+     "size": 8,
+     "type": "int64_t"
+    }
+   ]
+  },
+  "1229": {
+   "name": "ReadPlayerFormatStatId",
+   "fn": "ReadPlayerFormatStatId",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "int",
+    "size": 4,
+    "type": "uint32_t"
+   },
+   "args": [
+    {
+     "kind": "fixed",
+     "size": 8,
+     "dump": 8,
+     "type": "Reader *",
+     "const": false
+    },
+    {
+     "kind": "int",
+     "size": 4,
+     "type": "uint32_t"
+    },
+    {
+     "kind": "int",
+     "size": 8,
+     "type": "uint64_t"
+    },
+    {
+     "kind": "int",
+     "size": 8,
+     "type": "uint64_t"
+    }
+   ]
+  },
+  "1355": {
+   "name": "PlaceSecondaryBorderGroup",
+   "fn": "PlaceSecondaryBorderGroup",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "int",
+    "size": 1,
+    "type": "bool"
+   },
+   "args": [
+    {
+     "kind": "int",
+     "size": 1,
+     "type": "uint8_t"
+    },
+    {
+     "kind": "ptr",
+     "type": "void *",
+     "const": false
+    },
+    {
+     "kind": "ptr",
+     "type": "void *",
+     "const": false
+    },
+    {
+     "kind": "ptr",
+     "type": "void *",
+     "const": false
+    }
+   ]
+  },
+  "2073": {
+   "name": "GetCommandLineA",
+   "fn": "GetCommandLineA",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "cstr",
+    "type": "char *",
+    "const": false,
+    "elem": 1,
+    "max": 256
+   },
+   "args": []
+  }
+ }
+}

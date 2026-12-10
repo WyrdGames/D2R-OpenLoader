@@ -7,6 +7,7 @@ per-phase gap report. Linux only.
 
 ```sh
 ol_oracle_replay --trace RUN_DIR_OR_TRACE_JSONL [--out DIR] [--batch N] [--timeout SECONDS]
+                 [--sigtable FILE | --no-sigtable]
 ol_oracle_replay --from-env ORACLE_TRACE   # exits 77 (skip) when the variable is unset or the path is missing
 ```
 
@@ -29,12 +30,15 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 | `differ` | `detail` lists each difference |
 | `crash` | the core died in this call: signal, sanitizer exit or timeout |
 | `unimplemented` | the open core has no export at this ordinal |
-| `unreplayable` | a pointer arg could not be backed, the ordinal forwards to KERNEL32, or the recording has no `ret` |
+| `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, or the recording has no `ret` |
 
 `phase` comes from the latest mark at or before the call (trace and `marks.jsonl` merged through the
 `clock` record); calls before the first mark are `boot`. A nested call (`depth` > 0) is replayed on its
 own after its parent and its detail starts with `reentrant depth D in seq P`. Calls run in global `seq`
-order whatever their thread. Ordinals that only appear in `drop` lines count as called; exports the
+order whatever their thread; the shim writes lines grouped by thread, and the reader sorts them by `seq`.
+A call the recording closes with a `{"k":"cb","note":"unwind: ..."}` record (an exception left the
+original core) is `differ` when the replay returns normally, and `crash` with the unwind note appended
+when the replay dies too. Ordinals that only appear in `drop` lines count as called; exports the
 header marks `exec:false` are never listed as never called.
 
 ## How a call is replayed
@@ -43,8 +47,13 @@ header marks `exec:false` are never listed as never called.
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds an allocator, the debug and frame-advance flags, a command line
   and a bit reader before the core registers. Unbound bindings stay unbound, as in the group suites.
-- **Prototypes**: `protos.cpp` lists arg and return classes for ordinals that need them (float args,
-  narrow or pointer returns). Win64 positions are moved to host-ABI class order: integer args in order,
+- **Prototypes**: from the shim's signature table (libclang over the compat sources; schema in the shim
+  README): `--sigtable FILE`, else `$ORACLE_SIGTABLE`, else `<run dir>/../../d2rcore-sigtable.json` when it
+  exists. The table is private and never committed. Without one (CI, or `--no-sigtable`) the small
+  built-in table in `protos.cpp` is used. Kinds map to classes: `int` by size, `float`, and `ptr`, `fixed`,
+  `cstr`, `wstr`, `fnptr` as pointers; `byref` makes the call `unreplayable`; `sret` adds the hidden
+  buffer as arg 0 and compares the returned pointer. An `in` dump with `n` 0 (the shim could not read the
+  pointer) counts as no dump. Win64 positions are moved to host-ABI class order: integer args in order,
   float args taken from `x[]` (or the stack slot past arg 3). Without an entry, all twelve slots go in as
   integers and the full `rax` is compared.
 - **Pointers**: an arg with an `in` dump points at a local copy of those bytes; a value a previous call
@@ -71,11 +80,14 @@ reports and core messages go to `replay.stderr.log` beside the results.
 | test | what |
 | --- | --- |
 | `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory |
-| `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` |
+| `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
+| `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |
+| `oracle_replay_synthetic_sigtable_expect` | checks it against `fixtures/synthetic/expected-sigtable.jsonl` |
 | `oracle_gap_report_synthetic` | runs `tools/oracle/gap_report.py` over those results |
 | `oracle_replay_real` | replays `$ORACLE_TRACE`; skipped when unset |
 
 The synthetic trace is written by hand from the open core's own behaviour with invented pointers and
-values. It covers each status, a nested call, two threads, marks from both files, a `drop` line and a
-data export. Never commit a recorded trace or results made from one.
+values. It covers each status, a nested call, two threads with lines grouped by thread, marks from both files,
+a `drop` line, a data export and two unwound calls. `fixtures/sigtable.json` is a hand-written signature
+table for six of its ordinals. Never commit a recorded trace or results made from one.

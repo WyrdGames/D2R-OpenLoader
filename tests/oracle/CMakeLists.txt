@@ -37,21 +37,34 @@ foreach(tgt IN ITEMS ol_oracle_replay_lib ol_oracle_replay ol_oracle_unit)
 endforeach()
 
 set(_oracle_synth_out "${CMAKE_CURRENT_BINARY_DIR}/synthetic")
+set(_oracle_sig_out "${CMAKE_CURRENT_BINARY_DIR}/synthetic-sigtable")
+set(_oracle_fix "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 add_test(NAME oracle_replay_unit COMMAND ol_oracle_unit)
 add_test(NAME oracle_replay_synthetic
-  COMMAND ol_oracle_replay --trace "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/synthetic" --out "${_oracle_synth_out}" --batch 4)
+  COMMAND ol_oracle_replay --trace "${_oracle_fix}/synthetic" --out "${_oracle_synth_out}" --batch 4 --no-sigtable)
 set_tests_properties(oracle_replay_synthetic PROPERTIES FIXTURES_SETUP oracle_synthetic)
+add_test(NAME oracle_replay_synthetic_sigtable
+  COMMAND ol_oracle_replay --trace "${_oracle_fix}/synthetic" --out "${_oracle_sig_out}" --batch 4
+    --sigtable "${_oracle_fix}/sigtable.json")
+set_tests_properties(oracle_replay_synthetic_sigtable PROPERTIES FIXTURES_SETUP oracle_synthetic_sigtable)
 add_test(NAME oracle_replay_real COMMAND ol_oracle_replay --from-env ORACLE_TRACE)
 set_tests_properties(oracle_replay_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 14400)
-set_tests_properties(oracle_replay_unit oracle_replay_synthetic oracle_replay_real PROPERTIES LABELS "ORACLE")
+set_tests_properties(oracle_replay_unit oracle_replay_synthetic oracle_replay_synthetic_sigtable oracle_replay_real
+  PROPERTIES LABELS "ORACLE")
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME oracle_replay_synthetic_expect
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_results.py"
-      "${_oracle_synth_out}/results.jsonl" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/synthetic/expected.jsonl"
+      "${_oracle_synth_out}/results.jsonl" "${_oracle_fix}/synthetic/expected.jsonl"
       --called 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
+  add_test(NAME oracle_replay_synthetic_sigtable_expect
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_results.py"
+      "${_oracle_sig_out}/results.jsonl" "${_oracle_fix}/synthetic/expected-sigtable.jsonl"
+      --called 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
+  set_tests_properties(oracle_replay_synthetic_sigtable_expect PROPERTIES
+    FIXTURES_REQUIRED oracle_synthetic_sigtable LABELS "ORACLE")
   add_test(NAME oracle_gap_report_synthetic
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/oracle/gap_report.py"
       "${_oracle_synth_out}/results.jsonl" --top 5)

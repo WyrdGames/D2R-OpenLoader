@@ -70,7 +70,10 @@ bool write_all(int fd, const std::string &s) {
 bool near(uint64_t fault, uint64_t base) { return fault + 0x1000 >= base && fault < base + 0x100000; }
 
 Outcome crash_outcome(const Call &c, int status, unsigned timeout_s) {
-    auto out = [&](std::string_view st, std::string detail) { return Outcome{st, with_context(c, std::move(detail))}; };
+    auto out = [&](std::string_view st, std::string detail) {
+        if (!c.unwind.empty()) detail += "; recorded call unwound (" + c.unwind + ")";
+        return Outcome{st, with_context(c, std::move(detail))};
+    };
     if (WIFEXITED(status))
         return out(kCrash, "exit " + std::to_string(WEXITSTATUS(status)) + " (see replay.stderr.log)");
     int sig = WTERMSIG(status);
