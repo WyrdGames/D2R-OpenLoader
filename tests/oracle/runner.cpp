@@ -186,55 +186,31 @@ struct Chain {
         return annotate_registration_miss(c, engine, std::move(o));
     }
 
-    void emit_line(size_t i, const std::string &line) {
-        if (static_cast<int64_t>(i) <= g_sh->reported) return;
-        if (!write_all(results_fd, line)) _exit(5);
-        g_sh->reported = static_cast<int64_t>(i);
-    }
-
     // An ordinal that reached an unbound variable runs in a throwaway process: the retry past the guard (the variable reads as
     // zeros) may take the core down a path the game would not, and whatever that path changes must not reach a later call.
     // Only the throwaway process may retry. When it finishes without having reached an unbound variable, its effects are those
-    // of the real call, and the call runs again here, with no retry. The throwaway process's clean verdict is only a probe: it
-    // goes to this process over a pipe and is written once the rerun has also completed. A fault in the rerun kills the worker,
-    // and the checkpoint reports that guard miss for the call, so a probe that ran clean never stands as a match for a call
-    // whose real run reached an unbound variable.
+    // of the real call, and the call runs again here, with no retry, and that live run's outcome is the call's verdict: the
+    // throwaway process's own run is only a probe and reports nothing. A fault in the rerun kills the worker, and the checkpoint
+    // reports that guard miss for the call.
     void run_throwaway(size_t i) {
         const Call &c = trace.calls[i];
-        int fds[2];
-        if (pipe(fds) < 0) _exit(6);
         pid_t pid = fork();
         if (pid < 0) _exit(6);
         if (pid == 0) {
-            close(fds[0]);
             g_retry_in_this_process = 1;
             g_retried = 0;
             const Outcome o = run_call(i);
-            if (g_retried) {
-                emit(i, o);
-                _exit(kExitRetried);
-            }
-            if (!write_all(fds[1], result_line(c, o))) _exit(5);
-            _exit(0);
+            if (!g_retried) _exit(0);
+            emit(i, o);
+            _exit(kExitRetried);
         }
-        close(fds[1]);
-        std::string probe;
-        char buf[4096];
-        for (;;) {
-            ssize_t n = read(fds[0], buf, sizeof buf);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            probe.append(buf, static_cast<size_t>(n));
-        }
-        close(fds[0]);
         int status = 0;
         while (waitpid(pid, &status, 0) < 0)
             if (errno != EINTR) _exit(7);
         if (WIFEXITED(status) && WEXITSTATUS(status) == kExitRetried) return;
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && !probe.empty()) {
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
             g_sh->sink.len = 0;
-            run_call(i);
-            emit_line(i, probe);
+            emit(i, run_call(i));
             return;
         }
         emit(i, crash_outcome(c, engine, status, opt.timeout_s));

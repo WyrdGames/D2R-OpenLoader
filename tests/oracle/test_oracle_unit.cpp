@@ -1189,6 +1189,9 @@ uint64_t iso_b_read() { return static_cast<uint64_t>(g_iso_b); }
 uint64_t iso_c_touches_second_time(uint64_t mode) {
     if (mode == 1 || (mode == 2 && __sync_fetch_and_add(g_iso_shared_count, 1) >= 1)) touch_named_variable("game.var.unit_iso_c");
     g_iso_c = 1;
+    // arg 3: never reaches the variable and returns how many times it has run anywhere (a second counter in shared memory), so
+    // the throwaway process's probe returns 1 and the rerun that applies the effects returns 2.
+    if (mode == 3) return static_cast<uint64_t>(__sync_add_and_fetch(g_iso_shared_count + 1, 1));
     return 0;
 }
 uint64_t iso_c_read() { return static_cast<uint64_t>(g_iso_c); }
@@ -1200,9 +1203,9 @@ void test_guard_isolation_retry_stays_local() {
     CHECK(oracle::hook::install());
     g_iso_bindings = ol_cr_bindings_create();
     g_iso_a = g_iso_b = g_iso_c = 0;
-    void *shared = mmap(nullptr, sizeof(int), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    void *shared = mmap(nullptr, 2 * sizeof(int), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(shared != MAP_FAILED);
-    g_iso_shared_count = new (shared) int(0);
+    g_iso_shared_count = new (shared) int[2]{0, 0};
     ol_cr_export_table_t *t = ol_cr_export_table_create();
     ol_cr_export_table_register(t, 9621, "ATouches", reinterpret_cast<void (*)(void)>(&iso_a_touches));
     ol_cr_export_table_register(t, 9622, "AReads", reinterpret_cast<void (*)(void)>(&iso_a_read));
@@ -1214,8 +1217,8 @@ void test_guard_isolation_retry_stays_local() {
     oracle::Engine e(t, {}, protos);
 
     oracle::Trace trace;
-    auto add = [&](uint32_t ord, uint64_t arg0) {
-        oracle::Call c = plain_call(trace.calls.size() + 1, ord, 0);
+    auto add = [&](uint32_t ord, uint64_t arg0, uint64_t rax = 0) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, ord, rax);
         c.a[0] = arg0;
         c.phase = oracle::kPhases[0];
         trace.calls.push_back(c);
@@ -1227,6 +1230,7 @@ void test_guard_isolation_retry_stays_local() {
     add(9625, 1);  // 5: reaches the variable: the ordinal is known now
     add(9625, 2);  // 6: clean in the throwaway process, then reaches it in the rerun that applies its effects
     add(9626, 0);  // 7: the rerun was not retried, so what it would have changed is not there
+    add(9625, 3, 1);  // 8: clean both times; the probe returns the recorded 1, the live rerun returns 2
     oracle::RunOptions opt;
     opt.results_path = (dir / "results.jsonl").string();
     opt.stderr_path = (dir / "stderr.log").string();
@@ -1247,14 +1251,17 @@ void test_guard_isolation_retry_stays_local() {
     CHECK(line_of(6).find("\"status\":\"needs_game\"") != std::string::npos);
     CHECK(line_of(6).find("\"status\":\"match\"") == std::string::npos);
     CHECK(line_of(7).find("\"status\":\"match\"") != std::string::npos);
+    // The live rerun is the call's verdict: the probe agreed with the recording, the rerun did not.
+    CHECK(line_of(8).find("\"status\":\"differ\"") != std::string::npos);
+    CHECK(line_of(8).find("\"status\":\"match\"") == std::string::npos);
     size_t lines = 0;
     for (char ch : results) lines += ch == '\n';
-    CHECK(lines == 7);
+    CHECK(lines == 8);
     CHECK(g_iso_a == 0 && g_iso_b == 0 && g_iso_c == 0);
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(g_iso_bindings);
     g_iso_bindings = nullptr;
-    munmap(shared, sizeof(int));
+    munmap(shared, 2 * sizeof(int));
     fs::remove_all(dir);
 }
 
