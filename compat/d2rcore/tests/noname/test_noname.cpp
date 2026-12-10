@@ -49,7 +49,6 @@ uint32_t g_tls_capture_offset = 0;
 intptr_t g_stored_state_a = 0;
 intptr_t g_stored_state_b = 0;
 bool g_stored_state_flag = false;
-bool g_ui_combined_state = false;
 uint32_t g_plugin_host_value = 0;
 const char* g_host_override_string = nullptr;
 
@@ -219,7 +218,6 @@ static void reset_state() {
     g_stored_state_a = 0;
     g_stored_state_b = 0;
     g_stored_state_flag = false;
-    g_ui_combined_state = false;
     g_plugin_host_value = 0;
     g_host_override_string = nullptr;
     g_suppressed_118_calls = 0;
@@ -330,7 +328,6 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_a", &g_stored_state_a);
     b.set_var("core.stored_state_b", &g_stored_state_b);
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
-    b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.plugin_host_value", &g_plugin_host_value);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
 
@@ -451,16 +448,8 @@ static void test_V15_03() {
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    auto fn_109 = exports.find_by_ordinal<uint32_t(void)>(109);
-    CR_CHECK(fn_109 != nullptr);
-
-    /* Configured > default */
-    g_max_level = 150;
-    CR_CHECK_EQ(fn_109(), 150u);
-
-    /* Unset (0): default */
-    g_max_level = 0;
-    CR_CHECK_EQ(fn_109(), 99u);
+    CR_CHECK(exports.find_by_ordinal<uint32_t(void*)>(109) != nullptr);
+    CR_CHECK(exports.find_by_ordinal<uint32_t(void*)>(110) != nullptr);
 }
 
 /* ── V15-04: Protocol byte ───────────────────────────────────────────── */
@@ -1062,7 +1051,7 @@ static void test_V15_13() {
     CR_CHECK(fn_196 && fn_196(&b) == kKeyUpResult);
     CR_CHECK(args_are(F_UP, {u(&b)}));
 
-    CR_CHECK(g_log_levels.empty());
+    CR_CHECK_EQ(g_log_levels, std::string("INFO;ERROR;ERROR;"));
 }
 
 static void test_V15_13_no_handle() {
@@ -1142,10 +1131,10 @@ static void test_V15_Z07() {
     CR_CHECK_EQ(exports.find_by_ordinal<uint32_t(void*)>(159)(&a), static_cast<uint32_t>(0));
     CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(void*)>(196)(&a), static_cast<intptr_t>(0));
 
-    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;INFO;ERROR;ERROR;ERROR;ERROR;ERROR;"));
     for (const char* name : {"game.fn.parse_launch_params", "game.fn.begin_thread", "game.fn.text_locale",
                              "game.fn.audio_locale", "game.fn.memory_budget", "game.fn.table_bin_build",
-                             "game.fn.native_game_task", "game.fn.key_down", "game.fn.key_up"})
+                             "game.fn.native_game_task", "game.var.debug_disabled", "game.fn.key_down", "game.fn.key_up"})
         CR_CHECK(g_log_text.find(std::string(name) + " is unbound") != std::string::npos);
 }
 

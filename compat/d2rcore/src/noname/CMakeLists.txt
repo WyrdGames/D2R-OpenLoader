@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 add_library(ol_cr_noname STATIC
   noname.cpp
+  session.cpp
 )
 
 # Ordinal 1344 is entered with its reader in rsi, which only a MASM stub can pick up on the Windows target.
@@ -10,10 +11,11 @@ if(MSVC)
   target_sources(ol_cr_noname PRIVATE noname_1344.asm)
 endif()
 
-target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam)
+target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam ol_cr_network)
 
-target_include_directories(ol_cr_noname PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+target_include_directories(ol_cr_noname
+  PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
 )
 
 target_compile_features(ol_cr_noname PUBLIC cxx_std_20)

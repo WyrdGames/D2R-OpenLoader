@@ -9,6 +9,7 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
+#include "session.h"
 
 #include <cctype>
 #include <cstddef>
@@ -38,7 +39,6 @@ struct NonameBindings {
     uint32_t (*fn_audio_locale)(void);
     void* (*fn_memory_budget)(void*, void*);
     void* (*fn_table_bin_build)(void*, uintptr_t, void*);
-    void* (*fn_native_game_task)(void*, void*);
     uint32_t (*fn_key_down)(void*);
     intptr_t (*fn_key_up)(void*);
     void (*fn_panel_186)(void*, void*);
@@ -100,8 +100,6 @@ struct NonameBindings {
     void* (*slot_save_136)(intptr_t, intptr_t, intptr_t);
 
     /* game.slot — game state */
-    intptr_t (*slot_state_query)(void);
-    intptr_t (*slot_table_query)(intptr_t);
     bool (*slot_query_1135)(void** out, void* name, const char* const* names, uint32_t count);
     void (*slot_release_1135)(void*);
 
@@ -121,22 +119,16 @@ struct NonameBindings {
     void (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — UI state */
-    bool (*slot_ui_state_a)(void);
-    bool (*slot_ui_state_b)(void);
-    bool (*slot_ui_state_c)(void);
-    bool (*slot_ui_state_d)(void);
 
     /* game.field */
     intptr_t field_session_protocol_byte;
 
     /* game.const */
-    intptr_t c_max_level_default;
     intptr_t c_protocol_marker;
     intptr_t c_loader_plugin_magic;
     intptr_t c_loader_plugin_protocol_version;
     intptr_t c_loader_plugin_frame_size;
     intptr_t c_plugin_channel_packet_id;
-    intptr_t c_stored_table_index;
     intptr_t c_unit_state_1072;
     intptr_t c_item_quality_set;
     intptr_t c_item_quality_unique;
@@ -161,7 +153,6 @@ struct NonameBindings {
     bool* flag_reload_restart_active;
 
     /* core.config */
-    uint32_t* config_max_level;
     uint16_t* config_game_port;
     bool* config_automatic_port_mapping;
 
@@ -173,10 +164,6 @@ struct NonameBindings {
     uint32_t* tls_capture_offset;
 
     /* core state storage */
-    intptr_t* core_stored_state_a;
-    intptr_t* core_stored_state_b;
-    bool* core_stored_state_flag;
-    bool* core_ui_combined_state;
     uint32_t* core_plugin_host_value;
     const char* core_host_override_string;
 
@@ -972,17 +959,6 @@ static void NONAME_197(void* /*menu_ctx*/) {
     try {} catch (...) {}
 }
 
-static void NONAME_209(void) {
-    try {
-        bool a = g_nb.slot_ui_state_a ? g_nb.slot_ui_state_a() : false;
-        bool b = g_nb.slot_ui_state_b ? g_nb.slot_ui_state_b() : false;
-        bool c = g_nb.slot_ui_state_c ? g_nb.slot_ui_state_c() : false;
-        bool d = g_nb.slot_ui_state_d ? g_nb.slot_ui_state_d() : false;
-        if (g_nb.core_ui_combined_state)
-            *g_nb.core_ui_combined_state = (a && b && c && d);
-    } catch (...) {}
-}
-
 static void NONAME_211(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
     OL_CR_RECORD_PLACEHOLDER(211);
     try {} catch (...) {}
@@ -1057,12 +1033,6 @@ static uint8_t NONAME_208(void* ctx) {
     return 0;
 }
 
-static void NONAME_210(const char* /*name*/, const char* /*desc*/,
-                       const char* /*password*/, intptr_t /*extra*/) {
-    OL_CR_RECORD_PLACEHOLDER(210);
-    try {} catch (...) {}
-}
-
 static void NONAME_214(intptr_t /*a*/, intptr_t /*b*/) {
     OL_CR_RECORD_PLACEHOLDER(214);
     try {} catch (...) {}
@@ -1093,36 +1063,6 @@ static uintptr_t NONAME_223(void* security, uint32_t stack_size, void* start, vo
 }
 
 /* ── §11: Game-logic exports ─────────────────────────────────────────── */
-
-static uint32_t NONAME_109(void) {
-    try {
-        if (g_nb.config_max_level && *g_nb.config_max_level > 0 &&
-            static_cast<intptr_t>(*g_nb.config_max_level) > g_nb.c_max_level_default) {
-            return *g_nb.config_max_level;
-        }
-        return static_cast<uint32_t>(g_nb.c_max_level_default);
-    } catch (...) {}
-    return static_cast<uint32_t>(g_nb.c_max_level_default);
-}
-
-static uint32_t NONAME_110(void) {
-    try {
-        if (g_nb.config_max_level && *g_nb.config_max_level > 0 &&
-            static_cast<intptr_t>(*g_nb.config_max_level) > g_nb.c_max_level_default) {
-            return *g_nb.config_max_level;
-        }
-        return static_cast<uint32_t>(g_nb.c_max_level_default);
-    } catch (...) {}
-    return static_cast<uint32_t>(g_nb.c_max_level_default);
-}
-
-static void* NONAME_108(void* task, void* params) {
-    if (!g_nb.fn_native_game_task) {
-        log_unbound("CreateNativeGameTask", "game.fn.native_game_task");
-        return nullptr;
-    }
-    return g_nb.fn_native_game_task(task, params);
-}
 
 static int32_t NONAME_135(uint32_t modifier_keys) {
     try {
@@ -1176,17 +1116,6 @@ static void* NONAME_136(intptr_t a, intptr_t b, intptr_t c) {
             return g_nb.slot_save_136(a, b, c);
     } catch (...) {}
     return nullptr;
-}
-
-static void NONAME_216(void) {
-    try {
-        if (g_nb.slot_state_query && g_nb.core_stored_state_a)
-            *g_nb.core_stored_state_a = g_nb.slot_state_query();
-        if (g_nb.slot_table_query && g_nb.core_stored_state_b)
-            *g_nb.core_stored_state_b = g_nb.slot_table_query(g_nb.c_stored_table_index);
-        if (g_nb.core_stored_state_flag)
-            *g_nb.core_stored_state_flag = false;
-    } catch (...) {}
 }
 
 static void NONAME_218(void) {
@@ -1607,7 +1536,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_audio_locale = get_slot<decltype(g_nb.fn_audio_locale)>(bindings, "game.fn.audio_locale");
     g_nb.fn_memory_budget = get_slot<decltype(g_nb.fn_memory_budget)>(bindings, "game.fn.memory_budget");
     g_nb.fn_table_bin_build = get_slot<decltype(g_nb.fn_table_bin_build)>(bindings, "game.fn.table_bin_build");
-    g_nb.fn_native_game_task = get_slot<decltype(g_nb.fn_native_game_task)>(bindings, "game.fn.native_game_task");
     g_nb.fn_key_down = get_slot<decltype(g_nb.fn_key_down)>(bindings, "game.fn.key_down");
     g_nb.fn_key_up = get_slot<decltype(g_nb.fn_key_up)>(bindings, "game.fn.key_up");
     g_nb.fn_panel_186 = get_slot<decltype(g_nb.fn_panel_186)>(bindings, "game.fn.panel_186");
@@ -1669,8 +1597,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_save_136 = get_slot<decltype(g_nb.slot_save_136)>(bindings, "game.slot.save_136");
 
     /* game.slot — game state */
-    g_nb.slot_state_query = get_slot<decltype(g_nb.slot_state_query)>(bindings, "game.slot.state_query");
-    g_nb.slot_table_query = get_slot<decltype(g_nb.slot_table_query)>(bindings, "game.slot.table_query");
     g_nb.slot_query_1135 = get_slot<decltype(g_nb.slot_query_1135)>(bindings, "game.slot.query_1135");
     g_nb.slot_release_1135 = get_slot<decltype(g_nb.slot_release_1135)>(bindings, "game.slot.release_1135");
 
@@ -1690,22 +1616,16 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
 
     /* game.slot — UI state */
-    g_nb.slot_ui_state_a = get_slot<decltype(g_nb.slot_ui_state_a)>(bindings, "game.slot.ui_state_a");
-    g_nb.slot_ui_state_b = get_slot<decltype(g_nb.slot_ui_state_b)>(bindings, "game.slot.ui_state_b");
-    g_nb.slot_ui_state_c = get_slot<decltype(g_nb.slot_ui_state_c)>(bindings, "game.slot.ui_state_c");
-    g_nb.slot_ui_state_d = get_slot<decltype(g_nb.slot_ui_state_d)>(bindings, "game.slot.ui_state_d");
 
     /* game.field */
     g_nb.field_session_protocol_byte = get_field(bindings, "game.field.session.protocol_byte");
 
     /* game.const */
-    g_nb.c_max_level_default = get_const(bindings, "game.const.max_level_default");
     g_nb.c_protocol_marker = get_const(bindings, "game.const.protocol_marker");
     g_nb.c_loader_plugin_magic = get_const(bindings, "game.const.loader_plugin_magic");
     g_nb.c_loader_plugin_protocol_version = get_const(bindings, "game.const.loader_plugin_protocol_version");
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
     g_nb.c_plugin_channel_packet_id = get_const(bindings, "game.const.plugin_channel_packet_id");
-    g_nb.c_stored_table_index = get_const(bindings, "game.const.stored_table_index");
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
@@ -1727,7 +1647,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.flag_reload_restart_active = static_cast<bool*>(get_var(bindings, "core.flag.reload_restart_active"));
 
     /* core.config */
-    g_nb.config_max_level = static_cast<uint32_t*>(get_var(bindings, "core.config.max_level"));
     g_nb.config_game_port = static_cast<uint16_t*>(get_var(bindings, "core.config.game_port"));
     g_nb.config_automatic_port_mapping = static_cast<bool*>(get_var(bindings, "core.config.automatic_port_mapping"));
 
@@ -1739,10 +1658,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.tls_capture_offset = static_cast<uint32_t*>(get_var(bindings, "core.tls.capture_offset"));
 
     /* core state storage */
-    g_nb.core_stored_state_a = static_cast<intptr_t*>(get_var(bindings, "core.stored_state_a"));
-    g_nb.core_stored_state_b = static_cast<intptr_t*>(get_var(bindings, "core.stored_state_b"));
-    g_nb.core_stored_state_flag = static_cast<bool*>(get_var(bindings, "core.stored_state_flag"));
-    g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
     g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
@@ -1895,7 +1810,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(189, "ControllerOverlayHook189", NONAME_189);
     REG(190, "ControllerOverlayHook190", NONAME_190);
     REG(197, "AddInputActions", NONAME_197);
-    REG(209, "StoreUIState", NONAME_209);
     REG(211, "GameInfoPanel", NONAME_211);
     REG(212, "GameInfoPanelCompanion", NONAME_212);
     REG(213, "MultiplayerPanelMessages", NONAME_213);
@@ -1908,7 +1822,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(206, "JoinTCPIPGame", NONAME_206);
     REG(207, "HostParamOverride", NONAME_207);
     REG(208, "HostParamGetter", NONAME_208);
-    REG(210, "NativeGameCreate", NONAME_210);
     REG(214, "HostingUpdate214", NONAME_214);
     REG(215, "HostingUpdate215", NONAME_215);
 
@@ -1917,9 +1830,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(223, "BeginThread", NONAME_223);
 
     /* §11 Game-logic exports (21 ordinals) */
-    REG(108, "CreateNativeGameTask", NONAME_108);
-    REG(109, "GetLevelCap", NONAME_109);
-    REG(110, "GetLevelCapCompanion", NONAME_110);
+    ol_cr_session_register(exports, bindings);
     REG(135, "GetScrollStep", NONAME_135);
     REG(136, "SaveHook136", NONAME_136);
     REG(138, "UnitQueryStore138", NONAME_138);
@@ -1930,7 +1841,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(143, "SharedStashProxy143", NONAME_143);
     REG(184, "MemoryBudget", NONAME_184);
     REG(185, "InitBudgetRecord", NONAME_185);
-    REG(216, "StoreGameState", NONAME_216);
     REG(218, "ReloadDataTables", NONAME_218);
     REG(1070, "EncounterSpawnTable1070", NONAME_1070);
     REG(1071, "EncounterSpawnTable1071", NONAME_1071);

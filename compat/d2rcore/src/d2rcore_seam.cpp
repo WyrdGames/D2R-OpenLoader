@@ -52,7 +52,8 @@ bool ol_cr_bindings_is_bound(const ol_cr_bindings_t *b, const char *name,
     ol_cr_binding_kind_t  got{};
     ol_cr_binding_value_t value{};
     if (!ol_cr_bindings_get(b, name, &got, &value) || got != kind) return false;
-    return kind != OL_CR_BIND_FN || value.fn != nullptr;
+    if (kind == OL_CR_BIND_FN) return value.fn != nullptr;
+    return kind != OL_CR_BIND_VAR || value.var != nullptr;
 }
 
 bool ol_cr_bindings_set_fn(ol_cr_bindings_t *b, const char *name,

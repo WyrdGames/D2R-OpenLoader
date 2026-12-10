@@ -1,188 +1,191 @@
 # D2RCore compatibility spec — Group 09: Frontend and character launch
 
-Exports: 3. Target directory: `compat/d2rcore/frontend/`.
+Exports: 3. Target directory: `compat/d2rcore/src/frontend/`.
 
 ## 0. Conventions
 
-- **Calling convention.** Every export uses the Microsoft x64 calling convention. Names are undecorated C names exported at the listed ordinals.
-- **Bindings.** An implementation reaches the game only through the binding registry: `game.fn.<name>` (game function), `game.var.<name>` (game global), `game.field.<struct>.<name>` (field of a game structure, through the registry accessor) and `game.const.<name>` (host-supplied game constant).
-- **Original.** `game.fn.original_<export>` is the game routine that the export replaces. The originals are called only where this spec says so, with the arguments it lists.
-- **Scope.** These exports add D2RLoader's character-environment check in front of the game's offline character launch. They have no online, sign-in or account path. Any such path in the game stays with the original routines, and this group neither changes nor examines it. Any login, Battle.net, licence or DRM path is **unsupported** here.
-- **Settings and log.** `DevLog(category)` is true when both `[d2rloader.developer.logs] enabled` and `[d2rloader.developer.logs] <category>` are true in `d2rloader.toml`. `Log(level, text)` writes one line to D2RLoader's own log through the seam.
-- **Bool returns.** Only the low 8 bits of a `bool` return value are defined.
+- **Calling convention.** Every export uses the Microsoft x64 calling convention, at the listed ordinal.
+- **Bindings.** The code reaches the game only through the binding registry: `game.fn.*`, `game.var.*`, `game.field.*` and `game.const.*`. `core.*` names are supplied by the host.
+- **Original.** `game.fn.original_<export>` is the game routine the export replaces.
+- **Scope.** OpenLoader re-reads the character's `.d2s` from disk before every offline launch, then calls the game's original. It ignores `.d2rl` sidecars, so there is no environment check and no warning dialog. It does not register `D2RLoaderCharacterEnvironmentWarningModal`, `D2RLoaderContinueCharacterLoad` or `D2RLoaderCancelCharacterLoad`. Session backups are a separate feature. TCP/IP hosting and joining pass through to the game, so OpenLoader keeps no host or join state for a launch to reset.
+- **Log.** `Log(level, text)` writes one line through `core.fn.log`.
 
 ## 1. Export index
 
-| Ordinal | Name | Route | Section |
-|-|-|-|-|
-| 1103 | `PrepareFrontendCharacterLaunchWithEnvironmentWarning` | `prepare` (1) | 3.1 |
-| 1066 | `LaunchFrontendCharacterWithEnvironmentWarning` | `direct` (2) | 3.2 |
-| 1067 | `LaunchSelectedFrontendCharacterWithEnvironmentWarning` | `selected` (3) | 3.3 |
+| Ordinal | Name | Route |
+|-|-|-|
+| 1103 | `PrepareFrontendCharacterLaunchWithEnvironmentWarning` | `prepare` |
+| 1066 | `LaunchFrontendCharacterWithEnvironmentWarning` | `direct` |
+| 1067 | `LaunchSelectedFrontendCharacterWithEnvironmentWarning` | `selected` |
 
 ## 2. Model
 
 ### 2.1 Game-side terms
 
-- **Character reference** (`CharRef`): the game's opaque reference to a frontend character, `game.const.char_ref_size` bytes, copied whole. It has the fields `game.field.char_ref.kind` and `game.field.char_ref.index`. A reference whose kind is `game.const.char_ref_kind_list` indexes the frontend character list.
-- **Frontend list**: `game.var.frontend_character_list`, a game vector (`.data`, `.count`) of entry pointers. An entry may be null.
-- **Entry fields**: `game.field.frontend_character.name` (NUL-terminated), `.source`, `.tag`, `.progress_flags`, `.mode`.
-- `EntryAt(ref) = game.fn.frontend_character_at(ref)`, which may return null.
-- `NeedsDifficultyChoice(e)` is true when `(e.progress_flags & game.const.progress_difficulty_mask) ≥ T`, where `T = game.const.progress_difficulty_choice_classic` if `e.mode == game.const.frontend_mode_classic`, else `game.const.progress_difficulty_choice_other`.
-- `FindByName(name)` returns the position of the first non-null list entry whose name equals `name` ignoring ASCII case. It returns "none" when there is no such entry or the position is ≥ 2^31.
-- `DifficultyPanelActive()` is true when `*game.var.root_ui` is non-null, `p = game.fn.ui_find_panel(*game.var.root_ui, "CharacterDifficultyModal")` is non-null and `game.field.panel.active` of `p` is non-zero.
+- **Character reference**: 16 bytes (`game.const.char_ref_size`). `kind` (u32 at +0) is `game.const.char_ref_kind_list` (1) for the offline list. `index` (u64 at +8) is the position in that list.
+- **List**: `game.var.frontend_character_list`, a vector of entry pointers. `EntryAt(ref) = game.fn.frontend_character_at(ref)` may be null.
+- **Entry fields**: `name` (char[256]), `tag`, `progress_flags` (u16), `mode` (u8; 1 = classic).
+- **Can choose a difficulty**: `(progress_flags & 0x1F00)` is at least `0x400` in classic mode, or at least `0x500` in other modes.
+- **Difficulty modal active**: `game.fn.ui_find_panel(*game.var.root_ui, "CharacterDifficultyModal")` is non-null and its `game.field.panel.active` byte is non-zero.
+- `FindByName(name, exact)`: the first non-null entry whose name matches, exactly or ignoring ASCII case.
 
-### 2.2 D2RLoader's own launch context
+### 2.2 State kept by the core
 
-`LaunchContext` = `{ ref: CharRef, name: char[256], tag, arg: uint64, launchArg: uint32, route: uint8 }`. `route` 0 means empty. Names copy at most 255 bytes and are always NUL-terminated. Names compare with `strncmp(…, 256)`.
+| State | Meaning |
+|-|-|
+| Pending | the character (ref, name, tag) that was waiting for the difficulty modal |
+| ModalOpen | the difficulty modal was seen open for Pending |
+| ReselectName | a character to keep selected after a cancelled difficulty choice; a successful launch of that character clears it |
+| LoadFailed | the next tick shows the load-failed modal |
 
-The core keeps these process-wide slots:
+Name compares fold only ASCII `A`–`Z`.
 
-| Slot | Set by | Meaning |
+### 2.3 Refresh (re-read from disk)
+
+`Refresh(ref, expectedName)` returns a result code, and the code's name is what gets logged:
+
+| Code | Name | Success |
 |-|-|-|
-| `Pending` | §3.1 waiting path | The character chosen before the game's difficulty modal opened |
-| `Approved` | §4.2 Continue, route 1 | A character that passed the warning and is waiting for its launch |
-| `Warning` | §4.1 | The launch held behind the warning modal |
-| `RememberedName[256]` | §4.3 | The character re-selected after a cancelled warning |
-| `DifficultyPanelOpen` | §3.1 | The game's difficulty modal is open for `Pending` |
-| `FrontendRefreshRequested` | §2.4 `AbortLaunch` | The frontend should reload its character list (consumed by the frontend tick in another group) |
+| 0 | `reloaded` | yes |
+| 2 | `online` | yes. The ref is not offline, so nothing is read |
+| 3 | `invalid-character` | no. The ref is null, the entry is missing or the name is empty |
+| 4 | `character-changed` | no. `expectedName` differs from the entry name |
+| 5 | `disk-read-failed` | no |
+| 6 | `cache-file-not-found` | no |
+| 7 | `save-container-unavailable` | no |
 
-"Take X" means: copy the slot, then clear it (all bytes zero) before using the copy.
+For an offline ref:
+1. **Open the save container.** `game.fn.save_system_get()` gives the game's save system. `game.fn.save_container_open(system, handle, 0, entry name)` opens the character's container for local save slot 0 into a handle of `game.const.save_handle_size` bytes, and `game.fn.save_container_wait_ready(handle, handle)` waits for its pending I/O. A null system, a wait that returns false, or a handle whose `game.field.save_handle.container` is null gives 7. An opened handle is always released with `game.fn.save_handle_release(handle)`. Slot 0 is used because PC has a single local player.
+2. **Find the cached save file.** The search covers save slot 0 only (`game.const.save_system_slot_stride` apart, records at `game.field.save_system.records` / `.record_count`). The candidates are the files of every record whose name (`game.field.save_record.name`) matches the entry name, ignoring ASCII case, and whose cached file name (UTF-16 at `game.field.savefile.name`, length `.name_len`, 1 to 1024) ends in `.d2s`, ignoring case.
+   1. If the entry has a tag (non-zero), the one candidate whose `game.field.savefile.tag` equals it is used.
+   2. Otherwise, or when no single candidate carries the tag, the only candidate is used.
 
-`ClearRemembered(name)`: if `RememberedName` is non-empty and equals `name` ignoring ASCII case, zero it.
+   Files cached under another character's name are never candidates. If nothing is found, give 6.
+3. **Build the path.** The cached file name must be a plain name: it ends in `.d2s`, contains no `..` and no `/`, `\` or `:`. It is joined to `core.fn.active_save_directory()`, the host's mod-aware save folder. If the directory is null or empty, or the name is not plain, log WARN `Offline character load failed: the cached save filename or active save directory could not be resolved.` and give 5.
+4. **Read and check the file** with the core's own summary reader (§2.5). Nothing above 1 MiB is read. If the read or the check fails, log WARN `Offline character load failed: could not read a valid D2S at "<path>".` and give 5. If the summary's name differs from the entry name, ignoring ASCII case, give 5.
+5. **Replace the cached copy.** `game.fn.savefile_write(file, bytes, size)` writes the disk bytes into the cached file. The dword at `game.field.savefile.kept` is saved before the write and put back after it. The write must report the full size, `game.field.savefile.size` must equal it, and the bytes at `game.field.savefile.data` must equal the disk bytes. Otherwise give 6. No tag is passed, so the cached tag is unchanged.
+6. **Update the list entry** from the summary: 11 appearance bytes at `game.field.frontend_character.appearance` followed by 5 zero bytes, `.class`, `.level`, the status word at `.progress_flags`, the edition at `.mode` and the byte at `.header_byte`. The entry tag is not rewritten. Give 0.
 
-### 2.3 Interfaces owned by other groups
+**Fail open.** The re-read and its cancel paths need every binding in `ol_cr_frontend_launch_required` (`frontend.h`), typed as the seam's `ol_cr_required_binding_t`. The list is not part of the group descriptor, so a missing name never stops the host from attaching. If any one is missing, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once, 1103, 1066 and 1067 only call the original with their arguments unchanged, and the tick does nothing, the same as the vanilla game. The list holds:
+- functions: `game.fn.frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_show_confirmation_modal`, `ui_name_token_init`, `ui_message_build`, `ui_message_set_argument`, `ui_free_block`, `widget_update` (1002 reaches the main menu through it), `save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write`, and `core.fn.active_save_directory`;
+- variables: `game.var.frontend_character_list`, `root_ui` and `main_menu_panel_vtable` (1002 needs it to run the tick);
+- fields: `game.field.char_ref.kind`, `.index`; `frontend_character.name`, `.tag`, `.appearance`, `.class`, `.level`, `.progress_flags`, `.mode`, `.header_byte`; `frontend_selection.ref`, `.valid`; `panel.active`; `ui_message.argument`; `widget.active`, `widget.children`, `.children_count`; `vector.data`, `.count`; `save_handle.container`; `save_system.records`, `.record_count`; `save_record.name`, `.files`, `.file_count`; `savefile.data`, `.size`, `.name`, `.name_len`, `.kept`, `.tag`;
+- constants: `game.const.char_ref_size`, `char_ref_kind_list`, `progress_difficulty_mask`, `progress_difficulty_choice_classic`, `progress_difficulty_choice_other`, `frontend_mode_classic`, `save_handle_size`, `save_system_slot_stride`, `ui_name_token_size`, `ui_message_size`. The two sizes and the argument offset must also fit the core's message buffers (0x100 and 0x200 bytes), or the re-read stays off.
 
-These are called through the seam's cross-group dispatch.
+**Cancel.** A failed refresh of an offline ref logs WARN `Offline character launch cancelled: route=<route> result=<name>.`, clears Pending and sets LoadFailed. The original is not called.
 
-- `charenv.resolve(ref, nameHint, label) → R{ ref, record, status }` (saves, group 05). It refreshes the offline summary of the character from disk. `record` is that character's frontend entry. `status` is one of 0 `reloaded`, 1 `added`, 2 `online`, 3 `invalid-character`, 4 `character-changed`, 5 `disk-read-failed`, 6 `cache-file-not-found`, 7 `save-container-unavailable`, 8 `record-add-failed`. **Usable** means `record` is non-null and `status ≤ 2`. When a list-kind reference is not usable, resolve itself logs `WARN` `Offline character launch cancelled: route=<label> result=<status name>.` and may call `AbortLaunch` (§2.4).
-- `charenv.check(record) → { sidecar_status: uint8, issues: uint32 }` (saves, group 05; the `.d2rl` sidecar comparison). **Blocking** means `issues ≥ 32`. Bits 0–4 are advisory.
-- `saves.arm_character_backups(record)` (group 05). It prepares the backup paths for the character's save and shared stashes before the game loads them.
-- `session.reset_launch_staging()` and `session.stop_hosting_and_reset()` (network and session, group 10).
-- `trace.event(label, text)` and `trace.end()` (group 10). The event is recorded only while `DevLog(hosting)` is true and a hosting trace is active.
+### 2.4 Route lines
 
-### 2.4 Helpers
+Route lines are INFO lines of the form `Character environment launch check: route=<route> result=<result>.`.
 
-- `Result(route, result)`: let `t = "Character environment launch check: route=<route> result=<result>."`. Call `trace.event("Character launch", t)`, and if `DevLog(character_environment)`, `Log("INFO", t)`.
-- `Detail(route, record, check)`: if `DevLog(character_environment)`, log `INFO` with the text `Character environment launch check: route=<route> name="<record name, at most 256 bytes>" source=<record.source> sidecar-status=<check.sidecar_status> issues=0x<check.issues as 8 upper-case hex digits>.`, formatted into 384 bytes.
-- `AbortLaunch()`: clear `Warning`, `Approved` and `Pending`; reset the warning modal's content (§4.1); set `DifficultyPanelOpen = false`; call `session.stop_hosting_and_reset()`; set `FrontendRefreshRequested = true`.
-- `UsePending(p) → ref or abort` (the pending-name recovery shared by §3.2 and §3.3):
-  1. `e = EntryAt(p.ref)`. If `e` is non-null and `strncmp(e.name, p.name, 256) == 0`, use `p.ref`.
-  2. Otherwise, if `p.ref.kind ≠ char_ref_kind_list` or `p.name` is empty, abort.
-  3. Otherwise `i = FindByName(p.name)`. If none, abort. Else use `p.ref` with `index = i`.
+### 2.5 The `.d2s` summary reader
 
-  **Abort** means: `Log("WARN", "Offline character launch cancelled because the character chosen before difficulty selection is no longer available.")`, then `AbortLaunch()`, and the export returns (§3.2 returns false).
-- `Gate(route, R, launch)`: the common tail.
-  1. `check = charenv.check(R.record)`. `Detail(route, R.record, check)`.
-  2. If not blocking: `ClearRemembered(R.record.name)`, `saves.arm_character_backups(R.record)`, then `launch()`.
-  3. If blocking: `ShowWarning(route, …, R, check)` (§4.1).
+The game has no routine that turns a `.d2s` into a list summary, so the core reads the header itself. A file is accepted when all of these hold:
+- it starts with the `.d2s` magic (bytes `55 AA 55 AA`);
+- the size field (offset 8) equals the file size, and the checksum (offset 12) matches. The checksum rotates a 32-bit sum left by one bit before adding each byte, with the checksum's own four bytes counted as zero;
+- the version (offset 4) is the extended version (bytes `05 00 52 44`) and the file is at most 1 MiB, or the version is 71 to 105 and the file is at most `0xFFFF` bytes. The save-format setting is not consulted.
+
+The header fields are read at these file offsets:
+
+| Field | v105 and extended | v72 to v104 | v71 |
+|-|-|-|-|
+| name | 0x12B (48 bytes) | 0x14 or 0x10B (16 bytes) | 0x08 (16 bytes) |
+| appearance (11 bytes) | 0x78 | 0x88 | 0x26 |
+| class | 0x18 | 0x28 | 0x22 |
+| level | 0x1B | 0x2B | 0x24 |
+| status (u16) | 0x14 | 0x24 | 0x18 |
+| edition | 0xF8 | 0xD0 | not stored |
+| byte before the edition | 0xF7 | 0xCF | not stored (0) |
+
+- For v72 to v104, the name is read at 0x10B for v99 and later, or when the byte at 0x14 is zero; otherwise at 0x14.
+- A class above 7 rejects the file.
+- For v105 and extended files, level 0 becomes 255, and an edition outside 1 to 3 rejects the file.
+- For older files, an edition outside 1 to 3 is derived: class 7 gives 3, status bit `0x20` gives 2, anything else gives 1.
+- A v71 header has no size or checksum field, so in practice it fails the check above.
 
 ## 3. Exports
 
-### 3.1 `PrepareFrontendCharacterLaunchWithEnvironmentWarning` (1103)
+No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). A log callback that throws is ignored everywhere, so it never changes what an export does, and a throwing `save_handle_release` is caught and logged without cancelling the launch. §2.3 covers unbound bindings. With or without them, 1103 and 1066 never forward a null ref (1066 with a pending choice uses the pending ref), and 1066 returns false when its original is unbound.
 
-`void PrepareFrontendCharacterLaunchWithEnvironmentWarning(CharRef* ref)`
+### 3.1 1103 `(CharRef* ref)`
 
-1. `session.reset_launch_staging()`. Clear `Approved` and `Pending`. `DifficultyPanelOpen = false`.
-2. If `ref` is null: `Result("prepare", "no-character-index")`. Return.
-3. **Waiting for difficulty.** If `e = EntryAt(ref)` is non-null and `NeedsDifficultyChoice(e)`:
-   1. `Result("prepare", "waiting-for-difficulty")`.
-   2. `Pending = { ref: *ref, name: e.name, tag: e.tag, arg: 0, launchArg: 0, route: 1 }`.
-   3. `game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning(ref)`.
-   4. If `DifficultyPanelActive()`, set `DifficultyPanelOpen = true`. Otherwise clear `Pending` and set `DifficultyPanelOpen = false`. Return.
-4. `R = charenv.resolve(ref, null, "prepare")`. If not usable: `Result("prepare", "record-not-found")`. If `ref.kind ≠ char_ref_kind_list`, also call the original with `ref`. Return.
-5. `Gate("prepare", R, launch = original(&R.ref))`. A blocking check calls `ShowWarning` with route 1, `arg` 0 and `launchArg` 0.
+1. Clear Pending and ModalOpen.
+2. If `ref` is null, log `prepare` / `no-character-index` and return.
+3. If the entry can choose a difficulty: log `waiting-for-difficulty` and set Pending to the ref, name and tag. Call the original with `ref`. If the difficulty modal is now active, set ModalOpen. Otherwise clear Pending. The disk re-read waits for 1066 or 1067.
+4. Otherwise, refresh a copy of `ref`. If it fails, log `record-not-found`. Then cancel for an offline ref, or call the original with `ref` for any other. If it succeeds, clear ReselectName when it names this character, and call the original with the refreshed ref.
 
-### 3.2 `LaunchFrontendCharacterWithEnvironmentWarning` (1066)
+### 3.2 1066 `bool (uint32_t difficulty, CharRef* ref)`
 
-`bool LaunchFrontendCharacterWithEnvironmentWarning(uint32_t launchArg, CharRef* ref)`
+1. Take Pending.
+2. **Pending.** Use the pending ref when its entry still has the pending name. Otherwise, for an offline ref with a non-empty name, find the name ignoring case and use that index. If neither works, log WARN `Offline character launch cancelled because the character chosen before difficulty selection is no longer available.`, set LoadFailed and return false.
+3. **No pending, null ref.** Log `direct` / `no-character-index` and return false.
+4. Refresh, with the pending name as `expectedName` when there was a pending choice. If it fails, log `record-not-found`. For an offline ref, cancel and return false. For any other ref, call the original with `(difficulty, ref)` and return true.
+5. On success: for a pending offline choice, call `game.fn.frontend_select_character(index)`. Clear ReselectName when it matches. Call the original with `(difficulty, refreshed ref)` and return true. The original's own result is ignored.
 
-1. Take `Pending` into `p`. `DifficultyPanelOpen = false`.
-2. If `p.route == 0`: if `ref` is null, `Result("direct", "no-character-index")` and return false. Otherwise use `ref`, with no name hint.
-3. If `p.route ≠ 0`: `ref = UsePending(p)`, which may abort and return false. The name hint is `p.name`.
-4. `R = charenv.resolve(ref, nameHint, "direct")`. If not usable: `Result("direct", "record-not-found")`. If `ref.kind == char_ref_kind_list`, return false. Otherwise call `game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning(launchArg, ref)` and return true; the original's result is ignored.
-5. If `p.route ≠ 0`, `R.ref.kind == char_ref_kind_list` and `R.ref.index < 2^31`: `game.fn.frontend_select_character(R.ref.index)`.
-6. **Already confirmed.** Take `Approved` into `a`. If `a.route ≠ 0`, `a.ref.kind == R.ref.kind`, `a.ref.index == R.ref.index` and `strncmp(R.record.name, a.name, 256) == 0`: `ClearRemembered(R.record.name)`, `saves.arm_character_backups(R.record)`, call the original with `(launchArg, &R.ref)`, and return true.
-7. `Gate("direct", R, launch = original(launchArg, &R.ref))`. Return true, whether the gate launched or showed the warning. A blocking check calls `ShowWarning` with route 2, `arg` 0 and `launchArg & 255`.
+### 3.3 1067 `(uint64_t context, uint32_t difficulty)`
 
-### 3.3 `LaunchSelectedFrontendCharacterWithEnvironmentWarning` (1067)
+1. Take Pending. A pending choice is resolved as in §3.2, and failing to resolve it is handled the same way, except that there is no return value.
+2. With no pending choice, call `game.fn.frontend_get_selected`. If nothing is selected, log `selected` / `no-selected-character` and call the original with `(context, difficulty)`.
+3. Refresh. A failure is handled as in §3.2. On success, re-select a pending offline choice, clear ReselectName when it matches, and call the original with `(context, difficulty)`.
 
-`void LaunchSelectedFrontendCharacterWithEnvironmentWarning(uint64_t arg, uint32_t launchArg)`
+## 4. Main-menu tick
 
-1. `session.reset_launch_staging()`. Take `Pending` into `p`. `DifficultyPanelOpen = false`.
-2. If `p.route == 0`: `game.fn.frontend_get_selected(&sel)`. If `game.field.frontend_selection.valid` of `sel` is false: `Result("selected", "no-selected-character")`, call `game.fn.original_LaunchSelectedFrontendCharacterWithEnvironmentWarning(arg, launchArg)`, and return. Otherwise `ref = game.field.frontend_selection.ref` of `sel`.
-3. If `p.route ≠ 0`: `ref = UsePending(p)`, which may abort and return.
-4. `R = charenv.resolve(ref, nameHint, "selected")`, with `nameHint = p.name` when `p.route ≠ 0`. If not usable: `Result("selected", "record-not-found")`. If `ref.kind ≠ char_ref_kind_list`, also call the original with `(arg, launchArg)`. Return.
-5. Same as §3.2 step 5.
-6. `Gate("selected", R, launch = original(arg, launchArg))`. A blocking check calls `ShowWarning` with route 3, `arg` and `launchArg`.
+No export drives the tick in D2RCore; it runs from a replaced main-menu panel. The compat core hooks the game's own main-menu panel instead. The game's main-menu panel update ends in `UpdateWidget` (1002), and 1002 calls `ol_cr_frontend_tick(panel)` when the widget's vtable pointer equals `game.var.main_menu_panel_vtable`. So the tick runs once per frame, only while the main menu is updating, after the panel's children are updated.
 
-## 4. Character-environment warning modal
+1. If LoadFailed is set, clear it and show the load-failed dialog:
+   - **Texts**, from the namespaced string store (tables group): the prompt `d2rloader:D2RLoaderCharacterLoadFailed`, and the button labels `strOk` and `strClose` (namespace `d2r`). A missing key gives the game's missing-text string, or `""`.
+   - **Button actions.** Both buttons get the message `PanelManager` / `ClosePanel` with the argument `ConfirmationModal`. Each is built with `game.fn.ui_name_token_init(token, name)` (twice), `game.fn.ui_message_build(message, target, command)` and `game.fn.ui_message_set_argument(message, argument)`, in zeroed buffers of `game.const.ui_name_token_size` and `ui_message_size` bytes.
+   - **Show.** `game.fn.ui_show_confirmation_modal(prompt, confirm label, dismiss label, confirm message, dismiss message, 1)`. Nothing is closed first.
+   - **Free.** The game keeps its own copies, so each message's argument at `game.field.ui_message.argument` is then freed with `game.fn.ui_free_block(slot, block)` and cleared.
+   - **Front.** `ConfirmationModal`, found under the root UI, becomes the root's last child (`game.field.widget.children` / `.children_count`). Without a root or a panel, nothing happens.
+2. If Pending is set and ModalOpen is set, but the difficulty modal is no longer active, the player closed it without choosing. Clear Pending. For an offline ref, find the name (exact match first, then ignoring case), select that entry and set ReselectName to the name.
+3. If `game.fn.ui_set_enabled` and `game.fn.widget_find_child` are bound, look up the `QuickPlayButton` and `TCP` children of the main-menu panel. Enable them only while the current selection resolves to an entry.
 
-### 4.1 `ShowWarning(route, arg, launchArg, R, check)`
+## 5. Open items
 
-1. `Warning = { ref: R.ref, name: R.record.name, tag: R.record.tag, arg, launchArg, route }`.
-2. Fill the modal's content from `check`. The text composition belongs with the sidecar check (group 05). The two buttons are labelled with the game strings `strContinue` and `strCancel`. A lookup that returns null falls back to `*game.var.missing_string_text`, or to `""` if that is null.
-3. Post the UI message `PanelManager` / `OpenPanel` with the argument `D2RLoaderCharacterEnvironmentWarningModal` (`game.fn.ui_message_init`, `ui_message_set_target`, `ui_message_set_argument`, `ui_message_post`). The layout ships in D2RLoader's own `d2rloader.mpq`.
-4. **Error case.** If building the modal fails, clear `Warning`, reset the modal content, and `Log("WARN", "Unable to show the character environment warning; the character was not loaded.")`. The launch does not happen.
+- The game routine behind `ui_set_enabled` is not released, so step 3 does nothing while it is unbound.
+- OpenLoader must ship the `d2rloader:D2RLoaderCharacterLoadFailed` string in `data/local/lng/strings/d2rloader.json`.
 
-### 4.2 Continue: UI message `PanelManager` / `D2RLoaderContinueCharacterLoad`
+## 6. Synthetic test vectors (`tests/frontend/test_frontend.cpp`)
 
-1. `trace.event("Character launch", "Character environment warning confirmed; resuming launch.")`. Take `Warning` into `w`. Reset the modal content.
-2. If `w.route == 0`: `Log("WARN", "Character environment confirmation expired because no character load was pending.")`. Stop.
-3. `R = charenv.resolve(w.ref, w.name, "confirmation")`. If not usable: `session.stop_hosting_and_reset()` and `Log("WARN", "Character environment confirmation expired because the selected character changed or is no longer readable.")`. Stop.
-4. `ClearRemembered(R.record.name)`. Then dispatch on `w.route`:
-   - **3 (`selected`)**: `saves.arm_character_backups(R.record)`; `original_LaunchSelected…(w.arg, w.launchArg)`.
-   - **1 (`prepare`)**: `Approved = w`; `saves.arm_character_backups(R.record)`; `original_Prepare…(&w.ref)`. If `DifficultyPanelActive()` is false, clear `Approved`. If it is true, `Approved` stays set so that §3.2 step 6 can launch without asking again.
-   - **anything else (`direct`)**: `saves.arm_character_backups(R.record)`; `original_Launch…(w.launchArg & 255, &w.ref)`.
-
-### 4.3 Cancel: UI message `PanelManager` / `D2RLoaderCancelCharacterLoad`
-
-1. `trace.event("Character launch", "Character launch cancelled at the environment warning.")`. `trace.end()`.
-2. **Re-select.** Take `Warning` into `w`. If `w.route ≠ 0` and `w.ref.kind == char_ref_kind_list`:
-   - find the index: `w.ref.index` if `EntryAt(w.ref)` has the name `w.name`, else `FindByName(w.name)`. If there is no index, skip the rest of this step;
-   - call `game.fn.frontend_select_character` with the index;
-   - set `RememberedName = w.name`.
-3. Reset the modal content.
-
-## 5. D2RLoader's own data
-
-- **Settings** (`d2rloader.toml`, `[d2rloader.developer.logs]`): `enabled`, `character_environment`, `hosting`.
-- **Resources** (`d2rloader.mpq`): panel `D2RLoaderCharacterEnvironmentWarningModal` (PC and controller layouts). It sends the messages `D2RLoaderContinueCharacterLoad` and `D2RLoaderCancelCharacterLoad`.
-- **Fixed texts:** every quoted log and trace string in §§2–4, byte for byte. Route names: `prepare`, `direct`, `selected`, `confirmation`.
-
-## 6. Game-side bindings
-
-| Kind | Names |
-|-|-|
-| `game.fn` | `original_PrepareFrontendCharacterLaunchWithEnvironmentWarning`, `original_LaunchFrontendCharacterWithEnvironmentWarning`, `original_LaunchSelectedFrontendCharacterWithEnvironmentWarning`, `frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_message_init`, `ui_message_set_target`, `ui_message_set_argument`, `ui_message_post`, `string_lookup_by_key` |
-| `game.var` | `frontend_character_list`, `root_ui`, `missing_string_text` |
-| `game.field` | `char_ref.kind`, `char_ref.index`; `frontend_character.name`, `.source`, `.tag`, `.progress_flags`, `.mode`; `frontend_selection.ref`, `frontend_selection.valid`; `panel.active`; vector accessors `.data`, `.count` |
-| `game.const` | `char_ref_size`, `char_ref_kind_list`, `progress_difficulty_mask`, `progress_difficulty_choice_classic`, `progress_difficulty_choice_other`, `frontend_mode_classic` |
-
-## 7. Synthetic test vectors (fakegame)
-
-Fakegame constants: `char_ref_kind_list = 1`, `progress_difficulty_mask = 31`, `progress_difficulty_choice_classic = 4`, `progress_difficulty_choice_other = 5`, `frontend_mode_classic = 1`. Stubs stand in for `charenv`, `saves`, `session` and `trace`. "Orig" means the export's own original stub.
-
-| # | Export | Setup | Call | Expected |
-|-|-|-|-|-|
-| V1 | 1103 | | `(null)` | `Result(prepare, no-character-index)`; no orig |
-| V2 | 1103 | entry `Ann`, mode 2, progress 5; difficulty panel opens in orig | `(ref{1,0})` | orig(ref); `Pending.route 1`, name `Ann`; `DifficultyPanelOpen` true |
-| V3 | 1103 | as V2; panel does not open | same | `Pending` cleared |
-| V4 | 1103 | progress 0; resolve usable; issues 3 | `(ref{1,0})` | backups armed; orig(&R.ref) |
-| V5 | 1103 | progress 0; resolve usable; issues 32 | same | no orig; `Warning.route 1`; one `PanelManager`/`OpenPanel`/`D2RLoaderCharacterEnvironmentWarningModal` message |
-| V6 | 1103 | resolve not usable; ref kind 1 | same | `record-not-found`; no orig |
-| V7 | 1103 | resolve not usable; ref kind 2 | `(ref{2,0})` | orig(ref) |
-| V8 | 1066 | no pending | `(7, null)` | false |
-| V9 | 1066 | no pending; issues 0 | `(7, ref{1,0})` | true; orig(7, &R.ref) |
-| V10 | 1066 | no pending; issues 64 | `(300, ref{1,0})` | true; no orig; `Warning = {route 2, launchArg 44}` |
-| V11 | 1066 | pending `Bob` at index 0, list now `[Ann, bob]` | `(7, any)` | `frontend_select_character(1)`; resolve hint `Bob` |
-| V12 | 1066 | pending `Bob`, list `[Ann]` | call | false; WARN text logged; `AbortLaunch` (refresh flag set) |
-| V13 | 1066 | `Approved` = same ref and name; issues 64 | call | true; orig called; check not called |
-| V14 | 1066 | no pending; resolve not usable; ref kind 2 | `(7, ref{2,5})` | true; orig(7, ref) |
-| V15 | 1067 | no pending; no selection | `(A, 9)` | `no-selected-character`; orig(A, 9) |
-| V16 | 1067 | selection `ref{1,2}`; issues 0 | `(A, 9)` | backups armed; orig(A, 9) |
-| V17 | 1067 | selection; issues 32 | `(A, 9)` | `Warning = {route 3, arg A, launchArg 9}`; no orig |
-| V18 | Continue | `Warning` route 3, usable | message | orig selected(A, 9); `Warning` cleared |
-| V19 | Continue | `Warning` empty | message | WARN "…no character load was pending." |
-| V20 | Continue | `Warning` route 1; panel active after orig | message | `Approved` kept; orig prepare called |
-| V21 | Cancel | `Warning` route 2, `Ann` at index 0 | message | `frontend_select_character(0)`; `RememberedName = Ann`; `trace.end` |
-| V22 | any | `RememberedName = ann`; launch of `Ann` passes the gate | launch | `RememberedName` cleared |
+| # | Setup | Expected |
+|-|-|-|
+| V1 | 1103 with a null ref | `route=prepare result=no-character-index.`; the original is not called |
+| V2 | offline LoD, progression 0 | slot 0 is opened and released; the disk bytes replace the cached copy and its kept dword survives the write; class, level, status, edition, appearance and the header byte reach the entry; the tag is not rewritten; the original is called once |
+| V3 | LoD, progression 5; the modal opens | `waiting-for-difficulty`; Pending is stored; nothing is read |
+| V4 | classic, progression 4 | `waiting-for-difficulty` |
+| V5 | progression 0, `.d2s` deleted | WARN `…route=prepare result=disk-read-failed.`; the original is not called; the tick closes `ConfirmationModal` and opens the load-failed modal |
+| V6 | a junk `.d2rl` next to the save | the launch goes ahead; the `.d2rl` is left untouched |
+| V7 | Pending set, then the save is deleted; 1066 | WARN `…route=direct result=disk-read-failed.`; returns false |
+| V8 | Pending entry moved to index 1 | it is found by name and selected (1); the original gets difficulty 2 and index 1 |
+| V9 | 1066 with an online ref | the original is called; returns true; nothing is read |
+| V10 | 1066 with a null ref and no Pending | `no-character-index`; returns false |
+| V11 | 1067 with no selection | `no-selected-character`; the original gets `(context, difficulty)` |
+| V12 | 1067 with an offline selection | refreshed; the original is called |
+| V13 | 1067 with a Pending character that is gone | the "no longer available" WARN; LoadFailed is set |
+| V14 | size and version | v105 at `0xFFFF` bytes launches, at 64 KiB fails; extended at 64 KiB launches, at 1 MiB plus one byte fails; versions 70 and 106 fail |
+| V15 | level byte 0 | becomes 255 for v105 and the extended version, and stays 0 for v96 |
+| V16 | cache lookup | another character's record alone gives `cache-file-not-found` and is untouched; with two files under the name the tagged one is used; with no tag match the only `.d2s` is used and other extensions are ignored; two untagged `.d2s` files give `cache-file-not-found` |
+| V17 | the cached copy differs after the write, or the write is short | `cache-file-not-found` |
+| V18 | the summary name differs from the entry | `disk-read-failed` |
+| V19 | no save system, a null container, or the wait fails | `save-container-unavailable` |
+| V20 | save bindings unbound | one WARN `pre-launch re-read unavailable: unbound game.fn.save_system_get, …`; both launches call the original |
+| V21 | the difficulty modal closes without a choice | the tick clears Pending, selects index 0 and sets ReselectName to `Ann`; a later successful launch of Ann clears it |
+| V22 | tick with a selection that does or does not resolve | the children are looked up under the main-menu panel; both buttons are enabled, or both are disabled; a null panel does nothing |
+| V23 | each listed binding missing in turn, with the save deleted | one WARN naming it; every export calls the original; no save is opened, no entry byte changes and no modal is armed |
+| V24 | bad checksum, wrong size field, class 8, or v105 edition 0 | the "could not read a valid D2S" WARN; `disk-read-failed` |
+| V25 | older layouts with an edition outside 1 to 3 | derived from class 7, then status bit `0x20`, else 1; an in-range edition is kept |
+| V26 | cached name `..Ann.d2s` or `sub/Ann.d2s` | the "could not be resolved" WARN; `disk-read-failed` |
+| V27 | a v71 file | `disk-read-failed` |
+| V28 | a cancelled launch | the tick shows the dialog once: the three texts, the `ClosePanel ConfirmationModal` action on both buttons, flag 1, both arguments freed, and the modal moved to the root's last child |
+| V29 | name offsets: v96 at 0x14; v98 and v99 at 0x10B with 0x14 empty; v99 with other text at 0x14 | all launch with the re-read summary |
+| V30 | an original throws | nothing propagates out of 1103, 1066 or 1067; 1066 returns false |
+| V31 | `main_menu_panel_vtable` unbound, save deleted | the original is called; no failure is armed |
+| V32 | a null ref, or the 1066 original unbound, with all bindings and with one missing | no original is called; 1066 returns false |
+| V33 | a required variable bound with a null address | counts as unbound: the originals are called and nothing is dereferenced |
+| V34 | the log callback throws; `save_handle_release` throws | nothing propagates out of the exports; a throwing release still launches |
+| V35 | the dialog is added while 1002 walks the root's children, which moves the child array | the walk finishes safely; the dialog is updated on the next walk |
+| V36 | `ui_message_size` that does not fit | one WARN; the original is called and no dialog is shown |
+| V37 | `widget_update` or `widget.active` unbound, with the save deleted | no cancel; both originals are called |
+| V38 | an existing `ConfirmationModal` is moved to the front during the root walk, with and without another child removed | each remaining child is updated once; a removed one is skipped |
+| V39 | the log callback throws, with a binding missing and with the save deleted | the original is called; the cancel still arms and shows the dialog |
