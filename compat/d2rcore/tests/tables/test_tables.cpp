@@ -1393,6 +1393,61 @@ static void test_v61_v63() {
     g_tcs = {};
 }
 
+struct V62Seen { int calls; bool txt_mode[2]; bool txt_force[2]; };
+static V62Seen g_v62_seen{};
+static void v62_orig(bool) {
+    if (g_v62_seen.calls < 2) {
+        g_v62_seen.txt_mode[g_v62_seen.calls] = g_lp.txt_mode;
+        g_v62_seen.txt_force[g_v62_seen.calls] = g_lp.txt_force;
+    }
+    ++g_v62_seen.calls;
+}
+
+static bool g_v62_base = false;
+
+// One 1025 call: txt_mode is forced for the base pass or the trace-active pass, txt_force never changes.
+static void run_1025_txt_case(bool base, bool force) {
+    auto fn = get_exp<void(bool)>(1025);
+    g_v62_base = base;
+    g_lp = {};
+    g_lp.txt_force = force;
+    g_v62_seen = {};
+    g_tcs_calls.clear();
+    tls().startup_trace_active = !base;
+    { INTERCEPT_BEGIN()
+        fn(false);
+        CR_CHECK_EQ(g_v62_seen.calls, base ? 2 : 1);
+        CR_CHECK(g_v62_seen.txt_mode[0]);
+        CR_CHECK_EQ(g_v62_seen.txt_force[0], force);
+        if (base) {
+            CR_CHECK(!g_v62_seen.txt_mode[1]);
+            CR_CHECK_EQ(g_v62_seen.txt_force[1], force);
+        }
+        CR_CHECK(!g_lp.txt_mode);
+        CR_CHECK_EQ(g_lp.txt_force, force);
+        CR_CHECK_EQ(tls().forced_txt_counter, 0);
+        bool wdvb = false;
+        for (auto& c : g_tcs_calls) if (c == "WriteDataVersionBuild") wdvb = true;
+        CR_CHECK(wdvb);
+      INTERCEPT_EXPECT_OK()
+    }
+    tls().startup_trace_active = false;
+}
+
+static void test_v62_v90_txt_flags() {
+    g_tcs = {};
+    g_tcs.BaseSnapshotRequested = []() -> bool { return g_v62_base; };
+    g_tcs.WriteDataVersionBuild = &tcs_rec_wdvb;
+    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
+        "game.fn.InitializeDataTables.original", reinterpret_cast<void(*)(void)>(&v62_orig));
+    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
+        "game.fn.unload_data_tables", reinterpret_cast<void(*)(void)>(+[](uint32_t) {}));
+    for (bool base : {true, false})
+        for (bool force : {false, true}) run_1025_txt_case(base, force);
+    g_lp = {};
+    g_tcs = {};
+}
+
 static bool g_v66_orig = false;
 static bool g_v66_cap = false;
 static void v64_orig(uint8_t, void*, const char*, void*, size_t, void*, bool) {
@@ -1675,11 +1730,18 @@ static void test_v79_v80() {
 struct LoadCall {
     int calls = 0; uint32_t ds = 0; const char* name = nullptr;
     void* a3 = nullptr; void* a4 = nullptr; void* fields = nullptr; size_t sz = 0; void* a7 = nullptr;
+    bool txt_mode = false; bool txt_force = false;
 };
 static LoadCall g_load_call;
 static void mock_load_excel_orig(uint32_t ds, const char* name, void* a3, void* a4,
                                  void* fields, size_t sz, void* a7) {
-    g_load_call = {g_load_call.calls + 1, ds, name, a3, a4, fields, sz, a7};
+    g_load_call = {g_load_call.calls + 1, ds, name, a3, a4, fields, sz, a7, g_lp.txt_mode, g_lp.txt_force};
+}
+struct LoaderThrew {};
+static void mock_load_excel_orig_throws(uint32_t ds, const char* name, void* a3, void* a4,
+                                        void* fields, size_t sz, void* a7) {
+    mock_load_excel_orig(ds, name, a3, a4, fields, sz, a7);
+    throw LoaderThrew{};
 }
 
 static void test_load_excel_table_forwards() {
@@ -1733,6 +1795,88 @@ static void test_load_excel_table_forwards() {
       INTERCEPT_EXPECT_FATAL("Cannot load Excel table levels: the game's table loader is not bound")
     }
     CR_CHECK(log_has("ERROR", "Cannot load Excel table levels"));
+}
+
+static void test_load_excel_table_forces_txt() {
+    auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
+    FakeExcelField fields[] = {{0, 4}, {-1, 0}};
+    g_tcs.LoadTable = nullptr;
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+
+    // The game's loader runs with txt_mode on and txt_force as it was; txt_mode gets its value back afterwards.
+    for (bool force : {false, true}) {
+        g_lp = {};
+        g_lp.txt_force = force;
+        g_load_call = {};
+        { INTERCEPT_BEGIN()
+            fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+            CR_CHECK_EQ(g_load_call.calls, 1);
+            CR_CHECK(g_load_call.txt_mode);
+            CR_CHECK_EQ(g_load_call.txt_force, force);
+          INTERCEPT_EXPECT_OK()
+        }
+        CR_CHECK(!g_lp.txt_mode);
+        CR_CHECK_EQ(g_lp.txt_force, force);
+    }
+
+    // txt_mode is restored when the game's loader unwinds.
+    g_lp = {};
+    g_load_call = {};
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig_throws));
+    bool threw = false;
+    try { fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr); } catch (const LoaderThrew&) { threw = true; }
+    CR_CHECK(threw);
+    CR_CHECK(g_load_call.txt_mode && !g_load_call.txt_force);
+    CR_CHECK(!g_lp.txt_mode && !g_lp.txt_force);
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+
+    // An installed TCS loader still owns the load and the flags are left alone.
+    static bool tcs_saw_txt;
+    tcs_saw_txt = true;
+    auto lt = [](uint32_t, const char*, void*, void*, void*, size_t, void*) { tcs_saw_txt = g_lp.txt_mode; };
+    g_tcs.LoadTable = +lt;
+    g_lp = {};
+    g_load_call = {};
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 0);
+        CR_CHECK(!tcs_saw_txt);
+      INTERCEPT_EXPECT_OK()
+    }
+    g_tcs.LoadTable = nullptr;
+
+    // An unbound txt_force does not matter: only txt_mode is forced.
+    g_bindings->set_const("game.field.launch_params.txt_force", 0);
+    g_lp = {};
+    g_load_call = {};
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 1);
+        CR_CHECK(g_load_call.txt_mode && !g_load_call.txt_force);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(!log_has("ERROR", "without forcing TXT"));
+    g_bindings->set_field("game.field.launch_params.txt_force", offsetof(FakeLaunchParams, txt_force));
+
+    // An unbound txt_mode field: nothing is written, the game's loader still runs, and the gap is logged.
+    g_bindings->set_const("game.field.launch_params.txt_mode", 0);
+    g_lp = {};
+    g_load_call = {};
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 1);
+        CR_CHECK(!g_load_call.txt_mode && !g_load_call.txt_force);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(!g_lp.txt_mode && !g_lp.txt_force);
+    CR_CHECK(log_has("ERROR", "game.field.launch_params.txt_mode is not bound"));
+    g_bindings->set_field("game.field.launch_params.txt_mode", offsetof(FakeLaunchParams, txt_mode));
+    g_lp = {};
 }
 
 static void test_abort_and_fatal_are_logged() {
@@ -1983,6 +2127,7 @@ int main() {
     test_v54_v57();
     test_v58_v60();
     test_v61_v63();
+    test_v62_v90_txt_flags();
     test_v64_v66();
     test_v67_v69();
     test_v70_v71();
@@ -1992,6 +2137,7 @@ int main() {
     test_v77_v78();
     test_v79_v80();
     test_load_excel_table_forwards();
+    test_load_excel_table_forces_txt();
     test_abort_and_fatal_are_logged();
     test_relation_words_are_32_bit();
     test_vector_external_is_capacity_bit();
