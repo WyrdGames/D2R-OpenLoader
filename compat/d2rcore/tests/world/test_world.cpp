@@ -79,9 +79,10 @@ constexpr intptr_t OFF_PDATA_NAME        = 0;  // char*
 
 /* Game object layout: */
 constexpr intptr_t OFF_GAME_REGIONS      = 0;   // void*
-constexpr intptr_t OFF_GAME_SU_SPAWNED   = 8;   // uint8_t*
-constexpr intptr_t OFF_GAME_VERSION      = 16;  // int32_t
-constexpr intptr_t GAME_SIZE             = 24;
+constexpr intptr_t OFF_GAME_VERSION      = 8;   // int32_t
+constexpr intptr_t OFF_GAME_SU_SPAWNED   = 16;  // uint8_t[16], inline
+constexpr intptr_t SU_SPAWNED_SIZE       = 16;
+constexpr intptr_t GAME_SIZE             = 32;
 
 /* Data tables layout: */
 constexpr intptr_t OFF_DT_SU_COUNT       = 0;   // int32_t
@@ -476,7 +477,7 @@ void reset_state() {
 
 /* ── Build test bindings and register ────────────────────────────────── */
 
-ol::cr::Bindings make_bindings() {
+ol::cr::Bindings make_bindings(bool bind_superunique_spawned = true) {
     ol::cr::Bindings b;
 
     /* Functions (originals) */
@@ -515,7 +516,7 @@ ol::cr::Bindings make_bindings() {
     /* Fields */
     b.set_field("game.field.level_record.act", OFF_LREC_ACT);
     b.set_field("game.field.game.monster_regions", OFF_GAME_REGIONS);
-    b.set_field("game.field.game.superunique_spawned", OFF_GAME_SU_SPAWNED);
+    if (bind_superunique_spawned) b.set_field("game.field.game.superunique_spawned", OFF_GAME_SU_SPAWNED);
     b.set_field("game.field.game.game_version", OFF_GAME_VERSION);
     b.set_field("game.field.data_tables.superunique_count", OFF_DT_SU_COUNT);
     b.set_field("game.field.level.seed", OFF_LEVEL_SEED);
@@ -724,10 +725,10 @@ void test_V_1156_1() {
     std::fprintf(stderr, "V-1156-1\n");
     reset_state();
     uint8_t game[GAME_SIZE] = {};
-    uint8_t bitset[16];
-    std::memset(bitset, 255, sizeof(bitset));
-    uint8_t* bsp = bitset;
-    std::memcpy(game + OFF_GAME_SU_SPAWNED, &bsp, sizeof(uint8_t*));
+    uint8_t* bitset = game + OFF_GAME_SU_SPAWNED;
+    std::memset(bitset, 255, SU_SPAWNED_SIZE);
+    const int32_t version = 0x5a5a5a5a;
+    std::memcpy(game + OFF_GAME_VERSION, &version, 4);
 
     int32_t dt_count = 66;
     uint8_t dt[8] = {};
@@ -744,7 +745,11 @@ void test_V_1156_1() {
 
     for (int i = 0; i < 9; ++i)
         CR_CHECK_EQ(bitset[i], 0);
-    CR_CHECK_EQ(bitset[9], 255);
+    for (int i = 9; i < SU_SPAWNED_SIZE; ++i)
+        CR_CHECK_EQ(bitset[i], 255);
+    int32_t version_after = 0;
+    std::memcpy(&version_after, game + OFF_GAME_VERSION, 4);
+    CR_CHECK_EQ(version_after, version);
 
     CR_CHECK_EQ(g_on_game_created.size(), 1u);
     CR_CHECK(g_on_game_created[0] == game);
@@ -756,10 +761,8 @@ void test_V_1156_2() {
     std::fprintf(stderr, "V-1156-2\n");
     reset_state();
     uint8_t game[GAME_SIZE] = {};
-    uint8_t bitset[16];
-    std::memset(bitset, 0xAA, sizeof(bitset));
-    uint8_t* bsp = bitset;
-    std::memcpy(game + OFF_GAME_SU_SPAWNED, &bsp, sizeof(uint8_t*));
+    uint8_t* bitset = game + OFF_GAME_SU_SPAWNED;
+    std::memset(bitset, 0xAA, SU_SPAWNED_SIZE);
 
     int32_t dt_count = 0;
     uint8_t dt[8] = {};
@@ -778,6 +781,41 @@ void test_V_1156_2() {
     void* regions;
     std::memcpy(&regions, game + OFF_GAME_REGIONS, sizeof(void*));
     ::operator delete(regions);
+}
+
+void test_V_1156_3() {
+    std::fprintf(stderr, "V-1156-3\n");
+    reset_state();
+    ol::cr::Bindings b = make_bindings(false);
+    ol::cr::ExportTable t;
+    ol_cr_register_world(t.get(), b.get());
+
+    uint8_t game[GAME_SIZE];
+    std::memset(game, 0xAA, sizeof(game));
+    std::memset(game + OFF_GAME_REGIONS, 0, sizeof(void*));
+    int32_t dt_count = 66;
+    uint8_t dt[8] = {};
+    std::memcpy(dt + OFF_DT_SU_COUNT, &dt_count, 4);
+    g_data_tables_ret = dt;
+
+    auto fn = t.find_by_ordinal<InitRegionsFn>(1156);
+    for (int call = 0; call < 2; ++call) {
+        fn(game);
+        void* regions;
+        std::memcpy(&regions, game + OFF_GAME_REGIONS, sizeof(void*));
+        CR_CHECK(regions != nullptr);
+        ::operator delete(regions);
+    }
+
+    for (intptr_t i = sizeof(void*); i < GAME_SIZE; ++i)
+        CR_CHECK_EQ(game[i], 0xAA);
+    CR_CHECK(g_build_regions_called);
+    CR_CHECK_EQ(g_on_game_created.size(), 2u);
+    CR_CHECK_EQ(g_log_lines.size(), 1u);
+    CR_CHECK(g_log_lines[0].find("game.field.game.superunique_spawned") != std::string::npos);
+
+    ol::cr::Bindings b2 = make_bindings();
+    ol_cr_register_world(g_exports.get(), b2.get());
 }
 
 void test_V_1157_1() {
@@ -1876,6 +1914,7 @@ int main() {
     test_V_1155_4();
     test_V_1156_1();
     test_V_1156_2();
+    test_V_1156_3();
     test_V_1157_1();
     test_V_1157_2();
     test_V_1166_1();
