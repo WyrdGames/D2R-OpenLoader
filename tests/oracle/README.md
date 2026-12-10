@@ -31,9 +31,15 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 | `crash` | the core died in this call: signal, sanitizer exit or timeout |
 | `unimplemented` | the open core has no export at this ordinal |
 | `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, or the recording has no `ret` |
+| `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
+
+`needs_game` wins over `match`, `differ` and `crash`: a call that touched an unbound binding says nothing
+about the open core, whatever it returned. Its detail reads `needs_game: game.slot.a, game.fn.b`, followed
+by `(then ...)` with what the call did after the miss.
 
 `phase` comes from the latest mark at or before the call (trace and `marks.jsonl` merged through the
-`clock` record); calls before the first mark are `boot`. A nested call (`depth` > 0) is replayed on its
+`clock` record); calls before the first mark are `boot`. Any non-empty phase name is accepted; the eight
+known phases sort first in their fixed order, other names after them by first appearance. A nested call (`depth` > 0) is replayed on its
 own after its parent and its detail starts with `reentrant depth D in seq P`. Calls run in global `seq`
 order whatever their thread; the shim writes lines grouped by thread, and the reader sorts them by `seq`.
 A call the recording closes with a `{"k":"cb","note":"unwind: ..."}` record (an exception left the
@@ -46,7 +52,14 @@ header marks `exec:false` are never listed as never called.
 - **Export lookup**: `ol_cr_register_all()` fills an `ol_cr_export_table_t`, then
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds an allocator, the debug and frame-advance flags, a command line
-  and a bit reader before the core registers. Unbound bindings stay unbound, as in the group suites.
+  and a bit reader before the core registers.
+- **Binding misses**: the harness links with `-Wl,--wrap` around `ol_cr_bindings_get_fn`,
+  `ol_cr_bindings_get_var` and `ol_cr_bindings_get` (`binding_hook.cpp`). A lookup of an unbound
+  `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
+  returns 0; an unbound `game.var.*` or `core.var.*` gets a per-name slot in a guard region that is readable
+  while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
+  name. Groups that cache bindings at registration are therefore still caught at call time. Misses are
+  recorded against the running call's `seq`.
 - **Prototypes**: from the shim's signature table (libclang over the compat sources; schema in the shim
   README): `--sigtable FILE`, else `$ORACLE_SIGTABLE`, else `<run dir>/../../d2rcore-sigtable.json` when it
   exists. The table is private and never committed. Without one (CI, or `--no-sigtable`) the small
@@ -57,8 +70,10 @@ header marks `exec:false` are never listed as never called.
   float args taken from `x[]` (or the stack slot past arg 3). Without an entry, all twelve slots go in as
   integers and the full `rax` is compared.
 - **Pointers**: an arg with an `in` dump points at a local copy of those bytes; a value a previous call
-  returned is remapped through the handle map; a value inside earlier dumped memory is translated; an
-  arg with only an `out` dump gets a zeroed buffer. A prototyped pointer that matches none of these makes
+  returned is remapped through the handle map; a value inside this call's own dumped memory is
+  translated; an arg with only an `out` dump gets a zeroed buffer. Memory dumped for another call is never
+  used: the shadow is cleared before each call, so a pointer into an earlier call's dump is
+  `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
   the call `unreplayable` without running it. Without a prototype the raw value is passed; a fault near it
   (or near a pointer inside this call's dumps) is reported as `unreplayable`, not `crash`.
 - **Comparison**: return by prototype class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle
@@ -83,7 +98,7 @@ without dumps).
 
 | test | what |
 | --- | --- |
-| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory |
+| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook |
 | `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
 | `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |
@@ -93,5 +108,6 @@ without dumps).
 
 The synthetic trace is written by hand from the open core's own behaviour with invented pointers and
 values. It covers each status, a nested call, two threads with lines grouped by thread, marks from both files,
-a `drop` line, a data export and two unwound calls. `fixtures/sigtable.json` is a hand-written signature
+a `drop` line, a data export, two unwound calls, a `needs_game` call, a pointer into an earlier call's
+dump and a phase outside the known eight. `fixtures/sigtable.json` is a hand-written signature
 table for six of its ordinals. Never commit a recorded trace or results made from one.

@@ -12,10 +12,14 @@ namespace fs = std::filesystem;
 
 namespace oracle {
 
-std::optional<std::string_view> phase_name(std::string_view text) {
-    for (std::string_view p : kPhases)
-        if (p == text) return p;
-    return std::nullopt;
+bool phase_before(std::string_view a, std::string_view b, const std::vector<std::string_view> &seen) {
+    auto rank = [&](std::string_view p) -> size_t {
+        for (size_t k = 0; k < kPhases.size(); ++k)
+            if (kPhases[k] == p) return k;
+        auto it = std::find(seen.begin(), seen.end(), p);
+        return kPhases.size() + static_cast<size_t>(it - seen.begin());
+    };
+    return rank(a) < rank(b);
 }
 
 bool resolve_paths(const std::string &arg, TracePaths *out, std::string *error) {
@@ -128,11 +132,10 @@ struct RawMark {
     std::string_view phase;
 };
 
-bool read_mark(const json::Value &rec, RawMark *m, std::string *why) {
+bool read_mark(const json::Value &rec, RawMark *m, std::set<std::string, std::less<>> &names, std::string *why) {
     const json::Value *ph = rec.get("phase");
-    auto name = ph && ph->is_string() ? phase_name(ph->str) : std::nullopt;
-    if (!name) return *why = "mark with unknown phase", false;
-    m->phase = *name;
+    if (!ph || !ph->is_string() || ph->str.empty()) return *why = "mark without a phase name", false;
+    m->phase = *names.insert(ph->str).first;
     if (to_i64(rec.get("t"), &m->when)) {
         m->shim_clock = true;
         return true;
@@ -212,7 +215,7 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
                 unwinds.emplace_back(seq, note->str);
         } else if (kind == "mark") {
             RawMark m;
-            if (!read_mark(rec, &m, why)) return false;
+            if (!read_mark(rec, &m, tr.phase_names, why)) return false;
             raw_marks.push_back(m);
         } else if (kind == "clock") {
             int64_t t = 0, unix_ns = 0;
@@ -260,7 +263,7 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
             const json::Value *k = rec.get("k");
             if (k && k->is_string() && k->str != "mark") return *why = "marks.jsonl holds a non-mark record", false;
             RawMark m;
-            if (!read_mark(rec, &m, why)) return false;
+            if (!read_mark(rec, &m, tr.phase_names, why)) return false;
             raw_marks.push_back(m);
             return true;
         }))

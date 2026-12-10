@@ -12,12 +12,16 @@ add_library(ol_oracle_replay_lib STATIC
   replay.cpp
   runner.cpp
   fake_game.cpp
+  binding_hook.cpp
 )
 target_include_directories(ol_oracle_replay_lib PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${PROJECT_SOURCE_DIR}/compat/d2rcore/src/kernel32"
 )
 target_link_libraries(ol_oracle_replay_lib PUBLIC ol_compat_core)
+# binding_hook.cpp stands in for unbound game bindings by wrapping the getters the core links against.
+target_link_options(ol_oracle_replay_lib INTERFACE
+  "LINKER:--wrap=ol_cr_bindings_get_fn,--wrap=ol_cr_bindings_get_var,--wrap=ol_cr_bindings_get")
 
 add_executable(ol_oracle_replay main.cpp)
 target_link_libraries(ol_oracle_replay PRIVATE ol_oracle_replay_lib)

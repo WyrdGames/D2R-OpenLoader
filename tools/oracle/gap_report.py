@@ -9,7 +9,9 @@ from collections import Counter
 from pathlib import Path
 
 PHASES = ("boot", "title", "charselect", "create", "ingame", "act1walk", "save", "exit")
-STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable")
+STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game")
+# match % counts only calls the open core itself decided; unreplayable and needs_game stay out of it.
+JUDGED = ("match", "differ", "crash", "unimplemented")
 DETAIL_LIMIT = 3
 
 
@@ -50,8 +52,8 @@ def load_results(path):
         if kind:
             never_called.add(record["ord"])
             continue
-        if record.get("phase") not in PHASES:
-            raise InputError(f"{where}: unknown phase {record.get('phase')!r}")
+        if not isinstance(record.get("phase"), str) or not record["phase"]:
+            raise InputError(f"{where}: 'phase' must be a non-empty string")
         if record.get("status") not in STATUSES:
             raise InputError(f"{where}: unknown status {record.get('status')!r}")
         if not isinstance(record.setdefault("detail", ""), str):
@@ -104,7 +106,9 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
     for call in sorted(calls, key=lambda c: (c["seq"], c["ord"])):
         by_phase.setdefault(call["phase"], []).append(call)
         phases_of.setdefault(call["ord"], set()).add(call["phase"])
-    wanted = (phase,) if phase else PHASES
+    first_seq = {name: rows[0]["seq"] for name, rows in by_phase.items()}
+    extra = sorted((p for p in by_phase if p not in PHASES), key=lambda p: first_seq[p])
+    wanted = (phase,) if phase else (*PHASES, *extra)
 
     phases = []
     for name in wanted:
@@ -118,7 +122,8 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             statuses.setdefault(ordinal, Counter())[call["status"]] += 1
             if call["status"] == "match":
                 continue
-            first = first or call
+            if call["status"] != "needs_game":
+                first = first or call
             entry = failing.setdefault(ordinal, {"ord": ordinal, "first_failing_seq": call["seq"], "details": []})
             details = entry["details"]
             if call["detail"] and call["detail"] not in details and len(details) < DETAIL_LIMIT:
@@ -132,6 +137,7 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
         phases.append({
             "phase": name,
             "counts": {s: total[s] for s in STATUSES},
+            "match_pct": _match_pct(total),
             "first_divergence": first and {k: first[k] for k in ("seq", "ord", "tid", "status", "detail")},
             "ordinals": ordinals[:top],
             "omitted_ordinals": len(ordinals) - len(ordinals[:top]),
@@ -149,6 +155,11 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
     if recorded is not None:
         report["recorded_total"] = {"calls": sum(recorded.values()), "ordinals": len(recorded)}
     return report
+
+
+def _match_pct(counts):
+    judged = sum(counts[s] for s in JUDGED)
+    return round(100 * counts["match"] / judged, 1) if judged else None
 
 
 def _code(text):
@@ -173,7 +184,12 @@ def render_markdown(report):
         rows = [[p["phase"], sum(p["counts"].values()), *(p["counts"][s] for s in STATUSES)] for p in phases]
         if len(rows) > 1:
             rows.append(["**total**", *(sum(column) for column in list(zip(*rows))[1:])])
-        out += _table(["phase", "calls", *STATUSES], rows)
+        for row in rows:
+            pct = _match_pct(Counter(dict(zip(STATUSES, row[2:]))))
+            row.append("-" if pct is None else f"{pct:.1f}")
+        out += _table(["phase", "calls", *STATUSES, "match %"], rows)
+        out += ["", "match % = match / (match + differ + crash + unimplemented); unreplayable and needs_game "
+                "calls are left out."]
     else:
         out.append("No replayed calls.")
     if recorded:
@@ -224,7 +240,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", help="results.jsonl from the replay harness")
     parser.add_argument("--counts", help="counts.json from the recording")
-    parser.add_argument("--phase", choices=PHASES, help="report one phase only")
+    parser.add_argument("--phase", help="report one phase only")
     parser.add_argument("--top", type=_positive, metavar="N", help="list the N earliest failing ordinals per phase")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of Markdown")
     args = parser.parse_args(argv)

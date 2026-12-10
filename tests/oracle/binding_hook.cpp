@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "binding_hook.hpp"
+
+#include "openloader/compat/d2rcore_seam.h"
+
+#include <array>
+#include <cstring>
+#include <string>
+#include <sys/mman.h>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace oracle::hook {
+
+namespace {
+
+constexpr size_t kTraps = 1024;
+constexpr size_t kVarSlots = 1024;
+constexpr size_t kVarSlotSize = 64 * 1024;
+
+Sink *g_sink = nullptr;
+bool g_active = false;
+uint8_t *g_vars = nullptr;
+
+struct Names {
+    std::unordered_map<std::string, size_t> index;
+    std::vector<std::string> names;
+    size_t get(const char *name) {
+        auto [it, fresh] = index.try_emplace(name, names.size());
+        if (fresh) names.emplace_back(name);
+        return it->second;
+    }
+};
+
+Names &fn_names() {
+    static Names n;
+    return n;
+}
+
+Names &var_names() {
+    static Names n;
+    return n;
+}
+
+uint64_t on_trap(size_t i) {
+    if (i < fn_names().names.size()) note(fn_names().names[i].c_str());
+    return 0;
+}
+
+template <size_t I>
+uint64_t trap() {
+    return on_trap(I);
+}
+
+template <size_t... I>
+constexpr std::array<uint64_t (*)(), sizeof...(I)> make_traps(std::index_sequence<I...>) {
+    return {&trap<I>...};
+}
+
+const auto kTrapTable = make_traps(std::make_index_sequence<kTraps>{});
+
+bool starts_with(const char *s, const char *prefix) { return std::strncmp(s, prefix, std::strlen(prefix)) == 0; }
+
+// Game bindings, plus the loader-host services (core.*) the replay does not provide either.
+bool game_fn(const char *name) {
+    return name && (starts_with(name, "game.fn.") || starts_with(name, "game.slot.") || starts_with(name, "core.fn."));
+}
+
+bool game_var(const char *name) { return name && (starts_with(name, "game.var.") || starts_with(name, "core.var.")); }
+
+void (*fn_stand_in(const char *name))(void) {
+    size_t i = fn_names().get(name);
+    note(name);
+    return i < kTraps ? reinterpret_cast<void (*)(void)>(kTrapTable[i]) : nullptr;
+}
+
+void *var_stand_in(const char *name) {
+    size_t i = var_names().get(name);
+    note(name);
+    return g_vars && i < kVarSlots ? g_vars + i * kVarSlotSize : nullptr;
+}
+
+} // namespace
+
+bool install() {
+    void *p = mmap(nullptr, kVarSlots * kVarSlotSize, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return false;
+    g_vars = static_cast<uint8_t *>(p);
+    return true;
+}
+
+void arm() {
+    if (g_vars) mprotect(g_vars, kVarSlots * kVarSlotSize, PROT_NONE);
+}
+
+void set_sink(Sink *sink) { g_sink = sink; }
+
+bool active() { return g_active; }
+
+const char *var_for_address(uint64_t addr) {
+    uint64_t base = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_vars));
+    if (!g_vars || addr < base || addr >= base + kVarSlots * kVarSlotSize) return nullptr;
+    size_t i = static_cast<size_t>((addr - base) / kVarSlotSize);
+    return i < var_names().names.size() ? var_names().names[i].c_str() : nullptr;
+}
+
+void note(const char *name) {
+    Sink *s = g_sink;
+    if (!s || !s->in_call || !name) return;
+    const size_t n = std::strlen(name);
+    const size_t cap = sizeof s->names;
+    size_t len = s->len;
+    for (size_t at = 0; at < len;) {
+        size_t end = at;
+        while (end < len && s->names[end] != ',') ++end;
+        if (end - at == n && std::memcmp(s->names + at, name, n) == 0) return;
+        at = end + 2;
+    }
+    size_t need = (len ? 2 : 0) + n;
+    if (len + need >= cap) return;
+    if (len) {
+        s->names[len++] = ',';
+        s->names[len++] = ' ';
+    }
+    std::memcpy(s->names + len, name, n);
+    s->len = static_cast<uint32_t>(len + n);
+}
+
+} // namespace oracle::hook
+
+using oracle::hook::fn_stand_in;
+using oracle::hook::game_fn;
+using oracle::hook::game_var;
+using oracle::hook::var_stand_in;
+
+extern "C" {
+
+void *__real_ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name);
+void *__real_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name);
+bool __real_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t *out_kind,
+                               ol_cr_binding_value_t *out_value);
+
+// Unbound game functions and slots become per-name traps that record the miss and return 0.
+void *__wrap_ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name) {
+    oracle::hook::g_active = true;
+    void *p = __real_ol_cr_bindings_get_fn(b, name);
+    if (p || !game_fn(name)) return p;
+    return reinterpret_cast<void *>(fn_stand_in(name));
+}
+
+// Unbound game variables become per-name guard slots; a read through one faults and names the binding.
+void *__wrap_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name) {
+    oracle::hook::g_active = true;
+    void *p = __real_ol_cr_bindings_get_var(b, name);
+    if (p || !game_var(name)) return p;
+    return var_stand_in(name);
+}
+
+bool __wrap_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t *out_kind,
+                               ol_cr_binding_value_t *out_value) {
+    oracle::hook::g_active = true;
+    bool found = __real_ol_cr_bindings_get(b, name, out_kind, out_value);
+    if (found || !(game_fn(name) || game_var(name))) return found;
+    ol_cr_binding_value_t v{};
+    ol_cr_binding_kind_t k;
+    if (game_fn(name)) {
+        k = OL_CR_BIND_FN;
+        v.fn = fn_stand_in(name);
+    } else {
+        k = OL_CR_BIND_VAR;
+        v.var = var_stand_in(name);
+    }
+    if (out_kind) *out_kind = k;
+    if (out_value) *out_value = v;
+    return true;
+}
+
+}

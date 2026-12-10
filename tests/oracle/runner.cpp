@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "runner.hpp"
 
+#include "binding_hook.hpp"
 #include "json.hpp"
 
 #include <cerrno>
@@ -24,6 +25,7 @@ struct Shared {
     volatile uint64_t fault_addr;
     volatile int fault_sig;
     RawPointers raw;
+    hook::Sink sink;
 };
 
 Shared *g_sh = nullptr;
@@ -32,6 +34,7 @@ constexpr size_t kAltStack = 256 * 1024;
 void on_fault(int sig, siginfo_t *info, void *) {
     g_sh->fault_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info->si_addr));
     g_sh->fault_sig = sig;
+    hook::note(hook::var_for_address(g_sh->fault_addr));
 }
 
 void on_retire(int) { _exit(0); }
@@ -70,8 +73,19 @@ bool write_all(int fd, const std::string &s) {
 
 bool near(uint64_t fault, uint64_t base) { return fault + 0x1000 >= base && fault < base + 0x100000; }
 
+std::string missed() { return std::string(g_sh->sink.names, g_sh->sink.len); }
+
+// A call that looked up an unbound game binding needs the game, whatever else happened in it.
+Outcome needs_game(const Call &c, const std::string &then) {
+    std::string detail = "needs_game: " + missed();
+    if (!then.empty()) detail += " (then " + then + ")";
+    if (!c.unwind.empty()) detail += "; recorded call unwound (" + c.unwind + ")";
+    return {kNeedsGame, with_context(c, std::move(detail))};
+}
+
 Outcome crash_outcome(const Call &c, int status, unsigned timeout_s) {
     auto out = [&](std::string_view st, std::string detail) {
+        if (g_sh->sink.len) return needs_game(c, detail);
         if (!c.unwind.empty()) detail += "; recorded call unwound (" + c.unwind + ")";
         return Outcome{st, with_context(c, std::move(detail))};
     };
@@ -110,6 +124,7 @@ struct Chain {
 
     size_t work(size_t begin, const std::set<size_t> &skip) {
         install_fault_handlers();
+        hook::arm();
         const size_t n = trace.calls.size();
         for (size_t i = begin; i < n; ++i) {
             if (i > begin && (i - begin) % opt.batch == 0) return i;
@@ -119,9 +134,13 @@ struct Chain {
             g_sh->raw = RawPointers{};
             dprintf(STDERR_FILENO, "== seq %llu ord %u\n", static_cast<unsigned long long>(trace.calls[i].seq),
                     trace.calls[i].ord);
+            g_sh->sink.len = 0;
+            g_sh->sink.in_call = 1;
             alarm(opt.timeout_s);
             Outcome o = engine.step(trace.calls[i], &g_sh->raw);
             alarm(0);
+            g_sh->sink.in_call = 0;
+            if (g_sh->sink.len) o = needs_game(trace.calls[i], "");
             emit(i, o);
         }
         return n;
@@ -190,6 +209,7 @@ bool run_isolated(const Trace &trace, Engine &engine, const RunOptions &opt, std
     }
     g_sh = new (mem) Shared{};
     g_sh->reported = -1;
+    hook::set_sink(&g_sh->sink);
     prctl(PR_SET_CHILD_SUBREAPER, 1);
     // A core dump of a sanitizer-sized worker costs seconds per crash; forks inherit both settings.
     prctl(PR_SET_DUMPABLE, 0);

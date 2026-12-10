@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include "binding_hook.hpp"
 #include "fake_game.hpp"
 #include "json.hpp"
 #include "kernel32.h"
@@ -44,6 +45,7 @@ int usage() {
 struct Summary {
     std::map<std::string, std::map<std::string, size_t>> by_phase;
     std::map<std::string, size_t> total;
+    std::vector<std::string> order;
 };
 
 bool summarize(const std::string &path, Summary *s, std::string *error) {
@@ -60,6 +62,7 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
             *error = path + ":" + std::to_string(number) + ": bad result line";
             return false;
         }
+        if (!s->by_phase.count(phase->str)) s->order.push_back(phase->str);
         ++s->by_phase[phase->str][status->str];
         ++s->total[status->str];
     }
@@ -124,6 +127,10 @@ int main(int argc, char **argv) {
 
     ol_cr_bindings_t *bindings = ol_cr_bindings_create();
     ol_cr_export_table_t *exports = ol_cr_export_table_create();
+    if (!oracle::hook::install()) {
+        std::fprintf(stderr, "ol_oracle_replay: cannot reserve the binding stand-in region\n");
+        return kExitInternal;
+    }
     oracle::fake_game_install(bindings);
     ol_cr_register_all(exports, bindings);
 
@@ -166,9 +173,12 @@ int main(int argc, char **argv) {
     }
     std::printf("oracle replay: %zu calls from %s\n", trace.calls.size(), paths.trace.c_str());
     std::printf("  prototypes: %zu from %s\n", protos.size(), protos.source().c_str());
-    for (std::string_view phase : oracle::kPhases) {
+    std::vector<std::string_view> seen(sum.order.begin(), sum.order.end());
+    std::vector<std::string_view> phases = seen;
+    std::stable_sort(phases.begin(), phases.end(),
+                     [&](std::string_view a, std::string_view b) { return oracle::phase_before(a, b, seen); });
+    for (std::string_view phase : phases) {
         auto it = sum.by_phase.find(std::string(phase));
-        if (it == sum.by_phase.end()) continue;
         std::printf("  %-10.*s", static_cast<int>(phase.size()), phase.data());
         for (const auto &[status, n] : it->second) std::printf(" %s=%zu", status.c_str(), n);
         std::printf("\n");

@@ -23,8 +23,10 @@ The tests use only invented ordinals and values.
 {"kind":"never_called","ord":7100}
 ```
 
-- `phase`: `boot`, `title`, `charselect`, `create`, `ingame`, `act1walk`, `save` or `exit`
-- `status`: `match`, `differ`, `crash`, `unimplemented` or `unreplayable`
+- `phase`: any non-empty name. `boot`, `title`, `charselect`, `create`, `ingame`, `act1walk`, `save` and
+  `exit` are listed first in that order, other names after them in order of their first `seq`
+- `status`: `match`, `differ`, `crash`, `unimplemented`, `unreplayable` or `needs_game` (the call looked
+  up a game binding the replay does not provide; the detail names them)
 - `detail` may be left out
 
 Any other line stops the run with its line number.
@@ -36,8 +38,9 @@ not one phase, and include calls the recording cap left out of the trace.
 
 ## Report
 
-- Summary: calls and each status per phase.
-- Per phase: the first divergence (lowest `seq` that is not `match`), then every ordinal with a
+- Summary: calls and each status per phase, and match % = match / (match + differ + crash +
+  unimplemented); `unreplayable` and `needs_game` calls are left out of it.
+- Per phase: the first divergence (lowest `seq` that is neither `match` nor `needs_game`), then every ordinal with a
   non-match call, earliest first failure on top, with its status counts in that phase and up to
   three distinct detail strings.
 - Never called: exports the recording did not call.

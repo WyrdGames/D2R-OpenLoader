@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include "binding_hook.hpp"
 #include "json.hpp"
 #include "protos.hpp"
 #include "replay.hpp"
@@ -131,7 +132,35 @@ void test_shadow() {
     CHECK(reinterpret_cast<uint8_t *>(local)[0] == 9 && reinterpret_cast<uint8_t *>(local)[2] == 3);
     uint64_t grown = s.reserve(0x5000, 128);
     CHECK(grown != local && s.covers(0x5000, 128));
+    s.begin_call();
+    CHECK(s.translate(0x5002) == 0 && !s.covers(0x5000, 4));
+    CHECK(reinterpret_cast<uint8_t *>(local)[2] == 3);
     CHECK(oracle::pointer_like(0x10000) && !oracle::pointer_like(0xffff) && !oracle::pointer_like(0xffffffffffffffffULL));
+}
+
+void test_hook() {
+    CHECK(oracle::hook::install());
+    static oracle::hook::Sink sink{};
+    oracle::hook::set_sink(&sink);
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    void *fn = ol_cr_bindings_get_fn(b, "game.fn.unit_probe");
+    CHECK(oracle::hook::active());
+    CHECK(fn != nullptr);
+    CHECK(ol_cr_bindings_get_fn(b, "core.fn.unit_probe") != nullptr);
+    CHECK(ol_cr_bindings_get_fn(b, "other.fn.unit_probe") == nullptr);
+    void *var = ol_cr_bindings_get_var(b, "game.var.unit_probe");
+    CHECK(var != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(var) + 8), "game.var.unit_probe") == 0);
+    CHECK(sink.len == 0);
+    sink.in_call = 1;
+    CHECK(reinterpret_cast<uint64_t (*)()>(fn)() == 0);
+    reinterpret_cast<uint64_t (*)()>(fn)();
+    ol_cr_binding_kind_t kind{};
+    ol_cr_binding_value_t value{};
+    CHECK(ol_cr_bindings_get(b, "game.slot.unit_probe", &kind, &value) && kind == OL_CR_BIND_FN && value.fn);
+    oracle::hook::note("game.var.unit_probe");
+    sink.in_call = 0;
+    CHECK(std::string(sink.names, sink.len) == "game.fn.unit_probe, game.slot.unit_probe, game.var.unit_probe");
+    ol_cr_bindings_destroy(b);
 }
 
 } // namespace
@@ -141,6 +170,7 @@ int main() {
     test_protos();
     test_invoke();
     test_shadow();
+    test_hook();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

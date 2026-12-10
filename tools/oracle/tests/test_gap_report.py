@@ -73,7 +73,8 @@ class ReportTest(Case):
         phases = self.report(SAMPLE)["phases"]
         self.assertEqual([p["phase"] for p in phases], ["boot", "title", "save"])
         self.assertEqual(phases[0]["counts"],
-                         {"match": 2, "differ": 1, "crash": 1, "unimplemented": 1, "unreplayable": 0})
+                         {"match": 2, "differ": 1, "crash": 1, "unimplemented": 1, "unreplayable": 0, "needs_game": 0})
+        self.assertEqual(phases[0]["match_pct"], 40.0)
 
     def test_failing_ordinals_sorted_by_first_failing_seq(self):
         boot = self.report(SAMPLE)["phases"][0]
@@ -110,6 +111,23 @@ class ReportTest(Case):
         self.assertEqual(boot["omitted_ordinals"], 1)
         self.assertEqual(boot["counts"]["differ"], 1)
 
+    def test_needs_game_is_its_own_column_outside_match_pct(self):
+        records = [call(1, 7001, "needs_game", detail="needs_game: game.fn.a"), call(2, 7002),
+                   call(3, 7003, "differ", detail="d"), call(4, 7001, "needs_game", detail="needs_game: game.fn.a")]
+        boot = self.report(records)["phases"][0]
+        self.assertEqual(boot["counts"]["needs_game"], 2)
+        self.assertEqual(boot["match_pct"], 50.0)
+        self.assertEqual(boot["first_divergence"]["seq"], 3)
+        self.assertEqual(boot["ordinals"][0]["counts"]["needs_game"], 2)
+        out = self.run_main(self.results(records))[1]
+        self.assertIn("| boot | 4 | 1 | 1 | 0 | 0 | 0 | 2 | 50.0 |", out)
+
+    def test_unknown_phases_follow_known_ones_by_first_seq(self):
+        records = [call(1, 7001, phase="stash"), call(2, 7001, phase="cube"), call(3, 7001, phase="save"),
+                   call(4, 7001), call(5, 7001, phase="stash")]
+        self.assertEqual([p["phase"] for p in self.report(records)["phases"]], ["boot", "save", "stash", "cube"])
+        self.assertEqual([p["phase"] for p in self.report(records, "--phase", "cube")["phases"]], ["cube"])
+
     def test_top_must_be_positive(self):
         code, _, err = self.run_main(self.results(SAMPLE), "--top", "0")
         self.assertEqual(code, 2)
@@ -144,16 +162,16 @@ class CountsTest(Case):
         self.assertEqual(report["recorded_total"], {"calls": 42, "ordinals": 2})
         out = self.run_main(self.results(SAMPLE), "--counts", path)[1]
         self.assertIn("Recorded calls, whole run: 42 across 2 ordinals.", out)
-        self.assertIn("| 7003 | 4 | 0 | 0 | 1 | 0 | 0 | 40 | `early` |", out)
-        self.assertIn("| 7002 | 5 | 1 | 1 | 0 | 1 | 0 | - | `stub`<br>`late` |", out)
+        self.assertIn("| 7003 | 4 | 0 | 0 | 1 | 0 | 0 | 0 | 40 | `early` |", out)
+        self.assertIn("| 7002 | 5 | 1 | 1 | 0 | 1 | 0 | 0 | - | `stub`<br>`late` |", out)
 
 
 class MarkdownTest(Case):
     def test_sections(self):
         code, out, _ = self.run_main(self.results(SAMPLE))
         self.assertEqual(code, 0)
-        self.assertIn("| boot | 5 | 2 | 1 | 1 | 1 | 0 |", out)
-        self.assertIn("| **total** | 8 | 4 | 1 | 1 | 1 | 1 |", out)
+        self.assertIn("| boot | 5 | 2 | 1 | 1 | 1 | 0 | 0 | 40.0 |", out)
+        self.assertIn("| **total** | 8 | 4 | 1 | 1 | 1 | 1 | 0 | 57.1 |", out)
         self.assertIn("First divergence: seq 4, ordinal 7003, thread 2, crash: `early`", out)
         self.assertIn("## Phase: save\n\nFirst divergence: none.", out)
         self.assertIn("## Never called\n\n7099, 7100\n", out)
@@ -183,7 +201,7 @@ class BadInputTest(Case):
             "unknown kind": json.dumps({"kind": "other", "ord": 1}),
             "'ord' must be": json.dumps(never(-1)),
             "'seq' must be": json.dumps(call(True, 7001)),
-            "unknown phase": json.dumps(call(1, 7001, phase="lobby")),
+            "'phase' must be": json.dumps(call(1, 7001, phase="")),
             "unknown status": json.dumps(call(1, 7001, "ok")),
             "'detail' must be": json.dumps(call(1, 7001, detail=3)),
         }

@@ -68,6 +68,11 @@ uint64_t Shadow::load(const Dump &d) {
     return local;
 }
 
+void Shadow::begin_call() {
+    for (auto &[base, r] : regions_) retired_.push_back(std::move(r.buf));
+    regions_.clear();
+}
+
 void Shadow::store(uint64_t rec, const std::vector<uint8_t> &bytes) {
     Dump d{rec, bytes};
     load(d);
@@ -78,15 +83,18 @@ Engine::Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::stri
 
 bool Engine::has_export(uint32_t ord) const { return ol_cr_export_table_find_by_ordinal(exports_, ord) != nullptr; }
 
-uint64_t Engine::resolve(uint64_t v, const Call &c, int k) {
+uint64_t Engine::resolve(uint64_t v) {
     if (v == 0) return 0;
     if (auto it = rec_to_ours_.find(v); it != rec_to_ours_.end()) return it->second;
-    if (auto in = c.in.find(k); in != c.in.end() && in->second.p == v && !in->second.bytes.empty())
-        return shadow_.load(in->second);
-    if (uint64_t local = shadow_.translate(v)) return local;
-    if (auto out = c.out.find(k); out != c.out.end() && out->second.p == v && !out->second.bytes.empty())
-        return shadow_.reserve(v, out->second.bytes.size());
-    return 0;
+    return shadow_.translate(v);
+}
+
+void Engine::capture(const Call &c) {
+    shadow_.begin_call();
+    for (const auto &[k, d] : c.in)
+        if (!d.bytes.empty()) shadow_.load(d);
+    for (const auto &[k, d] : c.out)
+        if (!d.bytes.empty() && !shadow_.covers(d.p, d.bytes.size())) shadow_.reserve(d.p, d.bytes.size());
 }
 
 Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
@@ -103,7 +111,7 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         if (cls == 0 || cls == 'f' || cls == 'd' || cls == 'i' || cls == 'h' || cls == 'b' || cls == 'q') continue;
         bool dumped = c.in.count(k) || c.out.count(k);
         if (cls == '?' && !dumped && !(k < 4 && pointer_like(v))) continue;
-        uint64_t local = resolve(v, c, k);
+        uint64_t local = resolve(v);
         if (local) {
             p.args[static_cast<size_t>(k)] = local;
             p.in_shadow[static_cast<size_t>(k)] = rec_to_ours_.find(v) == rec_to_ours_.end();
@@ -179,6 +187,7 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
     if (!fn) return out(kUnimplemented, "no export in the open core");
 
     const Proto *proto = protos_.find(c.ord);
+    capture(c);
     Prepared p = prepare(c, proto, raw);
     if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
 

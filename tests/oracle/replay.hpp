@@ -21,6 +21,7 @@ inline constexpr std::string_view kDiffer = "differ";
 inline constexpr std::string_view kCrash = "crash";
 inline constexpr std::string_view kUnimplemented = "unimplemented";
 inline constexpr std::string_view kUnreplayable = "unreplayable";
+inline constexpr std::string_view kNeedsGame = "needs_game";
 
 bool pointer_like(uint64_t v);
 
@@ -35,7 +36,7 @@ struct RawPointers {
     std::array<uint64_t, kArgSlots> value{};
 };
 
-// Recorded game memory the replay holds locally, filled from "in"/"out" dumps; buffers never move.
+// The current call's dumped game memory; earlier calls' buffers stay alive but are never looked up again.
 class Shadow {
 public:
     uint64_t translate(uint64_t rec) const;
@@ -43,6 +44,7 @@ public:
     uint64_t reserve(uint64_t p, size_t n);
     void store(uint64_t rec, const std::vector<uint8_t> &bytes);
     bool covers(uint64_t rec, size_t n) const;
+    void begin_call();
 
 private:
     struct Region {
@@ -73,7 +75,8 @@ private:
         std::string blocked;
     };
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
-    uint64_t resolve(uint64_t v, const Call &c, int k);
+    uint64_t resolve(uint64_t v);
+    void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, const Proto *proto, const InvokeResult &r);
 

@@ -47,6 +47,7 @@ struct Mark {
 
 struct Trace {
     std::vector<Call> calls;
+    std::set<std::string, std::less<>> phase_names;
     std::set<uint32_t> called_ords;
     std::set<uint32_t> data_ords;
     std::vector<Mark> marks;
@@ -66,6 +67,7 @@ bool resolve_paths(const std::string &arg, TracePaths *out, std::string *error);
 // Reads trace and marks, pairs rets with calls, orders by seq and assigns phases.
 bool load_trace(const TracePaths &paths, Trace *out, std::string *error);
 
-std::optional<std::string_view> phase_name(std::string_view text);
+// Known phases first in kPhases order, then others in order of first appearance; true when a comes before b.
+bool phase_before(std::string_view a, std::string_view b, const std::vector<std::string_view> &seen);
 
 } // namespace oracle
