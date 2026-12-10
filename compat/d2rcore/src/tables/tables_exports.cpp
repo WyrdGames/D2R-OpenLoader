@@ -279,12 +279,15 @@ static void Exp_LoadOrWriteExcelCodePage(uint8_t ds, const char* name,
 }
 
 // 2.5 CreateExcelFile (1184)
-static void Exp_CreateExcelFile(void* text) {
+// Returns the game's parsed Excel file; the game uses it straight after the call.
+static void* Exp_CreateExcelFile(void* text) {
+    auto orig = bfn<void*(void*)>("game.fn.CreateExcelFile.original");
+    if (!orig) {
+        TablesLog("ERROR", "CreateExcelFile: game.fn.CreateExcelFile.original is not bound");
+        return nullptr;
+    }
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
-    auto af = mem_alloc_fn();
-    auto ff = mem_free_fn();
 
     char* data = static_cast<char*>(fr<void*>(text, dd));
     int64_t cnt = fr<int64_t>(text, cc);
@@ -294,7 +297,7 @@ static void Exp_CreateExcelFile(void* text) {
         if (data[i] == '\n' && (i == 0 || data[i-1] != '\r')) ++n;
     }
 
-    if (n == 0 || cnt == 0) { if (orig) orig(text); return; }
+    if (n == 0 || cnt == 0) return orig(text);
 
     if (cnt < 0 || cnt + n < cnt)
         TableFatalHard("Excel text", kNoRow, "line endings exceed the buffer size limit");
@@ -313,11 +316,11 @@ static void Exp_CreateExcelFile(void* text) {
             }
         }
         fw(text, cc, newlen);
-        if (orig) orig(text);
-        return;
+        return orig(text);
     }
 
-    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
+    auto ff = mem_free_fn();
+    char* nb = static_cast<char*>(mem_alloc_fn()(static_cast<size_t>(newlen), kTableAlign));
     if (!nb)
         TableFatalHard("Excel text", kNoRow, "line-ending buffer allocation failed");
 
@@ -334,15 +337,15 @@ static void Exp_CreateExcelFile(void* text) {
         fw(tmp_buf, dd, static_cast<void*>(nb));
         fw(tmp_buf, cc, newlen);
         VecSetCapacity(tmp_buf, newlen, false);
-        if (orig) orig(tmp_buf);
+        void* file = orig(tmp_buf);
         ff(nb);
-    } else {
-        ff(data);
-        fw(text, dd, static_cast<void*>(nb));
-        fw(text, cc, newlen);
-        VecSetCapacity(text, newlen, false);
-        if (orig) orig(text);
+        return file;
     }
+    ff(data);
+    fw(text, dd, static_cast<void*>(nb));
+    fw(text, cc, newlen);
+    VecSetCapacity(text, newlen, false);
+    return orig(text);
 }
 
 // =====================================================================
@@ -846,6 +849,29 @@ static void* Exp_MoveCubeRows(void* dst, void* src) {
 }
 
 // 4.4 CompileCubeInputField (1178) / CompileCubeOutputField (1179)
+// Slot `idx` of a widened cube row starts at `row + base + idx * stride`; an unbound layout or parser stops startup.
+static void* CubeSlot(void* row, uint32_t idx, const char* base, ol_cr_binding_kind_t base_kind, const char* stride) {
+    if (!ol_cr_bindings_is_bound(g_bind, base, base_kind) ||
+        !ol_cr_bindings_is_bound(g_bind, stride, OL_CR_BIND_CONST)) {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "cube slot layout is not bound (%s, %s)", base, stride);
+        TableFatal("cubemain", kNoRow, msg);
+    }
+    intptr_t off = base_kind == OL_CR_BIND_FIELD ? bfld(base) : static_cast<intptr_t>(bcon(base));
+    return static_cast<char*>(row) + off + static_cast<intptr_t>(idx) * static_cast<intptr_t>(bcon(stride));
+}
+
+template <typename Fn>
+static Fn* CubeParser(const char* name) {
+    auto fn = bfn<Fn>(name);
+    if (!fn) {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "cube field parser is not bound (%s)", name);
+        TableFatal("cubemain", kNoRow, msg);
+    }
+    return fn;
+}
+
 static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
     uint32_t idx, void*, int32_t line) {
     if (!text || text[0] == '\0' || !row) return;
@@ -855,10 +881,9 @@ static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
         std::snprintf(msg, sizeof(msg), "input slot %u is out of range (%u slots) on TXT line %d", idx, mx, line);
         TableFatal("cubemain", kNoRow, msg);
     }
-    auto fn = bfn<void(void*, void*, const char*, int32_t, uint32_t)>(
-        "game.fn.cube_parse_input");
-    auto inp = bfn<void*(void*, uint32_t)>("game.fn.cube_row_input");
-    if (fn && inp) fn(ctx, inp(row, idx), text, line, idx);
+    auto fn = CubeParser<void(void*, void*, const char*, int32_t, uint32_t)>("game.fn.cube_parse_input");
+    fn(ctx, CubeSlot(row, idx, "game.field.cube_row.input", OL_CR_BIND_FIELD, "game.const.cube_input_stride"),
+       text, line, idx);
 }
 
 static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
@@ -870,10 +895,10 @@ static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
         std::snprintf(msg, sizeof(msg), "output slot %u is out of range (%u slots) on TXT line %d", idx, mx, line);
         TableFatal("cubemain", kNoRow, msg);
     }
-    auto fn = bfn<void(void*, void*, const char*, int32_t)>(
-        "game.fn.cube_parse_output");
-    auto out = bfn<void*(void*, uint32_t)>("game.fn.cube_row_output");
-    if (fn && out) fn(ctx, out(row, idx), text, line);
+    auto fn = CubeParser<void(void*, void*, const char*, int32_t)>("game.fn.cube_parse_output");
+    fn(ctx, CubeSlot(row, idx, "game.const.cube_output_base_widened", OL_CR_BIND_CONST,
+                     "game.const.cube_output_stride_widened"),
+       text, line);
 }
 
 // 4.5 AppendTreasureClassItem (1176)
@@ -1450,11 +1475,21 @@ static bool Exp_LoadNamespacedStringTableSet(uint8_t set) {
 
 // 6.3 ResolveNamespacedStringKey (1201)
 static const char* Exp_ResolveNamespacedStringKey(const void* key) {
+    static constexpr const char* kData = "game.field.str_view.data";
+    static constexpr const char* kLength = "game.field.str_view.length";
     if (!key) return missing_text();
-    auto kd_off = bfld("game.field.str_view.data");
-    const char* kd = fr<const char*>(key, kd_off);
-    if (!kd) return missing_text();
-    const char* r = text_lookup("d2r", kd, true);
+    for (const char* f : {kData, kLength}) {
+        if (!ol_cr_bindings_is_bound(g_bind, f, OL_CR_BIND_FIELD)) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "ResolveNamespacedStringKey: %s is not bound.", f);
+            TablesLog("ERROR", msg);
+            return missing_text();
+        }
+    }
+    const char* kd = fr<const char*>(key, bfld(kData));
+    auto kl = fr<size_t>(key, bfld(kLength));
+    if (!kd || std::memchr(kd, '\0', kl)) return missing_text();
+    const char* r = text_lookup("d2r", std::string(kd, kl).c_str(), true);
     return r ? r : missing_text();
 }
 

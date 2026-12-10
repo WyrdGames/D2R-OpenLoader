@@ -20,6 +20,7 @@
 #include <chrono>
 #include <filesystem>
 #include <initializer_list>
+#include <type_traits>
 #include <new>
 #include <string>
 #include <system_error>
@@ -65,7 +66,7 @@ struct NonameBindings {
     void (*fn_panel_1068)(void*);
 
     /* game.slot — startup-suppress gates */
-    intptr_t (*slot_suppressed_118)(intptr_t, intptr_t, intptr_t);
+    void (*slot_suppressed_118)(void*, float, int32_t);
     intptr_t (*slot_suppressed_119)(intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_suppressed_120)(intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_suppressed_195)(intptr_t, intptr_t, intptr_t);
@@ -406,14 +407,13 @@ static void NONAME_204(void* /*ctx*/) {
 
 /* ── §3: Configuration exports ───────────────────────────────────────── */
 
-static intptr_t NONAME_118(intptr_t a, intptr_t b, intptr_t c) {
+static void NONAME_118(void* self, float value, int32_t mode) {
     try {
         if (g_nb.flag_startup_suppress && *g_nb.flag_startup_suppress)
-            return 0;
+            return;
         if (g_nb.slot_suppressed_118)
-            return g_nb.slot_suppressed_118(a, b, c);
+            g_nb.slot_suppressed_118(self, value, mode);
     } catch (...) {}
-    return 0;
 }
 
 static intptr_t NONAME_119(intptr_t a, intptr_t b, intptr_t c) {
@@ -615,20 +615,27 @@ static void NONAME_131(void) {
 
 /* ── §5: CASC/TACT diagnostics wrappers ──────────────────────────────── */
 
-static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+template <class R, class... Args>
+static R forward_required_slot(R (*slot)(Args...), const char* export_name, const char* binding,
+                               Args... args) {
+    if (!slot) {
+        log_unbound(export_name, binding);
+        return R{};
+    }
     try {
-        if (g_nb.slot_casc_file_manager)
-            return g_nb.slot_casc_file_manager(a, b, c, d);
+        return slot(args...);
     } catch (...) {}
-    return 0;
+    return R{};
+}
+
+static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    return forward_required_slot(g_nb.slot_casc_file_manager, "CASCFileManager",
+                                 "game.slot.casc_file_manager", a, b, c, d);
 }
 
 static intptr_t NONAME_166(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_casc_prefetch_summary)
-            return g_nb.slot_casc_prefetch_summary(a, b, c, d);
-    } catch (...) {}
-    return 0;
+    return forward_required_slot(g_nb.slot_casc_prefetch_summary, "CASCPrefetchSummary",
+                                 "game.slot.casc_prefetch_summary", a, b, c, d);
 }
 
 static intptr_t NONAME_167(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -783,11 +790,8 @@ static intptr_t NONAME_178(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 }
 
 static intptr_t NONAME_179(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_casc_tvfs_parse)
-            return g_nb.slot_casc_tvfs_parse(a, b, c, d);
-    } catch (...) {}
-    return 0;
+    return forward_required_slot(g_nb.slot_casc_tvfs_parse, "CASCTVFSParse", "game.slot.casc_tvfs_parse",
+                                 a, b, c, d);
 }
 
 static intptr_t NONAME_180(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -799,11 +803,8 @@ static intptr_t NONAME_180(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 }
 
 static intptr_t NONAME_181(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_casc_open_tact)
-            return g_nb.slot_casc_open_tact(a, b, c, d);
-    } catch (...) {}
-    return 0;
+    return forward_required_slot(g_nb.slot_casc_open_tact, "CASCOpenTactPath", "game.slot.casc_open_tact",
+                                 a, b, c, d);
 }
 
 static intptr_t NONAME_182(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -824,27 +825,16 @@ static void NONAME_122(uint32_t mode, void* name, void* out) {
 }
 
 static void* NONAME_133(const char* path) {
-    try {
-        if (g_nb.slot_archive_open)
-            return g_nb.slot_archive_open(path);
-    } catch (...) {}
-    return nullptr;
+    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path);
 }
 
 static void* NONAME_134(const char* name) {
-    try {
-        if (g_nb.slot_archive_lookup)
-            return g_nb.slot_archive_lookup(name);
-    } catch (...) {}
-    return nullptr;
+    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name);
 }
 
 static void* NONAME_160(const char* path) {
-    try {
-        if (g_nb.slot_archive_open_logged)
-            return g_nb.slot_archive_open_logged(path);
-    } catch (...) {}
-    return nullptr;
+    return forward_required_slot(g_nb.slot_archive_open_logged, "ArchiveOpenLogged",
+                                 "game.slot.archive_open_logged", path);
 }
 
 static void* NONAME_183(void* out, uintptr_t flags, void* source) {
@@ -2118,6 +2108,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §3 Configuration exports (8 ordinals) */
     REG(101, "ReloadCheatSettings", NONAME_101);
+    static_assert(std::is_same_v<decltype(&NONAME_118), void (*)(void*, float, int32_t)>,
+                  "118 must keep the game routine's void(void*, float, int32_t) prototype");
     REG(118, "SuppressedGate118", NONAME_118);
     REG(119, "SuppressedGate119", NONAME_119);
     REG(120, "SuppressedGate120", NONAME_120);
