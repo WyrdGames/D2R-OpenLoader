@@ -68,7 +68,7 @@ For an offline ref:
 
 **Fail open.** The re-read and its cancel paths need every binding in `ol_cr_frontend_launch_required` (`frontend.h`), typed as the seam's `ol_cr_required_binding_t`. The list is not part of the group descriptor, so a missing name never stops the host from attaching. If any one is missing, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once, 1103, 1066 and 1067 only call the original with their arguments unchanged (1066 returns true), and the tick does nothing, the same as the vanilla game. The list holds:
 - functions: `game.fn.frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_close_panel`, `ui_open_confirmation_modal`, `save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write`, and `core.fn.active_save_directory`;
-- variables: `game.var.frontend_character_list` and `root_ui`;
+- variables: `game.var.frontend_character_list`, `root_ui` and `main_menu_panel_vtable` (1002 needs it to run the tick);
 - fields: `game.field.char_ref.kind`, `.index`; `frontend_character.name`, `.tag`, `.appearance`, `.class`, `.level`, `.progress_flags`, `.mode`, `.header_byte`; `frontend_selection.ref`, `.valid`; `panel.active`; `vector.data`, `.count`; `save_handle.container`; `save_system.records`, `.record_count`; `save_record.name`, `.files`, `.file_count`; `savefile.data`, `.size`, `.name`, `.name_len`, `.kept`, `.tag`;
 - constants: `game.const.char_ref_size`, `char_ref_kind_list`, `progress_difficulty_mask`, `progress_difficulty_choice_classic`, `progress_difficulty_choice_other`, `frontend_mode_classic`, `save_handle_size`, `save_system_slot_stride`.
 
@@ -174,3 +174,4 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V28 | a cancelled launch | the tick closes `ConfirmationModal` and opens the load-failed modal |
 | V29 | name offsets: v96 at 0x14; v98 and v99 at 0x10B with 0x14 empty; v99 with other text at 0x14 | all launch with the re-read summary |
 | V30 | an original throws | nothing propagates out of 1103, 1066 or 1067; 1066 returns false |
+| V31 | `main_menu_panel_vtable` unbound, save deleted | the original is called; no failure is armed |

@@ -33,6 +33,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"core.fn.active_save_directory", OL_CR_BIND_FN},
     {"game.var.frontend_character_list", OL_CR_BIND_VAR},
     {"game.var.root_ui", OL_CR_BIND_VAR},
+    {"game.var.main_menu_panel_vtable", OL_CR_BIND_VAR},
     {"game.field.char_ref.kind", OL_CR_BIND_FIELD},
     {"game.field.char_ref.index", OL_CR_BIND_FIELD},
     {"game.field.frontend_character.name", OL_CR_BIND_FIELD},

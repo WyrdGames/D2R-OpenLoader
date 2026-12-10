@@ -6,6 +6,7 @@
 
 #include "cr_harness.hpp"
 #include "frontend.h"
+#include "ui_exports.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -47,6 +48,13 @@ struct FakeVector {
 
 struct FakePanel {
     uint8_t active;
+};
+
+struct FakeWidget {
+    const void* vtable;
+    int32_t active;
+    void** children;
+    int32_t count;
 };
 
 struct FakeSelection {
@@ -102,7 +110,8 @@ void* g_root = nullptr;
 int g_root_obj = 0;
 bool g_modal_exists = false;
 FakeSelection g_selection;
-int g_main_menu = 0;
+int g_main_menu_vtable = 0;
+FakeWidget g_main_menu = {&g_main_menu_vtable, 0, nullptr, 0};
 
 FakeSlot g_slots[2];
 std::vector<std::unique_ptr<CachedRecord>> g_records;
@@ -293,6 +302,10 @@ void bind_ui(ol::cr::Bindings& b) {
     b.set_fn("game.fn.ui_open_confirmation_modal", reinterpret_cast<V>(fake_open_confirmation));
     b.set_fn("game.fn.ui_set_enabled", reinterpret_cast<V>(fake_set_enabled));
     b.set_fn("game.fn.widget_find_child", reinterpret_cast<V>(fake_find_child));
+    b.set_var("game.var.main_menu_panel_vtable", &g_main_menu_vtable);
+    b.set_field("game.field.widget.active", offsetof(FakeWidget, active));
+    b.set_field("game.field.widget.children", offsetof(FakeWidget, children));
+    b.set_field("game.field.widget.children_count", offsetof(FakeWidget, count));
 }
 
 struct D2sSpec {
@@ -425,6 +438,7 @@ struct Fixture {
     void (*prepare)(void*) = nullptr;
     bool (*launch)(uint32_t, void*) = nullptr;
     void (*launch_selected)(uint64_t, uint32_t) = nullptr;
+    void (*update_widget)(void*) = nullptr;
 
     explicit Fixture(bool refresh, bool ui = true, const char* unbound = nullptr) {
         reset_world();
@@ -435,6 +449,8 @@ struct Fixture {
         for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; unbound && r->name; ++r)
             if (std::strcmp(r->name, unbound) == 0 && r->kind == OL_CR_BIND_CONST) b.set_field(unbound, 0);
         ol_cr_register_frontend(t.get(), b.get());
+        ol_cr_register_ui(t.get(), b.get());
+        update_widget = t.find_by_ordinal<void(void*)>(1002);
         prepare = t.find_by_ordinal<void(void*)>(1103);
         launch = t.find_by_ordinal<bool(uint32_t, void*)>(1066);
         launch_selected = t.find_by_ordinal<void(uint64_t, uint32_t)>(1067);
@@ -522,7 +538,7 @@ void test_V5_prepare_missing_save() {
     CR_CHECK_EQ(g_prepare_calls, 0);
     CR_CHECK_EQ(g_release_calls, 1);
     CR_CHECK(ol_cr_frontend_load_failed());
-    ol_cr_frontend_tick(&g_main_menu);
+    f.update_widget(&g_main_menu);
     CR_CHECK(!ol_cr_frontend_load_failed());
     CR_CHECK_EQ(g_closed, std::string("ConfirmationModal"));
     CR_CHECK_EQ(g_opened, std::string("d2rloader:D2RLoaderCharacterLoadFailed|strOk|strClose"));
@@ -761,7 +777,7 @@ void test_V21_tick_cancels_closed_modal() {
     FakeRef ref{1, 0, 0};
     f.prepare(&ref);
     g_panel.active = 0;
-    ol_cr_frontend_tick(&g_main_menu);
+    f.update_widget(&g_main_menu);
     CR_CHECK(!ol_cr_frontend_has_pending());
     CR_CHECK_EQ(g_select_index, 0);
     CR_CHECK_EQ(std::string(ol_cr_frontend_reselect_name()), std::string("Ann"));
@@ -777,14 +793,14 @@ void test_V22_tick_launch_buttons() {
     Fixture f(true);
     seed_ann();
     g_selection = {{1, 0, 0}, true};
-    ol_cr_frontend_tick(&g_main_menu);
+    f.update_widget(&g_main_menu);
     CR_CHECK_EQ(g_enable_calls, 2);
     CR_CHECK(g_enabled);
     CR_CHECK(g_child_parent == &g_main_menu);
     g_selection = {{1, 0, 5}, true};
-    ol_cr_frontend_tick(&g_main_menu);
+    f.update_widget(&g_main_menu);
     CR_CHECK(!g_enabled);
-    ol_cr_frontend_tick(nullptr);
+    f.update_widget(nullptr);
     CR_CHECK_EQ(g_enable_calls, 4);
 }
 
@@ -802,7 +818,7 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK(!ol_cr_frontend_has_pending());
         CR_CHECK(f.launch(2, &ref));
         f.launch_selected(7, 2);
-        ol_cr_frontend_tick(&g_main_menu);
+        f.update_widget(&g_main_menu);
         CR_CHECK_EQ(g_prepare_calls, 1);
         CR_CHECK_EQ(g_launch_calls, 1);
         CR_CHECK_EQ(g_selected_calls, 1);
@@ -813,7 +829,7 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
         CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
     }
-    CR_CHECK_EQ(listed, 49u);
+    CR_CHECK_EQ(listed, 50u);
 }
 
 void test_V28_cancel_shows_load_failed_modal() {
@@ -823,7 +839,7 @@ void test_V28_cancel_shows_load_failed_modal() {
     FakeRef ref{1, 0, 0};
     f.prepare(&ref);
     CR_CHECK_EQ(g_prepare_calls, 0);
-    ol_cr_frontend_tick(&g_main_menu);
+    f.update_widget(&g_main_menu);
     CR_CHECK_EQ(g_closed, std::string("ConfirmationModal"));
     CR_CHECK_EQ(g_opened, std::string("d2rloader:D2RLoaderCharacterLoadFailed|strOk|strClose"));
     CR_CHECK(!ol_cr_frontend_load_failed());
@@ -945,6 +961,18 @@ void test_V26_cached_name_must_be_plain() {
     }
 }
 
+void test_V31_no_main_menu_vtable_never_cancels_silently() {
+    Fixture f(true, true, "game.var.main_menu_panel_vtable");
+    seed_ann();
+    std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+    FakeRef ref{1, 0, 0};
+    f.prepare(&ref);
+    f.update_widget(&g_main_menu);
+    CR_CHECK_EQ(g_prepare_calls, 1);
+    CR_CHECK(!ol_cr_frontend_load_failed());
+    CR_CHECK(g_opened.empty());
+}
+
 } // namespace
 
 int main() {
@@ -979,6 +1007,7 @@ int main() {
     test_V28_cancel_shows_load_failed_modal();
     test_V29_name_offset_before_rotw();
     test_V30_exceptions_stay_inside_exports();
+    test_V31_no_main_menu_vtable_never_cancels_silently();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

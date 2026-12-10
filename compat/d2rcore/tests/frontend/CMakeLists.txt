@@ -4,10 +4,11 @@ add_executable(ol_cr_frontend_tests
   test_frontend.cpp
 )
 
-target_link_libraries(ol_cr_frontend_tests PRIVATE ol_cr_frontend)
+target_link_libraries(ol_cr_frontend_tests PRIVATE ol_cr_frontend ol_cr_ui)
 
 target_include_directories(ol_cr_frontend_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../src/ui"
 )
 
 target_compile_features(ol_cr_frontend_tests PRIVATE cxx_std_20)
