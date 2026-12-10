@@ -460,6 +460,52 @@ void TestUiExtAloneRejectsWorkerThreads() {
 	g_backend = nullptr;
 }
 
+// Rebinding from the replacement's UI thread leaves the old backend's cleanup on the old one.
+void UiExtRebindBody() {
+	UiHost old_host;
+	UiHost new_host; // outlives the services, which keep its post
+	BackendLog log;
+	g_backend = &log;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	const ol_ui_ext_backend extBackend = MakeExtBackend();
+	CHECK(services.BindUiExt(&extBackend, nullptr, old_host.Binding()) == OL_OK);
+	const ol_ui_ext_api* ext = UiExtTable(services);
+	CHECK(ext != nullptr);
+	if (ext == nullptr) return;
+	CHECK(AddListener(ext, ol_plugin {26}) == OL_OK);
+	CHECK(log.eventMask != 0);
+
+	ol_ui_ext_backend replacement = MakeExtBackend();
+	replacement.setWidgetEventMask = [](uint32_t, int32_t, void*) OL_NOEXCEPT -> int32_t { return OL_OK; };
+	std::atomic<bool> done {false};
+	ol_result rebound = OL_ERR_INTERNAL;
+	ol_result onNewThread = OL_ERR_INTERNAL;
+	std::thread replacing([&] {
+		new_host.thread = std::this_thread::get_id();
+		rebound         = services.BindUiExt(&replacement, nullptr, new_host.Binding());
+		onNewThread     = AddListener(ext, ol_plugin {27});
+		// Leaves nothing for the last teardown to remove.
+		services.RemovePlugin(ol_plugin {26});
+		services.RemovePlugin(ol_plugin {27});
+		done = true;
+	});
+	while (!done) {
+		old_host.Run();
+		std::this_thread::yield();
+	}
+	replacing.join();
+	CHECK(rebound == OL_OK && onNewThread == OL_OK);
+	CHECK(log.offThread == 0);
+	CHECK(log.eventMask == 0);
+	CHECK(AddListener(ext, ol_plugin {28}) == OL_ERR_WRONG_THREAD);
+	g_backend = nullptr;
+}
+
+void TestUiExtRebindKeepsOldThread() {
+	RunWithDeadline(UiExtRebindBody);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -473,6 +519,7 @@ int main(int argc, char** argv) {
 	    {"backend_reentry", TestBackendReentry},
 	    {"panel_swept_during_create", TestPanelSweptDuringCreate},
 	    {"ui_ext_alone_rejects_worker_threads", TestUiExtAloneRejectsWorkerThreads},
+	    {"ui_ext_rebind_keeps_old_thread", TestUiExtRebindKeepsOldThread},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

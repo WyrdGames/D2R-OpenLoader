@@ -168,8 +168,12 @@ public:
     // Bind the host backend (NULL unbinds). Reads the host's limits, unbinds
     // a backend bound before, then calls backend->bindCore with the core hooks.
     // OL_ERR_BAD_STRUCT_SIZE for a backend whose structSize does not reach
-    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field.
-    ol_result Bind(const ol_ui_ext_backend* backend, void* userData) noexcept;
+    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field; a refused
+    // backend leaves the one bound before in place. beforeBind runs between the
+    // two, so a replacement's UI thread (SetUiThread) is set there: the old
+    // backend is torn down under its own.
+    ol_result Bind(const ol_ui_ext_backend* backend, void* userData,
+                   const std::function<void()>& beforeBind = {}) noexcept;
     void Unbind() noexcept;
     [[nodiscard]] bool Bound() const noexcept;
 

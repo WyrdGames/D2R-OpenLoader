@@ -223,11 +223,11 @@ void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const Ui
 }
 
 ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
-	if (backend != nullptr) {
+	// The thread changes only once the backend bound before is gone: its teardown belongs to its own.
+	return uiExt_.Bind(backend, userData, [this, &ui] {
 		ui_.SetUiThread(ui.id, ui.post);
 		uiExt_.SetUiThread(ui.id, ui.post);
-	}
-	return uiExt_.Bind(backend, userData);
+	});
 }
 
 ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {

@@ -346,7 +346,8 @@ void UiExtService::PostToUi(std::function<void(UiExtService&)> task) {
     });
 }
 
-ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) noexcept {
+ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
+                             const std::function<void()>& beforeBind) noexcept {
     if (backend == nullptr) {
         Unbind();
         return OL_OK;
@@ -383,6 +384,13 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
     }
     // A host bound before gets its hooks and UI back first.
     Unbind();
+    if (beforeBind) {
+        const ol_result rc = guarded([&]() -> ol_result {
+            beforeBind();
+            return OL_OK;
+        });
+        if (rc != OL_OK) return rc;
+    }
     uintptr_t context = 0;
     if (copy.bindCore != nullptr) {
         const ol_result rc = guarded([&]() -> ol_result {
