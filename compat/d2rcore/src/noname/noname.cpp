@@ -106,6 +106,29 @@ struct NonameBindings {
     /* game.slot — encounter */
     void (*slot_encounter_1070)(intptr_t, intptr_t, intptr_t, intptr_t);
 
+    /* game.fn — encounter and spawn (1111, 1117, 1145-1147, 1164, 1165) */
+    void (*fn_broadcast_to_clients)(void* game, const void* message);
+    int32_t (*fn_room_level_id)(void* room);
+    int32_t (*fn_room_level_id_drlg)(void* room);
+    void (*fn_spawn_monster_minions)(void* request, void* monster);
+    uint16_t (*fn_monster_treasure_class)(void* game, void* monster, int32_t difficulty, uint8_t alt);
+    void (*fn_apply_monster_tier)(void* monster, int32_t a, int32_t b, int32_t c, int32_t d);
+    void (*fn_roll_monster_modifiers)(void* game, void* monster, int32_t a, int32_t lo, int32_t hi, void* ctx);
+    void (*fn_assign_monster_modifier)(void* game, void* monster, int32_t modifier, int32_t flag);
+
+    /* game.field — level table read by 1117 */
+    bool level_table_bound;
+    bool level_count_bound;
+    intptr_t f_level_table;
+    intptr_t f_level_entry_activation_count;
+
+    /* game.fn — title screen and boot (113, 121, 130) */
+    void (*fn_label_set_text)(void* label, const void* text);
+    void (*fn_register_input_handler)(uint32_t msg_id, void (*handler)(void));
+    void (*fn_enumerate_language_pack)(int32_t locale, void* callable);
+    bool label_unbound_logged;
+    bool counter_unbound_logged;
+
     /* game.slot — UI panel/layout */
     bool (*slot_load_panel)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*slot_load_controller_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -499,11 +522,12 @@ static const char* NONAME_129(const char* /*locale*/) {
     return nullptr;
 }
 
-static void NONAME_130(const char* /*name*/) {
-    OL_CR_RECORD_PLACEHOLDER(130);
-    try {
-        /* Register language pack by name */
-    } catch (...) {}
+static void NONAME_130(int32_t locale, void* callable) {
+    if (!g_nb.fn_enumerate_language_pack) {
+        log_unbound("EnumerateLanguagePack", "game.fn.enumerate_language_pack");
+        return;
+    }
+    g_nb.fn_enumerate_language_pack(locale, callable);
 }
 
 static void NONAME_131(void) {
@@ -802,11 +826,12 @@ static void NONAME_104(void) {
     } catch (...) {}
 }
 
-static void NONAME_121(void) {
-    OL_CR_RECORD_PLACEHOLDER(121);
-    try {
-        /* Register key handlers for console key-code range */
-    } catch (...) {}
+static void NONAME_121(uint32_t msg_id, void (*handler)(void)) {
+    if (!g_nb.fn_register_input_handler) {
+        log_unbound("RegisterInputHandler", "game.fn.register_input_handler");
+        return;
+    }
+    g_nb.fn_register_input_handler(msg_id, handler);
 }
 
 static uint32_t NONAME_159(void* message) {
@@ -881,26 +906,23 @@ static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return false;
 }
 
-static void NONAME_112(void* /*ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(112);
-    try {
-        /* Draw "D2RLoader" label in colour {0xaa, 0x3e, 0x3e} */
-    } catch (...) {}
+/* The build-version label keeps the text and colour of the game's layout. */
+static void NONAME_112(void* /*label*/, const void* /*text*/) {}
+
+/* Runs every frame, so an unbound set-text routine is logged once. */
+static void NONAME_113(void* label, const void* text) {
+    if (!g_nb.fn_label_set_text) {
+        if (!g_nb.label_unbound_logged) {
+            g_nb.label_unbound_logged = true;
+            log_unbound("EnvironmentLabel", "game.fn.label_set_text");
+        }
+        return;
+    }
+    g_nb.fn_label_set_text(label, text);
 }
 
-static void NONAME_113(void* /*ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(113);
-    try {
-        /* Draw version label */
-    } catch (...) {}
-}
-
-static void NONAME_114(void* /*ctx*/) {
-    OL_CR_RECORD_PLACEHOLDER(114);
-    try {
-        /* Draw a stored string */
-    } catch (...) {}
-}
+/* Leaving the string empty makes the game skip the BGS address label. */
+static void NONAME_114(void* /*out*/, void* /*unused*/) {}
 
 static intptr_t NONAME_115(void) {
     return 0;
@@ -1184,44 +1206,87 @@ static void NONAME_1070(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
-static void NONAME_1071(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    OL_CR_RECORD_PLACEHOLDER(1071);
-    try { (void)a; (void)b; (void)c; (void)d; } catch (...) {}
+/* The monster-death observer only watches; the desecrated-zone encounter feature is not implemented. */
+static void NONAME_1071(void* /*game*/, void* /*monster*/, void* /*room*/) {}
+
+static void NONAME_1111(void* game, const void* message) {
+    if (!g_nb.fn_broadcast_to_clients) {
+        log_unbound("BroadcastToClients", "game.fn.broadcast_to_clients");
+        return;
+    }
+    g_nb.fn_broadcast_to_clients(game, message);
 }
 
-static void NONAME_1111(intptr_t a, intptr_t b) {
-    OL_CR_RECORD_PLACEHOLDER(1111);
-    try { (void)a; (void)b; } catch (...) {}
+/* Counts the room activation (when its counter is bound) and returns the room's level id; the game skips room population on 0. */
+static int32_t NONAME_1117(void* game, void* room) {
+    if (!game || !room) return 0;
+    const char* const unbound = !g_nb.fn_room_level_id ? "game.fn.room_level_id"
+        : !g_nb.fn_room_level_id_drlg ? "game.fn.room_level_id_drlg"
+        : !g_nb.level_table_bound ? "game.field.level_table"
+        : nullptr;
+    if (unbound) {
+        log_unbound("RoomActivation", unbound);
+        return 0;
+    }
+    const int32_t id = g_nb.fn_room_level_id(room);
+    if (id < 1 || id > 0xFFFF) return 0;
+    char* const* table = nullptr;
+    std::memcpy(&table, static_cast<char*>(game) + g_nb.f_level_table, sizeof(table));
+    if (!table) return 0;
+    char* const entry = table[id];
+    if (!entry) return 0;
+    if (g_nb.level_count_bound) {
+        uint32_t count = 0;
+        std::memcpy(&count, entry + g_nb.f_level_entry_activation_count, sizeof(count));
+        ++count;
+        std::memcpy(entry + g_nb.f_level_entry_activation_count, &count, sizeof(count));
+    } else if (!g_nb.counter_unbound_logged) {
+        g_nb.counter_unbound_logged = true;
+        log_line("WARN", "RoomActivation: game.field.level_entry.activation_count is unbound; the room activation count is not advanced");
+        (void)ol_cr_record(1117, OL_CR_KIND_UNBOUND, "game.field.level_entry.activation_count", OL_CR_RETURN_ADDRESS());
+    }
+    const int32_t level = g_nb.fn_room_level_id_drlg(room);
+    return level < 1 ? 0 : level;
 }
 
-static void NONAME_1117(intptr_t a, intptr_t b) {
-    OL_CR_RECORD_PLACEHOLDER(1117);
-    try { (void)a; (void)b; } catch (...) {}
+static void NONAME_1145(void* request, void* monster) {
+    if (!g_nb.fn_spawn_monster_minions) {
+        log_unbound("SpawnMonsterMinions", "game.fn.spawn_monster_minions");
+        return;
+    }
+    g_nb.fn_spawn_monster_minions(request, monster);
 }
 
-static void NONAME_1145(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1145);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static uint16_t NONAME_1146(void* game, void* monster, int32_t difficulty, uint8_t alt) {
+    if (!g_nb.fn_monster_treasure_class) {
+        log_unbound("MonsterTreasureClass", "game.fn.monster_treasure_class");
+        return 0;
+    }
+    return g_nb.fn_monster_treasure_class(game, monster, difficulty, alt);
 }
 
-static void NONAME_1146(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1146);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1147(void* monster, int32_t a, int32_t b, int32_t c, int32_t d) {
+    if (!g_nb.fn_apply_monster_tier) {
+        log_unbound("ApplyMonsterTier", "game.fn.apply_monster_tier");
+        return;
+    }
+    g_nb.fn_apply_monster_tier(monster, a, b, c, d);
 }
 
-static void NONAME_1147(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1147);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1164(void* game, void* monster, int32_t a, int32_t lo, int32_t hi, void* ctx) {
+    if (!g_nb.fn_roll_monster_modifiers) {
+        log_unbound("RollMonsterModifiers", "game.fn.roll_monster_modifiers");
+        return;
+    }
+    g_nb.fn_roll_monster_modifiers(game, monster, a, lo, hi, ctx);
 }
 
-static void NONAME_1164(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1164);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
-}
-
-static void NONAME_1165(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(1165);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+static void NONAME_1165(void* game, void* monster, int32_t modifier, int32_t flag) {
+    if (!g_nb.fn_assign_monster_modifier) {
+        log_unbound("AssignMonsterModifier", "game.fn.assign_monster_modifier");
+        return;
+    }
+    g_nb.fn_assign_monster_modifier(game, monster, modifier, flag);
 }
 
 /* ── §12: Plugin-host exports ────────────────────────────────────────── */
@@ -1519,6 +1584,18 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
     {"game.field.archive_request.static_config", OL_CR_BIND_FIELD},
+    /* Encounter, title-screen and language-pack forwards: no safe fallback, so a missing one stops start-up. */
+    {"game.fn.broadcast_to_clients", OL_CR_BIND_FN},
+    {"game.fn.room_level_id", OL_CR_BIND_FN},
+    {"game.fn.room_level_id_drlg", OL_CR_BIND_FN},
+    {"game.field.level_table", OL_CR_BIND_FIELD},
+    {"game.fn.spawn_monster_minions", OL_CR_BIND_FN},
+    {"game.fn.monster_treasure_class", OL_CR_BIND_FN},
+    {"game.fn.apply_monster_tier", OL_CR_BIND_FN},
+    {"game.fn.roll_monster_modifiers", OL_CR_BIND_FN},
+    {"game.fn.assign_monster_modifier", OL_CR_BIND_FN},
+    {"game.fn.register_input_handler", OL_CR_BIND_FN},
+    {"game.fn.enumerate_language_pack", OL_CR_BIND_FN},
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -1606,6 +1683,25 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* game.slot — encounter */
     g_nb.slot_encounter_1070 = get_slot<decltype(g_nb.slot_encounter_1070)>(bindings, "game.slot.encounter_1070");
+
+    /* game.fn — encounter and spawn */
+    g_nb.fn_broadcast_to_clients = get_slot<decltype(g_nb.fn_broadcast_to_clients)>(bindings, "game.fn.broadcast_to_clients");
+    g_nb.fn_room_level_id = get_slot<decltype(g_nb.fn_room_level_id)>(bindings, "game.fn.room_level_id");
+    g_nb.fn_room_level_id_drlg = get_slot<decltype(g_nb.fn_room_level_id_drlg)>(bindings, "game.fn.room_level_id_drlg");
+    g_nb.fn_spawn_monster_minions = get_slot<decltype(g_nb.fn_spawn_monster_minions)>(bindings, "game.fn.spawn_monster_minions");
+    g_nb.fn_monster_treasure_class = get_slot<decltype(g_nb.fn_monster_treasure_class)>(bindings, "game.fn.monster_treasure_class");
+    g_nb.fn_apply_monster_tier = get_slot<decltype(g_nb.fn_apply_monster_tier)>(bindings, "game.fn.apply_monster_tier");
+    g_nb.fn_roll_monster_modifiers = get_slot<decltype(g_nb.fn_roll_monster_modifiers)>(bindings, "game.fn.roll_monster_modifiers");
+    g_nb.fn_assign_monster_modifier = get_slot<decltype(g_nb.fn_assign_monster_modifier)>(bindings, "game.fn.assign_monster_modifier");
+    g_nb.level_table_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_table", OL_CR_BIND_FIELD);
+    g_nb.level_count_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_entry.activation_count", OL_CR_BIND_FIELD);
+    g_nb.f_level_table = get_field(bindings, "game.field.level_table");
+    g_nb.f_level_entry_activation_count = get_field(bindings, "game.field.level_entry.activation_count");
+
+    /* game.fn — title screen and boot; 113 alone is optional */
+    g_nb.fn_label_set_text = get_slot<decltype(g_nb.fn_label_set_text)>(bindings, "game.fn.label_set_text");
+    g_nb.fn_register_input_handler = get_slot<decltype(g_nb.fn_register_input_handler)>(bindings, "game.fn.register_input_handler");
+    g_nb.fn_enumerate_language_pack = get_slot<decltype(g_nb.fn_enumerate_language_pack)>(bindings, "game.fn.enumerate_language_pack");
 
     /* game.slot — UI panel/layout */
     g_nb.slot_load_panel = get_slot<decltype(g_nb.slot_load_panel)>(bindings, "game.slot.load_panel");
@@ -1756,7 +1852,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(127, "AudioLocale", NONAME_127);
     REG(128, "BuildLocalePath128", NONAME_128);
     REG(129, "BuildLocalePath129", NONAME_129);
-    REG(130, "RegisterLanguagePack", NONAME_130);
+    REG(130, "EnumerateLanguagePack", NONAME_130);
     REG(131, "LocaleSetterStub", NONAME_131);
     REG(132, "SetLocale132", NONAME_132);
 
@@ -1790,7 +1886,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §7 Console and input (10 ordinals) */
     REG(104, "ConsoleInputLoop", NONAME_104);
-    REG(121, "RegisterConsoleKeys", NONAME_121);
+    REG(121, "RegisterInputHandler", NONAME_121);
     REG(159, "OnKeyDown", NONAME_159);
     REG(196, "OnKeyRelease", NONAME_196);
     REG(198, "KeyBindStore198", NONAME_198);
@@ -1804,9 +1900,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(102, "LoadPanel", NONAME_102);
     REG(103, "LoadControllerLayout", NONAME_103);
     REG(105, "UILayoutBuilder", NONAME_105);
-    REG(112, "DrawLoaderLabel", NONAME_112);
-    REG(113, "DrawVersionLabel", NONAME_113);
-    REG(114, "DrawStoredString", NONAME_114);
+    REG(112, "BuildVersionLabel", NONAME_112);
+    REG(113, "EnvironmentLabel", NONAME_113);
+    REG(114, "BgsAddressText", NONAME_114);
     REG(115, "StubReturn0", NONAME_115);
     REG(186, "MainMenuPanelHook186", NONAME_186);
     REG(187, "MainMenuPanelHook187", NONAME_187);
@@ -1847,15 +1943,15 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(185, "InitBudgetRecord", NONAME_185);
     REG(218, "ReloadDataTables", NONAME_218);
     REG(1070, "EncounterSpawnTable1070", NONAME_1070);
-    REG(1071, "EncounterSpawnTable1071", NONAME_1071);
-    REG(1111, "EncounterHelper1111", NONAME_1111);
-    REG(1117, "EncounterHelper1117", NONAME_1117);
+    REG(1071, "MonsterDeathObserver", NONAME_1071);
+    REG(1111, "BroadcastToClients", NONAME_1111);
+    REG(1117, "RoomActivation", NONAME_1117);
     REG(1135, "CreateTextureArray", NONAME_1135);
-    REG(1145, "EncounterClone1145", NONAME_1145);
-    REG(1146, "EncounterClone1146", NONAME_1146);
-    REG(1147, "EncounterClone1147", NONAME_1147);
-    REG(1164, "EncounterCloneHerald1164", NONAME_1164);
-    REG(1165, "EncounterClone1165", NONAME_1165);
+    REG(1145, "SpawnMonsterMinions", NONAME_1145);
+    REG(1146, "MonsterTreasureClass", NONAME_1146);
+    REG(1147, "ApplyMonsterTier", NONAME_1147);
+    REG(1164, "RollMonsterModifiers", NONAME_1164);
+    REG(1165, "AssignMonsterModifier", NONAME_1165);
 
     /* §12 Plugin-host exports (6 ordinals) */
     REG(161, "LoadStringFile", NONAME_161);
