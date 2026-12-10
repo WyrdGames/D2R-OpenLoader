@@ -1,5 +1,7 @@
 #include <openloader/runtime/detail/common.h>
 
+#include <openloader/core/fault.h>
+
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -122,18 +124,18 @@ const char* PluginIdOf(const D2RL::PluginContext* context) noexcept {
 	return context != nullptr && context->pluginId != nullptr ? context->pluginId : "unknown";
 }
 
-bool InvokeGuarded(Thunk thunk, void* arg) noexcept {
+bool InvokeGuarded(Thunk thunk, void* arg, api::FaultCapture* fault) noexcept {
 	__try {
 		thunk(arg);
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
 
-void ReportRuntimeFault(const D2RL::PluginContext* context, std::string_view detail) noexcept {
+void ReportRuntimeFault(const D2RL::PluginContext* context, std::string_view detail, const api::FaultCapture* fault) noexcept {
 	if (RuntimeServices* services = Services()) {
-		services->Core().HandleRuntimeFault(context, detail);
+		services->Core().HandleRuntimeFault(context, detail, fault);
 	}
 }
 

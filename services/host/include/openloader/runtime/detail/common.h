@@ -33,19 +33,23 @@ void Log(core::LogLevel level, std::string_view message) noexcept;
 const char* PluginIdOf(const D2RL::PluginContext* context) noexcept;
 
 // Runs a plugin callback under a structured exception guard. False when the
-// callback raised one. The thunk receives arg.
+// callback raised one. The thunk receives arg. When it did, *fault (if given)
+// holds that exception; hand the same capture to ReportRuntimeFault.
 using Thunk = void (*)(void* arg);
-bool InvokeGuarded(Thunk thunk, void* arg) noexcept;
+bool InvokeGuarded(Thunk thunk, void* arg, api::FaultCapture* fault = nullptr) noexcept;
 
 template <typename F>
-bool Guarded(F&& body) noexcept {
+bool Guarded(F&& body, api::FaultCapture* fault = nullptr) noexcept {
 	using Body = std::remove_reference_t<F>;
-	return InvokeGuarded([](void* arg) { (*static_cast<Body*>(arg))(); }, const_cast<std::remove_const_t<Body>*>(&body));
+	return InvokeGuarded([](void* arg) { (*static_cast<Body*>(arg))(); }, const_cast<std::remove_const_t<Body>*>(&body), fault);
 }
 
 // ReportPluginRuntimeFault: logs, then hands the owner to the core fault path
-// (quiesce outside gameplay, fatal path during gameplay).
-void ReportRuntimeFault(const D2RL::PluginContext* context, std::string_view detail) noexcept;
+// (quiesce outside gameplay, fatal path during gameplay). `fault` is the capture
+// of the guard that caught this fault, kept alive until this returns; without
+// one the crash dump carries no exception record.
+void ReportRuntimeFault(const D2RL::PluginContext* context, std::string_view detail,
+                        const api::FaultCapture* fault = nullptr) noexcept;
 
 // A registration that callbacks can be in flight on. Unregister waits for the
 // count to reach zero unless the waiting thread is inside that callback.

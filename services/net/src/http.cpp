@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <openloader/core/fault.h>
 #include <openloader/frontend/http.h>
 
 #include <algorithm>
@@ -65,11 +66,11 @@ bool IsTokenChar(unsigned char c) noexcept {
 // The SEH frame around the plugin callback. No C++ objects
 // may live in this function.
 bool InvokeResponseCallback(D2RL::Http::ResponseCallback callback, const D2RL::PluginContext* context,
-                            const D2RL::Http::Response* response, void* userData) noexcept {
+                            const D2RL::Http::Response* response, void* userData, api::FaultCapture* fault) noexcept {
 	__try {
 		callback(context, response, userData);
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
@@ -495,12 +496,13 @@ void HttpProvider::Deliver(Record& record, const HttpTransportResponse& response
 			.headers     = headers.empty() ? nullptr : headers.data(),
 			.body        = response.body.empty() ? nullptr : response.body.data(),
 		};
-		if (!InvokeResponseCallback(record.callback, record.owner.context, &view, record.userData)) {
+		api::FaultCapture fault;
+		if (!InvokeResponseCallback(record.callback, record.owner.context, &view, record.userData, &fault)) {
 			const char* id = record.owner.context->pluginId != nullptr ? record.owner.context->pluginId : "";
 			char        line[256] {};
 			std::snprintf(line, sizeof(line), "Plugin '%s' HTTPS response callback raised a structured exception.", id);
 			Log(core::LogLevel::Error, line);
-			core->HandleRuntimeFault(record.owner.context, "an HTTPS response callback");
+			core->HandleRuntimeFault(record.owner.context, "an HTTPS response callback", &fault);
 		}
 	} catch (...) {
 	}
