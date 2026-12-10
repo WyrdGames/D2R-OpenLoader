@@ -848,6 +848,29 @@ static void* Exp_MoveCubeRows(void* dst, void* src) {
 }
 
 // 4.4 CompileCubeInputField (1178) / CompileCubeOutputField (1179)
+// Slot `idx` of a widened cube row starts at `row + base + idx * stride`; an unbound layout or parser stops startup.
+static void* CubeSlot(void* row, uint32_t idx, const char* base, ol_cr_binding_kind_t base_kind, const char* stride) {
+    if (!ol_cr_bindings_is_bound(g_bind, base, base_kind) ||
+        !ol_cr_bindings_is_bound(g_bind, stride, OL_CR_BIND_CONST)) {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "cube slot layout is not bound (%s, %s)", base, stride);
+        TableFatal("cubemain", kNoRow, msg);
+    }
+    intptr_t off = base_kind == OL_CR_BIND_FIELD ? bfld(base) : static_cast<intptr_t>(bcon(base));
+    return static_cast<char*>(row) + off + static_cast<intptr_t>(idx) * static_cast<intptr_t>(bcon(stride));
+}
+
+template <typename Fn>
+static Fn* CubeParser(const char* name) {
+    auto fn = bfn<Fn>(name);
+    if (!fn) {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "cube field parser is not bound (%s)", name);
+        TableFatal("cubemain", kNoRow, msg);
+    }
+    return fn;
+}
+
 static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
     uint32_t idx, void*, int32_t line) {
     if (!text || text[0] == '\0' || !row) return;
@@ -857,10 +880,9 @@ static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
         std::snprintf(msg, sizeof(msg), "input slot %u is out of range (%u slots) on TXT line %d", idx, mx, line);
         TableFatal("cubemain", kNoRow, msg);
     }
-    auto fn = bfn<void(void*, void*, const char*, int32_t, uint32_t)>(
-        "game.fn.cube_parse_input");
-    auto inp = bfn<void*(void*, uint32_t)>("game.fn.cube_row_input");
-    if (fn && inp) fn(ctx, inp(row, idx), text, line, idx);
+    auto fn = CubeParser<void(void*, void*, const char*, int32_t, uint32_t)>("game.fn.cube_parse_input");
+    fn(ctx, CubeSlot(row, idx, "game.field.cube_row.input", OL_CR_BIND_FIELD, "game.const.cube_input_stride"),
+       text, line, idx);
 }
 
 static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
@@ -872,10 +894,10 @@ static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
         std::snprintf(msg, sizeof(msg), "output slot %u is out of range (%u slots) on TXT line %d", idx, mx, line);
         TableFatal("cubemain", kNoRow, msg);
     }
-    auto fn = bfn<void(void*, void*, const char*, int32_t)>(
-        "game.fn.cube_parse_output");
-    auto out = bfn<void*(void*, uint32_t)>("game.fn.cube_row_output");
-    if (fn && out) fn(ctx, out(row, idx), text, line);
+    auto fn = CubeParser<void(void*, void*, const char*, int32_t)>("game.fn.cube_parse_output");
+    fn(ctx, CubeSlot(row, idx, "game.const.cube_output_base_widened", OL_CR_BIND_CONST,
+                     "game.const.cube_output_stride_widened"),
+       text, line);
 }
 
 // 4.5 AppendTreasureClassItem (1176)
