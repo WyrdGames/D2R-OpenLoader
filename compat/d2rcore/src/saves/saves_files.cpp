@@ -214,13 +214,13 @@ static uint8_t ReadOfflineCharacterSummaryWithEnvironment(void* request, void* s
 }
 
 /* 1141 */
-static void* FindFrontendLaunchCachedSaveFile(void* cache, const char* name) {
+static void* FindFrontendLaunchCachedSaveFile(void* cache, const char* name, uint8_t flag) {
     static constexpr const char* kName = "FindFrontendLaunchCachedSaveFile";
     if (!cache || !name || !name[0]) return nullptr;
-    auto orig = need_original<void*(void*, const char*)>(
+    auto orig = need_original<void*(void*, const char*, uint8_t)>(
         kName, "game.fn.FindFrontendLaunchCachedSaveFile.original");
     if (!orig) return nullptr;
-    if (void* hit = orig(cache, name)) return hit;
+    if (void* hit = orig(cache, name, flag)) return hit;
     if (!ready(kName, {{"game.field.save_cache.entries", OL_CR_BIND_FIELD},
                        {"game.field.save_cache.count", OL_CR_BIND_FIELD},
                        {"game.field.save_cache_entry.path", OL_CR_BIND_FIELD}}))
@@ -434,18 +434,19 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
 }
 
 /* 1213 */
-static void WritePlayerSaveIntro(void* a1, void* player, void* a3, uint8_t** cursor) {
-    auto orig = need_original<int32_t(void*, void*, void*, uint8_t**)>(
+static int32_t WritePlayerSaveIntro(void* a1, void* player, void* a3, uint8_t** cursor, uint8_t* end) {
+    auto orig = need_original<int32_t(void*, void*, void*, uint8_t**, uint8_t*)>(
         "WritePlayerSaveIntro", "game.fn.WritePlayerSaveIntro.original");
     if (!orig) {
         mark_write_failed();
-        return;
+        return 1;
     }
     uint8_t* start = cursor ? *cursor : nullptr;
     // A file is never stamped wider than the save being written, so no context follows the setting.
     bool wide = tls().write ? tls().write->wide : settings().extended;
-    if (orig(a1, player, a3, cursor) == 0 && start)
-        wr32(start + 4, wide ? kExtendedVersion : kRetailVersion);
+    int32_t r = orig(a1, player, a3, cursor, end);
+    if (r == 0 && start) wr32(start + 4, wide ? kExtendedVersion : kRetailVersion);
+    return r;
 }
 
 /* 1220: the game passes six arguments where the spec lists none; all are forwarded. */
