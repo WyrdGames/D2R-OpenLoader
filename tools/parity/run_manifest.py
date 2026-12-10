@@ -1,4 +1,4 @@
-"""<out>/run.json ties the outputs in a directory to one run, so a report reads only what that run completed."""
+"""<out>/run.json ties the outputs in a directory to one run of one set of binaries, so a report reads only that."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import private_out
+from diffcall import WORKER_EXE
 
 NAME = "run.json"
 TIER2 = "tier2"
@@ -20,7 +21,7 @@ CREATED_IN = ("cases", "workers", "workers-t3")
 
 
 class RunRefused(Exception):
-    """The inputs a report needs are not all from one completed run."""
+    """The outputs in a directory are not from one completed run of the configured binaries."""
 
 
 def clear_report(out: Path) -> None:
@@ -28,15 +29,49 @@ def clear_report(out: Path) -> None:
         private_out.remove(out / name)
 
 
-def start(out: Path) -> dict:
+def identity(cfg: dict) -> dict:
+    """What a run measures: the roles, and every binary in each stage plus the game image by role, path and SHA-256."""
+    files: dict[str, Path] = {}
+    for label, core in cfg["cores"].items():
+        stage = Path(core["stage"])
+        named = {"worker": stage / WORKER_EXE, "core": stage / core["core"]}
+        if core["driver"] != "handoff":
+            named["driver"] = stage / core["driver"]
+        used = set(named.values())
+        named.update({f"library.{p.name}": p for p in stage.iterdir()
+                      if p.suffix.lower() in (".dll", ".exe") and p.is_file() and p not in used})
+        files.update({f"cores.{label}.{role}": path for role, path in named.items()})
+    image = (cfg.get("image") or {}).get("path")
+    if image and Path(image).is_file():
+        files["image"] = Path(image)
+    return {"reference": cfg["reference"],
+            "cores": {label: {k: core.get(k) for k in ("mode", "driver", "driver_config")}
+                      for label, core in cfg["cores"].items()},
+            "files": {role: {"path": str(path), "sha256": _sha256(path)} for role, path in files.items()}}
+
+
+def _check(run: dict, cfg: dict) -> None:
+    now, was = identity(cfg), run.get("identity")
+    if was == now:
+        return
+    was = was if isinstance(was, dict) else {}
+    changed = ["reference"] if was.get("reference") != now["reference"] else []
+    for section, prefix in (("cores", "cores."), ("files", "")):
+        old, new = was.get(section) or {}, now[section]
+        changed += [prefix + key for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)]
+    raise RunRefused(f"run {run['run']} was made with a different {', '.join(changed)}; start a new one with all or tier2")
+
+
+def start(out: Path, cfg: dict) -> dict:
     """A new run: every earlier output goes before anything is produced."""
+    made_from = identity(cfg)
     _remove_created(out, load(out))
     private_out.remove(out / NAME)
     clear_report(out)
     for name in STAGE_OUTPUTS:
         private_out.remove(out / name)
-    run = {"v": 1, "run": f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}", "created": [],
-           "stages": {}}
+    run = {"v": 1, "run": f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}", "identity": made_from,
+           "created": [], "stages": {}}
     private_out.write_json(out / NAME, run)
     return run
 
@@ -79,12 +114,13 @@ def load(out: Path) -> dict | None:
     return run if ok else None
 
 
-def join(out: Path) -> dict:
+def join(out: Path, cfg: dict) -> dict:
     """The run tier 3 belongs to: the current one while it has tier 2 and no tier 3, else a new one."""
     run = load(out)
     if run and TIER2 in run["stages"] and TIER3 not in run["stages"]:
+        _check(run, cfg)
         return run
-    return start(out)
+    return start(out, cfg)
 
 
 def _sha256(path: Path) -> str:
@@ -92,17 +128,19 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
-def complete(out: Path, run: dict, stage: str, *inputs: str) -> None:
+def complete(out: Path, run: dict, cfg: dict, stage: str, *inputs: str) -> None:
     """Records that a stage finished, with a digest of each file a report reads from it."""
+    _check(run, cfg)
     run["stages"][stage] = {name: _sha256(out / name) for name in inputs}
     private_out.write_json(out / NAME, run)
 
 
-def verified(out: Path, needed: dict[str, str]) -> dict[str, Path]:
-    """stage -> path for each needed stage -> input name, all written by the completed stages of one run."""
+def verified(out: Path, cfg: dict, needed: dict[str, str]) -> dict[str, Path]:
+    """stage -> path for each needed stage -> input name, all written by one run of the configured binaries."""
     run = load(out)
     if run is None:
         raise RunRefused(f"{out / NAME} is missing or unreadable; run all, or tier2 then tier3, first")
+    _check(run, cfg)
     found: dict[str, Path] = {}
     for stage, name in needed.items():
         files = run["stages"].get(stage)

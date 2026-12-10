@@ -14,9 +14,10 @@ output may lie inside a git work tree. Tier 2 does not apply to a config with no
 
 <out>/run.json names the run the outputs belong to. all and tier2 start a new run and delete the earlier outputs; tier3
 joins a run that has completed tier 2 and not tier 3, else starts one; report reads only what one run completed.
+Joining and reporting require the run's roles, stage binaries and game image to be unchanged.
 Exit: 0 ok, 2 usage, input, output, worker protocol or patchdiff error, 3 the reference core's tier 2 worker did not
 exit 0 with a complete result whose prepare and initialize returned ok (checked by tier2 and all before patchdiff),
-or report's inputs are missing or not from one completed run; 77 private inputs absent.
+or the outputs are not from one completed run of the configured binaries; 77 private inputs absent.
 """
 
 from __future__ import annotations
@@ -198,7 +199,7 @@ def cmd_tier2(cfg: dict, out: Path, run: dict) -> int:
 
     if not has_tier2(cfg):
         print("run_parity: tier2: not applicable: no core runs in image mode")
-        run_manifest.complete(out, run, run_manifest.TIER2)
+        run_manifest.complete(out, run, cfg, run_manifest.TIER2)
         return EXIT_OK
     image = Path(cfg["image"]["path"])
     workers = diffcall.run_tier2(cfg, run_manifest.new_worker_dir(out, run, "workers"))
@@ -211,7 +212,7 @@ def cmd_tier2(cfg: dict, out: Path, run: dict) -> int:
         raise InputError("patchdiff produced an invalid patchsites.json: " + "; ".join(errs[:5]))
     private_out.write_json(out / "patchsites.json", sites)
     private_out.write_text(out / "patchsites.md", patchdiff.render_markdown(sites))
-    run_manifest.complete(out, run, run_manifest.TIER2, "patchsites.json")
+    run_manifest.complete(out, run, cfg, run_manifest.TIER2, "patchsites.json")
     return EXIT_OK
 
 
@@ -272,7 +273,7 @@ def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | Non
         private_out.write_json(run_manifest.case_file(out, run, "trace-stats.json"), trace_stats)
     default_jobs = min(16, max(1, (os.cpu_count() or 2) // 2))
     diffcall.run(cases, cfg, out, jobs or default_jobs, run_manifest.new_worker_dir(out, run, "workers-t3"))
-    run_manifest.complete(out, run, run_manifest.TIER3, "calls.jsonl")
+    run_manifest.complete(out, run, cfg, run_manifest.TIER3, "calls.jsonl")
     return EXIT_OK
 
 
@@ -324,7 +325,7 @@ def cmd_report(cfg: dict, out: Path, l20_run: Path | None = None) -> int:
     needed = {run_manifest.TIER3: "calls.jsonl"}
     if has_tier2(cfg):
         needed[run_manifest.TIER2] = "patchsites.json"
-    inputs = run_manifest.verified(out, needed)
+    inputs = run_manifest.verified(out, cfg, needed)
     sig = load_sigtable(Path(cfg["sigtable"]))
     patchsites = inputs.get(run_manifest.TIER2)
     recorded = import_l20(cfg, out, l20_run, patchsites) if l20_run else None
@@ -370,12 +371,12 @@ def main(argv: list[str] | None = None) -> int:
             trace_runs(cfg)
         out = private_out.make_dir(out_raw)
         if args.command == "tier2":
-            return cmd_tier2(cfg, out, run_manifest.start(out))
+            return cmd_tier2(cfg, out, run_manifest.start(out, cfg))
         if args.command == "tier3":
-            return cmd_tier3(cfg, out, run_manifest.join(out), args.wave, args.jobs)
+            return cmd_tier3(cfg, out, run_manifest.join(out, cfg), args.wave, args.jobs)
         if args.command == "report":
             return cmd_report(cfg, out, args.l20_run)
-        run = run_manifest.start(out)
+        run = run_manifest.start(out, cfg)
         cmd_tier2(cfg, out, run)
         cmd_tier3(cfg, out, run, args.wave, args.jobs)
         return cmd_report(cfg, out, args.l20_run)
@@ -389,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"run_parity: E2E gate failed: {exc}", file=sys.stderr)
         return EXIT_GATE
     except run_manifest.RunRefused as exc:
-        print(f"run_parity: report refused: {exc}", file=sys.stderr)
+        print(f"run_parity: refused: {exc}", file=sys.stderr)
         return EXIT_GATE
     except NotImplementedError as exc:
         print(f"run_parity: error: not implemented yet: {exc}", file=sys.stderr)

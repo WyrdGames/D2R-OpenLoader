@@ -528,8 +528,8 @@ class RunParityExitTests(WorkerFixture):
             edit(cfg)
         cfg_path = self.root / "cfg.json"
         cfg_path.write_text(json.dumps(cfg))
-        self.stdout = io.StringIO()
-        with mock.patch("sys.stderr"), contextlib.redirect_stdout(self.stdout):
+        self.stdout, self.stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(self.stderr), contextlib.redirect_stdout(self.stdout):
             return run_parity.main([command, "--config", str(cfg_path), "--out", str(self.out), *extra])
 
     def test_partial_reference_fails_the_gate(self):
@@ -630,6 +630,68 @@ class RunParityExitTests(WorkerFixture):
             self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
         self.assertEqual([e for e in first if e.startswith("workers") and (self.out / e).exists()], [])
         self.assertEqual([rel for rel in kept if not (self.out / rel).is_file()], [])
+
+    def test_tier3_and_report_refuse_binaries_other_than_those_of_the_run(self):
+        ok = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"]}}}
+
+        def stages(cfg):
+            return {label: Path(core["stage"]) for label, core in cfg["cores"].items()}
+
+        def build(cfg):
+            Path(cfg["coverage"]).write_text("1\tOne\tg\tplugin\ta\n")
+            for label, stage in stages(cfg).items():
+                (stage / cfg["cores"][label]["core"]).write_bytes(f"MZ {label}".encode())
+
+        def swapped_core(cfg):
+            build(cfg)
+            (stages(cfg)["ours"] / "ours.dll").write_bytes(b"MZ ref")
+
+        def rewrite(rel):
+            def edit(cfg):
+                build(cfg)
+                (stages(cfg)["ours"] / rel).write_bytes(b"MZ other build")
+            return edit
+
+        def other_image(cfg):
+            build(cfg)
+            Path(cfg["image"]["path"]).write_bytes(b"MZ other image")
+
+        def other_reference(cfg):
+            build(cfg)
+            cfg["reference"] = "ours"
+
+        def other_driver_config(cfg):
+            build(cfg)
+            cfg["cores"]["ours"]["driver_config"] = "k=v"
+
+        changes = {"cores.ours.core": swapped_core, "cores.ours.worker": rewrite(diffcall.WORKER_EXE),
+                   "cores.ours.library.helper.dll": rewrite("helper.dll"), "image": other_image,
+                   "reference": other_reference, "cores.ours": other_driver_config}
+        helper = self.root / "stage" / "ours" / "helper.dll"
+        with self.synthetic_tiers():
+            for what, edit in changes.items():
+                helper.unlink(missing_ok=True)
+                self.assertEqual(self.run_cfg(ok, "tier2", edit=build), run_parity.EXIT_OK, what)
+                before = (self.out / "run.json").read_bytes()
+                self.assertEqual(self.run_cfg(ok, "tier3", edit=edit), run_parity.EXIT_GATE, what)
+                self.assertIn(what, self.stderr.getvalue())
+                self.assertEqual((self.out / "run.json").read_bytes(), before, what)
+                helper.unlink(missing_ok=True)
+                self.assertEqual(self.run_cfg(ok, "all", edit=build), run_parity.EXIT_OK, what)
+                self.assertEqual(self.run_cfg(ok, "report", edit=edit), run_parity.EXIT_GATE, what)
+                self.assertIn(what, self.stderr.getvalue())
+                self.assertFalse((self.out / "parity.json").exists(), what)
+
+    def test_a_binary_replaced_during_a_tier_leaves_it_incomplete(self):
+        ok = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"]}}}
+
+        def replace_core(*args, **kwargs):
+            (self.root / "stage" / "ours" / "ours.dll").write_bytes(b"MZ rebuilt")
+            return []
+
+        with self.synthetic_tiers(), mock.patch("cases_synth.generate", side_effect=replace_core):
+            self.assertEqual(self.run_cfg(ok, "all"), run_parity.EXIT_GATE)
+        self.assertNotIn("tier3", json.loads((self.out / "run.json").read_text())["stages"])
 
     def test_a_tampered_run_record_deletes_nothing_outside_the_run_outputs(self):
         (self.root / "precious").mkdir()
