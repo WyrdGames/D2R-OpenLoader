@@ -132,9 +132,12 @@ using namespace ws;
     if (!plist) return;
     uint8_t dc = unit_dataCtx(parent);
 
+    // Only an item in a weapon-swap slot (the last two equipped body locations) is detached.
+    // The game compares the location as a byte.
     if (unit_type(child) == g_ws.c_UnitTypeItem) {
-        int32_t bloc = g_ws.fn_ItemBodyLocation(child);
-        if (bloc < g_ws.c_EquippedBodyLocCount) {
+        auto bloc = static_cast<uint8_t>(g_ws.fn_ItemBodyLocation(child));
+        auto past_end = static_cast<uint8_t>(bloc - static_cast<uint8_t>(g_ws.c_EquippedBodyLocCount));
+        if (past_end >= 0xFE) {
             detach_list(dc, clist);
             return;
         }

@@ -677,7 +677,8 @@ int32_t stub_ItemTypeIs(uint8_t, int32_t t, int32_t parent) {
 }
 int32_t stub_ItemLevel(void*) { return 50; }
 void* stub_ItemOwner(void*, int32_t) { return g_item_owner; }
-int32_t stub_ItemBodyLocation(void*) { return 99; }
+int32_t g_item_body_loc = 99;
+int32_t stub_ItemBodyLocation(void*) { return g_item_body_loc; }
 void* stub_EquippedItemAt(void*, int32_t loc) {
     auto it = g_equipped.find(loc);
     return it == g_equipped.end() ? nullptr : it->second;
@@ -1409,6 +1410,30 @@ void test_write_family() {
         CR_CHECK_EQ(fullv(parent, 0), 0);
         CR_CHECK(!has_full(parent, 0));
         CR_CHECK(parent.firstMod == nullptr);
+    }
+    /* W5b: 1257 detaches only an item in a weapon-swap slot */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        for (int32_t loc : {4, 0, 10, 13, 11, 12}) {
+            reset_test_state();
+            FakeStatList parent(kExt, kPlayer, nullptr);
+            FakeStatList child(0, kItem, nullptr);
+            add_base_entry(&child, 0, 0, 5);
+            FakeUnit pu = make_unit(kPlayer, &parent);
+            FakeUnit cu = make_unit(kItem, &child, 2);
+            g_item_body_loc = 4;
+            attach(&pu, &cu, 1);
+            CR_CHECK(child.parent == &parent);
+            CR_CHECK(child.unit == &pu);
+            CR_CHECK_EQ(fullv(parent, 0), 5);
+            g_item_body_loc = loc;
+            child.unit = nullptr;
+            attach(&pu, &cu, 1);
+            const bool swap_slot = loc == 11 || loc == 12;
+            CR_CHECK_EQ(child.parent == nullptr, swap_slot);
+            CR_CHECK_EQ(fullv(parent, 0), swap_slot ? 0 : 5);
+        }
+        g_item_body_loc = 99;
     }
     /* W6 */ {
         reset_test_state();
