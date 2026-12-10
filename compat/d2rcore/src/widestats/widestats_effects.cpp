@@ -261,7 +261,8 @@ private:
         cfld<intptr_t>(stateRow, g_ws.f_statesrow_onEndCb));
 
     int32_t statCount = fld<int32_t>(e, g_ws.f_tse_statCount);
-    auto* stats = reinterpret_cast<int32_t*>(static_cast<char*>(e) + g_ws.f_tse_stats);
+    const int32_t* stats = cfld_ptr<int32_t>(e, g_ws.f_tse_stats);
+    if (!stats) statCount = 0;
     for (int32_t i = 0; i < statCount; ++i) {
         int32_t sid = stats[i * 2];
         int32_t sv = stats[i * 2 + 1];

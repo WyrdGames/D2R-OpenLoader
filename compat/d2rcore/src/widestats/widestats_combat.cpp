@@ -16,6 +16,12 @@
 
 using namespace ws;
 
+/* The damage block's per-stat values; an unbound block reads as zero. */
+static int32_t dmg_stat(const void* d, uint32_t s) {
+    const int32_t* base = cfld_ptr<int32_t>(d, g_ws.f_dmg_stat_base);
+    return base ? base[s] : 0;
+}
+
 /* 1298 */ static int32_t AssignWideMissileDamage(void* /*owner*/, void* missile,
                                                  void* d, int32_t level) {
     if (!missile || unit_type(missile) != g_ws.c_UnitTypeMissile) return 0;
@@ -26,15 +32,15 @@ using namespace ws;
     list_set(dc, mlist, 12, 0, level, nullptr);
     static const uint32_t stats1[] = {21, 22, 48, 49, 315};
     for (uint32_t s : stats1) {
-        int32_t v = cfld<int32_t>(d, g_ws.f_dmg_stat_base + static_cast<intptr_t>(s) * 4);
+        int32_t v = dmg_stat(d, s);
         list_set(dc, mlist, s, 0, v, nullptr);
     }
     for (uint32_t s = 50; s <= 59; ++s) {
-        int32_t v = cfld<int32_t>(d, g_ws.f_dmg_stat_base + static_cast<intptr_t>(s) * 4);
+        int32_t v = dmg_stat(d, s);
         list_set(dc, mlist, s, 0, v, nullptr);
     }
     list_set(dc, mlist, 326, 0,
-             cfld<int32_t>(d, g_ws.f_dmg_stat_base + 326 * 4), nullptr);
+             dmg_stat(d, 326), nullptr);
     return 1;
 }
 
@@ -102,6 +108,7 @@ static void log_line(const char* line) {
     else
         divisor = g_ws.c_CrushingBlowMonsterDivisor;
 
+    if (divisor <= 0) return 0;
     int32_t base = hp / divisor;
     int32_t resistPct = cfld<int32_t>(d, g_ws.f_dmg_physResist);
     int32_t dmg_val = base - base * resistPct / 100;
@@ -279,101 +286,21 @@ static void log_line(const char* line) {
     }
 }
 
-/* §7.4 snapshot serialisation (D2RLoader format). */
-static bool snapshot_write(Snapshot* out, const WideVec& tmp) {
-    size_t need = 4 + static_cast<size_t>(tmp.count) * 16;
-    auto* buf = static_cast<uint8_t*>(std::malloc(need));
-    if (!buf) return false;
-    uint32_t n = static_cast<uint32_t>(tmp.count);
-    std::memcpy(buf, &n, 4);
-    for (int32_t i = 0; i < tmp.count; ++i) {
-        uint8_t* r = buf + 4 + static_cast<size_t>(i) * 16;
-        uint32_t s = stat_of(tmp.data[i].key);
-        uint32_t l = layer_of(tmp.data[i].key);
-        int64_t v = tmp.data[i].value;
-        std::memcpy(r, &s, 4);
-        std::memcpy(r + 4, &l, 4);
-        std::memcpy(r + 8, &v, 8);
-    }
-    std::free(out->data);
-    out->data = buf;
-    out->size = static_cast<int32_t>(need);
-    return true;
-}
+/* §7.4 stat snapshots. The game passes 1315 its own serialiser object and
+ * reads the result back in 1316 through its own reader; the snapshot is
+ * never a byte buffer this core may allocate, write or free. Until that
+ * serialiser is bound, both fail closed: 1315 records nothing and leaves
+ * the object untouched, and 1316 reports that it cannot read a snapshot. */
 
-struct SnapRec {
-    uint32_t statId;
-    uint32_t param;
-    int64_t  value;
-};
-
-static bool snapshot_read(const Snapshot* in, std::vector<SnapRec>& out) {
-    if (!in || !in->data || in->size < 4) return false;
-    uint32_t n = 0;
-    std::memcpy(&n, in->data, 4);
-    if (static_cast<uint64_t>(in->size) != 4 + static_cast<uint64_t>(n) * 16)
-        return false;
-    out.resize(n);
-    for (uint32_t i = 0; i < n; ++i) {
-        const uint8_t* r = in->data + 4 + static_cast<size_t>(i) * 16;
-        std::memcpy(&out[i].statId, r, 4);
-        std::memcpy(&out[i].param, r + 4, 4);
-        std::memcpy(&out[i].value, r + 8, 8);
-        if (i > 0 && (out[i - 1].statId > out[i].statId ||
-                      (out[i - 1].statId == out[i].statId &&
-                       out[i - 1].param >= out[i].param)))
-            return false;
-    }
-    return true;
-}
-
-/* 1315 */ static int32_t CaptureWideStatSnapshot(void* g, Snapshot* out,
-                                                  uint64_t selector) {
-    if (!g || !out) return 0;
-    uint8_t dc = fld<uint8_t>(g, g_ws.f_game_dataCtx);
-    int32_t frame = fld<int32_t>(g, g_ws.f_game_frame);
-    WideVec tmp{};
-    int32_t ok = g_ws.fn_CollectStatSnapshot(dc, selector, frame, 1, &tmp);
-    int32_t result = 0;
-    if (ok) {
-        std::sort(tmp.data, tmp.data + tmp.count,
-                  [](const WideEntry& x, const WideEntry& y) { return x.key < y.key; });
-        result = snapshot_write(out, tmp) ? 1 : 0;
-    }
-    tmp.free_mem();
-    return result;
+/* 1315 */ static int32_t CaptureWideStatSnapshot(void* /*g*/, void* /*out*/,
+                                                  uint64_t /*selector*/) {
+    return 0;
 }
 
 /* 1316 */ static void DrawWideStatSnapshotComparison(void* /*ctx*/,
-                                                     Snapshot* before,
-                                                     Snapshot* after) {
-    std::vector<SnapRec> a, b;
-    if (!snapshot_read(before, a) || !snapshot_read(after, b)) {
-        g_ws.fn_UiTextOut("Unable to read stat snapshot.");
-        return;
-    }
-    size_t i = 0, j = 0;
-    char line[160];
-    while (i < a.size() || j < b.size()) {
-        SnapRec r{};
-        int64_t oldV = 0, newV = 0;
-        bool takeA = j >= b.size() ||
-            (i < a.size() && (a[i].statId < b[j].statId ||
-                              (a[i].statId == b[j].statId && a[i].param <= b[j].param)));
-        bool takeB = i >= a.size() ||
-            (j < b.size() && (b[j].statId < a[i].statId ||
-                              (b[j].statId == a[i].statId && b[j].param <= a[i].param)));
-        if (takeA) { r = a[i]; oldV = a[i].value; ++i; }
-        if (takeB) { r = b[j]; newV = b[j].value; ++j; }
-        if (oldV != newV)
-            std::snprintf(line, sizeof(line), "Stat %u StatParam %u: %lld -> %lld",
-                          r.statId, r.param, static_cast<long long>(oldV),
-                          static_cast<long long>(newV));
-        else
-            std::snprintf(line, sizeof(line), "Stat %u StatParam %u: %lld",
-                          r.statId, r.param, static_cast<long long>(newV));
-        g_ws.fn_UiTextOut(line);
-    }
+                                                     void* /*before*/,
+                                                     void* /*after*/) {
+    g_ws.fn_UiTextOut("Unable to read stat snapshot.");
 }
 
 /* 1319 */ static int32_t AppendWideItemStatReport(void* /*ctx*/, void* item,
@@ -389,7 +316,7 @@ static bool snapshot_read(const Snapshot* in, std::vector<SnapRec>& out) {
         uint8_t dc = unit_dataCtx(item);
         WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
         char line[160];
-        for (int32_t i = 0; i < arr.count; ++i) {
+        for (int64_t i = 0; i < arr.count; ++i) {
             uint32_t s = stat_of(arr.data[i].key);
             uint32_t l = layer_of(arr.data[i].key);
             void* row = g_ws.fn_ItemStatCostRow(dc, s);

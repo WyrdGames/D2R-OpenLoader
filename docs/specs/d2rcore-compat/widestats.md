@@ -199,7 +199,6 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.ConvertMonsterValue(raw)` | raw → display value |
 | `game.fn.SetItemGrantedSkill(unit, itemId, skillId, level, charges, remove)` | charge-based skill grant/revoke |
 | `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)` | advance a BitReader past the game's spawn-packet header |
-| `game.fn.CollectStatSnapshot(dataCtx, selector, frame, mode, tmpOut)` | collect snapshot temporaries |
 | `game.fn.AdvanceUnitSeed(unit)` | advance the unit's random seed; returns the new state |
 | `game.fn.AdvanceItemSeed(item)` | advance the item's seed; return its new 32-bit state |
 | `game.fn.CombatTrace(game, attacker, defender, label)` | diagnostic combat trace |
@@ -388,11 +387,49 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 | Type | Shape |
 |---|---|
 | `WideEntry` | 16-byte stat entry (§1.1) |
-| `Vec<T>` | dynamic array of T; grows on push; raises `bad_alloc` on failure |
+| `Vec<T>` | {data: T*, count: i64, capacity: i64}, 24 bytes. A negative capacity marks storage the array does not own (an inline buffer in the record that holds it); its low 63 bits are the size. Grows 1.5×, and by at least one element, into a block from the game allocator; the old block is freed only when owned. Raises `bad_alloc` on failure |
 | `Price3` | three i32 components {a, b, c} |
 | `ParamBlock` | {first: i32, third: i32}; defaults to {6, −1} when not supplied |
-| `PoisonBucket` | {sourceUnitId: i32, entries: Vec\<WideEntry\>} |
-| `Snapshot` | serialised stat-snapshot buffer (§7.4): little-endian `u32 count` followed by `count` records of `{u32 statId, u32 param, i64 value}`, sorted ascending by `(statId, param)` |
+| `PoisonBucket` | {sourceUnitId: i32, reserved: i32, entries: Vec\<WideEntry\>, inline: WideEntry[8]}, 160 bytes. `entries` starts in `inline` (not owned, size 8). The bucket array grows by half, and by at least one; a moved bucket keeps an owned block by pointer and copies inline entries into its own buffer |
+
+The wide arrays sit inside game stat lists (`game.field.StatList.baseStats`, `.fullStats`, `.changedKeys`,
+`.poisonSources`), and the game frees them, so every block they use comes from the game allocator returned by
+`game.fn.default_allocator`: entry 1 of its table allocates `(bytes, 16)`, entry 4 frees. The C heap is never
+used for them.
+
+**Fail closed.** Registration checks `game.fn.default_allocator`, the four array fields, `game.field.StatList.flags`,
+`game.field.Unit.statList` and `game.field.Unit.dataCtx`. If one is missing it logs, once:
+"Wide stats are disabled: <name> is not bound. Stat values will not be stored or read." From then on every list
+write is refused and every list read sees an empty array, so nothing is read from or written to an unbound offset.
+While blocked, list flags read as 0 and are never written, a unit's stat list reads as null and its data context as 0, and attaching, detaching and writing aggregate entries do nothing. This holds for every export, not only the list writers: each one gets an empty scratch array of the right type,
+writes into it are dropped, and the scratch keeps its block, so repeated writes do not leak.
+
+**Unbound fields and functions.** Any other game field the bindings do not name resolves to a sentinel offset
+outside every real object. Reading it gives zero, writing it is dropped, the address of an unbound array field is null (so the array reads as empty), and the first touch logs
+"Wide stats: <name> is not bound. Reads of it give 0 and writes to it are dropped." Any unbound game function is
+replaced by a stub of the same type that does nothing and returns zero, logging
+"Wide stats: <name> is not bound. Calls to it do nothing and return 0." on its first call. Registration logs how
+many fields and functions are unbound. Nothing is ever called through a null pointer or accessed at offset zero
+because a binding is missing. A constant that divides (the crushing-blow divisors) is checked: zero gives no damage.
+
+Array growth saturates at the largest block an element count and a byte size can both describe; a request past it
+throws instead of wrapping to a small allocation. Searches return 64-bit positions.
+
+| Vector | Check |
+|---|---|
+| V-WL-1 | `Vec` is 24 bytes with count at +8 and capacity at +16; `PoisonBucket` is 160 bytes |
+| V-WL-2 | 1246 fills a not-owned two-entry buffer in place, then moves to a 3-entry block from the allocator (alignment 16) without freeing the buffer; the next growths are 4 and 6, and each frees the previous owned block |
+| V-WL-3 | lookups search the whole 64-bit count |
+| V-WL-4 | the changed-key set grows through the allocator and stays sorted |
+| V-WL-5 | growing the bucket array keeps inline entries in each bucket's own buffer and moves owned blocks by pointer |
+| V-WL-6 | with `game.field.StatList.baseStats` unbound, registration logs the name once and 1246 returns 0 without touching the list |
+| V-WL-7 | an unbound field reads as zero, a write to it is dropped, the object is unchanged, and its name is logged once |
+| V-WL-8 | an unbound function is a non-null stub: it returns zero or does nothing, and its name is logged once however often it is called |
+| V-WL-9 | with the layout blocked, 1248 and 1251 leave the list unchanged, and the scratch key set keeps one block across uses |
+| V-WL-10 | growth saturates at the element limit, a request past it throws, and `find` returns a 64-bit position |
+| V-WL-11 | with `game.field.StatList.flags` or `game.field.Unit.statList` unbound, 1249, 1250, 1252, 1254 and 1255 leave the unit and every list unchanged |
+| V-WL-12 | growing an array whose count is negative throws and allocates nothing |
+| V-WL-13 | 1295 on a magic item with `game.field.ItemData.affixes` unbound returns the base item's requirement, leaves the item data unchanged, and logs the field once |
 
 **Types owned by the game (accessed through bindings):**
 
@@ -442,8 +479,8 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 | 1278 | ReadWideMaximumWeaponDamage | `(Unit*, bool twoHand)` | `eff(twoHand ? 24 : 22, 0)` |
 | 1279 | ReadWideMinimumWeaponDamage | `(Unit*, bool twoHand)` | `eff(twoHand ? 23 : 21, 0)` |
 | 1280 | ReadWideChannelingTick | `(u8 dataCtx, StatList*)` | `eff(363, 0)` |
-| 1281 | ReadWideEffectiveStatZero | `(u8 dataCtx, StatList*, u32 statId, u32 L)` | `eff` + fMin |
-| 1282 | ReadWideEffectiveStat | same as 1281 | `eff` + fMin |
+| 1281 | ReadWideEffectiveStatZero | `(u8 dataCtx, StatList*, u32 statId)` | `eff(statId, 0)` + fMin; the game passes no layer, so the layer is fixed at 0 |
+| 1282 | ReadWideEffectiveStat | `(u8 dataCtx, StatList*, u32 statId, u32 L)` | `eff` + fMin |
 | 1314 | ReadWideMonsterTypeBonus | `(u8 dataCtx, Unit*, u32 statId, i32 monType)` | sum of the values of every entry of statId whose layer satisfies `game.fn.MonsterTypeIsA(dataCtx, layer, monType)` |
 | 1272 | CopyWideBaseStats | `(StatList*, WideEntry* out, i32 max)` → i32 | copy the first `min(count, max)` base entries; return the number copied. Returns 0 if max ≤ 0 or a pointer is null. |
 | 1273 | CopyWideListStat | `(StatList*, u32 statId, WideEntry* out, i32 max)` → i32 | copy the contiguous entries of statId (all layers, effective array), at most `max`; return the count |
@@ -868,7 +905,7 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 | 1298 | AssignWideMissileDamage | `(Unit* owner, Unit* missile, DamageBlock* d, i32 level)` → i32 | §7.1 |
 | 1312 | ApplyWideCrushingBlow | `(Unit* attacker, void* unused, Unit* defender, DamageBlock* d)` → u64 | Null attacker, defender or d → 0. Otherwise §7.3. |
 | 1313 | LogWideCrushingBlow | `(void* unused, Unit* attacker, Unit* defender, i32 divisor, i32 base, i32 resistPct, i32 dmg, bool fixedPoint)` → void | §7.2 |
-| 1315 | CaptureWideStatSnapshot | `(Game* g, Snapshot* out, u64 selector)` → i32 | §7.4 |
+| 1315 | CaptureWideStatSnapshot | `(Game* g, void* out, u64 selector)` → i32 | §7.4 |
 
 ### 7.1 Missile damage
 
@@ -909,9 +946,12 @@ Contract: apply the crushing-blow life reduction for `d` to `defender` through `
 
 ### 7.4 Stat snapshot
 
-1. Null `g` or `out` → 0.
-2. Collect with `game.fn.CollectStatSnapshot(g.dataCtx, selector, g.frame, 1, &tmp)` into temporary vectors; a false result → 0.
-3. Serialise `tmp` into `out`. The D2RLoader snapshot format is a self-consistent little-endian byte sequence: `u32 count`, followed by `count` records of `{u32 statId, u32 param, i64 value}`, sorted ascending by `(statId, param)`. On decode failure the companion display (1316) shows an error message. The temporaries are always freed. Return the serialiser's result.
+`out` is the game's own serialiser object. The stats are written into it as labelled values through the game's
+writer, and 1316 reads them back through the game's reader; the snapshot is never a buffer this core allocates or
+frees. Until that writer and reader are bound, both exports fail closed:
+
+1. 1315 returns 0 and leaves `out` untouched. It allocates nothing and calls nothing.
+2. 1316 shows "Unable to read stat snapshot." through `game.fn.UiText` and reads neither argument.
 
 **Test vectors**
 
@@ -923,8 +963,8 @@ Contract: apply the crushing-blow life reduction for `d` to `defender` through `
 | M4 | null attacker | ApplyWideCrushingBlow | 0 |
 | M5 | debug level 0, base ≠ 0 | LogWideCrushingBlow | nothing emitted |
 | M6 | debug level 2, attacker is monster, defender is monster | LogWideCrushingBlow | line 1 not emitted (level 2, non-player attacker); line 2 not emitted (non-player defender) |
-| M7 | Snapshot with 2 entries: {statId 6, param 0, value 100}, {statId 7, param 0, value 200} | CaptureWideStatSnapshot | returns nonzero; out = LE bytes: `02 00 00 00` `06 00 00 00 00 00 00 00 64 00 00 00 00 00 00 00` `07 00 00 00 00 00 00 00 C8 00 00 00 00 00 00 00` |
-| M8 | before = M7 snapshot; after has stat 6 value 150, stat 7 value 200 | DrawWideStatSnapshotComparison | "Stat" column shows 6 changed from 100 to 150; stat 7 unchanged |
+| M7 | game with stats 6 = 100 and 7 = 200; `out` is a filled object | CaptureWideStatSnapshot | 0; `out` byte for byte unchanged |
+| M8 | any `before` and `after` | DrawWideStatSnapshotComparison | one line, "Unable to read stat snapshot."; neither argument changed |
 | M9 | null g | CaptureWideStatSnapshot | 0 |
 
 ## 8. Client and server notifications (5 exports)
@@ -934,7 +974,7 @@ Contract: apply the crushing-blow life reduction for `d` to `defender` through `
 | 1299 | OnWideClientStatChanged | `StatChangedCb`: `(void* ctx, Unit* unit, Unit* source, u64 key, i32 oldValue, i32 newValue)` → void | §8.1 |
 | 1300 | OnWideClientMonsterStatChanged | `StatChangedCb` | If `(key >> 32) & 0xFFFF == 367`, the unit is non-null and `game.fn.MonsterStatGate(unit, game.const.MonsterStatKey)` passes: return the result of `game.fn.SetClientMonsterValue(unit, game.fn.ConvertMonsterValue(newValue))`. Otherwise nothing. |
 | 1301 | OnWideServerStatChanged | `StatChangedCb` | Null unit → nothing. Otherwise §8.2. |
-| 1316 | DrawWideStatSnapshotComparison | `(void* ctx, Snapshot* before, Snapshot* after)` → void | Decode both snapshots. For each stat present in either, draw the "Stat" and "StatParam" columns showing old and new values. On a decode failure show "Unable to read stat snapshot." through `game.fn.UiText`. |
+| 1316 | DrawWideStatSnapshotComparison | `(void* ctx, void* before, void* after)` → void | §7.4: shows "Unable to read stat snapshot." through `game.fn.UiText` until the game's snapshot reader is bound. |
 | 1319 | AppendWideItemStatReport | `(void* ctx, Unit* item, char* buf, size_t bufSize)` → bool | Finds the NUL terminator in `buf[0..bufSize)`. Returns false when there is none, or when any argument is null. Appends the item's stat report text (a human-readable listing of the item's wide-stat entries) starting at the found NUL, truncating to fit with NUL termination. Returns true when the entire report fit. |
 
 ### 8.1 Client stat changed

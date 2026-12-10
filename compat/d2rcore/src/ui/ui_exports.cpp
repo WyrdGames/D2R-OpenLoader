@@ -1473,11 +1473,11 @@ static uint64_t ui_FindOrLoadTextureForNullSafeCaller(
  * count and it walks past the end of the member names. */
 static uint64_t ui_FindOrLoadMeshTextureForNullSafeCaller(
     void *a1, void **out, void *a3, void *a4, uint32_t count,
-    uint32_t state, uint8_t flag) {
+    uint8_t state, uint8_t flag) {
     try {
         auto orig =
             get_fn<uint64_t(void *, void **, void *, void *, uint32_t,
-                            uint32_t, uint8_t)>(
+                            uint8_t, uint8_t)>(
                 "game.fn."
                 "orig_FindOrLoadMeshTextureForNullSafeCaller");
         uint64_t r =

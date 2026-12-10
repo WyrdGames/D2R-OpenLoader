@@ -526,6 +526,8 @@ uint32_t g_section_gold = 0;
 uint8_t g_section_kind = 0;
 uint8_t* g_section_seen_header = nullptr;
 intptr_t g_section_seen_a4 = -1;
+void* g_section_seen_a1 = nullptr;
+void* g_section_seen_owner = nullptr;
 int32_t orig_stash_section(void*, void*) {
     observe_orig();
     if (g_section_page) {
@@ -545,6 +547,12 @@ int32_t orig_stash_section(void*, void*) {
 int32_t orig_adv_section(void* a1, void* owner, uint8_t* header, intptr_t a4) {
     g_section_seen_header = header;
     g_section_seen_a4 = a4;
+    return orig_stash_section(a1, owner);
+}
+int32_t orig_exp_section(void* a1, void* owner, uint8_t* header) {
+    g_section_seen_a1 = a1;
+    g_section_seen_owner = owner;
+    g_section_seen_header = header;
     return orig_stash_section(a1, owner);
 }
 uint64_t orig_append(uint32_t, const uint8_t*, int64_t count, bool) {
@@ -642,7 +650,7 @@ void setup_bindings(ol::cr::Bindings& reg, const char* omit = nullptr) {
     bind_fn(b, "game.fn.WriteD2sFileWithEnvironment.original", &orig_write_d2s);
     bind_fn(b, "game.fn.CloseD2sFileWithEnvironment.original", &orig_close_d2s);
     bind_fn(b, "game.fn.WriteAdvancedStashProxySaveToBuffer.original", &orig_adv_section);
-    bind_fn(b, "game.fn.WriteExpansionPlayerDataSaveToBuffer.original", &orig_stash_section);
+    bind_fn(b, "game.fn.WriteExpansionPlayerDataSaveToBuffer.original", &orig_exp_section);
     bind_fn(b, "game.fn.FinishSaveBatch.original", &fake_commit);
     bind_fn(b, "game.fn.save_batch_abort", &fake_abort);
     bind_fn(b, "game.fn.AppendSaveInputBytes.original", &orig_append);
@@ -3399,10 +3407,12 @@ void test_V263_isc_csv_signed_flag() {
     g_isc.clear();
 }
 
-/* V264: 1220, 1216 and 1221 forward every argument the game passes; 1061/1062/1360 unbound return 1. */
+/* V264: 1220, 1216, 1217 and 1221 forward every argument the game passes; 1061/1062/1360 unbound
+   return 1. */
 void test_V264_game_arity() {
     REQUIRE_EXPORT(list, StashListFn, 1220);
     REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(exp, SectionFn, 1217);
     REQUIRE_EXPORT(finish, FinishFn, 1221);
     set_extended(false);
     reset_file_fakes();
@@ -3428,6 +3438,19 @@ void test_V264_game_arity() {
     CR_CHECK_EQ(g_section_seen_a4, intptr_t{0});
     CR_CHECK_EQ(adv(nullptr, &g_player, page.data(), 77), 68);
     CR_CHECK_EQ(g_section_seen_a4, intptr_t{77});
+
+    // The original writes the expansion page (and its Chronicle block) behind the header it is given.
+    reset_file_fakes();
+    make_player(1);
+    auto expPage = stash_page(0, 68, 2);
+    int context = 0;
+    g_orig_ret = 68;
+    g_section_seen_a1 = g_section_seen_owner = nullptr;
+    g_section_seen_header = nullptr;
+    CR_CHECK_EQ(exp(&context, &g_player, expPage.data()), 68);
+    CR_CHECK(g_section_seen_a1 == &context);
+    CR_CHECK(g_section_seen_owner == &g_player);
+    CR_CHECK(g_section_seen_header == expPage.data());
 
     reset_file_fakes();
     int client = 0;

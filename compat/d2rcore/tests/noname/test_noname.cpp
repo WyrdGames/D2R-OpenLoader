@@ -11,6 +11,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 #include "stash_state.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csetjmp>
@@ -26,6 +27,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
@@ -150,12 +153,30 @@ static void* fake_host_param_original(void* /*ctx*/, const char* param,
     return nullptr;
 }
 
-static bool fake_check_inventory_page_stash(intptr_t page) {
-    return page == 12;
+/* Ordinals 1047, 1051 and 1052: the helper is asked about the caller's owner object, and the original takes (rcx, edx, r8 byte). */
+static int g_stash_owner = 0;
+static intptr_t g_checked_owner = 0;
+static int g_check_calls = 0;
+
+static bool fake_owner_is_stash(intptr_t owner) {
+    ++g_check_calls;
+    g_checked_owner = owner;
+    return owner == reinterpret_cast<intptr_t>(&g_stash_owner);
 }
 
-static uint32_t fake_inventory_grid(intptr_t /*p1*/, intptr_t /*p2*/,
-                                    intptr_t /*p3*/, intptr_t /*p4*/) {
+struct InventoryGridCall {
+    int calls = 0;
+    intptr_t p1 = 0;
+    uint32_t page = 0;
+    uint8_t flag = 0;
+};
+static InventoryGridCall g_grid_call;
+
+static uint32_t fake_inventory_grid(intptr_t p1, uint32_t page, uint8_t flag) {
+    ++g_grid_call.calls;
+    g_grid_call.p1 = p1;
+    g_grid_call.page = page;
+    g_grid_call.flag = flag;
     return 0x12345678;
 }
 
@@ -276,7 +297,7 @@ static ol::cr::Bindings make_bindings() {
     b.set_fn("core.fn.parse_cheatsettings",
              reinterpret_cast<void(*)(void)>(&fake_parse_cheatsettings));
     b.set_fn("core.fn.check_inventory_page",
-             reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+             reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
     b.set_fn("core.fn.dbg_queue_take_dropped",
              reinterpret_cast<void(*)(void)>(&fake_dbg_take_dropped));
     b.set_fn("core.fn.dbg_queue_pop_oldest",
@@ -612,27 +633,170 @@ static void test_V15_07() {
     }
 }
 
-/* ── V15-08: Inventory-grid stub (ordinal 1047) ──────────────────────── */
+/* ── V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052) ────────── */
+
+#if defined(_MSC_VER)
+extern "C" uint32_t ol_cr_noname_1047_call_with_rsi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
+extern "C" uint32_t ol_cr_noname_1051_call_with_rbp(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
+extern "C" uint32_t ol_cr_noname_1052_call_with_rdi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
+#endif
+
+/* The game passes rcx, edx and r8 and never writes r9; it keeps the inventory owner in rsi (1047), rbp (1051) or rdi (1052). */
+static uint32_t call_inventory_grid(ol::cr::ExportTable& exports, uint32_t ordinal, intptr_t p1, uint32_t page,
+                                    uint64_t flag, void* owner) {
+#if defined(_MSC_VER)
+    auto* entry = reinterpret_cast<void*>(exports.find_by_ordinal<uint32_t(void)>(ordinal));
+    CR_CHECK(entry != nullptr);
+    if (ordinal == 1047) return ol_cr_noname_1047_call_with_rsi(entry, p1, page, flag, owner);
+    if (ordinal == 1051) return ol_cr_noname_1051_call_with_rbp(entry, p1, page, flag, owner);
+    return ol_cr_noname_1052_call_with_rdi(entry, p1, page, flag, owner);
+#else
+    auto* fn = exports.find_by_ordinal<uint32_t(intptr_t, uint32_t, uint64_t, void*)>(ordinal);
+    CR_CHECK(fn != nullptr);
+    return fn(p1, page, flag, owner);
+#endif
+}
 
 static void test_V15_08() {
-    std::fprintf(stderr, "V15-08: Inventory-grid stub\n");
-    reset_state();
+    std::fprintf(stderr, "V15-08: Inventory-grid stubs\n");
+    for (uint32_t ordinal : {1047u, 1051u, 1052u}) {
+        reset_state();
+        g_grid_call = InventoryGridCall{};
+        g_check_calls = 0;
+        g_checked_owner = 0;
 
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
+        bind.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+
+        int other_owner = 0;
+        void* stash_owner = &g_stash_owner;
+        constexpr uint32_t kStash = 12;
+
+        /* Stash page and the helper says yes for the caller's owner: the sentinel, with no call to the game. */
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x40, kStash, 1, stash_owner), 0x80000000u);
+        CR_CHECK_EQ(g_check_calls, 1);
+        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(stash_owner));
+        CR_CHECK_EQ(g_grid_call.calls, 0);
+
+        /* Stash page, the helper says no: the original gets (rcx, edx, r8 low byte) and its result comes back. */
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x40, kStash, 0xDEADBEEFCAFEBA01ULL, &other_owner), 0x12345678u);
+        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+        CR_CHECK_EQ(g_grid_call.p1, intptr_t{0x40});
+        CR_CHECK_EQ(g_grid_call.page, kStash);
+        CR_CHECK_EQ(g_grid_call.flag, uint8_t{1});
+
+        /* The flag is a byte: garbage above it must not change what the original sees. */
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x41, kStash, 0xDEADBEEFCAFEBA00ULL, &other_owner), 0x12345678u);
+        CR_CHECK_EQ(g_grid_call.flag, uint8_t{0});
+
+        /* Any other page goes to the original and the helper is not consulted, whatever the owner. */
+        g_check_calls = 0;
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x42, 5, 0, stash_owner), 0x12345678u);
+        CR_CHECK_EQ(g_check_calls, 0);
+        CR_CHECK_EQ(g_grid_call.calls, 3);
+        CR_CHECK_EQ(g_grid_call.page, 5u);
+    }
+}
+
+/* ── V15-08b: Unit-state stub (ordinal 1072) ───────────────────────────── */
+
+#if defined(_MSC_VER)
+extern "C" void ol_cr_noname_1072_call_with_r14(void* entry, intptr_t a, intptr_t b, intptr_t c, intptr_t unit, uint64_t flag);
+#endif
+
+struct UnitStateEvents {
+    int set_calls = 0;
+    void* set_unit = nullptr;
+    int32_t set_state = 0;
+    int32_t set_on = 0;
+    int slot_calls = 0;
+    intptr_t slot_args[4] = {};
+    int order = 0;
+    int set_order = 0;
+    int slot_order = 0;
+};
+static UnitStateEvents g_unit_state;
+
+static void fake_set_unit_state(void* unit, int32_t state, int32_t on) {
+    ++g_unit_state.set_calls;
+    g_unit_state.set_unit = unit;
+    g_unit_state.set_state = state;
+    g_unit_state.set_on = on;
+    g_unit_state.set_order = ++g_unit_state.order;
+}
+
+static void fake_unit_state_slot(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    ++g_unit_state.slot_calls;
+    g_unit_state.slot_args[0] = a;
+    g_unit_state.slot_args[1] = b;
+    g_unit_state.slot_args[2] = c;
+    g_unit_state.slot_args[3] = d;
+    g_unit_state.slot_order = ++g_unit_state.order;
+}
+
+/* The game passes rcx, rdx, r8 and r9 (the unit), and keeps a flag byte in r14b; the upper bits of r14 are garbage. */
+static void call_1072(ol::cr::ExportTable& exports, intptr_t a, intptr_t b, intptr_t c, intptr_t unit, uint64_t flag) {
+    g_unit_state = UnitStateEvents{};
+#if defined(_MSC_VER)
+    auto* entry = exports.find_by_ordinal<void(void)>(1072);
+    CR_CHECK(entry != nullptr);
+    ol_cr_noname_1072_call_with_r14(reinterpret_cast<void*>(entry), a, b, c, unit, flag);
+#else
+    auto* fn = exports.find_by_ordinal<void(intptr_t, intptr_t, intptr_t, intptr_t, uint64_t)>(1072);
+    CR_CHECK(fn != nullptr);
+    fn(a, b, c, unit, flag);
+#endif
+}
+
+static void test_V15_08b() {
+    std::fprintf(stderr, "V15-08b: Unit-state stub sets the state from the caller's flag byte\n");
+    reset_state();
     ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.fn.set_unit_state", reinterpret_cast<void(*)(void)>(&fake_set_unit_state));
+    bind.set_fn("game.slot.unit_state_1072", reinterpret_cast<void(*)(void)>(&fake_unit_state_slot));
+    bind.set_const("game.const.unit_state_1072", 31);
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    auto fn_1047 = exports.find_by_ordinal<
-        uint32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(1047);
-    CR_CHECK(fn_1047 != nullptr);
+    int unit = 0;
+    const intptr_t u = reinterpret_cast<intptr_t>(&unit);
 
-    /* Page is stash: returns sentinel */
-    uint32_t result = fn_1047(0, 0, 0, 12);
-    CR_CHECK_EQ(result, 0x80000000u);
+    /* Flag byte set: the state goes on before the original runs, and the original gets the four registers intact. */
+    call_1072(exports, 0x11, 0x22, 0x33, u, 0xDEADBEEFCAFEBA01ULL);
+    CR_CHECK_EQ(g_unit_state.set_calls, 1);
+    CR_CHECK(g_unit_state.set_unit == &unit);
+    CR_CHECK_EQ(g_unit_state.set_state, 31);
+    CR_CHECK_EQ(g_unit_state.set_on, 1);
+    CR_CHECK_EQ(g_unit_state.slot_calls, 1);
+    CR_CHECK(g_unit_state.set_order < g_unit_state.slot_order);
+    CR_CHECK_EQ(g_unit_state.slot_args[0], intptr_t{0x11});
+    CR_CHECK_EQ(g_unit_state.slot_args[1], intptr_t{0x22});
+    CR_CHECK_EQ(g_unit_state.slot_args[2], intptr_t{0x33});
+    CR_CHECK_EQ(g_unit_state.slot_args[3], u);
 
-    /* Page is not stash: delegates to game slot */
-    result = fn_1047(0, 0, 0, 5);
-    CR_CHECK_EQ(result, 0x12345678u);
+    /* Flag byte clear, with garbage above it: no state. */
+    call_1072(exports, 1, 2, 3, u, 0xDEADBEEFCAFEBA00ULL);
+    CR_CHECK_EQ(g_unit_state.set_calls, 0);
+    CR_CHECK_EQ(g_unit_state.slot_calls, 1);
+
+    /* Null unit: no state. */
+    call_1072(exports, 1, 2, 3, 0, 1);
+    CR_CHECK_EQ(g_unit_state.set_calls, 0);
+    CR_CHECK_EQ(g_unit_state.slot_calls, 1);
+
+    /* The state constant unbound: the state is not guessed. */
+    ol::cr::Bindings bare = make_bindings();
+    bare.set_fn("game.fn.set_unit_state", reinterpret_cast<void(*)(void)>(&fake_set_unit_state));
+    bare.set_fn("game.slot.unit_state_1072", reinterpret_cast<void(*)(void)>(&fake_unit_state_slot));
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    call_1072(bare_exports, 1, 2, 3, u, 1);
+    CR_CHECK_EQ(g_unit_state.set_calls, 0);
+    CR_CHECK_EQ(g_unit_state.slot_calls, 1);
 }
 
 /* ── V15-09: Extended limit (ordinal 1342) ───────────────────────────── */
@@ -677,28 +841,6 @@ static void test_V15_Z02() {
 
     void* result = fn_160("data/test.bin");
     CR_CHECK_EQ(result, static_cast<void*>(nullptr));
-}
-
-/* ── V15-Z03: Startup stage without game context ─────────────────────── */
-
-static void test_V15_Z03() {
-    std::fprintf(stderr, "V15-Z03: Startup stage null context\n");
-    reset_state();
-
-    ol::cr::Bindings bind = make_bindings();
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_100 = exports.find_by_ordinal<void(void*)>(100);
-    CR_CHECK(fn_100 != nullptr);
-
-    g_fatal_error_calls = 0;
-    if (setjmp(g_fatal_jmp) == 0) {
-        fn_100(nullptr);
-        CR_CHECK_EQ(g_fatal_error_calls, 1);
-    } else {
-        CR_CHECK_EQ(g_fatal_error_calls, 1);
-    }
 }
 
 /* ── V15-Z04: Console input with no queued text ──────────────────────── */
@@ -3321,7 +3463,7 @@ struct InventoryGridOptions {
 static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions& o) {
     ol::cr::Bindings b;
     b.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
-    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
     if (o.stash_const) b.set_const("game.const.inventory_page_stash", o.stash_page);
     if (o.sentinel_const)
         b.set_const("game.const.inventory_grid_sentinel", static_cast<intptr_t>(0x80000000u));
@@ -3330,15 +3472,13 @@ static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions&
 
 static void check_inventory_grid_hooks(const InventoryGridOptions& o, intptr_t page, uint32_t expected) {
     reset_state();
+    g_grid_call = InventoryGridCall{};
     ol::cr::Bindings bind = make_inventory_grid_bindings(o);
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
-    for (int ordinal : {1047, 1051, 1052}) {
-        auto fn = exports.find_by_ordinal<uint32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(
-            static_cast<uint32_t>(ordinal));
-        CR_CHECK(fn != nullptr);
-        if (fn) CR_CHECK_EQ(fn(0, 0, 0, page), expected);
-    }
+    /* The page comes in edx and the helper is asked about the caller's owner. */
+    for (uint32_t ordinal : {1047u, 1051u, 1052u})
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0, static_cast<uint32_t>(page), 0, &g_stash_owner), expected);
 }
 
 static void test_Q6_inventory_grid_bound() {
@@ -3404,6 +3544,30 @@ static void* fake_archive_slot(const char* path) {
     g_archive_calls[I]++;
     g_archive_last[I] = path;
     return &g_archive_objects[I];
+}
+
+/* 133 and 134: the flag is captured as the low byte the game writes. */
+struct ArchiveFlagCall {
+    int calls = 0;
+    const char* path = nullptr;
+    uint8_t flag8 = 0;
+};
+ArchiveFlagCall g_archive_133;
+ArchiveFlagCall g_archive_134;
+int g_archive_flag_objects[2] = {};
+
+static void* fake_archive_open_flag(const char* path, uint8_t flag) {
+    g_archive_133.calls++;
+    g_archive_133.path = path;
+    g_archive_133.flag8 = flag;
+    return &g_archive_flag_objects[0];
+}
+
+static void* fake_archive_lookup_flag(const char* name, uint8_t flag) {
+    g_archive_134.calls++;
+    g_archive_134.path = name;
+    g_archive_134.flag8 = flag;
+    return &g_archive_flag_objects[1];
 }
 
 struct CascForwardCase {
@@ -3473,12 +3637,13 @@ static void test_V15_19() {
     CR_CHECK_EQ(g_open_tact_byte, uint8_t{0});
 
     static const char kPath[] = "data/global/excel/levels.txt";
-    for (int i = 0; i < 3; ++i) {
-        auto fn = exports.find_by_ordinal<void*(const char*)>(kArchiveForwards[i].ordinal);
+    /* Only 160 keeps the one-argument shape; 133 and 134 have their own test below. */
+    {
+        auto fn = exports.find_by_ordinal<void*(const char*)>(160);
         CR_CHECK(fn != nullptr);
-        CR_CHECK(fn(kPath) == &g_archive_objects[i]);
-        CR_CHECK_EQ(g_archive_calls[i], 1);
-        CR_CHECK(g_archive_last[i] == kPath);
+        CR_CHECK(fn(kPath) == &g_archive_objects[2]);
+        CR_CHECK_EQ(g_archive_calls[2], 1);
+        CR_CHECK(g_archive_last[2] == kPath);
     }
     CR_CHECK(g_log_levels.empty());
 }
@@ -3569,9 +3734,9 @@ static void test_V15_Z01() {
     CR_CHECK(open_tact != nullptr);
     CR_CHECK_EQ(open_tact(1, 2, 3, 4, 5), static_cast<intptr_t>(0));
     for (const auto& c : kArchiveForwards) {
-        auto fn = exports.find_by_ordinal<void*(const char*)>(c.ordinal);
+        auto fn = exports.find_by_ordinal<void*(const char*, uint64_t)>(c.ordinal);
         CR_CHECK(fn != nullptr);
-        CR_CHECK(fn("data/global/ui.dc6") == nullptr);
+        CR_CHECK(fn("data/global/ui.dc6", 0) == nullptr);
     }
 
     CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
@@ -3587,6 +3752,111 @@ static void test_V15_Z01() {
     g_log_levels.clear();
     CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(172)(1, 2, 3, 4),
                 static_cast<intptr_t>(0));
+    CR_CHECK(g_log_levels.empty());
+}
+
+/* ── V15-Z03: MainInit (ordinal 100) forwards (int32, void*, void*) to the client main loop and returns its status ── */
+
+struct MainLoopCall {
+    int calls = 0;
+    int32_t a = 0;
+    void* b = nullptr;
+    void* c = nullptr;
+    int32_t result = 0;
+};
+static MainLoopCall g_main_loop;
+
+static int32_t fake_client_main_loop(int32_t a, void* b, void* c) {
+    g_main_loop.calls++;
+    g_main_loop.a = a;
+    g_main_loop.b = b;
+    g_main_loop.c = c;
+    return g_main_loop.result;
+}
+
+static void test_V15_Z03() {
+    std::fprintf(stderr, "V15-Z03: MainInit forwards (int32, void*, void*) and returns the main loop's exit status\n");
+    reset_state();
+    g_main_loop = MainLoopCall{};
+    reset_casc_forward_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.fn.client_main_loop", reinterpret_cast<void(*)(void)>(&fake_client_main_loop));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    /* The first argument is 32 bits: its upper register half is garbage and must not reach the main loop. */
+    auto fn_100 = exports.find_by_ordinal<int32_t(uint64_t, void*, void*)>(100);
+    CR_CHECK(fn_100 != nullptr);
+
+    int b = 0, c = 0;
+    g_main_loop.result = 123456;
+    CR_CHECK_EQ(fn_100(0xDEADBEEFFFFFFFF9ULL, &b, &c), static_cast<int32_t>(123456));
+    CR_CHECK_EQ(g_main_loop.calls, 1);
+    CR_CHECK_EQ(g_main_loop.a, static_cast<int32_t>(-7));
+    CR_CHECK(g_main_loop.b == &b);
+    CR_CHECK(g_main_loop.c == &c);
+    CR_CHECK_EQ(g_init_stage_calls, 1);
+    CR_CHECK_EQ(g_last_init_stage, std::string("MainInit"));
+
+    /* The exit status passes through unchanged, including a negative one. */
+    g_main_loop.result = -3;
+    CR_CHECK_EQ(fn_100(0xCAFEF00D00000000ULL, nullptr, &c), static_cast<int32_t>(-3));
+    CR_CHECK_EQ(g_main_loop.calls, 2);
+    CR_CHECK_EQ(g_main_loop.a, static_cast<int32_t>(0));
+    CR_CHECK(g_main_loop.b == nullptr);
+    CR_CHECK(g_main_loop.c == &c);
+
+    /* Unbound anyway (a host refuses to attach without it): neutral result and an ERROR line. */
+    ol::cr::Bindings bare = make_bindings();
+    bare.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    g_log_levels.clear();
+    g_log_text.clear();
+    CR_CHECK_EQ(bare_exports.find_by_ordinal<int32_t(int32_t, void*, void*)>(100)(5, &b, &c), static_cast<int32_t>(0));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("MainInit: game.fn.client_main_loop is unbound") != std::string::npos);
+}
+
+/* ── ABI fix 1: 133 and 134 take (const char*, bool) and return the slot's pointer unchanged ── */
+
+static void test_abi_133_134() {
+    std::fprintf(stderr, "ABI-133/134: the byte flag reaches the game slot with its low byte intact\n");
+    reset_state();
+    reset_casc_forward_state();
+    g_archive_133 = ArchiveFlagCall{};
+    g_archive_134 = ArchiveFlagCall{};
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.slot.archive_open", reinterpret_cast<void(*)(void)>(&fake_archive_open_flag));
+    bind.set_fn("game.slot.archive_lookup", reinterpret_cast<void(*)(void)>(&fake_archive_lookup_flag));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    static const char kPath[] = "data/global/excel/levels.txt";
+
+    /* The game writes only the low byte of the 133 and 134 flags; the upper register bits are garbage. */
+    auto fn_133 = exports.find_by_ordinal<void*(const char*, uint64_t)>(133);
+    CR_CHECK(fn_133 != nullptr);
+    CR_CHECK(fn_133(kPath, 0xDEADBEEFCAFEBA01ULL) == &g_archive_flag_objects[0]);
+    CR_CHECK_EQ(g_archive_133.calls, 1);
+    CR_CHECK(g_archive_133.path == kPath);
+    CR_CHECK_EQ(g_archive_133.flag8, static_cast<uint8_t>(1));
+    CR_CHECK(fn_133(kPath, 0xDEADBEEFCAFEBA00ULL) == &g_archive_flag_objects[0]);
+    CR_CHECK_EQ(g_archive_133.flag8, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_archive_133.calls, 2);
+
+    auto fn_134 = exports.find_by_ordinal<void*(const char*, uint64_t)>(134);
+    CR_CHECK(fn_134 != nullptr);
+    CR_CHECK(fn_134(kPath, 0xDEADBEEFCAFEBA01ULL) == &g_archive_flag_objects[1]);
+    CR_CHECK_EQ(g_archive_134.calls, 1);
+    CR_CHECK(g_archive_134.path == kPath);
+    CR_CHECK_EQ(g_archive_134.flag8, static_cast<uint8_t>(1));
+    CR_CHECK(fn_134(kPath, 0xDEADBEEFCAFEBA00ULL) == &g_archive_flag_objects[1]);
+    CR_CHECK_EQ(g_archive_134.flag8, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_archive_134.calls, 2);
+
     CR_CHECK(g_log_levels.empty());
 }
 
@@ -3656,6 +3926,276 @@ static void test_1135_forwards_all_arguments() {
     CR_CHECK(g_tex_array_released.empty());
 }
 
+/* ── Startup stages: every stage logs, then forwards each argument at its width and returns the original's result ── */
+
+constexpr int kStageCount = 20;
+
+struct StageSeen {
+    int calls = 0;
+    size_t arg_count = 0;
+    std::array<int64_t, 3> args = {};
+    int logged_before_call = 0;
+    int64_t ret = 0;
+};
+StageSeen g_stage_seen[kStageCount];
+
+template <class T>
+static int64_t widen_arg(T v) {
+    if constexpr (std::is_pointer_v<T>) return static_cast<int64_t>(reinterpret_cast<uintptr_t>(v));
+    else return static_cast<int64_t>(v);
+}
+
+template <class R>
+static R narrow_ret(int64_t v) {
+    if constexpr (std::is_pointer_v<R>) return reinterpret_cast<R>(static_cast<uintptr_t>(v));
+    else return static_cast<R>(v);
+}
+
+/* The fake game original of stage I: records each argument as the signed value its declared width holds. */
+template <int I, class R, class... A>
+struct StageFake {
+    static R call(A... a) {
+        StageSeen& seen = g_stage_seen[I];
+        seen.calls++;
+        seen.arg_count = sizeof...(A);
+        seen.logged_before_call = g_init_stage_calls;
+        if constexpr (sizeof...(A) > 0) {
+            size_t k = 0;
+            ((seen.args[k++] = widen_arg(a)), ...);
+        }
+        return narrow_ret<R>(seen.ret);
+    }
+};
+
+/* The caller side: wire types stand for the register contents the game leaves, so a 32-bit parameter is a full 64-bit register here. */
+template <class R, class... W, size_t... K>
+static int64_t invoke_stage_impl(void* fn, const std::array<uint64_t, 3>& in, std::index_sequence<K...>) {
+    auto f = reinterpret_cast<R (*)(W...)>(fn);
+    if constexpr (sizeof...(W) == 0) {
+        (void)in;
+        return widen_arg(f());
+    } else {
+        auto conv = [](auto w, uint64_t raw) {
+            using T = decltype(w);
+            if constexpr (std::is_pointer_v<T>) return reinterpret_cast<T>(static_cast<uintptr_t>(raw));
+            else return static_cast<T>(raw);
+        };
+        return widen_arg(f(conv(W{}, in[K])...));
+    }
+}
+
+template <class R, class... W>
+static int64_t invoke_stage(void* fn, const std::array<uint64_t, 3>& in) {
+    return invoke_stage_impl<R, W...>(fn, in, std::index_sequence_for<W...>{});
+}
+
+struct StageCase {
+    int ordinal;
+    const char* label;
+    const char* binding;
+    void (*fake)(void);
+    int64_t (*invoke)(void*, const std::array<uint64_t, 3>&);
+    /* Per argument: true for a 32-bit integer, false for a pointer. */
+    std::array<bool, 3> is_int;
+    size_t arg_count;
+    /* How the return is read: 'p' pointer, 'b' bool (al), 'i' int32 (eax), 'q' a full register nobody reads. */
+    char ret_kind;
+};
+
+#define STAGE_FAKE(I, R, ...) reinterpret_cast<void (*)(void)>(&StageFake<I, R, ##__VA_ARGS__>::call)
+
+static const StageCase kStageCases[kStageCount] = {
+    {106, "UIExtensions", "game.fn.stage_ui_extensions", STAGE_FAKE(0, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {144, "ConsoleAndPlugins", "game.fn.stage_console_and_plugins", STAGE_FAKE(1, intptr_t, int32_t, void*),
+     &invoke_stage<intptr_t, uint64_t, void*>, {true, false, false}, 2, 'q'},
+    {145, "MountArchives", "game.fn.stage_mount_archives", STAGE_FAKE(2, bool, void*), &invoke_stage<bool, void*>,
+     {false, false, false}, 1, 'b'},
+    {146, "CommonDataOverlay", "game.fn.stage_common_data_overlay", STAGE_FAKE(3, bool, void*),
+     &invoke_stage<bool, void*>, {false, false, false}, 1, 'b'},
+    {147, "FrontendLaunchTask", "game.fn.stage_frontend_launch_task", STAGE_FAKE(4, void*, void*, int32_t, void*),
+     &invoke_stage<void*, void*, uint64_t, void*>, {false, true, false}, 3, 'p'},
+    {148, "PlatformServices", "game.fn.stage_platform_services", STAGE_FAKE(5, intptr_t, int32_t, void*),
+     &invoke_stage<intptr_t, uint64_t, void*>, {true, false, false}, 2, 'q'},
+    {149, "NetworkInit", "game.fn.network_init", STAGE_FAKE(6, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {150, "TaskManager", "game.fn.stage_task_manager", STAGE_FAKE(7, intptr_t, void*, void*),
+     &invoke_stage<intptr_t, void*, void*>, {}, 2, 'q'},
+    {151, "JobSystem", "game.fn.stage_job_system", STAGE_FAKE(8, intptr_t, void*), &invoke_stage<intptr_t, void*>, {}, 1, 'q'},
+    {152, "HuffmanTables", "game.fn.stage_huffman_tables", STAGE_FAKE(9, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {153, "LanguageSettings", "game.fn.stage_language_settings", STAGE_FAKE(10, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {154, "StartupAction", "game.fn.stage_startup_action", STAGE_FAKE(11, intptr_t, void*, void*),
+     &invoke_stage<intptr_t, void*, void*>, {}, 2, 'q'},
+    {155, "InputEvents", "game.fn.stage_input_events", STAGE_FAKE(12, intptr_t, void*, int32_t, int32_t),
+     &invoke_stage<intptr_t, void*, uint64_t, uint64_t>, {false, true, true}, 3, 'q'},
+    {156, "UISystem", "game.fn.stage_ui_system", STAGE_FAKE(13, bool), &invoke_stage<bool>, {}, 0, 'b'},
+    {157, "SoundTables", "game.fn.stage_sound_tables", STAGE_FAKE(14, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {158, "UIPanels", "game.fn.stage_ui_panels", STAGE_FAKE(15, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {162, "StringTables", "game.fn.stage_string_tables", STAGE_FAKE(16, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {163, "GraphicsContext", "game.fn.stage_graphics_context", STAGE_FAKE(17, int32_t, void*, void*),
+     &invoke_stage<int32_t, void*, void*>, {}, 2, 'i'},
+    {164, "RenderContext", "game.fn.stage_render_context", STAGE_FAKE(18, intptr_t, void*), &invoke_stage<intptr_t, void*>, {}, 1, 'q'},
+    {204, "Shutdown", "game.fn.stage_shutdown", STAGE_FAKE(19, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+};
+
+#undef STAGE_FAKE
+
+/* Garbage in the upper half of a 32-bit register, and a full 64-bit pointer pattern. */
+static std::array<uint64_t, 3> stage_wire_args(const StageCase& c, int salt) {
+    std::array<uint64_t, 3> in = {};
+    for (size_t k = 0; k < 3; ++k) {
+        if (c.is_int[k]) in[k] = 0xDEADBEEF00000000ULL | static_cast<uint32_t>(-7 - salt - static_cast<int>(k));
+        else in[k] = 0x00007F0123456780ULL + static_cast<uint64_t>(salt) * 0x100 + k * 8;
+    }
+    return in;
+}
+
+static int64_t stage_expected_arg(const StageCase& c, const std::array<uint64_t, 3>& in, size_t k) {
+    if (c.is_int[k]) return static_cast<int32_t>(static_cast<uint32_t>(in[k]));
+    return static_cast<int64_t>(in[k]);
+}
+
+static int64_t stage_return_value(const StageCase& c, bool alt) {
+    switch (c.ret_kind) {
+    case 'p': return alt ? 0 : 0x00007F00DEAD0010LL;
+    case 'b': return alt ? 0 : 1;
+    case 'i': return alt ? -3 : -123456;
+    default: return alt ? 0x7FEDCBA987654321LL : 0x1122334455667788LL;
+    }
+}
+
+static void reset_stage_seen() {
+    for (auto& s : g_stage_seen) s = StageSeen{};
+}
+
+static ol::cr::Bindings make_stage_bindings() {
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    for (const StageCase& c : kStageCases) b.set_fn(c.binding, c.fake);
+    return b;
+}
+
+static void test_stage_forwards() {
+    std::fprintf(stderr, "Stages: arguments at their exact widths, results unchanged, logged before the call\n");
+    reset_state();
+    reset_stage_seen();
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_stage_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    for (size_t i = 0; i < kStageCount; ++i) {
+        const StageCase& c = kStageCases[i];
+        void* fn = exports.find_by_ordinal<void>(static_cast<uint32_t>(c.ordinal));
+        CR_CHECK(fn != nullptr);
+        if (!fn) continue;
+
+        for (int round = 0; round < 2; ++round) {
+            const bool alt = round == 1;
+            const auto in = stage_wire_args(c, static_cast<int>(i) + round);
+            g_stage_seen[i].ret = stage_return_value(c, alt);
+            g_init_stage_calls = 0;
+            g_last_init_stage.clear();
+            const int64_t got = c.invoke(fn, in);
+
+            const StageSeen& seen = g_stage_seen[i];
+            CR_CHECK_EQ(seen.calls, round + 1);
+            CR_CHECK_EQ(seen.arg_count, c.arg_count);
+            for (size_t k = 0; k < c.arg_count; ++k) CR_CHECK_EQ(seen.args[k], stage_expected_arg(c, in, k));
+            CR_CHECK_EQ(g_init_stage_calls, 1);
+            CR_CHECK_EQ(seen.logged_before_call, 1);
+            CR_CHECK_EQ(g_last_init_stage, std::string(c.label));
+
+            /* The return is read at the width the game reads it: a pointer (rax), a bool (al) or an int32 (eax). */
+            if (c.ret_kind == 'b') CR_CHECK_EQ(got != 0, seen.ret != 0);
+            else if (c.ret_kind == 'i') CR_CHECK_EQ(got, static_cast<int64_t>(static_cast<int32_t>(seen.ret)));
+            else CR_CHECK_EQ(got, seen.ret);
+        }
+    }
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_stage_unbound() {
+    std::fprintf(stderr, "Stages: an unbound original logs ERROR, still logs the stage, returns zero\n");
+    reset_state();
+    reset_stage_seen();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    for (size_t i = 0; i < kStageCount; ++i) {
+        const StageCase& c = kStageCases[i];
+        void* fn = exports.find_by_ordinal<void>(static_cast<uint32_t>(c.ordinal));
+        CR_CHECK(fn != nullptr);
+        if (!fn) continue;
+        g_log_levels.clear();
+        g_log_text.clear();
+        g_init_stage_calls = 0;
+        const int64_t got = c.invoke(fn, stage_wire_args(c, 0));
+        CR_CHECK(c.ret_kind == 'b' ? (got & 0xFF) == 0 : (c.ret_kind == 'i' ? static_cast<int32_t>(got) == 0 : got == 0));
+        CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+        CR_CHECK(g_log_text.find(std::string(c.label) + ": " + c.binding + " is unbound") != std::string::npos);
+        CR_CHECK_EQ(g_init_stage_calls, 1);
+        CR_CHECK_EQ(g_stage_seen[i].calls, 0);
+    }
+}
+
+/* A host that pre-registers its own stage export, or replaces the export after registration, wins; the wrapper never also runs. */
+static int g_override_calls = 0;
+static int g_override_log_at_call = 0;
+static intptr_t host_stage_override(int32_t, void*) {
+    g_override_calls++;
+    g_override_log_at_call = g_init_stage_calls;
+    return 77;
+}
+
+static void test_stage_override_precedence() {
+    std::fprintf(stderr, "Stages: a host export for the same ordinal wins over the public wrapper\n");
+    reset_state();
+    reset_stage_seen();
+    g_override_calls = 0;
+    ol::cr::Bindings bind = make_stage_bindings();
+
+    /* Registered first: the public registration for ordinal 144 is refused and the host's export stays. */
+    ol::cr::ExportTable pre;
+    CR_CHECK(pre.register_export(144, "HostConsoleAndPlugins", reinterpret_cast<void(*)(void)>(&host_stage_override)));
+    ol_cr_register_noname(pre.get(), bind.get());
+    ol::cr::ExportTable plain;
+    ol_cr_register_noname(plain.get(), bind.get());
+    CR_CHECK_EQ(pre.count(), plain.count());
+    auto* pre_144 = pre.find_by_ordinal<intptr_t(int32_t, void*)>(144);
+    CR_CHECK(pre_144 == &host_stage_override);
+    g_init_stage_calls = 0;
+    CR_CHECK_EQ(pre_144(1, nullptr), static_cast<intptr_t>(77));
+    CR_CHECK_EQ(g_override_calls, 1);
+    CR_CHECK_EQ(g_stage_seen[1].calls, 0);
+    CR_CHECK_EQ(g_init_stage_calls, 0);
+    /* The neighbouring stages keep their public wrappers. */
+    CR_CHECK(pre.find_by_ordinal<void>(148) != nullptr);
+    CR_CHECK(pre.find_by_ordinal<void>(148) != reinterpret_cast<void*>(&host_stage_override));
+
+    /* Replaced after registration, as a host's slot table does: the dispatch reaches the host function, never the wrapper. */
+    ol::cr::ExportTable post;
+    ol_cr_register_noname(post.get(), bind.get());
+    std::array<void (*)(void), 2> slots = {
+        reinterpret_cast<void (*)(void)>(post.find_by_ordinal<void>(144)),
+        reinterpret_cast<void (*)(void)>(post.find_by_ordinal<void>(148)),
+    };
+    slots[0] = reinterpret_cast<void (*)(void)>(&host_stage_override);
+    g_override_calls = 0;
+    g_init_stage_calls = 0;
+    reset_stage_seen();
+    CR_CHECK_EQ(reinterpret_cast<intptr_t (*)(int32_t, void*)>(slots[0])(5, nullptr), static_cast<intptr_t>(77));
+    CR_CHECK_EQ(g_override_calls, 1);
+    CR_CHECK_EQ(g_stage_seen[1].calls, 0);
+    CR_CHECK_EQ(g_init_stage_calls, 0);
+    /* The slot the host left alone still runs the public wrapper. */
+    g_stage_seen[5].ret = 9;
+    CR_CHECK_EQ(reinterpret_cast<intptr_t (*)(int32_t, void*)>(slots[1])(5, nullptr), static_cast<intptr_t>(9));
+    CR_CHECK_EQ(g_stage_seen[5].calls, 1);
+    CR_CHECK_EQ(g_init_stage_calls, 1);
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -3670,6 +4210,135 @@ static void test_export_count() {
 }
 
 } /* anonymous namespace */
+
+/* ── Ordinal 1106: set and unique item rows ──────────────────────────── */
+
+#if defined(_MSC_VER)
+extern "C" const void* ol_cr_noname_1106_call_with_rdi(void* entry, uint32_t data_ctx, uint32_t id, void* item);
+#endif
+
+namespace item_rows {
+
+constexpr size_t kSetRowSize = 0x30;
+constexpr size_t kUniqueRowSize = 0x24;
+constexpr intptr_t kQualitySet = 5;
+constexpr intptr_t kQualityUnique = 7;
+
+struct FakeItem {
+    void* data;
+};
+
+struct World {
+    std::vector<uint8_t> tables = std::vector<uint8_t>(0x40);
+    std::vector<uint8_t> set_rows = std::vector<uint8_t>(4 * kSetRowSize);
+    std::vector<uint8_t> unique_rows = std::vector<uint8_t>(3 * kUniqueRowSize);
+    int32_t quality_data[2] = {0, 0};
+    FakeItem item{quality_data};
+    int last_ctx = -1;
+};
+
+World* g_world = nullptr;
+
+static void* fake_get_data_tables(uint8_t ctx) {
+    g_world->last_ctx = ctx;
+    return g_world->tables.data();
+}
+
+static void* fake_item_get_data(void* item) {
+    return static_cast<FakeItem*>(item)->data;
+}
+
+static void setup(World& w) {
+    const uint64_t set_count = 4, unique_count = 3;
+    void* set_base = w.set_rows.data();
+    void* unique_base = w.unique_rows.data();
+    std::memcpy(w.tables.data() + 0x08, &set_base, sizeof(set_base));
+    std::memcpy(w.tables.data() + 0x10, &set_count, sizeof(set_count));
+    std::memcpy(w.tables.data() + 0x18, &unique_base, sizeof(unique_base));
+    std::memcpy(w.tables.data() + 0x20, &unique_count, sizeof(unique_count));
+    g_world = &w;
+}
+
+static ol::cr::Bindings make_bindings(bool with_tables) {
+    ol::cr::Bindings b = ::make_bindings();
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    b.set_const("game.const.item_quality_set", kQualitySet);
+    b.set_const("game.const.item_quality_unique", kQualityUnique);
+    if (!with_tables) return b;
+    b.set_const("game.const.setitems_row_size", static_cast<intptr_t>(kSetRowSize));
+    b.set_const("game.const.uniqueitems_row_size", static_cast<intptr_t>(kUniqueRowSize));
+    b.set_field("game.field.item_data.quality", 0);
+    b.set_field("game.field.data_tables.setitems_rows", 0x08);
+    b.set_field("game.field.data_tables.setitems_count", 0x10);
+    b.set_field("game.field.data_tables.uniqueitems_rows", 0x18);
+    b.set_field("game.field.data_tables.uniqueitems_count", 0x20);
+    b.set_fn("game.fn.get_data_tables", reinterpret_cast<void(*)(void)>(&fake_get_data_tables));
+    b.set_fn("game.fn.item_get_data", reinterpret_cast<void(*)(void)>(&fake_item_get_data));
+    return b;
+}
+
+/* On the Windows target the item reaches the entry only through rdi, as at the game's call site. */
+static const void* call(ol::cr::ExportTable& exports, uint32_t ctx, uint32_t id, void* item) {
+#if defined(_MSC_VER)
+    auto* entry = exports.find_by_ordinal<void(void)>(1106);
+    CR_CHECK(entry != nullptr);
+    return ol_cr_noname_1106_call_with_rdi(reinterpret_cast<void*>(entry), ctx, id, item);
+#else
+    auto* fn = exports.find_by_ordinal<const void*(uint32_t, uint32_t, void*)>(1106);
+    CR_CHECK(fn != nullptr);
+    return fn(ctx, id, item);
+#endif
+}
+
+} /* namespace item_rows */
+
+static void test_1106_item_rows() {
+    std::fprintf(stderr, "1106: set and unique item rows\n");
+    reset_state();
+    reset_factory_state();
+    item_rows::World w;
+    item_rows::setup(w);
+    ol::cr::Bindings bind = item_rows::make_bindings(true);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(exports.find_by_name<void(void)>("ItemQualityRecord") ==
+             exports.find_by_ordinal<void(void)>(1106));
+
+    w.quality_data[0] = static_cast<int32_t>(item_rows::kQualitySet);
+    CR_CHECK(item_rows::call(exports, 3, 2, &w.item) == w.set_rows.data() + 2 * item_rows::kSetRowSize);
+    CR_CHECK_EQ(w.last_ctx, 3);
+    CR_CHECK(item_rows::call(exports, 0, 0, &w.item) == w.set_rows.data());
+    CR_CHECK(item_rows::call(exports, 0, 3, &w.item) == w.set_rows.data() + 3 * item_rows::kSetRowSize);
+    CR_CHECK(item_rows::call(exports, 0, 4, &w.item) == nullptr);
+
+    w.quality_data[0] = static_cast<int32_t>(item_rows::kQualityUnique);
+    CR_CHECK(item_rows::call(exports, 1, 2, &w.item) == w.unique_rows.data() + 2 * item_rows::kUniqueRowSize);
+    CR_CHECK_EQ(w.last_ctx, 1);
+    CR_CHECK(item_rows::call(exports, 0, 3, &w.item) == nullptr);
+
+    /* Ids at or above 0x10000, a missing item and any other quality have no row. */
+    CR_CHECK(item_rows::call(exports, 0, 0x10000, &w.item) == nullptr);
+    CR_CHECK(item_rows::call(exports, 0, 1, nullptr) == nullptr);
+    w.quality_data[0] = 2;
+    CR_CHECK(item_rows::call(exports, 0, 1, &w.item) == nullptr);
+    CR_CHECK(g_log_text.empty());
+    item_rows::g_world = nullptr;
+}
+
+static void test_1106_item_rows_unbound() {
+    std::fprintf(stderr, "1106: unbound bindings\n");
+    reset_state();
+    reset_factory_state();
+    item_rows::World w;
+    item_rows::setup(w);
+    w.quality_data[0] = static_cast<int32_t>(item_rows::kQualitySet);
+    ol::cr::Bindings bind = item_rows::make_bindings(false);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(item_rows::call(exports, 0, 1, &w.item) == nullptr);
+    CR_CHECK(g_log_text.find("ItemQualityRecord: game.field.item_data.quality is unbound") != std::string::npos);
+    item_rows::g_world = nullptr;
+}
 
 /* ── 191: client-to-server packet hand-off ───────────────────────────── */
 
@@ -3952,6 +4621,9 @@ static void test_221_plane_box_and_centre() {
 
 int main() {
     test_export_count();
+    test_stage_forwards();
+    test_stage_unbound();
+    test_stage_override_precedence();
     test_V15_01();
     test_118_forwards_float();
     test_V15_02();
@@ -3961,6 +4633,7 @@ int main() {
     test_V15_06();
     test_V15_07();
     test_V15_08();
+    test_V15_08b();
     test_V15_09();
     test_V15_12();
     test_V15_13();
@@ -3976,6 +4649,7 @@ int main() {
     test_V15_five_args();
     test_V15_inbound_result();
     test_V15_Z01();
+    test_abi_133_134();
     test_V15_Z02();
     test_V15_Z03();
     test_V15_Z04();
@@ -4023,6 +4697,8 @@ int main() {
     test_Q6_inventory_grid_unbound();
 
     test_1135_forwards_all_arguments();
+    test_1106_item_rows();
+    test_1106_item_rows_unbound();
     test_191_forwards_and_returns();
     test_191_plugin_channel_guard();
     test_191_unbound();
