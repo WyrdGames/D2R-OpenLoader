@@ -233,11 +233,21 @@ class RunParityTests(unittest.TestCase):
         self.assertEqual(code, 77)
         self.assertIn("missing-sig.json", out)
 
-    def test_out_inside_repo_is_refused(self):
+    def test_out_inside_a_work_tree_is_refused(self):
         cfg = self.make_config()
-        code, _, err = run_cli("report", "--config", str(cfg), "--out", str(run_parity.REPO / "build" / "parity-out"))
+        (self.root / "tree" / ".git").mkdir(parents=True)
+        code, _, err = run_cli("report", "--config", str(cfg), "--out", str(self.root / "tree" / "build" / "out"))
         self.assertEqual(code, 2)
-        self.assertIn("inside the repository", err)
+        self.assertIn("inside the git work tree", err)
+        self.assertFalse((self.root / "tree" / "build").exists())
+
+    def test_core_label_that_is_a_path_is_input_error(self):
+        core = {"stage": str(self.root), "driver": "handoff", "core": "core.dll", "mode": "core-only"}
+        for label in ("../up", str(self.root / "abs")):
+            cfg = self.make_config(reference=label, cores={label: core})
+            code, _, err = run_cli("report", "--config", str(cfg), "--out", str(self.root / "out"))
+            self.assertEqual(code, 2)
+            self.assertIn("cannot name an output", err)
 
     def test_bad_config_is_input_error(self):
         cfg = self.make_config(reference="other")

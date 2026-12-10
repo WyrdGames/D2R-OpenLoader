@@ -6,7 +6,7 @@ RUN_DIR is a recorder run: <run>/replay/results.jsonl (tests/oracle/README.md "R
 (trace format, "Recorder note"). Each replayed call becomes one calls.jsonl row whose reference is the recording,
 labelled recorded_label(<reference label>), and whose only verdict is ours; phase, tid and seq are kept on the row. Ordinals the recorder
 capped get a reason, and never-called exports and capped ordinals go to a <out>.meta.json beside the rows.
-Exit: 0 written, 2 input error, 77 results.jsonl absent.
+Exit: 0 written, 2 input or output error, 77 results.jsonl absent.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from collections import Counter
 from pathlib import Path
 
 import parity_schema as ps
+import private_out
 
 RECORDED_SUFFIX = " (recorded)"
 RESULTS = Path("replay") / "results.jsonl"
@@ -132,10 +133,9 @@ def convert(run: Path, ref: str, coverage: dict[int, dict] | None = None,
 
 def write(rows: list[dict], meta: dict, out: Path) -> Path:
     """Writes the rows to out and meta to <out stem>.meta.json; returns the meta path."""
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows), encoding="utf-8")
+    private_out.write_jsonl(out, rows)
     meta_path = out.with_name(out.stem + ".meta.json")
-    meta_path.write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+    private_out.write_json(meta_path, meta)
     return meta_path
 
 
@@ -158,7 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     except (ImportError_, InputError, OSError) as exc:
         print(f"l20_replay: error: {exc}", file=sys.stderr)
         return 2
-    write(rows, meta, args.out)
+    try:
+        write(rows, meta, args.out)
+    except (private_out.OutputRefused, OSError) as exc:
+        print(f"l20_replay: error: {exc}", file=sys.stderr)
+        return 2
     print(f"l20_replay: {meta['calls']} calls over {meta['ordinals']} ordinals -> {args.out}")
     return 0
 

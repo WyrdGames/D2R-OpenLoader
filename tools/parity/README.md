@@ -25,6 +25,6 @@ The tool writes `surface.json` and `surface.md` into `--out-dir`.
 - **Counts.** The tool counts each class per area and per group.
 - **Core comparisons.** Each pair of cores is compared on ordinals, names, forwarders, imports and sections.
 
-Real inputs are private, so `--out-dir` must lie outside this repository. The tests use synthetic images only. The private check runs only when `OL_PARITY_CORES` and `OL_PARITY_OURS` are set, and is skipped otherwise.
+Real inputs are private, so `--out-dir` must lie outside any git work tree, after following symlinks. The tests use synthetic images only. The private check runs only when `OL_PARITY_CORES` and `OL_PARITY_OURS` are set and every file they and the optional variables name exists, and is skipped otherwise.
 
-Exit status: `0` when the report is written; `2` for unusable input or an output directory inside the repository.
+Exit status: `0` when the report is written; `2` for unusable input or an output path inside a git work tree.

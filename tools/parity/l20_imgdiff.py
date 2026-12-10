@@ -11,7 +11,7 @@ binding, not a takeover) are excluded and counted in summary.excluded, and conti
 summary.tables. With --ours-patchsites the entries are
 joined with our tier 2 sites, so ref_only lists the game functions the recorded core takes over that ours doesn't.
 --image (the game executable) adds .pdata function starts, sections and the IAT; without it the diff's own flags
-decide. Exit: 0 written, 2 input error, 77 diff absent.
+decide. Exit: 0 written, 2 input or output error, 77 diff absent.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 import parity_schema as ps
+import private_out
 
 DIFF_NAME = "image-at-init.diff.json"
 PHASE = "initialize"
@@ -347,8 +348,11 @@ def main(argv: list[str] | None = None) -> int:
     except (DiffError, OSError, json.JSONDecodeError) as exc:
         print(f"l20_imgdiff: error: {exc}", file=sys.stderr)
         return 2
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+    try:
+        private_out.write_json(args.out, out)
+    except (private_out.OutputRefused, OSError) as exc:
+        print(f"l20_imgdiff: error: {exc}", file=sys.stderr)
+        return 2
     print(f"l20_imgdiff: {len(out['sites'])} sites -> {args.out}")
     for line in summary_lines(out["summary"]):
         print(f"l20_imgdiff: {line}")

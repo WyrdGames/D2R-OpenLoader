@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 import compare as cmp
@@ -43,7 +45,7 @@ if "--serve" not in args:
                    "phases": [{"phase": p, "status": "ok", "ms": 0} for p in mine.get("phases", ["load"])],
                    "volatile_pages": mine.get("volatile", []), "exit": 0,
                    **({"partial": True} if mine.get("partial") else {})}, open(os.path.join(out, "worker.json"), "w"))
-    sys.exit(0)
+    sys.exit(mine.get("exit", 0))
 print(json.dumps({"k": "ready", "label": label, "mode": mode, "phases": {"load": "ok"}}), flush=True)
 for line in sys.stdin:
     case = json.loads(line)
@@ -386,6 +388,19 @@ class DiffcallTests(WorkerFixture):
         self.assertNotIn("--image", rr)
         self.assertNotIn("--serve", rr)
 
+    def test_windows_path(self):
+        self.assertEqual(diffcall.windows_path(PureWindowsPath("C:/work/img.pe")), "C:\\work\\img.pe")
+        self.assertEqual(diffcall.windows_path(PureWindowsPath("//host/share/img.pe")), "\\\\host\\share\\img.pe")
+        self.assertEqual(diffcall.windows_path(PurePosixPath("/work/img.pe")), "Z:\\work\\img.pe")
+
+    def test_each_run_gets_new_worker_directories(self):
+        cfg = self.config({})
+        first, second = (diffcall.run_tier2(cfg, self.out) for _ in range(2))
+        self.assertNotEqual(first.dirs["ref"], second.dirs["ref"])
+        for _ in range(2):
+            diffcall.run([case("a", 1)], cfg, self.out, jobs=1)
+        self.assertEqual(len(list((self.out / "workers-t3").iterdir())), 2)
+
     def test_batches_put_preludes_first(self):
         got = diffcall.batches([case("a", 1), case("b", 2, batch="x/s"), case("p", 3, prelude=True)])
         self.assertEqual({k: [c["case"] for c in v] for k, v in got.items()},
@@ -395,9 +410,10 @@ class DiffcallTests(WorkerFixture):
 
     def test_tier2(self):
         cfg = self.config({"labels": {"ref": {"volatile": ["0x5000"]}}})
-        dirs = diffcall.run_tier2(cfg, self.out)
-        self.assertEqual(list(dirs), ["ref", "ours"])
-        self.assertTrue((self.out / "workers" / "ref" / "worker.json").is_file())
+        run = diffcall.run_tier2(cfg, self.out)
+        self.assertEqual(list(run.dirs), ["ref", "ours"])
+        self.assertEqual(run.exits, {"ref": 0, "ours": 0})
+        self.assertTrue((run.dirs["ref"] / "worker.json").is_file())
         self.assertFalse(any("--serve" in r["argv"] for r in self.log_lines()))
         cfg = self.config({"labels": {"ours": {"no_worker_json": True}}})
         with self.assertRaisesRegex(RuntimeError, "ours wrote no worker.json"):
@@ -457,10 +473,10 @@ class DiffcallTests(WorkerFixture):
     def test_volatile_pages_from_tier2_are_excluded(self):
         w = [iw(0x5010, b"\x01")]
         cfg = self.config({"labels": {"ref": {"volatile": ["0x5000"], "ords": {"1": {"writes": w}}}}})
-        diffcall.run_tier2(cfg, self.out)
+        (self.out / "patchsites.json").write_text(json.dumps({"volatile_pages": {"ref": ["0x5000"], "ours": []}}))
         calls = self.calls(diffcall.run([case("a", 1)], cfg, self.out, jobs=1))
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "match")
-        (self.out / "workers" / "ref" / "worker.json").unlink()
+        (self.out / "patchsites.json").unlink()
         calls = self.calls(diffcall.run([case("a", 1)], cfg, self.out, jobs=1))
         self.assertEqual(calls["a"]["verdicts"]["ours"]["status"], "differ")
 
@@ -497,16 +513,19 @@ class DiffcallTests(WorkerFixture):
 class RunParityExitTests(WorkerFixture):
     """run_parity maps tier 2 failures to exit codes instead of tracebacks."""
 
-    def run_cfg(self, spec: dict, command: str = "tier2") -> int:
+    def run_cfg(self, spec: dict, command: str = "tier2", *extra: str, edit=None) -> int:
         cfg = self.config(spec)
         for name in ("sigtable", "coverage"):
             path = self.root / name
             path.write_text("{\"ordinals\": {}}" if name == "sigtable" else "")
             cfg[name] = str(path)
+        if edit:
+            edit(cfg)
         cfg_path = self.root / "cfg.json"
         cfg_path.write_text(json.dumps(cfg))
-        with mock.patch("sys.stderr"):
-            return run_parity.main([command, "--config", str(cfg_path), "--out", str(self.out)])
+        self.stdout = io.StringIO()
+        with mock.patch("sys.stderr"), contextlib.redirect_stdout(self.stdout):
+            return run_parity.main([command, "--config", str(cfg_path), "--out", str(self.out), *extra])
 
     def test_partial_reference_fails_the_gate(self):
         ok = ["load", "map", "prepare", "initialize"]
@@ -515,6 +534,57 @@ class RunParityExitTests(WorkerFixture):
                              run_parity.EXIT_GATE)
         self.assertEqual(self.run_cfg({"labels": {"ref": {"phases": ["load", "map"]}}}), run_parity.EXIT_GATE)
         self.assertEqual(self.run_cfg({"labels": {"ref": {"no_worker_json": True}}}), run_parity.EXIT_GATE)
+
+    def test_an_earlier_runs_worker_json_does_not_pass_the_gate(self):
+        import patchdiff
+        ok = {"phases": ["load", "map", "prepare", "initialize"]}
+        sites = {"v": 1, "image": {"sha256": "ab" * 32}, "labels": ["ref"], "na": {}, "volatile_pages": {},
+                 "sites": [], "summary": {"by_verdict": {}, "by_kind": {}, "by_section": {}}}
+        with mock.patch.object(patchdiff, "classify", return_value=sites), \
+                mock.patch.object(patchdiff, "render_markdown", return_value=""):
+            self.assertEqual(self.run_cfg({"labels": {"ref": ok}}), run_parity.EXIT_OK)
+            self.assertTrue((self.out / "patchsites.json").is_file())
+            self.assertEqual(self.run_cfg({"labels": {"ref": {"no_worker_json": True}}}), run_parity.EXIT_GATE)
+        self.assertFalse((self.out / "patchsites.json").exists())
+
+    def test_reference_worker_must_exit_0(self):
+        spec = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"], "exit": 65}}}
+        self.assertEqual(self.run_cfg(spec), run_parity.EXIT_GATE)
+
+    def test_trace_wave_without_traces_is_a_skip(self):
+        (self.root / "empty-traces").mkdir()
+        for traces in (None, "absent-traces", "empty-traces"):
+            edit = lambda cfg: cfg.update(traces=str(self.root / traces)) if traces else None
+            for command in ("tier3", "all"):
+                self.assertEqual(self.run_cfg({}, command, "--wave", "W3", edit=edit), run_parity.EXIT_SKIP)
+                self.assertEqual(len(self.stdout.getvalue().splitlines()), 1)
+        self.assertFalse((self.out / "calls.jsonl").exists())
+        self.assertEqual(self.log.exists(), False)
+
+    def test_absent_allow_list_is_a_skip(self):
+        self.allow.unlink()
+        for command in ("tier2", "tier3", "report", "all"):
+            self.assertEqual(self.run_cfg({}, command), run_parity.EXIT_SKIP)
+            self.assertIn("cores.rr.allow", self.stdout.getvalue())
+
+    def test_core_only_config_has_no_tier2(self):
+        def core_only(cfg):
+            cfg["cores"] = {"rr": cfg["cores"]["rr"]}
+            cfg["reference"] = "rr"
+            del cfg["image"], cfg["game_dir"]
+            (self.root / "traces" / "run").mkdir(parents=True, exist_ok=True)
+            (self.root / "traces" / "run" / "trace.jsonl").write_text("")
+            cfg["traces"] = str(self.root / "traces")
+
+        self.out.joinpath("patchsites.json").write_text("from an earlier image-mode run")
+        self.assertEqual(self.run_cfg({}, "tier2", edit=core_only), run_parity.EXIT_OK)
+        self.assertIn("tier2: not applicable", self.stdout.getvalue())
+        self.assertFalse((self.out / "patchsites.json").exists())
+        with mock.patch("cases_synth.generate", return_value=[]):
+            self.assertEqual(self.run_cfg({}, "all", edit=core_only), run_parity.EXIT_OK)
+        self.assertIn("tier2: not applicable", self.stdout.getvalue())
+        self.assertIn("W3 not run", self.stdout.getvalue())
+        self.assertTrue((self.out / "parity.json").is_file())
 
     def test_tool_errors_exit_2(self):
         ok = {"phases": ["load", "map", "prepare", "initialize"]}

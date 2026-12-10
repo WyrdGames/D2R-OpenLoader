@@ -6,6 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import surface
 from pe_surface import PeError, read_surface
@@ -205,13 +206,24 @@ class PeSurfaceTests(unittest.TestCase):
         out = self.dir / "out"
         self.assertEqual(surface.main(["--core", f"ref={core}", "--ours", str(ours), "--out-dir", str(out)]), 0)
         self.assertEqual(json.loads((out / "surface.json").read_text())["cores"]["ref"]["summary"]["total"], 5)
+        (self.dir / "tree" / ".git").mkdir(parents=True)
         self.assertEqual(surface.main(["--core", f"ref={core}", "--ours", str(ours), "--out-dir",
-                                       str(surface.REPO / "tools" / "parity" / "out")]), 2)
+                                       str(self.dir / "tree" / "out")]), 2)
+        self.assertFalse((self.dir / "tree" / "out").exists())
 
 
-@unittest.skipUnless(all(os.environ.get(k) for k in ("OL_PARITY_CORES", "OL_PARITY_OURS")),
-                     "private inputs: set OL_PARITY_CORES and OL_PARITY_OURS (and optionally OL_PARITY_IMAGE)")
 class PrivateInputTests(unittest.TestCase):
+    def setUp(self):
+        env = os.environ
+        if not all(env.get(k) for k in ("OL_PARITY_CORES", "OL_PARITY_OURS")):
+            self.skipTest("private inputs: set OL_PARITY_CORES and OL_PARITY_OURS (and optionally OL_PARITY_IMAGE)")
+        named = [spec.partition("=")[2] for spec in surface._split(env["OL_PARITY_CORES"])]
+        named += surface._split(env.get("OL_PARITY_EXTRA"))
+        named += [env[k] for k in ("OL_PARITY_OURS", "OL_PARITY_IMAGE", "OL_PARITY_IMAGE_FILE") if env.get(k)]
+        absent = [p for p in named if not Path(p).is_file()]
+        if absent:
+            self.skipTest(f"private inputs are absent: {', '.join(absent)}")
+
     def test_reference_cores_resolve(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(surface.main(["--out-dir", tmp]), 0)
@@ -221,6 +233,21 @@ class PrivateInputTests(unittest.TestCase):
         if rep["image"]:
             for label, b in rep["image"]["by_core"].items():
                 self.assertEqual(b["unresolved_in_reference"], 0, label)
+
+
+class PrivateInputSkipTests(unittest.TestCase):
+    def test_absent_inputs_skip_before_asserting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "Core.dll"
+            core.write_bytes(build_pe(exports=REF_EXPORTS))
+            absent = str(Path(tmp) / "absent")
+            for env in ({"OL_PARITY_CORES": f"ref={absent}", "OL_PARITY_OURS": absent},
+                        {"OL_PARITY_CORES": f"ref={core}", "OL_PARITY_OURS": absent},
+                        {"OL_PARITY_CORES": f"ref={core}", "OL_PARITY_OURS": str(core), "OL_PARITY_IMAGE": tmp}):
+                result = unittest.TestResult()
+                with mock.patch.dict(os.environ, env, clear=True):
+                    unittest.defaultTestLoader.loadTestsFromTestCase(PrivateInputTests).run(result)
+                self.assertEqual((len(result.skipped), result.errors, result.failures), (1, [], []), env)
 
 
 if __name__ == "__main__":

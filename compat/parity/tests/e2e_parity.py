@@ -1,7 +1,7 @@
 """End-to-end parity run on the fake image and the two fake cores (lane D).
 
 Stages the worker, ol_tls_host and each fake core, builds the fake image with --make-image, writes an invented sigtable,
-coverage TSV and config into --work-dir, runs tools/parity/run_parity.py all --wave W1, and asserts every worker file,
+coverage TSV and config into a new temporary directory (kept on failure), runs tools/parity/run_parity.py all --wave W1, and asserts every worker file,
 patch site, call verdict and ordinal rollup against the behaviour coded into fake_refcore.cpp and fake_ourscore.cpp.
 Exit: 0 pass, 1 fail, 77 skip (no way to run Windows binaries here).
 """
@@ -16,6 +16,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -101,9 +102,7 @@ def read_fix_table(image: Path) -> dict[str, int]:
 
 
 def stage(args: argparse.Namespace, work: Path) -> dict:
-    if work.exists():
-        shutil.rmtree(work)
-    (work / "game").mkdir(parents=True)
+    (work / "game").mkdir()
     image = work / "fake_image.pe"
     subprocess.run([*wine_argv(args.wine), str(args.make_image), str(image)], check=True, timeout=60)
     cores = {}
@@ -151,8 +150,11 @@ def validated(path: Path, validate) -> dict:
 
 
 def check_workers(out: Path, fix: dict[str, int]) -> None:
+    runs = list((out / "workers").iterdir())
+    check(len(runs) == 1, f"expected one tier 2 run, got {[r.name for r in runs]}")
+    workers = runs[0]
     for label in (REF, OURS):
-        d = out / "workers" / label
+        d = workers / label
         worker = validated(d / "worker.json", parity_schema.validate_worker)
         phases = {p["phase"]: p for p in worker["phases"]}
         check(list(phases) == list(parity_schema.PHASES), f"{label}: phases {list(phases)}")
@@ -169,7 +171,7 @@ def check_workers(out: Path, fix: dict[str, int]) -> None:
                 check(not errs, f"{label} writes-{phase}: " + "; ".join(errs))
         check(not read_jsonl(d / "writes-host.jsonl"), f"{label}: the handoff host phase wrote to the image")
 
-    ref_prep, ours_prep = (read_jsonl(out / "workers" / l / "writes-prepare.jsonl") for l in (REF, OURS))
+    ref_prep, ours_prep = (read_jsonl(workers / l / "writes-prepare.jsonl") for l in (REF, OURS))
     check(any(r["k"] == "protect" and r["old"] == "RX" and r["new"] == "RWX" for r in ref_prep),
           "ref: no RX->RWX protect record at prepare")
     check(not any(r["k"] == "protect" for r in ours_prep), "ours: unexpected protect record at prepare")
@@ -177,8 +179,8 @@ def check_workers(out: Path, fix: dict[str, int]) -> None:
         check(any(s["off"] == hex(fix["vt_h"]) and s["space"] == "core" and s["ord"] == 13
                   for r in recs if r["k"] == "write" for s in r["slots"]),
               f"{label}: writes-prepare has no core ordinal 13 slot at vt_h")
-    check(read_jsonl(out / "workers" / REF / "writes-initialize.jsonl"), "ref: no image write at initialize")
-    check(not read_jsonl(out / "workers" / OURS / "writes-initialize.jsonl"), "ours: image write at initialize")
+    check(read_jsonl(workers / REF / "writes-initialize.jsonl"), "ref: no image write at initialize")
+    check(not read_jsonl(workers / OURS / "writes-initialize.jsonl"), "ours: image write at initialize")
 
 
 def target_ok(got: dict | None, want) -> bool:
@@ -252,14 +254,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ourscore", type=Path, required=True)
     ap.add_argument("--make-image", type=Path, required=True)
     ap.add_argument("--wine", default="", help="emulator command for Windows binaries; empty on Windows")
-    ap.add_argument("--work-dir", type=Path, required=True)
     args = ap.parse_args(argv)
     if os.name != "nt" and not wine_argv(args.wine):
         print("SKIP: no emulator for Windows binaries (--wine is empty)")
         return 77
 
     start = time.monotonic()
-    work = args.work_dir.resolve()
+    work = Path(tempfile.mkdtemp(prefix="ol-parity-e2e-")).resolve()
     try:
         cfg = stage(args, work)
         out = Path(cfg["out"])
@@ -276,8 +277,9 @@ def main(argv: list[str] | None = None) -> int:
         check_calls(out)
         check_report(out, proc.stdout)
     except (Failed, subprocess.SubprocessError, OSError) as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+        print(f"FAIL: {exc} (work dir kept: {work})", file=sys.stderr)
         return 1
+    shutil.rmtree(work, ignore_errors=True)
     print(f"PASS: e2e_parity in {time.monotonic() - start:.1f} s")
     return 0
 

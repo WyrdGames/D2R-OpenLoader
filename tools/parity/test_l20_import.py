@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import l20_imgdiff as imd
 import l20_replay as rep
@@ -313,17 +314,34 @@ class RunParityL20Test(unittest.TestCase):
             self.assertIn(run_parity.IMAGE_MODE_NA, md)
 
 
-@unittest.skipUnless(os.environ.get("OL_PARITY_L20_RUN") and Path(os.environ.get("OL_PARITY_L20_RUN", "")).is_dir(),
-                     "OL_PARITY_L20_RUN unset or missing (private recorded run)")
 class PrivateRunTest(unittest.TestCase):
-    def test_private_run_converts(self) -> None:
-        run = Path(os.environ["OL_PARITY_L20_RUN"])
-        if rep.results_path(run).is_file():
-            rows, meta = rep.convert(run, REF_LABEL)
-            self.assertEqual(meta["calls"], len(rows))
-        if (run / imd.DIFF_NAME).is_file():
-            self.assertEqual(ps.validate_patchsites(imd.convert(imd.load_diff(run / imd.DIFF_NAME), REF_LABEL,
-                                                             os.environ.get("OL_PARITY_L20_CORE", CORE))), [])
+    def private_file(self, relative: Path) -> Path:
+        raw = os.environ.get("OL_PARITY_L20_RUN")
+        if not raw:
+            self.skipTest("OL_PARITY_L20_RUN unset (private recorded run)")
+        if not (Path(raw) / relative).is_file():
+            self.skipTest(f"private input {Path(raw) / relative} is absent")
+        return Path(raw)
+
+    def test_private_replay_converts(self) -> None:
+        run = self.private_file(rep.RESULTS)
+        rows, meta = rep.convert(run, REF_LABEL)
+        self.assertEqual(meta["calls"], len(rows))
+
+    def test_private_image_diff_converts(self) -> None:
+        run = self.private_file(Path(imd.DIFF_NAME))
+        out = imd.convert(imd.load_diff(run / imd.DIFF_NAME), REF_LABEL, os.environ.get("OL_PARITY_L20_CORE", CORE))
+        self.assertEqual(ps.validate_patchsites(out), [])
+
+
+class PrivateRunSkipTests(unittest.TestCase):
+    def test_absent_inputs_skip_before_asserting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for raw in (tmp, str(Path(tmp) / "absent"), ""):
+                result = unittest.TestResult()
+                with mock.patch.dict(os.environ, {"OL_PARITY_L20_RUN": raw}):
+                    unittest.defaultTestLoader.loadTestsFromTestCase(PrivateRunTest).run(result)
+                self.assertEqual((len(result.skipped), result.errors, result.failures), (2, [], []), raw)
 
 
 class TrampolineTargetTests(unittest.TestCase):

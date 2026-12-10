@@ -243,7 +243,16 @@ PARITY headline=NN.N% (match M / mismatch X / missing Y of T tested; U untested)
  "sigtable":"…","coverage":"…","surface":"…","names":"…","deny":"…","overlays":"…","traces":"…","out":"…"}
 ```
 
-- `image` and `game_dir` are required only when a core runs in image mode.
-- `surface`, `names`, `deny`, `overlays` and `traces` are optional.
+- `image` and `game_dir` are required only when a core runs in image mode. With no image-mode core, tier 2 is not applicable.
+- `surface`, `names`, `deny`, `overlays` and `traces` are optional. `--wave W3` needs `traces` and `image.path`.
+- A label of `cores` names output directories, so it must be one plain path component.
 
-When the config or any required input is absent, `run_parity.py` exits 77.
+When the config or any required input is absent, `run_parity.py` exits 77. A core-only core's `allow` file is required when the config names one.
+
+## Output
+
+Every tool refuses to write inside a git work tree, after following symlinks.
+
+- Tier 2 workers write into `<out>/workers/<run>/<label>/`, and tier 3 workers into `<out>/workers-t3/<run>/<label>/<batch>/`. `<run>` is new for every run.
+- The reference passes the tier 2 gate only when its worker exits 0 and its `worker.json` is complete, with `prepare` and `initialize` ok.
+- Tier 2 removes the earlier `patchsites.json` before it starts, and tier 3 the earlier `calls.jsonl`. Tier 3 takes its volatile pages from `patchsites.json`.

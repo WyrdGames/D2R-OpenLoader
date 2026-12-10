@@ -92,8 +92,7 @@ if(Python3_Interpreter_FOUND)
       --refcore "$<TARGET_FILE:ol_parity_fake_refcore>"
       --ourscore "$<TARGET_FILE:ol_parity_fake_ourscore>"
       --make-image "$<TARGET_FILE:ol_parity_make_fake_image>"
-      "--wine=${CMAKE_CROSSCOMPILING_EMULATOR}"
-      --work-dir "${CMAKE_CURRENT_BINARY_DIR}/e2e")
+      "--wine=${CMAKE_CROSSCOMPILING_EMULATOR}")
   set_tests_properties(ol_parity_e2e PROPERTIES LABELS "PARITY" SKIP_RETURN_CODE 77
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()

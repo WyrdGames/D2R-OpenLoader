@@ -2,7 +2,7 @@
 
 Compares reference loader cores and the game image that imports them against our compat core's per-ordinal
 classification. No code is read or disassembled. Output for real inputs stays private: --out-dir must lie
-outside this repository.
+outside any git work tree.
 
 Paths come from flags or, when a flag is absent, from the environment:
   OL_PARITY_CORES        NAME=PATH entries joined by os.pathsep (reference cores)
@@ -16,15 +16,14 @@ Paths come from flags or, when a flag is absent, from the environment:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from collections import Counter
 from pathlib import Path
 
+import private_out
 from pe_surface import PeError, Surface, read_surface
 
-REPO = Path(__file__).resolve().parents[2]
 CLASS_NAMES = {"a": "real", "b": "forwarded", "c": "stub", "d": "unbound"}
 CLASS_ORDER = ["real", "forwarded", "stub", "unbound", "missing"]
 UNMAPPED = "unmapped"
@@ -268,14 +267,6 @@ def render_md(rep: dict) -> str:
     return "\n".join(md) + "\n"
 
 
-def _inside_repo(path: Path) -> bool:
-    try:
-        path.resolve().relative_to(REPO)
-        return True
-    except ValueError:
-        return False
-
-
 def _split(value: str | None) -> list[str]:
     return [v for v in (value or "").split(os.pathsep) if v]
 
@@ -295,10 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     if not core_specs or not args.ours or not args.out_dir:
         ap.error("need at least one --core, plus --ours and --out-dir (or the OL_PARITY_* variables)")
     out = Path(args.out_dir)
-    if _inside_repo(out):
-        print(f"refusing to write inside the repository: {out}", file=sys.stderr)
-        return 2
     try:
+        private_out.resolve(out)
         cores = {}
         for spec in core_specs:
             label, sep, path = spec.partition("=")
@@ -313,9 +302,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     rep = build(cores, image, image_file, extra, ours)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "surface.json").write_text(json.dumps(rep, indent=1) + "\n", encoding="utf-8")
-    (out / "surface.md").write_text(render_md(rep), encoding="utf-8")
+    try:
+        private_out.write_json(out / "surface.json", rep)
+        private_out.write_text(out / "surface.md", render_md(rep))
+    except (private_out.OutputRefused, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(f"wrote {out / 'surface.json'} and {out / 'surface.md'}")
     return 0
 

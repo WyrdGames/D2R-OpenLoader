@@ -3,7 +3,8 @@
 Workers are launched from the config: argv = cfg["wine"] + [<stage>/ol_parity_worker.exe, ...flags per PROTOCOL.md],
 with --import-name from cfg["image"]["import_name"] in image mode,
 env = os.environ + cfg["env"], cwd = the core's stage dir. Every worker speaks the stdin/stdout protocol in PROTOCOL.md.
-Host paths passed to a worker are written as Wine Z: drive paths.
+Host paths passed to a worker are native drive paths on Windows and Wine Z: drive paths elsewhere.
+Each tier run's workers write into a new directory, so no earlier run's files are read as the current one's.
 """
 
 from __future__ import annotations
@@ -15,10 +16,12 @@ import re
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePath
 
 import compare as cmp
 import parity_schema as ps
+import private_out
 
 WORKER_EXE = "ol_parity_worker.exe"
 TIER2_TIMEOUT_S = 600.0
@@ -31,8 +34,13 @@ class WorkerProtocolError(RuntimeError):
     """A worker wrote a line that is not valid per PROTOCOL.md."""
 
 
+def windows_path(path: PurePath) -> str:
+    """An absolute host path as a Windows worker takes it."""
+    return str(path) if path.drive else "Z:" + str(path).replace("/", "\\")
+
+
 def winpath(path: Path | str) -> str:
-    return "Z:" + str(Path(path).resolve()).replace("/", "\\")
+    return windows_path(Path(path).resolve())
 
 
 def worker_command(cfg: dict, label: str, out_dir: Path, serve: bool) -> tuple[list[str], dict[str, str], Path]:
@@ -65,20 +73,28 @@ def _labels(cfg: dict) -> list[str]:
     return [ref] + [label for label in cfg["cores"] if label != ref]
 
 
-def run_tier2(cfg: dict, out: Path) -> dict[str, Path]:
-    """Run one worker per image-mode core without --serve, in parallel, into out/workers/<label>/.
+@dataclass
+class Tier2Run:
+    """One tier 2 run: label -> worker dir for each worker that wrote worker.json, and every worker's exit."""
 
-    Returns label -> worker dir for every image-mode core whose worker.json was written, reference label first.
-    Core-only labels are not run here. A non-reference worker that writes no worker.json raises RuntimeError naming its
-    label and exit; a missing reference worker.json is left to run_parity.check_gate.
+    dirs: dict[str, Path]
+    exits: dict[str, int | str]
+
+
+def run_tier2(cfg: dict, out: Path) -> Tier2Run:
+    """Run one worker per image-mode core without --serve, in parallel, into out/workers/<new run>/<label>/.
+
+    The reference label comes first. Core-only labels are not run here. A non-reference worker that writes no
+    worker.json raises RuntimeError naming its label and exit; the reference is judged by run_parity.check_gate.
     """
     labels = [label for label in _labels(cfg) if cfg["cores"][label]["mode"] == "image"]
+    root = private_out.new_dir(out / "workers")
 
     def one(label: str) -> tuple[str, Path, int | str]:
-        wdir = out / "workers" / label
-        wdir.mkdir(parents=True, exist_ok=True)
+        wdir = private_out.make_dir(private_out.join(root, label))
         argv, env, cwd = worker_command(cfg, label, wdir, serve=False)
-        with (wdir / "stdout.log").open("wb") as so, (wdir / "stderr.log").open("wb") as se:
+        with private_out.open_file(wdir / "stdout.log", "wb") as so, \
+                private_out.open_file(wdir / "stderr.log", "wb") as se:
             try:
                 code: int | str = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=so,
                                                  stderr=se, timeout=TIER2_TIMEOUT_S).returncode
@@ -88,14 +104,14 @@ def run_tier2(cfg: dict, out: Path) -> dict[str, Path]:
 
     with ThreadPoolExecutor(max_workers=max(1, len(labels))) as pool:
         done = list(pool.map(one, labels))
-    dirs: dict[str, Path] = {}
+    result = Tier2Run({}, {})
     for label, wdir, code in done:
-        if not (wdir / "worker.json").is_file():
-            if label == cfg["reference"]:
-                continue
+        result.exits[label] = code
+        if (wdir / "worker.json").is_file():
+            result.dirs[label] = wdir
+        elif label != cfg["reference"]:
             raise RuntimeError(f"tier 2 worker {label} wrote no worker.json (exit {code})")
-        dirs[label] = wdir
-    return dirs
+    return result
 
 
 def load_allow(path: str | Path) -> set[int]:
@@ -135,7 +151,7 @@ class _Worker:
     """One --serve worker process with a reader thread feeding its stdout lines into a queue."""
 
     def __init__(self, argv: list[str], env: dict[str, str], cwd: Path, stderr_path: Path):
-        self.stderr = stderr_path.open("ab")
+        self.stderr = private_out.open_file(stderr_path, "ab")
         self.proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.stderr)
         self.lines: queue.Queue[bytes | None] = queue.Queue()
@@ -192,9 +208,9 @@ class _Worker:
 class _BatchRun:
     """Runs one batch's cases on fresh workers of one label, respawning and replaying preludes after a death."""
 
-    def __init__(self, cfg: dict, label: str, batch: str, cases: list[dict], out: Path):
+    def __init__(self, cfg: dict, label: str, batch: str, cases: list[dict], root: Path):
         self.cfg, self.label, self.cases = cfg, label, cases
-        self.wdir = out / "workers-t3" / label / _slug(batch)
+        self.wdir = private_out.join(root, label, _slug(batch))
         self.results: dict[str, dict] = {}
         self.na: dict[str, str] = {}
         self.broken: dict[str, tuple[str, str]] = {}
@@ -209,7 +225,7 @@ class _BatchRun:
         return rec
 
     def _spawn(self) -> tuple[_Worker | None, str | None]:
-        self.wdir.mkdir(parents=True, exist_ok=True)
+        private_out.make_dir(self.wdir)
         argv, env, cwd = worker_command(self.cfg, self.label, self.wdir, serve=True)
         self.spawns += 1
         w = _Worker(argv, env, cwd, self.wdir / "stderr.log")
@@ -285,15 +301,13 @@ class _BatchRun:
                 w.close()
 
 
-def _tier2_volatile(cfg: dict, out: Path) -> frozenset[int]:
-    """Merged volatile pages from tier 2's worker dirs, where present."""
-    volatile: set[int] = set()
-    for label in cfg["cores"]:
-        wdir = out / "workers" / label
-        if (wdir / "worker.json").is_file():
-            worker = json.loads((wdir / "worker.json").read_text(encoding="utf-8"))
-            volatile.update(int(p, 16) for p in worker.get("volatile_pages", []))
-    return frozenset(volatile)
+def _tier2_volatile(out: Path) -> frozenset[int]:
+    """Volatile pages of the tier 2 run behind out/patchsites.json, where present."""
+    path = out / "patchsites.json"
+    if not path.is_file():
+        return frozenset()
+    by_label = json.loads(path.read_text(encoding="utf-8"))["volatile_pages"]
+    return frozenset(int(p, 16) for pages in by_label.values() for p in pages)
 
 
 def _load_sig(cfg: dict) -> dict:
@@ -321,6 +335,7 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
     ref = cfg["reference"]
     skipped: dict[str, dict[str, str]] = {label: {} for label in labels}
     runs: list[_BatchRun] = []
+    root = private_out.new_dir(out / "workers-t3")
     for label in labels:
         core = cfg["cores"][label]
         allow = load_allow(core["allow"]) if core["mode"] == "core-only" and core.get("allow") else None
@@ -333,7 +348,7 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
                 if c["case"] not in sent:
                     skipped[label][c["case"]] = reason
             if send:
-                runs.append(_BatchRun(cfg, label, batch, send, out))
+                runs.append(_BatchRun(cfg, label, batch, send, root))
 
     pools = {label: ThreadPoolExecutor(max_workers=jobs) for label in labels}
     try:
@@ -350,10 +365,10 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
         results[r.label].update(r.results)
         skipped[r.label].update(r.na)
         broken[r.label].update(r.broken)
-    volatile = _tier2_volatile(cfg, out)
+    volatile = _tier2_volatile(out)
     sig = _load_sig(cfg)
     path = out / "calls.jsonl"
-    with path.open("w", encoding="utf-8") as fh:
+    with private_out.open_file(path) as fh:
         for bcases in grouped.values():
             for case in bcases:
                 cid = case["case"]
