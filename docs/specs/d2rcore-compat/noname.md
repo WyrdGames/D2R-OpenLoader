@@ -1061,9 +1061,28 @@ arguments to an internal function.
 
 ### 13.1 Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
+#### 1047
+
+```
+uint32_t inventory_grid_hook_1047(intptr_t p1, uint32_t page, bool flag)   // plus the caller's rsi
+```
+
+The game's call site passes `p1` in the first argument register, a zero-extended page byte in the second and a bool in
+the third (`flag`: only its low byte is defined). It also keeps the inventory owner object it is working on in `rsi`
+and never writes the fourth argument register. On the Windows target the export is a small assembly entry that moves
+`rsi` into the fourth argument register and jumps to the C body, which receives it as `void* owner`. Host-neutral
+builds register the C body directly, with `owner` as a fourth argument.
+
+If the low byte of `page` equals `game.const.inventory_page_stash`, both `game.const.inventory_page_stash` and
+`game.const.inventory_grid_sentinel` are bound and `core.fn.check_inventory_page(owner)` returns true, return
+`game.const.inventory_grid_sentinel`. Otherwise forward `(p1, page, flag)` unchanged to `game.slot.inventory_grid` and
+return its 32-bit result. The helper is asked only for the stash page.
+
+#### 1051, 1052
+
 ```
 // Entered via jmp [rip+slot] at the game call site.
-// 1047: 4th arg = rsi; 1051: 4th arg = rbp; 1052: 4th arg = rdi.
+// 1051: 4th arg = rbp; 1052: 4th arg = rdi.
 uint32_t inventory_grid_hook(p1, p2, p3, reg_value)
 ```
 
@@ -1081,8 +1100,19 @@ If neither applies, delegates to `game.slot.draw_name_icon`.
 
 ### 13.3 Unit-state stub (ordinal 1072)
 
-Reads the register-forwarded unit pointer, sets unit state `game.const.unit_state_1072`, then delegates
-to `game.slot.unit_state_1072`.
+```
+void unit_state_stub(intptr_t a, intptr_t b, intptr_t c, intptr_t unit)   // plus the caller's r14 low byte
+```
+
+The game's call site passes `a`, `b`, `c` and the unit in the four argument registers, and keeps a flag byte in
+`r14b`. The upper bits of `r14` are garbage. On the Windows target the export is a small assembly entry that
+zero-extends `r14b` and passes it to the C body as a fifth argument; host-neutral builds register the C body
+directly, with the flag as the fifth argument.
+
+When the flag byte is non-zero, `unit` is non-null and both `game.const.unit_state_1072` and `game.fn.set_unit_state`
+are bound, the core calls `game.fn.set_unit_state(unit, game.const.unit_state_1072, 1)`. Then it forwards
+`(a, b, c, unit)` unchanged to `game.slot.unit_state_1072`; the slot fills an output the game reads, and the stub
+returns nothing.
 
 ### 13.4 Encounter/cheat helper (ordinal 1073)
 
@@ -1297,7 +1327,7 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1403,13 +1433,25 @@ the unbound paths.
 
 #### V15-08: Inventory-grid stub (ordinal 1047)
 
-**Setup:** `core.fn.check_inventory_page(rsi_value)` returns true for `game.const.inventory_page_stash` (synthetic value `12`), synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
-**Call:** ordinal 1047 at a site where `rsi` holds `game.const.inventory_page_stash`.
-**Expected:** returns `game.const.inventory_grid_sentinel`.
+**Setup:** `core.fn.check_inventory_page(owner)` returns true for one synthetic owner object; `game.const.inventory_page_stash` is `12`; synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
+**Call:** ordinal 1047 with the page `12` and `rsi` holding that owner.
+**Expected:** returns `game.const.inventory_grid_sentinel`; the original is not called.
 
-**Setup:** page is not `game.const.inventory_page_stash`.
-**Call:** ordinal 1047.
-**Expected:** delegates to `game.slot.inventory_grid`.
+**Setup:** as above.
+**Call:** ordinal 1047 with the page `12`, another owner in `rsi` and a flag register whose upper bits are garbage.
+**Expected:** the original receives `(p1, 12, low byte of the flag)` and its result is returned.
+
+**Call:** ordinal 1047 with any other page and the stash owner in `rsi`.
+**Expected:** the helper is not called; the original is.
+
+#### V15-08b: Unit-state stub (ordinal 1072)
+
+**Setup:** `game.const.unit_state_1072` is a synthetic state id; `game.fn.set_unit_state` and `game.slot.unit_state_1072` are bound.
+**Call:** ordinal 1072 with `(a, b, c, unit)` and a flag byte of `1` in `r14b`, garbage above it.
+**Expected:** `game.fn.set_unit_state(unit, state id, 1)` is called once, before the slot; the slot receives `(a, b, c, unit)`.
+
+**Call:** the same with a flag byte of `0`, or a null unit, or `game.const.unit_state_1072` unbound.
+**Expected:** `game.fn.set_unit_state` is not called; the slot is called.
 
 #### V15-09: Extended limit (ordinal 1342)
 

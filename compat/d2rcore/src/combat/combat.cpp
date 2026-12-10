@@ -1399,11 +1399,11 @@ static int64_t Export_ResolveMiasmaChainCollisionTarget(void* ctx, void* missile
 }
 
 /* 1128 ApplyResistanceComponentWithPrimeEvilThreat */
-static int64_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void* comp) {
+static int32_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void* comp, int32_t flag) {
     try {
-        auto orig = gfn<int64_t(void*, void*)>(
+        auto orig = gfn<int32_t(void*, void*, int32_t)>(
             "game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat");
-        int64_t r = orig ? orig(dc, comp) : 0;
+        int32_t r = orig ? orig(dc, comp, flag) : 0;
 
         if (!dc || !comp) return r;
         void* comp_val = rd<void*>(comp, gf("game.field.resist_component.value"));

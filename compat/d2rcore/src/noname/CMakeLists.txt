@@ -5,10 +5,10 @@ add_library(ol_cr_noname STATIC
   session.cpp
 )
 
-# Ordinal 1344 is entered with its reader in rsi, which only a MASM stub can pick up on the Windows target.
+# Ordinals 1047, 1072 and 1344 are entered with a hidden argument in a register (rsi, r14b), which only a MASM stub can pick up on the Windows target.
 if(MSVC)
   enable_language(ASM_MASM)
-  target_sources(ol_cr_noname PRIVATE noname_1344.asm)
+  target_sources(ol_cr_noname PRIVATE noname_1047.asm noname_1072.asm noname_1344.asm)
 endif()
 
 target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam ol_cr_network)

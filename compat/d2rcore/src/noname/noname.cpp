@@ -70,6 +70,7 @@ struct NonameBindings {
     void (*fn_panel_189)(void*);
     void (*fn_panel_190)(void*, void*);
     void (*fn_panel_1068)(void*);
+    void (*fn_set_unit_state)(void*, int32_t, int32_t);
 
     /* game.slot — startup-suppress gates */
     void (*slot_suppressed_118)(void*, float, int32_t);
@@ -112,6 +113,7 @@ struct NonameBindings {
 
     /* game.slot — inventory */
     uint32_t (*slot_inventory_grid)(intptr_t, intptr_t, intptr_t, intptr_t);
+    uint32_t (*slot_inventory_grid_1047)(intptr_t, uint32_t, bool);
     void (*slot_draw_name_icon)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
 
@@ -152,7 +154,7 @@ struct NonameBindings {
     intptr_t c_loader_plugin_protocol_version;
     intptr_t c_loader_plugin_frame_size;
     intptr_t c_plugin_channel_packet_id;
-    intptr_t c_unit_state_1072;
+    ConstBinding c_unit_state_1072;
     intptr_t c_item_quality_set;
     intptr_t c_item_quality_unique;
     ConstBinding c_inventory_page_stash;
@@ -1476,13 +1478,6 @@ static uint32_t inventory_grid_hook(intptr_t p1, intptr_t p2, intptr_t p3, intpt
     return 0;
 }
 
-static uint32_t NONAME_1047(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    try {
-        return inventory_grid_hook(p1, p2, p3, reg_value);
-    } catch (...) {}
-    return 0;
-}
-
 static uint32_t NONAME_1051(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
         return inventory_grid_hook(p1, p2, p3, reg_value);
@@ -1508,13 +1503,6 @@ static void NONAME_1065(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t p4) {
     try {
         if (g_nb.slot_draw_name_icon)
             g_nb.slot_draw_name_icon(p1, p2, p3, p4);
-    } catch (...) {}
-}
-
-static void NONAME_1072(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_unit_state_1072)
-            g_nb.slot_unit_state_1072(a, b, c, d);
     } catch (...) {}
 }
 
@@ -1787,8 +1775,35 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     return false;
 }
 
+/* Entered through ol_cr_noname_1047_entry on the Windows target: rsi, the caller's inventory owner, arrives as `owner`. */
+extern "C" uint32_t ol_cr_noname_1047_body(intptr_t p1, uint32_t page, bool flag, void* owner) {
+    try {
+        if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
+            static_cast<intptr_t>(page & 0xffu) == g_nb.c_inventory_page_stash.value &&
+            g_nb.core_check_inventory_page &&
+            g_nb.core_check_inventory_page(reinterpret_cast<intptr_t>(owner))) {
+            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
+        }
+        if (g_nb.slot_inventory_grid_1047)
+            return g_nb.slot_inventory_grid_1047(p1, page, flag);
+    } catch (...) {}
+    return 0;
+}
+
+/* Entered through ol_cr_noname_1072_entry on the Windows target: `caller_flag` is the caller's r14b, zero-extended. */
+extern "C" void ol_cr_noname_1072_body(intptr_t a, intptr_t b, intptr_t c, intptr_t unit, uint64_t caller_flag) {
+    try {
+        if ((caller_flag & 0xffu) != 0 && unit && g_nb.c_unit_state_1072.bound && g_nb.fn_set_unit_state)
+            g_nb.fn_set_unit_state(reinterpret_cast<void*>(unit), static_cast<int32_t>(g_nb.c_unit_state_1072.value), 1);
+        if (g_nb.slot_unit_state_1072)
+            g_nb.slot_unit_state_1072(a, b, c, unit);
+    } catch (...) {}
+}
+
 #if defined(_MSC_VER)
+extern "C" void ol_cr_noname_1072_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
+extern "C" uint32_t ol_cr_noname_1047_entry(void);
 #endif
 
 extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
@@ -1846,6 +1861,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
     g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
     g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
+    g_nb.fn_set_unit_state = get_slot<decltype(g_nb.fn_set_unit_state)>(bindings, "game.fn.set_unit_state");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -1888,6 +1904,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* game.slot — inventory */
     g_nb.slot_inventory_grid = get_slot<decltype(g_nb.slot_inventory_grid)>(bindings, "game.slot.inventory_grid");
+    g_nb.slot_inventory_grid_1047 = get_slot<decltype(g_nb.slot_inventory_grid_1047)>(bindings, "game.slot.inventory_grid");
     g_nb.slot_draw_name_icon = get_slot<decltype(g_nb.slot_draw_name_icon)>(bindings, "game.slot.draw_name_icon");
     g_nb.slot_unit_state_1072 = get_slot<decltype(g_nb.slot_unit_state_1072)>(bindings, "game.slot.unit_state_1072");
 
@@ -1928,7 +1945,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_loader_plugin_protocol_version = get_const(bindings, "game.const.loader_plugin_protocol_version");
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
     g_nb.c_plugin_channel_packet_id = get_const(bindings, "game.const.plugin_channel_packet_id");
-    g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
+    g_nb.c_unit_state_1072 = get_const_binding(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
     g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
@@ -2190,12 +2207,20 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1370, "DispatchMonsterDeath", NONAME_1370);
 
     /* §13 Register-adapter stubs (12 ordinals) */
-    REG(1047, "InventoryGridHook1047", NONAME_1047);
+#if defined(_MSC_VER)
+    REG(1047, "InventoryGridHook1047", ol_cr_noname_1047_entry);
+#else
+    REG(1047, "InventoryGridHook1047", ol_cr_noname_1047_body);
+#endif
     REG(1051, "InventoryGridHook1051", NONAME_1051);
     REG(1052, "InventoryGridHook1052", NONAME_1052);
     REG(1064, "DrawIcon1064", NONAME_1064);
     REG(1065, "DrawIcon1065", NONAME_1065);
-    REG(1072, "UnitStateStub1072", NONAME_1072);
+#if defined(_MSC_VER)
+    REG(1072, "UnitStateStub1072", ol_cr_noname_1072_entry);
+#else
+    REG(1072, "UnitStateStub1072", ol_cr_noname_1072_body);
+#endif
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1106, "ItemQualityRecord", NONAME_1106);
     REG(1210, "MapIdRanges", NONAME_1210);

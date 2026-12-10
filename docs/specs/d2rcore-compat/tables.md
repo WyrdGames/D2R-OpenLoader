@@ -375,7 +375,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 ### 6.4 `GetNamespacedStringById` (1202)
 
-`const char* GetNamespacedStringById(uint32 id)` — the text for id `id` in the current language: the store's cached entry for the id; else the key registered for the id, looked up in the store; else `M()`.
+`const char* GetNamespacedStringById(uint32 id)` — the id is 16 bits wide: only the low 16 bits of `id` are used, because a few game sites leave the upper register bits stale. The text for that id in the current language: the store's cached entry for the id; else the key registered for the id, looked up in the store; else `M()`.
 
 ### 6.5 `GetNamespacedStringId` (1203), `GetNamespacedStringIdOrDefault` (1204)
 
