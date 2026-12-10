@@ -137,7 +137,7 @@ bool encode_unit_stats(const std::vector<BaseStat>& stats, const StatSink& sink,
         if (!c.present) return false;
         if (c.csvBits == 0) continue;
         if (!wide && s.stat > kRetailStatEnd - 1) return false;
-        if (c.csvBits < 0 || c.csvBits > 32 || c.csvParam < 0 || c.csvParam > 32) return false;
+        if (c.csvBits > 32 || c.csvParam > 32) return false;
         uint32_t paramBits = 0;
         if (c.csvParam == 0) {
             if (s.layer != 0) return false;
@@ -174,8 +174,7 @@ bool decode_unit_stats(const uint8_t* data, size_t len, const StatSink& sink,
         if (id == end) break;
         if (id >= kStatIdCaptureLimit) return false;
         StatColumns c = sink.columns(sink.ctx, id);
-        if (!c.present || c.csvBits < 1 || c.csvBits > 32 || c.csvParam < 0 || c.csvParam > 32)
-            return false;
+        if (!c.present || c.csvBits == 0 || c.csvBits > 32 || c.csvParam > 32) return false;
         uint32_t layer = 0;
         if (c.csvParam != 0) {
             uint32_t raw = in.get(wide ? 32u : static_cast<uint32_t>(c.csvParam));
@@ -231,7 +230,7 @@ bool encode_item_stats(const std::vector<BaseStat>& stats, const StatSink& sink,
         StatColumns c = sink.columns(sink.ctx, s.stat);
         if (!c.present) return false;
         if (c.saveBits == 0) continue;
-        if (c.saveBits < 0 || c.saveBits > 32 || c.valShift < 0 || c.valShift > 31) return false;
+        if (c.saveBits > 32 || c.valShift > 31) return false;
         if (!wide && s.stat > kRetailStatEnd - 1) return false;
         if (s.layer != 0 && c.saveParamBits == 0) return false;
         int32_t v = s.value >> c.valShift;
@@ -253,8 +252,7 @@ bool encode_item_stats(const std::vector<BaseStat>& stats, const StatSink& sink,
         for (uint32_t i = 0; i < gr->count; ++i) {
             uint32_t f = gr->followers[i];
             StatColumns fc = sink.columns(sink.ctx, f);
-            if (!fc.present || fc.saveBits < 0 || fc.saveBits > 32 || fc.valShift < 0 || fc.valShift > 31)
-                return false;
+            if (!fc.present || fc.saveBits > 32 || fc.valShift > 31) return false;
             int32_t raw = 0;
             for (const BaseStat& o : stats)
                 if (o.stat == f && o.layer == 0) { raw = o.value; break; }

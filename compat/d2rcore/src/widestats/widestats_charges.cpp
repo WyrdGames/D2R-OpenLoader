@@ -124,8 +124,8 @@ static bool decode_modern(BitCur& c, void* item, void* list, uint8_t dc,
                 uint32_t m = s + static_cast<uint32_t>(k);
                 void* row = g_ws.fn_ItemStatCostRow(dc, m);
                 if (!row) return false;
-                int32_t bits = cfld<int32_t>(row, g_ws.f_isc_saveBits);
-                if (bits < 0 || bits > 32) return false;
+                int32_t bits = cfld<uint8_t>(row, g_ws.f_isc_saveBits);
+                if (bits > 32) return false;
                 uint32_t raw = bitcur_read(c, bits);
                 if (c.err) return false;
                 int32_t v = static_cast<int32_t>(
@@ -143,12 +143,12 @@ static bool decode_modern(BitCur& c, void* item, void* list, uint8_t dc,
         if (pw > 32) return false;
         uint32_t param = bitcur_read(c, pw);
         if (!wide) param &= 0xFFFFu;
-        int32_t sb = cfld<int32_t>(row, g_ws.f_isc_saveBits);
-        if (sb < 0 || sb > 32) return false;
+        int32_t sb = cfld<uint8_t>(row, g_ws.f_isc_saveBits);
+        if (sb > 32) return false;
         uint32_t raw = bitcur_read(c, sb);
         if (c.err) return false;
-        int32_t vs = cfld<int32_t>(row, g_ws.f_isc_valShift);
-        if (vs < 0 || vs > 31) return false;
+        int32_t vs = cfld<uint8_t>(row, g_ws.f_isc_valShift);
+        if (vs > 31) return false;
         uint32_t v = (raw - static_cast<uint32_t>(cfld<int32_t>(row, g_ws.f_isc_saveAdd))) << vs;
         if (apply) list_set(dc, list, s, param, static_cast<int32_t>(v), nullptr);
     }
@@ -412,7 +412,7 @@ bool set_item_charges(void* item, uint32_t skillId, uint32_t level, int32_t curr
 
     int32_t chance = cfld<int32_t>(p, g_ws.f_prop_min);
     if (chance <= 0) chance = 5;
-    int32_t value = chance << cfld<int32_t>(row, g_ws.f_isc_valShift);
+    int32_t value = chance << cfld<uint8_t>(row, g_ws.f_isc_valShift);
     uint32_t layer = charge_layer(static_cast<uint32_t>(skillId),
                                   static_cast<uint32_t>(lev), shift, mask);
 

@@ -42,7 +42,7 @@ int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx) {
     if (unit_type(owner) > g_ws.c_UnitTypeMonster) return value;
     int32_t minAccr = cfld<int32_t>(row, g_ws.f_isc_minAccr);
     if (value >= minAccr) return value;
-    int32_t shift = cfld<int32_t>(row, g_ws.f_isc_valShift);
+    int32_t shift = cfld<uint8_t>(row, g_ws.f_isc_valShift);
     return minAccr << shift;
 }
 

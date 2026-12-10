@@ -27,7 +27,18 @@ This file describes the saves group as OpenLoader implements it. Code comments r
 - **Shared-stash tab hooks.** The hooks for extra shared-stash tabs (135–143, 1027–1029) and the `add_shared_tabs` setting are specified separately in `docs/specs/d2rcore-compat/stash-tabs.md`.
 - **No extended-to-retail conversion.** OpenLoader never converts an extended save back to retail (§1.6).
 
-### 0.2 Export index
+### 0.2 Where the game image differs from the released spec
+
+Signatures and layouts below follow the game image wherever it disagrees with the released spec text:
+
+- **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
+- **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
+- **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
+- **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
+- **1061** receives the buffer itself, not a pointer to the buffer pointer.
+- **1062** and **1360**: the game's originals return nothing. The exports return 0 once the original has been called; only a missing original returns the failure value 1. Where the spec says these return "the original's result", OpenLoader reports success unless its own checks fail, and 1062 can no longer see a close failure.
+
+### 0.3 Export index
 
 | Ordinal | Name | Section |
 |-|-|-|
@@ -203,7 +214,7 @@ Extended writing is on when the setting answered true **and** every binding the 
 2. `game.field.unit.kind`, `game.field.unit.data`, `game.const.unit_type_item`, `game.field.item_data.file_index` (1208 finds the item's id);
 3. `game.field.item_data.flags`, `game.const.item_flag_runeword` (the runeword rule of 1235);
 4. `game.field.Unit.statList`, `game.field.Unit.dataCtx` (the stat lists of 1224, 1227 and 1230);
-5. `game.fn.ItemStatCostRow` and the seven ItemStatCost columns `saveBits`, `saveAdd`, `saveParamBits`, `valShift`, `csvBits`, `csvParam`, `csvSigned` (as `game.field.ItemStatCost.<column>`).
+5. `game.fn.ItemStatCostRow`, the ItemStatCost columns `saveBits`, `saveAdd`, `saveParamBits`, `valShift`, `csvBits`, `csvParam` and `flags` (as `game.field.ItemStatCost.<column>`), and the flag mask `game.const.isc_flag_csv_signed` (§0.2).
 
 Export 1272 (§10) serves both formats alike, so it is not part of the gate.
 
@@ -277,18 +288,18 @@ No sidecar is looked at (§0.1), and the save is not read a second time.
 
 ### 3.5 `WriteD2sFileWithEnvironment` (1061), `CloseD2sFileWithEnvironment` (1062)
 
-Both call original and return its result unchanged.
+1061 calls original and returns its result unchanged. 1062 calls original, which returns nothing, and returns 0 (§0.2).
 
 Both log failures with one line: ERROR `"Character save %s failed: Windows-error=%lu reason=\"%s\" requested-bytes=%u written-bytes=%u character=\"%s\" mod=\"%s\" path=\"%s\". Check free disk space and write access to the save folder."` The operation is `write` or `close`. The path comes from `core.fs.handle_path` on the handle, or reads `<unavailable>`. The character name comes from the buffer header (§1.3).
 
-- **1061** (file-handle holder, pointer to buffer pointer, requested bytes, out written bytes). It remembers this call's handle, character name and byte counts for 1062 on the same thread. It logs when original returns non-zero (reason `"Windows error <n>."`), when the written count is short (reason `"The write reported fewer bytes than requested."`), or when there is no written-count pointer (reason `"Windows did not report an error code."`).
-- **1062** (file handle). When original returns non-zero, it logs the close failure with the fields 1061 remembered for the same handle (empty when the handles differ). It then forgets them.
+- **1061** (file-handle holder, buffer, requested bytes, out written bytes). A null buffer gives an empty character name. It remembers this call's handle, character name and byte counts for 1062 on the same thread. It logs when original returns non-zero (reason `"Windows error <n>."`), when the written count is short (reason `"The write reported fewer bytes than requested."`), or when there is no written-count pointer (reason `"Windows did not report an error code."`).
+- **1062** (file handle). It forgets the fields 1061 remembered for the same handle. Without an original binding it logs the close failure with those fields (empty when the handles differ).
 
 Without an original binding, both return 1 and log the failure. Nothing is staged or published.
 
 ### 3.6 `DeleteCharacterSaveFile` (1360)
 
-Call original with the path and return its result; without an original binding, return 1. No other file is touched.
+Call original with the path and return 0; the game's delete returns nothing (§0.2). Without an original binding, return 1. No other file is touched.
 
 ### 3.7 `FindFrontendLaunchCachedSaveFile` (1141)
 
@@ -529,19 +540,19 @@ Arguments: game, client, player (the player is passed through to original). Retu
 
 ### 7.2 `WriteAdvancedStashProxySaveToBuffer` (1216), `WriteExpansionPlayerDataSaveToBuffer` (1217)
 
-Arguments: two pass-through arguments, then the page's 64-byte header. Despite its name, 1216 writes every tab page: each normal tab (kind 0) and the advanced-stash page (kind 1), one call per page, and its error line names the section `advanced stash` for both kinds. 1217 writes the expansion player-data page holding the Chronicle block (kind 2), which is always the last page.
+Arguments: two pass-through arguments, then the page's 64-byte header; 1216 takes a fourth pass-through argument after it (§0.2). Despite its name, 1216 writes every tab page: each normal tab (kind 0) and the advanced-stash page (kind 1), one call per page, and its error line names the section `advanced stash` for both kinds. 1217 writes the expansion player-data page holding the Chronicle block (kind 2), which is always the last page.
 
-1. Open a write context whose *wide* is "extended writing is on" (§1.1) and call original.
+1. Open a write context whose *wide* is "extended writing is on" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
 2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set batch-failed; return 0.
 3. Success: write the header's version field (bytes 8–11): the extended value when extended writing is on, 105 otherwise. Return the section length.
 
 ### 7.3 `WriteStashItemList` (1220)
 
-Call original. A negative result becomes 0 and marks the write failed.
+Arguments: game, stash body, buffer, capacity, flag, and a trailing argument (§0.2). Call original with all six. A negative result becomes 0 and marks the write failed.
 
 ### 7.4 `FinishSaveBatch` (1221)
 
-When batch-failed is set, call `game.fn.save_batch_abort()` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` Otherwise call original, which commits the batch.
+Argument: the client (§0.2). When batch-failed is set, call `game.fn.save_batch_abort(client)` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` Otherwise call original with the client, which commits the batch.
 
 The character (1058) and every stash section (1216, 1217) of one save are produced before 1221, so a failure anywhere leaves every file on disk as it was.
 
@@ -601,7 +612,7 @@ The bindings extended writing needs are listed in §1.7.
 - `unit.kind`, `unit.id`, `unit.data`, `Unit.statList`, `Unit.dataCtx`;
 - `item_data.flags`, `item_data.page`, `item_data.file_index`, `item_data.advanced_stash_quantity`;
 - `player_data.name`;
-- `ItemStatCost.saveBits`, `ItemStatCost.saveAdd`, `ItemStatCost.saveParamBits`, `ItemStatCost.valShift`, `ItemStatCost.csvBits`, `ItemStatCost.csvParam`, `ItemStatCost.csvSigned`;
+- `ItemStatCost.saveBits`, `ItemStatCost.valShift`, `ItemStatCost.csvBits`, `ItemStatCost.csvParam` (one byte each), `ItemStatCost.saveAdd`, `ItemStatCost.saveParamBits`, `ItemStatCost.flags` (four bytes each);
 - `ItemsRow.advancedStashStackable`;
 - `client.save_streams`, `client.save_stream_count`, `save_stream.data`, `save_stream.size`;
 - `data_tables.setitems_count`, `data_tables.uniqueitems_count`;
@@ -612,7 +623,7 @@ The bindings extended writing needs are listed in §1.7.
 - `char_summary.level`;
 - `save_cache.entries`, `save_cache.count`, `save_cache_entry.path`.
 
-**`game.const`**: `unit_type_player`, `unit_type_item`, `item_flag_runeword`, `item_page_custom`, `stat_level`, `state_advanced_stash`, `save_stream_stride`, `chronicle_data_edition`, `save_version_bad`.
+**`game.const`**: `unit_type_player`, `unit_type_item`, `item_flag_runeword`, `isc_flag_csv_signed`, `item_page_custom`, `stat_level`, `state_advanced_stash`, `save_stream_stride`, `chronicle_data_edition`, `save_version_bad`.
 
 **Host services**
 - `core.log.info`, `core.log.warn`, `core.log.error`;
@@ -657,7 +668,7 @@ The bindings extended writing needs are listed in §1.7.
 | V-1215-2 | valid retail file, a 2-byte stash stream | 1215 | 9, stash ERROR |
 | V-1215-3 | valid extended file, original returns 0, a nested item read failed | 1215 | 9; unit freed; client streams reset; extended-record ERROR |
 | V-1063-1 | original succeeds, summary level 0 | 1063 | returns 1; level 255 |
-| V-1360-1 | original returns 5 | 1360 | 5; no other delete |
+| V-1360-1 | original bound | 1360 | 0; no other delete |
 | V-1141-1 | original misses; cache holds `Saves/foo.d2s`; name `"FOO.D2S"` | 1141 | that entry |
 | V-1141-2 | original misses; cache holds only `Bar.d2s`; name `"Foo.d2s"` | 1141 | null |
 | V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, unit null |
