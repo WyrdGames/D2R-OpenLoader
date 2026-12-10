@@ -60,6 +60,7 @@ struct DataPolicyEntry {
 // Owner-supplied data-build policy (TOML). Real build numbers live only in the owner's file, never in this repo.
 //   schema = 1
 //   image_build = <build the image's code was built from>
+//   untested = "warn" | "refuse"   (optional, default "warn": what to do with a data build not listed below)
 //   [[data]]
 //   build = <data build>
 //   status = "compatible" | "incompatible"
@@ -67,6 +68,7 @@ struct DataPolicyEntry {
 struct DataPolicy {
     bool        loaded{false};
     uint32_t    imageBuild{0};
+    bool        refuseUntested{false};
     std::map<uint32_t, DataPolicyEntry> data;
 };
 
