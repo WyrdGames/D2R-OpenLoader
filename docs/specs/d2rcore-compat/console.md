@@ -13,7 +13,7 @@ Exports: 8. Target directory: `compat/d2rcore/console/`.
 - **Original.** `game.fn.original_<export>` is the game routine that the export replaces. "Forward unchanged" means: call it with every register and stack argument the export received, bit for bit, and return its result.
 - **Settings.** `Setting(table, key)` reads D2RLoader's own settings file (`d2rloader.toml`). `DevLog(category)` is true when both `[d2rloader.developer.logs] enabled` and `[d2rloader.developer.logs] <category>` are true.
 - **Core log.** `Log(level, text)` writes one line to D2RLoader's own log through the seam's logging facility. `level` is one of `INFO`, `WARN` or `ERROR`.
-- **Colour codes.** `C(x)` is the game's in-text colour escape `game.const.text_color_escape` followed by the single ASCII character `x`. In this group, `x` is one of `0`, `4`, `5`, `9`, `=`, `M`, `O`, `T` or `U`.
+- **Colour codes.** `C(x)` is the game's in-text colour escape, the Unicode code point `game.const.text_color_escape` written as UTF-8, followed by the single ASCII character `x`. A value of 0 writes no escape bytes. In this group, `x` is one of `0`, `4`, `5`, `9`, `=`, `M`, `O`, `T` or `U`.
 - **Bounded length.** `Len4096(s)` is the length of `s` up to its first NUL, scanning at most 4096 bytes. If no NUL is found, it is 4096.
 - **Formatted text.** "Format" means C `snprintf` semantics: the output is truncated to the buffer and always NUL-terminated.
 
@@ -34,7 +34,7 @@ Exports: 8. Target directory: `compat/d2rcore/console/`.
 
 `void AppendConsoleMessage(const char* text, int32_t level)`
 
-The game's developer console holds a list of lines, `game.field.console.lines`. Each line has a text, `game.field.console_line.text` (a game string), and an attribute, `game.field.console_line.attr`. Every line this group writes has attribute 0. The list grows like a game vector: storage comes from `game.fn.mem_alloc(size, align)` (align a power of two, at most 16) and is released with `game.fn.mem_free(ptr)`, the allocator contract in `d2rcore_seam.h`, line text is set with `game.fn.string_assign(str, ptr, len)` and released with `game.fn.string_free`. Any growth policy is acceptable. If growth fails, the line is dropped (step 4.4).
+The game's developer console holds a list of lines, `game.field.console.lines`. Each line has a text, `game.field.console_line.text` (a game string), and an attribute, `game.field.console_line.attr`. Every line this group writes has attribute 0. The list grows like a game vector: storage comes from `game.fn.mem_alloc(size, align)` (align a power of two, at most 16) and is released with `game.fn.mem_free(ptr)`, the allocator contract in `d2rcore_seam.h`. Bit 63 of `.capacity` marks storage the list does not own: the usable capacity is the value without that bit, such storage is never released, and a grown list stores its new capacity without the bit. A new line's text is first made an empty string with `game.fn.string_init(str)`, then set with `game.fn.string_assign(str, ptr, len)`, and released with `game.fn.string_free`, which leaves an empty string. Growing moves each line: the new text is initialised and assigned from the old one's `game.field.string.data` and `game.field.string.size` (a null data pointer reads as an empty text), the attribute is copied, and the old text is released. Any growth policy is acceptable. If growth fails, the line is dropped (step 4.4).
 
 ### 2.1 Levels
 
@@ -204,9 +204,9 @@ The console frame routine (internal slot of group 15) drains both queues once pe
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `original_EnqueueFormattedMessageV`, `original_ShowTerrorZoneLevelMessage`, `native_log_sink`, `console_get`, `console_set_scroll`, `string_assign`, `string_free`, `mem_alloc`, `mem_free` |
+| `game.fn` | `original_EnqueueFormattedMessageV`, `original_ShowTerrorZoneLevelMessage`, `native_log_sink`, `console_get`, `console_set_scroll`, `string_init`, `string_assign`, `string_free`, `mem_alloc`, `mem_free` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `console.lines` (with the vector accessors `.data`, `.count`, `.capacity`), `console.scroll_offset`, `console_line.text`, `console_line.attr` |
+| `game.field` | `console.lines` (with the vector accessors `.data`, `.count`, `.capacity`), `console.scroll_offset`, `console_line.text`, `console_line.attr`, `string.data`, `string.size` |
 | `game.const` | `text_color_escape` |
 
 ## 10. Synthetic test vectors (fakegame)
