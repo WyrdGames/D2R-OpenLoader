@@ -1,5 +1,5 @@
 /*
- * test_compose.cpp — Composition test for all fifteen clean-room groups.
+ * test_compose.cpp — Composition test for all sixteen clean-room groups.
  *
  * Registers every group on its own and then all groups together through
  * ol_cr_register_all(), and checks that the composite table has no ordinal
@@ -55,7 +55,7 @@ void test_group_list() {
     const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
     CR_CHECK(groups != nullptr);
     CR_CHECK_EQ(n, static_cast<size_t>(OL_CR_GROUP_COUNT));
-    CR_CHECK_EQ(n, static_cast<size_t>(15));
+    CR_CHECK_EQ(n, static_cast<size_t>(16));
 
     std::set<std::string> names;
     size_t expected_sum = 0;

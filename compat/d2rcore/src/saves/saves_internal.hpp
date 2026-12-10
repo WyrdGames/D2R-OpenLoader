@@ -1,5 +1,5 @@
 /*
- * saves_internal.hpp -- Internal declarations for the saves group (41 exports).
+ * saves_internal.hpp -- Internal declarations for the saves group (42 exports).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -341,6 +341,14 @@ struct SaveStream {
     uint32_t size;
 };
 bool client_streams(void* client, std::vector<SaveStream>* out);
+
+/* ---- Version gate (1210) ----------------------------------------------- */
+
+// The reader's code for a file version: 0 or 1 accepted, negative refused.
+extern "C" int32_t ol_cr_saves_version_code(uint32_t version);
+#if defined(_MSC_VER)
+extern "C" void ol_cr_saves_1210_entry(void);
+#endif
 
 /* ---- Export entry points ---------------------------------------------- */
 
