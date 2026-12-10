@@ -68,7 +68,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 
 | Ordinal | Category | Calling conv | Brief | In-scope |
 |-|-|-|-|-|
-| 100 | INIT | `__cdecl` | Main init; writes the stash-proxy UnitDefinition JSON | yes |
+| 100 | INIT | `__cdecl` | `int32 (int32, void*, void*)`; forwards to `game.fn.client_main_loop`, returns its exit status (§2.3) | yes |
 | 101 | CONFIG | `__cdecl` | Reload cheatsettings.json when dirty flag is set | yes |
 | 102 | UI | `__cdecl` | Panel loader (hook; delegates to game slot) | yes |
 | 103 | UI | `__cdecl` | Controller-layout loader (hook; delegates to game slot) | yes |
@@ -99,8 +99,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 130 | LOCALE | `__cdecl` | Language-pack enumeration: forwards to the game (§4.4) | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
 | 132 | LOCALE | `__cdecl` | Apply the text locale through the game's setter, with loader and launcher overrides | yes |
-| 133 | EXCEL | `__cdecl` | Archive-open wrapper (forwards to game slot) | yes |
-| 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
+| 133 | EXCEL | `__cdecl` | `void* (const char*, bool)`; archive-open wrapper (forwards to game slot) | yes |
+| 134 | EXCEL | `__cdecl` | `void* (const char*, bool)`; archive lookup by name | yes |
 | 135 | STASH | `__cdecl` | Shared-stash tab step (stash group) | yes |
 | 136 | STASH | `__cdecl` | Model-component create; skips tab bodies (stash group) | yes |
 | 137 | NET | `__cdecl` | Set protocol byte then delegate to game slot | yes |
@@ -271,7 +271,24 @@ The five results the game reads keep their width: 145, 146 and 156 return a `boo
 `int32`. The other stages' results are not read at any game site. They still return the original's full register
 (`intptr_t`), so a result read at a site that was not seen reaches the game unchanged.
 
-### 2.3 Init-stage game bindings
+### 2.3 MainInit (ordinal 100)
+
+```
+int32_t main_init(int32_t a, void* b, void* c)
+```
+
+Ordinal 100 is the one stage that does not take a single game context. The game's start-up routine passes its own
+three incoming values: a 32-bit integer, then two pointers. Argument 1 is a 32-bit integer, not a pointer: its upper
+register half is garbage. Arguments 2 and 3 are full 64-bit pointers.
+
+The core logs the `MainInit` stage, then forwards all three arguments unchanged to `game.fn.client_main_loop` and
+returns its int32 result unchanged. The main loop runs until the game exits; its result is the game's exit status,
+which the game stores, runs its own shutdown calls and then returns from its own start-up routine.
+
+`game.fn.client_main_loop`, `int32_t (int32_t, void*, void*)`, is a **required binding** (§16.1). If it is unbound
+anyway, 100 logs `MainInit: game.fn.client_main_loop is unbound` at ERROR and returns `0`.
+
+### 2.4 Init-stage game bindings
 
 Every binding is `game.fn.<name>`, a function, and every one is a required binding (§16.1).
 
@@ -297,6 +314,7 @@ Every binding is `game.fn.<name>`, a function, and every one is a required bindi
 | `stage_graphics_context` | 163 |
 | `stage_render_context` | 164 |
 | `stage_shutdown` | 204 |
+| `client_main_loop` | 100 |
 
 ### 2.4 A host that supplies its own stage
 
@@ -510,16 +528,16 @@ slots below log ERROR while unbound.
 |-|-|-|-|
 | 165 | `FileManager` | `game.slot.casc_file_manager` | — |
 | 166 | `PrefetchSummary` | `game.slot.casc_prefetch_summary` | — |
-| 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | — |
+| 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | Takes a fifth argument, a pointer. |
 | 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Selects the request's storage first (§5.1). |
 | 169 | `ResidencyCheck` | `game.slot.casc_residency` | — |
 | 170 | `Materialize` | `game.slot.casc_materialize` | — |
 | 171 | `ProgressCallback` | `game.slot.casc_progress_cb` | — |
 | 172 | `PrefetchCallback` | `game.slot.casc_prefetch_cb` | — |
 | 173 | `IndexManifest` | `game.slot.casc_index_manifest` | — |
-| 174 | `MetadataBatch` | `game.slot.casc_metadata_batch` | — |
+| 174 | `MetadataBatch` | `game.slot.casc_metadata_batch` | Takes a fifth argument, a 32-bit integer. |
 | 175 | `SelectedFiles` | `game.slot.casc_selected_files` | — |
-| 176 | `MakeResidentRequest` | `game.slot.casc_make_resident_req` | — |
+| 176 | `MakeResidentRequest` | `game.slot.casc_make_resident_req` | Takes a fifth argument, a 64-bit value. |
 | 177 | `MakeResidentWait` | `game.slot.casc_make_resident_wait` | — |
 | 178 | `ResolveFileMetadata` | `game.slot.casc_resolve_metadata` | — |
 | 179 | `TVFSParse` | `game.slot.casc_tvfs_parse` | — |
@@ -575,20 +593,24 @@ unchanged to `game.slot.excel_read_archive`; the game writes the result through 
 ### 6.2 Archive-open wrapper (ordinal 133)
 
 ```
-void* tls_archive_open(const char* path)
+void* tls_archive_open(const char* path, bool flag)
 ```
 
-Forwards the path unchanged to `game.slot.archive_open` and returns its result unchanged.
+Forwards both arguments unchanged to `game.slot.archive_open` and returns its result unchanged. The flag is a byte:
+the game writes only the low byte of the register, so the upper bits are garbage and the parameter is declared
+`bool`. The game routine reads it as a bool. One game site passes `0`, another a computed bool.
 While the slot is unbound it logs `TLSArchiveOpen: game.slot.archive_open is unbound` at ERROR and
 returns null.
 
 ### 6.3 Archive lookup by name (ordinal 134)
 
 ```
-void* archive_lookup(const char* name)
+void* archive_lookup(const char* name, bool flag)
 ```
 
-Looks up a named entry in the mounted archives. Delegates to `game.slot.archive_lookup`.
+Looks up a named entry in the mounted archives. Forwards both arguments unchanged to `game.slot.archive_lookup`
+and returns its result unchanged. The flag is a byte: the game writes only the low byte of the register, so the
+upper bits are garbage and the parameter is declared `bool`.
 While the slot is unbound it logs `ArchiveLookup: game.slot.archive_lookup is unbound` at ERROR and
 returns null.
 
@@ -614,18 +636,23 @@ result unchanged. The game uses it while it compiles data tables to BIN form.
 ### 6.6 Write hook / TLS capture (ordinal 219)
 
 ```
-int32_t write_hook(void* handle, const void* buffer, uint32_t size, uint32_t* written, void* overlapped)
+uint32_t write_hook(void* const* handle, const void* buffer, uint32_t size, uint32_t* written)
 ```
 
-A write-style hook used during `.d2rlnat` generation. When the current thread's
-capture mode is on (`tls.capture_mode == true`) and the handle matches the TLS-captured
-handle, it appends the bytes into a TLS in-memory buffer after a size-bound check and
-returns success. Otherwise delegates to `game.slot.write_original`.
+A write-style hook used during `.d2rlnat` generation. The result is a Win32 error code, 0 for
+success, as the game's write routine gives. `handle` points at the OS handle.
 
-**Edge cases:**
-- If `tls.capture_buffer` would exceed `tls.capture_limit`: the write is truncated
-  to the remaining space and `*written` reflects the truncated count.
-- If `handle` does not match: delegates to the game slot with all arguments unchanged.
+When `handle` is non-null, the current thread's capture mode is on (`tls.capture_mode == true`)
+and `*handle` equals `tls.capture_handle`, the write is captured:
+
+1. `written` null → `0x57`.
+2. `*written = 0`. A non-zero `size` with a null `buffer` → `0x57`.
+3. If the bytes do not fit under `tls.capture_limit` → `0xDF`. Nothing is copied; there is no
+   partial write.
+4. Append to `tls.capture_buffer`, advance `tls.capture_offset`, `*written = size`, return 0.
+
+Otherwise the four arguments go to `game.slot.write_original` and its result is returned. While
+that slot is unbound the result is 1.
 
 ### 6.7 String file loader (ordinal 161)
 
@@ -1086,7 +1113,7 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 |-|-|
 | 191 | **Client message hand-off**: forwards a client-to-server packet to the game's client message dispatcher and returns the dispatcher's result unchanged (§12.1.1). |
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
-| 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
+| 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. Returns `int32` 1 when the dispatcher returned 1, else 0; the game tests the result against 1. |
 
 #### 12.1.1 Client message hand-off (ordinal 191)
 
@@ -1464,7 +1491,7 @@ most 15 entries.
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1483,7 +1510,7 @@ The group's descriptor lists the bindings it cannot run without, in this order:
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
 `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, the 20 startup-stage originals in the order of
 §2.3 (`stage_ui_extensions` to `stage_shutdown`, with `network_init` in the place of 149),
-`server_dispatch_client_message`, then the four
+`server_dispatch_client_message`, `client_main_loop`, then the four
 `game.field.archive_request.*` fields (§5.1), then the encounter, input and language-pack bindings in this order:
 `game.fn.broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, the field `game.field.level_table`,
 then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
@@ -1566,16 +1593,19 @@ the unbound paths.
 #### V15-07: TLS write capture
 
 **Setup:** `tls.capture_mode = true`, `tls.capture_handle = H`, buffer capacity 256 bytes.
-**Call:** ordinal 219 with handle `H`, 100 bytes of data.
-**Expected:** 100 bytes appended to `tls.capture_buffer`. Returns success. Game slot not called.
+**Call:** ordinal 219 with a pointer to `H`, 100 bytes of data.
+**Expected:** 100 bytes appended to `tls.capture_buffer`. `*written = 100`. Returns 0. Game slot not called.
 
-**Setup:** `tls.capture_mode = true`, `tls.capture_handle = H`, buffer has 10 bytes remaining.
-**Call:** ordinal 219 with handle `H`, 100 bytes of data.
-**Expected:** 10 bytes appended. `*written = 10`. Returns success.
+**Setup:** as above, buffer has 10 bytes remaining.
+**Call:** ordinal 219 with a pointer to `H`, 11 bytes of data.
+**Expected:** `0xDF`, `*written = 0`, nothing copied.
 
-**Setup:** `tls.capture_mode = false`.
-**Call:** ordinal 219 with any handle.
-**Expected:** delegates to `game.slot.write_original`.
+**Setup:** as above.
+**Call:** `written` null; or a null `buffer` with a non-zero size.
+**Expected:** `0x57`.
+
+**Setup:** capture off, another handle, or a null `handle`.
+**Expected:** `game.slot.write_original` is called and its result returned.
 
 #### V15-08: Inventory-grid stub (ordinal 1047)
 
@@ -1782,11 +1812,12 @@ These vectors test behaviour when game bindings are absent or return null.
 **Call:** ordinal 160 with `"data/test.bin"`.
 **Expected:** returns null.
 
-#### V15-Z03: Startup stage without game context
+#### V15-Z03: MainInit forwards to the client main loop
 
-**Setup:** null game context.
-**Call:** ordinal 100 (MainInit).
-**Expected:** `game.fn.fatal_error` is called with an appropriate message. Does not return.
+**Setup:** `game.fn.client_main_loop` returns `123456`; the first argument has garbage in its upper register half.
+**Call:** ordinal 100 (MainInit) with `(-7, b, c)`.
+**Expected:** the main loop is called once with `a = -7` (32 bits), `b` and `c` intact; 100 returns `123456`. With a
+main-loop result of `-3`, 100 returns `-3`. With the binding unbound, 100 returns `0` and logs an ERROR line naming it.
 
 #### V15-S01: Startup stages forward every argument and return the original's result
 

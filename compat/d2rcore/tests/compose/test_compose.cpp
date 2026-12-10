@@ -317,6 +317,7 @@ void test_required_bindings() {
         {"game.fn.stage_render_context", OL_CR_BIND_FN},
         {"game.fn.stage_shutdown", OL_CR_BIND_FN},
         {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
+        {"game.fn.client_main_loop", OL_CR_BIND_FN},
         {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},

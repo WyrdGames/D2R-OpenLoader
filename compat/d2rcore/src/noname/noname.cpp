@@ -8,6 +8,7 @@
 
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_noname_stage_abi.hpp"
+#include "openloader/compat/d2rcore_noname_abi.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "session.h"
@@ -77,6 +78,7 @@ struct NonameBindings {
     void (*fn_panel_1068)(void*);
     int32_t (*fn_server_dispatch_client_message)(void*, void*, const uint8_t*, int32_t);
     void (*fn_mp_panel_refresh_game_name)(void*);
+    int32_t (*fn_client_main_loop)(int32_t, void*, void*);
 
     /* game.fn — startup stages */
     noname_abi::stage::UiExtensions* fn_stage_ui_extensions;
@@ -108,24 +110,24 @@ struct NonameBindings {
 
     /* game.slot — Excel/archive */
     void (*slot_excel_read_archive)(uint32_t, void*, void*);
-    void* (*slot_archive_open)(const char*);
-    void* (*slot_archive_lookup)(const char*);
+    void* (*slot_archive_open)(const char*, bool);
+    void* (*slot_archive_lookup)(const char*, bool);
     void* (*slot_archive_open_logged)(const char*);
-    int32_t (*slot_write_original)(void*, const void*, uint32_t, uint32_t*, void*);
+    uint32_t (*slot_write_original)(void* const*, const void*, uint32_t, uint32_t*);
 
     /* game.slot — CASC wrappers */
     intptr_t (*slot_casc_file_manager)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_prefetch_summary)(intptr_t, intptr_t, intptr_t, intptr_t);
-    intptr_t (*slot_casc_fetch_keep)(intptr_t, intptr_t, intptr_t, intptr_t);
+    intptr_t (*slot_casc_fetch_keep)(intptr_t, intptr_t, intptr_t, intptr_t, void*);
     intptr_t (*slot_casc_archive_init)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_residency)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_materialize)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_progress_cb)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_prefetch_cb)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_index_manifest)(intptr_t, intptr_t, intptr_t, intptr_t);
-    intptr_t (*slot_casc_metadata_batch)(intptr_t, intptr_t, intptr_t, intptr_t);
+    intptr_t (*slot_casc_metadata_batch)(intptr_t, intptr_t, intptr_t, intptr_t, int32_t);
     intptr_t (*slot_casc_selected_files)(intptr_t, intptr_t, intptr_t, intptr_t);
-    intptr_t (*slot_casc_make_resident_req)(intptr_t, intptr_t, intptr_t, intptr_t);
+    intptr_t (*slot_casc_make_resident_req)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_make_resident_wait)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_resolve_metadata)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_tvfs_parse)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -206,7 +208,7 @@ struct NonameBindings {
 
     /* game.slot — plugin dispatchers */
     void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
+    int32_t (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — UI state */
 
@@ -382,17 +384,6 @@ static void log_stage(const char* label) {
     if (g_nb.log_init_stage) {
         g_nb.log_init_stage(label);
     }
-}
-
-static void NONAME_100(void* ctx) {
-    try {
-        if (!ctx) {
-            if (g_nb.fn_fatal_error && !ol_cr_record(100, OL_CR_KIND_FATAL, "MainInit: null game context", OL_CR_RETURN_ADDRESS()))
-                g_nb.fn_fatal_error("MainInit: null game context");
-            return;
-        }
-        log_stage("MainInit");
-    } catch (...) {}
 }
 
 /* ── §3: Configuration exports ───────────────────────────────────────── */
@@ -740,6 +731,11 @@ static_assert(std::is_same_v<decltype(NONAME_163), noname_abi::stage::GraphicsCo
 static_assert(std::is_same_v<decltype(NONAME_164), noname_abi::stage::RenderContext>);
 static_assert(std::is_same_v<decltype(NONAME_204), noname_abi::stage::Shutdown>);
 
+static int32_t NONAME_100(int32_t a, void* b, void* c) {
+    try { log_stage("MainInit"); } catch (...) {}
+    return forward_required_slot(g_nb.fn_client_main_loop, "MainInit", "game.fn.client_main_loop", a, b, c);
+}
+
 static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return forward_required_slot(g_nb.slot_casc_file_manager, "CASCFileManager",
                                  "game.slot.casc_file_manager", a, b, c, d);
@@ -750,10 +746,10 @@ static intptr_t NONAME_166(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
                                  "game.slot.casc_prefetch_summary", a, b, c, d);
 }
 
-static intptr_t NONAME_167(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static intptr_t NONAME_167(intptr_t a, intptr_t b, intptr_t c, intptr_t d, void* e) {
     try {
         if (g_nb.slot_casc_fetch_keep)
-            return g_nb.slot_casc_fetch_keep(a, b, c, d);
+            return g_nb.slot_casc_fetch_keep(a, b, c, d, e);
     } catch (...) {}
     return 0;
 }
@@ -861,10 +857,10 @@ static intptr_t NONAME_173(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0;
 }
 
-static intptr_t NONAME_174(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static intptr_t NONAME_174(intptr_t a, intptr_t b, intptr_t c, intptr_t d, int32_t e) {
     try {
         if (g_nb.slot_casc_metadata_batch)
-            return g_nb.slot_casc_metadata_batch(a, b, c, d);
+            return g_nb.slot_casc_metadata_batch(a, b, c, d, e);
     } catch (...) {}
     return 0;
 }
@@ -877,10 +873,10 @@ static intptr_t NONAME_175(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0;
 }
 
-static intptr_t NONAME_176(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static intptr_t NONAME_176(intptr_t a, intptr_t b, intptr_t c, intptr_t d, intptr_t e) {
     try {
         if (g_nb.slot_casc_make_resident_req)
-            return g_nb.slot_casc_make_resident_req(a, b, c, d);
+            return g_nb.slot_casc_make_resident_req(a, b, c, d, e);
     } catch (...) {}
     return 0;
 }
@@ -937,13 +933,17 @@ static void NONAME_122(uint32_t mode, void* name, void* out) {
     } catch (...) {}
 }
 
-static void* NONAME_133(const char* path) {
-    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path);
+static void* NONAME_133(const char* path, bool flag) {
+    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path, flag);
 }
 
-static void* NONAME_134(const char* name) {
-    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name);
+static void* NONAME_134(const char* name, bool flag) {
+    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name, flag);
 }
+
+static_assert(std::is_same_v<decltype(NONAME_100), ol::cr::noname_abi::MainInit>);
+static_assert(std::is_same_v<decltype(NONAME_133), ol::cr::noname_abi::TlsArchiveOpen>);
+static_assert(std::is_same_v<decltype(NONAME_134), ol::cr::noname_abi::ArchiveLookup>);
 
 static void* NONAME_160(const char* path) {
     return forward_required_slot(g_nb.slot_archive_open_logged, "ArchiveOpenLogged",
@@ -958,27 +958,36 @@ static void* NONAME_183(void* out, uintptr_t flags, void* source) {
     return g_nb.fn_table_bin_build(out, flags, source);
 }
 
-static int32_t NONAME_219(void* handle, const void* buffer, uint32_t size,
-                          uint32_t* written, void* overlapped) {
+// 219 returns a Win32 error code, 0 for success, as the game's write routine does.
+constexpr uint32_t kErrorSuccess = 0;
+constexpr uint32_t kErrorInvalidFunction = 1;
+constexpr uint32_t kErrorInvalidParameter = 0x57;
+constexpr uint32_t kErrorFileTooLarge = 0xDF;
+
+static uint32_t capture_write(const void* buffer, uint32_t size, uint32_t* written) {
+    if (!written) return kErrorInvalidParameter;
+    *written = 0;
+    if (size != 0 && !buffer) return kErrorInvalidParameter;
+    const uint32_t offset = *g_nb.tls_capture_offset;
+    const uint32_t limit = *g_nb.tls_capture_limit;
+    if (offset > limit || size > limit - offset) return kErrorFileTooLarge;
+    if (size != 0) {
+        std::memcpy(*g_nb.tls_capture_buffer + offset, buffer, size);
+        *g_nb.tls_capture_offset = offset + size;
+    }
+    *written = size;
+    return kErrorSuccess;
+}
+
+static uint32_t NONAME_219(void* const* handle, const void* buffer, uint32_t size, uint32_t* written) {
     try {
-        if (g_nb.tls_capture_mode && *g_nb.tls_capture_mode &&
-            g_nb.tls_capture_handle && handle == *g_nb.tls_capture_handle) {
-            uint32_t offset = *g_nb.tls_capture_offset;
-            uint32_t limit = *g_nb.tls_capture_limit;
-            uint32_t remaining = (offset < limit) ? (limit - offset) : 0;
-            uint32_t to_write = (size < remaining) ? size : remaining;
-            if (to_write > 0) {
-                std::memcpy(*g_nb.tls_capture_buffer + offset, buffer, to_write);
-                *g_nb.tls_capture_offset = offset + to_write;
-            }
-            if (written)
-                *written = to_write;
-            return 1;
-        }
+        if (handle && g_nb.tls_capture_mode && *g_nb.tls_capture_mode &&
+            g_nb.tls_capture_handle && *handle == *g_nb.tls_capture_handle)
+            return capture_write(buffer, size, written);
         if (g_nb.slot_write_original)
-            return g_nb.slot_write_original(handle, buffer, size, written, overlapped);
+            return g_nb.slot_write_original(handle, buffer, size, written);
     } catch (...) {}
-    return 0;
+    return kErrorInvalidFunction;
 }
 
 /* ── §7: Console and input ───────────────────────────────────────────── */
@@ -1568,11 +1577,13 @@ static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
-static void NONAME_194(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+// The game tests the result against 1.
+static int32_t NONAME_194(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.slot_dispatch_inbound)
-            g_nb.slot_dispatch_inbound(a, b, c, d);
+            return g_nb.slot_dispatch_inbound(a, b, c, d) == 1 ? 1 : 0;
     } catch (...) {}
+    return 0;
 }
 
 constexpr uint32_t kFloorItemLimitDefault = 32;
@@ -2095,6 +2106,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.stage_render_context", OL_CR_BIND_FN},
     {"game.fn.stage_shutdown", OL_CR_BIND_FN},
     {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
+    {"game.fn.client_main_loop", OL_CR_BIND_FN},
     {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -2184,6 +2196,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_stage_shutdown = get_slot<decltype(g_nb.fn_stage_shutdown)>(bindings, "game.fn.stage_shutdown");
     g_nb.fn_mp_panel_refresh_game_name = get_slot<decltype(g_nb.fn_mp_panel_refresh_game_name)>(bindings, "game.fn.mp_panel_refresh_game_name");
     g_nb.fn_server_dispatch_client_message = get_slot<decltype(g_nb.fn_server_dispatch_client_message)>(bindings, "game.fn.server_dispatch_client_message");
+    g_nb.fn_client_main_loop = get_slot<decltype(g_nb.fn_client_main_loop)>(bindings, "game.fn.client_main_loop");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -2433,6 +2446,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §3 Configuration exports (8 ordinals) */
     REG(101, "ReloadCheatSettings", NONAME_101);
+    // The export table erases the type; pin the shapes the game calls these with.
+    static_assert(std::is_same_v<decltype(&NONAME_194), int32_t (*)(intptr_t, intptr_t, intptr_t, intptr_t)>);
+    static_assert(std::is_same_v<decltype(&NONAME_219), uint32_t (*)(void* const*, const void*, uint32_t, uint32_t*)>);
+    static_assert(std::is_same_v<decltype(&NONAME_167), intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, void*)>);
+    static_assert(std::is_same_v<decltype(&NONAME_174), intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, int32_t)>);
+    static_assert(std::is_same_v<decltype(&NONAME_176), intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t)>);
     static_assert(std::is_same_v<decltype(&NONAME_118), void (*)(void*, float, int32_t)>,
                   "118 must keep the game routine's void(void*, float, int32_t) prototype");
     REG(118, "SuppressedGate118", NONAME_118);
