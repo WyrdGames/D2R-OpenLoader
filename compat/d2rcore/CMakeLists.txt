@@ -46,6 +46,8 @@ foreach(group IN LISTS OL_CR_GROUPS)
   add_subdirectory("src/${group}")
 endforeach()
 
+add_subdirectory(host)
+
 # ── ol_compat_core: every group plus ol_cr_register_all() ────────────────────
 
 add_library(ol_compat_core STATIC
