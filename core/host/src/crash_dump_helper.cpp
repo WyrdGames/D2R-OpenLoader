@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace openloader::core {
 
@@ -56,10 +57,6 @@ struct DumpJob {
 	std::filesystem::path   result;
 };
 
-unsigned long ProbeAttributes(const DumpHelperOptions& options, const std::filesystem::path& path) {
-	return options.inspect != nullptr ? options.inspect(path.c_str(), nullptr) : GetFileAttributesW(path.c_str());
-}
-
 bool MakeDirectory(const DumpHelperOptions& options, const std::filesystem::path& path) {
 	return options.createDirectory != nullptr ? options.createDirectory(path.c_str()) : CreateDirectoryW(path.c_str(), nullptr) != FALSE;
 }
@@ -85,36 +82,94 @@ bool ProbeFinalPath(const DumpHelperOptions& options, void* handle, std::wstring
 	return false;
 }
 
-// Closes the handle and removes the very file it opened, so a redirected path cannot make the delete land elsewhere.
-void DiscardDumpFile(HANDLE handle, const std::filesystem::path& file) {
-	FILE_DISPOSITION_INFO info {};
-	info.DeleteFile = TRUE;
-	const bool marked = SetFileInformationByHandle(handle, FileDispositionInfo, &info, sizeof(info)) != FALSE;
-	CloseHandle(handle);
-	if (!marked) {
-		DeleteFileW(file.c_str());
+void Log(const DumpHelperOptions& options, const char* line) {
+	if (options.log != nullptr) {
+		options.log(line);
+	} else {
+		OutputDebugStringA(line);
 	}
 }
 
-// Walks the folder from its drive root one component at a time, creating what is missing. A component that is a link,
-// a junction or not a directory refuses the whole folder.
-bool PrepareDumpDirectory(const DumpHelperOptions& options, const std::filesystem::path& folder) {
-	const std::filesystem::path root = folder.root_path();
-	std::filesystem::path       current = root;
+// Closes the handle after marking the very file it opened for deletion, so a redirected path cannot make the delete
+// land elsewhere. If that fails the file stays: the path is never resolved a second time to try again.
+void DiscardDumpFile(HANDLE handle, const DumpHelperOptions& options) {
+	bool marked = false;
+	if (options.setDisposition != nullptr) {
+		marked = options.setDisposition(handle);
+	} else {
+		FILE_DISPOSITION_INFO info {};
+		info.DeleteFile = TRUE;
+		marked          = SetFileInformationByHandle(handle, FileDispositionInfo, &info, sizeof(info)) != FALSE;
+	}
+	CloseHandle(handle);
+	if (!marked) {
+		Log(options, "OL-DUMP-LEFT-IN-PLACE a refused or failed crash dump file could not be removed through its handle");
+	}
+}
+
+// Every component of the folder, held open until the dump file exists and has been checked.
+class HeldDirectories {
+public:
+	HeldDirectories() = default;
+	HeldDirectories(const HeldDirectories&) = delete;
+	HeldDirectories& operator=(const HeldDirectories&) = delete;
+	~HeldDirectories() {
+		for (HANDLE handle : handles_) {
+			CloseHandle(handle);
+		}
+	}
+	void Add(HANDLE handle) { handles_.push_back(handle); }
+
+private:
+	std::vector<HANDLE> handles_;
+};
+
+// A link or junction is opened as itself (not followed). No FILE_SHARE_DELETE: while the handle is open the component
+// cannot be renamed, replaced or removed, so what was checked is still what the path means.
+HANDLE OpenDirectoryHandle(const std::filesystem::path& path) {
+	return CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+	                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+
+unsigned long HandleAttributes(const DumpHelperOptions& options, const std::filesystem::path& path, HANDLE handle) {
+	if (options.inspect != nullptr) {
+		return options.inspect(path.c_str(), handle);
+	}
+	FILE_ATTRIBUTE_TAG_INFO info {};
+	if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info))) {
+		return kAttributeInvalid;
+	}
+	return info.FileAttributes;
+}
+
+// Walks the folder from its drive root one component at a time, creating what is missing and keeping each component
+// open. A component that is a link, a junction or not a directory refuses the whole folder.
+bool OpenDirectoryChain(const DumpHelperOptions& options, const std::filesystem::path& folder, HeldDirectories& held) {
+	std::filesystem::path current = folder.root_path();
 	for (const auto& part : folder.relative_path()) {
 		if (part.empty() || part == L"." || part == L"..") {
 			return false;
 		}
 		current /= part;
-		unsigned long attributes = ProbeAttributes(options, current);
-		if (attributes == kAttributeInvalid) {
-			// Somebody else may make it between the probe and the create; the probe below decides.
+		HANDLE handle = OpenDirectoryHandle(current);
+		if (handle == INVALID_HANDLE_VALUE) {
+			const DWORD error = GetLastError();
+			if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+				return false;
+			}
+			// Somebody else may make it between the open and the create; the open below decides.
 			(void)MakeDirectory(options, current);
-			attributes = ProbeAttributes(options, current);
+			handle = OpenDirectoryHandle(current);
+			if (handle == INVALID_HANDLE_VALUE) {
+				return false;
+			}
 		}
+		const unsigned long attributes = HandleAttributes(options, current, handle);
 		if (attributes == kAttributeInvalid || (attributes & kAttributeReparsePoint) != 0 || (attributes & kAttributeDirectory) == 0) {
+			CloseHandle(handle);
 			return false;
 		}
+		held.Add(handle);
 	}
 	return true;
 }
@@ -127,24 +182,31 @@ bool Abandoned(const std::shared_ptr<DumpJob>& job) {
 // Everything that touches the file system. Runs on the worker thread; returns the dump's path or empty.
 std::filesystem::path WriteDumpOnWorker(const DumpTarget& target, const DumpHelperOptions& options, const std::shared_ptr<DumpJob>& job) {
 	const std::filesystem::path folder = options.directory.empty() ? DefaultCrashDumpDirectory() : options.directory;
-	if (folder.empty() || !IsLocalDumpDirectory(folder, options.driveType) || !PrepareDumpDirectory(options, folder) || Abandoned(job)) {
+	if (folder.empty() || !IsLocalDumpDirectory(folder, options.driveType)) {
 		return {};
+	}
+	HeldDirectories held;
+	if (!OpenDirectoryChain(options, folder, held) || Abandoned(job)) {
+		return {};
+	}
+	if (options.afterWalk != nullptr) {
+		options.afterWalk(folder);
 	}
 	const std::filesystem::path file = folder / DumpFileName(target.processId);
 	const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (handle == INVALID_HANDLE_VALUE) {
 		return {};
 	}
-	// The folder looked local, but a link swapped in meanwhile could still have sent the file elsewhere: check where it is.
+	// The components are still held, so the path cannot have changed meaning; check where the file really is anyway.
 	std::wstring finalPath;
 	if (!ProbeFinalPath(options, handle, finalPath) || !IsLocalFinalPath(finalPath, options.driveType) || Abandoned(job)) {
-		DiscardDumpFile(handle, file);
+		DiscardDumpFile(handle, options);
 		return {};
 	}
 	const DumpWriter writer = options.writeDump != nullptr ? options.writeDump : &WriteMiniDump;
 	const bool       ok     = writer(handle, target) && !Abandoned(job);
 	if (!ok) {
-		DiscardDumpFile(handle, file);
+		DiscardDumpFile(handle, options);
 		return {};
 	}
 	CloseHandle(handle);

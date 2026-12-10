@@ -425,6 +425,101 @@ void HelperKillsTarget() {
 	}
 }
 
+// ---- Destination checked against swaps ---------------------------------------------------------------------------
+
+struct PinProbe {
+	int  renameFailed = 0;
+	int  removeFailed = 0;
+	int  calls        = 0;
+};
+PinProbe g_pin;
+
+// While the components are held, none of them can be renamed or removed from under the walk.
+void TryToSwapComponents(const std::filesystem::path& folder) {
+	++g_pin.calls;
+	std::filesystem::path current = folder;
+	for (int level = 0; level < 2; ++level, current = current.parent_path()) {
+		if (!MoveFileW(current.c_str(), (current.native() + L"_swapped").c_str())) {
+			++g_pin.renameFailed;
+		} else {
+			MoveFileW((current.native() + L"_swapped").c_str(), current.c_str());
+		}
+		if (!RemoveDirectoryW(current.c_str())) {
+			++g_pin.removeFailed;
+		}
+	}
+}
+
+void ComponentsPinned() {
+	const auto dir = FreshDirectory();
+	Reset();
+	g_pin                     = {};
+	DumpHelperOptions options = HelperOptions(dir / L"outer" / L"inner", &CountingWriter);
+	options.afterWalk         = &TryToSwapComponents;
+	options.finalPath         = &FakeFinalPath;
+	g_finalPath               = L"\\\\?\\C:\\dumps\\x.dmp";
+	CHECK(!RunDumpHelper(FakeTarget(), options).empty());
+	g_finalPath.clear();
+	CHECK_EQ(g_pin.calls, 1);
+	CHECK_EQ(g_pin.renameFailed, 2);
+	CHECK_EQ(g_pin.removeFailed, 2);
+	CHECK_EQ(g_writeCalls, 1);
+	// Once the helper is done the components are free again.
+	CHECK(MoveFileW((dir / L"outer").c_str(), (dir / L"outer_moved").c_str()) != FALSE);
+	Remove(dir);
+}
+
+int  g_logCalls = 0;
+bool g_logSaid  = false;
+
+void RecordLog(const char* line) {
+	++g_logCalls;
+	g_logSaid = std::string(line).find("OL-DUMP-LEFT-IN-PLACE") != std::string::npos;
+}
+
+bool DispositionFails(void*) {
+	return false;
+}
+
+// A file that cannot be removed through its own handle is left and logged; it is never removed by path again.
+void CleanupOnlyThroughHandle() {
+	// Refused destination.
+	{
+		const auto dir = FreshDirectory();
+		Reset();
+		g_logCalls                = 0;
+		g_logSaid                 = false;
+		DumpHelperOptions options = HelperOptions(dir, &CountingWriter);
+		options.finalPath         = &FakeFinalPath;
+		options.setDisposition    = &DispositionFails;
+		options.log               = &RecordLog;
+		g_finalPath               = L"\\\\?\\UNC\\server\\share\\x.dmp";
+		CHECK(RunDumpHelper(FakeTarget(), options).empty());
+		g_finalPath.clear();
+		CHECK_EQ(g_writeCalls, 0);
+		CHECK_EQ(g_terminateCalls, 1);
+		CHECK(AnyDumpFiles(dir));
+		CHECK_EQ(g_logCalls, 1);
+		CHECK(g_logSaid);
+		Remove(dir);
+	}
+	// Failed write.
+	{
+		const auto dir = FreshDirectory();
+		Reset();
+		g_logCalls                = 0;
+		g_logSaid                 = false;
+		DumpHelperOptions options = HelperOptions(dir, &FailingWriter);
+		options.setDisposition    = &DispositionFails;
+		options.log               = &RecordLog;
+		CHECK(RunDumpHelper(FakeTarget(), options).empty());
+		CHECK_EQ(g_terminateCalls, 1);
+		CHECK(AnyDumpFiles(dir));
+		CHECK(g_logSaid);
+		Remove(dir);
+	}
+}
+
 // ---- Faulting-process side ---------------------------------------------------------------------------------------
 
 int          g_spawnCalls = 0;
@@ -594,6 +689,8 @@ int main(int argc, char** argv) {
 	    {"linked_folder", RefusesLinkedFolder},
 	    {"redirected_file", RefusesRedirectedFile},
 	    {"blocked_folder", BlockedFolderStillTerminates},
+	    {"components_pinned", ComponentsPinned},
+	    {"cleanup_through_handle", CleanupOnlyThroughHandle},
 	    {"helper_kills_target", HelperKillsTarget},
 	    {"end_spawn_fails", EndWhenSpawnFails},
 	    {"end_helper_exits", EndWhenHelperExits},

@@ -37,6 +37,12 @@ using DumpWriter         = bool (*)(void* fileHandle, const DumpTarget& target);
 using TargetTerminator   = void (*)(const DumpTarget& target, unsigned exitCode);
 // File attributes of a directory component (0xFFFFFFFF when unknown); null reads them from the open handle.
 using DirectoryInspector = unsigned long (*)(const wchar_t* path, void* handle);
+// Marks the file behind the handle for deletion when it closes (SetFileInformationByHandle); false when that failed.
+using DispositionSetter  = bool (*)(void* fileHandle);
+// Called with every component of the folder held open, before the file is created.
+using WalkObserver       = void (*)(const std::filesystem::path& folder);
+// A line for the diagnostic log; the helper has no console.
+using HelperLog          = void (*)(const char* line);
 // Creates one directory (CreateDirectoryW); false when it could not.
 using DirectoryCreator   = bool (*)(const wchar_t* path);
 // The final path of an open file, resolved through links and mounts; false when unknown.
@@ -54,6 +60,9 @@ struct DumpHelperOptions {
 	DirectoryInspector        inspect         = nullptr;
 	DirectoryCreator          createDirectory = nullptr;
 	FinalPathProbe            finalPath       = nullptr;
+	DispositionSetter         setDisposition  = nullptr;
+	WalkObserver              afterWalk       = nullptr;
+	HelperLog                 log             = nullptr;
 };
 
 // The per-user local dump folder, %LOCALAPPDATA%\OpenLoader\crashdumps; empty when it cannot be found.
@@ -67,8 +76,10 @@ struct DumpHelperOptions {
 
 // Writes the target's dump and returns its path, or empty on refusal, failure or timeout; nothing is sent. Every file
 // system step, including finding and creating the folder, runs on a worker thread inside the deadline. The folder is
-// refused if any component is a link or junction, and the opened file's real location must be a local fixed drive
-// path, or the file is removed and no dump is written. The target is ended afterwards, unconditionally.
+// refused if any component is a link or junction. Each component is held open, without delete sharing, until the file
+// is created and checked, so nothing can be swapped in between. The opened file's real location must be a local fixed
+// drive path, or the file is removed and no dump is written; a file is only ever removed through its own handle, never
+// by resolving its path again, and if that fails it is left and logged. The target is ended afterwards, unconditionally.
 [[nodiscard]] std::filesystem::path RunDumpHelper(const DumpTarget& target, const DumpHelperOptions& options = {}) noexcept;
 
 // The helper executable's entry: reads the request from the command line and runs it. Returns the process exit code.
