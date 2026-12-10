@@ -71,10 +71,16 @@ using LoadLevelsFn = void (*)(uint8_t);
 using IsCharmUsableFn = int32_t (*)(void *, void *);
 using DrawLabelFn = void (*)(void *);
 using SavesFn = void (*)(void);
+// Table checks stop startup with this exit code (tables_internal.h).
+constexpr int kTableCheckExitCode = 211;
+const char *const kLevelsUnavailable =
+    "Table check failed: Levels: row storage is unavailable. "
+    "D2RLoader stopped startup instead of running the game with this table.";
 
 #if defined(__unix__)
+// A negative exit_code expects SIGABRT; otherwise the child must exit with that code.
 template <typename F>
-bool child_aborts(F fn) {
+bool child_stops(F fn, int exit_code = -1) {
     std::fflush(nullptr);
     pid_t pid = fork();
     if (pid == 0) {
@@ -85,7 +91,8 @@ bool child_aborts(F fn) {
     }
     int status = 0;
     waitpid(pid, &status, 0);
-    return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+    if (exit_code < 0) return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+    return WIFEXITED(status) && WEXITSTATUS(status) == exit_code;
 }
 #endif
 
@@ -101,9 +108,9 @@ void test_off_mode(ol::cr::ExportTable &off) {
 #if defined(__unix__)
     auto place = off.find_by_ordinal<std::remove_pointer_t<PlaceBorderFn>>(1355);
     CR_CHECK(place != nullptr);
-    CR_CHECK(child_aborts([&] { (void)place(0, nullptr, nullptr, nullptr); }));
+    CR_CHECK(child_stops([&] { (void)place(0, nullptr, nullptr, nullptr); }));
     auto levels = off.find_by_ordinal<std::remove_pointer_t<LoadLevelsFn>>(1162);
-    CR_CHECK(child_aborts([&] { levels(0); }));
+    CR_CHECK(child_stops([&] { levels(0); }, kTableCheckExitCode));
 #endif
 }
 
@@ -151,7 +158,7 @@ void test_record_mode(ol::cr::ExportTable &off) {
     // A memory-safety check still aborts in record mode, after its record reaches the file.
     auto stat_order = on.find_by_ordinal<void(void *)>(1223);
     int32_t oversized[4] = {32769, 0, 0, 0};
-    CR_CHECK(child_aborts([&] { stat_order(oversized); }));
+    CR_CHECK(child_stops([&] { stat_order(oversized); }));
     const auto flushed = read_rows(path);
     const Row *hard = find_row(flushed, 1223, "abort",
                                "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
@@ -190,7 +197,7 @@ void test_record_mode(ol::cr::ExportTable &off) {
     CR_CHECK(shared_1201 && shared_1201->count == 1);
     CR_CHECK(shared_1202 && shared_1202->count == 2);
 
-    const Row *table = find_row(rows, 1162, "fatal", "Levels row storage is unavailable");
+    const Row *table = find_row(rows, 1162, "fatal", kLevelsUnavailable);
     CR_CHECK(table && table->count == 1);
     CR_CHECK(caller_in_test(table));
     CR_CHECK(find_row(rows, 1162, "unbound", "game.fn.get_data_tables") != nullptr);

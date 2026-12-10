@@ -58,7 +58,7 @@ void fw(void* obj, intptr_t off, T v) {
 // ── Table rows ──────────────────────────────────────────────
 // Rows of one game table, laid out stride bytes apart; an unbound stride is fatal.
 struct TableRows {
-    explicit TableRows(const char* stride_const);
+    TableRows(const char* table, const char* stride_const);
     void* operator()(void* rows, int64_t i) const {
         return static_cast<char*>(rows) + static_cast<size_t>(i) * stride;
     }
@@ -70,19 +70,18 @@ extern thread_local constinit std::jmp_buf g_intercept_jmp;
 extern thread_local constinit bool g_intercept_active;
 extern thread_local constinit char g_last_fatal[2048];
 extern thread_local constinit int g_last_exit_code;
-extern thread_local constinit bool g_did_abort;
 
-[[noreturn]] void Fatal(const char* msg);
-// Logs reason as an ERROR before aborting.
-[[noreturn]] void TablesAbort(const char* reason);
+inline constexpr int64_t kNoRow = -1;
+inline constexpr int kExcelDialogExitCode = 210;
+inline constexpr int kTableCheckExitCode = 211;
+
+// Both stop startup: log at ERROR, show a modal error box unless OPENLOADER_NO_DIALOGS, then exit.
+[[noreturn]] void TableFatal(const char* table, int64_t row, const char* check);
 // The same for memory-safety checks: record mode records them but never recovers.
-[[noreturn]] void FatalHard(const char* msg);
-[[noreturn]] void TablesAbortHard(const char* reason);
-[[noreturn]] void TablesExit(int code);
-void TablesLog(const char* cat, const char* msg);
-
+[[noreturn]] void TableFatalHard(const char* table, int64_t row, const char* check);
 // kind 0=page, 1=txt
 [[noreturn]] void ExcelDialogFatal(int kind, const char* table, const char* reason);
+void TablesLog(const char* cat, const char* msg);
 
 // ── Game seed step ──────────────────────────────────────────
 uint32_t SeedStep(void* seed_pair);
@@ -173,6 +172,7 @@ struct ThreadState {
     bool startup_trace_active = false;
     int forced_txt_counter = 0;
     int base_pass_counter = 0;
+    bool monpet_txt_forced = false;
 };
 ThreadState& tls();
 

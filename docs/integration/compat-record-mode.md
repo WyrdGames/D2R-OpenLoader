@@ -27,15 +27,16 @@ reaches a power of two, and once more at exit, so it is up to date even if the p
 | A placeholder ordinal is called (no real body yet: the saves group, unimplemented noname ordinals) | does nothing | does nothing, records `placeholder` |
 | An ordinal looks up a binding that is absent, has another kind, or is a null function | uses its neutral value | same, records `unbound` |
 | `ol_cr_first_unbound_required` finds a required binding unbound | returns its name; the host refuses to attach | records `required` for each and returns null, so the host attaches |
-| A tables, world or other validation check would stop the process (`Fatal`, table-load abort or exit, outdoor fatal) | logs, then aborts or exits | logs, records `fatal`, and the export returns its zero value (0, null, false or nothing) |
-| A memory-safety check fails (below) | logs, then aborts | logs, records `abort`, writes the file, then aborts as before |
+| A tables, world or other validation check would stop the process (a table check, an Excel load error, an outdoor fatal) | logs, then stops startup (table checks exit with 211, Excel errors with 210) or aborts | logs, records `fatal`, and the export returns its zero value (0, null, false or nothing) |
+| A memory-safety check fails (below) | logs, then stops the process | logs, records `abort`, writes the file, then stops the process as before |
 | A noname check would call the game's `fatal_error` | calls it | records `fatal` and skips the call; the export returns the neutral value it already returns after it |
 
 The memory-safety checks never recover, because the game would go on to read or write past what the table holds:
-table vector size limit and allocation failure (1173-1176), `Levels.Id` other than its row index, `Levels.Act`
+table vector size limit and allocation failure (1173-1176), the Excel text line-ending buffer size limit and
+allocation failure (1184), `Levels.Id` other than its row index, `Levels.Act`
 above 4, Levels or LevelDefs outside 1-65536 rows or with different row counts (1162, 1163), gem rows past the item
 table (1181), item-type relation storage that does not match the row count or an `Equiv1`/`Equiv2` parent outside
-the table (1182), and ItemStatCost above 32,768 rows (1223).
+the table (1182; a circular parent chain stays a `fatal`), and ItemStatCost above 32,768 rows (1223).
 
 1176 (AppendTreasureClassItem) checks its own entry limit first; that check stays a `fatal`, so in record mode the
 export returns null. Only the growth step after it, through the shared vector code, aborts.
