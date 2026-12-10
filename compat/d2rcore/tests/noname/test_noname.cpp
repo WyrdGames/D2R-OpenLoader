@@ -56,6 +56,7 @@ void* g_tls_capture_handle = nullptr;
 uint8_t* g_tls_capture_buffer = nullptr;
 uint32_t g_tls_capture_limit = 0;
 uint32_t g_tls_capture_offset = 0;
+bool g_tls_capture_ok = true;
 
 /* Core state storage */
 intptr_t g_stored_state_a = 0;
@@ -201,6 +202,7 @@ static void reset_state() {
     g_game_port = 0;
     g_automatic_port_mapping = false;
     g_tls_capture_mode = false;
+    g_tls_capture_ok = true;
     g_tls_capture_handle = nullptr;
     g_tls_capture_buffer = nullptr;
     g_tls_capture_limit = 0;
@@ -300,6 +302,7 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.tls.capture_buffer", &g_tls_capture_buffer);
     b.set_var("core.tls.capture_limit", &g_tls_capture_limit);
     b.set_var("core.tls.capture_offset", &g_tls_capture_offset);
+    b.set_var("core.tls.capture_ok", &g_tls_capture_ok);
 
     /* core state storage */
     b.set_var("core.stored_state_a", &g_stored_state_a);
@@ -548,6 +551,7 @@ static void test_V15_07() {
     CR_CHECK_EQ(g_tls_capture_offset, 100u);
     CR_CHECK_EQ(buffer[99], static_cast<uint8_t>(0xAB));
     CR_CHECK_EQ(g_write_original_calls, 0);
+    CR_CHECK(g_tls_capture_ok);
 
     /* Over the limit: nothing copied, no truncation */
     g_tls_capture_offset = 246;
@@ -556,15 +560,22 @@ static void test_V15_07() {
     CR_CHECK_EQ(written, 0u);
     CR_CHECK_EQ(g_tls_capture_offset, 246u);
     CR_CHECK_EQ(buffer[246], static_cast<uint8_t>(0));
+    CR_CHECK(!g_tls_capture_ok);
     CR_CHECK_EQ(fn_219(&handle, data, 10, &written), 0u);
     CR_CHECK_EQ(g_tls_capture_offset, 256u);
+    CR_CHECK(!g_tls_capture_ok);
 
     /* Invalid arguments */
     g_tls_capture_offset = 0;
+    g_tls_capture_ok = true;
     CR_CHECK_EQ(fn_219(&handle, data, 4, nullptr), 0x57u);
+    CR_CHECK(!g_tls_capture_ok);
+    g_tls_capture_ok = true;
     written = 999;
     CR_CHECK_EQ(fn_219(&handle, nullptr, 4, &written), 0x57u);
     CR_CHECK_EQ(written, 0u);
+    CR_CHECK(!g_tls_capture_ok);
+    g_tls_capture_ok = true;
     written = 999;
     CR_CHECK_EQ(fn_219(&handle, nullptr, 0, &written), 0u);
     CR_CHECK_EQ(written, 0u);
@@ -581,6 +592,24 @@ static void test_V15_07() {
     CR_CHECK(g_write_original_handle == &handle);
     CR_CHECK_EQ(g_write_original_calls, 3);
     CR_CHECK_EQ(g_tls_capture_offset, 0u);
+    CR_CHECK(g_tls_capture_ok);
+
+    /* A capture without all of its state writes nothing and does not reach the game */
+    g_tls_capture_mode = true;
+    for (const char* name : {"core.tls.capture_buffer", "core.tls.capture_limit",
+                             "core.tls.capture_offset", "core.tls.capture_ok"}) {
+        void* bound = ol_cr_bindings_get_var(bind.get(), name);
+        bind.set_var(name, nullptr);
+        ol::cr::ExportTable partial;
+        ol_cr_register_noname(partial.get(), bind.get());
+        written = 999;
+        CR_CHECK_EQ(partial.find_by_ordinal<uint32_t(void* const*, const void*, uint32_t, uint32_t*)>(219)(
+                        &handle, data, 4, &written), 1u);
+        CR_CHECK_EQ(written, 999u);
+        CR_CHECK_EQ(g_tls_capture_offset, 0u);
+        CR_CHECK_EQ(g_write_original_calls, 3);
+        bind.set_var(name, bound);
+    }
 }
 
 /* ── V15-08: Inventory-grid stub (ordinal 1047) ──────────────────────── */
@@ -1925,7 +1954,8 @@ struct FakeContainer {
     int passes_to_finish_all = -1;
     void (*on_cancel)(FakeContainer&, FakeTask&) = nullptr;
     void (*in_gap)(FakeContainer&) = nullptr;   /* runs after an empty snapshot has dropped the lock */
-    bool closed = false;
+    int empty_checks = 0;
+    int deny_empty_checks = 0;
     std::mutex mutex;
 };
 
@@ -1954,20 +1984,20 @@ static uint32_t fake_snapshot(void* c, void** out, uint32_t capacity) {
     return n;
 }
 
-/* Registration is refused once the container has been closed. */
-static bool fake_register(FakeContainer& fc, FakeTask& task) {
+static void fake_register(FakeContainer& fc, FakeTask& task) {
     std::lock_guard<std::mutex> lock(fc.mutex);
-    if (fc.closed) return false;
     fc.items.push_back(&task);
-    return true;
 }
 
 static bool fake_close_if_empty(void* c) {
     FakeContainer& fc = as_container(c);
     std::lock_guard<std::mutex> lock(fc.mutex);
-    if (!fc.items.empty()) return false;
-    fc.closed = true;
-    return true;
+    ++fc.empty_checks;
+    if (fc.deny_empty_checks > 0) {
+        --fc.deny_empty_checks;
+        return false;
+    }
+    return fc.items.empty();
 }
 
 static void fake_remove(void* c, void* item) {
@@ -2122,7 +2152,7 @@ static FakeTask g_gap_task;
 
 static void register_in_gap(FakeContainer& fc) {
     g_gap_task = FakeTask{};
-    CR_CHECK(fake_register(fc, g_gap_task));
+    fake_register(fc, g_gap_task);
     fc.in_gap = nullptr;
 }
 
@@ -2143,12 +2173,11 @@ static void test_Q3_1361_registered_in_final_gap() {
     CR_CHECK_EQ(g_gap_task.cancels, 1);
     CR_CHECK_EQ(g_gap_task.refs, 0);
     CR_CHECK_EQ(fc.removals, 1);
-    CR_CHECK(fc.closed);
     g_container = nullptr;
 }
 
-static void test_Q3_1361_closed_on_return() {
-    std::fprintf(stderr, "Q3-1361: registration is refused once the drain has returned\n");
+static void test_Q3_1361_empty_check_decides() {
+    std::fprintf(stderr, "Q3-1361: only a true empty check ends the drain, and it closes nothing\n");
     reset_state();
     ol::cr::Bindings bind = make_task_bindings();
     ol::cr::ExportTable exports;
@@ -2157,13 +2186,19 @@ static void test_Q3_1361_closed_on_return() {
 
     FakeContainer fc;
     g_container = &fc;
-    fill_container(fc, 3);
+    fill_container(fc, 0);
+    fc.deny_empty_checks = 2;
+    fn(&fc);
+    CR_CHECK_EQ(fc.empty_checks, 3);
+    CR_CHECK_EQ(fc.snapshots, 3);
+
+    FakeTask late;
+    fake_register(fc, late);
+    CR_CHECK_EQ(fc.items.size(), size_t{1});
     fn(&fc);
     CR_CHECK(fc.items.empty());
-    CR_CHECK(fc.closed);
-    FakeTask late;
-    CR_CHECK(!fake_register(fc, late));
-    CR_CHECK(fc.items.empty());
+    CR_CHECK_EQ(late.cancels, 1);
+    CR_CHECK_EQ(late.refs, 0);
     g_container = nullptr;
 }
 
@@ -2198,7 +2233,7 @@ static void test_Q3_1361_each_binding_required() {
         CR_CHECK_EQ(g_fatal_error_calls, 0);
         CR_CHECK_EQ(fc.snapshots, 0);
         CR_CHECK_EQ(fc.items.size(), size_t{2});
-        CR_CHECK(!fc.closed);
+        CR_CHECK_EQ(fc.empty_checks, 0);
         CR_CHECK(g_log_text.find(std::string("CancelDrainTaskContainer: ") + missing.name + " is unbound") != std::string::npos);
         g_container = nullptr;
     }
@@ -3959,7 +3994,7 @@ int main() {
     test_Q3_1361_states();
     test_Q3_1361_registered_during_drain();
     test_Q3_1361_registered_in_final_gap();
-    test_Q3_1361_closed_on_return();
+    test_Q3_1361_empty_check_decides();
     test_Q3_1361_each_binding_required();
     test_Q3_1361_async_completion();
     test_Q3_1361_thread_mark();
