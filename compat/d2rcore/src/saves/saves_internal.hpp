@@ -243,7 +243,7 @@ struct Bindings {
     void (*bit_write)(void*, uint32_t, uint32_t) = nullptr;  // the game writer returns nothing
     intptr_t f_stream_error = 0;
 
-    intptr_t f_unit_kind = 0, f_unit_id = 0, f_unit_data = 0, f_unit_statlist = 0, f_unit_dc = 0;
+    intptr_t f_unit_kind = 0, f_unit_id = 0, f_unit_class_id = 0, f_unit_data = 0, f_unit_statlist = 0, f_unit_dc = 0;
     intptr_t f_item_flags = 0, f_item_page = 0, f_item_file_index = 0, f_item_stash_qty = 0;
     intptr_t f_player_name = 0;
     intptr_t c_unit_player = 0, c_unit_item = 0, c_item_runeword = 0, c_page_custom = 0;

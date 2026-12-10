@@ -12,6 +12,7 @@
 #include "stash_state.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstdint>
@@ -387,8 +388,7 @@ void WORLD_InitializeGameMonsterRegions(void* game) {
 
     g_wb.build_monster_regions(game);
 
-    int32_t game_version = fld<int32_t>(game, g_wb.f_game_game_version);
-    void* tables = g_wb.get_data_tables(game_version);
+    void* tables = g_wb.get_data_tables(fld<uint8_t>(game, g_wb.f_game_game_version));
     int32_t n = fld<int32_t>(tables, g_wb.f_data_tables_superunique_count);
     if (n > 0 && g_wb.f_game_superunique_spawned.bound) {
         char* bitset = ol::cr::field_at(game, g_wb.f_game_superunique_spawned);
@@ -666,7 +666,7 @@ void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
     if (!owner) return;
 
     void* pd = g_wb.get_player_data(owner);
-    const char* name = fld<const char*>(pd, g_wb.f_player_data_name);
+    const char* name = &fld<char>(pd, g_wb.f_player_data_name);  // stored inline, not a pointer
 
     uint8_t msg[81];
     std::memset(msg, 0, 81);
@@ -675,8 +675,7 @@ void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
     uint32_t ownerUnitId = fld<uint32_t>(owner, g_wb.f_unit_id);
     std::memcpy(msg + 1, &ownerUnitId, 4);
 
-    size_t nameLen = std::strlen(name);
-    if (nameLen > 60) nameLen = 60;
+    const size_t nameLen = static_cast<size_t>(std::find(name, name + 60, '\0') - name);
     std::memcpy(msg + 5, name, nameLen);
 
     std::memcpy(msg + 66, &portalId, 4);
@@ -690,7 +689,7 @@ void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
         void* list = g_wb.get_state_stat_list(
             owner, static_cast<int32_t>(g_wb.c_state_portal_flag));
         if (list) {
-            int32_t gv = fld<int32_t>(game, g_wb.f_game_game_version);
+            uint8_t gv = fld<uint8_t>(game, g_wb.f_game_game_version);
             int32_t val = g_wb.get_stat_in_list(
                 gv, list, static_cast<int32_t>(g_wb.c_stat_portal_flag), 0);
             flag = static_cast<uint8_t>(val);

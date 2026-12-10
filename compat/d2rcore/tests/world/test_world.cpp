@@ -23,6 +23,19 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 /* ── Declaration for the registration function ───────────────────────── */
 
 extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
@@ -81,7 +94,7 @@ constexpr intptr_t OFF_ODATA_PORTAL_ST   = 2;  // uint8_t
 constexpr intptr_t ODATA_SIZE            = 4;
 
 /* Player data layout: */
-constexpr intptr_t OFF_PDATA_NAME        = 0;  // char*
+constexpr intptr_t OFF_PDATA_NAME        = 4;  // inline chars
 
 /* Game object layout: */
 constexpr intptr_t OFF_GAME_REGIONS      = 0;   // void*
@@ -286,7 +299,11 @@ void fake_on_regions_releasing(void* r) { g_on_regions_releasing.push_back(r); }
 void fake_herald_forget_game(void* r) { g_herald_forget_game.push_back(r); }
 
 void* fake_get_level_record(uint64_t, int32_t) { return g_level_record_ret; }
-void* fake_get_data_tables(int32_t) { return g_data_tables_ret; }
+int32_t g_data_tables_version = -1;
+void* fake_get_data_tables(int32_t version) {
+    g_data_tables_version = version;
+    return g_data_tables_ret;
+}
 
 void fake_build_monster_regions(void* game) {
     std::lock_guard<std::mutex> lock(g_regions_mu);
@@ -368,7 +385,11 @@ int fake_unit_has_state(void* unit, int32_t state) {
 }
 
 void* fake_get_state_stat_list(void*, int32_t) { return g_state_stat_list_ret; }
-int32_t fake_get_stat_in_list(int32_t, void*, int32_t, int32_t) { return g_stat_in_list_ret; }
+int32_t g_stat_in_list_version = -1;
+int32_t fake_get_stat_in_list(int32_t version, void*, int32_t, int32_t) {
+    g_stat_in_list_version = version;
+    return g_stat_in_list_ret;
+}
 
 void fake_mirror_result_clear(void* out) {
     g_mirror_clear_called = true;
@@ -484,6 +505,8 @@ void reset_state() {
     g_has_state.clear();
     g_state_stat_list_ret = nullptr;
     g_stat_in_list_ret = 0;
+    g_stat_in_list_version = -1;
+    g_data_tables_version = -1;
     g_mirror_clear_called = false;
     g_sent_message.clear();
     g_send_called = false;
@@ -795,6 +818,7 @@ void test_V_1156_1() {
     int32_t version_after = 0;
     std::memcpy(&version_after, game + OFF_GAME_VERSION, 4);
     CR_CHECK_EQ(version_after, version);
+    CR_CHECK_EQ(g_data_tables_version, 0x5a);
 
     CR_CHECK_EQ(g_on_game_created.size(), 1u);
     CR_CHECK(g_on_game_created[0] == game);
@@ -1509,10 +1533,8 @@ void test_V_1160_1() {
     g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
     g_portal_owner_id = 9;
 
-    uint8_t pdata[64] = {};
-    const char* name = "Abc";
-    const char** nameptr = &name;
-    std::memcpy(pdata + OFF_PDATA_NAME, nameptr, sizeof(const char*));
+    uint8_t pdata[128] = {};
+    std::memcpy(pdata + OFF_PDATA_NAME, "Abc", 4);
     g_player_data_ret = pdata;
 
     int client = 1;
@@ -1563,12 +1585,8 @@ void test_V_1160_2() {
     g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
     g_portal_owner_id = 9;
 
-    char long_name[80];
-    std::memset(long_name, 'X', 70);
-    long_name[70] = '\0';
-    uint8_t pdata[64] = {};
-    const char* nameptr = long_name;
-    std::memcpy(pdata + OFF_PDATA_NAME, &nameptr, sizeof(const char*));
+    uint8_t pdata[128] = {};
+    std::memset(pdata + OFF_PDATA_NAME, 'X', 70);
     g_player_data_ret = pdata;
 
     int client = 1;
@@ -1602,9 +1620,10 @@ void test_V_1160_3() {
     g_state_stat_list_ret = &dummy_list;
     g_stat_in_list_ret = 513;
 
-    uint8_t pdata[64] = {};
-    const char* name = "A";
-    std::memcpy(pdata + OFF_PDATA_NAME, &name, sizeof(const char*));
+    uint8_t pdata[128] = {};
+    std::memcpy(pdata + OFF_PDATA_NAME, "A", 2);
+    const uint8_t versionBytes[4] = {3, 0xAA, 0xBB, 0xCC};
+    std::memcpy(game + OFF_GAME_VERSION, versionBytes, 4);
     g_player_data_ret = pdata;
 
     int client = 1;
@@ -1613,6 +1632,7 @@ void test_V_1160_3() {
 
     CR_CHECK(g_send_called);
     CR_CHECK_EQ(g_sent_message[80], 1);
+    CR_CHECK_EQ(g_stat_in_list_version, 3);
 }
 
 void test_V_1160_4() {
@@ -1631,6 +1651,64 @@ void test_V_1160_4() {
     g_portal_owner_id = 9;
     fn(game, &client, 41, 42, 300, 10, 20);
     CR_CHECK(!g_send_called);
+}
+
+/* One readable page followed by an inaccessible one, so a read past `end()` faults. */
+struct GuardedPage {
+    uint8_t* base = nullptr;
+    size_t page = 0;
+    GuardedPage() {
+#ifdef _WIN32
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        page = info.dwPageSize;
+        base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        DWORD old = 0;
+        if (!base || !VirtualProtect(base + page, page, PAGE_NOACCESS, &old)) std::abort();
+#else
+        page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        void* p = mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) std::abort();
+        base = static_cast<uint8_t*>(p);
+        if (mprotect(base + page, page, PROT_NONE) != 0) std::abort();
+#endif
+    }
+    ~GuardedPage() {
+#ifdef _WIN32
+        VirtualFree(base, 0, MEM_RELEASE);
+#else
+        munmap(base, 2 * page);
+#endif
+    }
+    GuardedPage(const GuardedPage&) = delete;
+    GuardedPage& operator=(const GuardedPage&) = delete;
+    uint8_t* end() const { return base + page; }
+};
+
+void test_V_1160_5() {
+    std::fprintf(stderr, "V-1160-5\n");
+    reset_state();
+
+    uint8_t game[GAME_SIZE] = {};
+    uint8_t portal_unit[UNIT_SIZE] = {};
+    g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_OBJECT), 41, portal_unit});
+    uint8_t owner_unit[UNIT_SIZE] = {};
+    g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
+    g_portal_owner_id = 9;
+
+    GuardedPage memory;
+    uint8_t* pdata = memory.end() - OFF_PDATA_NAME - 60;
+    std::memset(pdata + OFF_PDATA_NAME, 'Y', 60);
+    g_player_data_ret = pdata;
+
+    int client = 1;
+    auto fn = g_exports.find_by_ordinal<SendLinkFn>(1160);
+    fn(game, &client, 41, 42, 300, 10, 20);
+
+    CR_CHECK(g_send_called);
+    for (int i = 5; i < 65; ++i)
+        CR_CHECK_EQ(g_sent_message[static_cast<size_t>(i)], 'Y');
+    CR_CHECK_EQ(g_sent_message[65], 0);
 }
 
 void test_V_1161_1() {
@@ -2145,6 +2223,7 @@ int main() {
     test_V_1160_2();
     test_V_1160_3();
     test_V_1160_4();
+    test_V_1160_5();
     test_V_1161_1();
     test_V_1161_2();
     test_V_1161_3();
