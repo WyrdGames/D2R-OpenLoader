@@ -39,6 +39,9 @@ struct Pe64Builder {
     std::vector<uint8_t> build() const;
 };
 
+std::vector<uint8_t> mapFlat(const std::vector<uint8_t>& file,
+                             const ol::mapper::ParsedImage& img);
+
 Pe64Builder minimalPe64();
 Pe64Builder minimalPe64WithReloc(uint16_t relocType, uint32_t targetOffset);
 Pe64Builder pe64WithImport(const std::string& dllName, const std::string& funcName);

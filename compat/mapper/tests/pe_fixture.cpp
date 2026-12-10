@@ -120,6 +120,23 @@ std::vector<uint8_t> Pe64Builder::build() const {
     return out;
 }
 
+std::vector<uint8_t> mapFlat(const std::vector<uint8_t>& file,
+                             const ParsedImage& img) {
+    std::vector<uint8_t> mapped(img.opt.SizeOfImage, 0);
+    std::memcpy(mapped.data(), file.data(),
+                std::min<size_t>(img.opt.SizeOfHeaders, file.size()));
+    for (uint16_t i = 0; i < img.numSections; ++i) {
+        auto& s = img.sections[i];
+        if (s.SizeOfRawData > 0) {
+            uint32_t copyLen = std::min(s.SizeOfRawData, s.VirtualSize);
+            if (copyLen == 0) copyLen = s.SizeOfRawData;
+            std::memcpy(mapped.data() + s.VirtualAddress,
+                        file.data() + s.PointerToRawData, copyLen);
+        }
+    }
+    return mapped;
+}
+
 Pe64Builder minimalPe64() {
     Pe64Builder b;
     std::vector<uint8_t> textData = {0xC3};

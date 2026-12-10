@@ -7,23 +7,6 @@
 
 using namespace ol::mapper;
 
-static std::vector<uint8_t> mapFlat(const std::vector<uint8_t>& file,
-                                    const ParsedImage& img) {
-    std::vector<uint8_t> mapped(img.opt.SizeOfImage, 0);
-    std::memcpy(mapped.data(), file.data(),
-                std::min<size_t>(img.opt.SizeOfHeaders, file.size()));
-    for (uint16_t i = 0; i < img.numSections; ++i) {
-        auto& s = img.sections[i];
-        if (s.SizeOfRawData > 0) {
-            uint32_t copyLen = std::min(s.SizeOfRawData, s.VirtualSize);
-            if (copyLen == 0) copyLen = s.SizeOfRawData;
-            std::memcpy(mapped.data() + s.VirtualAddress,
-                        file.data() + s.PointerToRawData, copyLen);
-        }
-    }
-    return mapped;
-}
-
 static void tv02_reloc_dir64() {
     uint32_t targetOff = 8;
     auto b = mt::minimalPe64WithReloc(kRelocDir64, targetOff);
@@ -33,7 +16,7 @@ static void tv02_reloc_dir64() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto relocs = parseRelocations(mapped.data(), img);
     MT_CHECK(relocs.ok);
     MT_CHECK(relocs.entries.size() >= 1);
@@ -58,7 +41,7 @@ static void tv03_reloc_highlow() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto relocs = parseRelocations(mapped.data(), img);
     MT_CHECK(relocs.ok);
     MT_CHECK(relocs.entries.size() >= 1);
@@ -100,7 +83,7 @@ static void tv04_reloc_absolute() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto relocs = parseRelocations(mapped.data(), img);
     MT_CHECK(relocs.ok);
     MT_CHECK_EQ(relocs.entries.size(), size_t{0});

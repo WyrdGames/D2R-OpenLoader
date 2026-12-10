@@ -25,6 +25,7 @@ include(CTest)
 add_library(ol_mapper_core STATIC
   src/pe_validate.cpp
   src/relocations.cpp
+  src/tls.cpp
   src/imports.cpp
   src/image_guard.cpp
   src/sha256.cpp
