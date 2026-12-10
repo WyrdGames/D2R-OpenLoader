@@ -102,7 +102,7 @@ struct NonameBindings {
     /* game.slot — game state */
     intptr_t (*slot_state_query)(void);
     intptr_t (*slot_table_query)(intptr_t);
-    bool (*slot_query_1135)(void**);
+    bool (*slot_query_1135)(void** out, void* name, const char* const* names, uint32_t count);
     void (*slot_release_1135)(void*);
 
     /* game.slot — encounter */
@@ -1210,18 +1210,19 @@ static void NONAME_185(uint32_t* target, uint32_t value) {
     target[3] = 0xFFFFFFFFu;
 }
 
-static void NONAME_1135(void** param) {
+/* Texture array creation. The game passes the output handle, the array name
+ * (a string object the callee takes ownership of), the member texture names,
+ * their count and a trailing flag byte; it checks the returned bool. The game
+ * routine bound here takes the first four unchanged. The flag's meaning is not
+ * known yet, so it is accepted and ignored, and a failed build leaves the
+ * caller's handle as the game routine left it. */
+static bool NONAME_1135(void** out, void* name, const char* const* names, uint32_t count, uint8_t flag) {
+    (void)flag;
     try {
-        if (g_nb.slot_query_1135) {
-            bool result = g_nb.slot_query_1135(param);
-            if (!result) {
-                void* p = *param;
-                *param = nullptr;
-                if (g_nb.slot_release_1135)
-                    g_nb.slot_release_1135(p);
-            }
-        }
+        if (g_nb.slot_query_1135)
+            return g_nb.slot_query_1135(out, name, names, count);
     } catch (...) {}
+    return false;
 }
 
 /* Encounter hooks */
@@ -1929,7 +1930,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1071, "EncounterSpawnTable1071", NONAME_1071);
     REG(1111, "EncounterHelper1111", NONAME_1111);
     REG(1117, "EncounterHelper1117", NONAME_1117);
-    REG(1135, "QueryAndRelease", NONAME_1135);
+    REG(1135, "CreateTextureArray", NONAME_1135);
     REG(1145, "EncounterClone1145", NONAME_1145);
     REG(1146, "EncounterClone1146", NONAME_1146);
     REG(1147, "EncounterClone1147", NONAME_1147);

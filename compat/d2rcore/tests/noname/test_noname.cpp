@@ -1754,6 +1754,56 @@ static void test_V15_Z01() {
     CR_CHECK(g_log_levels.empty());
 }
 
+/* ── 1135 texture array creation ─────────────────────────────────────── */
+
+struct TextureArrayCall {
+    int calls = 0;
+    void** out = nullptr;
+    void* name = nullptr;
+    const char* const* names = nullptr;
+    uint32_t count = 0;
+    bool result = false;
+};
+static TextureArrayCall g_tex_array;
+
+static bool fake_texture_array(void** out, void* name, const char* const* names, uint32_t count) {
+    g_tex_array.calls++;
+    g_tex_array.out = out;
+    g_tex_array.name = name;
+    g_tex_array.names = names;
+    g_tex_array.count = count;
+    return g_tex_array.result;
+}
+
+static void test_1135_forwards_all_arguments() {
+    std::fprintf(stderr, "1135: texture array arguments and result forwarded\n");
+    reset_state();
+    g_tex_array = TextureArrayCall{};
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.slot.query_1135",
+                reinterpret_cast<void(*)(void)>(&fake_texture_array));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<bool(void**, void*, const char* const*, uint32_t, uint8_t)>(1135);
+    CR_CHECK(fn != nullptr);
+
+    void* handle = reinterpret_cast<void*>(uintptr_t{0x1234});
+    char name[16] = "array";
+    const char* names[2] = {"a", "b"};
+    g_tex_array.result = true;
+    CR_CHECK(fn(&handle, name, names, 2, 1));
+    CR_CHECK_EQ(g_tex_array.calls, 1);
+    CR_CHECK(g_tex_array.out == &handle);
+    CR_CHECK(g_tex_array.name == static_cast<void*>(name));
+    CR_CHECK(g_tex_array.names == names);
+    CR_CHECK_EQ(g_tex_array.count, uint32_t{2});
+
+    /* A failed build reports false and leaves the caller's handle alone. */
+    g_tex_array.result = false;
+    CR_CHECK(!fn(&handle, name, names, 2, 0));
+    CR_CHECK(handle == reinterpret_cast<void*>(uintptr_t{0x1234}));
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -1803,6 +1853,7 @@ int main() {
     test_V15_Z08();
     test_V15_Z08_wrong_kind();
     test_V15_Z09();
+    test_1135_forwards_all_arguments();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,
