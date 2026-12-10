@@ -52,8 +52,11 @@ constexpr int32_t kPlayer = 0, kMonster = 1, kObject = 2, kMissile = 3, kItem = 
 
 /* ── Fake object layouts ─────────────────────────────────────────────── */
 
+constexpr uint32_t kIscFlagSigned = 1u << 1;
+
 struct FakeISCRow {
-    int32_t  Signed;
+    int32_t  oldSigned;  // unbound; holds garbage so only the flags bit can decide
+    uint32_t flags;
     int32_t  Damagerelated;
     int32_t  queueChanged;
     int32_t  fMin;
@@ -326,6 +329,7 @@ uint8_t g_ctx_fail_byte;
 void reset_test_state() {
     std::memset(g_isc_rows, 0, sizeof(g_isc_rows));
     for (auto& r : g_isc_rows) {
+        r.oldSigned = static_cast<int32_t>(0xA5A5A5A5u);
         r.opStat1 = 65535;
         r.opStat2 = 65535;
         r.opStat3 = 65535;
@@ -776,7 +780,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.InventoryNextItem", stub_InventoryNextItem);
     REG_FN(b, "game.fn.StackRefillContext", stub_StackRefillContext);
 
-    FIELD(b, "game.field.ItemStatCost.Signed", FakeISCRow, Signed);
+    FIELD(b, "game.field.ItemStatCost.flags", FakeISCRow, flags);
     FIELD(b, "game.field.ItemStatCost.Damagerelated", FakeISCRow, Damagerelated);
     FIELD(b, "game.field.ItemStatCost.queueChanged", FakeISCRow, queueChanged);
     FIELD(b, "game.field.ItemStatCost.fMin", FakeISCRow, fMin);
@@ -920,6 +924,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.BitStream.bitCursor", FakeBitStream, bitCursor);
     FIELD(b, "game.field.BitStream.error", FakeBitStream, error);
 
+    b.set_const("game.const.isc_flag_signed", kIscFlagSigned);
     b.set_const("game.const.StatListFlagExtended", kExt);
     b.set_const("game.const.StatListFlagTracked", kTracked);
     b.set_const("game.const.StatListFlagTrackedMarker", kTrackedMark);
@@ -1139,6 +1144,14 @@ void test_read_family() {
         CR_CHECK_EQ(g_ui_lines.size(), 2u);
         CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[0] == "strength 7");
         CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[1] == "strength (5) 7");
+        g_ui_lines.clear();
+        WideEntry neg{K(0, 0), -7, 0};
+        g_isc_rows[0].flags = ~kIscFlagSigned;
+        fn(nullptr, &neg);
+        g_isc_rows[0].flags = kIscFlagSigned;
+        fn(nullptr, &neg);
+        CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[0] == "strength 4294967289");
+        CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[1] == "strength -7");
     }
     /* R16 */ {
         reset_test_state();
@@ -2256,10 +2269,18 @@ void test_wire_family() {
                                          0x00, 0x00, 0x00, 0x05, 0xFF, 0xFF};
         CR_CHECK_EQ(g_send_to_client_called, 1);
         CR_CHECK(g_last_sent_packet == p7);
-        /* P8 */
-        g_isc_rows[0].Signed = 1;
+        /* P8, first with every flag bit but Signed set: unsigned clamp to 0 */
+        g_isc_rows[0].flags = ~kIscFlagSigned;
         g_isc_rows[0].sendBits = 4;
         add_base_entry(&mod, 0, 0, -20);
+        CR_CHECK_EQ(sendAll(&u, &g_client), 1);
+        CR_CHECK(g_last_sent_packet.size() >= 12);
+        {
+            TBits ub{g_last_sent_packet.data() + 9, 0};
+            CR_CHECK_EQ(ub.read(16), 0u);
+            CR_CHECK_EQ(ub.read(4), 0u);
+        }
+        g_isc_rows[0].flags = kIscFlagSigned;
         CR_CHECK_EQ(sendAll(&u, &g_client), 1);
         CR_CHECK(g_last_sent_packet.size() >= 12);
         TBits b{g_last_sent_packet.data() + 9, 0};
@@ -2269,7 +2290,7 @@ void test_wire_family() {
         CR_CHECK_EQ(v, -8);
         CR_CHECK_EQ(b.read(16), 0xFFFFu);
         /* P9: receive P7 on a unit with no state-9 list */
-        g_isc_rows[0].Signed = 0;
+        g_isc_rows[0].flags = 0;
         g_isc_rows[0].sendBits = 8;
         g_state_lists.clear();
         FakeStatList rsl(kExt, kMonster, nullptr);
