@@ -279,24 +279,25 @@ If `actualBase != preferredBase` (the image was not loaded at its preferred base
 
 1. Locate the TLS directory: data directory entry index 9 (`IMAGE_DIRECTORY_ENTRY_TLS`).
 2. If the directory RVA is zero or its size is zero, skip.
-3. The TLS directory (PE64) has the following layout:
+3. TLS handling runs after base relocation (section 6.4). The linker emits a DIR64 fixup for every VA field of the TLS directory and for every callback pointer, so once relocations are applied these VAs are already relative to `actualBase`. Each VA is converted to an RVA by subtracting `actualBase`; the relocation delta is never added a second time. A directory, template, index slot or callback array that falls outside `SizeOfImage`, or a callback array with no null terminator inside the image, aborts with exit code 25.
+4. The TLS directory (PE64) has the following layout:
    - `StartAddressOfRawData` (uint64): VA of the start of TLS template data.
    - `EndAddressOfRawData` (uint64): VA of the end of TLS template data.
    - `AddressOfIndex` (uint64): VA of the TLS index slot (uint32).
    - `AddressOfCallBacks` (uint64): VA of the array of TLS callback function pointers (null-terminated).
    - `SizeOfZeroFill` (uint32).
    - `Characteristics` (uint32).
-4. **TLS index allocation:**
+5. **TLS index allocation:**
    - Allocate a TLS index via `TlsAlloc()`.
-   - Write the allocated index into the `AddressOfIndex` slot (as a uint32 at the VA, adjusted for `actualBase` if relocated).
+   - Write the allocated index into the `AddressOfIndex` slot (a uint32 at that relocated VA).
    - Allocate TLS template storage (`EndAddressOfRawData - StartAddressOfRawData + SizeOfZeroFill` bytes), copy the template data, zero-fill the remainder, and store it via `TlsSetValue`.
-5. **TLS callback invocation:**
+6. **TLS callback invocation:**
    - If `AddressOfCallBacks` is non-zero, walk the null-terminated array of function pointers.
    - Each callback has the signature: `void NTAPI callback(PVOID DllHandle, DWORD Reason, PVOID Reserved)`.
    - Call each callback with `DllHandle = actualBase`, `Reason = DLL_PROCESS_ATTACH` (1), `Reserved = NULL`.
    - Callbacks are called in array order.
    - A callback that raises an exception is caught (via SEH `__try`/`__except`) and logged as a warning; the mapper continues to the next callback. A failing TLS callback does NOT abort the launch.
-6. At teardown, call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, then `TlsFree` the index.
+7. At teardown, call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, then `TlsFree` the index.
 
 ---
 
@@ -702,6 +703,30 @@ All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game im
 **Input:** A synthetic PE64 with `SizeOfImage` at the upper bound (e.g. `0x10000000` = 256 MiB, within the 2 GiB limit).
 **Steps:** Validate and map.
 **Expected:** Validation passes. Mapping succeeds if memory is available. Exit code 0.
+
+### TV-29: TLS directory at a non-preferred base
+
+**Input:** A synthetic PE64 with a TLS directory, a TLS template, an index slot, a one-entry callback array, and DIR64 relocations covering every TLS directory VA and the callback entry.
+**Steps:** Map at a base other than `ImageBase`, apply base relocations, resolve the TLS layout, write an index through it and invoke the callback.
+**Expected:** The resolved index, template and callback RVAs match the fixture; the index is readable through the relocated `AddressOfIndex`; the callback runs once with `DllHandle = actualBase` and `Reason = DLL_PROCESS_ATTACH`. The delta is applied exactly once.
+
+### TV-30: TLS directory at the preferred base
+
+**Input:** The TV-29 image without relocation.
+**Steps:** Resolve the TLS layout with `actualBase = ImageBase`.
+**Expected:** The same RVAs as TV-29; the callback address is the unrelocated VA.
+
+### TV-31: TLS index slot outside the image
+
+**Input:** The TV-29 image with `AddressOfIndex` beyond `SizeOfImage`.
+**Steps:** Resolve the TLS layout.
+**Expected:** Resolution fails with a diagnostic naming the index slot (exit code 25 from the mapper).
+
+### TV-32: Image without a TLS directory
+
+**Input:** A minimal synthetic PE64 with no TLS directory.
+**Steps:** Resolve the TLS layout.
+**Expected:** Resolution succeeds and reports no TLS directory.
 
 ---
 

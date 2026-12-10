@@ -300,7 +300,8 @@ static int32_t prepare_game(void* game_base, uint64_t image_size,
         std::memcpy(&tls_dir, img_bytes + tls_dir_rva, sizeof(tls_dir));
         auto* idx_ptr = reinterpret_cast<uint32_t*>(
             static_cast<uintptr_t>(tls_dir.AddressOfIndex));
-        *idx_ptr = g_tls_index;
+        // A non-zero slot holds the index the image mapper already allocated for this image.
+        if (*idx_ptr == 0) *idx_ptr = g_tls_index;
 
         g_state.game_base   = game_base;
         g_state.image_size  = image_size;
@@ -308,7 +309,7 @@ static int32_t prepare_game(void* game_base, uint64_t image_size,
         g_state.tls_dir_rva = tls_dir_rva;
         g_state.prepared    = true;
 
-        log_msg("PrepareGame: success (tls_index=%u)", g_tls_index);
+        log_msg("PrepareGame: success (tls_index=%u)", *idx_ptr);
         return 1;
     } catch (...) {
         log_msg("PrepareGame: unhandled exception");

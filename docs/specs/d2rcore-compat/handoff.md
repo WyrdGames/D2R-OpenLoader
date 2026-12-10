@@ -102,10 +102,12 @@ TLS binding so that the core module's thread-local storage slot is shared with t
 8. Run the game-address binders: `game.fn.run_binders(gameBase)`.  This populates the core's
    internal address slots with pointers into the game image.  If the binding function is absent
    from the binding registry, this step is skipped and forwarded exports will not resolve.
-9. Write this module's `_tls_index` into the game image's TLS index pointer
-   (`*AddressOfIndex = _tls_index`).  After this write, game code that accesses thread-local data
-   through that index reads and writes the core module's TLS slot.  The game image's TLS template
-   occupies the first part of this module's TLS template, so the initial values are shared.
+9. If the game image's TLS index slot (`*AddressOfIndex`) is still 0, write this module's
+   `_tls_index` into it (`*AddressOfIndex = _tls_index`).  A non-zero slot holds the index the
+   image mapper already allocated for the image and is left unchanged.  After this write, game
+   code that accesses thread-local data through that index reads and writes the core module's
+   TLS slot.  The game image's TLS template occupies the first part of this module's TLS
+   template, so the initial values are shared.
 
 **Success.** The export records `gameBase`, `imageSize`, `gamePath` and `tlsDirRva` in the host
 state, marks the module as prepared, and returns 1.
@@ -239,6 +241,7 @@ strings.  Not a single game, archive or image byte is used.
 | V-01-9 | `D2RCore_PrepareGame` | `tlsDirRva` = 0 | returns 0 |
 | V-01-10 | `D2RCore_PrepareGame` | TLS index pointer outside image | returns 0 |
 | V-01-11 | `D2RCore_PrepareGame` | called twice with valid args | first returns 1, second returns 0 |
+| V-01-12 | `D2RCore_PrepareGame` | valid synthetic PE64 whose TLS index slot already holds a non-zero index | returns 1; `*AddressOfIndex` keeps that index |
 | V-02-1 | `D2RCore_InitializeGame` | `PrepareGame` not called | returns 0 |
 | V-02-2 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; game dir with one ABI-4 fixture plugin | returns 1; plugin loaded |
 | V-02-3 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; called twice | first returns 1, second returns 0 |

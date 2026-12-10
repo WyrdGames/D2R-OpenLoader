@@ -1,7 +1,7 @@
 /*
- * test_handoff.cpp — 17 synthetic test vectors for D2RCore handoff group.
+ * test_handoff.cpp — 18 synthetic test vectors for D2RCore handoff group.
  *
- * Covers D2RCore_PrepareGame (V-01-1..V-01-11),
+ * Covers D2RCore_PrepareGame (V-01-1..V-01-12),
  * D2RCore_InitializeGame (V-02-1..V-02-5) and
  * D2RCore_InitializeNgxD3D12 (V-03-1).
  *
@@ -307,6 +307,18 @@ static void test_v01_11() {
     CR_CHECK_EQ(do_prepare(t, pe2), int32_t{0});
 }
 
+static void test_v01_12() {
+    reset_state();
+    Bindings b; ExportTable t;
+    ol_cr_register_handoff(t.get(), b.get());
+
+    auto pe = make_pe64();
+    const uint32_t mapper_index = tls_index() + 41;
+    *pe.tls_index_ptr() = mapper_index;
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
+    CR_CHECK_EQ(*pe.tls_index_ptr(), mapper_index);
+}
+
 /* ════════════════════════════════════════════════════════════════════════
    D2RCore_InitializeGame — V-02-1 .. V-02-5
    ════════════════════════════════════════════════════════════════════ */
@@ -436,6 +448,7 @@ int main() {
     test_v01_9();
     test_v01_10();
     test_v01_11();
+    test_v01_12();
 
     test_v02_1();
     test_v02_2();

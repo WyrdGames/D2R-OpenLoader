@@ -7,23 +7,6 @@
 
 using namespace ol::mapper;
 
-static std::vector<uint8_t> mapFlat(const std::vector<uint8_t>& file,
-                                    const ParsedImage& img) {
-    std::vector<uint8_t> mapped(img.opt.SizeOfImage, 0);
-    std::memcpy(mapped.data(), file.data(),
-                std::min<size_t>(img.opt.SizeOfHeaders, file.size()));
-    for (uint16_t i = 0; i < img.numSections; ++i) {
-        auto& s = img.sections[i];
-        if (s.SizeOfRawData > 0) {
-            uint32_t copyLen = std::min(s.SizeOfRawData, s.VirtualSize);
-            if (copyLen == 0) copyLen = s.SizeOfRawData;
-            std::memcpy(mapped.data() + s.VirtualAddress,
-                        file.data() + s.PointerToRawData, copyLen);
-        }
-    }
-    return mapped;
-}
-
 static void tv05_import_by_name() {
     auto b = mt::pe64WithImport("kernel32.dll", "GetCurrentProcessId");
     auto data = b.build();
@@ -32,7 +15,7 @@ static void tv05_import_by_name() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto ir = parseImports(mapped.data(), img);
     MT_CHECK(ir.ok);
     MT_CHECK(ir.entries.size() >= 1);
@@ -49,7 +32,7 @@ static void tv06_import_by_ordinal() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto ir = parseImports(mapped.data(), img);
     MT_CHECK(ir.ok);
     MT_CHECK(ir.entries.size() >= 1);
@@ -65,7 +48,7 @@ static void tv07_import_redirect() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto ir = parseImports(mapped.data(), img);
     MT_CHECK(ir.ok);
     MT_CHECK(ir.entries.size() >= 1);
@@ -81,7 +64,7 @@ static void tv21_delay_import() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto ir = parseDelayImports(mapped.data(), img);
     MT_CHECK(ir.ok);
     MT_CHECK(ir.entries.size() >= 1);
@@ -97,7 +80,7 @@ static void tv22_delay_import_missing_dll() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto ir = parseDelayImports(mapped.data(), img);
     MT_CHECK(ir.ok);
     MT_CHECK(ir.entries.size() >= 1);
@@ -112,7 +95,7 @@ static void tv27_no_imports() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mapped = mapFlat(data, img);
+    auto mapped = mt::mapFlat(data, img);
     auto ir = parseImports(mapped.data(), img);
     MT_CHECK(ir.ok);
     MT_CHECK_EQ(ir.entries.size(), size_t{0});

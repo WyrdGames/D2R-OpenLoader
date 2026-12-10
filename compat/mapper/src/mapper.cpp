@@ -4,6 +4,7 @@
 #include "ol_mapper/relocations.h"
 #include "ol_mapper/imports.h"
 #include "ol_mapper/log.h"
+#include "ol_mapper/tls.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -270,45 +271,33 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
         }
     }
 
-    if (img.opt.NumberOfRvaAndSizes > kDirEntryTls) {
-        uint32_t tlsRva = img.opt.DataDirectories[kDirEntryTls].VirtualAddress;
-        uint32_t tlsSize = img.opt.DataDirectories[kDirEntryTls].Size;
-        if (tlsRva != 0 && tlsSize != 0) {
-            auto* tls = reinterpret_cast<TlsDirectory64*>(bptr + tlsRva);
+    TlsLayout tls = resolveTlsLayout(bptr, img, actualBase);
+    if (!tls.ok) {
+        r.exitCode = kExitValidation;
+        r.diagnostic = tls.diagnostic;
+        return r;
+    }
+    if (tls.present) {
+        DWORD idx = TlsAlloc();
+        if (idx != TLS_OUT_OF_INDEXES) {
+            r.image.tlsIndex = idx;
+            r.image.tlsAllocated = true;
 
-            DWORD idx = TlsAlloc();
-            if (idx != TLS_OUT_OF_INDEXES) {
-                r.image.tlsIndex = idx;
-                r.image.tlsAllocated = true;
+            std::memcpy(bptr + tls.indexRva, &idx, sizeof(uint32_t));
 
-                auto* indexSlot = reinterpret_cast<uint32_t*>(
-                    bptr + (tls->AddressOfIndex - img.opt.ImageBase +
-                            static_cast<uint64_t>(delta)));
-                *indexSlot = idx;
-
-                uint64_t templateSize = tls->EndAddressOfRawData - tls->StartAddressOfRawData;
-                uint64_t totalSize = templateSize + tls->SizeOfZeroFill;
-                if (totalSize > 0) {
-                    auto* storage = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, totalSize));
-                    if (storage) {
-                        uint64_t srcOff = tls->StartAddressOfRawData - img.opt.ImageBase +
-                                          static_cast<uint64_t>(delta);
-                        std::memcpy(storage, bptr + srcOff, static_cast<size_t>(templateSize));
-                        TlsSetValue(idx, storage);
-                    }
+            SIZE_T totalSize = static_cast<SIZE_T>(tls.rawDataSize) + tls.sizeOfZeroFill;
+            if (totalSize > 0) {
+                auto* storage = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, totalSize));
+                if (storage) {
+                    std::memcpy(storage, bptr + tls.rawDataRva, tls.rawDataSize);
+                    TlsSetValue(idx, storage);
                 }
             }
+        }
 
-            if (tls->AddressOfCallBacks != 0) {
-                uint64_t cbOff = tls->AddressOfCallBacks - img.opt.ImageBase +
-                                 static_cast<uint64_t>(delta);
-                auto** callbacks = reinterpret_cast<TlsCallback*>(bptr + cbOff);
-                while (*callbacks) {
-                    if (!invokeTlsCallback(*callbacks, base))
-                        log.log(LogLevel::Warn, "TLS callback raised exception");
-                    ++callbacks;
-                }
-            }
+        for (uint64_t cb : tls.callbacks) {
+            if (!invokeTlsCallback(reinterpret_cast<TlsCallback>(static_cast<uintptr_t>(cb)), base))
+                log.log(LogLevel::Warn, "TLS callback raised exception");
         }
     }
 
