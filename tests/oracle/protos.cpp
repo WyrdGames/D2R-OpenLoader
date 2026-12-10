@@ -50,6 +50,14 @@ bool int_class(const json::Value &v, char *out) {
     }
 }
 
+// A pointer the table calls a string although its elements are bytes: a packet or other binary buffer.
+bool is_byte_string(const json::Value &arg) {
+    const json::Value *kind = arg.get("kind");
+    const json::Value *type = arg.get("type");
+    if (!kind || !kind->is_string() || kind->str != "cstr" || !type || !type->is_string()) return false;
+    return type->str.find("uint8_t") != std::string::npos || type->str.find("unsigned char") != std::string::npos;
+}
+
 bool sig_class(const json::Value &v, bool ret, char *out, std::string *why) {
     const json::Value *kind = v.get("kind");
     if (!kind || !kind->is_string()) return *why = "type without kind", false;
@@ -129,6 +137,7 @@ bool Protos::load_sigtable_text(std::string_view text, std::string *error) {
         for (const auto &a : args->arr) {
             char c = 0;
             if (!sig_class(a, false, &c, &why)) return *error = where + why, false;
+            if (is_byte_string(a)) p.byte_string_args |= 1u << p.args.size();
             p.args += c;
         }
         if (!proto_valid(p, &why)) return *error = where + why, false;
