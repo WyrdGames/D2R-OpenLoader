@@ -38,6 +38,12 @@ public:
 	static constexpr uint32_t kDefaultDrainTimeoutMs = 2000;
 	ol_result RemovePlugin(ol_plugin self, uint32_t drainTimeoutMs = kDefaultDrainTimeoutMs);
 
+	// RemovePlugin that never waits: withdraws the plugin's services (firing OL_EVENT_SERVICE_WITHDRAWN once), drops
+	// the leases it holds, and finishes only when no other plugin still holds a lease on its services. Returns false,
+	// leaving the withdrawn services in place, while one does; the caller tries again later. It runs the
+	// withdrawal callbacks like any event emit does, but waits for nothing.
+	bool TryRemovePlugin(ol_plugin self);
+
 private:
 	struct PublishedService {
 		ol_service handle;

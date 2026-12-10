@@ -82,9 +82,18 @@ public:
 	// leases) to SweepDetached. Safe on a thread that is inside event callbacks: two plugins faulting on two threads,
 	// each waiting for the other's callback, would otherwise never return.
 	void DetachPlugin(ol_plugin self);
-	// Finishes every DetachPlugin as RemovePlugin does. Runs by itself when a thread's outermost event firing returns
-	// (the dispatcher's idle hook), which is outside any callback; a host can also call it at any other point that is.
+	// Finishes the DetachPlugin calls that can be finished right now, and never waits: a detached plugin with a
+	// callback still running on any thread, or a lease still held on one of its services, is skipped and stays
+	// pending for a later sweep. Runs by itself when a thread's outermost event firing returns (the dispatcher's idle
+	// hook) - which is often inside another plugin's API call, holding that plugin's locks, so it must not block -
+	// and the host runs it at plugin unload. A sweep that starts while another is running returns at once.
 	void SweepDetached();
+	// Sweeps until every detached plugin is finished, for at most timeoutMs (session teardown; also runs from the
+	// destructor). Returns true when none is left. What remains at the limit has its leases revoked and its commands
+	// and details removed; callbacks that are still running cannot be waited for any longer.
+	bool DrainDetached(uint32_t timeoutMs);
+	// How many detached plugins a sweep has not finished yet.
+	[[nodiscard]] size_t DetachedCount() const;
 
 	// A closed handle belongs to a plugin that was stopped after a fault, or that is being torn down: the calls
 	// that register something, emit or start work refuse it with OL_ERR_STALE_HANDLE. Handles are never reused, so
@@ -144,6 +153,9 @@ public:
 	static OlSession* Active() noexcept;
 
 private:
+	// One non-waiting attempt to finish a detached plugin; false while it still has a callback running or a lease out.
+	bool TryFinishPlugin(ol_plugin self);
+	void DropPluginRemnants(ol_plugin self);
 	void BuildTable();
 
 	ol_core_api table_ {};
@@ -160,6 +172,7 @@ private:
 	std::unordered_set<uint64_t> faultedPlugins_;
 	std::vector<uint64_t> detachedPlugins_;
 	std::atomic<bool> hasDetached_ {false};
+	std::atomic<bool> sweeping_ {false};
 	std::unordered_set<uint64_t> closed_;
 	std::shared_mutex workGate_;
 	uint64_t nextCommandHandle_ = 1;

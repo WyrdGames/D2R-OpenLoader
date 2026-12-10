@@ -61,6 +61,11 @@ public:
 	// each other.
 	void RemovePlugin(ol_plugin self);
 
+	// RemovePlugin that never waits: drops the plugin's subscriptions (as DetachPlugin does) and returns true only
+	// when none of its callbacks is running on any thread. Returns false, changing nothing more, while one is; the
+	// caller tries again later. Safe from any thread, including one that holds a lock a plugin callback needs.
+	bool TryRemovePlugin(ol_plugin self);
+
 	// The part of RemovePlugin that does not wait: every subscription of the plugin is dropped (no new delivery
 	// starts), and the callbacks still running are left for the RemovePlugin that follows. Safe in a fault handler,
 	// on a firing thread inside any number of callbacks.

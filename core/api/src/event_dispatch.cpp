@@ -331,6 +331,28 @@ void EventDispatch::DetachPlugin(ol_plugin self) {
 	} catch (...) {}
 }
 
+bool EventDispatch::TryRemovePlugin(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		const auto ownedBy = [&](const SubscriberPtr& s) { return s->owner.value == self.value; };
+		for (const auto& sub : subscribers_) {
+			if (ownedBy(sub)) {
+				sub->removed = true;
+				detached_.push_back(sub);
+			}
+		}
+		std::erase_if(subscribers_, ownedBy);
+		const bool running = std::any_of(detached_.begin(), detached_.end(), [&](const SubscriberPtr& s) {
+			return ownedBy(s) && !s->invokers.empty();
+		});
+		if (running) return false;
+		std::erase_if(detached_, ownedBy);
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
 void EventDispatch::RemovePlugin(ol_plugin self) {
 	try {
 		std::unique_lock lock(mutex_);

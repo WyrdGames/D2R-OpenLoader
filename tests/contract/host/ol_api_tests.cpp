@@ -954,37 +954,52 @@ void TestConcurrentFaultsDoNotDeadlock() {
 	delete inner;
 }
 
-// The fault handler does not wait, but the plugin is still drained: the sweep that follows, once the faulting thread
-// is out of its callbacks, waits for a callback of the plugin that is still running on another thread.
+// The fault handler and the sweep after it never wait. A detached plugin with a callback still running on another
+// thread is skipped and stays pending (its services are not withdrawn yet); the sweep that runs once the callback
+// has returned finishes it.
+struct DrainState {
+	openloader::api::OlSession session;
+	ol_plugin p {910};
+	ol_plugin driver {911};
+	ol_plugin watcher {912};
+	uint32_t blockEvent = 0, faultEvent = 0;
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool inCallback = false, release = false;
+	std::atomic<bool> firingDone {false};
+	std::atomic<int> withdrawn {0};
+};
+
+void OL_CALL DrainBlockCallback(const ol_event*, void* user) OL_NOEXCEPT {
+	auto* state = static_cast<DrainState*>(user);
+	std::unique_lock lock(state->mutex);
+	state->inCallback = true;
+	state->changed.notify_all();
+	state->changed.wait(lock, [&] { return state->release; });
+}
+
+void OL_CALL CountWithdrawn(const ol_event*, void* user) OL_NOEXCEPT {
+	++*static_cast<std::atomic<int>*>(user);
+}
+
 void TestDetachedPluginIsDrainedAfterTheCallbacks() {
 	using namespace openloader::api;
-	struct State {
-		OlSession session;
-		ol_plugin p {910};
-		ol_plugin driver {911};
-		uint32_t blockEvent = 0, faultEvent = 0;
-		std::mutex mutex;
-		std::condition_variable changed;
-		bool inCallback = false, release = false;
-		std::atomic<bool> firingDone {false};
-	};
-	auto* st = new State();
+	auto* st = new DrainState();
 	st->session.Events().SetCallbackGuard(&FaultRaceGuard, [st](ol_plugin owner, uint32_t, const FaultCapture&) {
 		st->session.DetachPlugin(owner);
 	});
 	const auto& table = st->session.Table();
 	CHECK(table.registerEvent(st->driver, "drain.block", &st->blockEvent) == OL_OK);
 	CHECK(table.registerEvent(st->driver, "drain.fault", &st->faultEvent) == OL_OK);
-	ol_subscription sb {}, sf {};
-	CHECK(table.subscribe(st->p, st->blockEvent, OL_THREAD_ANY, 0, [](const ol_event*, void* user) OL_NOEXCEPT {
-		auto* state = static_cast<State*>(user);
-		std::unique_lock lock(state->mutex);
-		state->inCallback = true;
-		state->changed.notify_all();
-		state->changed.wait(lock, [&] { return state->release; });
-	}, st, &sb) == OL_OK);
+	ol_subscription sb {}, sf {}, sw {};
+	CHECK(table.subscribe(st->p, st->blockEvent, OL_THREAD_ANY, 0, DrainBlockCallback, st, &sb) == OL_OK);
 	FaultRaceCall faulting {nullptr, nullptr};
 	CHECK(table.subscribe(st->p, st->faultEvent, OL_THREAD_ANY, 0, FaultRaceCallback, &faulting, &sf) == OL_OK);
+	CHECK(table.subscribe(st->watcher, OL_EVENT_SERVICE_WITHDRAWN, OL_THREAD_ANY, 0, CountWithdrawn, &st->withdrawn, &sw) ==
+	      OL_OK);
+	static const int kTable = 0;
+	ol_service service {};
+	CHECK(table.publishService(st->p, "drain.svc", 1, &kTable, &service) == OL_OK);
 
 	std::thread blocker([st] { st->session.Table().emitEvent(st->driver, st->blockEvent, nullptr, 0); });
 	{
@@ -995,28 +1010,195 @@ void TestDetachedPluginIsDrainedAfterTheCallbacks() {
 		st->session.Table().emitEvent(st->driver, st->faultEvent, nullptr, 0);
 		st->firingDone = true;
 	});
-	std::this_thread::sleep_for(std::chrono::milliseconds(300));
-	// Still waiting for the blocked callback, in the sweep after its firing, not in the handler.
-	CHECK(!st->firingDone.load());
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!st->firingDone.load() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	// The firing returned while the blocked callback is still running: nothing waited for it.
+	const bool finished = st->firingDone.load();
+	CHECK(finished);
+	if (!finished) {
+		{
+			std::lock_guard lock(st->mutex);
+			st->release = true;
+		}
+		st->changed.notify_all();
+		blocker.detach();
+		firer.detach();
+		return;
+	}
 	CHECK(st->session.IsClosed(st->p));
+	// Skipped, not finished: the plugin is still pending and its service is not withdrawn.
+	st->session.SweepDetached();
+	CHECK(st->session.DetachedCount() == 1);
+	CHECK(st->withdrawn.load() == 0);
 	{
 		std::lock_guard lock(st->mutex);
 		st->release = true;
 	}
 	st->changed.notify_all();
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-	while (!st->firingDone.load() && std::chrono::steady_clock::now() < deadline) {
+	blocker.join();
+	firer.join();
+	// The blocked callback's own firing ended with a sweep, which finished the plugin.
+	CHECK(st->session.DetachedCount() == 0);
+	CHECK(st->withdrawn.load() == 1);
+	delete st;
+}
+
+// Reviewer probe C. Plugin Q's worker holds Q's own mutex and calls emitEvent (nobody listens). Plugin P is detached
+// and one of its callbacks is still running on T2, where it needs Q's mutex. The sweep that ends Q's emit runs on the
+// worker, so it must skip P instead of waiting for T2's callback.
+struct SweepProbe {
+	openloader::api::OlSession session;
+	ol_plugin p {920}, r {921}, q {922}, driver {923};
+	uint32_t evFault = 0, evSlow = 0, evQ = 0;
+	std::mutex qMutex;
+	std::atomic<bool> detached {false}, slowIn {false}, wDone {false}, wReturned {false}, t2Done {false};
+};
+
+void SweepProbeWait(const std::atomic<bool>& flag, int ms) {
+	const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+	while (!flag.load() && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+}
+
+void OL_CALL SweepProbeFault(const ol_event*, void*) OL_NOEXCEPT {
+	t_callbackFaulted = true;
+}
+
+// R runs after P on T1 and keeps T1 inside its firing, so T1 is not the thread that sweeps.
+void OL_CALL SweepProbeHold(const ol_event*, void* user) OL_NOEXCEPT {
+	SweepProbeWait(static_cast<SweepProbe*>(user)->wDone, 5000);
+}
+
+// P's other callback, already running on T2 when P is detached: it calls into Q, which takes Q's lock.
+void OL_CALL SweepProbeSlow(const ol_event*, void* user) OL_NOEXCEPT {
+	auto* probe = static_cast<SweepProbe*>(user);
+	probe->slowIn = true;
+	SweepProbeWait(probe->detached, 5000);
+	std::lock_guard lock(probe->qMutex);
+}
+
+void TestSweepDoesNotBlockInAnotherPluginsCall() {
+	using namespace openloader::api;
+	// Leaked on a failure: the stuck threads must not outlive what they use.
+	auto* probe = new SweepProbe();
+	probe->session.Events().SetCallbackGuard(&FaultRaceGuard, [probe](ol_plugin owner, uint32_t, const FaultCapture&) {
+		probe->session.DetachPlugin(owner);  // what Core::HandleOpenEventFault does outside gameplay
+		probe->detached = true;
+	});
+	const auto& table = probe->session.Table();
+	CHECK(table.registerEvent(probe->driver, "sweep.fault", &probe->evFault) == OL_OK);
+	CHECK(table.registerEvent(probe->driver, "sweep.slow", &probe->evSlow) == OL_OK);
+	CHECK(table.registerEvent(probe->driver, "sweep.q", &probe->evQ) == OL_OK);
+	ol_subscription s1 {}, s2 {}, s3 {};
+	CHECK(table.subscribe(probe->p, probe->evFault, OL_THREAD_ANY, 0, SweepProbeFault, probe, &s1) == OL_OK);
+	CHECK(table.subscribe(probe->r, probe->evFault, OL_THREAD_ANY, 1, SweepProbeHold, probe, &s2) == OL_OK);
+	CHECK(table.subscribe(probe->p, probe->evSlow, OL_THREAD_ANY, 0, SweepProbeSlow, probe, &s3) == OL_OK);
+
+	std::thread t2([probe] {
+		probe->session.Table().emitEvent(probe->driver, probe->evSlow, nullptr, 0);
+		probe->t2Done = true;
+	});
+	SweepProbeWait(probe->slowIn, 5000);
+	std::thread w([probe] {
+		std::lock_guard lock(probe->qMutex);  // Q's worker holds its own lock while it emits
+		SweepProbeWait(probe->detached, 5000);
+		probe->session.Table().emitEvent(probe->q, probe->evQ, nullptr, 0);  // no listener; the sweep ends this firing
+		probe->wReturned = true;
+		probe->wDone = true;
+	});
+	std::thread t1([probe] { probe->session.Table().emitEvent(probe->driver, probe->evFault, nullptr, 0); });
+	// Watchdog: a sweep that waited for P's callback on T2 would never return.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!probe->wReturned.load() && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
-	const bool finished = st->firingDone.load();
-	CHECK(finished);
-	blocker.join();
-	if (finished) {
-		firer.join();
-		delete st;
-	} else {
-		firer.detach();
+	const bool returned = probe->wReturned.load();
+	CHECK(returned);
+	if (!returned) {
+		t1.detach();
+		t2.detach();
+		w.detach();
+		return;
 	}
+	t1.join();
+	t2.join();
+	w.join();
+	// P was skipped by that sweep and is finished by the one that ends T2's own firing (or the teardown).
+	CHECK(probe->session.DrainDetached(5000));
+	CHECK(probe->session.DetachedCount() == 0);
+	delete probe;
+}
+
+// A detached plugin whose service is still leased is skipped, then finished once the lease is released.
+void TestSweepSkipsLeasedServiceThenFinishes() {
+	using namespace openloader::api;
+	OlSession session;
+	const auto& table = session.Table();
+	ol_plugin p {930}, consumer {931};
+	static const int kTable = 0;
+	ol_service service {};
+	CHECK(table.publishService(p, "leased.svc", 1, &kTable, &service) == OL_OK);
+	ol_lease lease {};
+	const void* out = nullptr;
+	CHECK(table.acquireService(consumer, "leased.svc", 1, &lease, &out) == OL_OK);
+	session.DetachPlugin(p);
+	session.SweepDetached();
+	CHECK(session.DetachedCount() == 1);
+	CHECK(table.releaseService(consumer, lease) == OL_OK);
+	session.SweepDetached();
+	CHECK(session.DetachedCount() == 0);
+	CHECK(table.acquireService(consumer, "leased.svc", 1, &lease, &out) != OL_OK);
+}
+
+// Teardown finishes every detached plugin: with nothing busy nothing is left, and one whose callback never returns
+// costs only the time limit.
+void TestTeardownFinalizesDetachedPlugins() {
+	using namespace openloader::api;
+	static const int kTable = 0;
+	std::atomic<int> withdrawn {0};
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin watcher {940}, a {941}, b {942};
+		ol_subscription sw {};
+		CHECK(table.subscribe(watcher, OL_EVENT_SERVICE_WITHDRAWN, OL_THREAD_ANY, 0, CountWithdrawn, &withdrawn, &sw) == OL_OK);
+		ol_service sa {}, sb {};
+		CHECK(table.publishService(a, "teardown.a", 1, &kTable, &sa) == OL_OK);
+		CHECK(table.publishService(b, "teardown.b", 1, &kTable, &sb) == OL_OK);
+		session.DetachPlugin(a);
+		session.DetachPlugin(b);
+		CHECK(session.DetachedCount() == 2);
+		// Destroyed here with both still detached: ~OlSession drains them.
+	}
+	CHECK(withdrawn.load() == 2);
+
+	// A callback that never returns: the drain gives up at its limit instead of hanging.
+	auto* st = new DrainState();
+	const auto& table = st->session.Table();
+	CHECK(table.registerEvent(st->driver, "teardown.block", &st->blockEvent) == OL_OK);
+	ol_subscription sb {};
+	CHECK(table.subscribe(st->p, st->blockEvent, OL_THREAD_ANY, 0, DrainBlockCallback, st, &sb) == OL_OK);
+	std::thread blocker([st] { st->session.Table().emitEvent(st->driver, st->blockEvent, nullptr, 0); });
+	{
+		std::unique_lock lock(st->mutex);
+		st->changed.wait(lock, [&] { return st->inCallback; });
+	}
+	st->session.DetachPlugin(st->p);
+	const auto start = std::chrono::steady_clock::now();
+	const bool drained = st->session.DrainDetached(100);
+	const auto elapsed = std::chrono::steady_clock::now() - start;
+	CHECK(!drained);
+	CHECK(elapsed >= std::chrono::milliseconds(90));
+	CHECK(elapsed < std::chrono::seconds(5));
+	CHECK(st->session.DetachedCount() == 0);
+	{
+		std::lock_guard lock(st->mutex);
+		st->release = true;
+	}
+	st->changed.notify_all();
+	blocker.join();
+	delete st;
 }
 
 // An emit is not delivered once its source plugin is closed: not by a call that passed the API's early check before
@@ -1122,6 +1304,9 @@ int main(int argc, char** argv) {
 	run("emit_after_source_closed", TestEmitAfterSourceClosed);
 	run("concurrent_faults_do_not_deadlock", TestConcurrentFaultsDoNotDeadlock);
 	run("detached_plugin_is_drained", TestDetachedPluginIsDrainedAfterTheCallbacks);
+	run("sweep_does_not_block_in_plugin_call", TestSweepDoesNotBlockInAnotherPluginsCall);
+	run("sweep_skips_leased_service_then_finishes", TestSweepSkipsLeasedServiceThenFinishes);
+	run("teardown_finalizes_detached_plugins", TestTeardownFinalizesDetachedPlugins);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail > 0 ? 1 : 0;

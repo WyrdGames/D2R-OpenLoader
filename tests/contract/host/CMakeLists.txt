@@ -92,6 +92,7 @@ set(OL_API_CONTRACTS
     detail_store event_dispatch event_callback_guard service_leases ol_session console_commands plugin_registry
     config_change_event plugin_record_stride service_lease_reentrancy service_lease_remove_plugin unsubscribe_in_flight
     config_set_throws registration_races_teardown registries_refuse_closed_plugin
+    sweep_does_not_block_in_plugin_call sweep_skips_leased_service_then_finishes teardown_finalizes_detached_plugins
 )
 foreach(scenario IN LISTS OL_API_CONTRACTS)
     add_test(NAME contract.api.${scenario} COMMAND ol_api_contract_tests ${scenario})

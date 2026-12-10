@@ -631,6 +631,8 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		}
 		openApi_->RemovePlugin(runtime.openHandle);
 		openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
+		// Host code, outside every plugin call: a detached plugin that could not be finished earlier may be now.
+		openApi_->SweepDetached();
 	} else if (runtime.unload != nullptr) {
 		status = detail::GuardedUnload(runtime.unload);
 	}

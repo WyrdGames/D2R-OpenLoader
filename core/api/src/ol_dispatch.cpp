@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <new>
+#include <thread>
 
 namespace openloader::api {
 
@@ -413,6 +415,8 @@ OlSession::OlSession() : leases_(events_) {
 }
 
 OlSession::~OlSession() {
+	// Time-limited: a plugin callback that never returns must not hang the teardown.
+	(void)DrainDetached(2000);
 	OlSession* expected = this;
 	g_activeSession.compare_exchange_strong(expected, nullptr);
 }
@@ -629,20 +633,83 @@ void OlSession::DetachPlugin(ol_plugin self) {
 	} catch (...) {}
 }
 
+void OlSession::DropPluginRemnants(ol_plugin self) {
+	details_.ClearPlugin(self);
+	try {
+		std::lock_guard lock(mutex_);
+		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
+	} catch (...) {}
+}
+
+bool OlSession::TryFinishPlugin(ol_plugin self) {
+	if (!events_.TryRemovePlugin(self)) return false;
+	if (!leases_.TryRemovePlugin(self)) return false;
+	DropPluginRemnants(self);
+	return true;
+}
+
 void OlSession::SweepDetached() {
-	if (!hasDetached_) return;
+	if (!hasDetached_.load()) return;
+	// The withdrawals a finished plugin fires end a firing on this thread, which comes back here; another thread that
+	// finishes a firing meanwhile has nothing to add. Neither waits for the sweep that is running.
+	if (sweeping_.exchange(true)) return;
+	struct Done {
+		std::atomic<bool>& flag;
+		~Done() { flag.store(false); }
+	} done {sweeping_};
 	std::vector<uint64_t> plugins;
 	try {
 		std::lock_guard lock(mutex_);
-		plugins.swap(detachedPlugins_);
-		hasDetached_ = false;
+		plugins = detachedPlugins_;
 	} catch (...) {
 		return;
 	}
-	// Taken off the list first: the withdrawals RemovePlugin fires finish a firing on this thread, which comes back here.
+	std::vector<uint64_t> finished;
 	for (const uint64_t value : plugins) {
-		RemovePlugin(ol_plugin {value});
+		try {
+			if (TryFinishPlugin(ol_plugin {value})) finished.push_back(value);
+		} catch (...) {}
 	}
+	try {
+		std::lock_guard lock(mutex_);
+		std::erase_if(detachedPlugins_, [&](uint64_t v) {
+			return std::find(finished.begin(), finished.end(), v) != finished.end();
+		});
+		hasDetached_.store(!detachedPlugins_.empty());
+	} catch (...) {}
+}
+
+size_t OlSession::DetachedCount() const {
+	try {
+		std::lock_guard lock(mutex_);
+		return detachedPlugins_.size();
+	} catch (...) {
+		return 0;
+	}
+}
+
+bool OlSession::DrainDetached(uint32_t timeoutMs) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	for (;;) {
+		SweepDetached();
+		if (!hasDetached_.load()) return true;
+		if (std::chrono::steady_clock::now() >= deadline) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	std::vector<uint64_t> left;
+	try {
+		std::lock_guard lock(mutex_);
+		left.swap(detachedPlugins_);
+		hasDetached_.store(false);
+	} catch (...) {
+		return false;
+	}
+	for (const uint64_t value : left) {
+		// Out of time: revoke what the plugin still holds instead of waiting for it.
+		(void)leases_.RemovePlugin(ol_plugin {value}, 0);
+		DropPluginRemnants(ol_plugin {value});
+	}
+	return left.empty();
 }
 
 void OlSession::RemovePlugin(ol_plugin self) {
@@ -654,10 +721,12 @@ void OlSession::RemovePlugin(ol_plugin self) {
 	events_.RemovePlugin(self);
 	// OL_ERR_BUSY here means leases were revoked at the drain timeout; the plugin leaves anyway.
 	(void)leases_.RemovePlugin(self);
-	details_.ClearPlugin(self);
+	DropPluginRemnants(self);
+	// Whatever DetachPlugin left pending for this plugin is finished now.
 	try {
 		std::lock_guard lock(mutex_);
-		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
+		std::erase_if(detachedPlugins_, [&](uint64_t v) { return v == self.value; });
+		hasDetached_.store(!detachedPlugins_.empty());
 	} catch (...) {}
 }
 
