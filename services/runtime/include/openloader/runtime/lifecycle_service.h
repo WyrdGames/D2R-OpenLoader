@@ -47,10 +47,12 @@ public:
 	// nothing is dispatched.
 	void OnGameCreate(uint32_t hostSessionId) noexcept;
 	void OnGameDestroy(uint32_t hostSessionId) noexcept;
-	void Shutdown() noexcept { shutdown_.store(true); }
+	void Shutdown() noexcept {
+		shutdown_.store(true);
+		inGame_.store(false);
+	}
 
-	// True between the host's game-create and game-destroy callbacks: the
-	// window in which a plugin fault ends the process.
+	// True from before the GameJoined listeners until after the GameLeft listeners, and cleared by Shutdown: a plugin fault in it ends the process.
 	[[nodiscard]] bool InActiveGame() const noexcept { return inGame_.load(); }
 
 	// Monster-death export, after the game's own death handling.

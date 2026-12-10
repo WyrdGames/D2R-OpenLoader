@@ -152,6 +152,7 @@ Core::Core(CoreOptions options)
 			    const std::string id = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
 			    log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
 			                                        id.c_str(), eventId, detail::LastFaultCode()));
+			    RunFatalPathInGameplay(id.c_str(), "an event callback");
 		    });
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
@@ -834,27 +835,42 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 	}
 }
 
+bool Core::RunFatalPathInGameplay(const char* id, std::string_view what) noexcept {
+	try {
+		if (!options_.isInGameplay || !options_.isInGameplay()) {
+			return false;
+		}
+	} catch (...) {
+		return false;
+	}
+	try {
+		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
+		log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a local crash dump and ending the process.");
+	} catch (...) {
+	}
+	try {
+		if (options_.fatalFault) {
+			options_.fatalFault();
+		} else {
+			EndProcessWithLocalCrashDump();
+		}
+	} catch (...) {
+		EndProcessWithLocalCrashDump();
+	}
+	return true;
+}
+
 void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept {
 	try {
 		const auto  runtime = ResolveRuntime(context);
 		const char* id      = runtime ? runtime->id.c_str() : "<unknown>";
-		if (options_.isInGameplay && options_.isInGameplay()) {
-			log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
-			log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a local crash dump and ending the process.");
-			if (options_.fatalFault) {
-				options_.fatalFault();
-			} else {
-				EndProcessWithLocalCrashDump();
-			}
+		if (RunFatalPathInGameplay(id, what)) {
 			return;
 		}
 		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 		const FaultPolicy policy = runtime && options_.faultPolicy ? options_.faultPolicy(runtime->id) : FaultPolicy::Disable;
 		log_->Write(LogLevel::Error, Format("OL-PLUGIN-FAULT %s policy=%s where=%.*s", id, FaultPolicyName(policy),
 		                                    static_cast<int>(what.size()), what.data()));
-		if (policy == FaultPolicy::Report) {
-			return;
-		}
 		// Quiesces whatever owner the context has (QuiescePublishedPluginOwner), loaded plugin or not.
 		if (const auto owner = owners_.Find(context)) {
 			owners_.QuiescePublished(owner->key);

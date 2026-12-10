@@ -550,8 +550,16 @@ std::filesystem::path FreshDumpDirectory() {
 	return dir;
 }
 
+bool RunningUnderWine() {
+	return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+}
+
 // The real dump is written to disk, and nothing else; ending the process is left to the caller.
 void TestLocalCrashDump() {
+	if (RunningUnderWine()) {
+		std::puts("skipped under wine: its dbghelp asserts while writing a minidump of this test image");
+		return;
+	}
 	const auto dir = FreshDumpDirectory();
 	CrashDumpOptions options;
 	options.directory = dir / L"nested";

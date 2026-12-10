@@ -992,7 +992,10 @@ exception the host logs `Plugin '<name>' monster-death listener raised a structu
 runtime fault:
 
 - **Outside active gameplay** (no game between the host's game-create and game-destroy callbacks) the plugin is
-  stopped and marked failed, and the game carries on.
+  stopped and marked failed, and the game carries on, whatever the plugin's fault policy says.
+  The gameplay window opens before the GameJoined listeners run and closes after the GameLeft listeners have run,
+  so a fault in either listener ends the process. Shutdown closes it even when no game-destroy came. A fault in an
+  Open API event callback during gameplay takes the same fatal path as a fault in a listener.
 - **During active gameplay** the process ends. The host first writes a **local** minidump to a fixed per-user
   folder (`%LOCALAPPDATA%\OpenLoader\crashdumps`), never one named by a config file or plugin directory. A UNC
   path, a device path, a relative path or a drive that is not a fixed drive is refused: no dump, and the process

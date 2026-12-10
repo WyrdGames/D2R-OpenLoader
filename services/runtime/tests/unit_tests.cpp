@@ -187,6 +187,20 @@ void __cdecl OnTablesCrash(const D2RL::PluginContext*, const L::DataTablesLoaded
 	*static_cast<volatile int*>(nullptr) = 1;
 }
 
+struct FlagProbe {
+	Env*              env = nullptr;
+	std::vector<bool> seen;
+};
+
+void __cdecl OnGameplayFlagProbe(const D2RL::PluginContext*, const L::GameplayEvent*, void* userData) noexcept {
+	auto* probe = static_cast<FlagProbe*>(userData);
+	probe->seen.push_back(probe->env->rt->lifecycle.InActiveGame());
+}
+
+void __cdecl OnGameplayCrash(const D2RL::PluginContext*, const L::GameplayEvent*, void*) noexcept {
+	*static_cast<volatile int*>(nullptr) = 1;
+}
+
 void __cdecl OnDeathCrash(const D2RL::PluginContext*, const L::MonsterDeathEvent*, void*) noexcept {
 	*static_cast<volatile int*>(nullptr) = 1;
 }
@@ -412,6 +426,49 @@ void MonsterDeathFault() {
 		env.rt->lifecycle.OnGameDestroy(1);
 		CHECK(!env.rt->lifecycle.InActiveGame());
 	}
+}
+
+// The gameplay window opens before the GameJoined listeners and closes after the GameLeft listeners.
+void GameplayFaultWindow() {
+	{
+		Env         env;
+		Owner       alpha(env, "window.probe");
+		const auto* table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &alpha.context);
+		FlagProbe   probe;
+		probe.env = &env;
+		L::ListenerHandle handle = 0;
+		for (auto kind : {L::GameplayEventKind::GameJoined, L::GameplayEventKind::GameLeft}) {
+			L::GameplayEventListener listener {L::GameplayEventListenerSize, 0, kind, 0, OnGameplayFlagProbe, &probe};
+			CHECK(table->registerGameplayEventListener(&alpha.context, &listener, &handle) == L::Result::Success);
+		}
+		alpha.Publish();
+		CHECK(!env.rt->lifecycle.InActiveGame());
+		env.rt->lifecycle.OnGameCreate(1);
+		CHECK((probe.seen == std::vector<bool> {true}));
+		env.rt->lifecycle.OnGameDestroy(1);
+		CHECK((probe.seen == std::vector<bool> {true, true}));
+		CHECK(!env.rt->lifecycle.InActiveGame());
+	}
+	for (auto kind : {L::GameplayEventKind::GameJoined, L::GameplayEventKind::GameLeft}) {
+		Env         env;
+		Owner       alpha(env, "window.fault");
+		const auto* table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &alpha.context);
+		L::ListenerHandle handle = 0;
+		L::GameplayEventListener crash {L::GameplayEventListenerSize, 0, kind, 0, OnGameplayCrash, nullptr};
+		CHECK(table->registerGameplayEventListener(&alpha.context, &crash, &handle) == L::Result::Success);
+		alpha.Publish();
+		env.rt->lifecycle.OnGameCreate(1);
+		CHECK_EQ(env.fatal, kind == L::GameplayEventKind::GameJoined);
+		env.fatal = false;
+		env.rt->lifecycle.OnGameDestroy(1);
+		CHECK_EQ(env.fatal, kind == L::GameplayEventKind::GameLeft);
+	}
+	// Shutdown ends the window even when no game-destroy came.
+	Env env;
+	env.rt->lifecycle.OnGameCreate(1);
+	CHECK(env.rt->lifecycle.InActiveGame());
+	env.rt->lifecycle.Shutdown();
+	CHECK(!env.rt->lifecycle.InActiveGame());
 }
 
 void GameplayJoin() {
@@ -1221,6 +1278,7 @@ int main() {
 		{"tables", Tables},
 		{"lifecycle", Lifecycle},
 		{"monster_death_fault", MonsterDeathFault},
+		{"gameplay_fault_window", GameplayFaultWindow},
 		{"gameplay_join", GameplayJoin},
 		{"threads", Threads},
 		{"localization", Localization},

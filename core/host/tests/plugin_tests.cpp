@@ -83,6 +83,7 @@ struct PatchRecorder final : PatchApiBackend {
 struct HookRecorder final : PluginObserver {
 	void OnPluginRolledBack(const PluginRuntime& runtime) noexcept override { Record("removehooks:" + runtime.id); }
 	void OnPluginUnloading(const PluginRuntime& runtime) noexcept override { Record("removehooks:" + runtime.id); }
+	void OnPluginDisabled(const PluginRuntime& runtime) noexcept override { Record("disabled:" + runtime.id); }
 };
 
 struct EdgeSource final : DependencySource {
@@ -114,6 +115,7 @@ struct Host {
 	MutationStub           mutation;
 	bool                   inGameplay = false;
 	bool                   fatal      = false;
+	FaultPolicy            policy     = FaultPolicy::Disable;
 	std::unique_ptr<Core>  core;
 
 	explicit Host(uintptr_t gameImage = 0) {
@@ -126,6 +128,7 @@ struct Host {
 		options.dependencies   = &dependencies;
 		options.isInGameplay   = [this] { return inGameplay; };
 		options.fatalFault     = [this] { fatal = true; };
+		options.faultPolicy    = [this](std::string_view) { return policy; };
 		core                   = std::make_unique<Core>(options);
 		CHECK(core->Services().Register(mutation));
 		core->Owners().AddHook(&phases);
@@ -758,6 +761,39 @@ void ConsoleFault() {
 	}
 }
 
+// The report policy no longer keeps a faulting plugin running: stopped and marked failed outside gameplay, fatal inside it.
+void ReportPolicyFault() {
+	Game game("report_policy_fault");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	host.policy = FaultPolicy::Report;
+	host.core->LoadStartupPlugins(game.settings);
+	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "good.plugin")->context;
+	D2RL::ConsoleCommandResult result {};
+	CHECK(host.console.Execute("good.plugin.crash", &result));
+	CHECK(!host.fatal);
+	CHECK(host.core->Owners().Find(context)->state == OwnerState::Quiesced);
+	CHECK(HasRecord("quiesce:good.plugin"));
+	CHECK(HasRecord("disabled:good.plugin"));
+	openloader::test::ClearRecords();
+	CHECK(host.console.Execute("good.plugin.ping", &result));
+	CHECK(result == D2RL::ConsoleCommandResult::Failed);
+	CHECK(FindRecord("cmd:") < 0);
+}
+
+void ReportPolicyFaultGameplay() {
+	Game game("report_policy_fault_gameplay");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	host.policy     = FaultPolicy::Report;
+	host.inGameplay = true;
+	host.core->LoadStartupPlugins(game.settings);
+	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "good.plugin")->context;
+	D2RL::ConsoleCommandResult result {};
+	CHECK(host.console.Execute("good.plugin.crash", &result));
+	CHECK(host.fatal);
+	CHECK(host.core->Owners().Find(context)->state == OwnerState::Published);
+}
 
 // --- Open API v1 plugins -----------------------------------------------------
 
@@ -926,6 +962,18 @@ void OpenApiEventFault() {
 	CHECK(HasRecord("openunload:open.efault:self"));
 }
 
+void OpenApiEventFaultGameplay() {
+	Game game("open_api_event_fault_gameplay");
+	game.Put(FIXTURE_DLL_open_event_fault, LoadScope::Mod, L"event_fault.dll");
+	Host host;
+	host.inGameplay = true;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openall:open.efault:1:0"));
+	CHECK(host.fatal);
+	CHECK(Logged(host, "A plugin faulted during gameplay; writing a local crash dump and ending the process."));
+}
+
 void OpenApiDirectory() {
 	Game game("open_api_directory");
 	const fs::path plugins = game.root / L"plugins";
@@ -1012,11 +1060,14 @@ int main(int argc, char** argv) {
 		{"service_queries", ServiceQueries},
 		{"config_and_console", ConfigAndConsole},
 		{"console_fault", ConsoleFault},
+		{"report_policy_fault", ReportPolicyFault},
+		{"report_policy_fault_gameplay", ReportPolicyFaultGameplay},
 		{"open_api_load", OpenApiLoad},
 		{"open_api_bad_query", OpenApiBadQuery},
 		{"open_api_load_failures", OpenApiLoadFailures},
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
+		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);

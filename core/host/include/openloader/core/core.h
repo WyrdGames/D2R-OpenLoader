@@ -191,9 +191,8 @@ public:
 	// mapped unless freeLibrary is set.
 	void UnloadLoadedPlugins(bool freeLibrary = false);
 
-	// Runtime fault handler. Outside gameplay a published owner is
-	// quiesced and the plugin is marked failed; during gameplay the fatal path
-	// runs (CoreOptions::fatalFault).
+	// Runtime fault handler. Outside gameplay a published owner is quiesced and the plugin is marked failed,
+	// whatever its fault policy; during gameplay the fatal path runs (CoreOptions::fatalFault).
 	void HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept;
 
 	// DispatchPluginConsoleCommand. Requires a published owner.
@@ -256,6 +255,8 @@ private:
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
+	// During gameplay: logs the fault and takes the fatal path, returning true. Otherwise false and nothing is done.
+	bool RunFatalPathInGameplay(const char* id, std::string_view what) noexcept;
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	void Report(LoadReport& report, LoadEvent event);
 

@@ -319,12 +319,12 @@ void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
 
 void LifecycleServiceProvider::OnGameDestroy(uint32_t hostSessionId) noexcept {
 	(void)hostSessionId;
-	inGame_.store(false);
 	L::GameplayEvent event {};
 	event.structSize        = sizeof(event);
 	event.kind              = L::GameplayEventKind::GameLeft;
 	event.sessionGeneration = session_.load();
 	DispatchGameplayEvent(event);
+	inGame_.store(false);
 }
 
 void LifecycleServiceProvider::DispatchMonsterDeath(const L::MonsterDeathEvent& event) noexcept {

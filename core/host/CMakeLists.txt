@@ -124,11 +124,14 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     service_queries
     config_and_console
     console_fault
+    report_policy_fault
+    report_policy_fault_gameplay
     open_api_load
     open_api_bad_query
     open_api_load_failures
     open_api_directory
     open_api_event_fault
+    open_api_event_fault_gameplay
     open_api_real_plugins
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)

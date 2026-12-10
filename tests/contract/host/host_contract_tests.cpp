@@ -279,13 +279,13 @@ void Lh12FaultPolicy() {
 	CHECK(std::count(s.queues.cancelled.begin(), s.queues.cancelled.end(), s.Token("fx.faulttask")) == 1);
 	CHECK(std::count(s.hooks.removed.begin(), s.hooks.removed.end(), s.Token("fx.faulttask")) == 1);
 	CHECK_EQ(s.Queue("fx.faulttask", false), 4u); // Threads::Result::OwnerInactive
-	// The report policy logs and keeps the plugin running; other plugins are untouched.
+	// Outside gameplay the report policy only changes the log label: that plugin is stopped too; other plugins are untouched.
 	CHECK(s.host.Logged("OL-PLUGIN-FAULT fx.report policy=report"));
-	CHECK(s.State("fx.report") == core::OwnerState::Published);
+	CHECK(s.State("fx.report") == core::OwnerState::Quiesced);
 	CHECK(s.State("fx.good") == core::OwnerState::Published);
-	CHECK_EQ(s.Queue("fx.report", false), 0u);
+	CHECK_EQ(s.Queue("fx.report", false), 4u);
 	CHECK_EQ(s.Queue("fx.good", false), 0u);
-	CHECK(std::count(s.hooks.removed.begin(), s.hooks.removed.end(), s.Token("fx.report")) == 0);
+	CHECK(std::count(s.hooks.removed.begin(), s.hooks.removed.end(), s.Token("fx.report")) == 1);
 	CHECK_EQ(s.plugins->loadedCount(), size_t {3});
 }
 
