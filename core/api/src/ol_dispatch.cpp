@@ -439,6 +439,13 @@ void OlSession::AddPlugin(const OlPluginRecord& record) {
 	plugins_.push_back(record);
 }
 
+void OlSession::SetPluginState(ol_plugin handle, uint32_t state) {
+	std::lock_guard lock(mutex_);
+	for (auto& p : plugins_) {
+		if (p.handle.value == handle.value) p.state = state;
+	}
+}
+
 std::vector<OlPluginRecord> OlSession::Plugins() const {
 	std::lock_guard lock(mutex_);
 	return plugins_;

@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
 
 #include <D2RLPlugin/diagnostics.h>
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -88,7 +90,22 @@ struct EdgeSource final : DependencySource {
 	std::vector<std::pair<OwnerKey, OwnerKey>> ServiceHandleEdges() override { return edges; }
 };
 
+// Keeps every core log line and still writes it to the default sink.
+struct RecordingLog final : LogSink {
+	std::vector<std::string> lines;
+	std::mutex               mutex;
+	void Write(LogLevel level, std::string_view message) noexcept override {
+		try {
+			std::lock_guard lock(mutex);
+			lines.emplace_back(message);
+		} catch (...) {
+		}
+		DefaultLogSink().Write(level, message);
+	}
+};
+
 struct Host {
+	RecordingLog           log;
 	InMemoryConsoleBackend console;
 	PhaseRecorder          phases;
 	PatchRecorder          patching;
@@ -102,6 +119,7 @@ struct Host {
 	explicit Host(uintptr_t gameImage = 0) {
 		CoreOptions options;
 		options.gameImageBase  = gameImage;
+		options.log            = &log;
 		options.console        = &console;
 		options.patching       = &patching;
 		options.observer       = &hooks;
@@ -740,6 +758,230 @@ void ConsoleFault() {
 	}
 }
 
+
+// --- Open API v1 plugins -----------------------------------------------------
+
+bool Logged(const Host& host, const std::string& line) {
+	return std::any_of(host.log.lines.begin(), host.log.lines.end(), [&](const std::string& logged) { return logged == line; });
+}
+
+bool LoggedContaining(const Host& host, const std::string& text) {
+	return std::any_of(host.log.lines.begin(), host.log.lines.end(),
+	                   [&](const std::string& logged) { return logged.find(text) != std::string::npos; });
+}
+
+std::string Utf8(const fs::path& path) {
+	return Narrow(path.wstring());
+}
+
+void OpenApiLoad() {
+	Game game("open_api_load");
+	const auto open = game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	Expect(report, LoadEventKind::Loaded, L"open_good.dll", "Loaded mod plugin 'open.good'");
+	// The ABI 4 plugin next to it still loads through D2RLoaderLoadPlugin.
+	CHECK(HasRecord("load:good.plugin:200:4:1"));
+
+	CHECK(HasRecord("openload:open.good:" + std::to_string(OL_API_VERSION) + ":" + std::to_string(OL_PHASE_ATTACH) + ":ok"));
+	CHECK(HasRecord("openservices:open.good:0:0:same:" + std::to_string(OL_ERR_UNSUPPORTED)));
+	const fs::path data = ResolveScope(game.settings, LoadScope::Mod).pluginDirectory / L"open.good";
+	CHECK(HasRecord("opendata:open.good:" + Utf8(data) + ":same"));
+	CHECK(fs::is_directory(data));
+	CHECK(HasRecord("openall:open.good:2:0"));
+	CHECK(HasRecord("publish:open.good"));
+	CHECK(IsMapped(open));
+
+	const auto loaded = FindLoaded(host.core->LoadedPlugins(), "open.good");
+	CHECK(loaded.has_value());
+	const auto runtime = host.core->ResolveRuntime(loaded->context);
+	CHECK(runtime->kind == PluginKind::OpenApi);
+	CHECK(!OL_HANDLE_IS_NULL(runtime->openHandle));
+	CHECK(LoggedContaining(host, "[open.good] hello from open.good"));
+	const std::string log = ReadFile(game.root / L"mods/testmod/d2rloader/logs/open.good.log");
+	CHECK(log.find("hello from open.good") != std::string::npos);
+	// findPlugin and enumPlugins list the loaded Open API plugin.
+	const auto record = host.core->OpenApi().FindPlugin("open.good");
+	CHECK(record.has_value());
+	CHECK_EQ(record->state, static_cast<uint32_t>(OL_PLUGIN_STATE_LOADED));
+	CHECK_EQ(record->kind, static_cast<uint32_t>(OL_PLUGIN_KIND_OPEN));
+	CHECK_EQ(record->handle.value, runtime->openHandle.value);
+	CHECK_EQ(record->name, std::string("Open Fixture"));
+	CHECK_EQ(record->version, std::string("1.0.0"));
+	CHECK_EQ(host.core->OpenApi().Plugins().size(), size_t {1});
+	// ALL_LOADED fires once per session, not once per load round.
+	openloader::test::ClearRecords();
+	(void)host.core->LoadStartupPlugins(game.settings);
+	CHECK(FindRecord("openall:") < 0);
+
+	host.core->UnloadLoadedPlugins();
+	CHECK_EQ(host.core->OpenApi().FindPlugin("open.good")->state, static_cast<uint32_t>(OL_PLUGIN_STATE_UNLOADED));
+	CHECK(HasRecord("openunload:open.good:self"));
+	CHECK(HasRecord("unload:good.plugin:0"));
+	CHECK(HasRecord("finalize:open.good"));
+}
+
+void OpenApiBadQuery() {
+	Game game("open_api_bad_query");
+	struct Case {
+		const wchar_t* fixture;
+		const wchar_t* file;
+		const char*    title;
+		std::string    detail;
+	};
+	const std::vector<Case> cases {
+	    {FIXTURE_DLL_open_null_query, L"null_query.dll", "Open API plugin manifest is invalid", "ol_plugin_query returned no manifest"},
+	    {FIXTURE_DLL_open_short_manifest, L"short_manifest.dll", "Open API plugin manifest is invalid",
+	     "The manifest is incomplete (16 bytes; expected at least 64)"},
+	    {FIXTURE_DLL_open_query_fault, L"query_fault.dll", "Open API plugin manifest is invalid",
+	     "ol_plugin_query raised exception 0xc0000005"},
+	    {FIXTURE_DLL_open_newer_minor, L"newer_minor.dll", "Plugin needs a newer OpenLoader version",
+	     "Plugin uses Open API 1.1; this OpenLoader supports up to 1.0"},
+	    {FIXTURE_DLL_open_other_major, L"other_major.dll", "Plugin needs a newer OpenLoader version",
+	     "Plugin uses Open API 2.0; this OpenLoader supports up to 1.0"},
+	    {FIXTURE_DLL_open_bad_id, L"bad_open_id.dll", "Plugin id is invalid", "Use 1 to 63 of: letters, numbers, '.', '_' or '-'"},
+	    {FIXTURE_DLL_open_reserved_id, L"reserved_open_id.dll", "Plugin id is reserved by OpenLoader",
+	     "The id 'd2rloader.open' cannot be used by third-party plugins"},
+	    {FIXTURE_DLL_open_no_load, L"no_load.dll", "Plugin is missing required entry points",
+	     "The plugin must provide ol_plugin_query and ol_plugin_load"},
+	    {FIXTURE_DLL_no_manifest, L"no_manifest.dll", "Plugin is not compatible with this OpenLoader version",
+	     "This looks like an old alpha plugin. Update the plugin before using it"},
+	    {FIXTURE_DLL_open_api_major_zero, L"major_zero.dll", "Plugin is too old",
+	     "Plugin uses Open API 0.5; OpenLoader requires Open API 1"},
+	    {FIXTURE_DLL_open_null_id, L"null_id.dll", "Open API plugin manifest is invalid", "The manifest is missing its id"},
+	    {FIXTURE_DLL_open_long_id, L"long_id.dll", "Plugin id is invalid", "Use 1 to 63 of: letters, numbers, '.', '_' or '-'"},
+	    {FIXTURE_DLL_open_null_deps, L"null_deps.dll", "Open API plugin manifest is invalid",
+	     "The manifest's dependency list is missing or too small"},
+	    {FIXTURE_DLL_open_wide_deps, L"wide_deps.dll", "Open API plugin manifest is invalid",
+	     "The manifest's dependency entries are 4096 bytes; at most 256 are allowed"},
+	};
+	std::vector<fs::path> paths;
+	for (const Case& item : cases) {
+		paths.push_back(game.Put(item.fixture, LoadScope::Mod, item.file));
+	}
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {0});
+	CHECK_EQ(report.Count(LoadEventKind::Rejected), cases.size());
+	for (size_t i = 0; i < cases.size(); ++i) {
+		Expect(report, LoadEventKind::Rejected, cases[i].file, cases[i].title, cases[i].detail.c_str());
+		// The refusal is one warning line naming the reason and the file.
+		CHECK(Logged(host, std::string(cases[i].title) + ": " + cases[i].detail + " (" + Utf8(paths[i]) + ")"));
+		CHECK(!IsMapped(paths[i]));
+	}
+	CHECK(FindRecord("openload:") < 0);
+	CHECK_EQ(host.core->Owners().Count(), size_t {0});
+}
+
+void OpenApiLoadFailures() {
+	Game game("open_api_load_failures");
+	const auto refuse = game.Put(FIXTURE_DLL_open_refuse, LoadScope::Mod, L"refuse.dll");
+	const auto fault  = game.Put(FIXTURE_DLL_open_load_fault, LoadScope::Mod, L"load_fault.dll");
+	const auto caps   = game.Put(FIXTURE_DLL_open_needs_caps, LoadScope::Mod, L"needs_caps.dll");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	const LoadEvent& refused = Expect(report, LoadEventKind::Failed, L"refuse.dll", "Plugin could not be loaded");
+	CHECK(refused.detail.rfind("ol_plugin_load returned " + std::to_string(OL_ERR_DENIED), 0) == 0);
+	Expect(report, LoadEventKind::Failed, L"load_fault.dll", "Plugin crashed while loading", "ol_plugin_load raised exception 0xc0000005");
+	Expect(report, LoadEventKind::Skipped, L"needs_caps.dll", "Plugin needs features this session does not have",
+	       "Missing capability bits 0x2");
+	CHECK(HasRecord("openload:open.refuse:" + std::to_string(OL_API_VERSION) + ":" + std::to_string(OL_PHASE_ATTACH) + ":ok"));
+	CHECK(FindRecord("openload:open.caps") < 0);
+	// What a refused load registered is gone: only the loaded plugin hears ALL_LOADED.
+	CHECK(HasRecord("openall:open.good:1:3"));
+	CHECK(FindRecord("openall:open.refuse") < 0);
+	CHECK(FindRecord("openall:open.lfault") < 0);
+	for (const auto& path : {refuse, fault, caps}) {
+		CHECK(!IsMapped(path));
+	}
+	CHECK_EQ(host.core->Owners().Count(), size_t {1});
+	host.core->UnloadLoadedPlugins();
+	CHECK(FindRecord("openunload:open.refuse") < 0);
+	CHECK(FindRecord("openunload:open.lfault") < 0);
+	CHECK(HasRecord("openunload:open.good:self"));
+}
+
+void OpenApiEventFault() {
+	Game game("open_api_event_fault");
+	game.Put(FIXTURE_DLL_open_event_fault, LoadScope::Mod, L"event_fault.dll");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	// The faulting callback ran, crashed, and did not stop delivery to the next subscriber.
+	CHECK(HasRecord("openall:open.efault:2:0"));
+	CHECK(HasRecord("openall:open.good:2:0"));
+	CHECK(Logged(host, "Plugin 'open.efault' crashed in a callback for event " + std::to_string(OL_EVENT_ALL_LOADED)
+	                       + " (exception 0xc0000005); the subscription was removed."));
+	// Its subscription is gone; the other plugin's stays.
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireAllLoaded(9, 9);
+	CHECK(FindRecord("openall:open.efault") < 0);
+	CHECK(HasRecord("openall:open.good:9:9"));
+	host.core->UnloadLoadedPlugins();
+	CHECK(HasRecord("openunload:open.efault:self"));
+}
+
+void OpenApiDirectory() {
+	Game game("open_api_directory");
+	const fs::path plugins = game.root / L"plugins";
+	fs::create_directories(plugins);
+	// "a_" sorts the dependent first in discovery order; REQUIRES still loads open.good before it.
+	openloader::test::CopyFile(FIXTURE_DLL_open_needs_good, plugins / L"a_needs_good.dll");
+	openloader::test::CopyFile(FIXTURE_DLL_open_good, plugins / L"b_open_good.dll");
+	openloader::test::CopyFile(FIXTURE_DLL_open_needs_missing, plugins / L"c_orphan.dll");
+	openloader::test::CopyFile(FIXTURE_DLL_good, plugins / L"d_good.dll");
+	Host host;
+	DirectoryLoadRequest request;
+	request.pluginDirectory = plugins;
+	request.configDirectory = game.root / L"config";
+	request.logDirectory    = game.root / L"logs";
+	request.rootDirectory   = game.root;
+	const LoadReport report = host.core->LoadPluginDirectory(request);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {3});
+	const int good  = FindRecord("openload:open.good:");
+	const int needs = FindRecord("openload:open.needs:");
+	CHECK(good >= 0 && needs > good);
+	CHECK(FindRecord("openload:open.orphan") < 0);
+	CHECK(report.FindById(LoadEventKind::DependencyIssue, "open.orphan") != nullptr);
+	CHECK(FindRecord("load:good.plugin:") >= 0);
+	// open.orphan was excluded for its missing dependency and counts as not loaded.
+	CHECK(HasRecord("openall:open.good:3:1"));
+	CHECK(HasRecord("openall:open.needs:3:1"));
+	host.core->UnloadLoadedPlugins();
+	// Reverse load order: the dependent unloads first.
+	CHECK(FindRecord("openunload:open.needs") < FindRecord("openunload:open.good"));
+}
+
+void OpenApiRealPlugins() {
+#if defined(REAL_PLUGIN_openloader_lua) && defined(REAL_PLUGIN_openloader_menu)
+	Game game("open_api_real_plugins");
+	game.Put(REAL_PLUGIN_openloader_lua, LoadScope::Global, L"openloader-lua.dll");
+	game.Put(REAL_PLUGIN_openloader_menu, LoadScope::Global, L"openloader-menu.dll");
+	game.Put(FIXTURE_DLL_good, LoadScope::Global, L"good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	for (const auto& event : report.events) {
+		std::printf("  event kind=%d %ls: %s / %s\n", static_cast<int>(event.kind), event.path.c_str(), event.title.c_str(),
+		            event.detail.c_str());
+	}
+	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {0});
+	Expect(report, LoadEventKind::Loaded, L"openloader-menu.dll", "Loaded global plugin 'openloader-menu'");
+	Expect(report, LoadEventKind::Loaded, L"good.dll", "Loaded global plugin 'good.plugin'");
+	// The core vends no net table yet, so the Lua runtime's own load refuses; the loader reached and ran it.
+	const LoadEvent& lua = Expect(report, LoadEventKind::Failed, L"openloader-lua.dll", "Plugin could not be loaded");
+	CHECK(lua.detail.rfind("ol_plugin_load returned " + std::to_string(OL_ERR_UNSUPPORTED), 0) == 0);
+	CHECK(LoggedContaining(host, "[openloader-menu] "));
+	host.core->UnloadLoadedPlugins();
+#else
+	CHECK(!"the openloader-lua and openloader-menu targets are not part of this build");
+#endif
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -770,6 +1012,12 @@ int main(int argc, char** argv) {
 		{"service_queries", ServiceQueries},
 		{"config_and_console", ConfigAndConsole},
 		{"console_fault", ConsoleFault},
+		{"open_api_load", OpenApiLoad},
+		{"open_api_bad_query", OpenApiBadQuery},
+		{"open_api_load_failures", OpenApiLoadFailures},
+		{"open_api_directory", OpenApiDirectory},
+		{"open_api_event_fault", OpenApiEventFault},
+		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {

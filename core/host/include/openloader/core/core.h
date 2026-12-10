@@ -25,6 +25,10 @@
 #include <utility>
 #include <vector>
 
+namespace openloader::api {
+class OlSession;
+}
+
 namespace openloader::core {
 
 // Implements the direct patch and inline-hook slots of the plugin API. The
@@ -156,6 +160,8 @@ public:
 	[[nodiscard]] ServiceRegistry& Services() noexcept { return services_; }
 	[[nodiscard]] LogSink&         Log() noexcept { return *log_; }
 	[[nodiscard]] const CoreOptions& Options() const noexcept { return options_; }
+	// The Open API v1 session: the ol_core_api table Open API plugins receive at load.
+	[[nodiscard]] api::OlSession& OpenApi() noexcept { return *openApi_; }
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.
@@ -236,10 +242,19 @@ private:
 	};
 	[[nodiscard]] static ActivationEnv MakeEnv(const LoaderSettings& settings, D2RL::LoadScope scope);
 	bool ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& env, LoadReport& report);
+	// Runs the load export of either kind. False with title and detail set when the plugin did not load.
+	bool InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
+	// Runs the unload export of either kind; for an Open API plugin then removes what it left registered.
+	void InvokeUnload(PluginRuntime& runtime);
+	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
+	// candidates OrderPlugins left out, which carry no per-plugin event.
+	void FinishLoadRound(const LoadReport& report, size_t excluded = 0);
+	[[nodiscard]] std::shared_ptr<PluginRuntime> ResolveOpenRuntime(ol_plugin self) const;
+	ol_result OpenPath(ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) const;
 	void LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report);
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
-	void TeardownOwner(PluginRuntime& runtime, bool callUnload);
+	void TeardownOwner(PluginRuntime& runtime);
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	void Report(LoadReport& report, LoadEvent event);
 
@@ -247,6 +262,7 @@ private:
 	LogSink*        log_;
 	OwnerRegistry   owners_;
 	ServiceRegistry services_;
+	std::unique_ptr<api::OlSession> openApi_;
 
 	mutable std::mutex                                                               mutex_;
 	std::unordered_map<const D2RL::PluginContext*, std::shared_ptr<PluginRuntime>> runtimes_;
@@ -254,6 +270,8 @@ private:
 	std::unordered_map<uint64_t, std::pair<std::weak_ptr<PluginRuntime>, size_t>>   commandTokens_;
 	uint64_t                                                                         nextToken_    = 1;
 	uint64_t                                                                         nextSequence_ = 1;
+	uint64_t                                                                         nextOpenHandle_ = 1;
+	std::atomic<bool>                                                                allLoadedFired_ {false};
 
 	std::atomic<uintptr_t> gameImageBase_ {0};
 };
