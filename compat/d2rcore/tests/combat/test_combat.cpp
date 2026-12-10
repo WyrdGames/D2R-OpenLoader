@@ -346,7 +346,11 @@ static int32_t mock_orig_resist(void*, void*, int32_t flag) {
 static int64_t mock_orig_v2_i2(void*, void*, int64_t, int64_t) {
     ++M.orig_calls; return M.orig_ret;
 }
-static int64_t mock_orig_v3(void*, void*, void*) { ++M.orig_calls; return M.orig_ret; }
+static int64_t mock_orig_v4(void* a1, void* a2, void* a3, void* a4) {
+    ++M.orig_calls;
+    M.orig_arg[0] = a1; M.orig_arg[1] = a2; M.orig_arg[2] = a3; M.orig_arg[3] = a4;
+    return M.orig_ret;
+}
 static size_t mock_orig_format(uint8_t, void*, char* text, int64_t) {
     if (M.format_texts[M.format_call]) {
         size_t len = std::strlen(M.format_texts[M.format_call]);
@@ -681,7 +685,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.orig_ApplyAuraEnchanted", mock_orig_vui);
     FN("game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat", mock_orig_resist);
     FN("game.fn.orig_ScoreBaalTargetWithPrimeEvilThreat", mock_orig_v2_i2);
-    FN("game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat", mock_orig_v3);
+    FN("game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat", mock_orig_v4);
     FN("game.fn.orig_ServerSkillDoSigilDeath", mock_orig_i64_v2i2);
     FN("game.fn.orig_FormatItemDamageWithChronicleRanges", mock_orig_format);
     int32_t dbg0 = 0;
@@ -988,8 +992,24 @@ static void test_1095_all() {
     CR_CHECK_EQ(M.state_set_last_st, 99);
 }
 
+static void test_1130_all() {
+    auto fn = EXP<int64_t(void*, void*, void*, void*)>(1130);
+    CR_CHECK(fn != nullptr);
+
+    /* V-1130-1: the fourth argument reaches the original and its result comes back */
+    reset_all();
+    uint8_t game[16]{}, boss[16]{}, target[16]{}, info[16]{};
+    M.orig_ret = 41;
+    CR_CHECK_EQ(fn(game, boss, target, info), int64_t{41});
+    CR_CHECK_EQ(M.orig_calls, 1);
+    CR_CHECK(M.orig_arg[0] == game);
+    CR_CHECK(M.orig_arg[1] == boss);
+    CR_CHECK(M.orig_arg[2] == target);
+    CR_CHECK(M.orig_arg[3] == info);
+}
+
 static void test_1132_all() {
-    auto fn = EXP<void(void*,void*,int32_t)>(1132);
+    auto fn = EXP<int32_t(void*,void*,int32_t)>(1132);
     CR_CHECK(fn != nullptr);
 
     /* V-1132-1: landed 1, armed 1, orig returns 1 -> landing called, armed 0 */
@@ -999,7 +1019,7 @@ static void test_1132_all() {
     W<uint8_t>(leap, o::LP_LAND, 1);
     W<uint8_t>(leap, o::LP_ARM, 1);
     M.orig_ret = 1;
-    fn(u.ptr(), leap, 0);
+    CR_CHECK_EQ(fn(u.ptr(), leap, 0), 1);
     CR_CHECK_EQ(M.ccl_calls, 1);
     /* armed should be set to (orig_ret == 0 ? 1 : 0) = 0 */
     CR_CHECK_EQ(R<uint8_t>(leap, o::LP_ARM), 0);
@@ -1008,14 +1028,21 @@ static void test_1132_all() {
     reset_all();
     std::memset(leap, 0, sizeof(leap));
     M.orig_ret = 0;
-    fn(u.ptr(), leap, 0);
+    CR_CHECK_EQ(fn(u.ptr(), leap, 0), 0);
     CR_CHECK_EQ(M.ccl_calls, 0);
     CR_CHECK_EQ(R<uint8_t>(leap, o::LP_ARM), 1);
 
-    /* V-1132-3: leap null -> original called */
+    /* V-1132-3: leap null -> original called and its result returned */
     reset_all();
-    fn(u.ptr(), nullptr, 0);
+    M.orig_ret = 5;
+    CR_CHECK_EQ(fn(u.ptr(), nullptr, 0), 5);
     CR_CHECK_EQ(M.orig_calls, 1);
+
+    /* V-1132-4: a nonzero result the game tests in eax passes through unchanged */
+    reset_all();
+    std::memset(leap, 0, sizeof(leap));
+    M.orig_ret = -3;
+    CR_CHECK_EQ(fn(u.ptr(), leap, 0), -3);
 }
 
 static void test_1127_all() {
@@ -1287,6 +1314,7 @@ int main() {
     test_1092_all();
     test_1095_all();
     test_1131_all();
+    test_1130_all();
     test_1132_all();
     test_1127_all();
     test_1128_all();

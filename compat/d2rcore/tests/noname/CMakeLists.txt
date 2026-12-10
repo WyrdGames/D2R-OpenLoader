@@ -21,7 +21,7 @@ add_executable(ol_cr_noname_tests
 
 if(MSVC)
   enable_language(ASM_MASM)
-  target_sources(ol_cr_noname_tests PRIVATE call_with_rsi.asm)
+  target_sources(ol_cr_noname_tests PRIVATE call_with_rdi.asm call_with_rsi.asm)
   target_sources(ol_cr_noname_tests PRIVATE call_icon_site.asm)
 endif()
 

@@ -479,8 +479,8 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 | 1278 | ReadWideMaximumWeaponDamage | `(Unit*, bool twoHand)` | `eff(twoHand ? 24 : 22, 0)` |
 | 1279 | ReadWideMinimumWeaponDamage | `(Unit*, bool twoHand)` | `eff(twoHand ? 23 : 21, 0)` |
 | 1280 | ReadWideChannelingTick | `(u8 dataCtx, StatList*)` | `eff(363, 0)` |
-| 1281 | ReadWideEffectiveStatZero | `(u8 dataCtx, StatList*, u32 statId, u32 L)` | `eff` + fMin |
-| 1282 | ReadWideEffectiveStat | same as 1281 | `eff` + fMin |
+| 1281 | ReadWideEffectiveStatZero | `(u8 dataCtx, StatList*, u32 statId)` | `eff(statId, 0)` + fMin; the game passes no layer, so the layer is fixed at 0 |
+| 1282 | ReadWideEffectiveStat | `(u8 dataCtx, StatList*, u32 statId, u32 L)` | `eff` + fMin |
 | 1314 | ReadWideMonsterTypeBonus | `(u8 dataCtx, Unit*, u32 statId, i32 monType)` | sum of the values of every entry of statId whose layer satisfies `game.fn.MonsterTypeIsA(dataCtx, layer, monType)` |
 | 1272 | CopyWideBaseStats | `(StatList*, WideEntry* out, i32 max)` → i32 | copy the first `min(count, max)` base entries; return the number copied. Returns 0 if max ≤ 0 or a pointer is null. |
 | 1273 | CopyWideListStat | `(StatList*, u32 statId, WideEntry* out, i32 max)` → i32 | copy the contiguous entries of statId (all layers, effective array), at most `max`; return the count |

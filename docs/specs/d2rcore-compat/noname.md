@@ -200,7 +200,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1071 | LOGIC | `__cdecl` | Monster-death observer: no-op (§11.10) | yes |
 | 1072 | STUB | `__cdecl` | Register-adapter stub; sets unit state then delegates | yes |
 | 1073 | STUB | `__cdecl` | Register-adapter stub; encounter/cheat helper | yes |
-| 1106 | STUB | `__cdecl` | Register-adapter stub; item quality record for ids < 65536 | yes |
+| 1106 | STUB | register (`ecx`, `edx`, `rdi`) | Register-adapter stub; set or unique item row pointer for ids < 65536 | yes |
 | 1111 | LOGIC | `__cdecl` | Game-wide message broadcast: forwards (§11.10) | yes |
 | 1117 | LOGIC | `__cdecl` | Room activation: counts the activation, returns the room's level id (§11.10) | yes |
 | 1135 | LOGIC | `__cdecl` | Query game slot; on false, clear and release | yes |
@@ -1278,8 +1278,24 @@ Forwards register-derived arguments to `core.fn.encounter_cheat_helper`.
 
 ### 13.5 Item-quality record (ordinal 1106)
 
-Returns the item-quality record for item ids below `0x10000`. Selects `game.const.item_quality_set` or
-`game.const.item_quality_unique` tables depending on the id range.
+```
+const void* item_quality_record(uint8_t data_ctx /* ecx */, uint32_t id /* edx */, void* item /* caller's rdi */)
+```
+
+The game reads the result in `rax` as a **row pointer** (it reads fields of the row next), and it passes the item
+in `rdi`, not in an argument register. A MASM entry stub copies `rdi` to `r8` and jumps to the C body, which
+takes the item as its third argument. The Linux test build registers the body directly.
+
+The body returns null when the item is null, when `id` is `0x10000` or more, or when a binding is missing
+(logged once as `ItemQualityRecord: <binding> is unbound`). Otherwise it:
+
+1. gets the table set for the context byte with `game.fn.get_data_tables`;
+2. reads the item's quality, the dword at `game.field.item_data.quality` of `game.fn.item_get_data(item)`;
+3. for `game.const.item_quality_set`, returns row `id` of the set-item table, where the rows begin at
+   `game.field.data_tables.setitems_rows`, each row is `game.const.setitems_row_size` bytes, and
+   `game.field.data_tables.setitems_count` bounds `id`;
+4. for `game.const.item_quality_unique`, does the same with the `uniqueitems_*` bindings;
+5. returns null for any other quality or an `id` at or beyond the count.
 
 ### 13.8 Limit getter (ordinal 1342)
 
