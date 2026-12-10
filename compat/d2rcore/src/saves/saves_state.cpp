@@ -31,7 +31,6 @@ void mark_write_failed() {
 bool write_refused() {
     if (!settings().writeBlocker) return false;
     mark_write_failed();
-    tls().batchFailed = true;
     return true;
 }
 
@@ -76,6 +75,7 @@ const ol_cr_required_binding_t kWriteBindings[] = {
     {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
     {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
     {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
+    {"game.fn.save_batch_abort", OL_CR_BIND_FN},
     {nullptr, OL_CR_BIND_FN},
 };
 
