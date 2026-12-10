@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_noname_abi.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "session.h"
@@ -47,6 +48,7 @@ struct NonameBindings {
     void (*fn_panel_189)(void*);
     void (*fn_panel_190)(void*, void*);
     void (*fn_panel_1068)(void*);
+    int32_t (*fn_client_main_loop)(int32_t, void*, void*);
 
     /* game.slot — startup-suppress gates */
     void (*slot_suppressed_118)(void*, float, int32_t);
@@ -56,8 +58,8 @@ struct NonameBindings {
 
     /* game.slot — Excel/archive */
     void (*slot_excel_read_archive)(uint32_t, void*, void*);
-    void* (*slot_archive_open)(const char*);
-    void* (*slot_archive_lookup)(const char*);
+    void* (*slot_archive_open)(const char*, bool);
+    void* (*slot_archive_lookup)(const char*, bool);
     void* (*slot_archive_open_logged)(const char*);
     int32_t (*slot_write_original)(void*, const void*, uint32_t, uint32_t*, void*);
 
@@ -234,17 +236,6 @@ static void log_stage(const char* label) {
     if (g_nb.log_init_stage) {
         g_nb.log_init_stage(label);
     }
-}
-
-static void NONAME_100(void* ctx) {
-    try {
-        if (!ctx) {
-            if (g_nb.fn_fatal_error && !ol_cr_record(100, OL_CR_KIND_FATAL, "MainInit: null game context", OL_CR_RETURN_ADDRESS()))
-                g_nb.fn_fatal_error("MainInit: null game context");
-            return;
-        }
-        log_stage("MainInit");
-    } catch (...) {}
 }
 
 static void NONAME_106(void* /*ctx*/) {
@@ -525,6 +516,11 @@ static R forward_required_slot(R (*slot)(Args...), const char* export_name, cons
     return R{};
 }
 
+static int32_t NONAME_100(int32_t a, void* b, void* c) {
+    try { log_stage("MainInit"); } catch (...) {}
+    return forward_required_slot(g_nb.fn_client_main_loop, "MainInit", "game.fn.client_main_loop", a, b, c);
+}
+
 static intptr_t NONAME_165(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return forward_required_slot(g_nb.slot_casc_file_manager, "CASCFileManager",
                                  "game.slot.casc_file_manager", a, b, c, d);
@@ -721,13 +717,17 @@ static void NONAME_122(uint32_t mode, void* name, void* out) {
     } catch (...) {}
 }
 
-static void* NONAME_133(const char* path) {
-    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path);
+static void* NONAME_133(const char* path, bool flag) {
+    return forward_required_slot(g_nb.slot_archive_open, "TLSArchiveOpen", "game.slot.archive_open", path, flag);
 }
 
-static void* NONAME_134(const char* name) {
-    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name);
+static void* NONAME_134(const char* name, bool flag) {
+    return forward_required_slot(g_nb.slot_archive_lookup, "ArchiveLookup", "game.slot.archive_lookup", name, flag);
 }
+
+static_assert(std::is_same_v<decltype(NONAME_100), ol::cr::noname_abi::MainInit>);
+static_assert(std::is_same_v<decltype(NONAME_133), ol::cr::noname_abi::TlsArchiveOpen>);
+static_assert(std::is_same_v<decltype(NONAME_134), ol::cr::noname_abi::ArchiveLookup>);
 
 static void* NONAME_160(const char* path) {
     return forward_required_slot(g_nb.slot_archive_open_logged, "ArchiveOpenLogged",
@@ -1515,6 +1515,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.panel_189", OL_CR_BIND_FN},
     {"game.fn.panel_190", OL_CR_BIND_FN},
     {"game.fn.panel_1068", OL_CR_BIND_FN},
+    {"game.fn.client_main_loop", OL_CR_BIND_FN},
     {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -1548,6 +1549,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
     g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
     g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
+    g_nb.fn_client_main_loop = get_slot<decltype(g_nb.fn_client_main_loop)>(bindings, "game.fn.client_main_loop");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");

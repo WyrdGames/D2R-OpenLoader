@@ -745,28 +745,6 @@ static void test_V15_Z02() {
     CR_CHECK_EQ(result, static_cast<void*>(nullptr));
 }
 
-/* ── V15-Z03: Startup stage without game context ─────────────────────── */
-
-static void test_V15_Z03() {
-    std::fprintf(stderr, "V15-Z03: Startup stage null context\n");
-    reset_state();
-
-    ol::cr::Bindings bind = make_bindings();
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_100 = exports.find_by_ordinal<void(void*)>(100);
-    CR_CHECK(fn_100 != nullptr);
-
-    g_fatal_error_calls = 0;
-    if (setjmp(g_fatal_jmp) == 0) {
-        fn_100(nullptr);
-        CR_CHECK_EQ(g_fatal_error_calls, 1);
-    } else {
-        CR_CHECK_EQ(g_fatal_error_calls, 1);
-    }
-}
-
 /* ── V15-Z04: Console input with no queued text ──────────────────────── */
 
 static void test_V15_Z04() {
@@ -1642,6 +1620,30 @@ static void* fake_archive_slot(const char* path) {
     return &g_archive_objects[I];
 }
 
+/* 133 and 134: the flag is captured as the low byte the game writes. */
+struct ArchiveFlagCall {
+    int calls = 0;
+    const char* path = nullptr;
+    uint8_t flag8 = 0;
+};
+ArchiveFlagCall g_archive_133;
+ArchiveFlagCall g_archive_134;
+int g_archive_flag_objects[2] = {};
+
+static void* fake_archive_open_flag(const char* path, uint8_t flag) {
+    g_archive_133.calls++;
+    g_archive_133.path = path;
+    g_archive_133.flag8 = flag;
+    return &g_archive_flag_objects[0];
+}
+
+static void* fake_archive_lookup_flag(const char* name, uint8_t flag) {
+    g_archive_134.calls++;
+    g_archive_134.path = name;
+    g_archive_134.flag8 = flag;
+    return &g_archive_flag_objects[1];
+}
+
 struct CascForwardCase {
     int ordinal;
     const char* slot;
@@ -1680,8 +1682,6 @@ static void test_V15_19() {
     bind.set_fn(kCascForwards[1].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<1>));
     bind.set_fn(kCascForwards[2].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<2>));
     bind.set_fn(kCascForwards[3].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<3>));
-    bind.set_fn(kArchiveForwards[0].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<0>));
-    bind.set_fn(kArchiveForwards[1].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<1>));
     bind.set_fn(kArchiveForwards[2].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<2>));
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
@@ -1698,12 +1698,13 @@ static void test_V15_19() {
     }
 
     static const char kPath[] = "data/global/excel/levels.txt";
-    for (int i = 0; i < 3; ++i) {
-        auto fn = exports.find_by_ordinal<void*(const char*)>(kArchiveForwards[i].ordinal);
+    /* Only 160 keeps the one-argument shape; 133 and 134 have their own test below. */
+    {
+        auto fn = exports.find_by_ordinal<void*(const char*)>(160);
         CR_CHECK(fn != nullptr);
-        CR_CHECK(fn(kPath) == &g_archive_objects[i]);
-        CR_CHECK_EQ(g_archive_calls[i], 1);
-        CR_CHECK(g_archive_last[i] == kPath);
+        CR_CHECK(fn(kPath) == &g_archive_objects[2]);
+        CR_CHECK_EQ(g_archive_calls[2], 1);
+        CR_CHECK(g_archive_last[2] == kPath);
     }
     CR_CHECK(g_log_levels.empty());
 }
@@ -1723,9 +1724,9 @@ static void test_V15_Z01() {
         CR_CHECK_EQ(fn(1, 2, 3, 4), static_cast<intptr_t>(0));
     }
     for (const auto& c : kArchiveForwards) {
-        auto fn = exports.find_by_ordinal<void*(const char*)>(c.ordinal);
+        auto fn = exports.find_by_ordinal<void*(const char*, uint64_t)>(c.ordinal);
         CR_CHECK(fn != nullptr);
-        CR_CHECK(fn("data/global/ui.dc6") == nullptr);
+        CR_CHECK(fn("data/global/ui.dc6", 0) == nullptr);
     }
 
     CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
@@ -1741,6 +1742,111 @@ static void test_V15_Z01() {
     g_log_levels.clear();
     CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(172)(1, 2, 3, 4),
                 static_cast<intptr_t>(0));
+    CR_CHECK(g_log_levels.empty());
+}
+
+/* ── V15-Z03: MainInit (ordinal 100) forwards (int32, void*, void*) to the client main loop and returns its status ── */
+
+struct MainLoopCall {
+    int calls = 0;
+    int32_t a = 0;
+    void* b = nullptr;
+    void* c = nullptr;
+    int32_t result = 0;
+};
+static MainLoopCall g_main_loop;
+
+static int32_t fake_client_main_loop(int32_t a, void* b, void* c) {
+    g_main_loop.calls++;
+    g_main_loop.a = a;
+    g_main_loop.b = b;
+    g_main_loop.c = c;
+    return g_main_loop.result;
+}
+
+static void test_V15_Z03() {
+    std::fprintf(stderr, "V15-Z03: MainInit forwards (int32, void*, void*) and returns the main loop's exit status\n");
+    reset_state();
+    g_main_loop = MainLoopCall{};
+    reset_casc_forward_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.fn.client_main_loop", reinterpret_cast<void(*)(void)>(&fake_client_main_loop));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    /* The first argument is 32 bits: its upper register half is garbage and must not reach the main loop. */
+    auto fn_100 = exports.find_by_ordinal<int32_t(uint64_t, void*, void*)>(100);
+    CR_CHECK(fn_100 != nullptr);
+
+    int b = 0, c = 0;
+    g_main_loop.result = 123456;
+    CR_CHECK_EQ(fn_100(0xDEADBEEFFFFFFFF9ULL, &b, &c), static_cast<int32_t>(123456));
+    CR_CHECK_EQ(g_main_loop.calls, 1);
+    CR_CHECK_EQ(g_main_loop.a, static_cast<int32_t>(-7));
+    CR_CHECK(g_main_loop.b == &b);
+    CR_CHECK(g_main_loop.c == &c);
+    CR_CHECK_EQ(g_init_stage_calls, 1);
+    CR_CHECK_EQ(g_last_init_stage, std::string("MainInit"));
+
+    /* The exit status passes through unchanged, including a negative one. */
+    g_main_loop.result = -3;
+    CR_CHECK_EQ(fn_100(0xCAFEF00D00000000ULL, nullptr, &c), static_cast<int32_t>(-3));
+    CR_CHECK_EQ(g_main_loop.calls, 2);
+    CR_CHECK_EQ(g_main_loop.a, static_cast<int32_t>(0));
+    CR_CHECK(g_main_loop.b == nullptr);
+    CR_CHECK(g_main_loop.c == &c);
+
+    /* Unbound anyway (a host refuses to attach without it): neutral result and an ERROR line. */
+    ol::cr::Bindings bare = make_bindings();
+    bare.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    g_log_levels.clear();
+    g_log_text.clear();
+    CR_CHECK_EQ(bare_exports.find_by_ordinal<int32_t(int32_t, void*, void*)>(100)(5, &b, &c), static_cast<int32_t>(0));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("MainInit: game.fn.client_main_loop is unbound") != std::string::npos);
+}
+
+/* ── ABI fix 1: 133 and 134 take (const char*, bool) and return the slot's pointer unchanged ── */
+
+static void test_abi_133_134() {
+    std::fprintf(stderr, "ABI-133/134: the byte flag reaches the game slot with its low byte intact\n");
+    reset_state();
+    reset_casc_forward_state();
+    g_archive_133 = ArchiveFlagCall{};
+    g_archive_134 = ArchiveFlagCall{};
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.slot.archive_open", reinterpret_cast<void(*)(void)>(&fake_archive_open_flag));
+    bind.set_fn("game.slot.archive_lookup", reinterpret_cast<void(*)(void)>(&fake_archive_lookup_flag));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    static const char kPath[] = "data/global/excel/levels.txt";
+
+    /* The game writes only the low byte of the 133 and 134 flags; the upper register bits are garbage. */
+    auto fn_133 = exports.find_by_ordinal<void*(const char*, uint64_t)>(133);
+    CR_CHECK(fn_133 != nullptr);
+    CR_CHECK(fn_133(kPath, 0xDEADBEEFCAFEBA01ULL) == &g_archive_flag_objects[0]);
+    CR_CHECK_EQ(g_archive_133.calls, 1);
+    CR_CHECK(g_archive_133.path == kPath);
+    CR_CHECK_EQ(g_archive_133.flag8, static_cast<uint8_t>(1));
+    CR_CHECK(fn_133(kPath, 0xDEADBEEFCAFEBA00ULL) == &g_archive_flag_objects[0]);
+    CR_CHECK_EQ(g_archive_133.flag8, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_archive_133.calls, 2);
+
+    auto fn_134 = exports.find_by_ordinal<void*(const char*, uint64_t)>(134);
+    CR_CHECK(fn_134 != nullptr);
+    CR_CHECK(fn_134(kPath, 0xDEADBEEFCAFEBA01ULL) == &g_archive_flag_objects[1]);
+    CR_CHECK_EQ(g_archive_134.calls, 1);
+    CR_CHECK(g_archive_134.path == kPath);
+    CR_CHECK_EQ(g_archive_134.flag8, static_cast<uint8_t>(1));
+    CR_CHECK(fn_134(kPath, 0xDEADBEEFCAFEBA00ULL) == &g_archive_flag_objects[1]);
+    CR_CHECK_EQ(g_archive_134.flag8, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_archive_134.calls, 2);
+
     CR_CHECK(g_log_levels.empty());
 }
 
@@ -1850,6 +1956,7 @@ int main() {
     test_V15_19();
     test_V15_15_data_path_length();
     test_V15_Z01();
+    test_abi_133_134();
     test_V15_Z02();
     test_V15_Z03();
     test_V15_Z04();
