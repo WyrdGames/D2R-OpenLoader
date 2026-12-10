@@ -73,7 +73,11 @@ batch. When the worker dies, the checkpoint records `crash` for the call that wa
 new worker that runs the batch again from the start, skipping the calls that crashed and writing no
 duplicate lines. At the end of a batch the worker becomes the next checkpoint and retires the old one,
 so at most one checkpoint and one worker hold state between hand-offs. Each call runs under `alarm(--timeout)`. Sanitizer
-reports and core messages go to `replay.stderr.log` beside the results.
+reports and core messages go to `replay.stderr.log` beside the results; each call is preceded there by a
+`== seq N ord O` line, so a message can be tied to the call that printed it. Core dumps are switched off
+for the whole process tree: dumping a sanitizer-sized worker took seconds per crash and dominated the run
+time on a real trace (about 2.5 hours projected for 31,637 calls with about 1,100 crashes, one minute
+without dumps).
 
 ## Tests
 

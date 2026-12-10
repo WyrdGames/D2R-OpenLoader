@@ -10,6 +10,7 @@
 #include <set>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -116,6 +117,8 @@ struct Chain {
             g_sh->cur = static_cast<int64_t>(i);
             g_sh->fault_sig = 0;
             g_sh->raw = RawPointers{};
+            dprintf(STDERR_FILENO, "== seq %llu ord %u\n", static_cast<unsigned long long>(trace.calls[i].seq),
+                    trace.calls[i].ord);
             alarm(opt.timeout_s);
             Outcome o = engine.step(trace.calls[i], &g_sh->raw);
             alarm(0);
@@ -188,6 +191,10 @@ bool run_isolated(const Trace &trace, Engine &engine, const RunOptions &opt, std
     g_sh = new (mem) Shared{};
     g_sh->reported = -1;
     prctl(PR_SET_CHILD_SUBREAPER, 1);
+    // A core dump of a sanitizer-sized worker costs seconds per crash; forks inherit both settings.
+    prctl(PR_SET_DUMPABLE, 0);
+    struct rlimit no_core {0, 0};
+    setrlimit(RLIMIT_CORE, &no_core);
     std::fflush(nullptr);
 
     bool ok = true;
