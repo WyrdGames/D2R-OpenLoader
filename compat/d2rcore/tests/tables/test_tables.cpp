@@ -1596,7 +1596,7 @@ static void v91_monpet_orig(uint32_t ds) {
     get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038)(
         ds, "MonPet", nullptr, nullptr, nullptr, 16, nullptr);
 }
-static void* v94_null_lp() { return nullptr; }
+static void* v95_null_lp() { return nullptr; }
 
 static void test_v91_v92() {
     auto fn = get_exp<void(uint32_t)>(1075);
@@ -1637,8 +1637,8 @@ static void test_v91_v92() {
     CR_CHECK_EQ(g_v91_frees, 0);
     CR_CHECK(log_has("WARN", "MonPet has no rows for game version 0"));
 
-    // V94: 1038 could not force txt_mode for MonPet, so the rows may be from a BIN: the REJECTED path.
-    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&v94_null_lp));
+    // V95: 1038 could not force txt_mode for MonPet, so the rows may be from a BIN: the REJECTED path.
+    g_bindings->set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&v95_null_lp));
     tb.monpet_rows = rows; tb.monpet_count = 4;
     g_log.clear();
     { INTERCEPT_BEGIN()
