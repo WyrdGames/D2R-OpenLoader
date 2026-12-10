@@ -1,7 +1,7 @@
 /*
- * test_handoff.cpp — 18 synthetic test vectors for D2RCore handoff group.
+ * test_handoff.cpp — 19 synthetic test vectors for D2RCore handoff group.
  *
- * Covers D2RCore_PrepareGame (V-01-1..V-01-12),
+ * Covers D2RCore_PrepareGame (V-01-1..V-01-13),
  * D2RCore_InitializeGame (V-02-1..V-02-5) and
  * D2RCore_InitializeNgxD3D12 (V-03-1).
  *
@@ -29,6 +29,14 @@ namespace fs = std::filesystem;
 using ol::cr::Bindings;
 using ol::cr::ExportTable;
 using namespace ol::cr::handoff;
+
+/* ── Static TLS block probes ─────────────────────────────────────────── */
+
+static int g_binder_calls = 0;
+static void counting_binder(void*) { ++g_binder_calls; }
+
+static bool usable_tls_index(uint32_t)   { return true; }
+static bool unusable_tls_index(uint32_t) { return false; }
 
 /* ── Function-pointer typedefs for the three exports ─────────────────── */
 
@@ -236,8 +244,9 @@ static void test_v01_4() {
     ol_cr_register_handoff(t.get(), b.get());
 
     auto pe = make_pe64();
+    CR_CHECK_EQ(*pe.tls_index_ptr(), uint32_t{0});
     CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
-    CR_CHECK_EQ(*pe.tls_index_ptr(), tls_index());
+    CR_CHECK_EQ(*pe.tls_index_ptr(), uint32_t{0});
 }
 
 static void test_v01_5() {
@@ -313,10 +322,27 @@ static void test_v01_12() {
     ol_cr_register_handoff(t.get(), b.get());
 
     auto pe = make_pe64();
-    const uint32_t mapper_index = tls_index() + 41;
+    const uint32_t mapper_index = 42;
     *pe.tls_index_ptr() = mapper_index;
     CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
     CR_CHECK_EQ(*pe.tls_index_ptr(), mapper_index);
+}
+
+static void test_v01_13() {
+    reset_state();
+    Bindings b; ExportTable t;
+    b.set_fn("game.fn.run_binders", reinterpret_cast<void (*)(void)>(&counting_binder));
+    ol_cr_register_handoff(t.get(), b.get());
+    g_binder_calls = 0;
+
+    auto pe = make_pe64();
+    *pe.tls_index_ptr() = 7;
+    set_tls_index_check(unusable_tls_index);
+    CR_CHECK_EQ(do_prepare(t, pe), int32_t{0});
+    CR_CHECK(!state().prepared);
+    CR_CHECK_EQ(g_binder_calls, 0);
+    CR_CHECK_EQ(*pe.tls_index_ptr(), uint32_t{7});
+    set_tls_index_check(usable_tls_index);
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -437,6 +463,7 @@ static void test_v03_1() {
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
+    set_tls_index_check(usable_tls_index);
     test_v01_1();
     test_v01_2();
     test_v01_3();
@@ -449,6 +476,7 @@ int main() {
     test_v01_10();
     test_v01_11();
     test_v01_12();
+    test_v01_13();
 
     test_v02_1();
     test_v02_2();
