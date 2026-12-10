@@ -44,7 +44,9 @@
  * codes OL_DECIDE_*.
  *
  * Thread rule: UI thread (OL_THREAD_UI) unless a function says ANY.
- * Callbacks run on the UI thread. A host without the UI-ext backend answers
+ * Callbacks run on the UI thread. Once a plugin's unload started, none of its
+ * callbacks runs and its register and attach calls answer
+ * OL_ERR_STALE_HANDLE. A host without the UI-ext backend answers
  * queryService with OL_ERR_UNSUPPORTED (capability OL_CAP_UI_EXT clear).
  * Nothing here is an engine pointer; ids are numbers, objects are handles.
  * Design notes: docs/design/client-v1.1.md.
@@ -448,7 +450,9 @@ typedef struct ol_ui_ext_api {
      * built (or rebuilt at once when it is not visible). All ops are checked
      * against the stock layout first; without OL_PATCH_FLAG_OPTIONAL a
      * missing target fails the call with OL_ERR_NOT_FOUND and changes
-     * nothing. */
+     * nothing. A call off the UI thread (attach) answers OL_OK and the host
+     * is asked on the UI thread later: a patch that then fails is dropped and
+     * its handle goes stale. */
     ol_result (OL_CALL *registerLayoutPatch)(ol_plugin self, const ol_uix_layout_patch_desc* desc,
                                              ol_layout_patch* outPatch) OL_NOEXCEPT_TYPE;
     /* Rolls the patch back: the layout is rebuilt from the stock document
@@ -506,7 +510,9 @@ typedef struct ol_ui_ext_api {
     /* ANY. One page per call; a plugin may have several. Values are read and
      * written through the plugin's own config table (api.h configGet*);
      * apply and reset raise OL_EVENT_SETTINGS_APPLIED. A key whose type in
-     * the table differs from the setting kind is OL_ERR_TYPE_MISMATCH. */
+     * the table differs from the setting kind is OL_ERR_TYPE_MISMATCH.
+     * Off the UI thread the page reaches the menu on that thread's next
+     * frame; if the menu refuses it then, the handle goes stale. */
     ol_result (OL_CALL *registerSettingsPage)(ol_plugin self, const ol_uix_settings_page_desc* desc,
                                               ol_settings_page* outPage) OL_NOEXCEPT_TYPE;
     ol_result (OL_CALL *removeSettingsPage)(ol_plugin self, ol_settings_page page) OL_NOEXCEPT_TYPE;
