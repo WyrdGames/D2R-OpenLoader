@@ -124,7 +124,7 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 
 ### 2.5 `CreateExcelFile` (1184)
 
-`void* CreateExcelFile(GameVector* text)` — normalises line endings, then calls original and returns its result (the parsed file; null when original is unbound, which is logged).
+`void* CreateExcelFile(GameVector* text)` — normalises line endings, then calls original and returns its result, the parsed file, on every path. The game passes that result on to `CompileExcelFile` (1039) as its source. When original is unbound it logs that and returns null before reading or changing `text`.
 
 1. Count `n` = LF bytes not immediately preceded by CR (the byte before the first byte counts as "not CR").
 2. `n == 0` or empty text: call original with `text`.
