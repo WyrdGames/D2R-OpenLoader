@@ -20,7 +20,19 @@
 
 using namespace ol::cr::items;
 
-/* Start-up requires the fields of the exports with no original to fall back on, the panel message and the session and unit flags the group reads. */
+// Export 1223 has no original and runs at every start, so start-up requires its bindings.
+#define OL_CR_DESC_ORDER_NEEDS \
+    {"game.field.tables.item_stat_cost_count", OL_CR_BIND_FIELD}, \
+    {"game.field.tables.item_stat_cost_data", OL_CR_BIND_FIELD}, \
+    {"game.field.tables.item_stat_desc_order", OL_CR_BIND_FIELD}, \
+    {"game.field.item_stat_cost.desc_func", OL_CR_BIND_FIELD}, \
+    {"game.field.item_stat_cost.desc_priority", OL_CR_BIND_FIELD}, \
+    {"game.const.item_stat_cost_row_size", OL_CR_BIND_CONST}, \
+    {"game.fn.stat_desc_order_resize", OL_CR_BIND_FN},
+
+static const ol_cr_required_binding_t kDescOrderNeeds[] = {OL_CR_DESC_ORDER_NEEDS {nullptr, OL_CR_BIND_FN}};
+
+// Start-up also requires the fields of the exports with no original to fall back on, the panel message and the session and unit flags the group reads.
 extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
     {"game.field.string_view.data", OL_CR_BIND_FIELD},
     {"game.field.unique_record.carry_one_group", OL_CR_BIND_FIELD},
@@ -40,6 +52,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
     {"game.const.unit_flag_pending_removal", OL_CR_BIND_CONST},
     {"game.const.session_role_listen_bit", OL_CR_BIND_CONST},
     {"game.const.session_role_offline", OL_CR_BIND_CONST},
+    OL_CR_DESC_ORDER_NEEDS
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -593,6 +606,8 @@ void GetItemName(void* item, char* name) {
  * its one-byte description function is set, and ordered by its 16-bit
  * priority. */
 void BuildItemStatDescriptionOrder(void* tables) {
+    if (!Ready("BuildItemStatDescriptionOrder", kDescOrderNeeds))
+        return;
     uint64_t rows = CF_<uint64_t>(tables,
                         BFld("game.field.tables.item_stat_cost_count"));
     if (rows > 32768) {
@@ -601,12 +616,6 @@ void BuildItemStatDescriptionOrder(void* tables) {
         ol::cr::record::fatal_hard(1223, "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
         std::abort();
     }
-
-    if (!ol_cr_bindings_is_bound(g_b, "game.field.tables.item_stat_desc_order",
-                                 OL_CR_BIND_FIELD))
-        return;
-    auto resize = BFn<void(void*, uint64_t)>("game.fn.stat_desc_order_resize");
-    if (!resize) return;
 
     const char* base = CF_<const char*>(tables,
                            BFld("game.field.tables.item_stat_cost_data"));
@@ -628,7 +637,8 @@ void BuildItemStatDescriptionOrder(void* tables) {
 
     void* desc_order = static_cast<char*>(tables) +
                        BFld("game.field.tables.item_stat_desc_order");
-    resize(desc_order, static_cast<uint64_t>(collected.size()));
+    BFn<void(void*, uint64_t)>("game.fn.stat_desc_order_resize")(
+        desc_order, static_cast<uint64_t>(collected.size()));
     uint16_t* ids = *static_cast<uint16_t**>(desc_order);
     if (!ids) return;
     for (size_t i = 0; i < collected.size(); ++i) ids[i] = collected[i].id;
