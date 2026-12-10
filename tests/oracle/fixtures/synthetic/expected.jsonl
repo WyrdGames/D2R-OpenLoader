@@ -22,7 +22,7 @@
 {"seq":22,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"fake data: game.fn.get_language"}
 {"seq":23,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"fake data: game.fn.get_language"}
 {"seq":24,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"rax: want 0x5000e000"}
-{"seq":25,"ord":1369,"phase":"stash","tid":100,"status":"differ","detail":"core called game.fn.fatal_error(\"Table accessor out of bounds\")","registration_miss":"game.field.session.protocol_byte"}
+{"seq":25,"ord":1369,"phase":"stash","tid":100,"status":"needs_game_registration","detail":"needs_game_registration: game.field.session.protocol_byte","registration_miss":"game.field.session.protocol_byte"}
 {"seq":26,"ord":1355,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed rax (call not run)"}
 {"seq":27,"ord":1013,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed x0 (call not run)"}
 {"seq":28,"ord":1106,"phase":"stash","tid":100,"status":"needs_game_registration","detail":"game.const.item_quality_set","registration_miss":"game.field.session.protocol_byte"}
