@@ -44,6 +44,8 @@ struct HostSettings {
 	// Relative paths resolve against the directory of OpenLoader.toml (or the
 	// plugin directory's parent when there is no config file).
 	std::filesystem::path    dataDirectory;
+	// Where a plugin fault during gameplay writes its local crash dump.
+	std::filesystem::path    crashDirectory;
 	std::vector<std::string> warnings;
 	bool                     fromFile = false; // an OpenLoader.toml was read
 

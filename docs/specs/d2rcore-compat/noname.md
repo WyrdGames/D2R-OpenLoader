@@ -210,7 +210,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1367 | TASKS | `__cdecl` | Cancel method of the span-stream download operation; also completes it | yes |
 | 1368 | TASKS | `__cdecl` | Completion filter for package-cache data requests | yes |
 | 1369 | TIME | `__cdecl` | Nanoseconds to Winsock `timeval` for the network poll loop | yes |
-| 1370 | PLUGIN | `__cdecl` | Dispatch monster-death events to plugins with fault isolation | yes |
+| 1370 | PLUGIN | `__cdecl` | Run the game's monster-death routine, then send the 56-byte event to plugin listeners | yes |
 
 **Totals:** 151 ordinals. 150 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
 
@@ -930,16 +930,58 @@ floor-item label, so 217 never returns 0.
   returns 32. A rejected config value leaves the previous setting in place, so the game never sees one.
 - No side effects, no logging, no fatal error.
 
-### 12.3 Monster-death dispatch (ordinal 1370)
+### 12.3 Monster-death hook (ordinal 1370)
 
 ```
-void dispatch_monster_death(void* unit, void* killer, ...)
+void monster_death(void* game, void* death_event)
 ```
 
-Dispatches monster-death events to all registered plugins. Each plugin callback
-is invoked inside a fault-isolation guard: if a plugin's callback raises an
-exception, the exception is caught, logged, and the remaining plugins still receive
-the event.
+The game's monster-death handler calls it where it would call its own monster-death routine; the game passes
+a third argument that neither routine uses. `death_event` holds the dying unit and a second unit (probably the
+killer).
+
+1. Capture the event fields (below) from the game objects, **before** the game's routine runs. This happens
+   only when `core.fn.dispatch_monster_death` is bound, `game`, `death_event` and the dying unit are non-null,
+   and the unit's type equals `game.const.unit_kind_monster`.
+2. Always call `game.slot.monster_death_original(game, death_event)` with the arguments unchanged. If it is
+   unbound, log `DispatchMonsterDeath: game.slot.monster_death_original is unbound` at ERROR and stop: a
+   plugin must not see a death the game has not handled.
+3. If step 1 captured an event, call `core.fn.dispatch_monster_death(&event)`. With no plugin host bound,
+   only step 2 happens, silently. If a layout binding is missing, log the first missing name at ERROR and send
+   no event; step 2 still runs.
+
+The event is 56 bytes (14 little-endian 32-bit words, numbered from 0). It is the plugin SDK's `MonsterDeathEvent`:
+
+| Word | Value |
+|-|-|
+| 0 | 56, the size |
+| 1 | 0 |
+| 2 | the game's 16-bit id (`game.field.game.id`), zero-extended |
+| 3 | the game's difficulty byte (`game.field.game.difficulty`), zero-extended |
+| 4 | the 32-bit level id in the monster's data (`game.field.unit.data` → `game.field.monster_data.level_id`), or −1 when that pointer is null |
+| 5 | 0 |
+| 6 | 1 (monster) |
+| 7 | the dying unit's id |
+| 8 | the dying unit's class id |
+| 9 | 0 |
+| 10, 11, 12 | the second unit's type, id and class id, or −1 each when it is null |
+| 13 | 0 |
+
+The unit id comes before the class id for both units. The death event's two unit pointers are
+`game.field.death_event.unit` and `game.field.death_event.killer`.
+
+**Plugin dispatch and faults** belong to the host's lifecycle service, which `core.fn.dispatch_monster_death`
+forwards to. Every active monster-death listener of a running plugin gets the event, synchronously on the
+game thread after the game's own handling, with no registry lock held. When a callback raises a structured
+exception the host logs `Plugin '<name>' monster-death listener raised a structured exception.` and reports a
+runtime fault:
+
+- **Outside active gameplay** (no game between the host's game-create and game-destroy callbacks) the plugin is
+  stopped and marked failed, and the game carries on.
+- **During active gameplay** the process ends. The host first writes a **local** minidump to its crash
+  directory (`crashes` beside `OpenLoader.toml` unless the host overrides it), then terminates the process
+  directly. It never starts an error-reporting or fail-fast path and never sends anything off the machine, so
+  the game cannot save a half-mutated state and the session's unsaved progress is lost.
 
 ## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1208, 1210, 1342, 1344)
 
@@ -1189,11 +1231,11 @@ These are pure compute functions with no side effects beyond their output parame
 | Kind | Names |
 |-|-|
 | `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
-| `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `task_container_snapshot`, `task_container_remove`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
+| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
+| `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
@@ -1517,3 +1559,13 @@ fields are unbound.
 - Bit 0 set (1, `0xFF`, `0x81`): `payload_release(payload)` once; no handler call.
 - Bit 0 set with a null payload: no calls, no log.
 - Unbound cancel-flag field, handler, or payload-release function: one ERROR line naming it; no handler call and no release; no fatal error.
+
+#### V15-Q5d: Monster-death hook (ordinal 1370)
+
+**Setup:** a fake game, death event, monster unit (with and without monster data) and killer unit; the game's routine records its arguments and may overwrite the monster's ids; the host dispatch function records the 14 words it receives.
+**Expected:**
+- The game's routine runs once, before the dispatch, with both arguments unchanged. The dispatched words are `56, 0, game id, difficulty, level, 0, 1, monster id, monster class, 0, killer type, killer id, killer class, 0`, with the monster's id and class as they were before the game's routine changed them.
+- No killer and no monster data: level and the three killer fields are −1; the other fields are unchanged.
+- A unit that is not a monster, a null game, a null event, or a null dying unit: the game's routine still runs with the same arguments; no event is sent.
+- Dispatch function unbound: only the game's routine runs, with no log line. Layout fields unbound: the game's routine runs, no event, one ERROR line naming the first missing field. The game's routine unbound: one ERROR line, nothing else runs. No fatal error in any case.
+- Host side (runtime unit test `monster_death_fault`): a listener that faults while no game is active quiesces its plugin and the game carries on, other plugins' listeners still run, and the fatal path is not taken. The same fault between game-create and game-destroy takes the fatal path and logs `A plugin faulted during gameplay; writing a local crash dump and ending the process.` The core unit test writes a local dump into a temporary directory and checks the file exists and is not empty.

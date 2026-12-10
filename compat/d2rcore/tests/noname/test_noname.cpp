@@ -68,12 +68,6 @@ int g_dbg_read_idx[2] = {};
 bool g_console_visible = false;
 int g_console_lines_printed = 0;
 
-/* Plugin death-dispatch */
-using PluginCallback = void(*)(void*, void*);
-PluginCallback g_plugin_cbs[8] = {};
-uint32_t g_plugin_cb_count = 0;
-int g_plugin_fault_count = 0;
-
 /* Call tracking */
 int g_suppressed_119_calls = 0;
 intptr_t g_suppressed_119_last_a = 0;
@@ -169,10 +163,6 @@ static void fake_console_print_line(const char* /*text*/, uint32_t /*colour*/) {
     g_console_lines_printed++;
 }
 
-static void fake_log_plugin_fault(uint32_t /*index*/, const char* /*msg*/) {
-    g_plugin_fault_count++;
-}
-
 static void fake_log_init_stage(const char* label) {
     g_init_stage_calls++;
     g_last_init_stage = label ? label : "";
@@ -214,9 +204,6 @@ static void reset_state() {
     g_init_stage_calls = 0;
     g_last_init_stage.clear();
     g_console_lines_printed = 0;
-    g_plugin_cb_count = 0;
-    std::memset(g_plugin_cbs, 0, sizeof(g_plugin_cbs));
-    g_plugin_fault_count = 0;
     for (int i = 0; i < 2; ++i) {
         g_dbg_dropped[i] = 0;
         g_dbg_count[i] = 0;
@@ -267,8 +254,6 @@ static ol::cr::Bindings make_bindings() {
              reinterpret_cast<void(*)(void)>(&fake_dbg_pop_oldest));
     b.set_fn("core.fn.console_print_line",
              reinterpret_cast<void(*)(void)>(&fake_console_print_line));
-    b.set_fn("core.fn.log_plugin_fault",
-             reinterpret_cast<void(*)(void)>(&fake_log_plugin_fault));
     b.set_fn("core.fn.log_init_stage",
              reinterpret_cast<void(*)(void)>(&fake_log_init_stage));
 
@@ -295,10 +280,6 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
     b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
-
-    /* Plugin death */
-    b.set_var("core.plugin_count", &g_plugin_cb_count);
-    b.set_var("core.plugin_callbacks", g_plugin_cbs);
 
     /* game.const */
     b.set_const("game.const.max_level_default", 99);
@@ -578,51 +559,6 @@ static void test_V15_09() {
 
     g_extended_limits = false;
     CR_CHECK_EQ(fn_1342(), 0x100000u);
-}
-
-/* ── V15-11: Monster-death dispatch with fault isolation ─────────────── */
-
-static int g_plugin_a_calls = 0;
-static int g_plugin_c_calls = 0;
-
-static void plugin_a_callback(void* /*unit*/, void* /*killer*/) {
-    g_plugin_a_calls++;
-}
-
-static void plugin_b_throw(void* /*unit*/, void* /*killer*/) {
-    throw 42;
-}
-
-static void plugin_c_callback(void* /*unit*/, void* /*killer*/) {
-    g_plugin_c_calls++;
-}
-
-static void test_V15_11() {
-    std::fprintf(stderr, "V15-11: Monster-death dispatch with fault isolation\n");
-    reset_state();
-
-    g_plugin_a_calls = 0;
-    g_plugin_c_calls = 0;
-
-    g_plugin_cbs[0] = &plugin_a_callback;
-    g_plugin_cbs[1] = &plugin_b_throw;
-    g_plugin_cbs[2] = &plugin_c_callback;
-    g_plugin_cb_count = 3;
-
-    ol::cr::Bindings bind = make_bindings();
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_1370 = exports.find_by_ordinal<
-        void(void*, void*, intptr_t, intptr_t)>(1370);
-    CR_CHECK(fn_1370 != nullptr);
-
-    int unit = 1, killer = 2;
-    fn_1370(&unit, &killer, 0, 0);
-
-    CR_CHECK_EQ(g_plugin_a_calls, 1);
-    CR_CHECK_EQ(g_plugin_c_calls, 1);
-    CR_CHECK_EQ(g_plugin_fault_count, 1);
 }
 
 /* ── V15-Z01: CASC wrapper with null game slot ───────────────────────── */
@@ -2749,6 +2685,256 @@ static void test_Q5_no_dead_ordinals() {
         CR_CHECK(exports.find_by_ordinal<void(void)>(ord) == nullptr);
 }
 
+/* ── Q5: 1370 monster-death hook ─────────────────────────────────────── */
+
+constexpr intptr_t kDeathEventUnitOffset = 0x28;
+constexpr intptr_t kDeathEventKillerOffset = 0x30;
+constexpr intptr_t kGameIdOffset = 0x18;
+constexpr intptr_t kGameDifficultyOffset = 0x44;
+constexpr intptr_t kUnitKindOffset = 0x04;
+constexpr intptr_t kUnitClassOffset = 0x10;
+constexpr intptr_t kUnitIdOffset = 0x18;
+constexpr intptr_t kUnitDataOffset = 0x20;
+constexpr intptr_t kMonsterLevelOffset = 0x4C;
+constexpr intptr_t kMonsterKind = 6;
+
+struct FakeUnit {
+    alignas(16) unsigned char bytes[0x80];
+};
+
+static void init_unit(FakeUnit& u, uint32_t kind, uint32_t cls, uint32_t id, void* data) {
+    std::memset(u.bytes, 0xAA, sizeof(u.bytes));
+    std::memcpy(u.bytes + kUnitKindOffset, &kind, 4);
+    std::memcpy(u.bytes + kUnitClassOffset, &cls, 4);
+    std::memcpy(u.bytes + kUnitIdOffset, &id, 4);
+    std::memcpy(u.bytes + kUnitDataOffset, &data, sizeof(data));
+}
+
+struct DeathWorld {
+    alignas(16) unsigned char game[0x100];
+    alignas(16) unsigned char death_event[0x80];
+    alignas(16) unsigned char monster_data[0x80];
+    FakeUnit monster;
+    FakeUnit killer;
+};
+
+static void init_world(DeathWorld& w, bool with_killer, bool with_monster_data) {
+    std::memset(w.game, 0, sizeof(w.game));
+    std::memset(w.monster_data, 0, sizeof(w.monster_data));
+    const uint16_t game_id = 0x1234;
+    const uint8_t difficulty = 2;
+    const int32_t level = 83;
+    std::memcpy(w.game + kGameIdOffset, &game_id, 2);
+    std::memcpy(w.game + kGameDifficultyOffset, &difficulty, 1);
+    std::memcpy(w.monster_data + kMonsterLevelOffset, &level, 4);
+    init_unit(w.monster, static_cast<uint32_t>(kMonsterKind), 0x2A1, 0x7001, with_monster_data ? w.monster_data : nullptr);
+    init_unit(w.killer, 0, 0x03, 0x9002, nullptr);
+    void* unit = w.monster.bytes;
+    void* killer = with_killer ? static_cast<void*>(w.killer.bytes) : nullptr;
+    std::memset(w.death_event, 0, sizeof(w.death_event));
+    std::memcpy(w.death_event + kDeathEventUnitOffset, &unit, sizeof(unit));
+    std::memcpy(w.death_event + kDeathEventKillerOffset, &killer, sizeof(killer));
+}
+
+struct DeathTrace {
+    std::vector<std::string> order;
+    void* original_game = nullptr;
+    void* original_event = nullptr;
+    uint32_t words[14] = {};
+    size_t dispatch_count = 0;
+    DeathWorld* world = nullptr;
+    bool mutate_in_original = false;
+};
+DeathTrace g_death;
+
+static void fake_monster_death_original(void* game, void* event) {
+    g_death.order.push_back("original");
+    g_death.original_game = game;
+    g_death.original_event = event;
+    if (g_death.mutate_in_original && g_death.world) {
+        const uint32_t other = 0xDEAD;
+        std::memcpy(g_death.world->monster.bytes + kUnitClassOffset, &other, 4);
+        std::memcpy(g_death.world->monster.bytes + kUnitIdOffset, &other, 4);
+    }
+}
+
+static void fake_dispatch_monster_death(const void* event) {
+    g_death.order.push_back("dispatch");
+    ++g_death.dispatch_count;
+    std::memcpy(g_death.words, event, sizeof(g_death.words));
+}
+
+struct DeathOptions {
+    bool original = true;
+    bool dispatch = true;
+    bool fields = true;
+};
+
+static ol::cr::Bindings make_death_bindings(const DeathOptions& o = {}) {
+    ol::cr::Bindings b = make_bindings();
+    if (o.original) b.set_fn("game.slot.monster_death_original", reinterpret_cast<void(*)(void)>(&fake_monster_death_original));
+    if (o.dispatch) b.set_fn("core.fn.dispatch_monster_death", reinterpret_cast<void(*)(void)>(&fake_dispatch_monster_death));
+    if (o.fields) {
+        b.set_field("game.field.death_event.unit", kDeathEventUnitOffset);
+        b.set_field("game.field.death_event.killer", kDeathEventKillerOffset);
+        b.set_field("game.field.game.id", kGameIdOffset);
+        b.set_field("game.field.game.difficulty", kGameDifficultyOffset);
+        b.set_field("game.field.unit.kind", kUnitKindOffset);
+        b.set_field("game.field.unit.class_id", kUnitClassOffset);
+        b.set_field("game.field.unit.id", kUnitIdOffset);
+        b.set_field("game.field.unit.data", kUnitDataOffset);
+        b.set_field("game.field.monster_data.level_id", kMonsterLevelOffset);
+    }
+    b.set_const("game.const.unit_kind_monster", kMonsterKind);
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    return b;
+}
+
+using MonsterDeathExport = void(void*, void*);
+
+static void reset_death() {
+    g_death = DeathTrace{};
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+static void test_Q5_1370_event() {
+    std::fprintf(stderr, "Q5-1370: original first, then the 0x38-byte event\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+    CR_CHECK(fn != nullptr);
+
+    DeathWorld w;
+    init_world(w, true, true);
+    g_death.world = &w;
+    g_death.mutate_in_original = true;   /* the event holds the values from before the game's handler ran */
+    fn(w.game, w.death_event);
+
+    CR_CHECK_EQ(g_death.order.size(), size_t{2});
+    CR_CHECK(g_death.order[0] == "original");
+    CR_CHECK(g_death.order[1] == "dispatch");
+    CR_CHECK(g_death.original_game == w.game);
+    CR_CHECK(g_death.original_event == w.death_event);
+    const uint32_t expected[14] = {
+        0x38, 0, 0x1234, 2, 83, 0,
+        1, 0x7001, 0x2A1, 0,
+        0, 0x9002, 0x03, 0,
+    };
+    for (int i = 0; i < 14; ++i) CR_CHECK_EQ(g_death.words[i], expected[i]);
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q5_1370_absent_parts() {
+    std::fprintf(stderr, "Q5-1370: no killer, no monster data\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+
+    DeathWorld w;
+    init_world(w, false, false);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{1});
+    CR_CHECK_EQ(g_death.words[4], 0xFFFFFFFFu);          /* level */
+    CR_CHECK_EQ(g_death.words[10], 0xFFFFFFFFu);         /* killer type */
+    CR_CHECK_EQ(g_death.words[11], 0xFFFFFFFFu);         /* killer id */
+    CR_CHECK_EQ(g_death.words[12], 0xFFFFFFFFu);         /* killer class */
+    CR_CHECK_EQ(g_death.words[13], 0u);
+}
+
+static void test_Q5_1370_no_event() {
+    std::fprintf(stderr, "Q5-1370: the game's handler still runs when no event is due\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+
+    DeathWorld w;
+    /* A unit that is not a monster. */
+    init_world(w, true, true);
+    const uint32_t player = 0;
+    std::memcpy(w.monster.bytes + kUnitKindOffset, &player, 4);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.order.size(), size_t{1});
+    CR_CHECK(g_death.order[0] == "original");
+
+    /* Null game, null event, null dying unit. */
+    reset_death();
+    init_world(w, true, true);
+    fn(nullptr, w.death_event);
+    CR_CHECK(g_death.original_game == nullptr);
+    CR_CHECK(g_death.original_event == w.death_event);
+    fn(w.game, nullptr);
+    CR_CHECK(g_death.original_game == w.game);
+    CR_CHECK(g_death.original_event == nullptr);
+    void* no_unit = nullptr;
+    std::memcpy(w.death_event + kDeathEventUnitOffset, &no_unit, sizeof(no_unit));
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.order.size(), size_t{3});
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{0});
+    CR_CHECK(g_log_text.empty());
+}
+
+static void test_Q5_1370_unbound() {
+    std::fprintf(stderr, "Q5-1370: unbound bindings\n");
+    reset_state();
+    DeathWorld w;
+    g_fatal_error_calls = 0;
+
+    /* No plugin host: only the game's handler runs, silently. */
+    reset_death();
+    {
+        DeathOptions o;
+        o.dispatch = false;
+        ol::cr::Bindings bind = make_death_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+        init_world(w, true, true);
+        fn(w.game, w.death_event);
+        CR_CHECK_EQ(g_death.order.size(), size_t{1});
+        CR_CHECK(g_log_text.empty());
+    }
+    /* Layout fields missing: the game's handler runs, no event, one ERROR line. */
+    reset_death();
+    {
+        DeathOptions o;
+        o.fields = false;
+        ol::cr::Bindings bind = make_death_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+        init_world(w, true, true);
+        fn(w.game, w.death_event);
+        CR_CHECK_EQ(g_death.order.size(), size_t{1});
+        CR_CHECK_EQ(g_death.dispatch_count, size_t{0});
+        CR_CHECK(g_log_text.find("game.field.death_event.unit") != std::string::npos);
+    }
+    /* The game's handler unbound: logged; no plugin event without the real death. */
+    reset_death();
+    {
+        DeathOptions o;
+        o.original = false;
+        ol::cr::Bindings bind = make_death_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+        init_world(w, true, true);
+        fn(w.game, w.death_event);
+        CR_CHECK(g_death.order.empty());
+        CR_CHECK(g_log_text.find("game.slot.monster_death_original") != std::string::npos);
+    }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -2775,7 +2961,6 @@ int main() {
     test_V15_07();
     test_V15_08();
     test_V15_09();
-    test_V15_11();
     test_V15_12();
     test_V15_13();
     test_V15_13_no_handle();
@@ -2820,6 +3005,10 @@ int main() {
     test_Q5_1368();
     test_Q5_1368_unbound();
     test_Q5_no_dead_ordinals();
+    test_Q5_1370_event();
+    test_Q5_1370_absent_parts();
+    test_Q5_1370_no_event();
+    test_Q5_1370_unbound();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

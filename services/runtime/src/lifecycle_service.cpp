@@ -309,6 +309,7 @@ void LifecycleServiceProvider::DispatchGameplayEvent(const L::GameplayEvent& eve
 
 void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
 	(void)hostSessionId;
+	inGame_.store(true);
 	L::GameplayEvent event {};
 	event.structSize        = sizeof(event);
 	event.kind              = L::GameplayEventKind::GameJoined;
@@ -318,6 +319,7 @@ void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
 
 void LifecycleServiceProvider::OnGameDestroy(uint32_t hostSessionId) noexcept {
 	(void)hostSessionId;
+	inGame_.store(false);
 	L::GameplayEvent event {};
 	event.structSize        = sizeof(event);
 	event.kind              = L::GameplayEventKind::GameLeft;

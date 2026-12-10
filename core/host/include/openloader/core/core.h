@@ -114,8 +114,11 @@ struct CoreOptions {
 	uintptr_t              gameImageBase = 0;
 	// True during active gameplay; runtime faults then take the fatal path.
 	std::function<bool()> isInGameplay;
-	// Fatal path for a gameplay fault. Defaults to a fail-fast.
+	// Fatal path for a gameplay fault. Defaults to WriteLocalCrashDump into
+	// crashDumpDirectory, then ending the process. Nothing is ever sent anywhere.
 	std::function<void()> fatalFault;
+	// Where the default fatal path writes its local dump; the current directory when empty.
+	std::filesystem::path crashDumpDirectory;
 };
 
 // Where a plugin directory is read and what its plugins see. [LH-07]
@@ -192,7 +195,8 @@ public:
 	void UnloadLoadedPlugins(bool freeLibrary = false);
 
 	// Runtime fault handler. Outside gameplay a published owner is
-	// quiesced; during gameplay the fatal path runs.
+	// quiesced and the plugin is marked failed; during gameplay the fatal path
+	// runs (CoreOptions::fatalFault).
 	void HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept;
 
 	// DispatchPluginConsoleCommand. Requires a published owner.

@@ -1,5 +1,6 @@
 #include <openloader/core/console.h>
 #include <openloader/core/core.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/core/discovery.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/manifest.h>
@@ -480,6 +481,20 @@ void TestApiTable() {
 
 }
 
+// The local dump is written to disk and nothing else; ending the process is left to the caller.
+void TestLocalCrashDump() {
+	const auto dir = std::filesystem::temp_directory_path() / L"ol_crash_dump_test";
+	std::error_code ignored;
+	std::filesystem::remove_all(dir, ignored);
+	const auto file = WriteLocalCrashDump(dir / L"nested");
+	CHECK(!file.empty());
+	CHECK(file.parent_path() == dir / L"nested");
+	CHECK(file.extension() == L".dmp");
+	CHECK(std::filesystem::exists(file));
+	CHECK(std::filesystem::file_size(file) > 0);
+	std::filesystem::remove_all(dir, ignored);
+}
+
 int main() {
 	TestPluginIds();
 	TestLoadOrderValidation();
@@ -493,6 +508,7 @@ int main() {
 	TestScopes();
 	TestEnumerationJoinAndOrder();
 	TestApiTable();
+	TestLocalCrashDump();
 	std::puts("ol_core unit tests passed");
 	return 0;
 }

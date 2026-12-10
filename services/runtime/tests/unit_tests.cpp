@@ -77,10 +77,13 @@ struct Env {
 	openloader::fake::ThreadQueues queues;
 	std::unique_ptr<Core> core;
 	RuntimeServices*      rt = nullptr;
+	bool                  fatal      = false;
 
 	Env() {
 		CoreOptions options;
 		options.log = &log;
+		options.isInGameplay = [this] { return rt != nullptr && rt->lifecycle.InActiveGame(); };
+		options.fatalFault   = [this] { fatal = true; };
 		core        = std::make_unique<Core>(options);
 		rt          = ActiveRuntimeServices();
 		CHECK(rt != nullptr);
@@ -181,6 +184,10 @@ void __cdecl OnDeath(const D2RL::PluginContext*, const L::MonsterDeathEvent* eve
 }
 
 void __cdecl OnTablesCrash(const D2RL::PluginContext*, const L::DataTablesLoadedEvent*, void*) noexcept {
+	*static_cast<volatile int*>(nullptr) = 1;
+}
+
+void __cdecl OnDeathCrash(const D2RL::PluginContext*, const L::MonsterDeathEvent*, void*) noexcept {
 	*static_cast<volatile int*>(nullptr) = 1;
 }
 
@@ -351,6 +358,60 @@ void Lifecycle() {
 	alpha.Unload();
 	CHECK_EQ(env.rt->lifecycle.RegistrationCount(alpha.key), size_t {0});
 	CHECK(table->unregisterGameplayEventListener(&alpha.context, gameplayHandles[0]) == L::Result::OwnerInactive);
+}
+
+// A monster-death listener that faults. Outside gameplay the plugin is stopped and the game
+// carries on; during gameplay the fatal path (a local dump and the end of the process) runs.
+void MonsterDeathFault() {
+	L::MonsterDeathEvent deathEvent {};
+	deathEvent.monster = {L::UnitType::Monster, 42, 5, 0};
+	deathEvent.levelId = -1;
+	{
+		Env          env;
+		Owner        faulty(env, "death.faulty");
+		Owner        healthy(env, "death.healthy");
+		const auto*  table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &faulty.context);
+		LifecycleLog log;
+		L::ListenerHandle handle = 0;
+		L::MonsterDeathListener crash {L::MonsterDeathListenerSize, 0, OnDeathCrash, nullptr};
+		CHECK(table->registerMonsterDeathListener(&faulty.context, &crash, &handle) == L::Result::Success);
+		L::MonsterDeathListener ok {L::MonsterDeathListenerSize, 0, OnDeath, &log};
+		CHECK(table->registerMonsterDeathListener(&healthy.context, &ok, &handle) == L::Result::Success);
+		faulty.Publish();
+		healthy.Publish();
+
+		env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+		CHECK(!env.fatal);
+		CHECK(env.log.Has("Plugin 'death.faulty' monster-death listener raised a structured exception."));
+		CHECK(faulty.State() == OwnerState::Quiesced);
+		CHECK(healthy.State() == OwnerState::Published);
+		CHECK((log.lines == std::vector<std::string> {"death:42:-1"}));
+
+		// The stopped plugin is skipped from now on; the other listener still runs.
+		log.lines.clear();
+		env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+		CHECK(!env.fatal);
+		CHECK((log.lines == std::vector<std::string> {"death:42:-1"}));
+	}
+	{
+		Env          env;
+		Owner        faulty(env, "death.fatal");
+		const auto*  table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &faulty.context);
+		L::ListenerHandle handle = 0;
+		L::MonsterDeathListener crash {L::MonsterDeathListenerSize, 0, OnDeathCrash, nullptr};
+		CHECK(table->registerMonsterDeathListener(&faulty.context, &crash, &handle) == L::Result::Success);
+		faulty.Publish();
+
+		// A game is active: the fault takes the fatal path, which here is only recorded.
+		env.rt->lifecycle.OnGameCreate(1);
+		CHECK(env.rt->lifecycle.InActiveGame());
+		env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+		CHECK(env.fatal);
+		CHECK(env.log.Has("A plugin faulted during gameplay; writing a local crash dump"));
+
+		env.rt->lifecycle.OnGameDestroy(1);
+		CHECK(!env.rt->lifecycle.InActiveGame());
+	}
 }
 
 void GameplayJoin() {
@@ -1159,6 +1220,7 @@ int main() {
 	const std::vector<std::pair<const char*, void (*)()>> tests {
 		{"tables", Tables},
 		{"lifecycle", Lifecycle},
+		{"monster_death_fault", MonsterDeathFault},
 		{"gameplay_join", GameplayJoin},
 		{"threads", Threads},
 		{"localization", Localization},

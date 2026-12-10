@@ -210,10 +210,19 @@ struct NonameBindings {
     void (*console_scroll_up)(void);
     void (*console_scroll_down)(void);
 
-    /* Plugin death-dispatch */
-    uint32_t* plugin_count;
-    void (**plugin_callbacks)(void*, void*);
-    void (*log_plugin_fault)(uint32_t index, const char* msg);
+    /* Monster-death hook (ordinal 1370) */
+    void (*slot_monster_death_original)(void*, void*);
+    void (*core_dispatch_monster_death)(const void*);
+    FieldBinding f_death_event_unit;
+    FieldBinding f_death_event_killer;
+    FieldBinding f_game_id;
+    FieldBinding f_game_difficulty;
+    FieldBinding f_unit_kind;
+    FieldBinding f_unit_class_id;
+    FieldBinding f_unit_id;
+    FieldBinding f_unit_data;
+    FieldBinding f_monster_level_id;
+    intptr_t c_unit_kind_monster;
 
     /* Game task container operations behind ordinal 1361 */
     uint32_t (*task_container_snapshot)(void*, void**, uint32_t);
@@ -275,6 +284,21 @@ static intptr_t get_field(const ol_cr_bindings_t* b, const char* name) {
 
 static FieldBinding get_field_binding(const ol_cr_bindings_t* b, const char* name) {
     return FieldBinding{ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD), get_field(b, name)};
+}
+
+static const char* missing_field(std::initializer_list<std::pair<const FieldBinding*, const char*>> fields) {
+    for (const auto& f : fields)
+        if (!f.first->bound) return f.second;
+    return nullptr;
+}
+
+static char* at_offset(void* base, const FieldBinding& f) { return static_cast<char*>(base) + f.offset; }
+
+template<typename T>
+static T read_at(void* base, const FieldBinding& f) {
+    T value;
+    std::memcpy(&value, at_offset(base, f), sizeof(value));
+    return value;
 }
 
 /* ── §2: Startup stages ─────────────────────────────────────────────── */
@@ -1394,22 +1418,81 @@ static uint32_t NONAME_217(void) {
     return kFloorItemLimitDefault;
 }
 
-static void NONAME_1370(void* unit, void* killer,
-                        intptr_t extra_a, intptr_t extra_b) {
+/* The monster-death event handed to plugin listeners: the same 0x38-byte layout as the plugin SDK's. */
+struct MonsterDeathEventWire {
+    uint32_t size;
+    uint32_t flags;
+    uint32_t game_id;
+    uint32_t difficulty;
+    int32_t level_id;
+    uint32_t reserved;
+    uint32_t monster_type;
+    uint32_t monster_id;
+    uint32_t monster_class;
+    uint32_t monster_reserved;
+    int32_t killer_type;
+    int32_t killer_id;
+    int32_t killer_class;
+    uint32_t killer_reserved;
+};
+static_assert(sizeof(MonsterDeathEventWire) == 0x38, "monster-death event layout");
+
+constexpr int32_t kNoUnit = -1;
+
+static const char* missing_death_binding() {
+    return missing_field({
+        {&g_nb.f_death_event_unit, "game.field.death_event.unit"},
+        {&g_nb.f_death_event_killer, "game.field.death_event.killer"},
+        {&g_nb.f_game_id, "game.field.game.id"},
+        {&g_nb.f_game_difficulty, "game.field.game.difficulty"},
+        {&g_nb.f_unit_kind, "game.field.unit.kind"},
+        {&g_nb.f_unit_class_id, "game.field.unit.class_id"},
+        {&g_nb.f_unit_id, "game.field.unit.id"},
+        {&g_nb.f_unit_data, "game.field.unit.data"},
+        {&g_nb.f_monster_level_id, "game.field.monster_data.level_id"},
+    });
+}
+
+/* True when a plugin event is due; fills it from the game objects, which the game's own handler may change afterwards. */
+static bool capture_death_event(void* game, void* death_event, MonsterDeathEventWire& event) {
+    if (!game || !death_event) return false;
+    void* unit = read_at<void*>(death_event, g_nb.f_death_event_unit);
+    if (!unit || read_at<uint32_t>(unit, g_nb.f_unit_kind) != static_cast<uint32_t>(g_nb.c_unit_kind_monster))
+        return false;
+    void* killer = read_at<void*>(death_event, g_nb.f_death_event_killer);
+    void* unit_data = read_at<void*>(unit, g_nb.f_unit_data);
+    event = MonsterDeathEventWire{};
+    event.size = sizeof(event);
+    event.game_id = read_at<uint16_t>(game, g_nb.f_game_id);
+    event.difficulty = read_at<uint8_t>(game, g_nb.f_game_difficulty);
+    event.level_id = unit_data ? read_at<int32_t>(unit_data, g_nb.f_monster_level_id) : kNoUnit;
+    event.monster_type = 1;
+    event.monster_id = read_at<uint32_t>(unit, g_nb.f_unit_id);
+    event.monster_class = read_at<uint32_t>(unit, g_nb.f_unit_class_id);
+    event.killer_type = killer ? read_at<int32_t>(killer, g_nb.f_unit_kind) : kNoUnit;
+    event.killer_id = killer ? read_at<int32_t>(killer, g_nb.f_unit_id) : kNoUnit;
+    event.killer_class = killer ? read_at<int32_t>(killer, g_nb.f_unit_class_id) : kNoUnit;
+    return true;
+}
+
+/* The game's own handler always runs first; plugin listeners see the death after it. */
+static void NONAME_1370(void* game, void* death_event) {
     try {
-        if (!g_nb.plugin_count || !g_nb.plugin_callbacks)
+        if (!g_nb.slot_monster_death_original) {
+            log_unbound("DispatchMonsterDeath", "game.slot.monster_death_original");
             return;
-        uint32_t count = *g_nb.plugin_count;
-        for (uint32_t i = 0; i < count; ++i) {
-            try {
-                if (g_nb.plugin_callbacks[i])
-                    g_nb.plugin_callbacks[i](unit, killer);
-            } catch (...) {
-                if (g_nb.log_plugin_fault)
-                    g_nb.log_plugin_fault(i, "exception in death callback");
+        }
+        MonsterDeathEventWire event;
+        bool dispatch = false;
+        if (g_nb.core_dispatch_monster_death) {
+            if (const char* missing = missing_death_binding()) {
+                log_unbound("DispatchMonsterDeath", missing);
+            } else {
+                dispatch = capture_death_event(game, death_event, event);
             }
         }
-        (void)extra_a; (void)extra_b;
+        g_nb.slot_monster_death_original(game, death_event);
+        if (dispatch) g_nb.core_dispatch_monster_death(&event);
     } catch (...) {}
 }
 
@@ -1599,21 +1682,6 @@ static void NONAME_1361(void* container) {
         for (DrainPass pass; (pass = drain_pass(container, items)) != DrainPass::Empty;)
             if (pass == DrainPass::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     } catch (...) {}
-}
-
-static const char* missing_field(std::initializer_list<std::pair<const FieldBinding*, const char*>> fields) {
-    for (const auto& f : fields)
-        if (!f.first->bound) return f.second;
-    return nullptr;
-}
-
-static char* at_offset(void* base, const FieldBinding& f) { return static_cast<char*>(base) + f.offset; }
-
-template<typename T>
-static T read_at(void* base, const FieldBinding& f) {
-    T value;
-    std::memcpy(&value, at_offset(base, f), sizeof(value));
-    return value;
 }
 
 /* A cancel by id is skipped while this thread drains the manager's own container: the drain reaps every operation anyway. */
@@ -1966,10 +2034,19 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.console_scroll_up = get_slot<decltype(g_nb.console_scroll_up)>(bindings, "core.fn.console_scroll_up");
     g_nb.console_scroll_down = get_slot<decltype(g_nb.console_scroll_down)>(bindings, "core.fn.console_scroll_down");
 
-    /* Plugin death-dispatch */
-    g_nb.plugin_count = static_cast<uint32_t*>(get_var(bindings, "core.plugin_count"));
-    g_nb.plugin_callbacks = static_cast<void(**)(void*, void*)>(get_var(bindings, "core.plugin_callbacks"));
-    g_nb.log_plugin_fault = get_slot<decltype(g_nb.log_plugin_fault)>(bindings, "core.fn.log_plugin_fault");
+    /* Monster-death hook */
+    g_nb.slot_monster_death_original = get_slot<decltype(g_nb.slot_monster_death_original)>(bindings, "game.slot.monster_death_original");
+    g_nb.core_dispatch_monster_death = get_slot<decltype(g_nb.core_dispatch_monster_death)>(bindings, "core.fn.dispatch_monster_death");
+    g_nb.f_death_event_unit = get_field_binding(bindings, "game.field.death_event.unit");
+    g_nb.f_death_event_killer = get_field_binding(bindings, "game.field.death_event.killer");
+    g_nb.f_game_id = get_field_binding(bindings, "game.field.game.id");
+    g_nb.f_game_difficulty = get_field_binding(bindings, "game.field.game.difficulty");
+    g_nb.f_unit_kind = get_field_binding(bindings, "game.field.unit.kind");
+    g_nb.f_unit_class_id = get_field_binding(bindings, "game.field.unit.class_id");
+    g_nb.f_unit_id = get_field_binding(bindings, "game.field.unit.id");
+    g_nb.f_unit_data = get_field_binding(bindings, "game.field.unit.data");
+    g_nb.f_monster_level_id = get_field_binding(bindings, "game.field.monster_data.level_id");
+    g_nb.c_unit_kind_monster = get_const(bindings, "game.const.unit_kind_monster");
 
     /* Game task container operations */
     g_nb.task_container_snapshot = get_slot<decltype(g_nb.task_container_snapshot)>(bindings, "core.fn.task_container_snapshot");

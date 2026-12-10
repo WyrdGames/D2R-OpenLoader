@@ -4,6 +4,7 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_order.h>
 #include <openloader/frontend/frontend.h>
@@ -839,11 +840,11 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 		const char* id      = runtime ? runtime->id.c_str() : "<unknown>";
 		if (options_.isInGameplay && options_.isInGameplay()) {
 			log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
-			log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a crash report.");
+			log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a local crash dump and ending the process.");
 			if (options_.fatalFault) {
 				options_.fatalFault();
 			} else {
-				__fastfail(FAST_FAIL_FATAL_APP_EXIT);
+				EndProcessWithLocalCrashDump(options_.crashDumpDirectory);
 			}
 			return;
 		}
