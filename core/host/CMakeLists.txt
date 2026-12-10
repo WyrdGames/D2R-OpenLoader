@@ -145,6 +145,8 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     failed_load_fault
     publish_failure
     fault_before_publish
+    fault_after_fault_check_abi
+    fault_after_fault_check_open
     unload_order
     unload_dependencies
     service_queries

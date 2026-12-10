@@ -125,6 +125,10 @@ struct CoreOptions {
 	// Test seam: called once a plugin's load export has returned and passed its fault check, just before the plugin is
 	// published. A fault raised from here must still stop the load.
 	std::function<void(const PluginRuntime&)> beforePublish;
+	// Test seam: called once the plugin has been published and passed its post-publish fault check, before its Open API
+	// record is added and its console commands are published. A fault raised from here must not leave the plugin
+	// listed as loaded, nor leave its commands published.
+	std::function<void(const PluginRuntime&)> afterFaultCheck;
 };
 
 // Where a plugin directory is read and what its plugins see. [LH-07]

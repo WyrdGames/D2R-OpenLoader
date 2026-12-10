@@ -117,6 +117,8 @@ struct Host {
 	bool                   fatal      = false;
 	// Runs between a plugin's final fault check and its publication.
 	std::function<void(const PluginRuntime&)> beforePublish;
+	// Runs after a plugin's post-publish fault check, before its record is added and its commands are published.
+	std::function<void(const PluginRuntime&)> afterFaultCheck;
 	FaultPolicy            policy     = FaultPolicy::Disable;
 	std::unique_ptr<Core>  core;
 
@@ -132,6 +134,9 @@ struct Host {
 		options.fatalFault     = [this] { fatal = true; };
 		options.beforePublish  = [this](const PluginRuntime& runtime) {
 			if (beforePublish) beforePublish(runtime);
+		};
+		options.afterFaultCheck = [this](const PluginRuntime& runtime) {
+			if (afterFaultCheck) afterFaultCheck(runtime);
 		};
 		options.faultPolicy    = [this](std::string_view) { return policy; };
 		core                   = std::make_unique<Core>(options);
@@ -539,6 +544,42 @@ void FaultBeforePublish() {
 	// The plugin was rolled back, not kept: its unload ran and nothing stays registered.
 	CHECK(FindRecord("unload:good.plugin") >= 0);
 	CHECK(FindRecord("finalize:good.plugin") >= 0);
+}
+
+// A fault that lands after the post-publish check, before the plugin's commands are published, leaves none of them
+// published: the plugin is disabled already.
+void FaultAfterFaultCheckAbi() {
+	Game game("fault_after_fault_check_abi");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	int  faults = 0;
+	host.afterFaultCheck = [&](const PluginRuntime& runtime) {
+		++faults;
+		host.core->HandleRuntimeFault(&runtime.context, "a late callback");
+	};
+	host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(faults, 1);
+	CHECK(HasRecord("disabled:good.plugin"));
+	CHECK(!host.console.Has("good.plugin.ping"));
+}
+
+// The same fault for an Open API plugin: the record that is added after it is listed as faulted, not as loaded.
+void FaultAfterFaultCheckOpen() {
+	Game game("fault_after_fault_check_open");
+	game.Put(FIXTURE_DLL_open_event_fault_multi, LoadScope::Mod, L"event_fault_multi.dll");
+	Host host;
+	int  faults = 0;
+	host.afterFaultCheck = [&](const PluginRuntime&) {
+		++faults;
+		// The plugin's own ALL_LOADED subscription faults; the handler runs before the record exists.
+		host.core->OpenApi().Events().FireAllLoaded(1, 0);
+	};
+	host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(faults, 1);
+	CHECK(HasRecord("disabled:open.emulti"));
+	const auto record = host.core->OpenApi().FindPlugin("open.emulti");
+	CHECK(record.has_value());
+	if (record) CHECK_EQ(record->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
 }
 
 void PublishFailure() {
@@ -1176,6 +1217,8 @@ int main(int argc, char** argv) {
 		{"failed_load_fault", FailedLoadFault},
 		{"publish_failure", PublishFailure},
 		{"fault_before_publish", FaultBeforePublish},
+		{"fault_after_fault_check_abi", FaultAfterFaultCheckAbi},
+		{"fault_after_fault_check_open", FaultAfterFaultCheckOpen},
 		{"unload_order", UnloadOrder},
 		{"unload_dependencies", UnloadDependencies},
 		{"service_queries", ServiceQueries},

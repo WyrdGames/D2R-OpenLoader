@@ -477,6 +477,35 @@ void TestConsoleCommands() {
 
 // --- Plugin registry ---
 
+// A fault that is recorded before the plugin's record exists (it lands between a load's last check and AddPlugin)
+// is not undone by the record that is added afterwards.
+void TestFaultBeforeRecordStands() {
+	using namespace openloader::api;
+	OlSession session;
+	OlPluginRecord rec {};
+	rec.handle = ol_plugin {30};
+	rec.id = "late.fault";
+	rec.state = OL_PLUGIN_STATE_LOADED;
+	rec.kind = OL_PLUGIN_KIND_OPEN;
+	session.SetPluginState(rec.handle, OL_PLUGIN_STATE_FAULTED);
+	CHECK(session.Plugins().empty());
+	session.AddPlugin(rec);
+	const auto found = session.FindPlugin("late.fault");
+	CHECK(found.has_value());
+	if (found) CHECK(found->state == OL_PLUGIN_STATE_FAULTED);
+	// Any other state set without a record is forgotten, and other plugins are unaffected.
+	session.SetPluginState(ol_plugin {31}, OL_PLUGIN_STATE_UNLOADED);
+	OlPluginRecord other {};
+	other.handle = ol_plugin {31};
+	other.id = "other.plugin";
+	other.state = OL_PLUGIN_STATE_LOADED;
+	other.kind = OL_PLUGIN_KIND_OPEN;
+	session.AddPlugin(other);
+	const auto foundOther = session.FindPlugin("other.plugin");
+	CHECK(foundOther.has_value());
+	if (foundOther) CHECK(foundOther->state == OL_PLUGIN_STATE_LOADED);
+}
+
 void TestPluginRegistry() {
 	using namespace openloader::api;
 	OlSession session;
@@ -1081,6 +1110,7 @@ int main(int argc, char** argv) {
 	run("ol_session", TestOlSession);
 	run("console_commands", TestConsoleCommands);
 	run("plugin_registry", TestPluginRegistry);
+	run("fault_before_record_stands", TestFaultBeforeRecordStands);
 	run("config_change_event", TestConfigChangeEvent);
 	run("plugin_record_stride", TestPluginRecordStride);
 	run("service_lease_reentrancy", TestServiceLeaseReentrancy);

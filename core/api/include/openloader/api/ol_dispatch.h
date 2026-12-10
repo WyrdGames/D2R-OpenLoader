@@ -59,8 +59,10 @@ public:
 	void SetImageIdentity(const ol_image_identity& id) noexcept { image_ = id; }
 	[[nodiscard]] const ol_image_identity& ImageIdentity() const noexcept { return image_; }
 
+	// A handle already set to FAULTED (see SetPluginState) is added as FAULTED, whatever state the record carries.
 	void AddPlugin(const OlPluginRecord& record);
-	// Sets the state of the record with this handle; no-op when there is none.
+	// Sets the state of the record with this handle. Setting FAULTED is remembered even when there is no record yet:
+	// the record that is added later takes it. Other states are a no-op without a record.
 	void SetPluginState(ol_plugin handle, uint32_t state);
 	[[nodiscard]] std::vector<OlPluginRecord> Plugins() const;
 	// Returns a copy: the registry may change as soon as the lock is dropped.
@@ -155,6 +157,7 @@ private:
 	mutable std::mutex mutex_;
 	std::vector<OlPluginRecord> plugins_;
 	std::vector<OlConsoleCommand> commands_;
+	std::unordered_set<uint64_t> faultedPlugins_;
 	std::vector<uint64_t> detachedPlugins_;
 	std::atomic<bool> hasDetached_ {false};
 	std::unordered_set<uint64_t> closed_;

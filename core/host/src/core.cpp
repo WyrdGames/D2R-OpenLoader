@@ -527,6 +527,9 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 	}
 
 	runtime->module = candidate.module.Release();
+	if (options_.afterFaultCheck) {
+		options_.afterFaultCheck(*runtime);
+	}
 	if (open) {
 		try {
 			const OpenManifestCopy& manifest = candidate.open.manifest;
@@ -1017,7 +1020,11 @@ bool Core::RegisterConsoleCommand(PluginRuntime& runtime, const D2RL::ConsoleCom
 bool Core::PublishConsoleCommands(PluginRuntime& runtime) {
 	std::lock_guard commandLock(runtime.commandMutex);
 	runtime.deferConsole = false;
-	bool all             = true;
+	// A plugin that faulted after its load was accepted is already disabled; nothing of it gets published now.
+	if (runtime.faulted.load()) {
+		return true;
+	}
+	bool all = true;
 	for (auto& record : runtime.commands) {
 		if (record.published) {
 			continue;

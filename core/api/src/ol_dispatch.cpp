@@ -464,10 +464,17 @@ void OlSession::BuildTable() {
 void OlSession::AddPlugin(const OlPluginRecord& record) {
 	std::lock_guard lock(mutex_);
 	plugins_.push_back(record);
+	// A fault recorded before the record existed stands: the plugin is listed as faulted, never as loaded.
+	if (faultedPlugins_.count(record.handle.value) != 0) {
+		plugins_.back().state = OL_PLUGIN_STATE_FAULTED;
+	}
 }
 
 void OlSession::SetPluginState(ol_plugin handle, uint32_t state) {
 	std::lock_guard lock(mutex_);
+	if (state == OL_PLUGIN_STATE_FAULTED) {
+		faultedPlugins_.insert(handle.value);
+	}
 	for (auto& p : plugins_) {
 		if (p.handle.value == handle.value) p.state = state;
 	}
