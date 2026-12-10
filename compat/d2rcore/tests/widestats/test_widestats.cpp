@@ -361,7 +361,6 @@ std::vector<uint64_t> g_visits;
 std::vector<void*> g_visit_targets;
 int32_t g_release_called;
 int32_t g_set_expiry_value;
-void* g_effect_cb_fn;
 struct RepairCostCall {
     void* unit;
     void* item;
@@ -371,8 +370,36 @@ struct RepairCostCall {
     int32_t kind;
 };
 std::vector<RepairCostCall> g_repair_cost_calls;
-int32_t g_effect_lookups;
-int32_t g_effect_lookup_index;
+
+struct GameEffectCall {
+    int32_t index;
+    void* game;
+    int32_t event;
+    void* unit;
+    void* target;
+    void* hit;
+    int32_t ownerParam;
+    int32_t a, b;
+    ParamBlock* params;
+    ParamBlock paramsCopy;
+};
+std::vector<GameEffectCall> g_game_effect_calls;
+
+template <int32_t N>
+int32_t game_effect_entry(void* game, int32_t event, void* unit, void* target, void* hit,
+                          int32_t ownerParam, int32_t a, int32_t b, ParamBlock* params) {
+    g_game_effect_calls.push_back(
+        {N, game, event, unit, target, hit, ownerParam, a, b, params, params ? *params : ParamBlock{0, 0}});
+    return 1000 + N;
+}
+
+void* g_game_effect_table[41];
+
+template <std::size_t... I>
+void fill_game_effect_table(std::index_sequence<I...>) {
+    ((g_game_effect_table[I] =
+          I == 0 ? nullptr : reinterpret_cast<void*>(&game_effect_entry<static_cast<int32_t>(I)>)), ...);
+}
 int32_t g_log_calls;
 int32_t g_granted_args[6];
 int32_t g_granted_calls;
@@ -466,10 +493,8 @@ void reset_test_state() {
     g_visit_targets.clear();
     g_release_called = 0;
     g_set_expiry_value = -1;
-    g_effect_cb_fn = nullptr;
-    g_effect_lookups = 0;
+    g_game_effect_calls.clear();
     g_repair_cost_calls.clear();
-    g_effect_lookup_index = -1;
     g_log_calls = 0;
     std::memset(g_granted_args, 0, sizeof(g_granted_args));
     g_granted_calls = 0;
@@ -691,11 +716,6 @@ void stub_PushCooldownReport(void*, const void* rec) {
     if (g_cooldown_report_count < 16)
         std::memcpy(g_cooldown_reports[g_cooldown_report_count++], rec, 16);
 }
-void* stub_EffectCallback(int32_t index) {
-    ++g_effect_lookups;
-    g_effect_lookup_index = index;
-    return g_effect_cb_fn;
-}
 int32_t stub_PassiveWeaponMatch(void*, int32_t, void*, void*, int32_t, int32_t t) {
     return contains(g_passive_types, t) ? 1 : 0;
 }
@@ -751,6 +771,7 @@ int32_t stub_ItemRepairCost(void* u, void* item, int32_t arg, void* cbCtx, int32
 #define FIELD(b, name, T, m) (b).set_field(name, static_cast<intptr_t>(offsetof(T, m)))
 
 void setup_bindings(ol::cr::Bindings& b) {
+    fill_game_effect_table(std::make_index_sequence<41>{});
     REG_FN(b, "game.fn.default_allocator", stub_DefaultAllocator);
     REG_FN(b, "game.fn.ItemStatCostRow", stub_ItemStatCostRow);
     REG_FN(b, "game.fn.ItemStatCostRowCount", stub_ItemStatCostRowCount);
@@ -835,7 +856,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.NotifyTimedStatExpiry", stub_NotifyTimedStatExpiry);
     REG_FN(b, "game.fn.SendSkillSync", stub_SendSkillSync);
     REG_FN(b, "game.fn.PushCooldownReport", stub_PushCooldownReport);
-    REG_FN(b, "game.fn.EffectCallback", stub_EffectCallback);
     REG_FN(b, "game.fn.PassiveWeaponMatch", stub_PassiveWeaponMatch);
     REG_FN(b, "game.fn.UnitHandItem", stub_UnitHandItem);
     REG_FN(b, "game.fn.ItemIsSelfRepairing", stub_ItemIsSelfRepairing);
@@ -1080,6 +1100,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_var("game.var.FreeSkillCost", &g_free_skill_cost);
     b.set_var("game.var.CurrentGame", static_cast<void*>(nullptr));
     b.set_var("game.var.CurrentClient", &g_current_client);
+    b.set_var("game.var.EffectCallbackTable", g_game_effect_table);
 }
 
 ol_cr_export_table_t* g_exports = nullptr;
@@ -1491,23 +1512,6 @@ int32_t cb_free_all(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, 
     ex<FreeFxFn>(1306)(nullptr, u);
     return 1;
 }
-struct ImmediateCall {
-    void* ctx;
-    int32_t type;
-    void* unit;
-    void* srcUnit;
-    uint64_t zero;
-    uint64_t ownerParam;
-    int32_t a, b;
-    ParamBlock pb;
-};
-ImmediateCall g_immediate;
-int32_t cb_immediate(void* ctx, int32_t type, void* unit, void* srcUnit, uint64_t zero,
-                     uint64_t ownerParam, int32_t a, int32_t b, ParamBlock* pb) {
-    ++g_effect_cb_called;
-    g_immediate = {ctx, type, unit, srcUnit, zero, ownerParam, a, b, pb ? *pb : ParamBlock{0, 0}};
-    return 41;
-}
 int32_t cb_ret_a(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 1;
     return 11;
@@ -1749,53 +1753,57 @@ void test_effects_family() {
         ex<FreeFxFn>(1306)(nullptr, &u);
         CR_CHECK(sl.effects == nullptr);
     }
-    /* E6: immediate effect type runs the callback with the game's argument list */ {
+    /* E6: immediate effect type runs the table entry with the game's argument list */ {
         reset_test_state();
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
         FakeUnit src = make_unit(kMonster, nullptr, 77);
         src.classId = 5;
-        g_effect_cb_fn = reinterpret_cast<void*>(cb_immediate);
-        g_immediate = {};
         auto rse = ex<RegSkillFn>(1308);
         int ctx = 0;
-        CR_CHECK_EQ(rse(&ctx, &u, 14, 0x1122334455667788ull, 5, 2, 3, 9, 7, &src), 41);
-        CR_CHECK_EQ(g_effect_cb_called, 1);
-        CR_CHECK_EQ(g_effect_lookup_index, 3);
-        CR_CHECK(g_immediate.ctx == &ctx);
-        CR_CHECK_EQ(g_immediate.type, 14);
-        CR_CHECK(g_immediate.unit == &u);
-        CR_CHECK(g_immediate.srcUnit == &src);
-        CR_CHECK_EQ(g_immediate.zero, 0u);
-        CR_CHECK_EQ(g_immediate.ownerParam, 0x1122334455667788ull);
-        CR_CHECK_EQ(g_immediate.a, 5);
-        CR_CHECK_EQ(g_immediate.b, 2);
-        CR_CHECK_EQ(g_immediate.pb.first, kMonster);
-        CR_CHECK_EQ(g_immediate.pb.third, 77);
+        CR_CHECK_EQ(rse(&ctx, &u, 14, 0x11223344ull, 5, 2, 3, 9, 7, &src), 1003);
+        CR_CHECK_EQ(g_game_effect_calls.size(), 1u);
+        if (g_game_effect_calls.size() == 1) {
+            const GameEffectCall& c = g_game_effect_calls[0];
+            CR_CHECK_EQ(c.index, 3);
+            CR_CHECK(c.game == &ctx);
+            CR_CHECK_EQ(c.event, 14);
+            CR_CHECK(c.unit == &u);
+            CR_CHECK(c.target == &src);
+            CR_CHECK(c.hit == nullptr);
+            CR_CHECK_EQ(c.ownerParam, 0x11223344);
+            CR_CHECK_EQ(c.a, 5);
+            CR_CHECK_EQ(c.b, 2);
+            CR_CHECK(c.params != nullptr);
+            CR_CHECK_EQ(c.paramsCopy.first, kMonster);
+            CR_CHECK_EQ(c.paramsCopy.third, 77);
+        }
         CR_CHECK(sl.effects == nullptr);
         /* no source unit: the default pair */
-        CR_CHECK_EQ(rse(&ctx, &u, 14, 0, 0, 0, 0, 0, 0, nullptr), 41);
-        CR_CHECK_EQ(g_immediate.pb.first, 6);
-        CR_CHECK_EQ(g_immediate.pb.third, -1);
-        CR_CHECK(g_immediate.srcUnit == nullptr);
+        g_game_effect_calls.clear();
+        CR_CHECK_EQ(rse(&ctx, &u, 14, 0, 0, 0, 3, 0, 0, nullptr), 1003);
+        CR_CHECK_EQ(g_game_effect_calls.size(), 1u);
+        if (g_game_effect_calls.size() == 1) {
+            CR_CHECK_EQ(g_game_effect_calls[0].paramsCopy.first, 6);
+            CR_CHECK_EQ(g_game_effect_calls[0].paramsCopy.third, -1);
+            CR_CHECK(g_game_effect_calls[0].target == nullptr);
+        }
     }
     /* E7: the callback index is bounded at 0x28 and read from argument 7, not the type */ {
         reset_test_state();
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
-        g_effect_cb_fn = fnp(cb_count);
         auto rse = ex<RegSkillFn>(1308);
         CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 0x29, 3, 7, nullptr), 0);
         CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, -1, 3, 7, nullptr), 0);
-        CR_CHECK_EQ(g_effect_lookups, 0);
+        CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 0, 3, 7, nullptr), 0);
         CR_CHECK(sl.effects == nullptr);
         CR_CHECK_EQ(rse(nullptr, &u, 200, 0, 0, 0, 0x28, 3, 7, nullptr), 1);
-        CR_CHECK_EQ(g_effect_lookup_index, 0x28);
         CR_CHECK(sl.effects != nullptr && sl.effects->type == 200);
-        g_effect_cb_fn = nullptr;
-        CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 4, 3, 8, nullptr), 0);
-        CR_CHECK_EQ(g_effect_lookup_index, 4);
-        CR_CHECK(sl.effects->next == nullptr);
+        CR_CHECK(sl.effects && sl.effects->callback == reinterpret_cast<void*>(ws::effect_callback(0x28)));
+        CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 4, 3, 8, nullptr), 1);
+        CR_CHECK(sl.effects->callback == reinterpret_cast<void*>(ws::effect_callback(4)));
+        CR_CHECK(g_game_effect_calls.empty());
     }
     /* E7b: a registered skill effect keeps every argument at its own width and slot */ {
         reset_test_state();
@@ -1803,7 +1811,6 @@ void test_effects_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         FakeUnit src = make_unit(kObject, nullptr, 0x8000abcd);
         src.classId = 12;
-        g_effect_cb_fn = fnp(cb_count);
         auto rse = ex<RegSkillFn>(1308);
         CR_CHECK_EQ(rse(nullptr, &u, 3, 0xAABBCCDD11223344ull, -5, 6, 9, 2, 0x55667788AABBCCDDull,
                         &src), 1);
@@ -1818,7 +1825,7 @@ void test_effects_family() {
             CR_CHECK_EQ(r->b, 6);
             CR_CHECK_EQ(r->paramBlock.first, kObject);
             CR_CHECK_EQ(static_cast<uint32_t>(r->paramBlock.third), 0x8000abcdu);
-            CR_CHECK(r->callback == g_effect_cb_fn);
+            CR_CHECK(r->callback == reinterpret_cast<void*>(ws::effect_callback(9)));
         }
         CR_CHECK_EQ(ex<HasFn>(1305)(nullptr, &u, 2, 0x55667788AABBCCDDull, 0xAABBCCDD11223344ull), 1);
         CR_CHECK_EQ(rse(nullptr, nullptr, 3, 0, 0, 0, 9, 2, 1, nullptr), 0);
@@ -3270,6 +3277,95 @@ void test_unbound_fn() {
     std::vector<std::string>().swap(g_error_lines);
 }
 
+/* §2.6: the compat effect-callback table. */
+void test_effect_callback_table() {
+    static const int32_t kForward[] = {1, 2, 3, 4, 5, 22, 23, 24, 25, 26, 27, 29,
+                                       32, 33, 34, 35, 36, 37, 38, 39, 40};
+    static const int32_t kWide[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 28, 30, 31};
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+
+    /* every index from 1 to 0x28 has an entry; 0 and anything above 0x28 has none */
+    CR_CHECK(ws::effect_callback(0) == nullptr);
+    CR_CHECK(ws::effect_callback(0x29) == nullptr);
+    CR_CHECK(ws::effect_callback(-1) == nullptr);
+    for (int32_t i = 1; i <= 0x28; ++i) CR_CHECK(ws::effect_callback(i) != nullptr);
+    CR_CHECK_EQ(std::size(kForward) + std::size(kWide), 40u);
+
+    int game = 0;
+    FakeUnit unit = make_unit(kPlayer, nullptr, 5);
+    FakeUnit target = make_unit(kMonster, nullptr, 6);
+    int hit = 0;
+    ParamBlock pb{kMonster, 6};
+
+    /* a wide owner parameter in a forwarding entry: nothing reaches the game */
+    for (int32_t i : kForward) {
+        g_game_effect_calls.clear();
+        auto fn = ws::effect_callback(i);
+        CR_CHECK_EQ(fn(&game, 7, &unit, &target, &hit, 0x100000000ull, 1, 2, &pb), 0);
+        CR_CHECK_EQ(fn(&game, 7, &unit, &target, &hit, 0xFFFFFFFF00000001ull, 1, 2, &pb), 0);
+        CR_CHECK(g_game_effect_calls.empty());
+    }
+
+    /* a value that fits 32 bits goes to the game entry of the same index with every argument */
+    for (int32_t i : kForward) {
+        g_game_effect_calls.clear();
+        auto fn = ws::effect_callback(i);
+        CR_CHECK_EQ(fn(&game, 7, &unit, &target, &hit, 0xFFFFFFFFull, -3, 12, &pb), 1000 + i);
+        CR_CHECK_EQ(g_game_effect_calls.size(), 1u);
+        if (g_game_effect_calls.size() != 1) continue;
+        const GameEffectCall& c = g_game_effect_calls[0];
+        CR_CHECK_EQ(c.index, i);
+        CR_CHECK(c.game == &game);
+        CR_CHECK_EQ(c.event, 7);
+        CR_CHECK(c.unit == &unit);
+        CR_CHECK(c.target == &target);
+        CR_CHECK(c.hit == &hit);
+        CR_CHECK_EQ(c.ownerParam, -1);
+        CR_CHECK_EQ(c.a, -3);
+        CR_CHECK_EQ(c.b, 12);
+        CR_CHECK(c.params == &pb);
+    }
+
+    /* a game table without that entry gives 0 */
+    g_game_effect_calls.clear();
+    void* saved = g_game_effect_table[5];
+    g_game_effect_table[5] = nullptr;
+    CR_CHECK_EQ(ws::effect_callback(5)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
+    g_game_effect_table[5] = saved;
+    CR_CHECK(g_game_effect_calls.empty());
+
+    /* the wide entries have no implementation yet: they return 0, log once, and never reach the game */
+    CR_CHECK_EQ(count_lines_with("effect callback 30 has no wide implementation"), 0);
+    for (int i = 0; i < 2; ++i)
+        CR_CHECK_EQ(ws::effect_callback(30)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
+    CR_CHECK_EQ(count_lines_with("effect callback 30 has no wide implementation"), 1);
+    for (int32_t i : kWide) {
+        CR_CHECK_EQ(ws::effect_callback(i)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
+        CR_CHECK_EQ(ws::effect_callback(i)(&game, 7, &unit, &target, &hit, 0x1000000000ull, 0, 0, &pb), 0);
+        CR_CHECK_EQ(count_lines_with(("effect callback " + std::to_string(i) + " has no wide").c_str()), 1);
+    }
+    CR_CHECK(g_game_effect_calls.empty());
+
+    /* with the game table unbound a forwarding entry gives 0 and logs once */
+    ol::cr::Bindings unbound;
+    ol::cr::ExportTable unboundExports;
+    setup_bindings(unbound);
+    REG_FN(unbound, "core.log.error", stub_LogError);
+    unbound.set_var("game.var.EffectCallbackTable", nullptr);
+    ol_cr_register_widestats(unboundExports.get(), unbound.get());
+    for (int i = 0; i < 2; ++i)
+        CR_CHECK_EQ(ws::effect_callback(3)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
+    CR_CHECK_EQ(count_lines_with("game.var.EffectCallbackTable is not bound"), 1);
+    CR_CHECK(g_game_effect_calls.empty());
+    std::vector<std::string>().swap(g_error_lines);
+}
+
 /* V-WL-9: with the layout blocked, exports other than 1246 leave the list
  * alone too, and the scratch arrays they write into do not leak. */
 void test_layout_blocked_everywhere() {
@@ -3448,6 +3544,8 @@ int main() {
         test_unbound_field();
         reset_test_state();
         test_unbound_fn();
+        reset_test_state();
+        test_effect_callback_table();
         reset_test_state();
         test_layout_blocked_everywhere();
         reset_test_state();

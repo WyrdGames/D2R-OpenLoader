@@ -6,6 +6,7 @@ add_library(ol_cr_widestats STATIC
   widestats_write.cpp
   widestats_skills.cpp
   widestats_effects.cpp
+  widestats_effect_callbacks.cpp
   widestats_combat.cpp
   widestats_charges.cpp
   widestats_render.cpp

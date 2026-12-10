@@ -211,6 +211,7 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.ReleaseVisitor(visitor)` | release a visitor; returns the visitor's result |
 | `game.var.TimeOfDayScale` | ops 6 and 7 |
 | `game.var.FreeSkillCost` | when set, resource consumption is waived |
+| `game.var.EffectCallbackTable` | the game's own effect-callback table (§2.6): 41 pointers of 8 bytes, entry `i` at index `i`; the forwarding entries call through it |
 | `game.fn.Allocate(size)`, `game.fn.Free(ptr)` | effect records |
 | `game.fn.SkillFlags(sk)` | the skill's flag word |
 | `game.fn.StatListSkill(list)` | the skill object associated with a modifier list |
@@ -219,7 +220,6 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.NotifyTimedStatExpiry(game, unit, stateId)` | notify clients of a timed-stat expiry or duration update |
 | `game.fn.SendSkillSync(client, unit, skillId)` | resend a skill to the owning player's client after a server-side grant or removal |
 | `game.fn.PushCooldownReport(vector, record)` | append a 16-byte cooldown record to the game's cooldown report vector |
-| `game.fn.EffectCallback(index)` | look up the callback at `index` in the effect-callback table (§2.6); `index` is 0..0x28, and the caller never passes a larger one |
 | `game.fn.ReadLegacyItemStatGroup(reader, statId, version, dataCtx)` | read a legacy item-bitstream stat group starting at statId and return the decoded entries; handles the game-owned group membership, widths and slot arithmetic |
 | `game.fn.DecodeLegacySkillWord(raw)` | extract skill id and level from a legacy packed skill word |
 | `game.fn.DecodeLegacyTabWord(raw)` | extract tab index and level from a legacy packed tab word |
@@ -452,7 +452,15 @@ throws instead of wrapping to a small allocation. Searches return 64-bit positio
 | `itemReadContext` | pointer | when non-null, its failure byte is set on read failure |
 
 **Effect-callback table (41 entries).**
-A table of 41 function pointers indexed by callback index (0..0x28). `RegisterWideSkillEffect` (1308) takes the index from its seventh argument, not from the effect type, and looks the callback up through `game.fn.EffectCallback`. An index above 0x28 (compared unsigned, so a negative index too) makes the registration return false without a lookup. The table is read-only after core initialisation.
+The compat core owns a table of 41 function pointers indexed by callback index (0..0x28); index 0 is null. `RegisterWideSkillEffect` (1308) takes the index from its seventh argument, not from the effect type, and looks the entry up in this table. An index above 0x28 (compared unsigned, so a negative index too) makes the registration return false without a lookup. The table is read-only.
+
+Every callback has the shape `(game, event, unit, target, hit, u64 ownerParam, i32 a, i32 b, ParamBlock* params) → i32`. The game's own table has the same indices but takes `ownerParam` as an i32, so it is never handed out: it is reached only through `game.var.EffectCallbackTable`.
+
+| Indices | Behaviour |
+|---|---|
+| 0 | null |
+| 1–5, 22–27, 29, 32–40 (21 entries) | Forwarding: when `ownerParam` has a bit set above bit 31 the entry returns 0. Otherwise it calls the game's entry of the same index with `ownerParam` as an i32 and every other argument unchanged, and returns its result. A null game entry, or an unbound `game.var.EffectCallbackTable` (logged once), gives 0. |
+| 6–21, 28, 30, 31 (19 entries) | Wide behaviour keyed by a wide `ownerParam`: stat id in bits 32–47, layer in bits 0–31. None is implemented yet; each returns 0 and logs once, and none calls the game. |
 
 ---
 
@@ -831,7 +839,7 @@ The records form a doubly-linked chain headed at `list.effects`. New records go 
 | 1305 | HasWideEffect | `(void* ctx, Unit*, i32 kind, u64 key, u64 ownerParam)` → bool | true if a record that is not pending-delete matches all three |
 | 1306 | FreeWideEffects | `(void* ctx, Unit*)` → void | If no record is dispatching, free all of them and null the head; else do nothing |
 | 1307 | DispatchWideEffects | `(Game* g, i32 event, Unit* unit, i64 arg4, void* arg5, void* hookHolder)` → i32 | §6.0 |
-| 1308 | RegisterWideSkillEffect | `(void* ctx, Unit* unit, i32 type, u64 ownerParam, i32 a, i32 b, i32 cbIndex, i32 kind, u64 key, Unit* srcUnit)` → i32 | Arguments 5–8 are dwords; argument 4 is `ownerParam`; argument 7 is the effect-callback index. `cbIndex` above 0x28 (unsigned) → 0 with no lookup. `cb = game.fn.EffectCallback(cbIndex)`; null → 0. `type` is compared as a full i32: `game.const.EffectTypeImmediate` calls `cb(ctx, type, unit, srcUnit, 0u64, ownerParam, a, b, &paramBlock)` (`paramBlock` as for 1303) instead of registering, and returns the callback's i32 result; no unit is required. Any other type registers a record the way 1303 does (type truncated to u8, requires unit and cb) and returns 1. |
+| 1308 | RegisterWideSkillEffect | `(void* ctx, Unit* unit, i32 type, u64 ownerParam, i32 a, i32 b, i32 cbIndex, i32 kind, u64 key, Unit* srcUnit)` → i32 | Arguments 5–8 are dwords; argument 4 is `ownerParam`; argument 7 is the effect-callback index. `cbIndex` above 0x28 (unsigned) → 0 with no lookup. `cb` is the entry of the effect-callback table (§2.6) at `cbIndex`; index 0 → 0. `type` is compared as a full i32: `game.const.EffectTypeImmediate` calls `cb(ctx, type, unit, srcUnit, 0u64, ownerParam, a, b, &paramBlock)` (`paramBlock` as for 1303) instead of registering, and returns the callback's i32 result; no unit is required. Any other type registers a record the way 1303 does (type truncated to u8, requires unit and cb) and returns 1. |
 | 1309 | InvokeWideMirroredBladesEffect | `(Game* g, Unit** pUnit, i32* pSkillId, Unit** pAttacker, Unit** pDefender, u64* pStatKey, u64* pExtra, i32* pMode, i32* pArg, u64 flags, EffectCb* pCb)` → u64 | Pointer form of 1310: `cb = *pCb`. Return 0 when cb is null, or when cb is the core's own crushing-blow callback and `*pUnit` is null. Otherwise dereference every pointer argument and run §6.1 with the game context taken from `g`. `flags` is forwarded to the callback but not interpreted by this export. |
 | 1310 | ApplyWideMirroredBladesEffect | `(Game* g, Unit* unit, i32 skillId, Unit* attacker, Unit* defender, u64 statKey, u64 extra, i32 mode, i32 arg, u64 flags, EffectCb cb)` → u64 | Null g → 0. Same guard on cb as 1309. Otherwise §6.1. `flags` is forwarded to the callback. |
 | 1311 | ApplyWideTimedStatEffect | `(TimedStatEffect* e)` → i64 | Requires e, `e.unit` and `e.source`; `game.fn.UnitGame(e.source)` must be non-null; else 0. Otherwise §6.2. |
@@ -857,7 +865,7 @@ Return the last call's result, or 0.
 
 The game's callers own the holder and release any object in it after the call.
 
-**Registration argument layout (1303, 1308).** The last argument is a unit pointer. The game reads the unit's type and id from it with its own getters (null gives {6, −1}); D2RCore reads the dwords at offsets 0 and 8 of the same unit. The previous two-dword `ParamBlock*` read offsets 0 and 4, which are the unit's type and class id. Arguments 5–8 of 1308 (`a`, `b`, `cbIndex`, `kind`) are 32-bit stack slots, and the 16 bytes after them are `key` and the unit pointer. The game's own call sites of this function never write the `key` slot, so a skill effect registered through 1308 carries a stale key; nothing should look one up by key. 1308 returns 1 for a registered record, where the game returns the new record's pointer; the game ignores the result. `game.fn.EffectCallback` is the one binding this path still needs: while it is unbound, every 1308 call returns 0 and logs once.
+**Registration argument layout (1303, 1308).** The last argument is a unit pointer. The game reads the unit's type and id from it with its own getters (null gives {6, −1}); D2RCore reads the dwords at offsets 0 and 8 of the same unit. The previous two-dword `ParamBlock*` read offsets 0 and 4, which are the unit's type and class id. Arguments 5–8 of 1308 (`a`, `b`, `cbIndex`, `kind`) are 32-bit stack slots, and the 16 bytes after them are `key` and the unit pointer. The game's own call sites of this function never write the `key` slot, so a skill effect registered through 1308 carries a stale key; nothing should look one up by key. 1308 returns 1 for a registered record, where the game returns the new record's pointer; the game ignores the result. The forwarding entries of the effect-callback table need `game.var.EffectCallbackTable`; the other entries need no binding.
 
 ### 6.1 Mirrored Blades proc
 

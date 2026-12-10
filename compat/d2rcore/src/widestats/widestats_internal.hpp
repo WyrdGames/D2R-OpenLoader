@@ -206,7 +206,6 @@ struct WsBindings {
     void     (*fn_NotifyTimedStatExpiry)(void*, void*, int32_t);
     void     (*fn_SendSkillSync)(void*, void*, int32_t);
     void     (*fn_PushCooldownReport)(void*, const void*);
-    void*    (*fn_EffectCallback)(int32_t);
     int32_t  (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t,
                                            WideEntry*, int32_t, int32_t*);
     int32_t  (*fn_DecodePackedStatCoord)(int32_t);
@@ -486,6 +485,7 @@ struct WsBindings {
     int32_t* var_FreeSkillCost;
     void**   var_CurrentGame;
     void**   var_CurrentClient;
+    void* const* var_GameEffectTable;
 
     /* ── D2RLoader state ── */
     const char* coreSourceTag;
@@ -506,6 +506,12 @@ struct WsBindings {
 };
 
 extern WsBindings g_ws;
+
+using EffectCallbackFn = int32_t (*)(void* game, int32_t event, void* unit, void* target, void* hit,
+                                     uint64_t ownerParam, int32_t a, int32_t b, ParamBlock* params);
+
+/* The compat effect-callback table (§2.6); null for index 0, an index above 0x28 and nothing else. */
+EffectCallbackFn effect_callback(int32_t index);
 
 /* Stat list flag bits (§2.3) are game-owned: every bit value is resolved
  * from the seam registry (game.const.StatListFlag*) into g_ws.c_Sl*. */

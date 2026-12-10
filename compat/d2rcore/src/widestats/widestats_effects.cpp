@@ -11,8 +11,6 @@
 
 using namespace ws;
 
-static constexpr uint32_t kEffectCallbackMaxIndex = 0x28;
-
 static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
                           int32_t b, void* callback, int32_t kind, uint64_t key,
                           const ParamBlock& pb) {
@@ -100,13 +98,10 @@ static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
     sl_effects(list) = nullptr;
 }
 
-using EffectCallback = int32_t (*)(void* game, int32_t event, void* unit, int64_t arg4, void* arg5,
-                                   uint64_t ownerParam, int32_t a, int32_t b, ParamBlock* params);
-
 // Slot 1 of the game's hook object: it takes every callback argument by pointer, and the callback last.
 using EffectHookInvoke = int32_t (*)(void* self, void** game, int32_t* event, void** unit, int64_t* arg4,
                                      void** arg5, uint64_t* ownerParam, int32_t* a, int32_t* b,
-                                     ParamBlock* params, EffectCallback* callback);
+                                     ParamBlock* params, EffectCallbackFn* callback);
 
 // With bit 0 set the holder is a tagged pointer (no pointer: no hook), otherwise it is the hook object.
 static void* effect_hook_object(void* holder) {
@@ -149,7 +144,7 @@ private:
             continue;
         }
         const DispatchGuard busy(list, cur);
-        auto callback = reinterpret_cast<EffectCallback>(cur->callback);
+        auto callback = reinterpret_cast<EffectCallbackFn>(cur->callback);
         uint64_t ownerParam = cur->ownerParam;
         int32_t a = cur->a;
         int32_t b = cur->b;
@@ -164,7 +159,7 @@ private:
             result = invoke(hook, &hookGame, &hookEvent, &hookUnit, &hookArg4, &hookArg5,
                             &ownerParam, &a, &b, &params, &callback);
         } else {
-            result = callback(game, event, u, arg4, arg5, ownerParam, a, b, &params);
+            result = callback(game, event, u, reinterpret_cast<void*>(arg4), arg5, ownerParam, a, b, &params);
         }
         // Read after the call: the callback may have unregistered the following record.
         // The guard releases this one after the read.
@@ -178,16 +173,11 @@ private:
                                                   int32_t b, int32_t cbIndex,
                                                   int32_t kind, uint64_t key,
                                                   void* srcUnit) {
-    if (static_cast<uint32_t>(cbIndex) > kEffectCallbackMaxIndex) return 0;
-    void* cb = g_ws.fn_EffectCallback(cbIndex);
+    EffectCallbackFn cb = effect_callback(cbIndex);
     if (!cb) return 0;
     ParamBlock pb = source_param_block(srcUnit);
-    if (type == g_ws.c_EffectTypeImmediate) {
-        auto fn = reinterpret_cast<int32_t(*)(void*, int32_t, void*, void*, uint64_t,
-                                              uint64_t, int32_t, int32_t, ParamBlock*)>(cb);
-        return fn(ctx, type, u, srcUnit, 0, ownerParam, a, b, &pb);
-    }
-    return add_effect(u, static_cast<uint8_t>(type), ownerParam, a, b, cb, kind, key, pb);
+    if (type == g_ws.c_EffectTypeImmediate) return cb(ctx, type, u, srcUnit, nullptr, ownerParam, a, b, &pb);
+    return add_effect(u, static_cast<uint8_t>(type), ownerParam, a, b, reinterpret_cast<void*>(cb), kind, key, pb);
 }
 
 /* 1309 */ static uint64_t InvokeWideMirroredBladesEffect(
