@@ -3397,6 +3397,118 @@ static void test_export_count() {
 
 } /* anonymous namespace */
 
+/* ── 191: client-to-server packet hand-off ───────────────────────────── */
+
+struct ClientMessageCall {
+    int calls = 0;
+    void* game = nullptr;
+    void* client = nullptr;
+    const uint8_t* packet = nullptr;
+    int32_t size = 0;
+    int32_t result = 0;
+};
+ClientMessageCall g_client_message;
+
+static int32_t fake_server_dispatch_client_message(void* game, void* client, const uint8_t* packet, int32_t size) {
+    g_client_message.calls++;
+    g_client_message.game = game;
+    g_client_message.client = client;
+    g_client_message.packet = packet;
+    g_client_message.size = size;
+    return g_client_message.result;
+}
+
+static void test_191_forwards_and_returns() {
+    std::fprintf(stderr, "191: packet and size forwarded, dispatcher result returned unchanged\n");
+    reset_state();
+    g_client_message = ClientMessageCall{};
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.fn.server_dispatch_client_message",
+                reinterpret_cast<void(*)(void)>(&fake_server_dispatch_client_message));
+    bind.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
+    CR_CHECK(fn != nullptr);
+
+    int game = 0, client = 0;
+    const uint8_t packet[] = {0x03, 0x11, 0x22, 0x33};
+    for (const int32_t result : {0, 4, 1, -1, 0x7fffffff, static_cast<int32_t>(0x80000001u)}) {
+        g_client_message = ClientMessageCall{};
+        g_client_message.result = result;
+        CR_CHECK_EQ(fn(&game, &client, packet, 4), result);
+        CR_CHECK_EQ(g_client_message.calls, 1);
+        CR_CHECK(g_client_message.game == &game);
+        CR_CHECK(g_client_message.client == &client);
+        CR_CHECK(g_client_message.packet == packet);
+        CR_CHECK_EQ(g_client_message.size, int32_t{4});
+    }
+
+    /* The size is a full 32-bit value, and a zero size or null packet is the game's to judge. */
+    g_client_message = ClientMessageCall{};
+    g_client_message.result = 4;
+    CR_CHECK_EQ(fn(&game, &client, packet, 0x12345678), 4);
+    CR_CHECK_EQ(g_client_message.size, int32_t{0x12345678});
+    CR_CHECK_EQ(fn(&game, &client, nullptr, 0), 4);
+    CR_CHECK(g_client_message.packet == nullptr);
+    const uint8_t plugin_empty[] = {0xD0};
+    CR_CHECK_EQ(fn(&game, &client, plugin_empty, 0), 4);
+    CR_CHECK(g_client_message.packet == plugin_empty);
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_191_plugin_channel_guard() {
+    std::fprintf(stderr, "191: plugin-channel packets are dropped, not dispatched\n");
+    reset_state();
+    g_client_message = ClientMessageCall{};
+    g_client_message.result = 4;
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.fn.server_dispatch_client_message",
+                reinterpret_cast<void(*)(void)>(&fake_server_dispatch_client_message));
+    bind.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
+
+    int game = 0, client = 0;
+    const uint8_t plugin[] = {0xD0, 0x20, 0x00, 'D', '2', 'R', 'L', 0x01};
+    CR_CHECK_EQ(fn(&game, &client, plugin, 8), 0);
+    CR_CHECK_EQ(fn(&game, &client, plugin, 8), 0);
+    CR_CHECK_EQ(g_client_message.calls, 0);
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+
+    const uint8_t neighbours[] = {0xCF, 0xD1, 0x00};
+    for (const uint8_t id : neighbours) {
+        const uint8_t pkt[] = {id, 0x01};
+        CR_CHECK_EQ(fn(&game, &client, pkt, 2), 4);
+    }
+    CR_CHECK_EQ(g_client_message.calls, 3);
+}
+
+static void test_191_unbound() {
+    std::fprintf(stderr, "191: unbound dispatcher reports once and returns the gated-out value\n");
+    reset_state();
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
+    int game = 0, client = 0;
+    const uint8_t packet[] = {0x03};
+    CR_CHECK_EQ(fn(&game, &client, packet, 1), 0);
+    CR_CHECK_EQ(fn(&game, &client, packet, 1), 0);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("game.fn.server_dispatch_client_message is unbound") != std::string::npos);
+}
+
 int main() {
     test_export_count();
     test_V15_01();
@@ -3467,6 +3579,9 @@ int main() {
     test_Q6_inventory_grid_unbound();
 
     test_1135_forwards_all_arguments();
+    test_191_forwards_and_returns();
+    test_191_plugin_channel_guard();
+    test_191_unbound();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

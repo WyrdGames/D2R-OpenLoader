@@ -971,9 +971,28 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 
 | Ordinal | Behaviour |
 |-|-|
-| 191 | **Receive filter**: checks the frame size against the fixed plugin-frame size. Rejects oversized frames. |
+| 191 | **Client message hand-off**: forwards a client-to-server packet to the game's client message dispatcher and returns the dispatcher's result unchanged (§12.1.1). |
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
 | 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
+
+#### 12.1.1 Client message hand-off (ordinal 191)
+
+```
+int32_t client_message(void* game, void* client, const uint8_t* packet, int32_t size)
+```
+
+The game's server-side receive loop calls it once per client-to-server packet, with `packet` pointing at the message
+body and `size` its length as a 32-bit value. Every client command reaches the server through this call: join and
+load acknowledgements, movement, skills, item moves, saves and quit.
+
+- Forward all four arguments unchanged to `game.fn.server_dispatch_client_message` and return its `int32_t` result
+  unchanged. The caller keeps the value and takes a dedicated path for one specific value; the dispatcher returns 0 when
+  the client is gated out for its current state.
+- The loader's own plugin channel is not carried by this client. A packet whose first byte equals
+  `game.const.plugin_channel_packet_id` and whose size is not zero is not forwarded, because the dispatcher asserts on
+  ids outside its handler table: return 0 and log one warning per registration.
+- With `game.fn.server_dispatch_client_message` unbound, log the missing binding once and return 0. The binding is
+  required.
 
 ### 12.2 Floor-item label limit (ordinal 217)
 
@@ -1297,7 +1316,7 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1314,7 +1333,7 @@ These are pure compute functions with no side effects beyond their output parame
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
-`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, then the four
+`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, then the four
 `game.field.archive_request.*` fields (§5.1). Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`

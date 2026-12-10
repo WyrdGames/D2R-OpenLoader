@@ -70,6 +70,7 @@ struct NonameBindings {
     void (*fn_panel_189)(void*);
     void (*fn_panel_190)(void*, void*);
     void (*fn_panel_1068)(void*);
+    int32_t (*fn_server_dispatch_client_message)(void*, void*, const uint8_t*, int32_t);
 
     /* game.slot — startup-suppress gates */
     void (*slot_suppressed_118)(void*, float, int32_t);
@@ -151,7 +152,7 @@ struct NonameBindings {
     intptr_t c_loader_plugin_magic;
     intptr_t c_loader_plugin_protocol_version;
     intptr_t c_loader_plugin_frame_size;
-    intptr_t c_plugin_channel_packet_id;
+    ConstBinding c_plugin_channel_packet_id;
     intptr_t c_unit_state_1072;
     intptr_t c_item_quality_set;
     intptr_t c_item_quality_unique;
@@ -490,6 +491,8 @@ static void log_unbound(const char* export_name, const char* binding) {
 /* Paths that run on every call (death events, span cancels) report an unbound binding once per registration. */
 static std::atomic<bool> g_span_unbound_logged{false};
 static std::atomic<bool> g_death_unbound_logged{false};
+static std::atomic<bool> g_dispatch_unbound_logged{false};
+static std::atomic<bool> g_plugin_channel_logged{false};
 
 static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
     if (!logged.exchange(true)) log_unbound(export_name, binding);
@@ -1347,12 +1350,23 @@ static bool NONAME_161(const char* path, uint8_t set) {
     return g_nb.slot_load_string_file(path, set);
 }
 
-static bool NONAME_191(void* /*frame*/) {
-    OL_CR_RECORD_PLACEHOLDER(191);
+/* The game's client-to-server message dispatcher returns a per-message code that the caller compares, so it passes through unchanged. */
+static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32_t size) {
     try {
-        return true;
+        if (g_nb.c_plugin_channel_packet_id.bound && packet && size != 0 &&
+            static_cast<intptr_t>(packet[0]) == g_nb.c_plugin_channel_packet_id.value) {
+            /* The dispatcher asserts on ids past its table; this client never sends the loader's plugin channel. */
+            if (!g_plugin_channel_logged.exchange(true))
+                log_line("WARN", "PluginChannelFilter: dropped a loader plugin-channel packet");
+            return 0;
+        }
+        if (!g_nb.fn_server_dispatch_client_message) {
+            log_unbound_once(g_dispatch_unbound_logged, "PluginChannelFilter", "game.fn.server_dispatch_client_message");
+            return 0;
+        }
+        return g_nb.fn_server_dispatch_client_message(game, client, packet, size);
     } catch (...) {}
-    return false;
+    return 0;
 }
 
 static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -1808,6 +1822,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.panel_189", OL_CR_BIND_FN},
     {"game.fn.panel_190", OL_CR_BIND_FN},
     {"game.fn.panel_1068", OL_CR_BIND_FN},
+    {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
     {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -1824,6 +1839,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     std::memset(&g_nb, 0, sizeof(g_nb));
     g_span_unbound_logged.store(false);
     g_death_unbound_logged.store(false);
+    g_dispatch_unbound_logged.store(false);
+    g_plugin_channel_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
@@ -1846,6 +1863,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
     g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
     g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
+    g_nb.fn_server_dispatch_client_message = get_slot<decltype(g_nb.fn_server_dispatch_client_message)>(bindings, "game.fn.server_dispatch_client_message");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -1927,7 +1945,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_loader_plugin_magic = get_const(bindings, "game.const.loader_plugin_magic");
     g_nb.c_loader_plugin_protocol_version = get_const(bindings, "game.const.loader_plugin_protocol_version");
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
-    g_nb.c_plugin_channel_packet_id = get_const(bindings, "game.const.plugin_channel_packet_id");
+    g_nb.c_plugin_channel_packet_id = get_const_binding(bindings, "game.const.plugin_channel_packet_id");
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
