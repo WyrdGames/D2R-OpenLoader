@@ -98,7 +98,10 @@ typedef struct ol_ui_ext_backend {
      * to withdraw them (unbind or session end): the host drops its copies
      * before returning, safely against its UI thread, and starts no hook call
      * afterwards. The core waits out the calls already running; a late one
-     * with the old context answers OL_ERR_UNAVAILABLE or OL_DECIDE_PASS. */
+     * with the old context answers OL_ERR_UNAVAILABLE or OL_DECIDE_PASS.
+     * A replacing backend gets its hooks before the one it replaces is torn
+     * down, and anything but OL_OK leaves that one in place. A rebind with
+     * the same bindCore and userData replaces the hooks with no withdrawal. */
     int32_t (OL_CALL *bindCore)(const ol_ui_ext_core_hooks* hooks, void* coreContext, void* userData) OL_NOEXCEPT_TYPE;
     int32_t (OL_CALL *getLimits)(ol_uix_limits* out, void* userData) OL_NOEXCEPT_TYPE;
 

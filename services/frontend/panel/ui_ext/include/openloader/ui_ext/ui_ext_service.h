@@ -169,12 +169,15 @@ public:
 
     // ---- composition (attach thread) ----------------------------------------
 
-    // Bind the host backend (NULL unbinds). Reads the host's limits, unbinds
-    // a backend bound before, then calls backend->bindCore with the core hooks.
+    // Bind the host backend (NULL unbinds). Reads the host's limits, calls
+    // backend->bindCore with the core hooks, then unbinds a backend bound
+    // before. A backend with the same bindCore and userData as that one is the
+    // same host: its hooks are replaced, not withdrawn.
     // OL_ERR_BAD_STRUCT_SIZE for a backend whose structSize does not reach
-    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field; a refused
-    // backend leaves the one bound before in place. beforeBind runs between the
-    // two, so a replacement's UI thread (SetUiThread) is set there: the old
+    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field, else what
+    // bindCore answers; a refused backend leaves the one bound before in place.
+    // beforeBind runs once that one is gone and before the replacement serves
+    // calls, so the replacement's UI thread (SetUiThread) is set there: the old
     // backend is torn down under its own.
     ol_result Bind(const ol_ui_ext_backend* backend, void* userData,
                    const std::function<void()>& beforeBind = {}) noexcept;
@@ -361,8 +364,10 @@ private:
     ol_result ShowPage(uint64_t pageId) noexcept;
     // UI thread: applies a registered patch unless it is applied already; a refused patch is dropped.
     ol_result CommitPatch(uint64_t patchId) noexcept;
+    // Unbind; keepHostHooks when the host holds a replacement's hooks by now, which stay.
+    void TearDown(bool keepHostHooks) noexcept;
     // Teardown: takes the core hooks back from the host and waits out the running ones.
-    void WithdrawHooks() noexcept;
+    void WithdrawHooks(bool keepHostHooks) noexcept;
     // Teardown: has the host drop what it built for this service.
     void DiscardHostUi() noexcept;
     // Teardown: runs work on the UI thread, or not at all, within kTeardownUiWait.

@@ -382,15 +382,7 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
             if (host.maxImagesPerPlugin != 0) limits.maxImagesPerPlugin = host.maxImagesPerPlugin;
         }
     }
-    // A host bound before gets its hooks and UI back first.
-    Unbind();
-    if (beforeBind) {
-        const ol_result rc = guarded([&]() -> ol_result {
-            beforeBind();
-            return OL_OK;
-        });
-        if (rc != OL_OK) return rc;
-    }
+    // The hooks go over while the host bound before is still up, so a refusal changes nothing.
     uintptr_t context = 0;
     if (copy.bindCore != nullptr) {
         const ol_result rc = guarded([&]() -> ol_result {
@@ -399,6 +391,26 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
         });
         if (rc != OL_OK) {
             if (context != 0) closeHookContext(context);
+            return rc;
+        }
+    }
+    bool sameHost = false;
+    {
+        std::lock_guard lock(mutex_);
+        sameHost = context != 0 && hookContext_ != 0 && backend_.bindCore == copy.bindCore && userData_ == userData;
+    }
+    // The host bound before gets its hooks and UI back.
+    TearDown(sameHost);
+    if (beforeBind) {
+        const ol_result rc = guarded([&]() -> ol_result {
+            beforeBind();
+            return OL_OK;
+        });
+        if (rc != OL_OK) {
+            if (context != 0) {
+                (void)copy.bindCore(nullptr, nullptr, userData);
+                closeHookContext(context);
+            }
             return rc;
         }
     }
@@ -418,7 +430,9 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
     return OL_OK;
 }
 
-void UiExtService::Unbind() noexcept {
+void UiExtService::Unbind() noexcept { TearDown(false); }
+
+void UiExtService::TearDown(bool keepHostHooks) noexcept {
     {
         // Closed before the drain: nothing registered from here on can reach this backend.
         std::lock_guard lock(mutex_);
@@ -429,7 +443,7 @@ void UiExtService::Unbind() noexcept {
         // A posted task that is running finishes here; one still queued does nothing.
         std::lock_guard lock(posted_->mutex);
     }
-    WithdrawHooks();
+    WithdrawHooks(keepHostHooks);
     // After the hooks, so a callback running in one keeps the backend to its end. Drain skips this thread's
     // own calls: a teardown from inside one does not wait for itself.
     uint64_t binding = 0;
@@ -450,7 +464,7 @@ void UiExtService::Unbind() noexcept {
     limits_ = CoreLimits {};
 }
 
-void UiExtService::WithdrawHooks() noexcept {
+void UiExtService::WithdrawHooks(bool keepHostHooks) noexcept {
     uintptr_t context = 0;
     ol_ui_ext_backend be {};
     void* userData = nullptr;
@@ -461,7 +475,7 @@ void UiExtService::WithdrawHooks() noexcept {
         userData = userData_;
     }
     if (context == 0) return;
-    if (be.bindCore != nullptr) (void)be.bindCore(nullptr, nullptr, userData);
+    if (be.bindCore != nullptr && !keepHostHooks) (void)be.bindCore(nullptr, nullptr, userData);
     closeHookContext(context);
 }
 

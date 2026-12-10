@@ -2330,6 +2330,40 @@ void test_teardown_drains_direct_calls() {
     CHECK(host.discarded && !service.Bound());
 }
 
+// A replacement whose bindCore refuses leaves the old backend, its hooks and its UI thread as they were.
+void test_rebind_refused_keeps_backend() {
+    g_host = FakeHost {};
+    const ol_ui_ext_backend backend = fullBackend();
+    std::vector<std::function<void()>> tasks;
+    UiExtService service;
+    Objects objects;
+    service.SetObjects(&objects);
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    const ol_ui_ext_core_hooks* hooks = g_host.hooks;
+    void* core = g_host.core;
+    CHECK(hooks != nullptr);
+
+    ol_ui_ext_backend busy = fullBackend();
+    busy.bindCore = [](const ol_ui_ext_core_hooks*, void*, void*) OL_NOEXCEPT -> int32_t { return OL_ERR_BUSY; };
+    bool moved = false;
+    std::thread([&] { CHECK(service.Bind(&busy, nullptr, [&] { moved = true; }) == OL_ERR_BUSY); }).join();
+    CHECK(!moved && service.Bound());
+    CHECK(g_host.hooks == hooks && g_host.core == core);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    // The old thread still builds at once, and the old context still answers.
+    CHECK(service.RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    CHECK(tasks.empty() && g_host.pages.size() == 1);
+    CHECK(hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, core) == OL_OK);
+
+    // The same host rebinding keeps the hooks it was just given.
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    CHECK(g_host.hooks != nullptr && g_host.core != core);
+    CHECK(g_host.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, g_host.core) == OL_OK);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2375,6 +2409,7 @@ const Case kCases[] = {
     {"teardown_v1_table", test_teardown_v1_table},
     {"teardown_ui_thread_gone", test_teardown_ui_thread_gone},
     {"rebind_drops_queued_patch", test_rebind_drops_queued_patch},
+    {"rebind_refused_keeps_backend", test_rebind_refused_keeps_backend},
     {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
