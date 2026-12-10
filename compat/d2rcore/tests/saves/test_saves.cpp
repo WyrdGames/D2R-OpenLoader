@@ -227,10 +227,11 @@ int32_t orig_read_item_header(void*, const uint8_t*, int64_t, int32_t, void*, ui
 }
 
 uintptr_t g_serialize_args[7] = {};
-int32_t orig_serialize_item(void* item, void* buffer, uint32_t capacity, int32_t forSave, int32_t a5, int32_t a6,
+int32_t orig_serialize_item(void* item, void* buffer, int64_t capacity, int32_t forSave, int32_t a5, int32_t a6,
                             void* a7) {
     observe_orig();
-    const uintptr_t args[7] = {reinterpret_cast<uintptr_t>(item), reinterpret_cast<uintptr_t>(buffer), capacity,
+    const uintptr_t args[7] = {reinterpret_cast<uintptr_t>(item), reinterpret_cast<uintptr_t>(buffer),
+                               static_cast<uintptr_t>(capacity),
                                static_cast<uintptr_t>(forSave), static_cast<uintptr_t>(a5),
                                static_cast<uintptr_t>(a6), reinterpret_cast<uintptr_t>(a7)};
     std::copy(std::begin(args), std::end(args), g_serialize_args);
@@ -1592,7 +1593,7 @@ void test_V179_write_item_stat_list() {
     tls().capture = nullptr;
 }
 
-using SerializeFn = int32_t(void*, void*, uint32_t, int32_t, int32_t, int32_t, void*);
+using SerializeFn = int32_t(void*, void*, int64_t, int32_t, int32_t, int32_t, void*);
 
 void body_mark_write_failed() { mark_write_failed(); }
 
@@ -3844,8 +3845,10 @@ void test_V285_stack_arguments() {
     for (int32_t forSave : {0, 1}) {
         std::fill(std::begin(g_serialize_args), std::end(g_serialize_args), uintptr_t{0});
         g_orig_ret = 40;
-        CR_CHECK_EQ(ser(&item, buffer, 0x4000, forSave, 0x51, 0x62, &object), 40);
-        const uintptr_t want[7] = {reinterpret_cast<uintptr_t>(&item), reinterpret_cast<uintptr_t>(buffer), 0x4000,
+        // A capacity above 32 bits shows the whole register is forwarded.
+        CR_CHECK_EQ(ser(&item, buffer, int64_t{0x100004000}, forSave, 0x51, 0x62, &object), 40);
+        const uintptr_t want[7] = {reinterpret_cast<uintptr_t>(&item), reinterpret_cast<uintptr_t>(buffer),
+                                   uintptr_t{0x100004000},
                                    static_cast<uintptr_t>(forSave), 0x51, 0x62,
                                    reinterpret_cast<uintptr_t>(&object)};
         for (size_t i = 0; i < 7; ++i) CR_CHECK_EQ(g_serialize_args[i], want[i]);

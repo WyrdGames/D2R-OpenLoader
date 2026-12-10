@@ -33,7 +33,7 @@ Signatures and layouts below follow the game image wherever it disagrees with th
 
 - **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
 - **1213** takes a fifth argument, the end of the write buffer, and returns a result the game checks: 0 is success, anything else fails the save.
-- **1218** takes seven arguments (item, buffer, capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
+- **1218** takes seven arguments (item, buffer, a 64-bit capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
 - **1141** takes a third argument, a one-byte flag; it goes to the original.
 - **1211**'s fifth argument is an optional pointer to a 32-bit value the decoder fills, not to a unit pointer.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
@@ -405,7 +405,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 
 ### 4.7 `SerializeItem` (1218)
 
-Arguments: item, buffer, capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
+Arguments: item, buffer, 64-bit capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
 
 1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
 2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
@@ -705,7 +705,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1213-1 | original returns 0, 1 or 3 | 1213 with five distinct arguments | the original receives all five; 1213 returns its result |
 | V-1213-2 | `WritePlayerSaveIntro.original` unbound | 1213 | returns 1; the write is failed |
 | V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |
-| V-1218-2 | either | 1218 with seven distinct arguments | the original receives all seven |
+| V-1218-2 | either | 1218 with seven distinct arguments, a capacity above 32 bits | the original receives all seven unchanged |
 | V-1208-1 | wide / retail; file index 300 | 1208 | 16 bits `0x012C` / 12 bits `0x12C` |
 | V-1208-2 | wide / retail; file index −1 | 1208 | 16 bits `0xFFFF` / 12 bits `0xFFF` |
 | V-1208-3 | wide; ids 32767, 32768, 36864, 65534 | 1208 | written; fails; fails; fails (nothing written, stream and write failed) |

@@ -224,9 +224,9 @@ static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
 }
 
 /* 1218: the game passes seven arguments, three of them on the stack; all are forwarded. */
-static int32_t SerializeItem(void* item, void* buffer, uint32_t capacity, int32_t forSave, int32_t a5,
+static int32_t SerializeItem(void* item, void* buffer, int64_t capacity, int32_t forSave, int32_t a5,
                              int32_t a6, void* a7) {
-    auto orig = original<int32_t(void*, void*, uint32_t, int32_t, int32_t, int32_t, void*)>(
+    auto orig = original<int32_t(void*, void*, int64_t, int32_t, int32_t, int32_t, void*)>(
         "game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
     if (settings().writeBlocker) {
