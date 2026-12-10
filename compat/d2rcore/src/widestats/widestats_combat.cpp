@@ -394,7 +394,7 @@ static bool snapshot_read(const Snapshot* in, std::vector<SnapRec>& out) {
             uint32_t l = layer_of(arr.data[i].key);
             void* row = g_ws.fn_ItemStatCostRow(dc, s);
             const char* name = row ? cfld<const char*>(row, g_ws.f_isc_name) : nullptr;
-            int32_t v = arr.data[i].value >> (row ? cfld<int32_t>(row, g_ws.f_isc_valShift) : 0);
+            int32_t v = arr.data[i].value >> (row ? cfld<uint8_t>(row, g_ws.f_isc_valShift) : 0);
             if (l != 0)
                 std::snprintf(line, sizeof(line), "%s (%u) %d",
                               name ? name : "?", l, v);

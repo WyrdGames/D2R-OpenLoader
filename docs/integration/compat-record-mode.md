@@ -24,7 +24,7 @@ reaches a power of two, and once more at exit, so it is up to date even if the p
 
 | Situation | Off (default) | Record mode |
 | --- | --- | --- |
-| A placeholder ordinal is called (no real body yet: the saves group, unimplemented noname ordinals) | does nothing | does nothing, records `placeholder` |
+| A placeholder ordinal is called (no real body yet: unimplemented noname ordinals) | does nothing | does nothing, records `placeholder` |
 | An ordinal looks up a binding that is absent, has another kind, or is a null function | uses its neutral value | same, records `unbound` |
 | `ol_cr_first_unbound_required` finds a required binding unbound | returns its name; the host refuses to attach | records `required` for each and returns null, so the host attaches |
 | A tables, world or other validation check would stop the process (a table check, an Excel load error, an outdoor fatal) | logs, then stops startup (table checks exit with 211, Excel errors with 210) or aborts | logs, records `fatal`, and the export returns its zero value (0, null, false or nothing) |

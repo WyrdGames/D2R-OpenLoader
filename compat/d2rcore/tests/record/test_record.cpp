@@ -70,7 +70,6 @@ using PlaceBorderFn = bool (*)(uint8_t, void *, void *, void *);
 using LoadLevelsFn = void (*)(uint8_t);
 using IsCharmUsableFn = int32_t (*)(void *, void *);
 using DrawLabelFn = void (*)(void *);
-using SavesFn = void (*)(void);
 // Table checks stop startup with this exit code (tables_internal.h).
 constexpr int kTableCheckExitCode = 211;
 const char *const kLevelsUnavailable =
@@ -137,8 +136,6 @@ void test_record_mode(ol::cr::ExportTable &off) {
     draw(nullptr);
     CR_CHECK(find_row(read_rows(path), 112, "placeholder", "") != nullptr);
 
-    on.find_by_ordinal<std::remove_pointer_t<SavesFn>>(1000)();
-
     auto charm = on.find_by_ordinal<std::remove_pointer_t<IsCharmUsableFn>>(1054);
     CR_CHECK_EQ(charm(nullptr, nullptr), 0);
 
@@ -178,10 +175,6 @@ void test_record_mode(ol::cr::ExportTable &off) {
     const Row *label = find_row(rows, 112, "placeholder", "");
     CR_CHECK(label && label->count == 3);
     CR_CHECK(caller_in_test(label));
-
-    const Row *saves = find_row(rows, 1000, "placeholder", "");
-    CR_CHECK(saves && saves->count == 1);
-    CR_CHECK(caller_in_test(saves));
 
     const Row *unbound = find_row(rows, 1054, "unbound", "game.fn.item_is_usable");
     CR_CHECK(unbound && unbound->count == 1);

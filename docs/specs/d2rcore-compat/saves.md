@@ -1,612 +1,713 @@
-# D2RCore compatibility spec — group 05: Save files and item serialization
+# D2RCore compatibility spec — Group 05: Save files and item serialization
 
-Scope: the 40 exports of the "Save files and item serialization" group of the D2RCore 1.3.1-beta interface.
-Implementation target: `compat/d2rcore/saves/` inside `OpenLoaderCompatCore.dll`.
+Exports: 41. Target directory: `compat/d2rcore/src/saves/`.
 
-## 0. How to read this spec
+This file describes the saves group as OpenLoader implements it. Code comments refer to its sections by number (§1 formats, §2 per-thread state, §4.6 item stat lists, §5.3 character stat lists, §6 Chronicle block), so keep the numbering stable.
 
-- **Calling convention.** Every export uses the Microsoft x64 calling convention and is exported by its undecorated name at the listed ordinal. The game image calls every export in this group through its import table, so each export keeps the exact argument list given below.
-- **Original.** Most exports replace a game routine and call it at a defined point. `game.fn.<Export>.original` is the game routine the export replaces. "Call original" means: call it with **all** of the export's own arguments, unchanged and in the same order (including stack arguments), and use its result as stated.
-- **Game-side dependencies** are neutral bindings filled by the host from its manifest through the binding registry: `game.fn.*` (a game function), `game.var.*` (a game global), `game.field.*` (a field of a game object, or a field of a game-defined save record inside a byte buffer) and `game.const.*` (a game-defined constant or data-table row id). This spec never states a position, size or width of a game field or record; it states only D2RLoader's own formats. Section 9 lists every binding.
-- **Opaque types.** `Unit*`, `Game*`, `Client*`, `Inventory*`, `BitBuffer*`, `StatList*`, `SaveInput*`, `ChronicleSets*`, `ChronicleList*` are opaque game pointers.
-- **Bit buffers.** `game.fn.bits.Init(buf, data, byteCount)`, `game.fn.bits.Write(buf, value, bitCount)`, `game.fn.bits.Read(buf, bitCount) → uint32`, `game.fn.bits.BytesUsed(buf)` (whole bytes touched, rounded up). `game.field.bitBuffer.error` is the buffer's sticky error flag; "fail the buffer" means set it to 1.
-- **Exceptions.** No C++ exception escapes an export. An export that catches one behaves as its documented failure path.
-- **Logging.** `Log(level, text)` writes one line to the D2RLoader core log at `INFO`, `WARN` or `ERROR`. Quoted texts are normative and are D2RLoader's own strings. `%s`/`%d`/`%u`/`%08X`/`%.*s` have printf meaning; `<unknown>` replaces a missing name. Log line format for stat-id lists (§7.1): `  player stat ids: <id>[, <id>]...` or `  player stat ids: (none)`, and likewise for item stat ids.
-- **Names in messages.** `CharName(p)` = the NUL-terminated name read from `p`, truncated to at most 64 bytes, or `<unknown>` when the name pointer is null. `ModName` = the active mod's name, or `<none>` when no mod is active.
-- **Threads.** Save, load and item serialization run on the thread that calls the export (the game's save or load thread). All per-thread state in §3 is thread-local.
-- **Data-table row ids.** Game data-table row ids used by this group (stat ids, state ids, page indices and similar small integers) are accessed through `game.const.stat.*`, `game.const.state.*`, `game.const.inventory.*` and related bindings listed in §9.
-- **Identifier validation.** A string is *validated as an identifier* when it is non-empty, at most 256 bytes, starts with an ASCII letter, digit or underscore, and contains only ASCII letters, digits, underscores, hyphens and dots. The full validation rules are owned by the environment owner (§10).
+## 0. Conventions
 
-## 1. Export table
+- **Calling convention.** Every export uses the Microsoft x64 calling convention and is exported under its undecorated name at the listed ordinal. The game calls these exports through its import table, so each one keeps the game routine's exact argument list.
+- **Types.** `Unit*`, `Game*`, `Client*`, `BitStream*`, `StatList*`, `ChronicleSets*` and `ChronicleList*` are opaque game pointers. The group reads game memory only through the binding registry (§9):
+  - `game.fn.<name>`: a game function;
+  - `game.field.<struct>.<name>`: a field offset, read or written through the registry accessor;
+  - `game.const.<name>`: a game constant supplied by the host.
+- **Original.** An export that replaces a game routine reaches it as `game.fn.<Export>.original`. "Call original" means call it with the export's own arguments, in the same order, and use its result as stated. When an original binding is missing, the export returns its failure value.
+- **Bit streams.** `game.fn.bit_reader_read(stream, bits)` returns the next `bits` bits; `game.fn.bit_writer_write(stream, value, bits)` appends them and returns nothing, so a write succeeded only if the stream's error flag is still clear. `game.field.BitStream.error` is the stream's sticky error flag. "Fail the stream" means set that flag to 1. Without a read or write binding, the stream is failed instead.
+- **Byte order.** Every multi-byte integer below is little-endian. Bit streams are packed least-significant bit first.
+- **Exceptions.** No C++ exception leaves an export.
+- **Logging.** `core.log.info`, `core.log.warn` and `core.log.error` take one formatted line. Quoted log texts in this file are the exact strings the implementation writes. A missing character name prints as `<unknown>`; a missing mod name prints as `<none>`.
+- **Threads.** The game saves and loads on its own threads. All the state in §2 is thread-local.
+
+### 0.1 Out of scope (owner decisions)
+
+- **`.d2rl` sidecars are ignored.** OpenLoader never reads, grades, writes, publishes or deletes them, and shows no environment badge. Existing sidecars on disk stay untouched.
+- **SHA capture is out.** No export hashes a save, and nothing is carried from 1058 to 1061 or 1062.
+- **Remote save metadata is out.** A TCP/IP host sends no metadata record to its clients, and a client expects none.
+- **1360 calls the original only.** It deletes the `.d2s` through the game and nothing else.
+- **Shared-stash tab hooks.** The hooks for extra shared-stash tabs (135–143, 1027–1029) and the `add_shared_tabs` setting are specified separately in `docs/specs/d2rcore-compat/stash-tabs.md`.
+- **No extended-to-retail conversion.** OpenLoader never converts an extended save back to retail (§1.6).
+
+### 0.2 Where the game image differs from the released spec
+
+Signatures and layouts below follow the game image wherever it disagrees with the released spec text:
+
+- **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
+- **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
+- **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
+- **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
+- **1061** receives the buffer itself, not a pointer to the buffer pointer.
+- **1062** and **1360**: the game's originals return nothing. The exports return 0 once the original has been called; only a missing original returns the failure value 1. Where the spec says these return "the original's result", OpenLoader reports success unless its own checks fail, and 1062 can no longer see a close failure.
+
+### 0.3 Export index
 
 | Ordinal | Name | Section |
 |-|-|-|
-| 1000 | `IncrementAdvancedStashItemQuantity` | 8.2 |
-| 1043 | `ReadItemsByVersion` | 5.4 |
-| 1044 | `PlaceDecodedSaveItem` | 5.5 |
-| 1058 | `WritePlayerSaveWithEnvironmentCapture` | 7.1 |
-| 1059 | `WriteItemSaveStatId` | 6.5 |
-| 1060 | `WritePlayerSaveStatId` | 6.5 |
-| 1061 | `WriteD2sFileWithEnvironment` | 7.2 |
-| 1062 | `CloseD2sFileWithEnvironment` | 7.3 |
-| 1063 | `ReadOfflineCharacterSummaryWithEnvironment` | 7.4 |
-| 1104 | `WriteSaveBlock` | 6.7 |
-| 1105 | `ReadSaveBlock` | 6.6 |
-| 1125 | `GetSharedStashGoldLimit` | 8.1 |
-| 1141 | `FindFrontendLaunchCachedSaveFile` | 8.4 |
-| 1142 | `SetSavedGameDirectoryName` | 8.3 |
-| 1207 | `ReadItemFormatFlags` | 5.7 |
-| 1209 | `ReadItemFormatIdentity` | 5.8 |
-| 1211 | `DecodeItem` | 5.2 |
-| 1212 | `ReadItemHeader` | 5.3 |
-| 1213 | `WritePlayerSaveIntro` | 4.4 |
-| 1214 | `ReadSharedStashStreams` | 4.5 |
-| 1215 | `ProcessSaveFile` | 4.1 |
-| 1216 | `WriteAdvancedStashProxySaveToBuffer` | 4.6 |
-| 1217 | `WriteExpansionPlayerDataSaveToBuffer` | 4.6 |
-| 1218 | `SerializeItem` | 5.1 |
-| 1219 | `ReadSavePreviewBytes` | 4.3 |
-| 1220 | `WriteStashItemList` | 4.7 |
-| 1221 | `FinishSaveBatch` | 4.8 |
-| 1222 | `WriteItemFormatFlags` | 5.6 |
-| 1224 | `WriteItemFormatStatList` | 6.3 |
-| 1225 | `WriteItemFormatStatEnd` | 6.4 |
-| 1227 | `WritePlayerStats` | 6.1 |
-| 1228 | `ReadPlayerStats` | 6.2 |
-| 1230 | `WritePetFormatStats` | 6.1 |
-| 1231 | `ReadPetStats` | 6.2 |
-| 1235 | `WriteItemFormatMagicAffix` | 5.9 |
-| 1236 | `WriteItemFormatRareName` | 5.10 |
-| 1237 | `ReadItemFormatMagicAffix` | 5.9 |
-| 1238 | `ReadItemFormatRareName` | 5.10 |
-| 1343 | `AppendSaveInputBytes` | 4.2 |
-| 1360 | `DeleteCharacterSaveFile` | 7.5 |
+| 1000 | `IncrementAdvancedStashItemQuantity` | 7.7 |
+| 1043 | `ReadItemsByVersion` | 4.8 |
+| 1044 | `PlaceDecodedSaveItem` | 4.9 |
+| 1058 | `WritePlayerSaveWithEnvironmentCapture` | 5.1 |
+| 1059 | `WriteItemSaveStatId` | 4.6 |
+| 1060 | `WritePlayerSaveStatId` | 5.2 |
+| 1061 | `WriteD2sFileWithEnvironment` | 3.5 |
+| 1062 | `CloseD2sFileWithEnvironment` | 3.5 |
+| 1063 | `ReadOfflineCharacterSummaryWithEnvironment` | 3.4 |
+| 1104 | `WriteSaveBlock` | 6.2 |
+| 1105 | `ReadSaveBlock` | 6.3 |
+| 1125 | `GetSharedStashGoldLimit` | 7.6 |
+| 1141 | `FindFrontendLaunchCachedSaveFile` | 3.7 |
+| 1142 | `SetSavedGameDirectoryName` | 3.8 |
+| 1207 | `ReadItemFormatFlags` | 4.3 |
+| 1208 | `WriteItemFormatSetUniqueId` | 4.4 |
+| 1209 | `ReadItemFormatIdentity` | 4.4 |
+| 1211 | `DecodeItem` | 4.1 |
+| 1212 | `ReadItemHeader` | 4.2 |
+| 1213 | `WritePlayerSaveIntro` | 3.3 |
+| 1214 | `ReadSharedStashStreams` | 7.1 |
+| 1215 | `ProcessSaveFile` | 3.2 |
+| 1216 | `WriteAdvancedStashProxySaveToBuffer` | 7.2 |
+| 1217 | `WriteExpansionPlayerDataSaveToBuffer` | 7.2 |
+| 1218 | `SerializeItem` | 4.7 |
+| 1219 | `ReadSavePreviewBytes` | 3.1 |
+| 1220 | `WriteStashItemList` | 7.3 |
+| 1221 | `FinishSaveBatch` | 7.4 |
+| 1222 | `WriteItemFormatFlags` | 4.3 |
+| 1224 | `WriteItemFormatStatList` | 4.6 |
+| 1225 | `WriteItemFormatStatEnd` | 4.6 |
+| 1227 | `WritePlayerStats` | 5.3 |
+| 1228 | `ReadPlayerStats` | 5.3 |
+| 1230 | `WritePetFormatStats` | 5.3 |
+| 1231 | `ReadPetStats` | 5.3 |
+| 1235 | `WriteItemFormatMagicAffix` | 4.5 |
+| 1236 | `WriteItemFormatRareName` | 4.5 |
+| 1237 | `ReadItemFormatMagicAffix` | 4.5 |
+| 1238 | `ReadItemFormatRareName` | 4.5 |
+| 1343 | `AppendSaveInputBytes` | 7.5 |
+| 1360 | `DeleteCharacterSaveFile` | 3.6 |
 
-40 exports.
+## 1. File formats and limits
 
-## 2. D2RLoader's own data formats
+### 1.1 The save-format setting
 
-All integers below are little-endian.
+`[d2rcore.save_format] mode` in `d2rloader.toml` selects `"retail"` or `"extended"`; when it is absent the mode is retail. The group asks `core.settings.save_format_extended()` once, when it registers, and keeps the answer for the life of the process. A config reload never switches the mode; the settings owner tells the player a restart is needed.
 
-### 2.1 Save format mode (setting)
+**Extended enabled** means the setting answered true **and** the extended-format gate of §1.7 is open. Reading and writing follow it together: accepting extended files, the 1 MiB cap, reading wide items and writing extended saves.
 
-`[d2rcore.save_format] mode = "retail" | "extended"` in the D2RLoader settings (mods may override it). Any other value is a settings error with the expected-values text `"retail" or "extended"`. The value is latched once when the core starts: `ExtendedEnabled` is true for `"extended"`. A later change is not applied and logs `WARN` `Changing d2rcore.save_format.mode requires restarting D2RLoader. The current save format remains active.`
+### 1.2 Versions and size caps
 
-### 2.2 Extended save version and size limits
+Bytes 4–7 of a `.d2s` header hold the save version. Two values matter:
 
-- `ExtendedVersion` = 1,146,224,645 (the bytes `05 00 52 44` read as little-endian u32) is D2RLoader's save-version value for extended saves and extended shared-stash pages. It is written where the game writes its save version (`game.field.d2sHeader.version`, `game.field.d2iPage.version`).
-- `RetailVersion = game.const.save.currentVersion`; `AcceptedRetail(v)` is `game.const.save.oldestVersion ≤ v ≤ game.const.save.currentVersion`.
-- `VersionAccepted(v)` = `AcceptedRetail(v)`, or `v == ExtendedVersion` **and** `ExtendedEnabled`.
-- `SizeLimit(v)` = 1,048,576 bytes when `v == ExtendedVersion`, else `game.const.save.retailMaxBytes`.
-- When an extended file is handed to the game, the game sees `RetailVersion` instead of `ExtendedVersion` ("version mapped to retail").
-
-### 2.3 Extended item record
-
-An item record is in the extended format when its flags value has **bit 19** (`0x00080000`, D2RLoader's extended-item marker) set. The flags value is `game.field.itemRecord.flags` of the record (§5.2).
-
-In an extended record, after the flags field, D2RLoader writes one 8-bit marker byte with value `5`. The widened fields are:
-
-| Field | Retail encoding (game) | Extended encoding (D2RLoader) |
+| Name | Value | On disk |
 |-|-|-|
-| Magic prefix/suffix id | `game.const.itemfmt.affixBits`, max `game.const.itemfmt.affixMax` | 16 bits, max `0x8000` |
-| Rare name id | `game.const.itemfmt.rareNameBits`, max `game.const.itemfmt.rareNameMax` | 17 bits, max `0x10000` |
-| Item identity (§5.8) | call-site width, "none" = `game.const.itemfmt.identityNone` | 16 bits, valid `0..0x7FFF`, "none" = `0xFFFF` |
-| Stat id in a stat list | `game.const.itemfmt.statIdBits`, terminator `game.const.itemfmt.statEnd` | 16 bits, valid `0..0x7FFF`, terminator `0xFFFF` |
-| Stat parameter | ItemStatCost save-param bits | 32 bits whenever the stat has any parameter bits |
+| retail | 105 (`0x69`) | `69 00 00 00` |
+| extended | 1146224645 | `05 00 52 44` |
 
-Retail stat ids must be `< game.const.itemfmt.statEnd`.
+Below, "the extended value" is 1146224645 and "the retail value" is 105.
 
-### 2.4 Character environment sidecar (`<name>.d2rl`)
+**Accepted versions.** A version `v` is accepted when it lies in 71…105 inclusive, or when `v` is the extended value and extended is enabled. Every reader in this group uses this one rule.
 
-Stored next to `<name>.d2s` in the active save folder. Every field is little-endian; strings are a `u32` byte length followed by that many bytes (no terminator), at most 1,024 bytes.
+**Size cap.** Retail saves are capped at `0xFFFF` bytes. The larger cap of `0x100000` bytes (1 MiB) applies only to a file whose version is the extended value while extended is enabled; with extended disabled, every file gets the retail cap.
 
-**Container header (44 bytes)**
+### 1.3 `.d2s` header and checksum
 
-| Bytes | Field | Rule |
+Byte positions are decimal.
+
+| Field | Bytes | Type |
 |-|-|-|
-| 0–3 | magic | ASCII `D2RL` |
-| 4–5 | containerVersion | `2` (version `1` is a legacy layout; readers report it as "unsupported version") |
-| 6–7 | headerSize | `44` |
-| 8–11 | bodyLength | `≤ 2,097,152`; file length must equal `44 + bodyLength` (mismatch → error code `13`) |
-| 12–43 | bodyDigest | SHA-256 of the body bytes |
+| signature, `55 AA 55 AA` | 0–3 | u32 |
+| version (§1.2) | 4–7 | u32 |
+| total file size | 8–11 | u32 |
+| checksum | 12–15 | u32 |
+| character level as shown on the character-select screen | 27 | u8 |
+| character name, NUL-terminated | 299–359 | up to 61 bytes |
 
-**Body: fixed record**
+The fixed header is 403 bytes long.
 
-| Field | Type | Rule |
+**Checksum.** Start from 0. For each byte of the file, in order, rotate the running 32-bit value left by one bit, then add the byte. The four checksum bytes themselves (12–15) count as 0.
+
+**Well-formed header.** A buffer has a well-formed header when all of these hold:
+- it is at least 403 bytes;
+- the signature matches;
+- the version is exactly the retail or the extended value;
+- the size field equals the buffer length;
+- the stored checksum equals the computed one.
+
+### 1.4 Shared-stash page streams
+
+When a client uploads a save, the game holds it as a list of streams. Stream 0 is the character. Streams 1 and up are shared-stash pages. The client's list is read through `game.field.client.save_streams` (array), `game.field.client.save_stream_count`, the per-entry stride `game.const.save_stream_stride`, and the entry fields `game.field.save_stream.data` and `game.field.save_stream.size`. A non-zero count with a null array is a damaged list.
+
+A stash page starts with a 64-byte header:
+
+| Field | Bytes | Type |
 |-|-|-|
-| schema | u32 | `0` = no mod block, `1` = mod block present; `≥ 2` rejected |
-| reserved0 | u32 | must be `0` |
-| d2sChecksum | u32 | checksum field of the completed `.d2s` |
-| d2sSize | u32 | byte length of the completed `.d2s` (non-zero) |
-| d2sSha256 | 32 bytes | SHA-256 of the completed `.d2s` (not all zero) |
-| recordId | 16 bytes | random identifier of this character's sidecar history |
-| createdAt | u64 | Unix seconds when this history started |
-| updatedAt | u64 | Unix seconds of this publish |
-| revision | u64 | starts at 1, +1 per publish; `0xFFFFFFFFFFFFFFFF` is never continued |
-| previousSidecarSha256 | 32 bytes | SHA-256 of the previous sidecar file's bytes; zero for a new history |
-| historyFlags | u32 | `≤ 7`: bit 0 = history restarted while an earlier sidecar existed, bit 1 = time anomaly, bit 2 = unsealed |
-| reserved1 | u32 | must be `0` |
-| observationMask | u64 | `≤ 63`; OR-accumulated |
-| observationCount | u32 | saturating sum |
-| reserved2 | u32 | must be `0` |
-| firstObservedAt | u64 | Unix seconds, minimum non-zero value seen |
-| lastObservedAt | u64 | Unix seconds, maximum value seen |
-| sealMode | u32 | `≤ 1` (unsupported, see below) |
-| reserved3 | u32 | must be `0` |
-| sealBlockA | 64 bytes | unsupported, see below |
-| sealBlockB | 64 bytes | unsupported, see below |
-| gameVersion | string | the game's version text |
-| gameBuild | string | the game's build text |
+| signature, `55 AA 55 AA` | 0–3 | u32 |
+| header format, 2 | 4–7 | u32 |
+| version (§1.2) | 8–11 | u32 |
+| the tab's gold (the game rejects a value above `0x7FFFFFFF` or above its stash-gold cap) | 12–15 | u32 |
+| page length, header included | 16–17 | u16 |
+| tab number (the game writes 0) | 18–19 | u16 |
+| page kind: 0 normal tab, 1 advanced stash, 2 Chronicle | 20 | u8, in a u32 field (20–23) |
+| zero | 24–63 | |
 
-**Body: environment section** (present after the fixed record)
+After the header comes a `JM` item list (or, for kind 2, the Chronicle block of §6). An empty tab page is 68 bytes: the header, then `4A 4D 00 00`.
 
-1. If `schema == 1`, the mod block: `modPresent` u32 (`≤ 1`), `dataBuild` u32, then strings `modId` (validated as an identifier), `modName`, `modAuthor`, `modDescription`, `modVersion`.
-2. Plugin list: `count` u32 (`≤ 256`), then `count` entries of: `entryKind` u32 (`1..2`), `source` u32 (`1..3`), `abiVersion` u32, `pluginFlags` u32 (the SDK `PluginFlags` value), `hasDigest` u32 (`≤ 1`), `reserved` u32 (`0`), `binaryDigest` 32 bytes (SHA-256 of the plugin binary; all zero when `hasDigest == 0`), then strings `id` (validated as an identifier), `name`, `fileName`, `version`.
-3. Stat-encoding list: `count` u32 (`≤ 32,768`), then `count` entries of: `statId` u32, `descA` u8, `section` u8 (`≤ 1`: 0 item stat ids, 1 player stat ids), `descB` u8, `descC` u8, `descD` u32, `descE` u32, `descF` u8, `descG` u8, two reserved bytes (`0`), then string `statName` (the ItemStatCost row name, validated as an identifier). `descA`…`descG` are the stat's save-encoding descriptor values in the order the environment owner (§10) defines them; this group copies them unchanged.
-4. The body must end exactly here. The environment section is validated by the environment-manifest rules of the environment owner (§10); a sidecar failing them is rejected.
+Extra shared tabs add no new format: they are further kind-0 pages, with no marker and no count field. The game writes the pages in the order it loaded the tab bodies, padding with empty tabs, so a page's role comes from its kind byte, never from its position. Each page keeps its own version, and the item widths inside a page follow that version.
 
-The values written for the mod block, plugin list and stat list come from the environment capture (§7.1); their semantics are owned by the environment owner (§10).
+**Page check.** A page stream passes when one of these is true:
+- it is empty (length 0);
+- it is at least 4 bytes and its first dword is not the signature (it is not inspected further);
+- it begins with the signature, is at least 64 bytes, its header format is at most 2, its version is accepted (§1.2), its gold is at most `0x7FFFFFFF`, its u16 length equals the stream length, and its page-kind byte is at most 2.
 
-**Seal (unsupported).** `sealMode`, `sealBlockA` and `sealBlockB` belong to a sealing feature that the open implementation does not support. The open implementation always writes `sealMode = 0`, both seal blocks all zero, and `historyFlags` bit 2 set; it creates no key material. When reading any sidecar it ignores the seal blocks and treats the record as unverified.
+The game's own loader goes further (gold against its stash-gold cap, tab-number limit, item-list length) and fails such a stash with 27.
 
-**Reader errors** (codes used in the status cache, §7.4): `1` no data, `2` reserved, `3` length over a limit, `4` reserved, `5` bad magic, `6` unsupported container version, `7` truncated header or wrong headerSize, `8` bodyLength over the limit, `9` bodyDigest mismatch, `10` `schema ≥ 2`, `historyFlags > 7`, `observationMask > 63`, `modPresent > 1`, `hasDigest > 1`, a stat `section > 1` or a plugin `entryKind`/`source` out of range, `11` truncated field, a non-zero reserved field, `sealMode > 1`, a non-zero digest with `hasDigest == 0`, a string over 1,024 bytes or failing identifier validation, or bytes left after the environment section, `12` internal failure, `13` file length does not equal `44 + bodyLength`.
+Everything else fails, including a non-empty stream shorter than 4 bytes and a stream with a null data pointer and a non-zero length.
 
-**Publishing.** The sidecar is always replaced atomically: write the complete bytes to `<path>.tmp` (create-always, no sharing except read), flush, close, then rename over `<path>` with replace-existing semantics. On any failure delete `<path>.tmp` and leave `<path>` untouched.
+### 1.5 Item records and wide fields
 
-## 3. Per-thread state
+An item record's flags dword carries a format marker in bit 19 (`0x00080000`). When the bit is set, one extra byte follows the dword and must be 5. Retail items leave the bit clear and have no extra byte. One `.d2s` may mix both kinds.
 
-| State | Shape | Meaning |
+Field widths:
+
+| Field | Retail | Wide |
 |-|-|-|
-| `WriteCtx` | stack of `{extended: bool, overflow: bool, inherit: bool}` | current item/stat **write** context |
-| `ReadCtx` | stack of `{extended: bool, failed: bool, inherit: bool}` | current item/stat **read** context |
-| `ReadFailed` | bool | the item currently being read failed an extended check |
-| `ReadExtended` | bool | the item currently being read uses extended fields |
-| `CurrentItem` | `Unit*` | the item currently being written or read |
-| `StatCapture` | pointer to two 32,768-bit sets (item ids, player ids) or null | stat ids encoded during the current character save |
-| `PageLoadGuard` | record or null | the page-6 item load guard (§5.4) |
-| `BatchFailed` | bool | a step of the current save batch failed |
-| `PendingCapture` | record | the environment capture waiting for its D2S file write (§7) |
+| Stat id and list terminator (items and `gf`) | 9 bits, end `0x1FF` | 16 bits, end `0xFFFF` |
+| Item stat parameter | `Save Param Bits` | 32 bits when `Save Param Bits` ≠ 0 |
+| `gf` stat parameter | `CSvParam` bits | 32 bits when `CSvParam` ≠ 0 |
+| Magic prefix, suffix, automatic affix | game width, max `0x7FF` | 16 bits, max `0x8000` |
+| Rare name | game width, max `0xFF` | 17 bits, max `0x10000` |
+| Set or unique id | 12 bits, "none" = `0xFFF`, max `0xFFE` | 16 bits, "none" = `0xFFFF`, max `0x7FFF` (`0x8000…0xFFFE` invalid) |
 
-**Push/pop rule.** "Push a context `{…}`" saves the current pointer, installs the new one, and on every exit path restores the saved pointer. When the pushed context has `inherit = true` and a saved (outer) context exists, the outer context's `overflow`/`failed` is OR-ed with the inner one's on exit. "Mark write overflow" sets the current `WriteCtx.overflow` when a context exists. "Mark read failure" sets `ReadFailed` and the current `ReadCtx.failed` when a context exists.
+Wide items need a version of at least `0x61`.
 
-**Default modes.** On write, `WriteExtended()` = current `WriteCtx.extended`, or **true** when no context exists. On read, `ReadCtxExtended()` = current `ReadCtx.extended`, or **false** when no context exists.
+**Extended layout.** The extended format is the game's own v105 `.d2s` and stash-page layout; the game writes every byte. The only differences are the version dwords, the item format marker, and the field widths routed through this group's exports. Everything else keeps its retail layout: the rest of the header, quests (`Woo!`), waypoints (`WS`), the NPC block, the `if` skill list, and the `JM`, corpse, mercenary (`jf`) and golem (`kf`) containers. In an extended save every item written is wide, and socketed children are each their own wide item.
 
-## 4. Save files, shared stash and save batches
+A wide item, in the game's field order, differs from retail only in the bold rows:
 
-### 4.1 `ProcessSaveFile` (1215)
+| Field | Wide form | Export |
+|-|-|-|
+| **flags** | 32 bits, bit 19 set | 1222 |
+| **format byte** | 8 bits, value 5, right after the flags | 1222 |
+| version, location, position, page, ear or Huffman code, compact fields, sockets, seed, item level, quality, picture | retail | game |
+| **automatic affix** | presence bit, then a 16-bit id (≤ `0x8000`) | 1235 |
+| **magic prefix and suffix** | 16 bits each (≤ `0x8000`; a runeword item stores an over-range value as 0) | 1235 |
+| **set or unique id** | 16 bits, "none" = `0xFFFF` | 1208 (write), 1209 (read) |
+| **rare or crafted names** | two names of 17 bits each (≤ `0x10000`) | 1236 |
+| **rare or crafted affix slots** | six slots, each a presence bit then a 16-bit id | 1235 |
+| normal-quality charm selector | presence bit, then a 16-bit id | 1235 |
+| runeword id and its extra bits | 12 + 4 bits, as retail | game |
+| personalized name, tome spell, realm id, defense, durability, quantity, socket count, set mask, trailing data | retail | game |
+| **stat lists** | 16-bit ids, 32-bit parameters when `Save Param Bits` ≠ 0, end `0xFFFF` | 1224, 1225 |
 
-`int ProcessSaveFile(Game* game, Client* client, const uint8_t* data, uint32_t size, Unit** outPlayer, void* a6, uint32_t a7, uint32_t a8, int32_t version)`
+Each item and each `gf` list ends on a byte boundary, padded with zero bits. The 17-bit rare-name width and the charm selector's width have not yet been checked against a decoded rare or crafted item from a D2RLoader save.
 
-1. If `size < game.const.save.headerBytes` (signed), `data == null` or `outPlayer == null`: go to *reject-format*.
-2. If `game.field.d2sHeader.magic` of `data` is not `game.const.save.magic`, or `!VersionAccepted(version from game.field.d2sHeader.version)`, or `size > SizeLimit(header version)`, or header version `!= version`: go to *reject-format*.
-3. If `client != null` and its save input holds pages (`game.field.saveInput.pageCount > 0`): if the page array is null go to *reject-stash*; run `ValidStashPages(client)` (below); on failure go to *reject-stash*.
-4. Push `ReadCtx {extended: version == ExtendedVersion, failed: false, inherit: true}`. Call original with `version` mapped to retail. Pop.
-5. If the original returned `0` and the context is `failed`: if `*outPlayer != null`, remove it from its room (`game.fn.unit.GetRoom`, `game.fn.room.RemoveUnit(room, game.field.unit.type, game.field.unit.id)`), free it (`game.fn.unit.Free(game, unit)`), set `*outPlayer = null`; reset the client's save input (`game.fn.saveInput.Reset(client, 0)`); log `ERROR` `Character save rejected: an extended item record is damaged or unsupported.`; return `game.const.loadResult.badFile`.
-6. Otherwise return the original's result.
+### 1.6 Converting between formats
 
-*reject-format*: `*outPlayer = null` (when non-null), log `ERROR` `Character save rejected: its save format is unsupported or disabled for this mod.`, return `game.const.loadResult.badFile`. *reject-stash*: same with `Shared stash rejected: a page is damaged or its save format is unsupported or disabled for this mod.`
+There is no converter. A retail save loaded while extended is enabled is written fully extended on its next save: header version, `gf` list, every item, every stash page, with the 1 MiB cap. A stash converts page by page, so a stash with both page versions is normal and loads with extended enabled. An extended save is never converted back to retail: with extended disabled it is refused (1215 returns 9; a mixed stash fails the page check of §1.4).
 
-**`ValidStashPages(client)`**: for every page index `i ≥ 1` where `game.field.saveInputPage.size` is non-zero: require size `≥ game.const.save.magicBytes` and `game.field.saveInputPage.data` non-null; when the page starts with `game.const.save.magic`, also require size `≥ game.const.d2i.pageHeaderBytes`, `VersionAccepted(game.field.d2iPage.version)`, `game.field.d2iPage.size == n`, and `game.field.d2iPage.kind ≤ game.const.d2i.kindMax`.
+### 1.7 The extended-format gate and the write bindings
 
-### 4.2 `AppendSaveInputBytes` (1343)
+**The gate.** The extended format stays off until 1208 and 1210 have been verified against the game. The gate is a flag in the code: no setting and no binding opens it, and only the tests set it. While it is closed, extended is disabled even when the setting asks for it:
+- an extended file is refused when it is loaded (1219, 1215, 1043, the page check of §1.4) and is never rewritten;
+- retail characters load and save as retail, and packet items are still wide (§4.7).
 
-`uint64_t AppendSaveInputBytes(uint32_t clientId, const void* bytes, int64_t count, bool startNewPage)`
+When the setting asks for extended and the gate is closed, registration logs one ERROR: `"Extended save support is disabled until it is verified against the game. Extended saves are refused and left unchanged; retail characters load and save as retail."`
 
-Receives a chunk of a joining client's uploaded save files.
+**Write bindings.** Saving needs every binding the item and stat writers read (1208, 1222, 1224, 1225, 1235, 1236, 1059, 1060, 1227 and 1230), in either format. The group checks this list once, at registration, in this order:
 
-1. Return 0 if `count < 0`, or `bytes == null` with `count != 0`.
-2. `input = game.fn.saveInput.ForClient(clientId)`; return 0 if null.
-3. Target page: if the input has no pages (`game.field.saveInput.pageCount == 0`), return 0 unless `startNewPage`, and the target is page index 0 (new). If it has pages and `game.field.saveInput.pages` is null return 0; when `startNewPage` the target is a new page at index `pageCount`; otherwise it is the last page (index `pageCount − 1`) with its existing bytes (`game.field.saveInputPage.data`, `game.field.saveInputPage.size`).
-4. `total` = existing size of the target page + `count` (unsigned overflow, or existing bytes with a null data pointer: return 0).
-5. If `total < game.const.save.retailMaxBytes + 1`: call original and return its result.
-6. Otherwise peek the leading bytes (at least `game.const.save.headerBytes`) of (existing ‖ new) data:
-   - target index 0: call original only if `total ≤ 1,048,576`, `ExtendedEnabled`, the leading magic (`game.field.d2sHeader.magic`) equals `game.const.save.magic` and the leading version (`game.field.d2sHeader.version`) equals `ExtendedVersion`; else return 0.
-   - target index ≥ 1: call original only if the leading magic is **not** `game.const.save.magic`; else return 0.
+1. `game.fn.bit_writer_write`, `game.field.BitStream.error` (every bit-stream write);
+2. `game.field.unit.kind`, `game.field.unit.data`, `game.const.unit_type_item`, `game.field.item_data.file_index` (1208 finds the item's id);
+3. `game.field.item_data.flags`, `game.const.item_flag_runeword` (the runeword rule of 1235);
+4. `game.field.Unit.statList`, `game.field.Unit.dataCtx` (the stat lists of 1224, 1227 and 1230);
+5. `game.fn.ItemStatCostRow`, the ItemStatCost columns `saveBits`, `saveAdd`, `saveParamBits`, `valShift`, `csvBits`, `csvParam` and `flags` (as `game.field.ItemStatCost.<column>`), and the flag mask `game.const.isc_flag_csv_signed` (§0.2);
+6. `game.fn.save_batch_abort` (1221 cancels a failed batch);
+7. export 1272 (§10).
 
-### 4.3 `ReadSavePreviewBytes` (1219)
+When any of them is missing, registration logs one ERROR naming the first: `"Saving is disabled: %s is not bound. Existing save files will be left unchanged."` Every write is then refused and no file is replaced: 1058 returns 1 (§5.1), 1216 and 1217 return 0 (§7.2), 1218 returns 0 (§4.7), 1208 and 1220 write nothing, and 1221 cancels the batch (§7.4). An extended save is never rewritten as retail. Reading is unaffected.
 
-`uint32_t ReadSavePreviewBytes(void* a1, const uint8_t* data, void* a3, int64_t readOffset)`
+**Cancelling.** Saving is refused up front without `game.fn.save_batch_abort`, because a failed batch could not be cancelled; 1221 then calls neither commit nor abort and logs ERROR `"Save batch could not be cancelled: game.fn.save_batch_abort is not bound. See the earlier save errors."`
 
-`n = original(a1, data, a3, readOffset)`. If `n ≥ game.const.save.headerBytes` and `readOffset == 0`: result is `0` unless the magic (`game.field.d2sHeader.magic`) of `data` equals `game.const.save.magic`, `VersionAccepted` of its version (`game.field.d2sHeader.version`) and `n ≤ SizeLimit(that version)`; in that case the result is `n` and, when a `ReadCtx` exists, its `extended = (version == ExtendedVersion)`. Otherwise return `n` unchanged.
+**Batch-failed.** A failed write is remembered per thread in two latches, because a stash section can be written before the character (1058) in the same batch. 1058 clears only the character latch when it starts; the stash latch is cleared only by 1221, after it has read it. A stash failure that never reaches 1221 therefore cancels the next batch once.
 
-### 4.4 `WritePlayerSaveIntro` (1213)
+### 1.8 Result codes
 
-`int WritePlayerSaveIntro(void* a1, Unit* player, void* a3, uint8_t** cursor)`
+| Code | Meaning | Returned by |
+|-|-|-|
+| 9 | character save rejected | 1215 |
+| 12 | item placement rejected | 1044 |
+| 18 | character stat list rejected | 1228, 1231 |
+| 27 | shared stash rejected | 1214 |
 
-The fourth argument `cursor` points at the output cursor whose value is the start of the save buffer. Read the buffer start first, then call original. If original returns `0`, write `game.field.d2sHeader.version` = `ExtendedVersion` when `WriteExtended()`, else `RetailVersion`. Return the original's result.
+## 2. Per-thread save state
 
-### 4.5 `ReadSharedStashStreams` (1214)
+Each thread keeps:
 
-`int ReadSharedStashStreams(void* a1, Client* client)`
+- **Write context** (current pointer, may be null). Flags: *wide* and *failed*. With no write context open, the item and stat writers are wide.
+- **Read context** (current pointer, may be null). Flags: *wide* and *failed*, plus the header version 1219 accepted. With no read context open, readers behave as retail.
+- **Item-read state**: *wide*, *failed*, and the flags dword last returned by 1207. 1211 and 1212 set it for one item and restore the previous value afterwards. The wide-stats export 1320 reads the same state when the game calls it from inside a decode.
+- **Item being written**: the item 1218 is serializing, so 1235 can check its runeword flag.
+- **Batch-failed**: two latches (§1.7). The character latch is set when 1058 fails and cleared at the start of the next 1058. The stash latch is set when 1216, 1217 or 1104 fails. 1221 aborts if either is set, then clears both.
+- **Stat-id capture**: two sets of stat ids (item and player), each covering ids 0…32767. 1058 installs a fresh pair for one save. 1059, 1060, 1224 and the `gf` writer add to them. Ids of 32768 and above are never recorded.
+- **Custom-page load scope**: the token from the inventory service for page-6 items, and whether a scope is open (§4.8).
 
-Return `game.const.loadResult.stashFailed` when `client == null`, when pages exist with a null page array, or when `ValidStashPages(client)` fails. Otherwise push `ReadCtx {extended: false, failed: false, inherit: true}`, call original, pop; return `game.const.loadResult.stashFailed` if the context is `failed`, else the original's result.
+**Scoping.** A context is opened for the length of one export call. On exit the previous context comes back, and when the call opened a nested context that failed, the failure is copied into the outer context (unless the section says otherwise). "Mark write failed" and "mark read failed" set *failed* on the current context and do nothing when none is open. "Mark item failed" sets the item-read *failed* flag and marks the read context failed.
 
-### 4.6 `WriteAdvancedStashProxySaveToBuffer` (1216), `WriteExpansionPlayerDataSaveToBuffer` (1217)
+## 3. Character files
 
-`int Write…(void* a1, void* owner, void* pageHeader)`
+### 3.1 `ReadSavePreviewBytes` (1219)
 
-1. `ext = ExtendedEnabled`. Push `WriteCtx {extended: ext, overflow: false, inherit: true}`.
-2. `r = original(a1, owner)`.
-3. If `r < 1` or the context overflowed: log `ERROR` `Shared stash save failed: section=%s character="%.*s" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod.` with section `advanced stash` (1216) or `expansion player data` (1217), `CharName(game.field.saveOwner.name)`, format `extended`/`retail` from `ext`, `r`, and `yes`/`no` for overflow; set `BatchFailed`; result `0`.
-4. Else write `game.field.d2iPage.version` of `pageHeader` = `ExtendedVersion` if `ext` else `RetailVersion`; result `r`.
-5. Pop and return the result.
+Call original. Its result is a byte count. When the count is at least 8, the "not a character file" flag (argument 4) is 0, and the buffer starts at a `.d2s` header, check the header:
+- the signature must match;
+- the version must be accepted;
+- the count must not exceed the size cap.
 
-### 4.7 `WriteStashItemList` (1220)
+Any failed check turns the result into 0 and logs ERROR `"Save rejected: its save format is unsupported or disabled for this mod. File \"%s\" was left unchanged."`. The file name is the header's character name plus `.d2s`, or `<unknown>`. When all pass, record in the current read context whether the version is the extended value (*wide*) and the version itself, and return the count. Counts below 8 and flagged reads pass through unchanged.
 
-`int WriteStashItemList(BitBuffer* buf, Unit* owner, int32_t version)` — `r = original(buf, owner, version)`; if `r < 0`: mark write overflow and return 0; else return `r`.
+### 3.2 `ProcessSaveFile` (1215)
 
-### 4.8 `FinishSaveBatch` (1221)
+Arguments: game, client (may be null), buffer, byte count, out player unit, three pass-through arguments, expected version.
 
-`void FinishSaveBatch(void)` — if `BatchFailed`: call `game.fn.saveBatch.Abort()` and log `ERROR` `Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step.`; else call `game.fn.saveBatch.Commit()`. `BatchFailed` is cleared only by §7.1.
+1. A count below 8, a null buffer or a null out pointer: return 9 without logging.
+2. The signature, version, size cap and "version equals the expected version" checks must all pass. On a failure, clear the out pointer, log ERROR `"Character save rejected: its save format is unsupported or disabled for this mod. File \"%s\" was left unchanged."` and return 9.
+3. The stream bindings of §1.4, `game.fn.unit_room`, `game.fn.end_death_room_cleanup`, `game.fn.end_death_unit_cleanup`, `game.fn.client_reset_save_streams`, `game.field.unit.kind` and `game.field.unit.id` must all be bound, with or without a client. Otherwise clear the out pointer, log ERROR `"Character save rejected: %s is not bound, so the load cannot be checked. File \"%s\" was left unchanged."` and return 9 without calling original.
+4. When a client is given, check its stash page streams 1…n (§1.4). A damaged list or a failing page: clear the out pointer, log ERROR `"Shared stash rejected: a page is damaged or its save format is unsupported or disabled for this mod. The stash of \"%s\" was left unchanged."` and return 9.
+5. Open a read context whose *wide* is "the version is the extended value". Call original. For an extended file, pass `0x69` in place of the version argument, so the game reads it as a retail file and the wide fields come through this group's item and stat readers.
+6. When original returned 0 but the read context failed:
+   - take the file name from the data first: the data can be a client upload stream that the cleanup releases;
+   - remove the new player unit from its room (`game.fn.unit_room`, then `game.fn.end_death_room_cleanup`) and free it (`game.fn.end_death_unit_cleanup`);
+   - clear the out pointer;
+   - reset the client's upload streams with `game.fn.client_reset_save_streams(client, null)`;
+   - log ERROR `"Character save rejected: an extended item record is damaged or unsupported. File \"%s\" was left unchanged."`;
+   - return 9.
+7. Otherwise return original's result.
 
-## 5. Item serialization
+### 3.3 `WritePlayerSaveIntro` (1213)
 
-### 5.1 `SerializeItem` (1218)
+Call original. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. A missing original marks the write failed. The export returns nothing.
 
-`int SerializeItem(Unit* item, BitBuffer* buf, void* a3, int inherit)`
+### 3.4 `ReadOfflineCharacterSummaryWithEnvironment` (1063)
 
-1. `mode = (inherit != 0 and a WriteCtx exists) ? outer.extended : true`.
-2. Push `WriteCtx {extended: mode, overflow: false, inherit: inherit != 0}`; set `CurrentItem = item` (restore the previous value on exit).
-3. `r = original(item, buf, a3, inherit)`. If `r < 1`, mark write overflow.
-4. Pop. Return `0` if the context overflowed, else `r`.
+1. Open a read context (*wide* false) and call original with all five arguments.
+2. When original succeeded, the version 1219 accepted during this call is `0x69` or the extended value, a summary record was given, and its level (`game.field.char_summary.level`) is 0, set it to 255. A level of 256 or more wraps to 0 in the header byte; 1058 avoids that on write. Older versions keep their 0, as does a call that never reached 1219.
+3. Close the context. Return 1 when original succeeded and the context did not fail, else 0.
 
-### 5.2 `DecodeItem` (1211)
+No sidecar is looked at (§0.1), and the save is not read a second time.
 
-`uint32_t DecodeItem(Unit* owner, const uint8_t* data, int64_t size, int fromSave, uint32_t* outA, uint32_t version, int* outError)`
+### 3.5 `WriteD2sFileWithEnvironment` (1061), `CloseD2sFileWithEnvironment` (1062)
 
-1. `legacy = (version < game.const.save.legacyItemHeaderBelowVersion)`. `hdr = (legacy and fromSave) ? game.const.itemfmt.legacyHeaderBytes : 0`.
-2. Fail (step 6) unless `size ≥ 0`, `data != null`, and `size` is sufficient to read `game.field.itemRecord.flags` at offset `hdr`.
-3. `flags` = `game.field.itemRecord.flags` from the record at `data + hdr`. `ext = (flags bit 19 set)`.
-   - `ext` and not `legacy`: require the record has at least one byte following the flags field and that byte is `5`; else fail.
-   - `ext` and `legacy`: fail.
-4. Save `ReadExtended`, `ReadFailed`, `CurrentItem`. Set `ReadExtended = ext`, `ReadFailed = false`, `CurrentItem = owner`. `r = original(owner, data, size, fromSave, outA, version, outError)`.
-5. If not `ext`: if `ReadFailed`, `r = 0` and `*outError = 1` (when non-null). If `ext`: if `r < 1`, or `outError != null && *outError != 0`, mark read failure, `r = 0`, set `*outError = 1` (when non-null); else if `ReadFailed`, `r = 0` (and `*outError = 1` when non-null). Restore the saved values; return `r`.
-6. **Fail**: set `ReadFailed = true`; set `*outError = 1` and `*outA = 0` (each when non-null); when `fromSave` and a `ReadCtx` exists set its `failed`; return 0.
+1061 calls original and returns its result unchanged. 1062 calls original, which returns nothing, and returns 0 (§0.2).
 
-### 5.3 `ReadItemHeader` (1212)
+Both log failures with one line: ERROR `"Character save %s failed: Windows-error=%lu reason=\"%s\" requested-bytes=%u written-bytes=%u character=\"%s\" mod=\"%s\" path=\"%s\". Check free disk space and write access to the save folder."` The operation is `write` or `close`. The path comes from `core.fs.handle_path` on the handle, or reads `<unavailable>`. The character name comes from the buffer header (§1.3).
 
-`int ReadItemHeader(Unit* owner, const uint8_t* data, int64_t size, int fromSave, void* a5, uint32_t version)` — same steps 1–3 and 6 as §5.2 (without the output pointers; failure returns 0). On success: save and set `ReadExtended`/`ReadFailed`, `r = original(owner, data, size, fromSave, a5, version)`; if `ext` and `r == 0` set the `ReadCtx.failed`; else if `ReadFailed` set `r = 0`; restore both and return `r`.
+- **1061** (file-handle holder, buffer, requested bytes, out written bytes). A null buffer gives an empty character name. It remembers this call's handle, character name and byte counts for 1062 on the same thread. It logs when original returns non-zero (reason `"Windows error <n>."`), when the written count is short (reason `"The write reported fewer bytes than requested."`), or when there is no written-count pointer (reason `"Windows did not report an error code."`).
+- **1062** (file handle). It forgets the fields 1061 remembered for the same handle. Without an original binding it logs the close failure with those fields (empty when the handles differ).
 
-### 5.4 `ReadItemsByVersion` (1043)
+Without an original binding, both return 1 and log the failure. Nothing is staged or published.
 
-`int ReadItemsByVersion(Game* game, Unit* player, void* a3, int32_t version, uint32_t a5, uint32_t a6, uint32_t* outCount)`
+### 3.6 `DeleteCharacterSaveFile` (1360)
 
-1. If `!VersionAccepted(version)`: set `*outCount = 0` (when non-null) and return 1.
-2. Push `ReadCtx {extended: version == ExtendedVersion, failed: false, inherit: true}`; if an outer context exists and `version == RetailVersion`, the new context takes the outer's `extended`.
-3. Open a `PageLoadGuard` for `(game, player)`: it snapshots the custom player page provider of the Inventory service when that provider is Active and Configured (its identity, width `w` and height `h`), takes a provider use for the guard's lifetime, and starts with `placedCount = 0`, `placedAny = false`, `poisoned = false`.
-4. `r = original(game, player, a3, version, a5, a6, outCount)` with `version` mapped to retail. If the context is `failed`, `r = 1`.
-5. Close the guard: if the guard took a provider use and the provider changed since the snapshot, log `ERROR` `Custom player inventory provider stopped while page-6 items were loading.` (once per guard) and poison it. If `r == 0`: if poisoned, log `ERROR` `Character item-list load failed because its custom player inventory could not be restored safely.` and `r = game.const.loadResult.itemsFailed`; else if `placedAny`, call `game.fn.inventory.RefreshPlayer(game, player, 0)`.
-6. Release the provider use, pop the context, return `r`. Return 0 is success.
+Call original with the path and return 0; the game's delete returns nothing (§0.2). Without an original binding, return 1. No other file is touched.
 
-### 5.5 `PlaceDecodedSaveItem` (1044)
+### 3.7 `FindFrontendLaunchCachedSaveFile` (1141)
 
-`int PlaceDecodedSaveItem(Game* game, Unit* player, Unit** item, Unit** parentSlot)`
+Arguments: the front-end save cache, the requested save name.
 
-`d = PlaceCustomPageItem(game, player, item, parentSlot)`: `0` → return original; `1` → return 0; `2` → return `game.const.loadResult.itemsFailed`.
+1. A null cache, a null name or an empty name: return null.
+2. Call original. A non-null answer is returned as is.
+3. Otherwise take the character name from the request: drop any directory part and a trailing `.d2s` (case-insensitive). Walk the cache entries (`game.field.save_cache.entries`, `game.field.save_cache.count`) and reduce the path (`game.field.save_cache_entry.path`) of each `.d2s` entry the same way. Return the entry whose character name equals the requested one, ignoring ASCII case, only when exactly one does. No match, or two or more: return null.
 
-`PlaceCustomPageItem` returns `0` (not a custom-page item) unless **all** hold: `*item` is a `game.const.unitType.item` unit with item data; `player` is null or is a `game.const.unitType.player` without state `game.const.state.advancedStash` (`game.fn.unit.HasState(player, game.const.state.advancedStash) == 0`); `parentSlot` is null or `*parentSlot == null`; the item's `game.field.item.ownerUnitId` is 0 and its stored page (`game.field.itemData.page`) is `game.const.inventory.customPage`.
+There is no single-entry fallback. A cache holding one save never answers for a different character, because that could overwrite the other character's cached copy.
 
-Otherwise (custom-page item), every rejection below logs its `ERROR` message only while the guard is not yet poisoned, then poisons the guard and returns `2`:
+### 3.8 `SetSavedGameDirectoryName` (1142)
 
-| Check, in order | Message |
+When `core.settings.china_region()` is true, replace the name with `"Diablo II Resurrected (CN)"`. Then call original with the (possibly replaced) name.
+
+## 4. Items
+
+### 4.1 `DecodeItem` (1211)
+
+Arguments: context, item bytes, byte length, from-save flag, out unit, version, out error flag (may be null).
+
+**Format probe.** The flags dword is at byte 0, or at byte 2 when the from-save flag is set and the version is below `0x61` (old records carry a two-byte prefix). Then:
+- bit 19 clear: a retail item;
+- bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear or the read context is wide.
+
+A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the out unit becomes null, and the result is 0.
+
+Otherwise, save the item-read state, set it to (*wide* = the probe's answer, *failed* = false), and call original. For a wide item, a result of 0 or less, or an error flag set by the game, marks the read context failed. When the item-read *failed* flag is set afterwards, the result becomes 0 and the error flag becomes 1. Restore the item-read state and return the result.
+
+### 4.2 `ReadItemHeader` (1212)
+
+The same probe and item-read handling as 1211, around the game's header reader (six arguments). A refused probe marks the item failed and returns 0. A wide item whose header read returns 0 or less, or any item-read failure, marks the read context failed and returns 0.
+
+### 4.3 Item flags: `ReadItemFormatFlags` (1207), `WriteItemFormatFlags` (1222)
+
+- **1207** (reader, width). Read the flags. When bit 19 is set, read 8 more bits; a value other than 5, or a failed stream, marks the item failed. Return the flags with bit 19 cleared and remember them in the item-read state. The game never sees the marker.
+- **1222** (writer, flags, width). Write the flags with bit 19 set when the write is wide and cleared otherwise. When wide, follow with the 8-bit value 5. Return the first write's result.
+
+### 4.4 Set or unique id: `WriteItemFormatSetUniqueId` (1208), `ReadItemFormatIdentity` (1209)
+
+**1208** replaces the game's own set/unique id write inside its item serializer; the game uses the same call for set and unique items. Arguments: the item first; the serializer's bit writer arrives in the sixth argument position (the game passes it on its stack), and arguments 2 to 5 carry nothing. It returns nothing.
+- **The id** is the item's file index (`game.field.item_data.file_index`, signed). A negative index means "none".
+- **Width.** 16 bits when the write is wide, 12 bits otherwise. Wide follows the current write context; with none open, the write is wide. While saving is disabled (§1.7) it writes nothing and fails the write.
+- **"None"** is written as all ones for the width: `0xFFFF` wide, `0xFFF` retail.
+- **Largest id.** `0x7FFF` wide, `0xFFE` retail. A larger id fails the stream, marks the write failed and writes nothing for the field. A null or non-item unit fails the same way.
+- **No room.** The game's bit writer returns nothing. When it leaves the stream failed (an id or "none" that does not fit), the write is marked failed. The same holds for every field 1059, 1060, 1222, 1224, 1225, 1235 and 1236 write.
+
+What a refused id means for the player: through 1218 the item's result becomes 0 (§4.7). In a save, that fails the character or stash-page save and sets batch-failed, and 1221 cancels the batch, so no file is replaced and the previous save stays on disk. The item is never dropped, clamped or rewritten as "none"; the save keeps failing while the item exists. Outside a save (for-save flag clear) the failure stays inside that one serialization.
+
+**1209** reads the set or unique id: 16 bits when the item is wide, otherwise the game's width. A value of all ones for that width means "none" and is returned as `0xFFFFFFFF`. For a wide item, a value in `0x8000…0xFFFE` or a failed stream marks the item failed; the value is still returned.
+
+Writer and reader therefore agree on the same wide range: 0…`0x7FFF`, plus "none".
+
+### 4.5 Affixes and rare names: 1235, 1236, 1237, 1238
+
+- **`ReadItemFormatMagicAffix` (1237).** Read 16 bits when the item is wide, else the game's width. A value up to `0x8000` from a clean stream is returned. A wide item whose remembered flags (§4.3) carry the runeword bit (`game.const.item_flag_runeword`) may hold a larger value; it is returned as 0. Anything else fails the stream, marks the item failed, and returns 0.
+- **`ReadItemFormatRareName` (1238).** Read 17 bits when the item is wide, else the game's width. A value above `0x10000` or a failed stream fails the stream, marks the item failed and returns 0.
+- **`WriteItemFormatMagicAffix` (1235).** A width of 1 is the "has automatic affix" bit; the value must be 0 or 1. For other widths:
+  - wide: values up to `0x8000` are written in 16 bits; a larger value on a runeword item (the item 1218 is serializing, `game.field.item_data.flags`) is written as 0 in 16 bits;
+  - retail: values up to `0x7FF` are written at the game's width.
+
+  Any other value fails the stream, marks the write failed and returns 0.
+- **`WriteItemFormatRareName` (1236).** Wide: up to `0x10000` in 17 bits. Retail: up to `0xFF` at the game's width. Over the limit: fail the stream, mark the write failed, return 0.
+
+### 4.6 Item stat lists: `WriteItemFormatStatList` (1224), `WriteItemFormatStatEnd` (1225), `WriteItemSaveStatId` (1059)
+
+**1224** (item, writer, stat list). A null item fails at once. Otherwise take the list's base stats (through export 1272, §10) and write them in order, wide or retail by the write context. Per stat, the ItemStatCost row comes from `game.fn.ItemStatCostRow` with the item's data context (`game.field.Unit.dataCtx`):
+
+1. Skip stats whose `Save Bits` is 0.
+2. Shift the value right by `ValShift`. Skip the stat when the result is 0.
+3. Skip a stat already written as part of a group (below) with the same value.
+4. Write the id (9 or 16 bits) and record it in the item stat-id set.
+5. Stat 326 stops here: it has an id and no value.
+6. For a stat outside a group with a non-zero `Save Param Bits`, write the parameter: `Save Param Bits` wide in retail, 32 bits when wide.
+7. Write `(shifted value + Save Add)`, capped at the largest unsigned value that fits `Save Bits`, in `Save Bits` bits.
+8. For a group head, write each member's value the same way, right after the head, without an id. The member's value is its base stat with parameter 0, or 0 when absent.
+
+| Head | Members |
 |-|-|
-| a `PageLoadGuard` exists | `Custom page-6 item reached the save placement adapter outside a guarded player item-list load.` (logged even when no guard exists; returns 2) |
-| the guard's game and player equal `game`/`player` | same text |
-| `placedCount` did not overflow; increment it | `Custom player inventory load rejected an overflowing page-6 item count.` |
-| a provider was snapshotted | `Character contains a custom page-6 item, but no custom player inventory provider is configured.` |
-| the provider is unchanged | `Custom player inventory provider changed while page-6 items were loading.` |
-| `1 ≤ w ≤ 16` and `1 ≤ h ≤ 16` | `Custom player inventory load rejected geometry that cannot be persisted in a D2S item location.` |
-| `placedCount ≤ w × h` | `Custom player inventory load rejected more page-6 items than the configured grid can contain.` |
-| `game` and `player` non-null | `Custom player inventory load rejected an invalid game or player owner.` |
-| `parentSlot != null` | `Custom player inventory load reached a top-level page-6 item without the native parent-item slot.` |
-| player is not a corpse (`game.field.unit.flags.corpse` clear) | `Custom player inventory load rejected a page-6 item owned by a corpse.` |
-| session role (`game.var.session.role`, masked with `~game.const.session.listenBit`) is `game.const.session.localRole` or `game.const.session.hostRole` | `Custom player inventory page-6 loading requires a local or TCP/IP host session.` |
-| `game.field.unit.dataVersion` of player in `game.const.unit.dataVersionMin..game.const.unit.dataVersionMax` | `Custom player inventory load rejected an unsupported character version.` |
-| `inventory = game.fn.inventory.Get(player)` is valid and owned by player | `Custom player inventory load could not validate the player's native Inventory.` |
-| item has no owner inventory yet (`game.field.itemData.ownerInventory` is null) | `Custom player inventory load rejected an already-owned page-6 item.` |
-| item has no inventory links and `game.field.inventory.itemCount` of the inventory is consistent with its item list | `Custom player inventory load rejected inconsistent item or inventory linkage before page-6 placement.` |
-| item location (`game.fn.item.GetLocation`) is page `game.const.inventory.customPage`, body location 0, `x < w`, `y < h`, and the item's footprint (`game.fn.item.GetSize`) fits inside `w × h` from `(x, y)` | `Custom player inventory load rejected invalid dimensions or an out-of-bounds saved page-6 rectangle.` |
-| the page-6 grid snapshot of the inventory is consistent (no overlapping footprints, list and grid agree) | `Custom player inventory load rejected an inconsistent page-6 grid before placement.` |
-| `game.field.inventory.itemCount` is not at `game.const.inventory.maxItemCount` | `Custom player inventory load rejected an overflowing native Inventory item count.` |
+| 17 | 18 |
+| 48 | 49 |
+| 50 | 51 |
+| 52 | 53 |
+| 54 | 55, 56 |
+| 57 | 58, 59 |
 
-Placement: clear the item's pending state (`game.fn.item.SetOwnerFlags(item, 0)`), then `game.fn.inventory.PlaceAt(inventory, item, x, y, gridRecord = game.const.inventory.gridSentinel, page = game.const.inventory.customPage)`.
+The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bits` above 32, `ValShift` outside 0…31, an id above `0x1FE` in retail, a non-zero parameter on a stat without `Save Param Bits`, a parameter that does not fit its retail width, or a failed stream. A failure fails the stream and marks the write failed. The export returns nothing.
 
-- Placement returns 1: verify the postcondition (the item is linked exactly once at the tail of the inventory list, `game.field.inventory.itemCount` grew by one, the grid snapshot contains it exactly over its footprint, the item is Stored at page `game.const.inventory.customPage` body location 0, it is not flagged `game.field.itemData.flags.unplaceable`, and `game.fn.inventory.FindPlacement(inventory, x, y, game.const.inventory.gridSentinel, game.const.inventory.customPage)` returns this item at `(x, y)`). On success set `placedAny` and return 1. On failure log `Custom player inventory page-6 placement failed a postcondition.`, poison, roll back (remove the item, `game.fn.inventory.RemoveItem`, and verify the inventory and grid equal their pre-placement snapshot); return 2 when the rollback is proven, else log `CRITICAL: Custom page-6 placement could not prove rollback; deferring cleanup to the outer character-load failure.` and return 1.
-- Placement returns anything else: log `Custom player inventory could not place the saved page-6 item.`, poison; if the inventory and grid still equal their snapshot return 2; else attempt the rollback above and return 2 when proven, else log `CRITICAL: Custom page-6 placement failed after mutation and could not be rolled back; deferring cleanup to the outer character-load failure.` and return 1.
+**1225** (writer). Write the terminator: `0xFFFF` in 16 bits when wide, `0x1FF` in 9 bits otherwise.
 
-### 5.6 `WriteItemFormatFlags` (1222)
+**1059** (writer, stat id, width). Record the id in the item stat-id set (§2), then write it with the game's arguments and return the write result.
 
-`int WriteItemFormatFlags(BitBuffer* buf, uint32_t flags, uint32_t bits)` — `ext = WriteExtended()`. `r = game.fn.bits.Write(buf, (flags & ~0x00080000) | (ext ? 0x00080000 : 0), bits)`. If `ext`, then `game.fn.bits.Write(buf, 5, 8)`. Return `r`.
+### 4.7 `SerializeItem` (1218)
 
-### 5.7 `ReadItemFormatFlags` (1207)
+Arguments: item, writer, a pass-through argument, for-save flag.
 
-`uint32_t ReadItemFormatFlags(BitBuffer* buf, uint32_t bits)` — `v = original(buf, bits)`. If bit 19 of `v` is set: `m = game.fn.bits.Read(buf, 8)`; if `m != 5` or the buffer failed, mark read failure. Return `v & ~0x00080000`.
+1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
+2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
+3. Remember the item as the item being written (§2) and call original.
+4. A result of 0 or less marks the outer context failed. A failure inside the nested context makes the result 0.
+5. Restore the item being written and the outer context, and return the result.
 
-### 5.8 `ReadItemFormatIdentity` (1209)
+### 4.8 `ReadItemsByVersion` (1043)
 
-`uint32_t ReadItemFormatIdentity(BitBuffer* buf, uint32_t bits)` — when `ReadExtended`, `bits = 16`. `v = game.fn.bits.Read(buf, bits)`. Sentinel `s = game.const.itemfmt.identityNone`. When `ReadExtended`: `s = 0xFFFF`, and if the buffer failed, or `v != 0xFFFF` and `v > 0x7FFF`, mark read failure. Return `0xFFFFFFFF` when `v == s`, else `v`.
+Arguments: game, player, a pass-through argument, version, two pass-through arguments, out item count.
 
-### 5.9 Magic affixes: `WriteItemFormatMagicAffix` (1235), `ReadItemFormatMagicAffix` (1237)
+1. A version that is not accepted (§1.2): set the out count to 0 and return 1.
+2. Open a read context. It is wide when the version is the extended value; for `0x69` inside an outer read context, it copies the outer *wide*.
+3. Open a custom-page load scope: `svc.inventory.saved_page_load_begin(game, player)` returns a token, which page-6 placements (§4.9) use.
+4. Call original, passing `0x69` instead of the extended value.
+5. A failed read context makes the result 1.
+6. Close the scope with `svc.inventory.saved_page_load_end(token, result == 0)`. When that returns false and the result was 0, the result becomes 1. The inventory service writes its own log lines.
 
-`int WriteItemFormatMagicAffix(BitBuffer* buf, uint32_t value, uint32_t bits)`
+### 4.9 `PlaceDecodedSaveItem` (1044)
 
-- `bits == 1` (presence flag): if `value < 2` return `game.fn.bits.Write(buf, value, 1)`; else fail the buffer, mark write overflow, return 0.
-- Otherwise `ext = WriteExtended()`. If `ext`, `value > 0x8000`, `CurrentItem` is a `game.const.unitType.item` unit with item data and its `game.field.itemData.flags.runeword` is set: write `0` in 16 bits. Else the limit is `0x8000` (and `bits = 16`) when `ext`, `game.const.itemfmt.affixMax` (call-site `bits`) otherwise; `value` over the limit fails the buffer, marks write overflow and returns 0; else return `game.fn.bits.Write(buf, value, bits)`.
+Arguments: game, player, pointer to the item, pointer to the parent slot.
 
-`uint32_t ReadItemFormatMagicAffix(BitBuffer* buf, uint32_t bits)` — when `ReadExtended`, `bits = 16`. `v = game.fn.bits.Read(buf, bits)`. Return `v` when `v ≤ 0x8000` and the buffer is clean. When `ReadExtended`, `v > 0x8000`, the buffer is clean and `CurrentItem` is a runeword item, return 0. Otherwise fail the buffer, mark read failure, return 0.
+An item is a **custom-page item** when it is an item unit, its page (`game.field.item_data.page`) equals `game.const.item_page_custom`, and it has no parent slot. Any other item goes to original and its result is returned.
 
-### 5.10 Rare names: `WriteItemFormatRareName` (1236), `ReadItemFormatRareName` (1238)
+For a custom-page item:
+- no custom-page load scope open (the item did not come through 1043): log ERROR `"Custom page-6 item reached the save placement adapter outside a guarded player item-list load."` and return 12;
+- a scope without a provider token, or no `svc.inventory.saved_page_place` binding: log ERROR `"Character contains a custom page-6 item, but no custom player inventory provider is configured."` and return 12;
+- otherwise call `svc.inventory.saved_page_place(token, game, player, item, parent slot)`. An answer of 1 returns 0; any other answer returns 12.
 
-`int WriteItemFormatRareName(BitBuffer* buf, uint32_t value, uint32_t bits)` — when `WriteExtended()`, `bits = 17`, limit `0x10000`; else limit `game.const.itemfmt.rareNameMax` with the call-site `bits`. Over the limit: fail the buffer, mark write overflow, return 0. Else return `game.fn.bits.Write(buf, value, bits)`.
+## 5. Character saves and stats
 
-`uint32_t ReadItemFormatRareName(BitBuffer* buf, uint32_t bits)` — when `ReadExtended`, `bits = 17`. `v = game.fn.bits.Read(buf, bits)`. If `v > 0x10000` or the buffer failed: fail the buffer, mark read failure, return 0. Else return `v`.
+### 5.1 `WritePlayerSaveWithEnvironmentCapture` (1058)
 
-## 6. Stat lists and the Chronicle block
+Arguments: game, player, output buffer, out byte count, buffer capacity, one pass-through argument.
 
-ItemStatCost columns used (per stat row, from `game.fn.tables.Get(game.field.unit.dataBank)`): `game.field.itemStatCost.saveBits`, `.saveAdd`, `.saveParamBits`, `.valShift`, `.csvBits`, `.csvParam`, `.csvSigned`. Row count: `game.field.tables.itemStatCostCount`. A unit's stat entries (`game.field.unit.statList` → `game.field.statList.entries`/`.count`) are sorted pairs with fields `game.field.statEntry.id`, `.param` and `.value`. An entry's id must be `≤ game.const.statEntry.idMax` and its param `≤ game.const.statEntry.paramMax`.
+1. Clear the character latch (§2). While saving is disabled (§1.7): set the out count to 0, log ERROR `"Character save refused: %s is not bound. The existing save of \"%s\" was left unchanged."` and return 1 without calling original. Otherwise install fresh stat-id sets and open a write context whose *wide* is "extended is enabled" (§1.1).
+2. Cap the capacity at `0x100000` when extended is enabled, `0xFFFF` otherwise, and call original with the capped value.
+3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1 or above the capped capacity. On failure:
+   - log ERROR `"Character save failed before the disk write: character=\"%s\" mod=\"%s\" format=%s native-result=%d encoding-error=%s output-bytes=%s capacity=%d. The save was cancelled. Check earlier save errors and the mod's item and stat data."` with `retail` or `extended`, `yes` or `no`, and the output size (`<unavailable>` when original failed or gave no count pointer);
+   - set batch-failed;
+   - set the out count to 0 when the pointer exists;
+   - return original's result when non-zero, else 1.
+4. **Level byte.** Read the player's base level (stat 12, parameter 0, through export 1242). When it exceeds 255 and the buffer's header is well-formed (§1.3), set header byte 27 to 255 and recompute the checksum. When the header is not well-formed, log WARN `"Unable to saturate the character save's front-end level byte."`
+5. **Developer log.** When `d2rloader.devlog("character_environment")` returns true, log at INFO:
+   - `Character save environment: name="%s" size=%d checksum=0x%08X`;
+   - `  mod: name="%s"`;
+   - `  player stat ids: <id>, <id>…`, then `  item stat ids: …`, each `(none)` when empty. Long lists continue on further lines with the same label.
+6. Remove the stat-id sets, close the context and return 0.
 
-### 6.1 Player and pet stat sections: `WritePlayerStats` (1227), `WritePetFormatStats` (1230)
+Nothing is hashed, kept for 1061, or sent to a remote client (§0.1).
 
-**Encoder `EncodeUnitStats(unit, buf, ext, pet)`** (returns ok):
+### 5.2 `WritePlayerSaveStatId` (1060)
 
-1. Require `unit`, `buf` and the tables. `idBits = ext ? 16 : game.const.itemfmt.statIdBits`.
-2. For each entry: fail if the entry's id or param exceeds the field range, `id > 0x7FFF` or `id ≥ rowCount`. Skip it when `game.field.itemStatCost.csvBits == 0`. Fail when (`!ext` and `id ≥ game.const.itemfmt.statEnd`) or `game.field.itemStatCost.csvBits > 32` or `game.field.itemStatCost.csvParam > 32`.
-   - Parameter width: `ext` → 32 when `game.field.itemStatCost.csvParam != 0`, else 0 and `param` must be 0. `!ext` → `game.field.itemStatCost.csvParam`; if 0, `param` must be 0; else `param` truncated to `game.field.itemStatCost.csvParam` bits and sign-extended to the field range must equal `param`.
-   - Value: when `!pet` and `game.field.itemStatCost.csvBits < 32`, clamp the signed value to `[−2^(csvBits−1), 2^(csvBits−1)−1]` if `game.field.itemStatCost.csvSigned`, else `[0, 2^csvBits − 1]`. Value width: 32 when `pet`, else `game.field.itemStatCost.csvBits`.
-   - Write `id` (`idBits`), `param` (parameter width, if non-zero), `value` (value width). Any buffer failure fails.
-3. Write the terminator (`ext ? 0xFFFF : game.const.itemfmt.statEnd`) in `idBits`. On any failure, fail the buffer and return false.
+Like 1059 (§4.6), but the id goes to the player stat-id set.
 
-`int WritePlayerStats(void* a1, Unit* player, uint8_t** cursor, uint8_t* end)` — requires `cursor`, `*cursor`, `end` non-null, `*cursor ≤ end`, and at least 2 bytes. Write the `game.const.stats.sectionMagic` bytes at `*cursor`, init a bit buffer over the remaining bytes, `ok = EncodeUnitStats(player, buf, WriteExtended(), pet: false)`. On success advance `*cursor` past the magic bytes plus `BytesUsed(buf)` and return 0. Otherwise mark write overflow and return 1.
+### 5.3 Character stat lists (`gf`): 1227, 1228, 1230, 1231
 
-`void WritePetFormatStats(Unit* pet, BitBuffer* buf)` — `ok = EncodeUnitStats(pet, buf, WriteExtended(), pet: true)`. On failure fail the buffer (when non-null) and mark write overflow.
+**Format.** The two bytes `67 66` ("gf"), then a bit stream of entries, then the terminator, padded to a whole byte. Each entry is:
+1. the stat id: 16 bits when wide, else 9;
+2. the parameter, when `CSvParam` is non-zero: 32 bits when wide, else `CSvParam` bits;
+3. the value: `CSvBits` bits for player lists, or always 32 bits for the pet ("raw") lists.
 
-### 6.2 `ReadPlayerStats` (1228), `ReadPetStats` (1231)
+The terminator is `0xFFFF` (wide) or `0x1FF` (retail). ItemStatCost columns come from `game.fn.ItemStatCostRow` with the unit's data context.
 
-`int Read…(void* a1, Unit* unit, uint8_t** cursor, uint8_t* end)`
+**Writing.** The unit's base stats come from its stat list (`game.field.Unit.statList`) through export 1272. A unit without a stat list is a failure, not an empty list. Per stat:
+- skip it when `CSvBits` is 0;
+- fail on: an id of 32768 or more, a missing ItemStatCost row, an id above `0x1FE` in retail, `CSvBits` or `CSvParam` outside 0…32, or a non-zero parameter on a stat whose `CSvParam` is 0;
+- retail only: the parameter must survive a round trip through `CSvParam` bits, sign-extended and cut to 16 bits;
+- record the id in the player stat-id set, then write the entry.
 
-1. Span = `[*cursor, end)` when `cursor` non-null, `*cursor` non-null, `end` non-null, `*cursor ≤ end` and the span has `≥ game.const.stats.sectionMagicBytes` bytes; otherwise an empty span.
-2. `ok = DecodeUnitStats(unit, span, ReadCtxExtended(), pet: 1231, &consumed)`.
-3. Success: `*cursor += consumed`; return 0. Failure: mark read failure; return `game.const.loadResult.statsFailed`.
+Player lists clamp the value into the `CSvBits` range: 0…2^bits − 1 for unsigned stats, −2^(bits−1)…2^(bits−1) − 1 for `CSvSigned` stats (stored in two's complement). Pet lists write the 32-bit value as is.
 
-**Decoder `DecodeUnitStats`**: require `unit` with a stat list, span `≥ game.const.stats.sectionMagicBytes` bytes starting with the `game.const.stats.sectionMagic` bytes, and the tables. Read the entries after the magic twice:
-- **Validate pass**: loop until the terminator id: fail when `id > 0x7FFF`, `id ≥ rowCount`, `game.field.itemStatCost.csvBits ∉ 1..32` or `game.field.itemStatCost.csvParam > 32`; read the parameter (`ext ? 32 : game.field.itemStatCost.csvParam` bits, only when `game.field.itemStatCost.csvParam != 0`) and the value (`pet ? 32 : game.field.itemStatCost.csvBits` bits); fail on any buffer error. `consumed = game.const.stats.sectionMagicBytes + BytesUsed`.
-- **Apply pass** over exactly those bytes: parameter: `!ext` → sign-extend from `game.field.itemStatCost.csvParam` bits, then truncate to the param field range; `ext` → the 32-bit value as read. Value: when the value width is below 32 and `game.field.itemStatCost.csvSigned`, sign-extend. For each entry call `game.fn.stats.SetBaseStat(unit, id, value, param)` (layer = `param`). Return true at the terminator.
+- **`WritePlayerStats` (1227)** (unused, unit, in/out cursor, buffer end). Fewer than 2 bytes of room, or any failure: mark the write failed and return 1. On success write "gf" and the stream, move the cursor past the padded list, and return 0.
+- **`WritePetFormatStats` (1230)** (unit, open bit writer). Writes the entries and terminator into the game's writer. On failure it fails the stream and marks the write failed.
 
-### 6.3 `WriteItemFormatStatList` (1224)
+**Reading.** `ReadPlayerStats` (1228) and `ReadPetStats` (1231) take (unused, unit, in/out cursor, buffer end) and read wide when the read context is wide.
 
-`void WriteItemFormatStatList(Unit* item, BitBuffer* buf, StatList* list)` — if `item == null` or `EncodeItemStats(item's dataBank, list, buf, WriteExtended())` fails: fail the buffer (when non-null) and mark write overflow.
+1. Fewer than 2 bytes, or a missing "gf": failure.
+2. Read and check the whole list first. Each id must be below 32768 and have an ItemStatCost row; `CSvBits` must be 1…32 and `CSvParam` 0…32; the stream must not run past the end.
+3. Retail parameters are sign-extended from `CSvParam` bits and cut to 16 bits. Values narrower than 32 bits are sign-extended when `CSvSigned` is set.
+4. Only after the whole list passes, set each entry as a base stat on the unit (export 1249). A bad list never changes the unit.
+5. Success: move the cursor past "gf" and the padded stream, return 0. Failure: mark the item failed (which marks the read failed) and return 18.
 
-**`EncodeItemStats(bank, list, buf, ext)`** (returns ok; null `list` or `buf` returns false):
+## 6. Chronicle block
 
-- Grouped stats (game data): heads and group sizes from `game.const.stat.groupedHeads`; follower ids from `game.const.stat.groupedFollowers`. A follower value already emitted with its head is remembered.
-- For each entry in order: fail if the entry's id or param exceeds the field range, `id ≥ rowCount` or `id > game.const.statEntry.idMax`. Skip when `game.field.itemStatCost.saveBits == 0`. Fail when `game.field.itemStatCost.valShift > 31`.
-- Non-grouped stats: fail when `param != 0` and `game.field.itemStatCost.saveParamBits == 0`. Grouped heads: fail when `param != 0`.
-- `v = value >> game.field.itemStatCost.valShift` (arithmetic). Skip when `v == 0`. Skip a follower whose remembered value equals `v`.
-- Fail when `!ext` and `id ≥ game.const.itemfmt.statEnd`. Write `id` (16 bits if `ext`, else `game.const.itemfmt.statIdBits`).
-- Stat `game.const.stat.chronicle`: nothing more is written for it.
-- Non-grouped with `game.field.itemStatCost.saveParamBits != 0`: fail when `game.field.itemStatCost.saveParamBits > 32`; width = 32 if `ext` else `game.field.itemStatCost.saveParamBits`; fail when width < 32 and `param ≥ 2^width`; write `param`.
-- Value: fail when `game.field.itemStatCost.saveBits > 32`; `u = v + game.field.itemStatCost.saveAdd` (unsigned 32-bit); when `game.field.itemStatCost.saveBits < 32` clamp `u` to `2^saveBits − 1`; write `u` in `game.field.itemStatCost.saveBits`.
-- Grouped head with size `k > 1`: for each follower `head+1 … head+k−1` (fail if `≥ rowCount`): its value is the raw value of the first entry with that id when that entry's `param == 0`, else 0; remember it; fail when its `game.field.itemStatCost.saveBits > 32`; write `value + game.field.itemStatCost.saveAdd` clamped as above in its `game.field.itemStatCost.saveBits`.
-- No terminator is written here (see §6.4). Any buffer failure fails.
+### 6.1 Format
 
-### 6.4 `WriteItemFormatStatEnd` (1225)
+The Chronicle discoveries live in the stash page whose section kind is 2. The block is a 20-byte header followed by 10-byte records.
 
-`void WriteItemFormatStatEnd(BitBuffer* buf)` — when `WriteExtended()`, write `0xFFFF` in 16 bits; else write `game.const.itemfmt.statEnd` in `game.const.itemfmt.statIdBits`.
+| Field | Bytes | Type |
+|-|-|-|
+| magic, `C0 ED EA C0` | 0–3 | u32 |
+| version 1 | 4–5 | u16 |
+| number of set records | 6–7 | u16 |
+| number of unique records | 8–9 | u16 |
+| number of runeword records | 10–11 | u16 |
+| zero | 12–19 | |
 
-### 6.5 `WriteItemSaveStatId` (1059), `WritePlayerSaveStatId` (1060)
+Records follow in category order: sets, then uniques, then runewords. Each is u32 row id, u16 tag, u32 value.
 
-`void WriteItemSaveStatId(BitBuffer* writer, uint32_t statId, uint32_t bitCount)` — if `statId < 32,768` and a `StatCapture` exists, set bit `statId` in its item set. Then call `game.fn.bits.Write(writer, statId, bitCount)`.
+**Valid record.**
+- Set or unique: the row id is at most `0xFFFF` and below the row count of its table (`game.field.data_tables.setitems_count` or `game.field.data_tables.uniqueitems_count` on `game.fn.get_data_tables(game.const.chronicle_data_edition)`). With no tables, nothing is valid.
+- Runeword: the id is below `0x10000` and `game.fn.runeword_id_valid(id)` accepts it. On write the tag must be 0; on read it may be 0 or 27229.
 
-`void WritePlayerSaveStatId(BitBuffer* writer, uint32_t statId, uint32_t bitCount)` — if `statId < 32,768` and a `StatCapture` exists, set bit `statId` in its player set. Then call `game.fn.bits.Write(writer, statId, bitCount)`.
+The tag 27229 stands in for a stored 0 on sets and uniques.
 
-### 6.6 `ReadSaveBlock` (1105) — Chronicle discoveries
+### 6.2 `WriteSaveBlock` (1104)
 
-`ChronicleList* ReadSaveBlock(ChronicleList* out, const uint8_t** cursor, const uint8_t* end)`
+Arguments: the discovery sets, in/out cursor, buffer end. The three lists (`game.field.chronicle_sets.sets`, `.uniques`, `.runewords`) are hash tables (`game.field.chronicle_table.buckets`, `.bucket_count`) of linked nodes (`game.field.chronicle_node.next`, `.category`, `.id`, `.tag`, `.value`).
 
-Return null if `out == null`. Clear `out` (empty, `valid = false`). Return `out` unchanged if `cursor == null`, `*cursor == null`, `end < *cursor`, or fewer than `game.const.chronicle.headerBytes` bytes remain. Read the game's Chronicle header (`game.field.chronicleHeader.magic == game.const.chronicle.magic`, `.version == game.const.chronicle.version`, counts `game.field.chronicleHeader.uniqueCount`, `.setCount`, `.runewordCount`); return `out` if the bytes do not hold all `uniqueCount + setCount + runewordCount` records of `game.const.chronicle.recordBytes` each.
+1. A null argument, a cursor past the end, or less than 20 bytes of room: return 0.
+2. Every binding named above, `game.fn.get_data_tables`, `game.const.chronicle_data_edition`, the two row counts and `game.fn.runeword_id_valid` must be bound, and there must be data tables when the set or unique list has a node. Otherwise no discovery would be saved correctly: write nothing, mark the write failed, set batch-failed, log ERROR `"Chronicle save refused: %s. The save batch was cancelled."` and return 0.
+3. Walk the lists in category order. Skip a node that is invalid or whose category differs from its list. Write each valid node as a record until either its category reaches `0xFFFF` records or the buffer is full; nodes beyond that are dropped.
+4. On sets and uniques, a tag of 0 is written as 27229. Runewords are written with tag 0.
+5. Write the header with the counts actually written, move the cursor past the last record, and return 1.
+6. When nodes were dropped, log WARN `"Chronicle save reached the existing-format capacity; excess discoveries were not written."` When nodes were skipped, log WARN `"Chronicle save skipped an invalid discovery entry."`
 
-Validate every record (`id`, `tag`, `value`): unique ids must be `≤ 0xFFFF` and `< game.field.tables.uniqueItemsCount`; set ids `≤ 0xFFFF` and `< game.field.tables.setItemsCount`; runeword ids `≤ 0xFFFF`, `game.fn.chronicle.IsRunewordValid(id)` true, and `tag ∈ {0, game.const.chronicle.zeroTag}`. Any failure returns `out` still cleared. Unique and set records require the tables to be loaded when present.
+### 6.3 `ReadSaveBlock` (1105)
 
-When the total is non-zero, allocate it through `game.fn.memory.DefaultAllocator()` and its allocate method (null allocator, null method or null result: return `out` cleared); fill `game.field.chronicleList.entries` in file order with `{id, category: 0 unique / 1 set / 2 runeword, tag, value}` (runeword `zeroTag` becomes 0), set count and capacity to the total. Advance `*cursor` past the block, set `valid = true`, return `out`.
+Arguments: out list, in/out cursor, buffer end. Returns the out list, or null when it is null.
 
-### 6.7 `WriteSaveBlock` (1104) — Chronicle discoveries
+1. Check the header (magic and version), that every counted record fits, and that every record is valid, before anything is allocated.
+2. Allocate one 12-byte entry per record through `game.fn.mem_alloc`. Each entry is u32 id, u16 category (0, 1 or 2), u16 tag, u32 value. Runeword tags of 27229 read back as 0; set and unique tags keep the stored value.
+3. Fill `game.field.chronicle_list.entries`, `.count` and `.capacity` (count and capacity are 64-bit; all 64 bits are written because the game doesn't clear the record first), set `.valid` to 1, and move the cursor to the end of the block.
 
-`int WriteSaveBlock(const ChronicleSets* sets, uint8_t** cursor, uint8_t* end)`
+Any failure (bad header, truncation, an invalid record, no data tables while a count is non-zero, allocation failure) leaves the list empty with `.valid` 0 and the cursor unchanged.
 
-Return 0 if `sets`, `cursor`, `*cursor` or `end` is null, `end < *cursor`, or fewer than `game.const.chronicle.headerBytes` bytes remain. `capacity = (remaining − headerBytes) / recordBytes`.
+A write followed by a read gives back the same entries, except that a set or unique tag of 0 reads back as 27229.
 
-Write the three sets (`game.field.chronicleSets.unique`, `.set`, `.runeword`; each a hash set of entries `{category, id, tag, value}` — the iteration order within each set is unspecified; the reader accepts any order within each section) in that order, each limited to `0xFFFF` records and to the remaining capacity:
-- unique/set: write entries whose category matches and whose id is `≤ 0xFFFF` and below the table's row count; tag `0` is written as `game.const.chronicle.zeroTag`. Entries that do not qualify are skipped and set *skipped*. If the tables are unavailable, a non-empty set is written as zero records with *skipped* set.
-- runeword: write entries with category 2, id `< 0x10000`, `game.fn.chronicle.IsRunewordValid(id)` and tag `0`, with tag written as 0.
-- Reaching a limit stops writing and sets *truncated*.
+## 7. Shared stash and save batches
 
-Write the header fields (`game.field.chronicleHeader.magic`, `game.const.chronicle.version`, three counts; all other header fields zero), set `*cursor` past the last record, log `WARN` `Chronicle save reached the existing-format capacity; excess discoveries were not written.` when *truncated*, and `WARN` `Chronicle save skipped an invalid discovery entry.` when *skipped*. Return 1.
+### 7.1 `ReadSharedStashStreams` (1214)
 
-## 7. Character saves, environment capture and the sidecar
+Arguments: game, client, player (the player is passed through to original). Return 27 for a null client, a missing stream binding (§1.4), a damaged stream list, or any failing page; a damaged list and a failing page log the shared-stash ERROR of §3.2, a missing binding logs ERROR `"Shared stash rejected: %s is not bound, so its pages cannot be checked. The stash of \"%s\" was left unchanged."`. Otherwise open a read context with *wide* false (each page's own items decide their width), call original, and close the context. A failed context returns 27; otherwise original's result is returned.
 
-Paths: the active save folder is the game's save folder (`game.fn.save.GetFolder`); it must be the base folder `Saved Games\Diablo II Resurrected[ (CN)]` or exactly one `mods\<mod>` child of it.
+### 7.2 `WriteAdvancedStashProxySaveToBuffer` (1216), `WriteExpansionPlayerDataSaveToBuffer` (1217)
 
-### 7.1 `WritePlayerSaveWithEnvironmentCapture` (1058)
+Arguments: two pass-through arguments, then the page's 64-byte header; 1216 takes a fourth pass-through argument after it (§0.2). Despite its name, 1216 writes every tab page: each normal tab (kind 0) and the advanced-stash page (kind 1), one call per page, and its error line names the section `advanced stash` for both kinds. 1217 writes the expansion player-data page holding the Chronicle block (kind 2), which is always the last page.
 
-`int WritePlayerSaveWithEnvironmentCapture(Game* game, Unit* player, uint8_t* buffer, int32_t* outSize, int32_t capacity, uint32_t a6)`
+1. While saving is disabled (§1.7): log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
+2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set batch-failed; return 0.
+3. A section longer than 65,535 bytes does not fit the header's u16 length (§1.4): log ERROR `"Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the %d a stash page header can record. The save batch was cancelled."`, set batch-failed and return 0.
+4. Success: write the header's version field (bytes 8–11): the extended value when extended is enabled, 105 otherwise. Return the section length.
 
-1. Clear `BatchFailed`. Install a zeroed `StatCapture` (restore the previous on exit). Push `WriteCtx {extended: ExtendedEnabled, overflow: false, inherit: true}`.
-2. `cap = min(capacity, SizeLimit(ExtendedEnabled ? ExtendedVersion : RetailVersion))`. `r = original(game, player, buffer, outSize, cap, a6)`.
-3. **Failure** (`outSize == null`, `r != 0`, overflow, or `*outSize < 1`): log `ERROR` `Character save failed before the disk write: character="%.*s" mod="%.*s" format=%s native-result=%d encoding-error=%s output-bytes=%s capacity=%d. The save was cancelled. Check earlier save errors and the mod's item and stat data.` (character from `game.field.player.name`; `output-bytes` is `*outSize` in decimal when `r == 0` and `outSize` non-null, else `<unavailable>`; `encoding-error` `yes`/`no`); set `BatchFailed`; `*outSize = 0` when non-null; pop and return `r` when non-zero, else 1.
-4. **Success**, `n = *outSize`. Pop the context (the capture keeps the collected id sets).
-   - **Level saturation.** When `game.fn.unit.GetStat(player, game.const.stat.characterLevel) > game.const.d2s.levelMax` and the buffer is a complete D2S (`n ≥ game.const.d2s.minBytes`, magic, version `ExtendedVersion` or `RetailVersion`, `game.field.d2sHeader.fileSize == n`) with a valid checksum: set `game.field.d2sHeader.level = game.const.d2s.levelMax` and recompute `game.field.d2sHeader.checksum` (`game.fn.save.Checksum`). If the check cannot be done, log `WARN` `Unable to saturate the character save's front-end level value.`
-   - **Capture.** Build `PendingCapture` = `{characterName (game.field.d2sHeader.name), size n, checksum, SHA-256 of the n bytes, gameVersion, gameBuild, the environment snapshot (mod block, plugin list), the stat-encoding list for every id set in either capture set (ItemStatCost name, save widths), observation summary}` from the environment owner (§10). If the buffer is not a complete D2S header, log `WARN` and keep no capture.
-   - **Remote client.** When this process hosts a TCP/IP game and `player` belongs to a remote client, send the capture to that client with the environment owner's save-metadata channel. On failure log `WARN` `Remote TCP/IP character save metadata was not sent: client=%u character="%.*s" checksum=0x%08X size=%u gameVersion=%u reason="%s"; the client will preserve its existing sidecar.` with reason one of `invalid remote client`, `environment peer state is missing`, `environment peer was not accepted`, `host manifest is missing from peer state`, `save record preparation failed unexpectedly`, `save record encoding rejected the captured values`, `transport delivery failed`, `save record delivery failed unexpectedly`, `unknown failure`.
-   - **Backups.** When backups are enabled, ask the backup owner (§10) to stage a checkpoint for this character before its first save of the session.
-   - **Log** at `INFO`: `Character save environment: name="%.*s" size=%d checksum=0x%08X`, `  mod: name="%.*s" data-build=%u`, one line per plugin `  plugin: id="%.*s" name="%.*s" abi=%u flags=0x%08X` (or `  plugins: none`), then `  player stat ids: <id>[, <id>]...` (or `  player stat ids: (none)`) and `  item stat ids: <id>[, <id>]...` (or `  item stat ids: (none)`). A failure to log logs `WARN` `Unable to log the captured character save environment.`; a capture exception logs `WARN` `Character sidecar metadata capture failed unexpectedly.`
-5. Return `r` (0).
+### 7.3 `WriteStashItemList` (1220)
 
-### 7.2 `WriteD2sFileWithEnvironment` (1061)
+Arguments: game, stash body, buffer, capacity, flag, and a trailing argument (§0.2). Call original with all six. A negative result becomes 0 and marks the write failed. While saving is disabled (§1.7), return 0 without calling original.
 
-`int WriteD2sFileWithEnvironment(HANDLE* file, const uint8_t* data, uint32_t size, uint32_t* written)`
+### 7.4 `FinishSaveBatch` (1221)
 
-1. Take (and clear) the thread's `PendingCapture`. `r = original(file, data, size, written)`.
-2. If `written == null`, `r != 0` or `*written != size`: log `ERROR` `Character save %s failed: Windows-error=%lu reason="%s" requested-bytes=%u written-bytes=%u character="%.*s" mod="%.*s" path="%s". Check free disk space and write access to the save folder.` with `%s = write`, the Windows message for `r` (or `The write reported fewer bytes than requested.` / `Windows did not report an error code.` when `r == 0`), the D2S name from `data` when readable, and the file's final path (or `<unavailable>`); return `r`. A logging failure logs `ERROR` `Character save write failed. The path and Windows error could not be logged.`
-3. Stop (return `r`) unless `data` is a complete D2S of `size` bytes: magic, version `ExtendedVersion` or `RetailVersion`, `game.field.d2sHeader.fileSize == size`, a non-empty name, and the final path of `file` resolves.
-4. Compute the SHA-256 of `data`. With a local capture: require that its name, size, checksum and SHA-256 equal the written file; else log `WARN` `Character sidecar capture did not match the completed D2S SHA-256; the existing sidecar will be preserved.` and stop. Without a local capture: use the remote metadata received for this character from the host (environment owner); if none, record a D2S-only rewrite for §7.3; if it does not match, log `WARN` `Remote TCP/IP character metadata did not match the completed D2S SHA-256; the existing sidecar will be preserved.` and stop; if it cannot be turned into a sidecar, log `WARN` `Remote TCP/IP character sidecar could not be reconstructed; the existing sidecar was preserved.` and stop.
-5. Prepare the new sidecar bytes (`PrepareSidecar`, below) for `<path without .d2s>.d2rl`; on failure log `WARN` `Character sidecar history could not be prepared; the existing sidecar was preserved.`
-6. Remember `{file handle, sidecar path, prepared bytes or "D2S-only rewrite"}` for the close (§7.3). If the handle cannot be associated, log `WARN` `Unable to associate a completed D2S write with its character sidecar.` Return `r`.
+Argument: the client (§0.2). When either batch-failed latch is set or saving is disabled (§1.7), call `game.fn.save_batch_abort(client)` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` (when that function is unbound, log the §1.7 ERROR instead). Otherwise call original with the client, which commits the batch. Both latches are cleared either way.
 
-**`PrepareSidecar(path, capture)`**: read the existing sidecar (at most `44 + 2,097,152` bytes). Continue its history when it parses (§2.4), its revision is not `0xFFFFFFFFFFFFFFFF`, its container version is 2, and its `sealMode == 0` with `historyFlags` bit 2 set; otherwise start a new history. `now` = Unix seconds (at least 1).
-- **Continue**: copy `recordId` and `createdAt`; `updatedAt = now`; `revision + 1`; `previousSidecarSha256` = SHA-256 of the old file bytes; keep the old `historyFlags`, set bit 1 when `now < old.updatedAt` or the capture reports a time anomaly or the new `firstObservedAt` (when the capture has observations) is earlier than the old `lastObservedAt`; `observationMask |= old`; `observationCount` = saturating sum; `firstObservedAt` = smaller non-zero of both; `lastObservedAt` = larger.
-- **New**: `recordId` = 16 random bytes from the platform's cryptographic random source (if the source fails or returns all zero, the first 16 bytes of SHA-256 over the current system time, a performance-counter reading, the process id and the thread id; the fallback is deterministic for a given set of inputs); `createdAt = updatedAt = now`; `revision = 1`; `previousSidecarSha256` zero; `historyFlags` bit 0 set when a sidecar file existed, bit 1 set when the capture reports a time anomaly.
-- In both cases set `historyFlags` bit 2, `sealMode = 0`, seal blocks zero, fill the D2S fields and environment section from the capture, then encode the container (§2.4). A body over 2,097,152 bytes fails.
+The character (1058) and every stash section (1216, 1217) of one save are produced before 1221, so a failure anywhere leaves every file on disk as it was.
 
-### 7.3 `CloseD2sFileWithEnvironment` (1062)
+### 7.5 `AppendSaveInputBytes` (1343)
 
-`int CloseD2sFileWithEnvironment(HANDLE* file)`
+Arguments: client id, bytes, length, start-new-stream flag. It guards the TCP/IP upload of a joining player's save.
 
-1. Look up (and remove) the remembered entry for `file`. `r = original(file)`.
-2. If `r != 0`: log the §7.2 message with `%s = close` (or `Character save close failed. The path and Windows error could not be logged.`); keep the existing sidecar; return `r`.
-3. Prepared bytes: publish them (§2.4); log `INFO` `Character environment sidecar published after the D2S close completed.` or `WARN` `Character environment sidecar could not be published; the existing sidecar was preserved.`
-4. D2S-only rewrite: when a parsable sidecar exists, update its D2S fields (checksum, size, SHA-256) and history (§7.2 continue rules), publish it and log `INFO` `Character environment sidecar identity updated after a D2S-only rewrite.`; on failure `WARN` `Character environment sidecar could not be updated after a D2S-only rewrite; the existing sidecar was preserved.`; with no usable sidecar log `INFO` `D2S write had no new character environment capture; the existing sidecar was preserved.`
-5. Refresh the cached sidecar status for the character (§7.4); a failure logs `WARN` `Published character environment sidecar could not be cached.` Return `r`.
+The stream bindings of §1.4 and `game.fn.find_client` must all be bound. Otherwise return 0 without calling original; the first refusal for each missing binding logs ERROR `"Save upload rejected: %s is not bound, so the upload cannot be checked."`.
 
-### 7.4 `ReadOfflineCharacterSummaryWithEnvironment` (1063)
+Return 0 when:
+- the length is negative, or the bytes are null with a non-zero length;
+- `game.fn.find_client(id)` finds no client;
+- the client has no streams and the flag is clear.
 
-`bool ReadOfflineCharacterSummaryWithEnvironment(void* entry, void* summary, void* a3, void* a4, void* a5)`
+Then work out the total size of the stream this chunk lands in (a new stream when the flag is set, the last one otherwise) and its first 8 bytes.
 
-1. Push `ReadCtx {extended: false, failed: false, inherit: true}`; `ok = original(entry, summary, a3, a4, a5)`; pop; `ok = ok && !failed`. If not `ok` return false.
-2. If `summary != null` and its level (`game.field.characterSummary.level`) is 0, set it to `game.const.d2s.levelMax`.
-3. Resolve the entry's file name (`game.field.saveEntry.fileName`): a relative name is joined to the active save folder. If it does not end in `.d2s` (case-insensitive), return `ok`.
-4. Read the D2S file and parse its summary identity (size, checksum, SHA-256). If that succeeds and the character is a **D2RLoader-environment candidate** (the D2S has a valid magic and an accepted version, and its save path is within the active save folder or a single `mods\<mod>` child of it), read `<name>.d2rl`: missing file (not found / path not found) → status `missing`; other attribute or access errors → `unreadable`; otherwise parse (§2.4): on parse error → `corrupt` with the error code; successful parse with D2S fields (size, checksum, SHA-256) matching the D2S file → `ok`; fields not matching → `mismatch`. Record the result (status, record when parsed, error code when applicable) in the character environment status cache (§10) keyed by the save path. Seal blocks are ignored; every record is *unverified*. Exceptions log `WARN` `Unable to inspect an offline character environment sidecar.`
+- **Stream 0 (the character).** Below 64 KiB: call original. At 64 KiB or more, call original only when extended is enabled, the total is at most 1 MiB, and the stream starts with `55 AA 55 AA 05 00 52 44`. Otherwise return 0.
+- **Later streams (stash pages).** Below 64 KiB: call original. At 64 KiB or more, call original only when the stream does not start with the save signature. Otherwise return 0.
 
-**Status values** (exhaustive): `ok` (sidecar present and matches the D2S), `mismatch` (sidecar present but D2S fields differ), `missing` (no sidecar file), `unreadable` (sidecar file exists but cannot be read), `corrupt` (sidecar file read but failed to parse).
+### 7.6 `GetSharedStashGoldLimit` (1125)
 
-5. Return `ok`.
+`n` = `game.fn.shared_stash_tab_count()`: the game's total number of normal shared tabs, not the `add_shared_tabs` setting. That total is 3 plus `add_shared_tabs`, and 2 more in a Reign of the Warlock game (stash-tabs.md has the details). Return `n` × 2,500,000 when `n` is below 859, else 2,147,483,647. Without the binding, return 0.
 
-### 7.5 `DeleteCharacterSaveFile` (1360)
+### 7.7 `IncrementAdvancedStashItemQuantity` (1000)
 
-`int DeleteCharacterSaveFile(const char* path)`
+Arguments: owner unit, item id.
 
-`r = original(path)`. If `r == game.const.fileDelete.success`, `path` has at least 4 characters and ends in `.d2s` (case-insensitive): delete `<path without .d2s>.d2rl` with the same game file-delete routine (`game.fn.file.Delete`); when that returns a value other than `game.const.fileDelete.success`, `game.const.fileDelete.fileNotFound` or `game.const.fileDelete.pathNotFound`, log `WARN` `Could not delete character sidecar '%s' (Windows error %u).` (failure to build the path logs `WARN` `Could not prepare the character sidecar path for deletion.`). Return `r`.
+1. Return null unless the owner has `game.const.state_advanced_stash` (`game.fn.unit_has_state`).
+2. Find the item with `game.fn.advanced_stash_item_by_id(owner, id)`. When there is none, log ERROR `"Advanced stash item %u was not found on its owner."` and return null.
+3. Look up the item's base row with `game.fn.ItemsRow(data context, game.field.item_data.file_index)`. When `game.field.ItemsRow.advancedStashStackable` is set and the one-byte quantity (`game.field.item_data.advanced_stash_quantity`) is below the materials limit, add 1 to the quantity and return the item.
+4. Otherwise return null.
 
-## 8. Stash limits, directory name and frontend lookup
+The materials limit is `[d2rcore.stash] set_materials_limit` from `core.settings.stash_set_materials_limit()`, read at registration, 99 by default and never above 255.
 
-### 8.1 `GetSharedStashGoldLimit` (1125)
+## 8. Settings
 
-`int32_t GetSharedStashGoldLimit(void)` — `p = game.fn.stash.SharedPageCount()` (unsigned). Return `p × game.const.stash.goldPerSharedPage` when that is `≤ 2,147,483,647`, else `2,147,483,647`.
+| Setting | Values | Default | Read through |
+|-|-|-|-|
+| `[d2rcore.save_format] mode` | `"retail"`, `"extended"` | `"retail"` | `core.settings.save_format_extended` |
+| `[d2rcore.stash] set_materials_limit` | 0…255 | 99 | `core.settings.stash_set_materials_limit` |
 
-### 8.2 `IncrementAdvancedStashItemQuantity` (1000)
+Both are read once, when the group registers.
 
-`Unit* IncrementAdvancedStashItemQuantity(Unit* owner, uint32_t key)`
+## 9. Bindings
 
-1. Return null unless `game.fn.unit.HasState(owner, game.const.state.advancedStash) != 0`.
-2. `item = game.fn.stash.FindAdvancedStashItem(owner, key)`. If null: report the assertion through `game.fn.debug.Assert`; if it requests a break, break into the debugger; return null.
-3. `row = game.fn.tables.ItemTypeRecord(game.fn.item.GetTypeKey(item), game.fn.item.GetDataBank(item))`. Return null unless `row` and `game.field.itemTypeRecord.advancedStashStackable` are set.
-4. `q = game.fn.item.GetAdvancedStashQuantityRecord(item)`. Return null if null or `game.field.advancedStashQuantity.value ≥ MaterialsLimit`.
-5. Increment the quantity by 1 and return `item`.
+Every name below is one the code resolves.
 
-`MaterialsLimit` = `[d2rcore.stash] set_materials_limit` (default 99, maximum 255).
+**`game.fn`**
+- originals (21): `ReadItemsByVersion.original`, `PlaceDecodedSaveItem.original`, `WritePlayerSaveWithEnvironmentCapture.original`, `WriteD2sFileWithEnvironment.original`, `CloseD2sFileWithEnvironment.original`, `ReadOfflineCharacterSummaryWithEnvironment.original`, `FindFrontendLaunchCachedSaveFile.original`, `SetSavedGameDirectoryName.original`, `DecodeItem.original`, `ReadItemHeader.original`, `WritePlayerSaveIntro.original`, `ReadSharedStashStreams.original`, `ProcessSaveFile.original`, `WriteAdvancedStashProxySaveToBuffer.original`, `WriteExpansionPlayerDataSaveToBuffer.original`, `SerializeItem.original`, `ReadSavePreviewBytes.original`, `WriteStashItemList.original`, `FinishSaveBatch.original`, `AppendSaveInputBytes.original`, `DeleteCharacterSaveFile.original`;
+- bit streams: `bit_reader_read`, `bit_writer_write`;
+- data: `ItemStatCostRow`, `ItemsRow`, `get_data_tables`, `runeword_id_valid`, `mem_alloc`;
+- units and clients: `unit_has_state`, `unit_room`, `end_death_room_cleanup`, `end_death_unit_cleanup`, `find_client`, `client_reset_save_streams`;
+- stash and batches: `advanced_stash_item_by_id`, `shared_stash_tab_count`, `save_batch_abort`.
 
-### 8.3 `SetSavedGameDirectoryName` (1142)
+The bindings every save write needs are listed in §1.7.
 
-`void SetSavedGameDirectoryName(const char* name)` — when the host's launch facts say the game is the China-region client, replace `name` with `Diablo II Resurrected (CN)`. Call original with the (possibly replaced) name.
+**`game.field`**
+- `BitStream.error`;
+- `unit.kind`, `unit.id`, `unit.data`, `Unit.statList`, `Unit.dataCtx`;
+- `item_data.flags`, `item_data.page`, `item_data.file_index`, `item_data.advanced_stash_quantity`;
+- `player_data.name`;
+- `ItemStatCost.saveBits`, `ItemStatCost.valShift`, `ItemStatCost.csvBits`, `ItemStatCost.csvParam` (one byte each), `ItemStatCost.saveAdd`, `ItemStatCost.saveParamBits`, `ItemStatCost.flags` (four bytes each);
+- `ItemsRow.advancedStashStackable`;
+- `client.save_streams`, `client.save_stream_count`, `save_stream.data`, `save_stream.size`;
+- `data_tables.setitems_count`, `data_tables.uniqueitems_count`;
+- `chronicle_sets.sets`, `chronicle_sets.uniques`, `chronicle_sets.runewords`;
+- `chronicle_table.buckets`, `chronicle_table.bucket_count`;
+- `chronicle_node.next`, `chronicle_node.category`, `chronicle_node.id`, `chronicle_node.tag`, `chronicle_node.value`;
+- `chronicle_list.entries`, `chronicle_list.count`, `chronicle_list.capacity`, `chronicle_list.valid`;
+- `char_summary.level`;
+- `save_cache.entries`, `save_cache.count`, `save_cache_entry.path`.
 
-### 8.4 `FindFrontendLaunchCachedSaveFile` (1141)
+**`game.const`**: `unit_type_player`, `unit_type_item`, `item_flag_runeword`, `isc_flag_csv_signed`, `item_page_custom`, `stat_level`, `state_advanced_stash`, `save_stream_stride`, `chronicle_data_edition`.
 
-`void* FindFrontendLaunchCachedSaveFile(void* cache, const char* name)`
+**Host services**
+- `core.log.info`, `core.log.warn`, `core.log.error`;
+- `d2rloader.devlog`;
+- `core.mod.name`;
+- `core.settings.save_format_extended`, `core.settings.stash_set_materials_limit`, `core.settings.china_region`;
+- `core.fs.handle_path`;
+- `svc.inventory.saved_page_load_begin`, `svc.inventory.saved_page_place`, `svc.inventory.saved_page_load_end`.
 
-1. Return null if `cache` or `name` is null, the original binding is unbound, or `name` is empty.
-2. `e = original(cache, name)`; return `e` when non-null.
-3. Return null unless `name` ends in `.d2s` (case-insensitive) and the cache holds entries (`game.field.saveCache.entries`, `.count`).
-4. Count the non-null entries whose file name (`game.field.saveCacheEntry.fileName`, empty when null) ends in `.d2s` (case-insensitive). Return that entry when exactly one matches, else null.
+**Other OpenLoader exports** (looked up by ordinal in the shared export table): 1242 (read a base stat), 1249 (set a base stat), 1272 (copy a stat list's base stats).
 
-## 9. Binding registry entries (neutral names)
-
-Functions: `game.fn.<Export>.original` for exports 1043, 1044, 1058, 1061, 1062, 1063, 1141, 1142, 1207, 1211, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220, 1343, 1360; `game.fn.bits.{Init, Write, Read, BytesUsed}`; `game.fn.tables.{Get, ItemTypeRecord}`; `game.fn.stats.SetBaseStat`; `game.fn.unit.{GetStat, HasState, GetRoom, Free}`; `game.fn.room.RemoveUnit`; `game.fn.item.{GetLocation, GetSize, SetOwnerFlags, GetTypeKey, GetDataBank, GetAdvancedStashQuantityRecord}`; `game.fn.inventory.{Get, PlaceAt, FindPlacement, RemoveItem, RefreshPlayer}`; `game.fn.saveInput.{ForClient, Reset}`; `game.fn.saveBatch.{Commit, Abort}`; `game.fn.save.{GetFolder, Checksum}`; `game.fn.file.Delete`; `game.fn.memory.DefaultAllocator`; `game.fn.chronicle.IsRunewordValid`; `game.fn.stash.{SharedPageCount, FindAdvancedStashItem}`; `game.fn.debug.Assert`.
-
-Globals: `game.var.session.role`.
-
-Fields: `game.field.bitBuffer.error`; `game.field.d2sHeader.{magic, version, fileSize, checksum, level, name}`; `game.field.d2iPage.{version, size, kind}`; `game.field.saveInput.{pages, pageCount}`; `game.field.saveInputPage.{data, size}`; `game.field.saveOwner.name`; `game.field.player.name`; `game.field.unit.{type, data, dataBank, statList, flags.corpse, dataVersion, id}`; `game.field.item.ownerUnitId`; `game.field.itemData.{page, flags.runeword, flags.unplaceable, ownerInventory}`; `game.field.itemRecord.flags`; `game.field.inventory.{items, firstItem, lastItem, itemCount, grids}`; `game.field.statEntry.{id, param, value}`; `game.field.statList.{entries, count}`; `game.field.tables.{itemStatCostCount, uniqueItemsCount, setItemsCount}`; `game.field.itemStatCost.{saveBits, saveAdd, saveParamBits, valShift, csvBits, csvParam, csvSigned, name}`; `game.field.itemTypeRecord.advancedStashStackable`; `game.field.advancedStashQuantity.value`; `game.field.chronicleHeader.{magic, version, uniqueCount, setCount, runewordCount}`; `game.field.chronicleList.{entries, count, capacity, valid}`; `game.field.chronicleSets.{unique, set, runeword}`; `game.field.characterSummary.level`; `game.field.saveEntry.fileName`; `game.field.saveCache.{entries, count}`; `game.field.saveCacheEntry.fileName`.
-
-Constants: `game.const.save.{magic, magicBytes, headerBytes, currentVersion, oldestVersion, retailMaxBytes, legacyItemHeaderBelowVersion}`; `game.const.d2s.{minBytes, levelMax}`; `game.const.d2i.{pageHeaderBytes, kindMax}`; `game.const.itemfmt.{legacyHeaderBytes, affixBits, affixMax, rareNameBits, rareNameMax, identityNone, statIdBits, statEnd}`; `game.const.stats.{sectionMagic, sectionMagicBytes}`; `game.const.statEntry.{idMax, paramMax}`; `game.const.stat.{characterLevel, chronicle, groupedHeads, groupedFollowers}`; `game.const.state.advancedStash`; `game.const.inventory.{customPage, gridSentinel, maxItemCount}`; `game.const.session.{localRole, hostRole, listenBit}`; `game.const.unitType.{item, player}`; `game.const.unit.{dataVersionMin, dataVersionMax}`; `game.const.fileDelete.{success, fileNotFound, pathNotFound}`; `game.const.chronicle.{magic, version, headerBytes, recordBytes, zeroTag}`; `game.const.loadResult.{badFile, stashFailed, statsFailed, itemsFailed}`; `game.const.stash.goldPerSharedPage`.
-
-A missing binding makes the export call original (when it has one) and otherwise return its documented failure value.
+**Missing bindings.** The first time an export finds a binding it needs unbound, it logs ERROR `"%s: binding %s is not bound; the export runs without its added checks."` (once per export and binding). Then:
+- a missing original makes the export return its failure value (§1.8, or 0, null or 1 as its section states);
+- 1214, 1215 and 1343 refuse without calling original when a binding their checks need is missing, with their own ERROR instead of the one above (§7.1, §3.2, §7.5);
+- every other export takes its documented failure path.
 
 ## 10. Cross-group dependencies
 
 | Dependency | Owner | Used by |
 |-|-|-|
-| Environment snapshot, observation summary, save-metadata channel to and from TCP/IP peers, environment-manifest validation | network and environment group | §2.4, §7.1, §7.2 |
-| Character environment status cache and badges | frontend and character launch group | §7.3, §7.4 |
-| Backup checkpoint staging (`[d2rloader.backups]`) | settings and backups owner | §7.1 |
-| Inventory service custom player page provider (identity, Active/Configured, width, height, provider use) | Inventory service | §5.4, §5.5 |
-| Settings `[d2rcore.save_format]`, `[d2rcore.stash]` | settings owner | §2.1, §8.2 |
+| Base-stat read, base-stat write, base-stat copy (1242, 1249, 1272) | wide-stats group | §4.6, §5.1, §5.3 |
+| Custom player page load scope and placement | inventory service | §4.8, §4.9 |
+| `[d2rcore.save_format]`, `[d2rcore.stash]`, China-region detection, restart notice on reload | settings owner | §1.1, §3.8, §7.7 |
+| Developer log categories | core logging | §5.1 |
+| Item-read state shared with `ReadWideItemProperties` (1320) | wide-stats group | §2, §4.1 |
+| Shared-stash tab hooks (135–143, 1027–1029) and `add_shared_tabs` | stash-tabs spec (`stash-tabs.md`) | §0.1, §7.6 |
 
-## 11. Synthetic behaviour test vectors
-
-All vectors use the fakegame harness with stand-in bindings; harness constants are symbolic and the expected results follow from them. No game data is used. `B` is a fake bit buffer that records `(value, bits)` writes and serves reads from a queue.
+## 11. Synthetic test vectors (fakegame)
 
 | Id | Setup | Call | Expected |
 |-|-|-|-|
-| V-1000-1 | owner has state `game.const.state.advancedStash`; `FindAdvancedStashItem` returns item; `advancedStashStackable` set; quantity value 50; `MaterialsLimit = 99` | `IncrementAdvancedStashItemQuantity(owner, 7)` | quantity incremented to 51; returns item |
-| V-1000-2 | owner does not have state `game.const.state.advancedStash` | `IncrementAdvancedStashItemQuantity(owner, 7)` | returns null; nothing else called |
-| V-1044-1 | item page is not `game.const.inventory.customPage`; item has data | `PlaceDecodedSaveItem(game, player, &item, &slot)` | original called; returns original's result |
-| V-1044-2 | item is `game.const.unitType.item`, page `game.const.inventory.customPage`, valid guard with snapshot `w=4 h=3`, location `(1,2)`, footprint `(1,1)`, inventory valid, `itemCount < maxItemCount`; `PlaceAt` returns 1; postconditions hold | `PlaceDecodedSaveItem(game, player, &item, &slot)` | `placedAny` set; returns 0 (success via PlaceCustomPageItem returning 1) |
-| V-1058-1 | `ExtendedEnabled`; original returns 0; `*outSize = 500`; buffer is a valid extended D2S; stat level `< game.const.d2s.levelMax`; capture builds successfully | `WritePlayerSaveWithEnvironmentCapture(game, player, buf, &sz, 1048576, 0)` | `BatchFailed` false; `PendingCapture` populated; INFO lines logged; returns 0 |
-| V-1058-2 | `ExtendedEnabled`; original returns 0; overflow set in WriteCtx | `WritePlayerSaveWithEnvironmentCapture(game, player, buf, &sz, 1048576, 0)` | `BatchFailed` true; `*outSize = 0`; ERROR logged; returns 1 |
-| V-1059-1 | StatCapture installed | `WriteItemSaveStatId(W, 300, 16)` | item set bit 300 set; player set untouched; `game.fn.bits.Write(W, 300, 16)` called |
-| V-1060-1 | StatCapture installed | `WritePlayerSaveStatId(W, 150, 16)` | player set bit 150 set; item set untouched; `game.fn.bits.Write(W, 150, 16)` called |
-| V-1061-1 | PendingCapture present; original returns 0; `*written == size`; data is a complete D2S with matching capture; path resolves | `WriteD2sFileWithEnvironment(&h, data, 1024, &w)` | SHA-256 computed; sidecar prepared; entry remembered for close; returns 0 |
-| V-1061-2 | original returns 5 (failure) | `WriteD2sFileWithEnvironment(&h, data, 1024, &w)` | ERROR logged with Windows error; no sidecar prepared; returns 5 |
-| V-1062-1 | remembered entry with prepared sidecar bytes; original returns 0 | `CloseD2sFileWithEnvironment(&h)` | sidecar published (atomic write); INFO logged; status cache refreshed; returns 0 |
-| V-1062-2 | remembered entry; original returns 3 (failure) | `CloseD2sFileWithEnvironment(&h)` | ERROR logged; existing sidecar kept; returns 3 |
-| V-1063-1 | original returns true; summary level non-zero; D2S file valid; sidecar matches D2S | `ReadOfflineCharacterSummaryWithEnvironment(e, s, a3, a4, a5)` | returns true; status cache entry `ok` |
-| V-1063-2 | original returns true; D2S valid; no sidecar file | same | returns true; status cache entry `missing` |
-| V-1125-1 | `SharedPageCount = 3`, `goldPerSharedPage = 2,500,000` | `GetSharedStashGoldLimit()` | `7,500,000` |
-| V-1125-2 | `SharedPageCount = 1000` | same | `2,147,483,647` |
-| V-1212-1 | data with flags bit 19 set, valid marker byte `5`, not legacy, `size` sufficient | `ReadItemHeader(owner, data, size, 0, a5, currentVersion)` | `ReadExtended = true`; original called; returns original's result |
-| V-1213-1 | original returns 0; `WriteExtended()` true; cursor at buffer start | `WritePlayerSaveIntro(a1, player, a3, &cursor)` | `game.field.d2sHeader.version` written as `ExtendedVersion`; returns 0 |
-| V-1214-1 | client non-null; `ValidStashPages` passes; original returns 0; context not failed | `ReadSharedStashStreams(a1, client)` | returns 0 |
-| V-1216-1 | `ExtendedEnabled`; original returns 1; no overflow | `WriteAdvancedStashProxySaveToBuffer(a1, owner, pageHdr)` | page version set to `ExtendedVersion`; returns 1 |
-| V-1217-1 | `ExtendedEnabled`; original returns 0 (failure) | `WriteExpansionPlayerDataSaveToBuffer(a1, owner, pageHdr)` | `BatchFailed` set; ERROR logged with section `expansion player data`; returns 0 |
-| V-1218-1 | outer WriteCtx `{extended: true}`; `inherit = 1`; original returns 1; no overflow | `SerializeItem(item, buf, a3, 1)` | inner context extended; `CurrentItem = item`; returns 1 |
-| V-1219-1 | original returns 12; `readOffset == 0`; data has valid magic and accepted version; `12 ≤ SizeLimit(version)` | `ReadSavePreviewBytes(a1, data, a3, 0)` | returns 12; ReadCtx.extended set when version is `ExtendedVersion` |
-| V-1220-1 | original returns -1 | `WriteStashItemList(buf, owner, version)` | write overflow marked; returns 0 |
-| V-1222-1 | no WriteCtx | `WriteItemFormatFlags(B, 16, 32)` | writes `(16 + 2^19, 32)` then `(5, 8)` |
-| V-1222-2 | WriteCtx `{extended:false}` | `WriteItemFormatFlags(B, 16 + 2^19, 32)` | writes `(16, 32)` only |
-| V-1224-1 | item with dataBank; list has one entry `{id 0, param 0, value 10}`; `saveBits = 8`, `saveAdd = 0`, `valShift = 0`; extended | `WriteItemFormatStatList(item, B, list)` | writes `(0, 16)` then `(10, 8)`; no terminator; no overflow |
-| V-1225-1 | `WriteExtended()` true | `WriteItemFormatStatEnd(B)` | writes `(0xFFFF, 16)` |
-| V-1225-2 | `WriteExtended()` false; `statEnd = 511`, `statIdBits = 9` | `WriteItemFormatStatEnd(B)` | writes `(511, 9)` |
-| V-1207-1 | original returns `1 + 2^19`; read queue `[5]` | `ReadItemFormatFlags(B, 32)` | returns `1`; `ReadFailed` false |
-| V-1207-2 | original returns `1 + 2^19`; read queue `[4]` | `ReadItemFormatFlags(B, 32)` | returns `1`; `ReadFailed` true; ReadCtx.failed true |
-| V-1209-1 | `ReadExtended`; read `[0xFFFF]` | `ReadItemFormatIdentity(B, 12)` | returns `0xFFFFFFFF`; no failure |
-| V-1209-2 | `ReadExtended`; read `[0x8000]` | same | returns `0x8000`; `ReadFailed` true |
-| V-1211-1 | flags bit 19 set, marker byte `5`, not legacy, version = current, `fromSave = 0` | `DecodeItem(owner, data, size, 0, &outA, currentVersion, &err)` | original called with `ReadExtended = true` |
-| V-1211-2 | flags bit 19 set, marker byte `4` | same | returns 0; `*outError = 1`; original not called |
-| V-1227-1 | unit with entries `{id 0, param 0, value 5}`, `csvBits = 10`, `csvParam = 0`, `csvSigned = 0`; extended | `WritePlayerStats(a1, unit, &cur, end)` with 32 free bytes | `game.const.stats.sectionMagic` bytes; writes `(0,16) (5,10) (0xFFFF,16)`; `cur` advanced by `game.const.stats.sectionMagicBytes + BytesUsed`; returns 0 |
-| V-1227-2 | as V-1227-1 but `value = 4000`, `csvSigned = 0` | same | value written clamped to `1023` (unsigned range `[0, 2^10 − 1]`) |
-| V-1228-1 | span starting with `game.const.stats.sectionMagic` bytes + the V-1227-1 bit stream; ReadCtx extended | `ReadPlayerStats(a1, unit, &cur, end)` | `SetBaseStat(unit, 0, 5, 0)`; returns 0 |
-| V-1228-2 | span of zero bytes (magic mismatch) | same | returns `statsFailed`; `ReadFailed` true |
-| V-1230-1 | pet with entries `{id 0, param 0, value 70000}`, `csvBits = 10`, `csvParam = 0`; extended | `WritePetFormatStats(pet, B)` | value width is 32 (pet mode); writes `(0,16) (70000,32) (0xFFFF,16)` |
-| V-1231-1 | span starting with `game.const.stats.sectionMagic` bytes + bit stream `(0,16) (70000,32) (0xFFFF,16)`; ReadCtx extended; pet mode | `ReadPetStats(a1, pet, &cur, end)` | `SetBaseStat(pet, 0, 70000, 0)`; returns 0 |
-| V-1235-1 | WriteCtx `{extended:true}`; CurrentItem runeword | `WriteItemFormatMagicAffix(B, 0x9000, 11)` | writes `(0, 16)` |
-| V-1235-2 | any | `WriteItemFormatMagicAffix(B, 2, 1)` | returns 0; `B.error = 1` |
-| V-1236-1 | WriteCtx `{extended:true}` | `WriteItemFormatRareName(B, 0x10000, 8)` | writes `(0x10000, 17)` |
-| V-1236-2 | WriteCtx `{extended:true}` | `WriteItemFormatRareName(B, 65537, 8)` | returns 0; `B.error = 1`; overflow set |
-| V-1237-1 | `ReadExtended`; read `[0x7000]` | `ReadItemFormatMagicAffix(B, 11)` | returns `0x7000`; no failure |
-| V-1238-1 | `ReadExtended`; read `[0x10000]` | `ReadItemFormatRareName(B, 8)` | returns `0x10000`; no failure |
-| V-1238-2 | `ReadExtended`; read `[65537]` | `ReadItemFormatRareName(B, 8)` | returns 0; `B.error = 1`; `ReadFailed` true |
-| V-1043-1 | `ExtendedEnabled = false` | `ReadItemsByVersion(game, player, a3, ExtendedVersion, a5, a6, &c)` | returns 1; `c = 0`; original not called |
-| V-1105-1 | header with counts `(1,0,0)`, record `{id 3, tag 7, value 9}`, uniques count 10 | `ReadSaveBlock(&out, &cur, end)` | one entry `{3, 0, 7, 9}`; `valid`; cursor advanced |
-| V-1105-2 | magic wrong | same | `out` empty, `valid = false`, cursor unchanged |
-| V-1104-1 | unique set with `{id 3, tag 0, value 9}`; capacity 1 | `WriteSaveBlock(sets, &cur, end)` | header counts `(1,0,0)`; record tag `zeroTag`; returns 1 |
-| V-1343-1 | input has no pages; `startNewPage = true`; 70,000 bytes starting with `game.const.save.magic` + `ExtendedVersion`; `ExtendedEnabled`; `retailMaxBytes = 65,536` | `AppendSaveInputBytes(cid, bytes, 70000, true)` | original called (total exceeds retailMaxBytes but ≤ 1,048,576 and extended header matches) |
-| V-1343-2 | same with `ExtendedEnabled = false` | same | returns 0; original not called |
-| V-1215-1 | data with version `ExtendedVersion`, `ExtendedEnabled = false` | `ProcessSaveFile(game, client, data, size, &p, a6, a7, a8, ExtendedVersion)` | returns `badFile`; `*outPlayer = null`; logs the "save format is unsupported" text |
-| V-1360-1 | original returns `game.const.fileDelete.success` | `DeleteCharacterSaveFile("C:\\s\\A.D2S")` | `game.fn.file.Delete("C:\\s\\A.d2rl")` called; returns `game.const.fileDelete.success` |
-| V-1141-1 | original returns null; cache entries `X.d2s`, `Y.txt` | `FindFrontendLaunchCachedSaveFile(c, "Z.d2s")` | returns the `X.d2s` entry |
-| V-1141-2 | cache entries `X.d2s`, `W.D2S` | same | null |
-| V-1142-1 | China-region launch fact set | `SetSavedGameDirectoryName("Diablo II Resurrected")` | original called with `Diablo II Resurrected (CN)` |
-| V-1221-1 | `BatchFailed = true` | `FinishSaveBatch()` | `Abort` called; ERROR logged; `Commit` not called |
-| V-SC-1 | encode a sidecar: schema 0, `d2sChecksum = 1`, `d2sSize = 1024`, `d2sSha256` = SHA-256 of 1024 bytes of `0xAA`, zero plugins, zero stats, strings `"1.0"` and `"1"` | encode then parse | round trip equal; `historyFlags` bit 2 set; `sealMode = 0`; seal blocks zero; `d2sSize = 1024`; `d2sSha256` non-zero; header bytes `44 32 52 4C 02 00 2C 00` |
-| V-SC-2 | V-SC-1 bytes with one body byte flipped | parse | error 9 (bodyDigest mismatch) |
-| V-SC-3 | V-SC-1 bytes with `reserved0 = 1` (digest recomputed) | parse | error 11 (rejected field) |
-| V-SC-4 | existing sidecar with `sealMode = 1` | `PrepareSidecar` | new history: new `recordId`, `revision = 1`, `historyFlags` bits 0 and 2 set |
-| V-SC-5 | existing unsealed sidecar, revision 4, `updatedAt` in the past | `PrepareSidecar` | same `recordId`; `revision = 5`; `previousSidecarSha256` = SHA-256 of old bytes |
+| V-1.2-1 | extended disabled | accept `0x69`, `0x47`, `0x46`, 1146224645 | yes, yes, no, no |
+| V-1.2-2 | extended enabled | accept 1146224645; cap of 1146224645; cap of `0x69` | yes; `0x100000`; `0xFFFF` |
+| V-1.2-3 | extended disabled | cap of 1146224645 | `0xFFFF` |
+| V-1.4-1 | page streams | empty; 2 bytes; 8 bytes not starting with the signature; a valid 64-byte page; same page with length field 65; same page with kind 3 | pass, fail, pass, pass, fail, fail |
+| V-1.4-3 | a valid 64-byte page with header format 3; with gold `0x80000000` | page check | fail; fail |
+| V-1219-1 | header (`55 AA 55 AA`, `0x69`), count 3000 | 1219 | 3000, read context not wide |
+| V-1219-2 | (`55 AA 55 AA`, 1146224645), count 3000, extended disabled | 1219 | 0 |
+| V-1219-3 | (`55 AA 55 AA`, 1146224645), count 70000, extended enabled | 1219 | 70000, read context wide |
+| V-1219-4 | (`55 AA 55 AA`, `0x69`), count 70000 | 1219 | 0 |
+| V-1219-5 | (`55 AA 55 AA`, `0x46`), count 2000; and signature `12345678` | 1219 | 0; 0 |
+| V-1215-1 | extended file, extended disabled | 1215 | 9, out cleared, ERROR "Character save rejected: its save format …" |
+| V-1215-2 | valid retail file, a 2-byte stash stream | 1215 | 9, stash ERROR |
+| V-1215-3 | valid extended file, original returns 0, a nested item read failed | 1215 | 9; unit freed; client streams reset; extended-record ERROR |
+| V-1063-1 | original succeeds after 1219 accepted `0x69` or the extended value, summary level 0 | 1063 | returns 1; level 255 |
+| V-1063-2 | the same with `0x68`, `0x60` or `0x47` | 1063 | returns 1; level 0 |
+| V-1360-1 | original bound | 1360 | 0; no other delete |
+| V-1141-1 | original misses; cache holds `Saves/foo.d2s`; name `"FOO.D2S"` | 1141 | that entry |
+| V-1141-2 | original misses; cache holds only `Bar.d2s`; name `"Foo.d2s"` | 1141 | null |
+| V-1141-3 | original misses; cache holds `a/Foo.d2s` and `b/foo.d2s`; name `"Foo.d2s"` | 1141 | null |
+| V-1211-3 | a wide item whose decoder calls 1320 | 1211 | 1320 reads wide; a truncated property list fails the decode |
+| V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, unit null |
+| V-1211-2 | bit 19 set, next byte 5, version `0x60` | 1211 | 0, error flag 1 |
+| V-1207-1 | stream bytes `10 00 88 00 05` | 1207 | flags with bytes `10 00 80 00`; 40 bits read; no failure |
+| V-1207-2 | stream bytes `10 00 88 00 03` | 1207 | flags with bytes `10 00 80 00`; item failed |
+| V-1222-1 | wide, flags bytes `10 00 80 00` | 1222 | writes `10 00 88 00`, then 5 in 8 bits |
+| V-1235-1 | wide; value `0x9000`; serializing a runeword item / a plain item | 1235 | writes 0 in 16 bits / fails |
+| V-1236-1 | retail, value `0x100` | 1236 | 0, stream failed, write failed |
+| V-1224-1 | wide; stats 17 = 40, 18 = 60, both `ValShift` 0 | 1224 | id 17 (16 bits), value 17, value 18; no separate id 18 |
+| V-5.3-1 | retail; stat 0 = 30, `CSvBits` 10 | 1227 | `67 66`, bits `000000000 0111100000 111111111`; cursor +6 |
+| V-5.3-2 | unsigned stat 2327 with `CSvBits` 11; signed stat −5 with `CSvBits` 8 | 1227 | 2047; `0xFB` |
+| V-5.3-3 | list whose second entry has an unknown id | 1228 | 18; first entry not applied |
+| V-6-1 | one set discovery (row 4, tag 0, value 1778384896) | 1104 | `C0 ED EA C0 01 00 01 00 00 00 00 00` + 8 zero bytes + `04 00 00 00 5D 6A 00 00 00 6A`; 30 bytes; returns 1 |
+| V-6-2 | the block from V-6-1 | 1105 | one entry (4, category 0, tag 27229, 1778384896); valid 1 |
+| V-6-3 | header with version 2 | 1105 | list empty, valid 0, cursor unchanged |
+| V-1216-1 | original returns 0 | 1216 | 0; batch-failed; then 1221 calls `save_batch_abort` and logs ERROR |
+| V-1216-2 | extended enabled, original returns 500 | 1216 | 500; header version 1146224645 |
+| V-1216-3 | extended enabled; a kind-0 tab page, then a kind-1 page | 1216 twice | both headers get version 1146224645 |
+| V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort`, or, when that is the missing binding, logs that the batch could not be cancelled |
+| V-1.7-2 | setting extended, gate closed, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
+| V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
+| V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |
+| V-1208-1 | wide / retail; file index 300 | 1208 | 16 bits `0x012C` / 12 bits `0x12C` |
+| V-1208-2 | wide / retail; file index −1 | 1208 | 16 bits `0xFFFF` / 12 bits `0xFFF` |
+| V-1208-3 | wide; ids 32767, 32768, 36864, 65534 | 1208 | written; fails; fails; fails (nothing written, stream and write failed) |
+| V-1208-4 | retail; ids `0xFFE`, `0xFFF` | 1208 | written; fails |
+| V-1208-5 | extended save whose item has unique id `0x9000` | 1058, then 1221 | 1058 returns 1, batch-failed; 1221 calls `save_batch_abort` |
+| V-1.4-2 | empty extended kind-0 page | page check | 68 bytes: `55 AA 55 AA 02 00 00 00 05 00 52 44 00 00 00 00 44 00 00 00 00 00 00 00`, 40 zero bytes, `4A 4D 00 00`; passes |
+| V-5.3-4 | wide; stat 0 = 30, `CSvBits` 10 | 1227 | `67 66 00 00 1E FC FF 03` |
+| V-1222-2 | retail / wide; flags bytes `10 00 80 00` | 1222 | `10 00 80 00` / `10 00 88 00 05` |
+| V-1224-2 | item stat id 600, value non-zero | 1224 | retail: fails; wide: id written as `58 02` |
+| V-1343-1 | stream 0 grows past 64 KiB, starts `55 AA 55 AA 05 00 52 44`, extended enabled | 1343 | original's result |
+| V-1343-2 | stream 1 grows past 64 KiB, starts with the signature | 1343 | 0 |
+| V-1343-3 | a stream binding or `game.fn.find_client` unbound; two chunks | 1343 | 0 both times; original not called; one ERROR |
+| V-1125-1 | tab counts 0, 3, 858, 859 | 1125 | 0; 7,500,000; 2,145,000,000; 2,147,483,647 |
+| V-1000-1 | owner in the advanced-stash state, stackable item, quantity 98, limit 99 | 1000 | quantity 99; returns the item |
+| V-1000-2 | same, quantity 99 | 1000 | null; quantity unchanged |

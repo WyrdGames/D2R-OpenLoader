@@ -142,7 +142,7 @@ struct WsBindings {
     int32_t  (*fn_StackRefillContext)(void*);
 
     /* ── game.field (offsets) ── */
-    intptr_t f_isc_Signed;
+    intptr_t f_isc_flags;
     intptr_t f_isc_Damagerelated;
     intptr_t f_isc_queueChanged;
     intptr_t f_isc_fMin;
@@ -321,6 +321,7 @@ struct WsBindings {
     int32_t  c_CooldownFrameDivisor;
     uint32_t c_DamageFlagMissile;
     uint32_t c_DamageFlagCritical;
+    uint32_t c_IscFlagSigned;
     int32_t  c_AddSkillLine97;
     int32_t  c_RemoveSkillLine97;
     int32_t  c_WideStatSectionMaxBytes;
@@ -391,11 +392,6 @@ struct WsBindings {
 
 extern WsBindings g_ws;
 
-/* Thread-local item-read state (§2.6, D2RLoader-owned). */
-extern thread_local constinit uint8_t  tl_wideItemFormat;
-extern thread_local constinit uint8_t  tl_itemReadFailed;
-extern thread_local constinit uint8_t* tl_itemReadContext; /* points at a failure byte */
-
 /* Stat list flag bits (§2.3) are game-owned: every bit value is resolved
  * from the seam registry (game.const.StatListFlag*) into g_ws.c_Sl*. */
 
@@ -426,6 +422,8 @@ inline void* unit_statList(void* u) { return fld<void*>(u, g_ws.f_unit_statList)
 inline uint8_t unit_dataCtx(void* u) { return fld<uint8_t>(u, g_ws.f_unit_dataCtx); }
 
 inline bool is_extended(void* list) { return (sl_flags(list) & g_ws.c_SlExtended) != 0; }
+// The game image keeps "Signed" as a flags bit, not the field the spec names.
+inline bool is_signed_stat(void* row) { return (cfld<uint32_t>(row, g_ws.f_isc_flags) & g_ws.c_IscFlagSigned) != 0; }
 inline bool is_damage_related(void* row) { return cfld<int32_t>(row, g_ws.f_isc_Damagerelated) != 0; }
 
 int32_t base_read(void* list, uint32_t s, uint32_t l);
