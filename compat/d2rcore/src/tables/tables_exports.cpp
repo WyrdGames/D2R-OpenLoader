@@ -279,10 +279,11 @@ static void Exp_LoadOrWriteExcelCodePage(uint8_t ds, const char* name,
 }
 
 // 2.5 CreateExcelFile (1184)
-static void Exp_CreateExcelFile(void* text) {
+// Returns what the original returns: the game passes that value on to CompileExcelFile (1039) as its source.
+static void* Exp_CreateExcelFile(void* text) {
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
+    auto orig = bfn<void*(void*)>("game.fn.CreateExcelFile.original");
     auto af = mem_alloc_fn();
     auto ff = mem_free_fn();
 
@@ -294,7 +295,7 @@ static void Exp_CreateExcelFile(void* text) {
         if (data[i] == '\n' && (i == 0 || data[i-1] != '\r')) ++n;
     }
 
-    if (n == 0 || cnt == 0) { if (orig) orig(text); return; }
+    if (n == 0 || cnt == 0) return orig ? orig(text) : nullptr;
 
     if (cnt < 0 || cnt + n < cnt)
         TableFatalHard("Excel text", kNoRow, "line endings exceed the buffer size limit");
@@ -313,8 +314,7 @@ static void Exp_CreateExcelFile(void* text) {
             }
         }
         fw(text, cc, newlen);
-        if (orig) orig(text);
-        return;
+        return orig ? orig(text) : nullptr;
     }
 
     char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
@@ -334,15 +334,15 @@ static void Exp_CreateExcelFile(void* text) {
         fw(tmp_buf, dd, static_cast<void*>(nb));
         fw(tmp_buf, cc, newlen);
         VecSetCapacity(tmp_buf, newlen, false);
-        if (orig) orig(tmp_buf);
+        void* source = orig ? orig(tmp_buf) : nullptr;
         ff(nb);
-    } else {
-        ff(data);
-        fw(text, dd, static_cast<void*>(nb));
-        fw(text, cc, newlen);
-        VecSetCapacity(text, newlen, false);
-        if (orig) orig(text);
+        return source;
     }
+    ff(data);
+    fw(text, dd, static_cast<void*>(nb));
+    fw(text, cc, newlen);
+    VecSetCapacity(text, newlen, false);
+    return orig ? orig(text) : nullptr;
 }
 
 // =====================================================================

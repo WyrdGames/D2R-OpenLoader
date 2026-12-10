@@ -207,9 +207,10 @@ static bool mock_orig_bool(uint8_t) {
     return true;
 }
 
-static void mock_create_orig(void* text) {
+static void* mock_create_orig(void* text) {
     g_orig_called = true;
     g_orig_text_arg = text;
+    return text;
 }
 
 static void mock_orig_void(bool) { g_orig_called = true; }
@@ -766,7 +767,7 @@ static void test_v23_v24() {
 }
 
 static void test_v25_v27() {
-    auto fn = get_exp<void(void*)>(1184);
+    auto fn = get_exp<void*(void*)>(1184);
     // V25: "a\nb\r\nc\n" -> "a\r\nb\r\nc\r\n"
     {
         const char* src = "a\nb\r\nc\n";
@@ -2184,7 +2185,7 @@ static void test_record_mode_keeps_memory_safety_aborts() {
             static char text[] = "a\nb";
             static FakeVec v{text, 3, 3};
             g_alloc_fails = true;
-            t.find_by_ordinal<void(void*)>(1184)(&v); }},
+            t.find_by_ordinal<void*(void*)>(1184)(&v); }},
         {"vector storage allocation failed", [](ol::cr::ExportTable& t) {
             static FakeVec v{nullptr, 0, 0};
             g_alloc_fails = true;
@@ -2225,7 +2226,7 @@ static void test_vector_external_is_capacity_bit() {
     std::free(o.data);
 
     // CreateExcelFile: external text with room is not rewritten in place.
-    auto create = get_exp<void(void*)>(1184);
+    auto create = get_exp<void*(void*)>(1184);
     char ext_text[8] = {'a', '\n', 0, 0, 0, 0, 0, 0};
     FakeVec t{ext_text, 2, 8 | kExt};
     g_orig_text_arg = nullptr;

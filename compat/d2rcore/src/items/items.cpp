@@ -761,20 +761,21 @@ bool UniqueItemsShareCarryOneGroup(const void* first, const void* second) {
 
 /* 4.5 CanEquipItemPairTargetDefault (1080) &
        CanEquipItemPairTargetLocationModel (1081) */
-bool CanEquipItemPairTargetDefault(void* unit, void* firstItem,
-                                   void* secondItem, int32_t bodyLocation,
-                                   uint32_t flags) {
+// Both return a 32-bit 0 or 1: the game tests all of eax, not only al.
+int32_t CanEquipItemPairTargetDefault(void* unit, void* firstItem,
+                                      void* secondItem, int32_t bodyLocation,
+                                      uint32_t flags) {
     auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
                   "svc.grp02.can_equip_item_pair");
-    return fn ? fn(unit, firstItem, secondItem, bodyLocation, flags) : false;
+    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
-bool CanEquipItemPairTargetLocationModel(void* unit, void* firstItem,
-                                         void* secondItem, int32_t bodyLocation,
-                                         uint32_t flags) {
+int32_t CanEquipItemPairTargetLocationModel(void* unit, void* firstItem,
+                                            void* secondItem, int32_t bodyLocation,
+                                            uint32_t flags) {
     auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
                   "svc.grp02.can_equip_item_pair");
-    return fn ? fn(unit, firstItem, secondItem, bodyLocation, flags) : false;
+    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
 /* 4.6 CheckInventorySlotItemRequirements (1082) */
@@ -1158,12 +1159,18 @@ void* BuildItemTooltipWithStatRanges(
 }
 
 /* 7.2 FormatItemPropertiesWithTooltipOverlay (1109) */
-void FormatItemPropertiesWithTooltipOverlay(void* item) {
+// The game passes ten arguments; all of them, and the result, go through to the game function.
+uint64_t FormatItemPropertiesWithTooltipOverlay(void* item, uintptr_t a2, uintptr_t a3,
+                                                uintptr_t a4, uintptr_t a5, uintptr_t a6,
+                                                uintptr_t a7, uintptr_t a8, uintptr_t a9,
+                                                uintptr_t a10) {
     void* actual = item;
     if (tls_property_overlay.from == item && tls_property_overlay.to)
         actual = tls_property_overlay.to;
-    auto fn = BFn<void(void*)>("game.fn.item_format_properties");
-    if (fn) fn(actual);
+    auto fn = BFn<uint64_t(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                           uintptr_t, uintptr_t, uintptr_t, uintptr_t)>(
+                  "game.fn.item_format_properties");
+    return fn ? fn(actual, a2, a3, a4, a5, a6, a7, a8, a9, a10) : 0;
 }
 
 /* 7.3 DispatchWidgetTooltipWithStatRangeHint (1100) */
