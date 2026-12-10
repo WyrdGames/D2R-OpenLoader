@@ -30,6 +30,7 @@ add_library(ol_mapper_core STATIC
   src/image_guard.cpp
   src/sha256.cpp
   src/cli.cpp
+  src/game_data.cpp
   src/handoff.cpp
   src/log.cpp
 )
@@ -117,6 +118,7 @@ if(OPENLOADER_BUILD_TESTS)
     tests/test_relocations.cpp
     tests/test_image_guard.cpp
     tests/test_cli.cpp
+    tests/test_game_data.cpp
     tests/test_imports.cpp
     tests/test_mapping.cpp
     tests/test_exceptions.cpp
