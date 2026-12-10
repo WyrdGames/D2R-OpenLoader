@@ -449,8 +449,10 @@ uint8_t orig_summary(void*, void*, void*, void*, void*) {
     observe_orig();
     return static_cast<uint8_t>(g_orig_ret);
 }
-void* orig_find_cached(void*, const char*) {
+int g_find_flag = -1;
+void* orig_find_cached(void*, const char*, uint8_t flag) {
     ++g_orig_calls;
+    g_find_flag = flag;
     return g_cache_hit;
 }
 void orig_set_dir(const char* name) {
@@ -2590,7 +2592,7 @@ void test_V193_gold_limit() {
     g_tab_count = 0;
 }
 
-using FindCachedFn = void*(void*, const char*);
+using FindCachedFn = void*(void*, const char*, uint8_t);
 
 /* V194: 1141 cached save lookup: original first, then name match, never a single-entry fallback. */
 void test_V194_find_cached_save() {
@@ -2607,18 +2609,18 @@ void test_V194_find_cached_save() {
 
     FakeCacheEntry hit;
     g_cache_hit = &hit;
-    CR_CHECK(f(&cache, "Foo.d2s") == &hit);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == &hit);
     g_cache_hit = nullptr;
-    CR_CHECK(f(&cache, "Foo.d2s") == nullptr);
-    CR_CHECK(f(&cache, "Foo.D2S") == nullptr);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == nullptr);
+    CR_CHECK(f(&cache, "Foo.D2S", 0) == nullptr);
 
     FakeCacheEntry* two[2] = {&other, &foo};
     cache.entries = two;
     cache.count = 2;
-    CR_CHECK(f(&cache, "Foo.D2S") == &foo);
-    CR_CHECK(f(&cache, "FOO") == &foo);
-    CR_CHECK(f(&cache, "other.d2s") == &other);
-    CR_CHECK(f(&cache, "Fo.d2s") == nullptr);
+    CR_CHECK(f(&cache, "Foo.D2S", 0) == &foo);
+    CR_CHECK(f(&cache, "FOO", 0) == &foo);
+    CR_CHECK(f(&cache, "other.d2s", 0) == &other);
+    CR_CHECK(f(&cache, "Fo.d2s", 0) == nullptr);
 
     /* Two saves under one basename: no guess. A non-.d2s entry is not a candidate. */
     FakeCacheEntry twin;
@@ -2628,16 +2630,16 @@ void test_V194_find_cached_save() {
     FakeCacheEntry* three[3] = {&other, &foo, &twin};
     cache.entries = three;
     cache.count = 3;
-    CR_CHECK(f(&cache, "Foo.d2s") == nullptr);
-    CR_CHECK(f(&cache, "Foo") == nullptr);
-    CR_CHECK(f(&cache, "other.d2s") == &other);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == nullptr);
+    CR_CHECK(f(&cache, "Foo", 0) == nullptr);
+    CR_CHECK(f(&cache, "other.d2s", 0) == &other);
     three[2] = &bare;
-    CR_CHECK(f(&cache, "Foo.d2s") == &foo);
+    CR_CHECK(f(&cache, "Foo.d2s", 0) == &foo);
 
     g_orig_calls = 0;
-    CR_CHECK(f(&cache, "") == nullptr);
-    CR_CHECK(f(&cache, nullptr) == nullptr);
-    CR_CHECK(f(nullptr, "Foo.d2s") == nullptr);
+    CR_CHECK(f(&cache, "", 0) == nullptr);
+    CR_CHECK(f(&cache, nullptr, 0) == nullptr);
+    CR_CHECK(f(nullptr, "Foo.d2s", 0) == nullptr);
     CR_CHECK_EQ(g_orig_calls, 0);
 }
 
@@ -3864,6 +3866,22 @@ void test_V285_stack_arguments() {
     reset_file_fakes();
 }
 
+/* V286: 1141 forwards the flag the game passes with the name. */
+void test_V286_cached_save_flag() {
+    REQUIRE_EXPORT(f, FindCachedFn, 1141);
+    reset_file_fakes();
+    FakeCache cache;
+    FakeCacheEntry hit;
+    g_cache_hit = &hit;
+    for (int flag : {1, 0, 0x5A}) {
+        g_find_flag = -1;
+        CR_CHECK(f(&cache, "Foo.d2s", static_cast<uint8_t>(flag)) == &hit);
+        CR_CHECK_EQ(g_find_flag, flag);
+    }
+    g_cache_hit = nullptr;
+    reset_file_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -4021,6 +4039,7 @@ int main() {
         test_V283_failed_batch_holds_until_finished();
         test_V284_missing_stat_list_fails_write();
         test_V285_stack_arguments();
+        test_V286_cached_save_flag();
 
         test_V199_unbound_bindings();
         reset_fakes();

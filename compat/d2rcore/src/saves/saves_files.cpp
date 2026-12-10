@@ -214,13 +214,13 @@ static uint8_t ReadOfflineCharacterSummaryWithEnvironment(void* request, void* s
 }
 
 /* 1141 */
-static void* FindFrontendLaunchCachedSaveFile(void* cache, const char* name) {
+static void* FindFrontendLaunchCachedSaveFile(void* cache, const char* name, uint8_t flag) {
     static constexpr const char* kName = "FindFrontendLaunchCachedSaveFile";
     if (!cache || !name || !name[0]) return nullptr;
-    auto orig = need_original<void*(void*, const char*)>(
+    auto orig = need_original<void*(void*, const char*, uint8_t)>(
         kName, "game.fn.FindFrontendLaunchCachedSaveFile.original");
     if (!orig) return nullptr;
-    if (void* hit = orig(cache, name)) return hit;
+    if (void* hit = orig(cache, name, flag)) return hit;
     if (!ready(kName, {{"game.field.save_cache.entries", OL_CR_BIND_FIELD},
                        {"game.field.save_cache.count", OL_CR_BIND_FIELD},
                        {"game.field.save_cache_entry.path", OL_CR_BIND_FIELD}}))
