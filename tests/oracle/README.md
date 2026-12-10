@@ -142,8 +142,14 @@ header marks `exec:false` are never listed as never called.
   with noise above it. 1106 and 1342 are register-adapter stubs too, but their sections give
   them ordinary arguments, so they are replayed.
 - **Byte buffers typed as strings**: the signature table calls a `const uint8_t *` packet a string, and the shim dumps a
-  string up to its first NUL. A call whose such argument's dump ends in NUL is `unreplayable` (`stops at the first NUL`):
-  the core may read the bytes after it, which were never recorded.
+  string up to its first NUL. The widestats packet decoders (1333, 1336, 1337; `docs/specs/d2rcore-compat/widestats.md`
+  section 10) are judged by what they read: a call is `unreplayable` only when the length byte or the payload the packet
+  declares lies beyond the dump (the detail says which). A wrong opcode is rejected from byte 0, so such a call is replayed with
+  the captured bytes and can be a `differ`. 1333 reads its length byte before it checks the opcode. 1337 takes its opcode and
+  length offset from `game.const.MonsterSpawnPacketId` and `MonsterSpawnLengthOffset` (and the length range from
+  `MonsterSpawnMinLength` and `MonsterSpawnMaxLength`) in the bindings table; without them it cannot be judged and is
+  `unreplayable` naming the constants. Any other such argument has no layout the harness knows, and a call whose dump ends in
+  NUL is `unreplayable` (`stops at the first NUL`): the core may read the bytes after it, which were never recorded.
 - **Integer args that look like pointers**: a 64-bit integer argument that is a plausible pointer is passed as it is. A fault
   near it is `unreplayable` (game memory the trace did not dump), not a `crash`.
 - **Known signatures**: the same table fixes the signature of 118, `(void*, float, int32_t)` returning nothing, because

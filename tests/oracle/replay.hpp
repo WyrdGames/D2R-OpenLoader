@@ -14,6 +14,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#include <vector>
 
 namespace oracle {
 
@@ -41,6 +42,31 @@ struct OrdinalRule {
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);
+
+// A fixed number, or the name of a game constant a bindings table supplies.
+struct Bound {
+    int fixed = -1;
+    const char *constant = nullptr;
+};
+
+// How the public spec reads a packet argument, so that a call is judged unreplayable only when the bytes it reads lie
+// beyond the captured dump (the shim dumps a string-typed buffer up to its first NUL). The core first checks the opcode at
+// byte 0, then reads the length byte at length_offset, rejects a length outside [min_length, max_length], and else reads the
+// packet's length bytes. length_first marks a decoder that reads the length byte before it checks the opcode.
+struct PacketRule {
+    uint32_t ord;
+    int arg;
+    Bound opcode;
+    Bound length_offset;
+    Bound min_length;
+    Bound max_length;
+    bool length_first;
+};
+
+const PacketRule *packet_rule(uint32_t ord);
+
+// The names of the game constants the packet rules may read; main binds them from the bindings table when it has one.
+std::vector<const char *> packet_rule_constants();
 
 struct Outcome {
     Outcome(std::string_view s, std::string d, std::string miss = {})
@@ -99,6 +125,9 @@ public:
 
     bool has_export(uint32_t ord) const;
 
+    // Values of the game constants the packet rules name (packet_rule_constants); a name left out is unknown.
+    void set_constants(std::map<std::string, intptr_t> values) { constants_ = std::move(values); }
+
     // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
     bool opaque_handle(uint64_t addr) const;
 
@@ -110,6 +139,7 @@ private:
     };
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v);
+    std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
@@ -120,6 +150,7 @@ private:
     const ol_cr_export_table_t *exports_;
     std::map<uint32_t, std::string> forwarders_;
     std::map<uint32_t, std::string> registration_misses_;
+    std::map<std::string, intptr_t> constants_;
     const Protos &protos_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;

@@ -179,6 +179,17 @@ int main(int argc, char **argv) {
 
     const size_t registration_missed = registration_misses.size();
     oracle::Engine engine(exports, std::move(forwarders), protos);
+    {
+        // The few game constants the packet rules read, when the fake game or the bindings table binds them.
+        std::map<std::string, intptr_t> packet_constants;
+        for (const char *name : oracle::packet_rule_constants()) {
+            ol_cr_binding_kind_t kind;
+            ol_cr_binding_value_t value{};
+            if (ol_cr_bindings_get(bindings, name, &kind, &value) && kind == OL_CR_BIND_CONST)
+                packet_constants[name] = value.constant;
+        }
+        engine.set_constants(std::move(packet_constants));
+    }
     engine.set_registration_misses(std::move(registration_misses));
     oracle::RunOptions opt;
     opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();

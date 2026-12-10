@@ -553,6 +553,83 @@ void test_byte_string_arg() {
     ol_cr_export_table_destroy(tab);
 }
 
+// A packet decoder is judged unreplayable only when it needs bytes beyond the dump (which ends at the first NUL): a wrong
+// opcode is rejected from byte 0 and replays, a length byte or payload past the dump does not.
+uint64_t g_packet_runs = 0;
+
+uint64_t packet_validator(const uint8_t *p) {
+    ++g_packet_runs;
+    if (p[0] != 0x42) return 0;
+    return p[3] == 9 ? 1 : 0;
+}
+
+void test_packet_rule() {
+    oracle::Protos protos;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "1333":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},
+              "args":[{"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256}]},
+      "1336":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},
+              "args":[{"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256}]},
+      "1337":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"int32_t"},
+              "args":[{"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256}]}}})J";
+    CHECK(protos.load_sigtable_text(table, nullptr));
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    for (uint32_t ord : {1333u, 1336u, 1337u})
+        ol_cr_export_table_register(t, ord, "Packet", reinterpret_cast<void (*)(void)>(&packet_validator));
+    oracle::Engine e(t, {}, protos);
+    auto call_with = [&](uint64_t seq, uint32_t ord, std::vector<uint8_t> bytes, uint64_t rax) {
+        oracle::Call c = plain_call(seq, ord, rax);
+        c.a[0] = 0x7000 + seq * 0x100;
+        c.in[0] = oracle::Dump{c.a[0], std::move(bytes)};
+        return c;
+    };
+    auto run = [&](uint64_t seq, uint32_t ord, std::vector<uint8_t> bytes, uint64_t rax, bool *ran) {
+        const uint64_t before = g_packet_runs;
+        oracle::Outcome o = e.step(call_with(seq, ord, std::move(bytes), rax), nullptr);
+        *ran = g_packet_runs != before;
+        return o;
+    };
+    bool ran = false;
+
+    // 1337 needs the opcode and the length offset from the bindings table; without them it cannot be judged.
+    oracle::Outcome o = run(1, 1337, {0x01, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("game.const.MonsterSpawnPacketId") != std::string::npos && !ran);
+
+    e.set_constants({{"game.const.MonsterSpawnPacketId", 0x42}, {"game.const.MonsterSpawnLengthOffset", 3},
+                     {"game.const.MonsterSpawnMinLength", 5}, {"game.const.MonsterSpawnMaxLength", 40}});
+    // A wrong opcode is rejected from byte 0 alone: replayed with the captured bytes, so a real difference shows.
+    o = run(2, 1337, {0x01, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kMatch && ran);
+    o = run(3, 1337, {0x01, 0x00}, 1, &ran);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("ret32: want 0x1 got 0x0") != std::string::npos && ran);
+    // The right opcode and a length byte beyond the dump: the core needs bytes that were never captured.
+    o = run(4, 1337, {0x42, 0x06, 0x00}, 1, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("length byte at +3 lies beyond the dump") != std::string::npos && !ran);
+    // The length byte is captured but the payload it declares is not.
+    o = run(5, 1337, {0x42, 0x01, 0x01, 0x09, 0x01, 0x01}, 1, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("declares 9 bytes") != std::string::npos && !ran);
+    // Everything the decoder reads is captured: replayed.
+    o = run(6, 1337, {0x42, 0x01, 0x01, 0x09, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00}, 1, &ran);
+    CHECK(o.status == oracle::kMatch && ran);
+    o = run(7, 1337, {0x42, 0x01, 0x01, 0x09, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kDiffer && ran);
+    // A length outside the allowed range is rejected on the length alone.
+    o = run(8, 1337, {0x42, 0x01, 0x01, 0x02, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kMatch && ran);
+
+    // 1333 reads the length byte (at +1) before it looks at the opcode (62), so a one-byte dump is not enough.
+    o = run(9, 1333, {0x00}, 0, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("length byte at +1") != std::string::npos && !ran);
+    o = run(10, 1333, {0x01, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kMatch && ran);
+    // 1336 checks the opcode (168) first.
+    o = run(11, 1336, {0xac, 0x06, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kMatch && ran);
+    o = run(12, 1336, {0xa8, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("length byte at +2 lies beyond the dump") != std::string::npos && !ran);
+    ol_cr_export_table_destroy(t);
+}
+
 void test_malformed_registers() {
     namespace fs = std::filesystem;
     fs::path dir = fs::temp_directory_path() / ("ol_oracle_unit_" + std::to_string(::getpid()));
@@ -891,6 +968,7 @@ int main() {
     test_unreplayable_ordinal();
     test_malformed_registers();
     test_byte_string_arg();
+    test_packet_rule();
     test_runner_verdicts();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;

@@ -41,6 +41,17 @@ constexpr OrdinalRule kRules[] = {
     {2042, 0, "takes the game's mapped image and needs the host's static TLS block for its index, which the fake game lacks"},
 };
 
+// The packet decoders of the widestats spec (docs/specs/d2rcore-compat/widestats.md, section 10): 1333 reads the length at
+// byte 1 before it checks the opcode 62 and rejects a length outside 2..32; 1336 checks the opcode 168, then reads the length at
+// byte 2 (11..253); 1337 checks game.const.MonsterSpawnPacketId, then reads the length at game.const.MonsterSpawnLengthOffset
+// and rejects one outside [MonsterSpawnMinLength, MonsterSpawnMaxLength].
+constexpr PacketRule kPacketRules[] = {
+    {1333, 0, {62, nullptr}, {1, nullptr}, {2, nullptr}, {32, nullptr}, true},
+    {1336, 0, {168, nullptr}, {2, nullptr}, {11, nullptr}, {253, nullptr}, false},
+    {1337, 0, {-1, "game.const.MonsterSpawnPacketId"}, {-1, "game.const.MonsterSpawnLengthOffset"},
+     {-1, "game.const.MonsterSpawnMinLength"}, {-1, "game.const.MonsterSpawnMaxLength"}, false},
+};
+
 // The class the call is judged by: the ordinal's rule, else the signature's, else '?' (no prototype).
 char return_class(uint32_t ord, const Proto *proto) {
     const OrdinalRule *rule = ordinal_rule(ord);
@@ -54,6 +65,20 @@ const OrdinalRule *ordinal_rule(uint32_t ord) {
     for (const OrdinalRule &r : kRules)
         if (r.ord == ord) return &r;
     return nullptr;
+}
+
+const PacketRule *packet_rule(uint32_t ord) {
+    for (const PacketRule &r : kPacketRules)
+        if (r.ord == ord) return &r;
+    return nullptr;
+}
+
+std::vector<const char *> packet_rule_constants() {
+    std::vector<const char *> names;
+    for (const PacketRule &r : kPacketRules)
+        for (const Bound *b : {&r.opcode, &r.length_offset, &r.min_length, &r.max_length})
+            if (b->constant) names.push_back(b->constant);
+    return names;
 }
 
 std::string hex(uint64_t v) {
@@ -223,14 +248,58 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         }
     }
     if (!unresolved.empty()) p.blocked = "ptr " + unresolved + " (no dump, not a known handle)";
-    // A byte buffer the signature table calls a string was dumped up to its first NUL; the core may read past it.
-    for (int k = 0; proto && p.blocked.empty() && k < kArgSlots; ++k) {
+    // A byte buffer the signature table calls a string was dumped up to its first NUL; the core may read past it. A
+    // packet decoder the spec describes is judged by what it reads (packet_gap); any other such buffer has no known layout.
+    for (int k = 0; p.blocked.empty() && k < kArgSlots; ++k) {
         auto dump = c.in.find(k);
-        if ((proto->byte_string_args >> k & 1u) && dump != c.in.end() && !dump->second.bytes.empty() &&
-            dump->second.bytes.back() == 0)
+        if (dump == c.in.end() || dump->second.bytes.empty()) continue;
+        if (const PacketRule *rule = packet_rule(c.ord); rule && rule->arg == k) {
+            p.blocked = packet_gap(*rule, dump->second);
+        } else if (proto && (proto->byte_string_args >> k & 1u) && dump->second.bytes.back() == 0) {
             p.blocked = "arg" + std::to_string(k) + " is a byte buffer typed as a string; its dump stops at the first NUL";
+        }
     }
     return p;
+}
+
+// "" when every byte the decoder reads for this packet is in the dump, else what lies beyond it.
+std::string Engine::packet_gap(const PacketRule &rule, const Dump &dump) const {
+    const std::vector<uint8_t> &d = dump.bytes;
+    const std::string where = "arg" + std::to_string(rule.arg) + " is a packet and its dump holds " + std::to_string(d.size()) +
+                              " byte" + (d.size() == 1 ? "" : "s") + "; ";
+    auto value = [&](const Bound &b, int *out, std::string *missing) {
+        if (b.fixed >= 0) return *out = b.fixed, true;
+        if (b.constant) {
+            if (auto it = constants_.find(b.constant); it != constants_.end() && it->second >= 0 && it->second < (1 << 20))
+                return *out = static_cast<int>(it->second), true;
+            *missing += (missing->empty() ? "" : ", ") + std::string(b.constant);
+        }
+        return false;
+    };
+    std::string missing;
+    int opcode = 0, len_at = 0, min_len = 0, max_len = 0;
+    const bool have_opcode = value(rule.opcode, &opcode, &missing);
+    const bool have_len_at = value(rule.length_offset, &len_at, &missing);
+    // A missing minimum or maximum leaves that side of the length check open; the opcode and the offset are needed.
+    std::string ignored;
+    const bool have_min = value(rule.min_length, &min_len, &ignored);
+    const bool have_max = value(rule.max_length, &max_len, &ignored);
+    if (!have_opcode || !have_len_at)
+        return where + "its layout needs " + missing + ", which no bindings table supplied";
+    if (d.empty()) return where + "the opcode byte was not captured";
+    auto length_byte_missing = [&] {
+        return where + "the length byte at +" + std::to_string(len_at) + " lies beyond the dump";
+    };
+    // The decoder that reads the length before the opcode needs that byte whatever the opcode is.
+    if (rule.length_first && d.size() <= static_cast<size_t>(len_at)) return length_byte_missing();
+    if (d[0] != opcode) return "";
+    if (d.size() <= static_cast<size_t>(len_at)) return length_byte_missing();
+    const int length = d[static_cast<size_t>(len_at)];
+    if ((have_min && length < min_len) || (have_max && length > max_len)) return "";
+    const size_t need = std::max<size_t>(static_cast<size_t>(length), static_cast<size_t>(len_at) + 1);
+    if (d.size() < need)
+        return where + "the packet declares " + std::to_string(length) + " bytes, past the dump";
+    return "";
 }
 
 std::string Engine::compare_ptr(uint64_t rec, uint64_t ours) {
