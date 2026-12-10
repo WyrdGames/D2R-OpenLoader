@@ -329,12 +329,16 @@ const ol_ui_ext_core_hooks* UiExtService::Hooks() const noexcept { return &kCore
 
 void UiExtService::PostToUi(std::function<void(UiExtService&)> task) {
     std::function<void(std::function<void()>)> post;
+    uint64_t generation = 0;
     {
+        // One step with Unbind's close: a task is either refused or in the generation Unbind ends.
         std::lock_guard lock(mutex_);
+        if (!admitting_) return;
         post = postToUi_;
+        generation = posted_->generation.load();
     }
     if (!post) return;
-    post([posted = posted_, generation = posted_->generation.load(), task = std::move(task)] {
+    post([posted = posted_, generation, task = std::move(task)] {
         std::lock_guard lock(posted->mutex);
         if (posted->service != nullptr && posted->generation.load() == generation) task(*posted->service);
     });
@@ -388,6 +392,7 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
         backend_ = copy;
         userData_ = userData;
         bound_ = true;
+        admitting_ = true;
         limits_ = limits;
         sentMask_ = 0;
         sentHover_ = 0;
@@ -398,9 +403,14 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
 
 void UiExtService::Unbind() noexcept {
     {
+        // Closed before the drain: nothing registered from here on can reach this backend.
+        std::lock_guard lock(mutex_);
+        admitting_ = false;
+        ++posted_->generation;
+    }
+    {
         // A posted task that is running finishes here; one still queued does nothing.
         std::lock_guard lock(posted_->mutex);
-        ++posted_->generation;
     }
     WithdrawHooks();
     DiscardHostUi();
@@ -780,6 +790,7 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
         uint64_t handle = 0;
         {
             std::lock_guard lock(mutex_);
+            if (!admitting_) return OL_ERR_UNAVAILABLE;
             size_t own = 0;
             for (const auto& p : patches_) own += p.owner == self.value ? 1 : 0;
             if (own >= limits_.maxLayoutPatches) return OL_ERR_LIMIT;
@@ -1545,6 +1556,7 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
             // Visible before the host sees it: a host that asks for a value
             // while building the page finds the record.
             std::lock_guard lock(mutex_);
+            if (!admitting_) return OL_ERR_UNAVAILABLE;
             pages_.push_back(std::move(page));
         }
         // registerSettingsPage is ANY; the host builds the page on the UI thread only.

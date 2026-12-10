@@ -2093,6 +2093,70 @@ void test_ui03_attach_off_ui_thread() {
     g_host.onSetLayout = nullptr;
 }
 
+// A registration from another thread while teardown is under way queues nothing for the leaving backend.
+struct RaceHost {
+    std::function<void()> duringTeardown;
+    std::atomic<int> adds {0};
+};
+
+void test_teardown_closes_admission() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    backend.addSettingsPage = [](uint64_t, const ol_uix_settings_page_desc*, void* ud) OL_NOEXCEPT -> int32_t {
+        ++static_cast<RaceHost*>(ud)->adds;
+        return OL_OK;
+    };
+    backend.discardSessionUi = [](void* ud) OL_NOEXCEPT -> int32_t {
+        auto* host = static_cast<RaceHost*>(ud);
+        if (host->duringTeardown) host->duringTeardown();
+        return OL_OK;
+    };
+    RaceHost host;
+    std::vector<std::function<void()>> tasks;
+    const auto runUi = [&] {
+        std::vector<std::function<void()>> queued;
+        queued.swap(tasks);
+        for (auto& task : queued) task();
+    };
+    UiExtService service;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    service.SetPhase(OL_PHASE_ATTACH);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_result page = OL_OK;
+    ol_result patch = OL_OK;
+    size_t queued = 0;
+    host.duringTeardown = [&] {
+        std::thread([&] {
+            ol_settings_page p {};
+            page = service.RegisterSettingsPage(kPluginA, &sd, &p);
+            ol_layout_patch l {};
+            patch = service.RegisterLayoutPatch(kPluginA, &d, &l);
+        }).join();
+        queued = tasks.size();
+        runUi(); // the UI thread takes its turn before Unbind returns
+    };
+    service.Unbind();
+    CHECK(page == OL_ERR_UNAVAILABLE && patch == OL_ERR_UNAVAILABLE);
+    CHECK(queued == 0);
+    runUi();
+    CHECK(host.adds == 0 && g_host.setLayoutCalls == 0);
+    CHECK(service.SettingsPageCount() == 0 && service.PatchCount() == 0);
+
+    // A new bind reopens admission.
+    host.duringTeardown = nullptr;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    std::thread([&] {
+        ol_settings_page p {};
+        CHECK(service.RegisterSettingsPage(kPluginA, &sd, &p) == OL_OK);
+    }).join();
+    runUi();
+    CHECK(host.adds == 1);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2132,6 +2196,7 @@ const Case kCases[] = {
     {"teardown_on_ui_thread", test_teardown_on_ui_thread},
     {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
     {"teardown_drains_hooks", test_teardown_drains_hooks},
+    {"teardown_closes_admission", test_teardown_closes_admission},
     {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };

@@ -24,8 +24,10 @@
 //
 // Unload: QuiescePlugin refuses later registrations (OL_ERR_STALE_HANDLE) and drains running plugin callbacks.
 //
-// Teardown (Unbind and destruction): queued UI-thread tasks are cancelled, the core hooks are withdrawn and
-// the running ones waited out, and the host then drops everything it built, before the call returns.
+// Teardown (Unbind and destruction): task admission closes first (until the next Bind, no UI-thread task is
+// queued and registerSettingsPage and registerLayoutPatch answer OL_ERR_UNAVAILABLE), queued tasks are
+// cancelled and the running one waited out, the core hooks are withdrawn and the running ones waited out,
+// and the host then drops everything it built, before the call returns.
 //
 // Locking: one std::mutex guards the records. No backend function, plugin
 // callback, event sink, object map or config store is called while it is
@@ -353,6 +355,7 @@ private:
 
     mutable std::mutex mutex_;
     bool bound_ = false;
+    bool admitting_ = false; // new UI-thread work is accepted: bound and not tearing down
     ol_ui_ext_backend backend_ {};
     void* userData_ = nullptr;
     UiExtObjects* objects_ = nullptr;
