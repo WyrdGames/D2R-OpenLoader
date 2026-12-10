@@ -9,7 +9,7 @@
 
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
-#include "openloader/compat/d2rcore_record.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <atomic>
@@ -643,10 +643,14 @@ void test_renderer_warning_throwing_logger_222() {
 #endif
 
 volatile uintptr_t g_sink = 0;
+const void* g_anchor = nullptr;
 
-/* Stands in for the game's call site: the work after the call keeps the return address inside this function. */
+CR_NOINLINE const void* where_called_from() { return OL_CR_RETURN_ADDRESS(); }
+
+/* Stands in for the game's call site; the anchor is an address in the same function, a few bytes after the call. */
 CR_NOINLINE const char* synthetic_caller_215(const char* (*fn)(char*, const void*), char* buf, const void* addr) {
     const char* const text = fn(buf, addr);
+    g_anchor = where_called_from();
     g_sink = u(text);
     return text;
 }
@@ -669,8 +673,7 @@ void test_address_unbound_caller_215() {
     int addr = 0;
     (void)synthetic_caller_215(fn, buf, &addr);
     (void)synthetic_caller_215(fn, buf, &addr);
-    const auto anchor = reinterpret_cast<uintptr_t>(&synthetic_caller_215);
-    (void)ol_cr_record(1, OL_CR_KIND_UNBOUND, "p3 anchor", reinterpret_cast<const void*>(anchor));
+    (void)ol_cr_record(1, OL_CR_KIND_UNBOUND, "p3 anchor", g_anchor);
     ol_cr_record_close();
 
     std::ifstream in(path);
@@ -682,10 +685,10 @@ void test_address_unbound_caller_215() {
     uintptr_t at_unbound = 0, at_anchor = 0;
     CR_CHECK(caller_offset(unbound, at_unbound));
     CR_CHECK(caller_offset(anchor_row, at_anchor));
-    /* The warning is once-only, so the row has one hit, at an address just after the anchor. */
+    /* The warning is once-only, so the row has one hit, a few bytes before the anchor in the same function. */
     CR_CHECK(unbound.rfind("215\t1\t", 0) == 0);
-    CR_CHECK(at_unbound > at_anchor);
-    CR_CHECK(at_unbound - at_anchor < 512);
+    CR_CHECK(at_anchor > at_unbound);
+    CR_CHECK(at_anchor - at_unbound < 128);
     std::error_code ec;
     std::filesystem::remove(path, ec);
 }
