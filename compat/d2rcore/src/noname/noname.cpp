@@ -1214,13 +1214,19 @@ static void NONAME_185(uint32_t* target, uint32_t value) {
  * (a string object the callee takes ownership of), the member texture names,
  * their count and a trailing flag byte; it checks the returned bool. The game
  * routine bound here takes the first four unchanged. The flag's meaning is not
- * known yet, so it is accepted and ignored, and a failed build leaves the
- * caller's handle as the game routine left it. */
+ * known yet, so it is accepted and ignored. On a failed build the handle left
+ * in the slot is cleared and released, as the spec (noname.md 11.9) requires. */
 static bool NONAME_1135(void** out, void* name, const char* const* names, uint32_t count, uint8_t flag) {
     (void)flag;
     try {
-        if (g_nb.slot_query_1135)
-            return g_nb.slot_query_1135(out, name, names, count);
+        if (!g_nb.slot_query_1135) return false;
+        if (g_nb.slot_query_1135(out, name, names, count)) return true;
+        if (out) {
+            void* p = *out;
+            *out = nullptr;
+            if (p && g_nb.slot_release_1135)
+                g_nb.slot_release_1135(p);
+        }
     } catch (...) {}
     return false;
 }

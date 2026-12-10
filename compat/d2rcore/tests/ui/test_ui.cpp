@@ -106,6 +106,9 @@ struct MockState {
 
     void *orig_tex_write = nullptr;
     uint64_t orig_tex_ret = 0;
+    void *orig_tex_a1 = nullptr;
+    void *orig_tex_a3 = nullptr;
+    void *orig_tex_a4 = nullptr;
     uint32_t orig_tex_count = 0;
     uint32_t orig_tex_state = 0;
     uint8_t orig_tex_flag = 0;
@@ -222,8 +225,11 @@ static uint64_t m_orig_tex4(void *, void **out, void *, void *) {
     return g_m.orig_tex_ret;
 }
 
-static uint64_t m_orig_tex7(void *, void **out, void *, void *,
+static uint64_t m_orig_tex7(void *a1, void **out, void *a3, void *a4,
                             uint32_t count, uint32_t state, uint8_t flag) {
+    g_m.orig_tex_a1 = a1;
+    g_m.orig_tex_a3 = a3;
+    g_m.orig_tex_a4 = a4;
     if (out && g_m.orig_tex_write) *out = g_m.orig_tex_write;
     g_m.orig_tex_count = count;
     g_m.orig_tex_state = state;
@@ -613,7 +619,11 @@ static void test_V11() {
     void *out_val = nullptr;
     auto fn = g_exports.find_by_ordinal<uint64_t(
         void *, void **, void *, void *, uint32_t, uint32_t, uint8_t)>(1137);
-    fn(nullptr, &out_val, nullptr, nullptr, 7, 5, 1);
+    int cache = 0, array_name = 0, member_names = 0;
+    fn(&cache, &out_val, &array_name, &member_names, 7, 5, 1);
+    CR_CHECK_EQ(g_m.orig_tex_a1, static_cast<void *>(&cache));
+    CR_CHECK_EQ(g_m.orig_tex_a3, static_cast<void *>(&array_name));
+    CR_CHECK_EQ(g_m.orig_tex_a4, static_cast<void *>(&member_names));
     CR_CHECK_EQ(g_m.orig_tex_count, uint32_t{7});
     CR_CHECK_EQ(g_m.orig_tex_state, uint32_t{5});
     CR_CHECK_EQ(g_m.orig_tex_flag, uint8_t{1});

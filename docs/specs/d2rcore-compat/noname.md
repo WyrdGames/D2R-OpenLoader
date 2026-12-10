@@ -868,14 +868,17 @@ void init_budget_record(uint32_t* record, uint32_t value)   // 185
 | 184 | Calls `game.fn.memory_budget(device, adapter)` and returns its result unchanged. The budget is not altered. |
 | 185 | When `record` is non-null: `record[0] = value` and `record[1..3] = 0xFFFFFFFF`. A null `record` does nothing. The game has no body of its own for this one. |
 
-### 11.9 Query and release (ordinal 1135)
+### 11.9 Texture array creation (ordinal 1135)
 
 ```
-void query_and_release(void** param)
+bool create_texture_array(void** out, void* name, const char* const* names, uint32_t count, uint8_t flag)
 ```
 
-Calls `game.slot.query_1135`. On false, clears `*param` and releases it through
-`game.slot.release_1135`.
+Calls `game.slot.query_1135(out, name, names, count)` and returns its bool. The
+flag byte is accepted and not forwarded; its meaning is an open question. On
+false, clears `*out` and, if it held a handle, releases that handle through
+`game.slot.release_1135`. With `query_1135` unbound it returns false and touches
+nothing.
 
 ### 11.10 Encounter and spawn hooks (ordinals 1070, 1071, 1111, 1117, 1145–1147, 1164, 1165)
 
