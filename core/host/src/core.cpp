@@ -19,6 +19,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "open_services.h"
 #include "seh.h"
 
 namespace openloader::core {
@@ -110,6 +111,25 @@ std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&         
 	const auto isRemaining = [&](const OwnerKey& key) {
 		return std::any_of(remaining.begin(), remaining.end(), [&](const OwnerKey& other) { return other == key; });
 	};
+	// Whether a still consumes b, directly or through other remaining owners.
+	const auto consumes = [&](const OwnerKey& a, const OwnerKey& b) {
+		std::vector<OwnerKey> seen {a};
+		for (size_t i = 0; i < seen.size(); ++i) {
+			const OwnerKey from = seen[i];
+			for (const auto& [consumer, provider] : edges) {
+				if (!(consumer == from) || !isRemaining(provider)) {
+					continue;
+				}
+				if (provider == b) {
+					return true;
+				}
+				if (std::find(seen.begin(), seen.end(), provider) == seen.end()) {
+					seen.push_back(provider);
+				}
+			}
+		}
+		return false;
+	};
 	while (!remaining.empty()) {
 		auto next = std::find_if(remaining.begin(), remaining.end(), [&](const OwnerKey& provider) {
 			return std::none_of(edges.begin(), edges.end(), [&](const auto& edge) {
@@ -117,8 +137,12 @@ std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&         
 			});
 		});
 		if (next == remaining.end()) {
-			ordered.insert(ordered.end(), remaining.begin(), remaining.end());
-			break;
+			// A cycle: break one that nothing outside it consumes, so what it consumes still comes after it.
+			next = std::find_if(remaining.begin(), remaining.end(), [&](const OwnerKey& member) {
+				return std::all_of(remaining.begin(), remaining.end(), [&](const OwnerKey& other) {
+					return !consumes(other, member) || consumes(member, other);
+				});
+			});
 		}
 		ordered.push_back(*next);
 		remaining.erase(next);
@@ -154,15 +178,11 @@ Core::Core(CoreOptions options)
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
-		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) -> ol_result {
-			if (id != OL_SERVICE_CORE) {
-				return OL_ERR_UNSUPPORTED;
-			}
-			if (OL_VERSION_MAJOR_OF(minVersion) != OL_API_VERSION_MAJOR || minVersion > OL_API_VERSION) {
-				return OL_ERR_UNSUPPORTED_VERSION;
-			}
-			*table = &openApi_->Table();
-			return OL_OK;
+		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase());
+		openServices_->Connect(*openApi_);
+		openApi_->onPhaseChanged = [this](uint32_t phase) { openServices_->SetPhase(phase); };
+		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) {
+			return openServices_->Query(id, minVersion, table);
 		};
 		runtime::register_runtime_services(*this);
 		if (options_.optionalServices) {
@@ -170,6 +190,7 @@ Core::Core(CoreOptions options)
 			gamedata::register_gamedata_services(*this);
 		}
 	} catch (...) {
+		openServices_.reset();
 		openApi_.reset();
 		g_activeCore.store(nullptr);
 		throw;
@@ -189,6 +210,7 @@ Core::~Core() {
 	if (anyLoaded) {
 		UnloadLoadedPlugins();
 	}
+	SweepRetainedPlugins();
 	Core* expected = this;
 	g_activeCore.compare_exchange_strong(expected, nullptr);
 }
@@ -371,6 +393,15 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		return false;
 	};
 
+	if (HeldFromEarlierLoad(candidate)) {
+		Report(report, MakeEvent(LoadEventKind::Rejected, candidate.path, candidate.scope, candidate.id,
+		                         "Plugin is still held from an earlier load",
+		                         Format("Plugin id '%s' and its file stay reserved until the session ends: another plugin still leases from it",
+		                                candidate.id.c_str())));
+		candidate.module.Reset();
+		return false;
+	}
+
 	if (open) {
 		const uint64_t missing = candidate.open.manifest.requiredCaps & ~openApi_->Capabilities();
 		if (missing != 0) {
@@ -456,12 +487,19 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		runtimes_[&runtime->context] = runtime;
 	}
 
+	// A module something may still call stays mapped when the load is undone.
+	const auto retainIfInUse = [&] {
+		if (runtime->keepModuleLoaded.load()) {
+			(void)candidate.module.Release();
+		}
+	};
 	// Undoes a load that did not complete: the owner, what other lanes hold for it, the record.
 	const auto rollback = [&] {
 		owners_.Rollback(*owner);
 		if (options_.observer != nullptr) {
 			options_.observer->OnPluginRolledBack(*runtime);
 		}
+		retainIfInUse();
 	};
 
 	if (options_.companions != nullptr && !options_.companions->PrepareCompanion(*owner, *runtime)) {
@@ -517,6 +555,7 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		if (options_.observer != nullptr) {
 			options_.observer->OnPluginUnloaded(*runtime);
 		}
+		retainIfInUse();
 		owners_.Finalize(*owner);
 		ForgetRuntime(&runtime->context);
 		if (faultedMeanwhile) {
@@ -553,6 +592,18 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		log_->Write(LogLevel::Warn, "Some plugin console commands could not be registered.");
 	}
 	return true;
+}
+
+bool Core::HeldFromEarlierLoad(const PluginCandidate& candidate) const {
+	std::lock_guard lock(mutex_);
+	for (const auto& [context, runtime] : runtimes_) {
+		if (runtime->leaseRetained.load()
+		    && (runtime->id == candidate.id
+		        || CompareStringOrdinal(runtime->pluginPath.c_str(), -1, candidate.path.c_str(), -1, TRUE) == CSTR_EQUAL)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // A plugin that faulted while its load export was running is not loaded, whatever the export returned.
@@ -619,18 +670,24 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		return true;
 	}
 	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
-	openApi_->RemovePlugin(runtime.openHandle);
+	if (QuiesceOpenPlugin(runtime)) {
+		RemoveOpenPlugin(runtime.openHandle);
+	}
 	return false;
 }
 
 void Core::InvokeUnload(PluginRuntime& runtime) {
 	detail::CallStatus status = detail::CallStatus::Ok;
 	if (runtime.kind == PluginKind::OpenApi) {
-		if (runtime.openUnload != nullptr) {
-			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
+		// Nothing calls into the plugin once its unload export starts, and nothing it registered outlives the sweep.
+		// A plugin still leased from is neither unloaded nor swept: its lessees keep calling it.
+		if (QuiesceOpenPlugin(runtime)) {
+			if (runtime.openUnload != nullptr) {
+				status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
+			}
+			RemoveOpenPlugin(runtime.openHandle);
+			openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
 		}
-		openApi_->RemovePlugin(runtime.openHandle);
-		openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
 		// Host code, outside every plugin call: a detached plugin that could not be finished earlier may be now.
 		openApi_->SweepDetached();
 	} else if (runtime.unload != nullptr) {
@@ -640,6 +697,31 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
 		                                    detail::LastFaultCode()));
 	}
+}
+
+void Core::BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
+	openServices_->BindUi(backend, userData, ui);
+}
+
+ol_result Core::BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
+	return openServices_->BindUiExt(backend, userData, ui);
+}
+
+bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
+	openServices_->QuiescePlugin(runtime.openHandle);
+	if (openApi_->QuiescePlugin(runtime.openHandle)) {
+		return true;
+	}
+	runtime.keepModuleLoaded.store(true);
+	runtime.leaseRetained.store(true);
+	log_->Write(LogLevel::Error, "OL-LEASE-BUSY plugin=" + runtime.id + " module stays loaded");
+	return false;
+}
+
+void Core::RemoveOpenPlugin(ol_plugin self) {
+	openServices_->RemovePlugin(self);
+	// QuiesceOpenPlugin already waited for the leases.
+	openApi_->RemovePlugin(self, 0);
 }
 
 std::shared_ptr<PluginRuntime> Core::ResolveOpenRuntime(ol_plugin self) const {
@@ -793,7 +875,7 @@ void Core::ForgetRuntime(const D2RL::PluginContext* context) {
 	{
 		std::lock_guard lock(mutex_);
 		const auto      it = runtimes_.find(context);
-		if (it == runtimes_.end()) {
+		if (it == runtimes_.end() || it->second->leaseRetained.load()) {
 			return;
 		}
 		const PluginRuntime* runtime = it->second.get();
@@ -812,6 +894,23 @@ void Core::ForgetRuntime(const D2RL::PluginContext* context) {
 		for (const uint64_t token : tokens) {
 			options_.console->UnregisterCommand(token);
 		}
+	}
+}
+
+void Core::SweepRetainedPlugins() {
+	std::vector<std::shared_ptr<PluginRuntime>> retained;
+	{
+		std::lock_guard lock(mutex_);
+		for (const auto& [context, runtime] : runtimes_) {
+			if (runtime->leaseRetained.load()) {
+				retained.push_back(runtime);
+			}
+		}
+	}
+	for (const auto& runtime : retained) {
+		RemoveOpenPlugin(runtime->openHandle);
+		runtime->leaseRetained.store(false);
+		ForgetRuntime(&runtime->context);
 	}
 }
 
@@ -844,11 +943,30 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 	for (const auto& record : records) {
 		keys.push_back(record->owner);
 	}
-	std::vector<std::pair<OwnerKey, OwnerKey>> edges;
+	std::vector<std::pair<OwnerKey, OwnerKey>> serviceEdges;
 	if (options_.dependencies != nullptr) {
-		edges = options_.dependencies->ServiceHandleEdges();
+		serviceEdges = options_.dependencies->ServiceHandleEdges();
 	}
-	for (const OwnerKey& key : OrderOwnersForUnload(keys, edges)) {
+	const auto ownerOf = [&](ol_plugin plugin) -> std::optional<OwnerKey> {
+		for (const auto& record : records) {
+			if (record->kind == PluginKind::OpenApi && record->openHandle.value == plugin.value) {
+				return record->owner;
+			}
+		}
+		return std::nullopt;
+	};
+	while (!keys.empty()) {
+		// A lease holder goes before its provider. Leases move as plugins unload, so each step reads them again.
+		std::vector<std::pair<OwnerKey, OwnerKey>> edges = serviceEdges;
+		for (const auto& [holder, provider] : openApi_->Leases().Held()) {
+			const auto consumer = ownerOf(holder);
+			const auto owner    = ownerOf(provider);
+			if (consumer && owner) {
+				edges.emplace_back(*consumer, *owner);
+			}
+		}
+		const OwnerKey key = OrderOwnersForUnload(keys, edges).front();
+		std::erase(keys, key);
 		const auto record = std::find_if(records.begin(), records.end(), [&](const auto& runtime) { return runtime->owner == key; });
 		if (record == records.end()) {
 			continue;

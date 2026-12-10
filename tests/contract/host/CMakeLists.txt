@@ -94,10 +94,43 @@ set(OL_API_CONTRACTS
     config_set_throws registration_races_teardown registries_refuse_closed_plugin fault_before_record_stands
     emit_after_source_closed concurrent_faults_do_not_deadlock detached_plugin_is_drained
     sweep_does_not_block_in_plugin_call sweep_skips_leased_service_then_finishes teardown_finalizes_detached_plugins
+    detached_plugin_reclaimed_when_calls_end
+    stop_callbacks_before_unload one_shot_callback_drained command_handlers_drained leases_drained_before_unload
 )
 foreach(scenario IN LISTS OL_API_CONTRACTS)
     add_test(NAME contract.api.${scenario} COMMAND ol_api_contract_tests ${scenario})
     set_tests_properties(contract.api.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+endforeach()
+
+# Open API v1 service tables of the core (queryService results, UI availability and thread rule, net getters).
+add_executable(ol_open_services_contract_tests
+    open_services_tests.cpp
+    "${PROJECT_SOURCE_DIR}/core/host/src/open_services.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/detail_store.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/event_dispatch.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/service_lease.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/ol_dispatch.cpp"
+)
+target_include_directories(ol_open_services_contract_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/core/host/src"
+    "${PROJECT_SOURCE_DIR}/core/host/include"
+    "${PROJECT_SOURCE_DIR}/core/api/include"
+    "${PROJECT_SOURCE_DIR}/sdk/include"
+)
+target_link_libraries(ol_open_services_contract_tests PRIVATE ol_frontend_v1 ol_ui_ext Threads::Threads)
+target_compile_features(ol_open_services_contract_tests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(ol_open_services_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(ol_open_services_contract_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(ol_open_services_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
+endif()
+foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_worker_threads
+        unloaded_plugin_leaves_no_panels net_struct_size cleanup_runs_on_ui_thread backend_reentry
+        panel_swept_during_create ui_ext_alone_rejects_worker_threads
+        ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained)
+    add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
+    set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()
 
 # Plugin archive tests [SP-05]: approval gating, ZIP hardening, mount hygiene.

@@ -100,6 +100,7 @@ public:
 
 	// internal::PluginHost
 	int32_t loadAll() noexcept override;
+	void    attachEnded() noexcept override;
 	void    unloadAll() noexcept override;
 	[[nodiscard]] size_t loadedCount() const noexcept override;
 

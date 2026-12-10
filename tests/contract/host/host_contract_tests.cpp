@@ -6,6 +6,7 @@
 
 #include <compose.h>
 
+#include <openloader/api/ol_dispatch.h>
 #include <openloader/core/host_session.h>
 #include <openloader/core/plugin_order.h>
 #include <openloader/runtime/runtime_services.h>
@@ -294,6 +295,10 @@ void Lh12LoadFault() {
 	s.Put(HOST_FIXTURE_DLL_crashload, L"crashload.dll");
 	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
 	s.Attach(); // a plugin that crashes in its load export does not fail the attach
+	// The session stays in the attach phase until the attach entry says it is over.
+	CHECK_EQ(s.session->CoreRef().OpenApi().Phase(), static_cast<uint32_t>(OL_PHASE_ATTACH));
+	s.plugins->attachEnded();
+	CHECK_EQ(s.session->CoreRef().OpenApi().Phase(), static_cast<uint32_t>(OL_PHASE_RUNNING));
 	CHECK((s.LoadedIds() == Ids({"fx.good"})));
 	CHECK(s.session->Report().FindById(core::LoadEventKind::Failed, "fx.crashload") != nullptr);
 	CHECK(HasRecord("bind:fx.crashload:4"));

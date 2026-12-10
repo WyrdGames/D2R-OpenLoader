@@ -50,8 +50,9 @@ ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t de
 		sub->callback = callback;
 		sub->userData = userData;
 		std::lock_guard lock(mutex_);
-		// Checked under the lock the insert happens under: a plugin that was closed cannot gain a subscription.
-		if (closed_.count(self.value) != 0) {
+		// Checked under the lock the insert happens under: a plugin that was closed or removed cannot gain a
+		// subscription.
+		if (closed_.count(self.value) != 0 || calls_.Closed(self.value)) {
 			return OL_ERR_STALE_HANDLE;
 		}
 		sub->handle.value = nextHandle_++;
@@ -169,33 +170,38 @@ void EventDispatch::Fire(const ol_event* event) {
 	// reads it before the next callback runs.
 	FaultCapture fault;
 	for (const auto& sub : subs) {
-		{
-			std::lock_guard lock(mutex_);
-			// Unsubscribed after the snapshot: the unsubscriber may already have returned.
-			if (sub->removed) continue;
-			// The source was closed after it started emitting (a fault or an unload on another thread, or in an
-			// earlier callback of this very firing): nothing more is delivered for it. Not WorkGate: a callback that
-			// faults closes a plugin on this same thread.
-			if (!OL_HANDLE_IS_NULL(event->source) && closed_.count(event->source.value) != 0) return;
-			sub->invokers.push_back(self);
-		}
 		bool ok = true;
-		if (guard_ != nullptr) {
-			ok = guard_(sub->callback, event, sub->userData, &fault);
-		} else {
-			sub->callback(event, sub->userData);
-		}
 		{
-			std::lock_guard lock(mutex_);
-			const auto mine = std::find(sub->invokers.begin(), sub->invokers.end(), self);
-			if (mine != sub->invokers.end()) sub->invokers.erase(mine);
-			if (!ok && !sub->removed) {
-				// A faulted callback is not called again.
-				sub->removed = true;
-				std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s == sub; });
+			// Counts the callback for RemovePlugin and TryRemovePlugin; the fault handler below is not part of it.
+			const PluginCallGate::Call call(calls_, sub->owner.value);
+			if (!call) continue;
+			{
+				std::lock_guard lock(mutex_);
+				// Unsubscribed after the snapshot: the unsubscriber may already have returned.
+				if (sub->removed) continue;
+				// The source was closed after it started emitting (a fault or an unload on another thread, or in an
+				// earlier callback of this very firing): nothing more is delivered for it. Not WorkGate: a callback that
+				// faults closes a plugin on this same thread.
+				if (!OL_HANDLE_IS_NULL(event->source) && closed_.count(event->source.value) != 0) return;
+				sub->invokers.push_back(self);
 			}
+			if (guard_ != nullptr) {
+				ok = guard_(sub->callback, event, sub->userData, &fault);
+			} else {
+				sub->callback(event, sub->userData);
+			}
+			{
+				std::lock_guard lock(mutex_);
+				const auto mine = std::find(sub->invokers.begin(), sub->invokers.end(), self);
+				if (mine != sub->invokers.end()) sub->invokers.erase(mine);
+				if (!ok && !sub->removed) {
+					// A faulted callback is not called again.
+					sub->removed = true;
+					std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s == sub; });
+				}
+			}
+			callbacksDone_.notify_all();
 		}
-		callbacksDone_.notify_all();
 		if (!ok && onFault_) {
 			try {
 				onFault_(sub->owner, event->eventId, fault);
@@ -321,56 +327,28 @@ void EventDispatch::Close(ol_plugin self) {
 void EventDispatch::DetachPlugin(ol_plugin self) {
 	try {
 		std::lock_guard lock(mutex_);
+		// No new callback starts; the running ones stay counted in calls_.
+		calls_.Close(self.value);
 		for (const auto& sub : subscribers_) {
-			if (sub->owner.value == self.value) {
-				sub->removed = true;
-				detached_.push_back(sub);
-			}
+			if (sub->owner.value == self.value) sub->removed = true;
 		}
 		std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
 	} catch (...) {}
 }
 
 bool EventDispatch::TryRemovePlugin(ol_plugin self) {
+	DetachPlugin(self);
 	try {
-		std::lock_guard lock(mutex_);
-		const auto ownedBy = [&](const SubscriberPtr& s) { return s->owner.value == self.value; };
-		for (const auto& sub : subscribers_) {
-			if (ownedBy(sub)) {
-				sub->removed = true;
-				detached_.push_back(sub);
-			}
-		}
-		std::erase_if(subscribers_, ownedBy);
-		const bool running = std::any_of(detached_.begin(), detached_.end(), [&](const SubscriberPtr& s) {
-			return ownedBy(s) && !s->invokers.empty();
-		});
-		if (running) return false;
-		std::erase_if(detached_, ownedBy);
-		return true;
+		return calls_.Idle(self.value);
 	} catch (...) {
 		return false;
 	}
 }
 
 void EventDispatch::RemovePlugin(ol_plugin self) {
+	DetachPlugin(self);
 	try {
-		std::unique_lock lock(mutex_);
-		std::vector<SubscriberPtr> removed;
-		for (const auto& sub : detached_) {
-			if (sub->owner.value == self.value) removed.push_back(sub);
-		}
-		std::erase_if(detached_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
-		for (const auto& sub : subscribers_) {
-			if (sub->owner.value == self.value) {
-				sub->removed = true;
-				removed.push_back(sub);
-			}
-		}
-		std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
-		for (const auto& sub : removed) {
-			WaitForCallbacksLocked(lock, sub);
-		}
+		calls_.Drain(self.value);
 	} catch (...) {}
 }
 

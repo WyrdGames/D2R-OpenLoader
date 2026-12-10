@@ -11,8 +11,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fakegame"))
 from run_test import prepare_env, run_guest, to_guest_path  # noqa: E402
 
-OL_ERR_UNSUPPORTED = -106
-
 CONFIG = """[core]
 log_level = "info"
 """
@@ -25,27 +23,24 @@ def check(output: str, returncode: int) -> list[str]:
         if not condition:
             errors.append(message)
 
-    # Normal mode's own exit code also demands zero error lines, so the summary fields are checked instead.
+    # Normal mode's exit code also checks its own probe plugin (hooks, posted tasks), so the summary fields are checked instead.
     expect(returncode in (0, 32), f"ol_fakehost exited with {returncode}")
     summary = next((line for line in output.splitlines() if line.startswith("mode=normal ")), "")
     expect(bool(summary), "no fakehost summary line")
     fields = dict(re.findall(r"(\w+)=(\S+)", summary))
-    # The one error line is openloader-lua refusing its own load (checked below).
-    for key, value in (("attachRc", "0"), ("detachRc", "0"), ("errors", "1")):
+    for key, value in (("attachRc", "0"), ("detachRc", "0"), ("errors", "0")):
         expect(fields.get(key) == value, f"summary {key}={fields.get(key)} (want {value})")
 
     loaded = sorted(re.findall(r"Loaded \w+ plugin '([^']+)'", output))
-    expect(loaded == ["mfake.abi4", "openloader-menu"], f"loaded plugins {loaded}")
+    expect(loaded == ["mfake.abi4", "openloader-lua", "openloader-menu"], f"loaded plugins {loaded}")
     expect("old alpha plugin" not in output, "an Open API plugin was refused as an old alpha plugin")
-    expect("[openloader-menu] the title menu is off: the UI service is unavailable" in output,
-           "openloader-menu did not run its load")
-    # The core vends no net table yet: openloader-lua runs its load and refuses.
+    # The headless host binds no UI backend: the menu loads and reports that it stays off.
+    expect(re.search(r"\[openloader-menu\] the title menu is off: the UI service is unavailable \(-?\d+\)", output) is not None,
+           "openloader-menu did not report the UI service unavailable")
     error_lines = [line for line in output.splitlines() if "[ERROR]" in line]
-    expect(len(error_lines) == 1
-           and f"Plugin could not be loaded: ol_plugin_load returned {OL_ERR_UNSUPPORTED}" in error_lines[0]
-           and "openloader-lua.dll" in error_lines[0], f"openloader-lua load result {error_lines}")
+    expect(not error_lines, f"error lines {error_lines}")
     ready = [line for line in output.splitlines() if "OL-READY " in line]
-    expect(len(ready) == 1 and "plugins=2" in ready[0], f"ready line {ready}")
+    expect(len(ready) == 1 and "plugins=3" in ready[0], f"ready line {ready}")
     return errors
 
 
@@ -85,7 +80,7 @@ def main() -> int:
         sys.stderr.write(f"M-FAKE-OPENAPI: {error}\n")
     if errors:
         return 1
-    print("M-FAKE-OPENAPI: PASS (openloader-menu loaded, openloader-lua load ran, ABI 4 plugin loaded)")
+    print("M-FAKE-OPENAPI: PASS (openloader-lua, openloader-menu and the ABI 4 plugin loaded)")
     return 0
 
 
