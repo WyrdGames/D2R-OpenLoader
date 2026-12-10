@@ -1739,6 +1739,20 @@ static void test_v74() {
     std::free(vec.data);
 }
 
+// V74b: a holder whose rows pointer is null stops startup instead of resizing through null.
+static void test_v74b_null_cube_rows() {
+    auto fn = get_exp<void*(void*, const size_t*)>(1174);
+    int vtable_tag = 0;
+    FakeCubeRowsHolder h{&vtable_tag, nullptr};
+    size_t n = 3;
+    { INTERCEPT_BEGIN()
+        fn(&h, &n);
+      INTERCEPT_EXPECT_FATAL("cubemain: cube rows vector is missing")
+    }
+    CR_CHECK(h.rows == nullptr);
+    CR_CHECK(h.vtable == &vtable_tag);
+}
+
 // V96: item range bounds are row pointers at a stride wider than the record.
 static void test_v96_item_bounds_are_row_pointers() {
     constexpr int kStep = 2;
@@ -2401,6 +2415,7 @@ int main() {
     test_v93_fatal_path();
     test_v72_v73();
     test_v74();
+    test_v74b_null_cube_rows();
     test_v96_item_bounds_are_row_pointers();
     test_v97_affix_bounds_invalid();
     test_v98_rare_name_end_pointer();
