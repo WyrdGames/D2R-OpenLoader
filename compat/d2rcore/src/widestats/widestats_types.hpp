@@ -29,6 +29,12 @@ inline uint64_t make_key(uint32_t s, uint32_t l) {
     return (static_cast<uint64_t>(s) << 32) | l;
 }
 
+/* A string key passed to the game's localized-string lookup. */
+struct NameView {
+    const char* data;
+    uint64_t    size;
+};
+
 /* ── Game allocator ──────────────────────────────────────────────────────
  * The wide arrays live inside the game's stat lists, and the game frees them
  * with its own allocator. Every allocation and free therefore goes through
