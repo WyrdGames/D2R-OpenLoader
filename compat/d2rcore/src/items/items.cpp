@@ -1366,8 +1366,8 @@ void UpdateInventoryItemControllerLegend(void* widget) {
                     "game.fn.original_UpdateInventoryItemControllerLegend");
     if (orig) orig(widget);
 
-    auto uhi = BFn<void*(void*)>("game.fn.ui_hovered_item");
-    void* item = uhi ? uhi(widget) : nullptr;
+    auto uhi = BFn<void*(void*, void*)>("game.fn.ui_hovered_item");
+    void* item = uhi ? uhi(widget, nullptr) : nullptr;
 
     ItemSettings s = GetSettings();
     if (!s.item_stat_ranges) return;
