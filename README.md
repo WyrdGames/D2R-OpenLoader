@@ -32,7 +32,7 @@ flowchart LR
    game executable from it, and lays it out in memory itself, the way Windows would. Nothing on disk is
    patched or copied, so the normal game launches exactly as before.
 2. **The compat core stands in for the loader library.** The game expects a companion library to be
-   present when it runs. OpenLoader ships an open, clean-room reimplementation of it (`compat/d2rcore`)
+   present when it runs. OpenLoader ships an open reimplementation of it (`compat/d2rcore`)
    that does what the game needs and gives plugins a place to plug in.
 3. **The core attaches and loads plugins.** `OpenLoaderCore` attaches to the running image through a
    small, frozen C interface (`host/attach.h`). It resolves hook sites from a hash-checked manifest,
@@ -92,7 +92,7 @@ console commands, data tables, messaging, workers and the virtual file system.
 | [`sdk/`](sdk/include/openloader/) | The public plugin API: C11 headers with an optional C++20 layer. MIT licensed. |
 | [`core/`](core/) | `OpenLoaderCore`: attach, boot, the chained hook engine and the plugin host. |
 | [`services/`](services/) | What plugins can use: UI, overlay, input, chat, game data, units, items, networking and more. |
-| [`compat/`](compat/) | The PE64 mapper and launcher, the clean-room compat core, and ABI 4/5 adapters. |
+| [`compat/`](compat/) | The PE64 mapper and launcher, the open compat core, and ABI 4/5 adapters. |
 | [`plugins/`](plugins/) | `openloader-lua`: sandboxed Lua 5.4 scripting with signed scripts. |
 | [`backend/`](backend/) | `server_ref`: a reference server-side shim for `d2rgs`. |
 | [`samples/`](samples/) | Small, copyable example plugins. |
@@ -101,15 +101,11 @@ console commands, data tables, messaging, workers and the virtual file system.
 
 ---
 
-## Clean room
+## No game code inside
 
-OpenLoader is built with a two-team clean-room process. One team studies how the game behaves and writes
-plain-language specifications. A separate team implements only from those specifications and never
-sees the original code. Every source file, commit and release is scanned so that no game bytes,
-addresses or proprietary data reach this repository.
-
-The specifications the implementation follows are public, in
-[`docs/specs/d2rcore-compat/`](docs/specs/d2rcore-compat/).
+OpenLoader contains no game bytes, addresses or proprietary data, and it runs only against your own
+installed copy of the game. Every source file, commit and release is scanned to keep it that way.
+The behaviour the compat core implements is described in [`docs/specs/d2rcore-compat/`](docs/specs/d2rcore-compat/).
 
 ---
 
