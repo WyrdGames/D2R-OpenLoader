@@ -112,7 +112,7 @@ void test_off_mode(ol::cr::ExportTable &off) {
     ol::cr::Bindings empty;
     CR_CHECK_EQ(ol_cr_register_all(off.get(), empty.get()), size_t{OL_CR_EXPORT_TOTAL});
     const char *missing = ol_cr_first_unbound_required(empty.get());
-    CR_CHECK(missing && std::string(missing) == "game.fn.platform_factory");
+    CR_CHECK(missing && std::string(missing) == "game.field.string_view.data");
 
 #if defined(__unix__)
     auto place = off.find_by_ordinal<std::remove_pointer_t<PlaceBorderFn>>(1355);
@@ -162,7 +162,11 @@ void test_record_mode(ol::cr::ExportTable &off) {
 
 #if defined(__unix__)
     // A memory-safety check still aborts in record mode, after its record reaches the file.
-    auto stat_order = on.find_by_ordinal<void(void *)>(1223);
+    ol::cr::Bindings layout;
+    CR_CHECK(layout.set_field("game.field.tables.item_stat_cost_count", 0));
+    ol::cr::ExportTable bound;
+    ol_cr_register_all(bound.get(), layout.get());
+    auto stat_order = bound.find_by_ordinal<void(void *)>(1223);
     int32_t oversized[4] = {32769, 0, 0, 0};
     CR_CHECK(child_stops([&] { stat_order(oversized); }));
     const auto flushed = read_rows(path);
