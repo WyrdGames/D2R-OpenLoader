@@ -1545,6 +1545,69 @@ int32_t cb_unregister_next(void*, int32_t, void* u, int64_t, void*, uint64_t, in
     return 1;
 }
 
+struct EffectThrow {};
+
+int32_t cb_throw(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    throw EffectThrow{};
+}
+
+int32_t cb_unregister_self_throw(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t,
+                                 ParamBlock*) {
+    ++g_effect_cb_called;
+    ex<UnregFn>(1304)(nullptr, u, 5, 9);
+    throw EffectThrow{};
+}
+
+int32_t hook_throw(void*, void**, int32_t*, void**, int64_t*, void**, uint64_t*, int32_t*, int32_t*,
+                   ParamBlock*, EffectCbFn*) {
+    ++g_effect_cb_called;
+    throw EffectThrow{};
+}
+
+void test_effect_dispatch_throw() {
+    auto reg = ex<RegFn>(1303);
+    auto dispatch = ex<DispatchFn>(1307);
+    auto freeFx = ex<FreeFxFn>(1306);
+
+    void* vtable[2] = {reinterpret_cast<void*>(hook_destroy), reinterpret_cast<void*>(hook_throw)};
+    uint64_t inlineHolder = reinterpret_cast<uintptr_t>(vtable);
+
+    auto throws = [&](FakeUnit& u, void* holder) {
+        try {
+            dispatch(nullptr, 2, &u, 0, nullptr, holder);
+        } catch (const EffectThrow&) {
+            return true;
+        }
+        return false;
+    };
+
+    /* E16: the call throws, direct or through the hook */
+    for (void* holder : {static_cast<void*>(nullptr), static_cast<void*>(&inlineHolder)}) {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(holder ? cb_count : cb_throw), 3, 4, nullptr);
+        CR_CHECK(throws(u, holder));
+        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+        CR_CHECK(throws(u, holder));
+        CR_CHECK_EQ(g_effect_cb_called, 2);
+        freeFx(nullptr, &u);
+        CR_CHECK(sl.effects == nullptr);
+    }
+    /* E17: the record is pending-delete or one-shot when the call throws */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_self_throw), 5, 9, nullptr);
+        CR_CHECK(throws(u, nullptr));
+        CR_CHECK(sl.effects == nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_throw), 0, 1, nullptr);
+        CR_CHECK(throws(u, nullptr));
+        CR_CHECK(sl.effects == nullptr);
+    }
+}
+
 void test_effects_family() {
     auto reg = ex<RegFn>(1303);
     auto has = ex<HasFn>(1305);
@@ -2698,6 +2761,7 @@ int main() {
         test_write_family();
         test_effects_family();
         test_effect_dispatch_shape();
+        test_effect_dispatch_throw();
         test_skills_family();
         test_combat_family();
         test_charges_family();

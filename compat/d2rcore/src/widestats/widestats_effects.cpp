@@ -106,6 +106,26 @@ static void* effect_hook_object(void* holder) {
     return (word & 1) ? reinterpret_cast<void*>(word & ~uintptr_t{1}) : holder;
 }
 
+// Marks a record busy for one call. Releasing it in the destructor also covers a call that throws.
+class DispatchGuard {
+public:
+    DispatchGuard(void* list, EffectRecord* rec) : list_(list), rec_(rec) { rec_->state |= EFFECT_DISPATCHING; }
+    ~DispatchGuard() {
+        rec_->state &= ~EFFECT_DISPATCHING;
+        if (!(rec_->state & EFFECT_PENDING_DELETE) && rec_->kind != 0) return;
+        if (rec_->prev) rec_->prev->next = rec_->next;
+        else sl_effects(list_) = rec_->next;
+        if (rec_->next) rec_->next->prev = rec_->prev;
+        g_ws.fn_Free(rec_);
+    }
+    DispatchGuard(const DispatchGuard&) = delete;
+    DispatchGuard& operator=(const DispatchGuard&) = delete;
+
+private:
+    void* list_;
+    EffectRecord* rec_;
+};
+
 /* 1307 */ static int32_t DispatchWideEffects(void* game, int32_t event, void* u,
                                              int64_t arg4, void* arg5, void* hookHolder) {
     if (!u) return 0;
@@ -119,7 +139,7 @@ static void* effect_hook_object(void* holder) {
             cur = cur->next;
             continue;
         }
-        cur->state |= EFFECT_DISPATCHING;
+        const DispatchGuard busy(list, cur);
         auto callback = reinterpret_cast<EffectCallback>(cur->callback);
         uint64_t ownerParam = cur->ownerParam;
         int32_t a = cur->a;
@@ -138,15 +158,8 @@ static void* effect_hook_object(void* holder) {
             result = callback(game, event, u, arg4, arg5, ownerParam, a, b, &params);
         }
         // Read after the call: the callback may have unregistered the following record.
-        EffectRecord* nxt = cur->next;
-        cur->state &= ~EFFECT_DISPATCHING;
-        if ((cur->state & EFFECT_PENDING_DELETE) || cur->kind == 0) {
-            if (cur->prev) cur->prev->next = cur->next;
-            else sl_effects(list) = cur->next;
-            if (cur->next) cur->next->prev = cur->prev;
-            g_ws.fn_Free(cur);
-        }
-        cur = nxt;
+        // The guard releases this one after the read.
+        cur = cur->next;
     }
     return result;
 }

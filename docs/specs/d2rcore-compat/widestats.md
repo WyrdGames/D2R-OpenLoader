@@ -797,6 +797,8 @@ Null unit or no records → 0. Walk the records from the head. For each record w
 4. Read the record's `next` after the call, because the callback may unregister other records.
 5. Clear dispatching. Free the record if it is pending-delete or `kind == 0` (one-shot).
 
+Step 5 also runs when the call throws. The exception then leaves the export, and no further records are visited.
+
 Return the last call's result, or 0.
 
 **Hook holder.** `hookHolder` is an input that the export never writes. It is null, or points to a qword:
@@ -845,6 +847,8 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 | E13 | hook object inline in the holder, or behind a tagged pointer | DispatchWideEffects | vtable slot 1 receives pointers to every callback argument and to the callback; the callback is not called; the holder is unchanged |
 | E14 | a callback unregisters the following record | DispatchWideEffects | the unregistered record is not visited |
 | E15 | a callback dispatches the same event again | DispatchWideEffects | the record is flagged dispatching during its call, so the nested dispatch skips it |
+| E16 | the callback or the hook object throws | DispatchWideEffects | the record is no longer dispatching: it dispatches again, and FreeWideEffects frees it |
+| E17 | the call throws on a record that is pending-delete or one-shot | DispatchWideEffects | the record is freed |
 
 ## 7. Combat and missile (4 exports)
 
