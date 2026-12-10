@@ -136,6 +136,7 @@ static void* g_orig_text_arg = nullptr;
 static bool g_cube_parse_called = false;
 static int32_t g_cube_parse_line = 0;
 static uint32_t g_cube_parse_idx = 0;
+static void* g_cube_parse_slot = nullptr;
 
 // ── Mock functions ──────────────────────────────────────────
 static void* mock_get_tables(uint32_t) { return g_tbl; }
@@ -189,20 +190,16 @@ static void mock_apply_affix(int, int, void*, int32_t row, int, int) {
 
 static void* mock_get_lp() { return &g_lp; }
 
-static void mock_cube_parse_input(void*, void*, const char*, int32_t l, uint32_t i) {
+static void mock_cube_parse_input(void*, void* slot, const char*, int32_t l, uint32_t i) {
     g_cube_parse_called = true;
+    g_cube_parse_slot = slot;
     g_cube_parse_line = l;
     g_cube_parse_idx = i;
 }
-static void mock_cube_parse_output(void*, void*, const char*, int32_t l) {
+static void mock_cube_parse_output(void*, void* slot, const char*, int32_t l) {
     g_cube_parse_called = true;
+    g_cube_parse_slot = slot;
     g_cube_parse_line = l;
-}
-static void* mock_cube_row_input(void* row, uint32_t i) {
-    return static_cast<char*>(row) + i * 4;
-}
-static void* mock_cube_row_output(void* row, uint32_t i) {
-    return static_cast<char*>(row) + 100 + i * 4;
 }
 
 static bool mock_orig_bool(uint8_t) {
@@ -270,8 +267,6 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_fn("game.fn.vector_reserve",     reinterpret_cast<void(*)(void)>(&mock_vector_reserve));
     b.set_fn("game.fn.cube_parse_input",   reinterpret_cast<void(*)(void)>(&mock_cube_parse_input));
     b.set_fn("game.fn.cube_parse_output",  reinterpret_cast<void(*)(void)>(&mock_cube_parse_output));
-    b.set_fn("game.fn.cube_row_input",     reinterpret_cast<void(*)(void)>(&mock_cube_row_input));
-    b.set_fn("game.fn.cube_row_output",    reinterpret_cast<void(*)(void)>(&mock_cube_row_output));
     b.set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&mock_get_lp));
     b.set_fn("game.fn.unload_data_tables", reinterpret_cast<void(*)(void)>(&mock_noop_u32));
     b.set_fn("core.fn.log",                reinterpret_cast<void(*)(void)>(&mock_log));
@@ -414,6 +409,8 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.excel_field_string", 42);
     b.set_const("game.const.excel_field_stride", static_cast<intptr_t>(sizeof(FakeExcelField)));
     b.set_const("game.const.cube_input_slots", 7);
+    b.set_field("game.field.cube_row.input", 20);
+    b.set_const("game.const.cube_input_stride", 10);
     b.set_const("game.const.cube_output_slots", 3);
     b.set_const("game.const.string_id_max", 100);
     b.set_const("game.const.rare_only_qualities", 7);
@@ -767,6 +764,28 @@ static void test_v23_v24() {
         CR_CHECK(!g_cube_parse_called);
       INTERCEPT_EXPECT_OK()
     }
+
+    // V100: input slot 2 is row + cube_row.input + 2 * cube_input_stride.
+    g_cube_parse_called = false;
+    g_cube_parse_slot = nullptr;
+    { INTERCEPT_BEGIN()
+        fn(&ctx, "x", row, 2, nullptr, 5);
+        CR_CHECK(g_cube_parse_called);
+        CR_CHECK(g_cube_parse_slot == row + 20 + 2 * 10);
+        CR_CHECK_EQ(g_cube_parse_idx, 2u);
+        CR_CHECK_EQ(g_cube_parse_line, 5);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // V101: an unbound input stride stops startup; the parser is not called.
+    g_bindings->set_fn("game.const.cube_input_stride", nullptr);
+    g_cube_parse_called = false;
+    { INTERCEPT_BEGIN()
+        fn(&ctx, "x", row, 0, nullptr, 0);
+      INTERCEPT_EXPECT_FATAL("cubemain: cube slot layout is not bound (game.field.cube_row.input, game.const.cube_input_stride)")
+    }
+    CR_CHECK(!g_cube_parse_called);
+    g_bindings->set_const("game.const.cube_input_stride", 10);
 }
 
 static void test_v25_v27() {
@@ -1900,8 +1919,17 @@ static void test_v75_v76() {
         fn(&ctx, "x", row, 1, nullptr, 12);
         CR_CHECK(g_cube_parse_called);
         CR_CHECK_EQ(g_cube_parse_line, 12);
+        CR_CHECK(g_cube_parse_slot == row + 12 + 1 * 6);
       INTERCEPT_EXPECT_OK()
     }
+
+    // V102: an unbound output parser stops startup.
+    g_bindings->set_fn("game.fn.cube_parse_output", nullptr);
+    { INTERCEPT_BEGIN()
+        fn(&ctx, "x", row, 0, nullptr, 0);
+      INTERCEPT_EXPECT_FATAL("cubemain: cube field parser is not bound (game.fn.cube_parse_output)")
+    }
+    g_bindings->set_fn("game.fn.cube_parse_output", reinterpret_cast<void(*)(void)>(&mock_cube_parse_output));
 }
 
 static void test_v77_v78() {
