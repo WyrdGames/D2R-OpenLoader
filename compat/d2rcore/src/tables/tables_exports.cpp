@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include <new>
 #include <cmath>
 
@@ -200,7 +201,7 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     auto src_rc = bfn<int(void*)>("game.fn.source_row_count");
     if (src && src_rc) {
         void* sd = fr<void*>(src, bfld("game.field.source.data"));
-        if (sd) rows = src_rc(src);
+        if (sd) rows = src_rc(sd);
     }
 
     if (name) {
@@ -278,12 +279,15 @@ static void Exp_LoadOrWriteExcelCodePage(uint8_t ds, const char* name,
 }
 
 // 2.5 CreateExcelFile (1184)
-static void Exp_CreateExcelFile(void* text) {
+// Returns the game's parsed Excel file; the game uses it straight after the call.
+static void* Exp_CreateExcelFile(void* text) {
+    auto orig = bfn<void*(void*)>("game.fn.CreateExcelFile.original");
+    if (!orig) {
+        TablesLog("ERROR", "CreateExcelFile: game.fn.CreateExcelFile.original is not bound");
+        return nullptr;
+    }
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
-    auto af = mem_alloc_fn();
-    auto ff = mem_free_fn();
 
     char* data = static_cast<char*>(fr<void*>(text, dd));
     int64_t cnt = fr<int64_t>(text, cc);
@@ -293,10 +297,10 @@ static void Exp_CreateExcelFile(void* text) {
         if (data[i] == '\n' && (i == 0 || data[i-1] != '\r')) ++n;
     }
 
-    if (n == 0 || cnt == 0) { if (orig) orig(text); return; }
+    if (n == 0 || cnt == 0) return orig(text);
 
     if (cnt < 0 || cnt + n < cnt)
-        TableFatal("Excel text", kNoRow, "line endings exceed the buffer size limit");
+        TableFatalHard("Excel text", kNoRow, "line endings exceed the buffer size limit");
 
     int64_t newlen = cnt + n;
     int64_t cap_val = VecCapacity(text);
@@ -312,13 +316,13 @@ static void Exp_CreateExcelFile(void* text) {
             }
         }
         fw(text, cc, newlen);
-        if (orig) orig(text);
-        return;
+        return orig(text);
     }
 
-    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
+    auto ff = mem_free_fn();
+    char* nb = static_cast<char*>(mem_alloc_fn()(static_cast<size_t>(newlen), kTableAlign));
     if (!nb)
-        TableFatal("Excel text", kNoRow, "line-ending buffer allocation failed");
+        TableFatalHard("Excel text", kNoRow, "line-ending buffer allocation failed");
 
     int64_t w = 0;
     for (int64_t i = 0; i < cnt; ++i) {
@@ -333,15 +337,15 @@ static void Exp_CreateExcelFile(void* text) {
         fw(tmp_buf, dd, static_cast<void*>(nb));
         fw(tmp_buf, cc, newlen);
         VecSetCapacity(tmp_buf, newlen, false);
-        if (orig) orig(tmp_buf);
+        void* file = orig(tmp_buf);
         ff(nb);
-    } else {
-        ff(data);
-        fw(text, dd, static_cast<void*>(nb));
-        fw(text, cc, newlen);
-        VecSetCapacity(text, newlen, false);
-        if (orig) orig(text);
+        return file;
     }
+    ff(data);
+    fw(text, dd, static_cast<void*>(nb));
+    fw(text, cc, newlen);
+    VecSetCapacity(text, newlen, false);
+    return orig(text);
 }
 
 // =====================================================================
@@ -470,7 +474,7 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
     char msg[128];
     std::snprintf(msg, sizeof(msg),
         "Levels requires 1-65536 rows, including reserved row 0 (Levels has %d)", levels);
-    TableFatal(table, kNoRow, msg);
+    TableFatalHard(table, kNoRow, msg);
 }
 
 // 3.2 LoadLevelsValidated (1162)
@@ -500,11 +504,11 @@ static void Exp_LoadLevelsValidated(uint8_t ds) {
         if (id != i) {
             std::snprintf(msg, sizeof(msg),
                 "Levels.Id must equal its zero-based row index (Id is %d)", id);
-            TableFatal("Levels", i, msg);
+            TableFatalHard("Levels", i, msg);
         }
         if (act > 4) {
             std::snprintf(msg, sizeof(msg), "Levels.Act must be 0-4 (Act is %d)", act);
-            TableFatal("Levels", i, msg);
+            TableFatalHard("Levels", i, msg);
         }
     }
 }
@@ -530,7 +534,7 @@ static void Exp_LoadLevelDefsValidated(uint8_t ds) {
         char msg[160];
         std::snprintf(msg, sizeof(msg),
             "Levels and LevelDefs must have matching row counts (Levels %d, LevelDefs %d)", nl, nld);
-        TableFatal("LevelDefs", kNoRow, msg);
+        TableFatalHard("LevelDefs", kNoRow, msg);
     }
 }
 
@@ -607,6 +611,7 @@ static void Exp_ValidateSkillsTable(const char* tn, const void* rows,
     try {
         validate_table_common("game.field.skill_row.id", "game.const.skill_row_stride",
                               tn, rows, names);
+    } catch (const ol::cr::record::Recover&) { throw;
     } catch (...) { ValidationIncompleteFatal(tn); }
 }
 static void Exp_ValidateMissileTable(const char* tn, const void* rows,
@@ -614,6 +619,7 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     try {
         validate_table_common("game.field.missile_row.id", "game.const.missile_row_stride",
                               tn, rows, names);
+    } catch (const ol::cr::record::Recover&) { throw;
     } catch (...) { ValidationIncompleteFatal(tn); }
 }
 
@@ -623,7 +629,7 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     std::snprintf(msg, sizeof(msg),
         "relationship storage does not match the loaded row count (%d rows, %lld words)",
         rows, static_cast<long long>(words));
-    TableFatal("itemtypes", kNoRow, msg);
+    TableFatalHard("itemtypes", kNoRow, msg);
 }
 
 [[noreturn]] static void ItemTypeParentFatal(int32_t row, int32_t parent, bool circular) {
@@ -631,7 +637,9 @@ static void Exp_ValidateMissileTable(const char* tn, const void* rows,
     std::snprintf(msg, sizeof(msg), circular
         ? "circular inheritance through parent ID %d (zero-based IDs)"
         : "invalid reference to parent ID %d (zero-based IDs)", parent);
-    TableFatal("itemtypes", row, msg);
+    // A parent outside the table is a memory-safety check; a cycle is not.
+    if (circular) TableFatal("itemtypes", row, msg);
+    TableFatalHard("itemtypes", row, msg);
 }
 
 static size_t BuildItemTypeRelationships(void* tbl) {
@@ -734,6 +742,7 @@ static size_t BuildItemTypeRelationships(void* tbl) {
 static size_t Exp_BuildItemTypeRelationships(void* tbl) {
     try {
         return BuildItemTypeRelationships(tbl);
+    } catch (const ol::cr::record::Recover&) { throw;
     } catch (...) { ValidationIncompleteFatal("itemtypes"); }
 }
 
@@ -753,7 +762,7 @@ static void Exp_LinkGemRows(void* tbl) {
     if (G >= (1 << 30) || G > I) {
         char msg[128];
         std::snprintf(msg, sizeof(msg), "%d gem rows exceed the %d item rows", G, I);
-        TableFatal("gems", kNoRow, msg);
+        TableFatalHard("gems", kNoRow, msg);
     }
     if (G == 0) return;
 
@@ -766,7 +775,7 @@ static void Exp_LinkGemRows(void* tbl) {
         if (idx >= 0 && idx >= I) {
             char msg[128];
             std::snprintf(msg, sizeof(msg), "item index %d is past the %d item rows", idx, I);
-            TableFatal("gems", g, msg);
+            TableFatalHard("gems", g, msg);
         }
     }
 
@@ -797,8 +806,14 @@ static void Exp_ResizeClassicItemIndexes(void* v, size_t n) {
 
 // 4.2 ResizeCubeRows (1174)
 static void* Exp_ResizeCubeRows(void* h, const size_t* n) {
-    auto voff = bfld("game.field.cube_rows_holder.rows");
-    void* v = static_cast<char*>(h) + voff;
+    static constexpr const char* kRows = "game.field.cube_rows_holder.rows";
+    if (!ol_cr_bindings_is_bound(g_bind, kRows, OL_CR_BIND_FIELD)) {
+        TableFatal("cubemain", kNoRow, "cube rows vector is not bound");
+    }
+    void* v = h ? fr<void*>(h, bfld(kRows)) : nullptr;
+    if (!v) {
+        TableFatal("cubemain", kNoRow, "cube rows vector is missing");
+    }
     auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
     VecResize(v, static_cast<int64_t>(*n), es);
     return fr<void*>(v, bfld("game.field.vector.data"));
@@ -834,6 +849,29 @@ static void* Exp_MoveCubeRows(void* dst, void* src) {
 }
 
 // 4.4 CompileCubeInputField (1178) / CompileCubeOutputField (1179)
+// Slot `idx` of a widened cube row starts at `row + base + idx * stride`; an unbound layout or parser stops startup.
+static void* CubeSlot(void* row, uint32_t idx, const char* base, ol_cr_binding_kind_t base_kind, const char* stride) {
+    if (!ol_cr_bindings_is_bound(g_bind, base, base_kind) ||
+        !ol_cr_bindings_is_bound(g_bind, stride, OL_CR_BIND_CONST)) {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "cube slot layout is not bound (%s, %s)", base, stride);
+        TableFatal("cubemain", kNoRow, msg);
+    }
+    intptr_t off = base_kind == OL_CR_BIND_FIELD ? bfld(base) : static_cast<intptr_t>(bcon(base));
+    return static_cast<char*>(row) + off + static_cast<intptr_t>(idx) * static_cast<intptr_t>(bcon(stride));
+}
+
+template <typename Fn>
+static Fn* CubeParser(const char* name) {
+    auto fn = bfn<Fn>(name);
+    if (!fn) {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "cube field parser is not bound (%s)", name);
+        TableFatal("cubemain", kNoRow, msg);
+    }
+    return fn;
+}
+
 static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
     uint32_t idx, void*, int32_t line) {
     if (!text || text[0] == '\0' || !row) return;
@@ -843,10 +881,9 @@ static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
         std::snprintf(msg, sizeof(msg), "input slot %u is out of range (%u slots) on TXT line %d", idx, mx, line);
         TableFatal("cubemain", kNoRow, msg);
     }
-    auto fn = bfn<void(void*, void*, const char*, int32_t, uint32_t)>(
-        "game.fn.cube_parse_input");
-    auto inp = bfn<void*(void*, uint32_t)>("game.fn.cube_row_input");
-    if (fn && inp) fn(ctx, inp(row, idx), text, line, idx);
+    auto fn = CubeParser<void(void*, void*, const char*, int32_t, uint32_t)>("game.fn.cube_parse_input");
+    fn(ctx, CubeSlot(row, idx, "game.field.cube_row.input", OL_CR_BIND_FIELD, "game.const.cube_input_stride"),
+       text, line, idx);
 }
 
 static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
@@ -858,10 +895,10 @@ static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
         std::snprintf(msg, sizeof(msg), "output slot %u is out of range (%u slots) on TXT line %d", idx, mx, line);
         TableFatal("cubemain", kNoRow, msg);
     }
-    auto fn = bfn<void(void*, void*, const char*, int32_t)>(
-        "game.fn.cube_parse_output");
-    auto out = bfn<void*(void*, uint32_t)>("game.fn.cube_row_output");
-    if (fn && out) fn(ctx, out(row, idx), text, line);
+    auto fn = CubeParser<void(void*, void*, const char*, int32_t)>("game.fn.cube_parse_output");
+    fn(ctx, CubeSlot(row, idx, "game.const.cube_output_base_widened", OL_CR_BIND_CONST,
+                     "game.const.cube_output_stride_widened"),
+       text, line);
 }
 
 // 4.5 AppendTreasureClassItem (1176)
@@ -954,6 +991,18 @@ struct ItemCtx {
     uint32_t ds;
 };
 
+// A range bound is a row pointer into the table; -1 when it is not a row boundary in [rows, rows + count].
+static int32_t RangeIndex(void* T, const char* bound, void* rows, int32_t count,
+                          const TableRows& tr) {
+    if (!ol_cr_bindings_is_bound(g_bind, bound, OL_CR_BIND_FIELD)) return -1;
+    auto* p = fr<char*>(T, bfld(bound));
+    auto* base = static_cast<char*>(rows);
+    if (!p || !base || p < base || count < 0) return -1;
+    auto off = static_cast<size_t>(p - base);
+    if (off % tr.stride != 0 || off / tr.stride > static_cast<size_t>(count)) return -1;
+    return static_cast<int32_t>(off / tr.stride);
+}
+
 static bool item_ctx(void* item, ItemCtx& c) {
     if (!item) return false;
     c.item = item;
@@ -973,18 +1022,17 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     if (!item_ctx(item, c)) return 0;
     auto ma_cnt = fr<int32_t>(c.T, bfld("game.field.tables.magic_affixes.count"));
     if (ma_cnt <= 0) return 0;
-    auto pb = bfld("game.field.tables.magic_affixes.prefix_begin");
-    auto sb = bfld("game.field.tables.magic_affixes.suffix_begin");
-    auto ab = bfld("game.field.tables.magic_affixes.automagic_begin");
-    int32_t pref_b = fr<int32_t>(c.T, pb);
-    int32_t suf_b  = fr<int32_t>(c.T, sb);
-    int32_t auto_b = fr<int32_t>(c.T, ab);
+    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
+    TableRows tr("magic affixes", "game.const.affix_row_stride");
+    int32_t pref_b = RangeIndex(c.T, "game.field.tables.magic_affixes.prefix_begin", ma_rows, ma_cnt, tr);
+    int32_t suf_b  = RangeIndex(c.T, "game.field.tables.magic_affixes.suffix_begin", ma_rows, ma_cnt, tr);
+    int32_t auto_b = RangeIndex(c.T, "game.field.tables.magic_affixes.automagic_begin", ma_rows, ma_cnt, tr);
 
     int32_t rng_start, rng_end;
     if (group != 0) { rng_start = auto_b; rng_end = ma_cnt; }
     else if (suffix != 0) { rng_start = suf_b; rng_end = auto_b; }
     else { rng_start = pref_b; rng_end = suf_b; }
-    if (rng_start == 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
+    if (rng_start <= 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
     int32_t base = rng_start;
     int32_t range_sz = rng_end - rng_start;
 
@@ -1012,8 +1060,6 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     std::vector<int32_t> groups_in_use;
     auto igp = bfn<int32_t(void*, int)>("game.fn.item_get_prefix");
     auto igs = bfn<int32_t(void*, int)>("game.fn.item_get_suffix");
-    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
-    TableRows tr("magic affixes", "game.const.affix_row_stride");
     auto agroup_off = bfld("game.field.affix_row.group");
 
     auto collect = [&](auto fn) {
@@ -1116,16 +1162,15 @@ static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
     if (!item_ctx(item, c)) return 0;
     auto ma_cnt = fr<int32_t>(c.T, bfld("game.field.tables.magic_affixes.count"));
     if (ma_cnt <= 0) return 0;
-    auto sb = bfld("game.field.tables.magic_affixes.suffix_begin");
-    auto ab = bfld("game.field.tables.magic_affixes.automagic_begin");
-    auto pb = bfld("game.field.tables.magic_affixes.prefix_begin");
-    int32_t suf_b = fr<int32_t>(c.T, sb);
-    int32_t auto_b = fr<int32_t>(c.T, ab);
-    int32_t pref_b = fr<int32_t>(c.T, pb);
+    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
+    TableRows tr("magic affixes", "game.const.affix_row_stride");
+    int32_t pref_b = RangeIndex(c.T, "game.field.tables.magic_affixes.prefix_begin", ma_rows, ma_cnt, tr);
+    int32_t suf_b  = RangeIndex(c.T, "game.field.tables.magic_affixes.suffix_begin", ma_rows, ma_cnt, tr);
+    int32_t auto_b = RangeIndex(c.T, "game.field.tables.magic_affixes.automagic_begin", ma_rows, ma_cnt, tr);
 
     int32_t rng_start = suffix ? suf_b : pref_b;
     int32_t rng_end   = suffix ? auto_b : suf_b;
-    if (rng_start == 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
+    if (rng_start <= 0 || rng_start >= rng_end || rng_end > ma_cnt) return 0;
     int32_t base = rng_start;
     int32_t range_sz = rng_end - rng_start;
 
@@ -1137,8 +1182,6 @@ static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
     if (lvl < 1) lvl = 1;
     if (lvl > 99) lvl = 99;
 
-    auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
-    TableRows tr("magic affixes", "game.const.affix_row_stride");
     auto aita = bfn<bool(void*, void*)>("game.fn.affix_item_type_allowed");
     auto aspawn = bfld("game.field.affix_row.spawnable");
     auto aver = bfld("game.field.affix_row.version");
@@ -1190,17 +1233,15 @@ static uint32_t Exp_SelectRareName(void* item, int32_t second) {
     if (!item_ctx(item, c)) return 0;
     auto rn_cnt = fr<int32_t>(c.T, bfld("game.field.tables.rare_names.count"));
     if (rn_cnt <= 0) return 0;
-    auto r0 = bfld("game.field.tables.rare_names.range0_begin");
-    auto r1 = bfld("game.field.tables.rare_names.range1_begin");
-    int32_t r0b = fr<int32_t>(c.T, r0);
-    int32_t r1b = fr<int32_t>(c.T, r1);
+    auto rn_rows = fr<void*>(c.T, bfld("game.field.tables.rare_names.rows"));
+    TableRows tr("rare names", "game.const.rare_name_row_stride");
+    int32_t r0b = RangeIndex(c.T, "game.field.tables.rare_names.range0_begin", rn_rows, rn_cnt, tr);
+    int32_t r1b = RangeIndex(c.T, "game.field.tables.rare_names.range1_begin", rn_rows, rn_cnt, tr);
 
     int32_t rng_start = second == 0 ? r0b : r1b;
     int32_t rng_end   = second == 0 ? r1b : rn_cnt;
     if (rng_start < 0 || rng_start >= rng_end || rng_end > rn_cnt) return 0;
 
-    auto rn_rows = fr<void*>(c.T, bfld("game.field.tables.rare_names.rows"));
-    TableRows tr("rare names", "game.const.rare_name_row_stride");
     auto rna = bfn<bool(void*, void*)>("game.fn.rare_name_item_type_allowed");
 
     std::vector<uint32_t> cands;
@@ -1260,10 +1301,12 @@ static int32_t select_drop_common(void* gm, void* seed, int32_t a3,
 
 static void get_item_ranges(void* T, int32_t& wb, int32_t& ab, int32_t& mb,
                             int32_t& total) {
-    wb = fr<int32_t>(T, bfld("game.field.tables.items.weapons_begin"));
-    ab = fr<int32_t>(T, bfld("game.field.tables.items.armor_begin"));
-    mb = fr<int32_t>(T, bfld("game.field.tables.items.misc_begin"));
     total = fr<int32_t>(T, bfld("game.field.tables.items.count"));
+    auto rows = fr<void*>(T, bfld("game.field.tables.items.rows"));
+    TableRows tr("items", "game.const.item_record_stride");
+    wb = RangeIndex(T, "game.field.tables.items.weapons_begin", rows, total, tr);
+    ab = RangeIndex(T, "game.field.tables.items.armor_begin", rows, total, tr);
+    mb = RangeIndex(T, "game.field.tables.items.misc_begin", rows, total, tr);
 }
 
 // 5.4 SelectArmorDropRow (1170)
@@ -1432,11 +1475,21 @@ static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
 
 // 6.3 ResolveNamespacedStringKey (1201)
 static const char* Exp_ResolveNamespacedStringKey(const void* key) {
+    static constexpr const char* kData = "game.field.str_view.data";
+    static constexpr const char* kLength = "game.field.str_view.length";
     if (!key) return missing_text();
-    auto kd_off = bfld("game.field.str_view.data");
-    const char* kd = fr<const char*>(key, kd_off);
-    if (!kd) return missing_text();
-    const char* r = text_lookup("d2r", kd, true);
+    for (const char* f : {kData, kLength}) {
+        if (!ol_cr_bindings_is_bound(g_bind, f, OL_CR_BIND_FIELD)) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "ResolveNamespacedStringKey: %s is not bound.", f);
+            TablesLog("ERROR", msg);
+            return missing_text();
+        }
+    }
+    const char* kd = fr<const char*>(key, bfld(kData));
+    auto kl = fr<size_t>(key, bfld(kLength));
+    if (!kd || std::memchr(kd, '\0', kl)) return missing_text();
+    const char* r = text_lookup("d2r", std::string(kd, kl).c_str(), true);
     return r ? r : missing_text();
 }
 
@@ -1627,41 +1680,41 @@ void ol_cr_register_tables(ol_cr_export_table_t* exports,
                            const ol_cr_bindings_t* bindings) {
     ol::cr::tables::g_bind = bindings;
 
-    auto R = [&](uint32_t ord, const char* name, void(*fn)(void)) {
-        ol_cr_export_table_register(exports, ord, name, fn);
-    };
+#define R(ord, name, fn) \
+    ol_cr_export_table_register(exports, ord, name, ol::cr::record::export_fn<fn>())
 
-    R(1025, "InitializeDataTables",       reinterpret_cast<void(*)(void)>(&Exp_InitializeDataTables));
-    R(1038, "LoadExcelTable",             reinterpret_cast<void(*)(void)>(&Exp_LoadExcelTable));
-    R(1039, "CompileExcelFile",           reinterpret_cast<void(*)(void)>(&Exp_CompileExcelFile));
-    R(1040, "LoadOrWriteExcelCodePage",   reinterpret_cast<void(*)(void)>(&Exp_LoadOrWriteExcelCodePage));
-    R(1184, "CreateExcelFile",            reinterpret_cast<void(*)(void)>(&Exp_CreateExcelFile));
-    R(1075, "LoadMonPetTable",            reinterpret_cast<void(*)(void)>(&Exp_LoadMonPetTable));
-    R(1162, "LoadLevelsValidated",        reinterpret_cast<void(*)(void)>(&Exp_LoadLevelsValidated));
-    R(1163, "LoadLevelDefsValidated",     reinterpret_cast<void(*)(void)>(&Exp_LoadLevelDefsValidated));
-    R(1239, "ValidateSkillsTable",        reinterpret_cast<void(*)(void)>(&Exp_ValidateSkillsTable));
-    R(1183, "ValidateMissileTable",       reinterpret_cast<void(*)(void)>(&Exp_ValidateMissileTable));
-    R(1182, "BuildItemTypeRelationships", reinterpret_cast<void(*)(void)>(&Exp_BuildItemTypeRelationships));
-    R(1181, "LinkGemRows",               reinterpret_cast<void(*)(void)>(&Exp_LinkGemRows));
-    R(1173, "ResizeClassicItemIndexes",   reinterpret_cast<void(*)(void)>(&Exp_ResizeClassicItemIndexes));
-    R(1174, "ResizeCubeRows",            reinterpret_cast<void(*)(void)>(&Exp_ResizeCubeRows));
-    R(1175, "MoveCubeRows",             reinterpret_cast<void(*)(void)>(&Exp_MoveCubeRows));
-    R(1178, "CompileCubeInputField",      reinterpret_cast<void(*)(void)>(&Exp_CompileCubeInputField));
-    R(1179, "CompileCubeOutputField",     reinterpret_cast<void(*)(void)>(&Exp_CompileCubeOutputField));
-    R(1176, "AppendTreasureClassItem",    reinterpret_cast<void(*)(void)>(&Exp_AppendTreasureClassItem));
-    R(1177, "SetTreasureClassItemProbability", reinterpret_cast<void(*)(void)>(&Exp_SetTreasureClassItemProbability));
-    R(1232, "SelectExpansionMagicAffix",  reinterpret_cast<void(*)(void)>(&Exp_SelectExpansionMagicAffix));
-    R(1233, "SelectClassicMagicAffix",    reinterpret_cast<void(*)(void)>(&Exp_SelectClassicMagicAffix));
-    R(1234, "SelectRareName",            reinterpret_cast<void(*)(void)>(&Exp_SelectRareName));
-    R(1170, "SelectArmorDropRow",         reinterpret_cast<void(*)(void)>(&Exp_SelectArmorDropRow));
-    R(1171, "SelectWeaponDropRow",        reinterpret_cast<void(*)(void)>(&Exp_SelectWeaponDropRow));
-    R(1172, "SelectMiscDropRow",          reinterpret_cast<void(*)(void)>(&Exp_SelectMiscDropRow));
-    R(1180, "SelectCubeItemOfType",       reinterpret_cast<void(*)(void)>(&Exp_SelectCubeItemOfType));
-    R(1200, "LoadNamespacedStringTableSet", reinterpret_cast<void(*)(void)>(&Exp_LoadNamespacedStringTableSet));
-    R(1201, "ResolveNamespacedStringKey", reinterpret_cast<void(*)(void)>(&Exp_ResolveNamespacedStringKey));
-    R(1202, "GetNamespacedStringById",    reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringById));
-    R(1203, "GetNamespacedStringId",      reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringId));
-    R(1204, "GetNamespacedStringIdOrDefault", reinterpret_cast<void(*)(void)>(&Exp_GetNamespacedStringIdOrDefault));
-    R(1205, "ResolveFatalErrorText",      reinterpret_cast<void(*)(void)>(&Exp_ResolveFatalErrorText));
-    R(1206, "SetNamespacedFieldElementFromString", reinterpret_cast<void(*)(void)>(&Exp_SetNamespacedFieldElementFromString));
+    R(1025, "InitializeDataTables",       &Exp_InitializeDataTables);
+    R(1038, "LoadExcelTable",             &Exp_LoadExcelTable);
+    R(1039, "CompileExcelFile",           &Exp_CompileExcelFile);
+    R(1040, "LoadOrWriteExcelCodePage",   &Exp_LoadOrWriteExcelCodePage);
+    R(1184, "CreateExcelFile",            &Exp_CreateExcelFile);
+    R(1075, "LoadMonPetTable",            &Exp_LoadMonPetTable);
+    R(1162, "LoadLevelsValidated",        &Exp_LoadLevelsValidated);
+    R(1163, "LoadLevelDefsValidated",     &Exp_LoadLevelDefsValidated);
+    R(1239, "ValidateSkillsTable",        &Exp_ValidateSkillsTable);
+    R(1183, "ValidateMissileTable",       &Exp_ValidateMissileTable);
+    R(1182, "BuildItemTypeRelationships", &Exp_BuildItemTypeRelationships);
+    R(1181, "LinkGemRows",               &Exp_LinkGemRows);
+    R(1173, "ResizeClassicItemIndexes",   &Exp_ResizeClassicItemIndexes);
+    R(1174, "ResizeCubeRows",            &Exp_ResizeCubeRows);
+    R(1175, "MoveCubeRows",             &Exp_MoveCubeRows);
+    R(1178, "CompileCubeInputField",      &Exp_CompileCubeInputField);
+    R(1179, "CompileCubeOutputField",     &Exp_CompileCubeOutputField);
+    R(1176, "AppendTreasureClassItem",    &Exp_AppendTreasureClassItem);
+    R(1177, "SetTreasureClassItemProbability", &Exp_SetTreasureClassItemProbability);
+    R(1232, "SelectExpansionMagicAffix",  &Exp_SelectExpansionMagicAffix);
+    R(1233, "SelectClassicMagicAffix",    &Exp_SelectClassicMagicAffix);
+    R(1234, "SelectRareName",            &Exp_SelectRareName);
+    R(1170, "SelectArmorDropRow",         &Exp_SelectArmorDropRow);
+    R(1171, "SelectWeaponDropRow",        &Exp_SelectWeaponDropRow);
+    R(1172, "SelectMiscDropRow",          &Exp_SelectMiscDropRow);
+    R(1180, "SelectCubeItemOfType",       &Exp_SelectCubeItemOfType);
+    R(1200, "LoadNamespacedStringTableSet", &Exp_LoadNamespacedStringTableSet);
+    R(1201, "ResolveNamespacedStringKey", &Exp_ResolveNamespacedStringKey);
+    R(1202, "GetNamespacedStringById",    &Exp_GetNamespacedStringById);
+    R(1203, "GetNamespacedStringId",      &Exp_GetNamespacedStringId);
+    R(1204, "GetNamespacedStringIdOrDefault", &Exp_GetNamespacedStringIdOrDefault);
+    R(1205, "ResolveFatalErrorText",      &Exp_ResolveFatalErrorText);
+    R(1206, "SetNamespacedFieldElementFromString", &Exp_SetNamespacedFieldElementFromString);
+#undef R
 }

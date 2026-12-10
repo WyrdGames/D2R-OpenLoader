@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "openloader/compat/d2rcore_seam.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include "items_types.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace ol::cr::items;
@@ -493,6 +495,7 @@ void BuildItemStatDescriptionOrder(void* tables) {
     if (rows > 32768) {
         std::fprintf(stderr,
             "Cannot load ItemStatCost: the table exceeds 32,768 rows.\n");
+        ol::cr::record::fatal_hard(1223, "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
         std::abort();
     }
 
@@ -759,20 +762,21 @@ bool UniqueItemsShareCarryOneGroup(const void* first, const void* second) {
 
 /* 4.5 CanEquipItemPairTargetDefault (1080) &
        CanEquipItemPairTargetLocationModel (1081) */
-bool CanEquipItemPairTargetDefault(void* unit, void* firstItem,
-                                   void* secondItem, int32_t bodyLocation,
-                                   uint32_t flags) {
+// Both return a 32-bit 0 or 1: the game tests all of eax, not only al.
+int32_t CanEquipItemPairTargetDefault(void* unit, void* firstItem,
+                                      void* secondItem, int32_t bodyLocation,
+                                      uint32_t flags) {
     auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
                   "svc.grp02.can_equip_item_pair");
-    return fn ? fn(unit, firstItem, secondItem, bodyLocation, flags) : false;
+    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
-bool CanEquipItemPairTargetLocationModel(void* unit, void* firstItem,
-                                         void* secondItem, int32_t bodyLocation,
-                                         uint32_t flags) {
+int32_t CanEquipItemPairTargetLocationModel(void* unit, void* firstItem,
+                                            void* secondItem, int32_t bodyLocation,
+                                            uint32_t flags) {
     auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
                   "svc.grp02.can_equip_item_pair");
-    return fn ? fn(unit, firstItem, secondItem, bodyLocation, flags) : false;
+    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
 /* 4.6 CheckInventorySlotItemRequirements (1082) */
@@ -1156,12 +1160,18 @@ void* BuildItemTooltipWithStatRanges(
 }
 
 /* 7.2 FormatItemPropertiesWithTooltipOverlay (1109) */
-void FormatItemPropertiesWithTooltipOverlay(void* item) {
+// The game passes ten arguments; all of them, and the result, go through to the game function.
+uint64_t FormatItemPropertiesWithTooltipOverlay(void* item, uintptr_t a2, uintptr_t a3,
+                                                uintptr_t a4, uintptr_t a5, uintptr_t a6,
+                                                uintptr_t a7, uintptr_t a8, uintptr_t a9,
+                                                uintptr_t a10) {
     void* actual = item;
     if (tls_property_overlay.from == item && tls_property_overlay.to)
         actual = tls_property_overlay.to;
-    auto fn = BFn<void(void*)>("game.fn.item_format_properties");
-    if (fn) fn(actual);
+    auto fn = BFn<uint64_t(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                           uintptr_t, uintptr_t, uintptr_t, uintptr_t)>(
+                  "game.fn.item_format_properties");
+    return fn ? fn(actual, a2, a3, a4, a5, a6, a7, a8, a9, a10) : 0;
 }
 
 /* 7.3 DispatchWidgetTooltipWithStatRangeHint (1100) */
@@ -1322,6 +1332,18 @@ const char* ResolveInventoryItemTooltipDropText(const void* key) {
  * Registration
  * ================================================================ */
 
+// The game reads these results at this width; the export table erases the type, so pin it here.
+static_assert(std::is_same_v<decltype(&CanEquipItemPairTargetDefault),
+                             int32_t (*)(void*, void*, void*, int32_t, uint32_t)>,
+              "1080: the game tests all of eax");
+static_assert(std::is_same_v<decltype(&CanEquipItemPairTargetLocationModel),
+                             int32_t (*)(void*, void*, void*, int32_t, uint32_t)>,
+              "1081: the game tests all of eax");
+static_assert(std::is_same_v<decltype(&FormatItemPropertiesWithTooltipOverlay),
+                             uint64_t (*)(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                          uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t)>,
+              "1109: the game passes ten arguments and its caller returns the result");
+
 extern "C"
 void ol_cr_register_items(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings) {
@@ -1332,8 +1354,7 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
     tls_property_overlay = {};
 
 #define R(ord, nm, fn) \
-    ol_cr_export_table_register(exports, ord, nm, \
-        reinterpret_cast<void(*)(void)>(fn))
+    ol_cr_export_table_register(exports, ord, nm, ol::cr::record::export_fn<&fn>())
 
     R(1006, "GetItemName",                              GetItemName);
     R(1042, "OpenLootFilterItemPanel",                  OpenLootFilterItemPanel);

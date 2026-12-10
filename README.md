@@ -97,6 +97,7 @@ flowchart TB
 - **Host-attach ABI design:** [docs/design/host-attach.md](docs/design/host-attach.md)
 - **Host integration guide:** [docs/integration/host-attach.md](docs/integration/host-attach.md)
 - **Stable log-line contract (`[SP-06]`):** [docs/integration/log-lines.md](docs/integration/log-lines.md)
+- **Compat record mode (list every compat-core gap in one run):** [docs/integration/compat-record-mode.md](docs/integration/compat-record-mode.md)
 - **Manifest schema v2:** [docs/design/manifest-schema.md](docs/design/manifest-schema.md)
 - **MVP scope & constraints:** [docs/design/mvp-scope.md](docs/design/mvp-scope.md)
 - **ABI 4/5 compatibility matrix:** [docs/user/compat/compat-matrix.md](docs/user/compat/compat-matrix.md)
