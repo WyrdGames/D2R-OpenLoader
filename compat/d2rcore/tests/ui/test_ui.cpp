@@ -1694,6 +1694,137 @@ static void test_V66() {
     CR_CHECK(text.find("\tgame.var.builtin_font_table\n") != std::string::npos);
 }
 
+// An unchanged 1,000-child walk checks each child once; a single removal re-syncs in O(n).
+static void test_V68() {
+    g_m.reset();
+    constexpr size_t kN = 1000;
+    std::vector<MockWidget> kids(kN);
+    std::vector<void *> ptrs(kN);
+    for (size_t i = 0; i < kN; ++i) {
+        kids[i].active = 1;
+        ptrs[i] = &kids[i];
+    }
+
+    size_t comparisons = 0;
+    size_t cursor = 0;
+    auto eq = [&](void *a, void *b) {
+        ++comparisons;
+        return a == b;
+    };
+    for (void *child : ptrs)
+        CR_CHECK(ol_cr_ui_child_is_live(ptrs.data(), static_cast<int32_t>(kN),
+                                        child, cursor, eq));
+    CR_CHECK_EQ(comparisons, kN);
+
+    std::vector<void *> live = ptrs;
+    comparisons = 0;
+    cursor = 0;
+    for (size_t i = 0; i < kN; ++i) {
+        if (i == 10) live.erase(live.begin() + 10);
+        const bool alive = ol_cr_ui_child_is_live(
+            live.data(), static_cast<int32_t>(live.size()), ptrs[i], cursor,
+            eq);
+        CR_CHECK_EQ(alive, i != 10);
+    }
+    CR_CHECK_EQ(comparisons, 2 * kN - 2);
+
+    MockWidget root{};
+    root.active = 1;
+    root.children = ptrs.data();
+    root.children_count = static_cast<int32_t>(kN);
+    g_m.panel_manager = nullptr;
+    g_exports.find_by_ordinal<void(void *)>(1002)(&root);
+    CR_CHECK(g_m.updated_widgets == ptrs);
+}
+
+struct WalkMutationCtx {
+    MockWidget *root = nullptr;
+    MockWidget *kids = nullptr;
+    MockWidget *added = nullptr;
+    std::vector<void *> live;
+    bool mutate = false;
+
+    void sync() {
+        root->children = live.empty() ? nullptr : live.data();
+        root->children_count = static_cast<int32_t>(live.size());
+    }
+
+    void erase_ptr(void *p) {
+        live.erase(std::remove(live.begin(), live.end(), p), live.end());
+    }
+};
+
+static WalkMutationCtx *g_walk_ctx = nullptr;
+
+static void m_widget_update_mutating(void *w) {
+    g_m.updated_widgets.push_back(w);
+    auto *ctx = g_walk_ctx;
+    if (!ctx || !ctx->mutate) return;
+    if (w == &ctx->kids[0]) {
+        ctx->erase_ptr(&ctx->kids[0]);
+        ctx->live.push_back(&ctx->kids[0]);
+        ctx->live.push_back(ctx->added);
+        ctx->kids[4].active = 0;
+        ctx->sync();
+    } else if (w == &ctx->kids[1]) {
+        ctx->erase_ptr(&ctx->kids[2]);
+        ctx->erase_ptr(&ctx->kids[1]);
+        ctx->sync();
+    } else if (w == &ctx->kids[3]) {
+        ctx->erase_ptr(&ctx->kids[7]);
+        ctx->live.insert(ctx->live.begin(), &ctx->kids[7]);
+        auto it5 = std::find(ctx->live.begin(), ctx->live.end(), &ctx->kids[5]);
+        auto it6 = std::find(ctx->live.begin(), ctx->live.end(), &ctx->kids[6]);
+        if (it5 != ctx->live.end() && it6 != ctx->live.end())
+            std::iter_swap(it5, it6);
+        ctx->sync();
+    } else if (w == &ctx->kids[5]) {
+        ctx->erase_ptr(&ctx->kids[3]);
+        ctx->live.push_back(&ctx->kids[3]);
+        ctx->sync();
+    }
+}
+
+// Reorders, removals, deactivation and additions mid-walk still visit each surviving snapshot child once.
+static void test_V69() {
+    g_m.reset();
+    MockWidget root{};
+    root.active = 1;
+    MockWidget kids[8]{};
+    for (auto &k : kids) k.active = 1;
+    MockWidget added{};
+    added.active = 1;
+
+    WalkMutationCtx ctx;
+    ctx.root = &root;
+    ctx.kids = kids;
+    ctx.added = &added;
+    for (auto &k : kids) ctx.live.push_back(&k);
+    ctx.sync();
+    ctx.mutate = true;
+
+    g_walk_ctx = &ctx;
+    g_m.panel_manager = nullptr;
+    g_bindings.set_fn("game.fn.widget_update",
+                      reinterpret_cast<void (*)(void)>(&m_widget_update_mutating));
+    auto fn = g_exports.find_by_ordinal<void(void *)>(1002);
+    fn(&root);
+    const std::vector<void *> expected_frame1 = {
+        &kids[0], &kids[1], &kids[3], &kids[5], &kids[6], &kids[7]};
+    CR_CHECK(g_m.updated_widgets == expected_frame1);
+
+    g_m.updated_widgets.clear();
+    ctx.mutate = false;
+    fn(&root);
+    g_bindings.set_fn("game.fn.widget_update",
+                      reinterpret_cast<void (*)(void)>(&m_widget_update));
+    g_walk_ctx = nullptr;
+
+    const std::vector<void *> expected_frame2 = {
+        &kids[7], &kids[6], &kids[5], &kids[0], &added, &kids[3]};
+    CR_CHECK(g_m.updated_widgets == expected_frame2);
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1767,6 +1898,8 @@ int main() {
     test_V65();
     test_V66();
     test_V67();
+    test_V68();
+    test_V69();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,
