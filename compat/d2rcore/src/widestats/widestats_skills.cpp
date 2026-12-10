@@ -138,7 +138,7 @@ using namespace ws;
     int32_t minRemain = INT32_MAX;
     bool anyRemain = false;
 
-    for (int32_t i = base.count - 1; i >= 0; --i) {
+    for (int32_t i = static_cast<int32_t>(base.count) - 1; i >= 0; --i) {
         if (stat_of(base.data[i].key) != 359) continue;
         uint64_t key = base.data[i].key;
         bool neverExpire = (key >> 47) & 1;
@@ -151,7 +151,7 @@ using namespace ws;
         if (base.data[i].value <= frame) {
             uint32_t l = layer_of(key);
             list_set(dc, cdList, 359, l, 0, nullptr);
-            i = base.count;
+            i = static_cast<int32_t>(base.count);
         } else {
             if (base.data[i].value < minRemain)
                 minRemain = base.data[i].value;

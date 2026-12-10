@@ -163,7 +163,7 @@ using namespace ws;
 /* 1272 */ int32_t CopyWideBaseStats(void* list, WideEntry* out, int32_t max) {
     if (!list || !out || max <= 0) return 0;
     WideVec& base = sl_base(list);
-    int32_t n = base.count < max ? base.count : max;
+    int32_t n = base.count < max ? static_cast<int32_t>(base.count) : max;
     std::memcpy(out, base.data, static_cast<size_t>(n) * sizeof(WideEntry));
     return n;
 }
