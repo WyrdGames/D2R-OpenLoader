@@ -68,7 +68,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 
 | Ordinal | Category | Calling conv | Brief | In-scope |
 |-|-|-|-|-|
-| 100 | INIT | `__cdecl` | Main init; writes the stash-proxy UnitDefinition JSON | yes |
+| 100 | INIT | `__cdecl` | `int32 (int32, void*, void*)`; forwards to `game.fn.client_main_loop`, returns its exit status (§2.3) | yes |
 | 101 | CONFIG | `__cdecl` | Reload cheatsettings.json when dirty flag is set | yes |
 | 102 | UI | `__cdecl` | Panel loader (hook; delegates to game slot) | yes |
 | 103 | UI | `__cdecl` | Controller-layout loader (hook; delegates to game slot) | yes |
@@ -99,8 +99,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 130 | LOCALE | `__cdecl` | Language-pack enumeration: forwards to the game (§4.4) | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
 | 132 | LOCALE | `__cdecl` | Apply the text locale through the game's setter, with loader and launcher overrides | yes |
-| 133 | EXCEL | `__cdecl` | Archive-open wrapper (forwards to game slot) | yes |
-| 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
+| 133 | EXCEL | `__cdecl` | `void* (const char*, bool)`; archive-open wrapper (forwards to game slot) | yes |
+| 134 | EXCEL | `__cdecl` | `void* (const char*, bool)`; archive lookup by name | yes |
 | 135 | STASH | `__cdecl` | Shared-stash tab step (stash group) | yes |
 | 136 | STASH | `__cdecl` | Model-component create; skips tab bodies (stash group) | yes |
 | 137 | NET | `__cdecl` | Set protocol byte then delegate to game slot | yes |
@@ -235,7 +235,7 @@ void stage_N(GameContext* ctx)
 Each stage:
 1. Logs a one-line init message through the core log sink: `"[InitStage] <label>"`.
 2. Performs its stage-specific work (see below).
-3. Returns. No stage returns a value. If a stage encounters a fatal error, it calls
+3. Returns. No stage returns a value, except 100 (§2.3), which returns the game's exit status. If a stage encounters a fatal error, it calls
    `game.fn.fatal_error` and does not return.
 
 ### 2.2 Stage descriptions
@@ -260,16 +260,34 @@ Each stage:
 | 16 | 106 | `UIExtensions` | Installs D2RLoader's UI extensions (panel hooks, overlays). |
 | 17 | 154 | `StartupAction` | Processes the startup action (e.g. command-line launch directives). |
 | 18 | 147 | `FrontendLaunchTask` | Creates and queues the frontend launch task (group 09). |
-| 19 | 100 | `MainInit` | Writes the stash-proxy `UnitDefinition` JSON into the mod data directory. Loads embedded resource 401 entries that the mod overlay needs. |
+| 19 | 100 | `MainInit` | Runs the game's client main loop through `game.fn.client_main_loop` and returns its exit status (§2.3). Any loader setup before or teardown after it is not specified and must not change the result. |
 | 20 | 144 | `ConsoleAndPlugins` | Registers the console input actions (group 12), the Cube input actions, and loads startup plugins from the plugin directories. |
 | 21 | 204 | `Shutdown` | Closes any leftover archive handles. Called during `DllMain(PROCESS_DETACH)` teardown, not during the init sequence. |
 
-### 2.3 Init-stage game bindings
+### 2.3 MainInit (ordinal 100)
+
+```
+int32_t main_init(int32_t a, void* b, void* c)
+```
+
+Ordinal 100 is the one stage that does not take a single game context. The game's start-up routine passes its own
+three incoming values: a 32-bit integer, then two pointers. Argument 1 is a 32-bit integer, not a pointer: its upper
+register half is garbage. Arguments 2 and 3 are full 64-bit pointers.
+
+The core logs the `MainInit` stage, then forwards all three arguments unchanged to `game.fn.client_main_loop` and
+returns its int32 result unchanged. The main loop runs until the game exits; its result is the game's exit status,
+which the game stores, runs its own shutdown calls and then returns from its own start-up routine.
+
+`game.fn.client_main_loop`, `int32_t (int32_t, void*, void*)`, is a **required binding** (§16.1). If it is unbound
+anyway, 100 logs `MainInit: game.fn.client_main_loop is unbound` at ERROR and returns `0`.
+
+### 2.4 Init-stage game bindings
 
 | Binding | Used by |
 |-|-|
 | `game.fn.network_init` | 149 |
-| `game.fn.fatal_error` | all stages (error path) |
+| `game.fn.fatal_error` | all stages except 100 (error path) |
+| `game.fn.client_main_loop` | 100 |
 
 ## 3. Configuration exports (ordinals 101, 118, 119, 120, 123, 124, 125, 195)
 
@@ -505,20 +523,24 @@ unchanged to `game.slot.excel_read_archive`; the game writes the result through 
 ### 6.2 Archive-open wrapper (ordinal 133)
 
 ```
-void* tls_archive_open(const char* path)
+void* tls_archive_open(const char* path, bool flag)
 ```
 
-Forwards the path unchanged to `game.slot.archive_open` and returns its result unchanged.
+Forwards both arguments unchanged to `game.slot.archive_open` and returns its result unchanged. The flag is a byte:
+the game writes only the low byte of the register, so the upper bits are garbage and the parameter is declared
+`bool`. The game routine reads it as a bool. One game site passes `0`, another a computed bool.
 While the slot is unbound it logs `TLSArchiveOpen: game.slot.archive_open is unbound` at ERROR and
 returns null.
 
 ### 6.3 Archive lookup by name (ordinal 134)
 
 ```
-void* archive_lookup(const char* name)
+void* archive_lookup(const char* name, bool flag)
 ```
 
-Looks up a named entry in the mounted archives. Delegates to `game.slot.archive_lookup`.
+Looks up a named entry in the mounted archives. Forwards both arguments unchanged to `game.slot.archive_lookup`
+and returns its result unchanged. The flag is a byte: the game writes only the low byte of the register, so the
+upper bits are garbage and the parameter is declared `bool`.
 While the slot is unbound it logs `ArchiveLookup: game.slot.archive_lookup is unbound` at ERROR and
 returns null.
 
@@ -1399,7 +1421,7 @@ most 15 entries.
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `mp_panel_refresh_game_name`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1416,7 +1438,7 @@ most 15 entries.
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
-`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, then the four
+`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `client_main_loop`, then the four
 `game.field.archive_request.*` fields (§5.1), then the encounter, input and language-pack bindings in this order:
 `game.fn.broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, the field `game.field.level_table`,
 then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
@@ -1718,11 +1740,12 @@ These vectors test behaviour when game bindings are absent or return null.
 **Call:** ordinal 160 with `"data/test.bin"`.
 **Expected:** returns null.
 
-#### V15-Z03: Startup stage without game context
+#### V15-Z03: MainInit forwards to the client main loop
 
-**Setup:** null game context.
-**Call:** ordinal 100 (MainInit).
-**Expected:** `game.fn.fatal_error` is called with an appropriate message. Does not return.
+**Setup:** `game.fn.client_main_loop` returns `123456`; the first argument has garbage in its upper register half.
+**Call:** ordinal 100 (MainInit) with `(-7, b, c)`.
+**Expected:** the main loop is called once with `a = -7` (32 bits), `b` and `c` intact; 100 returns `123456`. With a
+main-loop result of `-3`, 100 returns `-3`. With the binding unbound, 100 returns `0` and logs an ERROR line naming it.
 
 #### V15-Z04: Console input with no queued text
 

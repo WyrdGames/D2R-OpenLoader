@@ -571,10 +571,15 @@ void GetItemName(void* item, char* name) {
     if (remaining > 0) std::strncat(name, buf, remaining);
 }
 
-/* 2.2 BuildItemStatDescriptionOrder (1223) */
+/* 2.2 BuildItemStatDescriptionOrder (1223)
+ * The description order is a vector of 16-bit stat ids embedded in the
+ * tables object. The game's own resize sizes it (and owns its storage);
+ * the ids are then copied straight into its data. A row is listed when
+ * its one-byte description function is set, and ordered by its 16-bit
+ * priority. */
 void BuildItemStatDescriptionOrder(void* tables) {
-    int32_t rows = F_<int32_t>(tables,
-                       BFld("game.field.tables.item_stat_cost_count"));
+    uint64_t rows = CF_<uint64_t>(tables,
+                        BFld("game.field.tables.item_stat_cost_count"));
     if (rows > 32768) {
         std::fprintf(stderr,
             "Cannot load ItemStatCost: the table exceeds 32,768 rows.\n");
@@ -582,34 +587,36 @@ void BuildItemStatDescriptionOrder(void* tables) {
         std::abort();
     }
 
-    char* base = F_<char*>(tables,
-                     BFld("game.field.tables.item_stat_cost_data"));
+    if (!ol_cr_bindings_is_bound(g_b, "game.field.tables.item_stat_desc_order",
+                                 OL_CR_BIND_FIELD))
+        return;
+    auto resize = BFn<void(void*, uint64_t)>("game.fn.stat_desc_order_resize");
+    if (!resize) return;
+
+    const char* base = CF_<const char*>(tables,
+                           BFld("game.field.tables.item_stat_cost_data"));
     intptr_t rowSz = BCst("game.const.item_stat_cost_row_size");
     intptr_t dfOff = BFld("game.field.item_stat_cost.desc_func");
     intptr_t dpOff = BFld("game.field.item_stat_cost.desc_priority");
 
-    struct Entry { int32_t id; int32_t prio; };
+    struct Entry { uint16_t id; int16_t prio; };
     std::vector<Entry> collected;
-    for (int32_t i = 0; i < rows; ++i) {
-        char* row = base + i * rowSz;
-        int32_t df = *reinterpret_cast<int32_t*>(row + dfOff);
-        if (df != 0) {
-            int32_t dp = *reinterpret_cast<int32_t*>(row + dpOff);
-            collected.push_back({i, dp});
-        }
+    collected.reserve(static_cast<size_t>(rows));
+    for (uint64_t i = 0; i < rows && base; ++i) {
+        const char* row = base + static_cast<intptr_t>(i) * rowSz;
+        if (CF_<uint8_t>(row, dfOff) == 0) continue;
+        collected.push_back({static_cast<uint16_t>(i), CF_<int16_t>(row, dpOff)});
     }
 
     std::stable_sort(collected.begin(), collected.end(),
         [](const Entry& a, const Entry& b) { return a.prio < b.prio; });
 
-    void* desc_order = F_<void*>(tables,
-                           BFld("game.field.tables.item_stat_desc_order"));
-    auto resize = BFn<void(void*, int32_t)>("game.fn.stat_desc_order_resize");
-    auto setFn  = BFn<void(void*, int32_t, int32_t)>("game.fn.stat_desc_order_set");
-    int32_t count = static_cast<int32_t>(collected.size());
-    if (resize) resize(desc_order, count);
-    for (int32_t i = 0; i < count; ++i)
-        if (setFn) setFn(desc_order, i, collected[static_cast<size_t>(i)].id);
+    void* desc_order = static_cast<char*>(tables) +
+                       BFld("game.field.tables.item_stat_desc_order");
+    resize(desc_order, static_cast<uint64_t>(collected.size()));
+    uint16_t* ids = *static_cast<uint16_t**>(desc_order);
+    if (!ids) return;
+    for (size_t i = 0; i < collected.size(); ++i) ids[i] = collected[i].id;
 }
 
 /* 3.1 ActivateInventoryGridWidget (1048) */
