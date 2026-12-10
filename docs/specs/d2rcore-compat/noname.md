@@ -82,7 +82,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 122 | EXCEL | `__cdecl` | Excel read from CASC or the mod archive (logged) | yes |
 | 123 | CONFIG | `__cdecl` | Thunk to cheatsettings.json parser | yes |
 | 124 | CONFIG | `__cdecl` | Write cheatsettings.json to config directory | yes |
-| 125 | CONFIG | `__cdecl` | Install Steam-runtime callbacks (steam_appid.txt and "not running" box) | yes |
+| 125 | CONFIG | `__cdecl` | Platform factory: forwards to the game's own factory and logs the mode it reports | yes |
 | 126 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
 | 127 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
 | 128 | LOCALE | `__cdecl` | Locale data-path builder | yes |
@@ -310,15 +310,30 @@ void write_cheat_settings(void)
 Serialises the current cheat settings to `<config_dir>/cheatsettings.json` using the core's
 generic file writer (`CREATE_ALWAYS` mode).
 
-### 3.5 Steam callbacks (ordinal 125)
+### 3.5 Platform factory (ordinal 125)
 
 ```
-void install_steam_callbacks(void)
+uintptr_t* platform_factory(void* ctx, uintptr_t* out)
 ```
 
-Installs two Steam-runtime callbacks:
-1. A callback that writes `steam_appid.txt` to the game directory.
-2. A callback that shows a "Steam is not running" message box when the Steam API is unavailable.
+The game calls this ordinal once, while it builds its platform record, to decide whether it runs
+in PC mode or Steam mode. The record is a tagged word: its low two bits are the **mode**, and
+mode 1 is PC mode. Every other mode is a Steam mode.
+
+1. Call `game.fn.platform_factory(ctx, out)` with both arguments unchanged and return its result
+   unchanged. The game's factory writes the record through `out`.
+2. Log the mode from the returned record: `PlatformFactory: mode <m> (PC)` at INFO for mode 1;
+   otherwise `PlatformFactory: mode <m> is Steam mode; Steam mode is not supported` at WARN. A
+   null result logs an ERROR instead.
+3. Nothing else. The export does not rewrite the record or any table it points to, and it never
+   intercepts, patches or answers a Steamworks call on the game's behalf.
+
+`game.fn.platform_factory` is a **required binding** (§16.1): a host refuses to attach without it.
+If it is unbound anyway, the export logs `PlatformFactory: game.fn.platform_factory is unbound;
+the platform mode is left unset` at ERROR, leaves `*out` unchanged and returns `out`. It never
+writes a mode of its own.
+
+Log lines go to `core.fn.log(level, message)`; when that binding is absent they go to `stderr`.
 
 ## 4. Locale exports (ordinals 111, 126–130, 132)
 
@@ -942,16 +957,23 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `network_init`, `fatal_error` |
+| `game.fn` | `network_init`, `fatal_error`, `platform_factory` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting`, `plugin_string` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
+
+### 16.1 Required bindings
+
+The group's descriptor lists the bindings it cannot run without. Today that is only
+`game.fn.platform_factory`. `ol_cr_first_unbound_required(bindings)` returns the first listed name
+that is absent or bound to a null function, or null when all are set. A host calls it before
+`ol_cr_register_all` and refuses to attach, naming the binding, while it returns a name.
 
 ## 17. Synthetic test vectors
 
@@ -1067,6 +1089,17 @@ is false on return.
 **Expected:** plugin A's callback runs. Plugin B's exception is caught and logged.
 Plugin C's callback still runs. No exception propagates to the caller.
 
+#### V15-12: Platform factory pass-through
+
+**Setup:** `game.fn.platform_factory` records its arguments, writes the configured record through
+`out` and returns `out`.
+**Call:** ordinal 125 with `(ctx, &platform)`, the factory writing mode 1.
+**Expected:** the factory is called once with `ctx` and `&platform`; the export returns
+`&platform`; `platform == 1`; one INFO line containing `mode 1 (PC)`.
+**Call:** ordinal 125 again, the factory writing an aligned table address (mode 0).
+**Expected:** the record is returned unchanged; one WARN line containing `mode 0 is Steam mode;
+Steam mode is not supported`.
+
 ### 17.2 Zero-game / zero-CASC vectors
 
 These vectors test behaviour when game bindings are absent or return null.
@@ -1101,3 +1134,11 @@ the game slot is not bound).
 **Setup:** table A has capacity 0.
 **Call:** ordinal 1361 with index 0.
 **Expected:** `game.fn.fatal_error` is called.
+
+#### V15-Z06: Platform factory unbound
+
+**Setup:** `game.fn.platform_factory` is absent; `platform = 7`.
+**Call:** ordinal 125 with `(null, &platform)`.
+**Expected:** returns `&platform`; `platform` is still `7`; one ERROR line naming
+`game.fn.platform_factory`. `ol_cr_first_unbound_required` on the same bindings returns
+`"game.fn.platform_factory"`, and null once it is bound.

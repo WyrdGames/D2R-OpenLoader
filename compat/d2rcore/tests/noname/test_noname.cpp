@@ -1,7 +1,7 @@
 /*
  * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 151 exports).
  *
- * All 16 vectors from docs/specs/d2rcore-compat/noname.md §17.
+ * All 18 vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -797,6 +797,102 @@ static void test_V15_Z05() {
     }
 }
 
+/* ── V15-12 / V15-Z06: Platform factory (ordinal 125) ───────────────── */
+
+int g_factory_calls = 0;
+void* g_factory_ctx = nullptr;
+uintptr_t* g_factory_out = nullptr;
+uintptr_t g_factory_mode = 0;
+std::string g_log_levels;
+std::string g_log_text;
+
+static uintptr_t* fake_platform_factory(void* ctx, uintptr_t* out) {
+    g_factory_calls++;
+    g_factory_ctx = ctx;
+    g_factory_out = out;
+    *out = g_factory_mode;
+    return out;
+}
+
+static void fake_core_log(const char* level, const char* message) {
+    g_log_levels += level ? level : "";
+    g_log_levels += ';';
+    g_log_text += message ? message : "";
+    g_log_text += '\n';
+}
+
+using PlatformFactoryExport = uintptr_t*(void*, uintptr_t*);
+
+static void reset_factory_state() {
+    g_factory_calls = 0;
+    g_factory_ctx = nullptr;
+    g_factory_out = nullptr;
+    g_factory_mode = 0;
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+static void test_V15_12() {
+    std::fprintf(stderr, "V15-12: Platform factory pass-through\n");
+    reset_state();
+    reset_factory_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.fn.platform_factory",
+                reinterpret_cast<void(*)(void)>(&fake_platform_factory));
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_125 = exports.find_by_ordinal<PlatformFactoryExport>(125);
+    CR_CHECK(fn_125 != nullptr);
+
+    int ctx = 0;
+    uintptr_t platform = 0;
+    g_factory_mode = 1;
+    uintptr_t* r = fn_125(&ctx, &platform);
+    CR_CHECK_EQ(g_factory_calls, 1);
+    CR_CHECK(g_factory_ctx == &ctx);
+    CR_CHECK(g_factory_out == &platform);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, static_cast<uintptr_t>(1));
+    CR_CHECK_EQ(g_log_levels, std::string("INFO;"));
+    CR_CHECK(g_log_text.find("mode 1 (PC)") != std::string::npos);
+
+    reset_factory_state();
+    alignas(8) static uintptr_t steam_table[2] = {};
+    g_factory_mode = reinterpret_cast<uintptr_t>(steam_table);
+    platform = 0;
+    r = fn_125(&ctx, &platform);
+    CR_CHECK_EQ(g_factory_calls, 1);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, reinterpret_cast<uintptr_t>(steam_table));
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+    CR_CHECK(g_log_text.find("mode 0 is Steam mode; Steam mode is not supported") != std::string::npos);
+}
+
+static void test_V15_Z06() {
+    std::fprintf(stderr, "V15-Z06: Platform factory unbound\n");
+    reset_state();
+    reset_factory_state();
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn_125 = exports.find_by_ordinal<PlatformFactoryExport>(125);
+    CR_CHECK(fn_125 != nullptr);
+
+    uintptr_t platform = 7;
+    uintptr_t* r = fn_125(nullptr, &platform);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, static_cast<uintptr_t>(7));
+    CR_CHECK_EQ(g_factory_calls, 0);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("game.fn.platform_factory is unbound") != std::string::npos);
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -825,11 +921,13 @@ int main() {
     test_V15_09();
     test_V15_10();
     test_V15_11();
+    test_V15_12();
     test_V15_Z01();
     test_V15_Z02();
     test_V15_Z03();
     test_V15_Z04();
     test_V15_Z05();
+    test_V15_Z06();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

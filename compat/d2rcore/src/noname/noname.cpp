@@ -23,6 +23,7 @@ struct NonameBindings {
     /* game.fn */
     void (*fn_network_init)(void*);
     void (*fn_fatal_error)(const char*);
+    uintptr_t* (*fn_platform_factory)(void*, uintptr_t*);
 
     /* game.slot — startup-suppress gates */
     intptr_t (*slot_suppressed_118)(intptr_t, intptr_t, intptr_t);
@@ -184,6 +185,9 @@ struct NonameBindings {
 
     /* Startup stage log */
     void (*log_init_stage)(const char* label);
+
+    /* Core log sink: (level, message) */
+    void (*core_log)(const char* level, const char* message);
 };
 
 static NonameBindings g_nb{};
@@ -375,10 +379,39 @@ static void NONAME_124(void) {
     } catch (...) {}
 }
 
-static void NONAME_125(void) {
+static void log_line(const char* level, const char* message) {
+    if (g_nb.core_log) {
+        g_nb.core_log(level, message);
+        return;
+    }
+    std::fprintf(stderr, "[%s] %s\n", level, message);
+}
+
+constexpr uintptr_t kPlatformModeMask = 3;
+constexpr uintptr_t kPlatformModePc = 1;
+
+static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
+    if (!g_nb.fn_platform_factory) {
+        log_line("ERROR", "PlatformFactory: game.fn.platform_factory is unbound; the platform mode is left unset");
+        return out;
+    }
+    uintptr_t* result = g_nb.fn_platform_factory(ctx, out);
     try {
-        /* Install Steam-runtime callbacks */
+        if (!result) {
+            log_line("ERROR", "PlatformFactory: the game factory returned no platform record");
+            return result;
+        }
+        const auto mode = static_cast<unsigned>(*result & kPlatformModeMask);
+        char line[128];
+        if (mode == kPlatformModePc) {
+            std::snprintf(line, sizeof(line), "PlatformFactory: mode %u (PC)", mode);
+            log_line("INFO", line);
+        } else {
+            std::snprintf(line, sizeof(line), "PlatformFactory: mode %u is Steam mode; Steam mode is not supported", mode);
+            log_line("WARN", line);
+        }
     } catch (...) {}
+    return result;
 }
 
 /* ── §4: Locale exports ──────────────────────────────────────────────── */
@@ -1304,6 +1337,11 @@ static void NONAME_222(intptr_t a, intptr_t b) {
 
 } /* anonymous namespace */
 
+extern "C" const char* const ol_cr_noname_required[] = {
+    "game.fn.platform_factory",
+    nullptr,
+};
+
 /* ── Registration ────────────────────────────────────────────────────── */
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
@@ -1315,6 +1353,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
     g_nb.fn_fatal_error = get_slot<decltype(g_nb.fn_fatal_error)>(bindings, "game.fn.fatal_error");
+    g_nb.fn_platform_factory = get_slot<decltype(g_nb.fn_platform_factory)>(bindings, "game.fn.platform_factory");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -1474,6 +1513,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");
+    g_nb.core_log = get_slot<decltype(g_nb.core_log)>(bindings, "core.fn.log");
 
     /* ── Register all 151 exports ──────────────────────────────────────── */
 
