@@ -873,6 +873,23 @@ static void test_V15_12() {
     CR_CHECK_EQ(platform, reinterpret_cast<uintptr_t>(steam_table));
     CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
     CR_CHECK(g_log_text.find("mode 0 is Steam mode; Steam mode is not supported") != std::string::npos);
+
+    reset_factory_state();
+    g_factory_mode = reinterpret_cast<uintptr_t>(steam_table) | 3;
+    r = fn_125(&ctx, &platform);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, reinterpret_cast<uintptr_t>(steam_table) | 3);
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+    CR_CHECK(g_log_text.find("mode 3 is Steam mode; Steam mode is not supported") != std::string::npos);
+
+    reset_factory_state();
+    g_factory_mode = 2;
+    r = fn_125(&ctx, &platform);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, static_cast<uintptr_t>(2));
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+    CR_CHECK(g_log_text.find("mode 2 is unknown") != std::string::npos);
+    CR_CHECK(g_log_text.find("Steam") == std::string::npos);
 }
 
 static void test_V15_Z06() {
@@ -1213,6 +1230,23 @@ static void test_V15_16() {
     CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;"));
     CR_CHECK(g_log_text.find("game.fn.panel_186 is unbound") != std::string::npos);
     CR_CHECK(g_log_text.find("game.fn.panel_1068 is unbound") != std::string::npos);
+
+    g_log_levels.clear();
+    g_log_text.clear();
+    unbound.find_by_ordinal<void(void*, void*)>(186)(&p, &m);
+    unbound.find_by_ordinal<void(void*, void*)>(187)(&m, &p);
+    unbound.find_by_ordinal<void(void*)>(188)(&p);
+    unbound.find_by_ordinal<void(void*)>(189)(&m);
+    unbound.find_by_ordinal<void(void*, void*)>(190)(&p, &m);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;"));
+    const char* const names[] = {"MainMenuPanelHook186", "MainMenuPanelHook187", "MainMenuPanelHook188",
+                                 "ControllerOverlayHook189", "ControllerOverlayHook190"};
+    for (uint32_t i = 0; i < 5; ++i) {
+        CR_CHECK(unbound.find_by_name<void(void)>(names[i]) ==
+                 unbound.find_by_ordinal<void(void)>(186 + i));
+        const std::string line = std::string(names[i]) + ": game.fn.panel_" + std::to_string(186 + i) + " is unbound";
+        CR_CHECK(g_log_text.find(line) != std::string::npos);
+    }
 }
 
 /* ── V15-17: TXT "Expansion" row test (ordinal 1344) ───────────────────── */
@@ -1290,6 +1324,8 @@ static void test_V15_17() {
     ol::cr::Bindings bind = make_bindings();
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(exports.find_by_name<void(void)>("TxtExpansionRowTest") ==
+             exports.find_by_ordinal<void(void)>(1344));
 #if defined(_MSC_VER)
     auto* entry = exports.find_by_ordinal<uint32_t(void)>(1344);
     CR_CHECK(entry != nullptr);

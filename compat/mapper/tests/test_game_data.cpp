@@ -163,6 +163,9 @@ static void gd06_policy_parse() {
     MT_CHECK(p.data.at(1100).compatible);
     MT_CHECK(!p.data.at(1200).compatible);
     MT_CHECK_EQ(p.data.at(1100).note, std::string("tables and formats compared"));
+    MT_CHECK(!p.refuseUntested);
+    MT_CHECK(policy("image_build = 1000\nuntested = \"refuse\"\n").refuseUntested);
+    MT_CHECK(!policy("image_build = 1000\nuntested = \"warn\"\n").refuseUntested);
 
     const char* bad[] = {
         "image_build = 0\n",
@@ -175,6 +178,8 @@ static void gd06_policy_parse() {
         "[[data]]\nbuild = 1100\nstatus = \"incompatible\"\n",
         "image_build = 1000\ndata = 5\n",
         "this is not toml = = =\n",
+        "image_build = 1000\nuntested = \"maybe\"\n",
+        "image_build = 1000\nuntested = 1\n",
     };
     for (const char* text : bad) {
         std::string err;
@@ -304,6 +309,18 @@ static void gd12_policy_pairings() {
     // strict never refuses a listed-compatible or native pairing
     MT_CHECK(checkGameData(compat.dir(), opts).ok);
     MT_CHECK(checkGameData(native.dir(), opts).ok);
+
+    // untested = "refuse" in the policy fails closed without the flag, and still honours listed builds
+    auto refusing = policy("image_build = 1000\nuntested = \"refuse\"\n"
+                           "[[data]]\nbuild = 1100\nstatus = \"compatible\"\n");
+    GameDataOptions polOpts;
+    polOpts.policy = &refusing;
+    auto rr = checkGameData(unknown.dir(), polOpts);
+    MT_CHECK(!rr.ok);
+    MT_CHECK_EQ(rr.exitCode, kExitDataBuildRefused);
+    MT_CHECK_STR_CONTAINS(rr.diagnostic, "untested = \"refuse\"");
+    MT_CHECK(checkGameData(compat.dir(), polOpts).ok);
+    MT_CHECK(checkGameData(native.dir(), polOpts).ok);
 }
 
 // GD-13: the launcher step logs one OL-GAME-DATA line and maps every outcome to its exit code.
