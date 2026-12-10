@@ -22,6 +22,11 @@ struct FakeItemData {
     uint32_t quantity;
 };
 
+struct FakeClientSession {
+    uint8_t pad[0x20];
+    void* active_game;
+};
+
 struct FakeUnit {
     uint32_t kind;
 };
@@ -43,6 +48,7 @@ bool g_flag10 = false;
 bool g_toggle_blocked = false;
 int g_toggle_calls = 0;
 FakeUnit g_player;
+FakeClientSession g_client_session;
 bool g_has_player = false;
 
 int g_setting = 0;
@@ -131,6 +137,7 @@ struct Fixture {
         g_toggle_blocked = false;
         g_player = {};
         g_has_player = false;
+        g_client_session = {};
         g_name_mode = 1;
         g_names_byte = 0;
         g_create_result = 1;
@@ -163,6 +170,8 @@ struct Fixture {
             b.set_fn("core.settings.stash_set_materials_limit", reinterpret_cast<V>(fake_materials_limit));
         }
         b.set_var("game.var.panel_manager", &g_panel_manager);
+        b.set_var("game.var.client_session", &g_client_session);
+        b.set_field("game.field.client_session_active_game", offsetof(FakeClientSession, active_game));
         ol_cr_session_register(t.get(), b.get());
         ol_cr_register_ui(t.get(), b.get());
         update_widget = t.find_by_ordinal<void(void*)>(1002);
@@ -179,6 +188,7 @@ struct Fixture {
 };
 
 void enter_game() {
+    g_client_session.active_game = &g_client_session;
     g_has_player = true;
     g_player.kind = 0;
 }
@@ -307,7 +317,7 @@ void test_S8_216_store_and_reapply() {
     CR_CHECK_EQ(g_toggle_calls, 1);
     CR_CHECK(ol_cr_session_automap_armed());
 
-    g_has_player = true;
+    enter_game();
     g_player.kind = 1;
     f.frame();
     CR_CHECK_EQ(g_toggle_calls, 1);
@@ -409,6 +419,26 @@ void test_S15_108_turns_item_names_off_before_any_209() {
     CR_CHECK_EQ(g_names_byte, 1);
 }
 
+void test_S16_restore_waits_for_a_client_session() {
+    Fixture f;
+    int task = 0;
+    f.f108(&task, nullptr);
+    g_has_player = true;
+    g_flag10 = true;
+    g_names_byte = 1;
+    f.frame();
+    CR_CHECK_EQ(g_toggle_calls, 0);
+    CR_CHECK_EQ(g_names_set_calls, 0);
+    CR_CHECK(ol_cr_session_automap_armed());
+    CR_CHECK(ol_cr_session_item_names_armed());
+    enter_game();
+    f.frame();
+    CR_CHECK(!g_flag10);
+    CR_CHECK_EQ(g_names_byte, 0);
+    CR_CHECK(!ol_cr_session_automap_armed());
+    CR_CHECK(!ol_cr_session_item_names_armed());
+}
+
 } // namespace
 
 int main() {
@@ -428,6 +458,7 @@ int main() {
     test_S13_item_names_hold_mode_is_dropped();
     test_S14_item_names_matching_state_untouched();
     test_S15_108_turns_item_names_off_before_any_209();
+    test_S16_restore_waits_for_a_client_session();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }

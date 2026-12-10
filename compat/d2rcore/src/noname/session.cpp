@@ -45,9 +45,12 @@ struct SessionBindings {
     void (*log)(const char*, const char*);
 
     uint8_t* debug_disabled;
+    const uint8_t* client_session;
     uint8_t* debug_toggles[kDebugToggleCount];
 
+    bool has_session_game;
     intptr_t f_material_quantity;
+    intptr_t f_session_game;
     intptr_t f_unit_kind;
 };
 
@@ -97,6 +100,13 @@ void apply_debug_policy() {
         return;
     }
     g_sb.set_cheats_enabled(off ? 0 : 1);
+}
+
+bool client_session_exists() {
+    if (!g_sb.client_session || !g_sb.has_session_game) return false;
+    void* game = nullptr;
+    std::memcpy(&game, g_sb.client_session + g_sb.f_session_game, sizeof(game));
+    return game != nullptr;
 }
 
 bool local_player_in_game() {
@@ -212,7 +222,7 @@ T get_fn(const ol_cr_bindings_t* b, const char* name) {
 } // namespace
 
 extern "C" void ol_cr_session_ui_frame_restore(void) {
-    if ((!g_automap_armed && !g_names_armed) || !local_player_in_game()) return;
+    if ((!g_automap_armed && !g_names_armed) || !client_session_exists() || !local_player_in_game()) return;
     reapply_automap();
     reapply_item_names();
 }
@@ -258,6 +268,9 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
     }
     g_sb.materials_limit = get_fn<decltype(g_sb.materials_limit)>(b, "core.settings.stash_set_materials_limit");
 
+    g_sb.client_session = static_cast<const uint8_t*>(ol_cr_bindings_get_var(b, "game.var.client_session"));
+    g_sb.has_session_game = ol_cr_bindings_is_bound(b, "game.field.client_session_active_game", OL_CR_BIND_FIELD);
+    g_sb.f_session_game = ol_cr_bindings_get_field(b, "game.field.client_session_active_game");
     g_sb.f_material_quantity = ol_cr_bindings_get_field(b, "game.field.item_data.material_quantity");
     g_sb.f_unit_kind = ol_cr_bindings_get_field(b, "game.field.unit.kind");
 

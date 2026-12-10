@@ -864,7 +864,8 @@ Toggle the automap and remember whether it is now open.
 The stored state starts as closed. 216 has no caller in the game.
 
 **Re-apply** (`ol_cr_session_ui_frame_restore`, run every frame from 1002 on the panel manager). Nothing happens
-until `game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, on each
+until a client session exists (the object `game.var.client_session` has a non-null
+`game.field.client_session_active_game`) and `game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, on each
 such frame:
 - **Automap**, while armed: if flag 10 differs from the stored state, call `ui_toggle_automap` once. When the flag
   matches the stored state, disarm. A blocked toggle is tried again on the next frame. Before any 216 call the
@@ -1084,8 +1085,8 @@ These are pure compute functions with no side effects beyond their output parame
 |-|-|
 | `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
-| `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
+| `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
+| `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting` |
@@ -1140,7 +1141,7 @@ is false on return.
 
 #### V15-03: Session ordinals registered
 
-109 and 110 are registered. The behaviour vectors S1–S15 are in `tests/noname/test_session.cpp`: they cover the 108
+109 and 110 are registered. The behaviour vectors S1–S16 are in `tests/noname/test_session.cpp`: they cover the 108
 reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
 the game byte, the mod marker and an unbound game byte, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
 toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and
