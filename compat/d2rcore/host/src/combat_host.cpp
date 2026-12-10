@@ -22,28 +22,32 @@ constexpr const char* kGroupNames[] = {"mod settings", "strings", "encounters", 
 std::atomic<CombatHost*> g_active {nullptr};
 
 struct Switches {
-	bool aura  = false;
-	bool bind  = false;
-	bool debug = false;
+	bool aura     = false;
+	bool bind     = false;
+	bool debug    = false;
+	bool modRules = false;  // a mod with a settings document is active
+	bool rejected = false;  // that document is unusable as a whole
 };
 
 using Notes = std::vector<std::pair<int, std::string>>;
 
-// D2RCore's built-in defaults set both rules to "3.2" and a mod's d2rloader.toml only overrides them, so with a mod active
-// a missing key is "3.2". "3.1" turns a rule off. Any other value fails D2RCore's validation of the file (it expects "3.1"
-// or "3.2") and stores nothing for the key, which leaves the default, so it is a WARN and "3.2" too.
-bool RuleOn(const core::ConfigDocument& document, const char* key, Notes& notes) {
+// The shipped built-in defaults set both rules to "3.2" and a mod's d2rloader.toml only overrides them, so a missing key is
+// "3.2" and only "3.1" turns a rule off. Any other value fails the shipped validation, which rejects the whole file.
+enum class Rule { On, Off, Invalid };
+
+Rule ReadRule(const core::ConfigDocument& document, const char* key, std::string& problem) {
 	const auto value = document.GetString(key);
 	if (value.status == core::ConfigStatus::Missing) {
-		return true;
+		return Rule::On;
 	}
 	if (value.ok() && value.value == "3.1") {
-		return false;
+		return Rule::Off;
 	}
-	if (!value.ok() || value.value != "3.2") {
-		notes.emplace_back(LevelWarn, std::string(key) + " must be \"3.1\" or \"3.2\"; the default rules of 3.2 apply.");
+	if (value.ok() && value.value == "3.2") {
+		return Rule::On;
 	}
-	return true;
+	problem = std::string(key) + " must be \"3.1\" or \"3.2\"";
+	return Rule::Invalid;
 }
 
 }
@@ -226,20 +230,42 @@ void CombatHost::Refresh() noexcept {
 		Switches out;
 		if (sources_.settings) {
 			const std::optional<core::ConfigDocument> document = sources_.settings->read();
-			if (document && document->ok()) {
-				out.aura = RuleOn(*document, kAuraRulesKey, notes);
-				out.bind = RuleOn(*document, kBindRulesKey, notes);
-			} else if (document) {
-				notes.emplace_back(LevelWarn, "The active mod's d2rloader.toml could not be read (" + document->error() +
-				                                  "); its game rules keep the vanilla values.");
+			if (document) {
+				out.modRules = true;
+				std::string problem;
+				if (!document->ok()) {
+					problem = document->error();
+				} else {
+					const Rule aura = ReadRule(*document, kAuraRulesKey, problem);
+					const Rule bind = ReadRule(*document, kBindRulesKey, problem);
+					out.aura = aura == Rule::On;
+					out.bind = bind == Rule::On;
+					out.rejected = aura == Rule::Invalid || bind == Rule::Invalid;
+				}
+				if (!document->ok() || out.rejected) {
+					out.rejected = true;
+					notes.emplace_back(LevelWarn, "d2rloader.toml is incorrect, invalid, or badly formatted (" + problem + ").");
+				}
 			}
 		}
 		// The file probe only answers for the active mod, so it runs whenever it is wired.
 		out.debug = sources_.files && sources_.files->exists(kDebugMarker);
 		return out;
 	});
-	auraRules32_.store(read.aura, std::memory_order_relaxed);
-	bindRules32_.store(read.bind, std::memory_order_relaxed);
+	// A rejected file changes no rule: the previous good ones stay, and before any good load the defaults ("3.2") apply.
+	if (read.rejected) {
+		if (!rulesLoaded_.load(std::memory_order_relaxed)) {
+			auraRules32_.store(true, std::memory_order_relaxed);
+			bindRules32_.store(true, std::memory_order_relaxed);
+			notes.emplace_back(LevelWarn, "The default settings are active.");
+		} else {
+			notes.emplace_back(LevelWarn, "The previous working settings are still active.");
+		}
+	} else {
+		auraRules32_.store(read.aura, std::memory_order_relaxed);
+		bindRules32_.store(read.bind, std::memory_order_relaxed);
+		rulesLoaded_.store(read.modRules, std::memory_order_relaxed);
+	}
 	const bool wasDebug = modDisabledDebug_.exchange(read.debug, std::memory_order_relaxed);
 	if (read.debug && !wasDebug) {
 		Say(LevelInfo, "Active mod disabled D2RLoader debug functionality.");

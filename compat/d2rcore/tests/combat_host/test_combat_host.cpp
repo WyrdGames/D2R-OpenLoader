@@ -198,10 +198,49 @@ void test_rule_values_that_are_not_versions() {
 		CombatHost host(rig.sources());
 		CR_CHECK(host.Install());
 		host.Refresh();
-		CR_CHECK(core()->aura_rules_32());
+		CR_CHECK(core()->aura_rules_32() && core()->bind_rules_32());
+		CR_CHECK(rig.log.has(rig.log.warns, "incorrect, invalid, or badly formatted"));
 		CR_CHECK(rig.log.has(rig.log.warns, "aura_enchanted_selection"));
-		CR_CHECK(rig.log.has(rig.log.warns, "3.2 apply"));
+		CR_CHECK(rig.log.has(rig.log.warns, "default settings"));
 	}
+}
+
+// One bad key rejects the whole file: the other rule does not take its own value either.
+void test_a_mixed_file_is_rejected_whole() {
+	Rig rig;
+	rig.settings.set("[d2rcore.game_rules]\naura_enchanted_selection = \"3.3\"\nbind_demon_curse_selection = \"3.1\"\n");
+	CombatHost host(rig.sources());
+	CR_CHECK(host.Install());
+	host.Refresh();
+	CR_CHECK(core()->aura_rules_32());
+	CR_CHECK(core()->bind_rules_32());
+	CR_CHECK_EQ(rig.log.warns.size(), 2u);
+}
+
+// A reload that hits a bad file keeps the previous good rules, as the shipped loader does.
+void test_a_bad_reload_keeps_the_previous_rules() {
+	Rig rig;
+	rig.settings.set("[d2rcore.game_rules]\naura_enchanted_selection = \"3.1\"\nbind_demon_curse_selection = \"3.1\"\n");
+	CombatHost host(rig.sources());
+	CR_CHECK(host.Install());
+	host.Refresh();
+	CR_CHECK(!core()->aura_rules_32() && !core()->bind_rules_32());
+	rig.settings.set("[d2rcore.game_rules]\naura_enchanted_selection = \"3.3\"\n");
+	host.Refresh();
+	CR_CHECK(!core()->aura_rules_32() && !core()->bind_rules_32());
+	CR_CHECK(rig.log.has(rig.log.warns, "previous working settings"));
+	rig.settings.set("[d2rcore.game_rules\n");
+	host.Refresh();
+	CR_CHECK(!core()->aura_rules_32() && !core()->bind_rules_32());
+	rig.settings.set(kBothRules);
+	host.Refresh();
+	CR_CHECK(core()->aura_rules_32() && core()->bind_rules_32());
+	rig.settings.document.reset();
+	host.Refresh();
+	CR_CHECK(!core()->aura_rules_32() && !core()->bind_rules_32());
+	rig.settings.set("[d2rcore.game_rules\n");
+	host.Refresh();
+	CR_CHECK(core()->aura_rules_32() && core()->bind_rules_32());
 }
 
 void test_rules_follow_a_reload() {
@@ -222,15 +261,16 @@ void test_rules_follow_a_reload() {
 	CR_CHECK(!core()->aura_rules_32() && !core()->bind_rules_32());
 }
 
-void test_unreadable_settings_keep_the_vanilla_rules() {
+void test_unparseable_settings_use_the_defaults() {
 	Rig rig;
-	rig.settings.set("[d2rcore.game_rules\naura_enchanted_selection = \"3.2\"\n");
+	rig.settings.set("[d2rcore.game_rules\naura_enchanted_selection = \"3.1\"\n");
 	rig.files.present.insert(CombatHost::kDebugMarker);
 	CombatHost host(rig.sources());
 	CR_CHECK(host.Install());
 	host.Refresh();
-	CR_CHECK(!core()->aura_rules_32());
-	CR_CHECK(rig.log.has(rig.log.warns, "d2rloader.toml"));
+	CR_CHECK(core()->aura_rules_32() && core()->bind_rules_32());
+	CR_CHECK(rig.log.has(rig.log.warns, "d2rloader.toml is incorrect, invalid, or badly formatted"));
+	CR_CHECK_EQ(rig.log.warns.size(), 2u);
 	CR_CHECK(core()->mod_disabled_debug());
 }
 
@@ -503,7 +543,9 @@ int main() {
 	test_rule_switches();
 	test_rule_values_that_are_not_versions();
 	test_rules_follow_a_reload();
-	test_unreadable_settings_keep_the_vanilla_rules();
+	test_unparseable_settings_use_the_defaults();
+	test_a_mixed_file_is_rejected_whole();
+	test_a_bad_reload_keeps_the_previous_rules();
 	test_debug_marker_without_a_settings_source();
 	test_debug_marker();
 	test_strings();

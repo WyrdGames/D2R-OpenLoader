@@ -100,9 +100,10 @@ struct CombatHostSources {
 	FaultHandler*      faults     = nullptr;
 };
 
-// The provider behind the `core.combat` binding. With no mod active (no settings document) the rule
-// switches are the vanilla rules; with a mod active, a rule the mod leaves out is on, as D2RCore's defaults set it. The rule switches
-// and the debug marker are read by Refresh, which the host calls when a mod's data loads and on every data reload.
+// The provider behind the `core.combat` binding. With no mod active (no settings document) the rule switches are the vanilla
+// rules. With a mod active, a rule the mod leaves out is on, as the shipped defaults set it. A file that fails to parse or
+// holds an invalid rule value is rejected whole: the previous good rules stay, or the defaults before any good load. The rule
+// switches and the debug marker are read by Refresh, which the host calls when a mod's data loads and on every data reload.
 class CombatHost {
 public:
 	static constexpr const char* kAuraRulesKey = "d2rcore.game_rules.aura_enchanted_selection";
@@ -150,6 +151,7 @@ private:
 	CombatHostSources                                          sources_;
 	std::atomic<bool>                                          auraRules32_ {false};
 	std::atomic<bool>                                          bindRules32_ {false};
+	std::atomic<bool>                                          rulesLoaded_ {false};
 	std::atomic<bool>                                          modDisabledDebug_ {false};
 	std::atomic<bool>                                          failed_[static_cast<size_t>(Group::Count)] {};
 	bool                                                       installed_ = false;

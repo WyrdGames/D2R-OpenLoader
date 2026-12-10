@@ -35,9 +35,12 @@ host.Uninstall();                                         // at detach, once no 
 
 `Refresh` reads two keys of `[d2rcore.game_rules]` in the active mod's `d2rloader.toml`. The shipped built-in defaults set both
 to `"3.2"` and a mod only overrides them, so with a mod active a rule is on unless the key is exactly `"3.1"`: a missing key
-is `"3.2"`. Any other value fails the shipped validation of the file (it expects `"3.1"` or `"3.2"`) and stores nothing for the
-key, which leaves the default, so it is a WARN and the rule is on. With no mod active (the source gives no document) both rules
-are the vanilla rules (off).
+is `"3.2"`. With no mod active (the source gives no document) both rules are the vanilla rules (off).
+
+The file is valid or rejected as a whole. If it does not parse, or either key holds a value other than `"3.1"` or `"3.2"`, the
+shipped loader rejects the file: nothing in it applies, so the two keys are not read separately (aura `"3.3"` with bind
+`"3.1"` leaves bind on). `Refresh` then logs one WARN, `d2rloader.toml is incorrect, invalid, or badly formatted (...)`, and
+keeps the previous good rules, or the defaults (both on) when no good file was loaded before.
 
 | Key | Entry |
 |---|---|
@@ -47,7 +50,7 @@ are the vanilla rules (off).
 `mod_disabled_debug` is true while the active mod holds `data/global/.DISABLE_DEBUG`. `Refresh` logs
 `Active mod disabled D2RLoader debug functionality.` when the marker appears and `Active mod debug-disable marker cleared.`
 when it goes away or the mod is unloaded. The probe runs on every `Refresh` whenever a `ModFileProbe` is wired, with or without a
-settings source. An unreadable `d2rloader.toml` is a WARN and leaves the rules vanilla.
+settings source.
 
 ## Faults
 
