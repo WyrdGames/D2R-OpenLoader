@@ -1610,6 +1610,30 @@ void test_is_bound_miss() {
     oracle::hook::set_sink(nullptr);
     ol_cr_bindings_destroy(b);
 }
+void test_fake_game_registration_and_resize() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    CHECK(ol_cr_bindings_is_bound(b, "game.const.loader_plugin_frame_size", OL_CR_BIND_CONST));
+    CHECK(ol_cr_bindings_get_const(b, "game.const.loader_plugin_frame_size") > 0);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.level_entry.activation_count", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_is_bound(b, "game.fn.stat_desc_order_resize", OL_CR_BIND_FN));
+    using ResizeFn = void (*)(void *, uint64_t);
+    auto resize = reinterpret_cast<ResizeFn>(ol_cr_bindings_get_fn(b, "game.fn.stat_desc_order_resize"));
+    CHECK(resize != nullptr);
+    struct Vec {
+        uint16_t *data;
+        uint64_t size;
+        uint64_t capacity;
+    } v{reinterpret_cast<uint16_t *>(0xdeadbeefULL), 99, 99};
+    resize(&v, 4);
+    CHECK(v.data != nullptr && v.size == 4 && v.capacity >= 4);
+    v.data[0] = 11;
+    v.data[3] = 44;
+    CHECK(v.data[0] == 11 && v.data[3] == 44);
+    resize(&v, 0);
+    CHECK(v.data == nullptr && v.size == 0);
+    ol_cr_bindings_destroy(b);
+}
 } // namespace
 
 int main() {
@@ -1619,6 +1643,7 @@ int main() {
     test_many_args();
     test_no_comparison();
     test_is_bound_miss();
+    test_fake_game_registration_and_resize();
     test_shadow();
     test_hook();
     test_hook_values();
