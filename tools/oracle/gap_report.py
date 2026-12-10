@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Turn oracle replay results (results.jsonl) into a per-phase gap report."""
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+PHASES = ("boot", "title", "charselect", "create", "ingame", "act1walk", "save", "exit")
+STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable")
+DETAIL_LIMIT = 3
+
+
+class InputError(Exception):
+    pass
+
+
+def _is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"{path}: {exc}") from exc
+
+
+def load_results(path):
+    """Return (call records, sorted never-called ordinals)."""
+    calls, never_called = [], set()
+    for number, line in enumerate(_read_text(path).split("\n"), 1):
+        if not line.strip():
+            continue
+        where = f"{path}:{number}"
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise InputError(f"{where}: not JSON: {exc.msg}") from exc
+        if not isinstance(record, dict):
+            raise InputError(f"{where}: not a JSON object")
+        kind = record.get("kind")
+        if kind not in (None, "never_called"):
+            raise InputError(f"{where}: unknown kind {kind!r}")
+        for key in ("ord",) if kind else ("seq", "ord", "tid"):
+            if not _is_count(record.get(key)):
+                raise InputError(f"{where}: {key!r} must be a non-negative integer")
+        if kind:
+            never_called.add(record["ord"])
+            continue
+        if record.get("phase") not in PHASES:
+            raise InputError(f"{where}: unknown phase {record.get('phase')!r}")
+        if record.get("status") not in STATUSES:
+            raise InputError(f"{where}: unknown status {record.get('status')!r}")
+        if not isinstance(record.setdefault("detail", ""), str):
+            raise InputError(f"{where}: 'detail' must be a string")
+        calls.append(record)
+    return calls, sorted(never_called)
+
+
+def load_counts(path):
+    """Return {ordinal: recorded calls} from any of the accepted counts.json shapes."""
+    try:
+        data = json.loads(_read_text(path))
+    except json.JSONDecodeError as exc:
+        raise InputError(f"{path}: not JSON: {exc.msg}") from exc
+    if isinstance(data, dict):
+        for wrapper in ("counts", "ords"):
+            if isinstance(data.get(wrapper), (dict, list)):
+                data = data[wrapper]
+                break
+    bad = InputError(f"{path}: unrecognised counts layout")
+
+    def total(value):
+        if _is_count(value):
+            return value
+        if isinstance(value, dict):
+            if "count" in value:
+                return total(value["count"])
+            return sum(total(v) for v in value.values())
+        raise bad
+
+    totals = Counter()
+    if isinstance(data, list):
+        for row in data:
+            if not isinstance(row, dict) or not _is_count(row.get("ord")) or "count" not in row:
+                raise bad
+            totals[row["ord"]] += total(row["count"])
+    elif isinstance(data, dict):
+        for key, value in data.items():
+            if re.fullmatch(r"[0-9]+", key):
+                totals[int(key)] += total(value)
+        if data and not totals:
+            raise bad
+    else:
+        raise bad
+    return dict(totals)
+
+
+def build_report(calls, never_called, recorded=None, phase=None, top=None):
+    by_phase, phases_of = {}, {}
+    for call in sorted(calls, key=lambda c: (c["seq"], c["ord"])):
+        by_phase.setdefault(call["phase"], []).append(call)
+        phases_of.setdefault(call["ord"], set()).add(call["phase"])
+    wanted = (phase,) if phase else PHASES
+
+    phases = []
+    for name in wanted:
+        rows = by_phase.get(name)
+        if not rows:
+            continue
+        statuses, failing = {}, {}
+        first = None
+        for call in rows:
+            ordinal = call["ord"]
+            statuses.setdefault(ordinal, Counter())[call["status"]] += 1
+            if call["status"] == "match":
+                continue
+            first = first or call
+            entry = failing.setdefault(ordinal, {"ord": ordinal, "first_failing_seq": call["seq"], "details": []})
+            details = entry["details"]
+            if call["detail"] and call["detail"] not in details and len(details) < DETAIL_LIMIT:
+                details.append(call["detail"])
+        ordinals = list(failing.values())
+        for entry in ordinals:
+            entry["counts"] = {s: statuses[entry["ord"]][s] for s in STATUSES}
+            if recorded is not None:
+                entry["recorded_calls"] = recorded.get(entry["ord"])
+        total = Counter(c["status"] for c in rows)
+        phases.append({
+            "phase": name,
+            "counts": {s: total[s] for s in STATUSES},
+            "first_divergence": first and {k: first[k] for k in ("seq", "ord", "tid", "status", "detail")},
+            "ordinals": ordinals[:top],
+            "omitted_ordinals": len(ordinals) - len(ordinals[:top]),
+        })
+
+    report = {
+        "phases": phases,
+        "never_called": never_called,
+        "single_phase": [
+            {"ord": ordinal, "phase": name}
+            for name in wanted
+            for ordinal in sorted(o for o, seen in phases_of.items() if seen == {name})
+        ],
+    }
+    if recorded is not None:
+        report["recorded_total"] = {"calls": sum(recorded.values()), "ordinals": len(recorded)}
+    return report
+
+
+def _code(text):
+    text = " ".join(text.split()).replace("|", "\\|")
+    if not text:
+        return ""
+    fence = "`" * (max(map(len, re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _table(header, rows):
+    lines = [header, ["---"] * len(header), *rows]
+    return ["| " + " | ".join(str(cell) for cell in line) + " |" for line in lines]
+
+
+def render_markdown(report):
+    phases = report["phases"]
+    recorded = report.get("recorded_total")
+    out = ["# Oracle replay gap report", "", "## Summary", ""]
+    if phases:
+        rows = [[p["phase"], sum(p["counts"].values()), *(p["counts"][s] for s in STATUSES)] for p in phases]
+        if len(rows) > 1:
+            rows.append(["**total**", *(sum(column) for column in list(zip(*rows))[1:])])
+        out += _table(["phase", "calls", *STATUSES], rows)
+    else:
+        out.append("No replayed calls.")
+    if recorded:
+        out += ["", f"Recorded calls, whole run: {recorded['calls']} across {recorded['ordinals']} ordinals."]
+
+    for p in phases:
+        out += ["", f"## Phase: {p['phase']}", ""]
+        first = p["first_divergence"]
+        if not first:
+            out.append("First divergence: none.")
+            continue
+        detail = f": {_code(first['detail'])}" if first["detail"] else ""
+        out += [f"First divergence: seq {first['seq']}, ordinal {first['ord']}, thread {first['tid']}, "
+                f"{first['status']}{detail}", ""]
+        header = ["ordinal", "first failing seq", *STATUSES]
+        if recorded:
+            header.append("recorded (whole run)")
+        header.append("details")
+        rows = []
+        for entry in p["ordinals"]:
+            row = [entry["ord"], entry["first_failing_seq"], *(entry["counts"][s] for s in STATUSES)]
+            if recorded:
+                row.append("-" if entry["recorded_calls"] is None else entry["recorded_calls"])
+            row.append("<br>".join(_code(d) for d in entry["details"]))
+            rows.append(row)
+        out += _table(header, rows)
+        if p["omitted_ordinals"]:
+            out += ["", f"{p['omitted_ordinals']} more failing ordinals omitted by `--top`."]
+
+    out += ["", "## Never called", ""]
+    out.append(", ".join(map(str, report["never_called"])) or "None.")
+    out += ["", "## Ordinals seen in only one phase", ""]
+    grouped = {}
+    for entry in report["single_phase"]:
+        grouped.setdefault(entry["phase"], []).append(entry["ord"])
+    out += [f"- {name}: {', '.join(map(str, ordinals))}" for name, ordinals in grouped.items()] or ["None."]
+    return "\n".join(out) + "\n"
+
+
+def _positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("results", help="results.jsonl from the replay harness")
+    parser.add_argument("--counts", help="counts.json from the recording")
+    parser.add_argument("--phase", choices=PHASES, help="report one phase only")
+    parser.add_argument("--top", type=_positive, metavar="N", help="list the N earliest failing ordinals per phase")
+    parser.add_argument("--json", action="store_true", help="emit JSON instead of Markdown")
+    args = parser.parse_args(argv)
+    try:
+        calls, never_called = load_results(args.results)
+        recorded = load_counts(args.counts) if args.counts else None
+    except InputError as exc:
+        print(f"gap_report: {exc}", file=sys.stderr)
+        return 2
+    report = build_report(calls, never_called, recorded, args.phase, args.top)
+    sys.stdout.write(json.dumps(report, indent=2) + "\n" if args.json else render_markdown(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
