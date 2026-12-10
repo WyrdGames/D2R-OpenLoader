@@ -38,7 +38,8 @@
 #ifndef OPEN_RACE
 #define OPEN_RACE 0
 #endif
-// 0 none, 1 publishes a table, 2 leases it when published, never releases it and calls it in its unload
+// 0 none, 1 publishes a table, 2 leases it when published, never releases it and calls it in its unload,
+// 3 publishes OPEN_PUBLISH, leases OPEN_ACQUIRE and never releases it
 #ifndef OPEN_SERVICE
 #define OPEN_SERVICE 0
 #endif
@@ -110,11 +111,27 @@ struct AnswerTable {
 	int (*answer)();
 };
 #endif
-#if OPEN_SERVICE == 1
+#if OPEN_SERVICE == 1 || OPEN_SERVICE == 3
 int Answer() {
 	return 42;
 }
 const AnswerTable kAnswerTable {Answer};
+#endif
+#if OPEN_SERVICE == 3
+bool g_leased = false;
+
+void Lease() {
+	ol_lease lease {};
+	const void* table = nullptr;
+	if (!g_leased && OL_SUCCEEDED(g_api->acquireService(g_self, OPEN_ACQUIRE, 1, &lease, &table))) {
+		g_leased = true;
+		Record("openlease:" OPEN_ID ":acquired:0");
+	}
+}
+
+void OL_CALL OnPublished(const ol_event*, void*) OL_NOEXCEPT {
+	Lease();
+}
 #elif OPEN_SERVICE == 2
 const AnswerTable* g_answer = nullptr;
 
@@ -196,6 +213,12 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 #elif OPEN_SERVICE == 2
 	ol_subscription published {};
 	g_api->subscribe(g_self, OL_EVENT_SERVICE_PUBLISHED, OL_THREAD_ANY, 0, &OnPublished, nullptr, &published);
+#elif OPEN_SERVICE == 3
+	ol_service service {};
+	g_api->publishService(g_self, OPEN_PUBLISH, 1, &kAnswerTable, &service);
+	ol_subscription published {};
+	g_api->subscribe(g_self, OL_EVENT_SERVICE_PUBLISHED, OL_THREAD_ANY, 0, &OnPublished, nullptr, &published);
+	Lease();
 #endif
 	if (OPEN_LOAD == 1) {
 		return OL_ERR_DENIED;

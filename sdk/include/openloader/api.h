@@ -531,7 +531,8 @@ typedef struct ol_core_api {
      * OL_EVENT_SERVICE_WITHDRAWN; waits up to timeoutMs for every lease to be
      * released. OL_OK when none is left (the table may be freed); OL_ERR_BUSY
      * when leases remain (the service stays withdrawn; call again). Unload
-     * waits for leases the same way, after unloading the holders first. */
+     * waits for leases the same way, after unloading the holders first.
+     * Plugins that lease from each other have no such order and stay loaded. */
     ol_result (OL_CALL *unpublishService)(ol_plugin self, ol_service service, uint32_t timeoutMs) OL_NOEXCEPT_TYPE;
     /* ANY. Acquire a published service at version >= minVersion. */
     ol_result (OL_CALL *acquireService)(ol_plugin self, const char* name, uint32_t minVersion,

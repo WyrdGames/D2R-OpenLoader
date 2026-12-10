@@ -148,7 +148,8 @@ struct LoadedPlugin {
 
 // Orders owners for unload: input in reverse load order; repeatedly take the
 // first remaining owner whose consumers are already taken or not in the list.
-// When none qualifies the rest is appended unchanged.
+// When none qualifies, a cycle that nothing outside it consumes is broken at
+// its first owner.
 [[nodiscard]] std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&                      reverseLoadOrder,
                                                          const std::vector<std::pair<OwnerKey, OwnerKey>>& edges);
 
@@ -199,7 +200,7 @@ public:
 	                                      const void** service) noexcept;
 
 	// UnloadLoadedPlugins. Takes all loaded records, orders them
-	// (reverse load order, then service dependencies) and per owner runs
+	// (reverse load order, then service dependencies and live leases) and per owner runs
 	// drain, inline-hook removal, the unload export, finalize. Modules stay
 	// mapped unless freeLibrary is set.
 	void UnloadLoadedPlugins(bool freeLibrary = false);

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace openloader::api {
@@ -24,6 +25,9 @@ public:
 	ol_result Acquire(ol_plugin self, const char* name, uint32_t minVersion,
 	                  ol_lease* outLease, const void** outTable);
 	ol_result Release(ol_plugin self, ol_lease lease);
+
+	// (holder, publisher) for every lease one plugin holds on another's service.
+	[[nodiscard]] std::vector<std::pair<ol_plugin, ol_plugin>> Held() const;
 
 	// Refuses later publishes, withdraws the services and waits for their leases; OL_ERR_BUSY: some are still held.
 	static constexpr uint32_t kDefaultDrainTimeoutMs = 2000;

@@ -110,6 +110,25 @@ std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&         
 	const auto isRemaining = [&](const OwnerKey& key) {
 		return std::any_of(remaining.begin(), remaining.end(), [&](const OwnerKey& other) { return other == key; });
 	};
+	// Whether a still consumes b, directly or through other remaining owners.
+	const auto consumes = [&](const OwnerKey& a, const OwnerKey& b) {
+		std::vector<OwnerKey> seen {a};
+		for (size_t i = 0; i < seen.size(); ++i) {
+			const OwnerKey from = seen[i];
+			for (const auto& [consumer, provider] : edges) {
+				if (!(consumer == from) || !isRemaining(provider)) {
+					continue;
+				}
+				if (provider == b) {
+					return true;
+				}
+				if (std::find(seen.begin(), seen.end(), provider) == seen.end()) {
+					seen.push_back(provider);
+				}
+			}
+		}
+		return false;
+	};
 	while (!remaining.empty()) {
 		auto next = std::find_if(remaining.begin(), remaining.end(), [&](const OwnerKey& provider) {
 			return std::none_of(edges.begin(), edges.end(), [&](const auto& edge) {
@@ -117,8 +136,12 @@ std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&         
 			});
 		});
 		if (next == remaining.end()) {
-			ordered.insert(ordered.end(), remaining.begin(), remaining.end());
-			break;
+			// A cycle: break one that nothing outside it consumes, so what it consumes still comes after it.
+			next = std::find_if(remaining.begin(), remaining.end(), [&](const OwnerKey& member) {
+				return std::all_of(remaining.begin(), remaining.end(), [&](const OwnerKey& other) {
+					return !consumes(other, member) || consumes(member, other);
+				});
+			});
 		}
 		ordered.push_back(*next);
 		remaining.erase(next);
@@ -845,11 +868,30 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 	for (const auto& record : records) {
 		keys.push_back(record->owner);
 	}
-	std::vector<std::pair<OwnerKey, OwnerKey>> edges;
+	std::vector<std::pair<OwnerKey, OwnerKey>> serviceEdges;
 	if (options_.dependencies != nullptr) {
-		edges = options_.dependencies->ServiceHandleEdges();
+		serviceEdges = options_.dependencies->ServiceHandleEdges();
 	}
-	for (const OwnerKey& key : OrderOwnersForUnload(keys, edges)) {
+	const auto ownerOf = [&](ol_plugin plugin) -> std::optional<OwnerKey> {
+		for (const auto& record : records) {
+			if (record->kind == PluginKind::OpenApi && record->openHandle.value == plugin.value) {
+				return record->owner;
+			}
+		}
+		return std::nullopt;
+	};
+	while (!keys.empty()) {
+		// A lease holder goes before its provider. Leases move as plugins unload, so each step reads them again.
+		std::vector<std::pair<OwnerKey, OwnerKey>> edges = serviceEdges;
+		for (const auto& [holder, provider] : openApi_->Leases().Held()) {
+			const auto consumer = ownerOf(holder);
+			const auto owner    = ownerOf(provider);
+			if (consumer && owner) {
+				edges.emplace_back(*consumer, *owner);
+			}
+		}
+		const OwnerKey key = OrderOwnersForUnload(keys, edges).front();
+		std::erase(keys, key);
 		const auto record = std::find_if(records.begin(), records.end(), [&](const auto& runtime) { return runtime->owner == key; });
 		if (record == records.end()) {
 			continue;

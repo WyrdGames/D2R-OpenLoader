@@ -173,6 +173,19 @@ ol_result ServiceLeaseRegistry::Release(ol_plugin self, ol_lease lease) {
 	}
 }
 
+std::vector<std::pair<ol_plugin, ol_plugin>> ServiceLeaseRegistry::Held() const {
+	std::lock_guard lock(mutex_);
+	std::vector<std::pair<ol_plugin, ol_plugin>> held;
+	for (const Lease& lease : leases_) {
+		for (const PublishedService& service : services_) {
+			if (service.handle.value == lease.service.value && service.owner.value != lease.holder.value) {
+				held.emplace_back(lease.holder, service.owner);
+			}
+		}
+	}
+	return held;
+}
+
 ol_result ServiceLeaseRegistry::Withdraw(ol_plugin self, uint32_t drainTimeoutMs) {
 	struct Withdrawal {
 		ol_service handle;

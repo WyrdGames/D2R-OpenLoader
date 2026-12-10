@@ -1051,30 +1051,47 @@ void OpenApiUnloadRace() {
 	host.core->UnloadLoadedPlugins();
 }
 
-// A provider that another plugin still leases from keeps its state and its code: no unload export, no unmap.
-void CheckLeasedProviderStays(Host& host, const fs::path& provider, const fs::path& holder) {
-	CHECK(IsMapped(provider));
-	host.core->UnloadLoadedPlugins(true);
-	CHECK(HasRecord("openlease:open.holder:answer:42"));
-	CHECK(HasRecord("openunload:open.holder:self"));
-	CHECK(!HasRecord("openunload:open.provider:self"));
-	CHECK(IsMapped(provider));
-	CHECK(!IsMapped(holder));
-	std::lock_guard lock(host.log.mutex);
-	CHECK(std::find(host.log.lines.begin(), host.log.lines.end(), "OL-LEASE-BUSY plugin=open.provider module stays loaded")
-	      != host.log.lines.end());
+bool IsLeaseBusy(Host& host, const char* id) {
+	return Logged(host, "OL-LEASE-BUSY plugin=" + std::string(id) + " module stays loaded");
 }
 
-void OpenApiLeaseBusy() {
-	Game game("open_api_lease_busy");
+// The holder loaded first, so reverse load order alone would take the provider first. The lease puts the
+// holder first, and the provider then unloads like any plugin.
+void OpenApiLeaseOrder() {
+	Game game("open_api_lease_order");
 	const fs::path holder   = game.Put(FIXTURE_DLL_open_holder, LoadScope::Mod, L"a_holder.dll");
 	const fs::path provider = game.Put(FIXTURE_DLL_open_provider, LoadScope::Mod, L"b_provider.dll");
 	Host host;
 	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {2});
 	CHECK(HasRecord("openlease:open.holder:acquired:0"));
-	CheckLeasedProviderStays(host, provider, holder);
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(HasRecord("openlease:open.holder:answer:42"));
+	const int first  = FindRecord("openunload:open.holder:self");
+	const int second = FindRecord("openunload:open.provider:self");
+	CHECK(first >= 0 && second > first);
+	CHECK(!IsMapped(holder));
+	CHECK(!IsMapped(provider));
+	CHECK(!IsLeaseBusy(host, "open.provider"));
 }
 
+// Two plugins that lease from each other have no safe order: both keep their code and neither unload export runs.
+void OpenApiLeaseCycle() {
+	Game game("open_api_lease_cycle");
+	const fs::path first  = game.Put(FIXTURE_DLL_open_cycle_a, LoadScope::Mod, L"a_cycle.dll");
+	const fs::path second = game.Put(FIXTURE_DLL_open_cycle_b, LoadScope::Mod, L"b_cycle.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {2});
+	CHECK(HasRecord("openlease:open.cycle.a:acquired:0"));
+	CHECK(HasRecord("openlease:open.cycle.b:acquired:0"));
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(FindRecord("openunload:open.cycle") < 0);
+	CHECK(IsMapped(first));
+	CHECK(IsMapped(second));
+	CHECK(IsLeaseBusy(host, "open.cycle.a"));
+	CHECK(IsLeaseBusy(host, "open.cycle.b"));
+}
+
+// A provider that refused its load while another plugin leases from it keeps its code: no unload export, no unmap.
 void OpenApiRefusedProvider() {
 	Game game("open_api_refused_provider");
 	const fs::path holder   = game.Put(FIXTURE_DLL_open_holder, LoadScope::Mod, L"a_holder.dll");
@@ -1082,7 +1099,14 @@ void OpenApiRefusedProvider() {
 	Host host;
 	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
 	CHECK(HasRecord("openlease:open.holder:acquired:0"));
-	CheckLeasedProviderStays(host, provider, holder);
+	CHECK(IsMapped(provider));
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(HasRecord("openlease:open.holder:answer:42"));
+	CHECK(HasRecord("openunload:open.holder:self"));
+	CHECK(!HasRecord("openunload:open.provider:self"));
+	CHECK(IsMapped(provider));
+	CHECK(!IsMapped(holder));
+	CHECK(IsLeaseBusy(host, "open.provider"));
 }
 
 void OpenApiDirectory() {
@@ -1177,7 +1201,8 @@ int main(int argc, char** argv) {
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
 		{"open_api_unload_race", OpenApiUnloadRace},
-		{"open_api_lease_busy", OpenApiLeaseBusy},
+		{"open_api_lease_order", OpenApiLeaseOrder},
+		{"open_api_lease_cycle", OpenApiLeaseCycle},
 		{"open_api_refused_provider", OpenApiRefusedProvider},
 		{"open_api_ui_unsupported", OpenApiUiUnsupported},
 		{"open_api_real_plugins", OpenApiRealPlugins},
