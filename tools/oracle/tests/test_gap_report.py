@@ -151,6 +151,7 @@ class ReportTest(Case):
         self.assertEqual(boot["ordinals"][0]["registration_miss"], [miss])
         out = self.run_main(self.results(records))[1]
         self.assertIn("3 calls, ordinals 7001, 7002, are in groups that missed", out)
+        self.assertIn("only a `match` or `fake_agrees` became `needs_game_registration`", out)
         self.assertIn("`registration miss: game.const.a, game.field.b`", out)
 
     def test_registration_miss_must_be_a_string(self):

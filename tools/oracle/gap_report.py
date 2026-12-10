@@ -241,7 +241,7 @@ def render_markdown(report):
         if p["registration_miss_calls"]:
             out += ["", f"{p['registration_miss_calls']} calls, ordinals {', '.join(map(str, p['registration_miss_ordinals']))}, "
                     "are in groups that missed a game field or constant while registering. Their verdicts stand; only a "
-                    "match became `needs_game_registration`."]
+                    "`match` or `fake_agrees` became `needs_game_registration`."]
         if not p["ordinals"]:
             continue
         out.append("")
