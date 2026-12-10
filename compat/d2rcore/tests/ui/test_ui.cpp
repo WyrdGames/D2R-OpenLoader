@@ -1,5 +1,5 @@
 /*
- * test_ui.cpp — 63 synthetic test vectors for Group 11 (UI) compat exports.
+ * test_ui.cpp — 64 synthetic test vectors for Group 11 (UI) compat exports.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
@@ -1499,7 +1499,90 @@ static void test_V63() {
     CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{2});
 }
 
-/* ── V66: record mode ─────────────────────────────────────────────────── */
+/* ── V64, V66: guard placement and record mode ───────────────────────── */
+
+static void bind_font_exports(ol::cr::Bindings &b, bool builtin_table,
+                              bool font_map_fns) {
+    b.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    b.set_fn("game.fn.text_system", reinterpret_cast<void (*)(void)>(&m_text_system));
+    b.set_field("game.field.text_system.font_map",
+                static_cast<intptr_t>(offsetof(MockTextSystem, font_map)));
+    b.set_fn("game.fn.ft_set_pixel_sizes",
+             reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes));
+    b.set_fn("game.fn.ft_get_char_index",
+             reinterpret_cast<void (*)(void)>(&m_ft_get_char_index));
+    b.set_field("game.field.ft_face.size",
+                static_cast<intptr_t>(offsetof(MockFTFace, size_ptr)));
+    b.set_field("game.field.ft_size.ascender",
+                static_cast<intptr_t>(offsetof(MockFTSize, ascender)));
+    b.set_field("game.field.ft_size.descender",
+                static_cast<intptr_t>(offsetof(MockFTSize, descender)));
+    b.set_field("game.field.ft_size.height",
+                static_cast<intptr_t>(offsetof(MockFTSize, height)));
+    b.set_field("game.field.ft_size.max_advance",
+                static_cast<intptr_t>(offsetof(MockFTSize, max_advance)));
+    if (font_map_fns) {
+        b.set_fn("game.fn.font_map_resolve_face",
+                 reinterpret_cast<void (*)(void)>(&m_font_map_resolve));
+        b.set_fn("game.fn.current_language",
+                 reinterpret_cast<void (*)(void)>(&m_current_language));
+    }
+    if (builtin_table) {
+        b.set_var("game.var.builtin_font_table", g_m.font_slots);
+        b.set_const("game.const.font_slot_stride",
+                    static_cast<intptr_t>(sizeof(MockFontSlot)));
+        b.set_field("game.field.font_slot.face",
+                    static_cast<intptr_t>(offsetof(MockFontSlot, face)));
+    }
+}
+
+static void set_custom_font(uint32_t index, void *face) {
+    std::unique_lock wl(g_ui_font_registry.mtx);
+    g_ui_font_registry.entries.clear();
+    if (!face) return;
+    FontRegistryEntry e;
+    e.name = "CustomFont";
+    e.index = index;
+    e.active = true;
+    e.face = face;
+    g_ui_font_registry.entries.push_back(std::move(e));
+}
+
+// A loaded custom font resolves without the built-in font table.
+static void test_V64() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {20 * 64, -4 * 64, 24 * 64, 18 * 64};
+    g_m.ft_char_index_result = 7;
+    set_custom_font(11, &face);
+    int map = 1;
+    g_m.text_sys.font_map = &map;
+    g_m.resolved_face = 11;
+    ol::cr::Bindings partial;
+    bind_font_exports(partial, false, true);
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    void *got = ex.find_by_ordinal<void *(uint32_t)>(1010)(11);
+    int32_t out[4] = {-1, -1, -1, -1};
+    ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(2, 32, out,
+                                                                        nullptr);
+    bool glyph = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        'A', 2, nullptr, nullptr);
+    void *fallback = ex.find_by_ordinal<void *(uint32_t)>(1010)(12);
+    g_ui_bindings = g_bindings.get();
+    set_custom_font(0, nullptr);
+    CR_CHECK_EQ(got, static_cast<void *>(&face));
+    CR_CHECK_EQ(out[0], 20);
+    CR_CHECK_EQ(out[1], -4);
+    CR_CHECK_EQ(out[2], 24);
+    CR_CHECK_EQ(out[3], 18);
+    CR_CHECK(glyph);
+    CR_CHECK_EQ(fallback, nullptr);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+    CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{1});
+}
 
 // Record mode lists each unbound font binding with its export ordinal.
 static void test_V66() {
@@ -1596,6 +1679,7 @@ int main() {
     test_V61();
     test_V62();
     test_V63();
+    test_V64();
     test_V66();
 
     std::printf("cr_ui: %d/%d tests passed\n",

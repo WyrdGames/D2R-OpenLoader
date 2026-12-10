@@ -502,20 +502,6 @@ static void *builtin_face(uint32_t i) {
                 : nullptr;
 }
 
-static void *face_by_index(uint32_t idx) {
-    if (idx < 11) {
-        if (void *f = builtin_face(idx)) return f;
-    } else {
-        std::shared_lock rl(g_ui_font_registry.mtx);
-        for (auto &e : g_ui_font_registry.entries) {
-            if (e.index == idx && e.active && e.face)
-                return e.face;
-        }
-    }
-    if (void *f = builtin_face(2)) return f;
-    return builtin_face(0);
-}
-
 struct FontExport {
     uint32_t ordinal;
     const char *name;
@@ -547,9 +533,12 @@ static constexpr RequiredBinding kBuiltinFontBindings[] = {
     {"game.field.font_slot.face", OL_CR_BIND_FIELD},
 };
 
-static constexpr RequiredBinding kFontKeyBindings[] = {
+static constexpr RequiredBinding kTextSystemBindings[] = {
     {"game.fn.text_system", OL_CR_BIND_FN},
     {"game.field.text_system.font_map", OL_CR_BIND_FIELD},
+};
+
+static constexpr RequiredBinding kFontMapBindings[] = {
     {"game.fn.font_map_resolve_face", OL_CR_BIND_FN},
     {"game.fn.current_language", OL_CR_BIND_FN},
 };
@@ -583,18 +572,33 @@ static bool require_bound(const FontExport &exp,
     return !missing;
 }
 
-static void *face_for_key(int64_t fontKey) {
+static void *face_by_index(const FontExport &exp, uint32_t idx) {
+    if (idx >= 11) {
+        std::shared_lock rl(g_ui_font_registry.mtx);
+        for (auto &e : g_ui_font_registry.entries) {
+            if (e.index == idx && e.active && e.face)
+                return e.face;
+        }
+    }
+    if (!require_bound(exp, kBuiltinFontBindings)) return nullptr;
+    if (idx < 11)
+        if (void *f = builtin_face(idx)) return f;
+    if (void *f = builtin_face(2)) return f;
+    return builtin_face(0);
+}
+
+static void *face_for_key(const FontExport &exp, int64_t fontKey) {
     void *ts = get_fn<void *()>("game.fn.text_system")();
-    if (!ts) return face_by_index(2);
+    if (!ts) return face_by_index(exp, 2);
 
     void *fontMap =
         field_read<void *>(ts, get_field("game.field.text_system.font_map"));
-    if (!fontMap) return face_by_index(2);
+    if (!fontMap) return face_by_index(exp, 2);
 
     auto resolve = get_fn<uint32_t(void *, int64_t, int32_t)>(
         "game.fn.font_map_resolve_face");
     auto lang = get_fn<int32_t()>("game.fn.current_language");
-    return face_by_index(resolve(fontMap, fontKey, lang()));
+    return face_by_index(exp, resolve(fontMap, fontKey, lang()));
 }
 
 static int32_t floor_div_64(int32_t v) {
@@ -987,11 +991,11 @@ static void ui_GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize,
     try {
         if (!out) return;
         out[0] = out[1] = out[2] = out[3] = 0;
-        if (!require_bound(kMetricsExport, kFontKeyBindings,
-                           kBuiltinFontBindings, kFontMetricsBindings))
+        if (!require_bound(kMetricsExport, kTextSystemBindings,
+                           kFontMapBindings, kFontMetricsBindings))
             return;
 
-        void *fc = face_for_key(fontKey);
+        void *fc = face_for_key(kMetricsExport, fontKey);
         if (!fc) return;
 
         float px_f =
@@ -1033,10 +1037,10 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
                                               void * /*a4*/) {
     try {
         if (cp == 0xE07E) return true;
-        if (!require_bound(kGlyphExport, kFontKeyBindings, kBuiltinFontBindings,
-                           kGlyphBindings))
+        if (!require_bound(kGlyphExport, kTextSystemBindings,
+                           kFontMapBindings, kGlyphBindings))
             return false;
-        void *fc = face_for_key(fontKey);
+        void *fc = face_for_key(kGlyphExport, fontKey);
         if (!fc) return false;
         return get_fn<uint32_t(void *, uint32_t)>(
                    "game.fn.ft_get_char_index")(fc, cp) != 0;
@@ -1049,9 +1053,7 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
 
 static void *ui_GetLoadedTextFontFace(uint32_t faceIndex) {
     try {
-        if (!require_bound(kFaceExport, kBuiltinFontBindings))
-            return nullptr;
-        return face_by_index(faceIndex);
+        return face_by_index(kFaceExport, faceIndex);
     } catch (...) {
         return nullptr;
     }
