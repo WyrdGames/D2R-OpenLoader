@@ -1282,6 +1282,108 @@ static void test_V15_17() {
 #endif
 }
 
+/* ── Name icon (ordinals 1064, 1065) ───────────────────────────────────── */
+
+struct IconSiteRegisters {
+    const void* r12;
+    const void* r13;
+    const void* rbp;
+};
+
+#if defined(_MSC_VER)
+extern "C" void ol_cr_noname_call_icon_site(void* entry, const IconSiteRegisters* regs, const void* name,
+                                            const void* second, const void* third);
+#endif
+
+struct IconCall {
+    int calls = 0;
+    const void* name = nullptr;
+    const void* second = nullptr;
+    const void* third = nullptr;
+    void* context = nullptr;
+    void* anchor = nullptr;
+};
+static IconCall g_icon_core;
+static IconCall g_icon_original;
+static bool g_icon_core_draws = false;
+
+static bool fake_draw_mod_icon(const void* name, const void* second, const void* third, void* context,
+                               void* anchor) {
+    g_icon_core = IconCall{g_icon_core.calls + 1, name, second, third, context, anchor};
+    return g_icon_core_draws;
+}
+
+static void fake_draw_name_icon(const void* name, const void* second, const void* third) {
+    g_icon_original = IconCall{g_icon_original.calls + 1, name, second, third, nullptr, nullptr};
+}
+
+static const void* wide_ptr(uint64_t v) { return reinterpret_cast<const void*>(static_cast<uintptr_t>(v)); }
+
+static void test_name_icon_stubs() {
+    std::fprintf(stderr, "Name icon entry stubs (ordinals 1064, 1065)\n");
+    const void* name = wide_ptr(0x1111222233334441ULL);
+    const void* second = wide_ptr(0x2222333344445552ULL);
+    const void* third = wide_ptr(0x3333444455556663ULL);
+    const void* context64 = wide_ptr(0x4444555566667774ULL);
+    const void* anchor64 = wide_ptr(0x5555666677778885ULL);
+    const void* context65 = wide_ptr(0x6666777788889996ULL);
+    const void* anchor65 = wide_ptr(0x77778888999AAAA7ULL);
+    const void* decoy = wide_ptr(0xBADBADBADBADBAD0ULL);
+
+    /* Each entry must read its own object register and frame slot, so every other slot holds a decoy. */
+    const void* object_r12[0x180 / 8];
+    const void* object_r13[0x180 / 8];
+    const void* frame[0x100 / 8];
+    for (auto& slot : object_r12) slot = decoy;
+    for (auto& slot : object_r13) slot = decoy;
+    for (auto& slot : frame) slot = decoy;
+    object_r12[0x30 / 8] = context64;
+    object_r13[0x170 / 8] = context65;
+    const void** rbp = frame + 0x80 / 8;
+    rbp[-0x78 / 8] = wide_ptr(reinterpret_cast<uintptr_t>(anchor64) + 0x10);
+    rbp[-0x60 / 8] = anchor65;
+    const IconSiteRegisters regs{object_r12, object_r13, rbp};
+
+    for (const uint32_t ordinal : {1064u, 1065u}) {
+        const void* context = ordinal == 1064 ? context64 : context65;
+        const void* anchor = ordinal == 1064 ? anchor64 : anchor65;
+        for (const bool bound : {true, false}) {
+            for (const bool draws : {true, false}) {
+                reset_state();
+                g_icon_core = IconCall{};
+                g_icon_original = IconCall{};
+                g_icon_core_draws = draws;
+                ol::cr::Bindings bind = make_bindings();
+                bind.set_fn("game.slot.draw_name_icon", reinterpret_cast<void (*)(void)>(&fake_draw_name_icon));
+                if (bound) bind.set_fn("core.fn.draw_mod_icon", reinterpret_cast<void (*)(void)>(&fake_draw_mod_icon));
+                ol::cr::ExportTable exports;
+                ol_cr_register_noname(exports.get(), bind.get());
+#if defined(_MSC_VER)
+                auto* entry = exports.find_by_ordinal<void(void)>(ordinal);
+                CR_CHECK(entry != nullptr);
+                ol_cr_noname_call_icon_site(reinterpret_cast<void*>(entry), &regs, name, second, third);
+#else
+                (void)regs;
+                auto* body = exports.find_by_ordinal<void(const void*, const void*, const void*, const void*,
+                                                          const void*)>(ordinal);
+                CR_CHECK(body != nullptr);
+                body(name, second, third, context, anchor);
+#endif
+                CR_CHECK_EQ(g_icon_core.calls, bound ? 1 : 0);
+                if (bound) {
+                    CR_CHECK(g_icon_core.name == name && g_icon_core.second == second && g_icon_core.third == third);
+                    CR_CHECK(g_icon_core.context == context);
+                    CR_CHECK(g_icon_core.anchor == anchor);
+                }
+                CR_CHECK_EQ(g_icon_original.calls, bound && draws ? 0 : 1);
+                if (g_icon_original.calls)
+                    CR_CHECK(g_icon_original.name == name && g_icon_original.second == second &&
+                             g_icon_original.third == third);
+            }
+        }
+    }
+}
+
 /* ── V15-15 / V15-Z08: Archive-manager storage selection (ordinal 168) ── */
 
 constexpr intptr_t kReqBuildInfo = 0x10;
@@ -3437,6 +3539,7 @@ int main() {
     test_V15_15();
     test_V15_16();
     test_V15_17();
+    test_name_icon_stubs();
     test_V15_18();
     test_V15_19();
     test_V15_15_data_path_length();

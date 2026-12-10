@@ -1108,11 +1108,14 @@ returns true, returns `game.const.inventory_grid_sentinel`. Otherwise delegates 
 ### 13.2 Icon stubs (ordinals 1064, 1065)
 
 ```
-void draw_mod_icon(p1, p2, p3, p4)
+// 1064: context is read from an object in r12, 1065 from an object in r13; both read anchor from the rbp frame.
+void draw_name_icon(StringView* name, StringView* second, StringView* third, void* context, void* anchor)
 ```
 
-Draws `ModIcon` or `PluginIcon` beside a name, using the register-forwarded context.
-If neither applies, delegates to `game.slot.draw_name_icon`.
+The game passes only the three string views; the entry stubs take `context` and `anchor` from the caller's
+registers and share one body. The body offers all five values to `core.fn.draw_mod_icon`, which draws `ModIcon`
+or `PluginIcon` beside the name and returns true when it did. When it is unbound or returns false, the body
+delegates the three views to `game.slot.draw_name_icon`.
 
 ### 13.3 Unit-state stub (ordinal 1072)
 

@@ -114,7 +114,7 @@ struct NonameBindings {
 
     /* game.slot — inventory */
     uint32_t (*slot_inventory_grid)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*slot_draw_name_icon)(intptr_t, intptr_t, intptr_t, intptr_t);
+    void (*slot_draw_name_icon)(const void*, const void*, const void*);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — game state */
@@ -202,6 +202,7 @@ struct NonameBindings {
     void (*core_parse_cheatsettings)(void);
     bool (*core_check_inventory_page)(intptr_t);
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
+    bool (*core_draw_mod_icon)(const void*, const void*, const void*, void*, void*);
     bool (*core_is_loader_plugin_message)(void*);
 
     /* core.mutex (simulated as void*) */
@@ -1628,20 +1629,6 @@ static uint32_t NONAME_1052(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_
     return 0;
 }
 
-static void NONAME_1064(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t p4) {
-    try {
-        if (g_nb.slot_draw_name_icon)
-            g_nb.slot_draw_name_icon(p1, p2, p3, p4);
-    } catch (...) {}
-}
-
-static void NONAME_1065(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t p4) {
-    try {
-        if (g_nb.slot_draw_name_icon)
-            g_nb.slot_draw_name_icon(p1, p2, p3, p4);
-    } catch (...) {}
-}
-
 static void NONAME_1072(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.slot_unit_state_1072)
@@ -1909,6 +1896,17 @@ extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* 
     return is_expansion_row(header, row, reader->column_count) ? 0u : 1u;
 }
 
+/* ── §13.2: name icon (ordinals 1064, 1065) ─────────────────────────── */
+
+// On the Windows target the 1064 and 1065 entry stubs derive context and anchor from the caller's registers.
+extern "C" void ol_cr_noname_name_icon(const void* name, const void* second, const void* third,
+                                       void* context, void* anchor) {
+    try {
+        if (g_nb.core_draw_mod_icon && g_nb.core_draw_mod_icon(name, second, third, context, anchor)) return;
+        if (g_nb.slot_draw_name_icon) g_nb.slot_draw_name_icon(name, second, third);
+    } catch (...) {}
+}
+
 /* ── §14: task container drain mark shared with 1362 ─────────────────── */
 
 /* True while the calling thread is inside a 1361 drain of this container; 1362 shares this mark. */
@@ -1920,6 +1918,8 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
 
 #if defined(_MSC_VER)
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
+extern "C" void ol_cr_noname_1064_entry(void);
+extern "C" void ol_cr_noname_1065_entry(void);
 #endif
 
 extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
@@ -2127,6 +2127,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_parse_cheatsettings = get_slot<decltype(g_nb.core_parse_cheatsettings)>(bindings, "core.fn.parse_cheatsettings");
     g_nb.core_check_inventory_page = get_slot<decltype(g_nb.core_check_inventory_page)>(bindings, "core.fn.check_inventory_page");
     g_nb.core_encounter_cheat_helper = get_slot<decltype(g_nb.core_encounter_cheat_helper)>(bindings, "core.fn.encounter_cheat_helper");
+    g_nb.core_draw_mod_icon = get_slot<decltype(g_nb.core_draw_mod_icon)>(bindings, "core.fn.draw_mod_icon");
     g_nb.core_is_loader_plugin_message = get_slot<decltype(g_nb.core_is_loader_plugin_message)>(bindings, "core.fn.is_loader_plugin_message");
 
     /* core.flag (stored as vars pointing to bool) */
@@ -2374,8 +2375,13 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1047, "InventoryGridHook1047", NONAME_1047);
     REG(1051, "InventoryGridHook1051", NONAME_1051);
     REG(1052, "InventoryGridHook1052", NONAME_1052);
-    REG(1064, "DrawIcon1064", NONAME_1064);
-    REG(1065, "DrawIcon1065", NONAME_1065);
+#if defined(_MSC_VER)
+    REG(1064, "DrawIcon1064", ol_cr_noname_1064_entry);
+    REG(1065, "DrawIcon1065", ol_cr_noname_1065_entry);
+#else
+    REG(1064, "DrawIcon1064", ol_cr_noname_name_icon);
+    REG(1065, "DrawIcon1065", ol_cr_noname_name_icon);
+#endif
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1106, "ItemQualityRecord", NONAME_1106);
