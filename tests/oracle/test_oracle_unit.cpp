@@ -759,6 +759,75 @@ value = 4
     ol_cr_bindings_destroy(b);
 }
 
+// Text inside a value that spans lines is part of that value: a key that is not read can hold lines that look like
+// bindings, and none of them is one.
+void test_bindings_multiline_values() {
+    const char *toml = R"TOML(schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.const.unit_ml_real"
+kind = "const"
+value = 5
+evidence_ref = """
+name = "game.const.unit_ml_smuggled"
+kind = "const"
+value = 77
+[[binding]]
+name = "game.const.unit_ml_second"
+kind = "const"
+value = 78
+"""
+note = '''
+value = 99
+'''
+refs = [
+  "a",   # value = 100
+  "name = 'game.const.unit_ml_array'",
+  "]",
+]
+tail = { text = "x" }
+
+[[binding]]
+name = "game.field.unit_ml_field"
+kind = "field"
+value = 12
+
+[[binding]]
+name = "game.const.unit_ml_value_text"
+kind = "const"
+value = """
+7
+"""
+)TOML";
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    std::istringstream in(toml);
+    oracle::ValueBindingStats st;
+    std::string err;
+    CHECK(oracle::apply_value_bindings(in, b, &st, &err));
+    CHECK(st.consts == 1 && st.fields == 1 && st.ignored == 1);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_ml_real") == 5);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_ml_field") == 12);
+    ol_cr_binding_kind_t kind;
+    ol_cr_binding_value_t value{};
+    for (const char *name : {"game.const.unit_ml_smuggled", "game.const.unit_ml_second", "game.const.unit_ml_array",
+                             "game.const.unit_ml_value_text"})
+        CHECK(!ol_cr_bindings_get(b, name, &kind, &value));
+    ol_cr_bindings_destroy(b);
+
+    // A value that never closes, or a line that is no `key = value`, stops the read instead of binding from a guess.
+    const std::string head = "[[binding]]\nname = \"game.const.unit_ml_open\"\nkind = \"const\"\nvalue = 3\n";
+    for (const std::string &bad : {head + "ref = \"\"\"\nvalue = 4\n", head + "ref = [\n\"a\",\n", head + "ref = \"open\n",
+                                   head + "stray line\n", std::string("[[binding\nname = \"x\"\n")}) {
+        ol_cr_bindings_t *c = ol_cr_bindings_create();
+        std::istringstream bad_in(bad);
+        oracle::ValueBindingStats bst;
+        std::string bad_err;
+        CHECK(!oracle::apply_value_bindings(bad_in, c, &bst, &bad_err) && !bad_err.empty());
+        CHECK(ol_cr_bindings_get_const(c, "game.const.unit_ml_open") == 0);
+        ol_cr_bindings_destroy(c);
+    }
+}
+
 // A symlink that resolves into an evidence directory is refused as the evidence file itself is, whatever it is called.
 void test_bindings_symlink_into_evidence() {
     namespace fs = std::filesystem;
@@ -813,6 +882,7 @@ int main() {
     test_registration_misses();
     test_value_bindings();
     test_bindings_symlink_into_evidence();
+    test_bindings_multiline_values();
     test_forward();
     test_float_slot();
     test_fake_data();

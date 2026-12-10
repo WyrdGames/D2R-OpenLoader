@@ -19,12 +19,14 @@ std::string_view trim(std::string_view s) {
     return s;
 }
 
-// `"text"` with an optional trailing comment; anything else is not a string.
+// `"text"` on one line with an optional trailing comment; anything else is not a string. A string with an escape is
+// not a name or kind this reader knows, so it is refused rather than half decoded.
 bool parse_string(std::string_view v, std::string *out) {
     v = trim(v);
-    if (v.size() < 2 || v.front() != '"') return false;
+    if (v.size() < 2 || v.front() != '"' || v.substr(0, 3) == "\"\"\"") return false;
     const size_t end = v.find('"', 1);
     if (end == std::string_view::npos) return false;
+    if (v.substr(1, end - 1).find('\\') != std::string_view::npos) return false;
     const std::string_view rest = trim(v.substr(end + 1));
     if (!rest.empty() && rest.front() != '#') return false;
     out->assign(v.substr(1, end - 1));
@@ -49,6 +51,71 @@ bool parse_int(std::string_view v, intptr_t *out) {
     if (errno != 0 || end == begin || *end != '\0') return false;
     *out = static_cast<intptr_t>(negative ? 0 - u : u);
     return true;
+}
+
+// Where a TOML value ends. A value may continue on later lines: a multiline string (""" or '''), or an array or inline
+// table that is still open. Text in any of these is value text, never a key, so lines inside it are not looked at as
+// `key = value` or `[table]` lines. Returns false (with *error) when the file ends inside a value or a one-line
+// string is not closed on its line; *multiline tells the caller the value spanned lines.
+bool skip_value(std::istream &in, std::string_view first, size_t *number, bool *multiline, std::string *error) {
+    enum class Mode { Normal, Basic, Literal, MultiBasic, MultiLiteral };
+    Mode mode = Mode::Normal;
+    int depth = 0;
+    *multiline = false;
+    std::string line(first);
+    const size_t start = *number;
+    for (;;) {
+        bool comment = false;
+        for (size_t i = 0; i < line.size() && !comment; ++i) {
+            const char c = line[i];
+            switch (mode) {
+            case Mode::Normal:
+                if (c == '#') comment = true;
+                else if (c == '"' || c == '\'') {
+                    const bool triple = line.compare(i, 3, std::string(3, c)) == 0;
+                    mode = triple ? (c == '"' ? Mode::MultiBasic : Mode::MultiLiteral)
+                                  : (c == '"' ? Mode::Basic : Mode::Literal);
+                    if (triple) i += 2;
+                } else if (c == '[' || c == '{') {
+                    ++depth;
+                } else if (c == ']' || c == '}') {
+                    if (--depth < 0) depth = 0;
+                }
+                break;
+            case Mode::Basic:
+            case Mode::MultiBasic:
+                if (c == '\\') ++i;
+                else if (mode == Mode::Basic && c == '"') mode = Mode::Normal;
+                else if (mode == Mode::MultiBasic && line.compare(i, 3, "\"\"\"") == 0) {
+                    // up to two further quotes before the closing three belong to the string
+                    while (line.compare(i + 1, 3, "\"\"\"") == 0) ++i;
+                    i += 2;
+                    mode = Mode::Normal;
+                }
+                break;
+            case Mode::Literal:
+            case Mode::MultiLiteral:
+                if (mode == Mode::Literal && c == '\'') mode = Mode::Normal;
+                else if (mode == Mode::MultiLiteral && line.compare(i, 3, "\'\'\'") == 0) {
+                    while (line.compare(i + 1, 3, "\'\'\'") == 0) ++i;
+                    i += 2;
+                    mode = Mode::Normal;
+                }
+                break;
+            }
+        }
+        if (mode == Mode::Basic || mode == Mode::Literal) {
+            *error = "line " + std::to_string(*number) + ": a string is not closed on its line";
+            return false;
+        }
+        if (mode == Mode::Normal && depth == 0) return true;
+        if (!std::getline(in, line)) {
+            *error = "line " + std::to_string(start) + ": the value is not closed before the end of the file";
+            return false;
+        }
+        ++*number;
+        *multiline = true;
+    }
 }
 
 struct Entry {
@@ -84,6 +151,29 @@ void finish(Entry &e, ol_cr_bindings_t *b, ValueBindingStats *stats) {
     e = Entry{};
 }
 
+// The key of a `key = value` line when it is a bare key (`name`, `kind`, `value`, ...). A quoted or dotted key is
+// reported as not bare: it is never one of the three this reader looks at.
+bool split_key(std::string_view line, std::string_view *key, std::string_view *rest, bool *bare) {
+    bool quoted = false;
+    size_t eq = std::string_view::npos;
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '"' || line[i] == '\'') {
+            quoted = true;
+            const char q = line[i];
+            while (++i < line.size() && line[i] != q) {
+            }
+        } else if (line[i] == '=') {
+            eq = i;
+            break;
+        }
+    }
+    if (eq == std::string_view::npos) return false;
+    *key = trim(line.substr(0, eq));
+    *rest = line.substr(eq + 1);
+    *bare = !quoted && key->find('.') == std::string_view::npos;
+    return !key->empty();
+}
+
 } // namespace
 
 bool apply_value_bindings(std::istream &in, ol_cr_bindings_t *bindings, ValueBindingStats *stats, std::string *error) {
@@ -92,35 +182,47 @@ bool apply_value_bindings(std::istream &in, ol_cr_bindings_t *bindings, ValueBin
     Entry entry;
     std::string raw;
     size_t number = 0;
+    auto fail = [&](const std::string &why) {
+        if (error) *error = why;
+        return false;
+    };
     while (std::getline(in, raw)) {
         ++number;
         const std::string_view line = trim(raw);
         if (line.empty() || line.front() == '#') continue;
         if (line.front() == '[') {
+            // A table header is `[name]` or `[[name]]` with an optional comment; anything else at the start of a line
+            // is not a layout this reader knows.
+            const size_t close = line.find(line.substr(0, 2) == "[[" ? "]]" : "]");
+            const size_t width = line.substr(0, 2) == "[[" ? 2 : 1;
+            if (close == std::string_view::npos) return fail("line " + std::to_string(number) + ": unsupported table header");
+            const std::string_view after = trim(line.substr(close + width));
+            if (!after.empty() && after.front() != '#') return fail("line " + std::to_string(number) + ": unsupported table header");
             finish(entry, bindings, stats);
-            entry.open = line == "[[binding]]";
+            entry.open = trim(line.substr(0, close + width)) == "[[binding]]";
             continue;
         }
-        if (!entry.open) continue;
-        const size_t eq = line.find('=');
-        if (eq == std::string_view::npos) continue;
-        const std::string_view key = trim(line.substr(0, eq));
-        const std::string_view rest = line.substr(eq + 1);
+        std::string_view key, rest;
+        bool bare = false;
+        if (!split_key(line, &key, &rest, &bare))
+            return fail("line " + std::to_string(number) + ": expected `key = value`, found unsupported syntax");
+        // The whole value is consumed, over as many lines as it takes, whatever key it belongs to.
+        bool multiline = false;
+        std::string why;
+        if (!skip_value(in, rest, &number, &multiline, &why)) return fail(why);
+        if (!entry.open || !bare) continue;
         // Only these three keys are looked at; addresses, hosts and evidence references are never parsed.
         if (key == "name") {
-            if (!parse_string(rest, &entry.name)) entry.name.clear();
+            if (multiline || !parse_string(rest, &entry.name)) entry.name.clear();
         } else if (key == "kind") {
-            if (!parse_string(rest, &entry.kind)) entry.kind.clear();
+            if (multiline || !parse_string(rest, &entry.kind)) entry.kind.clear();
         } else if (key == "value") {
             entry.has_value = true;
-            entry.bad_value = !parse_int(rest, &entry.value);
+            entry.bad_value = multiline || !parse_int(rest, &entry.value);
         }
     }
     finish(entry, bindings, stats);
-    if (in.bad()) {
-        if (error) *error = "read error after line " + std::to_string(number);
-        return false;
-    }
+    if (in.bad()) return fail("read error after line " + std::to_string(number));
     return true;
 }
 

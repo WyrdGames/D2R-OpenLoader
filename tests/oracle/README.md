@@ -15,8 +15,11 @@ A run directory that holds no `trace.jsonl` (an empty or not yet recorded direct
 
 `--bindings FILE` (else `$ORACLE_BINDINGS`) names a private bindings table in the `olp-bindings/1` layout. Only its
 `game.const.*` and `game.field.*` values are read: each `[[binding]]` table's `name`, `kind` and `value` keys, nothing
-else. Function and variable entries, addresses, evidence references and stubs are skipped unread, and a path with an
-`evidence` component is refused. A name the fake game already binds keeps the fake's value, because the fake lays out
+else. Function and variable entries, addresses, evidence references and stubs are skipped unread; a value that spans
+lines (a multiline string, an array or an inline table) is skipped as a whole, so text inside it is never read as a key. A value
+that does not close, a table header it cannot read and a line that is no `key = value` stop the run with the line number.
+A path with an `evidence` component is refused, and so is one that resolves to such a path through a symlink (the file
+that is opened is the resolved one). A name the fake game already binds keeps the fake's value, because the fake lays out
 its own structs. The file is the caller's and never part of the repository; without the flag the replay behaves as
 before. The run summary says how many constants and fields were bound.
 
