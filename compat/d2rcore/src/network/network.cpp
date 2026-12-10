@@ -1878,10 +1878,10 @@ static bool EXPORT_ToggleServerOverlay() noexcept {
 }
 
 /* §3.23 1134 SendClientGameplayPacket */
-static int64_t EXPORT_SendClientGameplayPacket(
+static void EXPORT_SendClientGameplayPacket(
     const uint8_t *packet, uint32_t size) noexcept
 {
-    if (!packet || size < 1) return 0;
+    if (!packet || size < 1) return;
 
     intptr_t single_max = g_const("game.const.packet_single_max");
     intptr_t large_lim  = g_const("game.const.packet_large_limit");
@@ -1904,7 +1904,7 @@ static int64_t EXPORT_SendClientGameplayPacket(
             if (dpl && dpl(packet) == size) is_valid = true;
         }
     }
-    if (!is_valid) return 0;
+    if (!is_valid) return;
 
     auto cf = reinterpret_cast<int64_t (*)()>(g_fn("game.fn.client_frame"));
     int64_t frame = cf ? cf() : 0;
@@ -1914,7 +1914,7 @@ static int64_t EXPORT_SendClientGameplayPacket(
         packet[0] != static_cast<uint8_t>(never_dd) &&
         s_last_sent.bytes.size() == size &&
         std::memcmp(s_last_sent.bytes.data(), packet, size) == 0) {
-        return 0;
+        return;
     }
 
     s_last_sent.bytes.assign(packet, packet + size);
@@ -1970,7 +1970,6 @@ static int64_t EXPORT_SendClientGameplayPacket(
     auto acs = reinterpret_cast<void (*)(uint8_t, uint32_t)>(
         g_fn("game.fn.after_client_send"));
     if (acs) acs(packet[0], size);
-    return 0;
 }
 
 /* §3.24 1143 ProcessTcpSocketPendingReadsSynchronized */

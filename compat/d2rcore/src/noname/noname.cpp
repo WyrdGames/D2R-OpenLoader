@@ -47,7 +47,7 @@ struct NonameBindings {
     void (*fn_panel_1068)(void*);
 
     /* game.slot — startup-suppress gates */
-    intptr_t (*slot_suppressed_118)(intptr_t, intptr_t, intptr_t);
+    void (*slot_suppressed_118)(void*, float, int32_t);
     intptr_t (*slot_suppressed_119)(intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_suppressed_120)(intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_suppressed_195)(intptr_t, intptr_t, intptr_t);
@@ -344,14 +344,13 @@ static void NONAME_204(void* /*ctx*/) {
 
 /* ── §3: Configuration exports ───────────────────────────────────────── */
 
-static intptr_t NONAME_118(intptr_t a, intptr_t b, intptr_t c) {
+static void NONAME_118(void* self, float value, int32_t mode) {
     try {
         if (g_nb.flag_startup_suppress && *g_nb.flag_startup_suppress)
-            return 0;
+            return;
         if (g_nb.slot_suppressed_118)
-            return g_nb.slot_suppressed_118(a, b, c);
+            g_nb.slot_suppressed_118(self, value, mode);
     } catch (...) {}
-    return 0;
 }
 
 static intptr_t NONAME_119(intptr_t a, intptr_t b, intptr_t c) {
