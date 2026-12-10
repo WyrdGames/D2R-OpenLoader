@@ -191,7 +191,7 @@ Return 0 unless the item is usable (`game.fn.item_is_usable`), is a charm (`game
 
 ### 4.5 `CanEquipItemPairTargetDefault` (1080), `CanEquipItemPairTargetLocationModel` (1081)
 
-`int32_t (void* unit, void* firstItem, void* secondItem, int32_t bodyLocation)`. The game passes four arguments. Each forwards them to the Group 02 export `CanEquipItemPair` (ordinal 2003, through the cross-group dispatch table) with a `flags` word of its own, and returns the result as a 32-bit 1 or 0, because the game tests all of `eax`:
+`int32_t (void* unit, void* firstItem, void* secondItem, int32_t bodyLocation)`. The game passes four arguments. Each forwards them to the Group 02 export `CanEquipItemPair` (ordinal 2003, taken from the export table when this group registers) with a `flags` word of its own, and returns the result as a 32-bit 1 or 0, because the game tests all of `eax`:
 
 | Ordinal | `flags` passed to `CanEquipItemPair` |
 |---|---|
@@ -344,7 +344,7 @@ If `svc.panel.player_page_open_with_stock_inventory()`: look up `"InventoryItemT
 
 **Implemented in this group** (`compat/d2rcore/items/`): `Localize`, `LocalPlayer`, `InputSource`, `tls.inactive_charm_pending`, `tls.property_overlay`, the tooltip cache and `AnalyseRanges` (§7.7), contribution placement (§7.3 step 5), the Chronicle table (§5), `ConfirmCustomPagePlacement` (§3.6), and `CustomPageGridActivate` and `PageGridMove` (below).
 
-**Provided by open services** (OpenLoaderCore, through the cross-group dispatch table), with the contracts below: `svc.inventory.*` (Inventory service 5), `svc.panel.*` (Panel service 4), `svc.shared_event.*` (SharedEvent service 9), `svc.item_interaction.*` (ItemInteraction service 17), `svc.ui.*` (§6.1 tables), `svc.settings.items`, and Group 02 `CanEquipItemPair`. Tests stub each of them on the fakegame.
+**Provided by open services** (OpenLoaderCore, through the cross-group dispatch table), with the contracts below: `svc.inventory.*` (Inventory service 5), `svc.panel.*` (Panel service 4), `svc.shared_event.*` (SharedEvent service 9), `svc.item_interaction.*` (ItemInteraction service 17), `svc.ui.*` (§6.1 tables) and `svc.settings.items`. Group 02 `CanEquipItemPair` comes from the export table. Tests stub each of them on the fakegame.
 
 Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsupported 2, Unavailable 3, Conflict 4, NotFound 5, Busy 6, OwnerInactive 7, OwnerMismatch 8, StaleHandle 9, CallbackFault 10, PolicyRejected 11). `PageUse` = `{handle, revision, w, h}` (all zero = none). `OwnerKey` = the host's plugin-owner key (opaque, copyable). `PageHandle` = SDK `PageRegistrationHandle`. `ResolvedPage` = `{Unit* player, w, h}`. `GridClaim` = `{OwnerKey owner, PageHandle page, Widget* grid, bool set}`. `GridClass` = Native 0, Bound 1, NativeWhileBound 2, Orphan 3. `ItemList` = an ordered list of `Item*` with a count. `Contribution` = `{ItemTooltipRegion region, ItemTooltipPosition position, ItemTooltipAnchor anchor, ItemTooltipFallback fallback, int32 priority, int32 slot, uint64 sequence, string text}` (SDK enums; `sequence` = registration order).
 
