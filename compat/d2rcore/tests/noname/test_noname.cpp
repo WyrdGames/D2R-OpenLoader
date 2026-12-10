@@ -134,11 +134,13 @@ static bool fake_frame_passthrough(void* /*frame*/) {
 static bool fake_is_plugin_msg_true(void* /*frame*/) { return true; }
 static bool fake_is_plugin_msg_false(void* /*frame*/) { return false; }
 
-static int32_t fake_write_original(void* /*handle*/, const void* /*buffer*/,
-                                   uint32_t /*size*/, uint32_t* /*written*/,
-                                   void* /*overlapped*/) {
+static void* const* g_write_original_handle = nullptr;
+
+static uint32_t fake_write_original(void* const* handle, const void* /*buffer*/,
+                                    uint32_t /*size*/, uint32_t* /*written*/) {
     g_write_original_calls++;
-    return 1;
+    g_write_original_handle = handle;
+    return 5;
 }
 
 static void* fake_host_param_original(void* /*ctx*/, const char* param,
@@ -521,44 +523,64 @@ static void test_V15_07() {
     ol_cr_register_noname(exports.get(), bind.get());
 
     auto fn_219 = exports.find_by_ordinal<
-        int32_t(void*, const void*, uint32_t, uint32_t*, void*)>(219);
+        uint32_t(void* const*, const void*, uint32_t, uint32_t*)>(219);
     CR_CHECK(fn_219 != nullptr);
 
-    int handle_val = 42;
-    void* handle = &handle_val;
+    int os_handle = 42;
+    int other_handle = 43;
+    void* handle = &os_handle;
+    void* other = &other_handle;
     uint8_t buffer[256] = {};
 
-    /* Capture mode: 100 bytes into 256-byte buffer */
     g_tls_capture_mode = true;
-    g_tls_capture_handle = handle;
+    g_tls_capture_handle = &os_handle;
     g_tls_capture_buffer = buffer;
     g_tls_capture_limit = 256;
     g_tls_capture_offset = 0;
 
     uint8_t data[100];
     std::memset(data, 0xAB, sizeof(data));
-    uint32_t written = 0;
+    uint32_t written = 999;
 
-    int32_t result = fn_219(handle, data, 100, &written, nullptr);
-    CR_CHECK_EQ(result, static_cast<int32_t>(1));
+    /* The captured value is what the argument points at, and success is 0 */
+    CR_CHECK_EQ(fn_219(&handle, data, 100, &written), 0u);
     CR_CHECK_EQ(written, 100u);
     CR_CHECK_EQ(g_tls_capture_offset, 100u);
-    CR_CHECK_EQ(buffer[0], static_cast<uint8_t>(0xAB));
+    CR_CHECK_EQ(buffer[99], static_cast<uint8_t>(0xAB));
     CR_CHECK_EQ(g_write_original_calls, 0);
 
-    /* Truncation: only 10 bytes remaining */
+    /* Over the limit: nothing copied, no truncation */
     g_tls_capture_offset = 246;
-    written = 0;
-    result = fn_219(handle, data, 100, &written, nullptr);
-    CR_CHECK_EQ(result, static_cast<int32_t>(1));
-    CR_CHECK_EQ(written, 10u);
+    written = 999;
+    CR_CHECK_EQ(fn_219(&handle, data, 11, &written), 0xDFu);
+    CR_CHECK_EQ(written, 0u);
+    CR_CHECK_EQ(g_tls_capture_offset, 246u);
+    CR_CHECK_EQ(buffer[246], static_cast<uint8_t>(0));
+    CR_CHECK_EQ(fn_219(&handle, data, 10, &written), 0u);
     CR_CHECK_EQ(g_tls_capture_offset, 256u);
 
-    /* Capture off: delegates to game slot */
+    /* Invalid arguments */
+    g_tls_capture_offset = 0;
+    CR_CHECK_EQ(fn_219(&handle, data, 4, nullptr), 0x57u);
+    written = 999;
+    CR_CHECK_EQ(fn_219(&handle, nullptr, 4, &written), 0x57u);
+    CR_CHECK_EQ(written, 0u);
+    written = 999;
+    CR_CHECK_EQ(fn_219(&handle, nullptr, 0, &written), 0u);
+    CR_CHECK_EQ(written, 0u);
+    CR_CHECK_EQ(g_tls_capture_offset, 0u);
+    CR_CHECK_EQ(g_write_original_calls, 0);
+
+    /* Another handle, a null argument, or capture off: the game routine's result */
+    CR_CHECK_EQ(fn_219(&other, data, 100, &written), 5u);
+    CR_CHECK(g_write_original_handle == &other);
+    CR_CHECK_EQ(fn_219(nullptr, data, 100, &written), 5u);
+    CR_CHECK(g_write_original_handle == nullptr);
     g_tls_capture_mode = false;
-    g_write_original_calls = 0;
-    result = fn_219(handle, data, 100, &written, nullptr);
-    CR_CHECK_EQ(g_write_original_calls, 1);
+    CR_CHECK_EQ(fn_219(&handle, data, 100, &written), 5u);
+    CR_CHECK(g_write_original_handle == &handle);
+    CR_CHECK_EQ(g_write_original_calls, 3);
+    CR_CHECK_EQ(g_tls_capture_offset, 0u);
 }
 
 /* ── V15-08: Inventory-grid stub (ordinal 1047) ──────────────────────── */
@@ -3301,6 +3323,73 @@ static void test_V15_19() {
     CR_CHECK(g_log_levels.empty());
 }
 
+template <class Fifth>
+struct CascFiveArgs {
+    static inline int calls = 0;
+    static inline intptr_t first[4] = {};
+    static inline Fifth fifth{};
+
+    static intptr_t slot(intptr_t a, intptr_t b, intptr_t c, intptr_t d, Fifth e) {
+        ++calls;
+        first[0] = a; first[1] = b; first[2] = c; first[3] = d;
+        fifth = e;
+        return 0x500;
+    }
+};
+
+template <class Fifth>
+static void check_casc_five_args(int ordinal, const char* slot, Fifth value) {
+    using Fake = CascFiveArgs<Fifth>;
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn(slot, reinterpret_cast<void(*)(void)>(&Fake::slot));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t, Fifth)>(ordinal);
+    CR_CHECK(fn != nullptr);
+    Fake::calls = 0;
+    CR_CHECK_EQ(fn(11, 22, 33, 44, value), static_cast<intptr_t>(0x500));
+    CR_CHECK_EQ(Fake::calls, 1);
+    for (int i = 0; i < 4; ++i) CR_CHECK_EQ(Fake::first[i], static_cast<intptr_t>(11 * (i + 1)));
+    CR_CHECK(Fake::fifth == value);
+}
+
+static void test_V15_five_args() {
+    std::fprintf(stderr, "V15-20: 167, 174 and 176 forward the fifth argument\n");
+    int target = 0;
+    check_casc_five_args<void*>(167, "game.slot.casc_fetch_keep", &target);
+    check_casc_five_args<int32_t>(174, "game.slot.casc_metadata_batch", static_cast<int32_t>(0x80000003u));
+    check_casc_five_args<intptr_t>(176, "game.slot.casc_make_resident_req", static_cast<intptr_t>(0x1234567890ABCDEFll));
+}
+
+static int32_t g_inbound_result = 0;
+static intptr_t g_inbound_args[2] = {};
+
+static int32_t fake_dispatch_inbound(intptr_t a, intptr_t b, intptr_t, intptr_t) {
+    g_inbound_args[0] = a;
+    g_inbound_args[1] = b;
+    return g_inbound_result;
+}
+
+static void test_V15_inbound_result() {
+    std::fprintf(stderr, "V15-21: 194 returns whether the dispatcher returned 1\n");
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.slot.dispatch_inbound", reinterpret_cast<void(*)(void)>(&fake_dispatch_inbound));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn = exports.find_by_ordinal<int32_t(intptr_t, intptr_t)>(194);
+    CR_CHECK(fn != nullptr);
+    for (int32_t result : {1, 0, 2, -1}) {
+        g_inbound_result = result;
+        CR_CHECK_EQ(fn(11, 22), result == 1 ? 1 : 0);
+        CR_CHECK_EQ(g_inbound_args[0], static_cast<intptr_t>(11));
+        CR_CHECK_EQ(g_inbound_args[1], static_cast<intptr_t>(22));
+    }
+}
+
 static void test_V15_Z01() {
     std::fprintf(stderr, "V15-Z01: CASC and archive wrappers with null game slots\n");
     reset_state();
@@ -3440,6 +3529,8 @@ int main() {
     test_V15_18();
     test_V15_19();
     test_V15_15_data_path_length();
+    test_V15_five_args();
+    test_V15_inbound_result();
     test_V15_Z01();
     test_V15_Z02();
     test_V15_Z03();

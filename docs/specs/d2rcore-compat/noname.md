@@ -440,16 +440,16 @@ slots below log ERROR while unbound.
 |-|-|-|-|
 | 165 | `FileManager` | `game.slot.casc_file_manager` | — |
 | 166 | `PrefetchSummary` | `game.slot.casc_prefetch_summary` | — |
-| 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | — |
+| 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | Takes a fifth argument, a pointer. |
 | 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Selects the request's storage first (§5.1). |
 | 169 | `ResidencyCheck` | `game.slot.casc_residency` | — |
 | 170 | `Materialize` | `game.slot.casc_materialize` | — |
 | 171 | `ProgressCallback` | `game.slot.casc_progress_cb` | — |
 | 172 | `PrefetchCallback` | `game.slot.casc_prefetch_cb` | — |
 | 173 | `IndexManifest` | `game.slot.casc_index_manifest` | — |
-| 174 | `MetadataBatch` | `game.slot.casc_metadata_batch` | — |
+| 174 | `MetadataBatch` | `game.slot.casc_metadata_batch` | Takes a fifth argument, a 32-bit integer. |
 | 175 | `SelectedFiles` | `game.slot.casc_selected_files` | — |
-| 176 | `MakeResidentRequest` | `game.slot.casc_make_resident_req` | — |
+| 176 | `MakeResidentRequest` | `game.slot.casc_make_resident_req` | Takes a fifth argument, a 64-bit value. |
 | 177 | `MakeResidentWait` | `game.slot.casc_make_resident_wait` | — |
 | 178 | `ResolveFileMetadata` | `game.slot.casc_resolve_metadata` | — |
 | 179 | `TVFSParse` | `game.slot.casc_tvfs_parse` | — |
@@ -543,18 +543,23 @@ result unchanged. The game uses it while it compiles data tables to BIN form.
 ### 6.6 Write hook / TLS capture (ordinal 219)
 
 ```
-int32_t write_hook(void* handle, const void* buffer, uint32_t size, uint32_t* written, void* overlapped)
+uint32_t write_hook(void* const* handle, const void* buffer, uint32_t size, uint32_t* written)
 ```
 
-A write-style hook used during `.d2rlnat` generation. When the current thread's
-capture mode is on (`tls.capture_mode == true`) and the handle matches the TLS-captured
-handle, it appends the bytes into a TLS in-memory buffer after a size-bound check and
-returns success. Otherwise delegates to `game.slot.write_original`.
+A write-style hook used during `.d2rlnat` generation. The result is a Win32 error code, 0 for
+success, as the game's write routine gives. `handle` points at the OS handle.
 
-**Edge cases:**
-- If `tls.capture_buffer` would exceed `tls.capture_limit`: the write is truncated
-  to the remaining space and `*written` reflects the truncated count.
-- If `handle` does not match: delegates to the game slot with all arguments unchanged.
+When `handle` is non-null, the current thread's capture mode is on (`tls.capture_mode == true`)
+and `*handle` equals `tls.capture_handle`, the write is captured:
+
+1. `written` null → `0x57`.
+2. `*written = 0`. A non-zero `size` with a null `buffer` → `0x57`.
+3. If the bytes do not fit under `tls.capture_limit` → `0xDF`. Nothing is copied; there is no
+   partial write.
+4. Append to `tls.capture_buffer`, advance `tls.capture_offset`, `*written = size`, return 0.
+
+Otherwise the four arguments go to `game.slot.write_original` and its result is returned. While
+that slot is unbound the result is 1.
 
 ### 6.7 String file loader (ordinal 161)
 
@@ -1004,7 +1009,7 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 |-|-|
 | 191 | **Receive filter**: checks the frame size against the fixed plugin-frame size. Rejects oversized frames. |
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
-| 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
+| 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. Returns `int32` 1 when the dispatcher returned 1, else 0; the game tests the result against 1. |
 
 ### 12.2 Floor-item label limit (ordinal 217)
 
@@ -1420,16 +1425,19 @@ the unbound paths.
 #### V15-07: TLS write capture
 
 **Setup:** `tls.capture_mode = true`, `tls.capture_handle = H`, buffer capacity 256 bytes.
-**Call:** ordinal 219 with handle `H`, 100 bytes of data.
-**Expected:** 100 bytes appended to `tls.capture_buffer`. Returns success. Game slot not called.
+**Call:** ordinal 219 with a pointer to `H`, 100 bytes of data.
+**Expected:** 100 bytes appended to `tls.capture_buffer`. `*written = 100`. Returns 0. Game slot not called.
 
-**Setup:** `tls.capture_mode = true`, `tls.capture_handle = H`, buffer has 10 bytes remaining.
-**Call:** ordinal 219 with handle `H`, 100 bytes of data.
-**Expected:** 10 bytes appended. `*written = 10`. Returns success.
+**Setup:** as above, buffer has 10 bytes remaining.
+**Call:** ordinal 219 with a pointer to `H`, 11 bytes of data.
+**Expected:** `0xDF`, `*written = 0`, nothing copied.
 
-**Setup:** `tls.capture_mode = false`.
-**Call:** ordinal 219 with any handle.
-**Expected:** delegates to `game.slot.write_original`.
+**Setup:** as above.
+**Call:** `written` null; or a null `buffer` with a non-zero size.
+**Expected:** `0x57`.
+
+**Setup:** capture off, another handle, or a null `handle`.
+**Expected:** `game.slot.write_original` is called and its result returned.
 
 #### V15-08: Inventory-grid stub (ordinal 1047)
 
