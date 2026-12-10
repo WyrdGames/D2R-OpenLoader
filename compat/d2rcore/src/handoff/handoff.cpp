@@ -416,23 +416,26 @@ static int32_t initialize_game() {
 
 /* ── Export: D2RCore_InitializeNgxD3D12 (ordinal 2041) ───────────────── */
 
-static int32_t initialize_ngx_d3d12() {
+using NgxInitFn = int32_t (*)(void*, void*, void*, void*, int32_t);
+
+/* NVSDK_NGX_FAILED() tests (result & 0xFFF00000) == 0xBAD00000; the plain Fail code is the base of that range. */
+static constexpr int32_t kNvsdkResultFail = static_cast<int32_t>(0xBAD00000u);
+
+/* The game's wrapper returns an NVSDK result: 1 is success and 0xBAD000xx a failure; the caller reads it as that. */
+static int32_t initialize_ngx_d3d12(void* a, void* b, void* c, void* params, int32_t flags) {
     try {
-#ifdef _WIN32
-        HMODULE ngx = LoadLibraryW(L"_nvngx.dll");
-        if (!ngx) {
-            log_msg("InitializeNgxD3D12: NGX runtime not available");
-            return 0;
+        auto* original = g_state.bindings
+            ? reinterpret_cast<NgxInitFn>(ol_cr_bindings_get_fn(
+                  g_state.bindings, "game.fn.orig_InitializeNgxD3D12"))
+            : nullptr;
+        if (!original) {
+            log_msg("InitializeNgxD3D12: the game's NGX initialiser is not bound");
+            return kNvsdkResultFail;
         }
-        log_msg("InitializeNgxD3D12: NGX initialised");
-        return 1;
-#else
-        log_msg("InitializeNgxD3D12: no NGX runtime available");
-        return 0;
-#endif
+        return original(a, b, c, params, flags);
     } catch (...) {
         log_msg("InitializeNgxD3D12: unhandled exception");
-        return 0;
+        return kNvsdkResultFail;
     }
 }
 

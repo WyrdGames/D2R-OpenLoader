@@ -3228,6 +3228,18 @@ static intptr_t fake_casc_slot(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0x100 + I;
 }
 
+uint8_t g_open_tact_byte = 0;
+
+static intptr_t fake_open_tact_slot(intptr_t a, intptr_t b, intptr_t c, intptr_t d, uint8_t e) {
+    g_casc_calls[3].calls++;
+    g_casc_calls[3].args[0] = a;
+    g_casc_calls[3].args[1] = b;
+    g_casc_calls[3].args[2] = c;
+    g_casc_calls[3].args[3] = d;
+    g_open_tact_byte = e;
+    return 0x103;
+}
+
 template <int I>
 static void* fake_archive_slot(const char* path) {
     g_archive_calls[I]++;
@@ -3272,14 +3284,14 @@ static void test_V15_19() {
     bind.set_fn(kCascForwards[0].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<0>));
     bind.set_fn(kCascForwards[1].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<1>));
     bind.set_fn(kCascForwards[2].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<2>));
-    bind.set_fn(kCascForwards[3].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<3>));
+    bind.set_fn(kCascForwards[3].slot, reinterpret_cast<void(*)(void)>(&fake_open_tact_slot));
     bind.set_fn(kArchiveForwards[0].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<0>));
     bind.set_fn(kArchiveForwards[1].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<1>));
     bind.set_fn(kArchiveForwards[2].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<2>));
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(kCascForwards[i].ordinal);
         CR_CHECK(fn != nullptr);
         CR_CHECK_EQ(fn(11 + i, 22, 33, 44), static_cast<intptr_t>(0x100 + i));
@@ -3289,6 +3301,17 @@ static void test_V15_19() {
         CR_CHECK_EQ(g_casc_calls[i].args[2], static_cast<intptr_t>(33));
         CR_CHECK_EQ(g_casc_calls[i].args[3], static_cast<intptr_t>(44));
     }
+
+    // 181 takes a fifth argument, a byte on the stack, and hands it to the slot.
+    auto open_tact = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t, uint8_t)>(181);
+    CR_CHECK(open_tact != nullptr);
+    CR_CHECK_EQ(open_tact(14, 22, 33, 44, 0x5A), static_cast<intptr_t>(0x103));
+    CR_CHECK_EQ(g_casc_calls[3].calls, 1);
+    CR_CHECK_EQ(g_casc_calls[3].args[0], static_cast<intptr_t>(14));
+    CR_CHECK_EQ(g_casc_calls[3].args[3], static_cast<intptr_t>(44));
+    CR_CHECK_EQ(g_open_tact_byte, uint8_t{0x5A});
+    CR_CHECK_EQ(open_tact(14, 22, 33, 44, 0), static_cast<intptr_t>(0x103));
+    CR_CHECK_EQ(g_open_tact_byte, uint8_t{0});
 
     static const char kPath[] = "data/global/excel/levels.txt";
     for (int i = 0; i < 3; ++i) {
@@ -3311,10 +3334,14 @@ static void test_V15_Z01() {
     ol_cr_register_noname(exports.get(), bind.get());
 
     for (const auto& c : kCascForwards) {
+        if (c.ordinal == 181) continue;
         auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(c.ordinal);
         CR_CHECK(fn != nullptr);
         CR_CHECK_EQ(fn(1, 2, 3, 4), static_cast<intptr_t>(0));
     }
+    auto open_tact = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t, uint8_t)>(181);
+    CR_CHECK(open_tact != nullptr);
+    CR_CHECK_EQ(open_tact(1, 2, 3, 4, 5), static_cast<intptr_t>(0));
     for (const auto& c : kArchiveForwards) {
         auto fn = exports.find_by_ordinal<void*(const char*)>(c.ordinal);
         CR_CHECK(fn != nullptr);

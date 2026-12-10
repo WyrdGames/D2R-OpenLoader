@@ -42,7 +42,7 @@ static bool unusable_tls_index(uint32_t) { return false; }
 
 using PrepareFn  = int32_t(*)(void*, uint64_t, const wchar_t*, uint32_t);
 using InitGameFn = int32_t(*)();
-using InitNgxFn  = int32_t(*)();
+using InitNgxFn  = int32_t(*)(void*, void*, void*, void*, int32_t);
 
 static PrepareFn get_prepare(ExportTable& t) {
     return reinterpret_cast<PrepareFn>(
@@ -450,14 +450,62 @@ static void test_v02_5() {
 }
 
 /* ════════════════════════════════════════════════════════════════════════
-   D2RCore_InitializeNgxD3D12 — V-03-1
+   D2RCore_InitializeNgxD3D12 — V-03-1 .. V-03-3
    ════════════════════════════════════════════════════════════════════ */
+
+struct NgxCall {
+    int count = 0;
+    void* args[4] = {};
+    int32_t flags = 0;
+    int32_t result = 0;
+};
+static NgxCall g_ngx;
+
+static int32_t mock_ngx_original(void* a, void* b, void* c, void* d, int32_t flags) {
+    ++g_ngx.count;
+    g_ngx.args[0] = a; g_ngx.args[1] = b; g_ngx.args[2] = c; g_ngx.args[3] = d;
+    g_ngx.flags = flags;
+    return g_ngx.result;
+}
 
 static void test_v03_1() {
     reset_state();
+    g_ngx = NgxCall{};
     Bindings b; ExportTable t;
     ol_cr_register_handoff(t.get(), b.get());
-    CR_CHECK_EQ(get_init_ngx(t)(), int32_t{0});
+    int s1, s2, s3, s4;
+    const int32_t result = get_init_ngx(t)(&s1, &s2, &s3, &s4, 7);
+    CR_CHECK_EQ(g_ngx.count, 0);
+    // A failure the game's NVSDK_NGX_FAILED test counts, never 0 or 1.
+    CR_CHECK_EQ(static_cast<uint32_t>(result) & 0xFFF00000u, 0xBAD00000u);
+}
+
+static void test_v03_2() {
+    reset_state();
+    g_ngx = NgxCall{};
+    g_ngx.result = 1;
+    Bindings b; ExportTable t;
+    b.set_fn("game.fn.orig_InitializeNgxD3D12", reinterpret_cast<void(*)(void)>(&mock_ngx_original));
+    ol_cr_register_handoff(t.get(), b.get());
+    int s1, s2, s3, s4;
+    CR_CHECK_EQ(get_init_ngx(t)(&s1, &s2, &s3, &s4, 7), int32_t{1});
+    CR_CHECK_EQ(g_ngx.count, 1);
+    CR_CHECK(g_ngx.args[0] == &s1);
+    CR_CHECK(g_ngx.args[1] == &s2);
+    CR_CHECK(g_ngx.args[2] == &s3);
+    CR_CHECK(g_ngx.args[3] == &s4);
+    CR_CHECK_EQ(g_ngx.flags, int32_t{7});
+}
+
+static void test_v03_3() {
+    reset_state();
+    g_ngx = NgxCall{};
+    g_ngx.result = static_cast<int32_t>(0xBAD0000Cu);
+    Bindings b; ExportTable t;
+    b.set_fn("game.fn.orig_InitializeNgxD3D12", reinterpret_cast<void(*)(void)>(&mock_ngx_original));
+    ol_cr_register_handoff(t.get(), b.get());
+    CR_CHECK_EQ(get_init_ngx(t)(nullptr, nullptr, nullptr, nullptr, 0), static_cast<int32_t>(0xBAD0000Cu));
+    CR_CHECK_EQ(g_ngx.count, 1);
 }
 
 /* ── Entry point ─────────────────────────────────────────────────────── */
@@ -485,6 +533,8 @@ int main() {
     test_v02_5();
 
     test_v03_1();
+    test_v03_2();
+    test_v03_3();
 
     std::printf("cr_handoff: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,
