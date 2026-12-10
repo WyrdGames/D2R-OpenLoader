@@ -26,7 +26,7 @@ from pathlib import Path
 
 import parity_schema
 import private_out
-from diffcall import Tier2Run, WorkerProtocolError
+from diffcall import WORKER_EXE, Tier2Run, WorkerProtocolError
 from patchdiff import PatchdiffError
 
 CONFIG_ENV = "OL_PARITY_CONFIG"
@@ -81,18 +81,29 @@ def load_config(path: str | None) -> dict:
                 raise InputError(f"config {cfg_path}: cores.{label} missing \"{key}\"")
         if core["mode"] not in parity_schema.MODES:
             raise InputError(f"config {cfg_path}: cores.{label}.mode must be one of {parity_schema.MODES}")
-        _require(Path(core["stage"]), f"cores.{label}.stage")
-        if core["mode"] == "core-only" and core.get("allow"):
-            _require(Path(core["allow"]), f"cores.{label}.allow")
     if any(c["mode"] == "image" for c in cores.values()):
         image = cfg.get("image") or {}
         if any(k not in image for k in ("path", "sha256", "import_name")) or "game_dir" not in cfg:
             raise InputError(f"config {cfg_path}: image mode needs image.path, image.sha256, image.import_name and game_dir")
-        _require(Path(image["path"]), "image.path")
+    for label, core in cores.items():
+        _require_core(label, core)
+    if any(c["mode"] == "image" for c in cores.values()):
+        _require(Path(cfg["image"]["path"]), "image.path")
         _require(Path(cfg["game_dir"]), "game_dir")
     _require(Path(cfg["sigtable"]), "sigtable")
     _require(Path(cfg["coverage"]), "coverage")
     return cfg
+
+
+def _require_core(label: str, core: dict) -> None:
+    stage = Path(core["stage"])
+    _require(stage, f"cores.{label}.stage")
+    _require(stage / WORKER_EXE, f"cores.{label} staged worker")
+    _require(stage / core["core"], f"cores.{label}.core")
+    if core["driver"] != "handoff":
+        _require(stage / core["driver"], f"cores.{label}.driver")
+    if core["mode"] == "core-only" and core.get("allow"):
+        _require(Path(core["allow"]), f"cores.{label}.allow")
 
 
 def _require(path: Path, what: str) -> None:

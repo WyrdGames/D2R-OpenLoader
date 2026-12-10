@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import diffcall
 import l20_imgdiff as imd
 import l20_replay as rep
 import parity_schema as ps
@@ -296,8 +297,10 @@ class RunParityL20Test(unittest.TestCase):
             sig.write_text(json.dumps({"ordinals": {str(o): {"args": [], "ret": "int"} for o in (7001, 7002)}}))
             stage = root / "stage"
             stage.mkdir()
+            for name in (diffcall.WORKER_EXE, CORE):
+                (stage / name).write_bytes(b"MZ")
             cfg = {"v": 1, "wine": "w", "reference": "Ref-1.0", "sigtable": str(sig), "coverage": str(cov),
-                   "cores": {"Ref-1.0": {"stage": str(stage), "driver": "d", "core": "/x/" + CORE, "mode": "core-only"}}}
+                   "cores": {"Ref-1.0": {"stage": str(stage), "driver": "handoff", "core": str(stage / CORE), "mode": "core-only"}}}
             cfg_path = root / "cfg.json"
             cfg_path.write_text(json.dumps(cfg))
             out = root / "out"

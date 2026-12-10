@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import parity_schema as ps
+import diffcall
 import run_parity
 
 
@@ -205,6 +206,8 @@ class RunParityTests(unittest.TestCase):
     def make_config(self, **overrides) -> Path:
         stage = self.root / "stage"
         stage.mkdir(exist_ok=True)
+        for name in (diffcall.WORKER_EXE, "core.dll"):
+            (stage / name).write_bytes(b"MZ")
         (self.root / "sig.json").write_text(json.dumps({"ordinals": {}}), encoding="utf-8")
         (self.root / "cov.tsv").write_text("# ordinal\tname\tgroup\tarea\tclass\textra\n1\tVersion\tg\tplugin\ta\tx\n",
                                            encoding="utf-8")

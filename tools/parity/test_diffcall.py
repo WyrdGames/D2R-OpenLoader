@@ -355,6 +355,7 @@ class WorkerFixture(unittest.TestCase):
             stage = self.root / "stage" / label
             stage.mkdir(parents=True, exist_ok=True)
             (stage / diffcall.WORKER_EXE).write_text(FAKE_WORKER)
+            (stage / f"{label}.dll").write_bytes(b"MZ")
             cores[label] = {"stage": str(stage), "driver": "handoff", "core": f"{label}.dll", "mode": mode,
                             "driver_config": f"spec={self.root / 'spec.json'}"}
         cores["rr"].update(allow=str(self.allow), na_reason="image build differs")
@@ -515,6 +516,9 @@ class RunParityExitTests(WorkerFixture):
 
     def run_cfg(self, spec: dict, command: str = "tier2", *extra: str, edit=None) -> int:
         cfg = self.config(spec)
+        return self.run_written(cfg, command, *extra, edit=edit)
+
+    def run_written(self, cfg: dict, command: str, *extra: str, edit=None) -> int:
         for name in ("sigtable", "coverage"):
             path = self.root / name
             path.write_text("{\"ordinals\": {}}" if name == "sigtable" else "")
@@ -560,6 +564,18 @@ class RunParityExitTests(WorkerFixture):
                 self.assertEqual(len(self.stdout.getvalue().splitlines()), 1)
         self.assertFalse((self.out / "calls.jsonl").exists())
         self.assertEqual(self.log.exists(), False)
+
+    def test_absent_staged_file_is_a_skip(self):
+        driver = lambda cfg: cfg["cores"]["ref"].update(driver="driver.dll")
+        for name, edit in (("ref.dll", None), (diffcall.WORKER_EXE, None), ("driver.dll", driver)):
+            for command in ("tier2", "all"):
+                cfg = self.config({})
+                if edit:
+                    edit(cfg)
+                (self.root / "stage" / "ref" / name).unlink(missing_ok=True)
+                self.assertEqual(self.run_written(cfg, command), run_parity.EXIT_SKIP, name)
+                self.assertIn(name, self.stdout.getvalue())
+        self.assertFalse(self.log.exists())
 
     def test_absent_allow_list_is_a_skip(self):
         self.allow.unlink()

@@ -247,7 +247,9 @@ PARITY headline=NN.N% (match M / mismatch X / missing Y of T tested; U untested)
 - `surface`, `names`, `deny`, `overlays` and `traces` are optional. `--wave W3` needs `traces` and `image.path`.
 - A label of `cores` names output directories, so it must be one plain path component.
 
-When the config or any required input is absent, `run_parity.py` exits 77. A core-only core's `allow` file is required when the config names one.
+`core`, and a `driver` other than `handoff`, are host paths, relative to `stage` or absolute. Each stage holds the worker.
+
+When the config or any required input is absent, `run_parity.py` exits 77. That includes each stage's worker, core and driver, and a core-only core's `allow` file when the config names one.
 
 ## Output
 
