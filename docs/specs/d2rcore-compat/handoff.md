@@ -47,7 +47,7 @@ The following behaviours are **out of scope** for this specification and for any
 | Ord | Name | Convention | Signature | Called by |
 |---|---|---|---|---|
 | 2040 | `D2RCore_InitializeGame` | x64 | `int32_t(void)` | launcher (by name) |
-| 2041 | `D2RCore_InitializeNgxD3D12` | x64 | `int32_t(void)` | game image (by name, game-logic import) |
+| 2041 | `D2RCore_InitializeNgxD3D12` | x64 | `int32_t(void*, void*, void*, void*, int32_t)` | game image (by name, game-logic import) |
 | 2042 | `D2RCore_PrepareGame` | x64 | `int32_t(void* gameBase, uint64_t imageSize, const wchar_t* gamePath, uint32_t tlsDirRva)` | launcher (by name) |
 
 - All 3 are exported **by name at the listed ordinal**.
@@ -182,24 +182,34 @@ service; it loads plugins and startup patches directly.
 
 ### 2.3 `D2RCore_InitializeNgxD3D12` (ordinal 2041)
 
-**Purpose.** Initialises the NVIDIA NGX (NVIDIA Game-works eXtensions) D3D12 subsystem for the
-game's rendering pipeline.
+**Purpose.** Is the game's NGX D3D12 initialiser wrapper. The game calls it with the arguments its own wrapper
+takes and reads the result as an NVSDK NGX result.
 
-**Signature.** `int32_t(void)` — no parameters.
+**Signature.** `int32_t(void* a, void* b, void* c, void* info, int32_t flags)`: four pointers and a 32-bit integer.
+`info` is an optional 40-byte block (null allowed); `flags` is the NGX version.
 
-**Calling context.** The game image imports this export by name through the game-logic import
-descriptor and calls it after `D2RCore_InitializeGame` has returned.
+**Calling context.** The game's renderer calls it while it sets up DLSS, after `D2RCore_InitializeGame` has returned.
 
-**Behaviour.** The export initialises the NGX D3D12 subsystem.  It configures NVIDIA DLSS and
-other NGX features that the game's renderer uses.  The exact set of NGX features is determined by
-the game image's rendering code, not by this export.
+**Behaviour.** The game image has no callable original: its wrapper entry is the call into this export. The export is
+the wrapper's body, in this order:
 
-**Return value.** Nonzero on success, zero on failure.
+1. `r = game.fn.ngx_init_prepare(b, c, info, flags)`. It loads the NGX runtime and fills the game's initialiser pointers
+   (and returns `1` at once when they are all set). When `r != 1`, the export returns `r` unchanged.
+2. When `*game.var.ngx_init_ext` is set, build a project block: a copy of the caller's 40 bytes (zeros when `info` is
+   null) whose third pointer-sized word is replaced by a pointer to a zero 16-bit value. Return
+   `(*game.var.ngx_init_ext)(a, b, c, flags, &block)`.
+3. Otherwise, when `info` is non-null, its first word (a pointer) is non-null and the `uint32` after it is above zero (it names a
+   project), return the NVSDK out-of-date failure (`OutOfDate`): the plain initialiser cannot take one.
+4. Otherwise return `(*game.var.ngx_init)(a, b, c, flags)`; when that pointer is not set, return the NVSDK not-initialised failure (`NotInitialized`).
 
-**When no NVIDIA GPU or NGX runtime is available**, the export returns 0 and the game falls back to
-its non-NGX rendering path.  This is not a fatal error for the game.
+**Return value.** An NVSDK NGX result. `1` is success. A failure is a code in the NVSDK failure range, the codes whose
+top twelve bits are the failure tag (`0xBAD`); the game's `NVSDK_NGX_FAILED` test looks at those bits, so `0` is not a
+failure.
 
-**Side effects.** May load NVIDIA NGX DLLs and allocate GPU resources.
+**When a binding is missing** (`game.fn.ngx_init_prepare`, `game.var.ngx_init` or `game.var.ngx_init_ext`), the export
+logs a message and returns the NVSDK `NotInitialized` failure without calling anything. The game then falls back to its non-NGX rendering path.
+
+**Side effects.** None of its own; the game's routines may load NVIDIA NGX libraries and allocate GPU resources.
 
 ---
 
@@ -224,6 +234,9 @@ The game image calls `D2RCore_InitializeNgxD3D12` later, during its rendering in
 | Name | Kind | Meaning |
 |---|---|---|
 | `game.fn.run_binders` | function | runs the game-address binders against a base address, populating the core's internal address slots with pointers into the game image |
+| `game.fn.ngx_init_prepare` | function | the game's NGX runtime loader `int32(void* b, void* c, void* info, int32 flags)`; returns `1` once the initialiser pointers are set |
+| `game.var.ngx_init` | variable | the game's pointer to the plain NGX initialiser `int32(void* a, void* b, void* c, int32 flags)` |
+| `game.var.ngx_init_ext` | variable | the game's pointer to the NGX initialiser that takes a project block `int32(void* a, void* b, void* c, int32 flags, void* project)`; preferred when set |
 | `game.const.expected_build_stamp` | constant | the PE `TimeDateStamp` of the expected game build; the frontend services register only when the prepared image matches |
 
 ---
@@ -253,4 +266,8 @@ strings.  Not a single game, archive or image byte is used.
 | V-02-3 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; called twice | first returns 1, second returns 0 |
 | V-02-4 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; game dir with a JSON patch recipe | returns 1; patch applied |
 | V-02-5 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; active mod via `-mod testmod` | returns 1; mod plugin directory scanned |
-| V-03-1 | `D2RCore_InitializeNgxD3D12` | no NVIDIA GPU available | returns 0 |
+| V-03-1 | `D2RCore_InitializeNgxD3D12` | a binding missing, or both initialiser pointers unset | returns an NVSDK failure code; no initialiser called |
+| V-03-2 | `D2RCore_InitializeNgxD3D12` | prepare returns 1; only the plain pointer set | plain initialiser called with `(a, b, c, flags)`; its result returned |
+| V-03-3 | `D2RCore_InitializeNgxD3D12` | prepare returns an NVSDK failure code | that code returned; no initialiser called |
+| V-03-4 | `D2RCore_InitializeNgxD3D12` | prepare returns 1; extended pointer set | extended initialiser gets a copy of the block with the zero-word pointer in its third word (zeros for a null block); caller's block untouched |
+| V-03-5 | `D2RCore_InitializeNgxD3D12` | only the plain pointer set; block names a project | the `OutOfDate` failure; plain initialiser not called |

@@ -14,6 +14,7 @@
 #include "stash_state.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
@@ -73,6 +74,8 @@ struct NonameBindings {
     void (*fn_panel_189)(void*);
     void (*fn_panel_190)(void*, void*);
     void (*fn_panel_1068)(void*);
+    int32_t (*fn_server_dispatch_client_message)(void*, void*, const uint8_t*, int32_t);
+    void (*fn_mp_panel_refresh_game_name)(void*);
     int32_t (*fn_client_main_loop)(int32_t, void*, void*);
 
     /* game.slot — startup-suppress gates */
@@ -105,7 +108,7 @@ struct NonameBindings {
     intptr_t (*slot_casc_resolve_metadata)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_tvfs_parse)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_file_manifest)(intptr_t, intptr_t, intptr_t, intptr_t);
-    intptr_t (*slot_casc_open_tact)(intptr_t, intptr_t, intptr_t, intptr_t);
+    intptr_t (*slot_casc_open_tact)(intptr_t, intptr_t, intptr_t, intptr_t, uint8_t);
     intptr_t (*slot_casc_file_lookup)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — protocol/network */
@@ -116,7 +119,7 @@ struct NonameBindings {
 
     /* game.slot — inventory */
     uint32_t (*slot_inventory_grid)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*slot_draw_name_icon)(intptr_t, intptr_t, intptr_t, intptr_t);
+    void (*slot_draw_name_icon)(const void*, const void*, const void*);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — game state */
@@ -193,7 +196,7 @@ struct NonameBindings {
     intptr_t c_loader_plugin_magic;
     intptr_t c_loader_plugin_protocol_version;
     intptr_t c_loader_plugin_frame_size;
-    intptr_t c_plugin_channel_packet_id;
+    ConstBinding c_plugin_channel_packet_id;
     intptr_t c_unit_state_1072;
     intptr_t c_item_quality_set;
     intptr_t c_item_quality_unique;
@@ -204,6 +207,7 @@ struct NonameBindings {
     void (*core_parse_cheatsettings)(void);
     bool (*core_check_inventory_page)(intptr_t);
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
+    bool (*core_draw_mod_icon)(const void*, const void*, const void*, void*, void*);
     bool (*core_is_loader_plugin_message)(void*);
 
     /* core.mutex (simulated as void*) */
@@ -521,6 +525,9 @@ static void log_unbound(const char* export_name, const char* binding) {
 /* Paths that run on every call (death events, span cancels) report an unbound binding once per registration. */
 static std::atomic<bool> g_span_unbound_logged{false};
 static std::atomic<bool> g_death_unbound_logged{false};
+static std::atomic<bool> g_dispatch_unbound_logged{false};
+static std::atomic<bool> g_plugin_channel_logged{false};
+static std::atomic<bool> g_game_name_unbound_logged{false};
 
 static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
     if (!logged.exchange(true)) log_unbound(export_name, binding);
@@ -853,9 +860,10 @@ static intptr_t NONAME_180(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0;
 }
 
-static intptr_t NONAME_181(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+/* The game's fifth argument is a byte on the stack; the slot reads it the same way. */
+static intptr_t NONAME_181(intptr_t a, intptr_t b, intptr_t c, intptr_t d, uint8_t e) {
     return forward_required_slot(g_nb.slot_casc_open_tact, "CASCOpenTactPath", "game.slot.casc_open_tact",
-                                 a, b, c, d);
+                                 a, b, c, d, e);
 }
 
 static intptr_t NONAME_182(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -1170,9 +1178,15 @@ static void NONAME_211(void* panel, bool show_plain) {
     } catch (...) {}
 }
 
-static void NONAME_212(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    OL_CR_RECORD_PLACEHOLDER(212);
-    try {} catch (...) {}
+/* Cosmetic: fills the panel's game-name line, which every reader skips while it is empty. */
+static void NONAME_212(void* panel) {
+    try {
+        if (!g_nb.fn_mp_panel_refresh_game_name) {
+            log_unbound_once(g_game_name_unbound_logged, "GameInfoPanelCompanion", "game.fn.mp_panel_refresh_game_name");
+            return;
+        }
+        g_nb.fn_mp_panel_refresh_game_name(panel);
+    } catch (...) {}
 }
 
 /* Every message goes to the game; none is filtered. */
@@ -1478,12 +1492,23 @@ static bool NONAME_161(const char* path, uint8_t set) {
     return g_nb.slot_load_string_file(path, set);
 }
 
-static bool NONAME_191(void* /*frame*/) {
-    OL_CR_RECORD_PLACEHOLDER(191);
+/* The game's client-to-server message dispatcher returns a per-message code that the caller compares, so it passes through unchanged. */
+static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32_t size) {
     try {
-        return true;
+        if (g_nb.c_plugin_channel_packet_id.bound && packet && size != 0 &&
+            static_cast<intptr_t>(packet[0]) == g_nb.c_plugin_channel_packet_id.value) {
+            /* The dispatcher asserts on ids past its table; this client never sends the loader's plugin channel. */
+            if (!g_plugin_channel_logged.exchange(true))
+                log_line("WARN", "PluginChannelFilter: dropped a loader plugin-channel packet");
+            return 0;
+        }
+        if (!g_nb.fn_server_dispatch_client_message) {
+            log_unbound_once(g_dispatch_unbound_logged, "PluginChannelFilter", "game.fn.server_dispatch_client_message");
+            return 0;
+        }
+        return g_nb.fn_server_dispatch_client_message(game, client, packet, size);
     } catch (...) {}
-    return false;
+    return 0;
 }
 
 static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -1626,20 +1651,6 @@ static uint32_t NONAME_1052(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_
         return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
-}
-
-static void NONAME_1064(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t p4) {
-    try {
-        if (g_nb.slot_draw_name_icon)
-            g_nb.slot_draw_name_icon(p1, p2, p3, p4);
-    } catch (...) {}
-}
-
-static void NONAME_1065(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t p4) {
-    try {
-        if (g_nb.slot_draw_name_icon)
-            g_nb.slot_draw_name_icon(p1, p2, p3, p4);
-    } catch (...) {}
 }
 
 static void NONAME_1072(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -1830,14 +1841,75 @@ static void NONAME_1368(void* request, void* handle, uint8_t result, uint32_t de
 
 /* ── §15: Render-maths exports ───────────────────────────────────────── */
 
-static void NONAME_220(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(220);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+/* A bounding box is two float4: min at +0x00 and max at +0x10, with w written as 1. Matrices are 16 floats in row-vector layout. */
+struct BoxMath {
+    static constexpr float kHalf = 0.5f;
+
+    static float load(const void* base, size_t index) {
+        float v;
+        std::memcpy(&v, static_cast<const char*>(base) + index * sizeof(float), sizeof(v));
+        return v;
+    }
+
+    static void store(void* base, size_t index, float v) {
+        std::memcpy(static_cast<char*>(base) + index * sizeof(float), &v, sizeof(v));
+    }
+
+    /* Output axis j of the point (x, y, z) mapped through the matrix: x*row0 + y*row1 + z*row2 + row3. */
+    static float centre(const void* m, size_t j, float x, float y, float z) {
+        return ((x * load(m, j) + y * load(m, 4 + j)) + z * load(m, 8 + j)) + load(m, 12 + j);
+    }
+
+    /* Output axis j of the half-extents (x, y, z) taken through the matrix with absolute values. */
+    static float extent(const void* m, size_t j, float x, float y, float z) {
+        return (std::fabs(x * load(m, j)) + std::fabs(y * load(m, 4 + j))) + std::fabs(z * load(m, 8 + j));
+    }
+};
+
+/* Transforms an axis-aligned box by a matrix: the new box holds the transformed centre plus and minus the rotated half-extents. */
+static void NONAME_220(const void* box, const void* matrix, void* out) {
+    try {
+        if (!box || !matrix || !out) return;
+        float c[3], e[3];
+        for (size_t i = 0; i < 3; ++i) {
+            const float lo = BoxMath::load(box, i);
+            const float hi = BoxMath::load(box, 4 + i);
+            c[i] = (lo + hi) * BoxMath::kHalf;
+            e[i] = (hi - lo) * BoxMath::kHalf;
+        }
+        for (size_t j = 0; j < 3; ++j) {
+            const float centre = BoxMath::centre(matrix, j, c[0], c[1], c[2]);
+            const float extent = BoxMath::extent(matrix, j, e[0], e[1], e[2]);
+            BoxMath::store(out, j, centre - extent);
+            BoxMath::store(out, 4 + j, extent + centre);
+        }
+        BoxMath::store(out, 3, 1.0f);
+        BoxMath::store(out, 7, 1.0f);
+    } catch (...) {}
 }
 
-static void NONAME_221(intptr_t a, intptr_t b, intptr_t c) {
-    OL_CR_RECORD_PLACEHOLDER(221);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+/* A reflection plane is flat in its local y: only its centre (x, y, z at +0x00), width (+0x18) and depth (+0x20) matter. */
+static void NONAME_221(const void* plane, const void* matrix, void* out_box, void* out_centre) {
+    try {
+        if (!plane || !matrix || !out_box || !out_centre) return;
+        constexpr size_t kWidth = 6;
+        constexpr size_t kDepth = 8;
+        const float half_width = BoxMath::load(plane, kWidth) * BoxMath::kHalf;
+        const float half_depth = BoxMath::load(plane, kDepth) * BoxMath::kHalf;
+        const float x = BoxMath::load(plane, 0);
+        const float y = BoxMath::load(plane, 1);
+        const float z = BoxMath::load(plane, 2);
+        for (size_t j = 0; j < 3; ++j) {
+            const float centre = BoxMath::centre(matrix, j, x, y, z);
+            const float extent = BoxMath::extent(matrix, j, half_width, 0.0f, half_depth);
+            BoxMath::store(out_centre, j, centre);
+            BoxMath::store(out_box, j, centre - extent);
+            BoxMath::store(out_box, 4 + j, extent + centre);
+        }
+        BoxMath::store(out_centre, 3, 1.0f);
+        BoxMath::store(out_box, 3, 1.0f);
+        BoxMath::store(out_box, 7, 1.0f);
+    } catch (...) {}
 }
 
 /* A reflective plane is too small: forward the warning to the game's logger, or do nothing if it is unbound. */
@@ -1909,6 +1981,17 @@ extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* 
     return is_expansion_row(header, row, reader->column_count) ? 0u : 1u;
 }
 
+/* ── §13.2: name icon (ordinals 1064, 1065) ─────────────────────────── */
+
+// On the Windows target the 1064 and 1065 entry stubs derive context and anchor from the caller's registers.
+extern "C" void ol_cr_noname_name_icon(const void* name, const void* second, const void* third,
+                                       void* context, void* anchor) {
+    try {
+        if (g_nb.core_draw_mod_icon && g_nb.core_draw_mod_icon(name, second, third, context, anchor)) return;
+        if (g_nb.slot_draw_name_icon) g_nb.slot_draw_name_icon(name, second, third);
+    } catch (...) {}
+}
+
 /* ── §14: task container drain mark shared with 1362 ─────────────────── */
 
 /* True while the calling thread is inside a 1361 drain of this container; 1362 shares this mark. */
@@ -1920,6 +2003,8 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
 
 #if defined(_MSC_VER)
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
+extern "C" void ol_cr_noname_1064_entry(void);
+extern "C" void ol_cr_noname_1065_entry(void);
 #endif
 
 extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
@@ -1939,6 +2024,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.panel_189", OL_CR_BIND_FN},
     {"game.fn.panel_190", OL_CR_BIND_FN},
     {"game.fn.panel_1068", OL_CR_BIND_FN},
+    {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
     {"game.fn.client_main_loop", OL_CR_BIND_FN},
     {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
@@ -1983,6 +2069,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_address_unbound_logged.store(false);
     g_span_unbound_logged.store(false);
     g_death_unbound_logged.store(false);
+    g_dispatch_unbound_logged.store(false);
+    g_plugin_channel_logged.store(false);
+    g_game_name_unbound_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
@@ -2005,6 +2094,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
     g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
     g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
+    g_nb.fn_mp_panel_refresh_game_name = get_slot<decltype(g_nb.fn_mp_panel_refresh_game_name)>(bindings, "game.fn.mp_panel_refresh_game_name");
+    g_nb.fn_server_dispatch_client_message = get_slot<decltype(g_nb.fn_server_dispatch_client_message)>(bindings, "game.fn.server_dispatch_client_message");
     g_nb.fn_client_main_loop = get_slot<decltype(g_nb.fn_client_main_loop)>(bindings, "game.fn.client_main_loop");
 
     /* game.slot — suppress gates */
@@ -2110,7 +2201,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_loader_plugin_magic = get_const(bindings, "game.const.loader_plugin_magic");
     g_nb.c_loader_plugin_protocol_version = get_const(bindings, "game.const.loader_plugin_protocol_version");
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
-    g_nb.c_plugin_channel_packet_id = get_const(bindings, "game.const.plugin_channel_packet_id");
+    g_nb.c_plugin_channel_packet_id = get_const_binding(bindings, "game.const.plugin_channel_packet_id");
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
@@ -2129,6 +2220,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_parse_cheatsettings = get_slot<decltype(g_nb.core_parse_cheatsettings)>(bindings, "core.fn.parse_cheatsettings");
     g_nb.core_check_inventory_page = get_slot<decltype(g_nb.core_check_inventory_page)>(bindings, "core.fn.check_inventory_page");
     g_nb.core_encounter_cheat_helper = get_slot<decltype(g_nb.core_encounter_cheat_helper)>(bindings, "core.fn.encounter_cheat_helper");
+    g_nb.core_draw_mod_icon = get_slot<decltype(g_nb.core_draw_mod_icon)>(bindings, "core.fn.draw_mod_icon");
     g_nb.core_is_loader_plugin_message = get_slot<decltype(g_nb.core_is_loader_plugin_message)>(bindings, "core.fn.is_loader_plugin_message");
 
     /* core.flag (stored as vars pointing to bool) */
@@ -2376,8 +2468,13 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1047, "InventoryGridHook1047", NONAME_1047);
     REG(1051, "InventoryGridHook1051", NONAME_1051);
     REG(1052, "InventoryGridHook1052", NONAME_1052);
-    REG(1064, "DrawIcon1064", NONAME_1064);
-    REG(1065, "DrawIcon1065", NONAME_1065);
+#if defined(_MSC_VER)
+    REG(1064, "DrawIcon1064", ol_cr_noname_1064_entry);
+    REG(1065, "DrawIcon1065", ol_cr_noname_1065_entry);
+#else
+    REG(1064, "DrawIcon1064", ol_cr_noname_name_icon);
+    REG(1065, "DrawIcon1065", ol_cr_noname_name_icon);
+#endif
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1106, "ItemQualityRecord", NONAME_1106);
