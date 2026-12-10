@@ -2,6 +2,7 @@
 
 #include <openloader/api.h>
 #include <openloader/api/fault_capture.h>
+#include <openloader/api/plugin_call_gate.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -55,10 +56,9 @@ public:
 	// its own earlier check cannot land after a RemovePlugin that follows this call.
 	void Close(ol_plugin self);
 
-	// Drops every subscription of the plugin and waits, as Unsubscribe does, for callbacks
-	// still running on other threads. Also waits for the callbacks of subscriptions DetachPlugin dropped earlier.
-	// Never call this from inside a callback: the callbacks of two plugins faulting on two threads would wait for
-	// each other.
+	// Drops its subscriptions and drains its callbacks, self-unsubscribed and detached ones too; later Subscribe
+	// calls are stale. Never call this from inside a callback: the callbacks of two plugins faulting on two threads
+	// would wait for each other.
 	void RemovePlugin(ol_plugin self);
 
 	// RemovePlugin that never waits: drops the plugin's subscriptions (as DetachPlugin does) and returns true only
@@ -70,6 +70,9 @@ public:
 	// starts), and the callbacks still running are left for the RemovePlugin that follows. Safe in a fault handler,
 	// on a firing thread inside any number of callbacks.
 	void DetachPlugin(ol_plugin self);
+
+	// Told, from inside Fire, when the last callback of a detached or removed plugin returns. Call before any event fires.
+	void SetDrainedHook(std::function<void()> hook) { calls_.OnClosedIdle(std::move(hook)); }
 
 	// Called on a thread each time its outermost Fire returns, i.e. when that thread is inside none of this
 	// process's event callbacks. A hook that waits for callbacks (RemovePlugin) is only safe from here. Call before
@@ -99,9 +102,8 @@ private:
 	mutable std::mutex mutex_;
 	std::condition_variable callbacksDone_;
 	std::vector<SubscriberPtr> subscribers_;
-	// Subscriptions DetachPlugin dropped whose callbacks may still be running; RemovePlugin waits them out.
-	std::vector<SubscriberPtr> detached_;
 	std::unordered_map<std::string, uint32_t> namedEvents_;
+	PluginCallGate calls_;
 	std::unordered_set<uint64_t> closed_;
 	uint64_t nextHandle_ = 1;
 	uint32_t nextCustomId_ = OL_EVENT_CUSTOM_FIRST;

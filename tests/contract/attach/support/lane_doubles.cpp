@@ -119,6 +119,7 @@ public:
         events().add("plugins.loadAll");
         return g_cfg.pluginLoadStatus;
     }
+    void attachEnded() noexcept override { events().add("plugins.running"); }
     void unloadAll() noexcept override { events().add("plugins.unloadAll"); }
     size_t loadedCount() const noexcept override { return g_cfg.pluginCount; }
 };

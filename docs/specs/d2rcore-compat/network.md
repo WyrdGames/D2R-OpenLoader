@@ -101,7 +101,7 @@ D2RLoader's own admission error codes:
 
 ### 1.5 Packets sent to one client
 
-- `SendServerError(clientId, error)`: build a server-error packet: opcode `game.const.packet_server_error`, `game.field.server_error_packet.error = error`, length `game.const.server_error_packet_size`. Send it with `game.fn.server_send_raw(game.fn.server_instance(), clientId, bytes)`.
+- `SendServerError(clientId, error)`: build a server-error packet: opcode `game.const.packet_server_error`, `game.field.server_error_packet.error = error`, length `game.const.server_error_packet_size`. Send it with `game.fn.server_send_raw(game.fn.server_instance(), clientId, &span)`, where `span` is a stack `Span { const uint8_t* begin; const uint8_t* end; }` with `begin` at the first packet byte and `end` one past the last (`begin + game.const.server_error_packet_size`). The game routine takes `(server, int32 clientId, const Span* data)`; it never takes a bare packet pointer.
 - `RejectAdmission(client, error)`: log a rejection line (client id, error); `SendServerError(client id, error)`; the caller returns `error`.
 
 ### 1.6 Socket-callback registry
@@ -266,7 +266,7 @@ The original is not called.
 
 ### 3.10 1021 `SendServerDisconnectCommandByClientId`
 
-Log the request. If `clientId == T.current_client` (the thread is inside 1020 for this client): send the exit packet (opcode `game.const.packet_server_game_exit`, length `game.const.server_game_exit_size`) to that client with `game.fn.server_send_raw(game.fn.server_instance(), clientId, bytes)` and return 1; the original is not called. Otherwise forward.
+Log the request. If `clientId == T.current_client` (the thread is inside 1020 for this client): send the exit packet (opcode `game.const.packet_server_game_exit`, length `game.const.server_game_exit_size`) to that client with `game.fn.server_send_raw(game.fn.server_instance(), clientId, &span)` (the `Span` of §1.5) and return 1; the original is not called. Otherwise forward.
 
 ### 3.11 1022 `BeginActiveGameShutdown`
 
@@ -289,7 +289,7 @@ Returns 0 on success or an error code. Log the attempt (client id, or "none" for
 
 1. Null `client`: go to step 5.
 2. `core.plugins.forget_client(client id)`. Null `game`: go to step 5. `sum = core.saves.summary(client)`.
-3. **Duplicate name.** `own` = `sum.name` when present and non-empty; else the name of `game.fn.client_player_unit(client)` (`game.field.unit.name`, up to `game.const.unit_name_max`) when non-empty; else `game.field.client.name`. For every other client of the game, its name is taken the same way without a save summary. Names compare equal when they match ASCII case-insensitively up to their terminators. A match: `RejectAdmission(client, ErrDuplicateName)`.
+3. **Duplicate name.** `own` = `sum.name` when present and non-empty; else the player's name when non-empty. The player's unit is `game.fn.client_player_unit(client, 0)`: the second argument is an int flag, `0` for a plain lookup and `1` to re-check by unit kind and id, and the core always passes `0`. The unit does not hold the name itself: it is an inline character array at `game.field.player_data.name` in the player data that `game.field.unit.data` of the unit points to, read for at most `game.const.unit_name_max` characters. A unit without player data, or an unbound field, gives an empty name; else `game.field.client.name`. For every other client of the game, its name is taken the same way without a save summary. Names compare equal when they match ASCII case-insensitively up to their terminators. A match: `RejectAdmission(client, ErrDuplicateName)`.
 4. **Content tier and level** (only with a save summary):
    - `g = game.field.game.content_tier`. If `sum.content_tier` is set and differs from `g`: a third-tier character rejects `ErrContentTooNew`; a third-tier game rejects `ErrContentRequired`; an expansion game with a classic character rejects `game.const.error_classic_in_expansion`; a classic game with an expansion character rejects `game.const.error_expansion_in_classic`.
    - If `game.field.game.level_base` is not negative, `game.field.game.level_spread` is not `game.const.level_spread_none`, `sum.level` is non-zero and `|level_base − sum.level| > level_spread`: reject `ErrLevelRange`.
@@ -412,7 +412,7 @@ If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_st
 | `game.fn.client_request_leave`, `client_show_end_screen` | functions | client leave and end screen |
 | `game.const.end_screen_duplicate_name`, `_content_too_new`, `_content_required`, `_environment`, `_level_range`, `end_screen_generic`, `error_end_screen_map` | constants | end screens |
 | `game.const.error_classic_in_expansion`, `error_expansion_in_classic` | constants | game admission errors |
-| `game.fn.server_instance`, `server_send_raw`, `server_send_to_client`, `server_broadcast` | functions | server sends |
+| `game.fn.server_instance`, `server_send_raw` (`(server, int32 clientId, const Span* data)`), `server_send_to_client`, `server_broadcast` | functions | server sends |
 | `game.const.packet_server_error`, `server_error_packet_size`, `game.field.server_error_packet.error`, `game.const.packet_server_game_exit`, `server_game_exit_size` | constants, field | server error and exit packets |
 | `game.const.packet_client_chat`, `client_chat_min_size`, `client_chat_header_size`, `client_chat_tail_prefix_bits`, `client_chat_debug_tail_size`; `game.field.client_chat_packet.kind`, `.subkind`; `game.field.client_chat_tail.first`, `.second` | constants, fields | client chat packet |
 | `game.const.packet_server_chat`, `server_chat_sender_max`, `server_chat_text_max`; `game.field.server_chat_packet.kind`, `.language`, `.unit_kind`, `.unit_id`, `.style`, `.color`, `.sender`, `.text` | constants, fields | server chat packet |
@@ -423,8 +423,8 @@ If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_st
 | `game.fn.find_roster_record`, `social_display_name`, `social_message_format`, `localized_string`; `game.field.roster_record.name`, `.alt_name`, `.social_name`; `game.const.roster_alt_name_max`, `roster_social_name_max` | functions, fields, constants | roster records |
 | `game.fn.local_player_slot`, `local_player_unit`, `client_player_unit_by_slot`, `game.const.max_players` | functions, constant | local player |
 | `game.field.game.first_client`, `.content_tier`, `.level_base`, `.level_spread`; `game.const.level_spread_none`, `content_tier_classic`, `content_tier_expansion`, `content_tier_third` | fields, constants | game admission settings |
-| `game.field.client.next`, `.player_unit`, `.unit_kind`, `.unit_id`, `.name`, `.game`; `game.fn.client_id`, `client_player_unit`, `find_client` | fields, functions | clients |
-| `game.field.unit.kind`, `.id`, `.name`; `game.const.unit_name_max`, `unit_kind_player` | fields, constants | units |
+| `game.field.client.next`, `.player_unit`, `.unit_kind`, `.unit_id`, `.name`, `.game`; `game.fn.client_id`, `client_player_unit` (`(client, int32 flag)`), `find_client` | fields, functions | clients |
+| `game.field.unit.kind`, `.id`, `.data`; `game.field.player_data.name`; `game.const.unit_name_max`, `unit_kind_player` | fields, constants | units and player data |
 | `game.const.packet_stat_big`, `_medium`, `_small`, `stat_big_capacity_bits`, `stat_medium_capacity_bits`, `stat_small_capacity_bits`, `wide_stat_bits_vital`, `_regen`, `_coord`, `_delta`, `signed_delta_limit`, `coord_wrap`, `stat_extra_bias`, `stat_fixed_point_scale` | constants | wide stat packets |
 | `game.const.stat_life`, `stat_mana`, `stat_stamina`, `stat_life_regen`, `stat_mana_regen`, `player_mode_dead`, `player_mode_revive` | constants | stats and modes |
 | `game.fn.client_send`, `set_unit_base_stat`, `unit_set_path_target`, `unit_mode`, `unit_set_mode`, `unit_refresh`, `unit_set_extra` | functions | stat packet effects |
