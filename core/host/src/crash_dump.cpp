@@ -20,6 +20,11 @@ namespace {
 static_assert((kHelperProcessAccess & PROCESS_DUP_HANDLE) == 0, "the helper's handle must not allow duplicating handles");
 static_assert(kHelperProcessAccess == (PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_TERMINATE), "kHelperProcessAccess drifted");
 
+// Found once, at core startup. The fault path only reads it: looking a module up from the faulting thread can wait on the
+// loader lock, which the faulting thread or another one may hold for good.
+std::mutex            g_preparedMutex;
+std::filesystem::path g_preparedHelper;
+
 void EndThisProcess() {
 	TerminateProcess(GetCurrentProcess(), kCrashExitCode);
 }
@@ -90,9 +95,24 @@ struct SpawnJob {
 
 }
 
+void PrepareCrashDump(HelperPathLookup lookup) noexcept {
+	try {
+		std::filesystem::path found = lookup != nullptr ? lookup() : DefaultHelperPath();
+		std::lock_guard       lock(g_preparedMutex);
+		g_preparedHelper = std::move(found);
+	} catch (...) {
+	}
+}
+
 void EndProcessWithLocalCrashDump(const CrashDumpOptions& options) noexcept {
 	try {
 		const auto start = std::chrono::steady_clock::now();
+		// No module or path lookup from here until the wait has started: the helper is the one PrepareCrashDump found.
+		std::filesystem::path helperPath = options.helperPath;
+		if (helperPath.empty()) {
+			std::lock_guard lock(g_preparedMutex);
+			helperPath = g_preparedHelper;
+		}
 		const auto job   = std::make_shared<SpawnJob>();
 		DumpTarget request;
 		request.processId         = GetCurrentProcessId();
@@ -101,7 +121,7 @@ void EndProcessWithLocalCrashDump(const CrashDumpOptions& options) noexcept {
 		const HelperSpawner spawn = options.spawn != nullptr ? options.spawn : &SpawnHelper;
 		try {
 			// Even starting a process can block, so that happens off this thread too, inside the same bound.
-			std::thread([job, request, spawn, path = options.helperPath.empty() ? DefaultHelperPath() : options.helperPath] {
+			std::thread([job, request, spawn, path = std::move(helperPath)] {
 				void* helper = nullptr;
 				try {
 					helper = path.empty() ? nullptr : spawn(request, path);

@@ -645,6 +645,49 @@ void EndWhenHelperMissing() {
 }
 
 
+int                   g_lookupCalls = 0;
+unsigned long         g_lookupThread = 0;
+std::filesystem::path g_lookupResult;
+
+std::filesystem::path CountingLookup() {
+	++g_lookupCalls;
+	g_lookupThread = GetCurrentThreadId();
+	return g_lookupResult;
+}
+
+// The helper's location is found when the core starts; the fault path uses it and looks nothing up.
+void EndUsesPreparedHelper() {
+	ResetEnd();
+	g_lookupCalls  = 0;
+	g_lookupResult = L"prepared-helper.exe";
+	PrepareCrashDump(&CountingLookup);
+	CHECK_EQ(g_lookupCalls, 1);
+	CHECK_EQ(g_lookupThread, GetCurrentThreadId());
+
+	g_spawnEvent = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+	CrashDumpOptions options;
+	options.timeout    = std::chrono::seconds(30);
+	options.spawn      = &SpawnRecording;
+	options.endProcess = &CountEnd;
+	EndProcessWithLocalCrashDump(options);
+	CHECK_EQ(g_endCalls, 1);
+	CHECK_EQ(g_spawnCalls, 1);
+	CHECK(g_spawnPath == L"prepared-helper.exe");
+	// Not once from the fault path.
+	CHECK_EQ(g_lookupCalls, 1);
+	g_spawnEvent = nullptr;
+
+	// Nothing prepared: no lookup to fall back on, so no spawn and the process still ends.
+	ResetEnd();
+	g_lookupResult = std::filesystem::path();
+	PrepareCrashDump(&CountingLookup);
+	CHECK_EQ(g_lookupCalls, 2);
+	EndProcessWithLocalCrashDump(options);
+	CHECK_EQ(g_endCalls, 1);
+	CHECK_EQ(g_spawnCalls, 0);
+	CHECK_EQ(g_lookupCalls, 2);
+}
+
 // The helper this test runs as: reports what its inherited process handle allows, to the file the parent named. The
 // parent's own handle to an event and the address of a value in its memory come in the environment.
 int RightsProbeChild(int argc, char** argv) {
@@ -766,6 +809,7 @@ int main(int argc, char** argv) {
 	    {"end_helper_hangs", EndWhenHelperHangs},
 	    {"end_spawn_blocks", EndWhenSpawnBlocks},
 	    {"end_helper_missing", EndWhenHelperMissing},
+	    {"end_prepared_helper", EndUsesPreparedHelper},
 	    {"helper_handle_rights", HelperHandleRights},
 	    {"end_to_end", EndToEnd},
 	};

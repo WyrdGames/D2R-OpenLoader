@@ -133,6 +133,9 @@ Core::Core(CoreOptions options)
 		throw std::logic_error("another openloader::core::Core is already active");
 	}
 	gameImageBase_.store(options_.gameImageBase);
+	// Everything the gameplay-fault path needs from the loader (where the dump helper is) is looked up now, not when
+	// a plugin has just faulted.
+	PrepareCrashDump();
 	try {
 		openApi_ = std::make_unique<api::OlSession>();
 		if (api::OlSession::Active() != openApi_.get()) {

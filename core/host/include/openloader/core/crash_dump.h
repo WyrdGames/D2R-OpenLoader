@@ -95,8 +95,14 @@ int DumpHelperMain(int argc, wchar_t** argv) noexcept;
 using HelperSpawner = void* (*)(const DumpTarget& request, const std::filesystem::path& helperPath);
 using ProcessEnder  = void (*)();
 
+// Finds the helper executable (the one next to the module this code is in) and keeps it for the fault path. Call it
+// once at core startup, never from a fault: the lookup is a module and path query that can wait on the loader lock.
+// The lookup is replaceable for tests.
+using HelperPathLookup = std::filesystem::path (*)();
+void PrepareCrashDump(HelperPathLookup lookup = nullptr) noexcept;
+
 struct CrashDumpOptions {
-	// The helper executable; empty means the one next to the module this code is in.
+	// The helper executable; empty means the one PrepareCrashDump found, and nothing is looked up if it was not called.
 	std::filesystem::path     helperPath;
 	// How long to wait for the helper, spawn included, before ending this process anyway.
 	std::chrono::milliseconds timeout {10000};
@@ -108,7 +114,8 @@ struct CrashDumpOptions {
 };
 
 // Launches the dump helper and waits for it for at most the timeout, then ends this process whatever happened: no
-// dump, a failed helper or a helper that never started all end the process too. Never sends anything.
+// dump, a failed helper or a helper that never started all end the process too. Never sends anything. Before the wait
+// starts it does no loader work (no module or path lookup): everything it needs was prepared at startup.
 void EndProcessWithLocalCrashDump(const CrashDumpOptions& options = {}) noexcept;
 
 }
