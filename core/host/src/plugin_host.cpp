@@ -231,6 +231,10 @@ void HostSession::releaseUse(uintptr_t use) noexcept {
 }
 
 bool HostSession::OnPluginPrepared(const PluginRuntime& runtime) noexcept {
+	// Open API plugins take the core's ol_core_api table; only PluginSDK plugins bind to the compat adapter.
+	if (runtime.kind == PluginKind::OpenApi) {
+		return true;
+	}
 	if (adapter_ == nullptr) {
 		return false;
 	}
@@ -266,7 +270,7 @@ void HostSession::ReleaseOwnerResources(const PluginRuntime& runtime) noexcept {
 
 void HostSession::OnPluginRolledBack(const PluginRuntime& runtime) noexcept {
 	ReleaseOwnerResources(runtime);
-	if (adapter_ != nullptr) {
+	if (adapter_ != nullptr && runtime.kind == PluginKind::Abi) {
 		adapter_->unbindPlugin(&runtime.context);
 	}
 }
@@ -280,7 +284,7 @@ void HostSession::OnPluginUnloading(const PluginRuntime& runtime) noexcept {
 }
 
 void HostSession::OnPluginUnloaded(const PluginRuntime& runtime) noexcept {
-	if (adapter_ != nullptr) {
+	if (adapter_ != nullptr && runtime.kind == PluginKind::Abi) {
 		adapter_->unbindPlugin(&runtime.context);
 	}
 }
