@@ -58,6 +58,9 @@ struct NameIndexFixture {
     }
 };
 struct FakeRowSpan { void* first; int64_t count; };
+// The holder points at the cube rows vector; the pad keeps the pointer off offset 0.
+struct FakeCubeRowsHolder { void* vtable; void* rows; };
+struct FakeSource { void* handle; };
 struct FakeVec {
     void* data; int64_t count; int64_t capacity;
 };
@@ -93,11 +96,11 @@ struct FakeTableBank {
     void* item_type_rels;     int64_t item_type_rels_wc;
     void* gems_rows;          int32_t gems_count;
     void* items_rows;         int32_t items_count;
-    int32_t weapons_begin;    int32_t armor_begin;    int32_t misc_begin;
+    void* weapons_begin;      void* armor_begin;      void* misc_begin;
     void* affixes_rows;       int32_t affixes_count;
-    int32_t prefix_begin;     int32_t suffix_begin;   int32_t automagic_begin;
+    void* prefix_begin;       void* suffix_begin;     void* automagic_begin;
     void* rnames_rows;        int32_t rnames_count;
-    int32_t range0_begin;     int32_t range1_begin;
+    void* range0_begin;       void* range1_begin;
     void* monpet_rows;        int32_t monpet_count;
     FakeVec monpet_code;
 };
@@ -214,7 +217,8 @@ static void mock_create_orig(void* text) {
 
 static void mock_orig_void(bool) { g_orig_called = true; }
 
-static int mock_source_row_count(void*) { return 10; }
+static void* g_row_count_arg = nullptr;
+static int mock_source_row_count(void* h) { g_row_count_arg = h; return 7; }
 
 static void mock_vector_reserve(void* v, int64_t n) {
     auto dd = bfld("game.field.vector.data");
@@ -362,7 +366,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.tc_entry.link",  offsetof(FakeTcEntry, link));
 
     // Misc fields
-    b.set_field("game.field.cube_rows_holder.rows", 0);
+    b.set_field("game.field.cube_rows_holder.rows", offsetof(FakeCubeRowsHolder, rows));
     b.set_field("game.field.row_span.first",  offsetof(FakeRowSpan, first));
     b.set_field("game.field.row_span.count",  offsetof(FakeRowSpan, count));
     b.set_field("game.field.name_index.buckets",      offsetof(FakeNameIndex, buckets));
@@ -378,7 +382,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.launch_params.txt_mode",      offsetof(FakeLaunchParams, txt_mode));
     b.set_field("game.field.launch_params.txt_force",     offsetof(FakeLaunchParams, txt_force));
     b.set_field("game.field.launch_params.controller_ui", offsetof(FakeLaunchParams, controller_ui));
-    b.set_field("game.field.source.data", 0);
+    b.set_field("game.field.source.data", offsetof(FakeSource, handle));
     b.set_field("game.field.string_set.bucket_count", offsetof(FakeStringSet, bucket_count));
     b.set_field("game.field.string_set.buckets",      offsetof(FakeStringSet, buckets));
     b.set_field("game.field.string_set_node.next", offsetof(FakeStringNode, next));
@@ -858,7 +862,7 @@ static void test_v30_v31() {
     FakeRareNameRow rr[3] = {};
     FakeTableBank tb{};
     tb.rnames_rows = rr; tb.rnames_count = 3;
-    tb.range0_begin = 0; tb.range1_begin = 3;
+    tb.range0_begin = &rr[0]; tb.range1_begin = &rr[3];
     g_tbl = &tb;
 
     static int rna_call = 0;
@@ -904,7 +908,7 @@ static void test_v32_v34() {
     for (auto& a : affixes) { a.spawnable = true; a.version = 0; a.level = 1; }
     FakeTableBank tb{};
     tb.affixes_rows = affixes; tb.affixes_count = 5;
-    tb.prefix_begin = 1; tb.suffix_begin = 4; tb.automagic_begin = 5;
+    tb.prefix_begin = &affixes[1]; tb.suffix_begin = &affixes[4]; tb.automagic_begin = &affixes[5];
     g_tbl = &tb;
 
     FakeItemData idata{};
@@ -961,7 +965,7 @@ static void test_v35_v39() {
     }
     FakeTableBank tb{};
     tb.affixes_rows = affixes; tb.affixes_count = 10;
-    tb.prefix_begin = 1; tb.suffix_begin = 6; tb.automagic_begin = 8;
+    tb.prefix_begin = &affixes[1]; tb.suffix_begin = &affixes[6]; tb.automagic_begin = &affixes[8];
     g_tbl = &tb;
 
     static FakeItemRecord s_rec{};
@@ -1053,7 +1057,7 @@ static void test_v40_v42() {
     for (auto& i : items) { i.spawnable = true; i.version = 0; i.level = 1; }
     FakeTableBank tb{};
     tb.items_rows = items; tb.items_count = 10;
-    tb.weapons_begin = 0; tb.armor_begin = 3; tb.misc_begin = 6;
+    tb.weapons_begin = &items[0]; tb.armor_begin = &items[3]; tb.misc_begin = &items[6];
     g_tbl = &tb;
     g_can_drop_result = true;
 
@@ -1696,7 +1700,7 @@ static void test_v72_v73() {
     for (auto& i : items) { i.spawnable = true; i.version = 0; i.level = 1; }
     FakeTableBank tb{};
     tb.items_rows = items; tb.items_count = 10;
-    tb.weapons_begin = 2; tb.armor_begin = 4; tb.misc_begin = 7;
+    tb.weapons_begin = &items[2]; tb.armor_begin = &items[4]; tb.misc_begin = &items[7];
     g_tbl = &tb;
     g_can_drop_result = true;
 
@@ -1709,7 +1713,7 @@ static void test_v72_v73() {
     }
 
     // V73: weapons_begin == armor_begin -> -1
-    tb.weapons_begin = 4; // same as armor_begin
+    tb.weapons_begin = &items[4]; // same as armor_begin
     sp = {1, 0};
     { INTERCEPT_BEGIN()
         int32_t r = fn(&gm, &sp, 0, 0, 0);
@@ -1723,16 +1727,145 @@ static void test_v74() {
     uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, 120));
     buf[0] = 0xFF;
     FakeVec vec{buf, 1, 1};
+    int vtable_tag = 0;
+    FakeCubeRowsHolder h{&vtable_tag, &vec};
     size_t n = 3;
     { INTERCEPT_BEGIN()
-        void* r = fn(&vec, &n);
+        void* r = fn(&h, &n);
         CR_CHECK(r != nullptr);
+        CR_CHECK(r == vec.data);
         CR_CHECK_EQ(vec.count, (int64_t)3);
+        CR_CHECK(h.vtable == &vtable_tag);
+        CR_CHECK(h.rows == &vec);
         auto* d = static_cast<uint8_t*>(r);
         CR_CHECK_EQ(d[0], 0xFF);
+        for (int i = 120; i < 360; ++i) CR_CHECK_EQ(d[i], 0);
       INTERCEPT_EXPECT_OK()
     }
     std::free(vec.data);
+}
+
+// V96: item range bounds are row pointers at a stride wider than the record.
+static void test_v96_item_bounds_are_row_pointers() {
+    constexpr int kStep = 2;
+    ol_cr_bindings_set_const(const_cast<ol_cr_bindings_t*>(g_bind), "game.const.item_record_stride",
+        static_cast<intptr_t>(kStep * sizeof(FakeItemRecord)));
+    FakeItemRecord items[10 * kStep] = {};
+    for (auto& i : items) { i.spawnable = true; i.version = 0; i.level = 1; }
+    FakeTableBank tb{};
+    tb.items_rows = items; tb.items_count = 10;
+    tb.weapons_begin = &items[0]; tb.armor_begin = &items[3 * kStep]; tb.misc_begin = &items[6 * kStep];
+    g_tbl = &tb;
+    g_can_drop_result = true;
+    FakeGame gm{0, {0, 0}, 0};
+
+    auto afn = get_exp<int32_t(void*, void*, int32_t, int32_t, int32_t)>(1170);
+    FakeSeedPair sp{5, 0};
+    { INTERCEPT_BEGIN()
+        int32_t r = afn(&gm, &sp, 0, 0, 0);
+        CR_CHECK_EQ(r, 3 + 1);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    auto mfn = get_exp<int32_t(void*, void*, int32_t, int32_t, int32_t, int32_t)>(1172);
+    sp = {1, 0};
+    { INTERCEPT_BEGIN()
+        int32_t r = mfn(&gm, &sp, 0, 0, 0, 1);
+        CR_CHECK(r >= 6 && r < 10);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.misc_begin = reinterpret_cast<char*>(&items[6 * kStep]) + 1;
+    sp = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(mfn(&gm, &sp, 0, 0, 0, 1), -1);
+        CR_CHECK_EQ(afn(&gm, &sp, 0, 0, 0), -1);
+      INTERCEPT_EXPECT_OK()
+    }
+    ol_cr_bindings_set_const(const_cast<ol_cr_bindings_t*>(g_bind), "game.const.item_record_stride",
+        static_cast<intptr_t>(sizeof(FakeItemRecord)));
+}
+
+// V97: an invalid affix bound (null, or past the end pointer) makes the range empty.
+static void test_v97_affix_bounds_invalid() {
+    FakeAffixRow affixes[8] = {};
+    for (auto& a : affixes) { a.spawnable = true; a.level = 1; a.frequency = 1; a.rare_allowed = true; }
+    FakeTableBank tb{};
+    tb.affixes_rows = affixes; tb.affixes_count = 6;
+    tb.prefix_begin = &affixes[1]; tb.suffix_begin = &affixes[4]; tb.automagic_begin = &affixes[5];
+    g_tbl = &tb;
+    FakeItemData idata{}; idata.level = 50;
+    FakeUnit unit{}; unit.data = &idata;
+    auto cfn = get_exp<uint32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(1233);
+    auto efn = get_exp<int32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(1232);
+
+    idata.seed = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK(cfn(&unit, 0, 1, 0, 0, 0) != 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.prefix_begin = nullptr;
+    idata.seed = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(cfn(&unit, 0, 1, 0, 0, 0), (uint32_t)0);
+        CR_CHECK_EQ(efn(&unit, 0, 1, 0, 0, 0, 0), 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.prefix_begin = &affixes[1];
+    tb.suffix_begin = &affixes[7];
+    idata.seed = {1, 0};
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(cfn(&unit, 0, 1, 0, 0, 0), (uint32_t)0);
+        CR_CHECK_EQ(efn(&unit, 0, 1, 0, 0, 0, 0), 0);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
+// V98: the end pointer is a valid bound; the range after it is empty.
+static void test_v98_rare_name_end_pointer() {
+    auto fn = get_exp<uint32_t(void*, int32_t)>(1234);
+    FakeRareNameRow store[4] = {};
+    FakeRareNameRow* rr = &store[1];
+    FakeTableBank tb{};
+    tb.rnames_rows = rr; tb.rnames_count = 3;
+    tb.range0_begin = &rr[0]; tb.range1_begin = &rr[3];
+    g_tbl = &tb;
+    FakeItemData idata{}; idata.seed = {1, 0};
+    FakeUnit unit{}; unit.data = &idata;
+    { INTERCEPT_BEGIN()
+        uint32_t r = fn(&unit, 0);
+        CR_CHECK(r >= 1 && r <= 3);
+        CR_CHECK_EQ(fn(&unit, 1), (uint32_t)0);
+      INTERCEPT_EXPECT_OK()
+    }
+    tb.range0_begin = &store[0];
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(fn(&unit, 0), (uint32_t)0);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
+// V99: source_row_count takes the handle stored in the source, not the source.
+static void test_v99_source_row_count_takes_handle() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    static int s_rows = -1;
+    s_rows = -1;
+    g_tcs.ResolveTablePaths = [](uint8_t, const char*) -> TcsTablePaths { return {"test.txt", ""}; };
+    g_tcs.CaptureCompiledTable = [](uint8_t, const char*, void*, size_t, int rows) -> TcsCaptureStatus {
+        s_rows = rows;
+        return {true, "", "", true, true, true, ""};
+    };
+    ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
+        "game.fn.CompileExcelFile.original", reinterpret_cast<void(*)(void)>(&v66_orig));
+    int handle_tag = 0;
+    FakeSource src{&handle_tag};
+    g_row_count_arg = nullptr;
+    { INTERCEPT_BEGIN()
+        fn(0, &src, "armor", nullptr, 0, nullptr, false);
+        CR_CHECK(g_row_count_arg == &handle_tag);
+        CR_CHECK_EQ(s_rows, 7);
+      INTERCEPT_EXPECT_OK()
+    }
+    g_tcs = {};
 }
 
 static void test_v75_v76() {
@@ -2388,6 +2521,10 @@ int main() {
     test_v93_fatal_path();
     test_v72_v73();
     test_v74();
+    test_v96_item_bounds_are_row_pointers();
+    test_v97_affix_bounds_invalid();
+    test_v98_rare_name_end_pointer();
+    test_v99_source_row_count_takes_handle();
     test_v75_v76();
     test_v77_v78();
     test_v79_v80();
