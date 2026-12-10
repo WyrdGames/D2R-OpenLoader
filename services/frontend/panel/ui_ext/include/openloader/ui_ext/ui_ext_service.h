@@ -304,6 +304,7 @@ private:
         bool hasTitle = false;
         std::vector<SettingStore> settings;
         uint32_t pendingChanged = 0;
+        bool inHost = false; // addSettingsPage ran or is running
     };
     // Shared with every task posted to the UI thread. A running task holds the mutex, so the destructor
     // waits it out; one still queued then finds no service.
@@ -329,6 +330,8 @@ private:
                           uint64_t removing, uint32_t& failed, bool addingAlone = false);
     void RaiseLayoutEvent(const Snapshot& s, const std::string& layout, uint32_t patchCount, uint32_t failed);
     void RefreshEventMask();
+    // UI thread: adds a registered page to the host unless it has it already; a refused page is dropped.
+    ol_result ShowPage(uint64_t pageId) noexcept;
     // Queues a task for the UI thread; dropped once the service is gone.
     void PostToUi(std::function<void(UiExtService&)> task);
     void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;

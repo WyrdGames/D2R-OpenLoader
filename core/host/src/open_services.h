@@ -25,6 +25,8 @@ public:
 	OpenServices(const OpenServices&)            = delete;
 	OpenServices& operator=(const OpenServices&) = delete;
 
+	// The session phase (OL_PHASE_*) the services' thread rules follow.
+	void SetPhase(uint32_t phase) noexcept;
 	// Serves the UI tables over the host's backend; their calls must come from ui.id. Until
 	// then OL_SERVICE_UI answers UNSUPPORTED. A null backend withdraws the table again.
 	void BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui);

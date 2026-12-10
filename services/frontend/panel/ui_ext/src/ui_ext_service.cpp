@@ -1364,6 +1364,41 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
             }
         }
 
+        page.handle = NextHandle();
+        const uint64_t handle = page.handle;
+        const bool onUi = OnUiThread();
+        {
+            // Visible before the host sees it: a host that asks for a value
+            // while building the page finds the record.
+            std::lock_guard lock(mutex_);
+            pages_.push_back(std::move(page));
+        }
+        // registerSettingsPage is ANY; the host builds the page on the UI thread only.
+        if (!onUi) {
+            PostToUi([handle](UiExtService& service) { (void)service.ShowPage(handle); });
+        } else if (const ol_result rc = ShowPage(handle); rc != OL_OK) {
+            return rc;
+        }
+        outPage->value = handle;
+        return OL_OK;
+    });
+}
+
+ol_result UiExtService::ShowPage(uint64_t pageId) noexcept {
+    const ol_result result = guarded([&]() -> ol_result {
+        const Snapshot s = Take();
+        PageRecord page;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = std::find_if(pages_.begin(), pages_.end(), [&](const PageRecord& p) { return p.handle == pageId; });
+            if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
+            if (it->inHost) return OL_OK;
+            if (!s.bound || s.be.addSettingsPage == nullptr) return OL_ERR_UNAVAILABLE;
+            page = *it;
+            // Marked before the call: an unload on another thread meanwhile queues the removal behind it.
+            it->inHost = true;
+        }
+
         // The host's copy: pointers into this record, valid for the call.
         std::vector<ol_uix_setting_desc> descs(page.settings.size());
         std::vector<std::vector<const char*>> choicePtrs(page.settings.size());
@@ -1392,38 +1427,30 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
         pd.title = page.hasTitle ? page.title.c_str() : nullptr;
         pd.settingCount = static_cast<uint32_t>(descs.size());
         pd.settings = descs.data();
-
-        page.handle = NextHandle();
-        {
-            // Visible before the host sees it: a host that asks for a value
-            // while building the page finds the record.
-            std::lock_guard lock(mutex_);
-            pages_.push_back(page);
-        }
-        const int32_t rc = s.be.addSettingsPage(page.handle, &pd, s.userData);
-        if (rc != OL_OK) {
-            std::lock_guard lock(mutex_);
-            std::erase_if(pages_, [&](const PageRecord& p) { return p.handle == page.handle; });
-            return rc;
-        }
-        outPage->value = page.handle;
-        return OL_OK;
+        return s.be.addSettingsPage(pageId, &pd, s.userData);
     });
+    if (result != OL_OK) {
+        std::lock_guard lock(mutex_);
+        std::erase_if(pages_, [&](const PageRecord& p) { return p.handle == pageId; });
+    }
+    return result;
 }
 
 ol_result UiExtService::RemoveSettingsPage(ol_plugin self, ol_settings_page page) noexcept {
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
+        bool inHost = false;
         {
             std::lock_guard lock(mutex_);
             auto it = std::find_if(pages_.begin(), pages_.end(),
                                    [&](const PageRecord& p) { return p.handle == page.value; });
             if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
             if (it->owner != self.value) return OL_ERR_DENIED;
+            inHost = it->inHost;
             pages_.erase(it);
         }
-        if (s.bound && s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(page.value, s.userData);
+        if (inHost && s.bound && s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(page.value, s.userData);
         return OL_OK;
     });
 }
@@ -1439,6 +1466,8 @@ ol_result UiExtService::OpenSettingsPage(ol_plugin self, ol_settings_page page) 
     }
     if (!s.bound) return OL_ERR_UNAVAILABLE;
     if (s.be.openSettingsPage == nullptr) return OL_ERR_UNSUPPORTED;
+    // A page registered off this thread may not have reached the host yet.
+    if (const ol_result rc = ShowPage(page.value); rc != OL_OK) return rc;
     return s.be.openSettingsPage(page.value, s.userData);
 }
 
@@ -1589,7 +1618,7 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             std::erase_if(listeners_, [&](const ListenerRecord& l) { return l.owner == plugin.value; });
             std::erase_if(hovers_, [&](const HoverRecord& h) { return h.owner == plugin.value; });
             for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
-                if (it->owner == plugin.value) pageIds.push_back(it->handle);
+                if (it->owner == plugin.value && it->inHost) pageIds.push_back(it->handle);
             }
             std::erase_if(pages_, [&](const PageRecord& p) { return p.owner == plugin.value; });
             for (auto it = patches_.rbegin(); it != patches_.rend(); ++it) {

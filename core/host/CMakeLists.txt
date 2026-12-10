@@ -137,6 +137,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_directory
     open_api_event_fault
     open_api_unload_race
+    open_api_attach_phase
     open_api_lease_order
     open_api_lease_cycle
     open_api_retained_state

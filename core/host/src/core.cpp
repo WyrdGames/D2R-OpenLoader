@@ -180,6 +180,7 @@ Core::Core(CoreOptions options)
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
 		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase());
+		openApi_->onPhaseChanged = [this](uint32_t phase) { openServices_->SetPhase(phase); };
 		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) {
 			return openServices_->Query(id, minVersion, table);
 		};

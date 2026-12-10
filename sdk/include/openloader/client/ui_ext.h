@@ -508,7 +508,9 @@ typedef struct ol_ui_ext_api {
     /* ANY. One page per call; a plugin may have several. Values are read and
      * written through the plugin's own config table (api.h configGet*);
      * apply and reset raise OL_EVENT_SETTINGS_APPLIED. A key whose type in
-     * the table differs from the setting kind is OL_ERR_TYPE_MISMATCH. */
+     * the table differs from the setting kind is OL_ERR_TYPE_MISMATCH.
+     * Off the UI thread the page reaches the menu on that thread's next
+     * frame; if the menu refuses it then, the handle goes stale. */
     ol_result (OL_CALL *registerSettingsPage)(ol_plugin self, const ol_uix_settings_page_desc* desc,
                                               ol_settings_page* outPage) OL_NOEXCEPT_TYPE;
     ol_result (OL_CALL *removeSettingsPage)(ol_plugin self, ol_settings_page page) OL_NOEXCEPT_TYPE;

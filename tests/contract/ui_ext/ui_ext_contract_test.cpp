@@ -1788,6 +1788,82 @@ void test_fakegame_site_backend() {
     r.svc.Unbind();
 }
 
+// The settings pages the fake menu saw, and from which thread.
+std::vector<std::string> g_menu;
+std::thread::id g_menuThread;
+std::atomic<int> g_menuOffThread {0};
+std::atomic<int32_t> g_menuAddResult {OL_OK};
+
+void menuCall(const char* what, uint64_t page) {
+    if (std::this_thread::get_id() != g_menuThread) ++g_menuOffThread;
+    g_menu.push_back(std::string(what) + ":" + std::to_string(page));
+}
+
+// registerSettingsPage is ANY: off the UI thread the host builds the page only when that thread gets to it.
+void test_ui09_settings_off_ui_thread() {
+    ol_ui_ext_backend backend = fullBackend();
+    backend.addSettingsPage = [](uint64_t page, const ol_uix_settings_page_desc*, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("add", page);
+        return g_menuAddResult;
+    };
+    backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("remove", page);
+        return OL_OK;
+    };
+    backend.openSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("open", page);
+        return OL_OK;
+    };
+    std::vector<std::function<void()>> tasks;
+    const auto runUi = [&] {
+        std::vector<std::function<void()>> queued;
+        queued.swap(tasks);
+        for (auto& task : queued) task();
+    };
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    g_menuThread = std::this_thread::get_id();
+    service.SetUiThread(g_menuThread, [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    const auto registerOffThread = [&](ol_plugin self) {
+        ol_settings_page page {};
+        std::thread([&] { CHECK(service.RegisterSettingsPage(self, &sd, &page) == OL_OK); }).join();
+        return page;
+    };
+    const auto entry = [](const char* what, ol_settings_page page) { return std::string(what) + ":" + std::to_string(page.value); };
+
+    const ol_settings_page first = registerOffThread(kPluginA);
+    CHECK(first.value != 0);
+    CHECK(g_menu.empty());
+    runUi();
+    CHECK(g_menu == std::vector<std::string> {entry("add", first)});
+
+    // Opened before its turn: added first, and not a second time.
+    const ol_settings_page second = registerOffThread(kPluginA);
+    g_menu.clear();
+    CHECK(service.OpenSettingsPage(kPluginA, second) == OL_OK);
+    runUi();
+    CHECK((g_menu == std::vector<std::string> {entry("add", second), entry("open", second)}));
+
+    // Removed or unloaded before its turn: the host never hears of the page.
+    const ol_settings_page removed = registerOffThread(kPluginB);
+    g_menu.clear();
+    CHECK(service.RemoveSettingsPage(kPluginB, removed) == OL_OK);
+    (void)registerOffThread(kPluginB);
+    service.OnPluginUnload(kPluginB);
+    runUi();
+    CHECK(g_menu.empty());
+
+    // A host refusal at that point drops the page.
+    g_menuAddResult = OL_ERR_LIMIT;
+    const ol_settings_page refused = registerOffThread(kPluginA);
+    runUi();
+    CHECK(service.OpenSettingsPage(kPluginA, refused) == OL_ERR_STALE_HANDLE);
+    CHECK(service.SettingsPageCount() == 2);
+    CHECK(g_menuOffThread == 0);
+}
+
 // A backend call a posted cleanup stops in, until the test lets it go.
 std::atomic<bool> g_inRemovePage {false};
 std::atomic<bool> g_releaseRemovePage {false};
@@ -1867,6 +1943,7 @@ const Case kCases[] = {
     {"ui08_overlays", test_ui08_overlays},
     {"ui09_settings_register", test_ui09_settings_register},
     {"ui09_settings_apply_reset", test_ui09_settings_apply_reset},
+    {"ui09_settings_off_ui_thread", test_ui09_settings_off_ui_thread},
     {"wrong_thread", test_wrong_thread},
     {"unload_cleanup", test_unload_cleanup},
     {"unload_drains_listeners", test_unload_drains_listeners},

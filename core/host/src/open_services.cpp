@@ -209,6 +209,10 @@ OpenServices::~OpenServices() {
 	uiExt_.Uninstall();
 }
 
+void OpenServices::SetPhase(uint32_t phase) noexcept {
+	uiExt_.SetPhase(phase);
+}
+
 void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
 	// Withdrawing the table keeps the thread: UI-ext and queued cleanup still need it.
 	if (backend != nullptr) {

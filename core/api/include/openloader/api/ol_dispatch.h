@@ -5,6 +5,7 @@
 #include <openloader/api/event_dispatch.h>
 #include <openloader/api/service_lease.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -48,7 +49,10 @@ public:
 	EventDispatch& Events() noexcept { return events_; }
 	ServiceLeaseRegistry& Leases() noexcept { return leases_; }
 
-	void SetPhase(uint32_t phase) noexcept { phase_ = phase; }
+	void SetPhase(uint32_t phase) noexcept {
+		phase_ = phase;
+		if (onPhaseChanged) onPhaseChanged(phase);
+	}
 	[[nodiscard]] uint32_t Phase() const noexcept { return phase_; }
 	void SetCapabilities(uint64_t caps) noexcept { caps_ = caps; }
 	void AddCapability(uint64_t cap) noexcept { caps_ |= cap; }
@@ -109,6 +113,8 @@ public:
 	ConfigSetStringFn onConfigSetString;
 	VfsReadFn onVfsRead;
 	QueryServiceFn onQueryService;
+	// Told of every SetPhase, for services that follow the session phase.
+	std::function<void(uint32_t)> onPhaseChanged;
 
 	static OlSession* Active() noexcept;
 
@@ -119,7 +125,7 @@ private:
 	DetailStore details_;
 	EventDispatch events_;
 	ServiceLeaseRegistry leases_;
-	uint32_t phase_ = OL_PHASE_ATTACH;
+	std::atomic<uint32_t> phase_ {OL_PHASE_ATTACH};
 	uint64_t caps_ = 0;
 	ol_image_identity image_ {};
 

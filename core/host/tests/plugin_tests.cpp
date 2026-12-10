@@ -5,6 +5,8 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/host/backend/ui_ext.h>
+#include <openloader/client/ui_ext.h>
 #include <openloader/host/backend/ui.h>
 #include <openloader/net.h>
 
@@ -1009,6 +1011,37 @@ void OpenApiUiUnsupported() {
 	host.core->UnloadLoadedPlugins();
 }
 
+// While the session attaches, a layout patch may come from any thread. Once it ends, the UI thread only.
+void OpenApiAttachPhase() {
+	UiQueue ui;
+	Host host;
+	ol_ui_ext_backend backend {};
+	backend.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table) == OL_OK);
+	const auto* uiExt = static_cast<const ol_ui_ext_api*>(table);
+	const auto patchOffThread = [&] {
+		ol_uix_patch_op op {};
+		op.structSize = sizeof(op);
+		op.kind       = OL_PATCH_OP_HIDE;
+		op.path       = "Root/Gold";
+		ol_uix_layout_patch_desc desc {};
+		desc.structSize = sizeof(desc);
+		desc.layout     = "Inventory";
+		desc.opCount    = 1;
+		desc.ops        = &op;
+		ol_layout_patch patch {};
+		ol_result result = OL_OK;
+		std::thread([&] { result = uiExt->registerLayoutPatch(ol_plugin {1}, &desc, &patch); }).join();
+		return result;
+	};
+	// This backend has no layout slot: UNSUPPORTED means the thread was accepted.
+	CHECK(patchOffThread() == OL_ERR_UNSUPPORTED);
+	host.core->OpenApi().SetPhase(OL_PHASE_RUNNING);
+	CHECK(patchOffThread() == OL_ERR_WRONG_THREAD);
+}
+
 // A callback in flight when an unload starts finishes before the plugin's unload export runs, and the panel it
 // creates is swept with the rest, so the plugin loads again in the same session without a name conflict.
 void OpenApiUnloadRace() {
@@ -1232,6 +1265,7 @@ int main(int argc, char** argv) {
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
 		{"open_api_unload_race", OpenApiUnloadRace},
+		{"open_api_attach_phase", OpenApiAttachPhase},
 		{"open_api_lease_order", OpenApiLeaseOrder},
 		{"open_api_lease_cycle", OpenApiLeaseCycle},
 		{"open_api_retained_state", OpenApiRetainedState},
