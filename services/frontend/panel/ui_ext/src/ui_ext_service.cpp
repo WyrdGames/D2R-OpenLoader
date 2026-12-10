@@ -403,6 +403,7 @@ void UiExtService::Unbind() noexcept {
         ++posted_->generation;
     }
     WithdrawHooks();
+    DiscardHostUi();
     std::lock_guard lock(mutex_);
     backend_ = ol_ui_ext_backend {};
     userData_ = nullptr;
@@ -423,6 +424,49 @@ void UiExtService::WithdrawHooks() noexcept {
     if (context == 0) return;
     if (be.bindCore != nullptr) (void)be.bindCore(nullptr, nullptr, userData);
     closeHookContext(context);
+}
+
+void UiExtService::DiscardHostUi() noexcept {
+    const bool onUi = OnUiThread();
+    ol_ui_ext_backend be {};
+    void* userData = nullptr;
+    std::vector<uint64_t> pageIds;
+    std::vector<std::string> layouts;
+    bool reporting = false;
+    try {
+        std::lock_guard lock(mutex_);
+        if (!bound_) return;
+        be = backend_;
+        userData = userData_;
+        // What a cancelled task would have removed, then everything still shown.
+        pageIds.swap(pendingPageRemovals_);
+        layouts.swap(pendingLayouts_);
+        for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
+            if (it->inHost) pageIds.push_back(it->handle);
+            it->inHost = false;
+        }
+        for (const auto& p : patches_) layouts.push_back(p.layout);
+        std::sort(layouts.begin(), layouts.end());
+        layouts.erase(std::unique(layouts.begin(), layouts.end()), layouts.end());
+        reporting = sentMask_ != 0 || sentHover_ != 0;
+        sentMask_ = 0;
+        sentHover_ = 0;
+    } catch (...) {
+    }
+    // These slots are UI-thread calls; from elsewhere the host does it all in discardSessionUi.
+    if (onUi) {
+        if (be.removeSettingsPage != nullptr) {
+            for (const uint64_t id : pageIds) (void)be.removeSettingsPage(id, userData);
+        }
+        if (be.setLayoutOps != nullptr) {
+            for (const auto& layout : layouts) {
+                uint32_t failed = 0;
+                (void)be.setLayoutOps(layout.c_str(), nullptr, 0, &failed, userData);
+            }
+        }
+        if (reporting && be.setWidgetEventMask != nullptr) (void)be.setWidgetEventMask(0, 0, userData);
+    }
+    if (be.discardSessionUi != nullptr) (void)be.discardSessionUi(userData);
 }
 
 bool UiExtService::Bound() const noexcept {
@@ -1720,6 +1764,9 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
                 it = it->second == plugin.value ? childNames_.erase(it) : std::next(it);
             }
             childCounts_.erase(plugin.value);
+            // Kept until done, for the teardown that cancels the task below.
+            pendingPageRemovals_.insert(pendingPageRemovals_.end(), pageIds.begin(), pageIds.end());
+            pendingLayouts_.insert(pendingLayouts_.end(), layouts.begin(), layouts.end());
         }
         if (OnUiThread()) {
             CleanUpHost(pageIds, layouts);
@@ -1733,12 +1780,23 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
 void UiExtService::CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept {
     try {
         const Snapshot s = Take();
+        // Takes one pending entry; false when it is already done.
+        auto claim = [&](auto& pending, const auto& what) {
+            std::lock_guard lock(mutex_);
+            const auto it = std::find(pending.begin(), pending.end(), what);
+            if (it == pending.end()) return false;
+            pending.erase(it);
+            return true;
+        };
         if (s.bound) {
             for (const uint64_t id : pageIds) {
-                if (s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(id, s.userData);
+                if (claim(pendingPageRemovals_, id) && s.be.removeSettingsPage != nullptr) {
+                    s.be.removeSettingsPage(id, s.userData);
+                }
             }
             if (s.be.setLayoutOps != nullptr) {
                 for (const auto& layout : layouts) {
+                    if (!claim(pendingLayouts_, layout)) continue;
                     uint32_t failed = 0;
                     uint32_t count = 0;
                     ApplyLayout(s, layout, nullptr, 0, failed);

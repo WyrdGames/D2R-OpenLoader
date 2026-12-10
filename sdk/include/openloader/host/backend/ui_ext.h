@@ -36,9 +36,9 @@
  *
  * When absent (or a slot is NULL) the matching plugin call answers
  * OL_ERR_UNSUPPORTED. Threading: UI thread, except bindCore and getLimits
- * (the binding thread), getDrawApi (ANY) and hook withdrawal (the tearing
- * down thread). The table and userData stay valid until that has returned.
- * Not a plugin-facing header.
+ * (the binding thread), getDrawApi (ANY), and the two teardown calls, hook
+ * withdrawal and discardSessionUi (the tearing down thread). The table and
+ * userData stay valid until those have returned. Not a plugin-facing header.
  */
 
 #ifndef OPENLOADER_SDK_HOST_BACKEND_UI_EXT_H
@@ -144,6 +144,14 @@ typedef struct ol_ui_ext_backend {
                                        void* userData) OL_NOEXCEPT_TYPE;
     int32_t (OL_CALL *removeSettingsPage)(uint64_t pageId, void* userData) OL_NOEXCEPT_TYPE;
     int32_t (OL_CALL *openSettingsPage)(uint64_t pageId, void* userData) OL_NOEXCEPT_TYPE;
+
+    /* Unbind or session end, after the hooks are withdrawn: remove every
+     * settings page and child layout this table built, rebuild patched
+     * layouts as stock and stop reporting widget events. It may be called off
+     * the UI thread: the host then runs the removal on the UI thread and
+     * returns only once it is done. The core queues nothing of its own for it.
+     * A host that builds any of these fills this slot. */
+    int32_t (OL_CALL *discardSessionUi)(void* userData) OL_NOEXCEPT_TYPE;
 } ol_ui_ext_backend;
 
 #define OL_UI_EXT_CORE_HOOKS_V1_SIZE \
@@ -156,6 +164,7 @@ typedef struct ol_ui_ext_backend {
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 OL_STATIC_ASSERT(OL_UI_EXT_CORE_HOOKS_V1_SIZE == 40u, "ol_ui_ext_core_hooks v1.1 layout changed");
 OL_STATIC_ASSERT(OL_UI_EXT_BACKEND_V1_SIZE == 184u, "ol_ui_ext_backend v1.1 layout changed");
+OL_STATIC_ASSERT(sizeof(ol_ui_ext_backend) == 192u, "ol_ui_ext_backend v1.1 layout changed");
 OL_STATIC_ASSERT(sizeof(ol_ui_ext_be_widget_event) == 56u, "ol_ui_ext_be_widget_event v1.1 layout changed");
 #endif
 

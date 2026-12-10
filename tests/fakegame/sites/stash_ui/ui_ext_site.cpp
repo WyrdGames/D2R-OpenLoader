@@ -223,6 +223,14 @@ int32_t OL_CALL uxSetWidgetEventMask(uint32_t eventMask, int32_t hoverHooks, voi
     return OL_OK;
 }
 
+int32_t OL_CALL uxDiscardSessionUi(void* /*userData*/) noexcept {
+    // Single-threaded: every caller is the UI thread.
+    g_eventMask = 0;
+    g_hoverHooks = 0;
+    uint32_t failed = 0;
+    return uix_build_layout("Inventory", nullptr, 0, &failed);
+}
+
 } // namespace
 
 // The test harness reads what the core asked for.
@@ -252,7 +260,7 @@ extern "C" void ol_fakegame_ui_ext_click(int32_t x, int32_t y) noexcept {
 }
 
 extern "C" const ol_ui_ext_backend ol_fakegame_ui_ext_backend = {
-    OL_UI_EXT_BACKEND_V1_SIZE,
+    sizeof(ol_ui_ext_backend),
     0,
     uxBindCore,
     uxGetLimits,
@@ -276,6 +284,7 @@ extern "C" const ol_ui_ext_backend ol_fakegame_ui_ext_backend = {
     nullptr, // addSettingsPage
     nullptr, // removeSettingsPage
     nullptr, // openSettingsPage
+    uxDiscardSessionUi,
 };
 
 #endif

@@ -24,8 +24,8 @@
 //
 // Unload: QuiescePlugin refuses later registrations (OL_ERR_STALE_HANDLE) and drains running plugin callbacks.
 //
-// Teardown (Unbind and destruction): queued UI-thread tasks are cancelled, then the core hooks are withdrawn
-// and the running ones waited out.
+// Teardown (Unbind and destruction): queued UI-thread tasks are cancelled, the core hooks are withdrawn and
+// the running ones waited out, and the host then drops everything it built, before the call returns.
 //
 // Locking: one std::mutex guards the records. No backend function, plugin
 // callback, event sink, object map or config store is called while it is
@@ -338,6 +338,8 @@ private:
     ol_result ShowPage(uint64_t pageId) noexcept;
     // Teardown: takes the core hooks back from the host and waits out the running ones.
     void WithdrawHooks() noexcept;
+    // Teardown: has the host drop what it built for this service.
+    void DiscardHostUi() noexcept;
     // Queues a task for the UI thread; dropped once the service is unbound.
     void PostToUi(std::function<void(UiExtService&)> task);
     void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;
@@ -368,6 +370,9 @@ private:
     std::vector<HoverRecord> hovers_;
     std::map<uint64_t, OverlayExtRecord> overlayExt_;
     std::vector<PageRecord> pages_;
+    // Host removals still owed for records already gone.
+    std::vector<uint64_t> pendingPageRemovals_;
+    std::vector<std::string> pendingLayouts_;
     uintptr_t hookContext_ = 0; // what bindCore got; 0 = no hooks handed over
     uint32_t sentMask_ = 0;
     int32_t sentHover_ = 0;

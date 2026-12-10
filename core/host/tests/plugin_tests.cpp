@@ -1094,6 +1094,7 @@ void OpenApiHooksWithdrawn() {
 
 	host.core.reset();
 	CHECK(g_openMenu.hooks == nullptr);
+	CHECK(!g_openMenu.shown);
 	// A call the menu had already started reaches nothing.
 	CHECK(settingValue(g_openMenu.page, "x", &sink, context) == OL_ERR_UNAVAILABLE);
 }

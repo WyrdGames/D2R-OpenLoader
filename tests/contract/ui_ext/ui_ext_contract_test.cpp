@@ -251,7 +251,7 @@ int32_t OL_CALL hOpenPage(uint64_t id, void*) noexcept { g_host.openedPage = id;
 
 ol_ui_ext_backend fullBackend() {
     ol_ui_ext_backend b {};
-    b.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+    b.structSize = sizeof(b);
     b.bindCore = hBindCore;
     b.getLimits = hGetLimits;
     b.attachChildLayout = hAttachChild;
@@ -1785,7 +1785,12 @@ void test_fakegame_site_backend() {
     ol_uix_settings_page_desc sd = pageDesc(s, 1);
     ol_settings_page page {};
     CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_ERR_UNSUPPORTED);
+    // Unbinding takes the hooks and the event mask back from the site.
+    CHECK(r.t->addWidgetListener(kPluginA, &ld, &wl) == OL_OK);
     r.svc.Unbind();
+    CHECK(ol_fakegame_ui_ext_event_mask() == 0);
+    ol_fakegame_ui_ext_click(30, 255);
+    CHECK(g_siteClicks.size() == 1);
 }
 
 // The settings pages the fake menu saw, and from which thread.
@@ -1869,16 +1874,22 @@ std::atomic<bool> g_inRemovePage {false};
 std::atomic<bool> g_releaseRemovePage {false};
 std::atomic<int> g_pagesRemoved {0};
 
-// Teardown races a cleanup queued for the UI thread: a running one finishes before the service goes, and
-// one that has not started does nothing.
+// Teardown races a cleanup queued for the UI thread: a running one finishes before the service goes, one
+// that has not started does nothing, and the host drops what is left before teardown returns.
 void test_unload_teardown_race() {
     ol_ui_ext_backend backend = fullBackend();
-    backend.removeSettingsPage = [](uint64_t, void*) OL_NOEXCEPT -> int32_t {
+    backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
         g_inRemovePage = true;
         for (int i = 0; i < 2000 && !g_releaseRemovePage; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        ++g_pagesRemoved;
+        g_pagesRemoved += static_cast<int>(g_host.pages.erase(page));
         return OL_OK;
     };
+    backend.discardSessionUi = [](void*) OL_NOEXCEPT -> int32_t {
+        g_pagesRemoved += static_cast<int>(g_host.pages.size());
+        g_host.pages.clear();
+        return OL_OK;
+    };
+    g_host = FakeHost {};
     std::vector<std::function<void()>> tasks;
     auto service = std::make_unique<UiExtService>();
     CHECK(service->Bind(&backend, nullptr) == OL_OK);
@@ -1894,6 +1905,7 @@ void test_unload_teardown_race() {
         service->OnPluginUnload(kPluginB);
     }).join();
     CHECK(tasks.size() == 2);
+    CHECK(g_host.pages.size() == 2);
     if (tasks.size() != 2) return;
 
     std::thread ui(tasks[0]);
@@ -1908,9 +1920,38 @@ void test_unload_teardown_race() {
     g_releaseRemovePage = true;
     ui.join();
     teardown.join();
-    CHECK(g_pagesRemoved == 1);
+    CHECK(g_pagesRemoved == 2);
+    CHECK(g_host.pages.empty());
     tasks[1]();
-    CHECK(g_pagesRemoved == 1);
+    CHECK(g_pagesRemoved == 2);
+}
+
+// Teardown on the UI thread does the cancelled removals itself, and takes the live plugins' UI back too.
+void test_teardown_on_ui_thread() {
+    ol_ui_ext_backend backend = fullBackend();
+    g_host = FakeHost {};
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    CHECK(service->RegisterSettingsPage(kPluginB, &sd, &page) == OL_OK);
+    CHECK(service->RegisterSettingsPage(ol_plugin {33}, &sd, &page) == OL_OK);
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_layout_patch patch {};
+    CHECK(service->RegisterLayoutPatch(kPluginA, &d, &patch) == OL_OK);
+    std::thread([&] {
+        service->OnPluginUnload(kPluginA);
+        service->OnPluginUnload(kPluginB);
+    }).join();
+    CHECK(tasks.size() == 2 && g_host.pages.size() == 3 && g_host.layoutOps["Inventory"].size() == 1);
+    service.reset();
+    CHECK(g_host.pages.empty());
+    CHECK(g_host.layoutOps["Inventory"].empty());
 }
 
 // A host that outlives the service has no hooks left, and a late call reaches nothing.
@@ -2031,6 +2072,7 @@ const Case kCases[] = {
     {"unload_drains_listeners", test_unload_drains_listeners},
     {"unload_closes_registration", test_unload_closes_registration},
     {"unload_teardown_race", test_unload_teardown_race},
+    {"teardown_on_ui_thread", test_teardown_on_ui_thread},
     {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
     {"teardown_drains_hooks", test_teardown_drains_hooks},
     {"fakegame_site_backend", test_fakegame_site_backend},
