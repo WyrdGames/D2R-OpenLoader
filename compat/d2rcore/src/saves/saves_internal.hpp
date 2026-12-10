@@ -1,5 +1,5 @@
 /*
- * saves_internal.hpp -- Internal declarations for the saves group (42 exports).
+ * saves_internal.hpp -- Internal declarations for the saves group (41 exports).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -7,6 +7,7 @@
 #ifndef OPENLOADER_COMPAT_D2RCORE_SAVES_INTERNAL_HPP
 #define OPENLOADER_COMPAT_D2RCORE_SAVES_INTERNAL_HPP
 
+#include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cstddef>
@@ -21,7 +22,6 @@ namespace ol::cr::saves {
 
 inline constexpr uint32_t kSaveSignature = 0xAA55AA55u;
 inline constexpr uint32_t kRetailVersion = 0x69u;
-inline constexpr uint32_t kPrevRetailVersion = 0x68u;
 inline constexpr uint32_t kOldestVersion = 0x47u;
 inline constexpr uint32_t kExtendedVersion = 0x44520005u;
 inline constexpr uint32_t kRetailSizeCap = 0xFFFFu;
@@ -167,17 +167,6 @@ bool read_chronicle(const uint8_t* data, size_t len, const ChronicleLimits& limi
 
 /* ---- Per-thread save state (public spec §2) -------------------------- */
 
-struct SaveCtx {
-    bool wide = false;
-    bool failed = false;
-};
-
-struct ItemReadState {
-    bool wide = false;
-    bool failed = false;
-    uint32_t flags = 0;
-};
-
 struct StatIdCapture {
     std::vector<bool> item = std::vector<bool>(kStatIdCaptureLimit);
     std::vector<bool> player = std::vector<bool>(kStatIdCaptureLimit);
@@ -185,8 +174,6 @@ struct StatIdCapture {
 
 struct ThreadState {
     SaveCtx* write = nullptr;
-    SaveCtx* read = nullptr;
-    ItemReadState item{};
     void* writeItem = nullptr;
     bool batchFailed = false;
     StatIdCapture* capture = nullptr;
@@ -224,23 +211,25 @@ bool write_wide();
 void mark_write_failed();
 bool read_wide();
 void mark_read_failed();
-void mark_item_failed();
 
 /* ---- Settings, read once at registration ----------------------------- */
 
 struct Settings {
-    bool extendedRead = false;
-    bool extendedWrite = false;
+    bool extended = false;                // extended mode selected and the gate open
+    const char* writeBlocker = nullptr;   // first missing write binding: every save is refused
     uint32_t materialsLimit = 99;
 };
 
 Settings& settings();
 
-/* The bindings the wide write path needs, ended by a null name. */
-extern const ol_cr_required_binding_t kWideWriteBindings[];
+// Hard gate: no binding or setting opens it; only tests set it until 1208 and 1210 are verified.
+extern bool g_extendedFormatVerified;
 
-/* Name of the first binding the wide write path lacks, or null. */
-const char* first_missing_wide_write_binding(const ol_cr_bindings_t* b);
+/* The bindings every save write needs, ended by a null name. */
+extern const ol_cr_required_binding_t kWriteBindings[];
+
+/* True when saving is blocked; also fails the current write and the batch. */
+bool write_refused();
 
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
@@ -255,7 +244,6 @@ struct Bindings {
     intptr_t f_item_flags = 0, f_item_page = 0, f_item_file_index = 0, f_item_stash_qty = 0;
     intptr_t f_player_name = 0;
     intptr_t c_unit_player = 0, c_unit_item = 0, c_item_runeword = 0, c_page_custom = 0;
-    intptr_t c_version_bad = 0;
     intptr_t c_stat_level = 0, c_state_adv_stash = 0;
 
     void* (*isc_row)(uint8_t, uint32_t) = nullptr;

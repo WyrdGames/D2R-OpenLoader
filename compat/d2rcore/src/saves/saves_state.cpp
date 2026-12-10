@@ -17,27 +17,30 @@ ThreadState& tls() {
     return s;
 }
 
+bool g_extendedFormatVerified = false;
+
 bool write_wide() {
     SaveCtx* c = tls().write;
-    return c ? c->wide : settings().extendedWrite;
+    return c ? c->wide : true;
 }
 
 void mark_write_failed() {
     if (SaveCtx* c = tls().write) c->failed = true;
 }
 
+bool write_refused() {
+    if (!settings().writeBlocker) return false;
+    mark_write_failed();
+    tls().batchFailed = true;
+    return true;
+}
+
 bool read_wide() {
-    SaveCtx* c = tls().read;
-    return c ? c->wide : false;
+    return tl_read_context && tl_read_context->wide;
 }
 
 void mark_read_failed() {
-    if (SaveCtx* c = tls().read) c->failed = true;
-}
-
-void mark_item_failed() {
-    tls().item.failed = true;
-    mark_read_failed();
+    if (tl_read_context) tl_read_context->failed = true;
 }
 
 Settings& settings() {
@@ -52,8 +55,8 @@ Bindings& g() {
 
 /* ---- Binding resolution ------------------------------------------------ */
 
-/* Everything the wide write path of 1208, 1222, 1224, 1225, 1235, 1236, 1059, 1060, 1227 and 1230 reads. */
-const ol_cr_required_binding_t kWideWriteBindings[] = {
+/* Everything 1208, 1222, 1224, 1225, 1235, 1236, 1059, 1060, 1227 and 1230 read when writing. */
+const ol_cr_required_binding_t kWriteBindings[] = {
     {"game.fn.bit_writer_write", OL_CR_BIND_FN},
     {"game.field.BitStream.error", OL_CR_BIND_FIELD},
     {"game.field.unit.kind", OL_CR_BIND_FIELD},
@@ -76,10 +79,10 @@ const ol_cr_required_binding_t kWideWriteBindings[] = {
     {nullptr, OL_CR_BIND_FN},
 };
 
-const char* first_missing_wide_write_binding(const ol_cr_bindings_t* b) {
-    for (const ol_cr_required_binding_t* r = kWideWriteBindings; r->name; ++r)
-        if (!ol_cr_bindings_is_bound(b, r->name, r->kind)) return r->name;
-    return nullptr;
+static const char* first_missing_write_binding() {
+    for (const ol_cr_required_binding_t* r = kWriteBindings; r->name; ++r)
+        if (!ol_cr_bindings_is_bound(g().raw, r->name, r->kind)) return r->name;
+    return g().copy_base_stats ? nullptr : "export 1272";
 }
 
 template <typename Fn>
@@ -117,7 +120,6 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     r.c_unit_item = cst("game.const.unit_type_item");
     r.c_item_runeword = cst("game.const.item_flag_runeword");
     r.c_page_custom = cst("game.const.item_page_custom");
-    r.c_version_bad = cst("game.const.save_version_bad");
     r.c_stat_level = cst("game.const.stat_level");
     r.c_state_adv_stash = cst("game.const.state_advanced_stash");
 
@@ -197,12 +199,16 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     uint32_t (*materials)() = nullptr;
     fn(extended, b, "core.settings.save_format_extended");
     fn(materials, b, "core.settings.stash_set_materials_limit");
-    s.extendedRead = extended && extended();
-    const char* missing = s.extendedRead ? first_missing_wide_write_binding(b) : nullptr;
-    s.extendedWrite = s.extendedRead && !missing;
-    if (missing)
-        log_line(kError, "extended save format: writing disabled, binding %s not available; "
-                         "saves are written in retail format", missing);
+    bool requested = extended && extended();
+    s.extended = requested && g_extendedFormatVerified;
+    s.writeBlocker = first_missing_write_binding();
+    if (requested && !s.extended)
+        log_line(kError, "Extended save support is disabled until it is verified against the game. "
+                         "Extended saves are refused and left unchanged; retail characters load and "
+                         "save as retail.");
+    if (s.writeBlocker)
+        log_line(kError, "Saving is disabled: %s is not bound. Existing save files will be left "
+                         "unchanged.", s.writeBlocker);
     if (materials) {
         uint32_t m = materials();
         s.materialsLimit = m > 255 ? 255 : m;

@@ -5,6 +5,7 @@
  */
 
 #include "widestats_internal.hpp"
+#include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include <algorithm>
 #include <cstdint>
@@ -241,10 +242,9 @@ static bool read_props(void* item, void* list, void* r, uint32_t version,
 
 /* 1320 */ static void ReadWideItemProperties(void* item, void* list, void* r,
                                               uint32_t version) {
-    if (read_props(item, list, r, version, tl_wideItemFormat != 0)) return;
+    if (read_props(item, list, r, version, ol::cr::tl_item_read.wide)) return;
     if (r) fld<int32_t>(r, g_ws.f_bs_error) = 1;
-    tl_itemReadFailed = 1;
-    if (tl_itemReadContext) *tl_itemReadContext = 1;
+    ol::cr::mark_item_failed();
 }
 
 /* ── §9.2 / §9.4 property assignment ──────────────────────────────────── */

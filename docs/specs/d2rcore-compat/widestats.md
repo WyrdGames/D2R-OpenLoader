@@ -407,7 +407,7 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 
 | Name | Type | Purpose |
 |---|---|---|
-| `wideItemFormat` | u8 | set by the item-read caller; controls wide vs native stat-id widths in §9.1 |
+| `wideItemFormat` | u8 | set by the saves group's 1211 and 1212 for one item (saves.md §2); controls wide vs native stat-id widths in §9.1 |
 | `itemReadFailed` | u8 | set to 1 when `readProps` returns false |
 | `itemReadContext` | pointer | when non-null, its failure byte is set on read failure |
 
