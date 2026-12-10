@@ -42,7 +42,7 @@ They are read through `core.settings.aura_rules_32()` and `core.settings.bind_ru
 | `core.log.info(text)` | one `INFO` line in the core log | captured lines |
 | `core.strings.lookup(key)` | localized text for `key` in the game's `d2r` string namespace; missing keys give the game's missing-string text or an empty string | map |
 
-**Missing core table.** The host passes these as one table, `core.combat`. When the table or one of its entries is missing, registration logs one ERROR. Each call then takes the vanilla answer:
+**Missing core table.** The host passes these as one table, `core.combat`. When the table is missing, registration logs one ERROR; a missing entry is not logged. Where the table or an entry is missing, each call takes the vanilla answer:
 - the rule switches and `mod_disabled_debug` are false;
 - there is no pending herald, no applied policy and no string;
 - `log.info` writes nothing;

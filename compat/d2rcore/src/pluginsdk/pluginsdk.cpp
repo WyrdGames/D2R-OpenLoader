@@ -5,6 +5,7 @@
  */
 
 #include "pluginsdk.hpp"
+#include "openloader/compat/d2rcore_charstats.hpp"
 #include "openloader/compat/d2rcore_unit_inline.hpp"
 
 #include <algorithm>
@@ -17,7 +18,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <new>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -352,7 +355,7 @@ bool __cdecl sdk_IsDebugModeEnabled() noexcept {
     try {
         auto* b = g_state.bindings;
         if (!has_binding(b, "game.var.debug_disabled")) return false;
-        auto* ptr = reinterpret_cast<int32_t*>(
+        auto* ptr = reinterpret_cast<uint8_t*>(
             ol_cr_bindings_get_var(b, "game.var.debug_disabled"));
         if (!ptr) return false;
         if (*ptr == 1) return false;
@@ -1307,83 +1310,140 @@ int32_t __fastcall sdk_GetLevelIdFromRoomContext(
     } catch (...) { return 0; }
 }
 
+/* ── Handedness (2002) and equip pairs (2003) ─────────────────────── */
+
+constexpr ol_cr_required_binding_t kHandednessBindings[] = {
+    {"game.fn.get_item_record", OL_CR_BIND_FN},
+    {"game.fn.item_is_type", OL_CR_BIND_FN},
+    {"game.field.unit_kind", OL_CR_BIND_FIELD},
+    {"game.field.unit_game_version", OL_CR_BIND_FIELD},
+    {"game.field.unit_class_id", OL_CR_BIND_FIELD},
+    {"game.field.unit_player_class", OL_CR_BIND_FIELD},
+    {"game.field.item_record_two_handed", OL_CR_BIND_FIELD},
+    {"game.field.item_record_one_or_two_handed", OL_CR_BIND_FIELD},
+    {"game.const.unit_kind_item", OL_CR_BIND_CONST},
+    {"game.const.unit_kind_player", OL_CR_BIND_CONST},
+    {"game.const.class_charstats_offhand", OL_CR_BIND_CONST},
+    {"game.const.class_one_or_two_hand", OL_CR_BIND_CONST},
+    {"game.const.itemtype_charstats_offhand", OL_CR_BIND_CONST},
+};
+
+constexpr ol_cr_required_binding_t kEquipPairBindings[] = {
+    {"game.fn.item_get_type_id", OL_CR_BIND_FN},
+    {"game.fn.get_data_tables", OL_CR_BIND_FN},
+    {"game.fn.get_monstats_record", OL_CR_BIND_FN},
+    {"game.field.tables.item_types.rows", OL_CR_BIND_FIELD},
+    {"game.field.tables.item_types.count", OL_CR_BIND_FIELD},
+    {"game.field.itemtype_record_ammo_type", OL_CR_BIND_FIELD},
+    {"game.field.itemtype_record_launcher_type", OL_CR_BIND_FIELD},
+    {"game.field.itemtype_record_code", OL_CR_BIND_FIELD},
+    {"game.field.monster_record_hand_itemtype_primary", OL_CR_BIND_FIELD},
+    {"game.field.monster_record_hand_itemtype_secondary", OL_CR_BIND_FIELD},
+    {"game.const.item_type_row_stride", OL_CR_BIND_CONST},
+    {"game.const.itemtype_weapon", OL_CR_BIND_CONST},
+    {"game.const.itemtype_dual_wield_same", OL_CR_BIND_CONST},
+    {"game.const.body_locations_hands", OL_CR_BIND_CONST},
+    {"game.const.body_loc_right_hand", OL_CR_BIND_CONST},
+    {"game.const.body_loc_right_hand_alt", OL_CR_BIND_CONST},
+    {"game.const.class_dual_wield_any", OL_CR_BIND_CONST},
+    {"game.const.class_dual_wield_same_type", OL_CR_BIND_CONST},
+    {"game.const.unit_kind_monster", OL_CR_BIND_CONST},
+};
+
+template <size_t N>
+bool all_bound(const ol_cr_bindings_t* b, const ol_cr_required_binding_t (&list)[N]) {
+    return std::all_of(std::begin(list), std::end(list), [b](const ol_cr_required_binding_t& r) {
+        return ol_cr_bindings_is_bound(b, r.name, r.kind);
+    });
+}
+
+constexpr uint16_t kNoItemType = 0xFFFF;
+constexpr uint32_t kBlankCode = 0x20202020;
+
+uint32_t unit_kind(const ol_cr_bindings_t* b, const void* unit) {
+    return read_field<uint32_t>(b, unit, "game.field.unit_kind");
+}
+
+bool is_player(const ol_cr_bindings_t* b, const void* unit) {
+    return unit && unit_kind(b, unit) == static_cast<uint32_t>(
+        ol_cr_bindings_get_const(b, "game.const.unit_kind_player"));
+}
+
+bool is_item(const ol_cr_bindings_t* b, const void* unit) {
+    return unit && unit_kind(b, unit) == static_cast<uint32_t>(
+        ol_cr_bindings_get_const(b, "game.const.unit_kind_item"));
+}
+
+uint8_t unit_edition(const ol_cr_bindings_t* b, const void* unit) {
+    return read_field<uint8_t>(b, unit, "game.field.unit_game_version");
+}
+
+uint32_t player_class(const ol_cr_bindings_t* b, const void* unit) {
+    return read_field<uint32_t>(b, unit, "game.field.unit_player_class");
+}
+
+bool item_is_type(const ol_cr_bindings_t* b, void* item, intptr_t type) {
+    auto fn = reinterpret_cast<int32_t(*)(void*, int32_t)>(
+        ol_cr_bindings_get_fn(b, "game.fn.item_is_type"));
+    return fn(item, static_cast<int32_t>(type)) != 0;
+}
+
+std::optional<ol::cr::charstats::TwoHanded> charstats_columns(const ol_cr_bindings_t* b,
+                                                              const void* unit) {
+    return ol::cr::charstats::find(unit_edition(b, unit), player_class(b, unit));
+}
+
+// The item type the CharStats code names, or kNoItemType when the column is empty or names none.
+uint16_t item_type_by_code(const ol_cr_bindings_t* b, uint8_t edition, uint32_t code) {
+    if (code == 0 || code == kBlankCode) return kNoItemType;
+    auto data_tables = reinterpret_cast<void*(*)(uint8_t)>(
+        ol_cr_bindings_get_fn(b, "game.fn.get_data_tables"));
+    void* tables = data_tables(edition);
+    auto* rows = read_field_ptr<const char>(b, tables, "game.field.tables.item_types.rows");
+    if (!rows) return kNoItemType;
+    auto count = read_field<uint64_t>(b, tables, "game.field.tables.item_types.count");
+    auto stride = static_cast<size_t>(
+        ol_cr_bindings_get_const(b, "game.const.item_type_row_stride"));
+    for (uint64_t i = 0; i < count && i < kNoItemType; ++i)
+        if (read_field<uint32_t>(b, rows + i * stride, "game.field.itemtype_record_code") == code)
+            return static_cast<uint16_t>(i);
+    return kNoItemType;
+}
+
 int32_t __fastcall sdk_GetItemHandednessForUnit(
     void* unit, void* item, uint8_t policy) noexcept {
     try {
         auto* b = g_state.bindings;
-        auto item_kind_const = ol_cr_bindings_get_const(b,
-            "game.const.unit_kind_item");
-        if (!item) return RE::ItemHandednessOneHanded;
-        auto item_kind = read_field<intptr_t>(b, item,
-            "game.field.unit_kind");
-        if (item_kind != item_kind_const)
+        if (!item || !all_bound(b, kHandednessBindings) || !is_item(b, item))
             return RE::ItemHandednessOneHanded;
 
-        auto game_ver = read_field<uint8_t>(b, item,
-            "game.field.unit_game_version");
-        auto class_id = read_field<uint32_t>(b, item,
-            "game.field.unit_class_id");
-        auto get_item_record = reinterpret_cast<void*(*)(uint8_t, uint32_t)>(
+        auto get_item_record = reinterpret_cast<void*(*)(uint8_t, int32_t)>(
             ol_cr_bindings_get_fn(b, "game.fn.get_item_record"));
-        if (!get_item_record) return RE::ItemHandednessOneHanded;
-        void* irec = get_item_record(game_ver, class_id);
+        void* irec = get_item_record(unit_edition(b, item),
+            read_field<int32_t>(b, item, "game.field.unit_class_id"));
         if (!irec) return RE::ItemHandednessOneHanded;
 
-        bool two_handed = read_field<int32_t>(b, irec,
+        bool two_handed = read_field<uint8_t>(b, irec,
             "game.field.item_record_two_handed") != 0;
 
-        if (unit) {
-            auto player_const = ol_cr_bindings_get_const(b,
-                "game.const.unit_kind_player");
-            auto u_kind = read_field<intptr_t>(b, unit,
-                "game.field.unit_kind");
-            if (u_kind == player_const) {
-                auto p_class = read_field<intptr_t>(b, unit,
-                    "game.field.unit_player_class");
-                auto cs_offhand_class = ol_cr_bindings_get_const(b,
-                    "game.const.class_charstats_offhand");
-                auto ot_class = ol_cr_bindings_get_const(b,
-                    "game.const.class_one_or_two_hand");
-
-                if (p_class == cs_offhand_class && two_handed) {
-                    auto cs_offhand_type = ol_cr_bindings_get_const(b,
-                        "game.const.itemtype_charstats_offhand");
-                    auto item_is_type = reinterpret_cast<
-                        bool(*)(void*, intptr_t)>(
-                        ol_cr_bindings_get_fn(b, "game.fn.item_is_type"));
-                    if (item_is_type
-                        && item_is_type(item, cs_offhand_type)) {
-                        auto get_cs_row = reinterpret_cast<
-                            void*(*)(void*)>(
-                            ol_cr_bindings_get_fn(b,
-                                "game.fn.get_charstats_row"));
-                        if (!get_cs_row) {
-                            return (policy == RE::ItemHandednessUseCharStatsPolicy)
-                                ? RE::ItemHandednessTwoHanded
-                                : RE::ItemHandednessOneHanded;
-                        }
-                        void* row = get_cs_row(unit);
-                        if (!row) {
-                            return (policy == RE::ItemHandednessUseCharStatsPolicy)
-                                ? RE::ItemHandednessTwoHanded
-                                : RE::ItemHandednessOneHanded;
-                        }
-                        bool allowance = read_field<int32_t>(b, row,
-                            "game.field.charstats_row_offhand_one_hand_allowed") != 0;
-                        if (policy == RE::ItemHandednessUseCharStatsPolicy
-                            && !allowance)
-                            return RE::ItemHandednessTwoHanded;
-                        return RE::ItemHandednessOneHanded;
-                    }
-                }
-
-                if (p_class == ot_class) {
-                    bool one_or_two = read_field<int32_t>(b, irec,
-                        "game.field.item_record_one_or_two_handed") != 0;
-                    if (one_or_two)
-                        return RE::ItemHandednessOneOrTwoHand;
-                }
+        if (is_player(b, unit)) {
+            uint32_t cls = player_class(b, unit);
+            if (two_handed
+                && cls == static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+                    "game.const.class_charstats_offhand"))
+                && item_is_type(b, item, ol_cr_bindings_get_const(b,
+                    "game.const.itemtype_charstats_offhand"))) {
+                auto columns = charstats_columns(b, unit);
+                return policy == RE::ItemHandednessUseCharStatsPolicy
+                        && !(columns && columns->damage_as_one_handed)
+                    ? RE::ItemHandednessTwoHanded
+                    : RE::ItemHandednessOneHanded;
             }
+            if (cls == static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+                    "game.const.class_one_or_two_hand"))
+                && read_field<uint8_t>(b, irec,
+                    "game.field.item_record_one_or_two_handed") != 0)
+                return RE::ItemHandednessOneOrTwoHand;
         }
 
         return two_handed ? RE::ItemHandednessTwoHanded
@@ -1391,34 +1451,28 @@ int32_t __fastcall sdk_GetItemHandednessForUnit(
     } catch (...) { return RE::ItemHandednessOneHanded; }
 }
 
+const void* item_type_row(const ol_cr_bindings_t* b, void* item) {
+    if (!is_item(b, item)) return nullptr;
+    auto type_id = reinterpret_cast<int32_t(*)(void*)>(
+        ol_cr_bindings_get_fn(b, "game.fn.item_get_type_id"));
+    int32_t id = type_id(item);
+    if (id < 0) return nullptr;
+    auto data_tables = reinterpret_cast<void*(*)(uint8_t)>(
+        ol_cr_bindings_get_fn(b, "game.fn.get_data_tables"));
+    void* tables = data_tables(unit_edition(b, item));
+    if (!tables || static_cast<uint64_t>(id) >= read_field<uint64_t>(b, tables,
+            "game.field.tables.item_types.count"))
+        return nullptr;
+    auto* rows = read_field_ptr<const char>(b, tables,
+        "game.field.tables.item_types.rows");
+    if (!rows) return nullptr;
+    return rows + static_cast<size_t>(id) * static_cast<size_t>(
+        ol_cr_bindings_get_const(b, "game.const.item_type_row_stride"));
+}
+
 bool is_weapon(const ol_cr_bindings_t* b, void* item) {
-    auto item_is_type = reinterpret_cast<bool(*)(void*, intptr_t)>(
-        ol_cr_bindings_get_fn(b, "game.fn.item_is_type"));
-    if (!item_is_type) return false;
-    auto weapon_type = ol_cr_bindings_get_const(b,
-        "game.const.itemtype_weapon");
-    return item_is_type(item, weapon_type);
-}
-
-void* get_itemtype_record(const ol_cr_bindings_t* b, void* item) {
-    auto fn = reinterpret_cast<void*(*)(void*)>(
-        ol_cr_bindings_get_fn(b, "game.fn.get_item_type_record"));
-    if (!fn) return nullptr;
-    return fn(item);
-}
-
-intptr_t get_ammo_type(const ol_cr_bindings_t* b, void* item) {
-    void* itr = get_itemtype_record(b, item);
-    if (!itr) return 0;
-    return read_field<intptr_t>(b, itr,
-        "game.field.itemtype_record_ammo_type");
-}
-
-intptr_t get_launcher_type(const ol_cr_bindings_t* b, void* item) {
-    void* itr = get_itemtype_record(b, item);
-    if (!itr) return 0;
-    return read_field<intptr_t>(b, itr,
-        "game.field.itemtype_record_launcher_type");
+    return item_is_type(b, item,
+        ol_cr_bindings_get_const(b, "game.const.itemtype_weapon"));
 }
 
 bool is_hand_slot(const ol_cr_bindings_t* b, int32_t loc) {
@@ -1428,124 +1482,95 @@ bool is_hand_slot(const ol_cr_bindings_t* b, int32_t loc) {
     return (hands & (intptr_t(1) << loc)) != 0;
 }
 
+bool monster_may_dual_wield(const ol_cr_bindings_t* b, void* unit,
+                            void* first, void* second, int32_t bodyLocation) {
+    int32_t class_id = read_field<int32_t>(b, unit, "game.field.unit_class_id");
+    if (class_id < 0) return false;
+    auto get_record = reinterpret_cast<void*(*)(uint8_t, int32_t)>(
+        ol_cr_bindings_get_fn(b, "game.fn.get_monstats_record"));
+    void* record = get_record(unit_edition(b, unit), class_id);
+    if (!record) return false;
+    auto primary = read_field<uint16_t>(b, record,
+        "game.field.monster_record_hand_itemtype_primary");
+    auto secondary = read_field<uint16_t>(b, record,
+        "game.field.monster_record_hand_itemtype_secondary");
+    bool right_hand =
+        bodyLocation == ol_cr_bindings_get_const(b, "game.const.body_loc_right_hand")
+        || bodyLocation == ol_cr_bindings_get_const(b, "game.const.body_loc_right_hand_alt");
+    uint16_t first_type = right_hand ? primary : secondary;
+    if (first_type == kNoItemType || secondary == kNoItemType) return false;
+    return item_is_type(b, first, first_type) && item_is_type(b, second, secondary);
+}
+
 bool __fastcall sdk_CanEquipItemPair(
     void* unit, void* first, void* second,
     int32_t bodyLocation, uint32_t flags) noexcept {
     try {
-        auto* b = g_state.bindings;
-        auto item_is_type = reinterpret_cast<bool(*)(void*, intptr_t)>(
-            ol_cr_bindings_get_fn(b, "game.fn.item_is_type"));
-
         if (!first || !second) return true;
+        auto* b = g_state.bindings;
+        if (!all_bound(b, kHandednessBindings) || !all_bound(b, kEquipPairBindings))
+            return false;
 
-        auto check_launcher_ammo = [&](void* a, void* bb) -> int {
-            intptr_t at = get_ammo_type(b, a);
-            if (at != 0 && item_is_type && item_is_type(bb, at)) return 1;
-            return 0;
+        const void* first_row = item_type_row(b, first);
+        const void* second_row = item_type_row(b, second);
+        auto fires = [b](const void* launcher_row, void* ammo) {
+            auto type = read_field<uint16_t>(b, launcher_row,
+                "game.field.itemtype_record_ammo_type");
+            return type != 0 && item_is_type(b, ammo, type);
         };
-        if (check_launcher_ammo(first, second)) return true;
-        if (check_launcher_ammo(second, first)) return true;
+        if (fires(first_row, second) || fires(second_row, first)) return true;
 
-        intptr_t lt_first = get_launcher_type(b, first);
-        if (lt_first != 0) return false;
-        intptr_t lt_second = get_launcher_type(b, second);
-        if (lt_second != 0) return false;
+        for (const void* row : {first_row, second_row})
+            if (read_field<uint16_t>(b, row,
+                    "game.field.itemtype_record_launcher_type") != 0)
+                return false;
 
-        int32_t h1 = sdk_GetItemHandednessForUnit(unit, first, 1);
-        int32_t h2 = sdk_GetItemHandednessForUnit(unit, second, 1);
-        if (h1 == RE::ItemHandednessTwoHanded
-            || h2 == RE::ItemHandednessTwoHanded) return false;
-
-        auto player_const = ol_cr_bindings_get_const(b,
-            "game.const.unit_kind_player");
-        bool is_player = unit
-            && read_field<intptr_t>(b, unit, "game.field.unit_kind")
-                == player_const;
-
-        if ((flags & RE::CanEquipItemPairEnforceCharStatsOffHandRestriction)
-            && is_player) {
-            auto p_class = read_field<intptr_t>(b, unit,
-                "game.field.unit_player_class");
-            auto cs_offhand_class = ol_cr_bindings_get_const(b,
-                "game.const.class_charstats_offhand");
-            if (p_class == cs_offhand_class) {
-                bool w1 = is_weapon(b, first);
-                bool w2 = is_weapon(b, second);
-                if (w1 && w2) return false;
-                if (w1 || w2) {
-                    void* W = w1 ? first : second;
-                    void* O = w1 ? second : first;
-                    int32_t wh = sdk_GetItemHandednessForUnit(unit, W, 0);
-                    if (wh == RE::ItemHandednessTwoHanded) {
-                        auto get_cs = reinterpret_cast<void*(*)(void*)>(
-                            ol_cr_bindings_get_fn(b,
-                                "game.fn.get_charstats_row"));
-                        if (get_cs) {
-                            void* row = get_cs(unit);
-                            if (row) {
-                                auto V = read_field<intptr_t>(b, row,
-                                    "game.field.charstats_row_offhand_itemtype");
-                                if (V != 0 && V != -1) {
-                                    if (!item_is_type
-                                        || !item_is_type(O, V))
-                                        return false;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        if (sdk_GetItemHandednessForUnit(unit, first, 1) == RE::ItemHandednessTwoHanded
+            || sdk_GetItemHandednessForUnit(unit, second, 1) == RE::ItemHandednessTwoHanded)
+            return false;
 
         bool w1 = is_weapon(b, first);
         bool w2 = is_weapon(b, second);
 
-        if (!(w1 && w2) || !is_hand_slot(b, bodyLocation)) {
-            return w1 || w2;
+        if ((flags & RE::CanEquipItemPairEnforceCharStatsOffHandRestriction)
+            && is_player(b, unit)
+            && player_class(b, unit) == static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+                "game.const.class_charstats_offhand"))) {
+            if (w1 && w2) return false;
+            if (w1 || w2) {
+                void* weapon = w1 ? first : second;
+                void* other = w1 ? second : first;
+                if (sdk_GetItemHandednessForUnit(unit, weapon, 0) == RE::ItemHandednessTwoHanded) {
+                    auto columns = charstats_columns(b, unit);
+                    uint16_t required = columns ? item_type_by_code(b, unit_edition(b, unit),
+                        columns->restrict_item_type_code) : kNoItemType;
+                    if (required != 0 && required != kNoItemType
+                        && !item_is_type(b, other, required))
+                        return false;
+                }
+            }
         }
 
+        if (!(w1 && w2) || !is_hand_slot(b, bodyLocation)) return w1 || w2;
         if (!unit) return false;
 
-        auto u_kind = read_field<intptr_t>(b, unit, "game.field.unit_kind");
-        if (u_kind == player_const) {
-            auto p_class = read_field<intptr_t>(b, unit,
-                "game.field.unit_player_class");
-            auto dw_any = ol_cr_bindings_get_const(b,
-                "game.const.class_dual_wield_any");
-            if (p_class == dw_any) return true;
-
-            auto dw_same = ol_cr_bindings_get_const(b,
-                "game.const.class_dual_wield_same_type");
-            if (p_class == dw_same) {
-                auto same_type = ol_cr_bindings_get_const(b,
-                    "game.const.itemtype_dual_wield_same");
-                if (item_is_type && item_is_type(first, same_type)) {
-                    return item_is_type(second, same_type);
-                }
+        if (is_player(b, unit)) {
+            uint32_t cls = player_class(b, unit);
+            if (cls == static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+                    "game.const.class_dual_wield_any")))
+                return true;
+            if (cls != static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+                    "game.const.class_dual_wield_same_type")))
                 return false;
-            }
+            auto same_type = ol_cr_bindings_get_const(b,
+                "game.const.itemtype_dual_wield_same");
+            return item_is_type(b, first, same_type) && item_is_type(b, second, same_type);
+        }
+
+        if (unit_kind(b, unit) != static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+                "game.const.unit_kind_monster")))
             return false;
-        }
-
-        auto monster_const = ol_cr_bindings_get_const(b,
-            "game.const.unit_kind_monster");
-        if (u_kind == monster_const) {
-            auto get_mr = reinterpret_cast<void*(*)(void*)>(
-                ol_cr_bindings_get_fn(b, "game.fn.get_monster_record"));
-            if (!get_mr) return false;
-            void* mr = get_mr(unit);
-            if (!mr) return false;
-            auto primary = read_field<intptr_t>(b, mr,
-                "game.field.monster_record_hand_itemtype_primary");
-            auto secondary = read_field<intptr_t>(b, mr,
-                "game.field.monster_record_hand_itemtype_secondary");
-            if (primary == 0 || secondary == 0) return false;
-            if (!item_is_type) return false;
-            return item_is_type(first, primary)
-                && item_is_type(second, secondary);
-        }
-
-        return false;
+        return monster_may_dual_wield(b, unit, first, second, bodyLocation);
     } catch (...) { return false; }
 }
 
@@ -1610,7 +1635,7 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
 
         auto monster_const = ol_cr_bindings_get_const(b,
             "game.const.unit_kind_monster");
-        auto u_kind = read_field<intptr_t>(b, unit, "game.field.unit_kind");
+        auto u_kind = read_field<uint32_t>(b, unit, "game.field.unit_kind");
 
         intptr_t row = ol_cr_bindings_get_const(b,
             "game.const.monumod_row_amplify_chance");

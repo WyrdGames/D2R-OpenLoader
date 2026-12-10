@@ -64,6 +64,10 @@ namespace {
 
 const ol_cr_bindings_t* g_b = nullptr;
 
+/* The pluginsdk group's CanEquipItemPair (ordinal 2003), registered before this group. */
+using CanEquipItemPairFn = bool(void*, void*, void*, int32_t, uint32_t);
+CanEquipItemPairFn* g_can_equip_item_pair = nullptr;
+
 template <typename F>
 F* BFn(const char* n) {
     return reinterpret_cast<F*>(ol_cr_bindings_get_fn(g_b, n));
@@ -886,9 +890,8 @@ bool UniqueItemsShareCarryOneGroup(const void* first, const void* second) {
 // Both return a 32-bit 0 or 1: the game tests all of eax, not only al.
 int32_t can_equip_pair_target(void* unit, void* firstItem, void* secondItem,
                               int32_t bodyLocation, uint32_t flags) {
-    auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
-                  "svc.grp02.can_equip_item_pair");
-    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
+    return g_can_equip_item_pair
+        && g_can_equip_item_pair(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
 // The game passes four arguments; each export supplies its own flags word.
@@ -933,11 +936,10 @@ int32_t CheckInventorySlotItemRequirements(
     auto gei = BFn<void*(void*, intptr_t)>("game.fn.inventory_get_equipped_item");
     void* other = gei ? gei(inv, opposite) : nullptr;
 
-    auto cep = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
-                   "svc.grp02.can_equip_item_pair");
     uint32_t flag = static_cast<uint32_t>(
                         BCst("game.const.equip_pair_enforce_flag"));
-    if (cep && !cep(unit, item, other, bodyLocation, flag))
+    if (g_can_equip_item_pair
+        && !g_can_equip_item_pair(unit, item, other, bodyLocation, flag))
         return 0;
     return r;
 }
@@ -1544,6 +1546,8 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     g_b = bindings;
+    g_can_equip_item_pair = reinterpret_cast<CanEquipItemPairFn*>(
+        ol_cr_export_table_find_by_ordinal(exports, 2003));
     tc.clear();
     tls_inactive_charm_pending = false;
     tls_property_overlay = {};

@@ -56,6 +56,16 @@ constexpr uint32_t kMonSection   = 0x2000;
 
 constexpr int32_t kPlayer = 0, kMonster = 1, kObject = 2, kMissile = 3, kItem = 4;
 
+/* Synthetic game-owned bit values for the effect callbacks (supplied through the seam). */
+constexpr uint32_t kSeedMultiplier = 0x6ac690c5;
+constexpr uint32_t kHitOnAttack = 0x100;
+constexpr uint32_t kHitGetHit = 0x10;
+constexpr uint32_t kHitKnockback = 0x2;
+constexpr uint32_t kSkillTargetCasts = 0x8000;
+constexpr uint32_t kUnitCasting = 0x400;
+constexpr uint32_t kKnockbackLowFlag = 0x40;
+constexpr uint32_t kKnockbackHighFlag = 0x80;
+
 /* ── Fake object layouts ─────────────────────────────────────────────── */
 
 constexpr uint32_t kIscFlagSigned = 1u << 1;
@@ -187,6 +197,9 @@ struct FakeUnit {
     void*    inventory;
     void*    itemData;
     uint32_t flags = 0;
+    uint64_t seed = 0;
+    uint32_t flags2 = 0;
+    int32_t  castId = 0;
 };
 
 struct FakeItemData {
@@ -227,6 +240,7 @@ struct FakeSkillRow {
     int32_t calcA[2];
     int32_t calcB;
     int32_t lifeFloor;
+    uint32_t flags = 0;
 };
 
 struct FakeItemsRow {
@@ -253,6 +267,9 @@ struct FakeStatesRow {
 
 struct FakeMonStatsRow { int32_t statsIndex; };
 struct FakeMonStats2Row { int32_t componentCounts[4]; };
+struct FakeClassMonRow { int32_t head; uint32_t flags; };
+struct FakeDataTables { uint32_t layerShift; uint32_t layerMask; };
+struct FakeHit { uint32_t flags; uint32_t eventFlags; };
 
 struct FakeGame {
     uint8_t dataCtx;
@@ -395,6 +412,29 @@ int32_t game_effect_entry(void* game, int32_t event, void* unit, void* target, v
 
 void* g_game_effect_table[41];
 
+struct CastCall {
+    bool atPos;
+    void* caster;
+    int32_t skillId, level;
+    void* target;
+    uint32_t x, y;
+    int32_t flag;
+    uint32_t flags2Seen;
+};
+std::vector<CastCall> g_cast_calls;
+struct EffectApplyCall {
+    void* game; void* unit; void* target;
+    int32_t a, b, c;
+    int32_t castIdSeen;
+};
+std::vector<EffectApplyCall> g_howl_calls, g_stupidity_calls;
+FakeClassMonRow g_class_row;
+bool g_class_row_present;
+std::vector<std::pair<uint8_t, int32_t>> g_class_row_lookups;
+std::vector<uint32_t> g_type_flag_queries;
+int32_t g_type_flags_result;
+FakeDataTables g_data_tables;
+
 template <std::size_t... I>
 void fill_game_effect_table(std::index_sequence<I...>) {
     ((g_game_effect_table[I] =
@@ -494,6 +534,15 @@ void reset_test_state() {
     g_release_called = 0;
     g_set_expiry_value = -1;
     g_game_effect_calls.clear();
+    g_cast_calls.clear();
+    g_howl_calls.clear();
+    g_stupidity_calls.clear();
+    g_class_row = {};
+    g_class_row_present = false;
+    g_class_row_lookups.clear();
+    g_type_flag_queries.clear();
+    g_type_flags_result = 0;
+    g_data_tables = {6, 63};
     g_repair_cost_calls.clear();
     g_log_calls = 0;
     std::memset(g_granted_args, 0, sizeof(g_granted_args));
@@ -682,6 +731,32 @@ void* stub_MonStats2Row(uint8_t, int32_t) { return &g_monstats2_row; }
 void* stub_SkillRow(uint8_t, int32_t id) {
     auto it = g_skill_rows.find(id);
     return it == g_skill_rows.end() ? nullptr : it->second;
+}
+void* stub_GetDataTables(uint8_t) { return &g_data_tables; }
+void* stub_MonStats2RowOfClass(uint8_t ctx, int32_t classId) {
+    g_class_row_lookups.emplace_back(ctx, classId);
+    return g_class_row_present ? &g_class_row : nullptr;
+}
+int32_t stub_MonsterHasTypeFlags(void*, uint32_t flags) {
+    g_type_flag_queries.push_back(flags);
+    return g_type_flags_result;
+}
+void stub_CastSkillAtUnit(void* caster, int32_t skillId, int32_t level, void* target, int32_t flag) {
+    g_cast_calls.push_back({false, caster, skillId, level, target, 0, 0, flag,
+                            static_cast<FakeUnit*>(caster)->flags2});
+}
+void stub_CastSkillAtPos(void* caster, int32_t skillId, int32_t level, uint32_t x, uint32_t y,
+                         int32_t flag) {
+    g_cast_calls.push_back({true, caster, skillId, level, nullptr, x, y, flag,
+                            static_cast<FakeUnit*>(caster)->flags2});
+}
+uint32_t stub_UnitPosX(void*) { return 111; }
+uint32_t stub_UnitPosY(void*) { return 222; }
+void stub_ApplyItemHowl(void* game, void* unit, void* target, int32_t a, int32_t b, int32_t c) {
+    g_howl_calls.push_back({game, unit, target, a, b, c, 0});
+}
+void stub_ApplyItemStupidity(void* game, void* unit, void* target, int32_t arg) {
+    g_stupidity_calls.push_back({game, unit, target, arg, 0, 0, static_cast<FakeUnit*>(unit)->castId});
 }
 void* stub_ItemsRow(uint8_t, int32_t) { return g_items_row; }
 void* stub_ItemTypesRow(uint8_t, int32_t) { return g_item_types_row; }
@@ -878,6 +953,15 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.InventoryNextItem", stub_InventoryNextItem);
     REG_FN(b, "game.fn.StackRefillContext", stub_StackRefillContext);
     REG_FN(b, "game.fn.ItemRepairCost", stub_ItemRepairCost);
+    REG_FN(b, "game.fn.get_skill_record", stub_SkillRow);
+    REG_FN(b, "game.fn.MonStats2RowOfClass", stub_MonStats2RowOfClass);
+    REG_FN(b, "game.fn.monster_has_type_flags", stub_MonsterHasTypeFlags);
+    REG_FN(b, "game.fn.CastSkillAtUnit", stub_CastSkillAtUnit);
+    REG_FN(b, "game.fn.CastSkillAtPos", stub_CastSkillAtPos);
+    REG_FN(b, "game.fn.UnitPosX", stub_UnitPosX);
+    REG_FN(b, "game.fn.UnitPosY", stub_UnitPosY);
+    REG_FN(b, "game.fn.ApplyItemHowl", stub_ApplyItemHowl);
+    REG_FN(b, "game.fn.ApplyItemStupidity", stub_ApplyItemStupidity);
 
     FIELD(b, "game.field.ItemStatCost.flags", FakeISCRow, flags);
     FIELD(b, "game.field.ItemStatCost.Damagerelated", FakeISCRow, Damagerelated);
@@ -975,6 +1059,14 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.SkillRow.lifeFloor", FakeSkillRow, lifeFloor);
 
     FIELD(b, "game.field.DamageBlock.flags", FakeDamageBlock, flags);
+    FIELD(b, "game.field.DamageBlock.eventFlags", FakeHit, eventFlags);
+    FIELD(b, "game.field.SkillRow.flags", FakeSkillRow, flags);
+    FIELD(b, "game.field.MonStats2Row.flags", FakeClassMonRow, flags);
+    FIELD(b, "game.field.unit.seed", FakeUnit, seed);
+    FIELD(b, "game.field.unit.flags2", FakeUnit, flags2);
+    FIELD(b, "game.field.unit_cast_id", FakeUnit, castId);
+    b.set_field("game.field.seed_pair.lo", 0);
+    b.set_field("game.field.seed_pair.hi", 4);
     FIELD(b, "game.field.DamageBlock.physResist", FakeDamageBlock, physResist);
     FIELD(b, "game.field.DamageBlock.floorFlag", FakeDamageBlock, floorFlag);
     FIELD(b, "game.field.DamageBlock.statBase", FakeDamageBlock, statBase);
@@ -1094,6 +1186,14 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.ItemRepairClassFlag", 0x1);
     b.set_const("game.const.ItemRepairExcludedFlag", 0x2);
     b.set_const("game.const.ItemStackNotifyFlag", 0x4);
+    b.set_const("game.const.seed_multiplier", kSeedMultiplier);
+    b.set_const("game.const.HitFlagOnAttackSkill", kHitOnAttack);
+    b.set_const("game.const.HitEventFlagGetHit", kHitGetHit);
+    b.set_const("game.const.HitEventFlagKnockback", kHitKnockback);
+    b.set_const("game.const.SkillFlagTargetCasts", kSkillTargetCasts);
+    b.set_const("game.const.UnitFlagCastingEffect", kUnitCasting);
+    b.set_const("game.const.MonStats2FlagKnockbackLow", kKnockbackLowFlag);
+    b.set_const("game.const.MonStats2FlagKnockbackHigh", kKnockbackHighFlag);
 
     static int32_t zero_int = 0;
     b.set_var("game.var.TimeOfDayScale", &zero_int);
@@ -3281,7 +3381,8 @@ void test_unbound_fn() {
 void test_effect_callback_table() {
     static const int32_t kForward[] = {1, 2, 3, 4, 5, 22, 23, 24, 25, 26, 27, 29,
                                        32, 33, 34, 35, 36, 37, 38, 39, 40};
-    static const int32_t kWide[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 28, 30, 31};
+    static const int32_t kWide[] = {6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 28, 31};
+    static const int32_t kDone[] = {7, 8, 9, 20, 21, 30};
     reset_test_state();
     ol::cr::Bindings bindings;
     ol::cr::ExportTable exports;
@@ -3295,7 +3396,7 @@ void test_effect_callback_table() {
     CR_CHECK(ws::effect_callback(0x29) == nullptr);
     CR_CHECK(ws::effect_callback(-1) == nullptr);
     for (int32_t i = 1; i <= 0x28; ++i) CR_CHECK(ws::effect_callback(i) != nullptr);
-    CR_CHECK_EQ(std::size(kForward) + std::size(kWide), 40u);
+    CR_CHECK_EQ(std::size(kForward) + std::size(kWide) + std::size(kDone), 40u);
 
     int game = 0;
     FakeUnit unit = make_unit(kPlayer, nullptr, 5);
@@ -3340,11 +3441,11 @@ void test_effect_callback_table() {
     g_game_effect_table[5] = saved;
     CR_CHECK(g_game_effect_calls.empty());
 
-    /* the wide entries have no implementation yet: they return 0, log once, and never reach the game */
-    CR_CHECK_EQ(count_lines_with("effect callback 30 has no wide implementation"), 0);
+    /* the wide entries without an implementation yet: they return 0, log once, and never reach the game */
+    CR_CHECK_EQ(count_lines_with("effect callback 31 has no wide implementation"), 0);
     for (int i = 0; i < 2; ++i)
-        CR_CHECK_EQ(ws::effect_callback(30)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
-    CR_CHECK_EQ(count_lines_with("effect callback 30 has no wide implementation"), 1);
+        CR_CHECK_EQ(ws::effect_callback(31)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
+    CR_CHECK_EQ(count_lines_with("effect callback 31 has no wide implementation"), 1);
     for (int32_t i : kWide) {
         CR_CHECK_EQ(ws::effect_callback(i)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
         CR_CHECK_EQ(ws::effect_callback(i)(&game, 7, &unit, &target, &hit, 0x1000000000ull, 0, 0, &pb), 0);
@@ -3363,6 +3464,357 @@ void test_effect_callback_table() {
         CR_CHECK_EQ(ws::effect_callback(3)(&game, 7, &unit, &target, &hit, 1, 0, 0, &pb), 0);
     CR_CHECK_EQ(count_lines_with("game.var.EffectCallbackTable is not bound"), 1);
     CR_CHECK(g_game_effect_calls.empty());
+    std::vector<std::string>().swap(g_error_lines);
+}
+
+
+/* ── Effect callbacks 7, 8, 9, 20, 21, 30 ─────────────────────────────── */
+
+uint64_t seed_step(uint64_t seed) {
+    return (seed & 0xFFFFFFFFull) * kSeedMultiplier + (seed >> 32);
+}
+
+template <typename Pred>
+uint64_t find_seed(Pred pred) {
+    for (uint64_t s = 1;; ++s)
+        if (pred(static_cast<uint32_t>(seed_step(s)))) return s;
+}
+
+/* Kept out of setup_bindings: binding the data tables changes which binding the stat line renderer reports missing. */
+void bind_effect_tables(ol::cr::Bindings& b) {
+    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
+    FIELD(b, "game.field.data_tables.layer_shift_word", FakeDataTables, layerShift);
+}
+
+struct EffectFixture {
+    FakeStatList list{0, kPlayer, nullptr};
+    FakeStatList targetList{0, kMonster, nullptr};
+    FakeUnit unit = make_unit(kPlayer, &list, 5);
+    FakeUnit target = make_unit(kMonster, &targetList, 6);
+    FakeGame game{};
+    FakeHit hit{};
+    FakeSkillRow skillRow{};
+    ParamBlock pb{kMonster, 6};
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+
+    EffectFixture() {
+        reset_test_state();
+        setup_bindings(bindings);
+        bind_effect_tables(bindings);
+        REG_FN(bindings, "core.log.error", stub_LogError);
+        g_error_lines.clear();
+        ol_cr_register_widestats(exports.get(), bindings.get());
+        target.classId = 77;
+        g_skill_rows[37] = &skillRow;
+    }
+    ~EffectFixture() { std::vector<std::string>().swap(g_error_lines); }
+
+    int32_t call(int32_t index, uint64_t owner, int32_t event = 0, int32_t b = 0) {
+        return ws::effect_callback(index)(&game, event, &unit, &target, &hit, owner, 0, b, &pb);
+    }
+};
+
+constexpr uint32_t kProcStat = 200;
+constexpr uint64_t owner_for(uint32_t layer) { return (static_cast<uint64_t>(kProcStat) << 32) | layer; }
+constexpr uint32_t kSkillLayer = (37u << 6) | 9u;
+
+void test_effect_skill_on_event() {
+    EffectFixture f;
+    const uint64_t owner = owner_for(kSkillLayer);
+    add_base_entry(&f.list, kProcStat, kSkillLayer, 50);
+    const uint64_t passSeed = find_seed([](uint32_t r) { return r % 100 < 50; });
+    const uint64_t failSeed = find_seed([](uint32_t r) { return r % 100 >= 50; });
+
+    /* on attack: casts at the target with flag 1, and marks the caster while it casts */
+    f.unit.seed = passSeed;
+    f.hit.flags = kHitOnAttack;
+    CR_CHECK_EQ(f.call(20, owner), 1);
+    CR_CHECK_EQ(f.unit.seed, seed_step(passSeed));
+    CR_CHECK_EQ(g_cast_calls.size(), 1u);
+    if (g_cast_calls.size() == 1) {
+        const CastCall& c = g_cast_calls[0];
+        CR_CHECK(!c.atPos && c.caster == &f.unit && c.target == &f.target);
+        CR_CHECK_EQ(c.skillId, 37);
+        CR_CHECK_EQ(c.level, 9);
+        CR_CHECK_EQ(c.flag, 1);
+        CR_CHECK_EQ(c.flags2Seen, kUnitCasting);
+    }
+    CR_CHECK_EQ(f.unit.flags2, 0u);
+
+    /* the wide stat id comes from bits 32..47 only */
+    g_cast_calls.clear();
+    f.unit.seed = passSeed;
+    CR_CHECK_EQ(f.call(20, owner | 0xFFFF000000000000ull), 1);
+    CR_CHECK_EQ(g_cast_calls.size(), 1u);
+
+    /* a hit without the attack flag is refused before the seed moves; no hit block skips the gate */
+    g_cast_calls.clear();
+    f.unit.seed = passSeed;
+    f.hit.flags = 0;
+    CR_CHECK_EQ(f.call(20, owner), 0);
+    CR_CHECK_EQ(f.unit.seed, passSeed);
+    CR_CHECK(g_cast_calls.empty());
+    CR_CHECK_EQ(ws::effect_callback(20)(&f.game, 0, &f.unit, &f.target, nullptr, owner, 0, 0, &f.pb), 1);
+
+    /* a failed roll moves the seed and casts nothing; a zero chance does neither */
+    g_cast_calls.clear();
+    f.hit.flags = kHitOnAttack;
+    f.unit.seed = failSeed;
+    CR_CHECK_EQ(f.call(20, owner), 0);
+    CR_CHECK_EQ(f.unit.seed, seed_step(failSeed));
+    CR_CHECK(g_cast_calls.empty());
+    f.unit.seed = passSeed;
+    CR_CHECK_EQ(f.call(20, owner_for(kSkillLayer + 1)), 0);
+    CR_CHECK_EQ(f.unit.seed, passSeed);
+
+    /* "target casts" skills run from the struck unit at itself; with no target nothing casts */
+    f.skillRow.flags = kSkillTargetCasts;
+    CR_CHECK_EQ(f.call(20, owner), 1);
+    CR_CHECK_EQ(g_cast_calls.size(), 1u);
+    if (g_cast_calls.size() == 1) {
+        const CastCall& c = g_cast_calls[0];
+        CR_CHECK(c.caster == &f.target && c.target == &f.target && c.flag == 0);
+        CR_CHECK_EQ(c.flags2Seen, kUnitCasting);
+    }
+    CR_CHECK_EQ(f.target.flags2, 0u);
+    g_cast_calls.clear();
+    f.unit.seed = passSeed;
+    CR_CHECK_EQ(ws::effect_callback(20)(&f.game, 0, &f.unit, nullptr, &f.hit, owner, 0, 0, &f.pb), 1);
+    CR_CHECK(g_cast_calls.empty());
+    CR_CHECK_EQ(f.unit.seed, seed_step(passSeed));
+
+    /* no target and an ordinary skill: cast at the unit's own position with flag 1 */
+    f.skillRow.flags = 0;
+    f.unit.seed = passSeed;
+    CR_CHECK_EQ(ws::effect_callback(20)(&f.game, 0, &f.unit, nullptr, &f.hit, owner, 0, 0, &f.pb), 1);
+    CR_CHECK_EQ(g_cast_calls.size(), 1u);
+    if (g_cast_calls.size() == 1) {
+        const CastCall& c = g_cast_calls[0];
+        CR_CHECK(c.atPos && c.caster == &f.unit);
+        CR_CHECK_EQ(c.x, 111u);
+        CR_CHECK_EQ(c.y, 222u);
+        CR_CHECK_EQ(c.flag, 1);
+    }
+
+    /* get hit needs the get-hit bit; death needs no hit block; neither passes flag 1 */
+    g_cast_calls.clear();
+    f.unit.seed = passSeed;
+    f.hit.eventFlags = 0;
+    CR_CHECK_EQ(f.call(21, owner), 0);
+    CR_CHECK_EQ(ws::effect_callback(21)(&f.game, 0, &f.unit, &f.target, nullptr, owner, 0, 0, &f.pb), 0);
+    CR_CHECK_EQ(f.unit.seed, passSeed);
+    f.hit.eventFlags = kHitGetHit;
+    f.skillRow.flags = kSkillTargetCasts;
+    CR_CHECK_EQ(f.call(21, owner), 1);
+    CR_CHECK_EQ(g_cast_calls.size(), 1u);
+    if (g_cast_calls.size() == 1)
+        CR_CHECK(g_cast_calls[0].caster == &f.unit && g_cast_calls[0].target == &f.target && g_cast_calls[0].flag == 0);
+    g_cast_calls.clear();
+    f.unit.seed = passSeed;
+    CR_CHECK_EQ(ws::effect_callback(30)(&f.game, 0, &f.unit, nullptr, nullptr, owner, 0, 0, &f.pb), 1);
+    CR_CHECK_EQ(g_cast_calls.size(), 1u);
+    if (g_cast_calls.size() == 1) CR_CHECK(g_cast_calls[0].atPos && g_cast_calls[0].flag == 0);
+
+    /* an unknown skill row, an id above the limit, and a bad layer split all cast nothing */
+    g_cast_calls.clear();
+    f.unit.seed = passSeed;
+    g_skill_rows.clear();
+    add_base_entry(&f.list, kProcStat, kSkillLayer, 50);
+    CR_CHECK_EQ(f.call(30, owner), 0);
+    g_skill_rows[37] = &f.skillRow;
+    const uint32_t hugeLayer = 0x40000000u;
+    add_base_entry(&f.list, kProcStat, hugeLayer, 50);
+    CR_CHECK_EQ(f.call(30, owner_for(hugeLayer)), 0);
+    g_data_tables = {6, 31};
+    CR_CHECK_EQ(f.call(30, owner), 0);
+    g_data_tables = {0, 0};
+    CR_CHECK_EQ(f.call(30, owner), 0);
+    g_data_tables = {9, 511};
+    CR_CHECK_EQ(f.call(30, owner), 0);
+    CR_CHECK(g_cast_calls.empty());
+    CR_CHECK_EQ(ws::effect_callback(30)(&f.game, 0, nullptr, nullptr, nullptr, owner, 0, 0, &f.pb), 0);
+    CR_CHECK_EQ(ws::effect_callback(30)(nullptr, 0, &f.unit, nullptr, nullptr, owner, 0, 0, &f.pb), 0);
+}
+
+void test_effect_knockback() {
+    EffectFixture f;
+    const uint64_t owner = owner_for(0);
+    add_base_entry(&f.list, kProcStat, 0, 5);
+    const uint64_t lowSeed = find_seed([](uint32_t r) { return (r & 0x7f) < 0x20; });
+    const uint64_t midSeed = find_seed([](uint32_t r) { return (r & 0x7f) >= 0x20 && (r & 0x7f) < 0x40; });
+    const uint64_t highSeed = find_seed([](uint32_t r) { return (r & 0x7f) >= 0x40; });
+
+    /* no class row: threshold 0x40; the chance stat is not compared */
+    f.hit.eventFlags = 0x1;
+    f.unit.seed = midSeed;
+    CR_CHECK_EQ(f.call(7, owner), 1);
+    CR_CHECK_EQ(f.hit.eventFlags, 0x1u | kHitKnockback);
+    CR_CHECK_EQ(f.unit.seed, seed_step(midSeed));
+    CR_CHECK_EQ(g_class_row_lookups.size(), 1u);
+    if (g_class_row_lookups.size() == 1) CR_CHECK_EQ(g_class_row_lookups[0].second, 77);
+    f.hit.eventFlags = 0;
+    f.unit.seed = highSeed;
+    CR_CHECK_EQ(f.call(7, owner), 0);
+    CR_CHECK_EQ(f.hit.eventFlags, 0u);
+
+    /* the low flag cuts the threshold to 0x20, the high flag lifts it so every roll passes */
+    g_class_row_present = true;
+    g_class_row.flags = kKnockbackLowFlag;
+    f.unit.seed = midSeed;
+    CR_CHECK_EQ(f.call(7, owner), 0);
+    f.unit.seed = lowSeed;
+    CR_CHECK_EQ(f.call(7, owner), 1);
+    g_class_row.flags = kKnockbackHighFlag;
+    f.hit.eventFlags = 0;
+    f.unit.seed = highSeed;
+    CR_CHECK_EQ(f.call(7, owner), 1);
+    CR_CHECK_EQ(f.hit.eventFlags, kHitKnockback);
+
+    /* a player target is never looked up; missing arguments and a zero stat leave the seed alone */
+    g_class_row_lookups.clear();
+    f.target.type = kPlayer;
+    f.unit.seed = midSeed;
+    CR_CHECK_EQ(f.call(7, owner), 1);
+    CR_CHECK(g_class_row_lookups.empty());
+    f.target.type = kMonster;
+    f.unit.seed = midSeed;
+    CR_CHECK_EQ(ws::effect_callback(7)(&f.game, 0, &f.unit, &f.target, nullptr, owner, 0, 0, &f.pb), 0);
+    CR_CHECK_EQ(ws::effect_callback(7)(&f.game, 0, &f.unit, nullptr, &f.hit, owner, 0, 0, &f.pb), 0);
+    CR_CHECK_EQ(f.call(7, owner_for(1)), 0);
+    CR_CHECK_EQ(f.unit.seed, midSeed);
+}
+
+void test_effect_howl() {
+    EffectFixture f;
+    const uint64_t owner = owner_for(0);
+    add_base_entry(&f.list, kProcStat, 0, 50);
+    const uint64_t passSeed = find_seed([](uint32_t r) { return (r & 0x7f) < 50; });
+    const uint64_t failSeed = find_seed([](uint32_t r) { return (r & 0x7f) >= 50; });
+
+    f.unit.seed = passSeed;
+    CR_CHECK_EQ(f.call(8, owner), 1);
+    CR_CHECK_EQ(g_howl_calls.size(), 1u);
+    if (g_howl_calls.size() == 1) {
+        const EffectApplyCall& c = g_howl_calls[0];
+        CR_CHECK(c.game == &f.game && c.unit == &f.unit && c.target == &f.target);
+        CR_CHECK_EQ(c.a, 0x82);
+        CR_CHECK_EQ(c.b, 0x14);
+        CR_CHECK_EQ(c.c, 0x14);
+    }
+    CR_CHECK_EQ(g_type_flag_queries.size(), 1u);
+    if (g_type_flag_queries.size() == 1) CR_CHECK_EQ(g_type_flag_queries[0], 0xcu);
+    CR_CHECK_EQ(f.unit.seed, seed_step(passSeed));
+
+    g_howl_calls.clear();
+    f.unit.seed = failSeed;
+    CR_CHECK_EQ(f.call(8, owner), 0);
+    CR_CHECK(g_howl_calls.empty());
+    CR_CHECK_EQ(f.unit.seed, seed_step(failSeed));
+
+    /* a flagged monster, a player target, a zero chance and a missing target stop before the seed moves */
+    f.unit.seed = passSeed;
+    g_type_flags_result = 1;
+    CR_CHECK_EQ(f.call(8, owner), 0);
+    g_type_flags_result = 0;
+    f.target.type = kPlayer;
+    CR_CHECK_EQ(f.call(8, owner), 0);
+    f.target.type = kMonster;
+    CR_CHECK_EQ(f.call(8, owner_for(1)), 0);
+    CR_CHECK_EQ(ws::effect_callback(8)(&f.game, 0, &f.unit, nullptr, &f.hit, owner, 0, 0, &f.pb), 0);
+    CR_CHECK_EQ(f.unit.seed, passSeed);
+    CR_CHECK(g_howl_calls.size() == 0u);
+}
+
+void test_effect_stupidity() {
+    EffectFixture f;
+    const uint64_t owner = owner_for(0);
+    add_base_entry(&f.list, kProcStat, 0, 2);
+    add_base_entry(&f.list, 12, 0, 30);
+    add_base_entry(&f.targetList, 12, 0, 20);
+    const uint64_t anySeed = find_seed([](uint32_t r) { return r % 100 < 90; });
+    const auto expectedChance = [&](bool third) {
+        int32_t x = ((30 + 2 * 4) - 20) * 5 + 30;
+        if (third && x > 0) x /= 3;
+        return x < 2 ? 1 : (x < 99 ? x : 99);
+    };
+
+    /* the chance is capped at 99; the event with a third of the chance divides before the cap */
+    for (int32_t event : {0, 6}) {
+        const int32_t chance = expectedChance(event == 6);
+        f.unit.seed = anySeed;
+        const uint32_t roll = static_cast<uint32_t>(seed_step(anySeed)) % 100;
+        g_stupidity_calls.clear();
+        f.unit.castId = 3;
+        const int32_t r = f.call(9, owner, event, 11);
+        CR_CHECK_EQ(r, static_cast<int32_t>(roll < static_cast<uint32_t>(chance)));
+        CR_CHECK_EQ(f.unit.seed, seed_step(anySeed));
+        CR_CHECK_EQ(f.unit.castId, 3);
+        if (r == 1 && g_stupidity_calls.size() == 1) {
+            const uint32_t margin = static_cast<uint32_t>(chance) - roll;
+            CR_CHECK_EQ(g_stupidity_calls[0].a, static_cast<int32_t>((((margin * 205) & 0xffff) >> 10) + 1));
+            CR_CHECK_EQ(g_stupidity_calls[0].castIdSeen, 11);
+        }
+        if (event == 6) CR_CHECK_EQ(chance, 40);
+    }
+
+    /* a high-level target drops the chance to one in a hundred (roll zero only) */
+    add_base_entry(&f.targetList, 12, 0, 90);
+    const uint64_t zeroSeed = find_seed([](uint32_t r) { return r % 100 == 0; });
+    g_stupidity_calls.clear();
+    f.unit.seed = zeroSeed;
+    CR_CHECK_EQ(f.call(9, owner, 6), 1);
+    CR_CHECK_EQ(g_stupidity_calls.size(), 1u);
+    if (g_stupidity_calls.size() == 1) CR_CHECK_EQ(g_stupidity_calls[0].a, 1);
+    g_stupidity_calls.clear();
+    f.unit.seed = anySeed;
+    CR_CHECK_EQ(f.call(9, owner), static_cast<int32_t>(static_cast<uint32_t>(seed_step(anySeed)) % 100 == 0));
+
+    /* a negative stat still counts; zero, a player target and a missing argument stop first */
+    g_stupidity_calls.clear();
+    f.unit.seed = zeroSeed;
+    add_base_entry(&f.list, kProcStat, 0, 0);
+    CR_CHECK_EQ(f.call(9, owner), 0);
+    add_base_entry(&f.list, kProcStat, 0, -1);
+    CR_CHECK_EQ(f.call(9, owner), 1);
+    add_base_entry(&f.list, kProcStat, 0, 2);
+    f.unit.seed = zeroSeed;
+    f.target.type = kPlayer;
+    CR_CHECK_EQ(f.call(9, owner), 0);
+    CR_CHECK_EQ(ws::effect_callback(9)(&f.game, 0, &f.unit, nullptr, &f.hit, owner, 0, 0, &f.pb), 0);
+    CR_CHECK_EQ(f.unit.seed, zeroSeed);
+}
+
+/* A wide effect callback with a binding missing does nothing, and says which binding once. */
+void test_effect_blockers() {
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    reset_test_state();
+    setup_bindings(bindings);
+    bind_effect_tables(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.fn.CastSkillAtPos", nullptr);
+    bindings.set_const("game.const.MonStats2FlagKnockbackLow", 0);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.effectBlockers.skillOnEvent != nullptr);
+    CR_CHECK(ws::g_ws.effectBlockers.howl == nullptr);
+    CR_CHECK(ws::g_ws.effectBlockers.stupidity == nullptr);
+
+    FakeStatList list(0, kPlayer, nullptr);
+    FakeUnit unit = make_unit(kPlayer, &list, 5);
+    FakeGame game{};
+    FakeHit hit{};
+    ParamBlock pb{kMonster, 6};
+    unit.seed = 9;
+    add_base_entry(&list, kProcStat, kSkillLayer, 100);
+    for (int i = 0; i < 2; ++i)
+        CR_CHECK_EQ(ws::effect_callback(30)(&game, 0, &unit, nullptr, &hit, owner_for(kSkillLayer), 0, 0, &pb), 0);
+    CR_CHECK_EQ(unit.seed, 9u);
+    CR_CHECK(g_cast_calls.empty());
+    CR_CHECK_EQ(count_lines_with("effect callback 30 is disabled: game.fn.CastSkillAtPos is not bound"), 1);
+    CR_CHECK_EQ(ws::effect_callback(21)(&game, 0, &unit, nullptr, &hit, owner_for(kSkillLayer), 0, 0, &pb), 0);
+    CR_CHECK_EQ(count_lines_with("effect callback 21 is disabled"), 1);
     std::vector<std::string>().swap(g_error_lines);
 }
 
@@ -3546,6 +3998,12 @@ int main() {
         test_unbound_fn();
         reset_test_state();
         test_effect_callback_table();
+        reset_test_state();
+        test_effect_skill_on_event();
+        test_effect_knockback();
+        test_effect_howl();
+        test_effect_stupidity();
+        test_effect_blockers();
         reset_test_state();
         test_layout_blocked_everywhere();
         reset_test_state();

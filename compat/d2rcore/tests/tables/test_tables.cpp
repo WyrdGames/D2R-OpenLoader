@@ -3,6 +3,7 @@
  * Covers all 80 vectors from docs/specs/d2rcore-compat/tables.md section 9.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
+#include "openloader/compat/d2rcore_charstats.hpp"
 #include "cr_harness.hpp"
 #include "tables_internal.h"
 #include "openloader/compat/d2rcore_record.hpp"
@@ -82,7 +83,7 @@ struct FakeUnit {
 struct FakeGame {
     uint32_t data_set; FakeSeedPair seed; int32_t data_version;
 };
-struct FakeExcelField { intptr_t type; intptr_t offset; };
+struct FakeExcelField { intptr_t type; intptr_t offset; void* lookup = nullptr; };
 struct FakeStrView { const char* data; size_t length; };
 struct FakeLaunchParams {
     bool txt_mode; bool txt_force; bool controller_ui;
@@ -374,6 +375,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.name_node.id",   offsetof(FakeNameNode, id));
     b.set_field("game.field.excel_field.type",   offsetof(FakeExcelField, type));
     b.set_field("game.field.excel_field.offset", offsetof(FakeExcelField, offset));
+    b.set_field("game.field.excel_field.lookup", offsetof(FakeExcelField, lookup));
     b.set_field("game.field.str_view.data",   offsetof(FakeStrView, data));
     b.set_field("game.field.str_view.length", offsetof(FakeStrView, length));
     b.set_field("game.field.launch_params.txt_mode",      offsetof(FakeLaunchParams, txt_mode));
@@ -1575,6 +1577,62 @@ static void test_v64_v66() {
     g_tcs = {};
 }
 
+// The game's own string id lookup passes this fallback for every key it cannot resolve.
+static constexpr uint32_t kGameFallbackId = 90;
+static uint32_t fake_game_string_lookup(const char*) { return kGameFallbackId; }
+static uint32_t fake_other_lookup(const char*) { return 7; }
+using FieldLookup = uint32_t (*)(const char*);
+static const char* g_cells[3];
+static uint32_t g_ids[3];
+static void* g_other_lookup_seen = nullptr;
+static void string_cells_orig(uint8_t, void*, const char*, void* fields, size_t, void*, bool) {
+    auto* f = static_cast<FakeExcelField*>(fields);
+    auto lookup = reinterpret_cast<FieldLookup>(f[0].lookup);
+    for (int i = 0; i < 3; ++i) g_ids[i] = lookup(g_cells[i]) & 0xFFFF;
+    g_other_lookup_seen = f[1].lookup;
+}
+
+static void test_v106_string_field_default() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original",
+        reinterpret_cast<void(*)(void)>(&string_cells_orig));
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup",
+        reinterpret_cast<void(*)(void)>(&fake_game_string_lookup));
+    const uint16_t saved_default = g_default_sid.id;
+    g_default_sid.id = 91;
+    get_store(0).by_key["d2r:Known"] = {"Known text", 5, true};
+
+    FakeExcelField fields[] = {
+        {24, 0, reinterpret_cast<void*>(&fake_game_string_lookup)},
+        {28, 2, reinterpret_cast<void*>(&fake_other_lookup)},
+        {-1, 0},
+    };
+    g_cells[0] = "Known"; g_cells[1] = "Unknown"; g_cells[2] = "";
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "misc", fields, 4, nullptr, false);
+        CR_CHECK_EQ(g_ids[0], 5u);
+        CR_CHECK_EQ(g_ids[1], 91u);
+        CR_CHECK_EQ(g_ids[2], kGameFallbackId);
+        CR_CHECK(g_other_lookup_seen == reinterpret_cast<void*>(&fake_other_lookup));
+        CR_CHECK(fields[0].lookup == reinterpret_cast<void*>(&fake_game_string_lookup));
+      INTERCEPT_EXPECT_OK()
+    }
+
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup", nullptr);
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "misc", fields, 4, nullptr, false);
+        CR_CHECK_EQ(g_ids[1], kGameFallbackId);
+        CR_CHECK(log_has("ERROR", "game.fn.excel_string_id_lookup is not bound"));
+      INTERCEPT_EXPECT_OK()
+    }
+
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
+    get_store(0).by_key.erase("d2r:Known");
+    g_default_sid.id = saved_default;
+}
+
 static void test_v67_v69() {
     auto fn = get_exp<void(uint8_t, const char*, void*)>(1040);
     // V67: tableName "" -> original called, no TCS
@@ -2177,6 +2235,168 @@ static void test_load_excel_table_forwards() {
     CR_CHECK(log_has("ERROR", "Table check failed: levels: the game's table loader is not bound"));
 }
 
+struct FakeFieldDesc { const char* name; uint32_t type; uint32_t size; uint64_t offset; uint64_t linker; };
+
+struct CaptureCall {
+    int calls = 0;
+    std::string output_name = "unset";
+    std::vector<FakeFieldDesc> fields;
+};
+static CaptureCall g_capture;
+
+// Like the game's loader in TXT mode: asks the sink for rows, fills the described columns, releases the sink.
+static void capture_load_excel(uint32_t, const char*, void*, void* a4, void* fields, size_t row_size,
+                               void* sink) {
+    if (row_size != sizeof(ol::cr::charstats::TwoHanded)) return;
+    ++g_capture.calls;
+    g_capture.output_name = static_cast<const char*>(a4);
+    auto* d = static_cast<const FakeFieldDesc*>(fields);
+    g_capture.fields.assign(d, d + 3);
+    struct Vtbl { void (*release)(void*, int); void* (*allocate)(void*, const uint32_t*); };
+    const Vtbl* vtbl = *static_cast<const Vtbl* const*>(sink);
+    const uint32_t count = 2;
+    auto* rows = static_cast<uint8_t*>(vtbl->allocate(sink, &count));
+    const uint32_t codes[] = {0x20202020, 0x6D697267};
+    for (uint32_t i = 0; i < count; ++i) {
+        std::memcpy(rows + i * row_size + d[0].offset, &codes[i], sizeof(uint32_t));
+        rows[i * row_size + d[1].offset] = static_cast<uint8_t>(i);
+    }
+    vtbl->release(sink, 0);
+    *static_cast<uintptr_t*>(sink) = 1;
+}
+
+static void test_charstats_two_handed_capture() {
+    namespace charstats = ol::cr::charstats;
+    auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
+    FakeExcelField fields[] = {{0, 4}, {-1, 0}};
+    char bin[] = "charstats";
+    g_tcs.LoadTable = nullptr;
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&capture_load_excel));
+    charstats::publish(2, {{0x6D697267, 0}});
+
+    // Without the column types bound nothing extra is loaded and stale rows are dropped.
+    g_lp = {};
+    g_capture = {};
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(2, "charstats", bin, bin, fields, 64, nullptr);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(g_capture.calls, 0);
+    CR_CHECK(!charstats::find(2, 0));
+    CR_CHECK(log_has("ERROR", "CharStats two-handed columns are not captured for game version 2"));
+
+    g_bindings->set_const("game.const.excel_field_stride", sizeof(FakeFieldDesc));
+    g_bindings->set_const("game.const.excel_field_code", 9);
+    g_bindings->set_const("game.const.excel_field_byte", 4);
+    g_bindings->set_field("game.field.excel_field.name", offsetof(FakeFieldDesc, name));
+    g_bindings->set_field("game.field.excel_field.type", offsetof(FakeFieldDesc, type));
+    g_bindings->set_field("game.field.excel_field.offset", offsetof(FakeFieldDesc, offset));
+
+    g_lp = {};
+    { INTERCEPT_BEGIN()
+        fn(2, "CharStats", bin, bin, fields, 64, nullptr);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(g_capture.calls, 1);
+    CR_CHECK(g_capture.output_name.empty());
+    CR_CHECK(!g_lp.txt_mode);
+    CR_CHECK(g_capture.fields.size() == 3);
+    if (g_capture.fields.size() == 3) {
+        CR_CHECK(std::strcmp(g_capture.fields[0].name, "TwoHandedOffHandRestrictItemType") == 0);
+        CR_CHECK_EQ(g_capture.fields[0].type, 9u);
+        CR_CHECK(std::strcmp(g_capture.fields[1].name, "TwoHandedDamageAsOneHanded") == 0);
+        CR_CHECK_EQ(g_capture.fields[1].type, 4u);
+        CR_CHECK_EQ(g_capture.fields[2].type, static_cast<uint32_t>(-1));
+    }
+    auto second = charstats::find(2, 1);
+    CR_CHECK(second.has_value());
+    if (second) {
+        CR_CHECK_EQ(second->restrict_item_type_code, 0x6D697267u);
+        CR_CHECK_EQ(static_cast<int>(second->damage_as_one_handed), 1);
+    }
+    CR_CHECK(!charstats::find(2, 2));
+    CR_CHECK(!charstats::find(3, 1));
+
+    // Other tables are loaded once.
+    g_capture = {};
+    { INTERCEPT_BEGIN()
+        fn(2, "levels", bin, bin, fields, sizeof(charstats::TwoHanded) + 1, nullptr);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(g_capture.calls, 0);
+
+    charstats::publish(2, {});
+    g_bindings->set_const("game.const.excel_field_stride", sizeof(FakeExcelField));
+    g_bindings->set_field("game.field.excel_field.type", offsetof(FakeExcelField, type));
+    g_bindings->set_field("game.field.excel_field.offset", offsetof(FakeExcelField, offset));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+}
+
+// Stock CharStats: eight class rows, only the last names a restriction type; no custom table anywhere.
+static void stock_charstats_load(uint32_t, const char*, void*, void*, void* fields, size_t row_size,
+                                 void* sink) {
+    if (row_size != sizeof(ol::cr::charstats::TwoHanded)) return;
+    ++g_capture.calls;
+    auto* d = static_cast<const FakeFieldDesc*>(fields);
+    struct Vtbl { void (*release)(void*, int); void* (*allocate)(void*, const uint32_t*); };
+    const Vtbl* vtbl = *static_cast<const Vtbl* const*>(sink);
+    const uint32_t count = 8;
+    auto* rows = static_cast<uint8_t*>(vtbl->allocate(sink, &count));
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t code = i + 1 == count ? 0x6D697267u : 0x20202020u;
+        std::memcpy(rows + i * row_size + d[0].offset, &code, sizeof(uint32_t));
+        rows[i * row_size + d[1].offset] = 0;
+    }
+    vtbl->release(sink, 0);
+    *static_cast<uintptr_t*>(sink) = 1;
+}
+
+static void test_charstats_stock_rows_are_captured() {
+    namespace charstats = ol::cr::charstats;
+    auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
+    FakeExcelField fields[] = {{0, 4}, {-1, 0}};
+    char bin[] = "charstats";
+    g_tcs.LoadTable = nullptr;
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&stock_charstats_load));
+    g_bindings->set_const("game.const.excel_field_stride", sizeof(FakeFieldDesc));
+    g_bindings->set_const("game.const.excel_field_code", 9);
+    g_bindings->set_const("game.const.excel_field_byte", 4);
+    g_bindings->set_field("game.field.excel_field.name", offsetof(FakeFieldDesc, name));
+    g_bindings->set_field("game.field.excel_field.type", offsetof(FakeFieldDesc, type));
+    g_bindings->set_field("game.field.excel_field.offset", offsetof(FakeFieldDesc, offset));
+
+    g_lp = {};
+    g_capture = {};
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", bin, bin, fields, 64, nullptr);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(g_capture.calls, 1);
+    for (uint32_t cls = 0; cls < 7; ++cls) {
+        auto row = charstats::find(0, cls);
+        CR_CHECK(row.has_value());
+        if (row) CR_CHECK_EQ(row->restrict_item_type_code, 0x20202020u);
+    }
+    auto last = charstats::find(0, 7);
+    CR_CHECK(last.has_value());
+    if (last) {
+        CR_CHECK_EQ(last->restrict_item_type_code, 0x6D697267u);
+        CR_CHECK_EQ(static_cast<int>(last->damage_as_one_handed), 0);
+    }
+    CR_CHECK(!charstats::find(0, 8));
+
+    charstats::publish(0, {});
+    g_bindings->set_const("game.const.excel_field_stride", sizeof(FakeExcelField));
+    g_bindings->set_field("game.field.excel_field.type", offsetof(FakeExcelField, type));
+    g_bindings->set_field("game.field.excel_field.offset", offsetof(FakeExcelField, offset));
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+}
+
 static void test_load_excel_table_forces_txt() {
     auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
     FakeExcelField fields[] = {{0, 4}, {-1, 0}};
@@ -2618,6 +2838,7 @@ int main() {
     test_v61_v63();
     test_v62_v90_txt_flags();
     test_v64_v66();
+    test_v106_string_field_default();
     test_v67_v69();
     test_v70_v71();
     test_v91_v92();
@@ -2634,6 +2855,8 @@ int main() {
     test_v79_v80();
     test_load_excel_table_forwards();
     test_load_excel_table_forces_txt();
+    test_charstats_two_handed_capture();
+    test_charstats_stock_rows_are_captured();
     test_abort_and_fatal_are_logged();
     test_relation_words_are_32_bit();
     test_vector_external_is_capacity_bit();

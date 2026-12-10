@@ -220,6 +220,17 @@ struct WsBindings {
     int32_t  (*fn_StackRefillContext)(void*);
     int32_t  (*fn_ItemRepairCost)(void*, void*, int32_t, void*, int32_t, int32_t);
 
+    /* Effect callbacks (§2.6). */
+    void*    (*fn_GetSkillRecord)(uint8_t, int32_t);
+    void*    (*fn_MonStats2RowOfClass)(uint8_t, int32_t);
+    int32_t  (*fn_MonsterHasTypeFlags)(void*, uint32_t);
+    void     (*fn_CastSkillAtUnit)(void*, int32_t, int32_t, void*, int32_t);
+    void     (*fn_CastSkillAtPos)(void*, int32_t, int32_t, uint32_t, uint32_t, int32_t);
+    uint32_t (*fn_UnitPosX)(void*);
+    uint32_t (*fn_UnitPosY)(void*);
+    void     (*fn_ApplyItemHowl)(void*, void*, void*, int32_t, int32_t, int32_t);
+    void     (*fn_ApplyItemStupidity)(void*, void*, void*, int32_t);
+
     /* Item stat line renderer (1341). */
     void*    (*fn_DataTables)(uint8_t);
     void     (*fn_StatRangeCollect)(void*, void*, void*, const void*, void*);
@@ -401,6 +412,15 @@ struct WsBindings {
     intptr_t f_propertyrec_max;
 
     intptr_t f_monstats2row_componentCounts;
+    intptr_t f_monstats2row_flags;
+
+    intptr_t f_unit_seed;
+    intptr_t f_seed_lo;
+    intptr_t f_seed_hi;
+    intptr_t f_unit_flags2;
+    intptr_t f_unit_castId;
+    intptr_t f_skillrow_flags;
+    intptr_t f_dmg_eventFlags;
 
     /* ── game.const ── */
     int32_t  c_UnitTypePlayer;
@@ -467,6 +487,14 @@ struct WsBindings {
     uint32_t c_ItemRepairClassFlag;
     uint32_t c_ItemRepairExcludedFlag;
     uint32_t c_ItemStackNotifyFlag;
+    uint32_t c_SeedMultiplier;
+    uint32_t c_HitFlagOnAttackSkill;
+    uint32_t c_HitEventFlagGetHit;
+    uint32_t c_HitEventFlagKnockback;
+    uint32_t c_SkillFlagTargetCasts;
+    uint32_t c_UnitFlagCastingEffect;
+    uint32_t c_MonStats2FlagKnockbackLow;
+    uint32_t c_MonStats2FlagKnockbackHigh;
 
     uint32_t c_SlExtended;
     uint32_t c_SlTracked;
@@ -499,6 +527,15 @@ struct WsBindings {
     const char* renderBlocker;
     void (*logError)(const char*);
 
+    /* First binding each wide effect callback needs that is missing, or
+     * null. While one is set, that callback does nothing and returns 0. */
+    struct EffectBlockers {
+        const char* skillOnEvent;
+        const char* knockback;
+        const char* howl;
+        const char* stupidity;
+    } effectBlockers;
+
     char ringBuf[128][1024];
     int32_t ringPos;
 
@@ -512,6 +549,7 @@ using EffectCallbackFn = int32_t (*)(void* game, int32_t event, void* unit, void
 
 /* The compat effect-callback table (§2.6); null for index 0, an index above 0x28 and nothing else. */
 EffectCallbackFn effect_callback(int32_t index);
+void resolve_effect_blockers(const ol_cr_bindings_t* bindings);
 
 /* Stat list flag bits (§2.3) are game-owned: every bit value is resolved
  * from the seam registry (game.const.StatListFlag*) into g_ws.c_Sl*. */
