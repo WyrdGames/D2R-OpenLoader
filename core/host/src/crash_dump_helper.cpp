@@ -138,6 +138,12 @@ HANDLE OpenDirectoryHandle(const std::filesystem::path& path, bool innermost) {
 	                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 }
 
+// The sharing rule above refuses a folder that something else holds open for write. That is rare and can be
+// someone else's doing, so the refusal says why no dump was written.
+void LogFolderBusy(const DumpHelperOptions& options) {
+	Log(options, "OL-DUMP-FOLDER-BUSY a crash dump folder is open elsewhere with write access, so it cannot be held safely; no dump was written");
+}
+
 unsigned long HandleAttributes(const DumpHelperOptions& options, const std::filesystem::path& path, HANDLE handle) {
 	if (options.inspect != nullptr) {
 		return options.inspect(path.c_str(), handle);
@@ -168,6 +174,10 @@ bool OpenDirectoryChain(const DumpHelperOptions& options, const std::filesystem:
 		HANDLE handle = OpenDirectoryHandle(path, innermost);
 		if (handle == INVALID_HANDLE_VALUE) {
 			const DWORD error = GetLastError();
+			if (error == ERROR_SHARING_VIOLATION) {
+				LogFolderBusy(options);
+				return false;
+			}
 			if (i == 0 || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) {
 				return false;
 			}
@@ -175,6 +185,9 @@ bool OpenDirectoryChain(const DumpHelperOptions& options, const std::filesystem:
 			(void)MakeDirectory(options, path);
 			handle = OpenDirectoryHandle(path, innermost);
 			if (handle == INVALID_HANDLE_VALUE) {
+				if (GetLastError() == ERROR_SHARING_VIOLATION) {
+					LogFolderBusy(options);
+				}
 				return false;
 			}
 		}

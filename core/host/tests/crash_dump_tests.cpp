@@ -17,7 +17,6 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <vector>
 #include <string>
 #include <thread>
 
@@ -592,6 +591,33 @@ void RelativeCreatePrimitive() {
 	Remove(dir);
 }
 
+// A folder that something else holds open for write cannot be held under the no-write-sharing rule: no dump is
+// written, and the log says why.
+std::string g_busyLine;
+
+void RecordBusyLog(const char* line) {
+	g_busyLine = line;
+}
+
+void BusyFolderIsLogged() {
+	const auto dir = FreshDirectory();
+	Reset();
+	g_busyLine.clear();
+	const auto folder = dir / L"outer";
+	std::error_code error;
+	std::filesystem::create_directories(folder, error);
+	HANDLE other = CreateFileW(folder.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+	                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	CHECK(other != INVALID_HANDLE_VALUE);
+	DumpHelperOptions options = HelperOptions(folder, &CountingWriter);
+	options.log               = &RecordBusyLog;
+	CHECK(RunDumpHelper(FakeTarget(), options).empty());
+	CHECK_EQ(g_writeCalls, 0);
+	CHECK(g_busyLine.find("OL-DUMP-FOLDER-BUSY") != std::string::npos);
+	if (other != INVALID_HANDLE_VALUE) CloseHandle(other);
+	Remove(dir);
+}
+
 int  g_logCalls = 0;
 bool g_logSaid  = false;
 
@@ -925,6 +951,7 @@ int main(int argc, char** argv) {
 	    {"components_pinned", ComponentsPinned},
 	    {"cleanup_through_handle", CleanupOnlyThroughHandle},
 	    {"components_no_write_share", ComponentsNotShareableForWrite},
+	    {"busy_folder_is_logged", BusyFolderIsLogged},
 	    {"creates_relative", CreatesRelativeToFolderHandle},
 	    {"relative_create_primitive", RelativeCreatePrimitive},
 	    {"helper_kills_target", HelperKillsTarget},

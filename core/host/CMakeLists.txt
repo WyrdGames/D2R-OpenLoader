@@ -56,7 +56,7 @@ target_compile_definitions(ol_core_crash_dump_tests PRIVATE "OL_DUMP_HELPER_PATH
 add_dependencies(ol_core_crash_dump_tests openloader-dump)
 foreach(scenario IN ITEMS local_dump directory refuses_remote unwritable worker_thread deadline linked_folder redirected_file
         blocked_folder components_pinned cleanup_through_handle helper_kills_target end_spawn_fails end_helper_exits end_helper_hangs end_spawn_blocks end_helper_missing end_to_end
-        components_no_write_share creates_relative relative_create_primitive end_prepared_helper helper_handle_rights)
+        components_no_write_share creates_relative relative_create_primitive end_prepared_helper helper_handle_rights busy_folder_is_logged)
     add_test(NAME ol_core_crash_dump_${scenario} COMMAND ol_core_crash_dump_tests ${scenario})
     set_tests_properties(ol_core_crash_dump_${scenario} PROPERTIES TIMEOUT 120)
 endforeach()
