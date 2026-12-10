@@ -37,7 +37,7 @@ Signatures and layouts below follow the game image wherever it disagrees with th
 - **1141** takes a third argument, a flag; its whole register goes to the original.
 - **1211**'s fifth argument is an optional pointer to a 32-bit value the decoder fills, not to a unit pointer.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
-- **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
+- **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives, and all three go to the original: it writes the page behind the header.
 - **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
 - **1061** receives the buffer itself, not a pointer to the buffer pointer.
 - **1062** and **1360**: the game's originals return nothing. The exports return 0 once the original has been called; only a missing original returns the failure value 1. Where the spec says these return "the original's result", OpenLoader reports success unless its own checks fail, and 1062 can no longer see a close failure.
@@ -566,7 +566,7 @@ Arguments: game, client, player (the player is passed through to original). Retu
 
 Arguments: two pass-through arguments, then the page's 64-byte header; 1216 takes a fourth pass-through argument after it (§0.2). Despite its name, 1216 writes every tab page: each normal tab (kind 0) and the advanced-stash page (kind 1), one call per page, and its error line names the section `advanced stash` for both kinds. 1217 writes the expansion player-data page holding the Chronicle block (kind 2), which is always the last page.
 
-1. While saving is disabled (§1.7): log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
+1. While saving is disabled (§1.7): log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original with every argument: 1216 with all four, 1217 with all three.
 2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set the stash latch; return 0.
 3. A section longer than 65,535 bytes does not fit the header's u16 length (§1.4): log ERROR `"Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the %d a stash page header can record. The save batch was cancelled."`, set the stash latch and return 0.
 4. Success: write the header's version field (bytes 8–11): the extended value when extended is enabled, 105 otherwise. Return the section length.

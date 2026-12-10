@@ -8,6 +8,7 @@ add_library(ol_cr_widestats STATIC
   widestats_effects.cpp
   widestats_combat.cpp
   widestats_charges.cpp
+  widestats_render.cpp
   widestats_wire.cpp
   widestats_register.cpp
 )

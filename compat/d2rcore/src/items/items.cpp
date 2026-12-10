@@ -414,7 +414,7 @@ InvResult PageGridMove(GridClaim* claim, void* grid, const int32_t* cell,
  * ================================================================ */
 
 bool ConfirmCustomPagePlacement(void* item, const void* location,
-                                uint32_t commit) {
+                                bool commit) {
     auto gt  = BFn<int32_t(const void*)>("game.fn.unit_get_type");
     auto gid = BFn<void*(void*)>("game.fn.item_get_data");
     auto gm  = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
@@ -465,7 +465,7 @@ bool ConfirmCustomPagePlacement(void* item, const void* location,
     if (!gt || !gid) return false;
     if (gt(item) != TItem) return false;
     void* idata = gid(item);
-    if (!idata || !location || commit == 0) return false;
+    if (!idata || !location || !commit) return false;
 
     /* 2. Item state */
     if (!gm || gm(item) != MStored) return false;
@@ -763,10 +763,10 @@ int64_t ResolveCustomPlayerPageInventoryRecordId(void* unit, uint32_t page,
 
 /* 3.6 RelocateItemInLocationModel (1045) */
 uint32_t RelocateItemInLocationModel(void* model, void* item,
-                                     const void* location, uint32_t commit) {
+                                     const void* location, bool commit) {
     if (model && ConfirmCustomPagePlacement(item, location, commit))
         return 1;
-    auto orig = BFn<uint32_t(void*, void*, const void*, uint32_t)>(
+    auto orig = BFn<uint32_t(void*, void*, const void*, bool)>(
                     "game.fn.original_RelocateItemInLocationModel");
     return orig ? orig(model, item, location, commit) : 0;
 }
@@ -1457,8 +1457,8 @@ void UpdateInventoryItemControllerLegend(void* widget) {
                     "game.fn.original_UpdateInventoryItemControllerLegend");
     if (orig) orig(widget);
 
-    auto uhi = BFn<void*(void*)>("game.fn.ui_hovered_item");
-    void* item = uhi ? uhi(widget) : nullptr;
+    auto uhi = BFn<void*(void*, void*)>("game.fn.ui_hovered_item");
+    void* item = uhi ? uhi(widget, nullptr) : nullptr;
 
     ItemSettings s = GetSettings();
     if (!s.item_stat_ranges) return;

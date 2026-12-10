@@ -2085,6 +2085,13 @@ static void test_v79_v80() {
       INTERCEPT_EXPECT_OK()
     }
 
+    // The id is 16 bits: stale upper bits in the register must not change the lookup.
+    { INTERCEPT_BEGIN()
+        const char* r = fn(0xABCD0007u);
+        CR_CHECK(std::strcmp(r, "Bar") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
     // V80: id 9 unregistered, missing text "?"
     g_missing_text_val = "?";
     { INTERCEPT_BEGIN()

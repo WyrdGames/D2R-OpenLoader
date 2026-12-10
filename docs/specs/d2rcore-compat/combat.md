@@ -105,7 +105,7 @@ Returns an integer; 0 on any failure.
 | 1095 | `ServerSkillDoHexBane` | `int64 (Game* game, Unit* caster, int32 skillId, int32 skillLevel)` |
 | 1096 | `ProcessMonsterSpecialEndDeath` | `void (Game* game, Unit* monster)` |
 | 1127 | `ResolveMiasmaChainCollisionTarget` | `int64 (CollisionContext* ctx, Unit* missile)` |
-| 1128 | `ApplyResistanceComponentWithPrimeEvilThreat` | `int64 (DamageContext* dc, ResistComponent* comp)` |
+| 1128 | `ApplyResistanceComponentWithPrimeEvilThreat` | `int32 (DamageContext* dc, ResistComponent* comp, int32 flag)` |
 | 1129 | `ScoreBaalTargetWithPrimeEvilThreat` | `int64 (Unit* boss, Unit* target, int64 a3, int64 a4)` |
 | 1130 | `ScoreAiThink4TargetWithPrimeEvilThreat` | `int64 (Game* game, Unit* boss, Unit* target, void* targetInfo)` |
 | 1131 | `ServerSkillDoSigilDeath` | `int64 (Game* game, Unit* caster, int32 skillId, int32 skillLevel)` |
@@ -312,7 +312,7 @@ Never calls the original. Null ctx, null missile, or null `game.field.collision_
 
 ### 1128 `ApplyResistanceComponentWithPrimeEvilThreat`
 
-Forward first; its result `r` is always returned.
+Forward first, passing all three arguments unchanged (the original reads `flag`, a 32-bit int); its int32 result `r` is always returned. The game ignores the result.
 
 Threat is recorded only when: `dc`, `comp` and `game.field.resist_component.value` are non-null; `game.field.damage_ctx.game` and `game.field.damage_ctx.defender` are non-null; the defender is a monster with class id ≥ 0 whose MonStats row has `game.const.monstats_flag_prime_evil`; and the attacker (`game.field.damage_ctx.attacker`) is a player, or is a missile with an owner that is found and is a player. That player is the *holder*; the defender is the *boss*.
 

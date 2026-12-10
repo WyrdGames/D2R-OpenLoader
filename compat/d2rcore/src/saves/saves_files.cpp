@@ -560,12 +560,12 @@ static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_
                                [&] { return orig ? orig(a1, owner, pageHeader, a4) : 0; });
 }
 
-/* 1217 */
+/* 1217: the original writes the page behind the header, so all three arguments go to it. */
 static int32_t WriteExpansionPlayerDataSaveToBuffer(void* a1, void* owner, uint8_t* pageHeader) {
-    auto orig = need_original<int32_t(void*, void*)>(
+    auto orig = need_original<int32_t(void*, void*, uint8_t*)>(
         "WriteExpansionPlayerDataSaveToBuffer", "game.fn.WriteExpansionPlayerDataSaveToBuffer.original");
     return write_stash_section("expansion player data", owner, pageHeader,
-                               [&] { return orig ? orig(a1, owner) : 0; });
+                               [&] { return orig ? orig(a1, owner, pageHeader) : 0; });
 }
 
 /* 1221: the game passes the client, which the spec omits; commit and abort both receive it. */

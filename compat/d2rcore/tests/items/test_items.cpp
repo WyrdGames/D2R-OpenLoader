@@ -191,6 +191,7 @@ struct TS {
     bool orig_called = false;
     int  orig_count  = 0;
     uint32_t orig_highlight = 999;
+    uint8_t orig_commit = 0xEE;
 
     /* configurable returns */
     const char* localize_map[16][2] = {};
@@ -277,6 +278,8 @@ struct TS {
     int     msg_free_count = 0;
     bool    msg_argument_set = false;
     void*   hovered_item_ret = nullptr;
+    void*   hovered_widget = nullptr;
+    void*   hovered_cell_out = this;
     void*   controller_legend_ret = nullptr;
     void*   controller_ret = nullptr;
     int32_t button_glyph_ret = 0;
@@ -483,7 +486,11 @@ static void* fake_msg_arg(void* msg, const char* a) {
 }
 static void fake_msg_post(void*) { ts.msg_count++; }
 static void fake_free_block(void*, void* block) { ts.msg_freed = block; ts.msg_free_count++; }
-static void* fake_hovered_item(void*) { return ts.hovered_item_ret; }
+static void* fake_hovered_item(void* widget, void* cellOut) {
+    ts.hovered_widget = widget;
+    ts.hovered_cell_out = cellOut;
+    return ts.hovered_item_ret;
+}
 static void* fake_controller_legend() { return ts.controller_legend_ret; }
 static void* fake_current_controller() { return ts.controller_ret; }
 static int32_t fake_button_glyph(void*, intptr_t) { return ts.button_glyph_ret; }
@@ -566,8 +573,8 @@ static uint64_t fake_orig_resolve_grid(void*, int32_t, void*, void*) {
 static int64_t fake_orig_resolve_page_id(void*, uint32_t, uint32_t) {
     ts.orig_called = true; return 99;
 }
-static uint32_t fake_orig_relocate(void*, void*, const void*, uint32_t) {
-    ts.orig_called = true; return 77;
+static uint32_t fake_orig_relocate(void*, void*, const void*, uint8_t commit) {
+    ts.orig_called = true; ts.orig_commit = commit; return 77;
 }
 static void fake_orig_belt(void*, uint32_t, uint8_t) { ts.orig_called = true; }
 static void fake_orig_draw_grid(void*, void*, void*, uint32_t hl) {
@@ -1219,8 +1226,9 @@ static void V24() {
     CR_CHECK_EQ(r, 77u);
 }
 
-/* Runs 1045 on a legal item with the owner's two flag dwords and the session role as given. */
-static uint32_t run_1045(uint32_t owner_flags, uint32_t owner_flags2, int32_t role) {
+/* The V25 setup: a relocation that only restates the item's place on the custom page,
+ * with the owner's two flag dwords and the session role as given. */
+static uint32_t run_1045(uint32_t owner_flags, uint32_t owner_flags2, int32_t role, uint64_t commit) {
     ts.reset();
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 42;
     player.flags = owner_flags; player.flags2 = owner_flags2; player.data_version = C_DV_LOD;
@@ -1260,35 +1268,51 @@ static uint32_t run_1045(uint32_t owner_flags, uint32_t owner_flags2, int32_t ro
     ts.find_px = 1; ts.find_py = 2;
 
     int model = 1;
-    uint32_t r = EX<uint32_t(void*, void*, const void*, uint32_t)>(1045)
-                     (&model, &item, &loc, 1);
-    return r;
+    return EX<uint32_t(void*, void*, const void*, uint64_t)>(1045)
+                     (&model, &item, &loc, commit);
+}
+
+static uint32_t relocate_restating_place(uint64_t commit) {
+    return run_1045(0, 0, C_ROLE_OFFLINE, commit);
 }
 
 /* V25: full happy path → 1, original not called, page use released */
 static void V25() {
-    uint32_t r = run_1045(0, 0, C_ROLE_OFFLINE);
+    uint32_t r = relocate_restating_place(1);
     CR_CHECK(!ts.orig_called);
     CR_CHECK_EQ(r, 1u);
     CR_CHECK(ts.page_use_released);
 }
 
-/* V25b: the dead and pending-removal bits are read from the second flags dword */
+/* V25b: commit is a byte flag; the upper bits of its register are garbage */
 static void V25b() {
-    run_1045(0, C_UFLAG_DEAD, C_ROLE_OFFLINE);
+    uint32_t r = relocate_restating_place(0xFFFFFFFFFFFFFF01ULL);
+    CR_CHECK(!ts.orig_called);
+    CR_CHECK_EQ(r, 1u);
+    CR_CHECK(ts.page_use_released);
+
+    r = relocate_restating_place(0xFFFFFFFFFFFFFF00ULL);
     CR_CHECK(ts.orig_called);
-    run_1045(0, C_UFLAG_PENDING, C_ROLE_OFFLINE);
+    CR_CHECK_EQ(r, 77u);
+    CR_CHECK_EQ(ts.orig_commit, uint8_t{0});
+}
+
+/* V25c: the dead and pending-removal bits are read from the second flags dword */
+static void V25c() {
+    run_1045(0, C_UFLAG_DEAD, C_ROLE_OFFLINE, 1);
     CR_CHECK(ts.orig_called);
-    uint32_t r = run_1045(C_UFLAG_DEAD | C_UFLAG_PENDING, 0, C_ROLE_OFFLINE);
+    run_1045(0, C_UFLAG_PENDING, C_ROLE_OFFLINE, 1);
+    CR_CHECK(ts.orig_called);
+    uint32_t r = run_1045(C_UFLAG_DEAD | C_UFLAG_PENDING, 0, C_ROLE_OFFLINE, 1);
     CR_CHECK(!ts.orig_called);
     CR_CHECK_EQ(r, 1u);
 }
 
-/* V25c: the session is the inline object the var addresses; the listen bit is ignored, other roles refuse */
-static void V25c() {
-    run_1045(0, 0, C_ROLE_OFFLINE | C_ROLE_LISTEN);
+/* V25d: the session is the inline object the var addresses; the listen bit is ignored, other roles refuse */
+static void V25d() {
+    run_1045(0, 0, C_ROLE_OFFLINE | C_ROLE_LISTEN, 1);
     CR_CHECK(!ts.orig_called);
-    run_1045(0, 0, C_ROLE_OFFLINE + 1);
+    run_1045(0, 0, C_ROLE_OFFLINE + 1, 1);
     CR_CHECK(ts.orig_called);
 }
 
@@ -1849,6 +1873,8 @@ static void V59() {
     int dummy;
     EX<void(void*)>(1102)(&dummy);
     CR_CHECK(ts.orig_called);
+    CR_CHECK(ts.hovered_widget == &dummy);
+    CR_CHECK(ts.hovered_cell_out == nullptr);
     CR_CHECK(!ts.legend_added);
 }
 
@@ -2056,7 +2082,7 @@ int main(int argc, char** argv) {
     V16(); V17();
     V18(); V19(); V20();
     V21(); V22();
-    V23(); V24(); V25(); V25b(); V25c();
+    V23(); V24(); V25(); V25b(); V25c(); V25d();
     V26(); V27(); V28();
     V29(); V30();
     V31(); V32();

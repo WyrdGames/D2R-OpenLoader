@@ -120,12 +120,12 @@ If `unit` is a Player, `page` is `CustomPage`, `unit` is the local player (same 
 
 ### 3.6 `RelocateItemInLocationModel` (1045)
 
-`uint32_t RelocateItemInLocationModel(void* model, Item* item, const ItemLocation* location, uint32_t commit)`.
+`uint32_t RelocateItemInLocationModel(void* model, Item* item, const ItemLocation* location, bool commit)`. `commit` is a byte flag: the game writes only its low byte, so the upper register bits are garbage, and the original receives the same low byte.
 
 If `model` is non-null and `ConfirmCustomPagePlacement(item, location, commit)` is true, return 1 without calling the game. Otherwise return original.
 
 `ConfirmCustomPagePlacement` confirms that a relocation request only restates where an item already sits on the custom page. It is true only when every condition below holds (any failure gives false):
-1. **The request.** `item` is an Item with item data, `location` is non-null, and `commit` is non-zero.
+1. **The request.** `item` is an Item with item data, `location` is non-null, and `commit` is true.
 2. **The item.** It is stored (mode Stored), not on a body location (the byte `game.field.item_data.body_location` is `game.const.body_loc_none`), and on the custom page (`game.field.item_data.page` is `CustomPage`).
 3. **The owner.** Its owner inventory (`game.field.item_data.owner_inventory`) exists, is valid (`game.field.inventory.is_valid`), and does not hold `item` as its cursor item (`game.field.inventory.cursor_item`). If the inventory has a node list (`game.field.inventory.node_list`), its first node (`game.field.inventory.first_node`) exists. The inventory's owner (`game.field.inventory.owner`) is a Player whose own inventory (`game.fn.unit_get_inventory`) is this inventory.
 4. **The player state.** The owner is not dead (`game.const.unit_flag_dead` absent from the second flag word, `game.field.unit.flags2`) and does not have the state `game.const.state_relocation_blocked` (`game.fn.unit_has_state`). Its data version (`game.field.unit.data_version`) is Classic, Lod or Rotw. The session, stored inline at `game.var.session`, is offline: `game.field.session.role` with `game.const.session_role_listen_bit` removed equals `game.const.session_role_offline`.
@@ -324,7 +324,7 @@ Arguments forwarded unchanged to `game.fn.item_build_compared_tooltip`; returns 
 
 `void UpdateInventoryItemControllerLegend(Widget* widget)`.
 
-1. Call original with `widget`; `item = game.fn.ui_hovered_item(widget)`.
+1. Call original with `widget`; `item = game.fn.ui_hovered_item(widget, null)`. The second parameter of `ui_hovered_item` is an optional out pointer for the hovered grid cell; the function writes through it whenever it is non-null, so it must be passed explicitly.
 2. Stop unless `ItemStatRanges` is on.
 3. Continue only when `item` is identified, `AnalyseRanges(item)` is true, and `InputSource()` is Controller.
 4. `legend = game.fn.ui_controller_legend()`; stop if null. `t = Localize("d2rloader:D2RLoaderControllerPromptItemRanges")`; stop if empty. `controller = game.fn.input_current_controller()`; stop if null. `glyph = game.fn.input_button_glyph(controller, game.const.button_right_trigger)`; stop if 0.

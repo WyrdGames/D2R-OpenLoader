@@ -153,6 +153,9 @@ static struct MockS {
     int mst_calls=0, mmh_calls=0;
     // 1128
     int rsh_calls=0;
+    int32_t resist_flag=0;
+    void* sl_find_src_ret=nullptr;
+    int sl_set_src_calls=0;
     // 1132
     int ccl_calls=0;
     // 1133
@@ -335,7 +338,9 @@ static uint64_t mock_orig_link(void*, void**, int64_t, int64_t) {
 }
 static int64_t mock_orig_vf(void*, float) { ++M.orig_calls; return M.orig_ret; }
 static void mock_orig_vui(void*, uint32_t, int32_t) { ++M.orig_calls; }
-static int64_t mock_orig_v2_dc(void*, void*) { ++M.orig_calls; return M.orig_ret; }
+static int32_t mock_orig_resist(void*, void*, int32_t flag) {
+    ++M.orig_calls; M.resist_flag = flag; return static_cast<int32_t>(M.orig_ret);
+}
 static int64_t mock_orig_v2_i2(void*, void*, int64_t, int64_t) {
     ++M.orig_calls; return M.orig_ret;
 }
@@ -688,7 +693,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.orig_FinalizeMissileLinkSpawn", mock_orig_link);
     FN("game.fn.orig_ClientDoHerald", mock_orig_vf);
     FN("game.fn.orig_ApplyAuraEnchanted", mock_orig_vui);
-    FN("game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat", mock_orig_v2_dc);
+    FN("game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat", mock_orig_resist);
     FN("game.fn.orig_ScoreBaalTargetWithPrimeEvilThreat", mock_orig_v2_i2);
     FN("game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat", mock_orig_v4);
     FN("game.fn.orig_ServerSkillDoSigilDeath", mock_orig_i64_v2i2);
@@ -1112,6 +1117,23 @@ static void test_1127_all() {
     CR_CHECK_EQ(fn(ctx2, missile.ptr()), 0);
 }
 
+static void test_1128_all() {
+    /* The game's third argument is a 32-bit int; the upper register half is garbage. */
+    auto fn = EXP<int32_t(void*, void*, uint64_t)>(1128);
+    CR_CHECK(fn != nullptr);
+
+    reset_all();
+    M.orig_ret = -123456;
+    CR_CHECK_EQ(fn(nullptr, nullptr, 0xDEADBEEFFFFFFFFBULL), static_cast<int32_t>(-123456));
+    CR_CHECK_EQ(M.orig_calls, 1);
+    CR_CHECK_EQ(M.resist_flag, static_cast<int32_t>(-5));
+
+    reset_all();
+    M.orig_ret = 7;
+    CR_CHECK_EQ(fn(nullptr, nullptr, 0xCAFEF00D00000001ULL), static_cast<int32_t>(7));
+    CR_CHECK_EQ(M.resist_flag, static_cast<int32_t>(1));
+}
+
 static void test_1096_all() {
     auto fn = EXP<void(void*, void*)>(1096);
     CR_CHECK(fn != nullptr);
@@ -1440,6 +1462,7 @@ int main() {
     test_1130_all();
     test_1132_all();
     test_1127_all();
+    test_1128_all();
     test_1096_all();
     test_1093_all();
     test_1076_all();

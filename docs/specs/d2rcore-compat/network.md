@@ -125,9 +125,19 @@ D2RLoader's own admission error codes:
 
 1. Return 0 if `text` is empty or longer than `game.const.chat_text_max`.
 2. `cd = game.fn.chat_data()`; return 0 if null.
-3. Set `game.field.chat_data.dirty` of `cd` to 1. `r = game.fn.orig_PushChatEntry(cd, text, color, 0, game.const.chat_entry_defaults)`.
-4. Set `ChatKeepVisible = game.const.chat_keep_visible_frames`.
-5. Return `r`, or 1 if `r` is 0.
+3. Return 1 if `PushChatLine(cd, text, game.const.chat_text_max, color)` pushed the line, else 0.
+
+`PushChatLine(cd, text, max, color)` pushes one line through the game's chat push and reports whether it did. The game's push returns nothing, so no result is read from it. Every record it passes lives on
+the core's stack; a record that points at storage marks it not owned (the top bit of its capacity set), so the game
+copies from it and never frees it.
+
+1. Copy `text` (at most `max` bytes) and a terminating NUL into a stack buffer. `str = {data = buffer, size =
+   length, capacity = max | not-owned}`.
+2. `extra = {4, data = a zeroed 16-byte stack buffer, size 0, capacity = 15 | not-owned}`, and `z0`–`z3` are four
+   separate zeroed 16-byte records.
+3. Set the one-byte `game.field.chat_data.dirty` of `cd` to 1.
+4. Call `game.fn.orig_PushChatEntry(cd, &str, color, 0, &extra, &z0, &z1, &z2, &z3, false)`. Every record is 16-byte aligned.
+5. If the length is non-zero, set `ChatKeepVisible = game.const.chat_keep_visible_frames`. Report pushed.
 
 ## 2. Export table
 
@@ -168,7 +178,7 @@ D2RLoader's own admission error codes:
 | 1357 | `RemoveClientFromGame` | `void (Game* game, int32 clientId, int64 passthrough1, int64 passthrough2)` |
 | 1358 | `ResetPacketStreamParser` | `bool (PacketReader* reader)` |
 
-All pointer types are opaque. Their members are reached only through `game.field.*` bindings. `ByteSpan` is a pair of byte pointers `(begin, end)`; `ErrorText` starts with a text pointer (`game.field.error_text.text`); `ChatArg` is `(value, present)` (`game.field.chat_arg.value`, `.present`); `OwnedString` exposes `game.field.owned_string.data`, `.size`, `.owns`.
+All pointer types are opaque. Their members are reached only through `game.field.*` bindings. `ByteSpan` is a pair of byte pointers `(begin, end)`; `ErrorText` starts with a text pointer (`game.field.error_text.text`); `ChatArg` is `(value, present)` (`game.field.chat_arg.value`, `.present`); `ChatFormat` is the game's string record `{text, length, capacity}`. `OwnedString` starts with that record (capacity bit 63 set means not owned) and exposes `game.field.owned_string.owns`.
 
 ## 3. Export behaviour
 
@@ -212,12 +222,12 @@ Log the packet. If `HandleServerChat(packet)` handles it, return its result; oth
 
 `HandleServerChat(p)` handles only a non-null packet with opcode `game.const.packet_server_chat`:
 - **`kind == D2rlChatKind`:** if `text` is non-empty: `core.console.append(text, level)`, where `level` is `color` when it is 1–4, else 1. Handled, result 1. Empty text: not handled.
-- **`kind == game.const.chat_kind_normal`** and `unit_kind == game.const.unit_kind_player` and non-empty `text`: let `name = sender` (NUL-terminated). If `text` starts with `name`, `": "` and at least one more character, drop that prefix. An empty remainder: not handled. Compose `line` = (if `name` is non-empty: `game.const.color_escape_name`, `name`, `": "`, `game.const.color_escape_text`) then the remainder, cut to `game.const.chat_line_max` bytes. If `game.fn.chat_data()` is null: log, not handled. Else set its dirty flag, call `game.fn.orig_PushChatEntry(cd, line, color, 0, game.const.chat_entry_defaults)`, set `ChatKeepVisible` as in §1.8; handled, result = the push result, or 1 if it is 0.
+- **`kind == game.const.chat_kind_normal`** and `unit_kind == game.const.unit_kind_player` and non-empty `text`: let `name = sender` (NUL-terminated). If `text` starts with `name`, `": "` and at least one more character, drop that prefix. An empty remainder: not handled. Compose `line` = (if `name` is non-empty: `game.const.color_escape_name`, `name`, `": "`, `game.const.color_escape_text`) then the remainder, cut to `game.const.chat_line_max` bytes. If `game.fn.chat_data()` is null: log, not handled. Else `PushChatLine(cd, line, game.const.chat_line_max, color)` (§1.8): pushed means handled with result 1; not pushed means not handled.
 - Anything else: not handled.
 
 ### 3.5 1016 `PushChatEntry`
 
-If `cd` is non-null, set `game.field.chat_data.dirty` to 1. Call the original with the export's arguments, except that `channelFlags` is replaced by 0. Afterwards, if `text` is non-null and `game.field.chat_text.length` is non-zero, set `ChatKeepVisible = game.const.chat_keep_visible_frames`.
+If `cd` is non-null, set the one-byte `game.field.chat_data.dirty` to 1. Call the original with the export's arguments, except that `channelFlags` is replaced by 0. Afterwards, if `text` is non-null and `game.field.chat_text.length` is non-zero, set `ChatKeepVisible = game.const.chat_keep_visible_frames`.
 
 ### 3.6 1017 `DisplayServerSystemMessage`
 
@@ -251,13 +261,13 @@ Fields: `kind`, `color`, `unit_id`, `first` (identity), all `game.field.system_p
 ### 3.8 1019 `PushClientChatEntry`
 
 The original is not called.
-1. Build `text` (capacity `game.const.chat_text_max`): fails when `fmt` is null or its `game.field.chat_format.length` is 0. `ArgText(arg, s)` is `NameForIdentity(arg.value)` when `arg` is present and that name is non-empty; else the text of `s` when `s.owns` and `s.size` is non-zero; else "". With `fmtText = game.field.chat_format.text` (or ""):
+1. Build `text` (capacity `game.const.chat_text_max`): fails when `fmt` is null or its length is 0. `ArgText(arg, s)` is `NameForIdentity(arg.value)` when `arg` is present and that name is non-empty; else the text of `s` when `s.owns` and `s.size` is non-zero; else "". With `fmtText` the text `fmt` points to (or ""):
    - `arg1` and `arg2` both present: `format(fmtText, ArgText(arg1, s1), ArgText(arg2, s2))`; only `arg1` present: `format(fmtText, ArgText(arg1, s1))`; only `arg2` present: `format(fmtText, "", ArgText(arg2, s2))`.
-   - Neither present: `fmtText` cut to the capacity if it contains no `%s`, else `format(fmtText, "", "")`.
+   - Neither present: the first `length` bytes of `fmtText`, cut to the capacity, if it contains no `%s`; else `format(fmtText, "", "")`.
    - Success means a non-empty `text`.
 2. Success: `PushChatText(0, color, 0, text)`. Failure: log only.
 3. Clear `arg1.present` and `arg2.present` (when non-null).
-4. For `s1` and `s2` (when non-null) with `owns` set: if `size >= 0` and `data` is non-null, free `data` with `game.fn.allocator_free(game.fn.default_allocator(), data)`; then clear `owns`.
+4. For `s1` and `s2` (when non-null) with `owns` set: if the capacity's bit 63 is clear and `data` is non-null, free `data` with `game.fn.allocator_free(game.fn.default_allocator(), data)`; then clear `owns`.
 
 ### 3.9 1020 `HandleClientEndGameCommand`
 
@@ -416,8 +426,8 @@ If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_st
 | `game.const.packet_server_error`, `server_error_packet_size`, `game.field.server_error_packet.error`, `game.const.packet_server_game_exit`, `server_game_exit_size` | constants, field | server error and exit packets |
 | `game.const.packet_client_chat`, `client_chat_min_size`, `client_chat_header_size`, `client_chat_tail_prefix_bits`, `client_chat_debug_tail_size`; `game.field.client_chat_packet.kind`, `.subkind`; `game.field.client_chat_tail.first`, `.second` | constants, fields | client chat packet |
 | `game.const.packet_server_chat`, `server_chat_sender_max`, `server_chat_text_max`; `game.field.server_chat_packet.kind`, `.language`, `.unit_kind`, `.unit_id`, `.style`, `.color`, `.sender`, `.text` | constants, fields | server chat packet |
-| `game.const.chat_kind_normal`, `chat_style_normal`, `chat_style_notice`, `chat_color_player`, `chat_color_notice`, `color_escape_name`, `color_escape_text`, `chat_line_max`, `chat_text_max`, `chat_entry_defaults`, `chat_keep_visible_frames` | constants | chat presentation |
-| `game.fn.chat_data`, `game.field.chat_data.dirty`, `game.field.chat_text.length`, `game.field.chat_format.text`, `.length`, `game.field.chat_arg.value`, `.present`, `game.field.owned_string.data`, `.size`, `.owns`, `game.fn.default_allocator`, `allocator_free` | functions, fields | chat entries and owned strings |
+| `game.const.chat_kind_normal`, `chat_style_normal`, `chat_style_notice`, `chat_color_player`, `chat_color_notice`, `color_escape_name`, `color_escape_text`, `chat_line_max`, `chat_text_max`, `chat_keep_visible_frames` | constants | chat presentation |
+| `game.fn.chat_data`, `game.field.chat_data.dirty`, `game.field.chat_text.length`, `game.field.chat_arg.value`, `.present`, `game.field.owned_string.owns`, `game.fn.default_allocator`, `allocator_free` | functions, fields | chat entries and owned strings |
 | `game.var.debug_command_point_a`, `debug_command_point_b`, `debug_command_argument`, `game.fn.console_context`, `run_debug_command` | globals, functions | remote console commands |
 | `game.field.system_packet.kind`, `.color`, `.unit_id`, `.first`; `game.const.system_kind_join`, `_leave`, `_social`, `_reload_a`, `_reload_b`, `string_player_joined`, `string_player_left` | fields, constants | system messages |
 | `game.fn.find_roster_record`, `social_display_name`, `social_message_format`, `localized_string`; `game.field.roster_record.name`, `.alt_name`, `.social_name`; `game.const.roster_alt_name_max`, `roster_social_name_max` | functions, fields, constants | roster records |

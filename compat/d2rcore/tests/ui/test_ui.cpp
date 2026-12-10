@@ -226,7 +226,7 @@ static uint64_t m_orig_tex4(void *, void **out, void *, void *) {
 }
 
 static uint64_t m_orig_tex7(void *a1, void **out, void *a3, void *a4,
-                            uint32_t count, uint32_t state, uint8_t flag) {
+                            uint32_t count, uint8_t state, uint8_t flag) {
     g_m.orig_tex_a1 = a1;
     g_m.orig_tex_a3 = a3;
     g_m.orig_tex_a4 = a4;
@@ -617,9 +617,10 @@ static void test_V11() {
     g_m.orig_tex_write = &pb;
     void *out_val = nullptr;
     auto fn = g_exports.find_by_ordinal<uint64_t(
-        void *, void **, void *, void *, uint32_t, uint32_t, uint8_t)>(1137);
+        void *, void **, void *, void *, uint32_t, uint64_t, uint8_t)>(1137);
     int cache = 0, array_name = 0, member_names = 0;
-    fn(&cache, &out_val, &array_name, &member_names, 7, 5, 1);
+    /* The state is a byte: the upper bits of its stack slot are garbage. */
+    fn(&cache, &out_val, &array_name, &member_names, 7, 0xDEADBEEFCAFEBA05ULL, 1);
     CR_CHECK_EQ(g_m.orig_tex_a1, static_cast<void *>(&cache));
     CR_CHECK_EQ(g_m.orig_tex_a3, static_cast<void *>(&array_name));
     CR_CHECK_EQ(g_m.orig_tex_a4, static_cast<void *>(&member_names));
