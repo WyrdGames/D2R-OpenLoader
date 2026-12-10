@@ -135,7 +135,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_InventoryNextItem, "game.fn.InventoryNextItem");
     RESOLVE_FN(fn_StackRefillContext, "game.fn.StackRefillContext");
 
-    RESOLVE_FIELD(f_isc_Signed, "game.field.ItemStatCost.Signed");
+    RESOLVE_FIELD(f_isc_flags, "game.field.ItemStatCost.flags");
     RESOLVE_FIELD(f_isc_Damagerelated, "game.field.ItemStatCost.Damagerelated");
     RESOLVE_FIELD(f_isc_queueChanged, "game.field.ItemStatCost.queueChanged");
     RESOLVE_FIELD(f_isc_fMin, "game.field.ItemStatCost.fMin");
@@ -330,6 +330,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_MonsterStatKey, "game.const.MonsterStatKey");
     RESOLVE_CONST(c_DamageFlagMissile, "game.const.DamageFlagMissile");
     RESOLVE_CONST(c_DamageFlagCritical, "game.const.DamageFlagCritical");
+    RESOLVE_CONST(c_IscFlagSigned, "game.const.isc_flag_signed");
     RESOLVE_CONST(c_LegacyItemVersionLimit, "game.const.LegacyItemVersionLimit");
     RESOLVE_CONST(c_ItemStatIdBits, "game.const.ItemStatIdBits");
     RESOLVE_CONST(c_ItemStatTerminator, "game.const.ItemStatTerminator");

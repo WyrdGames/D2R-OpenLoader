@@ -195,12 +195,12 @@ using namespace ws;
     int32_t raw = e->value >> shift;
     char buf[256];
     if (l == 0) {
-        if (cfld<int32_t>(row, g_ws.f_isc_Signed))
+        if (is_signed_stat(row))
             std::snprintf(buf, sizeof(buf), "%s %d", name, raw);
         else
             std::snprintf(buf, sizeof(buf), "%s %u", name, static_cast<uint32_t>(raw));
     } else {
-        if (cfld<int32_t>(row, g_ws.f_isc_Signed))
+        if (is_signed_stat(row))
             std::snprintf(buf, sizeof(buf), "%s (%u) %d", name, l, raw);
         else
             std::snprintf(buf, sizeof(buf), "%s (%u) %u", name, l,
