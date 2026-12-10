@@ -1598,11 +1598,15 @@ static void ui_UpdateWidget(void *w) {
             const int32_t count = field_read<int32_t>(w, cnt_off);
             std::vector<void *> snapshot;
             if (first && count > 0) snapshot.assign(first, first + count);
+            size_t cursor = 0;
             for (void *child : snapshot) {
-                if (!child) continue;
+                if (!child) {
+                    ++cursor;
+                    continue;
+                }
                 void **now = field_read<void **>(w, child_off);
                 const int32_t left = field_read<int32_t>(w, cnt_off);
-                if (!now || left <= 0 || std::find(now, now + left, child) == now + left) continue;
+                if (!ol_cr_ui_child_is_live(now, left, child, cursor)) continue;
                 int32_t ca =
                     field_read<int32_t>(child, act_off);
                 if (ca == 1) wupd(child);

@@ -32,11 +32,11 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 
 1008, 1009 and 1010 only read game data: the built-in font table, the text system's font map and FreeType's size metrics. They never make up a face or metrics. Before a path uses its bindings, the export checks that each is bound with its kind. On the first one that is not, it logs the error `<Export>: <binding> is unbound` (to stderr when `core.log.error` is itself unbound), records an `unbound` event with the export's ordinal and the binding name as detail (a no-op outside record mode), and returns its empty result: 1010 null, 1008 with `out` zeroed, 1009 false.
 
-The sets are: text system = `game.fn.text_system`, `game.field.text_system.font_map`; font map = `game.fn.font_map_resolve_face`, `game.fn.current_language`; built-in table = `game.var.builtin_font_table`, `game.const.font_slot_stride`, `game.field.font_slot.face`; metrics = `game.fn.ft_set_pixel_sizes`, `game.field.ft_face.size`, `game.field.ft_size.ascender/descender/height/max_advance`; glyph = `game.fn.ft_get_char_index`. Each set is checked only where it is used:
+The sets are: text system = `game.fn.text_system`; font-map field = `game.field.text_system.font_map`; font map = `game.fn.font_map_resolve_face`, `game.fn.current_language`; built-in table = `game.var.builtin_font_table`, `game.const.font_slot_stride`, `game.field.font_slot.face`; metrics = `game.fn.ft_set_pixel_sizes`, `game.field.ft_face.size`, `game.field.ft_size.ascender/descender/height/max_advance`; glyph = `game.fn.ft_get_char_index`. Each set is checked only where it is used:
 
 - 1008 checks text system and metrics on entry, after zeroing `out`. An unbound `game.fn.ft_set_pixel_sizes` therefore leaves `out` zeroed on purpose: the size metrics are never read for a size that was not set.
 - 1009 checks text system and glyph on entry, after the classic control marker test (§0.2).
-- `FaceForKey` checks font map only when the font map is non-null. The null text system and null font map fallbacks never call either function, so they work without them.
+- `FaceForKey` checks font-map field only after `game.fn.text_system()` returns non-null, and checks font map only when the font map is non-null. A null text system falls back to slot 2 without the font-map field or the font map functions; a null font map falls back to slot 2 without the font map functions.
 - `FaceByIndex` checks built-in table only before it reads a built-in slot, never before the registry lookup. A loaded custom font (index 11 and up) resolves without the built-in table.
 
 Null values at run time (no text system, no font map, no face) keep the fallbacks of §4.3.
@@ -177,7 +177,7 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 2. If `faceIndex ≥ 11`: under the read lock, return the face of the first registry entry with `index == faceIndex`, `active` set and a non-null face.
 3. Otherwise return the face of built-in slot 2; if that is null, the face of slot 0 (which may be null).
 
-`FaceForKey(fontKey)`: `ts = game.fn.text_system()`; if `ts` or `game.field.text_system.font_map` of `ts` is null, return the step-3 fallback; else check the font map bindings (§0.2.2) and return `FaceByIndex(game.fn.font_map_resolve_face(fontMap, fontKey, game.fn.current_language()))`.
+`FaceForKey(fontKey)`: `ts = game.fn.text_system()`; if `ts` is null, return the step-3 fallback; else check the font-map field binding (§0.2.2) and read `fontMap = game.field.text_system.font_map` of `ts`; if `fontMap` is null, return the step-3 fallback; else check the font map bindings (§0.2.2) and return `FaceByIndex(game.fn.font_map_resolve_face(fontMap, fontKey, game.fn.current_language()))`.
 
 ### 4.4 `GetHDTextFontMetrics` (1008)
 
