@@ -545,7 +545,6 @@ void reset_tab_tracking() {
     st().detached.clear();
     st().shown = Shown::None;
     st().shown_id = 0;
-    st().panel_index.clear();
 }
 
 void apply_shared_tabs(void* launch_params) {
@@ -578,11 +577,8 @@ bool is_detached(void* handle) {
 }
 
 void reset_for_tests() {
+    reset_tab_tracking();
     std::lock_guard lock(st().mu);
-    st().bodies.clear();
-    st().detached.clear();
-    st().shown = Shown::None;
-    st().shown_id = 0;
     st().panel_index.clear();
     st().logged_once.clear();
     st().setting_seen = false;

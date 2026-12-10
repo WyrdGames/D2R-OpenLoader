@@ -40,7 +40,7 @@ Per process, any representation:
   - *body X*: the stash panel shows the tab whose body has unit id X.
 - **Panel tab index**: one tab index per stash panel, used by 135.
 
-At every game creation (ordinal 108, before the game's native game-creation task is built) all shared-stash tab tracking is reset through `reset_tab_tracking()`: the known tab bodies are forgotten, the shown tab becomes *none*, detached entities are released from tracking and panel indexes are cleared. The `add_shared_tabs` setting is kept.
+At every game creation (ordinal 108, before the game's native game-creation task is built) `reset_tab_tracking()` resets three things: the known tab bodies are forgotten, the detached entities are forgotten (nothing is released through the game), and the shown tab becomes *none*. The panel tab indexes and the `add_shared_tabs` setting are kept, so the next 135 step starts from the tab the panel had.
 
 Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`, `detach_entity(handle)` (null is ignored), `reset_tab_tracking()`, `apply_shared_tabs(launchParams)`, and the read-backs `is_tab_body(unitId)` and `is_detached(handle)`.
 
@@ -255,6 +255,10 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V249 | 139 | visible item, 4th argument true then false | forwarded with that flag each time |
 | V271 | 139 | `game.field.unit.instance_key` unbound; an item that would be hidden, and a tab body | both forwarded untouched; nothing detached or tracked |
 | V272 | 138, 135 | 138 selects tab 5 on one panel, then next and back; a second panel | 6, then 5; the second panel starts at 0; a selection not in the list keeps the index |
+| V273 | 138, state, 135 | 138 selects tab 5; game creation; next | 6 |
+| V274 | 139, state, 140 | a handle detached by 139; game creation; release; detach again and release | forwarded; then swallowed |
+| V275 | 143, state, 136 | a body seen by 143; game creation; 136 with its id; 143 again, then 136 | forwarded; then no model |
+| V276 | 138, state, 139, 135 | a shown tab; game creation; items in that tab and on page 4; then 135 | both hidden; after the step the page-4 item is visible |
 
 ## 9. Choices where the source was silent
 
@@ -267,6 +271,6 @@ All objects are fakegame structures and every constant is fake. The suite is `co
   - 135 has no original: it replaces the game function, whose call site passes `(panel, 0, 0)`.
 - **The 141 list layout and 135's tab list** are reached through the bindings in §7, not through fixed offsets. The count is 8 bytes wide.
 - **Open: 141's entry to unit.** In the game image an entry may not be a plain unit id: the game passes it through a helper before `client_find_unit`. Until that helper is identified and bound, the filter reads `game.field.shared_tab_entry.unit_id` directly.
-- **Game creation resets all tab tracking, detached entities included,** so a handle the game reuses in the next game is never swallowed by 140.
+- **Game creation forgets detached entities,** so a handle the game reuses in the next game is never swallowed by 140.
 - **The placeholder is served by the host** (`core.paths.stash_placeholder_definition`); the group never opens it.
 - **Setting validation is done here**, once per changed value, because core settings reach the compat core as plain values.

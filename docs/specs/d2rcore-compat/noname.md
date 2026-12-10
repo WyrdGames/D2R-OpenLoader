@@ -800,8 +800,8 @@ uint32_t get_level_cap_companion(void)    // 110
 void* create_native_game_task(void* task, void* params)
 ```
 
-First tells the stash group that a game is being created: it forgets every known tab body, sets the
-shown tab to *none*, and writes the current `add_shared_tabs` setting into the game's launch
+First tells the stash group that a game is being created: it forgets every known tab body and
+detached entity, sets the shown tab to *none*, and writes the current `add_shared_tabs` setting into the game's launch
 parameters (`stash-tabs.md` §2 and §3). Then calls `game.fn.native_game_task(task, params)` and
 returns its result unchanged. The frontend launch sequence (group 09) consumes this task.
 

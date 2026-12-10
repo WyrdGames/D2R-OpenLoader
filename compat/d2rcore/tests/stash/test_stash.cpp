@@ -1,4 +1,4 @@
-// test_stash.cpp — Vectors V200–V249 for the stash group (docs/specs/d2rcore-compat/stash-tabs.md).
+// test_stash.cpp — Vectors V200–V276 for the stash group (docs/specs/d2rcore-compat/stash-tabs.md).
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include "cr_harness.hpp"
@@ -866,6 +866,65 @@ void v272_135_steps_from_selected_tab() {
     CR_CHECK_EQ(step(&p2, 1, 0), 1);
 }
 
+/* V273: game creation keeps 135's tab index. */
+void v273_game_creation_keeps_tab_index() {
+    setup();
+    Tabs t;
+    int panel = 0;
+    exp<SelectFn>(138)(&panel, &t.bodies[5]);
+    ol::cr::stash::reset_tab_tracking();
+    CR_CHECK_EQ(exp<StepFn>(135)(&panel, 1, 0), 6);
+}
+
+/* V274: 140 swallows only handles detached since the last game creation. */
+void v274_140_after_game_creation() {
+    setup();
+    ItemWorld w;
+    CR_CHECK(w.translate());
+    ol::cr::stash::reset_tab_tracking();
+    const int before = M.orig_calls;
+    CR_CHECK_EQ(exp<ReleaseFn>(140)(nullptr, &w.handle_obj, 1, 1), M.ret);
+    CR_CHECK_EQ(M.orig_calls, before + 1);
+    w.reset(&w.inv_a, 0);
+    CR_CHECK(w.translate());
+    CR_CHECK_EQ(exp<ReleaseFn>(140)(nullptr, &w.handle_obj, 1, 1), 0);
+    CR_CHECK_EQ(M.orig_calls, before + 1);
+}
+
+/* V275: a unit id is a tab body again only once a hook sees it in the state in the new game. */
+void v275_tab_body_relearned_after_game_creation() {
+    setup();
+    FUnit body{static_cast<int32_t>(kPlayer), 63};
+    M.in_state.insert(&body);
+    Model c{"data/hd/character/model/body.model"};
+    exp<LoadDefFn>(143)(&body, "x", 0, 0, 0, 0);
+    ol::cr::stash::reset_tab_tracking();
+    int before = M.orig_calls;
+    CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 63) != nullptr);
+    CR_CHECK_EQ(M.orig_calls, before + 1);
+    exp<LoadDefFn>(143)(&body, "x", 0, 0, 0, 0);
+    before = M.orig_calls;
+    CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 63) == nullptr);
+    CR_CHECK_EQ(M.orig_calls, before);
+}
+
+/* V276: after game creation, tab and page-4 items stay hidden until 135 or 138 runs. */
+void v276_items_hidden_until_a_tab_is_shown() {
+    setup();
+    Tabs t;
+    ItemWorld w;
+    int panel = 0;
+    exp<SelectFn>(138)(&panel, &w.tab_a);
+    ol::cr::stash::reset_tab_tracking();
+    w.reset(&w.inv_a, 0);
+    CR_CHECK(w.translate());
+    w.reset(&w.inv_hero, 4);
+    CR_CHECK(w.translate());
+    exp<StepFn>(135)(&panel, 1, 0);
+    w.reset(&w.inv_hero, 4);
+    CR_CHECK(!w.translate());
+}
+
 } // namespace
 
 int main() {
@@ -916,6 +975,10 @@ int main() {
     v249_139_fourth_argument();
     v271_139_without_instance_key();
     v272_135_steps_from_selected_tab();
+    v273_game_creation_keeps_tab_index();
+    v274_140_after_game_creation();
+    v275_tab_body_relearned_after_game_creation();
+    v276_items_hidden_until_a_tab_is_shown();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

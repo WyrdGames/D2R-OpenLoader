@@ -14,8 +14,7 @@ void note_tab_body(uint32_t unit_id);
 /* Mark a render-entity handle as detached by OpenLoader; null is ignored. */
 void detach_entity(void* handle);
 
-/* Game creation (108): reset all shared-stash tab tracking — known tab bodies, the shown tab,
-   detached render entities and per-panel tab indexes. The add_shared_tabs setting is kept. */
+/* Game creation (108): forget tab bodies, detached entities and the shown tab; panel indexes stay. */
 void reset_tab_tracking();
 
 /* Write add_shared_tabs into launch_params, or into the game's own launch parameters when null. */
