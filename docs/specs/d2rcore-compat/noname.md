@@ -178,7 +178,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 209 | UI | `__cdecl` | Show Items pressed: vanilla press, then remember the latched state (`session.cpp`) | yes |
 | 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
 | 211 | UI | `__cdecl` | Multiplayer game panel: refresh the password text; forwards (§8.6) | yes |
-| 212 | UI | `__cdecl` | Game-info panel companion | yes |
+| 212 | UI | `__cdecl` | Multiplayer panel: refresh the game-name text | yes |
 | 213 | UI | `__cdecl` | Multiplayer game panel message handler; forwards every message (§8.7) | yes |
 | 214 | NET | `__cdecl` | Multiplayer game panel: build the info text; forwards (§9.6) | yes |
 | 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
@@ -186,8 +186,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
 | 218 | LOGIC | `__cdecl` | Debug overlay layout step: no-op that takes the two layout floats (§11.7) | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
-| 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
-| 221 | RENDER | `__cdecl` | Render maths companion | yes |
+| 220 | RENDER | `__cdecl` | Planar-reflection system: transform a bounding box by a matrix | yes |
+| 221 | RENDER | `__cdecl` | Planar-reflection system: world box and centre of a reflection plane | yes |
 | 222 | RENDER | `__cdecl` | Renderer warning: forwards to the game's logger (§15) | yes |
 | 223 | DIAG | `__cdecl` | Thread start: forwards to the game's thread starter, logs a failure | yes |
 | 1047 | STUB | `__cdecl` | Register-adapter stub; forwards rsi as 4th arg | yes |
@@ -730,8 +730,15 @@ unmodified game shows.
 | Ordinal | Prototype | Behaviour |
 |-|-|-|
 | 211 | `void (Panel* p, bool show_plain)` | Forwards to `game.fn.mp_panel_refresh_password`, which sets the password text (censored unless `show_plain`) and its tooltip. Required binding. |
-| 212 | still a recorded placeholder | Must not change the panel's display flags (open question O4, with the saves work). |
+| 212 | `void (Panel* p)` | Refreshes the multiplayer game panel's game-name text: calls `game.fn.mp_panel_refresh_game_name` with the panel and returns nothing. Not a required binding. |
 | 213 | `void (Panel* p, const Message* msg)` | The panel's message handler. Forwards **every** message, unfiltered, to `game.fn.mp_panel_on_message`. Required binding. |
+
+Ordinal 212 takes only the panel. The game fills the panel's game-name string from its session state and, when
+censoring applies, replaces it with the localized `CensorGameNameAndPassword` text (through ordinal 1201). Every
+reader of that string first checks that it is not empty, so an unbound refresh only leaves the line out. The
+hosted-session text and the game id and password state belong to 211, 213 and 214, not to 212. 212 does not change
+the panel's display flags. With `game.fn.mp_panel_refresh_game_name` unbound, 212 logs the missing binding once and
+returns.
 
 Unbound at call time, 211 and 213 log the ERROR line and do nothing.
 
@@ -1007,9 +1014,28 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 
 | Ordinal | Behaviour |
 |-|-|
-| 191 | **Receive filter**: checks the frame size against the fixed plugin-frame size. Rejects oversized frames. |
+| 191 | **Client message hand-off**: forwards a client-to-server packet to the game's client message dispatcher and returns the dispatcher's result unchanged (§12.1.1). |
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
 | 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
+
+#### 12.1.1 Client message hand-off (ordinal 191)
+
+```
+int32_t client_message(void* game, void* client, const uint8_t* packet, int32_t size)
+```
+
+The game's server-side receive loop calls it once per client-to-server packet, with `packet` pointing at the message
+body and `size` its length as a 32-bit value. Every client command reaches the server through this call: join and
+load acknowledgements, movement, skills, item moves, saves and quit.
+
+- Forward all four arguments unchanged to `game.fn.server_dispatch_client_message` and return its `int32_t` result
+  unchanged. The caller keeps the value and takes a dedicated path for one specific value; the dispatcher returns 0 when
+  the client is gated out for its current state.
+- The loader's own plugin channel is not carried by this client. A packet whose first byte equals
+  `game.const.plugin_channel_packet_id` and whose size is not zero is not forwarded, because the dispatcher asserts on
+  ids outside its handler table: return 0 and log one warning per registration.
+- With `game.fn.server_dispatch_client_message` unbound, log the missing binding once and return 0. The binding is
+  required.
 
 ### 12.2 Floor-item label limit (ordinal 217)
 
@@ -1316,23 +1342,59 @@ The return register is unspecified.
 ## 15. Render-maths exports (ordinals 220, 221, 222)
 
 ```
-void render_math_N(...)
+void box_transform_220(const void* box, const void* matrix, void* out_box)
+void plane_box_221(const void* plane, const void* matrix, void* out_box, void* out_centre)
 void renderer_plane_warning(const char* mesh, int32_t plane_index)   // 222
 ```
 
+"PPR" here is the planar-reflection system of the renderer, which builds the screen-space reflection plane list.
+
 | Ordinal | Behaviour |
 |-|-|
-| 220 | PPR (physically-based rendering) reflective-plane computation. |
-| 221 | Companion computation. |
+| 220 | Transforms an axis-aligned box by a matrix (§15.1). |
+| 221 | World box and centre of one of a mesh's reflection planes (§15.2). Takes four arguments. |
 | 222 | Renderer warning: reflective plane `plane_index` of mesh `mesh` is smaller than the minimum size. Calls the optional `game.fn.log_message` (`void (const char* file, int32 level, const char* category, int32 line, const char* fmt, ...)`) with level 4 (warning), OpenLoader's own file and category names, line 0 and a message naming both; a null `mesh` is logged as `(null)`. The return is unused. When the logger is unbound it is a silent no-op, since the warning is diagnostic only, and an exception from the logger does not leave the export. |
 
-220 and 221 are pure compute functions with no side effects beyond their output parameters.
+220 and 221 are pure compute functions with no side effects beyond their output parameters, and neither returns a
+value. The game passes stack buffers and reads them straight after the call, so every output field below is written
+on every call.
+
+A box is two float4 values: the minimum at offset 0 and the maximum at offset 16, each as x, y, z, w. A matrix is 16
+floats in rows of 16 bytes with the row-vector convention: a point `p` maps to `p.x·row0 + p.y·row1 + p.z·row2 +
+row3`. All arithmetic is single precision, evaluated in the order written. `|v|` is the absolute value.
+
+### 15.1 Box transform (ordinal 220)
+
+Input w values are not read. For each component `i` of x, y, z, the centre is `c[i] = (min[i] + max[i]) · 0.5` and
+the half-extent is `e[i] = (max[i] − min[i]) · 0.5`. For each output axis `j` of x, y, z:
+
+- `C[j] = ((c[0]·m[0][j] + c[1]·m[1][j]) + c[2]·m[2][j]) + m[3][j]`
+- `E[j] = (|e[0]·m[0][j]| + |e[1]·m[1][j]|) + |e[2]·m[2][j]|`
+- `out.min[j] = C[j] − E[j]` and `out.max[j] = E[j] + C[j]`
+
+Both output w values are 1. The game feeds the result to the renderer's frustum-against-box test and, when the box is
+visible, calls 221 for each of the mesh's reflection planes.
+
+### 15.2 Plane box and centre (ordinal 221)
+
+The plane record is 36 bytes. Only its centre x, y, z (offsets 0, 4 and 8), its width (offset 24) and its depth
+(offset 32) are read; the plane is flat in its local y. With half-extents `hx = width · 0.5`, `hy = 0` and
+`hz = depth · 0.5`, for each output axis `j`:
+
+- `centre[j]` is `C[j]` of §15.1 for the plane's centre point;
+- `E[j] = (|m[0][j]·hx| + |m[1][j]·hy|) + |m[2][j]·hz|`;
+- `out_box.min[j] = centre[j] − E[j]` and `out_box.max[j] = E[j] + centre[j]`.
+
+Both box w values and `out_centre.w` are 1. The game then takes the box size: when both the x and z sizes are below a
+small threshold and the box is visible, the plane is too small to use and the game calls 222 and skips it. Otherwise it
+uses the centre height and the box to merge with, or append to, the frame's list of reflection planes, which holds at
+most 15 entries.
 
 ## 16. Game-side bindings
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `mp_panel_refresh_game_name`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1349,7 +1411,7 @@ void renderer_plane_warning(const char* mesh, int32_t plane_index)   // 222
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
-`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, then the four
+`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, then the four
 `game.field.archive_request.*` fields (§5.1), then the encounter, input and language-pack bindings in this order:
 `game.fn.broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, the field `game.field.level_table`,
 then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
