@@ -1,7 +1,7 @@
 /*
  * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 151 exports).
  *
- * All 23 vectors from docs/specs/d2rcore-compat/noname.md §17.
+ * The vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -11,6 +11,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <csetjmp>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -49,8 +50,6 @@ intptr_t g_stored_state_b = 0;
 bool g_stored_state_flag = false;
 bool g_ui_combined_state = false;
 uint32_t g_plugin_host_value = 0;
-char g_plugin_string_a[256] = {};
-char g_plugin_string_b[256] = {};
 const char* g_host_override_string = nullptr;
 
 /* Debug queue */
@@ -210,8 +209,6 @@ static void reset_state() {
     g_stored_state_flag = false;
     g_ui_combined_state = false;
     g_plugin_host_value = 0;
-    std::memset(g_plugin_string_a, 0, sizeof(g_plugin_string_a));
-    std::memset(g_plugin_string_b, 0, sizeof(g_plugin_string_b));
     g_host_override_string = nullptr;
     g_suppressed_119_calls = 0;
     g_suppressed_119_last_a = 0;
@@ -317,8 +314,6 @@ static ol::cr::Bindings make_bindings() {
     b.set_var("core.stored_state_flag", &g_stored_state_flag);
     b.set_var("core.ui_combined_state", &g_ui_combined_state);
     b.set_var("core.plugin_host_value", &g_plugin_host_value);
-    b.set_var("core.plugin_string_a", g_plugin_string_a);
-    b.set_var("core.plugin_string_b", g_plugin_string_b);
     b.set_var("core.host_override_string", const_cast<char*>(g_host_override_string));
 
     /* Plugin death */
@@ -872,6 +867,23 @@ static void test_V15_12() {
     CR_CHECK_EQ(platform, reinterpret_cast<uintptr_t>(steam_table));
     CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
     CR_CHECK(g_log_text.find("mode 0 is Steam mode; Steam mode is not supported") != std::string::npos);
+
+    reset_factory_state();
+    g_factory_mode = reinterpret_cast<uintptr_t>(steam_table) | 3;
+    r = fn_125(&ctx, &platform);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, reinterpret_cast<uintptr_t>(steam_table) | 3);
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+    CR_CHECK(g_log_text.find("mode 3 is Steam mode; Steam mode is not supported") != std::string::npos);
+
+    reset_factory_state();
+    g_factory_mode = 2;
+    r = fn_125(&ctx, &platform);
+    CR_CHECK(r == &platform);
+    CR_CHECK_EQ(platform, static_cast<uintptr_t>(2));
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+    CR_CHECK(g_log_text.find("mode 2 is unknown") != std::string::npos);
+    CR_CHECK(g_log_text.find("Steam") == std::string::npos);
 }
 
 static void test_V15_Z06() {
@@ -1112,6 +1124,277 @@ static void test_V15_Z07() {
         CR_CHECK(g_log_text.find(std::string(name) + " is unbound") != std::string::npos);
 }
 
+/* ── V15-16: Title panels and UI loaders forward to the game ──────────── */
+
+struct PanelCall {
+    int calls = 0;
+    uintptr_t a = 0, b = 0, c = 0, d = 0;
+};
+PanelCall g_panel[12];
+
+enum PanelIndex { P_186, P_187, P_188, P_189, P_190, P_1068, P_102, P_103, P_105, P_122 };
+
+static void panel_record(PanelIndex i, uintptr_t a, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0) {
+    PanelCall& r = g_panel[i];
+    r.calls++;
+    r.a = a; r.b = b; r.c = c; r.d = d;
+}
+
+static void fake_panel_186(void* p, void* m) { panel_record(P_186, u(p), u(m)); }
+static void fake_panel_187(void* p, void* m) { panel_record(P_187, u(p), u(m)); }
+static void fake_panel_188(void* p) { panel_record(P_188, u(p)); }
+static void fake_panel_189(void* p) { panel_record(P_189, u(p)); }
+static void fake_panel_190(void* p, void* m) { panel_record(P_190, u(p), u(m)); }
+static void fake_panel_1068(void* p) { panel_record(P_1068, u(p)); }
+static bool fake_load_panel(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    panel_record(P_102, a, b, c, d);
+    return true;
+}
+static bool fake_load_controller_layout(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    panel_record(P_103, a, b, c, d);
+    return false;
+}
+static bool fake_build_layout(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    panel_record(P_105, a, b, c, d);
+    return true;
+}
+static void fake_excel_read_archive(uint32_t mode, void* name, void* out) {
+    panel_record(P_122, mode, u(name), u(out));
+}
+
+static bool panel_is(PanelIndex i, uintptr_t a, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0) {
+    const PanelCall& r = g_panel[i];
+    return r.calls == 1 && r.a == a && r.b == b && r.c == c && r.d == d;
+}
+
+static void test_V15_16() {
+    std::fprintf(stderr, "V15-16: Title panels and UI loaders forward to the game\n");
+    reset_state();
+    reset_forward_state();
+    for (auto& r : g_panel) r = PanelCall{};
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    auto fn = [](auto* f) { return reinterpret_cast<void(*)(void)>(f); };
+    bind.set_fn("game.fn.panel_186", fn(&fake_panel_186));
+    bind.set_fn("game.fn.panel_187", fn(&fake_panel_187));
+    bind.set_fn("game.fn.panel_188", fn(&fake_panel_188));
+    bind.set_fn("game.fn.panel_189", fn(&fake_panel_189));
+    bind.set_fn("game.fn.panel_190", fn(&fake_panel_190));
+    bind.set_fn("game.fn.panel_1068", fn(&fake_panel_1068));
+    bind.set_fn("game.slot.load_panel", fn(&fake_load_panel));
+    bind.set_fn("game.slot.load_controller_layout", fn(&fake_load_controller_layout));
+    bind.set_fn("game.slot.build_layout", fn(&fake_build_layout));
+    bind.set_fn("game.slot.excel_read_archive", fn(&fake_excel_read_archive));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    int p = 0, m = 0;
+    exports.find_by_ordinal<void(void*, void*)>(186)(&p, &m);
+    CR_CHECK(panel_is(P_186, u(&p), u(&m)));
+    exports.find_by_ordinal<void(void*, void*)>(187)(&m, &p);
+    CR_CHECK(panel_is(P_187, u(&m), u(&p)));
+    exports.find_by_ordinal<void(void*)>(188)(&p);
+    CR_CHECK(panel_is(P_188, u(&p)));
+    exports.find_by_ordinal<void(void*)>(189)(&m);
+    CR_CHECK(panel_is(P_189, u(&m)));
+    exports.find_by_ordinal<void(void*, void*)>(190)(&p, &m);
+    CR_CHECK(panel_is(P_190, u(&p), u(&m)));
+    exports.find_by_ordinal<void(void*)>(1068)(&p);
+    CR_CHECK(panel_is(P_1068, u(&p)));
+
+    CR_CHECK(exports.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(102)(1, 2, 3, 4));
+    CR_CHECK(panel_is(P_102, 1, 2, 3, 4));
+    CR_CHECK(!exports.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(103)(5, 6, 7, 8));
+    CR_CHECK(panel_is(P_103, 5, 6, 7, 8));
+    CR_CHECK(exports.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(105)(9, 10, 11, 12));
+    CR_CHECK(panel_is(P_105, 9, 10, 11, 12));
+
+    exports.find_by_ordinal<void(uint32_t, void*, void*)>(122)(1, &p, &m);
+    CR_CHECK(panel_is(P_122, 1, u(&p), u(&m)));
+    CR_CHECK(g_log_levels.empty());
+
+    ol::cr::Bindings bare = make_bindings();
+    bare.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable unbound;
+    ol_cr_register_noname(unbound.get(), bare.get());
+    unbound.find_by_ordinal<void(void*, void*)>(186)(&p, &m);
+    unbound.find_by_ordinal<void(void*)>(1068)(&p);
+    CR_CHECK(!unbound.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(102)(1, 2, 3, 4));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;"));
+    CR_CHECK(g_log_text.find("game.fn.panel_186 is unbound") != std::string::npos);
+    CR_CHECK(g_log_text.find("game.fn.panel_1068 is unbound") != std::string::npos);
+
+    g_log_levels.clear();
+    g_log_text.clear();
+    unbound.find_by_ordinal<void(void*, void*)>(186)(&p, &m);
+    unbound.find_by_ordinal<void(void*, void*)>(187)(&m, &p);
+    unbound.find_by_ordinal<void(void*)>(188)(&p);
+    unbound.find_by_ordinal<void(void*)>(189)(&m);
+    unbound.find_by_ordinal<void(void*, void*)>(190)(&p, &m);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;"));
+    const char* const names[] = {"MainMenuPanelHook186", "MainMenuPanelHook187", "MainMenuPanelHook188",
+                                 "ControllerOverlayHook189", "ControllerOverlayHook190"};
+    for (uint32_t i = 0; i < 5; ++i) {
+        CR_CHECK(unbound.find_by_name<void(void)>(names[i]) ==
+                 unbound.find_by_ordinal<void(void)>(186 + i));
+        const std::string line = std::string(names[i]) + ": game.fn.panel_" + std::to_string(186 + i) + " is unbound";
+        CR_CHECK(g_log_text.find(line) != std::string::npos);
+    }
+}
+
+/* ── V15-18 / V15-Z09: String file loader (ordinal 161) ─────────────── */
+
+int g_string_file_calls = 0;
+const char* g_string_file_path = nullptr;
+uint32_t g_string_file_set = 0;
+bool g_string_file_result = false;
+
+static bool fake_load_string_file(const char* path, uint8_t set) {
+    ++g_string_file_calls;
+    g_string_file_path = path;
+    g_string_file_set = set;
+    return g_string_file_result;
+}
+
+static void test_V15_18() {
+    std::fprintf(stderr, "V15-18: String file loader forwards to the game\n");
+    reset_state();
+    g_string_file_calls = 0;
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.slot.load_string_file", reinterpret_cast<void(*)(void)>(&fake_load_string_file));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto load = exports.find_by_ordinal<bool(const char*, uint8_t)>(161);
+    CR_CHECK(load == exports.find_by_name<bool(const char*, uint8_t)>("LoadStringFile"));
+
+    static const char kAlt[] = "data/local/lng/strings-legacy/mercenaries.json";
+    static const char kMain[] = "data/local/lng/strings/mercenaries.json";
+    g_string_file_result = true;
+    CR_CHECK(load(kAlt, 1));
+    CR_CHECK_EQ(g_string_file_calls, 1);
+    CR_CHECK(g_string_file_path == kAlt);
+    CR_CHECK_EQ(g_string_file_set, 1u);
+
+    g_string_file_result = false;
+    CR_CHECK(!load(kMain, 0));
+    CR_CHECK_EQ(g_string_file_calls, 2);
+    CR_CHECK(g_string_file_path == kMain);
+    CR_CHECK_EQ(g_string_file_set, 0u);
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_V15_Z09() {
+    std::fprintf(stderr, "V15-Z09: String file loader unbound\n");
+    reset_state();
+    g_string_file_calls = 0;
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(!exports.find_by_ordinal<bool(const char*, uint8_t)>(161)("data/local/lng/strings/ui.json", 0));
+    CR_CHECK_EQ(g_string_file_calls, 0);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("LoadStringFile: game.slot.load_string_file is unbound") != std::string::npos);
+}
+
+/* ── V15-17: TXT "Expansion" row test (ordinal 1344) ───────────────────── */
+
+extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* reader);
+#if defined(_MSC_VER)
+extern "C" uint32_t ol_cr_noname_1344_call_with_rsi(void* entry, const char* cursor, const void* reader);
+#endif
+
+struct FakeTxtReader {
+    const char* base = nullptr;
+    size_t size = 0;
+    uint8_t reserved[0x14] = {};
+    uint32_t column_count = 0;
+};
+static_assert(offsetof(FakeTxtReader, column_count) == 0x24, "game TXT reader layout");
+
+static FakeTxtReader reader_for(const std::string& text, uint32_t columns) {
+    FakeTxtReader r;
+    r.base = text.data();
+    r.size = text.size();
+    r.column_count = columns;
+    return r;
+}
+
+static void test_V15_17() {
+    std::fprintf(stderr, "V15-17: TXT Expansion row test (ordinal 1344)\n");
+    using namespace std::string_literals;
+    const std::string plain = "Name\0Value\0"s "Expansion\0\0"s "Sword\0\0"s;
+    FakeTxtReader r = reader_for(plain, 2);
+    const char* row1 = plain.data() + 11;
+    const char* row2 = plain.data() + 22;
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(row1, &r), 0u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(row2, &r), 1u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(plain.data(), &r), 1u);
+
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(nullptr, &r), 1u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(row1, nullptr), 1u);
+    FakeTxtReader no_base = r;
+    no_base.base = nullptr;
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(row1, &no_base), 1u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(plain.data() + plain.size(), &r), 1u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(plain.data() - 1, &r), 1u);
+
+    const std::string at_base = "Expansion\0x\0"s;
+    FakeTxtReader rb = reader_for(at_base, 1);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(at_base.data(), &rb), 0u);
+
+    const std::string commented = "*note\0Name\0"s "Expansion\0Expansion\0"s "x\0Expansion\0"s;
+    FakeTxtReader rc = reader_for(commented, 2);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(commented.data() + 11, &rc), 0u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(commented.data() + 31, &rc), 0u);
+    rc.column_count = 1;
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(commented.data() + 11, &rc), 1u);
+    rc.column_count = 0;
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(commented.data() + 11, &rc), 1u);
+
+    const std::string all_comment = "*a\0*b\0"s "Expansion\0Expansion\0"s;
+    FakeTxtReader ra = reader_for(all_comment, 2);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(all_comment.data() + 6, &ra), 1u);
+
+    const std::string prefix = "Name\0"s "Expansions\0"s "Expansio\0"s;
+    FakeTxtReader rp = reader_for(prefix, 1);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(prefix.data() + 5, &rp), 1u);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(prefix.data() + 16, &rp), 1u);
+
+    const std::string newline = "Name\0"s "Expansion\n"s;
+    FakeTxtReader rn = reader_for(newline, 1);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(newline.data() + 5, &rn), 1u);
+    const std::string unterminated = "Name\0"s "Expansion"s;
+    FakeTxtReader ru = reader_for(unterminated, 1);
+    CR_CHECK_EQ(ol_cr_noname_1344_row_check(unterminated.data() + 5, &ru), 1u);
+
+    reset_state();
+    ol::cr::Bindings bind = make_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK(exports.find_by_name<void(void)>("TxtExpansionRowTest") ==
+             exports.find_by_ordinal<void(void)>(1344));
+#if defined(_MSC_VER)
+    auto* entry = exports.find_by_ordinal<uint32_t(void)>(1344);
+    CR_CHECK(entry != nullptr);
+    void* entry_ptr = reinterpret_cast<void*>(entry);
+    CR_CHECK_EQ(ol_cr_noname_1344_call_with_rsi(entry_ptr, row1, &r), 0u);
+    CR_CHECK_EQ(ol_cr_noname_1344_call_with_rsi(entry_ptr, row2, &r), 1u);
+    CR_CHECK_EQ(ol_cr_noname_1344_call_with_rsi(entry_ptr, row1, nullptr), 1u);
+#else
+    auto* check = exports.find_by_ordinal<uint32_t(const char*, const void*)>(1344);
+    CR_CHECK(check != nullptr);
+    CR_CHECK_EQ(check(row1, &r), 0u);
+    CR_CHECK_EQ(check(row2, &r), 1u);
+#endif
+}
+
 /* ── V15-15 / V15-Z08: Archive-manager storage selection (ordinal 168) ── */
 
 constexpr intptr_t kReqBuildInfo = 0x10;
@@ -1349,6 +1632,9 @@ int main() {
     test_V15_13_no_handle();
     test_V15_14();
     test_V15_15();
+    test_V15_16();
+    test_V15_17();
+    test_V15_18();
     test_V15_15_data_path_length();
     test_V15_Z01();
     test_V15_Z02();
@@ -1359,6 +1645,7 @@ int main() {
     test_V15_Z07();
     test_V15_Z08();
     test_V15_Z08_wrong_kind();
+    test_V15_Z09();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

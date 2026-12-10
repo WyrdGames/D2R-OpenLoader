@@ -14,6 +14,11 @@ add_executable(ol_cr_noname_tests
   test_noname.cpp
 )
 
+if(MSVC)
+  enable_language(ASM_MASM)
+  target_sources(ol_cr_noname_tests PRIVATE call_with_rsi.asm)
+endif()
+
 target_link_libraries(ol_cr_noname_tests PRIVATE ol_cr_noname ol_cr_seam)
 
 target_include_directories(ol_cr_noname_tests PRIVATE
@@ -25,7 +30,8 @@ target_compile_features(ol_cr_noname_tests PRIVATE cxx_std_20)
 
 if(MSVC)
   # setjmp/longjmp intercepts the fatal path on purpose (warning 4611).
-  target_compile_options(ol_cr_noname_tests PRIVATE /W4 /WX /wd4611)
+  target_compile_options(ol_cr_noname_tests PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:/W4>" "$<$<COMPILE_LANGUAGE:CXX>:/WX>" "$<$<COMPILE_LANGUAGE:CXX>:/wd4611>")
 else()
   target_compile_options(ol_cr_noname_tests PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic

@@ -121,9 +121,12 @@ struct State {
     std::string active_mod;
 };
 
-State&   state();
-void     reset_state();
-uint32_t tls_index();
+State& state();
+void   reset_state();
+
+// True when `index` is the static TLS host's index, or without the host has a block on this thread; tests substitute their own.
+using TlsIndexCheck = bool (*)(uint32_t index);
+void set_tls_index_check(TlsIndexCheck check);
 
 } // namespace ol::cr::handoff
 

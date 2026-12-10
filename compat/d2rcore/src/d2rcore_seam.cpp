@@ -5,6 +5,7 @@
  */
 
 #include "openloader/compat/d2rcore_seam.h"
+#include "openloader/compat/d2rcore_record.h"
 
 #include <cstring>
 #include <string>
@@ -82,36 +83,42 @@ bool ol_cr_bindings_set_const(ol_cr_bindings_t *b, const char *name,
     return ol_cr_bindings_set(b, name, OL_CR_BIND_CONST, v);
 }
 
+namespace {
+
+const ol_cr_bindings::Entry *find_typed(const ol_cr_bindings_t *b, const char *name,
+                                        ol_cr_binding_kind_t kind) {
+    if (!name) return nullptr;
+    if (b) {
+        auto it = b->map.find(name);
+        if (it != b->map.end() && it->second.kind == kind) return &it->second;
+    }
+    (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, name, nullptr);
+    return nullptr;
+}
+
+} // namespace
+
 void *ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name) {
-    if (!b || !name) return nullptr;
-    auto it = b->map.find(name);
-    if (it == b->map.end() || it->second.kind != OL_CR_BIND_FN)
-        return nullptr;
-    return reinterpret_cast<void *>(it->second.value.fn);
+    const auto *e = find_typed(b, name, OL_CR_BIND_FN);
+    if (e && !e->value.fn) (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, name, nullptr);
+    return e ? reinterpret_cast<void *>(e->value.fn) : nullptr;
 }
 
 void *ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name) {
-    if (!b || !name) return nullptr;
-    auto it = b->map.find(name);
-    if (it == b->map.end() || it->second.kind != OL_CR_BIND_VAR)
-        return nullptr;
-    return it->second.value.var;
+    const auto *e = find_typed(b, name, OL_CR_BIND_VAR);
+    return e ? e->value.var : nullptr;
 }
 
 intptr_t ol_cr_bindings_get_field(const ol_cr_bindings_t *b,
                                   const char *name) {
-    if (!b || !name) return 0;
-    auto it = b->map.find(name);
-    if (it == b->map.end() || it->second.kind != OL_CR_BIND_FIELD) return 0;
-    return it->second.value.field;
+    const auto *e = find_typed(b, name, OL_CR_BIND_FIELD);
+    return e ? e->value.field : 0;
 }
 
 intptr_t ol_cr_bindings_get_const(const ol_cr_bindings_t *b,
                                   const char *name) {
-    if (!b || !name) return 0;
-    auto it = b->map.find(name);
-    if (it == b->map.end() || it->second.kind != OL_CR_BIND_CONST) return 0;
-    return it->second.value.constant;
+    const auto *e = find_typed(b, name, OL_CR_BIND_CONST);
+    return e ? e->value.constant : 0;
 }
 
 size_t ol_cr_bindings_count(const ol_cr_bindings_t *b) {

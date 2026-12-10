@@ -46,3 +46,22 @@ add_test(
     ${OL_MFAKE_PLUGIN_ARGS}
 )
 set_tests_properties(integration.mfake PROPERTIES LABELS "ATTACH;MFAKE" TIMEOUT 180)
+
+# The shipped Open API plugins load through the composed core next to an ABI 4 plugin.
+if(TARGET openloader-lua AND TARGET openloader-menu)
+  add_dependencies(ol_mfake_inputs openloader-lua openloader-menu)
+  add_test(
+    NAME integration.mfake.openapi
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_openapi.py"
+      --fakehost "$<TARGET_FILE:ol_fakehost>"
+      --fakegame "$<TARGET_FILE:fakegame>"
+      --core "$<TARGET_FILE:OpenLoaderCore>"
+      --manifest "${CMAKE_BINARY_DIR}/tests/fakegame/manifest"
+      --work "${CMAKE_CURRENT_BINARY_DIR}/mfake-openapi-work"
+      --wine-prefix "${CMAKE_BINARY_DIR}/wineprefix"
+      --plugin "$<TARGET_FILE:ol_mfake_probe_abi4>"
+      --plugin "$<TARGET_FILE:openloader-lua>"
+      --plugin "$<TARGET_FILE:openloader-menu>"
+  )
+  set_tests_properties(integration.mfake.openapi PROPERTIES LABELS "ATTACH;MFAKE" TIMEOUT 180)
+endif()
