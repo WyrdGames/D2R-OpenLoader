@@ -65,8 +65,10 @@ constexpr PacketRule kPacketRules[] = {
 
 // Buffers the released network spec pairs with a size argument (docs/specs/d2rcore-compat/network.md, sections 3.2 and 3.23):
 // 1012 takes (game, sender, packet, size) and 1134 takes (packet, size). Both read at most `size` bytes of the packet.
+// 1012 returns before it touches the packet when size <= client_chat_min_size, and rejects an opcode other than
+// packet_client_chat at byte 0 before it reads any more (network.md, section 3.2).
 constexpr SizedBuffer kSizedBuffers[] = {
-    {1012, 2, 3},
+    {1012, 2, 3, {-1, "game.const.client_chat_min_size"}, {-1, "game.const.packet_client_chat"}},
     {1134, 0, 1},
 };
 
@@ -125,6 +127,9 @@ std::vector<const char *> packet_rule_constants() {
     std::vector<const char *> names;
     for (const PacketRule &r : kPacketRules)
         for (const Bound *b : {&r.opcode, &r.length_offset, &r.min_length, &r.max_length})
+            if (b->constant) names.push_back(b->constant);
+    for (const SizedBuffer &r : kSizedBuffers)
+        for (const Bound *b : {&r.min_size, &r.opcode})
             if (b->constant) names.push_back(b->constant);
     return names;
 }
@@ -313,18 +318,24 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
     return p;
 }
 
+// The number a bound stands for: its fixed value, or its game constant when the bindings supplied one.
+bool Engine::bound_value(const Bound &b, int *out) const {
+    if (b.fixed >= 0) return *out = b.fixed, true;
+    if (b.constant) {
+        if (auto it = constants_.find(b.constant); it != constants_.end() && it->second >= 0 && it->second < (1 << 20))
+            return *out = static_cast<int>(it->second), true;
+    }
+    return false;
+}
+
 // "" when every byte the decoder reads for this packet is in the dump, else what lies beyond it.
 std::string Engine::packet_gap(const PacketRule &rule, const Dump &dump) const {
     const std::vector<uint8_t> &d = dump.bytes;
     const std::string where = "arg" + std::to_string(rule.arg) + " is a packet and its dump holds " + std::to_string(d.size()) +
                               " byte" + (d.size() == 1 ? "" : "s") + "; ";
     auto value = [&](const Bound &b, int *out, std::string *missing) {
-        if (b.fixed >= 0) return *out = b.fixed, true;
-        if (b.constant) {
-            if (auto it = constants_.find(b.constant); it != constants_.end() && it->second >= 0 && it->second < (1 << 20))
-                return *out = static_cast<int>(it->second), true;
-            *missing += (missing->empty() ? "" : ", ") + std::string(b.constant);
-        }
+        if (bound_value(b, out)) return true;
+        if (b.constant) *missing += (missing->empty() ? "" : ", ") + std::string(b.constant);
         return false;
     };
     std::string missing;
@@ -357,9 +368,14 @@ std::string Engine::packet_gap(const PacketRule &rule, const Dump &dump) const {
 }
 
 // "" when the dump covers the bytes the call is told to read, else how far its size argument reaches past the dump.
-std::string Engine::sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) {
+std::string Engine::sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const {
     const uint64_t size = *sized_arg_value(c, proto, rule.size);
     if (size <= dump.bytes.size()) return "";
+    // A documented early exit decides the call before the declared size is read: a size at or below the minimum touches none
+    // of the buffer, and a wrong opcode is rejected from byte 0 alone, so the missing payload cannot matter.
+    int bound = 0;
+    if (bound_value(rule.min_size, &bound) && size <= static_cast<uint64_t>(bound)) return "";
+    if (!dump.bytes.empty() && bound_value(rule.opcode, &bound) && dump.bytes[0] != static_cast<uint8_t>(bound)) return "";
     return "arg" + std::to_string(rule.buf) + " is a byte buffer typed as a string whose dump holds " +
            std::to_string(dump.bytes.size()) + " byte" + (dump.bytes.size() == 1 ? "" : "s") + ", and its size argument (arg" +
            std::to_string(rule.size) + ") reads " + std::to_string(size);

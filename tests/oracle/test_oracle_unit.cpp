@@ -775,8 +775,9 @@ void test_sized_buffer() {
         ol_cr_export_table_register(tab, ord, "Sized", reinterpret_cast<void (*)(void)>(&counts_runs));
     oracle::Engine e(tab, {}, t);
     // buf is arg 0 (or arg 2 for 1012); `dump` is what the shim captured, `none` leaves the pointer without a dump.
-    auto call_with = [&](uint64_t seq, uint32_t ord, uint64_t size, std::vector<uint8_t> dump, bool none = false) {
-        oracle::Call c = plain_call(seq, ord, 0);
+    auto call_with = [&](uint64_t seq, uint32_t ord, uint64_t size, std::vector<uint8_t> dump, bool none = false,
+                         uint64_t rax = 0) {
+        oracle::Call c = plain_call(seq, ord, rax);
         const int buf = ord == 1012 ? 2 : 0;
         c.a[static_cast<size_t>(buf)] = 0x7000 + seq * 0x100;
         c.a[static_cast<size_t>(buf) + 1] = size;
@@ -811,6 +812,21 @@ void test_sized_buffer() {
     CHECK(runs(call_with(10, 1012, 3, {1, 2, 0}), &o) && o.status == oracle::kMatch);
     CHECK(!runs(call_with(11, 1012, 9, {1, 2, 0}), &o) && o.status == oracle::kUnreplayable &&
           o.detail.find("size argument (arg3) reads 9") != std::string::npos);
+    // Without the bindings that name 1012's early exits, a size past the dump stays unreplayable whatever byte 0 holds.
+    CHECK(!runs(call_with(13, 1012, 9, {0x01, 0x00}, false, 1), &o) && o.status == oracle::kUnreplayable);
+    // With them, the decoder's early exits decide the call before the declared size is read (network.md, section 3.2): a wrong
+    // opcode is rejected from byte 0, and a size at or below the minimum touches none of the packet. The captured return is
+    // non-zero here and the core returns 0, so the call replays and differs instead of hiding as unreplayable.
+    e.set_constants({{"game.const.client_chat_min_size", 4}, {"game.const.packet_client_chat", 0x42}});
+    CHECK(runs(call_with(14, 1012, 9, {0x01, 0x00}, false, 1), &o) && o.status == oracle::kDiffer);
+    CHECK(runs(call_with(15, 1012, 9, {0x01, 0x00}, false, 0), &o) && o.status == oracle::kMatch);
+    CHECK(runs(call_with(16, 1012, 4, {0x42}, false, 1), &o) && o.status == oracle::kDiffer);
+    // The right opcode and a size above the minimum still reads the payload the dump lacks.
+    CHECK(!runs(call_with(17, 1012, 9, {0x42, 0x00}, false, 1), &o) && o.status == oracle::kUnreplayable &&
+          o.detail.find("size argument (arg3) reads 9") != std::string::npos);
+    // 1134 has no early exit: byte 0 and the constants make no difference to it.
+    CHECK(!runs(call_with(18, 1134, 9, {0x01, 0x00}, false, 1), &o) && o.status == oracle::kUnreplayable);
+    e.set_constants({});
     // A byte buffer the harness knows no size argument for is judged by the NUL fallback alone, whatever its other args hold.
     CHECK(!runs(call_with(12, 9603, 0, {0}), &o) && o.status == oracle::kUnreplayable &&
           o.detail.find("stops at the first NUL") != std::string::npos);
@@ -896,6 +912,9 @@ void test_packet_rule() {
 
     // 1333 reads the length byte (at +1) before it looks at the opcode (62), so a one-byte dump is not enough.
     o = run(9, 1333, {0x00}, 0, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("length byte at +1") != std::string::npos && !ran);
+    // The same with a wrong opcode and a non-zero recorded return: no opcode shortcut, the length is read first.
+    o = run(13, 1333, {0x00}, 1, &ran);
     CHECK(o.status == oracle::kUnreplayable && o.detail.find("length byte at +1") != std::string::npos && !ran);
     o = run(10, 1333, {0x01, 0x00}, 0, &ran);
     CHECK(o.status == oracle::kMatch && ran);
@@ -1223,8 +1242,10 @@ void test_guard_isolation_retry_stays_local() {
     for (int seq : {1, 3, 5}) CHECK(line_of(seq).find("\"status\":\"needs_game\"") != std::string::npos);
     CHECK(line_of(2).find("\"status\":\"match\"") != std::string::npos);
     CHECK(line_of(4).find("\"status\":\"match\"") != std::string::npos);
-    // The throwaway process saw call 6 run clean, and that is its verdict.
-    CHECK(line_of(6).find("\"status\":\"match\"") != std::string::npos);
+    // The throwaway process saw call 6 run clean, but the rerun that applies its effects reached the variable: that guard miss is
+    // the verdict, and the clean probe is not a match.
+    CHECK(line_of(6).find("\"status\":\"needs_game\"") != std::string::npos);
+    CHECK(line_of(6).find("\"status\":\"match\"") == std::string::npos);
     CHECK(line_of(7).find("\"status\":\"match\"") != std::string::npos);
     size_t lines = 0;
     for (char ch : results) lines += ch == '\n';

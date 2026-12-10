@@ -83,11 +83,15 @@ const PacketRule *packet_rule(uint32_t ord);
 
 // A byte buffer argument the released spec gives a separate size argument: the call reads at most `size` bytes of it (none when
 // the size is 0). The shim dumps a string-typed buffer only up to its first NUL, so a call is judged by whether the dump covers
-// the size it was given, not by whether the dump ends in a NUL.
+// the size it was given, not by whether the dump ends in a NUL. A decoder whose spec rejects early, before it reads the payload,
+// names the constants it checks: a size at or below min_size reads none of the buffer, and an opcode other than `opcode` at
+// byte 0 is rejected from that byte alone, so the size then needs no cover. Both stay open when the bindings do not supply them.
 struct SizedBuffer {
     uint32_t ord;
     int buf;
     int size;
+    Bound min_size = {};
+    Bound opcode = {};
 };
 
 const SizedBuffer *sized_buffer(uint32_t ord, int arg);
@@ -175,7 +179,8 @@ private:
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v);
     std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
-    static std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump);
+    std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const;
+    bool bound_value(const Bound &b, int *out) const;
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
