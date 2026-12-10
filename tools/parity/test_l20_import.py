@@ -159,7 +159,7 @@ class ImgDiffTest(unittest.TestCase):
         self.assertEqual(ref[("0x2010", "slot")], ("data", {"space": "heap", "bytes": "aabbccdd00000000"}))
         self.assertNotIn(("0x2008", "slot"), s)
         self.assertEqual(ref[("0x3000", "slot")], ("vtable", {"space": "system", "module": "KERNEL32.dll"}))
-        self.assertEqual(ref[("0x3100", "slot")][0], "iat")
+        self.assertNotIn(("0x3100", "slot"), s)
         self.assertEqual(ref[("0x3200", "slot")], ("data_ptr", {"space": "heap"}))
         self.assertTrue(all(v["by"][REF_LABEL]["phase"] == "initialize" for v in s.values()))
         self.assertTrue(all(v["verdict"] == "ref_only" for v in s.values()))
@@ -195,6 +195,91 @@ class ImgDiffTest(unittest.TestCase):
     def test_field_table_covers_the_format(self) -> None:
         self.assertEqual(imd.F["trva"], "rva")
         self.assertEqual(set(imd.F.values()) - set(json.dumps(DIFF).replace('"', " ").split()), set())
+
+
+def ptr_table(at: int, n: int, module) -> tuple[str, str, list[dict]]:
+    after = "".join(f"{0x7f0000001000 + 16 * i:016x}" for i in range(n))
+    return "00" * 8 * n, after, [dec(at + 8 * i, "ptr", module, 0x40 + 16 * i) for i in range(n)]
+
+
+def classify(*ranges: dict, img=None) -> dict:
+    diff = {"v": 1, "image": {"sha256": "ab" * 32}, "ranges": list(ranges)}
+    out = imd.convert(diff, REF_LABEL, CORE, img=img, source="x")
+    assert ps.validate_patchsites(out) == [], ps.validate_patchsites(out)
+    return out
+
+
+class HeaderlessImage:
+    """Stands in for patchdiff.Image: one section from 0x1000, a single function start."""
+
+    class Sec:
+        name = ".text"
+
+    def section(self, rva: int):
+        return self.Sec() if rva >= 0x1000 else None
+
+    def func(self, rva: int):
+        return rva
+
+    def in_iat(self, rva: int) -> bool:
+        return False
+
+
+class ImgDiffRulesTest(unittest.TestCase):
+    def test_iat_bound_to_system_is_import_binding(self) -> None:
+        out = classify(rng(0x3100, "11" * 24, "22" * 24, False,
+                           [dec(0x3100, "ptr", "KERNEL32.dll"), dec(0x3108, "ptr", CORE), dec(0x3110, "ptr", "user32.dll")],
+                           iat=True, section=".rdata"))
+        self.assertEqual([(s["site"], s["kind"], s["by"][REF_LABEL]["target"]["space"]) for s in out["sites"]],
+                         [("0x3108", "iat", "core")])
+        self.assertEqual(out["summary"]["excluded"]["iat_system"], 2)
+
+    def test_pointer_table_in_code_section_is_slots(self) -> None:
+        before, after, decoded = ptr_table(0x8000, 6, CORE)
+        out = classify(rng(0x8000, before, after, True, decoded, section=".tbl"))
+        self.assertEqual(len(out["sites"]), 6)
+        self.assertEqual({(s["family"], s["kind"]) for s in out["sites"]}, {("slot", "fnptr")})
+        self.assertEqual(out["summary"]["by_kind"], {"fnptr": 6})
+        self.assertEqual(out["summary"]["tables"],
+                         [{"section": ".tbl", "start": "0x8000", "entries": 6, "target_space": "core"}])
+
+    def test_tables_split_on_gap_and_target_space(self) -> None:
+        b1, a1, d1 = ptr_table(0x8000, 4, CORE)
+        b2, a2, d2 = ptr_table(0x8020, 4, "image")
+        b3, a3, d3 = ptr_table(0x8100, 2, CORE)
+        out = classify(rng(0x8000, b1 + b2, a1 + a2, False, d1 + d2, section=".tbl"),
+                       rng(0x8100, b3, a3, False, d3, section=".tbl"))
+        self.assertEqual([(t["start"], t["entries"], t["target_space"]) for t in out["summary"]["tables"]],
+                         [("0x8000", 4, "core"), ("0x8020", 4, "image")])
+
+    def test_unexplained_bytes_after_a_table_are_a_code_patch(self) -> None:
+        before, after, decoded = ptr_table(0x8000, 2, CORE)
+        out = classify(rng(0x8000, before + "4889", after + "c390", True, decoded))
+        code = [s for s in out["sites"] if s["family"] == "code"]
+        self.assertEqual([(s["site"], s["kind"]) for s in code], [("0x8010", "ret_patch")])
+
+    def test_pe_header_ranges_are_excluded(self) -> None:
+        hdr = [rng(0x2, "00" * 4, "11" * 4, False, section=None),
+               rng(0x80, "00" * 8, "11" * 8, False, [dec(0x80, "ptr", "image", 0)], section=None)]
+        for img in (None, HeaderlessImage()):
+            out = classify(*hdr, rng(0x2000, "00" * 8, "11" * 8, False), img=img)
+            self.assertEqual([s["site"] for s in out["sites"]], ["0x2000"])
+            self.assertEqual(out["summary"]["excluded"]["pe_header"], 2)
+
+    def test_core_pointer_in_noise_range_is_signal(self) -> None:
+        out = classify(rng(0x5000, "00" * 10, "11" * 10, False,
+                           [dec(0x5000, "ptr", CORE), dec(0x5008, "ptr", None, None)], noise=True),
+                       rng(0x5100, "00", "ff", False, noise=True),
+                       rng(0x6000, "00" * 8, "11" * 8, False, [dec(0x6000, "ptr", "user32.dll")], noise=True))
+        self.assertEqual([(s["site"], s["kind"], s["by"][REF_LABEL]["target"]) for s in out["sites"]],
+                         [("0x5000", "fnptr", {"space": "core", "rva": "0x40"})])
+        self.assertEqual(out["volatile_pages"][REF_LABEL], ["0x5000", "0x6000"])
+        self.assertEqual(out["summary"]["excluded"]["noise"], 2)
+
+    def test_summary_lines(self) -> None:
+        before, after, decoded = ptr_table(0x8000, 4, CORE)
+        lines = imd.summary_lines(classify(rng(0x8000, before, after, True, decoded, section=".tbl"))["summary"])
+        self.assertIn("4-entry pointer table in .tbl at 0x8000 -> core", lines)
 
 
 class RunParityL20Test(unittest.TestCase):

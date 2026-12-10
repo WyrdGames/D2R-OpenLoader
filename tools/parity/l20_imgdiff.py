@@ -5,7 +5,10 @@
 
 The diff lists every image range that differs from the file at the snapshot, with decoded jmp/call/pointer targets
 labelled by module. Each range becomes patch-site entries keyed like patchdiff (site rva, code or slot family) with
-the kinds patchdiff uses; noise ranges become volatile pages and are excluded. With --ours-patchsites the entries are
+the kinds patchdiff uses. Noise ranges become volatile pages and are excluded, except pointers into the core inside
+them; PE-header ranges (the loader's own header sits at the base) and IAT slots bound to system modules (import
+binding, not a takeover) are excluded and counted in summary.excluded, and contiguous pointer runs are listed in
+summary.tables. With --ours-patchsites the entries are
 joined with our tier 2 sites, so ref_only lists the game functions the recorded core takes over that ours doesn't.
 --image (the game executable) adds .pdata function starts, sections and the IAT; without it the diff's own flags
 decide. Exit: 0 written, 2 input error, 77 diff absent.
@@ -37,6 +40,8 @@ HOW_PTR = "ptr"
 IMAGE_MODULE = "image"
 CODE_TARGET_SPACES = ("core", "image", "system")
 SITE_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
+PTR_KINDS = ("iat", "vtable", "fnptr", "data_ptr")
+TABLE_MIN = 4
 
 
 class DiffError(ValueError):
@@ -94,42 +99,54 @@ def _slot_kind(rng: dict, at: int, target: dict | None, img) -> str:
     return "vtable" if section == ".rdata" else "fnptr"
 
 
+def _ptr_entries(rng: dict, core_module: str, img=None, only_core: bool = False) -> tuple[list[dict], set[int]]:
+    """Slot entries for the range's decoded pointers, and the bytes they cover."""
+    out: list[dict] = []
+    covered: set[int] = set()
+    for d in rng.get(F["decoded"]) or []:
+        if d.get(F["how"]) != HOW_PTR:
+            continue
+        at = _i(d[F["at"]])
+        target = map_target(d.get(F["target"]), core_module)
+        if only_core and (target is None or target["space"] != "core"):
+            continue
+        out.append({"site": at, "family": "slot", "kind": _slot_kind(rng, at, target, img), "target": target})
+        covered.update(range(at, at + 8))
+    return out, covered
+
+
 def range_entries(rng: dict, core_module: str, img=None) -> list[dict]:
-    """Entries {site, family, kind, target} for one non-noise range."""
+    """Entries {site, family, kind, target} for one non-noise range. A code range may hold a pointer table (an
+    executable section written as data): decoded pointers become slots there too, and only changed bytes that no
+    hook or pointer explains are a code patch."""
     start, n = _i(rng[F["rva"]]), _i(rng[F["len"]])
     before, after = bytes.fromhex(rng[F["before"]]), bytes.fromhex(rng[F["after"]])
     if len(before) != n or len(after) != n:
         raise DiffError(f"range {_h(start)}: before and after must each hold len bytes")
-    decoded = rng.get(F["decoded"]) or []
-    out: list[dict] = []
+    out, covered = _ptr_entries(rng, core_module, img)
+    changed = [start + i for i in range(n) if before[i] != after[i] and start + i not in covered]
     if rng[F["code"]]:
-        hooks = [d for d in decoded if d.get(F["how"]) in HOW_BRANCH]
+        hooks = [d for d in rng.get(F["decoded"]) or [] if d.get(F["how"]) in HOW_BRANCH]
         for d in hooks:
             at = _i(d[F["at"]])
             mid = img is not None and img.func(at) != at
             out.append({"site": at, "family": "code", "kind": "inline_hook_mid" if mid else "inline_hook",
                         "target": map_target(d.get(F["target"]), core_module)})
-        if not hooks:
-            out.append({"site": start, "family": "code", "kind": _code_kind(after), "target": None})
+        if not hooks and changed:
+            first = changed[0] - start
+            out.append({"site": changed[0], "family": "code", "kind": _code_kind(after[first:]), "target": None})
         return out
-    covered: set[int] = set()
-    for d in decoded:
-        if d.get(F["how"]) != HOW_PTR:
-            continue
-        at = _i(d[F["at"]])
-        target = map_target(d.get(F["target"]), core_module)
-        out.append({"site": at, "family": "slot", "kind": _slot_kind(rng, at, target, img), "target": target})
-        covered.add(at & ~7)
-    for q in range(start & ~7, start + n, 8):
-        if q in covered:
-            continue
+    for q in sorted({a & ~7 for a in changed}):
         lo, hi = max(q, start), min(q + 8, start + n)
-        if before[lo - start:hi - start] == after[lo - start:hi - start]:
-            continue
         new = after[lo - start:hi - start]
         space = "null" if len(new) == 8 and struct.unpack("<Q", new)[0] == 0 else "heap"
         out.append({"site": q, "family": "slot", "kind": "data", "target": {"space": space, "bytes": new.hex()}})
     return out
+
+
+def _is_header(rng: dict, img=None) -> bool:
+    """A range before the first section: the loader's own PE header sits at the image base in the recording."""
+    return rng.get(F["section"]) is None and (img is None or img.section(_i(rng[F["rva"]])) is None)
 
 
 def _pages(start: int, n: int) -> list[int]:
@@ -149,20 +166,61 @@ def load_diff(path: Path) -> dict:
     return obj
 
 
-def ref_entries(diff: dict, core_module: str, img=None) -> tuple[dict[tuple[int, str], dict], list[int]]:
-    """({(site, family): entry}, volatile pages) for the recorded reference."""
+def ref_entries(diff: dict, core_module: str, img=None) -> tuple[dict[tuple[int, str], dict], list[int], dict[str, int]]:
+    """({(site, family): entry}, volatile pages, excluded counts) for the recorded reference. Excluded: PE-header
+    ranges, IAT slots bound to system modules (ordinary import binding, which our mapper does before our baseline)
+    and noise ranges; a pointer into the core inside a noise range is still signal."""
     entries: dict[tuple[int, str], dict] = {}
     volatile: set[int] = set()
+    excluded = {"pe_header": 0, "iat_system": 0, "noise": 0}
     for i, rng in enumerate(diff[F["ranges"]]):
         try:
+            if _is_header(rng, img):
+                excluded["pe_header"] += 1
+                continue
             if rng.get(F["noise"]):
                 volatile.update(_pages(_i(rng[F["rva"]]), _i(rng[F["len"]])))
-                continue
-            for e in range_entries(rng, core_module, img):
+                got, _ = _ptr_entries(rng, core_module, img, only_core=True)
+                if not got:
+                    excluded["noise"] += 1
+            else:
+                got = range_entries(rng, core_module, img)
+            for e in got:
+                if e["kind"] == "iat" and (e["target"] or {}).get("space") == "system":
+                    excluded["iat_system"] += 1
+                    continue
+                e["section"] = rng.get(F["section"])
                 entries[(e["site"], e["family"])] = e
         except (KeyError, TypeError, ValueError) as exc:
             raise DiffError(f"ranges[{i}]: {exc}") from exc
-    return entries, sorted(volatile)
+    return entries, sorted(volatile), excluded
+
+
+def pointer_tables(sites: list[dict], ref: str, min_entries: int = TABLE_MIN) -> list[dict]:
+    """Runs of the reference's pointer slots at an 8-byte stride in one section with one target space."""
+    tables: list[dict] = []
+    run: list[dict] = []
+
+    def key(s: dict):
+        by = s["by"].get(ref)
+        if s["family"] != "slot" or by is None or by["kind"] not in PTR_KINDS or not by.get("target"):
+            return None
+        return s["section"], by["target"]["space"]
+
+    def flush() -> None:
+        if len(run) >= min_entries:
+            sec, space = key(run[0])
+            tables.append({"section": sec, "start": run[0]["site"], "entries": len(run), "target_space": space})
+
+    for s in sites:
+        k = key(s)
+        if k is not None and run and k == key(run[-1]) and int(s["site"], 16) == int(run[-1]["site"], 16) + 8:
+            run.append(s)
+            continue
+        flush()
+        run = [s] if k is not None else []
+    flush()
+    return tables
 
 
 def _target_key(t: dict | None):
@@ -196,7 +254,7 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
     """patchsites dict with labels [ref] or [ref, ours]; core_module is the reference core's file name in the diff's
     module labels. Core targets match on space only, since the
     recording names the core by address, not ordinal."""
-    entries, volatile = ref_entries(diff, core_module, img)
+    entries, volatile, excluded = ref_entries(diff, core_module, img)
     ours_by: dict[tuple[int, str], dict] = {}
     ours_meta: dict[tuple[int, str], dict] = {}
     ours_volatile: list[str] = []
@@ -218,16 +276,17 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
     sites = []
     for key in sorted(set(entries) | set(ours_by)):
         site, family = key
-        if site & ~(ps.PAGE_SIZE - 1) in skip:
-            continue
         theirs = entries.get(key)
+        core_ref = theirs is not None and (theirs["target"] or {}).get("space") == "core"
+        if site & ~(ps.PAGE_SIZE - 1) in skip and not core_ref:
+            continue
         mine = ours_by.get(key)
         meta = ours_meta.get(key, {})
         sec = img.section(site) if img is not None else None
         func = img.func(site) if img is not None and family == "code" else None
         rec = {
             "site": _h(site), "family": family, "kind": theirs["kind"] if theirs else mine["kind"],
-            "section": sec.name if sec else meta.get("section"),
+            "section": sec.name if sec else (theirs or meta).get("section"),
             "func": _h(func) if func is not None else meta.get("func"), "func_name": meta.get("func_name"),
             "by": {ref: {"phase": PHASE, "kind": theirs["kind"], "target": theirs["target"]} if theirs else None},
             "verdict": _verdict(theirs, mine),
@@ -240,6 +299,8 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
         for bucket, value in (("by_verdict", s["verdict"]), ("by_kind", s["kind"]),
                               ("by_section", s["section"] or "(none)")):
             summary[bucket][value] = summary[bucket].get(value, 0) + 1
+    summary["excluded"] = excluded
+    summary["tables"] = pointer_tables(sites, ref)
     vol = {ref: [_h(p) for p in volatile]}
     if ours_sites is not None:
         vol[ours] = list(ours_volatile)
@@ -252,6 +313,15 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
     if errs:
         raise DiffError("produced invalid patchsites: " + "; ".join(errs[:3]))
     return out
+
+
+def summary_lines(summary: dict) -> list[str]:
+    ex = summary.get("excluded") or {}
+    lines = [f"excluded: {ex.get('iat_system', 0)} IAT slots bound to system modules, "
+             f"{ex.get('pe_header', 0)} PE-header ranges (loader header at the base), {ex.get('noise', 0)} noise ranges"]
+    lines += [f"{t['entries']}-entry pointer table in {t['section']} at {t['start']} -> {t['target_space']}"
+              for t in summary.get("tables") or ()]
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -280,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     print(f"l20_imgdiff: {len(out['sites'])} sites -> {args.out}")
+    for line in summary_lines(out["summary"]):
+        print(f"l20_imgdiff: {line}")
     return 0
 
 
