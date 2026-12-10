@@ -166,7 +166,7 @@ D2RLoader's own admission error codes:
 | 1149 | `MoveTcpSocketPendingReadCallbackRetained` | `int64 (SocketCallback* src, SocketCallback* dst)` |
 | 1150 | `CopyTcpSocketPendingReadCallbackRetained` | `int64 (SocketCallback* src, SocketCallback* dst)` |
 | 1357 | `RemoveClientFromGame` | `void (Game* game, int32 clientId, int64 passthrough1, int64 passthrough2)` |
-| 1358 | `ResetPacketStreamParser` | `void (PacketReader* reader)` |
+| 1358 | `ResetPacketStreamParser` | `bool (PacketReader* reader)` |
 
 All pointer types are opaque. Their members are reached only through `game.field.*` bindings. `ByteSpan` is a pair of byte pointers `(begin, end)`; `ErrorText` starts with a text pointer (`game.field.error_text.text`); `ChatArg` is `(value, present)` (`game.field.chat_arg.value`, `.present`); `OwnedString` exposes `game.field.owned_string.data`, `.size`, `.owns`.
 
@@ -397,7 +397,7 @@ If `clientId != 0`: `c = game.fn.find_client(clientId)`; when `c` is non-null, `
 
 ### 3.29 1358 `ResetPacketStreamParser`
 
-If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_state_stopping` and `game.field.packet_reader.pending == 0`, and the current thread has an active read record for `reader` (`core.packets.thread_record(reader)`): `core.packets.log_reader_stop(record)` (diagnostic only). Then forward with `reader`.
+If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_state_stopping` and `game.field.packet_reader.pending == 0`, and the current thread has an active read record for `reader` (`core.packets.thread_record(reader)`): `core.packets.log_reader_stop(record)` (diagnostic only). Then forward with `reader` and return the original's `bool` unchanged: one game site tests it in `al`. When the original is not bound the export returns `false`.
 
 ## 4. Coverage
 
@@ -535,5 +535,6 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Every
 | V-1148-1 | `DestroyTcpSocketPendingReadCallbackRetained` | registered cb | entry erased, then original |
 | V-1357-1 | `RemoveClientFromGame` | client 3 of this game, admitted | player_event(left), then original |
 | V-1357-2 | `RemoveClientFromGame` | client 3 of another game | original only |
-| V-1358-1 | `ResetPacketStreamParser` | reader stopping, nothing pending, thread record present | diagnostic logged; original(reader) |
-| V-1358-2 | `ResetPacketStreamParser` | null reader | original(null) only |
+| V-1358-1 | `ResetPacketStreamParser` | reader stopping, nothing pending, thread record present | diagnostic logged; original(reader), its true returned |
+| V-1358-2 | `ResetPacketStreamParser` | null reader | original(null) only, its true returned |
+| V-1358-3 | `ResetPacketStreamParser` | original returns false | false |

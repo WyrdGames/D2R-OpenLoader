@@ -68,7 +68,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 
 | Ordinal | Category | Calling conv | Brief | In-scope |
 |-|-|-|-|-|
-| 100 | INIT | `__cdecl` | Main init; writes the stash-proxy UnitDefinition JSON | yes |
+| 100 | INIT | `__cdecl` | `int32 (int32, void*, void*)`; forwards to `game.fn.client_main_loop`, returns its exit status (§2.3) | yes |
 | 101 | CONFIG | `__cdecl` | Reload cheatsettings.json when dirty flag is set | yes |
 | 102 | UI | `__cdecl` | Panel loader (hook; delegates to game slot) | yes |
 | 103 | UI | `__cdecl` | Controller-layout loader (hook; delegates to game slot) | yes |
@@ -99,8 +99,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 130 | LOCALE | `__cdecl` | Language-pack enumeration: forwards to the game (§4.4) | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
 | 132 | LOCALE | `__cdecl` | Apply the text locale through the game's setter, with loader and launcher overrides | yes |
-| 133 | EXCEL | `__cdecl` | Archive-open wrapper (forwards to game slot) | yes |
-| 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
+| 133 | EXCEL | `__cdecl` | `void* (const char*, bool)`; archive-open wrapper (forwards to game slot) | yes |
+| 134 | EXCEL | `__cdecl` | `void* (const char*, bool)`; archive lookup by name | yes |
 | 135 | STASH | `__cdecl` | Shared-stash tab step (stash group) | yes |
 | 136 | STASH | `__cdecl` | Model-component create; skips tab bodies (stash group) | yes |
 | 137 | NET | `__cdecl` | Set protocol byte then delegate to game slot | yes |
@@ -178,7 +178,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 209 | UI | `__cdecl` | Show Items pressed: vanilla press, then remember the latched state (`session.cpp`) | yes |
 | 210 | NET | `__cdecl` | Native game creation: forwards all 14 arguments (`session.cpp`) | yes |
 | 211 | UI | `__cdecl` | Multiplayer game panel: refresh the password text; forwards (§8.6) | yes |
-| 212 | UI | `__cdecl` | Game-info panel companion | yes |
+| 212 | UI | `__cdecl` | Multiplayer panel: refresh the game-name text | yes |
 | 213 | UI | `__cdecl` | Multiplayer game panel message handler; forwards every message (§8.7) | yes |
 | 214 | NET | `__cdecl` | Multiplayer game panel: build the info text; forwards (§9.6) | yes |
 | 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
@@ -186,8 +186,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
 | 218 | LOGIC | `__cdecl` | Debug overlay layout step: no-op that takes the two layout floats (§11.7) | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
-| 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
-| 221 | RENDER | `__cdecl` | Render maths companion | yes |
+| 220 | RENDER | `__cdecl` | Planar-reflection system: transform a bounding box by a matrix | yes |
+| 221 | RENDER | `__cdecl` | Planar-reflection system: world box and centre of a reflection plane | yes |
 | 222 | RENDER | `__cdecl` | Renderer warning: forwards to the game's logger (§15) | yes |
 | 223 | DIAG | `__cdecl` | Thread start: forwards to the game's thread starter, logs a failure | yes |
 | 1047 | STUB | `__cdecl` | Register-adapter stub; forwards rsi as 4th arg | yes |
@@ -235,7 +235,7 @@ void stage_N(GameContext* ctx)
 Each stage:
 1. Logs a one-line init message through the core log sink: `"[InitStage] <label>"`.
 2. Performs its stage-specific work (see below).
-3. Returns. No stage returns a value. If a stage encounters a fatal error, it calls
+3. Returns. No stage returns a value, except 100 (§2.3), which returns the game's exit status. If a stage encounters a fatal error, it calls
    `game.fn.fatal_error` and does not return.
 
 ### 2.2 Stage descriptions
@@ -260,16 +260,34 @@ Each stage:
 | 16 | 106 | `UIExtensions` | Installs D2RLoader's UI extensions (panel hooks, overlays). |
 | 17 | 154 | `StartupAction` | Processes the startup action (e.g. command-line launch directives). |
 | 18 | 147 | `FrontendLaunchTask` | Creates and queues the frontend launch task (group 09). |
-| 19 | 100 | `MainInit` | Writes the stash-proxy `UnitDefinition` JSON into the mod data directory. Loads embedded resource 401 entries that the mod overlay needs. |
+| 19 | 100 | `MainInit` | Runs the game's client main loop through `game.fn.client_main_loop` and returns its exit status (§2.3). Any loader setup before or teardown after it is not specified and must not change the result. |
 | 20 | 144 | `ConsoleAndPlugins` | Registers the console input actions (group 12), the Cube input actions, and loads startup plugins from the plugin directories. |
 | 21 | 204 | `Shutdown` | Closes any leftover archive handles. Called during `DllMain(PROCESS_DETACH)` teardown, not during the init sequence. |
 
-### 2.3 Init-stage game bindings
+### 2.3 MainInit (ordinal 100)
+
+```
+int32_t main_init(int32_t a, void* b, void* c)
+```
+
+Ordinal 100 is the one stage that does not take a single game context. The game's start-up routine passes its own
+three incoming values: a 32-bit integer, then two pointers. Argument 1 is a 32-bit integer, not a pointer: its upper
+register half is garbage. Arguments 2 and 3 are full 64-bit pointers.
+
+The core logs the `MainInit` stage, then forwards all three arguments unchanged to `game.fn.client_main_loop` and
+returns its int32 result unchanged. The main loop runs until the game exits; its result is the game's exit status,
+which the game stores, runs its own shutdown calls and then returns from its own start-up routine.
+
+`game.fn.client_main_loop`, `int32_t (int32_t, void*, void*)`, is a **required binding** (§16.1). If it is unbound
+anyway, 100 logs `MainInit: game.fn.client_main_loop is unbound` at ERROR and returns `0`.
+
+### 2.4 Init-stage game bindings
 
 | Binding | Used by |
 |-|-|
 | `game.fn.network_init` | 149 |
-| `game.fn.fatal_error` | all stages (error path) |
+| `game.fn.fatal_error` | all stages except 100 (error path) |
+| `game.fn.client_main_loop` | 100 |
 
 ## 3. Configuration exports (ordinals 101, 118, 119, 120, 123, 124, 125, 195)
 
@@ -440,16 +458,16 @@ slots below log ERROR while unbound.
 |-|-|-|-|
 | 165 | `FileManager` | `game.slot.casc_file_manager` | — |
 | 166 | `PrefetchSummary` | `game.slot.casc_prefetch_summary` | — |
-| 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | — |
+| 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | Takes a fifth argument, a pointer. |
 | 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Selects the request's storage first (§5.1). |
 | 169 | `ResidencyCheck` | `game.slot.casc_residency` | — |
 | 170 | `Materialize` | `game.slot.casc_materialize` | — |
 | 171 | `ProgressCallback` | `game.slot.casc_progress_cb` | — |
 | 172 | `PrefetchCallback` | `game.slot.casc_prefetch_cb` | — |
 | 173 | `IndexManifest` | `game.slot.casc_index_manifest` | — |
-| 174 | `MetadataBatch` | `game.slot.casc_metadata_batch` | — |
+| 174 | `MetadataBatch` | `game.slot.casc_metadata_batch` | Takes a fifth argument, a 32-bit integer. |
 | 175 | `SelectedFiles` | `game.slot.casc_selected_files` | — |
-| 176 | `MakeResidentRequest` | `game.slot.casc_make_resident_req` | — |
+| 176 | `MakeResidentRequest` | `game.slot.casc_make_resident_req` | Takes a fifth argument, a 64-bit value. |
 | 177 | `MakeResidentWait` | `game.slot.casc_make_resident_wait` | — |
 | 178 | `ResolveFileMetadata` | `game.slot.casc_resolve_metadata` | — |
 | 179 | `TVFSParse` | `game.slot.casc_tvfs_parse` | — |
@@ -458,7 +476,8 @@ slots below log ERROR while unbound.
 | 182 | `FileLookup` | `game.slot.casc_file_lookup` | — |
 
 Each wrapper's return type and parameter list match the game slot exactly, and a bound slot's
-result is returned unchanged. Local storage only; no network calls.
+result is returned unchanged. Ordinal 181 takes a fifth argument, a `uint8_t` the game passes on the
+stack, and hands it to its slot with the other four. Local storage only; no network calls.
 
 The game's CASC mount goes through 165, 166, 179 and 181, so their slots are required in a real
 host. When one of them is unbound, the export logs `<Export>: game.slot.<name> is unbound` at
@@ -504,20 +523,24 @@ unchanged to `game.slot.excel_read_archive`; the game writes the result through 
 ### 6.2 Archive-open wrapper (ordinal 133)
 
 ```
-void* tls_archive_open(const char* path)
+void* tls_archive_open(const char* path, bool flag)
 ```
 
-Forwards the path unchanged to `game.slot.archive_open` and returns its result unchanged.
+Forwards both arguments unchanged to `game.slot.archive_open` and returns its result unchanged. The flag is a byte:
+the game writes only the low byte of the register, so the upper bits are garbage and the parameter is declared
+`bool`. The game routine reads it as a bool. One game site passes `0`, another a computed bool.
 While the slot is unbound it logs `TLSArchiveOpen: game.slot.archive_open is unbound` at ERROR and
 returns null.
 
 ### 6.3 Archive lookup by name (ordinal 134)
 
 ```
-void* archive_lookup(const char* name)
+void* archive_lookup(const char* name, bool flag)
 ```
 
-Looks up a named entry in the mounted archives. Delegates to `game.slot.archive_lookup`.
+Looks up a named entry in the mounted archives. Forwards both arguments unchanged to `game.slot.archive_lookup`
+and returns its result unchanged. The flag is a byte: the game writes only the low byte of the register, so the
+upper bits are garbage and the parameter is declared `bool`.
 While the slot is unbound it logs `ArchiveLookup: game.slot.archive_lookup is unbound` at ERROR and
 returns null.
 
@@ -543,18 +566,23 @@ result unchanged. The game uses it while it compiles data tables to BIN form.
 ### 6.6 Write hook / TLS capture (ordinal 219)
 
 ```
-int32_t write_hook(void* handle, const void* buffer, uint32_t size, uint32_t* written, void* overlapped)
+uint32_t write_hook(void* const* handle, const void* buffer, uint32_t size, uint32_t* written)
 ```
 
-A write-style hook used during `.d2rlnat` generation. When the current thread's
-capture mode is on (`tls.capture_mode == true`) and the handle matches the TLS-captured
-handle, it appends the bytes into a TLS in-memory buffer after a size-bound check and
-returns success. Otherwise delegates to `game.slot.write_original`.
+A write-style hook used during `.d2rlnat` generation. The result is a Win32 error code, 0 for
+success, as the game's write routine gives. `handle` points at the OS handle.
 
-**Edge cases:**
-- If `tls.capture_buffer` would exceed `tls.capture_limit`: the write is truncated
-  to the remaining space and `*written` reflects the truncated count.
-- If `handle` does not match: delegates to the game slot with all arguments unchanged.
+When `handle` is non-null, the current thread's capture mode is on (`tls.capture_mode == true`)
+and `*handle` equals `tls.capture_handle`, the write is captured:
+
+1. `written` null → `0x57`.
+2. `*written = 0`. A non-zero `size` with a null `buffer` → `0x57`.
+3. If the bytes do not fit under `tls.capture_limit` → `0xDF`. Nothing is copied; there is no
+   partial write.
+4. Append to `tls.capture_buffer`, advance `tls.capture_offset`, `*written = size`, return 0.
+
+Otherwise the four arguments go to `game.slot.write_original` and its result is returned. While
+that slot is unbound the result is 1.
 
 ### 6.7 String file loader (ordinal 161)
 
@@ -729,8 +757,15 @@ unmodified game shows.
 | Ordinal | Prototype | Behaviour |
 |-|-|-|
 | 211 | `void (Panel* p, bool show_plain)` | Forwards to `game.fn.mp_panel_refresh_password`, which sets the password text (censored unless `show_plain`) and its tooltip. Required binding. |
-| 212 | still a recorded placeholder | Must not change the panel's display flags (open question O4, with the saves work). |
+| 212 | `void (Panel* p)` | Refreshes the multiplayer game panel's game-name text: calls `game.fn.mp_panel_refresh_game_name` with the panel and returns nothing. Not a required binding. |
 | 213 | `void (Panel* p, const Message* msg)` | The panel's message handler. Forwards **every** message, unfiltered, to `game.fn.mp_panel_on_message`. Required binding. |
+
+Ordinal 212 takes only the panel. The game fills the panel's game-name string from its session state and, when
+censoring applies, replaces it with the localized `CensorGameNameAndPassword` text (through ordinal 1201). Every
+reader of that string first checks that it is not empty, so an unbound refresh only leaves the line out. The
+hosted-session text and the game id and password state belong to 211, 213 and 214, not to 212. 212 does not change
+the panel's display flags. With `game.fn.mp_panel_refresh_game_name` unbound, 212 logs the missing binding once and
+returns.
 
 Unbound at call time, 211 and 213 log the ERROR line and do nothing.
 
@@ -1006,9 +1041,28 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 
 | Ordinal | Behaviour |
 |-|-|
-| 191 | **Receive filter**: checks the frame size against the fixed plugin-frame size. Rejects oversized frames. |
+| 191 | **Client message hand-off**: forwards a client-to-server packet to the game's client message dispatcher and returns the dispatcher's result unchanged (§12.1.1). |
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
-| 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
+| 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. Returns `int32` 1 when the dispatcher returned 1, else 0; the game tests the result against 1. |
+
+#### 12.1.1 Client message hand-off (ordinal 191)
+
+```
+int32_t client_message(void* game, void* client, const uint8_t* packet, int32_t size)
+```
+
+The game's server-side receive loop calls it once per client-to-server packet, with `packet` pointing at the message
+body and `size` its length as a 32-bit value. Every client command reaches the server through this call: join and
+load acknowledgements, movement, skills, item moves, saves and quit.
+
+- Forward all four arguments unchanged to `game.fn.server_dispatch_client_message` and return its `int32_t` result
+  unchanged. The caller keeps the value and takes a dedicated path for one specific value; the dispatcher returns 0 when
+  the client is gated out for its current state.
+- The loader's own plugin channel is not carried by this client. A packet whose first byte equals
+  `game.const.plugin_channel_packet_id` and whose size is not zero is not forwarded, because the dispatcher asserts on
+  ids outside its handler table: return 0 and log one warning per registration.
+- With `game.fn.server_dispatch_client_message` unbound, log the missing binding once and return 0. The binding is
+  required.
 
 ### 12.2 Floor-item label limit (ordinal 217)
 
@@ -1123,11 +1177,14 @@ either one missing every page goes to the game's own routine.
 ### 13.2 Icon stubs (ordinals 1064, 1065)
 
 ```
-void draw_mod_icon(p1, p2, p3, p4)
+// 1064: context is read from an object in r12, 1065 from an object in r13; both read anchor from the rbp frame.
+void draw_name_icon(StringView* name, StringView* second, StringView* third, void* context, void* anchor)
 ```
 
-Draws `ModIcon` or `PluginIcon` beside a name, using the register-forwarded context.
-If neither applies, delegates to `game.slot.draw_name_icon`.
+The game passes only the three string views; the entry stubs take `context` and `anchor` from the caller's
+registers and share one body. The body offers all five values to `core.fn.draw_mod_icon`, which draws `ModIcon`
+or `PluginIcon` beside the name and returns true when it did. When it is unbound or returns false, the body
+delegates the three views to `game.slot.draw_name_icon`.
 
 ### 13.3 Unit-state stub (ordinal 1072)
 
@@ -1338,23 +1395,59 @@ The return register is unspecified.
 ## 15. Render-maths exports (ordinals 220, 221, 222)
 
 ```
-void render_math_N(...)
+void box_transform_220(const void* box, const void* matrix, void* out_box)
+void plane_box_221(const void* plane, const void* matrix, void* out_box, void* out_centre)
 void renderer_plane_warning(const char* mesh, int32_t plane_index)   // 222
 ```
 
+"PPR" here is the planar-reflection system of the renderer, which builds the screen-space reflection plane list.
+
 | Ordinal | Behaviour |
 |-|-|
-| 220 | PPR (physically-based rendering) reflective-plane computation. |
-| 221 | Companion computation. |
+| 220 | Transforms an axis-aligned box by a matrix (§15.1). |
+| 221 | World box and centre of one of a mesh's reflection planes (§15.2). Takes four arguments. |
 | 222 | Renderer warning: reflective plane `plane_index` of mesh `mesh` is smaller than the minimum size. Calls the optional `game.fn.log_message` (`void (const char* file, int32 level, const char* category, int32 line, const char* fmt, ...)`) with level 4 (warning), OpenLoader's own file and category names, line 0 and a message naming both; a null `mesh` is logged as `(null)`. The return is unused. When the logger is unbound it is a silent no-op, since the warning is diagnostic only, and an exception from the logger does not leave the export. |
 
-220 and 221 are pure compute functions with no side effects beyond their output parameters.
+220 and 221 are pure compute functions with no side effects beyond their output parameters, and neither returns a
+value. The game passes stack buffers and reads them straight after the call, so every output field below is written
+on every call.
+
+A box is two float4 values: the minimum at offset 0 and the maximum at offset 16, each as x, y, z, w. A matrix is 16
+floats in rows of 16 bytes with the row-vector convention: a point `p` maps to `p.x·row0 + p.y·row1 + p.z·row2 +
+row3`. All arithmetic is single precision, evaluated in the order written. `|v|` is the absolute value.
+
+### 15.1 Box transform (ordinal 220)
+
+Input w values are not read. For each component `i` of x, y, z, the centre is `c[i] = (min[i] + max[i]) · 0.5` and
+the half-extent is `e[i] = (max[i] − min[i]) · 0.5`. For each output axis `j` of x, y, z:
+
+- `C[j] = ((c[0]·m[0][j] + c[1]·m[1][j]) + c[2]·m[2][j]) + m[3][j]`
+- `E[j] = (|e[0]·m[0][j]| + |e[1]·m[1][j]|) + |e[2]·m[2][j]|`
+- `out.min[j] = C[j] − E[j]` and `out.max[j] = E[j] + C[j]`
+
+Both output w values are 1. The game feeds the result to the renderer's frustum-against-box test and, when the box is
+visible, calls 221 for each of the mesh's reflection planes.
+
+### 15.2 Plane box and centre (ordinal 221)
+
+The plane record is 36 bytes. Only its centre x, y, z (offsets 0, 4 and 8), its width (offset 24) and its depth
+(offset 32) are read; the plane is flat in its local y. With half-extents `hx = width · 0.5`, `hy = 0` and
+`hz = depth · 0.5`, for each output axis `j`:
+
+- `centre[j]` is `C[j]` of §15.1 for the plane's centre point;
+- `E[j] = (|m[0][j]·hx| + |m[1][j]·hy|) + |m[2][j]·hz|`;
+- `out_box.min[j] = centre[j] − E[j]` and `out_box.max[j] = E[j] + centre[j]`.
+
+Both box w values and `out_centre.w` are 1. The game then takes the box size: when both the x and z sizes are below a
+small threshold and the box is visible, the plane is too small to use and the game calls 222 and skips it. Otherwise it
+uses the centre height and the box to merge with, or append to, the frame's list of reflection planes, which holds at
+most 15 entries.
 
 ## 16. Game-side bindings
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1371,7 +1464,7 @@ void renderer_plane_warning(const char* mesh, int32_t plane_index)   // 222
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
-`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, then the four
+`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `client_main_loop`, then the four
 `game.field.archive_request.*` fields (§5.1), then the encounter, input and language-pack bindings in this order:
 `game.fn.broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, the field `game.field.level_table`,
 then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
@@ -1454,16 +1547,19 @@ the unbound paths.
 #### V15-07: TLS write capture
 
 **Setup:** `tls.capture_mode = true`, `tls.capture_handle = H`, buffer capacity 256 bytes.
-**Call:** ordinal 219 with handle `H`, 100 bytes of data.
-**Expected:** 100 bytes appended to `tls.capture_buffer`. Returns success. Game slot not called.
+**Call:** ordinal 219 with a pointer to `H`, 100 bytes of data.
+**Expected:** 100 bytes appended to `tls.capture_buffer`. `*written = 100`. Returns 0. Game slot not called.
 
-**Setup:** `tls.capture_mode = true`, `tls.capture_handle = H`, buffer has 10 bytes remaining.
-**Call:** ordinal 219 with handle `H`, 100 bytes of data.
-**Expected:** 10 bytes appended. `*written = 10`. Returns success.
+**Setup:** as above, buffer has 10 bytes remaining.
+**Call:** ordinal 219 with a pointer to `H`, 11 bytes of data.
+**Expected:** `0xDF`, `*written = 0`, nothing copied.
 
-**Setup:** `tls.capture_mode = false`.
-**Call:** ordinal 219 with any handle.
-**Expected:** delegates to `game.slot.write_original`.
+**Setup:** as above.
+**Call:** `written` null; or a null `buffer` with a non-zero size.
+**Expected:** `0x57`.
+
+**Setup:** capture off, another handle, or a null `handle`.
+**Expected:** `game.slot.write_original` is called and its result returned.
 
 #### V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
@@ -1585,9 +1681,9 @@ null call does nothing.
 
 **Setup:** the slots of 165, 166, 179, 181, 133, 134 and 160 are bound to fakes that record their
 arguments; the CASC fakes return distinct values, the archive fakes distinct objects.
-**Call:** each CASC ordinal with four arguments; each archive ordinal with one path.
-**Expected:** each fake is called once with the arguments unchanged, and each export returns its
-fake's result unchanged; nothing is logged.
+**Call:** each CASC ordinal with four arguments (181 with a fifth, a byte); each archive ordinal with one path.
+**Expected:** each fake is called once with the arguments unchanged (181's slot also sees the byte), and each
+export returns its fake's result unchanged; nothing is logged.
 
 #### V15-Q7-1: Encounter and title forwards
 
@@ -1682,11 +1778,12 @@ These vectors test behaviour when game bindings are absent or return null.
 **Call:** ordinal 160 with `"data/test.bin"`.
 **Expected:** returns null.
 
-#### V15-Z03: Startup stage without game context
+#### V15-Z03: MainInit forwards to the client main loop
 
-**Setup:** null game context.
-**Call:** ordinal 100 (MainInit).
-**Expected:** `game.fn.fatal_error` is called with an appropriate message. Does not return.
+**Setup:** `game.fn.client_main_loop` returns `123456`; the first argument has garbage in its upper register half.
+**Call:** ordinal 100 (MainInit) with `(-7, b, c)`.
+**Expected:** the main loop is called once with `a = -7` (32 bits), `b` and `c` intact; 100 returns `123456`. With a
+main-loop result of `-3`, 100 returns `-3`. With the binding unbound, 100 returns `0` and logs an ERROR line naming it.
 
 #### V15-Z04: Console input with no queued text
 

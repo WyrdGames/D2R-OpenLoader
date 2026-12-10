@@ -322,7 +322,8 @@ static int64_t mock_orig_i64_4(int64_t, int64_t, int64_t, int64_t) {
 static void* mock_orig_v_6(void* a1, void* a2, void* a3, void* a4, uint32_t a5, void* a6) {
     ++M.orig_calls; (void)a1;(void)a3;(void)a4;(void)a5;(void)a6; return a2;
 }
-static void mock_orig_v1(void*) { ++M.orig_calls; }
+static uint16_t g_bind_rules_value;
+static void mock_orig_bind_rules(void*, uint16_t v) { ++M.orig_calls; g_bind_rules_value = v; }
 static int64_t mock_orig_i64_v2i2(void*, void*, int32_t, int32_t) {
     ++M.orig_calls; return M.orig_ret;
 }
@@ -668,7 +669,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     /* originals */
     FN("game.fn.orig_CreateMirroredUnitInstance", mock_orig_v_6);
     FN("game.fn.orig_SendDebugMissileUpdateToObservers", mock_orig_i64_4);
-    FN("game.fn.orig_PrepareBindDemonRules", mock_orig_v1);
+    FN("game.fn.orig_PrepareBindDemonRules", mock_orig_bind_rules);
     FN("game.fn.orig_ClientSkillStartBindDemon", mock_orig_vi3);
     FN("game.fn.orig_ApplyBindDemonBoundStats", mock_orig_v2);
     FN("game.fn.orig_ServerSkillDoHexBane", mock_orig_i64_v2i2);
@@ -914,26 +915,28 @@ static void test_1027_all() {
 }
 
 static void test_1092_all() {
-    auto fn = EXP<void(void*)>(1092);
+    auto fn = EXP<void(void*, uint32_t)>(1092);
     CR_CHECK(fn != nullptr);
 
     /* V-1092-1: null -> original not called */
     reset_all();
-    fn(nullptr);
+    fn(nullptr, 1);
     CR_CHECK_EQ(M.orig_calls, 0);
 
     /* V-1092-2: monster, BindRules32 -> original + flag set */
     reset_all();
     g_br32 = true;
     FU u; u.kind(K::MONSTER).cls(0).data();
-    fn(u.ptr());
+    g_bind_rules_value = 0;
+    fn(u.ptr(), 0xAAAA8001u);
     CR_CHECK_EQ(M.orig_calls, 1);
+    CR_CHECK_EQ(g_bind_rules_value, static_cast<uint16_t>(0x8001));
     CR_CHECK(R<uint32_t>(u.md, o::MD_TF) & K::F_BINDR);
 
     /* V-1092-3: both rules 3.1 -> original, flags unchanged */
     reset_all();
     FU u2; u2.kind(K::MONSTER).cls(0).data();
-    fn(u2.ptr());
+    fn(u2.ptr(), 7);
     CR_CHECK_EQ(M.orig_calls, 1);
     CR_CHECK(!(R<uint32_t>(u2.md, o::MD_TF) & K::F_BINDR));
 }

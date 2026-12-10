@@ -1290,11 +1290,11 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
 }
 
 /* 1092 PrepareBindDemonRules */
-static void Export_PrepareBindDemonRules(void* unit) {
+static void Export_PrepareBindDemonRules(void* unit, uint16_t value) {
     try {
         if (!unit) return;
-        auto orig = gfn<void(void*)>("game.fn.orig_PrepareBindDemonRules");
-        if (orig) orig(unit);
+        auto orig = gfn<void(void*, uint16_t)>("game.fn.orig_PrepareBindDemonRules");
+        if (orig) orig(unit, value);
         if (is_monster(unit) && udata(unit) &&
             (Core->aura_rules_32() || Core->bind_rules_32())) {
             void* md = udata(unit);

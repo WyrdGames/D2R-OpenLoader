@@ -100,7 +100,7 @@ Returns an integer; 0 on any failure.
 | 1089 | `GetMonPetRecordForSuperUnique` | `MonPetRow* (uint8 bank, uint32 superUniqueId)` |
 | 1090 | `ValidateBindDemonTargetRuntime` | `bool (Unit* caster, Unit* target, SkillRecord* skill)` |
 | 1091 | `ApplyAuraEnchanted` | `void (Unit* monster, uint32 modifierId, int32 apply)` |
-| 1092 | `PrepareBindDemonRules` | `void (Unit* unit)` |
+| 1092 | `PrepareBindDemonRules` | `void (Unit* unit, uint16_t value)` |
 | 1093 | `ReconstructCreatedMissile` | `Unit* (void* a1, void* a2, void* a3, MissileCreateParams* params, uint32 a5)` |
 | 1095 | `ServerSkillDoHexBane` | `int64 (Game* game, Unit* caster, int32 skillId, int32 skillLevel)` |
 | 1096 | `ProcessMonsterSpecialEndDeath` | `void (Game* game, Unit* monster)` |
@@ -153,7 +153,7 @@ Null caster → false. Else `ValidateBindDemonTarget(caster's bank, caster, targ
 
 ### 1092 `PrepareBindDemonRules`
 
-Null `unit` → return without calling the original. Else forward; then, if `unit` is a monster with data and `AuraRules32 or BindRules32`, add `game.const.monster_flag_bind_rules` to its monster-data type flags.
+Null `unit` → return without calling the original. Else forward `(unit, value)` (the original stores `value` in the monster data); then, if `unit` is a monster with data and `AuraRules32 or BindRules32`, add `game.const.monster_flag_bind_rules` to its monster-data type flags.
 
 ### 1079 `ClientSkillStartBindDemon`
 

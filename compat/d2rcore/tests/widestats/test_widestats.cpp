@@ -148,6 +148,7 @@ struct FakeUnit {
     int32_t  clientRefreshPending;
     void*    inventory;
     void*    itemData;
+    uint32_t flags = 0;
 };
 
 struct FakeItemData {
@@ -162,18 +163,23 @@ struct FakeAffixRow { int32_t levelReq; int32_t classLevelReq; int32_t charClass
 struct FakeLevelRow { int32_t levelReq; };
 struct FakeInventory { int32_t tag; };
 struct FakeClient { uint8_t dataCtx; };
-struct FakeRenderOut { int32_t done; };
+struct FakeRenderOut { uint8_t head[8]; uint8_t done; uint8_t tail[3]; };
 
 struct FakeSkill {
     int32_t  baseLevel;
     int32_t  quantity;
     void*    row;
+    int32_t  bonusLevel = 0;
+};
+
+struct FakeSkillDescRow {
+    int8_t pad[2];
+    int8_t tab;
 };
 
 struct FakeSkillRow {
-    int32_t charClass;
-    int32_t tab;
-    int32_t elemental;
+    int8_t  charClass;
+    uint8_t elemental;
     int32_t costMult;
     int32_t costAdd;
     int32_t lvlMana;
@@ -207,7 +213,7 @@ struct FakeStatesRow {
     intptr_t onEndCb;
 };
 
-struct FakeMonStatsRow { int32_t statsIndex; int32_t playerClass; int32_t monsterFlag; };
+struct FakeMonStatsRow { int32_t statsIndex; };
 struct FakeMonStats2Row { int32_t componentCounts[4]; };
 
 struct FakeGame {
@@ -283,6 +289,8 @@ uint8_t g_cooldown_reports[16][16];
 int32_t g_effect_cb_called;
 int32_t g_timed_notify_called;
 std::map<int32_t, FakeSkillRow*> g_skill_rows;
+FakeSkillDescRow g_skill_desc;
+int32_t g_unit_player_class;
 int32_t g_skill_id;
 void* g_used_skill;
 int32_t g_owner_item_id;
@@ -374,6 +382,8 @@ void reset_test_state() {
     g_effect_cb_called = 0;
     g_timed_notify_called = 0;
     g_skill_rows.clear();
+    g_skill_desc = {};
+    g_unit_player_class = 8;
     g_skill_id = 0;
     g_used_skill = nullptr;
     g_owner_item_id = -1;
@@ -418,7 +428,7 @@ void reset_test_state() {
     g_pending_removal = 0;
     g_persist_on_death = 0;
     g_seed = 42;
-    g_monstats_row = {1, 0, 0};
+    g_monstats_row = {1};
     g_monstats2_row = {};
     g_read_ctx = {};
     ws::g_ws.debugLevel = 0;
@@ -660,7 +670,8 @@ int32_t stub_StateBitsetTest(const void* b, int32_t i) {
 int32_t stub_DecodePackedStatCoord(int32_t v) { return v; }
 int32_t stub_ReadLegacyItemStatGroup(void*, uint32_t, uint32_t, uint8_t, WideEntry*,
                                      int32_t, int32_t*) { return -1; }
-void* stub_SkillDescRow(uint8_t, int32_t) { return nullptr; }
+void* stub_SkillDescRow(uint8_t, int32_t) { return &g_skill_desc; }
+int32_t stub_UnitPlayerClass(void*) { return g_unit_player_class; }
 FakeLevelRow g_set_row{0}, g_unique_row{0};
 void* stub_UniqueRow(uint8_t, int32_t) { return &g_unique_row; }
 void* stub_SetRow(uint8_t, int32_t) { return &g_set_row; }
@@ -777,6 +788,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.DecodePackedStatCoord", stub_DecodePackedStatCoord);
     REG_FN(b, "game.fn.ReadLegacyItemStatGroup", stub_ReadLegacyItemStatGroup);
     REG_FN(b, "game.fn.SkillDescRow", stub_SkillDescRow);
+    REG_FN(b, "game.fn.UnitPlayerClass", stub_UnitPlayerClass);
     REG_FN(b, "game.fn.UniqueRow", stub_UniqueRow);
     REG_FN(b, "game.fn.SetRow", stub_SetRow);
     REG_FN(b, "game.fn.AffixRow", stub_AffixRow);
@@ -865,7 +877,9 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.Skill.quantity", FakeSkill, quantity);
     FIELD(b, "game.field.Skill.row", FakeSkill, row);
     FIELD(b, "game.field.SkillRow.charClass", FakeSkillRow, charClass);
-    FIELD(b, "game.field.SkillRow.tab", FakeSkillRow, tab);
+    FIELD(b, "game.field.SkillDescRow.tab", FakeSkillDescRow, tab);
+    FIELD(b, "game.field.Skill.bonusLevel", FakeSkill, bonusLevel);
+    FIELD(b, "game.field.unit.flags", FakeUnit, flags);
     FIELD(b, "game.field.SkillRow.elemental", FakeSkillRow, elemental);
     FIELD(b, "game.field.SkillRow.costMult", FakeSkillRow, costMult);
     FIELD(b, "game.field.SkillRow.costAdd", FakeSkillRow, costAdd);
@@ -913,8 +927,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemTypesRow.repair", FakeItemTypesRow, repair);
 
     FIELD(b, "game.field.MonStatsRow.statsIndex", FakeMonStatsRow, statsIndex);
-    FIELD(b, "game.field.MonStatsRow.playerClass", FakeMonStatsRow, playerClass);
-    FIELD(b, "game.field.MonStatsRow.monsterFlag", FakeMonStatsRow, monsterFlag);
     FIELD(b, "game.field.MonStats2Row.componentCounts", FakeMonStats2Row, componentCounts);
 
     FIELD(b, "game.field.StatesRow.noSend", FakeStatesRow, noSend);
@@ -973,6 +985,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.ItemQualityUnique", 8);
     b.set_const("game.const.ItemQualityCrafted", 9);
     b.set_const("game.const.PlayerClassCount", 7);
+    b.set_const("game.const.UnitFlagPlayerClassMonster", 0x40);
     b.set_const("game.const.EquippedBodyLocCount", 13);
     b.set_const("game.const.RepairPriceKind", 1);
     b.set_const("game.const.EffectTypeImmediate", 14);
@@ -1024,7 +1037,9 @@ using RegFn      = int32_t (*)(void*, void*, uint8_t, uint64_t, int32_t, int32_t
                                int32_t, uint64_t, ParamBlock*);
 using HasFn      = int32_t (*)(void*, void*, int32_t, uint64_t, uint64_t);
 using UnregFn    = void (*)(void*, void*, int32_t, uint64_t);
-using DispatchFn = int32_t (*)(void*, uint8_t, void*, int32_t, int32_t, int32_t, int32_t);
+using DispatchFn = int32_t (*)(void*, int32_t, void*, int64_t, void*, void*);
+using EffectCbFn = int32_t (*)(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*);
+using ReadPropsFn = bool (*)(void*, void*, void*, uint32_t);
 using FreeFxFn   = void (*)(void*, void*);
 using PropFn     = int32_t (*)(uint8_t, void*, void*, void*, const void*, int32_t, int16_t,
                                int32_t, int32_t, int32_t, uint32_t);
@@ -1392,11 +1407,11 @@ void test_write_family() {
 bool g_fx_flag;
 int32_t g_fx_a;
 
-int32_t cb_count(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_count(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     return 7;
 }
-int32_t cb_unregister_self(void*, void* u, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_unregister_self(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     ex<UnregFn>(1304)(nullptr, u, 5, 9);
     auto* sl = static_cast<FakeStatList*>(static_cast<FakeUnit*>(u)->statList);
@@ -1404,7 +1419,7 @@ int32_t cb_unregister_self(void*, void* u, EffectRecord*, int32_t, int32_t, int3
                 ex<HasFn>(1305)(nullptr, u, 5, 9, 0) == 0;
     return 1;
 }
-int32_t cb_free_all(void*, void* u, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_free_all(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     ex<FreeFxFn>(1306)(nullptr, u);
     return 1;
@@ -1414,21 +1429,196 @@ int32_t cb_immediate(void*, void*, EffectRecord* r) {
     g_fx_a = r ? r->a : -1;
     return 1;
 }
-int32_t cb_ret_a(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_ret_a(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 1;
     return 11;
 }
-int32_t cb_ret_b(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_ret_b(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 10;
     return 22;
 }
-int32_t cb_ret_c(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
+int32_t cb_ret_c(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     g_fx_a += 100;
     return 33;
 }
 
-void* fnp(int32_t (*f)(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t)) {
-    return reinterpret_cast<void*>(f);
+void* fnp(EffectCbFn f) { return reinterpret_cast<void*>(f); }
+
+struct EffectArgs {
+    int calls = 0;
+    void* game = nullptr;
+    int32_t event = 0;
+    void* unit = nullptr;
+    int64_t arg4 = 0;
+    void* arg5 = nullptr;
+    uint64_t ownerParam = 0;
+    int32_t a = 0, b = 0;
+    ParamBlock params{};
+    EffectCbFn callback = nullptr;
+    void* self = nullptr;
+};
+EffectArgs g_cb_args, g_hook_args;
+
+int32_t cb_capture(void* game, int32_t event, void* unit, int64_t arg4, void* arg5, uint64_t ownerParam,
+                   int32_t a, int32_t b, ParamBlock* params) {
+    g_cb_args = EffectArgs{g_cb_args.calls + 1, game, event, unit, arg4, arg5, ownerParam, a, b,
+                           params ? *params : ParamBlock{}, nullptr, nullptr};
+    if (params) *params = ParamBlock{-1000, -2000};
+    return 0x5A5A;
+}
+
+int32_t hook_destroy(void*) { return 0; }
+int32_t hook_capture(void* self, void** game, int32_t* event, void** unit, int64_t* arg4, void** arg5,
+                     uint64_t* ownerParam, int32_t* a, int32_t* b, ParamBlock* params, EffectCbFn* callback) {
+    g_hook_args = EffectArgs{g_hook_args.calls + 1, *game, *event, *unit, *arg4, *arg5, *ownerParam, *a, *b,
+                             *params, *callback, self};
+    *params = ParamBlock{-3000, -4000};
+    return 0x600D;
+}
+
+void test_effect_dispatch_shape() {
+    auto reg = ex<RegFn>(1303);
+    auto dispatch = ex<DispatchFn>(1307);
+    void* game = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1111222233334444ULL));
+    void* arg5 = reinterpret_cast<void*>(static_cast<uintptr_t>(0x5555666677778888ULL));
+    const int64_t arg4 = 0x7777666655554444LL;
+    const uint64_t ownerParam = 0x99990000AAAABBBBULL;
+    ParamBlock pb{41, -42};
+
+    reset_test_state();
+    FakeStatList sl(kExt, kPlayer, nullptr);
+    FakeUnit u = make_unit(kPlayer, &sl);
+    reg(nullptr, &u, 12, ownerParam, 301, 302, fnp(cb_capture), 1, 7, &pb);
+
+    auto check_args = [&](const EffectArgs& got) {
+        CR_CHECK_EQ(got.calls, 1);
+        CR_CHECK(got.game == game);
+        CR_CHECK_EQ(got.event, 12);
+        CR_CHECK(got.unit == &u);
+        CR_CHECK_EQ(got.arg4, arg4);
+        CR_CHECK(got.arg5 == arg5);
+        CR_CHECK(got.ownerParam == ownerParam);
+        CR_CHECK(got.a == 301 && got.b == 302);
+        CR_CHECK(got.params.first == 41 && got.params.third == -42);
+    };
+
+    /* E12: no holder, or a tagged holder with no object, calls the record's callback; the holder is not written. */
+    uint64_t holder[4] = {1, 0, 0, 0};
+    for (void* h : {static_cast<void*>(nullptr), static_cast<void*>(holder)}) {
+        g_cb_args = {};
+        CR_CHECK_EQ(dispatch(game, 12, &u, arg4, arg5, h), 0x5A5A);
+        check_args(g_cb_args);
+        CR_CHECK(holder[0] == 1 && holder[1] == 0 && holder[2] == 0 && holder[3] == 0);
+        CR_CHECK(sl.effects->paramBlock.first == 41 && sl.effects->paramBlock.third == -42);
+    }
+
+    /* E13: a hook object, inline in the holder or behind a tagged pointer, replaces the direct call. */
+    void* vtable[2] = {reinterpret_cast<void*>(hook_destroy), reinterpret_cast<void*>(hook_capture)};
+    void* object[2] = {vtable, nullptr};
+    uint64_t inlineHolder = reinterpret_cast<uintptr_t>(vtable);
+    uint64_t taggedHolder = reinterpret_cast<uintptr_t>(object) | 1;
+    const std::pair<uint64_t*, void*> hooks[] = {{&inlineHolder, &inlineHolder}, {&taggedHolder, object}};
+    for (const auto& [h, self] : hooks) {
+        const uint64_t before = *h;
+        g_cb_args = {};
+        g_hook_args = {};
+        CR_CHECK_EQ(dispatch(game, 12, &u, arg4, arg5, h), 0x600D);
+        check_args(g_hook_args);
+        CR_CHECK(g_hook_args.self == self);
+        CR_CHECK(g_hook_args.callback == &cb_capture);
+        CR_CHECK_EQ(g_cb_args.calls, 0);
+        CR_CHECK(*h == before);
+        CR_CHECK(sl.effects->paramBlock.first == 41 && sl.effects->paramBlock.third == -42);
+    }
+
+    /* The event is compared at 32 bits: it must not match the record's type byte after truncation. */
+    g_cb_args = {};
+    CR_CHECK_EQ(dispatch(game, 0x10C, &u, arg4, arg5, nullptr), 0);
+    CR_CHECK_EQ(g_cb_args.calls, 0);
+
+    /* A null unit and a unit without records return 0. */
+    CR_CHECK_EQ(dispatch(game, 12, nullptr, arg4, arg5, nullptr), 0);
+    FakeStatList empty(kExt, kPlayer, nullptr);
+    FakeUnit idle = make_unit(kPlayer, &empty);
+    CR_CHECK_EQ(dispatch(game, 12, &idle, arg4, arg5, nullptr), 0);
+}
+
+int32_t cb_redispatch(void*, int32_t event, void* u, int64_t, void*, uint64_t, int32_t a, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    auto* sl = static_cast<FakeStatList*>(static_cast<FakeUnit*>(u)->statList);
+    for (EffectRecord* r = sl->effects; r; r = r->next)
+        if (r->a == a) g_fx_flag = (r->state & EFFECT_DISPATCHING) != 0;
+    g_fx_a = ex<DispatchFn>(1307)(nullptr, event, u, 0, nullptr, nullptr);
+    return 44;
+}
+
+int32_t cb_unregister_next(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    ex<UnregFn>(1304)(nullptr, u, 6, 6);
+    return 1;
+}
+
+struct EffectThrow {};
+
+int32_t cb_throw(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
+    ++g_effect_cb_called;
+    throw EffectThrow{};
+}
+
+int32_t cb_unregister_self_throw(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t,
+                                 ParamBlock*) {
+    ++g_effect_cb_called;
+    ex<UnregFn>(1304)(nullptr, u, 5, 9);
+    throw EffectThrow{};
+}
+
+int32_t hook_throw(void*, void**, int32_t*, void**, int64_t*, void**, uint64_t*, int32_t*, int32_t*,
+                   ParamBlock*, EffectCbFn*) {
+    ++g_effect_cb_called;
+    throw EffectThrow{};
+}
+
+void test_effect_dispatch_throw() {
+    auto reg = ex<RegFn>(1303);
+    auto dispatch = ex<DispatchFn>(1307);
+    auto freeFx = ex<FreeFxFn>(1306);
+
+    void* vtable[2] = {reinterpret_cast<void*>(hook_destroy), reinterpret_cast<void*>(hook_throw)};
+    uint64_t inlineHolder = reinterpret_cast<uintptr_t>(vtable);
+
+    auto throws = [&](FakeUnit& u, void* holder) {
+        try {
+            dispatch(nullptr, 2, &u, 0, nullptr, holder);
+        } catch (const EffectThrow&) {
+            return true;
+        }
+        return false;
+    };
+
+    /* E16: the call throws, direct or through the hook */
+    for (void* holder : {static_cast<void*>(nullptr), static_cast<void*>(&inlineHolder)}) {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(holder ? cb_count : cb_throw), 3, 4, nullptr);
+        CR_CHECK(throws(u, holder));
+        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+        CR_CHECK(throws(u, holder));
+        CR_CHECK_EQ(g_effect_cb_called, 2);
+        freeFx(nullptr, &u);
+        CR_CHECK(sl.effects == nullptr);
+    }
+    /* E17: the record is pending-delete or one-shot when the call throws */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_self_throw), 5, 9, nullptr);
+        CR_CHECK(throws(u, nullptr));
+        CR_CHECK(sl.effects == nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_throw), 0, 1, nullptr);
+        CR_CHECK(throws(u, nullptr));
+        CR_CHECK(sl.effects == nullptr);
+    }
 }
 
 void test_effects_family() {
@@ -1451,10 +1641,10 @@ void test_effects_family() {
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_count), 0, 7, nullptr);
-        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, 0, 0, 0), 7);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 7);
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK(sl.effects == nullptr);
-        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, 0, 0, 0), 0);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 0);
         CR_CHECK_EQ(g_effect_cb_called, 1);
     }
     /* E4: unregister from inside its own callback */ {
@@ -1463,7 +1653,7 @@ void test_effects_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         g_fx_flag = false;
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_self), 5, 9, nullptr);
-        dispatch(nullptr, 2, &u, 0, 0, 0, 0);
+        dispatch(nullptr, 2, &u, 0, nullptr, nullptr);
         CR_CHECK(g_fx_flag);
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK(sl.effects == nullptr);
@@ -1473,7 +1663,7 @@ void test_effects_family() {
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_free_all), 3, 4, nullptr);
-        dispatch(nullptr, 2, &u, 0, 0, 0, 0);
+        dispatch(nullptr, 2, &u, 0, nullptr, nullptr);
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK(sl.effects != nullptr);
         CR_CHECK_EQ(has(nullptr, &u, 3, 4, 0), 1);
@@ -1564,11 +1754,143 @@ void test_effects_family() {
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_b), 0, 1, nullptr);  /* B, one-shot */
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_a), 1, 2, nullptr);  /* A */
         reg(nullptr, &u, 3, 0, 0, 0, fnp(cb_ret_c), 1, 3, nullptr);  /* C */
-        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, 0, 0, 0), 22);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 22);
         CR_CHECK_EQ(g_fx_a, 11);
         CR_CHECK_EQ(has(nullptr, &u, 0, 1, 0), 0);
         CR_CHECK_EQ(has(nullptr, &u, 1, 2, 0), 1);
         CR_CHECK_EQ(has(nullptr, &u, 1, 3, 0), 1);
+    }
+    /* E14: a callback unregisters the record after its own */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        g_fx_a = 0;
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_a), 1, 1, nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_ret_b), 6, 6, nullptr);
+        reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_next), 1, 2, nullptr);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 11);
+        CR_CHECK_EQ(g_fx_a, 1);
+    }
+    /* E15: a record is busy during its call, and a nested dispatch skips it */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        g_fx_flag = false;
+        reg(nullptr, &u, 2, 0, 5, 0, fnp(cb_redispatch), 1, 1, nullptr);
+        CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 44);
+        CR_CHECK_EQ(g_effect_cb_called, 1);
+        CR_CHECK_EQ(g_fx_a, 0);
+        CR_CHECK(g_fx_flag);
+        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+    }
+}
+
+/* The skill bonus shared by 1285 and 1286. Flags are passed with junk above the bits the export may read. */
+struct SkillBonusFixture {
+    FakeSkillRow row{};
+    FakeStatList sl{kExt, kPlayer, nullptr};
+    FakeUnit u;
+    FakeSkill sk{5, 0, &row};
+
+    SkillBonusFixture() {
+        reset_test_state();
+        row.charClass = 1;
+        g_skill_rows[20] = &row;
+        g_skill_id = 20;
+        g_skill_desc.tab = 2;
+        u = make_unit(kPlayer, &sl);
+        u.classId = 1;
+    }
+    int32_t bonus(uint32_t storedOnly = 0xAAAAAA00u) {
+        return ex<int32_t (*)(void*, void*, uint32_t)>(1286)(&u, &sk, storedOnly);
+    }
+    int32_t level(uint64_t withBonus = 1, uint32_t storedOnly = 0xAAAAAA00u) {
+        return ex<int32_t (*)(void*, void*, uint64_t, uint32_t)>(1285)(&u, &sk, withBonus, storedOnly);
+    }
+};
+
+void test_skill_bonus() {
+    /* gate: only a skill no item owns takes the bonus; the charge count is irrelevant */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 127, 0, 2);
+        g_owner_item_id = 77;
+        f.sk.quantity = -1;
+        CR_CHECK_EQ(f.level(), 5);
+        g_owner_item_id = -1;
+        f.sk.quantity = 3;
+        CR_CHECK_EQ(f.level(), 7);
+        CR_CHECK_EQ(f.level(0xAAAAAAAA00000000ull), 5);
+    }
+    /* the sum starts from the stored bonus, and the flag returns it alone */ {
+        SkillBonusFixture f;
+        f.sk.bonusLevel = 4;
+        add_full_entry(&f.sl, 127, 0, 2);
+        g_states_on = {134};
+        CR_CHECK_EQ(f.bonus(), 8);
+        CR_CHECK_EQ(f.bonus(0x100u), 8);
+        CR_CHECK_EQ(f.bonus(0xAAAAAA01u), 4);
+        CR_CHECK_EQ(f.level(), 13);
+        CR_CHECK_EQ(f.level(1, 0x100u), 13);
+        CR_CHECK_EQ(f.level(1, 0xAAAAAA01u), 9);
+        f.u.statList = nullptr;
+        CR_CHECK_EQ(f.bonus(), 6);
+        g_max_skill_level = 8;
+        CR_CHECK_EQ(f.level(1, 1u), 8);
+        f.sk.bonusLevel = -9;
+        CR_CHECK_EQ(f.level(1, 1u), 0);
+    }
+    /* stat 97: own class is capped at 3, another class's player is not */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 97, 20, 5);
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.u.classId = 2;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* stat 97: a unit without a player class is capped only when it has the skill itself */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 97, 20, 5);
+        f.u.type = kMonster;
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.sk.baseLevel = 0;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* stat 126 is read for the row's element */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 126, 0, 7);
+        add_full_entry(&f.sl, 126, 2, 1);
+        CR_CHECK_EQ(f.bonus(), 0);
+        f.row.elemental = 2;
+        CR_CHECK_EQ(f.bonus(), 1);
+    }
+    /* a flagged monster takes its class from the lookup and gets the class and tab terms */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 83, 1, 2);
+        add_full_entry(&f.sl, 188, 9, 1);
+        add_full_entry(&f.sl, 97, 20, 5);
+        f.u.type = kMonster;
+        f.u.classId = 400;
+        f.u.flags = 0x40;
+        g_unit_player_class = 1;
+        CR_CHECK_EQ(f.bonus(), 6);
+        g_unit_player_class = 2;
+        CR_CHECK_EQ(f.bonus(), 5);
+        g_unit_player_class = 8;
+        CR_CHECK_EQ(f.bonus(), 3);
+        g_unit_player_class = 1;
+        f.u.flags = 0;
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.u.type = kPlayer;
+        f.u.classId = 2;
+        f.u.flags = 0x40;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* null unit or skill */ {
+        SkillBonusFixture f;
+        auto level = ex<int32_t (*)(void*, void*, int32_t, bool)>(1285);
+        CR_CHECK_EQ(level(nullptr, &f.sk, 0, false), 0);
+        CR_CHECK_EQ(level(nullptr, &f.sk, 1, true), 0);
+        CR_CHECK_EQ(level(&f.u, nullptr, 1, false), 0);
+        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, bool)>(1286)(nullptr, &f.sk, true)), 0);
     }
 }
 
@@ -1579,7 +1901,7 @@ void test_skills_family() {
         reset_test_state();
         FakeSkillRow row{};
         row.charClass = 1;
-        row.tab = 2;
+        g_skill_desc.tab = 2;
         g_skill_rows[20] = &row;
         g_skill_id = 20;
         FakeStatList sl(kExt, kPlayer, nullptr);
@@ -1590,14 +1912,13 @@ void test_skills_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         u.classId = 1;
         FakeSkill sk{5, 0, &row};
-        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, int32_t)>(1286)(&u, &sk, 0)), 5);
-        sk.quantity = -1;
-        auto lvl = ex<int32_t (*)(void*, void*, int32_t)>(1285);
-        CR_CHECK_EQ(lvl(&u, &sk, 1), 10);
-        CR_CHECK_EQ(lvl(&u, &sk, 0), 5);
+        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, bool)>(1286)(&u, &sk, false)), 5);
+        auto lvl = ex<int32_t (*)(void*, void*, int32_t, bool)>(1285);
+        CR_CHECK_EQ(lvl(&u, &sk, 1, false), 10);
+        CR_CHECK_EQ(lvl(&u, &sk, 0, false), 5);
         g_max_skill_level = 20;
         sk.baseLevel = 18;
-        CR_CHECK_EQ(lvl(&u, &sk, 1), 20);
+        CR_CHECK_EQ(lvl(&u, &sk, 1, false), 20);
     }
     /* S3, S3b, S3c */ {
         reset_test_state();
@@ -2102,8 +2423,8 @@ void test_charges_family() {
         w.write(65535, 16);
         FakeBitStream r{buf, 80, 0, 0, 0};
         ol::cr::tl_item_read.wide = true;
-        auto readProps = ex<void (*)(void*, void*, void*, uint32_t)>(1320);
-        readProps(&item, &target, &r, 100);
+        auto readProps = ex<ReadPropsFn>(1320);
+        CR_CHECK(readProps(&item, &target, &r, 100));
         CR_CHECK_EQ(basev(target, 204, 3465), 777);
         CR_CHECK(r.byteCursor == 10 && r.bitCursor == 0 && r.error == 0);
         CR_CHECK(!ol::cr::tl_item_read.failed);
@@ -2111,21 +2432,29 @@ void test_charges_family() {
         FakeStatList target2(0, kItem, nullptr);
         FakeBitStream r2{buf, 64, 0, 0, 0};
         ol::cr::tl_read_context = &g_read_ctx;
-        readProps(&item, &target2, &r2, 100);
+        CR_CHECK(!readProps(&item, &target2, &r2, 100));
         CR_CHECK_EQ(target2.baseStats.count, 0);
         CR_CHECK_EQ(r2.error, 1);
         CR_CHECK(r2.byteCursor == 0 && r2.bitCursor == 0);
         CR_CHECK(ol::cr::tl_item_read.failed);
         CR_CHECK(g_read_ctx.failed);
+        CR_CHECK(!readProps(nullptr, &target2, &r2, 100));
+        CR_CHECK(!readProps(&item, nullptr, &r2, 100));
+        CR_CHECK(!readProps(&item, &target2, nullptr, 100));
+        FakeUnit player = make_unit(kPlayer, &isl);
+        CR_CHECK(!readProps(&player, &target2, &r2, 100));
         ol::cr::tl_item_read = {};
         ol::cr::tl_read_context = nullptr;
     }
     /* C15 */ {
         reset_test_state();
-        FakeRenderOut out{7};
+        FakeRenderOut out;
+        std::memset(&out, 0xEE, sizeof(out));
         ex<void (*)(void*, void*, void*, void*, void*, void*, void*, void*, void*)>(1341)(
             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &out);
         CR_CHECK_EQ(out.done, 0);
+        for (uint8_t byte : out.head) CR_CHECK_EQ(byte, 0xEE);
+        for (uint8_t byte : out.tail) CR_CHECK_EQ(byte, 0xEE);
     }
     /* C16 */ {
         reset_test_state();
@@ -2481,7 +2810,7 @@ void* g_nested_list = nullptr;
 FakeBitStream* g_nested_stream = nullptr;
 
 uint32_t nested_decode_item(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*) {
-    ex<void (*)(void*, void*, void*, uint32_t)>(1320)(g_nested_item, g_nested_list, g_nested_stream, 100);
+    ex<ReadPropsFn>(1320)(g_nested_item, g_nested_list, g_nested_stream, 100);
     return 10;
 }
 
@@ -2552,7 +2881,10 @@ int main() {
         test_read_family();
         test_write_family();
         test_effects_family();
+        test_effect_dispatch_shape();
+        test_effect_dispatch_throw();
         test_skills_family();
+        test_skill_bonus();
         test_combat_family();
         test_charges_family();
         test_wire_family();
