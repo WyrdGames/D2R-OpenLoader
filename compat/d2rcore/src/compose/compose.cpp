@@ -1,5 +1,5 @@
 /*
- * compose.cpp — Registers all fifteen clean-room export groups.
+ * compose.cpp — Registers all sixteen clean-room export groups.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -27,6 +27,7 @@ void ol_cr_register_console(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_world(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_other(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_noname(ol_cr_export_table_t *, const ol_cr_bindings_t *);
+void ol_cr_register_stash(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 extern const ol_cr_required_binding_t ol_cr_noname_required[];
 }
 
@@ -55,7 +56,8 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"console",   &ol_cr_register_console,   8, nullptr},
     {"world",     &ol_cr_register_world,     18, nullptr},
     {"other",     &ol_cr_register_other,     2, nullptr},
-    {"noname",    &ol_cr_register_noname,    149, ol_cr_noname_required},
+    {"noname",    &ol_cr_register_noname,    141, ol_cr_noname_required},
+    {"stash",     &ol_cr_register_stash,     8, nullptr},
 };
 
 } // namespace
