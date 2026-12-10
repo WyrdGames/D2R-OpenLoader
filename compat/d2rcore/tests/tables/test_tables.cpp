@@ -2385,7 +2385,7 @@ static void test_record_mode_keeps_memory_safety_aborts() {
             static char text[] = "a\nb";
             static FakeVec v{text, 3, 3};
             g_alloc_fails = true;
-            t.find_by_ordinal<void(void*)>(1184)(&v); }},
+            t.find_by_ordinal<void*(void*)>(1184)(&v); }},
         {"vector storage allocation failed", [](ol::cr::ExportTable& t) {
             static FakeVec v{nullptr, 0, 0};
             g_alloc_fails = true;
