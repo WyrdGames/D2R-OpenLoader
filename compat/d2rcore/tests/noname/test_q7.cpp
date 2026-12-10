@@ -8,7 +8,7 @@
 
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
-#include "openloader/compat/d2rcore_record.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cstddef>
@@ -710,10 +710,14 @@ void test_label_unbound_concurrent_113() {
 #endif
 
 volatile int32_t g_sink = 0;
+const void* g_anchor = nullptr;
 
-/* Stands in for the game's call site: the work after the call keeps the return address inside this function. */
+CR_NOINLINE const void* where_called_from() { return OL_CR_RETURN_ADDRESS(); }
+
+/* Stands in for the game's call site; the anchor is an address in the same function, a few bytes after the call. */
 CR_NOINLINE int32_t synthetic_caller_1117(int32_t (*fn)(void*, void*), void* game, void* room) {
     const int32_t level = fn(game, room);
+    g_anchor = where_called_from();
     g_sink = level;
     return level;
 }
@@ -736,29 +740,22 @@ void test_counter_unbound_caller_1117() {
         FakeRoom town{1, 1};
         CR_CHECK_EQ(synthetic_caller_1117(fn, &g_game, &town), 1);
         CR_CHECK_EQ(synthetic_caller_1117(fn, &g_game, &town), 1);
-        const auto anchor = reinterpret_cast<uintptr_t>(&synthetic_caller_1117);
-        (void)ol_cr_record(1, OL_CR_KIND_UNBOUND, "q7 anchor", reinterpret_cast<const void*>(anchor));
-        /* The record is read back below, so the export's own address is anchored too. */
-        const auto entry = reinterpret_cast<uintptr_t>(fn);
-        (void)ol_cr_record(2, OL_CR_KIND_UNBOUND, "q7 export", reinterpret_cast<const void*>(entry));
+        (void)ol_cr_record(1, OL_CR_KIND_UNBOUND, "q7 anchor", g_anchor);
         ol_cr_record_close();
 
         std::ifstream in(path);
-        std::string line, unbound, anchor_row, export_row;
+        std::string line, unbound, anchor_row;
         while (std::getline(in, line)) {
             if (line.rfind("1117\t", 0) == 0 && line.find("activation_count") != std::string::npos) unbound = line;
             if (line.find("q7 anchor") != std::string::npos) anchor_row = line;
-            if (line.find("q7 export") != std::string::npos) export_row = line;
         }
-        uintptr_t at_unbound = 0, at_anchor = 0, at_export = 0;
+        uintptr_t at_unbound = 0, at_anchor = 0;
         CR_CHECK(caller_offset(unbound, at_unbound));
         CR_CHECK(caller_offset(anchor_row, at_anchor));
-        CR_CHECK(caller_offset(export_row, at_export));
-        /* The warning is once-only, so the row has one hit, at an address just after the anchor. */
+        /* The warning is once-only, so the row has one hit, a few bytes before the anchor in the same function. */
         CR_CHECK(unbound.rfind("1117\t1\t", 0) == 0);
-        CR_CHECK(at_unbound > at_anchor);
-        CR_CHECK(at_unbound - at_anchor < 512);
-        CR_CHECK(at_unbound != at_export);
+        CR_CHECK(at_anchor > at_unbound);
+        CR_CHECK(at_anchor - at_unbound < 128);
     }
     std::error_code ec;
     std::filesystem::remove(path, ec);
