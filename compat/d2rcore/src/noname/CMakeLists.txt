@@ -4,6 +4,12 @@ add_library(ol_cr_noname STATIC
   noname.cpp
 )
 
+# Ordinal 1344 is entered with its reader in rsi, which only a MASM stub can pick up on the Windows target.
+if(MSVC)
+  enable_language(ASM_MASM)
+  target_sources(ol_cr_noname PRIVATE noname_1344.asm)
+endif()
+
 target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam)
 
 target_include_directories(ol_cr_noname PRIVATE
@@ -13,7 +19,7 @@ target_include_directories(ol_cr_noname PRIVATE
 target_compile_features(ol_cr_noname PUBLIC cxx_std_20)
 
 if(MSVC)
-  target_compile_options(ol_cr_noname PRIVATE /W4 /WX)
+  target_compile_options(ol_cr_noname PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/WX>")
 else()
   target_compile_options(ol_cr_noname PRIVATE
     -Wall -Wextra -Wshadow -Werror -pedantic

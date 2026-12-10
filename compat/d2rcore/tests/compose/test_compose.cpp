@@ -185,6 +185,8 @@ void test_required_bindings() {
         "game.fn.text_locale",      "game.fn.audio_locale",        "game.fn.memory_budget",
         "game.fn.table_bin_build",  "game.fn.native_game_task",    "game.fn.key_down",
         "game.fn.key_up",
+        "game.fn.panel_186",        "game.fn.panel_187",           "game.fn.panel_188",
+        "game.fn.panel_189",        "game.fn.panel_190",           "game.fn.panel_1068",
         "game.field.archive_request.build_info_path", "game.field.archive_request.data_path",
         "game.field.archive_request.app_id_backed",   "game.field.archive_request.static_config",
     };
