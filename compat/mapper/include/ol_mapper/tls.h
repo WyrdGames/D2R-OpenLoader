@@ -17,12 +17,18 @@ struct TlsLayout {
     uint32_t              rawDataSize{};
     uint32_t              sizeOfZeroFill{};
     uint32_t              indexRva{};
+    uint32_t              alignment{};
+    uint32_t              callbacksRva{};
     std::vector<uint64_t> callbacks;
 };
 
 // `mapped` must already carry its base relocations for `actualBase`, so every TLS VA is relative to it.
 TlsLayout resolveTlsLayout(const uint8_t* mapped, const ParsedImage& img,
                            uint64_t actualBase);
+
+// Empty when the template plus zero fill fits `capacity` bytes and needs at most `maxAlignment`; else why not.
+std::string checkStaticTlsFit(const TlsLayout& tls, uint32_t capacity,
+                              uint32_t maxAlignment);
 
 } // namespace ol::mapper
 

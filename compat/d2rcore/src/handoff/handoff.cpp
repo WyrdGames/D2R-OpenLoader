@@ -27,6 +27,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "ol_mapper/tls_host_abi.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -35,12 +36,41 @@ namespace fs = std::filesystem;
 
 namespace ol::cr::handoff {
 
-static State    g_state;
-static uint32_t g_tls_index = 1;
+static State g_state;
 
-State&   state()       { return g_state; }
-void     reset_state() { g_state = State{}; }
-uint32_t tls_index()   { return g_tls_index; }
+State& state()       { return g_state; }
+void   reset_state() { g_state = State{}; }
+
+#ifdef _WIN32
+// Plain function without C++ objects: __try cannot share a frame with unwinding.
+static bool teb_has_tls_block(uint32_t index) noexcept {
+    constexpr size_t kTebTlsPointerOffset = 0x58;
+    __try {
+        auto* teb = reinterpret_cast<uint8_t*>(NtCurrentTeb());
+        auto** slots = *reinterpret_cast<void***>(teb + kTebTlsPointerOffset);
+        return slots && slots[index];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static bool tls_index_usable(uint32_t index) {
+    HMODULE host = GetModuleHandleW(OL_TLS_HOST_DLL_NAME);
+    if (!host)
+        return teb_has_tls_block(index);
+    auto query = reinterpret_cast<OlTlsHostQueryFn>(
+        reinterpret_cast<void*>(GetProcAddress(host, "ol_tls_host_query")));
+    if (!query) return false;
+    OlTlsHostInfo info{};
+    query(&info);
+    return info.abiVersion == OL_TLS_HOST_ABI_VERSION && info.tlsIndex == index;
+}
+static TlsIndexCheck g_tls_index_check = tls_index_usable;
+#else
+static TlsIndexCheck g_tls_index_check = nullptr;
+#endif
+
+void set_tls_index_check(TlsIndexCheck check) { g_tls_index_check = check; }
 
 /* ── Logging ─────────────────────────────────────────────────────────── */
 
@@ -291,20 +321,24 @@ static int32_t prepare_game(void* game_base, uint64_t image_size,
         if (!validate_pe(game_base, image_size, tls_dir_rva))
             return 0;
 
+        auto* img_bytes = static_cast<uint8_t*>(game_base);
+        PeTlsDirectory64 tls_dir;
+        std::memcpy(&tls_dir, img_bytes + tls_dir_rva, sizeof(tls_dir));
+        auto* idx_ptr = reinterpret_cast<uint32_t*>(
+            static_cast<uintptr_t>(tls_dir.AddressOfIndex));
+        // The image mapper owns the slot; index 0 is as valid as any other.
+        if (!g_tls_index_check || !g_tls_index_check(*idx_ptr)) {
+            log_msg("PrepareGame: TLS index %u is not the static TLS host's or has no block on this thread",
+                    *idx_ptr);
+            return 0;
+        }
+
         if (g_state.bindings) {
             auto* run_binders = reinterpret_cast<void(*)(void*)>(
                 ol_cr_bindings_get_fn(g_state.bindings,
                                       "game.fn.run_binders"));
             if (run_binders) run_binders(game_base);
         }
-
-        auto* img_bytes = static_cast<uint8_t*>(game_base);
-        PeTlsDirectory64 tls_dir;
-        std::memcpy(&tls_dir, img_bytes + tls_dir_rva, sizeof(tls_dir));
-        auto* idx_ptr = reinterpret_cast<uint32_t*>(
-            static_cast<uintptr_t>(tls_dir.AddressOfIndex));
-        // A non-zero slot holds the index the image mapper already allocated for this image.
-        if (*idx_ptr == 0) *idx_ptr = g_tls_index;
 
         g_state.game_base   = game_base;
         g_state.image_size  = image_size;
