@@ -2144,7 +2144,7 @@ static void EXPORT_RemoveClientFromGame(
 }
 
 /* §3.29 1358 ResetPacketStreamParser */
-static void EXPORT_ResetPacketStreamParser(void *reader) noexcept {
+static bool EXPORT_ResetPacketStreamParser(void *reader) noexcept {
     if (reader) {
         intptr_t f_state   = g_field("game.field.packet_reader.state");
         intptr_t f_pending = g_field("game.field.packet_reader.pending");
@@ -2166,9 +2166,9 @@ static void EXPORT_ResetPacketStreamParser(void *reader) noexcept {
             }
         }
     }
-    auto orig = reinterpret_cast<void (*)(void *)>(
+    auto orig = reinterpret_cast<bool (*)(void *)>(
         g_fn("game.fn.orig_ResetPacketStreamParser"));
-    if (orig) orig(reader);
+    return orig && orig(reader);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -2281,6 +2281,9 @@ bool ol_cr_register_network(ol_cr_export_table_t *exports,
         &EXPORT_CopyTcpSocketPendingReadCallbackRetained);
     REG(1357, "RemoveClientFromGame",
         &EXPORT_RemoveClientFromGame);
+    static_assert(std::is_same_v<decltype(&EXPORT_ResetPacketStreamParser),
+                                 bool (*)(void*) noexcept>,
+                  "1358 returns the game routine's bool, which one game site tests in al");
     REG(1358, "ResetPacketStreamParser",
         &EXPORT_ResetPacketStreamParser);
 

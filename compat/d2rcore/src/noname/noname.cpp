@@ -103,7 +103,7 @@ struct NonameBindings {
     intptr_t (*slot_casc_resolve_metadata)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_tvfs_parse)(intptr_t, intptr_t, intptr_t, intptr_t);
     intptr_t (*slot_casc_file_manifest)(intptr_t, intptr_t, intptr_t, intptr_t);
-    intptr_t (*slot_casc_open_tact)(intptr_t, intptr_t, intptr_t, intptr_t);
+    intptr_t (*slot_casc_open_tact)(intptr_t, intptr_t, intptr_t, intptr_t, uint8_t);
     intptr_t (*slot_casc_file_lookup)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — protocol/network */
@@ -858,9 +858,10 @@ static intptr_t NONAME_180(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0;
 }
 
-static intptr_t NONAME_181(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+/* The game's fifth argument is a byte on the stack; the slot reads it the same way. */
+static intptr_t NONAME_181(intptr_t a, intptr_t b, intptr_t c, intptr_t d, uint8_t e) {
     return forward_required_slot(g_nb.slot_casc_open_tact, "CASCOpenTactPath", "game.slot.casc_open_tact",
-                                 a, b, c, d);
+                                 a, b, c, d, e);
 }
 
 static intptr_t NONAME_182(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {

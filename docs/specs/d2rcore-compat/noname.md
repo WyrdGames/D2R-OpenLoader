@@ -458,7 +458,8 @@ slots below log ERROR while unbound.
 | 182 | `FileLookup` | `game.slot.casc_file_lookup` | — |
 
 Each wrapper's return type and parameter list match the game slot exactly, and a bound slot's
-result is returned unchanged. Local storage only; no network calls.
+result is returned unchanged. Ordinal 181 takes a fifth argument, a `uint8_t` the game passes on the
+stack, and hands it to its slot with the other four. Local storage only; no network calls.
 
 The game's CASC mount goes through 165, 166, 179 and 181, so their slots are required in a real
 host. When one of them is unbound, the export logs `<Export>: game.slot.<name> is unbound` at
@@ -1550,9 +1551,9 @@ null call does nothing.
 
 **Setup:** the slots of 165, 166, 179, 181, 133, 134 and 160 are bound to fakes that record their
 arguments; the CASC fakes return distinct values, the archive fakes distinct objects.
-**Call:** each CASC ordinal with four arguments; each archive ordinal with one path.
-**Expected:** each fake is called once with the arguments unchanged, and each export returns its
-fake's result unchanged; nothing is logged.
+**Call:** each CASC ordinal with four arguments (181 with a fifth, a byte); each archive ordinal with one path.
+**Expected:** each fake is called once with the arguments unchanged (181's slot also sees the byte), and each
+export returns its fake's result unchanged; nothing is logged.
 
 #### V15-Q7-1: Encounter and title forwards
 
