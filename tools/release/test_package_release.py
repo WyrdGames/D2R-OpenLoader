@@ -136,7 +136,8 @@ class PackageTests(ReleaseFixture):
         self.assertEqual(sorted(runtime), sorted([
             "LICENSE", "OpenLoader.toml", "OpenLoaderCompatCore.dll", "OpenLoaderCore.dll", "README.md",
             "THIRD_PARTY_NOTICES.md", "docs/d2rgs/README.md", "docs/integration/host-attach.md",
-            "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "openloader-lua.dll",
+            "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "ol_tls_host.dll",
+            "openloader-lua.dll",
         ]))
         self.assertEqual(runtime["OpenLoader.toml"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
         sdk = self.members(pr.SDK_ZIP)

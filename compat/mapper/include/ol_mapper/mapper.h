@@ -23,6 +23,7 @@ inline constexpr int kExitRelocError           = 22;
 inline constexpr int kExitImportDll            = 23;
 inline constexpr int kExitImportFunc           = 24;
 inline constexpr int kExitValidation           = 25;
+inline constexpr int kExitStaticTls            = 26;
 inline constexpr int kExitCoreLoad             = 30;
 inline constexpr int kExitCoreMissing          = 31;
 inline constexpr int kExitCoreAttach           = 32;
@@ -34,8 +35,7 @@ struct MappedImage {
     void*    base{nullptr};
     uint32_t sizeOfImage{};
     bool     functionTableAdded{false};
-    uint32_t tlsIndex{0xFFFFFFFFu};
-    bool     tlsAllocated{false};
+    bool     tlsBound{false};
 };
 
 struct MapResult {

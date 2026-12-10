@@ -62,8 +62,8 @@ The following behaviours are **out of scope** for this specification and for any
 
 ### 2.1 `D2RCore_PrepareGame` (ordinal 2042)
 
-**Purpose.** Validates a mapped PE64 game image, records its location, and establishes the
-TLS binding so that the core module's thread-local storage slot is shared with the game image.
+**Purpose.** Validates a mapped PE64 game image, records its location, and checks that the
+game image's static TLS index already has a block on the calling thread.
 
 **Parameters.**
 
@@ -97,17 +97,17 @@ TLS binding so that the core module's thread-local storage slot is shared with t
 6. `tlsDirRva + sizeof(IMAGE_TLS_DIRECTORY64)` fits within `imageSize`.
 7. The TLS index pointer (`AddressOfIndex`) lies within the mapped image.
 
-**TLS binding.**
+**Game binding and TLS check (failure returns 0).**
 
 8. Run the game-address binders: `game.fn.run_binders(gameBase)`.  This populates the core's
    internal address slots with pointers into the game image.  If the binding function is absent
    from the binding registry, this step is skipped and forwarded exports will not resolve.
-9. If the game image's TLS index slot (`*AddressOfIndex`) is still 0, write this module's
-   `_tls_index` into it (`*AddressOfIndex = _tls_index`).  A non-zero slot holds the index the
-   image mapper already allocated for the image and is left unchanged.  After this write, game
-   code that accesses thread-local data through that index reads and writes the core module's
-   TLS slot.  The game image's TLS template occupies the first part of this module's TLS
-   template, so the initial values are shared.
+9. Never writes the game image's TLS index slot (`*AddressOfIndex`).  The image mapper owns it
+   and has already written the static TLS index that carries the image's TLS template; index 0
+   is a valid index like any other.
+10. The calling thread must have a static TLS block for that index
+    (`TEB->ThreadLocalStoragePointer[*AddressOfIndex]` is non-null).  Otherwise the export logs
+    the index and returns 0.
 
 **Success.** The export records `gameBase`, `imageSize`, `gamePath` and `tlsDirRva` in the host
 state, marks the module as prepared, and returns 1.
@@ -117,7 +117,7 @@ state, marks the module as prepared, and returns 1.
 - Initialises the log sink via the host-provided log service (falling back to
   `<gameDir>/openloader/logs/openloader-compat.log`, where `<gameDir>` is the game directory,
   overridable via `OPENLOADER_GAME_DIR` for tests).
-- Logs each validation step and the resulting TLS index values.
+- Logs each validation step and the game image's TLS index.
 
 **Fatal cases.** Any validation failure returns 0 and logs the reason.  The launcher must not call
 the game entry point.
@@ -233,7 +233,7 @@ strings.  Not a single game, archive or image byte is used.
 | V-01-1 | `D2RCore_PrepareGame` | null `gameBase` | returns 0 |
 | V-01-2 | `D2RCore_PrepareGame` | null `gamePath` | returns 0 |
 | V-01-3 | `D2RCore_PrepareGame` | `imageSize` = 32 | returns 0 |
-| V-01-4 | `D2RCore_PrepareGame` | valid synthetic PE64 with 16 data dirs, TLS dir at a valid RVA, TLS index pointer inside image | returns 1; `*AddressOfIndex` equals this module's `_tls_index` |
+| V-01-4 | `D2RCore_PrepareGame` | valid synthetic PE64 with 16 data dirs, TLS dir at a valid RVA, TLS index pointer inside image | returns 1; a slot holding index 0 keeps 0 |
 | V-01-5 | `D2RCore_PrepareGame` | bad DOS signature (`XX` instead of `MZ`) | returns 0 |
 | V-01-6 | `D2RCore_PrepareGame` | bad PE signature | returns 0 |
 | V-01-7 | `D2RCore_PrepareGame` | PE32 (not PE32+) | returns 0 |
@@ -242,6 +242,7 @@ strings.  Not a single game, archive or image byte is used.
 | V-01-10 | `D2RCore_PrepareGame` | TLS index pointer outside image | returns 0 |
 | V-01-11 | `D2RCore_PrepareGame` | called twice with valid args | first returns 1, second returns 0 |
 | V-01-12 | `D2RCore_PrepareGame` | valid synthetic PE64 whose TLS index slot already holds a non-zero index | returns 1; `*AddressOfIndex` keeps that index |
+| V-01-13 | `D2RCore_PrepareGame` | valid synthetic PE64 whose TLS index has no block on the calling thread | returns 0; slot unchanged |
 | V-02-1 | `D2RCore_InitializeGame` | `PrepareGame` not called | returns 0 |
 | V-02-2 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; game dir with one ABI-4 fixture plugin | returns 1; plugin loaded |
 | V-02-3 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; called twice | first returns 1, second returns 0 |

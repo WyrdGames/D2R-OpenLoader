@@ -35,12 +35,24 @@ namespace fs = std::filesystem;
 
 namespace ol::cr::handoff {
 
-static State    g_state;
-static uint32_t g_tls_index = 1;
+static State g_state;
 
-State&   state()       { return g_state; }
-void     reset_state() { g_state = State{}; }
-uint32_t tls_index()   { return g_tls_index; }
+State& state()       { return g_state; }
+void   reset_state() { g_state = State{}; }
+
+#ifdef _WIN32
+static void* teb_tls_block(uint32_t index) {
+    constexpr size_t kTebTlsPointerOffset = 0x58;
+    auto* teb = reinterpret_cast<uint8_t*>(NtCurrentTeb());
+    auto** slots = *reinterpret_cast<void***>(teb + kTebTlsPointerOffset);
+    return slots ? slots[index] : nullptr;
+}
+static TlsBlockProbe g_tls_block_probe = teb_tls_block;
+#else
+static TlsBlockProbe g_tls_block_probe = nullptr;
+#endif
+
+void set_tls_block_probe(TlsBlockProbe probe) { g_tls_block_probe = probe; }
 
 /* ── Logging ─────────────────────────────────────────────────────────── */
 
@@ -300,8 +312,11 @@ static int32_t prepare_game(void* game_base, uint64_t image_size,
         std::memcpy(&tls_dir, img_bytes + tls_dir_rva, sizeof(tls_dir));
         auto* idx_ptr = reinterpret_cast<uint32_t*>(
             static_cast<uintptr_t>(tls_dir.AddressOfIndex));
-        // A non-zero slot holds the index the image mapper already allocated for this image.
-        if (*idx_ptr == 0) *idx_ptr = g_tls_index;
+        // The image mapper owns the slot; index 0 is as valid as any other.
+        if (!g_tls_block_probe || !g_tls_block_probe(*idx_ptr)) {
+            log_msg("PrepareGame: TLS index %u has no static TLS block on this thread", *idx_ptr);
+            return 0;
+        }
 
         g_state.game_base   = game_base;
         g_state.image_size  = image_size;

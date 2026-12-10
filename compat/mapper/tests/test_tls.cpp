@@ -7,6 +7,17 @@
 #include "ol_mapper/tls.h"
 #include <cstring>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <intrin.h>
+#endif
+
 using namespace ol::mapper;
 
 namespace {
@@ -81,11 +92,159 @@ bool parse(const std::vector<uint8_t>& file, ParsedImage& img) {
     return validatePe64(file.data(), file.size(), img).ok;
 }
 
+#ifdef _WIN32
+
+constexpr uint32_t kCodeSectionOffset        = 0x1000;
+constexpr uint32_t kCountCodeOff   = 0x00;
+constexpr uint32_t kFaultCodeOff   = 0x20;
+constexpr uint32_t kStlsSection    = 0x2000;
+constexpr uint32_t kStlsIndexOff   = 0x30;
+constexpr uint32_t kStlsCbOff      = 0x40;
+constexpr uint32_t kStlsTmplOff    = 0x100;
+constexpr uint32_t kAlign16        = 0x00500000u;
+constexpr uint32_t kAlign32        = 0x00600000u;
+constexpr DWORD    kProbeBytes     = 0x80;
+
+volatile LONG g_reasons[4];
+
+enum class Cb { Count, FaultOnAttach };
+
+struct StaticTlsSpec {
+    uint32_t        templateSize{0x40};
+    uint32_t        zeroFill{0x30};
+    uint32_t        characteristics{kAlign16};
+    std::vector<Cb> callbacks;
+};
+
+uint8_t templateByte(uint32_t i) { return static_cast<uint8_t>(0x11 + i); }
+
+// Callbacks run in the mapped image: Count does ++g_reasons[reason]; FaultOnAttach reads address 0 on reason 1.
+mt::Pe64Builder staticTlsImage(const StaticTlsSpec& spec) {
+    mt::Pe64Builder b;
+    std::vector<uint8_t> text(0x40, 0xCC);
+    const uint64_t counters = reinterpret_cast<uint64_t>(&g_reasons[0]);
+    const uint8_t count[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x89, 0xD2, 0xFF, 0x04, 0x90, 0xC3};
+    std::memcpy(text.data() + kCountCodeOff, count, sizeof(count));
+    std::memcpy(text.data() + kCountCodeOff + 2, &counters, sizeof(counters));
+    const uint8_t fault[] = {0x83, 0xFA, 0x01, 0x75, 0x04, 0x31, 0xC0, 0x8B, 0x00, 0xC3};
+    std::memcpy(text.data() + kFaultCodeOff, fault, sizeof(fault));
+    b.addSection(".text", kScnMemExecute | kScnMemRead, text);
+
+    const uint64_t secVa = b.imageBase + kStlsSection;
+    std::vector<uint8_t> tls(kStlsTmplOff + spec.templateSize, 0);
+    putU64(tls, 0,  secVa + kStlsTmplOff);
+    putU64(tls, 8,  secVa + kStlsTmplOff + spec.templateSize);
+    putU64(tls, 16, secVa + kStlsIndexOff);
+    putU64(tls, 24, spec.callbacks.empty() ? 0 : secVa + kStlsCbOff);
+    std::memcpy(tls.data() + 32, &spec.zeroFill, sizeof(uint32_t));
+    std::memcpy(tls.data() + 36, &spec.characteristics, sizeof(uint32_t));
+    const uint32_t unset = 0xFFFFFFFFu;
+    std::memcpy(tls.data() + kStlsIndexOff, &unset, sizeof(unset));
+    for (size_t i = 0; i < spec.callbacks.size(); ++i) {
+        uint32_t off = spec.callbacks[i] == Cb::Count ? kCountCodeOff : kFaultCodeOff;
+        putU64(tls, kStlsCbOff + static_cast<uint32_t>(i) * 8, b.imageBase + kCodeSectionOffset + off);
+    }
+    for (uint32_t i = 0; i < spec.templateSize; ++i)
+        tls[kStlsTmplOff + i] = templateByte(i);
+    b.addSection(".tls", kScnMemRead | kScnMemWrite, tls);
+    b.setDataDir(kDirEntryTls, kStlsSection, sizeof(TlsDirectory64));
+    return b;
+}
+
+struct Probe {
+    uint32_t  index{};
+    HANDLE    go{nullptr};
+    uintptr_t block{};
+    uint8_t   bytes[kProbeBytes]{};
+};
+
+void readOwnBlock(Probe& p) {
+    auto** slots = reinterpret_cast<uint8_t**>(__readgsqword(0x58));
+    uint8_t* block = slots ? slots[p.index] : nullptr;
+    p.block = reinterpret_cast<uintptr_t>(block);
+    if (block) std::memcpy(p.bytes, block, kProbeBytes);
+}
+
+DWORD WINAPI probeThread(void* arg) {
+    auto* p = static_cast<Probe*>(arg);
+    if (p->go) WaitForSingleObject(p->go, INFINITE);
+    readOwnBlock(*p);
+    return 0;
+}
+
+DWORD WINAPI idleThread(void*) { return 0; }
+
+void runThread(LPTHREAD_START_ROUTINE fn, void* arg) {
+    HANDLE t = CreateThread(nullptr, 0, fn, arg, 0, nullptr);
+    MT_CHECK(t != nullptr);
+    if (!t) return;
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+}
+
+void checkProbe(const Probe& p, uint32_t templateSize, uint32_t zeroFill) {
+    MT_CHECK(p.block != 0);
+    MT_CHECK_EQ(p.block % 16, uintptr_t{0});
+    bool tmplOk = true, zeroOk = true;
+    for (uint32_t i = 0; i < templateSize; ++i)
+        tmplOk = tmplOk && p.bytes[i] == templateByte(i);
+    for (uint32_t i = templateSize; i < templateSize + zeroFill; ++i)
+        zeroOk = zeroOk && p.bytes[i] == 0;
+    MT_CHECK(tmplOk);
+    MT_CHECK(zeroOk);
+}
+
+struct Mapped {
+    std::vector<uint8_t> file;
+    ParsedImage          img;
+    MapResult            mr;
+};
+
+Mapped mapSpec(const StaticTlsSpec& spec) {
+    Mapped m;
+    m.file = staticTlsImage(spec).build();
+    MT_CHECK(parse(m.file, m.img));
+    m.mr = mapPe64(m.file, m.img, nullptr);
+    return m;
+}
+
+LONG reasonCount(int reason) { return InterlockedCompareExchange(&g_reasons[reason], 0, 0); }
+
+#endif // _WIN32
+
 } // namespace
 
+// TV-09: callbacks run after the image pages are protected, and thread attach and detach reach them through the host.
 static void tv09_tls_callbacks() {
 #ifdef _WIN32
-    MT_SKIP(tv09_tls_callbacks, "requires dynamic TLS fixture");
+    StaticTlsSpec spec;
+    spec.callbacks = {Cb::Count, Cb::Count};
+    const LONG attach0 = reasonCount(1);
+    auto m = mapSpec(spec);
+    MT_CHECK(m.mr.ok);
+    if (!m.mr.ok) {
+        std::fprintf(stderr, "  map: %s\n", m.mr.diagnostic.c_str());
+        if (m.mr.image.base) freeMappedImage(m.mr.image, m.img);
+        return;
+    }
+    MT_CHECK_EQ(reasonCount(1) - attach0, LONG{2});
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    MT_CHECK(VirtualQuery(static_cast<uint8_t*>(m.mr.image.base) + kCodeSectionOffset, &mbi, sizeof(mbi)) != 0);
+    MT_CHECK_EQ(mbi.Protect, DWORD{PAGE_EXECUTE_READ});
+
+    const LONG thrAttach0 = reasonCount(2), thrDetach0 = reasonCount(3);
+    runThread(idleThread, nullptr);
+    MT_CHECK(reasonCount(2) - thrAttach0 >= 2);
+    MT_CHECK(reasonCount(3) - thrDetach0 >= 2);
+
+    const LONG detach0 = reasonCount(0);
+    freeMappedImage(m.mr.image, m.img);
+    MT_CHECK_EQ(reasonCount(0) - detach0, LONG{2});
+    const LONG thrAttach1 = reasonCount(2), thrDetach1 = reasonCount(3);
+    runThread(idleThread, nullptr);
+    MT_CHECK_EQ(reasonCount(2), thrAttach1);
+    MT_CHECK_EQ(reasonCount(3), thrDetach1);
 #else
     MT_SKIP(tv09_tls_callbacks, "Windows-only");
 #endif
@@ -93,9 +252,77 @@ static void tv09_tls_callbacks() {
 
 static void tv10_tls_callback_exception() {
 #ifdef _WIN32
-    MT_SKIP(tv10_tls_callback_exception, "requires dynamic TLS fixture");
+    StaticTlsSpec spec;
+    spec.callbacks = {Cb::FaultOnAttach, Cb::Count};
+    const LONG attach0 = reasonCount(1);
+    auto m = mapSpec(spec);
+    MT_CHECK(m.mr.ok);
+    MT_CHECK_EQ(reasonCount(1) - attach0, LONG{1});
+    if (m.mr.image.base) freeMappedImage(m.mr.image, m.img);
 #else
     MT_SKIP(tv10_tls_callback_exception, "Windows-only");
+#endif
+}
+
+// Pre-existing and new threads both see the image template and zero fill at a 16-aligned block behind the image's index.
+static void tv33_static_tls_threads() {
+#ifdef _WIN32
+    StaticTlsSpec spec;
+    Probe early;
+    early.go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE earlyThread = CreateThread(nullptr, 0, probeThread, &early, 0, nullptr);
+    MT_CHECK(early.go != nullptr && earlyThread != nullptr);
+
+    auto m = mapSpec(spec);
+    MT_CHECK(m.mr.ok);
+    if (m.mr.ok) {
+        uint32_t idx;
+        std::memcpy(&idx, static_cast<uint8_t*>(m.mr.image.base) + kStlsSection + kStlsIndexOff, sizeof(idx));
+        MT_CHECK(idx != 0xFFFFFFFFu);
+
+        Probe self, later;
+        self.index = early.index = later.index = idx;
+        readOwnBlock(self);
+        SetEvent(early.go);
+        WaitForSingleObject(earlyThread, INFINITE);
+        runThread(probeThread, &later);
+
+        checkProbe(self, spec.templateSize, spec.zeroFill);
+        checkProbe(early, spec.templateSize, spec.zeroFill);
+        checkProbe(later, spec.templateSize, spec.zeroFill);
+        MT_CHECK(self.block != early.block && self.block != later.block);
+    } else {
+        std::fprintf(stderr, "  map: %s\n", m.mr.diagnostic.c_str());
+        SetEvent(early.go);
+        WaitForSingleObject(earlyThread, INFINITE);
+    }
+    if (earlyThread) CloseHandle(earlyThread);
+    if (early.go) CloseHandle(early.go);
+    if (m.mr.image.base) freeMappedImage(m.mr.image, m.img);
+#else
+    MT_SKIP(tv33_static_tls_threads, "Windows-only");
+#endif
+}
+
+static void tv34_static_tls_refusals() {
+#ifdef _WIN32
+    StaticTlsSpec tooBig;
+    tooBig.zeroFill = 0x10000;
+    auto big = mapSpec(tooBig);
+    MT_CHECK(!big.mr.ok);
+    MT_CHECK_EQ(big.mr.exitCode, kExitStaticTls);
+    MT_CHECK_STR_CONTAINS(big.mr.diagnostic, "capacity");
+    if (big.mr.image.base) freeMappedImage(big.mr.image, big.img);
+
+    StaticTlsSpec wide;
+    wide.characteristics = kAlign32;
+    auto al = mapSpec(wide);
+    MT_CHECK(!al.mr.ok);
+    MT_CHECK_EQ(al.mr.exitCode, kExitStaticTls);
+    MT_CHECK_STR_CONTAINS(al.mr.diagnostic, "alignment");
+    if (al.mr.image.base) freeMappedImage(al.mr.image, al.img);
+#else
+    MT_SKIP(tv34_static_tls_refusals, "Windows-only");
 #endif
 }
 
@@ -175,6 +402,31 @@ static void tv31_tls_index_outside_image() {
     MT_CHECK_STR_CONTAINS(tls.diagnostic, "index slot");
 }
 
+static void tv35_tls_alignment_and_fit() {
+    auto b = pe64WithTls(kTlsSection + kIndexOff);
+    auto file = b.build();
+    ParsedImage img;
+    MT_CHECK(parse(file, img));
+    auto mapped = mt::mapFlat(file, img);
+
+    const uint32_t align32 = 0x00600000u;
+    std::memcpy(mapped.data() + kTlsSection + 36, &align32, sizeof(align32));
+    auto tls = resolveTlsLayout(mapped.data(), img, img.opt.ImageBase);
+    MT_CHECK(tls.ok);
+    MT_CHECK_EQ(tls.alignment, uint32_t{32});
+    MT_CHECK_EQ(tls.callbacksRva, kCallbackSlot);
+    MT_CHECK_STR_CONTAINS(checkStaticTlsFit(tls, 0x10000, 16), "alignment");
+    MT_CHECK(checkStaticTlsFit(tls, 0x10000, 32).empty());
+    MT_CHECK_STR_CONTAINS(checkStaticTlsFit(tls, kTemplateSize + kZeroFill - 1, 32), "capacity");
+    MT_CHECK(checkStaticTlsFit(tls, kTemplateSize + kZeroFill, 32).empty());
+
+    const uint32_t badCode = 0x00F00000u;
+    std::memcpy(mapped.data() + kTlsSection + 36, &badCode, sizeof(badCode));
+    auto bad = resolveTlsLayout(mapped.data(), img, img.opt.ImageBase);
+    MT_CHECK(!bad.ok);
+    MT_CHECK_STR_CONTAINS(bad.diagnostic, "alignment");
+}
+
 static void tv32_no_tls_directory() {
     auto file = mt::minimalPe64().build();
     ParsedImage img;
@@ -194,4 +446,7 @@ void run_tls_tests() {
     MT_RUN(tv30_tls_preferred_base);
     MT_RUN(tv31_tls_index_outside_image);
     MT_RUN(tv32_no_tls_directory);
+    MT_RUN(tv33_static_tls_threads);
+    MT_RUN(tv34_static_tls_refusals);
+    MT_RUN(tv35_tls_alignment_and_fit);
 }

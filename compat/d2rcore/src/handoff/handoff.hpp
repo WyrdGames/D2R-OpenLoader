@@ -121,9 +121,12 @@ struct State {
     std::string active_mod;
 };
 
-State&   state();
-void     reset_state();
-uint32_t tls_index();
+State& state();
+void   reset_state();
+
+// Returns the calling thread's static TLS block for `index`, or null; tests substitute their own.
+using TlsBlockProbe = void* (*)(uint32_t index);
+void set_tls_block_probe(TlsBlockProbe probe);
 
 } // namespace ol::cr::handoff
 

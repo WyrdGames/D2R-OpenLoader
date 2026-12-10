@@ -4,6 +4,7 @@
 #include "ol_mapper/relocations.h"
 #include "ol_mapper/imports.h"
 #include "ol_mapper/log.h"
+#include "ol_mapper/static_tls.h"
 #include "ol_mapper/tls.h"
 
 #ifdef _WIN32
@@ -40,6 +41,14 @@ DWORD sectionProtection(uint32_t characteristics) {
     return prot;
 }
 
+uint32_t sectionCommitSize(const ParsedImage& img, const SectionHeader& sec) {
+    uint32_t size = (sec.VirtualSize > sec.SizeOfRawData) ? sec.VirtualSize : sec.SizeOfRawData;
+    uint32_t remaining = img.opt.SizeOfImage - sec.VirtualAddress;
+    if (size > remaining)
+        size = remaining;
+    return (size + 0xFFF) & ~0xFFFu;
+}
+
 bool matchDllName(const char* a, const char* b) {
     while (*a && *b) {
         char ca = (*a >= 'A' && *a <= 'Z') ? (*a + 32) : *a;
@@ -64,9 +73,9 @@ using TlsCallback = void (*)(void*, uint32_t, void*);
 
 /* Structured exception handling lives in its own function: MSVC rejects
  * __try in a function that also needs C++ object unwinding (C2712). */
-bool invokeTlsCallback(TlsCallback cb, void* base) noexcept {
+bool invokeTlsCallback(TlsCallback cb, void* base, uint32_t reason) noexcept {
     __try {
-        cb(base, 1 /*DLL_PROCESS_ATTACH*/, nullptr);
+        cb(base, reason, nullptr);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -118,11 +127,7 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
         auto* secVA = bptr + sec.VirtualAddress;
         uint32_t vsize = sec.VirtualSize;
         uint32_t rawSize = sec.SizeOfRawData;
-        uint32_t commitSize = (vsize > rawSize) ? vsize : rawSize;
-        uint32_t remaining = img.opt.SizeOfImage - sec.VirtualAddress;
-        if (commitSize > remaining)
-            commitSize = remaining;
-        commitSize = (commitSize + 0xFFF) & ~0xFFFu;
+        uint32_t commitSize = sectionCommitSize(img, sec);
 
         if (!VirtualAlloc(secVA, commitSize, MEM_COMMIT, PAGE_READWRITE)) {
             r.exitCode = kExitSectionMap;
@@ -278,39 +283,18 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
         return r;
     }
     if (tls.present) {
-        DWORD idx = TlsAlloc();
-        if (idx != TLS_OUT_OF_INDEXES) {
-            r.image.tlsIndex = idx;
-            r.image.tlsAllocated = true;
-
-            std::memcpy(bptr + tls.indexRva, &idx, sizeof(uint32_t));
-
-            SIZE_T totalSize = static_cast<SIZE_T>(tls.rawDataSize) + tls.sizeOfZeroFill;
-            if (totalSize > 0) {
-                auto* storage = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, totalSize));
-                if (storage) {
-                    std::memcpy(storage, bptr + tls.rawDataRva, tls.rawDataSize);
-                    TlsSetValue(idx, storage);
-                }
-            }
-        }
-
-        for (uint64_t cb : tls.callbacks) {
-            if (!invokeTlsCallback(reinterpret_cast<TlsCallback>(static_cast<uintptr_t>(cb)), base))
-                log.log(LogLevel::Warn, "TLS callback raised exception");
+        auto st = installStaticTls(bptr, tls);
+        if (!st.ok) {
+            r.exitCode = kExitStaticTls;
+            r.diagnostic = st.diagnostic;
+            return r;
         }
     }
 
     for (uint16_t i = 0; i < img.numSections; ++i) {
         const auto& sec = img.sections[i];
         auto* secVA = bptr + sec.VirtualAddress;
-        uint32_t vsize = sec.VirtualSize;
-        uint32_t rawSize = sec.SizeOfRawData;
-        uint32_t commitSize = (vsize > rawSize) ? vsize : rawSize;
-        uint32_t remaining = img.opt.SizeOfImage - sec.VirtualAddress;
-        if (commitSize > remaining)
-            commitSize = remaining;
-        commitSize = (commitSize + 0xFFF) & ~0xFFFu;
+        uint32_t commitSize = sectionCommitSize(img, sec);
 
         DWORD prot = sectionProtection(sec.Characteristics);
         DWORD old;
@@ -318,6 +302,17 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
             r.exitCode = kExitSectionMap;
             r.diagnostic = "VirtualProtect section failed";
             return r;
+        }
+    }
+    FlushInstructionCache(GetCurrentProcess(), base, img.opt.SizeOfImage);
+
+    if (tls.present) {
+        bindStaticTls(bptr, tls);
+        r.image.tlsBound = true;
+        for (uint64_t cb : tls.callbacks) {
+            if (!invokeTlsCallback(reinterpret_cast<TlsCallback>(static_cast<uintptr_t>(cb)), base,
+                                   DLL_PROCESS_ATTACH))
+                log.log(LogLevel::Warn, "TLS callback raised exception");
         }
     }
 
@@ -328,6 +323,19 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
 void freeMappedImage(MappedImage& mapped, const ParsedImage& img) {
     if (!mapped.base) return;
 
+    // The host's static TLS index stays: blocks of live threads are owned by the loader.
+    if (mapped.tlsBound) {
+        auto* bptr = static_cast<uint8_t*>(mapped.base);
+        TlsLayout tls = resolveTlsLayout(bptr, img, reinterpret_cast<uint64_t>(bptr));
+        for (auto it = tls.callbacks.rbegin(); it != tls.callbacks.rend(); ++it) {
+            if (!invokeTlsCallback(reinterpret_cast<TlsCallback>(static_cast<uintptr_t>(*it)),
+                                   mapped.base, DLL_PROCESS_DETACH))
+                globalLogger().log(LogLevel::Warn, "TLS callback raised exception on detach");
+        }
+        unbindStaticTls();
+        mapped.tlsBound = false;
+    }
+
     if (mapped.functionTableAdded) {
         auto* bptr = static_cast<uint8_t*>(mapped.base);
         if (img.opt.NumberOfRvaAndSizes > kDirEntryException) {
@@ -337,12 +345,6 @@ void freeMappedImage(MappedImage& mapped, const ParsedImage& img) {
                 RtlDeleteFunctionTable(funcTable);
             }
         }
-    }
-
-    if (mapped.tlsAllocated) {
-        void* storage = TlsGetValue(mapped.tlsIndex);
-        if (storage) HeapFree(GetProcessHeap(), 0, storage);
-        TlsFree(mapped.tlsIndex);
     }
 
     VirtualFree(mapped.base, 0, MEM_RELEASE);

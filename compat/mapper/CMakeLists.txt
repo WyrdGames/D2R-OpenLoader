@@ -55,7 +55,20 @@ endif()
 
 # Windows-gated mapper implementation (links into the library on Windows).
 if(WIN32)
-  target_sources(ol_mapper_core PRIVATE src/mapper.cpp)
+  target_sources(ol_mapper_core PRIVATE src/mapper.cpp src/static_tls.cpp)
+endif()
+
+# ── ol_tls_host: no-CRT DLL whose static TLS block carries the mapped image's TLS ──
+
+if(WIN32)
+  add_library(ol_tls_host SHARED tls_host/ol_tls_host.cpp)
+  target_include_directories(ol_tls_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  if(MSVC)
+    target_compile_options(ol_tls_host PRIVATE /W4 /WX /permissive- /GS- /Zl /utf-8)
+    target_link_options(ol_tls_host PRIVATE /NODEFAULTLIB /ENTRY:ol_tls_host_entry)
+  else()
+    message(FATAL_ERROR "ol_tls_host needs the MSVC toolchain")
+  endif()
 endif()
 
 # ── ol_mapper_launch: Windows-gated host launcher ────────────────────────────
@@ -67,6 +80,7 @@ if(WIN32)
   )
 
   target_link_libraries(ol_mapper_launch PRIVATE ol_mapper_core)
+  add_dependencies(ol_mapper_launch ol_tls_host)
 
   target_include_directories(ol_mapper_launch PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/launch"
@@ -99,6 +113,9 @@ if(OPENLOADER_BUILD_TESTS)
   )
 
   target_link_libraries(ol_mapper_tests PRIVATE ol_mapper_core)
+  if(WIN32)
+    add_dependencies(ol_mapper_tests ol_tls_host)
+  endif()
 
   target_include_directories(ol_mapper_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
