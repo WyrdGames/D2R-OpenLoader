@@ -41,6 +41,12 @@ struct FieldBinding {
     intptr_t offset;
 };
 
+/* A constant that may legitimately be 0, so boundness is kept apart from the value. */
+struct ConstBinding {
+    bool bound;
+    intptr_t value;
+};
+
 struct NonameBindings {
     /* game.fn */
     void (*fn_network_init)(void*);
@@ -223,7 +229,7 @@ struct NonameBindings {
     FieldBinding f_unit_id;
     FieldBinding f_unit_data;
     FieldBinding f_monster_level_id;
-    intptr_t c_unit_kind_monster;
+    ConstBinding c_unit_kind_monster;
 
     /* Game task container operations behind ordinal 1361 */
     uint32_t (*task_container_snapshot)(void*, void**, uint32_t);
@@ -247,7 +253,7 @@ struct NonameBindings {
     FieldBinding f_span_owner;
     FieldBinding f_span_completion_interface;
     FieldBinding f_owner_request_queue;
-    intptr_t c_span_state_finished;
+    ConstBinding c_span_state_finished;
 
     /* Startup stage log */
     void (*log_init_stage)(const char* label);
@@ -278,6 +284,10 @@ static void* get_var(const ol_cr_bindings_t* b, const char* name) {
 
 static intptr_t get_const(const ol_cr_bindings_t* b, const char* name) {
     return ol_cr_bindings_get_const(b, name);
+}
+
+static ConstBinding get_const_binding(const ol_cr_bindings_t* b, const char* name) {
+    return ConstBinding{ol_cr_bindings_is_bound(b, name, OL_CR_BIND_CONST), get_const(b, name)};
 }
 
 static intptr_t get_field(const ol_cr_bindings_t* b, const char* name) {
@@ -484,6 +494,14 @@ static void log_unbound(const char* export_name, const char* binding) {
     std::snprintf(line, sizeof(line), "%s: %s is unbound", export_name, binding);
     log_line("ERROR", line);
     (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, binding, nullptr);
+}
+
+/* Paths that run on every call (death events, span cancels) report an unbound binding once per registration. */
+static std::atomic<bool> g_span_unbound_logged{false};
+static std::atomic<bool> g_death_unbound_logged{false};
+
+static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
+    if (!logged.exchange(true)) log_unbound(export_name, binding);
 }
 
 constexpr uintptr_t kPlatformModeMask = 3;
@@ -1431,7 +1449,7 @@ static_assert(sizeof(MonsterDeathEventWire) == 0x38, "monster-death event layout
 constexpr int32_t kNoUnit = -1;
 
 static const char* missing_death_binding() {
-    return missing_field({
+    if (const char* field = missing_field({
         {&g_nb.f_death_event_unit, "game.field.death_event.unit"},
         {&g_nb.f_death_event_killer, "game.field.death_event.killer"},
         {&g_nb.f_game_id, "game.field.game.id"},
@@ -1441,14 +1459,15 @@ static const char* missing_death_binding() {
         {&g_nb.f_unit_id, "game.field.unit.id"},
         {&g_nb.f_unit_data, "game.field.unit.data"},
         {&g_nb.f_monster_level_id, "game.field.monster_data.level_id"},
-    });
+    })) return field;
+    return g_nb.c_unit_kind_monster.bound ? nullptr : "game.const.unit_kind_monster";
 }
 
 /* True when a plugin event is due; fills it from the game objects, which the game's own handler may change afterwards. */
 static bool capture_death_event(void* game, void* death_event, MonsterDeathEventWire& event) {
     if (!game || !death_event) return false;
     void* unit = read_at<void*>(death_event, g_nb.f_death_event_unit);
-    if (!unit || read_at<uint32_t>(unit, g_nb.f_unit_kind) != static_cast<uint32_t>(g_nb.c_unit_kind_monster))
+    if (!unit || read_at<uint32_t>(unit, g_nb.f_unit_kind) != static_cast<uint32_t>(g_nb.c_unit_kind_monster.value))
         return false;
     void* killer = read_at<void*>(death_event, g_nb.f_death_event_killer);
     void* unit_data = read_at<void*>(unit, g_nb.f_unit_data);
@@ -1470,14 +1489,14 @@ static bool capture_death_event(void* game, void* death_event, MonsterDeathEvent
 static void NONAME_1370(void* game, void* death_event) {
     try {
         if (!g_nb.slot_monster_death_original) {
-            log_unbound("DispatchMonsterDeath", "game.slot.monster_death_original");
+            log_unbound_once(g_death_unbound_logged, "DispatchMonsterDeath", "game.slot.monster_death_original");
             return;
         }
         MonsterDeathEventWire event;
         bool dispatch = false;
         if (g_nb.core_dispatch_monster_death) {
             if (const char* missing = missing_death_binding()) {
-                log_unbound("DispatchMonsterDeath", missing);
+                log_unbound_once(g_death_unbound_logged, "DispatchMonsterDeath", missing);
             } else {
                 dispatch = capture_death_event(game, death_event, event);
             }
@@ -1710,11 +1729,12 @@ static void NONAME_1367(void* op) {
         });
         if (!missing && !g_nb.fn_request_queue_withdraw) missing = "game.fn.request_queue_withdraw";
         if (!missing && !g_nb.fn_span_op_complete) missing = "game.fn.span_op_complete";
+        if (!missing && !g_nb.c_span_state_finished.bound) missing = "game.const.span_op_state_finished";
         if (missing) {
-            log_unbound("CancelSpanStreamOp", missing);
+            log_unbound_once(g_span_unbound_logged, "CancelSpanStreamOp", missing);
             return;
         }
-        if (read_at<uint8_t>(op, g_nb.f_span_state) == static_cast<uint8_t>(g_nb.c_span_state_finished)) return;
+        if (read_at<uint8_t>(op, g_nb.f_span_state) == static_cast<uint8_t>(g_nb.c_span_state_finished.value)) return;
         void* request = read_at<void*>(op, g_nb.f_span_pending_request);
         if (!request) return;
         void* owner = read_at<void*>(op, g_nb.f_span_owner);
@@ -1864,6 +1884,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
 
     std::memset(&g_nb, 0, sizeof(g_nb));
+    g_span_unbound_logged.store(false);
+    g_death_unbound_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
@@ -2041,7 +2063,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_unit_id = get_field_binding(bindings, "game.field.unit.id");
     g_nb.f_unit_data = get_field_binding(bindings, "game.field.unit.data");
     g_nb.f_monster_level_id = get_field_binding(bindings, "game.field.monster_data.level_id");
-    g_nb.c_unit_kind_monster = get_const(bindings, "game.const.unit_kind_monster");
+    g_nb.c_unit_kind_monster = get_const_binding(bindings, "game.const.unit_kind_monster");
 
     /* Game task container operations */
     g_nb.task_container_snapshot = get_slot<decltype(g_nb.task_container_snapshot)>(bindings, "core.fn.task_container_snapshot");
@@ -2065,7 +2087,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_span_owner = get_field_binding(bindings, "game.field.span_op.owner");
     g_nb.f_span_completion_interface = get_field_binding(bindings, "game.field.span_op.completion_interface");
     g_nb.f_owner_request_queue = get_field_binding(bindings, "game.field.span_owner.request_queue");
-    g_nb.c_span_state_finished = get_const(bindings, "game.const.span_op_state_finished");
+    g_nb.c_span_state_finished = get_const_binding(bindings, "game.const.span_op_state_finished");
 
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");

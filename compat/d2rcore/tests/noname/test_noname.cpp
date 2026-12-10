@@ -2393,6 +2393,7 @@ struct AsyncOptions {
     bool container_field = true;
     bool cancel_flag_field = true;
     bool span_fields = true;
+    bool span_state_const = true;
     bool withdraw = true;
     bool span_complete = true;
     bool payload_release = true;
@@ -2410,8 +2411,8 @@ static ol::cr::Bindings make_async_bindings(const AsyncOptions& o = {}) {
         b.set_field("game.field.span_op.owner", kSpanOwnerOffset);
         b.set_field("game.field.span_op.completion_interface", kSpanCompletionOffset);
         b.set_field("game.field.span_owner.request_queue", kOwnerQueueOffset);
-        b.set_const("game.const.span_op_state_finished", kSpanStateFinished);
     }
+    if (o.span_state_const) b.set_const("game.const.span_op_state_finished", kSpanStateFinished);
     if (o.withdraw) b.set_fn("game.fn.request_queue_withdraw", reinterpret_cast<void(*)(void)>(&fake_withdraw));
     if (o.span_complete) b.set_fn("game.fn.span_op_complete", reinterpret_cast<void(*)(void)>(&fake_span_complete));
     if (o.payload_release) b.set_fn("game.fn.payload_release", reinterpret_cast<void(*)(void)>(&fake_payload_release));
@@ -2703,7 +2704,9 @@ static void test_Q5_1367_unbound() {
     int request_object = 0;
     SpanOp op;
     struct Case { AsyncOptions options; const char* name; };
-    Case cases[3];
+    Case cases[4];
+    cases[3].options.span_state_const = false;
+    cases[3].name = "game.const.span_op_state_finished";
     cases[0].options.span_fields = false;
     cases[0].name = "game.field.span_op.state";
     cases[1].options.withdraw = false;
@@ -2723,6 +2726,36 @@ static void test_Q5_1367_unbound() {
         CR_CHECK(g_complete_calls.empty());
         CR_CHECK(g_log_text.find(c.name) != std::string::npos);
     }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+/* A state byte of 0 must not read as "finished" when the finished-state constant is unbound. */
+static void test_Q5_1367_unbound_constant() {
+    std::fprintf(stderr, "Q5-1367: unbound finished-state constant never acts on 0, logged once\n");
+    reset_state();
+    reset_async_state();
+    g_fatal_error_calls = 0;
+    AsyncOptions options;
+    options.span_state_const = false;
+    ol::cr::Bindings bind = make_async_bindings(options);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<SpanCancelExport>(1367);
+    int request_object = 0;
+    SpanOp op;
+    g_withdraw_result = true;
+    for (uint8_t state : {uint8_t{0}, uint8_t{2}}) {
+        init_span_op(op, state, &request_object);
+        fn(op.bytes);
+        fn(op.bytes);
+    }
+    CR_CHECK(g_withdraw_calls.empty());
+    CR_CHECK(g_complete_calls.empty());
+    size_t lines = 0;
+    for (size_t at = g_log_text.find("game.const.span_op_state_finished"); at != std::string::npos;
+         at = g_log_text.find("game.const.span_op_state_finished", at + 1))
+        ++lines;
+    CR_CHECK_EQ(lines, size_t{1});
     CR_CHECK_EQ(g_fatal_error_calls, 0);
 }
 
@@ -2905,6 +2938,7 @@ struct DeathOptions {
     bool original = true;
     bool dispatch = true;
     bool fields = true;
+    bool kind_const = true;
 };
 
 static ol::cr::Bindings make_death_bindings(const DeathOptions& o = {}) {
@@ -2922,7 +2956,7 @@ static ol::cr::Bindings make_death_bindings(const DeathOptions& o = {}) {
         b.set_field("game.field.unit.data", kUnitDataOffset);
         b.set_field("game.field.monster_data.level_id", kMonsterLevelOffset);
     }
-    b.set_const("game.const.unit_kind_monster", kMonsterKind);
+    if (o.kind_const) b.set_const("game.const.unit_kind_monster", kMonsterKind);
     b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
     return b;
 }
@@ -3069,6 +3103,37 @@ static void test_Q5_1370_unbound() {
         CR_CHECK(g_death.order.empty());
         CR_CHECK(g_log_text.find("game.slot.monster_death_original") != std::string::npos);
     }
+    CR_CHECK_EQ(g_fatal_error_calls, 0);
+}
+
+/* A unit of kind 0 (a player) must not read as a monster when the monster-kind constant is unbound. */
+static void test_Q5_1370_unbound_constant() {
+    std::fprintf(stderr, "Q5-1370: unbound monster-kind constant never dispatches, logged once\n");
+    reset_state();
+    reset_death();
+    g_fatal_error_calls = 0;
+    DeathOptions o;
+    o.kind_const = false;
+    ol::cr::Bindings bind = make_death_bindings(o);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+    DeathWorld w;
+    init_world(w, true, true);
+    const uint32_t player = 0;
+    std::memcpy(w.monster.bytes + kUnitKindOffset, &player, 4);
+    fn(w.game, w.death_event);
+    init_world(w, true, true);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.order.size(), size_t{2});
+    CR_CHECK(g_death.order[0] == "original");
+    CR_CHECK(g_death.order[1] == "original");
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{0});
+    size_t lines = 0;
+    for (size_t at = g_log_text.find("game.const.unit_kind_monster"); at != std::string::npos;
+         at = g_log_text.find("game.const.unit_kind_monster", at + 1))
+        ++lines;
+    CR_CHECK_EQ(lines, size_t{1});
     CR_CHECK_EQ(g_fatal_error_calls, 0);
 }
 
@@ -3275,6 +3340,7 @@ int main() {
     test_Q5_1362_unbound();
     test_Q5_1367();
     test_Q5_1367_unbound();
+    test_Q5_1367_unbound_constant();
     test_Q5_1368();
     test_Q5_1368_unbound();
     test_Q5_no_dead_ordinals();
@@ -3282,6 +3348,7 @@ int main() {
     test_Q5_1370_absent_parts();
     test_Q5_1370_no_event();
     test_Q5_1370_unbound();
+    test_Q5_1370_unbound_constant();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

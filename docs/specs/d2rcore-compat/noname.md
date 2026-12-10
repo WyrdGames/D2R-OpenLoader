@@ -961,8 +961,9 @@ killer).
    unbound, log `DispatchMonsterDeath: game.slot.monster_death_original is unbound` at ERROR and stop: a
    plugin must not see a death the game has not handled.
 3. If step 1 captured an event, call `core.fn.dispatch_monster_death(&event)`. With no plugin host bound,
-   only step 2 happens, silently. If a layout binding is missing, log the first missing name at ERROR and send
-   no event; step 2 still runs.
+   only step 2 happens, silently. If a layout binding or `game.const.unit_kind_monster` is unbound, log the
+   first missing name at ERROR and send no event; step 2 still runs. An unbound constant is never read as 0,
+   and the line is logged once per registration, not on every death.
 
 The event is 56 bytes (14 little-endian 32-bit words, numbered from 0). It is the plugin SDK's `MonsterDeathEvent`:
 
@@ -1173,7 +1174,8 @@ wait on it forever. 1367 replaces it. Offsets come from bindings:
 | `game.fn.request_queue_withdraw(queue, request) -> bool` | withdraw a request that is still waiting |
 | `game.fn.span_op_complete(interface, request, result)` | the operation's completion method |
 
-1. If `op` is null, return. If any binding above is unbound, log the first missing one at ERROR and return.
+1. If `op` is null, return. If any binding above is unbound (the constant included, which is never read as 0),
+   log the first missing one at ERROR, once per registration, and return without touching the operation.
 2. If the state byte equals `span_op_state_finished`, return. If the pending request is null, or the owner is
    null, return.
 3. Ask the owner's queue to withdraw the request. When it answers false (the queue is not active, or the
@@ -1574,7 +1576,7 @@ fields are unbound.
 - Withdraw answers true: one completion call with `op + completion_interface`, the pending request and result 0.
 - Any other state byte (0, 1, 2, 3, 8, 10, 255) takes the same path as an active operation; neighbouring bytes do not matter.
 - Owner null, or `op` null: no call, no log.
-- Unbound state field, withdraw function or completion function: one ERROR line naming the first missing binding, no calls, no fatal error.
+- Unbound state field, finished-state constant, withdraw function or completion function: one ERROR line naming the first missing binding, no calls, no fatal error. With the constant unbound, state bytes 0 and 2 both leave the operation alone, and the line is logged once however often 1367 is called.
 
 #### V15-Q5c: Completion filter (ordinal 1368)
 
@@ -1591,5 +1593,5 @@ fields are unbound.
 - The game's routine runs once, before the dispatch, with both arguments unchanged. The dispatched words are `56, 0, game id, difficulty, level, 0, 1, monster id, monster class, 0, killer type, killer id, killer class, 0`, with the monster's id and class as they were before the game's routine changed them.
 - No killer and no monster data: level and the three killer fields are −1; the other fields are unchanged.
 - A unit that is not a monster, a null game, a null event, or a null dying unit: the game's routine still runs with the same arguments; no event is sent.
-- Dispatch function unbound: only the game's routine runs, with no log line. Layout fields unbound: the game's routine runs, no event, one ERROR line naming the first missing field. The game's routine unbound: one ERROR line, nothing else runs. No fatal error in any case.
+- Dispatch function unbound: only the game's routine runs, with no log line. Layout fields or the monster-kind constant unbound: the game's routine runs, no event even for a unit whose kind reads 0, one ERROR line naming the first missing name however many deaths follow. The game's routine unbound: one ERROR line, nothing else runs. No fatal error in any case.
 - Host side (runtime unit test `monster_death_fault`): a listener that faults while no game is active quiesces its plugin and the game carries on, other plugins' listeners still run, and the fatal path is not taken. The same fault between game-create and game-destroy takes the fatal path and logs `A plugin faulted during gameplay; writing a local crash dump and ending the process.` The core unit test writes a local dump into a temporary directory and checks the file exists and is not empty.
