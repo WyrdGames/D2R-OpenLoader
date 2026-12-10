@@ -562,8 +562,12 @@ static void FinishSaveBatch(void* client) {
             commit(client);
         return;
     }
-    if (g().save_batch_abort) g().save_batch_abort(client);
-    else log_unbound(kName, "game.fn.save_batch_abort");
+    if (!g().save_batch_abort) {
+        log_line(kError, "Save batch could not be cancelled: game.fn.save_batch_abort is not bound. "
+                         "See the earlier save errors.");
+        return;
+    }
+    g().save_batch_abort(client);
     log_line(kError, "Save batch cancelled. Existing files were not replaced. See the earlier "
                      "character or shared stash save error for the failed step.");
 }

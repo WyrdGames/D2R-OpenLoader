@@ -3221,6 +3221,7 @@ const std::pair<const char*, ol_cr_binding_kind_t> kExpectedWrite[] = {
     {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
     {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
     {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
+    {"game.fn.save_batch_abort", OL_CR_BIND_FN},
 };
 
 /* V260: the write bindings, and packet items staying wide whatever the file format. */
@@ -3251,7 +3252,7 @@ void test_V260_write_bindings_and_packets() {
     set_extended(false);
 }
 
-/* Registered over `nb`: every writer refuses, nothing is called or stamped, and the batch aborts. */
+/* Registered over `nb`: every writer refuses, nothing is called or stamped, and the batch aborts if it can. */
 void expect_saving_refused(const char* missing) {
     CR_CHECK(settings().writeBlocker && std::strcmp(settings().writeBlocker, missing) == 0);
     CR_CHECK_EQ(log_count('E', saving_disabled(missing).c_str()), size_t{1});
@@ -3278,8 +3279,11 @@ void expect_saving_refused(const char* missing) {
     CR_CHECK_EQ(g_orig_calls, 0);
     tls().batchFailed = false;
     ex<FinishFn>(1221)(nullptr);
+    const bool canAbort = std::strcmp(missing, "game.fn.save_batch_abort") != 0;
     CR_CHECK_EQ(g_commit_calls, 0);
-    CR_CHECK_EQ(g_abort_calls, 1);
+    CR_CHECK_EQ(g_abort_calls, canAbort ? 1 : 0);
+    CR_CHECK_EQ(log_has('E', "Existing files were not replaced."), canAbort);
+    CR_CHECK_EQ(log_has('E', "Save batch could not be cancelled: game.fn.save_batch_abort is not bound."), !canAbort);
 }
 
 /* V261: each write binding left out on its own, in both formats: the save is refused, never rewritten. */
@@ -3715,6 +3719,20 @@ void test_V281_rejected_save_is_named() {
     g_cleanup_releases = nullptr;
 }
 
+/* V282: without the abort function saving is refused up front, and 1221 does not claim it cancelled. */
+void test_V282_abort_binding_required() {
+    g_ext = false;
+    g_log.clear();
+    ol::cr::Bindings nb;
+    setup_bindings(nb, "game.fn.save_batch_abort");
+    ol::cr::ExportTable et;
+    register_fake_widestats(et);
+    ol_cr_register_saves(et.get(), nb.get());
+    expect_saving_refused("game.fn.save_batch_abort");
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3868,6 +3886,7 @@ int main() {
         test_V279_overflow_fails_save();
         test_V280_oversized_save_count();
         test_V281_rejected_save_is_named();
+        test_V282_abort_binding_required();
 
         test_V199_unbound_bindings();
         reset_fakes();
