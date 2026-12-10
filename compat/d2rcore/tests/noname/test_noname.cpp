@@ -3138,6 +3138,61 @@ static void test_Q5_1370_unbound_constant() {
     CR_CHECK_EQ(g_fatal_error_calls, 0);
 }
 
+/* ── Q6: inventory-grid hooks (1047, 1051, 1052) with unbound constants ─ */
+
+struct InventoryGridOptions {
+    bool stash_const = true;
+    bool sentinel_const = true;
+    intptr_t stash_page = 12;
+};
+
+static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions& o) {
+    ol::cr::Bindings b;
+    b.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
+    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+    if (o.stash_const) b.set_const("game.const.inventory_page_stash", o.stash_page);
+    if (o.sentinel_const)
+        b.set_const("game.const.inventory_grid_sentinel", static_cast<intptr_t>(0x80000000u));
+    return b;
+}
+
+static void check_inventory_grid_hooks(const InventoryGridOptions& o, intptr_t page, uint32_t expected) {
+    reset_state();
+    ol::cr::Bindings bind = make_inventory_grid_bindings(o);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    for (int ordinal : {1047, 1051, 1052}) {
+        auto fn = exports.find_by_ordinal<uint32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(
+            static_cast<uint32_t>(ordinal));
+        CR_CHECK(fn != nullptr);
+        if (fn) CR_CHECK_EQ(fn(0, 0, 0, page), expected);
+    }
+}
+
+static void test_Q6_inventory_grid_bound() {
+    std::fprintf(stderr, "Q6-1047/1051/1052: bound constants answer the stash page, pass other pages through\n");
+    InventoryGridOptions o;
+    check_inventory_grid_hooks(o, 12, 0x80000000u);
+    check_inventory_grid_hooks(o, 5, 0x12345678u);
+}
+
+static void test_Q6_inventory_grid_unbound() {
+    std::fprintf(stderr, "Q6-1047/1051/1052: an unbound constant never answers for the stash page\n");
+    /* Stash bound, sentinel unbound: the sentinel is not 0, so the game's routine runs. */
+    InventoryGridOptions o;
+    o.sentinel_const = false;
+    check_inventory_grid_hooks(o, 12, 0x12345678u);
+    check_inventory_grid_hooks(o, 5, 0x12345678u);
+    /* Stash unbound: page 0 must not match as if the stash were page 0. */
+    o = InventoryGridOptions{};
+    o.stash_const = false;
+    check_inventory_grid_hooks(o, 0, 0x12345678u);
+    check_inventory_grid_hooks(o, 12, 0x12345678u);
+    /* Both unbound. */
+    o.sentinel_const = false;
+    check_inventory_grid_hooks(o, 0, 0x12345678u);
+}
+
 /* ── V15-19 / V15-Z01: CASC and archive forwards (165, 166, 179, 181, 133, 134, 160) ── */
 
 struct CascForwardCall {
@@ -3416,6 +3471,8 @@ int main() {
     test_Q5_1370_no_event();
     test_Q5_1370_unbound();
     test_Q5_1370_unbound_constant();
+    test_Q6_inventory_grid_bound();
+    test_Q6_inventory_grid_unbound();
 
     test_1135_forwards_all_arguments();
 

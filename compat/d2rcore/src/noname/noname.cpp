@@ -163,8 +163,8 @@ struct NonameBindings {
     intptr_t c_unit_state_1072;
     intptr_t c_item_quality_set;
     intptr_t c_item_quality_unique;
-    intptr_t c_inventory_page_stash;
-    intptr_t c_inventory_grid_sentinel;
+    ConstBinding c_inventory_page_stash;
+    ConstBinding c_inventory_grid_sentinel;
 
     /* core.fn */
     void (*core_parse_cheatsettings)(void);
@@ -1515,41 +1515,35 @@ static void NONAME_1370(void* game, void* death_event) {
 
 /* ── §13: Register-adapter stubs ─────────────────────────────────────── */
 
+/* The stash page answers with the sentinel only when both constants are bound; a constant that is
+ * not bound is not 0, so with either missing every page goes to the game's own routine. */
+static uint32_t inventory_grid_hook(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
+    if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
+        g_nb.core_check_inventory_page && g_nb.core_check_inventory_page(reg_value) &&
+        reg_value == g_nb.c_inventory_page_stash.value) {
+        return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
+    }
+    if (g_nb.slot_inventory_grid) return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+    return 0;
+}
+
 static uint32_t NONAME_1047(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
-        if (g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reg_value) &&
-            reg_value == g_nb.c_inventory_page_stash) {
-            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel);
-        }
-        if (g_nb.slot_inventory_grid)
-            return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+        return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
 }
 
 static uint32_t NONAME_1051(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
-        if (g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reg_value) &&
-            reg_value == g_nb.c_inventory_page_stash) {
-            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel);
-        }
-        if (g_nb.slot_inventory_grid)
-            return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+        return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
 }
 
 static uint32_t NONAME_1052(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
     try {
-        if (g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reg_value) &&
-            reg_value == g_nb.c_inventory_page_stash) {
-            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel);
-        }
-        if (g_nb.slot_inventory_grid)
-            return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
+        return inventory_grid_hook(p1, p2, p3, reg_value);
     } catch (...) {}
     return 0;
 }
@@ -2009,8 +2003,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
-    g_nb.c_inventory_page_stash = get_const(bindings, "game.const.inventory_page_stash");
-    g_nb.c_inventory_grid_sentinel = get_const(bindings, "game.const.inventory_grid_sentinel");
+    g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
+    g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
 
     /* core.fn */
     g_nb.core_parse_cheatsettings = get_slot<decltype(g_nb.core_parse_cheatsettings)>(bindings, "core.fn.parse_cheatsettings");
