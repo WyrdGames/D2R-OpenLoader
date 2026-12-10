@@ -29,7 +29,9 @@
 // cancelled and the running one waited out, the core hooks are withdrawn and the running ones waited out,
 // calls that reach the backend are refused (OL_ERR_UNAVAILABLE) and the running ones waited out, and the
 // host then drops everything it built, before the call returns. A call being waited out keeps the backend for
-// the calls it makes itself. A teardown started from inside a table call does not wait for that call.
+// the calls it makes itself. A teardown started from inside a table call or a backend function does not wait
+// for it; once that teardown has returned, the outer call makes no further call on the retired backend
+// (it answers OL_ERR_UNAVAILABLE where it needed one).
 // A layout patch still queued for the UI thread is dropped with its task, also when another backend takes
 // over: its handle is stale (removeLayoutPatch answers OL_ERR_STALE_HANDLE) and the plugin registers again.
 // The host drops it in discardSessionUi. For a table without that slot (a structSize short of it) the core
@@ -347,12 +349,16 @@ private:
         bool bound = false;
         ol_ui_ext_backend be {}; // zero past the host's structSize
         void* userData = nullptr;
+        uint64_t binding = 0; // binding_ when taken; see Live
         UiExtObjects* objects = nullptr;
         UiExtConfig* config = nullptr;
         UiExtEvents* events = nullptr;
     };
 
     [[nodiscard]] Snapshot Take() noexcept;
+    // False once that binding's teardown has returned. A backend call can run one on this thread, so ask
+    // before calling the same table again.
+    [[nodiscard]] bool Live(uint64_t binding) const noexcept;
     [[nodiscard]] bool OnUiThread() const noexcept;
     [[nodiscard]] bool OnUiThreadOrAttach() const noexcept;
     [[nodiscard]] uint64_t NextHandle();

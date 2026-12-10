@@ -491,9 +491,11 @@ void UiExtService::DiscardHostUi() noexcept {
     std::vector<uint64_t> pageIds;
     std::vector<std::string> layouts;
     bool reporting = false;
+    uint64_t binding = 0;
     try {
         std::lock_guard lock(mutex_);
         if (!bound_) return;
+        binding = binding_;
         be = backend_;
         userData = userData_;
         // What a cancelled task would have removed, then everything still shown.
@@ -514,17 +516,23 @@ void UiExtService::DiscardHostUi() noexcept {
     } catch (...) {
     }
     const bool anything = !pageIds.empty() || !layouts.empty() || reporting;
-    const auto remove = [be, userData, pageIds = std::move(pageIds), layouts = std::move(layouts), reporting] {
+    // Any of these calls can run a teardown of its own, which finishes the job; this one then stops.
+    const auto remove = [this, binding, be, userData, pageIds = std::move(pageIds), layouts = std::move(layouts),
+                         reporting] {
         if (be.removeSettingsPage != nullptr) {
-            for (const uint64_t id : pageIds) (void)be.removeSettingsPage(id, userData);
+            for (const uint64_t id : pageIds) {
+                if (!Live(binding)) return;
+                (void)be.removeSettingsPage(id, userData);
+            }
         }
         if (be.setLayoutOps != nullptr) {
             for (const auto& layout : layouts) {
+                if (!Live(binding)) return;
                 uint32_t failed = 0;
                 (void)be.setLayoutOps(layout.c_str(), nullptr, 0, &failed, userData);
             }
         }
-        if (reporting && be.setWidgetEventMask != nullptr) (void)be.setWidgetEventMask(0, 0, userData);
+        if (reporting && be.setWidgetEventMask != nullptr && Live(binding)) (void)be.setWidgetEventMask(0, 0, userData);
     };
     // These slots are UI-thread calls. From elsewhere the host does it all in discardSessionUi; a table
     // without that slot gets them on the UI thread while this one waits.
@@ -533,7 +541,7 @@ void UiExtService::DiscardHostUi() noexcept {
     } else if (be.discardSessionUi == nullptr && anything) {
         RunOnUiAndWait(remove);
     }
-    if (be.discardSessionUi != nullptr) (void)be.discardSessionUi(userData);
+    if (be.discardSessionUi != nullptr && Live(binding)) (void)be.discardSessionUi(userData);
 }
 
 void UiExtService::RunOnUiAndWait(const std::function<void()>& work) noexcept {
@@ -644,11 +652,17 @@ UiExtService::Snapshot UiExtService::Take() noexcept {
             s.inFlight = std::make_unique<api::PluginCallGate::Call>(direct_, binding_);
             s.be = backend_;
             s.userData = userData_;
+            s.binding = binding_;
             s.bound = true;
         }
     } catch (...) {
     }
     return s;
+}
+
+bool UiExtService::Live(uint64_t binding) const noexcept {
+    std::lock_guard lock(mutex_);
+    return bound_ && binding_ == binding;
 }
 
 bool UiExtService::OnUiThread() const noexcept {
@@ -746,7 +760,8 @@ ol_result UiExtService::AttachChildLayout(ol_plugin self, const ol_uix_child_lay
         copy.layoutPath = desc->layoutPath != nullptr ? layoutPath.c_str() : nullptr;
         copy.anchor = desc->anchor != nullptr ? anchor.c_str() : nullptr;
         ol_ui_panel_id hostId = 0;
-        const int32_t rc = s.be.attachChildLayout(&copy, &hostId, s.userData);
+        int32_t rc = s.be.attachChildLayout(&copy, &hostId, s.userData);
+        if (rc == OL_OK && !Live(s.binding)) rc = OL_ERR_UNAVAILABLE;
         if (rc != OL_OK || hostId == 0) {
             release();
             return rc != OL_OK ? rc : OL_ERR_INTERNAL;
@@ -772,6 +787,7 @@ ol_result UiExtService::GetStockPanel(ol_plugin /*self*/, uint32_t stockPanel, o
         ol_ui_panel_id hostId = 0;
         const int32_t rc = s.be.getStockPanel(stockPanel, &hostId, s.userData);
         if (rc != OL_OK) return rc;
+        if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
         if (hostId == 0) return OL_ERR_NOT_FOUND;
         const std::string name = "stock:" + std::to_string(stockPanel);
         const uint64_t handle = s.objects->adoptPanel(0, hostId, name.c_str());
@@ -815,6 +831,7 @@ ol_result UiExtService::ApplyLayout(const Snapshot& s, const std::string& layout
         }
     }
     failed = 0;
+    if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
     uint32_t hostFailed = 0;
     const int32_t rc = s.be.setLayoutOps(layout.c_str(), ops.empty() ? nullptr : ops.data(),
                                          static_cast<uint32_t>(ops.size()), &hostFailed, s.userData);
@@ -945,7 +962,8 @@ ol_result UiExtService::CommitPatch(uint64_t patchId) noexcept {
         }
 
         uint32_t failed = 0;
-        const ol_result rc = ApplyLayout(s, rec.layout, &rec, 0, failed);
+        ol_result rc = ApplyLayout(s, rec.layout, &rec, 0, failed);
+        if (rc == OL_OK && !Live(s.binding)) rc = OL_ERR_UNAVAILABLE;
         if (rc != OL_OK) {
             // The host kept the previous build; make sure of it.
             restore();
@@ -1101,6 +1119,7 @@ ol_result UiExtService::HitTestAll(ol_plugin /*self*/, int32_t x, int32_t y, ol_
         if (rc != OL_OK && rc != OL_ERR_BUFFER_TOO_SMALL) return rc;
         bool done = false;
         for (int attempt = 0; attempt < 4 && !done; ++attempt) {
+            if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
             ids.assign(want, 0);
             uint32_t got = 0;
             rc = s.be.hitTestAll(x, y, ids.empty() ? nullptr : ids.data(), want, &got, s.userData);
@@ -1145,6 +1164,7 @@ ol_result UiExtService::GetWidgetPath(ol_plugin /*self*/, ol_widget widget, char
         std::string text;
         bool done = false;
         for (int attempt = 0; attempt < 4 && !done; ++attempt) {
+            if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
             text.assign(len + 1, '\0');
             size_t got = 0;
             rc = s.be.getWidgetPath(id, text.data(), text.size(), &got, s.userData);
@@ -1392,6 +1412,7 @@ ol_result UiExtService::GetDrawApi(ol_plugin /*self*/, const ol_uix_draw_api** o
     const ol_uix_draw_api* api = nullptr;
     const int32_t rc = s.be.getDrawApi(&api, s.userData);
     if (rc != OL_OK) return rc;
+    if (!Live(s.binding)) return OL_ERR_UNAVAILABLE; // the table went with its backend
     if (api == nullptr || api->structSize < kMinStructSize) return OL_ERR_UNSUPPORTED;
     *outApi = api;
     return OL_OK;
@@ -1750,6 +1771,7 @@ ol_result UiExtService::OpenSettingsPage(ol_plugin self, ol_settings_page page) 
     if (s.be.openSettingsPage == nullptr) return OL_ERR_UNSUPPORTED;
     // A page registered off this thread may not have reached the host yet.
     if (const ol_result rc = ShowPage(page.value); rc != OL_OK) return rc;
+    if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
     return s.be.openSettingsPage(page.value, s.userData);
 }
 
@@ -1943,12 +1965,14 @@ void UiExtService::CleanUpHost(const std::vector<uint64_t>& pageIds, const std::
         };
         if (s.bound) {
             for (const uint64_t id : pageIds) {
+                if (!Live(s.binding)) break;
                 if (claim(pendingPageRemovals_, id) && s.be.removeSettingsPage != nullptr) {
                     s.be.removeSettingsPage(id, s.userData);
                 }
             }
             if (s.be.setLayoutOps != nullptr) {
                 for (const auto& layout : layouts) {
+                    if (!Live(s.binding)) break;
                     if (!claim(pendingLayouts_, layout)) continue;
                     uint32_t failed = 0;
                     uint32_t count = 0;

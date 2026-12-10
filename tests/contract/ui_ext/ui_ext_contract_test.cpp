@@ -2400,6 +2400,119 @@ void test_rebind_sends_mask_on_ui_thread() {
     CHECK(g_maskThreads == std::vector<std::thread::id> {ui});
 }
 
+// A host that unbinds from inside one of its own backend functions and counts every call it gets afterwards,
+// when it may have freed its userData.
+struct RetiringHost {
+    UiExtService* service = nullptr;
+    std::string trigger; // the slot that unbinds, once
+    bool retired = false;
+    int late = 0;
+
+    void Called(const char* slot) {
+        if (retired) ++late;
+        if (trigger != slot) return;
+        trigger.clear();
+        service->Unbind();
+        retired = true;
+    }
+    static RetiringHost& Of(void* ud) { return *static_cast<RetiringHost*>(ud); }
+};
+
+ol_ui_ext_backend retiringBackend() {
+    ol_ui_ext_backend b = fullBackend();
+    b.addSettingsPage = [](uint64_t, const ol_uix_settings_page_desc*, void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("add");
+        return OL_OK;
+    };
+    b.openSettingsPage = [](uint64_t, void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("open");
+        return OL_OK;
+    };
+    b.removeSettingsPage = [](uint64_t, void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("remove");
+        return OL_OK;
+    };
+    b.setLayoutOps = [](const char*, const ol_uix_patch_op*, uint32_t, uint32_t* failed, void* ud) OL_NOEXCEPT
+        -> int32_t {
+        *failed = 0;
+        RetiringHost::Of(ud).Called("layout");
+        return OL_OK;
+    };
+    b.hitTestAll = [](int32_t, int32_t, uint64_t*, uint32_t, uint32_t* count, void* ud) OL_NOEXCEPT -> int32_t {
+        *count = 1;
+        RetiringHost::Of(ud).Called("hit");
+        return OL_OK;
+    };
+    b.getWidgetPath = [](uint64_t, char*, size_t, size_t* length, void* ud) OL_NOEXCEPT -> int32_t {
+        *length = 3;
+        RetiringHost::Of(ud).Called("path");
+        return OL_OK;
+    };
+    b.discardSessionUi = [](void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("discard");
+        return OL_OK;
+    };
+    return b;
+}
+
+void test_rebind_reentrant_unbind_stops_calls() {
+    g_host = FakeHost {};
+    const ol_ui_ext_backend backend = retiringBackend();
+    Objects objects;
+    std::vector<std::function<void()>> tasks;
+    UiExtService service;
+    service.SetObjects(&objects);
+    RetiringHost host;
+    host.service = &service;
+    const auto bind = [&] {
+        host.retired = false;
+        CHECK(service.Bind(&backend, &host) == OL_OK);
+    };
+    bind();
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+
+    // addSettingsPage, reached through openSettingsPage, unbinds: the page is not opened on that backend.
+    ol_settings_page page {};
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    std::thread([&] { CHECK(service.RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK); }).join();
+    host.trigger = "add";
+    CHECK(service.OpenSettingsPage(kPluginA, page) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0);
+
+    // The first of a required patch's two builds unbinds.
+    bind();
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_layout_patch patch {};
+    host.trigger = "layout";
+    CHECK(service.RegisterLayoutPatch(kPluginA, &d, &patch) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0 && service.PatchCount() == 0);
+
+    // The size query of a two-call getter unbinds.
+    bind();
+    ol_widget out[2] {};
+    uint32_t n = 0;
+    host.trigger = "hit";
+    CHECK(service.HitTestAll(kPluginA, 1, 1, out, 2, &n) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0);
+    bind();
+    char path[16];
+    size_t length = 0;
+    host.trigger = "path";
+    CHECK(service.GetWidgetPath(kPluginA, ol_widget {40}, path, sizeof(path), &length) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0);
+
+    // A teardown's own removal unbinds: the outer one calls the backend no further.
+    bind();
+    ol_settings_page second {};
+    CHECK(service.OpenSettingsPage(kPluginA, page) == OL_OK);
+    CHECK(service.RegisterSettingsPage(kPluginA, &sd, &second) == OL_OK);
+    host.trigger = "remove";
+    service.Unbind();
+    CHECK(host.retired && host.late == 0 && !service.Bound());
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2447,6 +2560,7 @@ const Case kCases[] = {
     {"rebind_drops_queued_patch", test_rebind_drops_queued_patch},
     {"rebind_refused_keeps_backend", test_rebind_refused_keeps_backend},
     {"rebind_sends_mask_on_ui_thread", test_rebind_sends_mask_on_ui_thread},
+    {"rebind_reentrant_unbind_stops_calls", test_rebind_reentrant_unbind_stops_calls},
     {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
