@@ -100,12 +100,13 @@ void ThreadServiceProvider::Run(void* context, internal::TaskDisposition disposi
 		return;
 	}
 	const D2RL::PluginContext* plugin = posted->owner.context;
-	if (!Guarded([&] { posted->callback(plugin, posted->userData); })) {
+	api::FaultCapture fault;
+	if (!Guarded([&] { posted->callback(plugin, posted->userData); }, &fault)) {
 		Log(core::LogLevel::Error, Format("Plugin '%s' %s task raised a structured exception.", PluginIdOf(plugin),
 		                                  posted->game ? "game-thread" : "UI-thread"));
 		use.Release();
 		ReportRuntimeFault(plugin, posted->game ? "A game-thread task raised a structured exception."
-		                                        : "A UI-thread task raised a structured exception.");
+		                                        : "A UI-thread task raised a structured exception.", &fault);
 	}
 }
 

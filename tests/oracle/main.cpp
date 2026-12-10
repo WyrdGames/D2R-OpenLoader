@@ -6,6 +6,7 @@
 #include "replay.hpp"
 #include "runner.hpp"
 #include "trace.hpp"
+#include "value_bindings.hpp"
 
 #include "openloader/compat/d2rcore_compose.h"
 
@@ -34,12 +35,15 @@ int usage() {
     std::fprintf(stderr,
                  "usage: ol_oracle_replay (--trace PATH | --from-env VAR) [--out DIR] [--batch N] [--timeout SECONDS]\n"
                  "                        [--sigtable FILE | --no-sigtable]\n"
+                 "                        [--bindings FILE]\n"
                  "  PATH is a run directory holding trace.jsonl (and marks.jsonl), or a trace.jsonl file.\n"
                  "  --from-env VAR reads PATH from the environment and exits 77 (skip) when it is unset or missing.\n"
                  "  A run directory without trace.jsonl also exits 77 (skip).\n"
                  "  --out defaults to <run dir>/replay; it receives results.jsonl and replay.stderr.log.\n"
                  "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
-                 "  when present, else the built-in table; --no-sigtable forces the built-in table.\n");
+                 "  when present, else the built-in table; --no-sigtable forces the built-in table.\n"
+                 "  --bindings FILE (else $ORACLE_BINDINGS) binds the game.const.* and game.field.* values of a private\n"
+                 "  bindings table that the fake game does not bind itself; no function, variable or address is read.\n");
     return kExitUsage;
 }
 
@@ -81,7 +85,7 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string trace_arg, out_dir, env_name, sigtable;
+    std::string trace_arg, out_dir, env_name, sigtable, bindings_file;
     bool no_sigtable = false;
     size_t batch = 4096;
     unsigned timeout_s = 10;
@@ -94,6 +98,7 @@ int main(int argc, char **argv) {
         else if (a == "--out" && (v = value())) out_dir = v;
         else if (a == "--sigtable" && (v = value())) sigtable = v;
         else if (a == "--no-sigtable") no_sigtable = true;
+        else if (a == "--bindings" && (v = value())) bindings_file = v;
         else if (a == "--batch" && (v = value())) batch = std::strtoul(v, nullptr, 10);
         else if (a == "--timeout" && (v = value())) timeout_s = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
         else return usage();
@@ -145,6 +150,15 @@ int main(int argc, char **argv) {
         return kExitInternal;
     }
     oracle::fake_game_install(bindings);
+    oracle::ValueBindingStats value_stats;
+    if (bindings_file.empty()) {
+        const char *env_bindings = std::getenv("ORACLE_BINDINGS");
+        if (env_bindings && *env_bindings) bindings_file = env_bindings;
+    }
+    if (!bindings_file.empty() && !oracle::load_value_bindings(bindings_file, bindings, &value_stats, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: bindings: %s\n", error.c_str());
+        return kExitUsage;
+    }
     std::map<uint32_t, std::string> registration_misses;
     size_t group_count = 0;
     const ol_cr_group_desc_t *groups = ol_cr_groups(&group_count);
@@ -165,6 +179,17 @@ int main(int argc, char **argv) {
 
     const size_t registration_missed = registration_misses.size();
     oracle::Engine engine(exports, std::move(forwarders), protos);
+    {
+        // The few game constants the packet rules read, when the fake game or the bindings table binds them.
+        std::map<std::string, intptr_t> packet_constants;
+        for (const char *name : oracle::packet_rule_constants()) {
+            ol_cr_binding_kind_t kind;
+            ol_cr_binding_value_t value{};
+            if (ol_cr_bindings_get(bindings, name, &kind, &value) && kind == OL_CR_BIND_CONST)
+                packet_constants[name] = value.constant;
+        }
+        engine.set_constants(std::move(packet_constants));
+    }
     engine.set_registration_misses(std::move(registration_misses));
     oracle::RunOptions opt;
     opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();
@@ -200,6 +225,9 @@ int main(int argc, char **argv) {
     }
     std::printf("oracle replay: %zu calls from %s\n", trace.calls.size(), paths.trace.c_str());
     std::printf("  prototypes: %zu from %s\n", protos.size(), protos.source().c_str());
+    if (!bindings_file.empty())
+        std::printf("  private values: %zu constants and %zu fields bound (%zu names keep the fake game's value)\n",
+                    value_stats.consts, value_stats.fields, value_stats.kept_fake);
     std::vector<std::string_view> seen(sum.order.begin(), sum.order.end());
     std::vector<std::string_view> phases = seen;
     std::stable_sort(phases.begin(), phases.end(),

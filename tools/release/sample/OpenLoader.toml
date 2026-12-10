@@ -18,8 +18,10 @@ no_dialogs = false
 probes = false
 
 [plugins]
-# What happens when a plugin faults: "disable" unloads it, "report" logs and
-# keeps it running. Per-plugin overrides go in [plugins.fault_policy].
+# A plugin that faults outside gameplay is stopped and marked failed. During
+# gameplay the game ends and a local crash dump is written. "disable" and
+# "report" only change the label in the log. Per-plugin overrides go in
+# [plugins.fault_policy].
 default_fault_policy = "disable"
 
 [server_policy]

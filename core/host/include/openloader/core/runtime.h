@@ -44,6 +44,9 @@ struct PluginRuntime {
 	uint64_t             loadSequence = 0;
 	// Set when a hook removal timed out: its detour code must stay mapped.
 	mutable std::atomic<bool> keepModuleLoaded {false};
+	// Set at the start of fault teardown, so a load that was running meanwhile cannot complete.
+	mutable std::atomic<bool>          faulted {false};
+	mutable std::atomic<unsigned long> faultCode {0};
 
 	// Console commands: queued while loading, published once the loaded
 	// record commits.

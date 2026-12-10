@@ -10,6 +10,7 @@
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <atomic>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -73,6 +74,8 @@ struct WorldBindings {
     intptr_t f_level_record_act;
     intptr_t f_game_monster_regions;
     intptr_t f_game_superunique_spawned;
+    bool     f_game_superunique_spawned_bound;
+    std::atomic<bool> warned_superunique_spawned_unbound;
     intptr_t f_game_game_version;
     intptr_t f_data_tables_superunique_count;
     intptr_t f_level_seed;
@@ -309,10 +312,13 @@ void WORLD_InitializeGameMonsterRegions(void* game) {
     int32_t game_version = fld<int32_t>(game, g_wb.f_game_game_version);
     void* tables = g_wb.get_data_tables(game_version);
     int32_t n = fld<int32_t>(tables, g_wb.f_data_tables_superunique_count);
-    if (n > 0) {
-        uint8_t* bitset = fld<uint8_t*>(game, g_wb.f_game_superunique_spawned);
-        int32_t bytes = (n + 7) / 8;
-        std::memset(bitset, 0, static_cast<size_t>(bytes));
+    if (n > 0 && g_wb.f_game_superunique_spawned_bound) {
+        uint8_t* bitset = static_cast<uint8_t*>(game) + g_wb.f_game_superunique_spawned;
+        std::memset(bitset, 0, static_cast<size_t>((n + 7) / 8));
+    } else if (n > 0 && !g_wb.warned_superunique_spawned_unbound.exchange(true)) {
+        if (g_wb.core_log_error)
+            g_wb.core_log_error("InitializeGameMonsterRegions: game.field.game.superunique_spawned is unbound; "
+                                "the superunique spawn flags were not cleared.");
     }
 
     g_wb.core_reload_on_game_created(game);
@@ -772,6 +778,9 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.f_level_record_act = get_field("game.field.level_record.act");
     g_wb.f_game_monster_regions = get_field("game.field.game.monster_regions");
     g_wb.f_game_superunique_spawned = get_field("game.field.game.superunique_spawned");
+    g_wb.f_game_superunique_spawned_bound =
+        ol_cr_bindings_is_bound(bindings, "game.field.game.superunique_spawned", OL_CR_BIND_FIELD);
+    g_wb.warned_superunique_spawned_unbound.store(false);
     g_wb.f_game_game_version = get_field("game.field.game.game_version");
     g_wb.f_data_tables_superunique_count = get_field("game.field.data_tables.superunique_count");
     g_wb.f_level_seed = get_field("game.field.level.seed");
