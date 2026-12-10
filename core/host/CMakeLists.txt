@@ -24,7 +24,7 @@ add_library(ol_core STATIC
 )
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers PRIVATE tomlplusplus_headers bcrypt)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE tomlplusplus_headers bcrypt)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)
@@ -39,10 +39,43 @@ target_compile_options(ol_core_unit_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_unit COMMAND ol_core_unit_tests)
 set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 60)
 
+# Open API v1 fixture plugins: open_fixture.cpp built once per scenario.
+set(OL_OPEN_FIXTURES "")
+function(ol_add_open_fixture name)
+    set(target "d2rl_fixture_${name}")
+    add_library(${target} SHARED tests/open_fixture.cpp)
+    target_link_libraries(${target} PRIVATE ol_sdk_headers)
+    target_compile_definitions(${target} PRIVATE ${ARGN})
+    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME "${name}")
+    set(OL_OPEN_FIXTURES ${OL_OPEN_FIXTURES} ${name} PARENT_SCOPE)
+endfunction()
+ol_add_open_fixture(open_good OPEN_ID="open.good")
+ol_add_open_fixture(open_needs_good OPEN_ID="open.needs" OPEN_REQUIRES="open.good")
+ol_add_open_fixture(open_needs_missing OPEN_ID="open.orphan" OPEN_REQUIRES="open.absent")
+ol_add_open_fixture(open_null_query OPEN_ID="open.null" OPEN_QUERY=1)
+ol_add_open_fixture(open_short_manifest OPEN_ID="open.short" OPEN_QUERY=2)
+ol_add_open_fixture(open_query_fault OPEN_ID="open.qfault" OPEN_QUERY=3)
+ol_add_open_fixture(open_newer_minor OPEN_ID="open.newer" "OPEN_API_VERSION=(OL_API_VERSION + 1)")
+ol_add_open_fixture(open_other_major OPEN_ID="open.major" "OPEN_API_VERSION=OL_MAKE_VERSION(2, 0)")
+ol_add_open_fixture(open_bad_id OPEN_ID="bad+id")
+ol_add_open_fixture(open_reserved_id OPEN_ID="d2rloader.open")
+ol_add_open_fixture(open_no_load OPEN_ID="open.noload" OPEN_NO_LOAD_EXPORT)
+ol_add_open_fixture(open_refuse OPEN_ID="open.refuse" OPEN_LOAD=1)
+ol_add_open_fixture(open_load_fault OPEN_ID="open.lfault" OPEN_LOAD=2)
+ol_add_open_fixture(open_needs_caps OPEN_ID="open.caps" "OPEN_REQUIRED_CAPS=OL_CAP_HOOKS")
+
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
-foreach(name IN LISTS D2RL_FIXTURES)
+foreach(name IN LISTS D2RL_FIXTURES OL_OPEN_FIXTURES)
     string(APPEND fixture_lines "#define FIXTURE_DLL_${name} L\"$<TARGET_FILE:d2rl_fixture_${name}>\"\n")
+endforeach()
+# The shipped Open API plugins, loaded as they are built.
+foreach(plugin IN ITEMS openloader-lua openloader-menu)
+    if(TARGET ${plugin})
+        string(MAKE_C_IDENTIFIER "${plugin}" macro)
+        string(APPEND fixture_lines "#define REAL_PLUGIN_${macro} L\"$<TARGET_FILE:${plugin}>\"\n")
+    endif()
 endforeach()
 string(APPEND fixture_lines "#define FIXTURE_WORK_DIR L\"${CMAKE_CURRENT_BINARY_DIR}/plugin-test-work\"\n")
 file(GENERATE OUTPUT "${fixture_header}" CONTENT "${fixture_lines}")
@@ -52,8 +85,13 @@ target_link_libraries(ol_core_plugin_tests PRIVATE ol_core)
 target_compile_options(ol_core_plugin_tests PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(ol_core_plugin_tests PRIVATE
     "FIXTURE_PATHS_HEADER=\"${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h\"")
-foreach(name IN LISTS D2RL_FIXTURES)
+foreach(name IN LISTS D2RL_FIXTURES OL_OPEN_FIXTURES)
     add_dependencies(ol_core_plugin_tests d2rl_fixture_${name})
+endforeach()
+foreach(plugin IN ITEMS openloader-lua openloader-menu)
+    if(TARGET ${plugin})
+        add_dependencies(ol_core_plugin_tests ${plugin})
+    endif()
 endforeach()
 
 set(OPENLOADER_PLUGIN_SCENARIOS
@@ -77,6 +115,11 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     service_queries
     config_and_console
     console_fault
+    open_api_load
+    open_api_bad_query
+    open_api_load_failures
+    open_api_directory
+    open_api_real_plugins
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)
     add_test(NAME ol_core_plugin_${scenario} COMMAND ol_core_plugin_tests ${scenario})

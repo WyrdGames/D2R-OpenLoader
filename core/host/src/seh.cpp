@@ -65,4 +65,35 @@ CallStatus GuardedConsoleCommand(D2RL::ConsoleCommandCallback callback, D2R::Gam
 	return CallStatus::Ok;
 }
 
+CallStatus GuardedOpenQuery(ol_plugin_query_fn query, const ol_plugin_manifest** manifest) noexcept {
+	*manifest = nullptr;
+	__try {
+		*manifest = query();
+	} __except (Capture(GetExceptionCode())) {
+		*manifest = nullptr;
+		return CallStatus::Faulted;
+	}
+	return CallStatus::Ok;
+}
+
+CallStatus GuardedOpenLoad(ol_plugin_load_fn load, const ol_load_params* params, ol_result* result) noexcept {
+	*result = OL_ERR_INTERNAL;
+	__try {
+		*result = load(params);
+	} __except (Capture(GetExceptionCode())) {
+		*result = OL_ERR_FAULTED;
+		return CallStatus::Faulted;
+	}
+	return CallStatus::Ok;
+}
+
+CallStatus GuardedOpenUnload(ol_plugin_unload_fn unload, ol_plugin self) noexcept {
+	__try {
+		unload(self);
+	} __except (Capture(GetExceptionCode())) {
+		return CallStatus::Faulted;
+	}
+	return CallStatus::Ok;
+}
+
 }

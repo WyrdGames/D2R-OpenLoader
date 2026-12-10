@@ -1,6 +1,7 @@
 #pragma once
 
 #include <openloader/core/console.h>
+#include <openloader/core/manifest.h>
 #include <openloader/core/owners.h>
 
 #include <D2RLPlugin/context.h>
@@ -36,6 +37,10 @@ struct PluginRuntime {
 	OwnerKey             owner;
 	void*                module = nullptr; // set once the loaded record commits
 	D2RL::UnloadPluginFn unload = nullptr;
+	PluginKind           kind   = PluginKind::Abi;
+	// Open API plugins only: the handle the core passed as `self` and the unload export.
+	ol_plugin            openHandle {};
+	ol_plugin_unload_fn  openUnload = nullptr;
 	uint64_t             loadSequence = 0;
 	// Set when a hook removal timed out: its detour code must stay mapped.
 	mutable std::atomic<bool> keepModuleLoaded {false};

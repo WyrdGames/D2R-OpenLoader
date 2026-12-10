@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_order.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -62,6 +64,29 @@ LoadEvent MakeEvent(LoadEventKind kind, const std::wstring& path, std::optional<
 	return event;
 }
 
+LogLevel OpenLogLevel(int32_t level) noexcept {
+	return level >= OL_LOG_ERROR ? LogLevel::Error : level == OL_LOG_WARN ? LogLevel::Warn : LogLevel::Info;
+}
+
+// Text copy-out under the Open API convention.
+ol_result CopyOut(const std::string& text, char* buffer, size_t capacity, size_t* outLength) noexcept {
+	if (outLength == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	*outLength = text.size();
+	if (buffer == nullptr || capacity <= text.size()) {
+		return OL_ERR_BUFFER_TOO_SMALL;
+	}
+	std::memcpy(buffer, text.data(), text.size());
+	buffer[text.size()] = '\0';
+	return OL_OK;
+}
+
+// An Open API plugin's own writable directory: <plugin directory>/<id>.
+std::filesystem::path OpenDataDirectory(const PluginRuntime& runtime) {
+	return std::filesystem::path(runtime.pluginDirectory) / Widen(runtime.id);
+}
+
 std::pair<std::string_view, std::string_view> SplitCommand(std::string_view input) {
 	size_t nameEnd = 0;
 	while (nameEnd < input.size() && input[nameEnd] != ' ' && input[nameEnd] != '\t') {
@@ -108,12 +133,35 @@ Core::Core(CoreOptions options)
 	}
 	gameImageBase_.store(options_.gameImageBase);
 	try {
+		openApi_ = std::make_unique<api::OlSession>();
+		if (api::OlSession::Active() != openApi_.get()) {
+			throw std::logic_error("another Open API session is already active");
+		}
+		openApi_->onLog = [this](ol_plugin self, int32_t level, const char* text) {
+			if (const auto runtime = ResolveOpenRuntime(self)) {
+				PluginLog(*runtime, OpenLogLevel(level), text);
+			}
+		};
+		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
+			return OpenPath(self, kind, buffer, capacity, outLength);
+		};
+		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) -> ol_result {
+			if (id != OL_SERVICE_CORE) {
+				return OL_ERR_UNSUPPORTED;
+			}
+			if (OL_VERSION_MAJOR_OF(minVersion) != OL_API_VERSION_MAJOR || minVersion > OL_API_VERSION) {
+				return OL_ERR_UNSUPPORTED_VERSION;
+			}
+			*table = &openApi_->Table();
+			return OL_OK;
+		};
 		runtime::register_runtime_services(*this);
 		if (options_.optionalServices) {
 			frontend::register_frontend_services(*this);
 			gamedata::register_gamedata_services(*this);
 		}
 	} catch (...) {
+		openApi_.reset();
 		g_activeCore.store(nullptr);
 		throw;
 	}
@@ -174,8 +222,14 @@ LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 			}
 		}
 	}
-	log_->Write(LogLevel::Info, "Plugin loading finished.");
+	FinishLoadRound(report);
 	return report;
+}
+
+void Core::FinishLoadRound(const LoadReport& report) {
+	log_->Write(LogLevel::Info, "Plugin loading finished.");
+	const size_t notLoaded = report.Count(LoadEventKind::Failed) + report.Count(LoadEventKind::Rejected) + report.Count(LoadEventKind::Skipped);
+	openApi_->Events().FireAllLoaded(static_cast<uint32_t>(report.Count(LoadEventKind::Loaded)), static_cast<uint32_t>(notLoaded));
 }
 
 void Core::LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report) {
@@ -281,11 +335,23 @@ Core::ActivationEnv Core::MakeEnv(const LoaderSettings& settings, D2RL::LoadScop
 }
 
 bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& env, LoadReport& report) {
+	const bool open = candidate.kind == PluginKind::OpenApi;
 	const auto fail = [&](std::string title, std::string detail) {
 		Report(report, MakeEvent(LoadEventKind::Failed, candidate.path, candidate.scope, candidate.id, std::move(title), std::move(detail)));
 		candidate.module.Reset();
 		return false;
 	};
+
+	if (open) {
+		const uint64_t missing = candidate.open.manifest->requiredCaps & ~openApi_->Capabilities();
+		if (missing != 0) {
+			Report(report, MakeEvent(LoadEventKind::Skipped, candidate.path, candidate.scope, candidate.id,
+			                         "Plugin needs features this session does not have",
+			                         Format("Missing capability bits 0x%llx", static_cast<unsigned long long>(missing))));
+			candidate.module.Reset();
+			return false;
+		}
+	}
 
 	std::shared_ptr<PluginRuntime> runtime;
 	try {
@@ -304,13 +370,20 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		runtime->logPath            = (layout.logDirectory / (Widen(candidate.id) + L".log")).wstring();
 		runtime->scope              = candidate.scope;
 		runtime->flags              = candidate.flags;
-		runtime->abi                = candidate.info->abiVersion;
+		runtime->kind               = candidate.kind;
+		runtime->abi                = open ? 0 : candidate.info->abiVersion;
 		runtime->unload             = candidate.unload;
+		runtime->openUnload         = candidate.open.unload;
 		{
 			std::lock_guard lock(mutex_);
 			runtime->loadSequence = nextSequence_++;
+			if (open) {
+				runtime->openHandle.value = nextOpenHandle_++;
+			}
 		}
-		runtime->BindContext(&Api(), env.exeBase, env.runtimeFlags, env.launchPlatform, env.modDataVersionBuild);
+		if (!open) {
+			runtime->BindContext(&Api(), env.exeBase, env.runtimeFlags, env.launchPlatform, env.modDataVersionBuild);
+		}
 	} catch (...) {
 		return fail("Could not prepare the plugin runtime", "OpenLoader could not finish loading the plugin");
 	}
@@ -327,7 +400,7 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 
 	EmbeddedConfig embedded;
 	std::string    configError;
-	if (!ReadEmbeddedConfig(candidate.module.Get(), embedded, configError)) {
+	if (!open && !ReadEmbeddedConfig(candidate.module.Get(), embedded, configError)) {
 		return fail("Plugin configuration could not be read", configError);
 	}
 	if (embedded.present) {
@@ -373,21 +446,12 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		return fail("Plugin could not be bound", Format("No compatibility layer accepted a plugin of ABI %u", runtime->abi));
 	}
 
-	bool       loaded = false;
-	const auto status = detail::GuardedLoad(candidate.load, &runtime->context, &loaded);
-	if (status == detail::CallStatus::Faulted) {
-		const unsigned long code = detail::LastFaultCode();
+	std::string loadTitle;
+	std::string loadDetail;
+	if (!InvokeLoad(candidate, *runtime, loadTitle, loadDetail)) {
 		rollback();
 		ForgetRuntime(&runtime->context);
-		return fail("Plugin crashed while loading", Format("D2RLoaderLoadPlugin raised exception 0x%08lx", code));
-	}
-	if (!loaded) {
-		Report(report, MakeEvent(LoadEventKind::Failed, candidate.path, candidate.scope, candidate.id, "Plugin could not be loaded",
-		                         "The plugin reported that it could not load"));
-		rollback();
-		ForgetRuntime(&runtime->context);
-		candidate.module.Reset();
-		return false;
+		return fail(std::move(loadTitle), std::move(loadDetail));
 	}
 
 	const bool published = owners_.Publish(*owner);
@@ -409,9 +473,7 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		if (options_.observer != nullptr) {
 			options_.observer->OnPluginRolledBack(*runtime);
 		}
-		if (runtime->unload != nullptr && detail::GuardedUnload(runtime->unload) != detail::CallStatus::Ok) {
-			log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown", candidate.id.c_str()));
-		}
+		InvokeUnload(*runtime);
 		if (options_.observer != nullptr) {
 			options_.observer->OnPluginUnloaded(*runtime);
 		}
@@ -428,6 +490,115 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		log_->Write(LogLevel::Warn, "Some plugin console commands could not be registered.");
 	}
 	return true;
+}
+
+bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail) {
+	if (candidate.kind == PluginKind::Abi) {
+		bool loaded = false;
+		if (detail::GuardedLoad(candidate.load, &runtime.context, &loaded) == detail::CallStatus::Faulted) {
+			failTitle  = "Plugin crashed while loading";
+			failDetail = Format("D2RLoaderLoadPlugin raised exception 0x%08lx", detail::LastFaultCode());
+			return false;
+		}
+		if (!loaded) {
+			failTitle  = "Plugin could not be loaded";
+			failDetail = "The plugin reported that it could not load";
+		}
+		return loaded;
+	}
+
+	std::string pluginPath;
+	std::string dataDirectory;
+	try {
+		const std::filesystem::path data = OpenDataDirectory(runtime);
+		std::error_code             error;
+		std::filesystem::create_directories(data, error);
+		pluginPath    = Narrow(runtime.pluginPath);
+		dataDirectory = Narrow(data.wstring());
+	} catch (...) {
+		failTitle  = "Could not prepare the plugin runtime";
+		failDetail = "OpenLoader could not finish loading the plugin";
+		return false;
+	}
+	ol_load_params params {};
+	params.structSize = OL_LOAD_PARAMS_V1_SIZE;
+	params.apiVersion = OL_API_VERSION;
+	params.self       = runtime.openHandle;
+	params.api        = &openApi_->Table();
+	params.pluginPath = pluginPath.c_str();
+	params.dataDir    = dataDirectory.c_str();
+	params.phase      = openApi_->Phase();
+
+	ol_result result = OL_ERR_INTERNAL;
+	if (detail::GuardedOpenLoad(candidate.open.load, &params, &result) == detail::CallStatus::Faulted) {
+		failTitle  = "Plugin crashed while loading";
+		failDetail = Format("ol_plugin_load raised exception 0x%08lx", detail::LastFaultCode());
+	} else if (OL_FAILED(result)) {
+		failTitle  = "Plugin could not be loaded";
+		failDetail = Format("ol_plugin_load returned %d", static_cast<int>(result));
+		ol_detail last {};
+		last.structSize = sizeof(last);
+		if (OL_SUCCEEDED(openApi_->Details().GetLast(runtime.openHandle, &last)) && last.text[0] != '\0') {
+			failDetail += Format(" (%s)", std::string(last.text, strnlen(last.text, sizeof(last.text))).c_str());
+		}
+	} else {
+		return true;
+	}
+	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
+	openApi_->RemovePlugin(runtime.openHandle);
+	return false;
+}
+
+void Core::InvokeUnload(PluginRuntime& runtime) {
+	detail::CallStatus status = detail::CallStatus::Ok;
+	if (runtime.kind == PluginKind::OpenApi) {
+		if (runtime.openUnload != nullptr) {
+			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
+		}
+		openApi_->RemovePlugin(runtime.openHandle);
+	} else if (runtime.unload != nullptr) {
+		status = detail::GuardedUnload(runtime.unload);
+	}
+	if (status != detail::CallStatus::Ok) {
+		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
+		                                    detail::LastFaultCode()));
+	}
+}
+
+std::shared_ptr<PluginRuntime> Core::ResolveOpenRuntime(ol_plugin self) const {
+	if (OL_HANDLE_IS_NULL(self)) {
+		return nullptr;
+	}
+	std::lock_guard lock(mutex_);
+	for (const auto& [context, runtime] : runtimes_) {
+		if (runtime->kind == PluginKind::OpenApi && runtime->openHandle.value == self.value) {
+			return runtime;
+		}
+	}
+	return nullptr;
+}
+
+ol_result Core::OpenPath(ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) const {
+	const auto runtime = ResolveOpenRuntime(self);
+	if (!runtime) {
+		return OL_ERR_STALE_HANDLE;
+	}
+	switch (kind) {
+	case OL_PATH_PLUGIN_DIR:
+		return CopyOut(Narrow(runtime->pluginDirectory), buffer, capacity, outLength);
+	case OL_PATH_PLUGIN_FILE:
+		return CopyOut(Narrow(runtime->pluginPath), buffer, capacity, outLength);
+	case OL_PATH_DATA_DIR:
+		return CopyOut(Narrow(OpenDataDirectory(*runtime).wstring()), buffer, capacity, outLength);
+	case OL_PATH_MOD_DIR:
+		return runtime->modDirectory.empty() ? OL_ERR_UNAVAILABLE : CopyOut(Narrow(runtime->modDirectory), buffer, capacity, outLength);
+	case OL_PATH_GAME_DIR:
+		return OL_ERR_UNAVAILABLE;
+	case OL_PATH_CONFIG_FILE:
+		return OL_ERR_NOT_FOUND;
+	default:
+		return OL_ERR_INVALID_ARG;
+	}
 }
 
 LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
@@ -473,6 +644,16 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 		if (const auto found = request.dependencies.find(candidate.id); found != request.dependencies.end()) {
 			input.dependsOn = found->second;
 		}
+		if (candidate.kind == PluginKind::OpenApi && candidate.open.manifest->dependencyCount != 0) {
+			const ol_plugin_manifest& manifest = *candidate.open.manifest;
+			const auto*               bytes    = reinterpret_cast<const uint8_t*>(manifest.dependencies);
+			for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
+				const auto* dependency = reinterpret_cast<const ol_dependency*>(bytes + static_cast<size_t>(i) * manifest.dependencies[0].structSize);
+				if (dependency->kind == OL_DEP_REQUIRES) {
+					input.dependsOn.emplace_back(dependency->id);
+				}
+			}
+		}
 		inputs.push_back(std::move(input));
 	}
 	const OrderResult order = OrderPlugins(inputs, request.loadOrder);
@@ -511,7 +692,7 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 			loadedIds.insert(candidate.id);
 		}
 	}
-	log_->Write(LogLevel::Info, "Plugin loading finished.");
+	FinishLoadRound(report);
 	return report;
 }
 
@@ -559,7 +740,7 @@ void Core::ForgetRuntime(const D2RL::PluginContext* context) {
 	}
 }
 
-void Core::TeardownOwner(PluginRuntime& runtime, bool callUnload) {
+void Core::TeardownOwner(PluginRuntime& runtime) {
 	// BeginPluginServiceTeardown
 	owners_.Drain(runtime.owner);
 	// Queued tasks, hooks and workers of the owner go before its unload export.
@@ -567,10 +748,7 @@ void Core::TeardownOwner(PluginRuntime& runtime, bool callUnload) {
 		options_.observer->OnPluginUnloading(runtime);
 	}
 	// InvokePluginUnload
-	if (callUnload && runtime.unload != nullptr && detail::GuardedUnload(runtime.unload) != detail::CallStatus::Ok) {
-		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
-		                                    detail::LastFaultCode()));
-	}
+	InvokeUnload(runtime);
 	if (options_.observer != nullptr) {
 		options_.observer->OnPluginUnloaded(runtime);
 	}
@@ -601,7 +779,7 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 			continue;
 		}
 		PluginRuntime& runtime = **record;
-		TeardownOwner(runtime, true);
+		TeardownOwner(runtime);
 		if (freeLibrary && runtime.module != nullptr && !runtime.keepModuleLoaded.load()) {
 			FreeLibrary(static_cast<HMODULE>(runtime.module));
 			runtime.module = nullptr;

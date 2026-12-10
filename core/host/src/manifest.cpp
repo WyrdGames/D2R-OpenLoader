@@ -67,25 +67,79 @@ ProbeResult Outcome(ProbeOutcome outcome, std::string title, std::string detail)
 	return result;
 }
 
+// Reads the export name table of an image-layout resource mapping; every RVA is checked against SizeOfImage.
+bool ImageExportsName(HMODULE mapping, const char* name) noexcept {
+	const auto* base = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(mapping) & ~uintptr_t {3});
+	const auto* dos  = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0
+	    || static_cast<size_t>(dos->e_lfanew) > 0x1000 - sizeof(IMAGE_NT_HEADERS64)) {
+		return false;
+	}
+	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE) {
+		return false;
+	}
+	uint32_t imageSize = 0;
+	const IMAGE_DATA_DIRECTORY* directory = nullptr;
+	if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+		if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
+			return false;
+		}
+		imageSize = nt->OptionalHeader.SizeOfImage;
+		directory = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+	} else if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+		const auto* nt32 = reinterpret_cast<const IMAGE_NT_HEADERS32*>(nt);
+		if (nt32->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
+			return false;
+		}
+		imageSize = nt32->OptionalHeader.SizeOfImage;
+		directory = &nt32->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+	} else {
+		return false;
+	}
+	const auto fits = [imageSize](uint64_t rva, uint64_t size) { return rva <= imageSize && size <= imageSize - rva; };
+	if (directory->VirtualAddress == 0 || !fits(directory->VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY))) {
+		return false;
+	}
+	const auto* exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + directory->VirtualAddress);
+	if (!fits(exports->AddressOfNames, uint64_t {exports->NumberOfNames} * sizeof(uint32_t))) {
+		return false;
+	}
+	const auto*  names  = reinterpret_cast<const uint32_t*>(base + exports->AddressOfNames);
+	const size_t length = std::strlen(name);
+	for (uint32_t i = 0; i < exports->NumberOfNames; ++i) {
+		if (fits(names[i], length + 1) && std::memcmp(base + names[i], name, length + 1) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 }
 
 std::optional<uint32_t> ReadManifestAbi(const std::wstring& path) {
+	return ReadImageFacts(path).manifestAbi;
+}
+
+ImageFacts ReadImageFacts(const std::wstring& path) {
+	ImageFacts    facts;
 	const HMODULE image = LoadLibraryExW(path.c_str(), nullptr, ResourceOnlyMapping);
 	if (image == nullptr) {
-		return std::nullopt;
+		return facts;
 	}
-	std::optional<uint32_t> abi;
+	facts.mapped = true;
 	if (const HRSRC resource = FindResourceW(image, MAKEINTRESOURCEW(D2RL_PLUGIN_MANIFEST_RESOURCE_ID), MAKEINTRESOURCEW(10))) {
 		const HGLOBAL loaded = LoadResource(image, resource);
 		const void*   data   = loaded != nullptr ? LockResource(loaded) : nullptr;
 		if (data != nullptr && SizeofResource(image, resource) >= sizeof(uint32_t)) {
 			uint32_t value = 0;
 			std::memcpy(&value, data, sizeof(value));
-			abi = value;
+			facts.manifestAbi = value;
 		}
 	}
+	facts.exportsOpenQuery = ImageExportsName(image, OL_PLUGIN_QUERY_SYMBOL);
 	FreeLibrary(image);
-	return abi;
+	return facts;
 }
 
 bool ReadEmbeddedConfig(void* module, EmbeddedConfig& config, std::string& error) {
@@ -152,6 +206,53 @@ InfoCheck ValidatePluginInfo(const D2RL::PluginInfo* info, D2RL::LoadScope scope
 	return check;
 }
 
+InfoCheck ValidateOpenManifest(const ol_plugin_manifest* manifest) {
+	constexpr const char* Invalid = "Open API plugin manifest is invalid";
+	if (manifest == nullptr) {
+		return Reject(Invalid, "ol_plugin_query returned no manifest");
+	}
+	if (manifest->structSize < OL_PLUGIN_MANIFEST_V1_SIZE) {
+		return Reject(Invalid, Format("The manifest is incomplete (%u bytes; expected at least %u)", manifest->structSize,
+		                              OL_PLUGIN_MANIFEST_V1_SIZE));
+	}
+	if (!HasText(manifest->id)) {
+		return Reject(Invalid, "The manifest is missing its id");
+	}
+	if (std::strlen(manifest->id) > OL_PLUGIN_ID_MAX || !IsValidOpenPluginId(manifest->id)) {
+		return Reject("Plugin id is invalid", "Use 1 to 63 of: letters, numbers, '.', '_' or '-'");
+	}
+	const uint32_t major = OL_VERSION_MAJOR_OF(manifest->apiVersion);
+	const uint32_t minor = OL_VERSION_MINOR_OF(manifest->apiVersion);
+	if (major < OL_API_VERSION_MAJOR) {
+		return Reject("Plugin is too old", Format("Plugin uses Open API %u.%u; OpenLoader requires Open API %u", major, minor,
+		                                          OL_API_VERSION_MAJOR));
+	}
+	if (major > OL_API_VERSION_MAJOR || manifest->apiVersion > OL_API_VERSION) {
+		return Reject("Plugin needs a newer OpenLoader version", Format("Plugin uses Open API %u.%u; this OpenLoader supports up to %u.%u",
+		                                                                major, minor, OL_API_VERSION_MAJOR, OL_API_VERSION_MINOR));
+	}
+	if (IsReservedPluginId(manifest->id)) {
+		return Reject("Plugin id is reserved by OpenLoader", Format("The id '%s' cannot be used by third-party plugins", manifest->id));
+	}
+	if (manifest->dependencyCount != 0) {
+		if (manifest->dependencies == nullptr || manifest->dependencies[0].structSize < OL_DEPENDENCY_V1_SIZE) {
+			return Reject(Invalid, "The manifest's dependency list is missing or too small");
+		}
+		const auto* bytes  = reinterpret_cast<const uint8_t*>(manifest->dependencies);
+		const uint32_t stride = manifest->dependencies[0].structSize;
+		for (uint32_t i = 0; i < manifest->dependencyCount; ++i) {
+			const auto* dependency = reinterpret_cast<const ol_dependency*>(bytes + static_cast<size_t>(i) * stride);
+			const bool  knownKind  = dependency->kind == OL_DEP_REQUIRES || dependency->kind == OL_DEP_AFTER || dependency->kind == OL_DEP_BEFORE;
+			if (!knownKind || !HasText(dependency->id) || !IsValidOpenPluginId(dependency->id)) {
+				return Reject(Invalid, Format("Dependency %u has an unknown kind or an invalid id", i));
+			}
+		}
+	}
+	InfoCheck check;
+	check.ok = true;
+	return check;
+}
+
 ModuleHandle& ModuleHandle::operator=(ModuleHandle&& other) noexcept {
 	if (this != &other) {
 		Reset();
@@ -171,9 +272,75 @@ void ModuleHandle::Reset() noexcept {
 	}
 }
 
+namespace {
+
+// A loaded plugin with this id: the global copy steps aside for the mod's, anything else is a conflict.
+std::optional<ProbeResult> CheckLoadedId(const std::string& id, D2RL::LoadScope scope, const LoadedScopeLookup& loadedScope) {
+	if (!loadedScope) {
+		return std::nullopt;
+	}
+	const auto existing = loadedScope(id);
+	if (!existing) {
+		return std::nullopt;
+	}
+	if (scope == D2RL::LoadScope::Global && *existing == D2RL::LoadScope::Mod) {
+		return Outcome(ProbeOutcome::Skipped, "mod version already active", Format("The active mod already loaded plugin '%s'", id.c_str()));
+	}
+	return Outcome(ProbeOutcome::Rejected, "Another plugin with this id is already loaded",
+	               Format("Plugin id '%s' is already in use by a %s plugin", id.c_str(), ScopeName(*existing)));
+}
+
+ProbeResult ProbeOpenCandidate(const std::wstring& path, D2RL::LoadScope scope, size_t discoveryIndex,
+                               const LoadedScopeLookup& loadedScope) {
+	ModuleHandle module(LoadLibraryW(path.c_str()));
+	if (module.Get() == nullptr) {
+		return Outcome(ProbeOutcome::Failed, "Windows could not load the plugin", DescribeWindowsError(GetLastError()));
+	}
+	const auto   handle = static_cast<HMODULE>(module.Get());
+	OpenApiEntry entry;
+	entry.query  = reinterpret_cast<ol_plugin_query_fn>(reinterpret_cast<void*>(GetProcAddress(handle, OL_PLUGIN_QUERY_SYMBOL)));
+	entry.load   = reinterpret_cast<ol_plugin_load_fn>(reinterpret_cast<void*>(GetProcAddress(handle, OL_PLUGIN_LOAD_SYMBOL)));
+	entry.unload = reinterpret_cast<ol_plugin_unload_fn>(reinterpret_cast<void*>(GetProcAddress(handle, OL_PLUGIN_UNLOAD_SYMBOL)));
+	if (entry.query == nullptr || entry.load == nullptr) {
+		return Outcome(ProbeOutcome::Rejected, "Plugin is missing required entry points",
+		               "The plugin must provide ol_plugin_query and ol_plugin_load");
+	}
+	if (detail::GuardedOpenQuery(entry.query, &entry.manifest) != detail::CallStatus::Ok) {
+		return Outcome(ProbeOutcome::Rejected, "Open API plugin manifest is invalid",
+		               Format("ol_plugin_query raised exception 0x%08lx", detail::LastFaultCode()));
+	}
+	InfoCheck check = ValidateOpenManifest(entry.manifest);
+	if (!check.ok) {
+		return Outcome(ProbeOutcome::Rejected, std::move(check.title), std::move(check.detail));
+	}
+	const std::string id = entry.manifest->id;
+	if (auto conflict = CheckLoadedId(id, scope, loadedScope)) {
+		return std::move(*conflict);
+	}
+
+	ProbeResult result;
+	result.outcome = ProbeOutcome::Accepted;
+	PluginCandidate candidate;
+	candidate.kind           = PluginKind::OpenApi;
+	candidate.open           = entry;
+	candidate.module         = std::move(module);
+	candidate.id             = id;
+	candidate.path           = path;
+	candidate.scope          = scope;
+	candidate.discoveryIndex = discoveryIndex;
+	result.candidate.emplace(std::move(candidate));
+	return result;
+}
+
+}
+
 ProbeResult ProbePluginCandidate(const std::wstring& path, D2RL::LoadScope scope, size_t discoveryIndex,
                                  const LoadedScopeLookup& loadedScope) {
-	const std::optional<uint32_t> manifestAbi = ReadManifestAbi(path);
+	const ImageFacts              facts       = ReadImageFacts(path);
+	const std::optional<uint32_t> manifestAbi = facts.manifestAbi;
+	if (!manifestAbi && facts.exportsOpenQuery) {
+		return ProbeOpenCandidate(path, scope, discoveryIndex, loadedScope);
+	}
 	if (!manifestAbi) {
 		return Outcome(ProbeOutcome::Rejected, "Plugin is not compatible with this OpenLoader version",
 		               "This looks like an old alpha plugin. Update the plugin before using it");
@@ -210,15 +377,8 @@ ProbeResult ProbePluginCandidate(const std::wstring& path, D2RL::LoadScope scope
 		return Outcome(ProbeOutcome::Rejected, std::move(check.title), std::move(check.detail));
 	}
 
-	if (loadedScope) {
-		if (const auto existing = loadedScope(info->id)) {
-			if (scope == D2RL::LoadScope::Global && *existing == D2RL::LoadScope::Mod) {
-				return Outcome(ProbeOutcome::Skipped, "mod version already active",
-				               Format("The active mod already loaded plugin '%s'", info->id));
-			}
-			return Outcome(ProbeOutcome::Rejected, "Another plugin with this id is already loaded",
-			               Format("Plugin id '%s' is already in use by a %s plugin", info->id, ScopeName(*existing)));
-		}
+	if (auto conflict = CheckLoadedId(info->id, scope, loadedScope)) {
+		return std::move(*conflict);
 	}
 
 	ProbeResult result;
