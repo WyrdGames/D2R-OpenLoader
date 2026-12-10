@@ -133,6 +133,7 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
 
     r.f_unit_kind = fld("game.field.unit.kind");
     r.f_unit_id = fld("game.field.unit.id");
+    r.f_unit_class_id = fld("game.field.unit.class_id");
     r.f_unit_data = fld("game.field.unit.data");
     r.f_unit_statlist = fld("game.field.Unit.statList");
     r.f_unit_dc = fld("game.field.Unit.dataCtx");

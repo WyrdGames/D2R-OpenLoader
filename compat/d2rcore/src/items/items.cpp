@@ -763,20 +763,23 @@ bool UniqueItemsShareCarryOneGroup(const void* first, const void* second) {
 /* 4.5 CanEquipItemPairTargetDefault (1080) &
        CanEquipItemPairTargetLocationModel (1081) */
 // Both return a 32-bit 0 or 1: the game tests all of eax, not only al.
-int32_t CanEquipItemPairTargetDefault(void* unit, void* firstItem,
-                                      void* secondItem, int32_t bodyLocation,
-                                      uint32_t flags) {
+int32_t can_equip_pair_target(void* unit, void* firstItem, void* secondItem,
+                              int32_t bodyLocation, uint32_t flags) {
     auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
                   "svc.grp02.can_equip_item_pair");
     return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
+// The game passes four arguments; each export supplies its own flags word.
+int32_t CanEquipItemPairTargetDefault(void* unit, void* firstItem,
+                                      void* secondItem, int32_t bodyLocation) {
+    return can_equip_pair_target(unit, firstItem, secondItem, bodyLocation,
+        static_cast<uint32_t>(BCst("game.const.equip_pair_enforce_flag")));
+}
+
 int32_t CanEquipItemPairTargetLocationModel(void* unit, void* firstItem,
-                                            void* secondItem, int32_t bodyLocation,
-                                            uint32_t flags) {
-    auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
-                  "svc.grp02.can_equip_item_pair");
-    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
+                                            void* secondItem, int32_t bodyLocation) {
+    return can_equip_pair_target(unit, firstItem, secondItem, bodyLocation, 0u);
 }
 
 /* 4.6 CheckInventorySlotItemRequirements (1082) */
@@ -1334,10 +1337,10 @@ const char* ResolveInventoryItemTooltipDropText(const void* key) {
 
 // The game reads these results at this width; the export table erases the type, so pin it here.
 static_assert(std::is_same_v<decltype(&CanEquipItemPairTargetDefault),
-                             int32_t (*)(void*, void*, void*, int32_t, uint32_t)>,
+                             int32_t (*)(void*, void*, void*, int32_t)>,
               "1080: the game tests all of eax");
 static_assert(std::is_same_v<decltype(&CanEquipItemPairTargetLocationModel),
-                             int32_t (*)(void*, void*, void*, int32_t, uint32_t)>,
+                             int32_t (*)(void*, void*, void*, int32_t)>,
               "1081: the game tests all of eax");
 static_assert(std::is_same_v<decltype(&FormatItemPropertiesWithTooltipOverlay),
                              uint64_t (*)(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t,

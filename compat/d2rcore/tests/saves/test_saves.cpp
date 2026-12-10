@@ -109,6 +109,7 @@ struct FakeUnit {
     void* data = nullptr;
     FakeStatList* statList = nullptr;
     uint8_t dc = 0;
+    int32_t classId = 0;
 };
 
 constexpr uint32_t kIscCsvSigned = 1u << 12;
@@ -227,7 +228,7 @@ int32_t orig_read_item_header(void*, const uint8_t*, int64_t, int32_t, void*, ui
 }
 
 uintptr_t g_serialize_args[7] = {};
-int32_t orig_serialize_item(void* item, void* buffer, int64_t capacity, int32_t forSave, int32_t a5, int32_t a6,
+int32_t orig_serialize_item(void* item, void* buffer, int64_t capacity, int32_t forSave, intptr_t a5, intptr_t a6,
                             void* a7) {
     observe_orig();
     const uintptr_t args[7] = {reinterpret_cast<uintptr_t>(item), reinterpret_cast<uintptr_t>(buffer),
@@ -433,7 +434,11 @@ uint32_t fake_materials() { return g_materials; }
 uint32_t fake_tab_count() { return g_tab_count; }
 int32_t fake_has_state(void*, int32_t state) { return state == kStateAdvStash ? g_has_state : 0; }
 void* fake_stash_item(void*, uint32_t id) { return id == 42 ? g_stash_item : nullptr; }
-void* fake_items_row(uint8_t, int32_t) { return &g_items_row; }
+int32_t g_items_row_id = -1;
+void* fake_items_row(uint8_t, int32_t id) {
+    g_items_row_id = id;
+    return &g_items_row;
+}
 void* fake_data_tables(uint8_t) { return g_tables_bound ? &g_tables : nullptr; }
 int32_t fake_runeword_valid(uint32_t id) { return id == 3 || id == 7 ? 1 : 0; }
 void* g_batch_client = nullptr;
@@ -450,8 +455,8 @@ uint8_t orig_summary(void*, void*, void*, void*, void*) {
     observe_orig();
     return static_cast<uint8_t>(g_orig_ret);
 }
-int g_find_flag = -1;
-void* orig_find_cached(void*, const char*, uint8_t flag) {
+intptr_t g_find_flag = -1;
+void* orig_find_cached(void*, const char*, intptr_t flag) {
     ++g_orig_calls;
     g_find_flag = flag;
     return g_cache_hit;
@@ -579,6 +584,7 @@ void bind_layout(Binder& b) {
     b.set_field("game.field.unit.kind", offsetof(FakeUnit, kind));
     b.set_field("game.field.unit.id", offsetof(FakeUnit, id));
     b.set_field("game.field.unit.data", offsetof(FakeUnit, data));
+    b.set_field("game.field.unit.class_id", offsetof(FakeUnit, classId));
     b.set_field("game.field.Unit.statList", offsetof(FakeUnit, statList));
     b.set_field("game.field.Unit.dataCtx", offsetof(FakeUnit, dc));
     b.set_field("game.field.item_data.flags", offsetof(FakeItemData, flags));
@@ -1593,7 +1599,7 @@ void test_V179_write_item_stat_list() {
     tls().capture = nullptr;
 }
 
-using SerializeFn = int32_t(void*, void*, int64_t, int32_t, int32_t, int32_t, void*);
+using SerializeFn = int32_t(void*, void*, int64_t, int32_t, intptr_t, intptr_t, void*);
 
 void body_mark_write_failed() { mark_write_failed(); }
 
@@ -2247,16 +2253,16 @@ void test_V189_write_versions_and_sections() {
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
     g_orig_ret = 0;
-    intro(nullptr, nullptr, nullptr, &cur, nullptr);
+    intro(nullptr, nullptr, nullptr, &cur, hdr + sizeof(hdr));
     CR_CHECK_EQ(rd32(hdr + 4), kExtendedVersion);
     {
         CtxScope wc(tls().write, false);
-        intro(nullptr, nullptr, nullptr, &cur, nullptr);
+        intro(nullptr, nullptr, nullptr, &cur, hdr + sizeof(hdr));
         CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
     }
     wr32(hdr + 4, 0x1234);
     g_orig_ret = 1;
-    intro(nullptr, nullptr, nullptr, &cur, nullptr);
+    intro(nullptr, nullptr, nullptr, &cur, hdr + sizeof(hdr));
     CR_CHECK_EQ(rd32(hdr + 4), 0x1234u);
 
     for (bool ext : {false, true}) {
@@ -2593,7 +2599,7 @@ void test_V193_gold_limit() {
     g_tab_count = 0;
 }
 
-using FindCachedFn = void*(void*, const char*, uint8_t);
+using FindCachedFn = void*(void*, const char*, intptr_t);
 
 /* V194: 1141 cached save lookup: original first, then name match, never a single-entry fallback. */
 void test_V194_find_cached_save() {
@@ -2771,7 +2777,10 @@ void test_V197_increment_stash_quantity() {
     g_materials = 99;
     set_extended(false);
     data.stashQty = 98;
+    data.fileIndex = 7;
+    item.classId = 512;
     CR_CHECK(f(&owner, 42) == &item);
+    CR_CHECK_EQ(g_items_row_id, 512);
     CR_CHECK_EQ(data.stashQty, 99u);
     CR_CHECK(f(&owner, 42) == nullptr);
     CR_CHECK_EQ(data.stashQty, 99u);
@@ -2792,6 +2801,12 @@ void test_V197_increment_stash_quantity() {
     CR_CHECK_EQ(data.stashQty, 255u);
     g_materials = 99;
     set_extended(false);
+    // Values whose low byte alone would be below the limit.
+    for (uint32_t qty : {0x100u, 0x80000000u}) {
+        data.stashQty = qty;
+        CR_CHECK(f(&owner, 42) == nullptr);
+        CR_CHECK_EQ(data.stashQty, qty);
+    }
     g_stash_item = nullptr;
 }
 
@@ -2983,7 +2998,7 @@ void test_V151_gate_closed() {
     reset_file_fakes();
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
-    ex<IntroFn>(1213)(nullptr, nullptr, nullptr, &cur, nullptr);
+    ex<IntroFn>(1213)(nullptr, nullptr, nullptr, &cur, hdr + sizeof(hdr));
     CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
     auto page = stash_page(0, 68, 0);
     g_orig_ret = 68;
@@ -3027,7 +3042,7 @@ void test_V154_extended_write_bound() {
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
     g_orig_ret = 0;
-    intro(nullptr, nullptr, nullptr, &cur, nullptr);
+    intro(nullptr, nullptr, nullptr, &cur, hdr + sizeof(hdr));
     CR_CHECK_EQ(rd32(hdr + 4), kExtendedVersion);
 
     auto page = stash_page(0, 68, 1);
@@ -3903,11 +3918,13 @@ void test_V285_stack_arguments() {
     for (int32_t forSave : {0, 1}) {
         std::fill(std::begin(g_serialize_args), std::end(g_serialize_args), uintptr_t{0});
         g_orig_ret = 40;
-        // A capacity above 32 bits shows the whole register is forwarded.
-        CR_CHECK_EQ(ser(&item, buffer, int64_t{0x100004000}, forSave, 0x51, 0x62, &object), 40);
+        // Values above 32 bits show the whole register or slot is forwarded.
+        CR_CHECK_EQ(ser(&item, buffer, int64_t{0x100004000}, forSave, intptr_t{0x100000051}, intptr_t{0x100000062},
+                        &object),
+                    40);
         const uintptr_t want[7] = {reinterpret_cast<uintptr_t>(&item), reinterpret_cast<uintptr_t>(buffer),
                                    uintptr_t{0x100004000},
-                                   static_cast<uintptr_t>(forSave), 0x51, 0x62,
+                                   static_cast<uintptr_t>(forSave), 0x100000051, 0x100000062,
                                    reinterpret_cast<uintptr_t>(&object)};
         for (size_t i = 0; i < 7; ++i) CR_CHECK_EQ(g_serialize_args[i], want[i]);
     }
@@ -3927,6 +3944,24 @@ void test_V285_stack_arguments() {
     reset_file_fakes();
 }
 
+/* V288: 1213 stamps only a header version that ends inside the write buffer. */
+void test_V288_intro_header_bounds() {
+    REQUIRE_EXPORT(intro, IntroFn, 1213);
+    set_extended(false);
+    reset_file_fakes();
+    uint8_t hdr[16] = {};
+    uint8_t* cur = hdr;
+    for (size_t room : {size_t{7}, size_t{8}}) {
+        wr32(hdr + 4, 0x1234);
+        g_orig_ret = 0;
+        CtxScope wc(tls().write, false);
+        CR_CHECK_EQ(intro(nullptr, nullptr, nullptr, &cur, hdr + room), room < 8 ? 1 : 0);
+        CR_CHECK_EQ(rd32(hdr + 4), room < 8 ? 0x1234u : kRetailVersion);
+        CR_CHECK_EQ(wc.ctx().failed, room < 8);
+    }
+    reset_file_fakes();
+}
+
 /* V286: 1141 forwards the flag the game passes with the name. */
 void test_V286_cached_save_flag() {
     REQUIRE_EXPORT(f, FindCachedFn, 1141);
@@ -3934,9 +3969,9 @@ void test_V286_cached_save_flag() {
     FakeCache cache;
     FakeCacheEntry hit;
     g_cache_hit = &hit;
-    for (int flag : {1, 0, 0x5A}) {
+    for (intptr_t flag : {intptr_t{1}, intptr_t{0}, intptr_t{0x10000005A}}) {
         g_find_flag = -1;
-        CR_CHECK(f(&cache, "Foo.d2s", static_cast<uint8_t>(flag)) == &hit);
+        CR_CHECK(f(&cache, "Foo.d2s", flag) == &hit);
         CR_CHECK_EQ(g_find_flag, flag);
     }
     g_cache_hit = nullptr;
@@ -4119,6 +4154,7 @@ int main() {
         test_V285_stack_arguments();
         test_V286_cached_save_flag();
         test_V287_decode_refusal_width();
+        test_V288_intro_header_bounds();
 
         test_V199_unbound_bindings();
         reset_fakes();

@@ -296,6 +296,8 @@ void test_required_bindings() {
         {"game.fn.panel_186", OL_CR_BIND_FN},           {"game.fn.panel_187", OL_CR_BIND_FN},
         {"game.fn.panel_188", OL_CR_BIND_FN},           {"game.fn.panel_189", OL_CR_BIND_FN},
         {"game.fn.panel_190", OL_CR_BIND_FN},           {"game.fn.panel_1068", OL_CR_BIND_FN},
+        {"game.fn.server_dispatch_client_message", OL_CR_BIND_FN},
+        {"game.fn.client_main_loop", OL_CR_BIND_FN},
         {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
         {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
