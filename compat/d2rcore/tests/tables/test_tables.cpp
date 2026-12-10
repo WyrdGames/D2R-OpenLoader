@@ -1592,6 +1592,49 @@ static void string_cells_orig(uint8_t, void*, const char*, void* fields, size_t,
     g_other_lookup_seen = f[1].lookup;
 }
 
+// A table with more fields than the cube buffer bound (missiles) still compiles; its string lookup is replaced.
+static constexpr size_t kLongList = 12;
+static uint32_t g_long_id = 0;
+static void long_list_orig(uint8_t, void*, const char*, void* fields, size_t, void*, bool) {
+    auto* f = static_cast<FakeExcelField*>(fields);
+    g_long_id = reinterpret_cast<FieldLookup>(f[kLongList - 2].lookup)("Unknown") & 0xFFFF;
+}
+
+static void test_v106b_field_list_past_cube_bound() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original",
+        reinterpret_cast<void(*)(void)>(&long_list_orig));
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup",
+        reinterpret_cast<void(*)(void)>(&fake_game_string_lookup));
+    ol_cr_bindings_set_const(bind, "game.const.excel_field_max", 4);
+    const uint16_t saved_default = g_default_sid.id;
+    g_default_sid.id = 91;
+
+    FakeExcelField fields[kLongList + 1];
+    for (size_t i = 0; i < kLongList; ++i) fields[i] = {28, static_cast<intptr_t>(i)};
+    fields[kLongList - 2].lookup = reinterpret_cast<void*>(&fake_game_string_lookup);
+    fields[kLongList] = {-1, 0};
+    g_long_id = 0;
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "missiles", fields, 4, nullptr, false);
+        CR_CHECK_EQ(g_long_id, 91u);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    std::vector<FakeExcelField> endless(4096, FakeExcelField{28, 0});
+    endless[0].lookup = reinterpret_cast<void*>(&fake_game_string_lookup);
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "missiles", endless.data(), 4, nullptr, false);
+      INTERCEPT_EXPECT_FATAL("field list has no end entry")
+    }
+
+    ol_cr_bindings_set_const(bind, "game.const.excel_field_max", 256);
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup", nullptr);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
+    g_default_sid.id = saved_default;
+}
+
 static void test_v106_string_field_default() {
     auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
     auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
@@ -2839,6 +2882,7 @@ int main() {
     test_v62_v90_txt_flags();
     test_v64_v66();
     test_v106_string_field_default();
+    test_v106b_field_list_past_cube_bound();
     test_v67_v69();
     test_v70_v71();
     test_v91_v92();

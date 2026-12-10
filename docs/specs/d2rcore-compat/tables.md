@@ -108,7 +108,7 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
    - The game's compiler stores a string-key cell as the 16-bit result of the lookup function in the field entry (`game.field.excel_field.lookup`). The game's own lookup (`game.fn.excel_string_id_lookup`) passes 1204 a fixed fallback id; D2RLoader's compiler uses the default string id of 1203 instead.
    - When any entry's lookup is `game.fn.excel_string_id_lookup`, pass a copy of the list in which those entries use a lookup that resolves a non-empty cell as 1203 does (§6.5): a key no table defines compiles to `game.var.default_string_id`. An empty cell goes to the game's lookup. The caller's list is unchanged, and step 6 receives it.
    - If the game's lookup, `excel_field.lookup` or `default_string_id` is not bound, pass the list unchanged and log at `ERROR` `Excel table <tableName> compiles unknown string keys with the game's own fallback id: <binding> is not bound.`
-   - A list with no end entry within `game.const.excel_field_max` entries → `TableFatal(tableName, none, "field list has no end entry")`.
+   - A list with no end entry within 4096 entries → `TableFatal(tableName, none, "field list has no end entry")`. `game.const.excel_field_max` is not used here: it bounds only the cube field-list copy of 1038, and other tables (missiles) have longer lists.
 5. If the string diagnostics scope recorded an error: `ExcelDialogFatal(txt, path, "a localization key is missing or the string reference pool is full; see the log")`.
 6. `TCS.CaptureCompiledTable(dataSet, tableName, fields, rowSize, rows)` records the table into the compile plan and, when compile output was requested, writes the BIN; it returns the status fields used by step 7.
 7. Log the result under category `EXCEL`:

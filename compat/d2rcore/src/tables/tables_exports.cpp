@@ -295,7 +295,10 @@ static std::vector<uint8_t> WithOwnStringIdLookup(const char* table, const void*
         return {};
     }
 
-    const auto max = static_cast<size_t>(bcon("game.const.excel_field_max"));
+    // excel_field_max bounds only the cube field-list buffer; other tables (missiles) have longer lists.
+    // The game's lists always end, so this bound only stops a scan of a corrupt list.
+    static constexpr size_t kFieldListScanLimit = 4096;
+    const auto max = kFieldListScanLimit;
     const auto stride = static_cast<size_t>(bcon("game.const.excel_field_stride"));
     const auto type_off = bfld("game.field.excel_field.type");
     const auto end_val = bcon("game.const.excel_field_end");
