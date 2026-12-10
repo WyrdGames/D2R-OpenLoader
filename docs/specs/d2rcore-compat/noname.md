@@ -90,7 +90,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 130 | LOCALE | `__cdecl` | Register language packs by name | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
 | 132 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
-| 133 | EXCEL | `__cdecl` | TLS-scoped wrapper of game archive-open | yes |
+| 133 | EXCEL | `__cdecl` | Archive-open wrapper (forwards to game slot) | yes |
 | 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
 | 135 | LOGIC | `__cdecl` | Shift/Ctrl step size for list scrolling | yes |
 | 136 | LOGIC | `__cdecl` | Save-related hook | yes |
@@ -277,10 +277,14 @@ When the flag is false, it delegates to the corresponding game slot:
 
 | Ordinal | Game slot | Returns when suppressed |
 |-|-|-|
-| 118 | `game.slot.suppressed_118` | 0 |
+| 118 | `game.slot.suppressed_118` | nothing (`void`) |
 | 119 | `game.slot.suppressed_119` | 0 |
 | 120 | `game.slot.suppressed_120` | 0 |
 | 195 | `game.slot.suppressed_195` | 0 |
+
+Ordinal 118 returns nothing: it is `void suppressed_118(void *self, float value, int32_t mode)`, and
+the game slot it delegates to has the same signature. `value` arrives in the second floating-point
+argument register, so the gate must forward it as a `float`, not as an integer.
 
 ### 3.2 Cheat-settings reload (ordinal 101)
 
@@ -393,8 +397,8 @@ locale-specific string tables and sound tables resolve through it.
 
 ## 5. CASC/TACT diagnostics wrappers (ordinals 165–182)
 
-All 18 ordinals follow the same pattern: log the call, then delegate to the corresponding
-game function.
+All 18 ordinals forward the call unchanged to the corresponding game function; the required
+slots below log ERROR while unbound.
 
 ```
 <return_type> casc_wrapper_N(...)
@@ -421,8 +425,13 @@ game function.
 | 181 | `OpenTactPath` | `game.slot.casc_open_tact` | — |
 | 182 | `FileLookup` | `game.slot.casc_file_lookup` | — |
 
-Each wrapper's return type and parameter list match the game slot exactly. The log line
-format is `"[CASC] <Label>(<params summary>)"`. Local storage only; no network calls.
+Each wrapper's return type and parameter list match the game slot exactly, and a bound slot's
+result is returned unchanged. Local storage only; no network calls.
+
+The game's CASC mount goes through 165, 166, 179 and 181, so their slots are required in a real
+host. When one of them is unbound, the export logs `<Export>: game.slot.<name> is unbound` at
+ERROR (`CASCFileManager`, `CASCPrefetchSummary`, `CASCTVFSParse`, `CASCOpenTactPath`) and returns
+0. The other wrappers return 0 without a log line while unbound; 172's slot is normally unbound.
 
 ### 5.1 Storage selection (ordinal 168)
 
@@ -460,14 +469,15 @@ void read_excel_from_archive(uint32_t mode, void* name, void* out)
 Reads an Excel BIN from CASC storage or the active mod archive. Passes all three arguments
 unchanged to `game.slot.excel_read_archive`; the game writes the result through `out`.
 
-### 6.2 TLS archive wrapper (ordinal 133)
+### 6.2 Archive-open wrapper (ordinal 133)
 
 ```
 void* tls_archive_open(const char* path)
 ```
 
-A TLS-scoped wrapper. Calls `game.slot.archive_open` and stores the result in
-a thread-local slot for use by other archive operations within the same call chain.
+Forwards the path unchanged to `game.slot.archive_open` and returns its result unchanged.
+While the slot is unbound it logs `TLSArchiveOpen: game.slot.archive_open is unbound` at ERROR and
+returns null.
 
 ### 6.3 Archive lookup by name (ordinal 134)
 
@@ -476,6 +486,8 @@ void* archive_lookup(const char* name)
 ```
 
 Looks up a named entry in the mounted archives. Delegates to `game.slot.archive_lookup`.
+While the slot is unbound it logs `ArchiveLookup: game.slot.archive_lookup is unbound` at ERROR and
+returns null.
 
 ### 6.4 Archive open (ordinal 160)
 
@@ -483,7 +495,9 @@ Looks up a named entry in the mounted archives. Delegates to `game.slot.archive_
 void* archive_open_logged(const char* path)
 ```
 
-Opens a named archive. Logs the path. Delegates to `game.slot.archive_open_logged`.
+Opens a named archive. Forwards the path unchanged to `game.slot.archive_open_logged`.
+While the slot is unbound it logs `ArchiveOpenLogged: game.slot.archive_open_logged is unbound` at
+ERROR and returns null.
 
 ### 6.5 Build .d2rlnat BIN (ordinal 183)
 
@@ -1254,22 +1268,30 @@ null call does nothing.
 `data/local/lng/strings/mercenaries.json` and set 0, the slot returning false.
 **Expected:** true, then false; the slot sees each path pointer and set unchanged; nothing is logged.
 
+#### V15-19: CASC and archive wrappers forward to their game slots
+
+**Setup:** the slots of 165, 166, 179, 181, 133, 134 and 160 are bound to fakes that record their
+arguments; the CASC fakes return distinct values, the archive fakes distinct objects.
+**Call:** each CASC ordinal with four arguments; each archive ordinal with one path.
+**Expected:** each fake is called once with the arguments unchanged, and each export returns its
+fake's result unchanged; nothing is logged.
+
 ### 17.2 Zero-game / zero-CASC vectors
 
 These vectors test behaviour when game bindings are absent or return null.
 
-#### V15-Z01: CASC wrapper with null game slot
+#### V15-Z01: CASC and archive wrappers with null game slots
 
-**Setup:** `game.slot.casc_file_manager` is null.
-**Call:** ordinal 165.
-**Expected:** logs the call, then returns null/zero (the wrapper's fallback when
-the game slot is not bound).
+**Setup:** none of the slots of 165, 166, 179, 181, 133, 134 and 160 is bound.
+**Call:** each of those ordinals once, then ordinal 172.
+**Expected:** 0 or null from each; seven ERROR lines, each naming its export and its
+`game.slot.*` binding; 172 returns 0 and logs nothing.
 
 #### V15-Z02: Archive open with empty CASC
 
 **Setup:** no CASC storage mounted; `game.slot.archive_open_logged` returns null.
 **Call:** ordinal 160 with `"data/test.bin"`.
-**Expected:** logs `"[CASC] ArchiveOpen(data/test.bin)"`, returns null.
+**Expected:** returns null.
 
 #### V15-Z03: Startup stage without game context
 
