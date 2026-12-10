@@ -538,18 +538,28 @@ bool resolve_pending(PendingChoice* p) {
     return false;
 }
 
+bool forward_launch(uint32_t difficulty, void* ref) {
+    auto orig = b_fn<uintptr_t(uint32_t, void*)>("game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning");
+    if (!orig) {
+        log_line("ERROR", "Character launch: game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning is unbound");
+        return false;
+    }
+    orig(difficulty, ref);
+    return true;
+}
+
 /* ── 1103 PrepareFrontendCharacterLaunchWithEnvironmentWarning ──────── */
 
 void prepare_launch(void* ref) {
     clear_pending();
     auto orig = b_fn<void(void*)>("game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning");
 
-    if (!refresh_available()) {
-        if (orig) orig(ref);
-        return;
-    }
     if (!ref) {
         log_route("prepare", "no-character-index");
+        return;
+    }
+    if (!refresh_available()) {
+        if (orig) orig(ref);
         return;
     }
 
@@ -584,19 +594,17 @@ void prepare_launch(void* ref) {
 bool launch_character(uint32_t difficulty, void* ref_in) {
     PendingChoice p = {};
     const bool pending = take_pending(&p);
-    auto orig = b_fn<uintptr_t(uint32_t, void*)>("game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning");
 
-    if (!refresh_available()) {
-        if (orig) orig(difficulty, ref_in);
-        return true;
+    if (!pending && !ref_in) {
+        log_route("direct", "no-character-index");
+        return false;
     }
+    if (!refresh_available()) return ref_in && forward_launch(difficulty, ref_in);
+
     uint8_t local[OL_CR_FRONTEND_REF_MAX] = {};
     if (pending) {
         if (!resolve_pending(&p)) return false;
         std::memcpy(local, p.ref, sizeof(local));
-    } else if (!ref_in) {
-        log_route("direct", "no-character-index");
-        return false;
     } else {
         copy_ref(local, ref_in);
     }
@@ -608,13 +616,11 @@ bool launch_character(uint32_t difficulty, void* ref_in) {
             cancel_offline_launch("direct", r);
             return false;
         }
-        if (orig) orig(difficulty, pending ? static_cast<void*>(local) : ref_in);
-        return true;
+        return forward_launch(difficulty, pending ? static_cast<void*>(local) : ref_in);
     }
     if (pending && is_offline(local)) select_character(ref_index(local));
     if (void* fresh = entry_at(local)) clear_reselect_if(e_name(fresh));
-    if (orig) orig(difficulty, local);
-    return true;
+    return forward_launch(difficulty, local);
 }
 
 /* ── 1067 LaunchSelectedFrontendCharacterWithEnvironmentWarning ─────── */

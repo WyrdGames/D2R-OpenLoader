@@ -66,7 +66,7 @@ For an offline ref:
 5. **Replace the cached copy.** `game.fn.savefile_write(file, bytes, size)` writes the disk bytes into the cached file. The dword at `game.field.savefile.kept` is saved before the write and put back after it. The write must report the full size, `game.field.savefile.size` must equal it, and the bytes at `game.field.savefile.data` must equal the disk bytes. Otherwise give 6. No tag is passed, so the cached tag is unchanged.
 6. **Update the list entry** from the summary: 11 appearance bytes at `game.field.frontend_character.appearance` followed by 5 zero bytes, `.class`, `.level`, the status word at `.progress_flags`, the edition at `.mode` and the byte at `.header_byte`. The entry tag is not rewritten. Give 0.
 
-**Fail open.** The re-read and its cancel paths need every binding in `ol_cr_frontend_launch_required` (`frontend.h`), typed as the seam's `ol_cr_required_binding_t`. The list is not part of the group descriptor, so a missing name never stops the host from attaching. If any one is missing, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once, 1103, 1066 and 1067 only call the original with their arguments unchanged (1066 returns true), and the tick does nothing, the same as the vanilla game. The list holds:
+**Fail open.** The re-read and its cancel paths need every binding in `ol_cr_frontend_launch_required` (`frontend.h`), typed as the seam's `ol_cr_required_binding_t`. The list is not part of the group descriptor, so a missing name never stops the host from attaching. If any one is missing, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once, 1103, 1066 and 1067 only call the original with their arguments unchanged, and the tick does nothing, the same as the vanilla game. The list holds:
 - functions: `game.fn.frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_close_panel`, `ui_open_confirmation_modal`, `save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write`, and `core.fn.active_save_directory`;
 - variables: `game.var.frontend_character_list`, `root_ui` and `main_menu_panel_vtable` (1002 needs it to run the tick);
 - fields: `game.field.char_ref.kind`, `.index`; `frontend_character.name`, `.tag`, `.appearance`, `.class`, `.level`, `.progress_flags`, `.mode`, `.header_byte`; `frontend_selection.ref`, `.valid`; `panel.active`; `vector.data`, `.count`; `save_handle.container`; `save_system.records`, `.record_count`; `save_record.name`, `.files`, `.file_count`; `savefile.data`, `.size`, `.name`, `.name_len`, `.kept`, `.tag`;
@@ -105,7 +105,7 @@ The header fields are read at these file offsets:
 
 ## 3. Exports
 
-No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). §2.3 covers unbound bindings.
+No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). §2.3 covers unbound bindings. With or without them, 1103 and 1066 never forward a null ref (1066 with a pending choice uses the pending ref), and 1066 returns false when its original is unbound.
 
 ### 3.1 1103 `(CharRef* ref)`
 
@@ -175,3 +175,4 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V29 | name offsets: v96 at 0x14; v98 and v99 at 0x10B with 0x14 empty; v99 with other text at 0x14 | all launch with the re-read summary |
 | V30 | an original throws | nothing propagates out of 1103, 1066 or 1067; 1066 returns false |
 | V31 | `main_menu_panel_vtable` unbound, save deleted | the original is called; no failure is armed |
+| V32 | a null ref, or the 1066 original unbound, with all bindings and with one missing | no original is called; 1066 returns false |

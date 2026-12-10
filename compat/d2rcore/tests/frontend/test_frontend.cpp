@@ -973,6 +973,23 @@ void test_V31_no_main_menu_vtable_never_cancels_silently() {
     CR_CHECK(g_opened.empty());
 }
 
+void test_V32_null_ref_and_missing_original() {
+    for (const char* missing : {static_cast<const char*>(nullptr), "game.fn.save_system_get"}) {
+        Fixture f(true, true, missing);
+        seed_ann();
+        f.prepare(nullptr);
+        CR_CHECK(!f.launch(2, nullptr));
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK_EQ(g_launch_calls, 0);
+        f.b.set_fn("game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning", nullptr);
+        FakeRef ref{1, 0, 0};
+        CR_CHECK(!f.launch(2, &ref));
+        FakeRef online{2, 0, 0};
+        CR_CHECK(!f.launch(2, &online));
+        CR_CHECK_EQ(g_launch_calls, 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1008,6 +1025,7 @@ int main() {
     test_V29_name_offset_before_rotw();
     test_V30_exceptions_stay_inside_exports();
     test_V31_no_main_menu_vtable_never_cancels_silently();
+    test_V32_null_ref_and_missing_original();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
