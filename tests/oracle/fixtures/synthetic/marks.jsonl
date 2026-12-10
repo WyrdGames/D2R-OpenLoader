@@ -1,0 +1,4 @@
+{"k":"mark","unix_ns":1000000002000,"phase":"title","note":"title screen"}
+{"k":"mark","unix_ns":1000000006000,"phase":"ingame","note":"entered game"}
+{"k":"mark","unix_ns":1000000009000,"phase":"exit","note":"quit"}
+{"k":"mark","unix_ns":1000000009250,"phase":"stash","note":"phase name outside the known eight"}
