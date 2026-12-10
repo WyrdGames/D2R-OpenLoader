@@ -1562,12 +1562,12 @@ void test_effect_dispatch_shape() {
     void* arg5 = reinterpret_cast<void*>(static_cast<uintptr_t>(0x5555666677778888ULL));
     const int64_t arg4 = 0x7777666655554444LL;
     const uint64_t ownerParam = 0x99990000AAAABBBBULL;
-    ParamBlock pb{41, -42};
+    FakeUnit src = make_unit(41, nullptr, static_cast<uint32_t>(-42));
 
     reset_test_state();
     FakeStatList sl(kExt, kPlayer, nullptr);
     FakeUnit u = make_unit(kPlayer, &sl);
-    reg(nullptr, &u, 12, ownerParam, 301, 302, fnp(cb_capture), 1, 7, &pb);
+    reg(nullptr, &u, 12, ownerParam, 301, 302, fnp(cb_capture), 1, 7, &src);
 
     auto check_args = [&](const EffectArgs& got) {
         CR_CHECK_EQ(got.calls, 1);
