@@ -30,7 +30,6 @@ static void Exp_InitializeDataTables(bool quiet) {
     auto orig = bfn<void(bool)>("game.fn.InitializeDataTables.original");
     auto unload = bfn<void(uint32_t)>("game.fn.unload_data_tables");
     auto txt_mode_off = bfld("game.field.launch_params.txt_mode");
-    auto txt_force_off = bfld("game.field.launch_params.txt_force");
 
     for (int pass = 0; pass < passes; ++pass) {
         bool is_base = (pass == 0 && base);
@@ -41,12 +40,11 @@ static void Exp_InitializeDataTables(bool quiet) {
             if (g_tcs.DetachModOverlay) overlay_removed = g_tcs.DetachModOverlay();
         }
 
-        bool saved_txt_mode = false, saved_txt_force = false;
+        // Only txt_mode: txt_force would make the game write a .bin for every table into the game folder.
+        bool saved_txt_mode = false;
         if (params && (is_base || ts.startup_trace_active)) {
             saved_txt_mode = fr<bool>(params, txt_mode_off);
-            saved_txt_force = fr<bool>(params, txt_force_off);
             fw(params, txt_mode_off, true);
-            fw(params, txt_force_off, true);
             ++ts.forced_txt_counter;
         }
 
@@ -67,7 +65,6 @@ static void Exp_InitializeDataTables(bool quiet) {
 
         if (params && (is_base || ts.startup_trace_active)) {
             fw(params, txt_mode_off, saved_txt_mode);
-            fw(params, txt_force_off, saved_txt_force);
             --ts.forced_txt_counter;
         }
 
@@ -89,18 +86,16 @@ static void Exp_InitializeDataTables(bool quiet) {
 }
 
 // 2.2 LoadExcelTable (1038)
-// Turns the launch parameters' TXT flags on for one call and restores them on every exit, unwinding included.
+// Turns txt_mode on for one call and restores it on every exit; txt_force would make the game write .bin files.
 class ForcedTxtScope {
 public:
     explicit ForcedTxtScope(const char* table) {
         static constexpr const char* kGetLp = "game.fn.get_launch_parameters";
         static constexpr const char* kMode = "game.field.launch_params.txt_mode";
-        static constexpr const char* kForce = "game.field.launch_params.txt_force";
         const char* missing = nullptr;
         auto get_lp = bfn<void*()>(kGetLp);
         if (!get_lp) missing = kGetLp;
         else if (!ol_cr_bindings_is_bound(g_bind, kMode, OL_CR_BIND_FIELD)) missing = kMode;
-        else if (!ol_cr_bindings_is_bound(g_bind, kForce, OL_CR_BIND_FIELD)) missing = kForce;
         if (!missing && !(params_ = get_lp())) missing = "launch parameters (null)";
         if (missing) {
             params_ = nullptr;
@@ -112,24 +107,19 @@ public:
             return;
         }
         mode_off_ = bfld(kMode);
-        force_off_ = bfld(kForce);
         saved_mode_ = fr<bool>(params_, mode_off_);
-        saved_force_ = fr<bool>(params_, force_off_);
         fw(params_, mode_off_, true);
-        fw(params_, force_off_, true);
     }
     ~ForcedTxtScope() {
-        if (!params_) return;
-        fw(params_, mode_off_, saved_mode_);
-        fw(params_, force_off_, saved_force_);
+        if (params_) fw(params_, mode_off_, saved_mode_);
     }
     ForcedTxtScope(const ForcedTxtScope&) = delete;
     ForcedTxtScope& operator=(const ForcedTxtScope&) = delete;
 
 private:
     void* params_ = nullptr;
-    intptr_t mode_off_ = 0, force_off_ = 0;
-    bool saved_mode_ = false, saved_force_ = false;
+    intptr_t mode_off_ = 0;
+    bool saved_mode_ = false;
 };
 
 static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,

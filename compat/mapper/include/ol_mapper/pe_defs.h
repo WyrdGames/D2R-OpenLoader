@@ -38,6 +38,8 @@ inline constexpr uint32_t kScnMemExecute    = 0x20000000u;
 inline constexpr uint32_t kScnMemRead       = 0x40000000u;
 inline constexpr uint32_t kScnMemWrite      = 0x80000000u;
 inline constexpr uint32_t kScnMemNotCached  = 0x04000000u;
+inline constexpr uint32_t kScnAlignMask     = 0x00F00000u;
+inline constexpr uint32_t kScnAlignShift    = 20;
 
 inline constexpr uint64_t kImportOrdinalFlag64 = 1ULL << 63;
 

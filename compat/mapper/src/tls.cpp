@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "ol_mapper/tls.h"
 #include <cstring>
+#include <string>
 #include <utility>
 
 namespace ol::mapper {
@@ -50,6 +51,10 @@ TlsLayout resolveTlsLayout(const uint8_t* mapped, const ParsedImage& img,
         return failed(std::move(t), "TLS template outside image");
     t.rawDataSize = static_cast<uint32_t>(rawSize);
     t.sizeOfZeroFill = d.SizeOfZeroFill;
+    const uint32_t alignCode = (d.Characteristics & kScnAlignMask) >> kScnAlignShift;
+    if (alignCode > 14)
+        return failed(std::move(t), "TLS alignment code invalid");
+    t.alignment = alignCode == 0 ? 0 : 1u << (alignCode - 1);
 
     if (!vaToRva(d.AddressOfIndex, actualBase, sizeOfImage, sizeof(uint32_t), t.indexRva))
         return failed(std::move(t), "TLS index slot outside image");
@@ -58,6 +63,7 @@ TlsLayout resolveTlsLayout(const uint8_t* mapped, const ParsedImage& img,
         uint32_t slotRva;
         if (!vaToRva(d.AddressOfCallBacks, actualBase, sizeOfImage, sizeof(uint64_t), slotRva))
             return failed(std::move(t), "TLS callback array outside image");
+        t.callbacksRva = slotRva;
         for (;;) {
             if (sizeof(uint64_t) > sizeOfImage - slotRva)
                 return failed(std::move(t), "TLS callback array not terminated inside image");
@@ -70,6 +76,20 @@ TlsLayout resolveTlsLayout(const uint8_t* mapped, const ParsedImage& img,
     }
 
     return t;
+}
+
+std::string checkStaticTlsFit(const TlsLayout& tls, uint32_t capacity,
+                              uint32_t maxAlignment) {
+    const uint64_t need = uint64_t{tls.rawDataSize} + tls.sizeOfZeroFill;
+    if (need > capacity)
+        return "TLS template of " + std::to_string(need) +
+               " bytes exceeds the static TLS host capacity of " +
+               std::to_string(capacity) + " bytes";
+    if (tls.alignment > maxAlignment)
+        return "TLS alignment of " + std::to_string(tls.alignment) +
+               " bytes exceeds the static TLS host alignment of " +
+               std::to_string(maxAlignment) + " bytes";
+    return {};
 }
 
 } // namespace ol::mapper

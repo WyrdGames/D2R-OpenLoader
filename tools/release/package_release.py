@@ -50,6 +50,7 @@ BINARIES = (
     Binary("OpenLoaderCore.dll", "core/compose", RUNTIME_ZIP, True),
     Binary("OpenLoaderCompatCore.dll", "compat/d2rcore", RUNTIME_ZIP, False),
     Binary("ol_mapper_launch.exe", "compat/mapper", RUNTIME_ZIP, True),
+    Binary("ol_tls_host.dll", "compat/mapper", RUNTIME_ZIP, True),
     Binary("openloader-lua.dll", "plugins/openloader-lua", RUNTIME_ZIP, True),
     Binary("ol_fakehost.exe", "tests/fakegame", SDK_ZIP, False),
 )

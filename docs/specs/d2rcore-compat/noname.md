@@ -203,7 +203,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 1208 | STUB | `__cdecl` | Register-adapter stub; clamp value by TLS mode flag | yes |
 | 1210 | STUB | `__cdecl` | Register-adapter stub; save volatile regs, map id ranges | yes |
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
-| 1344 | STUB | `__cdecl` | Register-adapter stub; TXT "Expansion" row test (reader in rsi) | yes |
+| 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
 | 1361 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1362 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
 | 1367 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
@@ -318,13 +318,14 @@ uintptr_t* platform_factory(void* ctx, uintptr_t* out)
 
 The game calls this ordinal once, while it builds its platform record, to decide whether it runs
 in PC mode or Steam mode. The record is a tagged word: its low two bits are the **mode**, and
-mode 1 is PC mode. Every other mode is a Steam mode.
+mode 1 is PC mode, and modes 0 and 3 are Steam modes. Mode 2 is not a known mode.
 
 1. Call `game.fn.platform_factory(ctx, out)` with both arguments unchanged and return its result
    unchanged. The game's factory writes the record through `out`.
 2. Log the mode from the returned record: `PlatformFactory: mode <m> (PC)` at INFO for mode 1;
-   otherwise `PlatformFactory: mode <m> is Steam mode; Steam mode is not supported` at WARN. A
-   null result logs an ERROR instead.
+   `PlatformFactory: mode <m> is Steam mode; Steam mode is not supported` at WARN for modes 0
+   and 3; otherwise `PlatformFactory: mode <m> is unknown` at WARN. A null result logs an ERROR
+   instead.
 3. Nothing else. The export does not rewrite the record or any table it points to, and it never
    intercepts, patches or answers a Steamworks call on the game's behalf.
 
@@ -1175,6 +1176,9 @@ Plugin C's callback still runs. No exception propagates to the caller.
 **Call:** ordinal 125 again, the factory writing an aligned table address (mode 0).
 **Expected:** the record is returned unchanged; one WARN line containing `mode 0 is Steam mode;
 Steam mode is not supported`.
+**Call:** ordinal 125 again, the factory writing mode 3, then mode 2.
+**Expected:** mode 3 logs the same Steam WARN line; mode 2 logs one WARN line containing
+`mode 2 is unknown` and nothing about Steam.
 
 #### V15-13: Boot-path forwards
 
@@ -1192,6 +1196,9 @@ arguments; the loader slots return true, false, true.
 true, false, true; nothing is logged.
 **Call:** 186, 1068 and 102 with nothing bound.
 **Expected:** 102 returns false; two ERROR lines naming `game.fn.panel_186` and `game.fn.panel_1068`.
+**Call:** 186–190 with nothing bound.
+**Expected:** five ERROR lines, each led by the export's registered name: `MainMenuPanelHook186`,
+`MainMenuPanelHook187`, `MainMenuPanelHook188`, `ControllerOverlayHook189`, `ControllerOverlayHook190`.
 
 #### V15-17: TXT "Expansion" row test
 
@@ -1202,7 +1209,8 @@ true, false, true; nothing is logged.
 **Setup:** header `*note\0Name\0`. **Expected:** the second column decides (0 for `Expansion`);
 with one column or zero columns, 1. With only comment columns, 1.
 **Expected:** 1 for `Expansions`, `Expansio`, a field ending in a newline, and an unterminated field.
-**Call:** the 1344 export itself, on Windows entered with the reader in `rsi` and `rdx` cleared.
+**Call:** the 1344 export itself, found by ordinal and by its registered name `TxtExpansionRowTest`,
+on Windows entered with the reader in `rsi` and `rdx` cleared.
 **Expected:** the same results as the direct calls.
 
 #### V15-15: Archive-manager storage selection

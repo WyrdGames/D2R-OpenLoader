@@ -426,6 +426,8 @@ static void log_unbound(const char* export_name, const char* binding) {
 
 constexpr uintptr_t kPlatformModeMask = 3;
 constexpr uintptr_t kPlatformModePc = 1;
+constexpr uintptr_t kPlatformModeSteam = 0;
+constexpr uintptr_t kPlatformModeSteamAlt = 3;
 
 static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
     if (!g_nb.fn_platform_factory) {
@@ -444,8 +446,11 @@ static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
         if (mode == kPlatformModePc) {
             std::snprintf(line, sizeof(line), "PlatformFactory: mode %u (PC)", mode);
             log_line("INFO", line);
-        } else {
+        } else if (mode == kPlatformModeSteam || mode == kPlatformModeSteamAlt) {
             std::snprintf(line, sizeof(line), "PlatformFactory: mode %u is Steam mode; Steam mode is not supported", mode);
+            log_line("WARN", line);
+        } else {
+            std::snprintf(line, sizeof(line), "PlatformFactory: mode %u is unknown", mode);
             log_line("WARN", line);
         }
     } catch (...) {}
@@ -926,7 +931,7 @@ static intptr_t NONAME_115(void) {
 
 static void NONAME_186(void* panel, void* message) {
     if (!g_nb.fn_panel_186) {
-        log_unbound("PanelHook186", "game.fn.panel_186");
+        log_unbound("MainMenuPanelHook186", "game.fn.panel_186");
         return;
     }
     g_nb.fn_panel_186(panel, message);
@@ -934,7 +939,7 @@ static void NONAME_186(void* panel, void* message) {
 
 static void NONAME_187(void* panel, void* message) {
     if (!g_nb.fn_panel_187) {
-        log_unbound("PanelHook187", "game.fn.panel_187");
+        log_unbound("MainMenuPanelHook187", "game.fn.panel_187");
         return;
     }
     g_nb.fn_panel_187(panel, message);
@@ -942,7 +947,7 @@ static void NONAME_187(void* panel, void* message) {
 
 static void NONAME_188(void* panel) {
     if (!g_nb.fn_panel_188) {
-        log_unbound("PanelHook188", "game.fn.panel_188");
+        log_unbound("MainMenuPanelHook188", "game.fn.panel_188");
         return;
     }
     g_nb.fn_panel_188(panel);
@@ -950,7 +955,7 @@ static void NONAME_188(void* panel) {
 
 static void NONAME_189(void* panel) {
     if (!g_nb.fn_panel_189) {
-        log_unbound("PanelHook189", "game.fn.panel_189");
+        log_unbound("ControllerOverlayHook189", "game.fn.panel_189");
         return;
     }
     g_nb.fn_panel_189(panel);
@@ -958,7 +963,7 @@ static void NONAME_189(void* panel) {
 
 static void NONAME_190(void* panel, void* message) {
     if (!g_nb.fn_panel_190) {
-        log_unbound("PanelHook190", "game.fn.panel_190");
+        log_unbound("ControllerOverlayHook190", "game.fn.panel_190");
         return;
     }
     g_nb.fn_panel_190(panel, message);
@@ -1962,9 +1967,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1210, "MapIdRanges", NONAME_1210);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
-    REG(1344, "BoundsCheckedSpanCompare", ol_cr_noname_1344_entry);
+    REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);
 #else
-    REG(1344, "BoundsCheckedSpanCompare", ol_cr_noname_1344_row_check);
+    REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 
     /* §14 SRW-locked table accessors (5 ordinals) */
