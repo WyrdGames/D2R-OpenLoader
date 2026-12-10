@@ -23,6 +23,18 @@ void bindStaticTls(uint8_t* imageBase, const TlsLayout& tls);
 
 void unbindStaticTls();
 
+// Holds the loader lock so bind or unbind and the process callbacks never interleave with a thread's attach or detach; needs a successful installStaticTls.
+class LoaderLock {
+public:
+    LoaderLock();
+    ~LoaderLock();
+    LoaderLock(const LoaderLock&) = delete;
+    LoaderLock& operator=(const LoaderLock&) = delete;
+
+private:
+    uintptr_t lockToken_{};
+};
+
 #endif
 
 } // namespace ol::mapper

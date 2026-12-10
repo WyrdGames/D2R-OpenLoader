@@ -291,16 +291,16 @@ If `actualBase != preferredBase` (the image was not loaded at its preferred base
    - Load `ol_tls_host.dll` from the launcher's directory and pin it (`GET_MODULE_HANDLE_EX_FLAG_PIN`); it is never unloaded. Its exports `ol_tls_host_query` and `ol_tls_host_bind` follow `ol_mapper/tls_host_abi.h`.
    - Refuse the image with exit code 26 when `EndAddressOfRawData - StartAddressOfRawData + SizeOfZeroFill` exceeds the host capacity, when the alignment in `Characteristics` (`IMAGE_SCN_ALIGN_*` bits) exceeds 16 bytes, when the host cannot be loaded, or when it already serves another mapped image. An alignment code above 14 is malformed and fails with exit code 25.
    - Overwrite the host's TLS template with the image template followed by zeros up to the host capacity. The loader copies that template into every thread created afterwards.
-   - For every existing thread of the process, find its block through `TEB->ThreadLocalStoragePointer[hostIndex]` and copy the new template into it. A thread without a block yet receives it from the rewritten template.
+   - Copy the new template into the mapping thread's block, `TEB->ThreadLocalStoragePointer[hostIndex]`. Then, for every other thread of the process: open it for suspend/resume and limited query, suspend it, confirm it is still running (`STILL_ACTIVE`), read its TEB and copy the template into its block under SEH, then resume it and close the handle. A thread without a block yet receives it from the rewritten template. A fault while copying refuses the image with exit code 26.
    - Write the host's TLS index into the `AddressOfIndex` slot.
    All of this happens before any image code runs.
 6. **Protection:** apply the final section protections (section 6.3) and call `FlushInstructionCache` before any image code runs, so TLS callbacks execute from their executable pages.
 7. **TLS callback invocation:**
-   - Bind the image to the host with its base and its null-terminated callback array. From then on, the host forwards `DLL_THREAD_ATTACH` (2) and `DLL_THREAD_DETACH` (3) for every thread to each image callback, in array order.
+   - Take the loader lock (`LdrLockLoaderLock`, resolved from ntdll at run time) and hold it while binding and running the process-attach callbacks. Bind the image to the host with its base and its null-terminated callback array. The host then forwards `DLL_THREAD_ATTACH` (2) and `DLL_THREAD_DETACH` (3) for every thread to each image callback, in array order, each call guarded by SEH (`__C_specific_handler` from ntdll, since the host has no CRT). Thread notifications also run under the loader lock, so none reaches the image before its process attach has finished.
    - Each callback has the signature: `void NTAPI callback(PVOID DllHandle, DWORD Reason, PVOID Reserved)`.
    - Call each callback with `DllHandle = actualBase`, `Reason = DLL_PROCESS_ATTACH` (1), `Reserved = NULL`, in array order.
    - A callback that raises an exception during `DLL_PROCESS_ATTACH` is caught (via SEH `__try`/`__except`) and logged as a warning; the mapper continues to the next callback. A failing TLS callback does NOT abort the launch.
-8. At teardown, call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, then unbind the image from the host. The host's TLS index is not freed and no TLS storage is released: the loader owns every thread's block.
+8. At teardown, under the loader lock, unbind the image from the host and then call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, so no thread notification follows process detach. The host's TLS index is not freed and no TLS storage is released: the loader owns every thread's block.
 
 ---
 
@@ -399,7 +399,7 @@ After the entry point returns (or the process is otherwise terminating):
 
 1. Call `callbacks.onShutdown()` if it is non-NULL (and has not already been called).
 2. Call `ol_host_detach()`. This restores all hooks and page protections inside the mapped image.
-3. Invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order and unbind the image from the static TLS host (section 6.8), while their unwind data is still registered.
+3. Unbind the image from the static TLS host and invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order (section 6.8), while their unwind data is still registered.
 4. Call `RtlDeleteFunctionTable` for the exception directory (section 6.7).
 5. Call `VirtualFree(actualBase, 0, MEM_RELEASE)` to release the mapped image.
 6. Call `FreeLibrary` on the core DLL.
@@ -598,7 +598,7 @@ All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game im
 
 **Input:** A synthetic PE64 with a TLS callback that raises `STATUS_ACCESS_VIOLATION` on `DLL_PROCESS_ATTACH`, followed by a counting callback.
 **Steps:** Map and invoke TLS callbacks.
-**Expected:** The exception is caught, logged as a warning. The mapper continues and the second callback runs. Mapping succeeds.
+**Expected:** The exception is caught and the warning is logged. The mapper continues and the second callback runs. Mapping succeeds.
 
 ### TV-11: Corrupted PE rejection (bad magic)
 
@@ -736,13 +736,13 @@ All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game im
 
 **Input:** A synthetic PE64 whose TLS template is 0x40 non-zero bytes with 0x30 bytes of zero fill and 16-byte alignment.
 **Steps:** Start a thread that waits, map the image, then read the block behind the image's index slot on the mapping thread, on the waiting thread, and on a thread created after mapping.
-**Expected:** All three blocks are distinct, 16-byte aligned, start with the template bytes and continue with zeros.
+**Expected:** All three blocks are distinct (the waiting thread stays alive until the third has been read), 16-byte aligned, start with the template bytes and continue with zeros.
 
 ### TV-34: Static TLS refusals
 
 **Input:** A synthetic PE64 whose template plus zero fill exceeds 64 KiB, and one whose TLS alignment is 32 bytes.
 **Steps:** Map each.
-**Expected:** Both fail with exit code 26 and a diagnostic naming the capacity or the alignment.
+**Expected:** Both fail with exit code 26 and a diagnostic naming the capacity or the alignment. Mapping a second TLS image while the first is still bound fails with exit code 26, and so does a copy of the test executable started from a directory without `ol_tls_host.dll`.
 
 ### TV-35: TLS alignment and capacity check
 

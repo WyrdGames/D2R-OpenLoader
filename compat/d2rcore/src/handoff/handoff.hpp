@@ -124,9 +124,9 @@ struct State {
 State& state();
 void   reset_state();
 
-// Returns the calling thread's static TLS block for `index`, or null; tests substitute their own.
-using TlsBlockProbe = void* (*)(uint32_t index);
-void set_tls_block_probe(TlsBlockProbe probe);
+// True when `index` is the static TLS host's index, or without the host has a block on this thread; tests substitute their own.
+using TlsIndexCheck = bool (*)(uint32_t index);
+void set_tls_index_check(TlsIndexCheck check);
 
 } // namespace ol::cr::handoff
 

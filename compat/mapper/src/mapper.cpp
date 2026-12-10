@@ -307,6 +307,7 @@ MapResult mapPe64(const std::vector<uint8_t>& fileData,
     FlushInstructionCache(GetCurrentProcess(), base, img.opt.SizeOfImage);
 
     if (tls.present) {
+        LoaderLock lock;
         bindStaticTls(bptr, tls);
         r.image.tlsBound = true;
         for (uint64_t cb : tls.callbacks) {
@@ -327,12 +328,13 @@ void freeMappedImage(MappedImage& mapped, const ParsedImage& img) {
     if (mapped.tlsBound) {
         auto* bptr = static_cast<uint8_t*>(mapped.base);
         TlsLayout tls = resolveTlsLayout(bptr, img, reinterpret_cast<uint64_t>(bptr));
+        LoaderLock lock;
+        unbindStaticTls();
         for (auto it = tls.callbacks.rbegin(); it != tls.callbacks.rend(); ++it) {
             if (!invokeTlsCallback(reinterpret_cast<TlsCallback>(static_cast<uintptr_t>(*it)),
                                    mapped.base, DLL_PROCESS_DETACH))
                 globalLogger().log(LogLevel::Warn, "TLS callback raised exception on detach");
         }
-        unbindStaticTls();
         mapped.tlsBound = false;
     }
 

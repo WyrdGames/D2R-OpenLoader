@@ -5,7 +5,10 @@
 #include "ol_mapper/mapper.h"
 #include "ol_mapper/relocations.h"
 #include "ol_mapper/tls.h"
+#include "ol_mapper/log.h"
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -110,6 +113,7 @@ volatile LONG g_reasons[4];
 enum class Cb { Count, FaultOnAttach };
 
 struct StaticTlsSpec {
+    uint64_t        imageBase{mt::Pe64Builder{}.imageBase};
     uint32_t        templateSize{0x40};
     uint32_t        zeroFill{0x30};
     uint32_t        characteristics{kAlign16};
@@ -118,15 +122,16 @@ struct StaticTlsSpec {
 
 uint8_t templateByte(uint32_t i) { return static_cast<uint8_t>(0x11 + i); }
 
-// Callbacks run in the mapped image: Count does ++g_reasons[reason]; FaultOnAttach reads address 0 on reason 1.
+// Callbacks run in the mapped image: Count does ++g_reasons[reason]; FaultOnAttach reads address 0 on reasons 1 and 2.
 mt::Pe64Builder staticTlsImage(const StaticTlsSpec& spec) {
     mt::Pe64Builder b;
+    b.imageBase = spec.imageBase;
     std::vector<uint8_t> text(0x40, 0xCC);
     const uint64_t counters = reinterpret_cast<uint64_t>(&g_reasons[0]);
     const uint8_t count[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x89, 0xD2, 0xFF, 0x04, 0x90, 0xC3};
     std::memcpy(text.data() + kCountCodeOff, count, sizeof(count));
     std::memcpy(text.data() + kCountCodeOff + 2, &counters, sizeof(counters));
-    const uint8_t fault[] = {0x83, 0xFA, 0x01, 0x75, 0x04, 0x31, 0xC0, 0x8B, 0x00, 0xC3};
+    const uint8_t fault[] = {0x83, 0xFA, 0x01, 0x74, 0x05, 0x83, 0xFA, 0x02, 0x75, 0x04, 0x31, 0xC0, 0x8B, 0x00, 0xC3};
     std::memcpy(text.data() + kFaultCodeOff, fault, sizeof(fault));
     b.addSection(".text", kScnMemExecute | kScnMemRead, text);
 
@@ -154,6 +159,8 @@ mt::Pe64Builder staticTlsImage(const StaticTlsSpec& spec) {
 struct Probe {
     uint32_t  index{};
     HANDLE    go{nullptr};
+    HANDLE    read{nullptr};
+    HANDLE    hold{nullptr};
     uintptr_t block{};
     uint8_t   bytes[kProbeBytes]{};
 };
@@ -169,6 +176,8 @@ DWORD WINAPI probeThread(void* arg) {
     auto* p = static_cast<Probe*>(arg);
     if (p->go) WaitForSingleObject(p->go, INFINITE);
     readOwnBlock(*p);
+    if (p->read) SetEvent(p->read);
+    if (p->hold) WaitForSingleObject(p->hold, INFINITE);
     return 0;
 }
 
@@ -210,9 +219,52 @@ Mapped mapSpec(const StaticTlsSpec& spec) {
 
 LONG reasonCount(int reason) { return InterlockedCompareExchange(&g_reasons[reason], 0, 0); }
 
+std::string readAll(FILE* f) {
+    std::string out;
+    std::rewind(f);
+    char buf[512];
+    for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;)
+        out.append(buf, n);
+    return out;
+}
+
+// Runs a copy of this executable from a directory without ol_tls_host.dll and returns its exit code.
+DWORD exitCodeWithoutHost() {
+    wchar_t self[MAX_PATH], tmp[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (n == 0 || n == MAX_PATH || !GetTempPathW(MAX_PATH, tmp)) return 0xFFFFFFFFu;
+    std::wstring dir = std::wstring(tmp) + L"ol_mapper_nohost_" + std::to_wstring(GetCurrentProcessId());
+    std::wstring exe = dir + L"\\ol_mapper_tests.exe";
+    DWORD code = 0xFFFFFFFFu;
+    if (CreateDirectoryW(dir.c_str(), nullptr) && CopyFileW(self, exe.c_str(), FALSE)) {
+        std::wstring cmd = L"\"" + exe + L"\" --map-static-tls-fixture";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                           dir.c_str(), &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    DeleteFileW(exe.c_str());
+    RemoveDirectoryW(dir.c_str());
+    return code;
+}
+
 #endif // _WIN32
 
 } // namespace
+
+#ifdef _WIN32
+int map_static_tls_fixture() {
+    auto m = mapSpec(StaticTlsSpec{});
+    if (m.mr.image.base) freeMappedImage(m.mr.image, m.img);
+    return m.mr.ok ? kExitOk : m.mr.exitCode;
+}
+#endif
 
 // TV-09: callbacks run after the image pages are protected, and thread attach and detach reach them through the host.
 static void tv09_tls_callbacks() {
@@ -255,9 +307,20 @@ static void tv10_tls_callback_exception() {
     StaticTlsSpec spec;
     spec.callbacks = {Cb::FaultOnAttach, Cb::Count};
     const LONG attach0 = reasonCount(1);
+    FILE* logFile = std::tmpfile();
+    MT_CHECK(logFile != nullptr);
+    if (logFile) globalLogger().setOutput(logFile);
     auto m = mapSpec(spec);
+    globalLogger().setOutput(stderr);
     MT_CHECK(m.mr.ok);
     MT_CHECK_EQ(reasonCount(1) - attach0, LONG{1});
+    if (logFile) {
+        MT_CHECK_STR_CONTAINS(readAll(logFile), "TLS callback raised exception");
+        std::fclose(logFile);
+    }
+    const LONG thrAttach0 = reasonCount(2);
+    runThread(idleThread, nullptr);
+    MT_CHECK(reasonCount(2) - thrAttach0 >= 1);
     if (m.mr.image.base) freeMappedImage(m.mr.image, m.img);
 #else
     MT_SKIP(tv10_tls_callback_exception, "Windows-only");
@@ -270,6 +333,8 @@ static void tv33_static_tls_threads() {
     StaticTlsSpec spec;
     Probe early;
     early.go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    early.read = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    early.hold = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE earlyThread = CreateThread(nullptr, 0, probeThread, &early, 0, nullptr);
     MT_CHECK(early.go != nullptr && earlyThread != nullptr);
 
@@ -284,20 +349,24 @@ static void tv33_static_tls_threads() {
         self.index = early.index = later.index = idx;
         readOwnBlock(self);
         SetEvent(early.go);
-        WaitForSingleObject(earlyThread, INFINITE);
+        WaitForSingleObject(early.read, INFINITE);
         runThread(probeThread, &later);
+        SetEvent(early.hold);
+        WaitForSingleObject(earlyThread, INFINITE);
 
         checkProbe(self, spec.templateSize, spec.zeroFill);
         checkProbe(early, spec.templateSize, spec.zeroFill);
         checkProbe(later, spec.templateSize, spec.zeroFill);
-        MT_CHECK(self.block != early.block && self.block != later.block);
+        MT_CHECK(self.block != early.block && early.block != later.block && self.block != later.block);
     } else {
         std::fprintf(stderr, "  map: %s\n", m.mr.diagnostic.c_str());
         SetEvent(early.go);
+        SetEvent(early.hold);
         WaitForSingleObject(earlyThread, INFINITE);
     }
     if (earlyThread) CloseHandle(earlyThread);
-    if (early.go) CloseHandle(early.go);
+    for (HANDLE h : {early.go, early.read, early.hold})
+        if (h) CloseHandle(h);
     if (m.mr.image.base) freeMappedImage(m.mr.image, m.img);
 #else
     MT_SKIP(tv33_static_tls_threads, "Windows-only");
@@ -321,6 +390,19 @@ static void tv34_static_tls_refusals() {
     MT_CHECK_EQ(al.mr.exitCode, kExitStaticTls);
     MT_CHECK_STR_CONTAINS(al.mr.diagnostic, "alignment");
     if (al.mr.image.base) freeMappedImage(al.mr.image, al.img);
+
+    auto first = mapSpec(StaticTlsSpec{});
+    MT_CHECK(first.mr.ok);
+    StaticTlsSpec other;
+    other.imageBase = 0x0000000570000000ULL;
+    auto second = mapSpec(other);
+    MT_CHECK(!second.mr.ok);
+    MT_CHECK_EQ(second.mr.exitCode, kExitStaticTls);
+    MT_CHECK_STR_CONTAINS(second.mr.diagnostic, "already serves");
+    if (second.mr.image.base) freeMappedImage(second.mr.image, second.img);
+    if (first.mr.image.base) freeMappedImage(first.mr.image, first.img);
+
+    MT_CHECK_EQ(exitCodeWithoutHost(), static_cast<DWORD>(kExitStaticTls));
 #else
     MT_SKIP(tv34_static_tls_refusals, "Windows-only");
 #endif

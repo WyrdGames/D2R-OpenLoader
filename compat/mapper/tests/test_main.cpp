@@ -12,8 +12,15 @@ extern void run_mapping_tests();
 extern void run_exception_tests();
 extern void run_tls_tests();
 extern void run_integration_tests();
+#ifdef _WIN32
+extern int map_static_tls_fixture();
+#endif
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    if (argc == 2 && std::strcmp(argv[1], "--map-static-tls-fixture") == 0)
+        return map_static_tls_fixture();
+#endif
     bool runAll = (argc < 2);
     auto want = [&](const char* name) {
         if (runAll) return true;

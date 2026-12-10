@@ -32,10 +32,14 @@ struct ThreadBasicInformation {
 };
 
 using NtQueryInformationThreadFn = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+using LdrLockLoaderLockFn        = LONG (NTAPI*)(ULONG, ULONG*, ULONG_PTR*);
+using LdrUnlockLoaderLockFn      = LONG (NTAPI*)(ULONG, ULONG_PTR);
 
 struct Host {
-    OlTlsHostQueryFn query{nullptr};
-    OlTlsHostBindFn  bind{nullptr};
+    OlTlsHostQueryFn      query{nullptr};
+    OlTlsHostBindFn       bind{nullptr};
+    LdrLockLoaderLockFn   lockLoader{nullptr};
+    LdrUnlockLoaderLockFn unlockLoader{nullptr};
 };
 
 Host     g_host;
@@ -43,6 +47,16 @@ uint8_t* g_boundImage = nullptr;
 
 bool loadHost(std::string& diagnostic) {
     if (g_host.query) return true;
+
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    auto lockLoader = reinterpret_cast<LdrLockLoaderLockFn>(
+        reinterpret_cast<void*>(GetProcAddress(ntdll, "LdrLockLoaderLock")));
+    auto unlockLoader = reinterpret_cast<LdrUnlockLoaderLockFn>(
+        reinterpret_cast<void*>(GetProcAddress(ntdll, "LdrUnlockLoaderLock")));
+    if (!lockLoader || !unlockLoader) {
+        diagnostic = "static TLS host: ntdll lacks the loader lock exports";
+        return false;
+    }
 
     wchar_t exePath[MAX_PATH];
     DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
@@ -74,14 +88,47 @@ bool loadHost(std::string& diagnostic) {
         diagnostic = "static TLS host: ol_tls_host.dll lacks its exports";
         return false;
     }
+    g_host.lockLoader = lockLoader;
+    g_host.unlockLoader = unlockLoader;
     g_host.query = query;
     g_host.bind = bind;
     return true;
 }
 
-void* threadTlsBlock(uint8_t* teb, uint32_t index) {
-    auto* slots = *reinterpret_cast<void***>(teb + kTebTlsPointerOffset);
-    return slots ? slots[index] : nullptr;
+// Plain function without C++ objects: __try cannot share a frame with unwinding.
+bool copyBlockGuarded(uint8_t* teb, uint32_t index, const void* src, size_t size) noexcept {
+    __try {
+        auto* slots = *reinterpret_cast<void***>(teb + kTebTlsPointerOffset);
+        // A thread without a block yet takes it from the rewritten template when the loader allocates it.
+        if (slots && slots[index])
+            std::memcpy(slots[index], src, size);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool copyIntoSuspendedThread(DWORD tid, const OlTlsHostInfo& info,
+                             NtQueryInformationThreadFn query, std::string& diagnostic) {
+    HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+    if (!th) return true;
+    bool ok = true;
+    if (SuspendThread(th) != static_cast<DWORD>(-1)) {
+        DWORD code = 0;
+        ThreadBasicInformation tbi{};
+        if (GetExitCodeThread(th, &code) && code == STILL_ACTIVE &&
+            query(th, kThreadBasicInformation, &tbi, sizeof(tbi), nullptr) >= 0 &&
+            tbi.TebBaseAddress) {
+            ok = copyBlockGuarded(static_cast<uint8_t*>(tbi.TebBaseAddress), info.tlsIndex,
+                                  info.templateStart, info.capacity);
+            if (!ok)
+                diagnostic = "static TLS host: faulted copying the template into thread " +
+                             std::to_string(tid);
+        }
+        ResumeThread(th);
+    }
+    CloseHandle(th);
+    return ok;
 }
 
 bool copyIntoExistingThreads(const OlTlsHostInfo& info, std::string& diagnostic) {
@@ -91,28 +138,27 @@ bool copyIntoExistingThreads(const OlTlsHostInfo& info, std::string& diagnostic)
         diagnostic = "static TLS host: NtQueryInformationThread unavailable";
         return false;
     }
+    if (!copyBlockGuarded(reinterpret_cast<uint8_t*>(NtCurrentTeb()), info.tlsIndex,
+                          info.templateStart, info.capacity)) {
+        diagnostic = "static TLS host: faulted copying the template into the mapping thread";
+        return false;
+    }
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) {
         diagnostic = "static TLS host: thread snapshot failed";
         return false;
     }
     const DWORD pid = GetCurrentProcessId();
+    const DWORD self = GetCurrentThreadId();
+    bool ok = true;
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
-    for (BOOL more = Thread32First(snap, &te); more; more = Thread32Next(snap, &te)) {
-        if (te.th32OwnerProcessID != pid) continue;
-        HANDLE th = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-        if (!th) continue;
-        ThreadBasicInformation tbi{};
-        LONG status = query(th, kThreadBasicInformation, &tbi, sizeof(tbi), nullptr);
-        CloseHandle(th);
-        if (status < 0 || !tbi.TebBaseAddress) continue;
-        // A thread without a block yet takes it from the rewritten template when the loader allocates it.
-        if (void* block = threadTlsBlock(static_cast<uint8_t*>(tbi.TebBaseAddress), info.tlsIndex))
-            std::memcpy(block, info.templateStart, info.capacity);
+    for (BOOL more = Thread32First(snap, &te); ok && more; more = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID == pid && te.th32ThreadID != self)
+            ok = copyIntoSuspendedThread(te.th32ThreadID, info, query, diagnostic);
     }
     CloseHandle(snap);
-    return true;
+    return ok;
 }
 
 } // namespace
@@ -151,6 +197,14 @@ void bindStaticTls(uint8_t* imageBase, const TlsLayout& tls) {
     g_host.bind(imageBase, tls.callbacksRva
                                ? reinterpret_cast<const uint64_t*>(imageBase + tls.callbacksRva)
                                : nullptr);
+}
+
+LoaderLock::LoaderLock() {
+    g_host.lockLoader(0, nullptr, &lockToken_);
+}
+
+LoaderLock::~LoaderLock() {
+    g_host.unlockLoader(0, lockToken_);
 }
 
 void unbindStaticTls() {

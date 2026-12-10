@@ -97,17 +97,22 @@ game image's static TLS index already has a block on the calling thread.
 6. `tlsDirRva + sizeof(IMAGE_TLS_DIRECTORY64)` fits within `imageSize`.
 7. The TLS index pointer (`AddressOfIndex`) lies within the mapped image.
 
-**Game binding and TLS check (failure returns 0).**
+**TLS check (checked; failure returns 0).**
 
-8. Run the game-address binders: `game.fn.run_binders(gameBase)`.  This populates the core's
-   internal address slots with pointers into the game image.  If the binding function is absent
-   from the binding registry, this step is skipped and forwarded exports will not resolve.
-9. Never writes the game image's TLS index slot (`*AddressOfIndex`).  The image mapper owns it
+8. Never writes the game image's TLS index slot (`*AddressOfIndex`).  The image mapper owns it
    and has already written the static TLS index that carries the image's TLS template; index 0
    is a valid index like any other.
-10. The calling thread must have a static TLS block for that index
-    (`TEB->ThreadLocalStoragePointer[*AddressOfIndex]` is non-null).  Otherwise the export logs
-    the index and returns 0.
+9. When `ol_tls_host.dll` is loaded, the index must equal the index its `ol_tls_host_query`
+   export reports.  Otherwise the calling thread must have a static TLS block for that index
+   (`TEB->ThreadLocalStoragePointer[*AddressOfIndex]` is non-null), read under SEH so a bad
+   index fails instead of faulting.  On failure the export logs the index and returns 0 before
+   any game binding runs.
+
+**Game binding.**
+
+10. Run the game-address binders: `game.fn.run_binders(gameBase)`.  This populates the core's
+    internal address slots with pointers into the game image.  If the binding function is absent
+    from the binding registry, this step is skipped and forwarded exports will not resolve.
 
 **Success.** The export records `gameBase`, `imageSize`, `gamePath` and `tlsDirRva` in the host
 state, marks the module as prepared, and returns 1.
@@ -242,7 +247,7 @@ strings.  Not a single game, archive or image byte is used.
 | V-01-10 | `D2RCore_PrepareGame` | TLS index pointer outside image | returns 0 |
 | V-01-11 | `D2RCore_PrepareGame` | called twice with valid args | first returns 1, second returns 0 |
 | V-01-12 | `D2RCore_PrepareGame` | valid synthetic PE64 whose TLS index slot already holds a non-zero index | returns 1; `*AddressOfIndex` keeps that index |
-| V-01-13 | `D2RCore_PrepareGame` | valid synthetic PE64 whose TLS index has no block on the calling thread | returns 0; slot unchanged |
+| V-01-13 | `D2RCore_PrepareGame` | valid synthetic PE64 whose TLS index fails the TLS check, with a game binder registered | returns 0; slot unchanged; binder not run |
 | V-02-1 | `D2RCore_InitializeGame` | `PrepareGame` not called | returns 0 |
 | V-02-2 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; game dir with one ABI-4 fixture plugin | returns 1; plugin loaded |
 | V-02-3 | `D2RCore_InitializeGame` | `PrepareGame` succeeded; called twice | first returns 1, second returns 0 |

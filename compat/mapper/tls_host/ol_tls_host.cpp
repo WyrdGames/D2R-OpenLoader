@@ -55,7 +55,11 @@ extern "C" BOOL WINAPI ol_tls_host_entry(HINSTANCE, DWORD reason, LPVOID) {
         return TRUE;
     const uint64_t* cb = g_callbacks;
     void* base = g_imageBase;
-    for (; cb && *cb; ++cb)
-        reinterpret_cast<ImageTlsCallback>(static_cast<uintptr_t>(*cb))(base, reason, nullptr);
+    for (; cb && *cb; ++cb) {
+        __try {
+            reinterpret_cast<ImageTlsCallback>(static_cast<uintptr_t>(*cb))(base, reason, nullptr);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     return TRUE;
 }

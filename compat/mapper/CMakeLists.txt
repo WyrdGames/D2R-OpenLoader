@@ -66,6 +66,17 @@ if(WIN32)
   if(MSVC)
     target_compile_options(ol_tls_host PRIVATE /W4 /WX /permissive- /GS- /Zl /utf-8)
     target_link_options(ol_tls_host PRIVATE /NODEFAULTLIB /ENTRY:ol_tls_host_entry)
+    # __try needs __C_specific_handler; with no CRT it comes from ntdll, which the SDK import library lacks.
+    set(OL_NTDLL_SEH_LIB "${CMAKE_CURRENT_BINARY_DIR}/ntdll_seh.lib")
+    add_custom_command(
+      OUTPUT "${OL_NTDLL_SEH_LIB}"
+      COMMAND "${CMAKE_AR}" /nologo /machine:x64
+              "/def:${CMAKE_CURRENT_SOURCE_DIR}/tls_host/ntdll_seh.def" "/out:${OL_NTDLL_SEH_LIB}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tls_host/ntdll_seh.def"
+      VERBATIM)
+    add_custom_target(ol_ntdll_seh_lib DEPENDS "${OL_NTDLL_SEH_LIB}")
+    add_dependencies(ol_tls_host ol_ntdll_seh_lib)
+    target_link_libraries(ol_tls_host PRIVATE "${OL_NTDLL_SEH_LIB}")
   else()
     message(FATAL_ERROR "ol_tls_host needs the MSVC toolchain")
   endif()
