@@ -97,7 +97,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
     std::vector<uint8_t> field_copy;
     if (is_cube) {
         auto orig_sz = static_cast<size_t>(bcon("game.const.cube_row_size_original"));
-        if (rowSz != orig_sz) TablesAbort();
+        if (rowSz != orig_sz) TablesAbort("cube table row size does not match the expected original row size");
         auto fld_max = static_cast<size_t>(bcon("game.const.excel_field_max"));
         auto type_off = bfld("game.field.excel_field.type");
         auto off_off  = bfld("game.field.excel_field.offset");
@@ -115,7 +115,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
             void* f = static_cast<char*>(fields) + i * fld_stride;
             if (fr<intptr_t>(f, type_off) == end_val) { found_end = true; count = i + 1; break; }
         }
-        if (!found_end) TablesAbort();
+        if (!found_end) TablesAbort("cube table field list has no end entry");
 
         field_copy.resize(count * fld_stride);
         std::memcpy(field_copy.data(), fields, count * fld_stride);
@@ -134,7 +134,20 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
         use_sz = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
     }
 
-    if (g_tcs.LoadTable) g_tcs.LoadTable(ds, name, a3, a4, use_fields, use_sz, a7);
+    if (g_tcs.LoadTable) {
+        g_tcs.LoadTable(ds, name, a3, a4, use_fields, use_sz, a7);
+        return;
+    }
+    auto orig = bfn<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(
+        "game.fn.LoadExcelTable.original");
+    if (!orig) {
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+            "Cannot load Excel table %s: the game's table loader is not bound "
+            "(game.fn.LoadExcelTable.original).", name ? name : "(null)");
+        Fatal(msg);
+    }
+    orig(ds, name, a3, a4, use_fields, use_sz, a7);
 }
 
 // 2.3 CompileExcelFile (1039)
@@ -234,11 +247,9 @@ static void Exp_LoadOrWriteExcelCodePage(uint8_t ds, const char* name,
 static void Exp_CreateExcelFile(void* text) {
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto cp = bfld("game.field.vector.capacity");
-    auto ex = bfld("game.field.vector.external");
     auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
-    auto af = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
-    auto ff = bfn<void(void*)>("game.fn.mem_free");
+    auto af = mem_alloc_fn();
+    auto ff = mem_free_fn();
 
     char* data = static_cast<char*>(fr<void*>(text, dd));
     int64_t cnt = fr<int64_t>(text, cc);
@@ -254,8 +265,8 @@ static void Exp_CreateExcelFile(void* text) {
         Fatal("Cannot load Excel text: line endings exceed the buffer size limit.");
 
     int64_t newlen = cnt + n;
-    int64_t cap_val = fr<int64_t>(text, cp);
-    bool ext_val = fr<bool>(text, ex);
+    int64_t cap_val = VecCapacity(text);
+    bool ext_val = VecExternal(text);
 
     if (cap_val >= newlen && !ext_val) {
         for (int64_t r = cnt - 1, w = newlen - 1; r >= 0; --r) {
@@ -271,7 +282,7 @@ static void Exp_CreateExcelFile(void* text) {
         return;
     }
 
-    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), 16));
+    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
     if (!nb)
         Fatal("Cannot load Excel text: line-ending buffer allocation failed.");
 
@@ -287,14 +298,14 @@ static void Exp_CreateExcelFile(void* text) {
         std::memset(tmp_buf, 0, sizeof(tmp_buf));
         fw(tmp_buf, dd, static_cast<void*>(nb));
         fw(tmp_buf, cc, newlen);
-        fw(tmp_buf, cp, newlen);
+        VecSetCapacity(tmp_buf, newlen, false);
         if (orig) orig(tmp_buf);
         ff(nb);
     } else {
         ff(data);
         fw(text, dd, static_cast<void*>(nb));
         fw(text, cc, newlen);
-        fw(text, cp, newlen);
+        VecSetCapacity(text, newlen, false);
         if (orig) orig(text);
     }
 }
@@ -313,8 +324,8 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
     auto mp_rows_off = bfld("game.field.tables.monpet_rows");
     auto mp_cnt_off  = bfld("game.field.tables.monpet_count");
     auto row_stride  = static_cast<size_t>(bcon("game.const.monpet_row_stride"));
-    auto alloc_fn    = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
-    auto free_fn     = bfn<void(void*)>("game.fn.mem_free");
+    auto alloc_fn    = mem_alloc_fn();
+    auto free_fn     = mem_free_fn();
 
     const char* reason = nullptr;
     bool ok = false;
@@ -340,7 +351,7 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
                 reason = "the compiled canonical rows do not match the temporary target rows";
                 break;
             }
-            void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, 16);
+            void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, kTableAlign);
             if (!mem) { reason = "canonical row storage allocation failed"; break; }
             std::memcpy(mem, cap.rows, static_cast<size_t>(tmp_cnt) * row_stride);
 
@@ -367,7 +378,7 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
             break;
         }
 
-        void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, 16);
+        void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, kTableAlign);
         if (!mem) { reason = "canonical row storage allocation failed"; break; }
         std::memcpy(mem, view.rows, static_cast<size_t>(tmp_cnt) * row_stride);
 
@@ -412,13 +423,13 @@ static void Exp_LoadLevelsValidated(uint8_t ds) {
     if (n < 1 || n > 65536)
         Fatal("Levels requires 1-65536 rows, including reserved row 0");
 
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr("game.const.level_row_stride");
     auto id_off = bfld("game.field.level_row.id");
     auto act_off = bfld("game.field.level_row.act");
     for (int32_t i = 0; i < n; ++i) {
         void* row = tr(rows, i);
-        int32_t id = fr<int32_t>(row, id_off);
-        int32_t act = fr<int32_t>(row, act_off);
+        int32_t id = fr<uint16_t>(row, id_off);
+        int32_t act = fr<uint8_t>(row, act_off);
         if (id != i) Fatal("Levels.Id must equal its zero-based row index");
         if (act > 4) Fatal("Levels.Act must be 0-4");
     }
@@ -447,19 +458,39 @@ static void Exp_LoadLevelDefsValidated(uint8_t ds) {
 }
 
 // 3.4 helpers
-static void validate_table_common(const char* id_field_name,
+// Walks every chain of the game's name -> id hash index; the first node seen for an id wins.
+static std::unordered_map<int32_t, const char*> name_index_first_names(
+    const void* names, size_t count) {
+    auto bucket_count = static_cast<size_t>(fr<uint64_t>(names, bfld("game.field.name_index.bucket_count")));
+    auto* buckets = fr<char* const*>(names, bfld("game.field.name_index.buckets"));
+    auto next_off = bfld("game.field.name_node.next");
+    auto name_off = bfld("game.field.name_node.name");
+    auto id_off   = bfld("game.field.name_node.id");
+
+    std::unordered_map<int32_t, const char*> first_name;
+    for (size_t b = 0; buckets && b < bucket_count; ++b) {
+        for (const void* node = buckets[b]; node; node = fr<const void*>(node, next_off)) {
+            int32_t id = fr<int32_t>(node, id_off);
+            if (id >= 0 && static_cast<size_t>(id) < count && !first_name.count(id))
+                first_name[id] = fr<const char*>(node, name_off);
+        }
+    }
+    return first_name;
+}
+
+static void validate_table_common(const char* id_field_name, const char* stride_const,
     const char* tn, const void* rowspan, const void* names) {
     auto rs_first = bfld("game.field.row_span.first");
     auto rs_count = bfld("game.field.row_span.count");
     void* first = fr<void*>(rowspan, rs_first);
     auto count = static_cast<size_t>(fr<int64_t>(rowspan, rs_count));
     auto id_off = bfld(id_field_name);
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr(stride_const);
 
     std::unordered_set<int32_t> seen;
     for (size_t r = 0; r < count; ++r) {
-        void* row = tr(first, static_cast<int>(r));
-        int32_t id = fr<int32_t>(row, id_off);
+        void* row = tr(first, static_cast<int64_t>(r));
+        int32_t id = fr<uint16_t>(row, id_off);
         if (seen.count(id)) {
             char msg[256];
             std::snprintf(msg, sizeof(msg),
@@ -470,9 +501,7 @@ static void validate_table_common(const char* id_field_name,
     }
 
     if (!names) return;
-    auto nic = bfn<size_t(const void*)>("game.fn.name_index_count");
-    auto nie = bfn<void*(const void*)>("game.fn.name_index_entries");
-    size_t nc = nic(names);
+    auto nc = static_cast<size_t>(fr<uint64_t>(names, bfld("game.field.name_index.count")));
     if (nc == 0) return;
 
     if (nc != count) {
@@ -483,19 +512,7 @@ static void validate_table_common(const char* id_field_name,
         Fatal(msg);
     }
 
-    auto ne_name = bfld("game.field.name_entry.name");
-    auto ne_id   = bfld("game.field.name_entry.id");
-    auto ne_stride = static_cast<size_t>(bcon("game.const.name_entry_stride"));
-    auto* entries = static_cast<char*>(nie(names));
-
-    std::unordered_map<int32_t, const char*> first_name;
-    for (size_t i = 0; i < nc; ++i) {
-        void* e = entries + i * ne_stride;
-        int32_t eid = fr<int32_t>(e, ne_id);
-        if (eid >= 0 && static_cast<size_t>(eid) < count && !first_name.count(eid))
-            first_name[eid] = fr<const char*>(e, ne_name);
-    }
-
+    auto first_name = name_index_first_names(names, count);
     for (size_t id = 0; id < count; ++id) {
         auto it = first_name.find(static_cast<int32_t>(id));
         if (it == first_name.end() || !it->second || it->second[0] == '\0') {
@@ -510,11 +527,13 @@ static void validate_table_common(const char* id_field_name,
 
 static void Exp_ValidateSkillsTable(const char* tn, const void* rows,
                                     const void* names) {
-    validate_table_common("game.field.skill_row.id", tn, rows, names);
+    validate_table_common("game.field.skill_row.id", "game.const.skill_row_stride",
+                          tn, rows, names);
 }
 static void Exp_ValidateMissileTable(const char* tn, const void* rows,
                                      const void* names) {
-    validate_table_common("game.field.missile_row.id", tn, rows, names);
+    validate_table_common("game.field.missile_row.id", "game.const.missile_row_stride",
+                          tn, rows, names);
 }
 
 // 3.5 BuildItemTypeRelationships (1182)
@@ -525,8 +544,8 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
     auto rel_wc_off = bfld("game.field.tables.item_type_relations_wc");
     auto eq1_off = bfld("game.field.item_type_row.equiv1");
     auto eq2_off = bfld("game.field.item_type_row.equiv2");
-    auto B = static_cast<int>(bcon("game.const.relation_word_bits"));
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    constexpr int B = 32;  // the game stores relation sets as 32-bit words
+    TableRows tr("game.const.item_type_row_stride");
 
     int32_t N = fr<int32_t>(tbl, it_cnt_off);
     if (N >= (1 << 30)) {
@@ -539,7 +558,7 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
         Fatal("Cannot load itemtypes.txt: relationship storage does not match the loaded row count.");
     }
 
-    auto* words = static_cast<uint64_t*>(fr<void*>(tbl, rel_off));
+    auto* words = static_cast<uint32_t*>(fr<void*>(tbl, rel_off));
     void* rows = fr<void*>(tbl, it_rows_off);
 
     enum State : uint8_t { UNVISITED, VISITING, DONE };
@@ -556,8 +575,8 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
         while (!stack.empty()) {
             auto& f = stack.back();
             void* row = tr(rows, f.node);
-            int32_t p1 = (f.node == 0) ? 0 : fr<int32_t>(row, eq1_off);
-            int32_t p2 = (f.node == 0 || p1 <= 0) ? 0 : fr<int32_t>(row, eq2_off);
+            int32_t p1 = (f.node == 0) ? 0 : fr<int16_t>(row, eq1_off);
+            int32_t p2 = (f.node == 0 || p1 <= 0) ? 0 : fr<int16_t>(row, eq2_off);
 
             if (f.phase == 0) {
                 state[f.node] = VISITING;
@@ -617,23 +636,23 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
     }
 
     for (int32_t t : order) {
-        uint64_t* dst = words + static_cast<size_t>(t) * static_cast<size_t>(W);
+        uint32_t* dst = words + static_cast<size_t>(t) * static_cast<size_t>(W);
         void* row = tr(rows, t);
-        int32_t p1 = (t == 0) ? 0 : fr<int32_t>(row, eq1_off);
-        int32_t p2 = (t == 0 || p1 <= 0) ? 0 : fr<int32_t>(row, eq2_off);
+        int32_t p1 = (t == 0) ? 0 : fr<int16_t>(row, eq1_off);
+        int32_t p2 = (t == 0 || p1 <= 0) ? 0 : fr<int16_t>(row, eq2_off);
 
         if (p1 > 0 && p1 < N) {
-            const uint64_t* src = words + static_cast<size_t>(p1) * static_cast<size_t>(W);
-            std::memcpy(dst, src, static_cast<size_t>(W) * sizeof(uint64_t));
+            const uint32_t* src = words + static_cast<size_t>(p1) * static_cast<size_t>(W);
+            std::memcpy(dst, src, static_cast<size_t>(W) * sizeof(uint32_t));
         } else {
-            std::memset(dst, 0, static_cast<size_t>(W) * sizeof(uint64_t));
+            std::memset(dst, 0, static_cast<size_t>(W) * sizeof(uint32_t));
         }
         if (p2 > 0 && p2 != p1 && p2 < N) {
-            const uint64_t* src = words + static_cast<size_t>(p2) * static_cast<size_t>(W);
+            const uint32_t* src = words + static_cast<size_t>(p2) * static_cast<size_t>(W);
             for (int i = 0; i < W; ++i) dst[i] |= src[i];
         }
-        dst[0] |= 1ULL;
-        dst[t / B] |= (1ULL << (t % B));
+        dst[0] |= 1U;
+        dst[t / B] |= (1U << (t % B));
     }
 
     return static_cast<size_t>(N);
@@ -647,32 +666,33 @@ static void Exp_LinkGemRows(void* tbl) {
     auto ir_off = bfld("game.field.tables.items.rows");
     auto gi_off = bfld("game.field.gem_row.item_index");
     auto ig_off = bfld("game.field.item_record.gem_index");
-    auto tr     = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows gem_row("game.const.gem_row_stride");
+    TableRows item_row("game.const.item_record_stride");
 
     int32_t G = fr<int32_t>(tbl, gc_off);
     int32_t I = fr<int32_t>(tbl, ic_off);
-    if (G >= (1 << 30) || G > I) TablesAbort();
+    if (G >= (1 << 30) || G > I) TablesAbort("gem row count exceeds the item row count");
     if (G == 0) return;
 
     void* gems = fr<void*>(tbl, gr_off);
     void* items = fr<void*>(tbl, ir_off);
 
     for (int32_t g = 0; g < G; ++g) {
-        void* gr = tr(gems, g);
+        void* gr = gem_row(gems, g);
         int32_t idx = fr<int32_t>(gr, gi_off);
-        if (idx >= 0 && idx >= I) TablesAbort();
+        if (idx >= 0 && idx >= I) TablesAbort("gem row references an item index past the item table");
     }
 
     for (int32_t i = 0; i < G; ++i) {
-        void* ir = tr(items, i);
+        void* ir = item_row(items, i);
         fw(ir, ig_off, static_cast<int32_t>(-1));
     }
 
     for (int32_t g = 0; g < G; ++g) {
-        void* gr = tr(gems, g);
+        void* gr = gem_row(gems, g);
         int32_t idx = fr<int32_t>(gr, gi_off);
         if (idx >= 0) {
-            void* ir = tr(items, idx);
+            void* ir = item_row(items, idx);
             fw(ir, ig_off, g);
         }
     }
@@ -701,18 +721,13 @@ static void* Exp_ResizeCubeRows(void* h, const size_t* n) {
 static void* Exp_MoveCubeRows(void* dst, void* src) {
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto cp = bfld("game.field.vector.capacity");
-    auto ex = bfld("game.field.vector.external");
     auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
 
-    bool src_ext = fr<bool>(src, ex);
-    if (src_ext) {
-        bool dst_own = !fr<bool>(dst, ex);
-        if (dst_own) {
+    if (VecExternal(src)) {
+        if (!VecExternal(dst)) {
             fw(dst, dd, static_cast<void*>(nullptr));
             fw(dst, cc, static_cast<int64_t>(0));
-            fw(dst, cp, static_cast<int64_t>(0));
-            fw(dst, ex, false);
+            VecSetCapacity(dst, 0, false);
         }
         int64_t sc = fr<int64_t>(src, cc);
         VecResize(dst, sc, es);
@@ -723,12 +738,10 @@ static void* Exp_MoveCubeRows(void* dst, void* src) {
     } else {
         fw(dst, dd, fr<void*>(src, dd));
         fw(dst, cc, fr<int64_t>(src, cc));
-        fw(dst, cp, fr<int64_t>(src, cp));
-        fw(dst, ex, fr<bool>(src, ex));
+        VecSetCapacity(dst, VecCapacity(src), false);
         fw(src, dd, static_cast<void*>(nullptr));
         fw(src, cc, static_cast<int64_t>(0));
-        fw(src, cp, static_cast<int64_t>(0));
-        fw(src, ex, false);
+        VecSetCapacity(src, 0, false);
     }
     return dst;
 }
@@ -738,7 +751,7 @@ static void Exp_CompileCubeInputField(void* ctx, const char* text, void* row,
     uint32_t idx, void*, int32_t line) {
     if (!text || text[0] == '\0' || !row) return;
     auto mx = static_cast<uint32_t>(bcon("game.const.cube_input_slots"));
-    if (idx >= mx) TablesAbort();
+    if (idx >= mx) TablesAbort("cube input slot index is out of range");
     auto fn = bfn<void(void*, void*, const char*, int32_t, uint32_t)>(
         "game.fn.cube_parse_input");
     auto inp = bfn<void*(void*, uint32_t)>("game.fn.cube_row_input");
@@ -749,7 +762,7 @@ static void Exp_CompileCubeOutputField(void* ctx, const char* text, void* row,
     uint32_t idx, void*, int32_t line) {
     if (!text || text[0] == '\0' || !row) return;
     auto mx = static_cast<uint32_t>(bcon("game.const.cube_output_slots"));
-    if (idx >= mx) TablesAbort();
+    if (idx >= mx) TablesAbort("cube output slot index is out of range");
     auto fn = bfn<void(void*, void*, const char*, int32_t)>(
         "game.fn.cube_parse_output");
     auto out = bfn<void*(void*, uint32_t)>("game.fn.cube_row_output");
@@ -765,7 +778,7 @@ static void* Exp_AppendTreasureClassItem(void* tc) {
     auto cc = bfld("game.field.vector.count");
 
     int64_t cnt = fr<int64_t>(vec, cc);
-    if (cnt + 1 > VecElemLimit(es)) TablesAbort();
+    if (cnt + 1 > VecElemLimit(es)) TablesAbort("treasure class entry count exceeds the size limit");
     VecGrow(vec, cnt + 1, es);
 
     void* data = fr<void*>(vec, dd);
@@ -801,9 +814,9 @@ static void Exp_SetTreasureClassItemProbability(void* tc, void* e,
     void* data = fr<void*>(vec, dd);
     int64_t cnt = fr<int64_t>(vec, cc_off);
     ptrdiff_t off = static_cast<char*>(e) - static_cast<char*>(data);
-    if (off < 0 || off % static_cast<ptrdiff_t>(es) != 0) TablesAbort();
+    if (off < 0 || off % static_cast<ptrdiff_t>(es) != 0) TablesAbort("treasure class entry pointer is not an entry of its class");
     int64_t k = off / static_cast<ptrdiff_t>(es);
-    if (k < 0 || k >= cnt) TablesAbort();
+    if (k < 0 || k >= cnt) TablesAbort("treasure class entry pointer is past the entry count");
 
     auto next_cum = [&](intptr_t cum_off) -> int32_t {
         if (k + 1 < cnt) {
@@ -905,7 +918,7 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     auto igp = bfn<int32_t(void*, int)>("game.fn.item_get_prefix");
     auto igs = bfn<int32_t(void*, int)>("game.fn.item_get_suffix");
     auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr("game.const.affix_row_stride");
     auto agroup_off = bfld("game.field.affix_row.group");
 
     auto collect = [&](auto fn) {
@@ -1030,7 +1043,7 @@ static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
     if (lvl > 99) lvl = 99;
 
     auto ma_rows = fr<void*>(c.T, bfld("game.field.tables.magic_affixes.rows"));
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr("game.const.affix_row_stride");
     auto aita = bfn<bool(void*, void*)>("game.fn.affix_item_type_allowed");
     auto aspawn = bfld("game.field.affix_row.spawnable");
     auto aver = bfld("game.field.affix_row.version");
@@ -1092,7 +1105,7 @@ static uint32_t Exp_SelectRareName(void* item, int32_t second) {
     if (rng_start < 0 || rng_start >= rng_end || rng_end > rn_cnt) return 0;
 
     auto rn_rows = fr<void*>(c.T, bfld("game.field.tables.rare_names.rows"));
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr("game.const.rare_name_row_stride");
     auto rna = bfn<bool(void*, void*)>("game.fn.rare_name_item_type_allowed");
 
     std::vector<uint32_t> cands;
@@ -1122,7 +1135,7 @@ static int32_t select_drop_common(void* gm, void* seed, int32_t a3,
     if (rows <= 0) return -1;
 
     auto items = fr<void*>(T, bfld("game.field.tables.items.rows"));
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr("game.const.item_record_stride");
     auto icd = bfn<bool(uint32_t, void*, void*, int32_t, int32_t, int32_t)>(
         "game.fn.item_can_drop");
     auto type_off = bfld("game.field.item_record.type");
@@ -1213,7 +1226,7 @@ static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
     void* base = fr<void*>(rows, bfld("game.field.item_records.rows"));
     if (!base || N < 1 || N > (1 << 30)) return 0;
 
-    auto tr = bfn<void*(void*, int)>("game.fn.table_row");
+    TableRows tr("game.const.item_record_stride");
     auto irit = bfn<bool(uint32_t, int32_t, int32_t)>("game.fn.item_record_is_type");
     auto spn_off = bfld("game.field.item_record.spawnable");
     auto ver_off = bfld("game.field.item_record.version");

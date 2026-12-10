@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -23,8 +24,7 @@ using ConsoleGetFn      = void *(*)(void);
 using ConsoleSetScrollFn = void (*)(int32_t);
 using StringAssignFn    = void (*)(void *, const char *, size_t);
 using StringFreeFn      = void (*)(void *);
-using MemAllocFn        = void *(*)(size_t);
-using MemFreeFn         = void (*)(void *);
+using StringInitFn      = void (*)(void *);
 using OrigEnqueueFn     = void (*)(const char *, int32_t, int32_t,
                                    const char *, va_list);
 using ShowTzFn          = void (*)(int64_t, int64_t, int64_t, int64_t);
@@ -43,8 +43,9 @@ struct Cached {
     ConsoleSetScrollFn console_set_scroll = nullptr;
     StringAssignFn    string_assign    = nullptr;
     StringFreeFn      string_free      = nullptr;
-    MemAllocFn        mem_alloc        = nullptr;
-    MemFreeFn         mem_free         = nullptr;
+    StringInitFn      string_init      = nullptr;
+    ol_cr_mem_alloc_fn mem_alloc       = nullptr;
+    ol_cr_mem_free_fn  mem_free        = nullptr;
     OrigEnqueueFn     orig_enqueue     = nullptr;
     ShowTzFn          orig_show_tz     = nullptr;
     NativeLogSinkFn   native_log_sink  = nullptr;
@@ -67,11 +68,38 @@ struct Cached {
     intptr_t line_text_off      = 0;
     intptr_t line_attr_off      = 0;
     intptr_t line_stride        = 0;
+    intptr_t string_data_off    = 0;
+    intptr_t string_size_off    = 0;
 
-    char color_esc = 0;
+    char   color_esc[5] = {};
+    size_t color_esc_len = 0;
 };
 
 Cached g_b;
+
+/* ── Colour escape ──────────────────────────────────────────────────── */
+
+// UTF-8 bytes of code point cp into out (NUL-terminated); 0 bytes for 0 or a value outside Unicode.
+size_t encode_utf8(uint32_t cp, char (&out)[5]) {
+    size_t n = 0;
+    if (cp == 0 || cp > 0x10FFFF) n = 0;
+    else if (cp < 0x80) out[n++] = static_cast<char>(cp);
+    else if (cp < 0x800) {
+        out[n++] = static_cast<char>(0xC0 | (cp >> 6));
+        out[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out[n++] = static_cast<char>(0xE0 | (cp >> 12));
+        out[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out[n++] = static_cast<char>(0xF0 | (cp >> 18));
+        out[n++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    out[n] = '\0';
+    return n;
+}
 
 /* ── Field helpers ──────────────────────────────────────────────────── */
 
@@ -98,20 +126,31 @@ int32_t &line_attr(void *ln) {
 
 size_t con_count(void *con)   { return fld<size_t>(con, g_b.lines_count_off); }
 
+// Bit 63 of the line vector's capacity marks storage the console does not own.
+constexpr size_t kCapNotOwned = size_t{1} << 63;
+
 bool ensure_cap(void *con) {
     auto &data = fld<void *>(con, g_b.lines_data_off);
     auto &cnt  = fld<size_t>(con, g_b.lines_count_off);
     auto &cap  = fld<size_t>(con, g_b.lines_cap_off);
-    if (cnt < cap) return true;
+    const size_t old_cap = cap & ~kCapNotOwned;
+    if (cnt < old_cap) return true;
 
-    size_t new_cap = cap == 0 ? 8 : cap * 2;
+    size_t new_cap = old_cap == 0 ? 8 : old_cap * 2;
     size_t stride  = static_cast<size_t>(g_b.line_stride);
-    void *nd = g_b.mem_alloc(new_cap * stride);
+    void *nd = g_b.mem_alloc(new_cap * stride, alignof(std::max_align_t));
     if (!nd) return false;
     std::memset(nd, 0, new_cap * stride);
-    if (data && cnt > 0)
-        std::memcpy(nd, data, cnt * stride);
-    if (data) g_b.mem_free(data);
+    for (size_t i = 0; data && i < cnt; ++i) {
+        void *from = line_text(line_at(data, i));
+        void *to   = line_text(line_at(nd, i));
+        const char *text = fld<const char *>(from, g_b.string_data_off);
+        g_b.string_init(to);
+        g_b.string_assign(to, text ? text : "", fld<size_t>(from, g_b.string_size_off));
+        line_attr(line_at(nd, i)) = line_attr(line_at(data, i));
+        g_b.string_free(from);
+    }
+    if (data && !(cap & kCapNotOwned)) g_b.mem_free(data);
     data = nd;
     cap  = new_cap;
     return true;
@@ -122,6 +161,7 @@ bool push_line(void *con, const char *txt, size_t len) {
     auto &cnt = fld<size_t>(con, g_b.lines_count_off);
     void *d   = fld<void *>(con, g_b.lines_data_off);
     void *ln  = line_at(d, cnt);
+    g_b.string_init(line_text(ln));
     g_b.string_assign(line_text(ln), txt, len);
     line_attr(ln) = 0;
     ++cnt;
@@ -154,7 +194,10 @@ struct LBuf {
     LBuf() : pos(0) { std::memset(buf, 0, sizeof(buf)); }
 
     void col(char c) {
-        if (pos + 2 <= 2047) { buf[pos++] = g_b.color_esc; buf[pos++] = c; }
+        if (pos + g_b.color_esc_len + 1 > 2047) return;
+        std::memcpy(buf + pos, g_b.color_esc, g_b.color_esc_len);
+        pos += g_b.color_esc_len;
+        buf[pos++] = c;
     }
     void raw(const char *s, size_t n) {
         size_t a = 2047 - pos;
@@ -347,7 +390,7 @@ bool rewrite(void *con, const ol_cr_local_time_t &now,
         if (i == 0) {
             char suffix[32];
             int sr = std::snprintf(suffix, sizeof(suffix),
-                " %c0[x%c4%u%c0]",
+                " %s0[x%s4%u%s0]",
                 g_b.color_esc, g_b.color_esc, r, g_b.color_esc);
 
             if (sr < 1) {
@@ -699,8 +742,9 @@ void ol_cr_register_console(ol_cr_export_table_t *exports,
     g_b.console_set_scroll = reinterpret_cast<ConsoleSetScrollFn>(fn("game.fn.console_set_scroll"));
     g_b.string_assign    = reinterpret_cast<StringAssignFn>(fn("game.fn.string_assign"));
     g_b.string_free      = reinterpret_cast<StringFreeFn>(fn("game.fn.string_free"));
-    g_b.mem_alloc        = reinterpret_cast<MemAllocFn>(fn("game.fn.mem_alloc"));
-    g_b.mem_free         = reinterpret_cast<MemFreeFn>(fn("game.fn.mem_free"));
+    g_b.string_init      = reinterpret_cast<StringInitFn>(fn("game.fn.string_init"));
+    g_b.mem_alloc        = reinterpret_cast<ol_cr_mem_alloc_fn>(fn("game.fn.mem_alloc"));
+    g_b.mem_free         = reinterpret_cast<ol_cr_mem_free_fn>(fn("game.fn.mem_free"));
     g_b.orig_enqueue     = reinterpret_cast<OrigEnqueueFn>(fn("game.fn.original_EnqueueFormattedMessageV"));
     g_b.orig_show_tz     = reinterpret_cast<ShowTzFn>(fn("game.fn.original_ShowTerrorZoneLevelMessage"));
     g_b.native_log_sink  = reinterpret_cast<NativeLogSinkFn>(fn("game.fn.native_log_sink"));
@@ -723,8 +767,11 @@ void ol_cr_register_console(ol_cr_export_table_t *exports,
     g_b.line_text_off   = ol_cr_bindings_get_field(bindings, "game.field.console_line.text");
     g_b.line_attr_off   = ol_cr_bindings_get_field(bindings, "game.field.console_line.attr");
     g_b.line_stride     = ol_cr_bindings_get_const(bindings, "game.const.console_line_size");
-    g_b.color_esc       = static_cast<char>(
-        ol_cr_bindings_get_const(bindings, "game.const.text_color_escape"));
+    g_b.string_data_off = ol_cr_bindings_get_field(bindings, "game.field.string.data");
+    g_b.string_size_off = ol_cr_bindings_get_field(bindings, "game.field.string.size");
+    g_b.color_esc_len   = encode_utf8(
+        static_cast<uint32_t>(ol_cr_bindings_get_const(bindings, "game.const.text_color_escape")),
+        g_b.color_esc);
 
     ol_cr_export_table_register(exports, 1003, "ToggleFrameAdvance",
         reinterpret_cast<void(*)(void)>(&impl_ToggleFrameAdvance));
