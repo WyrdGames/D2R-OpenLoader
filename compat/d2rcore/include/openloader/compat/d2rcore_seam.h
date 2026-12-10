@@ -63,6 +63,16 @@ bool ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name,
                         ol_cr_binding_kind_t *out_kind,
                         ol_cr_binding_value_t *out_value);
 
+/* True when name is bound with exactly this kind (and, for a function, non-null). */
+bool ol_cr_bindings_is_bound(const ol_cr_bindings_t *b, const char *name,
+                             ol_cr_binding_kind_t kind);
+
+/* A binding a group cannot run without: its name and expected kind. */
+typedef struct ol_cr_required_binding {
+    const char          *name;
+    ol_cr_binding_kind_t kind;
+} ol_cr_required_binding_t;
+
 /* Typed setters (convenience).  Each returns false on failure. */
 bool ol_cr_bindings_set_fn(ol_cr_bindings_t *b, const char *name,
                            void (*fn)(void));

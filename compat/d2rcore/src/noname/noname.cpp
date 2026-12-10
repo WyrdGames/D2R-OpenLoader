@@ -1445,22 +1445,22 @@ static void NONAME_222(intptr_t a, intptr_t b) {
 
 } /* anonymous namespace */
 
-extern "C" const char* const ol_cr_noname_required[] = {
-    "game.fn.platform_factory",
-    "game.fn.parse_launch_params",
-    "game.fn.begin_thread",
-    "game.fn.text_locale",
-    "game.fn.audio_locale",
-    "game.fn.memory_budget",
-    "game.fn.table_bin_build",
-    "game.fn.native_game_task",
-    "game.fn.key_down",
-    "game.fn.key_up",
-    "game.field.archive_request.build_info_path",
-    "game.field.archive_request.data_path",
-    "game.field.archive_request.app_id_backed",
-    "game.field.archive_request.static_config",
-    nullptr,
+extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
+    {"game.fn.platform_factory", OL_CR_BIND_FN},
+    {"game.fn.parse_launch_params", OL_CR_BIND_FN},
+    {"game.fn.begin_thread", OL_CR_BIND_FN},
+    {"game.fn.text_locale", OL_CR_BIND_FN},
+    {"game.fn.audio_locale", OL_CR_BIND_FN},
+    {"game.fn.memory_budget", OL_CR_BIND_FN},
+    {"game.fn.table_bin_build", OL_CR_BIND_FN},
+    {"game.fn.native_game_task", OL_CR_BIND_FN},
+    {"game.fn.key_down", OL_CR_BIND_FN},
+    {"game.fn.key_up", OL_CR_BIND_FN},
+    {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
+    {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
+    {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
+    {"game.field.archive_request.static_config", OL_CR_BIND_FIELD},
+    {nullptr, OL_CR_BIND_FN},
 };
 
 /* ── Registration ────────────────────────────────────────────────────── */
@@ -1646,14 +1646,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_log = get_slot<decltype(g_nb.core_log)>(bindings, "core.fn.log");
 
     /* game.field — archive-manager request */
+    static constexpr char kArchiveRequestPrefix[] = "game.field.archive_request.";
     g_nb.archive_request_bound = true;
-    for (const char* name : {"game.field.archive_request.build_info_path", "game.field.archive_request.data_path",
-                             "game.field.archive_request.app_id_backed", "game.field.archive_request.static_config"}) {
-        ol_cr_binding_kind_t kind{};
-        ol_cr_binding_value_t value{};
-        if (!ol_cr_bindings_get(bindings, name, &kind, &value) || kind != OL_CR_BIND_FIELD)
+    for (const ol_cr_required_binding_t* r = ol_cr_noname_required; r->name; ++r)
+        if (std::strncmp(r->name, kArchiveRequestPrefix, sizeof(kArchiveRequestPrefix) - 1) == 0 &&
+            !ol_cr_bindings_is_bound(bindings, r->name, r->kind))
             g_nb.archive_request_bound = false;
-    }
     g_nb.f_request_build_info_path = get_field(bindings, "game.field.archive_request.build_info_path");
     g_nb.f_request_data_path = get_field(bindings, "game.field.archive_request.data_path");
     g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");

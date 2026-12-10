@@ -26,7 +26,7 @@ void ol_cr_register_console(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_world(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_other(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_noname(ol_cr_export_table_t *, const ol_cr_bindings_t *);
-extern const char *const ol_cr_noname_required[];
+extern const ol_cr_required_binding_t ol_cr_noname_required[];
 }
 
 namespace {
@@ -64,18 +64,11 @@ extern "C" const ol_cr_group_desc_t *ol_cr_groups(size_t *out_count) {
     return kGroups;
 }
 
-static bool is_bound(const ol_cr_bindings_t *bindings, const char *name) {
-    ol_cr_binding_kind_t kind{};
-    ol_cr_binding_value_t value{};
-    if (!bindings || !ol_cr_bindings_get(bindings, name, &kind, &value)) return false;
-    return kind != OL_CR_BIND_FN || value.fn != nullptr;
-}
-
 extern "C" const char *ol_cr_first_unbound_required(const ol_cr_bindings_t *bindings) {
     for (const auto &g : kGroups) {
         if (!g.required) continue;
-        for (const char *const *n = g.required; *n; ++n)
-            if (!is_bound(bindings, *n)) return *n;
+        for (const ol_cr_required_binding_t *r = g.required; r->name; ++r)
+            if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind)) return r->name;
     }
     return nullptr;
 }

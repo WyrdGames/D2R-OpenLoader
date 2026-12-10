@@ -166,6 +166,55 @@ void test_entry_at_bounds() {
     ol_cr_export_table_destroy(t);
 }
 
+const ol_cr_required_binding_t *noname_required() {
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    for (size_t i = 0; i < n; ++i)
+        if (std::strcmp(groups[i].name, "noname") == 0) return groups[i].required;
+    return nullptr;
+}
+
+ol_cr_bindings_t *bind_all_required() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
+        if (r->kind == OL_CR_BIND_FIELD)
+            CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+        else
+            CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
+    }
+    CR_CHECK(ol_cr_first_unbound_required(b) == nullptr);
+    return b;
+}
+
+void test_required_binding_wrong_kind() {
+    const struct {
+        const char          *name;
+        ol_cr_binding_kind_t kind;
+        intptr_t             value;
+    } wrong[] = {
+        {"game.fn.begin_thread", OL_CR_BIND_FIELD, 0x10},
+        {"game.fn.key_up", OL_CR_BIND_CONST, 1},
+        {"game.fn.text_locale", OL_CR_BIND_VAR, 0},
+        {"game.field.archive_request.data_path", OL_CR_BIND_FN, 0},
+        {"game.field.archive_request.static_config", OL_CR_BIND_CONST, 0x51},
+    };
+    for (const auto &w : wrong) {
+        ol_cr_bindings_t *b = bind_all_required();
+        ol_cr_binding_value_t value{};
+        int var = 0;
+        if (w.kind == OL_CR_BIND_FN) value.fn = &cr_test::stub_fn;
+        else if (w.kind == OL_CR_BIND_VAR) value.var = &var;
+        else value.field = w.value;
+        CR_CHECK(ol_cr_bindings_set(b, w.name, w.kind, value));
+        const char *missing = ol_cr_first_unbound_required(b);
+        CR_CHECK(missing && std::strcmp(missing, w.name) == 0);
+        CR_CHECK(!ol_cr_bindings_is_bound(b, w.name, w.kind == OL_CR_BIND_FN ? OL_CR_BIND_FIELD : OL_CR_BIND_FN));
+        CR_CHECK(ol_cr_bindings_is_bound(b, w.name, w.kind));
+        ol_cr_bindings_destroy(b);
+    }
+    CR_CHECK(!ol_cr_bindings_is_bound(nullptr, "game.fn.key_up", OL_CR_BIND_FN));
+}
+
 void test_required_bindings() {
     ol_cr_bindings_t *b = ol_cr_bindings_create();
 
@@ -180,24 +229,39 @@ void test_required_bindings() {
 
     ol_cr_bindings_destroy(b);
     b = ol_cr_bindings_create();
-    const char *const required[] = {
-        "game.fn.platform_factory", "game.fn.parse_launch_params", "game.fn.begin_thread",
-        "game.fn.text_locale",      "game.fn.audio_locale",        "game.fn.memory_budget",
-        "game.fn.table_bin_build",  "game.fn.native_game_task",    "game.fn.key_down",
-        "game.fn.key_up",
-        "game.field.archive_request.build_info_path", "game.field.archive_request.data_path",
-        "game.field.archive_request.app_id_backed",   "game.field.archive_request.static_config",
+    const struct {
+        const char          *name;
+        ol_cr_binding_kind_t kind;
+    } required[] = {
+        {"game.fn.platform_factory", OL_CR_BIND_FN},    {"game.fn.parse_launch_params", OL_CR_BIND_FN},
+        {"game.fn.begin_thread", OL_CR_BIND_FN},        {"game.fn.text_locale", OL_CR_BIND_FN},
+        {"game.fn.audio_locale", OL_CR_BIND_FN},        {"game.fn.memory_budget", OL_CR_BIND_FN},
+        {"game.fn.table_bin_build", OL_CR_BIND_FN},     {"game.fn.native_game_task", OL_CR_BIND_FN},
+        {"game.fn.key_down", OL_CR_BIND_FN},            {"game.fn.key_up", OL_CR_BIND_FN},
+        {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
+        {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
+        {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
+        {"game.field.archive_request.static_config", OL_CR_BIND_FIELD},
     };
-    for (const char *name : required) {
+    for (const auto &r : required) {
         missing = ol_cr_first_unbound_required(b);
-        CR_CHECK(missing && std::strcmp(missing, name) == 0);
-        if (std::strncmp(name, "game.field.", 11) == 0)
-            CR_CHECK(ol_cr_bindings_set_field(b, name, 0));
+        CR_CHECK(missing && std::strcmp(missing, r.name) == 0);
+        if (r.kind == OL_CR_BIND_FIELD)
+            CR_CHECK(ol_cr_bindings_set_field(b, r.name, 0));
         else
-            CR_CHECK(ol_cr_bindings_set_fn(b, name, &cr_test::stub_fn));
+            CR_CHECK(ol_cr_bindings_set_fn(b, r.name, &cr_test::stub_fn));
     }
     CR_CHECK(ol_cr_first_unbound_required(b) == nullptr);
     ol_cr_bindings_destroy(b);
+
+    size_t listed = 0;
+    for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
+        CR_CHECK(listed < sizeof(required) / sizeof(required[0]));
+        CR_CHECK(std::strcmp(r->name, required[listed].name) == 0);
+        CR_CHECK_EQ(r->kind, required[listed].kind);
+        ++listed;
+    }
+    CR_CHECK_EQ(listed, sizeof(required) / sizeof(required[0]));
 
     size_t n = 0;
     const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
@@ -218,6 +282,7 @@ int main() {
     test_kernel32_split();
     test_no_cross_group_collisions();
     test_register_all();
+    test_required_binding_wrong_kind();
     test_entry_at_bounds();
     test_required_bindings();
 
