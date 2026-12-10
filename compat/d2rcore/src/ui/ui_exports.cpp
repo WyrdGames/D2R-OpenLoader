@@ -595,6 +595,7 @@ static void *face_for_key(const FontExport &exp, int64_t fontKey) {
         field_read<void *>(ts, get_field("game.field.text_system.font_map"));
     if (!fontMap) return face_by_index(exp, 2);
 
+    if (!require_bound(exp, kFontMapBindings)) return nullptr;
     auto resolve = get_fn<uint32_t(void *, int64_t, int32_t)>(
         "game.fn.font_map_resolve_face");
     auto lang = get_fn<int32_t()>("game.fn.current_language");
@@ -992,7 +993,7 @@ static void ui_GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize,
         if (!out) return;
         out[0] = out[1] = out[2] = out[3] = 0;
         if (!require_bound(kMetricsExport, kTextSystemBindings,
-                           kFontMapBindings, kFontMetricsBindings))
+                           kFontMetricsBindings))
             return;
 
         void *fc = face_for_key(kMetricsExport, fontKey);
@@ -1037,8 +1038,7 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
                                               void * /*a4*/) {
     try {
         if (cp == 0xE07E) return true;
-        if (!require_bound(kGlyphExport, kTextSystemBindings,
-                           kFontMapBindings, kGlyphBindings))
+        if (!require_bound(kGlyphExport, kTextSystemBindings, kGlyphBindings))
             return false;
         void *fc = face_for_key(kGlyphExport, fontKey);
         if (!fc) return false;

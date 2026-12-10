@@ -34,8 +34,9 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 
 The sets are: text system = `game.fn.text_system`, `game.field.text_system.font_map`; font map = `game.fn.font_map_resolve_face`, `game.fn.current_language`; built-in table = `game.var.builtin_font_table`, `game.const.font_slot_stride`, `game.field.font_slot.face`; metrics = `game.fn.ft_set_pixel_sizes`, `game.field.ft_face.size`, `game.field.ft_size.ascender/descender/height/max_advance`; glyph = `game.fn.ft_get_char_index`. Each set is checked only where it is used:
 
-- 1008 checks text system, font map and metrics on entry, after zeroing `out`. An unbound `game.fn.ft_set_pixel_sizes` therefore leaves `out` zeroed on purpose: the size metrics are never read for a size that was not set.
-- 1009 checks text system, font map and glyph on entry, after the classic control marker test (§0.2).
+- 1008 checks text system and metrics on entry, after zeroing `out`. An unbound `game.fn.ft_set_pixel_sizes` therefore leaves `out` zeroed on purpose: the size metrics are never read for a size that was not set.
+- 1009 checks text system and glyph on entry, after the classic control marker test (§0.2).
+- `FaceForKey` checks font map only when the font map is non-null. The null text system and null font map fallbacks never call either function, so they work without them.
 - `FaceByIndex` checks built-in table only before it reads a built-in slot, never before the registry lookup. A loaded custom font (index 11 and up) resolves without the built-in table.
 
 Null values at run time (no text system, no font map, no face) keep the fallbacks of §4.3.
@@ -177,14 +178,14 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 2. If `faceIndex ≥ 11`: under the read lock, return the face of the first registry entry with `index == faceIndex`, `active` set and a non-null face.
 3. Otherwise return the face of built-in slot 2; if that is null, the face of slot 0 (which may be null).
 
-`FaceForKey(fontKey)`: `ts = game.fn.text_system()`; if `ts` or `game.field.text_system.font_map` of `ts` is null, return the step-3 fallback; else return `FaceByIndex(game.fn.font_map_resolve_face(fontMap, fontKey, game.fn.current_language()))`.
+`FaceForKey(fontKey)`: `ts = game.fn.text_system()`; if `ts` or `game.field.text_system.font_map` of `ts` is null, return the step-3 fallback; else check the font map bindings (§0.2.2) and return `FaceByIndex(game.fn.font_map_resolve_face(fontMap, fontKey, game.fn.current_language()))`.
 
 ### 4.4 `GetHDTextFontMetrics` (1008)
 
 `void GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize, int32_t* out, void* a4)`.
 
 1. If `out` is null: return.
-2. Zero `out[0..3]`; return if a text system, font map or metrics binding of §0.2.2 is unbound. With `game.fn.ft_set_pixel_sizes` unbound, `out` stays zeroed.
+2. Zero `out[0..3]`; return if a text system or metrics binding of §0.2.2 is unbound. With `game.fn.ft_set_pixel_sizes` unbound, `out` stays zeroed.
 3. `face = FaceForKey(fontKey)`; if null, return.
 4. `px = trunc(float(pointSize) * 100 / 72 + 0.5)`, computed in single precision. `game.fn.ft_set_pixel_sizes(face, px, px)`.
 5. `size = game.field.ft_face.size` of `face`; if null, return.
@@ -403,7 +404,8 @@ All inputs are synthetic. Font vectors use a generated two-glyph test font; no g
 | V59 | 1168 | phase Idle; hold set; LoadScreenPanel visible | call | orig; hold kept |
 | V61 | 1008 | font map resolves key 2 to slot 5; size metrics asc 51×64+10, desc −13×64, height 62×64, adv 70×64 | `(2, 32, out)` | `ft_set_pixel_sizes(face, 44, 44)`; `out = {51, −13, 62, 70}`; no error |
 | V62 | 1010 | only `core.log.error` bound | `(0)` | null; error `GetLoadedTextFontFace: game.var.builtin_font_table is unbound` |
-| V63 | 1008 / 1009 | font key and built-in table bound; FreeType bindings unbound | 1008 `(2, 32, out)`; 1009 `(65, 2)` and `(marker, 2)` | `out` zeroed, error names `game.fn.ft_set_pixel_sizes`; 1009 false with error naming `game.fn.ft_get_char_index`, true for the marker; two errors in all |
+| V63 | 1008 / 1009 | text system, font map and built-in table bound; FreeType bindings unbound | 1008 `(2, 32, out)`; 1009 `(65, 2)` and `(marker, 2)` | `out` zeroed, error names `game.fn.ft_set_pixel_sizes`; 1009 false with error naming `game.fn.ft_get_char_index`, true for the marker; two errors in all |
 | V64 | 1010 / 1008 / 1009 | custom font registered at index 11; font map resolves key 2 to 11; built-in table unbound; size metrics asc 20×64, desc −4×64, height 24×64, adv 18×64 | 1010 `(11)` and `(12)`; 1008 `(2, 32, out)`; 1009 `(65, 2)` | 1010 `(11)` returns the custom face; `out = {20, −4, 24, 18}`; 1009 true; 1010 `(12)` null with error naming `game.var.builtin_font_table`; one error in all |
+| V65 | 1008 | font map functions unbound; slot 2 face with asc 10×64, desc −2×64, height 12×64, adv 9×64 | `(2, 32, out)` with a null font map, then with a non-null font map | first `out = {10, −2, 12, 9}`, no error; then `out` zeroed with error naming `game.fn.font_map_resolve_face` |
 | V66 | 1010 | record mode on; only `core.log.error` bound | `(0)` | null; record file has an `unbound` row for 1010 with detail `game.var.builtin_font_table` |
 | V60 | 1010 / 1007 | built-in slots inline at a synthetic stride; slot 7 face F7, 32-bit size 1234 followed by non-zero bytes; font logging on | `(7)`; reload | F7; log `built-in [7] Iris loaded from <p> (1234 bytes, face=F7)`; slot 6 logs `not loaded from <null> (0 bytes` |

@@ -1,5 +1,5 @@
 /*
- * test_ui.cpp — 64 synthetic test vectors for Group 11 (UI) compat exports.
+ * test_ui.cpp — 65 synthetic test vectors for Group 11 (UI) compat exports.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
@@ -1499,7 +1499,7 @@ static void test_V63() {
     CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{2});
 }
 
-/* ── V64, V66: guard placement and record mode ───────────────────────── */
+/* ── V64–V66: guard placement and record mode ───────────────────────── */
 
 static void bind_font_exports(ol::cr::Bindings &b, bool builtin_table,
                               bool font_map_fns) {
@@ -1581,6 +1581,38 @@ static void test_V64() {
     CR_CHECK_EQ(fallback, nullptr);
     CR_CHECK(has_line(g_m.log_error_lines,
                       "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+    CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{1});
+}
+
+// The slot 2 fallback for a null font map never asks for the language.
+static void test_V65() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {10 * 64, -2 * 64, 12 * 64, 9 * 64};
+    g_m.font_slots[2].face = &face;
+    g_m.text_sys.font_map = nullptr;
+    ol::cr::Bindings partial;
+    bind_font_exports(partial, true, false);
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    auto metrics = ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008);
+    int32_t out[4] = {-1, -1, -1, -1};
+    metrics(2, 32, out, nullptr);
+    CR_CHECK_EQ(out[0], 10);
+    CR_CHECK_EQ(out[1], -2);
+    CR_CHECK_EQ(out[2], 12);
+    CR_CHECK_EQ(out[3], 9);
+    CR_CHECK(g_m.log_error_lines.empty());
+
+    int map = 1;
+    g_m.text_sys.font_map = &map;
+    metrics(2, 32, out, nullptr);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(out[0], 0);
+    CR_CHECK_EQ(out[3], 0);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetHDTextFontMetrics: game.fn.font_map_resolve_face is unbound"));
     CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{1});
 }
 
@@ -1680,6 +1712,7 @@ int main() {
     test_V62();
     test_V63();
     test_V64();
+    test_V65();
     test_V66();
 
     std::printf("cr_ui: %d/%d tests passed\n",
