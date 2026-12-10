@@ -1453,10 +1453,20 @@ static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
 
 // 6.3 ResolveNamespacedStringKey (1201)
 static const char* Exp_ResolveNamespacedStringKey(const void* key) {
+    static constexpr const char* kData = "game.field.str_view.data";
+    static constexpr const char* kLength = "game.field.str_view.length";
     if (!key) return missing_text();
-    const char* kd = fr<const char*>(key, bfld("game.field.str_view.data"));
-    auto kl = fr<size_t>(key, bfld("game.field.str_view.length"));
-    if (!kd) return missing_text();
+    for (const char* f : {kData, kLength}) {
+        if (!ol_cr_bindings_is_bound(g_bind, f, OL_CR_BIND_FIELD)) {
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "ResolveNamespacedStringKey: %s is not bound.", f);
+            TablesLog("ERROR", msg);
+            return missing_text();
+        }
+    }
+    const char* kd = fr<const char*>(key, bfld(kData));
+    auto kl = fr<size_t>(key, bfld(kLength));
+    if (!kd || std::memchr(kd, '\0', kl)) return missing_text();
     const char* r = text_lookup("d2r", std::string(kd, kl).c_str(), true);
     return r ? r : missing_text();
 }

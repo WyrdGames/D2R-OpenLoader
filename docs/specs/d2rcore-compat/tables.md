@@ -370,7 +370,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 ### 6.3 `ResolveNamespacedStringKey` (1201)
 
-`const char* ResolveNamespacedStringKey(const StrView* key)` — `key` null or empty pointer → `M()`; else `Text("d2r", key, true)`, or `M()` when null.
+`const char* ResolveNamespacedStringKey(const StrView* key)` — `key` null, `game.field.str_view.data` or `game.field.str_view.length` unbound (logged), null data pointer, or a NUL among the view's `length` bytes → `M()`; else `Text("d2r", key, true)` over exactly those bytes, or `M()` when null.
 
 ### 6.4 `GetNamespacedStringById` (1202)
 

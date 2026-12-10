@@ -1165,6 +1165,19 @@ static void test_v43_v45() {
         reinterpret_cast<void(*)(void)>(&mock_get_item_records));
 }
 
+static void check_str_view_field_unbound(const char* name, size_t off, const FakeStrView* sv) {
+    auto fn = get_exp<const char*(const void*)>(1201);
+    auto* b = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_const(b, name, 0);
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        CR_CHECK(fn(sv)[0] == '\0');
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", (std::string(name) + " is not bound").c_str()));
+    ol_cr_bindings_set_field(b, name, static_cast<intptr_t>(off));
+}
+
 static void test_v46_v47() {
     auto fn = get_exp<const char*(const void*)>(1201);
     // V46: store has d2r:Hello = "Hi"
@@ -1191,6 +1204,21 @@ static void test_v46_v47() {
     { INTERCEPT_BEGIN()
         const char* r = fn(&sv2);
         CR_CHECK(r != nullptr && r[0] == '\0');
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // A NUL inside the view is rejected, not cut short to "Hello".
+    FakeStrView svn{"Hello\0x", 7};
+    { INTERCEPT_BEGIN()
+        CR_CHECK(fn(&svn)[0] == '\0');
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Each view field unbound in turn: missing text and a logged miss, no read through offset 0.
+    check_str_view_field_unbound("game.field.str_view.data", offsetof(FakeStrView, data), &sv);
+    check_str_view_field_unbound("game.field.str_view.length", offsetof(FakeStrView, length), &sv);
+    { INTERCEPT_BEGIN()
+        CR_CHECK(std::strcmp(fn(&sv), "Hi") == 0);
       INTERCEPT_EXPECT_OK()
     }
     st.by_key.clear();
