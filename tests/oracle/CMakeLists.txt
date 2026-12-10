@@ -22,7 +22,7 @@ target_include_directories(ol_oracle_replay_lib PUBLIC
 target_link_libraries(ol_oracle_replay_lib PUBLIC ol_compat_core)
 # binding_hook.cpp stands in for unbound game bindings, and records unbound fields and constants, by wrapping the getters the core links against.
 target_link_options(ol_oracle_replay_lib INTERFACE
-  "LINKER:--wrap=ol_cr_bindings_get_fn,--wrap=ol_cr_bindings_get_var,--wrap=ol_cr_bindings_get,--wrap=ol_cr_bindings_get_field,--wrap=ol_cr_bindings_get_const")
+  "LINKER:--wrap=ol_cr_bindings_get_fn,--wrap=ol_cr_bindings_get_var,--wrap=ol_cr_bindings_get,--wrap=ol_cr_bindings_is_bound,--wrap=ol_cr_bindings_get_field,--wrap=ol_cr_bindings_get_const")
 
 add_executable(ol_oracle_replay main.cpp)
 target_link_libraries(ol_oracle_replay PRIVATE ol_oracle_replay_lib)

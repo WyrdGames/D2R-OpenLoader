@@ -176,7 +176,8 @@ namespace {
 using U = uint64_t;
 
 template <class R>
-using Fn = R (*)(U, U, U, U, U, U, U, U, U, U, U, U, double, double, double, double, double, double, double, double);
+using Fn = R (*)(U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U,
+                 double, double, double, double, double, double, double, double);
 
 double as_double(uint64_t bits) {
     double d;
@@ -186,9 +187,11 @@ double as_double(uint64_t bits) {
 
 template <class R>
 R call(void *fn, const Packed &p) {
+    static_assert(kArgSlots == 20, "update Fn<> and call<> when kArgSlots changes");
     const auto &i = p.ints;
     const auto &f = p.floats;
-    return reinterpret_cast<Fn<R>>(fn)(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7], i[8], i[9], i[10], i[11],
+    return reinterpret_cast<Fn<R>>(fn)(i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7], i[8], i[9],
+                                       i[10], i[11], i[12], i[13], i[14], i[15], i[16], i[17], i[18], i[19],
                                        as_double(f[0]), as_double(f[1]), as_double(f[2]), as_double(f[3]),
                                        as_double(f[4]), as_double(f[5]), as_double(f[6]), as_double(f[7]));
 }

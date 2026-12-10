@@ -23,6 +23,7 @@ inline constexpr std::string_view kDiffer = "differ";
 inline constexpr std::string_view kCrash = "crash";
 inline constexpr std::string_view kUnimplemented = "unimplemented";
 inline constexpr std::string_view kUnreplayable = "unreplayable";
+inline constexpr std::string_view kNoComparison = "no_comparison";
 inline constexpr std::string_view kNeedsGame = "needs_game";
 inline constexpr std::string_view kNeedsGameRegistration = "needs_game_registration";
 inline constexpr std::string_view kForwarded = "forwarded";

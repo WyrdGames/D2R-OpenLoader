@@ -511,8 +511,8 @@ void test_return_rules() {
         oracle::Outcome o = e.step(plain_call(3, 1200, 0x0), nullptr);
         CHECK(o.status == oracle::kDiffer && o.detail.find("ret8: want 0x0 got 0x1") != std::string::npos);
         CHECK(e.step(plain_call(4, 1200, 0x100), nullptr).status == oracle::kDiffer);
-        CHECK(e.step(plain_call(5, 132, 0xffffffffULL), nullptr).status == oracle::kMatch);
-        CHECK(e.step(plain_call(6, 132, 0x5), nullptr).status == oracle::kMatch);
+        CHECK(e.step(plain_call(5, 132, 0xffffffffULL), nullptr).status == oracle::kNoComparison);
+        CHECK(e.step(plain_call(6, 132, 0x5), nullptr).status == oracle::kNoComparison);
     }
     ol_cr_export_table_destroy(t);
 }
@@ -1478,12 +1478,147 @@ void test_bindings_symlink_into_evidence() {
     }
     fs::remove_all(root);
 }
+
+uint64_t sum_fourteen(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
+                      uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11, uint64_t a12, uint64_t a13) {
+    return a0 + a1 * 2 + a2 * 3 + a3 * 4 + a4 * 5 + a5 * 6 + a6 * 7 + a7 * 8 + a8 * 9 + a9 * 10 + a10 * 11 +
+           a11 * 12 + a12 * 13 + a13 * 14;
+}
+
+void write_out_u32(uint32_t *out, uint32_t v) { *out = v; }
+
+void void_uses_fake_data() {
+    auto *fn = reinterpret_cast<int (*)()>(ol_cr_bindings_get_fn(g_host_bindings, "game.fn.get_language"));
+    if (fn) (void)fn();
+}
+
+using NativeCreateFn = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                    uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+NativeCreateFn g_native_create_slot = nullptr;
+
+uint64_t forwards_fourteen(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
+                           uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11, uint64_t a12,
+                           uint64_t a13) {
+    return g_native_create_slot(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+}
+
+void test_many_args() {
+    std::string sig = R"({"v":1,"abi":"win64","ordinals":{"210":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[)";
+    for (int k = 0; k < 14; ++k) {
+        if (k) sig += ",";
+        sig += R"({"kind":"int","size":8,"type":"uint64_t"})";
+    }
+    sig += "]}}}";
+    oracle::Protos protos;
+    std::string err;
+    CHECK(protos.load_sigtable_text(sig, &err));
+    const oracle::Proto *p = protos.find(210);
+    CHECK(p != nullptr && p->args.size() == 14 && p->ret == 'q');
+
+    std::array<uint64_t, oracle::kArgSlots> a{};
+    for (size_t k = 0; k < 14; ++k) a[k] = k + 1;
+    oracle::Packed packed = oracle::pack_args(p, a, {});
+    oracle::InvokeResult r = oracle::invoke(reinterpret_cast<void *>(&sum_fourteen), packed, 'q');
+    uint64_t want = 0;
+    for (uint64_t k = 0; k < 14; ++k) want += (k + 1) * (k + 1);
+    CHECK(r.rax == want);
+
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 210, "Sum14", reinterpret_cast<void (*)(void)>(&sum_fourteen));
+    oracle::Engine e(t, {}, protos);
+    oracle::Call full = plain_call(1, 210, want);
+    full.a = a;
+    full.recorded_args = 14;
+    CHECK(e.step(full, nullptr).status == oracle::kMatch);
+
+    oracle::Call short_trace = full;
+    short_trace.seq = 2;
+    short_trace.recorded_args = 12;
+    oracle::Outcome blocked = e.step(short_trace, nullptr);
+    CHECK(blocked.status == oracle::kUnreplayable && blocked.detail.find("trace recorded 12") != std::string::npos);
+
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_native_create_slot = reinterpret_cast<NativeCreateFn>(ol_cr_bindings_get_fn(b, "game.fn.native_game_create"));
+    CHECK(g_native_create_slot != nullptr);
+    ol_cr_export_table_t *tf = ol_cr_export_table_create();
+    ol_cr_export_table_register(tf, 210, "Fwd14", reinterpret_cast<void (*)(void)>(&forwards_fourteen));
+    oracle::Engine ef(tf, {}, protos);
+    oracle::Call fwd = full;
+    fwd.seq = 3;
+    fwd.rax = 0x42;
+    oracle::Outcome fo = ef.step(fwd, nullptr);
+    CHECK(fo.status == oracle::kForwarded && fo.detail == "game.fn.native_game_create");
+    CHECK(oracle::fake_game_forwarded().args[13] == 14);
+    ol_cr_export_table_destroy(tf);
+    ol_cr_bindings_destroy(b);
+    ol_cr_export_table_destroy(t);
+}
+
+void test_no_comparison() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_host_bindings = b;
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9701, "VoidVoid", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 9702, "VoidArg", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 9703, "VoidOut", reinterpret_cast<void (*)(void)>(&write_out_u32));
+    ol_cr_export_table_register(t, 9704, "VoidFake", reinterpret_cast<void (*)(void)>(&void_uses_fake_data));
+    oracle::Protos protos;
+    CHECK(protos.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "9701":{"sret":false,"variadic":false,"ret":{"kind":"void","type":"void"},"args":[]},
+      "9702":{"sret":false,"variadic":false,"ret":{"kind":"void","type":"void"},"args":[{"kind":"int","size":4,"type":"int"}]},
+      "9703":{"sret":false,"variadic":false,"ret":{"kind":"void","type":"void"},"args":[{"kind":"fixed","size":4,"dump":4,"type":"uint32_t *","const":false},{"kind":"int","size":4,"type":"uint32_t"}]},
+      "9704":{"sret":false,"variadic":false,"ret":{"kind":"void","type":"void"},"args":[]}}})",
+                                    nullptr));
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome vv = e.step(plain_call(1, 9701, 0), nullptr);
+    CHECK(vv.status == oracle::kNoComparison && vv.detail.find("void(void)") != std::string::npos);
+
+    oracle::Outcome va = e.step(plain_call(2, 9702, 0), nullptr);
+    CHECK(va.status == oracle::kNoComparison && va.detail.find("no out buffers") != std::string::npos);
+
+    oracle::Outcome vf = e.step(plain_call(3, 9704, 0), nullptr);
+    CHECK(vf.status == oracle::kNoComparison);
+
+    oracle::Call with_out = plain_call(4, 9703, 0);
+    with_out.a[0] = 0x20001000;
+    with_out.a[1] = 0x11223344;
+    with_out.in[0] = oracle::Dump{0x20001000, {0, 0, 0, 0}};
+    with_out.out[0] = oracle::Dump{0x20001000, {0x44, 0x33, 0x22, 0x11}};
+    CHECK(e.step(with_out, nullptr).status == oracle::kMatch);
+
+    with_out.seq = 5;
+    with_out.out[0] = oracle::Dump{0x20001000, {0x99, 0x33, 0x22, 0x11}};
+    CHECK(e.step(with_out, nullptr).status == oracle::kDiffer);
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+    g_host_bindings = nullptr;
+}
+
+void test_is_bound_miss() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::hook::Sink sink{};
+    sink.in_call = 1;
+    oracle::hook::set_sink(&sink);
+    CHECK(!ol_cr_bindings_is_bound(b, "game.fn.ft_get_char_index", OL_CR_BIND_FN));
+    CHECK(std::string(sink.names, sink.len) == "game.fn.ft_get_char_index");
+    CHECK(!ol_cr_bindings_is_bound(b, "core.config.floor_item_display_limit", OL_CR_BIND_VAR));
+    CHECK(std::string(sink.names, sink.len) == "game.fn.ft_get_char_index, core.config.floor_item_display_limit");
+    oracle::hook::set_sink(nullptr);
+    ol_cr_bindings_destroy(b);
+}
 } // namespace
 
 int main() {
     test_json();
     test_protos();
     test_invoke();
+    test_many_args();
+    test_no_comparison();
+    test_is_bound_miss();
     test_shadow();
     test_hook();
     test_hook_values();
