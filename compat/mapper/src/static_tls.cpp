@@ -181,9 +181,7 @@ StaticTlsResult installStaticTls(uint8_t* imageBase, const TlsLayout& tls) {
     r.diagnostic = checkStaticTlsFit(tls, info.capacity, info.alignment);
     if (!r.diagnostic.empty()) return r;
 
-    auto* tmpl = static_cast<uint8_t*>(info.templateStart);
-    std::memcpy(tmpl, imageBase + tls.rawDataRva, tls.rawDataSize);
-    std::memset(tmpl + tls.rawDataSize, 0, info.capacity - tls.rawDataSize);
+    composeStaticTlsTemplate(imageBase, tls, static_cast<uint8_t*>(info.templateStart), info.capacity);
 
     if (!copyIntoExistingThreads(info, r.diagnostic)) return r;
 

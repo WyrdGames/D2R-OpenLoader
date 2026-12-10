@@ -2087,5 +2087,1096 @@ class SchemaV2ManifestTests(ScrubTestCase):
         self.assertIn("MANIFEST-SCHEMA", out)
 
 
+class IncrementalPushTests(ScrubTestCase):
+    ZERO_SHA = "0" * 40
+
+    def run_scrub_stdin(self, stdin_text, *argv):
+        buf = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            code = scrub.main(list(argv), stdin=io.StringIO(stdin_text))
+        return code, buf.getvalue(), err.getvalue()
+
+    def set_origin(self, ref="main", target="HEAD"):
+        sha = self.git("rev-parse", target).strip()
+        self.git("update-ref", f"refs/remotes/origin/{ref}", sha)
+        return sha
+
+    def write_private(self, content):
+        priv = self.tmp / "private.patterns"
+        priv.write_text(content, encoding="utf-8")
+        return priv
+
+    def test_range_scans_only_new_commits(self):
+        self.init_repo()
+        self.commit("legacy ghidra commit", {"old.txt": "ghidra\n"})
+        self.set_origin("main")
+        self.commit("clean addition", {"new.txt": "clean\n"})
+        self.assertEqual(self.scan("--history", "--history-content")[0], 1)
+        code, out, _ = self.scan("--history", "--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+        self.assertIn("1 historical file version(s) scanned", out)
+
+    def test_range_catches_private_pattern_in_new_commit(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.commit("new work", {"b.txt": "contains secret_token_xyz\n"})
+        priv = self.write_private("secret_token_xyz\n")
+        code, out, _ = self.scan(
+            "--history", "--history-content", "--private-patterns", str(priv),
+            "--range", "HEAD --not --remotes=origin",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("secret_token_xyz", out)
+
+    def test_range_ignores_unrelated_local_branch(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "other-lane")
+        self.commit("bad ghidra work", {"bad.txt": "ghidra and secret_token_xyz\n"}, env={"GIT_AUTHOR_NAME": "Other"})
+        self.git("checkout", "-q", "-b", "my-lane", "origin/main")
+        self.commit("clean lane work", {"good.txt": "clean\n"})
+        priv = self.write_private("secret_token_xyz\n")
+        self.assertEqual(self.scan("--history", "--history-content", "--private-patterns", str(priv))[0], 1)
+        code, out, _ = self.scan(
+            "--history", "--history-content", "--private-patterns", str(priv),
+            "--range", "HEAD --not --remotes=origin",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+
+    def test_range_catches_copied_allowlisted_blob_at_new_path(self):
+        self.init_repo()
+        self.commit("base", {"tools/scrub/scrub.py": "ghidra\n"})
+        self.set_origin("main")
+        self.commit("copy to non-allowlisted path", {"src/leaked.py": "ghidra\n"})
+        code, out, _ = self.scan("--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+
+    def test_range_works_with_img_free(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "bad-other")
+        self.commit("exe on other", {"bad.bin": PE_BYTES})
+        self.git("checkout", "-q", "-b", "feat", "origin/main")
+        self.commit("clean", {"b.txt": "ok\n"})
+        code, out, _ = self.scan("--img-free", "--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 0, out)
+        self.commit("exe on feat", {"feat.bin": PE_BYTES})
+        code, out, _ = self.scan("--img-free", "--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BIN-EXECUTABLE", out)
+
+    def test_range_usage_errors(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.assertEqual(self.scan("--range", "HEAD")[0], 2)
+        self.assertEqual(self.scan("--staged", "--range", "HEAD")[0], 2)
+        self.assertEqual(self.scan("--history", "--range", "")[0], 2)
+
+    def test_pre_push_catches_private_pattern_in_new_commit(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.commit("add secret", {"secret.txt": "has private_needle_99\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("private_needle_99", out)
+
+    def test_pre_push_unrelated_local_branch_does_not_block_push(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "broken-lane")
+        self.commit("bad commit", {"bad.txt": "ghidra private_needle_99\n"}, env={"GIT_AUTHOR_NAME": "Other"})
+        self.git("tag", "-a", "ghidra-unpushed", "-m", "bad tag")
+        self.git("checkout", "-q", "-b", "clean-lane", "origin/main")
+        self.commit("clean commit", {"ok.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/clean-lane {head} refs/heads/clean-lane {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 commit(s) audited", out)
+
+    def test_pre_push_branch_deletion_scans_nothing(self):
+        self.init_repo()
+        self.commit("bad", {"bad.txt": "ghidra\n"})
+        old = self.git("rev-parse", "HEAD").strip()
+        stdin = f"(delete) {self.ZERO_SHA} refs/heads/old {old}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 commit(s) audited", out)
+        self.assertIn("0 historical file version(s) scanned", out)
+
+    def test_pre_push_no_new_commits_scans_nothing(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        stdin = f"refs/heads/feat {base} refs/heads/feat {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 commit(s) audited", out)
+        self.assertIn("0 historical file version(s) scanned", out)
+
+    def test_pre_push_does_not_trust_stale_remote_tracking_refs(self):
+        self.init_repo()
+        self.commit("base bad", {"old.txt": "ghidra and private_needle_99\n"})
+        bad_base = self.set_origin("main")
+        self.commit("clean child", {"new.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        # New branch (remote_sha all zeros): must scan full ancestry even though origin/main points at bad_base.
+        stdin_new = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_new, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        # Updating an existing remote ref at bad_base excludes only bad_base (from stdin) and passes.
+        stdin_update = f"refs/heads/feat {head} refs/heads/feat {bad_base}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_update, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+
+    def test_pre_push_and_history_audit_embedded_tag_header_names(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("secret_tag_hdr\n")
+        self.git("tag", "-a", "secret_tag_hdr", "-m", "clean message")
+        tag_sha = self.git("rev-parse", "refs/tags/secret_tag_hdr").strip()
+        # Renamed destination ref looks clean, but embedded tag header carries the private term.
+        stdin = f"refs/tags/secret_tag_hdr {tag_sha} refs/tags/clean-v1 {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("secret_tag_hdr", out)
+        # Nested tag: outer tag name is clean, inner tag header carries a banned term.
+        self.git("tag", "-d", "secret_tag_hdr")
+        self.git("tag", "-a", "ghidra-inner", "-m", "inner clean")
+        self.git("tag", "-a", "clean-outer", "-m", "outer clean", "ghidra-inner")
+        outer_sha = self.git("rev-parse", "refs/tags/clean-outer").strip()
+        stdin_nested = f"refs/tags/clean-outer {outer_sha} refs/tags/clean-outer {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin_nested, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/clean-outer:0: BAN-GHIDRA", out)
+        # Delete the local inner ref so only the nested chain carries the inner tag header in full --history.
+        self.git("tag", "-d", "ghidra-inner")
+        code, out, _ = self.scan("--history")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/clean-outer:0: BAN-GHIDRA", out)
+
+    def test_tag_pointing_directly_at_tree_scans_all_tree_paths(self):
+        self.init_repo()
+        self.commit("base", {"tools/scrub/scrub.py": "ghidra\n", "ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        scrub_blob = self.git("rev-parse", "HEAD:tools/scrub/scrub.py").strip()
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        # Build a tree reusing existing blob SHAs under non-allowlisted / banned-extension paths.
+        src_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {scrub_blob}\tleaked.py\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        root_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\ttool.exe\n040000 tree {src_tree}\tsrc\n",
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("tag", "-a", "treetag", "-m", "tag a tree", root_tree)
+        self.git("tag", "-a", "outer-treetag", "-m", "nested tree tag", "treetag")
+        outer_sha = self.git("rev-parse", "refs/tags/outer-treetag").strip()
+        # Even when base commit is excluded (so both blob SHAs exist on remote), the tree paths must be scanned.
+        stdin = f"refs/tags/outer-treetag {outer_sha} refs/tags/outer-treetag {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("src/leaked.py@", out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("tool.exe@", out)
+        self.assertIn("EXT-BANNED", out)
+        # Also verify lightweight tag directly pointing at a tree in --range and full --history-content.
+        self.git("tag", "-d", "outer-treetag")
+        self.git("tag", "-d", "treetag")
+        self.git("update-ref", "refs/tags/lwtree", root_tree)
+        code, out, _ = self.scan("--history-content", "--range", "refs/tags/lwtree")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("EXT-BANNED", out)
+        code, out, _ = self.scan("--history-content")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("EXT-BANNED", out)
+
+    def test_range_supports_tags_and_all_and_rejects_unsupported_flags(self):
+        self.init_repo()
+        self.commit("clean", {"a.txt": "ok\n"})
+        self.git("tag", "-a", "v1.0", "-m", "bad\n\nCo-Authored-By: tool")
+        code, out, _ = self.scan("--history", "--range=--tags")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/v1.0/message:3: HIST-TRAILER", out)
+        code, out, _ = self.scan("--history", "--range=--all")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/v1.0/message:3: HIST-TRAILER", out)
+        code, out, _ = self.scan("--history", "--range=--all --not --tags")
+        self.assertEqual(code, 0, out)
+        code, _, err = self.scan("--history", "--range=--exclude=refs/tags/v1.0 --tags")
+        self.assertEqual(code, 2, err)
+        self.assertIn("unsupported option in --range", err)
+
+    def test_pre_push_audits_destination_branch_names(self):
+        self.init_repo()
+        self.commit("clean", {"a.txt": "ok\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_branch_needle\n")
+        # Private term in destination branch name is caught and redacted even with 0 new commits.
+        stdin_priv = f"refs/heads/clean {head} refs/heads/feat-private_branch_needle {head}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_priv, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("private_branch_needle", out)
+        # Public banned term in destination branch name is caught.
+        stdin_pub = f"refs/heads/clean {head} refs/heads/ghidra-import {head}\n"
+        code, out, _ = self.run_scrub_stdin(stdin_pub, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("branch/ghidra-import:0: BAN-GHIDRA", out)
+        # Clean destination branch passes even if local branch name has a banned term.
+        stdin_ok = f"refs/heads/ghidra-local {head} refs/heads/clean-dest {head}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_ok, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+
+    def test_deeply_nested_tags_and_broken_or_cyclic_tag_chains(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        bad_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\tdeep.exe\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        # Chain 20 nested annotated tags (past the old 16-level cap); level 1 carries a bad trailer and targets bad_tree.
+        self.git("tag", "-a", "deep-01", "-m", "inner\n\nCo-Authored-By: tool", bad_tree)
+        prev = "deep-01"
+        for i in range(2, 21):
+            cur = f"deep-{i:02d}"
+            self.git("tag", "-a", cur, "-m", f"layer {i}", prev)
+            self.git("tag", "-d", prev)
+            prev = cur
+        outer_sha = self.git("rev-parse", f"refs/tags/{prev}").strip()
+        stdin = f"refs/tags/{prev} {outer_sha} refs/tags/{prev} {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("HIST-TRAILER", out)
+        self.assertIn("deep.exe@", out)
+        self.assertIn("EXT-BANNED", out)
+        # Missing object in a tag chain must reject the push (exit 2).
+        missing_oid = "1" * 40
+        raw_tag = (
+            f"object {missing_oid}\ntype blob\ntag dangling\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\ndangling\n"
+        )
+        dangling_sha = subprocess.run(
+            ["git", "hash-object", "-t", "tag", "-w", "--stdin"],
+            cwd=self.root, env=dict(os.environ), text=True, input=raw_tag, stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/dangling {dangling_sha} refs/tags/dangling {base}\n",
+            "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        with self.assertRaises(scrub.ScrubError) as missing_ctx:
+            scrub.read_tags(self.root, [("dangling", dangling_sha)])
+        self.assertIn("missing object in tag chain", str(missing_ctx.exception))
+        # Cyclic tag chain must reject the push (exit 2).
+        cyc_a, cyc_b = "a" * 40, "b" * 40
+        tag_a = f"object {cyc_b}\ntype tag\ntag ca\ntagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\na\n".encode()
+        tag_b = f"object {cyc_a}\ntype tag\ntag cb\ntagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\nb\n".encode()
+
+        class FakeCycleReader:
+            def read_object(self, spec):
+                return ("tag", tag_a) if spec == cyc_a else ("tag", tag_b)
+
+        with self.assertRaises(scrub.ScrubError) as ctx:
+            scrub.walk_tag_chain(FakeCycleReader(), cyc_a)
+        self.assertIn("cycle in tag chain", str(ctx.exception))
+
+    def test_tagged_tree_audits_subtrees_empty_dirs_and_submodules(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n", "manifests/fakegame/core.toml": VALID_MANIFEST})
+        base = self.git("rev-parse", "HEAD").strip()
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        valid_tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        # A clean tagged tree containing manifests/fakegame/core.toml must pass without false-positive on parent dirs.
+        self.git("tag", "-a", "clean-tree", "-m", "clean tree", valid_tree)
+        clean_tag = self.git("rev-parse", "refs/tags/clean-tree").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/clean-tree {clean_tag} refs/tags/clean-tree {base}\n",
+            "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 0, out)
+        # Build a tagged tree with an empty bad dir, a forbidden manifests/builds dir, a private subdir, and a bad submodule.
+        empty_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input="", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        priv_sub = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\tclean.txt\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        manifests_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"040000 tree {empty_tree}\tbuilds\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        bad_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=(
+                f"040000 tree {empty_tree}\tghidra_empty_dir\n"
+                f"040000 tree {manifests_tree}\tmanifests\n"
+                f"040000 tree {priv_sub}\tsecret_subdir\n"
+                f"160000 commit {base}\tghidra_submod\n"
+            ),
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("tag", "-a", "bad-tree", "-m", "bad tree", bad_tree)
+        bad_tag = self.git("rev-parse", "refs/tags/bad-tree").strip()
+        priv = self.write_private("re:^secret_subdir$\n")
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/bad-tree {bad_tag} refs/tags/bad-tree {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("ghidra_empty_dir@", out)
+        self.assertIn("ghidra_submod@", out)
+        self.assertIn("MANIFEST-REALIMAGE", out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("secret_subdir", out)
+
+    def test_anchored_private_regex_redacts_branch_and_tag_diagnostics(self):
+        self.init_repo()
+        self.commit("clean", {"a.txt": "ok\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:^secret_branch$\nre:^secret_ghidra$\nre:^secret_tag$\n")
+        # Anchored private regex matching bare destination branch name must redact the output.
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/clean {head} refs/heads/secret_branch {head}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("secret_branch", out)
+        # Branch matching both a public rule and an anchored private regex must redact EVERY diagnostic for that branch.
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/clean {head} refs/heads/secret_ghidra {head}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-002", out)
+        self.assertNotIn("secret_ghidra", out)
+        # Tag matching an anchored private regex must redact tag, tagger, and message diagnostics too.
+        self.git(
+            "tag", "-a", "secret_tag", "-m", "bad\n\nCo-Authored-By: tool",
+            env={"GIT_COMMITTER_NAME": "Other", "GIT_COMMITTER_EMAIL": "o@example.org"},
+        )
+        tsha = self.git("rev-parse", "refs/tags/secret_tag").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/secret_tag {tsha} refs/tags/secret_tag {head}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-003", out)
+        self.assertIn("HIST-AUTHOR", out)
+        self.assertIn("HIST-TRAILER", out)
+        self.assertNotIn("secret_tag", out)
+
+    def test_commit_and_staged_gitlink_paths_are_audited(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:^secret_submod$\n")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base},ghidra_submod")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base},secret_submod")
+        code, out, _ = self.scan("--staged", "--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("ghidra_submod:0: BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("secret_submod", out)
+        self.git("commit", "-q", "-m", "add gitlinks")
+        head = self.git("rev-parse", "HEAD").strip()
+        for argv, stdin in (
+            (["--repo", str(self.root), "--pre-push", "--private-patterns", str(priv)],
+             f"refs/heads/main {head} refs/heads/main {base}\n"),
+            (["--repo", str(self.root), "--history-content", "--range", f"{base}..HEAD", "--private-patterns", str(priv)],
+             None),
+        ):
+            if stdin is not None:
+                code, out, _ = self.run_scrub_stdin(stdin, *argv)
+            else:
+                code, out, _ = self.run_scrub(*argv)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"ghidra_submod@{base[:7]}:0: BAN-GHIDRA", out)
+            self.assertIn("PRIV-001", out)
+            self.assertIn(f"@{base[:7]}:0: PRIV-001", out)
+            self.assertNotIn("secret_submod", out)
+
+    def test_tag_with_unknown_or_duplicate_headers_is_rejected(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+
+        def mk_raw_tag(raw_text, literally=False):
+            cmd = ["git", "hash-object"] + (["--literally"] if literally else []) + ["-t", "tag", "-w", "--stdin"]
+            return subprocess.run(
+                cmd, cwd=self.root, env=dict(os.environ), text=True, input=raw_text, stdout=subprocess.PIPE, check=True,
+            ).stdout.strip()
+
+        extra_hdr = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v1\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            "x-extra secret-payload\n\nclean\n"
+        )
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/v1 {extra_hdr} refs/tags/v1 {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("unsupported header in tag object", err)
+
+        dup_hdr = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v1\ntag v1-smuggled\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\nclean\n",
+            literally=True,
+        )
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/v1 {dup_hdr} refs/tags/v1 {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("duplicate header in tag object", err)
+
+        bad_cont = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v1\n smuggled\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\nclean\n",
+            literally=True,
+        )
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/v1 {bad_cont} refs/tags/v1 {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("malformed header continuation", err)
+
+        signed_tag = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v-signed\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            "encoding UTF-8\n"
+            "gpgsig -----BEGIN PGP SIGNATURE-----\n"
+            " iQEzBAABCAAdFiEE\n"
+            " -----END PGP SIGNATURE-----\n\nclean release\n"
+        )
+        code, out, err = self.run_scrub_stdin(
+            f"refs/tags/v-signed {signed_tag} refs/tags/v-signed {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 0, out + err)
+
+    def test_redaction_propagates_from_redacted_directory_to_children(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        bad_blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=self.root, env=dict(os.environ), text=True, input="ghidra\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        sub_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {bad_blob}\tchild.txt\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        root_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"040000 tree {sub_tree}\tsecret_dir\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("tag", "-a", "dirtag", "-m", "tree with redacted dir", root_tree)
+        tag_sha = self.git("rev-parse", "refs/tags/dirtag").strip()
+        priv = self.write_private("re:^secret_dir$\n")
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/dirtag {tag_sha} refs/tags/dirtag {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"@{sub_tree[:7]}:0: PRIV-001", out)
+        self.assertIn(f"@{bad_blob[:7]}:1: BAN-GHIDRA", out)
+        self.assertNotIn("secret_dir", out)
+        # Verify _emit_result itself propagates redaction by underlying path even when parent and child have different OIDs.
+        buf = io.StringIO()
+        rc = scrub._emit_result(
+            scrub.Scrubber(),
+            [
+                scrub.Violation("secret_dir", 0, "PRIV-001", "priv", oid="aaaaaaa", redact=True),
+                scrub.Violation("secret_dir/child.txt", 1, "BAN-GHIDRA", "banned", oid="bbbbbbb", redact=False),
+            ],
+            buf,
+        )
+        self.assertEqual(rc, 1)
+        self.assertRegex(buf.getvalue(), r"redacted-path-[0-9a-f]{8}@aaaaaaa:0: PRIV-001")
+        self.assertRegex(buf.getvalue(), r"redacted-path-[0-9a-f]{8}@bbbbbbb:1: BAN-GHIDRA")
+        self.assertNotIn("secret_dir", buf.getvalue())
+
+    def test_at_hex_in_ref_or_filename_is_not_preserved_as_oid(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:secret\n")
+        # Branch name ending in @<7-hex> must NOT leak the @<7-hex> suffix when redacted.
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/clean {base} refs/heads/secret@deadbee {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+        self.assertNotIn("@deadbee", out)
+        self.assertNotIn("secret", out)
+        # Tag name ending in @<7-hex> must NOT leak the @<7-hex> suffix when redacted.
+        self.git("tag", "-a", "secret@1234567", "-m", "clean")
+        tsha = self.git("rev-parse", "refs/tags/secret@1234567").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/secret@1234567 {tsha} refs/tags/secret@1234567 {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+        self.assertNotIn("@1234567", out)
+        # Worktree file named secret@1234567 has no OID suffix; committed file keeps ONLY its real blob OID.
+        self.write("secret@1234567", "clean\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+        self.assertNotIn("@1234567", out)
+        self.commit("add at-hex file")
+        head = self.git("rev-parse", "HEAD").strip()
+        blob_oid = self.git("rev-parse", "HEAD:secret@1234567").strip()[:7]
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/main {head} refs/heads/main {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, rf"redacted-path-[0-9a-f]{{8}}@{blob_oid}:0: PRIV-001")
+        self.assertNotIn("@1234567", out)
+
+    def test_accepted_tag_headers_text_is_scanned_incremental_and_full(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("iso-8859-1\npriv_sig_token\npriv_tagger\n")
+
+        def mk_tag(name, extra_lines, tagger=f"{GOOD_NAME} <{GOOD_EMAIL}>"):
+            raw = (
+                f"object {base}\ntype commit\ntag {name}\n"
+                f"tagger {tagger} 1700000000 +0000\n"
+                f"{extra_lines}\nclean\n"
+            )
+            sha = subprocess.run(
+                ["git", "hash-object", "-t", "tag", "-w", "--stdin"],
+                cwd=self.root, env=dict(os.environ), text=True, input=raw, stdout=subprocess.PIPE, check=True,
+            ).stdout.strip()
+            self.git("update-ref", f"refs/tags/{name}", sha)
+            return sha
+
+        enc_sha = mk_tag("t-enc", "encoding iso-8859-1\n")
+        sig_sha = mk_tag("t-sig", "gpgsig -----BEGIN PGP SIGNATURE-----\n ghidra priv_sig_token\n -----END PGP SIGNATURE-----\n")
+        sig256_sha = mk_tag("t-sig256", "gpgsig-sha256 -----BEGIN PGP SIGNATURE-----\n ghidra\n -----END PGP SIGNATURE-----\n")
+        tagger_sha = mk_tag("t-tagger", "", tagger="priv_tagger <x@gmail.com>")
+
+        stdin = (
+            f"refs/tags/t-enc {enc_sha} refs/tags/t-enc {base}\n"
+            f"refs/tags/t-sig {sig_sha} refs/tags/t-sig {base}\n"
+            f"refs/tags/t-sig256 {sig256_sha} refs/tags/t-sig256 {base}\n"
+            f"refs/tags/t-tagger {tagger_sha} refs/tags/t-tagger {base}\n"
+        )
+        for code, out in (
+            self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))[:2],
+            self.scan("--history", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn("tag/t-enc/encoding:1: PRIV-001", out)
+            self.assertIn("tag/t-sig/gpgsig:2: BAN-GHIDRA", out)
+            self.assertIn("tag/t-sig/gpgsig:2: PRIV-002", out)
+            self.assertIn("tag/t-sig256/gpgsig-sha256:2: BAN-GHIDRA", out)
+            self.assertIn("tag/t-tagger/tagger:0: HIST-AUTHOR", out)
+            self.assertIn("tag/t-tagger/tagger:0: BAN-GMAIL", out)
+            self.assertIn("tag/t-tagger/tagger:0: PRIV-003", out)
+            for secret in ("iso-8859-1", "priv_sig_token", "priv_tagger"):
+                self.assertNotIn(secret, out)
+
+    def test_ordinary_commit_directory_paths_are_audited_incremental_and_full(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:^secret_dir$\nre:^empty_secret$\n")
+        self.write("secret_dir/clean.txt", "clean\n")
+        self.git("add", "secret_dir/clean.txt")
+        # Staged and worktree scans catch the anchored directory name even though the file inside is clean.
+        for extra in ((), ("--staged",)):
+            code, out, _ = self.scan(*extra, "--private-patterns", str(priv))
+            self.assertEqual(code, 1, out)
+            self.assertIn("PRIV-001", out)
+            self.assertIn("redacted-path-", out)
+            self.assertNotIn("secret_dir", out)
+        # Commit containing both secret_dir/clean.txt and an empty_secret subtree.
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        empty_t = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True, input="", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        sub_t = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\tclean.txt\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        root_t = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=(
+                f"100644 blob {clean_blob}\tok.txt\n"
+                f"040000 tree {sub_t}\tsecret_dir\n"
+                f"040000 tree {empty_t}\tempty_secret\n"
+            ),
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        c2 = subprocess.run(
+            ["git", "commit-tree", root_t, "-p", base, "-m", "add dirs"],
+            cwd=self.root, env=dict(os.environ), text=True, stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("update-ref", "refs/heads/main", c2)
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/main {c2} refs/heads/main {base}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history-content", "--range", f"{base}..{c2}", "--private-patterns", str(priv))[:2],
+            self.scan("--history-content", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn("PRIV-001", out)
+            self.assertIn("PRIV-002", out)
+            self.assertNotIn("secret_dir", out)
+            self.assertNotIn("empty_secret", out)
+
+    def test_commit_mergetag_and_extra_headers_are_audited_incremental_and_full(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        priv = self.write_private("re:^secret_mtag$\npriv_mtag_sig\npriv_commit_sig\nsecret_custom_hdr\niso-8859-1\n")
+
+        def mk_commit(extra_headers, parent=base):
+            raw = (
+                f"tree {tree}\nparent {parent}\n"
+                f"author {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+                f"committer {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+                f"{extra_headers}\nclean merge\n"
+            )
+            return subprocess.run(
+                ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+                cwd=self.root, env=dict(os.environ), text=True, input=raw, stdout=subprocess.PIPE, check=True,
+            ).stdout.strip()
+
+        mtag_commit = mk_commit(
+            f"mergetag object {base}\n"
+            " type commit\n"
+            " tag secret_mtag\n"
+            " tagger Other <other@gmail.com> 1700000000 +0000\n"
+            " encoding iso-8859-1\n"
+            " gpgsig -----BEGIN PGP SIGNATURE-----\n"
+            "  priv_mtag_sig\n"
+            "  -----END PGP SIGNATURE-----\n"
+            " \n"
+            " tag body\n"
+            " \n"
+            " Co-Authored-By: tool\n"
+        )
+        hdr_commit = mk_commit(
+            "encoding iso-8859-1\n"
+            "gpgsig -----BEGIN PGP SIGNATURE-----\n"
+            " priv_commit_sig\n"
+            " -----END PGP SIGNATURE-----\n"
+            "x-custom secret_custom_hdr\n",
+            parent=mtag_commit,
+        )
+        self.git("update-ref", "refs/heads/main", hdr_commit)
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/main {hdr_commit} refs/heads/main {base}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history", "--range", f"{base}..{hdr_commit}", "--private-patterns", str(priv))[:2],
+            self.scan("--history", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"commit/{mtag_commit[:12]}/mergetag:0: PRIV-001", out)
+            self.assertIn(f"commit/{mtag_commit[:12]}/mergetag/tagger:0: HIST-AUTHOR", out)
+            self.assertIn(f"commit/{mtag_commit[:12]}/mergetag/tagger:0: BAN-GMAIL", out)
+            self.assertIn(f"commit/{mtag_commit[:12]}/mergetag/encoding:1: PRIV-005", out)
+            self.assertIn(f"commit/{mtag_commit[:12]}/mergetag/gpgsig:2: PRIV-002", out)
+            self.assertIn(f"commit/{mtag_commit[:12]}/mergetag/message:3: HIST-TRAILER", out)
+            self.assertIn(f"commit/{hdr_commit[:12]}/header/encoding:1: PRIV-005", out)
+            self.assertIn(f"commit/{hdr_commit[:12]}/header/gpgsig:2: PRIV-003", out)
+            self.assertIn(f"commit/{hdr_commit[:12]}/header/x-custom:1: PRIV-004", out)
+            for secret in ("secret_mtag", "priv_mtag_sig", "priv_commit_sig", "secret_custom_hdr", "iso-8859-1"):
+                self.assertNotIn(secret, out)
+
+        # A mergetag carrying an unknown embedded tag header must be rejected (exit 2) in both incremental and full modes.
+        bad_mtag_commit = mk_commit(
+            f"mergetag object {base}\n"
+            " type commit\n"
+            " tag v-bad\n"
+            f" tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            " x-unknown smuggled\n"
+            " \n"
+            " ok\n"
+        )
+        self.git("update-ref", "refs/heads/bad-mtag", bad_mtag_commit)
+        code, _, err = self.run_scrub_stdin(
+            f"refs/heads/bad-mtag {bad_mtag_commit} refs/heads/bad-mtag {base}\n",
+            "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("unsupported header in tag object", err)
+        code, _, err = self.scan("--history")
+        self.assertEqual(code, 2, err)
+        self.assertIn("unsupported header in tag object", err)
+
+    def test_legacy_encoded_commit_and_tag_messages_incremental_and_full(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        priv = self.write_private("café_secret\n")
+
+        def mk_commit_bytes(encoding_hdr, body_bytes, parent=base):
+            raw = (
+                f"tree {tree}\nparent {parent}\n"
+                f"author {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+                f"committer {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+                f"encoding {encoding_hdr}\n\n"
+            ).encode("ascii") + body_bytes
+            return subprocess.run(
+                ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+                cwd=self.root, env=dict(os.environ), input=raw, stdout=subprocess.PIPE, check=True,
+            ).stdout.decode().strip()
+
+        def mk_tag_bytes(name, encoding_hdr, body_bytes):
+            raw = (
+                f"object {base}\ntype commit\ntag {name}\n"
+                f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+                f"encoding {encoding_hdr}\n\n"
+            ).encode("ascii") + body_bytes
+            sha = subprocess.run(
+                ["git", "hash-object", "-t", "tag", "-w", "--stdin"],
+                cwd=self.root, env=dict(os.environ), input=raw, stdout=subprocess.PIPE, check=True,
+            ).stdout.decode().strip()
+            self.git("update-ref", f"refs/tags/{name}", sha)
+            return sha
+
+        # EBCDIC (cp037) commit message containing "ghidra" is invisible to UTF-8 decoding but caught when decoded properly.
+        c_ebcdic = mk_commit_bytes("cp037", "ghidra\n".encode("cp037"))
+        self.git("update-ref", "refs/heads/ebcdic", c_ebcdic)
+        t_latin1 = mk_tag_bytes("t-latin1", "iso-8859-1", "café_secret\n".encode("iso-8859-1"))
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/ebcdic {c_ebcdic} refs/heads/ebcdic {base}\n"
+                f"refs/tags/t-latin1 {t_latin1} refs/tags/t-latin1 {base}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"commit/{c_ebcdic[:12]}/message:1: BAN-GHIDRA", out)
+            self.assertIn("tag/t-latin1/message:1: PRIV-001", out)
+
+        # A legacy encoding header over bytes that are really UTF-8 still has its UTF-8 view scanned.
+        c_mislabel = mk_commit_bytes("iso-8859-1", "café_secret\n".encode("utf-8"))
+        self.git("update-ref", "refs/heads/mislabel", c_mislabel)
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/mislabel {c_mislabel} refs/heads/mislabel {base}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"commit/{c_mislabel[:12]}/message:", out)
+            self.assertIn("PRIV-001", out)
+        self.git("branch", "-D", "mislabel")
+
+        # Unknown encoding, non-text codec, and undecodable bytes must all fail closed (exit 2) in both modes.
+        self.git("branch", "-D", "ebcdic")
+        self.git("tag", "-d", "t-latin1")
+        for label, kind, enc, body, needle in (
+            ("unknown-commit", "commit", "bogus-charset", b"clean\n", "unknown encoding"),
+            ("nontext-tag", "tag", "base64", b"clean\n", "unknown encoding"),
+            ("badbytes-commit", "commit", "utf-8", b"\xff\xfe\n", "cannot decode"),
+        ):
+            if kind == "commit":
+                sha = mk_commit_bytes(enc, body)
+                ref = f"refs/heads/{label}"
+                self.git("update-ref", ref, sha)
+            else:
+                sha = mk_tag_bytes(label, enc, body)
+                ref = f"refs/tags/{label}"
+            code, _, err = self.run_scrub_stdin(
+                f"{ref} {sha} {ref} {base}\n", "--repo", str(self.root), "--pre-push",
+            )
+            self.assertEqual(code, 2, (label, err))
+            self.assertIn(needle, err)
+            code, _, err = self.scan("--history")
+            self.assertEqual(code, 2, (label, err))
+            self.assertIn(needle, err)
+            self.git("update-ref", "-d", ref)
+
+    def test_custom_commit_header_keys_scanned_and_redacted_incremental_and_full(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        priv = self.write_private("re:^x-secret-key$\n")
+        raw = (
+            f"tree {tree}\nparent {base}\n"
+            f"author {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            f"committer {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            "x-ghidra-key clean-value\n"
+            "x-secret-key ghidra\n"
+            "\nclean\n"
+        )
+        c2 = subprocess.run(
+            ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+            cwd=self.root, env=dict(os.environ), text=True, input=raw, stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("update-ref", "refs/heads/main", c2)
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/main {c2} refs/heads/main {base}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history", "--range", f"{base}..{c2}", "--private-patterns", str(priv))[:2],
+            self.scan("--history", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"commit/{c2[:12]}/header/x-ghidra-key:0: BAN-GHIDRA", out)
+            self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+            self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:1: BAN-GHIDRA")
+            self.assertNotIn("x-secret-key", out)
+
+    def test_reused_empty_subtree_under_second_name_is_audited_incremental_and_full(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        c1 = self.git("rev-parse", "HEAD").strip()
+        bsha = self.git("rev-parse", "HEAD:ok.txt").strip()
+        empty_t = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True, input="", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        t2 = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {bsha}\tok.txt\n040000 tree {empty_t}\tclean_empty\n",
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        c2 = subprocess.run(
+            ["git", "commit-tree", t2, "-p", c1, "-m", "add clean empty dir"],
+            cwd=self.root, env=dict(os.environ), text=True, stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        # Reuse the exact same empty tree OID under two new bad names.
+        t3 = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=(
+                f"100644 blob {bsha}\tok.txt\n"
+                f"040000 tree {empty_t}\tclean_empty\n"
+                f"040000 tree {empty_t}\tghidra_empty\n"
+                f"040000 tree {empty_t}\tsecret_empty\n"
+            ),
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        c3 = subprocess.run(
+            ["git", "commit-tree", t3, "-p", c2, "-m", "reuse empty tree"],
+            cwd=self.root, env=dict(os.environ), text=True, stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("update-ref", "refs/heads/main", c3)
+        priv = self.write_private("re:^secret_empty$\n")
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/main {c3} refs/heads/main {c2}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history-content", "--range", f"{c2}..{c3}", "--private-patterns", str(priv))[:2],
+            self.scan("--history-content", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"ghidra_empty@{empty_t[:7]}:0: BAN-GHIDRA", out)
+            self.assertRegex(out, rf"redacted-path-[0-9a-f]{{8}}@{empty_t[:7]}:0: PRIV-001")
+            self.assertNotIn("secret_empty", out)
+
+    def test_pre_push_force_push_cases(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        base = self.set_origin("main")
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("v1", {"b.txt": "v1\n"})
+        v1 = self.set_origin("feat")
+        self.git("reset", "--hard", "-q", base)
+        self.commit("v2 clean", {"b.txt": "v2\n"})
+        v2 = self.git("rev-parse", "HEAD").strip()
+        code, out, _ = self.run_scrub_stdin(f"refs/heads/feat {v2} refs/heads/feat {v1}\n", "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+        # Rewinding force push back to origin/main scans nothing.
+        code, out, _ = self.run_scrub_stdin(f"refs/heads/feat {base} refs/heads/feat {v1}\n", "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 commit(s) audited", out)
+        # Force push introducing a banned term is caught.
+        self.commit("v3 bad", {"c.txt": "ghidra\n"})
+        v3 = self.git("rev-parse", "HEAD").strip()
+        code, out, _ = self.run_scrub_stdin(f"refs/heads/feat {v3} refs/heads/feat {v1}\n", "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+
+    def test_pre_push_tags_audited(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("tag", "-a", "v1.0", "-m", "clean release")
+        good_tag = self.git("rev-parse", "refs/tags/v1.0").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/v1.0 {good_tag} refs/tags/v1.0 {self.ZERO_SHA}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 0, out)
+        self.git("tag", "-a", "v2.0", "-m", "bad\n\nCo-Authored-By: tool")
+        bad_tag = self.git("rev-parse", "refs/tags/v2.0").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/v2.0 {bad_tag} refs/tags/v2.0 {self.ZERO_SHA}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/v2.0/message:3: HIST-TRAILER", out)
+        proc = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.root, input=b"ghidra\n",
+                              stdout=subprocess.PIPE, env=dict(os.environ))
+        blob = proc.stdout.decode().strip()
+        self.git("tag", "-a", "blobtag", "-m", "tag blob", blob)
+        btag = self.git("rev-parse", "refs/tags/blobtag").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/blobtag {btag} refs/tags/blobtag {self.ZERO_SHA}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+
+    def test_pre_push_uses_single_shared_git_read(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.commit("new", {"b.txt": "ok\n", "c.txt": "ok2\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        git_calls = []
+        orig_git_bytes = scrub.git_bytes
+        blob_opens = []
+        orig_blob_reader = scrub.BlobReader
+
+        def tracked_git_bytes(top, *args, **kw):
+            git_calls.append(args[0])
+            return orig_git_bytes(top, *args, **kw)
+
+        def tracked_blob_reader(top):
+            blob_opens.append(top)
+            return orig_blob_reader(top)
+
+        with mock.patch.object(scrub, "git_bytes", side_effect=tracked_git_bytes), \
+                mock.patch.object(scrub, "BlobReader", side_effect=tracked_blob_reader):
+            code, out, _ = self.run_scrub_stdin(
+                stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(git_calls.count("rev-list"), 2, git_calls)
+        self.assertEqual(git_calls.count("log"), 1, git_calls)
+        self.assertEqual(len(blob_opens), 1)
+
+    def test_pre_push_errors_and_ci_guard(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.assertEqual(self.run_scrub_stdin("bad line\n", "--repo", str(self.root), "--pre-push")[0], 2)
+        self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--img-free")[0], 2)
+        self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--range", "HEAD")[0], 2)
+        priv = self.write_private("secret\n")
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            self.assertEqual(
+                self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))[0], 2
+            )
+
+    def test_many_private_patterns_and_regex_features(self):
+        patterns = [f"literal_secret_{i:04d}" for i in range(250)]
+        patterns.append(r"re:(tok[0-9]+)-\1")
+        patterns.append(r"re:(?<!ok_)forbidden_ctx")
+        priv = self.write_private("\n".join(patterns) + "\n")
+        self.write("clean.txt", "nothing secret here\nok_forbidden_ctx\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 0, out)
+        self.write("hit1.txt", "prefix literal_secret_0249 suffix\n")
+        self.write("hit2.txt", "tok42-tok42\n")
+        self.write("hit3.txt", "bad_forbidden_ctx\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-250", out)
+        self.assertIn("PRIV-251", out)
+        self.assertIn("PRIV-252", out)
+
+    def test_githooks_pre_push_end_to_end(self):
+        repo_root = SCRUB_PY.parents[2]
+        hook_src = repo_root / ".githooks" / "pre-push"
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
+        self.init_repo()
+        self.write("tools/scrub/scrub.py", SCRUB_PY.read_bytes())
+        hook_dst = self.write(".githooks/pre-push", hook_src.read_bytes())
+        os.chmod(hook_dst, 0o755)
+        self.commit("initial", {"a.txt": "clean\n"})
+        self.git("remote", "add", "origin", str(bare))
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-b", "bad-other")
+        self.commit("bad other", {"bad.txt": "ghidra private_hook_needle\n"}, env={"GIT_AUTHOR_NAME": "Other"})
+        self.git("checkout", "-q", "-b", "good-push", "main")
+        self.commit("clean feat", {"feat.txt": "clean\n"})
+        priv = self.write_private("private_hook_needle\n")
+        env = dict(os.environ, SCRUB_PRIVATE_PATTERNS=str(priv))
+        push_clean = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "good-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertEqual(push_clean.returncode, 0, push_clean.stdout + push_clean.stderr)
+        self.commit("bad priv", {"leak.txt": "private_hook_needle\n"})
+        push_bad = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "good-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertNotEqual(push_bad.returncode, 0, push_bad.stdout + push_bad.stderr)
+        self.assertIn("PRIV-001", push_bad.stdout + push_bad.stderr)
+        push_delete = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", ":good-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertEqual(push_delete.returncode, 0, push_delete.stdout + push_delete.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
