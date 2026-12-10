@@ -450,7 +450,9 @@ typedef struct ol_ui_ext_api {
      * built (or rebuilt at once when it is not visible). All ops are checked
      * against the stock layout first; without OL_PATCH_FLAG_OPTIONAL a
      * missing target fails the call with OL_ERR_NOT_FOUND and changes
-     * nothing. */
+     * nothing. A call off the UI thread (attach) answers OL_OK and the host
+     * is asked on the UI thread later: a patch that then fails is dropped and
+     * its handle goes stale. */
     ol_result (OL_CALL *registerLayoutPatch)(ol_plugin self, const ol_uix_layout_patch_desc* desc,
                                              ol_layout_patch* outPatch) OL_NOEXCEPT_TYPE;
     /* Rolls the patch back: the layout is rebuilt from the stock document

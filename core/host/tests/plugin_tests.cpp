@@ -1011,12 +1011,26 @@ void OpenApiUiUnsupported() {
 	host.core->UnloadLoadedPlugins();
 }
 
-// While the session attaches, a layout patch may come from any thread. Once it ends, the UI thread only.
+std::atomic<int> g_layoutBuilds {0};
+std::atomic<int> g_layoutBuildsOffUiThread {0};
+
+int32_t OL_CALL FakeSetLayoutOps(const char*, const ol_uix_patch_op*, uint32_t, uint32_t* outFailed, void*) noexcept {
+	++g_layoutBuilds;
+	if (std::this_thread::get_id() != g_uiThreadId) {
+		++g_layoutBuildsOffUiThread;
+	}
+	*outFailed = 0;
+	return OL_OK;
+}
+
+// While the session attaches, a layout patch may come from any thread; the host still hears of it on the UI
+// thread. Once attach ends, the UI thread only.
 void OpenApiAttachPhase() {
 	UiQueue ui;
 	Host host;
 	ol_ui_ext_backend backend {};
-	backend.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+	backend.structSize   = OL_UI_EXT_BACKEND_V1_SIZE;
+	backend.setLayoutOps = FakeSetLayoutOps;
 	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
 	const void* table = nullptr;
 	CHECK(host.core->OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table) == OL_OK);
@@ -1036,8 +1050,11 @@ void OpenApiAttachPhase() {
 		std::thread([&] { result = uiExt->registerLayoutPatch(ol_plugin {1}, &desc, &patch); }).join();
 		return result;
 	};
-	// This backend has no layout slot: UNSUPPORTED means the thread was accepted.
-	CHECK(patchOffThread() == OL_ERR_UNSUPPORTED);
+	CHECK(patchOffThread() == OL_OK);
+	CHECK_EQ(g_layoutBuilds.load(), 0);
+	ui.Run();
+	CHECK(g_layoutBuilds.load() > 0);
+	CHECK_EQ(g_layoutBuildsOffUiThread.load(), 0);
 	host.core->OpenApi().SetPhase(OL_PHASE_RUNNING);
 	CHECK(patchOffThread() == OL_ERR_WRONG_THREAD);
 }

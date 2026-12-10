@@ -445,7 +445,9 @@ void UiExtService::DiscardHostUi() noexcept {
             if (it->inHost) pageIds.push_back(it->handle);
             it->inHost = false;
         }
-        for (const auto& p : patches_) layouts.push_back(p.layout);
+        for (const auto& p : patches_) {
+            if (p.inHost) layouts.push_back(p.layout);
+        }
         std::sort(layouts.begin(), layouts.end());
         layouts.erase(std::unique(layouts.begin(), layouts.end()), layouts.end());
         reporting = sentMask_ != 0 || sentHover_ != 0;
@@ -686,7 +688,7 @@ ol_result UiExtService::ApplyLayout(const Snapshot& s, const std::string& layout
     if (!addingAlone) {
         std::lock_guard lock(mutex_);
         for (const auto& p : patches_) {
-            if (p.layout == layout && p.handle != removing) list.push_back(p);
+            if (p.committed && p.layout == layout && p.handle != removing) list.push_back(p);
         }
     }
     if (adding != nullptr) list.push_back(*adding);
@@ -774,17 +776,46 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setLayoutOps == nullptr) return OL_ERR_UNSUPPORTED;
 
-        LayoutState* state = nullptr;
+        const bool onUi = OnUiThread();
+        uint64_t handle = 0;
         {
             std::lock_guard lock(mutex_);
             size_t own = 0;
             for (const auto& p : patches_) own += p.owner == self.value ? 1 : 0;
             if (own >= limits_.maxLayoutPatches) return OL_ERR_LIMIT;
-            state = &layouts_[rec.layout]; // std::map: the node stays put
-            if (state->applying) return OL_ERR_BUSY; // a re-entrant patch of the same layout
-            state->applying = true;
-            rec.handle = nextHandle_++;
+            handle = rec.handle = nextHandle_++;
             rec.seq = nextSeq_++;
+            patches_.push_back(std::move(rec));
+        }
+        // Off the UI thread only during attach; the host rebuilds layouts on the UI thread only.
+        if (!onUi) {
+            PostToUi([handle](UiExtService& service) { (void)service.CommitPatch(handle); });
+        } else if (const ol_result rc = CommitPatch(handle); rc != OL_OK) {
+            return rc;
+        }
+        outPatch->value = handle;
+        return OL_OK;
+    });
+}
+
+ol_result UiExtService::CommitPatch(uint64_t patchId) noexcept {
+    const ol_result result = guarded([&]() -> ol_result {
+        const Snapshot s = Take();
+        PatchRecord rec;
+        LayoutState* state = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = std::find_if(patches_.begin(), patches_.end(),
+                                   [&](const PatchRecord& p) { return p.handle == patchId; });
+            if (it == patches_.end()) return OL_ERR_STALE_HANDLE;
+            if (it->committed) return OL_OK;
+            if (!s.bound || s.be.setLayoutOps == nullptr) return OL_ERR_UNAVAILABLE;
+            state = &layouts_[it->layout]; // std::map: the node stays put
+            if (state->applying) return OL_ERR_BUSY; // a re-entrant patch of the same layout
+            rec = *it;
+            // Marked before the call: an unload on another thread meanwhile queues a rebuild behind it.
+            it->inHost = true;
+            state->applying = true;
         }
         ApplyingReset reset {mutex_, state->applying};
 
@@ -815,24 +846,29 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
             return rc;
         }
         uint32_t count = 0;
-        const std::string layout = rec.layout;
-        const uint64_t handle = rec.handle;
         {
             std::lock_guard lock(mutex_);
-            patches_.push_back(std::move(rec));
+            for (auto& p : patches_) {
+                if (p.handle == patchId) p.committed = true;
+                count += p.committed && p.layout == rec.layout ? 1 : 0;
+            }
             state->failed = failed;
-            for (const auto& p : patches_) count += p.layout == layout ? 1 : 0;
         }
-        outPatch->value = handle;
-        RaiseLayoutEvent(s, layout, count, failed);
+        RaiseLayoutEvent(s, rec.layout, count, failed);
         return OL_OK;
     });
+    if (result != OL_OK) {
+        std::lock_guard lock(mutex_);
+        std::erase_if(patches_, [&](const PatchRecord& p) { return p.handle == patchId && !p.committed; });
+    }
+    return result;
 }
 
 ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch) noexcept {
     if (!OnUiThreadOrAttach()) return OL_ERR_WRONG_THREAD; // as registerLayoutPatch
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
+        const bool onUi = OnUiThread();
         std::string layout;
         LayoutState* state = nullptr;
         {
@@ -843,13 +879,22 @@ ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch)
             if (it->owner != self.value) return OL_ERR_DENIED;
             layout = it->layout;
             state = &layouts_[layout];
-            if (state->applying) return OL_ERR_BUSY;
-            if (!s.bound || s.be.setLayoutOps == nullptr) {
+            if (onUi && state->applying) return OL_ERR_BUSY;
+            if (!s.bound || s.be.setLayoutOps == nullptr || !it->inHost) {
                 // Nothing to rebuild: the record just goes.
                 patches_.erase(it);
                 return OL_OK;
             }
-            state->applying = true;
+            if (onUi) {
+                state->applying = true;
+            } else {
+                pendingLayouts_.push_back(layout);
+                patches_.erase(it);
+            }
+        }
+        if (!onUi) {
+            PostToUi([layout](UiExtService& service) { service.CleanUpHost({}, {layout}); });
+            return OL_OK;
         }
         ApplyingReset reset {mutex_, state->applying};
         uint32_t failed = 0;
@@ -859,7 +904,7 @@ ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch)
             std::lock_guard lock(mutex_);
             std::erase_if(patches_, [&](const PatchRecord& p) { return p.handle == patch.value; });
             state->failed = failed;
-            for (const auto& p : patches_) count += p.layout == layout ? 1 : 0;
+            for (const auto& p : patches_) count += p.committed && p.layout == layout ? 1 : 0;
         }
         RaiseLayoutEvent(s, layout, count, failed);
         return rc;
@@ -1751,7 +1796,7 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             }
             std::erase_if(pages_, [&](const PageRecord& p) { return p.owner == plugin.value; });
             for (auto it = patches_.rbegin(); it != patches_.rend(); ++it) {
-                if (it->owner == plugin.value &&
+                if (it->owner == plugin.value && it->inHost &&
                     std::find(layouts.begin(), layouts.end(), it->layout) == layouts.end()) {
                     layouts.push_back(it->layout);
                 }
@@ -1803,7 +1848,7 @@ void UiExtService::CleanUpHost(const std::vector<uint64_t>& pageIds, const std::
                     {
                         std::lock_guard lock(mutex_);
                         layouts_[layout].failed = failed;
-                        for (const auto& p : patches_) count += p.layout == layout ? 1 : 0;
+                        for (const auto& p : patches_) count += p.committed && p.layout == layout ? 1 : 0;
                     }
                     RaiseLayoutEvent(s, layout, count, failed);
                 }

@@ -2036,6 +2036,63 @@ void test_teardown_drains_hooks() {
     CHECK(decision == OL_DECIDE_HANDLED);
 }
 
+// Off the UI thread (allowed during attach) a layout patch reaches the host only on that thread.
+std::thread::id g_layoutThread;
+std::atomic<int> g_layoutOffThread {0};
+
+void test_ui03_attach_off_ui_thread() {
+    g_host = FakeHost {};
+    g_layoutThread = std::this_thread::get_id();
+    g_layoutOffThread = 0;
+    g_host.onSetLayout = [] {
+        if (std::this_thread::get_id() != g_layoutThread) ++g_layoutOffThread;
+    };
+    ol_ui_ext_backend backend = fullBackend();
+    std::vector<std::function<void()>> tasks;
+    const auto runUi = [&] {
+        std::vector<std::function<void()>> queued;
+        queued.swap(tasks);
+        for (auto& task : queued) task();
+    };
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(g_layoutThread, [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    service.SetPhase(OL_PHASE_ATTACH);
+
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_patch_op missing[1] = {op(OL_PATCH_OP_MOVE, "Root/Nope")};
+    const auto registerOffThread = [&](const ol_uix_patch_op* ops) {
+        ol_uix_layout_patch_desc d = patchDesc("Inventory", ops, 1, 0);
+        ol_layout_patch patch {};
+        std::thread([&] { CHECK(service.RegisterLayoutPatch(kPluginA, &d, &patch) == OL_OK); }).join();
+        return patch;
+    };
+    const auto removeOffThread = [&](ol_layout_patch patch) {
+        std::thread([&] { CHECK(service.RemoveLayoutPatch(kPluginA, patch) == OL_OK); }).join();
+    };
+    const ol_layout_patch kept = registerOffThread(hide);
+    const ol_layout_patch dropped = registerOffThread(missing);
+    CHECK(g_host.setLayoutCalls == 0 && service.PatchCount() == 2);
+    runUi();
+    // The patch whose target is missing is dropped once the host says so.
+    CHECK(g_host.layoutOps["Inventory"].size() == 1 && g_host.layoutOps["Inventory"][0].path == "Root/Gold");
+    CHECK(service.PatchCount() == 1);
+    CHECK(service.RemoveLayoutPatch(kPluginA, dropped) == OL_ERR_STALE_HANDLE);
+
+    // Removed before its turn: the host never hears of it.
+    const int calls = g_host.setLayoutCalls;
+    removeOffThread(registerOffThread(hide));
+    runUi();
+    CHECK(g_host.setLayoutCalls == calls);
+
+    removeOffThread(kept);
+    CHECK(g_host.setLayoutCalls == calls);
+    runUi();
+    CHECK(g_host.layoutOps["Inventory"].empty() && service.PatchCount() == 0);
+    CHECK(g_layoutOffThread == 0);
+    g_host.onSetLayout = nullptr;
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2075,6 +2132,7 @@ const Case kCases[] = {
     {"teardown_on_ui_thread", test_teardown_on_ui_thread},
     {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
     {"teardown_drains_hooks", test_teardown_drains_hooks},
+    {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
 

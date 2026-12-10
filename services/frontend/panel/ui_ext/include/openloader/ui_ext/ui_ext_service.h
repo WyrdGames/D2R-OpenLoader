@@ -259,6 +259,8 @@ private:
         uint32_t flags = 0;
         std::string layout;
         std::vector<OpStore> ops;
+        bool committed = false; // passed its checks: part of the merged list
+        bool inHost = false;    // setLayoutOps ran or is running with it
     };
     struct LayoutState {
         bool applying = false;
@@ -336,6 +338,8 @@ private:
     void RefreshEventMask();
     // UI thread: adds a registered page to the host unless it has it already; a refused page is dropped.
     ol_result ShowPage(uint64_t pageId) noexcept;
+    // UI thread: applies a registered patch unless it is applied already; a refused patch is dropped.
+    ol_result CommitPatch(uint64_t patchId) noexcept;
     // Teardown: takes the core hooks back from the host and waits out the running ones.
     void WithdrawHooks() noexcept;
     // Teardown: has the host drop what it built for this service.
