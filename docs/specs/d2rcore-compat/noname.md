@@ -90,7 +90,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 130 | LOCALE | `__cdecl` | Register language packs by name | yes |
 | 131 | LOCALE | `__cdecl` | Locale setter (not game-imported) | **no** (out of scope) |
 | 132 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
-| 133 | EXCEL | `__cdecl` | TLS-scoped wrapper of game archive-open | yes |
+| 133 | EXCEL | `__cdecl` | Archive-open wrapper (forwards to game slot) | yes |
 | 134 | EXCEL | `__cdecl` | Archive lookup by name | yes |
 | 135 | LOGIC | `__cdecl` | Shift/Ctrl step size for list scrolling | yes |
 | 136 | LOGIC | `__cdecl` | Save-related hook | yes |
@@ -465,7 +465,7 @@ void read_excel_from_archive(uint32_t mode, void* name, void* out)
 Reads an Excel BIN from CASC storage or the active mod archive. Passes all three arguments
 unchanged to `game.slot.excel_read_archive`; the game writes the result through `out`.
 
-### 6.2 TLS archive wrapper (ordinal 133)
+### 6.2 Archive-open wrapper (ordinal 133)
 
 ```
 void* tls_archive_open(const char* path)
