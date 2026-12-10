@@ -625,6 +625,7 @@ class RunParityExitTests(WorkerFixture):
         created = lambda: json.loads((self.out / "run.json").read_text())["created"]
         with self.synthetic_tiers():
             self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+            self.assertEqual([rel for rel in kept if not (self.out / rel).is_file()], [])
             first = created()
             self.assertEqual({e.split("/")[0] for e in first}, {"cases", "workers", "workers-t3"})
             self.assertTrue(all((self.out / e).exists() for e in first))
