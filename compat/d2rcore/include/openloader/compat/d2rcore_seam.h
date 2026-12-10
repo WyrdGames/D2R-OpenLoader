@@ -84,6 +84,22 @@ intptr_t ol_cr_bindings_get_const(const ol_cr_bindings_t *b,
 /* Number of registered bindings. */
 size_t ol_cr_bindings_count(const ol_cr_bindings_t *b);
 
+/* ── Game allocator contract ─────────────────────────────────────────── */
+
+/* Largest alignment any compat caller passes to game.fn.mem_alloc. */
+#define OL_CR_MEM_ALIGN_MAX 16
+
+/*
+ * game.fn.mem_alloc: returns at least size bytes aligned to align (a power
+ * of two, 1..OL_CR_MEM_ALIGN_MAX), or null.  Every compat caller passes
+ * both arguments.  Blocks come from the same heap the game frees its own
+ * containers on, so either side may release or regrow them.
+ */
+typedef void *(*ol_cr_mem_alloc_fn)(size_t size, size_t align);
+
+/* game.fn.mem_free: releases a block from game.fn.mem_alloc; null is a no-op. */
+typedef void (*ol_cr_mem_free_fn)(void *p);
+
 /* ── Export table ────────────────────────────────────────────────────── */
 
 typedef struct ol_cr_export_table ol_cr_export_table_t;
