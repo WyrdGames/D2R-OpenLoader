@@ -83,6 +83,7 @@ struct PatchRecorder final : PatchApiBackend {
 struct HookRecorder final : PluginObserver {
 	void OnPluginRolledBack(const PluginRuntime& runtime) noexcept override { Record("removehooks:" + runtime.id); }
 	void OnPluginUnloading(const PluginRuntime& runtime) noexcept override { Record("removehooks:" + runtime.id); }
+	void OnPluginDisabled(const PluginRuntime& runtime) noexcept override { Record("disabled:" + runtime.id); }
 };
 
 struct EdgeSource final : DependencySource {
@@ -114,6 +115,11 @@ struct Host {
 	MutationStub           mutation;
 	bool                   inGameplay = false;
 	bool                   fatal      = false;
+	// Runs between a plugin's final fault check and its publication.
+	std::function<void(const PluginRuntime&)> beforePublish;
+	// Runs after a plugin's post-publish fault check, before its record is added and its commands are published.
+	std::function<void(const PluginRuntime&)> afterFaultCheck;
+	FaultPolicy            policy     = FaultPolicy::Disable;
 	std::unique_ptr<Core>  core;
 
 	explicit Host(uintptr_t gameImage = 0) {
@@ -126,6 +132,13 @@ struct Host {
 		options.dependencies   = &dependencies;
 		options.isInGameplay   = [this] { return inGameplay; };
 		options.fatalFault     = [this] { fatal = true; };
+		options.beforePublish  = [this](const PluginRuntime& runtime) {
+			if (beforePublish) beforePublish(runtime);
+		};
+		options.afterFaultCheck = [this](const PluginRuntime& runtime) {
+			if (afterFaultCheck) afterFaultCheck(runtime);
+		};
+		options.faultPolicy    = [this](std::string_view) { return policy; };
 		core                   = std::make_unique<Core>(options);
 		CHECK(core->Services().Register(mutation));
 		core->Owners().AddHook(&phases);
@@ -143,7 +156,8 @@ struct Game {
 	LoaderSettings settings;
 
 	explicit Game(const std::string& name) {
-		root = fs::path(FIXTURE_WORK_DIR) / name;
+		// One folder per run: the same scenario started twice at once (ctest -j, two builds) must not share it.
+		root = fs::path(FIXTURE_WORK_DIR) / (name + "-" + std::to_string(GetCurrentProcessId()));
 		std::error_code error;
 		fs::remove_all(root, error);
 		fs::create_directories(root);
@@ -152,6 +166,13 @@ struct Game {
 		settings.exeBase       = 0x140000000;
 		settings.buildVersion  = "3.3";
 		settings.buildName     = "test";
+	}
+
+	Game(const Game&)            = delete;
+	Game& operator=(const Game&) = delete;
+	~Game() {
+		std::error_code error;
+		fs::remove_all(root, error);
 	}
 
 	fs::path Put(const wchar_t* fixture, LoadScope scope, const std::wstring& fileName) const {
@@ -510,6 +531,65 @@ void FailedLoadFault() {
 	CHECK(FindRecord("removehooks:fault.plugin") > FindRecord("finalize:fault.plugin"));
 }
 
+// A fault that lands after the load export returned and its fault check passed, but before the plugin is published,
+// must still stop the load: the fault finds nothing to quiesce yet, so the load itself has to see it.
+void FaultBeforePublish() {
+	Game game("fault_before_publish");
+	const auto path = game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	int  faults = 0;
+	host.beforePublish = [&](const PluginRuntime& runtime) {
+		++faults;
+		host.core->HandleRuntimeFault(&runtime.context, "a late callback");
+	};
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(faults, 1);
+	Expect(report, LoadEventKind::Failed, L"good.dll", "Plugin crashed while loading");
+	CHECK(host.core->LoadedPlugins().empty());
+	CHECK(!IsMapped(path));
+	CHECK_EQ(host.core->Owners().Count(), size_t {0});
+	CHECK(!host.fatal);
+	// The plugin was rolled back, not kept: its unload ran and nothing stays registered.
+	CHECK(FindRecord("unload:good.plugin") >= 0);
+	CHECK(FindRecord("finalize:good.plugin") >= 0);
+}
+
+// A fault that lands after the post-publish check, before the plugin's commands are published, leaves none of them
+// published: the plugin is disabled already.
+void FaultAfterFaultCheckAbi() {
+	Game game("fault_after_fault_check_abi");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	int  faults = 0;
+	host.afterFaultCheck = [&](const PluginRuntime& runtime) {
+		++faults;
+		host.core->HandleRuntimeFault(&runtime.context, "a late callback");
+	};
+	host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(faults, 1);
+	CHECK(HasRecord("disabled:good.plugin"));
+	CHECK(!host.console.Has("good.plugin.ping"));
+}
+
+// The same fault for an Open API plugin: the record that is added after it is listed as faulted, not as loaded.
+void FaultAfterFaultCheckOpen() {
+	Game game("fault_after_fault_check_open");
+	game.Put(FIXTURE_DLL_open_event_fault_multi, LoadScope::Mod, L"event_fault_multi.dll");
+	Host host;
+	int  faults = 0;
+	host.afterFaultCheck = [&](const PluginRuntime&) {
+		++faults;
+		// The plugin's own ALL_LOADED subscription faults; the handler runs before the record exists.
+		host.core->OpenApi().Events().FireAllLoaded(1, 0);
+	};
+	host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(faults, 1);
+	CHECK(HasRecord("disabled:open.emulti"));
+	const auto record = host.core->OpenApi().FindPlugin("open.emulti");
+	CHECK(record.has_value());
+	if (record) CHECK_EQ(record->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+}
+
 void PublishFailure() {
 	Game game("publish_failure");
 	const auto path = game.Put(FIXTURE_DLL_shared, LoadScope::Mod, L"shared.dll");
@@ -758,6 +838,39 @@ void ConsoleFault() {
 	}
 }
 
+// The report policy no longer keeps a faulting plugin running: stopped and marked failed outside gameplay, fatal inside it.
+void ReportPolicyFault() {
+	Game game("report_policy_fault");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	host.policy = FaultPolicy::Report;
+	host.core->LoadStartupPlugins(game.settings);
+	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "good.plugin")->context;
+	D2RL::ConsoleCommandResult result {};
+	CHECK(host.console.Execute("good.plugin.crash", &result));
+	CHECK(!host.fatal);
+	CHECK(host.core->Owners().Find(context)->state == OwnerState::Quiesced);
+	CHECK(HasRecord("quiesce:good.plugin"));
+	CHECK(HasRecord("disabled:good.plugin"));
+	openloader::test::ClearRecords();
+	CHECK(host.console.Execute("good.plugin.ping", &result));
+	CHECK(result == D2RL::ConsoleCommandResult::Failed);
+	CHECK(FindRecord("cmd:") < 0);
+}
+
+void ReportPolicyFaultGameplay() {
+	Game game("report_policy_fault_gameplay");
+	game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	host.policy     = FaultPolicy::Report;
+	host.inGameplay = true;
+	host.core->LoadStartupPlugins(game.settings);
+	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "good.plugin")->context;
+	D2RL::ConsoleCommandResult result {};
+	CHECK(host.console.Execute("good.plugin.crash", &result));
+	CHECK(host.fatal);
+	CHECK(host.core->Owners().Find(context)->state == OwnerState::Published);
+}
 
 // --- Open API v1 plugins -----------------------------------------------------
 
@@ -926,6 +1039,110 @@ void OpenApiEventFault() {
 	CHECK(HasRecord("openunload:open.efault:self"));
 }
 
+// Outside gameplay a faulted event callback stops the whole plugin and marks it faulted: its other
+// subscriptions never run again, other plugins' subscriptions still do.
+void OpenApiEventFaultStopsPlugin() {
+	Game game("open_api_event_fault_stops_plugin");
+	game.Put(FIXTURE_DLL_open_event_fault_multi, LoadScope::Mod, L"event_fault_multi.dll");
+	game.Put(FIXTURE_DLL_open_second, LoadScope::Mod, L"second.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	CHECK(!host.fatal);
+	// The first callback ran and faulted; the same event's later subscription of that plugin was skipped.
+	CHECK(HasRecord("openall:open.emulti:2:0"));
+	CHECK(FindRecord("openall2:open.emulti") < 0);
+	CHECK(HasRecord("openall2:open.second:2:0"));
+	// The plugin is stopped and marked faulted; the other one is untouched.
+	const auto faulted = host.core->OpenApi().FindPlugin("open.emulti");
+	CHECK(faulted.has_value());
+	if (faulted) CHECK_EQ(faulted->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	const auto other = host.core->OpenApi().FindPlugin("open.second");
+	CHECK(other.has_value());
+	if (other) CHECK_EQ(other->state, static_cast<uint32_t>(OL_PLUGIN_STATE_LOADED));
+	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "open.emulti")->context;
+	CHECK(host.core->Owners().Find(context)->state == OwnerState::Quiesced);
+	CHECK(HasRecord("quiesce:open.emulti"));
+	CHECK(HasRecord("disabled:open.emulti"));
+	CHECK(FindRecord("disabled:open.second") < 0);
+	CHECK(Logged(host, "OL-PLUGIN-FAULT open.emulti policy=disable where=an event callback"));
+	// Later events: none of the faulted plugin's subscriptions run, the other plugin's do.
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireAllLoaded(7, 7);
+	host.core->OpenApi().Events().FireReady();
+	CHECK(FindRecord("openall:open.emulti") < 0);
+	CHECK(FindRecord("openall2:open.emulti") < 0);
+	CHECK(FindRecord("openready:open.emulti") < 0);
+	CHECK(HasRecord("openall:open.second:7:7"));
+	CHECK(HasRecord("openall2:open.second:7:7"));
+	CHECK(HasRecord("openready:open.second"));
+	host.core->UnloadLoadedPlugins();
+	CHECK(HasRecord("openunload:open.emulti:self"));
+}
+
+// A callback that faults inside a nested event closes the plugin at once: when the outer callback carries on,
+// everything it tries to register is refused, and the other plugin is unaffected.
+void OpenApiEventFaultNested() {
+	Game game("open_api_event_fault_nested");
+	game.Put(FIXTURE_DLL_open_nested_fault, LoadScope::Mod, L"nested_fault.dll");
+	game.Put(FIXTURE_DLL_open_second, LoadScope::Mod, L"second.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireReady();
+	CHECK(HasRecord("openready:open.nested"));
+	CHECK(HasRecord("openready:open.second"));
+	const std::string stale = std::to_string(OL_ERR_STALE_HANDLE);
+	CHECK(HasRecord("opennested:open.nested:" + stale + ":" + stale));
+	const auto faulted = host.core->OpenApi().FindPlugin("open.nested");
+	CHECK(faulted.has_value());
+	if (faulted) CHECK_EQ(faulted->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	// The refused subscription never runs; the other plugin keeps running.
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireAllLoaded(5, 5);
+	host.core->OpenApi().Events().FireReady();
+	CHECK(FindRecord("openlate:open.nested") < 0);
+	CHECK(FindRecord("openready:open.nested") < 0);
+	CHECK(HasRecord("openready:open.second"));
+	CHECK(HasRecord("openall:open.second:5:5"));
+}
+
+// A fault during ol_plugin_load comes before any registry record exists; it still stops the load from completing.
+void OpenApiEventFaultDuringLoad() {
+	Game game("open_api_event_fault_during_load");
+	const auto path = game.Put(FIXTURE_DLL_open_load_nested_fault, LoadScope::Mod, L"load_nested.dll");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	Expect(report, LoadEventKind::Failed, L"load_nested.dll", "Plugin crashed while loading");
+	const std::string stale = std::to_string(OL_ERR_STALE_HANDLE);
+	CHECK(HasRecord("openloadnested:open.lnested:" + stale + ":" + stale));
+	// Never loaded: no record, no later events, no unload, nothing left registered, module released.
+	CHECK(!host.core->OpenApi().FindPlugin("open.lnested").has_value());
+	CHECK(host.core->LoadedPlugins().size() == 1);
+	CHECK(FindRecord("openall:open.lnested") < 0);
+	CHECK(FindRecord("openlate:open.lnested") < 0);
+	CHECK(HasRecord("openall:open.good:1:1"));
+	CHECK_EQ(host.core->Owners().Count(), size_t {1});
+	CHECK(!IsMapped(path));
+	host.core->UnloadLoadedPlugins();
+	CHECK(FindRecord("openunload:open.lnested") < 0);
+}
+
+void OpenApiEventFaultGameplay() {
+	Game game("open_api_event_fault_gameplay");
+	game.Put(FIXTURE_DLL_open_event_fault, LoadScope::Mod, L"event_fault.dll");
+	Host host;
+	host.inGameplay = true;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openall:open.efault:1:0"));
+	CHECK(host.fatal);
+	CHECK(Logged(host, "A plugin faulted during gameplay; writing a local crash dump and ending the process."));
+}
+
 void OpenApiDirectory() {
 	Game game("open_api_directory");
 	const fs::path plugins = game.root / L"plugins";
@@ -1007,16 +1224,25 @@ int main(int argc, char** argv) {
 		{"failed_load_decline", FailedLoadDecline},
 		{"failed_load_fault", FailedLoadFault},
 		{"publish_failure", PublishFailure},
+		{"fault_before_publish", FaultBeforePublish},
+		{"fault_after_fault_check_abi", FaultAfterFaultCheckAbi},
+		{"fault_after_fault_check_open", FaultAfterFaultCheckOpen},
 		{"unload_order", UnloadOrder},
 		{"unload_dependencies", UnloadDependencies},
 		{"service_queries", ServiceQueries},
 		{"config_and_console", ConfigAndConsole},
 		{"console_fault", ConsoleFault},
+		{"report_policy_fault", ReportPolicyFault},
+		{"report_policy_fault_gameplay", ReportPolicyFaultGameplay},
 		{"open_api_load", OpenApiLoad},
 		{"open_api_bad_query", OpenApiBadQuery},
 		{"open_api_load_failures", OpenApiLoadFailures},
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
+		{"open_api_event_fault_stops_plugin", OpenApiEventFaultStopsPlugin},
+		{"open_api_event_fault_nested", OpenApiEventFaultNested},
+		{"open_api_event_fault_during_load", OpenApiEventFaultDuringLoad},
+		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);

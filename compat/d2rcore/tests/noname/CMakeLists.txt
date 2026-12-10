@@ -24,7 +24,8 @@ if(MSVC)
   target_sources(ol_cr_noname_tests PRIVATE call_with_rsi.asm)
 endif()
 
-target_link_libraries(ol_cr_noname_tests PRIVATE ol_cr_noname ol_cr_seam)
+find_package(Threads REQUIRED)
+target_link_libraries(ol_cr_noname_tests PRIVATE ol_cr_noname ol_cr_seam Threads::Threads)
 
 target_include_directories(ol_cr_noname_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."

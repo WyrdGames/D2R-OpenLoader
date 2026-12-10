@@ -363,11 +363,11 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 ### 6.2 `LoadNamespacedStringTableSet` (1200)
 
-`uint32 LoadNamespacedStringTableSet(uint8 set)`.
+`bool LoadNamespacedStringTableSet(uint8 set)`. The game tests only AL after the call, so the export returns 0 or 1 in AL; bits 8–31 of EAX are unspecified.
 
-1. Call original; on false return 0. The original fills the game's set itself, reading each string JSON file through the noname export 161 (noname §6.7). That export must forward to the game, or the set stays empty and step 2 imports nothing.
+1. Call original; on false return false. The original fills the game's set itself, reading each string JSON file through the noname export 161 (noname §6.7). That export must forward to the game, or the set stays empty and step 2 imports nothing.
 2. Under the store lock: import every string of the game's set (`set == 0` → `game.var.string_set_main`, else `game.var.string_set_alt`) for the current language into the store under namespace `d2r`, keeping each string's original id; mark the set loaded. The set is the game's key → string hash: `string_set.buckets` points to `string_set.bucket_count` (64-bit) chain heads, and each node has `string_set_node.next` (null ends the chain), `string_set_node.key` and `string_set_node.text` (each a `StrView` read through `str_view.data` and `str_view.length`; null data reads as empty) and `string_set_node.id` (unsigned 16-bit). Every bucket's chain is walked in bucket order; a node with an empty key is skipped. If the set variable or any of these fields is unbound, import nothing, log at `ERROR` `Game string set <set> is not imported: <binding> is not bound.` and continue with step 3.
-3. `set == 0`: `TCS.RebuildStringStore()` rebuilds the merged store (game, D2RLoader `d2rloader.json` and mod string JSON files); return its result. Otherwise return a non-zero value.
+3. `set == 0`: `TCS.RebuildStringStore()` rebuilds the merged store (game, D2RLoader `d2rloader.json` and mod string JSON files); return true when its result is non-zero. Otherwise return true.
 
 ### 6.3 `ResolveNamespacedStringKey` (1201)
 
@@ -502,8 +502,8 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V74 | 1174 | holder at a non-zero field offset points to a vector with count 1, capacity 1; `*n = 3` | resize | the pointed-to vector has count 3, rows 1–2 zero; the holder bytes are unchanged; returns the new data pointer |
 | V75 | 1179 | `cube_output_slots` 3; index 3, text `"x"`, line 0 | call | `TableFatal("cubemain", none, "output slot 3 is out of range (3 slots) on TXT line 0")` |
 | V76 | 1179 | index 1, text `"x"`, line 12 | call | `cube_parse_output(ctx, cube_row.output(1), "x", 12)` |
-| V77 | 1200 | original returns false | call(1) | 0; store unchanged |
-| V78 | 1200 | original true; alt set has 3 buckets: bucket 0 chains `Foo` (id 7, text `"Bar"` as a 3-byte view) → `Hireling2` (4001), bucket 2 holds `Hireling1` (4000); keys are views into one buffer | call(1), then 1203 for `Hireling1` and `Hireling2` | store has 3 keys, `d2r:Foo` = `"Bar"` with id 7; returns non-zero; `RebuildStringStore` not called; 1203 returns 4000 then 4001 |
+| V77 | 1200 | original returns false | call(1) | false; store unchanged |
+| V78 | 1200 | original true; alt set has 3 buckets: bucket 0 chains `Foo` (id 7, text `"Bar"` as a 3-byte view) → `Hireling2` (4001), bucket 2 holds `Hireling1` (4000); keys are views into one buffer | call(1), then 1203 for `Hireling1` and `Hireling2` | store has 3 keys, `d2r:Foo` = `"Bar"` with id 7; returns true; `RebuildStringStore` not called; 1203 returns 4000 then 4001 |
 | V79 | 1202 | id 7 registered as `d2r:Foo` = `"Bar"` | get(7) | `"Bar"` |
 | V80 | 1202 | id 9 unregistered; missing text `"?"` | get(9) | `"?"` |
 | V81 | 1038 | no TCS loader; original bound; table `levels` | load | original called once with every argument unchanged; a cube table reaches it widened |
@@ -519,8 +519,8 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V91 | 1075 | no TCS (neither `TakeMonPetCapture` nor `ReadView`); original loads `MonPet` through 1038 with `txt_mode` forced and leaves 4 rows | call(0) | rows pointer, count and contents unchanged; nothing freed; `UnpublishView` not called; `INFO` `MonPet keeps the 4 rows the game loaded for game version 0; no table compiler is installed.`; no `REJECTED` line |
 | V92 | 1075 | no TCS; original leaves no rows | call(0) | rows null, count 0, nothing freed; `WARN` `MonPet has no rows for game version 0: …` |
 | V93 | 1162 / `TableFatal` / `ExcelDialogFatal` | Levels rows null; a check with no table; an Excel TXT failure | load / call | `Table check failed: Levels: row storage is unavailable. D2RLoader stopped startup …` and `Table check failed: game vector storage allocation failed. …`, each logged at `ERROR` with exit code 211; the Excel failure keeps its text and exit code 210 |
-| V94 | 1200 | original true; `string_set_node.id` not bound as a field | call(1) | non-zero; nothing imported; `ERROR` names `game.field.string_set_node.id` |
-| V94b | 1200 | as V94, set variable for set 0 bound; `RebuildStringStore` installed | call(0) | `RebuildStringStore` called once and its result returned; nothing imported; `ERROR` names the set |
+| V94 | 1200 | original true; `string_set_node.id` not bound as a field | call(1) | true; nothing imported; `ERROR` names `game.field.string_set_node.id` |
+| V94b | 1200 | as V94, set variable for set 0 bound; `RebuildStringStore` installed | call(0) | `RebuildStringStore` called once and the export returns true for its non-zero result; nothing imported; `ERROR` names the set |
 | V95 | 1075 | no TCS; 1038 could not force `txt_mode` for `monpet` (`get_launch_parameters` returns null); original leaves 4 rows | call(0) | `REJECTED` `MonPet canonical rows were not installed for game version 0: the game's rows were not compiled from TXT and no table compiler is installed.`; rows freed; rows empty, count 0 |
 | V96 | 1170 / 1172 | items row stride wider than the record; bounds are row pointers `rows + 3×stride`, `rows + 6×stride`; `misc_begin` moved 1 byte off a row boundary | select | armor picks index 3 + k; misc returns −1 (invalid bound) |
 | V97 | 1232 / 1233 | affix bounds are row pointers; `prefix_begin` null, or `suffix_begin` past `rows + count×stride` | select (prefix) | 0 |

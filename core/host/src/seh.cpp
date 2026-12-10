@@ -4,7 +4,10 @@
 
 #include "seh.h"
 
+#include <openloader/core/fault.h>
+
 #include <cstring>
+#include <new>
 
 namespace openloader::core::detail {
 
@@ -12,8 +15,19 @@ namespace {
 
 thread_local unsigned long t_lastFaultCode = 0;
 
-int Capture(unsigned long code) noexcept {
-	t_lastFaultCode = code;
+// What FaultCapture::storage holds. EXCEPTION_POINTERS comes first so the capture's own address is the pointer the
+// dump helper is given.
+struct alignas(16) FaultSnapshot {
+	EXCEPTION_POINTERS pointers {};
+	EXCEPTION_RECORD   record {};
+	CONTEXT            context {};
+};
+static_assert(sizeof(FaultSnapshot) <= api::FaultCapture::kStorageSize, "FaultCapture::storage is too small for the platform's exception copy");
+static_assert(alignof(FaultSnapshot) <= 16, "FaultCapture::storage is only 16-byte aligned");
+
+// A guard with nowhere to put the exception only remembers its code.
+int Capture(EXCEPTION_POINTERS* info) noexcept {
+	t_lastFaultCode = info != nullptr && info->ExceptionRecord != nullptr ? info->ExceptionRecord->ExceptionCode : 0;
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -78,7 +92,7 @@ CallStatus GuardedGetInfo(D2RL::GetPluginInfoFn getInfo, const D2RL::PluginInfo*
 	*info = nullptr;
 	__try {
 		*info = getInfo();
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*info = nullptr;
 		return CallStatus::Faulted;
 	}
@@ -89,7 +103,7 @@ CallStatus GuardedLoad(D2RL::LoadPluginFn load, const D2RL::PluginContext* conte
 	*result = false;
 	__try {
 		*result = load(context);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*result = false;
 		return CallStatus::Faulted;
 	}
@@ -99,7 +113,7 @@ CallStatus GuardedLoad(D2RL::LoadPluginFn load, const D2RL::PluginContext* conte
 CallStatus GuardedUnload(D2RL::UnloadPluginFn unload) noexcept {
 	__try {
 		unload();
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -107,11 +121,11 @@ CallStatus GuardedUnload(D2RL::UnloadPluginFn unload) noexcept {
 
 CallStatus GuardedConsoleCommand(D2RL::ConsoleCommandCallback callback, D2R::Game::Client* client,
                                  const D2RL::ConsoleCommandContext* command, void* userData,
-                                 D2RL::ConsoleCommandResult* result) noexcept {
+                                 D2RL::ConsoleCommandResult* result, api::FaultCapture* fault) noexcept {
 	*result = D2RL::ConsoleCommandResult::Failed;
 	__try {
 		*result = callback(client, command, userData);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		*result = D2RL::ConsoleCommandResult::Failed;
 		return CallStatus::Faulted;
 	}
@@ -124,7 +138,7 @@ CallStatus GuardedOpenQuery(ol_plugin_query_fn query, OpenManifestCopy* copy) no
 		if (manifest != nullptr) {
 			CopyManifest(manifest, copy);
 		}
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -134,17 +148,17 @@ CallStatus GuardedOpenLoad(ol_plugin_load_fn load, const ol_load_params* params,
 	*result = OL_ERR_INTERNAL;
 	__try {
 		*result = load(params);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		*result = OL_ERR_FAULTED;
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
 }
 
-CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, void* userData) noexcept {
+CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, void* userData, api::FaultCapture* fault) noexcept {
 	__try {
 		callback(event, userData);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -153,10 +167,38 @@ CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, voi
 CallStatus GuardedOpenUnload(ol_plugin_unload_fn unload, ol_plugin self) noexcept {
 	__try {
 		unload(self);
-	} __except (Capture(GetExceptionCode())) {
+	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
+}
+
+}
+
+namespace openloader::core {
+
+int CaptureFault(void* exceptionPointers, api::FaultCapture* fault) noexcept {
+	using namespace detail;
+	auto* info = static_cast<EXCEPTION_POINTERS*>(exceptionPointers);
+	Capture(info);
+	if (fault == nullptr) {
+		return EXCEPTION_EXECUTE_HANDLER;
+	}
+	// Everything about the previous use of this capture goes first: nothing of it may describe this fault.
+	fault->valid    = false;
+	fault->code     = t_lastFaultCode;
+	fault->threadId = GetCurrentThreadId();
+	if (info != nullptr && info->ExceptionRecord != nullptr && info->ContextRecord != nullptr) {
+		// The system's own records live on the stack the handler unwinds; the dump helper reads this copy instead.
+		auto* snapshot                   = new (fault->storage) FaultSnapshot();
+		snapshot->record                 = *info->ExceptionRecord;
+		snapshot->record.ExceptionRecord = nullptr; // a nested record would point into the dead stack
+		snapshot->context                = *info->ContextRecord;
+		snapshot->pointers.ExceptionRecord = &snapshot->record;
+		snapshot->pointers.ContextRecord   = &snapshot->context;
+		fault->valid                       = true;
+	}
+	return EXCEPTION_EXECUTE_HANDLER;
 }
 
 }
