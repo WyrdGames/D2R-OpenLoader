@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -23,8 +24,6 @@ using ConsoleGetFn      = void *(*)(void);
 using ConsoleSetScrollFn = void (*)(int32_t);
 using StringAssignFn    = void (*)(void *, const char *, size_t);
 using StringFreeFn      = void (*)(void *);
-using MemAllocFn        = void *(*)(size_t);
-using MemFreeFn         = void (*)(void *);
 using OrigEnqueueFn     = void (*)(const char *, int32_t, int32_t,
                                    const char *, va_list);
 using ShowTzFn          = void (*)(int64_t, int64_t, int64_t, int64_t);
@@ -43,8 +42,8 @@ struct Cached {
     ConsoleSetScrollFn console_set_scroll = nullptr;
     StringAssignFn    string_assign    = nullptr;
     StringFreeFn      string_free      = nullptr;
-    MemAllocFn        mem_alloc        = nullptr;
-    MemFreeFn         mem_free         = nullptr;
+    ol_cr_mem_alloc_fn mem_alloc       = nullptr;
+    ol_cr_mem_free_fn  mem_free        = nullptr;
     OrigEnqueueFn     orig_enqueue     = nullptr;
     ShowTzFn          orig_show_tz     = nullptr;
     NativeLogSinkFn   native_log_sink  = nullptr;
@@ -106,7 +105,7 @@ bool ensure_cap(void *con) {
 
     size_t new_cap = cap == 0 ? 8 : cap * 2;
     size_t stride  = static_cast<size_t>(g_b.line_stride);
-    void *nd = g_b.mem_alloc(new_cap * stride);
+    void *nd = g_b.mem_alloc(new_cap * stride, alignof(std::max_align_t));
     if (!nd) return false;
     std::memset(nd, 0, new_cap * stride);
     if (data && cnt > 0)
@@ -699,8 +698,8 @@ void ol_cr_register_console(ol_cr_export_table_t *exports,
     g_b.console_set_scroll = reinterpret_cast<ConsoleSetScrollFn>(fn("game.fn.console_set_scroll"));
     g_b.string_assign    = reinterpret_cast<StringAssignFn>(fn("game.fn.string_assign"));
     g_b.string_free      = reinterpret_cast<StringFreeFn>(fn("game.fn.string_free"));
-    g_b.mem_alloc        = reinterpret_cast<MemAllocFn>(fn("game.fn.mem_alloc"));
-    g_b.mem_free         = reinterpret_cast<MemFreeFn>(fn("game.fn.mem_free"));
+    g_b.mem_alloc        = reinterpret_cast<ol_cr_mem_alloc_fn>(fn("game.fn.mem_alloc"));
+    g_b.mem_free         = reinterpret_cast<ol_cr_mem_free_fn>(fn("game.fn.mem_free"));
     g_b.orig_enqueue     = reinterpret_cast<OrigEnqueueFn>(fn("game.fn.original_EnqueueFormattedMessageV"));
     g_b.orig_show_tz     = reinterpret_cast<ShowTzFn>(fn("game.fn.original_ShowTerrorZoneLevelMessage"));
     g_b.native_log_sink  = reinterpret_cast<NativeLogSinkFn>(fn("game.fn.native_log_sink"));

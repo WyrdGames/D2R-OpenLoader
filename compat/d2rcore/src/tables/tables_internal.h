@@ -34,6 +34,14 @@ Fn* bfn(const char* n) {
 inline void* bvar(const char* n) { return ol_cr_bindings_get_var(g_bind, n); }
 inline intptr_t bfld(const char* n) { return ol_cr_bindings_get_field(g_bind, n); }
 inline intptr_t bcon(const char* n) { return ol_cr_bindings_get_const(g_bind, n); }
+inline ol_cr_mem_alloc_fn mem_alloc_fn() {
+    return reinterpret_cast<ol_cr_mem_alloc_fn>(ol_cr_bindings_get_fn(g_bind, "game.fn.mem_alloc"));
+}
+inline ol_cr_mem_free_fn mem_free_fn() {
+    return reinterpret_cast<ol_cr_mem_free_fn>(ol_cr_bindings_get_fn(g_bind, "game.fn.mem_free"));
+}
+// Game vectors and table rows are 16-byte aligned.
+inline constexpr size_t kTableAlign = OL_CR_MEM_ALIGN_MAX;
 
 // ── Field read/write through byte offsets ───────────────────
 template<typename T>

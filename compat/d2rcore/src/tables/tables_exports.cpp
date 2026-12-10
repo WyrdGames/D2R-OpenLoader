@@ -237,8 +237,8 @@ static void Exp_CreateExcelFile(void* text) {
     auto cp = bfld("game.field.vector.capacity");
     auto ex = bfld("game.field.vector.external");
     auto orig = bfn<void(void*)>("game.fn.CreateExcelFile.original");
-    auto af = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
-    auto ff = bfn<void(void*)>("game.fn.mem_free");
+    auto af = mem_alloc_fn();
+    auto ff = mem_free_fn();
 
     char* data = static_cast<char*>(fr<void*>(text, dd));
     int64_t cnt = fr<int64_t>(text, cc);
@@ -271,7 +271,7 @@ static void Exp_CreateExcelFile(void* text) {
         return;
     }
 
-    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), 16));
+    char* nb = static_cast<char*>(af(static_cast<size_t>(newlen), kTableAlign));
     if (!nb)
         Fatal("Cannot load Excel text: line-ending buffer allocation failed.");
 
@@ -313,8 +313,8 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
     auto mp_rows_off = bfld("game.field.tables.monpet_rows");
     auto mp_cnt_off  = bfld("game.field.tables.monpet_count");
     auto row_stride  = static_cast<size_t>(bcon("game.const.monpet_row_stride"));
-    auto alloc_fn    = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
-    auto free_fn     = bfn<void(void*)>("game.fn.mem_free");
+    auto alloc_fn    = mem_alloc_fn();
+    auto free_fn     = mem_free_fn();
 
     const char* reason = nullptr;
     bool ok = false;
@@ -340,7 +340,7 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
                 reason = "the compiled canonical rows do not match the temporary target rows";
                 break;
             }
-            void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, 16);
+            void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, kTableAlign);
             if (!mem) { reason = "canonical row storage allocation failed"; break; }
             std::memcpy(mem, cap.rows, static_cast<size_t>(tmp_cnt) * row_stride);
 
@@ -367,7 +367,7 @@ static void Exp_LoadMonPetTable(uint32_t ds) {
             break;
         }
 
-        void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, 16);
+        void* mem = alloc_fn(static_cast<size_t>(tmp_cnt) * row_stride, kTableAlign);
         if (!mem) { reason = "canonical row storage allocation failed"; break; }
         std::memcpy(mem, view.rows, static_cast<size_t>(tmp_cnt) * row_stride);
 

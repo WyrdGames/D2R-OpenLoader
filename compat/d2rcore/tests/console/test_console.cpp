@@ -40,6 +40,7 @@ struct FakeCon {
 namespace fg {
     FakeCon  con;
     bool     con_null = false;
+    size_t   last_align = 0;
     bool     scroll_called = false;
     int32_t  scroll_value = 0;
 
@@ -111,7 +112,10 @@ static void fake_str_free(void *s) {
     gs->len  = 0;
 }
 
-static void *fake_alloc(size_t sz) { return std::calloc(1, sz); }
+static void *fake_alloc(size_t sz, size_t align) {
+    fg::last_align = align;
+    return std::calloc(1, sz);
+}
 static void  fake_free(void *p)    { std::free(p); }
 
 static void fake_orig_enqueue(const char *ch, int32_t sev, int32_t pt1,
@@ -206,6 +210,7 @@ static void free_console() {
 static void reset_all() {
     free_console();
     fg::con_null       = false;
+    fg::last_align     = 0;
     fg::scroll_called  = false;
     fg::scroll_value   = 0;
     fg::debug_disabled = 0;
@@ -342,6 +347,8 @@ static void test_v02() {
     auto e = setup();
     e.append("hi", 1);
     CR_CHECK_EQ(fg::con.lines_count, size_t{1});
+    CR_CHECK(fg::last_align != 0 && (fg::last_align & (fg::last_align - 1)) == 0);
+    CR_CHECK(fg::last_align <= OL_CR_MEM_ALIGN_MAX);
     std::string exp = G() + "01:02:03.004 " + G() + "| "
         + C('U') + "INF " + G() + "| " + C('0') + "hi" + C('0');
     CR_CHECK_STR(read_line(0), exp);

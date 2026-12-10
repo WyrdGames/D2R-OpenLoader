@@ -34,7 +34,7 @@ Exports: 8. Target directory: `compat/d2rcore/console/`.
 
 `void AppendConsoleMessage(const char* text, int32_t level)`
 
-The game's developer console holds a list of lines, `game.field.console.lines`. Each line has a text, `game.field.console_line.text` (a game string), and an attribute, `game.field.console_line.attr`. Every line this group writes has attribute 0. The list grows like a game vector: storage comes from `game.fn.mem_alloc` and is released with `game.fn.mem_free`, line text is set with `game.fn.string_assign(str, ptr, len)` and released with `game.fn.string_free`. Any growth policy is acceptable. If growth fails, the line is dropped (step 4.4).
+The game's developer console holds a list of lines, `game.field.console.lines`. Each line has a text, `game.field.console_line.text` (a game string), and an attribute, `game.field.console_line.attr`. Every line this group writes has attribute 0. The list grows like a game vector: storage comes from `game.fn.mem_alloc(size, align)` (align a power of two, at most 16) and is released with `game.fn.mem_free(ptr)`, the allocator contract in `d2rcore_seam.h`, line text is set with `game.fn.string_assign(str, ptr, len)` and released with `game.fn.string_free`. Any growth policy is acceptable. If growth fails, the line is dropped (step 4.4).
 
 ### 2.1 Levels
 

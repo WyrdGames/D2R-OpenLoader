@@ -99,9 +99,9 @@ void VecGrow(void* v, int64_t n, size_t es) {
     int64_t nc = cap + cap / 2;
     if (nc > lim) nc = lim;
     if (nc < n) nc = n;
-    auto af = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
-    auto ff = bfn<void(void*)>("game.fn.mem_free");
-    void* nb = af(static_cast<size_t>(nc) * es, 16);
+    auto af = mem_alloc_fn();
+    auto ff = mem_free_fn();
+    void* nb = af(static_cast<size_t>(nc) * es, kTableAlign);
     if (!nb) TablesAbort();
     int64_t cnt = fr<int64_t>(v, cc);
     void* old = fr<void*>(v, dd);

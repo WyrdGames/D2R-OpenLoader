@@ -110,7 +110,8 @@ static void* mock_table_row(void* base, int idx) {
     return static_cast<char*>(base) + idx * stride;
 }
 
-static void* mock_alloc(size_t sz, size_t) {
+static void* mock_alloc(size_t sz, size_t align) {
+    if (align == 0 || (align & (align - 1)) != 0 || align > OL_CR_MEM_ALIGN_MAX) std::abort();
     return std::calloc(1, sz);
 }
 static void mock_free(void* p) { std::free(p); }
