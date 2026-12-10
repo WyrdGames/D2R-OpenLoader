@@ -124,7 +124,7 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 
 ### 2.5 `CreateExcelFile` (1184)
 
-`void CreateExcelFile(GameVector* text)` — normalises line endings, then calls original.
+`void* CreateExcelFile(GameVector* text)` — normalises line endings, then calls original and returns its result (the parsed file; null when original is unbound, which is logged).
 
 1. Count `n` = LF bytes not immediately preceded by CR (the byte before the first byte counts as "not CR").
 2. `n == 0` or empty text: call original with `text`.
@@ -371,7 +371,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 ### 6.3 `ResolveNamespacedStringKey` (1201)
 
-`const char* ResolveNamespacedStringKey(const StrView* key)` — `key` null or empty pointer → `M()`; else `Text("d2r", key, true)`, or `M()` when null.
+`const char* ResolveNamespacedStringKey(const StrView* key)` — `key` null, `game.field.str_view.data` or `game.field.str_view.length` unbound (logged), null data pointer, or a NUL among the view's `length` bytes → `M()`; else `Text("d2r", key, true)` over exactly those bytes, or `M()` when null.
 
 ### 6.4 `GetNamespacedStringById` (1202)
 
