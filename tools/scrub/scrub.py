@@ -740,17 +740,18 @@ class Scrubber:
 
     def check_path(self, path: str, location: Optional[str] = None, is_tree: bool = False, oid: str = "") -> list:
         loc = location or path
+        allow_path = f"{path}/" if is_tree else path
         redact = self.matches_private_path(path)
         out = []
         lower = path.lower()
-        if not any(path_matches(g, path) for g in self.ext_exempt):
+        if not any(path_matches(g, allow_path) for g in self.ext_exempt):
             for suffix in BANNED_SUFFIXES:
                 if lower.endswith(suffix):
                     out.append(Violation(loc, 0, "EXT-BANNED", f"banned file type '{suffix}'", oid=oid, redact=redact))
                     break
         out += [
             Violation(v.location, 0, v.rule, v.message, oid=oid, redact=redact)
-            for v in self.scan_text(path, self.path_rules, path, loc, oid=oid)
+            for v in self.scan_text(path, self.path_rules, allow_path, loc, oid=oid)
         ]
         problem = real_image_manifest_problem(path, is_tree=is_tree)
         if problem:
@@ -920,9 +921,16 @@ def iter_tree(root: Path, top: Optional[Path]) -> Iterator[str]:
             yield os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
 
 
+def parent_dirs(path: str) -> Iterator[str]:
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        yield "/".join(parts[:i])
+
+
 def scan_tree(scrubber: Scrubber, root: Path, top: Optional[Path]) -> tuple:
     base = top if top is not None else root
     violations: list = []
+    seen_dirs: set = set()
     count = 0
     for rel in iter_tree(root, top):
         full = base / rel
@@ -930,6 +938,10 @@ def scan_tree(scrubber: Scrubber, root: Path, top: Optional[Path]) -> tuple:
             st = os.lstat(full)
         except FileNotFoundError:
             continue
+        for parent in parent_dirs(rel):
+            if parent not in seen_dirs:
+                seen_dirs.add(parent)
+                violations += scrubber.check_path(parent, is_tree=True)
         try:
             if stat.S_ISLNK(st.st_mode):
                 data = os.readlink(full).encode("utf-8", "surrogateescape")
@@ -965,9 +977,14 @@ def parse_raw_diff(raw: bytes) -> Iterator[tuple]:
 def scan_staged(scrubber: Scrubber, top: Path) -> tuple:
     raw = git_bytes(top, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=ACMT")
     violations: list = []
+    seen_dirs: set = set()
     count = 0
     with BlobReader(top) as reader:
         for mode, sha, path in parse_raw_diff(raw):
+            for parent in parent_dirs(path):
+                if parent not in seen_dirs:
+                    seen_dirs.add(parent)
+                    violations += scrubber.check_path(parent, is_tree=True)
             if mode == "160000":
                 violations += scrubber.check_path(path)
                 continue
@@ -1003,6 +1020,10 @@ class CommitRecord:
     author_email: str
     committer_name: str
     committer_email: str
+    author_raw: str
+    committer_raw: str
+    mergetags: tuple
+    extra_headers: tuple
     body: str
 
 
@@ -1010,6 +1031,7 @@ class CommitRecord:
 class TagObject:
     tag_name: Optional[str]
     tagger_line: Optional[str]
+    extra_headers: tuple
     body: str
 
 
@@ -1019,22 +1041,143 @@ class TagRecord:
     objects: tuple
 
 
-def read_commits(top: Path, rev_args: Optional[Sequence[str]] = None) -> list:
+IDENT_LINE_RE = re.compile(r"^(.*) <([^<>]*)> -?\d+ [+-]\d{4}$")
+TAGGER_RE = re.compile(r"^tagger (.*) <([^<>]*)> -?\d+ [+-]\d{4}$")
+KNOWN_TAG_HEADERS = frozenset({"object", "type", "tag", "tagger", "encoding", "gpgsig", "gpgsig-sha256"})
+SINGLE_TAG_HEADERS = frozenset({"object", "type", "tag", "tagger", "encoding"})
+MULTILINE_TAG_HEADERS = frozenset({"gpgsig", "gpgsig-sha256"})
+
+
+def parse_tag_object(data: bytes, label: str) -> tuple:
+    head, _, body = data.partition(b"\n\n")
+    header = head.decode("utf-8", "surrogateescape").split("\n")
+    seen_headers: set = set()
+    prev_key: Optional[str] = None
+    tag_name: Optional[str] = None
+    tagger_line: Optional[str] = None
+    extra_headers: list = []
+    target = ""
+    for line in header:
+        if line.startswith(" "):
+            if prev_key not in MULTILINE_TAG_HEADERS:
+                raise ScrubError(f"malformed header continuation in tag object: {label}")
+            extra_headers[-1][1].append(line[1:])
+            continue
+        key, sep, val = line.partition(" ")
+        if not sep or key not in KNOWN_TAG_HEADERS:
+            raise ScrubError(f"unsupported header in tag object: {label}")
+        if key in SINGLE_TAG_HEADERS and key in seen_headers:
+            raise ScrubError(f"duplicate header in tag object: {label}")
+        seen_headers.add(key)
+        prev_key = key
+        if key == "tag":
+            tag_name = val
+        elif key == "tagger":
+            tagger_line = line
+        elif key == "object":
+            target = val
+        elif key in ("encoding", "gpgsig", "gpgsig-sha256"):
+            extra_headers.append([key, [val]])
+    if not target or not HEX_OBJECT_RE.fullmatch(target) or "type" not in seen_headers or "tag" not in seen_headers:
+        raise ScrubError(f"malformed tag object: {label}")
+    extra = tuple((k, "\n".join(vals)) for k, vals in extra_headers)
+    return TagObject(tag_name, tagger_line, extra, body.decode("utf-8", "surrogateescape")), target
+
+
+def parse_commit_object(sha: str, data: bytes) -> CommitRecord:
+    head, _, body = data.partition(b"\n\n")
+    lines = head.decode("utf-8", "surrogateescape").split("\n")
+    raw_headers: list = []
+    for line in lines:
+        if line.startswith(" "):
+            if not raw_headers:
+                raise ScrubError(f"malformed commit header continuation: {sha[:12]}")
+            raw_headers[-1][1].append(line[1:])
+            continue
+        key, sep, val = line.partition(" ")
+        if not sep:
+            raise ScrubError(f"malformed commit header: {sha[:12]}")
+        raw_headers.append([key, [val]])
+    author_raw = ""
+    committer_raw = ""
+    mergetags: list = []
+    extra_headers: list = []
+    for key, vals in raw_headers:
+        text = "\n".join(vals)
+        if key == "author" and not author_raw:
+            author_raw = text
+        elif key == "committer" and not committer_raw:
+            committer_raw = text
+        elif key == "mergetag":
+            tag_obj, _ = parse_tag_object(text.encode("utf-8", "surrogateescape"), f"commit/{sha[:12]}/mergetag")
+            mergetags.append(tag_obj)
+        elif key in ("tree", "parent"):
+            if not HEX_OBJECT_RE.fullmatch(text):
+                extra_headers.append((key, text))
+        else:
+            extra_headers.append((key, text))
+    am = IDENT_LINE_RE.match(author_raw)
+    cm = IDENT_LINE_RE.match(committer_raw)
+    an, ae = (am.group(1), am.group(2)) if am else ("", "")
+    cn, ce = (cm.group(1), cm.group(2)) if cm else ("", "")
+    return CommitRecord(
+        sha, an, ae, cn, ce, author_raw, committer_raw,
+        tuple(mergetags), tuple(extra_headers), body.decode("utf-8", "surrogateescape"),
+    )
+
+
+def read_commits(top: Path, rev_args: Optional[Sequence[str]] = None, reader: Optional[BlobReader] = None) -> list:
     scope = list(rev_args) if rev_args is not None else ["--all"]
     if not scope:
         return []
-    fmt = "%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B"
-    raw = git_bytes(top, "log", "-z", f"--format={fmt}", *scope)
-    fields = raw.decode("utf-8", "surrogateescape").split("\0")
-    if fields and fields[-1] == "":
-        fields.pop()
-    if len(fields) % 6:
-        raise ScrubError("unexpected git log output")
+    raw = git_bytes(top, "rev-list", *scope).decode("utf-8", "surrogateescape")
+    shas = [line for line in raw.splitlines() if HEX_OBJECT_RE.fullmatch(line)]
+    if not shas:
+        return []
     commits: list = []
-    for i in range(0, len(fields), 6):
-        sha, an, ae, cn, ce, body = (f.lstrip("\n") if j == 0 else f for j, f in enumerate(fields[i:i + 6]))
-        commits.append(CommitRecord(sha, an, ae, cn, ce, body))
+    own_reader = reader is None
+    active = BlobReader(top) if own_reader else reader
+    try:
+        for sha in shas:
+            found = active.read_object(sha)
+            if found is None or found[0] != "commit":
+                raise ScrubError(f"cannot read commit object: {sha[:12]}")
+            commits.append(parse_commit_object(sha, found[1]))
+    finally:
+        if own_reader:
+            active.close()
     return commits
+
+
+def audit_tag_object(scrubber: Scrubber, obj: TagObject, loc: str, redact: bool) -> list:
+    violations: list = []
+    if obj.tag_name is not None:
+        violations += [
+            Violation(loc, 0, v.rule, v.message, redact=redact)
+            for v in scrubber.scan_text(obj.tag_name, scrubber.path_rules, "", loc)
+        ]
+    tagger = TAGGER_RE.match(obj.tagger_line) if obj.tagger_line else None
+    if tagger is None or (tagger.group(1), tagger.group(2)) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
+        violations.append(
+            Violation(f"{loc}/tagger", 0, "HIST-AUTHOR", "tagger is not the required identity", redact=redact)
+        )
+    if obj.tagger_line:
+        tagger_val = obj.tagger_line[len("tagger "):]
+        violations += [
+            Violation(f"{loc}/tagger", 0, v.rule, v.message, redact=redact)
+            for v in scrubber.scan_text(tagger_val, scrubber._content_rules(tagger_val, ""), "", f"{loc}/tagger")
+        ]
+    for key, text in obj.extra_headers:
+        hdr_loc = f"{loc}/{key}"
+        violations += [
+            Violation(v.location, v.line, v.rule, v.message, redact=redact)
+            for v in scrubber.scan_text(text, scrubber._content_rules(text, ""), "", hdr_loc)
+        ]
+    violations += [
+        Violation(v.location, v.line, v.rule, v.message, redact=redact)
+        for v in scrubber.check_message(obj.body, f"{loc}/message")
+    ]
+    return violations
 
 
 def audit_commit_records(scrubber: Scrubber, commits: Sequence[CommitRecord]) -> list:
@@ -1044,19 +1187,27 @@ def audit_commit_records(scrubber: Scrubber, commits: Sequence[CommitRecord]) ->
         if (c.author_name, c.author_email) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
             violations.append(Violation(f"commit/{short}/author", 0, "HIST-AUTHOR", "author is not the required identity"))
         violations += scrubber.check_message(c.body, f"commit/{short}/message")
-        for label, name, email in (("author", c.author_name, c.author_email), ("committer", c.committer_name, c.committer_email)):
-            ident = f"{name} <{email}>"
+        for label, name, email, raw_val in (
+            ("author", c.author_name, c.author_email, c.author_raw),
+            ("committer", c.committer_name, c.committer_email, c.committer_raw),
+        ):
+            ident = f"{name} <{email}>" if (name or email) else raw_val
+            ident_loc = f"commit/{short}/{label}"
             violations += [
-                Violation(f"commit/{short}/{label}", 0, v.rule, v.message)
-                for v in scrubber.scan_text(ident, scrubber.path_rules, "", f"commit/{short}/{label}")
+                Violation(ident_loc, 0, v.rule, v.message)
+                for v in scrubber.scan_text(ident, scrubber.path_rules, "", ident_loc)
             ]
+            if raw_val:
+                violations += [
+                    Violation(ident_loc, 0, v.rule, v.message)
+                    for v in scrubber.scan_text(raw_val, scrubber._content_rules(raw_val, ""), "", ident_loc)
+                ]
+        for key, text in c.extra_headers:
+            hdr_loc = f"commit/{short}/header/{key}"
+            violations += scrubber.scan_text(text, scrubber._content_rules(text, ""), "", hdr_loc)
+        for mtag in c.mergetags:
+            violations += audit_tag_object(scrubber, mtag, f"commit/{short}/mergetag", redact=False)
     return violations
-
-
-TAGGER_RE = re.compile(r"^tagger (.*) <([^<>]*)> \d+ [+-]\d{4}$")
-KNOWN_TAG_HEADERS = frozenset({"object", "type", "tag", "tagger", "encoding", "gpgsig", "gpgsig-sha256"})
-SINGLE_TAG_HEADERS = frozenset({"object", "type", "tag", "tagger", "encoding"})
-MULTILINE_TAG_HEADERS = frozenset({"gpgsig", "gpgsig-sha256"})
 
 
 def walk_tag_chain(reader: BlobReader, sha: str) -> tuple:
@@ -1073,34 +1224,8 @@ def walk_tag_chain(reader: BlobReader, sha: str) -> tuple:
         objtype, data = found
         if objtype != "tag":
             return chain, objtype, cur
-        head, _, body = data.partition(b"\n\n")
-        header = head.decode("utf-8", "surrogateescape").split("\n")
-        seen_headers: set = set()
-        prev_key: Optional[str] = None
-        tag_name: Optional[str] = None
-        tagger_line: Optional[str] = None
-        target = ""
-        for line in header:
-            if line.startswith(" "):
-                if prev_key not in MULTILINE_TAG_HEADERS:
-                    raise ScrubError(f"malformed header continuation in tag object: {cur[:12]}")
-                continue
-            key, sep, val = line.partition(" ")
-            if not sep or key not in KNOWN_TAG_HEADERS:
-                raise ScrubError(f"unsupported header in tag object: {cur[:12]}")
-            if key in SINGLE_TAG_HEADERS and key in seen_headers:
-                raise ScrubError(f"duplicate header in tag object: {cur[:12]}")
-            seen_headers.add(key)
-            prev_key = key
-            if key == "tag":
-                tag_name = val
-            elif key == "tagger":
-                tagger_line = line
-            elif key == "object":
-                target = val
-        if not target or not HEX_OBJECT_RE.fullmatch(target) or "type" not in seen_headers or "tag" not in seen_headers:
-            raise ScrubError(f"malformed tag object: {cur[:12]}")
-        chain.append(TagObject(tag_name, tagger_line, body.decode("utf-8", "surrogateescape")))
+        tag_obj, target = parse_tag_object(data, cur[:12])
+        chain.append(tag_obj)
         cur = target
 
 
@@ -1229,20 +1354,7 @@ def audit_tag_records(scrubber: Scrubber, tags: Sequence[TagRecord]) -> list:
             for v in scrubber.scan_text(tag.name, scrubber.path_rules, "", loc)
         ]
         for obj in tag.objects:
-            if obj.tag_name is not None:
-                violations += [
-                    Violation(loc, 0, v.rule, v.message, redact=redact)
-                    for v in scrubber.scan_text(obj.tag_name, scrubber.path_rules, "", loc)
-                ]
-            tagger = TAGGER_RE.match(obj.tagger_line) if obj.tagger_line else None
-            if tagger is None or (tagger.group(1), tagger.group(2)) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
-                violations.append(
-                    Violation(f"{loc}/tagger", 0, "HIST-AUTHOR", "tagger is not the required identity", redact=redact)
-                )
-            violations += [
-                Violation(v.location, v.line, v.rule, v.message, redact=redact)
-                for v in scrubber.check_message(obj.body, f"{loc}/message")
-            ]
+            violations += audit_tag_object(scrubber, obj, loc, redact)
     return violations
 
 
@@ -1268,13 +1380,14 @@ def audit_history(
     rev_args: Optional[Sequence[str]] = None,
     tag_refs: Optional[Sequence[tuple]] = None,
 ) -> tuple:
-    commits = read_commits(top, rev_args)
-    if tag_refs is not None:
-        tags = read_tags(top, tag_refs)
-    elif rev_args is not None:
-        tags = read_tags_for_range(top, rev_args)
-    else:
-        tags = read_tags(top)
+    with BlobReader(top) as reader:
+        commits = read_commits(top, rev_args, reader=reader)
+        if tag_refs is not None:
+            tags = read_tags(top, tag_refs, reader=reader)
+        elif rev_args is not None:
+            tags = read_tags_for_range(top, rev_args, reader=reader)
+        else:
+            tags = read_tags(top, reader=reader)
     violations = audit_commit_records(scrubber, commits) + audit_tag_records(scrubber, tags)
     return violations, len(commits)
 
@@ -1286,14 +1399,17 @@ def list_history_blobs(
 ) -> tuple:
     scope = list(rev_args) if rev_args is not None else ["--all"]
     if not scope:
-        return (), (), ()
+        return (), (), (), ()
     raw = git_bytes(
         top, "log", "--root", "-m", "--no-renames", "--diff-filter=ACMT", "--raw", "-z",
         "--no-abbrev", "--format=", *scope,
     )
     pairs: set = set()
     path_only: set = set()
+    commit_dirs: set = set()
     for mode, sha, path in parse_raw_diff(raw):
+        for parent in parent_dirs(path):
+            commit_dirs.add(parent)
         if mode == "160000":
             path_only.add((sha, path, False))
         else:
@@ -1322,7 +1438,7 @@ def list_history_blobs(
         sha, sep, path = line.partition(" ")
         if sep and sha not in seen and HEX_OBJECT_RE.fullmatch(sha):
             extra.add((sha, path or "<unnamed>"))
-    return tuple(sorted(pairs)), tuple(sorted(extra)), tuple(sorted(path_only))
+    return tuple(sorted(pairs)), tuple(sorted(extra)), tuple(sorted(path_only)), tuple(sorted(commit_dirs))
 
 
 def scan_history_blobs_multi(
@@ -1331,12 +1447,14 @@ def scan_history_blobs_multi(
     pairs: Sequence[tuple],
     extra: Sequence[tuple],
     path_only: Sequence[tuple] = (),
+    commit_dirs: Sequence[str] = (),
     reader: Optional[BlobReader] = None,
 ) -> tuple:
     results = [[] for _ in scrubbers]
-    if not pairs and not extra and not path_only:
+    if not pairs and not extra and not path_only and not commit_dirs:
         return results, 0
     scanned = 0
+    seen_tree_paths: set = set()
     own_reader = reader is None
     active = BlobReader(top) if own_reader else reader
     try:
@@ -1355,19 +1473,34 @@ def scan_history_blobs_multi(
             scanned += 1
             for scrubber, out_list in zip(scrubbers, results):
                 out_list += scrubber.check_file(path, last_data, oid=oid)
-        last_sha, last_data = None, None
+        last_sha = None
+        last_obj: Optional[tuple] = None
         for sha, path in extra:
             if sha != last_sha:
-                last_sha, last_data = sha, active.read(sha)
-            if last_data is not None:
+                last_sha, last_obj = sha, active.read_object(sha)
+            if last_obj is None:
+                continue
+            objtype, data = last_obj
+            oid = sha[:7]
+            if objtype == "blob":
                 scanned += 1
-                oid = sha[:7]
                 for scrubber, out_list in zip(scrubbers, results):
-                    out_list += scrubber.check_file(path, last_data, oid=oid)
+                    out_list += scrubber.check_file(path, data, oid=oid)
+            elif objtype == "tree" and path != "<unnamed>":
+                seen_tree_paths.add(path)
+                for scrubber, out_list in zip(scrubbers, results):
+                    out_list += scrubber.check_path(path, is_tree=True, oid=oid)
         for sha, path, is_tree in path_only:
+            if is_tree:
+                seen_tree_paths.add(path)
             oid = sha[:7]
             for scrubber, out_list in zip(scrubbers, results):
                 out_list += scrubber.check_path(path, is_tree=is_tree, oid=oid)
+        for path in commit_dirs:
+            if path in seen_tree_paths:
+                continue
+            for scrubber, out_list in zip(scrubbers, results):
+                out_list += scrubber.check_path(path, is_tree=True)
     finally:
         if own_reader:
             active.close()
@@ -1376,8 +1509,8 @@ def scan_history_blobs_multi(
 
 def scan_history_content(scrubber: Scrubber, top: Path, rev_args: Optional[Sequence[str]] = None) -> tuple:
     with BlobReader(top) as reader:
-        pairs, extra, path_only = list_history_blobs(top, rev_args, reader=reader)
-        results, count = scan_history_blobs_multi((scrubber,), top, pairs, extra, path_only, reader=reader)
+        pairs, extra, path_only, commit_dirs = list_history_blobs(top, rev_args, reader=reader)
+        results, count = scan_history_blobs_multi((scrubber,), top, pairs, extra, path_only, commit_dirs, reader=reader)
     return results[0], count
 
 
@@ -1550,15 +1683,17 @@ def _emit_result(scrubber: Scrubber, violations: list, out) -> int:
 
 def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out) -> int:
     rev_args, tag_refs, dest_refs = parse_pre_push_stdin(top, stdin)
-    commits = read_commits(top, rev_args)
     public_scrubber = Scrubber()
     img_free_scrubber = Scrubber(img_free=True)
     private_scrubber = Scrubber(private_rules) if private_rules else None
     scrubbers = [public_scrubber, img_free_scrubber] + ([private_scrubber] if private_scrubber else [])
     with BlobReader(top) as reader:
+        commits = read_commits(top, rev_args, reader=reader)
         tags = read_tags(top, tag_refs, reader=reader)
-        pairs, extra, path_only = list_history_blobs(top, rev_args, reader=reader)
-        blob_results, blob_count = scan_history_blobs_multi(scrubbers, top, pairs, extra, path_only, reader=reader)
+        pairs, extra, path_only, commit_dirs = list_history_blobs(top, rev_args, reader=reader)
+        blob_results, blob_count = scan_history_blobs_multi(
+            scrubbers, top, pairs, extra, path_only, commit_dirs, reader=reader,
+        )
     violations: list = []
     violations += (
         audit_commit_records(public_scrubber, commits)
