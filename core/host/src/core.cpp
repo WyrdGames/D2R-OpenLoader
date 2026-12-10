@@ -142,6 +142,16 @@ Core::Core(CoreOptions options)
 				PluginLog(*runtime, OpenLogLevel(level), text);
 			}
 		};
+		openApi_->Events().SetCallbackGuard(
+		    [](ol_event_fn callback, const ol_event* event, void* userData) noexcept {
+			    return detail::GuardedEventCallback(callback, event, userData) == detail::CallStatus::Ok;
+		    },
+		    [this](ol_plugin owner, uint32_t eventId) {
+			    const auto  runtime = ResolveOpenRuntime(owner);
+			    const std::string id = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
+			    log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
+			                                        id.c_str(), eventId, detail::LastFaultCode()));
+		    });
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
@@ -226,9 +236,29 @@ LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 	return report;
 }
 
-void Core::FinishLoadRound(const LoadReport& report) {
+void Core::FinishLoadRound(const LoadReport& report, size_t excluded) {
 	log_->Write(LogLevel::Info, "Plugin loading finished.");
-	const size_t notLoaded = report.Count(LoadEventKind::Failed) + report.Count(LoadEventKind::Rejected) + report.Count(LoadEventKind::Skipped);
+	if (allLoadedFired_.exchange(true)) {
+		return;
+	}
+	// Every candidate that did not load counts once. Issue-only dependency events (no path)
+	// describe excluded candidates, which come in through excluded instead.
+	size_t notLoaded = excluded;
+	for (const LoadEvent& event : report.events) {
+		switch (event.kind) {
+		case LoadEventKind::Failed:
+		case LoadEventKind::Rejected:
+		case LoadEventKind::Skipped:
+		case LoadEventKind::Discarded:
+			++notLoaded;
+			break;
+		case LoadEventKind::DependencyIssue:
+			notLoaded += event.path.empty() ? 0 : 1;
+			break;
+		default:
+			break;
+		}
+	}
 	openApi_->Events().FireAllLoaded(static_cast<uint32_t>(report.Count(LoadEventKind::Loaded)), static_cast<uint32_t>(notLoaded));
 }
 
@@ -343,7 +373,7 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 	};
 
 	if (open) {
-		const uint64_t missing = candidate.open.manifest->requiredCaps & ~openApi_->Capabilities();
+		const uint64_t missing = candidate.open.manifest.requiredCaps & ~openApi_->Capabilities();
 		if (missing != 0) {
 			Report(report, MakeEvent(LoadEventKind::Skipped, candidate.path, candidate.scope, candidate.id,
 			                         "Plugin needs features this session does not have",
@@ -484,6 +514,23 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 	}
 
 	runtime->module = candidate.module.Release();
+	if (open) {
+		try {
+			const OpenManifestCopy& manifest = candidate.open.manifest;
+			api::OlPluginRecord     record {};
+			record.handle    = runtime->openHandle;
+			record.id        = candidate.id;
+			record.name      = manifest.name[0] != '\0' ? manifest.name : candidate.id;
+			record.version   = manifest.version;
+			record.state     = OL_PLUGIN_STATE_LOADED;
+			record.kind      = OL_PLUGIN_KIND_OPEN;
+			record.loadIndex = static_cast<uint32_t>(runtime->loadSequence);
+			record.reason    = OL_OK;
+			openApi_->AddPlugin(record);
+		} catch (...) {
+			log_->Write(LogLevel::Warn, Format("Plugin '%s' could not be added to the Open API plugin list.", candidate.id.c_str()));
+		}
+	}
 	Report(report, MakeEvent(LoadEventKind::Loaded, candidate.path, candidate.scope, candidate.id,
 	                         Format("Loaded %s plugin '%s'", ScopeName(candidate.scope), candidate.id.c_str()), {}));
 	if (!PublishConsoleCommands(*runtime)) {
@@ -556,6 +603,7 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
 		}
 		openApi_->RemovePlugin(runtime.openHandle);
+		openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
 	} else if (runtime.unload != nullptr) {
 		status = detail::GuardedUnload(runtime.unload);
 	}
@@ -644,13 +692,11 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 		if (const auto found = request.dependencies.find(candidate.id); found != request.dependencies.end()) {
 			input.dependsOn = found->second;
 		}
-		if (candidate.kind == PluginKind::OpenApi && candidate.open.manifest->dependencyCount != 0) {
-			const ol_plugin_manifest& manifest = *candidate.open.manifest;
-			const auto*               bytes    = reinterpret_cast<const uint8_t*>(manifest.dependencies);
+		if (candidate.kind == PluginKind::OpenApi) {
+			const OpenManifestCopy& manifest = candidate.open.manifest;
 			for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
-				const auto* dependency = reinterpret_cast<const ol_dependency*>(bytes + static_cast<size_t>(i) * manifest.dependencies[0].structSize);
-				if (dependency->kind == OL_DEP_REQUIRES) {
-					input.dependsOn.emplace_back(dependency->id);
+				if (manifest.dependencies[i].kind == OL_DEP_REQUIRES) {
+					input.dependsOn.emplace_back(manifest.dependencies[i].id);
 				}
 			}
 		}
@@ -692,7 +738,7 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 			loadedIds.insert(candidate.id);
 		}
 	}
-	FinishLoadRound(report);
+	FinishLoadRound(report, order.excluded.size());
 	return report;
 }
 

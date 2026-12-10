@@ -206,44 +206,50 @@ InfoCheck ValidatePluginInfo(const D2RL::PluginInfo* info, D2RL::LoadScope scope
 	return check;
 }
 
-InfoCheck ValidateOpenManifest(const ol_plugin_manifest* manifest) {
+InfoCheck ValidateOpenManifest(const OpenManifestCopy& manifest) {
 	constexpr const char* Invalid = "Open API plugin manifest is invalid";
-	if (manifest == nullptr) {
+	if (!manifest.present) {
 		return Reject(Invalid, "ol_plugin_query returned no manifest");
 	}
-	if (manifest->structSize < OL_PLUGIN_MANIFEST_V1_SIZE) {
-		return Reject(Invalid, Format("The manifest is incomplete (%u bytes; expected at least %u)", manifest->structSize,
+	if (manifest.structSize < OL_PLUGIN_MANIFEST_V1_SIZE) {
+		return Reject(Invalid, Format("The manifest is incomplete (%u bytes; expected at least %u)", manifest.structSize,
 		                              OL_PLUGIN_MANIFEST_V1_SIZE));
 	}
-	if (!HasText(manifest->id)) {
+	if (!manifest.hasId || manifest.id[0] == '\0') {
 		return Reject(Invalid, "The manifest is missing its id");
 	}
-	if (std::strlen(manifest->id) > OL_PLUGIN_ID_MAX || !IsValidOpenPluginId(manifest->id)) {
+	if (!IsValidOpenPluginId(manifest.id)) {
 		return Reject("Plugin id is invalid", "Use 1 to 63 of: letters, numbers, '.', '_' or '-'");
 	}
-	const uint32_t major = OL_VERSION_MAJOR_OF(manifest->apiVersion);
-	const uint32_t minor = OL_VERSION_MINOR_OF(manifest->apiVersion);
+	const uint32_t major = OL_VERSION_MAJOR_OF(manifest.apiVersion);
+	const uint32_t minor = OL_VERSION_MINOR_OF(manifest.apiVersion);
 	if (major < OL_API_VERSION_MAJOR) {
 		return Reject("Plugin is too old", Format("Plugin uses Open API %u.%u; OpenLoader requires Open API %u", major, minor,
 		                                          OL_API_VERSION_MAJOR));
 	}
-	if (major > OL_API_VERSION_MAJOR || manifest->apiVersion > OL_API_VERSION) {
+	if (major > OL_API_VERSION_MAJOR || manifest.apiVersion > OL_API_VERSION) {
 		return Reject("Plugin needs a newer OpenLoader version", Format("Plugin uses Open API %u.%u; this OpenLoader supports up to %u.%u",
 		                                                                major, minor, OL_API_VERSION_MAJOR, OL_API_VERSION_MINOR));
 	}
-	if (IsReservedPluginId(manifest->id)) {
-		return Reject("Plugin id is reserved by OpenLoader", Format("The id '%s' cannot be used by third-party plugins", manifest->id));
+	if (IsReservedPluginId(manifest.id)) {
+		return Reject("Plugin id is reserved by OpenLoader", Format("The id '%s' cannot be used by third-party plugins", manifest.id));
 	}
-	if (manifest->dependencyCount != 0) {
-		if (manifest->dependencies == nullptr || manifest->dependencies[0].structSize < OL_DEPENDENCY_V1_SIZE) {
+	if (manifest.dependencyCount != 0) {
+		if (!manifest.hasDependencies || manifest.dependencyStride < OL_DEPENDENCY_V1_SIZE) {
 			return Reject(Invalid, "The manifest's dependency list is missing or too small");
 		}
-		const auto* bytes  = reinterpret_cast<const uint8_t*>(manifest->dependencies);
-		const uint32_t stride = manifest->dependencies[0].structSize;
-		for (uint32_t i = 0; i < manifest->dependencyCount; ++i) {
-			const auto* dependency = reinterpret_cast<const ol_dependency*>(bytes + static_cast<size_t>(i) * stride);
-			const bool  knownKind  = dependency->kind == OL_DEP_REQUIRES || dependency->kind == OL_DEP_AFTER || dependency->kind == OL_DEP_BEFORE;
-			if (!knownKind || !HasText(dependency->id) || !IsValidOpenPluginId(dependency->id)) {
+		if (manifest.dependencyCount > OpenDependencyMax) {
+			return Reject(Invalid, Format("The manifest lists %u dependencies; at most %u are allowed", manifest.dependencyCount,
+			                              OpenDependencyMax));
+		}
+		if (manifest.dependencyStride > OpenDependencyStrideMax || !manifest.dependenciesCopied) {
+			return Reject(Invalid, Format("The manifest's dependency entries are %u bytes; at most %u are allowed",
+			                              manifest.dependencyStride, OpenDependencyStrideMax));
+		}
+		for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
+			const OpenDependencyCopy& dependency = manifest.dependencies[i];
+			const bool knownKind = dependency.kind == OL_DEP_REQUIRES || dependency.kind == OL_DEP_AFTER || dependency.kind == OL_DEP_BEFORE;
+			if (!knownKind || !dependency.hasId || !IsValidOpenPluginId(dependency.id)) {
 				return Reject(Invalid, Format("Dependency %u has an unknown kind or an invalid id", i));
 			}
 		}
@@ -306,6 +312,7 @@ ProbeResult ProbeOpenCandidate(const std::wstring& path, D2RL::LoadScope scope, 
 		               "The plugin must provide ol_plugin_query and ol_plugin_load");
 	}
 	if (detail::GuardedOpenQuery(entry.query, &entry.manifest) != detail::CallStatus::Ok) {
+		// The copy may be partial; only the fault is reported.
 		return Outcome(ProbeOutcome::Rejected, "Open API plugin manifest is invalid",
 		               Format("ol_plugin_query raised exception 0x%08lx", detail::LastFaultCode()));
 	}
@@ -313,7 +320,7 @@ ProbeResult ProbeOpenCandidate(const std::wstring& path, D2RL::LoadScope scope, 
 	if (!check.ok) {
 		return Outcome(ProbeOutcome::Rejected, std::move(check.title), std::move(check.detail));
 	}
-	const std::string id = entry.manifest->id;
+	const std::string id = entry.manifest.id;
 	if (auto conflict = CheckLoadedId(id, scope, loadedScope)) {
 		return std::move(*conflict);
 	}

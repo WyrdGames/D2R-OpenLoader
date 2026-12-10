@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
 
 #include <D2RLPlugin/diagnostics.h>
@@ -801,8 +802,22 @@ void OpenApiLoad() {
 	CHECK(LoggedContaining(host, "[open.good] hello from open.good"));
 	const std::string log = ReadFile(game.root / L"mods/testmod/d2rloader/logs/open.good.log");
 	CHECK(log.find("hello from open.good") != std::string::npos);
+	// findPlugin and enumPlugins list the loaded Open API plugin.
+	const auto record = host.core->OpenApi().FindPlugin("open.good");
+	CHECK(record.has_value());
+	CHECK_EQ(record->state, static_cast<uint32_t>(OL_PLUGIN_STATE_LOADED));
+	CHECK_EQ(record->kind, static_cast<uint32_t>(OL_PLUGIN_KIND_OPEN));
+	CHECK_EQ(record->handle.value, runtime->openHandle.value);
+	CHECK_EQ(record->name, std::string("Open Fixture"));
+	CHECK_EQ(record->version, std::string("1.0.0"));
+	CHECK_EQ(host.core->OpenApi().Plugins().size(), size_t {1});
+	// ALL_LOADED fires once per session, not once per load round.
+	openloader::test::ClearRecords();
+	(void)host.core->LoadStartupPlugins(game.settings);
+	CHECK(FindRecord("openall:") < 0);
 
 	host.core->UnloadLoadedPlugins();
+	CHECK_EQ(host.core->OpenApi().FindPlugin("open.good")->state, static_cast<uint32_t>(OL_PLUGIN_STATE_UNLOADED));
 	CHECK(HasRecord("openunload:open.good:self"));
 	CHECK(HasRecord("unload:good.plugin:0"));
 	CHECK(HasRecord("finalize:open.good"));
@@ -833,6 +848,14 @@ void OpenApiBadQuery() {
 	     "The plugin must provide ol_plugin_query and ol_plugin_load"},
 	    {FIXTURE_DLL_no_manifest, L"no_manifest.dll", "Plugin is not compatible with this OpenLoader version",
 	     "This looks like an old alpha plugin. Update the plugin before using it"},
+	    {FIXTURE_DLL_open_api_major_zero, L"major_zero.dll", "Plugin is too old",
+	     "Plugin uses Open API 0.5; OpenLoader requires Open API 1"},
+	    {FIXTURE_DLL_open_null_id, L"null_id.dll", "Open API plugin manifest is invalid", "The manifest is missing its id"},
+	    {FIXTURE_DLL_open_long_id, L"long_id.dll", "Plugin id is invalid", "Use 1 to 63 of: letters, numbers, '.', '_' or '-'"},
+	    {FIXTURE_DLL_open_null_deps, L"null_deps.dll", "Open API plugin manifest is invalid",
+	     "The manifest's dependency list is missing or too small"},
+	    {FIXTURE_DLL_open_wide_deps, L"wide_deps.dll", "Open API plugin manifest is invalid",
+	     "The manifest's dependency entries are 4096 bytes; at most 256 are allowed"},
 	};
 	std::vector<fs::path> paths;
 	for (const Case& item : cases) {
@@ -882,6 +905,27 @@ void OpenApiLoadFailures() {
 	CHECK(HasRecord("openunload:open.good:self"));
 }
 
+void OpenApiEventFault() {
+	Game game("open_api_event_fault");
+	game.Put(FIXTURE_DLL_open_event_fault, LoadScope::Mod, L"event_fault.dll");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	// The faulting callback ran, crashed, and did not stop delivery to the next subscriber.
+	CHECK(HasRecord("openall:open.efault:2:0"));
+	CHECK(HasRecord("openall:open.good:2:0"));
+	CHECK(Logged(host, "Plugin 'open.efault' crashed in a callback for event " + std::to_string(OL_EVENT_ALL_LOADED)
+	                       + " (exception 0xc0000005); the subscription was removed."));
+	// Its subscription is gone; the other plugin's stays.
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireAllLoaded(9, 9);
+	CHECK(FindRecord("openall:open.efault") < 0);
+	CHECK(HasRecord("openall:open.good:9:9"));
+	host.core->UnloadLoadedPlugins();
+	CHECK(HasRecord("openunload:open.efault:self"));
+}
+
 void OpenApiDirectory() {
 	Game game("open_api_directory");
 	const fs::path plugins = game.root / L"plugins";
@@ -905,8 +949,9 @@ void OpenApiDirectory() {
 	CHECK(FindRecord("openload:open.orphan") < 0);
 	CHECK(report.FindById(LoadEventKind::DependencyIssue, "open.orphan") != nullptr);
 	CHECK(FindRecord("load:good.plugin:") >= 0);
-	CHECK(HasRecord("openall:open.good:3:0"));
-	CHECK(HasRecord("openall:open.needs:3:0"));
+	// open.orphan was excluded for its missing dependency and counts as not loaded.
+	CHECK(HasRecord("openall:open.good:3:1"));
+	CHECK(HasRecord("openall:open.needs:3:1"));
 	host.core->UnloadLoadedPlugins();
 	// Reverse load order: the dependent unloads first.
 	CHECK(FindRecord("openunload:open.needs") < FindRecord("openunload:open.good"));
@@ -971,6 +1016,7 @@ int main(int argc, char** argv) {
 		{"open_api_bad_query", OpenApiBadQuery},
 		{"open_api_load_failures", OpenApiLoadFailures},
 		{"open_api_directory", OpenApiDirectory},
+		{"open_api_event_fault", OpenApiEventFault},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);

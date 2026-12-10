@@ -22,6 +22,14 @@
 #ifndef OPEN_LOAD
 #define OPEN_LOAD 0
 #endif
+// 0 records ALL_LOADED, 1 records it and then raises an access violation
+#ifndef OPEN_EVENT
+#define OPEN_EVENT 0
+#endif
+// 0 none (or OPEN_REQUIRES), 1 a count with a NULL array, 2 entries with an oversized stride
+#ifndef OPEN_DEPS
+#define OPEN_DEPS 0
+#endif
 #ifndef OPEN_REQUIRED_CAPS
 #define OPEN_REQUIRED_CAPS 0
 #endif
@@ -45,6 +53,11 @@ void Record(const std::string& line) {
 const ol_dependency kDependencies[] = {{OL_DEPENDENCY_V1_SIZE, OL_DEP_REQUIRES, OPEN_REQUIRES, nullptr}};
 #endif
 
+#if OPEN_DEPS == 2
+// Three entries 4096 bytes apart; the array is far smaller, so honoring the stride would read past it.
+const ol_dependency kWideDependencies[] = {{4096u, OL_DEP_AFTER, "open.good", nullptr}};
+#endif
+
 ol_plugin_manifest MakeManifest() {
 	ol_plugin_manifest manifest {};
 	manifest.structSize   = OPEN_QUERY == 2 ? 16u : OL_PLUGIN_MANIFEST_V1_SIZE;
@@ -57,6 +70,16 @@ ol_plugin_manifest MakeManifest() {
 	manifest.dependencies    = kDependencies;
 	manifest.dependencyCount = 1;
 #endif
+#ifdef OPEN_NULL_ID
+	manifest.id = nullptr;
+#endif
+#if OPEN_DEPS == 1
+	manifest.dependencies    = nullptr;
+	manifest.dependencyCount = 2;
+#elif OPEN_DEPS == 2
+	manifest.dependencies    = kWideDependencies;
+	manifest.dependencyCount = 3;
+#endif
 	return manifest;
 }
 
@@ -65,6 +88,9 @@ const ol_plugin_manifest kManifest = MakeManifest();
 void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 	const auto* all = reinterpret_cast<const ol_event_all_loaded*>(event);
 	Record("openall:" OPEN_ID ":" + std::to_string(all->loadedCount) + ":" + std::to_string(all->notLoadedCount));
+	if (OPEN_EVENT == 1) {
+		*static_cast<volatile int*>(nullptr) = 3;
+	}
 }
 
 }

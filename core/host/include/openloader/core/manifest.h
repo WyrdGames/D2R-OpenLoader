@@ -50,8 +50,42 @@ struct InfoCheck {
 // reserved id, ModScopedOnly in global scope, execution role, unknown flags.
 [[nodiscard]] InfoCheck ValidatePluginInfo(const D2RL::PluginInfo* info, D2RL::LoadScope scope);
 
-// Checks an ol_plugin_query result: presence, V1 size, id, API version, dependency array.
-[[nodiscard]] InfoCheck ValidateOpenManifest(const ol_plugin_manifest* manifest);
+// The most dependencies, and the largest dependency stride, a manifest may declare.
+inline constexpr uint32_t OpenDependencyMax       = 32;
+inline constexpr uint32_t OpenDependencyStrideMax = 256;
+
+// One dependency entry copied out of plugin memory.
+struct OpenDependencyCopy {
+	uint32_t kind  = 0;
+	bool     hasId = false;
+	char     id[OL_PLUGIN_ID_MAX + 2] {}; // at most OL_PLUGIN_ID_MAX + 1 bytes: one over the limit marks a long id
+};
+
+// An ol_plugin_query result copied into host memory under one exception guard. The host
+// validates and keeps only this copy; it never reads the plugin's manifest afterwards.
+// Fields past what the copy reached stay zero: nothing past a short structSize, and no
+// dependency entries when the count, the array or its stride is out of range.
+struct OpenManifestCopy {
+	bool     present      = false; // ol_plugin_query returned a manifest
+	uint32_t structSize   = 0;
+	uint32_t apiVersion   = 0;
+	bool     hasId        = false;
+	char     id[OL_PLUGIN_ID_MAX + 2] {}; // as OpenDependencyCopy::id
+	char     name[64] {};                 // truncated to fit ol_plugin_record
+	char     version[32] {};
+	uint32_t flags        = 0;
+	int32_t  priority     = 0;
+	uint64_t requiredCaps = 0;
+
+	uint32_t           dependencyCount  = 0; // as declared
+	bool               hasDependencies  = false;
+	uint32_t           dependencyStride = 0; // dependencies[0].structSize
+	bool               dependenciesCopied = false;
+	OpenDependencyCopy dependencies[OpenDependencyMax] {};
+};
+
+// Checks a copied ol_plugin_query result: presence, V1 size, id, API version, dependency array.
+[[nodiscard]] InfoCheck ValidateOpenManifest(const OpenManifestCopy& manifest);
 
 // Owns a module handle and frees it on destruction.
 class ModuleHandle {
@@ -85,7 +119,7 @@ struct OpenApiEntry {
 	ol_plugin_query_fn        query    = nullptr;
 	ol_plugin_load_fn         load     = nullptr;
 	ol_plugin_unload_fn       unload   = nullptr;
-	const ol_plugin_manifest* manifest = nullptr; // valid while the module is mapped
+	OpenManifestCopy          manifest;
 };
 
 struct PluginCandidate {

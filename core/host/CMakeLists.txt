@@ -41,6 +41,8 @@ set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 60)
 
 # Open API v1 fixture plugins: open_fixture.cpp built once per scenario.
 set(OL_OPEN_FIXTURES "")
+# 64 bytes: one over OL_PLUGIN_ID_MAX.
+string(REPEAT "a" 64 OL_LONG_OPEN_ID)
 function(ol_add_open_fixture name)
     set(target "d2rl_fixture_${name}")
     add_library(${target} SHARED tests/open_fixture.cpp)
@@ -64,6 +66,12 @@ ol_add_open_fixture(open_no_load OPEN_ID="open.noload" OPEN_NO_LOAD_EXPORT)
 ol_add_open_fixture(open_refuse OPEN_ID="open.refuse" OPEN_LOAD=1)
 ol_add_open_fixture(open_load_fault OPEN_ID="open.lfault" OPEN_LOAD=2)
 ol_add_open_fixture(open_needs_caps OPEN_ID="open.caps" "OPEN_REQUIRED_CAPS=OL_CAP_HOOKS")
+ol_add_open_fixture(open_api_major_zero OPEN_ID="open.zero" "OPEN_API_VERSION=OL_MAKE_VERSION(0, 5)")
+ol_add_open_fixture(open_null_id OPEN_NULL_ID)
+ol_add_open_fixture(open_long_id OPEN_ID="${OL_LONG_OPEN_ID}")
+ol_add_open_fixture(open_null_deps OPEN_ID="open.nulldeps" OPEN_DEPS=1)
+ol_add_open_fixture(open_wide_deps OPEN_ID="open.widedeps" OPEN_DEPS=2)
+ol_add_open_fixture(open_event_fault OPEN_ID="open.efault" OPEN_EVENT=1)
 
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
@@ -119,6 +127,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_bad_query
     open_api_load_failures
     open_api_directory
+    open_api_event_fault
     open_api_real_plugins
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)

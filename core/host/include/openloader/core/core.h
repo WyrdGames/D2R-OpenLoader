@@ -246,7 +246,9 @@ private:
 	bool InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Runs the unload export of either kind; for an Open API plugin then removes what it left registered.
 	void InvokeUnload(PluginRuntime& runtime);
-	void FinishLoadRound(const LoadReport& report);
+	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
+	// candidates OrderPlugins left out, which carry no per-plugin event.
+	void FinishLoadRound(const LoadReport& report, size_t excluded = 0);
 	[[nodiscard]] std::shared_ptr<PluginRuntime> ResolveOpenRuntime(ol_plugin self) const;
 	ol_result OpenPath(ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) const;
 	void LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report);
@@ -269,6 +271,7 @@ private:
 	uint64_t                                                                         nextToken_    = 1;
 	uint64_t                                                                         nextSequence_ = 1;
 	uint64_t                                                                         nextOpenHandle_ = 1;
+	std::atomic<bool>                                                                allLoadedFired_ {false};
 
 	std::atomic<uintptr_t> gameImageBase_ {0};
 };

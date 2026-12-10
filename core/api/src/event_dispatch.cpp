@@ -122,6 +122,11 @@ ol_result EventDispatch::EmitEvent(ol_plugin self, uint32_t eventId, const void*
 	}
 }
 
+void EventDispatch::SetCallbackGuard(CallbackGuard guard, FaultFn onFault) {
+	guard_ = guard;
+	onFault_ = std::move(onFault);
+}
+
 void EventDispatch::Fire(const ol_event* event) {
 	const auto subs = GetSubscribers(event->eventId);
 	const auto self = std::this_thread::get_id();
@@ -132,13 +137,28 @@ void EventDispatch::Fire(const ol_event* event) {
 			if (sub->removed) continue;
 			sub->invokers.push_back(self);
 		}
-		sub->callback(event, sub->userData);
+		bool ok = true;
+		if (guard_ != nullptr) {
+			ok = guard_(sub->callback, event, sub->userData);
+		} else {
+			sub->callback(event, sub->userData);
+		}
 		{
 			std::lock_guard lock(mutex_);
 			const auto mine = std::find(sub->invokers.begin(), sub->invokers.end(), self);
 			if (mine != sub->invokers.end()) sub->invokers.erase(mine);
+			if (!ok && !sub->removed) {
+				// A faulted callback is not called again.
+				sub->removed = true;
+				std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s == sub; });
+			}
 		}
 		callbacksDone_.notify_all();
+		if (!ok && onFault_) {
+			try {
+				onFault_(sub->owner, event->eventId);
+			} catch (...) {}
+		}
 	}
 }
 
