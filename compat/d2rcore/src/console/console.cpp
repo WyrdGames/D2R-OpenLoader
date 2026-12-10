@@ -142,12 +142,12 @@ bool ensure_cap(void *con) {
     if (!nd) return false;
     std::memset(nd, 0, new_cap * stride);
     for (size_t i = 0; data && i < cnt; ++i) {
+        std::memcpy(line_at(nd, i), line_at(data, i), stride);
         void *from = line_text(line_at(data, i));
         void *to   = line_text(line_at(nd, i));
         const char *text = fld<const char *>(from, g_b.string_data_off);
         g_b.string_init(to);
         g_b.string_assign(to, text ? text : "", fld<size_t>(from, g_b.string_size_off));
-        line_attr(line_at(nd, i)) = line_attr(line_at(data, i));
         g_b.string_free(from);
     }
     if (data && !(cap & kCapNotOwned)) g_b.mem_free(data);
