@@ -8,6 +8,7 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <cstdio>
 #include <cstring>
 
 void ws_register_read(ol_cr_export_table_t*);
@@ -18,10 +19,65 @@ void ws_register_combat(ol_cr_export_table_t*);
 void ws_register_charges(ol_cr_export_table_t*);
 void ws_register_wire(ol_cr_export_table_t*);
 
-#define RESOLVE_FN(field, name) \
-    ws::g_ws.field = reinterpret_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_fn(b, name))
-#define RESOLVE_FIELD(field, name) \
-    ws::g_ws.field = ol_cr_bindings_get_field(b, name)
+/* An unbound function gets a fail-closed stub, and an unbound field gets
+ * a sentinel offset (widestats_internal.hpp). Neither is ever a null call
+ * or an access at offset zero. */
+#define RESOLVE_FN(field, name)                                                    \
+    ws::g_ws.field = ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FN)               \
+        ? reinterpret_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_fn(b, name)) \
+        : (++g_unbound_fns,                                                        \
+           ws::unbound_fn<decltype(ws::g_ws.field), __COUNTER__>(name))
+#define RESOLVE_FIELD(field, name)                                       \
+    ws::g_ws.field = ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD)  \
+        ? ol_cr_bindings_get_field(b, name)                              \
+        : unbound_field_offset(name)
+namespace {
+
+int g_unbound_fns = 0;
+const char* g_unbound_field_names[ws::kUnboundFieldSlots];
+std::atomic<bool> g_unbound_field_logged[ws::kUnboundFieldSlots];
+intptr_t g_unbound_field_count = 0;
+
+intptr_t unbound_field_offset(const char* name) {
+    for (intptr_t i = 0; i < g_unbound_field_count; ++i)
+        if (std::strcmp(g_unbound_field_names[i], name) == 0)
+            return ws::kUnboundFieldBase + i;
+    intptr_t i = g_unbound_field_count < ws::kUnboundFieldSlots - 1
+        ? g_unbound_field_count++ : ws::kUnboundFieldSlots - 1;
+    g_unbound_field_names[i] = name;
+    return ws::kUnboundFieldBase + i;
+}
+
+void log_error_line(const char* line) {
+    if (ws::g_ws.logError) ws::g_ws.logError(line);
+}
+
+} // namespace
+
+namespace ws {
+
+void note_unbound_field(intptr_t off) {
+    intptr_t i = off - kUnboundFieldBase;
+    if (i < 0 || i >= kUnboundFieldSlots) return;
+    if (g_unbound_field_logged[i].exchange(true)) return;
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "Wide stats: %s is not bound. Reads of it give 0 and writes to it are dropped.",
+                  g_unbound_field_names[i] ? g_unbound_field_names[i] : "a game field");
+    log_error_line(line);
+}
+
+void report_unbound_call(const char* name, std::atomic<bool>& logged) {
+    if (logged.exchange(true)) return;
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "Wide stats: %s is not bound. Calls to it do nothing and return 0.",
+                  name ? name : "a game function");
+    log_error_line(line);
+}
+
+} // namespace ws
+
 #define RESOLVE_CONST(field, name) \
     ws::g_ws.field = static_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_const(b, name))
 #define RESOLVE_VAR(field, name) \
@@ -29,6 +85,11 @@ void ws_register_wire(ol_cr_export_table_t*);
 
 static void resolve_bindings(const ol_cr_bindings_t* b) {
     std::memset(&ws::g_ws, 0, sizeof(ws::g_ws));
+    ws::g_ws.logError = reinterpret_cast<void (*)(const char*)>(
+        ol_cr_bindings_get_fn(b, "core.log.error"));
+    g_unbound_fns = 0;
+    g_unbound_field_count = 0;
+    for (auto& logged : g_unbound_field_logged) logged.store(false);
 
     RESOLVE_FN(fn_ItemStatCostRow, "game.fn.ItemStatCostRow");
     RESOLVE_FN(fn_StatesRow, "game.fn.StatesRow");
@@ -103,7 +164,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_ConvertMonsterValue, "game.fn.ConvertMonsterValue");
     RESOLVE_FN(fn_SetItemGrantedSkill, "game.fn.SetItemGrantedSkill");
     RESOLVE_FN(fn_SkipMonsterSpawnHeader, "game.fn.SkipMonsterSpawnHeader");
-    RESOLVE_FN(fn_CollectStatSnapshot, "game.fn.CollectStatSnapshot");
     RESOLVE_FN(fn_AdvanceUnitSeed, "game.fn.AdvanceUnitSeed");
     RESOLVE_FN(fn_AdvanceItemSeed, "game.fn.AdvanceItemSeed");
     RESOLVE_FN(fn_CombatTrace, "game.fn.CombatTrace");
@@ -362,10 +422,47 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     ws::g_ws.coreSourceTag = "D2RLoader.WideStat";
 }
 
+/* Bindings without which no wide array can be located or grown safely. */
+static const char* first_missing_layout_binding(const ol_cr_bindings_t* b) {
+    static const struct { const char* name; ol_cr_binding_kind_t kind; } kRequired[] = {
+        {"game.fn.default_allocator", OL_CR_BIND_FN},
+        {"game.field.StatList.baseStats", OL_CR_BIND_FIELD},
+        {"game.field.StatList.fullStats", OL_CR_BIND_FIELD},
+        {"game.field.StatList.changedKeys", OL_CR_BIND_FIELD},
+        {"game.field.StatList.poisonSources", OL_CR_BIND_FIELD},
+        {"game.field.StatList.flags", OL_CR_BIND_FIELD},
+        {"game.field.Unit.statList", OL_CR_BIND_FIELD},
+        {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
+    };
+    for (const auto& r : kRequired)
+        if (!ol_cr_bindings_is_bound(b, r.name, r.kind)) return r.name;
+    return nullptr;
+}
+
+static void install_layout(const ol_cr_bindings_t* b) {
+    ws::allocator_source() = reinterpret_cast<ws::AllocatorSource>(
+        ol_cr_bindings_get_fn(b, "game.fn.default_allocator"));
+    ws::g_ws.layoutBlocker = first_missing_layout_binding(b);
+    char line[256];
+    if (g_unbound_field_count > 0 || g_unbound_fns > 0) {
+        std::snprintf(line, sizeof(line),
+                      "Wide stats: %d game fields and %d game functions are not bound. "
+                      "Each one is logged when first used, and does nothing.",
+                      static_cast<int>(g_unbound_field_count), g_unbound_fns);
+        log_error_line(line);
+    }
+    if (!ws::g_ws.layoutBlocker) return;
+    std::snprintf(line, sizeof(line),
+                  "Wide stats are disabled: %s is not bound. Stat values will not be stored or read.",
+                  ws::g_ws.layoutBlocker);
+    log_error_line(line);
+}
+
 extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
                                          const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     resolve_bindings(bindings);
+    install_layout(bindings);
     ws_register_read(exports);
     ws_register_write(exports);
     ws_register_skills(exports);

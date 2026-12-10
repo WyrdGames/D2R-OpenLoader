@@ -10,19 +10,98 @@
 #include "widestats_types.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <atomic>
 #include <cstdint>
 #include <climits>
+#include <type_traits>
 
 namespace ws {
 
+/* ── Unbound game fields ─────────────────────────────────────────────────
+ * A field the bindings do not name gets an offset far below any real one:
+ * the sentinel base plus its index in the unbound-name table. Nothing is
+ * ever read or written through it. A read gives zero, a write lands in a
+ * scratch value and is dropped, and the first touch of each name is logged
+ * as an error. */
+inline constexpr intptr_t kUnboundFieldBase = INTPTR_MIN;
+inline constexpr intptr_t kUnboundFieldSlots = 4096;
+
+inline bool field_unbound(intptr_t off) {
+    return off < kUnboundFieldBase + kUnboundFieldSlots;
+}
+
+void note_unbound_field(intptr_t off);
+
+template <typename T>
+inline T& unbound_scratch() {
+    thread_local T scratch{};
+    scratch = T{};
+    return scratch;
+}
+
 template <typename T>
 inline T& fld(void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return unbound_scratch<T>();
+    }
     return *reinterpret_cast<T*>(static_cast<char*>(obj) + off);
 }
 
 template <typename T>
 inline const T& cfld(const void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return unbound_scratch<T>();
+    }
     return *reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+}
+
+/* The address of a field that is an array or an embedded block. Unbound,
+ * it is null (logged once), so callers see an empty array instead of an
+ * address built from the sentinel. */
+template <typename T>
+inline T* fld_ptr(void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return nullptr;
+    }
+    return reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+}
+
+template <typename T>
+inline const T* cfld_ptr(const void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return nullptr;
+    }
+    return reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+}
+
+/* ── Unbound game functions ──────────────────────────────────────────────
+ * A function the bindings do not name is replaced by a stub of the same
+ * type that does nothing and returns a zero value. Each stub logs one
+ * error, naming the function, the first time it is called. N tells the
+ * stubs of identically typed functions apart. */
+void report_unbound_call(const char* name, std::atomic<bool>& logged);
+
+template <typename F, int N>
+struct UnboundFn;
+
+template <typename R, typename... A, int N>
+struct UnboundFn<R (*)(A...), N> {
+    static inline const char* name = nullptr;
+    static inline std::atomic<bool> logged{false};
+    static R call(A...) {
+        report_unbound_call(name, logged);
+        if constexpr (!std::is_void_v<R>) return R{};
+    }
+};
+
+template <typename F, int N>
+inline F unbound_fn(const char* name) {
+    UnboundFn<F, N>::name = name;
+    return &UnboundFn<F, N>::call;
 }
 
 struct WsBindings {
@@ -108,7 +187,6 @@ struct WsBindings {
     int32_t  (*fn_ConvertMonsterValue)(int32_t);
     void     (*fn_SetItemGrantedSkill)(void*, uint32_t, int32_t, int32_t, int32_t, int32_t);
     int32_t  (*fn_SkipMonsterSpawnHeader)(void*, const void*);
-    int32_t  (*fn_CollectStatSnapshot)(uint8_t, uint64_t, int32_t, int32_t, void*);
     uint32_t (*fn_AdvanceUnitSeed)(void*);
     uint32_t (*fn_AdvanceItemSeed)(void*);
     void     (*fn_CombatTrace)(void*, void*, void*, const char*);
@@ -386,6 +464,11 @@ struct WsBindings {
     const char* coreSourceTag;
     int32_t  debugLevel;
 
+    /* First required layout binding that is missing, or null. While it is
+     * set, no wide array is read from or written into a game stat list. */
+    const char* layoutBlocker;
+    void (*logError)(const char*);
+
     char ringBuf[128][1024];
     int32_t ringPos;
 
@@ -400,15 +483,38 @@ extern WsBindings g_ws;
 /* ── Helpers ── */
 
 inline void* sl_parent(void* list) { return fld<void*>(list, g_ws.f_sl_parent); }
-inline uint32_t sl_flags(void* list) { return fld<uint32_t>(list, g_ws.f_sl_flags); }
-inline void sl_set_flags(void* list, uint32_t f) { fld<uint32_t>(list, g_ws.f_sl_flags) = f; }
+/* While the layout is blocked, the list flags and the unit's list and data
+ * context read as empty and are never written, whether or not their own
+ * offsets are bound. */
+inline uint32_t sl_flags(void* list) {
+    if (g_ws.layoutBlocker) return 0;
+    return fld<uint32_t>(list, g_ws.f_sl_flags);
+}
+inline void sl_set_flags(void* list, uint32_t f) {
+    if (g_ws.layoutBlocker) return;
+    fld<uint32_t>(list, g_ws.f_sl_flags) = f;
+}
 inline uint32_t sl_ownerType(void* list) { return fld<uint32_t>(list, g_ws.f_sl_ownerType); }
 inline void* sl_ownerUnit(void* list) { return fld<void*>(list, g_ws.f_sl_ownerUnit); }
 inline void* sl_unit(void* list) { return fld<void*>(list, g_ws.f_sl_unit); }
-inline WideVec& sl_base(void* list) { return fld<WideVec>(list, g_ws.f_sl_baseStats); }
-inline WideVec& sl_full(void* list) { return fld<WideVec>(list, g_ws.f_sl_fullStats); }
-inline KeySet& sl_changed(void* list) { return fld<KeySet>(list, g_ws.f_sl_changedKeys); }
-inline PoisonSources& sl_poison(void* list) { return fld<PoisonSources>(list, g_ws.f_sl_poisonSources); }
+/* The wide arrays inside a stat list. With a layout binding missing, the
+ * offsets mean nothing, so every caller gets an empty scratch array of the
+ * right type instead: reads find nothing and writes are dropped. The
+ * scratch keeps its block between uses, so a write that grows it does not
+ * leak, and a reference taken earlier never dangles. */
+template <typename T>
+inline T& wide_field(void* list, intptr_t off) {
+    if (g_ws.layoutBlocker) {
+        thread_local T scratch{};
+        scratch.clear();
+        return scratch;
+    }
+    return fld<T>(list, off);
+}
+inline WideVec& sl_base(void* list) { return wide_field<WideVec>(list, g_ws.f_sl_baseStats); }
+inline WideVec& sl_full(void* list) { return wide_field<WideVec>(list, g_ws.f_sl_fullStats); }
+inline KeySet& sl_changed(void* list) { return wide_field<KeySet>(list, g_ws.f_sl_changedKeys); }
+inline PoisonSources& sl_poison(void* list) { return wide_field<PoisonSources>(list, g_ws.f_sl_poisonSources); }
 inline EffectRecord*& sl_effects(void* list) { return fld<EffectRecord*>(list, g_ws.f_sl_effects); }
 inline void*& sl_firstMod(void* list) { return fld<void*>(list, g_ws.f_sl_firstMod); }
 inline void*& sl_secondMod(void* list) { return fld<void*>(list, g_ws.f_sl_secondModHead); }
@@ -420,8 +526,14 @@ inline float& sl_remainTime(void* list) { return fld<float>(list, g_ws.f_sl_rema
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
 inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
 inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
-inline void* unit_statList(void* u) { return fld<void*>(u, g_ws.f_unit_statList); }
-inline uint8_t unit_dataCtx(void* u) { return fld<uint8_t>(u, g_ws.f_unit_dataCtx); }
+inline void* unit_statList(void* u) {
+    if (g_ws.layoutBlocker) return nullptr;
+    return fld<void*>(u, g_ws.f_unit_statList);
+}
+inline uint8_t unit_dataCtx(void* u) {
+    if (g_ws.layoutBlocker) return 0;
+    return fld<uint8_t>(u, g_ws.f_unit_dataCtx);
+}
 // A signed byte in the game's row; negative means no class.
 inline int32_t skillrow_charClass(const void* row) { return cfld<int8_t>(row, g_ws.f_skillrow_charClass); }
 
