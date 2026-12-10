@@ -7,6 +7,7 @@
 
 #include "frontend.h"
 #include "session.h"
+#include "openloader/compat/d2rcore_record.h"
 
 #include <vector>
 #include <algorithm>
@@ -504,36 +505,109 @@ static void *builtin_face(uint32_t i) {
                 : nullptr;
 }
 
-static void *face_by_index(uint32_t idx) {
-    if (idx < 11) {
-        if (void *f = builtin_face(idx)) return f;
-    } else {
+struct FontExport {
+    uint32_t ordinal;
+    const char *name;
+};
+
+static constexpr FontExport kMetricsExport{1008, "GetHDTextFontMetrics"};
+static constexpr FontExport kGlyphExport{1009,
+                                         "HasGlyphOrClassicControlMarker"};
+static constexpr FontExport kFaceExport{1010, "GetLoadedTextFontFace"};
+
+static void log_unbound(const FontExport &exp, const char *binding) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s: %s is unbound", exp.name, binding);
+    if (auto fn = get_fn<void(const char *)>("core.log.error"))
+        fn(line);
+    else
+        std::fprintf(stderr, "[ERROR] %s\n", line);
+    (void)ol_cr_record(exp.ordinal, OL_CR_KIND_UNBOUND, binding, nullptr);
+}
+
+struct RequiredBinding {
+    const char *name;
+    ol_cr_binding_kind_t kind;
+};
+
+static constexpr RequiredBinding kBuiltinFontBindings[] = {
+    {"game.var.builtin_font_table", OL_CR_BIND_VAR},
+    {"game.const.font_slot_stride", OL_CR_BIND_CONST},
+    {"game.field.font_slot.face", OL_CR_BIND_FIELD},
+};
+
+static constexpr RequiredBinding kTextSystemBindings[] = {
+    {"game.fn.text_system", OL_CR_BIND_FN},
+};
+
+// Needed only once text_system returns a non-null system; a null system falls back to slot 2.
+static constexpr RequiredBinding kTextSystemFontMapBindings[] = {
+    {"game.field.text_system.font_map", OL_CR_BIND_FIELD},
+};
+
+static constexpr RequiredBinding kFontMapBindings[] = {
+    {"game.fn.font_map_resolve_face", OL_CR_BIND_FN},
+    {"game.fn.current_language", OL_CR_BIND_FN},
+};
+
+static constexpr RequiredBinding kFontMetricsBindings[] = {
+    {"game.fn.ft_set_pixel_sizes", OL_CR_BIND_FN},
+    {"game.field.ft_face.size", OL_CR_BIND_FIELD},
+    {"game.field.ft_size.ascender", OL_CR_BIND_FIELD},
+    {"game.field.ft_size.descender", OL_CR_BIND_FIELD},
+    {"game.field.ft_size.height", OL_CR_BIND_FIELD},
+    {"game.field.ft_size.max_advance", OL_CR_BIND_FIELD},
+};
+
+static constexpr RequiredBinding kGlyphBindings[] = {
+    {"game.fn.ft_get_char_index", OL_CR_BIND_FN},
+};
+
+// Logs the first unbound name; these exports only read game data, so they never invent a face or metrics.
+template <size_t... N>
+static bool require_bound(const FontExport &exp,
+                          const RequiredBinding (&...sets)[N]) {
+    const char *missing = nullptr;
+    auto scan = [&](const RequiredBinding *set, size_t n) {
+        for (size_t i = 0; i < n && !missing; ++i)
+            if (!ol_cr_bindings_is_bound(g_ui_bindings, set[i].name,
+                                         set[i].kind))
+                missing = set[i].name;
+    };
+    (scan(sets, N), ...);
+    if (missing) log_unbound(exp, missing);
+    return !missing;
+}
+
+static void *face_by_index(const FontExport &exp, uint32_t idx) {
+    if (idx >= 11) {
         std::shared_lock rl(g_ui_font_registry.mtx);
         for (auto &e : g_ui_font_registry.entries) {
             if (e.index == idx && e.active && e.face)
                 return e.face;
         }
     }
+    if (!require_bound(exp, kBuiltinFontBindings)) return nullptr;
+    if (idx < 11)
+        if (void *f = builtin_face(idx)) return f;
     if (void *f = builtin_face(2)) return f;
     return builtin_face(0);
 }
 
-static void *face_for_key(int64_t fontKey) {
-    auto text_sys = get_fn<void *()>("game.fn.text_system");
-    void *ts = text_sys ? text_sys() : nullptr;
-    if (!ts) return face_by_index(2);
+static void *face_for_key(const FontExport &exp, int64_t fontKey) {
+    void *ts = get_fn<void *()>("game.fn.text_system")();
+    if (!ts) return face_by_index(exp, 2);
 
-    auto fmap_off = get_field("game.field.text_system.font_map");
-    void *fontMap = field_read<void *>(ts, fmap_off);
-    if (!fontMap) return face_by_index(2);
+    if (!require_bound(exp, kTextSystemFontMapBindings)) return nullptr;
+    void *fontMap =
+        field_read<void *>(ts, get_field("game.field.text_system.font_map"));
+    if (!fontMap) return face_by_index(exp, 2);
 
-    auto resolve =
-        get_fn<uint32_t(void *, int64_t, int32_t)>(
-            "game.fn.font_map_resolve_face");
+    if (!require_bound(exp, kFontMapBindings)) return nullptr;
+    auto resolve = get_fn<uint32_t(void *, int64_t, int32_t)>(
+        "game.fn.font_map_resolve_face");
     auto lang = get_fn<int32_t()>("game.fn.current_language");
-    if (!resolve || !lang) return face_by_index(2);
-
-    return face_by_index(resolve(fontMap, fontKey, lang()));
+    return face_by_index(exp, resolve(fontMap, fontKey, lang()));
 }
 
 static int32_t floor_div_64(int32_t v) {
@@ -926,21 +1000,22 @@ static void ui_GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize,
     try {
         if (!out) return;
         out[0] = out[1] = out[2] = out[3] = 0;
+        if (!require_bound(kMetricsExport, kTextSystemBindings,
+                           kFontMetricsBindings))
+            return;
 
-        void *fc = face_for_key(fontKey);
+        void *fc = face_for_key(kMetricsExport, fontKey);
         if (!fc) return;
 
         float px_f =
             std::truncf(static_cast<float>(pointSize) * 100.0f / 72.0f +
                         0.5f);
         uint32_t px = static_cast<uint32_t>(px_f);
-        auto ft_set =
-            get_fn<int(void *, uint32_t, uint32_t)>(
-                "game.fn.ft_set_pixel_sizes");
-        if (ft_set) ft_set(fc, px, px);
+        get_fn<int(void *, uint32_t, uint32_t)>(
+            "game.fn.ft_set_pixel_sizes")(fc, px, px);
 
-        auto sz_off = get_field("game.field.ft_face.size");
-        void *sz_ptr = field_read<void *>(fc, sz_off);
+        void *sz_ptr =
+            field_read<void *>(fc, get_field("game.field.ft_face.size"));
         if (!sz_ptr) return;
 
         out[0] = floor_div_64(
@@ -971,11 +1046,12 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
                                               void * /*a4*/) {
     try {
         if (cp == 0xE07E) return true;
-        void *fc = face_for_key(fontKey);
+        if (!require_bound(kGlyphExport, kTextSystemBindings, kGlyphBindings))
+            return false;
+        void *fc = face_for_key(kGlyphExport, fontKey);
         if (!fc) return false;
-        auto gi = get_fn<uint32_t(void *, uint32_t)>(
-            "game.fn.ft_get_char_index");
-        return gi && gi(fc, cp) != 0;
+        return get_fn<uint32_t(void *, uint32_t)>(
+                   "game.fn.ft_get_char_index")(fc, cp) != 0;
     } catch (...) {
         return false;
     }
@@ -985,7 +1061,7 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
 
 static void *ui_GetLoadedTextFontFace(uint32_t faceIndex) {
     try {
-        return face_by_index(faceIndex);
+        return face_by_index(kFaceExport, faceIndex);
     } catch (...) {
         return nullptr;
     }
