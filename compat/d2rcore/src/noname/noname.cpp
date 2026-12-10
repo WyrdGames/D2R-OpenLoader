@@ -183,8 +183,17 @@ struct NonameBindings {
 
     /* game.slot — UI state */
 
+    /* game.fn — item quality records (1106) */
+    void* (*fn_get_data_tables)(uint8_t data_ctx);
+    void* (*fn_item_get_data)(void* item);
+
     /* game.field */
     intptr_t field_session_protocol_byte;
+    FieldBinding f_item_quality;
+    FieldBinding f_setitems_rows;
+    FieldBinding f_setitems_count;
+    FieldBinding f_uniqueitems_rows;
+    FieldBinding f_uniqueitems_count;
 
     /* game.const */
     intptr_t c_protocol_marker;
@@ -193,8 +202,10 @@ struct NonameBindings {
     intptr_t c_loader_plugin_frame_size;
     intptr_t c_plugin_channel_packet_id;
     intptr_t c_unit_state_1072;
-    intptr_t c_item_quality_set;
-    intptr_t c_item_quality_unique;
+    ConstBinding c_item_quality_set;
+    ConstBinding c_item_quality_unique;
+    ConstBinding c_setitems_row_size;
+    ConstBinding c_uniqueitems_row_size;
     ConstBinding c_inventory_page_stash;
     ConstBinding c_inventory_grid_sentinel;
 
@@ -1656,17 +1667,6 @@ static void NONAME_1073(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
-static intptr_t NONAME_1106(intptr_t id, intptr_t a, intptr_t b) {
-    try {
-        (void)a; (void)b;
-        if (id < 0x10000) {
-            return g_nb.c_item_quality_set;
-        }
-        return g_nb.c_item_quality_unique;
-    } catch (...) {}
-    return 0;
-}
-
 static uint32_t NONAME_1342(void) {
     try {
         if (g_nb.flag_extended_limits && *g_nb.flag_extended_limits)
@@ -1918,7 +1918,60 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     return false;
 }
 
+/* ── §13.5: set and unique item rows (ordinal 1106) ───────────────────── */
+
+namespace {
+
+constexpr uint32_t kItemRecordIdLimit = 0x10000;
+std::atomic<bool> g_item_record_unbound_logged{false};
+
+const void* item_table_row(void* tables, const FieldBinding& rows, const FieldBinding& count,
+                           const ConstBinding& row_size, uint32_t id) {
+    if (id >= read_at<uint64_t>(tables, count)) return nullptr;
+    char* base = read_at<char*>(tables, rows);
+    if (!base) return nullptr;
+    return base + static_cast<uintptr_t>(id) * static_cast<uintptr_t>(row_size.value);
+}
+
+} /* anonymous namespace */
+
+/* The game reads the result in rax as a row pointer; `item` is the caller's rdi, captured by the entry stub. */
+extern "C" const void* ol_cr_noname_1106_row(uint32_t data_ctx, uint32_t id, void* item) {
+    try {
+        if (!item || id >= kItemRecordIdLimit) return nullptr;
+        const char* missing = missing_field({
+            {&g_nb.f_item_quality, "game.field.item_data.quality"},
+            {&g_nb.f_setitems_rows, "game.field.data_tables.setitems_rows"},
+            {&g_nb.f_setitems_count, "game.field.data_tables.setitems_count"},
+            {&g_nb.f_uniqueitems_rows, "game.field.data_tables.uniqueitems_rows"},
+            {&g_nb.f_uniqueitems_count, "game.field.data_tables.uniqueitems_count"},
+        });
+        if (!missing && !g_nb.fn_get_data_tables) missing = "game.fn.get_data_tables";
+        if (!missing && !g_nb.fn_item_get_data) missing = "game.fn.item_get_data";
+        if (!missing && !g_nb.c_item_quality_set.bound) missing = "game.const.item_quality_set";
+        if (!missing && !g_nb.c_item_quality_unique.bound) missing = "game.const.item_quality_unique";
+        if (!missing && !g_nb.c_setitems_row_size.bound) missing = "game.const.setitems_row_size";
+        if (!missing && !g_nb.c_uniqueitems_row_size.bound) missing = "game.const.uniqueitems_row_size";
+        if (missing) {
+            log_unbound_once(g_item_record_unbound_logged, "ItemQualityRecord", missing);
+            return nullptr;
+        }
+        void* tables = g_nb.fn_get_data_tables(static_cast<uint8_t>(data_ctx));
+        void* data = g_nb.fn_item_get_data(item);
+        if (!tables || !data) return nullptr;
+        const intptr_t quality = read_at<int32_t>(data, g_nb.f_item_quality);
+        if (quality == g_nb.c_item_quality_set.value)
+            return item_table_row(tables, g_nb.f_setitems_rows, g_nb.f_setitems_count,
+                                  g_nb.c_setitems_row_size, id);
+        if (quality == g_nb.c_item_quality_unique.value)
+            return item_table_row(tables, g_nb.f_uniqueitems_rows, g_nb.f_uniqueitems_count,
+                                  g_nb.c_uniqueitems_row_size, id);
+    } catch (...) {}
+    return nullptr;
+}
+
 #if defined(_MSC_VER)
+extern "C" const void* ol_cr_noname_1106_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 #endif
 
@@ -1982,6 +2035,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_address_unbound_logged.store(false);
     g_span_unbound_logged.store(false);
     g_death_unbound_logged.store(false);
+    g_item_record_unbound_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
@@ -2110,8 +2164,17 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
     g_nb.c_plugin_channel_packet_id = get_const(bindings, "game.const.plugin_channel_packet_id");
     g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
-    g_nb.c_item_quality_set = get_const(bindings, "game.const.item_quality_set");
-    g_nb.c_item_quality_unique = get_const(bindings, "game.const.item_quality_unique");
+    g_nb.c_item_quality_set = get_const_binding(bindings, "game.const.item_quality_set");
+    g_nb.c_item_quality_unique = get_const_binding(bindings, "game.const.item_quality_unique");
+    g_nb.c_setitems_row_size = get_const_binding(bindings, "game.const.setitems_row_size");
+    g_nb.c_uniqueitems_row_size = get_const_binding(bindings, "game.const.uniqueitems_row_size");
+    g_nb.fn_get_data_tables = get_slot<decltype(g_nb.fn_get_data_tables)>(bindings, "game.fn.get_data_tables");
+    g_nb.fn_item_get_data = get_slot<decltype(g_nb.fn_item_get_data)>(bindings, "game.fn.item_get_data");
+    g_nb.f_item_quality = get_field_binding(bindings, "game.field.item_data.quality");
+    g_nb.f_setitems_rows = get_field_binding(bindings, "game.field.data_tables.setitems_rows");
+    g_nb.f_setitems_count = get_field_binding(bindings, "game.field.data_tables.setitems_count");
+    g_nb.f_uniqueitems_rows = get_field_binding(bindings, "game.field.data_tables.uniqueitems_rows");
+    g_nb.f_uniqueitems_count = get_field_binding(bindings, "game.field.data_tables.uniqueitems_count");
     g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
     g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
 
@@ -2378,11 +2441,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1065, "DrawIcon1065", NONAME_1065);
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
-    REG(1106, "ItemQualityRecord", NONAME_1106);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
+    REG(1106, "ItemQualityRecord", ol_cr_noname_1106_entry);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);
 #else
+    REG(1106, "ItemQualityRecord", ol_cr_noname_1106_row);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 
