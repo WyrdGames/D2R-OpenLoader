@@ -23,6 +23,8 @@ uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uin
 
 constexpr OrdinalRule kRules[] = {
     {118, 'v', nullptr, "pfi"},
+    // The archive manager's request: arg 0 is the game's request struct (noname.md, section 5.1), which the capture types intptr_t.
+    {168, 0, nullptr, nullptr, 1u},
     {132, 'v', nullptr},
     {1047, 0, "its 4th input is RSI at the patched game site, and the trace records R9 there"},
     {1051, 0, "its 4th input is RBP at the patched game site, and the trace records R9 there"},
@@ -219,6 +221,7 @@ void Engine::capture(const Call &c) {
 Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
     Prepared p;
     p.args = c.a;
+    const OrdinalRule *rule = ordinal_rule(c.ord);
     std::string unresolved;
     for (int k = 0; k < kArgSlots; ++k) {
         uint64_t v = c.a[static_cast<size_t>(k)];
@@ -227,9 +230,10 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
             p.blocked = "struct arg" + std::to_string(k) + " by hidden pointer (host ABI passes it by value)";
             return p;
         }
-        // A 64-bit int the table does not call a pointer may still be one the core reads through; it is passed as it is, and a fault near it is
-        // then the game memory the trace did not dump, not a crash of the core.
-        if (cls == 'q' && raw && pointer_like(v)) {
+        // An argument the released spec documents as a pointer, though the capture typed it as an integer, is passed as it is;
+        // a fault near it is then the game memory the trace did not dump, not a crash of the core. No other value gets this.
+        const bool documented_ptr = rule && (rule->ptr_args >> k & 1u) && (cls == 'q' || cls == '?');
+        if (documented_ptr && raw && pointer_like(v)) {
             raw->mask |= 1u << k;
             raw->value[static_cast<size_t>(k)] = v;
         }
@@ -242,9 +246,6 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
             p.in_shadow[static_cast<size_t>(k)] = rec_to_ours_.find(v) == rec_to_ours_.end();
         } else if (v != 0 && cls == 'p') {
             unresolved += (unresolved.empty() ? "" : ",") + std::string("arg") + std::to_string(k);
-        } else if (v != 0 && raw) {
-            raw->mask |= 1u << k;
-            raw->value[static_cast<size_t>(k)] = v;
         }
     }
     if (!unresolved.empty()) p.blocked = "ptr " + unresolved + " (no dump, not a known handle)";
@@ -253,8 +254,8 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
     for (int k = 0; p.blocked.empty() && k < kArgSlots; ++k) {
         auto dump = c.in.find(k);
         if (dump == c.in.end() || dump->second.bytes.empty()) continue;
-        if (const PacketRule *rule = packet_rule(c.ord); rule && rule->arg == k) {
-            p.blocked = packet_gap(*rule, dump->second);
+        if (const PacketRule *packet = packet_rule(c.ord); packet && packet->arg == k) {
+            p.blocked = packet_gap(*packet, dump->second);
         } else if (proto && (proto->byte_string_args >> k & 1u) && dump->second.bytes.back() == 0) {
             p.blocked = "arg" + std::to_string(k) + " is a byte buffer typed as a string; its dump stops at the first NUL";
         }

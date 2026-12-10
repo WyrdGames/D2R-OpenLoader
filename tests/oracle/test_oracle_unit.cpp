@@ -689,6 +689,11 @@ std::string read_all(const std::string &path) {
 
 uint64_t reads_arg0(uint64_t p) { return *reinterpret_cast<volatile uint64_t *>(p + 8); }
 
+// Follows a pointer-shaped word stored in the dumped argument.
+uint64_t reads_through_dumped_word(uint64_t p) {
+    return *reinterpret_cast<volatile uint64_t *>(*reinterpret_cast<volatile uint64_t *>(p) + 8);
+}
+
 void test_runner_verdicts() {
     namespace fs = std::filesystem;
     fs::path dir = fs::temp_directory_path() / ("ol_oracle_run_" + std::to_string(::getpid()));
@@ -699,10 +704,16 @@ void test_runner_verdicts() {
     ol_cr_export_table_register(t, 9503, "ReturnsOne", reinterpret_cast<void (*)(void)>(&dirty_one));
     ol_cr_export_table_register(t, 9504, "ReturnsZeroOutsideTheGroup", reinterpret_cast<void (*)(void)>(&returns_zero));
     ol_cr_export_table_register(t, 9505, "ReadsThroughAnIntArg", reinterpret_cast<void (*)(void)>(&reads_arg0));
+    ol_cr_export_table_register(t, 9506, "ReadsThroughADumpedWord", reinterpret_cast<void (*)(void)>(&reads_through_dumped_word));
+    ol_cr_export_table_register(t, 168, "ReadsThroughADocumentedPointer", reinterpret_cast<void (*)(void)>(&reads_arg0));
     oracle::Protos protos;
     std::string proto_error;
     CHECK(protos.load_sigtable_text(
         R"J({"v":1,"abi":"win64","ordinals":{"9505":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+              "args":[{"kind":"int","size":8,"type":"uint64_t"}]},
+              "9506":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+              "args":[{"kind":"ptr","type":"void *","elem":8,"max":8}]},
+              "168":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
               "args":[{"kind":"int","size":8,"type":"uint64_t"}]}}})J", &proto_error));
     oracle::Engine e(t, {}, protos);
     e.set_registration_misses({{9501, "game.const.unit_a"}, {9502, "game.const.unit_a"}, {9503, "game.const.unit_a"}});
@@ -720,6 +731,15 @@ void test_runner_verdicts() {
     oracle::Call int_ptr = plain_call(7, 9505, 0);
     int_ptr.a[0] = 0x7f0000100000ULL;
     trace.calls.push_back(int_ptr);
+    // The same read through an argument the released spec documents as a pointer.
+    oracle::Call doc_ptr = plain_call(8, 168, 0);
+    doc_ptr.a[0] = 0x7f0000100000ULL;
+    trace.calls.push_back(doc_ptr);
+    // A pointer-shaped word inside a dump, wrongly dereferenced by the core, stays a crash.
+    oracle::Call dumped_word = plain_call(9, 9506, 0);
+    dumped_word.a[0] = 0x7000;
+    dumped_word.in[0] = oracle::Dump{0x7000, {0, 0, 0x10, 0, 0, 0x7f, 0, 0}};
+    trace.calls.push_back(dumped_word);
     for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
 
     oracle::RunOptions opt;
@@ -746,9 +766,12 @@ void test_runner_verdicts() {
     CHECK(line_of(6).find("\"status\":\"match\"") != std::string::npos);
     CHECK(line_of(6).find("registration_miss") == std::string::npos);
     CHECK(line_of(5).find("\"status\":\"unimplemented\"") != std::string::npos);
-    // An int arg that looks like a pointer and faults near it is game memory the trace did not dump, not a crash.
-    CHECK(line_of(7).find("\"status\":\"unreplayable\"") != std::string::npos);
-    CHECK(line_of(7).find("ptr arg0 faulted") != std::string::npos);
+    // An int arg that merely looks like a pointer is a scalar the core wrongly dereferenced: a crash, not game memory.
+    CHECK(line_of(7).find("\"status\":\"crash\"") != std::string::npos);
+    CHECK(line_of(9).find("\"status\":\"crash\"") != std::string::npos);
+    // The released spec documents ordinal 168's first arg as a pointer the capture typed as an integer: game memory.
+    CHECK(line_of(8).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(8).find("ptr arg0 faulted (documented as a pointer") != std::string::npos);
     ol_cr_export_table_destroy(t);
     fs::remove_all(dir);
 }

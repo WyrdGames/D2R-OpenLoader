@@ -124,14 +124,7 @@ Outcome crash_outcome(const Call &c, const Engine &engine, int status, unsigned 
             return out(kUnreplayable, "dereferenced an opaque game handle returned by a passthrough slot");
         for (int k = 0; k < kArgSlots; ++k)
             if ((g_sh->raw.mask >> k & 1u) && near(fault, g_sh->raw.value[static_cast<size_t>(k)]))
-                return out(kUnreplayable, "ptr arg" + std::to_string(k) + " faulted (no prototype)");
-        for (const auto &[k, d] : c.in)
-            for (size_t off = 0; off + 8 <= d.bytes.size(); off += 8) {
-                uint64_t w;
-                std::memcpy(&w, d.bytes.data() + off, 8);
-                if (pointer_like(w) && near(fault, w))
-                    return out(kUnreplayable, "ptr read from dumped arg" + std::to_string(k) + " memory faulted");
-            }
+                return out(kUnreplayable, "ptr arg" + std::to_string(k) + " faulted (documented as a pointer; the capture typed it as an integer)");
         return out(kCrash, std::string(strsignal(sig)) + " at " + hex(fault));
     }
     return out(kCrash, strsignal(sig));

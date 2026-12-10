@@ -39,6 +39,9 @@ struct OrdinalRule {
     const char *unreplayable;
     // The known argument classes (ret is the known return class); a prototype that disagrees makes the call unreplayable.
     const char *args = nullptr;
+    // Bit k: arg k is documented as a pointer although the capture types it as an integer (or the call has no prototype). A fault
+    // near such an argument is game memory the trace did not dump. A fault near any other value is a crash.
+    uint32_t ptr_args = 0;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);
@@ -77,7 +80,7 @@ struct Outcome {
     std::string registration_miss;
 };
 
-// Raw pointer-like args passed through untranslated (no prototype), for blaming a later fault.
+// Documented pointer args the capture typed as integers, passed through untranslated, for blaming a later fault.
 struct RawPointers {
     uint32_t mask = 0;
     std::array<uint64_t, kArgSlots> value{};

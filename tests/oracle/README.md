@@ -122,8 +122,8 @@ header marks `exec:false` are never listed as never called.
   translated; an arg with only an `out` dump gets a zeroed buffer. Memory dumped for another call is never
   used: the shadow is cleared before each call, so a pointer into an earlier call's dump is
   `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
-  the call `unreplayable` without running it. Without a prototype the raw value is passed; a fault near it
-  (or near a pointer inside this call's dumps) is reported as `unreplayable`, not `crash`.
+  the call `unreplayable` without running it. Without a prototype the raw value is passed, and a fault near it is a `crash`
+  unless the argument is a documented pointer (below).
 - **Comparison**: return by class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle map,
   `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
   `out` bytes replace the local copy, so each call starts from the game's memory, not from an earlier miss.
@@ -150,8 +150,11 @@ header marks `exec:false` are never listed as never called.
   `MonsterSpawnMinLength` and `MonsterSpawnMaxLength`) in the bindings table; without them it cannot be judged and is
   `unreplayable` naming the constants. Any other such argument has no layout the harness knows, and a call whose dump ends in
   NUL is `unreplayable` (`stops at the first NUL`): the core may read the bytes after it, which were never recorded.
-- **Integer args that look like pointers**: a 64-bit integer argument that is a plausible pointer is passed as it is. A fault
-  near it is `unreplayable` (game memory the trace did not dump), not a `crash`.
+- **Documented pointers typed as integers**: an argument the released spec documents as a pointer, though the capture types
+  it as a 64-bit integer, is passed as it is, and a fault near it is `unreplayable` (game memory the trace did not dump).
+  The table is `ptr_args` in `replay.cpp` (today the archive manager's request struct, ordinal 168 arg 0). Every other
+  fault is a `crash`, whatever the value looked like: an integer that resembles a pointer, or a pointer-shaped word inside a dump,
+  that the core dereferences is a bug in the core, not missing game memory.
 - **Known signatures**: the same table fixes the signature of 118, `(void*, float, int32_t)` returning nothing, because
   its passthrough slot takes a float. The call is packed with that signature whatever the trace's table says, and
   a table that disagrees makes the call `unreplayable` with a `prototype mismatch` detail.
