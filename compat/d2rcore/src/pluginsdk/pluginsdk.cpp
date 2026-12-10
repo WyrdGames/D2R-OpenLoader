@@ -352,7 +352,7 @@ bool __cdecl sdk_IsDebugModeEnabled() noexcept {
     try {
         auto* b = g_state.bindings;
         if (!has_binding(b, "game.var.debug_disabled")) return false;
-        auto* ptr = reinterpret_cast<int32_t*>(
+        auto* ptr = reinterpret_cast<uint8_t*>(
             ol_cr_bindings_get_var(b, "game.var.debug_disabled"));
         if (!ptr) return false;
         if (*ptr == 1) return false;

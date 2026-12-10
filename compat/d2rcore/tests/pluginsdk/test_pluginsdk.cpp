@@ -423,6 +423,12 @@ static void test_is_debug(ol::cr::ExportTable& t, ol::cr::Bindings& b) {
     debug_flag = 1;
     CR_CHECK(fn() == false);
 
+    debug_flag = 0x100;
+    CR_CHECK(fn() == true);
+
+    debug_flag = 0x101;
+    CR_CHECK(fn() == false);
+
     st.config.debug_marker_present = true;
     debug_flag = 0;
     CR_CHECK(fn() == false);

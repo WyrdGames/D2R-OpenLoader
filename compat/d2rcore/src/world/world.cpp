@@ -794,7 +794,7 @@ void* WORLD_FindGroundDropPosition(void* ctx, void* out, const void* hint,
 bool WORLD_ToggleTranslatedUnitPaths() {
     if (g_wb.core_debug_mod_disabled_debug()) return false;
     if (!g_wb.v_translated_unit_paths_present) return false;
-    int32_t* dd = static_cast<int32_t*>(g_wb.v_debug_disabled);
+    uint8_t* dd = static_cast<uint8_t*>(g_wb.v_debug_disabled);
     if (*dd != 0) return false;
 
     int32_t* toggle = static_cast<int32_t*>(g_wb.v_translated_unit_paths);
