@@ -47,6 +47,9 @@ struct PluginRuntime {
 	// Open API plugins only: another plugin still leased from this one at its teardown, so the record
 	// and what it registered stay until the session ends.
 	std::atomic<bool> leaseRetained {false};
+	// Set at the start of fault teardown, so a load that was running meanwhile cannot complete.
+	mutable std::atomic<bool>          faulted {false};
+	mutable std::atomic<unsigned long> faultCode {0};
 
 	// Console commands: queued while loading, published once the loaded
 	// record commits.

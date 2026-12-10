@@ -1,6 +1,7 @@
 #include <openloader/gamedata/inventory.h>
 
 #include <openloader/core/core.h>
+#include <openloader/core/fault.h>
 #include <openloader/gamedata/gamedata.h>
 
 #include <excpt.h>
@@ -61,11 +62,11 @@ bool GuardedPolicy(ItemPolicyCallback callback, const D2RL::PluginContext* conte
 }
 
 bool GuardedItemCallback(ItemCallback callback, const D2RL::PluginContext* context, const ItemInfo* info, void* userData,
-                         uint32_t& action) noexcept {
+                         uint32_t& action, api::FaultCapture* fault) noexcept {
 	__try {
 		action = static_cast<uint32_t>(callback(context, info, userData));
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
@@ -1003,9 +1004,10 @@ InventoryProvider::Result InventoryProvider::VisitItem(EnumState& state, void* i
 		return Result::Unavailable;
 	}
 
-	uint32_t    action = 0;
-	const char* detail = nullptr;
-	if (!GuardedItemCallback(state.callback, state.context, &info, state.userData, action)) {
+	uint32_t          action = 0;
+	const char*       detail = nullptr;
+	api::FaultCapture fault;
+	if (!GuardedItemCallback(state.callback, state.context, &info, state.userData, action, &fault)) {
 		detail = "An inventory item callback raised a structured exception.";
 	} else if (action == static_cast<uint32_t>(IterationAction::Continue)) {
 		return Result::Success;
@@ -1017,7 +1019,7 @@ InventoryProvider::Result InventoryProvider::VisitItem(EnumState& state, void* i
 	}
 	// ReportPluginRuntimeFault(context, "Plugin callback failed", detail)
 	services_.Core().Log().Write(core::LogLevel::Error, std::string("Plugin callback failed: ") + detail);
-	services_.Core().HandleRuntimeFault(state.context, detail);
+	services_.Core().HandleRuntimeFault(state.context, detail, &fault);
 	return Result::CallbackFault;
 }
 

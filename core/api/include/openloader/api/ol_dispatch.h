@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -61,8 +62,10 @@ public:
 	void SetImageIdentity(const ol_image_identity& id) noexcept { image_ = id; }
 	[[nodiscard]] const ol_image_identity& ImageIdentity() const noexcept { return image_; }
 
+	// A handle already set to FAULTED (see SetPluginState) is added as FAULTED, whatever state the record carries.
 	void AddPlugin(const OlPluginRecord& record);
-	// Sets the state of the record with this handle; no-op when there is none.
+	// Sets the state of the record with this handle. Setting FAULTED is remembered even when there is no record yet:
+	// the record that is added later takes it. Other states are a no-op without a record.
 	void SetPluginState(ol_plugin handle, uint32_t state);
 	[[nodiscard]] std::vector<OlPluginRecord> Plugins() const;
 	// Returns a copy: the registry may change as soon as the lock is dropped.
@@ -75,8 +78,47 @@ public:
 
 	// Call before the unload export; false (for good) means a service is still leased, so do not run or unmap it.
 	[[nodiscard]] bool QuiescePlugin(ol_plugin self, uint32_t leaseTimeoutMs = ServiceLeaseRegistry::kDefaultDrainTimeoutMs);
-	// Quiesces and removes what the plugin registered. A plugin still leased from keeps its services and leases.
+	// Closes, quiesces and removes what the plugin registered. A plugin still leased from keeps its services and
+	// leases. Waits for the plugin's callbacks still running on other threads and for service leases to drain, so
+	// never call it from inside a plugin callback (see DetachPlugin).
 	void RemovePlugin(ol_plugin self, uint32_t leaseTimeoutMs = ServiceLeaseRegistry::kDefaultDrainTimeoutMs);
+
+	// What a fault handler does instead of RemovePlugin: closes the plugin and drops its subscriptions and commands
+	// without waiting for anything, then leaves the rest (waiting out callbacks, withdrawing services, draining
+	// leases) to SweepDetached. Safe on a thread that is inside event callbacks: two plugins faulting on two threads,
+	// each waiting for the other's callback, would otherwise never return.
+	void DetachPlugin(ol_plugin self);
+	// Finishes the DetachPlugin calls that can be finished right now, and never waits: a detached plugin with a
+	// callback still running on any thread, or a lease still held on one of its services, is skipped and stays
+	// pending for a later sweep. Runs by itself when a thread's outermost event firing returns (the dispatcher's idle
+	// hook) - which is often inside another plugin's API call, holding that plugin's locks, so it must not block -
+	// and the host runs it at plugin unload. A sweep that starts while another is running returns at once.
+	void SweepDetached();
+	// Sweeps until every detached plugin is finished, for at most timeoutMs (session teardown; also runs from the
+	// destructor). Returns true when none is left. What remains at the limit has its leases revoked and its commands
+	// and details removed; callbacks that are still running cannot be waited for any longer.
+	bool DrainDetached(uint32_t timeoutMs);
+	// How many detached plugins a sweep has not finished yet.
+	[[nodiscard]] size_t DetachedCount() const;
+
+	// A closed handle belongs to a plugin that was stopped after a fault, or that is being torn down: the calls
+	// that register something, emit or start work refuse it with OL_ERR_STALE_HANDLE. Handles are never reused, so
+	// a close is permanent.
+	//
+	// Every registry refuses a closed handle at the moment it inserts, under the lock the insert takes, so the
+	// check and the insert cannot be separated by a close. When this returns, no registration of the plugin is in
+	// flight (the ones that run through a host hook have finished) and none can start: a RemovePlugin that follows
+	// sweeps everything the plugin ever registered. Host hooks (onPostTask, onStartWorker) must not call this or run
+	// plugin code.
+	void ClosePlugin(ol_plugin self);
+	[[nodiscard]] bool IsClosed(ol_plugin self) const;
+
+	// Test seam: called, with the handle, after a registering API call passed its first closed check and before the
+	// call inserts anything. Lets a test run a teardown inside that window.
+	std::function<void(ol_plugin)> afterRegistrationCheck;
+	// Held shared around a host hook that registers work (postTask, startWorker); ClosePlugin takes it exclusively
+	// once, so it returns only after those calls are done.
+	[[nodiscard]] std::shared_mutex& WorkGate() noexcept { return workGate_; }
 
 	using LogFn = std::function<void(ol_plugin, int32_t, const char*)>;
 	using PathFn = std::function<ol_result(ol_plugin, uint32_t, char*, size_t, size_t*)>;
@@ -119,6 +161,9 @@ public:
 	static OlSession* Active() noexcept;
 
 private:
+	// One non-waiting attempt to finish a detached plugin; false while it still has a callback running or a lease out.
+	bool TryFinishPlugin(ol_plugin self);
+	void DropPluginRemnants(ol_plugin self);
 	void BuildTable();
 
 	ol_core_api table_ {};
@@ -135,6 +180,12 @@ private:
 	PluginCallGate commandCalls_;
 	// Plugins found still leased from: their unload never ran, so what they hold stays held.
 	std::unordered_set<uint64_t> retained_;
+	std::unordered_set<uint64_t> faultedPlugins_;
+	std::vector<uint64_t> detachedPlugins_;
+	std::atomic<bool> hasDetached_ {false};
+	std::atomic<bool> sweeping_ {false};
+	std::unordered_set<uint64_t> closed_;
+	std::shared_mutex workGate_;
 	uint64_t nextCommandHandle_ = 1;
 };
 

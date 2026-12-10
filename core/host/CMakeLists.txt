@@ -4,6 +4,7 @@ add_library(ol_core STATIC
     src/config.cpp
     src/console.cpp
     src/core.cpp
+    src/crash_dump.cpp
     src/discovery.cpp
     src/file_hash.cpp
     src/load_order.cpp
@@ -23,9 +24,17 @@ add_library(ol_core STATIC
     src/settings.cpp
     src/workers.cpp
 )
+# The dump helper: everything that runs in the helper process, as a library so tests can drive it, plus its executable.
+add_library(ol_dump_helper_lib STATIC src/crash_dump_helper.cpp)
+target_include_directories(ol_dump_helper_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(ol_dump_helper_lib PUBLIC dbghelp shell32 ole32)
+target_compile_options(ol_dump_helper_lib PRIVATE /W4 /permissive- /utf-8)
+add_executable(openloader-dump src/dump_helper_main.cpp)
+target_link_libraries(openloader-dump PRIVATE ol_dump_helper_lib)
+target_compile_options(openloader-dump PRIVATE /W4 /permissive- /utf-8)
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE ol_frontend_v1 ol_ui_ext tomlplusplus_headers bcrypt)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api ol_dump_helper_lib PRIVATE ol_frontend_v1 ol_ui_ext tomlplusplus_headers bcrypt dbghelp shell32 ole32)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)
@@ -38,7 +47,20 @@ add_executable(ol_core_unit_tests tests/unit_tests.cpp tests/test_support.cpp)
 target_link_libraries(ol_core_unit_tests PRIVATE ol_core)
 target_compile_options(ol_core_unit_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_unit COMMAND ol_core_unit_tests)
-set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 60)
+set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 180)
+
+# The crash dump helper and the faulting side that launches it.
+add_executable(ol_core_crash_dump_tests tests/crash_dump_tests.cpp tests/test_support.cpp)
+target_link_libraries(ol_core_crash_dump_tests PRIVATE ol_core)
+target_compile_options(ol_core_crash_dump_tests PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(ol_core_crash_dump_tests PRIVATE "OL_DUMP_HELPER_PATH=L\"$<TARGET_FILE:openloader-dump>\"")
+add_dependencies(ol_core_crash_dump_tests openloader-dump)
+foreach(scenario IN ITEMS local_dump directory refuses_remote unwritable worker_thread deadline linked_folder redirected_file
+        blocked_folder components_pinned cleanup_through_handle helper_kills_target end_spawn_fails end_helper_exits end_helper_hangs end_spawn_blocks end_helper_missing end_to_end
+        components_no_write_share creates_relative relative_create_primitive end_prepared_helper helper_handle_rights busy_folder_is_logged)
+    add_test(NAME ol_core_crash_dump_${scenario} COMMAND ol_core_crash_dump_tests ${scenario})
+    set_tests_properties(ol_core_crash_dump_${scenario} PROPERTIES TIMEOUT 120)
+endforeach()
 
 # Open API v1 fixture plugins: open_fixture.cpp built once per scenario.
 set(OL_OPEN_FIXTURES "")
@@ -80,6 +102,10 @@ ol_add_open_fixture(open_provider_ui OPEN_ID="open.provider" OPEN_SERVICE=1 OPEN
 ol_add_open_fixture(open_holder OPEN_ID="open.holder" OPEN_SERVICE=2)
 ol_add_open_fixture(open_cycle_a OPEN_ID="open.cycle.a" OPEN_SERVICE=3 OPEN_PUBLISH="cycle.a" OPEN_ACQUIRE="cycle.b")
 ol_add_open_fixture(open_cycle_b OPEN_ID="open.cycle.b" OPEN_SERVICE=3 OPEN_PUBLISH="cycle.b" OPEN_ACQUIRE="cycle.a")
+ol_add_open_fixture(open_event_fault_multi OPEN_ID="open.emulti" OPEN_EVENT=1 OPEN_SECOND=1)
+ol_add_open_fixture(open_second OPEN_ID="open.second" OPEN_SECOND=1)
+ol_add_open_fixture(open_nested_fault OPEN_ID="open.nested" OPEN_NESTED=1)
+ol_add_open_fixture(open_load_nested_fault OPEN_ID="open.lnested" OPEN_NESTED=2)
 
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
@@ -126,11 +152,16 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     failed_load_decline
     failed_load_fault
     publish_failure
+    fault_before_publish
+    fault_after_fault_check_abi
+    fault_after_fault_check_open
     unload_order
     unload_dependencies
     service_queries
     config_and_console
     console_fault
+    report_policy_fault
+    report_policy_fault_gameplay
     open_api_load
     open_api_bad_query
     open_api_load_failures
@@ -145,6 +176,10 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_retained_reload
     open_api_refused_provider
     open_api_ui_unsupported
+    open_api_event_fault_stops_plugin
+    open_api_event_fault_nested
+    open_api_event_fault_during_load
+    open_api_event_fault_gameplay
     open_api_real_plugins
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)

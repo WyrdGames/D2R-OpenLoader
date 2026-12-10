@@ -47,7 +47,7 @@ ol_result ServiceLeaseRegistry::Publish(ol_plugin self, const char* name, uint32
 		ol_service handle {};
 		{
 			std::lock_guard lock(mutex_);
-			if (closed_.count(self.value) != 0) {
+			if (closed_.count(self.value) != 0 || withdrawn_.count(self.value) != 0) {
 				return OL_ERR_STALE_HANDLE;
 			}
 			for (const auto& svc : services_) {
@@ -132,6 +132,9 @@ ol_result ServiceLeaseRegistry::Acquire(ol_plugin self, const char* name, uint32
 	*outTable = nullptr;
 	try {
 		std::lock_guard lock(mutex_);
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		const auto it = std::find_if(services_.begin(), services_.end(), [&](const PublishedService& s) {
 			return !s.withdrawn && s.name == name;
 		});
@@ -173,6 +176,49 @@ ol_result ServiceLeaseRegistry::Release(ol_plugin self, ol_lease lease) {
 	}
 }
 
+void ServiceLeaseRegistry::Close(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		closed_.insert(self.value);
+	} catch (...) {}
+}
+
+bool ServiceLeaseRegistry::TryRemovePlugin(ol_plugin self) {
+	struct Withdrawal {
+		ol_service handle;
+		uint32_t version;
+		std::string name;
+	};
+	try {
+		std::vector<Withdrawal> withdrawn;
+		{
+			std::lock_guard lock(mutex_);
+			std::erase_if(leases_, [&](const Lease& l) { return l.holder.value == self.value; });
+			leasesDrained_.notify_all();
+			for (auto& svc : services_) {
+				if (svc.owner.value != self.value || svc.withdrawn) continue;
+				svc.withdrawn = true;
+				withdrawn.push_back(Withdrawal {svc.handle, svc.version, svc.name});
+			}
+		}
+		for (const auto& w : withdrawn) {
+			events_.FireServiceWithdrawn(w.handle, w.version, w.name.c_str());
+		}
+		std::lock_guard lock(mutex_);
+		const bool leased = std::any_of(leases_.begin(), leases_.end(), [&](const Lease& l) {
+			return std::any_of(services_.begin(), services_.end(), [&](const PublishedService& s) {
+				return s.handle.value == l.service.value && s.owner.value == self.value;
+			});
+		});
+		if (leased) return false;
+		std::erase_if(services_, [&](const PublishedService& s) { return s.owner.value == self.value; });
+		leasesDrained_.notify_all();
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
 std::vector<std::pair<ol_plugin, ol_plugin>> ServiceLeaseRegistry::Held() const {
 	std::lock_guard lock(mutex_);
 	std::vector<std::pair<ol_plugin, ol_plugin>> held;
@@ -196,7 +242,7 @@ ol_result ServiceLeaseRegistry::Withdraw(ol_plugin self, uint32_t drainTimeoutMs
 	try {
 		{
 			std::lock_guard lock(mutex_);
-			closed_.insert(self.value);
+			withdrawn_.insert(self.value);
 			for (auto& svc : services_) {
 				if (svc.owner.value != self.value || svc.withdrawn) continue;
 				svc.withdrawn = true;

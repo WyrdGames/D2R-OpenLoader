@@ -5,6 +5,12 @@
 
 namespace openloader::api {
 
+namespace {
+// How many Fire calls this thread is inside, across all dispatchers. Callbacks only ever run inside Fire, so a thread
+// at depth 0 is inside none of them.
+thread_local int t_fireDepth = 0;
+}
+
 EventDispatch::EventDispatch() = default;
 EventDispatch::~EventDispatch() = default;
 
@@ -44,7 +50,9 @@ ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t de
 		sub->callback = callback;
 		sub->userData = userData;
 		std::lock_guard lock(mutex_);
-		if (calls_.Closed(self.value)) {
+		// Checked under the lock the insert happens under: a plugin that was closed or removed cannot gain a
+		// subscription.
+		if (closed_.count(self.value) != 0 || calls_.Closed(self.value)) {
 			return OL_ERR_STALE_HANDLE;
 		}
 		sub->handle.value = nextHandle_++;
@@ -85,6 +93,9 @@ ol_result EventDispatch::RegisterEvent(ol_plugin self, const char* name, uint32_
 	try {
 		const std::string key(name);
 		std::lock_guard lock(mutex_);
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		const auto it = namedEvents_.find(key);
 		if (it != namedEvents_.end()) {
 			*outEventId = it->second;
@@ -110,6 +121,13 @@ ol_result EventDispatch::EmitEvent(ol_plugin self, uint32_t eventId, const void*
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
+		{
+			// A closed plugin emits nothing, whatever its caller's earlier check saw.
+			std::lock_guard lock(mutex_);
+			if (closed_.count(self.value) != 0) {
+				return OL_ERR_STALE_HANDLE;
+			}
+		}
 		ol_event_custom event {};
 		event.header.structSize = static_cast<uint32_t>(sizeof(ol_event_custom));
 		event.header.eventId = eventId;
@@ -130,38 +148,63 @@ void EventDispatch::SetCallbackGuard(CallbackGuard guard, FaultFn onFault) {
 	onFault_ = std::move(onFault);
 }
 
+void EventDispatch::SetIdleHook(std::function<void()> hook) {
+	idleHook_ = std::move(hook);
+}
+
 void EventDispatch::Fire(const ol_event* event) {
-	const auto subs = GetSubscribers(event->eventId);
-	const auto self = std::this_thread::get_id();
-	for (const auto& sub : subs) {
-		const PluginCallGate::Call call(calls_, sub->owner.value);
-		if (!call) continue;
-		{
-			std::lock_guard lock(mutex_);
-			// Unsubscribed after the snapshot: the unsubscriber may already have returned.
-			if (sub->removed) continue;
-			sub->invokers.push_back(self);
-		}
-		bool ok = true;
-		if (guard_ != nullptr) {
-			ok = guard_(sub->callback, event, sub->userData);
-		} else {
-			sub->callback(event, sub->userData);
-		}
-		{
-			std::lock_guard lock(mutex_);
-			const auto mine = std::find(sub->invokers.begin(), sub->invokers.end(), self);
-			if (mine != sub->invokers.end()) sub->invokers.erase(mine);
-			if (!ok && !sub->removed) {
-				// A faulted callback is not called again.
-				sub->removed = true;
-				std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s == sub; });
+	struct DepthGuard {
+		explicit DepthGuard(const EventDispatch& owner) : owner_(owner) { ++t_fireDepth; }
+		~DepthGuard() {
+			if (--t_fireDepth == 0 && owner_.idleHook_) {
+				try {
+					owner_.idleHook_();
+				} catch (...) {}
 			}
 		}
-		callbacksDone_.notify_all();
+		const EventDispatch& owner_;
+	} depth(*this);
+	const auto subs = GetSubscribers(event->eventId);
+	const auto self = std::this_thread::get_id();
+	// One capture for the whole firing: a guard fills it only when its callback faults, and the fault handler below
+	// reads it before the next callback runs.
+	FaultCapture fault;
+	for (const auto& sub : subs) {
+		bool ok = true;
+		{
+			// Counts the callback for RemovePlugin and TryRemovePlugin; the fault handler below is not part of it.
+			const PluginCallGate::Call call(calls_, sub->owner.value);
+			if (!call) continue;
+			{
+				std::lock_guard lock(mutex_);
+				// Unsubscribed after the snapshot: the unsubscriber may already have returned.
+				if (sub->removed) continue;
+				// The source was closed after it started emitting (a fault or an unload on another thread, or in an
+				// earlier callback of this very firing): nothing more is delivered for it. Not WorkGate: a callback that
+				// faults closes a plugin on this same thread.
+				if (!OL_HANDLE_IS_NULL(event->source) && closed_.count(event->source.value) != 0) return;
+				sub->invokers.push_back(self);
+			}
+			if (guard_ != nullptr) {
+				ok = guard_(sub->callback, event, sub->userData, &fault);
+			} else {
+				sub->callback(event, sub->userData);
+			}
+			{
+				std::lock_guard lock(mutex_);
+				const auto mine = std::find(sub->invokers.begin(), sub->invokers.end(), self);
+				if (mine != sub->invokers.end()) sub->invokers.erase(mine);
+				if (!ok && !sub->removed) {
+					// A faulted callback is not called again.
+					sub->removed = true;
+					std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s == sub; });
+				}
+			}
+			callbacksDone_.notify_all();
+		}
 		if (!ok && onFault_) {
 			try {
-				onFault_(sub->owner, event->eventId);
+				onFault_(sub->owner, event->eventId, fault);
 			} catch (...) {}
 		}
 	}
@@ -274,16 +317,39 @@ void EventDispatch::FireSessionDestroy(uint32_t sessionId) {
 	Fire(reinterpret_cast<const ol_event*>(&event));
 }
 
-void EventDispatch::RemovePlugin(ol_plugin self) {
-	{
+void EventDispatch::Close(ol_plugin self) {
+	try {
 		std::lock_guard lock(mutex_);
+		closed_.insert(self.value);
+	} catch (...) {}
+}
+
+void EventDispatch::DetachPlugin(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		// No new callback starts; the running ones stay counted in calls_.
 		calls_.Close(self.value);
 		for (const auto& sub : subscribers_) {
 			if (sub->owner.value == self.value) sub->removed = true;
 		}
 		std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
+	} catch (...) {}
+}
+
+bool EventDispatch::TryRemovePlugin(ol_plugin self) {
+	DetachPlugin(self);
+	try {
+		return calls_.Idle(self.value);
+	} catch (...) {
+		return false;
 	}
-	calls_.Drain(self.value);
+}
+
+void EventDispatch::RemovePlugin(ol_plugin self) {
+	DetachPlugin(self);
+	try {
+		calls_.Drain(self.value);
+	} catch (...) {}
 }
 
 } // namespace openloader::api

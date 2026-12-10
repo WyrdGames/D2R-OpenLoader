@@ -1,6 +1,9 @@
 // OverlayService (id 20). Entry points forward to the implementations;
 // the frame runs the registered callbacks in priority order.
+#include <openloader/core/fault.h>
 #include <openloader/frontend/overlay.h>
+
+#include <excpt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -76,11 +79,11 @@ OverlayVec2 Vec(float x, float y) noexcept {
 // The reference dispatcher calls the callback inside an SEH frame.
 // No C++ objects live in this frame.
 bool InvokeFrameCallback(D2RL::Overlay::FrameCallback callback, const D2RL::PluginContext* context,
-                         const D2RL::Overlay::Frame* frame, void* userData) noexcept {
+                         const D2RL::Overlay::Frame* frame, void* userData, api::FaultCapture* fault) noexcept {
 	__try {
 		callback(context, frame, userData);
 		return true;
-	} __except (1 /* EXCEPTION_EXECUTE_HANDLER */) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
@@ -719,7 +722,8 @@ void OverlayProvider::Dispatch(void* drawList, const D2RL::Overlay::Metrics& met
 		}
 		const void* previous  = t_runningRegistration;
 		t_runningRegistration = registration.get();
-		const bool completed  = InvokeFrameCallback(registration->callback, context, &frame, registration->userData);
+		api::FaultCapture fault;
+		const bool completed  = InvokeFrameCallback(registration->callback, context, &frame, registration->userData, &fault);
 		t_runningRegistration = previous;
 		{
 			// Restore the clips the callback left pushed.
@@ -736,7 +740,7 @@ void OverlayProvider::Dispatch(void* drawList, const D2RL::Overlay::Metrics& met
 			std::snprintf(line, sizeof(line), "Plugin '%s' overlay callback raised a structured exception.", id);
 			Log(core::LogLevel::Error, line);
 			// ReportPluginRuntimeFault(context, "Plugin callback failed", ...)
-			core->HandleRuntimeFault(context, "An overlay callback raised a structured exception.");
+			core->HandleRuntimeFault(context, "An overlay callback raised a structured exception.", &fault);
 		}
 		{
 			std::lock_guard lock(registryMutex_);

@@ -26,6 +26,11 @@ public:
 	                  ol_lease* outLease, const void** outTable);
 	ol_result Release(ol_plugin self, ol_lease lease);
 
+	// After this returns the plugin can publish and acquire nothing: both refuse it with OL_ERR_STALE_HANDLE. The
+	// check and the insert share one lock, so a call already past an earlier check cannot land after a RemovePlugin
+	// that follows this call.
+	void Close(ol_plugin self);
+
 	// (holder, publisher) for every lease one plugin holds on another's service.
 	[[nodiscard]] std::vector<std::pair<ol_plugin, ol_plugin>> Held() const;
 
@@ -34,6 +39,12 @@ public:
 	ol_result Withdraw(ol_plugin self, uint32_t drainTimeoutMs = kDefaultDrainTimeoutMs);
 	// Drops the plugin's services and the leases it holds. Only for a plugin Withdraw answered OL_OK for.
 	void Forget(ol_plugin self);
+
+	// Withdraw and Forget that never wait: withdraws the plugin's services (firing OL_EVENT_SERVICE_WITHDRAWN once), drops
+	// the leases it holds, and finishes only when no other plugin still holds a lease on its services. Returns false,
+	// leaving the withdrawn services in place, while one does; the caller tries again later. It runs the
+	// withdrawal callbacks like any event emit does, but waits for nothing.
+	bool TryRemovePlugin(ol_plugin self);
 
 private:
 	struct PublishedService {
@@ -59,7 +70,8 @@ private:
 	std::condition_variable leasesDrained_;
 	std::vector<PublishedService> services_;
 	std::vector<Lease> leases_;
-	std::unordered_set<uint64_t> closed_;
+	std::unordered_set<uint64_t> closed_;    // Close: no publish, no acquire
+	std::unordered_set<uint64_t> withdrawn_; // Withdraw: no publish
 	uint64_t nextServiceHandle_ = 1;
 	uint64_t nextLeaseHandle_ = 1;
 };

@@ -49,6 +49,12 @@ public:
 		       && std::find(it->second.begin(), it->second.end(), std::this_thread::get_id()) != it->second.end();
 	}
 
+	// Whether no thread, the caller's included, is inside a call of the plugin.
+	[[nodiscard]] bool Idle(uint64_t plugin) const {
+		std::lock_guard lock(mutex_);
+		return inside_.count(plugin) == 0;
+	}
+
 	// Returns once no other thread is inside a call of the plugin; the caller's own calls are not waited for.
 	void Drain(uint64_t plugin) {
 		const auto self = std::this_thread::get_id();

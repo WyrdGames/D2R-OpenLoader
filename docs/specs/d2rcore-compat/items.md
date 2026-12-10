@@ -388,6 +388,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 | `display_item_levels` | `false` | not used by this group |
 | `item_stat_ranges` | `true` | `ItemStatRanges` |
 | `maximum_sockets` | `true` | `MaximumSockets` |
+| `floor_item_display_limit` | `32` | not used by this group; noname §12.2 (ordinal 217). An integer from 32 to 128, applied on config reload; anything else is rejected with "… an integer from 32 to 128" and the previous value stays |
 
 ### 9.2 String resources (namespace `d2r`)
 

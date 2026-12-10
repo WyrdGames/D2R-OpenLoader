@@ -1,6 +1,8 @@
 #pragma once
 
+#include <openloader/api/fault_capture.h>
 #include <openloader/core/console.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/core/discovery.h>
 #include <openloader/core/log.h>
 #include <openloader/core/manifest.h>
@@ -121,8 +123,19 @@ struct CoreOptions {
 	uintptr_t              gameImageBase = 0;
 	// True during active gameplay; runtime faults then take the fatal path.
 	std::function<bool()> isInGameplay;
-	// Fatal path for a gameplay fault. Defaults to a fail-fast.
+	// Gameplay-fault fatal path; the default writes a local dump to the per-user crash folder, then ends the process.
+	// It is handed the fault the guard caught, when there was one.
 	std::function<void()> fatalFault;
+	// How the default fatal path launches the dump helper and ends the process (the faulting thread and exception are
+	// filled in per fault). Tests substitute the spawn and end steps.
+	CrashDumpOptions      crashDump;
+	// Test seam: called once a plugin's load export has returned and passed its fault check, just before the plugin is
+	// published. A fault raised from here must still stop the load.
+	std::function<void(const PluginRuntime&)> beforePublish;
+	// Test seam: called once the plugin has been published and passed its post-publish fault check, before its Open API
+	// record is added and its console commands are published. A fault raised from here must not leave the plugin
+	// listed as loaded, nor leave its commands published.
+	std::function<void(const PluginRuntime&)> afterFaultCheck;
 };
 
 // Where a plugin directory is read and what its plugins see. [LH-07]
@@ -206,9 +219,14 @@ public:
 	// record and registrations until the Core is destroyed.
 	void UnloadLoadedPlugins(bool freeLibrary = false);
 
-	// Runtime fault handler. Outside gameplay a published owner is
-	// quiesced; during gameplay the fatal path runs.
-	void HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept;
+	// Runtime fault handler. Outside gameplay a published owner is quiesced and the plugin is marked failed,
+	// whatever its fault policy; during gameplay the fatal path runs (CoreOptions::fatalFault).
+	//
+	// `fault` is the capture the guard that caught this fault filled (CaptureFault); it must stay alive until this
+	// returns. The crash dump describes exactly that exception. With none, the dump carries no exception record: a
+	// fault is never described by data from an earlier one.
+	void HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what,
+	                        const api::FaultCapture* fault = nullptr) noexcept;
 
 	// DispatchPluginConsoleCommand. Requires a published owner.
 	D2RL::ConsoleCommandResult DispatchConsoleCommand(uint64_t token, D2R::Game::Client* client, std::string_view input);
@@ -265,6 +283,8 @@ private:
 	[[nodiscard]] bool QuiesceOpenPlugin(PluginRuntime& runtime);
 	// Removes what an Open API plugin left registered in the session and in the served services.
 	void RemoveOpenPlugin(ol_plugin self);
+	// True, with the failure text set, when the plugin faulted while its load export ran.
+	static bool FaultedDuringLoad(const PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
 	// candidates OrderPlugins left out, which carry no per-plugin event.
 	void FinishLoadRound(const LoadReport& report, size_t excluded = 0);
@@ -274,6 +294,12 @@ private:
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
+	// During gameplay: logs the fault and takes the fatal path, returning true. Otherwise false and nothing is done.
+	bool RunFatalPathInGameplay(const char* id, std::string_view what, const api::FaultCapture* fault) noexcept;
+	// Outside gameplay: logs the fault, quiesces the owner and tells the observer.
+	void DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
+	                          std::string_view what) noexcept;
+	void HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) noexcept;
 	// A lease-retained plugin keeps its id and module path until the session ends.
 	[[nodiscard]] bool HeldFromEarlierLoad(const PluginCandidate& candidate) const;
 	// Keeps the record of a lease-retained plugin; SweepRetainedPlugins drops it.
