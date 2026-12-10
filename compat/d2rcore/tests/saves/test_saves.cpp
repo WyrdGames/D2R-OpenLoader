@@ -3534,6 +3534,69 @@ void test_V268_upload_bindings_required() {
     reset_file_fakes();
 }
 
+/* V278: 1104 refuses and cancels the batch when it cannot read or validate every discovery. */
+void test_V278_chronicle_bindings_required() {
+    const char* const names[] = {
+        "game.fn.get_data_tables",
+        "game.fn.runeword_id_valid",
+        "game.const.chronicle_data_edition",
+        "game.field.data_tables.setitems_count",
+        "game.field.data_tables.uniqueitems_count",
+        "game.field.chronicle_sets.sets",
+        "game.field.chronicle_sets.uniques",
+        "game.field.chronicle_sets.runewords",
+        "game.field.chronicle_table.buckets",
+        "game.field.chronicle_table.bucket_count",
+        "game.field.chronicle_node.next",
+        "game.field.chronicle_node.category",
+        "game.field.chronicle_node.id",
+        "game.field.chronicle_node.tag",
+        "game.field.chronicle_node.value",
+    };
+    FakeChronicleNode set4;
+    set4.category = kChronicleSets;
+    set4.id = 4;
+    FakeChronicleNode* bucket[1] = {&set4};
+    FakeChronicleSets sets;
+    sets.sets.buckets = bucket;
+    sets.sets.bucketCount = 1;
+    int client = 0;
+
+    auto run = [&](const char* omit, bool tables) {
+        g_ext = false;
+        ol::cr::Bindings nb;
+        setup_bindings(nb, omit);
+        ol::cr::ExportTable et;
+        register_fake_widestats(et);
+        ol_cr_register_saves(et.get(), nb.get());
+        auto find = [&](uint32_t ordinal) { return ol_cr_export_table_find_by_ordinal(et.get(), ordinal); };
+        auto* write = reinterpret_cast<WriteBlockFn*>(find(1104));
+        auto* finish = reinterpret_cast<FinishFn*>(find(1221));
+        reset_file_fakes();
+        g_tables_bound = tables;
+        uint8_t out[64];
+        std::memset(out, 0xEE, sizeof(out));
+        uint8_t* cur = out;
+        {
+            CtxScope wc(tls().write, false);
+            CR_CHECK_EQ(write(&sets, &cur, out + sizeof(out)), 0);
+            CR_CHECK(wc.ctx().failed);
+        }
+        CR_CHECK(cur == out);
+        CR_CHECK_EQ(out[0], 0xEE);
+        CR_CHECK(tls().batchFailed);
+        CR_CHECK(log_has('E', "Chronicle save refused"));
+        finish(&client);
+        CR_CHECK_EQ(g_abort_calls, 1);
+        CR_CHECK_EQ(g_commit_calls, 0);
+        g_tables_bound = true;
+    };
+    for (const char* name : names) run(name, true);
+    run(nullptr, false);
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3683,6 +3746,7 @@ int main() {
         test_V265_oversized_stash_section();
         test_V266_load_bindings_required();
         test_V268_upload_bindings_required();
+        test_V278_chronicle_bindings_required();
 
         test_V199_unbound_bindings();
         reset_fakes();

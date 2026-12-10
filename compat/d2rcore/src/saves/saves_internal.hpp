@@ -218,6 +218,7 @@ void mark_read_failed();
 struct Settings {
     bool extended = false;                // extended mode selected and the gate open
     const char* writeBlocker = nullptr;   // first missing write binding: every save is refused
+    const char* chronicleBlocker = nullptr;  // first missing 1104 binding: the save batch is cancelled
     uint32_t materialsLimit = 99;
 };
 

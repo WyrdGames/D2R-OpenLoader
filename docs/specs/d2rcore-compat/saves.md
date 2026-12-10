@@ -504,10 +504,11 @@ The tag 27229 stands in for a stored 0 on sets and uniques.
 Arguments: the discovery sets, in/out cursor, buffer end. The three lists (`game.field.chronicle_sets.sets`, `.uniques`, `.runewords`) are hash tables (`game.field.chronicle_table.buckets`, `.bucket_count`) of linked nodes (`game.field.chronicle_node.next`, `.category`, `.id`, `.tag`, `.value`).
 
 1. A null argument, a cursor past the end, or less than 20 bytes of room: return 0.
-2. Walk the lists in category order. Skip a node that is invalid or whose category differs from its list. Write each valid node as a record until either its category reaches `0xFFFF` records or the buffer is full; nodes beyond that are dropped.
-3. On sets and uniques, a tag of 0 is written as 27229. Runewords are written with tag 0.
-4. Write the header with the counts actually written, move the cursor past the last record, and return 1.
-5. When nodes were dropped, log WARN `"Chronicle save reached the existing-format capacity; excess discoveries were not written."` When nodes were skipped, log WARN `"Chronicle save skipped an invalid discovery entry."`
+2. Every binding named above, `game.fn.get_data_tables`, `game.const.chronicle_data_edition`, the two row counts and `game.fn.runeword_id_valid` must be bound, and there must be data tables when the set or unique list has a node. Otherwise no discovery would be saved correctly: write nothing, mark the write failed, set batch-failed, log ERROR `"Chronicle save refused: %s. The save batch was cancelled."` and return 0.
+3. Walk the lists in category order. Skip a node that is invalid or whose category differs from its list. Write each valid node as a record until either its category reaches `0xFFFF` records or the buffer is full; nodes beyond that are dropped.
+4. On sets and uniques, a tag of 0 is written as 27229. Runewords are written with tag 0.
+5. Write the header with the counts actually written, move the cursor past the last record, and return 1.
+6. When nodes were dropped, log WARN `"Chronicle save reached the existing-format capacity; excess discoveries were not written."` When nodes were skipped, log WARN `"Chronicle save skipped an invalid discovery entry."`
 
 ### 6.3 `ReadSaveBlock` (1105)
 
