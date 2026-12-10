@@ -1427,13 +1427,112 @@ void test_write_family() {
             CR_CHECK(child.unit == &pu);
             CR_CHECK_EQ(fullv(parent, 0), 5);
             g_item_body_loc = loc;
-            child.unit = nullptr;
             attach(&pu, &cu, 1);
             const bool swap_slot = loc == 11 || loc == 12;
             CR_CHECK_EQ(child.parent == nullptr, swap_slot);
             CR_CHECK_EQ(fullv(parent, 0), swap_slot ? 0 : 5);
         }
         g_item_body_loc = 99;
+    }
+    /* W5c: 1257 re-attaches a list after a 1255 detach, which clears the list's unit */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == &parent);
+        CR_CHECK(child.unit == &pu);
+        ex<void (*)(uint8_t, void*)>(1255)(0, &child);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(child.unit == nullptr);
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == &parent);
+        CR_CHECK(child.unit == &pu);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.parent == &parent);
+        CR_CHECK(child.flags & kInactive);
+        attach(&pu, &cu, 1);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        g_item_body_loc = 99;
+    }
+    /* W5d: 1257 with active=0 on a detached list attaches it inactive; damage entries stay out */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].Damagerelated = 1;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        add_base_entry(&child, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        ex<void (*)(uint8_t, void*)>(1255)(0, &child);
+        CR_CHECK_EQ(fullv(parent, 0), 0);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.parent == &parent);
+        CR_CHECK(child.unit == &pu);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        g_item_body_loc = 99;
+    }
+    /* W5e: 1257 on a list whose unit is the parent but which sits under another list toggles it in place */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].Damagerelated = 1;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList other(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        add_base_entry(&child, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        g_item_body_loc = 4;
+        ex<AttachFn>(1254)(&pu, &other, 1);
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == &parent);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        child.parent = &other;
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.parent == &other);
+        CR_CHECK(child.unit == &pu);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == &other);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5f: detaching an inactive list removes only its non-damage entries */ {
+        reset_test_state();
+        g_isc_rows[21].Damagerelated = 1;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kPlayer, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        add_base_entry(&child, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kPlayer, &child);
+        ex<AttachFn>(1254)(&pu, &child, 1);
+        CR_CHECK_EQ(ex<bool (*)(void*, void*)>(1284)(&pu, &cu), 1);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        ex<void (*)(uint8_t, void*)>(1255)(0, &child);
+        CR_CHECK_EQ(fullv(parent, 0), 0);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
     }
     /* W6 */ {
         reset_test_state();

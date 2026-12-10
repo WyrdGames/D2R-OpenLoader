@@ -123,6 +123,16 @@ using namespace ws;
     return true;
 }
 
+// §4.1: a list under the parent's list flips its inactive bit and moves only its damage-related entries.
+static void toggle_damage_stats(void* clist, void* plist, bool active, uint8_t dc) {
+    const bool inactive = (sl_flags(clist) & g_ws.c_SlInactive) != 0;
+    if (inactive != active) return;
+    uint32_t fl = sl_flags(clist);
+    fl = active ? (fl & ~g_ws.c_SlInactive) : (fl | g_ws.c_SlInactive);
+    sl_set_flags(clist, fl);
+    propagate_entries(clist, plist, active ? 1 : -1, dc, EntryScope::DamageOnly);
+}
+
 /* 1257 */ static void AttachWideUnitStats(void* parent, void* child,
                                           int32_t active) {
     if (!parent || !child) return;
@@ -144,6 +154,7 @@ using namespace ws;
     }
 
     if (sl_unit(clist) == parent) {
+        toggle_damage_stats(clist, plist, active != 0, dc);
         return;
     }
 
@@ -332,7 +343,7 @@ restart:
         uint32_t fl = sl_flags(clist);
         fl &= ~g_ws.c_SlInactive;
         sl_set_flags(clist, fl);
-        propagate_entries(clist, plist, 1, dc, true);
+        propagate_entries(clist, plist, 1, dc, EntryScope::DamageOnly);
         return true;
     }
     attach_list(clist, plist, u, true, dc);
@@ -350,7 +361,7 @@ restart:
         uint32_t fl = sl_flags(clist);
         fl |= g_ws.c_SlInactive;
         sl_set_flags(clist, fl);
-        propagate_entries(clist, plist, -1, dc, true);
+        propagate_entries(clist, plist, -1, dc, EntryScope::DamageOnly);
         return true;
     }
     detach_list(dc, clist);
