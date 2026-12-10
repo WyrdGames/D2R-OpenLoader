@@ -83,6 +83,7 @@ struct Mock {
     const char* placeholder = kPlaceholder;
     FLaunch launch;
     void* panel_list = nullptr;
+    std::map<void*, void*> selected;
 
     int orig_calls = 0;
     const char* last_path = nullptr;
@@ -142,23 +143,22 @@ intptr_t o_select(void* panel, void* unit) {
     ++M.orig_calls;
     M.last_a = panel;
     M.last_b = unit;
+    M.selected[panel] = unit;
     return M.ret;
 }
-intptr_t o_translate(void* ctx, void* out, void* rec, bool flag) {
+void o_translate(void* ctx, void* out, void* rec, bool flag) {
     ++M.orig_calls;
     M.last_a = ctx;
     M.last_b = out;
     M.last_c = reinterpret_cast<intptr_t>(rec);
     M.last_flag = flag;
-    return M.ret;
 }
-intptr_t o_release(void* ctx, void* handle, intptr_t c, intptr_t d) {
+void o_release(void* ctx, void* handle, int32_t a, bool b) {
     ++M.orig_calls;
     M.last_a = ctx;
     M.last_b = handle;
-    M.last_c = c;
-    M.last_d = d;
-    return M.ret;
+    M.last_c = a;
+    M.last_flag = b;
 }
 void* o_build_list(void* list, void* inventory) {
     ++M.orig_calls;
@@ -252,10 +252,10 @@ size_t count_logs(const char* level, const char* needle) {
 using LoadDefFn = intptr_t(void*, const char*, intptr_t, intptr_t, intptr_t, intptr_t);
 using CreateFn = void*(void*, void*, uint32_t);
 using SelectFn = intptr_t(void*, void*);
-using TranslateFn = intptr_t(void*, void*, void*, bool);
-using ReleaseFn = intptr_t(void*, void*, intptr_t, intptr_t);
+using TranslateFn = void(void*, void*, void*, bool);
+using ReleaseFn = void(void*, void*, int32_t, bool);
 using BuildFn = void*(void*, void*);
-using StepFn = int32_t(void*, int32_t, int32_t);
+using StepFn = void(void*, bool, bool);
 using Fwd142Fn = intptr_t(intptr_t, intptr_t, intptr_t);
 
 /* ── add_shared_tabs ─────────────────────────────────────────────────── */
@@ -575,22 +575,22 @@ void v230_140_detached_swallowed_once() {
     setup();
     int h = 0;
     ol::cr::stash::detach_entity(&h);
-    CR_CHECK_EQ(exp<ReleaseFn>(140)(nullptr, &h, 1, 2), 0);
+    exp<ReleaseFn>(140)(nullptr, &h, 1, true);
     CR_CHECK_EQ(M.orig_calls, 0);
     CR_CHECK(!ol::cr::stash::is_detached(&h));
-    CR_CHECK_EQ(exp<ReleaseFn>(140)(nullptr, &h, 1, 2), M.ret);
+    exp<ReleaseFn>(140)(nullptr, &h, 1, true);
     CR_CHECK_EQ(M.orig_calls, 1);
 }
 
 void v231_140_other_forwarded() {
     setup();
     int h = 0, ctx = 0;
-    CR_CHECK_EQ(exp<ReleaseFn>(140)(&ctx, &h, 5, 6), M.ret);
+    exp<ReleaseFn>(140)(&ctx, &h, 5, true);
     CR_CHECK(M.last_a == &ctx);
     CR_CHECK(M.last_b == &h);
     CR_CHECK_EQ(M.last_c, 5);
-    CR_CHECK_EQ(M.last_d, 6);
-    CR_CHECK_EQ(exp<ReleaseFn>(140)(&ctx, nullptr, 0, 0), M.ret);
+    CR_CHECK(M.last_flag);
+    exp<ReleaseFn>(140)(&ctx, nullptr, 0, false);
     CR_CHECK_EQ(M.orig_calls, 2);
 }
 
@@ -690,63 +690,67 @@ struct Tabs {
     }
 };
 
+int32_t step(void* panel, bool direction, bool wrap) {
+    exp<StepFn>(135)(panel, direction, wrap);
+    const auto it = M.selected.find(panel);
+    if (it == M.selected.end() || !it->second) return 0;
+    return static_cast<int32_t>(static_cast<FUnit*>(it->second)->id) - 300;
+}
+
 void v238_135_no_panel_or_list() {
     setup();
-    CR_CHECK_EQ(exp<StepFn>(135)(nullptr, 1, 0), 0);
+    exp<StepFn>(135)(nullptr, true, false);
     int panel = 0;
-    CR_CHECK_EQ(exp<StepFn>(135)(&panel, 1, 0), 0);
+    exp<StepFn>(135)(&panel, true, false);
+    CR_CHECK_EQ(M.orig_calls, 0);
 }
 
 void v239_135_single_steps_stop_at_ends() {
     setup();
     Tabs t;
     int panel = 0;
-    auto step = exp<StepFn>(135);
-    CR_CHECK_EQ(step(&panel, 0, 0), 0);
-    CR_CHECK_EQ(step(&panel, 1, 0), 1);
-    CR_CHECK_EQ(step(&panel, 1, 0), 2);
-    CR_CHECK_EQ(step(&panel, 0, 0), 1);
-    for (int i = 0; i < 20; ++i) step(&panel, 1, 0);
-    CR_CHECK_EQ(step(&panel, 1, 0), 11);
+    CR_CHECK_EQ(step(&panel, false, false), 0);
+    CR_CHECK_EQ(step(&panel, true, false), 1);
+    CR_CHECK_EQ(step(&panel, true, false), 2);
+    CR_CHECK_EQ(step(&panel, false, false), 1);
+    for (int i = 0; i < 20; ++i) step(&panel, true, false);
+    CR_CHECK_EQ(step(&panel, true, false), 11);
 }
 
 void v240_135_ctrl_shift() {
     setup();
     Tabs t;
     int panel = 0;
-    auto step = exp<StepFn>(135);
     M.keys[0x11] = 0x8000;
-    CR_CHECK_EQ(step(&panel, 1, 0), 10);
-    CR_CHECK_EQ(step(&panel, 1, 0), 11);
+    CR_CHECK_EQ(step(&panel, true, false), 10);
+    CR_CHECK_EQ(step(&panel, true, false), 11);
     M.keys.clear();
     M.keys[0x10] = 0x8000;
-    CR_CHECK_EQ(step(&panel, 0, 0), 6);
-    CR_CHECK_EQ(step(&panel, 0, 0), 1);
-    CR_CHECK_EQ(step(&panel, 0, 0), 0);
+    CR_CHECK_EQ(step(&panel, false, false), 6);
+    CR_CHECK_EQ(step(&panel, false, false), 1);
+    CR_CHECK_EQ(step(&panel, false, false), 0);
 }
 
 void v241_135_wrap() {
     setup();
     Tabs t;
     int panel = 0;
-    auto step = exp<StepFn>(135);
     M.keys[0x11] = 0x8000;
-    CR_CHECK_EQ(step(&panel, 0, 1), 11);
-    CR_CHECK_EQ(step(&panel, 1, 1), 0);
-    CR_CHECK_EQ(step(&panel, 1, 1), 1);
+    CR_CHECK_EQ(step(&panel, false, true), 11);
+    CR_CHECK_EQ(step(&panel, true, true), 0);
+    CR_CHECK_EQ(step(&panel, true, true), 1);
 }
 
 void v242_135_change_selects_tab() {
     setup();
     Tabs t;
     int panel = 0;
-    auto step = exp<StepFn>(135);
-    CR_CHECK_EQ(step(&panel, 1, 0), 1);
+    CR_CHECK_EQ(step(&panel, true, false), 1);
     CR_CHECK_EQ(M.orig_calls, 1);
     CR_CHECK(M.last_a == &panel);
     CR_CHECK(M.last_b == &t.bodies[1]);
-    CR_CHECK_EQ(step(&panel, 0, 0), 0);
-    CR_CHECK_EQ(step(&panel, 0, 0), 0);
+    CR_CHECK_EQ(step(&panel, false, false), 0);
+    CR_CHECK_EQ(step(&panel, false, false), 0);
     CR_CHECK_EQ(M.orig_calls, 2);
     ItemWorld w;
     FInv inv0;
@@ -760,11 +764,10 @@ void v243_135_per_panel_index() {
     setup();
     Tabs t;
     int p1 = 0, p2 = 0;
-    auto step = exp<StepFn>(135);
-    step(&p1, 1, 0);
-    step(&p1, 1, 0);
-    CR_CHECK_EQ(step(&p2, 1, 0), 1);
-    CR_CHECK_EQ(step(&p1, 1, 0), 3);
+    step(&p1, true, false);
+    step(&p1, true, false);
+    CR_CHECK_EQ(step(&p2, true, false), 1);
+    CR_CHECK_EQ(step(&p1, true, false), 3);
 }
 
 /* ── Game creation and registration ──────────────────────────────────── */
@@ -853,17 +856,16 @@ void v272_135_steps_from_selected_tab() {
     setup();
     Tabs t;
     int p1 = 0, p2 = 0;
-    auto step = exp<StepFn>(135);
     auto select = exp<SelectFn>(138);
     select(&p1, &t.bodies[5]);
-    CR_CHECK_EQ(step(&p1, 1, 0), 6);
+    CR_CHECK_EQ(step(&p1, true, false), 6);
     select(&p1, &t.bodies[5]);
-    CR_CHECK_EQ(step(&p1, 0, 0), 4);
+    CR_CHECK_EQ(step(&p1, false, false), 4);
     FUnit stray{static_cast<int32_t>(kPlayer), 9999};
     select(&p1, &stray);
     select(&p1, nullptr);
-    CR_CHECK_EQ(step(&p1, 1, 0), 5);
-    CR_CHECK_EQ(step(&p2, 1, 0), 1);
+    CR_CHECK_EQ(step(&p1, true, false), 5);
+    CR_CHECK_EQ(step(&p2, true, false), 1);
 }
 
 /* V273: game creation keeps 135's tab index. */
@@ -873,7 +875,7 @@ void v273_game_creation_keeps_tab_index() {
     int panel = 0;
     exp<SelectFn>(138)(&panel, &t.bodies[5]);
     ol::cr::stash::reset_tab_tracking();
-    CR_CHECK_EQ(exp<StepFn>(135)(&panel, 1, 0), 6);
+    CR_CHECK_EQ(step(&panel, true, false), 6);
 }
 
 /* V274: 140 swallows only handles detached since the last game creation. */
@@ -883,11 +885,11 @@ void v274_140_after_game_creation() {
     CR_CHECK(w.translate());
     ol::cr::stash::reset_tab_tracking();
     const int before = M.orig_calls;
-    CR_CHECK_EQ(exp<ReleaseFn>(140)(nullptr, &w.handle_obj, 1, 1), M.ret);
+    exp<ReleaseFn>(140)(nullptr, &w.handle_obj, 1, true);
     CR_CHECK_EQ(M.orig_calls, before + 1);
     w.reset(&w.inv_a, 0);
     CR_CHECK(w.translate());
-    CR_CHECK_EQ(exp<ReleaseFn>(140)(nullptr, &w.handle_obj, 1, 1), 0);
+    exp<ReleaseFn>(140)(nullptr, &w.handle_obj, 1, true);
     CR_CHECK_EQ(M.orig_calls, before + 1);
 }
 
@@ -920,9 +922,59 @@ void v276_items_hidden_until_a_tab_is_shown() {
     CR_CHECK(w.translate());
     w.reset(&w.inv_hero, 4);
     CR_CHECK(w.translate());
-    exp<StepFn>(135)(&panel, 1, 0);
+    step(&panel, true, false);
     w.reset(&w.inv_hero, 4);
     CR_CHECK(!w.translate());
+}
+
+/* Register images as the game leaves them: only the declared width of each argument is defined. */
+constexpr uint64_t reg(uint32_t low, uint32_t width) {
+    const uint64_t mask = (uint64_t{1} << width) - 1;
+    return (0xDEADBEEFDEADBEEFull & ~mask) | low;
+}
+
+/* V278: 135 reads both flags from their low byte. */
+void v278_135_byte_flags() {
+    setup();
+    Tabs t;
+    int panel = 0;
+    auto raw = exp<void(void*, uint64_t, uint64_t)>(135);
+    exp<SelectFn>(138)(&panel, &t.bodies[5]);
+    raw(&panel, reg(0, 8), reg(0, 8));
+    CR_CHECK(M.last_b == &t.bodies[4]);
+    M.keys[0x11] = 0x8000;
+    raw(&panel, reg(1, 8), reg(0, 8));
+    CR_CHECK(M.last_b == &t.bodies[11]);
+}
+
+/* V279: 139 forwards its fourth argument as a byte flag. */
+void v279_139_argument_widths() {
+    setup();
+    ItemWorld w;
+    w.reset(&w.inv_hero, 0);
+    int ctx = 0;
+    auto raw = exp<void(void*, void*, void*, uint64_t)>(139);
+    for (uint32_t flag : {1u, 0u}) {
+        raw(&ctx, w.out, &w.rec, reg(flag, 8));
+        CR_CHECK(M.last_a == &ctx);
+        CR_CHECK(M.last_b == w.out);
+        CR_CHECK_EQ(M.last_c, reinterpret_cast<intptr_t>(&w.rec));
+        CR_CHECK_EQ(M.last_flag, flag != 0);
+    }
+}
+
+/* V280: 140 forwards a 32-bit third argument and a byte fourth. */
+void v280_140_argument_widths() {
+    setup();
+    int ctx = 0, h = 0;
+    auto raw = exp<void(void*, void*, uint64_t, uint64_t)>(140);
+    for (uint32_t flag : {1u, 0u}) {
+        raw(&ctx, &h, reg(0x80000005u, 32), reg(flag, 8));
+        CR_CHECK(M.last_a == &ctx);
+        CR_CHECK(M.last_b == &h);
+        CR_CHECK_EQ(static_cast<uint32_t>(M.last_c), 0x80000005u);
+        CR_CHECK_EQ(M.last_flag, flag != 0);
+    }
 }
 
 } // namespace
@@ -979,6 +1031,9 @@ int main() {
     v274_140_after_game_creation();
     v275_tab_body_relearned_after_game_creation();
     v276_items_hidden_until_a_tab_is_shown();
+    v278_135_byte_flags();
+    v279_139_argument_widths();
+    v280_140_argument_widths();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

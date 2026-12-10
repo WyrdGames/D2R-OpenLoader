@@ -43,8 +43,8 @@ struct Bindings {
     intptr_t (*load_unit_definition)(void*, const char*, intptr_t, intptr_t, intptr_t, intptr_t) = nullptr;
     void* (*create_model_component)(void*, void*, uint32_t) = nullptr;
     intptr_t (*select_stash_panel_unit)(void*, void*) = nullptr;
-    intptr_t (*translate_client_unit)(void*, void*, void*, bool) = nullptr;
-    intptr_t (*release_render_entity)(void*, void*, intptr_t, intptr_t) = nullptr;
+    void (*translate_client_unit)(void*, void*, void*, bool) = nullptr;
+    void (*release_render_entity)(void*, void*, int32_t, bool) = nullptr;
     void* (*build_shared_tab_list)(void*, void*) = nullptr;
     intptr_t (*shared_stash_142)(intptr_t, intptr_t, intptr_t) = nullptr;
 
@@ -344,7 +344,7 @@ bool item_hidden(void* item) {
 }
 
 /* 139 */
-intptr_t TranslateClientUnit(void* ctx, void* out_handle, void* record, bool a4) {
+void TranslateClientUnit(void* ctx, void* out_handle, void* record, bool a4) {
     static constexpr const char* kName = "TranslateClientUnit";
     try {
         // Without the handle field a hidden item's entity could not be protected from release, so do nothing.
@@ -358,28 +358,28 @@ intptr_t TranslateClientUnit(void* ctx, void* out_handle, void* record, bool a4)
                 ol::cr::stash::detach_entity(handle);
                 if (out_handle) std::memset(out_handle, 0, kOutHandleBytes);
                 wr<void*>(record, g_b.translation_unit, nullptr);
-                return 0;
+                return;
             }
             reattach(handle);
         }
     } catch (...) {}
     if (!g_b.translate_client_unit) {
         log_unbound_once(kName, "game.slot.translate_client_unit");
-        return 0;
+        return;
     }
-    return g_b.translate_client_unit(ctx, out_handle, record, a4);
+    g_b.translate_client_unit(ctx, out_handle, record, a4);
 }
 
 /* 140 */
-intptr_t ReleaseRenderEntity(void* ctx, void* handle, intptr_t a3, intptr_t a4) {
+void ReleaseRenderEntity(void* ctx, void* handle, int32_t a3, bool a4) {
     try {
-        if (take_detached(handle)) return 0;
+        if (take_detached(handle)) return;
     } catch (...) {}
     if (!g_b.release_render_entity) {
         log_unbound_once("ReleaseRenderEntity", "game.slot.release_render_entity");
-        return 0;
+        return;
     }
-    return g_b.release_render_entity(ctx, handle, a3, a4);
+    g_b.release_render_entity(ctx, handle, a3, a4);
 }
 
 bool tab_entry_kept(uint32_t unit_id) {
@@ -455,13 +455,13 @@ bool key_held(uint32_t vk) {
 }
 
 /* 135 */
-int32_t StepSharedStashTab(void* panel, int32_t direction, int32_t wrap) {
+void StepSharedStashTab(void* panel, bool direction, bool wrap) {
     static constexpr const char* kName = "StepSharedStashTab";
     try {
-        if (!panel) return 0;
+        if (!panel) return;
         const PanelTabs tabs = panel_tabs(kName, panel);
         const int32_t count = tabs.count;
-        if (count <= 0) return 0;
+        if (count <= 0) return;
 
         int32_t index;
         {
@@ -479,15 +479,13 @@ int32_t StepSharedStashTab(void* panel, int32_t direction, int32_t wrap) {
             std::lock_guard lock(st().mu);
             st().panel_index[panel] = next;
         }
-        if (next == index) return index;
+        if (next == index) return;
 
         const uint32_t id = g_b.tab_entry_size ? tabs.unit_id(next) : 0;
         void* unit = id && g_b.client_find_unit && g_b.kinds_bound ? g_b.client_find_unit(id, g_b.kind_player) : nullptr;
         set_shown_from_unit(unit);
         if (unit && g_b.select_stash_panel_unit) g_b.select_stash_panel_unit(panel, unit);
-        return next;
     } catch (...) {}
-    return 0;
 }
 
 // Validates the configured value once per change; an out-of-range value keeps the previous valid one.

@@ -62,12 +62,12 @@ Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`,
 |-|-|-|-|
 | 143 | `LoadUnitDefinition` | `intptr_t (Unit* unit, const char* assetPath, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6)` | 4.1 |
 | 136 | `CreateModelComponent` | `void* (void* ctx, void* modelRef, uint32_t entityId)` | 4.2 |
-| 139 | `TranslateClientUnit` | `intptr_t (void* ctx, void* outHandle, void* record, bool a4)` | 4.3 |
-| 140 | `ReleaseRenderEntity` | `intptr_t (void* ctx, void* handle, intptr_t a3, intptr_t a4)` | 4.4 |
+| 139 | `TranslateClientUnit` | `void (void* ctx, void* outHandle, void* record, bool a4)` | 4.3 |
+| 140 | `ReleaseRenderEntity` | `void (void* ctx, void* handle, int32_t a3, bool a4)` | 4.4 |
 | 141 | `BuildSharedTabList` | `void* (TabList* list, void* inventory)` | 4.5 |
 | 142 | `SharedStashForward142` | `intptr_t (intptr_t a1, intptr_t a2, intptr_t a3)` | 4.6 |
 | 138 | `SelectStashPanelUnit` | `intptr_t (void* panel, Unit* unit)` | 4.7 |
-| 135 | `StepSharedStashTab` | `int32_t (void* panel, int32_t direction, int32_t wrap)` | 4.8 |
+| 135 | `StepSharedStashTab` | `void (void* panel, bool direction, bool wrap)` | 4.8 |
 
 A unit is **in the shared-stash state** when `game.fn.unit_has_state(unit, game.const.state_shared_stash)` is non-zero. **Track** a unit means: if it is in that state, add its `game.field.unit.id` to the known tab bodies.
 
@@ -109,14 +109,14 @@ Without `game.field.unit.instance_key` the export has no behaviour of its own an
    - **on the shared-stash page** when `game.field.item_data.page` is 4.
 
    It is hidden when the shown tab is *none* and it is in a tab or on the shared-stash page; when the shown tab is *unresolved* and it is in a tab; or when the shown tab is *body X* and it is in a tab whose body id is not X.
-3. **Hidden:** the unit's current render-entity handle (`game.field.unit.instance_key`, if non-null) becomes a detached entity; the 16 bytes of `outHandle` (if given) are zeroed; the record's unit is set to null; return 0 without calling the original.
+3. **Hidden:** the unit's current render-entity handle (`game.field.unit.instance_key`, if non-null) becomes a detached entity; the 16 bytes of `outHandle` (if given) are zeroed; the record's unit is set to null; return without calling the original.
 4. **Not hidden:** the unit's handle (if any) stops being a detached entity, because the unit is visible again; forward.
 
-Without the original, return 0.
+Without the original, do nothing more.
 
 ### 4.4 `ReleaseRenderEntity` (140)
 
-The game calls this to release or detach a render-entity handle. If `handle` is a detached entity, it stops being one and the call is swallowed (return 0): OpenLoader detached it and the game must not release it a second time. Any other handle, including null, is forwarded. Without the original, return 0.
+The game calls this to release or detach a render-entity handle. If `handle` is a detached entity, it stops being one and the call is swallowed: OpenLoader detached it and the game must not release it a second time. Any other handle, including null, is forwarded with all four arguments. Without the original, do nothing.
 
 ### 4.5 `BuildSharedTabList` (141)
 
@@ -143,11 +143,11 @@ The game calls this when the stash panel selects the unit whose tab it shows. If
 
 The game's previous/next shared-tab step. It replaces the game function and calls no original of its own.
 
-1. A null `panel`, or a panel without a tab list (`game.fn.stash_panel_tab_list(panel)` null or with no entries), returns 0.
+1. A null `panel`, or a panel without a tab list (`game.fn.stash_panel_tab_list(panel)` null or with no entries), does nothing.
 2. The current index is the panel's own tab index, as last set by 135 or 138 (0 for a panel neither has set), kept within 0 to count−1.
 3. Step size: with `wrap` non-zero always 1; otherwise 10 while Ctrl is held, else 5 while Shift is held, else 1. A key is held when `core.fn.get_async_key_state(vk)` has bit 15 set (Ctrl = virtual key 17, Shift = 16).
 4. `direction` non-zero steps forward, zero steps back. Without wrap the index stops at the ends; with wrap it rolls over at both ends.
-5. If the index changed: store it, set the shown tab from the entry's unit as in 138 (the unit is `game.fn.client_find_unit(entry id, game.const.unit_kind_player)`), and refresh the panel by calling 138's original with `(panel, unit)` when the unit was found. Return the new index. Otherwise return the old index.
+5. If the index changed: store it, set the shown tab from the entry's unit as in 138 (the unit is `game.fn.client_find_unit(entry id, game.const.unit_kind_player)`), and refresh the panel by calling 138's original with `(panel, unit)` when the unit was found.
 
 The game's own call site passes `(panel, 0, 0)`.
 
@@ -242,7 +242,7 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V235 | 142 | arguments 1, 2, 3; then original unbound | forwarded in order; then 0 |
 | V236 | 138 | panel selects tab body B | forwarded with both arguments; B's items visible |
 | V237 | 138 | null unit | forwarded; shown *unresolved* |
-| V238 | 135 | null panel; panel without a list | 0, 0 |
+| V238 | 135 | null panel; panel without a list | nothing selected |
 | V239 | 135 | 12 tabs, no modifiers, no wrap | back at 0 stays 0; steps of 1; stops at 11 |
 | V240 | 135 | Ctrl then Shift held | +10, clamped to 11; −5, −5, clamped to 0 |
 | V241 | 135 | wrap with Ctrl held | step 1; 0 back to 11, 11 on to 0 |
@@ -260,10 +260,14 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V275 | 143, state, 136 | a body seen by 143; game creation; 136 with its id; 143 again, then 136 | forwarded; then no model |
 | V276 | 138, state, 139, 135 | a shown tab; game creation; items in that tab and on page 4; then 135 | both hidden; after the step the page-4 item is visible |
 | V277 | setting, 108 | `add_shared_tabs` = 3; game creation | the game's launch parameters hold 3 |
+| V278 | 135 | both flags with stale upper register bits: low bytes 0 and 0 from tab 5; then 1 and 0 with Ctrl held | tab 4; then tab 11 |
+| V279 | 139 | 4th argument with stale upper bits, low byte 1 then 0 | the original gets all four; the flag is set, then clear |
+| V280 | 140 | 3rd argument with its top bit set, 4th with low byte 1 then 0, stale upper bits | the original gets all four; 32 bits of the 3rd, the flag set, then clear |
 
 ## 9. Choices where the source was silent
 
 - **Signatures** (§4) follow the game's call sites, checked against the game image by the bindings work; where the image disagreed with an earlier reading, the image won:
+  - 135, 139 and 140: the game reads no return value, and writes only the low byte of a bool argument (only the low 32 bits of 140's 3rd).
   - 136: the 3rd argument is the entity id (confirmed), and 0xFFFFF means no entity. The 2nd argument is a pointer to the caller's shared pointer to the model, not the component object; `game.fn.model_component_asset_name` takes that pointer.
   - 139: the out-handle is 2nd and the record 3rd (confirmed); the call sites pass a 4th argument, a bool, which is forwarded.
   - 143: the call sites pass six arguments (four in registers, two on the stack, the 6th being 0); all six are forwarded. That the asset path is the 2nd argument is **not yet verified** against the image.
