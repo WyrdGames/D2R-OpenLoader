@@ -953,7 +953,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.InventoryNextItem", stub_InventoryNextItem);
     REG_FN(b, "game.fn.StackRefillContext", stub_StackRefillContext);
     REG_FN(b, "game.fn.ItemRepairCost", stub_ItemRepairCost);
-    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
     REG_FN(b, "game.fn.get_skill_record", stub_SkillRow);
     REG_FN(b, "game.fn.MonStats2RowOfClass", stub_MonStats2RowOfClass);
     REG_FN(b, "game.fn.monster_has_type_flags", stub_MonsterHasTypeFlags);
@@ -1063,7 +1062,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.DamageBlock.eventFlags", FakeHit, eventFlags);
     FIELD(b, "game.field.SkillRow.flags", FakeSkillRow, flags);
     FIELD(b, "game.field.MonStats2Row.flags", FakeClassMonRow, flags);
-    FIELD(b, "game.field.data_tables.layer_shift_word", FakeDataTables, layerShift);
     FIELD(b, "game.field.unit.seed", FakeUnit, seed);
     FIELD(b, "game.field.unit.flags2", FakeUnit, flags2);
     FIELD(b, "game.field.unit_cast_id", FakeUnit, castId);
@@ -3482,6 +3480,12 @@ uint64_t find_seed(Pred pred) {
         if (pred(static_cast<uint32_t>(seed_step(s)))) return s;
 }
 
+/* Kept out of setup_bindings: binding the data tables changes which binding the stat line renderer reports missing. */
+void bind_effect_tables(ol::cr::Bindings& b) {
+    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
+    FIELD(b, "game.field.data_tables.layer_shift_word", FakeDataTables, layerShift);
+}
+
 struct EffectFixture {
     FakeStatList list{0, kPlayer, nullptr};
     FakeStatList targetList{0, kMonster, nullptr};
@@ -3497,6 +3501,7 @@ struct EffectFixture {
     EffectFixture() {
         reset_test_state();
         setup_bindings(bindings);
+        bind_effect_tables(bindings);
         REG_FN(bindings, "core.log.error", stub_LogError);
         g_error_lines.clear();
         ol_cr_register_widestats(exports.get(), bindings.get());
@@ -3786,6 +3791,7 @@ void test_effect_blockers() {
     ol::cr::ExportTable exports;
     reset_test_state();
     setup_bindings(bindings);
+    bind_effect_tables(bindings);
     REG_FN(bindings, "core.log.error", stub_LogError);
     bindings.set_fn("game.fn.CastSkillAtPos", nullptr);
     bindings.set_const("game.const.MonStats2FlagKnockbackLow", 0);

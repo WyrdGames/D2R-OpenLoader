@@ -261,35 +261,32 @@ constexpr auto kTable = make_table(std::make_index_sequence<kLastIndex + 1>{});
 } // namespace
 
 void resolve_effect_blockers(const ol_cr_bindings_t* b) {
-    constexpr auto F = OL_CR_BIND_FN;
-    constexpr auto D = OL_CR_BIND_FIELD;
-    constexpr auto C = OL_CR_BIND_CONST;
     // Every callback rolls on the unit's seed.
     auto withSeed = [&](std::initializer_list<Required> own) -> const char* {
         if (const char* m = first_missing(b, own)) return m;
-        return first_missing(b, {{"game.field.unit.seed", D}, {"game.field.seed_pair.lo", D},
-                                 {"game.field.seed_pair.hi", D}, {"game.const.seed_multiplier", C}});
+        return first_missing(b, {{"game.field.unit.seed", OL_CR_BIND_FIELD}, {"game.field.seed_pair.lo", OL_CR_BIND_FIELD},
+                                 {"game.field.seed_pair.hi", OL_CR_BIND_FIELD}, {"game.const.seed_multiplier", OL_CR_BIND_CONST}});
     };
     g_ws.effectBlockers.skillOnEvent = withSeed({
-        {"game.field.Game.dataCtx", D}, {"game.fn.get_data_tables", F},
-        {"game.field.data_tables.layer_shift_word", D}, {"game.fn.get_skill_record", F},
-        {"game.fn.CastSkillAtUnit", F}, {"game.fn.CastSkillAtPos", F}, {"game.fn.UnitPosX", F},
-        {"game.fn.UnitPosY", F}, {"game.field.unit.flags2", D}, {"game.field.SkillRow.flags", D},
-        {"game.field.DamageBlock.flags", D}, {"game.field.DamageBlock.eventFlags", D},
-        {"game.const.HitFlagOnAttackSkill", C}, {"game.const.HitEventFlagGetHit", C},
-        {"game.const.SkillFlagTargetCasts", C}, {"game.const.UnitFlagCastingEffect", C}});
+        {"game.field.Game.dataCtx", OL_CR_BIND_FIELD}, {"game.fn.get_data_tables", OL_CR_BIND_FN},
+        {"game.field.data_tables.layer_shift_word", OL_CR_BIND_FIELD}, {"game.fn.get_skill_record", OL_CR_BIND_FN},
+        {"game.fn.CastSkillAtUnit", OL_CR_BIND_FN}, {"game.fn.CastSkillAtPos", OL_CR_BIND_FN}, {"game.fn.UnitPosX", OL_CR_BIND_FN},
+        {"game.fn.UnitPosY", OL_CR_BIND_FN}, {"game.field.unit.flags2", OL_CR_BIND_FIELD}, {"game.field.SkillRow.flags", OL_CR_BIND_FIELD},
+        {"game.field.DamageBlock.flags", OL_CR_BIND_FIELD}, {"game.field.DamageBlock.eventFlags", OL_CR_BIND_FIELD},
+        {"game.const.HitFlagOnAttackSkill", OL_CR_BIND_CONST}, {"game.const.HitEventFlagGetHit", OL_CR_BIND_CONST},
+        {"game.const.SkillFlagTargetCasts", OL_CR_BIND_CONST}, {"game.const.UnitFlagCastingEffect", OL_CR_BIND_CONST}});
     g_ws.effectBlockers.knockback = withSeed({
-        {"game.field.Game.dataCtx", D}, {"game.field.Unit.type", D}, {"game.field.Unit.classId", D},
-        {"game.const.UnitTypeMonster", C}, {"game.fn.MonStats2RowOfClass", F},
-        {"game.field.MonStats2Row.flags", D}, {"game.field.DamageBlock.eventFlags", D},
-        {"game.const.HitEventFlagKnockback", C}, {"game.const.MonStats2FlagKnockbackLow", C},
-        {"game.const.MonStats2FlagKnockbackHigh", C}});
+        {"game.field.Game.dataCtx", OL_CR_BIND_FIELD}, {"game.field.Unit.type", OL_CR_BIND_FIELD}, {"game.field.Unit.classId", OL_CR_BIND_FIELD},
+        {"game.const.UnitTypeMonster", OL_CR_BIND_CONST}, {"game.fn.MonStats2RowOfClass", OL_CR_BIND_FN},
+        {"game.field.MonStats2Row.flags", OL_CR_BIND_FIELD}, {"game.field.DamageBlock.eventFlags", OL_CR_BIND_FIELD},
+        {"game.const.HitEventFlagKnockback", OL_CR_BIND_CONST}, {"game.const.MonStats2FlagKnockbackLow", OL_CR_BIND_CONST},
+        {"game.const.MonStats2FlagKnockbackHigh", OL_CR_BIND_CONST}});
     g_ws.effectBlockers.howl = withSeed({
-        {"game.field.Unit.type", D}, {"game.const.UnitTypeMonster", C},
-        {"game.fn.monster_has_type_flags", F}, {"game.fn.ApplyItemHowl", F}});
+        {"game.field.Unit.type", OL_CR_BIND_FIELD}, {"game.const.UnitTypeMonster", OL_CR_BIND_CONST},
+        {"game.fn.monster_has_type_flags", OL_CR_BIND_FN}, {"game.fn.ApplyItemHowl", OL_CR_BIND_FN}});
     g_ws.effectBlockers.stupidity = withSeed({
-        {"game.field.Unit.type", D}, {"game.const.UnitTypeMonster", C},
-        {"game.field.unit_cast_id", D}, {"game.fn.ApplyItemStupidity", F}});
+        {"game.field.Unit.type", OL_CR_BIND_FIELD}, {"game.const.UnitTypeMonster", OL_CR_BIND_CONST},
+        {"game.field.unit_cast_id", OL_CR_BIND_FIELD}, {"game.fn.ApplyItemStupidity", OL_CR_BIND_FN}});
 }
 
 EffectCallbackFn effect_callback(int32_t index) {
