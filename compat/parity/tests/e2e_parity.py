@@ -24,6 +24,7 @@ REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / "tools" / "parity"
 sys.path.insert(0, str(TOOLS))
 
+import diffcall  # noqa: E402
 import parity_schema  # noqa: E402
 
 REF, OURS = "ref", "ours"
@@ -246,6 +247,59 @@ def check_report(out: Path, stdout: str) -> None:
     check((out / "REPORT.md").is_file() and (out / "patchsites.md").is_file(), "REPORT.md or patchsites.md missing")
 
 
+def run_worker(cfg: dict, out: Path) -> subprocess.CompletedProcess:
+    argv, env, cwd = diffcall.worker_command(cfg, REF, out, serve=False)
+    argv[argv.index("--out") + 1] = diffcall.windows_path(out)  # unresolved: the worker must follow links itself
+    return subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
+def check_worker_output(cfg: dict, work: Path) -> None:
+    """The worker's own --out guard, on a synthetic work tree."""
+    tree = work / "tree"
+    (tree / ".git").mkdir(parents=True)
+    (tree / "sub").mkdir()
+    tracked = tree / "tracked.txt"
+    tracked.write_bytes(b"tracked")
+    before = sorted(tree.rglob("*"))
+
+    def untouched(what: str) -> None:
+        check(sorted(tree.rglob("*")) == before and tracked.read_bytes() == b"tracked", f"{what}: the work tree changed")
+
+    def refused(out: Path, what: str) -> None:
+        proc = run_worker(cfg, out)
+        check(proc.returncode == 60 and b"inside the git work tree" in proc.stdout,
+              f"{what}: exit {proc.returncode}, {proc.stdout[-300:]!r}")
+        untouched(what)
+
+    refused(tree / "out", "--out in a work tree")
+
+    hard = work / "hardlinked"
+    hard.mkdir()
+    for name in ("worker.json", "writes-prepare.jsonl", "pagehash-prepare.bin"):
+        os.link(tracked, hard / name)
+    proc = run_worker(cfg, hard)
+    check(proc.returncode == 0, f"hard-linked outputs: exit {proc.returncode}, {proc.stdout[-300:]!r}")
+    untouched("hard-linked outputs")
+    validated(hard / "worker.json", parity_schema.validate_worker)
+    check(not list(hard.glob("*.tmp")), "temporary files left behind")
+
+    links = work / "links"
+    links.mkdir()
+    try:
+        (links / "dir").symlink_to(tree / "sub", target_is_directory=True)
+    except OSError as exc:
+        print(f"note: symlink cases not run: {exc}")
+        return
+    refused(links / "dir", "--out through a directory link")
+    refused(links / "dir" / "new", "--out below a directory link")
+    for name, target in (("file", tracked), ("dangling", tree / "not-yet")):
+        (links / name).mkdir()
+        (links / name / "worker.json").symlink_to(target)
+    refused(links / "file", "worker.json linked into a work tree")
+    run_worker(cfg, links / "dangling")  # Wine shows a dangling link as absent; it must be replaced, not followed
+    untouched("dangling worker.json link")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker", type=Path, required=True)
@@ -276,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         check_sites(out, fix)
         check_calls(out)
         check_report(out, proc.stdout)
+        check_worker_output(cfg, work)
     except (Failed, subprocess.SubprocessError, OSError) as exc:
         print(f"FAIL: {exc} (work dir kept: {work})", file=sys.stderr)
         return 1

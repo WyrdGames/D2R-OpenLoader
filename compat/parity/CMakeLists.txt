@@ -51,6 +51,7 @@ add_library(ol_parity_lib STATIC
   src/invoke.cpp
   src/invoke_x64.asm
   src/arena.cpp
+  src/output.cpp
 )
 target_include_directories(ol_parity_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(ol_parity_lib PUBLIC ol_parity_jsonl)

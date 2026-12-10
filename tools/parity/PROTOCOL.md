@@ -45,7 +45,7 @@ The phases run in this order, and every phase runs on the main thread:
 | Exit | Meaning |
 |---|---|
 | 0 | ok |
-| 60 | usage |
+| 60 | usage, including an `--out` or output file that is refused or cannot be written |
 | 61 | image not at its preferred base (never relocated) |
 | 62 | arena not at `0x60000000000` |
 | 63 | image sha256 mismatch |
@@ -54,6 +54,8 @@ The phases run in this order, and every phase runs on the main thread:
 | 66 | call or phase timeout |
 
 ## Worker output files (`--out`, omitted with `--no-tier2-files`)
+
+The worker follows links, refuses to write inside a git work tree, and replaces an existing file instead of truncating it.
 
 ### `worker.json`
 

@@ -35,6 +35,7 @@
 #include "ol_parity/invoke.h"
 #include "ol_parity/jsonl.h"
 #include "ol_parity/memmap.h"
+#include "ol_parity/output.h"
 #include "ol_parity/protocol.h"
 #include "ol_parity/snapshot.h"
 
@@ -493,9 +494,10 @@ void Worker::fail(int code, const std::string& why) {
 }
 
 void Worker::writeFile(const std::wstring& name, const std::string& data) {
-    std::ofstream f(fs::path(opt_.out) / name, std::ios::binary | std::ios::trunc);
-    f.write(data.data(), static_cast<std::streamsize>(data.size()));
-    if (!f) std::fprintf(stderr, "ol_parity_worker: cannot write %s\n", utf8(name).c_str());
+    std::string why;
+    if (replaceFile(fs::path(opt_.out) / name, data, why)) return;
+    emitLine(fatalRecord(OLPAR_EXIT_USAGE, why));
+    terminateWith(OLPAR_EXIT_USAGE);
 }
 
 void Worker::writeWorkerJson(int exitCode) {
@@ -829,12 +831,15 @@ int Worker::run() {
     ctx_.driverConfig = driverConfig_.c_str();
 
     if (opt_.tier2Files) {
+        std::string why;
+        const auto out = resolveOutput(opt_.out, why);
         std::error_code ec;
-        fs::create_directories(opt_.out, ec);
-        if (ec) {
-            emitLine(fatalRecord(OLPAR_EXIT_USAGE, "cannot create --out"));
+        if (out) fs::create_directories(*out, ec);
+        if (!out || ec) {
+            emitLine(fatalRecord(OLPAR_EXIT_USAGE, out ? "cannot create --out" : why));
             return OLPAR_EXIT_USAGE;
         }
+        opt_.out = out->wstring();
     }
     if (imageMode()) prepareImageFile();
     if (!SetCurrentDirectoryW(opt_.gameDir.c_str())) fail(OLPAR_EXIT_USAGE, "cannot enter --game-dir");
