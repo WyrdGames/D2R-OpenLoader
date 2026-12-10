@@ -29,6 +29,7 @@ void ol_cr_register_other(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_noname(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 void ol_cr_register_stash(ol_cr_export_table_t *, const ol_cr_bindings_t *);
 extern const ol_cr_required_binding_t ol_cr_noname_required[];
+extern const ol_cr_required_binding_t ol_cr_world_required[];
 }
 
 namespace {
@@ -54,7 +55,7 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"network",   &reg_network,              34, nullptr},
     {"ui",        &ol_cr_register_ui,        19, nullptr},
     {"console",   &ol_cr_register_console,   8, nullptr},
-    {"world",     &ol_cr_register_world,     18, nullptr},
+    {"world",     &ol_cr_register_world,     18, ol_cr_world_required},
     {"other",     &ol_cr_register_other,     2, nullptr},
     {"noname",    &ol_cr_register_noname,    141, ol_cr_noname_required},
     {"stash",     &ol_cr_register_stash,     8, nullptr},

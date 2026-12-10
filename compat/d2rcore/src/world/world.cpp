@@ -33,6 +33,43 @@ static inline void TerminateProcess(void*, unsigned) { std::abort(); }
 static inline void* GetCurrentProcess() { return nullptr; }
 #endif
 
+// Layout fields and constants of exports 1350-1354: start-up requires them, and each export re-checks before use.
+extern "C" const ol_cr_required_binding_t ol_cr_world_required[] = {
+    {"game.field.level.outdoor", OL_CR_BIND_FIELD},
+    {"game.field.level.seed", OL_CR_BIND_FIELD},
+    {"game.field.level.size_x", OL_CR_BIND_FIELD},
+    {"game.field.level.size_y", OL_CR_BIND_FIELD},
+    {"game.field.level.id", OL_CR_BIND_FIELD},
+    {"game.field.level.generator", OL_CR_BIND_FIELD},
+    {"game.field.level_links.target", OL_CR_BIND_FIELD},
+    {"game.field.outdoor.width_cells", OL_CR_BIND_FIELD},
+    {"game.field.outdoor.height_cells", OL_CR_BIND_FIELD},
+    {"game.field.outdoor.main_grid", OL_CR_BIND_FIELD},
+    {"game.field.outdoor.mark_grid", OL_CR_BIND_FIELD},
+    {"game.const.seed_multiplier", OL_CR_BIND_CONST},
+    {"game.const.outdoor_min_level_size", OL_CR_BIND_CONST},
+    {"game.const.outdoor_cell_shift", OL_CR_BIND_CONST},
+    {"game.const.grid_op_or", OL_CR_BIND_CONST},
+    {"game.const.grid_blocked_mask", OL_CR_BIND_CONST},
+    {"game.const.grid_preset_anchor", OL_CR_BIND_CONST},
+    {"game.const.grid_shrine_taken", OL_CR_BIND_CONST},
+    {"game.const.mark_shrine_0", OL_CR_BIND_CONST},
+    {"game.const.mark_shrine_1", OL_CR_BIND_CONST},
+    {"game.const.mark_shrine_2", OL_CR_BIND_CONST},
+    {"game.const.mark_shrine_3", OL_CR_BIND_CONST},
+    {"game.const.grid_waypoint_ground", OL_CR_BIND_CONST},
+    {"game.const.grid_waypoint_taken", OL_CR_BIND_CONST},
+    {"game.const.mark_waypoint", OL_CR_BIND_CONST},
+    {"game.const.mark_waypoint_linked", OL_CR_BIND_CONST},
+    {"game.const.mark_exit_link_base", OL_CR_BIND_CONST},
+    {"game.const.mark_exit_link_default", OL_CR_BIND_CONST},
+    {"game.const.level_special_waypoint", OL_CR_BIND_CONST},
+    {"game.const.level_special_waypoint_link", OL_CR_BIND_CONST},
+    {"game.const.exit_link_count", OL_CR_BIND_CONST},
+    {"game.const.preset_anywhere_flags", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FIELD},
+};
+
 namespace {
 
 /* ── Binding cache (resolved once at registration) ───────────────────── */
@@ -89,6 +126,8 @@ struct WorldBindings {
     intptr_t f_outdoor_height_cells;
     intptr_t f_outdoor_main_grid;
     intptr_t f_outdoor_mark_grid;
+    const char* unbound_outdoor;
+    std::atomic<bool> warned_outdoor_unbound;
     intptr_t f_unit_id;
     intptr_t f_unit_data;
     intptr_t f_unit_instance_key;
@@ -158,6 +197,17 @@ T& fld(void* base, intptr_t offset) {
 template <typename T>
 const T& fld(const void* base, intptr_t offset) {
     return *reinterpret_cast<const T*>(reinterpret_cast<const char*>(base) + offset);
+}
+
+bool outdoor_ready(const char* exportName) {
+    if (!g_wb.unbound_outdoor) return true;
+    if (!g_wb.warned_outdoor_unbound.exchange(true) && g_wb.core_log_error) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "%s: %s is unbound; the outdoor checks and placement are skipped.",
+                      exportName, g_wb.unbound_outdoor);
+        g_wb.core_log_error(buf);
+    }
+    return false;
 }
 
 /* ── §0.1.3 OutdoorFatal ────────────────────────────────────────────── */
@@ -278,6 +328,11 @@ uint32_t PlacePresetAnywhere(uint32_t ctx, void* level, int32_t presetId,
 
 /* ── Outdoor grid helpers ────────────────────────────────────────────── */
 
+// The grids are stored inline in the outdoor layout.
+void* outdoor_grid(void* level, intptr_t offset) {
+    return static_cast<char*>(fld<void*>(level, g_wb.f_level_outdoor)) + offset;
+}
+
 uint32_t cell(void* grid, int32_t x, int32_t y) {
     return g_wb.outdoor_grid_get(grid, x, y);
 }
@@ -347,6 +402,10 @@ void WORLD_PopulateRoomSpecialMonsters(void* game, void* activeRoom) {
 
 /* §5.1 — 1350 */
 void WORLD_GenerateOutdoorLevel(void* a1, void* level) {
+    if (!outdoor_ready("GenerateOutdoorLevel")) {
+        g_wb.orig_GenerateOutdoorLevel(a1, level);
+        return;
+    }
     if (!level) OutdoorFatal("the level is null", 0);
     void* outdoor = fld<void*>(level, g_wb.f_level_outdoor);
     if (!outdoor) OutdoorFatal("the outdoor layout is null", 0);
@@ -373,6 +432,7 @@ void WORLD_GenerateOutdoorLevel(void* a1, void* level) {
 
 /* §5.2 — 1351 */
 void WORLD_PlaceOutdoorShrines(void* level, int32_t count) {
+    if (!outdoor_ready("PlaceOutdoorShrines")) return;
     Dims dims = OutdoorDims(level);
 
     uint32_t k = draw(level) & 3;
@@ -382,9 +442,8 @@ void WORLD_PlaceOutdoorShrines(void* level, int32_t count) {
     uint32_t Ci = static_cast<uint32_t>(dims.C);
     int32_t remaining = count;
 
-    void* outdoor = fld<void*>(level, g_wb.f_level_outdoor);
-    void* main_grid = fld<void*>(outdoor, g_wb.f_outdoor_main_grid);
-    void* mark_grid = fld<void*>(outdoor, g_wb.f_outdoor_mark_grid);
+    void* main_grid = outdoor_grid(level, g_wb.f_outdoor_main_grid);
+    void* mark_grid = outdoor_grid(level, g_wb.f_outdoor_mark_grid);
 
     for (uint32_t n = 0; n < Ci; ++n) {
         int32_t x = list[n].x;
@@ -403,6 +462,7 @@ void WORLD_PlaceOutdoorShrines(void* level, int32_t count) {
 /* §5.3 — 1352 */
 uint32_t WORLD_PlaceRandomOutdoorPreset(uint8_t ctx, void* level,
                                          int32_t presetId, int32_t a4) {
+    if (!outdoor_ready("PlaceRandomOutdoorPreset")) return 0;
     Dims dims = OutdoorDims(level);
     g_wb.get_level_preset_record(ctx, presetId);
 
@@ -411,8 +471,7 @@ uint32_t WORLD_PlaceRandomOutdoorPreset(uint8_t ctx, void* level,
     Coord* list = ShuffledInterior(level, dims);
     uint32_t Ci = static_cast<uint32_t>(dims.C);
 
-    void* outdoor = fld<void*>(level, g_wb.f_level_outdoor);
-    void* main_grid = fld<void*>(outdoor, g_wb.f_outdoor_main_grid);
+    void* main_grid = outdoor_grid(level, g_wb.f_outdoor_main_grid);
 
     static const int dx[] = {-1,  0, 0, 1, -1, 1,  1, -1};
     static const int dy[] = { 0, -1, 1, 0, -1, 1, -1,  1};
@@ -444,17 +503,18 @@ uint32_t WORLD_PlaceRandomOutdoorPreset(uint8_t ctx, void* level,
 uint32_t WORLD_PlaceOutdoorPresetGroup(uint32_t ctx, void* level,
                                         int32_t presetId, int32_t a4,
                                         int32_t a5, int32_t a6) {
+    if (!outdoor_ready("PlaceOutdoorPresetGroup")) return 0;
     Dims dims = OutdoorDims(level);
     return PlacePresetAnywhere(ctx, level, presetId, a4, a5, a6, dims);
 }
 
 /* §5.5 — 1354 */
 void WORLD_PlaceOutdoorWaypoint(uint32_t ctx, void* level) {
+    if (!outdoor_ready("PlaceOutdoorWaypoint")) return;
     Dims dims = OutdoorDims(level);
 
-    void* outdoor = fld<void*>(level, g_wb.f_level_outdoor);
-    void* main_grid = fld<void*>(outdoor, g_wb.f_outdoor_main_grid);
-    void* mark_grid = fld<void*>(outdoor, g_wb.f_outdoor_mark_grid);
+    void* main_grid = outdoor_grid(level, g_wb.f_outdoor_main_grid);
+    void* mark_grid = outdoor_grid(level, g_wb.f_outdoor_mark_grid);
 
     int32_t levelId = fld<int32_t>(level, g_wb.f_level_id);
     if (levelId == static_cast<int32_t>(g_wb.c_level_special_waypoint)) {
@@ -780,6 +840,14 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.f_outdoor_height_cells = get_field("game.field.outdoor.height_cells");
     g_wb.f_outdoor_main_grid = get_field("game.field.outdoor.main_grid");
     g_wb.f_outdoor_mark_grid = get_field("game.field.outdoor.mark_grid");
+    g_wb.unbound_outdoor = nullptr;
+    for (const ol_cr_required_binding_t* r = ol_cr_world_required; r->name; ++r) {
+        if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind)) {
+            g_wb.unbound_outdoor = r->name;
+            break;
+        }
+    }
+    g_wb.warned_outdoor_unbound.store(false);
     g_wb.f_unit_id = get_field("game.field.unit.id");
     g_wb.f_unit_data = get_field("game.field.unit.data");
     g_wb.f_unit_instance_key = get_field("game.field.unit.instance_key");
@@ -792,7 +860,7 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.f_object_data_portal_state = get_field("game.field.object_data.portal_state");
     g_wb.f_player_data_name = get_field("game.field.player_data.name");
     g_wb.f_drlg_room_level = get_field("game.field.drlg_room.level");
-    g_wb.f_level_links_target = get_field("game.field.level_links.target[0]");
+    g_wb.f_level_links_target = get_field("game.field.level_links.target");
 
     /* Constants */
     g_wb.c_act_count = get_const("game.const.act_count");
@@ -803,10 +871,10 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.c_grid_blocked_mask = get_const("game.const.grid_blocked_mask");
     g_wb.c_grid_preset_anchor = get_const("game.const.grid_preset_anchor");
     g_wb.c_grid_shrine_taken = get_const("game.const.grid_shrine_taken");
-    g_wb.c_mark_shrine[0] = get_const("game.const.mark_shrine[0]");
-    g_wb.c_mark_shrine[1] = get_const("game.const.mark_shrine[1]");
-    g_wb.c_mark_shrine[2] = get_const("game.const.mark_shrine[2]");
-    g_wb.c_mark_shrine[3] = get_const("game.const.mark_shrine[3]");
+    g_wb.c_mark_shrine[0] = get_const("game.const.mark_shrine_0");
+    g_wb.c_mark_shrine[1] = get_const("game.const.mark_shrine_1");
+    g_wb.c_mark_shrine[2] = get_const("game.const.mark_shrine_2");
+    g_wb.c_mark_shrine[3] = get_const("game.const.mark_shrine_3");
     g_wb.c_grid_waypoint_ground = get_const("game.const.grid_waypoint_ground");
     g_wb.c_grid_waypoint_taken = get_const("game.const.grid_waypoint_taken");
     g_wb.c_mark_waypoint = get_const("game.const.mark_waypoint");

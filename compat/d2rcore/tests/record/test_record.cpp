@@ -102,7 +102,7 @@ void test_off_mode(ol::cr::ExportTable &off) {
     ol::cr::Bindings empty;
     CR_CHECK_EQ(ol_cr_register_all(off.get(), empty.get()), size_t{OL_CR_EXPORT_TOTAL});
     const char *missing = ol_cr_first_unbound_required(empty.get());
-    CR_CHECK(missing && std::string(missing) == "game.fn.platform_factory");
+    CR_CHECK(missing && std::string(missing) == "game.field.level.outdoor");
 
 #if defined(__unix__)
     auto place = off.find_by_ordinal<std::remove_pointer_t<PlaceBorderFn>>(1355);
