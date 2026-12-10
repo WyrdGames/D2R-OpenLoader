@@ -8,6 +8,8 @@
 #include <openloader/api/ol_dispatch.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
@@ -614,6 +616,212 @@ void TestConfigChangeEvent() {
 }
 
 
+// --- Registration racing teardown ---
+
+// A one-shot barrier: the registering thread parks inside the session's test seam, after its first closed check and
+// before it inserts anything, until the main thread has run the whole teardown.
+struct TeardownGate {
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool reached = false;
+	bool released = false;
+	std::thread::id worker;
+
+	void Seam() {
+		std::unique_lock lock(mutex);
+		if (std::this_thread::get_id() != worker) return;
+		reached = true;
+		changed.notify_all();
+		changed.wait(lock, [&] { return released; });
+	}
+	void WaitReached() {
+		std::unique_lock lock(mutex);
+		changed.wait(lock, [&] { return reached; });
+	}
+	void Release() {
+		{
+			std::lock_guard lock(mutex);
+			released = true;
+		}
+		changed.notify_all();
+	}
+};
+
+struct RaceHooks {
+	std::atomic<int> tasksQueued {0};
+	std::atomic<int> workersStarted {0};
+};
+
+ol_result OL_CALL RaceCommandHandler(const char*, const ol_console_output*, void*) OL_NOEXCEPT {
+	return OL_OK;
+}
+
+void OL_CALL RaceTask(void*) OL_NOEXCEPT {}
+
+void OL_CALL RaceWorkerRun(ol_worker, void*) OL_NOEXCEPT {}
+
+// Runs one registering call on a worker thread that is held between its closed check and its insert, tears the plugin
+// down completely meanwhile, and lets the call go on. The call must be refused and leave nothing behind.
+template <typename Call>
+ol_result RaceRegistrationAgainstTeardown(openloader::api::OlSession& session, ol_plugin self, Call call) {
+	TeardownGate gate;
+	session.afterRegistrationCheck = [&](ol_plugin who) {
+		if (who.value == self.value) gate.Seam();
+	};
+	ol_result result = OL_OK;
+	std::thread worker([&] {
+		// Only the worker's own calls park in the seam; it reads this on the same thread.
+		gate.worker = std::this_thread::get_id();
+		result = call();
+	});
+	gate.WaitReached();
+	// The full teardown: what a faulting or unloading plugin goes through.
+	session.ClosePlugin(self);
+	session.RemovePlugin(self);
+	gate.Release();
+	worker.join();
+	session.afterRegistrationCheck = nullptr;
+	return result;
+}
+
+void TestRegistrationRacesTeardown() {
+	using namespace openloader::api;
+
+	// subscribe
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin self {700};
+		EventCapture cap {};
+		ol_subscription sub {};
+		const ol_result r = RaceRegistrationAgainstTeardown(session, self, [&] {
+			return table.subscribe(self, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub);
+		});
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		session.Events().FireReady();
+		CHECK(cap.callCount == 0);
+	}
+	// registerEvent
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin self {701};
+		uint32_t id = 0;
+		const ol_result r = RaceRegistrationAgainstTeardown(session, self, [&] { return table.registerEvent(self, "race.event", &id); });
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		CHECK(id == 0);
+	}
+	// publishService
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin self {702};
+		int service = 1;
+		ol_service handle {};
+		const ol_result r = RaceRegistrationAgainstTeardown(session, self, [&] {
+			return table.publishService(self, "race.service", 1, &service, &handle);
+		});
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		ol_lease lease {};
+		const void* out = nullptr;
+		CHECK(session.Leases().Acquire(ol_plugin {703}, "race.service", 1, &lease, &out) == OL_ERR_NOT_FOUND);
+	}
+	// acquireService: the lease would pin whatever the plugin acquired for good
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin provider {704};
+		ol_plugin self {705};
+		int service = 1;
+		ol_service handle {};
+		CHECK(session.Leases().Publish(provider, "race.provided", 1, &service, &handle) == OL_OK);
+		ol_lease lease {};
+		const void* out = nullptr;
+		const ol_result r = RaceRegistrationAgainstTeardown(session, self, [&] {
+			return table.acquireService(self, "race.provided", 1, &lease, &out);
+		});
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		// Nothing holds the provider: it leaves at once instead of waiting for a lease nobody will release.
+		CHECK(session.Leases().RemovePlugin(provider, 20) == OL_OK);
+	}
+	// registerCommand
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin self {706};
+		ol_command_desc desc {};
+		desc.structSize = sizeof(desc);
+		desc.name = "race.command";
+		desc.handler = RaceCommandHandler;
+		ol_command cmd {};
+		const ol_result r = RaceRegistrationAgainstTeardown(session, self, [&] { return table.registerCommand(self, &desc, &cmd); });
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		CHECK(session.RunCommand(ol_plugin {707}, "race.command", nullptr, 0, nullptr) == OL_ERR_NOT_FOUND);
+	}
+	// postTask and startWorker go through host hooks
+	{
+		OlSession session;
+		RaceHooks hooks;
+		session.onPostTask = [&](ol_plugin, uint32_t, ol_task_fn, void*) {
+			hooks.tasksQueued++;
+			return OL_OK;
+		};
+		session.onStartWorker = [&](ol_plugin, const ol_worker_desc*, ol_worker*) {
+			hooks.workersStarted++;
+			return OL_OK;
+		};
+		const auto& table = session.Table();
+		ol_plugin self {708};
+		ol_result r = RaceRegistrationAgainstTeardown(session, self, [&] { return table.postTask(self, OL_THREAD_ANY, RaceTask, nullptr); });
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		CHECK(hooks.tasksQueued.load() == 0);
+
+		ol_plugin other {709};
+		ol_worker_desc desc {};
+		desc.structSize = OL_WORKER_DESC_V1_SIZE;
+		desc.run = RaceWorkerRun;
+		ol_worker worker {};
+		r = RaceRegistrationAgainstTeardown(session, other, [&] { return table.startWorker(other, &desc, &worker); });
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		CHECK(hooks.workersStarted.load() == 0);
+	}
+	// A plugin that is not closed still registers: the seam alone changes nothing.
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin self {710};
+		EventCapture cap {};
+		ol_subscription sub {};
+		CHECK(table.subscribe(self, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_OK);
+		session.Events().FireReady();
+		CHECK(cap.callCount == 1);
+	}
+}
+
+// Every registry refuses a closed plugin by itself, at the insert, without help from the session's early check.
+void TestRegistriesRefuseClosedPlugin() {
+	using namespace openloader::api;
+	EventDispatch events;
+	ServiceLeaseRegistry leases(events);
+	ol_plugin self {720};
+	events.Close(self);
+	leases.Close(self);
+	EventCapture cap {};
+	ol_subscription sub {};
+	CHECK(events.Subscribe(self, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_ERR_STALE_HANDLE);
+	uint32_t id = 0;
+	CHECK(events.RegisterEvent(self, "closed.event", &id) == OL_ERR_STALE_HANDLE);
+	int service = 1;
+	ol_service handle {};
+	CHECK(leases.Publish(self, "closed.service", 1, &service, &handle) == OL_ERR_STALE_HANDLE);
+	ol_lease lease {};
+	const void* out = nullptr;
+	CHECK(leases.Acquire(self, "closed.service", 1, &lease, &out) == OL_ERR_STALE_HANDLE);
+	// Other plugins are unaffected.
+	ol_plugin other {721};
+	CHECK(events.Subscribe(other, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_OK);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -639,6 +847,8 @@ int main(int argc, char** argv) {
 	run("service_lease_remove_plugin", TestServiceLeaseRemovePlugin);
 	run("unsubscribe_in_flight", TestUnsubscribeInFlight);
 	run("config_set_throws", TestConfigSetThrows);
+	run("registration_races_teardown", TestRegistrationRacesTeardown);
+	run("registries_refuse_closed_plugin", TestRegistriesRefuseClosedPlugin);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail > 0 ? 1 : 0;

@@ -115,6 +115,8 @@ struct Host {
 	MutationStub           mutation;
 	bool                   inGameplay = false;
 	bool                   fatal      = false;
+	// Runs between a plugin's final fault check and its publication.
+	std::function<void(const PluginRuntime&)> beforePublish;
 	FaultPolicy            policy     = FaultPolicy::Disable;
 	std::unique_ptr<Core>  core;
 
@@ -128,6 +130,9 @@ struct Host {
 		options.dependencies   = &dependencies;
 		options.isInGameplay   = [this] { return inGameplay; };
 		options.fatalFault     = [this] { fatal = true; };
+		options.beforePublish  = [this](const PluginRuntime& runtime) {
+			if (beforePublish) beforePublish(runtime);
+		};
 		options.faultPolicy    = [this](std::string_view) { return policy; };
 		core                   = std::make_unique<Core>(options);
 		CHECK(core->Services().Register(mutation));
@@ -511,6 +516,29 @@ void FailedLoadFault() {
 	CHECK(FindRecord("unload:") < 0);
 	CHECK(FindRecord("quiesce:fault.plugin") >= 0);
 	CHECK(FindRecord("removehooks:fault.plugin") > FindRecord("finalize:fault.plugin"));
+}
+
+// A fault that lands after the load export returned and its fault check passed, but before the plugin is published,
+// must still stop the load: the fault finds nothing to quiesce yet, so the load itself has to see it.
+void FaultBeforePublish() {
+	Game game("fault_before_publish");
+	const auto path = game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	Host host;
+	int  faults = 0;
+	host.beforePublish = [&](const PluginRuntime& runtime) {
+		++faults;
+		host.core->HandleRuntimeFault(&runtime.context, "a late callback");
+	};
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(faults, 1);
+	Expect(report, LoadEventKind::Failed, L"good.dll", "Plugin crashed while loading");
+	CHECK(host.core->LoadedPlugins().empty());
+	CHECK(!IsMapped(path));
+	CHECK_EQ(host.core->Owners().Count(), size_t {0});
+	CHECK(!host.fatal);
+	// The plugin was rolled back, not kept: its unload ran and nothing stays registered.
+	CHECK(FindRecord("unload:good.plugin") >= 0);
+	CHECK(FindRecord("finalize:good.plugin") >= 0);
 }
 
 void PublishFailure() {
@@ -1147,6 +1175,7 @@ int main(int argc, char** argv) {
 		{"failed_load_decline", FailedLoadDecline},
 		{"failed_load_fault", FailedLoadFault},
 		{"publish_failure", PublishFailure},
+		{"fault_before_publish", FaultBeforePublish},
 		{"unload_order", UnloadOrder},
 		{"unload_dependencies", UnloadDependencies},
 		{"service_queries", ServiceQueries},

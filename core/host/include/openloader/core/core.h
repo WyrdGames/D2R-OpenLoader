@@ -122,6 +122,9 @@ struct CoreOptions {
 	// How the default fatal path launches the dump helper and ends the process (the faulting thread and exception are
 	// filled in per fault). Tests substitute the spawn and end steps.
 	CrashDumpOptions      crashDump;
+	// Test seam: called once a plugin's load export has returned and passed its fault check, just before the plugin is
+	// published. A fault raised from here must still stop the load.
+	std::function<void(const PluginRuntime&)> beforePublish;
 };
 
 // Where a plugin directory is read and what its plugins see. [LH-07]

@@ -41,6 +41,9 @@ ol_result ServiceLeaseRegistry::Publish(ol_plugin self, const char* name, uint32
 		ol_service handle {};
 		{
 			std::lock_guard lock(mutex_);
+			if (closed_.count(self.value) != 0) {
+				return OL_ERR_STALE_HANDLE;
+			}
 			for (const auto& svc : services_) {
 				if (!svc.withdrawn && svc.name == name) {
 					return OL_ERR_CONFLICT;
@@ -123,6 +126,9 @@ ol_result ServiceLeaseRegistry::Acquire(ol_plugin self, const char* name, uint32
 	*outTable = nullptr;
 	try {
 		std::lock_guard lock(mutex_);
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		const auto it = std::find_if(services_.begin(), services_.end(), [&](const PublishedService& s) {
 			return !s.withdrawn && s.name == name;
 		});
@@ -162,6 +168,13 @@ ol_result ServiceLeaseRegistry::Release(ol_plugin self, ol_lease lease) {
 	} catch (...) {
 		return OL_ERR_INTERNAL;
 	}
+}
+
+void ServiceLeaseRegistry::Close(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		closed_.insert(self.value);
+	} catch (...) {}
 }
 
 ol_result ServiceLeaseRegistry::RemovePlugin(ol_plugin self, uint32_t drainTimeoutMs) {

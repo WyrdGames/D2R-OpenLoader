@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::api {
@@ -49,6 +50,11 @@ public:
 	void FireSessionCreate(uint32_t sessionId);
 	void FireSessionDestroy(uint32_t sessionId);
 
+	// After this returns the plugin can register nothing here: Subscribe and RegisterEvent refuse it with
+	// OL_ERR_STALE_HANDLE. The check and the insert happen under one lock, so a registration that was already past
+	// its own earlier check cannot land after a RemovePlugin that follows this call.
+	void Close(ol_plugin self);
+
 	// Drops every subscription of the plugin and waits, as Unsubscribe does, for callbacks
 	// still running on other threads.
 	void RemovePlugin(ol_plugin self);
@@ -77,6 +83,7 @@ private:
 	std::condition_variable callbacksDone_;
 	std::vector<SubscriberPtr> subscribers_;
 	std::unordered_map<std::string, uint32_t> namedEvents_;
+	std::unordered_set<uint64_t> closed_;
 	uint64_t nextHandle_ = 1;
 	uint32_t nextCustomId_ = OL_EVENT_CUSTOM_FIRST;
 	std::atomic<uint64_t> sequence_ {1};

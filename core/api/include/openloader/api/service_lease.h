@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::api {
@@ -24,6 +25,11 @@ public:
 	ol_result Acquire(ol_plugin self, const char* name, uint32_t minVersion,
 	                  ol_lease* outLease, const void** outTable);
 	ol_result Release(ol_plugin self, ol_lease lease);
+
+	// After this returns the plugin can publish and acquire nothing: both refuse it with OL_ERR_STALE_HANDLE. The
+	// check and the insert share one lock, so a call already past an earlier check cannot land after a RemovePlugin
+	// that follows this call.
+	void Close(ol_plugin self);
 
 	// Withdraws every service the plugin published (firing OL_EVENT_SERVICE_WITHDRAWN without
 	// the registry lock held), drops the leases it holds, then waits up to drainTimeoutMs for
@@ -55,6 +61,7 @@ private:
 	std::condition_variable leasesDrained_;
 	std::vector<PublishedService> services_;
 	std::vector<Lease> leases_;
+	std::unordered_set<uint64_t> closed_;
 	uint64_t nextServiceHandle_ = 1;
 	uint64_t nextLeaseHandle_ = 1;
 };

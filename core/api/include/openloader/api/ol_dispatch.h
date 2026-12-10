@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -71,10 +72,24 @@ public:
 
 	void RemovePlugin(ol_plugin self);
 
-	// A closed handle belongs to a plugin that was stopped after a fault: the calls that register something, emit
-	// or start work refuse it with OL_ERR_STALE_HANDLE. Handles are never reused, so a close is permanent.
+	// A closed handle belongs to a plugin that was stopped after a fault, or that is being torn down: the calls
+	// that register something, emit or start work refuse it with OL_ERR_STALE_HANDLE. Handles are never reused, so
+	// a close is permanent.
+	//
+	// Every registry refuses a closed handle at the moment it inserts, under the lock the insert takes, so the
+	// check and the insert cannot be separated by a close. When this returns, no registration of the plugin is in
+	// flight (the ones that run through a host hook have finished) and none can start: a RemovePlugin that follows
+	// sweeps everything the plugin ever registered. Host hooks (onPostTask, onStartWorker) must not call this or run
+	// plugin code.
 	void ClosePlugin(ol_plugin self);
 	[[nodiscard]] bool IsClosed(ol_plugin self) const;
+
+	// Test seam: called, with the handle, after a registering API call passed its first closed check and before the
+	// call inserts anything. Lets a test run a teardown inside that window.
+	std::function<void(ol_plugin)> afterRegistrationCheck;
+	// Held shared around a host hook that registers work (postTask, startWorker); ClosePlugin takes it exclusively
+	// once, so it returns only after those calls are done.
+	[[nodiscard]] std::shared_mutex& WorkGate() noexcept { return workGate_; }
 
 	using LogFn = std::function<void(ol_plugin, int32_t, const char*)>;
 	using PathFn = std::function<ol_result(ol_plugin, uint32_t, char*, size_t, size_t*)>;
@@ -129,6 +144,7 @@ private:
 	std::vector<OlPluginRecord> plugins_;
 	std::vector<OlConsoleCommand> commands_;
 	std::unordered_set<uint64_t> closed_;
+	std::shared_mutex workGate_;
 	uint64_t nextCommandHandle_ = 1;
 };
 

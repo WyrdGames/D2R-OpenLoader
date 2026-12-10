@@ -483,9 +483,20 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		return fail(std::move(loadTitle), std::move(loadDetail));
 	}
 
+	if (options_.beforePublish) {
+		options_.beforePublish(*runtime);
+	}
 	const bool published = owners_.Publish(*owner);
-	bool       stored    = false;
-	if (published) {
+	// The fault check comes after the publication, not before: a fault marks the runtime and then quiesces the owner
+	// through the owner registry's lock, and publication settles the owner's state under that same lock. So either the
+	// fault is already marked when this check runs (the plugin is rolled back here), or the owner was already published
+	// when the fault quiesces it. A check made before the publish would leave a gap in which a fault is marked, finds
+	// nothing to quiesce, and the plugin is published and kept anyway.
+	std::string faultTitle;
+	std::string faultDetail;
+	const bool  faultedMeanwhile = published && FaultedDuringLoad(*runtime, faultTitle, faultDetail);
+	bool        stored           = false;
+	if (published && !faultedMeanwhile) {
 		try {
 			std::lock_guard lock(mutex_);
 			loaded_.push_back(runtime);
@@ -508,6 +519,9 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		}
 		owners_.Finalize(*owner);
 		ForgetRuntime(&runtime->context);
+		if (faultedMeanwhile) {
+			return fail(std::move(faultTitle), std::move(faultDetail));
+		}
 		return fail(published ? "Could not save the loaded plugin record" : "Could not finish registering plugin services",
 		            "OpenLoader could not finish loading the plugin");
 	}

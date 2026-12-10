@@ -44,6 +44,10 @@ ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t de
 		sub->callback = callback;
 		sub->userData = userData;
 		std::lock_guard lock(mutex_);
+		// Checked under the lock the insert happens under: a plugin that was closed cannot gain a subscription.
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		sub->handle.value = nextHandle_++;
 		subscribers_.push_back(sub);
 		*outSub = sub->handle;
@@ -82,6 +86,9 @@ ol_result EventDispatch::RegisterEvent(ol_plugin self, const char* name, uint32_
 	try {
 		const std::string key(name);
 		std::lock_guard lock(mutex_);
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		const auto it = namedEvents_.find(key);
 		if (it != namedEvents_.end()) {
 			*outEventId = it->second;
@@ -270,6 +277,13 @@ void EventDispatch::FireSessionDestroy(uint32_t sessionId) {
 	event.header.sequence = sequence_.fetch_add(1);
 	event.sessionId = sessionId;
 	Fire(reinterpret_cast<const ol_event*>(&event));
+}
+
+void EventDispatch::Close(ol_plugin self) {
+	try {
+		std::lock_guard lock(mutex_);
+		closed_.insert(self.value);
+	} catch (...) {}
 }
 
 void EventDispatch::RemovePlugin(ol_plugin self) {

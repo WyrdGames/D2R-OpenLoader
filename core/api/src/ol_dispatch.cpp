@@ -23,8 +23,11 @@ ol_result Fail(ol_plugin self, ol_result code, uint32_t svc, const char* text) {
 }
 
 // A plugin stopped after a fault gets nothing new: no subscriptions, events, services, commands or work.
-bool Refused(const OlSession* s, ol_plugin self) {
-	return s->IsClosed(self);
+// This is the early check; each registry checks again under its own lock at insert time, which is the one that counts.
+bool Refused(OlSession* s, ol_plugin self) {
+	if (s->IsClosed(self)) return true;
+	if (s->afterRegistrationCheck) s->afterRegistrationCheck(self);
+	return false;
 }
 
 // Writes one output record under the structSize convention: zero-fill callerSize bytes,
@@ -226,7 +229,13 @@ ol_result OL_CALL Api_postTask(ol_plugin self, uint32_t thread, ol_task_fn task,
 	if (s == nullptr) return OL_ERR_NOT_ATTACHED;
 	if (Refused(s, self)) return OL_ERR_STALE_HANDLE;
 	if (task == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "task is null");
-	if (s->onPostTask) return s->onPostTask(self, thread, task, taskContext);
+	if (s->onPostTask) {
+		// The check that counts: made while ClosePlugin cannot complete, so a task queued here is queued before
+		// the plugin's teardown sweeps the queue.
+		std::shared_lock gate(s->WorkGate());
+		if (s->IsClosed(self)) return OL_ERR_STALE_HANDLE;
+		return s->onPostTask(self, thread, task, taskContext);
+	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "postTask not available");
 }
 
@@ -237,7 +246,11 @@ ol_result OL_CALL Api_startWorker(ol_plugin self, const ol_worker_desc* desc, ol
 	if (desc == nullptr || outWorker == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "null argument");
 	if (desc->structSize < OL_WORKER_DESC_V1_SIZE) return Fail(self, OL_ERR_BAD_STRUCT_SIZE, OL_SERVICE_CORE, "worker desc too small");
 	if (desc->run == nullptr) return Fail(self, OL_ERR_INVALID_ARG, OL_SERVICE_CORE, "worker run is null");
-	if (s->onStartWorker) return s->onStartWorker(self, desc, outWorker);
+	if (s->onStartWorker) {
+		std::shared_lock gate(s->WorkGate());
+		if (s->IsClosed(self)) return OL_ERR_STALE_HANDLE;
+		return s->onStartWorker(self, desc, outWorker);
+	}
 	return Fail(self, OL_ERR_UNSUPPORTED, OL_SERVICE_CORE, "startWorker not available");
 }
 
@@ -485,6 +498,10 @@ ol_result OlSession::RegisterCommand(ol_plugin self, const ol_command_desc* desc
 	try {
 		const std::string name(desc->name);
 		std::lock_guard lock(mutex_);
+		// Under the lock the insert happens under, so a close cannot fall between the two.
+		if (closed_.count(self.value) != 0) {
+			return OL_ERR_STALE_HANDLE;
+		}
 		for (const auto& cmd : commands_) {
 			if (cmd.name == name) {
 				return Fail(self, OL_ERR_CONFLICT, OL_SERVICE_CORE, "command name already registered");
@@ -572,8 +589,15 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 
 void OlSession::ClosePlugin(ol_plugin self) {
 	try {
-		std::lock_guard lock(mutex_);
-		closed_.insert(self.value);
+		{
+			std::lock_guard lock(mutex_);
+			closed_.insert(self.value);
+		}
+		events_.Close(self);
+		leases_.Close(self);
+		// Barrier: a postTask or startWorker call that read "open" before the close holds the gate shared until its
+		// hook returns; new ones see the close. Nothing is held across the barrier.
+		std::unique_lock barrier(workGate_);
 	} catch (...) {}
 }
 
@@ -587,6 +611,9 @@ bool OlSession::IsClosed(ol_plugin self) const {
 }
 
 void OlSession::RemovePlugin(ol_plugin self) {
+	// Close first: from here no registration of this plugin can start, and any that was already past its early check
+	// has either landed (and is swept below) or is refused at its insert.
+	ClosePlugin(self);
 	// Subscriptions go first (waiting out in-flight callbacks), so the departing plugin does not
 	// see its own SERVICE_WITHDRAWN events; then its services are withdrawn and leases drained.
 	events_.RemovePlugin(self);
