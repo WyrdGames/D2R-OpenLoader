@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "openloader/compat/d2rcore_seam.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include "items_types.h"
 
 #include <algorithm>
@@ -493,6 +494,7 @@ void BuildItemStatDescriptionOrder(void* tables) {
     if (rows > 32768) {
         std::fprintf(stderr,
             "Cannot load ItemStatCost: the table exceeds 32,768 rows.\n");
+        ol::cr::record::fatal(1223, "Cannot load ItemStatCost: the table exceeds 32,768 rows.");
         std::abort();
     }
 
@@ -1332,8 +1334,7 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
     tls_property_overlay = {};
 
 #define R(ord, nm, fn) \
-    ol_cr_export_table_register(exports, ord, nm, \
-        reinterpret_cast<void(*)(void)>(fn))
+    ol_cr_export_table_register(exports, ord, nm, ol::cr::record::export_fn<&fn>())
 
     R(1006, "GetItemName",                              GetItemName);
     R(1042, "OpenLootFilterItemPanel",                  OpenLootFilterItemPanel);

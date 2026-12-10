@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include <new>
 
 namespace ol::cr::tables {
@@ -24,6 +25,7 @@ ThreadState& tls() { return t_state; }
 [[noreturn]] void Fatal(const char* msg) {
     std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", msg ? msg : "");
     TablesLog("ERROR", g_last_fatal);
+    ol::cr::record::fatal(0, g_last_fatal);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 1);
     std::abort();
 }
@@ -33,6 +35,7 @@ ThreadState& tls() { return t_state; }
                   reason ? reason : "no reason given");
     TablesLog("ERROR", g_last_fatal);
     g_did_abort = true;
+    ol::cr::record::fatal(0, g_last_fatal);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 2);
     std::abort();
 }
@@ -42,6 +45,7 @@ ThreadState& tls() { return t_state; }
     char msg[64];
     std::snprintf(msg, sizeof(msg), "Table load ended the process with exit code %d.", code);
     TablesLog("ERROR", msg);
+    ol::cr::record::fatal(0, msg);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
     std::exit(code);
 }
@@ -79,6 +83,7 @@ void TablesLog(const char* level, const char* msg) {
     std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", buf);
     TablesLog("ERROR", buf);
     g_last_exit_code = 210;
+    ol::cr::record::fatal(0, g_last_fatal);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
     std::exit(210);
 }

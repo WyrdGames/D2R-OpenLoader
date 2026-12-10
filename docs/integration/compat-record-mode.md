@@ -1,0 +1,75 @@
+# Compat record mode
+
+Record mode makes one run of the clean-room compat core (`OpenLoaderCompatCore`) list every compat gap it passes
+through, instead of stopping at the first one. It is off unless you turn it on, and while it is off the compat core
+behaves exactly as it does without it.
+
+## Turning it on
+
+Set `OL_COMPAT_RECORD` to a file path in the environment of the process that loads the compat core:
+
+```sh
+OL_COMPAT_RECORD=/path/to/compat-record.tsv <launch command>
+```
+
+On Windows hosts the path may contain any Unicode characters. A host can also call `ol_cr_record_open(path)` and
+`ol_cr_record_close()` from `<openloader/compat/d2rcore_record.h>`; `ol_cr_record_open` replaces an `OL_COMPAT_RECORD`
+file chosen earlier.
+
+The file is replaced when record mode starts. It is rewritten whenever a new gap appears and whenever a gap's count
+reaches a power of two, and once more at exit, so it is up to date even if the process dies.
+
+## What changes in record mode
+
+| Situation | Off (default) | Record mode |
+| --- | --- | --- |
+| A placeholder ordinal is called (no real body yet: the saves group, unimplemented noname ordinals) | does nothing | does nothing, records `placeholder` |
+| An ordinal looks up a binding that is absent, has another kind, or is a null function | uses its neutral value | same, records `unbound` |
+| `ol_cr_first_unbound_required` finds a required binding unbound | returns its name; the host refuses to attach | records `required` for each and returns null, so the host attaches |
+| A tables, world, other or items check would stop the process (`Fatal`, table-load abort or exit, outdoor fatal, ItemStatCost limit) | logs, then aborts or exits | logs, records `fatal`, and the export returns its zero value (0, null, false or nothing) |
+| A noname check would call the game's `fatal_error` | calls it | records `fatal` and skips the call; the export returns the neutral value it already returns after it |
+
+Only exports of the tables, world, other and items groups are wrapped so that a `fatal` returns from the export. The
+wrapper is registered only in record mode; with record mode off the export table holds the same functions as before.
+After a recovered `fatal` the game receives a zero value it may not expect, so later records can be consequences of an
+earlier one: read the file from the first `fatal` onward.
+
+## Reading the file
+
+The file is tab-separated, one line per distinct ordinal, kind and detail, sorted by ordinal:
+
+```
+# ordinal	count	kind	caller	detail
+0	1	required	-	game.fn.platform_factory
+0	1	unbound	-	game.fn.load_levels
+112	3	placeholder	<module>+0x<offset>
+1162	1	fatal	<module>+0x<offset>	Levels row storage is unavailable
+1162	1	unbound	<module>+0x<offset>	game.fn.get_data_tables
+```
+
+| Column | Meaning |
+| --- | --- |
+| `ordinal` | The compat export that hit the gap. `0` means no export was on the stack: a lookup made while the groups registered (bindings cached at attach), or the attach check. |
+| `count` | How many times this line was hit. Counts are exact after a clean exit; after a crash a count may be lower, but never below the last power of two reached. |
+| `kind` | `placeholder`, `unbound`, `required` or `fatal`, as in the table above. `overflow` counts hits dropped after 4096 distinct lines. |
+| `caller` | The return address into the code that called the export, as `module+0xoffset`, from the first hit. `-` when there was no export frame. |
+| `detail` | The binding name for `unbound` and `required`; the message for `fatal`; empty for `placeholder`. |
+
+Useful views:
+
+```sh
+awk -F'\t' '$1 != 0' compat-record.tsv                  # gaps hit inside exports
+awk -F'\t' '$3 == "fatal"' compat-record.tsv            # checks that would have stopped the run
+sort -t$'\t' -k2,2nr compat-record.tsv | head           # hottest gaps
+```
+
+An `unbound` line is not always a bug: some bindings are optional, and the ordinal then uses its documented neutral
+value. Compare it against the binding list in that group's spec under `docs/specs/d2rcore-compat/`.
+
+## How the ordinal and caller are found
+
+Placeholders pass their ordinal and their own return address. Other records walk the stack (`RtlCaptureStackBackTrace`
+and `RtlLookupFunctionEntry` on Windows, the unwinder on Linux) to the innermost frame whose function is a registered
+export, and use that frame's return address as the caller. `ol_cr_register_all` gives the recorder the export table in
+record mode; a host that registers groups itself calls `ol_cr_record_attach`. Without an export table, or when the
+export's frame cannot be found (for example after a tail call), the ordinal is `0`.
