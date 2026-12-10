@@ -172,7 +172,7 @@ With `--game-dir`, before the image file is read:
 1. The active row of `<game-dir>/.build.info` (the first row with `Active` = 1, or the only row) MUST have a `Version` whose last dot-separated component is a decimal build number, and a 32-digit hex `Build Key`. Otherwise exit 14.
 2. `Data/data`, `Data/indices` and `Data/config` MUST exist (a lower-case `data/` is accepted). Otherwise exit 14.
 3. `Data/config/<key[0..2]>/<key[2..4]>/<key>` MUST exist. Otherwise exit 15: `.build.info` and `Data/` describe different builds. If that file has a `build-name` and it differs from the build number, exit 15.
-4. With `--data-policy`, the data build is classified against the policy's `image_build`: `native` (equal), `compatible` or `incompatible` (listed), `untested` (not listed). `incompatible` exits 16; `untested` warns, or exits 16 with `--strict-data-build`. A policy that fails to parse exits 16.
+4. With `--data-policy`, the data build is classified against the policy's `image_build`: `native` (equal), `compatible` or `incompatible` (listed), `untested` (not listed). `incompatible` exits 16; `untested` warns, or exits 16 with `--strict-data-build` or when the policy sets `untested = "refuse"`. A policy that fails to parse exits 16.
 
 The launcher logs `OL-GAME-DATA status=ok|refused version data_build config_build pairing image_build [exit]`. The policy format and the `tools/datacompat` checker are described in `docs/user/guide/retail-data.md`.
 

@@ -207,5 +207,169 @@ class CompareTests(unittest.TestCase):
         self.assertEqual([f["family"] for f in rep["findings"]], ["excel-bin"])
 
 
+def fp_tree(test, build="1000"):
+    t = base_tree(test, build)
+    t.put("data/global/excel/itemscode.bin", b"\x07\x05\x00\x08\xee")
+    t.put("data/hd/env/a.cloth", struct.pack("<4I", 400, 0, 1296, 0) + b"\0" * 32)
+    return t
+
+
+def call(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = dc.main([str(a) for a in argv])
+    return code, out.getvalue(), err.getvalue()
+
+
+class FingerprintVerifyTests(unittest.TestCase):
+    def schema_of(self, tree):
+        path = Tree(self).root / "schema.toml"
+        code, out, err = call("fingerprint", tree.root, "-o", path)
+        self.assertEqual(code, dc.EXIT_COMPATIBLE, err)
+        return path
+
+    def verify(self, schema, tree, *extra):
+        return call("verify", tree.root, "--schema", schema, *extra)
+
+    def test_schema_records_tables_and_headers(self):
+        fp = dc.load_schema(self.schema_of(fp_tree(self)).read_text())
+        self.assertEqual(fp["build"], 1000)
+        self.assertEqual(fp["tables"]["data/global/excel/runes.txt"], {"columns": ["Name", "Rune1", "T1Code1"]})
+        self.assertEqual(fp["tables"]["data/global/excel/runes.bin"], {"record_size": 232})
+        self.assertEqual(fp["tables"]["data/global/excel/itemscode.bin"], {"record_size": 0})
+        self.assertEqual(fp["headers"]["sprite"], [dc.header_value("sprite", sprite())])
+        self.assertEqual(sorted(fp["headers"]), ["granny", "particles", "sprite"])
+        self.assertEqual(list(fp["files"]), ["data/hd/env/a.cloth"])
+
+    def test_same_data_is_compatible(self):
+        tree = fp_tree(self)
+        code, out, _ = self.verify(self.schema_of(tree), tree)
+        self.assertEqual(code, dc.EXIT_COMPATIBLE, out)
+        self.assertIn("differ 0, added 0, removed 0", out)
+
+    def test_content_only_changes_are_compatible_and_emit_a_policy_entry(self):
+        schema, new = self.schema_of(fp_tree(self)), fp_tree(self, build="1100")
+        new.put("data/global/excel/runes.txt", excel_txt(["Rune1", "Name", "T1Code1"], [["r02", "b", "x"]]))
+        new.put("data/global/excel/runes.bin", excel_bin(5, 232))
+        new.put("data/global/excel/itemscode.bin", b"\x07\x06\x00")
+        new.put("data/hd/global/ui/a.sprite", sprite(width=9, tail=b"\1" * 32))
+        new.put("data/hd/char/b.model", granny(body=b"\3" * 40))
+        code, out, _ = self.verify(schema, new, "--policy-entry")
+        self.assertEqual(code, dc.EXIT_COMPATIBLE, out)
+        self.assertIn("schema build: 1000  data build: 1100", out)
+        self.assertIn('[[data]]\nbuild = 1100\nstatus = "compatible"', out)
+        self.assertIn("against the schema of build 1000", out)
+
+    def test_format_changes_are_incompatible(self):
+        cases = (("data/global/excel/runes.bin", excel_bin(1, 240), "record size 232 -> 240"),
+                 ("data/hd/global/ui/a.sprite", sprite(version=32), "is not in the schema"),
+                 ("data/hd/char/a.model", granny(revision=8), "is not in the schema"),
+                 ("data/hd/env/a.cloth", struct.pack("<4I", 404, 0, 1296, 0), "header differs from the schema"))
+        for rel, data, detail in cases:
+            with self.subTest(rel=rel):
+                schema, new = self.schema_of(fp_tree(self)), fp_tree(self)
+                new.put(rel, data)
+                code, out, _ = self.verify(schema, new, "--policy-entry", "--build", "1200")
+                self.assertEqual(code, dc.EXIT_INCOMPATIBLE, out)
+                self.assertIn(detail, out)
+                self.assertIn('build = 1200\nstatus = "incompatible"', out)
+
+    def test_column_change_or_removed_table_needs_review(self):
+        schema = self.schema_of(fp_tree(self))
+        new = fp_tree(self).put("data/global/excel/runes.txt", excel_txt(["Name", "Rune1"], [["a", "r"]]))
+        code, out, err = self.verify(schema, new, "--policy-entry")
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("removed ['T1Code1']", out)
+        self.assertNotIn("[[data]]", out)
+        self.assertIn("resolve the REVIEW items", err)
+
+        new = fp_tree(self)
+        (new.root / "data/global/excel/runes.bin").unlink()
+        code, out, _ = self.verify(schema, new)
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("REVIEW removed      data/global/excel/runes.bin", out)
+
+    def test_code_table_gaining_a_record_layout_needs_review(self):
+        schema = self.schema_of(fp_tree(self))
+        code, out, _ = self.verify(schema, fp_tree(self).put("data/global/excel/itemscode.bin", excel_bin(2, 8)))
+        self.assertEqual(code, dc.EXIT_REVIEW, out)
+        self.assertIn("old: no record layout", out)
+
+    def test_added_files_and_uncovered_families_do_not_block(self):
+        schema = self.schema_of(fp_tree(self))
+        new = fp_tree(self).put("data/global/excel/newtable.txt", excel_txt(["A"], []))
+        new.put("data/hd/env/b.cloth", b"\1" * 16)
+        new.put("data/hd/a.texture", b"TEXTURE!" + b"\0" * 8)
+        code, out, _ = self.verify(schema, new)
+        self.assertEqual(code, dc.EXIT_COMPATIBLE, out)
+        self.assertIn("added 2", out)
+        self.assertIn("not covered by the schema, not checked: texture 1 files", out)
+
+    def test_json_report(self):
+        schema, new = self.schema_of(fp_tree(self)), fp_tree(self)
+        new.put("data/global/excel/runes.bin", excel_bin(1, 240))
+        code, out, _ = self.verify(schema, new, "--json")
+        self.assertEqual(code, dc.EXIT_INCOMPATIBLE)
+        rep = json.loads(out)
+        self.assertEqual((rep["verdict"], rep["old_build"]), ("incompatible", 1000))
+        self.assertEqual([f["family"] for f in rep["findings"]], ["excel-bin"])
+
+    def test_toml_strings_round_trip(self):
+        cols = ['quo"te', "back\\slash", "caf\xe9", "del\x7f", "tab\tin"]
+        fp = {"schema": 1, "build": None, "build_key": "ab", "tables": {"data/global/excel/x.txt": {"columns": cols}},
+              "headers": {}, "files": {}}
+        self.assertEqual(dc.load_schema(dc.schema_toml(fp))["tables"]["data/global/excel/x.txt"]["columns"], cols)
+
+    def test_bad_schemas_are_input_errors(self):
+        tree = fp_tree(self)
+        good = self.schema_of(tree).read_text()
+        bad = {"version": good.replace("schema = 1", "schema = 2"),
+               "unknown key": good + "\nextra = 1\n",
+               "table key": good.replace("record_size = 232", "rows = 232"),
+               "syntax": good + "\n[tables\n",
+               "no tables": "schema = 1\n",
+               "header family": good.replace("[headers]", '[headers]\n"cloth" = ["00"]'),
+               "per-file path": good.replace("[files]", '[files]\n"data/hd/a.sprite" = "00"')}
+        for name, text in bad.items():
+            with self.subTest(name=name):
+                path = Tree(self).root / "s.toml"
+                path.write_text(text)
+                code, _, err = self.verify(path, tree)
+                self.assertEqual(code, dc.EXIT_USAGE, name)
+                self.assertIn("schema", err)
+
+    def test_fingerprint_needs_tables(self):
+        code, _, err = call("fingerprint", Tree(self).put("data/hd/a.sprite", sprite()).root, "-o",
+                            Tree(self).root / "s.toml")
+        self.assertEqual(code, dc.EXIT_USAGE)
+        self.assertIn("no Excel tables", err)
+
+
+class InstallTests(unittest.TestCase):
+    def install(self):
+        t = Tree(self).put(".build.info", BUILD_INFO)
+        for rel in ("Data/data/data.000", "Data/indices/a.index", "Data/config/ab/cd/abcd", "Data/ecache/0.idx",
+                    "Data/osi/0.idx"):
+            t.put(rel, b"x")
+        return t
+
+    def test_install_without_casclib_is_refused(self):
+        t = self.install()
+        code, _, err = call("verify", t.root, "--schema", t.root / "missing.toml")
+        self.assertEqual(code, dc.EXIT_USAGE)
+        self.assertIn("pass --casclib", err)
+        code, _, err = call("fingerprint", t.root, "-o", Tree(self).root / "s.toml")
+        self.assertEqual(code, dc.EXIT_USAGE)
+        self.assertIn("pass --casclib", err)
+
+    def test_loose_files_outside_casc_storage_are_reported(self):
+        t = self.install()
+        self.assertEqual(dc.loose_files(t.root), [])
+        self.assertIsNone(dc.loose_note(t.root))
+        t.put("Data/global/excel/base/armor.bin", b"x").put("Data/global/excel/runes.bin", b"x")
+        self.assertEqual(dc.loose_files(t.root), ["Data/global/excel/base/armor.bin", "Data/global/excel/runes.bin"])
+        self.assertIn("2 loose files under Data/ were not read", dc.loose_note(t.root))
+
+
 if __name__ == "__main__":
     unittest.main()

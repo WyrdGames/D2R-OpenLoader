@@ -182,7 +182,7 @@ const char* dataPairingName(DataPairing p) {
 
 static DataPolicy policyFromTable(const toml::table& tbl, std::string& errOut) {
     DataPolicy pol;
-    static const std::set<std::string> topKeys{"schema", "image_build", "data"};
+    static const std::set<std::string> topKeys{"schema", "image_build", "untested", "data"};
     for (const auto& [k, v] : tbl) {
         (void)v;
         if (!topKeys.count(std::string(k.str()))) {
@@ -203,6 +203,14 @@ static DataPolicy policyFromTable(const toml::table& tbl, std::string& errOut) {
         return {};
     }
     pol.imageBuild = static_cast<uint32_t>(*ib);
+    if (auto node = tbl["untested"]; node) {
+        auto u = node.value<std::string>();
+        if (!u || (*u != "warn" && *u != "refuse")) {
+            errOut = "data policy: untested must be \"warn\" or \"refuse\"";
+            return {};
+        }
+        pol.refuseUntested = *u == "refuse";
+    }
 
     if (auto node = tbl["data"]; node) {
         auto* arr = node.as_array();
@@ -367,9 +375,10 @@ GameDataReport checkGameData(const std::string& gameDirIn, const GameDataOptions
                         (r.policyNote.empty() ? std::string() : " (" + r.policyNote + ")"));
     }
     if (r.pairing == DataPairing::Untested) {
-        std::string msg = pair + " is not in the data policy; compare the two builds' data with "
-                                 "tools/datacompat before relying on it";
+        std::string msg = pair + " is not in the data policy; check its data with tools/datacompat verify "
+                                 "before relying on it";
         if (opts.strict) return fail(kExitDataBuildRefused, msg + " (--strict-data-build)");
+        if (pol->refuseUntested) return fail(kExitDataBuildRefused, msg + " (policy untested = \"refuse\")");
         r.warnings.push_back(msg);
     }
     r.ok = true;
