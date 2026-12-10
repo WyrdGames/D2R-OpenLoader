@@ -138,7 +138,7 @@ class PackageTests(ReleaseFixture):
             "THIRD_PARTY_NOTICES.md", "docs/d2rgs/README.md", "docs/integration/host-attach.md",
             "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "openloader-lua.dll",
         ]))
-        self.assertEqual(runtime["OpenLoader.toml"], SAMPLE.read_bytes())
+        self.assertEqual(runtime["OpenLoader.toml"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
         sdk = self.members(pr.SDK_ZIP)
         self.assertEqual(sorted(sdk), sorted([
             "LICENSE", "THIRD_PARTY_NOTICES.md", "backend/server_ref/README.md", "ol_fakehost.exe",
