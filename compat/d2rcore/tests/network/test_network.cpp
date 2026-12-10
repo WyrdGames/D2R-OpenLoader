@@ -191,14 +191,13 @@ struct FakeChatArg {
     bool     present;
 };
 
+/* Starts with the string record; owns is reached through its bound field. */
 struct FakeOwnedString {
     char   *data;
     int64_t size;
     int64_t capacity;
-    int64_t reserved[2];
     bool    owns;
 };
-static_assert(offsetof(FakeOwnedString, owns) == 0x28, "owned string layout");
 
 struct FakeServerChat {
     uint8_t opcode;
@@ -330,6 +329,7 @@ struct Mock {
     /* Game functions */
     int  orig_call_count = 0;
     int64_t orig_return = 0;
+    int64_t push_return = 1;   /* whatever the fake push leaves in RAX */
     std::vector<std::vector<uint8_t>> broadcasts;
     std::vector<std::pair<void *, std::vector<uint8_t>>> client_sends;
     std::vector<std::pair<int32_t, std::vector<uint8_t>>> raw_sends;
@@ -640,7 +640,7 @@ static int64_t mock_orig_pushchat_full(void *, const FakeChatText *text,
         ++g_mock.push_chat_count;
         g_mock.last_pushed_color = color;
     }
-    return 1;
+    return g_mock.push_return;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -1348,6 +1348,26 @@ static void V_1015_3() {
     CR_CHECK_EQ(g_mock.push_shape.flag, 0);
 }
 
+/* The game's push returns nothing: a negative value left in RAX must not
+ * make 1015 treat the line as unhandled and show it again through the
+ * original. */
+static void V_1015_3b() {
+    reset();
+    g_mock.push_return = -1;
+    FakeServerChat pkt{};
+    pkt.opcode = OPCODE_SERVER_CHAT;
+    pkt.kind = static_cast<uint8_t>(CHAT_KIND_NORMAL);
+    pkt.unit_kind = static_cast<int16_t>(UNIT_KIND_PLAYER);
+    std::strcpy(pkt.sender, "Ann");
+    std::strcpy(pkt.text, "Ann: hello");
+    pkt.color = 3;
+    auto fn = g_exports.find_by_ordinal<int64_t(const uint8_t*)>(1015);
+    fn(reinterpret_cast<const uint8_t *>(&pkt));
+    CR_CHECK_EQ(g_mock.push_chat_count, 1);
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);   /* the push only */
+    g_mock.push_return = 1;
+}
+
 static void V_1015_4() {
     reset();
     FakeServerChat pkt{};
@@ -1606,7 +1626,7 @@ static void V_1019_3() {
     FakeChatFormat fmt{};
     fmt.length = 0;
     char owned_data[] = "hello";
-    FakeOwnedString s1{owned_data, 5, 5, {}, true};
+    FakeOwnedString s1{owned_data, 5, 5, true};
     FakeChatArg arg1{0, false}, arg2{0, false};
 
     auto fn = g_exports.find_by_ordinal<
@@ -1624,7 +1644,7 @@ static void V_1019_4() {
     static const char kJoined[] = "%s joined";
     FakeChatFormat fmt{kJoined, 9, 9};
     char name[] = "Akara";
-    FakeOwnedString s1{name, 5, 5 | INT64_MIN, {}, true};
+    FakeOwnedString s1{name, 5, 5 | INT64_MIN, true};
     FakeChatArg arg1{0, true}, arg2{0, false};
 
     auto fn = g_exports.find_by_ordinal<
@@ -2568,7 +2588,7 @@ int main() {
     V_1012_1(); V_1012_2(); V_1012_3(); V_1012_4(); V_1012_5();
     V_1012_6(); V_1012_7(); V_1012_8(); V_1012_9(); V_1012_10();
     V_1013_1(); V_1013_2(); V_1013_3();
-    V_1015_1(); V_1015_2(); V_1015_3(); V_1015_4(); V_1015_5();
+    V_1015_1(); V_1015_2(); V_1015_3(); V_1015_3b(); V_1015_4(); V_1015_5();
     V_1016_1(); V_1016_2();
     V_1017_1(); V_1017_2(); V_1017_3(); V_1017_4(); V_1017_5();
     V_1017_6(); V_1017_7();

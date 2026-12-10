@@ -373,7 +373,8 @@ struct ZeroRecord {
 constexpr int64_t kInlineKind = 4;
 constexpr int64_t kInlineCapacity = 15;
 
-using PushFn = int64_t (*)(void *cd, const StringRecord *text, int64_t color,
+/* The game's push returns nothing (1016 calls it as void), so no result is read. */
+using PushFn = void (*)(void *cd, const StringRecord *text, int64_t color,
                            int64_t channel, InlineRecord *extra,
                            ZeroRecord *z0, ZeroRecord *z1, ZeroRecord *z2,
                            ZeroRecord *z3, uint8_t flag);
@@ -381,31 +382,31 @@ using PushFn = int64_t (*)(void *cd, const StringRecord *text, int64_t color,
 } // namespace chat_abi
 
 /* Pushes one line of at most `max_len` bytes into the chat box. Returns
- * -1 when it could not be pushed, else the game's result. */
-static int64_t PushChatLine(void *cd, const char *text, size_t len,
-                            intptr_t max_len, int64_t color) {
+ * whether the line was handed to the game; the game's push has no result. */
+static bool PushChatLine(void *cd, const char *text, size_t len,
+                         intptr_t max_len, int64_t color) {
     using namespace chat_abi;
     if (!cd || !text || max_len <= 0 ||
         static_cast<size_t>(max_len) > kMaxText ||
         len > static_cast<size_t>(max_len))
-        return -1;
+        return false;
     auto push = reinterpret_cast<PushFn>(g_fn("game.fn.orig_PushChatEntry"));
-    if (!push) return -1;
+    if (!push) return false;
 
     char buf[kMaxText + 1] = {};
     std::memcpy(buf, text, len);
-    StringRecord str{buf, static_cast<int64_t>(len), max_len | kNotOwned};
+    alignas(16) StringRecord str{buf, static_cast<int64_t>(len), max_len | kNotOwned};
 
     alignas(16) unsigned char inline_buf[16] = {};
-    InlineRecord extra{kInlineKind, inline_buf, 0, kInlineCapacity | kNotOwned};
-    ZeroRecord z[4] = {};
+    alignas(16) InlineRecord extra{kInlineKind, inline_buf, 0, kInlineCapacity | kNotOwned};
+    alignas(16) ZeroRecord z[4] = {};
 
     wr<uint8_t>(cd, g_field("game.field.chat_data.dirty"), 1);
-    int64_t r = push(cd, &str, color, 0, &extra, &z[0], &z[1], &z[2], &z[3], 0);
+    push(cd, &str, color, 0, &extra, &z[0], &z[1], &z[2], &z[3], 0);
     if (len != 0)
         s_chat_keep_visible =
             static_cast<int>(g_const("game.const.chat_keep_visible_frames"));
-    return r;
+    return true;
 }
 
 /* §1.8 PushChatText */
@@ -421,9 +422,7 @@ static int64_t PushChatText(int64_t /*kind*/, int64_t color,
     void *cd = cd_fn();
     if (!cd) return 0;
 
-    int64_t r = PushChatLine(cd, text, len, max_len, color);
-    if (r < 0) return 0;
-    return r ? r : 1;
+    return PushChatLine(cd, text, len, max_len, color) ? 1 : 0;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -824,10 +823,10 @@ static bool HandleServerChat(const uint8_t *p, int64_t &result) {
 
         auto color = rd<uint8_t>(p,
             g_field("game.field.server_chat_packet.color"));
-        int64_t r = PushChatLine(cd, line.data(), std::strlen(line.data()),
-                                 line_max, color);
-        if (r < 0) return false;
-        result = r ? r : 1;
+        if (!PushChatLine(cd, line.data(), std::strlen(line.data()),
+                          line_max, color))
+            return false;
+        result = 1;
         return true;
     }
 
