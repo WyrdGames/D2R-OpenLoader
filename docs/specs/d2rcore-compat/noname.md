@@ -348,6 +348,13 @@ The game hands its launch-parameter parse to this ordinal. Call
 its result unchanged. The export writes nothing into `params` and applies no locale of its own:
 the parameters stand exactly as the game parsed them.
 
+The original export did more around that call. The compat export leaves out all of it:
+- the four fixed values it wrote into the params block;
+- the five params fields it copied from the loader's own settings;
+- the one game flag it set from a loader flag;
+- publishing the params pointer;
+- the text and audio locale overrides it applied from the loader's settings.
+
 ### 4.2 Locale indices (ordinals 126, 127) and setter (132)
 
 ```
@@ -359,6 +366,8 @@ bool set_locale_132(const char* code)
 126 returns `game.fn.text_locale()` unchanged. 127 returns `game.fn.audio_locale()` when it is
 below 13 (the locale count) and 0 otherwise. The game treats `0xFFFFFFFF` as "no locale" and
 then keeps its current one; both exports return that value when their binding is unbound.
+The original exports could override the game's locale from the loader's own `text_locale` and
+`audio_locale` settings. The compat exports drop that override and report the game's locale.
 
 132 validates the locale code. If the code is null it returns false; otherwise true.
 
@@ -1032,11 +1041,14 @@ The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
 `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, then the four
-`game.field.archive_request.*` fields (§5.1). A field counts as bound when it is present with the
-field kind; a function, when it is present and non-null. Each of the function
+`game.field.archive_request.*` fields (§5.1). Each entry names the kind it expects: function for
+the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
+is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
+name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
+Ordinal 168 decides whether its four fields are bound by the same rule. Each of the function
 exports, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
 at ERROR and returns a neutral value (0, null, or `0xFFFFFFFF` for the locale indices). `ol_cr_first_unbound_required(bindings)` returns the first listed name
-that is absent or bound to a null function, or null when all are set. A host calls it before
+that is absent, bound with another kind, or bound to a null function, or null when all are set. A host calls it before
 `ol_cr_register_all` and refuses to attach, naming the binding, while it returns a name.
 
 ## 17. Synthetic test vectors
