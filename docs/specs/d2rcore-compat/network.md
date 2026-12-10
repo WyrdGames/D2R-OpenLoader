@@ -83,7 +83,7 @@ If `S.active`: clear `S.connecting` and `S.active`, then `core.session.record_en
 
 ### 1.3 `TcpSessionLive()`
 
-True when `game.var.active_session` has `game.field.session.kind == game.const.session_kind_tcpip` and a non-null `game.field.session.connection`.
+True when the session object at `game.var.active_session` (inline: the variable's address is the session, nothing is dereferenced; the name is in the group's required list, so the host does not attach without it) has `game.field.session.kind == game.const.session_kind_tcpip` and a non-null `game.field.session.connection`.
 
 ### 1.4 Admission errors and end screens
 

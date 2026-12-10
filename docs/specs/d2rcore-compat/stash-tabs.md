@@ -60,7 +60,7 @@ Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`,
 
 | Ordinal | Name | Signature | Section |
 |-|-|-|-|
-| 143 | `LoadUnitDefinition` | `intptr_t (Unit* unit, const char* assetPath, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6)` | 4.1 |
+| 143 | `LoadUnitDefinition` | `intptr_t (void* a1, void* a2, const char* assetPath, void* a4, uint64_t a5, Unit* unit, int32_t a7, uint64_t a8, bool a9, uint64_t a10)` | 4.1 |
 | 136 | `CreateModelComponent` | `void* (void* ctx, void* modelRef, uint32_t entityId)` | 4.2 |
 | 139 | `TranslateClientUnit` | `void (void* ctx, void* outHandle, void* record, bool a4)` | 4.3 |
 | 140 | `ReleaseRenderEntity` | `void (void* ctx, void* handle, int32_t a3, bool a4)` | 4.4 |
@@ -73,10 +73,10 @@ A unit is **in the shared-stash state** when `game.fn.unit_has_state(unit, game.
 
 ### 4.1 `LoadUnitDefinition` (143)
 
-The game calls this when it loads a unit's model definition by asset path.
+The game calls this when it loads a unit's model definition by asset path. The asset path is the third argument and the unit is the sixth; the other eight arguments are passed through untouched at their own widths.
 
-1. If `unit` is in the shared-stash state: track it, and replace `assetPath` with OpenLoader's placeholder path from `core.paths.stash_placeholder_definition()` (§5).
-2. Forward with `assetPath` possibly replaced and the other five arguments unchanged.
+1. If `unit` (the sixth argument) is in the shared-stash state: track it, and replace `assetPath` (the third argument) with OpenLoader's placeholder path from `core.paths.stash_placeholder_definition()` (§5).
+2. Forward all ten arguments, with `assetPath` possibly replaced and the other nine unchanged, and return the original's result.
 
 When the placeholder path cannot be had (binding missing, null or empty), log once at `ERROR` `LoadUnitDefinition: OpenLoader's shared stash tab placeholder definition cannot be served (core.paths.stash_placeholder_definition is <unbound|empty>); tab bodies keep the game's own definition.` and forward the game's own path. Without the original, return 0.
 
@@ -217,7 +217,7 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V206 | setting | via `get_launch_parameters`, 2 then 4 (reload) | field 2, then 4; no log |
 | V207 | setting | 700 three times, then 1000 three times | one `WARN`, one `ERROR`; field 700 |
 | V208 | setting | launch field unbound | nothing written; one `ERROR` naming the field |
-| V210 | 143 | unit in the state, id 41 | original gets the placeholder path and the other five arguments unchanged; 41 is a tab body |
+| V210 | 143 | unit in the state, id 41 | original gets the placeholder path as its third argument and the other nine arguments unchanged; 41 is a tab body |
 | V211 | 143 | unit not in the state | original gets the game's path |
 | V212 | 143 | placeholder binding unbound, called twice | game's path forwarded twice; one `ERROR`; unit is a tab body |
 | V213 | 143 | original unbound | returns 0; one `ERROR` |
@@ -251,7 +251,8 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V245 | state | game creation after bodies, a detached handle and a shown tab | bodies forgotten; handle no longer detached; shown *none* |
 | V246 | registration | register the group | exactly the eight ordinals; 137 absent |
 | V247 | 136 | entity id 0xFFFFF, even when that id is noted as a tab body and finds a unit in the state; developer log on | forwarded with `modelRef` unchanged; the asset is read through `modelRef`; no skip line |
-| V248 | 143 | unit not in the state; arguments 3 to 6 are 11, 12, 13, 0 | all six forwarded unchanged |
+| V248 | 143 | unit not in the state; all ten arguments distinct, with a 64-bit value in 5th, 8th and 10th, a negative 32-bit 7th and a set bool 9th | all ten forwarded unchanged at their own widths |
+| V281 | 143 | a tab body passed as the first, second and fourth arguments, another unit as the sixth | the sixth argument decides: neither unit is tracked, the game's path is forwarded |
 | V249 | 139 | visible item, 4th argument true then false | forwarded with that flag each time |
 | V271 | 139 | `game.field.unit.instance_key` unbound; an item that would be hidden, and a tab body | both forwarded untouched; nothing detached or tracked |
 | V272 | 138, 135 | 138 selects tab 5 on one panel, then next and back; a second panel | 6, then 5; the second panel starts at 0; a selection not in the list keeps the index |
@@ -270,7 +271,7 @@ All objects are fakegame structures and every constant is fake. The suite is `co
   - 135, 139 and 140: the game reads no return value, and writes only the low byte of a bool argument (only the low 32 bits of 140's 3rd).
   - 136: the 3rd argument is the entity id (confirmed), and 0xFFFFF means no entity. The 2nd argument is a pointer to the caller's shared pointer to the model, not the component object; `game.fn.model_component_asset_name` takes that pointer.
   - 139: the out-handle is 2nd and the record 3rd (confirmed); the call sites pass a 4th argument, a bool, which is forwarded.
-  - 143: the call sites pass six arguments (four in registers, two on the stack, the 6th being 0); all six are forwarded. That the asset path is the 2nd argument is **not yet verified** against the image.
+  - 143: the game passes ten arguments (four in registers, six on the stack); the asset path is the 3rd and the unit the 6th. All ten are forwarded, and the original's result is returned as is.
   - 140: the call sites pass `(ctx, handle, 1, 1)`; the handle is 2nd (confirmed); all four are forwarded.
   - 138 takes two arguments, 141 two (`list`, `inventory`, returning `list`) and 142 three.
   - 135 has no original: it replaces the game function, whose call site passes `(panel, 0, 0)`.

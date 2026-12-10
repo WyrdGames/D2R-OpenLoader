@@ -320,7 +320,7 @@ Both replace the game's routines that build a client-side instance for a unit, a
 1. If `source` is non-null and `game.fn.unit_has_state(source, game.const.state_shared_stash)` is non-zero:
    - `stash.note_tab_body(game.field.unit.id of source)`;
    - `stash.detach_entity(game.field.unit.instance_key of source)` (a null key is ignored);
-   - if `out` is non-null, set it to the empty result (`game.fn.mirror_result_clear(out)`) and return `out`; otherwise return null;
+   - if `out` is non-null, set it to the empty result (both 8-byte halves of the 16-byte result zeroed in place) and return `out`; otherwise return null;
    - the original is not called.
 2. Otherwise forward all arguments (six for 1028, five for 1029) to the original and return its result.
 
@@ -389,7 +389,6 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.fn.unit_has_state(unit, state)`, `game.fn.get_state_stat_list(unit, state)`, `game.fn.get_stat_in_list(gameVersion, list, stat, layer)` | functions | state test; state stat list; stat value in a list |
 | `game.const.state_portal_flag`, `game.const.stat_portal_flag` | constants | state and stat that supply the portal flag |
 | `game.const.state_shared_stash` | constant | the shared-stash state of tab bodies, which get no client instance (shared with group 07 and the stash group) |
-| `game.fn.mirror_result_clear(out)` | function | set an instance result to empty (shared with group 07) |
 | `game.fn.send_to_client(client, bytes, length)` | function | queue a server-to-client message |
 | `game.fn.set_portal_owner_name(unit, name)`, `game.fn.client_link_portal_owner(ownerId, portalId, twinId)` | functions | client-side portal ownership |
 | `game.fn.collision_at(ctx, x, y, mask)`, `game.fn.find_free_spot_near(ctx, point, a, b, mask, flagsB, c, d, e)`, `game.const.drop_extra_collision_mask` | functions, constant | point collision test; nearby free-spot search; extra mask ORed into both searches |

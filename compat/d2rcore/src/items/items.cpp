@@ -19,6 +19,26 @@
 
 using namespace ol::cr::items;
 
+/* The panel message and the session and unit flags the group reads; unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
+    {"game.fn.ui_name_token_init", OL_CR_BIND_FN},
+    {"game.fn.ui_message_build", OL_CR_BIND_FN},
+    {"game.fn.ui_message_set_argument", OL_CR_BIND_FN},
+    {"game.fn.ui_message_post", OL_CR_BIND_FN},
+    {"game.fn.ui_free_block", OL_CR_BIND_FN},
+    {"game.var.session", OL_CR_BIND_VAR},
+    {"game.field.ui_message.argument", OL_CR_BIND_FIELD},
+    {"game.field.unit.flags2", OL_CR_BIND_FIELD},
+    {"game.field.session.role", OL_CR_BIND_FIELD},
+    {"game.const.ui_name_token_size", OL_CR_BIND_CONST},
+    {"game.const.ui_message_size", OL_CR_BIND_CONST},
+    {"game.const.unit_flag_dead", OL_CR_BIND_CONST},
+    {"game.const.unit_flag_pending_removal", OL_CR_BIND_CONST},
+    {"game.const.session_role_listen_bit", OL_CR_BIND_CONST},
+    {"game.const.session_role_offline", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
+
 namespace {
 
 /* ================================================================
@@ -355,15 +375,15 @@ bool ConfirmCustomPagePlacement(void* item, const void* location,
     if (!gi || gi(owner) != inv) return false;
 
     /* 4. Player state */
-    uint32_t oflags = F_<uint32_t>(owner, BFld("game.field.unit.flags"));
+    uint32_t oflags = F_<uint32_t>(owner, BFld("game.field.unit.flags2"));
     if (oflags & static_cast<uint32_t>(FDead)) return false;
     if (hs && hs(owner, SRelBlock)) return false;
     int32_t dv = F_<int32_t>(owner, BFld("game.field.unit.data_version"));
     if (dv != DVClassic && dv != DVLod && dv != DVRotw) return false;
-    void** sesp = static_cast<void**>(BVar("game.var.session"));
-    if (!sesp || !*sesp) return false;
+    void* session = BVar("game.var.session");
+    if (!session) return false;
     {
-        int32_t role = F_<int32_t>(*sesp, BFld("game.field.session.role"));
+        int32_t role = F_<int32_t>(session, BFld("game.field.session.role"));
         int32_t masked = role & ~static_cast<int32_t>(SRoleBit);
         if (masked != static_cast<int32_t>(SRoleOff)) return false;
     }
@@ -418,7 +438,7 @@ bool ConfirmCustomPagePlacement(void* item, const void* location,
         if (found != 1) { release_guard(); return false; }
     }
     if (!psc(inv, &list)) { release_guard(); return false; }
-    if (F_<uint32_t>(owner, BFld("game.field.unit.flags")) &
+    if (F_<uint32_t>(owner, BFld("game.field.unit.flags2")) &
         static_cast<uint32_t>(FPending))
         { release_guard(); return false; }
 
@@ -1015,6 +1035,46 @@ bool IsPlayerItemRecipient(const void* player, const void* item) {
     return false;
 }
 
+/* The game builds a UI message from two name tokens, owns its argument string and posts it; the caller frees the argument. */
+constexpr intptr_t kMaxNameTokenSize = 0x100;
+constexpr intptr_t kMaxUiMessageSize = 0x200;
+
+const ol_cr_required_binding_t kPanelMessageBindings[] = {
+    {"game.fn.ui_name_token_init", OL_CR_BIND_FN},
+    {"game.fn.ui_message_build", OL_CR_BIND_FN},
+    {"game.fn.ui_message_set_argument", OL_CR_BIND_FN},
+    {"game.fn.ui_message_post", OL_CR_BIND_FN},
+    {"game.fn.ui_free_block", OL_CR_BIND_FN},
+    {"game.field.ui_message.argument", OL_CR_BIND_FIELD},
+    {"game.const.ui_name_token_size", OL_CR_BIND_CONST},
+    {"game.const.ui_message_size", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+bool PostPanelMessage(const char* target, const char* command, const char* argument) {
+    for (const ol_cr_required_binding_t* r = kPanelMessageBindings; r->name; ++r)
+        if (!ol_cr_bindings_is_bound(g_b, r->name, r->kind)) return false;
+    const intptr_t token_size = BCst("game.const.ui_name_token_size");
+    const intptr_t message_size = BCst("game.const.ui_message_size");
+    const intptr_t argument_slot = BFld("game.field.ui_message.argument");
+    if (token_size <= 0 || token_size > kMaxNameTokenSize || message_size <= 0 || message_size > kMaxUiMessageSize ||
+        argument_slot < 0 || argument_slot + static_cast<intptr_t>(sizeof(void*)) > message_size)
+        return false;
+
+    alignas(16) uint8_t target_token[kMaxNameTokenSize] = {};
+    alignas(16) uint8_t command_token[kMaxNameTokenSize] = {};
+    alignas(16) uint8_t message[kMaxUiMessageSize] = {};
+    BFn<void*(void*, const char*)>("game.fn.ui_name_token_init")(target_token, target);
+    BFn<void*(void*, const char*)>("game.fn.ui_name_token_init")(command_token, command);
+    BFn<void*(void*, const void*, const void*)>("game.fn.ui_message_build")(message, target_token, command_token);
+    BFn<void*(void*, const char*)>("game.fn.ui_message_set_argument")(message, argument);
+    BFn<void(void*)>("game.fn.ui_message_post")(message);
+    uint8_t* slot = message + argument_slot;
+    void* owned = F_<void*>(slot, 0);
+    if (owned) BFn<void(void*, void*)>("game.fn.ui_free_block")(slot, owned);
+    return true;
+}
+
 /* 6.1 OpenLootFilterItemPanel (1042) */
 void OpenLootFilterItemPanel(void* owner, uint32_t mode) {
     if (mode > 1 || !owner) return;
@@ -1027,18 +1087,7 @@ void OpenLootFilterItemPanel(void* owner, uint32_t mode) {
 
     F_<uint32_t>(owner, BFld("game.field.loot_filter_owner.mode")) = mode;
 
-    /* Post message */
-    {
-        auto mi = BFn<void(void*)>("game.fn.ui_message_init");
-        auto mt = BFn<void(void*, const char*)>("game.fn.ui_message_set_target");
-        auto ma = BFn<void(void*, const char*)>("game.fn.ui_message_set_argument");
-        auto mp = BFn<void(void*)>("game.fn.ui_message_post");
-        uint8_t msgbuf[256] = {};
-        if (mi) mi(msgbuf);
-        if (mt) mt(msgbuf, "PanelManager");
-        if (ma) ma(msgbuf, "LootFilterItemPanel");
-        if (mp) mp(msgbuf);
-    }
+    PostPanelMessage("PanelManager", "OpenPanel", "LootFilterItemPanel");
 
     void* panel = rootPanel;
     if (!panel && rootUi && findP)

@@ -102,7 +102,12 @@ void test_off_mode(ol::cr::ExportTable &off) {
     ol::cr::Bindings empty;
     CR_CHECK_EQ(ol_cr_register_all(off.get(), empty.get()), size_t{OL_CR_EXPORT_TOTAL});
     const char *missing = ol_cr_first_unbound_required(empty.get());
-    CR_CHECK(missing && std::string(missing) == "game.fn.platform_factory");
+    const char *first_listed = nullptr;
+    size_t group_count = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&group_count);
+    for (size_t i = 0; i < group_count && !first_listed; ++i)
+        if (groups[i].required) first_listed = groups[i].required->name;
+    CR_CHECK(missing && first_listed && std::string(missing) == first_listed);
 
 #if defined(__unix__)
     auto place = off.find_by_ordinal<std::remove_pointer_t<PlaceBorderFn>>(1355);

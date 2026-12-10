@@ -7,6 +7,7 @@
 #include "combat_core.hpp"
 #include "stash_state.hpp"
 #include "openloader/compat/d2rcore_seam.h"
+#include "openloader/compat/d2rcore_unit_inline.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,32 @@
 #include <cstring>
 #include <string>
 #include <vector>
+
+/* The unit-state and stat-list reads the group does inline; unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_combat_required[] = {
+    {"game.fn.unit_position_xy", OL_CR_BIND_FN},
+    {"game.fn.unit_statlist", OL_CR_BIND_FN},
+    {"game.var.calc_function_table", OL_CR_BIND_VAR},
+    {"game.field.unit.seed", OL_CR_BIND_FIELD},
+    {"game.field.unit.flags2", OL_CR_BIND_FIELD},
+    {"game.field.state_set.bits", OL_CR_BIND_FIELD},
+    {"game.field.unit_statlist.first_list", OL_CR_BIND_FIELD},
+    {"game.field.statlist.state", OL_CR_BIND_FIELD},
+    {"game.field.statlist.source_id", OL_CR_BIND_FIELD},
+    {"game.field.statlist.source_class", OL_CR_BIND_FIELD},
+    {"game.field.statlist.next", OL_CR_BIND_FIELD},
+    {"game.field.data_tables.itemstatcost_rows", OL_CR_BIND_FIELD},
+    {"game.field.data_tables.itemstatcost_count", OL_CR_BIND_FIELD},
+    {"game.const.seed_multiplier", OL_CR_BIND_CONST},
+    {"game.const.unit_flag_has_owner", OL_CR_BIND_CONST},
+    {"game.const.calc_function_last_id", OL_CR_BIND_CONST},
+    {"game.const.itemstatcost_row_size", OL_CR_BIND_CONST},
+    {"game.const.stats_fixed_point_low_first", OL_CR_BIND_CONST},
+    {"game.const.stats_fixed_point_low_count", OL_CR_BIND_CONST},
+    {"game.const.stats_fixed_point_high_first", OL_CR_BIND_CONST},
+    {"game.const.stats_fixed_point_high_count", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
 
 static const ol_cr_bindings_t* B = nullptr;
 static CrCombatCore* Core = nullptr;
@@ -26,6 +53,8 @@ static Fn* gfn(const char* n) {
 static intptr_t gf(const char* n) { return ol_cr_bindings_get_field(B, n); }
 static intptr_t gc(const char* n) { return ol_cr_bindings_get_const(B, n); }
 static void* gv(const char* n) { return ol_cr_bindings_get_var(B, n); }
+
+namespace inl = ol::cr::unit_inline;
 
 template<typename T>
 static T rd(const void* o, intptr_t off) {
@@ -74,6 +103,11 @@ static uint32_t hash_val(uint32_t x) {
     uint32_t m = static_cast<uint32_t>(gc("game.const.seed_multiplier"));
     uint32_t i = static_cast<uint32_t>(gc("game.const.seed_increment"));
     return x * m + i;
+}
+
+static uint32_t unit_rng_mod(void* unit, uint32_t modulus, uint32_t unbound) {
+    uint32_t r = 0;
+    return inl::rng_next(B, unit, &r) ? r % modulus : unbound;
 }
 
 static int32_t clamp_level(int32_t x, int32_t mx) {
@@ -259,13 +293,7 @@ static CrResolveResult eval_func_cb(void* raw, int32_t id,
         return {has_modifier_id(udata(tested), static_cast<uint8_t>(mid)) ? 1 : 0, true};
     }
 
-    auto* ftbl = static_cast<void*>(gv("game.var.calc_function_table"));
-    if (!ftbl) return {0, false};
-
-    struct FuncEntry { void (*fn)(void); int32_t arity; };
-    auto get_entry = gfn<FuncEntry*(void*, int32_t)>("game.fn.calc_func_entry");
-    if (!get_entry) return {0, false};
-    auto* e = get_entry(ftbl, id);
+    const inl::CalcEntry* e = inl::calc_entry(B, id);
     if (!e || !e->fn) return {0, false};
     if (e->arity >= 0 && e->arity != argc) return {0, false};
 
@@ -289,11 +317,8 @@ static int64_t threat_bonus(void* game, void* boss, void* target) {
 
     uint32_t bid = uid(boss);
     int16_t bcls = uclass(boss);
-    auto find_src = gfn<void*(void*, int32_t, uint32_t, int16_t)>(
-        "game.fn.statlist_find_by_state_and_source");
-    if (!find_src) return 0;
-    void* tlist = find_src(target, static_cast<int32_t>(gc("game.const.state_prime_evil_threat")),
-                           bid, bcls);
+    void* tlist = inl::statlist_find_by_state_and_source(
+        B, target, static_cast<int32_t>(gc("game.const.state_prime_evil_threat")), bid, bcls);
     if (!tlist) return 0;
     auto list_stat = gfn<int32_t(uint8_t, void*, int32_t, int32_t)>(
         "game.fn.statlist_get_stat");
@@ -315,9 +340,8 @@ static int64_t threat_bonus(void* game, void* boss, void* target) {
         static_cast<const char*>(ms) + tr_off);
     int32_t range = ranges[diff];
 
-    auto pos = gfn<void(void*, int32_t*, int32_t*)>("game.fn.unit_position_xy");
     int32_t tx = 0, ty = 0;
-    if (pos) pos(target, &tx, &ty);
+    if (!inl::position(B, target, &tx, &ty)) return 0;
     auto dist_fn = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.unit_distance_to");
     int32_t dist = dist_fn ? dist_fn(boss, tx, ty) : 0;
 
@@ -386,8 +410,7 @@ static void* Export_CreateMirroredUnitInstance(
             if (has && has(source, static_cast<int32_t>(gc("game.const.state_shared_stash")))) {
                 ol::cr::stash::note_tab_body(uid(source));
                 ol::cr::stash::detach_entity(rd<void*>(source, gf("game.field.unit.instance_key")));
-                auto clr = gfn<void*(void*)>("game.fn.mirror_result_clear");
-                if (clr && out) clr(out);
+                inl::mirror_result_clear(out);
                 return out;
             }
         }
@@ -528,10 +551,8 @@ static int64_t Export_ServerSkillStartBindDemon(
 
             /* tether missile */
             int32_t srv_missile = rd<int32_t>(skill, gf("game.field.skill_record.server_missile"));
-            if (srv_missile >= 0) {
-                auto upos = gfn<void(void*, int32_t*, int32_t*)>("game.fn.unit_position_xy");
-                int32_t tx = 0, ty = 0;
-                if (upos) upos(target, &tx, &ty);
+            int32_t tx = 0, ty = 0;
+            if (srv_missile >= 0 && inl::position(B, target, &tx, &ty)) {
                 auto cm = gfn<void*(void*, void*, void*, int32_t, int32_t, int32_t,
                                      int32_t, int32_t, uint32_t)>(
                     "game.fn.create_server_missile");
@@ -637,23 +658,20 @@ static void Export_ApplyBindDemonBoundStats(void* owner, void* monster) {
             auto gdt = gfn<void*(uint8_t)>("game.fn.get_data_tables");
             void* tables = gdt ? gdt(bank) : nullptr;
             if (!tables) goto check_aura;
-            int32_t isc_count = rd<int32_t>(tables, gf("game.field.data_tables.itemstatcost_count"));
-            auto isc_row_fn = gfn<void*(void*, int32_t)>("game.fn.itemstatcost_row");
             auto set_base = gfn<void(void*, int32_t, int32_t, int32_t)>("game.fn.set_unit_base_stat");
             auto bcast = gfn<void(void*, void*, int32_t, int32_t, int32_t, void*, int32_t)>(
                 "game.fn.broadcast_stat_change");
             auto token = gfn<int32_t(void*)>("game.fn.stat_update_token");
-            auto fp_set = reinterpret_cast<const uint8_t*>(
-                static_cast<uintptr_t>(gc("game.const.stats_fixed_point")));
 
             for (int k = 0; k < 5; ++k) {
                 int32_t stat = row->bound_stat[k];
-                if (stat < 0 || stat >= isc_count) continue;
+                void* isc_r = stat < 0 ? nullptr : inl::itemstatcost_row(B, tables, static_cast<uint64_t>(stat));
+                if (!isc_r) continue;
                 int32_t val = eval_monpet(bank, monster, owner,
                     static_cast<uint32_t>(row->bound_stat_formula[k]));
-                if (fp_set && fp_set[stat]) val <<= 8;
+                bool fixed_point = false;
+                if (inl::stat_is_fixed_point(B, stat, &fixed_point) && fixed_point) val <<= 8;
                 if (set_base) set_base(monster, stat, val, 0);
-                void* isc_r = isc_row_fn ? isc_row_fn(tables, stat) : nullptr;
                 if (bcast && token)
                     bcast(game, monster, stat,
                           static_cast<int32_t>(gc("game.const.stat_change_kind")),
@@ -880,15 +898,14 @@ static int64_t Export_ClientDoHerald(void* missile, float arg2) {
         }
 
         /* trail spawn with collision check */
-        auto rng = gfn<uint32_t(void*)>("game.fn.unit_rng_next");
         auto uroom = gfn<void*(void*)>("game.fn.unit_room");
         auto rcc = gfn<int32_t(void*, int32_t, int32_t, int32_t)>(
             "game.fn.room_check_collision");
 
         int32_t nx = x, ny = y;
         for (int attempt = 0; attempt < 3; ++attempt) {
-            nx = x + 3 - static_cast<int32_t>(rng ? rng(missile) % 6 : 0);
-            ny = y + 3 - static_cast<int32_t>(rng ? rng(missile) % 6 : 0);
+            nx = x + 3 - static_cast<int32_t>(unit_rng_mod(missile, 6, 0));
+            ny = y + 3 - static_cast<int32_t>(unit_rng_mod(missile, 6, 0));
             void* room = uroom ? uroom(missile) : nullptr;
             if (room && rcc && rcc(room, nx, ny,
                 static_cast<int32_t>(gc("game.const.collision_mask_trail"))) == 0)
@@ -926,9 +943,9 @@ static int64_t Export_DamageSoaringStrike(
         void* rec = get_mr ? get_mr(bank, cls) : nullptr;
         if (!rec) return 0;
 
-        uint32_t ufl = rd<uint32_t>(missile, gf("game.field.unit.flags"));
+        bool has_owner = false;
         void* owner = nullptr;
-        if (ufl & static_cast<uint32_t>(gc("game.const.unit_flag_has_owner"))) {
+        if (inl::flag2(B, missile, "game.const.unit_flag_has_owner", &has_owner) && has_owner) {
             auto find = gfn<void*(void*, int32_t, int32_t)>("game.fn.find_unit");
             if (find) owner = find(game,
                 rd<int32_t>(missile, gf("game.field.unit.owner_kind")),
@@ -985,9 +1002,7 @@ static int64_t Export_DamageSoaringStrike(
             int32_t lv = rd<int32_t>(md, gf("game.field.missile_data.level"));
             int32_t c = emc ? emc(bank, missile, owner, bc, cls, lv) : 0;
             if (c >= 1) {
-                auto rng = gfn<uint32_t(void*)>("game.fn.unit_rng_next");
-                uint32_t r = rng ? rng(missile) % 100 : 100;
-                if (static_cast<int32_t>(r) < c) {
+                if (static_cast<int32_t>(unit_rng_mod(missile, 100, 100)) < c) {
                     uint32_t f2 = rd<uint32_t>(damage, di_f2);
                     f2 |= static_cast<uint32_t>(gc("game.const.damage_flag_bonus_hit"));
                     wr<uint32_t>(damage, di_f2, f2);
@@ -1435,11 +1450,9 @@ static int64_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void
         int32_t dmg = rd<int32_t>(comp_val, 0);
         int32_t state_pe = static_cast<int32_t>(gc("game.const.state_prime_evil_threat"));
         uint32_t boss_id = uid(defender);
-        int16_t boss_cls = dcls;
+        int32_t boss_cls = dcls;
 
-        auto find_src = gfn<void*(void*, int32_t, uint32_t, int16_t)>(
-            "game.fn.statlist_find_by_state_and_source");
-        void* tlist = find_src ? find_src(holder, state_pe, boss_id, boss_cls) : nullptr;
+        void* tlist = inl::statlist_find_by_state_and_source(B, holder, state_pe, boss_id, boss_cls);
 
         int32_t frame = rd<int32_t>(game, gf("game.field.game.frame"));
         int32_t end = frame + 250;
@@ -1467,9 +1480,7 @@ static int64_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void
                 static_cast<int32_t>(gc("game.const.statlist_attach_mode")));
             auto set_st = gfn<void(void*, int32_t)>("game.fn.statlist_set_state");
             if (set_st) set_st(tlist, state_pe);
-            auto set_src = gfn<void(void*, uint32_t, int16_t)>(
-                "game.fn.statlist_set_source");
-            if (set_src) set_src(tlist, boss_id, boss_cls);
+            inl::statlist_set_source(B, tlist, boss_id, boss_cls);
             if (list_set) list_set(bank, tlist,
                 static_cast<int32_t>(gc("game.const.stat_threat")), 1, 0);
             auto set_cb = gfn<void(void*, void(*)(void*, int32_t, void*))>(
@@ -1549,10 +1560,8 @@ static int64_t Export_ServerSkillDoSigilDeath(
             "game.fn.server_skill_target_point");
         int32_t x = 0, y = 0;
         if (stp) stp(game, caster, &x, &y);
-        if (x != 0 && y != 0) {
-            auto upos = gfn<void(void*, int32_t*, int32_t*)>("game.fn.unit_position_xy");
-            int32_t cx = 0, cy = 0;
-            if (upos) upos(caster, &cx, &cy);
+        int32_t cx = 0, cy = 0;
+        if (x != 0 && y != 0 && inl::position(B, caster, &cx, &cy)) {
             int32_t dx = x > cx ? x - cx : cx - x;
             int32_t dy = y > cy ? y - cy : cy - y;
             int32_t mn = dx < dy ? dx : dy;
@@ -1787,31 +1796,26 @@ static void Export_RemoveRemHitStates(void* unit) {
         if (!tables) return;
         void* state_set = rd<void*>(unit, gf("game.field.unit.state_set"));
         if (!state_set) return;
-        int32_t scount = rd<int32_t>(tables, gf("game.field.data_tables.state_count"));
-        int32_t max_sc = static_cast<int32_t>(gc("game.const.max_state_count"));
-        if (scount > max_sc) return;
+        const uint64_t scount = rd<uint64_t>(tables, gf("game.field.data_tables.state_count"));
+        if (scount > static_cast<uint64_t>(gc("game.const.max_state_count"))) return;
         void* remhit = rd<void*>(tables, gf("game.field.data_tables.remhit_states"));
         if (!remhit) return;
 
-        auto snap = gfn<void*(void*)>("game.fn.unit_state_snapshot");
-        auto* snapshot = snap ? static_cast<const uint8_t*>(snap(unit)) : nullptr;
-        if (!snapshot) return;
+        std::vector<int32_t> states;
+        if (!inl::remhit_states_set_on(B, state_set, remhit, scount, &states)) return;
 
-        auto remhit_check = gfn<int32_t(void*, int32_t)>("game.fn.remhit_contains");
         auto find_state = gfn<void*(void*, int32_t)>("game.fn.statlist_find_by_state");
         auto detach = gfn<void(void*, void*)>("game.fn.statlist_detach");
         auto free_fn = gfn<void(void*, void*)>("game.fn.statlist_free");
         auto set_state = gfn<void(void*, int32_t, int32_t)>("game.fn.set_unit_state");
 
-        for (int32_t s = 0; s < scount; ++s) {
-            if (!snapshot[s]) continue;
-            if (!remhit_check || !remhit_check(tables, s)) continue;
-            void* list = find_state ? find_state(unit, s) : nullptr;
+        for (int32_t st : states) {
+            void* list = find_state ? find_state(unit, st) : nullptr;
             if (list) {
                 if (detach) detach(unit, list);
                 if (free_fn) free_fn(context, list);
             }
-            if (set_state) set_state(unit, s, 0);
+            if (set_state) set_state(unit, st, 0);
         }
     } catch (...) {}
 }

@@ -21,6 +21,15 @@
 #include <string>
 #include <vector>
 
+/* The active session is the game's inline session object; unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_network_required[] = {
+    {"game.var.active_session", OL_CR_BIND_VAR},
+    {"game.field.session.kind", OL_CR_BIND_FIELD},
+    {"game.field.session.connection", OL_CR_BIND_FIELD},
+    {"game.const.session_kind_tcpip", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
+
 /* ═══════════════════════════════════════════════════════════════════════
  *  Module state (§0.2)
  * ═══════════════════════════════════════════════════════════════════════ */
@@ -197,9 +206,8 @@ static auto RunShutdown(F &&f) -> decltype(f()) {
 
 /* §1.3 TcpSessionLive */
 static bool TcpSessionLive() {
-    void **vp = static_cast<void **>(g_var("game.var.active_session"));
-    if (!vp || !*vp) return false;
-    void *ses = *vp;
+    void *ses = g_var("game.var.active_session");
+    if (!ses) return false;
     auto kind = rd<int64_t>(ses, g_field("game.field.session.kind"));
     if (kind != g_const("game.const.session_kind_tcpip")) return false;
     auto conn = rd<void *>(ses, g_field("game.field.session.connection"));
@@ -1956,9 +1964,7 @@ static void EXPORT_SendClientGameplayPacket(
                     g_field("game.field.sync_packet.value"), sv);
 
                 /* Send through 1107 with active_session */
-                auto *ses_ptr = static_cast<void **>(
-                    g_var("game.var.active_session"));
-                void *ses = ses_ptr ? *ses_ptr : nullptr;
+                void *ses = g_var("game.var.active_session");
 
                 /* Build a ByteSpan for the sync packet */
                 intptr_t f_begin = g_field("game.field.byte_span.begin");
