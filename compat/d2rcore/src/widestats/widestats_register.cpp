@@ -66,6 +66,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_UnitPendingRemoval, "game.fn.UnitPendingRemoval");
     RESOLVE_FN(fn_UnitUsedSkill, "game.fn.UnitUsedSkill");
     RESOLVE_FN(fn_SkillId, "game.fn.SkillId");
+    RESOLVE_FN(fn_UnitPlayerClass, "game.fn.UnitPlayerClass");
     RESOLVE_FN(fn_SkillOwnerItemId, "game.fn.SkillOwnerItemId");
     RESOLVE_FN(fn_FindUnitSkill, "game.fn.FindUnitSkill");
     RESOLVE_FN(fn_AddUnitSkill, "game.fn.AddUnitSkill");
@@ -197,12 +198,14 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_unit_clientFrozen, "game.field.Unit.clientFrozen");
     RESOLVE_FIELD(f_unit_clientRefreshPending, "game.field.Unit.clientRefreshPending");
     RESOLVE_FIELD(f_unit_inventory, "game.field.Unit.inventory");
+    RESOLVE_FIELD(f_unit_flags, "game.field.unit.flags");
 
     RESOLVE_FIELD(f_skill_baseLevel, "game.field.Skill.baseLevel");
     RESOLVE_FIELD(f_skill_quantity, "game.field.Skill.quantity");
     RESOLVE_FIELD(f_skill_row, "game.field.Skill.row");
+    RESOLVE_FIELD(f_skill_bonusLevel, "game.field.Skill.bonusLevel");
     RESOLVE_FIELD(f_skillrow_charClass, "game.field.SkillRow.charClass");
-    RESOLVE_FIELD(f_skillrow_tab, "game.field.SkillRow.tab");
+    RESOLVE_FIELD(f_skilldescrow_tab, "game.field.SkillDescRow.tab");
     RESOLVE_FIELD(f_skillrow_elemental, "game.field.SkillRow.elemental");
     RESOLVE_FIELD(f_skillrow_costMult, "game.field.SkillRow.costMult");
     RESOLVE_FIELD(f_skillrow_costAdd, "game.field.SkillRow.costAdd");
@@ -263,8 +266,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_client_dataCtx, "game.field.Client.dataCtx");
 
     RESOLVE_FIELD(f_monstatsrow_statsIndex, "game.field.MonStatsRow.statsIndex");
-    RESOLVE_FIELD(f_monstatsrow_playerClass, "game.field.MonStatsRow.playerClass");
-    RESOLVE_FIELD(f_monstatsrow_monsterFlag, "game.field.MonStatsRow.monsterFlag");
     RESOLVE_FIELD(f_monstats2row_componentCounts, "game.field.MonStats2Row.componentCounts");
 
     RESOLVE_FIELD(f_bs_buffer, "game.field.BitStream.buffer");
@@ -309,6 +310,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_ItemQualityUnique, "game.const.ItemQualityUnique");
     RESOLVE_CONST(c_ItemQualityCrafted, "game.const.ItemQualityCrafted");
     RESOLVE_CONST(c_PlayerClassCount, "game.const.PlayerClassCount");
+    RESOLVE_CONST(c_UnitFlagPlayerClassMonster, "game.const.UnitFlagPlayerClassMonster");
     RESOLVE_CONST(c_EquippedBodyLocCount, "game.const.EquippedBodyLocCount");
     RESOLVE_CONST(c_RepairPriceKind, "game.const.RepairPriceKind");
     RESOLVE_CONST(c_EffectTypeImmediate, "game.const.EffectTypeImmediate");
