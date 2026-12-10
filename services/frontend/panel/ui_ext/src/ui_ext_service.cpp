@@ -340,9 +340,10 @@ void UiExtService::SetEvents(UiExtEvents* events) noexcept {
     events_ = events;
 }
 
-void UiExtService::SetUiThread(std::thread::id id) noexcept {
+void UiExtService::SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post) {
     std::lock_guard lock(mutex_);
     uiThread_ = id;
+    postToUi_ = std::move(post);
 }
 
 void UiExtService::SetPhase(uint32_t phase) noexcept {
@@ -459,6 +460,8 @@ ol_result UiExtService::AttachChildLayout(ol_plugin self, const ol_uix_child_lay
     if (desc->rect.width < 0 || desc->rect.height < 0) return OL_ERR_INVALID_ARG;
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.attachChildLayout == nullptr) return OL_ERR_UNSUPPORTED;
@@ -586,6 +589,8 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
     if (stride < OL_UIX_PATCH_OP_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
     if (!OnUiThreadOrAttach()) return OL_ERR_WRONG_THREAD; // ANY during OL_PHASE_ATTACH, else UI
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         PatchRecord rec;
         rec.owner = self.value;
         rec.priority = desc->priority;
@@ -901,6 +906,8 @@ ol_result UiExtService::AddWidgetListener(ol_plugin self, const ol_uix_widget_li
     }
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setWidgetEventMask == nullptr) return OL_ERR_UNSUPPORTED;
@@ -944,6 +951,8 @@ ol_result UiExtService::AddHoverTextProvider(ol_plugin self, const char* panel, 
     if (callback == nullptr || outProvider == nullptr) return OL_ERR_INVALID_ARG;
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setWidgetEventMask == nullptr) return OL_ERR_UNSUPPORTED;
@@ -1012,6 +1021,8 @@ void UiExtService::OnWidgetEvent(const ol_ui_ext_be_widget_event* event) noexcep
         }
         copyText(ev.path, event->path != nullptr ? std::string(event->path) : std::string());
         for (const auto& l : matches) {
+            const api::PluginCallGate::Call call(calls_, l.owner);
+            if (!call) continue;
             {
                 // A listener removed by an earlier callback of this event is
                 // not called.
@@ -1054,6 +1065,8 @@ uint32_t UiExtService::OnHoverText(const char* panelName, const char* path, uint
         copyText(q.path, path != nullptr ? std::string(path) : std::string());
         copyText(q.panelName, panelName != nullptr ? std::string(panelName) : std::string());
         for (const auto& h : chain) {
+            const api::PluginCallGate::Call call(calls_, h.owner);
+            if (!call) continue;
             {
                 std::lock_guard lock(mutex_);
                 const bool alive = std::any_of(hovers_.begin(), hovers_.end(),
@@ -1090,6 +1103,8 @@ ol_result UiExtService::SetOverlayExt(ol_plugin self, ol_overlay overlay, const 
     if ((ext->flags & ~OL_UIX_OVERLAY_USER_TOGGLE) != 0) return OL_ERR_INVALID_ARG;
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setOverlayPlacement == nullptr) return OL_ERR_UNSUPPORTED;
@@ -1130,6 +1145,8 @@ ol_result UiExtService::SetOverlayExt(ol_plugin self, ol_overlay overlay, const 
 ol_result UiExtService::SetOverlayOrder(ol_plugin self, ol_overlay overlay, int32_t zOrder) noexcept {
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setOverlayPlacement == nullptr) return OL_ERR_UNSUPPORTED;
@@ -1258,6 +1275,8 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
     const uint32_t stride = desc->settings[0].structSize;
     if (stride < OL_UIX_SETTING_DESC_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         if (desc->settingCount > Limits().maxSettingsPerPage) return OL_ERR_LIMIT;
         PageRecord page;
         page.owner = self.value;
@@ -1535,13 +1554,20 @@ ol_result UiExtService::OnSettingValue(uint64_t pageId, const char* key, const o
 
 // ---- unload ---------------------------------------------------------------------------
 
+void UiExtService::QuiescePlugin(ol_plugin plugin) noexcept {
+    calls_.Close(plugin.value);
+    calls_.Drain(plugin.value);
+}
+
 void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
+    QuiescePlugin(plugin);
     try {
-        const Snapshot s = Take();
         std::vector<uint64_t> pageIds;
         std::vector<std::string> layouts;
+        std::function<void(std::function<void()>)> post;
         {
             std::lock_guard lock(mutex_);
+            post = postToUi_;
             std::erase_if(listeners_, [&](const ListenerRecord& l) { return l.owner == plugin.value; });
             std::erase_if(hovers_, [&](const HoverRecord& h) { return h.owner == plugin.value; });
             for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
@@ -1563,6 +1589,20 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             }
             childCounts_.erase(plugin.value);
         }
+        if (OnUiThread()) {
+            CleanUpHost(pageIds, layouts);
+            return;
+        }
+        post([alive = std::weak_ptr<UiExtService*>(alive_), pageIds, layouts] {
+            if (const auto service = alive.lock()) (*service)->CleanUpHost(pageIds, layouts);
+        });
+    } catch (...) {
+    }
+}
+
+void UiExtService::CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept {
+    try {
+        const Snapshot s = Take();
         if (s.bound) {
             for (const uint64_t id : pageIds) {
                 if (s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(id, s.userData);

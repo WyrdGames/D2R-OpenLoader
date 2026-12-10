@@ -392,7 +392,9 @@ typedef const ol_plugin_manifest* (OL_CALL *ol_plugin_query_fn)(void) OL_NOEXCEP
 typedef ol_result (OL_CALL *ol_plugin_load_fn)(const ol_load_params* params) OL_NOEXCEPT_TYPE;
 /* ol_plugin_unload: once, after the plugin's last callback (none runs once
  * unload starts), in reverse load order. Workers are already stopped.
- * Registrations left over are removed by the core after it returns. */
+ * Registrations left over are removed by the core after it returns. Not
+ * called when another plugin still leases one of its services once the
+ * core's wait ends; the library then stays mapped. */
 typedef void (OL_CALL *ol_plugin_unload_fn)(ol_plugin self) OL_NOEXCEPT_TYPE;
 
 #define OL_PLUGIN_QUERY_SYMBOL  "ol_plugin_query"
@@ -521,7 +523,8 @@ typedef struct ol_core_api {
                                       const void** outTable) OL_NOEXCEPT_TYPE;
     /* ANY. Publish a plugin table under a name (1..63 of [A-Za-z0-9_.-]).
      * table must stay valid until unpublishService returned OL_OK or the
-     * plugin unloaded. OL_ERR_CONFLICT when the name is taken. */
+     * plugin unloaded. OL_ERR_CONFLICT when the name is taken,
+     * OL_ERR_STALE_HANDLE once the plugin's unload started. */
     ol_result (OL_CALL *publishService)(ol_plugin self, const char* name, uint32_t version,
                                         const void* table, ol_service* outService) OL_NOEXCEPT_TYPE;
     /* ANY [LH-08]. Withdraw: no new acquisitions; every lease holder gets
@@ -615,7 +618,8 @@ typedef struct ol_core_api {
 
     /* -- console [LH-18] --------------------------------------------------- */
 
-    /* ANY. OL_ERR_CONFLICT when the name is taken. */
+    /* ANY. OL_ERR_CONFLICT when the name is taken, OL_ERR_STALE_HANDLE once
+     * the plugin's unload started. */
     ol_result (OL_CALL *registerCommand)(ol_plugin self, const ol_command_desc* desc, ol_command* outCommand) OL_NOEXCEPT_TYPE;
     ol_result (OL_CALL *unregisterCommand)(ol_plugin self, ol_command command) OL_NOEXCEPT_TYPE;
     /* Run one console line and capture its output (text copy-out). Runs

@@ -23,6 +23,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "test_support.h"
 #include FIXTURE_PATHS_HEADER
@@ -945,9 +946,41 @@ int32_t OL_CALL FakeCreatePanel(const char*, uint32_t, ol_ui_panel_id* outId, vo
 	return OL_OK;
 }
 
+std::atomic<int> g_panelsDestroyed {0};
+std::atomic<int> g_destroysOffUiThread {0};
+std::thread::id  g_uiThreadId;
+
 int32_t OL_CALL FakeDestroyPanel(ol_ui_panel_id, void*) OL_NOEXCEPT {
+	++g_panelsDestroyed;
+	if (std::this_thread::get_id() != g_uiThreadId) {
+		++g_destroysOffUiThread;
+	}
 	return OL_OK;
 }
+
+// The calling thread as the UI thread; tasks posted to it run when Run() is called.
+struct UiQueue {
+	std::mutex                         mutex;
+	std::vector<std::function<void()>> tasks;
+
+	UiThread Binding() {
+		g_uiThreadId = std::this_thread::get_id();
+		return {g_uiThreadId, [this](std::function<void()> task) {
+			        std::lock_guard lock(mutex);
+			        tasks.push_back(std::move(task));
+		        }};
+	}
+	void Run() {
+		std::vector<std::function<void()>> queued;
+		{
+			std::lock_guard lock(mutex);
+			queued.swap(tasks);
+		}
+		for (auto& task : queued) {
+			task();
+		}
+	}
+};
 
 ol_ui_backend MakeFakeUiBackend() {
 	ol_ui_backend backend {};
@@ -969,7 +1002,8 @@ void OpenApiUiUnsupported() {
 	// Once the host binds a backend a plugin loaded later gets the table, and a call from another thread is WRONG_THREAD.
 	openloader::test::ClearRecords();
 	const ol_ui_backend backend = MakeFakeUiBackend();
-	host.core->BindOpenUi(&backend, nullptr, std::this_thread::get_id());
+	UiQueue ui;
+	host.core->BindOpenUi(&backend, nullptr, ui.Binding());
 	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
 	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
 	host.core->UnloadLoadedPlugins();
@@ -980,9 +1014,10 @@ void OpenApiUiUnsupported() {
 void OpenApiUnloadRace() {
 	Game game("open_api_unload_race");
 	game.Put(FIXTURE_DLL_open_race, LoadScope::Mod, L"open_race.dll");
+	UiQueue ui;
 	Host host;
 	const ol_ui_backend backend = MakeFakeUiBackend();
-	host.core->BindOpenUi(&backend, nullptr, std::this_thread::get_id());
+	host.core->BindOpenUi(&backend, nullptr, ui.Binding());
 	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
 	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
 
@@ -1003,12 +1038,51 @@ void OpenApiUnloadRace() {
 	CHECK(unload > end);
 	CHECK(HasRecord("openready:open.race:late:0"));
 	CHECK(HasRecord("openunload:open.race:self"));
+	// The unload ran off the UI thread: the backend destroys its two panels only once the UI thread gets to them.
+	CHECK_EQ(g_panelsDestroyed.load(), 0);
+	ui.Run();
+	CHECK_EQ(g_panelsDestroyed.load(), 2);
+	CHECK_EQ(g_destroysOffUiThread.load(), 0);
 
 	// Same session, same panel names: nothing of the first load is left behind.
 	openloader::test::ClearRecords();
 	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
 	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
 	host.core->UnloadLoadedPlugins();
+}
+
+// A provider that another plugin still leases from keeps its state and its code: no unload export, no unmap.
+void CheckLeasedProviderStays(Host& host, const fs::path& provider, const fs::path& holder) {
+	CHECK(IsMapped(provider));
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(HasRecord("openlease:open.holder:answer:42"));
+	CHECK(HasRecord("openunload:open.holder:self"));
+	CHECK(!HasRecord("openunload:open.provider:self"));
+	CHECK(IsMapped(provider));
+	CHECK(!IsMapped(holder));
+	std::lock_guard lock(host.log.mutex);
+	CHECK(std::find(host.log.lines.begin(), host.log.lines.end(), "OL-LEASE-BUSY plugin=open.provider module stays loaded")
+	      != host.log.lines.end());
+}
+
+void OpenApiLeaseBusy() {
+	Game game("open_api_lease_busy");
+	const fs::path holder   = game.Put(FIXTURE_DLL_open_holder, LoadScope::Mod, L"a_holder.dll");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider, LoadScope::Mod, L"b_provider.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {2});
+	CHECK(HasRecord("openlease:open.holder:acquired:0"));
+	CheckLeasedProviderStays(host, provider, holder);
+}
+
+void OpenApiRefusedProvider() {
+	Game game("open_api_refused_provider");
+	const fs::path holder   = game.Put(FIXTURE_DLL_open_holder, LoadScope::Mod, L"a_holder.dll");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider_refuse, LoadScope::Mod, L"b_provider.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openlease:open.holder:acquired:0"));
+	CheckLeasedProviderStays(host, provider, holder);
 }
 
 void OpenApiDirectory() {
@@ -1103,6 +1177,8 @@ int main(int argc, char** argv) {
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
 		{"open_api_unload_race", OpenApiUnloadRace},
+		{"open_api_lease_busy", OpenApiLeaseBusy},
+		{"open_api_refused_provider", OpenApiRefusedProvider},
 		{"open_api_ui_unsupported", OpenApiUiUnsupported},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};

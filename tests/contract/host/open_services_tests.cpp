@@ -13,10 +13,14 @@
 #include <openloader/research.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,21 +41,106 @@ void Check(bool condition, const char* text, int line) {
 
 #define CHECK(cond) Check((cond), #cond, __LINE__)
 
+// The host's UI thread: backend calls that clean up must run on it, and queued tasks wait for Run().
+struct UiHost {
+	std::thread::id thread = std::this_thread::get_id();
+	std::mutex mutex;
+	std::vector<std::function<void()>> tasks;
+
+	openloader::core::UiThread Binding() {
+		return {thread, [this](std::function<void()> task) {
+			        std::lock_guard lock(mutex);
+			        tasks.push_back(std::move(task));
+		        }};
+	}
+	void Run() {
+		std::vector<std::function<void()>> queued;
+		{
+			std::lock_guard lock(mutex);
+			queued.swap(tasks);
+		}
+		for (auto& task : queued) task();
+	}
+};
+
+struct BackendLog {
+	std::thread::id thread = std::this_thread::get_id();
+	std::atomic<int> destroyed {0};
+	std::atomic<int> offThread {0};
+	std::atomic<uint32_t> eventMask {0};
+	std::function<void()> reenter;
+
+	void Called() {
+		if (std::this_thread::get_id() != thread) ++offThread;
+		if (reenter) reenter();
+	}
+};
+
+BackendLog* g_backend = nullptr;
+
 int32_t OL_CALL FakeCreatePanel(const char*, uint32_t, ol_ui_panel_id* outId, void*) OL_NOEXCEPT {
 	static std::atomic<uint64_t> next {1};
+	if (g_backend != nullptr) g_backend->Called();
 	*outId = next++;
 	return OL_OK;
 }
 
 int32_t OL_CALL FakeDestroyPanel(ol_ui_panel_id, void*) OL_NOEXCEPT {
+	if (g_backend != nullptr) {
+		g_backend->Called();
+		++g_backend->destroyed;
+	}
 	return OL_OK;
+}
+
+int32_t OL_CALL FakeSetPanelVisible(ol_ui_panel_id, int32_t, void*) OL_NOEXCEPT {
+	if (g_backend != nullptr) g_backend->Called();
+	return OL_OK;
+}
+
+int32_t OL_CALL FakeGetMode(uint32_t* outMode, void*) OL_NOEXCEPT {
+	if (g_backend != nullptr) g_backend->Called();
+	*outMode = 1;
+	return OL_OK;
+}
+
+int32_t OL_CALL FakeSetEventMask(uint32_t mask, int32_t, void*) OL_NOEXCEPT {
+	if (g_backend != nullptr) {
+		g_backend->Called();
+		g_backend->eventMask = mask;
+	}
+	return OL_OK;
+}
+
+ol_ui_ext_backend MakeExtBackend() {
+	ol_ui_ext_backend backend {};
+	backend.structSize         = OL_UI_EXT_BACKEND_V1_SIZE;
+	backend.setWidgetEventMask = FakeSetEventMask;
+	return backend;
+}
+
+ol_result AddListener(const ol_ui_ext_api* ext, ol_plugin self) {
+	ol_uix_widget_listener_desc desc {};
+	desc.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+	desc.eventMask  = OL_WIDGET_EV_CLICK;
+	desc.callback   = [](const ol_uix_widget_event*, void*) OL_NOEXCEPT {};
+	ol_widget_listener listener {};
+	return ext->addWidgetListener(self, &desc, &listener);
+}
+
+const ol_ui_ext_api* UiExtTable(const OpenServices& services) {
+	const void* table = nullptr;
+	return services.Query(OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table) == OL_OK ? static_cast<const ol_ui_ext_api*>(table)
+	                                                                              : nullptr;
 }
 
 ol_ui_backend MakeBackend() {
 	ol_ui_backend backend {};
 	backend.structSize   = OL_UI_BACKEND_V1_SIZE;
 	backend.createPanel  = FakeCreatePanel;
-	backend.destroyPanel = FakeDestroyPanel;
+	backend.destroyPanel    = FakeDestroyPanel;
+	backend.setPanelVisible = FakeSetPanelVisible;
+	backend.getMode         = FakeGetMode;
 	return backend;
 }
 
@@ -96,6 +185,7 @@ void TestUnknownServiceIds() {
 
 // Without a backend the UI tables are UNSUPPORTED, as presentation.h promises.
 void TestUiWithoutBackend() {
+	UiHost ui_host;
 	openloader::api::OlSession session;
 	OpenServices services(session.Table(), session.Phase());
 	CHECK(Query(services, OL_SERVICE_UI, OL_UI_VERSION) == OL_ERR_UNSUPPORTED);
@@ -104,22 +194,23 @@ void TestUiWithoutBackend() {
 	CHECK(UiTable(services) == nullptr);
 
 	const ol_ui_backend backend = MakeBackend();
-	services.BindUi(&backend, nullptr, std::this_thread::get_id());
+	services.BindUi(&backend, nullptr, ui_host.Binding());
 	CHECK(Query(services, OL_SERVICE_UI, OL_UI_VERSION) == OL_OK);
 	CHECK(Query(services, OL_SERVICE_UI, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
 	// UI-ext has its own backend.
 	CHECK(Query(services, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION) == OL_ERR_UNSUPPORTED);
 
-	services.BindUi(nullptr, nullptr, std::thread::id {});
+	services.BindUi(nullptr, nullptr, ui_host.Binding());
 	CHECK(Query(services, OL_SERVICE_UI, OL_UI_VERSION) == OL_ERR_UNSUPPORTED);
 }
 
 // Every UI call from another thread is WRONG_THREAD and changes nothing.
 void TestUiRejectsWorkerThreads() {
+	UiHost ui_host;
 	openloader::api::OlSession session;
 	OpenServices services(session.Table(), session.Phase());
 	const ol_ui_backend backend = MakeBackend();
-	services.BindUi(&backend, nullptr, std::this_thread::get_id());
+	services.BindUi(&backend, nullptr, ui_host.Binding());
 	const ol_ui_api* ui = UiTable(services);
 	CHECK(ui != nullptr);
 	if (ui == nullptr) return;
@@ -172,10 +263,11 @@ void TestUiRejectsWorkerThreads() {
 
 // What a plugin left registered goes with it: the next plugin may take its names, and the old one cannot add more.
 void TestUnloadedPluginLeavesNoPanels() {
+	UiHost ui_host;
 	openloader::api::OlSession session;
 	OpenServices services(session.Table(), session.Phase());
 	const ol_ui_backend backend = MakeBackend();
-	services.BindUi(&backend, nullptr, std::this_thread::get_id());
+	services.BindUi(&backend, nullptr, ui_host.Binding());
 	const ol_ui_api* ui = UiTable(services);
 	CHECK(ui != nullptr);
 	if (ui == nullptr) return;
@@ -227,6 +319,147 @@ void TestNetStructSize() {
 	CHECK(net.getJoinStatus(self, nullptr) == OL_ERR_INVALID_ARG);
 }
 
+// An unload off the UI thread leaves the backend cleanup to the UI thread.
+void TestCleanupRunsOnUiThread() {
+	UiHost ui_host;
+	BackendLog log;
+	g_backend = &log;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	const ol_ui_backend backend = MakeBackend();
+	const ol_ui_ext_backend extBackend = MakeExtBackend();
+	services.BindUi(&backend, nullptr, ui_host.Binding());
+	CHECK(services.BindUiExt(&extBackend, nullptr, ui_host.Binding()) == OL_OK);
+	const ol_ui_api* ui = UiTable(services);
+	const ol_ui_ext_api* ext = UiExtTable(services);
+	CHECK(ui != nullptr && ext != nullptr);
+	if (ui == nullptr || ext == nullptr) return;
+	const ol_plugin self {21};
+	CHECK(CreatePanel(ui, self, "a.panel") == OL_OK);
+	CHECK(CreatePanel(ui, self, "b.panel") == OL_OK);
+	CHECK(AddListener(ext, self) == OL_OK);
+
+	std::thread([&] { services.RemovePlugin(self); }).join();
+	CHECK(log.offThread == 0);
+	CHECK(log.destroyed == 0);
+	ui_host.Run();
+	CHECK(log.offThread == 0);
+	CHECK(log.destroyed == 2);
+	CHECK(log.eventMask == 0);
+
+	// On the UI thread itself nothing is deferred.
+	const ol_plugin second {22};
+	CHECK(CreatePanel(ui, second, "a.panel") == OL_OK);
+	services.RemovePlugin(second);
+	CHECK(log.destroyed == 3);
+	CHECK(ui_host.tasks.empty());
+	g_backend = nullptr;
+}
+
+// A backend may call back into the services from any of its functions.
+void BackendReentryBody() {
+	UiHost ui_host;
+	BackendLog log;
+	g_backend = &log;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	const ol_ui_backend backend = MakeBackend();
+	services.BindUi(&backend, nullptr, ui_host.Binding());
+	const ol_ui_api* ui = UiTable(services);
+	CHECK(ui != nullptr);
+	if (ui == nullptr) return;
+	int reentered = 0;
+	log.reenter = [&] {
+		CHECK(UiTable(services) == ui);
+		++reentered;
+	};
+	const ol_plugin self {23};
+	ol_panel panel {};
+	CHECK(CreatePanel(ui, self, "a.panel", &panel) == OL_OK);
+	CHECK(ui->setPanelVisible(self, panel, 0) == OL_OK);
+	uint64_t modes = 0;
+	CHECK(ui->getUiModes(self, &modes) == OL_OK);
+	CHECK(ui->destroyPanel(self, panel) == OL_OK);
+	CHECK(CreatePanel(ui, self, "b.panel") == OL_OK);
+	services.RemovePlugin(self);
+	CHECK(reentered == 6);
+	g_backend = nullptr;
+}
+
+void RunWithDeadline(void (*body)()) {
+	std::packaged_task<void()> task(body);
+	auto done = task.get_future();
+	std::thread worker(std::move(task));
+	if (done.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+		std::fprintf(stderr, "FAIL: a backend that calls back into the services deadlocked\n");
+		std::fflush(stderr);
+		std::_Exit(2);
+	}
+	worker.join();
+}
+
+void TestBackendReentry() {
+	RunWithDeadline(BackendReentryBody);
+}
+
+// A panel swept while the backend is still creating it does not stay behind on either side.
+void PanelSweptDuringCreateBody() {
+	UiHost ui_host;
+	BackendLog log;
+	g_backend = &log;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	const ol_ui_backend backend = MakeBackend();
+	services.BindUi(&backend, nullptr, ui_host.Binding());
+	const ol_ui_api* ui = UiTable(services);
+	CHECK(ui != nullptr);
+	if (ui == nullptr) return;
+	const ol_plugin self {24};
+	bool swept = false;
+	log.reenter = [&] {
+		if (!swept) {
+			swept = true;
+			services.RemovePlugin(self);
+		}
+	};
+	CHECK(CreatePanel(ui, self, "a.panel") == OL_ERR_STALE_HANDLE);
+	CHECK(log.destroyed == 1);
+	ol_panel found {};
+	CHECK(ui->findPanel(self, "a.panel", &found) == OL_ERR_NOT_FOUND);
+	g_backend = nullptr;
+}
+
+void TestPanelSweptDuringCreate() {
+	RunWithDeadline(PanelSweptDuringCreateBody);
+}
+
+// UI-ext bound on its own still refuses worker threads, and unbinding the v1 UI does not lift that.
+void TestUiExtAloneRejectsWorkerThreads() {
+	UiHost ui_host;
+	BackendLog log;
+	g_backend = &log;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	const ol_ui_ext_backend extBackend = MakeExtBackend();
+	CHECK(services.BindUiExt(&extBackend, nullptr, ui_host.Binding()) == OL_OK);
+	const ol_ui_ext_api* ext = UiExtTable(services);
+	CHECK(ext != nullptr);
+	if (ext == nullptr) return;
+	const ol_plugin self {25};
+	const auto fromWorker = [&] {
+		ol_result result = OL_OK;
+		std::thread([&] { result = AddListener(ext, self); }).join();
+		return result;
+	};
+	CHECK(fromWorker() == OL_ERR_WRONG_THREAD);
+	services.BindUi(nullptr, nullptr, openloader::core::UiThread {});
+	CHECK(fromWorker() == OL_ERR_WRONG_THREAD);
+	CHECK(log.offThread == 0);
+	CHECK(AddListener(ext, self) == OL_OK);
+	services.RemovePlugin(self);
+	g_backend = nullptr;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -236,6 +469,10 @@ int main(int argc, char** argv) {
 	    {"ui_rejects_worker_threads", TestUiRejectsWorkerThreads},
 	    {"unloaded_plugin_leaves_no_panels", TestUnloadedPluginLeavesNoPanels},
 	    {"net_struct_size", TestNetStructSize},
+	    {"cleanup_runs_on_ui_thread", TestCleanupRunsOnUiThread},
+	    {"backend_reentry", TestBackendReentry},
+	    {"panel_swept_during_create", TestPanelSweptDuringCreate},
+	    {"ui_ext_alone_rejects_worker_threads", TestUiExtAloneRejectsWorkerThreads},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

@@ -22,17 +22,22 @@
 // image handle answer OL_ERR_UNAVAILABLE while no UiExtObjects is bound;
 // settings apply and reset do so while no UiExtConfig is bound.
 //
+// Unload: QuiescePlugin refuses later registrations (OL_ERR_STALE_HANDLE) and drains running plugin callbacks.
+//
 // Locking: one std::mutex guards the records. No backend function, plugin
 // callback, event sink, object map or config store is called while it is
 // held: calls copy what they need, release the lock, then call out.
 #pragma once
 
+#include <openloader/api/plugin_call_gate.h>
 #include <openloader/client/ui_ext.h>
 #include <openloader/host/backend/ui_ext.h>
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -157,9 +162,8 @@ public:
     void SetObjects(UiExtObjects* objects) noexcept;
     void SetConfig(UiExtConfig* config) noexcept;
     void SetEvents(UiExtEvents* events) noexcept;
-    // UI-thread calls from another thread answer OL_ERR_WRONG_THREAD once a
-    // UI thread is set (default: unset, no check).
-    void SetUiThread(std::thread::id id) noexcept;
+    // Once set, UI-thread calls elsewhere answer OL_ERR_WRONG_THREAD; post queues unload cleanup to that thread.
+    void SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post);
     // The session phase (OL_PHASE_*; default OL_PHASE_RUNNING). During
     // OL_PHASE_ATTACH registerLayoutPatch may be called from any thread;
     // otherwise it is a UI-thread call like the rest.
@@ -172,7 +176,9 @@ public:
     [[nodiscard]] const ol_ui_ext_api* Table() const noexcept { return &table_; }
     [[nodiscard]] const ol_ui_ext_core_hooks* Hooks() const noexcept { return &hooks_; }
 
-    // Drops everything the plugin registered, newest first: listeners, hover
+    // Call before the plugin's unload export (see "Unload" above).
+    void QuiescePlugin(ol_plugin plugin) noexcept;
+    // Quiesces, then drops everything the plugin registered, newest first: listeners, hover
     // providers, settings pages, layout patches (the layouts are rebuilt),
     // overlay settings and child layout names.
     void OnPluginUnload(ol_plugin plugin) noexcept;
@@ -317,6 +323,7 @@ private:
                           uint64_t removing, uint32_t& failed, bool addingAlone = false);
     void RaiseLayoutEvent(const Snapshot& s, const std::string& layout, uint32_t patchCount, uint32_t failed);
     void RefreshEventMask();
+    void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;
     void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
     ol_result WriteSetting(const Snapshot& s, uint64_t owner, const SettingStore& setting, const char* valueText,
                            bool& changed);
@@ -329,6 +336,7 @@ private:
     UiExtConfig* config_ = nullptr;
     UiExtEvents* events_ = nullptr;
     std::thread::id uiThread_ {};
+    std::function<void(std::function<void()>)> postToUi_;
     uint32_t phase_ = OL_PHASE_RUNNING;
     CoreLimits limits_ {};
     uint64_t nextHandle_ = 1;
@@ -348,6 +356,9 @@ private:
 
     ol_ui_ext_core_hooks hooks_ {};
     ol_ui_ext_api table_ {};
+    api::PluginCallGate calls_;
+    // Expires with the service, so a task still queued for the UI thread then does nothing.
+    std::shared_ptr<UiExtService*> alive_ = std::make_shared<UiExtService*>(this);
 };
 
 } // namespace openloader::ui_ext

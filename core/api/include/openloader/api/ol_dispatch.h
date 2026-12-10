@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::api {
@@ -68,10 +69,10 @@ public:
 	ol_result RunCommand(ol_plugin self, const char* line, char* outputBuffer,
 	                     size_t capacity, size_t* outLength);
 
-	// Stops delivering the plugin's event callbacks and waits out those in flight on other threads.
-	// Call before the plugin's unload export; RemovePlugin repeats it and then removes the rest.
-	void StopPluginCallbacks(ol_plugin self);
-	void RemovePlugin(ol_plugin self);
+	// Call before the unload export; false (for good) means a service is still leased, so do not run or unmap it.
+	[[nodiscard]] bool QuiescePlugin(ol_plugin self, uint32_t leaseTimeoutMs = ServiceLeaseRegistry::kDefaultDrainTimeoutMs);
+	// Quiesces and removes what the plugin registered. A plugin still leased from keeps its services and leases.
+	void RemovePlugin(ol_plugin self, uint32_t leaseTimeoutMs = ServiceLeaseRegistry::kDefaultDrainTimeoutMs);
 
 	using LogFn = std::function<void(ol_plugin, int32_t, const char*)>;
 	using PathFn = std::function<ol_result(ol_plugin, uint32_t, char*, size_t, size_t*)>;
@@ -125,6 +126,9 @@ private:
 	mutable std::mutex mutex_;
 	std::vector<OlPluginRecord> plugins_;
 	std::vector<OlConsoleCommand> commands_;
+	PluginCallGate commandCalls_;
+	// Plugins found still leased from: their unload never ran, so what they hold stays held.
+	std::unordered_set<uint64_t> retained_;
 	uint64_t nextCommandHandle_ = 1;
 };
 

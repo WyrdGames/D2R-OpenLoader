@@ -38,6 +38,10 @@
 #ifndef OPEN_RACE
 #define OPEN_RACE 0
 #endif
+// 0 none, 1 publishes a table, 2 leases it when published, never releases it and calls it in its unload
+#ifndef OPEN_SERVICE
+#define OPEN_SERVICE 0
+#endif
 #ifndef OPEN_REQUIRED_CAPS
 #define OPEN_REQUIRED_CAPS 0
 #endif
@@ -100,6 +104,28 @@ void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 		*static_cast<volatile int*>(nullptr) = 3;
 	}
 }
+
+#if OPEN_SERVICE
+struct AnswerTable {
+	int (*answer)();
+};
+#endif
+#if OPEN_SERVICE == 1
+int Answer() {
+	return 42;
+}
+const AnswerTable kAnswerTable {Answer};
+#elif OPEN_SERVICE == 2
+const AnswerTable* g_answer = nullptr;
+
+void OL_CALL OnPublished(const ol_event*, void*) OL_NOEXCEPT {
+	ol_lease lease {};
+	const void* table = nullptr;
+	const ol_result got = g_api->acquireService(g_self, "open.answer", 1, &lease, &table);
+	g_answer = static_cast<const AnswerTable*>(table);
+	Record("openlease:" OPEN_ID ":acquired:" + std::to_string(got));
+}
+#endif
 
 #if OPEN_RACE
 const ol_ui_api* g_ui = nullptr;
@@ -164,6 +190,13 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	       + (params->structSize >= OL_LOAD_PARAMS_V1_SIZE && !OL_HANDLE_IS_NULL(params->self) ? "ok" : "bad"));
 	ol_subscription subscription {};
 	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 0, &OnAllLoaded, nullptr, &subscription);
+#if OPEN_SERVICE == 1
+	ol_service service {};
+	g_api->publishService(g_self, "open.answer", 1, &kAnswerTable, &service);
+#elif OPEN_SERVICE == 2
+	ol_subscription published {};
+	g_api->subscribe(g_self, OL_EVENT_SERVICE_PUBLISHED, OL_THREAD_ANY, 0, &OnPublished, nullptr, &published);
+#endif
 	if (OPEN_LOAD == 1) {
 		return OL_ERR_DENIED;
 	}
@@ -214,6 +247,11 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 #endif
 
 OL_PLUGIN_EXPORT void OL_CALL ol_plugin_unload(ol_plugin self) OL_NOEXCEPT {
+#if OPEN_SERVICE == 2
+	if (g_answer != nullptr) {
+		Record("openlease:" OPEN_ID ":answer:" + std::to_string(g_answer->answer()));
+	}
+#endif
 	Record("openunload:" OPEN_ID ":" + std::string(self.value == g_self.value ? "self" : "other"));
 }
 

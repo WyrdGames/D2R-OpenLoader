@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
-#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::api {
@@ -25,12 +25,11 @@ public:
 	                  ol_lease* outLease, const void** outTable);
 	ol_result Release(ol_plugin self, ol_lease lease);
 
-	// Withdraws every service the plugin published (firing OL_EVENT_SERVICE_WITHDRAWN without
-	// the registry lock held), drops the leases it holds, then waits up to drainTimeoutMs for
-	// other plugins to release their leases on its services. Returns OL_ERR_BUSY when leases
-	// had to be revoked at the timeout.
+	// Refuses later publishes, withdraws the services and waits for their leases; OL_ERR_BUSY: some are still held.
 	static constexpr uint32_t kDefaultDrainTimeoutMs = 2000;
-	ol_result RemovePlugin(ol_plugin self, uint32_t drainTimeoutMs = kDefaultDrainTimeoutMs);
+	ol_result Withdraw(ol_plugin self, uint32_t drainTimeoutMs = kDefaultDrainTimeoutMs);
+	// Drops the plugin's services and the leases it holds. Only for a plugin Withdraw answered OL_OK for.
+	void Forget(ol_plugin self);
 
 private:
 	struct PublishedService {
@@ -49,12 +48,14 @@ private:
 	};
 
 	bool HasLeasesLocked(uint64_t serviceValue) const;
+	bool OwnsLocked(ol_plugin self, ol_service service) const;
 
 	EventDispatch& events_;
 	mutable std::mutex mutex_;
 	std::condition_variable leasesDrained_;
 	std::vector<PublishedService> services_;
 	std::vector<Lease> leases_;
+	std::unordered_set<uint64_t> closed_;
 	uint64_t nextServiceHandle_ = 1;
 	uint64_t nextLeaseHandle_ = 1;
 };

@@ -117,11 +117,23 @@ covers hooks (unlinked, then in-flight calls drained), subscriptions, services (
 patches (reverted), channels and research patches. A worker that never returns marks the plugin faulted,
 and its library stays mapped. Shutdown starts with `OL_EVENT_SHUTDOWN` and a stop request to every worker.
 
-An unload runs in this order: the plugin's event callbacks stop and the ones in flight on other threads finish,
-then `ol_plugin_unload` runs, then the core sweeps what is left (panels, services, commands). No callback of
-the plugin runs once its unload export starts. From then on `subscribe` answers `OL_ERR_STALE_HANDLE`, and
-after the sweep `createPanel` does too, so a plugin reloaded in the same session never meets its old
-registrations (`OL_ERR_CONFLICT`).
+An unload runs in this order:
+
+1. The plugin's event callbacks, console commands, widget listeners and hover providers stop, and the calls
+   running on other threads finish, including a callback that already unsubscribed or removed itself.
+2. Its services are withdrawn (no new leases), and the core waits for other plugins to release theirs.
+3. `ol_plugin_unload` runs.
+4. The core sweeps what is left (panels, UI-ext registrations, services, commands).
+
+Nothing calls into the plugin once its unload export starts. From then on `subscribe`, `registerCommand`,
+`publishService` and the UI-ext register calls answer `OL_ERR_STALE_HANDLE`, and after the sweep
+`createPanel` does too, so a plugin reloaded in the same session never meets its old registrations
+(`OL_ERR_CONFLICT`).
+
+A service still leased when the wait ends keeps its provider whole: the core logs `OL-LEASE-BUSY`, does not
+call `ol_plugin_unload`, keeps the provider's own leases, and leaves its library mapped. The same holds when a
+refused load is rolled back. UI backend cleanup runs on the UI thread; an unload on another thread posts it
+there.
 
 ## Hooks by name
 

@@ -91,7 +91,7 @@ endif()
 set(OL_API_CONTRACTS
     detail_store event_dispatch service_leases ol_session console_commands plugin_registry config_change_event
     plugin_record_stride service_lease_reentrancy service_lease_remove_plugin unsubscribe_in_flight config_set_throws
-    stop_callbacks_before_unload
+    stop_callbacks_before_unload one_shot_callback_drained command_handlers_drained leases_drained_before_unload
 )
 foreach(scenario IN LISTS OL_API_CONTRACTS)
     add_test(NAME contract.api.${scenario} COMMAND ol_api_contract_tests ${scenario})
@@ -109,6 +109,7 @@ add_executable(ol_open_services_contract_tests
 )
 target_include_directories(ol_open_services_contract_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/core/host/src"
+    "${PROJECT_SOURCE_DIR}/core/host/include"
     "${PROJECT_SOURCE_DIR}/core/api/include"
     "${PROJECT_SOURCE_DIR}/sdk/include"
 )
@@ -121,7 +122,8 @@ else()
     target_compile_options(ol_open_services_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
 endif()
 foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_worker_threads
-        unloaded_plugin_leaves_no_panels net_struct_size)
+        unloaded_plugin_leaves_no_panels net_struct_size cleanup_runs_on_ui_thread backend_reentry
+        panel_swept_during_create ui_ext_alone_rejects_worker_threads)
     add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
     set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()

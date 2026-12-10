@@ -27,6 +27,12 @@ bool IsValidServiceName(const char* name) {
 // into the registry (acquire on SERVICE_PUBLISHED, release on SERVICE_WITHDRAWN) on the same
 // thread, and std::mutex is not recursive.
 
+bool ServiceLeaseRegistry::OwnsLocked(ol_plugin self, ol_service service) const {
+	return std::any_of(services_.begin(), services_.end(), [&](const PublishedService& s) {
+		return s.handle.value == service.value && s.owner.value == self.value;
+	});
+}
+
 bool ServiceLeaseRegistry::HasLeasesLocked(uint64_t serviceValue) const {
 	return std::any_of(leases_.begin(), leases_.end(),
 	                   [&](const Lease& l) { return l.service.value == serviceValue; });
@@ -41,6 +47,9 @@ ol_result ServiceLeaseRegistry::Publish(ol_plugin self, const char* name, uint32
 		ol_service handle {};
 		{
 			std::lock_guard lock(mutex_);
+			if (closed_.count(self.value) != 0) {
+				return OL_ERR_STALE_HANDLE;
+			}
 			for (const auto& svc : services_) {
 				if (!svc.withdrawn && svc.name == name) {
 					return OL_ERR_CONFLICT;
@@ -164,20 +173,17 @@ ol_result ServiceLeaseRegistry::Release(ol_plugin self, ol_lease lease) {
 	}
 }
 
-ol_result ServiceLeaseRegistry::RemovePlugin(ol_plugin self, uint32_t drainTimeoutMs) {
+ol_result ServiceLeaseRegistry::Withdraw(ol_plugin self, uint32_t drainTimeoutMs) {
 	struct Withdrawal {
 		ol_service handle;
 		uint32_t version;
 		std::string name;
 	};
 	std::vector<Withdrawal> withdrawn;
-	ol_result result = OL_OK;
 	try {
 		{
 			std::lock_guard lock(mutex_);
-			// Leases the departing plugin holds on other plugins' services go first.
-			std::erase_if(leases_, [&](const Lease& l) { return l.holder.value == self.value; });
-			leasesDrained_.notify_all();
+			closed_.insert(self.value);
 			for (auto& svc : services_) {
 				if (svc.owner.value != self.value || svc.withdrawn) continue;
 				svc.withdrawn = true;
@@ -191,27 +197,26 @@ ol_result ServiceLeaseRegistry::RemovePlugin(ol_plugin self, uint32_t drainTimeo
 		}
 
 		std::unique_lock lock(mutex_);
-		const auto ownsService = [&](ol_service svc) {
-			return std::any_of(services_.begin(), services_.end(), [&](const PublishedService& s) {
-				return s.handle.value == svc.value && s.owner.value == self.value;
+		const auto heldByOthers = [&]() {
+			return std::any_of(leases_.begin(), leases_.end(), [&](const Lease& l) {
+				return l.holder.value != self.value && OwnsLocked(self, l.service);
 			});
 		};
-		const auto anyLeases = [&]() {
-			return std::any_of(leases_.begin(), leases_.end(), [&](const Lease& l) { return ownsService(l.service); });
-		};
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(drainTimeoutMs);
-		leasesDrained_.wait_until(lock, deadline, [&]() { return !anyLeases(); });
-		if (anyLeases()) {
-			// The owner is going away regardless; leases still held past the timeout are revoked.
-			result = OL_ERR_BUSY;
-			std::erase_if(leases_, [&](const Lease& l) { return ownsService(l.service); });
-		}
-		std::erase_if(services_, [&](const PublishedService& s) { return s.owner.value == self.value; });
-		leasesDrained_.notify_all();
+		leasesDrained_.wait_until(lock, deadline, [&]() { return !heldByOthers(); });
+		return heldByOthers() ? static_cast<ol_result>(OL_ERR_BUSY) : static_cast<ol_result>(OL_OK);
 	} catch (...) {
 		return OL_ERR_INTERNAL;
 	}
-	return result;
+}
+
+void ServiceLeaseRegistry::Forget(ol_plugin self) {
+	{
+		std::lock_guard lock(mutex_);
+		std::erase_if(leases_, [&](const Lease& l) { return l.holder.value == self.value || OwnsLocked(self, l.service); });
+		std::erase_if(services_, [&](const PublishedService& s) { return s.owner.value == self.value; });
+	}
+	leasesDrained_.notify_all();
 }
 
 } // namespace openloader::api

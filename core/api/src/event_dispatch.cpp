@@ -44,7 +44,7 @@ ol_result EventDispatch::Subscribe(ol_plugin self, uint32_t eventId, uint32_t de
 		sub->callback = callback;
 		sub->userData = userData;
 		std::lock_guard lock(mutex_);
-		if (removedPlugins_.count(self.value) != 0) {
+		if (calls_.Closed(self.value)) {
 			return OL_ERR_STALE_HANDLE;
 		}
 		sub->handle.value = nextHandle_++;
@@ -134,6 +134,8 @@ void EventDispatch::Fire(const ol_event* event) {
 	const auto subs = GetSubscribers(event->eventId);
 	const auto self = std::this_thread::get_id();
 	for (const auto& sub : subs) {
+		const PluginCallGate::Call call(calls_, sub->owner.value);
+		if (!call) continue;
 		{
 			std::lock_guard lock(mutex_);
 			// Unsubscribed after the snapshot: the unsubscriber may already have returned.
@@ -273,21 +275,15 @@ void EventDispatch::FireSessionDestroy(uint32_t sessionId) {
 }
 
 void EventDispatch::RemovePlugin(ol_plugin self) {
-	try {
-		std::unique_lock lock(mutex_);
-		removedPlugins_.insert(self.value);
-		std::vector<SubscriberPtr> removed;
+	{
+		std::lock_guard lock(mutex_);
+		calls_.Close(self.value);
 		for (const auto& sub : subscribers_) {
-			if (sub->owner.value == self.value) {
-				sub->removed = true;
-				removed.push_back(sub);
-			}
+			if (sub->owner.value == self.value) sub->removed = true;
 		}
 		std::erase_if(subscribers_, [&](const SubscriberPtr& s) { return s->owner.value == self.value; });
-		for (const auto& sub : removed) {
-			WaitForCallbacksLocked(lock, sub);
-		}
-	} catch (...) {}
+	}
+	calls_.Drain(self.value);
 }
 
 } // namespace openloader::api

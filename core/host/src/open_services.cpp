@@ -209,13 +209,20 @@ OpenServices::~OpenServices() {
 	uiExt_.Uninstall();
 }
 
-void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread) {
-	ui_.SetUiThread(uiThread);
-	uiExt_.SetUiThread(uiThread);
+void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
+	// Withdrawing the table keeps the thread: UI-ext and queued cleanup still need it.
+	if (backend != nullptr) {
+		ui_.SetUiThread(ui.id, ui.post);
+		uiExt_.SetUiThread(ui.id, ui.post);
+	}
 	ui_.SetBackend(backend, userData);
 }
 
-ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept {
+ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
+	if (backend != nullptr) {
+		ui_.SetUiThread(ui.id, ui.post);
+		uiExt_.SetUiThread(ui.id, ui.post);
+	}
 	return uiExt_.Bind(backend, userData);
 }
 
@@ -247,6 +254,10 @@ ol_result OpenServices::Query(uint32_t serviceId, uint32_t minVersion, const voi
 	}
 	*outTable = found.table;
 	return OL_OK;
+}
+
+void OpenServices::QuiescePlugin(ol_plugin plugin) noexcept {
+	uiExt_.QuiescePlugin(plugin);
 }
 
 void OpenServices::RemovePlugin(ol_plugin plugin) noexcept {

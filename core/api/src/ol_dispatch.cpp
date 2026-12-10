@@ -472,6 +472,9 @@ ol_result OlSession::RegisterCommand(ol_plugin self, const ol_command_desc* desc
 	try {
 		const std::string name(desc->name);
 		std::lock_guard lock(mutex_);
+		if (commandCalls_.Closed(self.value)) {
+			return Fail(self, OL_ERR_STALE_HANDLE, OL_SERVICE_CORE, "plugin is unloading");
+		}
 		for (const auto& cmd : commands_) {
 			if (cmd.name == name) {
 				return Fail(self, OL_ERR_CONFLICT, OL_SERVICE_CORE, "command name already registered");
@@ -528,6 +531,8 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 			if (it == commands_.end()) return Fail(self, OL_ERR_NOT_FOUND, OL_SERVICE_CORE, "command not found");
 			found = *it;
 		}
+		const PluginCallGate::Call call(commandCalls_, found.owner.value);
+		if (!call) return Fail(self, OL_ERR_NOT_FOUND, OL_SERVICE_CORE, "command not found");
 
 		std::string captured;
 		ol_console_output sink {};
@@ -557,21 +562,22 @@ ol_result OlSession::RunCommand(ol_plugin self, const char* line, char* outputBu
 	}
 }
 
-void OlSession::StopPluginCallbacks(ol_plugin self) {
+bool OlSession::QuiescePlugin(ol_plugin self, uint32_t leaseTimeoutMs) {
+	commandCalls_.Close(self.value);
+	// Subscriptions go before the withdrawal, so the plugin does not see its own SERVICE_WITHDRAWN events.
 	events_.RemovePlugin(self);
+	commandCalls_.Drain(self.value);
+	const bool released = leases_.Withdraw(self, leaseTimeoutMs) == OL_OK;
+	std::lock_guard lock(mutex_);
+	if (!released) retained_.insert(self.value);
+	return retained_.count(self.value) == 0;
 }
 
-void OlSession::RemovePlugin(ol_plugin self) {
-	// Subscriptions go first (waiting out in-flight callbacks), so the departing plugin does not
-	// see its own SERVICE_WITHDRAWN events; then its services are withdrawn and leases drained.
-	StopPluginCallbacks(self);
-	// OL_ERR_BUSY here means leases were revoked at the drain timeout; the plugin leaves anyway.
-	(void)leases_.RemovePlugin(self);
+void OlSession::RemovePlugin(ol_plugin self, uint32_t leaseTimeoutMs) {
+	if (QuiescePlugin(self, leaseTimeoutMs)) leases_.Forget(self);
 	details_.ClearPlugin(self);
-	try {
-		std::lock_guard lock(mutex_);
-		std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
-	} catch (...) {}
+	std::lock_guard lock(mutex_);
+	std::erase_if(commands_, [&](const OlConsoleCommand& c) { return c.owner.value == self.value; });
 }
 
 } // namespace openloader::api

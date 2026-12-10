@@ -44,7 +44,9 @@
  * codes OL_DECIDE_*.
  *
  * Thread rule: UI thread (OL_THREAD_UI) unless a function says ANY.
- * Callbacks run on the UI thread. A host without the UI-ext backend answers
+ * Callbacks run on the UI thread. Once a plugin's unload started, none of its
+ * callbacks runs and its register and attach calls answer
+ * OL_ERR_STALE_HANDLE. A host without the UI-ext backend answers
  * queryService with OL_ERR_UNSUPPORTED (capability OL_CAP_UI_EXT clear).
  * Nothing here is an engine pointer; ids are numbers, objects are handles.
  * Design notes: docs/design/client-v1.1.md.

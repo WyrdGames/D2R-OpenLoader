@@ -122,18 +122,23 @@ UiService::~UiService() {
 
 void UiService::SetBackend(const ol_ui_backend* backend, void* userData) {
     std::lock_guard lock(mutex_);
-    backend_ = backend;
-    backendUserData_ = userData;
+    backend_ = {backend, userData};
 }
 
 bool UiService::HasBackend() const {
     std::lock_guard lock(mutex_);
-    return backend_ != nullptr;
+    return backend_.table != nullptr;
 }
 
-void UiService::SetUiThread(std::thread::id id) {
+UiService::Backend UiService::CurrentBackend() const {
+    std::lock_guard lock(mutex_);
+    return backend_;
+}
+
+void UiService::SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post) {
     std::lock_guard lock(mutex_);
     uiThread_ = id;
+    postToUi_ = std::move(post);
 }
 
 bool UiService::OnUiThread() const {
@@ -153,25 +158,30 @@ void UiService::SetUiModes(uint64_t modes) {
 }
 
 void UiService::OnPluginUnload(ol_plugin plugin) {
-    std::lock_guard lock(mutex_);
-    closedPlugins_.insert(plugin.value);
-    auto it = panels_.begin();
-    while (it != panels_.end()) {
-        if (it->plugin == plugin.value) {
-            if (backend_ && backend_->destroyPanel) {
-                backend_->destroyPanel(it->backendId, backendUserData_);
-            }
-            it = panels_.erase(it);
-        } else {
-            ++it;
-        }
+    std::vector<ol_ui_panel_id> doomed;
+    Backend backend;
+    std::function<void(std::function<void()>)> post;
+    {
+        std::lock_guard lock(mutex_);
+        closedPlugins_.insert(plugin.value);
+        std::erase_if(panels_, [&](const PanelRecord& p) {
+            if (p.plugin != plugin.value) return false;
+            if (p.backendId) doomed.push_back(*p.backendId);
+            return true;
+        });
+        std::erase_if(widgets_, [&](const WidgetRecord& w) { return FindPanelRecord(w.panel) == nullptr; });
+        backend = backend_;
+        post = postToUi_;
     }
-    std::erase_if(widgets_, [&](const WidgetRecord& w) {
-        for (const auto& p : panels_) {
-            if (p.handle == w.panel) return false;
-        }
-        return true;
-    });
+    if (doomed.empty() || backend.table == nullptr || backend.table->destroyPanel == nullptr) return;
+    auto destroy = [backend, ids = std::move(doomed)] {
+        for (const ol_ui_panel_id id : ids) backend.table->destroyPanel(id, backend.userData);
+    };
+    if (OnUiThread()) {
+        destroy();
+    } else {
+        post(std::move(destroy));
+    }
 }
 
 UiService::PanelRecord* UiService::FindPanelRecord(uint64_t handle) {
@@ -207,56 +217,83 @@ ol_result UiService::CreatePanel(ol_plugin self, const ol_panel_desc* desc,
     if (desc->structSize < OL_PANEL_DESC_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
     if (desc->name == nullptr) return OL_ERR_INVALID_ARG;
 
-    std::lock_guard lock(mutex_);
-    if (closedPlugins_.count(self.value) != 0) return OL_ERR_STALE_HANDLE;
-    for (const auto& p : panels_) {
-        if (p.name == desc->name) return OL_ERR_CONFLICT;
+    uint64_t handle = 0;
+    Backend backend;
+    {
+        std::lock_guard lock(mutex_);
+        if (closedPlugins_.count(self.value) != 0) return OL_ERR_STALE_HANDLE;
+        for (const auto& p : panels_) {
+            if (p.name == desc->name) return OL_ERR_CONFLICT;
+        }
+        // The record reserves the name while the backend builds the panel.
+        handle = nextPanel_++;
+        const int32_t visible = (desc->flags & OL_PANEL_FLAG_START_HIDDEN) ? 0 : 1;
+        panels_.push_back({handle, self.value, std::nullopt, desc->name, visible});
+        backend = backend_;
     }
 
     ol_ui_panel_id backendId = 0;
-    if (backend_ && backend_->createPanel) {
-        int32_t rc = backend_->createPanel(desc->name, desc->flags, &backendId,
-                                           backendUserData_);
-        if (rc != OL_OK) return rc;
+    int32_t rc = OL_OK;
+    if (backend.table && backend.table->createPanel) {
+        rc = backend.table->createPanel(desc->name, desc->flags, &backendId, backend.userData);
     }
-
-    uint64_t handle = nextPanel_++;
-    const int32_t visible = (desc->flags & OL_PANEL_FLAG_START_HIDDEN) ? 0 : 1;
-    panels_.push_back({handle, self.value, backendId, desc->name, visible});
-    outPanel->value = handle;
-    return OL_OK;
+    {
+        std::lock_guard lock(mutex_);
+        if (rc != OL_OK) {
+            std::erase_if(panels_, [handle](const PanelRecord& p) { return p.handle == handle; });
+            return rc;
+        }
+        if (auto* record = FindPanelRecord(handle)) {
+            record->backendId = backendId;
+            outPanel->value = handle;
+            return OL_OK;
+        }
+    }
+    // Swept while the backend was building it.
+    if (backend.table && backend.table->destroyPanel) backend.table->destroyPanel(backendId, backend.userData);
+    return OL_ERR_STALE_HANDLE;
 }
 
 ol_result UiService::DestroyPanel(ol_plugin self, ol_panel panel) {
     if (OL_HANDLE_IS_NULL(panel)) return OL_ERR_INVALID_ARG;
-    std::lock_guard lock(mutex_);
-    auto* record = FindPanelRecord(panel.value);
-    if (!record) return OL_ERR_STALE_HANDLE;
-    if (record->plugin != self.value) return OL_ERR_DENIED;
-
-    if (backend_ && backend_->destroyPanel) {
-        backend_->destroyPanel(record->backendId, backendUserData_);
+    std::optional<ol_ui_panel_id> backendId;
+    Backend backend;
+    {
+        std::lock_guard lock(mutex_);
+        auto* record = FindPanelRecord(panel.value);
+        if (!record) return OL_ERR_STALE_HANDLE;
+        if (record->plugin != self.value) return OL_ERR_DENIED;
+        backendId = record->backendId;
+        backend = backend_;
+        std::erase_if(panels_, [&](const PanelRecord& p) { return p.handle == panel.value; });
+        std::erase_if(widgets_, [&](const WidgetRecord& w) { return w.panel == panel.value; });
     }
-
-    uint64_t h = record->handle;
-    std::erase_if(panels_, [h](const PanelRecord& p) { return p.handle == h; });
-    std::erase_if(widgets_, [h](const WidgetRecord& w) { return w.panel == h; });
+    if (backendId && backend.table && backend.table->destroyPanel) {
+        backend.table->destroyPanel(*backendId, backend.userData);
+    }
     return OL_OK;
 }
 
 ol_result UiService::SetPanelVisible(ol_plugin self, ol_panel panel,
                                       int32_t visible) {
     if (OL_HANDLE_IS_NULL(panel)) return OL_ERR_INVALID_ARG;
+    std::optional<ol_ui_panel_id> backendId;
+    Backend backend;
+    {
+        std::lock_guard lock(mutex_);
+        auto* record = FindPanelRecord(panel.value);
+        if (!record) return OL_ERR_STALE_HANDLE;
+        if (record->plugin != self.value) return OL_ERR_DENIED;
+        backendId = record->backendId;
+        backend = backend_;
+    }
+    if (backendId && backend.table && backend.table->setPanelVisible) {
+        const int32_t rc = backend.table->setPanelVisible(*backendId, visible, backend.userData);
+        if (rc != OL_OK) return rc;
+    }
     std::lock_guard lock(mutex_);
     auto* record = FindPanelRecord(panel.value);
     if (!record) return OL_ERR_STALE_HANDLE;
-    if (record->plugin != self.value) return OL_ERR_DENIED;
-
-    if (backend_ && backend_->setPanelVisible) {
-        int32_t rc = backend_->setPanelVisible(record->backendId, visible,
-                                               backendUserData_);
-        if (rc != OL_OK) return rc;
-    }
     record->visible = visible;
     return OL_OK;
 }
@@ -434,15 +471,15 @@ ol_result UiService::HitTest(ol_plugin /*self*/, int32_t x, int32_t y,
 
 ol_result UiService::GetUiModes(ol_plugin /*self*/, uint64_t* outModes) {
     if (outModes == nullptr) return OL_ERR_INVALID_ARG;
-    std::lock_guard lock(mutex_);
-    if (backend_ && backend_->getMode) {
+    const Backend backend = CurrentBackend();
+    if (backend.table && backend.table->getMode) {
         uint32_t mode = 0;
-        int32_t rc = backend_->getMode(&mode, backendUserData_);
-        if (rc == OL_OK) {
+        if (backend.table->getMode(&mode, backend.userData) == OL_OK) {
             *outModes = mode;
             return OL_OK;
         }
     }
+    std::lock_guard lock(mutex_);
     *outModes = uiModes_;
     return OL_OK;
 }

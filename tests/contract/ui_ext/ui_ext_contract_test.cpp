@@ -18,10 +18,13 @@
 #include <openloader/ui_ext/ui_ext_service.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -657,8 +660,10 @@ void test_ui01_child_limit() {
     cd.name = "b.other-plugin";
     CHECK(r.t->attachChildLayout(kPluginB, &cd, &p) == OL_OK);
     r.svc.OnPluginUnload(kPluginA);
+    // The same plugin loaded again has a new handle and gets the name back.
     cd.name = "a.c0";
-    CHECK(r.t->attachChildLayout(kPluginA, &cd, &p) == OL_OK);
+    CHECK(r.t->attachChildLayout(kPluginA, &cd, &p) == OL_ERR_STALE_HANDLE);
+    CHECK(r.t->attachChildLayout(ol_plugin {33}, &cd, &p) == OL_OK);
 }
 
 void test_ui03_priority_merge() {
@@ -1510,7 +1515,7 @@ void test_wrong_thread() {
     ol_settings_page page {};
     CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_OK);
 
-    r.svc.SetUiThread(std::this_thread::get_id());
+    r.svc.SetUiThread(std::this_thread::get_id(), [](std::function<void()>) {});
     ol_layout_patch attachPatch {};
     std::thread other([&] {
         CHECK(r.t->setWidgetFrame(kPluginA, ol_widget {40}, 1) == OL_ERR_WRONG_THREAD);
@@ -1611,6 +1616,106 @@ void test_unload_cleanup() {
 }
 
 std::vector<std::string> g_siteClicks;
+
+// A listener or hover provider still running, even one that removed itself, is waited out by the unload.
+struct SlowListener {
+    std::atomic<bool> entered {false};
+    std::atomic<bool> finished {false};
+    ol_widget_listener self {};
+    ol_hover_provider hover {};
+    void run() {
+        entered = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        finished = true;
+    }
+};
+
+void test_unload_drains_listeners() {
+    Rig r;
+    for (const bool hover : {false, true}) {
+        SlowListener slow;
+        const ol_plugin plugin {hover ? uint64_t {71} : uint64_t {70}};
+        std::thread firer;
+        if (hover) {
+            CHECK(r.t->addHoverTextProvider(plugin, nullptr, nullptr, 0,
+                                            [](const ol_uix_hover_query*, const ol_uix_text_sink*, void* ud) noexcept {
+                                                auto* s = static_cast<SlowListener*>(ud);
+                                                CHECK(g_rig->t->removeHoverTextProvider(ol_plugin {71}, s->hover) == OL_OK);
+                                                s->run();
+                                                return static_cast<uint32_t>(OL_DECIDE_PASS);
+                                            },
+                                            &slow, &slow.hover) == OL_OK);
+        } else {
+            ol_uix_widget_listener_desc ld {};
+            ld.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+            ld.eventMask = OL_WIDGET_EV_CLICK;
+            ld.userData = &slow;
+            ld.callback = [](const ol_uix_widget_event*, void* ud) noexcept {
+                auto* s = static_cast<SlowListener*>(ud);
+                CHECK(g_rig->t->removeWidgetListener(ol_plugin {70}, s->self) == OL_OK);
+                s->run();
+            };
+            CHECK(r.t->addWidgetListener(plugin, &ld, &slow.self) == OL_OK);
+        }
+        g_rig = &r;
+        firer = std::thread([&] {
+            if (hover) {
+                StringSink sink;
+                g_host.hooks->hoverText("Inventory", "Root/Gold", 0, &sink.sink, g_host.core);
+            } else {
+                ol_ui_ext_be_widget_event ev {};
+                ev.structSize = sizeof(ev);
+                ev.kind = OL_WIDGET_EV_CLICK;
+                g_host.hooks->widgetEvent(&ev, g_host.core);
+            }
+        });
+        while (!slow.entered) std::this_thread::yield();
+        r.svc.OnPluginUnload(plugin);
+        CHECK(slow.finished.load());
+        firer.join();
+        g_rig = nullptr;
+    }
+}
+
+// From the start of an unload the plugin registers nothing more, so the sweep leaves nothing behind.
+void test_unload_closes_registration() {
+    Rig r;
+    r.svc.QuiescePlugin(kPluginA);
+    ol_uix_patch_op ops[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc pd = patchDesc("Inventory", ops, 1, 0);
+    ol_layout_patch patch {};
+    CHECK(r.t->registerLayoutPatch(kPluginA, &pd, &patch) == OL_ERR_STALE_HANDLE);
+    ol_uix_widget_listener_desc ld {};
+    ld.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+    ld.eventMask = OL_WIDGET_EV_CLICK;
+    ld.callback = [](const ol_uix_widget_event*, void*) noexcept {};
+    ol_widget_listener listener {};
+    CHECK(r.t->addWidgetListener(kPluginA, &ld, &listener) == OL_ERR_STALE_HANDLE);
+    ol_hover_provider hover {};
+    CHECK(r.t->addHoverTextProvider(kPluginA, nullptr, nullptr, 0,
+                                    [](const ol_uix_hover_query*, const ol_uix_text_sink*, void*) noexcept {
+                                        return static_cast<uint32_t>(OL_DECIDE_PASS);
+                                    },
+                                    nullptr, &hover) == OL_ERR_STALE_HANDLE);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_ERR_STALE_HANDLE);
+    ol_uix_child_layout_desc cd {};
+    cd.structSize = OL_UIX_CHILD_LAYOUT_DESC_V1_SIZE;
+    cd.stockPanel = OL_STOCK_PANEL_STASH;
+    cd.name = "late.child";
+    ol_panel child {};
+    CHECK(r.t->attachChildLayout(kPluginA, &cd, &child) == OL_ERR_STALE_HANDLE);
+    CHECK(r.t->setOverlayOrder(kPluginA, ol_overlay {60}, 9) == OL_ERR_STALE_HANDLE);
+    ol_uix_overlay_ext ext {};
+    ext.structSize = OL_UIX_OVERLAY_EXT_V1_SIZE;
+    CHECK(r.t->setOverlayExt(kPluginA, ol_overlay {60}, &ext) == OL_ERR_STALE_HANDLE);
+    CHECK(r.svc.PatchCount() == 0 && r.svc.ListenerCount() == 0 && r.svc.HoverProviderCount() == 0);
+    CHECK(r.svc.SettingsPageCount() == 0);
+    // Other plugins are unaffected.
+    CHECK(r.t->addWidgetListener(kPluginB, &ld, &listener) == OL_OK);
+}
 
 void test_fakegame_site_backend() {
     // The service driven through the fakegame site's backend; the slots the
@@ -1714,6 +1819,8 @@ const Case kCases[] = {
     {"ui09_settings_apply_reset", test_ui09_settings_apply_reset},
     {"wrong_thread", test_wrong_thread},
     {"unload_cleanup", test_unload_cleanup},
+    {"unload_drains_listeners", test_unload_drains_listeners},
+    {"unload_closes_registration", test_unload_closes_registration},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
 

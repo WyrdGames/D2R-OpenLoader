@@ -453,12 +453,19 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		runtimes_[&runtime->context] = runtime;
 	}
 
+	// A module something may still call stays mapped when the load is undone.
+	const auto retainIfInUse = [&] {
+		if (runtime->keepModuleLoaded.load()) {
+			(void)candidate.module.Release();
+		}
+	};
 	// Undoes a load that did not complete: the owner, what other lanes hold for it, the record.
 	const auto rollback = [&] {
 		owners_.Rollback(*owner);
 		if (options_.observer != nullptr) {
 			options_.observer->OnPluginRolledBack(*runtime);
 		}
+		retainIfInUse();
 	};
 
 	if (options_.companions != nullptr && !options_.companions->PrepareCompanion(*owner, *runtime)) {
@@ -503,6 +510,7 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		if (options_.observer != nullptr) {
 			options_.observer->OnPluginUnloaded(*runtime);
 		}
+		retainIfInUse();
 		owners_.Finalize(*owner);
 		ForgetRuntime(&runtime->context);
 		return fail(published ? "Could not save the loaded plugin record" : "Could not finish registering plugin services",
@@ -588,6 +596,7 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		return true;
 	}
 	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
+	(void)QuiesceOpenPlugin(runtime);
 	RemoveOpenPlugin(runtime.openHandle);
 	return false;
 }
@@ -595,9 +604,8 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 void Core::InvokeUnload(PluginRuntime& runtime) {
 	detail::CallStatus status = detail::CallStatus::Ok;
 	if (runtime.kind == PluginKind::OpenApi) {
-		// No callback of the plugin runs once its unload export starts, and nothing it registered outlives the sweep.
-		openApi_->StopPluginCallbacks(runtime.openHandle);
-		if (runtime.openUnload != nullptr) {
+		// Nothing calls into the plugin once its unload export starts, and nothing it registered outlives the sweep.
+		if (QuiesceOpenPlugin(runtime) && runtime.openUnload != nullptr) {
 			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
 		}
 		RemoveOpenPlugin(runtime.openHandle);
@@ -611,17 +619,28 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 	}
 }
 
-void Core::BindOpenUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread) {
-	openServices_->BindUi(backend, userData, uiThread);
+void Core::BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
+	openServices_->BindUi(backend, userData, ui);
 }
 
-ol_result Core::BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept {
-	return openServices_->BindUiExt(backend, userData);
+ol_result Core::BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
+	return openServices_->BindUiExt(backend, userData, ui);
+}
+
+bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
+	openServices_->QuiescePlugin(runtime.openHandle);
+	if (openApi_->QuiescePlugin(runtime.openHandle)) {
+		return true;
+	}
+	runtime.keepModuleLoaded.store(true);
+	log_->Write(LogLevel::Error, "OL-LEASE-BUSY plugin=" + runtime.id + " module stays loaded");
+	return false;
 }
 
 void Core::RemoveOpenPlugin(ol_plugin self) {
 	openServices_->RemovePlugin(self);
-	openApi_->RemovePlugin(self);
+	// QuiesceOpenPlugin already waited for the leases.
+	openApi_->RemovePlugin(self, 0);
 }
 
 std::shared_ptr<PluginRuntime> Core::ResolveOpenRuntime(ol_plugin self) const {

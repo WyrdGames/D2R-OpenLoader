@@ -262,11 +262,11 @@ void ServiceLeaseReentrancyBody() {
 	CHECK(consumer.withdrawn == 1);
 	CHECK(consumer.releaseResult == OL_OK);
 
-	// RemovePlugin withdraws the owner's services the same way.
+	// Withdraw takes the owner's services the same way.
 	ol_service svc2 {};
 	CHECK(api.publishService(publisher, "reentrant.svc2", 1, &table, &svc2) == OL_OK);
 	CHECK(consumer.acquireResult == OL_OK);
-	CHECK(session.Leases().RemovePlugin(publisher, 5000) == OL_OK);
+	CHECK(session.Leases().Withdraw(publisher, 5000) == OL_OK);
 	CHECK(consumer.withdrawn == 2);
 	CHECK(consumer.releaseResult == OL_OK);
 	ol_lease gone {};
@@ -291,20 +291,23 @@ void TestServiceLeaseRemovePlugin() {
 	const void* t = nullptr;
 	CHECK(leases.Acquire(consumer, "held.svc", 1, &lease, &t) == OL_OK);
 
-	// A lease released from another thread lets RemovePlugin drain cleanly.
+	// A lease released from another thread lets Withdraw drain cleanly.
 	std::thread releaser([&]() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		leases.Release(consumer, lease);
 	});
-	CHECK(leases.RemovePlugin(pub, 5000) == OL_OK);
+	CHECK(leases.Withdraw(pub, 5000) == OL_OK);
 	releaser.join();
+	leases.Forget(pub);
 
-	// A lease nobody releases is revoked at the timeout.
-	CHECK(leases.Publish(pub, "held.svc", 1, &table, &svc) == OL_OK);
+	// A lease nobody releases leaves Withdraw busy; it stays held until the consumer lets go.
+	ol_plugin again {52};
+	CHECK(leases.Publish(again, "held.svc", 1, &table, &svc) == OL_OK);
 	CHECK(leases.Acquire(consumer, "held.svc", 1, &lease, &t) == OL_OK);
-	CHECK(leases.RemovePlugin(pub, 20) == OL_ERR_BUSY);
-	CHECK(leases.Release(consumer, lease) == OL_ERR_NOT_FOUND);
+	CHECK(leases.Withdraw(again, 20) == OL_ERR_BUSY);
 	CHECK(leases.Acquire(consumer, "held.svc", 1, &lease, &t) == OL_ERR_NOT_FOUND);
+	CHECK(leases.Release(consumer, lease) == OL_OK);
+	CHECK(leases.Withdraw(again, 0) == OL_OK);
 }
 
 // --- Callbacks in flight on unsubscribe ---
@@ -409,7 +412,7 @@ void TestStopCallbacksBeforeUnload() {
 		CHECK(session.Events().Subscribe(p1, OL_EVENT_READY, OL_THREAD_ANY, 0, UnloadStateCallback, &state, &sub) == OL_OK);
 		std::thread firer([&]() { session.Events().FireReady(); });
 		while (!state.entered) std::this_thread::yield();
-		session.StopPluginCallbacks(p1);
+		CHECK(session.QuiescePlugin(p1));
 		CHECK(state.finished.load());
 		state.alive = false;
 		firer.join();
@@ -440,7 +443,7 @@ void TestStopCallbacksBeforeUnload() {
 			});
 		}
 		while (state.calls < 100) std::this_thread::yield();
-		session.StopPluginCallbacks(p1);
+		CHECK(session.QuiescePlugin(p1));
 		state.alive = false;
 		const int callsAtStop = state.calls;
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -449,6 +452,141 @@ void TestStopCallbacksBeforeUnload() {
 		CHECK(state.afterFree == 0);
 		CHECK(state.calls == callsAtStop);
 	}
+}
+
+// --- Nothing of a plugin runs once its unload export starts ---
+
+bool Quiesce(openloader::api::OlSession& session, ol_plugin plugin, uint32_t leaseTimeoutMs = 2000) {
+	return session.QuiescePlugin(plugin, leaseTimeoutMs);
+}
+
+struct SlowCall {
+	std::atomic<bool> entered {false};
+	std::atomic<bool> finished {false};
+	void Run() {
+		entered = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		finished = true;
+	}
+};
+
+struct OneShot : SlowCall {
+	openloader::api::EventDispatch* events = nullptr;
+	ol_plugin self {};
+	ol_subscription sub {};
+};
+
+void OL_CALL OneShotCallback(const ol_event*, void* userData) OL_NOEXCEPT {
+	auto* s = static_cast<OneShot*>(userData);
+	s->events->Unsubscribe(s->self, s->sub);
+	s->Run();
+}
+
+// A one-shot callback is gone from the subscription list while it still runs; the unload waits for it all the same.
+void OneShotCallbackBody() {
+	using namespace openloader::api;
+	OlSession session;
+	OneShot state;
+	state.events = &session.Events();
+	state.self = ol_plugin {600};
+	CHECK(session.Events().Subscribe(state.self, OL_EVENT_READY, OL_THREAD_ANY, 0, OneShotCallback, &state, &state.sub) == OL_OK);
+	std::thread firer([&]() { session.Events().FireReady(); });
+	while (!state.entered) std::this_thread::yield();
+	CHECK(Quiesce(session, state.self));
+	CHECK(state.finished.load());
+	firer.join();
+}
+
+void TestOneShotCallbackDrained() {
+	RunWithDeadline("one_shot_callback_drained", OneShotCallbackBody);
+}
+
+ol_result OL_CALL SlowCommandHandler(const char*, const ol_console_output*, void* userData) OL_NOEXCEPT {
+	static_cast<SlowCall*>(userData)->Run();
+	return OL_OK;
+}
+
+void CommandHandlersBody() {
+	using namespace openloader::api;
+	OlSession session;
+	const ol_plugin owner {610};
+	const ol_plugin other {611};
+	SlowCall state;
+	ol_command_desc desc {};
+	desc.structSize = OL_COMMAND_DESC_V1_SIZE;
+	desc.thread = OL_THREAD_ANY;
+	desc.name = "slow";
+	desc.handler = SlowCommandHandler;
+	desc.userData = &state;
+	ol_command command {};
+	CHECK(session.RegisterCommand(owner, &desc, &command) == OL_OK);
+	std::thread runner([&]() { CHECK(session.RunCommand(other, "slow", nullptr, 0, nullptr) == OL_OK); });
+	while (!state.entered) std::this_thread::yield();
+	CHECK(Quiesce(session, owner));
+	CHECK(state.finished.load());
+	runner.join();
+	// Dispatch is closed while the unload export runs, and the export cannot register anew.
+	state.entered = false;
+	CHECK(session.RunCommand(other, "slow", nullptr, 0, nullptr) == OL_ERR_NOT_FOUND);
+	CHECK(!state.entered.load());
+	desc.name = "late";
+	CHECK(session.RegisterCommand(owner, &desc, &command) == OL_ERR_STALE_HANDLE);
+	session.RemovePlugin(owner);
+}
+
+void TestCommandHandlersDrained() {
+	RunWithDeadline("command_handlers_drained", CommandHandlersBody);
+}
+
+void LeasesBeforeUnloadBody() {
+	using namespace openloader::api;
+	OlSession session;
+	ServiceLeaseRegistry& leases = session.Leases();
+	const ol_plugin provider {620};
+	const ol_plugin consumer {621};
+	int table = 1;
+	ol_service service {};
+	ol_lease lease {};
+	const void* got = nullptr;
+	CHECK(leases.Publish(provider, "drain.svc", 1, &table, &service) == OL_OK);
+	CHECK(leases.Acquire(consumer, "drain.svc", 1, &lease, &got) == OL_OK);
+	std::atomic<bool> released {false};
+	std::thread releaser([&]() {
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		released = true;
+		CHECK(leases.Release(consumer, lease) == OL_OK);
+	});
+	// The unload export starts only once the consumer let go, and nothing new can be leased while it runs.
+	CHECK(Quiesce(session, provider, 5000));
+	CHECK(released.load());
+	releaser.join();
+	ol_lease late {};
+	CHECK(leases.Acquire(consumer, "drain.svc", 1, &late, &got) == OL_ERR_NOT_FOUND);
+	ol_service again {};
+	CHECK(leases.Publish(provider, "drain.late", 1, &table, &again) == OL_ERR_STALE_HANDLE);
+	CHECK(leases.Unpublish(provider, service, 0) == OL_OK);
+	session.RemovePlugin(provider);
+
+	// A lease held past the timeout: the provider is not quiet, and what it and its consumer hold stays held.
+	const ol_plugin stuck {630};
+	const ol_plugin dependency {631};
+	ol_service base {};
+	ol_service held {};
+	ol_lease onBase {};
+	ol_lease onHeld {};
+	CHECK(leases.Publish(dependency, "base.svc", 1, &table, &base) == OL_OK);
+	CHECK(leases.Publish(stuck, "held.svc", 1, &table, &held) == OL_OK);
+	CHECK(leases.Acquire(stuck, "base.svc", 1, &onBase, &got) == OL_OK);
+	CHECK(leases.Acquire(consumer, "held.svc", 1, &onHeld, &got) == OL_OK);
+	CHECK(!Quiesce(session, stuck, 20));
+	// A consumer letting go afterwards does not change that: the unload was skipped, so the base lease stays.
+	CHECK(leases.Release(consumer, onHeld) == OL_OK);
+	session.RemovePlugin(stuck);
+	CHECK(!Quiesce(session, dependency, 20));
+}
+
+void TestLeasesDrainedBeforeUnload() {
+	RunWithDeadline("leases_drained_before_unload", LeasesBeforeUnloadBody);
 }
 
 // --- configSet* exceptions ---
@@ -706,6 +844,9 @@ int main(int argc, char** argv) {
 	run("unsubscribe_in_flight", TestUnsubscribeInFlight);
 	run("config_set_throws", TestConfigSetThrows);
 	run("stop_callbacks_before_unload", TestStopCallbacksBeforeUnload);
+	run("one_shot_callback_drained", TestOneShotCallbackDrained);
+	run("command_handlers_drained", TestCommandHandlersDrained);
+	run("leases_drained_before_unload", TestLeasesDrainedBeforeUnload);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail > 0 ? 1 : 0;

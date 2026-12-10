@@ -8,6 +8,7 @@
 #include <openloader/core/runtime.h>
 #include <openloader/core/services.h>
 #include <openloader/core/settings.h>
+#include <openloader/core/ui_thread.h>
 
 #include <openloader/host/backend/ui.h>
 #include <openloader/host/backend/ui_ext.h>
@@ -170,10 +171,10 @@ public:
 	[[nodiscard]] api::OlSession& OpenApi() noexcept { return *openApi_; }
 
 	// Serves OL_SERVICE_UI over the host's UI backend (null withdraws it); its calls must come
-	// from uiThread. Until a backend is bound, queryService answers OL_ERR_UNSUPPORTED for it.
-	void BindOpenUi(const ol_ui_backend* backend, void* userData, std::thread::id uiThread);
-	// Serves OL_SERVICE_UI_EXT over the host's UI-ext backend; returns the bind result.
-	ol_result BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData) noexcept;
+	// from ui.id. Until a backend is bound, queryService answers OL_ERR_UNSUPPORTED for it.
+	void BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui);
+	// Serves OL_SERVICE_UI_EXT over the host's UI-ext backend, on the same thread rule; returns the bind result.
+	ol_result BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.
@@ -258,6 +259,8 @@ private:
 	bool InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Runs the unload export of either kind; for an Open API plugin then removes what it left registered.
 	void InvokeUnload(PluginRuntime& runtime);
+	// Stops every way into an Open API plugin. False when another plugin still leases from it: its module then stays.
+	[[nodiscard]] bool QuiesceOpenPlugin(PluginRuntime& runtime);
 	// Removes what an Open API plugin left registered in the session and in the served services.
 	void RemoveOpenPlugin(ol_plugin self);
 	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
