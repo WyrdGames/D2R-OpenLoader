@@ -10,7 +10,7 @@ them; PE-header ranges (the loader's own header sits at the base) and IAT slots 
 binding, not a takeover) are excluded and counted in summary.excluded, and contiguous pointer runs are listed in
 summary.tables. With --ours-patchsites the entries are
 joined with our tier 2 sites, so ref_only lists the game functions the recorded core takes over that ours doesn't.
-Without them nothing is compared and every verdict is inapplicable.
+Without our evidence nothing is compared: every verdict is inapplicable and "inapplicable" gives the reason.
 --image (the game executable) adds .pdata function starts, sections and the IAT; without it the diff's own flags
 decide. Exit: 0 written, 2 input or output error, 77 diff absent.
 """
@@ -250,6 +250,14 @@ def _verdict(ref: dict | None, ours: dict | None) -> str:
     return "match" if same else "differ"
 
 
+def _incomparable(ours_sites: dict | None, ours: str) -> str | None:
+    """Why the recording cannot be compared with our sites, or None."""
+    if ours_sites is not None and ours in ours_sites["labels"] and ours not in ours_sites["na"]:
+        return None
+    reason = ours_sites["na"].get(ours) if ours_sites is not None else None
+    return f"no local patch evidence for {ours}" + (f": {reason}" if reason else "")
+
+
 def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = None, ours: str = "ours", img=None,
             source: str | None = None) -> dict:
     """patchsites dict with labels [ref] or [ref, ours]; core_module is the reference core's file name in the diff's
@@ -263,8 +271,8 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
         errs = ps.validate_patchsites(ours_sites)
         if errs:
             raise DiffError("ours patchsites: " + "; ".join(errs[:3]))
-        if ours not in ours_sites["labels"]:
-            raise DiffError(f"ours patchsites has no label {ours!r}")
+    why = _incomparable(ours_sites, ours)
+    if why is None:
         ours_volatile = ours_sites["volatile_pages"].get(ours, [])
         for s in ours_sites["sites"]:
             by = s["by"].get(ours)
@@ -273,7 +281,7 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
                 ours_by[key] = by
                 ours_meta[key] = s
     skip = set(volatile) | {int(p, 16) for p in ours_volatile}
-    labels = [ref] + ([ours] if ours_sites is not None else [])
+    labels = [ref] if why else [ref, ours]
     sites = []
     for key in sorted(set(entries) | set(ours_by)):
         site, family = key
@@ -290,9 +298,9 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
             "section": sec.name if sec else (theirs or meta).get("section"),
             "func": _h(func) if func is not None else meta.get("func"), "func_name": meta.get("func_name"),
             "by": {ref: {"phase": PHASE, "kind": theirs["kind"], "target": theirs["target"]} if theirs else None},
-            "verdict": _verdict(theirs, mine) if ours_sites is not None else "inapplicable",
+            "verdict": "inapplicable" if why else _verdict(theirs, mine),
         }
-        if ours_sites is not None:
+        if not why:
             rec["by"][ours] = mine
         sites.append(rec)
     summary: dict[str, dict[str, int]] = {"by_verdict": {}, "by_kind": {}, "by_section": {}}
@@ -303,13 +311,15 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
     summary["excluded"] = excluded
     summary["tables"] = pointer_tables(sites, ref)
     vol = {ref: [_h(p) for p in volatile]}
-    if ours_sites is not None:
+    if not why:
         vol[ours] = list(ours_volatile)
     out = {
         "v": ps.SCHEMA_VERSION, "image": {"sha256": diff[F["image"]][F["sha256"]]}, "labels": labels,
         "na": dict(ours_sites["na"]) if ours_sites else {}, "volatile_pages": vol, "sites": sites,
         "summary": summary, "recorded": {"source": source, "snapshot": diff.get(F["snapshot"])},
     }
+    if why:
+        out["inapplicable"] = why
     errs = ps.validate_patchsites(out)
     if errs:
         raise DiffError("produced invalid patchsites: " + "; ".join(errs[:3]))
@@ -354,6 +364,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"l20_imgdiff: error: {exc}", file=sys.stderr)
         return 2
     print(f"l20_imgdiff: {len(out['sites'])} sites -> {args.out}")
+    if "inapplicable" in out:
+        print(f"l20_imgdiff: not compared: {out['inapplicable']}")
     for line in summary_lines(out["summary"]):
         print(f"l20_imgdiff: {line}")
     return 0

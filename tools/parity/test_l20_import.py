@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import l20_replay as rep
 import parity_schema as ps
 from private_case import PrivateTestCase
 import run_parity
+from test_patchdiff import build_pe, write, write_worker
 REF_LABEL = "Ref-1.0 (recorded)"
 CORE = "RefCore.dll"
 
@@ -187,9 +189,13 @@ class ImgDiffTest(unittest.TestCase):
         self.assertEqual(s[("0x1000", "code")]["func_name"], "fn_1000")
         self.assertEqual(s[("0x4000", "code")]["by"][REF_LABEL], None)
 
-    def test_ours_label_missing(self) -> None:
-        with self.assertRaisesRegex(imd.DiffError, "no label"):
-            imd.convert(DIFF, REF_LABEL, CORE, ours_patchsites(), ours="other")
+    def test_no_evidence_for_ours_compares_nothing(self) -> None:
+        core_only = dict(ours_patchsites(), labels=["ref"], na={"ours": "core-only"})
+        out = imd.convert(DIFF, REF_LABEL, CORE, core_only)
+        self.assertEqual(ps.validate_patchsites(out), [])
+        self.assertEqual(out["labels"], [REF_LABEL])
+        self.assertEqual(out["inapplicable"], "no local patch evidence for ours: core-only")
+        self.assertEqual({s["verdict"] for s in out["sites"]}, {"inapplicable"})
 
     def test_bad_range(self) -> None:
         bad = json.loads(json.dumps(DIFF))
@@ -331,6 +337,49 @@ class RunParityL20Test(unittest.TestCase):
             (out / "run.json").write_text(json.dumps({"v": 1, "run": "x", "created": [], "stages": {}}))
             self.assertEqual(run_parity.main([*report, str(run)]), run_parity.EXIT_GATE)
             self.assertFalse((out / "parity.json").exists())
+
+    def full_run(self, root: Path, ours_mode: str, recorded_sha: str | None = None) -> tuple[int, dict, str]:
+        """all --l20-run with an image-mode reference; the tier 2 workers are written in place of running them."""
+        run, cfg_path = self.inputs(root)
+        image = root / "img.exe"
+        image.write_bytes(build_pe())
+        sha = hashlib.sha256(image.read_bytes()).hexdigest()
+        diff = dict(DIFF, image={"sha256": recorded_sha or sha})
+        (run / imd.DIFF_NAME).write_text(json.dumps(diff), encoding="utf-8")
+        cfg = json.loads(cfg_path.read_text())
+        cfg["cores"]["Ref-1.0"]["mode"] = "image"
+        cfg["cores"]["ours"] = dict(cfg["cores"]["Ref-1.0"], mode=ours_mode)
+        cfg.update(game_dir=str(root), image={"path": str(image), "sha256": sha, "import_name": "core.dll"})
+        cfg_path.write_text(json.dumps(cfg))
+
+        def workers(config: dict, into: Path) -> diffcall.Tier2Run:
+            labels = [label for label, core in config["cores"].items() if core["mode"] == "image"]
+            dirs = {label: write_worker(into / label, label, sha, [write(0x1050, b"\xc3")]) for label in labels}
+            return diffcall.Tier2Run(dirs, dict.fromkeys(labels, 0))
+
+        out = root / "out"
+        with mock.patch.object(diffcall, "run_tier2", side_effect=workers), \
+                mock.patch("cases_synth.generate", return_value=[]):
+            code = run_parity.main(["all", "--config", str(cfg_path), "--out", str(out), "--l20-run", str(run)])
+        if code != 0:
+            return code, {}, ""
+        return code, json.loads((out / "parity.json").read_text()), (out / "REPORT.md").read_text()
+
+    def assert_not_compared(self, parity: dict, md: str, why: str) -> None:
+        recorded = parity["recorded"]
+        self.assertEqual(recorded["inputs"]["tiers"]["t2"], "inapplicable")
+        self.assertEqual(recorded["takeovers_ref_only"], [])
+        self.assertTrue(recorded["patched"])
+        self.assertIn(f"Game functions {REF_LABEL} patches: {len(recorded['patched'])}. Not compared: {why}.", md)
+        self.assertIn("| 0x1000 |", md)
+        self.assertEqual(recorded["headline"]["tested"], 4)
+        self.assertIn("## Per area", md)
+
+    def test_a_core_only_ours_leaves_the_recording_uncompared(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, parity, md = self.full_run(Path(tmp), "core-only")
+            self.assertEqual(code, 0)
+            self.assert_not_compared(parity, md, "no local patch evidence for ours: core-only")
 
     def test_report_imports_both(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -449,7 +449,7 @@ _PATCHSITES = _obj({
     "v": _const(SCHEMA_VERSION), "image": _obj({"sha256": _str}), "labels": _list_of(_str), "na": _map_of(_str),
     "volatile_pages": _map_of(_list_of(_hex)), "sites": _list_of(_SITE),
     "summary": _obj({"by_verdict": _map_of(_nonneg), "by_kind": _map_of(_nonneg), "by_section": _map_of(_nonneg)}),
-})
+}, {"inapplicable": _str})
 
 
 def validate_site(obj: Any) -> Errors:

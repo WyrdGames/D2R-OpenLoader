@@ -317,6 +317,8 @@ def import_l20(cfg: dict, out: Path, run: Path, ours_sites: Path | None) -> dict
             raise InputError(f"recorded image diff: {exc}") from exc
         got["patchsites"] = dest / "patchsites.json"
         private_out.write_json(got["patchsites"], sites)
+        if "inapplicable" in sites:
+            print(f"run_parity: note: recorded patch sites not compared: {sites['inapplicable']}")
     if got["calls"] is None and got["patchsites"] is None:
         print(f"run_parity: note: --l20-run {run} has neither replay results nor {l20_imgdiff.DIFF_NAME}")
     return got

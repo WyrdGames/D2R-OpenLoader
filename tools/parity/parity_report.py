@@ -113,6 +113,7 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
         "takeovers_ref_only": takeovers,
     }
     parity["inputs"]["image_mode_na"] = image_mode_na
+    parity["inputs"]["not_compared"] = no_diff
     if no_diff:
         parity["inputs"]["tiers"]["t2"] = "inapplicable"
     if recorded and (recorded.get("calls") or recorded.get("patchsites")):
@@ -231,6 +232,8 @@ def _sites_by_ordinal(sites: dict, ref, ours) -> dict[int, list[dict]]:
 
 def _no_comparison(sites: dict, ref, ours) -> str | None:
     """Why the two cores' patch sites cannot be compared, or None when both left evidence."""
+    if sites.get("inapplicable"):
+        return sites["inapplicable"]
     for label in (ref, ours):
         if label not in sites["labels"] or label in sites["na"]:
             return f"no patch evidence for {label}" + (f": {sites['na'][label]}" if label in sites["na"] else "")
@@ -406,8 +409,7 @@ def _render_recorded(rec: dict | None, ours: str, local: bool = True) -> list[st
     if inp["tiers"]["t2"] != NOT_RUN:
         if inp["tiers"]["t2"] == "inapplicable":
             tk = rec["patched"]
-            md += [f"Game functions {ref} patches: {len(tk)}. Not compared: there is no local patch evidence for "
-                   f"{ours}.", ""]
+            md += [f"Game functions {ref} patches: {len(tk)}. Not compared: {inp['not_compared']}.", ""]
         else:
             tk = rec["takeovers_ref_only"]
             md += [f"Game functions {ref} takes over that ours doesn't: {len(tk)}.", ""]
