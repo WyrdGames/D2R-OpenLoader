@@ -7,6 +7,7 @@ extern void run_pe_validate_tests();
 extern void run_relocation_tests();
 extern void run_image_guard_tests();
 extern void run_cli_tests();
+extern void run_game_data_tests();
 extern void run_import_tests();
 extern void run_mapping_tests();
 extern void run_exception_tests();
@@ -29,6 +30,7 @@ int main(int argc, char* argv[]) {
     if (want("relocations")) run_relocation_tests();
     if (want("image_guard")) run_image_guard_tests();
     if (want("cli"))         run_cli_tests();
+    if (want("game_data"))   run_game_data_tests();
     if (want("imports"))     run_import_tests();
     if (want("mapping"))     run_mapping_tests();
     if (want("exceptions"))  run_exception_tests();

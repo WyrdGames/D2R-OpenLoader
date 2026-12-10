@@ -14,6 +14,9 @@ struct CliArgs {
     std::string modName;
     std::string logPath;
     std::string profileName;
+    std::string gameDir;         // install root holding .build.info and Data/; enables the game-data preflight
+    std::string dataPolicyPath;  // owner data-build policy (TOML); needs --game-dir
+    bool        strictDataBuild{false};  // refuse a data build the policy does not list; needs --game-dir
     bool        noDialogs{false};
     bool        dryRun{false};
     bool        valid{false};

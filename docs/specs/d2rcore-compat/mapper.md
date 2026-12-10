@@ -54,6 +54,9 @@ openloader_launch.exe --image <path> [options]
 | `--profile <name>` | No | Handoff profile name. Default: the only registered profile, or error if more than one is registered and none is named. |
 | `--no-dialogs` | No | Sets `OPENLOADER_NO_DIALOGS=1` before the image runs. |
 | `--dry-run` | No | Validate the image and manifest, report the result, and exit without mapping or launching. Exits 0 on success, non-zero on failure. |
+| `--game-dir <path>` | No | Install root holding `.build.info` and `Data/`. Enables the game-data check (section 5.5) before the image is read, and becomes the working directory and `OPENLOADER_GAME_DIR` before the image runs. |
+| `--data-policy <path>` | No | Owner data-build policy (TOML, section 5.5). Needs `--game-dir`. |
+| `--strict-data-build` | No | Refuse a data build the policy does not list instead of warning. Needs `--game-dir`. |
 
 The launcher MUST reject unrecognised arguments with a non-zero exit code and a usage message on stderr.
 
@@ -161,6 +164,17 @@ Any validation failure:
 - Logs the reason at ERROR level.
 - Exits with a non-zero exit code (see section 12 for the exit code table).
 - Never partially maps or hands off to the core. Fail-closed, no silent fallthrough.
+
+### 5.5 Game-data check
+
+With `--game-dir`, before the image file is read:
+
+1. The active row of `<game-dir>/.build.info` (the first row with `Active` = 1, or the only row) MUST have a `Version` whose last dot-separated component is a decimal build number, and a 32-digit hex `Build Key`. Otherwise exit 14.
+2. `Data/data`, `Data/indices` and `Data/config` MUST exist (a lower-case `data/` is accepted). Otherwise exit 14.
+3. `Data/config/<key[0..2]>/<key[2..4]>/<key>` MUST exist. Otherwise exit 15: `.build.info` and `Data/` describe different builds. If that file has a `build-name` and it differs from the build number, exit 15.
+4. With `--data-policy`, the data build is classified against the policy's `image_build`: `native` (equal), `compatible` or `incompatible` (listed), `untested` (not listed). `incompatible` exits 16; `untested` warns, or exits 16 with `--strict-data-build`. A policy that fails to parse exits 16.
+
+The launcher logs `OL-GAME-DATA status=ok|refused version data_build config_build pairing image_build [exit]`. The policy format and the `tools/datacompat` checker are described in `docs/user/guide/retail-data.md`.
 
 ---
 
@@ -518,6 +532,9 @@ The mapper installs a vectored exception handler as a last resort. If an unhandl
 | 11 | Build identity mismatch (TimeDateStamp or SizeOfImage) |
 | 12 | Manifest parse error or missing manifest |
 | 13 | Image key mismatch (manifest key vs profile key) |
+| 14 | Game data unusable: `--game-dir` has no usable `.build.info` or CASC `Data/` |
+| 15 | `.build.info` and `Data/` describe different builds |
+| 16 | Data build refused by the data policy, or the policy failed to parse |
 | 20 | Virtual memory reservation failed |
 | 21 | Section mapping or page protection failed |
 | 22 | Base relocation error (missing directory or malformed) |
