@@ -240,11 +240,12 @@ static bool read_props(void* item, void* list, void* r, uint32_t version,
     return true;
 }
 
-/* 1320 */ static void ReadWideItemProperties(void* item, void* list, void* r,
+/* 1320 */ static bool ReadWideItemProperties(void* item, void* list, void* r,
                                               uint32_t version) {
-    if (read_props(item, list, r, version, ol::cr::tl_item_read.wide)) return;
+    if (read_props(item, list, r, version, ol::cr::tl_item_read.wide)) return true;
     if (r) fld<int32_t>(r, g_ws.f_bs_error) = 1;
     ol::cr::mark_item_failed();
+    return false;
 }
 
 /* ── §9.2 / §9.4 property assignment ──────────────────────────────────── */
@@ -580,7 +581,7 @@ static bool decrement_charge(void* item, uint32_t skillId, uint32_t lvl,
                                              int32_t* emitted, const void* props, void* out,
                                              uint8_t bullet) {
     if (!item) {
-        if (out) fld<int32_t>(out, g_ws.f_statrenderout_done) = 0;
+        if (out) fld<uint8_t>(out, g_ws.f_statrenderout_done) = 0;
         return;
     }
     render_item_stat_list({dataCtx, text, capacity, unit, item, lineMode != 0, emitted, props,

@@ -18,6 +18,7 @@
 #include <mutex>
 #include <type_traits>
 #include <unordered_map>
+#include <string>
 #include <vector>
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -103,6 +104,41 @@ static void wr(void *obj, intptr_t off, T v) {
 static const char *rd_str(const void *obj, intptr_t off) {
     return reinterpret_cast<const char *>(
         static_cast<const uint8_t *>(obj) + off);
+}
+
+/* The game's byte span: begin and end are both pointers. */
+struct GameSpan {
+    const uint8_t *begin;
+    const uint8_t *end;
+};
+
+static void ServerSendRaw(int32_t clientId, const uint8_t *packet, size_t len) {
+    auto si = reinterpret_cast<void *(*)()>(g_fn("game.fn.server_instance"));
+    auto sr = reinterpret_cast<void (*)(void *, int32_t, const GameSpan *)>(
+        g_fn("game.fn.server_send_raw"));
+    if (!si || !sr) return;
+    const GameSpan span{packet, packet + len};
+    sr(si(), clientId, &span);
+}
+
+/* The game stores a player's name inline at the start of the player data that unit.data points to. */
+static std::string PlayerUnitName(const void *unit) {
+    if (!unit || !ol_cr_bindings_is_bound(g_bindings, "game.field.unit.data", OL_CR_BIND_FIELD) ||
+        !ol_cr_bindings_is_bound(g_bindings, "game.field.player_data.name", OL_CR_BIND_FIELD))
+        return {};
+    const void *data = rd<const void *>(unit, g_field("game.field.unit.data"));
+    if (!data) return {};
+    const char *name = rd_str(data, g_field("game.field.player_data.name"));
+    const intptr_t max = g_const("game.const.unit_name_max");
+    size_t n = 0;
+    while (static_cast<intptr_t>(n) < max && name[n]) ++n;
+    return std::string(name, n);
+}
+
+/* game.fn.client_player_unit(client, 0): a plain lookup; 1 would re-check by unit kind and id. */
+static void *ClientPlayerUnit(void *client) {
+    auto cpu = reinterpret_cast<void *(*)(void *, int32_t)>(g_fn("game.fn.client_player_unit"));
+    return cpu ? cpu(client, 0) : nullptr;
 }
 
 static char *wr_str(void *obj, intptr_t off) {
@@ -202,10 +238,7 @@ static void SendServerError(int32_t clientId, int64_t error) {
     wr<int64_t>(buf.data(), g_field("game.field.server_error_packet.error"),
                 error);
 
-    auto si = reinterpret_cast<void *(*)()>(g_fn("game.fn.server_instance"));
-    auto sr = reinterpret_cast<void (*)(void *, int32_t, const uint8_t *)>(
-        g_fn("game.fn.server_send_raw"));
-    if (si && sr) sr(si(), clientId, buf.data());
+    ServerSendRaw(clientId, buf.data(), buf.size());
 }
 
 static int64_t RejectAdmission(void *client, int64_t error) {
@@ -1196,12 +1229,7 @@ static int64_t EXPORT_SendServerDisconnectCommandByClientId(
         std::vector<uint8_t> buf(static_cast<size_t>(pkt_sz), 0);
         buf[0] = static_cast<uint8_t>(
             g_const("game.const.packet_server_game_exit"));
-        auto si = reinterpret_cast<void *(*)()>(
-            g_fn("game.fn.server_instance"));
-        auto sr = reinterpret_cast<void (*)(void *, int32_t,
-                                            const uint8_t *)>(
-            g_fn("game.fn.server_send_raw"));
-        if (si && sr) sr(si(), clientId, buf.data());
+        ServerSendRaw(clientId, buf.data(), buf.size());
         return 1;
     }
     auto orig = reinterpret_cast<int64_t (*)(int32_t)>(
@@ -1304,45 +1332,28 @@ static uint32_t EXPORT_AddPlayerToGame(
         /* Duplicate name check */
         intptr_t f_first  = g_field("game.field.game.first_client");
         intptr_t f_next   = g_field("game.field.client.next");
-        intptr_t f_u_name = g_field("game.field.unit.name");
 
-        const char *own_name = nullptr;
+        std::string own_name;
         if (sum.valid && sum.name && sum.name[0]) {
             own_name = sum.name;
         } else {
-            auto cpu = reinterpret_cast<void *(*)(void *)>(
-                g_fn("game.fn.client_player_unit"));
-            if (cpu) {
-                void *pu = cpu(client);
-                if (pu) {
-                    const char *un = rd_str(pu, f_u_name);
-                    if (un && un[0]) own_name = un;
-                }
-            }
+            own_name = PlayerUnitName(ClientPlayerUnit(client));
         }
-        if (!own_name) own_name = rd_str(client, f_cid_name);
+        if (own_name.empty()) own_name = rd_str(client, f_cid_name);
 
         for (void *c = rd<void *>(game, f_first); c;
              c = rd<void *>(c, f_next)) {
             if (c == client) continue;
-            const char *other_name = rd_str(c, f_cid_name);
-            auto cpu2 = reinterpret_cast<void *(*)(void *)>(
-                g_fn("game.fn.client_player_unit"));
-            if (cpu2) {
-                void *pu = cpu2(c);
-                if (pu) {
-                    const char *un = rd_str(pu, f_u_name);
-                    if (un && un[0]) other_name = un;
-                }
-            }
+            std::string other_name = PlayerUnitName(ClientPlayerUnit(c));
+            if (other_name.empty()) other_name = rd_str(c, f_cid_name);
 
             auto ci = [](unsigned char a, unsigned char b) {
                 if (a >= 'A' && a <= 'Z') a += 32;
                 if (b >= 'A' && b <= 'Z') b += 32;
                 return a == b;
             };
-            const char *a = own_name;
-            const char *b = other_name;
+            const char *a = own_name.c_str();
+            const char *b = other_name.c_str();
             bool match = true;
             while (*a && *b) {
                 if (!ci(static_cast<unsigned char>(*a),
@@ -2133,7 +2144,7 @@ static void EXPORT_RemoveClientFromGame(
 }
 
 /* §3.29 1358 ResetPacketStreamParser */
-static void EXPORT_ResetPacketStreamParser(void *reader) noexcept {
+static bool EXPORT_ResetPacketStreamParser(void *reader) noexcept {
     if (reader) {
         intptr_t f_state   = g_field("game.field.packet_reader.state");
         intptr_t f_pending = g_field("game.field.packet_reader.pending");
@@ -2155,9 +2166,9 @@ static void EXPORT_ResetPacketStreamParser(void *reader) noexcept {
             }
         }
     }
-    auto orig = reinterpret_cast<void (*)(void *)>(
+    auto orig = reinterpret_cast<bool (*)(void *)>(
         g_fn("game.fn.orig_ResetPacketStreamParser"));
-    if (orig) orig(reader);
+    return orig && orig(reader);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -2270,6 +2281,9 @@ bool ol_cr_register_network(ol_cr_export_table_t *exports,
         &EXPORT_CopyTcpSocketPendingReadCallbackRetained);
     REG(1357, "RemoveClientFromGame",
         &EXPORT_RemoveClientFromGame);
+    static_assert(std::is_same_v<decltype(&EXPORT_ResetPacketStreamParser),
+                                 bool (*)(void*) noexcept>,
+                  "1358 returns the game routine's bool, which one game site tests in al");
     REG(1358, "ResetPacketStreamParser",
         &EXPORT_ResetPacketStreamParser);
 

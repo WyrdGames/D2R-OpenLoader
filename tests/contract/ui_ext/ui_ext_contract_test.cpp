@@ -18,12 +18,17 @@
 #include <openloader/ui_ext/ui_ext_service.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -247,7 +252,7 @@ int32_t OL_CALL hOpenPage(uint64_t id, void*) noexcept { g_host.openedPage = id;
 
 ol_ui_ext_backend fullBackend() {
     ol_ui_ext_backend b {};
-    b.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+    b.structSize = sizeof(b);
     b.bindCore = hBindCore;
     b.getLimits = hGetLimits;
     b.attachChildLayout = hAttachChild;
@@ -657,8 +662,10 @@ void test_ui01_child_limit() {
     cd.name = "b.other-plugin";
     CHECK(r.t->attachChildLayout(kPluginB, &cd, &p) == OL_OK);
     r.svc.OnPluginUnload(kPluginA);
+    // The same plugin loaded again has a new handle and gets the name back.
     cd.name = "a.c0";
-    CHECK(r.t->attachChildLayout(kPluginA, &cd, &p) == OL_OK);
+    CHECK(r.t->attachChildLayout(kPluginA, &cd, &p) == OL_ERR_STALE_HANDLE);
+    CHECK(r.t->attachChildLayout(ol_plugin {33}, &cd, &p) == OL_OK);
 }
 
 void test_ui03_priority_merge() {
@@ -1510,7 +1517,7 @@ void test_wrong_thread() {
     ol_settings_page page {};
     CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_OK);
 
-    r.svc.SetUiThread(std::this_thread::get_id());
+    r.svc.SetUiThread(std::this_thread::get_id(), [](std::function<void()>) {});
     ol_layout_patch attachPatch {};
     std::thread other([&] {
         CHECK(r.t->setWidgetFrame(kPluginA, ol_widget {40}, 1) == OL_ERR_WRONG_THREAD);
@@ -1612,6 +1619,106 @@ void test_unload_cleanup() {
 
 std::vector<std::string> g_siteClicks;
 
+// A listener or hover provider still running, even one that removed itself, is waited out by the unload.
+struct SlowListener {
+    std::atomic<bool> entered {false};
+    std::atomic<bool> finished {false};
+    ol_widget_listener self {};
+    ol_hover_provider hover {};
+    void run() {
+        entered = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        finished = true;
+    }
+};
+
+void test_unload_drains_listeners() {
+    Rig r;
+    for (const bool hover : {false, true}) {
+        SlowListener slow;
+        const ol_plugin plugin {hover ? uint64_t {71} : uint64_t {70}};
+        std::thread firer;
+        if (hover) {
+            CHECK(r.t->addHoverTextProvider(plugin, nullptr, nullptr, 0,
+                                            [](const ol_uix_hover_query*, const ol_uix_text_sink*, void* ud) noexcept {
+                                                auto* s = static_cast<SlowListener*>(ud);
+                                                CHECK(g_rig->t->removeHoverTextProvider(ol_plugin {71}, s->hover) == OL_OK);
+                                                s->run();
+                                                return static_cast<uint32_t>(OL_DECIDE_PASS);
+                                            },
+                                            &slow, &slow.hover) == OL_OK);
+        } else {
+            ol_uix_widget_listener_desc ld {};
+            ld.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+            ld.eventMask = OL_WIDGET_EV_CLICK;
+            ld.userData = &slow;
+            ld.callback = [](const ol_uix_widget_event*, void* ud) noexcept {
+                auto* s = static_cast<SlowListener*>(ud);
+                CHECK(g_rig->t->removeWidgetListener(ol_plugin {70}, s->self) == OL_OK);
+                s->run();
+            };
+            CHECK(r.t->addWidgetListener(plugin, &ld, &slow.self) == OL_OK);
+        }
+        g_rig = &r;
+        firer = std::thread([&] {
+            if (hover) {
+                StringSink sink;
+                g_host.hooks->hoverText("Inventory", "Root/Gold", 0, &sink.sink, g_host.core);
+            } else {
+                ol_ui_ext_be_widget_event ev {};
+                ev.structSize = sizeof(ev);
+                ev.kind = OL_WIDGET_EV_CLICK;
+                g_host.hooks->widgetEvent(&ev, g_host.core);
+            }
+        });
+        while (!slow.entered) std::this_thread::yield();
+        r.svc.OnPluginUnload(plugin);
+        CHECK(slow.finished.load());
+        firer.join();
+        g_rig = nullptr;
+    }
+}
+
+// From the start of an unload the plugin registers nothing more, so the sweep leaves nothing behind.
+void test_unload_closes_registration() {
+    Rig r;
+    r.svc.QuiescePlugin(kPluginA);
+    ol_uix_patch_op ops[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc pd = patchDesc("Inventory", ops, 1, 0);
+    ol_layout_patch patch {};
+    CHECK(r.t->registerLayoutPatch(kPluginA, &pd, &patch) == OL_ERR_STALE_HANDLE);
+    ol_uix_widget_listener_desc ld {};
+    ld.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+    ld.eventMask = OL_WIDGET_EV_CLICK;
+    ld.callback = [](const ol_uix_widget_event*, void*) noexcept {};
+    ol_widget_listener listener {};
+    CHECK(r.t->addWidgetListener(kPluginA, &ld, &listener) == OL_ERR_STALE_HANDLE);
+    ol_hover_provider hover {};
+    CHECK(r.t->addHoverTextProvider(kPluginA, nullptr, nullptr, 0,
+                                    [](const ol_uix_hover_query*, const ol_uix_text_sink*, void*) noexcept {
+                                        return static_cast<uint32_t>(OL_DECIDE_PASS);
+                                    },
+                                    nullptr, &hover) == OL_ERR_STALE_HANDLE);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_ERR_STALE_HANDLE);
+    ol_uix_child_layout_desc cd {};
+    cd.structSize = OL_UIX_CHILD_LAYOUT_DESC_V1_SIZE;
+    cd.stockPanel = OL_STOCK_PANEL_STASH;
+    cd.name = "late.child";
+    ol_panel child {};
+    CHECK(r.t->attachChildLayout(kPluginA, &cd, &child) == OL_ERR_STALE_HANDLE);
+    CHECK(r.t->setOverlayOrder(kPluginA, ol_overlay {60}, 9) == OL_ERR_STALE_HANDLE);
+    ol_uix_overlay_ext ext {};
+    ext.structSize = OL_UIX_OVERLAY_EXT_V1_SIZE;
+    CHECK(r.t->setOverlayExt(kPluginA, ol_overlay {60}, &ext) == OL_ERR_STALE_HANDLE);
+    CHECK(r.svc.PatchCount() == 0 && r.svc.ListenerCount() == 0 && r.svc.HoverProviderCount() == 0);
+    CHECK(r.svc.SettingsPageCount() == 0);
+    // Other plugins are unaffected.
+    CHECK(r.t->addWidgetListener(kPluginB, &ld, &listener) == OL_OK);
+}
+
 void test_fakegame_site_backend() {
     // The service driven through the fakegame site's backend; the slots the
     // site leaves NULL answer OL_ERR_UNSUPPORTED.
@@ -1679,7 +1786,731 @@ void test_fakegame_site_backend() {
     ol_uix_settings_page_desc sd = pageDesc(s, 1);
     ol_settings_page page {};
     CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_ERR_UNSUPPORTED);
+    // Unbinding takes the hooks and the event mask back from the site.
+    CHECK(r.t->addWidgetListener(kPluginA, &ld, &wl) == OL_OK);
     r.svc.Unbind();
+    CHECK(ol_fakegame_ui_ext_event_mask() == 0);
+    ol_fakegame_ui_ext_click(30, 255);
+    CHECK(g_siteClicks.size() == 1);
+}
+
+// The settings pages the fake menu saw, and from which thread.
+std::vector<std::string> g_menu;
+std::thread::id g_menuThread;
+std::atomic<int> g_menuOffThread {0};
+std::atomic<int32_t> g_menuAddResult {OL_OK};
+
+void menuCall(const char* what, uint64_t page) {
+    if (std::this_thread::get_id() != g_menuThread) ++g_menuOffThread;
+    g_menu.push_back(std::string(what) + ":" + std::to_string(page));
+}
+
+// registerSettingsPage is ANY: off the UI thread the host builds the page only when that thread gets to it.
+void test_ui09_settings_off_ui_thread() {
+    ol_ui_ext_backend backend = fullBackend();
+    backend.addSettingsPage = [](uint64_t page, const ol_uix_settings_page_desc*, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("add", page);
+        return g_menuAddResult;
+    };
+    backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("remove", page);
+        return OL_OK;
+    };
+    backend.openSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("open", page);
+        return OL_OK;
+    };
+    std::vector<std::function<void()>> tasks;
+    const auto runUi = [&] {
+        std::vector<std::function<void()>> queued;
+        queued.swap(tasks);
+        for (auto& task : queued) task();
+    };
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    g_menuThread = std::this_thread::get_id();
+    service.SetUiThread(g_menuThread, [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    const auto registerOffThread = [&](ol_plugin self) {
+        ol_settings_page page {};
+        std::thread([&] { CHECK(service.RegisterSettingsPage(self, &sd, &page) == OL_OK); }).join();
+        return page;
+    };
+    const auto entry = [](const char* what, ol_settings_page page) { return std::string(what) + ":" + std::to_string(page.value); };
+
+    const ol_settings_page first = registerOffThread(kPluginA);
+    CHECK(first.value != 0);
+    CHECK(g_menu.empty());
+    runUi();
+    CHECK(g_menu == std::vector<std::string> {entry("add", first)});
+
+    // Opened before its turn: added first, and not a second time.
+    const ol_settings_page second = registerOffThread(kPluginA);
+    g_menu.clear();
+    CHECK(service.OpenSettingsPage(kPluginA, second) == OL_OK);
+    runUi();
+    CHECK((g_menu == std::vector<std::string> {entry("add", second), entry("open", second)}));
+
+    // Removed or unloaded before its turn: the host never hears of the page.
+    const ol_settings_page removed = registerOffThread(kPluginB);
+    g_menu.clear();
+    CHECK(service.RemoveSettingsPage(kPluginB, removed) == OL_OK);
+    (void)registerOffThread(kPluginB);
+    service.OnPluginUnload(kPluginB);
+    runUi();
+    CHECK(g_menu.empty());
+
+    // A host refusal at that point drops the page.
+    g_menuAddResult = OL_ERR_LIMIT;
+    const ol_settings_page refused = registerOffThread(kPluginA);
+    runUi();
+    CHECK(service.OpenSettingsPage(kPluginA, refused) == OL_ERR_STALE_HANDLE);
+    CHECK(service.SettingsPageCount() == 2);
+    CHECK(g_menuOffThread == 0);
+}
+
+// A backend call a posted cleanup stops in, until the test lets it go.
+std::atomic<bool> g_inRemovePage {false};
+std::atomic<bool> g_releaseRemovePage {false};
+std::atomic<int> g_pagesRemoved {0};
+
+// Teardown races a cleanup queued for the UI thread: a running one finishes before the service goes, one
+// that has not started does nothing, and the host drops what is left before teardown returns.
+void test_unload_teardown_race() {
+    ol_ui_ext_backend backend = fullBackend();
+    backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        g_inRemovePage = true;
+        for (int i = 0; i < 2000 && !g_releaseRemovePage; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        g_pagesRemoved += static_cast<int>(g_host.pages.erase(page));
+        return OL_OK;
+    };
+    backend.discardSessionUi = [](void*) OL_NOEXCEPT -> int32_t {
+        g_pagesRemoved += static_cast<int>(g_host.pages.size());
+        g_host.pages.clear();
+        return OL_OK;
+    };
+    g_host = FakeHost {};
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    CHECK(service->RegisterSettingsPage(kPluginB, &sd, &page) == OL_OK);
+    // Unloads off the UI thread queue the host cleanup.
+    std::thread([&] {
+        service->OnPluginUnload(kPluginA);
+        service->OnPluginUnload(kPluginB);
+    }).join();
+    CHECK(tasks.size() == 2);
+    CHECK(g_host.pages.size() == 2);
+    if (tasks.size() != 2) return;
+
+    std::thread ui(tasks[0]);
+    while (!g_inRemovePage) std::this_thread::yield();
+    std::atomic<bool> destroyed {false};
+    std::thread teardown([&] {
+        service.reset();
+        destroyed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!destroyed);
+    g_releaseRemovePage = true;
+    ui.join();
+    teardown.join();
+    CHECK(g_pagesRemoved == 2);
+    CHECK(g_host.pages.empty());
+    tasks[1]();
+    CHECK(g_pagesRemoved == 2);
+}
+
+// Teardown on the UI thread does the cancelled removals itself, and takes the live plugins' UI back too.
+void test_teardown_on_ui_thread() {
+    ol_ui_ext_backend backend = fullBackend();
+    g_host = FakeHost {};
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    CHECK(service->RegisterSettingsPage(kPluginB, &sd, &page) == OL_OK);
+    CHECK(service->RegisterSettingsPage(ol_plugin {33}, &sd, &page) == OL_OK);
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_layout_patch patch {};
+    CHECK(service->RegisterLayoutPatch(kPluginA, &d, &patch) == OL_OK);
+    std::thread([&] {
+        service->OnPluginUnload(kPluginA);
+        service->OnPluginUnload(kPluginB);
+    }).join();
+    CHECK(tasks.size() == 2 && g_host.pages.size() == 3 && g_host.layoutOps["Inventory"].size() == 1);
+    service.reset();
+    CHECK(g_host.pages.empty());
+    CHECK(g_host.layoutOps["Inventory"].empty());
+}
+
+// A host that outlives the service has no hooks left, and a late call reaches nothing.
+void test_teardown_withdraws_hooks() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    ol_uix_text_sink sink {};
+    sink.structSize = OL_UIX_TEXT_SINK_V1_SIZE;
+    sink.maxBytes = 65536;
+    sink.append = [](void*, const char*, size_t) OL_NOEXCEPT -> ol_result { return OL_OK; };
+
+    // What a call already on its way holds: the functions and the context.
+    CHECK(g_host.hooks != nullptr);
+    if (g_host.hooks == nullptr) return;
+    const ol_ui_ext_core_hooks hooks = *g_host.hooks;
+    void* context = g_host.core;
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_OK);
+
+    // Binding again hands out a new context and ends the old one.
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    CHECK(g_host.core != context);
+    context = g_host.core;
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_OK);
+
+    service->Unbind();
+    CHECK(g_host.hooks == nullptr);
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_ERR_UNAVAILABLE);
+
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    context = g_host.core;
+    service.reset();
+    CHECK(g_host.hooks == nullptr);
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_ERR_UNAVAILABLE);
+    CHECK(hooks.settingsAction(page.value, OL_SETTINGS_RESET, nullptr, nullptr, context) == OL_ERR_UNAVAILABLE);
+    CHECK(hooks.hoverText("Inventory", "Root/Gold", 9001, &sink, context) == OL_DECIDE_PASS);
+}
+
+std::atomic<bool> g_inHover {false};
+std::atomic<bool> g_releaseHover {false};
+
+// Teardown waits for a hook call the host is still inside.
+void test_teardown_drains_hooks() {
+    g_host = FakeHost {};
+    g_inHover = false;
+    g_releaseHover = false;
+    ol_ui_ext_backend backend = fullBackend();
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    ol_hover_provider provider {};
+    const ol_uix_hover_fn block = [](const ol_uix_hover_query*, const ol_uix_text_sink*, void*) OL_NOEXCEPT -> uint32_t {
+        g_inHover = true;
+        for (int i = 0; i < 2000 && !g_releaseHover; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return OL_DECIDE_HANDLED;
+    };
+    CHECK(service->AddHoverTextProvider(kPluginA, nullptr, nullptr, 0, block, nullptr, &provider) == OL_OK);
+    CHECK(g_host.hooks != nullptr);
+    if (g_host.hooks == nullptr) return;
+    const ol_ui_ext_core_hooks hooks = *g_host.hooks;
+    void* const context = g_host.core;
+    ol_uix_text_sink sink {};
+    sink.structSize = OL_UIX_TEXT_SINK_V1_SIZE;
+    sink.append = [](void*, const char*, size_t) OL_NOEXCEPT -> ol_result { return OL_OK; };
+    uint32_t decision = OL_DECIDE_PASS;
+    std::thread host([&] { decision = hooks.hoverText("Inventory", "Root/Gold", 9001, &sink, context); });
+    while (!g_inHover) std::this_thread::yield();
+    std::atomic<bool> destroyed {false};
+    std::thread teardown([&] {
+        service.reset();
+        destroyed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!destroyed);
+    g_releaseHover = true;
+    host.join();
+    teardown.join();
+    CHECK(decision == OL_DECIDE_HANDLED);
+}
+
+// Off the UI thread (allowed during attach) a layout patch reaches the host only on that thread.
+std::thread::id g_layoutThread;
+std::atomic<int> g_layoutOffThread {0};
+
+void test_ui03_attach_off_ui_thread() {
+    g_host = FakeHost {};
+    g_layoutThread = std::this_thread::get_id();
+    g_layoutOffThread = 0;
+    g_host.onSetLayout = [] {
+        if (std::this_thread::get_id() != g_layoutThread) ++g_layoutOffThread;
+    };
+    ol_ui_ext_backend backend = fullBackend();
+    std::vector<std::function<void()>> tasks;
+    const auto runUi = [&] {
+        std::vector<std::function<void()>> queued;
+        queued.swap(tasks);
+        for (auto& task : queued) task();
+    };
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(g_layoutThread, [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    service.SetPhase(OL_PHASE_ATTACH);
+
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_patch_op missing[1] = {op(OL_PATCH_OP_MOVE, "Root/Nope")};
+    const auto registerOffThread = [&](const ol_uix_patch_op* ops) {
+        ol_uix_layout_patch_desc d = patchDesc("Inventory", ops, 1, 0);
+        ol_layout_patch patch {};
+        std::thread([&] { CHECK(service.RegisterLayoutPatch(kPluginA, &d, &patch) == OL_OK); }).join();
+        return patch;
+    };
+    const auto removeOffThread = [&](ol_layout_patch patch) {
+        std::thread([&] { CHECK(service.RemoveLayoutPatch(kPluginA, patch) == OL_OK); }).join();
+    };
+    const ol_layout_patch kept = registerOffThread(hide);
+    const ol_layout_patch dropped = registerOffThread(missing);
+    CHECK(g_host.setLayoutCalls == 0 && service.PatchCount() == 2);
+    runUi();
+    // The patch whose target is missing is dropped once the host says so.
+    CHECK(g_host.layoutOps["Inventory"].size() == 1 && g_host.layoutOps["Inventory"][0].path == "Root/Gold");
+    CHECK(service.PatchCount() == 1);
+    CHECK(service.RemoveLayoutPatch(kPluginA, dropped) == OL_ERR_STALE_HANDLE);
+
+    // Removed before its turn: the host never hears of it.
+    const int calls = g_host.setLayoutCalls;
+    removeOffThread(registerOffThread(hide));
+    runUi();
+    CHECK(g_host.setLayoutCalls == calls);
+
+    removeOffThread(kept);
+    CHECK(g_host.setLayoutCalls == calls);
+    runUi();
+    CHECK(g_host.layoutOps["Inventory"].empty() && service.PatchCount() == 0);
+    CHECK(g_layoutOffThread == 0);
+    g_host.onSetLayout = nullptr;
+}
+
+// A registration from another thread while teardown is under way queues nothing for the leaving backend.
+struct RaceHost {
+    std::function<void()> duringTeardown;
+    std::atomic<int> adds {0};
+};
+
+void test_teardown_closes_admission() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    backend.addSettingsPage = [](uint64_t, const ol_uix_settings_page_desc*, void* ud) OL_NOEXCEPT -> int32_t {
+        ++static_cast<RaceHost*>(ud)->adds;
+        return OL_OK;
+    };
+    backend.discardSessionUi = [](void* ud) OL_NOEXCEPT -> int32_t {
+        auto* host = static_cast<RaceHost*>(ud);
+        if (host->duringTeardown) host->duringTeardown();
+        return OL_OK;
+    };
+    RaceHost host;
+    std::vector<std::function<void()>> tasks;
+    const auto runUi = [&] {
+        std::vector<std::function<void()>> queued;
+        queued.swap(tasks);
+        for (auto& task : queued) task();
+    };
+    UiExtService service;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    service.SetPhase(OL_PHASE_ATTACH);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_result page = OL_OK;
+    ol_result patch = OL_OK;
+    size_t queued = 0;
+    host.duringTeardown = [&] {
+        std::thread([&] {
+            ol_settings_page p {};
+            page = service.RegisterSettingsPage(kPluginA, &sd, &p);
+            ol_layout_patch l {};
+            patch = service.RegisterLayoutPatch(kPluginA, &d, &l);
+        }).join();
+        queued = tasks.size();
+        runUi(); // the UI thread takes its turn before Unbind returns
+    };
+    service.Unbind();
+    CHECK(page == OL_ERR_UNAVAILABLE && patch == OL_ERR_UNAVAILABLE);
+    CHECK(queued == 0);
+    runUi();
+    CHECK(host.adds == 0 && g_host.setLayoutCalls == 0);
+    CHECK(service.SettingsPageCount() == 0 && service.PatchCount() == 0);
+
+    // A new bind reopens admission.
+    host.duringTeardown = nullptr;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    std::thread([&] {
+        ol_settings_page p {};
+        CHECK(service.RegisterSettingsPage(kPluginA, &sd, &p) == OL_OK);
+    }).join();
+    runUi();
+    CHECK(host.adds == 1);
+}
+
+// A table that stops before the end of discardSessionUi has no such slot, and teardown off the UI thread
+// then removes the pages on that thread before it returns.
+void expectPagesRemovedOnUiThread(uint32_t structSize) {
+    g_host = FakeHost {};
+    g_menu.clear();
+    g_menuOffThread = 0;
+    g_menuThread = std::this_thread::get_id();
+    ol_ui_ext_backend backend = fullBackend();
+    backend.structSize = structSize;
+    backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("remove", page);
+        return OL_OK;
+    };
+    // Only the part inside structSize is the host's; the core must not call it.
+    backend.discardSessionUi = [](void*) OL_NOEXCEPT -> int32_t {
+        menuCall("discard", 0);
+        return OL_OK;
+    };
+    std::mutex taskMutex;
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(g_menuThread, [&](std::function<void()> task) {
+        std::lock_guard lock(taskMutex);
+        tasks.push_back(std::move(task));
+    });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    std::atomic<bool> done {false};
+    std::thread teardown([&] {
+        service->Unbind();
+        done = true;
+    });
+    while (!done) {
+        std::vector<std::function<void()>> queued;
+        {
+            std::lock_guard lock(taskMutex);
+            queued.swap(tasks);
+        }
+        for (auto& task : queued) task();
+        std::this_thread::yield();
+    }
+    teardown.join();
+    CHECK(g_menu == std::vector<std::string> {"remove:" + std::to_string(page.value)});
+    CHECK(g_menuOffThread == 0);
+}
+
+void test_teardown_partial_slot() {
+    constexpr uint32_t first = static_cast<uint32_t>(offsetof(ol_ui_ext_backend, discardSessionUi));
+    for (uint32_t extra = 1; extra < sizeof(void (*)(void)); ++extra) expectPagesRemovedOnUiThread(first + extra);
+}
+
+void test_teardown_v1_table() {
+    CHECK(OL_UI_EXT_BACKEND_V1_SIZE == 184);
+    expectPagesRemovedOnUiThread(OL_UI_EXT_BACKEND_V1_SIZE);
+}
+
+// A UI thread that never takes the removals does not hang teardown, and gets nothing to do later.
+void test_teardown_ui_thread_gone() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    backend.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    std::thread([&] { service.reset(); }).join();
+    CHECK(tasks.size() == 1 && g_host.pages.size() == 1);
+    for (auto& task : tasks) task();
+    CHECK(g_host.pages.size() == 1);
+}
+
+// A patch whose commit was still queued at a rebind is gone, handle included; a committed one stays.
+void test_rebind_drops_queued_patch() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    std::vector<std::function<void()>> tasks;
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    service.SetPhase(OL_PHASE_ATTACH);
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_layout_patch committed {};
+    CHECK(service.RegisterLayoutPatch(kPluginA, &d, &committed) == OL_OK);
+    ol_layout_patch queued {};
+    std::thread([&] { CHECK(service.RegisterLayoutPatch(kPluginA, &d, &queued) == OL_OK); }).join();
+    CHECK(tasks.size() == 1 && service.PatchCount() == 2);
+
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    CHECK(service.PatchCount() == 1);
+    const int calls = g_host.setLayoutCalls;
+    for (auto& task : tasks) task();
+    CHECK(g_host.setLayoutCalls == calls);
+    CHECK(service.RemoveLayoutPatch(kPluginA, queued) == OL_ERR_STALE_HANDLE);
+    CHECK(service.RemoveLayoutPatch(kPluginA, committed) == OL_OK);
+    CHECK(service.PatchCount() == 0);
+}
+
+// A host whose getDrawApi stays inside the backend until released, or tears the service down from there.
+struct DrawHost {
+    UiExtService* service = nullptr;
+    std::atomic<bool> inside {false}, release {false}, discarded {false};
+    bool unbindInside = false;
+    ol_result duringDiscard = OL_OK;
+};
+
+ol_ui_ext_backend drawBackend() {
+    ol_ui_ext_backend backend = fullBackend();
+    backend.getDrawApi = [](const ol_uix_draw_api** out, void* ud) OL_NOEXCEPT -> int32_t {
+        auto* host = static_cast<DrawHost*>(ud);
+        host->inside = true;
+        if (host->unbindInside) {
+            host->service->Unbind();
+        } else {
+            while (!host->release) std::this_thread::yield();
+        }
+        *out = nullptr;
+        return OL_ERR_NOT_FOUND;
+    };
+    backend.discardSessionUi = [](void* ud) OL_NOEXCEPT -> int32_t {
+        auto* host = static_cast<DrawHost*>(ud);
+        const ol_uix_draw_api* api = nullptr;
+        host->duringDiscard = host->service->GetDrawApi(kPluginA, &api);
+        host->discarded = true;
+        return OL_OK;
+    };
+    return backend;
+}
+
+void test_teardown_drains_direct_calls() {
+    g_host = FakeHost {};
+    const ol_ui_ext_backend backend = drawBackend();
+    UiExtService service;
+    DrawHost host;
+    host.service = &service;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    ol_result drawn = OL_OK;
+    std::thread caller([&] {
+        const ol_uix_draw_api* api = nullptr;
+        drawn = service.GetDrawApi(kPluginA, &api);
+    });
+    while (!host.inside) std::this_thread::yield();
+    std::atomic<bool> done {false};
+    std::thread teardown([&] {
+        service.Unbind();
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!done && !host.discarded);
+    host.release = true;
+    teardown.join();
+    caller.join();
+    CHECK(drawn == OL_ERR_NOT_FOUND);
+    // A call made from inside the teardown is refused, not waited for.
+    CHECK(host.discarded && host.duringDiscard == OL_ERR_UNAVAILABLE);
+
+    // A teardown from inside a call does not wait for that call.
+    host.discarded = false;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    host.unbindInside = true;
+    const ol_uix_draw_api* api = nullptr;
+    CHECK(service.GetDrawApi(kPluginA, &api) == OL_ERR_NOT_FOUND);
+    CHECK(host.discarded && !service.Bound());
+}
+
+// A replacement whose bindCore refuses leaves the old backend, its hooks and its UI thread as they were.
+void test_rebind_refused_keeps_backend() {
+    g_host = FakeHost {};
+    const ol_ui_ext_backend backend = fullBackend();
+    std::vector<std::function<void()>> tasks;
+    UiExtService service;
+    Objects objects;
+    service.SetObjects(&objects);
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    const ol_ui_ext_core_hooks* hooks = g_host.hooks;
+    void* core = g_host.core;
+    CHECK(hooks != nullptr);
+
+    ol_ui_ext_backend busy = fullBackend();
+    busy.bindCore = [](const ol_ui_ext_core_hooks*, void*, void*) OL_NOEXCEPT -> int32_t { return OL_ERR_BUSY; };
+    bool moved = false;
+    std::thread([&] { CHECK(service.Bind(&busy, nullptr, [&] { moved = true; }) == OL_ERR_BUSY); }).join();
+    CHECK(!moved && service.Bound());
+    CHECK(g_host.hooks == hooks && g_host.core == core);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    // The old thread still builds at once, and the old context still answers.
+    CHECK(service.RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    CHECK(tasks.empty() && g_host.pages.size() == 1);
+    CHECK(hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, core) == OL_OK);
+
+    // The same host rebinding keeps the hooks it was just given.
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    CHECK(g_host.hooks != nullptr && g_host.core != core);
+    CHECK(g_host.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, g_host.core) == OL_OK);
+}
+
+// A rebind from another thread tells the new backend about the registered listeners on its UI thread.
+std::vector<std::thread::id> g_maskThreads;
+
+void test_rebind_sends_mask_on_ui_thread() {
+    g_host = FakeHost {};
+    g_maskThreads.clear();
+    ol_ui_ext_backend backend = fullBackend();
+    backend.setWidgetEventMask = [](uint32_t, int32_t, void*) OL_NOEXCEPT -> int32_t {
+        g_maskThreads.push_back(std::this_thread::get_id());
+        return OL_OK;
+    };
+    // With this slot the old backend's teardown off the UI thread posts nothing there.
+    backend.discardSessionUi = [](void*) OL_NOEXCEPT -> int32_t { return OL_OK; };
+    std::vector<std::function<void()>> tasks;
+    const auto post = [&](std::function<void()> task) { tasks.push_back(std::move(task)); };
+    const std::thread::id ui = std::this_thread::get_id();
+    UiExtService service;
+    CHECK(service.Bind(&backend, nullptr) == OL_OK);
+    service.SetUiThread(ui, post);
+    ListenerProbe probe;
+    ol_uix_widget_listener_desc d {};
+    d.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+    d.eventMask = OL_WIDGET_EV_ALL;
+    d.callback = [](const ol_uix_widget_event*, void*) OL_NOEXCEPT {};
+    d.userData = &probe;
+    ol_widget_listener listener {};
+    CHECK(service.AddWidgetListener(kPluginA, &d, &listener) == OL_OK);
+    CHECK(g_maskThreads.size() == 1 && tasks.empty());
+
+    g_maskThreads.clear();
+    std::thread([&] { CHECK(service.Bind(&backend, nullptr, [&] { service.SetUiThread(ui, post); }) == OL_OK); }).join();
+    CHECK(g_maskThreads.empty() && tasks.size() == 1);
+    for (auto& task : tasks) task();
+    CHECK(g_maskThreads == std::vector<std::thread::id> {ui});
+}
+
+// A host that unbinds from inside one of its own backend functions and counts every call it gets afterwards,
+// when it may have freed its userData.
+struct RetiringHost {
+    UiExtService* service = nullptr;
+    std::string trigger; // the slot that unbinds, once
+    bool retired = false;
+    int late = 0;
+
+    void Called(const char* slot) {
+        if (retired) ++late;
+        if (trigger != slot) return;
+        trigger.clear();
+        service->Unbind();
+        retired = true;
+    }
+    static RetiringHost& Of(void* ud) { return *static_cast<RetiringHost*>(ud); }
+};
+
+ol_ui_ext_backend retiringBackend() {
+    ol_ui_ext_backend b = fullBackend();
+    b.addSettingsPage = [](uint64_t, const ol_uix_settings_page_desc*, void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("add");
+        return OL_OK;
+    };
+    b.openSettingsPage = [](uint64_t, void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("open");
+        return OL_OK;
+    };
+    b.removeSettingsPage = [](uint64_t, void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("remove");
+        return OL_OK;
+    };
+    b.setLayoutOps = [](const char*, const ol_uix_patch_op*, uint32_t, uint32_t* failed, void* ud) OL_NOEXCEPT
+        -> int32_t {
+        *failed = 0;
+        RetiringHost::Of(ud).Called("layout");
+        return OL_OK;
+    };
+    b.hitTestAll = [](int32_t, int32_t, uint64_t*, uint32_t, uint32_t* count, void* ud) OL_NOEXCEPT -> int32_t {
+        *count = 1;
+        RetiringHost::Of(ud).Called("hit");
+        return OL_OK;
+    };
+    b.getWidgetPath = [](uint64_t, char*, size_t, size_t* length, void* ud) OL_NOEXCEPT -> int32_t {
+        *length = 3;
+        RetiringHost::Of(ud).Called("path");
+        return OL_OK;
+    };
+    b.discardSessionUi = [](void* ud) OL_NOEXCEPT -> int32_t {
+        RetiringHost::Of(ud).Called("discard");
+        return OL_OK;
+    };
+    return b;
+}
+
+void test_rebind_reentrant_unbind_stops_calls() {
+    g_host = FakeHost {};
+    const ol_ui_ext_backend backend = retiringBackend();
+    Objects objects;
+    std::vector<std::function<void()>> tasks;
+    UiExtService service;
+    service.SetObjects(&objects);
+    RetiringHost host;
+    host.service = &service;
+    const auto bind = [&] {
+        host.retired = false;
+        CHECK(service.Bind(&backend, &host) == OL_OK);
+    };
+    bind();
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+
+    // addSettingsPage, reached through openSettingsPage, unbinds: the page is not opened on that backend.
+    ol_settings_page page {};
+    service.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    std::thread([&] { CHECK(service.RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK); }).join();
+    host.trigger = "add";
+    CHECK(service.OpenSettingsPage(kPluginA, page) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0);
+
+    // The first of a required patch's two builds unbinds.
+    bind();
+    ol_uix_patch_op hide[1] = {op(OL_PATCH_OP_HIDE, "Root/Gold")};
+    ol_uix_layout_patch_desc d = patchDesc("Inventory", hide, 1, 0);
+    ol_layout_patch patch {};
+    host.trigger = "layout";
+    CHECK(service.RegisterLayoutPatch(kPluginA, &d, &patch) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0 && service.PatchCount() == 0);
+
+    // The size query of a two-call getter unbinds.
+    bind();
+    ol_widget out[2] {};
+    uint32_t n = 0;
+    host.trigger = "hit";
+    CHECK(service.HitTestAll(kPluginA, 1, 1, out, 2, &n) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0);
+    bind();
+    char path[16];
+    size_t length = 0;
+    host.trigger = "path";
+    CHECK(service.GetWidgetPath(kPluginA, ol_widget {40}, path, sizeof(path), &length) == OL_ERR_UNAVAILABLE);
+    CHECK(host.retired && host.late == 0);
+
+    // A teardown's own removal unbinds: the outer one calls the backend no further.
+    bind();
+    ol_settings_page second {};
+    CHECK(service.OpenSettingsPage(kPluginA, page) == OL_OK);
+    CHECK(service.RegisterSettingsPage(kPluginA, &sd, &second) == OL_OK);
+    host.trigger = "remove";
+    service.Unbind();
+    CHECK(host.retired && host.late == 0 && !service.Bound());
 }
 
 struct Case {
@@ -1712,8 +2543,25 @@ const Case kCases[] = {
     {"ui08_overlays", test_ui08_overlays},
     {"ui09_settings_register", test_ui09_settings_register},
     {"ui09_settings_apply_reset", test_ui09_settings_apply_reset},
+    {"ui09_settings_off_ui_thread", test_ui09_settings_off_ui_thread},
     {"wrong_thread", test_wrong_thread},
     {"unload_cleanup", test_unload_cleanup},
+    {"unload_drains_listeners", test_unload_drains_listeners},
+    {"unload_closes_registration", test_unload_closes_registration},
+    {"unload_teardown_race", test_unload_teardown_race},
+    {"teardown_on_ui_thread", test_teardown_on_ui_thread},
+    {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
+    {"teardown_drains_hooks", test_teardown_drains_hooks},
+    {"teardown_drains_direct_calls", test_teardown_drains_direct_calls},
+    {"teardown_closes_admission", test_teardown_closes_admission},
+    {"teardown_partial_slot", test_teardown_partial_slot},
+    {"teardown_v1_table", test_teardown_v1_table},
+    {"teardown_ui_thread_gone", test_teardown_ui_thread_gone},
+    {"rebind_drops_queued_patch", test_rebind_drops_queued_patch},
+    {"rebind_refused_keeps_backend", test_rebind_refused_keeps_backend},
+    {"rebind_sends_mask_on_ui_thread", test_rebind_sends_mask_on_ui_thread},
+    {"rebind_reentrant_unbind_stops_calls", test_rebind_reentrant_unbind_stops_calls},
+    {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
 
