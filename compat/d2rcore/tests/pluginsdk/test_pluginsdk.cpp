@@ -183,7 +183,7 @@ static constexpr intptr_t OFF_UNIT_PLAYER_CLASS = 24;
 static constexpr intptr_t OFF_UNIT_CAST_ID      = 28;
 static constexpr intptr_t OFF_UNIT_MONSTER_DATA = 32;
 static constexpr intptr_t OFF_STATIC_PATH_ROOM  = 0;
-static constexpr intptr_t OFF_DYNAMIC_PATH_ROOM = 0;
+static constexpr intptr_t OFF_DYNAMIC_PATH_ROOM = 8;
 static constexpr intptr_t OFF_ROOM_DETAIL       = 0;
 static constexpr intptr_t OFF_ROOM_DETAIL_LEVEL = 0;
 static constexpr intptr_t OFF_LEVEL_ID          = 0;
@@ -1037,6 +1037,14 @@ static void test_get_level_from_unit(ol::cr::ExportTable& t) {
     set_at<intptr_t>(item_unit, OFF_UNIT_KIND, CONST_ITEM);
     set_at<void*>(item_unit, OFF_UNIT_PATH, &path2);
     CR_CHECK_EQ(fn(&item_unit), 9);
+
+    /* The kind is 32-bit: the bytes after it do not belong to it. */
+    set_at<uint32_t>(item_unit, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    CR_CHECK_EQ(fn(&item_unit), 9);
+
+    /* A kind outside the static set takes the dynamic path, however large. */
+    set_at<uint32_t>(item_unit, OFF_UNIT_KIND, static_cast<uint32_t>(CONST_ITEM) + 64u);
+    CR_CHECK_EQ(fn(&item_unit), 0);
 
     FakeObj path3{};
     set_at<void*>(path3, OFF_DYNAMIC_PATH_ROOM, nullptr);

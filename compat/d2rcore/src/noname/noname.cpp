@@ -267,6 +267,7 @@ struct NonameBindings {
     uint8_t** tls_capture_buffer;
     uint32_t* tls_capture_limit;
     uint32_t* tls_capture_offset;
+    bool* tls_capture_ok;
 
     /* core state storage */
     intptr_t* core_stored_state_a;
@@ -976,13 +977,20 @@ constexpr uint32_t kErrorInvalidFunction = 1;
 constexpr uint32_t kErrorInvalidParameter = 0x57;
 constexpr uint32_t kErrorFileTooLarge = 0xDF;
 
+static uint32_t capture_failed(uint32_t error) {
+    *g_nb.tls_capture_ok = false;
+    return error;
+}
+
 static uint32_t capture_write(const void* buffer, uint32_t size, uint32_t* written) {
-    if (!written) return kErrorInvalidParameter;
+    if (!g_nb.tls_capture_buffer || !g_nb.tls_capture_limit || !g_nb.tls_capture_offset || !g_nb.tls_capture_ok)
+        return kErrorInvalidFunction;
+    if (!written) return capture_failed(kErrorInvalidParameter);
     *written = 0;
-    if (size != 0 && !buffer) return kErrorInvalidParameter;
+    if (size != 0 && !buffer) return capture_failed(kErrorInvalidParameter);
     const uint32_t offset = *g_nb.tls_capture_offset;
     const uint32_t limit = *g_nb.tls_capture_limit;
-    if (offset > limit || size > limit - offset) return kErrorFileTooLarge;
+    if (offset > limit || size > limit - offset) return capture_failed(kErrorFileTooLarge);
     if (size != 0) {
         std::memcpy(*g_nb.tls_capture_buffer + offset, buffer, size);
         *g_nb.tls_capture_offset = offset + size;
@@ -2395,6 +2403,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.tls_capture_buffer = static_cast<uint8_t**>(get_var(bindings, "core.tls.capture_buffer"));
     g_nb.tls_capture_limit = static_cast<uint32_t*>(get_var(bindings, "core.tls.capture_limit"));
     g_nb.tls_capture_offset = static_cast<uint32_t*>(get_var(bindings, "core.tls.capture_offset"));
+    g_nb.tls_capture_ok = static_cast<bool*>(get_var(bindings, "core.tls.capture_ok"));
 
     /* core state storage */
     g_nb.core_stored_state_a = static_cast<intptr_t*>(get_var(bindings, "core.stored_state_a"));

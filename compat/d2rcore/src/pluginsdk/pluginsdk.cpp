@@ -1280,7 +1280,7 @@ int32_t __fastcall sdk_GetLevelIdFromUnit(
     try {
         if (!unit) return 0;
         auto* b = g_state.bindings;
-        auto kind = read_field<intptr_t>(b, unit, "game.field.unit_kind");
+        auto kind = read_field<uint32_t>(b, unit, "game.field.unit_kind");
         auto static_kinds = ol_cr_bindings_get_const(b,
             "game.const.unit_kinds_static_path");
 
@@ -1288,7 +1288,7 @@ int32_t __fastcall sdk_GetLevelIdFromUnit(
         if (!path) return 0;
 
         const void* room = nullptr;
-        if ((static_kinds & (intptr_t(1) << kind)) != 0) {
+        if (kind < 32 && (static_kinds & (intptr_t(1) << kind)) != 0) {
             room = read_field_ptr<void>(b, path,
                 "game.field.static_path_room");
         } else {

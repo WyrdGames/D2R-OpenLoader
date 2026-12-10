@@ -651,6 +651,11 @@ and `*handle` equals `tls.capture_handle`, the write is captured:
    partial write.
 4. Append to `tls.capture_buffer`, advance `tls.capture_offset`, `*written = size`, return 0.
 
+`tls.capture_ok` is the thread's one-byte capture status. Each `0x57` or `0xDF` above clears it.
+219 never sets it: the owner of the capture sets it when the capture starts and reads it at the end.
+If `capture_buffer`, `capture_limit`, `capture_offset` or `capture_ok` is unbound, a captured write
+returns 1 and changes nothing.
+
 Otherwise the four arguments go to `game.slot.write_original` and its result is returned. While
 that slot is unbound the result is 1.
 
@@ -1543,7 +1548,7 @@ most 15 entries.
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
 | `core.settings` | `stash_set_materials_limit` |
-| `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
+| `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset`, `capture_ok` |
 
 ### 16.1 Required bindings
 
@@ -1640,11 +1645,11 @@ the unbound paths.
 
 **Setup:** as above, buffer has 10 bytes remaining.
 **Call:** ordinal 219 with a pointer to `H`, 11 bytes of data.
-**Expected:** `0xDF`, `*written = 0`, nothing copied.
+**Expected:** `0xDF`, `*written = 0`, nothing copied, `tls.capture_ok` cleared.
 
 **Setup:** as above.
 **Call:** `written` null; or a null `buffer` with a non-zero size.
-**Expected:** `0x57`.
+**Expected:** `0x57`, `tls.capture_ok` cleared. A successful write leaves `tls.capture_ok` as it was.
 
 **Setup:** capture off, another handle, or a null `handle`.
 **Expected:** `game.slot.write_original` is called and its result returned.

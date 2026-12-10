@@ -554,6 +554,8 @@ service, and an implementation must not add either. Errors follow rule E.
    - for kinds in `game.const.unit_kinds_static_path`: `game.field.unit_path`, then
      `game.field.static_path_room`;
    - for every other kind: `game.field.unit_path`, then `game.field.dynamic_path_room`.
+
+   The unit kind is 32-bit.
 3. Follow room → `game.field.room_detail` → `game.field.room_detail_level` →
    `game.field.level_id`.
 4. Return the level id. Any null link along the way returns 0.
