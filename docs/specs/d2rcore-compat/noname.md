@@ -1,11 +1,11 @@
 # D2RCore compatibility spec — Group 15: Internal NONAME slots
 
-Exports: 150 (149 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
+Exports: 149 (148 game-imported, 1 not game-imported). Target directory: `compat/d2rcore/noname/`.
 
 ## 0. Conventions
 
 - **Interface facts.** Ordinals, calling conventions and signatures come from the export table of
-  D2RCore.dll 1.3.1-beta. All 150 exports are unnamed (NONAME); only their ordinals identify them.
+  D2RCore.dll 1.3.1-beta. All 149 exports are unnamed (NONAME); only their ordinals identify them.
 - **Normative text.** Every rule in this document is normative.
 - **Calling convention.** All exports use the Microsoft x64 calling convention.
 - **Game-side dependencies** are named only through the binding registry, using neutral names:
@@ -33,7 +33,7 @@ The following ordinal is **out of scope** for any open implementation.
 | 131 | locale setter (not game-imported) | Not game-imported (the only slot with no import-table reference). An open implementation exports a no-op stub at this ordinal. |
 
 No NONAME ordinal performs authentication, login, licence checking, DRM interaction,
-credential access, self-packer interaction, or volume-serial access. None of the 150 slots
+credential access, self-packer interaction, or volume-serial access. None of the 149 slots
 invokes external network, process, registry, or outside-game filesystem APIs. An open
 implementation therefore has no auth/DRM/licence surface in this group.
 
@@ -54,7 +54,7 @@ implementation therefore has no auth/DRM/licence surface in this group.
 
 ## 1. Complete ordinal index
 
-150 ordinals. Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
+149 ordinals. Category abbreviations: **INIT** = startup stage, **LOCALE** = locale/language,
 **CASC** = CASC/TACT diagnostics wrapper, **EXCEL** = Excel/archive, **CONFIG** = configuration,
 **UI** = user interface, **INPUT** = input/key handling, **DIAG** = diagnostics/logging,
 **NET** = network/hosting, **LOGIC** = game logic, **PLUGIN** = plugin host, **STUB** = register-
@@ -204,7 +204,6 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1147 | LOGIC | `__cdecl` | Encounter clone | yes |
 | 1164 | LOGIC | `__cdecl` | Encounter clone (Herald loot override) | yes |
 | 1165 | LOGIC | `__cdecl` | Encounter clone | yes |
-| 1210 | STUB | `__cdecl` | Register-adapter stub; save volatile regs, map id ranges | yes |
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
 | 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
 | 1361 | TASKS | `__cdecl` | Cancel and drain a game task container at teardown | yes |
@@ -214,7 +213,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1369 | TIME | `__cdecl` | Nanoseconds to Winsock `timeval` for the network poll loop | yes |
 | 1370 | PLUGIN | `__cdecl` | Run the game's monster-death routine, then send the 56-byte event to plugin listeners | yes |
 
-**Totals:** 150 ordinals. 149 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
+**Totals:** 149 ordinals. 148 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
 
 ## 2. Startup stages (ordinals 100, 106, 144–158, 162–164, 204)
 
@@ -1053,7 +1052,7 @@ runtime fault:
   an error-reporting or fail-fast path and never sends anything off the machine, so the game cannot save a
   half-mutated state and the session's unsaved progress is lost.
 
-## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1210, 1342, 1344)
+## 13. Register-adapter stubs (ordinals 1047, 1051, 1052, 1064, 1065, 1072, 1073, 1106, 1342, 1344)
 
 These exports have no standard prologue. They read the game's non-volatile registers
 (`rbp`, `rsi`, `rdi`, `r12`–`r15`) at the patched call site and forward them as ordinary
@@ -1092,11 +1091,6 @@ Forwards register-derived arguments to `core.fn.encounter_cheat_helper`.
 
 Returns the item-quality record for item ids below `0x10000`. Selects `game.const.item_quality_set` or
 `game.const.item_quality_unique` tables depending on the id range.
-
-### 13.7 Full-save register stub (ordinal 1210)
-
-Saves all volatile registers and XMM0–XMM5, then calls `core.fn.map_id_ranges`
-which maps mod-specific id constants and extended id ranges.
 
 ### 13.8 Limit getter (ordinal 1342)
 
@@ -1302,7 +1296,7 @@ These are pure compute functions with no side effects beyond their output parame
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
