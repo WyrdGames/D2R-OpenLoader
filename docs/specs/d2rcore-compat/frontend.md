@@ -184,6 +184,7 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V32 | a null ref, or the 1066 original unbound, with all bindings and with one missing | no original is called; 1066 returns false |
 | V33 | a required variable bound with a null address | counts as unbound: the originals are called and nothing is dereferenced |
 | V34 | the log callback throws; `save_handle_release` throws | nothing propagates out of the exports; a throwing release still launches |
-| V35 | the dialog is shown while 1002 walks the root's children, which moves the child array | the walk continues over the new array |
+| V35 | the dialog is added while 1002 walks the root's children, which moves the child array | the walk finishes safely; the dialog is updated on the next walk |
 | V36 | `ui_message_size` that does not fit | one WARN; the original is called and no dialog is shown |
 | V37 | `widget_update` or `widget.active` unbound, with the save deleted | no cancel; both originals are called |
+| V38 | an existing `ConfirmationModal` is moved to the front during the root walk, with and without another child removed | each remaining child is updated once; a removed one is skipped |

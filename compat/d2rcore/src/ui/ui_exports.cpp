@@ -8,6 +8,7 @@
 #include "frontend.h"
 #include "session.h"
 
+#include <vector>
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
@@ -1508,12 +1509,16 @@ static void ui_UpdateWidget(void *w) {
 
         int32_t act = field_read<int32_t>(w, act_off);
         if (act == 1 && wupd) {
-            // Re-read each step: a child's update can open a panel and move this widget's child array.
-            for (int32_t i = 0; i < field_read<int32_t>(w, cnt_off); ++i) {
-                void **children = field_read<void **>(w, child_off);
-                if (!children) break;
-                void *child = children[i];
+            // A child's update can add, remove or reorder children and move the array, so walk a snapshot.
+            void **first = field_read<void **>(w, child_off);
+            const int32_t count = field_read<int32_t>(w, cnt_off);
+            std::vector<void *> snapshot;
+            if (first && count > 0) snapshot.assign(first, first + count);
+            for (void *child : snapshot) {
                 if (!child) continue;
+                void **now = field_read<void **>(w, child_off);
+                const int32_t left = field_read<int32_t>(w, cnt_off);
+                if (!now || left <= 0 || std::find(now, now + left, child) == now + left) continue;
                 int32_t ca =
                     field_read<int32_t>(child, act_off);
                 if (ca == 1) wupd(child);

@@ -141,6 +141,7 @@ FakeRef g_prepare_ref;
 bool g_prepare_opens_modal = false;
 bool g_original_throws = false;
 bool g_log_throws = false;
+bool g_dialog_removes_other = false;
 bool g_release_throws = false;
 int g_launch_calls = 0;
 uint32_t g_launch_difficulty = 0;
@@ -324,6 +325,10 @@ void fake_show_modal(const char* prompt, const char* confirm_label, const char* 
     std::vector<void*> children = root_children();
     if (!fake_find_panel(nullptr, "ConfirmationModal")) {
         children.push_back(&g_modal_widget);
+        set_root_children(children);
+    }
+    if (g_dialog_removes_other) {
+        children.erase(std::remove(children.begin(), children.end(), &g_other_widget), children.end());
         set_root_children(children);
     }
 }
@@ -528,7 +533,7 @@ void reset_world() {
     g_prepare_calls = g_launch_calls = g_selected_calls = g_select_calls = 0;
     g_prepare_opens_modal = false;
     g_original_throws = false;
-    g_log_throws = g_release_throws = false;
+    g_log_throws = g_release_throws = g_dialog_removes_other = false;
     g_select_index = -1;
     g_logs.clear();
     g_enable_calls = 0;
@@ -1174,6 +1179,9 @@ void test_V35_dialog_shown_during_the_root_walk() {
     f.update_widget(&g_root_widget);
     CR_CHECK_EQ(g_dialog_calls, 1);
     CR_CHECK_EQ(g_dialog.prompt, std::string(""));
+    CR_CHECK(g_updated == (std::vector<void*>{&g_main_menu, &g_other_widget}));
+    g_updated.clear();
+    f.update_widget(&g_root_widget);
     CR_CHECK(g_updated == (std::vector<void*>{&g_main_menu, &g_other_widget, &g_modal_widget}));
 }
 
@@ -1205,6 +1213,26 @@ void test_V37_no_widget_dispatch_never_cancels_silently() {
         CR_CHECK_EQ(g_prepare_calls, 1);
         CR_CHECK_EQ(g_launch_calls, 1);
         CR_CHECK(!ol_cr_frontend_load_failed());
+    }
+}
+
+void test_V38_children_reordered_or_removed_during_the_root_walk() {
+    for (const bool removes : {false, true}) {
+        Fixture f(true);
+        f.b.set_var("game.var.panel_manager", &g_root);
+        g_main_menu.active = 1;
+        set_root_children({&g_modal_widget, &g_main_menu, &g_other_widget});
+        g_dialog_removes_other = removes;
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        f.update_widget(&g_root_widget);
+        CR_CHECK_EQ(g_dialog_calls, 1);
+        std::vector<void*> expected{&g_modal_widget, &g_main_menu};
+        if (!removes) expected.push_back(&g_other_widget);
+        CR_CHECK(g_updated == expected);
+        CR_CHECK(root_children().back() == &g_modal_widget);
     }
 }
 
@@ -1247,6 +1275,7 @@ int main() {
     test_V35_dialog_shown_during_the_root_walk();
     test_V36_unusable_message_layout_disables_the_reread();
     test_V37_no_widget_dispatch_never_cancels_silently();
+    test_V38_children_reordered_or_removed_during_the_root_walk();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
