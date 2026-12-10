@@ -824,9 +824,17 @@ void test_sized_buffer() {
     // The right opcode and a size above the minimum still reads the payload the dump lacks.
     CHECK(!runs(call_with(17, 1012, 9, {0x42, 0x00}, false, 1), &o) && o.status == oracle::kUnreplayable &&
           o.detail.find("size argument (arg3) reads 9") != std::string::npos);
+    // A size at or below the bound minimum reads none of the packet, so the pointer needs no dump either: the recorded return is
+    // non-zero, the core returns 0, and the call replays and differs.
+    CHECK(runs(call_with(19, 1012, 4, {}, true, 1), &o) && o.status == oracle::kDiffer);
+    CHECK(runs(call_with(20, 1012, 4, {}, true, 0), &o) && o.status == oracle::kMatch);
+    // Above the minimum the packet is read: no dump is still unresolved.
+    CHECK(!runs(call_with(21, 1012, 5, {}, true, 1), &o) && o.status == oracle::kUnreplayable && o.detail.find("no dump") != std::string::npos);
     // 1134 has no early exit: byte 0 and the constants make no difference to it.
     CHECK(!runs(call_with(18, 1134, 9, {0x01, 0x00}, false, 1), &o) && o.status == oracle::kUnreplayable);
     e.set_constants({});
+    // The minimum is not bound: the same call has no dump to read from.
+    CHECK(!runs(call_with(22, 1012, 4, {}, true, 1), &o) && o.status == oracle::kUnreplayable);
     // A byte buffer the harness knows no size argument for is judged by the NUL fallback alone, whatever its other args hold.
     CHECK(!runs(call_with(12, 9603, 0, {0}), &o) && o.status == oracle::kUnreplayable &&
           o.detail.find("stops at the first NUL") != std::string::npos);

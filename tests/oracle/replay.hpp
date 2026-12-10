@@ -181,6 +181,7 @@ private:
     std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
     std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const;
     bool bound_value(const Bound &b, int *out) const;
+    bool pointer_unread(const Call &c, const Proto *proto, int arg) const;
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);

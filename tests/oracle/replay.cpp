@@ -92,17 +92,6 @@ std::optional<uint64_t> sized_arg_value(const Call &c, const Proto &proto, int a
     }
 }
 
-// True when the call reads none of the pointer argument `arg`: it returns on a null guard argument first, or its size argument is 0.
-bool pointer_unread(const Call &c, const Proto *proto, int arg) {
-    if (const OrdinalRule *rule = ordinal_rule(c.ord); rule && rule->null_guard >= 0 && rule->null_guard != arg &&
-                                                      c.a[static_cast<size_t>(rule->null_guard)] == 0)
-        return true;
-    const SizedBuffer *sized = proto ? sized_buffer(c.ord, arg) : nullptr;
-    if (!sized) return false;
-    const std::optional<uint64_t> size = sized_arg_value(c, *proto, sized->size);
-    return size && *size == 0;
-}
-
 } // namespace
 
 const OrdinalRule *ordinal_rule(uint32_t ord) {
@@ -316,6 +305,20 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         }
     }
     return p;
+}
+
+// True when the call reads none of the pointer argument `arg`: it returns on a null guard argument first, its size argument is 0,
+// or its size is at or below the bound minimum the decoder rejects on before it touches the buffer.
+bool Engine::pointer_unread(const Call &c, const Proto *proto, int arg) const {
+    if (const OrdinalRule *rule = ordinal_rule(c.ord); rule && rule->null_guard >= 0 && rule->null_guard != arg &&
+                                                      c.a[static_cast<size_t>(rule->null_guard)] == 0)
+        return true;
+    const SizedBuffer *sized = proto ? sized_buffer(c.ord, arg) : nullptr;
+    if (!sized) return false;
+    const std::optional<uint64_t> size = sized_arg_value(c, *proto, sized->size);
+    if (!size) return false;
+    int bound = 0;
+    return *size == 0 || (bound_value(sized->min_size, &bound) && *size <= static_cast<uint64_t>(bound));
 }
 
 // The number a bound stands for: its fixed value, or its game constant when the bindings supplied one.
