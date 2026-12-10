@@ -60,9 +60,6 @@ uint64_t item_format_properties(void *item, uintptr_t a2, uintptr_t a3, uintptr_
     return kFormatResult;
 }
 
-bool g_can_equip = false;
-bool can_equip_item_pair(void *, void *, void *, int32_t, uint32_t) { return g_can_equip; }
-
 void bind_game(ol::cr::Bindings &b, bool create_bound = true) {
     if (create_bound) b.set_fn("game.fn.CreateExcelFile.original", erase(&create_excel_file));
     b.set_fn("game.fn.mem_alloc", erase(&mem_alloc));
@@ -71,7 +68,6 @@ void bind_game(ol::cr::Bindings &b, bool create_bound = true) {
     b.set_field("game.field.vector.count", offsetof(FakeVec, count));
     b.set_field("game.field.vector.capacity", offsetof(FakeVec, capacity));
     b.set_fn("game.fn.item_format_properties", erase(&item_format_properties));
-    b.set_fn("svc.grp02.can_equip_item_pair", erase(&can_equip_item_pair));
 }
 
 // ── Exports that hand the game a value from the game ────────
@@ -118,14 +114,13 @@ void check_format_item_properties(ol::cr::ExportTable &t) {
     CR_CHECK(g_format_args == want);
 }
 
-// 1080 and 1081: the game tests all 32 bits of the result.
+// 1080 and 1081: the game tests all 32 bits of the result. A missing item pairs; unbound game rules refuse a pair.
 void check_can_equip_item_pair(ol::cr::ExportTable &t) {
+    int first = 0, second = 0;
     for (uint32_t ordinal : {1080u, 1081u}) {
         auto can_equip = t.find_by_ordinal<int32_t(void *, void *, void *, int32_t, uint32_t)>(ordinal);
-        g_can_equip = true;
-        CR_CHECK_EQ(can_equip(nullptr, nullptr, nullptr, 4, 5), 1);
-        g_can_equip = false;
-        CR_CHECK_EQ(can_equip(nullptr, nullptr, nullptr, 4, 5), 0);
+        CR_CHECK_EQ(can_equip(nullptr, &first, nullptr, 4, 5), 1);
+        CR_CHECK_EQ(can_equip(nullptr, &first, &second, 4, 5), 0);
     }
 }
 

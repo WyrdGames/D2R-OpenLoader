@@ -42,6 +42,14 @@ They are read through `core.settings.aura_rules_32()` and `core.settings.bind_ru
 | `core.log.info(text)` | one `INFO` line in the core log | captured lines |
 | `core.strings.lookup(key)` | localized text for `key` in the game's `d2r` string namespace; missing keys give the game's missing-string text or an empty string | map |
 
+**Missing core table.** The host passes these as one table, `core.combat`. When the table or one of its entries is missing, registration logs one ERROR. Each call then takes the vanilla answer:
+- the rule switches and `mod_disabled_debug` are false;
+- there is no pending herald, no applied policy and no string;
+- `log.info` writes nothing;
+- the MonPet table and evaluation are absent (§1.1).
+
+No export calls through a missing entry.
+
 **MonPet row (neutral fields).** `formula_slot[0..4]` (code offsets, `-1` = none; slot 1 is also the bind-validation formula), `bound_stat[0..4]` (stat ids), `bound_stat_formula[0..4]` (code offsets), `bindable` (`-1` = not bindable).
 
 ## 1. Shared definitions
@@ -349,7 +357,7 @@ If `source` is non-null and in state `game.const.state_shared_stash` (`game.fn.u
 
 ### 1069 `SendDebugMissileUpdateToObservers`
 
-If `core.debug.mod_disabled_debug()` is false and `game.var.debug_disabled` is 0, forward and return. Otherwise return 0 without calling the original.
+If `core.debug.mod_disabled_debug()` is false and the one-byte `game.var.debug_disabled` is 0, forward and return. Otherwise return 0 without calling the original.
 
 ### Inline unit helpers
 

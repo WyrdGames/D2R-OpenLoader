@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_charstats.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include <new>
 #include <cmath>
@@ -123,6 +124,88 @@ private:
     bool saved_mode_ = false;
 };
 
+namespace {
+
+namespace charstats = ol::cr::charstats;
+
+// The loader's row sink: slot 0 releases it, slot 1 returns storage for `*count` rows.
+struct CharStatsSink {
+    struct Vtbl {
+        void (*release)(CharStatsSink*, int);
+        void* (*allocate)(CharStatsSink*, const uint32_t*);
+    };
+    const Vtbl* vtbl;
+    std::vector<charstats::TwoHanded> rows;
+};
+
+void ReleaseCharStatsSink(CharStatsSink*, int) {}
+
+void* AllocateCharStatsRows(CharStatsSink* sink, const uint32_t* count) {
+    sink->rows.assign(*count, {});
+    return sink->rows.data();
+}
+
+constexpr CharStatsSink::Vtbl kCharStatsSinkVtbl = {&ReleaseCharStatsSink, &AllocateCharStatsRows};
+
+using LoadExcelFn = void(uint32_t, const char*, const char*, const char*, void*, size_t, void*);
+
+// Compiles only the two columns from the same TXT into our own rows; the game's rows are left as they are.
+void CaptureCharStats(LoadExcelFn* load, uint32_t ds, const char* name, const char* bin_name,
+                      bool txt_forced) {
+    charstats::publish(ds, {});
+    static constexpr ol_cr_required_binding_t kNeeded[] = {
+        {"game.const.excel_field_stride", OL_CR_BIND_CONST},
+        {"game.const.excel_field_end", OL_CR_BIND_CONST},
+        {"game.const.excel_field_code", OL_CR_BIND_CONST},
+        {"game.const.excel_field_byte", OL_CR_BIND_CONST},
+        {"game.field.excel_field.name", OL_CR_BIND_FIELD},
+        {"game.field.excel_field.type", OL_CR_BIND_FIELD},
+        {"game.field.excel_field.offset", OL_CR_BIND_FIELD},
+    };
+    const char* missing = txt_forced ? nullptr : "forced TXT loading";
+    for (const auto& need : kNeeded)
+        if (!missing && !ol_cr_bindings_is_bound(g_bind, need.name, need.kind)) missing = need.name;
+    char msg[256];
+    if (missing) {
+        std::snprintf(msg, sizeof(msg),
+            "CharStats two-handed columns are not captured for game version %u: %s is missing.",
+            ds, missing);
+        TablesLog("ERROR", msg);
+        return;
+    }
+
+    const auto stride = static_cast<size_t>(bcon("game.const.excel_field_stride"));
+    std::vector<uint8_t> fields(3 * stride, 0);
+    auto describe = [&](size_t i, const char* column, intptr_t type, size_t offset) {
+        uint8_t* f = fields.data() + i * stride;
+        fw(f, bfld("game.field.excel_field.name"), column);
+        fw(f, bfld("game.field.excel_field.type"), static_cast<uint32_t>(type));
+        fw(f, bfld("game.field.excel_field.offset"), static_cast<uint64_t>(offset));
+    };
+    describe(0, "TwoHandedOffHandRestrictItemType", bcon("game.const.excel_field_code"),
+             offsetof(charstats::TwoHanded, restrict_item_type_code));
+    describe(1, "TwoHandedDamageAsOneHanded", bcon("game.const.excel_field_byte"),
+             offsetof(charstats::TwoHanded, damage_as_one_handed));
+    describe(2, "end", bcon("game.const.excel_field_end"), 0);
+
+    CharStatsSink sink{&kCharStatsSinkVtbl, {}};
+    // An empty output name keeps a `-txt` run from writing these rows over the compiled table.
+    load(ds, name, bin_name, "", fields.data(), sizeof(charstats::TwoHanded), &sink);
+
+    if (sink.rows.empty()) {
+        std::snprintf(msg, sizeof(msg),
+            "CharStats two-handed columns are not captured for game version %u: no rows.", ds);
+        TablesLog("ERROR", msg);
+        return;
+    }
+    std::snprintf(msg, sizeof(msg),
+        "CharStats two-handed columns captured for game version %u: %zu rows.", ds, sink.rows.size());
+    TablesLog("INFO", msg);
+    charstats::publish(ds, std::move(sink.rows));
+}
+
+} // namespace
+
 static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
     void* a4, void* fields, size_t rowSz, void* a7) {
     bool is_cube = name && (iequals(name, "cubemain") || iequals(name, "cubeserver"));
@@ -183,6 +266,9 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
     ForcedTxtScope txt(name);
     if (name && iequals(name, "monpet")) tls().monpet_txt_forced = txt.forced();
     orig(ds, name, a3, a4, use_fields, use_sz, a7);
+    if (name && iequals(name, "charstats"))
+        CaptureCharStats(reinterpret_cast<LoadExcelFn*>(orig), ds, name,
+                         static_cast<const char*>(a3), txt.forced());
 }
 
 // 2.3 CompileExcelFile (1039)

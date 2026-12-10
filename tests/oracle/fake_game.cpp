@@ -20,6 +20,7 @@ int32_t g_frame_advance_enabled = 0;
 int32_t g_frame_advance_pending_steps = 0;
 bool g_debug_disabled_by_mod = false;
 bool g_reload_restart_active = false;
+bool g_startup_suppress = false;
 // The host's plugin-host value before any config is read: the documented default (released ordinal 217 note), never 0.
 uint32_t g_plugin_host_value = 32;
 char g_command_line_a[] = "fakegame.exe -replay";
@@ -200,6 +201,8 @@ bool fake_devlog(const char *) {
 }
 
 void fake_native_log_sink(int, const char *, int32_t, const char *, int32_t, const char *) {}
+void fake_core_log(const char *, const char *) {}
+void fake_log_init_stage(const char *) {}
 
 // Console frame: the debug queues are always empty and no key is down.
 uint32_t fake_dbg_queue_take_dropped(int) {
@@ -237,18 +240,67 @@ struct PassSlot {
 };
 
 constexpr char kSuppressed118[] = "game.slot.suppressed_118";
+constexpr char kNativeGameCreate[] = "game.fn.native_game_create";
 
 constexpr PassSlot kPassSlots[] = {
     {"game.slot.casc_file_lookup", "qqqq"},
+    {"game.slot.casc_file_manager", "qqqq"},
+    {"game.slot.casc_prefetch_summary", "qqqq"},
+    {"game.slot.casc_fetch_keep", "qqqqq"},
+    {"game.slot.casc_residency", "qqqq"},
+    {"game.slot.casc_materialize", "qqqq"},
+    {"game.slot.casc_progress_cb", "qqqq"},
+    {"game.slot.casc_prefetch_cb", "qqqq"},
+    {"game.slot.casc_index_manifest", "qqqq"},
+    {"game.slot.casc_metadata_batch", "qqqqi"},
+    {"game.slot.casc_selected_files", "qqqq"},
+    {"game.slot.casc_make_resident_req", "qqqqq"},
+    {"game.slot.casc_make_resident_wait", "qqqq"},
+    {"game.slot.casc_resolve_metadata", "qqqq"},
+    {"game.slot.casc_tvfs_parse", "qqqq"},
+    {"game.slot.casc_file_manifest", "qqqq"},
+    {"game.slot.casc_open_tact", "qqqqb"},
     {"game.slot.archive_open", "q"},
     {"game.slot.archive_lookup", "q"},
     {"game.slot.archive_open_logged", "q"},
+    {"game.slot.excel_read_archive", "iqq"},
     {"game.slot.build_layout", "qqqq"},
     {kSuppressed118, "qfi"},
     {"game.slot.suppressed_119", "qqq"},
+    {"game.slot.suppressed_120", "qqq"},
+    {"game.slot.suppressed_195", "qqq"},
     {"game.slot.save_136", "qqq"},
+    {"game.slot.select_stash_panel_unit", "qq"},
+    {"game.slot.translate_client_unit", "qqqq"},
+    {"game.slot.release_render_entity", "qqib"},
+    {"game.slot.shared_stash_142", "qqq"},
     {"game.slot.load_panel", "qqqq"},
     {"game.slot.load_controller_layout", "qqqq"},
+    {"game.slot.load_string_file", "qb"},
+    {"game.slot.encounter_1070", "qqqq"},
+    {"game.fn.client_main_loop", "iqq"},
+    {"game.fn.network_init", ""},
+    {"game.fn.stage_ui_extensions", ""},
+    {"game.fn.stage_console_and_plugins", "iq"},
+    {"game.fn.stage_mount_archives", "q"},
+    {"game.fn.stage_common_data_overlay", "q"},
+    {"game.fn.stage_frontend_launch_task", "qiq"},
+    {"game.fn.stage_platform_services", "iq"},
+    {"game.fn.stage_task_manager", "qq"},
+    {"game.fn.stage_job_system", "q"},
+    {"game.fn.stage_huffman_tables", ""},
+    {"game.fn.stage_language_settings", ""},
+    {"game.fn.stage_startup_action", "qq"},
+    {"game.fn.stage_input_events", "qii"},
+    {"game.fn.stage_ui_system", ""},
+    {"game.fn.stage_sound_tables", ""},
+    {"game.fn.stage_ui_panels", ""},
+    {"game.fn.stage_string_tables", ""},
+    {"game.fn.stage_graphics_context", "qq"},
+    {"game.fn.stage_render_context", "q"},
+    {"game.fn.stage_shutdown", ""},
+    {kNativeGameCreate, "qqqqqqqqqqqqqq"},
+    {"game.fn.orig_DrawPanelManagerWithReloadScreen", "q"},
     {"game.fn.orig_FinalizeImGuiFrameWithPluginOverlays", ""},
 };
 
@@ -265,7 +317,7 @@ constexpr size_t slot_index(const char *name) {
 Forwarded g_forwarded;
 uint64_t g_slot_ret = 0;
 
-uint64_t on_forward(size_t slot, const std::array<uint64_t, 4> &ints, const std::array<uint64_t, 4> &floats) {
+uint64_t on_forward(size_t slot, const std::array<uint64_t, kArgSlots> &ints, const std::array<uint64_t, 4> &floats) {
     if (g_forwarded.count++ == 0) {
         g_forwarded.slot = kPassSlots[slot].name;
         g_forwarded.classes = kPassSlots[slot].classes;
@@ -276,16 +328,24 @@ uint64_t on_forward(size_t slot, const std::array<uint64_t, 4> &ints, const std:
 }
 
 template <size_t I>
-uint64_t pass_slot(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    return on_forward(I, {a, b, c, d}, {});
+uint64_t pass_slot(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
+    return on_forward(I, {a, b, c, d, e, f}, {});
 }
 
 // Slot 118 is (void*, float, int32_t): the float arrives in an XMM register, which the integer stand-in cannot read.
 void pass_118(void *self, float value, int32_t mode) {
     uint32_t bits;
     std::memcpy(&bits, &value, sizeof bits);
-    on_forward(slot_index(kSuppressed118), {reinterpret_cast<uintptr_t>(self), static_cast<uint32_t>(mode), 0, 0},
+    on_forward(slot_index(kSuppressed118), {reinterpret_cast<uintptr_t>(self), static_cast<uint32_t>(mode)},
                {bits, 0, 0, 0});
+}
+
+// NativeGameCreate forwards 14 integer args (8 on the stack), so it needs its own stand-in.
+uint64_t pass_native_game_create(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                 uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11,
+                                 uint64_t a12, uint64_t a13) {
+    return on_forward(slot_index(kNativeGameCreate),
+                      {a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13}, {});
 }
 
 template <class F>
@@ -297,6 +357,7 @@ template <size_t... I>
 void install_pass_slots(ol_cr_bindings_t *b, std::index_sequence<I...>) {
     (ol_cr_bindings_set_fn(b, kPassSlots[I].name, as_fn(&pass_slot<I>)), ...);
     ol_cr_bindings_set_fn(b, kSuppressed118, as_fn(&pass_118));
+    ol_cr_bindings_set_fn(b, kNativeGameCreate, as_fn(&pass_native_game_create));
 }
 
 intptr_t offset(size_t off) { return static_cast<intptr_t>(off); }
@@ -394,6 +455,7 @@ void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_var(b, "game.var.frame_advance_pending_steps", &g_frame_advance_pending_steps);
     ol_cr_bindings_set_var(b, "core.var.debug_disabled_by_mod", &g_debug_disabled_by_mod);
     ol_cr_bindings_set_var(b, "core.var.reload_restart_active", &g_reload_restart_active);
+    ol_cr_bindings_set_var(b, "core.flag.startup_suppress", &g_startup_suppress);
     ol_cr_bindings_set_var(b, "core.plugin_host_value", &g_plugin_host_value);
     ol_cr_bindings_set_var(b, "game.var.launch_command_line_a", g_command_line_a);
     ol_cr_bindings_set_var(b, "game.var.launch_command_line_w", g_command_line_w);
@@ -408,6 +470,8 @@ void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_field(b, "game.field.client_session_active_game",
                              offset(offsetof(FakeClientSession, active_game)));
     ol_cr_bindings_set_fn(b, kDevlog, as_fn(&fake_devlog));
+    ol_cr_bindings_set_fn(b, "core.fn.log", as_fn(&fake_core_log));
+    ol_cr_bindings_set_fn(b, "core.fn.log_init_stage", as_fn(&fake_log_init_stage));
     ol_cr_bindings_set_fn(b, "game.fn.native_log_sink", as_fn(&fake_native_log_sink));
     ol_cr_bindings_set_fn(b, kDbgQueueTakeDropped, as_fn(&fake_dbg_queue_take_dropped));
     ol_cr_bindings_set_fn(b, kDbgQueuePopOldest, as_fn(&fake_dbg_queue_pop_oldest));

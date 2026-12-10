@@ -9,8 +9,8 @@ from collections import Counter
 from pathlib import Path
 
 PHASES = ("boot", "title", "charselect", "create", "ingame", "act1walk", "save", "exit")
-STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game", "needs_game_registration",
-            "forwarded", "forward_args_differ", "fake_agrees", "fake_differs")
+STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "no_comparison", "needs_game",
+            "needs_game_registration", "forwarded", "forward_args_differ", "fake_agrees", "fake_differs")
 # match % counts only calls the open core itself decided against the recording; everything else stays out of it.
 JUDGED = ("match", "differ", "crash", "unimplemented")
 # Raw match % also counts calls whose answer came from the fake game's synthetic data.
@@ -19,7 +19,7 @@ FAKE = ("fake_agrees", "fake_differs")
 FORWARD = ("forwarded", "forward_args_differ")
 OK = ("match", "forwarded", "fake_agrees")
 # Statuses that say nothing about where the core first went wrong.
-NOT_CORE = ("needs_game", "needs_game_registration", "fake_differs")
+NOT_CORE = ("no_comparison", "needs_game", "needs_game_registration", "fake_differs")
 DETAIL_LIMIT = 3
 
 
@@ -221,9 +221,10 @@ def render_markdown(report):
         out += _table(["phase", "calls", *STATUSES, "raw match %", "match % excl. fake", "forward %"], rows)
         out += ["", "match % excl. fake = match / (match + differ + crash + unimplemented). raw match % adds the calls "
                 "whose answer came from the fake game's synthetic data: (match + fake_agrees) / (match + fake_agrees + "
-                "differ + fake_differs + crash + unimplemented). unreplayable, needs_game, needs_game_registration, forwarded and "
-                "forward_args_differ calls are left out of both. forward % = forwarded / (forwarded + "
-                "forward_args_differ): the share of passthrough calls whose core handed the game slot the args it got."]
+                "differ + fake_differs + crash + unimplemented). unreplayable, no_comparison, needs_game, "
+                "needs_game_registration, forwarded and forward_args_differ calls are left out of both. forward % = "
+                "forwarded / (forwarded + forward_args_differ): the share of passthrough calls whose core handed the "
+                "game slot the args it got."]
     else:
         out.append("No replayed calls.")
     if recorded:

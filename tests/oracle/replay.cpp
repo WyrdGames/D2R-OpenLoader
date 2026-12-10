@@ -221,7 +221,10 @@ Outcome Engine::judge_forward(const Call &c, const Proto *proto, char ret, const
     for (const char *cls = fw.classes; *cls; ++cls, ++k) {
         const bool is_float = *cls == 'f';
         if (is_float && !proto) return {kUnreplayable, with_context(c, slot + " takes a float and there is no prototype to place one")};
-        const uint64_t mask = *cls == 'i' || is_float ? 0xffffffffULL : ~0ULL;
+        const uint64_t mask = *cls == 'b' ? 0xffULL
+                            : *cls == 'h' ? 0xffffULL
+                            : (*cls == 'i' || is_float) ? 0xffffffffULL
+                                                        : ~0ULL;
         const uint64_t want = (is_float ? packed.floats[nf] : packed.ints[ni]) & mask;
         const uint64_t got = (is_float ? fw.floats[nf] : fw.args[ni]) & mask;
         (is_float ? nf : ni)++;
@@ -261,6 +264,11 @@ void Engine::capture(const Call &c) {
 Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
     Prepared p;
     p.args = c.a;
+    if (proto && proto->args.size() > c.recorded_args) {
+        p.blocked = "prototype takes " + std::to_string(proto->args.size()) + " args; trace recorded " +
+                    std::to_string(c.recorded_args);
+        return p;
+    }
     const OrdinalRule *rule = ordinal_rule(c.ord);
     std::string unresolved;
     for (int k = 0; k < kArgSlots; ++k) {
@@ -512,10 +520,12 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
         return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
     if (fake_game_forwarded().count) return judge_forward(c, proto, host_ret, packed, r, slot_ret, fresh);
 
+    bool compared = ret != 'v';
     std::string diffs = compare_ret(c, ret, r);
     for (const auto &[k, dump] : c.out) {
         size_t idx = static_cast<size_t>(k);
-        if (!p.in_shadow[idx] || dump.p != c.a[idx]) continue;
+        if (!p.in_shadow[idx] || dump.p != c.a[idx] || dump.bytes.empty()) continue;
+        compared = true;
         if (!shadow_.covers(dump.p, dump.bytes.size())) {
             diffs += std::string(diffs.empty() ? "" : "; ") + "out arg" + std::to_string(k) + " not compared (past dumped memory)";
             continue;
@@ -529,6 +539,9 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
         }
         shadow_.store(dump.p, dump.bytes);
     }
+    if (diffs.empty() && !compared)
+        return out(kNoComparison,
+                   (proto && proto->args.empty()) ? "void(void): nothing to compare" : "void return, no out buffers to compare");
     std::string fake = fake_game_fake_data();
     if (rule && rule->fake_data) fake += (fake.empty() ? "" : ", ") + std::string(rule->fake_data);
     if (!fake.empty()) {

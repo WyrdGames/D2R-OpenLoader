@@ -241,6 +241,26 @@ int main(int argc, char **argv) {
     std::printf("  ordinals whose group missed a game field or constant at registration: %zu\n", registration_missed);
     std::printf("  total     ");
     for (const auto &[status, n] : sum.total) std::printf(" %s=%zu", status.c_str(), n);
+    auto count_of = [&](std::string_view key) -> size_t {
+        auto it = sum.total.find(std::string(key));
+        return it == sum.total.end() ? 0 : it->second;
+    };
+    const size_t n_match = count_of(oracle::kMatch);
+    const size_t n_differ = count_of(oracle::kDiffer);
+    const size_t n_crash = count_of(oracle::kCrash);
+    const size_t n_unimpl = count_of(oracle::kUnimplemented);
+    const size_t n_fake_ok = count_of(oracle::kFakeAgrees);
+    const size_t n_fake_diff = count_of(oracle::kFakeDiffers);
+    const size_t n_no_cmp = count_of(oracle::kNoComparison);
+    const size_t n_strict = n_match + n_differ + n_crash + n_unimpl;
+    const size_t n_raw = n_strict + n_fake_ok + n_fake_diff;
+    std::printf("\n  parity    strict=");
+    if (n_strict) std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_match) / static_cast<double>(n_strict), n_match, n_strict);
+    else std::printf("- (0/0)");
+    std::printf(" raw=");
+    if (n_raw) std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_match + n_fake_ok) / static_cast<double>(n_raw), n_match + n_fake_ok, n_raw);
+    else std::printf("- (0/0)");
+    std::printf(" no_comparison=%zu", n_no_cmp);
     std::printf("\n  never_called=%zu dropped_by_cap=%llu skipped_records=%llu\n", never.size(),
                 static_cast<unsigned long long>(trace.dropped_calls),
                 static_cast<unsigned long long>(trace.skipped_records));

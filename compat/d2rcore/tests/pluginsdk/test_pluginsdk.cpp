@@ -13,6 +13,7 @@
 #endif
 #endif
 
+#include "openloader/compat/d2rcore_charstats.hpp"
 #include "cr_harness.hpp"
 #include "pluginsdk.hpp"
 
@@ -75,45 +76,51 @@ static int32_t mock_get_cheats_enabled() { return g_cheat_flag; }
 static void mock_set_cheats_enabled(int32_t v) { g_cheat_flag = v; }
 
 struct FakeItemTypeRecord {
-    intptr_t ammo_type = 0;
-    intptr_t launcher_type = 0;
+    uint32_t code = 0;
+    uint16_t ammo_type = 0;
+    uint16_t launcher_type = 0;
 };
 
-static constexpr intptr_t OFF_ITR_AMMO = 0;
-static constexpr intptr_t OFF_ITR_LAUNCHER = sizeof(intptr_t);
+static constexpr intptr_t OFF_ITR_CODE = offsetof(FakeItemTypeRecord, code);
+static constexpr uint32_t kGrimCode = 0x6D697267; // "grim"
+static constexpr uint32_t kBlankCode = 0x20202020;
+
+static constexpr intptr_t OFF_ITR_AMMO = offsetof(FakeItemTypeRecord, ammo_type);
+static constexpr intptr_t OFF_ITR_LAUNCHER = offsetof(FakeItemTypeRecord, launcher_type);
 
 static std::vector<FakeItemTypeRecord> g_itrs;
-static std::unordered_map<void*, size_t> g_item_itr_map;
+static std::unordered_map<void*, int32_t> g_item_itr_map;
 
-static void* mock_get_item_type_record(void* item) {
+static int32_t mock_item_get_type_id(void* item) {
     auto it = g_item_itr_map.find(item);
-    if (it == g_item_itr_map.end()) return nullptr;
-    return &g_itrs[it->second];
+    return it == g_item_itr_map.end() ? -1 : it->second;
 }
 
-struct ItemTypeFlags { intptr_t flags = 0; };
 static std::unordered_map<void*, intptr_t> g_item_types;
 
-static bool mock_item_is_type(void* item, intptr_t type) {
+/* Nonzero results are not 1: the game's test returns an int. */
+static int32_t mock_item_is_type(void* item, int32_t type) {
     auto it = g_item_types.find(item);
-    if (it == g_item_types.end()) return false;
-    return (it->second & (intptr_t(1) << type)) != 0;
+    if (it == g_item_types.end() || type < 0 || type >= 63) return 0;
+    return (it->second & (intptr_t(1) << type)) != 0 ? 0x100 : 0;
 }
 
-static FakeObj g_charstats_row;
-static void* mock_get_charstats_row(void* /*unit*/) {
-    return &g_charstats_row;
-}
-
-static void* mock_get_monster_record(void* /*unit*/) { return nullptr; }
 static FakeObj g_monster_record;
-static void* mock_get_monster_record_ok(void* /*unit*/) {
-    return &g_monster_record;
+static bool g_has_monster_record = false;
+static uint8_t g_monster_edition = 0;
+static int32_t g_monster_class = -1;
+
+static void* mock_get_monstats_record(uint8_t edition, int32_t class_id) {
+    g_monster_edition = edition;
+    g_monster_class = class_id;
+    return g_has_monster_record ? &g_monster_record : nullptr;
 }
 
 struct FakeDataTables {
     uint32_t row_count;
     int32_t  values[16];
+    const FakeItemTypeRecord* type_rows;
+    uint64_t type_count;
 };
 
 static FakeDataTables g_dt[4]; // indexed by version 1-3
@@ -123,14 +130,14 @@ static void* mock_get_data_tables(uint8_t ver) {
     return &g_dt[ver];
 }
 
-static void* mock_get_item_record(uint8_t /*ver*/, uint32_t /*id*/) {
+static void* mock_get_item_record(uint8_t /*ver*/, int32_t /*id*/) {
     static FakeObj rec;
     return &rec;
 }
 
 static FakeObj g_item_record;
-static std::unordered_map<uint32_t, FakeObj*> g_item_records_by_class;
-static void* mock_get_item_record_custom(uint8_t, uint32_t class_id) {
+static std::unordered_map<int32_t, FakeObj*> g_item_records_by_class;
+static void* mock_get_item_record_custom(uint8_t, int32_t class_id) {
     auto it = g_item_records_by_class.find(class_id);
     if (it != g_item_records_by_class.end()) return it->second;
     return &g_item_record;
@@ -189,10 +196,8 @@ static constexpr intptr_t OFF_ROOM_DETAIL_LEVEL = 0;
 static constexpr intptr_t OFF_LEVEL_ID          = 0;
 static constexpr intptr_t OFF_IR_TWO_HANDED     = 0;
 static constexpr intptr_t OFF_IR_ONE_OR_TWO     = 4;
-static constexpr intptr_t OFF_CS_ALLOWANCE      = 0;
-static constexpr intptr_t OFF_CS_OFFHAND_TYPE   = 4;
 static constexpr intptr_t OFF_MR_PRIMARY        = 0;
-static constexpr intptr_t OFF_MR_SECONDARY      = sizeof(intptr_t);
+static constexpr intptr_t OFF_MR_SECONDARY      = 2;
 static constexpr intptr_t OFF_GAME_CAST_CTR     = 0;
 static constexpr intptr_t OFF_GAME_VERSION      = 4;
 static constexpr intptr_t OFF_DT_ROW_COUNT      = 0;
@@ -210,10 +215,18 @@ static constexpr intptr_t CONST_WEAPON_TYPE = 1;
 static constexpr intptr_t CONST_CS_OFFHAND_TYPE_CONST = 2;
 static constexpr intptr_t CONST_DW_SAME_TYPE = 3;
 static constexpr intptr_t CONST_HAND_LOCS = 0xF;
+static constexpr intptr_t CONST_RIGHT_HAND = 0;
+static constexpr intptr_t CONST_RIGHT_HAND_ALT = 2;
 static constexpr intptr_t CONST_CLASS_OT  = 10;
 static constexpr intptr_t CONST_CLASS_CS  = 11;
 static constexpr intptr_t CONST_CLASS_DW_ANY  = 12;
 static constexpr intptr_t CONST_CLASS_DW_SAME = 13;
+
+static void publish_charstats(uint32_t data_set, uint32_t code, uint8_t one_handed) {
+    std::vector<ol::cr::charstats::TwoHanded> rows(CONST_CLASS_CS + 1);
+    rows[CONST_CLASS_CS] = {code, one_handed};
+    ol::cr::charstats::publish(data_set, std::move(rows));
+}
 
 /* ================================================================== */
 /*  Binding setup                                                     */
@@ -228,14 +241,12 @@ static void setup_base_bindings(ol::cr::Bindings& b) {
              reinterpret_cast<void(*)(void)>(mock_set_cheats_enabled));
     b.set_fn("game.fn.get_item_record",
              reinterpret_cast<void(*)(void)>(mock_get_item_record));
-    b.set_fn("game.fn.get_item_type_record",
-             reinterpret_cast<void(*)(void)>(mock_get_item_type_record));
+    b.set_fn("game.fn.item_get_type_id",
+             reinterpret_cast<void(*)(void)>(mock_item_get_type_id));
     b.set_fn("game.fn.item_is_type",
              reinterpret_cast<void(*)(void)>(mock_item_is_type));
-    b.set_fn("game.fn.get_charstats_row",
-             reinterpret_cast<void(*)(void)>(mock_get_charstats_row));
-    b.set_fn("game.fn.get_monster_record",
-             reinterpret_cast<void(*)(void)>(mock_get_monster_record));
+    b.set_fn("game.fn.get_monstats_record",
+             reinterpret_cast<void(*)(void)>(mock_get_monstats_record));
     b.set_fn("game.fn.get_data_tables",
              reinterpret_cast<void(*)(void)>(mock_get_data_tables));
     b.set_field("game.field.unit.seed", OFF_UNIT_SEED);
@@ -263,8 +274,9 @@ static void setup_base_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.level_id",          OFF_LEVEL_ID);
     b.set_field("game.field.item_record_two_handed",     OFF_IR_TWO_HANDED);
     b.set_field("game.field.item_record_one_or_two_handed", OFF_IR_ONE_OR_TWO);
-    b.set_field("game.field.charstats_row_offhand_one_hand_allowed", OFF_CS_ALLOWANCE);
-    b.set_field("game.field.charstats_row_offhand_itemtype", OFF_CS_OFFHAND_TYPE);
+    b.set_field("game.field.itemtype_record_code", OFF_ITR_CODE);
+    b.set_field("game.field.tables.item_types.rows", offsetof(FakeDataTables, type_rows));
+    b.set_field("game.field.tables.item_types.count", offsetof(FakeDataTables, type_count));
     b.set_field("game.field.monster_record_hand_itemtype_primary", OFF_MR_PRIMARY);
     b.set_field("game.field.monster_record_hand_itemtype_secondary", OFF_MR_SECONDARY);
     b.set_field("game.field.game_cast_group_counter", OFF_GAME_CAST_CTR);
@@ -285,6 +297,9 @@ static void setup_base_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.itemtype_charstats_offhand", CONST_CS_OFFHAND_TYPE_CONST);
     b.set_const("game.const.itemtype_dual_wield_same", CONST_DW_SAME_TYPE);
     b.set_const("game.const.body_locations_hands", CONST_HAND_LOCS);
+    b.set_const("game.const.body_loc_right_hand", CONST_RIGHT_HAND);
+    b.set_const("game.const.body_loc_right_hand_alt", CONST_RIGHT_HAND_ALT);
+    b.set_const("game.const.item_type_row_stride", sizeof(FakeItemTypeRecord));
     b.set_const("game.const.class_one_or_two_hand", CONST_CLASS_OT);
     b.set_const("game.const.class_charstats_offhand", CONST_CLASS_CS);
     b.set_const("game.const.class_dual_wield_any", CONST_CLASS_DW_ANY);
@@ -1114,17 +1129,44 @@ static void test_item_handedness(ol::cr::ExportTable& t,
 
     g_item_types[&item] = intptr_t(1) << CONST_CS_OFFHAND_TYPE_CONST;
 
-    g_charstats_row = FakeObj{};
-    set_at<int32_t>(g_charstats_row, OFF_CS_ALLOWANCE, 0);
-    b.set_fn("game.fn.get_charstats_row",
-             reinterpret_cast<void(*)(void)>(mock_get_charstats_row));
-
+    set_at<uint8_t>(cs_player, OFF_UNIT_GAME_VER, 3);
+    publish_charstats(3, kGrimCode, 0);
     CR_CHECK_EQ(fn(&cs_player, &item, 0), RE::ItemHandednessTwoHanded);
     CR_CHECK_EQ(fn(&cs_player, &item, 1), RE::ItemHandednessOneHanded);
+    publish_charstats(3, kGrimCode, 1);
+    CR_CHECK_EQ(fn(&cs_player, &item, 0), RE::ItemHandednessOneHanded);
+    /* Rows are kept per data set. */
+    set_at<uint8_t>(cs_player, OFF_UNIT_GAME_VER, 2);
+    CR_CHECK_EQ(fn(&cs_player, &item, 0), RE::ItemHandednessTwoHanded);
+    ol::cr::charstats::publish(3, {});
+
+    /* Kind, class and the record flags are read at their own widths. */
+    FakeObj wide_item = item;
+    set_at<uint32_t>(wide_item, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    FakeObj wide_player = ot_player;
+    set_at<uint32_t>(wide_player, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    set_at<uint32_t>(wide_player, OFF_UNIT_PLAYER_CLASS + 4, 0xDEADBEEFu);
+    g_item_record = FakeObj{};
+    set_at<uint8_t>(g_item_record, OFF_IR_TWO_HANDED + 1, 0xFF);
+    set_at<uint8_t>(g_item_record, OFF_IR_ONE_OR_TWO + 1, 0xFF);
+    CR_CHECK_EQ(fn(&wide_player, &wide_item, 0), RE::ItemHandednessOneHanded);
+    set_at<uint8_t>(g_item_record, OFF_IR_ONE_OR_TWO, 1);
+    CR_CHECK_EQ(fn(&wide_player, &wide_item, 0), RE::ItemHandednessOneOrTwoHand);
+
+    /* An unbound game function is never called. */
+    b.set_fn("game.fn.item_is_type", nullptr);
+    CR_CHECK_EQ(fn(&wide_player, &wide_item, 0), RE::ItemHandednessOneHanded);
+    b.set_fn("game.fn.item_is_type",
+             reinterpret_cast<void(*)(void)>(mock_item_is_type));
 
     b.set_fn("game.fn.get_item_record",
              reinterpret_cast<void(*)(void)>(mock_get_item_record));
     g_item_types.clear();
+}
+
+static void make_item(FakeObj& item) {
+    set_at<intptr_t>(item, OFF_UNIT_KIND, CONST_ITEM);
+    set_at<uint8_t>(item, OFF_UNIT_GAME_VER, 2);
 }
 
 static void test_can_equip_pair(ol::cr::ExportTable& t,
@@ -1132,8 +1174,8 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     auto fn = get_export<RE::CanEquipItemPairFn>(t, 2003);
 
     FakeObj first{}, second{};
-    set_at<intptr_t>(first, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(second, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(first);
+    make_item(second);
 
     CR_CHECK(fn(nullptr, &first, nullptr, 0, 0));
 
@@ -1144,19 +1186,25 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     g_item_itr_map.clear();
     g_item_types.clear();
 
-    FakeItemTypeRecord launcher_itr{5, 0};
-    FakeItemTypeRecord ammo_itr{0, 6};
-    FakeItemTypeRecord plain_itr{0, 0};
+    FakeItemTypeRecord launcher_itr{0, 5, 0};
+    FakeItemTypeRecord ammo_itr{0, 0, 6};
+    FakeItemTypeRecord plain_itr{0, 0, 0};
+    FakeItemTypeRecord grim_itr{kGrimCode, 0, 0};
     g_itrs.push_back(launcher_itr);
     g_itrs.push_back(ammo_itr);
     g_itrs.push_back(plain_itr);
+    g_itrs.push_back(grim_itr);
+    for (FakeDataTables& dt : g_dt) {
+        dt.type_rows = g_itrs.data();
+        dt.type_count = g_itrs.size();
+    }
 
     FakeObj launcher{}, ammo{}, shield{}, weapon1{}, weapon2{};
-    set_at<intptr_t>(launcher, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(ammo, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(shield, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(weapon1, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(weapon2, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(launcher);
+    make_item(ammo);
+    make_item(shield);
+    make_item(weapon1);
+    make_item(weapon2);
 
     g_item_itr_map[&launcher] = 0;
     g_item_itr_map[&ammo] = 1;
@@ -1178,13 +1226,13 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     CR_CHECK(!fn(nullptr, &shield, &ammo, 0, 0));
 
     FakeObj tw_item{};
-    set_at<intptr_t>(tw_item, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(tw_item);
     g_item_itr_map[&tw_item] = 2;
     g_item_types[&tw_item] = intptr_t(1) << CONST_WEAPON_TYPE;
 
     FakeObj tw_record{};
     set_at<int32_t>(tw_record, OFF_IR_TWO_HANDED, 1);
-    auto custom_rec = [](uint8_t, uint32_t) -> void* {
+    auto custom_rec = [](uint8_t, int32_t) -> void* {
         static FakeObj r;
         set_at<int32_t>(r, OFF_IR_TWO_HANDED, 1);
         return &r;
@@ -1205,11 +1253,11 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     CR_CHECK(!fn(&cs_player, &weapon1, &weapon2, 0, 1));
 
     FakeObj w_cs{}, off_bad{}, off_good{};
-    set_at<intptr_t>(w_cs, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(w_cs);
     set_at<uint32_t>(w_cs, OFF_UNIT_CLASS_ID, 100u);
-    set_at<intptr_t>(off_bad, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(off_bad);
     set_at<uint32_t>(off_bad, OFF_UNIT_CLASS_ID, 101u);
-    set_at<intptr_t>(off_good, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(off_good);
     set_at<uint32_t>(off_good, OFF_UNIT_CLASS_ID, 102u);
     g_item_itr_map[&w_cs] = 2;
     g_item_itr_map[&off_bad] = 2;
@@ -1228,23 +1276,31 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     g_item_records_by_class[102] = &shield_rec;
     g_item_record = weapon_rec;
 
-    g_charstats_row = FakeObj{};
-    set_at<int32_t>(g_charstats_row, OFF_CS_ALLOWANCE, 0);
-    set_at<intptr_t>(g_charstats_row, OFF_CS_OFFHAND_TYPE, intptr_t(3));
-
-    CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));
-
-    set_at<uint32_t>(cs_player, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
-    CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));
-
-    g_item_types[&off_good] = intptr_t(1) << 3;
+    /* The off-hand class: a two-handed sword goes only with the type its CharStats row names. */
+    set_at<uint8_t>(cs_player, OFF_UNIT_GAME_VER, 2);
+    ol::cr::charstats::publish(2, {});
+    CR_CHECK(fn(&cs_player, &w_cs, &off_bad, 0, 1));
     CR_CHECK(fn(&cs_player, &w_cs, &off_good, 0, 1));
 
+    publish_charstats(2, kGrimCode, 0);
+    CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));
+    set_at<uint32_t>(cs_player, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));
+    CR_CHECK(!fn(&cs_player, &off_bad, &w_cs, 0, 1));
+    CR_CHECK(fn(&cs_player, &w_cs, &off_good, 0, 1));
     CR_CHECK(fn(&cs_player, &w_cs, &off_bad, 0, 0));
 
+    for (uint32_t unset : {uint32_t{0}, kBlankCode, uint32_t{0x21212121}}) {
+        publish_charstats(2, unset, 0);
+        CR_CHECK(fn(&cs_player, &w_cs, &off_bad, 0, 1));
+    }
+    publish_charstats(2, kGrimCode, 1);
+    CR_CHECK(fn(&cs_player, &w_cs, &off_bad, 0, 1));
+    ol::cr::charstats::publish(2, {});
+
     FakeObj w_oh{}, sh{};
-    set_at<intptr_t>(w_oh, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(sh, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(w_oh);
+    make_item(sh);
     g_item_itr_map[&w_oh] = 2;
     g_item_itr_map[&sh] = 2;
     g_item_types[&w_oh] = intptr_t(1) << CONST_WEAPON_TYPE;
@@ -1254,8 +1310,8 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     CR_CHECK(fn(nullptr, &w_oh, &sh, 0, 0));
 
     FakeObj s1{}, s2{};
-    set_at<intptr_t>(s1, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(s2, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(s1);
+    make_item(s2);
     g_item_itr_map[&s1] = 2;
     g_item_itr_map[&s2] = 2;
     g_item_types[&s1] = 0;
@@ -1263,8 +1319,8 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     CR_CHECK(!fn(nullptr, &s1, &s2, 0, 0));
 
     FakeObj ww1{}, ww2{};
-    set_at<intptr_t>(ww1, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(ww2, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(ww1);
+    make_item(ww2);
     g_item_itr_map[&ww1] = 2;
     g_item_itr_map[&ww2] = 2;
     g_item_types[&ww1] = intptr_t(1) << CONST_WEAPON_TYPE;
@@ -1283,8 +1339,8 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     set_at<intptr_t>(dws_player, OFF_UNIT_KIND, CONST_PLAYER);
     set_at<intptr_t>(dws_player, OFF_UNIT_PLAYER_CLASS, CONST_CLASS_DW_SAME);
     FakeObj ds1{}, ds2{};
-    set_at<intptr_t>(ds1, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(ds2, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(ds1);
+    make_item(ds2);
     g_item_itr_map[&ds1] = 2;
     g_item_itr_map[&ds2] = 2;
     g_item_types[&ds1] = (intptr_t(1) << CONST_WEAPON_TYPE)
@@ -1305,35 +1361,75 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
 
     FakeObj monster{};
     set_at<intptr_t>(monster, OFF_UNIT_KIND, CONST_MONSTER);
+    set_at<uint8_t>(monster, OFF_UNIT_GAME_VER, 3);
+    set_at<int32_t>(monster, OFF_UNIT_CLASS_ID, 271);
     g_monster_record = FakeObj{};
-    set_at<intptr_t>(g_monster_record, OFF_MR_PRIMARY, intptr_t(7));
-    set_at<intptr_t>(g_monster_record, OFF_MR_SECONDARY, intptr_t(8));
-    b.set_fn("game.fn.get_monster_record",
-             reinterpret_cast<void(*)(void)>(mock_get_monster_record_ok));
+    set_at<uint16_t>(g_monster_record, OFF_MR_PRIMARY, 7);
+    set_at<uint16_t>(g_monster_record, OFF_MR_SECONDARY, 8);
 
     FakeObj mp{}, ms{};
-    set_at<intptr_t>(mp, OFF_UNIT_KIND, CONST_ITEM);
-    set_at<intptr_t>(ms, OFF_UNIT_KIND, CONST_ITEM);
+    make_item(mp);
+    make_item(ms);
     g_item_itr_map[&mp] = 2;
     g_item_itr_map[&ms] = 2;
-    g_item_types[&mp] = (intptr_t(1) << CONST_WEAPON_TYPE)
-                       | (intptr_t(1) << 7);
-    g_item_types[&ms] = (intptr_t(1) << CONST_WEAPON_TYPE)
-                       | (intptr_t(1) << 8);
-    CR_CHECK(fn(&monster, &mp, &ms, 0, 0));
+    g_item_types[&mp] = (intptr_t(1) << CONST_WEAPON_TYPE) | (intptr_t(1) << 7);
+    g_item_types[&ms] = (intptr_t(1) << CONST_WEAPON_TYPE) | (intptr_t(1) << 8);
+    CR_CHECK(!fn(&monster, &mp, &ms, CONST_RIGHT_HAND, 0));
+
+    g_has_monster_record = true;
+    for (intptr_t right : {CONST_RIGHT_HAND, CONST_RIGHT_HAND_ALT}) {
+        CR_CHECK(fn(&monster, &mp, &ms, static_cast<int32_t>(right), 0));
+        CR_CHECK(!fn(&monster, &ms, &ms, static_cast<int32_t>(right), 0));
+    }
+    CR_CHECK_EQ(g_monster_edition, 3);
+    CR_CHECK_EQ(g_monster_class, 271);
 
     set_at<uint32_t>(monster, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
-    CR_CHECK(fn(&monster, &mp, &ms, 0, 0));
+    CR_CHECK(fn(&monster, &mp, &ms, static_cast<int32_t>(CONST_RIGHT_HAND), 0));
 
-    g_item_types[&ms] = intptr_t(1) << CONST_WEAPON_TYPE;
-    CR_CHECK(!fn(&monster, &mp, &ms, 0, 0));
+    /* Outside the right hand both items are tested against the secondary type. */
+    CR_CHECK(!fn(&monster, &mp, &ms, 1, 0));
+    CR_CHECK(fn(&monster, &ms, &ms, 1, 0));
 
-    b.set_fn("game.fn.get_monster_record",
-             reinterpret_cast<void(*)(void)>(mock_get_monster_record));
+    set_at<uint16_t>(g_monster_record, OFF_MR_PRIMARY, 0xFFFF);
+    CR_CHECK(!fn(&monster, &mp, &ms, CONST_RIGHT_HAND, 0));
+    CR_CHECK(fn(&monster, &ms, &ms, 1, 0));
+    set_at<uint16_t>(g_monster_record, OFF_MR_SECONDARY, 0xFFFF);
+    CR_CHECK(!fn(&monster, &ms, &ms, 1, 0));
+    set_at<int32_t>(monster, OFF_UNIT_CLASS_ID, -1);
+    g_monster_class = 0;
+    CR_CHECK(!fn(&monster, &ms, &ms, 1, 0));
+    CR_CHECK_EQ(g_monster_class, 0);
+    g_has_monster_record = false;
+
+    /* A type id outside the table has no row, so no ammunition rule. */
+    g_item_itr_map[&launcher] = static_cast<int32_t>(g_itrs.size());
+    CR_CHECK(!fn(nullptr, &launcher, &ammo, 0, 0));
+    g_item_itr_map[&launcher] = -1;
+    CR_CHECK(!fn(nullptr, &launcher, &ammo, 0, 0));
+    g_item_itr_map[&launcher] = 0;
+    CR_CHECK(fn(nullptr, &launcher, &ammo, 0, 0));
+
+    /* Any unbound rule input refuses the pair; a missing item still pairs. */
+    for (const char* name : {"game.fn.item_get_type_id", "game.fn.get_data_tables",
+                             "game.fn.get_monstats_record", "game.fn.item_is_type",
+                             "game.fn.get_item_record"}) {
+        void* bound = ol_cr_bindings_get_fn(b.get(), name);
+        b.set_fn(name, nullptr);
+        CR_CHECK(!fn(nullptr, &launcher, &ammo, 0, 0));
+        CR_CHECK(fn(nullptr, &launcher, nullptr, 0, 0));
+        b.set_fn(name, reinterpret_cast<void(*)(void)>(bound));
+        CR_CHECK(fn(nullptr, &launcher, &ammo, 0, 0));
+    }
+
     g_itrs.clear();
     g_item_itr_map.clear();
     g_item_types.clear();
     g_item_records_by_class.clear();
+    for (FakeDataTables& dt : g_dt) {
+        dt.type_rows = nullptr;
+        dt.type_count = 0;
+    }
     b.set_fn("game.fn.get_item_record",
              reinterpret_cast<void(*)(void)>(mock_get_item_record));
 }

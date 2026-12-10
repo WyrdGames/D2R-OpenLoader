@@ -82,7 +82,9 @@ bool game_value(const char *name) {
 constexpr const char *kCoreVars[] = {
     "core.combat",
     "core.config.automatic_port_mapping",
+    "core.config.floor_item_display_limit",
     "core.config.game_port",
+    "core.config.text_locale",
     "core.console_visible",
     "core.flag.cheatsettings_dirty",
     "core.flag.extended_limits",
@@ -93,12 +95,16 @@ constexpr const char *kCoreVars[] = {
     "core.plugin_callbacks",
     "core.plugin_count",
     "core.plugin_host_value",
+    "core.stored_state_a",
+    "core.stored_state_b",
+    "core.stored_state_flag",
     "core.tls.capture_buffer",
     "core.tls.capture_handle",
     "core.tls.capture_limit",
     "core.tls.capture_mode",
     "core.tls.capture_offset",
     "core.tls.capture_ok",
+    "core.ui_combined_state",
     "core.var.debug_disabled_by_mod",
     "core.var.reload_restart_active",
 };
@@ -221,6 +227,7 @@ void *__real_ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name);
 void *__real_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name);
 bool __real_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t *out_kind,
                                ol_cr_binding_value_t *out_value);
+bool __real_ol_cr_bindings_is_bound(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t kind);
 intptr_t __real_ol_cr_bindings_get_field(const ol_cr_bindings_t *b, const char *name);
 intptr_t __real_ol_cr_bindings_get_const(const ol_cr_bindings_t *b, const char *name);
 
@@ -278,6 +285,19 @@ bool __wrap_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_c
     if (out_kind) *out_kind = k;
     if (out_value) *out_value = v;
     return true;
+}
+
+// Records call-time absence checks (e.g. require_bound) so early-exit bailouts report needs_game instead of differ.
+bool __wrap_ol_cr_bindings_is_bound(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t kind) {
+    oracle::hook::g_active = true;
+    if (__real_ol_cr_bindings_is_bound(b, name, kind)) {
+        if (kind == OL_CR_BIND_VAR) oracle::fake_game_note_lookup(name);
+        return true;
+    }
+    if ((kind == OL_CR_BIND_FN && game_fn(name)) || (kind == OL_CR_BIND_VAR && var_lookup(name)) ||
+        ((kind == OL_CR_BIND_FIELD || kind == OL_CR_BIND_CONST) && game_value(name)))
+        oracle::hook::note(name);
+    return false;
 }
 
 }

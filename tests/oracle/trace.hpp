@@ -15,7 +15,7 @@ namespace oracle {
 inline constexpr std::array<std::string_view, 8> kPhases = {
     "boot", "title", "charselect", "create", "ingame", "act1walk", "save", "exit"};
 
-inline constexpr int kArgSlots = 12;
+inline constexpr int kArgSlots = 20;
 
 struct Dump {
     uint64_t p = 0;
@@ -29,6 +29,7 @@ struct Call {
     int depth = 0;
     int64_t t = 0;
     std::array<uint64_t, kArgSlots> a{};
+    size_t recorded_args = kArgSlots;
     std::array<uint64_t, 4> x{};
     std::map<int, Dump> in;
     bool has_ret = false;
