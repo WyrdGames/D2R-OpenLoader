@@ -2,12 +2,10 @@ cmake_minimum_required(VERSION 3.25)
 
 add_library(ol_cr_saves STATIC
   saves_state.cpp
-  saves_sidecar.cpp
-  saves_bitfmt.cpp
+  saves_format.cpp
   saves_stats.cpp
   saves_items.cpp
   saves_files.cpp
-  saves_stash.cpp
   saves_register.cpp
 )
 

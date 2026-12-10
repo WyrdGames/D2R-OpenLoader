@@ -1,5 +1,5 @@
 /*
- * noname.cpp — Group 15: Internal NONAME slots (151 exports).
+ * noname.cpp — Group 15: Internal NONAME slots (150 exports).
  *
  * Clean-room implementation from docs/specs/d2rcore-compat/noname.md.
  *
@@ -1085,19 +1085,35 @@ static void NONAME_138(void* unit, intptr_t a, intptr_t b) {
     } catch (...) {}
 }
 
+static bool log_stash_proxy_pending(const char* export_name) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s: not implemented (stash-proxy, spec pending)", export_name);
+    log_line("WARN", line);
+    return true;
+}
+
 static void NONAME_139(intptr_t a, intptr_t b, intptr_t c) {
     OL_CR_RECORD_PLACEHOLDER(139);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+    try {
+        static const bool logged = log_stash_proxy_pending("SharedStashProxy139");
+        (void)logged; (void)a; (void)b; (void)c;
+    } catch (...) {}
 }
 
 static void NONAME_140(intptr_t a, intptr_t b, intptr_t c) {
     OL_CR_RECORD_PLACEHOLDER(140);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+    try {
+        static const bool logged = log_stash_proxy_pending("SharedStashProxy140");
+        (void)logged; (void)a; (void)b; (void)c;
+    } catch (...) {}
 }
 
 static void NONAME_141(intptr_t a, intptr_t b, intptr_t c) {
     OL_CR_RECORD_PLACEHOLDER(141);
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+    try {
+        static const bool logged = log_stash_proxy_pending("SharedStashProxy141");
+        (void)logged; (void)a; (void)b; (void)c;
+    } catch (...) {}
 }
 
 static void NONAME_142(intptr_t a, intptr_t b, intptr_t c) {
@@ -1345,18 +1361,6 @@ static intptr_t NONAME_1106(intptr_t id, intptr_t a, intptr_t b) {
         return g_nb.c_item_quality_unique;
     } catch (...) {}
     return 0;
-}
-
-static intptr_t NONAME_1208(intptr_t value) {
-    try {
-        if (g_nb.tls_capture_mode && *g_nb.tls_capture_mode) {
-            if (value > 0xfff) value = 0xfff;
-            return value;
-        }
-        if (value > static_cast<intptr_t>(0xffe)) value = 0xffe;
-        return value;
-    } catch (...) {}
-    return value;
 }
 
 static void NONAME_1210(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -1705,7 +1709,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
     g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
-    /* ── Register all 151 exports ──────────────────────────────────────── */
+    /* ── Register all 150 exports ──────────────────────────────────────── */
 
 #define REG(ord, name, fn) \
     ol_cr_export_table_register(exports, (ord), (name), \
@@ -1870,7 +1874,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1072, "UnitStateStub1072", NONAME_1072);
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1106, "ItemQualityRecord", NONAME_1106);
-    REG(1208, "ValueClampTLS", NONAME_1208);
     REG(1210, "MapIdRanges", NONAME_1210);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
