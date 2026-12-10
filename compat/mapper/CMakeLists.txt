@@ -30,6 +30,7 @@ add_library(ol_mapper_core STATIC
   src/image_guard.cpp
   src/sha256.cpp
   src/cli.cpp
+  src/game_data.cpp
   src/handoff.cpp
   src/log.cpp
 )
@@ -86,11 +87,13 @@ endif()
 if(OPENLOADER_BUILD_TESTS)
   add_executable(ol_mapper_tests
     tests/test_main.cpp
+    tests/crash_report.cpp
     tests/pe_fixture.cpp
     tests/test_pe_validate.cpp
     tests/test_relocations.cpp
     tests/test_image_guard.cpp
     tests/test_cli.cpp
+    tests/test_game_data.cpp
     tests/test_imports.cpp
     tests/test_mapping.cpp
     tests/test_exceptions.cpp
@@ -99,6 +102,9 @@ if(OPENLOADER_BUILD_TESTS)
   )
 
   target_link_libraries(ol_mapper_tests PRIVATE ol_mapper_core)
+  if(WIN32)
+    target_link_libraries(ol_mapper_tests PRIVATE dbghelp)
+  endif()
 
   target_include_directories(ol_mapper_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"

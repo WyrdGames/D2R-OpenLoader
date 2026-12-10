@@ -45,6 +45,7 @@ inline int g_skip   = 0;
 #define MT_RUN(fn)                                                           \
     do {                                                                      \
         std::fprintf(stdout, "  %s ...\n", #fn);                              \
+        std::fflush(stdout);                                                  \
         fn();                                                                 \
     } while (0)
 
@@ -52,6 +53,7 @@ inline int g_skip   = 0;
     do {                                                                      \
         ++mt::g_skip;                                                         \
         std::fprintf(stdout, "  SKIP %s (%s)\n", #fn, reason);               \
+        std::fflush(stdout);                                                  \
     } while (0)
 
 } // namespace mt

@@ -58,7 +58,7 @@ static void tv15_overlapping_sections() {
     uint16_t numSec = 2;
     std::memcpy(data.data() + coffOff + 2, &numSec, 2);
 
-    uint32_t optSize;
+    uint16_t optSize;
     std::memcpy(&optSize, data.data() + coffOff + 16, 2);
     uint32_t secTableOff = coffOff + 20 + optSize;
 

@@ -3,6 +3,7 @@
 
 #include "core_loader.h"
 #include "ol_mapper/cli.h"
+#include "ol_mapper/game_data.h"
 #include "ol_mapper/handoff.h"
 #include "ol_mapper/image_guard.h"
 #include "ol_mapper/log.h"
@@ -71,6 +72,13 @@ int launcherMain(int argc, const char* const* argv) {
         profile = defaultProfile();
     }
 
+    // Game-data preflight: the install's .build.info and Data/ must describe one build, and that build must
+    // not be one the owner's data policy refuses for this image. Runs before the image is read.
+    if (!args.gameDir.empty()) {
+        int rc = runGameDataPreflight(args.gameDir, args.dataPolicyPath, args.strictDataBuild, log);
+        if (rc != kExitOk) return rc;
+    }
+
     std::ifstream file(args.imagePath, std::ios::binary | std::ios::ate);
     if (!file) {
         log.log(LogLevel::Error, "cannot open image: %s", args.imagePath.c_str());
@@ -116,6 +124,20 @@ int launcherMain(int argc, const char* const* argv) {
     if (args.dryRun) {
         log.log(LogLevel::Info, "dry-run: validation passed");
         return kExitOk;
+    }
+
+    // The game resolves .build.info and Data/ against its working directory, and the compat core reads the
+    // install root from OPENLOADER_GAME_DIR, so both point at --game-dir before anything of the image runs.
+    if (!args.gameDir.empty()) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::string root = fs::absolute(args.gameDir, ec).string();
+        if (ec || !SetCurrentDirectoryA(root.c_str())) {
+            log.log(LogLevel::Error, "cannot enter game dir: %s", root.c_str());
+            return kExitGameData;
+        }
+        SetEnvironmentVariableA("OPENLOADER_GAME_DIR", root.c_str());
+        log.log(LogLevel::Info, "game dir: %s", root.c_str());
     }
 
     auto mr = mapPe64(fileData, img, profile);

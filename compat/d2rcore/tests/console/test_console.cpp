@@ -40,6 +40,7 @@ struct FakeCon {
 namespace fg {
     FakeCon  con;
     bool     con_null = false;
+    size_t   last_align = 0;
     bool     scroll_called = false;
     int32_t  scroll_value = 0;
 
@@ -48,6 +49,7 @@ namespace fg {
     int32_t  fa_steps = 0;
     bool     mod_debug_off = false;
     bool     reload_active = false;
+    int      frees = 0;
 
     bool     devlog_native = false;
     const char *suppression = nullptr;
@@ -111,8 +113,20 @@ static void fake_str_free(void *s) {
     gs->len  = 0;
 }
 
-static void *fake_alloc(size_t sz) { return std::calloc(1, sz); }
-static void  fake_free(void *p)    { std::free(p); }
+static void fake_str_init(void *s) {
+    auto *gs = static_cast<FakeStr *>(s);
+    gs->data = nullptr;
+    gs->len  = 0;
+}
+
+static void *fake_alloc(size_t sz, size_t align) {
+    fg::last_align = align;
+    return std::calloc(1, sz);
+}
+static void  fake_free(void *p) {
+    ++fg::frees;
+    std::free(p);
+}
 
 static void fake_orig_enqueue(const char *ch, int32_t sev, int32_t pt1,
                                const char *fmt, va_list args) {
@@ -206,6 +220,7 @@ static void free_console() {
 static void reset_all() {
     free_console();
     fg::con_null       = false;
+    fg::last_align     = 0;
     fg::scroll_called  = false;
     fg::scroll_value   = 0;
     fg::debug_disabled = 0;
@@ -213,6 +228,7 @@ static void reset_all() {
     fg::fa_steps       = 0;
     fg::mod_debug_off  = false;
     fg::reload_active  = false;
+    fg::frees          = 0;
     fg::devlog_native  = false;
     fg::suppression    = nullptr;
     fg::config_dir     = "";
@@ -284,6 +300,7 @@ static Exports setup() {
     b.set_fn("game.fn.console_set_scroll",  castfn(&fake_set_scroll));
     b.set_fn("game.fn.string_assign",       castfn(&fake_str_assign));
     b.set_fn("game.fn.string_free",         castfn(&fake_str_free));
+    b.set_fn("game.fn.string_init",         castfn(&fake_str_init));
     b.set_fn("game.fn.mem_alloc",           castfn(&fake_alloc));
     b.set_fn("game.fn.mem_free",            castfn(&fake_free));
     b.set_fn("game.fn.original_EnqueueFormattedMessageV",
@@ -315,6 +332,10 @@ static Exports setup() {
         static_cast<intptr_t>(offsetof(FakeLine, text)));
     b.set_field("game.field.console_line.attr",
         static_cast<intptr_t>(offsetof(FakeLine, attr)));
+    b.set_field("game.field.string.data",
+        static_cast<intptr_t>(offsetof(FakeStr, data)));
+    b.set_field("game.field.string.size",
+        static_cast<intptr_t>(offsetof(FakeStr, len)));
     b.set_const("game.const.console_line_size",
         static_cast<intptr_t>(sizeof(FakeLine)));
     b.set_const("game.const.text_color_escape",
@@ -342,6 +363,8 @@ static void test_v02() {
     auto e = setup();
     e.append("hi", 1);
     CR_CHECK_EQ(fg::con.lines_count, size_t{1});
+    CR_CHECK(fg::last_align != 0 && (fg::last_align & (fg::last_align - 1)) == 0);
+    CR_CHECK(fg::last_align <= OL_CR_MEM_ALIGN_MAX);
     std::string exp = G() + "01:02:03.004 " + G() + "| "
         + C('U') + "INF " + G() + "| " + C('0') + "hi" + C('0');
     CR_CHECK_STR(read_line(0), exp);
@@ -739,6 +762,43 @@ static void test_v30() {
     CR_CHECK_EQ(fg::tz_calls[0].d, int64_t{44});
 }
 
+/* V31: growing past the first 8 lines moves each string and frees the old array. */
+static void test_v31() {
+    reset_all();
+    auto e = setup();
+    const char *texts[9] = {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"};
+    for (const char *t : texts) e.append(t, 1);
+    CR_CHECK_EQ(fg::con.lines_count, size_t{9});
+    CR_CHECK_EQ(fg::con.lines_cap, size_t{16});
+    CR_CHECK_EQ(fg::frees, 1);
+    for (size_t i = 0; i < 9; ++i)
+        CR_CHECK(read_line(i).find(texts[i]) != std::string::npos);
+    CR_CHECK(fg::con.lines_data[0].text.data != fg::con.lines_data[8].text.data);
+}
+
+/* V32: capacity bit 63 marks a borrowed array: grow from the masked capacity, never free it, store the new capacity bare. */
+static void test_v32() {
+    reset_all();
+    auto e = setup();
+    static FakeLine borrowed[2];
+    char *t0 = new char[2]{'a', '\0'};
+    char *t1 = new char[2]{'b', '\0'};
+    borrowed[0] = FakeLine{{t0, 1}, 7};
+    borrowed[1] = FakeLine{{t1, 1}, 0};
+    fg::con.lines_data  = borrowed;
+    fg::con.lines_count = 2;
+    fg::con.lines_cap   = 2 | (size_t{1} << 63);
+    e.append("c", 1);
+    CR_CHECK_EQ(fg::frees, 0);
+    CR_CHECK(fg::con.lines_data != borrowed);
+    CR_CHECK_EQ(fg::con.lines_cap, size_t{4});
+    CR_CHECK_EQ(fg::con.lines_count, size_t{3});
+    CR_CHECK_STR(read_line(0), "a");
+    CR_CHECK_STR(read_line(1), "b");
+    CR_CHECK_EQ(fg::con.lines_data[0].attr, 7);
+    CR_CHECK(borrowed[0].text.data == nullptr && borrowed[1].text.data == nullptr);
+}
+
 /* ── Entry point ────────────────────────────────────────────────────── */
 
 int main() {
@@ -750,6 +810,7 @@ int main() {
     test_v16(); test_v17(); test_v18(); test_v19(); test_v20();
     test_v21(); test_v22(); test_v23(); test_v24(); test_v25();
     test_v26(); test_v27(); test_v28(); test_v29(); test_v30();
+    test_v31(); test_v32();
 
     std::printf("console: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

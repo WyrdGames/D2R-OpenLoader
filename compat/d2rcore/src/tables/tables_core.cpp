@@ -28,7 +28,10 @@ ThreadState& tls() { return t_state; }
     std::abort();
 }
 
-[[noreturn]] void TablesAbort() {
+[[noreturn]] void TablesAbort(const char* reason) {
+    std::snprintf(g_last_fatal, sizeof(g_last_fatal), "Table load aborted: %s",
+                  reason ? reason : "no reason given");
+    TablesLog("ERROR", g_last_fatal);
     g_did_abort = true;
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 2);
     std::abort();
@@ -36,11 +39,23 @@ ThreadState& tls() { return t_state; }
 
 [[noreturn]] void TablesExit(int code) {
     g_last_exit_code = code;
+    char msg[64];
+    std::snprintf(msg, sizeof(msg), "Table load ended the process with exit code %d.", code);
+    TablesLog("ERROR", msg);
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
     std::exit(code);
 }
 
-void TablesLog(const char*, const char*) {}
+void TablesLog(const char* level, const char* msg) {
+    auto log = g_bind ? bfn<void(const char*, const char*)>("core.fn.log") : nullptr;
+    if (log) {
+        log(level, msg ? msg : "");
+        return;
+    }
+    // Without a host log the message still reaches stderr before an abort.
+    std::fprintf(stderr, "[tables] %s: %s\n", level ? level : "", msg ? msg : "");
+    std::fflush(stderr);
+}
 
 [[noreturn]] void ExcelDialogFatal(int kind, const char* table,
                                    const char* reason) {
@@ -68,6 +83,17 @@ void TablesLog(const char*, const char*) {}
     std::exit(210);
 }
 
+// ── Table rows ──────────────────────────────────────────────
+TableRows::TableRows(const char* stride_const) : stride(0) {
+    intptr_t s = bcon(stride_const);
+    if (s <= 0) {
+        char msg[256];
+        std::snprintf(msg, sizeof(msg), "Table row stride %s is not bound.", stride_const);
+        Fatal(msg);
+    }
+    stride = static_cast<size_t>(s);
+}
+
 // ── Game seed step ──────────────────────────────────────────
 uint32_t SeedStep(void* sp) {
     auto lo_o = bfld("game.field.seed_pair.lo");
@@ -83,6 +109,20 @@ uint32_t SeedStep(void* sp) {
 }
 
 // ── Game vector operations ──────────────────────────────────
+int64_t VecCapacity(const void* v) {
+    auto raw = fr<uint64_t>(v, bfld("game.field.vector.capacity"));
+    return static_cast<int64_t>(raw & ~kVecExternalBit);
+}
+
+bool VecExternal(const void* v) {
+    return (fr<uint64_t>(v, bfld("game.field.vector.capacity")) & kVecExternalBit) != 0;
+}
+
+void VecSetCapacity(void* v, int64_t cap, bool external) {
+    uint64_t raw = static_cast<uint64_t>(cap) & ~kVecExternalBit;
+    fw(v, bfld("game.field.vector.capacity"), external ? (raw | kVecExternalBit) : raw);
+}
+
 int64_t VecElemLimit(size_t es) {
     if (es == 0) return 0;
     return INT64_MAX / static_cast<int64_t>(es);
@@ -91,31 +131,27 @@ int64_t VecElemLimit(size_t es) {
 void VecGrow(void* v, int64_t n, size_t es) {
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");
-    auto cp = bfld("game.field.vector.capacity");
-    auto ex = bfld("game.field.vector.external");
-    int64_t cap = fr<int64_t>(v, cp);
+    int64_t cap = VecCapacity(v);
     if (n <= cap) return;
     int64_t lim = VecElemLimit(es);
     int64_t nc = cap + cap / 2;
     if (nc > lim) nc = lim;
     if (nc < n) nc = n;
-    auto af = bfn<void*(size_t, size_t)>("game.fn.mem_alloc");
-    auto ff = bfn<void(void*)>("game.fn.mem_free");
-    void* nb = af(static_cast<size_t>(nc) * es, 16);
-    if (!nb) TablesAbort();
+    auto af = mem_alloc_fn();
+    auto ff = mem_free_fn();
+    void* nb = af(static_cast<size_t>(nc) * es, kTableAlign);
+    if (!nb) TablesAbort("vector storage allocation failed");
     int64_t cnt = fr<int64_t>(v, cc);
     void* old = fr<void*>(v, dd);
     if (old && cnt > 0)
         std::memcpy(nb, old, static_cast<size_t>(cnt) * es);
-    bool ext = fr<bool>(v, ex);
-    if (old && !ext) ff(old);
+    if (old && !VecExternal(v)) ff(old);
     fw(v, dd, nb);
-    fw(v, cp, nc);
-    fw(v, ex, false);
+    VecSetCapacity(v, nc, false);
 }
 
 void VecResize(void* v, int64_t n, size_t es) {
-    if (n > VecElemLimit(es)) TablesAbort();
+    if (n > VecElemLimit(es)) TablesAbort("vector element count exceeds the size limit");
     VecGrow(v, n, es);
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");

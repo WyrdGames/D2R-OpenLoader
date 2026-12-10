@@ -63,6 +63,16 @@ bool ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name,
                         ol_cr_binding_kind_t *out_kind,
                         ol_cr_binding_value_t *out_value);
 
+/* True when name is bound with exactly this kind (and, for a function, non-null). */
+bool ol_cr_bindings_is_bound(const ol_cr_bindings_t *b, const char *name,
+                             ol_cr_binding_kind_t kind);
+
+/* A binding a group cannot run without: its name and expected kind. */
+typedef struct ol_cr_required_binding {
+    const char          *name;
+    ol_cr_binding_kind_t kind;
+} ol_cr_required_binding_t;
+
 /* Typed setters (convenience).  Each returns false on failure. */
 bool ol_cr_bindings_set_fn(ol_cr_bindings_t *b, const char *name,
                            void (*fn)(void));
@@ -83,6 +93,22 @@ intptr_t ol_cr_bindings_get_const(const ol_cr_bindings_t *b,
 
 /* Number of registered bindings. */
 size_t ol_cr_bindings_count(const ol_cr_bindings_t *b);
+
+/* ── Game allocator contract ─────────────────────────────────────────── */
+
+/* Largest alignment any compat caller passes to game.fn.mem_alloc. */
+#define OL_CR_MEM_ALIGN_MAX 16
+
+/*
+ * game.fn.mem_alloc: returns at least size bytes aligned to align (a power
+ * of two, 1..OL_CR_MEM_ALIGN_MAX), or null.  Every compat caller passes
+ * both arguments.  Blocks come from the same heap the game frees its own
+ * containers on, so either side may release or regrow them.
+ */
+typedef void *(*ol_cr_mem_alloc_fn)(size_t size, size_t align);
+
+/* game.fn.mem_free: releases a block from game.fn.mem_alloc; null is a no-op. */
+typedef void (*ol_cr_mem_free_fn)(void *p);
 
 /* ── Export table ────────────────────────────────────────────────────── */
 
