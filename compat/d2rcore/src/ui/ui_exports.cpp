@@ -1466,14 +1466,22 @@ static uint64_t ui_FindOrLoadTextureForNullSafeCaller(
     }
 }
 
+/* 1137 loads a texture array. Besides the texture cache and the output
+ * slot, the game passes the array name, the member names, their count, a
+ * texture state and a flag. The original routine reads all seven, so every
+ * one of them is forwarded; dropping the stack arguments hands it a garbage
+ * count and it walks past the end of the member names. */
 static uint64_t ui_FindOrLoadMeshTextureForNullSafeCaller(
-    void *a1, void **out, void *a3, void *a4) {
+    void *a1, void **out, void *a3, void *a4, uint32_t count,
+    uint32_t state, uint8_t flag) {
     try {
         auto orig =
-            get_fn<uint64_t(void *, void **, void *, void *)>(
+            get_fn<uint64_t(void *, void **, void *, void *, uint32_t,
+                            uint32_t, uint8_t)>(
                 "game.fn."
                 "orig_FindOrLoadMeshTextureForNullSafeCaller");
-        uint64_t r = orig ? orig(a1, out, a3, a4) : 0;
+        uint64_t r =
+            orig ? orig(a1, out, a3, a4, count, state, flag) : 0;
         clear_invalid(out);
         return r;
     } catch (...) {
