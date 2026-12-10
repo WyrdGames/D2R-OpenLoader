@@ -663,6 +663,153 @@ void TestCrashDumpTimeoutStillExits() {
 	std::filesystem::remove_all(dir, ignored);
 }
 
+// A path component that the probe reports as a link or junction; the rest is the real file system.
+const wchar_t* g_linkName = nullptr;
+// What the final-path probe reports for the opened dump file; empty makes it fail.
+std::wstring g_finalPath;
+bool         g_blockProbe = false; // the attribute probe or the directory creator blocks until released
+
+unsigned long LinkingAttributes(const wchar_t* path) {
+	if (g_blockProbe) {
+		while (!g_releaseWriter.load()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return kAttributeInvalid;
+	}
+	const std::filesystem::path p(path);
+	if (g_linkName != nullptr && p.filename() == g_linkName) {
+		return kAttributeDirectory | kAttributeReparsePoint;
+	}
+	return GetFileAttributesW(path);
+}
+
+bool BlockingCreateDirectory(const wchar_t*) {
+	while (!g_releaseWriter.load()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return false;
+}
+
+bool FakeFinalPath(void*, std::wstring& out) {
+	if (g_finalPath.empty()) {
+		return false;
+	}
+	out = g_finalPath;
+	return true;
+}
+
+// Fixed except drive D, so a final path on D: reads as a non-local volume.
+unsigned DriveDIsRemovable(const wchar_t* root) {
+	return root[0] == L'D' ? 2u : kDriveTypeFixed;
+}
+
+bool AnyDumpFiles(const std::filesystem::path& dir) {
+	std::error_code ec;
+	if (!std::filesystem::exists(dir, ec)) {
+		return false;
+	}
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
+		if (entry.path().extension() == L".dmp") {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A link or junction anywhere in the folder's path refuses the dump before any file is created.
+void TestCrashDumpRefusesLinkedFolder() {
+	for (const wchar_t* name : {L"link", L"crashdumps"}) {
+		const auto dir = FreshDumpDirectory();
+		ResetDumpCounters();
+		g_linkName = name;
+		CrashDumpOptions options = TestDumpOptions(dir / L"link" / L"crashdumps", &CountingWriter);
+		options.attributes       = &LinkingAttributes;
+		EndProcessWithLocalCrashDump(options);
+		g_linkName = nullptr;
+		CHECK_EQ(g_writeCalls, 0);
+		CHECK_EQ(g_endCalls, 1);
+		CHECK(!AnyDumpFiles(dir));
+		std::error_code ignored;
+		std::filesystem::remove_all(dir, ignored);
+	}
+	// Without a link the same folder works.
+	const auto dir = FreshDumpDirectory();
+	ResetDumpCounters();
+	CrashDumpOptions options = TestDumpOptions(dir / L"link" / L"crashdumps", &CountingWriter);
+	options.attributes       = &LinkingAttributes;
+	options.finalPath        = &FakeFinalPath;
+	g_finalPath              = L"\\\\?\\C:\\dumps\\x.dmp";
+	CHECK(!WriteLocalCrashDump(options).empty());
+	CHECK_EQ(g_writeCalls, 1);
+	std::error_code ignored;
+	std::filesystem::remove_all(dir, ignored);
+}
+
+// Where the opened file really is decides: a UNC, volume, non-fixed or unknown final path deletes the file unwritten.
+void TestCrashDumpRefusesRedirectedFile() {
+	CHECK(IsLocalFinalPath(L"\\\\?\\C:\\dumps\\x.dmp"));
+	for (const wchar_t* path : {L"\\\\?\\UNC\\server\\share\\x.dmp", L"\\\\?\\Volume{12345678-1234-1234-1234-123456789abc}\\x.dmp",
+	                            L"\\\\.\\C:\\x.dmp", L"C:\\x.dmp", L"\\\\server\\share\\x.dmp", L"\\\\?\\C:", L""}) {
+		CHECK(!IsLocalFinalPath(path));
+	}
+	CHECK(!IsLocalFinalPath(L"\\\\?\\D:\\x.dmp", &DriveDIsRemovable));
+	CHECK(IsLocalFinalPath(L"\\\\?\\E:\\x.dmp", &DriveDIsRemovable));
+
+	struct Case {
+		const wchar_t* finalPath;
+		bool           refused;
+	};
+	for (const Case& c : {Case {L"\\\\?\\UNC\\server\\share\\dumps\\x.dmp", true}, Case {L"\\\\?\\D:\\dumps\\x.dmp", true},
+	                      Case {L"\\\\?\\Volume{12345678-1234-1234-1234-123456789abc}\\x.dmp", true}, Case {L"", true},
+	                      Case {L"\\\\?\\C:\\dumps\\x.dmp", false}}) {
+		const auto dir = FreshDumpDirectory();
+		ResetDumpCounters();
+		CrashDumpOptions options = TestDumpOptions(dir, &CountingWriter);
+		options.finalPath        = &FakeFinalPath;
+		options.driveType        = &DriveDIsRemovable;
+		g_finalPath              = c.finalPath;
+		EndProcessWithLocalCrashDump(options);
+		CHECK_EQ(g_endCalls, 1);
+		CHECK_EQ(g_writeCalls, c.refused ? 0 : 1);
+		// A refused file is closed and removed: nothing is left in the folder.
+		CHECK_EQ(AnyDumpFiles(dir), !c.refused);
+		std::error_code ignored;
+		std::filesystem::remove_all(dir, ignored);
+	}
+	g_finalPath.clear();
+}
+
+// Folder work that blocks cannot keep the process alive: the wait covers it and the process still ends.
+void TestCrashDumpBlockedFolderStillExits() {
+	for (const bool blockCreate : {true, false}) {
+		const auto dir = FreshDumpDirectory();
+		ResetDumpCounters();
+		CrashDumpOptions options = TestDumpOptions(dir / L"deeper", &CountingWriter);
+		if (blockCreate) {
+			options.createDirectory = &BlockingCreateDirectory;
+		} else {
+			options.attributes = &LinkingAttributes;
+			g_blockProbe       = true;
+		}
+		options.timeout          = std::chrono::milliseconds(150);
+		const auto started       = std::chrono::steady_clock::now();
+		EndProcessWithLocalCrashDump(options);
+		const auto elapsed = std::chrono::steady_clock::now() - started;
+		CHECK_EQ(g_endCalls, 1);
+		CHECK_EQ(g_writeCalls, 0);
+		CHECK(elapsed >= std::chrono::milliseconds(140));
+		CHECK(elapsed < std::chrono::milliseconds(1500));
+		g_releaseWriter = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		g_blockProbe = false;
+		// The late helper finds the caller gone and writes nothing.
+		CHECK_EQ(g_writeCalls, 0);
+		CHECK(!AnyDumpFiles(dir));
+		std::error_code ignored;
+		std::filesystem::remove_all(dir, ignored);
+	}
+}
+
 int main() {
 	TestPluginIds();
 	TestLoadOrderValidation();
@@ -682,6 +829,9 @@ int main() {
 	TestCrashDumpUnwritableStillExits();
 	TestCrashDumpRunsOnHelperThread();
 	TestCrashDumpTimeoutStillExits();
+	TestCrashDumpRefusesLinkedFolder();
+	TestCrashDumpRefusesRedirectedFile();
+	TestCrashDumpBlockedFolderStillExits();
 	std::puts("ol_core unit tests passed");
 	return 0;
 }
