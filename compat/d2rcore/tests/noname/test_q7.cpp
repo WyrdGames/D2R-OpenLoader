@@ -8,6 +8,7 @@
 
 #include "cr_harness.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_record.h"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cstddef>
@@ -15,6 +16,8 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <mutex>
 #include <stdexcept>
@@ -698,6 +701,69 @@ void test_label_unbound_concurrent_113() {
 
 } // namespace
 
+/* ── The recorded caller is the game's call site, not the export ─────── */
+
+#if defined(_MSC_VER)
+#define CR_NOINLINE __declspec(noinline)
+#else
+#define CR_NOINLINE __attribute__((noinline))
+#endif
+
+volatile int32_t g_sink = 0;
+
+/* Stands in for the game's call site: the work after the call keeps the return address inside this function. */
+CR_NOINLINE int32_t synthetic_caller_1117(int32_t (*fn)(void*, void*), void* game, void* room) {
+    const int32_t level = fn(game, room);
+    g_sink = level;
+    return level;
+}
+
+/* The caller column reads "module+0xOFFSET"; two rows of one module give the distance between their addresses. */
+bool caller_offset(const std::string& line, uintptr_t& offset) {
+    const size_t plus = line.find("+0x");
+    if (plus == std::string::npos) return false;
+    offset = static_cast<uintptr_t>(std::stoull(line.substr(plus + 3), nullptr, 16));
+    return true;
+}
+
+void test_counter_unbound_caller_1117() {
+    std::fprintf(stderr, "1117: the unbound-counter record names the caller of the export\n");
+    const auto path = std::filesystem::current_path() / "q7_record.tsv";
+    CR_CHECK(ol_cr_record_open(path.string().c_str()));
+    {
+        Fixture f("game.field.level_entry.activation_count");
+        auto fn = f.get<int32_t(void*, void*)>(1117);
+        FakeRoom town{1, 1};
+        CR_CHECK_EQ(synthetic_caller_1117(fn, &g_game, &town), 1);
+        CR_CHECK_EQ(synthetic_caller_1117(fn, &g_game, &town), 1);
+        const auto anchor = reinterpret_cast<uintptr_t>(&synthetic_caller_1117);
+        (void)ol_cr_record(1, OL_CR_KIND_UNBOUND, "q7 anchor", reinterpret_cast<const void*>(anchor));
+        /* The record is read back below, so the export's own address is anchored too. */
+        const auto entry = reinterpret_cast<uintptr_t>(fn);
+        (void)ol_cr_record(2, OL_CR_KIND_UNBOUND, "q7 export", reinterpret_cast<const void*>(entry));
+        ol_cr_record_close();
+
+        std::ifstream in(path);
+        std::string line, unbound, anchor_row, export_row;
+        while (std::getline(in, line)) {
+            if (line.rfind("1117\t", 0) == 0 && line.find("activation_count") != std::string::npos) unbound = line;
+            if (line.find("q7 anchor") != std::string::npos) anchor_row = line;
+            if (line.find("q7 export") != std::string::npos) export_row = line;
+        }
+        uintptr_t at_unbound = 0, at_anchor = 0, at_export = 0;
+        CR_CHECK(caller_offset(unbound, at_unbound));
+        CR_CHECK(caller_offset(anchor_row, at_anchor));
+        CR_CHECK(caller_offset(export_row, at_export));
+        /* The warning is once-only, so the row has one hit, at an address just after the anchor. */
+        CR_CHECK(unbound.rfind("1117\t1\t", 0) == 0);
+        CR_CHECK(at_unbound > at_anchor);
+        CR_CHECK(at_unbound - at_anchor < 512);
+        CR_CHECK(at_unbound != at_export);
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 int main() {
     test_broadcast_1111();
     test_minions_1145();
@@ -715,6 +781,7 @@ int main() {
     test_counter_wraps_1117();
     test_optional_label_unbound_113();
     test_counter_unbound_1117();
+    test_counter_unbound_caller_1117();
     test_required_unbound_at_call();
     test_throwing_log_contained();
     test_throwing_game_routine_contained();
