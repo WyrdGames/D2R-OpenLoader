@@ -1059,9 +1059,15 @@ def decode_object_text(raw: bytes, encoding: Optional[str], label: str) -> str:
     if not getattr(codec, "_is_text_encoding", True):
         raise ScrubError(f"unknown encoding in {label}")
     try:
-        return raw.decode(codec.name, "strict")
-    except (UnicodeDecodeError, TypeError):
+        declared = raw.decode(codec.name, "strict")
+    except (UnicodeError, TypeError):
         raise ScrubError(f"cannot decode {label} with declared encoding") from None
+    # The stored bytes may really be UTF-8 despite the header (for example a UTF-8 editor in a
+    # repository configured for a legacy encoding), so scan the UTF-8 view as well when it differs.
+    utf8_view = raw.decode("utf-8", "surrogateescape")
+    if utf8_view == declared:
+        return declared
+    return declared + "\n" + utf8_view
 
 
 def parse_tag_object(data: bytes, label: str) -> tuple:

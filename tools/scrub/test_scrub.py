@@ -2909,6 +2909,21 @@ class IncrementalPushTests(ScrubTestCase):
             self.assertIn(f"commit/{c_ebcdic[:12]}/message:1: BAN-GHIDRA", out)
             self.assertIn("tag/t-latin1/message:1: PRIV-001", out)
 
+        # A legacy encoding header over bytes that are really UTF-8 still has its UTF-8 view scanned.
+        c_mislabel = mk_commit_bytes("iso-8859-1", "café_secret\n".encode("utf-8"))
+        self.git("update-ref", "refs/heads/mislabel", c_mislabel)
+        for code, out in (
+            self.run_scrub_stdin(
+                f"refs/heads/mislabel {c_mislabel} refs/heads/mislabel {base}\n",
+                "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )[:2],
+            self.scan("--history", "--private-patterns", str(priv))[:2],
+        ):
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"commit/{c_mislabel[:12]}/message:", out)
+            self.assertIn("PRIV-001", out)
+        self.git("branch", "-D", "mislabel")
+
         # Unknown encoding, non-text codec, and undecodable bytes must all fail closed (exit 2) in both modes.
         self.git("branch", "-D", "ebcdic")
         self.git("tag", "-d", "t-latin1")
