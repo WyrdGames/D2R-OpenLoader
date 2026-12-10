@@ -390,9 +390,11 @@ typedef const ol_plugin_manifest* (OL_CALL *ol_plugin_query_fn)(void) OL_NOEXCEP
  * unload. Runs on the attach thread during OL_PHASE_ATTACH (the image is
  * quiesced: attach-time hooks go in here). */
 typedef ol_result (OL_CALL *ol_plugin_load_fn)(const ol_load_params* params) OL_NOEXCEPT_TYPE;
-/* ol_plugin_unload: once, after the plugin's last callback, in reverse load
- * order. Workers are already stopped. Registrations left over are removed by
- * the core after it returns. */
+/* ol_plugin_unload: once, after the plugin's last callback (none runs once
+ * unload starts), in reverse load order. Workers are already stopped.
+ * Registrations left over are removed by the core after it returns. Not
+ * called when another plugin still leases one of its services once the
+ * core's wait ends; the library then stays mapped. */
 typedef void (OL_CALL *ol_plugin_unload_fn)(ol_plugin self) OL_NOEXCEPT_TYPE;
 
 #define OL_PLUGIN_QUERY_SYMBOL  "ol_plugin_query"
@@ -521,14 +523,16 @@ typedef struct ol_core_api {
                                       const void** outTable) OL_NOEXCEPT_TYPE;
     /* ANY. Publish a plugin table under a name (1..63 of [A-Za-z0-9_.-]).
      * table must stay valid until unpublishService returned OL_OK or the
-     * plugin unloaded. OL_ERR_CONFLICT when the name is taken. */
+     * plugin unloaded. OL_ERR_CONFLICT when the name is taken,
+     * OL_ERR_STALE_HANDLE once the plugin's unload started. */
     ol_result (OL_CALL *publishService)(ol_plugin self, const char* name, uint32_t version,
                                         const void* table, ol_service* outService) OL_NOEXCEPT_TYPE;
     /* ANY [LH-08]. Withdraw: no new acquisitions; every lease holder gets
      * OL_EVENT_SERVICE_WITHDRAWN; waits up to timeoutMs for every lease to be
      * released. OL_OK when none is left (the table may be freed); OL_ERR_BUSY
      * when leases remain (the service stays withdrawn; call again). Unload
-     * waits for leases the same way, after unloading the holders first. */
+     * waits for leases the same way, after unloading the holders first.
+     * Plugins that lease from each other have no such order and stay loaded. */
     ol_result (OL_CALL *unpublishService)(ol_plugin self, ol_service service, uint32_t timeoutMs) OL_NOEXCEPT_TYPE;
     /* ANY. Acquire a published service at version >= minVersion. */
     ol_result (OL_CALL *acquireService)(ol_plugin self, const char* name, uint32_t minVersion,
@@ -550,7 +554,7 @@ typedef struct ol_core_api {
     /* ANY. deliverOn = OL_THREAD_*: GAME/UI deliver on that thread (inline
      * when raised there, else queued to its next frame); ANY delivers inline
      * on the raising thread. Lower priority runs first; ties in subscription
-     * order. */
+     * order. OL_ERR_STALE_HANDLE once the plugin's unload started. */
     ol_result (OL_CALL *subscribe)(ol_plugin self, uint32_t eventId, uint32_t deliverOn, int32_t priority,
                                    ol_event_fn callback, void* userData,
                                    ol_subscription* outSubscription) OL_NOEXCEPT_TYPE;
@@ -615,7 +619,8 @@ typedef struct ol_core_api {
 
     /* -- console [LH-18] --------------------------------------------------- */
 
-    /* ANY. OL_ERR_CONFLICT when the name is taken. */
+    /* ANY. OL_ERR_CONFLICT when the name is taken, OL_ERR_STALE_HANDLE once
+     * the plugin's unload started. */
     ol_result (OL_CALL *registerCommand)(ol_plugin self, const ol_command_desc* desc, ol_command* outCommand) OL_NOEXCEPT_TYPE;
     ol_result (OL_CALL *unregisterCommand)(ol_plugin self, ol_command command) OL_NOEXCEPT_TYPE;
     /* Run one console line and capture its output (text copy-out). Runs

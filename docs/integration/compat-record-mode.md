@@ -63,7 +63,7 @@ The file is tab-separated, one line per distinct ordinal, kind and detail, sorte
 # ordinal	count	kind	caller	detail
 0	1	required	-	game.fn.platform_factory
 0	1	unbound	-	game.fn.load_levels
-124	3	placeholder	<module>+0x<offset>
+221	3	placeholder	<module>+0x<offset>
 1162	1	fatal	<module>+0x<offset>	Levels row storage is unavailable
 1162	1	unbound	<module>+0x<offset>	game.fn.get_data_tables
 ```
