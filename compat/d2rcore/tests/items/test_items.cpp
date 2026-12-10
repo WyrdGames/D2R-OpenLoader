@@ -104,16 +104,16 @@ struct FUnit {
     uint32_t flags;
     void*    data;
     int32_t  data_version;
-    int32_t  pad_;
+    uint32_t flags2;
 };
 
 struct FItemData {
     int32_t  quality;
     uint32_t flags;
     int32_t  file_index;
-    int32_t  body_location;
+    uint8_t  body_location;
     uint8_t  page;
-    uint8_t  pad_[7];
+    uint8_t  pad_[10];
     void*    owner_inventory;
 };
 
@@ -130,9 +130,10 @@ struct FItemLoc {
     int32_t kind;
     uint8_t page;
     uint8_t pad_[3];
-    int32_t x;
-    int32_t y;
-    int32_t body_location;
+    uint16_t x;
+    uint16_t y;
+    uint8_t body_location;
+    uint8_t tail[3];
 };
 
 struct FStatIdVector {
@@ -155,13 +156,13 @@ struct FStatRow {
 };
 
 struct FUniqueRec { int32_t carry_one_group; };
-struct FCompare   { int32_t active; };
-struct FOpts      { int32_t has_footer; uint8_t rest[60]; };
+struct FCompare   { uint8_t active; uint8_t other[3]; };
+struct FOpts      { uint8_t has_footer; uint8_t rest[63]; };
 struct FString    { char* data; uint64_t size; uint64_t capacity; char inline_buffer[16]; };
 struct FLegend    { int32_t button; int32_t pad_; uint64_t count; FString text; uint8_t rest[8]; };
 struct FGridInfo  { int32_t columns; int32_t rows; uint8_t rest[56]; };
-struct FChronPanel { void* owner; int32_t tab; int32_t pad_; void* reward_state; };
-struct FChronOwner { int32_t reward_toggle; };
+struct FChronPanel { void* owner; uint8_t tab; uint8_t pad_[7]; void* reward_state; };
+struct FChronOwner { uint8_t reward_toggle; uint8_t pad_[3]; };
 #pragma pack(push, 1)
 struct FChronUpdate { uint8_t head; uint8_t kind; int32_t unit_id; uint8_t tail[4]; };
 #pragma pack(pop)
@@ -257,9 +258,10 @@ struct TS {
     const char* orig_dispatch_footer = nullptr;
     void*   orig_dispatch_opts = nullptr;
     bool    orig_dispatch_has_footer = false;
+    FOpts   orig_dispatch_options{};
     void*   compared_tooltip_ret = nullptr;
     void*   compared_args[9] = {};
-    int32_t item_loc_x = 0, item_loc_y = 0;
+    uint16_t item_loc_x = 0, item_loc_y = 0;
     void*   ui_panel_ret = nullptr;
     int     msg_count = 0;
     const char* msg_target = nullptr;
@@ -554,8 +556,10 @@ static uint64_t fake_orig_dispatch(const char* text, void*, void* opts,
     ts.orig_dispatch_text = text;
     ts.orig_dispatch_footer = footer;
     ts.orig_dispatch_opts = opts;
-    if (opts) ts.orig_dispatch_has_footer =
-        (static_cast<FOpts*>(opts)->has_footer != 0);
+    if (opts) {
+        ts.orig_dispatch_options = *static_cast<FOpts*>(opts);
+        ts.orig_dispatch_has_footer = ts.orig_dispatch_options.has_footer != 0;
+    }
     return ts.orig_dispatch_ret;
 }
 static uint64_t fake_orig_persist_chron(void*, void*, void*, void*) {
@@ -686,6 +690,7 @@ static void register_all(ol::cr::Bindings& b) {
     b.set_field("game.field.unit.id",           static_cast<intptr_t>(offsetof(FUnit, id)));
     b.set_field("game.field.unit.data",         static_cast<intptr_t>(offsetof(FUnit, data)));
     b.set_field("game.field.unit.flags",        static_cast<intptr_t>(offsetof(FUnit, flags)));
+    b.set_field("game.field.unit.flags2",       static_cast<intptr_t>(offsetof(FUnit, flags2)));
     b.set_field("game.field.unit.data_version", static_cast<intptr_t>(offsetof(FUnit, data_version)));
     b.set_field("game.field.item_data.quality",          static_cast<intptr_t>(offsetof(FItemData, quality)));
     b.set_field("game.field.item_data.flags",            static_cast<intptr_t>(offsetof(FItemData, flags)));
@@ -1170,7 +1175,7 @@ static void V24() {
 static void V25() {
     ts.reset();
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 42;
-    player.flags = 0; player.data_version = C_DV_LOD;
+    player.flags = C_UFLAG_DEAD | C_UFLAG_PENDING; player.data_version = C_DV_LOD;
     FPlayerData pdata{};
     player.data = &pdata;
 
@@ -1181,12 +1186,14 @@ static void V25() {
     FItemData id{}; id.quality = C_QUALITY_NORMAL; id.flags = 0;
     id.body_location = C_BL_NONE; id.page = C_PAGE_CUSTOM;
     id.owner_inventory = &inv;
+    std::memset(id.pad_, 0xA5, sizeof(id.pad_));
 
     FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_STORED;
     item.data = &id;
 
     FItemLoc loc{}; loc.kind = C_LOC_KIND_STORED; loc.page = C_PAGE_CUSTOM;
     loc.x = 1; loc.y = 2; loc.body_location = C_BL_NONE;
+    std::memset(loc.tail, 0xA5, sizeof(loc.tail));
 
     static FSession ses; ses.role = C_ROLE_OFFLINE;
     g_session_ptr = &ses;
@@ -1507,8 +1514,10 @@ static void V48() {
 static void V49() {
     ts.reset();
     FChronOwner cowner{}; cowner.reward_toggle = 1;
+    std::memset(cowner.pad_, 0xA5, sizeof(cowner.pad_));
     float rs_dummy;
     FChronPanel panel{}; panel.owner = &cowner;
+    std::memset(panel.pad_, 0xA5, sizeof(panel.pad_));
     panel.tab = C_CHRON_CAT_UNI; panel.reward_state = &rs_dummy;
     ts.chronicle_reward_state_ret = 1.0f;
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
@@ -1853,6 +1862,63 @@ static void test_unbound_layouts() {
     }
 }
 
+static const char* const kHintText = "hinted";
+
+static void run_hinted_tooltip(const ol::cr::ExportTable& t, FOpts& opts) {
+    loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s");
+    loc("holdShift", "Shift");
+    loc("newline", "\n");
+    std::memset(&opts, 0xA5, sizeof(opts));
+    opts.has_footer = 0;
+    ol::cr::items::RecordTooltipText(nullptr, kHintText, true);
+    t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(kHintText, nullptr, &opts, "F");
+}
+
+static void test_tooltip_footer_flag_is_one_byte() {
+    ts.reset();
+    FOpts opts;
+    run_hinted_tooltip(*g_et, opts);
+    CR_CHECK(ts.orig_dispatch_opts != static_cast<void*>(&opts));
+    CR_CHECK_EQ(ts.orig_dispatch_options.has_footer, 1);
+    CR_CHECK(std::memcmp(ts.orig_dispatch_options.rest, opts.rest, sizeof(opts.rest)) == 0);
+}
+
+static void test_unbound_fields() {
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.field.tooltip_options.has_footer", b);
+        FOpts opts;
+        run_hinted_tooltip(t, opts);
+        CR_CHECK(ts.orig_dispatch_opts == static_cast<void*>(&opts));
+        CR_CHECK_EQ(opts.has_footer, 0);
+        check_one_error_naming("game.field.tooltip_options.has_footer");
+    }
+    for (const char* name : {"game.field.chronicle_panel.tab", "game.field.chronicle_owner.reward_toggle"}) {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without(name, b);
+        FChronOwner cowner{}; cowner.reward_toggle = 1;
+        float rs_dummy = 0;
+        FChronPanel panel{}; panel.owner = &cowner; panel.tab = C_CHRON_CAT_UNI; panel.reward_state = &rs_dummy;
+        FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 1;
+        ts.player_by_idx_ret = &player;
+        ts.chronicle_reward_state_ret = 1.0f;
+        t.find_by_ordinal<uint64_t(void*,void*,void*,void*)>(1097)(&panel, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_called);
+        CR_CHECK(!ts.profile_written);
+        check_one_error_naming(name);
+    }
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.field.unique_record.carry_one_group", b);
+        FUniqueRec first{3}, second{3};
+        CR_CHECK(!t.find_by_ordinal<bool(const void*, const void*)>(1094)(&first, &second));
+        check_one_error_naming("game.field.unique_record.carry_one_group");
+    }
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -1895,7 +1961,9 @@ int main(int argc, char** argv) {
     test_chronicle_reward_layout();
     test_legend_prompt("Item ranges", false);
     test_legend_prompt("Show the item stat ranges", true);
+    test_tooltip_footer_flag_is_one_byte();
     test_unbound_layouts();
+    test_unbound_fields();
 
     std::printf("\n%d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

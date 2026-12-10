@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "stash_state.hpp"
 #include "openloader/compat/d2rcore_seam.h"
@@ -34,39 +35,58 @@ static inline void* GetCurrentProcess() { return nullptr; }
 #endif
 
 // Layout fields and constants of exports 1350-1354: start-up requires them, and each export re-checks before use.
-extern "C" const ol_cr_required_binding_t ol_cr_world_required[] = {
-    {"game.field.level.outdoor", OL_CR_BIND_FIELD},
-    {"game.field.level.seed", OL_CR_BIND_FIELD},
-    {"game.field.level.size_x", OL_CR_BIND_FIELD},
-    {"game.field.level.size_y", OL_CR_BIND_FIELD},
-    {"game.field.level.id", OL_CR_BIND_FIELD},
-    {"game.field.level.generator", OL_CR_BIND_FIELD},
-    {"game.field.level_links.target", OL_CR_BIND_FIELD},
-    {"game.field.outdoor.width_cells", OL_CR_BIND_FIELD},
-    {"game.field.outdoor.height_cells", OL_CR_BIND_FIELD},
-    {"game.field.outdoor.main_grid", OL_CR_BIND_FIELD},
-    {"game.field.outdoor.mark_grid", OL_CR_BIND_FIELD},
-    {"game.const.seed_multiplier", OL_CR_BIND_CONST},
-    {"game.const.outdoor_min_level_size", OL_CR_BIND_CONST},
-    {"game.const.outdoor_cell_shift", OL_CR_BIND_CONST},
-    {"game.const.grid_op_or", OL_CR_BIND_CONST},
-    {"game.const.grid_blocked_mask", OL_CR_BIND_CONST},
-    {"game.const.grid_preset_anchor", OL_CR_BIND_CONST},
-    {"game.const.grid_shrine_taken", OL_CR_BIND_CONST},
-    {"game.const.mark_shrine_0", OL_CR_BIND_CONST},
-    {"game.const.mark_shrine_1", OL_CR_BIND_CONST},
-    {"game.const.mark_shrine_2", OL_CR_BIND_CONST},
-    {"game.const.mark_shrine_3", OL_CR_BIND_CONST},
-    {"game.const.grid_waypoint_ground", OL_CR_BIND_CONST},
-    {"game.const.grid_waypoint_taken", OL_CR_BIND_CONST},
-    {"game.const.mark_waypoint", OL_CR_BIND_CONST},
-    {"game.const.mark_waypoint_linked", OL_CR_BIND_CONST},
-    {"game.const.mark_exit_link_base", OL_CR_BIND_CONST},
-    {"game.const.mark_exit_link_default", OL_CR_BIND_CONST},
-    {"game.const.level_special_waypoint", OL_CR_BIND_CONST},
-    {"game.const.level_special_waypoint_link", OL_CR_BIND_CONST},
-    {"game.const.exit_link_count", OL_CR_BIND_CONST},
+#define OL_CR_OUTDOOR_NEEDS \
+    {"game.field.level.outdoor", OL_CR_BIND_FIELD}, \
+    {"game.field.level.seed", OL_CR_BIND_FIELD}, \
+    {"game.field.level.size_x", OL_CR_BIND_FIELD}, \
+    {"game.field.level.size_y", OL_CR_BIND_FIELD}, \
+    {"game.field.level.id", OL_CR_BIND_FIELD}, \
+    {"game.field.level.generator", OL_CR_BIND_FIELD}, \
+    {"game.field.level_links.target", OL_CR_BIND_FIELD}, \
+    {"game.field.outdoor.width_cells", OL_CR_BIND_FIELD}, \
+    {"game.field.outdoor.height_cells", OL_CR_BIND_FIELD}, \
+    {"game.field.outdoor.main_grid", OL_CR_BIND_FIELD}, \
+    {"game.field.outdoor.mark_grid", OL_CR_BIND_FIELD}, \
+    {"game.const.seed_multiplier", OL_CR_BIND_CONST}, \
+    {"game.const.outdoor_min_level_size", OL_CR_BIND_CONST}, \
+    {"game.const.outdoor_cell_shift", OL_CR_BIND_CONST}, \
+    {"game.const.grid_op_or", OL_CR_BIND_CONST}, \
+    {"game.const.grid_blocked_mask", OL_CR_BIND_CONST}, \
+    {"game.const.grid_preset_anchor", OL_CR_BIND_CONST}, \
+    {"game.const.grid_shrine_taken", OL_CR_BIND_CONST}, \
+    {"game.const.mark_shrine_0", OL_CR_BIND_CONST}, \
+    {"game.const.mark_shrine_1", OL_CR_BIND_CONST}, \
+    {"game.const.mark_shrine_2", OL_CR_BIND_CONST}, \
+    {"game.const.mark_shrine_3", OL_CR_BIND_CONST}, \
+    {"game.const.grid_waypoint_ground", OL_CR_BIND_CONST}, \
+    {"game.const.grid_waypoint_taken", OL_CR_BIND_CONST}, \
+    {"game.const.mark_waypoint", OL_CR_BIND_CONST}, \
+    {"game.const.mark_waypoint_linked", OL_CR_BIND_CONST}, \
+    {"game.const.mark_exit_link_base", OL_CR_BIND_CONST}, \
+    {"game.const.mark_exit_link_default", OL_CR_BIND_CONST}, \
+    {"game.const.level_special_waypoint", OL_CR_BIND_CONST}, \
+    {"game.const.level_special_waypoint_link", OL_CR_BIND_CONST}, \
+    {"game.const.exit_link_count", OL_CR_BIND_CONST}, \
     {"game.const.preset_anywhere_flags", OL_CR_BIND_CONST},
+
+static const ol_cr_required_binding_t kOutdoorNeeds[] = {OL_CR_OUTDOOR_NEEDS {nullptr, OL_CR_BIND_FIELD}};
+
+// Start-up also requires the fields of the exports that have no original to fall back on.
+extern "C" const ol_cr_required_binding_t ol_cr_world_required[] = {
+    OL_CR_OUTDOOR_NEEDS
+    {"game.field.level_record.act", OL_CR_BIND_FIELD},
+    {"game.field.game.monster_regions", OL_CR_BIND_FIELD},
+    {"game.field.game.game_version", OL_CR_BIND_FIELD},
+    {"game.field.data_tables.superunique_count", OL_CR_BIND_FIELD},
+    {"game.field.unit.id", OL_CR_BIND_FIELD},
+    {"game.field.unit.data", OL_CR_BIND_FIELD},
+    {"game.field.unit.warp_dest_level", OL_CR_BIND_FIELD},
+    {"game.field.unit.warp_target_x", OL_CR_BIND_FIELD},
+    {"game.field.unit.warp_target_y", OL_CR_BIND_FIELD},
+    {"game.field.unit.portal_flag", OL_CR_BIND_FIELD},
+    {"game.field.object_data.interact_type", OL_CR_BIND_FIELD},
+    {"game.field.object_data.interact_type_high", OL_CR_BIND_FIELD},
+    {"game.field.object_data.portal_state", OL_CR_BIND_FIELD},
     {nullptr, OL_CR_BIND_FIELD},
 };
 
@@ -109,38 +129,37 @@ struct WorldBindings {
     void* (*find_free_spot_near)(void*, void*, int32_t, int32_t, uint32_t, uint16_t, int32_t, int32_t, int32_t);
 
     /* Fields (offsets) */
-    intptr_t f_level_record_act;
-    intptr_t f_game_monster_regions;
-    intptr_t f_game_superunique_spawned;
-    bool     f_game_superunique_spawned_bound;
+    ol::cr::Field f_level_record_act;
+    ol::cr::Field f_game_monster_regions;
+    ol::cr::Field f_game_superunique_spawned;
     std::atomic<bool> warned_superunique_spawned_unbound;
-    intptr_t f_game_game_version;
-    intptr_t f_data_tables_superunique_count;
-    intptr_t f_level_seed;
-    intptr_t f_level_outdoor;
-    intptr_t f_level_size_x;
-    intptr_t f_level_size_y;
-    intptr_t f_level_generator;
-    intptr_t f_level_id;
-    intptr_t f_outdoor_width_cells;
-    intptr_t f_outdoor_height_cells;
-    intptr_t f_outdoor_main_grid;
-    intptr_t f_outdoor_mark_grid;
+    ol::cr::Field f_game_game_version;
+    ol::cr::Field f_data_tables_superunique_count;
+    ol::cr::Field f_level_seed;
+    ol::cr::Field f_level_outdoor;
+    ol::cr::Field f_level_size_x;
+    ol::cr::Field f_level_size_y;
+    ol::cr::Field f_level_generator;
+    ol::cr::Field f_level_id;
+    ol::cr::Field f_outdoor_width_cells;
+    ol::cr::Field f_outdoor_height_cells;
+    ol::cr::Field f_outdoor_main_grid;
+    ol::cr::Field f_outdoor_mark_grid;
     const char* unbound_outdoor;
     std::atomic<bool> warned_outdoor_unbound;
-    intptr_t f_unit_id;
-    intptr_t f_unit_data;
-    intptr_t f_unit_instance_key;
-    intptr_t f_unit_warp_dest_level;
-    intptr_t f_unit_warp_target_x;
-    intptr_t f_unit_warp_target_y;
-    intptr_t f_unit_portal_flag;
-    intptr_t f_object_data_interact_type;
-    intptr_t f_object_data_interact_type_high;
-    intptr_t f_object_data_portal_state;
-    intptr_t f_player_data_name;
-    intptr_t f_drlg_room_level;
-    intptr_t f_level_links_target;
+    ol::cr::Field f_unit_id;
+    ol::cr::Field f_unit_data;
+    ol::cr::Field f_unit_instance_key;
+    ol::cr::Field f_unit_warp_dest_level;
+    ol::cr::Field f_unit_warp_target_x;
+    ol::cr::Field f_unit_warp_target_y;
+    ol::cr::Field f_unit_portal_flag;
+    ol::cr::Field f_object_data_interact_type;
+    ol::cr::Field f_object_data_interact_type_high;
+    ol::cr::Field f_object_data_portal_state;
+    ol::cr::Field f_player_data_name;
+    ol::cr::Field f_drlg_room_level;
+    ol::cr::Field f_level_links_target;
 
     /* Constants */
     intptr_t c_act_count;
@@ -190,13 +209,14 @@ WorldBindings g_wb{};
 /* ── Field access helpers ────────────────────────────────────────────── */
 
 template <typename T>
-T& fld(void* base, intptr_t offset) {
-    return *reinterpret_cast<T*>(reinterpret_cast<char*>(base) + offset);
+T& fld(const void* base, const ol::cr::Field& field) {
+    return *reinterpret_cast<T*>(ol::cr::field_at(base, field));
 }
 
-template <typename T>
-const T& fld(const void* base, intptr_t offset) {
-    return *reinterpret_cast<const T*>(reinterpret_cast<const char*>(base) + offset);
+ol::cr::UnboundLog g_unbound;
+
+bool fields_ready(const char* exportName, std::initializer_list<ol::cr::Field> fields) {
+    return g_unbound.ready(exportName, fields, g_wb.core_log_error);
 }
 
 bool outdoor_ready(const char* exportName) {
@@ -329,8 +349,8 @@ uint32_t PlacePresetAnywhere(uint32_t ctx, void* level, int32_t presetId,
 /* ── Outdoor grid helpers ────────────────────────────────────────────── */
 
 // The grids are stored inline in the outdoor layout.
-void* outdoor_grid(void* level, intptr_t offset) {
-    return static_cast<char*>(fld<void*>(level, g_wb.f_level_outdoor)) + offset;
+void* outdoor_grid(void* level, const ol::cr::Field& grid) {
+    return ol::cr::field_at(fld<void*>(level, g_wb.f_level_outdoor), grid);
 }
 
 uint32_t cell(void* grid, int32_t x, int32_t y) {
@@ -346,6 +366,7 @@ void mark(void* grid, int32_t x, int32_t y, uint32_t bits) {
 
 /* §2.1 — 1155 */
 uint8_t WORLD_GetActFromLevelId(uint64_t bankArg, int32_t levelId) {
+    if (!fields_ready("GetActFromLevelId", {g_wb.f_level_record_act})) return 0;
     if (levelId < 1 || levelId > 65535) return 0;
     void* rec = g_wb.get_level_record(bankArg, levelId);
     if (!rec) return 0;
@@ -357,6 +378,9 @@ uint8_t WORLD_GetActFromLevelId(uint64_t bankArg, int32_t levelId) {
 
 /* §3.1 — 1156 */
 void WORLD_InitializeGameMonsterRegions(void* game) {
+    if (!fields_ready("InitializeGameMonsterRegions",
+                      {g_wb.f_game_monster_regions, g_wb.f_game_game_version, g_wb.f_data_tables_superunique_count}))
+        return;
     void** arr = static_cast<void**>(::operator new(65536 * sizeof(void*)));
     std::memset(arr, 0, 65536 * sizeof(void*));
     fld<void*>(game, g_wb.f_game_monster_regions) = arr;
@@ -366,8 +390,8 @@ void WORLD_InitializeGameMonsterRegions(void* game) {
     int32_t game_version = fld<int32_t>(game, g_wb.f_game_game_version);
     void* tables = g_wb.get_data_tables(game_version);
     int32_t n = fld<int32_t>(tables, g_wb.f_data_tables_superunique_count);
-    if (n > 0 && g_wb.f_game_superunique_spawned_bound) {
-        uint8_t* bitset = static_cast<uint8_t*>(game) + g_wb.f_game_superunique_spawned;
+    if (n > 0 && g_wb.f_game_superunique_spawned.bound) {
+        char* bitset = ol::cr::field_at(game, g_wb.f_game_superunique_spawned);
         std::memset(bitset, 0, static_cast<size_t>((n + 7) / 8));
     } else if (n > 0 && !g_wb.warned_superunique_spawned_unbound.exchange(true)) {
         if (g_wb.core_log_error)
@@ -532,9 +556,7 @@ void WORLD_PlaceOutdoorWaypoint(uint32_t ctx, void* level) {
 
         uint32_t bit = static_cast<uint32_t>(g_wb.c_mark_exit_link_default);
         for (int32_t e = 0; e < exitCount; ++e) {
-            int32_t target = fld<int32_t>(
-                links, g_wb.f_level_links_target +
-                       static_cast<intptr_t>(e) * static_cast<intptr_t>(sizeof(int32_t)));
+            int32_t target = fld<int32_t>(static_cast<int32_t*>(links) + e, g_wb.f_level_links_target);
             if (target == targetLink) {
                 bit = 1u << (static_cast<uint32_t>(g_wb.c_mark_exit_link_base) + static_cast<uint32_t>(e));
                 break;
@@ -578,6 +600,9 @@ void WORLD_PlaceOutdoorWaypoint(uint32_t ctx, void* level) {
 
 /* §6.2 — 1158 */
 void WORLD_SetObjectInteraction16(void* object, uint64_t value) {
+    if (!fields_ready("SetObjectInteraction16",
+                      {g_wb.f_unit_data, g_wb.f_object_data_interact_type, g_wb.f_object_data_interact_type_high}))
+        return;
     void* data = fld<void*>(object, g_wb.f_unit_data);
     fld<uint8_t>(data, g_wb.f_object_data_interact_type) =
         static_cast<uint8_t>(value & 0xFF);
@@ -587,6 +612,11 @@ void WORLD_SetObjectInteraction16(void* object, uint64_t value) {
 
 /* §6.3 — 1159 */
 void WORLD_HandleSetWarpDestination16(const uint8_t* message) {
+    if (!fields_ready("HandleSetWarpDestination16",
+                      {g_wb.f_unit_data, g_wb.f_object_data_interact_type, g_wb.f_object_data_interact_type_high,
+                       g_wb.f_object_data_portal_state, g_wb.f_unit_warp_dest_level, g_wb.f_unit_warp_target_x,
+                       g_wb.f_unit_warp_target_y}))
+        return;
     uint32_t objId;
     std::memcpy(&objId, message + 4, 4);
     void* obj = g_wb.client_find_unit(objId,
@@ -622,6 +652,9 @@ void WORLD_HandleSetWarpDestination16(const uint8_t* message) {
 void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
                                  uint32_t twinId, uint16_t destLevel,
                                  uint16_t twinX, uint16_t twinY) {
+    if (!fields_ready("SendLinkTownPortal16",
+                      {g_wb.f_player_data_name, g_wb.f_unit_id, g_wb.f_game_game_version}))
+        return;
     void* portal = g_wb.server_find_unit(game,
                        static_cast<int32_t>(g_wb.c_unit_kind_object), portalId);
     if (!portal) return;
@@ -670,6 +703,10 @@ void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
 
 /* §6.5 — 1161 */
 void WORLD_HandleLinkTownPortal16(const uint8_t* message) {
+    if (!fields_ready("HandleLinkTownPortal16",
+                      {g_wb.f_unit_warp_target_x, g_wb.f_unit_warp_target_y, g_wb.f_unit_warp_dest_level,
+                       g_wb.f_unit_portal_flag}))
+        return;
     uint32_t portalObjId;
     std::memcpy(&portalObjId, message + 66, 4);
     void* p = g_wb.client_find_unit(portalObjId,
@@ -706,6 +743,8 @@ void WORLD_HandleLinkTownPortal16(const uint8_t* message) {
 static bool hide_tab_body_instance(void* source, void* out) {
     if (!source || !g_wb.unit_has_state(source, static_cast<int32_t>(g_wb.c_state_shared_stash)))
         return false;
+    if (!fields_ready("CreateUnitClone", {g_wb.f_unit_id, g_wb.f_unit_instance_key}))
+        return false;
     ol::cr::stash::note_tab_body(fld<uint32_t>(source, g_wb.f_unit_id));
     ol::cr::stash::detach_entity(fld<void*>(source, g_wb.f_unit_instance_key));
     if (out) g_wb.mirror_result_clear(out);
@@ -734,17 +773,15 @@ void* WORLD_FindGroundDropPosition(void* ctx, void* out, const void* hint,
     if (!hint)
         return g_wb.orig_FindGroundDropPosition(ctx, out, nullptr, a4, flagsA, flagsB, a7);
 
-    int32_t hx = fld<int32_t>(hint, 0);
-    int32_t hy = fld<int32_t>(hint, static_cast<intptr_t>(sizeof(int32_t)));
+    struct Point { int32_t x; int32_t y; };
+    Point p;
+    std::memcpy(&p, hint, sizeof(Point));
     uint32_t extraMask = static_cast<uint32_t>(g_wb.c_drop_extra_collision_mask);
-    int blocked = g_wb.collision_at(ctx, hx, hy,
+    int blocked = g_wb.collision_at(ctx, p.x, p.y,
                                     static_cast<uint32_t>(flagsB) | extraMask);
     if (blocked == 0)
         return g_wb.orig_FindGroundDropPosition(ctx, out, hint, a4, flagsA, flagsB, a7);
 
-    struct Point { int32_t x; int32_t y; };
-    Point p;
-    std::memcpy(&p, hint, sizeof(Point));
     void* r = g_wb.find_free_spot_near(
         ctx, &p, 0, 1,
         static_cast<uint32_t>(flagsA) | extraMask,
@@ -778,9 +815,7 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     auto get_fn = [&](const char* n) -> void* {
         return ol_cr_bindings_get_fn(bindings, n);
     };
-    auto get_field = [&](const char* n) -> intptr_t {
-        return ol_cr_bindings_get_field(bindings, n);
-    };
+    auto get_field = [&](const char* n) { return ol::cr::find_field(bindings, n); };
     auto get_const = [&](const char* n) -> intptr_t {
         return ol_cr_bindings_get_const(bindings, n);
     };
@@ -825,8 +860,6 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.f_level_record_act = get_field("game.field.level_record.act");
     g_wb.f_game_monster_regions = get_field("game.field.game.monster_regions");
     g_wb.f_game_superunique_spawned = get_field("game.field.game.superunique_spawned");
-    g_wb.f_game_superunique_spawned_bound =
-        ol_cr_bindings_is_bound(bindings, "game.field.game.superunique_spawned", OL_CR_BIND_FIELD);
     g_wb.warned_superunique_spawned_unbound.store(false);
     g_wb.f_game_game_version = get_field("game.field.game.game_version");
     g_wb.f_data_tables_superunique_count = get_field("game.field.data_tables.superunique_count");
@@ -841,13 +874,14 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.f_outdoor_main_grid = get_field("game.field.outdoor.main_grid");
     g_wb.f_outdoor_mark_grid = get_field("game.field.outdoor.mark_grid");
     g_wb.unbound_outdoor = nullptr;
-    for (const ol_cr_required_binding_t* r = ol_cr_world_required; r->name; ++r) {
+    for (const ol_cr_required_binding_t* r = kOutdoorNeeds; r->name; ++r) {
         if (!ol_cr_bindings_is_bound(bindings, r->name, r->kind)) {
             g_wb.unbound_outdoor = r->name;
             break;
         }
     }
     g_wb.warned_outdoor_unbound.store(false);
+    g_unbound.reset();
     g_wb.f_unit_id = get_field("game.field.unit.id");
     g_wb.f_unit_data = get_field("game.field.unit.data");
     g_wb.f_unit_instance_key = get_field("game.field.unit.instance_key");

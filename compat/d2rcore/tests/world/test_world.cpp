@@ -1990,7 +1990,8 @@ void test_outdoor_grids_are_inline() {
 }
 
 void test_outdoor_unbound_binding() {
-    for (const ol_cr_required_binding_t* r = ol_cr_world_required; r->name; ++r) {
+    for (const ol_cr_required_binding_t* r = ol_cr_world_required;
+         std::strcmp(r->name, "game.field.level_record.act") != 0; ++r) {
         reset_state();
         ol::cr::Bindings b = make_bindings(true, r->name);
         ol::cr::ExportTable t;
@@ -2016,6 +2017,75 @@ void test_outdoor_unbound_binding() {
         CR_CHECK_EQ(g_log_lines.size(), 1u);
         CR_CHECK(!g_log_lines.empty() && g_log_lines[0].find(r->name) != std::string::npos);
     }
+    ol::cr::Bindings b = make_bindings();
+    ol_cr_register_world(g_exports.get(), b.get());
+}
+
+template <typename Run>
+void check_skipped_without(const char* field, Run run) {
+    reset_state();
+    ol::cr::Bindings b = make_bindings(true, field);
+    ol::cr::ExportTable t;
+    ol_cr_register_world(t.get(), b.get());
+    run(t);
+    run(t);
+    CR_CHECK_EQ(g_log_lines.size(), 1u);
+    CR_CHECK(!g_log_lines.empty() && g_log_lines[0].find(field) != std::string::npos);
+}
+
+void test_unbound_fields_are_never_used() {
+    uint8_t game[GAME_SIZE] = {};
+    uint8_t unit[UNIT_SIZE] = {};
+    uint8_t odata[ODATA_SIZE] = {};
+    void* dp = odata;
+    std::memcpy(unit + OFF_UNIT_DATA, &dp, sizeof(void*));
+    const uint8_t zeros[GAME_SIZE] = {};
+    uint8_t unit_before[UNIT_SIZE];
+    std::memcpy(unit_before, unit, UNIT_SIZE);
+
+    check_skipped_without("game.field.level_record.act", [](ol::cr::ExportTable& t) {
+        CR_CHECK_EQ(t.find_by_ordinal<GetActFn>(1155)(100, 5), 0);
+    });
+    for (const char* name : {"game.field.game.monster_regions", "game.field.game.game_version",
+                             "game.field.data_tables.superunique_count"}) {
+        check_skipped_without(name, [&](ol::cr::ExportTable& t) {
+            t.find_by_ordinal<InitRegionsFn>(1156)(game);
+            CR_CHECK(!g_build_regions_called);
+        });
+    }
+    CR_CHECK(std::memcmp(game, zeros, GAME_SIZE) == 0);
+
+    for (const char* name : {"game.field.unit.data", "game.field.object_data.interact_type",
+                             "game.field.object_data.interact_type_high"}) {
+        check_skipped_without(name, [&](ol::cr::ExportTable& t) {
+            t.find_by_ordinal<SetInteractFn>(1158)(unit, 4660);
+        });
+    }
+    for (const char* name : {"game.field.object_data.portal_state", "game.field.unit.warp_dest_level",
+                             "game.field.unit.warp_target_x"}) {
+        check_skipped_without(name, [&](ol::cr::ExportTable& t) {
+            g_client_units.clear();
+            g_client_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_OBJECT), 0, unit});
+            const uint8_t msg[14] = {96, 7, 44, 1};
+            t.find_by_ordinal<HandleWarpFn>(1159)(msg);
+        });
+    }
+    for (const char* name : {"game.field.player_data.name", "game.field.unit.id"}) {
+        check_skipped_without(name, [&](ol::cr::ExportTable& t) {
+            t.find_by_ordinal<SendLinkFn>(1160)(game, nullptr, 41, 42, 300, 10, 20);
+            CR_CHECK(!g_send_called);
+        });
+    }
+    for (const char* name : {"game.field.unit.warp_target_y", "game.field.unit.portal_flag"}) {
+        check_skipped_without(name, [](ol::cr::ExportTable& t) {
+            const uint8_t msg[81] = {130};
+            t.find_by_ordinal<HandleLinkFn>(1161)(msg);
+            CR_CHECK(g_link_calls.empty());
+        });
+    }
+    CR_CHECK(std::memcmp(unit, unit_before, UNIT_SIZE) == 0);
+    CR_CHECK(std::memcmp(odata, zeros, ODATA_SIZE) == 0);
+
     ol::cr::Bindings b = make_bindings();
     ol_cr_register_world(g_exports.get(), b.get());
 }
@@ -2066,6 +2136,7 @@ int main() {
     test_V_1354_8();
     test_outdoor_grids_are_inline();
     test_outdoor_unbound_binding();
+    test_unbound_fields_are_never_used();
     test_V_1158_1();
     test_V_1159_1();
     test_V_1159_2();

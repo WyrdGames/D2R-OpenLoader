@@ -101,6 +101,8 @@ Used by 1352 and 1353. `ctx` is passed to the game as a single byte (its low byt
 
 `Game*`, `Level*`, `Unit*`, `InstanceResult*` and `Point*` are opaque game pointers. A `Point` is the game's position pair (`x`, `y`); the export only reads `hint.x` and `hint.y` and copies whole points. `bool` is a one-byte 0/1 result in `AL`.
 
+No export reads or writes through an unbound field. Start-up requires the fields of 1155, 1156 and 1158 to 1161, except `game.field.game.superunique_spawned` (§3) and `game.field.player_data.name`, which are checked at run time only. Should a field these exports need still be unbound at run time, the export returns without effect (1155 returns 0) and logs one error per export and binding.
+
 **Purpose of the group.** D2RLoader widens level ids from 8 to 16 bits (65,536 level ids). That covers the act lookup, the per-level monster-region array, and the portal and warp destinations carried on objects and in two portal messages. The group also replaces the outdoor-level placement passes so that they work on outdoor layouts of any size, with bounds checks that stop the process cleanly. It adds four hooks that let the Reload feature restore a level after a data-table reload. Finally, it gives shared-stash tab bodies no client instance, finds a nearby free spot for ground drops whose spot is blocked, and gates one debug toggle.
 
 ## 2. Levels and acts

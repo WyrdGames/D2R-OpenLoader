@@ -90,5 +90,8 @@ struct Contribution {
 // The controller-legend half of export 1102; uses the bindings given to ol_cr_register_items.
 void AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text);
 
+// What export 1099 remembers about a built tooltip for export 1100, on this thread.
+void RecordTooltipText(void* item, const void* text, bool rangeHint);
+
 } // namespace ol::cr::items
 #endif
