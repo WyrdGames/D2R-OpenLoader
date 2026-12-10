@@ -105,7 +105,7 @@ The header fields are read at these file offsets:
 
 ## 3. Exports
 
-No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). A log callback that throws there is ignored, and a throwing `save_handle_release` is caught and logged without cancelling the launch. §2.3 covers unbound bindings. With or without them, 1103 and 1066 never forward a null ref (1066 with a pending choice uses the pending ref), and 1066 returns false when its original is unbound.
+No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). A log callback that throws is ignored everywhere, so it never changes what an export does, and a throwing `save_handle_release` is caught and logged without cancelling the launch. §2.3 covers unbound bindings. With or without them, 1103 and 1066 never forward a null ref (1066 with a pending choice uses the pending ref), and 1066 returns false when its original is unbound.
 
 ### 3.1 1103 `(CharRef* ref)`
 
@@ -188,3 +188,4 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V36 | `ui_message_size` that does not fit | one WARN; the original is called and no dialog is shown |
 | V37 | `widget_update` or `widget.active` unbound, with the save deleted | no cancel; both originals are called |
 | V38 | an existing `ConfirmationModal` is moved to the front during the root walk, with and without another child removed | each remaining child is updated once; a removed one is skipped |
+| V39 | the log callback throws, with a binding missing and with the save deleted | the original is called; the cancel still arms and shows the dialog |

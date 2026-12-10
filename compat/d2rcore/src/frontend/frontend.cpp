@@ -142,16 +142,12 @@ void fld_wr(void* base, intptr_t off, T v) {
     std::memcpy(static_cast<uint8_t*>(base) + off, &v, sizeof(T));
 }
 
-void log_line(const char* level, const char* text) {
-    auto fn = b_fn<void(const char*, const char*)>("core.fn.log");
-    if (fn) fn(level, text);
-    else std::fprintf(stderr, "[%s] %s\n", level, text);
-}
-
-/* For catch blocks and destructors: a throwing log callback must not escape them. */
-void log_error_noexcept(const char* text) noexcept {
+// A throwing log callback must not change what the caller does next.
+void log_line(const char* level, const char* text) noexcept {
     try {
-        log_line("ERROR", text);
+        auto fn = b_fn<void(const char*, const char*)>("core.fn.log");
+        if (fn) fn(level, text);
+        else std::fprintf(stderr, "[%s] %s\n", level, text);
     } catch (...) {
     }
 }
@@ -372,7 +368,7 @@ public:
         try {
             b_fn<void(void*)>("game.fn.save_handle_release")(bytes_);
         } catch (...) {
-            log_error_noexcept("Offline character load: releasing the save handle threw.");
+            log_line("ERROR", "Offline character load: releasing the save handle threw.");
         }
     }
     SaveHandle(const SaveHandle&) = delete;
@@ -707,7 +703,7 @@ void prepare_export(void* ref) {
     try {
         prepare_launch(ref);
     } catch (...) {
-        log_error_noexcept(kExceptionLine);
+        log_line("ERROR", kExceptionLine);
     }
 }
 
@@ -715,7 +711,7 @@ bool launch_export(uint32_t difficulty, void* ref) {
     try {
         return launch_character(difficulty, ref);
     } catch (...) {
-        log_error_noexcept(kExceptionLine);
+        log_line("ERROR", kExceptionLine);
         return false;
     }
 }
@@ -724,7 +720,7 @@ void launch_selected_export(uint64_t context, uint32_t difficulty) {
     try {
         launch_selected(context, difficulty);
     } catch (...) {
-        log_error_noexcept(kExceptionLine);
+        log_line("ERROR", kExceptionLine);
     }
 }
 
@@ -749,7 +745,7 @@ public:
         try {
             b_fn<void(void*, void*)>("game.fn.ui_free_block")(slot, argument);
         } catch (...) {
-            log_error_noexcept("Character load failed dialog: freeing a message argument threw.");
+            log_line("ERROR", "Character load failed dialog: freeing a message argument threw.");
         }
         fld_wr<void*>(slot, 0, nullptr);
     }

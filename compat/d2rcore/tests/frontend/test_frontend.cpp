@@ -1236,6 +1236,26 @@ void test_V38_children_reordered_or_removed_during_the_root_walk() {
     }
 }
 
+void test_V39_throwing_logger_never_changes_the_launch() {
+    FakeRef ref{1, 0, 0};
+    {
+        Fixture f(true, true, "game.fn.save_system_get");
+        seed_ann();
+        g_log_throws = true;
+        CR_CHECK(f.launch(2, &ref));
+        CR_CHECK_EQ(g_launch_calls, 1);
+    }
+    Fixture f(true);
+    seed_ann();
+    std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+    g_log_throws = true;
+    f.prepare(&ref);
+    CR_CHECK_EQ(g_prepare_calls, 0);
+    CR_CHECK(ol_cr_frontend_load_failed());
+    f.update_widget(&g_main_menu);
+    CR_CHECK_EQ(g_dialog_calls, 1);
+}
+
 int main() {
     g_dir = (std::filesystem::temp_directory_path() / "ol_cr_frontend_tests").string();
     test_V1_prepare_null();
@@ -1276,6 +1296,7 @@ int main() {
     test_V36_unusable_message_layout_disables_the_reread();
     test_V37_no_widget_dispatch_never_cancels_silently();
     test_V38_children_reordered_or_removed_during_the_root_walk();
+    test_V39_throwing_logger_never_changes_the_launch();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
