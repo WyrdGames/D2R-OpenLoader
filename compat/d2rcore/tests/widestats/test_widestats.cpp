@@ -148,6 +148,7 @@ struct FakeUnit {
     int32_t  clientRefreshPending;
     void*    inventory;
     void*    itemData;
+    uint32_t flags = 0;
 };
 
 struct FakeItemData {
@@ -168,12 +169,17 @@ struct FakeSkill {
     int32_t  baseLevel;
     int32_t  quantity;
     void*    row;
+    int32_t  bonusLevel = 0;
+};
+
+struct FakeSkillDescRow {
+    int8_t pad[2];
+    int8_t tab;
 };
 
 struct FakeSkillRow {
-    int32_t charClass;
-    int32_t tab;
-    int32_t elemental;
+    int8_t  charClass;
+    uint8_t elemental;
     int32_t costMult;
     int32_t costAdd;
     int32_t lvlMana;
@@ -207,7 +213,7 @@ struct FakeStatesRow {
     intptr_t onEndCb;
 };
 
-struct FakeMonStatsRow { int32_t statsIndex; int32_t playerClass; int32_t monsterFlag; };
+struct FakeMonStatsRow { int32_t statsIndex; };
 struct FakeMonStats2Row { int32_t componentCounts[4]; };
 
 struct FakeGame {
@@ -283,6 +289,8 @@ uint8_t g_cooldown_reports[16][16];
 int32_t g_effect_cb_called;
 int32_t g_timed_notify_called;
 std::map<int32_t, FakeSkillRow*> g_skill_rows;
+FakeSkillDescRow g_skill_desc;
+int32_t g_unit_player_class;
 int32_t g_skill_id;
 void* g_used_skill;
 int32_t g_owner_item_id;
@@ -374,6 +382,8 @@ void reset_test_state() {
     g_effect_cb_called = 0;
     g_timed_notify_called = 0;
     g_skill_rows.clear();
+    g_skill_desc = {};
+    g_unit_player_class = 8;
     g_skill_id = 0;
     g_used_skill = nullptr;
     g_owner_item_id = -1;
@@ -418,7 +428,7 @@ void reset_test_state() {
     g_pending_removal = 0;
     g_persist_on_death = 0;
     g_seed = 42;
-    g_monstats_row = {1, 0, 0};
+    g_monstats_row = {1};
     g_monstats2_row = {};
     g_read_ctx = {};
     ws::g_ws.debugLevel = 0;
@@ -660,7 +670,8 @@ int32_t stub_StateBitsetTest(const void* b, int32_t i) {
 int32_t stub_DecodePackedStatCoord(int32_t v) { return v; }
 int32_t stub_ReadLegacyItemStatGroup(void*, uint32_t, uint32_t, uint8_t, WideEntry*,
                                      int32_t, int32_t*) { return -1; }
-void* stub_SkillDescRow(uint8_t, int32_t) { return nullptr; }
+void* stub_SkillDescRow(uint8_t, int32_t) { return &g_skill_desc; }
+int32_t stub_UnitPlayerClass(void*) { return g_unit_player_class; }
 FakeLevelRow g_set_row{0}, g_unique_row{0};
 void* stub_UniqueRow(uint8_t, int32_t) { return &g_unique_row; }
 void* stub_SetRow(uint8_t, int32_t) { return &g_set_row; }
@@ -777,6 +788,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.DecodePackedStatCoord", stub_DecodePackedStatCoord);
     REG_FN(b, "game.fn.ReadLegacyItemStatGroup", stub_ReadLegacyItemStatGroup);
     REG_FN(b, "game.fn.SkillDescRow", stub_SkillDescRow);
+    REG_FN(b, "game.fn.UnitPlayerClass", stub_UnitPlayerClass);
     REG_FN(b, "game.fn.UniqueRow", stub_UniqueRow);
     REG_FN(b, "game.fn.SetRow", stub_SetRow);
     REG_FN(b, "game.fn.AffixRow", stub_AffixRow);
@@ -865,7 +877,9 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.Skill.quantity", FakeSkill, quantity);
     FIELD(b, "game.field.Skill.row", FakeSkill, row);
     FIELD(b, "game.field.SkillRow.charClass", FakeSkillRow, charClass);
-    FIELD(b, "game.field.SkillRow.tab", FakeSkillRow, tab);
+    FIELD(b, "game.field.SkillDescRow.tab", FakeSkillDescRow, tab);
+    FIELD(b, "game.field.Skill.bonusLevel", FakeSkill, bonusLevel);
+    FIELD(b, "game.field.unit.flags", FakeUnit, flags);
     FIELD(b, "game.field.SkillRow.elemental", FakeSkillRow, elemental);
     FIELD(b, "game.field.SkillRow.costMult", FakeSkillRow, costMult);
     FIELD(b, "game.field.SkillRow.costAdd", FakeSkillRow, costAdd);
@@ -913,8 +927,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemTypesRow.repair", FakeItemTypesRow, repair);
 
     FIELD(b, "game.field.MonStatsRow.statsIndex", FakeMonStatsRow, statsIndex);
-    FIELD(b, "game.field.MonStatsRow.playerClass", FakeMonStatsRow, playerClass);
-    FIELD(b, "game.field.MonStatsRow.monsterFlag", FakeMonStatsRow, monsterFlag);
     FIELD(b, "game.field.MonStats2Row.componentCounts", FakeMonStats2Row, componentCounts);
 
     FIELD(b, "game.field.StatesRow.noSend", FakeStatesRow, noSend);
@@ -973,6 +985,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.ItemQualityUnique", 8);
     b.set_const("game.const.ItemQualityCrafted", 9);
     b.set_const("game.const.PlayerClassCount", 7);
+    b.set_const("game.const.UnitFlagPlayerClassMonster", 0x40);
     b.set_const("game.const.EquippedBodyLocCount", 13);
     b.set_const("game.const.RepairPriceKind", 1);
     b.set_const("game.const.EffectTypeImmediate", 14);
@@ -1572,6 +1585,115 @@ void test_effects_family() {
     }
 }
 
+/* The skill bonus shared by 1285 and 1286. Flags are passed with junk above the bits the export may read. */
+struct SkillBonusFixture {
+    FakeSkillRow row{};
+    FakeStatList sl{kExt, kPlayer, nullptr};
+    FakeUnit u;
+    FakeSkill sk{5, 0, &row};
+
+    SkillBonusFixture() {
+        reset_test_state();
+        row.charClass = 1;
+        g_skill_rows[20] = &row;
+        g_skill_id = 20;
+        g_skill_desc.tab = 2;
+        u = make_unit(kPlayer, &sl);
+        u.classId = 1;
+    }
+    int32_t bonus(uint32_t storedOnly = 0xAAAAAA00u) {
+        return ex<int32_t (*)(void*, void*, uint32_t)>(1286)(&u, &sk, storedOnly);
+    }
+    int32_t level(uint64_t withBonus = 1, uint32_t storedOnly = 0xAAAAAA00u) {
+        return ex<int32_t (*)(void*, void*, uint64_t, uint32_t)>(1285)(&u, &sk, withBonus, storedOnly);
+    }
+};
+
+void test_skill_bonus() {
+    /* gate: only a skill no item owns takes the bonus; the charge count is irrelevant */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 127, 0, 2);
+        g_owner_item_id = 77;
+        f.sk.quantity = -1;
+        CR_CHECK_EQ(f.level(), 5);
+        g_owner_item_id = -1;
+        f.sk.quantity = 3;
+        CR_CHECK_EQ(f.level(), 7);
+        CR_CHECK_EQ(f.level(0xAAAAAAAA00000000ull), 5);
+    }
+    /* the sum starts from the stored bonus, and the flag returns it alone */ {
+        SkillBonusFixture f;
+        f.sk.bonusLevel = 4;
+        add_full_entry(&f.sl, 127, 0, 2);
+        g_states_on = {134};
+        CR_CHECK_EQ(f.bonus(), 8);
+        CR_CHECK_EQ(f.bonus(0x100u), 8);
+        CR_CHECK_EQ(f.bonus(0xAAAAAA01u), 4);
+        CR_CHECK_EQ(f.level(), 13);
+        CR_CHECK_EQ(f.level(1, 0x100u), 13);
+        CR_CHECK_EQ(f.level(1, 0xAAAAAA01u), 9);
+        f.u.statList = nullptr;
+        CR_CHECK_EQ(f.bonus(), 6);
+        g_max_skill_level = 8;
+        CR_CHECK_EQ(f.level(1, 1u), 8);
+        f.sk.bonusLevel = -9;
+        CR_CHECK_EQ(f.level(1, 1u), 0);
+    }
+    /* stat 97: own class is capped at 3, another class's player is not */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 97, 20, 5);
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.u.classId = 2;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* stat 97: a unit without a player class is capped only when it has the skill itself */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 97, 20, 5);
+        f.u.type = kMonster;
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.sk.baseLevel = 0;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* stat 126 is read for the row's element */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 126, 0, 7);
+        add_full_entry(&f.sl, 126, 2, 1);
+        CR_CHECK_EQ(f.bonus(), 0);
+        f.row.elemental = 2;
+        CR_CHECK_EQ(f.bonus(), 1);
+    }
+    /* a flagged monster takes its class from the lookup and gets the class and tab terms */ {
+        SkillBonusFixture f;
+        add_full_entry(&f.sl, 83, 1, 2);
+        add_full_entry(&f.sl, 188, 9, 1);
+        add_full_entry(&f.sl, 97, 20, 5);
+        f.u.type = kMonster;
+        f.u.classId = 400;
+        f.u.flags = 0x40;
+        g_unit_player_class = 1;
+        CR_CHECK_EQ(f.bonus(), 6);
+        g_unit_player_class = 2;
+        CR_CHECK_EQ(f.bonus(), 5);
+        g_unit_player_class = 8;
+        CR_CHECK_EQ(f.bonus(), 3);
+        g_unit_player_class = 1;
+        f.u.flags = 0;
+        CR_CHECK_EQ(f.bonus(), 3);
+        f.u.type = kPlayer;
+        f.u.classId = 2;
+        f.u.flags = 0x40;
+        CR_CHECK_EQ(f.bonus(), 5);
+    }
+    /* null unit or skill */ {
+        SkillBonusFixture f;
+        auto level = ex<int32_t (*)(void*, void*, int32_t, bool)>(1285);
+        CR_CHECK_EQ(level(nullptr, &f.sk, 0, false), 0);
+        CR_CHECK_EQ(level(nullptr, &f.sk, 1, true), 0);
+        CR_CHECK_EQ(level(&f.u, nullptr, 1, false), 0);
+        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, bool)>(1286)(nullptr, &f.sk, true)), 0);
+    }
+}
+
 /* ── §5 Skills, cooldowns, masteries, requirements, prices ───────────── */
 
 void test_skills_family() {
@@ -1579,7 +1701,7 @@ void test_skills_family() {
         reset_test_state();
         FakeSkillRow row{};
         row.charClass = 1;
-        row.tab = 2;
+        g_skill_desc.tab = 2;
         g_skill_rows[20] = &row;
         g_skill_id = 20;
         FakeStatList sl(kExt, kPlayer, nullptr);
@@ -1590,14 +1712,13 @@ void test_skills_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         u.classId = 1;
         FakeSkill sk{5, 0, &row};
-        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, int32_t)>(1286)(&u, &sk, 0)), 5);
-        sk.quantity = -1;
-        auto lvl = ex<int32_t (*)(void*, void*, int32_t)>(1285);
-        CR_CHECK_EQ(lvl(&u, &sk, 1), 10);
-        CR_CHECK_EQ(lvl(&u, &sk, 0), 5);
+        CR_CHECK_EQ((ex<int32_t (*)(void*, void*, bool)>(1286)(&u, &sk, false)), 5);
+        auto lvl = ex<int32_t (*)(void*, void*, int32_t, bool)>(1285);
+        CR_CHECK_EQ(lvl(&u, &sk, 1, false), 10);
+        CR_CHECK_EQ(lvl(&u, &sk, 0, false), 5);
         g_max_skill_level = 20;
         sk.baseLevel = 18;
-        CR_CHECK_EQ(lvl(&u, &sk, 1), 20);
+        CR_CHECK_EQ(lvl(&u, &sk, 1, false), 20);
     }
     /* S3, S3b, S3c */ {
         reset_test_state();
@@ -2553,6 +2674,7 @@ int main() {
         test_write_family();
         test_effects_family();
         test_skills_family();
+        test_skill_bonus();
         test_combat_family();
         test_charges_family();
         test_wire_family();
