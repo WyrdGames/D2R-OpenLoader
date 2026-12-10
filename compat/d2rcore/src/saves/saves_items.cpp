@@ -1,5 +1,6 @@
 /*
- * saves_items.cpp -- Item serialization exports (ss5.1-5.5).
+ * saves_items.cpp -- Item records: the item-format probe, the widened item
+ * fields, item stat lists and the page-6 item hand-off.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -8,170 +9,318 @@
 
 namespace ol::cr::saves {
 
-/* ---- ss5.1 SerializeItem (1218) -------------------------------------- */
-
-SerializeItemResult SerializeItem_impl(void* item, FakeBitBuffer* /*buf*/,
-                                       int inherit, int originalResult) {
-    auto& st = tls();
-    bool outerExt = true;
-    if (inherit != 0) {
-        auto* outer = current_write_ctx();
-        if (outer) outerExt = outer->extended;
+static uint32_t bit_read(void* reader, uint32_t bits) {
+    if (!g().bit_read) {
+        fail_stream(reader);
+        return 0;
     }
-
-    st.writeStack.push_back({outerExt, false, inherit != 0});
-    void* prevItem = st.currentItem;
-    st.currentItem = item;
-
-    int r = originalResult;
-    if (r < 1) mark_write_overflow();
-
-    bool ov = st.writeStack.back().overflow;
-    if (st.writeStack.back().inherit && st.writeStack.size() > 1) {
-        auto& outer = st.writeStack[st.writeStack.size() - 2];
-        outer.overflow = outer.overflow || ov;
-    }
-    st.writeStack.pop_back();
-    st.currentItem = prevItem;
-
-    return {ov ? 0 : r, ov};
+    return g().bit_read(reader, bits);
 }
 
-/* ---- ss5.2 DecodeItem (1211) ----------------------------------------- */
-
-DecodeItemResult DecodeItem_impl(const DecodeItemArgs& args,
-                                 int originalResult, int originalError) {
-    auto& st = tls();
-    DecodeItemResult res{0, 0, 0, false, false, false};
-
-    bool legacy = args.version < args.legacyItemHeaderBelowVersion;
-    uint32_t hdr = (legacy && args.fromSave) ? args.legacyHeaderBytes : 0;
-
-    if (args.size < 0 || !args.data ||
-        static_cast<uint64_t>(args.size) < hdr + args.flagsFieldSize) {
-        st.readFailed = true;
-        res.outError = 1;
-        res.outA = 0;
-        return res;
+static int32_t bit_write(void* writer, uint32_t value, uint32_t bits) {
+    if (!g().bit_write) {
+        fail_stream(writer);
+        return 0;
     }
-
-    uint32_t flags;
-    std::memcpy(&flags, args.data + hdr + args.flagsFieldOffset, 4);
-    bool ext = (flags & kExtendedItemBit) != 0;
-
-    if (ext && legacy) {
-        st.readFailed = true;
-        res.outError = 1;
-        res.outA = 0;
-        return res;
-    }
-
-    if (ext && !legacy) {
-        size_t markerOff = hdr + args.flagsFieldOffset + args.flagsFieldSize;
-        if (static_cast<uint64_t>(args.size) < markerOff + 1) {
-            st.readFailed = true;
-            res.outError = 1;
-            res.outA = 0;
-            return res;
-        }
-        if (args.data[markerOff] != kExtendedItemMarker) {
-            st.readFailed = true;
-            res.outError = 1;
-            res.outA = 0;
-            return res;
-        }
-    }
-
-    bool savedReadExtended = st.readExtended;
-    bool savedReadFailed = st.readFailed;
-    void* savedItem = st.currentItem;
-
-    st.readExtended = ext;
-    st.readFailed = false;
-    st.currentItem = args.owner;
-
-    res.originalCalled = true;
-    uint32_t r = static_cast<uint32_t>(originalResult);
-    int outErr = originalError;
-
-    if (!ext) {
-        if (st.readFailed) {
-            r = 0;
-            outErr = 1;
-        }
-    } else {
-        if (r < 1 || outErr != 0) {
-            mark_read_failure();
-            r = 0;
-            outErr = 1;
-        } else if (st.readFailed) {
-            r = 0;
-            outErr = 1;
-        }
-    }
-
-    res.returnValue = r;
-    res.outError = outErr;
-    res.readExtendedAfter = st.readExtended;
-    res.readFailedAfter = st.readFailed;
-
-    st.readExtended = savedReadExtended;
-    st.readFailed = savedReadFailed;
-    st.currentItem = savedItem;
-
-    return res;
+    return g().bit_write(writer, value, bits);
 }
 
-/* ---- ss5.3 ReadItemHeader (1212) ------------------------------------- */
+static void put_stream(void* writer, uint32_t value, uint32_t bits) {
+    bit_write(writer, value, bits);
+}
 
-ReadItemHeaderResult ReadItemHeader_impl(const DecodeItemArgs& args,
-                                         int originalResult) {
-    auto& st = tls();
-    ReadItemHeaderResult res{0, false, false};
+/* ---- Item-format probe (1211, 1212) ----------------------------------- */
 
-    bool legacy = args.version < args.legacyItemHeaderBelowVersion;
-    uint32_t hdr = (legacy && args.fromSave) ? args.legacyHeaderBytes : 0;
+static bool probe_item(const uint8_t* data, int64_t size, int32_t fromSave,
+                       uint32_t version, bool* wide) {
+    int64_t off = (fromSave != 0 && version < kWideItemMinVersion) ? 2 : 0;
+    *wide = false;
+    if (!data || size < off + 4) return false;
+    uint32_t flags = rd32(data + off);
+    if (!(flags & kItemFormatBit)) return true;
+    *wide = true;
+    return version >= kWideItemMinVersion && size > off + 4 &&
+           data[off + 4] == kItemFormatByte && (fromSave == 0 || read_wide());
+}
 
-    if (args.size < 0 || !args.data ||
-        static_cast<uint64_t>(args.size) < hdr + args.flagsFieldSize) {
-        return res;
+/* 1211 */
+static uint32_t DecodeItem(void* ctx, const uint8_t* data, int64_t size, int32_t fromSave,
+                           void** outUnit, uint32_t version, int32_t* outError) {
+    auto orig = original<uint32_t(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t,
+                                  int32_t*)>("game.fn.DecodeItem.original");
+    bool wide = false;
+    if (!orig || !probe_item(data, size, fromSave, version, &wide)) {
+        tls().item.failed = true;
+        if (outError) *outError = 1;
+        if (outUnit) *outUnit = nullptr;
+        return 0;
     }
-
-    uint32_t flags;
-    std::memcpy(&flags, args.data + hdr + args.flagsFieldOffset, 4);
-    bool ext = (flags & kExtendedItemBit) != 0;
-
-    if (ext && legacy) return res;
-
-    if (ext && !legacy) {
-        size_t markerOff = hdr + args.flagsFieldOffset + args.flagsFieldSize;
-        if (static_cast<uint64_t>(args.size) < markerOff + 1) return res;
-        if (args.data[markerOff] != kExtendedItemMarker) return res;
-    }
-
-    bool savedReadExtended = st.readExtended;
-    bool savedReadFailed = st.readFailed;
-
-    st.readExtended = ext;
-    st.readFailed = false;
-
-    res.originalCalled = true;
-    int r = originalResult;
-
-    if (ext && r == 0) {
-        auto* ctx = current_read_ctx();
-        if (ctx) ctx->failed = true;
-    } else if (st.readFailed) {
+    ItemReadState saved = tls().item;
+    tls().item = ItemReadState{wide, false, 0};
+    uint32_t r = orig(ctx, data, size, fromSave, outUnit, version, outError);
+    if (wide && (static_cast<int32_t>(r) <= 0 || (outError && *outError))) mark_read_failed();
+    if (tls().item.failed) {
         r = 0;
+        if (outError) *outError = 1;
+    }
+    tls().item = saved;
+    return r;
+}
+
+/* 1212 */
+static int32_t ReadItemHeader(void* ctx, const uint8_t* data, int64_t size, int32_t fromSave,
+                              void* a5, uint32_t version) {
+    auto orig = original<int32_t(void*, const uint8_t*, int64_t, int32_t, void*, uint32_t)>(
+        "game.fn.ReadItemHeader.original");
+    bool wide = false;
+    if (!orig || !probe_item(data, size, fromSave, version, &wide)) {
+        mark_item_failed();
+        return 0;
+    }
+    ItemReadState saved = tls().item;
+    tls().item = ItemReadState{wide, false, 0};
+    int32_t r = orig(ctx, data, size, fromSave, a5, version);
+    if (wide && r <= 0) mark_read_failed();
+    if (tls().item.failed) {
+        r = 0;
+        mark_read_failed();
+    }
+    tls().item = saved;
+    return r;
+}
+
+/* ---- Widened item fields: reads --------------------------------------- */
+
+/* 1207 */
+static uint32_t ReadItemFormatFlags(void* reader, uint32_t bits) {
+    uint32_t v = bit_read(reader, bits);
+    if (v & kItemFormatBit) {
+        uint32_t marker = bit_read(reader, 8);
+        if (marker != kItemFormatByte || stream_failed(reader)) mark_item_failed();
+    }
+    v &= ~kItemFormatBit;
+    tls().item.flags = v;
+    return v;
+}
+
+/* 1209 */
+static uint32_t ReadItemFormatIdentity(void* reader, uint32_t bits) {
+    bool wide = tls().item.wide;
+    uint32_t width = wide ? 16u : bits;
+    uint32_t v = bit_read(reader, width);
+    uint32_t none = width >= 32 ? 0xFFFFFFFFu : ((1u << width) - 1);
+    if (wide && ((v >= 0x8000u && v != 0xFFFFu) || stream_failed(reader))) mark_item_failed();
+    return v == none ? 0xFFFFFFFFu : v;
+}
+
+/* 1237 */
+static uint32_t ReadItemFormatMagicAffix(void* reader, uint32_t bits) {
+    bool wide = tls().item.wide;
+    uint32_t v = bit_read(reader, wide ? 16u : bits);
+    bool clean = !stream_failed(reader);
+    if (v <= 0x8000u && clean) return v;
+    bool runeword = (tls().item.flags & static_cast<uint32_t>(g().c_item_runeword)) != 0;
+    if (wide && clean && runeword) return 0;
+    fail_stream(reader);
+    mark_item_failed();
+    return 0;
+}
+
+/* 1238 */
+static uint32_t ReadItemFormatRareName(void* reader, uint32_t bits) {
+    uint32_t v = bit_read(reader, tls().item.wide ? 17u : bits);
+    if (v > 0x10000u || stream_failed(reader)) {
+        fail_stream(reader);
+        mark_item_failed();
+        return 0;
+    }
+    return v;
+}
+
+/* ---- Widened item fields: writes -------------------------------------- */
+
+static int32_t fail_write(void* writer) {
+    fail_stream(writer);
+    mark_write_failed();
+    return 0;
+}
+
+/* 1222 */
+static int32_t WriteItemFormatFlags(void* writer, uint32_t flags, uint32_t bits) {
+    bool wide = write_wide();
+    int32_t r = bit_write(writer, (flags & ~kItemFormatBit) | (wide ? kItemFormatBit : 0u), bits);
+    if (wide) bit_write(writer, kItemFormatByte, 8);
+    return r;
+}
+
+/* 1225 */
+static void WriteItemFormatStatEnd(void* writer) {
+    if (write_wide()) bit_write(writer, kWideStatEnd, kWideStatIdBits);
+    else bit_write(writer, kRetailStatEnd, kRetailStatIdBits);
+}
+
+/* 1235 */
+static int32_t WriteItemFormatMagicAffix(void* writer, uint32_t value, uint32_t bits) {
+    if (bits == 1) return value < 2 ? bit_write(writer, value, 1) : fail_write(writer);
+    if (write_wide()) {
+        if (value <= 0x8000u) return bit_write(writer, value, 16);
+        return is_runeword_item(tls().writeItem) ? bit_write(writer, 0, 16) : fail_write(writer);
+    }
+    return value <= 0x7FFu ? bit_write(writer, value, bits) : fail_write(writer);
+}
+
+/* 1236 */
+static int32_t WriteItemFormatRareName(void* writer, uint32_t value, uint32_t bits) {
+    bool wide = write_wide();
+    uint32_t max = wide ? 0x10000u : 0xFFu;
+    if (value > max) return fail_write(writer);
+    return bit_write(writer, value, wide ? 17u : bits);
+}
+
+/* 1059 */
+static int32_t WriteItemSaveStatId(void* writer, uint32_t statId, uint32_t bits) {
+    capture_item_stat_id(statId);
+    return bit_write(writer, statId, bits);
+}
+
+/* 1060 */
+static int32_t WritePlayerSaveStatId(void* writer, uint32_t statId, uint32_t bits) {
+    capture_player_stat_id(statId);
+    return bit_write(writer, statId, bits);
+}
+
+/* 1224 */
+static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
+    if (!item) {
+        fail_write(writer);
+        return;
+    }
+    uint8_t dc = unit_data_ctx(item);
+    StatSink sink{&dc, &stat_columns, &capture_item_stat_id};
+    bool ok = encode_item_stats(base_stats(statList), sink, write_wide(), &put_stream, writer);
+    if (!ok || stream_failed(writer)) fail_write(writer);
+}
+
+/* 1218 */
+static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave) {
+    auto orig = original<int32_t(void*, void*, void*, int32_t)>("game.fn.SerializeItem.original");
+    SaveCtx* outer = tls().write;
+    bool wide = (forSave != 0 && outer) ? outer->wide : true;
+    CtxScope scope(tls().write, wide, forSave != 0);
+    void* savedItem = tls().writeItem;
+    tls().writeItem = item;
+    int32_t r = orig ? orig(item, writer, a3, forSave) : 0;
+    tls().writeItem = savedItem;
+    if (r <= 0 && outer) outer->failed = true;
+    if (scope.ctx().failed) r = 0;
+    return r;
+}
+
+/* ---- Item lists and page-6 items (1043, 1044) ------------------------- */
+
+namespace {
+
+class PageLoadScope {
+public:
+    PageLoadScope(void* game, void* player)
+        : prevToken_(tls().pageScope), prevOpen_(tls().pageScopeOpen) {
+        token_ = g().page_load_begin ? g().page_load_begin(game, player) : nullptr;
+        tls().pageScope = token_;
+        tls().pageScopeOpen = true;
+    }
+    ~PageLoadScope() {
+        tls().pageScope = prevToken_;
+        tls().pageScopeOpen = prevOpen_;
+    }
+    PageLoadScope(const PageLoadScope&) = delete;
+    PageLoadScope& operator=(const PageLoadScope&) = delete;
+
+    int32_t finish(int32_t result) {
+        if (token_ && g().page_load_end && !g().page_load_end(token_, result == 0) && result == 0)
+            return 1;
+        return result;
     }
 
-    res.returnValue = r;
-    res.readExtendedAfter = st.readExtended;
+private:
+    void* prevToken_;
+    bool prevOpen_;
+    void* token_ = nullptr;
+};
 
-    st.readExtended = savedReadExtended;
-    st.readFailed = savedReadFailed;
+} // namespace
 
-    return res;
+/* 1043 */
+static int32_t ReadItemsByVersion(void* game, void* player, void* a3, uint32_t version,
+                                  uint32_t a5, uint32_t a6, uint32_t* outCount) {
+    if (!version_accepted(version, settings().extended)) {
+        if (outCount) *outCount = 0;
+        return 1;
+    }
+    auto orig = original<int32_t(void*, void*, void*, uint32_t, uint32_t, uint32_t, uint32_t*)>(
+        "game.fn.ReadItemsByVersion.original");
+    bool wide = version == kExtendedVersion;
+    if (version == kRetailVersion && tls().read) wide = tls().read->wide;
+    CtxScope scope(tls().read, wide);
+    PageLoadScope pages(game, player);
+    int32_t r = orig ? orig(game, player, a3, wide ? kRetailVersion : version, a5, a6, outCount) : 1;
+    if (scope.ctx().failed) r = 1;
+    return pages.finish(r);
+}
+
+/* 1044 */
+static int32_t PlaceDecodedSaveItem(void* game, void* player, void** item, void** parentSlot) {
+    const Bindings& b = g();
+    void* it = item ? *item : nullptr;
+    bool custom = false;
+    if (it && fr<int32_t>(it, b.f_unit_kind) == static_cast<int32_t>(b.c_unit_item)) {
+        void* data = fr<void*>(it, b.f_unit_data);
+        custom = data && fr<uint8_t>(data, b.f_item_page) == static_cast<uint8_t>(b.c_page_custom) &&
+                 (!parentSlot || !*parentSlot);
+    }
+    if (!custom) {
+        auto orig = original<int32_t(void*, void*, void**, void**)>(
+            "game.fn.PlaceDecodedSaveItem.original");
+        return orig ? orig(game, player, item, parentSlot) : kResultItemRejected;
+    }
+    if (!tls().pageScopeOpen) {
+        log_line(kError, "Custom page-6 item reached the save placement adapter outside a guarded "
+                         "player item-list load.");
+        return kResultItemRejected;
+    }
+    if (!tls().pageScope || !b.page_place) {
+        log_line(kError, "Character contains a custom page-6 item, but no custom player inventory "
+                         "provider is configured.");
+        return kResultItemRejected;
+    }
+    return b.page_place(tls().pageScope, game, player, item, parentSlot) == 1 ? 0 : kResultItemRejected;
+}
+
+/* ---- Registration ------------------------------------------------------ */
+
+void register_item_exports(ol_cr_export_table_t* t) {
+    struct {
+        uint32_t ordinal;
+        const char* name;
+        void (*fn)(void);
+    } const table[] = {
+        {1043, "ReadItemsByVersion", reinterpret_cast<void (*)(void)>(&ReadItemsByVersion)},
+        {1044, "PlaceDecodedSaveItem", reinterpret_cast<void (*)(void)>(&PlaceDecodedSaveItem)},
+        {1059, "WriteItemSaveStatId", reinterpret_cast<void (*)(void)>(&WriteItemSaveStatId)},
+        {1060, "WritePlayerSaveStatId", reinterpret_cast<void (*)(void)>(&WritePlayerSaveStatId)},
+        {1207, "ReadItemFormatFlags", reinterpret_cast<void (*)(void)>(&ReadItemFormatFlags)},
+        {1209, "ReadItemFormatIdentity", reinterpret_cast<void (*)(void)>(&ReadItemFormatIdentity)},
+        {1211, "DecodeItem", reinterpret_cast<void (*)(void)>(&DecodeItem)},
+        {1212, "ReadItemHeader", reinterpret_cast<void (*)(void)>(&ReadItemHeader)},
+        {1218, "SerializeItem", reinterpret_cast<void (*)(void)>(&SerializeItem)},
+        {1222, "WriteItemFormatFlags", reinterpret_cast<void (*)(void)>(&WriteItemFormatFlags)},
+        {1224, "WriteItemFormatStatList", reinterpret_cast<void (*)(void)>(&WriteItemFormatStatList)},
+        {1225, "WriteItemFormatStatEnd", reinterpret_cast<void (*)(void)>(&WriteItemFormatStatEnd)},
+        {1235, "WriteItemFormatMagicAffix", reinterpret_cast<void (*)(void)>(&WriteItemFormatMagicAffix)},
+        {1236, "WriteItemFormatRareName", reinterpret_cast<void (*)(void)>(&WriteItemFormatRareName)},
+        {1237, "ReadItemFormatMagicAffix", reinterpret_cast<void (*)(void)>(&ReadItemFormatMagicAffix)},
+        {1238, "ReadItemFormatRareName", reinterpret_cast<void (*)(void)>(&ReadItemFormatRareName)},
+    };
+    for (const auto& e : table) ol_cr_export_table_register(t, e.ordinal, e.name, e.fn);
 }
 
 } // namespace ol::cr::saves
