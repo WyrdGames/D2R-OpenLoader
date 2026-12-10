@@ -51,7 +51,8 @@ int32_t read_unit_stats(void* unit, const uint8_t** cursor, const uint8_t* end, 
 
 /* 1227 */
 static int32_t WritePlayerStats(void*, void* unit, uint8_t** cursor, uint8_t* end) {
-    if (!unit || !cursor || !*cursor || !end || end < *cursor || end - *cursor < 2) {
+    void* list = unit_statlist(unit);
+    if (!list || !cursor || !*cursor || !end || end < *cursor || end - *cursor < 2) {
         mark_write_failed();
         return 1;
     }
@@ -59,7 +60,7 @@ static int32_t WritePlayerStats(void*, void* unit, uint8_t** cursor, uint8_t* en
     uint8_t dc = unit_data_ctx(unit);
     StatSink sink{&dc, &stat_columns, &capture_player_stat_id};
     SpanWriter w{BitSpan(out + 2, static_cast<size_t>(end - out) - 2)};
-    bool ok = encode_unit_stats(base_stats(unit_statlist(unit)), sink, write_wide(), false, &span_put, &w);
+    bool ok = encode_unit_stats(base_stats(list), sink, write_wide(), false, &span_put, &w);
     if (ok && w.bits % 8) w.span.put(0, static_cast<uint32_t>(8 - w.bits % 8));
     if (!ok || w.span.failed()) {
         mark_write_failed();
@@ -78,14 +79,15 @@ static int32_t ReadPlayerStats(void*, void* unit, const uint8_t** cursor, const 
 
 /* 1230 */
 static void WritePetFormatStats(void* unit, void* writer) {
-    if (!unit || !writer) {
+    void* list = unit_statlist(unit);
+    if (!list || !writer) {
         fail_stream(writer);
         mark_write_failed();
         return;
     }
     uint8_t dc = unit_data_ctx(unit);
     StatSink sink{&dc, &stat_columns, &capture_player_stat_id};
-    bool ok = encode_unit_stats(base_stats(unit_statlist(unit)), sink, write_wide(), true, &stream_put, writer);
+    bool ok = encode_unit_stats(base_stats(list), sink, write_wide(), true, &stream_put, writer);
     if (!ok || stream_failed(writer)) {
         fail_stream(writer);
         mark_write_failed();
@@ -141,7 +143,7 @@ static_assert(sizeof(ChronicleEntry) == 12);
 int32_t cancel_chronicle(const std::string& reason) {
     log_line(kError, "Chronicle save refused: %s. The save batch was cancelled.", reason.c_str());
     mark_write_failed();
-    tls().batchFailed = true;
+    tls().stashFailed = true;
     return 0;
 }
 

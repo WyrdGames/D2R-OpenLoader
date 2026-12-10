@@ -384,7 +384,7 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
     auto orig = need_original<int32_t(void*, void*, uint8_t*, int32_t*, int32_t, uint32_t)>(
         kName, "game.fn.WritePlayerSaveWithEnvironmentCapture.original");
     ThreadState& t = tls();
-    t.batchFailed = false;
+    t.characterFailed = false;
     if (write_refused()) {
         log_line(kError, "Character save refused: %s is not bound. The existing save of \"%s\" was "
                          "left unchanged.", settings().writeBlocker, player_name(player).c_str());
@@ -412,7 +412,7 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
                  "save was cancelled. Check earlier save errors and the mod's item and stat data.",
                  player_name(player).c_str(), mod_name().c_str(), format_name(wide), r,
                  encodingError ? "yes" : "no", bytes.c_str(), cap);
-        t.batchFailed = true;
+        t.characterFailed = true;
         if (outSize) *outSize = 0;
         return r != 0 ? r : 1;
     }
@@ -529,7 +529,7 @@ static int32_t write_stash_section(const char* section, void* owner, uint8_t* pa
                  "this mod.",
                  section, player_name(owner).c_str(), format_name(wide), r,
                  encodingError ? "yes" : "no");
-        tls().batchFailed = true;
+        tls().stashFailed = true;
         return 0;
     }
     if (r > kStashPageMaxBytes) {
@@ -537,7 +537,7 @@ static int32_t write_stash_section(const char* section, void* owner, uint8_t* pa
                  "Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the "
                  "%d a stash page header can record. The save batch was cancelled.",
                  section, player_name(owner).c_str(), r, kStashPageMaxBytes);
-        tls().batchFailed = true;
+        tls().stashFailed = true;
         return 0;
     }
     if (pageHeader) wr32(pageHeader + 8, wide ? kExtendedVersion : kRetailVersion);
@@ -564,13 +564,20 @@ static int32_t WriteExpansionPlayerDataSaveToBuffer(void* a1, void* owner, uint8
 /* 1221: the game passes the client, which the spec omits; commit and abort both receive it. */
 static void FinishSaveBatch(void* client) {
     static constexpr const char* kName = "FinishSaveBatch";
-    if (!tls().batchFailed && !settings().writeBlocker) {
+    ThreadState& t = tls();
+    const bool failed = t.characterFailed || t.stashFailed;
+    t.characterFailed = t.stashFailed = false;
+    if (!failed && !settings().writeBlocker) {
         if (auto commit = need_original<void(void*)>(kName, "game.fn.FinishSaveBatch.original"))
             commit(client);
         return;
     }
-    if (g().save_batch_abort) g().save_batch_abort(client);
-    else log_unbound(kName, "game.fn.save_batch_abort");
+    if (!g().save_batch_abort) {
+        log_line(kError, "Save batch could not be cancelled: game.fn.save_batch_abort is not bound. "
+                         "See the earlier save errors.");
+        return;
+    }
+    g().save_batch_abort(client);
     log_line(kError, "Save batch cancelled. Existing files were not replaced. See the earlier "
                      "character or shared stash save error for the failed step.");
 }
