@@ -305,6 +305,12 @@ private:
         std::vector<SettingStore> settings;
         uint32_t pendingChanged = 0;
     };
+    // Shared with every task posted to the UI thread. A running task holds the mutex, so the destructor
+    // waits it out; one still queued then finds no service.
+    struct PostedTasks {
+        std::recursive_mutex mutex;
+        UiExtService* service = nullptr;
+    };
     struct Snapshot {
         bool bound = false;
         ol_ui_ext_backend be {}; // zero past the host's structSize
@@ -323,6 +329,8 @@ private:
                           uint64_t removing, uint32_t& failed, bool addingAlone = false);
     void RaiseLayoutEvent(const Snapshot& s, const std::string& layout, uint32_t patchCount, uint32_t failed);
     void RefreshEventMask();
+    // Queues a task for the UI thread; dropped once the service is gone.
+    void PostToUi(std::function<void(UiExtService&)> task);
     void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;
     void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
     ol_result WriteSetting(const Snapshot& s, uint64_t owner, const SettingStore& setting, const char* valueText,
@@ -357,8 +365,7 @@ private:
     ol_ui_ext_core_hooks hooks_ {};
     ol_ui_ext_api table_ {};
     api::PluginCallGate calls_;
-    // Expires with the service, so a task still queued for the UI thread then does nothing.
-    std::shared_ptr<UiExtService*> alive_ = std::make_shared<UiExtService*>(this);
+    std::shared_ptr<PostedTasks> posted_ = std::make_shared<PostedTasks>();
 };
 
 } // namespace openloader::ui_ext

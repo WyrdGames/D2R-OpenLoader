@@ -27,6 +27,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -1787,6 +1788,55 @@ void test_fakegame_site_backend() {
     r.svc.Unbind();
 }
 
+// A backend call a posted cleanup stops in, until the test lets it go.
+std::atomic<bool> g_inRemovePage {false};
+std::atomic<bool> g_releaseRemovePage {false};
+std::atomic<int> g_pagesRemoved {0};
+
+// Teardown races a cleanup queued for the UI thread: a running one finishes before the service goes, and
+// one that has not started does nothing.
+void test_unload_teardown_race() {
+    ol_ui_ext_backend backend = fullBackend();
+    backend.removeSettingsPage = [](uint64_t, void*) OL_NOEXCEPT -> int32_t {
+        g_inRemovePage = true;
+        for (int i = 0; i < 2000 && !g_releaseRemovePage; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ++g_pagesRemoved;
+        return OL_OK;
+    };
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    CHECK(service->RegisterSettingsPage(kPluginB, &sd, &page) == OL_OK);
+    // Unloads off the UI thread queue the host cleanup.
+    std::thread([&] {
+        service->OnPluginUnload(kPluginA);
+        service->OnPluginUnload(kPluginB);
+    }).join();
+    CHECK(tasks.size() == 2);
+    if (tasks.size() != 2) return;
+
+    std::thread ui(tasks[0]);
+    while (!g_inRemovePage) std::this_thread::yield();
+    std::atomic<bool> destroyed {false};
+    std::thread teardown([&] {
+        service.reset();
+        destroyed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!destroyed);
+    g_releaseRemovePage = true;
+    ui.join();
+    teardown.join();
+    CHECK(g_pagesRemoved == 1);
+    tasks[1]();
+    CHECK(g_pagesRemoved == 1);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -1821,6 +1871,7 @@ const Case kCases[] = {
     {"unload_cleanup", test_unload_cleanup},
     {"unload_drains_listeners", test_unload_drains_listeners},
     {"unload_closes_registration", test_unload_closes_registration},
+    {"unload_teardown_race", test_unload_teardown_race},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
 

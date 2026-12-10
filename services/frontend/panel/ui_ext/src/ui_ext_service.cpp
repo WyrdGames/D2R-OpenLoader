@@ -262,9 +262,29 @@ UiExtService::UiExtService() {
     hooks_.hoverText = HoverTextHook;
     hooks_.settingsAction = SettingsActionHook;
     hooks_.settingValue = SettingValueHook;
+    posted_->service = this;
 }
 
-UiExtService::~UiExtService() { Uninstall(); }
+UiExtService::~UiExtService() {
+    {
+        std::lock_guard lock(posted_->mutex);
+        posted_->service = nullptr;
+    }
+    Uninstall();
+}
+
+void UiExtService::PostToUi(std::function<void(UiExtService&)> task) {
+    std::function<void(std::function<void()>)> post;
+    {
+        std::lock_guard lock(mutex_);
+        post = postToUi_;
+    }
+    if (!post) return;
+    post([posted = posted_, task = std::move(task)] {
+        std::lock_guard lock(posted->mutex);
+        if (posted->service != nullptr) task(*posted->service);
+    });
+}
 
 ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) noexcept {
     if (backend == nullptr) {
@@ -1564,10 +1584,8 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
     try {
         std::vector<uint64_t> pageIds;
         std::vector<std::string> layouts;
-        std::function<void(std::function<void()>)> post;
         {
             std::lock_guard lock(mutex_);
-            post = postToUi_;
             std::erase_if(listeners_, [&](const ListenerRecord& l) { return l.owner == plugin.value; });
             std::erase_if(hovers_, [&](const HoverRecord& h) { return h.owner == plugin.value; });
             for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
@@ -1593,9 +1611,7 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             CleanUpHost(pageIds, layouts);
             return;
         }
-        post([alive = std::weak_ptr<UiExtService*>(alive_), pageIds, layouts] {
-            if (const auto service = alive.lock()) (*service)->CleanUpHost(pageIds, layouts);
-        });
+        PostToUi([pageIds, layouts](UiExtService& service) { service.CleanUpHost(pageIds, layouts); });
     } catch (...) {
     }
 }
