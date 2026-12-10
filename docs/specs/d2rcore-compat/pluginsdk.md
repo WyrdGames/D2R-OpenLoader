@@ -667,11 +667,14 @@ Returns false without writing `out` when any of these is true:
 
 - `gameVersion` is not 1 (Classic), 2 (LoD) or 3 (RotW);
 - `out` is null;
+- any of the five lookup bindings below is unbound;
 - `game.fn.get_data_tables(gameVersion)` returns null;
-- `rowId ≥ game.field.data_tables_monumod_row_count`.
+- `rowId ≥ game.field.data_tables_monumod_row_count`, a 64-bit count;
+- the row pointer `game.field.data_tables_monumod_rows` of the tables is null.
 
-Otherwise it writes the signed value of row `rowId` of `monumod.constants`
-(`game.field.monumod_row_value`) to `*out` and returns true.
+Otherwise the row is at `rows + rowId × game.const.monumod_row_stride`. It writes the signed
+32-bit `game.field.monumod_row_value` of that row of `monumod.constants` to `*out` and returns
+true.
 
 ### 3.8 `CastAmplifyDamage` (ordinal 2007)
 
@@ -692,8 +695,10 @@ Steps:
 2. **Choose the row.** Start with `game.const.monumod_row_amplify_chance`. If the unit has monster
    data:
    - if `F` has any flag in `game.const.monster_flags_no_amplify`, return;
-   - if `F` has `game.const.monster_flag_alt_chance` **and** `game.var.alt_amplify_mode` equals 1,
-     use `game.const.monumod_row_amplify_chance_alt` instead.
+   - if `F` has `game.const.monster_flag_alt_chance` **and** the `BindRules32` rule switch is on
+     (`combat.md` §0.1, `bind_rules_32` of the host table `core.combat`), use
+     `game.const.monumod_row_amplify_chance_alt` instead. Without the table or the entry the switch
+     is off.
 3. **Chance.** The chance is the value of the chosen row in `monumod.constants` for `gameVersion`,
    looked up by the rules of 3.7. If 3.7 would return false, the chance is 0. The roll in step 4
    still happens.
@@ -720,7 +725,7 @@ Steps:
 | 6, 14 | OpenLoaderCore console registry and sink | the console handle from `game.fn.get_console`; for 14, the cheat flag is saved, set and restored by the compat layer |
 | 8, 9, 11, 12 | OpenLoaderCore mod tooling (the BIN engine is group 06's; the MPQ writer is OpenLoaderCore's own or a vendored library under a compatible licence) | paths and option flags |
 | 15 | OpenLoaderCore TCP/IP handshake manifest builder | nothing game-side; the result is frozen |
-| 1, 3, 13, 2000–2007 | compat layer only | `game.*` bindings |
+| 1, 3, 13, 2000–2007 | compat layer only | `game.*` bindings; for 2007 also the `bind_rules_32` entry of `core.combat` |
 
 ## 5. Binding registry entries
 
@@ -772,7 +777,9 @@ Steps:
 | `game.field.game_cast_group_counter` | field | the game's cast-group counter |
 | `game.field.unit_cast_id` | field | the unit's cast id |
 | `game.fn.get_data_tables` | function | the data tables for a game version |
-| `game.field.data_tables_monumod_row_count` | field | row count of `monumod.constants` |
+| `game.field.data_tables_monumod_row_count` | field | data tables: the `monumod.constants` row count (64-bit) |
+| `game.field.data_tables_monumod_rows` | field | data tables: the pointer to the `monumod.constants` rows |
+| `game.const.monumod_row_stride` | constant | bytes per `monumod.constants` row |
 | `game.field.monumod_row_value` | field | a `monumod.constants` row's value |
 | `game.const.monumod_row_amplify_chance` | constant | the normal amplify-chance row |
 | `game.const.monumod_row_amplify_chance_alt` | constant | the alternate amplify-chance row |
@@ -781,7 +788,7 @@ Steps:
 | `game.field.monster_data_flags` | field | monster data: the monster's type flags |
 | `game.const.monster_flags_no_amplify` | constant | monster flags that block the modifier |
 | `game.const.monster_flag_alt_chance` | constant | the monster flag that selects the alternate row |
-| `game.var.alt_amplify_mode` | variable | the alternate-row mode switch |
+| `core.combat` | variable | the host's combat table; its `bind_rules_32` entry selects the alternate row |
 | `game.field.unit.seed`, `game.const.seed_multiplier` | field, constant | the unit's seed and the step multiplier |
 | `game.fn.get_unit_stat` | function | unit stat read |
 | `game.const.stat_level` | constant | the level stat |
@@ -909,12 +916,14 @@ literal strings. Not a single game, archive or image byte is used.
 | V-2006-3 | `TryGetMonumodConstant` | version 2; fake 3-row table (10, -20, 30); row 1 | true; `out` -20 |
 | V-2006-4 | `TryGetMonumodConstant` | same table, row 3 | false |
 | V-2006-5 | `TryGetMonumodConstant` | `out` null | false |
+| V-2006-6 | `TryGetMonumodConstant` | row count 2^32; row 0 | true (the count is 64-bit) |
+| V-2006-7 | `TryGetMonumodConstant` | null row pointer, or a lookup binding unbound | false |
 | V-2007-1 | `CastAmplifyDamage` | null game | no `apply_curse_in_radius` call |
 | V-2007-2 | `CastAmplifyDamage` | fake monster with a no-amplify flag | no call |
 | V-2007-3 | `CastAmplifyDamage` | normal row value 100; roll stub returns 99; unit level 12; radius stub returns 55 | one call with L 3 and R 40 |
 | V-2007-4 | `CastAmplifyDamage` | normal row value 0 | no call; seed advanced once |
-| V-2007-5 | `CastAmplifyDamage` | fake monster whose monster-data flags hold `monster_flag_alt_chance`; mode 1; alt row 100; normal row 0 | one call (alt row used) |
-| V-2007-6 | `CastAmplifyDamage` | as V-2007-5, mode 0 | no call (normal row used) |
+| V-2007-5 | `CastAmplifyDamage` | fake monster whose monster-data flags hold `monster_flag_alt_chance`; `bind_rules_32` true; alt row 100; normal row 0 | one call (alt row used) |
+| V-2007-6 | `CastAmplifyDamage` | as V-2007-5, `bind_rules_32` false, or no `core.combat`, or no entry | no call (normal row used) |
 | V-2007-7 | `CastAmplifyDamage` | fake monster with null monster data; normal row 100 | one call (no flag check) |
 | V-2007-8 | `CastAmplifyDamage` | `game_version` 2; normal row 100 only in the version-2 table | one call; the skill lookup and parameter evaluation receive version 2 |
 

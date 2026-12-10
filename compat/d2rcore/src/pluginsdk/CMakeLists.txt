@@ -11,6 +11,7 @@ target_include_directories(ol_cr_pluginsdk PUBLIC
 target_link_libraries(ol_cr_pluginsdk PUBLIC ol_cr_seam)
 
 target_include_directories(ol_cr_pluginsdk PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../combat"
   "${CMAKE_SOURCE_DIR}/third_party/d2rl_pluginsdk/include"
 )
 
