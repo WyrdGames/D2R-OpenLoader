@@ -206,6 +206,15 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_InventoryNextItem, "game.fn.InventoryNextItem");
     RESOLVE_FN(fn_StackRefillContext, "game.fn.StackRefillContext");
     RESOLVE_FN(fn_ItemRepairCost, "game.fn.ItemRepairCost");
+    RESOLVE_FN(fn_GetSkillRecord, "game.fn.get_skill_record");
+    RESOLVE_FN(fn_MonStats2RowOfClass, "game.fn.MonStats2RowOfClass");
+    RESOLVE_FN(fn_MonsterHasTypeFlags, "game.fn.monster_has_type_flags");
+    RESOLVE_FN(fn_CastSkillAtUnit, "game.fn.CastSkillAtUnit");
+    RESOLVE_FN(fn_CastSkillAtPos, "game.fn.CastSkillAtPos");
+    RESOLVE_FN(fn_UnitPosX, "game.fn.UnitPosX");
+    RESOLVE_FN(fn_UnitPosY, "game.fn.UnitPosY");
+    RESOLVE_FN(fn_ApplyItemHowl, "game.fn.ApplyItemHowl");
+    RESOLVE_FN(fn_ApplyItemStupidity, "game.fn.ApplyItemStupidity");
 
     RESOLVE_FIELD(f_isc_flags, "game.field.ItemStatCost.flags");
     RESOLVE_FIELD(f_isc_Damagerelated, "game.field.ItemStatCost.Damagerelated");
@@ -352,6 +361,14 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_statrenderout_count, "game.field.StatRenderOut.count");
     RESOLVE_FIELD(f_dt_statOrder, "game.field.data_tables.stat_order");
     RESOLVE_FIELD(f_dt_statOrderCount, "game.field.data_tables.stat_order_count");
+    RESOLVE_FIELD(f_monstats2row_flags, "game.field.MonStats2Row.flags");
+    RESOLVE_FIELD(f_unit_seed, "game.field.unit.seed");
+    RESOLVE_FIELD(f_seed_lo, "game.field.seed_pair.lo");
+    RESOLVE_FIELD(f_seed_hi, "game.field.seed_pair.hi");
+    RESOLVE_FIELD(f_unit_flags2, "game.field.unit.flags2");
+    RESOLVE_FIELD(f_unit_castId, "game.field.unit_cast_id");
+    RESOLVE_FIELD(f_skillrow_flags, "game.field.SkillRow.flags");
+    RESOLVE_FIELD(f_dmg_eventFlags, "game.field.DamageBlock.eventFlags");
     RESOLVE_FIELD(f_dt_itemStatCostCount, "game.field.data_tables.itemstatcost_count");
     RESOLVE_FIELD(f_dt_layerShiftWord, "game.field.data_tables.layer_shift_word");
     RESOLVE_FIELD(f_propertyrec_id, "game.field.StatPropertyRecord.id");
@@ -423,6 +440,14 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_ItemRepairClassFlag, "game.const.ItemRepairClassFlag");
     RESOLVE_CONST(c_ItemRepairExcludedFlag, "game.const.ItemRepairExcludedFlag");
     RESOLVE_CONST(c_ItemStackNotifyFlag, "game.const.ItemStackNotifyFlag");
+    RESOLVE_CONST(c_SeedMultiplier, "game.const.seed_multiplier");
+    RESOLVE_CONST(c_HitFlagOnAttackSkill, "game.const.HitFlagOnAttackSkill");
+    RESOLVE_CONST(c_HitEventFlagGetHit, "game.const.HitEventFlagGetHit");
+    RESOLVE_CONST(c_HitEventFlagKnockback, "game.const.HitEventFlagKnockback");
+    RESOLVE_CONST(c_SkillFlagTargetCasts, "game.const.SkillFlagTargetCasts");
+    RESOLVE_CONST(c_UnitFlagCastingEffect, "game.const.UnitFlagCastingEffect");
+    RESOLVE_CONST(c_MonStats2FlagKnockbackLow, "game.const.MonStats2FlagKnockbackLow");
+    RESOLVE_CONST(c_MonStats2FlagKnockbackHigh, "game.const.MonStats2FlagKnockbackHigh");
 
     /* Stat list flag bits (§2.3): game-owned, resolved from the registry. */
     RESOLVE_CONST(c_SlExtended, "game.const.StatListFlagExtended");
@@ -528,6 +553,7 @@ extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
     resolve_bindings(bindings);
     install_layout(bindings);
+    ws::resolve_effect_blockers(bindings);
     ws_register_read(exports);
     ws_register_write(exports);
     ws_register_skills(exports);
