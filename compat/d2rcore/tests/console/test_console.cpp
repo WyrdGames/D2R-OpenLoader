@@ -26,6 +26,7 @@ struct FakeStr {
 struct FakeLine {
     FakeStr  text;
     int32_t  attr = 0;
+    uint32_t extra = 0;
 };
 
 struct FakeCon {
@@ -783,8 +784,8 @@ static void test_v32() {
     static FakeLine borrowed[2];
     char *t0 = new char[2]{'a', '\0'};
     char *t1 = new char[2]{'b', '\0'};
-    borrowed[0] = FakeLine{{t0, 1}, 7};
-    borrowed[1] = FakeLine{{t1, 1}, 0};
+    borrowed[0] = FakeLine{{t0, 1}, 7, 0xC0FFEEu};
+    borrowed[1] = FakeLine{{t1, 1}, 0, 0x5EEDu};
     fg::con.lines_data  = borrowed;
     fg::con.lines_count = 2;
     fg::con.lines_cap   = 2 | (size_t{1} << 63);
@@ -796,6 +797,8 @@ static void test_v32() {
     CR_CHECK_STR(read_line(0), "a");
     CR_CHECK_STR(read_line(1), "b");
     CR_CHECK_EQ(fg::con.lines_data[0].attr, 7);
+    CR_CHECK_EQ(fg::con.lines_data[0].extra, 0xC0FFEEu);
+    CR_CHECK_EQ(fg::con.lines_data[1].extra, 0x5EEDu);
     CR_CHECK(borrowed[0].text.data == nullptr && borrowed[1].text.data == nullptr);
 }
 
