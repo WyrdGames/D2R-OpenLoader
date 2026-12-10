@@ -334,6 +334,28 @@ void test_float_slot() {
     o = e.step(float_call(3, 9803, 2.5f, 7), nullptr);
     CHECK(o.status == oracle::kForwardArgsDiffer && o.detail.find("arg2 core got 0x7, slot got 0x8") != std::string::npos);
 
+    ol_cr_export_table_register(t, 118, "ForwardsKnownFloatSlot", reinterpret_cast<void (*)(void)>(&forwards_float));
+    oracle::Protos stale;
+    CHECK(stale.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{"118":{"sret":false,"variadic":false,"ret":{"kind":"void"},"args":[{"kind":"int","size":8},{"kind":"int","size":8},{"kind":"int","size":4}]}}})J",
+        nullptr));
+    oracle::Protos right;
+    CHECK(right.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{"118":{"sret":false,"variadic":false,"ret":{"kind":"void"},"args":[{"kind":"ptr"},{"kind":"float","type":"float"},{"kind":"int","size":4}]}}})J",
+        nullptr));
+    oracle::Call known118 = float_call(5, 118, 1.25f, 3);
+    oracle::Engine stale_engine(t, {}, stale);
+    o = stale_engine.step(known118, nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("prototype mismatch") != std::string::npos);
+    CHECK(stale_engine.preflight(known118).has_value());
+    oracle::Engine right_engine(t, {}, right);
+    o = right_engine.step(known118, nullptr);
+    CHECK(o.status == oracle::kForwarded);
+    CHECK(float_of(oracle::fake_game_forwarded().floats[0]) == 1.25f && oracle::fake_game_forwarded().args[1] == 3);
+    oracle::Engine unknown_engine(t, {}, none);
+    o = unknown_engine.step(known118, nullptr);
+    CHECK(o.status == oracle::kForwarded);
+
     oracle::Engine blind(t, {}, none);
     o = blind.step(float_call(4, 9801, 2.5f, 7), nullptr);
     CHECK(o.status == oracle::kUnreplayable && o.detail.find("no prototype") != std::string::npos);

@@ -128,6 +128,9 @@ header marks `exec:false` are never listed as never called.
   reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
   inputs the spec does not name. 1106 and 1342 are register-adapter stubs too, but their sections give
   them ordinary arguments, so they are replayed.
+- **Known signatures**: the same table fixes the signature of 118, `(void*, float, int32_t)` returning nothing, because
+  its passthrough slot takes a float. The call is packed with that signature whatever the trace's table says, and
+  a table that disagrees makes the call `unreplayable` with a `prototype mismatch` detail.
 - **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
   `unreplayable` without running it; it is never read as 0. Calls that cannot or must not run (forwarders,
   missing exports, unreplayable ordinals, malformed `ret`) are judged by `Engine::preflight`. The forked worker

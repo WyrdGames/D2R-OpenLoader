@@ -36,6 +36,8 @@ struct OrdinalRule {
     uint32_t ord;
     char ret;
     const char *unreplayable;
+    // The known argument classes (ret is the known return class); a prototype that disagrees makes the call unreplayable.
+    const char *args = nullptr;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);

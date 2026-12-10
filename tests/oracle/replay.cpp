@@ -22,6 +22,7 @@ constexpr size_t kOpaqueHandles = 1 << 20;
 uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); }
 
 constexpr OrdinalRule kRules[] = {
+    {118, 'v', nullptr, "pfi"},
     {132, 'v', nullptr},
     {1047, 0, "its 4th input is RSI at the patched game site, and the trace records R9 there"},
     {1051, 0, "its 4th input is RBP at the patched game site, and the trace records R9 there"},
@@ -277,6 +278,10 @@ std::optional<Outcome> Engine::preflight(const Call &c) const {
     if (!ol_cr_export_table_find_by_ordinal(exports_, c.ord)) return out(kUnimplemented, "no export in the open core");
     const OrdinalRule *rule = ordinal_rule(c.ord);
     if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
+    if (const Proto *given = rule && rule->args ? protos_.find(c.ord) : nullptr;
+        given && (given->args != rule->args || given->ret != rule->ret))
+        return out(kUnreplayable, "prototype mismatch: the trace's " + given->args + "->" + std::string(1, given->ret) +
+                                      " is not the known " + rule->args + "->" + std::string(1, rule->ret));
     if (!c.ret_error.empty()) return out(kUnreplayable, c.ret_error + " (call not run)");
     return std::nullopt;
 }
@@ -293,7 +298,10 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
 
     if (auto pre = preflight(c)) return *pre;
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
+    const OrdinalRule *rule = ordinal_rule(c.ord);
     const Proto *proto = protos_.find(c.ord);
+    std::optional<Proto> known;
+    if (rule && rule->args) proto = &known.emplace(Proto{rule->args, rule->ret});
     const char ret = return_class(c.ord, proto);
     const char host_ret = ret == '?' ? 'q' : ret;
     capture(c);
