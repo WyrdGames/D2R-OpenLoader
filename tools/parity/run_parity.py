@@ -2,8 +2,11 @@
 
     run_parity.py tier2  [--config C] --out DIR
     run_parity.py tier3  [--config C] --out DIR [--wave W1..W4] [--jobs N]
-    run_parity.py report [--config C] --out DIR
-    run_parity.py all    [--config C] --out DIR [--wave W] [--jobs N]
+    run_parity.py report [--config C] --out DIR [--l20-run RUN]
+    run_parity.py all    [--config C] --out DIR [--wave W] [--jobs N] [--l20-run RUN]
+
+--l20-run imports a run recorded through the real launcher (l20_replay, l20_imgdiff) into <out>/recorded/ and reports
+it as its own headline; either of its files may be absent.
 
 The config is JSON (PROTOCOL.md "Config"); --config falls back to OL_PARITY_CONFIG. Every input it names is private, so
 when the config or a required input is absent the command prints one line naming it and exits 77 (ctest skip).
@@ -33,6 +36,8 @@ EXIT_OK = 0
 EXIT_INPUT = 2
 EXIT_GATE = 3
 EXIT_SKIP = 77
+
+IMAGE_MODE_NA = "not reproducible outside the reference loader (by design, authenticated)"
 
 
 class Skip(Exception):
@@ -234,24 +239,73 @@ def cmd_tier3(cfg: dict, out: Path, wave: str | None, jobs: int | None) -> int:
     return EXIT_OK
 
 
-def cmd_report(cfg: dict, out: Path) -> int:
+def import_l20(cfg: dict, out: Path, run: Path) -> dict:
+    """Imports a recorded real-launcher run into <out>/recorded/; either input may be absent. Returns the build's
+    recorded argument."""
+    import l20_imgdiff
+    import l20_replay
+
+    if not run.is_dir():
+        raise InputError(f"--l20-run {run} is not a directory")
+    dest = out / "recorded"
+    ref_core = cfg["cores"][cfg["reference"]]
+    ref = l20_replay.recorded_label(cfg["reference"])
+    got: dict = {"calls": None, "patchsites": None, "meta": None}
+    if l20_replay.results_path(run).is_file():
+        try:
+            rows, meta = l20_replay.convert(run, ref, load_coverage(Path(cfg["coverage"])))
+        except l20_replay.ImportError_ as exc:
+            raise InputError(f"recorded replay: {exc}") from exc
+        got["calls"] = dest / "calls.jsonl"
+        got["meta"] = meta
+        l20_replay.write(rows, meta, got["calls"])
+    diff = run / l20_imgdiff.DIFF_NAME
+    if diff.is_file():
+        ours_sites = out / "patchsites.json"
+        image = Path(cfg["image"]["path"]) if (cfg.get("image") or {}).get("path") else None
+        try:
+            img = None
+            if image is not None and image.is_file():
+                import patchdiff
+                img = patchdiff.load_image(image)
+            sites = l20_imgdiff.convert(
+                l20_imgdiff.load_diff(diff), ref, Path(ref_core["core"]).name,
+                json.loads(ours_sites.read_text(encoding="utf-8")) if ours_sites.is_file() else None,
+                img=img, source=str(diff))
+        except l20_imgdiff.DiffError as exc:
+            raise InputError(f"recorded image diff: {exc}") from exc
+        dest.mkdir(parents=True, exist_ok=True)
+        got["patchsites"] = dest / "patchsites.json"
+        got["patchsites"].write_text(json.dumps(sites, indent=1) + "\n", encoding="utf-8")
+    if got["calls"] is None and got["patchsites"] is None:
+        print(f"run_parity: note: --l20-run {run} has neither replay results nor {l20_imgdiff.DIFF_NAME}")
+    return got
+
+
+def cmd_report(cfg: dict, out: Path, l20_run: Path | None = None) -> int:
     import parity_report
 
     sig = load_sigtable(Path(cfg["sigtable"]))
     patchsites = out / "patchsites.json"
     calls = out / "calls.jsonl"
+    recorded = import_l20(cfg, out, l20_run) if l20_run else None
+    ref_mode = cfg["cores"][cfg["reference"]]["mode"]
     parity, markdown = parity_report.build(
         Path(cfg["coverage"]),
         _optional(cfg, "surface"),
         patchsites if patchsites.is_file() else None,
         calls if calls.is_file() else None,
         sig,
+        recorded=recorded,
+        image_mode_na=(cfg["cores"][cfg["reference"]].get("image_mode_na") or IMAGE_MODE_NA) if ref_mode == "core-only" else None,
     )
     errs = parity_schema.validate_parity(parity)
     if errs:
         raise InputError("parity_report produced an invalid parity.json: " + "; ".join(errs[:5]))
     (out / "parity.json").write_text(json.dumps(parity, indent=1) + "\n", encoding="utf-8")
     (out / "REPORT.md").write_text(markdown, encoding="utf-8")
+    if parity.get("recorded"):
+        print(parity_report.recorded_line(parity["recorded"]["headline"]))
     print(parity_schema.headline_line(parity["headline"]))
     return EXIT_OK
 
@@ -263,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="output directory, outside the repository")
     ap.add_argument("--wave", choices=WAVES, help="tier 3 wave (default: all)")
     ap.add_argument("--jobs", type=int, help="workers per core (default: min(16, nproc/2))")
+    ap.add_argument("--l20-run", type=Path,
+                    help="recorded real-launcher run dir (replay/results.jsonl, image-at-init.diff.json) for report")
     args = ap.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -277,10 +333,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "tier3":
             return cmd_tier3(cfg, out, args.wave, args.jobs)
         if args.command == "report":
-            return cmd_report(cfg, out)
+            return cmd_report(cfg, out, args.l20_run)
         cmd_tier2(cfg, out)
         cmd_tier3(cfg, out, args.wave, args.jobs)
-        return cmd_report(cfg, out)
+        return cmd_report(cfg, out, args.l20_run)
     except Skip as exc:
         print(f"run_parity: skip: {exc}")
         return EXIT_SKIP

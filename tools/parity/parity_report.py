@@ -41,7 +41,7 @@ GAPS = 30
 
 
 def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: Path | None, sig: dict,
-          *, ours: str = OURS) -> tuple[dict, str]:
+          *, ours: str = OURS, recorded: dict | None = None, image_mode_na: str | None = None) -> tuple[dict, str]:
     """Build parity.json and REPORT.md.
 
     coverage: the coverage TSV (run_parity.load_coverage reads it).
@@ -50,6 +50,9 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
     calls: calls.jsonl (parity_schema.validate_call per line), or None.
     sig: the sigtable, for "no typed signature" untested reasons.
     ours: the label of our core in patchsites and calls.
+    recorded: a recorded real-launcher session, {"calls": Path | None, "patchsites": Path | None, "meta": dict | None}
+        (l20_replay and l20_imgdiff outputs); it gets its own headline in parity["recorded"], apart from the main one.
+    image_mode_na: why the reference cannot run in image mode in the worker; the main headline is then core-only.
     Returns (parity, markdown): parity passes parity_schema.validate_parity; run_parity prints
     parity_schema.headline_line(parity["headline"]).
     """
@@ -105,7 +108,26 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
         "ordinals": rows,
         "takeovers_ref_only": takeovers,
     }
+    parity["inputs"]["image_mode_na"] = image_mode_na
+    if recorded and (recorded.get("calls") or recorded.get("patchsites")):
+        parity["recorded"] = _recorded(coverage, recorded, sig, ours, set(cov))
     return parity, render_md(parity, sites, denom_from_sig=bool(typed))
+
+
+def _recorded(coverage: Path, recorded: dict, sig: dict, ours: str, cov_ords: set[int]) -> dict:
+    sub, _ = build(coverage, None, recorded.get("patchsites"), recorded.get("calls"), sig, ours=ours)
+    call_ords = {r["ordinal"] for r in sub["ordinals"] if r["t3"] and r["t3"]["cases"]}
+    outside = Counter(c["ord"] for c in (_load_calls(recorded["calls"]) if recorded.get("calls") else ())
+                      if c["ord"] not in cov_ords)
+    return {"meta": recorded.get("meta"), "inputs": sub["inputs"], "headline": sub["headline"], "areas": sub["areas"],
+            "ordinals": [r for r in sub["ordinals"] if r["ordinal"] in call_ords or r["t2"] and r["t2"]["sites"]],
+            "takeovers_ref_only": sub["takeovers_ref_only"],
+            "outside_coverage": {"ordinals": len(outside), "calls": sum(outside.values())}}
+
+
+def recorded_line(headline: dict) -> str:
+    """The recorded-session counterpart of parity_schema.headline_line."""
+    return ps.headline_line(headline).replace("PARITY headline=", "RECORDED headline=", 1)
 
 
 def _load_json(path: Path) -> dict:
@@ -337,6 +359,56 @@ def _display_other(entry: dict) -> str:
     return "not-tested" if entry["status"] == "untested" else entry["status"]
 
 
+def _render_recorded(rec: dict | None, ours: str) -> list[str]:
+    if not rec:
+        return []
+    inp, h, meta = rec["inputs"], rec["headline"], rec.get("meta") or {}
+    ref = inp["reference"] or "the recording"
+    md = ["## Recorded session (real launcher)", "",
+          f"Reference `{ref}`, recorded through the real launcher"
+          + (f" (run `{meta['run']}`)" if meta.get("run") else "")
+          + f", replayed into `{ours}`. Counted apart from the headline above.", "",
+          "```", recorded_line(h), "```", "",
+          f"Tier 2 patch sites: {_cell(inp['patchsites']) or NOT_RUN}. Tier 3 calls: {_cell(inp['calls']) or NOT_RUN}.",
+          ""]
+    out = rec["outside_coverage"]
+    if out["ordinals"]:
+        md += [f"{out['calls']} recorded calls over {out['ordinals']} ordinals are outside the coverage TSV and "
+               "are not in these counts.", ""]
+    if meta.get("by_phase"):
+        statuses = sorted({s for c in meta["by_phase"].values() for s in c})
+        md += ["| Phase | " + " | ".join(statuses) + " |", "|---|" + "---|" * len(statuses)]
+        md += [f"| {p} | " + " | ".join(str(c.get(s, 0)) for s in statuses) + " |" for p, c in meta["by_phase"].items()]
+        md.append("")
+    if meta.get("capped"):
+        md += ["Capped by the recorder (calls kept, a lower bound): "
+               + ", ".join(f"{o} ({n})" for o, n in meta["capped"].items()) + ".", ""]
+    if meta.get("never_called") is not None:
+        md += [f"Exports the recording never called: {len(meta['never_called'])}.", ""]
+    if inp["tiers"]["t2"] != NOT_RUN:
+        tk = rec["takeovers_ref_only"]
+        md += [f"Game functions {ref} takes over that ours doesn't: {len(tk)}.", ""]
+        if tk:
+            md += ["| Site | Function | Kind | Target |", "|---|---|---|---|"]
+            for t in tk:
+                tgt = t["target"] or {}
+                where = tgt.get("module") or tgt.get("space") or ""
+                if tgt.get("rva"):
+                    where = f"{where}+{tgt['rva']}"
+                md.append(f"| {t['site']} | {_cell(t['func_name'] or t['func'])} | {t['kind']} | {_cell(where)} |")
+            md.append("")
+    bad = [r for r in rec["ordinals"] if r["status"] in ("mismatch", "missing")]
+    bad.sort(key=lambda r: (-sum(r["t3"]["by_status"].get(s, 0) for s in FAILING), r["ordinal"]))
+    if bad:
+        md += ["| Ordinal | Name | Area | Status | Cases | By status |", "|---|---|---|---|---|---|"]
+        for r in bad[:WORST]:
+            st = ", ".join(f"{k} {v}" for k, v in r["t3"]["by_status"].items())
+            md.append(f"| {r['ordinal']} | {_cell(r['name'])} | {_cell(r['area'])} | {r['status']} | "
+                      f"{r['t3']['cases']} | {st} |")
+        md.append("")
+    return md
+
+
 def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
     inp, h, rows = parity["inputs"], parity["headline"], parity["ordinals"]
     ref, ours, others = inp["reference"] or "the reference", inp["ours"], inp["others"]
@@ -354,6 +426,10 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
            f"{h['untested']} of {len(rows)} ordinal rows are not tested.", "",
            f"{OPAQUE_LINE}: {h['opaque']} ordinals whose cases agree only through heap, alloc or core-internal "
            "pointers; they count in neither parity nor its denominator.", ""]
+    if inp.get("image_mode_na"):
+        md += [f"This headline is core-only. In-worker {ref} image mode: {inp['image_mode_na']}. "
+               "Image-mode data comes from the recorded session below.", ""]
+    md += _render_recorded(parity.get("recorded"), ours)
 
     md += ["## Per area", "",
            "| Area | Ordinals | Match | Mismatch | Missing | Opaque | Not tested | Parity | Coverage |",

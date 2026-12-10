@@ -1,0 +1,287 @@
+"""Import the real launcher's image-at-InitializeGame diff as tier 2 patch sites for the recorded reference.
+
+    l20_imgdiff.py --diff <run>/image-at-init.diff.json [--ours-patchsites patchsites.json] [--image PATH]
+                   [--ours LABEL] --out patchsites.json
+
+The diff lists every image range that differs from the file at the snapshot, with decoded jmp/call/pointer targets
+labelled by module. Each range becomes patch-site entries keyed like patchdiff (site rva, code or slot family) with
+the kinds patchdiff uses; noise ranges become volatile pages and are excluded. With --ours-patchsites the entries are
+joined with our tier 2 sites, so ref_only lists the game functions the recorded core takes over that ours doesn't.
+--image (the game executable) adds .pdata function starts, sections and the IAT; without it the diff's own flags
+decide. Exit: 0 written, 2 input error, 77 diff absent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import struct
+import sys
+from pathlib import Path
+
+import parity_schema as ps
+
+DIFF_NAME = "image-at-init.diff.json"
+PHASE = "initialize"
+EXIT_SKIP = 77
+
+# Field names of the diff file, in one place: a rename on the producer side is a one-line change here.
+F = {
+    "v": "v", "image": "image", "sha256": "sha256", "snapshot": "snapshot", "ranges": "ranges",
+    "rva": "rva", "len": "len", "before": "before", "after": "after", "code": "code", "section": "section",
+    "noise": "noise", "iat": "iat", "decoded": "decoded", "at": "at", "how": "how", "target": "target",
+    "module": "module", "addr": "addr", "trva": "rva", "ord": "ord",
+}
+HOW_BRANCH = ("jmp", "call")
+HOW_PTR = "ptr"
+IMAGE_MODULE = "image"
+CODE_TARGET_SPACES = ("core", "image", "system")
+SITE_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
+
+
+class DiffError(ValueError):
+    """Unusable image diff."""
+
+
+def _i(v) -> int:
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    if isinstance(v, str) and ps.is_hex(v):
+        return int(v, 16)
+    raise DiffError(f"expected an int or 0x hex string, got {v!r}")
+
+
+def _h(v: int) -> str:
+    return f"0x{v:x}"
+
+
+def map_target(t: dict | None, core_module: str) -> dict | None:
+    """A decoded target to a patchsites target: the core by module offset (no ordinal unless given), the image by
+    rva, any other module as system, no module as heap (joined as opaque with heap/alloc on our side)."""
+    if not t:
+        return None
+    module = t.get(F["module"])
+    off = t.get(F["trva"])
+    if module is None:
+        return {"space": "heap"}
+    if module == IMAGE_MODULE:
+        return {"space": "image", "rva": _h(_i(off)) if off is not None else None}
+    if module.lower() == core_module.lower():
+        out = {"space": "core", "rva": _h(_i(off)) if off is not None else None}
+        if t.get(F["ord"]) is not None:
+            out["ord"] = _i(t[F["ord"]])
+        return out
+    return {"space": "system", "module": module}
+
+
+def _code_kind(after: bytes) -> str:
+    if after[:1] in (b"\xc3", b"\xc2"):
+        return "ret_patch"
+    if after and all(b == 0x90 for b in after):
+        return "nop_patch"
+    return "code_patch"
+
+
+def _slot_kind(rng: dict, at: int, target: dict | None, img) -> str:
+    if rng.get(F["iat"]) or (img is not None and img.in_iat(at)):
+        return "iat"
+    if target is None or target["space"] not in CODE_TARGET_SPACES:
+        return "data_ptr"
+    section = rng.get(F["section"])
+    if section is None and img is not None:
+        sec = img.section(at)
+        section = sec.name if sec else None
+    return "vtable" if section == ".rdata" else "fnptr"
+
+
+def range_entries(rng: dict, core_module: str, img=None) -> list[dict]:
+    """Entries {site, family, kind, target} for one non-noise range."""
+    start, n = _i(rng[F["rva"]]), _i(rng[F["len"]])
+    before, after = bytes.fromhex(rng[F["before"]]), bytes.fromhex(rng[F["after"]])
+    if len(before) != n or len(after) != n:
+        raise DiffError(f"range {_h(start)}: before and after must each hold len bytes")
+    decoded = rng.get(F["decoded"]) or []
+    out: list[dict] = []
+    if rng[F["code"]]:
+        hooks = [d for d in decoded if d.get(F["how"]) in HOW_BRANCH]
+        for d in hooks:
+            at = _i(d[F["at"]])
+            mid = img is not None and img.func(at) != at
+            out.append({"site": at, "family": "code", "kind": "inline_hook_mid" if mid else "inline_hook",
+                        "target": map_target(d.get(F["target"]), core_module)})
+        if not hooks:
+            out.append({"site": start, "family": "code", "kind": _code_kind(after), "target": None})
+        return out
+    covered: set[int] = set()
+    for d in decoded:
+        if d.get(F["how"]) != HOW_PTR:
+            continue
+        at = _i(d[F["at"]])
+        target = map_target(d.get(F["target"]), core_module)
+        out.append({"site": at, "family": "slot", "kind": _slot_kind(rng, at, target, img), "target": target})
+        covered.add(at & ~7)
+    for q in range(start & ~7, start + n, 8):
+        if q in covered:
+            continue
+        lo, hi = max(q, start), min(q + 8, start + n)
+        if before[lo - start:hi - start] == after[lo - start:hi - start]:
+            continue
+        new = after[lo - start:hi - start]
+        space = "null" if len(new) == 8 and struct.unpack("<Q", new)[0] == 0 else "heap"
+        out.append({"site": q, "family": "slot", "kind": "data", "target": {"space": space, "bytes": new.hex()}})
+    return out
+
+
+def _pages(start: int, n: int) -> list[int]:
+    first = start & ~(ps.PAGE_SIZE - 1)
+    return list(range(first, start + max(n, 1), ps.PAGE_SIZE))
+
+
+def load_diff(path: Path) -> dict:
+    try:
+        obj = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DiffError(f"{path}: {exc}") from exc
+    if not isinstance(obj, dict) or obj.get(F["v"]) != 1 or not isinstance(obj.get(F["ranges"]), list):
+        raise DiffError(f"{path}: expected an object with \"v\": 1 and \"ranges\"")
+    if not isinstance(obj.get(F["image"]), dict) or not isinstance(obj[F["image"]].get(F["sha256"]), str):
+        raise DiffError(f"{path}: image.sha256 missing")
+    return obj
+
+
+def ref_entries(diff: dict, core_module: str, img=None) -> tuple[dict[tuple[int, str], dict], list[int]]:
+    """({(site, family): entry}, volatile pages) for the recorded reference."""
+    entries: dict[tuple[int, str], dict] = {}
+    volatile: set[int] = set()
+    for i, rng in enumerate(diff[F["ranges"]]):
+        try:
+            if rng.get(F["noise"]):
+                volatile.update(_pages(_i(rng[F["rva"]]), _i(rng[F["len"]])))
+                continue
+            for e in range_entries(rng, core_module, img):
+                entries[(e["site"], e["family"])] = e
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DiffError(f"ranges[{i}]: {exc}") from exc
+    return entries, sorted(volatile)
+
+
+def _target_key(t: dict | None):
+    if t is None:
+        return None
+    sp = t["space"]
+    if sp == "core":
+        return (sp,)
+    if sp == "image":
+        return sp, t.get("rva")
+    if sp in ("host", "tlshost", "system"):
+        return sp, (t.get("module") or "").lower()
+    if sp in ("heap", "alloc"):
+        return ("opaque",)
+    if t.get("bytes") is not None:
+        return "bytes", t["bytes"]
+    return (sp,)
+
+
+def _verdict(ref: dict | None, ours: dict | None) -> str:
+    if ref is None:
+        return "host_only" if ours and ours["phase"] == "host" else "ours_only"
+    if ours is None:
+        return "ref_only"
+    same = ref["kind"] == ours["kind"] and _target_key(ref["target"]) == _target_key(ours.get("target"))
+    return "match" if same else "differ"
+
+
+def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = None, ours: str = "ours", img=None,
+            source: str | None = None) -> dict:
+    """patchsites dict with labels [ref] or [ref, ours]; core_module is the reference core's file name in the diff's
+    module labels. Core targets match on space only, since the
+    recording names the core by address, not ordinal."""
+    entries, volatile = ref_entries(diff, core_module, img)
+    ours_by: dict[tuple[int, str], dict] = {}
+    ours_meta: dict[tuple[int, str], dict] = {}
+    ours_volatile: list[str] = []
+    if ours_sites is not None:
+        errs = ps.validate_patchsites(ours_sites)
+        if errs:
+            raise DiffError("ours patchsites: " + "; ".join(errs[:3]))
+        if ours not in ours_sites["labels"]:
+            raise DiffError(f"ours patchsites has no label {ours!r}")
+        ours_volatile = ours_sites["volatile_pages"].get(ours, [])
+        for s in ours_sites["sites"]:
+            by = s["by"].get(ours)
+            if by is not None:
+                key = (int(s["site"], 16), s["family"])
+                ours_by[key] = by
+                ours_meta[key] = s
+    skip = set(volatile) | {int(p, 16) for p in ours_volatile}
+    labels = [ref] + ([ours] if ours_sites is not None else [])
+    sites = []
+    for key in sorted(set(entries) | set(ours_by)):
+        site, family = key
+        if site & ~(ps.PAGE_SIZE - 1) in skip:
+            continue
+        theirs = entries.get(key)
+        mine = ours_by.get(key)
+        meta = ours_meta.get(key, {})
+        sec = img.section(site) if img is not None else None
+        func = img.func(site) if img is not None and family == "code" else None
+        rec = {
+            "site": _h(site), "family": family, "kind": theirs["kind"] if theirs else mine["kind"],
+            "section": sec.name if sec else meta.get("section"),
+            "func": _h(func) if func is not None else meta.get("func"), "func_name": meta.get("func_name"),
+            "by": {ref: {"phase": PHASE, "kind": theirs["kind"], "target": theirs["target"]} if theirs else None},
+            "verdict": _verdict(theirs, mine),
+        }
+        if ours_sites is not None:
+            rec["by"][ours] = mine
+        sites.append(rec)
+    summary: dict[str, dict[str, int]] = {"by_verdict": {}, "by_kind": {}, "by_section": {}}
+    for s in sites:
+        for bucket, value in (("by_verdict", s["verdict"]), ("by_kind", s["kind"]),
+                              ("by_section", s["section"] or "(none)")):
+            summary[bucket][value] = summary[bucket].get(value, 0) + 1
+    vol = {ref: [_h(p) for p in volatile]}
+    if ours_sites is not None:
+        vol[ours] = list(ours_volatile)
+    out = {
+        "v": ps.SCHEMA_VERSION, "image": {"sha256": diff[F["image"]][F["sha256"]]}, "labels": labels,
+        "na": dict(ours_sites["na"]) if ours_sites else {}, "volatile_pages": vol, "sites": sites,
+        "summary": summary, "recorded": {"source": source, "snapshot": diff.get(F["snapshot"])},
+    }
+    errs = ps.validate_patchsites(out)
+    if errs:
+        raise DiffError("produced invalid patchsites: " + "; ".join(errs[:3]))
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="l20_imgdiff.py", description=__doc__.splitlines()[0])
+    ap.add_argument("--diff", type=Path, required=True, help=DIFF_NAME)
+    ap.add_argument("--reference", required=True, help="label for the recorded reference, e.g. \"<core> (recorded)\"")
+    ap.add_argument("--core-module", required=True, help="the reference core's file name as the diff labels it")
+    ap.add_argument("--ours-patchsites", type=Path, help="our tier 2 patchsites.json to join with")
+    ap.add_argument("--image", type=Path, help="the game executable, for .pdata, sections and the IAT")
+    ap.add_argument("--ours", default="ours", help="our core's label (default: ours)")
+    ap.add_argument("--out", type=Path, required=True, help="patchsites.json to write")
+    args = ap.parse_args(argv)
+    if not args.diff.is_file():
+        print(f"l20_imgdiff: skip: {args.diff} does not exist")
+        return EXIT_SKIP
+    try:
+        img = None
+        if args.image:
+            import patchdiff
+            img = patchdiff.load_image(args.image)
+        ours_sites = json.loads(args.ours_patchsites.read_text(encoding="utf-8")) if args.ours_patchsites else None
+        out = convert(load_diff(args.diff), args.reference, args.core_module, ours_sites, args.ours, img, str(args.diff))
+    except (DiffError, OSError, json.JSONDecodeError) as exc:
+        print(f"l20_imgdiff: error: {exc}", file=sys.stderr)
+        return 2
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+    print(f"l20_imgdiff: {len(out['sites'])} sites -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

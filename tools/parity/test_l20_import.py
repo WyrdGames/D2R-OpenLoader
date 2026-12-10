@@ -1,0 +1,254 @@
+"""Tests for l20_replay and l20_imgdiff on invented replay results and image diffs."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import l20_imgdiff as imd
+import l20_replay as rep
+import parity_schema as ps
+import run_parity
+REF_LABEL = "Ref-1.0 (recorded)"
+CORE = "RefCore.dll"
+
+RESULTS = [
+    {"seq": 3, "ord": 7002, "phase": "boot", "tid": 1, "status": "differ", "detail": "ret32: want 0x1 got 0x0"},
+    {"seq": 1, "ord": 7001, "phase": "boot", "tid": 1, "status": "match", "detail": ""},
+    {"seq": 4, "ord": 7003, "phase": "title", "tid": 2, "status": "crash", "detail": "Segmentation fault at 0x0"},
+    {"seq": 5, "ord": 7004, "phase": "title", "tid": 1, "status": "unimplemented", "detail": ""},
+    {"seq": 6, "ord": 7005, "phase": "title", "tid": 1, "status": "unreplayable", "detail": "ptr arg0"},
+    {"seq": 7, "ord": 7002, "phase": "title", "tid": 1, "status": "differ",
+     "detail": "returned normally; recording: unwind: c0000005"},
+    {"kind": "never_called", "ord": 7100},
+]
+COUNTS = {"v": 1, "cap": 5, "counts": {"7001": {"1": 9}}, "capped_after": {"7001": 5}}
+
+
+def write_run(root: Path, results=RESULTS, counts=COUNTS, name: str = "20000101T000000Z") -> Path:
+    run = root / name
+    (run / "replay").mkdir(parents=True)
+    (run / "replay" / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
+    if counts is not None:
+        (run / "counts.json").write_text(json.dumps(counts), encoding="utf-8")
+    return run
+
+
+def rng(at: int, before: str, after: str, code: bool, decoded=None, **kw) -> dict:
+    out = {"rva": hex(at), "len": len(before) // 2, "before": before, "after": after, "code": code,
+           "section": ".text" if code else ".data", "noise": False, "decoded": decoded or []}
+    out.update(kw)
+    return out
+
+
+def dec(at: int, how: str, module, off: int | None = 0x40) -> dict:
+    return {"at": hex(at), "how": how, "target": {"module": module, "addr": "0x7f0000001000",
+                                                  "rva": hex(off) if off is not None else None}}
+
+
+DIFF = {
+    "v": 1, "image": {"sha256": "ab" * 32, "base": "0x140000000"},
+    "modules": [{"name": CORE, "base": "0x7f0000000000", "size": "0x10000"}],
+    "snapshot": {"phase": "InitializeGame.ret", "ord": 7001, "seq": 9, "tid": 1, "t": 1},
+    "ranges": [
+        rng(0x1001, "8bec5d", "000000", True, [dec(0x1000, "jmp", CORE)]),
+        rng(0x1100, "4889", "c390", True),
+        rng(0x1200, "9090", "9090", True, [dec(0x1200, "call", "image", 0x3000)]),
+        rng(0x2000, "1111111111111111", "2222222222222222", False, [dec(0x2000, "ptr", CORE)]),
+        rng(0x2008, "00000000000000001111111111111111", "0000000000000000aabbccdd00000000", False),
+        rng(0x3000, "1111111111111111", "2222222222222222", False, [dec(0x3000, "ptr", "KERNEL32.dll")],
+            section=".rdata"),
+        rng(0x3100, "1111111111111111", "2222222222222222", False, [dec(0x3100, "ptr", "KERNEL32.dll")], iat=True),
+        rng(0x3200, "1111111111111111", "2222222222222222", False, [dec(0x3200, "ptr", None, None)]),
+        rng(0x5010, "00", "ff", False, noise=True),
+        rng(0x5020, "0000000000000000", "1111111111111111", False),
+    ],
+}
+
+
+def ours_patchsites() -> dict:
+    def site(at: int, family: str, kind: str, target: dict | None, phase: str = "initialize") -> dict:
+        return {"site": hex(at), "family": family, "kind": kind, "section": ".text", "func": hex(at),
+                "func_name": f"fn_{at:x}", "by": {"ours": {"phase": phase, "kind": kind, "target": target}},
+                "verdict": "ref_only"}
+    sites = [site(0x1000, "code", "inline_hook", {"space": "core", "ord": 12}),
+             site(0x2000, "slot", "fnptr", {"space": "core", "ord": 13}),
+             site(0x1100, "code", "code_patch", None),
+             site(0x4000, "code", "inline_hook", {"space": "core", "ord": 14}),
+             site(0x6000, "code", "inline_hook", {"space": "host", "module": "w"}, phase="host")]
+    return {"v": 1, "image": {"sha256": "ab" * 32}, "labels": ["ours"], "na": {"rr": "core-only"},
+            "volatile_pages": {"ours": []}, "sites": sites, "summary": {"by_verdict": {}, "by_kind": {}, "by_section": {}}}
+
+
+class ReplayTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_rows(self) -> None:
+        run = write_run(self.dir)
+        rows, meta = rep.convert(run, REF_LABEL, {7001: {"area": "boot"}}, ours="ours")
+        self.assertEqual([r["seq"] for r in rows], [1, 3, 4, 5, 6, 7])
+        for r in rows:
+            self.assertEqual(ps.validate_call(r), [])
+            self.assertEqual(r["ref"], REF_LABEL)
+            self.assertNotIn(REF_LABEL, r["verdicts"])
+        by_seq = {r["seq"]: r for r in rows}
+        self.assertEqual(by_seq[1]["area"], "boot")
+        self.assertEqual(by_seq[3]["area"], "unmapped")
+        self.assertEqual(by_seq[1]["case"], "recorded/20000101T000000Z/7001/000001")
+        self.assertEqual(by_seq[1]["source"], "trace:20000101T000000Z#1")
+        self.assertEqual(by_seq[4]["phase"], "title")
+        self.assertEqual(by_seq[4]["tid"], 2)
+        self.assertEqual({s: by_seq[s]["verdicts"]["ours"]["status"] for s in by_seq},
+                         {1: "match", 3: "differ", 4: "crash", 5: "unimplemented", 6: "unreplayable", 7: "differ"})
+        self.assertEqual({s: by_seq[s]["results"]["ours"] for s in by_seq},
+                         {1: "ok", 3: "ok", 4: "exception", 5: "missing_export", 6: None, 7: "ok"})
+        self.assertEqual(by_seq[7]["results"][REF_LABEL], "exception")
+        self.assertEqual(by_seq[3]["results"][REF_LABEL], "ok")
+        self.assertIsNone(by_seq[1]["verdicts"]["ours"]["detail"])
+        self.assertIn("capped this ordinal after 5 calls", by_seq[1]["reason"])
+        self.assertIsNone(by_seq[3]["reason"])
+        self.assertEqual(meta["capped"], {"7001": 5})
+        self.assertEqual(meta["never_called"], [7100])
+        self.assertEqual(meta["by_phase"]["title"], {"crash": 1, "differ": 1, "unimplemented": 1, "unreplayable": 1})
+        self.assertEqual((meta["calls"], meta["ordinals"]), (6, 5))
+
+    def test_counts_absent(self) -> None:
+        rows, meta = rep.convert(write_run(self.dir, counts=None), REF_LABEL)
+        self.assertEqual(meta["capped"], {})
+        self.assertTrue(all(r["reason"] is None for r in rows))
+
+    def test_results_absent(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            rep.convert(self.dir, REF_LABEL)
+        self.assertEqual(rep.main(["--run", str(self.dir), "--reference", "Ref-1.0", "--out", str(self.dir / "c.jsonl")]), rep.EXIT_SKIP)
+
+    def test_bad_line(self) -> None:
+        run = write_run(self.dir, results=[RESULTS[0], {"seq": 2, "ord": 1, "status": "weird"}])
+        with self.assertRaisesRegex(rep.ImportError_, r"results\.jsonl:2"):
+            rep.convert(run, REF_LABEL)
+
+    def test_main_writes_rows_and_meta(self) -> None:
+        run = write_run(self.dir)
+        out = self.dir / "o" / "calls.jsonl"
+        self.assertEqual(rep.main(["--run", str(run), "--reference", "Ref-1.0", "--out", str(out)]), 0)
+        self.assertEqual(len(out.read_text(encoding="utf-8").splitlines()), 6)
+        self.assertEqual(json.loads((self.dir / "o" / "calls.meta.json").read_text())["never_called"], [7100])
+
+
+class ImgDiffTest(unittest.TestCase):
+    def sites(self, ours: dict | None = None) -> dict[tuple[str, str], dict]:
+        out = imd.convert(json.loads(json.dumps(DIFF)), REF_LABEL, CORE, ours, source="x")
+        self.assertEqual(ps.validate_patchsites(out), [])
+        return {(s["site"], s["family"]): s for s in out["sites"]}
+
+    def test_kinds_and_targets(self) -> None:
+        s = self.sites()
+        ref = {k: (v["by"][REF_LABEL]["kind"], v["by"][REF_LABEL]["target"]) for k, v in s.items()}
+        self.assertEqual(ref[("0x1000", "code")], ("inline_hook", {"space": "core", "rva": "0x40"}))
+        self.assertEqual(ref[("0x1100", "code")], ("ret_patch", None))
+        self.assertEqual(ref[("0x1200", "code")], ("inline_hook", {"space": "image", "rva": "0x3000"}))
+        self.assertEqual(ref[("0x2000", "slot")], ("fnptr", {"space": "core", "rva": "0x40"}))
+        self.assertEqual(ref[("0x2010", "slot")], ("data", {"space": "heap", "bytes": "aabbccdd00000000"}))
+        self.assertNotIn(("0x2008", "slot"), s)
+        self.assertEqual(ref[("0x3000", "slot")], ("vtable", {"space": "system", "module": "KERNEL32.dll"}))
+        self.assertEqual(ref[("0x3100", "slot")][0], "iat")
+        self.assertEqual(ref[("0x3200", "slot")], ("data_ptr", {"space": "heap"}))
+        self.assertTrue(all(v["by"][REF_LABEL]["phase"] == "initialize" for v in s.values()))
+        self.assertTrue(all(v["verdict"] == "ref_only" for v in s.values()))
+
+    def test_noise_pages_are_volatile_and_excluded(self) -> None:
+        out = imd.convert(json.loads(json.dumps(DIFF)), REF_LABEL, CORE)
+        self.assertEqual(out["volatile_pages"], {REF_LABEL: ["0x5000"]})
+        self.assertFalse([x for x in out["sites"] if x["site"].startswith("0x50")])
+        self.assertEqual(out["recorded"]["snapshot"]["phase"], "InitializeGame.ret")
+
+    def test_join_with_ours(self) -> None:
+        s = self.sites(ours_patchsites())
+        verdicts = {k: v["verdict"] for k, v in s.items()}
+        self.assertEqual(verdicts[("0x1000", "code")], "match")
+        self.assertEqual(verdicts[("0x2000", "slot")], "match")
+        self.assertEqual(verdicts[("0x1100", "code")], "differ")
+        self.assertEqual(verdicts[("0x4000", "code")], "ours_only")
+        self.assertEqual(verdicts[("0x6000", "code")], "host_only")
+        self.assertEqual(verdicts[("0x1200", "code")], "ref_only")
+        self.assertEqual(s[("0x1000", "code")]["func_name"], "fn_1000")
+        self.assertEqual(s[("0x4000", "code")]["by"][REF_LABEL], None)
+
+    def test_ours_label_missing(self) -> None:
+        with self.assertRaisesRegex(imd.DiffError, "no label"):
+            imd.convert(DIFF, REF_LABEL, CORE, ours_patchsites(), ours="other")
+
+    def test_bad_range(self) -> None:
+        bad = json.loads(json.dumps(DIFF))
+        bad["ranges"][0]["after"] = "00"
+        with self.assertRaisesRegex(imd.DiffError, r"ranges\[0\]"):
+            imd.convert(bad, REF_LABEL, CORE)
+
+    def test_field_table_covers_the_format(self) -> None:
+        self.assertEqual(imd.F["trva"], "rva")
+        self.assertEqual(set(imd.F.values()) - set(json.dumps(DIFF).replace('"', " ").split()), set())
+
+
+class RunParityL20Test(unittest.TestCase):
+    def test_report_imports_both(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = write_run(root)
+            (run / imd.DIFF_NAME).write_text(json.dumps(DIFF), encoding="utf-8")
+            cov = root / "coverage.tsv"
+            cov.write_text("".join(f"{o}\tN{o}\tnoname\tboot\ta\n" for o in (7001, 7002, 7003, 7004, 7005)),
+                           encoding="utf-8")
+            sig = root / "sig.json"
+            sig.write_text(json.dumps({"ordinals": {str(o): {"args": [], "ret": "int"} for o in (7001, 7002)}}))
+            stage = root / "stage"
+            stage.mkdir()
+            cfg = {"v": 1, "wine": "w", "reference": "Ref-1.0", "sigtable": str(sig), "coverage": str(cov),
+                   "cores": {"Ref-1.0": {"stage": str(stage), "driver": "d", "core": "/x/" + CORE, "mode": "core-only"}}}
+            cfg_path = root / "cfg.json"
+            cfg_path.write_text(json.dumps(cfg))
+            out = root / "out"
+            self.assertEqual(run_parity.main(["report", "--config", str(cfg_path), "--out", str(out),
+                                              "--l20-run", str(run)]), 0)
+            parity = json.loads((out / "parity.json").read_text())
+            self.assertEqual(ps.validate_parity(parity), [])
+            self.assertEqual(parity["recorded"]["inputs"]["reference"], REF_LABEL)
+            self.assertTrue((out / "recorded" / "calls.jsonl").is_file())
+            self.assertTrue((out / "recorded" / "patchsites.json").is_file())
+            md = (out / "REPORT.md").read_text()
+            self.assertIn("| 0x1000 |", md)
+            self.assertIn("## Recorded session (real launcher)", md)
+            self.assertIn(run_parity.IMAGE_MODE_NA, md)
+
+
+@unittest.skipUnless(os.environ.get("OL_PARITY_L20_RUN") and Path(os.environ.get("OL_PARITY_L20_RUN", "")).is_dir(),
+                     "OL_PARITY_L20_RUN unset or missing (private recorded run)")
+class PrivateRunTest(unittest.TestCase):
+    def test_private_run_converts(self) -> None:
+        run = Path(os.environ["OL_PARITY_L20_RUN"])
+        if rep.results_path(run).is_file():
+            rows, meta = rep.convert(run, REF_LABEL)
+            self.assertEqual(meta["calls"], len(rows))
+        if (run / imd.DIFF_NAME).is_file():
+            self.assertEqual(ps.validate_patchsites(imd.convert(imd.load_diff(run / imd.DIFF_NAME), REF_LABEL,
+                                                             os.environ.get("OL_PARITY_L20_CORE", CORE))), [])
+
+
+class TrampolineTargetTests(unittest.TestCase):
+    def test_moduleless_target_joins_ours_alloc_as_opaque(self):
+        rec = imd.map_target({"module": None, "addr": "0x7f0000001000", "rva": None}, "core.dll")
+        self.assertEqual(rec, {"space": "heap"})
+        ours = {"space": "alloc", "base": "0x7e0000000000", "offset": "0x40"}
+        self.assertEqual(imd._target_key(rec), imd._target_key(ours))
+        self.assertEqual(imd._target_key({"space": "heap"}), imd._target_key(ours))
+
+
+if __name__ == "__main__":
+    unittest.main()

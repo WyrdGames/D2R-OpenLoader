@@ -215,6 +215,35 @@ class BuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"bad\.jsonl:1"):
             pr.build(self.coverage, None, None, bad, SIG)
 
+    def test_recorded_session_has_its_own_headline(self) -> None:
+        rec_label = "rec"
+        recs = [dict(call(1, 0, "match"), ref=rec_label, phase="boot"), dict(call(2, 0, "crash"), ref=rec_label),
+                dict(call(99, 0, "differ"), ref=rec_label)]
+        rec_calls = self.dir / "rec.jsonl"
+        rec_calls.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        rec_sites = dict(PATCHSITES, labels=[rec_label, "ours"], volatile_pages={rec_label: [], "ours": []},
+                         sites=[dict(site("0x1a2b30", "ref_only", 5), by={rec_label: {
+                             "phase": "initialize", "kind": "inline_hook", "target": {"space": "core", "rva": "0x40"}},
+                             "ours": None})])
+        meta = {"run": "R1", "by_phase": {"boot": {"match": 1}}, "capped": {"1": 5}, "never_called": [7]}
+        parity, md = pr.build(self.coverage, self.surface, self.patchsites, self.calls, SIG,
+                              recorded={"calls": rec_calls, "patchsites": self._json("rec-sites.json", rec_sites),
+                                        "meta": meta},
+                              image_mode_na="not reproducible here")
+        self.assertEqual(ps.validate_parity(parity), [])
+        rec = parity["recorded"]
+        self.assertEqual((rec["headline"]["match"], rec["headline"]["mismatch"]), (1, 1))
+        self.assertEqual(rec["inputs"]["reference"], rec_label)
+        self.assertEqual(rec["outside_coverage"], {"ordinals": 1, "calls": 1})
+        self.assertEqual([t["site"] for t in rec["takeovers_ref_only"]], ["0x1a2b30"])
+        self.assertEqual(parity["headline"]["match"], 1)
+        self.assertIn("## Recorded session (real launcher)", md)
+        self.assertIn(pr.recorded_line(rec["headline"]), md)
+        self.assertIn("In-worker ref image mode: not reproducible here.", md)
+        self.assertIn("Capped by the recorder (calls kept, a lower bound): 1 (5).", md)
+        self.assertIn("| 0x1a2b30 | game_fn | inline_hook | core+0x40 |", md)
+        self.assertEqual(md.rstrip().splitlines()[-1], ps.headline_line(parity["headline"]))
+
     def test_opaque_is_counted_apart_from_the_headline(self) -> None:
         coverage = self.dir / "cov-o.tsv"
         coverage.write_text("1\tAlpha\tpluginsdk\tplugin\ta\n2\tBeta\tpluginsdk\tplugin\ta\n"
