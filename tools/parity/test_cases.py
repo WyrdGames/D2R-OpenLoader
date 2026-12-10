@@ -353,6 +353,11 @@ class TraceTest(unittest.TestCase):
         self.write(recs)
         self.assertEqual(cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)[1]["refused"],
                          "bad_record: call.in")
+        recs = self.records()
+        next(r for r in recs if r["k"] == "ret" and r.get("seq") == 1)["out"] = {"0": {"n": 1, "hex": "zz"}}
+        self.write(recs)
+        self.assertEqual(cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)[1]["refused"],
+                         "bad_record: ret.out")
         self.write(self.records())
         (self.run / "marks.jsonl").write_text('{"k":"mark","t":1}\n')
         self.assertEqual(cases_trace.from_run(self.run, self.sig, self.cov, set(), self.image)[1]["refused"],

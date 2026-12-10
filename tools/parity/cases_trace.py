@@ -232,13 +232,24 @@ def convert(call: dict, entry: dict, layout: ImageLayout) -> tuple[list[dict], d
     return args, bufs, len(over_image)
 
 
+def _ret_out(v: dict) -> dict:
+    """A ret record's out buffers; each must be a byte count and valid hex of that many bytes at most."""
+    out = {}
+    for k, d in v.items():
+        n = int(d["n"])
+        data = bytes.fromhex(d["hex"])
+        if n < 0 or len(data) > n:
+            raise ValueError("out buffer longer than its count")
+        out[k] = {"n": d["n"], "hex": d["hex"]}
+    return out
+
+
 def recorded(ret: dict, ret_kind: dict) -> dict:
     """The case "recorded" from a ret record; a float return has no rax to record."""
     rec: dict = {}
     if ret_kind["kind"] not in ("f32", "f64"):
         rec["rax"] = hex(_field(ret, "rax", _hex))
-    out = (_field(ret, "out", lambda v: {k: {"n": d["n"], "hex": d["hex"]} for k, d in v.items()})
-           if ret.get("out") else {})
+    out = _field(ret, "out", _ret_out) if ret.get("out") else {}
     if out:
         rec["out"] = out
     return rec
@@ -352,7 +363,7 @@ def from_run(run_dir: Path, sig: dict, coverage: dict[int, dict], deny: set[int]
         case = kept[seq]
         errs = parity_schema.validate_case(case)
         if errs:
-            raise ValueError(f"cases_trace: {run}#{seq}: " + "; ".join(errs[:3]))
+            return stats.refuse(f"bad_record: case {seq}: " + "; ".join(errs[:3]))
         batches.setdefault(case["batch"], []).append(case)
     cases = [c for group in batches.values() for c in group]
     stats.data["cases"] = len(cases)
