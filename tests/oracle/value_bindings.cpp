@@ -238,9 +238,9 @@ bool load_value_bindings(const std::string &path, ol_cr_bindings_t *bindings, Va
             if (part == "evidence") return true;
         return false;
     };
-    // The path as given, then the real file it names: a symlink alias of a file under evidence/ is refused too, and the
-    // file that gets opened is the one that was checked.
-    if (in_evidence(fs::path(path).lexically_normal()))
+    // The path as given and as normalised (`evidence/..` normalises away the component the caller named), then the real file it
+    // names: a symlink alias of a file under evidence/ is refused too, and the file that gets opened is the one that was checked.
+    if (in_evidence(fs::path(path)) || in_evidence(fs::path(path).lexically_normal()))
         return refuse("bindings values are not read from an evidence directory");
     std::error_code ec;
     const fs::path real = fs::canonical(path, ec);
