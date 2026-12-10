@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace ol::cr::items;
@@ -1330,6 +1331,18 @@ const char* ResolveInventoryItemTooltipDropText(const void* key) {
 /* ================================================================
  * Registration
  * ================================================================ */
+
+// The game reads these results at this width; the export table erases the type, so pin it here.
+static_assert(std::is_same_v<decltype(&CanEquipItemPairTargetDefault),
+                             int32_t (*)(void*, void*, void*, int32_t, uint32_t)>,
+              "1080: the game tests all of eax");
+static_assert(std::is_same_v<decltype(&CanEquipItemPairTargetLocationModel),
+                             int32_t (*)(void*, void*, void*, int32_t, uint32_t)>,
+              "1081: the game tests all of eax");
+static_assert(std::is_same_v<decltype(&FormatItemPropertiesWithTooltipOverlay),
+                             uint64_t (*)(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                          uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t)>,
+              "1109: the game passes ten arguments and its caller returns the result");
 
 extern "C"
 void ol_cr_register_items(ol_cr_export_table_t* exports,

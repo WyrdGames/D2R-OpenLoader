@@ -38,7 +38,8 @@ constexpr uint64_t kExternal = 1ull << 63;
 
 void *g_create_arg = nullptr;
 std::string g_create_text;
-void *const kSource = reinterpret_cast<void *>(static_cast<uintptr_t>(0x5ec0de00u));
+// Nonzero upper bits: a 32-bit result type would lose them.
+void *const kSource = reinterpret_cast<void *>((uintptr_t{0x5ec0} << 48) | uintptr_t{0xc0de0});
 
 void *create_excel_file(void *text) {
     g_create_arg = text;
