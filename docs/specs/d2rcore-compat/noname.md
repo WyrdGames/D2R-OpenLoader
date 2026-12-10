@@ -43,7 +43,8 @@ implementation therefore has no auth/DRM/licence surface in this group.
   `D2RCore_InitializeGame` has set up the core root and configuration paths.
 - **Group 09 (frontend):** ordinal 108 creates a native game task that the frontend launch uses.
 - **Group 10 (network):** ordinal 108 clears the network end-game state (`ol_cr_network_clear_end_game`).
-- **Group 11 (ui):** `UpdateWidget` (1002) runs the 216 re-apply each frame (`ol_cr_session_ui_frame_restore`).
+- **Group 11 (ui):** `UpdateWidget` (1002) runs the automap and item-names re-apply each frame (`ol_cr_session_ui_frame_restore`).
+- **Group 05 (saves):** the stash-tab hooks register their tracking reset with `ol_cr_session_set_stash_tab_reset`; 108 runs it.
 - **Group 11 (UI):** ordinals 102, 103, 105, 106, 186–190, 1068 load UI panels and layouts.
   Ordinals 112–115 draw the loader label overlay.
 - **Group 12 (console):** ordinal 104 is the console input loop; ordinal 159 opens it on key-down;
@@ -175,7 +176,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 213 | UI | `__cdecl` | Multiplayer panel messages (ToggleGameId/Password/PublicEndpoint) | yes |
 | 214 | NET | `__cdecl` | Hosting object update (player list) | yes |
 | 215 | NET | `__cdecl` | Hosting object update companion | yes |
-| 216 | LOGIC | `__cdecl` | Store game flag 10 for re-apply after the next game creation (`session.cpp`) | yes |
+| 216 | LOGIC | `__cdecl` | Toggle the automap and remember its state for the next game (`session.cpp`) | yes |
 | 217 | PLUGIN | `__cdecl` | Return a global (getter) | yes |
 | 218 | LOGIC | `__cdecl` | Data-table reload with save-and-quit; uses MessageBoxA | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
@@ -780,13 +781,19 @@ uint32_t check_110(void* unit)
 void* create_native_game_task(void* a1, void* launch_params)
 ```
 
-1. Per-game reset: clear the network end-game state (`leave_requested`, `server_ending`), and arm the 216
-   re-apply. TODO: D2RCore also discards some per-game cached lookups, which are not specified yet.
+1. Per-game reset, before the game's factory runs:
+   - clear the network end-game state (`leave_requested`, `server_ending`), so the new game is never "ending";
+   - arm the automap re-apply and the item-names re-apply (§11.6);
+   - run the stash-tab tracking reset that the stash hooks registered with `ol_cr_session_set_stash_tab_reset`. It
+     forgets every known tab body and detached entity, releases nothing through the game, and sets the shown tab to
+     none. Until the stash hooks register one, there is nothing to reset.
 2. Log INFO `Preparing the native game-creation task.`
 3. Return `game.fn.native_game_task(a1, launch_params)` unchanged. It is null, with an ERROR, when unbound.
-4. Debug/cheat policy: if `core.config.debug_disabled` is set, or `*game.var.debug_disabled == 1`, zero every byte
-   in `core.debug.toggle_bytes` (a null-terminated list) and call `game.fn.set_cheats_enabled(0)`. Otherwise call
-   it with 1. TODO: the config key and the byte list come from the clean-room addendum.
+4. Debug/cheat policy. Debug is off when `core.debug.mod_disabled_debug()` is true (the active mod ships
+   `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1, which is the game's default until
+   its `debug_mode` command or launch flag clears it. There is no TOML key. When debug is off, the 20 game bytes
+   `game.var.debug_toggle.0` to `.19` are set to 0 and `game.fn.set_cheats_enabled(0)` is called. Otherwise
+   `set_cheats_enabled(1)` is called and the bytes are left alone. `game.var.debug_disabled` itself is never written.
 
 A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 
@@ -826,15 +833,27 @@ Game-imported save-related hook. Delegates to `game.slot.save_136`.
 uint8_t store_game_state(void)
 ```
 
-1. Disarm the re-apply.
-2. `r = game.fn.game_state_query()`. This may toggle game flag 10.
-3. Store `game.fn.game_flag_query(10) != 0` as the stored state, and return `r`.
+Toggle the automap and remember whether it is now open.
 
-**Re-apply** (`ol_cr_session_ui_frame_restore`, run every frame from 1002). This applies only while armed and
-after a state has been stored; armed with nothing stored, it just disarms. It waits until
-`game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, if flag 10
-differs from the stored state, it calls `game_state_query` once per arming. Once the flag matches, it disarms.
-TODO: the game bindings of the two routines, and the second per-frame caller, come from the clean-room addendum.
+1. Disarm the automap re-apply.
+2. `r = game.fn.ui_toggle_automap()`, the game's toggle-automap key command. The game may refuse the toggle while a
+   controller or menu state blocks it.
+3. Store `game.fn.ui_flag_get(10) != 0` (UI flag 10 is "automap open") and return `r`.
+
+The stored state starts as closed. 216 has no caller in the game.
+
+**Re-apply** (`ol_cr_session_ui_frame_restore`, run every frame from 1002 on the panel manager). Nothing happens
+until `game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, on each
+such frame:
+- **Automap**, while armed: if flag 10 differs from the stored state, call `ui_toggle_automap` once. When the flag
+  matches the stored state, disarm. A blocked toggle is tried again on the next frame. Before any 216 call the
+  stored state is closed, so the next game starts with the automap closed.
+- **Item names**, while armed, once: read the game's Item Name Display setting with
+  `game.fn.setting_get_value(game.fn.setting_item_name_display())`. In toggle mode (1), if
+  `game.fn.showitems_state_get(0)` differs from the remembered value, write the remembered value with
+  `game.fn.showitems_state_set(0, value)` and apply it with `game.fn.showitems_apply_panel()`. In any other mode,
+  forget the remembered value (it becomes off). Either way the re-apply is done. Ordinal 209 sets the remembered
+  value in D2RCore; it is not implemented here yet (TODO), so the value stays off, its process-start value.
 
 ### 11.7 Data-table reload (ordinal 218)
 
@@ -1107,8 +1126,11 @@ is false on return.
 
 #### V15-03: Session ordinals registered
 
-109 and 110 are registered. The behaviour vectors S1–S11 are in `tests/noname/test_session.cpp`: they cover the 108
-reset, log and cheat policy, the 210 forward, the 109/110 table, 216 and its re-apply, and the unbound paths.
+109 and 110 are registered. The behaviour vectors S1–S14 are in `tests/noname/test_session.cpp`: they cover the 108
+reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
+the game byte and the mod marker, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
+toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and
+the unbound paths.
 
 #### V15-04: Protocol byte
 

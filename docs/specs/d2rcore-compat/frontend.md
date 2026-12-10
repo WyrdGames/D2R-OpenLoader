@@ -55,25 +55,48 @@ Name compares fold only ASCII `A`–`Z`.
 | 7 | `save-container-unavailable` | no |
 
 For an offline ref:
-1. `game.fn.save_container_for_local_player(&player)`. A null container, or `player ≥ 4`, gives 7.
-2. `game.fn.save_container_directory(container)`. If it is null or empty, log WARN `Offline character load failed: the cached save filename or active save directory could not be resolved.` and give 5. The file is `<directory>/<entry name>.d2s`.
-3. Read the file. Nothing above 1 MiB is read. A file whose version dword (offset 4) is the extended version (bytes `05 00 52 44` on disk) may be up to 1 MiB. Any other version must be at most `0xFFFF` bytes. The save-format setting is not consulted. Then call `game.fn.save_summary_parse(bytes, len, summary)`. If the read or the parse fails, log WARN `Offline character load failed: could not read a valid D2S at "<path>".` and give 5. If the summary's name differs from the entry name, give 5.
-4. Level fix-up: when the version is `0x69` or the extended version and the summary level byte is 0, the level becomes 255.
-5. Find the game's cached entry for this save:
-   1. first, an entry whose name matches the character's;
-   2. otherwise, an entry whose tag equals the list entry's tag;
-   3. otherwise, the only cached `.d2s` whose file name is this character's name.
+1. **Open the save container.** `game.fn.save_system_get()` gives the game's save system. `game.fn.save_container_open(system, handle, 0, entry name)` opens the character's container for local save slot 0 into a handle of `game.const.save_handle_size` bytes, and `game.fn.save_container_wait_ready(handle, handle)` waits for its pending I/O. A null system, a wait that returns false, or a handle whose `game.field.save_handle.container` is null gives 7. An opened handle is always released with `game.fn.save_handle_release(handle)`.
+2. **Find the cached save file.** The search covers save slot 0 only (`game.const.save_system_slot_stride` apart, records at `game.field.save_system.records` / `.record_count`). The candidates are the files of every record whose name (`game.field.save_record.name`) matches the entry name, ignoring ASCII case, and whose cached file name (UTF-16 at `game.field.savefile.name`, length `.name_len`, 1 to 1024) ends in `.d2s`, ignoring case.
+   1. If the entry has a tag (non-zero), the one candidate whose `game.field.savefile.tag` equals it is used.
+   2. Otherwise, or when no single candidate carries the tag, the only candidate is used.
 
-   The lookup never picks another character's entry. If nothing matches, give 6. Replace that entry's bytes with the bytes just read, then read them back. If they are not identical, give 6.
-6. `game.fn.frontend_character_apply_summary(entry, summary)`, then give 0.
+   Files cached under another character's name are never candidates. If nothing is found, give 6.
+3. **Build the path.** The cached file name must be a plain name: it ends in `.d2s`, contains no `..` and no `/`, `\` or `:`. It is joined to `core.fn.active_save_directory()`, the host's mod-aware save folder. If the directory is null or empty, or the name is not plain, log WARN `Offline character load failed: the cached save filename or active save directory could not be resolved.` and give 5.
+4. **Read and check the file** with the core's own summary reader (§2.5). Nothing above 1 MiB is read. If the read or the check fails, log WARN `Offline character load failed: could not read a valid D2S at "<path>".` and give 5. If the summary's name differs from the entry name, ignoring ASCII case, give 5.
+5. **Replace the cached copy.** `game.fn.savefile_write(file, bytes, size)` writes the disk bytes into the cached file. The dword at `game.field.savefile.kept` is saved before the write and put back after it. The write must report the full size, `game.field.savefile.size` must equal it, and the bytes at `game.field.savefile.data` must equal the disk bytes. Otherwise give 6. No tag is passed, so the cached tag is unchanged.
+6. **Update the list entry** from the summary: 11 appearance bytes at `game.field.frontend_character.appearance` followed by 5 zero bytes, `.class`, `.level`, the status word at `.progress_flags`, the edition at `.mode` and the byte at `.header_byte`. The entry tag is not rewritten. Give 0.
 
-**Fail open.** If any refresh binding is unbound, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once. Every launch then goes ahead with the list as the game cached it, the same as the vanilla game. The refresh bindings are `game.fn.save_container_for_local_player`, `save_container_directory`, `save_summary_parse`, `save_cache_entry_count`, `save_cache_entry_name`, `save_cache_entry_tag`, `save_cache_entry_path`, `save_cache_entry_bytes`, `save_cache_entry_replace`, `frontend_character_apply_summary`, the fields `game.field.save_summary.name` and `.level`, and `game.const.save_summary_size`. They must all be bound for the refresh to run.
+**Fail open.** If any refresh binding is unbound, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once. Every launch then goes ahead with the list as the game cached it, the same as the vanilla game. The refresh needs the functions `game.fn.save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write` and `core.fn.active_save_directory`; the fields `game.field.save_handle.container`, `save_system.records`, `save_system.record_count`, `save_record.name`, `save_record.files`, `save_record.file_count`, `savefile.data`, `savefile.size`, `savefile.name`, `savefile.name_len`, `savefile.kept`, `savefile.tag`, and `frontend_character.appearance`, `.class`, `.level`, `.header_byte`; and the constants `game.const.save_handle_size` and `save_system_slot_stride`.
 
 **Cancel.** A failed refresh of an offline ref logs WARN `Offline character launch cancelled: route=<route> result=<name>.`, clears Pending and sets LoadFailed. The original is not called.
 
 ### 2.4 Route lines
 
-Route lines are INFO lines of the form `<prefix>route=<route> result=<result>.`. The prefix is still open (TODO), so it is empty for now.
+Route lines are INFO lines of the form `Character environment launch check: route=<route> result=<result>.`.
+
+### 2.5 The `.d2s` summary reader
+
+The game has no routine that turns a `.d2s` into a list summary, so the core reads the header itself. A file is accepted when all of these hold:
+- it starts with the `.d2s` magic (bytes `55 AA 55 AA`);
+- the size field (offset 8) equals the file size, and the checksum (offset 12) matches. The checksum rotates a 32-bit sum left by one bit before adding each byte, with the checksum's own four bytes counted as zero;
+- the version (offset 4) is the extended version (bytes `05 00 52 44`) and the file is at most 1 MiB, or the version is 71 to 105 and the file is at most `0xFFFF` bytes. The save-format setting is not consulted.
+
+The header fields are read at these file offsets:
+
+| Field | v105 and extended | v72 to v104 | v71 |
+|-|-|-|-|
+| name | 0x12B (48 bytes) | 0x14 (16 bytes) | 0x08 (16 bytes) |
+| appearance (11 bytes) | 0x78 | 0x88 | 0x26 |
+| class | 0x18 | 0x28 | 0x22 |
+| level | 0x1B | 0x2B | 0x24 |
+| status (u16) | 0x14 | 0x24 | 0x18 |
+| edition | 0xF8 | 0xD0 | not stored |
+| byte before the edition | 0xF7 | 0xCF | not stored (0) |
+
+- A class above 7 rejects the file.
+- For v105 and extended files, level 0 becomes 255, and an edition outside 1 to 3 rejects the file.
+- For older files, an edition outside 1 to 3 is derived: class 7 gives 3, status bit `0x20` gives 2, anything else gives 1.
+- A v71 header has no size or checksum field, so in practice it fails the check above.
 
 ## 3. Exports
 
@@ -100,24 +123,23 @@ Route lines are INFO lines of the form `<prefix>route=<route> result=<result>.`.
 
 ## 4. Main-menu tick
 
-`ol_cr_frontend_tick()` runs every frame from `UpdateWidget` (1002) on the panel manager.
+No export drives the tick in D2RCore; it runs from a replaced main-menu panel. The compat core hooks the game's own main-menu panel instead. The game's main-menu panel update ends in `UpdateWidget` (1002), and 1002 calls `ol_cr_frontend_tick(panel)` when the widget's vtable pointer equals `game.var.main_menu_panel_vtable`. So the tick runs once per frame, only while the main menu is updating, after the panel's children are updated.
 
-1. If LoadFailed is set, clear it. Call `game.fn.ui_close_panel("ConfirmationModal")`, then call `game.fn.ui_open_confirmation_modal("d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose")`. If either binding is unbound, log an ERROR instead.
+1. If LoadFailed is set, clear it. Call `game.fn.ui_close_panel("ConfirmationModal")`, then call `game.fn.ui_open_confirmation_modal("d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose")`. If either binding is unbound, log an ERROR instead. A failed refresh reaches this without any sidecar, so the modal stays.
 2. If Pending is set and ModalOpen is set, but the difficulty modal is no longer active, the player closed it without choosing. Clear Pending. For an offline ref, find the name (exact match first, then ignoring case), select that entry and set ReselectName to the name.
-3. If `game.fn.ui_set_enabled` is bound and the `QuickPlayButton` or `TCP` panels exist, enable them only while the current selection resolves to an entry.
+3. If `game.fn.ui_set_enabled` and `game.fn.widget_find_child` are bound, look up the `QuickPlayButton` and `TCP` children of the main-menu panel. Enable them only while the current selection resolves to an entry.
 
-## 5. Open items (TODO, from the clean-room addendum)
+## 5. Open items
 
-- The game-image bindings for the refresh steps (§2.3) and the binding shapes they need.
-- The INFO route-line prefix (§2.4).
-- The game routines behind `ui_close_panel`, `ui_open_confirmation_modal` and `ui_set_enabled`. OpenLoader must also ship the `d2rloader:D2RLoaderCharacterLoadFailed` string.
+- The game routines behind `ui_close_panel`, `ui_open_confirmation_modal` and `ui_set_enabled`. The released addenda do not name them, so they stay unbound and step 1 logs an ERROR, step 3 does nothing. OpenLoader must also ship the `d2rloader:D2RLoaderCharacterLoadFailed` string.
+- The save slot. The refresh always uses local save slot 0, the only local player on PC. The released text says only "the local player's slot".
 
 ## 6. Synthetic test vectors (`tests/frontend/test_frontend.cpp`)
 
 | # | Setup | Expected |
 |-|-|-|
 | V1 | 1103 with a null ref | `route=prepare result=no-character-index.`; the original is not called |
-| V2 | offline LoD, progression 0 | the save is read and parsed; the summary is applied to the entry; the cache gets the disk bytes; the original is called once |
+| V2 | offline LoD, progression 0 | slot 0 is opened and released; the disk bytes replace the cached copy and its kept dword survives the write; class, level, status, edition, appearance and the header byte reach the entry; the tag is not rewritten; the original is called once |
 | V3 | LoD, progression 5; the modal opens | `waiting-for-difficulty`; Pending is stored; nothing is read |
 | V4 | classic, progression 4 | `waiting-for-difficulty` |
 | V5 | progression 0, `.d2s` deleted | WARN `…route=prepare result=disk-read-failed.`; the original is not called; the tick closes `ConfirmationModal` and opens the load-failed modal |
@@ -129,13 +151,17 @@ Route lines are INFO lines of the form `<prefix>route=<route> result=<result>.`.
 | V11 | 1067 with no selection | `no-selected-character`; the original gets `(context, difficulty)` |
 | V12 | 1067 with an offline selection | refreshed; the original is called |
 | V13 | 1067 with a Pending character that is gone | the "no longer available" WARN; LoadFailed is set |
-| V14 | size cap | retail-version file of 64 KiB: `disk-read-failed`; extended file of 64 KiB: launches; extended file of 1 MiB plus one byte: fails |
-| V15 | level byte 0 | becomes 255 for `0x69` and the extended version, and stays 0 for `0x60` |
-| V16 | cache lookup | by name ignoring case; then by tag; then the only `<name>.d2s` path; another character's entry alone gives `cache-file-not-found`, and that entry is left untouched |
-| V17 | the cached copy differs after replace | `cache-file-not-found` |
+| V14 | size and version | v105 at `0xFFFF` bytes launches, at 64 KiB fails; extended at 64 KiB launches, at 1 MiB plus one byte fails; versions 70 and 106 fail |
+| V15 | level byte 0 | becomes 255 for v105 and the extended version, and stays 0 for v96 |
+| V16 | cache lookup | another character's record alone gives `cache-file-not-found` and is untouched; with two files under the name the tagged one is used; with no tag match the only `.d2s` is used and other extensions are ignored; two untagged `.d2s` files give `cache-file-not-found` |
+| V17 | the cached copy differs after the write, or the write is short | `cache-file-not-found` |
 | V18 | the summary name differs from the entry | `disk-read-failed` |
-| V19 | null container, or player index 4 | `save-container-unavailable` |
-| V20 | refresh bindings unbound | one WARN `pre-launch re-read unavailable: unbound …`; both launches call the original |
+| V19 | no save system, a null container, or the wait fails | `save-container-unavailable` |
+| V20 | refresh bindings unbound | one WARN `pre-launch re-read unavailable: unbound game.fn.save_system_get, …`; both launches call the original |
 | V21 | the difficulty modal closes without a choice | the tick clears Pending, selects index 0 and sets ReselectName to `Ann`; a later successful launch of Ann clears it |
-| V22 | tick with a selection that does or does not resolve | both buttons are enabled, or both are disabled |
+| V22 | tick with a selection that does or does not resolve | the children are looked up under the main-menu panel; both buttons are enabled, or both are disabled; a null panel does nothing |
 | V23 | load failed; the modal bindings are unbound | ERROR `Character load failed: game.fn.ui_close_panel is unbound` |
+| V24 | bad checksum, wrong size field, class 8, or v105 edition 0 | the "could not read a valid D2S" WARN; `disk-read-failed` |
+| V25 | older layouts with an edition outside 1 to 3 | derived from class 7, then status bit `0x20`, else 1; an in-range edition is kept |
+| V26 | cached name `..Ann.d2s` or `sub/Ann.d2s` | the "could not be resolved" WARN; `disk-read-failed` |
+| V27 | a v71 file | `disk-read-failed` |

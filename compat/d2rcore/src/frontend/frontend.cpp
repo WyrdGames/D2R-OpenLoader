@@ -19,32 +19,53 @@ namespace {
 
 const ol_cr_bindings_t* g_bind = nullptr;
 
+constexpr uint32_t kD2sMagic = 0xAA55AA55;
 constexpr uint32_t kCurrentVersion = 0x69;
 constexpr uint32_t kExtendedVersion = 0x44520005;
+constexpr uint32_t kOldestVersion = 0x47;
 constexpr uintmax_t kRetailSizeCap = 0xFFFF;
 constexpr uintmax_t kExtendedSizeCap = 0x100000;
-constexpr uint32_t kMaxLocalPlayers = 4;
+constexpr uint32_t kLocalSaveSlot = 0;
 constexpr uint8_t kUnknownLevel = 255;
+constexpr uint8_t kMaxClass = 7;
+constexpr size_t kAppearanceLen = 11;
+constexpr size_t kAppearancePad = 5;
+constexpr uint64_t kMaxCachedNameLen = 1024;
+constexpr size_t kMaxHandleSize = 64;
 
-// TODO(dirty addendum): the common prefix of the INFO "route=… result=…" lines (char-launch.md §4).
-constexpr const char* kInfoPrefix = "";
+constexpr const char* kInfoPrefix = "Character environment launch check: ";
 
-constexpr const char* kRefreshBindings[] = {
-    "game.fn.save_container_for_local_player",
-    "game.fn.save_container_directory",
-    "game.fn.save_summary_parse",
-    "game.fn.save_cache_entry_count",
-    "game.fn.save_cache_entry_name",
-    "game.fn.save_cache_entry_tag",
-    "game.fn.save_cache_entry_path",
-    "game.fn.save_cache_entry_bytes",
-    "game.fn.save_cache_entry_replace",
-    "game.fn.frontend_character_apply_summary",
+constexpr const char* kRefreshFns[] = {
+    "game.fn.save_system_get",
+    "game.fn.save_container_open",
+    "game.fn.save_container_wait_ready",
+    "game.fn.save_handle_release",
+    "game.fn.savefile_write",
+    "core.fn.active_save_directory",
 };
 
 constexpr const char* kRefreshFields[] = {
-    "game.field.save_summary.name",
-    "game.field.save_summary.level",
+    "game.field.save_handle.container",
+    "game.field.save_system.records",
+    "game.field.save_system.record_count",
+    "game.field.save_record.name",
+    "game.field.save_record.files",
+    "game.field.save_record.file_count",
+    "game.field.savefile.data",
+    "game.field.savefile.size",
+    "game.field.savefile.name",
+    "game.field.savefile.name_len",
+    "game.field.savefile.kept",
+    "game.field.savefile.tag",
+    "game.field.frontend_character.appearance",
+    "game.field.frontend_character.class",
+    "game.field.frontend_character.level",
+    "game.field.frontend_character.header_byte",
+};
+
+constexpr const char* kRefreshConsts[] = {
+    "game.const.save_handle_size",
+    "game.const.save_system_slot_stride",
 };
 
 struct PendingChoice {
@@ -203,12 +224,13 @@ const char* result_name(int r) {
 
 bool refresh_available() {
     std::string missing;
-    for (const char* n : kRefreshBindings)
-        if (!ol_cr_bindings_is_bound(g_bind, n, OL_CR_BIND_FN)) missing += missing.empty() ? n : std::string(", ") + n;
-    for (const char* n : kRefreshFields)
-        if (!ol_cr_bindings_is_bound(g_bind, n, OL_CR_BIND_FIELD)) missing += missing.empty() ? n : std::string(", ") + n;
-    if (!ol_cr_bindings_is_bound(g_bind, "game.const.save_summary_size", OL_CR_BIND_CONST))
-        missing += missing.empty() ? "game.const.save_summary_size" : ", game.const.save_summary_size";
+    auto need = [&](const char* n, ol_cr_binding_kind_t kind) {
+        if (ol_cr_bindings_is_bound(g_bind, n, kind)) return;
+        missing += missing.empty() ? n : std::string(", ") + n;
+    };
+    for (const char* n : kRefreshFns) need(n, OL_CR_BIND_FN);
+    for (const char* n : kRefreshFields) need(n, OL_CR_BIND_FIELD);
+    for (const char* n : kRefreshConsts) need(n, OL_CR_BIND_CONST);
     if (missing.empty()) return true;
     if (!g_warned_unbound) {
         g_warned_unbound = true;
@@ -217,80 +239,228 @@ bool refresh_available() {
     return false;
 }
 
-std::filesystem::path u8_path(const char* s, size_t n) {
-    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s), n));
+/* ── .d2s summary reader (our own; the game has no routine for it) ──── */
+
+struct D2sSummary {
+    char name[49];
+    uint8_t appearance[kAppearanceLen];
+    uint8_t klass;
+    uint8_t level;
+    uint16_t status;
+    uint8_t edition;
+    uint8_t header_byte;
+};
+
+struct D2sLayout {
+    size_t name, name_len, appearance, klass, level, status, edition, header_byte;
+    bool has_edition, has_header_byte;
+};
+
+constexpr D2sLayout kLayoutCurrent = {0x12B, 48, 0x78, 0x18, 0x1B, 0x14, 0xF8, 0xF7, true, true};
+constexpr D2sLayout kLayoutMiddle = {0x14, 16, 0x88, 0x28, 0x2B, 0x24, 0xD0, 0xCF, true, true};
+constexpr D2sLayout kLayoutOldest = {0x08, 16, 0x26, 0x22, 0x24, 0x18, 0, 0, false, false};
+
+template <typename T>
+T rd(const std::vector<uint8_t>& b, size_t at) {
+    T v;
+    std::memcpy(&v, b.data() + at, sizeof(T));
+    return v;
 }
 
-uint32_t d2s_version(const std::vector<uint8_t>& bytes) {
-    uint32_t version = 0;
-    std::memcpy(&version, bytes.data() + 4, sizeof(version));
-    return version;
+uint32_t d2s_checksum(const std::vector<uint8_t>& b) {
+    uint32_t sum = 0;
+    for (size_t i = 0; i < b.size(); ++i) {
+        const uint8_t byte = (i >= 12 && i < 16) ? 0 : b[i];
+        sum = ((sum << 1) | (sum >> 31)) + byte;
+    }
+    return sum;
 }
 
-bool read_d2s(const std::filesystem::path& p, std::vector<uint8_t>* out) {
-    std::error_code ec;
-    const uintmax_t size = std::filesystem::file_size(p, ec);
-    if (ec || size < 8 || size > kExtendedSizeCap) return false;
-    std::ifstream in(p, std::ios::binary);
-    if (!in) return false;
-    out->resize(static_cast<size_t>(size));
-    if (!in.read(reinterpret_cast<char*>(out->data()), static_cast<std::streamsize>(size))) return false;
-    return d2s_version(*out) == kExtendedVersion || size <= kRetailSizeCap;
+uint8_t derive_edition(uint8_t klass, uint16_t status) {
+    if (klass == kMaxClass) return 3;
+    return (status & 0x20) ? 2 : 1;
+}
+
+bool parse_d2s_summary(const std::vector<uint8_t>& b, D2sSummary* out) {
+    if (b.size() < 16 || rd<uint32_t>(b, 0) != kD2sMagic) return false;
+    const uint32_t version = rd<uint32_t>(b, 4);
+    const bool current = version == kCurrentVersion || version == kExtendedVersion;
+    if (version == kExtendedVersion ? b.size() > kExtendedSizeCap
+                                    : (b.size() > kRetailSizeCap || version < kOldestVersion || version > kCurrentVersion))
+        return false;
+    if (rd<uint32_t>(b, 8) != b.size() || rd<uint32_t>(b, 12) != d2s_checksum(b)) return false;
+    const D2sLayout& l = current ? kLayoutCurrent : (version == kOldestVersion ? kLayoutOldest : kLayoutMiddle);
+    if (b.size() < l.name + l.name_len || b.size() < l.edition + 1 || b.size() < l.appearance + kAppearanceLen)
+        return false;
+    *out = {};
+    std::memcpy(out->name, b.data() + l.name, l.name_len);
+    std::memcpy(out->appearance, b.data() + l.appearance, kAppearanceLen);
+    out->klass = b[l.klass];
+    out->level = b[l.level];
+    out->status = rd<uint16_t>(b, l.status);
+    if (out->klass > kMaxClass) return false;
+    if (current && out->level == 0) out->level = kUnknownLevel;
+    out->header_byte = l.has_header_byte ? b[l.header_byte] : 0;
+    out->edition = l.has_edition ? b[l.edition] : 0;
+    if (out->edition < 1 || out->edition > 3) {
+        if (current) return false;
+        out->edition = derive_edition(out->klass, out->status);
+    }
+    return true;
+}
+
+/* ── The game's save system ─────────────────────────────────────────── */
+
+class SaveHandle {
+public:
+    SaveHandle() { std::memset(bytes_, 0, sizeof(bytes_)); }
+    ~SaveHandle() {
+        if (opened_) b_fn<void(void*)>("game.fn.save_handle_release")(bytes_);
+    }
+    SaveHandle(const SaveHandle&) = delete;
+    SaveHandle& operator=(const SaveHandle&) = delete;
+
+    bool open(void* system, const char* name) {
+        if (static_cast<size_t>(b_cst("game.const.save_handle_size")) > sizeof(bytes_)) return false;
+        b_fn<void*(void*, void*, uint32_t, const char*)>("game.fn.save_container_open")(system, bytes_, kLocalSaveSlot,
+                                                                                      name);
+        opened_ = true;
+        const bool ready = b_fn<bool(void*, void*)>("game.fn.save_container_wait_ready")(bytes_, bytes_);
+        return ready && fld_rd<void*>(bytes_, b_fld("game.field.save_handle.container")) != nullptr;
+    }
+
+private:
+    alignas(16) uint8_t bytes_[kMaxHandleSize];
+    bool opened_ = false;
+};
+
+std::string utf16_to_utf8(const char16_t* s, size_t n) {
+    std::string out;
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t c = s[i];
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF)
+            c = 0x10000 + ((c - 0xD800) << 10) + (s[++i] - 0xDC00);
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
 }
 
 bool ends_with_d2s(const std::string& s) {
     return s.size() >= 4 && ascii_casecmp(s.c_str() + s.size() - 4, ".d2s", 4) == 0;
 }
 
-bool path_names_character(const char* path, const char* name) {
-    std::string stem(path ? path : "");
-    const size_t slash = stem.find_last_of("/\\");
-    if (slash != std::string::npos) stem.erase(0, slash + 1);
-    if (!ends_with_d2s(stem)) return false;
-    stem.resize(stem.size() - 4);
-    return ascii_casecmp(stem.c_str(), name, 256) == 0;
+std::string cached_file_name(const void* file) {
+    const auto* name = fld_rd<const char16_t*>(file, b_fld("game.field.savefile.name"));
+    const auto len = fld_rd<uint64_t>(file, b_fld("game.field.savefile.name_len"));
+    if (!name || len == 0 || len > kMaxCachedNameLen) return {};
+    return utf16_to_utf8(name, static_cast<size_t>(len));
 }
 
-/* Name first, then tag, then the only .d2s cached under this character's name; never another character's entry. */
-uint32_t find_cache_entry(void* container, const char* name, intptr_t tag) {
-    const uint32_t count = b_fn<uint32_t(void*)>("game.fn.save_cache_entry_count")(container);
-    auto entry_name = b_fn<const char*(void*, uint32_t)>("game.fn.save_cache_entry_name");
-    auto entry_tag = b_fn<intptr_t(void*, uint32_t)>("game.fn.save_cache_entry_tag");
-    auto entry_path = b_fn<const char*(void*, uint32_t)>("game.fn.save_cache_entry_path");
-    for (uint32_t i = 0; i < count; ++i) {
-        const char* n = entry_name(container, i);
-        if (n && ascii_casecmp(n, name, 256) == 0) return i;
+/* Name (case-insensitive), then tag, then the only .d2s under that name; never another character's files. */
+void* find_cached_file(void* system, const char* name, uint64_t tag) {
+    const auto* slot = static_cast<const uint8_t*>(system) + kLocalSaveSlot * b_cst("game.const.save_system_slot_stride");
+    const auto records = fld_rd<void**>(slot, b_fld("game.field.save_system.records"));
+    const auto record_count = fld_rd<uint64_t>(slot, b_fld("game.field.save_system.record_count"));
+    std::vector<void*> d2s;
+    for (uint64_t r = 0; records && r < record_count; ++r) {
+        if (!records[r]) continue;
+        const char* rn = fld_rd<const char*>(records[r], b_fld("game.field.save_record.name"));
+        if (!rn || ascii_casecmp(rn, name, 256) != 0) continue;
+        const auto files = fld_rd<void**>(records[r], b_fld("game.field.save_record.files"));
+        const auto file_count = fld_rd<uint64_t>(records[r], b_fld("game.field.save_record.file_count"));
+        for (uint64_t f = 0; files && f < file_count; ++f)
+            if (files[f] && ends_with_d2s(cached_file_name(files[f]))) d2s.push_back(files[f]);
     }
-    for (uint32_t i = 0; i < count; ++i)
-        if (entry_tag(container, i) == tag) return i;
-    uint32_t only = count;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (!path_names_character(entry_path(container, i), name)) continue;
-        if (only != count) return count;
-        only = i;
+    if (tag != 0) {
+        void* hit = nullptr;
+        int hits = 0;
+        for (void* f : d2s)
+            if (fld_rd<uint64_t>(f, b_fld("game.field.savefile.tag")) == tag) {
+                hit = f;
+                ++hits;
+            }
+        if (hits == 1) return hit;
     }
-    return only;
+    return d2s.size() == 1 ? d2s.front() : nullptr;
+}
+
+bool plain_d2s_name(const std::string& n) {
+    return ends_with_d2s(n) && n.find("..") == std::string::npos && n.find_first_of("/\\:") == std::string::npos;
+}
+
+bool read_d2s(const std::filesystem::path& p, std::vector<uint8_t>* out) {
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(p, ec);
+    if (ec || size > kExtendedSizeCap) return false;
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    out->resize(static_cast<size_t>(size));
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(out->data()), static_cast<std::streamsize>(size)));
+}
+
+std::filesystem::path u8_path(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+/* Replaces the cached bytes through the game's writer and checks the result byte for byte. */
+bool replace_cached_copy(void* file, const std::vector<uint8_t>& bytes) {
+    const intptr_t kept_at = b_fld("game.field.savefile.kept");
+    const uint32_t kept = fld_rd<uint32_t>(file, kept_at);
+    const size_t wrote = b_fn<size_t(void*, const uint8_t*, size_t)>("game.fn.savefile_write")(file, bytes.data(),
+                                                                                             bytes.size());
+    fld_wr<uint32_t>(file, kept_at, kept);
+    const auto* data = fld_rd<const uint8_t*>(file, b_fld("game.field.savefile.data"));
+    const auto size = fld_rd<uint64_t>(file, b_fld("game.field.savefile.size"));
+    return wrote == bytes.size() && size == bytes.size() && data &&
+           std::memcmp(data, bytes.data(), bytes.size()) == 0;
+}
+
+void apply_summary(void* entry, const D2sSummary& s) {
+    auto* e = static_cast<uint8_t*>(entry);
+    const intptr_t app = b_fld("game.field.frontend_character.appearance");
+    std::memcpy(e + app, s.appearance, kAppearanceLen);
+    std::memset(e + app + kAppearanceLen, 0, kAppearancePad);
+    fld_wr<uint8_t>(entry, b_fld("game.field.frontend_character.class"), s.klass);
+    fld_wr<uint8_t>(entry, b_fld("game.field.frontend_character.level"), s.level);
+    fld_wr<uint16_t>(entry, b_fld("game.field.frontend_character.progress_flags"), s.status);
+    fld_wr<uint8_t>(entry, b_fld("game.field.frontend_character.mode"), s.edition);
+    fld_wr<uint8_t>(entry, b_fld("game.field.frontend_character.header_byte"), s.header_byte);
 }
 
 int refresh_offline(void* entry) {
-    uint32_t player = kMaxLocalPlayers;
-    void* container = b_fn<void*(uint32_t*)>("game.fn.save_container_for_local_player")(&player);
-    if (!container || player >= kMaxLocalPlayers) return OL_CR_REFRESH_SAVE_CONTAINER_UNAVAILABLE;
-
+    void* system = b_fn<void*()>("game.fn.save_system_get")();
     const char* name = e_name(entry);
-    const char* dir = b_fn<const char*(void*)>("game.fn.save_container_directory")(container);
-    if (!dir || !*dir) {
+    SaveHandle handle;
+    if (!system || !handle.open(system, name)) return OL_CR_REFRESH_SAVE_CONTAINER_UNAVAILABLE;
+
+    void* file = find_cached_file(system, name, fld_rd<uint64_t>(entry, b_fld("game.field.frontend_character.tag")));
+    if (!file) return OL_CR_REFRESH_CACHE_FILE_NOT_FOUND;
+    const std::string file_name = cached_file_name(file);
+    const char* dir = b_fn<const char*()>("core.fn.active_save_directory")();
+    if (!dir || !*dir || !plain_d2s_name(file_name)) {
         log_line("WARN", "Offline character load failed: the cached save filename or active save directory "
                          "could not be resolved.");
         return OL_CR_REFRESH_DISK_READ_FAILED;
     }
-    const std::string file = std::string(name, strnlen(name, 256)) + ".d2s";
-    const std::filesystem::path path = u8_path(dir, std::strlen(dir)) / u8_path(file.c_str(), file.size());
+    const std::filesystem::path path = u8_path(dir) / u8_path(file_name);
 
     std::vector<uint8_t> bytes;
-    std::vector<uint8_t> summary(static_cast<size_t>(b_cst("game.const.save_summary_size")));
-    auto parse = b_fn<bool(const uint8_t*, size_t, void*)>("game.fn.save_summary_parse");
-    if (!read_d2s(path, &bytes) || !parse(bytes.data(), bytes.size(), summary.data())) {
+    D2sSummary summary{};
+    if (!read_d2s(path, &bytes) || !parse_d2s_summary(bytes, &summary)) {
         const std::u8string shown = path.u8string();
         char line[512];
         std::snprintf(line, sizeof(line), "Offline character load failed: could not read a valid D2S at \"%s\".",
@@ -298,28 +468,9 @@ int refresh_offline(void* entry) {
         log_line("WARN", line);
         return OL_CR_REFRESH_DISK_READ_FAILED;
     }
-    const auto name_off = static_cast<size_t>(b_fld("game.field.save_summary.name"));
-    const char* parsed = reinterpret_cast<const char*>(summary.data()) + name_off;
-    if (ascii_casecmp(std::string(parsed, strnlen(parsed, summary.size() - name_off)).c_str(), name, 256) != 0)
-        return OL_CR_REFRESH_DISK_READ_FAILED;
-    const auto level_off = static_cast<size_t>(b_fld("game.field.save_summary.level"));
-    const uint32_t version = d2s_version(bytes);
-    if ((version == kCurrentVersion || version == kExtendedVersion) && summary[level_off] == 0)
-        summary[level_off] = kUnknownLevel;
-
-    const intptr_t tag = fld_rd<intptr_t>(entry, b_fld("game.field.frontend_character.tag"));
-    const uint32_t slot = find_cache_entry(container, name, tag);
-    if (slot == b_fn<uint32_t(void*)>("game.fn.save_cache_entry_count")(container))
-        return OL_CR_REFRESH_CACHE_FILE_NOT_FOUND;
-    auto replace = b_fn<bool(void*, uint32_t, const uint8_t*, size_t)>("game.fn.save_cache_entry_replace");
-    if (!replace(container, slot, bytes.data(), bytes.size())) return OL_CR_REFRESH_CACHE_FILE_NOT_FOUND;
-    size_t cached_len = 0;
-    const uint8_t* cached =
-        b_fn<const uint8_t*(void*, uint32_t, size_t*)>("game.fn.save_cache_entry_bytes")(container, slot, &cached_len);
-    if (!cached || cached_len != bytes.size() || std::memcmp(cached, bytes.data(), bytes.size()) != 0)
-        return OL_CR_REFRESH_CACHE_FILE_NOT_FOUND;
-
-    b_fn<void(void*, const void*)>("game.fn.frontend_character_apply_summary")(entry, summary.data());
+    if (ascii_casecmp(summary.name, name, 256) != 0) return OL_CR_REFRESH_DISK_READ_FAILED;
+    if (!replace_cached_copy(file, bytes)) return OL_CR_REFRESH_CACHE_FILE_NOT_FOUND;
+    apply_summary(entry, summary);
     return OL_CR_REFRESH_RELOADED;
 }
 
@@ -498,14 +649,13 @@ void cancel_closed_difficulty_modal() {
     std::memcpy(g_reselect, p.name, sizeof(g_reselect));
 }
 
-void update_launch_buttons() {
+void update_launch_buttons(void* main_menu) {
     // TODO(dirty addendum): game routine that enables or disables a front-end button.
     auto set_enabled = b_fn<void(void*, bool)>("game.fn.ui_set_enabled");
-    auto** root = static_cast<void**>(b_var("game.var.root_ui"));
-    auto find = b_fn<void*(void*, const char*)>("game.fn.ui_find_panel");
-    if (!set_enabled || !root || !*root || !find) return;
-    void* quick = find(*root, "QuickPlayButton");
-    void* tcp = find(*root, "TCP");
+    auto find = b_fn<void*(void*, const char*)>("game.fn.widget_find_child");
+    if (!set_enabled || !find) return;
+    void* quick = find(main_menu, "QuickPlayButton");
+    void* tcp = find(main_menu, "TCP");
     if (!quick && !tcp) return;
     uint8_t sel[128] = {};
     auto get = b_fn<void(void*)>("game.fn.frontend_get_selected");
@@ -520,14 +670,14 @@ void update_launch_buttons() {
 
 /* ── Public entry points ────────────────────────────────────────────── */
 
-extern "C" void ol_cr_frontend_tick(void) {
-    if (!g_bind) return;
+extern "C" void ol_cr_frontend_tick(void* main_menu) {
+    if (!g_bind || !main_menu) return;
     if (g_load_failed) {
         g_load_failed = false;
         show_load_failed();
     }
     if (g_pending.valid && g_modal_open && !difficulty_modal_active()) cancel_closed_difficulty_modal();
-    update_launch_buttons();
+    update_launch_buttons(main_menu);
 }
 
 extern "C" bool ol_cr_frontend_has_pending(void) { return g_pending.valid; }

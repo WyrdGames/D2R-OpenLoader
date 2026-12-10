@@ -31,8 +31,8 @@ typedef enum ol_cr_refresh_result {
 void ol_cr_register_frontend(ol_cr_export_table_t* exports,
                              const ol_cr_bindings_t* bindings);
 
-/* Main-menu tick; driven by UpdateWidget (1002) on the panel manager. */
-void ol_cr_frontend_tick(void);
+/* Main-menu tick; UpdateWidget (1002) runs it for the game's main-menu panel, once per frame. */
+void ol_cr_frontend_tick(void* main_menu);
 
 /* Test accessors. */
 bool ol_cr_frontend_has_pending(void);

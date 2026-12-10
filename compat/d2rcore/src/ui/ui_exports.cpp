@@ -1486,7 +1486,6 @@ static void ui_UpdateWidget(void *w) {
             if (lc) lc();
 
             ol_cr_session_ui_frame_restore();
-            ol_cr_frontend_tick();
 
             auto ntf = get_fn<void()>(
                 "core.notify.ui_frame");
@@ -1525,6 +1524,12 @@ static void ui_UpdateWidget(void *w) {
                 if (ca == 1) wupd(child);
             }
         }
+
+        void *main_menu_vtable =
+            get_var("game.var.main_menu_panel_vtable");
+        if (main_menu_vtable &&
+            *static_cast<void **>(w) == main_menu_vtable)
+            ol_cr_frontend_tick(w);
     } catch (...) {
     }
 }

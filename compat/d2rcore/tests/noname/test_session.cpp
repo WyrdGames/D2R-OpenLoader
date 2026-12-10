@@ -29,19 +29,25 @@ std::vector<std::string> g_logs;
 int g_task_calls = 0;
 int g_cheats_calls = 0;
 int32_t g_cheats_value = -1;
-int32_t g_debug_disabled = 0;
-bool g_config_debug_disabled = false;
-uint8_t g_toggle_a = 1;
-uint8_t g_toggle_b = 1;
-uint8_t* g_toggles[] = {&g_toggle_a, &g_toggle_b, nullptr};
+uint8_t g_debug_disabled[2] = {0, 0x77};
+bool g_mod_disabled = false;
+uint8_t g_toggles[20];
 uint32_t g_materials_limit = 99;
 FakeItemData g_item_data;
 bool g_has_data = true;
+int g_stash_resets = 0;
 
 bool g_flag10 = false;
-int g_state_query_calls = 0;
+bool g_toggle_blocked = false;
+int g_toggle_calls = 0;
 FakeUnit g_player;
 bool g_has_player = false;
+
+int g_setting = 0;
+int32_t g_name_mode = 1;
+uint8_t g_names_byte = 0;
+int g_names_set_calls = 0;
+int g_names_apply_calls = 0;
 
 uintptr_t g_create_args[14];
 uintptr_t g_create_result = 1;
@@ -60,15 +66,30 @@ void fake_set_cheats(int32_t v) {
 
 void* fake_item_get_data(void*) { return g_has_data ? &g_item_data : nullptr; }
 
-uint8_t fake_state_query() {
-    ++g_state_query_calls;
-    g_flag10 = !g_flag10;
+uint8_t fake_toggle_automap() {
+    ++g_toggle_calls;
+    if (!g_toggle_blocked) g_flag10 = !g_flag10;
     return 0x5A;
 }
 
-int32_t fake_flag_query(int32_t index) { return index == 10 && g_flag10 ? 1 : 0; }
+uint8_t fake_ui_flag_get(int32_t index) { return index == 10 && g_flag10 ? 1 : 0; }
 
 void* fake_local_player() { return g_has_player ? &g_player : nullptr; }
+
+bool fake_mod_disabled() { return g_mod_disabled; }
+
+void fake_stash_reset() { ++g_stash_resets; }
+
+void* fake_item_name_display() { return &g_setting; }
+int32_t fake_setting_value(void* s) { return s == &g_setting ? g_name_mode : -1; }
+uint8_t fake_names_get(uint8_t index) { return index == 0 ? g_names_byte : 0xEE; }
+
+void fake_names_set(uint8_t index, uint8_t value) {
+    ++g_names_set_calls;
+    if (index == 0) g_names_byte = value;
+}
+
+void fake_names_apply() { ++g_names_apply_calls; }
 
 uintptr_t fake_create(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7,
                       uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12, uintptr_t a13,
@@ -92,20 +113,25 @@ struct Fixture {
 
     explicit Fixture(bool bind_all = true) {
         g_logs.clear();
-        g_task_calls = g_cheats_calls = g_state_query_calls = 0;
+        g_task_calls = g_cheats_calls = g_toggle_calls = g_stash_resets = 0;
+        g_names_set_calls = g_names_apply_calls = 0;
         g_cheats_value = -1;
-        g_debug_disabled = 0;
-        g_config_debug_disabled = false;
-        g_toggle_a = g_toggle_b = 1;
+        g_debug_disabled[0] = 0;
+        g_mod_disabled = false;
+        std::memset(g_toggles, 1, sizeof(g_toggles));
         g_materials_limit = 99;
         g_item_data = {};
         g_has_data = true;
         g_flag10 = false;
+        g_toggle_blocked = false;
         g_player = {};
         g_has_player = false;
+        g_name_mode = 1;
+        g_names_byte = 0;
         g_create_result = 1;
         std::memset(g_create_args, 0, sizeof(g_create_args));
         ol_cr_network_reset();
+        ol_cr_session_set_stash_tab_reset(nullptr);
         b.set_fn("core.fn.log", reinterpret_cast<V>(fake_log));
         b.set_field("game.field.item_data.material_quantity", offsetof(FakeItemData, quantity));
         b.set_field("game.field.unit.kind", offsetof(FakeUnit, kind));
@@ -114,12 +140,21 @@ struct Fixture {
             b.set_fn("game.fn.native_game_create", reinterpret_cast<V>(fake_create));
             b.set_fn("game.fn.item_get_data", reinterpret_cast<V>(fake_item_get_data));
             b.set_fn("game.fn.set_cheats_enabled", reinterpret_cast<V>(fake_set_cheats));
-            b.set_fn("game.fn.game_state_query", reinterpret_cast<V>(fake_state_query));
-            b.set_fn("game.fn.game_flag_query", reinterpret_cast<V>(fake_flag_query));
+            b.set_fn("game.fn.ui_toggle_automap", reinterpret_cast<V>(fake_toggle_automap));
+            b.set_fn("game.fn.ui_flag_get", reinterpret_cast<V>(fake_ui_flag_get));
+            b.set_fn("game.fn.showitems_state_get", reinterpret_cast<V>(fake_names_get));
+            b.set_fn("game.fn.showitems_state_set", reinterpret_cast<V>(fake_names_set));
+            b.set_fn("game.fn.showitems_apply_panel", reinterpret_cast<V>(fake_names_apply));
+            b.set_fn("game.fn.setting_item_name_display", reinterpret_cast<V>(fake_item_name_display));
+            b.set_fn("game.fn.setting_get_value", reinterpret_cast<V>(fake_setting_value));
             b.set_fn("game.fn.client_local_player_unit", reinterpret_cast<V>(fake_local_player));
-            b.set_var("game.var.debug_disabled", &g_debug_disabled);
-            b.set_var("core.config.debug_disabled", &g_config_debug_disabled);
-            b.set_var("core.debug.toggle_bytes", g_toggles);
+            b.set_fn("core.debug.mod_disabled_debug", reinterpret_cast<V>(fake_mod_disabled));
+            b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
+            for (int i = 0; i < 20; ++i) {
+                char name[48];
+                std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
+                b.set_var(name, &g_toggles[i]);
+            }
             b.set_var("core.config.set_materials_limit", &g_materials_limit);
         }
         ol_cr_session_register(t.get(), b.get());
@@ -133,6 +168,17 @@ struct Fixture {
     }
 };
 
+void enter_game() {
+    g_has_player = true;
+    g_player.kind = 0;
+}
+
+int zeroed_toggles() {
+    int n = 0;
+    for (uint8_t t : g_toggles) n += t == 0 ? 1 : 0;
+    return n;
+}
+
 bool logged(const std::string& line) {
     for (const auto& l : g_logs)
         if (l == line) return true;
@@ -141,6 +187,7 @@ bool logged(const std::string& line) {
 
 void test_S1_108_reset_log_and_cheats_on() {
     Fixture f;
+    ol_cr_session_set_stash_tab_reset(fake_stash_reset);
     ol::cr::network::leave_requested() = true;
     ol::cr::network::server_ending() = true;
     int task = 0;
@@ -149,28 +196,31 @@ void test_S1_108_reset_log_and_cheats_on() {
     CR_CHECK(logged("INFO Preparing the native game-creation task."));
     CR_CHECK(!ol::cr::network::leave_requested());
     CR_CHECK(!ol::cr::network::server_ending());
-    CR_CHECK(ol_cr_session_reapply_armed());
+    CR_CHECK(ol_cr_session_automap_armed());
+    CR_CHECK(ol_cr_session_item_names_armed());
+    CR_CHECK_EQ(g_stash_resets, 1);
     CR_CHECK_EQ(g_cheats_value, 1);
-    CR_CHECK_EQ(g_toggle_a, 1);
+    CR_CHECK_EQ(zeroed_toggles(), 0);
 }
 
 void test_S2_108_debug_disabled_by_game() {
     Fixture f;
-    g_debug_disabled = 1;
+    g_debug_disabled[0] = 1;
     int task = 0;
     f.f108(&task, &task);
     CR_CHECK_EQ(g_cheats_value, 0);
-    CR_CHECK_EQ(g_toggle_a, 0);
-    CR_CHECK_EQ(g_toggle_b, 0);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(g_debug_disabled[1], 0x77);
 }
 
-void test_S3_108_debug_disabled_by_config() {
+void test_S3_108_debug_disabled_by_mod_marker() {
     Fixture f;
-    g_config_debug_disabled = true;
+    g_mod_disabled = true;
     int task = 0;
     f.f108(&task, &task);
     CR_CHECK_EQ(g_cheats_value, 0);
-    CR_CHECK_EQ(g_toggle_a, 0);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
 }
 
 void test_S4_108_unbound() {
@@ -179,7 +229,7 @@ void test_S4_108_unbound() {
     CR_CHECK(f.f108(&task, nullptr) == nullptr);
     CR_CHECK(logged("ERROR CreateNativeGameTask: game.fn.native_game_task is unbound"));
     CR_CHECK(logged("ERROR CreateNativeGameTask: game.fn.set_cheats_enabled is unbound"));
-    CR_CHECK(ol_cr_session_reapply_armed());
+    CR_CHECK(ol_cr_session_automap_armed());
 }
 
 void test_S5_210_forwards_all_14() {
@@ -227,57 +277,102 @@ void test_S7_109_default_limit_when_unbound() {
 void test_S8_216_store_and_reapply() {
     Fixture f;
     CR_CHECK_EQ(f.f216(), 0x5A);
-    CR_CHECK(ol_cr_session_has_stored_state());
-    CR_CHECK(ol_cr_session_stored_state());
-    CR_CHECK(!ol_cr_session_reapply_armed());
+    CR_CHECK(ol_cr_session_automap_stored());
+    CR_CHECK(!ol_cr_session_automap_armed());
 
     int task = 0;
     f.f108(&task, nullptr);
     g_flag10 = false;
     ol_cr_session_ui_frame_restore();
-    CR_CHECK_EQ(g_state_query_calls, 1);
-    CR_CHECK(ol_cr_session_reapply_armed());
+    CR_CHECK_EQ(g_toggle_calls, 1);
+    CR_CHECK(ol_cr_session_automap_armed());
 
     g_has_player = true;
     g_player.kind = 1;
     ol_cr_session_ui_frame_restore();
-    CR_CHECK_EQ(g_state_query_calls, 1);
+    CR_CHECK_EQ(g_toggle_calls, 1);
 
     g_player.kind = 0;
     ol_cr_session_ui_frame_restore();
-    CR_CHECK_EQ(g_state_query_calls, 2);
+    CR_CHECK_EQ(g_toggle_calls, 2);
     CR_CHECK(g_flag10);
-    CR_CHECK(!ol_cr_session_reapply_armed());
+    CR_CHECK(!ol_cr_session_automap_armed());
 }
 
-void test_S9_reapply_disarms_when_matching() {
+void test_S9_reapply_retries_while_blocked() {
     Fixture f;
     f.f216();
     int task = 0;
     f.f108(&task, nullptr);
-    g_has_player = true;
-    const int before = g_state_query_calls;
+    g_flag10 = false;
+    g_toggle_blocked = true;
+    enter_game();
     ol_cr_session_ui_frame_restore();
-    CR_CHECK_EQ(g_state_query_calls, before);
-    CR_CHECK(!ol_cr_session_reapply_armed());
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK_EQ(g_toggle_calls, 3);
+    CR_CHECK(ol_cr_session_automap_armed());
+    g_toggle_blocked = false;
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK(g_flag10);
+    CR_CHECK(!ol_cr_session_automap_armed());
 }
 
-void test_S10_reapply_needs_a_stored_state() {
+void test_S10_reapply_closes_automap_before_any_216() {
     Fixture f;
     int task = 0;
     f.f108(&task, nullptr);
-    g_has_player = true;
+    enter_game();
     g_flag10 = true;
     ol_cr_session_ui_frame_restore();
-    CR_CHECK_EQ(g_state_query_calls, 0);
-    CR_CHECK(!ol_cr_session_reapply_armed());
+    CR_CHECK_EQ(g_toggle_calls, 1);
+    CR_CHECK(!g_flag10);
+    CR_CHECK(!ol_cr_session_automap_armed());
 }
 
 void test_S11_216_unbound() {
     Fixture f(false);
     CR_CHECK_EQ(f.f216(), 0);
-    CR_CHECK(logged("ERROR StoreGameState: game.fn.game_state_query is unbound"));
-    CR_CHECK(!ol_cr_session_has_stored_state());
+    CR_CHECK(logged("ERROR StoreGameState: game.fn.ui_toggle_automap is unbound"));
+    CR_CHECK(!ol_cr_session_automap_stored());
+}
+
+void test_S12_item_names_toggle_mode_restores_off() {
+    Fixture f;
+    int task = 0;
+    f.f108(&task, nullptr);
+    g_names_byte = 1;
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK_EQ(g_names_set_calls, 0);
+    CR_CHECK(ol_cr_session_item_names_armed());
+    enter_game();
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK_EQ(g_names_byte, 0);
+    CR_CHECK_EQ(g_names_apply_calls, 1);
+    CR_CHECK(!ol_cr_session_item_names_armed());
+}
+
+void test_S13_item_names_hold_mode_is_dropped() {
+    Fixture f;
+    int task = 0;
+    f.f108(&task, nullptr);
+    g_name_mode = 0;
+    g_names_byte = 1;
+    enter_game();
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK_EQ(g_names_set_calls, 0);
+    CR_CHECK_EQ(g_names_byte, 1);
+    CR_CHECK(!ol_cr_session_item_names_armed());
+}
+
+void test_S14_item_names_matching_state_untouched() {
+    Fixture f;
+    int task = 0;
+    f.f108(&task, nullptr);
+    enter_game();
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK_EQ(g_names_set_calls, 0);
+    CR_CHECK_EQ(g_names_apply_calls, 0);
+    CR_CHECK(!ol_cr_session_item_names_armed());
 }
 
 } // namespace
@@ -285,15 +380,18 @@ void test_S11_216_unbound() {
 int main() {
     test_S1_108_reset_log_and_cheats_on();
     test_S2_108_debug_disabled_by_game();
-    test_S3_108_debug_disabled_by_config();
+    test_S3_108_debug_disabled_by_mod_marker();
     test_S4_108_unbound();
     test_S5_210_forwards_all_14();
     test_S6_109_110_table();
     test_S7_109_default_limit_when_unbound();
     test_S8_216_store_and_reapply();
-    test_S9_reapply_disarms_when_matching();
-    test_S10_reapply_needs_a_stored_state();
+    test_S9_reapply_retries_while_blocked();
+    test_S10_reapply_closes_automap_before_any_216();
     test_S11_216_unbound();
+    test_S12_item_names_toggle_mode_restores_off();
+    test_S13_item_names_hold_mode_is_dropped();
+    test_S14_item_names_matching_state_untouched();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }
