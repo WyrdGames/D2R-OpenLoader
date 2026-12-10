@@ -127,17 +127,26 @@ bool apply_value_bindings(std::istream &in, ol_cr_bindings_t *bindings, ValueBin
 bool load_value_bindings(const std::string &path, ol_cr_bindings_t *bindings, ValueBindingStats *stats,
                          std::string *error) {
     namespace fs = std::filesystem;
-    for (const fs::path &part : fs::path(path).lexically_normal()) {
-        if (part == "evidence") {
-            if (error) *error = path + ": bindings values are not read from an evidence directory";
-            return false;
-        }
-    }
-    std::ifstream in(path);
-    if (!in) {
-        if (error) *error = path + ": cannot open";
+    auto refuse = [&](const std::string &why) {
+        if (error) *error = path + ": " + why;
         return false;
-    }
+    };
+    auto in_evidence = [](const fs::path &p) {
+        for (const fs::path &part : p)
+            if (part == "evidence") return true;
+        return false;
+    };
+    // The path as given, then the real file it names: a symlink alias of a file under evidence/ is refused too, and the
+    // file that gets opened is the one that was checked.
+    if (in_evidence(fs::path(path).lexically_normal()))
+        return refuse("bindings values are not read from an evidence directory");
+    std::error_code ec;
+    const fs::path real = fs::canonical(path, ec);
+    if (ec) return refuse("cannot resolve (" + ec.message() + ")");
+    if (in_evidence(real)) return refuse("bindings values are not read from an evidence directory (resolves to " +
+                                         real.string() + ")");
+    std::ifstream in(real);
+    if (!in) return refuse("cannot open");
     return apply_value_bindings(in, bindings, stats, error);
 }
 

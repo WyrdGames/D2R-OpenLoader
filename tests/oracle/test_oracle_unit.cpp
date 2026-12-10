@@ -758,6 +758,49 @@ value = 4
           err.find("evidence") != std::string::npos);
     ol_cr_bindings_destroy(b);
 }
+
+// A symlink that resolves into an evidence directory is refused as the evidence file itself is, whatever it is called.
+void test_bindings_symlink_into_evidence() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("ol_oracle_vb_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "evidence");
+    fs::create_directories(root / "plain");
+    const char *table = "[[binding]]\nname = \"game.const.unit_vb_link\"\nkind = \"const\"\nvalue = 9\n";
+    {
+        std::ofstream(root / "evidence" / "x.toml") << table;
+        std::ofstream(root / "plain" / "y.toml") << table;
+    }
+    std::error_code ec;
+    fs::create_symlink(root / "evidence" / "x.toml", root / "plain" / "alias.toml", ec);
+    CHECK(!ec);
+    fs::create_directory_symlink(root / "evidence", root / "plain" / "dir_alias", ec);
+    CHECK(!ec);
+    fs::create_symlink("alias.toml", root / "plain" / "chain.toml", ec);
+    CHECK(!ec);
+    fs::create_symlink(root / "plain" / "y.toml", root / "plain" / "ok_link.toml", ec);
+    CHECK(!ec);
+
+    for (const char *name : {"alias.toml", "dir_alias/x.toml", "chain.toml"}) {
+        ol_cr_bindings_t *b = ol_cr_bindings_create();
+        oracle::ValueBindingStats st;
+        std::string err;
+        CHECK(!oracle::load_value_bindings((root / "plain" / name).string(), b, &st, &err));
+        CHECK(err.find("evidence") != std::string::npos);
+        CHECK(st.consts == 0 && ol_cr_bindings_get_const(b, "game.const.unit_vb_link") == 0);
+        ol_cr_bindings_destroy(b);
+    }
+    // A symlink to an ordinary file still loads, and so does the file itself.
+    for (const char *name : {"ok_link.toml", "y.toml"}) {
+        ol_cr_bindings_t *b = ol_cr_bindings_create();
+        oracle::ValueBindingStats st;
+        std::string err;
+        CHECK(oracle::load_value_bindings((root / "plain" / name).string(), b, &st, &err));
+        CHECK(st.consts == 1 && ol_cr_bindings_get_const(b, "game.const.unit_vb_link") == 9);
+        ol_cr_bindings_destroy(b);
+    }
+    fs::remove_all(root);
+}
 } // namespace
 
 int main() {
@@ -769,6 +812,7 @@ int main() {
     test_hook_values();
     test_registration_misses();
     test_value_bindings();
+    test_bindings_symlink_into_evidence();
     test_forward();
     test_float_slot();
     test_fake_data();
