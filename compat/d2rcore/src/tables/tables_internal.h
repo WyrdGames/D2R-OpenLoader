@@ -55,6 +55,16 @@ void fw(void* obj, intptr_t off, T v) {
     std::memcpy(static_cast<char*>(obj) + off, &v, sizeof(T));
 }
 
+// ── Table rows ──────────────────────────────────────────────
+// Rows of one game table, laid out stride bytes apart; an unbound stride is fatal.
+struct TableRows {
+    explicit TableRows(const char* stride_const);
+    void* operator()(void* rows, int64_t i) const {
+        return static_cast<char*>(rows) + static_cast<size_t>(i) * stride;
+    }
+    size_t stride;
+};
+
 // ── Error handling (interceptable for testing) ──────────────
 extern thread_local constinit std::jmp_buf g_intercept_jmp;
 extern thread_local constinit bool g_intercept_active;
@@ -63,7 +73,8 @@ extern thread_local constinit int g_last_exit_code;
 extern thread_local constinit bool g_did_abort;
 
 [[noreturn]] void Fatal(const char* msg);
-[[noreturn]] void TablesAbort();
+// Logs reason as an ERROR before aborting.
+[[noreturn]] void TablesAbort(const char* reason);
 [[noreturn]] void TablesExit(int code);
 void TablesLog(const char* cat, const char* msg);
 
@@ -74,6 +85,11 @@ void TablesLog(const char* cat, const char* msg);
 uint32_t SeedStep(void* seed_pair);
 
 // ── Game vector operations ──────────────────────────────────
+// Capacity bit 63 marks storage the vector does not own, which is never freed.
+inline constexpr uint64_t kVecExternalBit = 1ULL << 63;
+int64_t VecCapacity(const void* vec);
+bool VecExternal(const void* vec);
+void VecSetCapacity(void* vec, int64_t capacity, bool external);
 int64_t VecElemLimit(size_t elem_size);
 void VecGrow(void* vec, int64_t n, size_t elem_size);
 void VecResize(void* vec, int64_t n, size_t elem_size);
