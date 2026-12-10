@@ -554,6 +554,8 @@ service, and an implementation must not add either. Errors follow rule E.
    - for kinds in `game.const.unit_kinds_static_path`: `game.field.unit_path`, then
      `game.field.static_path_room`;
    - for every other kind: `game.field.unit_path`, then `game.field.dynamic_path_room`.
+
+   The unit kind is 32-bit.
 3. Follow room → `game.field.room_detail` → `game.field.room_detail_level` →
    `game.field.level_id`.
 4. Return the level id. Any null link along the way returns 0.
@@ -576,19 +578,14 @@ Returns `ItemHandednessOneHanded` (1), `ItemHandednessTwoHanded` (2) or `ItemHan
       - `game.field.item_record_two_handed` is set;
       - `game.fn.item_is_type(item, game.const.itemtype_charstats_offhand)` is true.
 
-      Return 2 when `policy = 0` (`ItemHandednessUseCharStatsPolicy`) and the class's
-      `damageAsOneHanded` column is 0; otherwise return 1.
+      Look up the player's CharStats row with `game.fn.get_charstats_row`.
+      - If the lookup fails: return 2 for `policy = 0` (`ItemHandednessUseCharStatsPolicy`), and 1
+        for any other policy.
+      - If it succeeds: return 2 when `policy = 0` and
+        `game.field.charstats_row_offhand_one_hand_allowed` is clear; otherwise return 1.
    2. **One-or-two-hand class.** If the player class is `game.const.class_one_or_two_hand` and
       `game.field.item_record_one_or_two_handed` is set, return 3.
 4. Return 2 if `game.field.item_record_two_handed` is set, otherwise 1.
-
-Unit kinds and player classes are 32-bit, the game version and the two item-record flags are bytes.
-If a binding this export needs is unbound, it returns 1 and reads nothing.
-
-**CharStats columns.** The game's CharStats row has no off-hand columns. They come from
-`core.fn.charstats_two_handed_columns(uint8_t version, int32_t classId, uint16_t* restrictItemType,
-uint8_t* damageAsOneHanded) -> bool`, which returns true only when it has published columns for that
-class. When it is unbound or returns false, both columns are 0.
 
 ### 3.4 `CanEquipItemPair` (ordinal 2003)
 
@@ -603,28 +600,23 @@ A *weapon* is an item for which `game.fn.item_is_type(item, game.const.itemtype_
 *hand slot* is a `bodyLocation` in `game.const.body_locations_hands`, the set of four hand slots:
 right, left and their alternates.
 
-The rules are applied in order; the first rule that returns decides. When rule 1 does not apply and
-any binding of this export or of `GetItemHandednessForUnit` is unbound, return false.
-
-An item's *item-type row* is row `game.fn.item_get_type_id(item)` of the table at
-`game.field.tables.item_types.rows` (`.count` rows of `game.const.item_type_row_stride` bytes) in
-`game.fn.get_data_tables(version of the item)`. An item has no row when it is not an item unit, its
-type id is negative or past the count, or there is no table.
+The rules are applied in order; the first rule that returns decides.
 
 1. **Missing item.** `first` or `second` is null → true.
 2. **Launcher and ammunition.** For (a, b) = (first, second), then (second, first): if a's item-type
-   row has an ammunition type `T = game.field.itemtype_record_ammo_type` (16-bit, not 0) and
+   record has a launcher ammo type `T = game.field.itemtype_record_ammo_type` (not "none") and
    `game.fn.item_is_type(b, T)` is true → true.
-3. **Ammunition without its launcher.** If the item-type row of `first` or of `second` has a non-zero
-   16-bit `game.field.itemtype_record_launcher_type` → false.
+3. **Ammunition without its launcher.** If `first`'s item-type record has a non-"none"
+   `game.field.itemtype_record_launcher_type` → false. Otherwise, if `second`'s does → false.
 4. **Two-handed.** If `GetItemHandednessForUnit(unit, first, 1) = 2` or
    `GetItemHandednessForUnit(unit, second, 1) = 2` → false.
 5. **CharStats off-hand rule.** Applies only when `flags & 1` is set, `unit` is a player, and the
    player class is `game.const.class_charstats_offhand`.
    1. If both items are weapons → false.
    2. If exactly one is a weapon, call it W and call the other O. If
-      `GetItemHandednessForUnit(unit, W, 0) = 2`, let `V` be the class's `restrictItemType` column.
-      If `V` is neither 0 nor 0xFFFF and `game.fn.item_is_type(O, V)` is false → false.
+      `GetItemHandednessForUnit(unit, W, 0) = 2`, look up the player's CharStats row. When the
+      lookup succeeds, `V = game.field.charstats_row_offhand_itemtype` is set (neither 0 nor -1),
+      and `game.fn.item_is_type(O, V)` is false → false.
    3. Otherwise continue to rule 6.
 6. **Weapon pairing outside dual wield.** If not both items are weapons, or `bodyLocation` is not a
    hand slot → return whether at least one of the two is a weapon. So a weapon plus a non-weapon is
@@ -632,14 +624,15 @@ type id is negative or past the count, or there is no table.
 7. **Dual wield.** Both items are weapons and `bodyLocation` is a hand slot.
    - `unit` null → false.
    - Player of class `game.const.class_dual_wield_any` → true.
-   - Player of class `game.const.class_dual_wield_same_type` → whether both items are of type
-     `game.const.itemtype_dual_wield_same`.
+   - Player of class `game.const.class_dual_wield_same_type` → if
+     `game.fn.item_is_type(first, game.const.itemtype_dual_wield_same)` is true, return whether
+     `game.fn.item_is_type(second, game.const.itemtype_dual_wield_same)` is true. If `first` is not
+     of that type → false.
    - Any other player class → false.
-   - Monster: if its class id is negative → false. Let R =
-     `game.fn.get_monstats_record(version, classId)`; if R is null → false. Let P and S be the 16-bit
-     `game.field.monster_record_hand_itemtype_primary` and `..._secondary`. Let F be P when
-     `bodyLocation` is `game.const.body_loc_right_hand` or `..._right_hand_alt`, otherwise S. If F or
-     S is 0xFFFF → false. Otherwise return whether `first` is of type F **and** `second` is of type S.
+   - Monster: let R = `game.fn.get_monster_record(unit)`. If R is null, or
+     `game.field.monster_record_hand_itemtype_primary` or
+     `game.field.monster_record_hand_itemtype_secondary` is "none" → false. Otherwise return whether
+     `first` is of the primary type **and** `second` is of the secondary type.
    - Any other unit kind → false.
 
 ### 3.5 `GenerateUnitCastId` (ordinal 2004)
@@ -737,10 +730,7 @@ Steps:
 | `game.field.unit_class_id` | field | the unit's class id |
 | `game.field.unit_player_class` | field | a player unit's class |
 | `game.fn.get_item_record` | function | item record lookup |
-| `game.fn.item_get_type_id` | function | an item's item-type id, negative for none |
-| `game.field.tables.item_types.rows` | field | data tables: the item-type rows |
-| `game.field.tables.item_types.count` | field | data tables: the item-type row count (64-bit) |
-| `game.const.item_type_row_stride` | constant | bytes per item-type row |
+| `game.fn.get_item_type_record` | function | an item's item-type record |
 | `game.field.item_record_two_handed` | field | item record: two-handed flag |
 | `game.field.item_record_one_or_two_handed` | field | item record: one-or-two-handed flag |
 | `game.field.itemtype_record_ammo_type` | field | item-type record: the ammunition type a launcher fires |
@@ -754,9 +744,10 @@ Steps:
 | `game.const.class_charstats_offhand` | constant | the class governed by the CharStats off-hand rule |
 | `game.const.class_dual_wield_any` | constant | the class that may dual-wield any one-handed weapons |
 | `game.const.class_dual_wield_same_type` | constant | the class that may dual-wield only `itemtype_dual_wield_same` pairs |
-| `core.fn.charstats_two_handed_columns` | function | optional: a class's two off-hand CharStats columns |
-| `game.fn.get_monstats_record` | function | the monster record for a game version and class |
-| `game.const.body_loc_right_hand`, `game.const.body_loc_right_hand_alt` | constant | the right-hand body locations |
+| `game.fn.get_charstats_row` | function | CharStats row of a player |
+| `game.field.charstats_row_offhand_one_hand_allowed` | field | CharStats row: off-hand one-hand allowance |
+| `game.field.charstats_row_offhand_itemtype` | field | CharStats row: the required off-hand item type |
+| `game.fn.get_monster_record` | function | a monster unit's monster record |
 | `game.field.monster_record_hand_itemtype_primary` | field | monster record: the item type for the primary hand |
 | `game.field.monster_record_hand_itemtype_secondary` | field | monster record: the item type for the secondary hand |
 | `game.field.game_cast_group_counter` | field | the game's cast-group counter |
@@ -868,7 +859,7 @@ literal strings. Not a single game, archive or image byte is used.
 | V-2002-1 | `GetItemHandednessForUnit` | null item | 1 |
 | V-2002-2 | `GetItemHandednessForUnit` | non-player unit; record two-handed | 2 |
 | V-2002-3 | `GetItemHandednessForUnit` | one-or-two-hand class player; record one-or-two-handed | 3 |
-| V-2002-4 | `GetItemHandednessForUnit` | CharStats off-hand class player; two-handed item of the off-hand type; `damageAsOneHanded` 0; policy 0 / 1 | 2 / 1 |
+| V-2002-4 | `GetItemHandednessForUnit` | CharStats off-hand class player; two-handed item of the off-hand type; row allowance clear; policy 0 / 1 | 2 / 1 |
 | V-2003-1 | `CanEquipItemPair` | `second` null | true |
 | V-2003-2 | `CanEquipItemPair` | launcher whose ammo type is A, plus an item of type A | true (rule 2) |
 | V-2003-3 | `CanEquipItemPair` | an ammunition item (launcher type set) plus a shield, either order | false (rule 3) |
@@ -885,8 +876,7 @@ literal strings. Not a single game, archive or image byte is used.
 | V-2003-14 | `CanEquipItemPair` | as V-2003-13, second weapon of another type | false (rule 7) |
 | V-2003-15 | `CanEquipItemPair` | two one-handed weapons, hand slot, any other class | false (rule 7) |
 | V-2003-16 | `CanEquipItemPair` | two one-handed weapons, hand slot, unit null | false (rule 7) |
-| V-2003-17 | `CanEquipItemPair` | monster whose record names types P and S; right hand, first of P, second of S / left hand, same items | true / false (rule 7) |
-| V-2003-18 | `CanEquipItemPair` | a needed binding unbound, two items / `second` null | false / true |
+| V-2003-17 | `CanEquipItemPair` | monster whose record names types P and S; first of P, second of S / second not of S | true / false (rule 7) |
 | V-2004-1 | `GenerateUnitCastId` | null | `UINT32_MAX` |
 | V-2004-2 | `GenerateUnitCastId` | counter 5 | returns 6; counter 6 |
 | V-2004-3 | `GenerateUnitCastId` | counter 2147483646 | returns 1; counter 1 |

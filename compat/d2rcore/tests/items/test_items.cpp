@@ -693,6 +693,7 @@ static void register_all(ol::cr::Bindings& b) {
     S("svc.item_interaction.dispatch_inventory_use",         fake_dispatch_inv);
     S("svc.item_interaction.dispatch_belt_use",              fake_dispatch_belt);
     S("svc.settings.items",                                  fake_settings);
+    S("svc.grp02.can_equip_item_pair",                       fake_can_equip);
 
     /* game.var */
     b.set_var("game.var.missing_string_text", &g_missing_ptr);
@@ -1999,12 +2000,10 @@ int main(int argc, char** argv) {
     ol::cr::Bindings bindings;
     ol::cr::ExportTable exports;
     register_all(bindings);
-    CR_CHECK(ol_cr_export_table_register(exports.get(), 2003, "CanEquipItemPair",
-                                         reinterpret_cast<void (*)(void)>(&fake_can_equip)));
     ol_cr_register_items(exports.get(), bindings.get());
     g_et = &exports;
 
-    CR_CHECK_EQ(exports.count(), 29u);
+    CR_CHECK_EQ(exports.count(), 28u);
 
     V1();  V2();  V3();  V4();  V4b(); V5();
     V6();  V7();  V8();  V9();
