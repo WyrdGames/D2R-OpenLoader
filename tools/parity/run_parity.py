@@ -206,7 +206,7 @@ def cmd_tier2(cfg: dict, out: Path, run: dict) -> int:
     check_gate(cfg, workers)
     names = _optional(cfg, "names")
     na = {label: core.get("na_reason", "core-only") for label, core in cfg["cores"].items() if core["mode"] == "core-only"}
-    sites = patchdiff.classify(workers.dirs, image, names, na)
+    sites = patchdiff.classify(workers.dirs, image, names, na, cfg["reference"])
     errs = parity_schema.validate_patchsites(sites)
     if errs:
         raise InputError("patchdiff produced an invalid patchsites.json: " + "; ".join(errs[:5]))

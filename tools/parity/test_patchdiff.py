@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import parity_schema as ps
+import parity_report
 import patchdiff
 
 BASE = 0x140000000
@@ -155,7 +156,7 @@ class ClassifyTests(unittest.TestCase):
         sub = self.root / kw.get("sub", "w")
         dirs = {"ref": write_worker(sub / "ref", "ref", self.sha, ref, kw.get("ref_volatile", ())),
                 "ours": write_worker(sub / "ours", "ours", self.sha, ours)}
-        out = patchdiff.classify(dirs, self.image, kw.get("names", self.names), {"rr": "image build differs"})
+        out = patchdiff.classify(dirs, self.image, kw.get("names", self.names), {"rr": "image build differs"}, "ref")
         self.assertEqual(ps.validate_patchsites(out), [])
         return out
 
@@ -345,22 +346,43 @@ class ClassifyTests(unittest.TestCase):
         prev["core_exports"] = [{"ord": 9, "rva": "0x1230"}]
         early = [memmap_phase(p) for p in ps.PHASES[:3]]
         (d / "memmap.json").write_text(json.dumps({"v": 1, "phases": early + [prev]}))
-        out = patchdiff.classify({"ref": d}, self.image, self.names, {})
+        out = patchdiff.classify({"ref": d}, self.image, self.names, {}, "ref")
         self.assertEqual(self.site(out, 0x1000)["by"]["ref"]["target"], {"space": "core", "ord": 9})
         (d / "memmap.json").write_text(json.dumps({"v": 1, "phases": early}))
         with self.assertRaises(patchdiff.PatchdiffError):
-            patchdiff.classify({"ref": d}, self.image, self.names, {})
+            patchdiff.classify({"ref": d}, self.image, self.names, {}, "ref")
+
+    def test_a_core_only_reference_keeps_its_role_and_nothing_is_compared(self):
+        writes = [write(0x1000, jmp_rel(0x1000, CORE + 0x1230)), write(0x10C0, b"\xc3")]
+        ours = {"ours": write_worker(self.root / "ours", "ours", self.sha, writes)}
+        alone = {"ref": write_worker(self.root / "ref", "ref", self.sha, writes)}
+        coverage = self.root / "coverage.tsv"
+        coverage.write_text("7\tSeven\tg\tplugin\ta\n")
+        for dirs, na, unread in ((ours, {"ref": "core-only"}, "ref"), (alone, {"ours": "core-only"}, "ours")):
+            out = patchdiff.classify(dirs, self.image, None, na, "ref")
+            self.assertEqual(ps.validate_patchsites(out), [])
+            self.assertEqual(out["labels"][0], "ref")
+            self.assertEqual({s["verdict"] for s in out["sites"]}, {"inapplicable"})
+            sites = self.root / "patchsites.json"
+            sites.write_text(json.dumps(out))
+            parity, md = parity_report.build(coverage, None, sites, None, {})
+            self.assertEqual(parity["inputs"]["reference"], "ref")
+            self.assertEqual(parity["inputs"]["tiers"]["t2"], "inapplicable")
+            self.assertEqual(parity["takeovers_ref_only"], [])
+            self.assertEqual(parity["ordinals"][0]["t2"]["verdict"], "inapplicable")
+            self.assertIn(f"Inapplicable: no patch evidence for {unread}", md)
+            self.assertNotIn("None.\n\n## Ours only", md)
 
     def test_rejects_other_image(self):
         dirs = {"ref": write_worker(self.root / "ref", "ref", "00" * 32, [])}
         with self.assertRaises(patchdiff.PatchdiffError):
-            patchdiff.classify(dirs, self.image, None, {})
+            patchdiff.classify(dirs, self.image, None, {}, "ref")
 
     def test_missing_writes_file(self):
         d = write_worker(self.root / "ref", "ref", self.sha, [])
         (d / "writes-prepare.jsonl").unlink()
         with self.assertRaises(patchdiff.PatchdiffError):
-            patchdiff.classify({"ref": d}, self.image, None, {})
+            patchdiff.classify({"ref": d}, self.image, None, {}, "ref")
 
 
 if __name__ == "__main__":

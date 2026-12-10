@@ -10,6 +10,7 @@ them; PE-header ranges (the loader's own header sits at the base) and IAT slots 
 binding, not a takeover) are excluded and counted in summary.excluded, and contiguous pointer runs are listed in
 summary.tables. With --ours-patchsites the entries are
 joined with our tier 2 sites, so ref_only lists the game functions the recorded core takes over that ours doesn't.
+Without them nothing is compared and every verdict is inapplicable.
 --image (the game executable) adds .pdata function starts, sections and the IAT; without it the diff's own flags
 decide. Exit: 0 written, 2 input or output error, 77 diff absent.
 """
@@ -40,7 +41,6 @@ HOW_BRANCH = ("jmp", "call")
 HOW_PTR = "ptr"
 IMAGE_MODULE = "image"
 CODE_TARGET_SPACES = ("core", "image", "system")
-SITE_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
 PTR_KINDS = ("iat", "vtable", "fnptr", "data_ptr")
 TABLE_MIN = 4
 
@@ -290,7 +290,7 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
             "section": sec.name if sec else (theirs or meta).get("section"),
             "func": _h(func) if func is not None else meta.get("func"), "func_name": meta.get("func_name"),
             "by": {ref: {"phase": PHASE, "kind": theirs["kind"], "target": theirs["target"]} if theirs else None},
-            "verdict": _verdict(theirs, mine),
+            "verdict": _verdict(theirs, mine) if ours_sites is not None else "inapplicable",
         }
         if ours_sites is not None:
             rec["by"][ours] = mine

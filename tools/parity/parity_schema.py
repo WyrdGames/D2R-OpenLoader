@@ -37,7 +37,7 @@ CODE_KINDS = ("inline_hook", "inline_hook_mid", "ret_patch", "nop_patch", "code_
 SLOT_KINDS = ("iat", "vtable", "fnptr", "data_ptr", "data")
 SITE_FAMILIES = ("code", "slot")
 TARGET_SPACES = ("core", "image", "alloc", "host", "tlshost", "system", "heap", "null")
-SITE_VERDICTS = ("match", "differ", "ref_only", "ours_only", "host_only")
+SITE_VERDICTS = ("match", "differ", "ref_only", "ours_only", "host_only", "inapplicable")
 ROLLUP = ("match", "mismatch", "missing", "untested", "opaque")
 
 MAX_RESULT_WRITES = 64

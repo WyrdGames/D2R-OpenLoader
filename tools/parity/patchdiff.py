@@ -20,7 +20,7 @@ import pe_surface
 DIR_EXCEPTION = 3
 DIR_IAT = 12
 SCN_EXECUTE = 0x20000000
-VERDICT_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
+VERDICT_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match", "inapplicable")
 MAX_HOOK = 14
 OPAQUE_SPACES = ("heap", "alloc")
 
@@ -443,14 +443,14 @@ def verdict(ref: Entry | None, others: list[Entry | None]) -> str:
     return "match" if all(e is not None and same(ref, e) for e in others) else "differ"
 
 
-def classify(worker_dirs: dict[str, Path], image: Path, names: Path | None, na: dict[str, str]) -> dict:
+def classify(worker_dirs: dict[str, Path], image: Path, names: Path | None, na: dict[str, str], reference: str) -> dict:
     """Build patchsites.json.
 
-    worker_dirs: label -> worker output dir (worker.json, memmap.json, writes-<phase>.jsonl), image-mode labels only,
-        reference label first (diffcall.run_tier2 returns them in that order).
+    worker_dirs: label -> worker output dir (worker.json, memmap.json, writes-<phase>.jsonl), image-mode labels only.
     image: the mapped image file; sections come from pe_surface.read_surface, functions from its .pdata.
     names: optional TSV "rva<TAB>name" for func_name; None leaves func_name null.
     na: label -> reason for labels with no image (core-only), copied to patchsites["na"].
+    reference: the configured reference, always labels[0]; with no worker for it or for any other label, no site is compared.
     Returns the patchsites dict (v, image, labels, na, volatile_pages, sites, summary).
     """
     if not worker_dirs:
@@ -460,12 +460,14 @@ def classify(worker_dirs: dict[str, Path], image: Path, names: Path | None, na: 
     labels = [load_label(name, d, img.sha256) for name, d in worker_dirs.items()]
     skip = {_i(p) for lab in labels for p in lab.volatile}
     per_label = {lab.name: label_entries(lab, img, skip) for lab in labels}
-    ref, others = labels[0].name, [lab.name for lab in labels[1:]]
+    others = [lab.name for lab in labels if lab.name != reference]
+    compared = reference in per_label and bool(others)
+    order = [reference, *others]
     keys = sorted({k for entries in per_label.values() for k in entries})
 
     sites = []
     for key in keys:
-        found = {name: per_label[name].get(key) for name in per_label}
+        found = {name: per_label.get(name, {}).get(key) for name in order}
         first = next(e for e in found.values() if e is not None)
         rva, family = key
         sec = img.section(rva)
@@ -476,7 +478,7 @@ def classify(worker_dirs: dict[str, Path], image: Path, names: Path | None, na: 
             "section": sec.name if sec else None, "func": _h(func) if func is not None else None,
             "func_name": func_name,
             "by": {name: (e.by() if e else None) for name, e in found.items()},
-            "verdict": verdict(found[ref], [found[o] for o in others]),
+            "verdict": verdict(found[reference], [found[o] for o in others]) if compared else "inapplicable",
         })
 
     summary: dict[str, dict[str, int]] = {"by_verdict": {}, "by_kind": {}, "by_section": {}}
@@ -485,8 +487,9 @@ def classify(worker_dirs: dict[str, Path], image: Path, names: Path | None, na: 
                               ("by_section", s["section"] or "(none)")):
             summary[bucket][value] = summary[bucket].get(value, 0) + 1
     return {
-        "v": ps.SCHEMA_VERSION, "image": {"sha256": img.sha256}, "labels": [lab.name for lab in labels],
-        "na": dict(na), "volatile_pages": {lab.name: lab.volatile for lab in labels},
+        "v": ps.SCHEMA_VERSION, "image": {"sha256": img.sha256}, "labels": order,
+        "na": na if reference in per_label else {reference: "no patch evidence", **na},
+        "volatile_pages": {reference: [], **{lab.name: lab.volatile for lab in labels}},
         "sites": sites, "summary": summary,
     }
 

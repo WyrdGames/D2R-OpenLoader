@@ -214,7 +214,7 @@ def check_sites(out: Path, fix: dict[str, int]) -> None:
     kinds = {s["kind"] for s in sites["sites"]}
     check(kinds == set(parity_schema.CODE_KINDS + parity_schema.SLOT_KINDS), f"kinds seen {sorted(kinds)}")
     verdicts = {s["verdict"] for s in sites["sites"]}
-    check(verdicts == set(parity_schema.SITE_VERDICTS) - {"host_only"}, f"verdicts seen {sorted(verdicts)}")
+    check(verdicts == set(parity_schema.SITE_VERDICTS) - {"host_only", "inapplicable"}, f"verdicts seen {sorted(verdicts)}")
 
 
 def check_calls(out: Path) -> None:
@@ -300,6 +300,20 @@ def check_worker_output(cfg: dict, work: Path) -> None:
     untouched("dangling worker.json link")
 
 
+def check_core_only_reference(cfg: dict, work: Path) -> None:
+    """A reference without patch evidence keeps its role, and no site is attributed to either core."""
+    cores = dict(cfg["cores"], **{REF: dict(cfg["cores"][REF], mode="core-only")})
+    (work / "core-only.json").write_text(json.dumps(dict(cfg, cores=cores)), encoding="utf-8")
+    out = work / "out-core-only"
+    proc = subprocess.run([sys.executable, str(TOOLS / "run_parity.py"), "tier2", "--config", str(work / "core-only.json"),
+                           "--out", str(out)], capture_output=True, text=True, timeout=120)
+    check(proc.returncode == 0, f"tier2 with a core-only reference exited {proc.returncode}: {proc.stderr[-300:]}")
+    sites = validated(out / "patchsites.json", parity_schema.validate_patchsites)
+    check(sites["labels"] == [REF, OURS], f"core-only reference: labels {sites['labels']}")
+    verdicts = {s["verdict"] for s in sites["sites"]}
+    check(verdicts == {"inapplicable"}, f"core-only reference: verdicts {sorted(verdicts)}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker", type=Path, required=True)
@@ -331,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         check_calls(out)
         check_report(out, proc.stdout)
         check_worker_output(cfg, work)
+        check_core_only_reference(cfg, work)
     except (Failed, subprocess.SubprocessError, OSError) as exc:
         print(f"FAIL: {exc} (work dir kept: {work})", file=sys.stderr)
         return 1

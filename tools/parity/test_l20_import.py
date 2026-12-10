@@ -165,7 +165,7 @@ class ImgDiffTest(unittest.TestCase):
         self.assertNotIn(("0x3100", "slot"), s)
         self.assertEqual(ref[("0x3200", "slot")], ("data_ptr", {"space": "heap"}))
         self.assertTrue(all(v["by"][REF_LABEL]["phase"] == "initialize" for v in s.values()))
-        self.assertTrue(all(v["verdict"] == "ref_only" for v in s.values()))
+        self.assertTrue(all(v["verdict"] == "inapplicable" for v in s.values()))
 
     def test_noise_pages_are_volatile_and_excluded(self) -> None:
         out = imd.convert(json.loads(json.dumps(DIFF)), REF_LABEL, CORE)
@@ -316,6 +316,9 @@ class RunParityL20Test(unittest.TestCase):
             self.assertTrue((out / "recorded" / "patchsites.json").is_file())
             md = (out / "REPORT.md").read_text()
             self.assertIn("| 0x1000 |", md)
+            self.assertIn(f"Game functions {REF_LABEL} patches: ", md)
+            self.assertNotIn(f"{REF_LABEL} takes over", md)
+            self.assertEqual(parity["recorded"]["takeovers_ref_only"], [])
             self.assertIn("## Recorded session (real launcher)", md)
             self.assertIn(run_parity.IMAGE_MODE_NA, md)
 

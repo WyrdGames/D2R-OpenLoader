@@ -19,7 +19,7 @@ OPAQUE = "opaque"
 OPAQUE_LINE = "opaque (not comparable under D-3)"
 STUB_CLASSES = ("c", "d")
 CLASS_NAMES = {"a": "real", "b": "forwarded", "c": "stub", "d": "unbound"}
-SITE_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
+SITE_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match", "inapplicable")
 
 # Gap ranking for offline single player and plugins: a higher weight means the area matters more.
 AREA_WEIGHTS = {
@@ -74,6 +74,7 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
     for c in call_recs or ():
         by_ord_calls.setdefault(c["ord"], []).append(c)
     by_ord_sites = _sites_by_ordinal(sites, ref, ours) if sites else {}
+    no_diff = _no_comparison(sites, ref, ours) if sites else None
 
     rows = []
     for o in sorted(ords):
@@ -84,6 +85,8 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
         row["surface"] = ({lbl: _surface_brief(r[o]) for lbl, r in surf_rows.items() if o in r}
                           if surf is not None else None)
         row["t2"] = _t2(by_ord_sites.get(o, [])) if sites else None
+        if no_diff:
+            row["t2"]["verdict"] = "inapplicable"
         row["t3"] = _t3(by_ord_calls.get(o, []), ours, others, na) if call_recs is not None else None
         row["status"] = _rollup(c.get("class"), row["t2"], row["t3"])
         row["untested_reason"] = (_untested_reason(o, c, row, surf_rows, ref, typed, call_recs is not None)
@@ -97,7 +100,8 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
         sub = [r for r in rows if (r["area"] or "unmapped") == a]
         a_denom = sum(1 for r in sub if r["ordinal"] in typed) if typed else len(sub)
         areas[a] = _counts(sub, a_denom)
-    takeovers = [_site_brief(s, ref, ours) for s in sites["sites"] if s["verdict"] == "ref_only"] if sites else []
+    takeovers = ([_site_brief(s, ref, ours) for s in sites["sites"] if s["verdict"] == "ref_only"]
+                 if sites and not no_diff else [])
 
     parity = {
         "v": ps.SCHEMA_VERSION,
@@ -109,9 +113,11 @@ def build(coverage: Path, surface: Path | None, patchsites: Path | None, calls: 
         "takeovers_ref_only": takeovers,
     }
     parity["inputs"]["image_mode_na"] = image_mode_na
+    if no_diff:
+        parity["inputs"]["tiers"]["t2"] = "inapplicable"
     if recorded and (recorded.get("calls") or recorded.get("patchsites")):
         parity["recorded"] = _recorded(coverage, recorded, sig, ours, set(cov))
-    return parity, render_md(parity, sites, denom_from_sig=bool(typed))
+    return parity, render_md(parity, sites, denom_from_sig=bool(typed), no_diff=no_diff)
 
 
 def _recorded(coverage: Path, recorded: dict, sig: dict, ours: str, cov_ords: set[int]) -> dict:
@@ -119,7 +125,11 @@ def _recorded(coverage: Path, recorded: dict, sig: dict, ours: str, cov_ords: se
     call_ords = {r["ordinal"] for r in sub["ordinals"] if r["t3"] and r["t3"]["cases"]}
     outside = Counter(c["ord"] for c in (_load_calls(recorded["calls"]) if recorded.get("calls") else ())
                       if c["ord"] not in cov_ords)
-    return {"meta": recorded.get("meta"), "inputs": sub["inputs"], "headline": sub["headline"], "areas": sub["areas"],
+    patched = []
+    if sub["inputs"]["tiers"]["t2"] == "inapplicable":
+        ref = sub["inputs"]["reference"]
+        patched = [_site_brief(s, ref, ours) for s in _load_patchsites(recorded["patchsites"])["sites"] if s["by"].get(ref)]
+    return {"patched": patched, "meta": recorded.get("meta"), "inputs": sub["inputs"], "headline": sub["headline"], "areas": sub["areas"],
             "ordinals": [r for r in sub["ordinals"] if r["ordinal"] in call_ords or r["t2"] and r["t2"]["sites"]],
             "takeovers_ref_only": sub["takeovers_ref_only"],
             "outside_coverage": {"ordinals": len(outside), "calls": sum(outside.values())}}
@@ -217,6 +227,14 @@ def _sites_by_ordinal(sites: dict, ref, ours) -> dict[int, list[dict]]:
         for o in _target_ords(s, (ref, ours)):
             out.setdefault(o, []).append(s)
     return out
+
+
+def _no_comparison(sites: dict, ref, ours) -> str | None:
+    """Why the two cores' patch sites cannot be compared, or None when both left evidence."""
+    for label in (ref, ours):
+        if label not in sites["labels"] or label in sites["na"]:
+            return f"no patch evidence for {label}" + (f": {sites['na'][label]}" if label in sites["na"] else "")
+    return None
 
 
 def _t2(sites: list[dict]) -> dict:
@@ -386,8 +404,13 @@ def _render_recorded(rec: dict | None, ours: str) -> list[str]:
     if meta.get("never_called") is not None:
         md += [f"Exports the recording never called: {len(meta['never_called'])}.", ""]
     if inp["tiers"]["t2"] != NOT_RUN:
-        tk = rec["takeovers_ref_only"]
-        md += [f"Game functions {ref} takes over that ours doesn't: {len(tk)}.", ""]
+        if inp["tiers"]["t2"] == "inapplicable":
+            tk = rec["patched"]
+            md += [f"Game functions {ref} patches: {len(tk)}. Not compared: there is no local patch evidence for "
+                   f"{ours}.", ""]
+        else:
+            tk = rec["takeovers_ref_only"]
+            md += [f"Game functions {ref} takes over that ours doesn't: {len(tk)}.", ""]
         if tk:
             md += ["| Site | Function | Kind | Target |", "|---|---|---|---|"]
             for t in tk:
@@ -409,7 +432,7 @@ def _render_recorded(rec: dict | None, ours: str) -> list[str]:
     return md
 
 
-def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
+def render_md(parity: dict, sites: dict | None, denom_from_sig: bool, no_diff: str | None = None) -> str:
     inp, h, rows = parity["inputs"], parity["headline"], parity["ordinals"]
     ref, ours, others = inp["reference"] or "the reference", inp["ours"], inp["others"]
     tiers = inp["tiers"]
@@ -441,9 +464,10 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
                   f"{_pct(c['pct'])} | {_pct(c['coverage_pct'])} of {c['denominator']} |")
     md.append("")
 
+    unread = f"Tier 2 {NOT_RUN}." if sites is None else f"Inapplicable: {no_diff}." if no_diff else None
     md += [f"## Game functions {ref} takes over that ours doesn't", ""]
-    if sites is None:
-        md += [f"Tier 2 {NOT_RUN}.", ""]
+    if unread:
+        md += [unread, ""]
     elif not parity["takeovers_ref_only"]:
         md += ["None.", ""]
     else:
@@ -454,8 +478,8 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool) -> str:
         md.append("")
 
     md += ["## Ours only", ""]
-    if sites is None:
-        md += [f"Tier 2 {NOT_RUN}.", ""]
+    if unread:
+        md += [unread, ""]
     else:
         ours_only = [s for s in sites["sites"] if s["verdict"] == "ours_only"]
         if not ours_only:

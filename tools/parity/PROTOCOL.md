@@ -205,9 +205,11 @@ The worker resolves pointers by address arithmetic and page metadata (`VirtualQu
  "sites":[{"site":"0x…","family":"code|slot","kind":"inline_hook|inline_hook_mid|ret_patch|nop_patch|code_patch|iat|vtable|fnptr|data_ptr|data",
    "section":".text","func":"0x…"|null,"func_name":"…"|null,
    "by":{"ref":{"phase":"prepare","kind":"inline_hook","target":{"space":"core","ord":7}},"ours":null},
-   "verdict":"match|differ|ref_only|ours_only|host_only"}],
+   "verdict":"match|differ|ref_only|ours_only|host_only|inapplicable"}],
  "summary":{"by_verdict":{…},"by_kind":{…},"by_section":{…}}}
 ```
+
+`labels[0]` is always the configured reference, even when it ran core-only and left no patch evidence. Every verdict is `inapplicable` when the reference or every other core left none, and the report then makes no takeover or ours-only claim. A recorded image diff imported without local tier 2 evidence is the same: the report lists what the recording patched and compares nothing.
 
 A target's fields depend on its space:
 
