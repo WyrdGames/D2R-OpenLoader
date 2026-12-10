@@ -424,6 +424,11 @@ game function.
 Each wrapper's return type and parameter list match the game slot exactly. The log line
 format is `"[CASC] <Label>(<params summary>)"`. Local storage only; no network calls.
 
+The game's CASC mount goes through 165, 166, 179 and 181, so their slots are required in a real
+host. When one of them is unbound, the export logs `<Export>: game.slot.<name> is unbound` at
+ERROR (`CASCFileManager`, `CASCPrefetchSummary`, `CASCTVFSParse`, `CASCOpenTactPath`) and returns
+0. The other wrappers return 0 without a log line while unbound; 172's slot is normally unbound.
+
 ### 5.1 Storage selection (ordinal 168)
 
 The first argument is the game's archive-manager request. Four `game.field.archive_request.*`
@@ -468,6 +473,8 @@ void* tls_archive_open(const char* path)
 
 A TLS-scoped wrapper. Calls `game.slot.archive_open` and stores the result in
 a thread-local slot for use by other archive operations within the same call chain.
+While the slot is unbound it logs `TLSArchiveOpen: game.slot.archive_open is unbound` at ERROR and
+returns null.
 
 ### 6.3 Archive lookup by name (ordinal 134)
 
@@ -476,6 +483,8 @@ void* archive_lookup(const char* name)
 ```
 
 Looks up a named entry in the mounted archives. Delegates to `game.slot.archive_lookup`.
+While the slot is unbound it logs `ArchiveLookup: game.slot.archive_lookup is unbound` at ERROR and
+returns null.
 
 ### 6.4 Archive open (ordinal 160)
 
@@ -484,6 +493,8 @@ void* archive_open_logged(const char* path)
 ```
 
 Opens a named archive. Logs the path. Delegates to `game.slot.archive_open_logged`.
+While the slot is unbound it logs `ArchiveOpenLogged: game.slot.archive_open_logged is unbound` at
+ERROR and returns null.
 
 ### 6.5 Build .d2rlnat BIN (ordinal 183)
 
@@ -1234,16 +1245,24 @@ records the two storage bytes it sees.
 **Expected:** words 0–3 are `0x42, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF`; word 4 is untouched; the
 null call does nothing.
 
+#### V15-19: CASC and archive wrappers forward to their game slots
+
+**Setup:** the slots of 165, 166, 179, 181, 133, 134 and 160 are bound to fakes that record their
+arguments; the CASC fakes return distinct values, the archive fakes distinct objects.
+**Call:** each CASC ordinal with four arguments; each archive ordinal with one path.
+**Expected:** each fake is called once with the arguments unchanged, and each export returns its
+fake's result unchanged; nothing is logged.
+
 ### 17.2 Zero-game / zero-CASC vectors
 
 These vectors test behaviour when game bindings are absent or return null.
 
-#### V15-Z01: CASC wrapper with null game slot
+#### V15-Z01: CASC and archive wrappers with null game slots
 
-**Setup:** `game.slot.casc_file_manager` is null.
-**Call:** ordinal 165.
-**Expected:** logs the call, then returns null/zero (the wrapper's fallback when
-the game slot is not bound).
+**Setup:** none of the slots of 165, 166, 179, 181, 133, 134 and 160 is bound.
+**Call:** each of those ordinals once, then ordinal 172.
+**Expected:** 0 or null from each; seven ERROR lines, each naming its export and its
+`game.slot.*` binding; 172 returns 0 and logs nothing.
 
 #### V15-Z02: Archive open with empty CASC
 
