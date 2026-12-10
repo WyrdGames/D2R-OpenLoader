@@ -1,5 +1,5 @@
 /*
- * test_ui.cpp — 59 synthetic test vectors for Group 11 (UI) compat exports.
+ * test_ui.cpp — 62 synthetic test vectors for Group 11 (UI) compat exports.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
@@ -1407,6 +1407,96 @@ static void test_V59() {
     CR_CHECK(!g_m.hold_cleared);
 }
 
+/* ── V61–V63: font exports read only bound game data ────────────────── */
+
+static uint32_t g_px_seen = 0;
+static int m_ft_set_pixel_sizes_rec(void *, uint32_t w, uint32_t) {
+    g_px_seen = w;
+    return 0;
+}
+
+static void test_V61() {
+    g_m.reset();
+    g_px_seen = 0;
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {51 * 64 + 10, -13 * 64, 62 * 64, 70 * 64};
+    g_m.font_slots[5].face = &face;
+    int map = 1;
+    g_m.text_sys.font_map = &map;
+    g_m.resolved_face = 5;
+    g_bindings.set_fn("game.fn.ft_set_pixel_sizes",
+                      reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes_rec));
+    int32_t out[4] = {-1, -1, -1, -1};
+    g_exports.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(
+        2, 32, out, nullptr);
+    g_bindings.set_fn("game.fn.ft_set_pixel_sizes",
+                      reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes));
+    CR_CHECK_EQ(g_px_seen, 44u);
+    CR_CHECK_EQ(out[0], 51);
+    CR_CHECK_EQ(out[1], -13);
+    CR_CHECK_EQ(out[2], 62);
+    CR_CHECK_EQ(out[3], 70);
+    CR_CHECK(g_m.log_error_lines.empty());
+}
+
+static void test_V62() {
+    g_m.reset();
+    int f0 = 0xF0;
+    g_m.font_slots[0].face = &f0;
+    ol::cr::Bindings partial;
+    partial.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    void *face = ex.find_by_ordinal<void *(uint32_t)>(1010)(0);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(face, nullptr);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+}
+
+static void test_V63() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {640, -640, 1280, 640};
+    g_m.font_slots[2].face = &face;
+    g_m.text_sys.font_map = nullptr;
+    ol::cr::Bindings partial;
+    partial.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    partial.set_fn("game.fn.text_system", reinterpret_cast<void (*)(void)>(&m_text_system));
+    partial.set_fn("game.fn.current_language",
+                   reinterpret_cast<void (*)(void)>(&m_current_language));
+    partial.set_fn("game.fn.font_map_resolve_face",
+                   reinterpret_cast<void (*)(void)>(&m_font_map_resolve));
+    partial.set_field("game.field.text_system.font_map",
+                      static_cast<intptr_t>(offsetof(MockTextSystem, font_map)));
+    partial.set_var("game.var.builtin_font_table", g_m.font_slots);
+    partial.set_const("game.const.font_slot_stride",
+                      static_cast<intptr_t>(sizeof(MockFontSlot)));
+    partial.set_field("game.field.font_slot.face",
+                      static_cast<intptr_t>(offsetof(MockFontSlot, face)));
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    int32_t out[4] = {-1, -1, -1, -1};
+    ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(2, 32, out,
+                                                                        nullptr);
+    bool glyph = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        0x41, 2, nullptr, nullptr);
+    bool marker = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        0xE07E, 2, nullptr, nullptr);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(out[0], 0);
+    CR_CHECK_EQ(out[2], 0);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetHDTextFontMetrics: game.fn.ft_set_pixel_sizes is unbound"));
+    CR_CHECK(!glyph);
+    CR_CHECK(marker);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "HasGlyphOrClassicControlMarker: game.fn.ft_get_char_index is unbound"));
+    CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{2});
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1473,6 +1563,9 @@ int main() {
     test_V58();
     test_V59();
     test_V60();
+    test_V61();
+    test_V62();
+    test_V63();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

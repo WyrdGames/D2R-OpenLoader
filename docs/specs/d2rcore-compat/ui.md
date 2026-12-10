@@ -28,6 +28,10 @@ Exports: 19. Implementation target: `compat/d2rcore/ui/` inside `OpenLoaderCompa
 
 `game.var.builtin_font_table` is the game's inline array of 11 built-in font slots, not an array of pointers to slots. Slot `i` (0–10) is the address `game.var.builtin_font_table + i × game.const.font_slot_stride`; it is never dereferenced to find the slot. A slot's face is `game.field.font_slot.face` (pointer) and its byte size is `game.field.font_slot.size` (unsigned 32-bit). When the variable is null or the stride is unbound or not positive, every built-in slot reads as absent (no face, size 0) and the step 4 log of §4.2 is skipped.
 
+### 0.2.2 Unbound font bindings
+
+1008, 1009 and 1010 only read game data: the built-in font table, the text system's font map and FreeType's size metrics. They never make up a face or metrics. Each checks its bindings first and, on the first one that is not bound with its kind, logs the error `<Export>: <binding> is unbound` (to stderr when `core.log.error` is itself unbound) and returns its empty result: 1010 null, 1008 with `out` zeroed, 1009 false. The sets are: built-in table = `game.var.builtin_font_table`, `game.const.font_slot_stride`, `game.field.font_slot.face`; font key = `game.fn.text_system`, `game.field.text_system.font_map`, `game.fn.font_map_resolve_face`, `game.fn.current_language`; metrics = `game.fn.ft_set_pixel_sizes`, `game.field.ft_face.size`, `game.field.ft_size.ascender/descender/height/max_advance`. 1010 needs the built-in table; 1008 needs font key, built-in table and metrics; 1009 needs font key, built-in table and `game.fn.ft_get_char_index`, checked after the classic control marker test (§0.2). Null values at run time (no text system, no font map, no face) keep the fallbacks of §4.3.
+
 ### 0.3 Core interfaces (stubbable)
 
 | Interface | Contract | Test stand-in |
@@ -159,7 +163,7 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 
 ### 4.3 `GetLoadedTextFontFace` (1010)
 
-`FT_Face GetLoadedTextFontFace(uint32_t faceIndex)` — `FaceByIndex(faceIndex)`:
+`FT_Face GetLoadedTextFontFace(uint32_t faceIndex)` — after the binding check of §0.2.2, `FaceByIndex(faceIndex)`:
 
 1. If `faceIndex < 11` and built-in slot `faceIndex` (§0.2.1) has a non-null face: return it.
 2. If `faceIndex ≥ 11`: under the read lock, return the face of the first registry entry with `index == faceIndex`, `active` set and a non-null face.
@@ -172,7 +176,7 @@ Then, under the write lock, the registry is replaced: an existing entry whose na
 `void GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize, int32_t* out, void* a4)`.
 
 1. If `out` is null: return.
-2. Zero `out[0..3]`.
+2. Zero `out[0..3]`; return if a binding of §0.2.2 is unbound.
 3. `face = FaceForKey(fontKey)`; if null, return.
 4. `px = trunc(float(pointSize) * 100 / 72 + 0.5)`, computed in single precision. `game.fn.ft_set_pixel_sizes(face, px, px)`.
 5. `size = game.field.ft_face.size` of `face`; if null, return.
@@ -389,4 +393,7 @@ All inputs are synthetic. Font vectors use a generated two-glyph test font; no g
 | V57 | 1168 | phase active; visible child `X` with `Modal` in its type chain | call | orig only |
 | V58 | 1168 | phase Idle; hold set; LoadScreenPanel absent | call | orig; hold cleared |
 | V59 | 1168 | phase Idle; hold set; LoadScreenPanel visible | call | orig; hold kept |
+| V61 | 1008 | font map resolves key 2 to slot 5; size metrics asc 51×64+10, desc −13×64, height 62×64, adv 70×64 | `(2, 32, out)` | `ft_set_pixel_sizes(face, 44, 44)`; `out = {51, −13, 62, 70}`; no error |
+| V62 | 1010 | only `core.log.error` bound | `(0)` | null; error `GetLoadedTextFontFace: game.var.builtin_font_table is unbound` |
+| V63 | 1008 / 1009 | font key and built-in table bound; FreeType bindings unbound | 1008 `(2, 32, out)`; 1009 `(65, 2)` and `(marker, 2)` | `out` zeroed, error names `game.fn.ft_set_pixel_sizes`; 1009 false with error naming `game.fn.ft_get_char_index`, true for the marker; two errors in all |
 | V60 | 1010 / 1007 | built-in slots inline at a synthetic stride; slot 7 face F7, 32-bit size 1234 followed by non-zero bytes; font logging on | `(7)`; reload | F7; log `built-in [7] Iris loaded from <p> (1234 bytes, face=F7)`; slot 6 logs `not loaded from <null> (0 bytes` |
