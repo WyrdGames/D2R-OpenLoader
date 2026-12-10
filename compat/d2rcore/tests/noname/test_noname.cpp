@@ -3418,8 +3418,10 @@ struct StageFake {
         seen.calls++;
         seen.arg_count = sizeof...(A);
         seen.logged_before_call = g_init_stage_calls;
-        size_t k = 0;
-        ((seen.args[k++] = widen_arg(a)), ...);
+        if constexpr (sizeof...(A) > 0) {
+            size_t k = 0;
+            ((seen.args[k++] = widen_arg(a)), ...);
+        }
         return narrow_ret<R>(seen.ret);
     }
 };
@@ -3428,13 +3430,17 @@ struct StageFake {
 template <class R, class... W, size_t... K>
 static int64_t invoke_stage_impl(void* fn, const std::array<uint64_t, 3>& in, std::index_sequence<K...>) {
     auto f = reinterpret_cast<R (*)(W...)>(fn);
-    auto conv = [](auto w, uint64_t raw) {
-        using T = decltype(w);
-        if constexpr (std::is_pointer_v<T>) return reinterpret_cast<T>(static_cast<uintptr_t>(raw));
-        else return static_cast<T>(raw);
-    };
-    if constexpr (std::is_void_v<R>) { f(conv(W{}, in[K])...); return 0; }
-    else return widen_arg(f(conv(W{}, in[K])...));
+    if constexpr (sizeof...(W) == 0) {
+        (void)in;
+        return widen_arg(f());
+    } else {
+        auto conv = [](auto w, uint64_t raw) {
+            using T = decltype(w);
+            if constexpr (std::is_pointer_v<T>) return reinterpret_cast<T>(static_cast<uintptr_t>(raw));
+            else return static_cast<T>(raw);
+        };
+        return widen_arg(f(conv(W{}, in[K])...));
+    }
 }
 
 template <class R, class... W>
