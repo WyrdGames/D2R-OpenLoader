@@ -17,7 +17,7 @@ CORE = 0x180000000
 REGION = 0x7FF000000000
 SECTIONS = [(".text", 0x1000, 0x60000020), (".rdata", 0x2000, 0xC0000040), (".data", 0x3000, 0xC0000040),
             (".pdata", 0x4000, 0x40000040)]
-FUNCS = [(0x1000, 0x1040), (0x1040, 0x1100)]
+FUNCS = [(0x1000, 0x1040), (0x1040, 0x1100), (0x1100, 0x1140), (0x1140, 0x1180)]
 VT_OLD = BASE + 0x1040
 MAPPED = bytearray(0x5000)
 
@@ -39,6 +39,10 @@ def build_pe() -> bytes:
     put(0x2180, b"\0\0Foo\0")
     put(0x21A0, b"core.dll\0")
     put(0x21C0, struct.pack("<Q", VT_OLD))
+    put(0x1100, b"\x48\x89\x5c\x24\x08")
+    put(0x1140, jmp_rel(0x1140, BASE + 0x1000))
+    put(0x1180, b"\xe8" + jmp_rel(0x1180, BASE + 0x1040)[1:])
+    put(0x11C0, b"\xff\x25" + bytes(4) + struct.pack("<Q", BASE + 0x1000))
     put(0x4000, b"".join(struct.pack("<III", b, e, 0) for b, e in FUNCS))
 
     dirs = [(0, 0)] * 16
@@ -72,12 +76,12 @@ def memmap_phase(phase: str) -> dict:
             "core_exports": [{"ord": 7, "rva": "0x1230"}]}
 
 
-def write(rva: int, new: bytes, old: bytes | None = None, phase: str = "prepare") -> dict:
-    """A tier-2 write whose ctx is the worker's window over the mapped image with this run applied."""
+def write(rva: int, new: bytes, old: bytes | None = None, phase: str = "prepare", mem: bytes = MAPPED) -> dict:
+    """A tier-2 write whose ctx is the worker's window over mem (the mapped image by default) with this run applied."""
     old = old if old is not None else bytes(len(new))
     start = rva & ~7
-    stop = min((max(rva + len(new), rva + 32) + 7) & ~7, start + ps.CTX_BYTES, len(MAPPED))
-    post = bytearray(MAPPED)
+    stop = min((max(rva + len(new), rva + 32) + 7) & ~7, start + ps.CTX_BYTES, len(mem))
+    post = bytearray(mem)
     post[rva:rva + len(new)] = new
     return {"k": "write", "phase": phase, "rva": hex(rva), "len": len(new), "old": old.hex(), "new": new.hex(),
             "ctx_rva": hex(start), "ctx": post[start:stop].hex(), "sec": None}
@@ -85,6 +89,20 @@ def write(rva: int, new: bytes, old: bytes | None = None, phase: str = "prepare"
 
 def jmp_rel(src: int, dst: int) -> bytes:
     return b"\xe9" + struct.pack("<i", dst - (BASE + src + 5))
+
+
+def mov_jmp(dst: int) -> bytes:
+    return b"\x48\xb8" + struct.pack("<Q", dst) + b"\xff\xe0"
+
+
+def patch(rva: int, new: bytes, mem: bytearray | None = None, phase: str = "prepare") -> dict:
+    """Write new at rva the way the worker records it: one run from the first to the last changed byte."""
+    mem = mem if mem is not None else bytearray(MAPPED)
+    diff = [i for i, b in enumerate(new) if mem[rva + i] != b]
+    lo, hi = rva + diff[0], rva + diff[-1] + 1
+    rec = write(lo, new[lo - rva:hi - rva], old=bytes(mem[lo:hi]), phase=phase, mem=mem)
+    mem[lo:hi] = new[lo - rva:hi - rva]
+    return rec
 
 
 def write_worker(d: Path, label: str, sha: str, writes: list[dict], volatile: list[str] = ()) -> Path:
@@ -104,15 +122,15 @@ def write_worker(d: Path, label: str, sha: str, writes: list[dict], volatile: li
 
 class DecodeTests(unittest.TestCase):
     def test_forms(self):
-        self.assertEqual(patchdiff.decode_hook(b"\xe9\x10\x00\x00\x00", 0x1000), ("abs", 0x1015))
-        self.assertEqual(patchdiff.decode_hook(b"\xe8\xfb\xff\xff\xff", 0x1000), ("abs", 0x1000))
-        self.assertEqual(patchdiff.decode_hook(b"\xeb\xfe", 0x1000), ("abs", 0x1000))
-        self.assertEqual(patchdiff.decode_hook(b"\xff\x25\x00\x00\x00\x00", 0x1000), ("slot", 0x1006))
+        self.assertEqual(patchdiff.decode_hook(b"\xe9\x10\x00\x00\x00", 0x1000), ("abs", 0x1015, 5))
+        self.assertEqual(patchdiff.decode_hook(b"\xe8\xfb\xff\xff\xff", 0x1000), ("abs", 0x1000, 5))
+        self.assertEqual(patchdiff.decode_hook(b"\xeb\xfe", 0x1000), ("abs", 0x1000, 2))
+        self.assertEqual(patchdiff.decode_hook(b"\xff\x25\x00\x00\x00\x00", 0x1000), ("slot", 0x1006, 6))
         imm = struct.pack("<Q", 0x123456789A)
-        self.assertEqual(patchdiff.decode_hook(b"\x48\xb8" + imm + b"\xff\xe0", 0), ("abs", 0x123456789A))
-        self.assertEqual(patchdiff.decode_hook(b"\x49\xbb" + imm + b"\x41\xff\xe3", 0), ("abs", 0x123456789A))
+        self.assertEqual(patchdiff.decode_hook(b"\x48\xb8" + imm + b"\xff\xe0", 0), ("abs", 0x123456789A, 12))
+        self.assertEqual(patchdiff.decode_hook(b"\x49\xbb" + imm + b"\x41\xff\xe3", 0), ("abs", 0x123456789A, 13))
         push = b"\x68" + struct.pack("<I", 0x9A785634) + b"\xc7\x44\x24\x04" + struct.pack("<I", 0x12) + b"\xc3"
-        self.assertEqual(patchdiff.decode_hook(push, 0), ("abs", 0x129A785634))
+        self.assertEqual(patchdiff.decode_hook(push, 0), ("abs", 0x129A785634, 14))
         self.assertIsNone(patchdiff.decode_hook(b"\x48\x89\x5c\x24", 0))
         self.assertIsNone(patchdiff.decode_hook(b"\xe9\x00", 0))
 
@@ -246,6 +264,57 @@ class ClassifyTests(unittest.TestCase):
         far = b"\xff\x25" + struct.pack("<i", CORE + 0x3000 - (BASE + 0x1000 + 6))
         out = self.run_both([write(0x1000, far)], [], sub="outside")
         self.assertEqual(self.site(out, 0x1000)["by"]["ref"]["target"], {"space": "core", "rva": "0x3000"})
+
+    def code_sites(self, out: dict) -> list[tuple[str, str]]:
+        return [(s["site"], s["kind"]) for s in out["sites"] if s["family"] == "code"]
+
+    def test_hook_with_unchanged_first_byte_keys_at_hook_start(self):
+        mov = patch(0x1100, mov_jmp(CORE + 0x1230))
+        thunk = patch(0x1140, jmp_rel(0x1140, CORE + 0x1230))
+        call = patch(0x1180, b"\xe8" + jmp_rel(0x1180, CORE + 0x1230)[1:])
+        slot = patch(0x11C0, b"\xff\x25" + bytes(4) + struct.pack("<Q", CORE + 0x1230))
+        self.assertEqual([r["rva"] for r in (mov, thunk, call, slot)], ["0x1101", "0x1141", "0x1181", "0x11c6"])
+        out = self.run_both([mov, thunk, call, slot], [])
+        self.assertEqual(self.code_sites(out), [("0x1100", "inline_hook"), ("0x1140", "inline_hook"),
+                                                ("0x1180", "inline_hook_mid"), ("0x11c0", "inline_hook_mid")])
+        self.assertTrue(all(s["by"]["ref"]["target"] == {"space": "core", "ord": 7} for s in out["sites"]))
+
+    def test_hook_split_over_two_writes_reads_earlier_bytes(self):
+        mem = bytearray(MAPPED)
+        hook = mov_jmp(REGION + 0x40)
+        first = patch(0x1100, hook[:10], mem)
+        second = patch(0x110A, hook[10:], mem)
+        self.assertEqual((first["rva"], second["rva"], second["ctx_rva"]), ("0x1101", "0x110a", "0x1108"))
+        out = self.run_both([first, second], [])
+        self.assertEqual(self.code_sites(out), [("0x1100", "inline_hook")])
+        self.assertEqual(out["sites"][0]["by"]["ref"]["target"], {"space": "alloc", "region": hex(REGION),
+                                                                   "offset": "0x40"})
+
+    def test_hook_styles_at_one_function_join(self):
+        rel = patch(0x1100, jmp_rel(0x1100, CORE + 0x1230))
+        mov = patch(0x1100, mov_jmp(CORE + 0x1230))
+        self.assertEqual((rel["rva"], mov["rva"]), ("0x1100", "0x1101"))
+        out = self.run_both([rel], [mov], sub="match")
+        self.assertEqual(self.code_sites(out), [("0x1100", "inline_hook")])
+        self.assertEqual(out["sites"][0]["verdict"], "match")
+        out = self.run_both([rel], [patch(0x1100, mov_jmp(REGION + 0x40))], sub="differ")
+        self.assertEqual(self.code_sites(out), [("0x1100", "inline_hook")])
+        self.assertEqual(out["sites"][0]["verdict"], "differ")
+
+    def test_worker_labelled_heap_qword_is_opaque_data_ptr(self):
+        def rec(value: int, space: str | None) -> dict:
+            r = write(0x3010, struct.pack("<Q", value))
+            if space is not None:
+                r["slots"] = [{"off": "0x3010", "space": space, "offset": None, "ord": None}]
+            return r
+        out = self.run_both([rec(0x2A0000123450, "heap")], [rec(0x2B0000999990, "heap")], sub="heap")
+        s = self.site(out, 0x3010)
+        self.assertEqual((s["kind"], s["verdict"], s["by"]["ref"]["target"]), ("data_ptr", "match", {"space": "heap"}))
+        out = self.run_both([rec(0x2A0000123450, "alloc")], [rec(0x2B0000999990, "heap")], sub="mixed")
+        self.assertEqual(self.site(out, 0x3010)["verdict"], "match")
+        out = self.run_both([rec(0x2A0000123450, None)], [rec(0x2B0000999990, None)], sub="unlabelled")
+        s = self.site(out, 0x3010)
+        self.assertEqual((s["kind"], s["verdict"]), ("data", "differ"))
 
     def test_volatile_pages_and_bulk(self):
         bulk = {"k": "bulk", "phase": "initialize", "rva": "0x1000", "len": 4097, "pages": 2, "fnv_new": "0xabc"}

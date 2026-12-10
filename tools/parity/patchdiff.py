@@ -21,6 +21,8 @@ DIR_EXCEPTION = 3
 DIR_IAT = 12
 SCN_EXECUTE = 0x20000000
 VERDICT_ORDER = ("ref_only", "differ", "ours_only", "host_only", "match")
+MAX_HOOK = 14
+OPAQUE_SPACES = ("heap", "alloc")
 
 
 class PatchdiffError(ValueError):
@@ -224,21 +226,21 @@ def _s32(b: bytes, off: int) -> int:
     return struct.unpack_from("<i", b, off)[0]
 
 
-def decode_hook(buf: bytes, addr: int) -> tuple[str, int] | None:
-    """("abs", target) or ("slot", slot address) for a jmp/call at addr whose first bytes are buf."""
+def decode_hook(buf: bytes, addr: int) -> tuple[str, int, int] | None:
+    """("abs", target, length) or ("slot", slot address, length) for a jmp/call at addr whose first bytes are buf."""
     n = len(buf)
     if n >= 5 and buf[0] in (0xE9, 0xE8):
-        return "abs", addr + 5 + _s32(buf, 1)
+        return "abs", addr + 5 + _s32(buf, 1), 5
     if n >= 2 and buf[0] == 0xEB:
-        return "abs", addr + 2 + struct.unpack_from("<b", buf, 1)[0]
+        return "abs", addr + 2 + struct.unpack_from("<b", buf, 1)[0], 2
     if n >= 6 and buf[0] == 0xFF and buf[1] in (0x25, 0x15):
-        return "slot", addr + 6 + _s32(buf, 2)
+        return "slot", addr + 6 + _s32(buf, 2), 6
     if n >= 12 and buf[:2] == b"\x48\xb8" and buf[10:12] in (b"\xff\xe0", b"\xff\xd0"):
-        return "abs", struct.unpack_from("<Q", buf, 2)[0]
+        return "abs", struct.unpack_from("<Q", buf, 2)[0], 12
     if n >= 13 and buf[:2] == b"\x49\xbb" and buf[10:13] in (b"\x41\xff\xe3", b"\x41\xff\xd3"):
-        return "abs", struct.unpack_from("<Q", buf, 2)[0]
+        return "abs", struct.unpack_from("<Q", buf, 2)[0], 13
     if n >= 14 and buf[0] == 0x68 and buf[5:9] == b"\xc7\x44\x24\x04" and buf[13] == 0xC3:
-        return "abs", struct.unpack_from("<I", buf, 1)[0] | struct.unpack_from("<I", buf, 9)[0] << 32
+        return "abs", struct.unpack_from("<I", buf, 1)[0] | struct.unpack_from("<I", buf, 9)[0] << 32, 14
     return None
 
 
@@ -269,19 +271,37 @@ class Entry:
     target: dict | None
     func_name: str | None = None
     opaque: tuple | None = None
+    end: int | None = None
+    opaque_ptr: bool = False
 
     def by(self) -> dict:
         return {"phase": self.phase, "kind": self.kind, "target": self.target}
 
 
-def _code_entry(rec: dict, recs: list[dict], img: Image, amap: AddressMap) -> Entry:
+def _find_hook(rva: int, start: int, post: bytes, img: Image, amap: AddressMap,
+               known: dict[int, int]) -> tuple[int, bytes, str, int, int] | None:
+    """(start, post bytes, how, addr, end) of a hook covering rva, tried at its function start, ctx start, then rva."""
+    for c in dict.fromkeys(x for x in (img.func(rva), start, rva) if x is not None and 0 <= rva - x < MAX_HOOK):
+        lead = bytes(known.get(a, img.file_byte(a)) for a in range(c, start))
+        buf = lead + post[max(c - start, 0):]
+        hook = decode_hook(buf, amap.base + c)
+        if hook is None:
+            continue
+        how, addr, length = hook
+        if how == "slot" and addr == amap.base + c + length:
+            length += 8
+        if rva < c + length:
+            return c, buf, how, addr, c + length
+    return None
+
+
+def _code_entry(rec: dict, recs: list[dict], img: Image, amap: AddressMap, known: dict[int, int]) -> Entry:
     rva, new = _i(rec["rva"]), bytes.fromhex(rec["new"])
     start, post = _post(rec)
-    buf = post[rva - start:]
-    hook = decode_hook(buf, amap.base + rva)
-    if hook is not None:
-        kind = "inline_hook" if img.func(rva) == rva else "inline_hook_mid"
-        how, addr = hook
+    found = _find_hook(rva, start, post, img, amap, known)
+    if found is not None:
+        site, buf, how, addr, end = found
+        kind = "inline_hook" if img.func(site) == site else "inline_hook_mid"
         target: dict | None
         if how == "abs":
             target = amap.resolve(addr)
@@ -289,12 +309,13 @@ def _code_entry(rec: dict, recs: list[dict], img: Image, amap: AddressMap) -> En
             slot = amap.image_offset(addr)
             if slot is None:
                 target = amap.resolve(addr)
-            elif rva <= slot and slot + 8 <= rva + len(buf):
-                target = amap.resolve(struct.unpack_from("<Q", buf, slot - rva)[0])
+            elif site <= slot and slot + 8 <= site + len(buf):
+                target = amap.resolve(struct.unpack_from("<Q", buf, slot - site)[0])
             else:
                 ptr = _phase_qword(recs, slot)
                 target = amap.resolve(ptr) if ptr is not None else None
-        return Entry(rva, "code", kind, rec["phase"], target)
+        return Entry(site, "code", kind, rec["phase"], target, end=end)
+    buf = post[rva - start:]
     if buf[:1] in (b"\xc3", b"\xc2"):
         kind = "ret_patch"
     elif new and all(b == 0x90 for b in new):
@@ -308,6 +329,7 @@ def _slot_entries(rec: dict, img: Image, amap: AddressMap, known: dict[int, int]
     rva, old = _i(rec["rva"]), bytes.fromhex(rec["old"])
     start, post = _post(rec)
     end = rva + len(old)
+    slots = {_i(s["off"]): s["space"] for s in rec.get("slots", ())}
 
     def before(a: int) -> int:
         if rva <= a < end:
@@ -338,11 +360,14 @@ def _slot_entries(rec: dict, img: Image, amap: AddressMap, known: dict[int, int]
             kind = "data_ptr"
         else:
             kind = "data"
-        if kind == "data":
+        opaque_ptr = kind in ("data", "data_ptr") and slots.get(q) in OPAQUE_SPACES
+        if opaque_ptr:
+            kind, target = "data_ptr", {"space": slots[q]}
+        elif kind == "data":
             target = {"space": "null" if nv == 0 else "heap", "bytes": bytes(n).hex()}
         else:
             target = amap.resolve(nv)
-        out.append(Entry(q, "slot", kind, rec["phase"], target, func_name=name))
+        out.append(Entry(q, "slot", kind, rec["phase"], target, func_name=name, opaque_ptr=opaque_ptr))
     return out
 
 
@@ -361,13 +386,16 @@ def label_entries(lab: Label, img: Image, skip_pages: set[int]) -> dict[tuple[in
                 entries = [Entry(rva, fam, "code_patch" if fam == "code" else "data", phase, None,
                                  opaque=(rec["len"], rec["fnv_new"]))]
             elif img.is_exec(rva):
-                entries = [_code_entry(rec, recs, img, amap)]
+                entries = [_code_entry(rec, recs, img, amap, known)]
             else:
                 entries = _slot_entries(rec, img, amap, known)
             for e in entries:
-                if e.site & ~(ps.PAGE_SIZE - 1) not in skip_pages:
-                    out[(e.site, e.family)] = e
-        for rec in recs:
+                if e.site & ~(ps.PAGE_SIZE - 1) in skip_pages:
+                    continue
+                if e.end is not None:
+                    for a in range(e.site + 1, e.end):
+                        out.pop((a, "code"), None)
+                out[(e.site, e.family)] = e
             if rec["k"] == "write":
                 start, post = _post(rec)
                 known.update((start + i, b) for i, b in enumerate(post))
@@ -390,7 +418,9 @@ def _target_key(t: dict | None):
 
 
 def same(a: Entry, b: Entry) -> bool:
-    """Equal kind and target; alloc and heap targets are opaque (D-3), so they compare by space only."""
+    """Equal kind and target; alloc and heap targets compare by space, worker-labelled heap/alloc data by kind (D-3)."""
+    if a.opaque_ptr and b.opaque_ptr:
+        return a.kind == b.kind
     return a.kind == b.kind and _target_key(a.target) == _target_key(b.target) and a.opaque == b.opaque
 
 
