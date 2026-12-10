@@ -111,6 +111,9 @@ struct NonameBindings {
     bool (*slot_load_controller_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*slot_build_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
 
+    /* game.slot — string files */
+    bool (*slot_load_string_file)(const char*, uint8_t);
+
     /* game.slot — plugin dispatchers */
     void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -147,7 +150,6 @@ struct NonameBindings {
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
-    void* core_mutex_plugin_string;
 
     /* core.flag */
     bool* flag_startup_suppress;
@@ -174,8 +176,6 @@ struct NonameBindings {
     bool* core_stored_state_flag;
     bool* core_ui_combined_state;
     uint32_t* core_plugin_host_value;
-    char* core_plugin_string_a;
-    char* core_plugin_string_b;
     const char* core_host_override_string;
 
     /* Debug queue interface (for console frame, ordinal 104) */
@@ -1244,15 +1244,12 @@ static void NONAME_1165(intptr_t a, intptr_t b, intptr_t c) {
 
 /* ── §12: Plugin-host exports ────────────────────────────────────────── */
 
-static void NONAME_161(const char* source) {
-    try {
-        if (source && g_nb.core_plugin_string_a && g_nb.core_plugin_string_b) {
-            std::strncpy(g_nb.core_plugin_string_a, source, 255);
-            g_nb.core_plugin_string_a[255] = '\0';
-            std::strncpy(g_nb.core_plugin_string_b, source, 255);
-            g_nb.core_plugin_string_b[255] = '\0';
-        }
-    } catch (...) {}
+static bool NONAME_161(const char* path, uint8_t set) {
+    if (!g_nb.slot_load_string_file) {
+        log_unbound("LoadStringFile", "game.slot.load_string_file");
+        return false;
+    }
+    return g_nb.slot_load_string_file(path, set);
 }
 
 static bool NONAME_191(void* /*frame*/) {
@@ -1644,6 +1641,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.slot_load_controller_layout = get_slot<decltype(g_nb.slot_load_controller_layout)>(bindings, "game.slot.load_controller_layout");
     g_nb.slot_build_layout = get_slot<decltype(g_nb.slot_build_layout)>(bindings, "game.slot.build_layout");
 
+    /* game.slot — string files */
+    g_nb.slot_load_string_file = get_slot<decltype(g_nb.slot_load_string_file)>(bindings, "game.slot.load_string_file");
+
     /* game.slot — plugin dispatchers */
     g_nb.slot_dispatch_outbound = get_slot<decltype(g_nb.slot_dispatch_outbound)>(bindings, "game.slot.dispatch_outbound");
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
@@ -1703,8 +1703,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_stored_state_flag = static_cast<bool*>(get_var(bindings, "core.stored_state_flag"));
     g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
     g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
-    g_nb.core_plugin_string_a = static_cast<char*>(get_var(bindings, "core.plugin_string_a"));
-    g_nb.core_plugin_string_b = static_cast<char*>(get_var(bindings, "core.plugin_string_b"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
     /* Debug queue interface */
@@ -1903,7 +1901,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1165, "EncounterClone1165", NONAME_1165);
 
     /* §12 Plugin-host exports (6 ordinals) */
-    REG(161, "CopyPluginString", NONAME_161);
+    REG(161, "LoadStringFile", NONAME_161);
     REG(191, "PluginChannelFilter", NONAME_191);
     REG(193, "PluginDispatchOutbound", NONAME_193);
     REG(194, "PluginDispatchInbound", NONAME_194);
