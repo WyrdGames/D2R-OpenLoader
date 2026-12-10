@@ -1,4 +1,4 @@
-// test_stash.cpp — Vectors V200–V246 for the stash group (docs/specs/d2rcore-compat/stash-tabs.md).
+// test_stash.cpp — Vectors V200–V249 for the stash group (docs/specs/d2rcore-compat/stash-tabs.md).
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include "cr_harness.hpp"
@@ -38,18 +38,28 @@ struct FRecord {
 struct FEntry {
     uint32_t unit_id = 0;
     uint32_t tag = 0;
-    uint64_t extra = 0;
 };
 struct FList {
     FEntry* entries = nullptr;
-    uint32_t count = 0;
+    uint64_t count = 0;
+    uint64_t capacity = 0;
 };
 struct FLaunch {
     int32_t pad = 0;
     int32_t extra_tabs = 0;
 };
-struct FComponent {
+struct FModel {
     const char* asset = nullptr;
+};
+// The caller passes 136 a pointer to its shared_ptr to the model.
+struct FModelRef {
+    FModel* model = nullptr;
+    void* control = nullptr;
+};
+struct Model {
+    FModel m;
+    FModelRef ref{&m, nullptr};
+    explicit Model(const char* asset) : m{asset} {}
 };
 
 constexpr intptr_t kPlayer = 0;
@@ -78,7 +88,8 @@ struct Mock {
     const char* last_path = nullptr;
     void* last_a = nullptr;
     void* last_b = nullptr;
-    intptr_t last_c = 0, last_d = 0;
+    intptr_t last_c = 0, last_d = 0, last_e = 0, last_f = 0;
+    bool last_flag = false;
     intptr_t ret = 0x5150;
 };
 Mock M;
@@ -103,19 +114,21 @@ int32_t f_base_stat(void* u, intptr_t stat, int32_t layer) {
     auto it = M.gold.find(u);
     return it == M.gold.end() ? 0 : it->second;
 }
-const char* f_asset_name(void* c) { return static_cast<FComponent*>(c)->asset; }
+const char* f_asset_name(void* ref) { return static_cast<FModelRef*>(ref)->model->asset; }
 void* f_panel_list(void*) { return M.panel_list; }
 void* f_get_launch() { return &M.launch; }
 uint32_t f_key(uint32_t vk) { return M.keys.count(vk) ? M.keys[vk] : 0; }
 int32_t f_setting() { return M.setting; }
 const char* f_placeholder() { return M.placeholder; }
 
-intptr_t o_load_def(void* unit, const char* path, intptr_t c, intptr_t d) {
+intptr_t o_load_def(void* unit, const char* path, intptr_t c, intptr_t d, intptr_t e, intptr_t f) {
     ++M.orig_calls;
     M.last_a = unit;
     M.last_path = path;
     M.last_c = c;
     M.last_d = d;
+    M.last_e = e;
+    M.last_f = f;
     return M.ret;
 }
 void* o_create_model(void* ctx, void* comp, uint32_t id) {
@@ -125,19 +138,18 @@ void* o_create_model(void* ctx, void* comp, uint32_t id) {
     M.last_c = id;
     return reinterpret_cast<void*>(M.ret);
 }
-intptr_t o_select(void* panel, void* unit, intptr_t c, intptr_t d) {
+intptr_t o_select(void* panel, void* unit) {
     ++M.orig_calls;
     M.last_a = panel;
     M.last_b = unit;
-    M.last_c = c;
-    M.last_d = d;
     return M.ret;
 }
-intptr_t o_translate(void* ctx, void* out, void* rec) {
+intptr_t o_translate(void* ctx, void* out, void* rec, bool flag) {
     ++M.orig_calls;
     M.last_a = ctx;
     M.last_b = out;
     M.last_c = reinterpret_cast<intptr_t>(rec);
+    M.last_flag = flag;
     return M.ret;
 }
 intptr_t o_release(void* ctx, void* handle, intptr_t c, intptr_t d) {
@@ -148,14 +160,15 @@ intptr_t o_release(void* ctx, void* handle, intptr_t c, intptr_t d) {
     M.last_d = d;
     return M.ret;
 }
-void* o_build_list(void* list, intptr_t, intptr_t, intptr_t) {
+void* o_build_list(void* list, void* inventory) {
     ++M.orig_calls;
     M.last_a = list;
+    M.last_b = inventory;
     return nullptr;
 }
-intptr_t o_142(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+intptr_t o_142(intptr_t a, intptr_t b, intptr_t c) {
     ++M.orig_calls;
-    M.last_c = a + b + c + d;
+    M.last_c = a * 100 + b * 10 + c;
     return M.ret;
 }
 
@@ -236,14 +249,14 @@ size_t count_logs(const char* level, const char* needle) {
     return n;
 }
 
-using LoadDefFn = intptr_t(void*, const char*, intptr_t, intptr_t);
+using LoadDefFn = intptr_t(void*, const char*, intptr_t, intptr_t, intptr_t, intptr_t);
 using CreateFn = void*(void*, void*, uint32_t);
-using SelectFn = intptr_t(void*, void*, intptr_t, intptr_t);
-using TranslateFn = intptr_t(void*, void*, void*);
+using SelectFn = intptr_t(void*, void*);
+using TranslateFn = intptr_t(void*, void*, void*, bool);
 using ReleaseFn = intptr_t(void*, void*, intptr_t, intptr_t);
-using BuildFn = void*(void*, intptr_t, intptr_t, intptr_t);
+using BuildFn = void*(void*, void*);
 using StepFn = int32_t(void*, int32_t, int32_t);
-using Fwd142Fn = intptr_t(intptr_t, intptr_t, intptr_t, intptr_t);
+using Fwd142Fn = intptr_t(intptr_t, intptr_t, intptr_t);
 
 /* ── add_shared_tabs ─────────────────────────────────────────────────── */
 
@@ -345,12 +358,14 @@ void v210_143_tab_body_gets_placeholder() {
     FUnit body{static_cast<int32_t>(kPlayer), 41};
     M.in_state.insert(&body);
     const char* game_path = "data/hd/character/player.json";
-    intptr_t r = exp<LoadDefFn>(143)(&body, game_path, 3, 4);
+    intptr_t r = exp<LoadDefFn>(143)(&body, game_path, 3, 4, 5, 0);
     CR_CHECK_EQ(r, M.ret);
     CR_CHECK(M.last_a == &body);
     CR_CHECK(M.last_path && std::strcmp(M.last_path, kPlaceholder) == 0);
     CR_CHECK_EQ(M.last_c, 3);
     CR_CHECK_EQ(M.last_d, 4);
+    CR_CHECK_EQ(M.last_e, 5);
+    CR_CHECK_EQ(M.last_f, 0);
     CR_CHECK(ol::cr::stash::is_tab_body(41));
 }
 
@@ -358,7 +373,7 @@ void v211_143_other_unit_unchanged() {
     setup();
     FUnit hero{static_cast<int32_t>(kPlayer), 5};
     const char* game_path = "data/hd/character/player.json";
-    exp<LoadDefFn>(143)(&hero, game_path, 0, 0);
+    exp<LoadDefFn>(143)(&hero, game_path, 0, 0, 0, 0);
     CR_CHECK(M.last_path == game_path);
     CR_CHECK(!ol::cr::stash::is_tab_body(5));
 }
@@ -368,8 +383,8 @@ void v212_143_placeholder_unavailable() {
     FUnit body{static_cast<int32_t>(kPlayer), 42};
     M.in_state.insert(&body);
     const char* game_path = "data/hd/character/player.json";
-    exp<LoadDefFn>(143)(&body, game_path, 0, 0);
-    exp<LoadDefFn>(143)(&body, game_path, 0, 0);
+    exp<LoadDefFn>(143)(&body, game_path, 0, 0, 0, 0);
+    exp<LoadDefFn>(143)(&body, game_path, 0, 0, 0, 0);
     CR_CHECK(M.last_path == game_path);
     CR_CHECK_EQ(M.orig_calls, 2);
     CR_CHECK(ol::cr::stash::is_tab_body(42));
@@ -379,7 +394,7 @@ void v212_143_placeholder_unavailable() {
 void v213_143_original_unbound() {
     setup({"game.slot.load_unit_definition"});
     FUnit body{static_cast<int32_t>(kPlayer), 43};
-    CR_CHECK_EQ(exp<LoadDefFn>(143)(&body, "x", 0, 0), 0);
+    CR_CHECK_EQ(exp<LoadDefFn>(143)(&body, "x", 0, 0, 0, 0), 0);
     CR_CHECK_EQ(count_logs("ERROR", "game.slot.load_unit_definition is unbound"), size_t{1});
 }
 
@@ -388,8 +403,8 @@ void v213_143_original_unbound() {
 void v215_136_known_body() {
     setup();
     ol::cr::stash::note_tab_body(60);
-    FComponent c{"data/hd/character/model/body.model"};
-    CR_CHECK(exp<CreateFn>(136)(nullptr, &c, 60) == nullptr);
+    Model c{"data/hd/character/model/body.model"};
+    CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 60) == nullptr);
     CR_CHECK_EQ(M.orig_calls, 0);
 }
 
@@ -398,37 +413,37 @@ void v216_136_client_unit_in_state() {
     FUnit body{static_cast<int32_t>(kPlayer), 61};
     M.units[61] = &body;
     M.in_state.insert(&body);
-    FComponent c{"data/hd/character/model/body.model"};
-    CR_CHECK(exp<CreateFn>(136)(nullptr, &c, 61) == nullptr);
+    Model c{"data/hd/character/model/body.model"};
+    CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 61) == nullptr);
     CR_CHECK_EQ(M.orig_calls, 0);
     CR_CHECK(ol::cr::stash::is_tab_body(61));
 }
 
 void v217_136_dummy_torso() {
     setup();
-    FComponent c{"Data\\HD\\Objects\\Dummy\\Ambient_Sound\\Model\\TORSO.model"};
-    CR_CHECK(exp<CreateFn>(136)(nullptr, &c, 7) == nullptr);
+    Model c{"Data\\HD\\Objects\\Dummy\\Ambient_Sound\\Model\\TORSO.model"};
+    CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 7) == nullptr);
     CR_CHECK_EQ(M.orig_calls, 0);
 }
 
 void v218_136_own_placeholder() {
     setup();
-    FComponent c{"DATA\\openloader\\stash\\openloader_stash_tab_body.json"};
-    CR_CHECK(exp<CreateFn>(136)(nullptr, &c, 7) == nullptr);
+    Model c{"DATA\\openloader\\stash\\openloader_stash_tab_body.json"};
+    CR_CHECK(exp<CreateFn>(136)(nullptr, &c.ref, 7) == nullptr);
     CR_CHECK_EQ(M.orig_calls, 0);
 }
 
 void v219_136_forward_with_devlog() {
     setup();
     int ctx = 0;
-    FComponent c{"data/hd/character/model/body.model"};
-    CR_CHECK(exp<CreateFn>(136)(&ctx, &c, 8) == reinterpret_cast<void*>(M.ret));
+    Model c{"data/hd/character/model/body.model"};
+    CR_CHECK(exp<CreateFn>(136)(&ctx, &c.ref, 8) == reinterpret_cast<void*>(M.ret));
     CR_CHECK(M.last_a == &ctx);
-    CR_CHECK(M.last_b == &c);
+    CR_CHECK(M.last_b == &c.ref);
     CR_CHECK_EQ(M.last_c, 8);
     CR_CHECK(M.logs.empty());
     M.devlog_models = true;
-    exp<CreateFn>(136)(&ctx, &c, 8);
+    exp<CreateFn>(136)(&ctx, &c.ref, 8);
     CR_CHECK_EQ(count_logs("INFO", "[MODEL] create begin entity=8"), size_t{1});
     CR_CHECK_EQ(count_logs("INFO", "[MODEL] create end entity=8"), size_t{1});
     CR_CHECK_EQ(M.orig_calls, 2);
@@ -438,10 +453,10 @@ void v220_136_skip_logs() {
     setup();
     M.devlog_models = true;
     ol::cr::stash::note_tab_body(62);
-    FComponent c{"data/hd/character/model/body.model"};
-    exp<CreateFn>(136)(nullptr, &c, 62);
-    FComponent t{"objects/dummy/ambient_sound/model/torso.model"};
-    exp<CreateFn>(136)(nullptr, &t, 9);
+    Model c{"data/hd/character/model/body.model"};
+    exp<CreateFn>(136)(nullptr, &c.ref, 62);
+    Model t{"objects/dummy/ambient_sound/model/torso.model"};
+    exp<CreateFn>(136)(nullptr, &t.ref, 9);
     CR_CHECK_EQ(count_logs("INFO", "[MODEL] create skipped hidden shared stash proxy entity=62"), size_t{1});
     CR_CHECK_EQ(count_logs("INFO", "[MODEL] create skipped shared stash proxy placeholder entity=9"), size_t{1});
     CR_CHECK_EQ(M.orig_calls, 0);
@@ -478,7 +493,7 @@ struct ItemWorld {
     }
     bool translate() {
         const int before = M.orig_calls;
-        exp<TranslateFn>(139)(nullptr, out, &rec);
+        exp<TranslateFn>(139)(nullptr, out, &rec, true);
         return M.orig_calls == before;
     }
 };
@@ -520,7 +535,7 @@ void v224_139_visible_item_reattached() {
 void v225_139_unresolved() {
     setup();
     ItemWorld w;
-    exp<SelectFn>(138)(nullptr, nullptr, 0, 0);
+    exp<SelectFn>(138)(nullptr, nullptr);
     w.reset(&w.inv_hero, 4);
     CR_CHECK(!w.translate());
     w.reset(&w.inv_a, 0);
@@ -530,7 +545,7 @@ void v225_139_unresolved() {
 void v226_139_body_shown() {
     setup();
     ItemWorld w;
-    exp<SelectFn>(138)(nullptr, &w.tab_a, 0, 0);
+    exp<SelectFn>(138)(nullptr, &w.tab_a);
     w.reset(&w.inv_a, 0);
     CR_CHECK(!w.translate());
     w.reset(&w.inv_b, 0);
@@ -591,10 +606,12 @@ void v232_141_empty_tabs_dropped() {
     M.inventories = {{&full, &inv_full}, {&empty, &inv_empty}};
     M.gold[&rich] = 5;
     FEntry e[5] = {{0, 1}, {99, 2}, {11, 3}, {12, 4}, {13, 5}};
-    FList list{e, 5};
-    CR_CHECK(exp<BuildFn>(141)(&list, 0, 0, 0) == &list);
+    FList list{e, 5, 5};
+    int player_inv = 0;
+    CR_CHECK(exp<BuildFn>(141)(&list, &player_inv) == &list);
     CR_CHECK_EQ(M.orig_calls, 1);
-    CR_CHECK_EQ(list.count, 2u);
+    CR_CHECK(M.last_b == &player_inv);
+    CR_CHECK_EQ(list.count, uint64_t{2});
     CR_CHECK_EQ(e[0].unit_id, 11u);
     CR_CHECK_EQ(e[0].tag, 3u);
     CR_CHECK_EQ(e[1].unit_id, 13u);
@@ -611,27 +628,27 @@ void v233_141_bad_inventory_magic() {
     M.units[21] = &u;
     M.inventories[&u] = &inv;
     FEntry e[1] = {{21, 0}};
-    FList list{e, 1};
-    exp<BuildFn>(141)(&list, 0, 0, 0);
-    CR_CHECK_EQ(list.count, 0u);
+    FList list{e, 1, 1};
+    exp<BuildFn>(141)(&list, nullptr);
+    CR_CHECK_EQ(list.count, uint64_t{0});
 }
 
 void v234_141_original_unbound() {
     setup({"game.slot.build_shared_tab_list"});
     FEntry e[2] = {{0, 0}, {0, 0}};
-    FList list{e, 2};
-    CR_CHECK(exp<BuildFn>(141)(&list, 0, 0, 0) == &list);
-    CR_CHECK_EQ(list.count, 2u);
+    FList list{e, 2, 2};
+    CR_CHECK(exp<BuildFn>(141)(&list, nullptr) == &list);
+    CR_CHECK_EQ(list.count, uint64_t{2});
 }
 
 /* ── 142 ─────────────────────────────────────────────────────────────── */
 
 void v235_142_forward() {
     setup();
-    CR_CHECK_EQ(exp<Fwd142Fn>(142)(1, 2, 3, 4), M.ret);
-    CR_CHECK_EQ(M.last_c, 10);
+    CR_CHECK_EQ(exp<Fwd142Fn>(142)(1, 2, 3), M.ret);
+    CR_CHECK_EQ(M.last_c, 123);
     setup({"game.slot.shared_stash_142"});
-    CR_CHECK_EQ(exp<Fwd142Fn>(142)(1, 2, 3, 4), 0);
+    CR_CHECK_EQ(exp<Fwd142Fn>(142)(1, 2, 3), 0);
 }
 
 /* ── 138 ─────────────────────────────────────────────────────────────── */
@@ -640,11 +657,9 @@ void v236_138_select_body() {
     setup();
     ItemWorld w;
     int panel = 0;
-    CR_CHECK_EQ(exp<SelectFn>(138)(&panel, &w.tab_b, 7, 8), M.ret);
+    CR_CHECK_EQ(exp<SelectFn>(138)(&panel, &w.tab_b), M.ret);
     CR_CHECK(M.last_a == &panel);
     CR_CHECK(M.last_b == &w.tab_b);
-    CR_CHECK_EQ(M.last_c, 7);
-    CR_CHECK_EQ(M.last_d, 8);
     w.reset(&w.inv_b, 0);
     CR_CHECK(!w.translate());
 }
@@ -652,7 +667,7 @@ void v236_138_select_body() {
 void v237_138_unresolved() {
     setup();
     int panel = 0;
-    exp<SelectFn>(138)(&panel, nullptr, 0, 0);
+    exp<SelectFn>(138)(&panel, nullptr);
     CR_CHECK_EQ(M.orig_calls, 1);
     ItemWorld w;
     w.reset(&w.inv_hero, 4);
@@ -664,7 +679,7 @@ void v237_138_unresolved() {
 struct Tabs {
     FUnit bodies[12];
     FEntry e[12];
-    FList list{e, 12};
+    FList list{e, 12, 12};
     Tabs() {
         for (uint32_t i = 0; i < 12; ++i) {
             bodies[i].id = 300 + i;
@@ -760,7 +775,7 @@ void v245_game_creation_resets() {
     int h = 0;
     ol::cr::stash::note_tab_body(77);
     ol::cr::stash::detach_entity(&h);
-    exp<SelectFn>(138)(nullptr, &w.tab_a, 0, 0);
+    exp<SelectFn>(138)(nullptr, &w.tab_a);
     ol::cr::stash::reset_tab_tracking();
     CR_CHECK(!ol::cr::stash::is_tab_body(77));
     CR_CHECK(!ol::cr::stash::is_detached(&h));
@@ -774,6 +789,49 @@ void v246_registers_eight() {
     for (uint32_t ord : {135u, 136u, 138u, 139u, 140u, 141u, 142u, 143u})
         CR_CHECK(ol_cr_export_table_find_by_ordinal(g_exports->get(), ord) != nullptr);
     CR_CHECK(ol_cr_export_table_find_by_ordinal(g_exports->get(), 137) == nullptr);
+}
+
+/* ── Call-site arities ────────────────────────────────────────────────── */
+
+void v247_136_no_entity() {
+    setup();
+    M.devlog_models = true;
+    FUnit odd{static_cast<int32_t>(kPlayer), 0xFFFFF};
+    M.units[0xFFFFF] = &odd;
+    M.in_state.insert(&odd);
+    ol::cr::stash::note_tab_body(0xFFFFF);
+    int ctx = 0;
+    Model c{"data/hd/objects/chest/model/chest.model"};
+    CR_CHECK(exp<CreateFn>(136)(&ctx, &c.ref, 0xFFFFF) == reinterpret_cast<void*>(M.ret));
+    CR_CHECK_EQ(M.orig_calls, 1);
+    CR_CHECK(M.last_b == &c.ref);
+    CR_CHECK_EQ(M.last_c, 0xFFFFF);
+    CR_CHECK_EQ(count_logs("INFO", "asset=data/hd/objects/chest/model/chest.model"), size_t{2});
+    CR_CHECK_EQ(count_logs("INFO", "skipped"), size_t{0});
+}
+
+void v248_143_six_arguments() {
+    setup();
+    FUnit hero{static_cast<int32_t>(kPlayer), 6};
+    const char* game_path = "data/hd/character/player.json";
+    CR_CHECK_EQ(exp<LoadDefFn>(143)(&hero, game_path, 11, 12, 13, 0), M.ret);
+    CR_CHECK(M.last_a == &hero);
+    CR_CHECK(M.last_path == game_path);
+    CR_CHECK_EQ(M.last_c, 11);
+    CR_CHECK_EQ(M.last_d, 12);
+    CR_CHECK_EQ(M.last_e, 13);
+    CR_CHECK_EQ(M.last_f, 0);
+}
+
+void v249_139_fourth_argument() {
+    setup();
+    ItemWorld w;
+    w.reset(&w.inv_hero, 0);
+    exp<TranslateFn>(139)(nullptr, w.out, &w.rec, true);
+    CR_CHECK(M.last_flag);
+    exp<TranslateFn>(139)(nullptr, w.out, &w.rec, false);
+    CR_CHECK(!M.last_flag);
+    CR_CHECK_EQ(M.orig_calls, 2);
 }
 
 } // namespace
@@ -821,6 +879,9 @@ int main() {
     v243_135_per_panel_index();
     v245_game_creation_resets();
     v246_registers_eight();
+    v247_136_no_entity();
+    v248_143_six_arguments();
+    v249_139_fourth_argument();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

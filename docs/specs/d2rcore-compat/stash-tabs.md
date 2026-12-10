@@ -60,13 +60,13 @@ Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`,
 
 | Ordinal | Name | Signature | Section |
 |-|-|-|-|
-| 143 | `LoadUnitDefinition` | `intptr_t (Unit* unit, const char* assetPath, intptr_t a3, intptr_t a4)` | 4.1 |
-| 136 | `CreateModelComponent` | `void* (void* ctx, void* component, uint32_t entityId)` | 4.2 |
-| 139 | `TranslateClientUnit` | `intptr_t (void* ctx, void* outHandle, void* record)` | 4.3 |
+| 143 | `LoadUnitDefinition` | `intptr_t (Unit* unit, const char* assetPath, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6)` | 4.1 |
+| 136 | `CreateModelComponent` | `void* (void* ctx, void* modelRef, uint32_t entityId)` | 4.2 |
+| 139 | `TranslateClientUnit` | `intptr_t (void* ctx, void* outHandle, void* record, bool a4)` | 4.3 |
 | 140 | `ReleaseRenderEntity` | `intptr_t (void* ctx, void* handle, intptr_t a3, intptr_t a4)` | 4.4 |
-| 141 | `BuildSharedTabList` | `void* (TabList* list, intptr_t a2, intptr_t a3, intptr_t a4)` | 4.5 |
-| 142 | `SharedStashForward142` | `intptr_t (intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4)` | 4.6 |
-| 138 | `SelectStashPanelUnit` | `intptr_t (void* panel, Unit* unit, intptr_t a3, intptr_t a4)` | 4.7 |
+| 141 | `BuildSharedTabList` | `void* (TabList* list, void* inventory)` | 4.5 |
+| 142 | `SharedStashForward142` | `intptr_t (intptr_t a1, intptr_t a2, intptr_t a3)` | 4.6 |
+| 138 | `SelectStashPanelUnit` | `intptr_t (void* panel, Unit* unit)` | 4.7 |
 | 135 | `StepSharedStashTab` | `int32_t (void* panel, int32_t direction, int32_t wrap)` | 4.8 |
 
 A unit is **in the shared-stash state** when `game.fn.unit_has_state(unit, game.const.state_shared_stash)` is non-zero. **Track** a unit means: if it is in that state, add its `game.field.unit.id` to the known tab bodies.
@@ -76,7 +76,7 @@ A unit is **in the shared-stash state** when `game.fn.unit_has_state(unit, game.
 The game calls this when it loads a unit's model definition by asset path.
 
 1. If `unit` is in the shared-stash state: track it, and replace `assetPath` with OpenLoader's placeholder path from `core.paths.stash_placeholder_definition()` (§5).
-2. Forward with `assetPath` possibly replaced and every other argument unchanged.
+2. Forward with `assetPath` possibly replaced and the other five arguments unchanged.
 
 When the placeholder path cannot be had (binding missing, null or empty), log once at `ERROR` `LoadUnitDefinition: OpenLoader's shared stash tab placeholder definition cannot be served (core.paths.stash_placeholder_definition is <unbound|empty>); tab bodies keep the game's own definition.` and forward the game's own path. Without the original, return 0.
 
@@ -84,14 +84,14 @@ When the placeholder path cannot be had (binding missing, null or empty), log on
 
 The game calls this to create a model component for a render entity. Despite its old coverage name it is not a save function.
 
-`asset` is `game.fn.model_component_asset_name(component)` (none when either is null). Return null, without calling the original, when either holds:
+`modelRef` is not the component itself: it points at the caller's shared pointer to the model. `asset` is `game.fn.model_component_asset_name(modelRef)` (none when either is null). `entityId` is 0xFFFFF when the component has no entity; that value, and 0, are never a tab body. Return null, without calling the original, when either holds:
 
 - the entity is a tab body: `entityId` is a known tab body, or `game.fn.client_find_unit(entityId, game.const.unit_kind_player)` is a unit in the shared-stash state (which is then tracked);
 - `asset` ends with `objects/dummy/ambient_sound/model/torso.model` or with OpenLoader's placeholder path, compared case-insensitively with `\` read as `/`.
 
 Otherwise forward. With developer logs on (`models`), the export writes at `INFO`:
 
-- `[MODEL] create skipped hidden shared stash proxy entity=<id> component=<ptr> asset=<asset>` for a tab body;
+- `[MODEL] create skipped hidden shared stash proxy entity=<id> component=<ptr> asset=<asset>` for a tab body (`component` prints `modelRef`);
 - `[MODEL] create skipped shared stash proxy placeholder entity=<id> component=<ptr> asset=<asset>` for a placeholder asset;
 - `[MODEL] create begin entity=<id> component=<ptr> asset=<asset>` before the forward and `[MODEL] create end entity=<id> component=<ptr> asset=<asset> result=<ptr>` after it.
 
@@ -99,7 +99,7 @@ Without the original, return null.
 
 ### 4.3 `TranslateClientUnit` (139)
 
-The game calls this to translate a client unit into its render entity. `outHandle` is a 16-byte handle the game reads back, or null; `record` is the translation record, whose `game.field.unit_translation.unit` is the unit.
+The game calls this to translate a client unit into its render entity. `outHandle` is a 16-byte handle the game reads back, or null; `record` is the translation record, whose `game.field.unit_translation.unit` is the unit; `a4` is a flag the game passes and the export only forwards.
 
 1. If the record has a unit, track it.
 2. Decide whether the unit is a **hidden item**. Only an item (`game.field.unit.kind` = `game.const.unit_kind_item`) in mode 0 (`game.field.unit.mode`, stored in an inventory) can be hidden. Its item data is `game.field.unit.data`. The item is:
@@ -118,7 +118,7 @@ The game calls this to release or detach a render-entity handle. If `handle` is 
 
 ### 4.5 `BuildSharedTabList` (141)
 
-The game builds the list of the player's shared-tab entries into `list`. The export forwards first, then filters the list in place and returns `list` (the original's result is not used). The list has `game.field.shared_tab_list.entries` (pointer to the first entry), `game.field.shared_tab_list.count` (u32) and entries `game.const.shared_tab_entry_size` bytes apart, each with `game.field.shared_tab_entry.unit_id` (u32).
+The game builds the list of the player's shared-tab entries into `list` from `inventory`. The export forwards both arguments first, then filters the list in place and returns `list` (the original's result is not used). The list has `game.field.shared_tab_list.entries` (pointer to the first entry), `game.field.shared_tab_list.count` (u64) and entries `game.const.shared_tab_entry_size` bytes apart, each with `game.field.shared_tab_entry.unit_id` (u32). The list also holds a capacity, which the filter never changes.
 
 An entry is kept when its unit id is non-zero, `game.fn.client_find_unit(id, game.const.unit_kind_player)` finds a unit, and that unit either:
 
@@ -145,7 +145,9 @@ The game's previous/next shared-tab step. It replaces the game function and call
 2. The current index is the panel's own tab index (0 for a panel not seen before), kept within 0 to count−1.
 3. Step size: with `wrap` non-zero always 1; otherwise 10 while Ctrl is held, else 5 while Shift is held, else 1. A key is held when `core.fn.get_async_key_state(vk)` has bit 15 set (Ctrl = virtual key 17, Shift = 16).
 4. `direction` non-zero steps forward, zero steps back. Without wrap the index stops at the ends; with wrap it rolls over at both ends.
-5. If the index changed: store it, set the shown tab from the entry's unit as in 138 (the unit is `game.fn.client_find_unit(entry id, game.const.unit_kind_player)`), and refresh the panel by calling 138's original with `(panel, unit, 0, 0)` when the unit was found. Return the new index. Otherwise return the old index.
+5. If the index changed: store it, set the shown tab from the entry's unit as in 138 (the unit is `game.fn.client_find_unit(entry id, game.const.unit_kind_player)`), and refresh the panel by calling 138's original with `(panel, unit)` when the unit was found. Return the new index. Otherwise return the old index.
+
+The game's own call site passes `(panel, 0, 0)`.
 
 ### 4.9 Instances of tab bodies (1027, 1028, 1029)
 
@@ -178,7 +180,7 @@ The game's previous/next shared-tab step. It replaces the game function and call
 | `game.fn.client_find_unit(id, kind)` | function | client unit lookup (shared) |
 | `game.fn.unit_get_inventory(unit)` | function | a unit's inventory (shared) |
 | `game.fn.unit_get_base_stat(unit, stat, layer)` | function | base stat value (shared) |
-| `game.fn.model_component_asset_name(component)` | function | a model component's asset name, as a C string |
+| `game.fn.model_component_asset_name(modelRef)` | function | the asset name of the model behind 136's `modelRef` (a pointer to a shared pointer to the model), as a C string |
 | `game.fn.stash_panel_tab_list(panel)` | function | the stash panel's shared-tab list, laid out as in 4.5 |
 | `game.fn.get_launch_parameters()` | function | the game's launch-parameter block (shared) |
 | `game.field.unit.kind`, `.id`, `.mode`, `.data`, `.instance_key` | fields | unit kind, id, mode, data and render-entity handle (shared) |
@@ -186,7 +188,7 @@ The game's previous/next shared-tab step. It replaces the game function and call
 | `game.field.inventory.owner`, `game.field.Inventory.tag` | fields | an inventory's owner unit and its tag (shared) |
 | `game.field.inventory.first_item` | field | an inventory's first stored item, null when empty |
 | `game.field.unit_translation.unit` | field | the unit of a client unit-translation record |
-| `game.field.shared_tab_list.entries`, `game.field.shared_tab_list.count` | fields | the shared-tab list's entry array and count |
+| `game.field.shared_tab_list.entries`, `game.field.shared_tab_list.count` | fields | the shared-tab list's entry array and count (u64) |
 | `game.field.shared_tab_entry.unit_id` | field | an entry's tab-body unit id |
 | `game.field.launch_params.extra_shared_tabs` | field | the launch parameters' extra shared tabs count (signed 32-bit) |
 | `game.const.state_shared_stash` | constant | the `sharedstash` state, row 186 of states.txt (shared with 1027–1029) |
@@ -213,7 +215,7 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V206 | setting | via `get_launch_parameters`, 2 then 4 (reload) | field 2, then 4; no log |
 | V207 | setting | 700 three times, then 1000 three times | one `WARN`, one `ERROR`; field 700 |
 | V208 | setting | launch field unbound | nothing written; one `ERROR` naming the field |
-| V210 | 143 | unit in the state, id 41 | original gets the placeholder path and the other arguments unchanged; 41 is a tab body |
+| V210 | 143 | unit in the state, id 41 | original gets the placeholder path and the other five arguments unchanged; 41 is a tab body |
 | V211 | 143 | unit not in the state | original gets the game's path |
 | V212 | 143 | placeholder binding unbound, called twice | game's path forwarded twice; one `ERROR`; unit is a tab body |
 | V213 | 143 | original unbound | returns 0; one `ERROR` |
@@ -232,11 +234,11 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V228 | 139 | record unit is a tab body | forwarded; unit becomes a tab body |
 | V230 | 140 | detached handle, released twice | first call swallowed and handle no longer detached; second forwarded |
 | V231 | 140 | other handle; null handle | both forwarded with all arguments |
-| V232 | 141 | entries: id 0, unknown id, unit with an item, empty unit, unit with gold 5 | count 2: the item unit, then the gold unit, entries intact |
+| V232 | 141 | entries: id 0, unknown id, unit with an item, empty unit, unit with gold 5 | original gets the inventory; count 2: the item unit, then the gold unit, entries intact |
 | V233 | 141 | inventory with a wrong tag | entry dropped |
 | V234 | 141 | original unbound | list returned untouched |
-| V235 | 142 | arguments 1, 2, 3, 4; then original unbound | forwarded; then 0 |
-| V236 | 138 | panel selects tab body B | forwarded with all arguments; B's items visible |
+| V235 | 142 | arguments 1, 2, 3; then original unbound | forwarded in order; then 0 |
+| V236 | 138 | panel selects tab body B | forwarded with both arguments; B's items visible |
 | V237 | 138 | null unit | forwarded; shown *unresolved* |
 | V238 | 135 | null panel; panel without a list | 0, 0 |
 | V239 | 135 | 12 tabs, no modifiers, no wrap | back at 0 stays 0; steps of 1; stops at 11 |
@@ -246,11 +248,21 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V243 | 135 | two panels | each keeps its own index |
 | V245 | state | game creation after bodies, a detached handle and a shown tab | bodies forgotten; handle no longer detached; shown *none* |
 | V246 | registration | register the group | exactly the eight ordinals; 137 absent |
+| V247 | 136 | entity id 0xFFFFF, even when that id is noted as a tab body and finds a unit in the state; developer log on | forwarded with `modelRef` unchanged; the asset is read through `modelRef`; no skip line |
+| V248 | 143 | unit not in the state; arguments 3 to 6 are 11, 12, 13, 0 | all six forwarded unchanged |
+| V249 | 139 | visible item, 4th argument true then false | forwarded with that flag each time |
 
 ## 9. Choices where the source was silent
 
-- **Signatures** (§4) are OpenLoader's reading of each hook's role: 143 takes the asset path as its second argument; 136's third argument is the entity id, which is also the unit id; 138's second argument is the selected unit; 141 and 142 take four arguments; 140 takes the handle as its second argument. A host whose bindings show otherwise must report it before these are bound live.
-- **The 141 list layout and 135's tab list** are reached through the bindings in §7, not through fixed offsets.
+- **Signatures** (§4) follow the game's call sites, checked against the game image by the bindings work; where the image disagreed with an earlier reading, the image won:
+  - 136: the 3rd argument is the entity id (confirmed), and 0xFFFFF means no entity. The 2nd argument is a pointer to the caller's shared pointer to the model, not the component object; `game.fn.model_component_asset_name` takes that pointer.
+  - 139: the out-handle is 2nd and the record 3rd (confirmed); the call sites pass a 4th argument, a bool, which is forwarded.
+  - 143: the call sites pass six arguments (four in registers, two on the stack, the 6th being 0); all six are forwarded. That the asset path is the 2nd argument is **not yet verified** against the image.
+  - 140: the call sites pass `(ctx, handle, 1, 1)`; the handle is 2nd (confirmed); all four are forwarded.
+  - 138 takes two arguments, 141 two (`list`, `inventory`, returning `list`) and 142 three.
+  - 135 has no original: it replaces the game function, whose call site passes `(panel, 0, 0)`.
+- **The 141 list layout and 135's tab list** are reached through the bindings in §7, not through fixed offsets. The count is 8 bytes wide.
+- **Open: 141's entry to unit.** In the game image an entry may not be a plain unit id: the game passes it through a helper before `client_find_unit`. Until that helper is identified and bound, the filter reads `game.field.shared_tab_entry.unit_id` directly.
 - **Game creation resets all tab tracking, detached entities included,** so a handle the game reuses in the next game is never swallowed by 140.
 - **The placeholder is served by the host** (`core.paths.stash_placeholder_definition`); the group never opens it.
 - **Setting validation is done here**, once per changed value, because core settings reach the compat core as plain values.

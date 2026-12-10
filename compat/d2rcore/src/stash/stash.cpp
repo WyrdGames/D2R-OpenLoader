@@ -30,6 +30,7 @@ constexpr uint32_t kVkShift = 0x10;
 constexpr uint32_t kVkControl = 0x11;
 constexpr uint32_t kKeyHeld = 0x8000;
 constexpr size_t kOutHandleBytes = 16;
+constexpr uint32_t kNoEntity = 0xFFFFF;
 constexpr std::string_view kDummyTorsoModel = "objects/dummy/ambient_sound/model/torso.model";
 
 struct Field {
@@ -39,13 +40,13 @@ struct Field {
 };
 
 struct Bindings {
-    intptr_t (*load_unit_definition)(void*, const char*, intptr_t, intptr_t) = nullptr;
+    intptr_t (*load_unit_definition)(void*, const char*, intptr_t, intptr_t, intptr_t, intptr_t) = nullptr;
     void* (*create_model_component)(void*, void*, uint32_t) = nullptr;
-    intptr_t (*select_stash_panel_unit)(void*, void*, intptr_t, intptr_t) = nullptr;
-    intptr_t (*translate_client_unit)(void*, void*, void*) = nullptr;
+    intptr_t (*select_stash_panel_unit)(void*, void*) = nullptr;
+    intptr_t (*translate_client_unit)(void*, void*, void*, bool) = nullptr;
     intptr_t (*release_render_entity)(void*, void*, intptr_t, intptr_t) = nullptr;
-    void* (*build_shared_tab_list)(void*, intptr_t, intptr_t, intptr_t) = nullptr;
-    intptr_t (*shared_stash_142)(intptr_t, intptr_t, intptr_t, intptr_t) = nullptr;
+    void* (*build_shared_tab_list)(void*, void*) = nullptr;
+    intptr_t (*shared_stash_142)(intptr_t, intptr_t, intptr_t) = nullptr;
 
     int32_t (*unit_has_state)(void*, int32_t) = nullptr;
     void* (*client_find_unit)(uint32_t, int32_t) = nullptr;
@@ -223,7 +224,7 @@ const char* placeholder_path(const char* hook) {
 }
 
 /* 143 */
-intptr_t LoadUnitDefinition(void* unit, const char* asset_path, intptr_t a3, intptr_t a4) {
+intptr_t LoadUnitDefinition(void* unit, const char* asset_path, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6) {
     static constexpr const char* kName = "LoadUnitDefinition";
     if (!g_b.load_unit_definition) {
         log_unbound_once(kName, "game.slot.load_unit_definition");
@@ -233,11 +234,11 @@ intptr_t LoadUnitDefinition(void* unit, const char* asset_path, intptr_t a3, int
         if (track_tab_body(kName, unit))
             if (const char* p = placeholder_path(kName)) asset_path = p;
     } catch (...) {}
-    return g_b.load_unit_definition(unit, asset_path, a3, a4);
+    return g_b.load_unit_definition(unit, asset_path, a3, a4, a5, a6);
 }
 
 /* 136 */
-void* CreateModelComponent(void* ctx, void* component, uint32_t entity_id) {
+void* CreateModelComponent(void* ctx, void* model_ref, uint32_t entity_id) {
     static constexpr const char* kName = "CreateModelComponent";
     if (!g_b.create_model_component) {
         log_unbound_once(kName, "game.slot.create_model_component");
@@ -245,33 +246,34 @@ void* CreateModelComponent(void* ctx, void* component, uint32_t entity_id) {
     }
     const char* asset = nullptr;
     try {
-        if (component && g_b.model_component_asset_name) asset = g_b.model_component_asset_name(component);
+        if (model_ref && g_b.model_component_asset_name) asset = g_b.model_component_asset_name(model_ref);
         const char* shown_asset = asset ? asset : "";
-        bool hidden = ol::cr::stash::is_tab_body(entity_id);
-        if (!hidden && entity_id && g_b.client_find_unit && g_b.kinds_bound)
+        const bool has_entity = entity_id && entity_id != kNoEntity;
+        bool hidden = has_entity && ol::cr::stash::is_tab_body(entity_id);
+        if (!hidden && has_entity && g_b.client_find_unit && g_b.kinds_bound)
             hidden = track_tab_body(kName, g_b.client_find_unit(entity_id, g_b.kind_player));
         if (hidden) {
             if (devlog_models())
                 log_line(Level::Info, "[MODEL] create skipped hidden shared stash proxy entity=%u component=%p asset=%s",
-                         entity_id, component, shown_asset);
+                         entity_id, model_ref, shown_asset);
             return nullptr;
         }
         const char* own = g_b.placeholder_definition ? g_b.placeholder_definition() : nullptr;
         if (ends_with_path(asset, kDummyTorsoModel) || (own && ends_with_path(asset, own))) {
             if (devlog_models())
                 log_line(Level::Info, "[MODEL] create skipped shared stash proxy placeholder entity=%u component=%p asset=%s",
-                         entity_id, component, shown_asset);
+                         entity_id, model_ref, shown_asset);
             return nullptr;
         }
         if (devlog_models()) {
-            log_line(Level::Info, "[MODEL] create begin entity=%u component=%p asset=%s", entity_id, component, shown_asset);
-            void* r = g_b.create_model_component(ctx, component, entity_id);
-            log_line(Level::Info, "[MODEL] create end entity=%u component=%p asset=%s result=%p", entity_id, component,
+            log_line(Level::Info, "[MODEL] create begin entity=%u component=%p asset=%s", entity_id, model_ref, shown_asset);
+            void* r = g_b.create_model_component(ctx, model_ref, entity_id);
+            log_line(Level::Info, "[MODEL] create end entity=%u component=%p asset=%s result=%p", entity_id, model_ref,
                      shown_asset, r);
             return r;
         }
     } catch (...) {}
-    return g_b.create_model_component(ctx, component, entity_id);
+    return g_b.create_model_component(ctx, model_ref, entity_id);
 }
 
 bool item_hidden(void* item) {
@@ -303,7 +305,7 @@ bool item_hidden(void* item) {
 }
 
 /* 139 */
-intptr_t TranslateClientUnit(void* ctx, void* out_handle, void* record) {
+intptr_t TranslateClientUnit(void* ctx, void* out_handle, void* record, bool a4) {
     static constexpr const char* kName = "TranslateClientUnit";
     try {
         void* unit = record && fields_bound(kName, {&g_b.translation_unit}) ? rd<void*>(record, g_b.translation_unit)
@@ -324,7 +326,7 @@ intptr_t TranslateClientUnit(void* ctx, void* out_handle, void* record) {
         log_unbound_once(kName, "game.slot.translate_client_unit");
         return 0;
     }
-    return g_b.translate_client_unit(ctx, out_handle, record);
+    return g_b.translate_client_unit(ctx, out_handle, record, a4);
 }
 
 /* 140 */
@@ -350,13 +352,13 @@ bool tab_entry_kept(uint32_t unit_id) {
 }
 
 /* 141 */
-void* BuildSharedTabList(void* list, intptr_t a2, intptr_t a3, intptr_t a4) {
+void* BuildSharedTabList(void* list, void* inventory) {
     static constexpr const char* kName = "BuildSharedTabList";
     if (!g_b.build_shared_tab_list) {
         log_unbound_once(kName, "game.slot.build_shared_tab_list");
         return list;
     }
-    g_b.build_shared_tab_list(list, a2, a3, a4);
+    g_b.build_shared_tab_list(list, inventory);
     try {
         if (!list) return list;
         if (!fields_bound(kName, {&g_b.tab_list_entries, &g_b.tab_list_count, &g_b.tab_entry_unit_id,
@@ -372,31 +374,31 @@ void* BuildSharedTabList(void* list, intptr_t a2, intptr_t a3, intptr_t a4) {
             return list;
         }
         auto* entries = rd<uint8_t*>(list, g_b.tab_list_entries);
-        const uint32_t count = rd<uint32_t>(list, g_b.tab_list_count);
+        const uint64_t count = rd<uint64_t>(list, g_b.tab_list_count);
         if (!entries) return list;
-        uint32_t kept = 0;
-        for (uint32_t i = 0; i < count; ++i) {
+        uint64_t kept = 0;
+        for (uint64_t i = 0; i < count; ++i) {
             uint8_t* entry = entries + static_cast<size_t>(i) * g_b.tab_entry_size;
             if (!tab_entry_kept(rd<uint32_t>(entry, g_b.tab_entry_unit_id))) continue;
             if (kept != i) std::memmove(entries + static_cast<size_t>(kept) * g_b.tab_entry_size, entry, g_b.tab_entry_size);
             ++kept;
         }
-        wr<uint32_t>(list, g_b.tab_list_count, kept);
+        wr<uint64_t>(list, g_b.tab_list_count, kept);
     } catch (...) {}
     return list;
 }
 
 /* 142 */
-intptr_t SharedStashForward142(intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4) {
+intptr_t SharedStashForward142(intptr_t a1, intptr_t a2, intptr_t a3) {
     if (!g_b.shared_stash_142) {
         log_unbound_once("SharedStashForward142", "game.slot.shared_stash_142");
         return 0;
     }
-    return g_b.shared_stash_142(a1, a2, a3, a4);
+    return g_b.shared_stash_142(a1, a2, a3);
 }
 
 /* 138 */
-intptr_t SelectStashPanelUnit(void* panel, void* unit, intptr_t a3, intptr_t a4) {
+intptr_t SelectStashPanelUnit(void* panel, void* unit) {
     try {
         set_shown_from_unit(unit);
     } catch (...) {}
@@ -404,7 +406,7 @@ intptr_t SelectStashPanelUnit(void* panel, void* unit, intptr_t a3, intptr_t a4)
         log_unbound_once("SelectStashPanelUnit", "game.slot.select_stash_panel_unit");
         return 0;
     }
-    return g_b.select_stash_panel_unit(panel, unit, a3, a4);
+    return g_b.select_stash_panel_unit(panel, unit);
 }
 
 bool key_held(uint32_t vk) {
@@ -423,7 +425,8 @@ int32_t StepSharedStashTab(void* panel, int32_t direction, int32_t wrap) {
         void* list = g_b.stash_panel_tab_list(panel);
         if (!list || !fields_bound(kName, {&g_b.tab_list_entries, &g_b.tab_list_count, &g_b.tab_entry_unit_id}))
             return 0;
-        const auto count = static_cast<int32_t>(rd<uint32_t>(list, g_b.tab_list_count));
+        const uint64_t raw_count = rd<uint64_t>(list, g_b.tab_list_count);
+        const auto count = static_cast<int32_t>(raw_count > static_cast<uint64_t>(INT32_MAX) ? INT32_MAX : raw_count);
         auto* entries = rd<uint8_t*>(list, g_b.tab_list_entries);
         if (count <= 0 || !entries) return 0;
 
@@ -450,7 +453,7 @@ int32_t StepSharedStashTab(void* panel, int32_t direction, int32_t wrap) {
             id = rd<uint32_t>(entries + static_cast<size_t>(next) * g_b.tab_entry_size, g_b.tab_entry_unit_id);
         void* unit = id && g_b.client_find_unit && g_b.kinds_bound ? g_b.client_find_unit(id, g_b.kind_player) : nullptr;
         set_shown_from_unit(unit);
-        if (unit && g_b.select_stash_panel_unit) g_b.select_stash_panel_unit(panel, unit, 0, 0);
+        if (unit && g_b.select_stash_panel_unit) g_b.select_stash_panel_unit(panel, unit);
         return next;
     } catch (...) {}
     return 0;
