@@ -1129,16 +1129,32 @@ static void NONAME_138(void* unit, intptr_t a, intptr_t b) {
     } catch (...) {}
 }
 
+static bool log_stash_proxy_pending(const char* export_name) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s: not implemented (stash-proxy, spec pending)", export_name);
+    log_line("WARN", line);
+    return true;
+}
+
 static void NONAME_139(intptr_t a, intptr_t b, intptr_t c) {
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+    try {
+        static const bool logged = log_stash_proxy_pending("SharedStashProxy139");
+        (void)logged; (void)a; (void)b; (void)c;
+    } catch (...) {}
 }
 
 static void NONAME_140(intptr_t a, intptr_t b, intptr_t c) {
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+    try {
+        static const bool logged = log_stash_proxy_pending("SharedStashProxy140");
+        (void)logged; (void)a; (void)b; (void)c;
+    } catch (...) {}
 }
 
 static void NONAME_141(intptr_t a, intptr_t b, intptr_t c) {
-    try { (void)a; (void)b; (void)c; } catch (...) {}
+    try {
+        static const bool logged = log_stash_proxy_pending("SharedStashProxy141");
+        (void)logged; (void)a; (void)b; (void)c;
+    } catch (...) {}
 }
 
 static void NONAME_142(intptr_t a, intptr_t b, intptr_t c) {

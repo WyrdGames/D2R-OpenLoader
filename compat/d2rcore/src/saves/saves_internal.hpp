@@ -336,7 +336,9 @@ bool client_streams(void* client, std::vector<SaveStream>* out);
 
 /* ---- Export entry points ---------------------------------------------- */
 
-void register_exports(ol_cr_export_table_t* exports);
+void register_item_exports(ol_cr_export_table_t* exports);
+void register_file_exports(ol_cr_export_table_t* exports);
+void register_stat_exports(ol_cr_export_table_t* exports);
 
 void ol_cr_register_saves(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings);
