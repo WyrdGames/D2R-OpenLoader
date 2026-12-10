@@ -40,7 +40,7 @@ const ol_cr_group_desc_t *ol_cr_groups(size_t *out_count);
 
 /*
  * Name of the first required binding that bindings lacks (absent, bound
- * with another kind, or a null function), or null when every required
+ * with another kind, or a null function or variable), or null when every required
  * binding is set.  A host
  * must refuse to attach while this returns a name.  A null bindings
  * reports the first required name.  In record mode it records each

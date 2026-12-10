@@ -1,0 +1,172 @@
+# tests/oracle: replay harness
+
+`ol_oracle_replay` feeds the calls of a recorded trace of the original core ([format](../../docs/oracle-trace-format.md))
+into the open compat core (`ol_compat_core`), one call at a time, and writes what happened to
+`results.jsonl`. [`tools/oracle/gap_report.py`](../../tools/oracle/README.md) turns that file into a
+per-phase gap report. Linux only.
+
+```sh
+ol_oracle_replay --trace RUN_DIR_OR_TRACE_JSONL [--out DIR] [--batch N] [--timeout SECONDS]
+                 [--sigtable FILE | --no-sigtable]
+ol_oracle_replay --from-env ORACLE_TRACE   # exits 77 (skip) when the variable is unset or the path is missing
+```
+
+A run directory that holds no `trace.jsonl` (an empty or not yet recorded directory) also exits 77.
+
+`--out` defaults to `<run dir>/replay`, so results of a real recording stay next to it, outside the
+repository. Compressed traces are refused: run `zstd -d` first (the repository has no zstd dependency).
+Exit codes: `0` run complete (differences do not fail it), `2` usage or trace error, `3` internal error, `77` skip.
+
+## Results
+
+One line per replayed call, in `seq` order, then one line per export the trace never called:
+
+```json
+{"seq":7,"ord":1229,"phase":"title","tid":200,"status":"differ","detail":"ret32: want 0x1ff got 0xffff"}
+{"kind":"never_called","ord":1005}
+```
+
+| status | meaning |
+| --- | --- |
+| `match` | return value and every compared `out` buffer agree |
+| `differ` | `detail` lists each difference |
+| `crash` | the core died in this call: signal, sanitizer exit or timeout |
+| `unimplemented` | the open core has no export at this ordinal |
+| `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, the recording has no `ret` or a malformed one, or the ordinal reads registers the trace does not record |
+| `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
+| `needs_game_registration` | a `match` or `fake_agrees` of a call whose group looked up an unbound `game.field.*` or `game.const.*` while registering, so the core cached a 0 that may be what agreed; `detail` lists the names, then `(then <status>)` |
+| `forwarded` | the core passed the call to a passthrough game slot with exactly the args it got, and returned what the slot returned; `detail` names the slot |
+| `forward_args_differ` | the core reached a passthrough slot with other args than it got, or reached it more than once; `detail` lists the args |
+| `fake_agrees` | would be `match`, but the call used a binding the fake game tags as synthetic data, so the agreement is the fake data's; `detail` reads `fake data: <bindings>` |
+| `fake_differs` | would be `differ`, and the call used tagged synthetic data; `detail` names the bindings, then the differences |
+
+`forwarded` and `forward_args_differ` are not a verdict on the return value: the slot's stand-in hands back
+the recorded return, so comparing it would only measure the stand-in. Keep both out of match %. A
+forwarded call whose core returns something else than the slot is `differ`, and so is a call in which the core
+called `game.fn.fatal_error` while the recorded call returned (the game would have ended there). `fake_agrees` and
+`fake_differs` are kept out of match % for the same reason. `needs_game` wins over `match`, `differ` and `crash`: a call that touched an unbound binding says nothing
+about the open core, whatever it returned. Its detail reads `needs_game: game.slot.a, game.fn.b`, followed
+by `(then ...)` with what the call did after the miss.
+
+`phase` comes from the latest mark at or before the call (trace and `marks.jsonl` merged through the
+`clock` record); calls before the first mark are `boot`. Any non-empty phase name is accepted; the eight
+known phases sort first in their fixed order, other names after them by first appearance. A nested call (`depth` > 0) is replayed on its
+own after its parent and its detail starts with `reentrant depth D in seq P`. Calls run in global `seq`
+order whatever their thread; the shim writes lines grouped by thread, and the reader sorts them by `seq`.
+A call the recording closes with a `{"k":"cb","note":"unwind: ..."}` record (an exception left the
+original core) is `differ` when the replay returns normally, and `crash` with the unwind note appended
+when the replay dies too. Ordinals that only appear in `drop` lines count as called; exports the
+header marks `exec:false` are never listed as never called.
+
+## How a call is replayed
+
+- **Export lookup**: `ol_cr_register_all()` fills an `ol_cr_export_table_t`, then
+  `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
+- **Fake game**: `fake_game.cpp` binds, before the core registers:
+  - an allocator, the debug and frame-advance flags, a command line and a bit reader;
+  - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
+    table with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
+    a text system with no font map, `get_language` (always 0: no export returns the recorded language),
+    a `missing_text` string, the original string-table loader with a 16-entry synthetic table per set
+    (`string_set_main`/`alt`, `string_set_count`/`entry`), 256 level records (40 levels per act, 5 acts), a
+    client session that is in no game, `core.fn.devlog` (off), empty debug queues and no key down for the
+    console frame, and a `query_1135` that always succeeds. A tagged function reports itself when called and
+    a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
+    `fake_differs`. A tagged variable the core cached at registration would not be seen; every one tagged
+    today is looked up at call time;
+  - untagged sinks: a no-op `game.fn.native_log_sink` and `release_1135`, and a `game.fn.fatal_error` that
+    keeps the message and returns;
+  - *passthrough slots* the core only forwards to (`game.slot.casc_file_lookup`, `archive_open`,
+    `archive_lookup`, `archive_open_logged`, `build_layout`, `suppressed_118`, `suppressed_119`,
+    `save_136`, `load_panel`, `load_controller_layout`, `game.fn.orig_FinalizeImGuiFrameWithPluginOverlays`). Each stand-in records the args it got (integers, plus the float of `suppressed_118`, which is `(void*, float, int32)`; a slot with a float needs a prototype to be judged) and returns the running call's recorded return: a
+    known handle through the handle map, a pointer into the call's dumps translated, and any other
+    pointer as a fresh *opaque handle* in an inaccessible range, entered in the handle map when the call
+    is `forwarded`. A later call that dereferences one is `unreplayable`, not `crash`.
+- **Binding misses**: the harness links with `-Wl,--wrap` around `ol_cr_bindings_get_fn`,
+  `ol_cr_bindings_get_var` and `ol_cr_bindings_get` (`binding_hook.cpp`). A lookup of an unbound
+  `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
+  returns 0; an unbound `game.var.*` or `core.var.*` gets a per-name slot in a guard region that is readable
+  while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
+  name. Groups that cache bindings at registration are therefore still caught at call time. An unbound
+  `game.field.*` or `game.const.*` (or one bound as another kind) is recorded when the core looks it up during a
+  call, because the 0 it reads back would otherwise pass for a real offset. The core also caches such values while
+  it registers its exports, where no call is running: `main.cpp` registers the groups one by one and collects
+  the field and constant misses of each. An exact per-ordinal dependency is not known, so every call of an ordinal
+  the group registered carries the names as `registration_miss` in `results.jsonl`, and the gap report shows them.
+  The verdict stands: a `differ`, `crash`, `forwarded` or `needs_game` is real evidence either way. Only a
+  `match` or `fake_agrees`, which the cached 0 may have produced, becomes `needs_game_registration` and drops out
+  of the match percentages. Misses are recorded against the running
+  call's `seq`.
+- **Prototypes**: from the shim's signature table (libclang over the compat sources; schema in the shim
+  README): `--sigtable FILE`, else `$ORACLE_SIGTABLE`, else `<run dir>/../../d2rcore-sigtable.json` when it
+  exists. The table is private and never committed. Without one (CI, or `--no-sigtable`) the small
+  built-in table in `protos.cpp` is used. Kinds map to classes: `int` by size, `float`, and `ptr`, `fixed`,
+  `cstr`, `wstr`, `fnptr` as pointers; `byref` makes the call `unreplayable`; `sret` adds the hidden
+  buffer as arg 0 and compares the returned pointer. An `in` dump with `n` 0 (the shim could not read the
+  pointer) counts as no dump. Win64 positions are moved to host-ABI class order: integer args in order,
+  float args taken from `x[]` (or the stack slot past arg 3). Without an entry, all twelve slots go in as
+  integers and the full `rax` is compared.
+- **Pointers**: an arg with an `in` dump points at a local copy of those bytes; a value a previous call
+  returned is remapped through the handle map; a value inside this call's own dumped memory is
+  translated; an arg with only an `out` dump gets a zeroed buffer. Memory dumped for another call is never
+  used: the shadow is cleared before each call, so a pointer into an earlier call's dump is
+  `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
+  the call `unreplayable` without running it. Without a prototype the raw value is passed; a fault near it
+  (or near a pointer inside this call's dumps) is reported as `unreplayable`, not `crash`.
+- **Comparison**: return by class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle map,
+  `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
+  `out` bytes replace the local copy, so each call starts from the game's memory, not from an earlier miss.
+  The handle map applies only to a `p` return whose two values are both plausible pointers; any other value
+  must be equal. Without a prototype the full `rax` must be equal: unequal values are `differ`, never matched
+  as corresponding pointers.
+- **Return rules**: a small per-ordinal table in `replay.cpp` from the released specs, applied after the
+  signature picks the class: 132, 1361 and 1369 return nothing (class `v`, the register is not compared) and
+  1200 returns a `bool` (class `b`, AL only).
+- **Unreplayable ordinals**: the same table marks these `unreplayable` without running them, because the game
+  hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
+  1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
+  reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
+  inputs the spec does not name. 1106 and 1342 are register-adapter stubs too, but their sections give
+  them ordinary arguments, so they are replayed.
+- **Known signatures**: the same table fixes the signature of 118, `(void*, float, int32_t)` returning nothing, because
+  its passthrough slot takes a float. The call is packed with that signature whatever the trace's table says, and
+  a table that disagrees makes the call `unreplayable` with a `prototype mismatch` detail.
+- **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
+  `unreplayable` without running it; it is never read as 0. Calls that cannot or must not run (forwarders,
+  missing exports, unreplayable ordinals, malformed `ret`) are judged by `Engine::preflight`. The forked worker
+  asks it before it calls the export and skips the call when it answers, and the checkpoint asks it again for a call
+  whose worker failed, so no crash or binding miss can change their verdict.
+
+## Crash isolation
+
+The core keeps state between calls, so calls cannot each run in a fresh process. Instead a *checkpoint*
+process holds the state before a batch (`--batch`, default 4096 calls) and forks a worker that runs the
+batch. When the worker dies, the checkpoint records `crash` for the call that was running and forks a
+new worker that runs the batch again from the start, skipping the calls that crashed and writing no
+duplicate lines. At the end of a batch the worker becomes the next checkpoint and retires the old one,
+so at most one checkpoint and one worker hold state between hand-offs. Each call runs under `alarm(--timeout)`. Sanitizer
+reports and core messages go to `replay.stderr.log` beside the results; each call is preceded there by a
+`== seq N ord O` line, so a message can be tied to the call that printed it. Core dumps are switched off
+for the whole process tree: dumping a sanitizer-sized worker took seconds per crash and dominated the run time.
+
+## Tests
+
+| test | what |
+| --- | --- |
+| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook (functions, variables, fields, constants), passthrough scoring, fake-data tagging, `fatal_error`, return rules, exact-unless-pointer returns, unreplayable ordinals, malformed `ret` records, registration-time misses, runner verdicts for registration misses and malformed records |
+| `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
+| `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
+| `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |
+| `oracle_replay_synthetic_sigtable_expect` | checks it against `fixtures/synthetic/expected-sigtable.jsonl` |
+| `oracle_gap_report_synthetic` | runs `tools/oracle/gap_report.py` over those results |
+| `oracle_replay_empty_dir_skips` | a run directory without `trace.jsonl` exits 77 |
+| `oracle_docs_no_real_trace_figures` | the oracle READMEs quote no figures that only a real trace could give |
+| `oracle_gap_report_unit` | the `tools/oracle/tests` unit tests |
+| `oracle_replay_real` | replays `$ORACLE_TRACE`; skipped when unset |
+
+The synthetic trace is written by hand from the open core's own behaviour with invented pointers and
+values. It covers each status but `forward_args_differ` (the open core forwards correctly, so `oracle_replay_unit`
+drives that one with test exports), a nested call, two threads with lines grouped by thread, marks from both files,
+a `drop` line, a data export, two unwound calls, a `needs_game` call, two `forwarded` calls sharing one handle, `fake_agrees` and `fake_differs` calls, a `fatal_error` call, a pointer into an earlier call's
+dump and a phase outside the known eight. `fixtures/sigtable.json` is a hand-written signature
+table for six of its ordinals. Never commit a recorded trace or results made from one.

@@ -259,6 +259,7 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V274 | 139, state, 140 | a handle detached by 139; game creation; release; detach again and release | forwarded; then swallowed |
 | V275 | 143, state, 136 | a body seen by 143; game creation; 136 with its id; 143 again, then 136 | forwarded; then no model |
 | V276 | 138, state, 139, 135 | a shown tab; game creation; items in that tab and on page 4; then 135 | both hidden; after the step the page-4 item is visible |
+| V277 | setting, 108 | `add_shared_tabs` = 3; game creation | the game's launch parameters hold 3 |
 
 ## 9. Choices where the source was silent
 
