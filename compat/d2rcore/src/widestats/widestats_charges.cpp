@@ -576,13 +576,16 @@ static bool decrement_charge(void* item, uint32_t skillId, uint32_t lvl,
     return any ? 1 : 0;
 }
 
-/* 1341 */ static void RenderWideItemStatList(void* /*a1*/, void* /*a2*/, void* /*a3*/,
-                                             void* /*a4*/, void* item, void* /*a6*/,
-                                             void* /*a7*/, void* /*a8*/, void* out) {
+/* 1341 */ static void RenderWideItemStatList(uint8_t dataCtx, char* text, int32_t capacity,
+                                             void* unit, void* item, int32_t lineMode,
+                                             int32_t* emitted, const void* props, void* out,
+                                             uint8_t bullet) {
     if (!item) {
         if (out) fld<uint8_t>(out, g_ws.f_statrenderout_done) = 0;
         return;
     }
+    render_item_stat_list({dataCtx, text, capacity, unit, item, lineMode != 0, emitted, props,
+                           out, bullet != 0});
 }
 
 void ws_register_charges(ol_cr_export_table_t* t) {

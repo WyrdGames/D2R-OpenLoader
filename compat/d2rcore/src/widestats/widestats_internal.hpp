@@ -220,6 +220,20 @@ struct WsBindings {
     void*    (*fn_InventoryNextItem)(void*);
     int32_t  (*fn_StackRefillContext)(void*);
 
+    /* Item stat line renderer (1341). */
+    void*    (*fn_DataTables)(uint8_t);
+    void     (*fn_StatRangeCollect)(void*, void*, void*, const void*, void*);
+    const char* (*fn_LookupString)(const NameView*);
+    uint64_t (*fn_StringAppend)(char*, uint64_t, const char*);
+    uint8_t  (*fn_PropertyAssignsStat)(uint8_t, uint32_t, uint32_t);
+    int32_t  (*fn_PropertyFunction)(uint8_t, uint32_t);
+    int32_t  (*fn_FormatGroupedRange)(void*, uint32_t, char*, uint64_t, uint8_t);
+    int32_t  (*fn_FormatStatPair)(void*, void*, uint32_t, uint32_t, int32_t, int32_t,
+                                  char*, int32_t);
+    int32_t  (*fn_ScaleDisplayValue)(void*, uint32_t, int32_t, void*, void*, uint8_t);
+    int32_t  (*fn_StatGroupCheck)(void*, void*, uint32_t, int32_t, void*, int32_t*);
+    uint8_t  (*fn_FormatStatLine)(void*, void*, int32_t, uint32_t, uint8_t, char*, int32_t);
+
     /* ── game.field (offsets) ── */
     intptr_t f_isc_flags;
     intptr_t f_isc_Damagerelated;
@@ -376,6 +390,15 @@ struct WsBindings {
     intptr_t f_statesrow_onEndCb;
 
     intptr_t f_statrenderout_done;
+    intptr_t f_statrenderout_count;
+    intptr_t f_dt_statOrder;
+    intptr_t f_dt_statOrderCount;
+    intptr_t f_dt_itemStatCostCount;
+    intptr_t f_dt_layerShiftWord;
+    intptr_t f_propertyrec_id;
+    intptr_t f_propertyrec_match;
+    intptr_t f_propertyrec_min;
+    intptr_t f_propertyrec_max;
 
     intptr_t f_monstats2row_componentCounts;
 
@@ -438,6 +461,9 @@ struct WsBindings {
     int32_t  c_MonsterSpawnLengthOffset;
     int32_t  c_MonsterSpawnHeaderStart;
     int32_t  c_BitStreamSize;
+    int32_t  c_StatRenderOutSize;
+    int32_t  c_StatRangeTableSize;
+    int32_t  c_StatPropertyRecordSize;
     uint32_t c_ItemRepairClassFlag;
     uint32_t c_ItemRepairExcludedFlag;
     uint32_t c_ItemStackNotifyFlag;
@@ -467,6 +493,9 @@ struct WsBindings {
     /* First required layout binding that is missing, or null. While it is
      * set, no wide array is read from or written into a game stat list. */
     const char* layoutBlocker;
+    /* First binding the item stat line renderer (1341) needs that is
+     * missing, or null. While it is set the renderer draws nothing. */
+    const char* renderBlocker;
     void (*logError)(const char*);
 
     char ringBuf[128][1024];
@@ -649,6 +678,22 @@ inline bool stat_in_6_11(uint32_t s) {
 inline bool stat_blocked_from_changed(uint32_t s) {
     return s == 6 || s == 8 || s == 10 || s == 13 || s == 14;
 }
+
+/* ── Item stat line renderer (1341) ── */
+struct StatRenderRequest {
+    uint8_t     dataCtx;
+    char*       text;
+    int32_t     capacity;
+    void*       unit;
+    void*       statList;
+    bool        lineMode;
+    int32_t*    emitted;
+    const void* props;
+    void*       out;
+    bool        bullet;
+};
+
+void render_item_stat_list(const StatRenderRequest& req);
 
 } // namespace ws
 

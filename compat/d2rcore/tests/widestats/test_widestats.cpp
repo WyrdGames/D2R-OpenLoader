@@ -2477,8 +2477,9 @@ void test_charges_family() {
         reset_test_state();
         FakeRenderOut out;
         std::memset(&out, 0xEE, sizeof(out));
-        ex<void (*)(void*, void*, void*, void*, void*, void*, void*, void*, void*)>(1341)(
-            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &out);
+        ex<void (*)(uint8_t, char*, int32_t, void*, void*, int32_t, int32_t*, const void*,
+                    void*, uint8_t)>(1341)(0, nullptr, 0, nullptr, nullptr, 0, nullptr, nullptr,
+                                           &out, 0);
         CR_CHECK_EQ(out.done, 0);
         for (uint8_t byte : out.head) CR_CHECK_EQ(byte, 0xEE);
         for (uint8_t byte : out.tail) CR_CHECK_EQ(byte, 0xEE);
