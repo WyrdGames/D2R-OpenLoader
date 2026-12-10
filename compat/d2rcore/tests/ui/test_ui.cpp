@@ -1,10 +1,12 @@
 /*
- * test_ui.cpp — 62 synthetic test vectors for Group 11 (UI) compat exports.
+ * test_ui.cpp — 63 synthetic test vectors for Group 11 (UI) compat exports.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
 #include "ui_exports.h"
 #include "ui_internal.hpp"
+
+#include "openloader/compat/d2rcore_record.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1497,6 +1499,34 @@ static void test_V63() {
     CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{2});
 }
 
+/* ── V66: record mode ─────────────────────────────────────────────────── */
+
+// Record mode lists each unbound font binding with its export ordinal.
+static void test_V66() {
+    g_m.reset();
+    const auto path = std::filesystem::current_path() / "ui_record.tsv";
+    CR_CHECK(ol_cr_record_open(path.string().c_str()));
+    ol::cr::Bindings partial;
+    partial.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    void *face = ex.find_by_ordinal<void *(uint32_t)>(1010)(0);
+    g_ui_bindings = g_bindings.get();
+    ol_cr_record_flush();
+    std::ifstream in(path);
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    in.close();
+    ol_cr_record_close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    CR_CHECK_EQ(face, nullptr);
+    CR_CHECK(has_line(g_m.log_error_lines,
+                      "GetLoadedTextFontFace: game.var.builtin_font_table is unbound"));
+    CR_CHECK(text.find("1010\t1\tunbound\t") != std::string::npos);
+    CR_CHECK(text.find("\tgame.var.builtin_font_table\n") != std::string::npos);
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1566,6 +1596,7 @@ int main() {
     test_V61();
     test_V62();
     test_V63();
+    test_V66();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

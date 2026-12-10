@@ -5,6 +5,8 @@
 #include "ui_exports.h"
 #include "ui_internal.hpp"
 
+#include "openloader/compat/d2rcore_record.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
@@ -514,15 +516,24 @@ static void *face_by_index(uint32_t idx) {
     return builtin_face(0);
 }
 
-static void log_unbound(const char *export_name, const char *binding) {
+struct FontExport {
+    uint32_t ordinal;
+    const char *name;
+};
+
+static constexpr FontExport kMetricsExport{1008, "GetHDTextFontMetrics"};
+static constexpr FontExport kGlyphExport{1009,
+                                         "HasGlyphOrClassicControlMarker"};
+static constexpr FontExport kFaceExport{1010, "GetLoadedTextFontFace"};
+
+static void log_unbound(const FontExport &exp, const char *binding) {
     char line[160];
-    std::snprintf(line, sizeof(line), "%s: %s is unbound", export_name,
-                  binding);
-    if (auto fn = get_fn<void(const char *)>("core.log.error")) {
+    std::snprintf(line, sizeof(line), "%s: %s is unbound", exp.name, binding);
+    if (auto fn = get_fn<void(const char *)>("core.log.error"))
         fn(line);
-        return;
-    }
-    std::fprintf(stderr, "[ERROR] %s\n", line);
+    else
+        std::fprintf(stderr, "[ERROR] %s\n", line);
+    (void)ol_cr_record(exp.ordinal, OL_CR_KIND_UNBOUND, binding, nullptr);
 }
 
 struct RequiredBinding {
@@ -558,7 +569,7 @@ static constexpr RequiredBinding kGlyphBindings[] = {
 
 // Logs the first unbound name; these exports only read game data, so they never invent a face or metrics.
 template <size_t... N>
-static bool require_bound(const char *export_name,
+static bool require_bound(const FontExport &exp,
                           const RequiredBinding (&...sets)[N]) {
     const char *missing = nullptr;
     auto scan = [&](const RequiredBinding *set, size_t n) {
@@ -568,7 +579,7 @@ static bool require_bound(const char *export_name,
                 missing = set[i].name;
     };
     (scan(sets, N), ...);
-    if (missing) log_unbound(export_name, missing);
+    if (missing) log_unbound(exp, missing);
     return !missing;
 }
 
@@ -976,7 +987,7 @@ static void ui_GetHDTextFontMetrics(int64_t fontKey, int32_t pointSize,
     try {
         if (!out) return;
         out[0] = out[1] = out[2] = out[3] = 0;
-        if (!require_bound("GetHDTextFontMetrics", kFontKeyBindings,
+        if (!require_bound(kMetricsExport, kFontKeyBindings,
                            kBuiltinFontBindings, kFontMetricsBindings))
             return;
 
@@ -1022,8 +1033,7 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
                                               void * /*a4*/) {
     try {
         if (cp == 0xE07E) return true;
-        if (!require_bound("HasGlyphOrClassicControlMarker",
-                           kFontKeyBindings, kBuiltinFontBindings,
+        if (!require_bound(kGlyphExport, kFontKeyBindings, kBuiltinFontBindings,
                            kGlyphBindings))
             return false;
         void *fc = face_for_key(fontKey);
@@ -1039,7 +1049,7 @@ static bool ui_HasGlyphOrClassicControlMarker(uint32_t cp,
 
 static void *ui_GetLoadedTextFontFace(uint32_t faceIndex) {
     try {
-        if (!require_bound("GetLoadedTextFontFace", kBuiltinFontBindings))
+        if (!require_bound(kFaceExport, kBuiltinFontBindings))
             return nullptr;
         return face_by_index(faceIndex);
     } catch (...) {
