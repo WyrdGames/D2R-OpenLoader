@@ -6,6 +6,7 @@
 #define OL_CR_TABLES_INTERNAL_H
 
 #include "openloader/compat/d2rcore_seam.h"
+#include "tables_text.h"
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -198,8 +199,6 @@ StringStore& get_store();
 
 bool is_valid_namespace(const char* s, size_t len);
 std::string qualify_key(const char* ns, const char* key, std::string* err = nullptr);
-const char* text_lookup(const char* ns, const char* key, bool platform);
-const char* missing_text();
 uint32_t resolve_string_id(const char* qkey, const char* module_name, bool* out_err);
 
 // case-insensitive string compare

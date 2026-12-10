@@ -49,6 +49,12 @@ wrapper is registered only in record mode; with record mode off the export table
 After a recovered `fatal` the game receives a zero value it may not expect, so later records can be consequences of an
 earlier one: read the file from the first `fatal` onward.
 
+The wrapper is an extra call frame. It forwards exactly the parameters and result the export declares, so an export
+must declare everything the game passes and uses: every argument, and a result of the width the game reads. An export
+that declares less can still work with record mode off, because a tail call hands the game's registers on untouched,
+and then break only in record mode. `test_record_forwarding` checks every wrapped export's own signature through its
+wrapper, and checks the exports whose result the game uses against stand-ins for the game.
+
 ## Reading the file
 
 The file is tab-separated, one line per distinct ordinal, kind and detail, sorted by ordinal:
