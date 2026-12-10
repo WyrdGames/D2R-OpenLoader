@@ -348,9 +348,10 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         b.free_unit(game, unit);
     }
     *outPlayer = nullptr;
+    const std::string label = file_label(data, size);  // resetting the streams can release data
     if (client) b.reset_client_saves(client, nullptr);
     log_line(kError, "Character save rejected: an extended item record is damaged or unsupported. "
-                     "File \"%s\" was left unchanged.", file_label(data, size).c_str());
+                     "File \"%s\" was left unchanged.", label.c_str());
     return kResultBadSave;
 }
 
@@ -403,7 +404,7 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
         if (orig) r = orig(game, player, buffer, outSize, cap, a6);
         encodingError = scope.ctx().failed;
     }
-    if (r != 0 || encodingError || !outSize || *outSize < 1) {
+    if (r != 0 || encodingError || !outSize || *outSize < 1 || *outSize > cap) {
         std::string bytes = (r == 0 && outSize) ? std::to_string(*outSize) : "<unavailable>";
         log_line(kError,
                  "Character save failed before the disk write: character=\"%s\" mod=\"%s\" "

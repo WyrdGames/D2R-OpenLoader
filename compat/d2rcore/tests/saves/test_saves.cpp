@@ -409,7 +409,11 @@ void* fake_find_client(uint32_t id) { return id == g_client_id ? g_client : null
 void* fake_unit_room(void*) { return g_room; }
 void fake_room_remove(void* room, int32_t, uint32_t) { g_room_remove_calls += room == g_room; }
 void fake_free_unit(void*, void*) { ++g_free_unit_calls; }
-void fake_reset_client(void*, void*) { ++g_reset_client_calls; }
+std::vector<uint8_t>* g_reset_releases = nullptr;
+void fake_reset_client(void*, void*) {
+    ++g_reset_client_calls;
+    if (g_reset_releases) std::fill(g_reset_releases->begin(), g_reset_releases->end(), uint8_t{0});
+}
 bool fake_china() { return g_china; }
 bool fake_devlog(const char* category) { return g_devlog && std::strcmp(category, "character_environment") == 0; }
 uint32_t fake_materials() { return g_materials; }
@@ -3592,6 +3596,176 @@ void test_V268_upload_bindings_required() {
     reset_file_fakes();
 }
 
+/* V278: 1104 refuses and cancels the batch when it cannot read or validate every discovery. */
+void test_V278_chronicle_bindings_required() {
+    const char* const names[] = {
+        "game.fn.get_data_tables",
+        "game.fn.runeword_id_valid",
+        "game.const.chronicle_data_edition",
+        "game.field.data_tables.setitems_count",
+        "game.field.data_tables.uniqueitems_count",
+        "game.field.chronicle_sets.sets",
+        "game.field.chronicle_sets.uniques",
+        "game.field.chronicle_sets.runewords",
+        "game.field.chronicle_table.buckets",
+        "game.field.chronicle_table.bucket_count",
+        "game.field.chronicle_node.next",
+        "game.field.chronicle_node.category",
+        "game.field.chronicle_node.id",
+        "game.field.chronicle_node.tag",
+        "game.field.chronicle_node.value",
+    };
+    FakeChronicleNode set4;
+    set4.category = kChronicleSets;
+    set4.id = 4;
+    FakeChronicleNode* bucket[1] = {&set4};
+    FakeChronicleSets sets;
+    sets.sets.buckets = bucket;
+    sets.sets.bucketCount = 1;
+    int client = 0;
+
+    auto run = [&](const char* omit, bool tables) {
+        g_ext = false;
+        ol::cr::Bindings nb;
+        setup_bindings(nb, omit);
+        ol::cr::ExportTable et;
+        register_fake_widestats(et);
+        ol_cr_register_saves(et.get(), nb.get());
+        auto find = [&](uint32_t ordinal) { return ol_cr_export_table_find_by_ordinal(et.get(), ordinal); };
+        auto* write = reinterpret_cast<WriteBlockFn*>(find(1104));
+        auto* finish = reinterpret_cast<FinishFn*>(find(1221));
+        reset_file_fakes();
+        g_tables_bound = tables;
+        uint8_t out[64];
+        std::memset(out, 0xEE, sizeof(out));
+        uint8_t* cur = out;
+        {
+            CtxScope wc(tls().write, false);
+            CR_CHECK_EQ(write(&sets, &cur, out + sizeof(out)), 0);
+            CR_CHECK(wc.ctx().failed);
+        }
+        CR_CHECK(cur == out);
+        CR_CHECK_EQ(out[0], 0xEE);
+        CR_CHECK(tls().batchFailed);
+        CR_CHECK(log_has('E', "Chronicle save refused"));
+        finish(&client);
+        CR_CHECK_EQ(g_abort_calls, 1);
+        CR_CHECK_EQ(g_commit_calls, 0);
+        g_tables_bound = true;
+    };
+    for (const char* name : names) run(name, true);
+    run(nullptr, false);
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
+int32_t g_short_id = 0;
+void body_write_unique_short() {
+    g_id_stream = FakeStream{};
+    g_id_stream.limit = write_wide() ? 15 : 11;
+    write_id(ex<SetUniqueFn>(1208), g_short_id, &g_id_stream);
+}
+
+/* V279: a field that does not fit the stream fails the save, though the game's writer reports nothing. */
+void test_V279_overflow_fails_save() {
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    int client = 0;
+    for (bool ext : {false, true}) {
+        for (int32_t id : {300, -1}) {
+            set_extended(ext);
+            reset_file_fakes();
+            g_short_id = id;
+            {
+                CtxScope outer(tls().write, ext);
+                g_orig_ret = 50;
+                g_orig_body = &body_write_unique_short;
+                FakeStream s;
+                CR_CHECK_EQ(ser(nullptr, &s, nullptr, 1), 0);
+                CR_CHECK(outer.ctx().failed);
+                CR_CHECK_EQ(g_id_stream.pos, size_t{0});
+                CR_CHECK(g_id_stream.error != 0);
+            }
+            std::vector<uint8_t> buf(0x200, 0);
+            int32_t n = 5;
+            reset_file_fakes();
+            make_player(10);
+            g_save_image = d2s_header(ext ? 0x44520005 : 0x69, "Rogue", 10);
+            g_orig_body = &body_write_unique_short;
+            CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
+            CR_CHECK_EQ(n, 0);
+            finish(&client);
+            CR_CHECK_EQ(g_abort_calls, 1);
+            CR_CHECK_EQ(g_commit_calls, 0);
+        }
+    }
+    set_extended(false);
+    reset_fakes();
+
+    auto fails = [](auto&& write) {
+        CtxScope wc(tls().write, false);
+        FakeStream s;
+        s.limit = 0;
+        write(&s);
+        CR_CHECK(wc.ctx().failed);
+    };
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1222)(s, 0, 32); });
+    fails([](FakeStream* s) { ex<void(void*)>(1225)(s); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1235)(s, 1, 11); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1236)(s, 1, 8); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1059)(s, 1, 9); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1060)(s, 1, 9); });
+}
+
+/* V280: 1058 refuses a byte count larger than the capacity it gave the game. */
+void test_V280_oversized_save_count() {
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    int client = 0;
+    set_extended(false);
+    std::vector<uint8_t> buf(0x20000, 0);
+    for (int32_t capacity : {0x800, 0x20000}) {
+        reset_file_fakes();
+        make_player(300);
+        const int32_t cap = capacity < 0xFFFF ? capacity : 0xFFFF;
+        g_save_image = d2s_header(0x69, "Rogue", 10, static_cast<size_t>(cap) + 1);
+        int32_t n = 5;
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, capacity, 0), 1);
+        CR_CHECK_EQ(n, 0);
+        CR_CHECK_EQ(buf[0x1B], 10);
+        CR_CHECK(log_has('E', "Character save failed before the disk write"));
+        finish(&client);
+        CR_CHECK_EQ(g_abort_calls, 1);
+        CR_CHECK_EQ(g_commit_calls, 0);
+
+        reset_file_fakes();
+        make_player(10);
+        g_save_image = d2s_header(0x69, "Rogue", 10, static_cast<size_t>(cap));
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, capacity, 0), 0);
+        CR_CHECK_EQ(n, cap);
+    }
+}
+
+/* V281: 1215 names the rejected file even though resetting the client's streams releases its bytes. */
+void test_V281_rejected_save_is_named() {
+    REQUIRE_EXPORT(process, ProcessFn, 1215);
+    set_extended(false);
+    reset_file_fakes();
+    auto upload = d2s_header(0x69, "Rogue", 10);
+    FakeSaveStream streams[1] = {{upload.data(), 403, 0}};
+    FakeClient client;
+    client.streams = streams;
+    client.count = 1;
+    g_reset_releases = &upload;
+    g_orig_body = &body_fail_read;
+    void* out = nullptr;
+    CR_CHECK_EQ(process(nullptr, &client, upload.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+    CR_CHECK_EQ(g_reset_client_calls, 1);
+    CR_CHECK(log_has('E', "File \"Rogue.d2s\" was left unchanged."));
+    g_reset_releases = nullptr;
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3742,6 +3916,10 @@ int main() {
         test_V266_load_bindings_required();
         test_V267_version_gate();
         test_V268_upload_bindings_required();
+        test_V278_chronicle_bindings_required();
+        test_V279_overflow_fails_save();
+        test_V280_oversized_save_count();
+        test_V281_rejected_save_is_named();
 
         test_V199_unbound_bindings();
         reset_fakes();
