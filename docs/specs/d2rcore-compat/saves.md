@@ -318,6 +318,8 @@ When `core.settings.china_region()` is true, replace the name with `"Diablo II R
 ### 3.9 `ValidateSaveVersion` (1210)
 
 The game calls 1210 from its character-file version check, to turn the file's version dword into the game's internal version code. **The signature is assumed** until the call site is confirmed: one argument, the version, and the code as the result.
+
+**Blocked: 1210 is inert.** A check of the game shows the call site does not pass the version as the first argument, so the assumed signature is wrong. How the real export reaches the version is an open question with the spec writers. Until it is answered, `game.fn.ValidateSaveVersion.original` and `game.const.save_version_bad` stay unbound, so 1210 returns 0 (accepted) and never rejects a file. The version checks in 1215 and 1219 still run. Extended-format writing should stay off until both 1208 and 1210 are verified against the game.
 - The extended value: 1 (the newest code) when extended is enabled; otherwise `game.const.save_version_bad`.
 - `0x68` and `0x69`: call original and return its result (the retail meaning).
 - Anything else: return `game.const.save_version_bad` without calling original.

@@ -252,6 +252,8 @@ static uint32_t ReadSavePreviewBytes(void* a1, const uint8_t* data, void* a3, in
 }
 
 /* 1210: signature (file version -> game version code) assumed, pending dirty-team confirmation. */
+/* Blocked: the game's call site does not pass the version here (open question with the spec
+   writers). Its bindings stay unbound, so this returns 0 and never rejects a file. */
 static int32_t ValidateSaveVersion(uint32_t version) {
     static constexpr const char* kName = "ValidateSaveVersion";
     auto orig = need_original<int32_t(uint32_t)>(kName, "game.fn.ValidateSaveVersion.original");
