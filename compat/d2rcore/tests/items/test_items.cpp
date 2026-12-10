@@ -1234,27 +1234,28 @@ static void V32() {
     CR_CHECK(ts.orig_called);
 }
 
-/* V33: CanEquipItemPairTargetDefault — stub returns true */
-static void V33() {
-    ts.reset(); ts.can_equip_ret = true;
-    int A=1,B=2,C=3; int32_t D=4; uint32_t E=5;
-    int32_t r = EX<int32_t(void*,void*,void*,int32_t,uint32_t)>(1080)(&A,&B,&C,D,E);
-    CR_CHECK_EQ(r, 1);
-    CR_CHECK(ts.equip_pair_args[0] == &A);
-    CR_CHECK(ts.equip_pair_args[1] == &B);
-    CR_CHECK(ts.equip_pair_args[2] == &C);
-    CR_CHECK(ts.equip_pair_args[3] == reinterpret_cast<void*>(intptr_t(4)));
-    CR_CHECK(ts.equip_pair_args[4] == reinterpret_cast<void*>(uintptr_t(5)));
+// The game writes four arguments, so the fifth slot holds whatever was there; r9 only defines its low half.
+using EquipPairCall = int32_t(void*, void*, void*, uint64_t, uint32_t);
+
+static void check_equip_pair(uint32_t ordinal, bool stubResult, uint32_t expectedFlags) {
+    for (uint32_t junk : {0u, 1u, 0xFFFFFFFFu, 0xDEADBEEEu}) {
+        ts.reset(); ts.can_equip_ret = stubResult;
+        int A=1,B=2,C=3;
+        int32_t r = EX<EquipPairCall>(ordinal)(&A,&B,&C,0xAAAAAAAA00000004ull,junk);
+        CR_CHECK_EQ(r, stubResult ? 1 : 0);
+        CR_CHECK(ts.equip_pair_args[0] == &A);
+        CR_CHECK(ts.equip_pair_args[1] == &B);
+        CR_CHECK(ts.equip_pair_args[2] == &C);
+        CR_CHECK(ts.equip_pair_args[3] == reinterpret_cast<void*>(intptr_t(4)));
+        CR_CHECK(ts.equip_pair_args[4] == reinterpret_cast<void*>(uintptr_t(expectedFlags)));
+    }
 }
 
-/* V34: CanEquipItemPairTargetLocationModel — stub returns false */
-static void V34() {
-    ts.reset(); ts.can_equip_ret = false;
-    int A=1,B=2,C=3; int32_t D=4; uint32_t E=5;
-    int32_t r = EX<int32_t(void*,void*,void*,int32_t,uint32_t)>(1081)(&A,&B,&C,D,E);
-    CR_CHECK_EQ(r, 0);
-    CR_CHECK(ts.equip_pair_args[0] == &A);
-}
+/* V33: CanEquipItemPairTargetDefault — passes the enforce flag itself */
+static void V33() { check_equip_pair(1080, true, C_EQUIP_ENFORCE); }
+
+/* V34: CanEquipItemPairTargetLocationModel — passes no flags */
+static void V34() { check_equip_pair(1081, false, 0u); }
 
 /* V35: ActivateBeltItem — slot == belt_slot_count → original */
 static void V35() {
