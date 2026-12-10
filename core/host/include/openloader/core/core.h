@@ -257,6 +257,10 @@ private:
 	void TeardownOwner(PluginRuntime& runtime);
 	// During gameplay: logs the fault and takes the fatal path, returning true. Otherwise false and nothing is done.
 	bool RunFatalPathInGameplay(const char* id, std::string_view what) noexcept;
+	// Outside gameplay: logs the fault, quiesces the owner and tells the observer.
+	void DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
+	                          std::string_view what) noexcept;
+	void HandleOpenEventFault(ol_plugin owner, uint32_t eventId, unsigned long code) noexcept;
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	void Report(LoadReport& report, LoadEvent event);
 

@@ -147,13 +147,7 @@ Core::Core(CoreOptions options)
 		    [](ol_event_fn callback, const ol_event* event, void* userData) noexcept {
 			    return detail::GuardedEventCallback(callback, event, userData) == detail::CallStatus::Ok;
 		    },
-		    [this](ol_plugin owner, uint32_t eventId) {
-			    const auto  runtime = ResolveOpenRuntime(owner);
-			    const std::string id = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
-			    log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
-			                                        id.c_str(), eventId, detail::LastFaultCode()));
-			    RunFatalPathInGameplay(id.c_str(), "an event callback");
-		    });
+		    [this](ol_plugin owner, uint32_t eventId) { HandleOpenEventFault(owner, eventId, detail::LastFaultCode()); });
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
@@ -867,6 +861,16 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 		if (RunFatalPathInGameplay(id, what)) {
 			return;
 		}
+		DisableFaultedPlugin(context, runtime, what);
+	} catch (...) {
+	}
+}
+
+// Outside gameplay: logs the fault and stops the plugin.
+void Core::DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
+                                std::string_view what) noexcept {
+	try {
+		const char* id = runtime ? runtime->id.c_str() : "<unknown>";
 		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
 		const FaultPolicy policy = runtime && options_.faultPolicy ? options_.faultPolicy(runtime->id) : FaultPolicy::Disable;
 		log_->Write(LogLevel::Error, Format("OL-PLUGIN-FAULT %s policy=%s where=%.*s", id, FaultPolicyName(policy),
@@ -878,6 +882,28 @@ void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_vi
 		if (runtime && options_.observer != nullptr) {
 			options_.observer->OnPluginDisabled(*runtime);
 		}
+	} catch (...) {
+	}
+}
+
+// A subscriber callback of an Open API plugin faulted, on the firing thread, after its subscription was dropped.
+// During gameplay the fatal path runs; otherwise the whole plugin is stopped and marked faulted, not only that
+// subscription: its other subscriptions, commands and services go, and its hooks are quiesced like any other fault.
+void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, unsigned long code) noexcept {
+	try {
+		const auto        runtime = ResolveOpenRuntime(owner);
+		const std::string id      = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
+		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
+		                                    id.c_str(), eventId, code));
+		if (RunFatalPathInGameplay(id.c_str(), "an event callback")) {
+			return;
+		}
+		if (!runtime) {
+			return;
+		}
+		DisableFaultedPlugin(&runtime->context, runtime, "an event callback");
+		openApi_->RemovePlugin(runtime->openHandle);
+		openApi_->SetPluginState(runtime->openHandle, OL_PLUGIN_STATE_FAULTED);
 	} catch (...) {
 	}
 }

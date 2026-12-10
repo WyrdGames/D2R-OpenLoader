@@ -962,6 +962,47 @@ void OpenApiEventFault() {
 	CHECK(HasRecord("openunload:open.efault:self"));
 }
 
+// Outside gameplay a faulted event callback stops the whole plugin and marks it faulted: its other
+// subscriptions never run again, other plugins' subscriptions still do.
+void OpenApiEventFaultStopsPlugin() {
+	Game game("open_api_event_fault_stops_plugin");
+	game.Put(FIXTURE_DLL_open_event_fault_multi, LoadScope::Mod, L"event_fault_multi.dll");
+	game.Put(FIXTURE_DLL_open_second, LoadScope::Mod, L"second.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	CHECK(!host.fatal);
+	// The first callback ran and faulted; the same event's later subscription of that plugin was skipped.
+	CHECK(HasRecord("openall:open.emulti:2:0"));
+	CHECK(FindRecord("openall2:open.emulti") < 0);
+	CHECK(HasRecord("openall2:open.second:2:0"));
+	// The plugin is stopped and marked faulted; the other one is untouched.
+	const auto faulted = host.core->OpenApi().FindPlugin("open.emulti");
+	CHECK(faulted.has_value());
+	if (faulted) CHECK_EQ(faulted->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	const auto other = host.core->OpenApi().FindPlugin("open.second");
+	CHECK(other.has_value());
+	if (other) CHECK_EQ(other->state, static_cast<uint32_t>(OL_PLUGIN_STATE_LOADED));
+	const D2RL::PluginContext* context = FindLoaded(host.core->LoadedPlugins(), "open.emulti")->context;
+	CHECK(host.core->Owners().Find(context)->state == OwnerState::Quiesced);
+	CHECK(HasRecord("quiesce:open.emulti"));
+	CHECK(HasRecord("disabled:open.emulti"));
+	CHECK(FindRecord("disabled:open.second") < 0);
+	CHECK(Logged(host, "OL-PLUGIN-FAULT open.emulti policy=disable where=an event callback"));
+	// Later events: none of the faulted plugin's subscriptions run, the other plugin's do.
+	openloader::test::ClearRecords();
+	host.core->OpenApi().Events().FireAllLoaded(7, 7);
+	host.core->OpenApi().Events().FireReady();
+	CHECK(FindRecord("openall:open.emulti") < 0);
+	CHECK(FindRecord("openall2:open.emulti") < 0);
+	CHECK(FindRecord("openready:open.emulti") < 0);
+	CHECK(HasRecord("openall:open.second:7:7"));
+	CHECK(HasRecord("openall2:open.second:7:7"));
+	CHECK(HasRecord("openready:open.second"));
+	host.core->UnloadLoadedPlugins();
+	CHECK(HasRecord("openunload:open.emulti:self"));
+}
+
 void OpenApiEventFaultGameplay() {
 	Game game("open_api_event_fault_gameplay");
 	game.Put(FIXTURE_DLL_open_event_fault, LoadScope::Mod, L"event_fault.dll");
@@ -1067,6 +1108,7 @@ int main(int argc, char** argv) {
 		{"open_api_load_failures", OpenApiLoadFailures},
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
+		{"open_api_event_fault_stops_plugin", OpenApiEventFaultStopsPlugin},
 		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};

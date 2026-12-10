@@ -26,6 +26,10 @@
 #ifndef OPEN_EVENT
 #define OPEN_EVENT 0
 #endif
+// 1 also subscribes to READY, and to a second, later ALL_LOADED subscription, each recording a line
+#ifndef OPEN_SECOND
+#define OPEN_SECOND 0
+#endif
 // 0 none (or OPEN_REQUIRES), 1 a count with a NULL array, 2 entries with an oversized stride
 #ifndef OPEN_DEPS
 #define OPEN_DEPS 0
@@ -93,6 +97,15 @@ void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 	}
 }
 
+void OL_CALL OnAllLoadedSecond(const ol_event* event, void*) OL_NOEXCEPT {
+	const auto* all = reinterpret_cast<const ol_event_all_loaded*>(event);
+	Record("openall2:" OPEN_ID ":" + std::to_string(all->loadedCount) + ":" + std::to_string(all->notLoadedCount));
+}
+
+void OL_CALL OnReady(const ol_event*, void*) OL_NOEXCEPT {
+	Record("openready:" OPEN_ID);
+}
+
 }
 
 extern "C" {
@@ -115,6 +128,11 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	       + (params->structSize >= OL_LOAD_PARAMS_V1_SIZE && !OL_HANDLE_IS_NULL(params->self) ? "ok" : "bad"));
 	ol_subscription subscription {};
 	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 0, &OnAllLoaded, nullptr, &subscription);
+	if (OPEN_SECOND == 1) {
+		ol_subscription second {};
+		(void)g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 1, &OnAllLoadedSecond, nullptr, &second);
+		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &second);
+	}
 	if (OPEN_LOAD == 1) {
 		return OL_ERR_DENIED;
 	}
