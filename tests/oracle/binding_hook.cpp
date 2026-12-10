@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "binding_hook.hpp"
 
+#include "fake_game.hpp"
+
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <array>
@@ -154,6 +156,7 @@ void *__wrap_ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name) 
 void *__wrap_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name) {
     oracle::hook::g_active = true;
     void *p = __real_ol_cr_bindings_get_var(b, name);
+    if (p) oracle::fake_game_note_lookup(name);
     if (p || !game_var(name)) return p;
     return var_stand_in(name);
 }
@@ -162,7 +165,8 @@ bool __wrap_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_c
                                ol_cr_binding_value_t *out_value) {
     oracle::hook::g_active = true;
     bool found = __real_ol_cr_bindings_get(b, name, out_kind, out_value);
-    if (found || !(game_fn(name) || game_var(name))) return found;
+    if (found) oracle::fake_game_note_lookup(name);
+    if (found ||!(game_fn(name) || game_var(name))) return found;
     ol_cr_binding_value_t v{};
     ol_cr_binding_kind_t k;
     if (game_fn(name)) {

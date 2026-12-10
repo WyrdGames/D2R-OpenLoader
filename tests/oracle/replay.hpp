@@ -24,6 +24,8 @@ inline constexpr std::string_view kUnreplayable = "unreplayable";
 inline constexpr std::string_view kNeedsGame = "needs_game";
 inline constexpr std::string_view kForwarded = "forwarded";
 inline constexpr std::string_view kForwardArgsDiffer = "forward_args_differ";
+inline constexpr std::string_view kFakeAgrees = "fake_agrees";
+inline constexpr std::string_view kFakeDiffers = "fake_differs";
 
 bool pointer_like(uint64_t v);
 

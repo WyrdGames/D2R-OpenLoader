@@ -257,6 +257,8 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
 
     if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
+    if (!fake_game_fatal().empty())
+        return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
     if (fake_game_forwarded().count) return judge_forward(c, proto, packed, r, slot_ret, fresh);
 
     std::string diffs = compare_ret(c, proto, r);
@@ -275,6 +277,11 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
                      std::to_string(mismatch.first - dump.bytes.begin()) + " of " + std::to_string(dump.bytes.size());
         }
         shadow_.store(dump.p, dump.bytes);
+    }
+    if (const std::string &fake = fake_game_fake_data(); !fake.empty()) {
+        std::string detail = "fake data: " + fake;
+        if (!diffs.empty()) detail += "; " + diffs;
+        return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);
     }
     if (proto == nullptr && diffs.empty()) return out(kMatch, "no prototype");
     return diffs.empty() ? out(kMatch, "") : out(kDiffer, diffs);

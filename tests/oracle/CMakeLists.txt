@@ -62,11 +62,11 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME oracle_replay_synthetic_expect
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_results.py"
       "${_oracle_synth_out}/results.jsonl" "${_oracle_fix}/synthetic/expected.jsonl"
-      --called 133 160 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
+      --called 133 160 1202 1369 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
   add_test(NAME oracle_replay_synthetic_sigtable_expect
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_results.py"
       "${_oracle_sig_out}/results.jsonl" "${_oracle_fix}/synthetic/expected-sigtable.jsonl"
-      --called 133 160 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
+      --called 133 160 1202 1369 1003 1004 1013 1169 1229 1355 2073 2102 --absent 9001)
   set_tests_properties(oracle_replay_synthetic_sigtable_expect PROPERTIES
     FIXTURES_REQUIRED oracle_synthetic_sigtable LABELS "ORACLE")
   add_test(NAME oracle_gap_report_synthetic

@@ -9,12 +9,17 @@ from collections import Counter
 from pathlib import Path
 
 PHASES = ("boot", "title", "charselect", "create", "ingame", "act1walk", "save", "exit")
-STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game", "forwarded", "forward_args_differ")
-# match % counts only calls the open core itself decided; unreplayable, needs_game and passthrough calls stay out of it.
+STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game", "forwarded", "forward_args_differ",
+            "fake_agrees", "fake_differs")
+# match % counts only calls the open core itself decided against the recording; everything else stays out of it.
 JUDGED = ("match", "differ", "crash", "unimplemented")
+# Raw match % also counts calls whose answer came from the fake game's synthetic data.
+FAKE = ("fake_agrees", "fake_differs")
 # A passthrough call returns what the fake game's slot returned, so it is judged only on the args it forwarded.
 FORWARD = ("forwarded", "forward_args_differ")
-OK = ("match", "forwarded")
+OK = ("match", "forwarded", "fake_agrees")
+# Statuses that say nothing about where the core first went wrong.
+NOT_CORE = ("needs_game", "fake_differs")
 DETAIL_LIMIT = 3
 
 
@@ -125,7 +130,7 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             statuses.setdefault(ordinal, Counter())[call["status"]] += 1
             if call["status"] in OK:
                 continue
-            if call["status"] != "needs_game":
+            if call["status"] not in NOT_CORE:
                 first = first or call
             entry = failing.setdefault(ordinal, {"ord": ordinal, "first_failing_seq": call["seq"], "details": []})
             details = entry["details"]
@@ -141,6 +146,7 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             "phase": name,
             "counts": {s: total[s] for s in STATUSES},
             "match_pct": _match_pct(total),
+            "raw_match_pct": _raw_match_pct(total),
             "forward_pct": _forward_pct(total),
             "first_divergence": first and {k: first[k] for k in ("seq", "ord", "tid", "status", "detail")},
             "ordinals": ordinals[:top],
@@ -164,6 +170,11 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
 def _match_pct(counts):
     judged = sum(counts[s] for s in JUDGED)
     return round(100 * counts["match"] / judged, 1) if judged else None
+
+
+def _raw_match_pct(counts):
+    judged = sum(counts[s] for s in (*JUDGED, *FAKE))
+    return round(100 * (counts["match"] + counts["fake_agrees"]) / judged, 1) if judged else None
 
 
 def _forward_pct(counts):
@@ -199,10 +210,12 @@ def render_markdown(report):
             rows.append(["**total**", *(sum(column) for column in list(zip(*rows))[1:])])
         for row in rows:
             counts = Counter(dict(zip(STATUSES, row[2:])))
-            row += [_pct(_match_pct(counts)), _pct(_forward_pct(counts))]
-        out += _table(["phase", "calls", *STATUSES, "match %", "forward %"], rows)
-        out += ["", "match % = match / (match + differ + crash + unimplemented); unreplayable, needs_game, forwarded "
-                "and forward_args_differ calls are left out. forward % = forwarded / (forwarded + "
+            row += [_pct(_raw_match_pct(counts)), _pct(_match_pct(counts)), _pct(_forward_pct(counts))]
+        out += _table(["phase", "calls", *STATUSES, "raw match %", "match % excl. fake", "forward %"], rows)
+        out += ["", "match % excl. fake = match / (match + differ + crash + unimplemented). raw match % adds the calls "
+                "whose answer came from the fake game's synthetic data: (match + fake_agrees) / (match + fake_agrees + "
+                "differ + fake_differs + crash + unimplemented). unreplayable, needs_game, forwarded and "
+                "forward_args_differ calls are left out of both. forward % = forwarded / (forwarded + "
                 "forward_args_differ): the share of passthrough calls whose core handed the game slot the args it got."]
     else:
         out.append("No replayed calls.")

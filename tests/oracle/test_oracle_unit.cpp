@@ -238,6 +238,59 @@ void test_forward() {
     ol_cr_bindings_destroy(b);
 }
 
+using LanguageFn = int (*)();
+using FatalFn = void (*)(const char *);
+LanguageFn g_language = nullptr;
+FatalFn g_fatal = nullptr;
+const ol_cr_bindings_t *g_fake_bindings = nullptr;
+
+uint64_t returns_language() { return static_cast<uint64_t>(g_language()); }
+
+uint64_t reads_session() { return ol_cr_bindings_get_var(g_fake_bindings, "game.var.client_session") ? 1 : 0; }
+
+uint64_t raises_fatal() {
+    g_fatal("unit fatal");
+    return 0;
+}
+
+oracle::Call plain_call(uint64_t seq, uint32_t ord, uint64_t rax) {
+    oracle::Call c;
+    c.seq = seq;
+    c.ord = ord;
+    c.has_ret = true;
+    c.rax = rax;
+    return c;
+}
+
+void test_fake_data() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    g_fake_bindings = b;
+    g_language = reinterpret_cast<LanguageFn>(ol_cr_bindings_get_fn(b, "game.fn.get_language"));
+    g_fatal = reinterpret_cast<FatalFn>(ol_cr_bindings_get_fn(b, "game.fn.fatal_error"));
+    CHECK(g_language && g_fatal);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9201, "ReturnsLanguage", reinterpret_cast<void (*)(void)>(&returns_language));
+    ol_cr_export_table_register(t, 9202, "ReadsSession", reinterpret_cast<void (*)(void)>(&reads_session));
+    ol_cr_export_table_register(t, 9203, "RaisesFatal", reinterpret_cast<void (*)(void)>(&raises_fatal));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome o = e.step(plain_call(1, 9201, 0), nullptr);
+    CHECK(o.status == oracle::kFakeAgrees && o.detail == "fake data: game.fn.get_language");
+    o = e.step(plain_call(2, 9201, 7), nullptr);
+    CHECK(o.status == oracle::kFakeDiffers && o.detail.find("rax: want 0x7 got 0x0") != std::string::npos);
+    o = e.step(plain_call(3, 9202, 1), nullptr);
+    CHECK(o.status == oracle::kFakeAgrees && o.detail == "fake data: game.var.client_session");
+    o = e.step(plain_call(4, 9203, 0), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("fatal_error(\"unit fatal\")") != std::string::npos);
+    o = e.step(plain_call(5, 9202, 1), nullptr);
+    CHECK(oracle::fake_game_fatal().empty());
+
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
 } // namespace
 
 int main() {
@@ -247,6 +300,7 @@ int main() {
     test_shadow();
     test_hook();
     test_forward();
+    test_fake_data();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

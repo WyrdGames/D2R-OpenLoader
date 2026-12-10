@@ -34,10 +34,14 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 | `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
 | `forwarded` | the core passed the call to a passthrough game slot with exactly the args it got, and returned what the slot returned; `detail` names the slot |
 | `forward_args_differ` | the core reached a passthrough slot with other args than it got, or reached it more than once; `detail` lists the args |
+| `fake_agrees` | would be `match`, but the call used a binding the fake game tags as synthetic data, so the agreement is the fake data's; `detail` reads `fake data: <bindings>` |
+| `fake_differs` | would be `differ`, and the call used tagged synthetic data; `detail` names the bindings, then the differences |
 
 `forwarded` and `forward_args_differ` are not a verdict on the return value: the slot's stand-in hands back
 the recorded return, so comparing it would only measure the stand-in. Keep both out of match %. A
-forwarded call whose core returns something else than the slot is `differ`. `needs_game` wins over `match`, `differ` and `crash`: a call that touched an unbound binding says nothing
+forwarded call whose core returns something else than the slot is `differ`, and so is a call in which the core
+called `game.fn.fatal_error` while the recorded call returned (the game would have ended there). `fake_agrees` and
+`fake_differs` are kept out of match % for the same reason. `needs_game` wins over `match`, `differ` and `crash`: a call that touched an unbound binding says nothing
 about the open core, whatever it returned. Its detail reads `needs_game: game.slot.a, game.fn.b`, followed
 by `(then ...)` with what the call did after the miss.
 
@@ -57,15 +61,21 @@ header marks `exec:false` are never listed as never called.
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds, before the core registers:
   - an allocator, the debug and frame-advance flags, a command line and a bit reader;
-  - *data bindings* the core computes with, as synthetic, deterministic stand-ins: an 11-slot builtin font
+  - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
     table with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
     a text system with no font map, `get_language` (always 0: no export returns the recorded language),
-    a `missing_text` string, 256 level records (40 levels per act, 5 acts), a client session that is in no
-    game, and no-op `core.fn.devlog` and `game.fn.native_log_sink`. Their calls are scored as usual, so a
-    `differ` can come from the fake data (font metrics, a string store the fake game never loaded);
+    a `missing_text` string, the original string-table loader with a 16-entry synthetic table per set
+    (`string_set_main`/`alt`, `string_set_count`/`entry`), 256 level records (40 levels per act, 5 acts), a
+    client session that is in no game, `core.fn.devlog` (off), empty debug queues and no key down for the
+    console frame, and a `query_1135` that always succeeds. A tagged function reports itself when called and
+    a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
+    `fake_differs`. A tagged variable the core cached at registration would not be seen; every one tagged
+    today is looked up at call time;
+  - untagged sinks: a no-op `game.fn.native_log_sink` and `release_1135`, and a `game.fn.fatal_error` that
+    keeps the message and returns;
   - *passthrough slots* the core only forwards to (`game.slot.casc_file_lookup`, `archive_open`,
     `archive_lookup`, `archive_open_logged`, `build_layout`, `suppressed_118`, `suppressed_119`,
-    `save_136`). Each stand-in records the args it got and returns the running call's recorded return: a
+    `save_136`, `load_panel`, `load_controller_layout`, `game.fn.orig_FinalizeImGuiFrameWithPluginOverlays`). Each stand-in records the args it got and returns the running call's recorded return: a
     known handle through the handle map, a pointer into the call's dumps translated, and any other
     pointer as a fresh *opaque handle* in an inaccessible range, entered in the handle map when the call
     is `forwarded`. A later call that dereferences one is `unreplayable`, not `crash`.
@@ -114,7 +124,7 @@ without dumps).
 
 | test | what |
 | --- | --- |
-| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook, passthrough scoring |
+| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook, passthrough scoring, fake-data tagging, `fatal_error` |
 | `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
 | `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |
@@ -126,6 +136,6 @@ without dumps).
 The synthetic trace is written by hand from the open core's own behaviour with invented pointers and
 values. It covers each status but `forward_args_differ` (the open core forwards correctly, so `oracle_replay_unit`
 drives that one with test exports), a nested call, two threads with lines grouped by thread, marks from both files,
-a `drop` line, a data export, two unwound calls, a `needs_game` call, two `forwarded` calls sharing one handle, a pointer into an earlier call's
+a `drop` line, a data export, two unwound calls, a `needs_game` call, two `forwarded` calls sharing one handle, `fake_agrees` and `fake_differs` calls, a `fatal_error` call, a pointer into an earlier call's
 dump and a phase outside the known eight. `fixtures/sigtable.json` is a hand-written signature
 table for six of its ordinals. Never commit a recorded trace or results made from one.
