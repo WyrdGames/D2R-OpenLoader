@@ -160,7 +160,7 @@ struct FChronOwner { uint8_t reward_toggle; uint8_t pad_[3]; };
 struct FChronUpdate { uint8_t head; uint8_t kind; int32_t unit_id; uint8_t tail[4]; };
 #pragma pack(pop)
 struct FCmdChron   { int32_t opcode; int32_t state; int32_t value; int32_t flag; };
-struct FSession    { int32_t role; };
+struct FSession    { uint8_t head[20]; int32_t role; };
 struct FRootUi     { int32_t input_source; };
 struct FGridW      { int32_t columns; int32_t rows; };
 struct FStrView    { const char* data; uint32_t size; };
@@ -568,7 +568,7 @@ static const char* fake_orig_drop_text(const void*) {
 /* File-scope statics for game.var pointers (accessible from tests) */
 static const char* g_missing_ptr = nullptr;
 static void* g_root_ui_ptr = nullptr;
-static void* g_session_ptr = nullptr;
+static FSession g_session{};
 
 static void register_all(ol::cr::Bindings& b) {
     /* game.fn */
@@ -676,7 +676,7 @@ static void register_all(ol::cr::Bindings& b) {
     /* game.var */
     b.set_var("game.var.missing_string_text", &g_missing_ptr);
     b.set_var("game.var.root_ui", &g_root_ui_ptr);
-    b.set_var("game.var.session", &g_session_ptr);
+    b.set_var("game.var.session", &g_session);
 
     /* game.field */
     b.set_field("game.field.unit.id",           static_cast<intptr_t>(offsetof(FUnit, id)));
@@ -1184,8 +1184,8 @@ static void V25() {
     loc.x = 1; loc.y = 2; loc.body_location = C_BL_NONE;
     std::memset(loc.tail, 0xA5, sizeof(loc.tail));
 
-    static FSession ses; ses.role = C_ROLE_OFFLINE;
-    g_session_ptr = &ses;
+    std::memset(g_session.head, 0xA5, sizeof(g_session.head));
+    g_session.role = C_ROLE_OFFLINE;
 
     ts.player_by_idx_ret = &player;
     ts.has_state_ret = false;

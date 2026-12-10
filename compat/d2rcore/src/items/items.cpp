@@ -443,10 +443,10 @@ bool ConfirmCustomPagePlacement(void* item, const void* location,
     if (hs && hs(owner, SRelBlock)) return false;
     uint8_t dv = DataVersion(owner);
     if (dv != DVClassic && dv != DVLod && dv != DVRotw) return false;
-    void** sesp = static_cast<void**>(BVar("game.var.session"));
-    if (!sesp || !*sesp) return false;
+    const void* session = BVar("game.var.session");
+    if (!session) return false;
     {
-        int32_t role = F_<int32_t>(*sesp, BFld("game.field.session.role"));
+        int32_t role = CF_<int32_t>(session, BFld("game.field.session.role"));
         int32_t masked = role & ~static_cast<int32_t>(SRoleBit);
         if (masked != static_cast<int32_t>(SRoleOff)) return false;
     }
