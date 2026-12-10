@@ -1155,6 +1155,34 @@ void OpenApiRetainedState() {
 	CHECK(IsMapped(provider));
 }
 
+// A retained provider's id and module stay taken: neither its own file nor a copy loads again this session.
+void OpenApiRetainedReload() {
+	Game game("open_api_retained_reload");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider, LoadScope::Mod, L"provider.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	ol_lease    lease {};
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Leases().Acquire(ol_plugin {9999}, "open.answer", 1, &lease, &table) == OL_OK);
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(IsLeaseBusy(host, "open.provider"));
+
+	openloader::test::ClearRecords();
+	game.Put(FIXTURE_DLL_open_provider, LoadScope::Global, L"copy.dll");
+	const LoadReport again = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(again.Count(LoadEventKind::Loaded), size_t {0});
+	CHECK_EQ(again.Count(LoadEventKind::Rejected), size_t {2});
+	for (const auto& event : again.events) {
+		if (event.kind == LoadEventKind::Rejected) {
+			CHECK(event.title == "Plugin is still held from an earlier load");
+			CHECK(event.detail.find("'open.provider'") != std::string::npos);
+		}
+	}
+	CHECK(!HasRecord("openlease:open.provider:"));
+	CHECK(IsMapped(provider));
+	CHECK(host.core->LoadedPlugins().empty());
+}
+
 // A provider that refused its load while another plugin leases from it keeps its code: no unload export, no unmap.
 void OpenApiRefusedProvider() {
 	Game game("open_api_refused_provider");
@@ -1269,6 +1297,7 @@ int main(int argc, char** argv) {
 		{"open_api_lease_order", OpenApiLeaseOrder},
 		{"open_api_lease_cycle", OpenApiLeaseCycle},
 		{"open_api_retained_state", OpenApiRetainedState},
+		{"open_api_retained_reload", OpenApiRetainedReload},
 		{"open_api_refused_provider", OpenApiRefusedProvider},
 		{"open_api_ui_unsupported", OpenApiUiUnsupported},
 		{"open_api_real_plugins", OpenApiRealPlugins},

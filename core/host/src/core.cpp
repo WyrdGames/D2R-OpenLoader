@@ -393,6 +393,15 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		return false;
 	};
 
+	if (HeldFromEarlierLoad(candidate)) {
+		Report(report, MakeEvent(LoadEventKind::Rejected, candidate.path, candidate.scope, candidate.id,
+		                         "Plugin is still held from an earlier load",
+		                         Format("Plugin id '%s' and its file stay reserved until the session ends: another plugin still leases from it",
+		                                candidate.id.c_str())));
+		candidate.module.Reset();
+		return false;
+	}
+
 	if (open) {
 		const uint64_t missing = candidate.open.manifest.requiredCaps & ~openApi_->Capabilities();
 		if (missing != 0) {
@@ -566,6 +575,18 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		log_->Write(LogLevel::Warn, "Some plugin console commands could not be registered.");
 	}
 	return true;
+}
+
+bool Core::HeldFromEarlierLoad(const PluginCandidate& candidate) const {
+	std::lock_guard lock(mutex_);
+	for (const auto& [context, runtime] : runtimes_) {
+		if (runtime->leaseRetained.load()
+		    && (runtime->id == candidate.id
+		        || CompareStringOrdinal(runtime->pluginPath.c_str(), -1, candidate.path.c_str(), -1, TRUE) == CSTR_EQUAL)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail) {

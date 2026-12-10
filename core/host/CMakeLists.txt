@@ -141,6 +141,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_lease_order
     open_api_lease_cycle
     open_api_retained_state
+    open_api_retained_reload
     open_api_refused_provider
     open_api_ui_unsupported
     open_api_real_plugins

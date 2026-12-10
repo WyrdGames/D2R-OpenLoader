@@ -274,6 +274,8 @@ private:
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
+	// A lease-retained plugin keeps its id and module path until the session ends.
+	[[nodiscard]] bool HeldFromEarlierLoad(const PluginCandidate& candidate) const;
 	// Keeps the record of a lease-retained plugin; SweepRetainedPlugins drops it.
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	// Session end: removes what the lease-retained plugins registered, and their records.
