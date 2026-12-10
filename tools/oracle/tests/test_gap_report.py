@@ -211,6 +211,19 @@ class MarkdownTest(Case):
         self.assertIn("- boot: 7002, 7003\n- title: 7004\n- save: 7005\n", out)
         self.assertNotIn("recorded", out)
 
+    def test_phase_of_only_needs_game_calls_still_lists_ordinals_and_bindings(self):
+        records = [call(1, 7001), call(2, 7002, "needs_game", phase="title", detail="needs_game: game.fn.a, game.field.b"),
+                   call(3, 7003, "fake_differs", phase="title", detail="fake data: game.fn.c")]
+        out = self.run_main(self.results(records))[1]
+        title = out.split("## Phase: title\n")[1].split("\n## ")[0]
+        self.assertIn("First divergence: none.", title)
+        self.assertIn("| ordinal | first failing seq |", title)
+        self.assertIn("| 7002 | 2 |", title)
+        self.assertIn("`needs_game: game.fn.a, game.field.b`", title)
+        self.assertIn("| 7003 | 3 |", title)
+        boot = out.split("## Phase: boot\n")[1].split("\n## ")[0]
+        self.assertNotIn("| ordinal |", boot)
+
     def test_detail_cannot_break_the_table(self):
         out = self.run_main(self.results([call(1, 7001, "differ", detail="a|b\nc `d`")]))[1]
         self.assertIn("| `` a\\|b c `d` `` |", out)

@@ -4,9 +4,14 @@
 #include "json.hpp"
 #include "protos.hpp"
 #include "replay.hpp"
+#include "trace.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 
 #if defined(__SANITIZE_ADDRESS__)
 extern "C" const char *__asan_default_options() { return "detect_leaks=0"; }
@@ -164,6 +169,29 @@ void test_hook() {
     ol_cr_bindings_destroy(b);
 }
 
+void test_hook_values() {
+    static oracle::hook::Sink sink{};
+    oracle::hook::set_sink(&sink);
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    ol_cr_bindings_set_field(b, "game.field.unit_zero", 0);
+    ol_cr_bindings_set_field(b, "game.field.unit_set", 24);
+    ol_cr_bindings_set_const(b, "game.const.unit_set", 7);
+    sink.len = 0;
+    sink.in_call = 1;
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_set") == 24);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_zero") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_set") == 7);
+    CHECK(sink.len == 0);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_absent") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_absent") == 0);
+    CHECK(ol_cr_bindings_get_field(b, "game.const.unit_set") == 0);
+    CHECK(ol_cr_bindings_get_field(b, "other.field.unit_absent") == 0);
+    sink.in_call = 0;
+    CHECK(std::string(sink.names, sink.len) ==
+          "game.field.unit_absent, game.const.unit_absent, game.const.unit_set");
+    ol_cr_bindings_destroy(b);
+}
+
 using OpenFn = void *(*)(const char *);
 OpenFn g_open_slot = nullptr;
 
@@ -291,6 +319,124 @@ void test_fake_data() {
     ol_cr_bindings_destroy(b);
 }
 
+uint64_t dirty_one() { return 0x1; }
+
+uint64_t returns_zero() { return 0; }
+
+uint64_t returns_all_ones() { return 0xffffffffULL; }
+
+uint64_t returns_seven() { return 7; }
+
+uint64_t returns_local_object() { return 0x20000; }
+
+int g_gate_runs = 0;
+
+uint64_t counts_runs() {
+    ++g_gate_runs;
+    return 0;
+}
+
+void test_return_rules() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 132, "ApplyLocale", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 1200, "BoolResult", reinterpret_cast<void (*)(void)>(&dirty_one));
+    oracle::Protos none;
+    oracle::Protos typed;
+    CHECK(typed.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "132":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},"args":[{"kind":"int","size":4,"type":"int"}]},
+      "1200":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"uint32_t"},"args":[{"kind":"int","size":1,"type":"bool"}]}}})",
+                                   nullptr));
+    for (const oracle::Protos *protos : {&none, &typed}) {
+        oracle::Engine e(t, {}, *protos);
+        CHECK(e.step(plain_call(1, 1200, 0x101), nullptr).status == oracle::kMatch);
+        CHECK(e.step(plain_call(2, 1200, 0xffffff01), nullptr).status == oracle::kMatch);
+        oracle::Outcome o = e.step(plain_call(3, 1200, 0x0), nullptr);
+        CHECK(o.status == oracle::kDiffer && o.detail.find("ret8: want 0x0 got 0x1") != std::string::npos);
+        CHECK(e.step(plain_call(4, 1200, 0x100), nullptr).status == oracle::kDiffer);
+        CHECK(e.step(plain_call(5, 132, 0xffffffffULL), nullptr).status == oracle::kMatch);
+        CHECK(e.step(plain_call(6, 132, 0x5), nullptr).status == oracle::kMatch);
+    }
+    ol_cr_export_table_destroy(t);
+}
+
+void test_exact_unless_pointer() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9301, "AllOnes", reinterpret_cast<void (*)(void)>(&returns_all_ones));
+    ol_cr_export_table_register(t, 9302, "Seven", reinterpret_cast<void (*)(void)>(&returns_seven));
+    ol_cr_export_table_register(t, 9303, "LocalObject", reinterpret_cast<void (*)(void)>(&returns_local_object));
+    oracle::Protos protos;
+    CHECK(protos.load_sigtable_text(R"({"v":1,"abi":"win64","ordinals":{
+      "9302":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[]},
+      "9303":{"sret":false,"variadic":false,"ret":{"kind":"ptr","type":"void *"},"args":[]}}})",
+                                    nullptr));
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Outcome o = e.step(plain_call(1, 9301, 0x10001), nullptr);
+    CHECK(o.status == oracle::kDiffer && o.detail.find("rax: want 0x10001 got 0xffffffff") != std::string::npos);
+    CHECK(e.step(plain_call(2, 9301, 0xffffffffULL), nullptr).status == oracle::kMatch);
+    CHECK(e.step(plain_call(3, 9301, 0x10001), nullptr).status == oracle::kDiffer);
+
+    CHECK(e.step(plain_call(4, 9302, 5), nullptr).status == oracle::kDiffer);
+    CHECK(e.step(plain_call(5, 9302, 7), nullptr).status == oracle::kMatch);
+    CHECK(e.step(plain_call(6, 9303, 0x10001), nullptr).status == oracle::kMatch);
+    CHECK(e.step(plain_call(7, 9303, 0x10002), nullptr).status == oracle::kDiffer);
+    ol_cr_export_table_destroy(t);
+}
+
+void test_unreplayable_ordinal() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1210, "FrameInput", reinterpret_cast<void (*)(void)>(&counts_runs));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+    g_gate_runs = 0;
+    oracle::Outcome o = e.step(plain_call(1, 1210, 0), nullptr);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("stack frame") != std::string::npos);
+    CHECK(g_gate_runs == 0);
+    CHECK(e.step(plain_call(2, 1211, 0), nullptr).status == oracle::kUnimplemented);
+    ol_cr_export_table_destroy(t);
+}
+
+void test_malformed_registers() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_unit_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    {
+        std::ofstream f(dir / "trace.jsonl");
+        const char *regs = R"("a":["0x0","0x0","0x0","0x0"],"s":[],"x":[])";
+        auto call = [&](int seq) {
+            f << R"({"k":"call","seq":)" << seq << R"(,"tid":1,"depth":0,"ord":9401,"t":)" << seq << "," << regs << "}\n";
+        };
+        call(1);
+        f << R"({"k":"ret","seq":1,"rax":"0xzz","x0":"0x0"})" "\n";
+        call(2);
+        f << R"({"k":"ret","seq":2,"x0":"0x0"})" "\n";
+        call(3);
+        f << R"({"k":"ret","seq":3,"rax":"0x0","x0":"bad"})" "\n";
+        call(4);
+        f << R"({"k":"ret","seq":4,"rax":"0x0","x0":"0x0"})" "\n";
+    }
+    oracle::TracePaths paths;
+    oracle::Trace trace;
+    std::string error;
+    CHECK(oracle::resolve_paths(dir.string(), &paths, &error) && oracle::load_trace(paths, &trace, &error));
+    CHECK(trace.calls.size() == 4);
+    if (trace.calls.size() == 4) {
+        CHECK(!trace.calls[0].ret_error.empty() && !trace.calls[1].ret_error.empty() && !trace.calls[2].ret_error.empty());
+        CHECK(trace.calls[3].ret_error.empty());
+        ol_cr_export_table_t *t = ol_cr_export_table_create();
+        ol_cr_export_table_register(t, 9401, "ReturnsZero", reinterpret_cast<void (*)(void)>(&returns_zero));
+        oracle::Protos protos;
+        oracle::Engine e(t, {}, protos);
+        for (size_t k = 0; k < 3; ++k) {
+            oracle::Outcome o = e.step(trace.calls[k], nullptr);
+            CHECK(o.status == oracle::kUnreplayable && o.detail.find("ret record has a missing or malformed") != std::string::npos);
+        }
+        CHECK(e.step(trace.calls[3], nullptr).status == oracle::kMatch);
+        ol_cr_export_table_destroy(t);
+    }
+    fs::remove_all(dir);
+}
+
 } // namespace
 
 int main() {
@@ -299,8 +445,13 @@ int main() {
     test_invoke();
     test_shadow();
     test_hook();
+    test_hook_values();
     test_forward();
     test_fake_data();
+    test_return_rules();
+    test_exact_unless_pointer();
+    test_unreplayable_ordinal();
+    test_malformed_registers();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

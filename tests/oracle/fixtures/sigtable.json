@@ -75,6 +75,25 @@
     }
    ]
   },
+  "1202": {
+   "name": "SyntheticTextLookup",
+   "fn": "SyntheticTextLookup",
+   "file": "synthetic",
+   "sret": false,
+   "variadic": false,
+   "ret": {
+    "kind": "ptr",
+    "type": "void *",
+    "const": false
+   },
+   "args": [
+    {
+     "kind": "int",
+     "size": 4,
+     "type": "int"
+    }
+   ]
+  },
   "1229": {
    "name": "ReadPlayerFormatStatId",
    "fn": "ReadPlayerFormatStatId",

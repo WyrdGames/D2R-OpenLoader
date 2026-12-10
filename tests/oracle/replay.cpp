@@ -21,7 +21,28 @@ constexpr size_t kOpaqueHandles = 1 << 20;
 
 uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); }
 
+constexpr OrdinalRule kRules[] = {
+    {132, 'v', nullptr},
+    {1200, 'b', nullptr},
+    {1210, 0, "entered from a patched game site that reads the caller's stack frame, which the trace does not capture"},
+    {1361, 'v', nullptr},
+    {1369, 'v', nullptr},
+};
+
+// The class the call is judged by: the ordinal's rule, else the signature's, else '?' (no prototype).
+char return_class(uint32_t ord, const Proto *proto) {
+    const OrdinalRule *rule = ordinal_rule(ord);
+    if (rule && rule->ret) return rule->ret;
+    return proto ? proto->ret : '?';
+}
+
 } // namespace
+
+const OrdinalRule *ordinal_rule(uint32_t ord) {
+    for (const OrdinalRule &r : kRules)
+        if (r.ord == ord) return &r;
+    return nullptr;
+}
 
 std::string hex(uint64_t v) {
     char buf[24];
@@ -110,7 +131,7 @@ uint64_t Engine::slot_return(uint64_t rec, char ret, bool *fresh) const {
     return opaque_base_ + opaque_used_ * kOpaqueStride;
 }
 
-Outcome Engine::judge_forward(const Call &c, const Proto *proto, const Packed &packed, const InvokeResult &r,
+Outcome Engine::judge_forward(const Call &c, char ret, const Packed &packed, const InvokeResult &r,
                               uint64_t slot_ret, bool fresh) {
     const Forwarded &fw = fake_game_forwarded();
     std::string slot = fw.slot;
@@ -127,7 +148,6 @@ Outcome Engine::judge_forward(const Call &c, const Proto *proto, const Packed &p
     if (fw.count > 1) args += (args.empty() ? "" : ", ") + std::string("called ") + std::to_string(fw.count) + " times";
     if (!args.empty()) return {kForwardArgsDiffer, with_context(c, slot + ": " + args)};
 
-    const char ret = proto ? proto->ret : 'q';
     const uint64_t mask = ret == 'b' ? 0xff : ret == 'h' ? 0xffff : ret == 'i' ? 0xffffffffULL : ~0ULL;
     if (ret != 'v' && (r.rax & mask) != (slot_ret & mask))
         return {kDiffer, with_context(c, "forwarded to " + slot + " but returned " + hex(r.rax & mask) +
@@ -197,8 +217,7 @@ std::string Engine::compare_ptr(uint64_t rec, uint64_t ours) {
     return "";
 }
 
-std::string Engine::compare_ret(const Call &c, const Proto *proto, const InvokeResult &r) {
-    char ret = proto ? proto->ret : '?';
+std::string Engine::compare_ret(const Call &c, char ret, const InvokeResult &r) {
     auto masked = [&](uint64_t mask, const char *what) -> std::string {
         if ((c.rax & mask) == (r.rax & mask)) return "";
         return std::string(what) + ": want " + hex(c.rax & mask) + " got " + hex(r.rax & mask);
@@ -209,7 +228,10 @@ std::string Engine::compare_ret(const Call &c, const Proto *proto, const InvokeR
     case 'h': return masked(0xffff, "ret16");
     case 'i': return masked(0xffffffffULL, "ret32");
     case 'q': return masked(~0ULL, "rax");
-    case 'p': return compare_ptr(c.rax, r.rax);
+    case 'p':
+        // Correspondence is for pointers; a value that cannot be one must match exactly.
+        if (c.rax == 0 || r.rax == 0 || (pointer_like(c.rax) && pointer_like(r.rax))) return compare_ptr(c.rax, r.rax);
+        return masked(~0ULL, "ptr");
     case 'f':
     case 'd': {
         uint64_t mask = ret == 'f' ? 0xffffffffULL : ~0ULL;
@@ -219,7 +241,6 @@ std::string Engine::compare_ret(const Call &c, const Proto *proto, const InvokeR
     default:
         break;
     }
-    if (pointer_like(c.rax) && pointer_like(r.rax)) return compare_ptr(c.rax, r.rax);
     if (c.rax == r.rax) return "";
     std::string d = "rax: want " + hex(c.rax) + " got " + hex(r.rax);
     if ((c.rax & 0xffffffffULL) == (r.rax & 0xffffffffULL)) d += " (low 32 bits match; no prototype)";
@@ -243,25 +264,30 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
     if (!fn) return out(kUnimplemented, "no export in the open core");
 
+    const OrdinalRule *rule = ordinal_rule(c.ord);
+    if (rule && rule->unreplayable) return out(kUnreplayable, rule->unreplayable);
     const Proto *proto = protos_.find(c.ord);
+    const char ret = return_class(c.ord, proto);
+    const char host_ret = ret == '?' ? 'q' : ret;
     capture(c);
     Prepared p = prepare(c, proto, raw);
     if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
 
     bool fresh = false;
-    const uint64_t slot_ret = slot_return(c.rax, proto ? proto->ret : 'q', &fresh);
+    const uint64_t slot_ret = slot_return(c.rax, host_ret, &fresh);
     const Packed packed = pack_args(proto, p.args, c.x);
     fake_game_begin_call(slot_ret);
-    InvokeResult r = invoke(fn, packed, proto ? proto->ret : 'q');
+    InvokeResult r = invoke(fn, packed, host_ret);
     if (raw) raw->mask = 0;
 
     if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
+    if (!c.ret_error.empty()) return out(kUnreplayable, c.ret_error + " (call ran for state only)");
     if (!fake_game_fatal().empty())
         return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
-    if (fake_game_forwarded().count) return judge_forward(c, proto, packed, r, slot_ret, fresh);
+    if (fake_game_forwarded().count) return judge_forward(c, host_ret, packed, r, slot_ret, fresh);
 
-    std::string diffs = compare_ret(c, proto, r);
+    std::string diffs = compare_ret(c, ret, r);
     for (const auto &[k, dump] : c.out) {
         size_t idx = static_cast<size_t>(k);
         if (!p.in_shadow[idx] || dump.p != c.a[idx]) continue;
@@ -283,7 +309,7 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
         if (!diffs.empty()) detail += "; " + diffs;
         return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);
     }
-    if (proto == nullptr && diffs.empty()) return out(kMatch, "no prototype");
+    if (ret == '?' && diffs.empty()) return out(kMatch, "no prototype");
     return diffs.empty() ? out(kMatch, "") : out(kDiffer, diffs);
 }
 

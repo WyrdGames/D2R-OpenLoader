@@ -69,6 +69,11 @@ bool game_fn(const char *name) {
     return name && (starts_with(name, "game.fn.") || starts_with(name, "game.slot.") || starts_with(name, "core.fn."));
 }
 
+// Offsets and constants of the game's own layout; a miss reads back as 0, which looks like a real value.
+bool game_value(const char *name) {
+    return name && (starts_with(name, "game.field.") || starts_with(name, "game.const."));
+}
+
 bool game_var(const char *name) { return name && (starts_with(name, "game.var.") || starts_with(name, "core.var.")); }
 
 void (*fn_stand_in(const char *name))(void) {
@@ -134,6 +139,7 @@ void note(const char *name) {
 
 using oracle::hook::fn_stand_in;
 using oracle::hook::game_fn;
+using oracle::hook::game_value;
 using oracle::hook::game_var;
 using oracle::hook::var_stand_in;
 
@@ -143,6 +149,8 @@ void *__real_ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name);
 void *__real_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name);
 bool __real_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t *out_kind,
                                ol_cr_binding_value_t *out_value);
+intptr_t __real_ol_cr_bindings_get_field(const ol_cr_bindings_t *b, const char *name);
+intptr_t __real_ol_cr_bindings_get_const(const ol_cr_bindings_t *b, const char *name);
 
 // Unbound game functions and slots become per-name traps that record the miss and return 0.
 void *__wrap_ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name) {
@@ -159,6 +167,25 @@ void *__wrap_ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name)
     if (p) oracle::fake_game_note_lookup(name);
     if (p || !game_var(name)) return p;
     return var_stand_in(name);
+}
+
+// An unbound game.field.* or game.const.* is recorded as a miss; the 0 it returns is no answer from the game.
+intptr_t __wrap_ol_cr_bindings_get_field(const ol_cr_bindings_t *b, const char *name) {
+    oracle::hook::g_active = true;
+    ol_cr_binding_kind_t kind;
+    ol_cr_binding_value_t value{};
+    if (__real_ol_cr_bindings_get(b, name, &kind, &value) && kind == OL_CR_BIND_FIELD) return value.field;
+    if (game_value(name)) oracle::hook::note(name);
+    return __real_ol_cr_bindings_get_field(b, name);
+}
+
+intptr_t __wrap_ol_cr_bindings_get_const(const ol_cr_bindings_t *b, const char *name) {
+    oracle::hook::g_active = true;
+    ol_cr_binding_kind_t kind;
+    ol_cr_binding_value_t value{};
+    if (__real_ol_cr_bindings_get(b, name, &kind, &value) && kind == OL_CR_BIND_CONST) return value.constant;
+    if (game_value(name)) oracle::hook::note(name);
+    return __real_ol_cr_bindings_get_const(b, name);
 }
 
 bool __wrap_ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name, ol_cr_binding_kind_t *out_kind,

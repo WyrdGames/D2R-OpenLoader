@@ -14,12 +14,12 @@
 {"seq":14,"ord":2073,"phase":"ingame","tid":100,"status":"match","detail":"reentrant depth 1 in seq 13"}
 {"seq":15,"ord":1003,"phase":"ingame","tid":200,"status":"unreplayable","detail":"no ret record"}
 {"seq":16,"ord":1003,"phase":"ingame","tid":200,"status":"match","detail":""}
-{"seq":17,"ord":1013,"phase":"exit","tid":100,"status":"unreplayable","detail":"ptr arg0 faulted (no prototype)"}
+{"seq":17,"ord":1013,"phase":"exit","tid":100,"status":"needs_game","detail":"needs_game: game.field.roster_record.name"}
 {"seq":18,"ord":1003,"phase":"exit","tid":100,"status":"differ","detail":"recorded call unwound (unwind: C++ exception); replay returned"}
 {"seq":19,"ord":1229,"phase":"stash","tid":100,"status":"unreplayable","detail":"ptr arg0 (no dump, not a known handle)"}
 {"seq":20,"ord":133,"phase":"stash","tid":100,"status":"forwarded","detail":"game.slot.archive_open"}
 {"seq":21,"ord":160,"phase":"stash","tid":100,"status":"forwarded","detail":"game.slot.archive_open_logged"}
-{"seq":22,"ord":1202,"phase":"stash","tid":100,"status":"fake_agrees","detail":"fake data: game.fn.get_language"}
-{"seq":23,"ord":1202,"phase":"stash","tid":100,"status":"fake_agrees","detail":"fake data: game.fn.get_language"}
-{"seq":24,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"already mapped to another recorded handle"}
+{"seq":22,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"fake data: game.fn.get_language"}
+{"seq":23,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"fake data: game.fn.get_language"}
+{"seq":24,"ord":1202,"phase":"stash","tid":100,"status":"fake_differs","detail":"rax: want 0x5000e000"}
 {"seq":25,"ord":1369,"phase":"stash","tid":100,"status":"differ","detail":"core called game.fn.fatal_error(\"Table accessor out of bounds\")"}

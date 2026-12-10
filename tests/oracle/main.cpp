@@ -36,10 +36,19 @@ int usage() {
                  "                        [--sigtable FILE | --no-sigtable]\n"
                  "  PATH is a run directory holding trace.jsonl (and marks.jsonl), or a trace.jsonl file.\n"
                  "  --from-env VAR reads PATH from the environment and exits 77 (skip) when it is unset or missing.\n"
+                 "  A run directory without trace.jsonl also exits 77 (skip).\n"
                  "  --out defaults to <run dir>/replay; it receives results.jsonl and replay.stderr.log.\n"
                  "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
                  "  when present, else the built-in table; --no-sigtable forces the built-in table.\n");
     return kExitUsage;
+}
+
+// A directory that holds neither trace.jsonl nor trace.jsonl.zst: nothing was recorded there yet.
+bool is_empty_run_dir(const std::string &arg) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir(arg);
+    return fs::is_directory(dir, ec) && !fs::exists(dir / "trace.jsonl", ec) && !fs::exists(dir / "trace.jsonl.zst", ec);
 }
 
 struct Summary {
@@ -99,6 +108,10 @@ int main(int argc, char **argv) {
         trace_arg = env;
     }
     if (trace_arg.empty() || batch == 0 || timeout_s == 0) return usage();
+    if (is_empty_run_dir(trace_arg)) {
+        std::printf("SKIP: %s holds no trace.jsonl\n", trace_arg.c_str());
+        return kExitSkip;
+    }
 
     oracle::TracePaths paths;
     oracle::Trace trace;

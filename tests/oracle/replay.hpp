@@ -29,6 +29,15 @@ inline constexpr std::string_view kFakeDiffers = "fake_differs";
 
 bool pointer_like(uint64_t v);
 
+// Released per-ordinal rule applied after the signature: ret 'v' ignores rax, 'b' compares AL, 0 keeps the signature's; unreplayable says why a call cannot run.
+struct OrdinalRule {
+    uint32_t ord;
+    char ret;
+    const char *unreplayable;
+};
+
+const OrdinalRule *ordinal_rule(uint32_t ord);
+
 struct Outcome {
     std::string_view status;
     std::string detail;
@@ -88,10 +97,10 @@ private:
     uint64_t resolve(uint64_t v);
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
-    std::string compare_ret(const Call &c, const Proto *proto, const InvokeResult &r);
+    std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
     uint64_t slot_return(uint64_t rec, char ret, bool *fresh) const;
-    Outcome judge_forward(const Call &c, const Proto *proto, const Packed &packed, const InvokeResult &r,
-                          uint64_t slot_ret, bool fresh);
+    Outcome judge_forward(const Call &c, char ret, const Packed &packed, const InvokeResult &r, uint64_t slot_ret,
+                          bool fresh);
 
     const ol_cr_export_table_t *exports_;
     std::map<uint32_t, std::string> forwarders_;

@@ -34,6 +34,7 @@ struct Call {
     bool has_ret = false;
     uint64_t rax = 0;
     uint64_t x0 = 0;
+    std::string ret_error;
     std::map<int, Dump> out;
     std::string unwind;
     std::string_view phase = kPhases[0];

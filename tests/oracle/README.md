@@ -11,9 +11,11 @@ ol_oracle_replay --trace RUN_DIR_OR_TRACE_JSONL [--out DIR] [--batch N] [--timeo
 ol_oracle_replay --from-env ORACLE_TRACE   # exits 77 (skip) when the variable is unset or the path is missing
 ```
 
+A run directory that holds no `trace.jsonl` (an empty or not yet recorded directory) also exits 77.
+
 `--out` defaults to `<run dir>/replay`, so results of a real recording stay next to it, outside the
 repository. Compressed traces are refused: run `zstd -d` first (the repository has no zstd dependency).
-Exit codes: `0` run complete (differences do not fail it), `2` usage or trace error, `3` internal error.
+Exit codes: `0` run complete (differences do not fail it), `2` usage or trace error, `3` internal error, `77` skip.
 
 ## Results
 
@@ -84,8 +86,10 @@ header marks `exec:false` are never listed as never called.
   `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
   returns 0; an unbound `game.var.*` or `core.var.*` gets a per-name slot in a guard region that is readable
   while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
-  name. Groups that cache bindings at registration are therefore still caught at call time. Misses are
-  recorded against the running call's `seq`.
+  name. Groups that cache bindings at registration are therefore still caught at call time. An unbound
+  `game.field.*` or `game.const.*` (or one bound as another kind) is recorded when the core looks it up during a
+  call, because the 0 it reads back would otherwise pass for a real offset; one read only at registration is not
+  seen. Misses are recorded against the running call's `seq`.
 - **Prototypes**: from the shim's signature table (libclang over the compat sources; schema in the shim
   README): `--sigtable FILE`, else `$ORACLE_SIGTABLE`, else `<run dir>/../../d2rcore-sigtable.json` when it
   exists. The table is private and never committed. Without one (CI, or `--no-sigtable`) the small
@@ -102,9 +106,19 @@ header marks `exec:false` are never listed as never called.
   `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
   the call `unreplayable` without running it. Without a prototype the raw value is passed; a fault near it
   (or near a pointer inside this call's dumps) is reported as `unreplayable`, not `crash`.
-- **Comparison**: return by prototype class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle
-  map, `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
+- **Comparison**: return by class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle map,
+  `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
   `out` bytes replace the local copy, so each call starts from the game's memory, not from an earlier miss.
+  The handle map applies only to a `p` return whose two values are both plausible pointers; any other value
+  must be equal. Without a prototype the full `rax` must be equal: unequal values are `differ`, never matched
+  as corresponding pointers.
+- **Return rules**: a small per-ordinal table in `replay.cpp` from the released specs, applied after the
+  signature picks the class: 132, 1361 and 1369 return nothing (class `v`, the register is not compared) and
+  1200 returns a `bool` (class `b`, AL only).
+- **Unreplayable ordinals**: the same table marks 1210 `unreplayable` without running it: the core entry reads
+  the caller's stack frame, which the trace does not capture.
+- **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
+  `unreplayable` (after running it for state); it is never read as 0.
 
 ## Crash isolation
 
@@ -116,20 +130,20 @@ duplicate lines. At the end of a batch the worker becomes the next checkpoint an
 so at most one checkpoint and one worker hold state between hand-offs. Each call runs under `alarm(--timeout)`. Sanitizer
 reports and core messages go to `replay.stderr.log` beside the results; each call is preceded there by a
 `== seq N ord O` line, so a message can be tied to the call that printed it. Core dumps are switched off
-for the whole process tree: dumping a sanitizer-sized worker took seconds per crash and dominated the run
-time on a real trace (about 2.5 hours projected for 31,637 calls with about 1,100 crashes, one minute
-without dumps).
+for the whole process tree: dumping a sanitizer-sized worker took seconds per crash and dominated the run time.
 
 ## Tests
 
 | test | what |
 | --- | --- |
-| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook, passthrough scoring, fake-data tagging, `fatal_error` |
+| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook (functions, variables, fields, constants), passthrough scoring, fake-data tagging, `fatal_error`, return rules, exact-unless-pointer returns, unreplayable ordinals, malformed `ret` records |
 | `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
 | `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |
 | `oracle_replay_synthetic_sigtable_expect` | checks it against `fixtures/synthetic/expected-sigtable.jsonl` |
 | `oracle_gap_report_synthetic` | runs `tools/oracle/gap_report.py` over those results |
+| `oracle_replay_empty_dir_skips` | a run directory without `trace.jsonl` exits 77 |
+| `oracle_docs_no_real_trace_figures` | the oracle READMEs quote no figures that only a real trace could give |
 | `oracle_gap_report_unit` | the `tools/oracle/tests` unit tests |
 | `oracle_replay_real` | replays `$ORACLE_TRACE`; skipped when unset |
 

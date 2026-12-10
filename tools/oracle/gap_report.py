@@ -225,12 +225,15 @@ def render_markdown(report):
     for p in phases:
         out += ["", f"## Phase: {p['phase']}", ""]
         first = p["first_divergence"]
-        if not first:
+        if first:
+            detail = f": {_code(first['detail'])}" if first["detail"] else ""
+            out.append(f"First divergence: seq {first['seq']}, ordinal {first['ord']}, thread {first['tid']}, "
+                       f"{first['status']}{detail}")
+        else:
             out.append("First divergence: none.")
+        if not p["ordinals"]:
             continue
-        detail = f": {_code(first['detail'])}" if first["detail"] else ""
-        out += [f"First divergence: seq {first['seq']}, ordinal {first['ord']}, thread {first['tid']}, "
-                f"{first['status']}{detail}", ""]
+        out.append("")
         header = ["ordinal", "first failing seq", *STATUSES]
         if recorded:
             header.append("recorded (whole run)")

@@ -19,9 +19,9 @@ target_include_directories(ol_oracle_replay_lib PUBLIC
   "${PROJECT_SOURCE_DIR}/compat/d2rcore/src/kernel32"
 )
 target_link_libraries(ol_oracle_replay_lib PUBLIC ol_compat_core)
-# binding_hook.cpp stands in for unbound game bindings by wrapping the getters the core links against.
+# binding_hook.cpp stands in for unbound game bindings, and records unbound fields and constants, by wrapping the getters the core links against.
 target_link_options(ol_oracle_replay_lib INTERFACE
-  "LINKER:--wrap=ol_cr_bindings_get_fn,--wrap=ol_cr_bindings_get_var,--wrap=ol_cr_bindings_get")
+  "LINKER:--wrap=ol_cr_bindings_get_fn,--wrap=ol_cr_bindings_get_var,--wrap=ol_cr_bindings_get,--wrap=ol_cr_bindings_get_field,--wrap=ol_cr_bindings_get_const")
 
 add_executable(ol_oracle_replay main.cpp)
 target_link_libraries(ol_oracle_replay PRIVATE ol_oracle_replay_lib)
@@ -74,6 +74,13 @@ if(Python3_Interpreter_FOUND)
       "${_oracle_synth_out}/results.jsonl" --top 5)
   set_tests_properties(oracle_replay_synthetic_expect oracle_gap_report_synthetic PROPERTIES
     FIXTURES_REQUIRED oracle_synthetic LABELS "ORACLE")
+  add_test(NAME oracle_replay_empty_dir_skips
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_exit_code.py" 77
+      "$<TARGET_FILE:ol_oracle_replay>" --trace "{empty_dir}")
+  add_test(NAME oracle_docs_no_real_trace_figures
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_docs.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "${PROJECT_SOURCE_DIR}/tools/oracle/README.md")
+  set_tests_properties(oracle_replay_empty_dir_skips oracle_docs_no_real_trace_figures PROPERTIES LABELS "ORACLE")
   add_test(NAME oracle_gap_report_unit
     COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s "${PROJECT_SOURCE_DIR}/tools/oracle/tests" -p "test_*.py")
   set_tests_properties(oracle_gap_report_unit PROPERTIES LABELS "ORACLE")

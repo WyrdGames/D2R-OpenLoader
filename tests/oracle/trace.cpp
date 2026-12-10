@@ -174,6 +174,7 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
     std::optional<std::pair<int64_t, int64_t>> clock;
     struct Ret {
         uint64_t seq = 0, rax = 0, x0 = 0;
+        std::string error;
         std::map<int, Dump> out;
     };
     std::vector<Ret> rets;
@@ -204,8 +205,8 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
         } else if (kind == "ret") {
             Ret r;
             if (!to_u64(rec.get("seq"), &r.seq)) return *why = "ret without seq", false;
-            to_u64(rec.get("rax"), &r.rax);
-            to_u64(rec.get("x0"), &r.x0);
+            if (!to_u64(rec.get("rax"), &r.rax)) r.error = "ret record has a missing or malformed rax";
+            else if (!to_u64(rec.get("x0"), &r.x0)) r.error = "ret record has a missing or malformed x0";
             if (!dumps(rec.get("out"), &r.out, why)) return false;
             rets.push_back(std::move(r));
         } else if (kind == "cb") {
@@ -251,6 +252,7 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
         c.has_ret = true;
         c.rax = r.rax;
         c.x0 = r.x0;
+        c.ret_error = std::move(r.error);
         c.out = std::move(r.out);
     }
     for (auto &[seq, note] : unwinds) {
