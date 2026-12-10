@@ -132,6 +132,8 @@ int g_prepare_calls = 0;
 FakeRef g_prepare_ref;
 bool g_prepare_opens_modal = false;
 bool g_original_throws = false;
+bool g_log_throws = false;
+bool g_release_throws = false;
 int g_launch_calls = 0;
 uint32_t g_launch_difficulty = 0;
 FakeRef g_launch_ref;
@@ -198,7 +200,10 @@ void fake_launch_selected(uint64_t ctx, uint32_t d) {
     g_selected_difficulty = d;
 }
 
-void fake_log(const char* level, const char* text) { g_logs.push_back(std::string(level) + " " + text); }
+void fake_log(const char* level, const char* text) {
+    if (g_log_throws) throw std::bad_alloc();
+    g_logs.push_back(std::string(level) + " " + text);
+}
 
 void* fake_system_get() { return g_system_ok ? g_slots : nullptr; }
 
@@ -211,7 +216,10 @@ void* fake_open(void*, void* handle, uint32_t index, const char*) {
 
 bool fake_wait(void*, void*) { return g_wait_ok; }
 
-void fake_release(void*) { ++g_release_calls; }
+void fake_release(void*) {
+    ++g_release_calls;
+    if (g_release_throws) throw std::bad_alloc();
+}
 
 size_t fake_write(void* file, const uint8_t* bytes, size_t n) {
     ++g_write_calls;
@@ -411,6 +419,7 @@ void reset_world() {
     g_prepare_calls = g_launch_calls = g_selected_calls = g_select_calls = 0;
     g_prepare_opens_modal = false;
     g_original_throws = false;
+    g_log_throws = g_release_throws = false;
     g_select_index = -1;
     g_logs.clear();
     g_closed.clear();
@@ -1007,6 +1016,31 @@ void test_V33_null_variable_address_is_unbound() {
     }
 }
 
+void test_V34_throwing_log_and_release_callbacks() {
+    FakeRef ref{1, 0, 0};
+    {
+        Fixture f(true);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        g_selection = {{1, 0, 0}, true};
+        g_log_throws = true;
+        f.prepare(&ref);
+        CR_CHECK(!f.launch(2, &ref));
+        f.launch_selected(7, 2);
+        CR_CHECK_EQ(g_prepare_calls + g_launch_calls + g_selected_calls, 0);
+    }
+    Fixture f(true);
+    seed_ann();
+    g_selection = {{1, 0, 0}, true};
+    g_release_throws = true;
+    f.prepare(&ref);
+    CR_CHECK(f.launch(2, &ref));
+    f.launch_selected(7, 2);
+    CR_CHECK_EQ(g_release_calls, 3);
+    CR_CHECK_EQ(g_prepare_calls + g_launch_calls + g_selected_calls, 3);
+    CR_CHECK_EQ(count_prefix("ERROR Offline character load: releasing the save handle threw."), 3u);
+}
+
 } // namespace
 
 int main() {
@@ -1044,6 +1078,7 @@ int main() {
     test_V31_no_main_menu_vtable_never_cancels_silently();
     test_V32_null_ref_and_missing_original();
     test_V33_null_variable_address_is_unbound();
+    test_V34_throwing_log_and_release_callbacks();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

@@ -134,6 +134,14 @@ void log_line(const char* level, const char* text) {
     else std::fprintf(stderr, "[%s] %s\n", level, text);
 }
 
+/* For catch blocks and destructors: a throwing log callback must not escape them. */
+void log_error_noexcept(const char* text) noexcept {
+    try {
+        log_line("ERROR", text);
+    } catch (...) {
+    }
+}
+
 void log_route(const char* route, const char* result) {
     char line[256];
     std::snprintf(line, sizeof(line), "%sroute=%s result=%s.", kInfoPrefix, route, result);
@@ -336,7 +344,12 @@ class SaveHandle {
 public:
     SaveHandle() { std::memset(bytes_, 0, sizeof(bytes_)); }
     ~SaveHandle() {
-        if (opened_) b_fn<void(void*)>("game.fn.save_handle_release")(bytes_);
+        if (!opened_) return;
+        try {
+            b_fn<void(void*)>("game.fn.save_handle_release")(bytes_);
+        } catch (...) {
+            log_error_noexcept("Offline character load: releasing the save handle threw.");
+        }
     }
     SaveHandle(const SaveHandle&) = delete;
     SaveHandle& operator=(const SaveHandle&) = delete;
@@ -670,7 +683,7 @@ void prepare_export(void* ref) {
     try {
         prepare_launch(ref);
     } catch (...) {
-        log_line("ERROR", kExceptionLine);
+        log_error_noexcept(kExceptionLine);
     }
 }
 
@@ -678,7 +691,7 @@ bool launch_export(uint32_t difficulty, void* ref) {
     try {
         return launch_character(difficulty, ref);
     } catch (...) {
-        log_line("ERROR", kExceptionLine);
+        log_error_noexcept(kExceptionLine);
         return false;
     }
 }
@@ -687,7 +700,7 @@ void launch_selected_export(uint64_t context, uint32_t difficulty) {
     try {
         launch_selected(context, difficulty);
     } catch (...) {
-        log_line("ERROR", kExceptionLine);
+        log_error_noexcept(kExceptionLine);
     }
 }
 

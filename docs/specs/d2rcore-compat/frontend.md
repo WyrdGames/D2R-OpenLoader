@@ -105,7 +105,7 @@ The header fields are read at these file offsets:
 
 ## 3. Exports
 
-No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). §2.3 covers unbound bindings. With or without them, 1103 and 1066 never forward a null ref (1066 with a pending choice uses the pending ref), and 1066 returns false when its original is unbound.
+No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). A log callback that throws there is ignored, and a throwing `save_handle_release` is caught and logged without cancelling the launch. §2.3 covers unbound bindings. With or without them, 1103 and 1066 never forward a null ref (1066 with a pending choice uses the pending ref), and 1066 returns false when its original is unbound.
 
 ### 3.1 1103 `(CharRef* ref)`
 
@@ -177,3 +177,4 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V31 | `main_menu_panel_vtable` unbound, save deleted | the original is called; no failure is armed |
 | V32 | a null ref, or the 1066 original unbound, with all bindings and with one missing | no original is called; 1066 returns false |
 | V33 | a required variable bound with a null address | counts as unbound: the originals are called and nothing is dereferenced |
+| V34 | the log callback throws; `save_handle_release` throws | nothing propagates out of the exports; a throwing release still launches |
