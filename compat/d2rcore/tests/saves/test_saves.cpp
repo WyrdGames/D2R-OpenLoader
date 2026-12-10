@@ -3782,6 +3782,32 @@ void test_V283_failed_batch_holds_until_finished() {
     finishes(true);
 }
 
+/* V284: 1227 and 1230 fail the write for a unit without a stat list instead of writing an empty section. */
+void test_V284_missing_stat_list_fails_write() {
+    REQUIRE_EXPORT(player, WriteStatsFn, 1227);
+    REQUIRE_EXPORT(pet, void(void*, void*), 1230);
+    set_extended(false);
+    reset_file_fakes();
+    FakeUnit unit;
+    {
+        CtxScope wc(tls().write, false);
+        std::vector<uint8_t> out(64, 0xEE);
+        uint8_t* cur = out.data();
+        CR_CHECK_EQ(player(nullptr, &unit, &cur, out.data() + out.size()), 1);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(cur == out.data());
+        CR_CHECK_EQ(out[0], 0xEE);
+    }
+    {
+        CtxScope wc(tls().write, false);
+        FakeStream s;
+        pet(&unit, &s);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(s.error != 0);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3937,6 +3963,7 @@ int main() {
         test_V281_rejected_save_is_named();
         test_V282_abort_binding_required();
         test_V283_failed_batch_holds_until_finished();
+        test_V284_missing_stat_list_fails_write();
 
         test_V199_unbound_bindings();
         reset_fakes();

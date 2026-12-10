@@ -464,7 +464,7 @@ Like 1059 (§4.6), but the id goes to the player stat-id set.
 
 The terminator is `0xFFFF` (wide) or `0x1FF` (retail). ItemStatCost columns come from `game.fn.ItemStatCostRow` with the unit's data context.
 
-**Writing.** The unit's base stats come from its stat list (`game.field.Unit.statList`) through export 1272. Per stat:
+**Writing.** The unit's base stats come from its stat list (`game.field.Unit.statList`) through export 1272. A unit without a stat list is a failure, not an empty list. Per stat:
 - skip it when `CSvBits` is 0;
 - fail on: an id of 32768 or more, a missing ItemStatCost row, an id above `0x1FE` in retail, `CSvBits` or `CSvParam` outside 0…32, or a non-zero parameter on a stat whose `CSvParam` is 0;
 - retail only: the parameter must survive a round trip through `CSvParam` bits, sign-extended and cut to 16 bits;
