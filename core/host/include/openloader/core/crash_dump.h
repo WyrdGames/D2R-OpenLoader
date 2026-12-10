@@ -52,6 +52,9 @@ using DirectoryCreator   = bool (*)(const wchar_t* path);
 // The final path of an open file, resolved through links and mounts; false when unknown.
 using FinalPathProbe     = bool (*)(void* fileHandle, std::wstring& finalPath);
 
+// Creates the new dump file named `name` inside the open folder `parentDirectory` and returns its handle, or null.
+using FileCreator        = void* (*)(void* parentDirectory, const wchar_t* name);
+
 // Null members use the real thing; tests substitute them.
 struct DumpHelperOptions {
 	// Empty means DefaultCrashDumpDirectory(); the helper's command line cannot name a folder.
@@ -65,6 +68,7 @@ struct DumpHelperOptions {
 	DirectoryCreator          createDirectory = nullptr;
 	FinalPathProbe            finalPath       = nullptr;
 	DispositionSetter         setDisposition  = nullptr;
+	FileCreator               createFile      = nullptr;
 	WalkObserver              afterWalk       = nullptr;
 	HelperLog                 log             = nullptr;
 };
@@ -78,12 +82,20 @@ struct DumpHelperOptions {
 // True only for a final path of the form \\?\X:\... on a fixed drive: UNC, volume-GUID, device and non-fixed drives are refused.
 [[nodiscard]] bool IsLocalFinalPath(const std::wstring& finalPath, DriveTypeProbe driveType = nullptr) noexcept;
 
+// Creates a new, empty file named `name` (one path component) directly inside the directory `parentDirectory` is open
+// on, resolving the name relative to that handle and nothing else, and returns its write handle; null when the name is
+// not a single component or the file could not be created. An existing entry of that name, a link included, is
+// refused rather than opened or followed. The handle has no sharing and carries the right to delete.
+[[nodiscard]] void* CreateFileInDirectory(void* parentDirectory, const wchar_t* name) noexcept;
+
 // Writes the target's dump and returns its path, or empty on refusal, failure or timeout; nothing is sent. Every file
 // system step, including finding and creating the folder, runs on a worker thread inside the deadline. The folder is
 // refused if any component is a link or junction. Each component is held open, without delete sharing, until the file
-// is created and checked, so nothing can be swapped in between. The opened file's real location must be a local fixed
-// drive path, or the file is removed and no dump is written; a file is only ever removed through its own handle, never
-// by resolving its path again, and if that fails it is left and logged. The target is ended afterwards, unconditionally.
+// is created and checked, so nothing can be swapped in between, and none of them is shared for write, so a link cannot
+// be attached in place. The file is created relative to the held folder handle (CreateFileInDirectory), never by
+// resolving the folder's path again. The opened file's real location must be a local fixed drive path, or the file is
+// removed and no dump is written; a file is only ever removed through its own handle, never by resolving its path
+// again, and if that fails it is left and logged. The target is ended afterwards, unconditionally.
 [[nodiscard]] std::filesystem::path RunDumpHelper(const DumpTarget& target, const DumpHelperOptions& options = {}) noexcept;
 
 // The helper executable's entry: reads the request from the command line and runs it. Returns the process exit code.

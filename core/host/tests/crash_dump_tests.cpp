@@ -471,6 +471,126 @@ void ComponentsPinned() {
 }
 
 
+// ---- Destination: write sharing and the relative create --------------------------------------------------------
+
+struct WriteProbe {
+	int calls       = 0;
+	int writeDenied = 0;
+	int opened      = 0;
+};
+WriteProbe g_write;
+
+// While the components are held, none of them can be opened for write: that is what attaching a reparse point takes.
+void TryToOpenComponentsForWrite(const std::filesystem::path& folder) {
+	++g_write.calls;
+	std::filesystem::path current = folder;
+	for (int level = 0; level < 2; ++level, current = current.parent_path()) {
+		HANDLE handle = CreateFileW(current.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+		if (handle == INVALID_HANDLE_VALUE) {
+			if (GetLastError() == ERROR_SHARING_VIOLATION) {
+				++g_write.writeDenied;
+			}
+		} else {
+			++g_write.opened;
+			CloseHandle(handle);
+		}
+	}
+}
+
+void ComponentsNotShareableForWrite() {
+	const auto dir = FreshDirectory();
+	Reset();
+	g_write                   = {};
+	DumpHelperOptions options = HelperOptions(dir / L"outer" / L"inner", &CountingWriter);
+	options.afterWalk         = &TryToOpenComponentsForWrite;
+	options.finalPath         = &FakeFinalPath;
+	g_finalPath               = L"\\\\?\\C:\\dumps\\x.dmp";
+	CHECK(!RunDumpHelper(FakeTarget(), options).empty());
+	g_finalPath.clear();
+	CHECK_EQ(g_write.calls, 1);
+	CHECK_EQ(g_write.opened, 0);
+	CHECK_EQ(g_write.writeDenied, 2);
+	CHECK_EQ(g_writeCalls, 1);
+	Remove(dir);
+}
+
+std::wstring              g_createdName;
+std::filesystem::path     g_createdParent;
+void*                     g_createdParentHandle = nullptr;
+
+// Wraps the real relative create, recording what it was asked to do.
+void* RecordingCreate(void* parent, const wchar_t* name) {
+	g_createdParentHandle = parent;
+	g_createdName         = name;
+	std::wstring path(1024, L'\0');
+	const DWORD  length = GetFinalPathNameByHandleW(static_cast<HANDLE>(parent), path.data(), static_cast<DWORD>(path.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+	path.resize(length < path.size() ? length : 0);
+	g_createdParent = path;
+	return CreateFileInDirectory(parent, name);
+}
+
+// The dump file is created relative to the held handle of the verified folder: a bare name and a directory handle,
+// not the folder's path a second time.
+void CreatesRelativeToFolderHandle() {
+	const auto dir = FreshDirectory();
+	Reset();
+	g_createdName.clear();
+	g_createdParentHandle     = nullptr;
+	DumpHelperOptions options = HelperOptions(dir / L"outer", &CountingWriter);
+	options.createFile        = &RecordingCreate;
+	options.finalPath         = &FakeFinalPath;
+	g_finalPath               = L"\\\\?\\C:\\dumps\\x.dmp";
+	const auto file           = RunDumpHelper(FakeTarget(), options);
+	g_finalPath.clear();
+	CHECK(!file.empty());
+	CHECK(g_createdParentHandle != nullptr);
+	CHECK(!g_createdName.empty());
+	CHECK(g_createdName.find_first_of(L"\\/:") == std::wstring::npos);
+	CHECK(file.filename() == g_createdName);
+	// The handle it was given is the verified folder itself.
+	std::wstring expected = (dir / L"outer").native();
+	CHECK(g_createdParent.native().size() >= expected.size());
+	CHECK(_wcsicmp(g_createdParent.native().c_str() + (g_createdParent.native().size() - expected.size()), expected.c_str()) == 0
+	      || _wcsicmp(g_createdParent.filename().c_str(), L"outer") == 0);
+	CHECK(std::filesystem::exists(file));
+	Remove(dir);
+}
+
+// The primitive resolves only against the handle: renaming the folder under an open handle does not redirect it, and
+// anything that is not a single new name is refused.
+void RelativeCreatePrimitive() {
+	const auto dir = FreshDirectory();
+	std::error_code ignored;
+	std::filesystem::create_directories(dir / L"folder", ignored);
+	HANDLE folder = CreateFileW((dir / L"folder").c_str(), FILE_LIST_DIRECTORY | FILE_ADD_FILE | SYNCHRONIZE,
+	                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	CHECK(folder != INVALID_HANDLE_VALUE);
+
+	HANDLE first = static_cast<HANDLE>(CreateFileInDirectory(folder, L"first.dmp"));
+	CHECK(first != nullptr);
+	CHECK(std::filesystem::exists(dir / L"folder" / L"first.dmp"));
+	CloseHandle(first);
+	// A name that already exists is refused, not opened.
+	CHECK(CreateFileInDirectory(folder, L"first.dmp") == nullptr);
+	CHECK(CreateFileInDirectory(folder, L"FIRST.DMP") == nullptr);
+	for (const wchar_t* bad : {L"", L".", L"..", L"..\\escape.dmp", L"sub\\x.dmp", L"sub/x.dmp", L"C:\\x.dmp", L"x.dmp:stream", L"\\\\?\\C:\\x.dmp"}) {
+		CHECK(CreateFileInDirectory(folder, bad) == nullptr);
+	}
+	CHECK(CreateFileInDirectory(nullptr, L"x.dmp") == nullptr);
+	CHECK(CreateFileInDirectory(folder, nullptr) == nullptr);
+
+	// The folder is renamed while the handle is open; the next create follows the handle, not the old path.
+	CHECK(MoveFileW((dir / L"folder").c_str(), (dir / L"moved").c_str()) != FALSE);
+	HANDLE second = static_cast<HANDLE>(CreateFileInDirectory(folder, L"second.dmp"));
+	CHECK(second != nullptr);
+	CloseHandle(second);
+	CHECK(std::filesystem::exists(dir / L"moved" / L"second.dmp"));
+	CHECK(!std::filesystem::exists(dir / L"folder"));
+	CloseHandle(folder);
+	Remove(dir);
+}
+
 int  g_logCalls = 0;
 bool g_logSaid  = false;
 
@@ -803,6 +923,9 @@ int main(int argc, char** argv) {
 	    {"blocked_folder", BlockedFolderStillTerminates},
 	    {"components_pinned", ComponentsPinned},
 	    {"cleanup_through_handle", CleanupOnlyThroughHandle},
+	    {"components_no_write_share", ComponentsNotShareableForWrite},
+	    {"creates_relative", CreatesRelativeToFolderHandle},
+	    {"relative_create_primitive", RelativeCreatePrimitive},
 	    {"helper_kills_target", HelperKillsTarget},
 	    {"end_spawn_fails", EndWhenSpawnFails},
 	    {"end_helper_exits", EndWhenHelperExits},

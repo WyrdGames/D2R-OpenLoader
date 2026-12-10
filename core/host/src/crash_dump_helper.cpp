@@ -3,12 +3,14 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <shlobj.h>
+#include <winternl.h>
 
 #include <openloader/core/crash_dump.h>
 
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -119,16 +121,21 @@ public:
 		}
 	}
 	void Add(HANDLE handle) { handles_.push_back(handle); }
+	// The innermost directory: the folder itself.
+	[[nodiscard]] HANDLE Last() const { return handles_.empty() ? INVALID_HANDLE_VALUE : handles_.back(); }
 
 private:
 	std::vector<HANDLE> handles_;
 };
 
 // A link or junction is opened as itself (not followed). No FILE_SHARE_DELETE: while the handle is open the component
-// cannot be renamed, replaced or removed, so what was checked is still what the path means.
-HANDLE OpenDirectoryHandle(const std::filesystem::path& path) {
-	return CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-	                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+// cannot be renamed, replaced or removed, so what was checked is still what the path means. No FILE_SHARE_WRITE either:
+// nobody can open it for write, which is what attaching a reparse point to it in place takes. The innermost folder is
+// also opened with the right to add a file, because the dump file is created relative to that very handle.
+HANDLE OpenDirectoryHandle(const std::filesystem::path& path, bool innermost) {
+	const DWORD access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE | (innermost ? FILE_ADD_FILE : 0);
+	return CreateFileW(path.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+	                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 }
 
 unsigned long HandleAttributes(const DumpHelperOptions& options, const std::filesystem::path& path, HANDLE handle) {
@@ -143,28 +150,35 @@ unsigned long HandleAttributes(const DumpHelperOptions& options, const std::file
 }
 
 // Walks the folder from its drive root one component at a time, creating what is missing and keeping each component
-// open. A component that is a link, a junction or not a directory refuses the whole folder.
+// (the root included) open. A component that is a link, a junction or not a directory refuses the whole folder.
 bool OpenDirectoryChain(const DumpHelperOptions& options, const std::filesystem::path& folder, HeldDirectories& held) {
-	std::filesystem::path current = folder.root_path();
+	std::vector<std::filesystem::path> parts;
+	std::filesystem::path              current = folder.root_path();
+	parts.push_back(current);
 	for (const auto& part : folder.relative_path()) {
 		if (part.empty() || part == L"." || part == L"..") {
 			return false;
 		}
 		current /= part;
-		HANDLE handle = OpenDirectoryHandle(current);
+		parts.push_back(current);
+	}
+	for (size_t i = 0; i < parts.size(); ++i) {
+		const std::filesystem::path& path      = parts[i];
+		const bool                   innermost = i + 1 == parts.size();
+		HANDLE handle = OpenDirectoryHandle(path, innermost);
 		if (handle == INVALID_HANDLE_VALUE) {
 			const DWORD error = GetLastError();
-			if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+			if (i == 0 || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) {
 				return false;
 			}
 			// Somebody else may make it between the open and the create; the open below decides.
-			(void)MakeDirectory(options, current);
-			handle = OpenDirectoryHandle(current);
+			(void)MakeDirectory(options, path);
+			handle = OpenDirectoryHandle(path, innermost);
 			if (handle == INVALID_HANDLE_VALUE) {
 				return false;
 			}
 		}
-		const unsigned long attributes = HandleAttributes(options, current, handle);
+		const unsigned long attributes = HandleAttributes(options, path, handle);
 		if (attributes == kAttributeInvalid || (attributes & kAttributeReparsePoint) != 0 || (attributes & kAttributeDirectory) == 0) {
 			CloseHandle(handle);
 			return false;
@@ -192,9 +206,13 @@ std::filesystem::path WriteDumpOnWorker(const DumpTarget& target, const DumpHelp
 	if (options.afterWalk != nullptr) {
 		options.afterWalk(folder);
 	}
-	const std::filesystem::path file = folder / DumpFileName(target.processId);
-	const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (handle == INVALID_HANDLE_VALUE) {
+	// The file is created relative to the verified, still-open folder handle, so the folder's path is not resolved a
+	// second time and nothing can be swapped in behind it. The last component is never followed if it is a link.
+	const std::wstring            name = DumpFileName(target.processId);
+	const std::filesystem::path   file = folder / name;
+	const FileCreator             create = options.createFile != nullptr ? options.createFile : &CreateFileInDirectory;
+	const HANDLE handle = static_cast<HANDLE>(create(held.Last(), name.c_str()));
+	if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
 		return {};
 	}
 	// The components are still held, so the path cannot have changed meaning; check where the file really is anyway.
@@ -213,6 +231,44 @@ std::filesystem::path WriteDumpOnWorker(const DumpTarget& target, const DumpHelp
 	return file;
 }
 
+}
+
+void* CreateFileInDirectory(void* parentDirectory, const wchar_t* name) noexcept {
+	using NtCreateFileFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG,
+	                                    ULONG, PVOID, ULONG);
+	constexpr ULONG kObjCaseInsensitive = 0x00000040;
+	constexpr ULONG kFileCreate         = 0x00000002;
+	constexpr ULONG kNonDirectoryFile   = 0x00000040;
+	constexpr ULONG kSynchronousNonalert = 0x00000020;
+	constexpr ULONG kOpenReparsePoint   = 0x00200000;
+	if (parentDirectory == nullptr || parentDirectory == INVALID_HANDLE_VALUE || name == nullptr) {
+		return nullptr;
+	}
+	// One component: a separator, a drive or stream colon, or a dot name would reach outside the folder.
+	const size_t length = std::wcslen(name);
+	if (length == 0 || length > 255 || std::wcspbrk(name, L"\\/:") != nullptr || std::wcscmp(name, L".") == 0 || std::wcscmp(name, L"..") == 0) {
+		return nullptr;
+	}
+	const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	const auto    create = ntdll != nullptr ? reinterpret_cast<NtCreateFileFn>(GetProcAddress(ntdll, "NtCreateFile")) : nullptr;
+	if (create == nullptr) {
+		return nullptr;
+	}
+	UNICODE_STRING objectName {};
+	objectName.Buffer        = const_cast<PWSTR>(name);
+	objectName.Length        = static_cast<USHORT>(length * sizeof(wchar_t));
+	objectName.MaximumLength = objectName.Length;
+	OBJECT_ATTRIBUTES attributes {};
+	attributes.Length        = sizeof(attributes);
+	attributes.RootDirectory = static_cast<HANDLE>(parentDirectory);
+	attributes.ObjectName    = &objectName;
+	attributes.Attributes    = kObjCaseInsensitive;
+	IO_STATUS_BLOCK status {};
+	HANDLE          file = nullptr;
+	// FILE_CREATE: an existing name (a planted file or link included) fails instead of being opened.
+	const LONG result = create(&file, FILE_GENERIC_WRITE | DELETE, &attributes, &status, nullptr, FILE_ATTRIBUTE_NORMAL, 0, kFileCreate,
+	                           kNonDirectoryFile | kSynchronousNonalert | kOpenReparsePoint, nullptr, 0);
+	return result >= 0 ? file : nullptr;
 }
 
 std::filesystem::path DefaultCrashDumpDirectory() {
