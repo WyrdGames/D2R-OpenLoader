@@ -2029,8 +2029,7 @@ static void test_record_mode_keeps_memory_safety_aborts() {
     CR_CHECK(levels != get_exp<void(uint8_t)>(1162));
 
     // A validation check recovers: the guarded export returns.
-    FakeLevelRow bad_id[] = {{0,0},{2,0}};
-    FakeTableBank tb{}; tb.levels_rows = bad_id; tb.levels_count = 2;
+    FakeTableBank tb{};
     g_tbl = &tb;
     { INTERCEPT_BEGIN()
         levels(0);
@@ -2040,6 +2039,17 @@ static void test_record_mode_keeps_memory_safety_aborts() {
     struct Hard { const char* what; void (*run)(ol::cr::ExportTable&); };
     static FakeTableBank hb{};
     const Hard cases[] = {
+        {"Levels.Id must equal its zero-based row index", [](ol::cr::ExportTable& t) {
+            static FakeLevelRow rows[] = {{0,0},{2,0}};
+            hb = {}; hb.levels_rows = rows; hb.levels_count = 2; g_tbl = &hb;
+            t.find_by_ordinal<void(uint8_t)>(1162)(0); }},
+        {"has an invalid reference to parent ID 99", [](ol::cr::ExportTable& t) {
+            static std::vector<FakeItemTypeRow> it(40, FakeItemTypeRow{0, 0});
+            static std::vector<uint32_t> rels(80, 0);
+            it[3].equiv1 = 99;
+            hb = {}; hb.item_types_rows = it.data(); hb.item_types_count = 40;
+            hb.item_type_rels = rels.data(); hb.item_type_rels_wc = 80;
+            t.find_by_ordinal<size_t(void*)>(1182)(&hb); }},
         {"Levels.Act must be 0-4", [](ol::cr::ExportTable& t) {
             static FakeLevelRow rows[] = {{0,0},{1,5}};
             hb = {}; hb.levels_rows = rows; hb.levels_count = 2; g_tbl = &hb;

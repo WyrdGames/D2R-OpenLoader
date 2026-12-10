@@ -466,7 +466,7 @@ static void Exp_LoadLevelsValidated(uint8_t ds) {
         void* row = tr(rows, i);
         int32_t id = fr<uint16_t>(row, id_off);
         int32_t act = fr<uint8_t>(row, act_off);
-        if (id != i) Fatal("Levels.Id must equal its zero-based row index");
+        if (id != i) FatalHard("Levels.Id must equal its zero-based row index");
         if (act > 4) FatalHard("Levels.Act must be 0-4");
     }
 }
@@ -624,7 +624,7 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
                             "Cannot load itemtypes.txt: row %d has an invalid "
                             "reference to parent ID %d (zero-based IDs).",
                             f.node, p1);
-                        Fatal(msg);
+                        FatalHard(msg);
                     }
                     if (state[p1] == VISITING) {
                         char msg[256];
@@ -649,7 +649,7 @@ static size_t Exp_BuildItemTypeRelationships(void* tbl) {
                             "Cannot load itemtypes.txt: row %d has an invalid "
                             "reference to parent ID %d (zero-based IDs).",
                             f.node, p2);
-                        Fatal(msg);
+                        FatalHard(msg);
                     }
                     if (state[p2] == VISITING) {
                         char msg[256];

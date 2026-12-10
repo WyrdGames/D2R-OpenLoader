@@ -46,29 +46,14 @@ struct Entry {
 using Key = std::tuple<uint32_t, std::string, std::string>;
 using Entries = std::map<Key, Entry>;
 
-// A record without an explicit ordinal is resolved by a stack walk once per call site, kind and detail.
-struct SiteKey {
-    uintptr_t site;
-    std::string kind, detail;
-    bool operator==(const SiteKey &) const = default;
-};
-
-struct SiteHash {
-    size_t operator()(const SiteKey &k) const noexcept {
-        size_t h = std::hash<uintptr_t>{}(k.site);
-        h ^= std::hash<std::string>{}(k.kind) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        h ^= std::hash<std::string>{}(k.detail) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        return h;
-    }
-};
-
 struct State {
     std::mutex mu;
     std::filesystem::path path;
     Entries entries;
-    std::unordered_map<SiteKey, Entries::iterator, SiteHash> sites;
     uint64_t dropped = 0;
     std::unordered_map<uintptr_t, uint32_t> export_starts;
+    // Return address -> export ordinal, or 0 when its function is not an export; the function lookup is the slow part.
+    std::unordered_map<uintptr_t, uint32_t> frame_ordinals;
     bool write_failed = false;
 };
 
@@ -145,14 +130,12 @@ bool open_path(const std::filesystem::path &p) {
     std::lock_guard<std::mutex> lock(s.mu);
     std::filesystem::path old_path = std::exchange(s.path, p);
     auto old_entries = std::exchange(s.entries, {});
-    auto old_sites = std::exchange(s.sites, {});
     uint64_t old_dropped = std::exchange(s.dropped, 0);
     bool old_failed = std::exchange(s.write_failed, false);
     write_locked(s);
     if (s.write_failed) {
         s.path = std::move(old_path);
         s.entries = std::move(old_entries);
-        s.sites = std::move(old_sites);
         s.dropped = old_dropped;
         s.write_failed = old_failed;
         return false;
@@ -230,16 +213,24 @@ int capture(uintptr_t *pcs) {
 }
 
 // Finds the innermost export frame: its ordinal and the return address into its caller.
-void resolve(const State &s, uint32_t &ordinal, uintptr_t &caller) {
+uint32_t frame_ordinal(State &s, uintptr_t pc) {
+    auto memo = s.frame_ordinals.find(pc);
+    if (memo != s.frame_ordinals.end()) return memo->second;
+    auto it = s.export_starts.find(function_start(pc - 1));
+    uint32_t ordinal = it == s.export_starts.end() ? 0 : it->second;
+    s.frame_ordinals.emplace(pc, ordinal);
+    return ordinal;
+}
+
+void resolve(State &s, uint32_t &ordinal, uintptr_t &caller) {
     if (s.export_starts.empty()) return;
     uintptr_t pcs[kMaxFrames];
     int n = capture(pcs);
     for (int i = 0; i < n; ++i) {
         if (pcs[i] == 0) continue;
-        auto it = s.export_starts.find(function_start(pcs[i] - 1));
-        if (it == s.export_starts.end()) continue;
-        if (ordinal != 0 && it->second != ordinal) continue;
-        ordinal = it->second;
+        uint32_t found = frame_ordinal(s, pcs[i]);
+        if (found == 0 || (ordinal != 0 && found != ordinal)) continue;
+        ordinal = found;
         if (!caller && i + 1 < n) caller = pcs[i + 1];
         return;
     }
@@ -310,6 +301,7 @@ extern "C" void ol_cr_record_attach(const ol_cr_export_table_t *exports) {
     State &s = state();
     std::lock_guard<std::mutex> lock(s.mu);
     s.export_starts.clear();
+    s.frame_ordinals.clear();
     size_t n = ol_cr_export_table_count(exports);
     for (size_t i = 0; i < n; ++i) {
         uint32_t ordinal = 0;
@@ -333,36 +325,19 @@ Entries::iterator find_or_add(State &s, uint32_t ordinal, std::string kind, std:
 
 } // namespace
 
-extern "C" bool ol_cr_record_at(uint32_t ordinal, const char *kind, const char *detail,
-                                const void *caller, const void *site) {
+extern "C" bool ol_cr_record(uint32_t ordinal, const char *kind, const char *detail,
+                             const void *caller) {
     if (!ol_cr_record_enabled()) return false;
     State &s = state();
     std::lock_guard<std::mutex> lock(s.mu);
-    auto addr = reinterpret_cast<uintptr_t>(caller);
-    Entries::iterator it;
-    if (site && (ordinal == 0 || addr == 0)) {
-        SiteKey sk{reinterpret_cast<uintptr_t>(site), sanitize(kind), sanitize(detail)};
-        auto cached = s.sites.find(sk);
-        if (cached != s.sites.end()) {
-            it = cached->second;
-        } else {
-            it = find_or_add(s, ordinal, sk.kind, sk.detail, addr);
-            if (it != s.entries.end()) s.sites.emplace(std::move(sk), it);
-        }
-    } else {
-        it = find_or_add(s, ordinal, sanitize(kind), sanitize(detail), addr);
-    }
+    auto it = find_or_add(s, ordinal, sanitize(kind), sanitize(detail),
+                          reinterpret_cast<uintptr_t>(caller));
     if (it == s.entries.end()) {
         if (is_power_of_two(++s.dropped)) write_locked(s);
         return true;
     }
     if (is_power_of_two(++it->second.count)) write_locked(s);
     return true;
-}
-
-extern "C" bool ol_cr_record(uint32_t ordinal, const char *kind, const char *detail,
-                             const void *caller) {
-    return ol_cr_record_at(ordinal, kind, detail, caller, nullptr);
 }
 
 namespace ol::cr::record {

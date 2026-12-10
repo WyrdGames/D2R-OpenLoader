@@ -142,6 +142,11 @@ void test_record_mode(ol::cr::ExportTable &off) {
     auto levels = on.find_by_ordinal<std::remove_pointer_t<LoadLevelsFn>>(1162);
     levels(0);
 
+    // Two exports that miss one binding through a shared helper each get their own row.
+    on.find_by_ordinal<const char *(const void *)>(1201)(nullptr);
+    on.find_by_ordinal<const char *(uint32_t)>(1202)(1);
+    on.find_by_ordinal<const char *(uint32_t)>(1202)(2);
+
 #if defined(__unix__)
     // A memory-safety check still aborts in record mode, after its record reaches the file.
     auto stat_order = on.find_by_ordinal<void(void *)>(1223);
@@ -179,6 +184,11 @@ void test_record_mode(ol::cr::ExportTable &off) {
         "Outdoor map generation stopped because a secondary-border argument is null (detail=0).");
     CR_CHECK(border && border->count == 2);
     CR_CHECK(caller_in_test(border));
+
+    const Row *shared_1201 = find_row(rows, 1201, "unbound", "game.var.missing_text");
+    const Row *shared_1202 = find_row(rows, 1202, "unbound", "game.var.missing_text");
+    CR_CHECK(shared_1201 && shared_1201->count == 1);
+    CR_CHECK(shared_1202 && shared_1202->count == 2);
 
     const Row *table = find_row(rows, 1162, "fatal", "Levels row storage is unavailable");
     CR_CHECK(table && table->count == 1);

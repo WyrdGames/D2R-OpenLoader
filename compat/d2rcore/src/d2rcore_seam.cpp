@@ -5,7 +5,7 @@
  */
 
 #include "openloader/compat/d2rcore_seam.h"
-#include "openloader/compat/d2rcore_record.hpp"
+#include "openloader/compat/d2rcore_record.h"
 
 #include <cstring>
 #include <string>
@@ -86,38 +86,38 @@ bool ol_cr_bindings_set_const(ol_cr_bindings_t *b, const char *name,
 namespace {
 
 const ol_cr_bindings::Entry *find_typed(const ol_cr_bindings_t *b, const char *name,
-                                        ol_cr_binding_kind_t kind, const void *site) {
+                                        ol_cr_binding_kind_t kind) {
     if (!name) return nullptr;
     if (b) {
         auto it = b->map.find(name);
         if (it != b->map.end() && it->second.kind == kind) return &it->second;
     }
-    (void)ol_cr_record_at(0, OL_CR_KIND_UNBOUND, name, nullptr, site);
+    (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, name, nullptr);
     return nullptr;
 }
 
 } // namespace
 
 void *ol_cr_bindings_get_fn(const ol_cr_bindings_t *b, const char *name) {
-    const auto *e = find_typed(b, name, OL_CR_BIND_FN, OL_CR_RETURN_ADDRESS());
-    if (e && !e->value.fn) (void)ol_cr_record_at(0, OL_CR_KIND_UNBOUND, name, nullptr, OL_CR_RETURN_ADDRESS());
+    const auto *e = find_typed(b, name, OL_CR_BIND_FN);
+    if (e && !e->value.fn) (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, name, nullptr);
     return e ? reinterpret_cast<void *>(e->value.fn) : nullptr;
 }
 
 void *ol_cr_bindings_get_var(const ol_cr_bindings_t *b, const char *name) {
-    const auto *e = find_typed(b, name, OL_CR_BIND_VAR, OL_CR_RETURN_ADDRESS());
+    const auto *e = find_typed(b, name, OL_CR_BIND_VAR);
     return e ? e->value.var : nullptr;
 }
 
 intptr_t ol_cr_bindings_get_field(const ol_cr_bindings_t *b,
                                   const char *name) {
-    const auto *e = find_typed(b, name, OL_CR_BIND_FIELD, OL_CR_RETURN_ADDRESS());
+    const auto *e = find_typed(b, name, OL_CR_BIND_FIELD);
     return e ? e->value.field : 0;
 }
 
 intptr_t ol_cr_bindings_get_const(const ol_cr_bindings_t *b,
                                   const char *name) {
-    const auto *e = find_typed(b, name, OL_CR_BIND_CONST, OL_CR_RETURN_ADDRESS());
+    const auto *e = find_typed(b, name, OL_CR_BIND_CONST);
     return e ? e->value.constant : 0;
 }
 

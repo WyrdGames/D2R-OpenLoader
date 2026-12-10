@@ -32,9 +32,13 @@ reaches a power of two, and once more at exit, so it is up to date even if the p
 | A noname check would call the game's `fatal_error` | calls it | records `fatal` and skips the call; the export returns the neutral value it already returns after it |
 
 The memory-safety checks never recover, because the game would go on to read or write past what the table holds:
-table vector size limit and allocation failure (1173-1176), `Levels.Act` above 4, Levels or LevelDefs
-outside 1-65536 rows or with different row counts (1162, 1163), gem rows past the item table (1181), item-type
-relation storage that does not match the row count (1182), and ItemStatCost above 32,768 rows (1223).
+table vector size limit and allocation failure (1173-1176), `Levels.Id` other than its row index, `Levels.Act`
+above 4, Levels or LevelDefs outside 1-65536 rows or with different row counts (1162, 1163), gem rows past the item
+table (1181), item-type relation storage that does not match the row count or an `Equiv1`/`Equiv2` parent outside
+the table (1182), and ItemStatCost above 32,768 rows (1223).
+
+1176 (AppendTreasureClassItem) checks its own entry limit first; that check stays a `fatal`, so in record mode the
+export returns null. Only the growth step after it, through the shared vector code, aborts.
 
 A recovered `fatal` leaves game state the real game never reaches. **Run record mode only with throwaway saves**: a
 copy of the save folder or a test slot, never characters you want to keep.
@@ -85,6 +89,6 @@ export, and use that frame's return address as the caller. `ol_cr_register_all` 
 record mode; a host that registers groups itself calls `ol_cr_record_attach`. Without an export table, or when the
 export's frame cannot be found (for example after a tail call), the ordinal is `0`.
 
-A missing binding is looked up on every call, so its stack walk runs once per call site (the code that asked for the
-binding) and later hits only add to the count. A lookup made in a helper that several exports share is therefore
-listed under the first export that reached it.
+Every hit walks the stack, so a lookup in a helper that several exports share is listed under each export that
+reached it. The walk itself only captures return addresses; which export a return address belongs to is looked up
+once per address and remembered, so repeated hits stay cheap.

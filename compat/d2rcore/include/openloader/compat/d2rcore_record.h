@@ -39,10 +39,6 @@ void ol_cr_record_attach(const ol_cr_export_table_t *exports);
 bool ol_cr_record(uint32_t ordinal, const char *kind, const char *detail,
                   const void *caller);
 
-// ol_cr_record for a hot call site: the stack walk runs once per site, kind and detail, and later hits only count.
-bool ol_cr_record_at(uint32_t ordinal, const char *kind, const char *detail,
-                     const void *caller, const void *site);
-
 #ifdef __cplusplus
 }
 #endif
