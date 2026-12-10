@@ -803,7 +803,16 @@ static void Exp_ResizeClassicItemIndexes(void* v, size_t n) {
 
 // 4.2 ResizeCubeRows (1174)
 static void* Exp_ResizeCubeRows(void* h, const size_t* n) {
-    void* v = fr<void*>(h, bfld("game.field.cube_rows_holder.rows"));
+    static constexpr const char* kRows = "game.field.cube_rows_holder.rows";
+    if (!ol_cr_bindings_is_bound(g_bind, kRows, OL_CR_BIND_FIELD)) {
+        TableFatal("cubemain", kNoRow, "cube rows vector is not bound");
+        return nullptr;
+    }
+    void* v = h ? fr<void*>(h, bfld(kRows)) : nullptr;
+    if (!v) {
+        TableFatal("cubemain", kNoRow, "cube rows vector is missing");
+        return nullptr;
+    }
     auto es = static_cast<size_t>(bcon("game.const.cube_row_size_widened"));
     VecResize(v, static_cast<int64_t>(*n), es);
     return fr<void*>(v, bfld("game.field.vector.data"));
@@ -962,6 +971,7 @@ struct ItemCtx {
 // A range bound is a row pointer into the table; -1 when it is not a row boundary in [rows, rows + count].
 static int32_t RangeIndex(void* T, const char* bound, void* rows, int32_t count,
                           const TableRows& tr) {
+    if (!ol_cr_bindings_is_bound(g_bind, bound, OL_CR_BIND_FIELD)) return -1;
     auto* p = fr<char*>(T, bfld(bound));
     auto* base = static_cast<char*>(rows);
     if (!p || !base || p < base || count < 0) return -1;

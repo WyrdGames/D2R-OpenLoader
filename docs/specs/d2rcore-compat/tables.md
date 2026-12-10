@@ -249,7 +249,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 ### 4.2 `ResizeCubeRows` (1174)
 
-`void* ResizeCubeRows(CubeRowsHolder* h, const size_t* n)` — the holder stores a *pointer* to the rows vector: `v = *(GameVector**)(h + game.field.cube_rows_holder.rows)`, read pointer-width; the vector is not inline in the holder. `Resize(v, *n)` with element size `game.const.cube_row_size_widened`; returns `v.data`.
+`void* ResizeCubeRows(CubeRowsHolder* h, const size_t* n)` — the holder stores a *pointer* to the rows vector: `v = *(GameVector**)(h + game.field.cube_rows_holder.rows)`, read pointer-width; the vector is not inline in the holder. `Resize(v, *n)` with element size `game.const.cube_row_size_widened`; returns `v.data`. If `game.field.cube_rows_holder.rows` is unbound, `TableFatal("cubemain", -1, "cube rows vector is not bound")`; if the holder or the stored vector pointer is null, `TableFatal("cubemain", -1, "cube rows vector is missing")`. Vector V74b.
 
 ### 4.3 `MoveCubeRows` (1175)
 
