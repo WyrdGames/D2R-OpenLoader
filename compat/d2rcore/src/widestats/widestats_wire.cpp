@@ -453,7 +453,7 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
     const void* counts = nullptr;
     if (void* mrow = g_ws.fn_MonStatsRow(dc, static_cast<int32_t>(monClass))) {
         void* m2 = g_ws.fn_MonStats2Row(dc, cfld<int32_t>(mrow, g_ws.f_monstatsrow_statsIndex));
-        if (m2) counts = static_cast<const char*>(m2) + g_ws.f_monstats2row_componentCounts;
+        if (m2) counts = cfld_ptr<char>(m2, g_ws.f_monstats2row_componentCounts);
     }
 
     alignas(16) unsigned char reader[256] = {};

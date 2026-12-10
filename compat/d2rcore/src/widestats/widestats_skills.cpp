@@ -378,8 +378,8 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         bool rare = q == g_ws.c_ItemQualityRare;
         bool crafted = q == g_ws.c_ItemQualityCrafted;
         int32_t n = magic ? 2 : (rare || crafted) ? 6 : 0;
-        auto* affixes = reinterpret_cast<int32_t*>(
-            static_cast<char*>(idata) + g_ws.f_idata_affixes);
+        const int32_t* affixes = cfld_ptr<int32_t>(idata, g_ws.f_idata_affixes);
+        if (!affixes) n = 0;
         int32_t used = 0;
         for (int32_t i = 0; i < n; ++i) {
             if (affixes[i] > 0) ++used;

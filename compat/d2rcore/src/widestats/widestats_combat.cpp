@@ -16,6 +16,12 @@
 
 using namespace ws;
 
+/* The damage block's per-stat values; an unbound block reads as zero. */
+static int32_t dmg_stat(const void* d, uint32_t s) {
+    const int32_t* base = cfld_ptr<int32_t>(d, g_ws.f_dmg_stat_base);
+    return base ? base[s] : 0;
+}
+
 /* 1298 */ static int32_t AssignWideMissileDamage(void* /*owner*/, void* missile,
                                                  void* d, int32_t level) {
     if (!missile || unit_type(missile) != g_ws.c_UnitTypeMissile) return 0;
@@ -26,15 +32,15 @@ using namespace ws;
     list_set(dc, mlist, 12, 0, level, nullptr);
     static const uint32_t stats1[] = {21, 22, 48, 49, 315};
     for (uint32_t s : stats1) {
-        int32_t v = cfld<int32_t>(d, g_ws.f_dmg_stat_base + static_cast<intptr_t>(s) * 4);
+        int32_t v = dmg_stat(d, s);
         list_set(dc, mlist, s, 0, v, nullptr);
     }
     for (uint32_t s = 50; s <= 59; ++s) {
-        int32_t v = cfld<int32_t>(d, g_ws.f_dmg_stat_base + static_cast<intptr_t>(s) * 4);
+        int32_t v = dmg_stat(d, s);
         list_set(dc, mlist, s, 0, v, nullptr);
     }
     list_set(dc, mlist, 326, 0,
-             cfld<int32_t>(d, g_ws.f_dmg_stat_base + 326 * 4), nullptr);
+             dmg_stat(d, 326), nullptr);
     return 1;
 }
 

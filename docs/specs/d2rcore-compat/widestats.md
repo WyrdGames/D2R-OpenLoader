@@ -403,7 +403,7 @@ While blocked, list flags read as 0 and are never written, a unit's stat list re
 writes into it are dropped, and the scratch keeps its block, so repeated writes do not leak.
 
 **Unbound fields and functions.** Any other game field the bindings do not name resolves to a sentinel offset
-outside every real object. Reading it gives zero, writing it is dropped, and the first touch logs
+outside every real object. Reading it gives zero, writing it is dropped, the address of an unbound array field is null (so the array reads as empty), and the first touch logs
 "Wide stats: <name> is not bound. Reads of it give 0 and writes to it are dropped." Any unbound game function is
 replaced by a stub of the same type that does nothing and returns zero, logging
 "Wide stats: <name> is not bound. Calls to it do nothing and return 0." on its first call. Registration logs how
@@ -427,6 +427,7 @@ throws instead of wrapping to a small allocation. Searches return 64-bit positio
 | V-WL-10 | growth saturates at the element limit, a request past it throws, and `find` returns a 64-bit position |
 | V-WL-11 | with `game.field.StatList.flags` or `game.field.Unit.statList` unbound, 1249, 1250, 1252, 1254 and 1255 leave the unit and every list unchanged |
 | V-WL-12 | growing an array whose count is negative throws and allocates nothing |
+| V-WL-13 | 1295 on a magic item with `game.field.ItemData.affixes` unbound returns the base item's requirement, leaves the item data unchanged, and logs the field once |
 
 **Types owned by the game (accessed through bindings):**
 

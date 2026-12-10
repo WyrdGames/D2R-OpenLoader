@@ -2882,6 +2882,47 @@ void test_growth_negative_count() {
     CR_CHECK(v.data == nullptr);
 }
 
+/* V-WL-13: 1295 on a magic item with ItemData.affixes unbound sees no
+ * affixes: it returns the base item's requirement, leaves the item data
+ * alone, and logs the field once. */
+void test_unbound_affixes() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.field.ItemData.affixes", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.layoutBlocker == nullptr);
+
+    FakeAffixRow a1{12, 0, -1}, a2{30, 0, -1};
+    g_affix_rows[1] = &a1;
+    g_affix_rows[2] = &a2;
+    FakeItemsRow irow{};
+    irow.levelReq = 5;
+    g_items_row = &irow;
+    FakeItemData idata{};
+    idata.quality = 5;
+    idata.affixes[0] = 1;
+    idata.affixes[1] = 2;
+    unsigned char idataBefore[sizeof(FakeItemData)];
+    std::memcpy(idataBefore, static_cast<void*>(&idata), sizeof(idataBefore));
+    FakeStatList sl(kExt, kItem, nullptr);
+    FakeUnit item = make_unit(kItem, &sl);
+    item.itemData = &idata;
+    auto req = reinterpret_cast<int32_t (*)(void*, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1295));
+    CR_CHECK(req != nullptr);
+    if (req) {
+        CR_CHECK_EQ(req(&item, nullptr), 5);
+        CR_CHECK_EQ(req(&item, nullptr), 5);
+    }
+    CR_CHECK(std::memcmp(idataBefore, static_cast<void*>(&idata), sizeof(idataBefore)) == 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemData.affixes is not bound"), 1);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
 } // anonymous namespace
 
 int main() {
@@ -2919,6 +2960,8 @@ int main() {
         test_layout_blocked_unit_paths();
         reset_test_state();
         test_growth_negative_count();
+        reset_test_state();
+        test_unbound_affixes();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
                      cr_test::g_tests_run, cr_test::g_tests_failed);

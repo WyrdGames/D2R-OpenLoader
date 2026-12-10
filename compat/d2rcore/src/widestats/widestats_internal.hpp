@@ -57,6 +57,27 @@ inline const T& cfld(const void* obj, intptr_t off) {
     return *reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
 }
 
+/* The address of a field that is an array or an embedded block. Unbound,
+ * it is null (logged once), so callers see an empty array instead of an
+ * address built from the sentinel. */
+template <typename T>
+inline T* fld_ptr(void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return nullptr;
+    }
+    return reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+}
+
+template <typename T>
+inline const T* cfld_ptr(const void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return nullptr;
+    }
+    return reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+}
+
 /* ── Unbound game functions ──────────────────────────────────────────────
  * A function the bindings do not name is replaced by a stub of the same
  * type that does nothing and returns a zero value. Each stub logs one
