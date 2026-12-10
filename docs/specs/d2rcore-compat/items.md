@@ -142,7 +142,7 @@ Once a page use is acquired it is always released (`svc.inventory.release_page_u
 
 `void ActivateBeltItem(void* context, uint32_t beltSlot, uint8_t flag)`.
 
-1. `player = game.fn.client_local_player_unit()`.
+1. `player = game.fn.client_local_player_unit(context)`. The game routine reads the local player's id and unit type from the object it is given, and D2RCore hands it 1371's own `context`, so the core passes `context` through unchanged.
 2. If `player` is non-null and `beltSlot < game.const.belt_slot_count`: `item = game.fn.inventory_get_belt_item(game.fn.unit_get_inventory(player), beltSlot)`; if `item` is non-null and `svc.item_interaction.dispatch_belt_use(player, item, beltSlot)` reports consumed: return.
 3. Else call original.
 

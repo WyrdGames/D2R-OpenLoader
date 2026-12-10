@@ -215,6 +215,8 @@ struct TS {
     int32_t local_player_idx = 0;
     void*   player_by_idx_ret = nullptr;
     void*   local_player_unit_ret = nullptr;
+    void*   local_player_unit_arg = nullptr;
+    int     local_player_unit_calls = 0;
     void*   client_find_unit_ret = nullptr;
     int32_t recipient_id = 0;
     int32_t recipient_count = 0;
@@ -356,7 +358,11 @@ static void* fake_find_placement(void*, int32_t, int32_t,
 }
 static int32_t fake_local_idx() { return ts.local_player_idx; }
 static void* fake_player_by_idx(int32_t) { return ts.player_by_idx_ret; }
-static void* fake_local_unit() { return ts.local_player_unit_ret; }
+static void* fake_local_unit(void* client) {
+    ts.local_player_unit_arg = client;
+    ++ts.local_player_unit_calls;
+    return ts.local_player_unit_ret;
+}
 static void* fake_find_unit(int32_t, intptr_t) { return ts.client_find_unit_ret; }
 static int32_t fake_recipient_id() { return ts.recipient_id; }
 static int32_t fake_recipient_count(void*) { return ts.recipient_count; }
@@ -1431,6 +1437,10 @@ static void V36() {
     int dummy;
     EX<void(void*, uint32_t, uint8_t)>(1371)(&dummy, 2, 0);
     CR_CHECK(!ts.orig_called);
+    /* The game's local-player lookup reads the player id and type from the
+     * object it is given; 1371 hands it its own context, as D2RCore does. */
+    CR_CHECK_EQ(ts.local_player_unit_calls, 1);
+    CR_CHECK(ts.local_player_unit_arg == &dummy);
 }
 
 /* V37: CheckInventorySlotItemRequirements — right hand, left holds X, pair false → 0 */
