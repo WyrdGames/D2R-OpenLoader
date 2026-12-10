@@ -1507,12 +1507,11 @@ static void ui_UpdateWidget(void *w) {
             get_fn<void(void *)>("game.fn.widget_update");
 
         int32_t act = field_read<int32_t>(w, act_off);
-        int32_t cnt = field_read<int32_t>(w, cnt_off);
-        void **children =
-            field_read<void **>(w, child_off);
-
-        if (act == 1 && cnt > 0 && children && wupd) {
-            for (int32_t i = 0; i < cnt; ++i) {
+        if (act == 1 && wupd) {
+            // Re-read each step: a child's update can open a panel and move this widget's child array.
+            for (int32_t i = 0; i < field_read<int32_t>(w, cnt_off); ++i) {
+                void **children = field_read<void **>(w, child_off);
+                if (!children) break;
                 void *child = children[i];
                 if (!child) continue;
                 int32_t ca =

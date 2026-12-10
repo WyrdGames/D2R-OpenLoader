@@ -7,7 +7,9 @@
 #include "frontend.h"
 
 #include "openloader/compat/d2rcore_record.h"
+#include "tables_text.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -23,8 +25,11 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.fn.frontend_select_character", OL_CR_BIND_FN},
     {"game.fn.frontend_get_selected", OL_CR_BIND_FN},
     {"game.fn.ui_find_panel", OL_CR_BIND_FN},
-    {"game.fn.ui_close_panel", OL_CR_BIND_FN},
-    {"game.fn.ui_open_confirmation_modal", OL_CR_BIND_FN},
+    {"game.fn.ui_show_confirmation_modal", OL_CR_BIND_FN},
+    {"game.fn.ui_name_token_init", OL_CR_BIND_FN},
+    {"game.fn.ui_message_build", OL_CR_BIND_FN},
+    {"game.fn.ui_message_set_argument", OL_CR_BIND_FN},
+    {"game.fn.ui_free_block", OL_CR_BIND_FN},
     {"game.fn.save_system_get", OL_CR_BIND_FN},
     {"game.fn.save_container_open", OL_CR_BIND_FN},
     {"game.fn.save_container_wait_ready", OL_CR_BIND_FN},
@@ -47,6 +52,9 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.field.frontend_selection.ref", OL_CR_BIND_FIELD},
     {"game.field.frontend_selection.valid", OL_CR_BIND_FIELD},
     {"game.field.panel.active", OL_CR_BIND_FIELD},
+    {"game.field.ui_message.argument", OL_CR_BIND_FIELD},
+    {"game.field.widget.children", OL_CR_BIND_FIELD},
+    {"game.field.widget.children_count", OL_CR_BIND_FIELD},
     {"game.field.vector.data", OL_CR_BIND_FIELD},
     {"game.field.vector.count", OL_CR_BIND_FIELD},
     {"game.field.save_handle.container", OL_CR_BIND_FIELD},
@@ -69,6 +77,8 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.const.frontend_mode_classic", OL_CR_BIND_CONST},
     {"game.const.save_handle_size", OL_CR_BIND_CONST},
     {"game.const.save_system_slot_stride", OL_CR_BIND_CONST},
+    {"game.const.ui_name_token_size", OL_CR_BIND_CONST},
+    {"game.const.ui_message_size", OL_CR_BIND_CONST},
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -89,6 +99,8 @@ constexpr size_t kAppearanceLen = 11;
 constexpr size_t kAppearancePad = 5;
 constexpr uint64_t kMaxCachedNameLen = 1024;
 constexpr size_t kMaxHandleSize = 64;
+constexpr intptr_t kMaxNameTokenSize = 0x100;
+constexpr intptr_t kMaxUiMessageSize = 0x200;
 
 constexpr const char* kInfoPrefix = "Character environment launch check: ";
 
@@ -242,10 +254,19 @@ const char* result_name(int r) {
     return (r >= 0 && r <= OL_CR_REFRESH_RECORD_ADD_FAILED) ? kNames[r] : "unknown";
 }
 
+/* The dialog's UI messages live in fixed buffers here, so a larger game layout cannot be shown. */
+bool dialog_layout_fits() {
+    const intptr_t token = b_cst("game.const.ui_name_token_size");
+    const intptr_t message = b_cst("game.const.ui_message_size");
+    const intptr_t argument = b_fld("game.field.ui_message.argument");
+    return token > 0 && token <= kMaxNameTokenSize && message > 0 && message <= kMaxUiMessageSize && argument >= 0 &&
+           argument + static_cast<intptr_t>(sizeof(void*)) <= message;
+}
+
 bool launch_bindings_bound() {
     for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; r->name; ++r)
         if (!ol_cr_bindings_is_bound(g_bind, r->name, r->kind)) return false;
-    return true;
+    return dialog_layout_fits();
 }
 
 bool refresh_available() {
@@ -258,7 +279,8 @@ bool refresh_available() {
     }
     if (!g_warned_unbound) {
         g_warned_unbound = true;
-        log_line("WARN", ("pre-launch re-read unavailable: unbound " + missing).c_str());
+        const std::string why = missing.empty() ? "the bound UI message layout does not fit" : "unbound " + missing;
+        log_line("WARN", ("pre-launch re-read unavailable: " + why).c_str());
     }
     return false;
 }
@@ -706,10 +728,68 @@ void launch_selected_export(uint64_t context, uint32_t difficulty) {
 
 /* ── Main-menu tick ─────────────────────────────────────────────────── */
 
+/* A button action built by the game; the game allocates its argument and the caller frees it. */
+class ClosePanelMessage {
+public:
+    explicit ClosePanelMessage(const char* panel) {
+        auto token = b_fn<void*(void*, const char*)>("game.fn.ui_name_token_init");
+        alignas(16) uint8_t target[kMaxNameTokenSize] = {};
+        alignas(16) uint8_t command[kMaxNameTokenSize] = {};
+        token(target, "PanelManager");
+        token(command, "ClosePanel");
+        b_fn<void*(void*, const void*, const void*)>("game.fn.ui_message_build")(bytes_, target, command);
+        b_fn<void*(void*, const char*)>("game.fn.ui_message_set_argument")(bytes_, panel);
+    }
+    ~ClosePanelMessage() {
+        uint8_t* slot = bytes_ + b_fld("game.field.ui_message.argument");
+        void* argument = fld_rd<void*>(slot, 0);
+        if (!argument) return;
+        try {
+            b_fn<void(void*, void*)>("game.fn.ui_free_block")(slot, argument);
+        } catch (...) {
+            log_error_noexcept("Character load failed dialog: freeing a message argument threw.");
+        }
+        fld_wr<void*>(slot, 0, nullptr);
+    }
+    ClosePanelMessage(const ClosePanelMessage&) = delete;
+    ClosePanelMessage& operator=(const ClosePanelMessage&) = delete;
+
+    const void* get() const { return bytes_; }
+
+private:
+    alignas(16) uint8_t bytes_[kMaxUiMessageSize] = {};
+};
+
+std::string loader_text(const char* ns, const char* key) {
+    const char* text = ol::cr::tables::text_lookup(ns, key, true);
+    return text ? text : ol::cr::tables::missing_text();
+}
+
+/* The last child of the root UI is drawn on top. */
+void bring_to_front(const char* name) {
+    void* root = *static_cast<void**>(b_var("game.var.root_ui"));
+    if (!root) return;
+    void* panel = b_fn<void*(void*, const char*)>("game.fn.ui_find_panel")(root, name);
+    void** children = fld_rd<void**>(root, b_fld("game.field.widget.children"));
+    const int32_t count = fld_rd<int32_t>(root, b_fld("game.field.widget.children_count"));
+    if (!panel || !children || count <= 0) return;
+    void** end = children + count;
+    void** at = std::find(children, end, panel);
+    if (at != end) std::rotate(at, at + 1, end);
+}
+
 void show_load_failed() {
-    b_fn<void(const char*)>("game.fn.ui_close_panel")("ConfirmationModal");
-    b_fn<void(const char*, const char*, const char*)>("game.fn.ui_open_confirmation_modal")(
-        "d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose");
+    const std::string prompt = loader_text("d2rloader", "d2rloader:D2RLoaderCharacterLoadFailed");
+    const std::string confirm_label = loader_text("d2r", "strOk");
+    const std::string dismiss_label = loader_text("d2r", "strClose");
+    {
+        const ClosePanelMessage on_confirm("ConfirmationModal");
+        const ClosePanelMessage on_dismiss("ConfirmationModal");
+        auto show = b_fn<void(const char*, const char*, const char*, const void*, const void*, uint8_t)>(
+            "game.fn.ui_show_confirmation_modal");
+        show(prompt.c_str(), confirm_label.c_str(), dismiss_label.c_str(), on_confirm.get(), on_dismiss.get(), 1);
+    }
+    bring_to_front("ConfirmationModal");
 }
 
 void cancel_closed_difficulty_modal() {

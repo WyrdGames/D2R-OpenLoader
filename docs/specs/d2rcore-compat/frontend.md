@@ -67,10 +67,10 @@ For an offline ref:
 6. **Update the list entry** from the summary: 11 appearance bytes at `game.field.frontend_character.appearance` followed by 5 zero bytes, `.class`, `.level`, the status word at `.progress_flags`, the edition at `.mode` and the byte at `.header_byte`. The entry tag is not rewritten. Give 0.
 
 **Fail open.** The re-read and its cancel paths need every binding in `ol_cr_frontend_launch_required` (`frontend.h`), typed as the seam's `ol_cr_required_binding_t`. The list is not part of the group descriptor, so a missing name never stops the host from attaching. If any one is missing, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once, 1103, 1066 and 1067 only call the original with their arguments unchanged, and the tick does nothing, the same as the vanilla game. The list holds:
-- functions: `game.fn.frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_close_panel`, `ui_open_confirmation_modal`, `save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write`, and `core.fn.active_save_directory`;
+- functions: `game.fn.frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_show_confirmation_modal`, `ui_name_token_init`, `ui_message_build`, `ui_message_set_argument`, `ui_free_block`, `save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write`, and `core.fn.active_save_directory`;
 - variables: `game.var.frontend_character_list`, `root_ui` and `main_menu_panel_vtable` (1002 needs it to run the tick);
-- fields: `game.field.char_ref.kind`, `.index`; `frontend_character.name`, `.tag`, `.appearance`, `.class`, `.level`, `.progress_flags`, `.mode`, `.header_byte`; `frontend_selection.ref`, `.valid`; `panel.active`; `vector.data`, `.count`; `save_handle.container`; `save_system.records`, `.record_count`; `save_record.name`, `.files`, `.file_count`; `savefile.data`, `.size`, `.name`, `.name_len`, `.kept`, `.tag`;
-- constants: `game.const.char_ref_size`, `char_ref_kind_list`, `progress_difficulty_mask`, `progress_difficulty_choice_classic`, `progress_difficulty_choice_other`, `frontend_mode_classic`, `save_handle_size`, `save_system_slot_stride`.
+- fields: `game.field.char_ref.kind`, `.index`; `frontend_character.name`, `.tag`, `.appearance`, `.class`, `.level`, `.progress_flags`, `.mode`, `.header_byte`; `frontend_selection.ref`, `.valid`; `panel.active`; `ui_message.argument`; `widget.children`, `.children_count`; `vector.data`, `.count`; `save_handle.container`; `save_system.records`, `.record_count`; `save_record.name`, `.files`, `.file_count`; `savefile.data`, `.size`, `.name`, `.name_len`, `.kept`, `.tag`;
+- constants: `game.const.char_ref_size`, `char_ref_kind_list`, `progress_difficulty_mask`, `progress_difficulty_choice_classic`, `progress_difficulty_choice_other`, `frontend_mode_classic`, `save_handle_size`, `save_system_slot_stride`, `ui_name_token_size`, `ui_message_size`. The two sizes and the argument offset must also fit the core's message buffers (0x100 and 0x200 bytes), or the re-read stays off.
 
 **Cancel.** A failed refresh of an offline ref logs WARN `Offline character launch cancelled: route=<route> result=<name>.`, clears Pending and sets LoadFailed. The original is not called.
 
@@ -132,13 +132,19 @@ No C++ exception leaves an export: it logs ERROR `Offline character launch faile
 
 No export drives the tick in D2RCore; it runs from a replaced main-menu panel. The compat core hooks the game's own main-menu panel instead. The game's main-menu panel update ends in `UpdateWidget` (1002), and 1002 calls `ol_cr_frontend_tick(panel)` when the widget's vtable pointer equals `game.var.main_menu_panel_vtable`. So the tick runs once per frame, only while the main menu is updating, after the panel's children are updated.
 
-1. If LoadFailed is set, clear it. Call `game.fn.ui_close_panel("ConfirmationModal")`, then call `game.fn.ui_open_confirmation_modal("d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose")`. A failed refresh reaches this without any sidecar, so the modal stays.
+1. If LoadFailed is set, clear it and show the load-failed dialog:
+   - **Texts**, from the namespaced string store (tables group): the prompt `d2rloader:D2RLoaderCharacterLoadFailed`, and the button labels `strOk` and `strClose` (namespace `d2r`). A missing key gives the game's missing-text string, or `""`.
+   - **Button actions.** Both buttons get the message `PanelManager` / `ClosePanel` with the argument `ConfirmationModal`. Each is built with `game.fn.ui_name_token_init(token, name)` (twice), `game.fn.ui_message_build(message, target, command)` and `game.fn.ui_message_set_argument(message, argument)`, in zeroed buffers of `game.const.ui_name_token_size` and `ui_message_size` bytes.
+   - **Show.** `game.fn.ui_show_confirmation_modal(prompt, confirm label, dismiss label, confirm message, dismiss message, 1)`. Nothing is closed first.
+   - **Free.** The game keeps its own copies, so each message's argument at `game.field.ui_message.argument` is then freed with `game.fn.ui_free_block(slot, block)` and cleared.
+   - **Front.** `ConfirmationModal`, found under the root UI, becomes the root's last child (`game.field.widget.children` / `.children_count`). Without a root or a panel, nothing happens.
 2. If Pending is set and ModalOpen is set, but the difficulty modal is no longer active, the player closed it without choosing. Clear Pending. For an offline ref, find the name (exact match first, then ignoring case), select that entry and set ReselectName to the name.
 3. If `game.fn.ui_set_enabled` and `game.fn.widget_find_child` are bound, look up the `QuickPlayButton` and `TCP` children of the main-menu panel. Enable them only while the current selection resolves to an entry.
 
 ## 5. Open items
 
-- The game routines behind `ui_close_panel`, `ui_open_confirmation_modal` and `ui_set_enabled`. The released addenda do not name them. While the two modal routines are unbound the whole re-read is off (§2.3); while `ui_set_enabled` is unbound step 3 does nothing. OpenLoader must also ship the `d2rloader:D2RLoaderCharacterLoadFailed` string.
+- The game routine behind `ui_set_enabled` is not released, so step 3 does nothing while it is unbound.
+- OpenLoader must ship the `d2rloader:D2RLoaderCharacterLoadFailed` string in `data/local/lng/strings/d2rloader.json`.
 
 ## 6. Synthetic test vectors (`tests/frontend/test_frontend.cpp`)
 
@@ -171,10 +177,12 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V25 | older layouts with an edition outside 1 to 3 | derived from class 7, then status bit `0x20`, else 1; an in-range edition is kept |
 | V26 | cached name `..Ann.d2s` or `sub/Ann.d2s` | the "could not be resolved" WARN; `disk-read-failed` |
 | V27 | a v71 file | `disk-read-failed` |
-| V28 | a cancelled launch | the tick closes `ConfirmationModal` and opens the load-failed modal |
+| V28 | a cancelled launch | the tick shows the dialog once: the three texts, the `ClosePanel ConfirmationModal` action on both buttons, flag 1, both arguments freed, and the modal moved to the root's last child |
 | V29 | name offsets: v96 at 0x14; v98 and v99 at 0x10B with 0x14 empty; v99 with other text at 0x14 | all launch with the re-read summary |
 | V30 | an original throws | nothing propagates out of 1103, 1066 or 1067; 1066 returns false |
 | V31 | `main_menu_panel_vtable` unbound, save deleted | the original is called; no failure is armed |
 | V32 | a null ref, or the 1066 original unbound, with all bindings and with one missing | no original is called; 1066 returns false |
 | V33 | a required variable bound with a null address | counts as unbound: the originals are called and nothing is dereferenced |
 | V34 | the log callback throws; `save_handle_release` throws | nothing propagates out of the exports; a throwing release still launches |
+| V35 | the dialog is shown while 1002 walks the root's children, which moves the child array | the walk continues over the new array |
+| V36 | `ui_message_size` that does not fit | one WARN; the original is called and no dialog is shown |

@@ -6,10 +6,13 @@
 
 #include "cr_harness.hpp"
 #include "frontend.h"
+#include "tables_internal.h"
 #include "ui_exports.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -107,11 +110,16 @@ FakeEntry* g_ptrs[4];
 FakeVector g_list;
 FakePanel g_panel;
 void* g_root = nullptr;
-int g_root_obj = 0;
 bool g_modal_exists = false;
 FakeSelection g_selection;
 int g_main_menu_vtable = 0;
 FakeWidget g_main_menu = {&g_main_menu_vtable, 0, nullptr, 0};
+FakeWidget g_root_widget;
+FakeWidget g_modal_widget;
+FakeWidget g_other_widget;
+std::unique_ptr<void*[]> g_root_children;
+void (*g_update_widget)(void*) = nullptr;
+std::vector<void*> g_updated;
 
 FakeSlot g_slots[2];
 std::vector<std::unique_ptr<CachedRecord>> g_records;
@@ -144,8 +152,30 @@ int g_select_calls = 0;
 int32_t g_select_index = -1;
 
 std::vector<std::string> g_logs;
-std::string g_closed;
-std::string g_opened;
+
+struct FakeToken {
+    uint64_t handle;
+    char name[128];
+};
+
+struct FakeMessage {
+    FakeToken target;
+    FakeToken command;
+    char* argument;
+    uint8_t has_argument;
+    uint8_t pad[7];
+};
+static_assert(sizeof(FakeToken) == 0x88 && sizeof(FakeMessage) == 0x120);
+
+struct Shown {
+    std::string prompt, confirm_label, dismiss_label, confirm_action, dismiss_action;
+    int flag = 0;
+};
+
+int g_dialog_calls = 0;
+Shown g_dialog;
+int g_arguments_live = 0;
+int g_bad_frees = 0;
 int g_enable_calls = 0;
 bool g_enabled = false;
 void* g_child_parent = nullptr;
@@ -164,7 +194,24 @@ void fake_select(int32_t i) {
 
 void fake_get_selected(void* out) { std::memcpy(out, &g_selection, sizeof(g_selection)); }
 
+void set_root_children(const std::vector<void*>& children) {
+    auto next = std::make_unique<void*[]>(children.size());
+    std::copy(children.begin(), children.end(), next.get());
+    g_root_children = std::move(next);
+    g_root_widget.children = g_root_children.get();
+    g_root_widget.count = static_cast<int32_t>(children.size());
+}
+
+std::vector<void*> root_children() {
+    return std::vector<void*>(g_root_widget.children, g_root_widget.children + g_root_widget.count);
+}
+
 void* fake_find_panel(void*, const char* name) {
+    if (std::strcmp(name, "ConfirmationModal") == 0) {
+        for (void* child : root_children())
+            if (child == &g_modal_widget) return child;
+        return nullptr;
+    }
     if (g_modal_exists && std::strcmp(name, "CharacterDifficultyModal") == 0) return &g_panel;
     return nullptr;
 }
@@ -234,10 +281,56 @@ size_t fake_write(void* file, const uint8_t* bytes, size_t n) {
 
 const char* fake_save_dir() { return g_dir.c_str(); }
 
-void fake_close_panel(const char* name) { g_closed = name; }
+void* fake_name_token(void* out, const char* name) {
+    auto* token = static_cast<FakeToken*>(out);
+    *token = {};
+    token->handle = 1;
+    std::strncpy(token->name, name, sizeof(token->name) - 1);
+    return out;
+}
 
-void fake_open_confirmation(const char* text, const char* a, const char* b) {
-    g_opened = std::string(text) + "|" + a + "|" + b;
+void* fake_message_build(void* out, const void* target, const void* command) {
+    auto* message = static_cast<FakeMessage*>(out);
+    message->target = *static_cast<const FakeToken*>(target);
+    message->command = *static_cast<const FakeToken*>(command);
+    message->argument = nullptr;
+    message->has_argument = 1;
+    return out;
+}
+
+void* fake_set_argument(void* out, const char* argument) {
+    auto* message = static_cast<FakeMessage*>(out);
+    message->argument = static_cast<char*>(std::malloc(std::strlen(argument) + 1));
+    std::strcpy(message->argument, argument);
+    ++g_arguments_live;
+    return out;
+}
+
+void fake_free_block(void* slot, void* block) {
+    if (*static_cast<void**>(slot) != block) ++g_bad_frees;
+    std::free(block);
+    --g_arguments_live;
+}
+
+std::string action_of(const void* out) {
+    const auto* m = static_cast<const FakeMessage*>(out);
+    return std::string(m->target.name) + "/" + m->command.name + "/" + (m->argument ? m->argument : "<none>");
+}
+
+void fake_show_modal(const char* prompt, const char* confirm_label, const char* dismiss_label, const void* on_confirm,
+                     const void* on_dismiss, uint8_t flag) {
+    ++g_dialog_calls;
+    g_dialog = {prompt, confirm_label, dismiss_label, action_of(on_confirm), action_of(on_dismiss), flag};
+    std::vector<void*> children = root_children();
+    if (!fake_find_panel(nullptr, "ConfirmationModal")) {
+        children.push_back(&g_modal_widget);
+        set_root_children(children);
+    }
+}
+
+void fake_widget_update(void* w) {
+    g_updated.push_back(w);
+    g_update_widget(w);
 }
 
 void fake_set_enabled(void*, bool on) {
@@ -306,8 +399,15 @@ void bind_refresh(ol::cr::Bindings& b) {
 }
 
 void bind_ui(ol::cr::Bindings& b) {
-    b.set_fn("game.fn.ui_close_panel", reinterpret_cast<V>(fake_close_panel));
-    b.set_fn("game.fn.ui_open_confirmation_modal", reinterpret_cast<V>(fake_open_confirmation));
+    b.set_fn("game.fn.ui_show_confirmation_modal", reinterpret_cast<V>(fake_show_modal));
+    b.set_fn("game.fn.ui_name_token_init", reinterpret_cast<V>(fake_name_token));
+    b.set_fn("game.fn.ui_message_build", reinterpret_cast<V>(fake_message_build));
+    b.set_fn("game.fn.ui_message_set_argument", reinterpret_cast<V>(fake_set_argument));
+    b.set_fn("game.fn.ui_free_block", reinterpret_cast<V>(fake_free_block));
+    b.set_fn("game.fn.widget_update", reinterpret_cast<V>(fake_widget_update));
+    b.set_field("game.field.ui_message.argument", offsetof(FakeMessage, argument));
+    b.set_const("game.const.ui_name_token_size", sizeof(FakeToken));
+    b.set_const("game.const.ui_message_size", sizeof(FakeMessage));
     b.set_fn("game.fn.ui_set_enabled", reinterpret_cast<V>(fake_set_enabled));
     b.set_fn("game.fn.widget_find_child", reinterpret_cast<V>(fake_find_child));
     b.set_var("game.var.main_menu_panel_vtable", &g_main_menu_vtable);
@@ -407,7 +507,16 @@ void reset_world() {
     for (auto*& p : g_ptrs) p = nullptr;
     g_list = {g_ptrs, 0};
     g_panel = {};
-    g_root = &g_root_obj;
+    g_main_menu.active = 0;
+    g_root_widget = {nullptr, 1, nullptr, 0};
+    g_modal_widget = {nullptr, 1, nullptr, 0};
+    g_other_widget = {nullptr, 1, nullptr, 0};
+    set_root_children({&g_main_menu, &g_other_widget});
+    g_root = &g_root_widget;
+    g_updated.clear();
+    g_dialog_calls = g_arguments_live = g_bad_frees = 0;
+    g_dialog = {};
+    ol::cr::tables::get_store().by_key.clear();
     g_modal_exists = false;
     g_selection = {};
     g_records.clear();
@@ -422,8 +531,6 @@ void reset_world() {
     g_log_throws = g_release_throws = false;
     g_select_index = -1;
     g_logs.clear();
-    g_closed.clear();
-    g_opened.clear();
     g_enable_calls = 0;
     g_enabled = false;
     g_child_parent = nullptr;
@@ -460,6 +567,7 @@ struct Fixture {
         ol_cr_register_frontend(t.get(), b.get());
         ol_cr_register_ui(t.get(), b.get());
         update_widget = t.find_by_ordinal<void(void*)>(1002);
+        g_update_widget = update_widget;
         prepare = t.find_by_ordinal<void(void*)>(1103);
         launch = t.find_by_ordinal<bool(uint32_t, void*)>(1066);
         launch_selected = t.find_by_ordinal<void(uint64_t, uint32_t)>(1067);
@@ -549,8 +657,7 @@ void test_V5_prepare_missing_save() {
     CR_CHECK(ol_cr_frontend_load_failed());
     f.update_widget(&g_main_menu);
     CR_CHECK(!ol_cr_frontend_load_failed());
-    CR_CHECK_EQ(g_closed, std::string("ConfirmationModal"));
-    CR_CHECK_EQ(g_opened, std::string("d2rloader:D2RLoaderCharacterLoadFailed|strOk|strClose"));
+    CR_CHECK_EQ(g_dialog_calls, 1);
 }
 
 void test_V6_sidecar_is_ignored() {
@@ -833,25 +940,40 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK_EQ(g_selected_calls, 1);
         CR_CHECK_EQ(g_open_calls, 0);
         CR_CHECK_EQ(g_select_calls, 0);
-        CR_CHECK(g_opened.empty());
+        CR_CHECK_EQ(g_dialog_calls, 0);
         CR_CHECK(!ol_cr_frontend_load_failed());
         CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
         CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
     }
-    CR_CHECK_EQ(listed, 50u);
+    CR_CHECK_EQ(listed, 58u);
 }
 
 void test_V28_cancel_shows_load_failed_modal() {
     Fixture f(true);
     seed_ann();
     std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+    auto& strings = ol::cr::tables::get_store().by_key;
+    strings["d2rloader:D2RLoaderCharacterLoadFailed"].text = "Load failed";
+    strings["d2r:strOk"].text = "OK";
+    strings["d2r:strClose"].text = "Close";
+    set_root_children({&g_modal_widget, &g_main_menu, &g_other_widget});
     FakeRef ref{1, 0, 0};
     f.prepare(&ref);
     CR_CHECK_EQ(g_prepare_calls, 0);
+    CR_CHECK_EQ(g_dialog_calls, 0);
     f.update_widget(&g_main_menu);
-    CR_CHECK_EQ(g_closed, std::string("ConfirmationModal"));
-    CR_CHECK_EQ(g_opened, std::string("d2rloader:D2RLoaderCharacterLoadFailed|strOk|strClose"));
-    CR_CHECK(!ol_cr_frontend_load_failed());
+    CR_CHECK_EQ(g_dialog_calls, 1);
+    CR_CHECK_EQ(g_dialog.prompt, std::string("Load failed"));
+    CR_CHECK_EQ(g_dialog.confirm_label, std::string("OK"));
+    CR_CHECK_EQ(g_dialog.dismiss_label, std::string("Close"));
+    CR_CHECK_EQ(g_dialog.confirm_action, std::string("PanelManager/ClosePanel/ConfirmationModal"));
+    CR_CHECK_EQ(g_dialog.dismiss_action, g_dialog.confirm_action);
+    CR_CHECK_EQ(g_dialog.flag, 1);
+    CR_CHECK_EQ(g_arguments_live, 0);
+    CR_CHECK_EQ(g_bad_frees, 0);
+    CR_CHECK(root_children() == (std::vector<void*>{&g_main_menu, &g_other_widget, &g_modal_widget}));
+    f.update_widget(&g_main_menu);
+    CR_CHECK_EQ(g_dialog_calls, 1);
 }
 
 void test_V29_name_offset_before_rotw() {
@@ -979,7 +1101,7 @@ void test_V31_no_main_menu_vtable_never_cancels_silently() {
     f.update_widget(&g_main_menu);
     CR_CHECK_EQ(g_prepare_calls, 1);
     CR_CHECK(!ol_cr_frontend_load_failed());
-    CR_CHECK(g_opened.empty());
+    CR_CHECK_EQ(g_dialog_calls, 0);
 }
 
 void test_V32_null_ref_and_missing_original() {
@@ -1041,6 +1163,35 @@ void test_V34_throwing_log_and_release_callbacks() {
     CR_CHECK_EQ(count_prefix("ERROR Offline character load: releasing the save handle threw."), 3u);
 }
 
+void test_V35_dialog_shown_during_the_root_walk() {
+    Fixture f(true);
+    f.b.set_var("game.var.panel_manager", &g_root);
+    g_main_menu.active = 1;
+    seed_ann();
+    std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+    FakeRef ref{1, 0, 0};
+    f.prepare(&ref);
+    f.update_widget(&g_root_widget);
+    CR_CHECK_EQ(g_dialog_calls, 1);
+    CR_CHECK_EQ(g_dialog.prompt, std::string(""));
+    CR_CHECK(g_updated == (std::vector<void*>{&g_main_menu, &g_other_widget, &g_modal_widget}));
+}
+
+void test_V36_unusable_message_layout_disables_the_reread() {
+    for (const intptr_t size : {intptr_t{0}, intptr_t{0x1000}, intptr_t{0x80}}) {
+        Fixture f(true);
+        f.b.set_const("game.const.ui_message_size", size);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        f.update_widget(&g_main_menu);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_dialog_calls, 0);
+        CR_CHECK_EQ(count_prefix("WARN pre-launch re-read unavailable: the bound UI message layout does not fit"), 1u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1079,6 +1230,8 @@ int main() {
     test_V32_null_ref_and_missing_original();
     test_V33_null_variable_address_is_unbound();
     test_V34_throwing_log_and_release_callbacks();
+    test_V35_dialog_shown_during_the_root_walk();
+    test_V36_unusable_message_layout_disables_the_reread();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

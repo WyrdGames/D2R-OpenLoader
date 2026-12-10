@@ -291,7 +291,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 
 1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; the 216 re-apply `ol_cr_session_ui_frame_restore()` (group 15); `core.notify.ui_frame()`.
 2. Otherwise: if `core.net.ui_pump_requested()`, call `core.net.ui_pump()`. Then, if `w` is null, return.
-3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry).
+3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry). The child array and count are read again at each step, because a child's update can open a panel and move the array.
 4. After the children update, if the vtable pointer of `w` equals `game.var.main_menu_panel_vtable`, run the main-menu tick `ol_cr_frontend_tick(w)` (group 09).
 
 ### 8.4 `DrawPanelManagerWithReloadScreen` (1168)
