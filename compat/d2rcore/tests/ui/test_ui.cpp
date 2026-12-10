@@ -1499,14 +1499,18 @@ static void test_V63() {
     CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{2});
 }
 
-/* ── V64–V66: guard placement and record mode ───────────────────────── */
+/* ── V64–V67: guard placement and record mode ───────────────────────── */
+
+static void *m_text_system_null() { return nullptr; }
 
 static void bind_font_exports(ol::cr::Bindings &b, bool builtin_table,
-                              bool font_map_fns) {
+                              bool font_map_fns, bool font_map_field = true,
+                              void *(*text_system)() = &m_text_system) {
     b.set_fn("core.log.error", reinterpret_cast<void (*)(void)>(&m_log_error));
-    b.set_fn("game.fn.text_system", reinterpret_cast<void (*)(void)>(&m_text_system));
-    b.set_field("game.field.text_system.font_map",
-                static_cast<intptr_t>(offsetof(MockTextSystem, font_map)));
+    b.set_fn("game.fn.text_system", reinterpret_cast<void (*)(void)>(text_system));
+    if (font_map_field)
+        b.set_field("game.field.text_system.font_map",
+                    static_cast<intptr_t>(offsetof(MockTextSystem, font_map)));
     b.set_fn("game.fn.ft_set_pixel_sizes",
              reinterpret_cast<void (*)(void)>(&m_ft_set_pixel_sizes));
     b.set_fn("game.fn.ft_get_char_index",
@@ -1616,6 +1620,33 @@ static void test_V65() {
     CR_CHECK_EQ(g_m.log_error_lines.size(), size_t{1});
 }
 
+
+// A null text system falls back to slot 2 without the font-map field binding.
+static void test_V67() {
+    g_m.reset();
+    MockFTFace face;
+    face.size_ptr = &g_m.ft_size_obj;
+    g_m.ft_size_obj = {10 * 64, -2 * 64, 12 * 64, 9 * 64};
+    g_m.ft_char_index_result = 5;
+    g_m.font_slots[2].face = &face;
+    ol::cr::Bindings partial;
+    bind_font_exports(partial, true, false, false, &m_text_system_null);
+    ol::cr::ExportTable ex;
+    ol_cr_register_ui(ex.get(), partial.get());
+    int32_t out[4] = {-1, -1, -1, -1};
+    ex.find_by_ordinal<void(int64_t, int32_t, int32_t *, void *)>(1008)(2, 32, out,
+                                                                        nullptr);
+    bool glyph = ex.find_by_ordinal<bool(uint32_t, int32_t, void *, void *)>(1009)(
+        'A', 2, nullptr, nullptr);
+    g_ui_bindings = g_bindings.get();
+    CR_CHECK_EQ(out[0], 10);
+    CR_CHECK_EQ(out[1], -2);
+    CR_CHECK_EQ(out[2], 12);
+    CR_CHECK_EQ(out[3], 9);
+    CR_CHECK(glyph);
+    CR_CHECK(g_m.log_error_lines.empty());
+}
+
 // Record mode lists each unbound font binding with its export ordinal.
 static void test_V66() {
     g_m.reset();
@@ -1714,6 +1745,7 @@ int main() {
     test_V64();
     test_V65();
     test_V66();
+    test_V67();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

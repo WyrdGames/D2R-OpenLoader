@@ -535,6 +535,10 @@ static constexpr RequiredBinding kBuiltinFontBindings[] = {
 
 static constexpr RequiredBinding kTextSystemBindings[] = {
     {"game.fn.text_system", OL_CR_BIND_FN},
+};
+
+// Needed only once text_system returns a non-null system; a null system falls back to slot 2.
+static constexpr RequiredBinding kTextSystemFontMapBindings[] = {
     {"game.field.text_system.font_map", OL_CR_BIND_FIELD},
 };
 
@@ -591,6 +595,7 @@ static void *face_for_key(const FontExport &exp, int64_t fontKey) {
     void *ts = get_fn<void *()>("game.fn.text_system")();
     if (!ts) return face_by_index(exp, 2);
 
+    if (!require_bound(exp, kTextSystemFontMapBindings)) return nullptr;
     void *fontMap =
         field_read<void *>(ts, get_field("game.field.text_system.font_map"));
     if (!fontMap) return face_by_index(exp, 2);
