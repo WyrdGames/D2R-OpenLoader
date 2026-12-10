@@ -10,6 +10,7 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csetjmp>
@@ -25,6 +26,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
@@ -3382,6 +3385,268 @@ static void test_1135_forwards_all_arguments() {
     CR_CHECK(g_tex_array_released.empty());
 }
 
+/* ── Startup stages: every stage logs, then forwards each argument at its width and returns the original's result ── */
+
+constexpr int kStageCount = 20;
+
+struct StageSeen {
+    int calls = 0;
+    size_t arg_count = 0;
+    std::array<int64_t, 3> args = {};
+    int logged_before_call = 0;
+    int64_t ret = 0;
+};
+StageSeen g_stage_seen[kStageCount];
+
+template <class T>
+static int64_t widen_arg(T v) {
+    if constexpr (std::is_pointer_v<T>) return static_cast<int64_t>(reinterpret_cast<uintptr_t>(v));
+    else return static_cast<int64_t>(v);
+}
+
+template <class R>
+static R narrow_ret(int64_t v) {
+    if constexpr (std::is_pointer_v<R>) return reinterpret_cast<R>(static_cast<uintptr_t>(v));
+    else return static_cast<R>(v);
+}
+
+/* The fake game original of stage I: records each argument as the signed value its declared width holds. */
+template <int I, class R, class... A>
+struct StageFake {
+    static R call(A... a) {
+        StageSeen& seen = g_stage_seen[I];
+        seen.calls++;
+        seen.arg_count = sizeof...(A);
+        seen.logged_before_call = g_init_stage_calls;
+        size_t k = 0;
+        ((seen.args[k++] = widen_arg(a)), ...);
+        return narrow_ret<R>(seen.ret);
+    }
+};
+
+/* The caller side: wire types stand for the register contents the game leaves, so a 32-bit parameter is a full 64-bit register here. */
+template <class R, class... W, size_t... K>
+static int64_t invoke_stage_impl(void* fn, const std::array<uint64_t, 3>& in, std::index_sequence<K...>) {
+    auto f = reinterpret_cast<R (*)(W...)>(fn);
+    auto conv = [](auto w, uint64_t raw) {
+        using T = decltype(w);
+        if constexpr (std::is_pointer_v<T>) return reinterpret_cast<T>(static_cast<uintptr_t>(raw));
+        else return static_cast<T>(raw);
+    };
+    if constexpr (std::is_void_v<R>) { f(conv(W{}, in[K])...); return 0; }
+    else return widen_arg(f(conv(W{}, in[K])...));
+}
+
+template <class R, class... W>
+static int64_t invoke_stage(void* fn, const std::array<uint64_t, 3>& in) {
+    return invoke_stage_impl<R, W...>(fn, in, std::index_sequence_for<W...>{});
+}
+
+struct StageCase {
+    int ordinal;
+    const char* label;
+    const char* binding;
+    void (*fake)(void);
+    int64_t (*invoke)(void*, const std::array<uint64_t, 3>&);
+    /* Per argument: true for a 32-bit integer, false for a pointer. */
+    std::array<bool, 3> is_int;
+    size_t arg_count;
+    /* How the return is read: 'p' pointer, 'b' bool (al), 'i' int32 (eax), 'q' a full register nobody reads. */
+    char ret_kind;
+};
+
+#define STAGE_FAKE(I, R, ...) reinterpret_cast<void (*)(void)>(&StageFake<I, R, ##__VA_ARGS__>::call)
+
+static const StageCase kStageCases[kStageCount] = {
+    {106, "UIExtensions", "game.fn.stage_ui_extensions", STAGE_FAKE(0, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {144, "ConsoleAndPlugins", "game.fn.stage_console_and_plugins", STAGE_FAKE(1, intptr_t, int32_t, void*),
+     &invoke_stage<intptr_t, uint64_t, void*>, {true, false, false}, 2, 'q'},
+    {145, "MountArchives", "game.fn.stage_mount_archives", STAGE_FAKE(2, bool, void*), &invoke_stage<bool, void*>,
+     {false, false, false}, 1, 'b'},
+    {146, "CommonDataOverlay", "game.fn.stage_common_data_overlay", STAGE_FAKE(3, bool, void*),
+     &invoke_stage<bool, void*>, {false, false, false}, 1, 'b'},
+    {147, "FrontendLaunchTask", "game.fn.stage_frontend_launch_task", STAGE_FAKE(4, void*, void*, int32_t, void*),
+     &invoke_stage<void*, void*, uint64_t, void*>, {false, true, false}, 3, 'p'},
+    {148, "PlatformServices", "game.fn.stage_platform_services", STAGE_FAKE(5, intptr_t, int32_t, void*),
+     &invoke_stage<intptr_t, uint64_t, void*>, {true, false, false}, 2, 'q'},
+    {149, "NetworkInit", "game.fn.network_init", STAGE_FAKE(6, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {150, "TaskManager", "game.fn.stage_task_manager", STAGE_FAKE(7, intptr_t, void*, void*),
+     &invoke_stage<intptr_t, void*, void*>, {}, 2, 'q'},
+    {151, "JobSystem", "game.fn.stage_job_system", STAGE_FAKE(8, intptr_t, void*), &invoke_stage<intptr_t, void*>, {}, 1, 'q'},
+    {152, "HuffmanTables", "game.fn.stage_huffman_tables", STAGE_FAKE(9, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {153, "LanguageSettings", "game.fn.stage_language_settings", STAGE_FAKE(10, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {154, "StartupAction", "game.fn.stage_startup_action", STAGE_FAKE(11, intptr_t, void*, void*),
+     &invoke_stage<intptr_t, void*, void*>, {}, 2, 'q'},
+    {155, "InputEvents", "game.fn.stage_input_events", STAGE_FAKE(12, intptr_t, void*, int32_t, int32_t),
+     &invoke_stage<intptr_t, void*, uint64_t, uint64_t>, {false, true, true}, 3, 'q'},
+    {156, "UISystem", "game.fn.stage_ui_system", STAGE_FAKE(13, bool), &invoke_stage<bool>, {}, 0, 'b'},
+    {157, "SoundTables", "game.fn.stage_sound_tables", STAGE_FAKE(14, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {158, "UIPanels", "game.fn.stage_ui_panels", STAGE_FAKE(15, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {162, "StringTables", "game.fn.stage_string_tables", STAGE_FAKE(16, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+    {163, "GraphicsContext", "game.fn.stage_graphics_context", STAGE_FAKE(17, int32_t, void*, void*),
+     &invoke_stage<int32_t, void*, void*>, {}, 2, 'i'},
+    {164, "RenderContext", "game.fn.stage_render_context", STAGE_FAKE(18, intptr_t, void*), &invoke_stage<intptr_t, void*>, {}, 1, 'q'},
+    {204, "Shutdown", "game.fn.stage_shutdown", STAGE_FAKE(19, intptr_t), &invoke_stage<intptr_t>, {}, 0, 'q'},
+};
+
+#undef STAGE_FAKE
+
+/* Garbage in the upper half of a 32-bit register, and a full 64-bit pointer pattern. */
+static std::array<uint64_t, 3> stage_wire_args(const StageCase& c, int salt) {
+    std::array<uint64_t, 3> in = {};
+    for (size_t k = 0; k < 3; ++k) {
+        if (c.is_int[k]) in[k] = 0xDEADBEEF00000000ULL | static_cast<uint32_t>(-7 - salt - static_cast<int>(k));
+        else in[k] = 0x00007F0123456780ULL + static_cast<uint64_t>(salt) * 0x100 + k * 8;
+    }
+    return in;
+}
+
+static int64_t stage_expected_arg(const StageCase& c, const std::array<uint64_t, 3>& in, size_t k) {
+    if (c.is_int[k]) return static_cast<int32_t>(static_cast<uint32_t>(in[k]));
+    return static_cast<int64_t>(in[k]);
+}
+
+static int64_t stage_return_value(const StageCase& c, bool alt) {
+    switch (c.ret_kind) {
+    case 'p': return alt ? 0 : 0x00007F00DEAD0010LL;
+    case 'b': return alt ? 0 : 1;
+    case 'i': return alt ? -3 : -123456;
+    default: return alt ? 0x7FEDCBA987654321LL : 0x1122334455667788LL;
+    }
+}
+
+static void reset_stage_seen() {
+    for (auto& s : g_stage_seen) s = StageSeen{};
+}
+
+static ol::cr::Bindings make_stage_bindings() {
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    for (const StageCase& c : kStageCases) b.set_fn(c.binding, c.fake);
+    return b;
+}
+
+static void test_stage_forwards() {
+    std::fprintf(stderr, "Stages: arguments at their exact widths, results unchanged, logged before the call\n");
+    reset_state();
+    reset_stage_seen();
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bind = make_stage_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    for (size_t i = 0; i < kStageCount; ++i) {
+        const StageCase& c = kStageCases[i];
+        void* fn = exports.find_by_ordinal<void>(static_cast<uint32_t>(c.ordinal));
+        CR_CHECK(fn != nullptr);
+        if (!fn) continue;
+
+        for (int round = 0; round < 2; ++round) {
+            const bool alt = round == 1;
+            const auto in = stage_wire_args(c, static_cast<int>(i) + round);
+            g_stage_seen[i].ret = stage_return_value(c, alt);
+            g_init_stage_calls = 0;
+            g_last_init_stage.clear();
+            const int64_t got = c.invoke(fn, in);
+
+            const StageSeen& seen = g_stage_seen[i];
+            CR_CHECK_EQ(seen.calls, round + 1);
+            CR_CHECK_EQ(seen.arg_count, c.arg_count);
+            for (size_t k = 0; k < c.arg_count; ++k) CR_CHECK_EQ(seen.args[k], stage_expected_arg(c, in, k));
+            CR_CHECK_EQ(g_init_stage_calls, 1);
+            CR_CHECK_EQ(seen.logged_before_call, 1);
+            CR_CHECK_EQ(g_last_init_stage, std::string(c.label));
+
+            /* The return is read at the width the game reads it: a pointer (rax), a bool (al) or an int32 (eax). */
+            if (c.ret_kind == 'b') CR_CHECK_EQ(got != 0, seen.ret != 0);
+            else if (c.ret_kind == 'i') CR_CHECK_EQ(got, static_cast<int64_t>(static_cast<int32_t>(seen.ret)));
+            else CR_CHECK_EQ(got, seen.ret);
+        }
+    }
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_stage_unbound() {
+    std::fprintf(stderr, "Stages: an unbound original logs ERROR, still logs the stage, returns zero\n");
+    reset_state();
+    reset_stage_seen();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    for (size_t i = 0; i < kStageCount; ++i) {
+        const StageCase& c = kStageCases[i];
+        void* fn = exports.find_by_ordinal<void>(static_cast<uint32_t>(c.ordinal));
+        CR_CHECK(fn != nullptr);
+        if (!fn) continue;
+        g_log_levels.clear();
+        g_log_text.clear();
+        g_init_stage_calls = 0;
+        const int64_t got = c.invoke(fn, stage_wire_args(c, 0));
+        CR_CHECK(c.ret_kind == 'b' ? (got & 0xFF) == 0 : (c.ret_kind == 'i' ? static_cast<int32_t>(got) == 0 : got == 0));
+        CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+        CR_CHECK(g_log_text.find(std::string(c.label) + ": " + c.binding + " is unbound") != std::string::npos);
+        CR_CHECK_EQ(g_init_stage_calls, 1);
+        CR_CHECK_EQ(g_stage_seen[i].calls, 0);
+    }
+}
+
+/* A host that pre-registers its own stage export, or replaces the export after registration, wins; the wrapper never also runs. */
+static int g_override_calls = 0;
+static int g_override_log_at_call = 0;
+static intptr_t host_stage_override(int32_t, void*) {
+    g_override_calls++;
+    g_override_log_at_call = g_init_stage_calls;
+    return 77;
+}
+
+static void test_stage_override_precedence() {
+    std::fprintf(stderr, "Stages: a host export for the same ordinal wins over the public wrapper\n");
+    reset_state();
+    reset_stage_seen();
+    g_override_calls = 0;
+    ol::cr::Bindings bind = make_stage_bindings();
+
+    /* Registered first: the public registration for ordinal 144 is refused and the host's export stays. */
+    ol::cr::ExportTable pre;
+    CR_CHECK(pre.register_export(144, "HostConsoleAndPlugins", reinterpret_cast<void(*)(void)>(&host_stage_override)));
+    ol_cr_register_noname(pre.get(), bind.get());
+    CR_CHECK_EQ(pre.count(), static_cast<size_t>(150));
+    auto* pre_144 = pre.find_by_ordinal<intptr_t(int32_t, void*)>(144);
+    CR_CHECK(pre_144 == &host_stage_override);
+    g_init_stage_calls = 0;
+    CR_CHECK_EQ(pre_144(1, nullptr), static_cast<intptr_t>(77));
+    CR_CHECK_EQ(g_override_calls, 1);
+    CR_CHECK_EQ(g_stage_seen[1].calls, 0);
+    CR_CHECK_EQ(g_init_stage_calls, 0);
+    /* The neighbouring stages keep their public wrappers. */
+    CR_CHECK(pre.find_by_ordinal<void>(148) != nullptr);
+    CR_CHECK(pre.find_by_ordinal<void>(148) != reinterpret_cast<void*>(&host_stage_override));
+
+    /* Replaced after registration, as a host's slot table does: the dispatch reaches the host function, never the wrapper. */
+    ol::cr::ExportTable post;
+    ol_cr_register_noname(post.get(), bind.get());
+    std::array<void (*)(void), 2> slots = {
+        reinterpret_cast<void (*)(void)>(post.find_by_ordinal<void>(144)),
+        reinterpret_cast<void (*)(void)>(post.find_by_ordinal<void>(148)),
+    };
+    slots[0] = reinterpret_cast<void (*)(void)>(&host_stage_override);
+    g_override_calls = 0;
+    g_init_stage_calls = 0;
+    reset_stage_seen();
+    CR_CHECK_EQ(reinterpret_cast<intptr_t (*)(int32_t, void*)>(slots[0])(5, nullptr), static_cast<intptr_t>(77));
+    CR_CHECK_EQ(g_override_calls, 1);
+    CR_CHECK_EQ(g_stage_seen[1].calls, 0);
+    CR_CHECK_EQ(g_init_stage_calls, 0);
+    /* The slot the host left alone still runs the public wrapper. */
+    g_stage_seen[5].ret = 9;
+    CR_CHECK_EQ(reinterpret_cast<intptr_t (*)(int32_t, void*)>(slots[1])(5, nullptr), static_cast<intptr_t>(9));
+    CR_CHECK_EQ(g_stage_seen[5].calls, 1);
+    CR_CHECK_EQ(g_init_stage_calls, 1);
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -3399,6 +3664,9 @@ static void test_export_count() {
 
 int main() {
     test_export_count();
+    test_stage_forwards();
+    test_stage_unbound();
+    test_stage_override_precedence();
     test_V15_01();
     test_118_forwards_float();
     test_V15_02();

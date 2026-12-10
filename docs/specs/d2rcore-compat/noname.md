@@ -216,55 +216,125 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 
 **Totals:** 150 ordinals. 149 in-scope (game-imported), 1 out-of-scope (131, not game-imported).
 
-## 2. Startup stages (ordinals 100, 106, 144–158, 162–164, 204)
+## 2. Startup stages (ordinals 106, 144–158, 162–164, 204)
 
-These 22 ordinals form the core initialisation sequence. Each is called exactly once by the
-init driver (group 01, `D2RCore_InitializeGame`) in a fixed order.
+These 20 ordinals are the game's own startup steps. The game calls each of them, in its fixed start-up order, in
+place of calling the step's code directly; the step's code is the *stage original*. Ordinal 100 (MainInit) is
+specified separately and is not covered by this section.
 
-### 2.1 Common pattern
-
-```
-void stage_N(GameContext* ctx)
-```
+### 2.1 Forwarding contract
 
 Each stage:
-1. Logs a one-line init message through the core log sink: `"[InitStage] <label>"`.
-2. Performs its stage-specific work (see below).
-3. Returns. No stage returns a value. If a stage encounters a fatal error, it calls
-   `game.fn.fatal_error` and does not return.
+1. Logs a one-line init message through the core log sink: `"[InitStage] <label>"` (`core.fn.log_init_stage`).
+2. Calls its stage original, bound as a `game.fn.*` function (§2.3), with every argument the game passed, each at
+   its own width.
+3. Returns the original's result unchanged.
 
-### 2.2 Stage descriptions
+The stage never calls the original before it logs, never drops, reorders or widens an argument, and never alters the
+result. An argument that is an `int` in the game is a 32-bit parameter: the upper half of its register is undefined
+and is not forwarded. Pointers are full 64-bit values.
 
-| Call order | Ordinal | Label | Behaviour |
-|-|-|-|-|
-| 1 | 145 | `MountArchives` | Mounts the data archives (CASC storage) and any active mod overlays. Reads the mod configuration from `<root>/d2rloader/config/mod.toml`. When no mod is configured, only the base game archives are mounted. |
-| 2 | 146 | `CommonDataOverlay` | Applies the common data overlay (shared TXT patches and string overrides) on top of the mounted archives. |
-| 3 | 153 | `LanguageSettings` | Reads `text_locale` and `audio_locale` from the core config and applies them. |
-| 4 | 162 | `StringTables` | Loads all namespaced string tables from the mounted archives. |
-| 5 | 157 | `SoundTables` | Loads sound tables; triggers the base TXT compile pass. |
-| 6 | 163 | `GraphicsContext` | Initialises the graphics context. |
-| 7 | 164 | `RenderContext` | Initialises the render context. |
-| 8 | 148 | `PlatformServices` | Initialises platform service bindings. |
-| 9 | 149 | `NetworkInit` | Initialises the game's HTTP/network support through `game.fn.network_init`. This does not open any connection; it prepares the network subsystem. |
-| 10 | 150 | `TaskManager` | Initialises the core task manager. |
-| 11 | 151 | `JobSystem` | Initialises the job system. |
-| 12 | 152 | `HuffmanTables` | Initialises Huffman codec tables for network compression. |
-| 13 | 155 | `InputEvents` | Initialises input and game event bindings. |
-| 14 | 156 | `UISystem` | Initialises the UI system. |
-| 15 | 158 | `UIPanels` | Loads UI panel definitions. |
-| 16 | 106 | `UIExtensions` | Installs D2RLoader's UI extensions (panel hooks, overlays). |
-| 17 | 154 | `StartupAction` | Processes the startup action (e.g. command-line launch directives). |
-| 18 | 147 | `FrontendLaunchTask` | Creates and queues the frontend launch task (group 09). |
-| 19 | 100 | `MainInit` | Writes the stash-proxy `UnitDefinition` JSON into the mod data directory. Loads embedded resource 401 entries that the mod overlay needs. |
-| 20 | 144 | `ConsoleAndPlugins` | Registers the console input actions (group 12), the Cube input actions, and loads startup plugins from the plugin directories. |
-| 21 | 204 | `Shutdown` | Closes any leftover archive handles. Called during `DllMain(PROCESS_DETACH)` teardown, not during the init sequence. |
+The stage originals are required bindings (§16.1). If one is unbound anyway, the stage logs
+`<Label>: game.fn.<name> is unbound` at ERROR and returns zero (false, null).
+
+### 2.2 Call shapes
+
+| Ordinal | Label | Binding | Arguments from the game | Result the game reads |
+|-|-|-|-|-|
+| 106 | `UIExtensions` | `stage_ui_extensions` | none | none |
+| 144 | `ConsoleAndPlugins` | `stage_console_and_plugins` | `int32`, pointer | none |
+| 145 | `MountArchives` | `stage_mount_archives` | pointer | **`bool`** |
+| 146 | `CommonDataOverlay` | `stage_common_data_overlay` | pointer | **`bool`** |
+| 147 | `FrontendLaunchTask` | `stage_frontend_launch_task` | pointer, `int32`, pointer | **pointer** |
+| 148 | `PlatformServices` | `stage_platform_services` | `int32`, pointer | none |
+| 149 | `NetworkInit` | `network_init` | none | none |
+| 150 | `TaskManager` | `stage_task_manager` | pointer, pointer | none |
+| 151 | `JobSystem` | `stage_job_system` | pointer | none |
+| 152 | `HuffmanTables` | `stage_huffman_tables` | none | none |
+| 153 | `LanguageSettings` | `stage_language_settings` | none | none |
+| 154 | `StartupAction` | `stage_startup_action` | pointer, pointer | none |
+| 155 | `InputEvents` | `stage_input_events` | pointer, `int32`, `int32` | none |
+| 156 | `UISystem` | `stage_ui_system` | none | **`bool`** |
+| 157 | `SoundTables` | `stage_sound_tables` | none | none |
+| 158 | `UIPanels` | `stage_ui_panels` | none | none |
+| 162 | `StringTables` | `stage_string_tables` | none | none |
+| 163 | `GraphicsContext` | `stage_graphics_context` | pointer, pointer | **`int32`** (tested for zero) |
+| 164 | `RenderContext` | `stage_render_context` | pointer | none |
+| 204 | `Shutdown` | `stage_shutdown` | none | none |
+
+The five results the game reads keep their width: 145, 146 and 156 return a `bool`, 147 a pointer and 163 an
+`int32`. The other stages' results are not read at any game site. They still return the original's full register
+(`intptr_t`), so a result read at a site that was not seen reaches the game unchanged.
 
 ### 2.3 Init-stage game bindings
 
+Every binding is `game.fn.<name>`, a function, and every one is a required binding (§16.1).
+
 | Binding | Used by |
 |-|-|
-| `game.fn.network_init` | 149 |
-| `game.fn.fatal_error` | all stages (error path) |
+| `stage_ui_extensions` | 106 |
+| `stage_console_and_plugins` | 144 |
+| `stage_mount_archives` | 145 |
+| `stage_common_data_overlay` | 146 |
+| `stage_frontend_launch_task` | 147 |
+| `stage_platform_services` | 148 |
+| `network_init` | 149 |
+| `stage_task_manager` | 150 |
+| `stage_job_system` | 151 |
+| `stage_huffman_tables` | 152 |
+| `stage_language_settings` | 153 |
+| `stage_startup_action` | 154 |
+| `stage_input_events` | 155 |
+| `stage_ui_system` | 156 |
+| `stage_sound_tables` | 157 |
+| `stage_ui_panels` | 158 |
+| `stage_string_tables` | 162 |
+| `stage_graphics_context` | 163 |
+| `stage_render_context` | 164 |
+| `stage_shutdown` | 204 |
+
+### 2.4 A host that supplies its own stage
+
+A host may supply its own export for a stage ordinal, for example to run extra work around the game's stage or to
+patch an argument. **The host's export wins; the public wrapper is not called.** Two mechanisms give this result, and
+both leave the neighbouring stages on their public wrappers:
+- A host that registers its own export for the ordinal *before* `ol_cr_register_noname` runs keeps it: the export
+  table refuses a second registration for an ordinal, so the group's registration for that ordinal is a no-op.
+- A host that dispatches through its own slot table replaces the slot after registration.
+
+Because the host's export replaces the wrapper whole, it is responsible for everything the wrapper does: logging the
+stage and forwarding the call to the stage original. The wrapper and the host's export never both run for one call,
+so the original runs once.
+
+### 2.5 Order of the stages
+
+The game runs the stages in this order:
+
+| Call order | Ordinal | Label |
+|-|-|-|
+| 1 | 145 | `MountArchives` |
+| 2 | 146 | `CommonDataOverlay` |
+| 3 | 153 | `LanguageSettings` |
+| 4 | 162 | `StringTables` |
+| 5 | 157 | `SoundTables` |
+| 6 | 163 | `GraphicsContext` |
+| 7 | 164 | `RenderContext` |
+| 8 | 148 | `PlatformServices` |
+| 9 | 149 | `NetworkInit` |
+| 10 | 150 | `TaskManager` |
+| 11 | 151 | `JobSystem` |
+| 12 | 152 | `HuffmanTables` |
+| 13 | 155 | `InputEvents` |
+| 14 | 156 | `UISystem` |
+| 15 | 158 | `UIPanels` |
+| 16 | 106 | `UIExtensions` |
+| 17 | 154 | `StartupAction` |
+| 18 | 147 | `FrontendLaunchTask` |
+| 19 | 100 | `MainInit` |
+| 20 | 144 | `ConsoleAndPlugins` |
+| 21 | 204 | `Shutdown` |
+
+`Shutdown` runs during process teardown, not during the init sequence.
 
 ## 3. Configuration exports (ordinals 101, 118, 119, 120, 123, 124, 125, 195)
 
@@ -1297,7 +1367,7 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1314,7 +1384,8 @@ These are pure compute functions with no side effects beyond their output parame
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
 `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`,
-`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, then the four
+`panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, the 20 startup-stage originals in the order of
+§2.3 (`stage_ui_extensions` to `stage_shutdown`, with `network_init` in the place of 149), then the four
 `game.field.archive_request.*` fields (§5.1). Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
@@ -1535,6 +1606,30 @@ These vectors test behaviour when game bindings are absent or return null.
 **Setup:** null game context.
 **Call:** ordinal 100 (MainInit).
 **Expected:** `game.fn.fatal_error` is called with an appropriate message. Does not return.
+
+#### V15-S01: Startup stages forward every argument and return the original's result
+
+**Setup:** every `game.fn.stage_*` binding and `game.fn.network_init` is a recorder returning a fixed value. Each
+32-bit argument is passed with garbage in the upper half of its register; each pointer is a full 64-bit value.
+**Call:** each of ordinals 106, 144–158, 162–164 and 204 once, with the arguments of §2.2.
+**Expected:** the stage is logged once, before the original runs; the original runs once with each argument at its
+own width (a 32-bit argument holds only the low half, a pointer is intact); the stage returns the original's result
+unchanged: a `bool` for 145, 146 and 156, a pointer for 147, an `int32` for 163, and the full register for the rest.
+
+#### V15-S02: Startup stage with its original unbound
+
+**Setup:** none of the stage originals is bound.
+**Call:** each stage ordinal of §2.2.
+**Expected:** each returns zero and logs one ERROR line `<Label>: game.fn.<name> is unbound`; the stage is still
+logged. `ol_cr_first_unbound_required` names the first unbound stage original.
+
+#### V15-S03: A host's own stage export wins
+
+**Setup:** the host registers its own export for ordinal 144 before `ol_cr_register_noname`, or replaces the slot
+after it.
+**Call:** ordinal 144.
+**Expected:** the host's export runs and the stage original is not called by the wrapper; ordinal 148 still runs its
+public wrapper.
 
 #### V15-Z04: Console input with no queued text
 
