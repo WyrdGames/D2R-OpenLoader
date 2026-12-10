@@ -22,7 +22,8 @@ static int32_t bit_write(void* writer, uint32_t value, uint32_t bits) {
         fail_stream(writer);
         return 0;
     }
-    return g().bit_write(writer, value, bits);
+    g().bit_write(writer, value, bits);
+    return stream_failed(writer) ? 0 : 1;
 }
 
 static void put_stream(void* writer, uint32_t value, uint32_t bits) {

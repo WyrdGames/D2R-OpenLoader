@@ -238,7 +238,7 @@ struct Bindings {
     const ol_cr_bindings_t* raw = nullptr;
 
     uint32_t (*bit_read)(void*, uint32_t) = nullptr;
-    int32_t (*bit_write)(void*, uint32_t, uint32_t) = nullptr;
+    void (*bit_write)(void*, uint32_t, uint32_t) = nullptr;  // the game writer returns nothing
     intptr_t f_stream_error = 0;
 
     intptr_t f_unit_kind = 0, f_unit_id = 0, f_unit_data = 0, f_unit_statlist = 0, f_unit_dc = 0;
@@ -256,7 +256,7 @@ struct Bindings {
     void (*room_remove_unit)(void*, int32_t, uint32_t) = nullptr;
     void (*free_unit)(void*, void*) = nullptr;
     void* (*find_client)(uint32_t) = nullptr;
-    void (*reset_client_saves)(void*, int32_t) = nullptr;
+    void (*reset_client_saves)(void*, void*) = nullptr;  // (client, unit); null unit clears
     intptr_t f_client_pages = 0, f_client_page_count = 0, f_page_data = 0, f_page_size = 0;
     intptr_t c_page_stride = 0;
 

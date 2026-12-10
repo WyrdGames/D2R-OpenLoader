@@ -12,7 +12,7 @@ This file describes the saves group as OpenLoader implements it. Code comments r
   - `game.field.<struct>.<name>`: a field offset, read or written through the registry accessor;
   - `game.const.<name>`: a game constant supplied by the host.
 - **Original.** An export that replaces a game routine reaches it as `game.fn.<Export>.original`. "Call original" means call it with the export's own arguments, in the same order, and use its result as stated. When an original binding is missing, the export returns its failure value.
-- **Bit streams.** `game.fn.bit_reader_read(stream, bits)` returns the next `bits` bits; `game.fn.bit_writer_write(stream, value, bits)` appends them. `game.field.BitStream.error` is the stream's sticky error flag. "Fail the stream" means set that flag to 1. Without a read or write binding, the stream is failed instead.
+- **Bit streams.** `game.fn.bit_reader_read(stream, bits)` returns the next `bits` bits; `game.fn.bit_writer_write(stream, value, bits)` appends them and returns nothing, so a write succeeded only if the stream's error flag is still clear. `game.field.BitStream.error` is the stream's sticky error flag. "Fail the stream" means set that flag to 1. Without a read or write binding, the stream is failed instead.
 - **Byte order.** Every multi-byte integer below is little-endian. Bit streams are packed least-significant bit first.
 - **Exceptions.** No C++ exception leaves an export.
 - **Logging.** `core.log.info`, `core.log.warn` and `core.log.error` take one formatted line. Quoted log texts in this file are the exact strings the implementation writes. A missing character name prints as `<unknown>`; a missing mod name prints as `<none>`.
@@ -248,7 +248,7 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 5. When original returned 0 but the read context failed:
    - remove the new player unit from its room (`game.fn.unit_room`, then `game.fn.end_death_room_cleanup`) and free it (`game.fn.end_death_unit_cleanup`);
    - clear the out pointer;
-   - reset the client's upload streams with `game.fn.client_reset_save_streams`;
+   - reset the client's upload streams with `game.fn.client_reset_save_streams(client, null)`;
    - log ERROR `"Character save rejected: an extended item record is damaged or unsupported."`;
    - return 9.
 6. Otherwise return original's result.
@@ -484,7 +484,7 @@ Arguments: out list, in/out cursor, buffer end. Returns the out list, or null wh
 
 1. Check the header (magic and version), that every counted record fits, and that every record is valid, before anything is allocated.
 2. Allocate one 12-byte entry per record through `game.fn.mem_alloc`. Each entry is u32 id, u16 category (0, 1 or 2), u16 tag, u32 value. Runeword tags of 27229 read back as 0; set and unique tags keep the stored value.
-3. Fill `game.field.chronicle_list.entries`, `.count` and `.capacity`, set `.valid` to 1, and move the cursor to the end of the block.
+3. Fill `game.field.chronicle_list.entries`, `.count` and `.capacity` (count and capacity are 64-bit; all 64 bits are written because the game doesn't clear the record first), set `.valid` to 1, and move the cursor to the end of the block.
 
 Any failure (bad header, truncation, an invalid record, no data tables while a count is non-zero, allocation failure) leaves the list empty with `.valid` 0 and the cursor unchanged.
 
@@ -494,7 +494,7 @@ A write followed by a read gives back the same entries, except that a set or uni
 
 ### 7.1 `ReadSharedStashStreams` (1214)
 
-Arguments: game, client. Return 27 for a null client, a damaged stream list, or any failing page (§1.4). Otherwise open a read context with *wide* false (each page's own items decide their width), call original, and close the context. A failed context returns 27; otherwise original's result is returned.
+Arguments: game, client, player (the player is passed through to original). Return 27 for a null client, a damaged stream list, or any failing page (§1.4). Otherwise open a read context with *wide* false (each page's own items decide their width), call original, and close the context. A failed context returns 27; otherwise original's result is returned.
 
 ### 7.2 `WriteAdvancedStashProxySaveToBuffer` (1216), `WriteExpansionPlayerDataSaveToBuffer` (1217)
 

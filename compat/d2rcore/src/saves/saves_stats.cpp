@@ -137,8 +137,8 @@ static_assert(sizeof(ChronicleEntry) == 12);
 void clear_list(void* out) {
     const Bindings& b = g();
     fw<void*>(out, b.f_cl_entries, nullptr);
-    fw<uint32_t>(out, b.f_cl_count, 0);
-    fw<uint32_t>(out, b.f_cl_capacity, 0);
+    fw<uint64_t>(out, b.f_cl_count, 0);
+    fw<uint64_t>(out, b.f_cl_capacity, 0);
     fw<uint8_t>(out, b.f_cl_valid, 0);
 }
 
@@ -181,8 +181,8 @@ static void* ReadSaveBlock(void* out, const uint8_t** cursor, const uint8_t* end
         for (size_t i = 0; i < list.size(); ++i)
             entries[i] = {list[i].id, list[i].category, list[i].tag, list[i].value};
         fw<void*>(out, b.f_cl_entries, entries);
-        fw<uint32_t>(out, b.f_cl_count, static_cast<uint32_t>(list.size()));
-        fw<uint32_t>(out, b.f_cl_capacity, static_cast<uint32_t>(list.size()));
+        fw<uint64_t>(out, b.f_cl_count, static_cast<uint64_t>(list.size()));
+        fw<uint64_t>(out, b.f_cl_capacity, static_cast<uint64_t>(list.size()));  // bit 63 clear: owned
     }
     fw<uint8_t>(out, b.f_cl_valid, 1);
     *cursor += consumed;

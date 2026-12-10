@@ -299,21 +299,21 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         b.free_unit(game, unit);
     }
     *outPlayer = nullptr;
-    if (client) b.reset_client_saves(client, 0);
+    if (client) b.reset_client_saves(client, nullptr);
     log_line(kError, "Character save rejected: an extended item record is damaged or unsupported.");
     return kResultBadSave;
 }
 
 /* 1214 */
-static int32_t ReadSharedStashStreams(void* game, void* client) {
+static int32_t ReadSharedStashStreams(void* game, void* client, void* player) {
     static constexpr const char* kName = "ReadSharedStashStreams";
-    auto orig = need_original<int32_t(void*, void*)>(kName, "game.fn.ReadSharedStashStreams.original");
+    auto orig = need_original<int32_t(void*, void*, void*)>(kName, "game.fn.ReadSharedStashStreams.original");
     if (!orig || !client) return kResultStashFailed;
-    if (!streams_ready(kName)) return orig(game, client);
+    if (!streams_ready(kName)) return orig(game, client, player);
     std::vector<SaveStream> streams;
     if (!client_streams(client, &streams) || !stash_streams_valid(streams)) return kResultStashFailed;
     CtxScope scope(tls().read, false);
-    int32_t r = orig(game, client);
+    int32_t r = orig(game, client, player);
     return scope.ctx().failed ? kResultStashFailed : r;
 }
 

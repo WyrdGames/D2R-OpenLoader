@@ -170,14 +170,13 @@ uint32_t fake_bit_read(void* s, uint32_t bits) {
     return st->get(bits);
 }
 
-int32_t fake_bit_write(void* s, uint32_t value, uint32_t bits) {
+void fake_bit_write(void* s, uint32_t value, uint32_t bits) {
     auto* st = static_cast<FakeStream*>(s);
     if (st->pos + bits > st->limit) {
         st->error = 1;
-        return 0;
+        return;
     }
     st->put(value, bits);
-    return 1;
 }
 
 void* fake_isc_row(uint8_t, uint32_t stat) {
@@ -322,8 +321,8 @@ struct FakeDataTables {
 
 struct FakeChronicleList {
     void* entries = nullptr;
-    uint32_t count = 0;
-    uint32_t capacity = 0;
+    uint64_t count = 0;
+    uint64_t capacity = 0;
     uint8_t valid = 0;
 };
 
@@ -395,7 +394,7 @@ void* fake_find_client(uint32_t id) { return id == g_client_id ? g_client : null
 void* fake_unit_room(void*) { return g_room; }
 void fake_room_remove(void* room, int32_t, uint32_t) { g_room_remove_calls += room == g_room; }
 void fake_free_unit(void*, void*) { ++g_free_unit_calls; }
-void fake_reset_client(void*, int32_t) { ++g_reset_client_calls; }
+void fake_reset_client(void*, void*) { ++g_reset_client_calls; }
 bool fake_china() { return g_china; }
 bool fake_devlog(const char* category) { return g_devlog && std::strcmp(category, "character_environment") == 0; }
 uint32_t fake_materials() { return g_materials; }
@@ -437,7 +436,9 @@ int32_t orig_process_save(void*, void*, const uint8_t*, uint32_t, void** out, vo
     if (out) *out = &g_loaded_player;
     return g_orig_ret;
 }
-int32_t orig_read_stash(void*, void*) {
+void* g_read_stash_player = nullptr;
+int32_t orig_read_stash(void*, void*, void* player) {
+    g_read_stash_player = player;
     observe_orig();
     return g_orig_ret;
 }
@@ -776,11 +777,11 @@ void test_V153_d2s_checksum_header() {
     big[0x10] = 0;
     CR_CHECK(d2s_checksum(big.data(), big.size()) != base);
 
-    auto h = d2s_header(0x69, "Fitzy", 99);
+    auto h = d2s_header(0x69, "Rogue", 99);
     CR_CHECK_EQ(h.size(), size_t{kD2sHeaderBytes});
     CR_CHECK_EQ(d2s_checksum(h.data(), h.size()), reference_checksum(h));
     CR_CHECK(d2s_header_well_formed(h.data(), h.size()));
-    CR_CHECK_EQ(d2s_name(h.data(), h.size()), std::string("Fitzy"));
+    CR_CHECK_EQ(d2s_name(h.data(), h.size()), std::string("Rogue"));
     auto e = d2s_header(0x44520005, "Wide", 1);
     CR_CHECK(d2s_header_well_formed(e.data(), e.size()));
     auto v60 = d2s_header(0x60, "Old", 1);
@@ -802,7 +803,7 @@ void test_V153_d2s_checksum_header() {
 
 /* V153: case-insensitive .d2s suffix. */
 void test_V153_ends_with_d2s() {
-    CR_CHECK(ends_with_d2s("Fitzy.d2s"));
+    CR_CHECK(ends_with_d2s("Rogue.d2s"));
     CR_CHECK(ends_with_d2s("Foo.D2S"));
     CR_CHECK(ends_with_d2s(".d2s"));
     CR_CHECK(!ends_with_d2s("Foo"));
@@ -1845,9 +1846,9 @@ void body_fail_read() { mark_read_failed(); }
 void test_V186_process_save_file() {
     REQUIRE_EXPORT(f, ProcessFn, 1215);
     void* out = reinterpret_cast<void*>(1);
-    auto retail = d2s_header(0x69, "Fitzy", 10);
-    auto ext = d2s_header(0x44520005, "Fitzy", 10);
-    auto v60 = d2s_header(0x60, "Fitzy", 10);
+    auto retail = d2s_header(0x69, "Rogue", 10);
+    auto ext = d2s_header(0x44520005, "Rogue", 10);
+    auto v60 = d2s_header(0x60, "Rogue", 10);
 
     set_extended(false);
     reset_file_fakes();
@@ -1925,18 +1926,19 @@ std::vector<uint8_t> empty_tab(uint32_t version, uint8_t kind) {
     return p;
 }
 
-using StashFn = int32_t(void*, void*);
+using StashFn = int32_t(void*, void*, void*);
 using SectionFn = int32_t(void*, void*, uint8_t*);
 
 int32_t run_stash(StashFn* f, const std::vector<std::vector<uint8_t>>& pages) {
     std::vector<FakeSaveStream> s;
-    auto ch = d2s_header(0x69, "Fitzy", 1);
+    auto ch = d2s_header(0x69, "Rogue", 1);
     s.push_back({ch.data(), 403, 0});
     for (const auto& p : pages) s.push_back({p.data(), static_cast<uint32_t>(p.size()), 0});
     FakeClient c;
     c.streams = s.data();
     c.count = static_cast<int32_t>(s.size());
-    return f(nullptr, &c);
+    static int player;
+    return f(nullptr, &c, &player);
 }
 
 /* V187: 1214 ReadSharedStashStreams, with the TV5 and TV6 stash layouts. */
@@ -1945,15 +1947,17 @@ void test_V187_read_shared_stash() {
     set_extended(false);
     reset_file_fakes();
     g_orig_ret = 0;
-    CR_CHECK_EQ(f(nullptr, nullptr), kResultStashFailed);
+    CR_CHECK_EQ(f(nullptr, nullptr, nullptr), kResultStashFailed);
     CR_CHECK_EQ(g_orig_calls, 0);
+    g_read_stash_player = nullptr;
     CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 0), empty_tab(0x69, 0)}), 0);
     CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_read_stash_player != nullptr);  // the player argument reaches the game
     CR_CHECK(!g_orig_saw_read_wide);
     CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 0), {1, 2}}), kResultStashFailed);
     FakeClient broken;
     broken.count = 2;
-    CR_CHECK_EQ(f(nullptr, &broken), kResultStashFailed);
+    CR_CHECK_EQ(f(nullptr, &broken, nullptr), kResultStashFailed);
     g_orig_body = &body_fail_read;
     CR_CHECK_EQ(run_stash(f, {empty_tab(0x69, 0)}), kResultStashFailed);
     g_orig_body = nullptr;
@@ -2029,7 +2033,7 @@ void make_player(int32_t level) {
     g_player_stats.entries.clear();
     g_player_stats.set(kStatLevel, 0, level);
     std::memset(g_player_data.name, 0, sizeof(g_player_data.name));
-    std::strcpy(g_player_data.name, "Fitzy");
+    std::strcpy(g_player_data.name, "Rogue");
     g_player.kind = kKindPlayer;
     g_player.data = &g_player_data;
     g_player.statList = &g_player_stats;
@@ -2063,7 +2067,7 @@ void test_V188_write_player_save() {
     set_extended(false);
     reset_file_fakes();
     make_player(99);
-    g_save_image = d2s_header(0x69, "Fitzy", 99);
+    g_save_image = d2s_header(0x69, "Rogue", 99);
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 100000, 0), 0);
     CR_CHECK_EQ(n, 403);
     CR_CHECK_EQ(g_orig_cap, 0xFFFF);
@@ -2076,7 +2080,7 @@ void test_V188_write_player_save() {
 
     reset_file_fakes();
     make_player(300);
-    g_save_image = d2s_header(0x69, "Fitzy", 300 & 0xFF);
+    g_save_image = d2s_header(0x69, "Rogue", 300 & 0xFF);
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 0);
     CR_CHECK_EQ(g_orig_cap, 0x800);
     CR_CHECK_EQ(buf[kD2sLevelOffset], 0xFF);
@@ -2084,7 +2088,7 @@ void test_V188_write_player_save() {
     CR_CHECK(d2s_header_well_formed(buf.data(), 403));
 
     reset_file_fakes();
-    g_save_image = d2s_header(0x69, "Fitzy", 44);
+    g_save_image = d2s_header(0x69, "Rogue", 44);
     g_save_image[0x150] ^= 0xFF;
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 0);
     CR_CHECK_EQ(buf[kD2sLevelOffset], 44);
@@ -2092,12 +2096,12 @@ void test_V188_write_player_save() {
 
     reset_file_fakes();
     make_player(10);
-    g_save_image = d2s_header(0x69, "Fitzy", 10);
+    g_save_image = d2s_header(0x69, "Rogue", 10);
     g_orig_body = &body_item_stat_600;
     n = 5;
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
     CR_CHECK_EQ(n, 0);
-    CR_CHECK(log_has('E', "Character save failed before the disk write: character=\"Fitzy\" mod=\"TestMod\" "
+    CR_CHECK(log_has('E', "Character save failed before the disk write: character=\"Rogue\" mod=\"TestMod\" "
                           "format=retail native-result=0 encoding-error=yes"));
     CR_CHECK(tls().batchFailed);
     finish();
@@ -2106,7 +2110,7 @@ void test_V188_write_player_save() {
     CR_CHECK(log_has('E', "Save batch cancelled. Existing files were not replaced."));
 
     reset_file_fakes();
-    g_save_image = d2s_header(0x69, "Fitzy", 10);
+    g_save_image = d2s_header(0x69, "Rogue", 10);
     g_orig_ret = 6;
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 6);
     CR_CHECK(log_has('E', "native-result=6"));
@@ -2117,7 +2121,7 @@ void test_V188_write_player_save() {
 
     set_extended(true);
     reset_file_fakes();
-    g_save_image = d2s_header(0x44520005, "Fitzy", 10);
+    g_save_image = d2s_header(0x44520005, "Rogue", 10);
     g_orig_body = &body_item_stat_600;
     tls().batchFailed = true;
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
@@ -2130,11 +2134,11 @@ void test_V188_write_player_save() {
     CR_CHECK_EQ(g_commit_calls, 1);
 
     reset_file_fakes();
-    g_save_image = d2s_header(0x44520005, "Fitzy", 10);
+    g_save_image = d2s_header(0x44520005, "Rogue", 10);
     g_devlog = true;
     g_orig_body = &body_capture_31;
     CR_CHECK_EQ(f(nullptr, &g_player, buf.data(), &n, 0x800, 0), 0);
-    CR_CHECK(log_has('I', "Character save environment: name=\"Fitzy\" size=403"));
+    CR_CHECK(log_has('I', "Character save environment: name=\"Rogue\" size=403"));
     CR_CHECK(log_has('I', "item stat ids: 31"));
     CR_CHECK(log_has('I', "player stat ids: 12"));
     set_extended(false);
@@ -2185,7 +2189,7 @@ void test_V189_write_versions_and_sections() {
     CR_CHECK_EQ(adv(nullptr, &g_player, page.data()), 0);
     CR_CHECK_EQ(rd32(page.data() + 8), 0u);
     CR_CHECK(tls().batchFailed);
-    CR_CHECK(log_has('E', "Shared stash save failed: section=advanced stash character=\"Fitzy\" format=retail "
+    CR_CHECK(log_has('E', "Shared stash save failed: section=advanced stash character=\"Rogue\" format=retail "
                           "native-result=0 encoding-error=no"));
     reset_file_fakes();
     g_orig_ret = 68;
@@ -2578,10 +2582,10 @@ void test_V195_summary_dir_delete() {
 
     reset_file_fakes();
     g_orig_ret = 0;
-    CR_CHECK_EQ(del("C:/Saves/Fitzy.d2s"), 0);
-    CR_CHECK_EQ(g_orig_name, std::string("C:/Saves/Fitzy.d2s"));
+    CR_CHECK_EQ(del("C:/Saves/Rogue.d2s"), 0);
+    CR_CHECK_EQ(g_orig_name, std::string("C:/Saves/Rogue.d2s"));
     g_orig_ret = 5;
-    CR_CHECK_EQ(del("C:/Saves/Fitzy.d2s"), 5);
+    CR_CHECK_EQ(del("C:/Saves/Rogue.d2s"), 5);
     CR_CHECK_EQ(g_orig_calls, 2);
     CR_CHECK(g_log.empty());
 }
@@ -2676,7 +2680,7 @@ void test_V198_write_close_d2s() {
     REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
     REQUIRE_EXPORT(cl, int32_t(void*), 1062);
     reset_file_fakes();
-    auto img = d2s_header(0x69, "Fitzy", 1);
+    auto img = d2s_header(0x69, "Rogue", 1);
     const uint8_t* p = img.data();
     uint32_t written = 0;
     int holder = 0;
@@ -2689,7 +2693,7 @@ void test_V198_write_close_d2s() {
     CR_CHECK_EQ(wr(&holder, &p, 403, &written), 0);
     CR_CHECK(log_has('E', "Character save write failed:"));
     CR_CHECK(log_has('E', "reason=\"The write reported fewer bytes than requested.\" requested-bytes=403 "
-                          "written-bytes=100 character=\"Fitzy\" mod=\"TestMod\""));
+                          "written-bytes=100 character=\"Rogue\" mod=\"TestMod\""));
     g_log.clear();
     g_orig_ret = 112;
     CR_CHECK_EQ(wr(&holder, &p, 403, &written), 112);
@@ -2697,7 +2701,7 @@ void test_V198_write_close_d2s() {
     g_log.clear();
     CR_CHECK_EQ(cl(&holder), 112);
     CR_CHECK(log_has('E', "Character save close failed: Windows-error=112"));
-    CR_CHECK(log_has('E', "character=\"Fitzy\""));
+    CR_CHECK(log_has('E', "character=\"Rogue\""));
 }
 
 /* ===================================================================== */
@@ -2762,8 +2766,8 @@ void test_V168_tv8_limits() {
 
 /* V169: TV1 header delta: a retail and an extended header differ only in version and checksum. */
 void test_V169_tv1_header_delta() {
-    auto r = d2s_header(0x69, "Fitzy", 40);
-    auto e = d2s_header(0x44520005, "Fitzy", 40);
+    auto r = d2s_header(0x69, "Rogue", 40);
+    auto e = d2s_header(0x44520005, "Rogue", 40);
     CR_CHECK(d2s_header_well_formed(r.data(), r.size()));
     CR_CHECK(d2s_header_well_formed(e.data(), e.size()));
     const uint8_t ver[4] = {0x05, 0x00, 0x52, 0x44};
@@ -2821,7 +2825,7 @@ void test_V151_extended_write_fallback() {
         int32_t n = 0;
         reset_file_fakes();
         make_player(10);
-        g_save_image = d2s_header(0x69, "Fitzy", 10);
+        g_save_image = d2s_header(0x69, "Rogue", 10);
         CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
         CR_CHECK_EQ(g_orig_cap, 0xFFFF);
         CR_CHECK(!g_orig_saw_write_wide);
@@ -2863,7 +2867,7 @@ void test_V151_extended_write_fallback() {
         CR_CHECK_EQ(ser(nullptr, &s, nullptr, 0), 7);
         CR_CHECK(!g_orig_saw_write_wide);
 
-        auto ext = d2s_header(0x44520005, "Fitzy", 10);
+        auto ext = d2s_header(0x44520005, "Rogue", 10);
         g_orig_ret = 70000;
         {
             CtxScope rc(tls().read, false);
@@ -2906,7 +2910,7 @@ void test_V154_extended_write_bound() {
     int32_t n = 0;
     reset_file_fakes();
     make_player(10);
-    g_save_image = d2s_header(0x44520005, "Fitzy", 10);
+    g_save_image = d2s_header(0x44520005, "Rogue", 10);
     CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 2000000, 0), 0);
     CR_CHECK_EQ(g_orig_cap, 0x100000);
     CR_CHECK(g_orig_saw_write_wide);
