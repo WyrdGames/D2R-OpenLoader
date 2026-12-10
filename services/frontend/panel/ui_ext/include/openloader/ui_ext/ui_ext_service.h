@@ -28,6 +28,11 @@
 // queued and registerSettingsPage and registerLayoutPatch answer OL_ERR_UNAVAILABLE), queued tasks are
 // cancelled and the running one waited out, the core hooks are withdrawn and the running ones waited out,
 // and the host then drops everything it built, before the call returns.
+// The host drops it in discardSessionUi. For a table without that slot (a structSize short of it) the core
+// removes the settings pages and patches itself, on the UI thread: a teardown from another thread posts the
+// removals there and waits up to kTeardownUiWait for them to start. If the UI thread does not get to them
+// (it is blocked on the caller, or drops posts at session end), the call returns, what was built stays in
+// the host and the posted task does nothing when it runs. No slot detaches a child layout.
 //
 // Locking: one std::mutex guards the records. No backend function, plugin
 // callback, event sink, object map or config store is called while it is
@@ -39,6 +44,7 @@
 #include <openloader/host/backend/ui_ext.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -142,6 +148,9 @@ struct CoreLimits {
 // call cannot ask the core for unbounded memory.
 inline constexpr uint32_t kMaxOpsPerPatch = 4096;
 inline constexpr uint32_t kMaxChoicesPerSetting = 1024;
+
+// How long a teardown off the UI thread waits for that thread (see "Teardown" above).
+inline constexpr std::chrono::milliseconds kTeardownUiWait {2000};
 
 // '*' matches one path segment, '**' any number (zero included); a NULL
 // pattern matches every path. Segments are separated by '/'.
@@ -346,6 +355,8 @@ private:
     void WithdrawHooks() noexcept;
     // Teardown: has the host drop what it built for this service.
     void DiscardHostUi() noexcept;
+    // Teardown: runs work on the UI thread, or not at all, within kTeardownUiWait.
+    void RunOnUiAndWait(const std::function<void()>& work) noexcept;
     // Queues a task for the UI thread; dropped once the service is unbound.
     void PostToUi(std::function<void(UiExtService&)> task);
     void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;

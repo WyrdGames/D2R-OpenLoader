@@ -5,7 +5,9 @@
 #include "settings_value.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <map>
@@ -354,9 +356,15 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
     if (backend->structSize < kMinBackend) return OL_ERR_BAD_STRUCT_SIZE;
     if (backend->reserved != 0) return OL_ERR_INVALID_ARG;
 
+    // Only slots the host's structSize covers whole: half a pointer is not a function.
+    constexpr size_t kFirstSlot = offsetof(ol_ui_ext_backend, bindCore);
+    constexpr size_t kSlot = sizeof(void (*)(void));
+    static_assert((sizeof(ol_ui_ext_backend) - kFirstSlot) % kSlot == 0, "the table is slots from bindCore on");
+    size_t covered = std::min<size_t>(backend->structSize, sizeof(ol_ui_ext_backend));
+    covered -= (covered - kFirstSlot) % kSlot;
     ol_ui_ext_backend copy {};
-    std::memcpy(&copy, backend, std::min<size_t>(backend->structSize, sizeof(copy)));
-    copy.structSize = std::min<uint32_t>(backend->structSize, static_cast<uint32_t>(sizeof(copy)));
+    std::memcpy(&copy, backend, covered);
+    copy.structSize = static_cast<uint32_t>(covered);
 
     CoreLimits limits;
     if (copy.getLimits != nullptr) {
@@ -465,8 +473,8 @@ void UiExtService::DiscardHostUi() noexcept {
         sentHover_ = 0;
     } catch (...) {
     }
-    // These slots are UI-thread calls; from elsewhere the host does it all in discardSessionUi.
-    if (onUi) {
+    const bool anything = !pageIds.empty() || !layouts.empty() || reporting;
+    const auto remove = [be, userData, pageIds = std::move(pageIds), layouts = std::move(layouts), reporting] {
         if (be.removeSettingsPage != nullptr) {
             for (const uint64_t id : pageIds) (void)be.removeSettingsPage(id, userData);
         }
@@ -477,8 +485,46 @@ void UiExtService::DiscardHostUi() noexcept {
             }
         }
         if (reporting && be.setWidgetEventMask != nullptr) (void)be.setWidgetEventMask(0, 0, userData);
+    };
+    // These slots are UI-thread calls. From elsewhere the host does it all in discardSessionUi; a table
+    // without that slot gets them on the UI thread while this one waits.
+    if (onUi) {
+        remove();
+    } else if (be.discardSessionUi == nullptr && anything) {
+        RunOnUiAndWait(remove);
     }
     if (be.discardSessionUi != nullptr) (void)be.discardSessionUi(userData);
+}
+
+void UiExtService::RunOnUiAndWait(const std::function<void()>& work) noexcept {
+    // Shared with the queued task, which may run after this call has given up.
+    struct Waited {
+        std::mutex mutex;
+        std::condition_variable ran;
+        std::function<void()> work; // empty once run or abandoned
+    };
+    try {
+        std::function<void(std::function<void()>)> post;
+        {
+            std::lock_guard lock(mutex_);
+            post = postToUi_;
+        }
+        if (!post) return;
+        auto waited = std::make_shared<Waited>();
+        waited->work = work;
+        post([waited] {
+            // Held while the work runs: the waiter cannot give up in the middle of it.
+            std::lock_guard lock(waited->mutex);
+            if (!waited->work) return;
+            waited->work();
+            waited->work = nullptr;
+            waited->ran.notify_all();
+        });
+        std::unique_lock lock(waited->mutex);
+        waited->ran.wait_for(lock, kTeardownUiWait, [&] { return !waited->work; });
+        waited->work = nullptr;
+    } catch (...) {
+    }
 }
 
 bool UiExtService::Bound() const noexcept {

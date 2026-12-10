@@ -28,6 +28,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -2157,6 +2158,84 @@ void test_teardown_closes_admission() {
     CHECK(host.adds == 1);
 }
 
+// A table that stops before the end of discardSessionUi has no such slot, and teardown off the UI thread
+// then removes the pages on that thread before it returns.
+void expectPagesRemovedOnUiThread(uint32_t structSize) {
+    g_host = FakeHost {};
+    g_menu.clear();
+    g_menuOffThread = 0;
+    g_menuThread = std::this_thread::get_id();
+    ol_ui_ext_backend backend = fullBackend();
+    backend.structSize = structSize;
+    backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+        menuCall("remove", page);
+        return OL_OK;
+    };
+    // Only the part inside structSize is the host's; the core must not call it.
+    backend.discardSessionUi = [](void*) OL_NOEXCEPT -> int32_t {
+        menuCall("discard", 0);
+        return OL_OK;
+    };
+    std::mutex taskMutex;
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(g_menuThread, [&](std::function<void()> task) {
+        std::lock_guard lock(taskMutex);
+        tasks.push_back(std::move(task));
+    });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    std::atomic<bool> done {false};
+    std::thread teardown([&] {
+        service->Unbind();
+        done = true;
+    });
+    while (!done) {
+        std::vector<std::function<void()>> queued;
+        {
+            std::lock_guard lock(taskMutex);
+            queued.swap(tasks);
+        }
+        for (auto& task : queued) task();
+        std::this_thread::yield();
+    }
+    teardown.join();
+    CHECK(g_menu == std::vector<std::string> {"remove:" + std::to_string(page.value)});
+    CHECK(g_menuOffThread == 0);
+}
+
+void test_teardown_partial_slot() {
+    constexpr uint32_t first = static_cast<uint32_t>(offsetof(ol_ui_ext_backend, discardSessionUi));
+    for (uint32_t extra = 1; extra < sizeof(void (*)(void)); ++extra) expectPagesRemovedOnUiThread(first + extra);
+}
+
+void test_teardown_v1_table() {
+    CHECK(OL_UI_EXT_BACKEND_V1_SIZE == 184);
+    expectPagesRemovedOnUiThread(OL_UI_EXT_BACKEND_V1_SIZE);
+}
+
+// A UI thread that never takes the removals does not hang teardown, and gets nothing to do later.
+void test_teardown_ui_thread_gone() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    backend.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+    std::vector<std::function<void()>> tasks;
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    service->SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    std::thread([&] { service.reset(); }).join();
+    CHECK(tasks.size() == 1 && g_host.pages.size() == 1);
+    for (auto& task : tasks) task();
+    CHECK(g_host.pages.size() == 1);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2197,6 +2276,9 @@ const Case kCases[] = {
     {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
     {"teardown_drains_hooks", test_teardown_drains_hooks},
     {"teardown_closes_admission", test_teardown_closes_admission},
+    {"teardown_partial_slot", test_teardown_partial_slot},
+    {"teardown_v1_table", test_teardown_v1_table},
+    {"teardown_ui_thread_gone", test_teardown_ui_thread_gone},
     {"ui03_attach_off_ui_thread", test_ui03_attach_off_ui_thread},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };

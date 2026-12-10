@@ -38,7 +38,8 @@
  * OL_ERR_UNSUPPORTED. Threading: UI thread, except bindCore and getLimits
  * (the binding thread), getDrawApi (ANY), and the two teardown calls, hook
  * withdrawal and discardSessionUi (the tearing down thread). The table and
- * userData stay valid until those have returned. Not a plugin-facing header.
+ * userData stay valid until those have returned. A slot counts only when
+ * structSize covers all of it. Not a plugin-facing header.
  */
 
 #ifndef OPENLOADER_SDK_HOST_BACKEND_UI_EXT_H
@@ -150,7 +151,11 @@ typedef struct ol_ui_ext_backend {
      * layouts as stock and stop reporting widget events. It may be called off
      * the UI thread: the host then runs the removal on the UI thread and
      * returns only once it is done. The core queues nothing of its own for it.
-     * A host that builds any of these fills this slot. */
+     * A host that builds any of these fills this slot. Without it, a teardown
+     * off the UI thread posts removeSettingsPage, setLayoutOps and
+     * setWidgetEventMask there and waits a bounded time (2 s) for them to
+     * start; if they do not, they are dropped and what was built stays. Child
+     * layouts stay in any case. */
     int32_t (OL_CALL *discardSessionUi)(void* userData) OL_NOEXCEPT_TYPE;
 } ol_ui_ext_backend;
 
