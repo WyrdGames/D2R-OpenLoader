@@ -30,6 +30,10 @@ TlsLayout resolveTlsLayout(const uint8_t* mapped, const ParsedImage& img,
 std::string checkStaticTlsFit(const TlsLayout& tls, uint32_t capacity,
                               uint32_t maxAlignment);
 
+// Fills `dst[0, capacity)` with the image's TLS template followed by zeros; the caller has checked the fit.
+void composeStaticTlsTemplate(const uint8_t* mapped, const TlsLayout& tls,
+                              uint8_t* dst, uint32_t capacity);
+
 } // namespace ol::mapper
 
 #endif

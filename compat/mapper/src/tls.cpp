@@ -92,4 +92,10 @@ std::string checkStaticTlsFit(const TlsLayout& tls, uint32_t capacity,
     return {};
 }
 
+void composeStaticTlsTemplate(const uint8_t* mapped, const TlsLayout& tls,
+                              uint8_t* dst, uint32_t capacity) {
+    std::memcpy(dst, mapped + tls.rawDataRva, tls.rawDataSize);
+    std::memset(dst + tls.rawDataSize, 0, capacity - tls.rawDataSize);
+}
+
 } // namespace ol::mapper
