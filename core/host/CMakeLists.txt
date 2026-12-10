@@ -55,7 +55,8 @@ target_compile_options(ol_core_crash_dump_tests PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(ol_core_crash_dump_tests PRIVATE "OL_DUMP_HELPER_PATH=L\"$<TARGET_FILE:openloader-dump>\"")
 add_dependencies(ol_core_crash_dump_tests openloader-dump)
 foreach(scenario IN ITEMS local_dump directory refuses_remote unwritable worker_thread deadline linked_folder redirected_file
-        blocked_folder components_pinned cleanup_through_handle helper_kills_target end_spawn_fails end_helper_exits end_helper_hangs end_spawn_blocks end_helper_missing end_to_end)
+        blocked_folder components_pinned cleanup_through_handle helper_kills_target end_spawn_fails end_helper_exits end_helper_hangs end_spawn_blocks end_helper_missing end_to_end
+        helper_handle_rights)
     add_test(NAME ol_core_crash_dump_${scenario} COMMAND ol_core_crash_dump_tests ${scenario})
     set_tests_properties(ol_core_crash_dump_${scenario} PROPERTIES TIMEOUT 120)
 endforeach()

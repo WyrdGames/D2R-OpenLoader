@@ -15,6 +15,11 @@ namespace openloader::core {
 
 namespace {
 
+// The inherited handle carries the access the dump and the final kill need, and nothing that lets the helper (or anything
+// that reaches its handle) copy handles out of the game process.
+static_assert((kHelperProcessAccess & PROCESS_DUP_HANDLE) == 0, "the helper's handle must not allow duplicating handles");
+static_assert(kHelperProcessAccess == (PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_TERMINATE), "kHelperProcessAccess drifted");
+
 void EndThisProcess() {
 	TerminateProcess(GetCurrentProcess(), kCrashExitCode);
 }
@@ -45,8 +50,7 @@ std::filesystem::path DefaultHelperPath() {
 void* SpawnHelper(const DumpTarget& request, const std::filesystem::path& helperPath) {
 	HANDLE self = GetCurrentProcess();
 	HANDLE inherited = nullptr;
-	if (!DuplicateHandle(self, self, self, &inherited, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE | PROCESS_TERMINATE,
-	                     TRUE, 0)) {
+	if (!DuplicateHandle(self, self, self, &inherited, kHelperProcessAccess, TRUE, 0)) {
 		return nullptr;
 	}
 	void*  process = nullptr;

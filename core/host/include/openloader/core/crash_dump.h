@@ -22,9 +22,13 @@ constexpr unsigned long kAttributeDirectory    = 0x10;          // FILE_ATTRIBUT
 constexpr unsigned long kAttributeReparsePoint = 0x400;         // FILE_ATTRIBUTE_REPARSE_POINT
 constexpr unsigned long kAttributeInvalid      = 0xFFFFFFFFul;  // INVALID_FILE_ATTRIBUTES
 
+// The access of the handle to the faulting process that the helper inherits: query and read memory for the dump,
+// terminate for the end. No PROCESS_DUP_HANDLE.
+constexpr unsigned long kHelperProcessAccess = 0x0400 /* PROCESS_QUERY_INFORMATION */ | 0x0010 /* PROCESS_VM_READ */ | 0x0001 /* PROCESS_TERMINATE */;
+
 // The process to dump, as the helper sees it.
 struct DumpTarget {
-	void*         process           = nullptr; // handle with query, read, duplicate and terminate access
+	void*         process           = nullptr; // handle with kHelperProcessAccess
 	unsigned long processId         = 0;
 	unsigned long threadId          = 0;       // the faulting thread; 0 when there is no exception to record
 	uintptr_t     exceptionPointers = 0;       // EXCEPTION_POINTERS in the target's own address space; 0 when none

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -469,6 +470,7 @@ void ComponentsPinned() {
 	Remove(dir);
 }
 
+
 int  g_logCalls = 0;
 bool g_logSaid  = false;
 
@@ -642,6 +644,69 @@ void EndWhenHelperMissing() {
 	CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
 }
 
+
+// The helper this test runs as: reports what its inherited process handle allows, to the file the parent named. The
+// parent's own handle to an event and the address of a value in its memory come in the environment.
+int RightsProbeChild(int argc, char** argv) {
+	HANDLE process = nullptr;
+	for (int i = 1; i + 1 < argc; ++i) {
+		if (std::string(argv[i]) == "--process") {
+			process = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::strtoull(argv[i + 1], nullptr, 10)));
+		}
+	}
+	const auto number = [](const wchar_t* name) {
+		wchar_t text[64] {};
+		return GetEnvironmentVariableW(name, text, static_cast<DWORD>(std::size(text))) != 0 ? static_cast<uintptr_t>(std::wcstoull(text, nullptr, 10)) : uintptr_t {0};
+	};
+	HANDLE      event   = reinterpret_cast<HANDLE>(number(L"OL_TEST_PROBE_EVENT"));
+	const void* address = reinterpret_cast<const void*>(number(L"OL_TEST_PROBE_ADDRESS"));
+	wchar_t     path[MAX_PATH * 2] {};
+	if (process == nullptr || GetEnvironmentVariableW(L"OL_TEST_RIGHTS_FILE", path, static_cast<DWORD>(std::size(path))) == 0) {
+		return 3;
+	}
+	// Copying a handle out of the game process needs PROCESS_DUP_HANDLE on the handle to it.
+	HANDLE     copy         = nullptr;
+	const bool canDuplicate = DuplicateHandle(process, event, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS) != FALSE;
+	if (canDuplicate) {
+		CloseHandle(copy);
+	}
+	int        value   = 0;
+	SIZE_T     read    = 0;
+	const bool canRead = ReadProcessMemory(process, address, &value, sizeof(value), &read) != FALSE && read == sizeof(value) && value == 0x5A5A;
+	const bool canQuery = GetProcessId(process) != 0;
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	out << "dup=" << canDuplicate << " read=" << canRead << " query=" << canQuery << "\n";
+	return 0;
+}
+
+volatile int g_probeValue = 0x5A5A;
+
+// The handle the helper inherits can query and read the faulting process, and cannot copy handles out of it.
+void HelperHandleRights() {
+	ResetEnd();
+	g_spawnEvent = nullptr;
+	const auto result = std::filesystem::temp_directory_path() / (L"ol_rights_" + std::to_wstring(GetCurrentProcessId()) + L".txt");
+	std::error_code ignored;
+	std::filesystem::remove(result, ignored);
+	SetEnvironmentVariableW(L"OL_TEST_RIGHTS_FILE", result.c_str());
+	HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	SetEnvironmentVariableW(L"OL_TEST_PROBE_EVENT", std::to_wstring(reinterpret_cast<uintptr_t>(event)).c_str());
+	SetEnvironmentVariableW(L"OL_TEST_PROBE_ADDRESS", std::to_wstring(reinterpret_cast<uintptr_t>(&g_probeValue)).c_str());
+
+	CrashDumpOptions options;
+	options.helperPath = ThisExecutable();
+	options.timeout    = std::chrono::seconds(60);
+	options.endProcess = &CountEnd;
+	EndProcessWithLocalCrashDump(options); // the real spawn: this very executable stands in for the helper
+	CHECK_EQ(g_endCalls, 1);
+	std::ifstream in(result, std::ios::binary);
+	std::string   line;
+	std::getline(in, line);
+	CHECK(line == "dup=0 read=1 query=1");
+	CloseHandle(event);
+	std::filesystem::remove(result, ignored);
+}
+
 // The whole thing for real: a child takes the fault path with the real helper executable and must be gone with the
 // crash exit code, quickly, whatever the dump did (the dump itself is skipped by wine's dbghelp).
 void EndToEnd() {
@@ -672,6 +737,10 @@ int main(int argc, char** argv) {
 		Sleep(INFINITE);
 		return 0;
 	}
+	if (argc > 1 && std::string(argv[1]) == "--write-dump") {
+		// Started by the real spawn path with this executable standing in for the helper (HelperHandleRights).
+		return RightsProbeChild(argc, argv);
+	}
 	if (argc > 2 && std::string(argv[1]) == "--fault-child") {
 		CrashDumpOptions options;
 		options.helperPath = std::filesystem::path(argv[2]);
@@ -697,6 +766,7 @@ int main(int argc, char** argv) {
 	    {"end_helper_hangs", EndWhenHelperHangs},
 	    {"end_spawn_blocks", EndWhenSpawnBlocks},
 	    {"end_helper_missing", EndWhenHelperMissing},
+	    {"helper_handle_rights", HelperHandleRights},
 	    {"end_to_end", EndToEnd},
 	};
 	if (argc > 1) {
