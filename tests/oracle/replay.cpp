@@ -268,6 +268,11 @@ std::optional<Outcome> Engine::preflight(const Call &c) const {
     return std::nullopt;
 }
 
+const std::string *Engine::registration_miss(uint32_t ord) const {
+    auto it = registration_misses_.find(ord);
+    return it == registration_misses_.end() ? nullptr : &it->second;
+}
+
 Outcome Engine::step(const Call &c, RawPointers *raw) {
     auto out = [&](std::string_view status, std::string detail) {
         return Outcome{status, with_context(c, std::move(detail))};

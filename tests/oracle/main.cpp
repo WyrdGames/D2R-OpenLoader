@@ -145,13 +145,27 @@ int main(int argc, char **argv) {
         return kExitInternal;
     }
     oracle::fake_game_install(bindings);
-    ol_cr_register_all(exports, bindings);
+    std::map<uint32_t, std::string> registration_misses;
+    size_t group_count = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&group_count);
+    for (size_t g = 0; g < group_count; ++g) {
+        const size_t first = ol_cr_export_table_count(exports);
+        oracle::hook::begin_registration();
+        groups[g].reg(exports, bindings);
+        const std::string missed = oracle::hook::end_registration();
+        for (size_t k = first; !missed.empty() && k < ol_cr_export_table_count(exports); ++k) {
+            uint32_t ord = 0;
+            if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr)) registration_misses[ord] = missed;
+        }
+    }
 
     std::map<uint32_t, std::string> forwarders;
     const ol_cr_k32_fwd_t *fwd = ol_cr_kernel32_fwd_table();
     for (size_t k = 0; k < ol_cr_kernel32_fwd_count(); ++k) forwarders[fwd[k].ordinal] = fwd[k].target;
 
+    const size_t registration_missed = registration_misses.size();
     oracle::Engine engine(exports, std::move(forwarders), protos);
+    engine.set_registration_misses(std::move(registration_misses));
     oracle::RunOptions opt;
     opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();
     opt.stderr_path = (std::filesystem::path(out_dir) / "replay.stderr.log").string();
@@ -196,6 +210,7 @@ int main(int argc, char **argv) {
         for (const auto &[status, n] : it->second) std::printf(" %s=%zu", status.c_str(), n);
         std::printf("\n");
     }
+    std::printf("  ordinals whose group missed a game field or constant at registration: %zu\n", registration_missed);
     std::printf("  total     ");
     for (const auto &[status, n] : sum.total) std::printf(" %s=%zu", status.c_str(), n);
     std::printf("\n  never_called=%zu dropped_by_cap=%llu skipped_records=%llu\n", never.size(),

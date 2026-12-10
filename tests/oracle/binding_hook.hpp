@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace oracle::hook {
 
@@ -26,6 +27,15 @@ const char *var_for_address(uint64_t addr);
 
 // Async-signal-safe append of name to the sink, skipping a name already there.
 void note(const char *name);
+
+// Starts collecting the unbound game.field.* and game.const.* names looked up from now on; the core caches those at registration.
+void begin_registration();
+
+// Stops collecting and returns the names joined by ", ".
+std::string end_registration();
+
+// Records an unbound game.field.* or game.const.* lookup: in the running call's sink, and in the registration list while one is collected.
+void note_value_miss(const char *name);
 
 // True when the link redirects the binding getters here (ol_oracle_replay links with --wrap).
 bool active();

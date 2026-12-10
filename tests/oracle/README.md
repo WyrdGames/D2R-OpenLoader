@@ -32,8 +32,9 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 | `differ` | `detail` lists each difference |
 | `crash` | the core died in this call: signal, sanitizer exit or timeout |
 | `unimplemented` | the open core has no export at this ordinal |
-| `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, or the recording has no `ret` |
+| `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, the recording has no `ret` or a malformed one, or the ordinal reads registers the trace does not record |
 | `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
+| `needs_game_registration` | the call's ordinal belongs to a group that looked up an unbound `game.field.*` or `game.const.*` while registering, so the core cached a 0; `detail` lists the names, then `(then <status>)` with what the call did |
 | `forwarded` | the core passed the call to a passthrough game slot with exactly the args it got, and returned what the slot returned; `detail` names the slot |
 | `forward_args_differ` | the core reached a passthrough slot with other args than it got, or reached it more than once; `detail` lists the args |
 | `fake_agrees` | would be `match`, but the call used a binding the fake game tags as synthetic data, so the agreement is the fake data's; `detail` reads `fake data: <bindings>` |
@@ -88,8 +89,12 @@ header marks `exec:false` are never listed as never called.
   while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
   name. Groups that cache bindings at registration are therefore still caught at call time. An unbound
   `game.field.*` or `game.const.*` (or one bound as another kind) is recorded when the core looks it up during a
-  call, because the 0 it reads back would otherwise pass for a real offset; one read only at registration is not
-  seen. Misses are recorded against the running call's `seq`.
+  call, because the 0 it reads back would otherwise pass for a real offset. The core also caches such values while
+  it registers its exports, where no call is running: `main.cpp` registers the groups one by one and collects
+  the field and constant misses of each. An exact per-ordinal dependency is not known, so every ordinal the
+  group registered gets the status `needs_game_registration` on any call that ran, whatever the core returned,
+  and the gap report leaves those calls out of the match percentages. Misses are recorded against the running
+  call's `seq`.
 - **Prototypes**: from the shim's signature table (libclang over the compat sources; schema in the shim
   README): `--sigtable FILE`, else `$ORACLE_SIGTABLE`, else `<run dir>/../../d2rcore-sigtable.json` when it
   exists. The table is private and never committed. Without one (CI, or `--no-sigtable`) the small
@@ -140,7 +145,7 @@ for the whole process tree: dumping a sanitizer-sized worker took seconds per cr
 
 | test | what |
 | --- | --- |
-| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook (functions, variables, fields, constants), passthrough scoring, fake-data tagging, `fatal_error`, return rules, exact-unless-pointer returns, unreplayable ordinals, malformed `ret` records |
+| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook (functions, variables, fields, constants), passthrough scoring, fake-data tagging, `fatal_error`, return rules, exact-unless-pointer returns, unreplayable ordinals, malformed `ret` records, registration-time misses, runner verdicts for registration misses and malformed records |
 | `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
 | `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |

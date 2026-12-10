@@ -24,6 +24,8 @@ constexpr size_t kVarSlotSize = 64 * 1024;
 Sink *g_sink = nullptr;
 bool g_active = false;
 uint8_t *g_vars = nullptr;
+bool g_registering = false;
+std::string g_registration_misses;
 
 struct Names {
     std::unordered_map<std::string, size_t> index;
@@ -113,6 +115,24 @@ const char *var_for_address(uint64_t addr) {
     return i < var_names().names.size() ? var_names().names[i].c_str() : nullptr;
 }
 
+void begin_registration() {
+    g_registering = true;
+    g_registration_misses.clear();
+}
+
+std::string end_registration() {
+    g_registering = false;
+    return std::exchange(g_registration_misses, std::string());
+}
+
+void note_value_miss(const char *name) {
+    note(name);
+    if (!g_registering) return;
+    if ((", " + g_registration_misses + ", ").find(", " + std::string(name) + ", ") != std::string::npos) return;
+    if (!g_registration_misses.empty()) g_registration_misses += ", ";
+    g_registration_misses += name;
+}
+
 void note(const char *name) {
     Sink *s = g_sink;
     if (!s || !s->in_call || !name) return;
@@ -175,7 +195,7 @@ intptr_t __wrap_ol_cr_bindings_get_field(const ol_cr_bindings_t *b, const char *
     ol_cr_binding_kind_t kind;
     ol_cr_binding_value_t value{};
     if (__real_ol_cr_bindings_get(b, name, &kind, &value) && kind == OL_CR_BIND_FIELD) return value.field;
-    if (game_value(name)) oracle::hook::note(name);
+    if (game_value(name)) oracle::hook::note_value_miss(name);
     return __real_ol_cr_bindings_get_field(b, name);
 }
 
@@ -184,7 +204,7 @@ intptr_t __wrap_ol_cr_bindings_get_const(const ol_cr_bindings_t *b, const char *
     ol_cr_binding_kind_t kind;
     ol_cr_binding_value_t value{};
     if (__real_ol_cr_bindings_get(b, name, &kind, &value) && kind == OL_CR_BIND_CONST) return value.constant;
-    if (game_value(name)) oracle::hook::note(name);
+    if (game_value(name)) oracle::hook::note_value_miss(name);
     return __real_ol_cr_bindings_get_const(b, name);
 }
 

@@ -26,7 +26,9 @@ The tests use only invented ordinals and values.
 - `phase`: any non-empty name. `boot`, `title`, `charselect`, `create`, `ingame`, `act1walk`, `save` and
   `exit` are listed first in that order, other names after them in order of their first `seq`
 - `status`: `match`, `differ`, `crash`, `unimplemented`, `unreplayable`, `needs_game` (the call looked
-  up a game binding the replay does not provide; the detail names them), `forwarded` (the core passed the
+  up a game binding the replay does not provide; the detail names them), `needs_game_registration` (the
+  call's group looked up an unbound game field or constant while it registered, so the core cached a 0; every call
+  of that group's ordinals gets this status, whatever the core returned), `forwarded` (the core passed the
   call to a passthrough game slot with the args it got), `forward_args_differ` (it passed other args),
   `fake_agrees` or `fake_differs` (a match or a difference that came from the replay's synthetic game data)
 - `detail` may be left out
@@ -42,11 +44,11 @@ not one phase, and include calls the recording cap left out of the trace.
 
 - Summary: calls and each status per phase; match % excl. fake = match / (match + differ + crash +
   unimplemented); raw match % = (match + fake_agrees) / (match + fake_agrees + differ + fake_differs + crash +
-  unimplemented); forward % = forwarded / (forwarded + forward_args_differ). `unreplayable`, `needs_game`
-  and the two passthrough statuses are left out of both match percentages: a passthrough call returns what
+  unimplemented); forward % = forwarded / (forwarded + forward_args_differ). `unreplayable`, `needs_game`,
+  `needs_game_registration` and the two passthrough statuses are left out of both match percentages: a passthrough call returns what
   the replay's slot stand-in returned, so only its args say something about the core.
-- Per phase: the first divergence (lowest `seq` that is not `match`, `forwarded`, `fake_agrees`, `needs_game` or
-  `fake_differs`), then every ordinal with a call that is not `match`, `forwarded` or `fake_agrees`, earliest first failure on top, with its status counts in that phase and up to
+- Per phase: the first divergence (lowest `seq` that is not `match`, `forwarded`, `fake_agrees`, `needs_game`,
+  `needs_game_registration` or `fake_differs`), then every ordinal with a call that is not `match`, `forwarded` or `fake_agrees`, earliest first failure on top, with its status counts in that phase and up to
   three distinct detail strings.
 - Never called: exports the recording did not call.
 - Ordinals seen in only one phase, judged over the whole results file.

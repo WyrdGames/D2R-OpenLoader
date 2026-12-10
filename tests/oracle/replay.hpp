@@ -23,6 +23,7 @@ inline constexpr std::string_view kCrash = "crash";
 inline constexpr std::string_view kUnimplemented = "unimplemented";
 inline constexpr std::string_view kUnreplayable = "unreplayable";
 inline constexpr std::string_view kNeedsGame = "needs_game";
+inline constexpr std::string_view kNeedsGameRegistration = "needs_game_registration";
 inline constexpr std::string_view kForwarded = "forwarded";
 inline constexpr std::string_view kForwardArgsDiffer = "forward_args_differ";
 inline constexpr std::string_view kFakeAgrees = "fake_agrees";
@@ -86,6 +87,10 @@ public:
     // Replays one call; a crash inside the core ends the process (the runner isolates it).
     Outcome step(const Call &c, RawPointers *raw);
 
+    // Ordinals whose group looked up an unbound field or constant at registration, each mapped to the names missed.
+    void set_registration_misses(std::map<uint32_t, std::string> misses) { registration_misses_ = std::move(misses); }
+    const std::string *registration_miss(uint32_t ord) const;
+
     bool has_export(uint32_t ord) const;
 
     // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
@@ -108,6 +113,7 @@ private:
 
     const ol_cr_export_table_t *exports_;
     std::map<uint32_t, std::string> forwarders_;
+    std::map<uint32_t, std::string> registration_misses_;
     const Protos &protos_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;

@@ -4,10 +4,12 @@
 #include "json.hpp"
 #include "protos.hpp"
 #include "replay.hpp"
+#include "runner.hpp"
 #include "trace.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -189,6 +191,26 @@ void test_hook_values() {
     sink.in_call = 0;
     CHECK(std::string(sink.names, sink.len) ==
           "game.field.unit_absent, game.const.unit_absent, game.const.unit_set");
+    ol_cr_bindings_destroy(b);
+}
+
+void test_registration_misses() {
+    static oracle::hook::Sink sink{};
+    oracle::hook::set_sink(&sink);
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    ol_cr_bindings_set_const(b, "game.const.unit_reg_set", 3);
+    sink.in_call = 0;
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_before") == 0);
+    oracle::hook::begin_registration();
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_reg_set") == 3);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_reg_absent") == 0);
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_reg_absent") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_reg_absent") == 0);
+    CHECK(ol_cr_bindings_get_const(b, "other.const.unit_reg_absent") == 0);
+    CHECK(oracle::hook::end_registration() == "game.const.unit_reg_absent, game.field.unit_reg_absent");
+    CHECK(ol_cr_bindings_get_const(b, "game.const.unit_after") == 0);
+    CHECK(oracle::hook::end_registration().empty());
+    CHECK(sink.len == 0);
     ol_cr_bindings_destroy(b);
 }
 
@@ -446,6 +468,64 @@ void test_malformed_registers() {
     fs::remove_all(dir);
 }
 
+uint64_t faults_when_run() {
+    std::abort();
+}
+
+std::string read_all(const std::string &path) {
+    std::ifstream f(path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+void test_runner_verdicts() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_run_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9501, "ReturnsZero", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 9502, "AbortsWhenRun", reinterpret_cast<void (*)(void)>(&faults_when_run));
+    ol_cr_export_table_register(t, 9503, "ReturnsOne", reinterpret_cast<void (*)(void)>(&dirty_one));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+    e.set_registration_misses({{9501, "game.const.unit_a"}, {9502, "game.const.unit_a"}, {9503, "game.const.unit_a"}});
+
+    oracle::Trace trace;
+    trace.calls.push_back(plain_call(1, 9501, 0));
+    trace.calls.push_back(plain_call(2, 9503, 0));
+    oracle::Call bad = plain_call(3, 9502, 0);
+    bad.ret_error = "ret record has a missing or malformed rax";
+    trace.calls.push_back(bad);
+    trace.calls.push_back(plain_call(4, 9502, 0));
+    oracle::Call missing_export = plain_call(5, 9599, 0);
+    trace.calls.push_back(missing_export);
+    for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
+
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    opt.batch = 2;
+    std::string error;
+    CHECK(oracle::run_isolated(trace, e, opt, &error));
+    std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    CHECK(line_of(1).find("\"status\":\"needs_game_registration\"") != std::string::npos);
+    CHECK(line_of(1).find("game.const.unit_a (then match") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"needs_game_registration\"") != std::string::npos);
+    CHECK(line_of(2).find("(then differ: ") != std::string::npos);
+    CHECK(line_of(3).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"needs_game_registration\"") != std::string::npos);
+    CHECK(line_of(4).find("(then crash: ") != std::string::npos);
+    CHECK(line_of(5).find("\"status\":\"unimplemented\"") != std::string::npos);
+    ol_cr_export_table_destroy(t);
+    fs::remove_all(dir);
+}
+
 } // namespace
 
 int main() {
@@ -455,12 +535,14 @@ int main() {
     test_shadow();
     test_hook();
     test_hook_values();
+    test_registration_misses();
     test_forward();
     test_fake_data();
     test_return_rules();
     test_exact_unless_pointer();
     test_unreplayable_ordinal();
     test_malformed_registers();
+    test_runner_verdicts();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }
