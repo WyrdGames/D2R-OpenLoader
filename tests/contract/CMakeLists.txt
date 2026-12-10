@@ -126,3 +126,6 @@ add_subdirectory(websocket)
 
 # ---- openloader-lua, the ServerPolicy extension and type 18 UI push (W2-L7) -------
 add_subdirectory(lua)
+
+# ---- openloader-menu, the offline title menu and Direct TCP/IP --------------------
+add_subdirectory(menu)

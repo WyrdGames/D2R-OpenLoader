@@ -63,6 +63,7 @@ foreach(dir IN ITEMS
   services/world_view
   services/automap
   plugins/openloader-lua
+  plugins/openloader-menu
 )
   openloader_add_subdir_if_exists("${dir}")
 endforeach()

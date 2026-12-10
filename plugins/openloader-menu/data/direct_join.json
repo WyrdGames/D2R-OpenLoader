@@ -1,0 +1,12 @@
+{
+  "type": "Panel",
+  "name": "openloader-menu.direct_join",
+  "rect": [0, 0, 420, 200],
+  "children": [
+    {"type": "Text", "name": "Title", "rect": [16, 12, 388, 28], "text": "Direct TCP/IP"},
+    {"type": "Input", "name": "Address", "rect": [16, 52, 388, 36], "hint": "host:port", "maxLength": 255},
+    {"type": "Text", "name": "Status", "rect": [16, 96, 388, 40], "text": ""},
+    {"type": "Button", "name": "Join", "rect": [16, 148, 180, 40], "text": "Join"},
+    {"type": "Button", "name": "Cancel", "rect": [224, 148, 180, 40], "text": "Cancel"}
+  ]
+}
