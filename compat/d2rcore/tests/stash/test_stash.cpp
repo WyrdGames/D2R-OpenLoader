@@ -761,9 +761,9 @@ void v245_game_creation_resets() {
     ol::cr::stash::note_tab_body(77);
     ol::cr::stash::detach_entity(&h);
     exp<SelectFn>(138)(nullptr, &w.tab_a, 0, 0);
-    ol::cr::stash::on_game_creation();
+    ol::cr::stash::reset_tab_tracking();
     CR_CHECK(!ol::cr::stash::is_tab_body(77));
-    CR_CHECK(ol::cr::stash::is_detached(&h));
+    CR_CHECK(!ol::cr::stash::is_detached(&h));
     w.reset(&w.inv_hero, 4);
     CR_CHECK(w.translate());
 }

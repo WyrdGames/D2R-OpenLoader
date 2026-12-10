@@ -1097,7 +1097,7 @@ static uint32_t NONAME_110(void) {
 }
 
 static void* NONAME_108(void* task, void* params) {
-    ol::cr::stash::on_game_creation();
+    ol::cr::stash::reset_tab_tracking();
     ol::cr::stash::apply_shared_tabs(nullptr);
     if (!g_nb.fn_native_game_task) {
         log_unbound("CreateNativeGameTask", "game.fn.native_game_task");

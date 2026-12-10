@@ -40,9 +40,9 @@ Per process, any representation:
   - *body X*: the stash panel shows the tab whose body has unit id X.
 - **Panel tab index**: one tab index per stash panel, used by 135.
 
-At every game creation (ordinal 108, before the game's native game-creation task is built) the known tab bodies are forgotten and the shown tab becomes *none*. Detached entities and panel indexes are kept.
+At every game creation (ordinal 108, before the game's native game-creation task is built) all shared-stash tab tracking is reset through `reset_tab_tracking()`: the known tab bodies are forgotten, the shown tab becomes *none*, detached entities are released from tracking and panel indexes are cleared. The `add_shared_tabs` setting is kept.
 
-Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`, `detach_entity(handle)` (null is ignored), `on_game_creation()`, `apply_shared_tabs(launchParams)`, and the read-backs `is_tab_body(unitId)` and `is_detached(handle)`.
+Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`, `detach_entity(handle)` (null is ignored), `reset_tab_tracking()`, `apply_shared_tabs(launchParams)`, and the read-backs `is_tab_body(unitId)` and `is_detached(handle)`.
 
 ## 3. The `add_shared_tabs` setting
 
@@ -244,13 +244,13 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V241 | 135 | wrap with Ctrl held | step 1; 0 back to 11, 11 on to 0 |
 | V242 | 135 | step changes the tab, then a step that does not | 138's original called once per change with the new tab's unit; the shown tab follows |
 | V243 | 135 | two panels | each keeps its own index |
-| V245 | state | game creation after bodies, a detached handle and a shown tab | bodies forgotten; handle still detached; shown *none* |
+| V245 | state | game creation after bodies, a detached handle and a shown tab | bodies forgotten; handle no longer detached; shown *none* |
 | V246 | registration | register the group | exactly the eight ordinals; 137 absent |
 
 ## 9. Choices where the source was silent
 
 - **Signatures** (§4) are OpenLoader's reading of each hook's role: 143 takes the asset path as its second argument; 136's third argument is the entity id, which is also the unit id; 138's second argument is the selected unit; 141 and 142 take four arguments; 140 takes the handle as its second argument. A host whose bindings show otherwise must report it before these are bound live.
 - **The 141 list layout and 135's tab list** are reached through the bindings in §7, not through fixed offsets.
-- **Detached entities survive game creation.** The source names only the tab bodies and the shown tab as reset there.
+- **Game creation resets all tab tracking, detached entities included,** so a handle the game reuses in the next game is never swallowed by 140.
 - **The placeholder is served by the host** (`core.paths.stash_placeholder_definition`); the group never opens it.
 - **Setting validation is done here**, once per changed value, because core settings reach the compat core as plain values.
