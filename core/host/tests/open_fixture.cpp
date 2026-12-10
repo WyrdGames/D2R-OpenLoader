@@ -4,9 +4,13 @@
 #include <windows.h>
 
 #include <openloader/api.h>
+#include <openloader/client/ui_ext.h>
+#include <openloader/net.h>
+#include <openloader/presentation.h>
 
 #include <cstdio>
 #include <string>
+#include <thread>
 
 #ifndef OPEN_ID
 #define OPEN_ID "open.fixture"
@@ -30,6 +34,10 @@
 #ifndef OPEN_SECOND
 #define OPEN_SECOND 0
 #endif
+// 1 registers a UI-ext widget listener during load, which records each call
+#ifndef OPEN_LISTEN
+#define OPEN_LISTEN 0
+#endif
 // 1 on READY, 2 during load: emits a custom event whose callback faults, then subscribes again and records the result
 #ifndef OPEN_NESTED
 #define OPEN_NESTED 0
@@ -37,6 +45,15 @@
 // 0 none (or OPEN_REQUIRES), 1 a count with a NULL array, 2 entries with an oversized stride
 #ifndef OPEN_DEPS
 #define OPEN_DEPS 0
+#endif
+// 0 none, 1 creates UI panels at load and in a READY callback that outlives the start of an unload
+#ifndef OPEN_RACE
+#define OPEN_RACE 0
+#endif
+// 0 none, 1 publishes a table, 2 leases it when published, never releases it and calls it in its unload,
+// 3 publishes OPEN_PUBLISH, leases OPEN_ACQUIRE and never releases it
+#ifndef OPEN_SERVICE
+#define OPEN_SERVICE 0
 #endif
 #ifndef OPEN_REQUIRED_CAPS
 #define OPEN_REQUIRED_CAPS 0
@@ -93,6 +110,12 @@ ol_plugin_manifest MakeManifest() {
 
 const ol_plugin_manifest kManifest = MakeManifest();
 
+#if OPEN_LISTEN
+void OL_CALL OnWidget(const ol_uix_widget_event*, void*) OL_NOEXCEPT {
+	Record("openwidget:" OPEN_ID);
+}
+#endif
+
 void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 	const auto* all = reinterpret_cast<const ol_event_all_loaded*>(event);
 	Record("openall:" OPEN_ID ":" + std::to_string(all->loadedCount) + ":" + std::to_string(all->notLoadedCount));
@@ -100,6 +123,90 @@ void OL_CALL OnAllLoaded(const ol_event* event, void*) OL_NOEXCEPT {
 		*static_cast<volatile int*>(nullptr) = 3;
 	}
 }
+
+#if OPEN_SERVICE
+struct AnswerTable {
+	int (*answer)();
+};
+#endif
+#if OPEN_SERVICE == 1 || OPEN_SERVICE == 3
+// A leased function that needs its plugin's host state.
+int Answer() {
+	char   path[MAX_PATH * 3] {};
+	size_t length = 0;
+	const ol_result got = g_api->getPath(g_self, OL_PATH_PLUGIN_FILE, path, sizeof(path), &length);
+	Record("openlease:" OPEN_ID ":path:" + std::to_string(got) + ":" + std::string(path, got == OL_OK ? length : 0));
+	return 42;
+}
+const AnswerTable kAnswerTable {Answer};
+#endif
+#if OPEN_SERVICE == 3
+bool g_leased = false;
+
+void Lease() {
+	ol_lease lease {};
+	const void* table = nullptr;
+	if (!g_leased && OL_SUCCEEDED(g_api->acquireService(g_self, OPEN_ACQUIRE, 1, &lease, &table))) {
+		g_leased = true;
+		Record("openlease:" OPEN_ID ":acquired:0");
+	}
+}
+
+void OL_CALL OnPublished(const ol_event*, void*) OL_NOEXCEPT {
+	Lease();
+}
+#elif OPEN_SERVICE == 2
+const AnswerTable* g_answer = nullptr;
+
+void OL_CALL OnPublished(const ol_event*, void*) OL_NOEXCEPT {
+	ol_lease lease {};
+	const void* table = nullptr;
+	const ol_result got = g_api->acquireService(g_self, "open.answer", 1, &lease, &table);
+	g_answer = static_cast<const AnswerTable*>(table);
+	Record("openlease:" OPEN_ID ":acquired:" + std::to_string(got));
+}
+#endif
+
+#if OPEN_RACE
+const ol_ui_api* g_ui = nullptr;
+
+std::string CreatePanel(const char* name) {
+	ol_panel_desc desc {};
+	desc.structSize = OL_PANEL_DESC_V1_SIZE;
+	desc.name       = name;
+	ol_panel panel {};
+	return std::to_string(g_ui->createPanel(g_self, &desc, &panel));
+}
+
+// The callback is slow on purpose: an unload that starts meanwhile has to wait for it.
+void OL_CALL OnReady(const ol_event*, void*) OL_NOEXCEPT {
+	Record("openready:" OPEN_ID ":start");
+	Sleep(300);
+	Record("openready:" OPEN_ID ":late:" + CreatePanel("race.late"));
+	Record("openready:" OPEN_ID ":end");
+}
+
+void RaceLoad() {
+	const void* table = nullptr;
+	const ol_result found = g_api->queryService(g_self, OL_SERVICE_UI, OL_UI_VERSION, &table);
+	if (OL_FAILED(found)) {
+		Record("openrace:" OPEN_ID ":noui:" + std::to_string(found));
+		return;
+	}
+	g_ui = static_cast<const ol_ui_api*>(table);
+	int32_t width = 0;
+	int32_t height = 0;
+	ol_result offThread = OL_OK;
+	std::thread([&] { offThread = g_ui->getViewport(g_self, &width, &height); }).join();
+	ol_subscription ready {};
+	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &ready);
+	// The late panel exists only when an earlier load left it behind.
+	ol_panel late {};
+	const ol_result leftover = g_ui->findPanel(g_self, "race.late", &late);
+	Record("openrace:" OPEN_ID ":load:" + CreatePanel("race.panel") + ":" + std::to_string(leftover) + ":"
+	       + std::to_string(offThread) + ":" + std::to_string(subscribed));
+}
+#endif
 
 void OL_CALL OnAllLoadedSecond(const ol_event* event, void*) OL_NOEXCEPT {
 	const auto* all = reinterpret_cast<const ol_event_all_loaded*>(event);
@@ -128,7 +235,7 @@ void NestedFault(const char* tag) {
 	Record(std::string(tag) + ":" OPEN_ID ":" + std::to_string(subscribed) + ":" + std::to_string(registered));
 }
 
-void OL_CALL OnReady(const ol_event*, void*) OL_NOEXCEPT {
+void OL_CALL OnReadyNote(const ol_event*, void*) OL_NOEXCEPT {
 	Record("openready:" OPEN_ID);
 	if (OPEN_NESTED == 1) {
 		NestedFault("opennested");
@@ -157,14 +264,27 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	       + (params->structSize >= OL_LOAD_PARAMS_V1_SIZE && !OL_HANDLE_IS_NULL(params->self) ? "ok" : "bad"));
 	ol_subscription subscription {};
 	const ol_result subscribed = g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 0, &OnAllLoaded, nullptr, &subscription);
+#if OPEN_SERVICE == 1
+	ol_service service {};
+	g_api->publishService(g_self, "open.answer", 1, &kAnswerTable, &service);
+#elif OPEN_SERVICE == 2
+	ol_subscription published {};
+	g_api->subscribe(g_self, OL_EVENT_SERVICE_PUBLISHED, OL_THREAD_ANY, 0, &OnPublished, nullptr, &published);
+#elif OPEN_SERVICE == 3
+	ol_service service {};
+	g_api->publishService(g_self, OPEN_PUBLISH, 1, &kAnswerTable, &service);
+	ol_subscription published {};
+	g_api->subscribe(g_self, OL_EVENT_SERVICE_PUBLISHED, OL_THREAD_ANY, 0, &OnPublished, nullptr, &published);
+	Lease();
+#endif
 	if (OPEN_SECOND == 1) {
 		ol_subscription second {};
 		(void)g_api->subscribe(g_self, OL_EVENT_ALL_LOADED, OL_THREAD_ANY, 1, &OnAllLoadedSecond, nullptr, &second);
-		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &second);
+		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReadyNote, nullptr, &second);
 	}
 	if (OPEN_NESTED == 1) {
 		ol_subscription ready {};
-		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReady, nullptr, &ready);
+		(void)g_api->subscribe(g_self, OL_EVENT_READY, OL_THREAD_ANY, 0, &OnReadyNote, nullptr, &ready);
 	}
 	if (OPEN_NESTED == 2) {
 		NestedFault("openloadnested");
@@ -178,9 +298,47 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	const void* core = nullptr;
 	const ol_result coreResult = g_api->queryService(g_self, OL_SERVICE_CORE, OL_API_VERSION, &core);
 	const void* ui = nullptr;
-	const ol_result uiResult = g_api->queryService(g_self, OL_SERVICE_UI, 1, &ui);
+	const ol_result uiResult = g_api->queryService(g_self, OL_SERVICE_UI, OL_UI_VERSION, &ui);
+	const void* uiExt = nullptr;
+	const ol_result uiExtResult = g_api->queryService(g_self, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &uiExt);
+#if OPEN_LISTEN
+	ol_uix_widget_listener_desc listen {};
+	listen.structSize = OL_UIX_WIDGET_LISTENER_DESC_V1_SIZE;
+	listen.eventMask  = OL_WIDGET_EV_CLICK;
+	listen.callback   = &OnWidget;
+	ol_widget_listener listener {};
+	const ol_result listening = uiExt != nullptr
+	    ? static_cast<const ol_ui_ext_api*>(uiExt)->addWidgetListener(g_self, &listen, &listener)
+	    : uiExtResult;
+	Record("openlisten:" OPEN_ID ":" + std::to_string(listening));
+#endif
+	const void* other = nullptr;
+	const ol_result gameplayResult = g_api->queryService(g_self, OL_SERVICE_GAMEPLAY, OL_API_VERSION, &other);
+	const ol_result oldUiResult = g_api->queryService(g_self, OL_SERVICE_UI, 1, &other);
+	const ol_result unknownResult = g_api->queryService(g_self, 0xFFFFu, OL_API_VERSION, &other);
 	Record("openservices:" OPEN_ID ":" + std::to_string(subscribed) + ":" + std::to_string(coreResult) + ":"
-	       + (core == params->api ? "same" : "other") + ":" + std::to_string(uiResult));
+	       + (core == params->api ? "same" : "other") + ":" + std::to_string(uiResult) + ":" + std::to_string(uiExtResult) + ":"
+	       + std::to_string(gameplayResult) + ":" + std::to_string(oldUiResult) + ":" + std::to_string(unknownResult));
+#if OPEN_RACE
+	RaceLoad();
+#endif
+	const void* netTable = nullptr;
+	if (OL_SUCCEEDED(g_api->queryService(g_self, OL_SERVICE_NET, OL_NET_VERSION_1_1, &netTable))) {
+		const auto* net = static_cast<const ol_net_api*>(netTable);
+		ol_join_status join {};
+		join.structSize = sizeof(join);
+		const ol_result joinResult = net->getJoinStatus(g_self, &join);
+		ol_lua_policy lua {};
+		lua.structSize = sizeof(lua);
+		const ol_result luaResult = net->getLuaPolicy(g_self, &lua);
+		ol_direct_join_request request {};
+		request.structSize = sizeof(request);
+		Record("opennet:" OPEN_ID ":" + std::to_string(net->structSize) + ":" + std::to_string(joinResult) + ":"
+		       + std::to_string(join.state) + ":" + std::to_string(luaResult) + ":" + std::to_string(lua.state) + ":"
+		       + std::to_string(net->checkLuaScript(g_self, "main", "00", nullptr)) + ":"
+		       + std::to_string(net->requestDirectJoin(g_self, &request)) + ":"
+		       + std::to_string(net->send(g_self, ol_channel {}, 0, "x", 1)));
+	}
 	char   data[MAX_PATH * 3] {};
 	size_t length = 0;
 	if (OL_SUCCEEDED(g_api->getPath(g_self, OL_PATH_DATA_DIR, data, sizeof(data), &length))) {
@@ -192,6 +350,11 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 #endif
 
 OL_PLUGIN_EXPORT void OL_CALL ol_plugin_unload(ol_plugin self) OL_NOEXCEPT {
+#if OPEN_SERVICE == 2
+	if (g_answer != nullptr) {
+		Record("openlease:" OPEN_ID ":answer:" + std::to_string(g_answer->answer()));
+	}
+#endif
 	Record("openunload:" OPEN_ID ":" + std::string(self.value == g_self.value ? "self" : "other"));
 }
 

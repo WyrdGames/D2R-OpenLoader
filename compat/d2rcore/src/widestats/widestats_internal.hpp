@@ -143,6 +143,7 @@ struct WsBindings {
     void*    (*fn_UnitUsedSkill)(void*);
     int32_t  (*fn_SkillId)(void*);
     int32_t  (*fn_SkillOwnerItemId)(void*);
+    int32_t  (*fn_UnitPlayerClass)(void*);
     void*    (*fn_FindUnitSkill)(void*, int32_t, int32_t);
     void     (*fn_AddUnitSkill)(void*, int32_t, int32_t, int32_t, const char*, int32_t);
     void     (*fn_RemoveUnitSkill)(void*, int32_t, const char*, int32_t);
@@ -288,9 +289,10 @@ struct WsBindings {
     intptr_t f_skill_baseLevel;
     intptr_t f_skill_quantity;
     intptr_t f_skill_row;
+    intptr_t f_skill_bonusLevel;
 
     intptr_t f_skillrow_charClass;
-    intptr_t f_skillrow_tab;
+    intptr_t f_skilldescrow_tab;
     intptr_t f_skillrow_elemental;
     intptr_t f_skillrow_calcA;
     intptr_t f_skillrow_calcB;
@@ -347,6 +349,7 @@ struct WsBindings {
     intptr_t f_itemtypesrow_repair;
 
     intptr_t f_unit_itemData;
+    intptr_t f_unit_flags;
     intptr_t f_idata_quality;
     intptr_t f_idata_flags;
     intptr_t f_idata_affixes;
@@ -367,8 +370,6 @@ struct WsBindings {
     intptr_t f_bs_error;
 
     intptr_t f_monstatsrow_statsIndex;
-    intptr_t f_monstatsrow_playerClass;
-    intptr_t f_monstatsrow_monsterFlag;
 
     intptr_t f_statesrow_noSend;
     intptr_t f_statesrow_onStartCb;
@@ -414,6 +415,7 @@ struct WsBindings {
     int32_t  c_ItemQualityUnique;
     int32_t  c_ItemQualityCrafted;
     int32_t  c_PlayerClassCount;
+    uint32_t c_UnitFlagPlayerClassMonster;
     int32_t  c_EquippedBodyLocCount;
     int32_t  c_RepairPriceKind;
     int32_t  c_EffectTypeImmediate;
@@ -532,6 +534,8 @@ inline uint8_t unit_dataCtx(void* u) {
     if (g_ws.layoutBlocker) return 0;
     return fld<uint8_t>(u, g_ws.f_unit_dataCtx);
 }
+// A signed byte in the game's row; negative means no class.
+inline int32_t skillrow_charClass(const void* row) { return cfld<int8_t>(row, g_ws.f_skillrow_charClass); }
 
 inline bool is_extended(void* list) { return (sl_flags(list) & g_ws.c_SlExtended) != 0; }
 // The game image keeps "Signed" as a flags bit, not the field the spec names.

@@ -22,6 +22,7 @@ add_executable(ol_cr_noname_tests
 if(MSVC)
   enable_language(ASM_MASM)
   target_sources(ol_cr_noname_tests PRIVATE call_with_rsi.asm)
+  target_sources(ol_cr_noname_tests PRIVATE call_icon_site.asm)
 endif()
 
 find_package(Threads REQUIRED)
@@ -89,3 +90,24 @@ else()
 endif()
 
 add_test(NAME ol_cr_q7_tests COMMAND ol_cr_q7_tests)
+
+add_executable(ol_cr_p3_tests
+  test_p3.cpp
+)
+
+target_link_libraries(ol_cr_p3_tests PRIVATE ol_cr_noname ol_cr_seam Threads::Threads)
+
+target_include_directories(ol_cr_p3_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+)
+
+target_compile_features(ol_cr_p3_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+  target_compile_options(ol_cr_p3_tests PRIVATE /W4 /WX)
+else()
+  target_compile_options(ol_cr_p3_tests PRIVATE -Wall -Wextra -Wshadow -Werror -pedantic)
+endif()
+
+add_test(NAME ol_cr_p3_tests COMMAND ol_cr_p3_tests)
