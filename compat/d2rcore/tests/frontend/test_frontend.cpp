@@ -945,7 +945,7 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
         CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
     }
-    CR_CHECK_EQ(listed, 58u);
+    CR_CHECK_EQ(listed, 60u);
 }
 
 void test_V28_cancel_shows_load_failed_modal() {
@@ -1194,6 +1194,20 @@ void test_V36_unusable_message_layout_disables_the_reread() {
 
 } // namespace
 
+void test_V37_no_widget_dispatch_never_cancels_silently() {
+    for (const char* missing : {"game.fn.widget_update", "game.field.widget.active"}) {
+        Fixture f(true, true, missing);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK(f.launch(2, &ref));
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+    }
+}
+
 int main() {
     g_dir = (std::filesystem::temp_directory_path() / "ol_cr_frontend_tests").string();
     test_V1_prepare_null();
@@ -1232,6 +1246,7 @@ int main() {
     test_V34_throwing_log_and_release_callbacks();
     test_V35_dialog_shown_during_the_root_walk();
     test_V36_unusable_message_layout_disables_the_reread();
+    test_V37_no_widget_dispatch_never_cancels_silently();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
