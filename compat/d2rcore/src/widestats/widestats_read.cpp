@@ -151,8 +151,8 @@ using namespace ws;
     int32_t sum = 0;
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
-    int32_t start = arr.find(lo);
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
+    int64_t start = arr.find(lo);
+    for (int64_t i = start; i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
         if (g_ws.fn_MonsterTypeIsA(dataCtx, static_cast<int32_t>(l), monType))
             sum += arr.data[i].value;
@@ -163,7 +163,7 @@ using namespace ws;
 /* 1272 */ int32_t CopyWideBaseStats(void* list, WideEntry* out, int32_t max) {
     if (!list || !out || max <= 0) return 0;
     WideVec& base = sl_base(list);
-    int32_t n = base.count < max ? base.count : max;
+    int32_t n = base.count < max ? static_cast<int32_t>(base.count) : max;
     std::memcpy(out, base.data, static_cast<size_t>(n) * sizeof(WideEntry));
     return n;
 }
@@ -174,9 +174,9 @@ using namespace ws;
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
-    int32_t start = arr.find(lo);
+    int64_t start = arr.find(lo);
     int32_t n = 0;
-    for (int32_t i = start; i < arr.count && arr.data[i].key < hi && n < max; ++i)
+    for (int64_t i = start; i < arr.count && arr.data[i].key < hi && n < max; ++i)
         out[n++] = arr.data[i];
     return n;
 }

@@ -133,17 +133,29 @@ struct FItemLoc {
     int32_t body_location;
 };
 
-struct FTables {
-    int32_t isc_count;
-    int32_t pad_;
-    void*   isc_data;
-    void*   desc_order;
+/* The game's description-order vector: {data, size, capacity}. */
+struct FDescVec {
+    uint16_t* data;
+    uint64_t  size;
+    uint64_t  capacity;
 };
 
-struct FStatRow {
-    int32_t desc_func;
-    int32_t desc_priority;
+struct FTables {
+    uint64_t isc_count;
+    void*    isc_data;
+    FDescVec desc_order;
 };
+
+/* A 16-bit priority, then the one-byte description function. `tail` and
+ * `junk` sit right after them, so a wider read of either field picks them
+ * up and changes the result. */
+struct FStatRow {
+    int16_t desc_priority;
+    uint8_t desc_func;
+    uint8_t tail;
+    int32_t junk;
+};
+static_assert(sizeof(FStatRow) == 8);
 
 struct FUniqueRec { int32_t carry_one_group; };
 struct FCompare   { int32_t active; };
@@ -262,9 +274,10 @@ struct TS {
     bool    string_freed = false;
 
     /* desc order capture */
-    int32_t desc_order_ids[64] = {};
+    uint16_t desc_order_storage[64] = {};
+    void*    desc_order_vec = nullptr;
     int32_t desc_order_count = 0;
-    int32_t desc_order_resized = 0;
+    int64_t desc_order_resized = -1;
 
     /* chronicle cmd capture */
     bool cmd_sent = false;
@@ -451,10 +464,13 @@ static void fake_item_location(void* dst, void* item) {
     loc->y = ts.item_loc_y;
     loc->body_location = d->body_location;
 }
-static void fake_desc_resize(void*, int32_t n) { ts.desc_order_resized = n; }
-static void fake_desc_set(void*, int32_t idx, int32_t id) {
-    ts.desc_order_ids[idx] = id;
-    if (idx + 1 > ts.desc_order_count) ts.desc_order_count = idx + 1;
+static void fake_desc_resize(void* vec, uint64_t n) {
+    ts.desc_order_resized = static_cast<int64_t>(n);
+    ts.desc_order_vec = vec;
+    auto* v = static_cast<FDescVec*>(vec);
+    v->data = n ? ts.desc_order_storage : nullptr;
+    v->size = n;
+    v->capacity = 64;
 }
 static ItemSettings fake_settings() { return ts.settings; }
 static void* fake_compared(void* a, char* b, void* c, void* d, uint32_t e,
@@ -573,7 +589,6 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.profile_read_int",            fake_profile_read);
     S("game.fn.profile_write_int",           fake_profile_write);
     S("game.fn.stat_desc_order_resize",      fake_desc_resize);
-    S("game.fn.stat_desc_order_set",         fake_desc_set);
     S("game.fn.ui_item_at_grid_cell",        fake_ui_item_at_cell);
     S("game.fn.ui_hovered_item",             fake_hovered_item);
     S("game.fn.ui_find_panel",               fake_ui_panel);
@@ -834,15 +849,29 @@ static void V3() {
 /* V4: BuildItemStatDescriptionOrder — sort */
 static void V4() {
     ts.reset();
-    FStatRow rows[5] = {{1,5},{0,9},{1,2},{1,5},{1,-1}};
-    int dummy = 0;
-    FTables tab{}; tab.isc_count = 5; tab.isc_data = rows; tab.desc_order = &dummy;
+    FStatRow rows[5] = {{5, 1, 0, 0}, {9, 0, 0, 0}, {2, 1, 0, 0}, {5, 1, 0, 0}, {-1, 1, 0, 0}};
+    FTables tab{}; tab.isc_count = 5; tab.isc_data = rows;
     EX<void(void*)>(1223)(&tab);
-    CR_CHECK_EQ(ts.desc_order_resized, 4);
-    CR_CHECK_EQ(ts.desc_order_ids[0], 4);
-    CR_CHECK_EQ(ts.desc_order_ids[1], 2);
-    CR_CHECK_EQ(ts.desc_order_ids[2], 0);
-    CR_CHECK_EQ(ts.desc_order_ids[3], 3);
+    CR_CHECK_EQ(ts.desc_order_resized, int64_t{4});
+    CR_CHECK(ts.desc_order_vec == static_cast<void*>(&tab.desc_order));
+    CR_CHECK_EQ(tab.desc_order.size, uint64_t{4});
+    CR_CHECK_EQ(ts.desc_order_storage[0], 4);
+    CR_CHECK_EQ(ts.desc_order_storage[1], 2);
+    CR_CHECK_EQ(ts.desc_order_storage[2], 0);
+    CR_CHECK_EQ(ts.desc_order_storage[3], 3);
+}
+
+/* V4b: the description function is one byte and the priority 16 bits. A
+ * row with a zero function byte but set bytes after it is left out, and
+ * set bytes above the priority do not change the order. */
+static void V4b() {
+    ts.reset();
+    FStatRow rows[3] = {{1, 1, 0x40, 7}, {0, 0, 0x7f, 7}, {2, 1, 0, 0}};
+    FTables tab{}; tab.isc_count = 3; tab.isc_data = rows;
+    EX<void(void*)>(1223)(&tab);
+    CR_CHECK_EQ(ts.desc_order_resized, int64_t{2});
+    CR_CHECK_EQ(ts.desc_order_storage[0], 0);
+    CR_CHECK_EQ(ts.desc_order_storage[1], 2);
 }
 
 /* V5: BuildItemStatDescriptionOrder — abort on >32768 rows.
@@ -1746,7 +1775,7 @@ int main(int argc, char** argv) {
 
     CR_CHECK_EQ(exports.count(), 28u);
 
-    V1();  V2();  V3();  V4();  V5();
+    V1();  V2();  V3();  V4();  V4b(); V5();
     V6();  V7();  V8();  V9();
     V10(); V11(); V12(); V13(); V14(); V15();
     V16(); V17();
