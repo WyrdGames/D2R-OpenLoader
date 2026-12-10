@@ -163,7 +163,12 @@ void test_record_mode(ol::cr::ExportTable &off) {
 #if defined(__unix__)
     // A memory-safety check still aborts in record mode, after its record reaches the file.
     ol::cr::Bindings layout;
-    CR_CHECK(layout.set_field("game.field.tables.item_stat_cost_count", 0));
+    for (const char *name : {"game.field.tables.item_stat_cost_count", "game.field.tables.item_stat_cost_data",
+                             "game.field.tables.item_stat_desc_order", "game.field.item_stat_cost.desc_func",
+                             "game.field.item_stat_cost.desc_priority"})
+        CR_CHECK(layout.set_field(name, 0));
+    CR_CHECK(layout.set_const("game.const.item_stat_cost_row_size", 0));
+    CR_CHECK(layout.set_fn("game.fn.stat_desc_order_resize", &cr_test::stub_fn));
     ol::cr::ExportTable bound;
     ol_cr_register_all(bound.get(), layout.get());
     auto stat_order = bound.find_by_ordinal<void(void *)>(1223);
