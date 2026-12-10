@@ -28,6 +28,9 @@ typedef enum ol_cr_refresh_result {
     OL_CR_REFRESH_RECORD_ADD_FAILED          = 8,
 } ol_cr_refresh_result_t;
 
+/* Bindings the pre-launch re-read and its cancel paths touch, ended by a null name; optional for attach. */
+extern const ol_cr_required_binding_t ol_cr_frontend_launch_required[];
+
 void ol_cr_register_frontend(ol_cr_export_table_t* exports,
                              const ol_cr_bindings_t* bindings);
 

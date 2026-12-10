@@ -55,7 +55,7 @@ Name compares fold only ASCII `A`–`Z`.
 | 7 | `save-container-unavailable` | no |
 
 For an offline ref:
-1. **Open the save container.** `game.fn.save_system_get()` gives the game's save system. `game.fn.save_container_open(system, handle, 0, entry name)` opens the character's container for local save slot 0 into a handle of `game.const.save_handle_size` bytes, and `game.fn.save_container_wait_ready(handle, handle)` waits for its pending I/O. A null system, a wait that returns false, or a handle whose `game.field.save_handle.container` is null gives 7. An opened handle is always released with `game.fn.save_handle_release(handle)`.
+1. **Open the save container.** `game.fn.save_system_get()` gives the game's save system. `game.fn.save_container_open(system, handle, 0, entry name)` opens the character's container for local save slot 0 into a handle of `game.const.save_handle_size` bytes, and `game.fn.save_container_wait_ready(handle, handle)` waits for its pending I/O. A null system, a wait that returns false, or a handle whose `game.field.save_handle.container` is null gives 7. An opened handle is always released with `game.fn.save_handle_release(handle)`. Slot 0 is used because PC has a single local player.
 2. **Find the cached save file.** The search covers save slot 0 only (`game.const.save_system_slot_stride` apart, records at `game.field.save_system.records` / `.record_count`). The candidates are the files of every record whose name (`game.field.save_record.name`) matches the entry name, ignoring ASCII case, and whose cached file name (UTF-16 at `game.field.savefile.name`, length `.name_len`, 1 to 1024) ends in `.d2s`, ignoring case.
    1. If the entry has a tag (non-zero), the one candidate whose `game.field.savefile.tag` equals it is used.
    2. Otherwise, or when no single candidate carries the tag, the only candidate is used.
@@ -66,7 +66,11 @@ For an offline ref:
 5. **Replace the cached copy.** `game.fn.savefile_write(file, bytes, size)` writes the disk bytes into the cached file. The dword at `game.field.savefile.kept` is saved before the write and put back after it. The write must report the full size, `game.field.savefile.size` must equal it, and the bytes at `game.field.savefile.data` must equal the disk bytes. Otherwise give 6. No tag is passed, so the cached tag is unchanged.
 6. **Update the list entry** from the summary: 11 appearance bytes at `game.field.frontend_character.appearance` followed by 5 zero bytes, `.class`, `.level`, the status word at `.progress_flags`, the edition at `.mode` and the byte at `.header_byte`. The entry tag is not rewritten. Give 0.
 
-**Fail open.** If any refresh binding is unbound, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once. Every launch then goes ahead with the list as the game cached it, the same as the vanilla game. The refresh needs the functions `game.fn.save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write` and `core.fn.active_save_directory`; the fields `game.field.save_handle.container`, `save_system.records`, `save_system.record_count`, `save_record.name`, `save_record.files`, `save_record.file_count`, `savefile.data`, `savefile.size`, `savefile.name`, `savefile.name_len`, `savefile.kept`, `savefile.tag`, and `frontend_character.appearance`, `.class`, `.level`, `.header_byte`; and the constants `game.const.save_handle_size` and `save_system_slot_stride`.
+**Fail open.** The re-read and its cancel paths need every binding in `ol_cr_frontend_launch_required` (`frontend.h`), typed as the seam's `ol_cr_required_binding_t`. The list is not part of the group descriptor, so a missing name never stops the host from attaching. If any one is missing, the first launch logs WARN `pre-launch re-read unavailable: unbound <names>` once, 1103, 1066 and 1067 only call the original with their arguments unchanged (1066 returns true), and the tick does nothing, the same as the vanilla game. The list holds:
+- functions: `game.fn.frontend_character_at`, `frontend_select_character`, `frontend_get_selected`, `ui_find_panel`, `ui_close_panel`, `ui_open_confirmation_modal`, `save_system_get`, `save_container_open`, `save_container_wait_ready`, `save_handle_release`, `savefile_write`, and `core.fn.active_save_directory`;
+- variables: `game.var.frontend_character_list` and `root_ui`;
+- fields: `game.field.char_ref.kind`, `.index`; `frontend_character.name`, `.tag`, `.appearance`, `.class`, `.level`, `.progress_flags`, `.mode`, `.header_byte`; `frontend_selection.ref`, `.valid`; `panel.active`; `vector.data`, `.count`; `save_handle.container`; `save_system.records`, `.record_count`; `save_record.name`, `.files`, `.file_count`; `savefile.data`, `.size`, `.name`, `.name_len`, `.kept`, `.tag`;
+- constants: `game.const.char_ref_size`, `char_ref_kind_list`, `progress_difficulty_mask`, `progress_difficulty_choice_classic`, `progress_difficulty_choice_other`, `frontend_mode_classic`, `save_handle_size`, `save_system_slot_stride`.
 
 **Cancel.** A failed refresh of an offline ref logs WARN `Offline character launch cancelled: route=<route> result=<name>.`, clears Pending and sets LoadFailed. The original is not called.
 
@@ -85,7 +89,7 @@ The header fields are read at these file offsets:
 
 | Field | v105 and extended | v72 to v104 | v71 |
 |-|-|-|-|
-| name | 0x12B (48 bytes) | 0x14 (16 bytes) | 0x08 (16 bytes) |
+| name | 0x12B (48 bytes) | 0x14 or 0x10B (16 bytes) | 0x08 (16 bytes) |
 | appearance (11 bytes) | 0x78 | 0x88 | 0x26 |
 | class | 0x18 | 0x28 | 0x22 |
 | level | 0x1B | 0x2B | 0x24 |
@@ -93,12 +97,15 @@ The header fields are read at these file offsets:
 | edition | 0xF8 | 0xD0 | not stored |
 | byte before the edition | 0xF7 | 0xCF | not stored (0) |
 
+- For v72 to v104, the name is read at 0x10B for v99 and later, or when the byte at 0x14 is zero; otherwise at 0x14.
 - A class above 7 rejects the file.
 - For v105 and extended files, level 0 becomes 255, and an edition outside 1 to 3 rejects the file.
 - For older files, an edition outside 1 to 3 is derived: class 7 gives 3, status bit `0x20` gives 2, anything else gives 1.
 - A v71 header has no size or checksum field, so in practice it fails the check above.
 
 ## 3. Exports
+
+No C++ exception leaves an export: it logs ERROR `Offline character launch failed: an internal exception was caught.` and returns (1066 returns false). §2.3 covers unbound bindings.
 
 ### 3.1 1103 `(CharRef* ref)`
 
@@ -125,14 +132,13 @@ The header fields are read at these file offsets:
 
 No export drives the tick in D2RCore; it runs from a replaced main-menu panel. The compat core hooks the game's own main-menu panel instead. The game's main-menu panel update ends in `UpdateWidget` (1002), and 1002 calls `ol_cr_frontend_tick(panel)` when the widget's vtable pointer equals `game.var.main_menu_panel_vtable`. So the tick runs once per frame, only while the main menu is updating, after the panel's children are updated.
 
-1. If LoadFailed is set, clear it. Call `game.fn.ui_close_panel("ConfirmationModal")`, then call `game.fn.ui_open_confirmation_modal("d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose")`. If either binding is unbound, log an ERROR instead. A failed refresh reaches this without any sidecar, so the modal stays.
+1. If LoadFailed is set, clear it. Call `game.fn.ui_close_panel("ConfirmationModal")`, then call `game.fn.ui_open_confirmation_modal("d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose")`. A failed refresh reaches this without any sidecar, so the modal stays.
 2. If Pending is set and ModalOpen is set, but the difficulty modal is no longer active, the player closed it without choosing. Clear Pending. For an offline ref, find the name (exact match first, then ignoring case), select that entry and set ReselectName to the name.
 3. If `game.fn.ui_set_enabled` and `game.fn.widget_find_child` are bound, look up the `QuickPlayButton` and `TCP` children of the main-menu panel. Enable them only while the current selection resolves to an entry.
 
 ## 5. Open items
 
-- The game routines behind `ui_close_panel`, `ui_open_confirmation_modal` and `ui_set_enabled`. The released addenda do not name them, so they stay unbound and step 1 logs an ERROR, step 3 does nothing. OpenLoader must also ship the `d2rloader:D2RLoaderCharacterLoadFailed` string.
-- The save slot. The refresh always uses local save slot 0, the only local player on PC. The released text says only "the local player's slot".
+- The game routines behind `ui_close_panel`, `ui_open_confirmation_modal` and `ui_set_enabled`. The released addenda do not name them. While the two modal routines are unbound the whole re-read is off (§2.3); while `ui_set_enabled` is unbound step 3 does nothing. OpenLoader must also ship the `d2rloader:D2RLoaderCharacterLoadFailed` string.
 
 ## 6. Synthetic test vectors (`tests/frontend/test_frontend.cpp`)
 
@@ -157,11 +163,14 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V17 | the cached copy differs after the write, or the write is short | `cache-file-not-found` |
 | V18 | the summary name differs from the entry | `disk-read-failed` |
 | V19 | no save system, a null container, or the wait fails | `save-container-unavailable` |
-| V20 | refresh bindings unbound | one WARN `pre-launch re-read unavailable: unbound game.fn.save_system_get, …`; both launches call the original |
+| V20 | save bindings unbound | one WARN `pre-launch re-read unavailable: unbound game.fn.save_system_get, …`; both launches call the original |
 | V21 | the difficulty modal closes without a choice | the tick clears Pending, selects index 0 and sets ReselectName to `Ann`; a later successful launch of Ann clears it |
 | V22 | tick with a selection that does or does not resolve | the children are looked up under the main-menu panel; both buttons are enabled, or both are disabled; a null panel does nothing |
-| V23 | load failed; the modal bindings are unbound | ERROR `Character load failed: game.fn.ui_close_panel is unbound` |
+| V23 | each listed binding missing in turn, with the save deleted | one WARN naming it; every export calls the original; no save is opened, no entry byte changes and no modal is armed |
 | V24 | bad checksum, wrong size field, class 8, or v105 edition 0 | the "could not read a valid D2S" WARN; `disk-read-failed` |
 | V25 | older layouts with an edition outside 1 to 3 | derived from class 7, then status bit `0x20`, else 1; an in-range edition is kept |
 | V26 | cached name `..Ann.d2s` or `sub/Ann.d2s` | the "could not be resolved" WARN; `disk-read-failed` |
 | V27 | a v71 file | `disk-read-failed` |
+| V28 | a cancelled launch | the tick closes `ConfirmationModal` and opens the load-failed modal |
+| V29 | name offsets: v96 at 0x14; v98 and v99 at 0x10B with 0x14 empty; v99 with other text at 0x14 | all launch with the re-read summary |
+| V30 | an original throws | nothing propagates out of 1103, 1066 or 1067; 1066 returns false |

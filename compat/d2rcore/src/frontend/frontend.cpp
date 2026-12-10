@@ -6,6 +6,8 @@
 
 #include "frontend.h"
 
+#include "openloader/compat/d2rcore_record.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +16,60 @@
 #include <string>
 #include <system_error>
 #include <vector>
+
+/* Without every one of these an unbound field would read or write at offset 0, so the game launches untouched. */
+extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
+    {"game.fn.frontend_character_at", OL_CR_BIND_FN},
+    {"game.fn.frontend_select_character", OL_CR_BIND_FN},
+    {"game.fn.frontend_get_selected", OL_CR_BIND_FN},
+    {"game.fn.ui_find_panel", OL_CR_BIND_FN},
+    {"game.fn.ui_close_panel", OL_CR_BIND_FN},
+    {"game.fn.ui_open_confirmation_modal", OL_CR_BIND_FN},
+    {"game.fn.save_system_get", OL_CR_BIND_FN},
+    {"game.fn.save_container_open", OL_CR_BIND_FN},
+    {"game.fn.save_container_wait_ready", OL_CR_BIND_FN},
+    {"game.fn.save_handle_release", OL_CR_BIND_FN},
+    {"game.fn.savefile_write", OL_CR_BIND_FN},
+    {"core.fn.active_save_directory", OL_CR_BIND_FN},
+    {"game.var.frontend_character_list", OL_CR_BIND_VAR},
+    {"game.var.root_ui", OL_CR_BIND_VAR},
+    {"game.field.char_ref.kind", OL_CR_BIND_FIELD},
+    {"game.field.char_ref.index", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.name", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.tag", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.appearance", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.class", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.level", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.progress_flags", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.mode", OL_CR_BIND_FIELD},
+    {"game.field.frontend_character.header_byte", OL_CR_BIND_FIELD},
+    {"game.field.frontend_selection.ref", OL_CR_BIND_FIELD},
+    {"game.field.frontend_selection.valid", OL_CR_BIND_FIELD},
+    {"game.field.panel.active", OL_CR_BIND_FIELD},
+    {"game.field.vector.data", OL_CR_BIND_FIELD},
+    {"game.field.vector.count", OL_CR_BIND_FIELD},
+    {"game.field.save_handle.container", OL_CR_BIND_FIELD},
+    {"game.field.save_system.records", OL_CR_BIND_FIELD},
+    {"game.field.save_system.record_count", OL_CR_BIND_FIELD},
+    {"game.field.save_record.name", OL_CR_BIND_FIELD},
+    {"game.field.save_record.files", OL_CR_BIND_FIELD},
+    {"game.field.save_record.file_count", OL_CR_BIND_FIELD},
+    {"game.field.savefile.data", OL_CR_BIND_FIELD},
+    {"game.field.savefile.size", OL_CR_BIND_FIELD},
+    {"game.field.savefile.name", OL_CR_BIND_FIELD},
+    {"game.field.savefile.name_len", OL_CR_BIND_FIELD},
+    {"game.field.savefile.kept", OL_CR_BIND_FIELD},
+    {"game.field.savefile.tag", OL_CR_BIND_FIELD},
+    {"game.const.char_ref_size", OL_CR_BIND_CONST},
+    {"game.const.char_ref_kind_list", OL_CR_BIND_CONST},
+    {"game.const.progress_difficulty_mask", OL_CR_BIND_CONST},
+    {"game.const.progress_difficulty_choice_classic", OL_CR_BIND_CONST},
+    {"game.const.progress_difficulty_choice_other", OL_CR_BIND_CONST},
+    {"game.const.frontend_mode_classic", OL_CR_BIND_CONST},
+    {"game.const.save_handle_size", OL_CR_BIND_CONST},
+    {"game.const.save_system_slot_stride", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
 
 namespace {
 
@@ -34,39 +90,6 @@ constexpr uint64_t kMaxCachedNameLen = 1024;
 constexpr size_t kMaxHandleSize = 64;
 
 constexpr const char* kInfoPrefix = "Character environment launch check: ";
-
-constexpr const char* kRefreshFns[] = {
-    "game.fn.save_system_get",
-    "game.fn.save_container_open",
-    "game.fn.save_container_wait_ready",
-    "game.fn.save_handle_release",
-    "game.fn.savefile_write",
-    "core.fn.active_save_directory",
-};
-
-constexpr const char* kRefreshFields[] = {
-    "game.field.save_handle.container",
-    "game.field.save_system.records",
-    "game.field.save_system.record_count",
-    "game.field.save_record.name",
-    "game.field.save_record.files",
-    "game.field.save_record.file_count",
-    "game.field.savefile.data",
-    "game.field.savefile.size",
-    "game.field.savefile.name",
-    "game.field.savefile.name_len",
-    "game.field.savefile.kept",
-    "game.field.savefile.tag",
-    "game.field.frontend_character.appearance",
-    "game.field.frontend_character.class",
-    "game.field.frontend_character.level",
-    "game.field.frontend_character.header_byte",
-};
-
-constexpr const char* kRefreshConsts[] = {
-    "game.const.save_handle_size",
-    "game.const.save_system_slot_stride",
-};
 
 struct PendingChoice {
     bool valid;
@@ -110,12 +133,6 @@ void log_line(const char* level, const char* text) {
     else std::fprintf(stderr, "[%s] %s\n", level, text);
 }
 
-void log_unbound(const char* what, const char* binding) {
-    char line[192];
-    std::snprintf(line, sizeof(line), "%s: %s is unbound", what, binding);
-    log_line("ERROR", line);
-}
-
 void log_route(const char* route, const char* result) {
     char line[256];
     std::snprintf(line, sizeof(line), "%sroute=%s result=%s.", kInfoPrefix, route, result);
@@ -143,10 +160,7 @@ const char* e_name(const void* e) {
     return static_cast<const char*>(e) + b_fld("game.field.frontend_character.name");
 }
 
-void* entry_at(const void* ref) {
-    auto fn = b_fn<void*(const void*)>("game.fn.frontend_character_at");
-    return fn ? fn(ref) : nullptr;
-}
+void* entry_at(const void* ref) { return b_fn<void*(const void*)>("game.fn.frontend_character_at")(ref); }
 
 bool can_choose_difficulty(const void* e) {
     const uint16_t prog = fld_rd<uint16_t>(e, b_fld("game.field.frontend_character.progress_flags"));
@@ -172,7 +186,6 @@ int ascii_casecmp(const char* a, const char* b, size_t n) {
 
 bool find_by_name(const char* name, bool exact, uint64_t* out) {
     auto* vec = static_cast<uint8_t*>(b_var("game.var.frontend_character_list"));
-    if (!vec) return false;
     const auto data = fld_rd<void**>(vec, b_fld("game.field.vector.data"));
     const auto count = fld_rd<uint32_t>(vec, b_fld("game.field.vector.count"));
     for (uint32_t i = 0; data && i < count; ++i) {
@@ -189,15 +202,13 @@ bool find_by_name(const char* name, bool exact, uint64_t* out) {
 
 void select_character(uint64_t index) {
     if (index >= (1ull << 31)) return;
-    auto sel = b_fn<void(int32_t)>("game.fn.frontend_select_character");
-    if (sel) sel(static_cast<int32_t>(index));
-    else log_unbound("Character launch", "game.fn.frontend_select_character");
+    b_fn<void(int32_t)>("game.fn.frontend_select_character")(static_cast<int32_t>(index));
 }
 
 bool difficulty_modal_active() {
     auto** root = static_cast<void**>(b_var("game.var.root_ui"));
     auto find = b_fn<void*(void*, const char*)>("game.fn.ui_find_panel");
-    if (!root || !*root || !find) return false;
+    if (!*root) return false;
     void* p = find(*root, "CharacterDifficultyModal");
     return p && fld_rd<uint8_t>(p, b_fld("game.field.panel.active")) != 0;
 }
@@ -222,16 +233,20 @@ const char* result_name(int r) {
     return (r >= 0 && r <= OL_CR_REFRESH_RECORD_ADD_FAILED) ? kNames[r] : "unknown";
 }
 
+bool launch_bindings_bound() {
+    for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; r->name; ++r)
+        if (!ol_cr_bindings_is_bound(g_bind, r->name, r->kind)) return false;
+    return true;
+}
+
 bool refresh_available() {
+    if (launch_bindings_bound()) return true;
     std::string missing;
-    auto need = [&](const char* n, ol_cr_binding_kind_t kind) {
-        if (ol_cr_bindings_is_bound(g_bind, n, kind)) return;
-        missing += missing.empty() ? n : std::string(", ") + n;
-    };
-    for (const char* n : kRefreshFns) need(n, OL_CR_BIND_FN);
-    for (const char* n : kRefreshFields) need(n, OL_CR_BIND_FIELD);
-    for (const char* n : kRefreshConsts) need(n, OL_CR_BIND_CONST);
-    if (missing.empty()) return true;
+    for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; r->name; ++r) {
+        if (ol_cr_bindings_is_bound(g_bind, r->name, r->kind)) continue;
+        (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, r->name, nullptr);
+        missing += missing.empty() ? r->name : std::string(", ") + r->name;
+    }
     if (!g_warned_unbound) {
         g_warned_unbound = true;
         log_line("WARN", ("pre-launch re-read unavailable: unbound " + missing).c_str());
@@ -259,6 +274,8 @@ struct D2sLayout {
 constexpr D2sLayout kLayoutCurrent = {0x12B, 48, 0x78, 0x18, 0x1B, 0x14, 0xF8, 0xF7, true, true};
 constexpr D2sLayout kLayoutMiddle = {0x14, 16, 0x88, 0x28, 0x2B, 0x24, 0xD0, 0xCF, true, true};
 constexpr D2sLayout kLayoutOldest = {0x08, 16, 0x26, 0x22, 0x24, 0x18, 0, 0, false, false};
+constexpr uint32_t kMovedNameVersion = 0x63;
+constexpr size_t kMovedNameAt = 0x10B;
 
 template <typename T>
 T rd(const std::vector<uint8_t>& b, size_t at) {
@@ -292,8 +309,11 @@ bool parse_d2s_summary(const std::vector<uint8_t>& b, D2sSummary* out) {
     const D2sLayout& l = current ? kLayoutCurrent : (version == kOldestVersion ? kLayoutOldest : kLayoutMiddle);
     if (b.size() < l.name + l.name_len || b.size() < l.edition + 1 || b.size() < l.appearance + kAppearanceLen)
         return false;
+    size_t name_at = l.name;
+    if (&l == &kLayoutMiddle && (version >= kMovedNameVersion || b[l.name] == 0)) name_at = kMovedNameAt;
+    if (b.size() < name_at + l.name_len) return false;
     *out = {};
-    std::memcpy(out->name, b.data() + l.name, l.name_len);
+    std::memcpy(out->name, b.data() + name_at, l.name_len);
     std::memcpy(out->appearance, b.data() + l.appearance, kAppearanceLen);
     out->klass = b[l.klass];
     out->level = b[l.level];
@@ -480,7 +500,6 @@ int refresh_character(const uint8_t* ref, const char* expected) {
     void* entry = entry_at(ref);
     if (!entry || e_name(entry)[0] == '\0') return OL_CR_REFRESH_INVALID_CHARACTER;
     if (expected && ascii_casecmp(expected, e_name(entry), 256) != 0) return OL_CR_REFRESH_CHARACTER_CHANGED;
-    if (!refresh_available()) return OL_CR_REFRESH_RELOADED;
     return refresh_offline(entry);
 }
 
@@ -520,10 +539,14 @@ bool resolve_pending(PendingChoice* p) {
 
 /* ── 1103 PrepareFrontendCharacterLaunchWithEnvironmentWarning ──────── */
 
-void prepare_export(void* ref) {
+void prepare_launch(void* ref) {
     clear_pending();
     auto orig = b_fn<void(void*)>("game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning");
 
+    if (!refresh_available()) {
+        if (orig) orig(ref);
+        return;
+    }
     if (!ref) {
         log_route("prepare", "no-character-index");
         return;
@@ -557,11 +580,15 @@ void prepare_export(void* ref) {
 
 /* ── 1066 LaunchFrontendCharacterWithEnvironmentWarning ─────────────── */
 
-bool launch_export(uint32_t difficulty, void* ref_in) {
+bool launch_character(uint32_t difficulty, void* ref_in) {
     PendingChoice p = {};
     const bool pending = take_pending(&p);
     auto orig = b_fn<uintptr_t(uint32_t, void*)>("game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning");
 
+    if (!refresh_available()) {
+        if (orig) orig(difficulty, ref_in);
+        return true;
+    }
     uint8_t local[OL_CR_FRONTEND_REF_MAX] = {};
     if (pending) {
         if (!resolve_pending(&p)) return false;
@@ -591,20 +618,23 @@ bool launch_export(uint32_t difficulty, void* ref_in) {
 
 /* ── 1067 LaunchSelectedFrontendCharacterWithEnvironmentWarning ─────── */
 
-void launch_selected_export(uint64_t context, uint32_t difficulty) {
+void launch_selected(uint64_t context, uint32_t difficulty) {
     PendingChoice p = {};
     const bool pending = take_pending(&p);
     auto orig = b_fn<void(uint64_t, uint32_t)>(
         "game.fn.original_LaunchSelectedFrontendCharacterWithEnvironmentWarning");
 
+    if (!refresh_available()) {
+        if (orig) orig(context, difficulty);
+        return;
+    }
     uint8_t local[OL_CR_FRONTEND_REF_MAX] = {};
     if (pending) {
         if (!resolve_pending(&p)) return;
         std::memcpy(local, p.ref, sizeof(local));
     } else {
         uint8_t sel[128] = {};
-        auto get = b_fn<void(void*)>("game.fn.frontend_get_selected");
-        if (get) get(sel);
+        b_fn<void(void*)>("game.fn.frontend_get_selected")(sel);
         if (!fld_rd<bool>(sel, b_fld("game.field.frontend_selection.valid"))) {
             log_route("selected", "no-selected-character");
             if (orig) orig(context, difficulty);
@@ -625,18 +655,41 @@ void launch_selected_export(uint64_t context, uint32_t difficulty) {
     if (orig) orig(context, difficulty);
 }
 
+/* ── Exception barrier: nothing may unwind into game frames ─────────── */
+
+constexpr const char* kExceptionLine = "Offline character launch failed: an internal exception was caught.";
+
+void prepare_export(void* ref) {
+    try {
+        prepare_launch(ref);
+    } catch (...) {
+        log_line("ERROR", kExceptionLine);
+    }
+}
+
+bool launch_export(uint32_t difficulty, void* ref) {
+    try {
+        return launch_character(difficulty, ref);
+    } catch (...) {
+        log_line("ERROR", kExceptionLine);
+        return false;
+    }
+}
+
+void launch_selected_export(uint64_t context, uint32_t difficulty) {
+    try {
+        launch_selected(context, difficulty);
+    } catch (...) {
+        log_line("ERROR", kExceptionLine);
+    }
+}
+
 /* ── Main-menu tick ─────────────────────────────────────────────────── */
 
 void show_load_failed() {
-    // TODO(dirty addendum): game routines that close ConfirmationModal and open a confirmation modal.
-    auto close = b_fn<void(const char*)>("game.fn.ui_close_panel");
-    auto open = b_fn<void(const char*, const char*, const char*)>("game.fn.ui_open_confirmation_modal");
-    if (!close || !open) {
-        log_unbound("Character load failed", !close ? "game.fn.ui_close_panel" : "game.fn.ui_open_confirmation_modal");
-        return;
-    }
-    close("ConfirmationModal");
-    open("d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose");
+    b_fn<void(const char*)>("game.fn.ui_close_panel")("ConfirmationModal");
+    b_fn<void(const char*, const char*, const char*)>("game.fn.ui_open_confirmation_modal")(
+        "d2rloader:D2RLoaderCharacterLoadFailed", "strOk", "strClose");
 }
 
 void cancel_closed_difficulty_modal() {
@@ -658,8 +711,7 @@ void update_launch_buttons(void* main_menu) {
     void* tcp = find(main_menu, "TCP");
     if (!quick && !tcp) return;
     uint8_t sel[128] = {};
-    auto get = b_fn<void(void*)>("game.fn.frontend_get_selected");
-    if (get) get(sel);
+    b_fn<void(void*)>("game.fn.frontend_get_selected")(sel);
     const bool on = fld_rd<bool>(sel, b_fld("game.field.frontend_selection.valid")) &&
                     entry_at(sel + b_fld("game.field.frontend_selection.ref")) != nullptr;
     if (quick) set_enabled(quick, on);
@@ -671,7 +723,7 @@ void update_launch_buttons(void* main_menu) {
 /* ── Public entry points ────────────────────────────────────────────── */
 
 extern "C" void ol_cr_frontend_tick(void* main_menu) {
-    if (!g_bind || !main_menu) return;
+    if (!g_bind || !main_menu || !launch_bindings_bound()) return;
     if (g_load_failed) {
         g_load_failed = false;
         show_load_failed();

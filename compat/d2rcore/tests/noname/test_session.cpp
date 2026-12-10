@@ -33,6 +33,7 @@ uint8_t g_debug_disabled[2] = {0, 0x77};
 bool g_mod_disabled = false;
 uint8_t g_toggles[20];
 uint32_t g_materials_limit = 99;
+uint32_t fake_materials_limit() { return g_materials_limit; }
 FakeItemData g_item_data;
 bool g_has_data = true;
 int g_stash_resets = 0;
@@ -111,7 +112,7 @@ struct Fixture {
                       uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t) = nullptr;
     uint8_t (*f216)() = nullptr;
 
-    explicit Fixture(bool bind_all = true) {
+    explicit Fixture(bool bind_all = true, bool bind_debug_flag = true) {
         g_logs.clear();
         g_task_calls = g_cheats_calls = g_toggle_calls = g_stash_resets = 0;
         g_names_set_calls = g_names_apply_calls = 0;
@@ -149,13 +150,13 @@ struct Fixture {
             b.set_fn("game.fn.setting_get_value", reinterpret_cast<V>(fake_setting_value));
             b.set_fn("game.fn.client_local_player_unit", reinterpret_cast<V>(fake_local_player));
             b.set_fn("core.debug.mod_disabled_debug", reinterpret_cast<V>(fake_mod_disabled));
-            b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
+            if (bind_debug_flag) b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
             for (int i = 0; i < 20; ++i) {
                 char name[48];
                 std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
                 b.set_var(name, &g_toggles[i]);
             }
-            b.set_var("core.config.set_materials_limit", &g_materials_limit);
+            b.set_fn("core.settings.stash_set_materials_limit", reinterpret_cast<V>(fake_materials_limit));
         }
         ol_cr_session_register(t.get(), b.get());
         f108 = t.find_by_ordinal<void*(void*, void*)>(108);
@@ -197,7 +198,7 @@ void test_S1_108_reset_log_and_cheats_on() {
     CR_CHECK(!ol::cr::network::leave_requested());
     CR_CHECK(!ol::cr::network::server_ending());
     CR_CHECK(ol_cr_session_automap_armed());
-    CR_CHECK(ol_cr_session_item_names_armed());
+    CR_CHECK(!ol_cr_session_item_names_armed());
     CR_CHECK_EQ(g_stash_resets, 1);
     CR_CHECK_EQ(g_cheats_value, 1);
     CR_CHECK_EQ(zeroed_toggles(), 0);
@@ -230,6 +231,16 @@ void test_S4_108_unbound() {
     CR_CHECK(logged("ERROR CreateNativeGameTask: game.fn.native_game_task is unbound"));
     CR_CHECK(logged("ERROR CreateNativeGameTask: game.fn.set_cheats_enabled is unbound"));
     CR_CHECK(ol_cr_session_automap_armed());
+}
+
+void test_S4b_108_unbound_debug_flag_is_off() {
+    Fixture f(true, false);
+    int task = 0;
+    f.f108(&task, nullptr);
+    CR_CHECK_EQ(g_cheats_calls, 1);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK(logged("ERROR CreateNativeGameTask: game.var.debug_disabled is unbound"));
 }
 
 void test_S5_210_forwards_all_14() {
@@ -338,8 +349,7 @@ void test_S11_216_unbound() {
 
 void test_S12_item_names_toggle_mode_restores_off() {
     Fixture f;
-    int task = 0;
-    f.f108(&task, nullptr);
+    ol_cr_session_arm_item_names();
     g_names_byte = 1;
     ol_cr_session_ui_frame_restore();
     CR_CHECK_EQ(g_names_set_calls, 0);
@@ -353,8 +363,7 @@ void test_S12_item_names_toggle_mode_restores_off() {
 
 void test_S13_item_names_hold_mode_is_dropped() {
     Fixture f;
-    int task = 0;
-    f.f108(&task, nullptr);
+    ol_cr_session_arm_item_names();
     g_name_mode = 0;
     g_names_byte = 1;
     enter_game();
@@ -366,13 +375,23 @@ void test_S13_item_names_hold_mode_is_dropped() {
 
 void test_S14_item_names_matching_state_untouched() {
     Fixture f;
-    int task = 0;
-    f.f108(&task, nullptr);
+    ol_cr_session_arm_item_names();
     enter_game();
     ol_cr_session_ui_frame_restore();
     CR_CHECK_EQ(g_names_set_calls, 0);
     CR_CHECK_EQ(g_names_apply_calls, 0);
     CR_CHECK(!ol_cr_session_item_names_armed());
+}
+
+void test_S15_108_leaves_item_names_alone() {
+    Fixture f;
+    int task = 0;
+    f.f108(&task, nullptr);
+    g_names_byte = 1;
+    enter_game();
+    ol_cr_session_ui_frame_restore();
+    CR_CHECK_EQ(g_names_byte, 1);
+    CR_CHECK_EQ(g_names_set_calls, 0);
 }
 
 } // namespace
@@ -382,6 +401,7 @@ int main() {
     test_S2_108_debug_disabled_by_game();
     test_S3_108_debug_disabled_by_mod_marker();
     test_S4_108_unbound();
+    test_S4b_108_unbound_debug_flag_is_off();
     test_S5_210_forwards_all_14();
     test_S6_109_110_table();
     test_S7_109_default_limit_when_unbound();
@@ -392,6 +412,7 @@ int main() {
     test_S12_item_names_toggle_mode_restores_off();
     test_S13_item_names_hold_mode_is_dropped();
     test_S14_item_names_matching_state_untouched();
+    test_S15_108_leaves_item_names_alone();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }

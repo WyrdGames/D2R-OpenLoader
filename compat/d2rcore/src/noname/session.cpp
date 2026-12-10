@@ -7,7 +7,9 @@
 #include "session.h"
 
 #include "network.hpp"
+#include "openloader/compat/d2rcore_record.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -39,11 +41,11 @@ struct SessionBindings {
     int32_t (*setting_value)(void*);
     void* (*local_player_unit)(void);
     bool (*mod_disabled_debug)(void);
+    uint32_t (*materials_limit)(void);
     void (*log)(const char*, const char*);
 
     uint8_t* debug_disabled;
     uint8_t* debug_toggles[kDebugToggleCount];
-    uint32_t* config_materials_limit;
 
     intptr_t f_material_quantity;
     intptr_t f_unit_kind;
@@ -51,11 +53,10 @@ struct SessionBindings {
 
 SessionBindings g_sb{};
 
-bool g_automap_armed = false;
-bool g_automap_stored = false;
-bool g_names_armed = false;
-// TODO(209): ordinal 209 sets this; until it is implemented it keeps its process-start value, off.
-bool g_names_remembered = false;
+std::atomic<bool> g_automap_armed{false};
+std::atomic<bool> g_automap_stored{false};
+std::atomic<bool> g_names_armed{false};
+std::atomic<bool> g_names_remembered{false};
 void (*g_stash_tab_reset)(void) = nullptr;
 
 void log_line(const char* level, const char* message) {
@@ -70,6 +71,7 @@ void log_unbound(const char* export_name, const char* binding) {
     char line[160];
     std::snprintf(line, sizeof(line), "%s: %s is unbound", export_name, binding);
     log_line("ERROR", line);
+    (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, binding, nullptr);
 }
 
 bool automap_open() { return g_sb.ui_flag_get(kAutomapFlag) != 0; }
@@ -77,13 +79,14 @@ bool automap_open() { return g_sb.ui_flag_get(kAutomapFlag) != 0; }
 void per_game_reset() {
     ol_cr_network_clear_end_game();
     g_automap_armed = true;
-    g_names_armed = true;
+    // TODO(209): arm the item-names re-apply here once ordinal 209 sets the remembered value (launch-session-addendum-2 (a)).
     if (g_stash_tab_reset) g_stash_tab_reset();
 }
 
 void apply_debug_policy() {
-    const bool off = (g_sb.mod_disabled_debug && g_sb.mod_disabled_debug()) ||
-                     (g_sb.debug_disabled && *g_sb.debug_disabled == 1);
+    if (!g_sb.debug_disabled) log_unbound("CreateNativeGameTask", "game.var.debug_disabled");
+    const bool off = !g_sb.debug_disabled || *g_sb.debug_disabled == 1 ||
+                     (g_sb.mod_disabled_debug && g_sb.mod_disabled_debug());
     if (off) {
         for (uint8_t* byte : g_sb.debug_toggles)
             if (byte) *byte = 0;
@@ -151,8 +154,9 @@ bool read_level(void* unit, uint32_t* level) {
 }
 
 uint32_t level_cap() {
-    if (!g_sb.config_materials_limit) return kMaterialsLimitDefault;
-    return *g_sb.config_materials_limit < kMaterialsLimitMax ? *g_sb.config_materials_limit : kMaterialsLimitMax;
+    if (!g_sb.materials_limit) return kMaterialsLimitDefault;
+    const uint32_t limit = g_sb.materials_limit();
+    return limit < kMaterialsLimitMax ? limit : kMaterialsLimitMax;
 }
 
 uint32_t NONAME_109(void* unit) {
@@ -217,6 +221,7 @@ extern "C" void ol_cr_session_set_stash_tab_reset(void (*reset)(void)) { g_stash
 extern "C" bool ol_cr_session_automap_armed(void) { return g_automap_armed; }
 extern "C" bool ol_cr_session_automap_stored(void) { return g_automap_stored; }
 extern "C" bool ol_cr_session_item_names_armed(void) { return g_names_armed; }
+extern "C" void ol_cr_session_arm_item_names(void) { g_names_armed = true; }
 
 extern "C" void ol_cr_session_reset_state(void) {
     g_automap_armed = false;
@@ -251,7 +256,7 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
         std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
         g_sb.debug_toggles[i] = static_cast<uint8_t*>(ol_cr_bindings_get_var(b, name));
     }
-    g_sb.config_materials_limit = static_cast<uint32_t*>(ol_cr_bindings_get_var(b, "core.config.set_materials_limit"));
+    g_sb.materials_limit = get_fn<decltype(g_sb.materials_limit)>(b, "core.settings.stash_set_materials_limit");
 
     g_sb.f_material_quantity = ol_cr_bindings_get_field(b, "game.field.item_data.material_quantity");
     g_sb.f_unit_kind = ol_cr_bindings_get_field(b, "game.field.unit.kind");

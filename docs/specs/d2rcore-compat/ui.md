@@ -285,9 +285,10 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 
 `void UpdateWidget(Widget* w)` — replaces the game's base widget update.
 
-1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; the 216 re-apply `ol_cr_session_ui_frame_restore()` (group 15); the main-menu tick `ol_cr_frontend_tick()` (group 09); `core.notify.ui_frame()`.
+1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; the 216 re-apply `ol_cr_session_ui_frame_restore()` (group 15); `core.notify.ui_frame()`.
 2. Otherwise: if `core.net.ui_pump_requested()`, call `core.net.ui_pump()`. Then, if `w` is null, return.
 3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry).
+4. After the children update, if the vtable pointer of `w` equals `game.var.main_menu_panel_vtable`, run the main-menu tick `ol_cr_frontend_tick(w)` (group 09).
 
 ### 8.4 `DrawPanelManagerWithReloadScreen` (1168)
 
@@ -315,7 +316,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 | `game.fn` (ImGui) | `imgui_atlas_add_font`, `imgui_begin`, `imgui_end`, `imgui_text`, `imgui_button`, `imgui_same_line`, `imgui_separator`, `imgui_collapsing_header` |
 | `game.fn` (FreeType) | `ft_new_memory_face`, `ft_done_face`, `ft_set_pixel_sizes`, `ft_get_char_index` |
 | `game.fn` (other) | `console_execute`, `texture_release`, `game_alloc`, `game_free`, `file_open`, `file_size`, `file_read`, `file_close`, `text_system`, `current_language`, `font_map_resolve_face`, `reflection_enum_add_value`, `panel_find_child`, `panel_create_child`, `panel_screen_rect`, `draw_filled_rect`, `widget_update`, `widget_draw`, `widget_type_chain` |
-| `game.var` | `debug_disabled`, `overlay_room_bounds` (optional), `overlay_collision` (optional), `overlay_logical_rooms` (optional), `overlay_environment_details` (optional), `overlay_pathing_details` (optional), `invalid_texture_primary` (optional), `invalid_texture_secondary` (optional), `ft_library`, `builtin_font_table`, `builtin_font_paths`, `panel_manager` |
+| `game.var` | `debug_disabled`, `main_menu_panel_vtable`, `overlay_room_bounds` (optional), `overlay_collision` (optional), `overlay_logical_rooms` (optional), `overlay_environment_details` (optional), `overlay_pathing_details` (optional), `invalid_texture_primary` (optional), `invalid_texture_secondary` (optional), `ft_library`, `builtin_font_table`, `builtin_font_paths`, `panel_manager` |
 | `game.field` | `debug_panel_host.desecrated_zones_open`; `font_slot.face`, `font_slot.size`; `text_system.font_map`; `ft_face.size`; `ft_size.ascender`, `ft_size.descender`, `ft_size.height`, `ft_size.max_advance`; `widget.active`, `widget.visible`, `widget.name`, `widget.parent`, `widget.children`, `widget.children_count`; `type_node.name`, `type_node.next` |
 | `game.const` | none |
 

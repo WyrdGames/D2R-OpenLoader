@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -121,6 +122,7 @@ bool g_short_write = false;
 int g_prepare_calls = 0;
 FakeRef g_prepare_ref;
 bool g_prepare_opens_modal = false;
+bool g_original_throws = false;
 int g_launch_calls = 0;
 uint32_t g_launch_difficulty = 0;
 FakeRef g_launch_ref;
@@ -164,6 +166,7 @@ void* fake_find_child(void* parent, const char* name) {
 
 void fake_prepare(const void* ref) {
     ++g_prepare_calls;
+    if (g_original_throws) throw std::bad_alloc();
     std::memcpy(&g_prepare_ref, ref, sizeof(g_prepare_ref));
     if (g_prepare_opens_modal) {
         g_modal_exists = true;
@@ -173,6 +176,7 @@ void fake_prepare(const void* ref) {
 
 uintptr_t fake_launch(uint32_t d, const void* ref) {
     ++g_launch_calls;
+    if (g_original_throws) throw std::bad_alloc();
     g_launch_difficulty = d;
     std::memcpy(&g_launch_ref, ref, sizeof(g_launch_ref));
     return 0;
@@ -180,6 +184,7 @@ uintptr_t fake_launch(uint32_t d, const void* ref) {
 
 void fake_launch_selected(uint64_t ctx, uint32_t d) {
     ++g_selected_calls;
+    if (g_original_throws) throw std::bad_alloc();
     g_selected_ctx = ctx;
     g_selected_difficulty = d;
 }
@@ -297,13 +302,15 @@ struct D2sSpec {
     uint8_t klass = 1;
     uint8_t edition = 2;
     uint16_t status = 0x20;
+    size_t name_at = 0;
 };
 
 std::vector<uint8_t> make_d2s(const char* name, const D2sSpec& spec = {}) {
     std::vector<uint8_t> d(spec.size, 0);
     const bool current = spec.version == 0x69 || spec.version == 0x44520005;
     const bool oldest = spec.version == 0x47;
-    const size_t name_at = current ? 0x12B : (oldest ? 0x08 : 0x14);
+    const size_t middle_name_at = spec.name_at ? spec.name_at : (spec.version >= 0x63 ? 0x10B : 0x14);
+    const size_t name_at = current ? 0x12B : (oldest ? 0x08 : middle_name_at);
     const size_t app_at = current ? 0x78 : (oldest ? 0x26 : 0x88);
     const size_t class_at = current ? 0x18 : (oldest ? 0x22 : 0x28);
     const size_t level_at = current ? 0x1B : (oldest ? 0x24 : 0x2B);
@@ -390,6 +397,7 @@ void reset_world() {
     g_corrupt_write = g_short_write = false;
     g_prepare_calls = g_launch_calls = g_selected_calls = g_select_calls = 0;
     g_prepare_opens_modal = false;
+    g_original_throws = false;
     g_select_index = -1;
     g_logs.clear();
     g_closed.clear();
@@ -418,11 +426,14 @@ struct Fixture {
     bool (*launch)(uint32_t, void*) = nullptr;
     void (*launch_selected)(uint64_t, uint32_t) = nullptr;
 
-    explicit Fixture(bool refresh, bool ui = true) {
+    explicit Fixture(bool refresh, bool ui = true, const char* unbound = nullptr) {
         reset_world();
         bind_base(b);
         if (refresh) bind_refresh(b);
         if (ui) bind_ui(b);
+        if (unbound) b.set_const(unbound, 0);
+        for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; unbound && r->name; ++r)
+            if (std::strcmp(r->name, unbound) == 0 && r->kind == OL_CR_BIND_CONST) b.set_field(unbound, 0);
         ol_cr_register_frontend(t.get(), b.get());
         prepare = t.find_by_ordinal<void(void*)>(1103);
         launch = t.find_by_ordinal<bool(uint32_t, void*)>(1066);
@@ -777,15 +788,89 @@ void test_V22_tick_launch_buttons() {
     CR_CHECK_EQ(g_enable_calls, 4);
 }
 
-void test_V23_load_failed_modal_unbound() {
-    Fixture f(true, false);
+void test_V23_any_missing_binding_launches_untouched() {
+    size_t listed = 0;
+    for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; r->name; ++r, ++listed) {
+        Fixture f(true, true, r->name);
+        seed_ann(0x500, 2);
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        g_selection = {{1, 0, 0}, true};
+        g_prepare_opens_modal = true;
+        const FakeEntry before = g_entries[0];
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK(!ol_cr_frontend_has_pending());
+        CR_CHECK(f.launch(2, &ref));
+        f.launch_selected(7, 2);
+        ol_cr_frontend_tick(&g_main_menu);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_selected_calls, 1);
+        CR_CHECK_EQ(g_open_calls, 0);
+        CR_CHECK_EQ(g_select_calls, 0);
+        CR_CHECK(g_opened.empty());
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
+        CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
+    }
+    CR_CHECK_EQ(listed, 49u);
+}
+
+void test_V28_cancel_shows_load_failed_modal() {
+    Fixture f(true);
     seed_ann();
     std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
     FakeRef ref{1, 0, 0};
     f.prepare(&ref);
+    CR_CHECK_EQ(g_prepare_calls, 0);
     ol_cr_frontend_tick(&g_main_menu);
-    CR_CHECK(logged("ERROR Character load failed: game.fn.ui_close_panel is unbound"));
+    CR_CHECK_EQ(g_closed, std::string("ConfirmationModal"));
+    CR_CHECK_EQ(g_opened, std::string("d2rloader:D2RLoaderCharacterLoadFailed|strOk|strClose"));
     CR_CHECK(!ol_cr_frontend_load_failed());
+}
+
+void test_V29_name_offset_before_rotw() {
+    struct Case {
+        uint32_t version;
+        size_t name_at;
+        const char* stale;
+    };
+    const Case cases[] = {
+        {0x60, 0x14, nullptr}, {0x62, 0x10B, nullptr}, {0x63, 0x10B, nullptr}, {0x63, 0x10B, "Zed"},
+    };
+    for (const Case& c : cases) {
+        Fixture f(true);
+        seed_ann();
+        D2sSpec spec;
+        spec.version = c.version;
+        spec.name_at = c.name_at;
+        std::vector<uint8_t> d = make_d2s("Ann", spec);
+        if (c.stale) {
+            std::memcpy(d.data() + 0x14, c.stale, 4);
+            std::memset(d.data() + 12, 0, 4);
+            uint32_t sum = 0;
+            for (uint8_t byte : d) sum = ((sum << 1) | (sum >> 31)) + byte;
+            std::memcpy(d.data() + 12, &sum, 4);
+        }
+        write_d2s("Ann", d);
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_entries[0].level, 42);
+    }
+}
+
+void test_V30_exceptions_stay_inside_exports() {
+    Fixture f(true);
+    seed_ann();
+    g_selection = {{1, 0, 0}, true};
+    g_original_throws = true;
+    FakeRef ref{1, 0, 0};
+    f.prepare(&ref);
+    CR_CHECK(!f.launch(2, &ref));
+    f.launch_selected(7, 2);
+    CR_CHECK_EQ(g_prepare_calls + g_launch_calls + g_selected_calls, 3);
+    CR_CHECK_EQ(count_prefix("ERROR Offline character launch failed: an internal exception was caught."), 3u);
 }
 
 void test_V24_bad_header_rejected() {
@@ -886,11 +971,14 @@ int main() {
     test_V20_fail_open_when_unbound();
     test_V21_tick_cancels_closed_modal();
     test_V22_tick_launch_buttons();
-    test_V23_load_failed_modal_unbound();
+    test_V23_any_missing_binding_launches_untouched();
     test_V24_bad_header_rejected();
     test_V25_older_layouts_derive_edition();
     test_V26_cached_name_must_be_plain();
     test_V27_v71_has_no_size_or_checksum_field();
+    test_V28_cancel_shows_load_failed_modal();
+    test_V29_name_offset_before_rotw();
+    test_V30_exceptions_stay_inside_exports();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

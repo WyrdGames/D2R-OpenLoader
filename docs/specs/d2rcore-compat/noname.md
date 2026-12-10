@@ -786,7 +786,7 @@ uint32_t check_110(void* unit)
 ```
 
 `q` is the dword at `game.field.item_data.material_quantity` in the record from `game.fn.item_get_data(unit)`.
-`L` is `[d2rcore.stash] set_materials_limit` (host var `core.config.set_materials_limit`), default 99, at most 255.
+`L` is `[d2rcore.stash] set_materials_limit` (host function `core.settings.stash_set_materials_limit`), default 99, at most 255.
 
 | Case | 109 | 110 |
 |-|-|-|
@@ -804,7 +804,7 @@ void* create_native_game_task(void* a1, void* launch_params)
 
 1. Per-game reset, before the game's factory runs:
    - clear the network end-game state (`leave_requested`, `server_ending`), so the new game is never "ending";
-   - arm the automap re-apply and the item-names re-apply (§11.6);
+   - arm the automap re-apply (§11.6). The item-names re-apply is not armed until ordinal 209 sets its value;
    - run the stash-tab tracking reset that the stash hooks registered with `ol_cr_session_set_stash_tab_reset`. It
      forgets every known tab body and detached entity, releases nothing through the game, and sets the shown tab to
      none. Until the stash hooks register one, there is nothing to reset.
@@ -814,7 +814,7 @@ void* create_native_game_task(void* a1, void* launch_params)
    `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1, which is the game's default until
    its `debug_mode` command or launch flag clears it. There is no TOML key. When debug is off, the 20 game bytes
    `game.var.debug_toggle.0` to `.19` are set to 0 and `game.fn.set_cheats_enabled(0)` is called. Otherwise
-   `set_cheats_enabled(1)` is called and the bytes are left alone. `game.var.debug_disabled` itself is never written.
+   `set_cheats_enabled(1)` is called and the bytes are left alone. `game.var.debug_disabled` itself is never written. When it is unbound, debug is off and an ERROR is logged.
 
 A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 
@@ -873,8 +873,9 @@ such frame:
   `game.fn.setting_get_value(game.fn.setting_item_name_display())`. In toggle mode (1), if
   `game.fn.showitems_state_get(0)` differs from the remembered value, write the remembered value with
   `game.fn.showitems_state_set(0, value)` and apply it with `game.fn.showitems_apply_panel()`. In any other mode,
-  forget the remembered value (it becomes off). Either way the re-apply is done. Ordinal 209 sets the remembered
-  value in D2RCore; it is not implemented here yet (TODO), so the value stays off, its process-start value.
+  forget the remembered value (it becomes off). Either way the re-apply is done. In D2RCore ordinal 209 sets the
+  remembered value. It is not implemented here yet (TODO), so nothing arms this re-apply: the value would be off and
+  would force item names off in every game.
 
 ### 11.7 Data-table reload (ordinal 218)
 
@@ -1089,7 +1090,8 @@ These are pure compute functions with no side effects beyond their output parame
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
-| `core.config` | `game_port`, `automatic_port_mapping`; session (§11): `set_materials_limit`, `debug_disabled` |
+| `core.config` | `game_port`, `automatic_port_mapping` |
+| `core.settings` | `stash_set_materials_limit` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
 
 ### 16.1 Required bindings
@@ -1138,9 +1140,9 @@ is false on return.
 
 #### V15-03: Session ordinals registered
 
-109 and 110 are registered. The behaviour vectors S1–S14 are in `tests/noname/test_session.cpp`: they cover the 108
-reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
-the game byte and the mod marker, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
+109 and 110 are registered. The behaviour vectors S1–S15 are in `tests/noname/test_session.cpp`: they cover the 108
+reset (end-game state, the automap re-apply, the stash-tab reset, item names left alone), the log, the cheat policy with all 20 bytes for both
+the game byte, the mod marker and an unbound game byte, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
 toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and
 the unbound paths.
 
@@ -1239,7 +1241,8 @@ Steam mode is not supported`.
 **Setup:** each of the nine forward bindings records its arguments and returns a known value.
 **Call:** ordinals 111, 223, 126, 184, 183, 108, 159 and 196 with distinct arguments.
 **Expected:** each binding is called once with the arguments unchanged; each export returns the
-binding's value unchanged; nothing is logged.
+binding's value unchanged. Only 108 logs: its INFO line, then ERRORs for the unbound `game.var.debug_disabled` and
+`game.fn.set_cheats_enabled`.
 
 #### V15-16: Title panels and UI loaders
 
@@ -1343,8 +1346,8 @@ the game slot is not bound).
 
 **Setup:** none of the nine forward bindings is set.
 **Call:** each forward ordinal once.
-**Expected:** 0 or null from each, `0xFFFFFFFF` from 126 and 127; nine ERROR lines, each naming
-its `game.fn.*` binding.
+**Expected:** 0 or null from each, `0xFFFFFFFF` from 126 and 127; one ERROR line naming each forward's
+`game.fn.*` binding, plus 108's INFO line and its ERRORs for the two unbound debug-policy bindings.
 
 #### V15-Z08: Archive-manager request fields unbound
 
