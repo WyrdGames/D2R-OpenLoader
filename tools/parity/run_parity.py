@@ -11,9 +11,12 @@ it as its own headline; either of its files may be absent.
 The config is JSON (PROTOCOL.md "Config"); --config falls back to OL_PARITY_CONFIG. Every input it names is private, so
 when the config or a required input is absent the command prints one line naming it and exits 77 (ctest skip), and no
 output may lie inside a git work tree. Tier 2 does not apply to a config with no image-mode core.
+
+<out>/run.json names the run the outputs belong to. all and tier2 start a new run and delete the earlier outputs; tier3
+joins a run that has completed tier 2 and not tier 3, else starts one; report reads only what one run completed.
 Exit: 0 ok, 2 usage, input, output, worker protocol or patchdiff error, 3 the reference core's tier 2 worker did not
 exit 0 with a complete result whose prepare and initialize returned ok (checked by tier2 and all before patchdiff),
-77 private inputs absent.
+or report's inputs are missing or not from one completed run; 77 private inputs absent.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from pathlib import Path
 
 import parity_schema
 import private_out
+import run_manifest
 from diffcall import WORKER_EXE, Tier2Run, WorkerProtocolError
 from patchdiff import PatchdiffError
 
@@ -184,26 +188,30 @@ def trace_runs(cfg: dict) -> list[Path]:
     return runs
 
 
-def cmd_tier2(cfg: dict, out: Path) -> int:
+def has_tier2(cfg: dict) -> bool:
+    return any(core["mode"] == "image" for core in cfg["cores"].values())
+
+
+def cmd_tier2(cfg: dict, out: Path, run: dict) -> int:
     import diffcall
     import patchdiff
 
-    for name in ("patchsites.json", "patchsites.md"):
-        private_out.remove(out / name)
-    if not any(core["mode"] == "image" for core in cfg["cores"].values()):
+    if not has_tier2(cfg):
         print("run_parity: tier2: not applicable: no core runs in image mode")
+        run_manifest.complete(out, run, run_manifest.TIER2)
         return EXIT_OK
     image = Path(cfg["image"]["path"])
-    run = diffcall.run_tier2(cfg, out)
-    check_gate(cfg, run)
+    workers = diffcall.run_tier2(cfg, out)
+    check_gate(cfg, workers)
     names = _optional(cfg, "names")
     na = {label: core.get("na_reason", "core-only") for label, core in cfg["cores"].items() if core["mode"] == "core-only"}
-    sites = patchdiff.classify(run.dirs, image, names, na)
+    sites = patchdiff.classify(workers.dirs, image, names, na)
     errs = parity_schema.validate_patchsites(sites)
     if errs:
         raise InputError("patchdiff produced an invalid patchsites.json: " + "; ".join(errs[:5]))
     private_out.write_json(out / "patchsites.json", sites)
     private_out.write_text(out / "patchsites.md", patchdiff.render_markdown(sites))
+    run_manifest.complete(out, run, run_manifest.TIER2, "patchsites.json")
     return EXIT_OK
 
 
@@ -229,7 +237,7 @@ def check_gate(cfg: dict, run: Tier2Run) -> None:
         raise GateFailed(f"reference {ref}: tier 2 worker exit {code}")
 
 
-def cmd_tier3(cfg: dict, out: Path, wave: str | None, jobs: int | None) -> int:
+def cmd_tier3(cfg: dict, out: Path, run: dict, wave: str | None, jobs: int | None) -> int:
     import cases_synth
     import cases_trace
     import diffcall
@@ -237,7 +245,6 @@ def cmd_tier3(cfg: dict, out: Path, wave: str | None, jobs: int | None) -> int:
     sig = load_sigtable(Path(cfg["sigtable"]))
     coverage = load_coverage(Path(cfg["coverage"]))
     deny = set(load_deny(_optional(cfg, "deny")))
-    private_out.remove(out / "calls.jsonl")
     waves = [wave] if wave else list(WAVES)
     cases: list[dict] = []
     trace_stats: dict[str, dict] = {}
@@ -265,10 +272,11 @@ def cmd_tier3(cfg: dict, out: Path, wave: str | None, jobs: int | None) -> int:
         private_out.write_json(out / "cases" / "trace-stats.json", trace_stats)
     default_jobs = min(16, max(1, (os.cpu_count() or 2) // 2))
     diffcall.run(cases, cfg, out, jobs or default_jobs)
+    run_manifest.complete(out, run, run_manifest.TIER3, "calls.jsonl")
     return EXIT_OK
 
 
-def import_l20(cfg: dict, out: Path, run: Path) -> dict:
+def import_l20(cfg: dict, out: Path, run: Path, ours_sites: Path | None) -> dict:
     """Imports a recorded real-launcher run into <out>/recorded/; either input may be absent. Returns the build's
     recorded argument."""
     import l20_imgdiff
@@ -290,7 +298,6 @@ def import_l20(cfg: dict, out: Path, run: Path) -> dict:
         l20_replay.write(rows, meta, got["calls"])
     diff = run / l20_imgdiff.DIFF_NAME
     if diff.is_file():
-        ours_sites = out / "patchsites.json"
         image = Path(cfg["image"]["path"]) if (cfg.get("image") or {}).get("path") else None
         try:
             img = None
@@ -299,7 +306,7 @@ def import_l20(cfg: dict, out: Path, run: Path) -> dict:
                 img = patchdiff.load_image(image)
             sites = l20_imgdiff.convert(
                 l20_imgdiff.load_diff(diff), ref, Path(ref_core["core"]).name,
-                json.loads(ours_sites.read_text(encoding="utf-8")) if ours_sites.is_file() else None,
+                json.loads(ours_sites.read_text(encoding="utf-8")) if ours_sites else None,
                 img=img, source=str(diff))
         except l20_imgdiff.DiffError as exc:
             raise InputError(f"recorded image diff: {exc}") from exc
@@ -313,16 +320,20 @@ def import_l20(cfg: dict, out: Path, run: Path) -> dict:
 def cmd_report(cfg: dict, out: Path, l20_run: Path | None = None) -> int:
     import parity_report
 
+    run_manifest.clear_report(out)
+    needed = {run_manifest.TIER3: "calls.jsonl"}
+    if has_tier2(cfg):
+        needed[run_manifest.TIER2] = "patchsites.json"
+    inputs = run_manifest.verified(out, needed)
     sig = load_sigtable(Path(cfg["sigtable"]))
-    patchsites = out / "patchsites.json"
-    calls = out / "calls.jsonl"
-    recorded = import_l20(cfg, out, l20_run) if l20_run else None
+    patchsites = inputs.get(run_manifest.TIER2)
+    recorded = import_l20(cfg, out, l20_run, patchsites) if l20_run else None
     ref_mode = cfg["cores"][cfg["reference"]]["mode"]
     parity, markdown = parity_report.build(
         Path(cfg["coverage"]),
         _optional(cfg, "surface"),
-        patchsites if patchsites.is_file() else None,
-        calls if calls.is_file() else None,
+        patchsites,
+        inputs[run_manifest.TIER3],
         sig,
         recorded=recorded,
         image_mode_na=(cfg["cores"][cfg["reference"]].get("image_mode_na") or IMAGE_MODE_NA) if ref_mode == "core-only" else None,
@@ -359,13 +370,14 @@ def main(argv: list[str] | None = None) -> int:
             trace_runs(cfg)
         out = private_out.make_dir(out_raw)
         if args.command == "tier2":
-            return cmd_tier2(cfg, out)
+            return cmd_tier2(cfg, out, run_manifest.start(out))
         if args.command == "tier3":
-            return cmd_tier3(cfg, out, args.wave, args.jobs)
+            return cmd_tier3(cfg, out, run_manifest.join(out), args.wave, args.jobs)
         if args.command == "report":
             return cmd_report(cfg, out, args.l20_run)
-        cmd_tier2(cfg, out)
-        cmd_tier3(cfg, out, args.wave, args.jobs)
+        run = run_manifest.start(out)
+        cmd_tier2(cfg, out, run)
+        cmd_tier3(cfg, out, run, args.wave, args.jobs)
         return cmd_report(cfg, out, args.l20_run)
     except Skip as exc:
         print(f"run_parity: skip: {exc}")
@@ -375,6 +387,9 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_INPUT
     except GateFailed as exc:
         print(f"run_parity: E2E gate failed: {exc}", file=sys.stderr)
+        return EXIT_GATE
+    except run_manifest.RunRefused as exc:
+        print(f"run_parity: report refused: {exc}", file=sys.stderr)
         return EXIT_GATE
     except NotImplementedError as exc:
         print(f"run_parity: error: not implemented yet: {exc}", file=sys.stderr)

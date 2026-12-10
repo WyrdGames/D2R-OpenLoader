@@ -5,12 +5,17 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
+import shutil
 import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path, PureWindowsPath
 from typing import IO
+
+
+RUN_DIR = re.compile(r"\d{8}T\d{6}Z-")
 
 
 class OutputRefused(ValueError):
@@ -47,6 +52,15 @@ def new_dir(parent: Path | str) -> Path:
     """A directory no earlier run has written to."""
     stamp = time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime())
     return Path(tempfile.mkdtemp(prefix=stamp, dir=make_dir(parent)))
+
+
+def remove_runs(parent: Path | str) -> None:
+    """Deletes the directories new_dir made under parent, and nothing else."""
+    real = resolve(parent)
+    if real.is_dir():
+        for child in real.iterdir():
+            if RUN_DIR.match(child.name) and child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
 
 
 def _target(path: Path | str) -> Path:

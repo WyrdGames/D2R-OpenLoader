@@ -269,6 +269,8 @@ class RunParityTests(unittest.TestCase):
 
     def test_report_runs_and_bad_sigtable_is_input_error(self):
         cfg = self.make_config()
+        with mock.patch("cases_synth.generate", return_value=[]):
+            self.assertEqual(run_cli("tier3", "--config", str(cfg), "--out", str(self.root / "out"))[0], 0)
         code, out, _ = run_cli("report", "--config", str(cfg), "--out", str(self.root / "out"))
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("PARITY headline="))

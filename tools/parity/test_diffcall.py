@@ -553,6 +553,69 @@ class RunParityExitTests(WorkerFixture):
             self.assertEqual(self.run_cfg({"labels": {"ref": {"no_worker_json": True}}}), run_parity.EXIT_GATE)
         self.assertFalse((self.out / "patchsites.json").exists())
 
+    @contextlib.contextmanager
+    def synthetic_tiers(self):
+        """One matching tier 3 case and an empty patch diff, so a full run reports 100%."""
+        import patchdiff
+        sites = {"v": 1, "image": {"sha256": "ab" * 32}, "labels": ["ref"], "na": {}, "volatile_pages": {},
+                 "sites": [], "summary": {"by_verdict": {}, "by_kind": {}, "by_section": {}}}
+        one = lambda sig, cov, deny, wave, overlays: [case("A/1", 1)] if wave == "W1" else []
+        with mock.patch.object(patchdiff, "classify", return_value=sites), \
+                mock.patch.object(patchdiff, "render_markdown", return_value=""), \
+                mock.patch("cases_synth.generate", side_effect=one):
+            yield
+
+    def stage(self, command: str, ref_fails: bool = False) -> int:
+        ref = {"no_worker_json": True} if ref_fails else {"phases": ["load", "map", "prepare", "initialize"]}
+        cover = lambda cfg: Path(cfg["coverage"]).write_text("1\tOne\tg\tplugin\ta\n")
+        return self.run_cfg({"labels": {"ref": ref}}, command, edit=cover)
+
+    def test_report_after_a_failed_run_is_refused(self):
+        with self.synthetic_tiers():
+            self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+            self.assertIn("headline=100.0%", self.stdout.getvalue())
+            self.assertEqual(self.stage("all", ref_fails=True), run_parity.EXIT_GATE)
+            for name in ("calls.jsonl", "patchsites.json", "parity.json", "REPORT.md"):
+                self.assertFalse((self.out / name).exists(), name)
+            self.assertEqual(self.stage("report"), run_parity.EXIT_GATE)
+            self.assertNotIn("headline", self.stdout.getvalue())
+            with mock.patch.object(diffcall, "run", side_effect=RuntimeError("tier 3 broke")):
+                self.assertEqual(self.stage("all"), run_parity.EXIT_INPUT)
+            self.assertEqual(self.stage("report"), run_parity.EXIT_GATE)
+
+    def test_report_needs_every_input_from_one_run(self):
+        with self.synthetic_tiers():
+            for name in ("run.json", "calls.jsonl", "patchsites.json"):
+                self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+                (self.out / name).unlink()
+                self.assertEqual(self.stage("report"), run_parity.EXIT_GATE, name)
+                self.assertFalse((self.out / "parity.json").exists())
+            for name in ("calls.jsonl", "patchsites.json"):
+                self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+                (self.out / name).write_text((self.out / name).read_text() + "\n")
+                self.assertEqual(self.stage("report"), run_parity.EXIT_GATE, name)
+
+    def test_staged_commands_share_a_run(self):
+        run_id = lambda: json.loads((self.out / "run.json").read_text())["run"]
+        mine = self.out / "workers" / "mine"
+        mine.mkdir(parents=True)
+        with self.synthetic_tiers():
+            self.assertEqual(self.stage("tier2"), run_parity.EXIT_OK)
+            first = run_id()
+            self.assertEqual(self.stage("report"), run_parity.EXIT_GATE)
+            self.assertEqual(self.stage("tier3"), run_parity.EXIT_OK)
+            self.assertEqual(run_id(), first)
+            self.assertEqual(self.stage("report"), run_parity.EXIT_OK)
+            self.assertEqual(self.stage("tier3"), run_parity.EXIT_OK)
+            self.assertNotEqual(run_id(), first)
+            self.assertEqual(self.stage("report"), run_parity.EXIT_GATE)
+            self.assertEqual(self.stage("all"), run_parity.EXIT_OK)
+            self.assertEqual(self.stage("tier2"), run_parity.EXIT_OK)
+            self.assertFalse((self.out / "calls.jsonl").exists())
+            self.assertEqual(self.stage("report"), run_parity.EXIT_GATE)
+        self.assertEqual(len([p for p in (self.out / "workers").iterdir() if p != mine]), 1)
+        self.assertTrue(mine.is_dir())
+
     def test_reference_worker_must_exit_0(self):
         spec = {"labels": {"ref": {"phases": ["load", "map", "prepare", "initialize"], "exit": 65}}}
         self.assertEqual(self.run_cfg(spec), run_parity.EXIT_GATE)

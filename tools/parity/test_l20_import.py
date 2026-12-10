@@ -305,6 +305,8 @@ class RunParityL20Test(unittest.TestCase):
             cfg_path = root / "cfg.json"
             cfg_path.write_text(json.dumps(cfg))
             out = root / "out"
+            with mock.patch("cases_synth.generate", return_value=[]):
+                self.assertEqual(run_parity.main(["tier3", "--config", str(cfg_path), "--out", str(out)]), 0)
             self.assertEqual(run_parity.main(["report", "--config", str(cfg_path), "--out", str(out),
                                               "--l20-run", str(run)]), 0)
             parity = json.loads((out / "parity.json").read_text())

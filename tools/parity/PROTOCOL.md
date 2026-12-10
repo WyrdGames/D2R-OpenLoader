@@ -259,4 +259,15 @@ Every tool refuses to write inside a git work tree, after following symlinks.
 
 - Tier 2 workers write into `<out>/workers/<run>/<label>/`, and tier 3 workers into `<out>/workers-t3/<run>/<label>/<batch>/`. `<run>` is new for every run.
 - The reference passes the tier 2 gate only when its worker exits 0 and its `worker.json` is complete, with `prepare` and `initialize` ok.
-- Tier 2 removes the earlier `patchsites.json` before it starts, and tier 3 the earlier `calls.jsonl`. Tier 3 takes its volatile pages from `patchsites.json`.
+- Tier 3 takes its volatile pages from `patchsites.json`.
+
+### Runs (`run.json`)
+
+```
+{"v":1,"run":"<id>","stages":{"tier2":{"patchsites.json":"<sha256>"},"tier3":{"calls.jsonl":"<sha256>"}}}
+```
+
+- `all` and `tier2` start a new run. `tier3` joins the current run when it has completed tier 2 and not tier 3, and otherwise starts one.
+- Starting a run deletes the earlier outputs, including the earlier worker run directories.
+- A stage is listed only once it has completed. A tier 2 that is not applicable lists no file.
+- `report` exits 3 unless one run has completed every applicable tier and each input still has the digest that tier recorded.
