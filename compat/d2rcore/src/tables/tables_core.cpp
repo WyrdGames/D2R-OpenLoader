@@ -3,7 +3,17 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_record.hpp"
 #include <new>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace ol::cr::tables {
 
@@ -15,35 +25,62 @@ thread_local constinit std::jmp_buf g_intercept_jmp = {};
 thread_local constinit bool g_intercept_active = false;
 thread_local constinit char g_last_fatal[2048] = {};
 thread_local constinit int g_last_exit_code = 0;
-thread_local constinit bool g_did_abort = false;
 
 static thread_local ThreadState t_state{};
 ThreadState& tls() { return t_state; }
 
 // ── Error handling ──────────────────────────────────────────
-[[noreturn]] void Fatal(const char* msg) {
-    std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", msg ? msg : "");
+#ifdef _WIN32
+// Same switch the boot lane and the mapper launcher use: 1, true, yes or on, any case.
+static bool DialogsSuppressed() {
+    char v[8] = {};
+    DWORD n = GetEnvironmentVariableA("OPENLOADER_NO_DIALOGS", v, sizeof(v));
+    if (n == 0 || n >= sizeof(v)) return false;
+    return iequals(v, "1") || iequals(v, "true") || iequals(v, "yes") || iequals(v, "on");
+}
+#endif
+
+[[noreturn]] static void StopStartup(const char* title, int exit_code, bool hard = false) {
     TablesLog("ERROR", g_last_fatal);
+    if (hard) ol::cr::record::fatal_hard(0, g_last_fatal);
+    else ol::cr::record::fatal(0, g_last_fatal);
+    g_last_exit_code = exit_code;
     if (g_intercept_active) std::longjmp(g_intercept_jmp, 1);
-    std::abort();
+#ifdef _WIN32
+    if (!DialogsSuppressed())
+        MessageBoxA(nullptr, g_last_fatal, title,
+                    MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
+#else
+    (void)title;
+#endif
+    std::_Exit(exit_code);
 }
 
-[[noreturn]] void TablesAbort(const char* reason) {
-    std::snprintf(g_last_fatal, sizeof(g_last_fatal), "Table load aborted: %s",
-                  reason ? reason : "no reason given");
-    TablesLog("ERROR", g_last_fatal);
-    g_did_abort = true;
-    if (g_intercept_active) std::longjmp(g_intercept_jmp, 2);
-    std::abort();
+static void FormatTableFatal(const char* table, int64_t row, const char* check) {
+    if (!check) check = "an unspecified check failed";
+    int n = 0;
+    if (table && row >= 0)
+        n = std::snprintf(g_last_fatal, sizeof(g_last_fatal),
+            "Table check failed: %s, row %lld: %s.", table, static_cast<long long>(row), check);
+    else if (table)
+        n = std::snprintf(g_last_fatal, sizeof(g_last_fatal),
+            "Table check failed: %s: %s.", table, check);
+    else
+        n = std::snprintf(g_last_fatal, sizeof(g_last_fatal), "Table check failed: %s.", check);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(g_last_fatal))
+        std::snprintf(g_last_fatal + n, sizeof(g_last_fatal) - static_cast<size_t>(n),
+            " D2RLoader stopped startup instead of running the game with this table.");
 }
 
-[[noreturn]] void TablesExit(int code) {
-    g_last_exit_code = code;
-    char msg[64];
-    std::snprintf(msg, sizeof(msg), "Table load ended the process with exit code %d.", code);
-    TablesLog("ERROR", msg);
-    if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
-    std::exit(code);
+[[noreturn]] void TableFatal(const char* table, int64_t row, const char* check) {
+    FormatTableFatal(table, row, check);
+    StopStartup("D2RLoader Table Error", kTableCheckExitCode);
+}
+
+[[noreturn]] void TableFatalHard(const char* table, int64_t row, const char* check) {
+    FormatTableFatal(table, row, check);
+    StopStartup("D2RLoader Table Error", kTableCheckExitCode, true);
 }
 
 void TablesLog(const char* level, const char* msg) {
@@ -59,37 +96,32 @@ void TablesLog(const char* level, const char* msg) {
 
 [[noreturn]] void ExcelDialogFatal(int kind, const char* table,
                                    const char* reason) {
-    char buf[2048];
     if (!reason)
         reason = (kind == 0) ? "unknown compatibility failure"
                              : "unknown compilation failure";
     if (kind == 0) {
-        std::snprintf(buf, sizeof(buf),
+        std::snprintf(g_last_fatal, sizeof(g_last_fatal),
             "Excel compiled-code page could not be loaded safely: %s (%s). "
             "D2RLoader stopped startup instead of using formula offsets "
             "with the wrong code.",
             table ? table : "", reason);
     } else {
-        std::snprintf(buf, sizeof(buf),
+        std::snprintf(g_last_fatal, sizeof(g_last_fatal),
             "Excel TXT table could not be loaded: %s (reason=%s). "
             "D2RLoader stopped startup instead of silently falling back "
             "to a BIN while full TXT loading is active.",
             table ? table : "", reason);
     }
-    std::snprintf(g_last_fatal, sizeof(g_last_fatal), "%s", buf);
-    TablesLog("ERROR", buf);
-    g_last_exit_code = 210;
-    if (g_intercept_active) std::longjmp(g_intercept_jmp, 3);
-    std::exit(210);
+    StopStartup("D2RLoader Excel Error", kExcelDialogExitCode);
 }
 
 // ── Table rows ──────────────────────────────────────────────
-TableRows::TableRows(const char* stride_const) : stride(0) {
+TableRows::TableRows(const char* table, const char* stride_const) : stride(0) {
     intptr_t s = bcon(stride_const);
     if (s <= 0) {
         char msg[256];
-        std::snprintf(msg, sizeof(msg), "Table row stride %s is not bound.", stride_const);
-        Fatal(msg);
+        std::snprintf(msg, sizeof(msg), "row stride %s is not bound", stride_const);
+        TableFatal(table, kNoRow, msg);
     }
     stride = static_cast<size_t>(s);
 }
@@ -140,7 +172,7 @@ void VecGrow(void* v, int64_t n, size_t es) {
     auto af = mem_alloc_fn();
     auto ff = mem_free_fn();
     void* nb = af(static_cast<size_t>(nc) * es, kTableAlign);
-    if (!nb) TablesAbort("vector storage allocation failed");
+    if (!nb) TableFatalHard(nullptr, kNoRow, "game vector storage allocation failed");
     int64_t cnt = fr<int64_t>(v, cc);
     void* old = fr<void*>(v, dd);
     if (old && cnt > 0)
@@ -151,7 +183,7 @@ void VecGrow(void* v, int64_t n, size_t es) {
 }
 
 void VecResize(void* v, int64_t n, size_t es) {
-    if (n > VecElemLimit(es)) TablesAbort("vector element count exceeds the size limit");
+    if (n > VecElemLimit(es)) TableFatalHard(nullptr, kNoRow, "game vector element count exceeds the size limit");
     VecGrow(v, n, es);
     auto dd = bfld("game.field.vector.data");
     auto cc = bfld("game.field.vector.count");

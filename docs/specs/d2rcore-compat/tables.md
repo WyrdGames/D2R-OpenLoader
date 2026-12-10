@@ -8,12 +8,13 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 - **Bindings.** Game-side dependencies are neutral bindings filled by the host: `game.fn.<name>` (function), `game.var.<name>` (global), `game.field.<object>.<name>` (field of a game object), `game.const.<name>` (game constant or size). No layout, offset or size is implied, and scalar widths are only those this spec states. An implementation reaches every game field only through its binding.
 - **Original.** `game.fn.<Export>.original` is the game routine the export replaces. "Call original" means call it with the export's own arguments, unchanged (all register and stack arguments), and return its result.
 - **Data set.** Game data tables exist per *data set*. `tables(v) = game.fn.get_data_tables(v)` returns the table bank for data-set selector `v`, or null. `v` comes from `game.field.unit.data_set` (unit), `game.field.game.data_set` (game) or an explicit argument.
-- **Row ranges.** A row of table `T` is addressed by its zero-based index. `T.count` and per-range begin indices are bindings (§8). Rows of a table are a contiguous array with a fixed row size: "row r" of `T` is `T.rows + r × game.const.<table>_row_stride` (`level_row_stride`, `skill_row_stride`, `missile_row_stride`, `item_type_row_stride`, `gem_row_stride`, `item_record_stride`, `affix_row_stride`, `rare_name_row_stride`). A stride that is unbound or not positive → `Fatal("Table row stride <binding name> is not bound.")`.
+- **Row ranges.** A row of table `T` is addressed by its zero-based index. `T.count` is a binding (§8). Rows of a table are a contiguous array with a fixed row size: "row r" of `T` is `T.rows + r × game.const.<table>_row_stride` (`level_row_stride`, `skill_row_stride`, `missile_row_stride`, `item_type_row_stride`, `gem_row_stride`, `item_record_stride`, `affix_row_stride`, `rare_name_row_stride`). A stride that is unbound or not positive → `TableFatal(T, none, "row stride <binding name> is not bound")`.
+- **Range bounds.** A range bound (`weapons_begin`, `armor_begin`, `misc_begin`, `prefix_begin`, `suffix_begin`, `automagic_begin`, `range0_begin`, `range1_begin`) is a pointer-width field holding a *row pointer* into its table, not an index. Its index is `(p − T.rows) / stride`. The bound is *invalid* (index −1) when `p` or `T.rows` is null, `p < T.rows`, `p − T.rows` is not a multiple of the stride, or the index exceeds `T.count`. Index `T.count` (the end pointer) is valid. Range rules below are stated on these indices.
 - **Game random step.** `Step(seed)` advances a game seed pair `{lo, hi}`: `x = lo * 1791398085 + hi` (unsigned, no overflow); store `lo = x mod 2^32` and `hi = x div 2^32`; the step's result is the new `lo`. This is the game's documented seed step. Item seeds are `game.field.item_data.seed`; game seeds are `game.field.game.seed`; some exports receive a pointer to a seed pair.
-- **Game vector.** Several exports operate on a game *growable array* `V` with bound fields `data`, `count` and `capacity` (signed 64-bit). Bit 63 of the stored capacity is the *external* flag (storage not owned by `V`, must not be freed); the capacity value is the stored word with bit 63 cleared, and writing a capacity keeps the flag as the step says. Element size is a `game.const.*_element_size` binding. Memory comes from `game.fn.mem_alloc(size, 16)` and is released with `game.fn.mem_free(ptr)` (the allocator contract in `d2rcore_seam.h`). **Grow(V, n)**: if `n > V.capacity`: `newCap = V.capacity + V.capacity / 2`, clamped to the element-count limit (below), and raised to `n` if still smaller; allocate `newCap` elements (null → `abort()`); copy the first `V.count` elements; free the old storage unless it is null or `external`; set `data = new`, `capacity = newCap`, `external = false`. **Resize(V, n)**: `n` above the element-count limit (the largest count whose byte size fits in a signed 64-bit size) → `abort()`; `Grow(V, n)`; zero-fill elements `[V.count, n)`; `V.count = n`. Capacity never shrinks.
-- **Fatal(msg).** Write `msg` to the D2RLoader log at level `ERROR`, then `abort()`.
-- **abort().** Every `abort()` in this spec first writes `Table load aborted: <reason>` to the log at level `ERROR`, where the reason names the failed check; a process exit first logs its exit code. The log is `core.fn.log(level, message)`; without it, the line goes to standard error.
-- **ExcelDialogFatal(kind, table, reason).** Format the text below, write it to the log at level `ERROR`, show a modal error box (icon error, topmost, title `D2RLoader Excel Error`), then terminate the process with exit code 210.
+- **Game vector.** Several exports operate on a game *growable array* `V` with bound fields `data`, `count` and `capacity` (signed 64-bit). Bit 63 of the stored capacity is the *external* flag (storage not owned by `V`, must not be freed); the capacity value is the stored word with bit 63 cleared, and writing a capacity keeps the flag as the step says. Element size is a `game.const.*_element_size` binding. Memory comes from `game.fn.mem_alloc(size, 16)` and is released with `game.fn.mem_free(ptr)` (the allocator contract in `d2rcore_seam.h`). **Grow(V, n)**: if `n > V.capacity`: `newCap = V.capacity + V.capacity / 2`, clamped to the element-count limit (below), and raised to `n` if still smaller; allocate `newCap` elements (null → `TableFatal(none, none, "game vector storage allocation failed")`); copy the first `V.count` elements; free the old storage unless it is null or `external`; set `data = new`, `capacity = newCap`, `external = false`. **Resize(V, n)**: `n` above the element-count limit (the largest count whose byte size fits in a signed 64-bit size) → `TableFatal(none, none, "game vector element count exceeds the size limit")`; `Grow(V, n)`; zero-fill elements `[V.count, n)`; `V.count = n`. Capacity never shrinks.
+- **StopStartup(title, text, code).** The one failure path of this group; it never returns. Write `text` to the D2RLoader log at level `ERROR`; show `text` in a modal error box (icon error, topmost, title `title`) unless the process environment variable `OPENLOADER_NO_DIALOGS` is `1`, `true`, `yes` or `on` (any case), the switch the boot lane and the mapper launcher use; then terminate the process with exit code `code`. The log is `core.fn.log(level, message)`; without it, the line goes to standard error. Hosts without a window system only log and exit.
+- **TableFatal(table, row, check).** A table failed a check. `StopStartup("D2RLoader Table Error", text, 211)` with `text` = `Table check failed: <table>, row <row>: <check>. D2RLoader stopped startup instead of running the game with this table.` Without a row the prefix is `Table check failed: <table>: <check>.`; without a table it is `Table check failed: <check>.`. `row` is the zero-based row index. `TableFatal` reads only `OPENLOADER_NO_DIALOGS` to decide on the box, so automated callers must launch with `--no-dialogs` (or set the variable) or the box waits for a click. Every check below that names `TableFatal` gives its table, row and check text this way.
+- **ExcelDialogFatal(kind, table, reason).** Format the text below and `StopStartup("D2RLoader Excel Error", text, 210)`.
   - kind *page*: `Excel compiled-code page could not be loaded safely: <table> (<reason>). D2RLoader stopped startup instead of using formula offsets with the wrong code.` A null reason reads `unknown compatibility failure`.
   - kind *txt*: `Excel TXT table could not be loaded: <table> (reason=<reason>). D2RLoader stopped startup instead of silently falling back to a BIN while full TXT loading is active.` A null reason reads `unknown compilation failure`.
 - **Per-thread scratch.** The affix and rare-name selectors share one per-thread candidate list of `{index, weight}` pairs, cleared at the start of each call.
@@ -84,11 +85,11 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 `void LoadExcelTable(uint32 dataSet, const char* tableName, void* a3, void* a4, ExcelField* fields, size_t rowSize, void* a7)`.
 
 1. If `tableName` equals `cubemain` or `cubeserver` (ASCII case-insensitive), widen the cube row layout:
-   - Require `rowSize == game.const.cube_row_size_original`, else `abort()`.
-   - Copy the field list (at most `game.const.excel_field_max` entries; no end marker within that many entries → `abort()`). For each entry before the end marker (`game.field.excel_field.type == game.const.excel_field_end`): entries of type `game.const.excel_field_cube_input` are unchanged; for any other entry with `offset >= game.const.cube_output_base_original`, let `d = offset - cube_output_base_original`; set `offset = (d mod cube_output_stride_original) + (d div cube_output_stride_original) * cube_output_stride_widened + cube_output_base_widened`.
+   - Require `rowSize == game.const.cube_row_size_original`, else `TableFatal(tableName, none, "row size does not match the original cube row size")`.
+   - Copy the field list (at most `game.const.excel_field_max` entries; no end marker within that many entries → `TableFatal(tableName, none, "field list has no end entry")`). For each entry before the end marker (`game.field.excel_field.type == game.const.excel_field_end`): entries of type `game.const.excel_field_cube_input` are unchanged; for any other entry with `offset >= game.const.cube_output_base_original`, let `d = offset - cube_output_base_original`; set `offset = (d mod cube_output_stride_original) + (d div cube_output_stride_original) * cube_output_stride_widened + cube_output_base_widened`.
    - Continue with the copied list and `rowSize = game.const.cube_row_size_widened`.
 2. If TCS provides a table loader: `TCS.LoadTable(dataSet, tableName, a3, a4, fields, rowSize, a7)` (§2.6), which owns the whole load.
-3. Otherwise call `game.fn.LoadExcelTable.original(dataSet, tableName, a3, a4, fields, rowSize, a7)` with the (possibly widened) fields and row size. If it is unbound: `Fatal("Cannot load Excel table <tableName>: the game's table loader is not bound (game.fn.LoadExcelTable.original).")`. A load never silently does nothing.
+3. Otherwise call `game.fn.LoadExcelTable.original(dataSet, tableName, a3, a4, fields, rowSize, a7)` with the (possibly widened) fields and row size. If it is unbound: `TableFatal(tableName, none, "the game's table loader is not bound (game.fn.LoadExcelTable.original)")`. A load never silently does nothing.
    - The game's compiled tables need not match the image's field lists, so without a table-compiler service the table is compiled from its TXT source with the image's own fields: for this call only, set `game.field.launch_params.txt_mode` on `game.fn.get_launch_parameters()` to true, then restore its earlier value when the call returns or unwinds. `game.field.launch_params.txt_force` is never written here: with it set, the game also writes each compiled table to a `.bin` file in the game folder. The forced TXT counter is unchanged.
    - If `get_launch_parameters` is unbound or returns null, or `txt_mode` is not bound as a field, write nothing, log at `ERROR` `Excel table <tableName> is loaded without forcing TXT: <binding> is not bound.`, and still call the original.
 
@@ -97,7 +98,7 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 `void CompileExcelFile(uint8 dataSet, Source* source, const char* tableName, ExcelField* fields, size_t rowSize, void* a6, bool a7)` — wraps the game's TXT-to-table compile.
 
 1. Open a per-thread *string diagnostics* scope and clear its error flag (§6.1).
-2. `{path, target} = TCS.ResolveTablePaths(dataSet, tableName)`. Row count `rows = game.fn.source_row_count(source)` when `source` and its data are non-null, else unknown.
+2. `{path, target} = TCS.ResolveTablePaths(dataSet, tableName)`. `handle = game.field.source.data` of `source`; row count `rows = game.fn.source_row_count(handle)` when `source` and `handle` are non-null, else unknown. The function takes the handle itself, not `source`.
 3. Pre-hooks by name (case-insensitive): `monpet` → `TCS.PrepareMonPet`; `charstats` → `TCS.PrepareCharStats`; `levels` → `TCS.CheckLevels` (a failure is `ExcelDialogFatal(txt, path, reason)`) then `TCS.PrepareLevels`.
 4. Call original.
 5. If the string diagnostics scope recorded an error: `ExcelDialogFatal(txt, path, "a localization key is missing or the string reference pool is full; see the log")`.
@@ -127,8 +128,8 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 
 1. Count `n` = LF bytes not immediately preceded by CR (the byte before the first byte counts as "not CR").
 2. `n == 0` or empty text: call original with `text`.
-3. Size checks: `text.count < 0` or `text.count + n` overflowing a signed 64-bit size → `Fatal("Cannot load Excel text: line endings exceed the buffer size limit.")`.
-4. Rewrite every bare LF as CR LF, keeping all other bytes; new length `text.count + n`. When the capacity is too small or the storage is external, allocate a new buffer (`null` → `Fatal("Cannot load Excel text: line-ending buffer allocation failed.")`).
+3. Size checks: `text.count < 0` or `text.count + n` overflowing a signed 64-bit size → `TableFatal("Excel text", none, "line endings exceed the buffer size limit")`.
+4. Rewrite every bare LF as CR LF, keeping all other bytes; new length `text.count + n`. When the capacity is too small or the storage is external, allocate a new buffer (`null` → `TableFatal("Excel text", none, "line-ending buffer allocation failed")`).
    - External storage: call original with a temporary vector `{new buffer, new length, capacity = new length}`; `text` itself is unchanged.
    - Owned storage: free the old buffer, store the new buffer and capacity in `text`.
    - Enough owned capacity: rewrite in place (back to front).
@@ -180,29 +181,31 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 `void LoadMonPetTable(uint32 dataSet)`.
 
 1. Call `game.fn.LoadMonPetTable.original(dataSet)`. Let `T = tables(dataSet)`.
-2. Install the canonical rows from the TCS view `MonPet` in place of the original's temporary rows:
+   - The original loads MonPet through export 1038 with the image's own field list and row size, so without a TCS (§2.2 step 3) the rows it leaves are compiled from the TXT source when 1038 could force `txt_mode`.
+2. **No table compiler.** Export 1038 records, per thread, whether its last `monpet` load ran with `txt_mode` actually forced (§2.2 step 3); 1075 clears the record before calling the original. If TCS provides neither `TakeMonPetCapture` nor `ReadView` and the record is set, keep the original's rows and count exactly as they are (nothing is freed, copied or unpublished) and return. With rows and a positive count, log at `INFO`: `MonPet keeps the <count> rows the game loaded for game version <dataSet>; no table compiler is installed.` Otherwise log at `WARN`: `MonPet has no rows for game version <dataSet>: the game's loader produced none and no table compiler is installed.`
+3. With no TCS and the record not set, the rows may come from a compiled BIN: after the bank and temporary-row checks below, fail with reason `the game's rows were not compiled from TXT and no table compiler is installed` (step 4). Otherwise install the canonical rows from the TCS view `MonPet` in place of the original's temporary rows:
    - `T` null → reason `the data-table bank is unavailable`; temporary rows null or zero → `the retained target loader produced no temporary rows`; row count not representable in 32 bits → `the temporary target row count exceeds the supported range`.
    - Rows come either from this thread's compile capture `TCS.TakeMonPetCapture(dataSet)` (must match the temporary row count and size: `the compiled canonical rows do not match the temporary target rows`) or from the published view `TCS.ReadView(dataSet, "MonPet")` (`no canonical runtime view was published by the controlled Excel loader`, `the published canonical runtime view has the wrong row size`, `the published canonical runtime view does not match the temporary target row count`, `a canonical runtime row could not be copied`).
    - Copy the rows into game memory from `game.fn.mem_alloc` (`the game string allocator is unavailable`, `canonical row storage allocation failed`); with a captured code page, reserve and copy it into `game.field.tables.monpet_code` (`the MonPet code page could not reserve enough storage`) and publish the view with `TCS.PublishView(dataSet, "MonPet", rows, code)` (`the canonical runtime view could not be published`).
    - Replace `game.field.tables.monpet_rows` and `monpet_count` with the new rows; free the old rows unless external.
-3. On any failure: log at category `REJECTED` the line `MonPet canonical rows were not installed for game version <dataSet>: <reason>.` (unknown reason: `the canonical handoff failed for an unknown reason`), `TCS.UnpublishView(dataSet, "MonPet")`, free the MonPet rows (unless external) and set rows and count to empty.
+4. On any failure in step 3: log at category `REJECTED` the line `MonPet canonical rows were not installed for game version <dataSet>: <reason>.` (unknown reason: `the canonical handoff failed for an unknown reason`), `TCS.UnpublishView(dataSet, "MonPet")`, free the MonPet rows (unless external) and set rows and count to empty.
 
 ### 3.2 `LoadLevelsValidated` (1162)
 
 `void LoadLevelsValidated(uint8 dataSet)`.
 
 1. `game.fn.load_levels(dataSet)`; `T = tables(dataSet)`.
-2. `T` null or no Levels rows: `Fatal("Levels row storage is unavailable")`.
-3. `n = T.levels.count`; unless `1 <= n <= 65536`: `Fatal("Levels requires 1-65536 rows, including reserved row 0")`.
-4. For each row `i` in order (`level_row.id` is unsigned 16-bit, `level_row.act` unsigned 8-bit): `level_row.id != i` → `Fatal("Levels.Id must equal its zero-based row index")`; `level_row.act > 4` → `Fatal("Levels.Act must be 0-4")`.
+2. `T` null or no Levels rows: `TableFatal("Levels", none, "row storage is unavailable")`.
+3. `n = T.levels.count`; unless `1 <= n <= 65536`: `TableFatal("Levels", none, "Levels requires 1-65536 rows, including reserved row 0 (Levels has <n>)")`.
+4. For each row `i` in order (`level_row.id` is unsigned 16-bit, `level_row.act` unsigned 8-bit): `level_row.id != i` → `TableFatal("Levels", i, "Levels.Id must equal its zero-based row index (Id is <id>)")`; `level_row.act > 4` → `TableFatal("Levels", i, "Levels.Act must be 0-4 (Act is <act>)")`.
 
 ### 3.3 `LoadLevelDefsValidated` (1163)
 
 `void LoadLevelDefsValidated(uint8 dataSet)`.
 
 1. `game.fn.load_level_defs(dataSet)`; `T = tables(dataSet)`.
-2. `T` null or no LevelDefs rows: `Fatal("LevelDefs row storage is unavailable")`.
-3. `n = T.levels.count` outside `1..65536`: `Fatal("Levels requires 1-65536 rows, including reserved row 0")`; else `n != T.level_defs.count`: `Fatal("Levels and LevelDefs must have matching row counts")`.
+2. `T` null or no LevelDefs rows: `TableFatal("LevelDefs", none, "row storage is unavailable")`.
+3. `n = T.levels.count` outside `1..65536`: `TableFatal("LevelDefs", none, "Levels requires 1-65536 rows, including reserved row 0 (Levels has <n>)")`; else `n != T.level_defs.count`: `TableFatal("LevelDefs", none, "Levels and LevelDefs must have matching row counts (Levels <n>, LevelDefs <m>)")`.
 
 ### 3.4 `ValidateSkillsTable` (1239), `ValidateMissileTable` (1183)
 
@@ -212,11 +215,11 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
 2. If `names` is null or empty: success.
 3. `name_index.count != count` → error 2 `(count, distinct names)`.
 4. For each entry with `0 <= id < count`, keep the **first** entry enumerated for that id. Then for `id = 0..count-1`: no entry, or a null or empty name → error 3 `(id)`.
-5. Error → `Fatal` with the message, where `%s` is `tableName`:
-   - 1: `Cannot load %s: row %zu repeats ID %d (zero-based rows).`
-   - 2: `Cannot load %s: %zu rows have %zu distinct names; the counts must match.`
-   - 3: `Cannot load %s: ID %d has a missing or empty name (zero-based IDs).`
-   - Any exception inside validation: `Fatal("Cannot load %s: table validation could not complete.")`.
+5. Error → `TableFatal(tableName, row, check)`:
+   - 1: row `r`, `repeats ID <id>`.
+   - 2: no row, `<count> rows have <names> distinct names; the counts must match`.
+   - 3: no row, `ID <id> has a missing or empty name`.
+   - Any exception inside validation: `TableFatal(tableName, none, "table validation could not complete")`.
 
 ### 3.5 `BuildItemTypeRelationships` (1182)
 
@@ -227,14 +230,14 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 1. `N >= 2^31` or storage word count `!= N × W` → error 1.
 2. Depth-first post-order over all rows `t = 0..N-1` (states: unvisited, visiting, done). For a row, examine `p1` then `p2` (a zero parent is skipped): out of range (`< 0` or `>= N`) → error 2 `(t, parent)`; visiting → error 3 `(t, parent)`; unvisited → visit it first. A row is done when both parents are done.
 3. In post-order, set row `t` to: a copy of row `p1` if `p1 != 0`, else all zero; OR in row `p2` if `p2 != 0` and `p2 != p1`; set bit 0 and bit `t`.
-4. Errors → `Fatal`: 1 → `Cannot load itemtypes.txt: relationship storage does not match the loaded row count.`; 2 → `Cannot load itemtypes.txt: row %zu has an invalid reference to parent ID %d (zero-based IDs).`; 3 → `Cannot load itemtypes.txt: row %zu has circular inheritance through parent ID %d (zero-based IDs).`
+4. Errors → `TableFatal("itemtypes", row, check)`: 1 → no row, `relationship storage does not match the loaded row count (<N> rows, <words> words)`; 2 → row `t`, `invalid reference to parent ID <parent> (zero-based IDs)`; 3 → row `t`, `circular inheritance through parent ID <parent> (zero-based IDs)`. Any exception inside the build: `TableFatal("itemtypes", none, "table validation could not complete")`.
 
 ### 3.6 `LinkGemRows` (1181)
 
 `void LinkGemRows(Tables* t)`. `G = t.gems.count`, `I = t.items.count`.
 
-1. `G >= 2^31` or `G > I` → `abort()`. `G == 0` → return.
-2. Any gem row with `gem_row.item_index >= I` (non-negative) → `abort()`.
+1. `G >= 2^31` or `G > I` → `TableFatal("gems", none, "<G> gem rows exceed the <I> item rows")`. `G == 0` → return.
+2. The first gem row `g` with `gem_row.item_index >= I` (non-negative) → `TableFatal("gems", g, "item index <index> is past the <I> item rows")`.
 3. Set `item_record.gem_index = -1` on items `0..G-1` (only the first `G` item rows are reset).
 4. For each gem row `g` in order with `item_index >= 0`: `items[item_index].gem_index = g` (later gems overwrite earlier ones).
 
@@ -246,7 +249,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 ### 4.2 `ResizeCubeRows` (1174)
 
-`void* ResizeCubeRows(CubeRowsHolder* h, const size_t* n)` — `v = game.field.cube_rows_holder.rows`; `Resize(v, *n)` with element size `game.const.cube_row_size_widened`; returns `v.data`.
+`void* ResizeCubeRows(CubeRowsHolder* h, const size_t* n)` — the holder stores a *pointer* to the rows vector: `v = *(GameVector**)(h + game.field.cube_rows_holder.rows)`, read pointer-width; the vector is not inline in the holder. `Resize(v, *n)` with element size `game.const.cube_row_size_widened`; returns `v.data`. If `game.field.cube_rows_holder.rows` is unbound, `TableFatal("cubemain", -1, "cube rows vector is not bound")`; if the holder or the stored vector pointer is null, `TableFatal("cubemain", -1, "cube rows vector is missing")`. Vector V74b.
 
 ### 4.3 `MoveCubeRows` (1175)
 
@@ -260,22 +263,23 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 `void CompileCubeInputField(void* ctx, const char* text, CubeRow* row, uint32 index, void* unused, int32 line)`; output has the same signature.
 
 - Nothing happens when `text` is null or empty or `row` is null.
-- Input: `index >= game.const.cube_input_slots` → `abort()`; else `game.fn.cube_parse_input(ctx, game.field.cube_row.input(index), text, line, index)`.
-- Output: `index >= game.const.cube_output_slots` → `abort()`; else `game.fn.cube_parse_output(ctx, game.field.cube_row.output(index), text, line)`.
-- Slots address the widened cube row (§2.2).
+- Input: `index >= game.const.cube_input_slots` → `TableFatal("cubemain", none, "input slot <index> is out of range (<slots> slots) on TXT line <line>")`; else `game.fn.cube_parse_input(ctx, game.field.cube_row.input(index), text, line, index)`.
+- Output: `index >= game.const.cube_output_slots` → `TableFatal("cubemain", none, "output slot <index> is out of range (<slots> slots) on TXT line <line>")`; else `game.fn.cube_parse_output(ctx, game.field.cube_row.output(index), text, line)`.
+- Slots address the widened cube row (§2.2): `cube_row.input(i) = row + game.field.cube_row.input + i × game.const.cube_input_stride` (1038 leaves input fields where they are) and `cube_row.output(i) = row + game.const.cube_output_base_widened + i × game.const.cube_output_stride_widened`.
+- A slot layout binding that is unbound → `TableFatal("cubemain", none, "cube slot layout is not bound (<base>, <stride>)")`; an unbound parser → `TableFatal("cubemain", none, "cube field parser is not bound (<binding>)")`. Neither is skipped silently.
 
 ### 4.5 `AppendTreasureClassItem` (1176)
 
 `TcEntry* AppendTreasureClassItem(TreasureClass* tc)` — appends one entry to `game.field.tc.entries` (a game vector) and returns it.
 
-1. `count + 1` overflowing the element-count limit → `abort()`. `Grow`, zero the new entry.
+1. `count + 1` overflowing the element-count limit → `TableFatal("TreasureClassEx", none, "entry count exceeds the size limit")`. `Grow`, zero the new entry.
 2. The new entry gets `tc_entry.cum_a = tc.total_a`, `tc_entry.cum_b = tc.total_b`, `tc_entry.link = -1`; all other fields zero.
 
 ### 4.6 `SetTreasureClassItemProbability` (1177)
 
 `void SetTreasureClassItemProbability(TreasureClass* tc, TcEntry* e, int32 p, int32 onlyB)` — sets the width of entry `e` in the cumulative sequences.
 
-- `e` must be an entry of `tc` (index `k`, `0 <= k < count`), else `abort()`.
+- `e` must be an entry of `tc` (index `k`, `0 <= k < count`): not on an entry boundary → `TableFatal("TreasureClassEx", none, "entry pointer is not an entry of its class")`; `k` outside the count → `TableFatal("TreasureClassEx", k, "entry pointer is past the entry count")`.
 - `next(k)` = entry `k+1`, or the totals `{total_a, total_b}` when `k` is last.
 - If `onlyB == 0`: `dA = p - (next(k).cum_a - e.cum_a)`; add `dA` to `tc.total_a` and to `cum_a` of entries `k+1..`. Then do the same for `B`: `dB = p - (next(k).cum_b - e.cum_b)` with `next` re-read after the A update; add `dB` to `tc.total_b` and `cum_b` of entries `k+1..`.
 - If `onlyB != 0`: only the B update.
@@ -288,7 +292,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 `int32 SelectExpansionMagicAffix(Unit* item, int32 spawnableOnly, int32 force, int32 apply, int32 suffix, int32 forcedRow, int32 group)` — returns the chosen affix as a 1-based index into the whole MagicAffix table, or 0.
 
 1. Return 0 if `item` or its data is null, `T = tables(item.data_set)` is null or MagicAffix is empty.
-2. Range: `group != 0` → automagic range `[automagic_begin, count)`; else `suffix != 0` → `[suffix_begin, automagic_begin)`; else `[prefix_begin, suffix_begin)`. Return 0 if the range start is 0 or the range is empty or outside the table. `base` = range start index.
+2. Range: `group != 0` → automagic range `[automagic_begin, count)`; else `suffix != 0` → `[suffix_begin, automagic_begin)`; else `[prefix_begin, suffix_begin)`. Return 0 if the range start is 0 or invalid (§0 Range bounds), or the range is empty or outside the table. `base` = range start index.
 3. `Step(item seed)`. Unless the result is odd or `force != 0`, return 0.
 4. `rec = game.fn.get_item_record(data_set, item.class_id)`; null → 0.
 5. Affix level `alvl`: `ilvl = max(item_data.level, item_record.level)`, `q = item_record.level`, `m = item_record.magic_level`; `m != 0` → `ilvl + m`; else `ilvl < 99 - q/2` → `ilvl - q/2`; else `2*ilvl - 99`; clamp to `1..99`.
@@ -312,7 +316,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 `uint32 SelectClassicMagicAffix(Unit* item, int32 spawnableOnly, int32 force, int32 apply, int32 suffix, int32 forcedRow)`.
 
-1. Preconditions as 5.1 step 1. Range: `suffix != 0` → `[suffix_begin, automagic_begin)`, else `[prefix_begin, suffix_begin)`; invalid (start 0, empty, outside) → 0.
+1. Preconditions as 5.1 step 1. Range: `suffix != 0` → `[suffix_begin, automagic_begin)`, else `[prefix_begin, suffix_begin)`; invalid (start 0 or an invalid bound, empty, outside) → 0.
 2. `Step(item seed)`; even and `force == 0` → 0.
 3. `lvl = clamp(item_data.level + 2, 1, 99)`.
 4. Candidates (weight 1): `spawnableOnly == 0` or `a.spawnable`; `a.version < 100` or `item_data.version >= 100`; `a.level <= lvl`; `affix_item_type_allowed`.
@@ -361,7 +365,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 `uint32 LoadNamespacedStringTableSet(uint8 set)`.
 
-1. Call original; on false return 0.
+1. Call original; on false return 0. The original fills the game's set itself, reading each string JSON file through the noname export 161 (noname §6.7). That export must forward to the game, or the set stays empty and step 2 imports nothing.
 2. Under the store lock: import every string of the game's set (`set == 0` → `game.var.string_set_main`, else `game.var.string_set_alt`) for the current language into the store under namespace `d2r`, keeping each string's original id; mark the set loaded. The set is the game's key → string hash: `string_set.buckets` points to `string_set.bucket_count` (64-bit) chain heads, and each node has `string_set_node.next` (null ends the chain), `string_set_node.key` and `string_set_node.text` (each a `StrView` read through `str_view.data` and `str_view.length`; null data reads as empty) and `string_set_node.id` (unsigned 16-bit). Every bucket's chain is walked in bucket order; a node with an empty key is skipped. If the set variable or any of these fields is unbound, import nothing, log at `ERROR` `Game string set <set> is not imported: <binding> is not bound.` and continue with step 3.
 3. `set == 0`: `TCS.RebuildStringStore()` rebuilds the merged store (game, D2RLoader `d2rloader.json` and mod string JSON files); return its result. Otherwise return a non-zero value.
 
@@ -404,39 +408,39 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 ## 7. D2RLoader's own data
 
 - Strings used (namespace `d2rloader`): `d2rloader:D2RLoaderEnvironmentMismatch`, `d2rloader:D2RLoaderLevelDifferenceMismatch`.
-- Log categories: `EXCEL`, `REJECTED`, `ERROR`, `WARN`.
+- Log categories: `EXCEL`, `REJECTED`, `ERROR`, `WARN`, `INFO`.
 - Files and folders: §2.6. Byte-level formats: Group 06b.
-- Process exit code for Excel dialogs: 210.
+- Process exit codes: 210 for Excel dialogs, 211 for table checks (`TableFatal`).
 
 ## 8. Game-side bindings
 
 **Functions:** `get_data_tables`, `get_launch_parameters`, `unload_data_tables`, `load_levels`, `load_level_defs`, `source_row_count`, `vector_reserve`, `mem_alloc`, `mem_free`, `cube_parse_input`, `cube_parse_output`, `get_item_record`, `get_item_records`, `item_get_prefix`, `item_get_suffix`, `item_class_restriction`, `affix_item_type_allowed`, `rare_name_item_type_allowed`, `apply_affix`, `item_can_drop`, `item_record_is_type`, `get_language`, `string_assign`, `excel_string_slot`, and the original of exports 1025, 1038, 1039, 1040, 1075, 1184, 1200, 1206.
 
-**Fields:** `unit.data`, `unit.class_id`, `unit.data_set`; `item_data.seed`, `item_data.level`, `item_data.quality`, `item_data.version`; `game.data_set`, `game.seed`, `game.data_version`; `launch_params.txt_mode`, `launch_params.controller_ui`; `tables.levels` (rows, count), `tables.level_defs` (rows, count), `level_row.id`, `level_row.act`; `tables.item_types` (rows, count), `tables.item_type_relations` (words, word count), `item_type_row.equiv1`, `item_type_row.equiv2`; `tables.gems` (rows, count), `gem_row.item_index`; `tables.items` (rows, count, `weapons_begin`, `armor_begin`, `misc_begin`), `item_record.gem_index`, `.version`, `.level`, `.magic_level`, `.type`, `.spawnable`; `tables.magic_affixes` (rows, count, `prefix_begin`, `suffix_begin`, `automagic_begin`), `affix_row.spawnable`, `.version`, `.level`, `.max_level`, `.group`, `.frequency`, `.class_restriction`, `.rare_allowed`; `tables.rare_names` (rows, count, `range0_begin`, `range1_begin`); `tables.monpet_rows`, `tables.monpet_count`, `tables.monpet_code`; `skill_row.id`, `missile_row.id`; `name_index.count`, `.buckets`, `.bucket_count`, `name_node.next`, `.name`, `.id`; `string_set.buckets`, `.bucket_count`, `string_set_node.next`, `.key`, `.text`, `.id`; `str_view.data`, `.length`; `tc.entries`, `tc.total_a`, `tc.total_b`, `tc_entry.cum_a`, `.cum_b`, `.link`; `cube_rows_holder.rows`, `cube_row.input(i)`, `cube_row.output(i)`; `vector.data`, `.count`, `.capacity`; `excel_field.type`, `excel_field.offset`.
+**Fields:** `unit.data`, `unit.class_id`, `unit.data_set`; `item_data.seed`, `item_data.level`, `item_data.quality`, `item_data.version`; `game.data_set`, `game.seed`, `game.data_version`; `launch_params.txt_mode`, `launch_params.controller_ui`; `tables.levels` (rows, count), `tables.level_defs` (rows, count), `level_row.id`, `level_row.act`; `tables.item_types` (rows, count), `tables.item_type_relations` (words, word count), `item_type_row.equiv1`, `item_type_row.equiv2`; `tables.gems` (rows, count), `gem_row.item_index`; `tables.items` (rows, count, row-pointer bounds `weapons_begin`, `armor_begin`, `misc_begin`), `item_record.gem_index`, `.version`, `.level`, `.magic_level`, `.type`, `.spawnable`; `tables.magic_affixes` (rows, count, row-pointer bounds `prefix_begin`, `suffix_begin`, `automagic_begin`), `affix_row.spawnable`, `.version`, `.level`, `.max_level`, `.group`, `.frequency`, `.class_restriction`, `.rare_allowed`; `tables.rare_names` (rows, count, row-pointer bounds `range0_begin`, `range1_begin`); `tables.monpet_rows`, `tables.monpet_count`, `tables.monpet_code`; `skill_row.id`, `missile_row.id`; `name_index.count`, `.buckets`, `.bucket_count`, `name_node.next`, `.name`, `.id`; `string_set.buckets`, `.bucket_count`, `string_set_node.next`, `.key`, `.text`, `.id`; `str_view.data`, `.length`; `tc.entries`, `tc.total_a`, `tc.total_b`, `tc_entry.cum_a`, `.cum_b`, `.link`; `cube_rows_holder.rows` (pointer to a game vector), `source.data` (the handle), `cube_row.input` (offset of input slot 0); `vector.data`, `.count`, `.capacity`; `excel_field.type`, `excel_field.offset`.
 
 **Variables:** `missing_text`, `default_string_id` (16-bit), `final_error_reason`, `controller_kind`, `string_set_main`, `string_set_alt`.
 
-**Constants:** `excel_field_end`, `excel_field_cube_input`, `excel_field_string`, `cube_row_size_original`, `cube_row_size_widened`, `cube_output_base_original`, `cube_output_stride_original`, `cube_output_base_widened`, `cube_output_stride_widened`, `excel_field_max`, `cube_input_slots`, `cube_output_slots`, `string_id_max`, `rare_only_qualities`, `affix_class_none`, `item_class_none`, `itemtype_quest`, `classic_index_element_size`, `data_set_classic`, the row strides listed in §0, and the element sizes of each game vector.
+**Constants:** `excel_field_end`, `excel_field_cube_input`, `excel_field_string`, `cube_row_size_original`, `cube_row_size_widened`, `cube_output_base_original`, `cube_output_stride_original`, `cube_output_base_widened`, `cube_output_stride_widened`, `excel_field_max`, `cube_input_slots`, `cube_input_stride`, `cube_output_slots`, `string_id_max`, `rare_only_qualities`, `affix_class_none`, `item_class_none`, `itemtype_quest`, `classic_index_element_size`, `data_set_classic`, the row strides listed in §0, and the element sizes of each game vector.
 
 ## 9. Synthetic test vectors (fakegame)
 
 | # | Export | Setup | Call | Expected |
 |-|-|-|-|-|
 | V1 | 1162 | 3 level rows, ids `[0,1,2]`, acts `[0,4,2]` | load | returns normally |
-| V2 | 1162 | ids `[0,2,1]` | load | `Fatal("Levels.Id must equal its zero-based row index")` |
-| V3 | 1162 | ids `[0,1]`, acts `[0,5]` | load | `Fatal("Levels.Act must be 0-4")` |
-| V4 | 1163 | levels 3, level defs 2 | load | `Fatal("Levels and LevelDefs must have matching row counts")` |
-| V5 | 1163 | levels 0 | load | `Fatal("Levels requires 1-65536 rows, including reserved row 0")` |
-| V6 | 1239 | ids `[0,1,1]` | validate("skills") | `Cannot load skills: row 2 repeats ID 1 (zero-based rows).` |
-| V7 | 1183 | ids `[0,1,2]`; names `{"a":0, "b":1}` | validate("missiles") | `Fatal("Cannot load missiles: 3 rows have 2 distinct names; the counts must match.")` |
-| V8 | 1239 | 2 rows; names `{"a":0, "":1}` | validate | `Cannot load skills: ID 1 has a missing or empty name (zero-based IDs).` |
+| V2 | 1162 | ids `[0,2,1]` | load | `TableFatal("Levels", 1, "Levels.Id must equal its zero-based row index (Id is 2)")`; exit code 211 |
+| V3 | 1162 | ids `[0,1]`, acts `[0,5]` | load | `TableFatal("Levels", 1, "Levels.Act must be 0-4 (Act is 5)")` |
+| V4 | 1163 | levels 3, level defs 2 | load | `TableFatal("LevelDefs", none, "Levels and LevelDefs must have matching row counts (Levels 3, LevelDefs 2)")` |
+| V5 | 1163 | levels 0 | load | `TableFatal("LevelDefs", none, "Levels requires 1-65536 rows, including reserved row 0 (Levels has 0)")` |
+| V6 | 1239 | ids `[0,1,1]` | validate("skills") | `TableFatal("skills", 2, "repeats ID 1")` |
+| V7 | 1183 | ids `[0,1,2]`; names `{"a":0, "b":1}` | validate("missiles") | `TableFatal("missiles", none, "3 rows have 2 distinct names; the counts must match")` |
+| V8 | 1239 | 2 rows; names `{"a":0, "":1}` | validate | `TableFatal("skills", none, "ID 1 has a missing or empty name")` |
 | V9 | 1239 | 2 rows; names null | validate | success |
 | V10 | 1182 | N=4; equiv1 `[0,0,1,2]`, equiv2 `[0,0,0,1]` | build | row bits: 0→`{0}`, 1→`{0,1}`, 2→`{0,1,2}`, 3→`{0,1,2,3}`; returns 4 |
-| V11 | 1182 | N=3; equiv1 `[0,2,1]` | build | `Cannot load itemtypes.txt: row 2 has circular inheritance through parent ID 1 (zero-based IDs).` |
-| V12 | 1182 | N=2; equiv1 `[0,5]` | build | `row 1 has an invalid reference to parent ID 5` |
+| V11 | 1182 | N=3; equiv1 `[0,2,1]` | build | `TableFatal("itemtypes", 2, "circular inheritance through parent ID 1 (zero-based IDs)")` |
+| V12 | 1182 | N=2; equiv1 `[0,5]` | build | `TableFatal("itemtypes", 1, "invalid reference to parent ID 5 (zero-based IDs)")` |
 | V13 | 1182 | N=3; row 2 equiv1 0, equiv2 1 | build | row 2 → `{0,2}` (equiv2 ignored) |
 | V14 | 1181 | items 5; gems 2 with item index `[3,-1]` | link | items 0–1 gem_index −1; item 3 gem_index 0 |
-| V15 | 1181 | items 1; gems 2 | link | `abort()` |
+| V15 | 1181 | items 1; gems 2 | link | `TableFatal("gems", none, "2 gem rows exceed the 1 item rows")` |
 | V16 | 1173 | v count 2 `[7,8]`, capacity 2 | resize 5 | `[7,8,0,0,0]`, capacity 5 |
 | V17 | 1173 | v capacity 10 | resize 3 | count 3, capacity 10 |
 | V18 | 1175 | src owned, 2 rows | move | dst has src's storage; src empty |
@@ -444,12 +448,12 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V20 | 1176 | totals `{10,20}`, 0 entries | append | entry `{cum_a 10, cum_b 20, link −1}`, count 1 |
 | V21 | 1177 | entries cum_a `[0,5,9]`, total_a 12; cum_b `[0,1,2]`, total_b 3 | set(e=1, p=6, onlyB=0) | cum_a `[0,5,11]`, total_a 14; cum_b `[0,1,7]`, total_b 8 |
 | V22 | 1177 | as V21 | set(e=2, p=1, onlyB=1) | cum_a unchanged; total_b 3 |
-| V23 | 1178 | `cube_input_slots` 7; index 7 | call | `abort()` |
+| V23 | 1178 | `cube_input_slots` 7; index 7, line 0 | call | `TableFatal("cubemain", none, "input slot 7 is out of range (7 slots) on TXT line 0")` |
 | V24 | 1178 | text `""` | call | no effect |
 | V25 | 1184 | text `"a\nb\r\nc\n"` | create | original receives `"a\r\nb\r\nc\r\n"` |
 | V26 | 1184 | text `"\n"` | create | `"\r\n"` |
 | V27 | 1184 | text `"a\r\n"` | create | unchanged, original called |
-| V28 | 1038 | name `CubeMain`, rowSize ≠ original | load | `abort()` |
+| V28 | 1038 | name `CubeMain`, rowSize ≠ original | load | `TableFatal("CubeMain", none, "row size does not match the original cube row size")` |
 | V29 | 1038 | name `CubeMain`; consts original base 10, stride 5; widened base 12, stride 6; field offsets `[4, 10, 16, 23]`, end | load | offsets `[4, 12, 19, 27]` passed to TCS with widened size |
 | V30 | 1234 | range0 rows 0–2 allowed `[no,yes,yes]`; seed so `Step mod 2 = 1` | select(0) | returns 3 |
 | V31 | 1234 | no allowed rows | select(0) | 0 |
@@ -492,25 +496,36 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V68 | 1040 | `ResolveSharedPage` returns 1 with bytes `[1,2,3]` | call | `page` holds `[1,2,3]`, count 3; original not called |
 | V69 | 1040 | `ResolveSharedPage` returns 2 | call | `ExcelDialogFatal(page, tableName, "newly compiled formulas conflict with the shared page selected by another table")` |
 | V70 | 1075 | original leaves 4 temporary rows; `ReadView` gives 4 rows of the bound row size; no capture | call(0) | `monpet_rows` is a new copy of the view rows; `monpet_count` 4; old rows freed |
-| V71 | 1075 | original leaves 4 temporary rows; no view, no capture | call(0) | `REJECTED` line `MonPet canonical rows were not installed for game version 0: no canonical runtime view was published by the controlled Excel loader.`; `UnpublishView(0,"MonPet")`; rows empty, count 0 |
-| V72 | 1171 | weapon range 2 rows, both can drop; `Step = 4` | select | `weapons_begin + 0` |
+| V71 | 1075 | original leaves 4 temporary rows; TCS installed, but no view and no capture | call(0) | `REJECTED` line `MonPet canonical rows were not installed for game version 0: no canonical runtime view was published by the controlled Excel loader.`; `UnpublishView(0,"MonPet")`; rows empty, count 0 |
+| V72 | 1171 | weapon range 2 rows (bounds are row pointers), both can drop; `Step = 4` | select | index of `weapons_begin` + 0 |
 | V73 | 1171 | `weapons_begin == armor_begin` | select | −1 |
-| V74 | 1174 | holder vector count 1, capacity 1; `*n = 3` | resize | count 3; rows 1–2 zero; returns the new data pointer |
-| V75 | 1179 | `cube_output_slots` 3; index 3, text `"x"` | call | `abort()` |
+| V74 | 1174 | holder at a non-zero field offset points to a vector with count 1, capacity 1; `*n = 3` | resize | the pointed-to vector has count 3, rows 1–2 zero; the holder bytes are unchanged; returns the new data pointer |
+| V75 | 1179 | `cube_output_slots` 3; index 3, text `"x"`, line 0 | call | `TableFatal("cubemain", none, "output slot 3 is out of range (3 slots) on TXT line 0")` |
 | V76 | 1179 | index 1, text `"x"`, line 12 | call | `cube_parse_output(ctx, cube_row.output(1), "x", 12)` |
 | V77 | 1200 | original returns false | call(1) | 0; store unchanged |
 | V78 | 1200 | original true; alt set has 3 buckets: bucket 0 chains `Foo` (id 7, text `"Bar"` as a 3-byte view) → `Hireling2` (4001), bucket 2 holds `Hireling1` (4000); keys are views into one buffer | call(1), then 1203 for `Hireling1` and `Hireling2` | store has 3 keys, `d2r:Foo` = `"Bar"` with id 7; returns non-zero; `RebuildStringStore` not called; 1203 returns 4000 then 4001 |
 | V79 | 1202 | id 7 registered as `d2r:Foo` = `"Bar"` | get(7) | `"Bar"` |
 | V80 | 1202 | id 9 unregistered; missing text `"?"` | get(9) | `"?"` |
 | V81 | 1038 | no TCS loader; original bound; table `levels` | load | original called once with every argument unchanged; a cube table reaches it widened |
-| V82 | 1038 | no TCS loader; original unbound | load | `Fatal("Cannot load Excel table levels: the game's table loader is not bound …")`, logged at `ERROR` |
-| V83 | 1181 / 1162 | gem item index past the items; level ids `[0,2]` | link / load | each `abort()` and `Fatal` writes its reason to the log at `ERROR` first |
+| V82 | 1038 | no TCS loader; original unbound | load | `TableFatal("levels", none, "the game's table loader is not bound (game.fn.LoadExcelTable.original)")`, logged at `ERROR` |
+| V83 | 1181 / 1162 | gem item index past the items; level ids `[0,2]` | link / load | each is a `TableFatal` whose full text, naming the table, the row and the check, is logged at `ERROR` first: `Table check failed: gems, row 0: item index 5 is past the 1 item rows.` and `Table check failed: Levels, row 1: Levels.Id must equal its zero-based row index (Id is 2). D2RLoader stopped startup instead of running the game with this table.` |
 | V84 | 1182 | N = 40, row 33's parent is row 1; storage `40 × 2` words | build | row 33 = word 0 bits {0,1}, word 1 bit 1; the word after the storage is untouched; storage of `40 × 1` words → error 1 |
 | V85 | 1173 / 1184 | capacity with bit 63 set (external) | resize / create | external storage is copied, never freed or rewritten; the new capacity has bit 63 clear |
-| V86 | 1162 / 1239 / 1182 | rows wider than their fields; level row stride unbound | load / validate / build | rows found by stride; 16-bit ids and parents ignore neighbouring bytes; unbound stride → `Fatal("Table row stride game.const.level_row_stride is not bound.")` |
+| V86 | 1162 / 1239 / 1182 | rows wider than their fields; level row stride unbound | load / validate / build | rows found by stride; 16-bit ids and parents ignore neighbouring bytes; unbound stride → `TableFatal("Levels", none, "row stride game.const.level_row_stride is not bound")` |
 | V87 | 1239 | name index with 1, 2 and 7 buckets; an id with no node | validate | chains in every bucket are walked; the missing id → error 3 |
 | V88 | 1038 | no TCS loader; original bound; `txt_mode` false, `txt_force` false or true | load | original sees `txt_mode` true and `txt_force` unchanged; afterwards `txt_mode` false and `txt_force` unchanged; `txt_mode` also restored when the original throws; with a TCS loader the flags are untouched |
 | V89 | 1038 | no TCS loader; `launch_params.txt_mode` not bound as a field | load | no flag written; original called once; `ERROR` names `game.field.launch_params.txt_mode`. With only `txt_force` unbound, `txt_mode` is still forced and nothing is logged |
 | V90 | 1025 | `BaseSnapshotRequested` false; params non-null; startup trace active; `txt_mode` false, `txt_force` false or true | call(quiet=0) | one pass; the original sees `txt_mode` true and `txt_force` unchanged; `WriteDataVersionBuild` called; afterwards `txt_mode` false, `txt_force` unchanged and the forced TXT counter 0 |
+| V91 | 1075 | no TCS (neither `TakeMonPetCapture` nor `ReadView`); original loads `MonPet` through 1038 with `txt_mode` forced and leaves 4 rows | call(0) | rows pointer, count and contents unchanged; nothing freed; `UnpublishView` not called; `INFO` `MonPet keeps the 4 rows the game loaded for game version 0; no table compiler is installed.`; no `REJECTED` line |
+| V92 | 1075 | no TCS; original leaves no rows | call(0) | rows null, count 0, nothing freed; `WARN` `MonPet has no rows for game version 0: …` |
+| V93 | 1162 / `TableFatal` / `ExcelDialogFatal` | Levels rows null; a check with no table; an Excel TXT failure | load / call | `Table check failed: Levels: row storage is unavailable. D2RLoader stopped startup …` and `Table check failed: game vector storage allocation failed. …`, each logged at `ERROR` with exit code 211; the Excel failure keeps its text and exit code 210 |
 | V94 | 1200 | original true; `string_set_node.id` not bound as a field | call(1) | non-zero; nothing imported; `ERROR` names `game.field.string_set_node.id` |
 | V94b | 1200 | as V94, set variable for set 0 bound; `RebuildStringStore` installed | call(0) | `RebuildStringStore` called once and its result returned; nothing imported; `ERROR` names the set |
+| V95 | 1075 | no TCS; 1038 could not force `txt_mode` for `monpet` (`get_launch_parameters` returns null); original leaves 4 rows | call(0) | `REJECTED` `MonPet canonical rows were not installed for game version 0: the game's rows were not compiled from TXT and no table compiler is installed.`; rows freed; rows empty, count 0 |
+| V96 | 1170 / 1172 | items row stride wider than the record; bounds are row pointers `rows + 3×stride`, `rows + 6×stride`; `misc_begin` moved 1 byte off a row boundary | select | armor picks index 3 + k; misc returns −1 (invalid bound) |
+| V97 | 1232 / 1233 | affix bounds are row pointers; `prefix_begin` null, or `suffix_begin` past `rows + count×stride` | select (prefix) | 0 |
+| V98 | 1234 | rare-name bounds are row pointers; `range1_begin` = end pointer `rows + count×stride` | select(0) | range `[0, count)` is used; select(1) → 0 (empty range) |
+| V99 | 1039 | `source` holds handle `H` in `source.data`; `source_row_count` returns 7 and records its argument | call | `source_row_count` called once with `H`, not `source`; `CaptureCompiledTable` receives rows 7 |
+| V100 | 1178 | `cube_row.input` 20, `cube_input_stride` 10; index 2, text `"x"`, line 5 | call | `cube_parse_input(ctx, row + 40, "x", 5, 2)` |
+| V101 | 1178 | `cube_input_stride` unbound | call | `TableFatal("cubemain", none, "cube slot layout is not bound (game.field.cube_row.input, game.const.cube_input_stride)")`; the parser is not called |
+| V102 | 1179 | `cube_parse_output` unbound | call | `TableFatal("cubemain", none, "cube field parser is not bound (game.fn.cube_parse_output)")` |

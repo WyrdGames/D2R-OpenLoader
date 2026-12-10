@@ -13,6 +13,7 @@
 #include "widestats_types.hpp"
 #include "widestats_internal.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <algorithm>
@@ -25,6 +26,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace ol::cr::saves {
+void ol_cr_register_saves(ol_cr_export_table_t* exports, const ol_cr_bindings_t* bindings);
+}
 
 extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
                                          const ol_cr_bindings_t* bindings);
@@ -324,7 +329,7 @@ uint32_t g_seed;
 FakeMonStatsRow g_monstats_row;
 FakeMonStats2Row g_monstats2_row;
 FakeClient g_client{};
-uint8_t g_ctx_fail_byte;
+ol::cr::SaveCtx g_read_ctx;
 
 void reset_test_state() {
     std::memset(g_isc_rows, 0, sizeof(g_isc_rows));
@@ -415,11 +420,10 @@ void reset_test_state() {
     g_seed = 42;
     g_monstats_row = {1, 0, 0};
     g_monstats2_row = {};
-    g_ctx_fail_byte = 0;
+    g_read_ctx = {};
     ws::g_ws.debugLevel = 0;
-    ws::tl_wideItemFormat = 0;
-    ws::tl_itemReadFailed = 0;
-    ws::tl_itemReadContext = nullptr;
+    ol::cr::tl_item_read = {};
+    ol::cr::tl_read_context = nullptr;
 }
 
 void put(WideVec& v, uint32_t s, uint32_t l, int32_t val) {
@@ -2097,25 +2101,24 @@ void test_charges_family() {
         w.write(777, 16);
         w.write(65535, 16);
         FakeBitStream r{buf, 80, 0, 0, 0};
-        ws::tl_wideItemFormat = 1;
+        ol::cr::tl_item_read.wide = true;
         auto readProps = ex<void (*)(void*, void*, void*, uint32_t)>(1320);
         readProps(&item, &target, &r, 100);
         CR_CHECK_EQ(basev(target, 204, 3465), 777);
         CR_CHECK(r.byteCursor == 10 && r.bitCursor == 0 && r.error == 0);
-        CR_CHECK_EQ(ws::tl_itemReadFailed, 0);
+        CR_CHECK(!ol::cr::tl_item_read.failed);
         /* C14: no terminator */
         FakeStatList target2(0, kItem, nullptr);
         FakeBitStream r2{buf, 64, 0, 0, 0};
-        ws::tl_itemReadContext = &g_ctx_fail_byte;
+        ol::cr::tl_read_context = &g_read_ctx;
         readProps(&item, &target2, &r2, 100);
         CR_CHECK_EQ(target2.baseStats.count, 0);
         CR_CHECK_EQ(r2.error, 1);
         CR_CHECK(r2.byteCursor == 0 && r2.bitCursor == 0);
-        CR_CHECK_EQ(ws::tl_itemReadFailed, 1);
-        CR_CHECK_EQ(g_ctx_fail_byte, 1);
-        ws::tl_wideItemFormat = 0;
-        ws::tl_itemReadFailed = 0;
-        ws::tl_itemReadContext = nullptr;
+        CR_CHECK(ol::cr::tl_item_read.failed);
+        CR_CHECK(g_read_ctx.failed);
+        ol::cr::tl_item_read = {};
+        ol::cr::tl_read_context = nullptr;
     }
     /* C15 */ {
         reset_test_state();
@@ -2471,6 +2474,67 @@ void test_wire_family() {
     }
 }
 
+/* ── 1211 (saves) → game decoder → 1320 ──────────────────────────────── */
+
+void* g_nested_item = nullptr;
+void* g_nested_list = nullptr;
+FakeBitStream* g_nested_stream = nullptr;
+
+uint32_t nested_decode_item(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*) {
+    ex<void (*)(void*, void*, void*, uint32_t)>(1320)(g_nested_item, g_nested_list, g_nested_stream, 100);
+    return 10;
+}
+
+void test_decode_item_shares_wide_state() {
+    reset_test_state();
+    ol::cr::Bindings saves_bindings;
+    saves_bindings.set_fn("game.fn.DecodeItem.original",
+                          reinterpret_cast<void (*)(void)>(&nested_decode_item));
+    ol::cr::ExportTable saves_exports;
+    ol::cr::saves::ol_cr_register_saves(saves_exports.get(), saves_bindings.get());
+    using DecodeFn = uint32_t (*)(void*, const uint8_t*, int64_t, int32_t, void**, uint32_t, int32_t*);
+    auto decode = reinterpret_cast<DecodeFn>(ol_cr_export_table_find_by_ordinal(saves_exports.get(), 1211));
+    CR_CHECK(decode != nullptr);
+    if (!decode) return;
+
+    g_isc_rows[204].saveBits = 16;
+    g_isc_rows[204].saveParamBits = 1;
+    FakeItemData idata{};
+    FakeStatList isl(kExt, kItem, nullptr);
+    FakeUnit item = make_unit(kItem, &isl);
+    item.itemData = &idata;
+    uint8_t stream[16] = {};
+    TWriter w{stream, 0};
+    w.write(204, 16);
+    w.write(3465, 32);
+    w.write(777, 16);
+    w.write(65535, 16);
+    const uint8_t wide_item[12] = {0x10, 0x00, 0x88, 0x00, 0x05};
+
+    FakeStatList target(0, kItem, nullptr);
+    FakeBitStream r{stream, 80, 0, 0, 0};
+    g_nested_item = &item;
+    g_nested_list = &target;
+    g_nested_stream = &r;
+    int32_t error = 0;
+    void* out = nullptr;
+    CR_CHECK_EQ(decode(nullptr, wide_item, 12, 0, &out, 105, &error), 10u);
+    CR_CHECK_EQ(error, 0);
+    CR_CHECK_EQ(basev(target, 204, 3465), 777);
+    CR_CHECK(!ol::cr::tl_item_read.wide);
+
+    /* A property stream 1320 rejects fails the whole decode. */
+    FakeStatList target2(0, kItem, nullptr);
+    FakeBitStream truncated{stream, 64, 0, 0, 0};
+    g_nested_list = &target2;
+    g_nested_stream = &truncated;
+    ol::cr::tl_read_context = &g_read_ctx;
+    CR_CHECK_EQ(decode(nullptr, wide_item, 12, 0, &out, 105, &error), 0u);
+    CR_CHECK_EQ(error, 1);
+    CR_CHECK(g_read_ctx.failed);
+    reset_test_state();
+}
+
 } // anonymous namespace
 
 int main() {
@@ -2492,6 +2556,7 @@ int main() {
         test_combat_family();
         test_charges_family();
         test_wire_family();
+        test_decode_item_shares_wide_state();
         reset_test_state();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
