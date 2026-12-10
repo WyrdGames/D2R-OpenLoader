@@ -35,8 +35,10 @@
  * bindCore during attach.
  *
  * When absent (or a slot is NULL) the matching plugin call answers
- * OL_ERR_UNSUPPORTED. Threading: UI thread, except bindCore (attach thread)
- * and getDrawApi (ANY). Not a plugin-facing header.
+ * OL_ERR_UNSUPPORTED. Threading: UI thread, except bindCore and getLimits
+ * (the binding thread), getDrawApi (ANY) and hook withdrawal (the tearing
+ * down thread). The table and userData stay valid until that has returned.
+ * Not a plugin-facing header.
  */
 
 #ifndef OPENLOADER_SDK_HOST_BACKEND_UI_EXT_H
@@ -66,7 +68,7 @@ typedef struct ol_ui_ext_be_widget_event {
 } ol_ui_ext_be_widget_event;
 
 /* Implemented by the core, called by the host. coreContext is the value
- * bindCore received. */
+ * bindCore received; it is a token, not a pointer to read. */
 typedef struct ol_ui_ext_core_hooks {
     uint32_t structSize;
     uint32_t reserved;
@@ -91,6 +93,11 @@ typedef struct ol_ui_ext_backend {
     uint32_t structSize;
     uint32_t reserved; /* must be 0 */
 
+    /* Hands over the core hooks. Called again with hooks and coreContext NULL
+     * to withdraw them (unbind or session end): the host drops its copies
+     * before returning, safely against its UI thread, and starts no hook call
+     * afterwards. The core waits out the calls already running; a late one
+     * with the old context answers OL_ERR_UNAVAILABLE or OL_DECIDE_PASS. */
     int32_t (OL_CALL *bindCore)(const ol_ui_ext_core_hooks* hooks, void* coreContext, void* userData) OL_NOEXCEPT_TYPE;
     int32_t (OL_CALL *getLimits)(ol_uix_limits* out, void* userData) OL_NOEXCEPT_TYPE;
 

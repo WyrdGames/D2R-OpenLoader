@@ -1042,6 +1042,62 @@ void OpenApiAttachPhase() {
 	CHECK(patchOffThread() == OL_ERR_WRONG_THREAD);
 }
 
+// The host's options menu, which outlives the core.
+struct FakeMenu {
+	const ol_ui_ext_core_hooks* hooks   = nullptr;
+	void*                       context = nullptr;
+	uint64_t                    page    = 0;
+	bool                        shown   = false;
+} g_openMenu;
+
+void OpenApiHooksWithdrawn() {
+	UiQueue ui;
+	Host host;
+	ol_ui_ext_backend backend {};
+	backend.structSize = sizeof(backend);
+	backend.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.hooks   = hooks;
+		g_openMenu.context = context;
+		return OL_OK;
+	};
+	backend.addSettingsPage = [](uint64_t page, const ol_uix_settings_page_desc*, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.page  = page;
+		g_openMenu.shown = true;
+		return OL_OK;
+	};
+	backend.removeSettingsPage = [](uint64_t, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.shown = false;
+		return OL_OK;
+	};
+	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table) == OL_OK);
+	// structSize, kind, key, label, help, min, max, step, choices, choiceLabels, choiceCount, flags, default.
+	const ol_uix_setting_desc toggle {static_cast<uint32_t>(sizeof(ol_uix_setting_desc)), OL_SETTING_BOOL, "x", "X",
+	                                  nullptr, 0, 0, 0, nullptr, nullptr, 0, 0, "true"};
+	ol_uix_settings_page_desc desc {};
+	desc.structSize   = sizeof(desc);
+	desc.settingCount = 1;
+	desc.settings     = &toggle;
+	ol_settings_page page {};
+	CHECK(static_cast<const ol_ui_ext_api*>(table)->registerSettingsPage(ol_plugin {1}, &desc, &page) == OL_OK);
+	CHECK(g_openMenu.shown);
+
+	ol_uix_text_sink sink {};
+	sink.structSize = OL_UIX_TEXT_SINK_V1_SIZE;
+	sink.append     = [](void*, const char*, size_t) OL_NOEXCEPT -> ol_result { return OL_OK; };
+	CHECK(g_openMenu.hooks != nullptr);
+	if (g_openMenu.hooks == nullptr) return;
+	const auto  settingValue = g_openMenu.hooks->settingValue;
+	void* const context      = g_openMenu.context;
+	CHECK(settingValue(g_openMenu.page, "x", &sink, context) == OL_OK);
+
+	host.core.reset();
+	CHECK(g_openMenu.hooks == nullptr);
+	// A call the menu had already started reaches nothing.
+	CHECK(settingValue(g_openMenu.page, "x", &sink, context) == OL_ERR_UNAVAILABLE);
+}
+
 // A callback in flight when an unload starts finishes before the plugin's unload export runs, and the panel it
 // creates is swept with the rest, so the plugin loads again in the same session without a name conflict.
 void OpenApiUnloadRace() {
@@ -1294,6 +1350,7 @@ int main(int argc, char** argv) {
 		{"open_api_event_fault", OpenApiEventFault},
 		{"open_api_unload_race", OpenApiUnloadRace},
 		{"open_api_attach_phase", OpenApiAttachPhase},
+		{"open_api_hooks_withdrawn", OpenApiHooksWithdrawn},
 		{"open_api_lease_order", OpenApiLeaseOrder},
 		{"open_api_lease_cycle", OpenApiLeaseCycle},
 		{"open_api_retained_state", OpenApiRetainedState},

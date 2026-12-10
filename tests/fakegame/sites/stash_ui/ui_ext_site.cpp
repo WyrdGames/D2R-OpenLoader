@@ -159,9 +159,9 @@ int32_t g_hoverHooks = 0;
 uint64_t g_nextChild = 0x6100;
 
 int32_t OL_CALL uxBindCore(const ol_ui_ext_core_hooks* hooks, void* coreContext, void* /*userData*/) noexcept {
-    if (hooks == nullptr) return OL_ERR_INVALID_ARG;
+    // NULL withdraws the hooks.
     g_uixHooks = hooks;
-    g_uixCore = coreContext;
+    g_uixCore = hooks != nullptr ? coreContext : nullptr;
     return OL_OK;
 }
 

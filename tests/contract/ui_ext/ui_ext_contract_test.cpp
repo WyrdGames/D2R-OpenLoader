@@ -1913,6 +1913,88 @@ void test_unload_teardown_race() {
     CHECK(g_pagesRemoved == 1);
 }
 
+// A host that outlives the service has no hooks left, and a late call reaches nothing.
+void test_teardown_withdraws_hooks() {
+    g_host = FakeHost {};
+    ol_ui_ext_backend backend = fullBackend();
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    ol_uix_setting_desc st[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(st, 1);
+    ol_settings_page page {};
+    CHECK(service->RegisterSettingsPage(kPluginA, &sd, &page) == OL_OK);
+    ol_uix_text_sink sink {};
+    sink.structSize = OL_UIX_TEXT_SINK_V1_SIZE;
+    sink.maxBytes = 65536;
+    sink.append = [](void*, const char*, size_t) OL_NOEXCEPT -> ol_result { return OL_OK; };
+
+    // What a call already on its way holds: the functions and the context.
+    CHECK(g_host.hooks != nullptr);
+    if (g_host.hooks == nullptr) return;
+    const ol_ui_ext_core_hooks hooks = *g_host.hooks;
+    void* context = g_host.core;
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_OK);
+
+    // Binding again hands out a new context and ends the old one.
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    CHECK(g_host.core != context);
+    context = g_host.core;
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_OK);
+
+    service->Unbind();
+    CHECK(g_host.hooks == nullptr);
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_ERR_UNAVAILABLE);
+
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    context = g_host.core;
+    service.reset();
+    CHECK(g_host.hooks == nullptr);
+    CHECK(hooks.settingValue(page.value, "x", &sink, context) == OL_ERR_UNAVAILABLE);
+    CHECK(hooks.settingsAction(page.value, OL_SETTINGS_RESET, nullptr, nullptr, context) == OL_ERR_UNAVAILABLE);
+    CHECK(hooks.hoverText("Inventory", "Root/Gold", 9001, &sink, context) == OL_DECIDE_PASS);
+}
+
+std::atomic<bool> g_inHover {false};
+std::atomic<bool> g_releaseHover {false};
+
+// Teardown waits for a hook call the host is still inside.
+void test_teardown_drains_hooks() {
+    g_host = FakeHost {};
+    g_inHover = false;
+    g_releaseHover = false;
+    ol_ui_ext_backend backend = fullBackend();
+    auto service = std::make_unique<UiExtService>();
+    CHECK(service->Bind(&backend, nullptr) == OL_OK);
+    ol_hover_provider provider {};
+    const ol_uix_hover_fn block = [](const ol_uix_hover_query*, const ol_uix_text_sink*, void*) OL_NOEXCEPT -> uint32_t {
+        g_inHover = true;
+        for (int i = 0; i < 2000 && !g_releaseHover; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return OL_DECIDE_HANDLED;
+    };
+    CHECK(service->AddHoverTextProvider(kPluginA, nullptr, nullptr, 0, block, nullptr, &provider) == OL_OK);
+    CHECK(g_host.hooks != nullptr);
+    if (g_host.hooks == nullptr) return;
+    const ol_ui_ext_core_hooks hooks = *g_host.hooks;
+    void* const context = g_host.core;
+    ol_uix_text_sink sink {};
+    sink.structSize = OL_UIX_TEXT_SINK_V1_SIZE;
+    sink.append = [](void*, const char*, size_t) OL_NOEXCEPT -> ol_result { return OL_OK; };
+    uint32_t decision = OL_DECIDE_PASS;
+    std::thread host([&] { decision = hooks.hoverText("Inventory", "Root/Gold", 9001, &sink, context); });
+    while (!g_inHover) std::this_thread::yield();
+    std::atomic<bool> destroyed {false};
+    std::thread teardown([&] {
+        service.reset();
+        destroyed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!destroyed);
+    g_releaseHover = true;
+    host.join();
+    teardown.join();
+    CHECK(decision == OL_DECIDE_HANDLED);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -1949,6 +2031,8 @@ const Case kCases[] = {
     {"unload_drains_listeners", test_unload_drains_listeners},
     {"unload_closes_registration", test_unload_closes_registration},
     {"unload_teardown_race", test_unload_teardown_race},
+    {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
+    {"teardown_drains_hooks", test_teardown_drains_hooks},
     {"fakegame_site_backend", test_fakegame_site_backend},
 };
 

@@ -24,6 +24,9 @@
 //
 // Unload: QuiescePlugin refuses later registrations (OL_ERR_STALE_HANDLE) and drains running plugin callbacks.
 //
+// Teardown (Unbind and destruction): queued UI-thread tasks are cancelled, then the core hooks are withdrawn
+// and the running ones waited out.
+//
 // Locking: one std::mutex guards the records. No backend function, plugin
 // callback, event sink, object map or config store is called while it is
 // held: calls copy what they need, release the lock, then call out.
@@ -151,8 +154,8 @@ public:
 
     // ---- composition (attach thread) ----------------------------------------
 
-    // Bind the host backend (NULL unbinds). Reads the host's limits, then
-    // calls backend->bindCore with this service's core hooks.
+    // Bind the host backend (NULL unbinds). Reads the host's limits, unbinds
+    // a backend bound before, then calls backend->bindCore with the core hooks.
     // OL_ERR_BAD_STRUCT_SIZE for a backend whose structSize does not reach
     // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field.
     ol_result Bind(const ol_ui_ext_backend* backend, void* userData) noexcept;
@@ -174,7 +177,7 @@ public:
     void Uninstall() noexcept;
 
     [[nodiscard]] const ol_ui_ext_api* Table() const noexcept { return &table_; }
-    [[nodiscard]] const ol_ui_ext_core_hooks* Hooks() const noexcept { return &hooks_; }
+    [[nodiscard]] const ol_ui_ext_core_hooks* Hooks() const noexcept;
 
     // Call before the plugin's unload export (see "Unload" above).
     void QuiescePlugin(ol_plugin plugin) noexcept;
@@ -306,10 +309,11 @@ private:
         uint32_t pendingChanged = 0;
         bool inHost = false; // addSettingsPage ran or is running
     };
-    // Shared with every task posted to the UI thread. A running task holds the mutex, so the destructor
-    // waits it out; one still queued then finds no service.
+    // Shared with every task posted to the UI thread. A running task holds the mutex, so teardown
+    // waits it out; one still queued then finds its generation over.
     struct PostedTasks {
         std::recursive_mutex mutex;
+        std::atomic<uint64_t> generation {0};
         UiExtService* service = nullptr;
     };
     struct Snapshot {
@@ -332,7 +336,9 @@ private:
     void RefreshEventMask();
     // UI thread: adds a registered page to the host unless it has it already; a refused page is dropped.
     ol_result ShowPage(uint64_t pageId) noexcept;
-    // Queues a task for the UI thread; dropped once the service is gone.
+    // Teardown: takes the core hooks back from the host and waits out the running ones.
+    void WithdrawHooks() noexcept;
+    // Queues a task for the UI thread; dropped once the service is unbound.
     void PostToUi(std::function<void(UiExtService&)> task);
     void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;
     void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
@@ -362,10 +368,10 @@ private:
     std::vector<HoverRecord> hovers_;
     std::map<uint64_t, OverlayExtRecord> overlayExt_;
     std::vector<PageRecord> pages_;
+    uintptr_t hookContext_ = 0; // what bindCore got; 0 = no hooks handed over
     uint32_t sentMask_ = 0;
     int32_t sentHover_ = 0;
 
-    ol_ui_ext_core_hooks hooks_ {};
     ol_ui_ext_api table_ {};
     api::PluginCallGate calls_;
     std::shared_ptr<PostedTasks> posted_ = std::make_shared<PostedTasks>();

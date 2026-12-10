@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <new>
 #include <string_view>
 #include <utility>
@@ -152,22 +153,82 @@ ol_result OL_CALL OpenPageEntry(ol_plugin s, ol_settings_page p) OL_NOEXCEPT_TYP
 
 // ---- core hooks -------------------------------------------------------------
 
+// The context a backend gets is a number, not the service, and the hook table is static: a host that
+// calls after the hooks are withdrawn finds nothing. Never destroyed, for hosts that call at exit.
+struct HookContexts {
+    std::mutex mutex;
+    std::map<uintptr_t, UiExtService*> bound;
+    uintptr_t next = 1;
+    api::PluginCallGate running; // hook calls, by context
+};
+
+HookContexts& hookContexts() {
+    static HookContexts* contexts = new HookContexts;
+    return *contexts;
+}
+
+uintptr_t openHookContext(UiExtService* service) {
+    HookContexts& c = hookContexts();
+    std::lock_guard lock(c.mutex);
+    c.bound.emplace(c.next, service);
+    return c.next++;
+}
+
+// Refuses later calls of the context and waits out the running ones.
+void closeHookContext(uintptr_t context) noexcept {
+    HookContexts& c = hookContexts();
+    c.running.Close(context);
+    c.running.Drain(context);
+    std::lock_guard lock(c.mutex);
+    c.bound.erase(context);
+}
+
+template <class R, class F>
+R inHook(void* context, R gone, F&& body) noexcept {
+    try {
+        HookContexts& c = hookContexts();
+        const auto key = reinterpret_cast<uintptr_t>(context);
+        const api::PluginCallGate::Call call(c.running, key);
+        if (!call) return gone;
+        UiExtService* service = nullptr;
+        {
+            std::lock_guard lock(c.mutex);
+            if (auto it = c.bound.find(key); it != c.bound.end()) service = it->second;
+        }
+        return service != nullptr ? body(*service) : gone;
+    } catch (...) {
+        return gone;
+    }
+}
+
 void OL_CALL WidgetEventHook(const ol_ui_ext_be_widget_event* e, void* ctx) OL_NOEXCEPT_TYPE {
-    if (ctx != nullptr) static_cast<UiExtService*>(ctx)->OnWidgetEvent(e);
+    (void)inHook(ctx, 0, [&](UiExtService& service) {
+        service.OnWidgetEvent(e);
+        return 0;
+    });
 }
 uint32_t OL_CALL HoverTextHook(const char* panel, const char* path, uint64_t widget, const ol_uix_text_sink* text,
                                void* ctx) OL_NOEXCEPT_TYPE {
-    return ctx != nullptr ? static_cast<UiExtService*>(ctx)->OnHoverText(panel, path, widget, text) : OL_DECIDE_PASS;
+    return inHook(ctx, static_cast<uint32_t>(OL_DECIDE_PASS), [&](UiExtService& service) {
+        return service.OnHoverText(panel, path, widget, text);
+    });
 }
 ol_result OL_CALL SettingsActionHook(uint64_t page, uint32_t action, const char* key, const char* value,
                                      void* ctx) OL_NOEXCEPT_TYPE {
-    return ctx != nullptr ? static_cast<UiExtService*>(ctx)->OnSettingsAction(page, action, key, value)
-                          : OL_ERR_UNAVAILABLE;
+    return inHook(ctx, static_cast<ol_result>(OL_ERR_UNAVAILABLE), [&](UiExtService& service) {
+        return service.OnSettingsAction(page, action, key, value);
+    });
 }
 ol_result OL_CALL SettingValueHook(uint64_t page, const char* key, const ol_uix_text_sink* text,
                                    void* ctx) OL_NOEXCEPT_TYPE {
-    return ctx != nullptr ? static_cast<UiExtService*>(ctx)->OnSettingValue(page, key, text) : OL_ERR_UNAVAILABLE;
+    return inHook(ctx, static_cast<ol_result>(OL_ERR_UNAVAILABLE), [&](UiExtService& service) {
+        return service.OnSettingValue(page, key, text);
+    });
 }
+
+const ol_ui_ext_core_hooks kCoreHooks = {
+    OL_UI_EXT_CORE_HOOKS_V1_SIZE, 0, WidgetEventHook, HoverTextHook, SettingsActionHook, SettingValueHook,
+};
 
 bool validSink(const ol_uix_text_sink* sink) noexcept {
     return sink != nullptr && sink->structSize >= OL_UIX_TEXT_SINK_V1_SIZE && sink->append != nullptr;
@@ -256,22 +317,15 @@ UiExtService::UiExtService() {
     table_.registerSettingsPage = RegisterPageEntry;
     table_.removeSettingsPage = RemovePageEntry;
     table_.openSettingsPage = OpenPageEntry;
-
-    hooks_.structSize = OL_UI_EXT_CORE_HOOKS_V1_SIZE;
-    hooks_.widgetEvent = WidgetEventHook;
-    hooks_.hoverText = HoverTextHook;
-    hooks_.settingsAction = SettingsActionHook;
-    hooks_.settingValue = SettingValueHook;
     posted_->service = this;
 }
 
 UiExtService::~UiExtService() {
-    {
-        std::lock_guard lock(posted_->mutex);
-        posted_->service = nullptr;
-    }
     Uninstall();
+    Unbind();
 }
+
+const ol_ui_ext_core_hooks* UiExtService::Hooks() const noexcept { return &kCoreHooks; }
 
 void UiExtService::PostToUi(std::function<void(UiExtService&)> task) {
     std::function<void(std::function<void()>)> post;
@@ -280,9 +334,9 @@ void UiExtService::PostToUi(std::function<void(UiExtService&)> task) {
         post = postToUi_;
     }
     if (!post) return;
-    post([posted = posted_, task = std::move(task)] {
+    post([posted = posted_, generation = posted_->generation.load(), task = std::move(task)] {
         std::lock_guard lock(posted->mutex);
-        if (posted->service != nullptr) task(*posted->service);
+        if (posted->service != nullptr && posted->generation.load() == generation) task(*posted->service);
     });
 }
 
@@ -315,12 +369,22 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
             if (host.maxImagesPerPlugin != 0) limits.maxImagesPerPlugin = host.maxImagesPerPlugin;
         }
     }
+    // A host bound before gets its hooks and UI back first.
+    Unbind();
+    uintptr_t context = 0;
     if (copy.bindCore != nullptr) {
-        const int32_t rc = copy.bindCore(&hooks_, this, userData);
-        if (rc != OL_OK) return rc;
+        const ol_result rc = guarded([&]() -> ol_result {
+            context = openHookContext(this);
+            return copy.bindCore(&kCoreHooks, reinterpret_cast<void*>(context), userData);
+        });
+        if (rc != OL_OK) {
+            if (context != 0) closeHookContext(context);
+            return rc;
+        }
     }
     {
         std::lock_guard lock(mutex_);
+        hookContext_ = context;
         backend_ = copy;
         userData_ = userData;
         bound_ = true;
@@ -333,11 +397,32 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
 }
 
 void UiExtService::Unbind() noexcept {
+    {
+        // A posted task that is running finishes here; one still queued does nothing.
+        std::lock_guard lock(posted_->mutex);
+        ++posted_->generation;
+    }
+    WithdrawHooks();
     std::lock_guard lock(mutex_);
     backend_ = ol_ui_ext_backend {};
     userData_ = nullptr;
     bound_ = false;
     limits_ = CoreLimits {};
+}
+
+void UiExtService::WithdrawHooks() noexcept {
+    uintptr_t context = 0;
+    ol_ui_ext_backend be {};
+    void* userData = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        context = std::exchange(hookContext_, 0);
+        be = backend_;
+        userData = userData_;
+    }
+    if (context == 0) return;
+    if (be.bindCore != nullptr) (void)be.bindCore(nullptr, nullptr, userData);
+    closeHookContext(context);
 }
 
 bool UiExtService::Bound() const noexcept {
