@@ -28,7 +28,8 @@ public:
 	[[nodiscard]] virtual std::optional<core::ConfigDocument> read() = 0;
 };
 
-// Files of the active mod's resource view, by path relative to the mod root. Asked only while a mod is active.
+// Files of the active mod's resource view, by path relative to the mod root. Asked on every Refresh; with no mod active it
+// answers false.
 class ModFileProbe {
 public:
 	virtual ~ModFileProbe() = default;
@@ -99,7 +100,8 @@ struct CombatHostSources {
 	FaultHandler*      faults     = nullptr;
 };
 
-// The provider behind the `core.combat` binding. With no mod active every entry gives the vanilla answer. The rule switches
+// The provider behind the `core.combat` binding. With no mod active (no settings document) the rule
+// switches are the vanilla rules; with a mod active, a rule the mod leaves out is on, as D2RCore's defaults set it. The rule switches
 // and the debug marker are read by Refresh, which the host calls when a mod's data loads and on every data reload.
 class CombatHost {
 public:

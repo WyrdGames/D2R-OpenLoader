@@ -29,19 +29,21 @@ struct Switches {
 
 using Notes = std::vector<std::pair<int, std::string>>;
 
-// Only the exact value "3.2" turns a rule on; "3.1" and a missing key are the vanilla rules.
+// D2RCore's built-in defaults set both rules to "3.2" and a mod's d2rloader.toml only overrides them, so with a mod active
+// a missing key is "3.2". "3.1" turns a rule off. Any other value fails D2RCore's validation of the file (it expects "3.1"
+// or "3.2") and stores nothing for the key, which leaves the default, so it is a WARN and "3.2" too.
 bool RuleOn(const core::ConfigDocument& document, const char* key, Notes& notes) {
 	const auto value = document.GetString(key);
 	if (value.status == core::ConfigStatus::Missing) {
-		return false;
-	}
-	if (value.ok() && value.value == "3.2") {
 		return true;
 	}
-	if (!value.ok() || value.value != "3.1") {
-		notes.emplace_back(LevelWarn, std::string(key) + " must be \"3.1\" or \"3.2\"; the rules of 3.1 apply.");
+	if (value.ok() && value.value == "3.1") {
+		return false;
 	}
-	return false;
+	if (!value.ok() || value.value != "3.2") {
+		notes.emplace_back(LevelWarn, std::string(key) + " must be \"3.1\" or \"3.2\"; the default rules of 3.2 apply.");
+	}
+	return true;
 }
 
 }
@@ -222,20 +224,17 @@ void CombatHost::Refresh() noexcept {
 	Notes notes;
 	const Switches read = Guarded(Group::Mod, Switches {}, [&] {
 		Switches out;
-		if (!sources_.settings) {
-			return out;
+		if (sources_.settings) {
+			const std::optional<core::ConfigDocument> document = sources_.settings->read();
+			if (document && document->ok()) {
+				out.aura = RuleOn(*document, kAuraRulesKey, notes);
+				out.bind = RuleOn(*document, kBindRulesKey, notes);
+			} else if (document) {
+				notes.emplace_back(LevelWarn, "The active mod's d2rloader.toml could not be read (" + document->error() +
+				                                  "); its game rules keep the vanilla values.");
+			}
 		}
-		const std::optional<core::ConfigDocument> document = sources_.settings->read();
-		if (!document) {
-			return out;
-		}
-		if (document->ok()) {
-			out.aura = RuleOn(*document, kAuraRulesKey, notes);
-			out.bind = RuleOn(*document, kBindRulesKey, notes);
-		} else {
-			notes.emplace_back(LevelWarn, "The active mod's d2rloader.toml could not be read (" + document->error() +
-			                                  "); its game rules keep the vanilla values.");
-		}
+		// The file probe only answers for the active mod, so it runs whenever it is wired.
 		out.debug = sources_.files && sources_.files->exists(kDebugMarker);
 		return out;
 	});

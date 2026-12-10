@@ -133,14 +133,13 @@ CrCombatCore* core() { return CombatHost::Table(); }
 
 void test_vanilla_without_a_mod() {
 	Rig rig;
-	rig.files.present.insert(CombatHost::kDebugMarker);
 	CombatHost host(rig.sources());
 	CR_CHECK(host.Install());
 	host.Refresh();
 	CR_CHECK(!core()->aura_rules_32());
 	CR_CHECK(!core()->bind_rules_32());
 	CR_CHECK(!core()->mod_disabled_debug());
-	CR_CHECK_EQ(rig.files.probes, 0);
+	CR_CHECK_EQ(rig.files.probes, 1);
 	CR_CHECK(!core()->consume_pending_herald(nullptr, nullptr));
 	CR_CHECK(core()->applied_policy(nullptr, nullptr) == nullptr);
 	CR_CHECK(rig.log.errors.empty());
@@ -171,11 +170,12 @@ void test_vanilla_without_sources_or_host() {
 void test_rule_switches() {
 	struct Case { const char* toml; bool aura; bool bind; };
 	const Case cases[] = {
-	    {"[d2rcore.game_rules]\naura_enchanted_selection = \"3.2\"\n", true, false},
-	    {"[d2rcore.game_rules]\nbind_demon_curse_selection = \"3.2\"\n", false, true},
+	    {"[d2rcore.game_rules]\naura_enchanted_selection = \"3.1\"\n", false, true},
+	    {"[d2rcore.game_rules]\nbind_demon_curse_selection = \"3.1\"\n", true, false},
 	    {kBothRules, true, true},
 	    {"[d2rcore.game_rules]\naura_enchanted_selection = \"3.1\"\nbind_demon_curse_selection = \"3.1\"\n", false, false},
-	    {"", false, false},
+	    {"", true, true},
+	    {"[d2rcore.game_rules]\n", true, true},
 	};
 	for (const Case& c : cases) {
 		Rig rig;
@@ -198,8 +198,9 @@ void test_rule_values_that_are_not_versions() {
 		CombatHost host(rig.sources());
 		CR_CHECK(host.Install());
 		host.Refresh();
-		CR_CHECK(!core()->aura_rules_32());
+		CR_CHECK(core()->aura_rules_32());
 		CR_CHECK(rig.log.has(rig.log.warns, "aura_enchanted_selection"));
+		CR_CHECK(rig.log.has(rig.log.warns, "3.2 apply"));
 	}
 }
 
@@ -212,7 +213,7 @@ void test_rules_follow_a_reload() {
 	CR_CHECK(core()->aura_rules_32() && core()->bind_rules_32());
 	rig.settings.set("[d2rcore.game_rules]\nbind_demon_curse_selection = \"3.1\"\n");
 	host.Refresh();
-	CR_CHECK(!core()->aura_rules_32() && !core()->bind_rules_32());
+	CR_CHECK(core()->aura_rules_32() && !core()->bind_rules_32());
 	rig.settings.set(kBothRules);
 	host.Refresh();
 	CR_CHECK(core()->aura_rules_32() && core()->bind_rules_32());
@@ -231,6 +232,19 @@ void test_unreadable_settings_keep_the_vanilla_rules() {
 	CR_CHECK(!core()->aura_rules_32());
 	CR_CHECK(rig.log.has(rig.log.warns, "d2rloader.toml"));
 	CR_CHECK(core()->mod_disabled_debug());
+}
+
+void test_debug_marker_without_a_settings_source() {
+	Rig rig;
+	rig.files.present.insert(CombatHost::kDebugMarker);
+	CombatHostSources src = rig.sources();
+	src.settings = nullptr;
+	CombatHost host(src);
+	CR_CHECK(host.Install());
+	host.Refresh();
+	CR_CHECK(core()->mod_disabled_debug());
+	CR_CHECK(!core()->aura_rules_32());
+	CR_CHECK(rig.log.has(rig.log.infos, "Active mod disabled D2RLoader debug functionality."));
 }
 
 void test_debug_marker() {
@@ -260,6 +274,7 @@ void test_debug_marker() {
 	host.Refresh();
 	CR_CHECK(core()->mod_disabled_debug());
 	rig.settings.document.reset();
+	rig.files.present.clear();  // the probe answers false once no mod is active
 	host.Refresh();
 	CR_CHECK(!core()->mod_disabled_debug());
 	CR_CHECK(rig.log.has(rig.log.infos, "marker cleared"));
@@ -489,6 +504,7 @@ int main() {
 	test_rule_values_that_are_not_versions();
 	test_rules_follow_a_reload();
 	test_unreadable_settings_keep_the_vanilla_rules();
+	test_debug_marker_without_a_settings_source();
 	test_debug_marker();
 	test_strings();
 	test_encounters_and_monpet();

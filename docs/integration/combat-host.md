@@ -24,7 +24,7 @@ host.Uninstall();                                         // at detach, once no 
 | Source | Entries it backs | Without it |
 |---|---|---|
 | `ModSettingsSource`: the active mod's `d2rloader.toml` as a `ConfigDocument`; no value when no mod is active | `aura_rules_32`, `bind_rules_32` | both false |
-| `ModFileProbe`: files of the active mod, asked only while a mod is active | `mod_disabled_debug` | false |
+| `ModFileProbe`: files of the active mod; answers false when no mod is active | `mod_disabled_debug` | false |
 | `StringSource` (`BindingStringSource` reads the game's own key lookup through the compat bindings) | `strings_lookup` | no string |
 | `LogSink` | `log_info`, and the lines the provider writes | no line |
 | `EncounterSource` | `applied_policy`, `consume_pending_herald` | no policy, no herald |
@@ -33,8 +33,11 @@ host.Uninstall();                                         // at detach, once no 
 
 ## Mod settings
 
-`Refresh` reads two keys of `[d2rcore.game_rules]` in the active mod's `d2rloader.toml`. A rule is on only for the exact
-string `"3.2"`; `"3.1"` and a missing key are the vanilla rules, and any other value is a WARN and also the vanilla rules.
+`Refresh` reads two keys of `[d2rcore.game_rules]` in the active mod's `d2rloader.toml`. The shipped built-in defaults set both
+to `"3.2"` and a mod only overrides them, so with a mod active a rule is on unless the key is exactly `"3.1"`: a missing key
+is `"3.2"`. Any other value fails the shipped validation of the file (it expects `"3.1"` or `"3.2"`) and stores nothing for the
+key, which leaves the default, so it is a WARN and the rule is on. With no mod active (the source gives no document) both rules
+are the vanilla rules (off).
 
 | Key | Entry |
 |---|---|
@@ -43,7 +46,8 @@ string `"3.2"`; `"3.1"` and a missing key are the vanilla rules, and any other v
 
 `mod_disabled_debug` is true while the active mod holds `data/global/.DISABLE_DEBUG`. `Refresh` logs
 `Active mod disabled D2RLoader debug functionality.` when the marker appears and `Active mod debug-disable marker cleared.`
-when it goes away or the mod is unloaded. An unreadable `d2rloader.toml` is a WARN and leaves the rules vanilla.
+when it goes away or the mod is unloaded. The probe runs on every `Refresh` whenever a `ModFileProbe` is wired, with or without a
+settings source. An unreadable `d2rloader.toml` is a WARN and leaves the rules vanilla.
 
 ## Faults
 
