@@ -10,7 +10,8 @@ them; PE-header ranges (the loader's own header sits at the base) and IAT slots 
 binding, not a takeover) are excluded and counted in summary.excluded, and contiguous pointer runs are listed in
 summary.tables. With --ours-patchsites the entries are
 joined with our tier 2 sites, so ref_only lists the game functions the recorded core takes over that ours doesn't.
-Without our evidence nothing is compared: every verdict is inapplicable and "inapplicable" gives the reason.
+Without our evidence, or when the recording's image hash differs from our sites' or from --image's, nothing is compared:
+every verdict is inapplicable and "inapplicable" gives the reason. An --image that differs is not used to decode.
 --image (the game executable) adds .pdata function starts, sections and the IAT; without it the diff's own flags
 decide. Exit: 0 written, 2 input or output error, 77 diff absent.
 """
@@ -250,8 +251,12 @@ def _verdict(ref: dict | None, ours: dict | None) -> str:
     return "match" if same else "differ"
 
 
-def _incomparable(ours_sites: dict | None, ours: str) -> str | None:
-    """Why the recording cannot be compared with our sites, or None."""
+def _incomparable(sha256: str, ours_sites: dict | None, ours: str, img) -> str | None:
+    """Why the recording of the image sha256 cannot be compared with our sites, or None."""
+    if img is not None and img.sha256.lower() != sha256.lower():
+        return "the recording is of a different image than the configured one"
+    if ours_sites is not None and ours_sites["image"]["sha256"].lower() != sha256.lower():
+        return "the recording is of a different image than the local patch evidence"
     if ours_sites is not None and ours in ours_sites["labels"] and ours not in ours_sites["na"]:
         return None
     reason = ours_sites["na"].get(ours) if ours_sites is not None else None
@@ -263,7 +268,6 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
     """patchsites dict with labels [ref] or [ref, ours]; core_module is the reference core's file name in the diff's
     module labels. Core targets match on space only, since the
     recording names the core by address, not ordinal."""
-    entries, volatile, excluded = ref_entries(diff, core_module, img)
     ours_by: dict[tuple[int, str], dict] = {}
     ours_meta: dict[tuple[int, str], dict] = {}
     ours_volatile: list[str] = []
@@ -271,7 +275,11 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
         errs = ps.validate_patchsites(ours_sites)
         if errs:
             raise DiffError("ours patchsites: " + "; ".join(errs[:3]))
-    why = _incomparable(ours_sites, ours)
+    sha256 = diff[F["image"]][F["sha256"]]
+    why = _incomparable(sha256, ours_sites, ours, img)
+    if img is not None and img.sha256.lower() != sha256.lower():
+        img = None
+    entries, volatile, excluded = ref_entries(diff, core_module, img)
     if why is None:
         ours_volatile = ours_sites["volatile_pages"].get(ours, [])
         for s in ours_sites["sites"]:
@@ -314,7 +322,7 @@ def convert(diff: dict, ref: str, core_module: str, ours_sites: dict | None = No
     if not why:
         vol[ours] = list(ours_volatile)
     out = {
-        "v": ps.SCHEMA_VERSION, "image": {"sha256": diff[F["image"]][F["sha256"]]}, "labels": labels,
+        "v": ps.SCHEMA_VERSION, "image": {"sha256": sha256}, "labels": labels,
         "na": dict(ours_sites["na"]) if ours_sites else {}, "volatile_pages": vol, "sites": sites,
         "summary": summary, "recorded": {"source": source, "snapshot": diff.get(F["snapshot"])},
     }

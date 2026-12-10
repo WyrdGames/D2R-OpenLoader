@@ -209,7 +209,7 @@ The worker resolves pointers by address arithmetic and page metadata (`VirtualQu
  "summary":{"by_verdict":{…},"by_kind":{…},"by_section":{…}}}
 ```
 
-`labels[0]` is always the configured reference, even when it ran core-only and left no patch evidence. Every verdict is `inapplicable` when the reference or every other core left none, and the report then makes no takeover or ours-only claim. A recorded image diff imported without local tier 2 evidence for `ours` is the same: its `patchsites.json` carries the reason in `inapplicable`, and the report lists what the recording patched and compares nothing.
+`labels[0]` is always the configured reference, even when it ran core-only and left no patch evidence. Every verdict is `inapplicable` when the reference or every other core left none, and the report then makes no takeover or ours-only claim. A recorded image diff imported without local tier 2 evidence for `ours`, or whose image hash differs from that evidence's or from the configured image's, is the same: its `patchsites.json` carries the reason in `inapplicable`, and the report lists what the recording patched and compares nothing.
 
 A target's fields depend on its space:
 

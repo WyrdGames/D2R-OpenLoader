@@ -197,6 +197,21 @@ class ImgDiffTest(unittest.TestCase):
         self.assertEqual(out["inapplicable"], "no local patch evidence for ours: core-only")
         self.assertEqual({s["verdict"] for s in out["sites"]}, {"inapplicable"})
 
+    def test_a_different_image_compares_nothing_and_decodes_nothing(self) -> None:
+        class Other(HeaderlessImage):
+            sha256 = "cd" * 32
+
+            def func(self, rva: int):
+                raise AssertionError("another image's functions must not decode the recording")
+
+        local = dict(ours_patchsites(), image={"sha256": "cd" * 32})
+        for sites, img, why in ((local, None, "the local patch evidence"), (ours_patchsites(), Other(), "the configured one"),
+                                (None, Other(), "the configured one")):
+            out = imd.convert(DIFF, REF_LABEL, CORE, sites, img=img)
+            self.assertEqual(out["inapplicable"], f"the recording is of a different image than {why}")
+            self.assertEqual(out["labels"], [REF_LABEL])
+            self.assertEqual({s["verdict"] for s in out["sites"]}, {"inapplicable"})
+
     def test_bad_range(self) -> None:
         bad = json.loads(json.dumps(DIFF))
         bad["ranges"][0]["after"] = "00"
@@ -222,6 +237,8 @@ def classify(*ranges: dict, img=None) -> dict:
 
 class HeaderlessImage:
     """Stands in for patchdiff.Image: one section from 0x1000, a single function start."""
+
+    sha256 = "ab" * 32
 
     class Sec:
         name = ".text"
@@ -380,6 +397,17 @@ class RunParityL20Test(unittest.TestCase):
             code, parity, md = self.full_run(Path(tmp), "core-only")
             self.assertEqual(code, 0)
             self.assert_not_compared(parity, md, "no local patch evidence for ours: core-only")
+
+    def test_a_recording_of_another_image_is_not_compared(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, parity, md = self.full_run(Path(tmp), "image")
+            self.assertEqual((code, parity["recorded"]["inputs"]["tiers"]["t2"]), (0, "ok"))
+            self.assertIn(f"{REF_LABEL} takes over that ours doesn't", md)
+        with tempfile.TemporaryDirectory() as tmp:
+            code, parity, md = self.full_run(Path(tmp), "image", recorded_sha="cd" * 32)
+            self.assertEqual(code, 0)
+            self.assert_not_compared(parity, md, "the recording is of a different image than the configured one")
+            self.assertEqual(parity["inputs"]["tiers"]["t2"], "ok")
 
     def test_report_imports_both(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
