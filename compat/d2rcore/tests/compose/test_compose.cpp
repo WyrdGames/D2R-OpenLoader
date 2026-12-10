@@ -179,6 +179,8 @@ ol_cr_bindings_t *bind_all_required() {
     for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
         if (r->kind == OL_CR_BIND_FIELD)
             CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+        else if (r->kind == OL_CR_BIND_CONST)
+            CR_CHECK(ol_cr_bindings_set_const(b, r->name, 0));
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
     }
@@ -227,13 +229,27 @@ void test_q7_required_bindings() {
                                  "game.fn.roll_monster_modifiers",
                                  "game.fn.assign_monster_modifier",
                                  "game.fn.register_input_handler",
-                                 "game.fn.enumerate_language_pack"};
+                                 "game.fn.enumerate_language_pack",
+                                 "game.fn.keybind_panel_build_list",
+                                 "game.fn.keybind_panel_on_message",
+                                 "game.fn.keybind_assign",
+                                 "game.fn.keybind_clear",
+                                 "game.fn.keybind_action_name",
+                                 "game.fn.keybind_key_text",
+                                 "game.fn.keybind_is_bound",
+                                 "game.const.server_manager.start_listener_slot",
+                                 "game.fn.net_client_session_start",
+                                 "game.fn.mp_panel_refresh_password",
+                                 "game.fn.mp_panel_on_message",
+                                 "game.fn.mp_panel_build_text"};
     for (const char *name : names) {
         ol_cr_bindings_t *b = ol_cr_bindings_create();
         for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
             if (std::strcmp(r->name, name) == 0) continue;
             if (r->kind == OL_CR_BIND_FIELD)
                 CR_CHECK(ol_cr_bindings_set_field(b, r->name, 0));
+            else if (r->kind == OL_CR_BIND_CONST)
+                CR_CHECK(ol_cr_bindings_set_const(b, r->name, 0));
             else
                 CR_CHECK(ol_cr_bindings_set_fn(b, r->name, &cr_test::stub_fn));
         }
@@ -246,6 +262,8 @@ void test_q7_required_bindings() {
     for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
         CR_CHECK(std::strcmp(r->name, "game.fn.label_set_text") != 0);
         CR_CHECK(std::strcmp(r->name, "game.field.level_entry.activation_count") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.net_address_to_text") != 0);
+        CR_CHECK(std::strcmp(r->name, "game.fn.log_message") != 0);
     }
     ol_cr_bindings_t *all = bind_all_required();
     CR_CHECK(ol_cr_first_unbound_required(all) == nullptr);
@@ -293,12 +311,26 @@ void test_required_bindings() {
         {"game.fn.assign_monster_modifier", OL_CR_BIND_FN},
         {"game.fn.register_input_handler", OL_CR_BIND_FN},
         {"game.fn.enumerate_language_pack", OL_CR_BIND_FN},
+        {"game.fn.keybind_panel_build_list", OL_CR_BIND_FN},
+        {"game.fn.keybind_panel_on_message", OL_CR_BIND_FN},
+        {"game.fn.keybind_assign", OL_CR_BIND_FN},
+        {"game.fn.keybind_clear", OL_CR_BIND_FN},
+        {"game.fn.keybind_action_name", OL_CR_BIND_FN},
+        {"game.fn.keybind_key_text", OL_CR_BIND_FN},
+        {"game.fn.keybind_is_bound", OL_CR_BIND_FN},
+        {"game.const.server_manager.start_listener_slot", OL_CR_BIND_CONST},
+        {"game.fn.net_client_session_start", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
+        {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
     };
     for (const auto &r : required) {
         missing = ol_cr_first_unbound_required(b);
         CR_CHECK(missing && std::strcmp(missing, r.name) == 0);
         if (r.kind == OL_CR_BIND_FIELD)
             CR_CHECK(ol_cr_bindings_set_field(b, r.name, 0));
+        else if (r.kind == OL_CR_BIND_CONST)
+            CR_CHECK(ol_cr_bindings_set_const(b, r.name, 0));
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r.name, &cr_test::stub_fn));
     }
