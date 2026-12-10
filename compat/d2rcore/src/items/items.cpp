@@ -8,6 +8,7 @@
 #include "items_types.h"
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +19,18 @@
 #include <vector>
 
 using namespace ol::cr::items;
+
+// Export 1223 has no original and runs at every start, so start-up requires its bindings.
+extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
+    {"game.field.tables.item_stat_cost_count", OL_CR_BIND_FIELD},
+    {"game.field.tables.item_stat_cost_data", OL_CR_BIND_FIELD},
+    {"game.field.tables.item_stat_desc_order", OL_CR_BIND_FIELD},
+    {"game.field.item_stat_cost.desc_func", OL_CR_BIND_FIELD},
+    {"game.field.item_stat_cost.desc_priority", OL_CR_BIND_FIELD},
+    {"game.const.item_stat_cost_row_size", OL_CR_BIND_CONST},
+    {"game.fn.stat_desc_order_resize", OL_CR_BIND_FN},
+    {nullptr, OL_CR_BIND_FN},
+};
 
 namespace {
 
@@ -42,6 +55,65 @@ T& F_(void* p, intptr_t off) {
 template <typename T>
 const T& CF_(const void* p, intptr_t off) {
     return *reinterpret_cast<const T*>(reinterpret_cast<const char*>(p) + off);
+}
+
+uint8_t DataVersion(void* unit) {
+    return F_<uint8_t>(unit, BFld("game.field.unit.data_version"));
+}
+
+/* Bindings an export needs before it may touch game memory */
+const ol_cr_required_binding_t kChronicleRestoreNeeds[] = {
+    {"game.field.chronicle_update.kind", OL_CR_BIND_FIELD},
+    {"game.field.chronicle_update.unit_id", OL_CR_BIND_FIELD},
+    {"game.field.unit.data", OL_CR_BIND_FIELD},
+    {"game.field.unit.data_version", OL_CR_BIND_FIELD},
+    {"game.field.player_data.chronicle_reward_state", OL_CR_BIND_FIELD},
+    {"game.field.cmd_chronicle_reward.opcode", OL_CR_BIND_FIELD},
+    {"game.field.cmd_chronicle_reward.state", OL_CR_BIND_FIELD},
+    {"game.field.cmd_chronicle_reward.value", OL_CR_BIND_FIELD},
+    {"game.field.cmd_chronicle_reward.flag", OL_CR_BIND_FIELD},
+    {"game.const.chronicle_update_kind_reward", OL_CR_BIND_CONST},
+    {"game.const.data_version_rotw", OL_CR_BIND_CONST},
+    {"game.const.cmd_chronicle_reward_size", OL_CR_BIND_CONST},
+    {"game.const.cmd_chronicle_reward_opcode", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+const ol_cr_required_binding_t kLegendPromptNeeds[] = {
+    {"game.field.legend_entry.button", OL_CR_BIND_FIELD},
+    {"game.field.legend_entry.count", OL_CR_BIND_FIELD},
+    {"game.field.legend_entry.text", OL_CR_BIND_FIELD},
+    {"game.field.string.data", OL_CR_BIND_FIELD},
+    {"game.field.string.size", OL_CR_BIND_FIELD},
+    {"game.field.string.capacity", OL_CR_BIND_FIELD},
+    {"game.field.string.inline_buffer", OL_CR_BIND_FIELD},
+    {"game.const.legend_entry_size", OL_CR_BIND_CONST},
+    {"game.const.string_inline_capacity", OL_CR_BIND_CONST},
+    {"game.const.allocator_free_slot", OL_CR_BIND_CONST},
+    {"game.fn.string_assign", OL_CR_BIND_FN},
+    {"game.fn.ui_legend_add", OL_CR_BIND_FN},
+    {"game.fn.default_allocator", OL_CR_BIND_FN},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+std::atomic<bool> g_warned_desc_order{false};
+std::atomic<bool> g_warned_chronicle_restore{false};
+std::atomic<bool> g_warned_legend_prompt{false};
+
+bool Ready(const char* exportName, const ol_cr_required_binding_t* needs,
+           std::atomic<bool>& warned) {
+    for (; needs->name; ++needs) {
+        if (ol_cr_bindings_is_bound(g_b, needs->name, needs->kind)) continue;
+        if (!warned.exchange(true)) {
+            char line[192];
+            std::snprintf(line, sizeof(line), "%s: %s is unbound; the added behaviour is skipped.",
+                          exportName, needs->name);
+            if (auto log = BFn<void(const char*)>("core.log.error")) log(line);
+            else std::fprintf(stderr, "%s\n", line);
+        }
+        return false;
+    }
+    return true;
 }
 
 /* ================================================================
@@ -358,7 +430,7 @@ bool ConfirmCustomPagePlacement(void* item, const void* location,
     uint32_t oflags = F_<uint32_t>(owner, BFld("game.field.unit.flags"));
     if (oflags & static_cast<uint32_t>(FDead)) return false;
     if (hs && hs(owner, SRelBlock)) return false;
-    int32_t dv = F_<int32_t>(owner, BFld("game.field.unit.data_version"));
+    uint8_t dv = DataVersion(owner);
     if (dv != DVClassic && dv != DVLod && dv != DVRotw) return false;
     void** sesp = static_cast<void**>(BVar("game.var.session"));
     if (!sesp || !*sesp) return false;
@@ -490,8 +562,10 @@ void GetItemName(void* item, char* name) {
 
 /* 2.2 BuildItemStatDescriptionOrder (1223) */
 void BuildItemStatDescriptionOrder(void* tables) {
-    int32_t rows = F_<int32_t>(tables,
-                       BFld("game.field.tables.item_stat_cost_count"));
+    if (!Ready("BuildItemStatDescriptionOrder", ol_cr_items_required, g_warned_desc_order))
+        return;
+    uint64_t rows = F_<uint64_t>(tables,
+                        BFld("game.field.tables.item_stat_cost_count"));
     if (rows > 32768) {
         std::fprintf(stderr,
             "Cannot load ItemStatCost: the table exceeds 32,768 rows.\n");
@@ -505,28 +579,21 @@ void BuildItemStatDescriptionOrder(void* tables) {
     intptr_t dfOff = BFld("game.field.item_stat_cost.desc_func");
     intptr_t dpOff = BFld("game.field.item_stat_cost.desc_priority");
 
-    struct Entry { int32_t id; int32_t prio; };
-    std::vector<Entry> collected;
-    for (int32_t i = 0; i < rows; ++i) {
-        char* row = base + i * rowSz;
-        int32_t df = *reinterpret_cast<int32_t*>(row + dfOff);
-        if (df != 0) {
-            int32_t dp = *reinterpret_cast<int32_t*>(row + dpOff);
-            collected.push_back({i, dp});
-        }
-    }
+    std::vector<uint16_t> ids;
+    for (uint64_t i = 0; i < rows; ++i)
+        if (F_<uint8_t>(base + i * rowSz, dfOff) != 0)
+            ids.push_back(static_cast<uint16_t>(i));
 
-    std::stable_sort(collected.begin(), collected.end(),
-        [](const Entry& a, const Entry& b) { return a.prio < b.prio; });
+    std::stable_sort(ids.begin(), ids.end(), [&](uint16_t a, uint16_t b) {
+        return F_<int16_t>(base + a * rowSz, dpOff) < F_<int16_t>(base + b * rowSz, dpOff);
+    });
 
-    void* desc_order = F_<void*>(tables,
-                           BFld("game.field.tables.item_stat_desc_order"));
-    auto resize = BFn<void(void*, int32_t)>("game.fn.stat_desc_order_resize");
-    auto setFn  = BFn<void(void*, int32_t, int32_t)>("game.fn.stat_desc_order_set");
-    int32_t count = static_cast<int32_t>(collected.size());
-    if (resize) resize(desc_order, count);
-    for (int32_t i = 0; i < count; ++i)
-        if (setFn) setFn(desc_order, i, collected[static_cast<size_t>(i)].id);
+    // The list is a u16 vector stored inline in the tables; its first member is the data pointer.
+    char* order = static_cast<char*>(tables) + BFld("game.field.tables.item_stat_desc_order");
+    BFn<void(void*, uint64_t)>("game.fn.stat_desc_order_resize")(order, ids.size());
+    if (!ids.empty())
+        std::memcpy(*reinterpret_cast<uint16_t**>(order), ids.data(),
+                    ids.size() * sizeof(uint16_t));
 }
 
 /* 3.1 ActivateInventoryGridWidget (1048) */
@@ -916,13 +983,17 @@ void ReceiveChronicleUpdateWithRewardRestore(const void* message) {
                     "game.fn.original_ReceiveChronicleUpdateWithRewardRestore");
     if (orig) orig(message);
     if (!message) return;
+    if (!Ready("ReceiveChronicleUpdateWithRewardRestore", kChronicleRestoreNeeds,
+               g_warned_chronicle_restore))
+        return;
 
-    int32_t kind = CF_<int32_t>(message,
+    uint8_t kind = CF_<uint8_t>(message,
                        BFld("game.field.chronicle_update.kind"));
     if (kind != BCst("game.const.chronicle_update_kind_reward")) return;
 
-    int32_t uid = CF_<int32_t>(message,
-                      BFld("game.field.chronicle_update.unit_id"));
+    int32_t uid;
+    std::memcpy(&uid, static_cast<const char*>(message) +
+                      BFld("game.field.chronicle_update.unit_id"), sizeof(uid));
     auto cfu = BFn<void*(int32_t, intptr_t)>("game.fn.client_find_unit");
     void* player = cfu ? cfu(uid, BCst("game.const.unit_type_player")) : nullptr;
     if (!player) return;
@@ -930,16 +1001,15 @@ void ReceiveChronicleUpdateWithRewardRestore(const void* message) {
         auto gt = BFn<int32_t(const void*)>("game.fn.unit_get_type");
         if (!gt || gt(player) != BCst("game.const.unit_type_player")) return;
     }
-    int32_t dv = F_<int32_t>(player, BFld("game.field.unit.data_version"));
-    if (dv != BCst("game.const.data_version_rotw")) return;
+    if (DataVersion(player) != BCst("game.const.data_version_rotw")) return;
 
     void* lp = LocalPlayer();
     if (lp && lp != player) return;
 
     void* pdata = F_<void*>(player, BFld("game.field.unit.data"));
     if (!pdata) return;
-    void* rewards = F_<void*>(pdata,
-                       BFld("game.field.player_data.chronicle_reward_state"));
+    void* rewards = static_cast<char*>(pdata) +
+                    BFld("game.field.player_data.chronicle_reward_state");
 
     auto crs = BFn<float(void*, intptr_t)>("game.fn.chronicle_reward_state");
     auto uhs = BFn<bool(void*, intptr_t)>("game.fn.unit_has_state");
@@ -950,7 +1020,7 @@ void ReceiveChronicleUpdateWithRewardRestore(const void* message) {
 
     for (int i = 0; i < 3; ++i) {
         intptr_t cat = BCst(kChronicle[i].const_name_category);
-        if (!crs || !rewards) continue;
+        if (!crs) continue;
         float fv = crs(rewards, cat);
         if (static_cast<int32_t>(fv) == 0) continue;
 
@@ -961,18 +1031,16 @@ void ReceiveChronicleUpdateWithRewardRestore(const void* message) {
 
         if (stored != static_cast<int32_t>(current)) {
             std::vector<uint8_t> buf(static_cast<size_t>(cmdSz), 0);
-            F_<int32_t>(buf.data(),
+            F_<uint8_t>(buf.data(),
                 BFld("game.field.cmd_chronicle_reward.opcode")) =
-                    static_cast<int32_t>(
+                    static_cast<uint8_t>(
                         BCst("game.const.cmd_chronicle_reward_opcode"));
-            F_<int32_t>(buf.data(),
-                BFld("game.field.cmd_chronicle_reward.state")) =
-                    static_cast<int32_t>(st);
-            F_<int32_t>(buf.data(),
-                BFld("game.field.cmd_chronicle_reward.value")) = stored;
-            F_<int32_t>(buf.data(),
-                BFld("game.field.cmd_chronicle_reward.flag")) =
-                    (stored != 0 && i == 2) ? 1 : 0;
+            auto put = [&](const char* field, int32_t v) {
+                std::memcpy(buf.data() + BFld(field), &v, sizeof(v));
+            };
+            put("game.field.cmd_chronicle_reward.state", static_cast<int32_t>(st));
+            put("game.field.cmd_chronicle_reward.value", stored);
+            put("game.field.cmd_chronicle_reward.flag", (stored != 0 && i == 2) ? 1 : 0);
             if (csc) csc(buf.data(), cmdSz);
         }
         if (stored == 0 && pw)
@@ -1285,19 +1353,7 @@ void UpdateInventoryItemControllerLegend(void* widget) {
                               BCst("game.const.button_right_trigger")) : 0;
     if (glyph == 0) return;
 
-    intptr_t lesz = BCst("game.const.legend_entry_size");
-    std::vector<uint8_t> entry(static_cast<size_t>(lesz), 0);
-    F_<int32_t>(entry.data(), BFld("game.field.legend_entry.button")) = glyph;
-    F_<int32_t>(entry.data(), BFld("game.field.legend_entry.count")) = 1;
-
-    auto sa = BFn<void(void*, const char*)>("game.fn.string_assign");
-    if (sa) sa(&F_<void*>(entry.data(), BFld("game.field.legend_entry.text")), t);
-
-    auto ula = BFn<void(void*, void*)>("game.fn.ui_legend_add");
-    if (ula) ula(legend, entry.data());
-
-    auto sf = BFn<void(void*)>("game.fn.string_free");
-    if (sf) sf(&F_<void*>(entry.data(), BFld("game.field.legend_entry.text")));
+    AddControllerLegendPrompt(legend, glyph, t);
 }
 
 /* 7.6 ResolveInventoryItemTooltipDropText (1057) */
@@ -1328,6 +1384,33 @@ const char* ResolveInventoryItemTooltipDropText(const void* key) {
 
 } /* anonymous namespace */
 
+void ol::cr::items::AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text) {
+    if (!Ready("UpdateInventoryItemControllerLegend", kLegendPromptNeeds, g_warned_legend_prompt))
+        return;
+
+    std::vector<uint8_t> entry(static_cast<size_t>(BCst("game.const.legend_entry_size")), 0);
+    F_<int32_t>(entry.data(), BFld("game.field.legend_entry.button")) = glyph;
+    F_<uint64_t>(entry.data(), BFld("game.field.legend_entry.count")) = 1;
+
+    // A game string starts on its inline buffer, with the top capacity bit marking it as not owned.
+    constexpr uint64_t kNotOwned = uint64_t{1} << 63;
+    uint8_t* str = entry.data() + BFld("game.field.legend_entry.text");
+    char*& data = F_<char*>(str, BFld("game.field.string.data"));
+    uint64_t& capacity = F_<uint64_t>(str, BFld("game.field.string.capacity"));
+    data = reinterpret_cast<char*>(str) + BFld("game.field.string.inline_buffer");
+    F_<uint64_t>(str, BFld("game.field.string.size")) = 0;
+    capacity = static_cast<uint64_t>(BCst("game.const.string_inline_capacity")) | kNotOwned;
+
+    BFn<void(void*, const char*, size_t)>("game.fn.string_assign")(str, text, std::strlen(text));
+    BFn<void(void*, void*)>("game.fn.ui_legend_add")(legend, entry.data());
+
+    if (capacity & kNotOwned) return;
+    void* allocator = BFn<void*()>("game.fn.default_allocator")();
+    if (!allocator) return;
+    void* release = (*static_cast<void***>(allocator))[BCst("game.const.allocator_free_slot")];
+    reinterpret_cast<void (*)(void*, void*)>(release)(allocator, data);
+}
+
 /* ================================================================
  * Registration
  * ================================================================ */
@@ -1352,6 +1435,9 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
     tc.clear();
     tls_inactive_charm_pending = false;
     tls_property_overlay = {};
+    g_warned_desc_order = false;
+    g_warned_chronicle_restore = false;
+    g_warned_legend_prompt = false;
 
 #define R(ord, nm, fn) \
     ol_cr_export_table_register(exports, ord, nm, ol::cr::record::export_fn<&fn>())

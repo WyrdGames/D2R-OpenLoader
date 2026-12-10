@@ -87,5 +87,8 @@ struct Contribution {
     std::string text;
 };
 
+// The controller-legend half of export 1102; uses the bindings given to ol_cr_register_items.
+void AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text);
+
 } // namespace ol::cr::items
 #endif
