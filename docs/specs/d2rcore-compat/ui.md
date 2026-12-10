@@ -82,7 +82,7 @@ Null values at run time (no text system, no font map, no face) keep the fallback
 | 1123 | `ToggleEnvironmentDetailsOverlay` | `bool (void)` | 6.1 |
 | 1124 | `TogglePathingDetailsOverlay` | `bool (void)` | 6.1 |
 | 1136 | `FindOrLoadTextureForNullSafeCaller` | `uint64_t (void* a1, Texture** out, void* a3, void* a4)` | 7.2 |
-| 1137 | `FindOrLoadMeshTextureForNullSafeCaller` | `uint64_t (void* a1, Texture** out, void* a3, void* a4)` | 7.2 |
+| 1137 | `FindOrLoadMeshTextureForNullSafeCaller` | `uint64_t (void* cache, Texture** out, void* arrayName, void* memberNames, uint32_t count, uint32_t state, uint8_t flag)` | 7.2 |
 | 1138 | `LoadVfxTextureWithoutInvalidSlot` | `uint64_t (uint8_t** owner, void* a2, void* a3, void* a4, uint32_t slotOffset, uint32_t a6)` | 7.3 |
 | 1139 | `LoadPopcornTextureWithoutInvalidOutput` | `uint64_t (void* a1, Texture** out, void* a3, void* a4)` | 7.2 |
 | 1140 | `GetNullInvalid3DTexture` | `void (void* a1, Texture** out)` | 7.4 |
@@ -90,7 +90,7 @@ Null values at run time (no text system, no font map, no face) keep the fallback
 | 1168 | `DrawPanelManagerWithReloadScreen` | `void (Widget* panelManager)` | 8.4 |
 | 1372 | `FinalizeImGuiFrameWithPluginOverlays` | `void (void)` | 8.2 |
 
-`Widget*`, `DebugPanelHost*`, `Texture*` and `FT_Face` are opaque game pointers. In 1144, `a2`–`a6` are forwarded untouched; `a5` and `a6` are the first two stack arguments.
+`Widget*`, `DebugPanelHost*`, `Texture*` and `FT_Face` are opaque game pointers. In 1144, `a2`–`a6` are forwarded untouched; `a5` and `a6` are the first two stack arguments. 1137 forwards all seven arguments; `count`, `state` and `flag` are stack arguments 5–7.
 
 ## 2. Threads
 
@@ -276,7 +276,7 @@ The game hands out placeholder textures (`*game.var.invalid_texture_primary`, `*
 
 ### 7.2 `FindOrLoadTextureForNullSafeCaller` (1136), `FindOrLoadMeshTextureForNullSafeCaller` (1137), `LoadPopcornTextureWithoutInvalidOutput` (1139)
 
-`r = orig(a1, out, a3, a4)` (forward). Then `ClearInvalid(out)`. Return `r`.
+1136 and 1139: `r = orig(a1, out, a3, a4)` (forward). 1137: `r = orig(cache, out, arrayName, memberNames, count, state, flag)` (forward, all seven; the original reads the stack arguments, and dropping them hands it a garbage count). Then `ClearInvalid(out)`. Return `r`.
 
 ### 7.3 `LoadVfxTextureWithoutInvalidSlot` (1138)
 
