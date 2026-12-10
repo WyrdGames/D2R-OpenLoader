@@ -45,7 +45,7 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"pluginsdk", &ol_cr_register_pluginsdk, 22, nullptr},
     {"kernel32",  &ol_cr_register_kernel32,  271, nullptr},
     {"widestats", &ol_cr_register_widestats, 103, nullptr},
-    {"saves",     &reg_saves,                40, nullptr},
+    {"saves",     &reg_saves,                42, nullptr},
     {"tables",    &ol_cr_register_tables,    33, nullptr},
     {"combat",    &ol_cr_register_combat,    28, nullptr},
     {"items",     &ol_cr_register_items,     28, nullptr},
@@ -55,7 +55,7 @@ const ol_cr_group_desc_t kGroups[OL_CR_GROUP_COUNT] = {
     {"console",   &ol_cr_register_console,   8, nullptr},
     {"world",     &ol_cr_register_world,     18, nullptr},
     {"other",     &ol_cr_register_other,     2, nullptr},
-    {"noname",    &ol_cr_register_noname,    151, ol_cr_noname_required},
+    {"noname",    &ol_cr_register_noname,    149, ol_cr_noname_required},
 };
 
 } // namespace
