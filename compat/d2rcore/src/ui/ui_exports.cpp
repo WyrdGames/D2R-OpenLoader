@@ -1373,7 +1373,7 @@ static bool toggle_overlay(const char *var_name) {
         get_fn<bool()>("core.debug.mod_disabled_debug");
     if (mod_dd && mod_dd()) return false;
 
-    auto *toggle = static_cast<uint8_t *>(get_var(var_name));
+    auto *toggle = static_cast<int32_t *>(get_var(var_name));
     if (!toggle) return false;
 
     auto *dd = static_cast<uint8_t *>(

@@ -248,7 +248,7 @@ Outcomes 0–11: `no attempt recorded`, `active zone data rebuilt`, `monster rej
 
 ### 6.1 `ToggleRoomBoundsOverlay` (1118), `ToggleLogicalRoomOverlay` (1120), `ToggleEnvironmentDetailsOverlay` (1123), `TogglePathingDetailsOverlay` (1124)
 
-`bool Toggle…(void)`, each on its own optional game global: 1118 `game.var.overlay_room_bounds`, 1120 `game.var.overlay_logical_rooms`, 1123 `game.var.overlay_environment_details`, 1124 `game.var.overlay_pathing_details`.
+`bool Toggle…(void)`, each on its own optional 32-bit game global: 1118 `game.var.overlay_room_bounds`, 1120 `game.var.overlay_logical_rooms`, 1123 `game.var.overlay_environment_details`, 1124 `game.var.overlay_pathing_details`.
 
 1. If `core.debug.mod_disabled_debug()`: return false, no change.
 2. If the toggle binding is absent or `game.var.debug_disabled` is non-zero: return false, no change.

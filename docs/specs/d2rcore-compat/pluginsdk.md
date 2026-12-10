@@ -682,9 +682,9 @@ Definitions for this section:
 - `gameVersion` is `game.field.game_version` of `game`. It is read once and used in steps 3, 6
   and 7.
 - The unit has *monster data* when it is a monster and `D = game.field.unit_monster_data` of
-  `unit` is non-null. The monster's flags are `F = game.field.monster_data_flags` of `D`. A
-  monster without monster data is treated like any other unit: the normal row is used and no flag
-  is checked.
+  `unit` is non-null. The monster's flags are `F = game.field.monster_data_flags` of `D`, a
+  16-bit value, zero-extended. A monster without monster data is treated like any other unit: the
+  normal row is used and no flag is checked.
 
 Steps:
 
@@ -705,6 +705,7 @@ Steps:
    is null, return.
 7. **Radius.** `R = clamp(game.fn.eval_skill_param(gameVersion, unit,
    game.field.skill_record_radius_param of S, game.const.skill_amplify_damage, L), 1, 40)`.
+   The radius parameter is a 32-bit field, passed zero-extended.
 8. **Apply.** Call `game.fn.apply_curse_in_radius(game, game.const.curse_apply_mode, unit, L, R,
    game.var.curse_apply_context)`.
 

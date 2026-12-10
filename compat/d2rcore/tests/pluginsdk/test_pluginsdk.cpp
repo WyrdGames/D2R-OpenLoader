@@ -164,9 +164,11 @@ static void* mock_get_skill_record(uint8_t /*ver*/, intptr_t /*id*/) {
 }
 
 static int32_t g_eval_result = 0;
+static intptr_t g_eval_param = 0;
 static int32_t mock_eval_skill_param(uint8_t /*ver*/, void* /*unit*/,
-                                     intptr_t /*param*/, intptr_t /*skill*/,
+                                     intptr_t param, intptr_t /*skill*/,
                                      int32_t /*level*/) {
+    g_eval_param = param;
     return g_eval_result;
 }
 
@@ -1572,6 +1574,33 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_curse_calls.clear();
     amplify_seeded(fn, &game, null_md_unit);
     CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
+
+    /* Masks with every bit above the 16-bit flags expose a wider or sign-extended read. */
+    const intptr_t no_amp = ol_cr_bindings_get_const(b.get(), "game.const.monster_flags_no_amplify");
+    const intptr_t alt_flag = ol_cr_bindings_get_const(b.get(), "game.const.monster_flag_alt_chance");
+    b.set_const("game.const.monster_flags_no_amplify", no_amp | ~intptr_t(0xFFFF));
+    b.set_const("game.const.monster_flag_alt_chance", alt_flag | ~intptr_t(0xFFFF));
+    FakeObj junk_md{};
+    std::memset(junk_md.data, 0xFF, FAKE_SZ);
+    set_at<uint16_t>(junk_md, OFF_MONSTER_FLAGS, 0x8000);
+    FakeObj junk_unit{};
+    set_at<intptr_t>(junk_unit, OFF_UNIT_KIND, CONST_MONSTER);
+    set_at<void*>(junk_unit, OFF_UNIT_MONSTER_DATA, &junk_md);
+    g_dt[2].row_count = 2;
+    g_dt[2].values[0] = 100;
+    g_dt[2].values[1] = 0;
+    alt_mode = 1;
+    std::memset(g_skill_record.data, 0xFF, FAKE_SZ);
+    set_at<uint32_t>(g_skill_record, OFF_SKILL_RADIUS, 0x80000005u);
+    g_eval_param = 0;
+    g_curse_calls.clear();
+    amplify_seeded(fn, &game, junk_unit);
+    CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
+    CR_CHECK_EQ(g_eval_param, static_cast<intptr_t>(0x80000005u));
+
+    b.set_const("game.const.monster_flags_no_amplify", no_amp);
+    b.set_const("game.const.monster_flag_alt_chance", alt_flag);
+    g_skill_record = FakeObj{};
 }
 
 /* ================================================================== */
