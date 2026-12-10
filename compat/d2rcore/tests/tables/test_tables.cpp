@@ -1675,11 +1675,18 @@ static void test_v79_v80() {
 struct LoadCall {
     int calls = 0; uint32_t ds = 0; const char* name = nullptr;
     void* a3 = nullptr; void* a4 = nullptr; void* fields = nullptr; size_t sz = 0; void* a7 = nullptr;
+    bool txt_mode = false; bool txt_force = false;
 };
 static LoadCall g_load_call;
 static void mock_load_excel_orig(uint32_t ds, const char* name, void* a3, void* a4,
                                  void* fields, size_t sz, void* a7) {
-    g_load_call = {g_load_call.calls + 1, ds, name, a3, a4, fields, sz, a7};
+    g_load_call = {g_load_call.calls + 1, ds, name, a3, a4, fields, sz, a7, g_lp.txt_mode, g_lp.txt_force};
+}
+struct LoaderThrew {};
+static void mock_load_excel_orig_throws(uint32_t ds, const char* name, void* a3, void* a4,
+                                        void* fields, size_t sz, void* a7) {
+    mock_load_excel_orig(ds, name, a3, a4, fields, sz, a7);
+    throw LoaderThrew{};
 }
 
 static void test_load_excel_table_forwards() {
@@ -1733,6 +1740,70 @@ static void test_load_excel_table_forwards() {
       INTERCEPT_EXPECT_FATAL("Cannot load Excel table levels: the game's table loader is not bound")
     }
     CR_CHECK(log_has("ERROR", "Cannot load Excel table levels"));
+}
+
+static void test_load_excel_table_forces_txt() {
+    auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
+    FakeExcelField fields[] = {{0, 4}, {-1, 0}};
+    g_tcs.LoadTable = nullptr;
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+
+    // The game's loader runs with both TXT flags on; each flag gets its own value back afterwards.
+    g_lp = {};
+    g_lp.txt_force = true;
+    g_load_call = {};
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 1);
+        CR_CHECK(g_load_call.txt_mode && g_load_call.txt_force);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(!g_lp.txt_mode && g_lp.txt_force);
+
+    // The flags are restored when the game's loader unwinds.
+    g_lp = {};
+    g_load_call = {};
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig_throws));
+    bool threw = false;
+    try { fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr); } catch (const LoaderThrew&) { threw = true; }
+    CR_CHECK(threw);
+    CR_CHECK(g_load_call.txt_mode && g_load_call.txt_force);
+    CR_CHECK(!g_lp.txt_mode && !g_lp.txt_force);
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+
+    // An installed TCS loader still owns the load and the flags are left alone.
+    static bool tcs_saw_txt;
+    tcs_saw_txt = true;
+    auto lt = [](uint32_t, const char*, void*, void*, void*, size_t, void*) { tcs_saw_txt = g_lp.txt_mode; };
+    g_tcs.LoadTable = +lt;
+    g_lp = {};
+    g_load_call = {};
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 0);
+        CR_CHECK(!tcs_saw_txt);
+      INTERCEPT_EXPECT_OK()
+    }
+    g_tcs.LoadTable = nullptr;
+
+    // An unbound flag field: nothing is written, the game's loader still runs, and the gap is logged.
+    g_bindings->set_const("game.field.launch_params.txt_force", 0);
+    g_lp = {};
+    g_load_call = {};
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, "charstats", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 1);
+        CR_CHECK(!g_load_call.txt_mode && !g_load_call.txt_force);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(!g_lp.txt_mode && !g_lp.txt_force);
+    CR_CHECK(log_has("ERROR", "game.field.launch_params.txt_force is not bound"));
+    g_bindings->set_field("game.field.launch_params.txt_force", offsetof(FakeLaunchParams, txt_force));
+    g_lp = {};
 }
 
 static void test_abort_and_fatal_are_logged() {
@@ -1992,6 +2063,7 @@ int main() {
     test_v77_v78();
     test_v79_v80();
     test_load_excel_table_forwards();
+    test_load_excel_table_forces_txt();
     test_abort_and_fatal_are_logged();
     test_relation_words_are_32_bit();
     test_vector_external_is_capacity_bit();

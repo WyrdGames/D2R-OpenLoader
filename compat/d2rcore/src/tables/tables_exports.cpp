@@ -88,6 +88,49 @@ static void Exp_InitializeDataTables(bool quiet) {
 }
 
 // 2.2 LoadExcelTable (1038)
+// Turns the launch parameters' TXT flags on for one call and restores them on every exit, unwinding included.
+class ForcedTxtScope {
+public:
+    explicit ForcedTxtScope(const char* table) {
+        static constexpr const char* kGetLp = "game.fn.get_launch_parameters";
+        static constexpr const char* kMode = "game.field.launch_params.txt_mode";
+        static constexpr const char* kForce = "game.field.launch_params.txt_force";
+        const char* missing = nullptr;
+        auto get_lp = bfn<void*()>(kGetLp);
+        if (!get_lp) missing = kGetLp;
+        else if (!ol_cr_bindings_is_bound(g_bind, kMode, OL_CR_BIND_FIELD)) missing = kMode;
+        else if (!ol_cr_bindings_is_bound(g_bind, kForce, OL_CR_BIND_FIELD)) missing = kForce;
+        if (!missing && !(params_ = get_lp())) missing = "launch parameters (null)";
+        if (missing) {
+            params_ = nullptr;
+            char msg[320];
+            std::snprintf(msg, sizeof(msg),
+                "Excel table %s is loaded without forcing TXT: %s is not bound.",
+                table ? table : "(null)", missing);
+            TablesLog("ERROR", msg);
+            return;
+        }
+        mode_off_ = bfld(kMode);
+        force_off_ = bfld(kForce);
+        saved_mode_ = fr<bool>(params_, mode_off_);
+        saved_force_ = fr<bool>(params_, force_off_);
+        fw(params_, mode_off_, true);
+        fw(params_, force_off_, true);
+    }
+    ~ForcedTxtScope() {
+        if (!params_) return;
+        fw(params_, mode_off_, saved_mode_);
+        fw(params_, force_off_, saved_force_);
+    }
+    ForcedTxtScope(const ForcedTxtScope&) = delete;
+    ForcedTxtScope& operator=(const ForcedTxtScope&) = delete;
+
+private:
+    void* params_ = nullptr;
+    intptr_t mode_off_ = 0, force_off_ = 0;
+    bool saved_mode_ = false, saved_force_ = false;
+};
+
 static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
     void* a4, void* fields, size_t rowSz, void* a7) {
     bool is_cube = name && (iequals(name, "cubemain") || iequals(name, "cubeserver"));
@@ -147,6 +190,8 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
             "(game.fn.LoadExcelTable.original).", name ? name : "(null)");
         Fatal(msg);
     }
+    // The image's field lists need not match the shipped compiled tables, so compile from TXT instead.
+    ForcedTxtScope txt(name);
     orig(ds, name, a3, a4, use_fields, use_sz, a7);
 }
 

@@ -89,6 +89,8 @@ Scope: 33 exports. Target directory: `compat/d2rcore/tables/`.
    - Continue with the copied list and `rowSize = game.const.cube_row_size_widened`.
 2. If TCS provides a table loader: `TCS.LoadTable(dataSet, tableName, a3, a4, fields, rowSize, a7)` (§2.6), which owns the whole load.
 3. Otherwise call `game.fn.LoadExcelTable.original(dataSet, tableName, a3, a4, fields, rowSize, a7)` with the (possibly widened) fields and row size. If it is unbound: `Fatal("Cannot load Excel table <tableName>: the game's table loader is not bound (game.fn.LoadExcelTable.original).")`. A load never silently does nothing.
+   - The game's compiled tables need not match the image's field lists, so without a table-compiler service the table is compiled from its TXT source with the image's own fields: for this call only, set `game.field.launch_params.txt_mode` and `game.field.launch_params.txt_force` on `game.fn.get_launch_parameters()` to true, then restore each to its earlier value when the call returns or unwinds. The forced TXT counter is unchanged.
+   - If `get_launch_parameters` is unbound or returns null, or either field is not bound as a field, write nothing, log at `ERROR` `Excel table <tableName> is loaded without forcing TXT: <binding> is not bound.`, and still call the original.
 
 ### 2.3 `CompileExcelFile` (1039)
 
@@ -507,3 +509,5 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 | V85 | 1173 / 1184 | capacity with bit 63 set (external) | resize / create | external storage is copied, never freed or rewritten; the new capacity has bit 63 clear |
 | V86 | 1162 / 1239 / 1182 | rows wider than their fields; level row stride unbound | load / validate / build | rows found by stride; 16-bit ids and parents ignore neighbouring bytes; unbound stride → `Fatal("Table row stride game.const.level_row_stride is not bound.")` |
 | V87 | 1239 | name index with 1, 2 and 7 buckets; an id with no node | validate | chains in every bucket are walked; the missing id → error 3 |
+| V88 | 1038 | no TCS loader; original bound; `txt_mode` false, `txt_force` true | load | original sees both flags true; afterwards `txt_mode` false and `txt_force` true; also restored when the original throws; with a TCS loader the flags are untouched |
+| V89 | 1038 | no TCS loader; `launch_params.txt_force` not bound as a field | load | no flag written; original called once; `ERROR` names `game.field.launch_params.txt_force` |
