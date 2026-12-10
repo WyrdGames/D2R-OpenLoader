@@ -32,6 +32,8 @@ This file describes the saves group as OpenLoader implements it. Code comments r
 Signatures and layouts below follow the game image wherever it disagrees with the released spec text:
 
 - **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
+- **1213** takes a fifth argument, the end of the write buffer, and returns a result the game checks: 0 is success, anything else fails the save.
+- **1218** takes seven arguments (item, buffer, capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
 - **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
 - **1221** takes the client as its only argument; the spec lists none. It goes to the commit original and to `game.fn.save_batch_abort`.
@@ -281,7 +283,9 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 
 ### 3.3 `WritePlayerSaveIntro` (1213)
 
-Call original. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. A missing original marks the write failed. The export returns nothing.
+Arguments: three pass-through arguments, the write cursor and the end of the write buffer.
+
+Call original with all five. When it returns 0, overwrite the version dword of the header it wrote: the extended value when the open write context is wide, or no context is open and extended is enabled; `0x69` otherwise. Return the original's result. A missing original marks the write failed and returns 1.
 
 ### 3.4 `ReadOfflineCharacterSummaryWithEnvironment` (1063)
 
@@ -399,7 +403,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 
 ### 4.7 `SerializeItem` (1218)
 
-Arguments: item, writer, a pass-through argument, for-save flag.
+Arguments: item, buffer, capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
 
 1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
 2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
@@ -695,7 +699,10 @@ The bindings every save write needs are listed in §1.7.
 | V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort`, or, when that is the missing binding, logs that the batch could not be cancelled |
 | V-1.7-2 | setting extended, gate closed, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
 | V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
+| V-1213-1 | original returns 0, 1 or 3 | 1213 with five distinct arguments | the original receives all five; 1213 returns its result |
+| V-1213-2 | `WritePlayerSaveIntro.original` unbound | 1213 | returns 1; the write is failed |
 | V-1218-1 | retail | 1218 with for-save clear / set | wide / retail |
+| V-1218-2 | either | 1218 with seven distinct arguments | the original receives all seven |
 | V-1208-1 | wide / retail; file index 300 | 1208 | 16 bits `0x012C` / 12 bits `0x12C` |
 | V-1208-2 | wide / retail; file index −1 | 1208 | 16 bits `0xFFFF` / 12 bits `0xFFF` |
 | V-1208-3 | wide; ids 32767, 32768, 36864, 65534 | 1208 | written; fails; fails; fails (nothing written, stream and write failed) |

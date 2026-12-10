@@ -223,9 +223,11 @@ static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
     if (!ok || stream_failed(writer)) fail_write(writer);
 }
 
-/* 1218 */
-static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave) {
-    auto orig = original<int32_t(void*, void*, void*, int32_t)>("game.fn.SerializeItem.original");
+/* 1218: the game passes seven arguments, three of them on the stack; all are forwarded. */
+static int32_t SerializeItem(void* item, void* buffer, uint32_t capacity, int32_t forSave, int32_t a5,
+                             int32_t a6, void* a7) {
+    auto orig = original<int32_t(void*, void*, uint32_t, int32_t, int32_t, int32_t, void*)>(
+        "game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
     if (settings().writeBlocker) {
         if (forSave != 0) write_refused();
@@ -236,7 +238,7 @@ static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave
     CtxScope scope(tls().write, wide, forSave != 0);
     void* savedItem = tls().writeItem;
     tls().writeItem = item;
-    int32_t r = orig ? orig(item, writer, a3, forSave) : 0;
+    int32_t r = orig ? orig(item, buffer, capacity, forSave, a5, a6, a7) : 0;
     tls().writeItem = savedItem;
     if (r <= 0 && outer) outer->failed = true;
     if (scope.ctx().failed) r = 0;
