@@ -28,18 +28,19 @@ struct Shared {
     volatile int64_t reported;
     volatile uint64_t fault_addr;
     volatile int fault_sig;
-    // 1 while a throwaway process runs a call: a fault in a guard slot is retried there against the slot's zeros.
-    volatile int isolated;
     // A guard fault outside a throwaway process: the worker is left to die and the checkpoint isolates the ordinal.
     volatile int guard_hit;
-    // A guard fault was retried in the throwaway process that is running.
-    volatile int retried;
     volatile uint8_t guard_ord[kGuardOrds];
     RawPointers raw;
     hook::Sink sink;
 };
 
 Shared *g_sh = nullptr;
+// Set only inside a throwaway process, after its fork, and never in shared memory: the live worker and every checkpoint keep 0,
+// so a guard fault there can never be retried, whatever a throwaway process did before it.
+volatile sig_atomic_t g_retry_in_this_process = 0;
+// A guard fault was retried in this (throwaway) process.
+volatile sig_atomic_t g_retried = 0;
 constexpr size_t kAltStack = 256 * 1024;
 // Exit status of a throwaway process whose call went past a guard slot.
 constexpr int kExitRetried = 10;
@@ -51,9 +52,9 @@ void on_fault(int sig, siginfo_t *info, void *) {
     // else the worker dies and the checkpoint runs the ordinal in throwaway processes from then on.
     if (const char *name = hook::var_for_address(addr)) {
         hook::note(name);
-        if (g_sh->isolated) {
+        if (g_retry_in_this_process) {
             if (hook::unguard(addr)) {
-                g_sh->retried = 1;
+                g_retried = 1;
                 return;
             }
         } else {
@@ -187,26 +188,26 @@ struct Chain {
 
     // An ordinal that reached an unbound variable runs in a throwaway process: the retry past the guard (the variable reads as
     // zeros) may take the core down a path the game would not, and whatever that path changes must not reach a later call.
-    // A call that touched no unbound variable is applied here as well, so that its effects are the ones the recording had.
+    // Only the throwaway process may retry. When it finishes without having reached an unbound variable, its effects are those
+    // of the real call, and the call runs again here, with no retry: a fault in this run kills the worker, and the checkpoint
+    // goes on without the call (its verdict is the one the throwaway process reported).
     void run_throwaway(size_t i) {
         const Call &c = trace.calls[i];
         pid_t pid = fork();
         if (pid < 0) _exit(6);
         if (pid == 0) {
-            g_sh->isolated = 1;
-            g_sh->retried = 0;
+            g_retry_in_this_process = 1;
+            g_retried = 0;
             emit(i, run_call(i));
-            _exit(g_sh->retried ? kExitRetried : 0);
+            _exit(g_retried ? kExitRetried : 0);
         }
         int status = 0;
         while (waitpid(pid, &status, 0) < 0)
             if (errno != EINTR) _exit(7);
         if (WIFEXITED(status) && WEXITSTATUS(status) == kExitRetried) return;
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-            g_sh->isolated = 1;
             g_sh->sink.len = 0;
             run_call(i);
-            g_sh->isolated = 0;
             return;
         }
         emit(i, crash_outcome(c, engine, status, opt.timeout_s));
@@ -266,11 +267,16 @@ struct Chain {
                 if (g_sh->cur < 0) _exit(8);
                 size_t j = static_cast<size_t>(g_sh->cur);
                 if (g_sh->guard_hit && WIFSIGNALED(status)) {
-                    // The call reached an unbound variable outside a throwaway process. Its ordinal runs in throwaway processes from
-                    // here on; the batch starts again from the checkpoint without the call's effects.
                     g_sh->guard_hit = 0;
-                    g_sh->guard_ord[guard_slot(trace.calls[j])] = 1;
-                    continue;
+                    volatile uint8_t &known = g_sh->guard_ord[guard_slot(trace.calls[j])];
+                    if (!known) {
+                        // The call reached an unbound variable outside a throwaway process. Its ordinal runs in throwaway processes
+                        // from here on; the batch starts again from the checkpoint without the call's effects.
+                        known = 1;
+                        continue;
+                    }
+                    // An ordinal already known to reach one did so again where nothing may retry (a throwaway process saw a clean
+                    // run, and this one did not): the call's verdict was reported by that process, and it is not applied.
                 }
                 emit(j, crash_outcome(trace.calls[j], engine, status, opt.timeout_s));
                 skip.insert(j);

@@ -14,6 +14,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <new>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -945,6 +947,104 @@ void test_guard_isolation() {
     fs::remove_all(dir);
 }
 
+// Retry permission belongs to the throwaway process alone. Two different ordinals that each reach an unbound variable, each
+// followed at once by a read of what it changed, across a batch boundary: the second must not be retried in the live worker
+// (a flag the first one's throwaway process left behind would let it commit its state).
+int g_iso_a = 0;
+int g_iso_b = 0;
+int g_iso_c = 0;
+volatile int *g_iso_shared_count = nullptr;
+
+void touch_named_variable(const char *name) {
+    auto *v = static_cast<volatile int *>(ol_cr_bindings_get_var(g_iso_bindings, name));
+    (void)*v;
+}
+
+uint64_t iso_a_touches() {
+    touch_named_variable("game.var.unit_iso_a");
+    g_iso_a = 1;
+    return 0;
+}
+uint64_t iso_a_read() { return static_cast<uint64_t>(g_iso_a); }
+uint64_t iso_b_touches() {
+    touch_named_variable("game.var.unit_iso_b");
+    g_iso_b = 1;
+    return 0;
+}
+uint64_t iso_b_read() { return static_cast<uint64_t>(g_iso_b); }
+
+// arg 1: reaches the variable. arg 2: reaches it only the second time it runs anywhere (a counter in shared memory), so a
+// throwaway process sees a clean run and the rerun that applies the effects does not.
+uint64_t iso_c_touches_second_time(uint64_t mode) {
+    if (mode == 1 || (mode == 2 && __sync_fetch_and_add(g_iso_shared_count, 1) >= 1)) touch_named_variable("game.var.unit_iso_c");
+    g_iso_c = 1;
+    return 0;
+}
+uint64_t iso_c_read() { return static_cast<uint64_t>(g_iso_c); }
+
+void test_guard_isolation_retry_stays_local() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_iso2_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    CHECK(oracle::hook::install());
+    g_iso_bindings = ol_cr_bindings_create();
+    g_iso_a = g_iso_b = g_iso_c = 0;
+    void *shared = mmap(nullptr, sizeof(int), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(shared != MAP_FAILED);
+    g_iso_shared_count = new (shared) int(0);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9621, "ATouches", reinterpret_cast<void (*)(void)>(&iso_a_touches));
+    ol_cr_export_table_register(t, 9622, "AReads", reinterpret_cast<void (*)(void)>(&iso_a_read));
+    ol_cr_export_table_register(t, 9623, "BTouches", reinterpret_cast<void (*)(void)>(&iso_b_touches));
+    ol_cr_export_table_register(t, 9624, "BReads", reinterpret_cast<void (*)(void)>(&iso_b_read));
+    ol_cr_export_table_register(t, 9625, "CTouchesSecondTime", reinterpret_cast<void (*)(void)>(&iso_c_touches_second_time));
+    ol_cr_export_table_register(t, 9626, "CReads", reinterpret_cast<void (*)(void)>(&iso_c_read));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Trace trace;
+    auto add = [&](uint32_t ord, uint64_t arg0) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, ord, 0);
+        c.a[0] = arg0;
+        c.phase = oracle::kPhases[0];
+        trace.calls.push_back(c);
+    };
+    add(9621, 0);  // 1: reaches the variable first (the ordinal becomes known), retried only in its throwaway process
+    add(9622, 0);  // 2: nothing changed
+    add(9623, 0);  // 3: a different ordinal reaches its own variable, past the batch boundary
+    add(9624, 0);  // 4: its state is untouched too
+    add(9625, 1);  // 5: reaches the variable: the ordinal is known now
+    add(9625, 2);  // 6: clean in the throwaway process, then reaches it in the rerun that applies its effects
+    add(9626, 0);  // 7: the rerun was not retried, so what it would have changed is not there
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    opt.batch = 2;
+    std::string error;
+    CHECK(oracle::run_isolated(trace, e, opt, &error));
+    const std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    for (int seq : {1, 3, 5}) CHECK(line_of(seq).find("\"status\":\"needs_game\"") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"match\"") != std::string::npos);
+    // The throwaway process saw call 6 run clean, and that is its verdict.
+    CHECK(line_of(6).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(7).find("\"status\":\"match\"") != std::string::npos);
+    size_t lines = 0;
+    for (char ch : results) lines += ch == '\n';
+    CHECK(lines == 7);
+    CHECK(g_iso_a == 0 && g_iso_b == 0 && g_iso_c == 0);
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(g_iso_bindings);
+    g_iso_bindings = nullptr;
+    munmap(shared, sizeof(int));
+    fs::remove_all(dir);
+}
+
 // An invented bindings table: only const and field values are read, and the fake game's own bindings win.
 void test_value_bindings() {
     const char *toml = R"(# invented table for the unit test
@@ -1165,6 +1265,7 @@ int main() {
     test_packet_rule();
     test_runner_verdicts();
     test_guard_isolation();
+    test_guard_isolation_retry_stays_local();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

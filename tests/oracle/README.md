@@ -188,8 +188,11 @@ carries on against the slot's zeros: the call is `needs_game`, and the zeros may
 taken, changing state a later call reads. That must not reach later calls, so the retry never happens in the worker chain. The first
 call of an ordinal that faults on a guard slot kills the worker without a verdict (the checkpoint notes the ordinal and starts the batch
 again); from then on every call of that ordinal runs in a throwaway child process. The child retries past the guard and writes the
-result, and the chain never sees what it changed. A child that reached no unbound variable is applied in the worker as well, so
-an ordinal that only sometimes needs the game keeps the effects the recording had. A child that crashes is a `crash` (or `needs_game`
+result, and the chain never sees what it changed. Only that child may retry: the permission lives in the child's own memory, not in
+shared memory, so no later call in the worker (a different ordinal that faults for the first time included) ever retries in place. A
+child that reached no unbound variable is applied in the worker as well, with no retry, so an ordinal that only sometimes needs the
+game keeps the effects the recording had; if that run faults after all, the worker dies and the call is not applied (the child's
+verdict stands). A child that crashes is a `crash` (or `needs_game`
 with `then crash`), and its effects are dropped as a crashed call's are. A call that merely meets an unbound function or
 constant in place (a trap that returns 0) does not fault, runs in the worker as before, and is not isolated.
 
