@@ -822,6 +822,78 @@ void TestRegistriesRefuseClosedPlugin() {
 	CHECK(events.Subscribe(other, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_OK);
 }
 
+// An emit is not delivered once its source plugin is closed: not by a call that passed the API's early check before
+// the teardown, and not to the callbacks that come after the source was closed in the middle of its own firing.
+void TestEmitAfterSourceClosed() {
+	using namespace openloader::api;
+
+	// emitEvent parked between its closed check and the delivery while the emitter is torn down completely.
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin emitter {800};
+		ol_plugin listener {801};
+		uint32_t id = 0;
+		CHECK(table.registerEvent(listener, "probe.emit", &id) == OL_OK);
+		EventCapture cap {};
+		ol_subscription sub {};
+		CHECK(table.subscribe(listener, id, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_OK);
+		int payload = 7;
+		const ol_result r = RaceRegistrationAgainstTeardown(session, emitter, [&] {
+			return table.emitEvent(emitter, id, &payload, sizeof(payload));
+		});
+		CHECK(r == OL_ERR_STALE_HANDLE);
+		CHECK(cap.callCount == 0);
+	}
+	// The source is closed by the first callback of its own firing (what a fault handler does): the second does not run.
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin emitter {802};
+		ol_plugin first {803};
+		ol_plugin second {804};
+		uint32_t id = 0;
+		CHECK(table.registerEvent(emitter, "probe.mid", &id) == OL_OK);
+		struct Ctx {
+			OlSession* session;
+			ol_plugin emitter;
+			int calls;
+		} ctx {&session, emitter, 0};
+		EventCapture cap {};
+		ol_subscription s1 {}, s2 {};
+		CHECK(table.subscribe(first, id, OL_THREAD_ANY, 0, [](const ol_event*, void* user) OL_NOEXCEPT {
+			auto* c = static_cast<Ctx*>(user);
+			c->calls++;
+			c->session->ClosePlugin(c->emitter);
+		}, &ctx, &s1) == OL_OK);
+		CHECK(table.subscribe(second, id, OL_THREAD_ANY, 1, TestEventCallback, &cap, &s2) == OL_OK);
+		CHECK(table.emitEvent(emitter, id, nullptr, 0) == OL_OK);
+		CHECK(ctx.calls == 1);
+		CHECK(cap.callCount == 0);
+		CHECK(table.emitEvent(emitter, id, nullptr, 0) == OL_ERR_STALE_HANDLE);
+	}
+	// An open emitter still delivers, and so do host events (source 0) while plugins are closed.
+	{
+		OlSession session;
+		const auto& table = session.Table();
+		ol_plugin emitter {805};
+		ol_plugin listener {806};
+		uint32_t id = 0;
+		CHECK(table.registerEvent(listener, "probe.open", &id) == OL_OK);
+		EventCapture cap {};
+		ol_subscription sub {};
+		CHECK(table.subscribe(listener, id, OL_THREAD_ANY, 0, TestEventCallback, &cap, &sub) == OL_OK);
+		session.ClosePlugin(ol_plugin {899});
+		CHECK(table.emitEvent(emitter, id, nullptr, 0) == OL_OK);
+		CHECK(cap.callCount == 1);
+		EventCapture ready {};
+		ol_subscription rsub {};
+		CHECK(table.subscribe(listener, OL_EVENT_READY, OL_THREAD_ANY, 0, TestEventCallback, &ready, &rsub) == OL_OK);
+		session.Events().FireReady();
+		CHECK(ready.callCount == 1);
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -849,6 +921,7 @@ int main(int argc, char** argv) {
 	run("config_set_throws", TestConfigSetThrows);
 	run("registration_races_teardown", TestRegistrationRacesTeardown);
 	run("registries_refuse_closed_plugin", TestRegistriesRefuseClosedPlugin);
+	run("emit_after_source_closed", TestEmitAfterSourceClosed);
 
 	std::fprintf(stderr, "\n%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail > 0 ? 1 : 0;

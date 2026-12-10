@@ -114,6 +114,13 @@ ol_result EventDispatch::EmitEvent(ol_plugin self, uint32_t eventId, const void*
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
+		{
+			// A closed plugin emits nothing, whatever its caller's earlier check saw.
+			std::lock_guard lock(mutex_);
+			if (closed_.count(self.value) != 0) {
+				return OL_ERR_STALE_HANDLE;
+			}
+		}
 		ol_event_custom event {};
 		event.header.structSize = static_cast<uint32_t>(sizeof(ol_event_custom));
 		event.header.eventId = eventId;
@@ -145,6 +152,10 @@ void EventDispatch::Fire(const ol_event* event) {
 			std::lock_guard lock(mutex_);
 			// Unsubscribed after the snapshot: the unsubscriber may already have returned.
 			if (sub->removed) continue;
+			// The source was closed after it started emitting (a fault or an unload on another thread, or in an
+			// earlier callback of this very firing): nothing more is delivered for it. Not WorkGate: a callback that
+			// faults closes a plugin on this same thread.
+			if (!OL_HANDLE_IS_NULL(event->source) && closed_.count(event->source.value) != 0) return;
 			sub->invokers.push_back(self);
 		}
 		bool ok = true;
