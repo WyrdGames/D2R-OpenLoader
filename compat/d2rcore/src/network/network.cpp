@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -2249,6 +2250,9 @@ bool ol_cr_register_network(ol_cr_export_table_t *exports,
         &EXPORT_StopServerPacketQueueManager);
     REG(1121, "ToggleServerOverlay",
         &EXPORT_ToggleServerOverlay);
+    static_assert(std::is_same_v<decltype(&EXPORT_SendClientGameplayPacket),
+                                 void (*)(const uint8_t*, uint32_t) noexcept>,
+                  "1134 must keep the game routine's void(const uint8_t*, uint32_t) prototype");
     REG(1134, "SendClientGameplayPacket",
         &EXPORT_SendClientGameplayPacket);
     REG(1143, "ProcessTcpSocketPendingReadsSynchronized",

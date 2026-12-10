@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
+#include <type_traits>
 #include <new>
 #include <string>
 #include <system_error>
@@ -1781,6 +1782,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §3 Configuration exports (8 ordinals) */
     REG(101, "ReloadCheatSettings", NONAME_101);
+    static_assert(std::is_same_v<decltype(&NONAME_118), void (*)(void*, float, int32_t)>,
+                  "118 must keep the game routine's void(void*, float, int32_t) prototype");
     REG(118, "SuppressedGate118", NONAME_118);
     REG(119, "SuppressedGate119", NONAME_119);
     REG(120, "SuppressedGate120", NONAME_120);

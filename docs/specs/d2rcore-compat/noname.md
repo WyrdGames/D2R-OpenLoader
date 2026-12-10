@@ -277,7 +277,7 @@ When the flag is false, it delegates to the corresponding game slot:
 
 | Ordinal | Game slot | Returns when suppressed |
 |-|-|-|
-| 118 | `game.slot.suppressed_118` | 0 |
+| 118 | `game.slot.suppressed_118` | nothing (`void`) |
 | 119 | `game.slot.suppressed_119` | 0 |
 | 120 | `game.slot.suppressed_120` | 0 |
 | 195 | `game.slot.suppressed_195` | 0 |
