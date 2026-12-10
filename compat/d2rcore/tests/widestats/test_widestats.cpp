@@ -465,7 +465,7 @@ void reset_test_state() {
 
 void put(WideVec& v, uint32_t s, uint32_t l, int32_t val) {
     uint64_t key = make_key(s, l);
-    int32_t pos = v.find(key);
+    int64_t pos = v.find(key);
     if (pos < v.count && v.data[pos].key == key) { v.data[pos].value = val; return; }
     auto& e = v.insert_at(pos);
     e.key = key;
@@ -1928,42 +1928,29 @@ void test_combat_family() {
         CR_CHECK_EQ(g_log_calls, 2);
         ws::g_ws.debugLevel = 0;
     }
-    /* M7-M9: snapshot */ {
+    /* M7-M9: snapshot. The game's serialiser object is not bound yet, so
+     * 1315 records nothing and leaves the object untouched, and 1316 says it
+     * cannot read a snapshot. */ {
         reset_test_state();
         FakeGame game{0, 10};
-        auto cap = ex<int32_t (*)(void*, Snapshot*, uint64_t)>(1315);
+        auto cap = ex<int32_t (*)(void*, void*, uint64_t)>(1315);
         g_snapshot_src = {{K(7, 0), 200, 0}, {K(6, 0), 100, 0}};
-        Snapshot before{};
-        CR_CHECK(cap(&game, &before, 0) != 0);
-        const uint8_t expect[] = {
-            0x02, 0, 0, 0,
-            0x06, 0, 0, 0, 0, 0, 0, 0, 0x64, 0, 0, 0, 0, 0, 0, 0,
-            0x07, 0, 0, 0, 0, 0, 0, 0, 0xC8, 0, 0, 0, 0, 0, 0, 0};
-        CR_CHECK_EQ(before.size, static_cast<int32_t>(sizeof(expect)));
-        CR_CHECK(before.size == static_cast<int32_t>(sizeof(expect)) &&
-                 std::memcmp(before.data, expect, sizeof(expect)) == 0);
+        unsigned char writer[64];
+        std::memset(writer, 0xA5, sizeof(writer));
+        unsigned char writerBefore[sizeof(writer)];
+        std::memcpy(writerBefore, writer, sizeof(writer));
+        /* M7 */
+        CR_CHECK_EQ(cap(&game, writer, 0), 0);
+        CR_CHECK(std::memcmp(writer, writerBefore, sizeof(writer)) == 0);
         /* M8 */
-        g_snapshot_src = {{K(6, 0), 150, 0}, {K(7, 0), 200, 0}};
-        Snapshot after{};
-        CR_CHECK(cap(&game, &after, 0) != 0);
-        auto draw = ex<void (*)(void*, Snapshot*, Snapshot*)>(1316);
-        draw(nullptr, &before, &after);
-        CR_CHECK_EQ(g_ui_lines.size(), 2u);
-        CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[0] == "Stat 6 StatParam 0: 100 -> 150");
-        CR_CHECK(g_ui_lines.size() == 2 && g_ui_lines[1] == "Stat 7 StatParam 0: 200");
+        auto draw = ex<void (*)(void*, void*, void*)>(1316);
         g_ui_lines.clear();
-        Snapshot bad{};
-        uint8_t junk[5] = {9, 0, 0, 0, 0};
-        bad.data = junk;
-        bad.size = 5;
-        draw(nullptr, &bad, &after);
+        draw(nullptr, writer, writer);
         CR_CHECK(g_ui_lines.size() == 1 && g_ui_lines[0] == "Unable to read stat snapshot.");
+        CR_CHECK(std::memcmp(writer, writerBefore, sizeof(writer)) == 0);
+        g_ui_lines.clear();
         /* M9 */
-        CR_CHECK_EQ(cap(nullptr, &after, 0), 0);
-        g_snapshot_ok = 0;
-        CR_CHECK_EQ(cap(&game, &after, 0), 0);
-        std::free(before.data);
-        std::free(after.data);
+        CR_CHECK_EQ(cap(nullptr, writer, 0), 0);
     }
 }
 
@@ -2707,9 +2694,11 @@ void test_layout_fail_closed() {
     bindings.set_fn("game.field.StatList.baseStats", nullptr);
     g_error_lines.clear();
     ol_cr_register_widestats(exports.get(), bindings.get());
-    CR_CHECK_EQ(static_cast<int>(g_error_lines.size()), 1);
-    CR_CHECK(!g_error_lines.empty() &&
-             g_error_lines[0].find("game.field.StatList.baseStats") != std::string::npos);
+    bool namedBlocker = false;
+    for (const auto& line : g_error_lines)
+        if (line.find("Wide stats are disabled: game.field.StatList.baseStats") != std::string::npos)
+            namedBlocker = true;
+    CR_CHECK(namedBlocker);
 
     FakeStatList sl(0, kPlayer, nullptr);
     unsigned char before[sizeof(FakeStatList)];
@@ -2719,6 +2708,124 @@ void test_layout_fail_closed() {
     if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
     CR_CHECK(std::memcmp(before, static_cast<void*>(&sl), sizeof(before)) == 0);
     std::vector<std::string>().swap(g_error_lines);
+}
+
+static int count_lines_with(const char* needle) {
+    int n = 0;
+    for (const auto& line : g_error_lines)
+        if (line.find(needle) != std::string::npos) ++n;
+    return n;
+}
+
+/* V-WL-7: an unbound field never touches the object. Reads give zero,
+ * writes are dropped, and the first touch logs the name once. */
+void test_unbound_field() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.field.ItemStatCost.queueChanged", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    intptr_t off = ws::g_ws.f_isc_queueChanged;
+    CR_CHECK(ws::field_unbound(off));
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 0);
+
+    unsigned char obj[32];
+    std::memset(obj, 0x5A, sizeof(obj));
+    unsigned char objBefore[sizeof(obj)];
+    std::memcpy(objBefore, obj, sizeof(obj));
+    CR_CHECK_EQ(ws::cfld<int32_t>(obj, off), 0);
+    ws::fld<int32_t>(obj, off) = 7;
+    CR_CHECK_EQ(ws::fld<int32_t>(obj, off), 0);
+    CR_CHECK_EQ(ws::cfld<void*>(obj, off), static_cast<void*>(nullptr));
+    CR_CHECK(std::memcmp(obj, objBefore, sizeof(obj)) == 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 1);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
+/* V-WL-8: an unbound function is a stub, never a null pointer. It does
+ * nothing, returns zero, and logs its name once. */
+void test_unbound_fn() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.fn.UiText", nullptr);
+    bindings.set_fn("game.fn.ItemStatCostRow", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.fn_UiTextOut != nullptr);
+    CR_CHECK(ws::g_ws.fn_ItemStatCostRow != nullptr);
+    CR_CHECK(count_lines_with("game functions are not bound") == 1);
+
+    g_ui_lines.clear();
+    auto draw = reinterpret_cast<void (*)(void*, void*, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1316));
+    CR_CHECK(draw != nullptr);
+    if (draw) { draw(nullptr, nullptr, nullptr); draw(nullptr, nullptr, nullptr); }
+    CR_CHECK(g_ui_lines.empty());
+    CR_CHECK_EQ(count_lines_with("game.fn.UiText is not bound"), 1);
+
+    CR_CHECK(ws::g_ws.fn_ItemStatCostRow(0, 5) == nullptr);
+    FakeStatList sl(0, kPlayer, nullptr);
+    auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
+    if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
+    CR_CHECK_EQ(count_lines_with("game.fn.ItemStatCostRow is not bound"), 1);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
+/* V-WL-9: with the layout blocked, exports other than 1246 leave the list
+ * alone too, and the scratch arrays they write into do not leak. */
+void test_layout_blocked_everywhere() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    bindings.set_fn("game.field.StatList.changedKeys", nullptr);
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.layoutBlocker != nullptr);
+
+    FakeStatList sl(kExt, kPlayer, nullptr);
+    unsigned char before[sizeof(FakeStatList)];
+    std::memcpy(before, static_cast<void*>(&sl), sizeof(before));
+    using AddListFn = void (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+    auto addFn = reinterpret_cast<AddListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1248));
+    auto clearFn = reinterpret_cast<void (*)(uint8_t, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1251));
+    CR_CHECK(addFn != nullptr && clearFn != nullptr);
+    for (int i = 0; i < 64; ++i) {
+        if (addFn) addFn(0, &sl, 5, 3, static_cast<uint32_t>(i));
+        if (clearFn) clearFn(0, &sl);
+    }
+    CR_CHECK(std::memcmp(before, static_cast<void*>(&sl), sizeof(before)) == 0);
+    ws::KeySet& changed = ws::sl_changed(&sl);
+    changed.insert(K(5, 1));
+    CR_CHECK_EQ(ws::sl_changed(&sl).count, 0);
+    CR_CHECK(&ws::sl_changed(&sl) == &changed);
+}
+
+/* V-WL-10: growth saturates instead of overflowing, and a request past
+ * the largest block throws instead of wrapping to a small allocation. */
+void test_growth_limits() {
+    const int64_t lim = ws::max_elements<ws::WideEntry>();
+    CR_CHECK(lim > 0);
+    CR_CHECK(static_cast<uint64_t>(lim) <= SIZE_MAX / sizeof(ws::WideEntry));
+    CR_CHECK_EQ(ws::grown_capacity(lim - 2, lim - 1, lim), lim);
+    CR_CHECK_EQ(ws::grown_capacity(INT64_MAX, 10, lim), lim);
+    CR_CHECK_EQ(ws::grown_capacity(0, 1, lim, 1), int64_t{1});
+    CR_CHECK_EQ(ws::grown_capacity(4, 5, lim), int64_t{6});
+    bool threw = false;
+    try { (void)ws::grown_capacity(0, lim + 1 > lim ? lim + 1 : lim, lim); }
+    catch (const std::bad_alloc&) { threw = true; }
+    CR_CHECK(threw || lim == INT64_MAX);
+    /* find() keeps 64-bit positions. */
+    ws::WideVec v{};
+    CR_CHECK((std::is_same_v<decltype(v.find(0)), int64_t>));
+    ws::KeySet ks{};
+    CR_CHECK((std::is_same_v<decltype(ks.find(0)), int64_t>));
 }
 
 } // anonymous namespace
@@ -2747,6 +2854,13 @@ int main() {
         reset_test_state();
         test_layout_fail_closed();
         reset_test_state();
+        test_unbound_field();
+        reset_test_state();
+        test_unbound_fn();
+        reset_test_state();
+        test_layout_blocked_everywhere();
+        reset_test_state();
+        test_growth_limits();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
                      cr_test::g_tests_run, cr_test::g_tests_failed);

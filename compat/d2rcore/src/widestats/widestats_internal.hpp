@@ -10,19 +10,77 @@
 #include "widestats_types.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <atomic>
 #include <cstdint>
 #include <climits>
+#include <type_traits>
 
 namespace ws {
 
+/* ── Unbound game fields ─────────────────────────────────────────────────
+ * A field the bindings do not name gets an offset far below any real one:
+ * the sentinel base plus its index in the unbound-name table. Nothing is
+ * ever read or written through it. A read gives zero, a write lands in a
+ * scratch value and is dropped, and the first touch of each name is logged
+ * as an error. */
+inline constexpr intptr_t kUnboundFieldBase = INTPTR_MIN;
+inline constexpr intptr_t kUnboundFieldSlots = 4096;
+
+inline bool field_unbound(intptr_t off) {
+    return off < kUnboundFieldBase + kUnboundFieldSlots;
+}
+
+void note_unbound_field(intptr_t off);
+
+template <typename T>
+inline T& unbound_scratch() {
+    thread_local T scratch{};
+    scratch = T{};
+    return scratch;
+}
+
 template <typename T>
 inline T& fld(void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return unbound_scratch<T>();
+    }
     return *reinterpret_cast<T*>(static_cast<char*>(obj) + off);
 }
 
 template <typename T>
 inline const T& cfld(const void* obj, intptr_t off) {
+    if (field_unbound(off)) {
+        note_unbound_field(off);
+        return unbound_scratch<T>();
+    }
     return *reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+}
+
+/* ── Unbound game functions ──────────────────────────────────────────────
+ * A function the bindings do not name is replaced by a stub of the same
+ * type that does nothing and returns a zero value. Each stub logs one
+ * error, naming the function, the first time it is called. N tells the
+ * stubs of identically typed functions apart. */
+void report_unbound_call(const char* name, std::atomic<bool>& logged);
+
+template <typename F, int N>
+struct UnboundFn;
+
+template <typename R, typename... A, int N>
+struct UnboundFn<R (*)(A...), N> {
+    static inline const char* name = nullptr;
+    static inline std::atomic<bool> logged{false};
+    static R call(A...) {
+        report_unbound_call(name, logged);
+        if constexpr (!std::is_void_v<R>) return R{};
+    }
+};
+
+template <typename F, int N>
+inline F unbound_fn(const char* name) {
+    UnboundFn<F, N>::name = name;
+    return &UnboundFn<F, N>::call;
 }
 
 struct WsBindings {
@@ -107,7 +165,6 @@ struct WsBindings {
     int32_t  (*fn_ConvertMonsterValue)(int32_t);
     void     (*fn_SetItemGrantedSkill)(void*, uint32_t, int32_t, int32_t, int32_t, int32_t);
     int32_t  (*fn_SkipMonsterSpawnHeader)(void*, const void*);
-    int32_t  (*fn_CollectStatSnapshot)(uint8_t, uint64_t, int32_t, int32_t, void*);
     uint32_t (*fn_AdvanceUnitSeed)(void*);
     uint32_t (*fn_AdvanceItemSeed)(void*);
     void     (*fn_CombatTrace)(void*, void*, void*, const char*);
@@ -387,6 +444,7 @@ struct WsBindings {
     /* First required layout binding that is missing, or null. While it is
      * set, no wide array is read from or written into a game stat list. */
     const char* layoutBlocker;
+    void (*logError)(const char*);
 
     char ringBuf[128][1024];
     int32_t ringPos;
@@ -408,13 +466,15 @@ inline uint32_t sl_ownerType(void* list) { return fld<uint32_t>(list, g_ws.f_sl_
 inline void* sl_ownerUnit(void* list) { return fld<void*>(list, g_ws.f_sl_ownerUnit); }
 inline void* sl_unit(void* list) { return fld<void*>(list, g_ws.f_sl_unit); }
 /* The wide arrays inside a stat list. With a layout binding missing, the
- * offsets mean nothing, so callers get an empty scratch array instead; it
- * never grows, because list_set refuses every write while blocked. */
+ * offsets mean nothing, so every caller gets an empty scratch array of the
+ * right type instead: reads find nothing and writes are dropped. The
+ * scratch keeps its block between uses, so a write that grows it does not
+ * leak, and a reference taken earlier never dangles. */
 template <typename T>
 inline T& wide_field(void* list, intptr_t off) {
     if (g_ws.layoutBlocker) {
         thread_local T scratch{};
-        scratch = T{};
+        scratch.clear();
         return scratch;
     }
     return fld<T>(list, off);

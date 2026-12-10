@@ -113,7 +113,7 @@ using namespace ws;
     } else {
         WideVec& base = sl_base(cdList);
         int32_t minVal = INT32_MAX;
-        for (int32_t i = 0; i < base.count; ++i) {
+        for (int64_t i = 0; i < base.count; ++i) {
             int32_t v = apply_fmin(cdList, stat_of(base.data[i].key),
                                    base.data[i].value, dc);
             if (v < minVal) minVal = v;
@@ -172,7 +172,7 @@ using namespace ws;
     if (!game) return;
     int32_t curFrame = fld<int32_t>(game, g_ws.f_game_frame);
     WideVec& base = sl_base(cdList);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         if (stat_of(base.data[i].key) != 359) continue;
         uint8_t rec[16] = {};
         rec[0] = 1;
@@ -190,7 +190,7 @@ using namespace ws;
     void* cdList = g_ws.fn_FindStateList(u, 185);
     if (!cdList) return;
     WideVec& base = sl_base(cdList);
-    for (int32_t i = 0; i < base.count; ++i) {
+    for (int64_t i = 0; i < base.count; ++i) {
         if (stat_of(base.data[i].key) != 359) continue;
         uint8_t rec[16] = {};
         rec[0] = 1;
@@ -217,7 +217,7 @@ int32_t mastery_scan(void* u, void* item, uint32_t statId, bool throwing,
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
     int32_t best = 0;
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t typeId = static_cast<int32_t>(layer_of(arr.data[i].key) & 16383);
         if (!g_ws.fn_IsWeapon(item)) continue;
         if (!g_ws.fn_ItemMatchesType(item, typeId)) continue;
@@ -260,7 +260,7 @@ static void* hand_item(void* u, int32_t side) {
     uint64_t lo = make_key(statId, 0);
     uint64_t hi = make_key(statId + 1, 0);
     int32_t sum = 0;
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
         int32_t hand = static_cast<int32_t>(l >> 14);
         int32_t typeId = static_cast<int32_t>(l & 16383);
@@ -280,7 +280,7 @@ static void* hand_item(void* u, int32_t side) {
     int32_t result = eff_read(list, 348, 0);
     uint64_t lo = make_key(348, 0);
     uint64_t hi = make_key(349, 0);
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         uint32_t l = layer_of(arr.data[i].key);
         if (l == 0 || l >= 32768) continue;
         int32_t typeId = static_cast<int32_t>(l);
@@ -296,7 +296,7 @@ static bool any_charge_missing(void* list) {
     WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
     uint64_t lo = make_key(204, 0);
     uint64_t hi = make_key(205, 0);
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t v = arr.data[i].value;
         if ((v & 255) < ((v >> 8) & 255)) return true;
     }
@@ -420,7 +420,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         for (uint32_t st : {107u, 97u}) {
             uint64_t lo = make_key(st, 0);
             uint64_t hi = make_key(st + 1, 0);
-            for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+            for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
                 void* srow = g_ws.fn_SkillRow(
                     dc, static_cast<int32_t>(layer_of(arr.data[i].key)));
                 if (!srow) continue;
@@ -471,7 +471,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
                                      : (mult * in) >> shiftBits;
         return scaled + add;
     };
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t skillId = static_cast<int32_t>(layer_of(arr.data[i].key));
         int64_t n = arr.data[i].value;
         void* srow = g_ws.fn_SkillRow(dc, skillId);
@@ -503,7 +503,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
 
     int64_t sums[3] = {0, 0, 0};
     WideVec& full = sl_full(ilist);
-    for (int32_t i = 0; i < full.count; ++i) {
+    for (int64_t i = 0; i < full.count; ++i) {
         uint32_t s = stat_of(full.data[i].key);
         uint32_t l = layer_of(full.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
@@ -564,7 +564,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
     uint64_t lo = make_key(204, 0);
     uint64_t hi = make_key(205, 0);
     int32_t total = 0;
-    for (int32_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
+    for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
         int32_t v = arr.data[i].value;
         int32_t cur = v & 255;
         int32_t mx = (v >> 8) & 255;

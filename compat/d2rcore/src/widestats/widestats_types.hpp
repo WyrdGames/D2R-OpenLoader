@@ -88,15 +88,32 @@ inline constexpr int64_t kCapacityNotOwned = INT64_MIN;
 inline int64_t capacity_size(int64_t capacity) { return capacity & INT64_MAX; }
 inline bool capacity_owned(int64_t capacity) { return capacity >= 0; }
 
-inline int64_t grown_capacity(int64_t capacity, int64_t needed) {
+/* The most elements of T one block can hold: both the element count and
+ * the byte size must stay representable. */
+template <typename T>
+inline constexpr int64_t max_elements() {
+    constexpr uint64_t by_bytes = SIZE_MAX / sizeof(T);
+    return by_bytes < static_cast<uint64_t>(INT64_MAX)
+        ? static_cast<int64_t>(by_bytes) : INT64_MAX;
+}
+
+/* 1.5x growth that saturates at `limit` instead of overflowing. A request
+ * for more than `limit` elements cannot be met and throws. `minStep` is the
+ * least growth when half the size rounds down to nothing. */
+inline int64_t grown_capacity(int64_t capacity, int64_t needed, int64_t limit,
+                              int64_t minStep = 0) {
+    if (needed > limit) throw std::bad_alloc();
     int64_t size = capacity_size(capacity);
-    int64_t next = size + size / 2;
+    int64_t half = size / 2;
+    if (half < minStep) half = minStep;
+    int64_t next = size > limit - half ? limit : size + half;
     return needed > next ? needed : next;
 }
 
 template <typename T>
 inline void grow_storage(T*& data, int64_t count, int64_t& capacity) {
-    int64_t nc = grown_capacity(capacity, count + 1);
+    if (count >= max_elements<T>()) throw std::bad_alloc();
+    int64_t nc = grown_capacity(capacity, count + 1, max_elements<T>());
     auto* nd = static_cast<T*>(game_alloc(static_cast<size_t>(nc) * sizeof(T)));
     if (count > 0) std::memcpy(nd, data, static_cast<size_t>(count) * sizeof(T));
     if (data && capacity_owned(capacity)) game_free(data);
@@ -119,24 +136,24 @@ struct WideVec {
     int64_t    count;
     int64_t    capacity;
 
-    int32_t find(uint64_t k) const {
+    int64_t find(uint64_t k) const {
         int64_t lo = 0, hi = count;
         while (lo < hi) {
             int64_t mid = lo + (hi - lo) / 2;
             if (data[mid].key < k) lo = mid + 1;
             else hi = mid;
         }
-        return static_cast<int32_t>(lo);
+        return lo;
     }
 
     WideEntry* lookup(uint64_t k) {
-        int32_t i = find(k);
+        int64_t i = find(k);
         if (i < count && data[i].key == k) return &data[i];
         return nullptr;
     }
 
     const WideEntry* lookup(uint64_t k) const {
-        int32_t i = find(k);
+        int64_t i = find(k);
         if (i < count && data[i].key == k) return &data[i];
         return nullptr;
     }
@@ -173,18 +190,18 @@ struct KeySet {
     int64_t   count;
     int64_t   capacity;
 
-    int32_t find(uint64_t k) const {
+    int64_t find(uint64_t k) const {
         int64_t lo = 0, hi = count;
         while (lo < hi) {
             int64_t mid = lo + (hi - lo) / 2;
             if (keys[mid] < k) lo = mid + 1;
             else hi = mid;
         }
-        return static_cast<int32_t>(lo);
+        return lo;
     }
 
     void insert(uint64_t k) {
-        int32_t pos = find(k);
+        int64_t pos = find(k);
         if (pos < count && keys[pos] == k) return;
         if (count >= capacity_size(capacity)) grow_storage(keys, count, capacity);
         if (pos < count)
@@ -195,7 +212,7 @@ struct KeySet {
     }
 
     bool contains(uint64_t k) const {
-        int32_t pos = find(k);
+        int64_t pos = find(k);
         return pos < count && keys[pos] == k;
     }
 
@@ -261,9 +278,8 @@ struct PoisonSources {
         if (auto* b = find_bucket(srcId)) return *b;
         if (count >= capacity_size(capacity)) {
             /* Grows by half, and by at least one. */
-            int64_t size = capacity_size(capacity);
-            int64_t nc = size + (size / 2 > 0 ? size / 2 : 1);
-            if (nc < count + 1) nc = count + 1;
+            int64_t nc = grown_capacity(capacity, count + 1,
+                                        max_elements<PoisonBucket>(), 1);
             auto* nb = static_cast<PoisonBucket*>(
                 game_alloc(static_cast<size_t>(nc) * sizeof(PoisonBucket)));
             for (int64_t i = 0; i < count; ++i) nb[i].take(buckets[i]);
@@ -276,6 +292,12 @@ struct PoisonSources {
         return b;
     }
 
+    /* Empties the set but keeps the bucket block for reuse. */
+    void clear() {
+        for (int64_t i = 0; i < count; ++i) buckets[i].entries.free_mem();
+        count = 0;
+    }
+
     void free_mem() {
         for (int64_t i = 0; i < count; ++i) buckets[i].entries.free_mem();
         release_storage(buckets, count, capacity);
@@ -286,14 +308,6 @@ static_assert(sizeof(PoisonSources) == 24);
 
 struct Price3 {
     int32_t a, b, c;
-};
-
-/* §2.6 serialised stat snapshot (D2RLoader format, §7.4). The buffer is
- * allocated with malloc and owned by the holder of the Snapshot. */
-struct Snapshot {
-    uint8_t* data;
-    int32_t  size;
-    int32_t  reserved;
 };
 
 struct ParamBlock {
