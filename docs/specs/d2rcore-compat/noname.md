@@ -121,7 +121,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 158 | INIT | `__cdecl` | UI panels | yes |
 | 159 | INPUT | `__cdecl` | Key-down: forwards to the game's key-down handler | yes |
 | 160 | EXCEL | `__cdecl` | Archive open (logged) | yes |
-| 161 | PLUGIN | `__cdecl` | Copy caller string under mutex into core globals | yes |
+| 161 | EXCEL | `__cdecl` | String file loader: loads one string JSON file into a game string set | yes |
 | 162 | INIT | `__cdecl` | String tables | yes |
 | 163 | INIT | `__cdecl` | Graphics context | yes |
 | 164 | INIT | `__cdecl` | Render context | yes |
@@ -452,7 +452,7 @@ The four fields are required bindings (§16.1). If they are unbound anyway, the 
 `CASCArchiveManagerInit: the archive request fields are unbound; storage left as requested` at
 ERROR and forwards without selecting.
 
-## 6. Excel/archive exports (ordinals 122, 133, 134, 160, 183, 219)
+## 6. Excel/archive exports (ordinals 122, 133, 134, 160, 161, 183, 219)
 
 ### 6.1 Excel read (ordinal 122)
 
@@ -512,6 +512,27 @@ returns success. Otherwise delegates to `game.slot.write_original`.
 - If `tls.capture_buffer` would exceed `tls.capture_limit`: the write is truncated
   to the remaining space and `*written` reflects the truncated count.
 - If `handle` does not match: delegates to the game slot with all arguments unchanged.
+
+### 6.7 String file loader (ordinal 161)
+
+```
+bool load_string_file(const char* path, uint8_t set)
+```
+
+The game's string-table loader (the original behind `LoadNamespacedStringTableSet`, tables §6.2)
+calls this once per string JSON file: for set 1 the `data/local/lng/strings-legacy/*.json` files,
+for set 0 the `data/local/lng/strings/*.json` files. `set` selects the game string set the file is
+added to (0 main, 1 alt). A false result makes the game's loader report the file and fail the set.
+
+Calls `game.slot.load_string_file(path, set)` with the arguments unchanged and returns its result
+unchanged. When the slot is unbound: log `ERROR` `LoadStringFile: game.slot.load_string_file is
+unbound` and return false. Nothing else is done, so a forwarded call leaves the game's set exactly as
+the game's own loader builds it.
+
+Why it matters: the data tables (`InitializeDataTables`, tables §2.1) resolve every string-key column
+to a string id through `GetNamespacedStringId` (tables §6.5), and those ids come from the game sets
+imported in tables §6.2. If this export does not load the files, both sets stay empty, every such
+column gets the not-found id, and the game's own post-load checks of the compiled tables fail.
 
 ## 7. Console and input (ordinals 104, 121, 159, 196, 198–203)
 
@@ -903,18 +924,9 @@ Herald loot override.
 | 1164 | Encounter clone: applies the Herald loot override table. |
 | 1165 | Encounter clone: finalises the override. |
 
-## 12. Plugin-host exports (ordinals 161, 191, 193, 194, 217, 1370)
+## 12. Plugin-host exports (ordinals 191, 193, 194, 217, 1370)
 
-### 12.1 String copy under mutex (ordinal 161)
-
-```
-void copy_plugin_string(const char* source)
-```
-
-Acquires `core.mutex.plugin_string`, copies `source` into the core globals
-`core.plugin_string_a` and `core.plugin_string_b`, then releases the mutex.
-
-### 12.2 Plugin channel (ordinals 191, 193, 194)
+### 12.1 Plugin channel (ordinals 191, 193, 194)
 
 The loader plugin channel transmits plugin messages inside the game's stream as
 the plugin-channel packet id with the loader magic, version 1 and a length check.
@@ -925,7 +937,7 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
 | 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
 
-### 12.3 Plugin host getter (ordinal 217)
+### 12.2 Plugin host getter (ordinal 217)
 
 ```
 uint32_t get_plugin_host_value(void)
@@ -933,7 +945,7 @@ uint32_t get_plugin_host_value(void)
 
 Returns `core.plugin_host_value` (a global unsigned 32-bit integer).
 
-### 12.4 Monster-death dispatch (ordinal 1370)
+### 12.3 Monster-death dispatch (ordinal 1370)
 
 ```
 void dispatch_monster_death(void* unit, void* killer, ...)
@@ -1070,12 +1082,12 @@ These are pure compute functions with no side effects beyond their output parame
 | Kind | Names |
 |-|-|
 | `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
-| `core.mutex` | `hosting`, `plugin_string` |
+| `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `game_port`, `automatic_port_mapping`; session (§11): `set_materials_limit`, `debug_disabled` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
@@ -1276,6 +1288,14 @@ records the two storage bytes it sees.
 **Expected:** words 0–3 are `0x42, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF`; word 4 is untouched; the
 null call does nothing.
 
+#### V15-18: String file loader
+
+**Setup:** `game.slot.load_string_file` records its arguments and returns a set value.
+**Call:** ordinal 161 (also found by its registered name `LoadStringFile`) with
+`data/local/lng/strings-legacy/mercenaries.json` and set 1, the slot returning true; then with
+`data/local/lng/strings/mercenaries.json` and set 0, the slot returning false.
+**Expected:** true, then false; the slot sees each path pointer and set unchanged; nothing is logged.
+
 ### 17.2 Zero-game / zero-CASC vectors
 
 These vectors test behaviour when game bindings are absent or return null.
@@ -1332,3 +1352,9 @@ its `game.fn.*` binding.
 **Call:** ordinal 168 with a `.build.info` request whose bytes are `0, 1`.
 **Expected:** the game is still called and sees `0, 1`; one ERROR line saying the archive request
 fields are unbound.
+
+#### V15-Z09: String file loader unbound
+
+**Setup:** `game.slot.load_string_file` is absent.
+**Call:** ordinal 161 with `data/local/lng/strings/ui.json` and set 0.
+**Expected:** false; one ERROR line `LoadStringFile: game.slot.load_string_file is unbound`.

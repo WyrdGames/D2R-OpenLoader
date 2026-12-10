@@ -363,7 +363,7 @@ Inputs: `N = item_types.count`; words are unsigned 32-bit, so `B = 32` and `W = 
 
 `uint32 LoadNamespacedStringTableSet(uint8 set)`.
 
-1. Call original; on false return 0.
+1. Call original; on false return 0. The original fills the game's set itself, reading each string JSON file through the noname export 161 (noname §6.7). That export must forward to the game, or the set stays empty and step 2 imports nothing.
 2. Under the store lock: import every string of the game's set (`set == 0` → `game.var.string_set_main`, else `game.var.string_set_alt`) for the current language into the store under namespace `d2r`, keeping each string's original id; mark the set loaded. The set is the game's key → string hash: `string_set.buckets` points to `string_set.bucket_count` (64-bit) chain heads, and each node has `string_set_node.next` (null ends the chain), `string_set_node.key` and `string_set_node.text` (each a `StrView` read through `str_view.data` and `str_view.length`; null data reads as empty) and `string_set_node.id` (unsigned 16-bit). Every bucket's chain is walked in bucket order; a node with an empty key is skipped. If the set variable or any of these fields is unbound, import nothing, log at `ERROR` `Game string set <set> is not imported: <binding> is not bound.` and continue with step 3.
 3. `set == 0`: `TCS.RebuildStringStore()` rebuilds the merged store (game, D2RLoader `d2rloader.json` and mod string JSON files); return its result. Otherwise return a non-zero value.
 
