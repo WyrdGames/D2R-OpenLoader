@@ -990,6 +990,23 @@ void test_V32_null_ref_and_missing_original() {
     }
 }
 
+void test_V33_null_variable_address_is_unbound() {
+    for (const char* name : {"game.var.root_ui", "game.var.frontend_character_list", "game.var.main_menu_panel_vtable"}) {
+        Fixture f(true);
+        seed_ann(0x500, 2);
+        f.b.set_var(name, nullptr);
+        g_prepare_opens_modal = true;
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK(f.launch(2, &ref));
+        f.update_widget(&g_main_menu);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_open_calls, 0);
+        CR_CHECK(!ol_cr_frontend_has_pending());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1026,6 +1043,7 @@ int main() {
     test_V30_exceptions_stay_inside_exports();
     test_V31_no_main_menu_vtable_never_cancels_silently();
     test_V32_null_ref_and_missing_original();
+    test_V33_null_variable_address_is_unbound();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

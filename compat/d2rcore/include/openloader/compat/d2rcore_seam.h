@@ -63,7 +63,7 @@ bool ol_cr_bindings_get(const ol_cr_bindings_t *b, const char *name,
                         ol_cr_binding_kind_t *out_kind,
                         ol_cr_binding_value_t *out_value);
 
-/* True when name is bound with exactly this kind (and, for a function, non-null). */
+/* True when name is bound with exactly this kind (and, for a function or variable, non-null). */
 bool ol_cr_bindings_is_bound(const ol_cr_bindings_t *b, const char *name,
                              ol_cr_binding_kind_t kind);
 

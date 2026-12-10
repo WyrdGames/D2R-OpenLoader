@@ -176,3 +176,4 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V30 | an original throws | nothing propagates out of 1103, 1066 or 1067; 1066 returns false |
 | V31 | `main_menu_panel_vtable` unbound, save deleted | the original is called; no failure is armed |
 | V32 | a null ref, or the 1066 original unbound, with all bindings and with one missing | no original is called; 1066 returns false |
+| V33 | a required variable bound with a null address | counts as unbound: the originals are called and nothing is dereferenced |
