@@ -180,7 +180,17 @@ void test_required_bindings() {
 
     ol_cr_bindings_destroy(b);
     b = ol_cr_bindings_create();
-    CR_CHECK(ol_cr_bindings_set_fn(b, "game.fn.platform_factory", &cr_test::stub_fn));
+    const char *const required[] = {
+        "game.fn.platform_factory", "game.fn.parse_launch_params", "game.fn.begin_thread",
+        "game.fn.text_locale",      "game.fn.audio_locale",        "game.fn.memory_budget",
+        "game.fn.table_bin_build",  "game.fn.native_game_task",    "game.fn.key_down",
+        "game.fn.key_up",
+    };
+    for (const char *name : required) {
+        missing = ol_cr_first_unbound_required(b);
+        CR_CHECK(missing && std::strcmp(missing, name) == 0);
+        CR_CHECK(ol_cr_bindings_set_fn(b, name, &cr_test::stub_fn));
+    }
     CR_CHECK(ol_cr_first_unbound_required(b) == nullptr);
     ol_cr_bindings_destroy(b);
 
