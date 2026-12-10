@@ -218,6 +218,7 @@ struct WsBindings {
     void*    (*fn_InventoryFirstItem)(void*);
     void*    (*fn_InventoryNextItem)(void*);
     int32_t  (*fn_StackRefillContext)(void*);
+    int32_t  (*fn_ItemRepairCost)(void*, void*, int32_t, void*, int32_t, int32_t);
 
     /* ── game.field (offsets) ── */
     intptr_t f_isc_flags;
@@ -524,6 +525,12 @@ inline float& sl_remainTime(void* list) { return fld<float>(list, g_ws.f_sl_rema
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
 inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
 inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
+
+/* An effect record keeps its source unit as {type, id}, or {6, -1} for none. */
+inline ParamBlock source_param_block(void* srcUnit) {
+    if (!srcUnit) return default_param_block();
+    return {unit_type(srcUnit), static_cast<int32_t>(unit_id(srcUnit))};
+}
 inline void* unit_statList(void* u) {
     if (g_ws.layoutBlocker) return nullptr;
     return fld<void*>(u, g_ws.f_unit_statList);

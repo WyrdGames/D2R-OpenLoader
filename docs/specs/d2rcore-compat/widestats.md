@@ -178,6 +178,7 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.PassiveWeaponMatch(unit, ctxFlag, left, right, hand, typeId)` | passive bonus filter |
 | `game.fn.MonsterTypeIsA(dataCtx, monType, wanted)` | monster bonus filter |
 | `game.fn.EquippedItemAt(inventory, bodyLoc)` | body locations 0..`game.const.EquippedBodyLocCount − 1` |
+| `game.fn.ItemRepairCost(unit, item, arg, cbCtx, mode, kind)` | the game's per-item repair price: `arg` and `mode` are the 1340 arguments, `cbCtx` is passed through, `mode` is the sign-extended i16 as a full i32, `kind` is `game.const.RepairPriceKind`; returns the price as i32 |
 | `game.fn.FindUnit(id, type)`, `game.fn.FindClientUnit(id, type)`, `game.fn.FindServerUnit(game, type, id)` | unit lookup |
 | `game.fn.UnitClient(unit)`, `game.fn.UnitGame(unit)` | associated client / game |
 | `game.fn.GameOfThread()` | game context from the current thread |
@@ -217,7 +218,7 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.NotifyTimedStatExpiry(game, unit, stateId)` | notify clients of a timed-stat expiry or duration update |
 | `game.fn.SendSkillSync(client, unit, skillId)` | resend a skill to the owning player's client after a server-side grant or removal |
 | `game.fn.PushCooldownReport(vector, record)` | append a 16-byte cooldown record to the game's cooldown report vector |
-| `game.fn.EffectCallback(type)` | look up the callback for the given effect type from the effect-type table (§2.6); returns null for type ≥ 41 |
+| `game.fn.EffectCallback(index)` | look up the callback at `index` in the effect-callback table (§2.6); `index` is 0..0x28, and the caller never passes a larger one |
 | `game.fn.ReadLegacyItemStatGroup(reader, statId, version, dataCtx)` | read a legacy item-bitstream stat group starting at statId and return the decoded entries; handles the game-owned group membership, widths and slot arithmetic |
 | `game.fn.DecodeLegacySkillWord(raw)` | extract skill id and level from a legacy packed skill word |
 | `game.fn.DecodeLegacyTabWord(raw)` | extract tab index and level from a legacy packed tab word |
@@ -310,7 +311,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.ItemQualityCrafted` | item quality: crafted |
 | `game.const.PlayerClassCount` | number of player classes |
 | `game.const.EquippedBodyLocCount` | number of equipped body-location slots (body locations 0..count−1) |
-| `game.const.RepairPriceKind` | kind argument for the repair-cost callback |
+| `game.const.RepairPriceKind` | kind argument for `game.fn.ItemRepairCost` |
 | `game.const.EffectTypeImmediate` | effect type that triggers immediate invocation instead of registration |
 | `game.const.CostWaiverSkillFunc` | serverFunc value that waives resource cost |
 | `game.const.StateLifeForMana` | state id: life-for-mana mode |
@@ -387,7 +388,7 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 | `WideEntry` | 16-byte stat entry (§1.1) |
 | `Vec<T>` | {data: T*, count: i64, capacity: i64}, 24 bytes. A negative capacity marks storage the array does not own (an inline buffer in the record that holds it); its low 63 bits are the size. Grows 1.5×, and by at least one element, into a block from the game allocator; the old block is freed only when owned. Raises `bad_alloc` on failure |
 | `Price3` | three i32 components {a, b, c} |
-| `ParamBlock` | {first: i32, third: i32}; defaults to {6, −1} when not supplied |
+| `ParamBlock` | {first: i32, third: i32}: the source unit's type and id (`game.field.Unit.type`, `game.field.Unit.id`), or {6, −1} when there is no source unit |
 | `PoisonBucket` | {sourceUnitId: i32, reserved: i32, entries: Vec\<WideEntry\>, inline: WideEntry[8]}, 160 bytes. `entries` starts in `inline` (not owned, size 8). The bucket array grows by half, and by at least one; a moved bucket keeps an owned block by pointer and copies inline entries into its own buffer |
 
 The wide arrays sit inside game stat lists (`game.field.StatList.baseStats`, `.fullStats`, `.changedKeys`,
@@ -448,8 +449,8 @@ throws instead of wrapping to a small allocation. Searches return 64-bit positio
 | `itemReadFailed` | u8 | set to 1 when `readProps` returns false |
 | `itemReadContext` | pointer | when non-null, its failure byte is set on read failure |
 
-**Effect-type table (D2RLoader-owned, 41 entries).**
-A table of 41 function pointers indexed by effect type (0..40). `RegisterWideSkillEffect` (1308) looks up the callback from this table. An index ≥ 41 causes the registration to return false. The table is populated during core initialisation and is thereafter read-only.
+**Effect-callback table (41 entries).**
+A table of 41 function pointers indexed by callback index (0..0x28). `RegisterWideSkillEffect` (1308) takes the index from its seventh argument, not from the effect type, and looks the callback up through `game.fn.EffectCallback`. An index above 0x28 (compared unsigned, so a negative index too) makes the registration return false without a lookup. The table is read-only after core initialisation.
 
 ---
 
@@ -596,7 +597,7 @@ The walk covers the unit's modifier lists.
 | 1296 | AddWideItemSkillPrices | `(Unit* item, i32* outA, i32* outB, i32* outC, i32 divisor)` → void | §5.8 |
 | 1297 | AddWideItemPropertyPrices | `(Price3* out, Unit* item, Unit* owner, Price3* in, u32 divisor)` → Price3* | §5.8 |
 | 1325 | ReadWideChargeRepairCost | `(Unit* item, i32 multiplier)` → i32 | §5.9 |
-| 1340 | ReadWideEquippedRepairCost | `(void* priceCtx, Unit* unit, i16 mode, i32 arg, void* cbCtx, AfterCb after, CostCb cost)` → i32 | §5.9 |
+| 1340 | ReadWideEquippedRepairCost | `(void* priceCtx, Unit* unit, i16 mode, i32 arg, void* cbCtx, AfterCb after)` → i32 | §5.9 |
 | 1373 | CanAffordWideUsedSkill | `(Unit*)` → bool | §5.10 |
 
 ### 5.1 Skill bonus
@@ -749,12 +750,12 @@ The result is clamped to ≥ 0.
 The stat-204 value packs `(max << 8) | current`.
 
 **ReadWideEquippedRepairCost**
-1. Requires a unit with an inventory and a non-null `cost` callback.
+1. Requires a unit with an inventory. The export takes six arguments; any seventh stack slot is ignored, and no price callback is ever read from the caller.
 2. For each body location 0..`game.const.EquippedBodyLocCount − 1`, take the equipped item. The item **needs service** when any of these holds:
    - **Durability:** it repairs (§5.6 class test), is type `game.const.UnitTypeItem`, its items row is durable and not indestructible-flagged, `WideItemUsesDurability`, `eff(152) < 1`, and `eff(72) ≠ maxdurability`.
    - **Quantity:** when the game is in a stackable-refill context, `eff(70) < min(itemsRow.maxStack + eff(254), game.const.MaxStackQuantity)`.
    - **Charges:** any stat-204 entry has current < max.
-3. For each item that needs service: `total += cost(unit, item, arg, cbCtx, mode, game.const.RepairPriceKind)`, then `after(priceCtx, item)` if `after` is non-null.
+3. For each item that needs service: `total += game.fn.ItemRepairCost(unit, item, arg, cbCtx, (i32)mode, game.const.RepairPriceKind)` with `mode` sign-extended to a full i32, then `after(priceCtx, item, unit)` if `after` is non-null. `after` takes three arguments: the price context, the item, and the unit.
 4. Return the total.
 
 ### 5.10 Can afford used skill
@@ -794,7 +795,8 @@ The stat-204 value packs `(max << 8) | current`.
 | S16 | item-type row value = `game.const.ItemTypeSkipSkillPrice` | AddWideItemSkillPrices | skipped, outA/B/C unchanged |
 | S17 | item-type row value ≠ `game.const.ItemTypeSkipSkillPrice`; stat 107 entries: skill 5 level 2, costMult 512, costAdd 10; a = 100, divisor 2 | AddWideItemSkillPrices | a-term = ((512 × 100) >> 10 + 10) × (4 − 1) = (50 + 10) × 3 = 180; *outA += 180 / 2 = 90 |
 | S18 | player, stat 348 layer-0 = 5; layer 1 value 10 matches left weapon; layer 2 value 3 matches right | ReadWidePassiveWeaponBlock | max(5, 10, 3) = 10 |
-| S19 | body loc 0..12; item at loc 3 has eff(72)=50, maxdurability=100, WideItemUsesDurability true, eff(152)=0, repairable; cost callback returns 25 | ReadWideEquippedRepairCost | 25 |
+| S19 | body loc 0..12; item at loc 3 has eff(72)=50, maxdurability=100, WideItemUsesDurability true, eff(152)=0, repairable; `game.fn.ItemRepairCost` returns 25 for `game.const.RepairPriceKind` | ReadWideEquippedRepairCost | 25 |
+| S19b | the same item; the export is called with a seventh stack argument that is a price callback, and `mode` = −3 | ReadWideEquippedRepairCost | 25; the seventh argument is never called; `game.fn.ItemRepairCost` sees `mode` = −3 as a full i32; `after` receives (priceCtx, item, unit); a null unit or inventory returns 0 |
 
 ## 6. Effects (9 exports)
 
@@ -805,7 +807,7 @@ The stat-204 value packs `(max << 8) | current`.
 - `ownerKey` (u64);
 - `ownerParam` (u64);
 - `a`, `b` (i32);
-- `paramBlock`: ParamBlock, defaulting to {6, −1} when not supplied;
+- `paramBlock`: ParamBlock, taken from the source unit passed to the registration (type and id), {6, −1} when there is none;
 - `callback`;
 - `prev`, `next`.
 
@@ -813,15 +815,17 @@ The records form a doubly-linked chain headed at `list.effects`. New records go 
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
-| 1303 | RegisterWideEffect | `(void* ctx, Unit*, u8 type, u64 ownerParam, i32 a, i32 b, void* owner, i32 kind, u64 key, ParamBlock* pb)` → bool | Requires unit and owner. Allocate and push. Returns false on allocation failure. |
+| 1303 | RegisterWideEffect | `(void* ctx, Unit*, u8 type, u64 ownerParam, i32 a, i32 b, void* owner, i32 kind, u64 key, Unit* srcUnit)` → bool | Requires unit and owner. Allocate and push, with `paramBlock` = {srcUnit type, srcUnit id}, or {6, −1} for a null `srcUnit`. The last argument is a unit pointer, not a two-dword block. Returns false on allocation failure. |
 | 1304 | UnregisterWideEffects | `(void* ctx, Unit*, i32 kind, u64 key)` → void | For each matching record (kind and key): if it is dispatching, set pending-delete; else unlink and free it |
 | 1305 | HasWideEffect | `(void* ctx, Unit*, i32 kind, u64 key, u64 ownerParam)` → bool | true if a record that is not pending-delete matches all three |
 | 1306 | FreeWideEffects | `(void* ctx, Unit*)` → void | If no record is dispatching, free all of them and null the head; else do nothing |
 | 1307 | DispatchWideEffects | `(void* arg, u8 type, Unit*, i32 param1, i32 param2, i32 param3, i32 param4)` → i32 | For each record of `type` that is not dispatching: set dispatching, call the callback with (arg, unit, record, param1..param4). When the game hook object is present, route the call through it. Then clear dispatching. Free the record if it is pending-delete or `kind == 0` (one-shot). Return the last callback result, or 0. |
-| 1308 | RegisterWideSkillEffect | `(void* ctx, Unit* unit, u8 type, i32 kind, u64 key, i32 skillId, i32 level, ParamBlock* pb)` → bool | `cb = game.fn.EffectCallback(type)`; null (type ≥ 41) → false. Type `game.const.EffectTypeImmediate` invokes cb immediately with (ctx, unit, record) instead of registering. Otherwise register through 1303 with cb, a = skillId, b = level. |
+| 1308 | RegisterWideSkillEffect | `(void* ctx, Unit* unit, i32 type, u64 ownerParam, i32 a, i32 b, i32 cbIndex, i32 kind, u64 key, Unit* srcUnit)` → i32 | Arguments 5–8 are dwords; argument 4 is `ownerParam`; argument 7 is the effect-callback index. `cbIndex` above 0x28 (unsigned) → 0 with no lookup. `cb = game.fn.EffectCallback(cbIndex)`; null → 0. `type` is compared as a full i32: `game.const.EffectTypeImmediate` calls `cb(ctx, type, unit, srcUnit, 0u64, ownerParam, a, b, &paramBlock)` (`paramBlock` as for 1303) instead of registering, and returns the callback's i32 result; no unit is required. Any other type registers a record the way 1303 does (type truncated to u8, requires unit and cb) and returns 1. |
 | 1309 | InvokeWideMirroredBladesEffect | `(Game* g, Unit** pUnit, i32* pSkillId, Unit** pAttacker, Unit** pDefender, u64* pStatKey, u64* pExtra, i32* pMode, i32* pArg, u64 flags, EffectCb* pCb)` → u64 | Pointer form of 1310: `cb = *pCb`. Return 0 when cb is null, or when cb is the core's own crushing-blow callback and `*pUnit` is null. Otherwise dereference every pointer argument and run §6.1 with the game context taken from `g`. `flags` is forwarded to the callback but not interpreted by this export. |
 | 1310 | ApplyWideMirroredBladesEffect | `(Game* g, Unit* unit, i32 skillId, Unit* attacker, Unit* defender, u64 statKey, u64 extra, i32 mode, i32 arg, u64 flags, EffectCb cb)` → u64 | Null g → 0. Same guard on cb as 1309. Otherwise §6.1. `flags` is forwarded to the callback. |
 | 1311 | ApplyWideTimedStatEffect | `(TimedStatEffect* e)` → i64 | Requires e, `e.unit` and `e.source`; `game.fn.UnitGame(e.source)` must be non-null; else 0. Otherwise §6.2. |
+
+**Registration argument layout (1303, 1308).** The last argument is a unit pointer. The game reads the unit's type and id from it with its own getters (null gives {6, −1}); D2RCore reads the dwords at offsets 0 and 8 of the same unit. The previous two-dword `ParamBlock*` read offsets 0 and 4, which are the unit's type and class id. Arguments 5–8 of 1308 (`a`, `b`, `cbIndex`, `kind`) are 32-bit stack slots, and the 16 bytes after them are `key` and the unit pointer. The game's own call sites of this function never write the `key` slot, so a skill effect registered through 1308 carries a stale key; nothing should look one up by key. 1308 returns 1 for a registered record, where the game returns the new record's pointer; the game ignores the result. `game.fn.EffectCallback` is the one binding this path still needs: while it is unbound, every 1308 call returns 0 and logs once.
 
 ### 6.1 Mirrored Blades proc
 
@@ -853,8 +857,10 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 | E3 | | dispatch a kind-0 record | callback runs once; record freed |
 | E4 | | Unregister from inside its own callback | record survives until the dispatch returns, then is freed |
 | E5 | | FreeWideEffects during a dispatch | no-op |
-| E6 | effect type = `game.const.EffectTypeImmediate` (stub value 14), valid table index | RegisterWideSkillEffect | callback invoked immediately; not registered |
-| E7 | effect type 41 | RegisterWideSkillEffect | false |
+| E6 | effect type = `game.const.EffectTypeImmediate` (stub value 14), callback index 3, source unit of type monster, id 77 | RegisterWideSkillEffect | callback invoked once with (ctx, 14, unit, srcUnit, 0, ownerParam, a, b, {monster, 77}); its result is returned; no record is registered; a null source unit gives {6, −1} |
+| E7 | callback index 0x29 and −1; then index 0x28 with type 200 | RegisterWideSkillEffect | the first two return 0 with no lookup; index 0x28 registers a type-200 record, looked up by index not by type; a null callback returns 0 |
+| E7b | ownerParam, key and source unit with unit id above 2³¹ and a different class id | RegisterWideSkillEffect | record holds each argument at its own width: type, kind, ownerParam, key, a, b, {unit type, unit id}, callback |
+| E7c | RegisterWideEffect with a source unit whose class id differs from its id | RegisterWideEffect | paramBlock = {type, id}, not {type, class id} |
 | E8 | existing state at level 5, incoming level 7, duration 100 | ApplyWideTimedStatEffect | old list freed; new list at level 7 with expiry = duration + frame |
 | E9 | existing state at level 5, incoming level 3 | ApplyWideTimedStatEffect | 0, existing list unchanged |
 | E10 | existing state at level 5, same skill, incoming level 5, duration 200 | ApplyWideTimedStatEffect | expiry updated, same list returned |

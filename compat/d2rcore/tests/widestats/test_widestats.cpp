@@ -17,6 +17,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -353,6 +354,17 @@ std::vector<void*> g_visit_targets;
 int32_t g_release_called;
 int32_t g_set_expiry_value;
 void* g_effect_cb_fn;
+struct RepairCostCall {
+    void* unit;
+    void* item;
+    int32_t arg;
+    void* cbCtx;
+    int32_t mode;
+    int32_t kind;
+};
+std::vector<RepairCostCall> g_repair_cost_calls;
+int32_t g_effect_lookups;
+int32_t g_effect_lookup_index;
 int32_t g_log_calls;
 int32_t g_granted_args[6];
 int32_t g_granted_calls;
@@ -445,6 +457,9 @@ void reset_test_state() {
     g_release_called = 0;
     g_set_expiry_value = -1;
     g_effect_cb_fn = nullptr;
+    g_effect_lookups = 0;
+    g_repair_cost_calls.clear();
+    g_effect_lookup_index = -1;
     g_log_calls = 0;
     std::memset(g_granted_args, 0, sizeof(g_granted_args));
     g_granted_calls = 0;
@@ -666,7 +681,11 @@ void stub_PushCooldownReport(void*, const void* rec) {
     if (g_cooldown_report_count < 16)
         std::memcpy(g_cooldown_reports[g_cooldown_report_count++], rec, 16);
 }
-void* stub_EffectCallback(int32_t type) { return type >= 41 ? nullptr : g_effect_cb_fn; }
+void* stub_EffectCallback(int32_t index) {
+    ++g_effect_lookups;
+    g_effect_lookup_index = index;
+    return g_effect_cb_fn;
+}
 int32_t stub_PassiveWeaponMatch(void*, int32_t, void*, void*, int32_t, int32_t t) {
     return contains(g_passive_types, t) ? 1 : 0;
 }
@@ -708,6 +727,11 @@ void* stub_AffixRow(uint8_t, int32_t id) {
 void* stub_InventoryFirstItem(void*) { return nullptr; }
 void* stub_InventoryNextItem(void*) { return nullptr; }
 int32_t stub_StackRefillContext(void*) { return 0; }
+int32_t stub_ItemRepairCost(void* u, void* item, int32_t arg, void* cbCtx, int32_t mode,
+                            int32_t kind) {
+    g_repair_cost_calls.push_back({u, item, arg, cbCtx, mode, kind});
+    return kind == 1 ? 25 : -1000;
+}
 
 /* ── Binding setup ───────────────────────────────────────────────────── */
 
@@ -821,6 +845,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.InventoryFirstItem", stub_InventoryFirstItem);
     REG_FN(b, "game.fn.InventoryNextItem", stub_InventoryNextItem);
     REG_FN(b, "game.fn.StackRefillContext", stub_StackRefillContext);
+    REG_FN(b, "game.fn.ItemRepairCost", stub_ItemRepairCost);
 
     FIELD(b, "game.field.ItemStatCost.flags", FakeISCRow, flags);
     FIELD(b, "game.field.ItemStatCost.Damagerelated", FakeISCRow, Damagerelated);
@@ -1059,7 +1084,9 @@ using SetListFn  = bool (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
 using AttachFn   = void (*)(void*, void*, int32_t);
 using StatCbFn   = void (*)(void*, void*, void*, uint64_t, int32_t, int32_t);
 using RegFn      = int32_t (*)(void*, void*, uint8_t, uint64_t, int32_t, int32_t, void*,
-                               int32_t, uint64_t, ParamBlock*);
+                               int32_t, uint64_t, void*);
+using RegSkillFn = int32_t (*)(void*, void*, int32_t, uint64_t, int32_t, int32_t, int32_t,
+                               int32_t, uint64_t, void*);
 using HasFn      = int32_t (*)(void*, void*, int32_t, uint64_t, uint64_t);
 using UnregFn    = void (*)(void*, void*, int32_t, uint64_t);
 using DispatchFn = int32_t (*)(void*, uint8_t, void*, int32_t, int32_t, int32_t, int32_t);
@@ -1447,10 +1474,22 @@ int32_t cb_free_all(void*, void* u, EffectRecord*, int32_t, int32_t, int32_t, in
     ex<FreeFxFn>(1306)(nullptr, u);
     return 1;
 }
-int32_t cb_immediate(void*, void*, EffectRecord* r) {
+struct ImmediateCall {
+    void* ctx;
+    int32_t type;
+    void* unit;
+    void* srcUnit;
+    uint64_t zero;
+    uint64_t ownerParam;
+    int32_t a, b;
+    ParamBlock pb;
+};
+ImmediateCall g_immediate;
+int32_t cb_immediate(void* ctx, int32_t type, void* unit, void* srcUnit, uint64_t zero,
+                     uint64_t ownerParam, int32_t a, int32_t b, ParamBlock* pb) {
     ++g_effect_cb_called;
-    g_fx_a = r ? r->a : -1;
-    return 1;
+    g_immediate = {ctx, type, unit, srcUnit, zero, ownerParam, a, b, pb ? *pb : ParamBlock{0, 0}};
+    return 41;
 }
 int32_t cb_ret_a(void*, void*, EffectRecord*, int32_t, int32_t, int32_t, int32_t) {
     g_fx_a += 1;
@@ -1518,22 +1557,92 @@ void test_effects_family() {
         ex<FreeFxFn>(1306)(nullptr, &u);
         CR_CHECK(sl.effects == nullptr);
     }
-    /* E6: immediate effect type */ {
+    /* E6: immediate effect type runs the callback with the game's argument list */ {
         reset_test_state();
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
+        FakeUnit src = make_unit(kMonster, nullptr, 77);
+        src.classId = 5;
         g_effect_cb_fn = reinterpret_cast<void*>(cb_immediate);
-        g_fx_a = 0;
-        auto rse = ex<int32_t (*)(void*, void*, uint8_t, int32_t, uint64_t, int32_t,
-                                  int32_t, ParamBlock*)>(1308);
-        CR_CHECK_EQ(rse(nullptr, &u, 14, 3, 7, 5, 2, nullptr), 1);
+        g_immediate = {};
+        auto rse = ex<RegSkillFn>(1308);
+        int ctx = 0;
+        CR_CHECK_EQ(rse(&ctx, &u, 14, 0x1122334455667788ull, 5, 2, 3, 9, 7, &src), 41);
         CR_CHECK_EQ(g_effect_cb_called, 1);
-        CR_CHECK_EQ(g_fx_a, 5);
+        CR_CHECK_EQ(g_effect_lookup_index, 3);
+        CR_CHECK(g_immediate.ctx == &ctx);
+        CR_CHECK_EQ(g_immediate.type, 14);
+        CR_CHECK(g_immediate.unit == &u);
+        CR_CHECK(g_immediate.srcUnit == &src);
+        CR_CHECK_EQ(g_immediate.zero, 0u);
+        CR_CHECK_EQ(g_immediate.ownerParam, 0x1122334455667788ull);
+        CR_CHECK_EQ(g_immediate.a, 5);
+        CR_CHECK_EQ(g_immediate.b, 2);
+        CR_CHECK_EQ(g_immediate.pb.first, kMonster);
+        CR_CHECK_EQ(g_immediate.pb.third, 77);
         CR_CHECK(sl.effects == nullptr);
-        /* E7 */
-        CR_CHECK_EQ(rse(nullptr, &u, 41, 3, 7, 5, 2, nullptr), 0);
+        /* no source unit: the default pair */
+        CR_CHECK_EQ(rse(&ctx, &u, 14, 0, 0, 0, 0, 0, 0, nullptr), 41);
+        CR_CHECK_EQ(g_immediate.pb.first, 6);
+        CR_CHECK_EQ(g_immediate.pb.third, -1);
+        CR_CHECK(g_immediate.srcUnit == nullptr);
+    }
+    /* E7: the callback index is bounded at 0x28 and read from argument 7, not the type */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        g_effect_cb_fn = fnp(cb_count);
+        auto rse = ex<RegSkillFn>(1308);
+        CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 0x29, 3, 7, nullptr), 0);
+        CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, -1, 3, 7, nullptr), 0);
+        CR_CHECK_EQ(g_effect_lookups, 0);
         CR_CHECK(sl.effects == nullptr);
-        CR_CHECK_EQ(g_effect_cb_called, 1);
+        CR_CHECK_EQ(rse(nullptr, &u, 200, 0, 0, 0, 0x28, 3, 7, nullptr), 1);
+        CR_CHECK_EQ(g_effect_lookup_index, 0x28);
+        CR_CHECK(sl.effects != nullptr && sl.effects->type == 200);
+        g_effect_cb_fn = nullptr;
+        CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 4, 3, 8, nullptr), 0);
+        CR_CHECK_EQ(g_effect_lookup_index, 4);
+        CR_CHECK(sl.effects->next == nullptr);
+    }
+    /* E7b: a registered skill effect keeps every argument at its own width and slot */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        FakeUnit src = make_unit(kObject, nullptr, 0x8000abcd);
+        src.classId = 12;
+        g_effect_cb_fn = fnp(cb_count);
+        auto rse = ex<RegSkillFn>(1308);
+        CR_CHECK_EQ(rse(nullptr, &u, 3, 0xAABBCCDD11223344ull, -5, 6, 9, 2, 0x55667788AABBCCDDull,
+                        &src), 1);
+        EffectRecord* r = sl.effects;
+        CR_CHECK(r != nullptr);
+        if (r) {
+            CR_CHECK_EQ(r->type, 3);
+            CR_CHECK_EQ(r->kind, 2);
+            CR_CHECK_EQ(r->ownerParam, 0xAABBCCDD11223344ull);
+            CR_CHECK_EQ(r->ownerKey, 0x55667788AABBCCDDull);
+            CR_CHECK_EQ(r->a, -5);
+            CR_CHECK_EQ(r->b, 6);
+            CR_CHECK_EQ(r->paramBlock.first, kObject);
+            CR_CHECK_EQ(static_cast<uint32_t>(r->paramBlock.third), 0x8000abcdu);
+            CR_CHECK(r->callback == g_effect_cb_fn);
+        }
+        CR_CHECK_EQ(ex<HasFn>(1305)(nullptr, &u, 2, 0x55667788AABBCCDDull, 0xAABBCCDD11223344ull), 1);
+        CR_CHECK_EQ(rse(nullptr, nullptr, 3, 0, 0, 0, 9, 2, 1, nullptr), 0);
+    }
+    /* E7c: registering from a source unit takes its type and id, not its class */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        FakeUnit src = make_unit(kMonster, nullptr, 31);
+        src.classId = 900;
+        CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, &src), 1);
+        CR_CHECK(sl.effects != nullptr);
+        if (sl.effects) {
+            CR_CHECK_EQ(sl.effects->paramBlock.first, kMonster);
+            CR_CHECK_EQ(sl.effects->paramBlock.third, 31);
+        }
     }
     /* E8-E10: timed stat effects */ {
         auto apply = ex<int64_t (*)(void*)>(1311);
@@ -1856,23 +1965,75 @@ void test_skills_family() {
         FakeUnit u = make_unit(kPlayer, &psl);
         u.inventory = &inv;
         g_equipped[3] = &item;
-        static int32_t costCalls;
-        costCalls = 0;
-        auto cost = +[](void*, void*, int32_t, void*, int16_t, int32_t kind) -> int32_t {
-            ++costCalls;
-            return kind == 1 ? 25 : -1000;
-        };
-        auto fn = ex<int32_t (*)(void*, void*, int16_t, int32_t, void*, void (*)(void*, void*),
-                                 int32_t (*)(void*, void*, int32_t, void*, int16_t, int32_t))>(1340);
-        CR_CHECK_EQ(fn(nullptr, &u, 0, 0, nullptr, nullptr, cost), 25);
-        CR_CHECK_EQ(costCalls, 1);
+        using RepairFn = int32_t (*)(void*, void*, int16_t, int32_t, void*, void (*)(void*, void*, void*));
+        auto fn = ex<RepairFn>(1340);
+        CR_CHECK_EQ(fn(nullptr, &u, 0, 0, nullptr, nullptr), 25);
+        CR_CHECK_EQ(g_repair_cost_calls.size(), 1u);
         CR_CHECK_EQ(ex<int32_t (*)(void*)>(1293)(&item), 0);
         FakeItemTypesRow trow{0, 1};
         g_item_types_row = &trow;
         CR_CHECK_EQ(ex<int32_t (*)(void*)>(1293)(&item), 1);
         CR_CHECK_EQ(ex<int32_t (*)(void*)>(1294)(&item), 1);
         add_both(&isl, 72, 0, 100);
-        CR_CHECK_EQ(fn(nullptr, &u, 0, 0, nullptr, nullptr, cost), 0);
+        CR_CHECK_EQ(fn(nullptr, &u, 0, 0, nullptr, nullptr), 0);
+        CR_CHECK_EQ(g_repair_cost_calls.size(), 1u);
+    }
+    /* S19b: the export takes six arguments; the seventh stack slot is never called */ {
+        reset_test_state();
+        FakeItemsRow irow{};
+        irow.durability = 10;
+        g_items_row = &irow;
+        FakeItemData idata{};
+        idata.flags = 0x1;
+        FakeItemTypesRow trow{0, 1};
+        g_item_types_row = &trow;
+        FakeStatList isl(kExt, kItem, nullptr);
+        add_both(&isl, 73, 0, 100);
+        add_both(&isl, 72, 0, 50);
+        FakeUnit item = make_unit(kItem, &isl);
+        item.itemData = &idata;
+        FakeInventory inv{0};
+        FakeStatList psl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &psl);
+        u.inventory = &inv;
+        g_equipped[3] = &item;
+        static int32_t poisonCalls;
+        poisonCalls = 0;
+        auto poison = +[](void*, void*, int32_t, void*, int16_t, int32_t) -> int32_t {
+            ++poisonCalls;
+            return 1000000;
+        };
+        static std::vector<std::array<void*, 3>> afterCalls;
+        afterCalls.clear();
+        auto after = +[](void* priceCtx, void* it, void* unit) {
+            afterCalls.push_back({priceCtx, it, unit});
+        };
+        using SevenFn = int32_t (*)(void*, void*, int16_t, int32_t, void*, void (*)(void*, void*, void*),
+                                    int32_t (*)(void*, void*, int32_t, void*, int16_t, int32_t));
+        auto fn7 = ex<SevenFn>(1340);
+        int priceCtx = 0, cbCtx = 0;
+        CR_CHECK_EQ(fn7(&priceCtx, &u, -3, 77, &cbCtx, after, poison), 25);
+        CR_CHECK_EQ(poisonCalls, 0);
+        CR_CHECK_EQ(g_repair_cost_calls.size(), 1u);
+        if (!g_repair_cost_calls.empty()) {
+            const RepairCostCall& c = g_repair_cost_calls[0];
+            CR_CHECK(c.unit == &u);
+            CR_CHECK(c.item == &item);
+            CR_CHECK_EQ(c.arg, 77);
+            CR_CHECK(c.cbCtx == &cbCtx);
+            CR_CHECK_EQ(c.mode, -3);
+            CR_CHECK_EQ(c.kind, 1);
+        }
+        CR_CHECK_EQ(afterCalls.size(), 1u);
+        if (!afterCalls.empty()) {
+            CR_CHECK(afterCalls[0][0] == &priceCtx);
+            CR_CHECK(afterCalls[0][1] == &item);
+            CR_CHECK(afterCalls[0][2] == &u);
+        }
+        CR_CHECK_EQ(fn7(&priceCtx, nullptr, 0, 0, nullptr, after, poison), 0);
+        u.inventory = nullptr;
+        CR_CHECK_EQ(fn7(&priceCtx, &u, 0, 0, nullptr, after, poison), 0);
+        CR_CHECK_EQ(poisonCalls, 0);
     }
 }
 

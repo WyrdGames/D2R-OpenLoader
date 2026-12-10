@@ -11,11 +11,12 @@
 
 using namespace ws;
 
-/* 1303 */ static int32_t RegisterWideEffect(void* /*ctx*/, void* u, uint8_t type,
-                                            uint64_t ownerParam, int32_t a,
-                                            int32_t b, void* owner, int32_t kind,
-                                            uint64_t key, ParamBlock* pb) {
-    if (!u || !owner) return 0;
+static constexpr uint32_t kEffectCallbackMaxIndex = 0x28;
+
+static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
+                          int32_t b, void* callback, int32_t kind, uint64_t key,
+                          const ParamBlock& pb) {
+    if (!u || !callback) return 0;
     void* list = unit_statList(u);
     if (!list) return 0;
     auto* rec = static_cast<EffectRecord*>(g_ws.fn_Allocate(sizeof(EffectRecord)));
@@ -28,8 +29,8 @@ using namespace ws;
     rec->ownerParam = ownerParam;
     rec->a = a;
     rec->b = b;
-    rec->paramBlock = pb ? *pb : default_param_block();
-    rec->callback = owner;
+    rec->paramBlock = pb;
+    rec->callback = callback;
 
     EffectRecord*& head = sl_effects(list);
     rec->next = head;
@@ -37,6 +38,14 @@ using namespace ws;
     if (head) head->prev = rec;
     head = rec;
     return 1;
+}
+
+/* 1303 */ static int32_t RegisterWideEffect(void* /*ctx*/, void* u, uint8_t type,
+                                            uint64_t ownerParam, int32_t a,
+                                            int32_t b, void* owner, int32_t kind,
+                                            uint64_t key, void* srcUnit) {
+    return add_effect(u, type, ownerParam, a, b, owner, kind, key,
+                      source_param_block(srcUnit));
 }
 
 /* 1304 */ static void UnregisterWideEffects(void* /*ctx*/, void* u, int32_t kind,
@@ -121,24 +130,21 @@ using namespace ws;
     return result;
 }
 
-/* 1308 */ static int32_t RegisterWideSkillEffect(void* ctx, void* u,
-                                                  uint8_t type, int32_t kind,
-                                                  uint64_t key, int32_t skillId,
-                                                  int32_t level, ParamBlock* pb) {
-    void* cb = g_ws.fn_EffectCallback(type);
+/* 1308 */ static int32_t RegisterWideSkillEffect(void* ctx, void* u, int32_t type,
+                                                  uint64_t ownerParam, int32_t a,
+                                                  int32_t b, int32_t cbIndex,
+                                                  int32_t kind, uint64_t key,
+                                                  void* srcUnit) {
+    if (static_cast<uint32_t>(cbIndex) > kEffectCallbackMaxIndex) return 0;
+    void* cb = g_ws.fn_EffectCallback(cbIndex);
     if (!cb) return 0;
-    if (type == static_cast<uint8_t>(g_ws.c_EffectTypeImmediate)) {
-        auto fn = reinterpret_cast<int32_t(*)(void*, void*, EffectRecord*)>(cb);
-        EffectRecord tmp{};
-        tmp.type = type;
-        tmp.a = skillId;
-        tmp.b = level;
-        tmp.paramBlock = pb ? *pb : default_param_block();
-        tmp.callback = cb;
-        fn(ctx, u, &tmp);
-        return 1;
+    ParamBlock pb = source_param_block(srcUnit);
+    if (type == g_ws.c_EffectTypeImmediate) {
+        auto fn = reinterpret_cast<int32_t(*)(void*, int32_t, void*, void*, uint64_t,
+                                              uint64_t, int32_t, int32_t, ParamBlock*)>(cb);
+        return fn(ctx, type, u, srcUnit, 0, ownerParam, a, b, &pb);
     }
-    return RegisterWideEffect(ctx, u, type, 0, skillId, level, cb, kind, key, pb);
+    return add_effect(u, static_cast<uint8_t>(type), ownerParam, a, b, cb, kind, key, pb);
 }
 
 /* 1309 */ static uint64_t InvokeWideMirroredBladesEffect(

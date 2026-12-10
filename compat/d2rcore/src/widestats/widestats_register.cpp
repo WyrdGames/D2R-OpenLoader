@@ -194,6 +194,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_InventoryFirstItem, "game.fn.InventoryFirstItem");
     RESOLVE_FN(fn_InventoryNextItem, "game.fn.InventoryNextItem");
     RESOLVE_FN(fn_StackRefillContext, "game.fn.StackRefillContext");
+    RESOLVE_FN(fn_ItemRepairCost, "game.fn.ItemRepairCost");
 
     RESOLVE_FIELD(f_isc_flags, "game.field.ItemStatCost.flags");
     RESOLVE_FIELD(f_isc_Damagerelated, "game.field.ItemStatCost.Damagerelated");
