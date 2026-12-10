@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -164,6 +165,27 @@ bool ol_cr_ui_add_candidate(std::vector<FontCandidate> &candidates,
                             const std::string &source_name,
                             const std::string &raw_path,
                             const std::string &origin);
+
+// Check the expected slot first so an unchanged child array walks in O(n) comparisons.
+template <typename Eq = std::equal_to<void *>>
+inline bool ol_cr_ui_child_is_live(void *const *live, int32_t count,
+                                   void *child, size_t &cursor,
+                                   Eq eq = {}) {
+    if (!live || count <= 0) return false;
+    const size_t n = static_cast<size_t>(count);
+    if (cursor < n && eq(live[cursor], child)) {
+        ++cursor;
+        return true;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (i == cursor) continue;
+        if (eq(live[i], child)) {
+            cursor = i + 1;
+            return true;
+        }
+    }
+    return false;
+}
 
 } // namespace ol_cr_ui
 

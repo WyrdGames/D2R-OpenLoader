@@ -408,11 +408,17 @@ void* fake_mem_alloc(size_t size, size_t align) {
 void* fake_find_client(uint32_t id) { return id == g_client_id ? g_client : nullptr; }
 void* fake_unit_room(void*) { return g_room; }
 void fake_room_remove(void* room, int32_t, uint32_t) { g_room_remove_calls += room == g_room; }
-void fake_free_unit(void*, void*) { ++g_free_unit_calls; }
-std::vector<uint8_t>* g_reset_releases = nullptr;
+std::vector<uint8_t>* g_cleanup_releases = nullptr;
+void release_upload() {
+    if (g_cleanup_releases) std::fill(g_cleanup_releases->begin(), g_cleanup_releases->end(), uint8_t{0});
+}
+void fake_free_unit(void*, void*) {
+    ++g_free_unit_calls;
+    release_upload();
+}
 void fake_reset_client(void*, void*) {
     ++g_reset_client_calls;
-    if (g_reset_releases) std::fill(g_reset_releases->begin(), g_reset_releases->end(), uint8_t{0});
+    release_upload();
 }
 bool fake_china() { return g_china; }
 bool fake_devlog(const char* category) { return g_devlog && std::strcmp(category, "character_environment") == 0; }
@@ -3747,7 +3753,7 @@ void test_V280_oversized_save_count() {
     }
 }
 
-/* V281: 1215 names the rejected file even though resetting the client's streams releases its bytes. */
+/* V281: 1215 names the rejected file even though its cleanup releases the client stream that holds it. */
 void test_V281_rejected_save_is_named() {
     REQUIRE_EXPORT(process, ProcessFn, 1215);
     set_extended(false);
@@ -3757,13 +3763,14 @@ void test_V281_rejected_save_is_named() {
     FakeClient client;
     client.streams = streams;
     client.count = 1;
-    g_reset_releases = &upload;
+    g_cleanup_releases = &upload;
     g_orig_body = &body_fail_read;
     void* out = nullptr;
     CR_CHECK_EQ(process(nullptr, &client, upload.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+    CR_CHECK_EQ(g_free_unit_calls, 1);
     CR_CHECK_EQ(g_reset_client_calls, 1);
     CR_CHECK(log_has('E', "File \"Rogue.d2s\" was left unchanged."));
-    g_reset_releases = nullptr;
+    g_cleanup_releases = nullptr;
 }
 
 /* ===================================================================== */
