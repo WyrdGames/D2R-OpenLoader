@@ -589,12 +589,8 @@ static void NONAME_132(int32_t index) {
     } catch (...) {}
 }
 
-static const char* NONAME_128(const char* /*locale*/) {
-    try {
-        static char buf[260];
-        return buf;
-    } catch (...) {}
-    return nullptr;
+static uint32_t NONAME_128(uint32_t /*locale*/) {
+    return 1u;
 }
 
 static const char* NONAME_129(const char* /*locale*/) {

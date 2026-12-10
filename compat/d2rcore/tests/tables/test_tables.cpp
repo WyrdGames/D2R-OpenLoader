@@ -83,7 +83,7 @@ struct FakeUnit {
 struct FakeGame {
     uint32_t data_set; FakeSeedPair seed; int32_t data_version;
 };
-struct FakeExcelField { intptr_t type; intptr_t offset; };
+struct FakeExcelField { intptr_t type; intptr_t offset; void* lookup = nullptr; };
 struct FakeStrView { const char* data; size_t length; };
 struct FakeLaunchParams {
     bool txt_mode; bool txt_force; bool controller_ui;
@@ -375,6 +375,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.name_node.id",   offsetof(FakeNameNode, id));
     b.set_field("game.field.excel_field.type",   offsetof(FakeExcelField, type));
     b.set_field("game.field.excel_field.offset", offsetof(FakeExcelField, offset));
+    b.set_field("game.field.excel_field.lookup", offsetof(FakeExcelField, lookup));
     b.set_field("game.field.str_view.data",   offsetof(FakeStrView, data));
     b.set_field("game.field.str_view.length", offsetof(FakeStrView, length));
     b.set_field("game.field.launch_params.txt_mode",      offsetof(FakeLaunchParams, txt_mode));
@@ -1574,6 +1575,105 @@ static void test_v64_v66() {
       INTERCEPT_EXPECT_OK()
     }
     g_tcs = {};
+}
+
+// The game's own string id lookup passes this fallback for every key it cannot resolve.
+static constexpr uint32_t kGameFallbackId = 90;
+static uint32_t fake_game_string_lookup(const char*) { return kGameFallbackId; }
+static uint32_t fake_other_lookup(const char*) { return 7; }
+using FieldLookup = uint32_t (*)(const char*);
+static const char* g_cells[3];
+static uint32_t g_ids[3];
+static void* g_other_lookup_seen = nullptr;
+static void string_cells_orig(uint8_t, void*, const char*, void* fields, size_t, void*, bool) {
+    auto* f = static_cast<FakeExcelField*>(fields);
+    auto lookup = reinterpret_cast<FieldLookup>(f[0].lookup);
+    for (int i = 0; i < 3; ++i) g_ids[i] = lookup(g_cells[i]) & 0xFFFF;
+    g_other_lookup_seen = f[1].lookup;
+}
+
+// A table with more fields than the cube buffer bound (missiles) still compiles; its string lookup is replaced.
+static constexpr size_t kLongList = 12;
+static uint32_t g_long_id = 0;
+static void long_list_orig(uint8_t, void*, const char*, void* fields, size_t, void*, bool) {
+    auto* f = static_cast<FakeExcelField*>(fields);
+    g_long_id = reinterpret_cast<FieldLookup>(f[kLongList - 2].lookup)("Unknown") & 0xFFFF;
+}
+
+static void test_v106b_field_list_past_cube_bound() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original",
+        reinterpret_cast<void(*)(void)>(&long_list_orig));
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup",
+        reinterpret_cast<void(*)(void)>(&fake_game_string_lookup));
+    ol_cr_bindings_set_const(bind, "game.const.excel_field_max", 4);
+    const uint16_t saved_default = g_default_sid.id;
+    g_default_sid.id = 91;
+
+    FakeExcelField fields[kLongList + 1];
+    for (size_t i = 0; i < kLongList; ++i) fields[i] = {28, static_cast<intptr_t>(i)};
+    fields[kLongList - 2].lookup = reinterpret_cast<void*>(&fake_game_string_lookup);
+    fields[kLongList] = {-1, 0};
+    g_long_id = 0;
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "missiles", fields, 4, nullptr, false);
+        CR_CHECK_EQ(g_long_id, 91u);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    std::vector<FakeExcelField> endless(4096, FakeExcelField{28, 0});
+    endless[0].lookup = reinterpret_cast<void*>(&fake_game_string_lookup);
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "missiles", endless.data(), 4, nullptr, false);
+      INTERCEPT_EXPECT_FATAL("field list has no end entry")
+    }
+
+    ol_cr_bindings_set_const(bind, "game.const.excel_field_max", 256);
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup", nullptr);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
+    g_default_sid.id = saved_default;
+}
+
+static void test_v106_string_field_default() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original",
+        reinterpret_cast<void(*)(void)>(&string_cells_orig));
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup",
+        reinterpret_cast<void(*)(void)>(&fake_game_string_lookup));
+    const uint16_t saved_default = g_default_sid.id;
+    g_default_sid.id = 91;
+    get_store(0).by_key["d2r:Known"] = {"Known text", 5, true};
+
+    FakeExcelField fields[] = {
+        {24, 0, reinterpret_cast<void*>(&fake_game_string_lookup)},
+        {28, 2, reinterpret_cast<void*>(&fake_other_lookup)},
+        {-1, 0},
+    };
+    g_cells[0] = "Known"; g_cells[1] = "Unknown"; g_cells[2] = "";
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "misc", fields, 4, nullptr, false);
+        CR_CHECK_EQ(g_ids[0], 5u);
+        CR_CHECK_EQ(g_ids[1], 91u);
+        CR_CHECK_EQ(g_ids[2], kGameFallbackId);
+        CR_CHECK(g_other_lookup_seen == reinterpret_cast<void*>(&fake_other_lookup));
+        CR_CHECK(fields[0].lookup == reinterpret_cast<void*>(&fake_game_string_lookup));
+      INTERCEPT_EXPECT_OK()
+    }
+
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup", nullptr);
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "misc", fields, 4, nullptr, false);
+        CR_CHECK_EQ(g_ids[1], kGameFallbackId);
+        CR_CHECK(log_has("ERROR", "game.fn.excel_string_id_lookup is not bound"));
+      INTERCEPT_EXPECT_OK()
+    }
+
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
+    get_store(0).by_key.erase("d2r:Known");
+    g_default_sid.id = saved_default;
 }
 
 static void test_v67_v69() {
@@ -2781,6 +2881,8 @@ int main() {
     test_v61_v63();
     test_v62_v90_txt_flags();
     test_v64_v66();
+    test_v106_string_field_default();
+    test_v106b_field_list_past_cube_bound();
     test_v67_v69();
     test_v70_v71();
     test_v91_v92();

@@ -739,6 +739,10 @@ static void test_v28() {
     CR_CHECK(!ret);
     CR_CHECK_EQ(fg::fa_enabled, int32_t{0});
     CR_CHECK_EQ(fg::fa_steps,   int32_t{5});
+
+    fg::debug_disabled = 0x100;
+    CR_CHECK(e.toggle());
+    CR_CHECK_EQ(fg::fa_enabled, int32_t{1});
 }
 
 static void test_v29() {

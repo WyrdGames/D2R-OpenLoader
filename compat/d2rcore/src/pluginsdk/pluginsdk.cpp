@@ -355,7 +355,7 @@ bool __cdecl sdk_IsDebugModeEnabled() noexcept {
     try {
         auto* b = g_state.bindings;
         if (!has_binding(b, "game.var.debug_disabled")) return false;
-        auto* ptr = reinterpret_cast<int32_t*>(
+        auto* ptr = reinterpret_cast<uint8_t*>(
             ol_cr_bindings_get_var(b, "game.var.debug_disabled"));
         if (!ptr) return false;
         if (*ptr == 1) return false;
@@ -1635,7 +1635,7 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
 
         auto monster_const = ol_cr_bindings_get_const(b,
             "game.const.unit_kind_monster");
-        auto u_kind = read_field<intptr_t>(b, unit, "game.field.unit_kind");
+        auto u_kind = read_field<uint32_t>(b, unit, "game.field.unit_kind");
 
         intptr_t row = ol_cr_bindings_get_const(b,
             "game.const.monumod_row_amplify_chance");

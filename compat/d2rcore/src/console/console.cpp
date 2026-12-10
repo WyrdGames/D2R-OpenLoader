@@ -55,7 +55,7 @@ struct Cached {
     GetConfigDirFn    get_config_dir   = nullptr;
     GetLocalTimeFn    get_local_time   = nullptr;
 
-    int32_t *debug_disabled            = nullptr;
+    uint8_t *debug_disabled            = nullptr;
     int32_t *frame_advance_enabled     = nullptr;
     int32_t *frame_advance_pending_steps = nullptr;
     bool    *debug_disabled_by_mod     = nullptr;
@@ -754,7 +754,7 @@ void ol_cr_register_console(ol_cr_export_table_t *exports,
     g_b.get_config_dir   = reinterpret_cast<GetConfigDirFn>(fn("core.fn.get_config_dir_utf8"));
     g_b.get_local_time   = reinterpret_cast<GetLocalTimeFn>(fn("core.fn.get_local_time"));
 
-    g_b.debug_disabled            = static_cast<int32_t *>(var("game.var.debug_disabled"));
+    g_b.debug_disabled            = static_cast<uint8_t *>(var("game.var.debug_disabled"));
     g_b.frame_advance_enabled     = static_cast<int32_t *>(var("game.var.frame_advance_enabled"));
     g_b.frame_advance_pending_steps = static_cast<int32_t *>(var("game.var.frame_advance_pending_steps"));
     g_b.debug_disabled_by_mod     = static_cast<bool *>(var("core.var.debug_disabled_by_mod"));

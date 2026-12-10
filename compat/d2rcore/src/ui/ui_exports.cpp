@@ -1376,7 +1376,7 @@ static bool toggle_overlay(const char *var_name) {
     auto *toggle = static_cast<uint8_t *>(get_var(var_name));
     if (!toggle) return false;
 
-    auto *dd = static_cast<int32_t *>(
+    auto *dd = static_cast<uint8_t *>(
         get_var("game.var.debug_disabled"));
     if (dd && *dd != 0) return false;
 
@@ -1434,7 +1434,7 @@ static uint8_t ui_SetCollisionOverlayMode(uint8_t mode) {
             get_var("game.var.overlay_collision"));
         if (!col) return 0;
 
-        auto *dd = static_cast<int32_t *>(
+        auto *dd = static_cast<uint8_t *>(
             get_var("game.var.debug_disabled"));
         if (dd && *dd != 0) return 0;
 

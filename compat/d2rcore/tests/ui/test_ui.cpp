@@ -522,6 +522,10 @@ static void test_V2() {
     g_m.debug_disabled = 1;
     auto fn = g_exports.find_by_ordinal<bool()>(1118);
     CR_CHECK_EQ(fn(), false);
+
+    g_m.debug_disabled = 0x100;
+    g_m.overlay_room_bounds = 0;
+    CR_CHECK_EQ(fn(), true);
 }
 
 static void test_V3() {
@@ -588,6 +592,10 @@ static void test_V9() {
     auto fn = g_exports.find_by_ordinal<uint8_t(uint8_t)>(1119);
     CR_CHECK_EQ(fn(1), uint8_t{0});
     CR_CHECK_EQ(g_m.overlay_collision, uint8_t{0});
+
+    g_m.debug_disabled = 0x100;
+    CR_CHECK_EQ(fn(1), uint8_t{1});
+    CR_CHECK_EQ(g_m.overlay_collision, uint8_t{1});
 }
 
 /* ── V10–V17: texture loads ─────────────────────────────────────────── */

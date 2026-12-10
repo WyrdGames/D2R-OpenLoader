@@ -2008,6 +2008,10 @@ void test_V_1122_2() {
     auto fn = g_exports.find_by_ordinal<ToggleFn>(1122);
     CR_CHECK_EQ(fn(), false);
     CR_CHECK_EQ(g_translated_paths, 0);
+
+    g_debug_disabled = 0x100;
+    CR_CHECK_EQ(fn(), true);
+    CR_CHECK_EQ(g_translated_paths, 1);
 }
 
 void test_V_1122_3() {

@@ -494,12 +494,15 @@ string, empty when the key is unset.
 ### 4.3 Locale data-path builders (ordinals 128, 129)
 
 ```
-const char* build_locale_path_N(const char* locale)
+uint32_t BuildLocalePath128(uint32_t ignored)
+const char* BuildLocalePath129(const char* locale)
 ```
 
-Returns a pointer to an internal buffer containing the data path for the given locale.
-The buffer is valid until the next call to the same ordinal. Used by the archive mount
-to find locale-specific data directories.
+**128** ignores its argument, rebuilds the game's locale data-path strings in the game's own globals and
+returns 1. The compat core currently only returns 1 (a stub); the path rebuild is not implemented.
+
+**129** returns a pointer to an internal buffer containing the data path for the given locale. The buffer is
+valid until the next call. Used by the archive mount to find locale-specific data directories.
 
 ### 4.4 Language-pack enumeration (ordinal 130)
 

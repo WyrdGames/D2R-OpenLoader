@@ -4607,6 +4607,17 @@ static void test_221_plane_box_and_centre() {
     }
 }
 
+static void test_128_returns_success() {
+    ol::cr::Bindings b;
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn = exports.find_by_ordinal<uint32_t(uint32_t)>(128);
+    CR_CHECK(fn != nullptr);
+    if (!fn) return;
+    CR_CHECK_EQ(fn(0), uint32_t{1});
+    CR_CHECK_EQ(fn(5), uint32_t{1});
+}
+
 int main() {
     test_export_count();
     test_stage_forwards();
@@ -4693,6 +4704,7 @@ int main() {
     test_212_forwards_panel();
     test_220_box_transform();
     test_221_plane_box_and_centre();
+    test_128_returns_success();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

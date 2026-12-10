@@ -10,6 +10,7 @@
 #include <iterator>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace oracle {
 
@@ -28,6 +29,28 @@ wchar_t g_command_line_w[] = L"fakegame.exe -replay";
 
 constexpr intptr_t kBitReaderOverflow = 4;
 constexpr intptr_t kStatIdTerminator = 511;
+
+struct FakeStatDescOrderVec {
+    uint16_t *data = nullptr;
+    uint64_t size = 0;
+    uint64_t capacity = 0;
+};
+
+std::vector<uint16_t> g_stat_desc_order_buf;
+
+void used(const char *name);
+
+// Sizes the embedded description-order vector in host storage without touching any recorded pointer in vec->data.
+// Tagged as fake data: it writes host storage into recorded memory that the call's out bytes are compared on.
+void fake_stat_desc_order_resize(void *vec, uint64_t count) {
+    used("game.fn.stat_desc_order_resize");
+    if (!vec) return;
+    g_stat_desc_order_buf.resize(static_cast<size_t>(count));
+    auto *v = static_cast<FakeStatDescOrderVec *>(vec);
+    v->data = count ? g_stat_desc_order_buf.data() : nullptr;
+    v->size = count;
+    v->capacity = g_stat_desc_order_buf.capacity();
+}
 
 void *fake_mem_alloc(size_t size, size_t align) {
     if (align < sizeof(void *)) align = sizeof(void *);
@@ -178,6 +201,11 @@ constexpr intptr_t kActCount = 5;
 struct FakeLevelRecord {
     int32_t id = 0;
     int32_t act = 0;
+};
+
+struct FakeLevelEntry {
+    int32_t id = 0;
+    uint32_t activation_count = 0;
 };
 
 FakeLevelRecord g_levels[kFakeLevels];
@@ -462,6 +490,7 @@ void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_fn(b, "game.fn.bit_reader_read", as_fn(&fake_bit_reader_read));
     ol_cr_bindings_set_field(b, "game.field.bit_reader.overflow", kBitReaderOverflow);
     ol_cr_bindings_set_const(b, "game.const.player_stat_id_terminator", kStatIdTerminator);
+    ol_cr_bindings_set_fn(b, "game.fn.stat_desc_order_resize", as_fn(&fake_stat_desc_order_resize));
 
     install_fonts(b);
     install_strings(b);
