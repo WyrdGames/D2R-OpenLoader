@@ -17,9 +17,10 @@ using namespace ol::cr::tables;
 // Fake game types
 // =====================================================================
 struct FakeSeedPair { uint32_t lo; uint32_t hi; };
-struct FakeLevelRow { int32_t id; int32_t act; };
-struct FakeSkillRow { int32_t id; };
-struct FakeItemTypeRow { int32_t equiv1; int32_t equiv2; };
+// Real game widths with non-zero neighbours, so a read wider than the field fails.
+struct FakeLevelRow { uint16_t id; uint8_t act; uint8_t tail = 0xEE; };
+struct FakeSkillRow { uint16_t id; uint16_t tail = 0xBEEF; };
+struct FakeItemTypeRow { int16_t equiv1; int16_t equiv2; int16_t tail = 0x7777; };
 struct FakeGemRow { int32_t item_index; };
 struct FakeItemRecord {
     int32_t gem_index; int32_t version; int32_t level;
@@ -31,12 +32,33 @@ struct FakeAffixRow {
     bool rare_allowed;
 };
 struct FakeRareNameRow { int32_t pad; };
-struct FakeNameEntry { const char* name; int32_t id; };
-struct FakeNameIndex { FakeNameEntry* entries; size_t count; };
+struct FakeNameNode { FakeNameNode* next; const char* name; int32_t id; };
+struct FakeNameIndex { uint64_t pad; FakeNameNode** buckets; uint64_t bucket_count; uint64_t count; };
+// A chained name -> id index; entry i goes to bucket i % bucket_count.
+struct NameIndexFixture {
+    std::vector<FakeNameNode> nodes;
+    std::vector<FakeNameNode*> buckets;
+    FakeNameIndex ni{};
+    NameIndexFixture(std::initializer_list<std::pair<const char*, int32_t>> entries,
+                     size_t bucket_count = 2)
+        : buckets(bucket_count, nullptr) {
+        nodes.reserve(entries.size());
+        size_t i = 0;
+        for (auto& [name, id] : entries) {
+            nodes.push_back({nullptr, name, id});
+            FakeNameNode*& head = buckets[i++ % bucket_count];
+            nodes.back().next = head;
+            head = &nodes.back();
+        }
+        ni = {0, buckets.data(), bucket_count, entries.size()};
+    }
+};
 struct FakeRowSpan { void* first; int64_t count; };
 struct FakeVec {
-    void* data; int64_t count; int64_t capacity; bool external;
+    void* data; int64_t count; int64_t capacity;
 };
+// Capacity bit 63: the vector does not own its storage.
+static constexpr int64_t kExt = INT64_MIN;
 struct FakeTcEntry {
     int32_t cum_a; int32_t cum_b; int32_t link; int32_t pad;
 };
@@ -81,7 +103,6 @@ struct FakeTableBank {
 // =====================================================================
 static FakeTableBank* g_tbl = nullptr;
 static FakeLaunchParams g_lp{};
-static std::unordered_map<void*, size_t> g_strides;
 static const char* g_missing_text_val = nullptr;
 static uint32_t g_default_string_id = 0;
 static int32_t g_final_error_reason = 0;
@@ -89,6 +110,16 @@ static int g_controller_kind = 0;
 static int g_language = 0;
 static bool g_orig_called = false;
 static std::vector<std::string> g_log;
+static ol::cr::Bindings* g_bindings = nullptr;
+static void mock_log(const char* level, const char* msg) {
+    g_log.push_back(std::string(level ? level : "") + ": " + (msg ? msg : ""));
+}
+static bool log_has(const char* level, const char* substr) {
+    std::string prefix = std::string(level) + ": ";
+    for (auto& l : g_log)
+        if (l.rfind(prefix, 0) == 0 && l.find(substr) != std::string::npos) return true;
+    return false;
+}
 static std::string g_last_assigned_str;
 static std::string g_last_assigned_slot;
 static bool g_apply_affix_called = false;
@@ -104,23 +135,13 @@ static void mock_noop_u8(uint8_t) {}
 static void mock_noop_u32(uint32_t) {}
 static void mock_noop() {}
 
-static void* mock_table_row(void* base, int idx) {
-    auto it = g_strides.find(base);
-    size_t stride = (it != g_strides.end()) ? it->second : 1;
-    return static_cast<char*>(base) + idx * stride;
-}
 
-static void* mock_alloc(size_t sz, size_t) {
+static void* mock_alloc(size_t sz, size_t align) {
+    if (align == 0 || (align & (align - 1)) != 0 || align > OL_CR_MEM_ALIGN_MAX) std::abort();
     return std::calloc(1, sz);
 }
 static void mock_free(void* p) { std::free(p); }
 
-static size_t mock_nic(const void* ni) {
-    return static_cast<const FakeNameIndex*>(ni)->count;
-}
-static void* mock_nie(const void* ni) {
-    return static_cast<const FakeNameIndex*>(ni)->entries;
-}
 
 static bool mock_always_true_2(void*, void*) { return true; }
 static int32_t mock_no_prefix(void*, int) { return 0; }
@@ -219,13 +240,10 @@ static void* mock_ss_entry(void*, int32_t i) { return &g_string_set[i]; }
 // =====================================================================
 static void setup_bindings(ol::cr::Bindings& b) {
     b.set_fn("game.fn.get_data_tables",    reinterpret_cast<void(*)(void)>(&mock_get_tables));
-    b.set_fn("game.fn.table_row",          reinterpret_cast<void(*)(void)>(&mock_table_row));
     b.set_fn("game.fn.load_levels",        reinterpret_cast<void(*)(void)>(&mock_noop_u8));
     b.set_fn("game.fn.load_level_defs",    reinterpret_cast<void(*)(void)>(&mock_noop_u8));
     b.set_fn("game.fn.mem_alloc",          reinterpret_cast<void(*)(void)>(&mock_alloc));
     b.set_fn("game.fn.mem_free",           reinterpret_cast<void(*)(void)>(&mock_free));
-    b.set_fn("game.fn.name_index_count",   reinterpret_cast<void(*)(void)>(&mock_nic));
-    b.set_fn("game.fn.name_index_entries", reinterpret_cast<void(*)(void)>(&mock_nie));
     b.set_fn("game.fn.get_item_record",    reinterpret_cast<void(*)(void)>(&mock_get_item_record));
     b.set_fn("game.fn.get_item_records",   reinterpret_cast<void(*)(void)>(&mock_get_item_records));
     b.set_fn("game.fn.item_get_prefix",    reinterpret_cast<void(*)(void)>(&mock_no_prefix));
@@ -247,6 +265,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_fn("game.fn.cube_row_output",    reinterpret_cast<void(*)(void)>(&mock_cube_row_output));
     b.set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&mock_get_lp));
     b.set_fn("game.fn.unload_data_tables", reinterpret_cast<void(*)(void)>(&mock_noop_u32));
+    b.set_fn("core.fn.log",                reinterpret_cast<void(*)(void)>(&mock_log));
 
     b.set_fn("game.fn.InitializeDataTables.original",   reinterpret_cast<void(*)(void)>(&mock_orig_void));
     b.set_fn("game.fn.CreateExcelFile.original",         reinterpret_cast<void(*)(void)>(&mock_create_orig));
@@ -312,7 +331,6 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.vector.data",     offsetof(FakeVec, data));
     b.set_field("game.field.vector.count",    offsetof(FakeVec, count));
     b.set_field("game.field.vector.capacity", offsetof(FakeVec, capacity));
-    b.set_field("game.field.vector.external", offsetof(FakeVec, external));
 
     // Seed fields
     b.set_field("game.field.seed_pair.lo", offsetof(FakeSeedPair, lo));
@@ -344,8 +362,12 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.cube_rows_holder.rows", 0);
     b.set_field("game.field.row_span.first",  offsetof(FakeRowSpan, first));
     b.set_field("game.field.row_span.count",  offsetof(FakeRowSpan, count));
-    b.set_field("game.field.name_entry.name", offsetof(FakeNameEntry, name));
-    b.set_field("game.field.name_entry.id",   offsetof(FakeNameEntry, id));
+    b.set_field("game.field.name_index.buckets",      offsetof(FakeNameIndex, buckets));
+    b.set_field("game.field.name_index.bucket_count", offsetof(FakeNameIndex, bucket_count));
+    b.set_field("game.field.name_index.count",        offsetof(FakeNameIndex, count));
+    b.set_field("game.field.name_node.next", offsetof(FakeNameNode, next));
+    b.set_field("game.field.name_node.name", offsetof(FakeNameNode, name));
+    b.set_field("game.field.name_node.id",   offsetof(FakeNameNode, id));
     b.set_field("game.field.excel_field.type",   offsetof(FakeExcelField, type));
     b.set_field("game.field.excel_field.offset", offsetof(FakeExcelField, offset));
     b.set_field("game.field.str_view.data",   offsetof(FakeStrView, data));
@@ -388,10 +410,16 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.affix_class_none", 0);
     b.set_const("game.const.item_class_none", 0);
     b.set_const("game.const.itemtype_quest", 99);
-    b.set_const("game.const.relation_word_bits", 64);
     b.set_const("game.const.data_set_classic", 1);
     b.set_const("game.const.tc_entry_element_size", static_cast<intptr_t>(sizeof(FakeTcEntry)));
-    b.set_const("game.const.name_entry_stride", static_cast<intptr_t>(sizeof(FakeNameEntry)));
+    b.set_const("game.const.level_row_stride",     static_cast<intptr_t>(sizeof(FakeLevelRow)));
+    b.set_const("game.const.skill_row_stride",     static_cast<intptr_t>(sizeof(FakeSkillRow)));
+    b.set_const("game.const.missile_row_stride",   static_cast<intptr_t>(sizeof(FakeSkillRow)));
+    b.set_const("game.const.item_type_row_stride", static_cast<intptr_t>(sizeof(FakeItemTypeRow)));
+    b.set_const("game.const.gem_row_stride",       static_cast<intptr_t>(sizeof(FakeGemRow)));
+    b.set_const("game.const.item_record_stride",   static_cast<intptr_t>(sizeof(FakeItemRecord)));
+    b.set_const("game.const.affix_row_stride",     static_cast<intptr_t>(sizeof(FakeAffixRow)));
+    b.set_const("game.const.rare_name_row_stride", static_cast<intptr_t>(sizeof(FakeRareNameRow)));
     b.set_const("game.const.monpet_row_stride", 16);
 }
 
@@ -448,26 +476,22 @@ static void test_v1_v3() {
     FakeLevelRow rows1[] = {{0,0},{1,4},{2,2}};
     FakeTableBank tb{}; tb.levels_rows = rows1; tb.levels_count = 3;
     g_tbl = &tb;
-    g_strides[rows1] = sizeof(FakeLevelRow);
     { INTERCEPT_BEGIN()
         fn(0);
       INTERCEPT_EXPECT_OK()
     }
     FakeLevelRow rows2[] = {{0,0},{2,0},{1,0}};
     tb.levels_rows = rows2; tb.levels_count = 3;
-    g_strides[rows2] = sizeof(FakeLevelRow);
     { INTERCEPT_BEGIN()
         fn(0);
       INTERCEPT_EXPECT_FATAL("Levels.Id must equal its zero-based row index")
     }
     FakeLevelRow rows3[] = {{0,0},{1,5}};
     tb.levels_rows = rows3; tb.levels_count = 2;
-    g_strides[rows3] = sizeof(FakeLevelRow);
     { INTERCEPT_BEGIN()
         fn(0);
       INTERCEPT_EXPECT_FATAL("Levels.Act must be 0-4")
     }
-    g_strides.clear();
 }
 
 static void test_v4_v5() {
@@ -477,8 +501,6 @@ static void test_v4_v5() {
     tb.levels_rows = lrows; tb.levels_count = 3;
     tb.level_defs_rows = drows; tb.level_defs_count = 2;
     g_tbl = &tb;
-    g_strides[lrows] = sizeof(FakeLevelRow);
-    g_strides[drows] = sizeof(FakeLevelRow);
     auto fn = get_exp<void(uint8_t)>(1163);
     // V4
     { INTERCEPT_BEGIN()
@@ -491,14 +513,12 @@ static void test_v4_v5() {
         fn(0);
       INTERCEPT_EXPECT_FATAL("Levels requires 1-65536 rows")
     }
-    g_strides.clear();
 }
 
 static void test_v6_v9() {
     // V6: skills ids [0,1,1] -> repeat
     FakeSkillRow srows[] = {{0},{1},{1}};
     FakeRowSpan rs{srows, 3};
-    g_strides[srows] = sizeof(FakeSkillRow);
     auto fn = get_exp<void(const char*, const void*, const void*)>(1239);
     { INTERCEPT_BEGIN()
         fn("skills", &rs, nullptr);
@@ -508,47 +528,40 @@ static void test_v6_v9() {
     // V7: missiles 3 rows, 2 names -> count mismatch
     FakeSkillRow mrows[] = {{0},{1},{2}};
     FakeRowSpan mrs{mrows, 3};
-    g_strides[mrows] = sizeof(FakeSkillRow);
-    FakeNameEntry ne[] = {{"a", 0}, {"b", 1}};
-    FakeNameIndex ni{ne, 2};
+    NameIndexFixture ni({{"a", 0}, {"b", 1}});
     auto mfn = get_exp<void(const char*, const void*, const void*)>(1183);
     { INTERCEPT_BEGIN()
-        mfn("missiles", &mrs, &ni);
+        mfn("missiles", &mrs, &ni.ni);
       INTERCEPT_EXPECT_FATAL("3 rows have 2 distinct names")
     }
 
     // V8: 2 rows, names {"a":0, "":1} -> empty name
     FakeSkillRow s2[] = {{0},{1}};
     FakeRowSpan rs2{s2, 2};
-    g_strides[s2] = sizeof(FakeSkillRow);
-    FakeNameEntry ne2[] = {{"a", 0}, {"", 1}};
-    FakeNameIndex ni2{ne2, 2};
+    NameIndexFixture ni2({{"a", 0}, {"", 1}});
     { INTERCEPT_BEGIN()
-        fn("skills", &rs2, &ni2);
+        fn("skills", &rs2, &ni2.ni);
       INTERCEPT_EXPECT_FATAL("ID 1 has a missing or empty name")
     }
 
     // V9: 2 rows, names null -> success
     FakeSkillRow s3[] = {{0},{1}};
     FakeRowSpan rs3{s3, 2};
-    g_strides[s3] = sizeof(FakeSkillRow);
     { INTERCEPT_BEGIN()
         fn("skills", &rs3, nullptr);
       INTERCEPT_EXPECT_OK()
     }
-    g_strides.clear();
 }
 
 static void test_v10_v13() {
     auto fn = get_exp<size_t(void*)>(1182);
     // V10: N=4, equiv1 [0,0,1,2], equiv2 [0,0,0,1]
     FakeItemTypeRow it[] = {{0,0},{0,0},{1,0},{2,1}};
-    uint64_t rels[4] = {};
+    uint32_t rels[4] = {};
     FakeTableBank tb{};
     tb.item_types_rows = it; tb.item_types_count = 4;
     tb.item_type_rels = rels; tb.item_type_rels_wc = 4;
     g_tbl = &tb;
-    g_strides[it] = sizeof(FakeItemTypeRow);
     { INTERCEPT_BEGIN()
         size_t r = fn(&tb);
         CR_CHECK_EQ(r, (size_t)4);
@@ -561,10 +574,9 @@ static void test_v10_v13() {
 
     // V11: N=3, equiv1 [0,2,1] -> circular
     FakeItemTypeRow it2[] = {{0,0},{2,0},{1,0}};
-    uint64_t rels2[3] = {};
+    uint32_t rels2[3] = {};
     tb.item_types_rows = it2; tb.item_types_count = 3;
     tb.item_type_rels = rels2; tb.item_type_rels_wc = 3;
-    g_strides[it2] = sizeof(FakeItemTypeRow);
     { INTERCEPT_BEGIN()
         fn(&tb);
       INTERCEPT_EXPECT_FATAL("circular inheritance through parent ID")
@@ -572,10 +584,9 @@ static void test_v10_v13() {
 
     // V12: N=2, equiv1 [0,5] -> invalid ref
     FakeItemTypeRow it3[] = {{0,0},{5,0}};
-    uint64_t rels3[2] = {};
+    uint32_t rels3[2] = {};
     tb.item_types_rows = it3; tb.item_types_count = 2;
     tb.item_type_rels = rels3; tb.item_type_rels_wc = 2;
-    g_strides[it3] = sizeof(FakeItemTypeRow);
     { INTERCEPT_BEGIN()
         fn(&tb);
       INTERCEPT_EXPECT_FATAL("invalid reference to parent ID 5")
@@ -583,10 +594,9 @@ static void test_v10_v13() {
 
     // V13: N=3, row 2 equiv1=0, equiv2=1 -> equiv2 ignored (since equiv1<=0)
     FakeItemTypeRow it4[] = {{0,0},{0,0},{0,1}};
-    uint64_t rels4[3] = {};
+    uint32_t rels4[3] = {};
     tb.item_types_rows = it4; tb.item_types_count = 3;
     tb.item_type_rels = rels4; tb.item_type_rels_wc = 3;
-    g_strides[it4] = sizeof(FakeItemTypeRow);
     { INTERCEPT_BEGIN()
         fn(&tb);
         CR_CHECK((rels4[2] & (1ULL << 2)) != 0);  // bit 2 set
@@ -594,7 +604,6 @@ static void test_v10_v13() {
         CR_CHECK((rels4[2] & (1ULL << 1)) == 0);   // bit 1 NOT set (equiv2 ignored)
       INTERCEPT_EXPECT_OK()
     }
-    g_strides.clear();
 }
 
 static void test_v14_v15() {
@@ -605,8 +614,6 @@ static void test_v14_v15() {
     FakeTableBank tb{};
     tb.gems_rows = gems; tb.gems_count = 2;
     tb.items_rows = items; tb.items_count = 5;
-    g_strides[gems] = sizeof(FakeGemRow);
-    g_strides[items] = sizeof(FakeItemRecord);
     { INTERCEPT_BEGIN()
         fn(&tb);
         CR_CHECK_EQ(items[0].gem_index, -1);
@@ -621,7 +628,6 @@ static void test_v14_v15() {
         fn(&tb);
       INTERCEPT_EXPECT_ABORT()
     }
-    g_strides.clear();
 }
 
 static void test_v16_v17() {
@@ -630,7 +636,7 @@ static void test_v16_v17() {
     int32_t data1[] = {7, 8};
     int32_t* heap1 = static_cast<int32_t*>(std::malloc(2 * sizeof(int32_t)));
     std::memcpy(heap1, data1, 8);
-    FakeVec v1{heap1, 2, 2, false};
+    FakeVec v1{heap1, 2, 2};
     { INTERCEPT_BEGIN()
         fn(&v1, 5);
         auto* d = static_cast<int32_t*>(v1.data);
@@ -647,7 +653,7 @@ static void test_v16_v17() {
 
     // V17: capacity 10 -> resize 3
     int32_t* heap2 = static_cast<int32_t*>(std::calloc(10, sizeof(int32_t)));
-    FakeVec v2{heap2, 0, 10, false};
+    FakeVec v2{heap2, 0, 10};
     { INTERCEPT_BEGIN()
         fn(&v2, 3);
         CR_CHECK_EQ(v2.count, (int64_t)3);
@@ -662,8 +668,8 @@ static void test_v18_v19() {
     // V18: src owned, 2 rows -> dst takes src storage
     uint8_t* sd = static_cast<uint8_t*>(std::calloc(2, 120));
     sd[0] = 0xAA;
-    FakeVec src{sd, 2, 2, false};
-    FakeVec dst{nullptr, 0, 0, false};
+    FakeVec src{sd, 2, 2};
+    FakeVec dst{nullptr, 0, 0};
     { INTERCEPT_BEGIN()
         fn(&dst, &src);
         CR_CHECK(dst.data == sd);
@@ -677,8 +683,8 @@ static void test_v18_v19() {
     // V19: src external, 2 rows -> dst is a copy
     uint8_t ext_data[240] = {};
     ext_data[0] = 0xBB;
-    FakeVec src2{ext_data, 2, 2, true};
-    FakeVec dst2{nullptr, 0, 0, false};
+    FakeVec src2{ext_data, 2, 2 | kExt};
+    FakeVec dst2{nullptr, 0, 0};
     { INTERCEPT_BEGIN()
         fn(&dst2, &src2);
         CR_CHECK(dst2.data != ext_data);
@@ -693,7 +699,7 @@ static void test_v20() {
     auto fn = get_exp<void*(void*)>(1176);
     FakeTc tc{};
     tc.total_a = 10; tc.total_b = 20;
-    tc.entries_vec = {nullptr, 0, 0, false};
+    tc.entries_vec = {nullptr, 0, 0};
     { INTERCEPT_BEGIN()
         auto* e = static_cast<FakeTcEntry*>(fn(&tc));
         CR_CHECK(e != nullptr);
@@ -714,7 +720,7 @@ static void test_v21_v22() {
     entries[1] = {5, 1, -1, 0};
     entries[2] = {9, 2, -1, 0};
     FakeTc tc{};
-    tc.entries_vec = {entries, 3, 3, false};
+    tc.entries_vec = {entries, 3, 3};
     tc.total_a = 12; tc.total_b = 3;
 
     // V21: set(e=1, p=6, onlyB=0)
@@ -767,7 +773,7 @@ static void test_v25_v27() {
         size_t len = std::strlen(src);
         char* buf = static_cast<char*>(std::malloc(len + 4));
         std::memcpy(buf, src, len);
-        FakeVec v{buf, (int64_t)len, (int64_t)(len + 4), false};
+        FakeVec v{buf, (int64_t)len, (int64_t)(len + 4)};
         g_orig_called = false;
         g_orig_text_arg = nullptr;
         { INTERCEPT_BEGIN()
@@ -785,7 +791,7 @@ static void test_v25_v27() {
     {
         char* buf = static_cast<char*>(std::malloc(4));
         buf[0] = '\n';
-        FakeVec v{buf, 1, 4, false};
+        FakeVec v{buf, 1, 4};
         g_orig_called = false;
         { INTERCEPT_BEGIN()
             fn(&v);
@@ -801,7 +807,7 @@ static void test_v25_v27() {
     {
         char* buf = static_cast<char*>(std::malloc(4));
         std::memcpy(buf, "a\r\n", 3);
-        FakeVec v{buf, 3, 4, false};
+        FakeVec v{buf, 3, 4};
         g_orig_called = false;
         { INTERCEPT_BEGIN()
             fn(&v);
@@ -854,7 +860,6 @@ static void test_v30_v31() {
     tb.rnames_rows = rr; tb.rnames_count = 3;
     tb.range0_begin = 0; tb.range1_begin = 3;
     g_tbl = &tb;
-    g_strides[rr] = sizeof(FakeRareNameRow);
 
     static int rna_call = 0;
     rna_call = 0;
@@ -891,7 +896,6 @@ static void test_v30_v31() {
     ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
         "game.fn.rare_name_item_type_allowed",
         reinterpret_cast<void(*)(void)>(&mock_always_true_2));
-    g_strides.clear();
 }
 
 static void test_v32_v34() {
@@ -902,7 +906,6 @@ static void test_v32_v34() {
     tb.affixes_rows = affixes; tb.affixes_count = 5;
     tb.prefix_begin = 1; tb.suffix_begin = 4; tb.automagic_begin = 5;
     g_tbl = &tb;
-    g_strides[affixes] = sizeof(FakeAffixRow);
 
     FakeItemData idata{};
     FakeUnit unit{}; unit.data = &idata; unit.data_set = 0;
@@ -946,7 +949,6 @@ static void test_v32_v34() {
       INTERCEPT_EXPECT_OK()
     }
     affixes[2].level = 1; // restore
-    g_strides.clear();
 }
 
 static void test_v35_v39() {
@@ -961,7 +963,6 @@ static void test_v35_v39() {
     tb.affixes_rows = affixes; tb.affixes_count = 10;
     tb.prefix_begin = 1; tb.suffix_begin = 6; tb.automagic_begin = 8;
     g_tbl = &tb;
-    g_strides[affixes] = sizeof(FakeAffixRow);
 
     static FakeItemRecord s_rec{};
     s_rec = {}; s_rec.level = 0; s_rec.magic_level = 0;
@@ -1044,7 +1045,6 @@ static void test_v35_v39() {
     ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
         "game.fn.get_item_record",
         reinterpret_cast<void(*)(void)>(&mock_get_item_record));
-    g_strides.clear();
 }
 
 static void test_v40_v42() {
@@ -1055,7 +1055,6 @@ static void test_v40_v42() {
     tb.items_rows = items; tb.items_count = 10;
     tb.weapons_begin = 0; tb.armor_begin = 3; tb.misc_begin = 6;
     g_tbl = &tb;
-    g_strides[items] = sizeof(FakeItemRecord);
     g_can_drop_result = true;
 
     FakeGame gm{0, {0, 0}, 0};
@@ -1090,7 +1089,6 @@ static void test_v40_v42() {
         CR_CHECK(r != 6); // items[6] should be skipped
       INTERCEPT_EXPECT_OK()
     }
-    g_strides.clear();
 }
 
 static void test_v43_v45() {
@@ -1098,7 +1096,6 @@ static void test_v43_v45() {
     FakeItemRecord recs[4] = {};
     for (auto& r : recs) { r.spawnable = true; r.version = 0; r.level = 10; }
     FakeItemRecordSet rs{recs, 4};
-    g_strides[recs] = sizeof(FakeItemRecord);
 
     static FakeItemRecordSet* s_irs_ptr = nullptr;
     s_irs_ptr = &rs;
@@ -1143,7 +1140,6 @@ static void test_v43_v45() {
     ol_cr_bindings_set_fn(const_cast<ol_cr_bindings_t*>(g_bind),
         "game.fn.get_item_records",
         reinterpret_cast<void(*)(void)>(&mock_get_item_records));
-    g_strides.clear();
 }
 
 static void test_v46_v47() {
@@ -1470,7 +1466,7 @@ static void test_v67_v69() {
         *out = page_data; *osz = 3; return 1;
     };
     uint8_t* vbuf = static_cast<uint8_t*>(std::calloc(16, 1));
-    FakeVec page_vec{vbuf, 0, 16, false};
+    FakeVec page_vec{vbuf, 0, 16};
     g_orig_called = false;
     { INTERCEPT_BEGIN()
         fn(0, "test", &page_vec);
@@ -1485,7 +1481,7 @@ static void test_v67_v69() {
     // V69: ResolveSharedPage returns 2 -> ExcelDialogFatal
     g_tcs.ResolveSharedPage = [](uint8_t, const char*, void*, const TcsPendingPage*,
         const uint8_t**, size_t*) -> int { return 2; };
-    FakeVec page2{nullptr, 0, 0, false};
+    FakeVec page2{nullptr, 0, 0};
     { INTERCEPT_BEGIN()
         fn(0, "test", &page2);
       INTERCEPT_EXPECT_EXIT(210)
@@ -1551,7 +1547,6 @@ static void test_v72_v73() {
     tb.items_rows = items; tb.items_count = 10;
     tb.weapons_begin = 2; tb.armor_begin = 4; tb.misc_begin = 7;
     g_tbl = &tb;
-    g_strides[items] = sizeof(FakeItemRecord);
     g_can_drop_result = true;
 
     FakeGame gm{0, {1, 0}, 0};
@@ -1570,14 +1565,13 @@ static void test_v72_v73() {
         CR_CHECK_EQ(r, -1);
       INTERCEPT_EXPECT_OK()
     }
-    g_strides.clear();
 }
 
 static void test_v74() {
     auto fn = get_exp<void*(void*, const size_t*)>(1174);
     uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, 120));
     buf[0] = 0xFF;
-    FakeVec vec{buf, 1, 1, false};
+    FakeVec vec{buf, 1, 1};
     size_t n = 3;
     { INTERCEPT_BEGIN()
         void* r = fn(&vec, &n);
@@ -1677,8 +1671,291 @@ static void test_v79_v80() {
 // =====================================================================
 // Main
 // =====================================================================
+// ── Table loader, logging, relation words, vectors, rows, name index ──
+struct LoadCall {
+    int calls = 0; uint32_t ds = 0; const char* name = nullptr;
+    void* a3 = nullptr; void* a4 = nullptr; void* fields = nullptr; size_t sz = 0; void* a7 = nullptr;
+};
+static LoadCall g_load_call;
+static void mock_load_excel_orig(uint32_t ds, const char* name, void* a3, void* a4,
+                                 void* fields, size_t sz, void* a7) {
+    g_load_call = {g_load_call.calls + 1, ds, name, a3, a4, fields, sz, a7};
+}
+
+static void test_load_excel_table_forwards() {
+    auto fn = get_exp<void(uint32_t, const char*, void*, void*, void*, size_t, void*)>(1038);
+    int a3 = 0, a4 = 0, a7 = 0;
+    FakeExcelField fields[] = {{0, 4}, {-1, 0}};
+
+    // No TCS loader: the game's own loader gets every argument unchanged.
+    g_tcs.LoadTable = nullptr;
+    g_load_call = {};
+    g_bindings->set_fn("game.fn.LoadExcelTable.original",
+                       reinterpret_cast<void(*)(void)>(&mock_load_excel_orig));
+    { INTERCEPT_BEGIN()
+        fn(1, "levels", &a3, &a4, fields, 64, &a7);
+        CR_CHECK_EQ(g_load_call.calls, 1);
+        CR_CHECK_EQ(g_load_call.ds, 1u);
+        CR_CHECK(std::strcmp(g_load_call.name, "levels") == 0);
+        CR_CHECK(g_load_call.a3 == &a3 && g_load_call.a4 == &a4 && g_load_call.a7 == &a7);
+        CR_CHECK(g_load_call.fields == fields);
+        CR_CHECK_EQ(g_load_call.sz, (size_t)64);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Cube tables reach the game's loader widened.
+    FakeExcelField cube[] = {{99, 4}, {0, 10}, {-1, 0}};
+    g_load_call = {};
+    { INTERCEPT_BEGIN()
+        fn(0, "cubemain", nullptr, nullptr, cube, 100, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 1);
+        CR_CHECK_EQ(g_load_call.sz, (size_t)120);
+        CR_CHECK(g_load_call.fields != cube);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // An installed TCS loader owns the load; the game's loader is not called.
+    g_load_call = {};
+    auto lt_noop = [](uint32_t, const char*, void*, void*, void*, size_t, void*) {};
+    g_tcs.LoadTable = +lt_noop;
+    { INTERCEPT_BEGIN()
+        fn(0, "levels", nullptr, nullptr, fields, 64, nullptr);
+        CR_CHECK_EQ(g_load_call.calls, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    g_tcs.LoadTable = nullptr;
+
+    // Without either loader the load is fatal, never a silent no-op.
+    g_bindings->set_fn("game.fn.LoadExcelTable.original", nullptr);
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, "levels", nullptr, nullptr, fields, 64, nullptr);
+      INTERCEPT_EXPECT_FATAL("Cannot load Excel table levels: the game's table loader is not bound")
+    }
+    CR_CHECK(log_has("ERROR", "Cannot load Excel table levels"));
+}
+
+static void test_abort_and_fatal_are_logged() {
+    // A validator failure reaches the log before the process would end.
+    FakeLevelRow rows[] = {{0,0},{2,0}};
+    FakeTableBank tb{}; tb.levels_rows = rows; tb.levels_count = 2;
+    g_tbl = &tb;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        get_exp<void(uint8_t)>(1162)(0);
+      INTERCEPT_EXPECT_FATAL("Levels.Id must equal")
+    }
+    CR_CHECK(log_has("ERROR", "Levels.Id must equal its zero-based row index"));
+
+    // Aborts carry and log a reason.
+    FakeItemRecord items[1] = {};
+    FakeGemRow gems[1] = {{5}};
+    FakeTableBank tb2{};
+    tb2.gems_rows = gems; tb2.gems_count = 1;
+    tb2.items_rows = items; tb2.items_count = 1;
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        get_exp<void(void*)>(1181)(&tb2);
+      INTERCEPT_EXPECT_ABORT()
+    }
+    CR_CHECK(std::strstr(g_last_fatal, "gem row references an item index past the item table") != nullptr);
+    CR_CHECK(log_has("ERROR", "gem row references an item index past the item table"));
+
+    // Exits are logged too.
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        TablesExit(7);
+      INTERCEPT_EXPECT_EXIT(7)
+    }
+    CR_CHECK(log_has("ERROR", "exit code 7"));
+}
+
+static void test_relation_words_are_32_bit() {
+    auto fn = get_exp<size_t(void*)>(1182);
+    // N = 40 types: two 32-bit words per row. Row 33's parent is row 1.
+    constexpr int N = 40, W = 2;
+    std::vector<FakeItemTypeRow> it(N, FakeItemTypeRow{0, 0});
+    it[33].equiv1 = 1;
+    std::vector<uint32_t> rels(N * W + 1, 0);
+    rels[N * W] = 0xA5A5A5A5u;  // guard word past the relation storage
+    FakeTableBank tb{};
+    tb.item_types_rows = it.data(); tb.item_types_count = N;
+    tb.item_type_rels = rels.data(); tb.item_type_rels_wc = N * W;
+    { INTERCEPT_BEGIN()
+        CR_CHECK_EQ(fn(&tb), (size_t)N);
+        CR_CHECK_EQ(rels[33 * W + 0], (1u << 0) | (1u << 1));  // bit 0 and parent 1
+        CR_CHECK_EQ(rels[33 * W + 1], 1u << (33 - 32));       // own bit in word 1
+        CR_CHECK_EQ(rels[1 * W + 0], (1u << 0) | (1u << 1));
+        CR_CHECK_EQ(rels[1 * W + 1], 0u);
+        CR_CHECK_EQ(rels[N * W], 0xA5A5A5A5u);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Storage sized for 64-bit words does not match.
+    tb.item_type_rels_wc = N * 1;
+    { INTERCEPT_BEGIN()
+        fn(&tb);
+      INTERCEPT_EXPECT_FATAL("relationship storage does not match the loaded row count")
+    }
+}
+
+static void test_vector_external_is_capacity_bit() {
+    // Grow an external vector: the old storage is copied, not freed, and the flag clears.
+    auto resize = get_exp<void(void*, size_t)>(1173);
+    int32_t ext_store[2] = {7, 8};
+    FakeVec v{ext_store, 2, 2 | kExt};
+    { INTERCEPT_BEGIN()
+        resize(&v, 4);
+        CR_CHECK(v.data != ext_store);
+        CR_CHECK_EQ(static_cast<int32_t*>(v.data)[1], 8);
+        CR_CHECK_EQ(v.count, (int64_t)4);
+        CR_CHECK(v.capacity >= 4);
+        CR_CHECK((v.capacity & kExt) == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(ext_store[0], 7);
+    std::free(v.data);
+
+    // An owned vector with room keeps its storage and capacity.
+    auto* owned = std::calloc(16, sizeof(int32_t));
+    FakeVec o{owned, 1, 16};
+    { INTERCEPT_BEGIN()
+        resize(&o, 3);
+        CR_CHECK(o.data == owned);
+        CR_CHECK_EQ(o.capacity, (int64_t)16);
+      INTERCEPT_EXPECT_OK()
+    }
+    std::free(o.data);
+
+    // CreateExcelFile: external text with room is not rewritten in place.
+    auto create = get_exp<void(void*)>(1184);
+    char ext_text[8] = {'a', '\n', 0, 0, 0, 0, 0, 0};
+    FakeVec t{ext_text, 2, 8 | kExt};
+    g_orig_text_arg = nullptr;
+    { INTERCEPT_BEGIN()
+        create(&t);
+        CR_CHECK(g_orig_text_arg != &t);
+        CR_CHECK(t.data == ext_text);
+        CR_CHECK_EQ(t.count, (int64_t)2);
+        CR_CHECK(std::memcmp(ext_text, "a\n", 2) == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Owned text with room is rewritten in place and keeps its capacity.
+    char* own_text = static_cast<char*>(std::malloc(8));
+    std::memcpy(own_text, "a\n", 2);
+    FakeVec t2{own_text, 2, 8};
+    { INTERCEPT_BEGIN()
+        create(&t2);
+        CR_CHECK(g_orig_text_arg == &t2);
+        CR_CHECK(t2.data == own_text);
+        CR_CHECK_EQ(t2.capacity, (int64_t)8);
+        CR_CHECK(std::string(own_text, 3) == "a\r\n");
+      INTERCEPT_EXPECT_OK()
+    }
+    std::free(t2.data);
+
+    // MoveCubeRows: an owned source hands its storage over and the flag stays clear.
+    auto move = get_exp<void*(void*, void*)>(1175);
+    void* rows = std::calloc(2, 120);
+    FakeVec src{rows, 2, 2};
+    FakeVec dst{nullptr, 0, 0};
+    { INTERCEPT_BEGIN()
+        move(&dst, &src);
+        CR_CHECK(dst.data == rows);
+        CR_CHECK_EQ(dst.capacity, (int64_t)2);
+        CR_CHECK_EQ(src.capacity, (int64_t)0);
+      INTERCEPT_EXPECT_OK()
+    }
+    std::free(dst.data);
+}
+
+static void test_row_strides_and_widths() {
+    auto fn = get_exp<void(uint8_t)>(1162);
+    // Rows are addressed by the bound stride; the padding after each row is ignored.
+    struct PaddedLevelRow { FakeLevelRow row; uint8_t pad[13]; };
+    PaddedLevelRow rows[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        rows[i].row.id = static_cast<uint16_t>(i);
+        rows[i].row.act = 4;
+        std::memset(rows[i].pad, 0xCC, sizeof(rows[i].pad));
+    }
+    FakeTableBank tb{}; tb.levels_rows = rows; tb.levels_count = 3;
+    g_tbl = &tb;
+    g_bindings->set_const("game.const.level_row_stride", static_cast<intptr_t>(sizeof(PaddedLevelRow)));
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // An unbound stride is fatal instead of reading every row at row 0.
+    g_bindings->set_const("game.const.level_row_stride", 0);
+    { INTERCEPT_BEGIN()
+        fn(0);
+      INTERCEPT_EXPECT_FATAL("Table row stride game.const.level_row_stride is not bound")
+    }
+    g_bindings->set_const("game.const.level_row_stride", static_cast<intptr_t>(sizeof(FakeLevelRow)));
+
+    // Skill ids are 16-bit: rows that differ only after the id still repeat it.
+    FakeSkillRow s[] = {{1, 0x1111}, {1, 0x2222}};
+    FakeRowSpan rs{s, 2};
+    { INTERCEPT_BEGIN()
+        get_exp<void(const char*, const void*, const void*)>(1239)("skills", &rs, nullptr);
+      INTERCEPT_EXPECT_FATAL("row 1 repeats ID 1")
+    }
+
+    // Item type parents are 16-bit: equiv2 next to equiv1 does not leak into it.
+    FakeItemTypeRow it[] = {{0, 0}, {0, 0}, {0, 0}, {1, 2}};
+    uint32_t rels[4] = {};
+    FakeTableBank tb2{};
+    tb2.item_types_rows = it; tb2.item_types_count = 4;
+    tb2.item_type_rels = rels; tb2.item_type_rels_wc = 4;
+    { INTERCEPT_BEGIN()
+        get_exp<size_t(void*)>(1182)(&tb2);
+        CR_CHECK_EQ(rels[3], 0xFu);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
+static void test_name_index_chains() {
+    auto fn = get_exp<void(const char*, const void*, const void*)>(1239);
+    FakeSkillRow s[] = {{0}, {1}, {2}};
+    FakeRowSpan rs{s, 3};
+
+    // Names spread over chained buckets are all found.
+    NameIndexFixture ok({{"a", 0}, {"b", 1}, {"c", 2}}, 2);
+    { INTERCEPT_BEGIN()
+        fn("skills", &rs, &ok.ni);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Empty buckets and a single bucket holding every node also work.
+    NameIndexFixture sparse({{"a", 0}, {"b", 1}, {"c", 2}}, 7);
+    NameIndexFixture one({{"a", 0}, {"b", 1}, {"c", 2}}, 1);
+    { INTERCEPT_BEGIN()
+        fn("skills", &rs, &sparse.ni);
+        fn("skills", &rs, &one.ni);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // An id with no node is missing.
+    NameIndexFixture gap({{"a", 0}, {"b", 1}, {"c", 5}}, 2);
+    { INTERCEPT_BEGIN()
+        fn("skills", &rs, &gap.ni);
+      INTERCEPT_EXPECT_FATAL("ID 2 has a missing or empty name")
+    }
+
+    // An empty index (count 0) skips the name check.
+    NameIndexFixture none({}, 2);
+    { INTERCEPT_BEGIN()
+        fn("skills", &rs, &none.ni);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
 int main() {
     ol::cr::Bindings bindings;
+    g_bindings = &bindings;
     setup_bindings(bindings);
     ol_cr_register_tables(g_exports.get(), bindings.get());
 
@@ -1714,6 +1991,12 @@ int main() {
     test_v75_v76();
     test_v77_v78();
     test_v79_v80();
+    test_load_excel_table_forwards();
+    test_abort_and_fatal_are_logged();
+    test_relation_words_are_32_bit();
+    test_vector_external_is_capacity_bit();
+    test_row_strides_and_widths();
+    test_name_index_chains();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

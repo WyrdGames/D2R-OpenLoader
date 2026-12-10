@@ -9,11 +9,16 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <initializer_list>
 #include <new>
+#include <string>
+#include <system_error>
 
 namespace {
 
@@ -23,6 +28,16 @@ struct NonameBindings {
     /* game.fn */
     void (*fn_network_init)(void*);
     void (*fn_fatal_error)(const char*);
+    uintptr_t* (*fn_platform_factory)(void*, uintptr_t*);
+    intptr_t (*fn_parse_launch_params)(uint32_t, void*, void*);
+    uintptr_t (*fn_begin_thread)(void*, uint32_t, void*, void*, uint32_t, uint32_t*);
+    uint32_t (*fn_text_locale)(void);
+    uint32_t (*fn_audio_locale)(void);
+    void* (*fn_memory_budget)(void*, void*);
+    void* (*fn_table_bin_build)(void*, uintptr_t, void*);
+    void* (*fn_native_game_task)(void*, void*);
+    uint32_t (*fn_key_down)(void*);
+    intptr_t (*fn_key_up)(void*);
 
     /* game.slot — startup-suppress gates */
     intptr_t (*slot_suppressed_118)(intptr_t, intptr_t, intptr_t);
@@ -184,6 +199,16 @@ struct NonameBindings {
 
     /* Startup stage log */
     void (*log_init_stage)(const char* label);
+
+    /* Core log sink: (level, message) */
+    void (*core_log)(const char* level, const char* message);
+
+    /* game.field — archive-manager request (ordinal 168) */
+    bool archive_request_bound;
+    intptr_t f_request_build_info_path;
+    intptr_t f_request_data_path;
+    intptr_t f_request_app_id_backed;
+    intptr_t f_request_static_config;
 };
 
 static NonameBindings g_nb{};
@@ -375,34 +400,76 @@ static void NONAME_124(void) {
     } catch (...) {}
 }
 
-static void NONAME_125(void) {
+static void log_line(const char* level, const char* message) {
+    if (g_nb.core_log) {
+        g_nb.core_log(level, message);
+        return;
+    }
+    std::fprintf(stderr, "[%s] %s\n", level, message);
+}
+
+static void log_unbound(const char* export_name, const char* binding) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s: %s is unbound", export_name, binding);
+    log_line("ERROR", line);
+}
+
+constexpr uintptr_t kPlatformModeMask = 3;
+constexpr uintptr_t kPlatformModePc = 1;
+
+static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
+    if (!g_nb.fn_platform_factory) {
+        log_line("ERROR", "PlatformFactory: game.fn.platform_factory is unbound; the platform mode is left unset");
+        return out;
+    }
+    uintptr_t* result = g_nb.fn_platform_factory(ctx, out);
     try {
-        /* Install Steam-runtime callbacks */
+        if (!result) {
+            log_line("ERROR", "PlatformFactory: the game factory returned no platform record");
+            return result;
+        }
+        const auto mode = static_cast<unsigned>(*result & kPlatformModeMask);
+        char line[128];
+        if (mode == kPlatformModePc) {
+            std::snprintf(line, sizeof(line), "PlatformFactory: mode %u (PC)", mode);
+            log_line("INFO", line);
+        } else {
+            std::snprintf(line, sizeof(line), "PlatformFactory: mode %u is Steam mode; Steam mode is not supported", mode);
+            log_line("WARN", line);
+        }
     } catch (...) {}
+    return result;
 }
 
 /* ── §4: Locale exports ──────────────────────────────────────────────── */
 
-static void NONAME_111(const void* /*cmdline*/) {
-    try {
-        /* Parse launch parameters; apply text_locale/audio_locale */
-    } catch (...) {}
+// The loader's own settings writes and locale override are left out: the game's launch parameters stand as parsed.
+static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
+    if (!g_nb.fn_parse_launch_params) {
+        log_unbound("ParseLaunchParams", "game.fn.parse_launch_params");
+        return 0;
+    }
+    return g_nb.fn_parse_launch_params(argc, argv, params);
 }
 
-static bool NONAME_126(const char* code) {
-    try {
-        if (!code) return false;
-        return true;
-    } catch (...) {}
-    return false;
+constexpr uint32_t kLocaleNone = 0xFFFFFFFFu;
+constexpr uint32_t kLocaleCount = 13;
+
+static uint32_t NONAME_126(void) {
+    if (!g_nb.fn_text_locale) {
+        log_unbound("TextLocale", "game.fn.text_locale");
+        return kLocaleNone;
+    }
+    return g_nb.fn_text_locale();
 }
 
-static bool NONAME_127(const char* code) {
-    try {
-        if (!code) return false;
-        return true;
-    } catch (...) {}
-    return false;
+static uint32_t NONAME_127(void) {
+    if (!g_nb.fn_audio_locale) {
+        log_unbound("AudioLocale", "game.fn.audio_locale");
+        return kLocaleNone;
+    }
+    const uint32_t locale = g_nb.fn_audio_locale();
+    return locale < kLocaleCount ? locale : 0;
 }
 
 static bool NONAME_132(const char* code) {
@@ -465,12 +532,66 @@ static intptr_t NONAME_167(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0;
 }
 
+// A request path field: character pointer, then length.
+struct RequestPath {
+    const char* data;
+    size_t size;
+};
+
+constexpr char kBuildInfoName[] = ".build.info";
+constexpr char kBuildConfigName[] = ".build.config";
+constexpr size_t kProbePathCapacity = 1024;
+constexpr size_t kMaxDataPathLength = kProbePathCapacity - 1 - sizeof(kBuildConfigName);
+
+static RequestPath read_request_path(const uint8_t* request, intptr_t offset) {
+    RequestPath p{};
+    std::memcpy(&p, request + offset, sizeof(p));
+    return p;
+}
+
+static bool ends_with_build_info(const RequestPath& path) {
+    const size_t n = sizeof(kBuildInfoName) - 1;
+    if (!path.data || path.size < n) return false;
+    const char* tail = path.data + path.size - n;
+    for (size_t i = 0; i < n; ++i) {
+        const auto lower = static_cast<char>(std::tolower(static_cast<unsigned char>(tail[i])));
+        if (lower != kBuildInfoName[i]) return false;
+    }
+    return true;
+}
+
+static bool static_build_config_present(const RequestPath& data_path) {
+    if (!data_path.data || data_path.size == 0 || data_path.size > kMaxDataPathLength) return false;
+    std::string probe(data_path.data, data_path.size);
+    if (probe.back() != '/' && probe.back() != '\\') probe += '/';
+    probe += kBuildConfigName;
+    std::error_code ec;
+    const auto status = std::filesystem::status(probe, ec);
+    return !ec && std::filesystem::exists(status) && !std::filesystem::is_directory(status);
+}
+
 static intptr_t NONAME_168(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    auto* request = reinterpret_cast<uint8_t*>(a);
+    bool selected = false;
+    bool static_config = false;
+    if (request && !g_nb.archive_request_bound) {
+        log_line("ERROR", "CASCArchiveManagerInit: the archive request fields are unbound; storage left as requested");
+    } else if (request &&
+               ends_with_build_info(read_request_path(request, g_nb.f_request_build_info_path))) {
+        static_config = static_build_config_present(read_request_path(request, g_nb.f_request_data_path));
+        request[g_nb.f_request_app_id_backed] = 1;
+        request[g_nb.f_request_static_config] = static_config ? 1 : 0;
+        selected = true;
+        log_line("INFO", static_config ? "CASCArchiveManagerInit: storage app-id backed with static build config"
+                                       : "CASCArchiveManagerInit: storage app-id backed (no static build config)");
+    }
+    intptr_t result = 0;
     try {
         if (g_nb.slot_casc_archive_init)
-            return g_nb.slot_casc_archive_init(a, b, c, d);
+            result = g_nb.slot_casc_archive_init(a, b, c, d);
     } catch (...) {}
-    return 0;
+    if (selected && static_config) request[g_nb.f_request_app_id_backed] = 0;
+    return result;
 }
 
 static intptr_t NONAME_169(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -619,11 +740,12 @@ static void* NONAME_160(const char* path) {
     return nullptr;
 }
 
-static bool NONAME_183(void* /*context*/) {
-    try {
-        return true;
-    } catch (...) {}
-    return false;
+static void* NONAME_183(void* out, uintptr_t flags, void* source) {
+    if (!g_nb.fn_table_bin_build) {
+        log_unbound("TableBinBuild", "game.fn.table_bin_build");
+        return nullptr;
+    }
+    return g_nb.fn_table_bin_build(out, flags, source);
 }
 
 static int32_t NONAME_219(void* handle, const void* buffer, uint32_t size,
@@ -692,17 +814,20 @@ static void NONAME_121(void) {
     } catch (...) {}
 }
 
-static bool NONAME_159(uint32_t /*key_code*/) {
-    try {
-        return false;
-    } catch (...) {}
-    return false;
+static uint32_t NONAME_159(void* message) {
+    if (!g_nb.fn_key_down) {
+        log_unbound("OnKeyDown", "game.fn.key_down");
+        return 0;
+    }
+    return g_nb.fn_key_down(message);
 }
 
-static void NONAME_196(uint32_t /*key_code*/) {
-    try {
-        /* Key-release passthrough */
-    } catch (...) {}
+static intptr_t NONAME_196(void* message) {
+    if (!g_nb.fn_key_up) {
+        log_unbound("OnKeyRelease", "game.fn.key_up");
+        return 0;
+    }
+    return g_nb.fn_key_up(message);
 }
 
 static void NONAME_198(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
@@ -902,8 +1027,15 @@ static void NONAME_107(const char* /*expression*/, const char* /*file*/,
     try {} catch (...) {}
 }
 
-static void NONAME_223(const char* /*name*/, uint32_t /*error*/) {
-    try {} catch (...) {}
+static uintptr_t NONAME_223(void* security, uint32_t stack_size, void* start, void* arg,
+                            uint32_t init_flags, uint32_t* thread_id) {
+    if (!g_nb.fn_begin_thread) {
+        log_unbound("BeginThread", "game.fn.begin_thread");
+        return 0;
+    }
+    const uintptr_t handle = g_nb.fn_begin_thread(security, stack_size, start, arg, init_flags, thread_id);
+    if (!handle) log_line("ERROR", "BeginThread: the game's thread start returned no handle");
+    return handle;
 }
 
 /* ── §11: Game-logic exports ─────────────────────────────────────────── */
@@ -930,11 +1062,12 @@ static uint32_t NONAME_110(void) {
     return static_cast<uint32_t>(g_nb.c_max_level_default);
 }
 
-static void* NONAME_108(intptr_t /*a*/, intptr_t /*b*/, intptr_t /*c*/) {
-    try {
+static void* NONAME_108(void* task, void* params) {
+    if (!g_nb.fn_native_game_task) {
+        log_unbound("CreateNativeGameTask", "game.fn.native_game_task");
         return nullptr;
-    } catch (...) {}
-    return nullptr;
+    }
+    return g_nb.fn_native_game_task(task, params);
 }
 
 static int32_t NONAME_135(uint32_t modifier_keys) {
@@ -1001,12 +1134,20 @@ static void NONAME_218(void) {
     try {} catch (...) {}
 }
 
-static void NONAME_184(void* /*adapter_info*/) {
-    try {} catch (...) {}
+static void* NONAME_184(void* device, void* adapter) {
+    if (!g_nb.fn_memory_budget) {
+        log_unbound("MemoryBudget", "game.fn.memory_budget");
+        return nullptr;
+    }
+    return g_nb.fn_memory_budget(device, adapter);
 }
 
-static void NONAME_185(void* /*target*/) {
-    try {} catch (...) {}
+static void NONAME_185(uint32_t* target, uint32_t value) {
+    if (!target) return;
+    target[0] = value;
+    target[1] = 0xFFFFFFFFu;
+    target[2] = 0xFFFFFFFFu;
+    target[3] = 0xFFFFFFFFu;
 }
 
 static void NONAME_1135(void** param) {
@@ -1304,6 +1445,24 @@ static void NONAME_222(intptr_t a, intptr_t b) {
 
 } /* anonymous namespace */
 
+extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
+    {"game.fn.platform_factory", OL_CR_BIND_FN},
+    {"game.fn.parse_launch_params", OL_CR_BIND_FN},
+    {"game.fn.begin_thread", OL_CR_BIND_FN},
+    {"game.fn.text_locale", OL_CR_BIND_FN},
+    {"game.fn.audio_locale", OL_CR_BIND_FN},
+    {"game.fn.memory_budget", OL_CR_BIND_FN},
+    {"game.fn.table_bin_build", OL_CR_BIND_FN},
+    {"game.fn.native_game_task", OL_CR_BIND_FN},
+    {"game.fn.key_down", OL_CR_BIND_FN},
+    {"game.fn.key_up", OL_CR_BIND_FN},
+    {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
+    {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
+    {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
+    {"game.field.archive_request.static_config", OL_CR_BIND_FIELD},
+    {nullptr, OL_CR_BIND_FN},
+};
+
 /* ── Registration ────────────────────────────────────────────────────── */
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
@@ -1315,6 +1474,16 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
     g_nb.fn_fatal_error = get_slot<decltype(g_nb.fn_fatal_error)>(bindings, "game.fn.fatal_error");
+    g_nb.fn_platform_factory = get_slot<decltype(g_nb.fn_platform_factory)>(bindings, "game.fn.platform_factory");
+    g_nb.fn_parse_launch_params = get_slot<decltype(g_nb.fn_parse_launch_params)>(bindings, "game.fn.parse_launch_params");
+    g_nb.fn_begin_thread = get_slot<decltype(g_nb.fn_begin_thread)>(bindings, "game.fn.begin_thread");
+    g_nb.fn_text_locale = get_slot<decltype(g_nb.fn_text_locale)>(bindings, "game.fn.text_locale");
+    g_nb.fn_audio_locale = get_slot<decltype(g_nb.fn_audio_locale)>(bindings, "game.fn.audio_locale");
+    g_nb.fn_memory_budget = get_slot<decltype(g_nb.fn_memory_budget)>(bindings, "game.fn.memory_budget");
+    g_nb.fn_table_bin_build = get_slot<decltype(g_nb.fn_table_bin_build)>(bindings, "game.fn.table_bin_build");
+    g_nb.fn_native_game_task = get_slot<decltype(g_nb.fn_native_game_task)>(bindings, "game.fn.native_game_task");
+    g_nb.fn_key_down = get_slot<decltype(g_nb.fn_key_down)>(bindings, "game.fn.key_down");
+    g_nb.fn_key_up = get_slot<decltype(g_nb.fn_key_up)>(bindings, "game.fn.key_up");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -1474,6 +1643,19 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");
+    g_nb.core_log = get_slot<decltype(g_nb.core_log)>(bindings, "core.fn.log");
+
+    /* game.field — archive-manager request */
+    static constexpr char kArchiveRequestPrefix[] = "game.field.archive_request.";
+    g_nb.archive_request_bound = true;
+    for (const ol_cr_required_binding_t* r = ol_cr_noname_required; r->name; ++r)
+        if (std::strncmp(r->name, kArchiveRequestPrefix, sizeof(kArchiveRequestPrefix) - 1) == 0 &&
+            !ol_cr_bindings_is_bound(bindings, r->name, r->kind))
+            g_nb.archive_request_bound = false;
+    g_nb.f_request_build_info_path = get_field(bindings, "game.field.archive_request.build_info_path");
+    g_nb.f_request_data_path = get_field(bindings, "game.field.archive_request.data_path");
+    g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
+    g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
     /* ── Register all 151 exports ──────────────────────────────────────── */
 
@@ -1515,9 +1697,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(195, "SuppressedGate195", NONAME_195);
 
     /* §4 Locale exports (8 ordinals, includes out-of-scope 131) */
-    REG(111, "ApplyLaunchLocale", NONAME_111);
-    REG(126, "SetLocale126", NONAME_126);
-    REG(127, "SetLocale127", NONAME_127);
+    REG(111, "ParseLaunchParams", NONAME_111);
+    REG(126, "TextLocale", NONAME_126);
+    REG(127, "AudioLocale", NONAME_127);
     REG(128, "BuildLocalePath128", NONAME_128);
     REG(129, "BuildLocalePath129", NONAME_129);
     REG(130, "RegisterLanguagePack", NONAME_130);
@@ -1549,7 +1731,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(133, "TLSArchiveOpen", NONAME_133);
     REG(134, "ArchiveLookup", NONAME_134);
     REG(160, "ArchiveOpenLogged", NONAME_160);
-    REG(183, "BuildD2RLNatBin", NONAME_183);
+    REG(183, "TableBinBuild", NONAME_183);
     REG(219, "WriteHookTLSCapture", NONAME_219);
 
     /* §7 Console and input (10 ordinals) */
@@ -1597,7 +1779,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §10 Diagnostics exports (2 ordinals) */
     REG(107, "AssertDialog", NONAME_107);
-    REG(223, "LogThreadFailure", NONAME_223);
+    REG(223, "BeginThread", NONAME_223);
 
     /* §11 Game-logic exports (21 ordinals) */
     REG(108, "CreateNativeGameTask", NONAME_108);
@@ -1611,8 +1793,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(141, "SharedStashProxy141", NONAME_141);
     REG(142, "SharedStashProxy142", NONAME_142);
     REG(143, "SharedStashProxy143", NONAME_143);
-    REG(184, "InitMemoryBudget", NONAME_184);
-    REG(185, "InitStruct", NONAME_185);
+    REG(184, "MemoryBudget", NONAME_184);
+    REG(185, "InitBudgetRecord", NONAME_185);
     REG(216, "StoreGameState", NONAME_216);
     REG(218, "ReloadDataTables", NONAME_218);
     REG(1070, "EncounterSpawnTable1070", NONAME_1070);
