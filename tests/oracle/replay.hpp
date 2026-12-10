@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+
+#include "protos.hpp"
+#include "trace.hpp"
+
+#include "openloader/compat/d2rcore_seam.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace oracle {
+
+inline constexpr std::string_view kMatch = "match";
+inline constexpr std::string_view kDiffer = "differ";
+inline constexpr std::string_view kCrash = "crash";
+inline constexpr std::string_view kUnimplemented = "unimplemented";
+inline constexpr std::string_view kUnreplayable = "unreplayable";
+
+bool pointer_like(uint64_t v);
+
+struct Outcome {
+    std::string_view status;
+    std::string detail;
+};
+
+// Raw pointer-like args passed through untranslated (no prototype), for blaming a later fault.
+struct RawPointers {
+    uint32_t mask = 0;
+    std::array<uint64_t, kArgSlots> value{};
+};
+
+// Recorded game memory the replay holds locally, filled from "in"/"out" dumps; buffers never move.
+class Shadow {
+public:
+    uint64_t translate(uint64_t rec) const;
+    uint64_t load(const Dump &d);
+    uint64_t reserve(uint64_t p, size_t n);
+    void store(uint64_t rec, const std::vector<uint8_t> &bytes);
+    bool covers(uint64_t rec, size_t n) const;
+
+private:
+    struct Region {
+        uint64_t base = 0;
+        size_t len = 0;
+        std::unique_ptr<uint8_t[]> buf;
+    };
+    const Region *find(uint64_t rec) const;
+    Region *make(uint64_t p, size_t n);
+    std::map<uint64_t, Region> regions_;
+    std::vector<std::unique_ptr<uint8_t[]>> retired_;
+};
+
+class Engine {
+public:
+    // forwarders maps ordinals the core forwards to a system DLL onto their target names.
+    Engine(const ol_cr_export_table_t *exports, std::map<uint32_t, std::string> forwarders);
+
+    // Replays one call; a crash inside the core ends the process (the runner isolates it).
+    Outcome step(const Call &c, RawPointers *raw);
+
+    bool has_export(uint32_t ord) const;
+
+private:
+    struct Prepared {
+        std::array<uint64_t, kArgSlots> args{};
+        std::array<bool, kArgSlots> in_shadow{};
+        std::string blocked;
+    };
+    Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
+    uint64_t resolve(uint64_t v, const Call &c, int k);
+    std::string compare_ptr(uint64_t rec, uint64_t ours);
+    std::string compare_ret(const Call &c, const Proto *proto, const InvokeResult &r);
+
+    const ol_cr_export_table_t *exports_;
+    std::map<uint32_t, std::string> forwarders_;
+    Shadow shadow_;
+    std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
+    std::unordered_map<uint64_t, uint64_t> ours_to_rec_;
+};
+
+std::string hex(uint64_t v);
+
+// Prefixes detail with "reentrant depth D in seq P" for a nested call.
+std::string with_context(const Call &c, std::string detail);
+
+} // namespace oracle

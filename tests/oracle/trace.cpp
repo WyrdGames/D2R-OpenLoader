@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "trace.hpp"
+
+#include "json.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <unordered_map>
+
+namespace fs = std::filesystem;
+
+namespace oracle {
+
+std::optional<std::string_view> phase_name(std::string_view text) {
+    for (std::string_view p : kPhases)
+        if (p == text) return p;
+    return std::nullopt;
+}
+
+bool resolve_paths(const std::string &arg, TracePaths *out, std::string *error) {
+    std::error_code ec;
+    fs::path p(arg);
+    fs::path trace;
+    if (fs::is_directory(p, ec)) {
+        trace = p / "trace.jsonl";
+        if (!fs::exists(trace, ec) && fs::exists(p / "trace.jsonl.zst", ec)) {
+            *error = (p / "trace.jsonl.zst").string() +
+                     ": compressed traces are not read; run `zstd -d` on it first";
+            return false;
+        }
+    } else {
+        trace = p;
+        if (trace.extension() == ".zst") {
+            *error = arg + ": compressed traces are not read; run `zstd -d` on it first";
+            return false;
+        }
+    }
+    if (!fs::is_regular_file(trace, ec)) {
+        *error = trace.string() + ": no trace file";
+        return false;
+    }
+    out->trace = trace.string();
+    out->run_dir = trace.parent_path().string();
+    fs::path marks = trace.parent_path() / "marks.jsonl";
+    out->marks = fs::exists(marks, ec) ? marks.string() : std::string();
+    return true;
+}
+
+namespace {
+
+bool to_u64(const json::Value *v, uint64_t *out) {
+    if (!v) return false;
+    if (v->is_int()) {
+        *out = static_cast<uint64_t>(v->i);
+        return true;
+    }
+    if (!v->is_string()) return false;
+    const std::string &s = v->str;
+    if (s.size() < 3 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') || s.size() > 18) return false;
+    uint64_t r = 0;
+    for (size_t k = 2; k < s.size(); ++k) {
+        char c = s[k];
+        r <<= 4;
+        if (c >= '0' && c <= '9') r |= static_cast<uint64_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') r |= static_cast<uint64_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') r |= static_cast<uint64_t>(c - 'A' + 10);
+        else return false;
+    }
+    *out = r;
+    return true;
+}
+
+bool to_i64(const json::Value *v, int64_t *out) {
+    if (!v || !v->is_int()) return false;
+    *out = v->i;
+    return true;
+}
+
+bool hex_bytes(const std::string &s, std::vector<uint8_t> *out) {
+    if (s.size() % 2) return false;
+    out->resize(s.size() / 2);
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t k = 0; k < out->size(); ++k) {
+        int hi = nib(s[2 * k]), lo = nib(s[2 * k + 1]);
+        if (hi < 0 || lo < 0) return false;
+        (*out)[k] = static_cast<uint8_t>(hi << 4 | lo);
+    }
+    return true;
+}
+
+bool dumps(const json::Value *v, std::map<int, Dump> *out, std::string *why) {
+    if (!v) return true;
+    if (!v->is_object()) return *why = "dump map is not an object", false;
+    for (const auto &[key, d] : v->obj) {
+        char *end = nullptr;
+        long idx = std::strtol(key.c_str(), &end, 10);
+        if (key.empty() || *end || idx < 0 || idx >= kArgSlots)
+            return *why = "bad arg index " + key, false;
+        Dump dump;
+        int64_t n = 0;
+        const json::Value *hex = d.get("hex");
+        if (!to_u64(d.get("p"), &dump.p) || !to_i64(d.get("n"), &n) || !hex || !hex->is_string() ||
+            !hex_bytes(hex->str, &dump.bytes) || static_cast<int64_t>(dump.bytes.size()) != n)
+            return *why = "bad dump for arg " + key, false;
+        (*out)[static_cast<int>(idx)] = std::move(dump);
+    }
+    return true;
+}
+
+bool regs(const json::Value *v, uint64_t *dst, size_t max, bool required, std::string *why,
+          const char *name) {
+    if (!v) return !required || (*why = std::string("missing ") + name, false);
+    if (!v->is_array() || v->arr.size() > max) return *why = std::string("bad ") + name, false;
+    for (size_t k = 0; k < v->arr.size(); ++k)
+        if (!to_u64(&v->arr[k], &dst[k])) return *why = std::string("bad ") + name, false;
+    return true;
+}
+
+struct RawMark {
+    bool shim_clock = false;
+    int64_t when = 0;
+    std::string_view phase;
+};
+
+bool read_mark(const json::Value &rec, RawMark *m, std::string *why) {
+    const json::Value *ph = rec.get("phase");
+    auto name = ph && ph->is_string() ? phase_name(ph->str) : std::nullopt;
+    if (!name) return *why = "mark with unknown phase", false;
+    m->phase = *name;
+    if (to_i64(rec.get("t"), &m->when)) {
+        m->shim_clock = true;
+        return true;
+    }
+    if (to_i64(rec.get("unix_ns"), &m->when)) return true;
+    return *why = "mark without t or unix_ns", false;
+}
+
+template <class Fn>
+bool each_line(const std::string &path, std::string *error, Fn &&fn) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return *error = path + ": cannot open", false;
+    std::string line;
+    size_t number = 0;
+    while (std::getline(in, line)) {
+        ++number;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.find_first_not_of(" \t") == std::string::npos) continue;
+        std::string why;
+        auto rec = json::parse(line, &why);
+        if (rec && !rec->is_object()) why = "not a JSON object";
+        if (!rec || !rec->is_object() || !fn(*rec, &why)) {
+            *error = path + ":" + std::to_string(number) + ": " + why;
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
+    Trace &tr = *out;
+    std::vector<RawMark> raw_marks;
+    std::unordered_map<uint64_t, size_t> by_seq;
+    std::optional<std::pair<int64_t, int64_t>> clock;
+
+    auto on_record = [&](const json::Value &rec, std::string *why) -> bool {
+        const json::Value *k = rec.get("k");
+        if (!k || !k->is_string()) return *why = "record without k", false;
+        const std::string &kind = k->str;
+        if (kind == "call") {
+            Call c;
+            int64_t depth = 0;
+            uint64_t ord = 0;
+            if (!to_u64(rec.get("seq"), &c.seq) || !to_u64(rec.get("ord"), &ord) ||
+                !to_u64(rec.get("tid"), &c.tid) || !to_i64(rec.get("t"), &c.t))
+                return *why = "call without seq, ord, tid or t", false;
+            to_i64(rec.get("depth"), &depth);
+            c.ord = static_cast<uint32_t>(ord);
+            c.depth = static_cast<int>(depth);
+            if (!regs(rec.get("a"), c.a.data(), 4, true, why, "a") ||
+                !regs(rec.get("s"), c.a.data() + 4, 8, false, why, "s") ||
+                !regs(rec.get("x"), c.x.data(), 4, false, why, "x") || !dumps(rec.get("in"), &c.in, why))
+                return false;
+            if (by_seq.count(c.seq)) return *why = "duplicate call seq " + std::to_string(c.seq), false;
+            by_seq[c.seq] = tr.calls.size();
+            tr.called_ords.insert(c.ord);
+            tr.calls.push_back(std::move(c));
+        } else if (kind == "ret") {
+            uint64_t seq = 0;
+            if (!to_u64(rec.get("seq"), &seq)) return *why = "ret without seq", false;
+            auto it = by_seq.find(seq);
+            if (it == by_seq.end()) return *why = "ret for unknown seq " + std::to_string(seq), false;
+            Call &c = tr.calls[it->second];
+            c.has_ret = true;
+            to_u64(rec.get("rax"), &c.rax);
+            to_u64(rec.get("x0"), &c.x0);
+            if (!dumps(rec.get("out"), &c.out, why)) return false;
+        } else if (kind == "mark") {
+            RawMark m;
+            if (!read_mark(rec, &m, why)) return false;
+            raw_marks.push_back(m);
+        } else if (kind == "clock") {
+            int64_t t = 0, unix_ns = 0;
+            if (!to_i64(rec.get("t"), &t) || !to_i64(rec.get("unix_ns"), &unix_ns))
+                return *why = "clock without t or unix_ns", false;
+            clock = {t, unix_ns};
+        } else if (kind == "header") {
+            const json::Value *ex = rec.get("exports");
+            if (ex && ex->is_array())
+                for (const auto &e : ex->arr) {
+                    uint64_t ord = 0;
+                    const json::Value *exec = e.get("exec");
+                    if (to_u64(e.get("ord"), &ord) && exec && exec->kind == json::Value::Kind::Bool && !exec->b)
+                        tr.data_ords.insert(static_cast<uint32_t>(ord));
+                }
+        } else if (kind == "drop") {
+            uint64_t ord = 0, count = 0;
+            if (!to_u64(rec.get("ord"), &ord)) return *why = "drop without ord", false;
+            to_u64(rec.get("count"), &count);
+            tr.called_ords.insert(static_cast<uint32_t>(ord));
+            tr.dropped_calls += count;
+        } else {
+            ++tr.skipped_records;
+        }
+        return true;
+    };
+
+    if (!each_line(paths.trace, error, on_record)) return false;
+    if (!paths.marks.empty() &&
+        !each_line(paths.marks, error, [&](const json::Value &rec, std::string *why) {
+            const json::Value *k = rec.get("k");
+            if (k && k->is_string() && k->str != "mark") return *why = "marks.jsonl holds a non-mark record", false;
+            RawMark m;
+            if (!read_mark(rec, &m, why)) return false;
+            raw_marks.push_back(m);
+            return true;
+        }))
+        return false;
+
+    for (const RawMark &m : raw_marks) {
+        if (!m.shim_clock && !clock) {
+            *error = "a mark carries unix_ns but the trace has no clock record";
+            return false;
+        }
+        int64_t t = m.shim_clock ? m.when : m.when - clock->second + clock->first;
+        tr.marks.push_back({t, m.phase});
+    }
+    std::stable_sort(tr.marks.begin(), tr.marks.end(),
+                     [](const Mark &x, const Mark &y) { return x.t < y.t; });
+    std::sort(tr.calls.begin(), tr.calls.end(),
+              [](const Call &x, const Call &y) { return x.seq < y.seq; });
+
+    std::unordered_map<uint64_t, std::vector<uint64_t>> open_by_tid;
+    for (Call &c : tr.calls) {
+        auto it = std::upper_bound(tr.marks.begin(), tr.marks.end(), c.t,
+                                   [](int64_t t, const Mark &m) { return t < m.t; });
+        c.phase = it == tr.marks.begin() ? kPhases[0] : std::prev(it)->phase;
+        auto &at_depth = open_by_tid[c.tid];
+        if (c.depth < 0) c.depth = 0;
+        if (at_depth.size() <= static_cast<size_t>(c.depth)) at_depth.resize(static_cast<size_t>(c.depth) + 1);
+        at_depth[static_cast<size_t>(c.depth)] = c.seq;
+        if (c.depth > 0) c.parent_seq = at_depth[static_cast<size_t>(c.depth) - 1];
+    }
+    return true;
+}
+
+} // namespace oracle
