@@ -7,6 +7,11 @@
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>

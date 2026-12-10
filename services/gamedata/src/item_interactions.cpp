@@ -1,6 +1,7 @@
 #include <openloader/gamedata/item_interactions.h>
 
 #include <openloader/core/core.h>
+#include <openloader/core/fault.h>
 #include <openloader/gamedata/gamedata.h>
 
 #include <excpt.h>
@@ -19,11 +20,11 @@ namespace {
 thread_local const void* tCurrentListener = nullptr;
 
 bool GuardedListener(ItemInteractionCallback callback, const D2RL::PluginContext* context, const ItemInteractionEvent* event,
-                     void* userData, uint32_t& decision) noexcept {
+                     void* userData, uint32_t& decision, api::FaultCapture* fault) noexcept {
 	__try {
 		decision = static_cast<uint32_t>(callback(context, event, userData));
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
@@ -246,12 +247,13 @@ bool ItemInteractionProvider::Dispatch(void* player, void* item, D2RL::Items::It
 			event.cellX         = cellX;
 			event.cellY         = cellY;
 
-			bool     ok       = false;
-			uint32_t decision = 0;
+			bool              ok       = false;
+			uint32_t          decision = 0;
+			api::FaultCapture fault;
 			if (event.player != 0 && event.item != 0) {
 				const void* previous = tCurrentListener;
 				tCurrentListener     = listener.get();
-				ok                   = GuardedListener(listener->callback, listener->owner.context, &event, listener->userData, decision);
+				ok                   = GuardedListener(listener->callback, listener->owner.context, &event, listener->userData, decision, &fault);
 				tCurrentListener     = previous;
 			}
 			FinishCall(*listener);
@@ -268,7 +270,8 @@ bool ItemInteractionProvider::Dispatch(void* player, void* item, D2RL::Items::It
 			services_.Core().Log().Write(core::LogLevel::Error, message);
 			// ReportPluginRuntimeFault(context, "Plugin callback failed",
 			// "An item-interaction listener failed while running.")
-			services_.Core().HandleRuntimeFault(listener->owner.context, "An item-interaction listener failed while running.");
+			services_.Core().HandleRuntimeFault(listener->owner.context, "An item-interaction listener failed while running.",
+			                                    &fault);
 		}
 		return false;
 	} catch (...) {

@@ -69,6 +69,10 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	options.router           = &router_;
 	options.faultPolicy      = [this](std::string_view id) { return settings_.FaultPolicyFor(id); };
 	options.gameImageBase    = attach.moduleBase;
+	options.isInGameplay     = [] {
+		const runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+		return services != nullptr && services->lifecycle.InActiveGame();
+	};
 	core_                    = std::make_unique<Core>(std::move(options));
 	tables_.Bind(core_.get());
 	workers_.onStuck = [this](const std::string& name) {

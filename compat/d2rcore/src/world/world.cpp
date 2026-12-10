@@ -8,6 +8,7 @@
 
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
+#include "stash_state.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <atomic>
@@ -127,7 +128,7 @@ struct WorldBindings {
     intptr_t c_portal_state_mask;
     intptr_t c_state_portal_flag;
     intptr_t c_stat_portal_flag;
-    intptr_t c_state_mirror_suppressed;
+    intptr_t c_state_shared_stash;
     intptr_t c_drop_extra_collision_mask;
 
     /* Variables (pointers) */
@@ -138,8 +139,6 @@ struct WorldBindings {
     /* Core interfaces */
     void  (*core_log_error)(const char*);
     bool  (*core_debug_mod_disabled_debug)();
-    void  (*core_mirror_suppress_unit)(uint32_t);
-    void  (*core_mirror_suppress_instance)(void*);
     void  (*core_reload_on_game_created)(void*);
     void  (*core_reload_on_regions_releasing)(void*);
     uint32_t (*core_reload_room_flags)(void*, void*, uint32_t);
@@ -643,39 +642,27 @@ void WORLD_HandleLinkTownPortal16(const uint8_t* message) {
     g_wb.client_link_portal_owner(ownerId, portalObjId, twinObjId);
 }
 
+// A shared-stash tab body gets no client instance: it becomes a known tab body and its handle a detached entity.
+static bool hide_tab_body_instance(void* source, void* out) {
+    if (!source || !g_wb.unit_has_state(source, static_cast<int32_t>(g_wb.c_state_shared_stash)))
+        return false;
+    ol::cr::stash::note_tab_body(fld<uint32_t>(source, g_wb.f_unit_id));
+    ol::cr::stash::detach_entity(fld<void*>(source, g_wb.f_unit_instance_key));
+    if (out) g_wb.mirror_result_clear(out);
+    return true;
+}
+
 /* §7.1 — 1028 */
 void* WORLD_CreateUnitClone(void* a1, void* out, void* a3, void* a4,
                              void* source, uint8_t a6) {
-    if (source && g_wb.unit_has_state(
-            source, static_cast<int32_t>(g_wb.c_state_mirror_suppressed))) {
-        uint32_t uid = fld<uint32_t>(source, g_wb.f_unit_id);
-        g_wb.core_mirror_suppress_unit(uid);
-        void* key = fld<void*>(source, g_wb.f_unit_instance_key);
-        if (key) g_wb.core_mirror_suppress_instance(key);
-        if (out) {
-            g_wb.mirror_result_clear(out);
-            return out;
-        }
-        return nullptr;
-    }
+    if (hide_tab_body_instance(source, out)) return out;
     return g_wb.orig_CreateUnitClone(a1, out, a3, a4, source, a6);
 }
 
 /* §7.1 — 1029 */
 void* WORLD_ReinstanceUnit(void* a1, void* out, void* source,
                             void* a4, void* a5) {
-    if (source && g_wb.unit_has_state(
-            source, static_cast<int32_t>(g_wb.c_state_mirror_suppressed))) {
-        uint32_t uid = fld<uint32_t>(source, g_wb.f_unit_id);
-        g_wb.core_mirror_suppress_unit(uid);
-        void* key = fld<void*>(source, g_wb.f_unit_instance_key);
-        if (key) g_wb.core_mirror_suppress_instance(key);
-        if (out) {
-            g_wb.mirror_result_clear(out);
-            return out;
-        }
-        return nullptr;
-    }
+    if (hide_tab_body_instance(source, out)) return out;
     return g_wb.orig_ReinstanceUnit(a1, out, source, a4, a5);
 }
 
@@ -835,7 +822,7 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.c_portal_state_mask = get_const("game.const.portal_state_mask");
     g_wb.c_state_portal_flag = get_const("game.const.state_portal_flag");
     g_wb.c_stat_portal_flag = get_const("game.const.stat_portal_flag");
-    g_wb.c_state_mirror_suppressed = get_const("game.const.state_mirror_suppressed");
+    g_wb.c_state_shared_stash = get_const("game.const.state_shared_stash");
     g_wb.c_drop_extra_collision_mask = get_const("game.const.drop_extra_collision_mask");
 
     /* Variables */
@@ -846,8 +833,6 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     /* Core interfaces */
     g_wb.core_log_error = reinterpret_cast<decltype(g_wb.core_log_error)>(get_fn("core.log.error"));
     g_wb.core_debug_mod_disabled_debug = reinterpret_cast<decltype(g_wb.core_debug_mod_disabled_debug)>(get_fn("core.debug.mod_disabled_debug"));
-    g_wb.core_mirror_suppress_unit = reinterpret_cast<decltype(g_wb.core_mirror_suppress_unit)>(get_fn("core.mirror.suppress_unit"));
-    g_wb.core_mirror_suppress_instance = reinterpret_cast<decltype(g_wb.core_mirror_suppress_instance)>(get_fn("core.mirror.suppress_instance"));
     g_wb.core_reload_on_game_created = reinterpret_cast<decltype(g_wb.core_reload_on_game_created)>(get_fn("core.reload.on_game_created"));
     g_wb.core_reload_on_regions_releasing = reinterpret_cast<decltype(g_wb.core_reload_on_regions_releasing)>(get_fn("core.reload.on_regions_releasing"));
     g_wb.core_reload_room_flags = reinterpret_cast<decltype(g_wb.core_reload_room_flags)>(get_fn("core.reload.room_flags"));

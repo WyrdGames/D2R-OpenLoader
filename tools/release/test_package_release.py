@@ -26,6 +26,7 @@ REPO_FILES = {
     "docs/user/guide/getting-started.md": "# Getting started\n",
     "docs/integration/host-attach.md": "# Host attach\n",
     "docs/d2rgs/README.md": "# d2rgs\n",
+    "data/stash/openloader_stash_tab_body.json": "{\"type\": \"UnitDefinition\"}\n",
     "docs/design/internal.md": "# Not shipped\n",
     "sdk/include/openloader/api.h": "#pragma once\n",
     "sdk/include/openloader/LICENSE": "MIT\n",
@@ -135,9 +136,10 @@ class PackageTests(ReleaseFixture):
         runtime = self.members(pr.RUNTIME_ZIP)
         self.assertEqual(sorted(runtime), sorted([
             "LICENSE", "OpenLoader.toml", "OpenLoaderCompatCore.dll", "OpenLoaderCore.dll", "README.md",
-            "THIRD_PARTY_NOTICES.md", "docs/d2rgs/README.md", "docs/integration/host-attach.md",
+            "THIRD_PARTY_NOTICES.md", "data/stash/openloader_stash_tab_body.json", "docs/d2rgs/README.md",
+            "docs/integration/host-attach.md",
             "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "ol_tls_host.dll",
-            "openloader-lua.dll",
+            "openloader-dump.exe", "openloader-lua.dll",
         ]))
         self.assertEqual(runtime["OpenLoader.toml"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
         sdk = self.members(pr.SDK_ZIP)
