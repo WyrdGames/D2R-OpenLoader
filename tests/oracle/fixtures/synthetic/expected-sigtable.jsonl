@@ -7,7 +7,7 @@
 {"seq":7,"ord":1229,"phase":"title","tid":200,"status":"differ","detail":"ret32: want 0x1ff got 0xffff; out arg0 differs at +4 of 8"}
 {"seq":8,"ord":1229,"phase":"charselect","tid":100,"status":"unreplayable","detail":"ptr arg0"}
 {"seq":9,"ord":1355,"phase":"charselect","tid":100,"status":"crash","detail":"Aborted"}
-{"seq":10,"ord":1169,"phase":"charselect","tid":100,"status":"needs_game","detail":"needs_game: game.fn.original_ShowTerrorZoneLevelMessage; recorded call unwound (unwind: exception 0xc0000005)","registration_miss":"game.field.console.lines.data"}
+{"seq":10,"ord":1169,"phase":"charselect","tid":100,"status":"needs_game","detail":"needs_game: game.fn.original_ShowTerrorZoneLevelMessage (then differ: recorded call unwound (unwind: exception 0xc0000005); replay returned)","registration_miss":"game.field.console.lines.data","secondary":"differ"}
 {"seq":11,"ord":9999,"phase":"charselect","tid":100,"status":"unimplemented","detail":"no export"}
 {"seq":12,"ord":2102,"phase":"charselect","tid":100,"status":"unreplayable","detail":"forwarder KERNEL32.GetLastError"}
 {"seq":13,"ord":1003,"phase":"ingame","tid":100,"status":"needs_game_registration","detail":"needs_game_registration: game.field.console.lines.data","registration_miss":"game.field.console.lines.data"}

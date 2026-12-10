@@ -84,6 +84,9 @@ struct Outcome {
     std::string detail;
     // Unbound game fields and constants the call's group looked up while registering; the verdict above stands.
     std::string registration_miss;
+    // For a needs_game call that ran on past its unbound lookups: what the call returned or did, as a status. The binding
+    // misses decide the verdict, and this keeps the outcome that came after them.
+    std::string secondary;
 };
 
 // Documented pointer args the capture typed as integers, passed through untranslated, for blaming a later fault.

@@ -36,6 +36,10 @@ One line per replayed call, in `seq` order, then one line per export the trace n
 {"kind":"never_called","ord":1005}
 ```
 
+A `needs_game` line also carries `"secondary":"<status>"` when the call ran on past its unbound lookups: the status it would have had
+(`match`, `differ`, `crash`, `forwarded`, ...). The verdict stays `needs_game`; `secondary` and `(then ...)` in the detail keep
+what came after the miss.
+
 | status | meaning |
 | --- | --- |
 | `match` | return value and every compared `out` buffer agree |
@@ -178,6 +182,16 @@ so at most one checkpoint and one worker hold state between hand-offs. Each call
 reports and core messages go to `replay.stderr.log` beside the results; each call is preceded there by a
 `== seq N ord O` line, so a message can be tied to the call that printed it. Core dumps are switched off
 for the whole process tree: dumping a sanitizer-sized worker took seconds per crash and dominated the run time.
+
+**Calls that reach an unbound variable.** A read or write through an unbound variable's guard slot faults, and the core then
+carries on against the slot's zeros: the call is `needs_game`, and the zeros may have sent it down a path the game would not have
+taken, changing state a later call reads. That must not reach later calls, so the retry never happens in the worker chain. The first
+call of an ordinal that faults on a guard slot kills the worker without a verdict (the checkpoint notes the ordinal and starts the batch
+again); from then on every call of that ordinal runs in a throwaway child process. The child retries past the guard and writes the
+result, and the chain never sees what it changed. A child that reached no unbound variable is applied in the worker as well, so
+an ordinal that only sometimes needs the game keeps the effects the recording had. A child that crashes is a `crash` (or `needs_game`
+with `then crash`), and its effects are dropped as a crashed call's are. A call that merely meets an unbound function or
+constant in place (a trap that returns 0) does not fault, runs in the worker as before, and is not isolated.
 
 ## Tests
 

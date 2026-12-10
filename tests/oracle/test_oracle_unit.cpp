@@ -853,6 +853,98 @@ void test_runner_verdicts() {
     fs::remove_all(dir);
 }
 
+// An ordinal that reaches an unbound variable runs in a throwaway process, so what the retried call changes never reaches a
+// later call, and the outcome that came after the miss is kept.
+int g_iso_state = 0;
+int g_iso_state2 = 0;
+ol_cr_bindings_t *g_iso_bindings = nullptr;
+
+void touch_unbound_variable() {
+    auto *v = static_cast<volatile int *>(ol_cr_bindings_get_var(g_iso_bindings, "game.var.unit_iso"));
+    (void)*v;
+}
+
+uint64_t iso_touches_and_mutates() {
+    touch_unbound_variable();
+    g_iso_state = 1;
+    return 0;
+}
+
+uint64_t iso_state() { return static_cast<uint64_t>(g_iso_state); }
+
+uint64_t iso_touches_when_asked(uint64_t ask) {
+    if (ask) touch_unbound_variable();
+    g_iso_state2 = 7;
+    return 0;
+}
+
+uint64_t iso_state2() { return static_cast<uint64_t>(g_iso_state2); }
+
+void test_guard_isolation() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_iso_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    CHECK(oracle::hook::install());
+    g_iso_bindings = ol_cr_bindings_create();
+    g_iso_state = g_iso_state2 = 0;
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9611, "TouchesAndMutates", reinterpret_cast<void (*)(void)>(&iso_touches_and_mutates));
+    ol_cr_export_table_register(t, 9612, "ReadsState", reinterpret_cast<void (*)(void)>(&iso_state));
+    ol_cr_export_table_register(t, 9613, "TouchesWhenAsked", reinterpret_cast<void (*)(void)>(&iso_touches_when_asked));
+    ol_cr_export_table_register(t, 9614, "ReadsState2", reinterpret_cast<void (*)(void)>(&iso_state2));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    oracle::Trace trace;
+    auto add = [&](uint32_t ord, uint64_t arg0, uint64_t rax) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, ord, rax);
+        c.a[0] = arg0;
+        c.phase = oracle::kPhases[0];
+        trace.calls.push_back(c);
+    };
+    add(9611, 0, 0);  // 1: reaches the unbound variable, then changes state and returns what was recorded
+    add(9612, 0, 0);  // 2: the state is untouched (a retry in place would have left 1 behind)
+    add(9611, 0, 0);  // 3: the ordinal is now known to reach the variable
+    add(9612, 0, 0);  // 4
+    add(9613, 1, 0);  // 5: another ordinal reaches the variable on its first call
+    add(9613, 0, 0);  // 6: the same ordinal without reaching it: its effects are applied
+    add(9614, 0, 7);  // 7: the state call 6 set
+    add(9614, 0, 7);  // 8: and again, past a batch boundary
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    opt.batch = 2;
+    std::string error;
+    CHECK(oracle::run_isolated(trace, e, opt, &error));
+    const std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    for (int seq : {1, 3, 5}) {
+        CHECK(line_of(seq).find("\"status\":\"needs_game\"") != std::string::npos);
+        CHECK(line_of(seq).find("game.var.unit_iso") != std::string::npos);
+        // What the call did after the miss is kept: it returned what was recorded.
+        CHECK(line_of(seq).find("(then match") != std::string::npos);
+        CHECK(line_of(seq).find("\"secondary\":\"match\"") != std::string::npos);
+    }
+    CHECK(line_of(2).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(6).find("\"status\":\"needs_game\"") == std::string::npos && line_of(6).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(7).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(8).find("\"status\":\"match\"") != std::string::npos);
+    size_t lines = 0;
+    for (char ch : results) lines += ch == '\n';
+    CHECK(lines == 8);
+    // The parent process saw none of it.
+    CHECK(g_iso_state == 0 && g_iso_state2 == 0);
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(g_iso_bindings);
+    g_iso_bindings = nullptr;
+    fs::remove_all(dir);
+}
+
 // An invented bindings table: only const and field values are read, and the fake game's own bindings win.
 void test_value_bindings() {
     const char *toml = R"(# invented table for the unit test
@@ -1072,6 +1164,7 @@ int main() {
     test_byte_string_arg();
     test_packet_rule();
     test_runner_verdicts();
+    test_guard_isolation();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }
