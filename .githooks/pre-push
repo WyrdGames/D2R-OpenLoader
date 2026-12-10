@@ -36,5 +36,5 @@ print(
 sys.exit(1)
 PY
 
-# Scan only what this push adds: origin was already scanned on push and CI rescans full history.
-python3 "$scrubber" --repo "$repo_root" --pre-push --remote "${1:-origin}" --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+# Scan only what this push introduces (excluding remote-old OIDs from stdin); CI rescans full history.
+python3 "$scrubber" --repo "$repo_root" --pre-push --private-patterns "$SCRUB_PRIVATE_PATTERNS"

@@ -2207,7 +2207,7 @@ class IncrementalPushTests(ScrubTestCase):
         stdin = f"refs/heads/clean-lane {head} refs/heads/clean-lane {self.ZERO_SHA}\n"
         code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
         self.assertEqual(code, 0, out)
-        self.assertIn("1 commit(s) audited", out)
+        self.assertIn("2 commit(s) audited", out)
 
     def test_pre_push_branch_deletion_scans_nothing(self):
         self.init_repo()
@@ -2222,12 +2222,147 @@ class IncrementalPushTests(ScrubTestCase):
     def test_pre_push_no_new_commits_scans_nothing(self):
         self.init_repo()
         self.commit("base", {"a.txt": "ok\n"})
-        base = self.set_origin("main")
-        stdin = f"refs/heads/feat {base} refs/heads/feat {self.ZERO_SHA}\n"
+        base = self.git("rev-parse", "HEAD").strip()
+        stdin = f"refs/heads/feat {base} refs/heads/feat {base}\n"
         code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
         self.assertEqual(code, 0, out)
         self.assertIn("0 commit(s) audited", out)
         self.assertIn("0 historical file version(s) scanned", out)
+
+    def test_pre_push_does_not_trust_stale_remote_tracking_refs(self):
+        self.init_repo()
+        self.commit("base bad", {"old.txt": "ghidra and private_needle_99\n"})
+        bad_base = self.set_origin("main")
+        self.commit("clean child", {"new.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        # New branch (remote_sha all zeros): must scan full ancestry even though origin/main points at bad_base.
+        stdin_new = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_new, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        # Updating an existing remote ref at bad_base excludes only bad_base (from stdin) and passes.
+        stdin_update = f"refs/heads/feat {head} refs/heads/feat {bad_base}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_update, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+
+    def test_pre_push_and_history_audit_embedded_tag_header_names(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("secret_tag_hdr\n")
+        self.git("tag", "-a", "secret_tag_hdr", "-m", "clean message")
+        tag_sha = self.git("rev-parse", "refs/tags/secret_tag_hdr").strip()
+        # Renamed destination ref looks clean, but embedded tag header carries the private term.
+        stdin = f"refs/tags/secret_tag_hdr {tag_sha} refs/tags/clean-v1 {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("secret_tag_hdr", out)
+        # Nested tag: outer tag name is clean, inner tag header carries a banned term.
+        self.git("tag", "-d", "secret_tag_hdr")
+        self.git("tag", "-a", "ghidra-inner", "-m", "inner clean")
+        self.git("tag", "-a", "clean-outer", "-m", "outer clean", "ghidra-inner")
+        outer_sha = self.git("rev-parse", "refs/tags/clean-outer").strip()
+        stdin_nested = f"refs/tags/clean-outer {outer_sha} refs/tags/clean-outer {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin_nested, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/clean-outer:0: BAN-GHIDRA", out)
+        # Delete the local inner ref so only the nested chain carries the inner tag header in full --history.
+        self.git("tag", "-d", "ghidra-inner")
+        code, out, _ = self.scan("--history")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/clean-outer:0: BAN-GHIDRA", out)
+
+    def test_tag_pointing_directly_at_tree_scans_all_tree_paths(self):
+        self.init_repo()
+        self.commit("base", {"tools/scrub/scrub.py": "ghidra\n", "ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        scrub_blob = self.git("rev-parse", "HEAD:tools/scrub/scrub.py").strip()
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        # Build a tree reusing existing blob SHAs under non-allowlisted / banned-extension paths.
+        src_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {scrub_blob}\tleaked.py\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        root_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\ttool.exe\n040000 tree {src_tree}\tsrc\n",
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("tag", "-a", "treetag", "-m", "tag a tree", root_tree)
+        self.git("tag", "-a", "outer-treetag", "-m", "nested tree tag", "treetag")
+        outer_sha = self.git("rev-parse", "refs/tags/outer-treetag").strip()
+        # Even when base commit is excluded (so both blob SHAs exist on remote), the tree paths must be scanned.
+        stdin = f"refs/tags/outer-treetag {outer_sha} refs/tags/outer-treetag {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("src/leaked.py@", out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("tool.exe@", out)
+        self.assertIn("EXT-BANNED", out)
+        # Also verify lightweight tag directly pointing at a tree in --range and full --history-content.
+        self.git("tag", "-d", "outer-treetag")
+        self.git("tag", "-d", "treetag")
+        self.git("update-ref", "refs/tags/lwtree", root_tree)
+        code, out, _ = self.scan("--history-content", "--range", "refs/tags/lwtree")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("EXT-BANNED", out)
+        code, out, _ = self.scan("--history-content")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("EXT-BANNED", out)
+
+    def test_range_supports_tags_and_all_and_rejects_unsupported_flags(self):
+        self.init_repo()
+        self.commit("clean", {"a.txt": "ok\n"})
+        self.git("tag", "-a", "v1.0", "-m", "bad\n\nCo-Authored-By: tool")
+        code, out, _ = self.scan("--history", "--range=--tags")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/v1.0/message:3: HIST-TRAILER", out)
+        code, out, _ = self.scan("--history", "--range=--all")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/v1.0/message:3: HIST-TRAILER", out)
+        code, out, _ = self.scan("--history", "--range=--all --not --tags")
+        self.assertEqual(code, 0, out)
+        code, _, err = self.scan("--history", "--range=--exclude=refs/tags/v1.0 --tags")
+        self.assertEqual(code, 2, err)
+        self.assertIn("unsupported option in --range", err)
+
+    def test_pre_push_audits_destination_branch_names(self):
+        self.init_repo()
+        self.commit("clean", {"a.txt": "ok\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_branch_needle\n")
+        # Private term in destination branch name is caught and redacted even with 0 new commits.
+        stdin_priv = f"refs/heads/clean {head} refs/heads/feat-private_branch_needle {head}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_priv, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("private_branch_needle", out)
+        # Public banned term in destination branch name is caught.
+        stdin_pub = f"refs/heads/clean {head} refs/heads/ghidra-import {head}\n"
+        code, out, _ = self.run_scrub_stdin(stdin_pub, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("branch/ghidra-import:0: BAN-GHIDRA", out)
+        # Clean destination branch passes even if local branch name has a banned term.
+        stdin_ok = f"refs/heads/ghidra-local {head} refs/heads/clean-dest {head}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_ok, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
 
     def test_pre_push_force_push_cases(self):
         self.init_repo()

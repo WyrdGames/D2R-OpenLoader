@@ -974,6 +974,7 @@ class CommitRecord:
 
 @dataclass(frozen=True)
 class TagObject:
+    tag_name: Optional[str]
     tagger_line: Optional[str]
     body: str
 
@@ -1021,7 +1022,7 @@ def audit_commit_records(scrubber: Scrubber, commits: Sequence[CommitRecord]) ->
 TAGGER_RE = re.compile(r"^tagger (.*) <([^<>]*)> \d+ [+-]\d{4}$")
 
 
-def read_tags(top: Path, tag_refs: Optional[Sequence[tuple]] = None) -> list:
+def read_tags(top: Path, tag_refs: Optional[Sequence[tuple]] = None, reader: Optional[BlobReader] = None) -> list:
     entries: list = []
     if tag_refs is None:
         raw = git_bytes(top, "for-each-ref", "refs/tags", "--format=%(refname)%00%(objecttype)%00%(objectname)%00")
@@ -1035,7 +1036,9 @@ def read_tags(top: Path, tag_refs: Optional[Sequence[tuple]] = None) -> list:
     if not entries:
         return []
     records: list = []
-    with BlobReader(top) as reader:
+    own_reader = reader is None
+    active = BlobReader(top) if own_reader else reader
+    try:
         for name, objtype, sha in entries:
             chain: list = []
             cur_sha = sha
@@ -1043,61 +1046,123 @@ def read_tags(top: Path, tag_refs: Optional[Sequence[tuple]] = None) -> list:
             for _ in range(16):
                 if cur_type is not None and cur_type != "tag":
                     break
-                found = reader.read_object(cur_sha)
+                found = active.read_object(cur_sha)
                 if found is None or found[0] != "tag":
                     break
                 head, _, body = found[1].partition(b"\n\n")
                 header = head.decode("utf-8", "surrogateescape").split("\n")
+                tag_name = next((h.split(" ", 1)[1] for h in header if h.startswith("tag ")), None)
                 tagger_line = next((h for h in header if h.startswith("tagger ")), None)
-                chain.append(TagObject(tagger_line, body.decode("utf-8", "surrogateescape")))
+                chain.append(TagObject(tag_name, tagger_line, body.decode("utf-8", "surrogateescape")))
                 target = next((h.split(" ", 1)[1] for h in header if h.startswith("object ")), "")
                 kind = next((h.split(" ", 1)[1] for h in header if h.startswith("type ")), "")
                 if not target:
                     break
                 cur_sha, cur_type = target, kind
             records.append(TagRecord(name, tuple(chain)))
+    finally:
+        if own_reader:
+            active.close()
     return records
 
 
-def read_tags_for_range(top: Path, rev_args: Sequence[str]) -> list:
-    tag_refs: list = []
+def resolve_positive_oids(top: Path, scope: Sequence[str]) -> list:
+    if not scope:
+        return []
+    raw = git_bytes(top, "rev-parse", *scope).decode("utf-8", "surrogateescape")
+    pos: list = []
+    neg: set = set()
+    for line in raw.splitlines():
+        if line.startswith("^"):
+            oid = line[1:]
+            if HEX_OBJECT_RE.fullmatch(oid):
+                neg.add(oid)
+        elif HEX_OBJECT_RE.fullmatch(line):
+            pos.append(line)
+    out: list = []
     seen: set = set()
-    negated = False
-    for tok in rev_args:
-        if tok == "--not":
-            negated = not negated
-            continue
-        if negated or tok.startswith("-") or tok.startswith("^"):
-            continue
-        ref = tok.rsplit("..", 1)[-1] if ".." in tok else tok
-        if not ref:
-            continue
-        sha_proc = subprocess.run(
-            ["git", "-C", str(top), "--no-replace-objects", "rev-parse", "--quiet", "--verify", ref],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    for oid in pos:
+        if oid not in neg and oid not in seen:
+            seen.add(oid)
+            out.append(oid)
+    return out
+
+
+def peel_to_type(reader: BlobReader, sha: str) -> tuple:
+    cur = sha
+    for _ in range(16):
+        found = reader.read_object(cur)
+        if found is None:
+            return None, cur
+        objtype, data = found
+        if objtype != "tag":
+            return objtype, cur
+        head, _, _ = data.partition(b"\n\n")
+        target = next(
+            (h.split(" ", 1)[1] for h in head.decode("utf-8", "surrogateescape").split("\n") if h.startswith("object ")),
+            "",
         )
-        if sha_proc.returncode != 0:
+        if not target:
+            return objtype, cur
+        cur = target
+    return None, cur
+
+
+def list_tree_blobs(top: Path, tree_sha: str) -> set:
+    raw = git_bytes(top, "ls-tree", "-r", "-z", "--full-tree", tree_sha)
+    out: set = set()
+    for entry in raw.decode("utf-8", "surrogateescape").split("\0"):
+        if not entry:
             continue
-        sha = sha_proc.stdout.decode("utf-8", "surrogateescape").strip()
-        full = subprocess.run(
-            ["git", "-C", str(top), "--no-replace-objects", "rev-parse", "--symbolic-full-name", "--quiet", "--verify", ref],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        )
-        full_name = full.stdout.decode("utf-8", "surrogateescape").strip() if full.returncode == 0 else ""
-        if full_name.startswith("refs/tags/"):
-            name = full_name[len("refs/tags/"):]
-        else:
-            kind = subprocess.run(
-                ["git", "-C", str(top), "--no-replace-objects", "cat-file", "-t", sha],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            )
-            if kind.returncode != 0 or kind.stdout.strip() != b"tag":
+        meta, sep, path = entry.partition("\t")
+        if not sep:
+            continue
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob" and parts[0] != "160000":
+            out.add((parts[2], path))
+    return out
+
+
+def read_tags_for_range(top: Path, rev_args: Sequence[str], reader: Optional[BlobReader] = None) -> list:
+    if not rev_args:
+        return []
+    sym_raw = git_bytes(top, "rev-parse", "--symbolic-full-name", *rev_args).decode("utf-8", "surrogateescape")
+    pos_refs: list = []
+    neg_refs: set = set()
+    for line in sym_raw.splitlines():
+        if line.startswith("^"):
+            neg_refs.add(line[1:])
+        elif line:
+            pos_refs.append(line)
+    tag_refs: list = []
+    seen_shas: set = set()
+    seen_pairs: set = set()
+    for ref in pos_refs:
+        if ref in neg_refs or not ref.startswith("refs/tags/"):
+            continue
+        sha = git_bytes(top, "rev-parse", "--verify", ref).decode("utf-8", "surrogateescape").strip()
+        pair = (ref[len("refs/tags/"):], sha)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            seen_shas.add(sha)
+            tag_refs.append(pair)
+    own_reader = reader is None
+    active = BlobReader(top) if own_reader else reader
+    try:
+        for oid in resolve_positive_oids(top, rev_args):
+            if oid in seen_shas:
                 continue
-            name = ref
-        if (name, sha) not in seen:
-            seen.add((name, sha))
-            tag_refs.append((name, sha))
-    return read_tags(top, tag_refs)
+            found = active.read_object(oid)
+            if found is not None and found[0] == "tag":
+                pair = (oid[:12], oid)
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    seen_shas.add(oid)
+                    tag_refs.append(pair)
+        return read_tags(top, tag_refs, reader=active)
+    finally:
+        if own_reader:
+            active.close()
 
 
 def audit_tag_records(scrubber: Scrubber, tags: Sequence[TagRecord]) -> list:
@@ -1109,10 +1174,26 @@ def audit_tag_records(scrubber: Scrubber, tags: Sequence[TagRecord]) -> list:
             for v in scrubber.scan_text(tag.name, scrubber.path_rules, "", loc)
         ]
         for obj in tag.objects:
+            if obj.tag_name is not None:
+                violations += [
+                    Violation(loc, 0, v.rule, v.message)
+                    for v in scrubber.scan_text(obj.tag_name, scrubber.path_rules, "", loc)
+                ]
             tagger = TAGGER_RE.match(obj.tagger_line) if obj.tagger_line else None
             if tagger is None or (tagger.group(1), tagger.group(2)) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
                 violations.append(Violation(f"{loc}/tagger", 0, "HIST-AUTHOR", "tagger is not the required identity"))
             violations += scrubber.check_message(obj.body, f"{loc}/message")
+    return violations
+
+
+def audit_dest_refs(scrubber: Scrubber, dest_refs: Sequence[tuple]) -> list:
+    violations: list = []
+    for kind, name in dest_refs:
+        loc = f"{kind}/{name}"
+        violations += [
+            Violation(loc, 0, v.rule, v.message)
+            for v in scrubber.scan_text(name, scrubber.path_rules, "", loc)
+        ]
     return violations
 
 
@@ -1137,7 +1218,11 @@ def audit_history(
     return violations, len(commits)
 
 
-def list_history_blobs(top: Path, rev_args: Optional[Sequence[str]] = None) -> tuple:
+def list_history_blobs(
+    top: Path,
+    rev_args: Optional[Sequence[str]] = None,
+    reader: Optional[BlobReader] = None,
+) -> tuple:
     scope = list(rev_args) if rev_args is not None else ["--all"]
     if not scope:
         return (), ()
@@ -1146,6 +1231,21 @@ def list_history_blobs(top: Path, rev_args: Optional[Sequence[str]] = None) -> t
         "--no-abbrev", "--format=", *scope,
     )
     pairs = {(sha, path) for mode, sha, path in parse_raw_diff(raw) if mode != "160000"}
+    pos_oids = resolve_positive_oids(top, scope)
+    if pos_oids:
+        tree_shas: set = set()
+        own_reader = reader is None
+        active = BlobReader(top) if own_reader else reader
+        try:
+            for oid in pos_oids:
+                objtype, target = peel_to_type(active, oid)
+                if objtype == "tree":
+                    tree_shas.add(target)
+        finally:
+            if own_reader:
+                active.close()
+        for tree_sha in sorted(tree_shas):
+            pairs |= list_tree_blobs(top, tree_sha)
     seen = {sha for sha, _ in pairs}
     extra: set = set()
     listing = git_bytes(top, "rev-list", "--objects", *scope).decode("utf-8", "surrogateescape")
@@ -1161,17 +1261,20 @@ def scan_history_blobs_multi(
     top: Path,
     pairs: Sequence[tuple],
     extra: Sequence[tuple],
+    reader: Optional[BlobReader] = None,
 ) -> tuple:
     results = [[] for _ in scrubbers]
     if not pairs and not extra:
         return results, 0
     scanned = 0
-    with BlobReader(top) as reader:
+    own_reader = reader is None
+    active = BlobReader(top) if own_reader else reader
+    try:
         last_sha: Optional[str] = None
         last_data: Optional[bytes] = None
         for sha, path in pairs:
             if sha != last_sha:
-                last_sha, last_data = sha, reader.read(sha)
+                last_sha, last_data = sha, active.read(sha)
             loc = f"{path}@{sha[:7]}"
             if last_data is None:
                 v = Violation(loc, 0, "SCRUB-IO", "cannot read a committed blob")
@@ -1184,19 +1287,27 @@ def scan_history_blobs_multi(
         last_sha, last_data = None, None
         for sha, path in extra:
             if sha != last_sha:
-                last_sha, last_data = sha, reader.read(sha)
+                last_sha, last_data = sha, active.read(sha)
             if last_data is not None:
                 scanned += 1
                 loc = f"{path}@{sha[:7]}"
                 for scrubber, out_list in zip(scrubbers, results):
                     out_list += scrubber.check_file(path, last_data, location=loc)
+    finally:
+        if own_reader:
+            active.close()
     return results, scanned
 
 
 def scan_history_content(scrubber: Scrubber, top: Path, rev_args: Optional[Sequence[str]] = None) -> tuple:
-    pairs, extra = list_history_blobs(top, rev_args)
-    results, count = scan_history_blobs_multi((scrubber,), top, pairs, extra)
+    with BlobReader(top) as reader:
+        pairs, extra = list_history_blobs(top, rev_args, reader=reader)
+        results, count = scan_history_blobs_multi((scrubber,), top, pairs, extra, reader=reader)
     return results[0], count
+
+
+_ALLOWED_RANGE_FLAGS = ("--not", "--all", "--tags", "--branches", "--remotes")
+_ALLOWED_RANGE_PREFIXES = ("--tags=", "--branches=", "--remotes=", "--glob=")
 
 
 def parse_range_args(raw_ranges: Sequence[str]) -> list:
@@ -1209,24 +1320,29 @@ def parse_range_args(raw_ranges: Sequence[str]) -> list:
         out.extend(parts)
     if not out:
         raise ScrubError("--range cannot be empty")
+    for tok in out:
+        if tok.startswith("-") and tok not in _ALLOWED_RANGE_FLAGS and not tok.startswith(_ALLOWED_RANGE_PREFIXES):
+            raise ScrubError(f"unsupported option in --range: {tok}")
     return out
 
 
-def git_object_exists(top: Path, sha: str) -> bool:
+def git_object_type(top: Path, sha: str) -> Optional[str]:
     proc = subprocess.run(
-        ["git", "-C", str(top), "--no-replace-objects", "cat-file", "-e", sha],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ["git", "-C", str(top), "--no-replace-objects", "cat-file", "-t", sha],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
-    return proc.returncode == 0
+    return proc.stdout.decode("ascii", "replace").strip() if proc.returncode == 0 else None
 
 
-def parse_pre_push_stdin(top: Path, stream, remote: str) -> tuple:
+def parse_pre_push_stdin(top: Path, stream) -> tuple:
     new_shas: list = []
     seen_new: set = set()
     exclude_shas: list = []
     seen_exclude: set = set()
     tag_refs: list = []
     seen_tags: set = set()
+    dest_refs: list = []
+    seen_dest_refs: set = set()
     for raw_line in stream:
         line = raw_line.strip()
         if not line:
@@ -1242,21 +1358,34 @@ def parse_pre_push_stdin(top: Path, stream, remote: str) -> tuple:
         if local_sha not in seen_new:
             seen_new.add(local_sha)
             new_shas.append(local_sha)
-        if not ZERO_OID_RE.fullmatch(remote_sha) and remote_sha not in seen_exclude and git_object_exists(top, remote_sha):
+        if not ZERO_OID_RE.fullmatch(remote_sha) and remote_sha not in seen_exclude and git_object_type(top, remote_sha) is not None:
             seen_exclude.add(remote_sha)
             exclude_shas.append(remote_sha)
-        tag_name = None
         if remote_ref.startswith("refs/tags/"):
-            tag_name = remote_ref[len("refs/tags/"):]
-        elif local_ref.startswith("refs/tags/"):
-            tag_name = local_ref[len("refs/tags/"):]
-        if tag_name is not None and (tag_name, local_sha) not in seen_tags:
-            seen_tags.add((tag_name, local_sha))
-            tag_refs.append((tag_name, local_sha))
+            tag_key = (remote_ref[len("refs/tags/"):], local_sha)
+            if tag_key not in seen_tags:
+                seen_tags.add(tag_key)
+                tag_refs.append(tag_key)
+        else:
+            if remote_ref.startswith("refs/heads/"):
+                dest_key = ("branch", remote_ref[len("refs/heads/"):])
+            else:
+                ref_name = remote_ref[len("refs/"):] if remote_ref.startswith("refs/") else remote_ref
+                dest_key = ("ref", ref_name)
+            if dest_key not in seen_dest_refs:
+                seen_dest_refs.add(dest_key)
+                dest_refs.append(dest_key)
+            if local_ref.startswith("refs/tags/") or git_object_type(top, local_sha) == "tag":
+                tag_name = local_ref[len("refs/tags/"):] if local_ref.startswith("refs/tags/") else remote_ref
+                tag_key = (tag_name, local_sha)
+                if tag_key not in seen_tags:
+                    seen_tags.add(tag_key)
+                    tag_refs.append(tag_key)
     if not new_shas:
-        return [], []
-    rev_args = [*new_shas, "--not", f"--remotes={remote}", *exclude_shas]
-    return rev_args, tag_refs
+        return [], [], []
+    # Only exclude remote-old OIDs reported by git on stdin; local tracking refs may be stale or point elsewhere.
+    rev_args = [*new_shas, "--not", *exclude_shas] if exclude_shas else list(new_shas)
+    return rev_args, tag_refs, dest_refs
 
 
 PRIVATE_CATEGORY_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_-]{0,31})\]")
@@ -1319,7 +1448,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--pre-push", action="store_true",
         help="read git pre-push ref updates from stdin and run public, img-free, and private scans over one git read",
     )
-    p.add_argument("--remote", default="origin", help="remote name to exclude in --pre-push mode (default: origin)")
     p.add_argument("--message-file", help="scan a commit message file and the author identity (commit-msg)")
     p.add_argument("--private-patterns", help="local-only private pattern file kept outside the repository")
     p.add_argument(
@@ -1341,22 +1469,31 @@ def _emit_result(scrubber: Scrubber, violations: list, out) -> int:
     return 0
 
 
-def run_pre_push(top: Path, private_rules: Sequence[Rule], remote: str, stdin, out) -> int:
-    rev_args, tag_refs = parse_pre_push_stdin(top, stdin, remote)
+def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out) -> int:
+    rev_args, tag_refs, dest_refs = parse_pre_push_stdin(top, stdin)
     commits = read_commits(top, rev_args)
-    tags = read_tags(top, tag_refs)
-    pairs, extra = list_history_blobs(top, rev_args)
     public_scrubber = Scrubber()
     img_free_scrubber = Scrubber(img_free=True)
     private_scrubber = Scrubber(private_rules) if private_rules else None
     scrubbers = [public_scrubber, img_free_scrubber] + ([private_scrubber] if private_scrubber else [])
-    blob_results, blob_count = scan_history_blobs_multi(scrubbers, top, pairs, extra)
+    with BlobReader(top) as reader:
+        tags = read_tags(top, tag_refs, reader=reader)
+        pairs, extra = list_history_blobs(top, rev_args, reader=reader)
+        blob_results, blob_count = scan_history_blobs_multi(scrubbers, top, pairs, extra, reader=reader)
     violations: list = []
-    violations += audit_commit_records(public_scrubber, commits) + audit_tag_records(public_scrubber, tags)
+    violations += (
+        audit_commit_records(public_scrubber, commits)
+        + audit_tag_records(public_scrubber, tags)
+        + audit_dest_refs(public_scrubber, dest_refs)
+    )
     violations += blob_results[0]
     violations += [v for v in blob_results[1] if is_img_free_rule(v.rule)]
     if private_scrubber is not None:
-        violations += audit_commit_records(private_scrubber, commits) + audit_tag_records(private_scrubber, tags)
+        violations += (
+            audit_commit_records(private_scrubber, commits)
+            + audit_tag_records(private_scrubber, tags)
+            + audit_dest_refs(private_scrubber, dest_refs)
+        )
         violations += blob_results[2]
     print(f"scrub: {len(commits)} commit(s) audited", file=out)
     print(f"scrub: {blob_count} historical file version(s) scanned", file=out)
@@ -1387,7 +1524,7 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
     private_rules = load_private_rules(Path(private_path), top, root) if private_path else []
     if args.pre_push:
         assert top is not None
-        return run_pre_push(top, private_rules, args.remote, sys.stdin if stdin is None else stdin, out)
+        return run_pre_push(top, private_rules, sys.stdin if stdin is None else stdin, out)
     rev_args = parse_range_args(args.range) if args.range is not None else None
     scrubber = Scrubber(private_rules, img_free=args.img_free)
     violations: list = []
