@@ -60,11 +60,39 @@ constexpr PacketRule kPacketRules[] = {
      {-1, "game.const.MonsterSpawnMinLength"}, {-1, "game.const.MonsterSpawnMaxLength"}, false},
 };
 
+// Buffers the released network spec pairs with a size argument (docs/specs/d2rcore-compat/network.md, sections 3.2 and 3.23):
+// 1012 takes (game, sender, packet, size) and 1134 takes (packet, size). Both read at most `size` bytes of the packet.
+constexpr SizedBuffer kSizedBuffers[] = {
+    {1012, 2, 3},
+    {1134, 0, 1},
+};
+
 // The class the call is judged by: the ordinal's rule, else the signature's, else '?' (no prototype).
 char return_class(uint32_t ord, const Proto *proto) {
     const OrdinalRule *rule = ordinal_rule(ord);
     if (rule && rule->ret) return rule->ret;
     return proto ? proto->ret : '?';
+}
+
+// The value of the size argument `arg`, in the width its class has (the upper bits of a 32-bit argument's register are noise).
+std::optional<uint64_t> sized_arg_value(const Call &c, const Proto &proto, int arg) {
+    if (arg < 0 || static_cast<size_t>(arg) >= proto.args.size()) return std::nullopt;
+    const uint64_t v = c.a[static_cast<size_t>(arg)];
+    switch (proto.args[static_cast<size_t>(arg)]) {
+    case 'b': return v & 0xff;
+    case 'h': return v & 0xffff;
+    case 'i': return v & 0xffffffffULL;
+    case 'q': return v;
+    default: return std::nullopt;
+    }
+}
+
+// True when the call is told to read none of the pointer argument `arg`: its size argument is 0, so the buffer needs no dump.
+bool pointer_unread(const Call &c, const Proto *proto, int arg) {
+    const SizedBuffer *sized = proto ? sized_buffer(c.ord, arg) : nullptr;
+    if (!sized) return false;
+    const std::optional<uint64_t> size = sized_arg_value(c, *proto, sized->size);
+    return size && *size == 0;
 }
 
 } // namespace
@@ -78,6 +106,12 @@ const OrdinalRule *ordinal_rule(uint32_t ord) {
 const PacketRule *packet_rule(uint32_t ord) {
     for (const PacketRule &r : kPacketRules)
         if (r.ord == ord) return &r;
+    return nullptr;
+}
+
+const SizedBuffer *sized_buffer(uint32_t ord, int arg) {
+    for (const SizedBuffer &r : kSizedBuffers)
+        if (r.ord == ord && r.buf == arg) return &r;
     return nullptr;
 }
 
@@ -250,7 +284,7 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         if (local) {
             p.args[static_cast<size_t>(k)] = local;
             p.in_shadow[static_cast<size_t>(k)] = rec_to_ours_.find(v) == rec_to_ours_.end();
-        } else if (v != 0 && cls == 'p') {
+        } else if (v != 0 && cls == 'p' && !pointer_unread(c, proto, k)) {
             unresolved += (unresolved.empty() ? "" : ",") + std::string("arg") + std::to_string(k);
         }
     }
@@ -262,6 +296,10 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
         if (dump == c.in.end() || dump->second.bytes.empty()) continue;
         if (const PacketRule *packet = packet_rule(c.ord); packet && packet->arg == k) {
             p.blocked = packet_gap(*packet, dump->second);
+        } else if (const SizedBuffer *sized = proto && (proto->byte_string_args >> k & 1u) ? sized_buffer(c.ord, k) : nullptr;
+                   sized && sized_arg_value(c, *proto, sized->size)) {
+            // The size argument says how much is read, so the dump is judged against it, NUL or not.
+            p.blocked = sized_gap(*sized, c, *proto, dump->second);
         } else if (proto && (proto->byte_string_args >> k & 1u) && dump->second.bytes.back() == 0) {
             p.blocked = "arg" + std::to_string(k) + " is a byte buffer typed as a string; its dump stops at the first NUL";
         }
@@ -291,9 +329,12 @@ std::string Engine::packet_gap(const PacketRule &rule, const Dump &dump) const {
     std::string ignored;
     const bool have_min = value(rule.min_length, &min_len, &ignored);
     const bool have_max = value(rule.max_length, &max_len, &ignored);
-    if (!have_opcode || !have_len_at)
-        return where + "its layout needs " + missing + ", which no bindings table supplied";
+    auto needs_layout = [&] { return where + "its layout needs " + missing + ", which no bindings table supplied"; };
+    if (!have_opcode) return needs_layout();
     if (d.empty()) return where + "the opcode byte was not captured";
+    // A decoder that checks the opcode first rejects a wrong one from byte 0 alone, whatever the layout constants are.
+    if (!rule.length_first && d[0] != opcode) return "";
+    if (!have_len_at) return needs_layout();
     auto length_byte_missing = [&] {
         return where + "the length byte at +" + std::to_string(len_at) + " lies beyond the dump";
     };
@@ -307,6 +348,15 @@ std::string Engine::packet_gap(const PacketRule &rule, const Dump &dump) const {
     if (d.size() < need)
         return where + "the packet declares " + std::to_string(length) + " bytes, past the dump";
     return "";
+}
+
+// "" when the dump covers the bytes the call is told to read, else how far its size argument reaches past the dump.
+std::string Engine::sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) {
+    const uint64_t size = *sized_arg_value(c, proto, rule.size);
+    if (size <= dump.bytes.size()) return "";
+    return "arg" + std::to_string(rule.buf) + " is a byte buffer typed as a string whose dump holds " +
+           std::to_string(dump.bytes.size()) + " byte" + (dump.bytes.size() == 1 ? "" : "s") + ", and its size argument (arg" +
+           std::to_string(rule.size) + ") reads " + std::to_string(size);
 }
 
 std::string Engine::compare_ptr(uint64_t rec, uint64_t ours) {

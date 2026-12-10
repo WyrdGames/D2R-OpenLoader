@@ -74,6 +74,17 @@ struct PacketRule {
 
 const PacketRule *packet_rule(uint32_t ord);
 
+// A byte buffer argument the released spec gives a separate size argument: the call reads at most `size` bytes of it (none when
+// the size is 0). The shim dumps a string-typed buffer only up to its first NUL, so a call is judged by whether the dump covers
+// the size it was given, not by whether the dump ends in a NUL.
+struct SizedBuffer {
+    uint32_t ord;
+    int buf;
+    int size;
+};
+
+const SizedBuffer *sized_buffer(uint32_t ord, int arg);
+
 // The names of the game constants the packet rules may read; main binds them from the bindings table when it has one.
 std::vector<const char *> packet_rule_constants();
 
@@ -152,6 +163,7 @@ private:
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v);
     std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
+    static std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump);
     void capture(const Call &c);
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);

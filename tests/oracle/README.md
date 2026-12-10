@@ -152,11 +152,15 @@ header marks `exec:false` are never listed as never called.
   string up to its first NUL. The widestats packet decoders (1333, 1336, 1337; `docs/specs/d2rcore-compat/widestats.md`
   section 10) are judged by what they read: a call is `unreplayable` only when the length byte or the payload the packet
   declares lies beyond the dump (the detail says which). A wrong opcode is rejected from byte 0, so such a call is replayed with
-  the captured bytes and can be a `differ`. 1333 reads its length byte before it checks the opcode. 1337 takes its opcode and
-  length offset from `game.const.MonsterSpawnPacketId` and `MonsterSpawnLengthOffset` (and the length range from
-  `MonsterSpawnMinLength` and `MonsterSpawnMaxLength`) in the bindings table; without them it cannot be judged and is
-  `unreplayable` naming the constants. Any other such argument has no layout the harness knows, and a call whose dump ends in
-  NUL is `unreplayable` (`stops at the first NUL`): the core may read the bytes after it, which were never recorded.
+  the captured bytes and can be a `differ`, even when the length-offset constant is missing (a right opcode then needs it, and the
+  call is `unreplayable` naming it; a missing opcode constant leaves nothing to decide on). 1333 reads its length byte before it checks the opcode.
+  1337 takes its opcode and length offset from `game.const.MonsterSpawnPacketId` and `MonsterSpawnLengthOffset` (and the length range from
+  `MonsterSpawnMinLength` and `MonsterSpawnMaxLength`) in the bindings table.
+  A buffer the released network spec pairs with a size argument (`sized_buffer` in `replay.cpp`: 1012's packet and 1134's packet,
+  sections 3.2 and 3.23) is judged by that size, in the width of its class: a size of 0 reads nothing (1134 is then a no-op), so
+  the call replays with a one-byte NUL dump or none at all; a dump that covers the size replays, NUL or not; a size past the dump
+  is `unreplayable` (`its size argument ... reads N`). Any other such argument has no length the harness knows, and a call
+  whose dump ends in NUL is `unreplayable` (`stops at the first NUL`): the core may read the bytes after it, which were never recorded.
 - **Documented pointers typed as integers**: an argument the released spec documents as a pointer, though the capture types
   it as a 64-bit integer, is passed as it is, and a fault near it is `unreplayable` (game memory the trace did not dump).
   The table is `ptr_args` in `replay.cpp` (today the archive manager's request struct, ordinal 168 arg 0). Every other

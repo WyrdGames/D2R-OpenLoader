@@ -632,6 +632,71 @@ void test_byte_string_arg() {
     ol_cr_export_table_destroy(tab);
 }
 
+// A byte buffer the released spec pairs with a size argument is judged by what that size reads: 1134 with a size of 0 reads
+// nothing (the spec makes it a no-op), and a dump that covers the size is enough whether or not it ends in a NUL. A size past the
+// dump, or a buffer with no size argument at all, is still unreplayable.
+void test_sized_buffer() {
+    oracle::Protos t;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "1134":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},
+              "args":[{"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256},
+                      {"kind":"int","size":4,"type":"uint32_t"}]},
+      "1012":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},
+              "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"},
+                      {"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256},
+                      {"kind":"int","size":4,"type":"uint32_t"}]},
+      "9603":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},
+              "args":[{"kind":"cstr","type":"const uint8_t *","const":true,"elem":1,"max":256},
+                      {"kind":"int","size":4,"type":"uint32_t"}]}}})J";
+    std::string why;
+    CHECK(t.load_sigtable_text(table, &why));
+    ol_cr_export_table_t *tab = ol_cr_export_table_create();
+    for (uint32_t ord : {1134u, 1012u, 9603u})
+        ol_cr_export_table_register(tab, ord, "Sized", reinterpret_cast<void (*)(void)>(&counts_runs));
+    oracle::Engine e(tab, {}, t);
+    // buf is arg 0 (or arg 2 for 1012); `dump` is what the shim captured, `none` leaves the pointer without a dump.
+    auto call_with = [&](uint64_t seq, uint32_t ord, uint64_t size, std::vector<uint8_t> dump, bool none = false) {
+        oracle::Call c = plain_call(seq, ord, 0);
+        const int buf = ord == 1012 ? 2 : 0;
+        c.a[static_cast<size_t>(buf)] = 0x7000 + seq * 0x100;
+        c.a[static_cast<size_t>(buf) + 1] = size;
+        if (!none) c.in[buf] = oracle::Dump{c.a[static_cast<size_t>(buf)], std::move(dump)};
+        return c;
+    };
+    auto runs = [&](const oracle::Call &c, oracle::Outcome *out) {
+        const int before = g_gate_runs;
+        *out = e.step(c, nullptr);
+        return g_gate_runs != before;
+    };
+    g_gate_runs = 0;
+    oracle::Outcome o{oracle::kMatch, ""};
+    // size 0 reads nothing: a one-byte NUL dump is enough, and so is no dump at all.
+    CHECK(runs(call_with(1, 1134, 0, {0}), &o) && o.status == oracle::kMatch);
+    // The register of a 32-bit argument carries noise above its low half.
+    CHECK(runs(call_with(2, 1134, 0xdead00000000ULL, {0}), &o) && o.status == oracle::kMatch);
+    CHECK(runs(call_with(3, 1134, 0, {}, true), &o) && o.status == oracle::kMatch);
+    // The dump covers the size, NUL or not.
+    CHECK(runs(call_with(4, 1134, 1, {0}), &o) && o.status == oracle::kMatch);
+    CHECK(runs(call_with(5, 1134, 3, {0x42, 0x01, 0x00}), &o) && o.status == oracle::kMatch);
+    CHECK(runs(call_with(6, 1134, 2, {0x42, 0x01, 0x00}), &o) && o.status == oracle::kMatch);
+    // The size reaches past the dump: bytes the core would read were never recorded.
+    CHECK(!runs(call_with(7, 1134, 5, {0x42, 0x00}), &o) && o.status == oracle::kUnreplayable);
+    CHECK(o.detail.find("size argument (arg1) reads 5") != std::string::npos);
+    CHECK(!runs(call_with(8, 1134, 0x100000003ULL, {0x42, 0x00}), &o) && o.status == oracle::kUnreplayable);
+    CHECK(o.detail.find("reads 3") != std::string::npos);
+    // A non-zero size with no dump at all is still unresolved.
+    CHECK(!runs(call_with(9, 1134, 4, {}, true), &o) && o.status == oracle::kUnreplayable &&
+          o.detail.find("no dump") != std::string::npos);
+    // 1012 takes the packet in arg 2 and its size in arg 3.
+    CHECK(runs(call_with(10, 1012, 3, {1, 2, 0}), &o) && o.status == oracle::kMatch);
+    CHECK(!runs(call_with(11, 1012, 9, {1, 2, 0}), &o) && o.status == oracle::kUnreplayable &&
+          o.detail.find("size argument (arg3) reads 9") != std::string::npos);
+    // A byte buffer the harness knows no size argument for is judged by the NUL fallback alone, whatever its other args hold.
+    CHECK(!runs(call_with(12, 9603, 0, {0}), &o) && o.status == oracle::kUnreplayable &&
+          o.detail.find("stops at the first NUL") != std::string::npos);
+    ol_cr_export_table_destroy(tab);
+}
+
 // A packet decoder is judged unreplayable only when it needs bytes beyond the dump (which ends at the first NUL): a wrong
 // opcode is rejected from byte 0 and replays, a length byte or payload past the dump does not.
 uint64_t g_packet_runs = 0;
@@ -674,6 +739,19 @@ void test_packet_rule() {
     oracle::Outcome o = run(1, 1337, {0x01, 0x00}, 0, &ran);
     CHECK(o.status == oracle::kUnreplayable && o.detail.find("game.const.MonsterSpawnPacketId") != std::string::npos && !ran);
 
+    // Only the opcode is bound: a wrong opcode is rejected from byte 0, so it replays without the length offset. The right opcode
+    // needs the offset, and the detail names it.
+    e.set_constants({{"game.const.MonsterSpawnPacketId", 0x42}});
+    o = run(21, 1337, {0x01, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kMatch && ran);
+    o = run(22, 1337, {0x01, 0x00}, 1, &ran);
+    CHECK(o.status == oracle::kDiffer && ran);
+    o = run(23, 1337, {0x42, 0x01, 0x00}, 1, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("game.const.MonsterSpawnLengthOffset") != std::string::npos && !ran);
+    // Only the length offset is bound: the opcode is what decides, and it is missing.
+    e.set_constants({{"game.const.MonsterSpawnLengthOffset", 3}});
+    o = run(24, 1337, {0x01, 0x00}, 0, &ran);
+    CHECK(o.status == oracle::kUnreplayable && o.detail.find("game.const.MonsterSpawnPacketId") != std::string::npos && !ran);
     e.set_constants({{"game.const.MonsterSpawnPacketId", 0x42}, {"game.const.MonsterSpawnLengthOffset", 3},
                      {"game.const.MonsterSpawnMinLength", 5}, {"game.const.MonsterSpawnMaxLength", 40}});
     // A wrong opcode is rejected from byte 0 alone: replayed with the captured bytes, so a real difference shows.
@@ -1262,6 +1340,7 @@ int main() {
     test_prepare_game_rules();
     test_malformed_registers();
     test_byte_string_arg();
+    test_sized_buffer();
     test_packet_rule();
     test_runner_verdicts();
     test_guard_isolation();
