@@ -579,7 +579,7 @@ Each frame it drains the two debug queues (the debug queue and the combat queue)
 ### 7.2 Input-handler registration (ordinal 121)
 
 ```
-void register_input_handler(uint32_t msg_id, Handler fn)
+void register_input_handler(int32_t msg_id, Handler fn)
 ```
 
 Called once during game start-up with the game's own handler for an input message (the key-down message and
@@ -1397,6 +1397,16 @@ to 0.
 **Call:** 1117 three times.
 **Expected:** the same level ids as V15-Q7-2, every counter and every other entry byte unchanged, and exactly one
 WARN line naming the field. The zero-result cases of V15-Q7-2 still return 0 and log nothing more.
+
+#### V15-Q7-3b: Failures inside an export
+
+**Setup:** a log sink that throws, or a game routine that throws.
+**Call:** each forward with its binding unbound (log sink) or bound (game routine); 1117 with its counter field
+unbound.
+**Expected:** no exception leaves any export; each returns its failure value (nothing, false, null, an empty string or 0).
+A failing warning about the unbound counter does not change 1117's result: it still returns the level id. Eight
+threads calling 1117 on distinct games with the counter unbound log one warning in total, and every call returns its
+level id; 113's unbound warning is likewise logged once across threads.
 
 #### V15-Q7-4: Missing bindings
 

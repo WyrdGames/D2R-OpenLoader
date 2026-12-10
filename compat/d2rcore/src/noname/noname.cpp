@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -124,10 +125,8 @@ struct NonameBindings {
 
     /* game.fn — title screen and boot (113, 121, 130) */
     void (*fn_label_set_text)(void* label, const void* text);
-    void (*fn_register_input_handler)(uint32_t msg_id, void (*handler)(void));
+    void (*fn_register_input_handler)(int32_t msg_id, void (*handler)(void));
     void (*fn_enumerate_language_pack)(int32_t locale, void* callable);
-    bool label_unbound_logged;
-    bool counter_unbound_logged;
 
     /* game.slot — UI panel/layout */
     bool (*slot_load_panel)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -231,6 +230,10 @@ struct NonameBindings {
 };
 
 static NonameBindings g_nb{};
+
+/* Once-only warnings: the exports run on several game threads. */
+static std::atomic<bool> g_label_unbound_logged{false};
+static std::atomic<bool> g_counter_unbound_logged{false};
 
 /* ── Helper: get binding typed values ─────────────────────────────────── */
 
@@ -523,11 +526,13 @@ static const char* NONAME_129(const char* /*locale*/) {
 }
 
 static void NONAME_130(int32_t locale, void* callable) {
-    if (!g_nb.fn_enumerate_language_pack) {
-        log_unbound("EnumerateLanguagePack", "game.fn.enumerate_language_pack");
-        return;
-    }
-    g_nb.fn_enumerate_language_pack(locale, callable);
+    try {
+        if (!g_nb.fn_enumerate_language_pack) {
+            log_unbound("EnumerateLanguagePack", "game.fn.enumerate_language_pack");
+            return;
+        }
+        g_nb.fn_enumerate_language_pack(locale, callable);
+    } catch (...) {}
 }
 
 static void NONAME_131(void) {
@@ -826,12 +831,14 @@ static void NONAME_104(void) {
     } catch (...) {}
 }
 
-static void NONAME_121(uint32_t msg_id, void (*handler)(void)) {
-    if (!g_nb.fn_register_input_handler) {
-        log_unbound("RegisterInputHandler", "game.fn.register_input_handler");
-        return;
-    }
-    g_nb.fn_register_input_handler(msg_id, handler);
+static void NONAME_121(int32_t msg_id, void (*handler)(void)) {
+    try {
+        if (!g_nb.fn_register_input_handler) {
+            log_unbound("RegisterInputHandler", "game.fn.register_input_handler");
+            return;
+        }
+        g_nb.fn_register_input_handler(msg_id, handler);
+    } catch (...) {}
 }
 
 static uint32_t NONAME_159(void* message) {
@@ -911,14 +918,13 @@ static void NONAME_112(void* /*label*/, const void* /*text*/) {}
 
 /* Runs every frame, so an unbound set-text routine is logged once. */
 static void NONAME_113(void* label, const void* text) {
-    if (!g_nb.fn_label_set_text) {
-        if (!g_nb.label_unbound_logged) {
-            g_nb.label_unbound_logged = true;
-            log_unbound("EnvironmentLabel", "game.fn.label_set_text");
+    try {
+        if (!g_nb.fn_label_set_text) {
+            if (!g_label_unbound_logged.exchange(true)) log_unbound("EnvironmentLabel", "game.fn.label_set_text");
+            return;
         }
-        return;
-    }
-    g_nb.fn_label_set_text(label, text);
+        g_nb.fn_label_set_text(label, text);
+    } catch (...) {}
 }
 
 /* Leaving the string empty makes the game skip the BGS address label. */
@@ -1210,83 +1216,106 @@ static void NONAME_1070(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 static void NONAME_1071(void* /*game*/, void* /*monster*/, void* /*room*/) {}
 
 static void NONAME_1111(void* game, const void* message) {
-    if (!g_nb.fn_broadcast_to_clients) {
-        log_unbound("BroadcastToClients", "game.fn.broadcast_to_clients");
-        return;
-    }
-    g_nb.fn_broadcast_to_clients(game, message);
+    try {
+        if (!g_nb.fn_broadcast_to_clients) {
+            log_unbound("BroadcastToClients", "game.fn.broadcast_to_clients");
+            return;
+        }
+        g_nb.fn_broadcast_to_clients(game, message);
+    } catch (...) {}
+}
+
+/* A failing warning must not change the result: the game skips room population on 0. */
+static void warn_counter_unbound() {
+    if (g_counter_unbound_logged.exchange(true)) return;
+    try {
+        log_line("WARN", "RoomActivation: game.field.level_entry.activation_count is unbound; the room activation count is not advanced");
+        (void)ol_cr_record(1117, OL_CR_KIND_UNBOUND, "game.field.level_entry.activation_count", OL_CR_RETURN_ADDRESS());
+    } catch (...) {}
 }
 
 /* Counts the room activation (when its counter is bound) and returns the room's level id; the game skips room population on 0. */
 static int32_t NONAME_1117(void* game, void* room) {
-    if (!game || !room) return 0;
-    const char* const unbound = !g_nb.fn_room_level_id ? "game.fn.room_level_id"
-        : !g_nb.fn_room_level_id_drlg ? "game.fn.room_level_id_drlg"
-        : !g_nb.level_table_bound ? "game.field.level_table"
-        : nullptr;
-    if (unbound) {
-        log_unbound("RoomActivation", unbound);
-        return 0;
-    }
-    const int32_t id = g_nb.fn_room_level_id(room);
-    if (id < 1 || id > 0xFFFF) return 0;
-    char* const* table = nullptr;
-    std::memcpy(&table, static_cast<char*>(game) + g_nb.f_level_table, sizeof(table));
-    if (!table) return 0;
-    char* const entry = table[id];
-    if (!entry) return 0;
-    if (g_nb.level_count_bound) {
-        uint32_t count = 0;
-        std::memcpy(&count, entry + g_nb.f_level_entry_activation_count, sizeof(count));
-        ++count;
-        std::memcpy(entry + g_nb.f_level_entry_activation_count, &count, sizeof(count));
-    } else if (!g_nb.counter_unbound_logged) {
-        g_nb.counter_unbound_logged = true;
-        log_line("WARN", "RoomActivation: game.field.level_entry.activation_count is unbound; the room activation count is not advanced");
-        (void)ol_cr_record(1117, OL_CR_KIND_UNBOUND, "game.field.level_entry.activation_count", OL_CR_RETURN_ADDRESS());
-    }
-    const int32_t level = g_nb.fn_room_level_id_drlg(room);
-    return level < 1 ? 0 : level;
+    try {
+        if (!game || !room) return 0;
+        const char* const unbound = !g_nb.fn_room_level_id ? "game.fn.room_level_id"
+            : !g_nb.fn_room_level_id_drlg ? "game.fn.room_level_id_drlg"
+            : !g_nb.level_table_bound ? "game.field.level_table"
+            : nullptr;
+        if (unbound) {
+            log_unbound("RoomActivation", unbound);
+            return 0;
+        }
+        const int32_t id = g_nb.fn_room_level_id(room);
+        if (id < 1 || id > 0xFFFF) return 0;
+        char* const* table = nullptr;
+        std::memcpy(&table, static_cast<char*>(game) + g_nb.f_level_table, sizeof(table));
+        if (!table) return 0;
+        char* const entry = table[id];
+        if (!entry) return 0;
+        if (g_nb.level_count_bound) {
+            uint32_t count = 0;
+            std::memcpy(&count, entry + g_nb.f_level_entry_activation_count, sizeof(count));
+            ++count;
+            std::memcpy(entry + g_nb.f_level_entry_activation_count, &count, sizeof(count));
+        } else {
+            warn_counter_unbound();
+        }
+        const int32_t level = g_nb.fn_room_level_id_drlg(room);
+        return level < 1 ? 0 : level;
+    } catch (...) {}
+    return 0;
 }
 
 static void NONAME_1145(void* request, void* monster) {
-    if (!g_nb.fn_spawn_monster_minions) {
-        log_unbound("SpawnMonsterMinions", "game.fn.spawn_monster_minions");
-        return;
-    }
-    g_nb.fn_spawn_monster_minions(request, monster);
+    try {
+        if (!g_nb.fn_spawn_monster_minions) {
+            log_unbound("SpawnMonsterMinions", "game.fn.spawn_monster_minions");
+            return;
+        }
+        g_nb.fn_spawn_monster_minions(request, monster);
+    } catch (...) {}
 }
 
 static uint16_t NONAME_1146(void* game, void* monster, int32_t difficulty, uint8_t alt) {
-    if (!g_nb.fn_monster_treasure_class) {
-        log_unbound("MonsterTreasureClass", "game.fn.monster_treasure_class");
-        return 0;
-    }
-    return g_nb.fn_monster_treasure_class(game, monster, difficulty, alt);
+    try {
+        if (!g_nb.fn_monster_treasure_class) {
+            log_unbound("MonsterTreasureClass", "game.fn.monster_treasure_class");
+            return 0;
+        }
+        return g_nb.fn_monster_treasure_class(game, monster, difficulty, alt);
+    } catch (...) {}
+    return 0;
 }
 
 static void NONAME_1147(void* monster, int32_t a, int32_t b, int32_t c, int32_t d) {
-    if (!g_nb.fn_apply_monster_tier) {
-        log_unbound("ApplyMonsterTier", "game.fn.apply_monster_tier");
-        return;
-    }
-    g_nb.fn_apply_monster_tier(monster, a, b, c, d);
+    try {
+        if (!g_nb.fn_apply_monster_tier) {
+            log_unbound("ApplyMonsterTier", "game.fn.apply_monster_tier");
+            return;
+        }
+        g_nb.fn_apply_monster_tier(monster, a, b, c, d);
+    } catch (...) {}
 }
 
 static void NONAME_1164(void* game, void* monster, int32_t a, int32_t lo, int32_t hi, void* ctx) {
-    if (!g_nb.fn_roll_monster_modifiers) {
-        log_unbound("RollMonsterModifiers", "game.fn.roll_monster_modifiers");
-        return;
-    }
-    g_nb.fn_roll_monster_modifiers(game, monster, a, lo, hi, ctx);
+    try {
+        if (!g_nb.fn_roll_monster_modifiers) {
+            log_unbound("RollMonsterModifiers", "game.fn.roll_monster_modifiers");
+            return;
+        }
+        g_nb.fn_roll_monster_modifiers(game, monster, a, lo, hi, ctx);
+    } catch (...) {}
 }
 
 static void NONAME_1165(void* game, void* monster, int32_t modifier, int32_t flag) {
-    if (!g_nb.fn_assign_monster_modifier) {
-        log_unbound("AssignMonsterModifier", "game.fn.assign_monster_modifier");
-        return;
-    }
-    g_nb.fn_assign_monster_modifier(game, monster, modifier, flag);
+    try {
+        if (!g_nb.fn_assign_monster_modifier) {
+            log_unbound("AssignMonsterModifier", "game.fn.assign_monster_modifier");
+            return;
+        }
+        g_nb.fn_assign_monster_modifier(game, monster, modifier, flag);
+    } catch (...) {}
 }
 
 /* ── §12: Plugin-host exports ────────────────────────────────────────── */
@@ -1606,6 +1635,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
 
     std::memset(&g_nb, 0, sizeof(g_nb));
+    g_label_unbound_logged.store(false);
+    g_counter_unbound_logged.store(false);
 
     /* game.fn */
     g_nb.fn_network_init = get_slot<decltype(g_nb.fn_network_init)>(bindings, "game.fn.network_init");
