@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <initializer_list>
@@ -23,11 +24,21 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
+
+/* Draining mark shared by 1361 and 1362; defined with the other exported C entries below. */
+extern "C" bool ol_cr_noname_thread_is_draining(const void* container);
 
 namespace {
 
 /* ── Binding cache (resolved once at registration) ───────────────────── */
+
+/* A struct offset that may legitimately be 0, so boundness is kept apart from the value. */
+struct FieldBinding {
+    bool bound;
+    intptr_t offset;
+};
 
 struct NonameBindings {
     /* game.fn */
@@ -183,7 +194,7 @@ struct NonameBindings {
     intptr_t* core_stored_state_b;
     bool* core_stored_state_flag;
     bool* core_ui_combined_state;
-    uint32_t* core_plugin_host_value;
+    uint32_t* config_floor_item_display_limit;
     const char* core_host_override_string;
 
     /* Debug queue interface (for console frame, ordinal 104) */
@@ -204,14 +215,6 @@ struct NonameBindings {
     void (**plugin_callbacks)(void*, void*);
     void (*log_plugin_fault)(uint32_t index, const char* msg);
 
-    /* SRW table accessors for 1362, 1367 and 1368 (table id = slot) */
-    struct {
-        void** entries;
-        uint32_t capacity;
-    } tables[4];
-    void (*srw_acquire_shared)(int table_id);
-    void (*srw_release_shared)(int table_id);
-
     /* Game task container operations behind ordinal 1361 */
     uint32_t (*task_container_snapshot)(void*, void**, uint32_t);
     void (*task_container_remove)(void*, void*);
@@ -219,6 +222,21 @@ struct NonameBindings {
     void (*task_item_cancel)(void*);
     bool (*task_item_finished)(void*);
     void (*task_item_release)(void*);
+
+    /* Package-cache async operations: 1362, 1367 and 1368 */
+    void (*slot_async_cancel_by_id)(void*, uint64_t);
+    void (*slot_data_request_complete)(void*, void*, uint8_t, uint32_t, void*, void*, uint32_t);
+    bool (*fn_request_queue_withdraw)(void*, void*);
+    void (*fn_span_op_complete)(void*, void*, uint32_t);
+    void (*fn_payload_release)(void*);
+    FieldBinding f_manager_container;
+    FieldBinding f_op_cancel_flag;
+    FieldBinding f_span_state;
+    FieldBinding f_span_pending_request;
+    FieldBinding f_span_owner;
+    FieldBinding f_span_completion_interface;
+    FieldBinding f_owner_request_queue;
+    intptr_t c_span_state_finished;
 
     /* Startup stage log */
     void (*log_init_stage)(const char* label);
@@ -253,6 +271,10 @@ static intptr_t get_const(const ol_cr_bindings_t* b, const char* name) {
 
 static intptr_t get_field(const ol_cr_bindings_t* b, const char* name) {
     return ol_cr_bindings_get_field(b, name);
+}
+
+static FieldBinding get_field_binding(const ol_cr_bindings_t* b, const char* name) {
+    return FieldBinding{ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD), get_field(b, name)};
 }
 
 /* ── §2: Startup stages ─────────────────────────────────────────────── */
@@ -1358,12 +1380,18 @@ static void NONAME_194(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     } catch (...) {}
 }
 
+constexpr uint32_t kFloorItemLimitDefault = 32;
+constexpr uint32_t kFloorItemLimitMax = 128;
+
+/* The host may rewrite the setting on a config reload while the game thread reads it; a load of an in-range value never returns 0. */
 static uint32_t NONAME_217(void) {
     try {
-        if (g_nb.core_plugin_host_value)
-            return *g_nb.core_plugin_host_value;
+        if (g_nb.config_floor_item_display_limit) {
+            const uint32_t limit = std::atomic_ref<uint32_t>(*g_nb.config_floor_item_display_limit).load(std::memory_order_relaxed);
+            if (limit >= kFloorItemLimitDefault && limit <= kFloorItemLimitMax) return limit;
+        }
     } catch (...) {}
-    return 0;
+    return kFloorItemLimitDefault;
 }
 
 static void NONAME_1370(void* unit, void* killer,
@@ -1493,36 +1521,7 @@ static uint32_t NONAME_1342(void) {
     return 0x100000;
 }
 
-/* ── §14: SRW-locked table accessors (1362, 1367, 1368 until their specs land) ── */
-
-static void* table_accessor(int table_id, uint32_t index) {
-    if (index >= g_nb.tables[table_id].capacity) {
-        if (g_nb.fn_fatal_error && !ol_cr_record(0, OL_CR_KIND_FATAL, "Table accessor out of bounds", nullptr))
-            g_nb.fn_fatal_error("Table accessor out of bounds");
-        return nullptr;
-    }
-    if (g_nb.srw_acquire_shared)
-        g_nb.srw_acquire_shared(table_id);
-    void* result = g_nb.tables[table_id].entries[index];
-    if (g_nb.srw_release_shared)
-        g_nb.srw_release_shared(table_id);
-    return result;
-}
-
-static void* NONAME_1362(uint32_t index) {
-    try { return table_accessor(1, index); } catch (...) {}
-    return nullptr;
-}
-
-static void* NONAME_1367(uint32_t index) {
-    try { return table_accessor(2, index); } catch (...) {}
-    return nullptr;
-}
-
-static void* NONAME_1368(uint32_t index) {
-    try { return table_accessor(3, index); } catch (...) {}
-    return nullptr;
-}
+/* ── §14: package-cache async operations (1361, 1362, 1367, 1368) and time (1369) ── */
 
 /* Winsock struct timeval layout: ordinal 1369 fills the game's select() timeout. */
 struct Timeval32 {
@@ -1599,6 +1598,88 @@ static void NONAME_1361(void* container) {
         std::vector<void*> items(16);
         for (DrainPass pass; (pass = drain_pass(container, items)) != DrainPass::Empty;)
             if (pass == DrainPass::Running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } catch (...) {}
+}
+
+static const char* missing_field(std::initializer_list<std::pair<const FieldBinding*, const char*>> fields) {
+    for (const auto& f : fields)
+        if (!f.first->bound) return f.second;
+    return nullptr;
+}
+
+static char* at_offset(void* base, const FieldBinding& f) { return static_cast<char*>(base) + f.offset; }
+
+template<typename T>
+static T read_at(void* base, const FieldBinding& f) {
+    T value;
+    std::memcpy(&value, at_offset(base, f), sizeof(value));
+    return value;
+}
+
+/* A cancel by id is skipped while this thread drains the manager's own container: the drain reaps every operation anyway. */
+static void NONAME_1362(void* manager, uint64_t op_id) {
+    try {
+        if (!g_nb.slot_async_cancel_by_id) {
+            log_unbound("CancelAsyncOpById", "game.slot.async_cancel_by_id");
+            return;
+        }
+        if (manager) {
+            if (!g_nb.f_manager_container.bound) {
+                log_unbound("CancelAsyncOpById", "game.field.async_manager.container");
+                return;
+            }
+            if (ol_cr_noname_thread_is_draining(at_offset(manager, g_nb.f_manager_container))) return;
+        }
+        g_nb.slot_async_cancel_by_id(manager, op_id);
+    } catch (...) {}
+}
+
+/* The game's cancel method for a span-stream download only withdrew the request; this also completes the operation. */
+static void NONAME_1367(void* op) {
+    try {
+        if (!op) return;
+        const char* missing = missing_field({
+            {&g_nb.f_span_state, "game.field.span_op.state"},
+            {&g_nb.f_span_pending_request, "game.field.span_op.pending_request"},
+            {&g_nb.f_span_owner, "game.field.span_op.owner"},
+            {&g_nb.f_span_completion_interface, "game.field.span_op.completion_interface"},
+            {&g_nb.f_owner_request_queue, "game.field.span_owner.request_queue"},
+        });
+        if (!missing && !g_nb.fn_request_queue_withdraw) missing = "game.fn.request_queue_withdraw";
+        if (!missing && !g_nb.fn_span_op_complete) missing = "game.fn.span_op_complete";
+        if (missing) {
+            log_unbound("CancelSpanStreamOp", missing);
+            return;
+        }
+        if (read_at<uint8_t>(op, g_nb.f_span_state) == static_cast<uint8_t>(g_nb.c_span_state_finished)) return;
+        void* request = read_at<void*>(op, g_nb.f_span_pending_request);
+        if (!request) return;
+        void* owner = read_at<void*>(op, g_nb.f_span_owner);
+        if (!owner) return;
+        if (g_nb.fn_request_queue_withdraw(at_offset(owner, g_nb.f_owner_request_queue), request))
+            g_nb.fn_span_op_complete(at_offset(op, g_nb.f_span_completion_interface), request, 0);
+    } catch (...) {}
+}
+
+/* A request that was cancelled drops its late result and only frees the payload. */
+static void NONAME_1368(void* request, void* handle, uint8_t result, uint32_t detail,
+                        void* payload, void* ranges, uint32_t range_count) {
+    try {
+        if (!g_nb.f_op_cancel_flag.bound) {
+            log_unbound("DataRequestCompletionFilter", "game.field.async_op.cancel_flag");
+            return;
+        }
+        if (!request) return;
+        if (read_at<uint8_t>(request, g_nb.f_op_cancel_flag) & 1u) {
+            if (!payload) return;
+            if (g_nb.fn_payload_release) g_nb.fn_payload_release(payload);
+            else log_unbound("DataRequestCompletionFilter", "game.fn.payload_release");
+            return;
+        }
+        if (g_nb.slot_data_request_complete)
+            g_nb.slot_data_request_complete(request, handle, result, detail, payload, ranges, range_count);
+        else
+            log_unbound("DataRequestCompletionFilter", "game.slot.data_request_complete");
     } catch (...) {}
 }
 
@@ -1871,7 +1952,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_stored_state_b = static_cast<intptr_t*>(get_var(bindings, "core.stored_state_b"));
     g_nb.core_stored_state_flag = static_cast<bool*>(get_var(bindings, "core.stored_state_flag"));
     g_nb.core_ui_combined_state = static_cast<bool*>(get_var(bindings, "core.ui_combined_state"));
-    g_nb.core_plugin_host_value = static_cast<uint32_t*>(get_var(bindings, "core.plugin_host_value"));
+    g_nb.config_floor_item_display_limit = static_cast<uint32_t*>(get_var(bindings, "core.config.floor_item_display_limit"));
     g_nb.core_host_override_string = static_cast<const char*>(get_var(bindings, "core.host_override_string"));
 
     /* Debug queue interface */
@@ -1890,18 +1971,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.plugin_callbacks = static_cast<void(**)(void*, void*)>(get_var(bindings, "core.plugin_callbacks"));
     g_nb.log_plugin_fault = get_slot<decltype(g_nb.log_plugin_fault)>(bindings, "core.fn.log_plugin_fault");
 
-    /* SRW table accessors */
-    for (int i = 1; i < 4; ++i) {
-        char name_entries[64];
-        char name_capacity[64];
-        std::snprintf(name_entries, sizeof(name_entries), "core.table.%d.entries", i);
-        std::snprintf(name_capacity, sizeof(name_capacity), "core.table.%d.capacity", i);
-        g_nb.tables[i].entries = static_cast<void**>(get_var(bindings, name_entries));
-        g_nb.tables[i].capacity = static_cast<uint32_t>(ol_cr_bindings_get_const(bindings, name_capacity));
-    }
-    g_nb.srw_acquire_shared = get_slot<decltype(g_nb.srw_acquire_shared)>(bindings, "core.fn.srw_acquire_shared");
-    g_nb.srw_release_shared = get_slot<decltype(g_nb.srw_release_shared)>(bindings, "core.fn.srw_release_shared");
-
     /* Game task container operations */
     g_nb.task_container_snapshot = get_slot<decltype(g_nb.task_container_snapshot)>(bindings, "core.fn.task_container_snapshot");
     g_nb.task_container_remove = get_slot<decltype(g_nb.task_container_remove)>(bindings, "core.fn.task_container_remove");
@@ -1909,6 +1978,21 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.task_item_cancel = get_slot<decltype(g_nb.task_item_cancel)>(bindings, "core.fn.task_item_cancel");
     g_nb.task_item_finished = get_slot<decltype(g_nb.task_item_finished)>(bindings, "core.fn.task_item_finished");
     g_nb.task_item_release = get_slot<decltype(g_nb.task_item_release)>(bindings, "core.fn.task_item_release");
+
+    /* Package-cache async operations */
+    g_nb.slot_async_cancel_by_id = get_slot<decltype(g_nb.slot_async_cancel_by_id)>(bindings, "game.slot.async_cancel_by_id");
+    g_nb.slot_data_request_complete = get_slot<decltype(g_nb.slot_data_request_complete)>(bindings, "game.slot.data_request_complete");
+    g_nb.fn_request_queue_withdraw = get_slot<decltype(g_nb.fn_request_queue_withdraw)>(bindings, "game.fn.request_queue_withdraw");
+    g_nb.fn_span_op_complete = get_slot<decltype(g_nb.fn_span_op_complete)>(bindings, "game.fn.span_op_complete");
+    g_nb.fn_payload_release = get_slot<decltype(g_nb.fn_payload_release)>(bindings, "game.fn.payload_release");
+    g_nb.f_manager_container = get_field_binding(bindings, "game.field.async_manager.container");
+    g_nb.f_op_cancel_flag = get_field_binding(bindings, "game.field.async_op.cancel_flag");
+    g_nb.f_span_state = get_field_binding(bindings, "game.field.span_op.state");
+    g_nb.f_span_pending_request = get_field_binding(bindings, "game.field.span_op.pending_request");
+    g_nb.f_span_owner = get_field_binding(bindings, "game.field.span_op.owner");
+    g_nb.f_span_completion_interface = get_field_binding(bindings, "game.field.span_op.completion_interface");
+    g_nb.f_owner_request_queue = get_field_binding(bindings, "game.field.span_owner.request_queue");
+    g_nb.c_span_state_finished = get_const(bindings, "game.const.span_op_state_finished");
 
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");
@@ -2082,7 +2166,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(191, "PluginChannelFilter", NONAME_191);
     REG(193, "PluginDispatchOutbound", NONAME_193);
     REG(194, "PluginDispatchInbound", NONAME_194);
-    REG(217, "GetPluginHostValue", NONAME_217);
+    REG(217, "FloorItemDisplayLimit", NONAME_217);
     REG(1370, "DispatchMonsterDeath", NONAME_1370);
 
     /* §13 Register-adapter stubs (12 ordinals) */
@@ -2103,11 +2187,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 
-    /* §14 SRW-locked table accessors (5 ordinals) */
+    /* §14 Package-cache async operations and time conversion (5 ordinals) */
     REG(1361, "CancelDrainTaskContainer", NONAME_1361);
-    REG(1362, "TableAccessorB", NONAME_1362);
-    REG(1367, "TableAccessorC", NONAME_1367);
-    REG(1368, "TableAccessorD", NONAME_1368);
+    REG(1362, "CancelAsyncOpById", NONAME_1362);
+    REG(1367, "CancelSpanStreamOp", NONAME_1367);
+    REG(1368, "DataRequestCompletionFilter", NONAME_1368);
     REG(1369, "NanosToTimeval", NONAME_1369);
 
     /* §15 Render-maths exports (3 ordinals) */

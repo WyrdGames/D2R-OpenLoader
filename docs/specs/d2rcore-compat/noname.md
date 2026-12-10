@@ -55,7 +55,8 @@ implementation therefore has no auth/DRM/licence surface in this group.
 **CASC** = CASC/TACT diagnostics wrapper, **EXCEL** = Excel/archive, **CONFIG** = configuration,
 **UI** = user interface, **INPUT** = input/key handling, **DIAG** = diagnostics/logging,
 **NET** = network/hosting, **LOGIC** = game logic, **PLUGIN** = plugin host, **STUB** = register-
-adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
+adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operations, **TIME** = time conversion,
+**ITEMS** = item display setting.
 
 | Ordinal | Category | Calling conv | Brief | In-scope |
 |-|-|-|-|-|
@@ -174,7 +175,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 214 | NET | `__cdecl` | Hosting object update (player list) | yes |
 | 215 | NET | `__cdecl` | Hosting object update companion | yes |
 | 216 | LOGIC | `__cdecl` | Store game state values | yes |
-| 217 | PLUGIN | `__cdecl` | Return a global (getter) | yes |
+| 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
 | 218 | LOGIC | `__cdecl` | Data-table reload with save-and-quit; uses MessageBoxA | yes |
 | 219 | EXCEL | `__cdecl` | Write-style hook; captures BIN output in TLS buffer | yes |
 | 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
@@ -205,9 +206,9 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
 | 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
 | 1361 | TASKS | `__cdecl` | Cancel and drain a game task container at teardown | yes |
-| 1362 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
-| 1367 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
-| 1368 | TABLE | `__cdecl` | SRW-locked game-table accessor | yes |
+| 1362 | TASKS | `__cdecl` | Cancel one async operation by id unless this thread drains that manager | yes |
+| 1367 | TASKS | `__cdecl` | Cancel method of the span-stream download operation; also completes it | yes |
+| 1368 | TASKS | `__cdecl` | Completion filter for package-cache data requests | yes |
 | 1369 | TIME | `__cdecl` | Nanoseconds to Winsock `timeval` for the network poll loop | yes |
 | 1370 | PLUGIN | `__cdecl` | Dispatch monster-death events to plugins with fault isolation | yes |
 
@@ -911,13 +912,23 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 | 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
 | 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. |
 
-### 12.2 Plugin host getter (ordinal 217)
+### 12.2 Floor-item label limit (ordinal 217)
 
 ```
-uint32_t get_plugin_host_value(void)
+uint32_t floor_item_display_limit(void)
 ```
 
-Returns `core.plugin_host_value` (a global unsigned 32-bit integer).
+Returns the capacity of the game's floor-item label list: how many items on the ground can show a label at
+once. The game calls it once per label rebuild and zero-extends the result. Returning 0 would hide every
+floor-item label, so 217 never returns 0.
+
+- The value is `[d2rcore.items] floor_item_display_limit` (an integer from 32 to 128, default 32; see
+  `items.md` §9.1). The host publishes it as `core.config.floor_item_display_limit`, an aligned `uint32_t`.
+- 217 loads that variable atomically on every call, so a config reload on another thread is seen by the
+  next call and a call never sees a partly written value.
+- When the variable is unbound, or holds a value outside 32–128 (including 0 before any config is read), 217
+  returns 32. A rejected config value leaves the previous setting in place, so the game never sees one.
+- No side effects, no logging, no fatal error.
 
 ### 12.3 Monster-death dispatch (ordinal 1370)
 
@@ -1012,9 +1023,15 @@ uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* reader)
 4. At the first other column, return 0 if the row's field is exactly `Expansion`, otherwise 1.
 5. If every column is a comment column, or `column_count` is 0, return 1.
 
-## 14. Task container drain, time conversion and table accessors (ordinals 1361, 1362, 1367, 1368, 1369)
+## 14. Package-cache async operations and time conversion (ordinals 1361, 1362, 1367, 1368, 1369)
 
-None of 1361 or 1369 is a table accessor, and neither can fail: they never call `game.fn.fatal_error`.
+None of these ordinals is a table accessor, and none can fail: they never call `game.fn.fatal_error`.
+Ordinals 1363–1366 do not exist: the reference does not export them and the game does not import them, so
+compat defines none. The return register of every ordinal in this section is unspecified.
+
+The game's async operations are reference counted. Each has a cancel-requested flag (bit 0 of one byte), and a
+**manager** owns them through a **container** that sits a fixed offset into the manager
+(`game.field.async_manager.container`; 1361 receives the container, 1362 the manager).
 
 ### 14.1 1361: cancel and drain a game task container
 
@@ -1053,35 +1070,82 @@ Algorithm:
 If any of the six functions is unbound, 1361 logs `CancelDrainTaskContainer: <name> is unbound` at ERROR and
 returns without touching the container. It never raises a fatal error.
 
-### 14.2 The draining mark (shared with 1362)
+### 14.2 The draining mark (shared by 1361 and 1362)
 
-Each thread carries a stack of the containers it is currently draining. Draining pushes the container and
-restores the previous top on exit, so nested drains work. `ol_cr_noname_thread_is_draining(container)` is
-true while the calling thread is inside a drain of that container. 1362 will return at once under that
-condition; its spec is still being written, so 1362, 1367 and 1368 keep the accessor behaviour of §14.3.
+Each thread carries a stack of the containers it is currently draining. A drain pushes its container and
+restores the previous top on exit, by any path, so nested drains work and the thread counts as draining every
+container on the stack, not only the innermost. `ol_cr_noname_thread_is_draining(container)` is true while the
+calling thread is inside a drain of that container.
 
-### 14.3 1362, 1367, 1368: table accessors (unchanged)
+### 14.3 1362: cancel an async operation by id
 
 ```
-void* table_accessor_N(uint32_t index)
+void cancel_async_op_by_id(void* manager, uint64_t op_id)
 ```
 
-1. Acquire `SRWLock` in shared mode.
-2. Look up the entry at `index` in the table.
-3. Release the lock.
-4. Return the entry pointer.
+Both arguments are full 64-bit values.
 
-| Ordinal | Table | Notes |
-|-|-|-|
-| 1362 | Game table B | Used by the encounter system; called from both game and core threads. |
-| 1367 | Game table C | Entry-hooked from a game function. |
-| 1368 | Game table D | — |
+1. If `game.slot.async_cancel_by_id` is unbound, log it at ERROR and return.
+2. If `manager` is non-null: when `game.field.async_manager.container` is unbound, log it at ERROR and
+   return; when the calling thread is draining `manager + container offset`, return without doing anything.
+3. Otherwise call `game.slot.async_cancel_by_id(manager, op_id)` with both arguments unchanged. A null
+   `manager` goes straight to it; the game logs its own error for that and does not crash.
 
-**Fatal case:** if the index exceeds the table's capacity, `game.fn.fatal_error` is called
-with `"Table accessor out of bounds"`. This never returns. Specs for these three ordinals are in progress
-and replace this section.
+A drain skips the call because cancelling one operation often cancels its sub-operations by id from the same
+thread against the same container, and the drain reaps every live operation anyway. 1362 keeps no state of its
+own.
 
-### 14.4 1369: nanoseconds to `timeval`
+### 14.4 1367: cancel method of the span-stream download operation
+
+```
+void cancel_span_stream_op(void* op)
+```
+
+The game's own cancel method for this operation class only asked the owner's request queue to withdraw the
+pending request, so a cancelled operation whose request had not started stayed running and a 1361 drain would
+wait on it forever. 1367 replaces it. Offsets come from bindings:
+
+| Binding | Meaning |
+|-|-|
+| `game.field.span_op.state` | state byte of the operation |
+| `game.const.span_op_state_finished` | the state value of a finished operation |
+| `game.field.span_op.pending_request` | pointer to the pending span request |
+| `game.field.span_op.owner` | pointer to the owning object |
+| `game.field.span_owner.request_queue` | offset of the owner's request queue (the queue's address is `owner + offset`) |
+| `game.field.span_op.completion_interface` | offset of the operation's secondary interface (its address is `op + offset`) |
+| `game.fn.request_queue_withdraw(queue, request) -> bool` | withdraw a request that is still waiting |
+| `game.fn.span_op_complete(interface, request, result)` | the operation's completion method |
+
+1. If `op` is null, return. If any binding above is unbound, log the first missing one at ERROR and return.
+2. If the state byte equals `span_op_state_finished`, return. If the pending request is null, or the owner is
+   null, return.
+3. Ask the owner's queue to withdraw the request. When it answers false (the queue is not active, or the
+   request was already handed to a worker), do nothing more: the worker's normal completion follows.
+4. When it answers true, call `span_op_complete(op + completion offset, request, 0)`. Result 0 is the game's
+   normal ending, so the game logs no download failure; it records the status, releases the request, clears
+   the pending pointer and signals the operation's completion event.
+
+### 14.5 1368: completion filter for package-cache data requests
+
+```
+void data_request_completion_filter(void* request, void* handle, uint8_t result, uint32_t detail,
+                                    void* payload, void* ranges, uint32_t range_count)
+```
+
+Seven arguments in the Win64 convention (`result` in R8B, the last three on the stack). The game's
+request-completion dispatcher calls it where it would call its own completion handler.
+
+1. If `game.field.async_op.cancel_flag` is unbound, log it at ERROR and return. A null `request` returns.
+2. If bit 0 of the byte at that offset in `request` is **clear**, call
+   `game.slot.data_request_complete` with all seven arguments unchanged (unbound: log at ERROR and return).
+3. If it is **set** (cancelled by the game or by a 1361 drain): when `payload` is non-null call
+   `game.fn.payload_release(payload)` (unbound: log at ERROR), then return. No handler call, no progress
+   update and no logging; `ranges` and `range_count` are ignored. A null `payload` is fine.
+
+A late completion after cancellation would otherwise reach a handler that asserts on the request's state and
+touches half-torn-down data. Dropping the result and still freeing the payload makes it harmless and leak-free.
+
+### 14.6 1369: nanoseconds to `timeval`
 
 ```
 void nanos_to_timeval(int64_t nanoseconds, timeval32* out)
@@ -1124,15 +1188,15 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068` |
-| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
+| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
-| `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
+| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
+| `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log`, `task_container_snapshot`, `task_container_remove`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
-| `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale` |
+| `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset` |
 
 ### 16.1 Required bindings
@@ -1249,15 +1313,6 @@ is false on return.
 **Call:** ordinal 1342.
 **Expected:** returns `0x100000`.
 
-#### V15-10: Table accessor bounds (ordinal 1362)
-
-**Setup:** table B has 10 entries.
-**Call:** ordinal 1362 with index 5.
-**Expected:** returns a non-null pointer to entry 5. Lock was acquired and released.
-
-**Call:** ordinal 1362 with index 100.
-**Expected:** `game.fn.fatal_error` is called. The function does not return.
-
 #### V15-11: Monster-death dispatch with fault isolation (ordinal 1370)
 
 **Setup:** 3 plugins registered. Plugin B's callback throws an exception.
@@ -1370,12 +1425,6 @@ the game slot is not bound).
 **Call:** ordinal 104 (console frame).
 **Expected:** returns without printing any lines.
 
-#### V15-Z05: Table accessor with zero-capacity table (ordinal 1362)
-
-**Setup:** table B has capacity 0.
-**Call:** ordinal 1362 with index 0.
-**Expected:** `game.fn.fatal_error` is called.
-
 #### V15-Z06: Platform factory unbound
 
 **Setup:** `game.fn.platform_factory` is absent; `platform = 7`.
@@ -1434,3 +1483,37 @@ fields are unbound.
 - An item whose cancel throws once is retried until it finishes. No `fatal_error` call in any case.
 - All six task functions unbound → one ERROR line naming the first missing one; `fn(&x)` and `fn(nullptr)` return.
 - A container pointer with 64 significant bits reaches `task_container_snapshot` unchanged.
+
+#### V15-Q4: Floor-item label limit (ordinal 217)
+
+**Setup:** `core.config.floor_item_display_limit` is 0, as before any config is read.
+**Expected:** 217 returns 32. After the host stores 32, 33, 64, 128, 50, 100 the next call returns exactly that value. Stored values 0, 1, 31, 129, 1000, the largest `uint32_t` and 2 147 483 680 return 32. With the variable unbound, 217 returns 32 and raises no fatal error. A writer thread flipping the variable between 32 and 128 while 217 is called 200 000 times never makes 217 return anything but 32 or 128.
+
+#### V15-Q5a: Cancel by id (ordinal 1362)
+
+**Setup:** a manager whose container sits a fixed offset into it; `game.slot.async_cancel_by_id` records its arguments.
+**Expected:**
+- Outside any drain, `1362(manager, id)` with an id that uses all 64 bits reaches the game with both arguments unchanged. A null manager reaches it too. A full 64-bit manager pointer is not truncated.
+- Inside a 1361 drain of that manager's container, on that thread, the call does nothing. A call for another manager, and a call from another thread, still reach the game. After the drain returns, the call reaches the game again.
+- With drains of two containers nested on one thread, both managers are skipped inside the inner drain; back in the outer drain only the outer one is.
+- `async_cancel_by_id` unbound: one ERROR line naming it, nothing called. `async_manager.container` unbound: one ERROR line and no call for a non-null manager; a null manager still reaches the game. No fatal error.
+- Ordinals 1363–1366 are not registered.
+
+#### V15-Q5b: Span-stream cancel (ordinal 1367)
+
+**Setup:** a fake operation whose bytes are `0xFF` except the bound fields; arbitrary field offsets; `request_queue_withdraw` returns a configured answer.
+**Expected:**
+- State byte equal to the finished value: no call at all. Pending request null: no call.
+- Withdraw answers false: one withdraw call with queue = `owner + request_queue` and the pending request; no completion.
+- Withdraw answers true: one completion call with `op + completion_interface`, the pending request and result 0.
+- Any other state byte (0, 1, 2, 3, 8, 10, 255) takes the same path as an active operation; neighbouring bytes do not matter.
+- Owner null, or `op` null: no call, no log.
+- Unbound state field, withdraw function or completion function: one ERROR line naming the first missing binding, no calls, no fatal error.
+
+#### V15-Q5c: Completion filter (ordinal 1368)
+
+**Expected:**
+- Cancel-flag byte with bit 0 clear (0, `0xFE`, `0x80`): `data_request_complete` is called once with all seven arguments unchanged (result 17, a detail value that uses all 32 bits, payload, ranges, count 3); no payload release.
+- Bit 0 set (1, `0xFF`, `0x81`): `payload_release(payload)` once; no handler call.
+- Bit 0 set with a null payload: no calls, no log.
+- Unbound cancel-flag field, handler, or payload-release function: one ERROR line naming it; no handler call and no release; no fatal error.
