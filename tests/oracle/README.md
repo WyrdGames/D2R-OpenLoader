@@ -80,7 +80,8 @@ header marks `exec:false` are never listed as never called.
     a `missing_text` string, the original string-table loader with a 16-entry synthetic table per set
     (`string_set_main`/`alt`, as a chained hash set the way the core reads it), 256 level records (40 levels per act, 5 acts), a
     client session that is in no game, `core.fn.devlog` (off), empty debug queues and no key down for the
-    console frame, and a `query_1135` that always succeeds. A tagged function reports itself when called and
+    console frame, a `query_1135` that always succeeds, and the host's plugin-host value at its documented default (ordinal 217
+    is checked against it, tagged as fake data because the core caches that binding at registration). A tagged function reports itself when called and
     a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
     `fake_differs`. A tagged variable the core cached at registration would not be seen; every one tagged
     today is looked up at call time;
@@ -95,8 +96,9 @@ header marks `exec:false` are never listed as never called.
 - **Binding misses**: the harness links with `-Wl,--wrap` around `ol_cr_bindings_get_fn`,
   `ol_cr_bindings_get_var` and `ol_cr_bindings_get` (`binding_hook.cpp`). A lookup of an unbound
   `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
-  returns 0; an unbound `game.var.*` or `core.var.*`, or any other `core.*` name looked up as a variable (the loader-host flags, config and
-  state the core reads, such as `core.flag.*`), gets a per-name slot in a guard region that is readable
+  returns 0; an unbound `game.var.*`, or a loader-host variable the core declares (`binding_hook.cpp` lists them: `core.var.*`
+  for the two console flags, `core.flag.*`, `core.config.*`, `core.tls.*`, `core.table.N.entries`, `core.plugin_*`, `core.combat`
+  and a few more), gets a per-name slot in a guard region that is readable
   while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
   name. Groups that cache bindings at registration are therefore still caught at call time. An unbound
   `game.field.*` or `game.const.*` (or one bound as another kind) is recorded when the core looks it up during a

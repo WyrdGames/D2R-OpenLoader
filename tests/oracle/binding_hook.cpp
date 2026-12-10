@@ -76,12 +76,47 @@ bool game_value(const char *name) {
     return name && (starts_with(name, "game.field.") || starts_with(name, "game.const."));
 }
 
-bool game_var(const char *name) { return name && (starts_with(name, "game.var.") || starts_with(name, "core.var.")); }
+// The loader-host variables the core looks up by name (and the two console flags it names core.var.*): the core's own
+// declarations, taken from its sources. Only these get a guard slot when unbound. Any other core.* name looked up as a
+// variable is not one the core declares, so it is a mistyped lookup, and it stays visible as the null it is.
+constexpr const char *kCoreVars[] = {
+    "core.combat",
+    "core.config.automatic_port_mapping",
+    "core.config.game_port",
+    "core.console_visible",
+    "core.flag.cheatsettings_dirty",
+    "core.flag.extended_limits",
+    "core.flag.host_override_active",
+    "core.flag.reload_restart_active",
+    "core.flag.startup_suppress",
+    "core.host_override_string",
+    "core.plugin_callbacks",
+    "core.plugin_count",
+    "core.plugin_host_value",
+    "core.tls.capture_buffer",
+    "core.tls.capture_handle",
+    "core.tls.capture_limit",
+    "core.tls.capture_mode",
+    "core.tls.capture_offset",
+    "core.var.debug_disabled_by_mod",
+    "core.var.reload_restart_active",
+};
 
-// A name looked up as a variable. The loader-host state the core reads (core.flag.*, core.config.*, core.plugin_host_value
-// and the like) is not named core.var.*, but an unbound one is as absent as an unbound game.var.*: the core tests the
-// pointer and falls back to a default, which would pass for the host's answer.
-bool var_lookup(const char *name) { return game_var(name) || (name && starts_with(name, "core.")); }
+bool declared_core_var(const char *name) {
+    if (!name || !starts_with(name, "core.")) return false;
+    for (const char *declared : kCoreVars)
+        if (std::strcmp(name, declared) == 0) return true;
+    // The five SRW tables: core.table.<0-4>.entries (their capacities are constants, not variables).
+    return std::strlen(name) == std::strlen("core.table.0.entries") && starts_with(name, "core.table.") &&
+           name[11] >= '0' && name[11] <= '4' && std::strcmp(name + 12, ".entries") == 0;
+}
+
+// A name looked up as a variable that the replay stands in for when unbound: game.var.*, and the loader-host variables the core
+// declares (core.flag.*, core.config.*, core.plugin_host_value and the like). An unbound one is as absent as an unbound game.var.*:
+// the core tests the pointer and falls back to a default, which would pass for the host's answer.
+bool game_var(const char *name) { return name && (starts_with(name, "game.var.") || declared_core_var(name)); }
+
+bool var_lookup(const char *name) { return game_var(name); }
 
 void (*fn_stand_in(const char *name))(void) {
     size_t i = fn_names().get(name);

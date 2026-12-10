@@ -45,6 +45,9 @@ struct OrdinalRule {
     // Why a call whose recorded return is true (AL nonzero) cannot run: its success path needs state the harness lacks. A
     // call that recorded false is replayed, since a failure before that state is reached needs none of it.
     const char *unreplayable_if_true = nullptr;
+    // Names the fake data this ordinal's answer comes from when the core cached its binding at registration, where the per-call
+    // lookup tag of the fake game cannot see it. The verdict then reads fake_agrees or fake_differs.
+    const char *fake_data = nullptr;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);

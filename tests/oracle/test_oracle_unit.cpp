@@ -159,9 +159,18 @@ void test_hook() {
     CHECK(ol_cr_bindings_get_fn(b, "other.fn.unit_probe") == nullptr);
     void *var = ol_cr_bindings_get_var(b, "game.var.unit_probe");
     CHECK(var != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(var) + 8), "game.var.unit_probe") == 0);
-    // Loader-host state the core reads is named core.<group>.<name>, not core.var.*: unbound, it is as absent.
-    void *flag = ol_cr_bindings_get_var(b, "core.flag.unit_probe");
-    CHECK(flag != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(flag)), "core.flag.unit_probe") == 0);
+    // Loader-host state the core declares is named core.<group>.<name>, not core.var.*: unbound, it is as absent.
+    void *flag = ol_cr_bindings_get_var(b, "core.flag.startup_suppress");
+    CHECK(flag != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(flag)), "core.flag.startup_suppress") == 0);
+    void *table = ol_cr_bindings_get_var(b, "core.table.3.entries");
+    CHECK(table != nullptr && std::strcmp(oracle::hook::var_for_address(reinterpret_cast<uintptr_t>(table)), "core.table.3.entries") == 0);
+    CHECK(ol_cr_bindings_get_var(b, "core.var.debug_disabled_by_mod") != nullptr);
+    // A core.* name the core does not declare is a mistyped lookup, and it stays the null it is instead of a guard slot.
+    CHECK(ol_cr_bindings_get_var(b, "core.flag.startup_supress") == nullptr);
+    CHECK(ol_cr_bindings_get_var(b, "core.flag.unit_probe") == nullptr);
+    CHECK(ol_cr_bindings_get_var(b, "core.table.5.entries") == nullptr);
+    CHECK(ol_cr_bindings_get_var(b, "core.table.3.entriez") == nullptr);
+    CHECK(ol_cr_bindings_get_var(b, "core.var.unit_probe") == nullptr);
     CHECK(ol_cr_bindings_get_var(b, "other.var.unit_probe") == nullptr);
     CHECK(sink.len == 0);
     sink.in_call = 1;
@@ -446,6 +455,34 @@ int g_gate_runs = 0;
 uint64_t counts_runs() {
     ++g_gate_runs;
     return 0;
+}
+
+// The plugin-host getter reads the host's value, which the fake game binds to its documented default; the call is checked against
+// it, tagged as fake data, and never needs_game for an absent host value.
+ol_cr_bindings_t *g_host_bindings = nullptr;
+
+uint64_t reads_plugin_host_value() {
+    auto *v = static_cast<uint32_t *>(ol_cr_bindings_get_var(g_host_bindings, "core.plugin_host_value"));
+    return v ? *v : 0;
+}
+
+void test_plugin_host_value() {
+    g_host_bindings = ol_cr_bindings_create();
+    oracle::fake_game_install(g_host_bindings);
+    CHECK(ol_cr_bindings_get_var(g_host_bindings, "core.plugin_host_value") != nullptr);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 217, "GetPluginHostValue", reinterpret_cast<void (*)(void)>(&reads_plugin_host_value));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+    oracle::Outcome o = e.step(plain_call(1, 217, 32), nullptr);
+    CHECK(o.status == oracle::kFakeAgrees && o.detail.find("core.plugin_host_value (documented default)") != std::string::npos);
+    o = e.step(plain_call(2, 217, 64), nullptr);
+    CHECK(o.status == oracle::kFakeDiffers && o.detail.find("want 0x40 got 0x20") != std::string::npos);
+    o = e.step(plain_call(3, 217, 0), nullptr);
+    CHECK(o.status == oracle::kFakeDiffers);
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(g_host_bindings);
+    g_host_bindings = nullptr;
 }
 
 void test_return_rules() {
@@ -1027,6 +1064,7 @@ int main() {
     test_float_slot();
     test_fake_data();
     test_return_rules();
+    test_plugin_host_value();
     test_exact_unless_pointer();
     test_unreplayable_ordinal();
     test_prepare_game_rules();

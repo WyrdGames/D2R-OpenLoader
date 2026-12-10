@@ -26,6 +26,9 @@ constexpr OrdinalRule kRules[] = {
     // The archive manager's request: arg 0 is the game's request struct (noname.md, section 5.1), which the capture types intptr_t.
     {168, 0, nullptr, nullptr, 1u},
     {132, 'v', nullptr},
+    // The plugin-host getter returns the host's floor-item label limit, which holds its documented default (a guaranteed nonzero
+    // value) until a config is read (released ordinal 217 note). The fake game binds that default; the call is checked against it.
+    {217, 0, nullptr, nullptr, 0, nullptr, "core.plugin_host_value (documented default)"},
     {1047, 0, "its 4th input is RSI at the patched game site, and the trace records R9 there"},
     {1051, 0, "its 4th input is RBP at the patched game site, and the trace records R9 there"},
     {1052, 0, "its 4th input is RDI at the patched game site, and the trace records R9 there"},
@@ -427,7 +430,9 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
         }
         shadow_.store(dump.p, dump.bytes);
     }
-    if (const std::string &fake = fake_game_fake_data(); !fake.empty()) {
+    std::string fake = fake_game_fake_data();
+    if (rule && rule->fake_data) fake += (fake.empty() ? "" : ", ") + std::string(rule->fake_data);
+    if (!fake.empty()) {
         std::string detail = "fake data: " + fake;
         if (!diffs.empty()) detail += "; " + diffs;
         return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);

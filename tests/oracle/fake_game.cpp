@@ -20,6 +20,8 @@ int32_t g_frame_advance_enabled = 0;
 int32_t g_frame_advance_pending_steps = 0;
 bool g_debug_disabled_by_mod = false;
 bool g_reload_restart_active = false;
+// The host's plugin-host value before any config is read: the documented default (released ordinal 217 note), never 0.
+uint32_t g_plugin_host_value = 32;
 char g_command_line_a[] = "fakegame.exe -replay";
 wchar_t g_command_line_w[] = L"fakegame.exe -replay";
 
@@ -392,6 +394,7 @@ void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_var(b, "game.var.frame_advance_pending_steps", &g_frame_advance_pending_steps);
     ol_cr_bindings_set_var(b, "core.var.debug_disabled_by_mod", &g_debug_disabled_by_mod);
     ol_cr_bindings_set_var(b, "core.var.reload_restart_active", &g_reload_restart_active);
+    ol_cr_bindings_set_var(b, "core.plugin_host_value", &g_plugin_host_value);
     ol_cr_bindings_set_var(b, "game.var.launch_command_line_a", g_command_line_a);
     ol_cr_bindings_set_var(b, "game.var.launch_command_line_w", g_command_line_w);
     ol_cr_bindings_set_fn(b, "game.fn.bit_reader_read", as_fn(&fake_bit_reader_read));
