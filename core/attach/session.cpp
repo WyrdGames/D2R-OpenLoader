@@ -115,6 +115,9 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
             plugins = host->loadedCount();
         }
         boot->signalReady(plugins);
+        if (auto* host = registry.findAs<internal::PluginHost>()) {
+            host->attachEnded();
+        }
 
         internal::writeCallbacks(outCallbacks, coreCallbacks());
         g_dispatcher.store(dispatcher.get(), std::memory_order_release);

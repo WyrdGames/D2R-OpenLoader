@@ -50,7 +50,10 @@ public:
 	EventDispatch& Events() noexcept { return events_; }
 	ServiceLeaseRegistry& Leases() noexcept { return leases_; }
 
-	void SetPhase(uint32_t phase) noexcept { phase_ = phase; }
+	void SetPhase(uint32_t phase) noexcept {
+		phase_ = phase;
+		if (onPhaseChanged) onPhaseChanged(phase);
+	}
 	[[nodiscard]] uint32_t Phase() const noexcept { return phase_; }
 	void SetCapabilities(uint64_t caps) noexcept { caps_ = caps; }
 	void AddCapability(uint64_t cap) noexcept { caps_ |= cap; }
@@ -73,9 +76,12 @@ public:
 	ol_result RunCommand(ol_plugin self, const char* line, char* outputBuffer,
 	                     size_t capacity, size_t* outLength);
 
-	// Waits for the plugin's callbacks still running on other threads and for service leases to drain, so never call
-	// it from inside a plugin callback (see DetachPlugin).
-	void RemovePlugin(ol_plugin self);
+	// Call before the unload export; false (for good) means a service is still leased, so do not run or unmap it.
+	[[nodiscard]] bool QuiescePlugin(ol_plugin self, uint32_t leaseTimeoutMs = ServiceLeaseRegistry::kDefaultDrainTimeoutMs);
+	// Closes, quiesces and removes what the plugin registered. A plugin still leased from keeps its services and
+	// leases. Waits for the plugin's callbacks still running on other threads and for service leases to drain, so
+	// never call it from inside a plugin callback (see DetachPlugin).
+	void RemovePlugin(ol_plugin self, uint32_t leaseTimeoutMs = ServiceLeaseRegistry::kDefaultDrainTimeoutMs);
 
 	// What a fault handler does instead of RemovePlugin: closes the plugin and drops its subscriptions and commands
 	// without waiting for anything, then leaves the rest (waiting out callbacks, withdrawing services, draining
@@ -85,13 +91,17 @@ public:
 	// Finishes the DetachPlugin calls that can be finished right now, and never waits: a detached plugin with a
 	// callback still running on any thread, or a lease still held on one of its services, is skipped and stays
 	// pending for a later sweep. Runs by itself when a thread's outermost event firing returns (the dispatcher's idle
-	// hook) - which is often inside another plugin's API call, holding that plugin's locks, so it must not block -
-	// and the host runs it at plugin unload. A sweep that starts while another is running returns at once.
+	// hook), when a detached plugin's last command or a lease on its service ends (NotifyDrained) - often inside
+	// another plugin's API call, holding that plugin's locks, so it must not block - and the host runs it at plugin
+	// unload. A sweep that starts while another is running returns at once.
 	void SweepDetached();
 	// Sweeps until every detached plugin is finished, for at most timeoutMs (session teardown; also runs from the
 	// destructor). Returns true when none is left. What remains at the limit has its leases revoked and its commands
 	// and details removed; callbacks that are still running cannot be waited for any longer.
 	bool DrainDetached(uint32_t timeoutMs);
+	// Something a detached plugin was waiting for ended (a call into it, or a lease on its service): sweeps again,
+	// and a sweep already running goes round once more instead of missing it. Never waits.
+	void NotifyDrained();
 	// How many detached plugins a sweep has not finished yet.
 	[[nodiscard]] size_t DetachedCount() const;
 
@@ -106,6 +116,12 @@ public:
 	// plugin code.
 	void ClosePlugin(ol_plugin self);
 	[[nodiscard]] bool IsClosed(ol_plugin self) const;
+
+	// A host service that calls into plugins, next to events and commands, connects here before plugins load.
+	// onClosePlugin: start no further call into this plugin, without waiting (any thread, inside callbacks too).
+	// onPluginIdle: none of those calls is running; call NotifyDrained when the last one of a closed plugin returns.
+	std::function<void(ol_plugin)> onClosePlugin;
+	std::function<bool(ol_plugin)> onPluginIdle;
 
 	// Test seam: called, with the handle, after a registering API call passed its first closed check and before the
 	// call inserts anything. Lets a test run a teardown inside that window.
@@ -149,12 +165,15 @@ public:
 	ConfigSetStringFn onConfigSetString;
 	VfsReadFn onVfsRead;
 	QueryServiceFn onQueryService;
+	// Told of every SetPhase, for services that follow the session phase.
+	std::function<void(uint32_t)> onPhaseChanged;
 
 	static OlSession* Active() noexcept;
 
 private:
 	// One non-waiting attempt to finish a detached plugin; false while it still has a callback running or a lease out.
 	bool TryFinishPlugin(ol_plugin self);
+	void SweepOnce() noexcept;
 	void DropPluginRemnants(ol_plugin self);
 	void BuildTable();
 
@@ -162,17 +181,21 @@ private:
 	DetailStore details_;
 	EventDispatch events_;
 	ServiceLeaseRegistry leases_;
-	uint32_t phase_ = OL_PHASE_ATTACH;
+	std::atomic<uint32_t> phase_ {OL_PHASE_ATTACH};
 	uint64_t caps_ = 0;
 	ol_image_identity image_ {};
 
 	mutable std::mutex mutex_;
 	std::vector<OlPluginRecord> plugins_;
 	std::vector<OlConsoleCommand> commands_;
+	PluginCallGate commandCalls_;
+	// Plugins found still leased from: their unload never ran, so what they hold stays held.
+	std::unordered_set<uint64_t> retained_;
 	std::unordered_set<uint64_t> faultedPlugins_;
 	std::vector<uint64_t> detachedPlugins_;
 	std::atomic<bool> hasDetached_ {false};
 	std::atomic<bool> sweeping_ {false};
+	std::atomic<bool> sweepAgain_ {false};
 	std::unordered_set<uint64_t> closed_;
 	std::shared_mutex workGate_;
 	uint64_t nextCommandHandle_ = 1;

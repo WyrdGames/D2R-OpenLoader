@@ -22,17 +22,39 @@
 // image handle answer OL_ERR_UNAVAILABLE while no UiExtObjects is bound;
 // settings apply and reset do so while no UiExtConfig is bound.
 //
+// Unload: QuiescePlugin refuses later registrations (OL_ERR_STALE_HANDLE) and drains running plugin callbacks.
+//
+// Teardown (Unbind and destruction): task admission closes first (until the next Bind, no UI-thread task is
+// queued and registerSettingsPage and registerLayoutPatch answer OL_ERR_UNAVAILABLE), queued tasks are
+// cancelled and the running one waited out, the core hooks are withdrawn and the running ones waited out,
+// calls that reach the backend are refused (OL_ERR_UNAVAILABLE) and the running ones waited out, and the
+// host then drops everything it built, before the call returns. A call being waited out keeps the backend for
+// the calls it makes itself. A teardown started from inside a table call or a backend function does not wait
+// for it; once that teardown has returned, the outer call makes no further call on the retired backend
+// (it answers OL_ERR_UNAVAILABLE where it needed one).
+// A layout patch still queued for the UI thread is dropped with its task, also when another backend takes
+// over: its handle is stale (removeLayoutPatch answers OL_ERR_STALE_HANDLE) and the plugin registers again.
+// The host drops it in discardSessionUi. For a table without that slot (a structSize short of it) the core
+// removes the settings pages and patches itself, on the UI thread: a teardown from another thread posts the
+// removals there and waits up to kTeardownUiWait for them to start. If the UI thread does not get to them
+// (it is blocked on the caller, or drops posts at session end), the call returns, what was built stays in
+// the host and the posted task does nothing when it runs. No slot detaches a child layout.
+//
 // Locking: one std::mutex guards the records. No backend function, plugin
 // callback, event sink, object map or config store is called while it is
 // held: calls copy what they need, release the lock, then call out.
 #pragma once
 
+#include <openloader/api/plugin_call_gate.h>
 #include <openloader/client/ui_ext.h>
 #include <openloader/host/backend/ui_ext.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -133,6 +155,9 @@ struct CoreLimits {
 inline constexpr uint32_t kMaxOpsPerPatch = 4096;
 inline constexpr uint32_t kMaxChoicesPerSetting = 1024;
 
+// How long a teardown off the UI thread waits for that thread (see "Teardown" above).
+inline constexpr std::chrono::milliseconds kTeardownUiWait {2000};
+
 // '*' matches one path segment, '**' any number (zero included); a NULL
 // pattern matches every path. Segments are separated by '/'.
 [[nodiscard]] bool MatchWidgetPath(const char* pattern, const char* path) noexcept;
@@ -146,20 +171,27 @@ public:
 
     // ---- composition (attach thread) ----------------------------------------
 
-    // Bind the host backend (NULL unbinds). Reads the host's limits, then
-    // calls backend->bindCore with this service's core hooks.
+    // Bind the host backend (NULL unbinds). Reads the host's limits, calls
+    // backend->bindCore with the core hooks, then unbinds a backend bound
+    // before. A backend with the same bindCore and userData as that one is the
+    // same host: its hooks are replaced, not withdrawn.
     // OL_ERR_BAD_STRUCT_SIZE for a backend whose structSize does not reach
-    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field.
-    ol_result Bind(const ol_ui_ext_backend* backend, void* userData) noexcept;
+    // getLimits, OL_ERR_INVALID_ARG for a non-zero reserved field, else what
+    // bindCore answers; a refused backend leaves the one bound before in place.
+    // beforeBind runs once that one is gone and before the replacement serves
+    // calls, so the replacement's UI thread (SetUiThread) is set there: the old
+    // backend is torn down under its own. The event mask for the listeners and
+    // hover providers already registered is posted there when Bind is not on it.
+    ol_result Bind(const ol_ui_ext_backend* backend, void* userData,
+                   const std::function<void()>& beforeBind = {}) noexcept;
     void Unbind() noexcept;
     [[nodiscard]] bool Bound() const noexcept;
 
     void SetObjects(UiExtObjects* objects) noexcept;
     void SetConfig(UiExtConfig* config) noexcept;
     void SetEvents(UiExtEvents* events) noexcept;
-    // UI-thread calls from another thread answer OL_ERR_WRONG_THREAD once a
-    // UI thread is set (default: unset, no check).
-    void SetUiThread(std::thread::id id) noexcept;
+    // Once set, UI-thread calls elsewhere answer OL_ERR_WRONG_THREAD; post queues unload cleanup to that thread.
+    void SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post);
     // The session phase (OL_PHASE_*; default OL_PHASE_RUNNING). During
     // OL_PHASE_ATTACH registerLayoutPatch may be called from any thread;
     // otherwise it is a UI-thread call like the rest.
@@ -170,9 +202,17 @@ public:
     void Uninstall() noexcept;
 
     [[nodiscard]] const ol_ui_ext_api* Table() const noexcept { return &table_; }
-    [[nodiscard]] const ol_ui_ext_core_hooks* Hooks() const noexcept { return &hooks_; }
+    [[nodiscard]] const ol_ui_ext_core_hooks* Hooks() const noexcept;
 
-    // Drops everything the plugin registered, newest first: listeners, hover
+    // Call before the plugin's unload export (see "Unload" above).
+    void QuiescePlugin(ol_plugin plugin) noexcept;
+    // For a plugin stopped after a fault: QuiescePlugin without the wait. No later listener or hover call of it
+    // starts and it registers nothing; PluginIdle says when the running ones are done.
+    void ClosePlugin(ol_plugin plugin) noexcept;
+    [[nodiscard]] bool PluginIdle(ol_plugin plugin) const noexcept;
+    // Told, on the leaving thread, when the last call of a closed plugin returns. Set before plugins register.
+    void SetDrainedHook(std::function<void()> hook) { calls_.OnClosedIdle(std::move(hook)); }
+    // Quiesces, then drops everything the plugin registered, newest first: listeners, hover
     // providers, settings pages, layout patches (the layouts are rebuilt),
     // overlay settings and child layout names.
     void OnPluginUnload(ol_plugin plugin) noexcept;
@@ -250,6 +290,8 @@ private:
         uint32_t flags = 0;
         std::string layout;
         std::vector<OpStore> ops;
+        bool committed = false; // passed its checks: part of the merged list
+        bool inHost = false;    // setLayoutOps ran or is running with it
     };
     struct LayoutState {
         bool applying = false;
@@ -298,17 +340,31 @@ private:
         bool hasTitle = false;
         std::vector<SettingStore> settings;
         uint32_t pendingChanged = 0;
+        bool inHost = false; // addSettingsPage ran or is running
+    };
+    // Shared with every task posted to the UI thread. A running task holds the mutex, so teardown
+    // waits it out; one still queued then finds its generation over.
+    struct PostedTasks {
+        std::recursive_mutex mutex;
+        std::atomic<uint64_t> generation {0};
+        UiExtService* service = nullptr;
     };
     struct Snapshot {
+        // Held while bound is true: this backend's teardown waits until the snapshot goes.
+        std::unique_ptr<api::PluginCallGate::Call> inFlight;
         bool bound = false;
         ol_ui_ext_backend be {}; // zero past the host's structSize
         void* userData = nullptr;
+        uint64_t binding = 0; // binding_ when taken; see Live
         UiExtObjects* objects = nullptr;
         UiExtConfig* config = nullptr;
         UiExtEvents* events = nullptr;
     };
 
-    [[nodiscard]] Snapshot Take() const;
+    [[nodiscard]] Snapshot Take() noexcept;
+    // False once that binding's teardown has returned. A backend call can run one on this thread, so ask
+    // before calling the same table again.
+    [[nodiscard]] bool Live(uint64_t binding) const noexcept;
     [[nodiscard]] bool OnUiThread() const noexcept;
     [[nodiscard]] bool OnUiThreadOrAttach() const noexcept;
     [[nodiscard]] uint64_t NextHandle();
@@ -317,18 +373,37 @@ private:
                           uint64_t removing, uint32_t& failed, bool addingAlone = false);
     void RaiseLayoutEvent(const Snapshot& s, const std::string& layout, uint32_t patchCount, uint32_t failed);
     void RefreshEventMask();
+    // UI thread: adds a registered page to the host unless it has it already; a refused page is dropped.
+    ol_result ShowPage(uint64_t pageId) noexcept;
+    // UI thread: applies a registered patch unless it is applied already; a refused patch is dropped.
+    ol_result CommitPatch(uint64_t patchId) noexcept;
+    // Unbind; keepHostHooks when the host holds a replacement's hooks by now, which stay.
+    void TearDown(bool keepHostHooks) noexcept;
+    // Teardown: takes the core hooks back from the host and waits out the running ones.
+    void WithdrawHooks(bool keepHostHooks) noexcept;
+    // Teardown: has the host drop what it built for this service.
+    void DiscardHostUi() noexcept;
+    // Teardown: runs work on the UI thread, or not at all, within kTeardownUiWait.
+    void RunOnUiAndWait(const std::function<void()>& work) noexcept;
+    // Queues a task for the UI thread; dropped once the service is unbound.
+    void PostToUi(std::function<void(UiExtService&)> task);
+    void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;
     void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
     ol_result WriteSetting(const Snapshot& s, uint64_t owner, const SettingStore& setting, const char* valueText,
                            bool& changed);
 
     mutable std::mutex mutex_;
     bool bound_ = false;
+    bool admitting_ = false; // new UI-thread work is accepted: bound and not tearing down
+    std::thread::id closer_ {}; // the thread tearing down: no new calls into the backend while set
+    uint64_t binding_ = 0;   // counts the binds; keys direct_
     ol_ui_ext_backend backend_ {};
     void* userData_ = nullptr;
     UiExtObjects* objects_ = nullptr;
     UiExtConfig* config_ = nullptr;
     UiExtEvents* events_ = nullptr;
     std::thread::id uiThread_ {};
+    std::function<void(std::function<void()>)> postToUi_;
     uint32_t phase_ = OL_PHASE_RUNNING;
     CoreLimits limits_ {};
     uint64_t nextHandle_ = 1;
@@ -343,11 +418,17 @@ private:
     std::vector<HoverRecord> hovers_;
     std::map<uint64_t, OverlayExtRecord> overlayExt_;
     std::vector<PageRecord> pages_;
+    // Host removals still owed for records already gone.
+    std::vector<uint64_t> pendingPageRemovals_;
+    std::vector<std::string> pendingLayouts_;
+    uintptr_t hookContext_ = 0; // what bindCore got; 0 = no hooks handed over
     uint32_t sentMask_ = 0;
     int32_t sentHover_ = 0;
 
-    ol_ui_ext_core_hooks hooks_ {};
     ol_ui_ext_api table_ {};
+    api::PluginCallGate calls_;
+    api::PluginCallGate direct_; // threads holding a bound Snapshot, by binding_
+    std::shared_ptr<PostedTasks> posted_ = std::make_shared<PostedTasks>();
 };
 
 } // namespace openloader::ui_ext

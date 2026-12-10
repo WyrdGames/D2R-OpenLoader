@@ -5,13 +5,22 @@
  *
  * Panels, widgets, UI modes and viewport, driven through ol_ui_backend.
  * All functions are UI-thread only unless marked ANY.
+ *
+ * Table calls answer OL_ERR_WRONG_THREAD off the UI thread once SetUiThread
+ * named one (default: unset, no check). Once OnPluginUnload swept a plugin,
+ * createPanel from that plugin answers OL_ERR_STALE_HANDLE. No backend
+ * function is called with the lock held: a backend may call back in.
  */
 
 #include <openloader/presentation.h>
 #include <openloader/host/backend/ui.h>
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
+#include <optional>
+#include <thread>
+#include <unordered_set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +35,10 @@ public:
     UiService& operator=(const UiService&) = delete;
 
     void SetBackend(const ol_ui_backend* backend, void* userData);
+    bool HasBackend() const;
+    /* post queues a task for that thread; panels of an off-thread unload are destroyed through it. */
+    void SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post);
+    bool OnUiThread() const;
 
     const ol_ui_api* Table() const noexcept { return &table_; }
 
@@ -66,7 +79,7 @@ private:
     struct PanelRecord {
         uint64_t          handle = 0;
         uint64_t          plugin = 0;
-        ol_ui_panel_id    backendId = 0;
+        std::optional<ol_ui_panel_id> backendId; // empty while createPanel runs
         std::string       name;
         int32_t           visible = 0;
     };
@@ -79,14 +92,22 @@ private:
         std::string text;
     };
 
+    struct Backend {
+        const ol_ui_backend* table = nullptr;
+        void*                userData = nullptr;
+    };
+
+    Backend CurrentBackend() const;
     PanelRecord* FindPanelRecord(uint64_t handle);
     WidgetRecord* FindWidgetRecord(uint64_t handle);
 
     mutable std::mutex              mutex_;
-    const ol_ui_backend*            backend_ = nullptr;
-    void*                           backendUserData_ = nullptr;
+    Backend                         backend_;
     std::vector<PanelRecord>        panels_;
     std::vector<WidgetRecord>       widgets_;
+    std::unordered_set<uint64_t>    closedPlugins_;
+    std::thread::id                 uiThread_ {};
+    std::function<void(std::function<void()>)> postToUi_;
     uint64_t                        nextPanel_ = 1;
     uint64_t                        nextWidget_ = 1;
     int32_t                         viewportW_ = 0;

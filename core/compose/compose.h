@@ -26,7 +26,8 @@
 //   5. Attach-time hooks (Boot requests them through HookService while the
 //      attach-time phase is open).
 //   6. PluginHost::loadAll (Host; ABI 4/5 plugins bound through CompatAdapter).
-//   7. Ready line [SP-01]; writeCallbacks; return OL_OK.
+//   7. Ready line [SP-01]; PluginHost::attachEnded (OL_PHASE_RUNNING);
+//      writeCallbacks; return OL_OK.
 // Any C++ exception in 2..7 is caught in the attach entry and handled like a
 // failed compose step (OL_ERR_INTERNAL, state fully rolled back).
 //
