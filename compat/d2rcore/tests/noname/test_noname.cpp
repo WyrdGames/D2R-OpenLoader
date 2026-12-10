@@ -721,25 +721,6 @@ static void test_V15_11() {
     CR_CHECK_EQ(g_plugin_fault_count, 1);
 }
 
-/* ── V15-Z01: CASC wrapper with null game slot ───────────────────────── */
-
-static void test_V15_Z01() {
-    std::fprintf(stderr, "V15-Z01: CASC wrapper with null slot\n");
-    reset_state();
-
-    ol::cr::Bindings bind = make_bindings();
-    /* Do NOT set game.slot.casc_file_manager — it stays null */
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
-
-    auto fn_165 = exports.find_by_ordinal<
-        intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(165);
-    CR_CHECK(fn_165 != nullptr);
-
-    intptr_t result = fn_165(1, 2, 3, 4);
-    CR_CHECK_EQ(result, static_cast<intptr_t>(0));
-}
-
 /* ── V15-Z02: Archive open with empty CASC ───────────────────────────── */
 
 static void* fake_archive_open_null(const char* /*path*/) {
@@ -1631,6 +1612,137 @@ static void test_V15_Z08() {
     CR_CHECK(g_log_text.find("archive request fields are unbound") != std::string::npos);
 }
 
+/* ── V15-19 / V15-Z01: CASC and archive forwards (165, 166, 179, 181, 133, 134, 160) ── */
+
+struct CascForwardCall {
+    int calls = 0;
+    intptr_t args[4] = {};
+};
+
+CascForwardCall g_casc_calls[4];
+int g_archive_calls[3] = {};
+const char* g_archive_last[3] = {};
+int g_archive_objects[3] = {};
+
+template <int I>
+static intptr_t fake_casc_slot(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    g_casc_calls[I].calls++;
+    g_casc_calls[I].args[0] = a;
+    g_casc_calls[I].args[1] = b;
+    g_casc_calls[I].args[2] = c;
+    g_casc_calls[I].args[3] = d;
+    return 0x100 + I;
+}
+
+template <int I>
+static void* fake_archive_slot(const char* path) {
+    g_archive_calls[I]++;
+    g_archive_last[I] = path;
+    return &g_archive_objects[I];
+}
+
+struct CascForwardCase {
+    int ordinal;
+    const char* slot;
+};
+
+constexpr CascForwardCase kCascForwards[] = {
+    {165, "game.slot.casc_file_manager"},
+    {166, "game.slot.casc_prefetch_summary"},
+    {179, "game.slot.casc_tvfs_parse"},
+    {181, "game.slot.casc_open_tact"},
+};
+
+constexpr CascForwardCase kArchiveForwards[] = {
+    {133, "game.slot.archive_open"},
+    {134, "game.slot.archive_lookup"},
+    {160, "game.slot.archive_open_logged"},
+};
+
+static void reset_casc_forward_state() {
+    for (auto& c : g_casc_calls) c = CascForwardCall{};
+    for (int i = 0; i < 3; ++i) {
+        g_archive_calls[i] = 0;
+        g_archive_last[i] = nullptr;
+    }
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+static void test_V15_19() {
+    std::fprintf(stderr, "V15-19: CASC and archive wrappers forward to their game slots\n");
+    reset_state();
+    reset_casc_forward_state();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn(kCascForwards[0].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<0>));
+    bind.set_fn(kCascForwards[1].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<1>));
+    bind.set_fn(kCascForwards[2].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<2>));
+    bind.set_fn(kCascForwards[3].slot, reinterpret_cast<void(*)(void)>(&fake_casc_slot<3>));
+    bind.set_fn(kArchiveForwards[0].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<0>));
+    bind.set_fn(kArchiveForwards[1].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<1>));
+    bind.set_fn(kArchiveForwards[2].slot, reinterpret_cast<void(*)(void)>(&fake_archive_slot<2>));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    for (int i = 0; i < 4; ++i) {
+        auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(kCascForwards[i].ordinal);
+        CR_CHECK(fn != nullptr);
+        CR_CHECK_EQ(fn(11 + i, 22, 33, 44), static_cast<intptr_t>(0x100 + i));
+        CR_CHECK_EQ(g_casc_calls[i].calls, 1);
+        CR_CHECK_EQ(g_casc_calls[i].args[0], static_cast<intptr_t>(11 + i));
+        CR_CHECK_EQ(g_casc_calls[i].args[1], static_cast<intptr_t>(22));
+        CR_CHECK_EQ(g_casc_calls[i].args[2], static_cast<intptr_t>(33));
+        CR_CHECK_EQ(g_casc_calls[i].args[3], static_cast<intptr_t>(44));
+    }
+
+    static const char kPath[] = "data/global/excel/levels.txt";
+    for (int i = 0; i < 3; ++i) {
+        auto fn = exports.find_by_ordinal<void*(const char*)>(kArchiveForwards[i].ordinal);
+        CR_CHECK(fn != nullptr);
+        CR_CHECK(fn(kPath) == &g_archive_objects[i]);
+        CR_CHECK_EQ(g_archive_calls[i], 1);
+        CR_CHECK(g_archive_last[i] == kPath);
+    }
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_V15_Z01() {
+    std::fprintf(stderr, "V15-Z01: CASC and archive wrappers with null game slots\n");
+    reset_state();
+    reset_casc_forward_state();
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    for (const auto& c : kCascForwards) {
+        auto fn = exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(c.ordinal);
+        CR_CHECK(fn != nullptr);
+        CR_CHECK_EQ(fn(1, 2, 3, 4), static_cast<intptr_t>(0));
+    }
+    for (const auto& c : kArchiveForwards) {
+        auto fn = exports.find_by_ordinal<void*(const char*)>(c.ordinal);
+        CR_CHECK(fn != nullptr);
+        CR_CHECK(fn("data/global/ui.dc6") == nullptr);
+    }
+
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;ERROR;"));
+    for (const char* line : {"CASCFileManager: game.slot.casc_file_manager is unbound",
+                             "CASCPrefetchSummary: game.slot.casc_prefetch_summary is unbound",
+                             "CASCTVFSParse: game.slot.casc_tvfs_parse is unbound",
+                             "CASCOpenTactPath: game.slot.casc_open_tact is unbound",
+                             "TLSArchiveOpen: game.slot.archive_open is unbound",
+                             "ArchiveLookup: game.slot.archive_lookup is unbound",
+                             "ArchiveOpenLogged: game.slot.archive_open_logged is unbound"})
+        CR_CHECK(g_log_text.find(line) != std::string::npos);
+
+    g_log_levels.clear();
+    CR_CHECK_EQ(exports.find_by_ordinal<intptr_t(intptr_t, intptr_t, intptr_t, intptr_t)>(172)(1, 2, 3, 4),
+                static_cast<intptr_t>(0));
+    CR_CHECK(g_log_levels.empty());
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -1668,6 +1780,7 @@ int main() {
     test_V15_16();
     test_V15_17();
     test_V15_18();
+    test_V15_19();
     test_V15_15_data_path_length();
     test_V15_Z01();
     test_V15_Z02();

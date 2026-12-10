@@ -207,9 +207,11 @@ static bool mock_orig_bool(uint8_t) {
     return true;
 }
 
-static void mock_create_orig(void* text) {
+static int g_excel_file = 0;
+static void* mock_create_orig(void* text) {
     g_orig_called = true;
     g_orig_text_arg = text;
+    return &g_excel_file;
 }
 
 static void mock_orig_void(bool) { g_orig_called = true; }
@@ -789,7 +791,7 @@ static void test_v23_v24() {
 }
 
 static void test_v25_v27() {
-    auto fn = get_exp<void(void*)>(1184);
+    auto fn = get_exp<void*(void*)>(1184);
     // V25: "a\nb\r\nc\n" -> "a\r\nb\r\nc\r\n"
     {
         const char* src = "a\nb\r\nc\n";
@@ -800,7 +802,7 @@ static void test_v25_v27() {
         g_orig_called = false;
         g_orig_text_arg = nullptr;
         { INTERCEPT_BEGIN()
-            fn(&v);
+            CR_CHECK(fn(&v) == &g_excel_file);
             CR_CHECK(g_orig_called);
             auto* d = static_cast<char*>(v.data);
             std::string r(d, static_cast<size_t>(v.count));
@@ -817,7 +819,7 @@ static void test_v25_v27() {
         FakeVec v{buf, 1, 4};
         g_orig_called = false;
         { INTERCEPT_BEGIN()
-            fn(&v);
+            CR_CHECK(fn(&v) == &g_excel_file);
             CR_CHECK(g_orig_called);
             std::string r(static_cast<char*>(v.data), static_cast<size_t>(v.count));
             CR_CHECK(r == "\r\n");
@@ -833,11 +835,28 @@ static void test_v25_v27() {
         FakeVec v{buf, 3, 4};
         g_orig_called = false;
         { INTERCEPT_BEGIN()
-            fn(&v);
+            CR_CHECK(fn(&v) == &g_excel_file);
             CR_CHECK(g_orig_called);
           INTERCEPT_EXPECT_OK()
         }
         std::free(v.data);
+    }
+
+    // Unbound original: logged, text left alone, no file.
+    {
+        char buf[4] = {'a', '\n', 0, 0};
+        FakeVec v{buf, 2, 4};
+        auto* b = const_cast<ol_cr_bindings_t*>(g_bind);
+        ol_cr_bindings_set_fn(b, "game.fn.CreateExcelFile.original", nullptr);
+        g_log.clear();
+        { INTERCEPT_BEGIN()
+            CR_CHECK(fn(&v) == nullptr);
+            CR_CHECK(log_has("ERROR", "game.fn.CreateExcelFile.original is not bound"));
+            CR_CHECK_EQ(v.count, (int64_t)2);
+          INTERCEPT_EXPECT_OK()
+        }
+        ol_cr_bindings_set_fn(b, "game.fn.CreateExcelFile.original",
+            reinterpret_cast<void(*)(void)>(&mock_create_orig));
     }
 }
 
@@ -1165,6 +1184,19 @@ static void test_v43_v45() {
         reinterpret_cast<void(*)(void)>(&mock_get_item_records));
 }
 
+static void check_str_view_field_unbound(const char* name, size_t off, const FakeStrView* sv) {
+    auto fn = get_exp<const char*(const void*)>(1201);
+    auto* b = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_const(b, name, 0);
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        CR_CHECK(fn(sv)[0] == '\0');
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", (std::string(name) + " is not bound").c_str()));
+    ol_cr_bindings_set_field(b, name, static_cast<intptr_t>(off));
+}
+
 static void test_v46_v47() {
     auto fn = get_exp<const char*(const void*)>(1201);
     // V46: store has d2r:Hello = "Hi"
@@ -1178,12 +1210,34 @@ static void test_v46_v47() {
       INTERCEPT_EXPECT_OK()
     }
 
+    // The key view is not NUL-terminated: only its length counts.
+    FakeStrView svp{"HelloWorld", 5};
+    { INTERCEPT_BEGIN()
+        CR_CHECK(std::strcmp(fn(&svp), "Hi") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
     // V47: key not found, missing text null -> ""
     g_missing_text_val = nullptr;
     FakeStrView sv2{"NotThere", 8};
     { INTERCEPT_BEGIN()
         const char* r = fn(&sv2);
         CR_CHECK(r != nullptr && r[0] == '\0');
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // A NUL inside the view is rejected, not cut short to "Hello".
+    FakeStrView svn{"Hello\0x", 7};
+    { INTERCEPT_BEGIN()
+        CR_CHECK(fn(&svn)[0] == '\0');
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Each view field unbound in turn: missing text and a logged miss, no read through offset 0.
+    check_str_view_field_unbound("game.field.str_view.data", offsetof(FakeStrView, data), &sv);
+    check_str_view_field_unbound("game.field.str_view.length", offsetof(FakeStrView, length), &sv);
+    { INTERCEPT_BEGIN()
+        CR_CHECK(std::strcmp(fn(&sv), "Hi") == 0);
       INTERCEPT_EXPECT_OK()
     }
     st.by_key.clear();
@@ -2359,7 +2413,7 @@ static void test_record_mode_keeps_memory_safety_aborts() {
             static char text[] = "a\nb";
             static FakeVec v{text, 3, 3};
             g_alloc_fails = true;
-            t.find_by_ordinal<void(void*)>(1184)(&v); }},
+            t.find_by_ordinal<void*(void*)>(1184)(&v); }},
         {"vector storage allocation failed", [](ol::cr::ExportTable& t) {
             static FakeVec v{nullptr, 0, 0};
             g_alloc_fails = true;
@@ -2400,12 +2454,12 @@ static void test_vector_external_is_capacity_bit() {
     std::free(o.data);
 
     // CreateExcelFile: external text with room is not rewritten in place.
-    auto create = get_exp<void(void*)>(1184);
+    auto create = get_exp<void*(void*)>(1184);
     char ext_text[8] = {'a', '\n', 0, 0, 0, 0, 0, 0};
     FakeVec t{ext_text, 2, 8 | kExt};
     g_orig_text_arg = nullptr;
     { INTERCEPT_BEGIN()
-        create(&t);
+        CR_CHECK(create(&t) == &g_excel_file);
         CR_CHECK(g_orig_text_arg != &t);
         CR_CHECK(t.data == ext_text);
         CR_CHECK_EQ(t.count, (int64_t)2);
