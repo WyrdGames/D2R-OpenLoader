@@ -185,11 +185,16 @@ void test_required_bindings() {
         "game.fn.text_locale",      "game.fn.audio_locale",        "game.fn.memory_budget",
         "game.fn.table_bin_build",  "game.fn.native_game_task",    "game.fn.key_down",
         "game.fn.key_up",
+        "game.field.archive_request.build_info_path", "game.field.archive_request.data_path",
+        "game.field.archive_request.app_id_backed",   "game.field.archive_request.static_config",
     };
     for (const char *name : required) {
         missing = ol_cr_first_unbound_required(b);
         CR_CHECK(missing && std::strcmp(missing, name) == 0);
-        CR_CHECK(ol_cr_bindings_set_fn(b, name, &cr_test::stub_fn));
+        if (std::strncmp(name, "game.field.", 11) == 0)
+            CR_CHECK(ol_cr_bindings_set_field(b, name, 0));
+        else
+            CR_CHECK(ol_cr_bindings_set_fn(b, name, &cr_test::stub_fn));
     }
     CR_CHECK(ol_cr_first_unbound_required(b) == nullptr);
     ol_cr_bindings_destroy(b);

@@ -9,11 +9,16 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <initializer_list>
 #include <new>
+#include <string>
+#include <system_error>
 
 namespace {
 
@@ -197,6 +202,13 @@ struct NonameBindings {
 
     /* Core log sink: (level, message) */
     void (*core_log)(const char* level, const char* message);
+
+    /* game.field — archive-manager request (ordinal 168) */
+    bool archive_request_bound;
+    intptr_t f_request_build_info_path;
+    intptr_t f_request_data_path;
+    intptr_t f_request_app_id_backed;
+    intptr_t f_request_static_config;
 };
 
 static NonameBindings g_nb{};
@@ -520,12 +532,66 @@ static intptr_t NONAME_167(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return 0;
 }
 
+// A request path field: character pointer, then length.
+struct RequestPath {
+    const char* data;
+    size_t size;
+};
+
+constexpr char kBuildInfoName[] = ".build.info";
+constexpr char kBuildConfigName[] = ".build.config";
+constexpr size_t kProbePathCapacity = 1024;
+constexpr size_t kMaxDataPathLength = kProbePathCapacity - 1 - sizeof(kBuildConfigName);
+
+static RequestPath read_request_path(const uint8_t* request, intptr_t offset) {
+    RequestPath p{};
+    std::memcpy(&p, request + offset, sizeof(p));
+    return p;
+}
+
+static bool ends_with_build_info(const RequestPath& path) {
+    const size_t n = sizeof(kBuildInfoName) - 1;
+    if (!path.data || path.size < n) return false;
+    const char* tail = path.data + path.size - n;
+    for (size_t i = 0; i < n; ++i) {
+        const auto lower = static_cast<char>(std::tolower(static_cast<unsigned char>(tail[i])));
+        if (lower != kBuildInfoName[i]) return false;
+    }
+    return true;
+}
+
+static bool static_build_config_present(const RequestPath& data_path) {
+    if (!data_path.data || data_path.size == 0 || data_path.size > kMaxDataPathLength) return false;
+    std::string probe(data_path.data, data_path.size);
+    if (probe.back() != '/' && probe.back() != '\\') probe += '/';
+    probe += kBuildConfigName;
+    std::error_code ec;
+    const auto status = std::filesystem::status(probe, ec);
+    return !ec && std::filesystem::exists(status) && !std::filesystem::is_directory(status);
+}
+
 static intptr_t NONAME_168(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    auto* request = reinterpret_cast<uint8_t*>(a);
+    bool selected = false;
+    bool static_config = false;
+    if (request && !g_nb.archive_request_bound) {
+        log_line("ERROR", "CASCArchiveManagerInit: the archive request fields are unbound; storage left as requested");
+    } else if (request &&
+               ends_with_build_info(read_request_path(request, g_nb.f_request_build_info_path))) {
+        static_config = static_build_config_present(read_request_path(request, g_nb.f_request_data_path));
+        request[g_nb.f_request_app_id_backed] = 1;
+        request[g_nb.f_request_static_config] = static_config ? 1 : 0;
+        selected = true;
+        log_line("INFO", static_config ? "CASCArchiveManagerInit: storage app-id backed with static build config"
+                                       : "CASCArchiveManagerInit: storage app-id backed (no static build config)");
+    }
+    intptr_t result = 0;
     try {
         if (g_nb.slot_casc_archive_init)
-            return g_nb.slot_casc_archive_init(a, b, c, d);
+            result = g_nb.slot_casc_archive_init(a, b, c, d);
     } catch (...) {}
-    return 0;
+    if (selected && static_config) request[g_nb.f_request_app_id_backed] = 0;
+    return result;
 }
 
 static intptr_t NONAME_169(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
@@ -1390,6 +1456,10 @@ extern "C" const char* const ol_cr_noname_required[] = {
     "game.fn.native_game_task",
     "game.fn.key_down",
     "game.fn.key_up",
+    "game.field.archive_request.build_info_path",
+    "game.field.archive_request.data_path",
+    "game.field.archive_request.app_id_backed",
+    "game.field.archive_request.static_config",
     nullptr,
 };
 
@@ -1574,6 +1644,20 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* Startup stage log */
     g_nb.log_init_stage = get_slot<decltype(g_nb.log_init_stage)>(bindings, "core.fn.log_init_stage");
     g_nb.core_log = get_slot<decltype(g_nb.core_log)>(bindings, "core.fn.log");
+
+    /* game.field — archive-manager request */
+    g_nb.archive_request_bound = true;
+    for (const char* name : {"game.field.archive_request.build_info_path", "game.field.archive_request.data_path",
+                             "game.field.archive_request.app_id_backed", "game.field.archive_request.static_config"}) {
+        ol_cr_binding_kind_t kind{};
+        ol_cr_binding_value_t value{};
+        if (!ol_cr_bindings_get(bindings, name, &kind, &value) || kind != OL_CR_BIND_FIELD)
+            g_nb.archive_request_bound = false;
+    }
+    g_nb.f_request_build_info_path = get_field(bindings, "game.field.archive_request.build_info_path");
+    g_nb.f_request_data_path = get_field(bindings, "game.field.archive_request.data_path");
+    g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
+    g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
     /* ── Register all 151 exports ──────────────────────────────────────── */
 

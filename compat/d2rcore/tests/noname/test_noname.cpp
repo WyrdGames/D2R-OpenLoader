@@ -1,7 +1,7 @@
 /*
  * test_noname.cpp — Synthetic test vectors for group 15 (NONAME, 151 exports).
  *
- * All 21 vectors from docs/specs/d2rcore-compat/noname.md §17.
+ * All 23 vectors from docs/specs/d2rcore-compat/noname.md §17.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <string>
 
@@ -1086,6 +1088,146 @@ static void test_V15_Z07() {
         CR_CHECK(g_log_text.find(std::string(name) + " is unbound") != std::string::npos);
 }
 
+/* ── V15-15 / V15-Z08: Archive-manager storage selection (ordinal 168) ── */
+
+constexpr intptr_t kReqBuildInfo = 0x10;
+constexpr intptr_t kReqDataPath = 0x30;
+constexpr intptr_t kReqAppIdBacked = 0x50;
+constexpr intptr_t kReqStaticConfig = 0x51;
+
+struct FakeRequest {
+    alignas(8) uint8_t bytes[0x60] = {};
+    std::string build_info;
+    std::string data_path;
+
+    void set_paths(const std::string& info, const std::string& data) {
+        build_info = info;
+        data_path = data;
+        const char* p = build_info.c_str();
+        size_t n = build_info.size();
+        std::memcpy(bytes + kReqBuildInfo, &p, sizeof(p));
+        std::memcpy(bytes + kReqBuildInfo + 8, &n, sizeof(n));
+        p = data_path.c_str();
+        n = data_path.size();
+        std::memcpy(bytes + kReqDataPath, &p, sizeof(p));
+        std::memcpy(bytes + kReqDataPath + 8, &n, sizeof(n));
+    }
+};
+
+int g_archive_init_calls = 0;
+uint8_t g_seen_app_id = 0xEE;
+uint8_t g_seen_static = 0xEE;
+
+static intptr_t fake_archive_init(intptr_t request, intptr_t, intptr_t, intptr_t) {
+    g_archive_init_calls++;
+    const auto* r = reinterpret_cast<const uint8_t*>(request);
+    g_seen_app_id = r[kReqAppIdBacked];
+    g_seen_static = r[kReqStaticConfig];
+    return 1;
+}
+
+using ArchiveInitExport = intptr_t(intptr_t, intptr_t, intptr_t, intptr_t);
+
+static ArchiveInitExport* archive_init_export(ol::cr::ExportTable& exports, bool bind_fields) {
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bind.set_fn("game.slot.casc_archive_init", reinterpret_cast<void(*)(void)>(&fake_archive_init));
+    if (bind_fields) {
+        bind.set_field("game.field.archive_request.build_info_path", kReqBuildInfo);
+        bind.set_field("game.field.archive_request.data_path", kReqDataPath);
+        bind.set_field("game.field.archive_request.app_id_backed", kReqAppIdBacked);
+        bind.set_field("game.field.archive_request.static_config", kReqStaticConfig);
+    }
+    ol_cr_register_noname(exports.get(), bind.get());
+    return exports.find_by_ordinal<ArchiveInitExport>(168);
+}
+
+static void reset_archive_state() {
+    g_archive_init_calls = 0;
+    g_seen_app_id = 0xEE;
+    g_seen_static = 0xEE;
+    g_log_levels.clear();
+    g_log_text.clear();
+}
+
+static void test_V15_15() {
+    std::fprintf(stderr, "V15-15: Archive-manager storage selection\n");
+    reset_state();
+    reset_archive_state();
+    ol::cr::ExportTable exports;
+    auto fn_168 = archive_init_export(exports, true);
+    CR_CHECK(fn_168 != nullptr);
+
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("ol_v15_15_" + std::to_string(reinterpret_cast<uintptr_t>(&root)));
+    const fs::path plain = root / "plain" / "data";
+    const fs::path with_config = root / "config" / "data";
+    const fs::path with_dir = root / "dir" / "data";
+    std::error_code ec;
+    fs::create_directories(plain, ec);
+    fs::create_directories(with_config, ec);
+    fs::create_directories(with_dir / ".build.config", ec);
+    std::ofstream(with_config / ".build.config") << "x";
+
+    FakeRequest req;
+    req.set_paths("c:/game/.Build.Info", plain.generic_string());
+    req.bytes[kReqStaticConfig] = 1;
+    CR_CHECK_EQ(fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0), static_cast<intptr_t>(1));
+    CR_CHECK_EQ(g_archive_init_calls, 1);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(req.bytes[kReqAppIdBacked], static_cast<uint8_t>(1));
+    CR_CHECK_EQ(req.bytes[kReqStaticConfig], static_cast<uint8_t>(0));
+    CR_CHECK(g_log_text.find("app-id backed (no static build config)") != std::string::npos);
+
+    reset_archive_state();
+    req = FakeRequest{};
+    req.set_paths("c:/game/.build.info", with_config.generic_string() + "/");
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(req.bytes[kReqAppIdBacked], static_cast<uint8_t>(0));
+    CR_CHECK_EQ(req.bytes[kReqStaticConfig], static_cast<uint8_t>(1));
+
+    reset_archive_state();
+    req = FakeRequest{};
+    req.set_paths("c:/game/.build.info", with_dir.generic_string());
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(0));
+
+    reset_archive_state();
+    req = FakeRequest{};
+    req.set_paths("c:/game/build.cfg", plain.generic_string());
+    req.bytes[kReqStaticConfig] = 1;
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_archive_init_calls, 1);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(1));
+    CR_CHECK(g_log_levels.empty());
+
+    fs::remove_all(root, ec);
+}
+
+static void test_V15_Z08() {
+    std::fprintf(stderr, "V15-Z08: Archive-manager request fields unbound\n");
+    reset_state();
+    reset_archive_state();
+    ol::cr::ExportTable exports;
+    auto fn_168 = archive_init_export(exports, false);
+    CR_CHECK(fn_168 != nullptr);
+
+    FakeRequest req;
+    req.set_paths("c:/game/.build.info", "c:/game/data");
+    req.bytes[kReqStaticConfig] = 1;
+    fn_168(reinterpret_cast<intptr_t>(req.bytes), 0, 0, 0);
+    CR_CHECK_EQ(g_archive_init_calls, 1);
+    CR_CHECK_EQ(g_seen_app_id, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(g_seen_static, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("archive request fields are unbound") != std::string::npos);
+}
+
 /* ── Export count verification ───────────────────────────────────────── */
 
 static void test_export_count() {
@@ -1117,6 +1259,7 @@ int main() {
     test_V15_12();
     test_V15_13();
     test_V15_14();
+    test_V15_15();
     test_V15_Z01();
     test_V15_Z02();
     test_V15_Z03();
@@ -1124,6 +1267,7 @@ int main() {
     test_V15_Z05();
     test_V15_Z06();
     test_V15_Z07();
+    test_V15_Z08();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

@@ -32,7 +32,7 @@ typedef struct ol_cr_group_desc {
     const char             *name;      /* group name, e.g. "kernel32"     */
     ol_cr_group_register_fn reg;       /* registers the group's exports  */
     size_t                  expected;  /* exports the group registers    */
-    const char *const      *required;  /* null-terminated fn bindings the group needs, or null */
+    const char *const      *required;  /* null-terminated bindings the group needs, or null */
 } ol_cr_group_desc_t;
 
 /* The fifteen groups in registration order; *out_count receives 15. */

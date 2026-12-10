@@ -125,7 +125,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 165 | CASC | `__cdecl` | File manager wrapper (logs, then calls game) | yes |
 | 166 | CASC | `__cdecl` | Prefetch summary wrapper | yes |
 | 167 | CASC | `__cdecl` | Fetch/keep decision wrapper | yes |
-| 168 | CASC | `__cdecl` | Archive manager init; checks `.build.info` attributes | yes |
+| 168 | CASC | `__cdecl` | Archive manager init; selects app-id backed or static-config storage | yes |
 | 169 | CASC | `__cdecl` | Residency check wrapper | yes |
 | 170 | CASC | `__cdecl` | Materialize wrapper | yes |
 | 171 | CASC | `__cdecl` | Progress callback wrapper | yes |
@@ -395,7 +395,7 @@ game function.
 | 165 | `FileManager` | `game.slot.casc_file_manager` | — |
 | 166 | `PrefetchSummary` | `game.slot.casc_prefetch_summary` | — |
 | 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | — |
-| 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Also calls `GetFileAttributesA` on `.build.info` to verify it exists. |
+| 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Selects the request's storage first (§5.1). |
 | 169 | `ResidencyCheck` | `game.slot.casc_residency` | — |
 | 170 | `Materialize` | `game.slot.casc_materialize` | — |
 | 171 | `ProgressCallback` | `game.slot.casc_progress_cb` | — |
@@ -413,6 +413,31 @@ game function.
 
 Each wrapper's return type and parameter list match the game slot exactly. The log line
 format is `"[CASC] <Label>(<params summary>)"`. Local storage only; no network calls.
+
+### 5.1 Storage selection (ordinal 168)
+
+The first argument is the game's archive-manager request. Four `game.field.archive_request.*`
+bindings describe it:
+- `build_info_path` and `data_path` are each a character pointer followed by a length;
+- `app_id_backed` and `static_config` are single bytes.
+
+Before it calls the game:
+
+1. If the build-info path is at least 11 characters long and ends in `.build.info` (case
+   insensitive), the export probes `<data_path>/.build.config`. It adds the `/` only when the data
+   path does not already end in `/` or `\`. The probe runs only when the data path is 1 to 1009
+   characters long, so the probe path fits in 1024 bytes.
+2. If it applied rule 1, it sets `app_id_backed = 1` and sets `static_config` to 1 when the probe
+   found a file (not a directory), else 0. A normal Battle.net install has no `.build.config`, so
+   it gets app-id backed storage. The export logs the choice at INFO.
+3. Otherwise it leaves both bytes as the request has them.
+
+After the game call, if rule 2 chose static-config storage, it clears `app_id_backed` again. It
+returns the game's result unchanged.
+
+The four fields are required bindings (§16.1). If they are unbound anyway, the export logs
+`CASCArchiveManagerInit: the archive request fields are unbound; storage left as requested` at
+ERROR and forwards without selecting.
 
 ## 6. Excel/archive exports (ordinals 122, 133, 134, 160, 183, 219)
 
@@ -967,7 +992,7 @@ These are pure compute functions with no side effects beyond their output parame
 | `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `session.protocol_byte` |
+| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting`, `plugin_string` |
@@ -979,7 +1004,9 @@ These are pure compute functions with no side effects beyond their output parame
 
 The group's descriptor lists the bindings it cannot run without, in this order:
 `game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
-`memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`. Each of those
+`memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, then the four
+`game.field.archive_request.*` fields (§5.1). A field counts as bound when it is present with the
+field kind; a function, when it is present and non-null. Each of the function
 exports, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
 at ERROR and returns a neutral value (0, null, or `0xFFFFFFFF` for the locale indices). `ol_cr_first_unbound_required(bindings)` returns the first listed name
 that is absent or bound to a null function, or null when all are set. A host calls it before
@@ -1117,6 +1144,19 @@ Steam mode is not supported`.
 **Expected:** each binding is called once with the arguments unchanged; each export returns the
 binding's value unchanged; nothing is logged.
 
+#### V15-15: Archive-manager storage selection
+
+**Setup:** the four request fields are bound to test offsets. `game.slot.casc_archive_init`
+records the two storage bytes it sees.
+**Call:** ordinal 168 with build-info path `.Build.Info` and a data directory without `.build.config`.
+**Expected:** the game sees `app_id_backed = 1, static_config = 0`; the same afterwards; one INFO line.
+**Call:** the same, with `.build.config` present as a file.
+**Expected:** the game sees `1, 1`; afterwards `0, 1`.
+**Call:** the same, with `.build.config` as a directory.
+**Expected:** the game sees `1, 0`.
+**Call:** a build-info path not ending in `.build.info`, with the request bytes `0, 1`.
+**Expected:** the bytes stay `0, 1`; nothing is logged.
+
 #### V15-14: Audio locale range and the budget record
 
 **Call:** ordinal 127 with the game returning 12, then 13, then `0xFFFFFFFF`.
@@ -1174,3 +1214,10 @@ the game slot is not bound).
 **Call:** each forward ordinal once.
 **Expected:** 0 or null from each, `0xFFFFFFFF` from 126 and 127; nine ERROR lines, each naming
 its `game.fn.*` binding.
+
+#### V15-Z08: Archive-manager request fields unbound
+
+**Setup:** the four request fields are absent.
+**Call:** ordinal 168 with a `.build.info` request whose bytes are `0, 1`.
+**Expected:** the game is still called and sees `0, 1`; one ERROR line saying the archive request
+fields are unbound.
