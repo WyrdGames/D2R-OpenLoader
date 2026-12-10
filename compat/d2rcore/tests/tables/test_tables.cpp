@@ -1670,6 +1670,24 @@ static void test_v77_v78() {
       INTERCEPT_EXPECT_OK()
     }
     CR_CHECK(log_has("ERROR", "game.field.string_set_node.id is not bound"));
+
+    // V90, set 0: the import is skipped but step 3 still rebuilds the store.
+    static int v90_rebuilds;
+    v90_rebuilds = 0;
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
+    g_tcs.RebuildStringStore = []() -> uint32_t { ++v90_rebuilds; return 5; };
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        uint32_t r = fn(0);
+        CR_CHECK_EQ(r, (uint32_t)5);
+        CR_CHECK_EQ(v90_rebuilds, 1);
+        CR_CHECK(get_store(0).by_key.empty());
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", "Game string set 0 is not imported"));
+    g_tcs.RebuildStringStore = nullptr;
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", nullptr);
+
     ol_cr_bindings_set_field(bind, "game.field.string_set_node.id", offsetof(FakeStringNode, id));
     ol_cr_bindings_set_var(bind, "game.var.string_set_alt", nullptr);
 }

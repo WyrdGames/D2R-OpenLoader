@@ -1304,6 +1304,13 @@ static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
 // Section 6: Namespaced strings
 // =====================================================================
 
+// 6.2 step 3: set 0 merges mod and loader strings over the imported game strings.
+static uint32_t RebuildAfterStringImport(uint8_t set) {
+    if (set == 0 && g_tcs.RebuildStringStore)
+        return g_tcs.RebuildStringStore();
+    return 1;
+}
+
 // 6.2 LoadNamespacedStringTableSet (1200)
 static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
     auto orig = bfn<bool(uint8_t)>("game.fn.LoadNamespacedStringTableSet.original");
@@ -1325,7 +1332,7 @@ static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
         std::snprintf(msg, sizeof(msg),
             "Game string set %u is not imported: %s is not bound.", static_cast<unsigned>(set), missing);
         TablesLog("ERROR", msg);
-        return 1;
+        return RebuildAfterStringImport(set);
     }
 
     auto bucket_count = static_cast<size_t>(fr<uint64_t>(ss, bfld("game.field.string_set.bucket_count")));
@@ -1363,9 +1370,7 @@ static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
         st.loaded = true;
     }
 
-    if (set == 0 && g_tcs.RebuildStringStore)
-        return g_tcs.RebuildStringStore();
-    return 1;
+    return RebuildAfterStringImport(set);
 }
 
 // 6.3 ResolveNamespacedStringKey (1201)
