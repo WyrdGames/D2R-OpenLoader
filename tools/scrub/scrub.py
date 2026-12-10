@@ -42,6 +42,7 @@ class Violation:
     line: int
     rule: str
     message: str
+    redact: bool = field(default=False, compare=False)
 
     def format(self) -> str:
         return f"{self.location}:{self.line}: {self.rule}: {self.message}"
@@ -460,10 +461,16 @@ def is_manifest_path(path: str) -> bool:
     return any(path_matches(g, path) for g in MANIFEST_FAKEGAME_GLOBS)
 
 
-def real_image_manifest_problem(path: str) -> Optional[str]:
+def real_image_manifest_problem(path: str, is_tree: bool = False) -> Optional[str]:
     if any(path_matches(g, path) for g in MANIFEST_BUILD_GLOBS):
         return "manifests/builds/ is not allowed: open manifests exist only for the fakegame (manifests/fakegame/)"
     parts = path.split("/")
+    if is_tree:
+        if any(parts[i] == "manifests" and parts[i + 1] == "builds" for i in range(len(parts) - 1)):
+            return "manifests/builds/ is not allowed: open manifests exist only for the fakegame (manifests/fakegame/)"
+        if parts[0] == "manifests" and len(parts) >= 2 and parts[1] not in MANIFEST_ALLOWED_DIRS:
+            return "only manifests/schema/ and manifests/fakegame/ are allowed under manifests/"
+        return None
     if parts[0] == "manifests" and (len(parts) < 3 or parts[1] not in MANIFEST_ALLOWED_DIRS):
         return "only manifests/schema/ and manifests/fakegame/ are allowed under manifests/"
     return None
@@ -719,44 +726,52 @@ class Scrubber:
             return pub + list(self.private_content_rules)
         return list(self.private_content_rules)
 
-    def check_path(self, path: str, location: Optional[str] = None) -> list:
+    def matches_private(self, text: str) -> bool:
+        return any(r.regex.search(text) for r in self.private)
+
+    def check_path(self, path: str, location: Optional[str] = None, is_tree: bool = False) -> list:
         loc = location or path
+        redact = self.matches_private(path)
         out = []
         lower = path.lower()
         if not any(path_matches(g, path) for g in self.ext_exempt):
             for suffix in BANNED_SUFFIXES:
                 if lower.endswith(suffix):
-                    out.append(Violation(loc, 0, "EXT-BANNED", f"banned file type '{suffix}'"))
+                    out.append(Violation(loc, 0, "EXT-BANNED", f"banned file type '{suffix}'", redact=redact))
                     break
-        out += [Violation(v.location, 0, v.rule, v.message) for v in self.scan_text(path, self.path_rules, path, loc)]
-        problem = real_image_manifest_problem(path)
+        out += [
+            Violation(v.location, 0, v.rule, v.message, redact=redact)
+            for v in self.scan_text(path, self.path_rules, path, loc)
+        ]
+        problem = real_image_manifest_problem(path, is_tree=is_tree)
         if problem:
-            out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem))
+            out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem, redact=redact))
         return out
 
     def check_file(self, path: str, data: bytes, location: Optional[str] = None) -> list:
         loc = location or path
+        redact = self.matches_private(path)
         out = self.check_path(path, loc)
         if len(data) > MAX_FILE_BYTES:
-            out.append(Violation(loc, 0, "FILE-TOO-LARGE", f"file larger than {MAX_FILE_BYTES} bytes"))
+            out.append(Violation(loc, 0, "FILE-TOO-LARGE", f"file larger than {MAX_FILE_BYTES} bytes", redact=redact))
             return out
         if is_manifest_path(path):
             out += self.check_manifest(path, data, loc)
         if is_native_executable(data):
-            out.append(Violation(loc, 0, "BIN-EXECUTABLE", "native executable or object image"))
-            return out
+            out.append(Violation(loc, 0, "BIN-EXECUTABLE", "native executable or object image", redact=redact))
+            return [Violation(v.location, v.line, v.rule, v.message, redact=redact or v.redact) for v in out] if redact else out
         if find_embedded_pe(data):
-            out.append(Violation(loc, 0, "IMG-EMBEDDED-PE", "a PE image is embedded in this file"))
+            out.append(Violation(loc, 0, "IMG-EMBEDDED-PE", "a PE image is embedded in this file", redact=redact))
         if b"\0" in data[:BINARY_SNIFF_BYTES]:
             if self._binary_allowed(path, data):
                 out += self.check_allowed_binary(path, data, loc)
             elif not any(v.rule == "EXT-BANNED" for v in out):
-                out.append(Violation(loc, 0, "BIN-NOTALLOWED", "binary file is not on the binary allowlist"))
-            return out
+                out.append(Violation(loc, 0, "BIN-NOTALLOWED", "binary file is not on the binary allowlist", redact=redact))
+            return [Violation(v.location, v.line, v.rule, v.message, redact=redact or v.redact) for v in out] if redact else out
         text = data.decode("utf-8", "replace")
         out += self.scan_text(text, self._content_rules(text, path), path, loc)
         out += self.check_encoded_blobs(text, path, loc)
-        return out
+        return [Violation(v.location, v.line, v.rule, v.message, redact=redact or v.redact) for v in out] if redact else out
 
     def check_encoded_blobs(self, text: str, path: str, loc: str) -> list:
         out: list = []
@@ -802,12 +817,18 @@ class Scrubber:
             for suffix, magic, limit in self.binary_allowlist
         )
 
-    def display_location(self, location: str) -> str:
+    @staticmethod
+    def redact_location(location: str) -> str:
         suffix = HISTORY_SUFFIX_RE.search(location)
         base = location[:suffix.start()] if suffix else location
-        if any(r.regex.search(base) for r in self.private):
-            digest = hashlib.sha256(base.encode("utf-8", "surrogateescape")).hexdigest()[:8]
-            return f"redacted-path-{digest}" + (suffix.group() if suffix else "")
+        digest = hashlib.sha256(base.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+        return f"redacted-path-{digest}" + (suffix.group() if suffix else "")
+
+    def display_location(self, location: str, redact: bool = False) -> str:
+        suffix = HISTORY_SUFFIX_RE.search(location)
+        base = location[:suffix.start()] if suffix else location
+        if redact or self.matches_private(base):
+            return self.redact_location(location)
         return location
 
     def check_message(self, text: str, location: str) -> list:
@@ -1022,43 +1043,49 @@ def audit_commit_records(scrubber: Scrubber, commits: Sequence[CommitRecord]) ->
 TAGGER_RE = re.compile(r"^tagger (.*) <([^<>]*)> \d+ [+-]\d{4}$")
 
 
+def walk_tag_chain(reader: BlobReader, sha: str) -> tuple:
+    chain: list = []
+    seen: set = set()
+    cur = sha
+    while True:
+        if cur in seen:
+            raise ScrubError(f"cycle in tag chain at {cur[:12]}")
+        seen.add(cur)
+        found = reader.read_object(cur)
+        if found is None:
+            raise ScrubError(f"missing object in tag chain: {cur[:12]}")
+        objtype, data = found
+        if objtype != "tag":
+            return chain, objtype, cur
+        head, _, body = data.partition(b"\n\n")
+        header = head.decode("utf-8", "surrogateescape").split("\n")
+        tag_name = next((h.split(" ", 1)[1] for h in header if h.startswith("tag ")), None)
+        tagger_line = next((h for h in header if h.startswith("tagger ")), None)
+        chain.append(TagObject(tag_name, tagger_line, body.decode("utf-8", "surrogateescape")))
+        target = next((h.split(" ", 1)[1] for h in header if h.startswith("object ")), "")
+        if not target or not HEX_OBJECT_RE.fullmatch(target):
+            raise ScrubError(f"malformed tag object: {cur[:12]}")
+        cur = target
+
+
 def read_tags(top: Path, tag_refs: Optional[Sequence[tuple]] = None, reader: Optional[BlobReader] = None) -> list:
     entries: list = []
     if tag_refs is None:
         raw = git_bytes(top, "for-each-ref", "refs/tags", "--format=%(refname)%00%(objecttype)%00%(objectname)%00")
         fields = raw.decode("utf-8", "surrogateescape").split("\0")
         for i in range(0, len(fields) - 2, 3):
-            refname, objtype, sha = fields[i].lstrip("\n"), fields[i + 1], fields[i + 2]
-            entries.append((refname[len("refs/tags/"):], objtype, sha))
+            refname, _, sha = fields[i].lstrip("\n"), fields[i + 1], fields[i + 2]
+            entries.append((refname[len("refs/tags/"):], sha))
     else:
-        for name, sha in tag_refs:
-            entries.append((name, None, sha))
+        entries.extend(tag_refs)
     if not entries:
         return []
     records: list = []
     own_reader = reader is None
     active = BlobReader(top) if own_reader else reader
     try:
-        for name, objtype, sha in entries:
-            chain: list = []
-            cur_sha = sha
-            cur_type = objtype
-            for _ in range(16):
-                if cur_type is not None and cur_type != "tag":
-                    break
-                found = active.read_object(cur_sha)
-                if found is None or found[0] != "tag":
-                    break
-                head, _, body = found[1].partition(b"\n\n")
-                header = head.decode("utf-8", "surrogateescape").split("\n")
-                tag_name = next((h.split(" ", 1)[1] for h in header if h.startswith("tag ")), None)
-                tagger_line = next((h for h in header if h.startswith("tagger ")), None)
-                chain.append(TagObject(tag_name, tagger_line, body.decode("utf-8", "surrogateescape")))
-                target = next((h.split(" ", 1)[1] for h in header if h.startswith("object ")), "")
-                kind = next((h.split(" ", 1)[1] for h in header if h.startswith("type ")), "")
-                if not target:
-                    break
-                cur_sha, cur_type = target, kind
+        for name, sha in entries:
+            chain, _, _ = walk_tag_chain(active, sha)
             records.append(TagRecord(name, tuple(chain)))
     finally:
         if own_reader:
@@ -1089,28 +1116,14 @@ def resolve_positive_oids(top: Path, scope: Sequence[str]) -> list:
 
 
 def peel_to_type(reader: BlobReader, sha: str) -> tuple:
-    cur = sha
-    for _ in range(16):
-        found = reader.read_object(cur)
-        if found is None:
-            return None, cur
-        objtype, data = found
-        if objtype != "tag":
-            return objtype, cur
-        head, _, _ = data.partition(b"\n\n")
-        target = next(
-            (h.split(" ", 1)[1] for h in head.decode("utf-8", "surrogateescape").split("\n") if h.startswith("object ")),
-            "",
-        )
-        if not target:
-            return objtype, cur
-        cur = target
-    return None, cur
+    _, objtype, target = walk_tag_chain(reader, sha)
+    return objtype, target
 
 
-def list_tree_blobs(top: Path, tree_sha: str) -> set:
-    raw = git_bytes(top, "ls-tree", "-r", "-z", "--full-tree", tree_sha)
-    out: set = set()
+def list_tree_entries(top: Path, tree_sha: str) -> tuple:
+    raw = git_bytes(top, "ls-tree", "-r", "-t", "-z", "--full-tree", tree_sha)
+    blobs: set = set()
+    path_only: set = set()
     for entry in raw.decode("utf-8", "surrogateescape").split("\0"):
         if not entry:
             continue
@@ -1118,9 +1131,14 @@ def list_tree_blobs(top: Path, tree_sha: str) -> set:
         if not sep:
             continue
         parts = meta.split()
-        if len(parts) == 3 and parts[1] == "blob" and parts[0] != "160000":
-            out.add((parts[2], path))
-    return out
+        if len(parts) != 3:
+            continue
+        mode, objtype, sha = parts
+        if objtype == "blob" and mode != "160000":
+            blobs.add((sha, path))
+        else:
+            path_only.add((sha, path, objtype == "tree"))
+    return blobs, path_only
 
 
 def read_tags_for_range(top: Path, rev_args: Sequence[str], reader: Optional[BlobReader] = None) -> list:
@@ -1169,20 +1187,26 @@ def audit_tag_records(scrubber: Scrubber, tags: Sequence[TagRecord]) -> list:
     violations: list = []
     for tag in tags:
         loc = f"tag/{tag.name}"
+        redact = scrubber.matches_private(tag.name)
         violations += [
-            Violation(loc, 0, v.rule, v.message)
+            Violation(loc, 0, v.rule, v.message, redact=redact)
             for v in scrubber.scan_text(tag.name, scrubber.path_rules, "", loc)
         ]
         for obj in tag.objects:
             if obj.tag_name is not None:
                 violations += [
-                    Violation(loc, 0, v.rule, v.message)
+                    Violation(loc, 0, v.rule, v.message, redact=redact)
                     for v in scrubber.scan_text(obj.tag_name, scrubber.path_rules, "", loc)
                 ]
             tagger = TAGGER_RE.match(obj.tagger_line) if obj.tagger_line else None
             if tagger is None or (tagger.group(1), tagger.group(2)) != (REQUIRED_AUTHOR_NAME, REQUIRED_AUTHOR_EMAIL):
-                violations.append(Violation(f"{loc}/tagger", 0, "HIST-AUTHOR", "tagger is not the required identity"))
-            violations += scrubber.check_message(obj.body, f"{loc}/message")
+                violations.append(
+                    Violation(f"{loc}/tagger", 0, "HIST-AUTHOR", "tagger is not the required identity", redact=redact)
+                )
+            violations += [
+                Violation(v.location, v.line, v.rule, v.message, redact=redact)
+                for v in scrubber.check_message(obj.body, f"{loc}/message")
+            ]
     return violations
 
 
@@ -1190,8 +1214,9 @@ def audit_dest_refs(scrubber: Scrubber, dest_refs: Sequence[tuple]) -> list:
     violations: list = []
     for kind, name in dest_refs:
         loc = f"{kind}/{name}"
+        redact = scrubber.matches_private(name)
         violations += [
-            Violation(loc, 0, v.rule, v.message)
+            Violation(loc, 0, v.rule, v.message, redact=redact)
             for v in scrubber.scan_text(name, scrubber.path_rules, "", loc)
         ]
     return violations
@@ -1225,12 +1250,13 @@ def list_history_blobs(
 ) -> tuple:
     scope = list(rev_args) if rev_args is not None else ["--all"]
     if not scope:
-        return (), ()
+        return (), (), ()
     raw = git_bytes(
         top, "log", "--root", "-m", "--no-renames", "--diff-filter=ACMT", "--raw", "-z",
         "--no-abbrev", "--format=", *scope,
     )
     pairs = {(sha, path) for mode, sha, path in parse_raw_diff(raw) if mode != "160000"}
+    path_only: set = set()
     pos_oids = resolve_positive_oids(top, scope)
     if pos_oids:
         tree_shas: set = set()
@@ -1245,7 +1271,9 @@ def list_history_blobs(
             if own_reader:
                 active.close()
         for tree_sha in sorted(tree_shas):
-            pairs |= list_tree_blobs(top, tree_sha)
+            tree_blobs, tree_paths = list_tree_entries(top, tree_sha)
+            pairs |= tree_blobs
+            path_only |= tree_paths
     seen = {sha for sha, _ in pairs}
     extra: set = set()
     listing = git_bytes(top, "rev-list", "--objects", *scope).decode("utf-8", "surrogateescape")
@@ -1253,7 +1281,7 @@ def list_history_blobs(
         sha, sep, path = line.partition(" ")
         if sep and sha not in seen and HEX_OBJECT_RE.fullmatch(sha):
             extra.add((sha, path or "<unnamed>"))
-    return tuple(sorted(pairs)), tuple(sorted(extra))
+    return tuple(sorted(pairs)), tuple(sorted(extra)), tuple(sorted(path_only))
 
 
 def scan_history_blobs_multi(
@@ -1261,10 +1289,11 @@ def scan_history_blobs_multi(
     top: Path,
     pairs: Sequence[tuple],
     extra: Sequence[tuple],
+    path_only: Sequence[tuple] = (),
     reader: Optional[BlobReader] = None,
 ) -> tuple:
     results = [[] for _ in scrubbers]
-    if not pairs and not extra:
+    if not pairs and not extra and not path_only:
         return results, 0
     scanned = 0
     own_reader = reader is None
@@ -1277,9 +1306,10 @@ def scan_history_blobs_multi(
                 last_sha, last_data = sha, active.read(sha)
             loc = f"{path}@{sha[:7]}"
             if last_data is None:
-                v = Violation(loc, 0, "SCRUB-IO", "cannot read a committed blob")
-                for out_list in results:
-                    out_list.append(v)
+                for scrubber, out_list in zip(scrubbers, results):
+                    out_list.append(
+                        Violation(loc, 0, "SCRUB-IO", "cannot read a committed blob", redact=scrubber.matches_private(path))
+                    )
                 continue
             scanned += 1
             for scrubber, out_list in zip(scrubbers, results):
@@ -1293,6 +1323,10 @@ def scan_history_blobs_multi(
                 loc = f"{path}@{sha[:7]}"
                 for scrubber, out_list in zip(scrubbers, results):
                     out_list += scrubber.check_file(path, last_data, location=loc)
+        for sha, path, is_tree in path_only:
+            loc = f"{path}@{sha[:7]}"
+            for scrubber, out_list in zip(scrubbers, results):
+                out_list += scrubber.check_path(path, location=loc, is_tree=is_tree)
     finally:
         if own_reader:
             active.close()
@@ -1301,8 +1335,8 @@ def scan_history_blobs_multi(
 
 def scan_history_content(scrubber: Scrubber, top: Path, rev_args: Optional[Sequence[str]] = None) -> tuple:
     with BlobReader(top) as reader:
-        pairs, extra = list_history_blobs(top, rev_args, reader=reader)
-        results, count = scan_history_blobs_multi((scrubber,), top, pairs, extra, reader=reader)
+        pairs, extra, path_only = list_history_blobs(top, rev_args, reader=reader)
+        results, count = scan_history_blobs_multi((scrubber,), top, pairs, extra, path_only, reader=reader)
     return results[0], count
 
 
@@ -1458,12 +1492,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _emit_result(scrubber: Scrubber, violations: list, out) -> int:
-    violations = sorted(set(violations))
-    for v in violations:
-        shown = Violation(scrubber.display_location(v.location), v.line, v.rule, v.message)
+    redacted_locs = {v.location for v in violations if v.redact}
+    redacted_prefixes = tuple(f"{loc}/" for loc in redacted_locs)
+    deduped = sorted(set(violations))
+    for v in deduped:
+        must_redact = v.location in redacted_locs or (bool(redacted_prefixes) and v.location.startswith(redacted_prefixes))
+        shown = Violation(scrubber.display_location(v.location, redact=must_redact), v.line, v.rule, v.message)
         print(safe_text(shown.format()), file=out)
-    if violations:
-        print(f"scrub: FAIL: {len(violations)} violation(s)", file=out)
+    if deduped:
+        print(f"scrub: FAIL: {len(deduped)} violation(s)", file=out)
         return 1
     print("scrub: OK", file=out)
     return 0
@@ -1478,8 +1515,8 @@ def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out) -> int:
     scrubbers = [public_scrubber, img_free_scrubber] + ([private_scrubber] if private_scrubber else [])
     with BlobReader(top) as reader:
         tags = read_tags(top, tag_refs, reader=reader)
-        pairs, extra = list_history_blobs(top, rev_args, reader=reader)
-        blob_results, blob_count = scan_history_blobs_multi(scrubbers, top, pairs, extra, reader=reader)
+        pairs, extra, path_only = list_history_blobs(top, rev_args, reader=reader)
+        blob_results, blob_count = scan_history_blobs_multi(scrubbers, top, pairs, extra, path_only, reader=reader)
     violations: list = []
     violations += (
         audit_commit_records(public_scrubber, commits)

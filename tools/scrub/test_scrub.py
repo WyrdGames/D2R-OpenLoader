@@ -2364,6 +2364,152 @@ class IncrementalPushTests(ScrubTestCase):
         )
         self.assertEqual(code, 0, out)
 
+    def test_deeply_nested_tags_and_broken_or_cyclic_tag_chains(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        bad_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\tdeep.exe\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        # Chain 20 nested annotated tags (past the old 16-level cap); level 1 carries a bad trailer and targets bad_tree.
+        self.git("tag", "-a", "deep-01", "-m", "inner\n\nCo-Authored-By: tool", bad_tree)
+        prev = "deep-01"
+        for i in range(2, 21):
+            cur = f"deep-{i:02d}"
+            self.git("tag", "-a", cur, "-m", f"layer {i}", prev)
+            self.git("tag", "-d", prev)
+            prev = cur
+        outer_sha = self.git("rev-parse", f"refs/tags/{prev}").strip()
+        stdin = f"refs/tags/{prev} {outer_sha} refs/tags/{prev} {base}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("HIST-TRAILER", out)
+        self.assertIn("deep.exe@", out)
+        self.assertIn("EXT-BANNED", out)
+        # Missing object in a tag chain must reject the push (exit 2).
+        missing_oid = "1" * 40
+        raw_tag = (
+            f"object {missing_oid}\ntype blob\ntag dangling\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\ndangling\n"
+        )
+        dangling_sha = subprocess.run(
+            ["git", "hash-object", "-t", "tag", "-w", "--stdin"],
+            cwd=self.root, env=dict(os.environ), text=True, input=raw_tag, stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/dangling {dangling_sha} refs/tags/dangling {base}\n",
+            "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        with self.assertRaises(scrub.ScrubError) as missing_ctx:
+            scrub.read_tags(self.root, [("dangling", dangling_sha)])
+        self.assertIn("missing object in tag chain", str(missing_ctx.exception))
+        # Cyclic tag chain must reject the push (exit 2).
+        cyc_a, cyc_b = "a" * 40, "b" * 40
+        tag_a = f"object {cyc_b}\ntype tag\ntag ca\ntagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\na\n".encode()
+        tag_b = f"object {cyc_a}\ntype tag\ntag cb\ntagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\nb\n".encode()
+
+        class FakeCycleReader:
+            def read_object(self, spec):
+                return ("tag", tag_a) if spec == cyc_a else ("tag", tag_b)
+
+        with self.assertRaises(scrub.ScrubError) as ctx:
+            scrub.walk_tag_chain(FakeCycleReader(), cyc_a)
+        self.assertIn("cycle in tag chain", str(ctx.exception))
+
+    def test_tagged_tree_audits_subtrees_empty_dirs_and_submodules(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n", "manifests/fakegame/core.toml": VALID_MANIFEST})
+        base = self.git("rev-parse", "HEAD").strip()
+        clean_blob = self.git("rev-parse", "HEAD:ok.txt").strip()
+        valid_tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        # A clean tagged tree containing manifests/fakegame/core.toml must pass without false-positive on parent dirs.
+        self.git("tag", "-a", "clean-tree", "-m", "clean tree", valid_tree)
+        clean_tag = self.git("rev-parse", "refs/tags/clean-tree").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/clean-tree {clean_tag} refs/tags/clean-tree {base}\n",
+            "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 0, out)
+        # Build a tagged tree with an empty bad dir, a forbidden manifests/builds dir, a private subdir, and a bad submodule.
+        empty_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input="", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        priv_sub = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {clean_blob}\tclean.txt\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        manifests_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"040000 tree {empty_tree}\tbuilds\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        bad_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=(
+                f"040000 tree {empty_tree}\tghidra_empty_dir\n"
+                f"040000 tree {manifests_tree}\tmanifests\n"
+                f"040000 tree {priv_sub}\tsecret_subdir\n"
+                f"160000 commit {base}\tghidra_submod\n"
+            ),
+            stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("tag", "-a", "bad-tree", "-m", "bad tree", bad_tree)
+        bad_tag = self.git("rev-parse", "refs/tags/bad-tree").strip()
+        priv = self.write_private("re:^secret_subdir$\n")
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/bad-tree {bad_tag} refs/tags/bad-tree {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("ghidra_empty_dir@", out)
+        self.assertIn("ghidra_submod@", out)
+        self.assertIn("MANIFEST-REALIMAGE", out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("secret_subdir", out)
+
+    def test_anchored_private_regex_redacts_branch_and_tag_diagnostics(self):
+        self.init_repo()
+        self.commit("clean", {"a.txt": "ok\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:^secret_branch$\nre:^secret_ghidra$\nre:^secret_tag$\n")
+        # Anchored private regex matching bare destination branch name must redact the output.
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/clean {head} refs/heads/secret_branch {head}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("secret_branch", out)
+        # Branch matching both a public rule and an anchored private regex must redact EVERY diagnostic for that branch.
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/clean {head} refs/heads/secret_ghidra {head}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-002", out)
+        self.assertNotIn("secret_ghidra", out)
+        # Tag matching an anchored private regex must redact tag, tagger, and message diagnostics too.
+        self.git(
+            "tag", "-a", "secret_tag", "-m", "bad\n\nCo-Authored-By: tool",
+            env={"GIT_COMMITTER_NAME": "Other", "GIT_COMMITTER_EMAIL": "o@example.org"},
+        )
+        tsha = self.git("rev-parse", "refs/tags/secret_tag").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/secret_tag {tsha} refs/tags/secret_tag {head}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-003", out)
+        self.assertIn("HIST-AUTHOR", out)
+        self.assertIn("HIST-TRAILER", out)
+        self.assertNotIn("secret_tag", out)
+
     def test_pre_push_force_push_cases(self):
         self.init_repo()
         self.commit("base", {"a.txt": "ok\n"})
