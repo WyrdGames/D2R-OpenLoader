@@ -384,6 +384,10 @@ struct WsBindings {
     const char* coreSourceTag;
     int32_t  debugLevel;
 
+    /* First required layout binding that is missing, or null. While it is
+     * set, no wide array is read from or written into a game stat list. */
+    const char* layoutBlocker;
+
     char ringBuf[128][1024];
     int32_t ringPos;
 
@@ -403,10 +407,22 @@ inline void sl_set_flags(void* list, uint32_t f) { fld<uint32_t>(list, g_ws.f_sl
 inline uint32_t sl_ownerType(void* list) { return fld<uint32_t>(list, g_ws.f_sl_ownerType); }
 inline void* sl_ownerUnit(void* list) { return fld<void*>(list, g_ws.f_sl_ownerUnit); }
 inline void* sl_unit(void* list) { return fld<void*>(list, g_ws.f_sl_unit); }
-inline WideVec& sl_base(void* list) { return fld<WideVec>(list, g_ws.f_sl_baseStats); }
-inline WideVec& sl_full(void* list) { return fld<WideVec>(list, g_ws.f_sl_fullStats); }
-inline KeySet& sl_changed(void* list) { return fld<KeySet>(list, g_ws.f_sl_changedKeys); }
-inline PoisonSources& sl_poison(void* list) { return fld<PoisonSources>(list, g_ws.f_sl_poisonSources); }
+/* The wide arrays inside a stat list. With a layout binding missing, the
+ * offsets mean nothing, so callers get an empty scratch array instead; it
+ * never grows, because list_set refuses every write while blocked. */
+template <typename T>
+inline T& wide_field(void* list, intptr_t off) {
+    if (g_ws.layoutBlocker) {
+        thread_local T scratch{};
+        scratch = T{};
+        return scratch;
+    }
+    return fld<T>(list, off);
+}
+inline WideVec& sl_base(void* list) { return wide_field<WideVec>(list, g_ws.f_sl_baseStats); }
+inline WideVec& sl_full(void* list) { return wide_field<WideVec>(list, g_ws.f_sl_fullStats); }
+inline KeySet& sl_changed(void* list) { return wide_field<KeySet>(list, g_ws.f_sl_changedKeys); }
+inline PoisonSources& sl_poison(void* list) { return wide_field<PoisonSources>(list, g_ws.f_sl_poisonSources); }
 inline EffectRecord*& sl_effects(void* list) { return fld<EffectRecord*>(list, g_ws.f_sl_effects); }
 inline void*& sl_firstMod(void* list) { return fld<void*>(list, g_ws.f_sl_firstMod); }
 inline void*& sl_secondMod(void* list) { return fld<void*>(list, g_ws.f_sl_secondModHead); }

@@ -8,6 +8,7 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <cstdio>
 #include <cstring>
 
 void ws_register_read(ol_cr_export_table_t*);
@@ -360,10 +361,42 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     ws::g_ws.coreSourceTag = "D2RLoader.WideStat";
 }
 
+/* Bindings without which no wide array can be located or grown safely. */
+static const char* first_missing_layout_binding(const ol_cr_bindings_t* b) {
+    static const struct { const char* name; ol_cr_binding_kind_t kind; } kRequired[] = {
+        {"game.fn.default_allocator", OL_CR_BIND_FN},
+        {"game.field.StatList.baseStats", OL_CR_BIND_FIELD},
+        {"game.field.StatList.fullStats", OL_CR_BIND_FIELD},
+        {"game.field.StatList.changedKeys", OL_CR_BIND_FIELD},
+        {"game.field.StatList.poisonSources", OL_CR_BIND_FIELD},
+        {"game.field.StatList.flags", OL_CR_BIND_FIELD},
+        {"game.field.Unit.statList", OL_CR_BIND_FIELD},
+        {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
+    };
+    for (const auto& r : kRequired)
+        if (!ol_cr_bindings_is_bound(b, r.name, r.kind)) return r.name;
+    return nullptr;
+}
+
+static void install_layout(const ol_cr_bindings_t* b) {
+    ws::allocator_source() = reinterpret_cast<ws::AllocatorSource>(
+        ol_cr_bindings_get_fn(b, "game.fn.default_allocator"));
+    ws::g_ws.layoutBlocker = first_missing_layout_binding(b);
+    if (!ws::g_ws.layoutBlocker) return;
+    auto log_error = reinterpret_cast<void (*)(const char*)>(ol_cr_bindings_get_fn(b, "core.log.error"));
+    if (!log_error) return;
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "Wide stats are disabled: %s is not bound. Stat values will not be stored or read.",
+                  ws::g_ws.layoutBlocker);
+    log_error(line);
+}
+
 extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
                                          const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     resolve_bindings(bindings);
+    install_layout(bindings);
     ws_register_read(exports);
     ws_register_write(exports);
     ws_register_skills(exports);

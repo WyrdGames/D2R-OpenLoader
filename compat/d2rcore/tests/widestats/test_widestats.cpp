@@ -93,6 +93,45 @@ struct FakeISCRow {
 
 /* Owns its arrays: the destructor releases every allocation the library
  * made on its behalf, so LSan sees no leaks. */
+/* ── Fake game allocator ──────────────────────────────────────────────
+ * The object's first slot points at a table: entry 1 allocates
+ * (bytes, alignment) and entry 4 frees. Counters let tests check that the
+ * wide arrays go through it. */
+
+struct FakeAllocator;
+struct FakeAllocTable {
+    void* slot0;
+    void* (*alloc)(FakeAllocator*, size_t, size_t);
+    void* slot2;
+    void* slot3;
+    void  (*release)(FakeAllocator*, void*);
+};
+
+struct FakeAllocator {
+    const FakeAllocTable* table;
+    int64_t allocs;
+    int64_t frees;
+    size_t  lastBytes;
+    size_t  lastAlign;
+};
+
+void* fake_alloc(FakeAllocator* self, size_t bytes, size_t align) {
+    ++self->allocs;
+    self->lastBytes = bytes;
+    self->lastAlign = align;
+    return std::malloc(bytes);
+}
+
+void fake_release(FakeAllocator* self, void* p) {
+    ++self->frees;
+    std::free(p);
+}
+
+const FakeAllocTable g_alloc_table{nullptr, fake_alloc, nullptr, nullptr, fake_release};
+FakeAllocator g_alloc{&g_alloc_table, 0, 0, 0, 0};
+
+void* stub_DefaultAllocator() { return &g_alloc; }
+
 struct FakeStatList {
     uint32_t flags = 0;
     uint32_t ownerType = 0;
@@ -127,9 +166,7 @@ struct FakeStatList {
         baseStats.free_mem();
         fullStats.free_mem();
         changedKeys.free_mem();
-        for (int32_t i = 0; i < poisonSources.count; ++i)
-            poisonSources.buckets[i].entries.free_mem();
-        std::free(poisonSources.buckets);
+        poisonSources.free_mem();
         for (EffectRecord* e = effects; e;) {
             EffectRecord* n = e->next;
             std::free(e);
@@ -679,6 +716,7 @@ int32_t stub_StackRefillContext(void*) { return 0; }
 #define FIELD(b, name, T, m) (b).set_field(name, static_cast<intptr_t>(offsetof(T, m)))
 
 void setup_bindings(ol::cr::Bindings& b) {
+    REG_FN(b, "game.fn.default_allocator", stub_DefaultAllocator);
     REG_FN(b, "game.fn.ItemStatCostRow", stub_ItemStatCostRow);
     REG_FN(b, "game.fn.ItemStatCostRowCount", stub_ItemStatCostRowCount);
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
@@ -2535,6 +2573,154 @@ void test_decode_item_shares_wide_state() {
     reset_test_state();
 }
 
+
+/* ── Wide array layout and the game allocator (V-WL-*) ──────────────── */
+
+std::vector<std::string> g_error_lines;
+void stub_LogError(const char* line) { g_error_lines.emplace_back(line); }
+
+uint64_t entry_key(const WideVec& v, int64_t i) { return v.data[i].key; }
+
+void test_layout_family() {
+    /* V-WL-1: the layout is {data, count, capacity} in 24 bytes, and a
+     * poison bucket is 160 bytes with eight inline entries. */
+    CR_CHECK_EQ(static_cast<int>(sizeof(WideVec)), 24);
+    CR_CHECK_EQ(static_cast<int>(offsetof(WideVec, count)), 8);
+    CR_CHECK_EQ(static_cast<int>(offsetof(WideVec, capacity)), 16);
+    CR_CHECK_EQ(static_cast<int>(sizeof(KeySet)), 24);
+    CR_CHECK_EQ(static_cast<int>(sizeof(PoisonSources)), 24);
+    CR_CHECK_EQ(static_cast<int>(sizeof(PoisonBucket)), 0xa0);
+
+    /* V-WL-2: a base array in storage it does not own (negative capacity)
+     * fills in place, then moves to a block from the game allocator. The
+     * inline storage is never freed; an owned block is freed on the next
+     * growth. Growth is 1.5x, and never less than one more element. */
+    {
+        reset_test_state();
+        FakeStatList sl(0, kPlayer, nullptr);
+        WideEntry inlineBuf[2]{};
+        sl.baseStats.data = inlineBuf;
+        sl.baseStats.count = 0;
+        sl.baseStats.capacity = kCapacityNotOwned | 2;
+        auto setFn = ex<SetListFn>(1246);
+        const int64_t allocs = g_alloc.allocs, frees = g_alloc.frees;
+
+        CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 1);
+        CR_CHECK_EQ(setFn(0, &sl, 1, 10, 0), 1);
+        CR_CHECK(sl.baseStats.data == inlineBuf);
+        CR_CHECK_EQ(g_alloc.allocs, allocs);
+        CR_CHECK_EQ(inlineBuf[0].value, 10);
+        CR_CHECK_EQ(inlineBuf[1].value, 50);
+
+        CR_CHECK_EQ(setFn(0, &sl, 3, 30, 0), 1);
+        CR_CHECK(sl.baseStats.data != inlineBuf);
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 1);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastBytes), 3 * 16);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastAlign), 16);
+        CR_CHECK_EQ(g_alloc.frees, frees);
+        CR_CHECK_EQ(sl.baseStats.count, 3);
+        CR_CHECK_EQ(sl.baseStats.capacity, 3);
+        CR_CHECK(entry_key(sl.baseStats, 0) == make_key(1, 0));
+        CR_CHECK(entry_key(sl.baseStats, 1) == make_key(3, 0));
+        CR_CHECK(entry_key(sl.baseStats, 2) == make_key(5, 0));
+        CR_CHECK_EQ(basev(sl, 3), 30);
+
+        CR_CHECK_EQ(setFn(0, &sl, 7, 70, 0), 1);
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 2);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastBytes), 4 * 16);
+        CR_CHECK_EQ(g_alloc.frees, frees + 1);
+        CR_CHECK_EQ(sl.baseStats.capacity, 4);
+
+        CR_CHECK_EQ(setFn(0, &sl, 9, 90, 0), 1);
+        CR_CHECK_EQ(sl.baseStats.capacity, 6);
+        CR_CHECK_EQ(basev(sl, 1), 10);
+        CR_CHECK_EQ(basev(sl, 9), 90);
+    }
+
+    /* V-WL-3: lookups search the whole 64-bit count. */
+    {
+        reset_test_state();
+        FakeStatList sl(0, kPlayer, nullptr);
+        for (uint32_t s = 0; s < 40; ++s) add_base_entry(&sl, s, 0, static_cast<int32_t>(s) + 100);
+        CR_CHECK_EQ(sl.baseStats.count, 40);
+        CR_CHECK_EQ(basev(sl, 0), 100);
+        CR_CHECK_EQ(basev(sl, 39), 139);
+        CR_CHECK(sl.baseStats.lookup(make_key(40, 0)) == nullptr);
+    }
+
+    /* V-WL-4: the changed-key set grows through the game allocator and
+     * stays sorted. */
+    {
+        KeySet ks{};
+        const int64_t allocs = g_alloc.allocs, frees = g_alloc.frees;
+        ks.insert(make_key(9, 0));
+        ks.insert(make_key(2, 0));
+        ks.insert(make_key(5, 1));
+        ks.insert(make_key(2, 0));
+        CR_CHECK_EQ(ks.count, 3);
+        CR_CHECK(ks.keys[0] == make_key(2, 0));
+        CR_CHECK(ks.keys[1] == make_key(5, 1));
+        CR_CHECK(ks.keys[2] == make_key(9, 0));
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 3);
+        CR_CHECK_EQ(g_alloc.frees, frees + 2);
+        ks.free_mem();
+        CR_CHECK_EQ(g_alloc.frees, frees + 3);
+    }
+
+    /* V-WL-5: growing the bucket array keeps each bucket's inline entries
+     * in that bucket's own buffer, and moves an owned block by pointer. */
+    {
+        PoisonSources ps{};
+        PoisonBucket& first = ps.ensure_bucket(11);
+        CR_CHECK(first.entries.data == first.inlineEntries);
+        CR_CHECK(first.entries.capacity == (kCapacityNotOwned | kPoisonInline));
+        first.entries.insert_at(0) = WideEntry{make_key(3, 0), 33, 0};
+        PoisonBucket& second = ps.ensure_bucket(12);
+        for (int64_t i = 0; i < kPoisonInline + 1; ++i)
+            second.entries.insert_at(i) = WideEntry{make_key(static_cast<uint32_t>(i), 0), static_cast<int32_t>(i), 0};
+        CR_CHECK(second.entries.data != second.inlineEntries);
+        WideEntry* secondBlock = second.entries.data;
+        for (int32_t id = 13; id < 20; ++id) ps.ensure_bucket(id);
+        PoisonBucket* moved1 = ps.find_bucket(11);
+        PoisonBucket* moved2 = ps.find_bucket(12);
+        CR_CHECK(moved1 != nullptr && moved2 != nullptr);
+        CR_CHECK(moved1->entries.data == moved1->inlineEntries);
+        CR_CHECK_EQ(moved1->entries.count, 1);
+        CR_CHECK_EQ(moved1->entries.data[0].value, 33);
+        CR_CHECK(moved2->entries.data == secondBlock);
+        CR_CHECK_EQ(moved2->entries.count, kPoisonInline + 1);
+        CR_CHECK_EQ(ps.count, 9);
+        ps.free_mem();
+        CR_CHECK_EQ(ps.count, 0);
+    }
+    reset_test_state();
+}
+
+/* V-WL-6: with a required layout binding missing, registration logs it
+ * once and every list write is refused without touching the list. */
+void test_layout_fail_closed() {
+    reset_test_state();
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_fn("game.field.StatList.baseStats", nullptr);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK_EQ(static_cast<int>(g_error_lines.size()), 1);
+    CR_CHECK(!g_error_lines.empty() &&
+             g_error_lines[0].find("game.field.StatList.baseStats") != std::string::npos);
+
+    FakeStatList sl(0, kPlayer, nullptr);
+    unsigned char before[sizeof(FakeStatList)];
+    std::memcpy(before, static_cast<void*>(&sl), sizeof(before));
+    auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
+    CR_CHECK(setFn != nullptr);
+    if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
+    CR_CHECK(std::memcmp(before, static_cast<void*>(&sl), sizeof(before)) == 0);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
 } // anonymous namespace
 
 int main() {
@@ -2557,6 +2743,9 @@ int main() {
         test_charges_family();
         test_wire_family();
         test_decode_item_shares_wide_state();
+        test_layout_family();
+        reset_test_state();
+        test_layout_fail_closed();
         reset_test_state();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",

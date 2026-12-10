@@ -386,11 +386,30 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 | Type | Shape |
 |---|---|
 | `WideEntry` | 16-byte stat entry (§1.1) |
-| `Vec<T>` | dynamic array of T; grows on push; raises `bad_alloc` on failure |
+| `Vec<T>` | {data: T*, count: i64, capacity: i64}, 24 bytes. A negative capacity marks storage the array does not own (an inline buffer in the record that holds it); its low 63 bits are the size. Grows 1.5×, and by at least one element, into a block from the game allocator; the old block is freed only when owned. Raises `bad_alloc` on failure |
 | `Price3` | three i32 components {a, b, c} |
 | `ParamBlock` | {first: i32, third: i32}; defaults to {6, −1} when not supplied |
-| `PoisonBucket` | {sourceUnitId: i32, entries: Vec\<WideEntry\>} |
+| `PoisonBucket` | {sourceUnitId: i32, reserved: i32, entries: Vec\<WideEntry\>, inline: WideEntry[8]}, 160 bytes. `entries` starts in `inline` (not owned, size 8). The bucket array grows by half, and by at least one; a moved bucket keeps an owned block by pointer and copies inline entries into its own buffer |
 | `Snapshot` | serialised stat-snapshot buffer (§7.4): little-endian `u32 count` followed by `count` records of `{u32 statId, u32 param, i64 value}`, sorted ascending by `(statId, param)` |
+
+The wide arrays sit inside game stat lists (`game.field.StatList.baseStats`, `.fullStats`, `.changedKeys`,
+`.poisonSources`), and the game frees them, so every block they use comes from the game allocator returned by
+`game.fn.default_allocator`: entry 1 of its table allocates `(bytes, 16)`, entry 4 frees. The C heap is never
+used for them.
+
+**Fail closed.** Registration checks `game.fn.default_allocator`, the four array fields, `game.field.StatList.flags`,
+`game.field.Unit.statList` and `game.field.Unit.dataCtx`. If one is missing it logs, once:
+"Wide stats are disabled: <name> is not bound. Stat values will not be stored or read." From then on every list
+write is refused and every list read sees an empty array, so nothing is read from or written to an unbound offset.
+
+| Vector | Check |
+|---|---|
+| V-WL-1 | `Vec` is 24 bytes with count at +8 and capacity at +16; `PoisonBucket` is 160 bytes |
+| V-WL-2 | 1246 fills a not-owned two-entry buffer in place, then moves to a 3-entry block from the allocator (alignment 16) without freeing the buffer; the next growths are 4 and 6, and each frees the previous owned block |
+| V-WL-3 | lookups search the whole 64-bit count |
+| V-WL-4 | the changed-key set grows through the allocator and stays sorted |
+| V-WL-5 | growing the bucket array keeps inline entries in each bucket's own buffer and moves owned blocks by pointer |
+| V-WL-6 | with `game.field.StatList.baseStats` unbound, registration logs the name once and 1246 returns 0 without touching the list |
 
 **Types owned by the game (accessed through bindings):**
 

@@ -155,6 +155,7 @@ void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
 
 bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
               int32_t value, void* source) {
+    if (g_ws.layoutBlocker) return false;
     WideVec& base = sl_base(list);
     uint64_t key = make_key(s, l);
     int32_t pos = base.find(key);
