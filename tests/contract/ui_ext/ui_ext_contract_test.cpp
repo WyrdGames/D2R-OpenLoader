@@ -2263,6 +2263,73 @@ void test_rebind_drops_queued_patch() {
     CHECK(service.PatchCount() == 0);
 }
 
+// A host whose getDrawApi stays inside the backend until released, or tears the service down from there.
+struct DrawHost {
+    UiExtService* service = nullptr;
+    std::atomic<bool> inside {false}, release {false}, discarded {false};
+    bool unbindInside = false;
+    ol_result duringDiscard = OL_OK;
+};
+
+ol_ui_ext_backend drawBackend() {
+    ol_ui_ext_backend backend = fullBackend();
+    backend.getDrawApi = [](const ol_uix_draw_api** out, void* ud) OL_NOEXCEPT -> int32_t {
+        auto* host = static_cast<DrawHost*>(ud);
+        host->inside = true;
+        if (host->unbindInside) {
+            host->service->Unbind();
+        } else {
+            while (!host->release) std::this_thread::yield();
+        }
+        *out = nullptr;
+        return OL_ERR_NOT_FOUND;
+    };
+    backend.discardSessionUi = [](void* ud) OL_NOEXCEPT -> int32_t {
+        auto* host = static_cast<DrawHost*>(ud);
+        const ol_uix_draw_api* api = nullptr;
+        host->duringDiscard = host->service->GetDrawApi(kPluginA, &api);
+        host->discarded = true;
+        return OL_OK;
+    };
+    return backend;
+}
+
+void test_teardown_drains_direct_calls() {
+    g_host = FakeHost {};
+    const ol_ui_ext_backend backend = drawBackend();
+    UiExtService service;
+    DrawHost host;
+    host.service = &service;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    ol_result drawn = OL_OK;
+    std::thread caller([&] {
+        const ol_uix_draw_api* api = nullptr;
+        drawn = service.GetDrawApi(kPluginA, &api);
+    });
+    while (!host.inside) std::this_thread::yield();
+    std::atomic<bool> done {false};
+    std::thread teardown([&] {
+        service.Unbind();
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!done && !host.discarded);
+    host.release = true;
+    teardown.join();
+    caller.join();
+    CHECK(drawn == OL_ERR_NOT_FOUND);
+    // A call made from inside the teardown is refused, not waited for.
+    CHECK(host.discarded && host.duringDiscard == OL_ERR_UNAVAILABLE);
+
+    // A teardown from inside a call does not wait for that call.
+    host.discarded = false;
+    CHECK(service.Bind(&backend, &host) == OL_OK);
+    host.unbindInside = true;
+    const ol_uix_draw_api* api = nullptr;
+    CHECK(service.GetDrawApi(kPluginA, &api) == OL_ERR_NOT_FOUND);
+    CHECK(host.discarded && !service.Bound());
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -2302,6 +2369,7 @@ const Case kCases[] = {
     {"teardown_on_ui_thread", test_teardown_on_ui_thread},
     {"teardown_withdraws_hooks", test_teardown_withdraws_hooks},
     {"teardown_drains_hooks", test_teardown_drains_hooks},
+    {"teardown_drains_direct_calls", test_teardown_drains_direct_calls},
     {"teardown_closes_admission", test_teardown_closes_admission},
     {"teardown_partial_slot", test_teardown_partial_slot},
     {"teardown_v1_table", test_teardown_v1_table},

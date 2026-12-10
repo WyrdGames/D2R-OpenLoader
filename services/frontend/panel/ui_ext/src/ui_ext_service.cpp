@@ -407,6 +407,7 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
         hookContext_ = context;
         backend_ = copy;
         userData_ = userData;
+        ++binding_;
         bound_ = true;
         admitting_ = true;
         limits_ = limits;
@@ -429,8 +430,18 @@ void UiExtService::Unbind() noexcept {
         std::lock_guard lock(posted_->mutex);
     }
     WithdrawHooks();
+    // After the hooks, so a callback running in one keeps the backend to its end. Drain skips this thread's
+    // own calls: a teardown from inside one does not wait for itself.
+    uint64_t binding = 0;
+    {
+        std::lock_guard lock(mutex_);
+        closer_ = std::this_thread::get_id();
+        binding = binding_;
+    }
+    direct_.Drain(binding);
     DiscardHostUi();
     std::lock_guard lock(mutex_);
+    closer_ = {};
     // A patch still waiting for the UI thread lost its task above: its handle goes with it.
     std::erase_if(patches_, [](const PatchRecord& p) { return !p.committed; });
     backend_ = ol_ui_ext_backend {};
@@ -600,15 +611,24 @@ size_t UiExtService::SettingsPageCount() const noexcept {
     return pages_.size();
 }
 
-UiExtService::Snapshot UiExtService::Take() const {
-    std::lock_guard lock(mutex_);
+UiExtService::Snapshot UiExtService::Take() noexcept {
     Snapshot s;
-    s.bound = bound_;
-    s.be = backend_;
-    s.userData = userData_;
-    s.objects = objects_;
-    s.config = config_;
-    s.events = events_;
+    try {
+        std::lock_guard lock(mutex_);
+        s.objects = objects_;
+        s.config = config_;
+        s.events = events_;
+        // A teardown admits only what another thread's call, already in flight, makes itself.
+        const bool open = closer_ == std::thread::id {}
+                          || (closer_ != std::this_thread::get_id() && direct_.Inside(binding_));
+        if (bound_ && open) {
+            s.inFlight = std::make_unique<api::PluginCallGate::Call>(direct_, binding_);
+            s.be = backend_;
+            s.userData = userData_;
+            s.bound = true;
+        }
+    } catch (...) {
+    }
     return s;
 }
 
@@ -948,7 +968,8 @@ ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch)
             state = &layouts_[layout];
             if (onUi && state->applying) return OL_ERR_BUSY;
             if (!s.bound || s.be.setLayoutOps == nullptr || !it->inHost) {
-                // Nothing to rebuild: the record just goes.
+                // Nothing to rebuild: the record just goes. A teardown under way still has the host to clean.
+                if (closer_ != std::thread::id {} && it->inHost) pendingLayouts_.push_back(layout);
                 patches_.erase(it);
                 return OL_OK;
             }
@@ -1144,16 +1165,15 @@ ol_result UiExtService::SetPanelFlags(ol_plugin self, ol_panel panel, uint32_t f
 void UiExtService::RefreshEventMask() {
     uint32_t mask = 0;
     int32_t hover = 0;
-    Snapshot s;
+    const Snapshot s = Take();
+    if (!s.bound) return;
     {
         std::lock_guard lock(mutex_);
         for (const auto& l : listeners_) mask |= l.mask;
         hover = hovers_.empty() ? 0 : 1;
-        if (!bound_ || (mask == sentMask_ && hover == sentHover_)) return;
+        if (mask == sentMask_ && hover == sentHover_) return;
         sentMask_ = mask;
         sentHover_ = hover;
-        s.be = backend_;
-        s.userData = userData_;
     }
     if (s.be.setWidgetEventMask != nullptr) s.be.setWidgetEventMask(mask, hover, s.userData);
 }
@@ -1690,6 +1710,7 @@ ol_result UiExtService::RemoveSettingsPage(ol_plugin self, ol_settings_page page
             if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
             if (it->owner != self.value) return OL_ERR_DENIED;
             inHost = it->inHost;
+            if (inHost && !s.bound && closer_ != std::thread::id {}) pendingPageRemovals_.push_back(page.value); // for the teardown
             pages_.erase(it);
         }
         if (inHost && s.bound && s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(page.value, s.userData);

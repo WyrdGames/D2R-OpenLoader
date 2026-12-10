@@ -27,7 +27,9 @@
 // Teardown (Unbind and destruction): task admission closes first (until the next Bind, no UI-thread task is
 // queued and registerSettingsPage and registerLayoutPatch answer OL_ERR_UNAVAILABLE), queued tasks are
 // cancelled and the running one waited out, the core hooks are withdrawn and the running ones waited out,
-// and the host then drops everything it built, before the call returns.
+// calls that reach the backend are refused (OL_ERR_UNAVAILABLE) and the running ones waited out, and the
+// host then drops everything it built, before the call returns. A call being waited out keeps the backend for
+// the calls it makes itself. A teardown started from inside a table call does not wait for that call.
 // A layout patch still queued for the UI thread is dropped with its task, also when another backend takes
 // over: its handle is stale (removeLayoutPatch answers OL_ERR_STALE_HANDLE) and the plugin registers again.
 // The host drops it in discardSessionUi. For a table without that slot (a structSize short of it) the core
@@ -336,6 +338,8 @@ private:
         UiExtService* service = nullptr;
     };
     struct Snapshot {
+        // Held while bound is true: this backend's teardown waits until the snapshot goes.
+        std::unique_ptr<api::PluginCallGate::Call> inFlight;
         bool bound = false;
         ol_ui_ext_backend be {}; // zero past the host's structSize
         void* userData = nullptr;
@@ -344,7 +348,7 @@ private:
         UiExtEvents* events = nullptr;
     };
 
-    [[nodiscard]] Snapshot Take() const;
+    [[nodiscard]] Snapshot Take() noexcept;
     [[nodiscard]] bool OnUiThread() const noexcept;
     [[nodiscard]] bool OnUiThreadOrAttach() const noexcept;
     [[nodiscard]] uint64_t NextHandle();
@@ -373,6 +377,8 @@ private:
     mutable std::mutex mutex_;
     bool bound_ = false;
     bool admitting_ = false; // new UI-thread work is accepted: bound and not tearing down
+    std::thread::id closer_ {}; // the thread tearing down: no new calls into the backend while set
+    uint64_t binding_ = 0;   // counts the binds; keys direct_
     ol_ui_ext_backend backend_ {};
     void* userData_ = nullptr;
     UiExtObjects* objects_ = nullptr;
@@ -403,6 +409,7 @@ private:
 
     ol_ui_ext_api table_ {};
     api::PluginCallGate calls_;
+    api::PluginCallGate direct_; // threads holding a bound Snapshot, by binding_
     std::shared_ptr<PostedTasks> posted_ = std::make_shared<PostedTasks>();
 };
 
