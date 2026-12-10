@@ -162,7 +162,7 @@ struct FakeAffixRow { int32_t levelReq; int32_t classLevelReq; int32_t charClass
 struct FakeLevelRow { int32_t levelReq; };
 struct FakeInventory { int32_t tag; };
 struct FakeClient { uint8_t dataCtx; };
-struct FakeRenderOut { int32_t done; };
+struct FakeRenderOut { uint8_t head[8]; uint8_t done; uint8_t tail[3]; };
 
 struct FakeSkill {
     int32_t  baseLevel;
@@ -2264,10 +2264,13 @@ void test_charges_family() {
     }
     /* C15 */ {
         reset_test_state();
-        FakeRenderOut out{7};
+        FakeRenderOut out;
+        std::memset(&out, 0xEE, sizeof(out));
         ex<void (*)(void*, void*, void*, void*, void*, void*, void*, void*, void*)>(1341)(
             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &out);
         CR_CHECK_EQ(out.done, 0);
+        for (uint8_t byte : out.head) CR_CHECK_EQ(byte, 0xEE);
+        for (uint8_t byte : out.tail) CR_CHECK_EQ(byte, 0xEE);
     }
     /* C16 */ {
         reset_test_state();

@@ -969,7 +969,7 @@ The stat-204 encoding: `layer = (skillId << shift) | level`, using the charge la
 | 1328 | ConsumeWideSkillResource | `(Game* g, Unit* unit, i32 skillId, i32 level)` → bool | §9.5. Null g → false. |
 | 1329 | ClearWideDepletedItemSkill | `(Unit* unit)` → void | §9.5 |
 | 1332 | RefillWideItemCharges | `(Game* g, Unit* unit, Unit* item)` → bool | §9.6. Null g → false. |
-| 1341 | RenderWideItemStatList | `ItemStatRenderFn` (matches the game's render-callback shape; item is argument 5, output is argument 9) | Null item → set `game.field.StatRenderOut.done(out) = 0` when out is non-null, and return. Otherwise run the core item-stat renderer with the same arguments, which formats each wide-stat entry of the item into the output buffer. |
+| 1341 | RenderWideItemStatList | `ItemStatRenderFn` (matches the game's render-callback shape; item is argument 5, output is argument 9) | Null item → write the byte `game.field.StatRenderOut.done(out) = 0` when out is non-null, and return. **The render path is not implemented:** with an item the export does nothing, so no stat list is drawn. D2RCore formats each wide-stat entry of the item into the output with its own renderer. |
 
 Shared rules for §9:
 - **Charge split.** `shift = game.fn.ChargeLayerShift(dataCtx)`, `mask = game.fn.ChargeLayerMask(dataCtx)`; valid only when shift ∈ 1..8 and `mask == 2^shift − 1`. Every export that needs it returns its failure value on an invalid split.
@@ -1052,7 +1052,7 @@ As §9.2 steps 1–2 and 5, with these differences:
 | C12 | property {param 54, min −8, max 4} | AssignWideChargedProperty | max = 4 + 8 = 12 |
 | C13 | wide property stream, wideItemFormat set: stat 204 (16 bits), param 32 bits = 3465, value bits per row; then 65535 | ReadWideItemProperties | true; (204, 3465) written; reader committed |
 | C14 | as C13 without the terminator | ReadWideItemProperties | false; list unchanged; r.error = 1; reader not advanced |
-| C15 | null item | RenderWideItemStatList | out.done = 0 when out non-null |
+| C15 | null item | RenderWideItemStatList | the one byte out.done = 0; its neighbours are unchanged |
 | C16 | item with stat-204 entries; player, used skill 54 granted by item, base level 9, charge pending flag set, current 0 | ClearWideDepletedItemSkill | flag cleared; SetItemGrantedSkill called with remove=true |
 | C17 | property {param 10, min 5}, set-mode flag 0, statId < row count, valShift 3 | AssignWideTriggeredProperty | chance = 5; value = 5 << 3 = 40; AddWideListStat(list, statId, 40, layer); returns 5 |
 | C18 | item with stat report "str 10\nlife 50"; buf = "prefix\\0padding", size 30 | AppendWideItemStatReport | buf = "prefix\\0str 10\\nlife 50\\0"; returns true |
