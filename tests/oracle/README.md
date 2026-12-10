@@ -120,10 +120,12 @@ header marks `exec:false` are never listed as never called.
 - **Return rules**: a small per-ordinal table in `replay.cpp` from the released specs, applied after the
   signature picks the class: 132, 1361 and 1369 return nothing (class `v`, the register is not compared) and
   1200 returns a `bool` (class `b`, AL only).
-- **Unreplayable ordinals**: the same table marks 1210 and 1344 `unreplayable` without running them: 1210 reads
-  the caller's stack frame and 1344 the game's TXT reader in RSI, and the trace captures neither. The core has no
-  other assembly entry stub; its other register-adapter exports are plain functions that take their inputs in
-  the four integer argument registers the trace records.
+- **Unreplayable ordinals**: the same table marks these `unreplayable` without running them, because the game
+  hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
+  1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
+  reader from RSI; 1210 reads the caller's stack frame; 1064, 1065, 1072 and 1073 take register-forwarded
+  inputs the spec does not name. 1106, 1208 and 1342 are register-adapter stubs too, but their sections give
+  them ordinary arguments, so they are replayed.
 - **Malformed `ret` records**: a `ret` whose `rax` or `x0` is missing or not a hex string makes that call
   `unreplayable` without running it; it is never read as 0. Calls that cannot or must not run (forwarders,
   missing exports, unreplayable ordinals, malformed `ret`) are judged by `Engine::preflight` before any worker

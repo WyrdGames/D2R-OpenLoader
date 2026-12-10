@@ -23,6 +23,13 @@ uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uin
 
 constexpr OrdinalRule kRules[] = {
     {132, 'v', nullptr},
+    {1047, 0, "its 4th input is RSI at the patched game site, and the trace records R9 there"},
+    {1051, 0, "its 4th input is RBP at the patched game site, and the trace records R9 there"},
+    {1052, 0, "its 4th input is RDI at the patched game site, and the trace records R9 there"},
+    {1064, 0, "takes a register-forwarded context from the patched game site, which the trace does not capture"},
+    {1065, 0, "takes a register-forwarded context from the patched game site, which the trace does not capture"},
+    {1072, 0, "takes a register-forwarded unit pointer from the patched game site, which the trace does not capture"},
+    {1073, 0, "takes register-derived arguments from the patched game site, which the trace does not capture"},
     {1200, 'b', nullptr},
     {1210, 0, "entered from a patched game site that reads the caller's stack frame, which the trace does not capture"},
     {1344, 0, "entered with the game's TXT reader in RSI, which the trace does not capture"},
