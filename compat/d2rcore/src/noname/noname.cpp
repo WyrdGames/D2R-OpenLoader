@@ -79,6 +79,7 @@ struct NonameBindings {
     int32_t (*fn_server_dispatch_client_message)(void*, void*, const uint8_t*, int32_t);
     void (*fn_mp_panel_refresh_game_name)(void*);
     int32_t (*fn_client_main_loop)(int32_t, void*, void*);
+    void (*fn_set_unit_state)(void*, int32_t, int32_t);
 
     /* game.fn — startup stages */
     noname_abi::stage::UiExtensions* fn_stage_ui_extensions;
@@ -142,7 +143,7 @@ struct NonameBindings {
     uint8_t (*slot_host_getter_original)(void*);
 
     /* game.slot — inventory */
-    uint32_t (*slot_inventory_grid)(intptr_t, intptr_t, intptr_t, intptr_t);
+    uint32_t (*slot_inventory_grid)(intptr_t, uint32_t, bool);
     void (*slot_draw_name_icon)(const void*, const void*, const void*);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
 
@@ -230,7 +231,7 @@ struct NonameBindings {
     intptr_t c_loader_plugin_protocol_version;
     intptr_t c_loader_plugin_frame_size;
     ConstBinding c_plugin_channel_packet_id;
-    intptr_t c_unit_state_1072;
+    ConstBinding c_unit_state_1072;
     ConstBinding c_item_quality_set;
     ConstBinding c_item_quality_unique;
     ConstBinding c_setitems_row_size;
@@ -1692,46 +1693,6 @@ static void NONAME_1370(void* game, void* death_event) {
 
 /* ── §13: Register-adapter stubs ─────────────────────────────────────── */
 
-/* The stash page answers with the sentinel only when both constants are bound; a constant that is
- * not bound is not 0, so with either missing every page goes to the game's own routine. */
-static uint32_t inventory_grid_hook(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
-        g_nb.core_check_inventory_page && g_nb.core_check_inventory_page(reg_value) &&
-        reg_value == g_nb.c_inventory_page_stash.value) {
-        return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
-    }
-    if (g_nb.slot_inventory_grid) return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
-    return 0;
-}
-
-static uint32_t NONAME_1047(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    try {
-        return inventory_grid_hook(p1, p2, p3, reg_value);
-    } catch (...) {}
-    return 0;
-}
-
-static uint32_t NONAME_1051(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    try {
-        return inventory_grid_hook(p1, p2, p3, reg_value);
-    } catch (...) {}
-    return 0;
-}
-
-static uint32_t NONAME_1052(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    try {
-        return inventory_grid_hook(p1, p2, p3, reg_value);
-    } catch (...) {}
-    return 0;
-}
-
-static void NONAME_1072(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
-    try {
-        if (g_nb.slot_unit_state_1072)
-            g_nb.slot_unit_state_1072(a, b, c, d);
-    } catch (...) {}
-}
-
 static void NONAME_1073(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.core_encounter_cheat_helper)
@@ -2062,6 +2023,31 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     return false;
 }
 
+/* Shared by 1047, 1051 and 1052. Their Windows entries move the caller's inventory owner (rsi, rbp or rdi) into `owner`. */
+extern "C" uint32_t ol_cr_noname_inventory_grid_body(intptr_t p1, uint32_t page, bool flag, void* owner) {
+    try {
+        if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
+            static_cast<intptr_t>(page & 0xffu) == g_nb.c_inventory_page_stash.value &&
+            g_nb.core_check_inventory_page &&
+            g_nb.core_check_inventory_page(reinterpret_cast<intptr_t>(owner))) {
+            return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
+        }
+        if (g_nb.slot_inventory_grid)
+            return g_nb.slot_inventory_grid(p1, page, flag);
+    } catch (...) {}
+    return 0;
+}
+
+/* Entered through ol_cr_noname_1072_entry on the Windows target: `caller_flag` is the caller's r14b, zero-extended. */
+extern "C" void ol_cr_noname_1072_body(intptr_t a, intptr_t b, intptr_t c, intptr_t unit, uint64_t caller_flag) {
+    try {
+        if ((caller_flag & 0xffu) != 0 && unit && g_nb.c_unit_state_1072.bound && g_nb.fn_set_unit_state)
+            g_nb.fn_set_unit_state(reinterpret_cast<void*>(unit), static_cast<int32_t>(g_nb.c_unit_state_1072.value), 1);
+        if (g_nb.slot_unit_state_1072)
+            g_nb.slot_unit_state_1072(a, b, c, unit);
+    } catch (...) {}
+}
+
 /* ── §13.5: set and unique item rows (ordinal 1106) ───────────────────── */
 
 namespace {
@@ -2115,8 +2101,12 @@ extern "C" const void* ol_cr_noname_1106_row(uint32_t data_ctx, uint32_t id, voi
 }
 
 #if defined(_MSC_VER)
+extern "C" void ol_cr_noname_1072_entry(void);
 extern "C" const void* ol_cr_noname_1106_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
+extern "C" uint32_t ol_cr_noname_1047_entry(void);
+extern "C" uint32_t ol_cr_noname_1051_entry(void);
+extern "C" uint32_t ol_cr_noname_1052_entry(void);
 extern "C" void ol_cr_noname_1064_entry(void);
 extern "C" void ol_cr_noname_1065_entry(void);
 #endif
@@ -2251,6 +2241,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_mp_panel_refresh_game_name = get_slot<decltype(g_nb.fn_mp_panel_refresh_game_name)>(bindings, "game.fn.mp_panel_refresh_game_name");
     g_nb.fn_server_dispatch_client_message = get_slot<decltype(g_nb.fn_server_dispatch_client_message)>(bindings, "game.fn.server_dispatch_client_message");
     g_nb.fn_client_main_loop = get_slot<decltype(g_nb.fn_client_main_loop)>(bindings, "game.fn.client_main_loop");
+    g_nb.fn_set_unit_state = get_slot<decltype(g_nb.fn_set_unit_state)>(bindings, "game.fn.set_unit_state");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -2356,7 +2347,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.c_loader_plugin_protocol_version = get_const(bindings, "game.const.loader_plugin_protocol_version");
     g_nb.c_loader_plugin_frame_size = get_const(bindings, "game.const.loader_plugin_frame_size");
     g_nb.c_plugin_channel_packet_id = get_const_binding(bindings, "game.const.plugin_channel_packet_id");
-    g_nb.c_unit_state_1072 = get_const(bindings, "game.const.unit_state_1072");
+    g_nb.c_unit_state_1072 = get_const_binding(bindings, "game.const.unit_state_1072");
     g_nb.c_item_quality_set = get_const_binding(bindings, "game.const.item_quality_set");
     g_nb.c_item_quality_unique = get_const_binding(bindings, "game.const.item_quality_unique");
     g_nb.c_setitems_row_size = get_const_binding(bindings, "game.const.setitems_row_size");
@@ -2634,9 +2625,15 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1370, "DispatchMonsterDeath", NONAME_1370);
 
     /* §13 Register-adapter stubs (12 ordinals) */
-    REG(1047, "InventoryGridHook1047", NONAME_1047);
-    REG(1051, "InventoryGridHook1051", NONAME_1051);
-    REG(1052, "InventoryGridHook1052", NONAME_1052);
+#if defined(_MSC_VER)
+    REG(1047, "InventoryGridHook1047", ol_cr_noname_1047_entry);
+    REG(1051, "InventoryGridHook1051", ol_cr_noname_1051_entry);
+    REG(1052, "InventoryGridHook1052", ol_cr_noname_1052_entry);
+#else
+    REG(1047, "InventoryGridHook1047", ol_cr_noname_inventory_grid_body);
+    REG(1051, "InventoryGridHook1051", ol_cr_noname_inventory_grid_body);
+    REG(1052, "InventoryGridHook1052", ol_cr_noname_inventory_grid_body);
+#endif
 #if defined(_MSC_VER)
     REG(1064, "DrawIcon1064", ol_cr_noname_1064_entry);
     REG(1065, "DrawIcon1065", ol_cr_noname_1065_entry);
@@ -2644,7 +2641,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1064, "DrawIcon1064", ol_cr_noname_name_icon);
     REG(1065, "DrawIcon1065", ol_cr_noname_name_icon);
 #endif
-    REG(1072, "UnitStateStub1072", NONAME_1072);
+#if defined(_MSC_VER)
+    REG(1072, "UnitStateStub1072", ol_cr_noname_1072_entry);
+#else
+    REG(1072, "UnitStateStub1072", ol_cr_noname_1072_body);
+#endif
     REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)

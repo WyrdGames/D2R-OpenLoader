@@ -1494,7 +1494,9 @@ static const char* Exp_ResolveNamespacedStringKey(const void* key) {
 }
 
 // 6.4 GetNamespacedStringById (1202)
-static const char* Exp_GetNamespacedStringById(uint32_t id) {
+static const char* Exp_GetNamespacedStringById(uint32_t id_in) {
+    // The id is 16 bits wide; a few game sites leave the upper bits of the register stale.
+    const uint32_t id = static_cast<uint16_t>(id_in);
     auto& st = get_store();
     std::lock_guard lk(st.mtx);
     auto ci = st.id_text_cache.find(id);

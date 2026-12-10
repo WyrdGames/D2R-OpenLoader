@@ -190,6 +190,7 @@ struct TS {
     bool orig_called = false;
     int  orig_count  = 0;
     uint32_t orig_highlight = 999;
+    uint8_t orig_commit = 0xEE;
 
     /* configurable returns */
     const char* localize_map[16][2] = {};
@@ -549,8 +550,8 @@ static uint64_t fake_orig_resolve_grid(void*, int32_t, void*, void*) {
 static int64_t fake_orig_resolve_page_id(void*, uint32_t, uint32_t) {
     ts.orig_called = true; return 99;
 }
-static uint32_t fake_orig_relocate(void*, void*, const void*, uint32_t) {
-    ts.orig_called = true; return 77;
+static uint32_t fake_orig_relocate(void*, void*, const void*, uint8_t commit) {
+    ts.orig_called = true; ts.orig_commit = commit; return 77;
 }
 static void fake_orig_belt(void*, uint32_t, uint8_t) { ts.orig_called = true; }
 static void fake_orig_draw_grid(void*, void*, void*, uint32_t hl) {
@@ -1195,8 +1196,8 @@ static void V24() {
     CR_CHECK_EQ(r, 77u);
 }
 
-/* V25: full happy path → 1, original not called, page use released */
-static void V25() {
+/* The V25 setup: a relocation that only restates the item's place on the custom page. */
+static uint32_t relocate_restating_place(uint64_t commit) {
     ts.reset();
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 42;
     player.flags = C_UFLAG_DEAD | C_UFLAG_PENDING; player.data_version = C_DV_LOD;
@@ -1236,11 +1237,29 @@ static void V25() {
     ts.find_px = 1; ts.find_py = 2;
 
     int model = 1;
-    uint32_t r = EX<uint32_t(void*, void*, const void*, uint32_t)>(1045)
-                     (&model, &item, &loc, 1);
+    return EX<uint32_t(void*, void*, const void*, uint64_t)>(1045)
+                     (&model, &item, &loc, commit);
+}
+
+/* V25: full happy path → 1, original not called, page use released */
+static void V25() {
+    uint32_t r = relocate_restating_place(1);
     CR_CHECK(!ts.orig_called);
     CR_CHECK_EQ(r, 1u);
     CR_CHECK(ts.page_use_released);
+}
+
+/* V25b: commit is a byte flag; the upper bits of its register are garbage */
+static void V25b() {
+    uint32_t r = relocate_restating_place(0xFFFFFFFFFFFFFF01ULL);
+    CR_CHECK(!ts.orig_called);
+    CR_CHECK_EQ(r, 1u);
+    CR_CHECK(ts.page_use_released);
+
+    r = relocate_restating_place(0xFFFFFFFFFFFFFF00ULL);
+    CR_CHECK(ts.orig_called);
+    CR_CHECK_EQ(r, 77u);
+    CR_CHECK_EQ(ts.orig_commit, uint8_t{0});
 }
 
 /* V26: ActivateInventoryGridWidget — item at cell, listener consumes */
@@ -1954,7 +1973,7 @@ int main(int argc, char** argv) {
     V16(); V17();
     V18(); V19(); V20();
     V21(); V22();
-    V23(); V24(); V25();
+    V23(); V24(); V25(); V25b();
     V26(); V27(); V28();
     V29(); V30();
     V31(); V32();

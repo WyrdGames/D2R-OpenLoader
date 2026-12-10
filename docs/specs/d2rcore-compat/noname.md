@@ -1221,13 +1221,28 @@ arguments to an internal function.
 ### 13.1 Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
 ```
-// Entered via jmp [rip+slot] at the game call site.
-// 1047: 4th arg = rsi; 1051: 4th arg = rbp; 1052: 4th arg = rdi.
-uint32_t inventory_grid_hook(p1, p2, p3, reg_value)
+uint32_t inventory_grid_hook(intptr_t p1, uint32_t page, bool flag)   // plus the caller's owner register
 ```
 
-Calls `core.fn.check_inventory_page(reg_value)`. If the page is `game.const.inventory_page_stash` and the check
-returns true, returns `game.const.inventory_grid_sentinel`. Otherwise delegates to `game.slot.inventory_grid`.
+The three exports share one body. The game's call site passes `p1` in the first argument register, a zero-extended page
+byte in the second and a bool in the third (`flag`: only its low byte is defined). It also keeps the inventory owner
+object it is working on in a register of its own and never writes the fourth argument register:
+
+| Ordinal | Register holding the owner |
+|-|-|
+| 1047 | `rsi` |
+| 1051 | `rbp` |
+| 1052 | `rdi` |
+
+On the Windows target each export is a small assembly entry that moves its register into the fourth argument register
+and jumps to the C body, which receives it as `void* owner`. Host-neutral builds register the C body directly, with
+`owner` as a fourth argument.
+
+If the low byte of `page` equals `game.const.inventory_page_stash`, both `game.const.inventory_page_stash` and
+`game.const.inventory_grid_sentinel` are bound and `core.fn.check_inventory_page(owner)` returns true, return
+`game.const.inventory_grid_sentinel`. Otherwise forward `(p1, page, flag)` unchanged to `game.slot.inventory_grid` and
+return its 32-bit result. The helper is asked only for the stash page. A constant that is not bound is not 0, so with
+either one missing every page goes to the game's own routine.
 
 ### 13.2 Icon stubs (ordinals 1064, 1065)
 
@@ -1243,8 +1258,19 @@ delegates the three views to `game.slot.draw_name_icon`.
 
 ### 13.3 Unit-state stub (ordinal 1072)
 
-Reads the register-forwarded unit pointer, sets unit state `game.const.unit_state_1072`, then delegates
-to `game.slot.unit_state_1072`.
+```
+void unit_state_stub(intptr_t a, intptr_t b, intptr_t c, intptr_t unit)   // plus the caller's r14 low byte
+```
+
+The game's call site passes `a`, `b`, `c` and the unit in the four argument registers, and keeps a flag byte in
+`r14b`. The upper bits of `r14` are garbage. On the Windows target the export is a small assembly entry that
+zero-extends `r14b` and passes it to the C body as a fifth argument; host-neutral builds register the C body
+directly, with the flag as the fifth argument.
+
+When the flag byte is non-zero, `unit` is non-null and both `game.const.unit_state_1072` and `game.fn.set_unit_state`
+are bound, the core calls `game.fn.set_unit_state(unit, game.const.unit_state_1072, 1)`. Then it forwards
+`(a, b, c, unit)` unchanged to `game.slot.unit_state_1072`; the slot fills an output the game reads, and the stub
+returns nothing.
 
 ### 13.4 Encounter/cheat helper (ordinal 1073)
 
@@ -1507,7 +1533,7 @@ most 15 entries.
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
 | `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
@@ -1623,15 +1649,27 @@ the unbound paths.
 **Setup:** capture off, another handle, or a null `handle`.
 **Expected:** `game.slot.write_original` is called and its result returned.
 
-#### V15-08: Inventory-grid stub (ordinal 1047)
+#### V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
-**Setup:** `core.fn.check_inventory_page(rsi_value)` returns true for `game.const.inventory_page_stash` (synthetic value `12`), synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
-**Call:** ordinal 1047 at a site where `rsi` holds `game.const.inventory_page_stash`.
-**Expected:** returns `game.const.inventory_grid_sentinel`.
+**Setup:** `core.fn.check_inventory_page(owner)` returns true for one synthetic owner object; `game.const.inventory_page_stash` is `12`; synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
+**Call:** each of ordinals 1047, 1051 and 1052 with the page `12` and its owner register (`rsi`, `rbp`, `rdi`) holding that owner.
+**Expected:** returns `game.const.inventory_grid_sentinel`; the original is not called.
 
-**Setup:** page is not `game.const.inventory_page_stash`.
-**Call:** ordinal 1047.
-**Expected:** delegates to `game.slot.inventory_grid`.
+**Setup:** as above.
+**Call:** each of the three with the page `12`, another owner in the owner register and a flag register whose upper bits are garbage.
+**Expected:** the original receives `(p1, 12, low byte of the flag)` and its result is returned.
+
+**Call:** each of the three with any other page and the stash owner in the owner register.
+**Expected:** the helper is not called; the original is.
+
+#### V15-08b: Unit-state stub (ordinal 1072)
+
+**Setup:** `game.const.unit_state_1072` is a synthetic state id; `game.fn.set_unit_state` and `game.slot.unit_state_1072` are bound.
+**Call:** ordinal 1072 with `(a, b, c, unit)` and a flag byte of `1` in `r14b`, garbage above it.
+**Expected:** `game.fn.set_unit_state(unit, state id, 1)` is called once, before the slot; the slot receives `(a, b, c, unit)`.
+
+**Call:** the same with a flag byte of `0`, or a null unit, or `game.const.unit_state_1072` unbound.
+**Expected:** `game.fn.set_unit_state` is not called; the slot is called.
 
 #### V15-09: Extended limit (ordinal 1342)
 
