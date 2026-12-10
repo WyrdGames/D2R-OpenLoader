@@ -48,6 +48,7 @@ struct SessionBindings {
     const uint8_t* client_session;
     uint8_t* debug_toggles[kDebugToggleCount];
 
+    bool has_material_quantity;
     bool has_session_game;
     intptr_t f_material_quantity;
     intptr_t f_session_game;
@@ -154,6 +155,10 @@ void* NONAME_108(void* task, void* params) {
 
 bool read_level(void* unit, uint32_t* level) {
     if (!unit) return false;
+    if (!g_sb.has_material_quantity) {
+        log_unbound("GetLevelCap", "game.field.item_data.material_quantity");
+        return false;
+    }
     if (!g_sb.item_get_data) {
         log_unbound("GetLevelCap", "game.fn.item_get_data");
         return false;
@@ -271,6 +276,7 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
     g_sb.client_session = static_cast<const uint8_t*>(ol_cr_bindings_get_var(b, "game.var.client_session"));
     g_sb.has_session_game = ol_cr_bindings_is_bound(b, "game.field.client_session_active_game", OL_CR_BIND_FIELD);
     g_sb.f_session_game = ol_cr_bindings_get_field(b, "game.field.client_session_active_game");
+    g_sb.has_material_quantity = ol_cr_bindings_is_bound(b, "game.field.item_data.material_quantity", OL_CR_BIND_FIELD);
     g_sb.f_material_quantity = ol_cr_bindings_get_field(b, "game.field.item_data.material_quantity");
     g_sb.f_unit_kind = ol_cr_bindings_get_field(b, "game.field.unit.kind");
 

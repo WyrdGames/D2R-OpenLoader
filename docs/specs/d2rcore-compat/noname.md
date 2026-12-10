@@ -790,7 +790,7 @@ uint32_t check_110(void* unit)
 
 | Case | 109 | 110 |
 |-|-|-|
-| null unit, or no record | 99 | 99 |
+| null unit, no record, or the quantity field unbound (ERROR) | 99 | 99 |
 | `q == 0` | 0 if `L > 0`, else 99 | 0 |
 | `0 < q < min(99, L)` | 0 | `q` |
 | `99 ≤ q < L` | 0 | 99 |
@@ -1141,7 +1141,7 @@ is false on return.
 
 #### V15-03: Session ordinals registered
 
-109 and 110 are registered. The behaviour vectors S1–S16 are in `tests/noname/test_session.cpp`: they cover the 108
+109 and 110 are registered. The behaviour vectors S1–S17 are in `tests/noname/test_session.cpp`: they cover the 108
 reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
 the game byte, the mod marker and an unbound game byte, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
 toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and

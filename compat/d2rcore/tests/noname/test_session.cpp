@@ -122,7 +122,7 @@ struct Fixture {
     uint8_t (*f216)() = nullptr;
     void (*update_widget)(void*) = nullptr;
 
-    explicit Fixture(bool bind_all = true, bool bind_debug_flag = true) {
+    explicit Fixture(bool bind_all = true, const char* unbound = nullptr) {
         g_logs.clear();
         g_task_calls = g_cheats_calls = g_toggle_calls = g_stash_resets = 0;
         g_names_set_calls = g_names_apply_calls = 0;
@@ -161,7 +161,7 @@ struct Fixture {
             b.set_fn("game.fn.setting_get_value", reinterpret_cast<V>(fake_setting_value));
             b.set_fn("game.fn.client_local_player_unit", reinterpret_cast<V>(fake_local_player));
             b.set_fn("core.debug.mod_disabled_debug", reinterpret_cast<V>(fake_mod_disabled));
-            if (bind_debug_flag) b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
+            b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
             for (int i = 0; i < 20; ++i) {
                 char name[48];
                 std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
@@ -172,6 +172,7 @@ struct Fixture {
         b.set_var("game.var.panel_manager", &g_panel_manager);
         b.set_var("game.var.client_session", &g_client_session);
         b.set_field("game.field.client_session_active_game", offsetof(FakeClientSession, active_game));
+        if (unbound) b.set_const(unbound, 0);
         ol_cr_session_register(t.get(), b.get());
         ol_cr_register_ui(t.get(), b.get());
         update_widget = t.find_by_ordinal<void(void*)>(1002);
@@ -253,7 +254,7 @@ void test_S4_108_unbound() {
 }
 
 void test_S4b_108_unbound_debug_flag_is_off() {
-    Fixture f(true, false);
+    Fixture f(true, "game.var.debug_disabled");
     int task = 0;
     f.f108(&task, nullptr);
     CR_CHECK_EQ(g_cheats_calls, 1);
@@ -439,6 +440,14 @@ void test_S16_restore_waits_for_a_client_session() {
     CR_CHECK(!ol_cr_session_item_names_armed());
 }
 
+void test_S17_109_110_fail_closed_without_quantity_field() {
+    Fixture f(true, "game.field.item_data.material_quantity");
+    FakeUnit unit{};
+    CR_CHECK_EQ(f.f109(&unit), 99u);
+    CR_CHECK_EQ(f.f110(&unit), 99u);
+    CR_CHECK(logged("ERROR GetLevelCap: game.field.item_data.material_quantity is unbound"));
+}
+
 } // namespace
 
 int main() {
@@ -459,6 +468,7 @@ int main() {
     test_S14_item_names_matching_state_untouched();
     test_S15_108_turns_item_names_off_before_any_209();
     test_S16_restore_waits_for_a_client_session();
+    test_S17_109_110_fail_closed_without_quantity_field();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }
