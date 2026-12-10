@@ -405,7 +405,7 @@ All game-side bindings used by the 06b operations:
 
 **Functions:** `LoadExcelTable.original` (the game routine replaced by export 1038), `source_row_count`, `vector_reserve`.
 
-**Fields:** `launch_params.txt_mode`, `launch_params.txt_force`.
+**Fields:** `launch_params.txt_mode`.
 
 **Constants:** `d2rlbin_table_header_size` (the table container header size in bytes), `d2rlbin_codepage_header_size` (the code-page container header size in bytes).
 

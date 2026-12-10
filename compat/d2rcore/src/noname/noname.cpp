@@ -10,6 +10,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,12 @@ struct NonameBindings {
     void* (*fn_native_game_task)(void*, void*);
     uint32_t (*fn_key_down)(void*);
     intptr_t (*fn_key_up)(void*);
+    void (*fn_panel_186)(void*, void*);
+    void (*fn_panel_187)(void*, void*);
+    void (*fn_panel_188)(void*);
+    void (*fn_panel_189)(void*);
+    void (*fn_panel_190)(void*, void*);
+    void (*fn_panel_1068)(void*);
 
     /* game.slot — startup-suppress gates */
     intptr_t (*slot_suppressed_118)(intptr_t, intptr_t, intptr_t);
@@ -46,7 +53,7 @@ struct NonameBindings {
     intptr_t (*slot_suppressed_195)(intptr_t, intptr_t, intptr_t);
 
     /* game.slot — Excel/archive */
-    void* (*slot_excel_read_archive)(const char*, uint32_t*);
+    void (*slot_excel_read_archive)(uint32_t, void*, void*);
     void* (*slot_archive_open)(const char*);
     void* (*slot_archive_lookup)(const char*);
     void* (*slot_archive_open_logged)(const char*);
@@ -100,9 +107,9 @@ struct NonameBindings {
     void (*slot_encounter_1070)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — UI panel/layout */
-    void (*slot_load_panel)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*slot_load_controller_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
-    void (*slot_build_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
+    bool (*slot_load_panel)(intptr_t, intptr_t, intptr_t, intptr_t);
+    bool (*slot_load_controller_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
+    bool (*slot_build_layout)(intptr_t, intptr_t, intptr_t, intptr_t);
 
     /* game.slot — plugin dispatchers */
     void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
@@ -416,6 +423,8 @@ static void log_unbound(const char* export_name, const char* binding) {
 
 constexpr uintptr_t kPlatformModeMask = 3;
 constexpr uintptr_t kPlatformModePc = 1;
+constexpr uintptr_t kPlatformModeSteam = 0;
+constexpr uintptr_t kPlatformModeSteamAlt = 3;
 
 static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
     if (!g_nb.fn_platform_factory) {
@@ -433,8 +442,11 @@ static uintptr_t* NONAME_125(void* ctx, uintptr_t* out) {
         if (mode == kPlatformModePc) {
             std::snprintf(line, sizeof(line), "PlatformFactory: mode %u (PC)", mode);
             log_line("INFO", line);
-        } else {
+        } else if (mode == kPlatformModeSteam || mode == kPlatformModeSteamAlt) {
             std::snprintf(line, sizeof(line), "PlatformFactory: mode %u is Steam mode; Steam mode is not supported", mode);
+            log_line("WARN", line);
+        } else {
+            std::snprintf(line, sizeof(line), "PlatformFactory: mode %u is unknown", mode);
             log_line("WARN", line);
         }
     } catch (...) {}
@@ -708,12 +720,11 @@ static intptr_t NONAME_182(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 
 /* ── §6: Excel/archive exports ───────────────────────────────────────── */
 
-static void* NONAME_122(const char* name, uint32_t* out_size) {
+static void NONAME_122(uint32_t mode, void* name, void* out) {
     try {
         if (g_nb.slot_excel_read_archive)
-            return g_nb.slot_excel_read_archive(name, out_size);
+            g_nb.slot_excel_read_archive(mode, name, out);
     } catch (...) {}
-    return nullptr;
 }
 
 static void* NONAME_133(const char* path) {
@@ -856,25 +867,28 @@ static void NONAME_203(intptr_t /*a*/, intptr_t /*b*/) {
 
 /* ── §8: UI exports ──────────────────────────────────────────────────── */
 
-static void NONAME_102(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static bool NONAME_102(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.slot_load_panel)
-            g_nb.slot_load_panel(a, b, c, d);
+            return g_nb.slot_load_panel(a, b, c, d);
     } catch (...) {}
+    return false;
 }
 
-static void NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static bool NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.slot_load_controller_layout)
-            g_nb.slot_load_controller_layout(a, b, c, d);
+            return g_nb.slot_load_controller_layout(a, b, c, d);
     } catch (...) {}
+    return false;
 }
 
-static void NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.slot_build_layout)
-            g_nb.slot_build_layout(a, b, c, d);
+            return g_nb.slot_build_layout(a, b, c, d);
     } catch (...) {}
+    return false;
 }
 
 static void NONAME_112(void* /*ctx*/) {
@@ -899,28 +913,52 @@ static intptr_t NONAME_115(void) {
     return 0;
 }
 
-static void NONAME_186(void* /*ctx*/) {
-    try {} catch (...) {}
+static void NONAME_186(void* panel, void* message) {
+    if (!g_nb.fn_panel_186) {
+        log_unbound("MainMenuPanelHook186", "game.fn.panel_186");
+        return;
+    }
+    g_nb.fn_panel_186(panel, message);
 }
 
-static void NONAME_187(void* /*ctx*/) {
-    try {} catch (...) {}
+static void NONAME_187(void* panel, void* message) {
+    if (!g_nb.fn_panel_187) {
+        log_unbound("MainMenuPanelHook187", "game.fn.panel_187");
+        return;
+    }
+    g_nb.fn_panel_187(panel, message);
 }
 
-static void NONAME_188(void* /*ctx*/) {
-    try {} catch (...) {}
+static void NONAME_188(void* panel) {
+    if (!g_nb.fn_panel_188) {
+        log_unbound("MainMenuPanelHook188", "game.fn.panel_188");
+        return;
+    }
+    g_nb.fn_panel_188(panel);
 }
 
-static void NONAME_189(void* /*ctx*/) {
-    try {} catch (...) {}
+static void NONAME_189(void* panel) {
+    if (!g_nb.fn_panel_189) {
+        log_unbound("ControllerOverlayHook189", "game.fn.panel_189");
+        return;
+    }
+    g_nb.fn_panel_189(panel);
 }
 
-static void NONAME_190(void* /*ctx*/) {
-    try {} catch (...) {}
+static void NONAME_190(void* panel, void* message) {
+    if (!g_nb.fn_panel_190) {
+        log_unbound("ControllerOverlayHook190", "game.fn.panel_190");
+        return;
+    }
+    g_nb.fn_panel_190(panel, message);
 }
 
-static void NONAME_1068(void* /*ctx*/) {
-    try {} catch (...) {}
+static void NONAME_1068(void* panel) {
+    if (!g_nb.fn_panel_1068) {
+        log_unbound("PanelHook1068", "game.fn.panel_1068");
+        return;
+    }
+    g_nb.fn_panel_1068(panel);
 }
 
 static void NONAME_197(void* /*menu_ctx*/) {
@@ -1373,21 +1411,6 @@ static uint32_t NONAME_1342(void) {
     return 0x100000;
 }
 
-static int32_t NONAME_1344(const void* span_a, uint32_t len_a,
-                           const void* span_b, uint32_t len_b) {
-    try {
-        uint32_t min_len = (len_a < len_b) ? len_a : len_b;
-        int cmp = 0;
-        if (min_len > 0 && span_a && span_b)
-            cmp = std::memcmp(span_a, span_b, min_len);
-        if (cmp != 0) return cmp;
-        if (len_a < len_b) return -1;
-        if (len_a > len_b) return 1;
-        return 0;
-    } catch (...) {}
-    return 0;
-}
-
 /* ── §14: SRW-locked table accessors ─────────────────────────────────── */
 
 static void* table_accessor(int table_id, uint32_t index) {
@@ -1445,6 +1468,65 @@ static void NONAME_222(intptr_t a, intptr_t b) {
 
 } /* anonymous namespace */
 
+/* ── §13.9: TXT "Expansion" row test (ordinal 1344) ─────────────────── */
+
+struct TxtRowReader {
+    const char* base;
+    size_t size;
+    uint8_t reserved[0x14];
+    uint32_t column_count;
+};
+static_assert(offsetof(TxtRowReader, column_count) == 0x24, "game TXT reader layout");
+
+namespace {
+
+struct ByteSpan {
+    const char* data;
+    size_t size;
+};
+
+/* A field ends at its NUL; a newline or the end of the span first means the row is malformed. */
+static bool take_field(ByteSpan& span, ByteSpan& field) {
+    for (size_t i = 0; i < span.size; ++i) {
+        const char ch = span.data[i];
+        if (ch == '\n') return false;
+        if (ch == '\0') {
+            field = ByteSpan{span.data, i};
+            span = ByteSpan{span.data + i + 1, span.size - i - 1};
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_expansion_row(ByteSpan header, ByteSpan row, uint32_t columns) {
+    static constexpr char kMarker[] = "Expansion";
+    for (uint32_t column = 0; column < columns; ++column) {
+        ByteSpan head{}, cell{};
+        if (!take_field(header, head) || !take_field(row, cell)) return false;
+        if (head.size != 0 && head.data[0] == '*') continue;
+        return cell.size == sizeof(kMarker) - 1 && std::memcmp(cell.data, kMarker, cell.size) == 0;
+    }
+    return false;
+}
+
+} /* anonymous namespace */
+
+extern "C" uint32_t ol_cr_noname_1344_row_check(const char* cursor, const void* reader_ptr) {
+    const auto* reader = static_cast<const TxtRowReader*>(reader_ptr);
+    if (!cursor || !reader || !reader->base) return 1;
+    const auto offset = static_cast<size_t>(reinterpret_cast<uintptr_t>(cursor) -
+                                            reinterpret_cast<uintptr_t>(reader->base));
+    if (offset >= reader->size) return 1;
+    const ByteSpan header{reader->base, reader->size};
+    const ByteSpan row{cursor, reader->size - offset};
+    return is_expansion_row(header, row, reader->column_count) ? 0u : 1u;
+}
+
+#if defined(_MSC_VER)
+extern "C" uint32_t ol_cr_noname_1344_entry(void);
+#endif
+
 extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.platform_factory", OL_CR_BIND_FN},
     {"game.fn.parse_launch_params", OL_CR_BIND_FN},
@@ -1456,6 +1538,12 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.native_game_task", OL_CR_BIND_FN},
     {"game.fn.key_down", OL_CR_BIND_FN},
     {"game.fn.key_up", OL_CR_BIND_FN},
+    {"game.fn.panel_186", OL_CR_BIND_FN},
+    {"game.fn.panel_187", OL_CR_BIND_FN},
+    {"game.fn.panel_188", OL_CR_BIND_FN},
+    {"game.fn.panel_189", OL_CR_BIND_FN},
+    {"game.fn.panel_190", OL_CR_BIND_FN},
+    {"game.fn.panel_1068", OL_CR_BIND_FN},
     {"game.field.archive_request.build_info_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.data_path", OL_CR_BIND_FIELD},
     {"game.field.archive_request.app_id_backed", OL_CR_BIND_FIELD},
@@ -1484,6 +1572,12 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_native_game_task = get_slot<decltype(g_nb.fn_native_game_task)>(bindings, "game.fn.native_game_task");
     g_nb.fn_key_down = get_slot<decltype(g_nb.fn_key_down)>(bindings, "game.fn.key_down");
     g_nb.fn_key_up = get_slot<decltype(g_nb.fn_key_up)>(bindings, "game.fn.key_up");
+    g_nb.fn_panel_186 = get_slot<decltype(g_nb.fn_panel_186)>(bindings, "game.fn.panel_186");
+    g_nb.fn_panel_187 = get_slot<decltype(g_nb.fn_panel_187)>(bindings, "game.fn.panel_187");
+    g_nb.fn_panel_188 = get_slot<decltype(g_nb.fn_panel_188)>(bindings, "game.fn.panel_188");
+    g_nb.fn_panel_189 = get_slot<decltype(g_nb.fn_panel_189)>(bindings, "game.fn.panel_189");
+    g_nb.fn_panel_190 = get_slot<decltype(g_nb.fn_panel_190)>(bindings, "game.fn.panel_190");
+    g_nb.fn_panel_1068 = get_slot<decltype(g_nb.fn_panel_1068)>(bindings, "game.fn.panel_1068");
 
     /* game.slot — suppress gates */
     g_nb.slot_suppressed_118 = get_slot<decltype(g_nb.slot_suppressed_118)>(bindings, "game.slot.suppressed_118");
@@ -1828,7 +1922,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1208, "ValueClampTLS", NONAME_1208);
     REG(1210, "MapIdRanges", NONAME_1210);
     REG(1342, "GetExtendedLimit", NONAME_1342);
-    REG(1344, "BoundsCheckedSpanCompare", NONAME_1344);
+#if defined(_MSC_VER)
+    REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);
+#else
+    REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
+#endif
 
     /* §14 SRW-locked table accessors (5 ordinals) */
     REG(1361, "TableAccessorA", NONAME_1361);

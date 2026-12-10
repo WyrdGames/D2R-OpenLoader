@@ -29,7 +29,6 @@ static void Exp_InitializeDataTables(bool quiet) {
     auto orig = bfn<void(bool)>("game.fn.InitializeDataTables.original");
     auto unload = bfn<void(uint32_t)>("game.fn.unload_data_tables");
     auto txt_mode_off = bfld("game.field.launch_params.txt_mode");
-    auto txt_force_off = bfld("game.field.launch_params.txt_force");
 
     for (int pass = 0; pass < passes; ++pass) {
         bool is_base = (pass == 0 && base);
@@ -40,12 +39,11 @@ static void Exp_InitializeDataTables(bool quiet) {
             if (g_tcs.DetachModOverlay) overlay_removed = g_tcs.DetachModOverlay();
         }
 
-        bool saved_txt_mode = false, saved_txt_force = false;
+        // Only txt_mode: txt_force would make the game write a .bin for every table into the game folder.
+        bool saved_txt_mode = false;
         if (params && (is_base || ts.startup_trace_active)) {
             saved_txt_mode = fr<bool>(params, txt_mode_off);
-            saved_txt_force = fr<bool>(params, txt_force_off);
             fw(params, txt_mode_off, true);
-            fw(params, txt_force_off, true);
             ++ts.forced_txt_counter;
         }
 
@@ -66,7 +64,6 @@ static void Exp_InitializeDataTables(bool quiet) {
 
         if (params && (is_base || ts.startup_trace_active)) {
             fw(params, txt_mode_off, saved_txt_mode);
-            fw(params, txt_force_off, saved_txt_force);
             --ts.forced_txt_counter;
         }
 
@@ -88,6 +85,42 @@ static void Exp_InitializeDataTables(bool quiet) {
 }
 
 // 2.2 LoadExcelTable (1038)
+// Turns txt_mode on for one call and restores it on every exit; txt_force would make the game write .bin files.
+class ForcedTxtScope {
+public:
+    explicit ForcedTxtScope(const char* table) {
+        static constexpr const char* kGetLp = "game.fn.get_launch_parameters";
+        static constexpr const char* kMode = "game.field.launch_params.txt_mode";
+        const char* missing = nullptr;
+        auto get_lp = bfn<void*()>(kGetLp);
+        if (!get_lp) missing = kGetLp;
+        else if (!ol_cr_bindings_is_bound(g_bind, kMode, OL_CR_BIND_FIELD)) missing = kMode;
+        if (!missing && !(params_ = get_lp())) missing = "launch parameters (null)";
+        if (missing) {
+            params_ = nullptr;
+            char msg[320];
+            std::snprintf(msg, sizeof(msg),
+                "Excel table %s is loaded without forcing TXT: %s is not bound.",
+                table ? table : "(null)", missing);
+            TablesLog("ERROR", msg);
+            return;
+        }
+        mode_off_ = bfld(kMode);
+        saved_mode_ = fr<bool>(params_, mode_off_);
+        fw(params_, mode_off_, true);
+    }
+    ~ForcedTxtScope() {
+        if (params_) fw(params_, mode_off_, saved_mode_);
+    }
+    ForcedTxtScope(const ForcedTxtScope&) = delete;
+    ForcedTxtScope& operator=(const ForcedTxtScope&) = delete;
+
+private:
+    void* params_ = nullptr;
+    intptr_t mode_off_ = 0;
+    bool saved_mode_ = false;
+};
+
 static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
     void* a4, void* fields, size_t rowSz, void* a7) {
     bool is_cube = name && (iequals(name, "cubemain") || iequals(name, "cubeserver"));
@@ -147,6 +180,8 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
             "(game.fn.LoadExcelTable.original).", name ? name : "(null)");
         Fatal(msg);
     }
+    // The image's field lists need not match the shipped compiled tables, so compile from TXT instead.
+    ForcedTxtScope txt(name);
     orig(ds, name, a3, a4, use_fields, use_sz, a7);
 }
 
@@ -1266,48 +1301,73 @@ static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
 // Section 6: Namespaced strings
 // =====================================================================
 
+// 6.2 step 3: set 0 merges mod and loader strings over the imported game strings.
+static uint32_t RebuildAfterStringImport(uint8_t set) {
+    if (set == 0 && g_tcs.RebuildStringStore)
+        return g_tcs.RebuildStringStore();
+    return 1;
+}
+
 // 6.2 LoadNamespacedStringTableSet (1200)
 static uint32_t Exp_LoadNamespacedStringTableSet(uint8_t set) {
     auto orig = bfn<bool(uint8_t)>("game.fn.LoadNamespacedStringTableSet.original");
     if (!orig || !orig(set)) return 0;
 
+    static constexpr const char* kLayout[] = {
+        "game.field.string_set.bucket_count", "game.field.string_set.buckets",
+        "game.field.string_set_node.next", "game.field.string_set_node.key",
+        "game.field.string_set_node.id", "game.field.string_set_node.text",
+        "game.field.str_view.data", "game.field.str_view.length",
+    };
+    const char* set_var = (set == 0) ? "game.var.string_set_main" : "game.var.string_set_alt";
+    const void* ss = bvar(set_var);
+    const char* missing = ss ? nullptr : set_var;
+    for (const char* f : kLayout)
+        if (!missing && !ol_cr_bindings_is_bound(g_bind, f, OL_CR_BIND_FIELD)) missing = f;
+    if (missing) {
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+            "Game string set %u is not imported: %s is not bound.", static_cast<unsigned>(set), missing);
+        TablesLog("ERROR", msg);
+        return RebuildAfterStringImport(set);
+    }
+
+    auto bucket_count = static_cast<size_t>(fr<uint64_t>(ss, bfld("game.field.string_set.bucket_count")));
+    auto* buckets = fr<char* const*>(ss, bfld("game.field.string_set.buckets"));
+    auto next_off = bfld("game.field.string_set_node.next");
+    auto key_off  = bfld("game.field.string_set_node.key");
+    auto id_off   = bfld("game.field.string_set_node.id");
+    auto text_off = bfld("game.field.string_set_node.text");
+    auto sv_data  = bfld("game.field.str_view.data");
+    auto sv_len   = bfld("game.field.str_view.length");
+    auto view = [&](const void* node, intptr_t off) {
+        const char* base = static_cast<const char*>(node) + off;
+        const char* d = fr<const char*>(base, sv_data);
+        auto n = fr<size_t>(base, sv_len);
+        return d ? std::string(d, n) : std::string();
+    };
+
     auto& st = get_store();
-    auto* ss_ptr = (set == 0)
-        ? static_cast<void*>(bvar("game.var.string_set_main"))
-        : static_cast<void*>(bvar("game.var.string_set_alt"));
-    if (!ss_ptr) return 1;
-
-    auto ss_count = bfn<int32_t(void*)>("game.fn.string_set_count");
-    auto ss_entry = bfn<void*(void*, int32_t)>("game.fn.string_set_entry");
-    auto se_key   = bfld("game.field.string_set_entry.key");
-    auto se_text  = bfld("game.field.string_set_entry.text");
-    auto se_id    = bfld("game.field.string_set_entry.id");
-
-    if (!ss_count || !ss_entry) return 1;
-    int32_t cnt = ss_count(ss_ptr);
-
     {
         std::lock_guard lk(st.mtx);
-        for (int32_t i = 0; i < cnt; ++i) {
-            void* e = ss_entry(ss_ptr, i);
-            const char* key = fr<const char*>(e, se_key);
-            const char* text = fr<const char*>(e, se_text);
-            uint32_t id = fr<uint32_t>(e, se_id);
-            if (!key) continue;
-            std::string qk = std::string("d2r:") + key;
-            StringEntry& se = st.by_key[qk];
-            se.text = text ? text : "";
-            se.id = id;
-            se.has_id = true;
-            st.id_to_key[id] = qk;
-            st.id_text_cache[id] = se.text;
+        for (size_t b = 0; buckets && b < bucket_count; ++b) {
+            for (const void* node = buckets[b]; node; node = fr<const void*>(node, next_off)) {
+                std::string key = view(node, key_off);
+                if (key.empty()) continue;
+                uint32_t id = fr<uint16_t>(node, id_off);
+                std::string qk = "d2r:" + key;
+                StringEntry& se = st.by_key[qk];
+                se.text = view(node, text_off);
+                se.id = id;
+                se.has_id = true;
+                st.id_to_key[id] = qk;
+                st.id_text_cache[id] = se.text;
+            }
         }
         st.loaded = true;
     }
 
-    if (set == 0 && g_tcs.RebuildStringStore)
-        return g_tcs.RebuildStringStore();
-    return 1;
+    return RebuildAfterStringImport(set);
 }
 
 // 6.3 ResolveNamespacedStringKey (1201)
@@ -1386,7 +1446,7 @@ static uint32_t str_id_impl(const void* key, uint32_t def) {
 }
 
 static uint32_t Exp_GetNamespacedStringId(const void* key) {
-    auto* dv = static_cast<uint32_t*>(bvar("game.var.default_string_id"));
+    auto* dv = static_cast<const uint16_t*>(bvar("game.var.default_string_id"));
     uint32_t def = dv ? *dv : 0;
     return str_id_impl(key, def);
 }
