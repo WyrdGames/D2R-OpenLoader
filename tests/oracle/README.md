@@ -85,7 +85,7 @@ header marks `exec:false` are never listed as never called.
     a `missing_text` string, the original string-table loader with a 16-entry synthetic table per set
     (`string_set_main`/`alt`, as a chained hash set the way the core reads it), 256 level records (40 levels per act, 5 acts), a
     client session that is in no game, `core.fn.devlog` (off), empty debug queues and no key down for the
-    console frame, a `query_1135` that always succeeds, and the host's plugin-host value at its documented default (ordinal 217
+    console frame, a `query_1135` that always succeeds, a `stat_desc_order_resize` that sizes the description-order vector in host storage, and the host's plugin-host value at its documented default (ordinal 217
     is checked against it, tagged as fake data because the core caches that binding at registration). A tagged function reports itself when called and
     a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
     `fake_differs`. A tagged variable the core cached at registration would not be seen; every one tagged
