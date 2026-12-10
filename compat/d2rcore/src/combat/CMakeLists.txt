@@ -4,7 +4,7 @@ add_library(ol_cr_combat STATIC
   combat.cpp
 )
 
-target_link_libraries(ol_cr_combat PUBLIC ol_cr_seam)
+target_link_libraries(ol_cr_combat PUBLIC ol_cr_seam ol_cr_stash)
 
 target_include_directories(ol_cr_combat PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"

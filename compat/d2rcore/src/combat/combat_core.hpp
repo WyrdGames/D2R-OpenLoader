@@ -50,8 +50,6 @@ struct CrCombatCore {
                                      int32_t* out_value);
     CrModifierPolicy* (*applied_policy)(void* game, void* monster);
     bool           (*consume_pending_herald)(void* game, void* missile);
-    void           (*suppress_unit)(uint32_t id);
-    void           (*suppress_instance)(void* key);
     bool           (*mod_disabled_debug)();
     void           (*log_info)(const char* text);
     const char*    (*strings_lookup)(const char* key);
