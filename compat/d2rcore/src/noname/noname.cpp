@@ -113,8 +113,7 @@ struct NonameBindings {
     uint8_t (*slot_host_getter_original)(void*);
 
     /* game.slot — inventory */
-    uint32_t (*slot_inventory_grid)(intptr_t, intptr_t, intptr_t, intptr_t);
-    uint32_t (*slot_inventory_grid_1047)(intptr_t, uint32_t, bool);
+    uint32_t (*slot_inventory_grid)(intptr_t, uint32_t, bool);
     void (*slot_draw_name_icon)(intptr_t, intptr_t, intptr_t, intptr_t);
     void (*slot_unit_state_1072)(intptr_t, intptr_t, intptr_t, intptr_t);
 
@@ -1391,32 +1390,6 @@ static void NONAME_1370(void* game, void* death_event) {
 
 /* ── §13: Register-adapter stubs ─────────────────────────────────────── */
 
-/* The stash page answers with the sentinel only when both constants are bound; a constant that is
- * not bound is not 0, so with either missing every page goes to the game's own routine. */
-static uint32_t inventory_grid_hook(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
-        g_nb.core_check_inventory_page && g_nb.core_check_inventory_page(reg_value) &&
-        reg_value == g_nb.c_inventory_page_stash.value) {
-        return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
-    }
-    if (g_nb.slot_inventory_grid) return g_nb.slot_inventory_grid(p1, p2, p3, reg_value);
-    return 0;
-}
-
-static uint32_t NONAME_1051(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    try {
-        return inventory_grid_hook(p1, p2, p3, reg_value);
-    } catch (...) {}
-    return 0;
-}
-
-static uint32_t NONAME_1052(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t reg_value) {
-    try {
-        return inventory_grid_hook(p1, p2, p3, reg_value);
-    } catch (...) {}
-    return 0;
-}
-
 static void NONAME_1064(intptr_t p1, intptr_t p2, intptr_t p3, intptr_t p4) {
     try {
         if (g_nb.slot_draw_name_icon)
@@ -1693,8 +1666,8 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     return false;
 }
 
-/* Entered through ol_cr_noname_1047_entry on the Windows target: rsi, the caller's inventory owner, arrives as `owner`. */
-extern "C" uint32_t ol_cr_noname_1047_body(intptr_t p1, uint32_t page, bool flag, void* owner) {
+/* Shared by 1047, 1051 and 1052. Their Windows entries move the caller's inventory owner (rsi, rbp or rdi) into `owner`. */
+extern "C" uint32_t ol_cr_noname_inventory_grid_body(intptr_t p1, uint32_t page, bool flag, void* owner) {
     try {
         if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
             static_cast<intptr_t>(page & 0xffu) == g_nb.c_inventory_page_stash.value &&
@@ -1702,8 +1675,8 @@ extern "C" uint32_t ol_cr_noname_1047_body(intptr_t p1, uint32_t page, bool flag
             g_nb.core_check_inventory_page(reinterpret_cast<intptr_t>(owner))) {
             return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
         }
-        if (g_nb.slot_inventory_grid_1047)
-            return g_nb.slot_inventory_grid_1047(p1, page, flag);
+        if (g_nb.slot_inventory_grid)
+            return g_nb.slot_inventory_grid(p1, page, flag);
     } catch (...) {}
     return 0;
 }
@@ -1722,6 +1695,8 @@ extern "C" void ol_cr_noname_1072_body(intptr_t a, intptr_t b, intptr_t c, intpt
 extern "C" void ol_cr_noname_1072_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 extern "C" uint32_t ol_cr_noname_1047_entry(void);
+extern "C" uint32_t ol_cr_noname_1051_entry(void);
+extern "C" uint32_t ol_cr_noname_1052_entry(void);
 #endif
 
 extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
@@ -1822,7 +1797,6 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* game.slot — inventory */
     g_nb.slot_inventory_grid = get_slot<decltype(g_nb.slot_inventory_grid)>(bindings, "game.slot.inventory_grid");
-    g_nb.slot_inventory_grid_1047 = get_slot<decltype(g_nb.slot_inventory_grid_1047)>(bindings, "game.slot.inventory_grid");
     g_nb.slot_draw_name_icon = get_slot<decltype(g_nb.slot_draw_name_icon)>(bindings, "game.slot.draw_name_icon");
     g_nb.slot_unit_state_1072 = get_slot<decltype(g_nb.slot_unit_state_1072)>(bindings, "game.slot.unit_state_1072");
 
@@ -2112,11 +2086,13 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* §13 Register-adapter stubs (12 ordinals) */
 #if defined(_MSC_VER)
     REG(1047, "InventoryGridHook1047", ol_cr_noname_1047_entry);
+    REG(1051, "InventoryGridHook1051", ol_cr_noname_1051_entry);
+    REG(1052, "InventoryGridHook1052", ol_cr_noname_1052_entry);
 #else
-    REG(1047, "InventoryGridHook1047", ol_cr_noname_1047_body);
+    REG(1047, "InventoryGridHook1047", ol_cr_noname_inventory_grid_body);
+    REG(1051, "InventoryGridHook1051", ol_cr_noname_inventory_grid_body);
+    REG(1052, "InventoryGridHook1052", ol_cr_noname_inventory_grid_body);
 #endif
-    REG(1051, "InventoryGridHook1051", NONAME_1051);
-    REG(1052, "InventoryGridHook1052", NONAME_1052);
     REG(1064, "DrawIcon1064", NONAME_1064);
     REG(1065, "DrawIcon1065", NONAME_1065);
 #if defined(_MSC_VER)

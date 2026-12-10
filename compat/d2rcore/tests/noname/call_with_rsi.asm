@@ -43,8 +43,8 @@ ol_cr_noname_1072_call_with_r14 PROC FRAME
     ret
 ol_cr_noname_1072_call_with_r14 ENDP
 
-; Test helper: enters an ordinal 1047 entry the way the game does: rcx, edx and r8 as arguments, the owner in rsi, r9 garbage.
-; Arguments: entry, p1, page (32 bits), flag (64 bits, upper bits garbage), owner on the stack.
+; Test helpers: enter an ordinal 1047, 1051 or 1052 entry the way the game does: rcx, edx and r8 as arguments, the owner in
+; rsi, rbp or rdi, r9 garbage. Arguments: entry, p1, page (32 bits), flag (64 bits, upper bits garbage), owner on the stack.
 ALIGN 16
 ol_cr_noname_1047_call_with_rsi PROC FRAME
     push rsi
@@ -63,5 +63,43 @@ ol_cr_noname_1047_call_with_rsi PROC FRAME
     pop rsi
     ret
 ol_cr_noname_1047_call_with_rsi ENDP
+
+ALIGN 16
+ol_cr_noname_1051_call_with_rbp PROC FRAME
+    push rbp
+    .pushreg rbp
+    sub rsp, 20h
+    .allocstack 20h
+    .endprolog
+    mov rax, rcx
+    mov rbp, [rsp + 30h + 20h]
+    mov rcx, rdx
+    mov edx, r8d
+    mov r8, r9
+    mov r9, 0DEADBEEFDEADBEEFh
+    call rax
+    add rsp, 20h
+    pop rbp
+    ret
+ol_cr_noname_1051_call_with_rbp ENDP
+
+ALIGN 16
+ol_cr_noname_1052_call_with_rdi PROC FRAME
+    push rdi
+    .pushreg rdi
+    sub rsp, 20h
+    .allocstack 20h
+    .endprolog
+    mov rax, rcx
+    mov rdi, [rsp + 30h + 20h]
+    mov rcx, rdx
+    mov edx, r8d
+    mov r8, r9
+    mov r9, 0DEADBEEFDEADBEEFh
+    call rax
+    add rsp, 20h
+    pop rdi
+    ret
+ol_cr_noname_1052_call_with_rdi ENDP
 
 END

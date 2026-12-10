@@ -147,16 +147,7 @@ static void* fake_host_param_original(void* /*ctx*/, const char* param,
     return nullptr;
 }
 
-static bool fake_check_inventory_page_stash(intptr_t page) {
-    return page == 12;
-}
-
-static uint32_t fake_inventory_grid(intptr_t /*p1*/, intptr_t /*p2*/,
-                                    intptr_t /*p3*/, intptr_t /*p4*/) {
-    return 0x12345678;
-}
-
-/* Ordinal 1047: the helper is asked about the caller's owner object, and the original takes (rcx, edx, r8 byte). */
+/* Ordinals 1047, 1051 and 1052: the helper is asked about the caller's owner object, and the original takes (rcx, edx, r8 byte). */
 static int g_stash_owner = 0;
 static intptr_t g_checked_owner = 0;
 static int g_check_calls = 0;
@@ -175,7 +166,7 @@ struct InventoryGridCall {
 };
 static InventoryGridCall g_grid_call;
 
-static uint32_t fake_inventory_grid_1047(intptr_t p1, uint32_t page, uint8_t flag) {
+static uint32_t fake_inventory_grid(intptr_t p1, uint32_t page, uint8_t flag) {
     ++g_grid_call.calls;
     g_grid_call.p1 = p1;
     g_grid_call.page = page;
@@ -299,7 +290,7 @@ static ol::cr::Bindings make_bindings() {
     b.set_fn("core.fn.parse_cheatsettings",
              reinterpret_cast<void(*)(void)>(&fake_parse_cheatsettings));
     b.set_fn("core.fn.check_inventory_page",
-             reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+             reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
     b.set_fn("core.fn.dbg_queue_take_dropped",
              reinterpret_cast<void(*)(void)>(&fake_dbg_take_dropped));
     b.set_fn("core.fn.dbg_queue_pop_oldest",
@@ -588,66 +579,73 @@ static void test_V15_07() {
     CR_CHECK_EQ(g_write_original_calls, 1);
 }
 
-/* ── V15-08: Inventory-grid stub (ordinal 1047) ──────────────────────── */
+/* ── V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052) ────────── */
 
 #if defined(_MSC_VER)
 extern "C" uint32_t ol_cr_noname_1047_call_with_rsi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
+extern "C" uint32_t ol_cr_noname_1051_call_with_rbp(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
+extern "C" uint32_t ol_cr_noname_1052_call_with_rdi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
 #endif
 
-/* The game passes rcx, edx and r8, and keeps the inventory owner in rsi; it never writes r9. */
-static uint32_t call_1047(ol::cr::ExportTable& exports, intptr_t p1, uint32_t page, uint64_t flag, void* owner) {
+/* The game passes rcx, edx and r8 and never writes r9; it keeps the inventory owner in rsi (1047), rbp (1051) or rdi (1052). */
+static uint32_t call_inventory_grid(ol::cr::ExportTable& exports, uint32_t ordinal, intptr_t p1, uint32_t page,
+                                    uint64_t flag, void* owner) {
 #if defined(_MSC_VER)
-    auto* entry = exports.find_by_ordinal<uint32_t(void)>(1047);
+    auto* entry = reinterpret_cast<void*>(exports.find_by_ordinal<uint32_t(void)>(ordinal));
     CR_CHECK(entry != nullptr);
-    return ol_cr_noname_1047_call_with_rsi(reinterpret_cast<void*>(entry), p1, page, flag, owner);
+    if (ordinal == 1047) return ol_cr_noname_1047_call_with_rsi(entry, p1, page, flag, owner);
+    if (ordinal == 1051) return ol_cr_noname_1051_call_with_rbp(entry, p1, page, flag, owner);
+    return ol_cr_noname_1052_call_with_rdi(entry, p1, page, flag, owner);
 #else
-    auto* fn = exports.find_by_ordinal<uint32_t(intptr_t, uint32_t, uint64_t, void*)>(1047);
+    auto* fn = exports.find_by_ordinal<uint32_t(intptr_t, uint32_t, uint64_t, void*)>(ordinal);
     CR_CHECK(fn != nullptr);
     return fn(p1, page, flag, owner);
 #endif
 }
 
 static void test_V15_08() {
-    std::fprintf(stderr, "V15-08: Inventory-grid stub\n");
-    reset_state();
-    g_grid_call = InventoryGridCall{};
-    g_check_calls = 0;
-    g_checked_owner = 0;
+    std::fprintf(stderr, "V15-08: Inventory-grid stubs\n");
+    for (uint32_t ordinal : {1047u, 1051u, 1052u}) {
+        reset_state();
+        g_grid_call = InventoryGridCall{};
+        g_check_calls = 0;
+        g_checked_owner = 0;
 
-    ol::cr::Bindings bind = make_bindings();
-    bind.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
-    bind.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid_1047));
-    ol::cr::ExportTable exports;
-    ol_cr_register_noname(exports.get(), bind.get());
+        ol::cr::Bindings bind = make_bindings();
+        bind.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
+        bind.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
 
-    int other_owner = 0;
-    void* stash_owner = &g_stash_owner;
-    constexpr uint32_t kStash = 12;
+        int other_owner = 0;
+        void* stash_owner = &g_stash_owner;
+        constexpr uint32_t kStash = 12;
 
-    /* Stash page and the helper says yes for the caller's owner: the sentinel, with no call to the game. */
-    CR_CHECK_EQ(call_1047(exports, 0x40, kStash, 1, stash_owner), 0x80000000u);
-    CR_CHECK_EQ(g_check_calls, 1);
-    CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(stash_owner));
-    CR_CHECK_EQ(g_grid_call.calls, 0);
+        /* Stash page and the helper says yes for the caller's owner: the sentinel, with no call to the game. */
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x40, kStash, 1, stash_owner), 0x80000000u);
+        CR_CHECK_EQ(g_check_calls, 1);
+        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(stash_owner));
+        CR_CHECK_EQ(g_grid_call.calls, 0);
 
-    /* Stash page, the helper says no: the original gets (rcx, edx, r8 low byte) and its result comes back. */
-    CR_CHECK_EQ(call_1047(exports, 0x40, kStash, 0xDEADBEEFCAFEBA01ULL, &other_owner), 0x12345678u);
-    CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
-    CR_CHECK_EQ(g_grid_call.calls, 1);
-    CR_CHECK_EQ(g_grid_call.p1, intptr_t{0x40});
-    CR_CHECK_EQ(g_grid_call.page, kStash);
-    CR_CHECK_EQ(g_grid_call.flag, uint8_t{1});
+        /* Stash page, the helper says no: the original gets (rcx, edx, r8 low byte) and its result comes back. */
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x40, kStash, 0xDEADBEEFCAFEBA01ULL, &other_owner), 0x12345678u);
+        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+        CR_CHECK_EQ(g_grid_call.p1, intptr_t{0x40});
+        CR_CHECK_EQ(g_grid_call.page, kStash);
+        CR_CHECK_EQ(g_grid_call.flag, uint8_t{1});
 
-    /* The flag is a byte: garbage above it must not change what the original sees. */
-    CR_CHECK_EQ(call_1047(exports, 0x41, kStash, 0xDEADBEEFCAFEBA00ULL, &other_owner), 0x12345678u);
-    CR_CHECK_EQ(g_grid_call.flag, uint8_t{0});
+        /* The flag is a byte: garbage above it must not change what the original sees. */
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x41, kStash, 0xDEADBEEFCAFEBA00ULL, &other_owner), 0x12345678u);
+        CR_CHECK_EQ(g_grid_call.flag, uint8_t{0});
 
-    /* Any other page goes to the original and the helper is not consulted, whatever the owner. */
-    g_check_calls = 0;
-    CR_CHECK_EQ(call_1047(exports, 0x42, 5, 0, stash_owner), 0x12345678u);
-    CR_CHECK_EQ(g_check_calls, 0);
-    CR_CHECK_EQ(g_grid_call.calls, 3);
-    CR_CHECK_EQ(g_grid_call.page, 5u);
+        /* Any other page goes to the original and the helper is not consulted, whatever the owner. */
+        g_check_calls = 0;
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x42, 5, 0, stash_owner), 0x12345678u);
+        CR_CHECK_EQ(g_check_calls, 0);
+        CR_CHECK_EQ(g_grid_call.calls, 3);
+        CR_CHECK_EQ(g_grid_call.page, 5u);
+    }
 }
 
 /* ── V15-08b: Unit-state stub (ordinal 1072) ───────────────────────────── */
@@ -3325,7 +3323,7 @@ struct InventoryGridOptions {
 static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions& o) {
     ol::cr::Bindings b;
     b.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
-    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_check_inventory_page_stash));
+    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
     if (o.stash_const) b.set_const("game.const.inventory_page_stash", o.stash_page);
     if (o.sentinel_const)
         b.set_const("game.const.inventory_grid_sentinel", static_cast<intptr_t>(0x80000000u));
@@ -3338,18 +3336,9 @@ static void check_inventory_grid_hooks(const InventoryGridOptions& o, intptr_t p
     ol::cr::Bindings bind = make_inventory_grid_bindings(o);
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
-    for (int ordinal : {1051, 1052}) {
-        auto fn = exports.find_by_ordinal<uint32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(
-            static_cast<uint32_t>(ordinal));
-        CR_CHECK(fn != nullptr);
-        if (fn) CR_CHECK_EQ(fn(0, 0, 0, page), expected);
-    }
-    /* 1047 takes the page in edx and asks the helper about the owner in rsi. */
-    bind.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
-    bind.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid_1047));
-    ol::cr::ExportTable exports_1047;
-    ol_cr_register_noname(exports_1047.get(), bind.get());
-    CR_CHECK_EQ(call_1047(exports_1047, 0, static_cast<uint32_t>(page), 0, &g_stash_owner), expected);
+    /* The page comes in edx and the helper is asked about the caller's owner. */
+    for (uint32_t ordinal : {1047u, 1051u, 1052u})
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0, static_cast<uint32_t>(page), 0, &g_stash_owner), expected);
 }
 
 static void test_Q6_inventory_grid_bound() {

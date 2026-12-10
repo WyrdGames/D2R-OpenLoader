@@ -1051,33 +1051,29 @@ arguments to an internal function.
 
 ### 13.1 Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
-#### 1047
-
 ```
-uint32_t inventory_grid_hook_1047(intptr_t p1, uint32_t page, bool flag)   // plus the caller's rsi
+uint32_t inventory_grid_hook(intptr_t p1, uint32_t page, bool flag)   // plus the caller's owner register
 ```
 
-The game's call site passes `p1` in the first argument register, a zero-extended page byte in the second and a bool in
-the third (`flag`: only its low byte is defined). It also keeps the inventory owner object it is working on in `rsi`
-and never writes the fourth argument register. On the Windows target the export is a small assembly entry that moves
-`rsi` into the fourth argument register and jumps to the C body, which receives it as `void* owner`. Host-neutral
-builds register the C body directly, with `owner` as a fourth argument.
+The three exports share one body. The game's call site passes `p1` in the first argument register, a zero-extended page
+byte in the second and a bool in the third (`flag`: only its low byte is defined). It also keeps the inventory owner
+object it is working on in a register of its own and never writes the fourth argument register:
+
+| Ordinal | Register holding the owner |
+|-|-|
+| 1047 | `rsi` |
+| 1051 | `rbp` |
+| 1052 | `rdi` |
+
+On the Windows target each export is a small assembly entry that moves its register into the fourth argument register
+and jumps to the C body, which receives it as `void* owner`. Host-neutral builds register the C body directly, with
+`owner` as a fourth argument.
 
 If the low byte of `page` equals `game.const.inventory_page_stash`, both `game.const.inventory_page_stash` and
 `game.const.inventory_grid_sentinel` are bound and `core.fn.check_inventory_page(owner)` returns true, return
 `game.const.inventory_grid_sentinel`. Otherwise forward `(p1, page, flag)` unchanged to `game.slot.inventory_grid` and
-return its 32-bit result. The helper is asked only for the stash page.
-
-#### 1051, 1052
-
-```
-// Entered via jmp [rip+slot] at the game call site.
-// 1051: 4th arg = rbp; 1052: 4th arg = rdi.
-uint32_t inventory_grid_hook(p1, p2, p3, reg_value)
-```
-
-Calls `core.fn.check_inventory_page(reg_value)`. If the page is `game.const.inventory_page_stash` and the check
-returns true, returns `game.const.inventory_grid_sentinel`. Otherwise delegates to `game.slot.inventory_grid`.
+return its 32-bit result. The helper is asked only for the stash page. A constant that is not bound is not 0, so with
+either one missing every page goes to the game's own routine.
 
 ### 13.2 Icon stubs (ordinals 1064, 1065)
 
@@ -1416,17 +1412,17 @@ the unbound paths.
 **Call:** ordinal 219 with any handle.
 **Expected:** delegates to `game.slot.write_original`.
 
-#### V15-08: Inventory-grid stub (ordinal 1047)
+#### V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
 **Setup:** `core.fn.check_inventory_page(owner)` returns true for one synthetic owner object; `game.const.inventory_page_stash` is `12`; synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
-**Call:** ordinal 1047 with the page `12` and `rsi` holding that owner.
+**Call:** each of ordinals 1047, 1051 and 1052 with the page `12` and its owner register (`rsi`, `rbp`, `rdi`) holding that owner.
 **Expected:** returns `game.const.inventory_grid_sentinel`; the original is not called.
 
 **Setup:** as above.
-**Call:** ordinal 1047 with the page `12`, another owner in `rsi` and a flag register whose upper bits are garbage.
+**Call:** each of the three with the page `12`, another owner in the owner register and a flag register whose upper bits are garbage.
 **Expected:** the original receives `(p1, 12, low byte of the flag)` and its result is returned.
 
-**Call:** ordinal 1047 with any other page and the stash owner in `rsi`.
+**Call:** each of the three with any other page and the stash owner in the owner register.
 **Expected:** the helper is not called; the original is.
 
 #### V15-08b: Unit-state stub (ordinal 1072)
