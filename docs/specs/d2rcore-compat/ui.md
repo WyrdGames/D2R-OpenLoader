@@ -263,7 +263,7 @@ The game hands out placeholder textures (`*game.var.invalid_texture_primary`, `*
 
 ### 7.2 `FindOrLoadTextureForNullSafeCaller` (1136), `FindOrLoadMeshTextureForNullSafeCaller` (1137), `LoadPopcornTextureWithoutInvalidOutput` (1139)
 
-`r = orig(a1, out, a3, a4)` (forward). Then `ClearInvalid(out)`. Return `r`.
+1136 and 1139: `r = orig(a1, out, a3, a4)` (forward). 1137: `r = orig(cache, out, arrayName, memberNames, count, state, flag)` (forward, all seven; the original reads the stack arguments, and dropping them hands it a garbage count). Then `ClearInvalid(out)`. Return `r`.
 
 ### 7.3 `LoadVfxTextureWithoutInvalidSlot` (1138)
 

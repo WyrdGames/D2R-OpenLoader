@@ -1811,8 +1811,8 @@ static void test_1135_forwards_all_arguments() {
     g_tex_array.result = false;
     CR_CHECK(!fn(&handle, name, names, 2, 0));
     CR_CHECK(handle == nullptr);
-    CR_CHECK_EQ(g_tex_array_released.size(), size_t{1});
-    CR_CHECK(g_tex_array_released[0] == reinterpret_cast<void*>(uintptr_t{0x1234}));
+    CR_CHECK(g_tex_array_released ==
+             std::vector<void*>{reinterpret_cast<void*>(uintptr_t{0x1234})});
 
     /* A failed build with an empty slot releases nothing. */
     g_tex_array_released.clear();
