@@ -277,3 +277,4 @@ Every tool refuses to write inside a git work tree, after following symlinks.
 - A stage is listed only once it has completed. A tier 2 that is not applicable lists no file.
 - `identity` holds the reference label, each core's mode, driver and driver config, the SHA-256 and path of every `.dll` and `.exe` in its stage and of its named core and driver, and those of the game image. A `tier3` that would join, a stage that would complete and a `report` all exit 3 when it differs from what the config now names.
 - `report` exits 3 unless one run has completed every applicable tier and each input still has the digest that tier recorded.
+- The one exception is `report --l20-run` on a directory with no `run.json`: it reports the recording alone, titled as such, prints only the `RECORDED` headline and reads no local output.

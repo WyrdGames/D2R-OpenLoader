@@ -377,7 +377,7 @@ def _display_other(entry: dict) -> str:
     return "not-tested" if entry["status"] == "untested" else entry["status"]
 
 
-def _render_recorded(rec: dict | None, ours: str) -> list[str]:
+def _render_recorded(rec: dict | None, ours: str, local: bool = True) -> list[str]:
     if not rec:
         return []
     inp, h, meta = rec["inputs"], rec["headline"], rec.get("meta") or {}
@@ -385,7 +385,7 @@ def _render_recorded(rec: dict | None, ours: str) -> list[str]:
     md = ["## Recorded session (real launcher)", "",
           f"Reference `{ref}`, recorded through the real launcher"
           + (f" (run `{meta['run']}`)" if meta.get("run") else "")
-          + f", replayed into `{ours}`. Counted apart from the headline above.", "",
+          + f", replayed into `{ours}`." + (" Counted apart from the headline above." if local else ""), "",
           "```", recorded_line(h), "```", "",
           f"Tier 2 patch sites: {_cell(inp['patchsites']) or NOT_RUN}. Tier 3 calls: {_cell(inp['calls']) or NOT_RUN}.",
           ""]
@@ -436,6 +436,10 @@ def render_md(parity: dict, sites: dict | None, denom_from_sig: bool, no_diff: s
     inp, h, rows = parity["inputs"], parity["headline"], parity["ordinals"]
     ref, ours, others = inp["reference"] or "the reference", inp["ours"], inp["others"]
     tiers = inp["tiers"]
+    if parity.get("recorded") and tiers["t2"] == NOT_RUN and tiers["t3"] == NOT_RUN:
+        return "\n".join(["# Loader parity report (recorded session only)", "",
+                          f"Generated {parity['generated']}. The local tiers did not run, so there is no local headline.",
+                          "", *_render_recorded(parity["recorded"], ours, local=False)])
     md = ["# Loader parity report", "", f"Generated {parity['generated']}. Reference: `{ref}`; ours: `{ours}`.", ""]
     md += ["| Tier | Input | State |", "|---|---|---|",
            f"| 1 surface | {_cell(inp['surface'])} | {tiers['t1']} |",

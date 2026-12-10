@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -286,24 +288,54 @@ class ImgDiffRulesTest(unittest.TestCase):
 
 
 class RunParityL20Test(unittest.TestCase):
+    def inputs(self, root: Path) -> tuple[Path, Path]:
+        """A recorded run with both files, and a config whose only core is a core-only reference."""
+        run = write_run(root)
+        (run / imd.DIFF_NAME).write_text(json.dumps(DIFF), encoding="utf-8")
+        cov = root / "coverage.tsv"
+        cov.write_text("".join(f"{o}\tN{o}\tnoname\tboot\ta\n" for o in (7001, 7002, 7003, 7004, 7005)),
+                       encoding="utf-8")
+        sig = root / "sig.json"
+        sig.write_text(json.dumps({"ordinals": {str(o): {"args": [], "ret": "int"} for o in (7001, 7002)}}))
+        stage = root / "stage"
+        stage.mkdir()
+        for name in (diffcall.WORKER_EXE, CORE):
+            (stage / name).write_bytes(b"MZ")
+        cfg = {"v": 1, "wine": "w", "reference": "Ref-1.0", "sigtable": str(sig), "coverage": str(cov),
+               "cores": {"Ref-1.0": {"stage": str(stage), "driver": "handoff", "core": str(stage / CORE), "mode": "core-only"}}}
+        cfg_path = root / "cfg.json"
+        cfg_path.write_text(json.dumps(cfg))
+        return run, cfg_path
+
+    def test_a_recording_alone_is_reported_without_a_local_headline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run, cfg_path = self.inputs(root)
+            out = root / "out"
+            report = ["report", "--config", str(cfg_path), "--out", str(out), "--l20-run"]
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(run_parity.main([*report, str(run)]), 0)
+            self.assertIn("RECORDED headline=25.0%", stdout.getvalue())
+            self.assertNotIn("PARITY headline", stdout.getvalue())
+            md = (out / "REPORT.md").read_text()
+            self.assertTrue(md.startswith("# Loader parity report (recorded session only)"))
+            self.assertNotIn("PARITY headline", md)
+            self.assertNotIn("headline above", md)
+            parity = json.loads((out / "parity.json").read_text())
+            self.assertEqual(ps.validate_parity(parity), [])
+            self.assertEqual(set(parity["inputs"]["tiers"].values()), {"not run"})
+            self.assertFalse((out / "run.json").exists())
+            (root / "nothing").mkdir()
+            self.assertEqual(run_parity.main([*report, str(root / "nothing")]), run_parity.EXIT_INPUT)
+            (out / "run.json").write_text(json.dumps({"v": 1, "run": "x", "created": [], "stages": {}}))
+            self.assertEqual(run_parity.main([*report, str(run)]), run_parity.EXIT_GATE)
+            self.assertFalse((out / "parity.json").exists())
+
     def test_report_imports_both(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            run = write_run(root)
-            (run / imd.DIFF_NAME).write_text(json.dumps(DIFF), encoding="utf-8")
-            cov = root / "coverage.tsv"
-            cov.write_text("".join(f"{o}\tN{o}\tnoname\tboot\ta\n" for o in (7001, 7002, 7003, 7004, 7005)),
-                           encoding="utf-8")
-            sig = root / "sig.json"
-            sig.write_text(json.dumps({"ordinals": {str(o): {"args": [], "ret": "int"} for o in (7001, 7002)}}))
-            stage = root / "stage"
-            stage.mkdir()
-            for name in (diffcall.WORKER_EXE, CORE):
-                (stage / name).write_bytes(b"MZ")
-            cfg = {"v": 1, "wine": "w", "reference": "Ref-1.0", "sigtable": str(sig), "coverage": str(cov),
-                   "cores": {"Ref-1.0": {"stage": str(stage), "driver": "handoff", "core": str(stage / CORE), "mode": "core-only"}}}
-            cfg_path = root / "cfg.json"
-            cfg_path.write_text(json.dumps(cfg))
+            run, cfg_path = self.inputs(root)
             out = root / "out"
             with mock.patch("cases_synth.generate", return_value=[]):
                 self.assertEqual(run_parity.main(["tier3", "--config", str(cfg_path), "--out", str(out)]), 0)

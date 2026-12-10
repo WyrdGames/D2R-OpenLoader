@@ -6,7 +6,8 @@
     run_parity.py all    [--config C] --out DIR [--wave W] [--jobs N] [--l20-run RUN]
 
 --l20-run imports a run recorded through the real launcher (l20_replay, l20_imgdiff) into <out>/recorded/ and reports
-it as its own headline; either of its files may be absent.
+it as its own headline; either of its files may be absent. report --l20-run on a directory with no run.json reports the
+recording alone and makes no local claim.
 
 The config is JSON (PROTOCOL.md "Config"); --config falls back to OL_PARITY_CONFIG. Every input it names is private, so
 when the config or a required input is absent the command prints one line naming it and exits 77 (ctest skip), and no
@@ -325,22 +326,28 @@ def cmd_report(cfg: dict, out: Path, l20_run: Path | None = None) -> int:
     import parity_report
 
     run_manifest.clear_report(out)
-    needed = {run_manifest.TIER3: "calls.jsonl"}
-    if has_tier2(cfg):
-        needed[run_manifest.TIER2] = "patchsites.json"
-    inputs = run_manifest.verified(out, cfg, needed)
+    recorded_only = l20_run is not None and not (out / run_manifest.NAME).exists()
+    inputs = {}
+    if not recorded_only:
+        needed = {run_manifest.TIER3: "calls.jsonl"}
+        if has_tier2(cfg):
+            needed[run_manifest.TIER2] = "patchsites.json"
+        inputs = run_manifest.verified(out, cfg, needed)
     sig = load_sigtable(Path(cfg["sigtable"]))
     patchsites = inputs.get(run_manifest.TIER2)
     recorded = import_l20(cfg, out, l20_run, patchsites) if l20_run else None
+    if recorded_only and not (recorded["calls"] or recorded["patchsites"]):
+        raise InputError(f"--l20-run {l20_run} holds nothing to report and {out} holds no run")
     ref_mode = cfg["cores"][cfg["reference"]]["mode"]
     parity, markdown = parity_report.build(
         Path(cfg["coverage"]),
-        _optional(cfg, "surface"),
+        None if recorded_only else _optional(cfg, "surface"),
         patchsites,
-        inputs[run_manifest.TIER3],
+        inputs.get(run_manifest.TIER3),
         sig,
         recorded=recorded,
-        image_mode_na=(cfg["cores"][cfg["reference"]].get("image_mode_na") or IMAGE_MODE_NA) if ref_mode == "core-only" else None,
+        image_mode_na=(cfg["cores"][cfg["reference"]].get("image_mode_na") or IMAGE_MODE_NA)
+        if ref_mode == "core-only" and not recorded_only else None,
     )
     errs = parity_schema.validate_parity(parity)
     if errs:
@@ -349,7 +356,10 @@ def cmd_report(cfg: dict, out: Path, l20_run: Path | None = None) -> int:
     private_out.write_text(out / "REPORT.md", markdown)
     if parity.get("recorded"):
         print(parity_report.recorded_line(parity["recorded"]["headline"]))
-    print(parity_schema.headline_line(parity["headline"]))
+    if recorded_only:
+        print("run_parity: note: recorded session only; the local tiers did not run")
+    else:
+        print(parity_schema.headline_line(parity["headline"]))
     return EXIT_OK
 
 
