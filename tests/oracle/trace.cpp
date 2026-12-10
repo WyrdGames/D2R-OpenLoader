@@ -194,10 +194,12 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
             to_i64(rec.get("depth"), &depth);
             c.ord = static_cast<uint32_t>(ord);
             c.depth = static_cast<int>(depth);
+            const json::Value *s_val = rec.get("s");
             if (!regs(rec.get("a"), c.a.data(), 4, true, why, "a") ||
-                !regs(rec.get("s"), c.a.data() + 4, 8, false, why, "s") ||
+                !regs(s_val, c.a.data() + 4, kArgSlots - 4, false, why, "s") ||
                 !regs(rec.get("x"), c.x.data(), 4, false, why, "x") || !dumps(rec.get("in"), &c.in, why))
                 return false;
+            c.recorded_args = 4 + (s_val ? s_val->arr.size() : 0);
             if (by_seq.count(c.seq)) return *why = "duplicate call seq " + std::to_string(c.seq), false;
             by_seq[c.seq] = tr.calls.size();
             tr.called_ords.insert(c.ord);

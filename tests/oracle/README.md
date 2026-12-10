@@ -46,7 +46,8 @@ what came after the miss.
 | `differ` | `detail` lists each difference |
 | `crash` | the core died in this call: signal, sanitizer exit or timeout |
 | `unimplemented` | the open core has no export at this ordinal |
-| `unreplayable` | a pointer or by-reference struct arg could not be backed, the ordinal forwards to KERNEL32, the recording has no `ret` or a malformed one, or the ordinal reads registers the trace does not record |
+| `unreplayable` | a pointer or by-reference struct arg could not be backed, the trace recorded fewer arg slots than the prototype takes, the ordinal forwards to KERNEL32, the recording has no `ret` or a malformed one, or the ordinal reads registers the trace does not record |
+| `no_comparison` | the call returned normally with a `void` return and no compared `out` buffers (`void(void)` stubs and other calls with nothing to compare); left out of match % |
 | `needs_game` | the call looked up a `game.*` or `core.*` binding the harness does not provide; `detail` lists them, deduplicated |
 | `needs_game_registration` | a `match` or `fake_agrees` of a call whose group looked up an unbound `game.field.*` or `game.const.*` while registering, so the core cached a 0 that may be what agreed; `detail` lists the names, then `(then <status>)` |
 | `forwarded` | the core passed the call to a passthrough game slot with exactly the args it got, and returned what the slot returned; `detail` names the slot |
@@ -89,11 +90,9 @@ header marks `exec:false` are never listed as never called.
     a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
     `fake_differs`. A tagged variable the core cached at registration would not be seen; every one tagged
     today is looked up at call time;
-  - untagged sinks: a no-op `game.fn.native_log_sink` and `release_1135`, and a `game.fn.fatal_error` that
+  - untagged sinks: a no-op `game.fn.native_log_sink`, `core.fn.log`, `core.fn.log_init_stage`, `release_1135`, and a `game.fn.fatal_error` that
     keeps the message and returns;
-  - *passthrough slots* the core only forwards to (`game.slot.casc_file_lookup`, `archive_open`,
-    `archive_lookup`, `archive_open_logged`, `build_layout`, `suppressed_118`, `suppressed_119`,
-    `save_136`, `load_panel`, `load_controller_layout`, `game.fn.orig_FinalizeImGuiFrameWithPluginOverlays`). Each stand-in records the args it got (integers, plus the float of `suppressed_118`, which is `(void*, float, int32)`; a slot with a float needs a prototype to be judged) and returns the running call's recorded return: a
+  - *passthrough slots* the core only forwards to (the CASC, archive, layout, suppress-gate, shared-stash/render, string-file, encounter, startup-stage, `NativeGameCreate`, and ImGui overlay slots listed in `kPassSlots` in `fake_game.cpp`). Each stand-in records the args it got (integers, plus the float of `suppressed_118`, which is `(void*, float, int32)`; a slot with a float needs a prototype to be judged) and returns the running call's recorded return: a
     known handle through the handle map, a pointer into the call's dumps translated, and any other
     pointer as a fresh *opaque handle* in an inaccessible range, entered in the handle map when the call
     is `forwarded`. A later call that dereferences one is `unreplayable`, not `crash`.
@@ -121,7 +120,7 @@ header marks `exec:false` are never listed as never called.
   `cstr`, `wstr`, `fnptr` as pointers; `byref` makes the call `unreplayable`; `sret` adds the hidden
   buffer as arg 0 and compares the returned pointer. An `in` dump with `n` 0 (the shim could not read the
   pointer) counts as no dump. Win64 positions are moved to host-ABI class order: integer args in order,
-  float args taken from `x[]` (or the stack slot past arg 3). Without an entry, all twelve slots go in as
+  float args taken from `x[]` (or the stack slot past arg 3). Up to 20 argument slots (4 register + 16 stack) are supported; a prototype taking more args than the trace recorded makes the call `unreplayable`. Without an entry, all recorded slots go in as
   integers and the full `rax` is compared.
 - **Pointers**: an arg with an `in` dump points at a local copy of those bytes; a value a previous call
   returned is remapped through the handle map; a value inside this call's own dumped memory is
