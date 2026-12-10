@@ -291,7 +291,7 @@ Let `data = game.field.unit.data`. Store bits 0–7 of `value` in `game.field.ob
 3. `name` is the NUL-terminated string stored inline at `game.field.player_data.name` in `game.fn.get_player_data(owner)`; the field is the characters themselves, not a pointer.
 4. Build the 81-byte message of 6.1, zero-filled first:
    - the owner id is `game.field.unit.id` of `owner`;
-   - the name is the first `min(strlen(name), 60)` bytes of `name`;
+   - the name is the bytes of `name` before its NUL, at most 60; nothing past the 60th byte is read;
    - `portalId`, `twinId`, `destLevel`, `twinX` and `twinY` go in their fields;
    - the portal flag: if `game.fn.unit_has_state(owner, game.const.state_portal_flag)` is non-zero and `list = game.fn.get_state_stat_list(owner, game.const.state_portal_flag)` is non-null, the flag is the low byte of `game.fn.get_stat_in_list(game.field.game.game_version, list, game.const.stat_portal_flag, 0)`. Otherwise it is 0.
 5. `game.fn.send_to_client(client, message, 81)`.
@@ -452,6 +452,7 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. All c
 | V-1160-2 | `SendLinkTownPortal16` | owner name of 70 characters | bytes 5–64 hold the first 60 characters; byte 65 = 0 |
 | V-1160-3 | `SendLinkTownPortal16` | owner in `state_portal_flag`; list stat `stat_portal_flag` = 513 | flag byte 1 |
 | V-1160-4 | `SendLinkTownPortal16` | portal missing; or owner missing | nothing sent |
+| V-1160-5 | `SendLinkTownPortal16` | 60 name bytes without a NUL, followed by unreadable memory | bytes 5–64 hold them; byte 65 = 0; no fault |
 | V-1161-1 | `HandleLinkTownPortal16` | the V-1160-1 message; portal 41 and twin 42 exist | 41: owner name "Abc", target (10, 20), level 300, flag 0; 42: name and flag only; then `client_link_portal_owner(9, 41, 42)` |
 | V-1161-2 | `HandleLinkTownPortal16` | twin field 4294967295 | portal 41 updated; no twin lookup; no link call |
 | V-1161-3 | `HandleLinkTownPortal16` | neither unit found, twin 42 | no writes; `client_link_portal_owner(9, 41, 42)` still called |

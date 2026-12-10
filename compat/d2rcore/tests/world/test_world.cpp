@@ -22,6 +22,19 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 /* ── Declaration for the registration function ───────────────────────── */
 
 extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
@@ -1626,6 +1639,64 @@ void test_V_1160_4() {
     CR_CHECK(!g_send_called);
 }
 
+/* One readable page followed by an inaccessible one, so a read past `end()` faults. */
+struct GuardedPage {
+    uint8_t* base = nullptr;
+    size_t page = 0;
+    GuardedPage() {
+#ifdef _WIN32
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        page = info.dwPageSize;
+        base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        DWORD old = 0;
+        if (!base || !VirtualProtect(base + page, page, PAGE_NOACCESS, &old)) std::abort();
+#else
+        page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        void* p = mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) std::abort();
+        base = static_cast<uint8_t*>(p);
+        if (mprotect(base + page, page, PROT_NONE) != 0) std::abort();
+#endif
+    }
+    ~GuardedPage() {
+#ifdef _WIN32
+        VirtualFree(base, 0, MEM_RELEASE);
+#else
+        munmap(base, 2 * page);
+#endif
+    }
+    GuardedPage(const GuardedPage&) = delete;
+    GuardedPage& operator=(const GuardedPage&) = delete;
+    uint8_t* end() const { return base + page; }
+};
+
+void test_V_1160_5() {
+    std::fprintf(stderr, "V-1160-5\n");
+    reset_state();
+
+    uint8_t game[GAME_SIZE] = {};
+    uint8_t portal_unit[UNIT_SIZE] = {};
+    g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_OBJECT), 41, portal_unit});
+    uint8_t owner_unit[UNIT_SIZE] = {};
+    g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
+    g_portal_owner_id = 9;
+
+    GuardedPage memory;
+    uint8_t* pdata = memory.end() - OFF_PDATA_NAME - 60;
+    std::memset(pdata + OFF_PDATA_NAME, 'Y', 60);
+    g_player_data_ret = pdata;
+
+    int client = 1;
+    auto fn = g_exports.find_by_ordinal<SendLinkFn>(1160);
+    fn(game, &client, 41, 42, 300, 10, 20);
+
+    CR_CHECK(g_send_called);
+    for (int i = 5; i < 65; ++i)
+        CR_CHECK_EQ(g_sent_message[static_cast<size_t>(i)], 'Y');
+    CR_CHECK_EQ(g_sent_message[65], 0);
+}
+
 void test_V_1161_1() {
     std::fprintf(stderr, "V-1161-1\n");
     reset_state();
@@ -2026,6 +2097,7 @@ int main() {
     test_V_1160_2();
     test_V_1160_3();
     test_V_1160_4();
+    test_V_1160_5();
     test_V_1161_1();
     test_V_1161_2();
     test_V_1161_3();

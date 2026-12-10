@@ -10,6 +10,7 @@
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstdint>
@@ -582,8 +583,7 @@ void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
     uint32_t ownerUnitId = fld<uint32_t>(owner, g_wb.f_unit_id);
     std::memcpy(msg + 1, &ownerUnitId, 4);
 
-    size_t nameLen = std::strlen(name);
-    if (nameLen > 60) nameLen = 60;
+    const size_t nameLen = static_cast<size_t>(std::find(name, name + 60, '\0') - name);
     std::memcpy(msg + 5, name, nameLen);
 
     std::memcpy(msg + 66, &portalId, 4);
