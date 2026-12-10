@@ -52,7 +52,9 @@ reported with its code. The core then removes what the plugin registered and doe
 |---|---|
 | `log` | Served. Lines go to the plugin's own log. |
 | `getPath` | Served. `DATA_DIR` is `<plugin folder>/<id>`. `CONFIG_FILE` is `NOT_FOUND` and `GAME_DIR` is `UNAVAILABLE`. |
-| `queryService` | Answers `OL_SERVICE_CORE` only. Every other id is `UNSUPPORTED` for now. |
+| `queryService` | Answers `OL_SERVICE_CORE`, `OL_SERVICE_NET`, `OL_SERVICE_UI` and `OL_SERVICE_UI_EXT`. Every other id is `UNSUPPORTED` for now. |
+| `OL_SERVICE_NET` (v1.1) | Offline. The core has no net backend and opens no socket. `getJoinStatus` is `IDLE`, `getLuaPolicy` is `NONE`, and `checkScript` / `checkLuaScript` allow every local script (not joined: local rules only). `requestDirectJoin` is `UNSUPPORTED`. Channels, `leave`, the handshake, the wire profile and facts are `UNAVAILABLE`. Server policy, its body and endpoints are `NOT_FOUND`. Must-match settings and the join manifest are `UNSUPPORTED`. |
+| `OL_SERVICE_UI`, `OL_SERVICE_UI_EXT` | Served by the v1 UI and UI-ext services. The host supplies no UI backend yet: plugin panels exist only as core records, stock panels and widgets are `NOT_FOUND`, and UI-ext calls answer `UNAVAILABLE`. |
 | events, named events, service leases | Served. `OL_EVENT_ALL_LOADED` fires once per session, after the first load round. A callback that faults loses its subscription and is logged. |
 | `enumPlugins`, `findPlugin` | Served for Open API plugins that loaded. After teardown they stay listed as `UNLOADED`. |
 | console commands | Kept among Open API plugins (`runCommand`). They are not on the game console yet. |

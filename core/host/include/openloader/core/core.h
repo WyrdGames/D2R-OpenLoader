@@ -31,6 +31,8 @@ class OlSession;
 
 namespace openloader::core {
 
+class OpenServices;
+
 // Implements the direct patch and inline-hook slots of the plugin API. The
 // core resolves the calling runtime and holds an owner use (states 0 and 2)
 // before forwarding. Without a backend these slots return false. The patching
@@ -246,6 +248,8 @@ private:
 	bool InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::string& failTitle, std::string& failDetail);
 	// Runs the unload export of either kind; for an Open API plugin then removes what it left registered.
 	void InvokeUnload(PluginRuntime& runtime);
+	// Removes what an Open API plugin left registered in the session and in the served services.
+	void RemoveOpenPlugin(ol_plugin self);
 	// Fires OL_EVENT_ALL_LOADED after the session's first load round. excluded counts the
 	// candidates OrderPlugins left out, which carry no per-plugin event.
 	void FinishLoadRound(const LoadReport& report, size_t excluded = 0);
@@ -263,6 +267,7 @@ private:
 	OwnerRegistry   owners_;
 	ServiceRegistry services_;
 	std::unique_ptr<api::OlSession> openApi_;
+	std::unique_ptr<OpenServices>   openServices_;
 
 	mutable std::mutex                                                               mutex_;
 	std::unordered_map<const D2RL::PluginContext*, std::shared_ptr<PluginRuntime>> runtimes_;

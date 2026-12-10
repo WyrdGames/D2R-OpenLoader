@@ -4,6 +4,9 @@
 #include <windows.h>
 
 #include <openloader/api.h>
+#include <openloader/client/ui_ext.h>
+#include <openloader/net.h>
+#include <openloader/presentation.h>
 
 #include <cstdio>
 #include <string>
@@ -124,9 +127,32 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	const void* core = nullptr;
 	const ol_result coreResult = g_api->queryService(g_self, OL_SERVICE_CORE, OL_API_VERSION, &core);
 	const void* ui = nullptr;
-	const ol_result uiResult = g_api->queryService(g_self, OL_SERVICE_UI, 1, &ui);
+	const ol_result uiResult = g_api->queryService(g_self, OL_SERVICE_UI, OL_UI_VERSION, &ui);
+	const void* uiExt = nullptr;
+	const ol_result uiExtResult = g_api->queryService(g_self, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &uiExt);
+	const void* other = nullptr;
+	const ol_result gameplayResult = g_api->queryService(g_self, OL_SERVICE_GAMEPLAY, OL_API_VERSION, &other);
+	const ol_result oldUiResult = g_api->queryService(g_self, OL_SERVICE_UI, 1, &other);
 	Record("openservices:" OPEN_ID ":" + std::to_string(subscribed) + ":" + std::to_string(coreResult) + ":"
-	       + (core == params->api ? "same" : "other") + ":" + std::to_string(uiResult));
+	       + (core == params->api ? "same" : "other") + ":" + std::to_string(uiResult) + ":" + std::to_string(uiExtResult) + ":"
+	       + std::to_string(gameplayResult) + ":" + std::to_string(oldUiResult));
+	const void* netTable = nullptr;
+	if (OL_SUCCEEDED(g_api->queryService(g_self, OL_SERVICE_NET, OL_NET_VERSION_1_1, &netTable))) {
+		const auto* net = static_cast<const ol_net_api*>(netTable);
+		ol_join_status join {};
+		join.structSize = sizeof(join);
+		const ol_result joinResult = net->getJoinStatus(g_self, &join);
+		ol_lua_policy lua {};
+		lua.structSize = sizeof(lua);
+		const ol_result luaResult = net->getLuaPolicy(g_self, &lua);
+		ol_direct_join_request request {};
+		request.structSize = sizeof(request);
+		Record("opennet:" OPEN_ID ":" + std::to_string(net->structSize) + ":" + std::to_string(joinResult) + ":"
+		       + std::to_string(join.state) + ":" + std::to_string(luaResult) + ":" + std::to_string(lua.state) + ":"
+		       + std::to_string(net->checkLuaScript(g_self, "main", "00", nullptr)) + ":"
+		       + std::to_string(net->requestDirectJoin(g_self, &request)) + ":"
+		       + std::to_string(net->send(g_self, ol_channel {}, 0, "x", 1)));
+	}
 	char   data[MAX_PATH * 3] {};
 	size_t length = 0;
 	if (OL_SUCCEEDED(g_api->getPath(g_self, OL_PATH_DATA_DIR, data, sizeof(data), &length))) {

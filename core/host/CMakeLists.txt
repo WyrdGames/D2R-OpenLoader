@@ -9,6 +9,7 @@ add_library(ol_core STATIC
     src/load_order.cpp
     src/log.cpp
     src/manifest.cpp
+    src/open_services.cpp
     src/owners.cpp
     src/plugin_api.cpp
     src/plugin_id.cpp
@@ -24,7 +25,7 @@ add_library(ol_core STATIC
 )
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE tomlplusplus_headers bcrypt)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api PRIVATE ol_frontend_v1 ol_ui_ext tomlplusplus_headers bcrypt)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 
 if(NOT BUILD_TESTING)

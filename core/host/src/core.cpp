@@ -18,6 +18,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "open_services.h"
 #include "seh.h"
 
 namespace openloader::core {
@@ -155,14 +156,17 @@ Core::Core(CoreOptions options)
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
+		openServices_ = std::make_unique<OpenServices>(openApi_->Phase());
 		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) -> ol_result {
-			if (id != OL_SERVICE_CORE) {
+			const ServiceTable found =
+			    id == OL_SERVICE_CORE ? ServiceTable {&openApi_->Table(), OL_API_VERSION} : openServices_->Find(id);
+			if (found.table == nullptr) {
 				return OL_ERR_UNSUPPORTED;
 			}
-			if (OL_VERSION_MAJOR_OF(minVersion) != OL_API_VERSION_MAJOR || minVersion > OL_API_VERSION) {
+			if (OL_VERSION_MAJOR_OF(minVersion) != OL_VERSION_MAJOR_OF(found.version) || minVersion > found.version) {
 				return OL_ERR_UNSUPPORTED_VERSION;
 			}
-			*table = &openApi_->Table();
+			*table = found.table;
 			return OL_OK;
 		};
 		runtime::register_runtime_services(*this);
@@ -171,6 +175,7 @@ Core::Core(CoreOptions options)
 			gamedata::register_gamedata_services(*this);
 		}
 	} catch (...) {
+		openServices_.reset();
 		openApi_.reset();
 		g_activeCore.store(nullptr);
 		throw;
@@ -592,7 +597,7 @@ bool Core::InvokeLoad(PluginCandidate& candidate, PluginRuntime& runtime, std::s
 		return true;
 	}
 	// A refused or crashed load: the core removes what the plugin registered and does not call unload.
-	openApi_->RemovePlugin(runtime.openHandle);
+	RemoveOpenPlugin(runtime.openHandle);
 	return false;
 }
 
@@ -602,7 +607,7 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		if (runtime.openUnload != nullptr) {
 			status = detail::GuardedOpenUnload(runtime.openUnload, runtime.openHandle);
 		}
-		openApi_->RemovePlugin(runtime.openHandle);
+		RemoveOpenPlugin(runtime.openHandle);
 		openApi_->SetPluginState(runtime.openHandle, OL_PLUGIN_STATE_UNLOADED);
 	} else if (runtime.unload != nullptr) {
 		status = detail::GuardedUnload(runtime.unload);
@@ -611,6 +616,11 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
 		                                    detail::LastFaultCode()));
 	}
+}
+
+void Core::RemoveOpenPlugin(ol_plugin self) {
+	openServices_->RemovePlugin(self);
+	openApi_->RemovePlugin(self);
 }
 
 std::shared_ptr<PluginRuntime> Core::ResolveOpenRuntime(ol_plugin self) const {

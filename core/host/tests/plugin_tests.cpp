@@ -5,6 +5,7 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/net.h>
 
 #include <D2RLPlugin/diagnostics.h>
 
@@ -786,7 +787,11 @@ void OpenApiLoad() {
 	CHECK(HasRecord("load:good.plugin:200:4:1"));
 
 	CHECK(HasRecord("openload:open.good:" + std::to_string(OL_API_VERSION) + ":" + std::to_string(OL_PHASE_ATTACH) + ":ok"));
-	CHECK(HasRecord("openservices:open.good:0:0:same:" + std::to_string(OL_ERR_UNSUPPORTED)));
+	CHECK(HasRecord("openservices:open.good:0:0:same:0:0:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNSUPPORTED_VERSION)));
+	CHECK(HasRecord("opennet:open.good:" + std::to_string(OL_NET_API_V1_1_SIZE) + ":0:" + std::to_string(OL_JOIN_IDLE) + ":0:"
+	                + std::to_string(OL_LUA_POLICY_NONE) + ":0:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNAVAILABLE)));
 	const fs::path data = ResolveScope(game.settings, LoadScope::Mod).pluginDirectory / L"open.good";
 	CHECK(HasRecord("opendata:open.good:" + Utf8(data) + ":same"));
 	CHECK(fs::is_directory(data));
@@ -972,10 +977,11 @@ void OpenApiRealPlugins() {
 	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {0});
 	Expect(report, LoadEventKind::Loaded, L"openloader-menu.dll", "Loaded global plugin 'openloader-menu'");
 	Expect(report, LoadEventKind::Loaded, L"good.dll", "Loaded global plugin 'good.plugin'");
-	// The core vends no net table yet, so the Lua runtime's own load refuses; the loader reached and ran it.
-	const LoadEvent& lua = Expect(report, LoadEventKind::Failed, L"openloader-lua.dll", "Plugin could not be loaded");
-	CHECK(lua.detail.rfind("ol_plugin_load returned " + std::to_string(OL_ERR_UNSUPPORTED), 0) == 0);
-	CHECK(LoggedContaining(host, "[openloader-menu] "));
+	// The offline net table lets the Lua runtime load; the UI tables let the menu past its UI checks.
+	Expect(report, LoadEventKind::Loaded, L"openloader-lua.dll", "Loaded global plugin 'openloader-lua'");
+	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
+	CHECK(LoggedContaining(host, "[openloader-menu] Direct TCP/IP is off"));
+	CHECK(!LoggedContaining(host, "the title menu is off"));
 	host.core->UnloadLoadedPlugins();
 #else
 	CHECK(!"the openloader-lua and openloader-menu targets are not part of this build");
