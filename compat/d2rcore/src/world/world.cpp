@@ -88,6 +88,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_world_required[] = {
     {"game.field.object_data.interact_type", OL_CR_BIND_FIELD},
     {"game.field.object_data.interact_type_high", OL_CR_BIND_FIELD},
     {"game.field.object_data.portal_state", OL_CR_BIND_FIELD},
+    {"game.field.player_data.name", OL_CR_BIND_FIELD},
     {nullptr, OL_CR_BIND_FIELD},
 };
 
