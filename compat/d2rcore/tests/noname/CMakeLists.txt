@@ -49,11 +49,12 @@ add_executable(ol_cr_session_tests
   test_session.cpp
 )
 
-target_link_libraries(ol_cr_session_tests PRIVATE ol_cr_noname ol_cr_network ol_cr_seam)
+target_link_libraries(ol_cr_session_tests PRIVATE ol_cr_noname ol_cr_network ol_cr_seam ol_cr_ui)
 
 target_include_directories(ol_cr_session_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."
   "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../src/ui"
 )
 
 target_compile_features(ol_cr_session_tests PRIVATE cxx_std_20)

@@ -56,6 +56,7 @@ SessionBindings g_sb{};
 std::atomic<bool> g_automap_armed{false};
 std::atomic<bool> g_automap_stored{false};
 std::atomic<bool> g_names_armed{false};
+// TODO(209): ordinal 209 sets this; until it is implemented it keeps its process-start value, off.
 std::atomic<bool> g_names_remembered{false};
 void (*g_stash_tab_reset)(void) = nullptr;
 
@@ -79,7 +80,7 @@ bool automap_open() { return g_sb.ui_flag_get(kAutomapFlag) != 0; }
 void per_game_reset() {
     ol_cr_network_clear_end_game();
     g_automap_armed = true;
-    // TODO(209): arm the item-names re-apply here once ordinal 209 sets the remembered value (launch-session-addendum-2 (a)).
+    g_names_armed = true;
     if (g_stash_tab_reset) g_stash_tab_reset();
 }
 
@@ -221,7 +222,6 @@ extern "C" void ol_cr_session_set_stash_tab_reset(void (*reset)(void)) { g_stash
 extern "C" bool ol_cr_session_automap_armed(void) { return g_automap_armed; }
 extern "C" bool ol_cr_session_automap_stored(void) { return g_automap_stored; }
 extern "C" bool ol_cr_session_item_names_armed(void) { return g_names_armed; }
-extern "C" void ol_cr_session_arm_item_names(void) { g_names_armed = true; }
 
 extern "C" void ol_cr_session_reset_state(void) {
     g_automap_armed = false;

@@ -804,7 +804,7 @@ void* create_native_game_task(void* a1, void* launch_params)
 
 1. Per-game reset, before the game's factory runs:
    - clear the network end-game state (`leave_requested`, `server_ending`), so the new game is never "ending";
-   - arm the automap re-apply (§11.6). The item-names re-apply is not armed until ordinal 209 sets its value;
+   - arm the automap re-apply and the item-names re-apply (§11.6);
    - run the stash-tab tracking reset that the stash hooks registered with `ol_cr_session_set_stash_tab_reset`. It
      forgets every known tab body and detached entity, releases nothing through the game, and sets the shown tab to
      none. Until the stash hooks register one, there is nothing to reset.
@@ -874,8 +874,8 @@ such frame:
   `game.fn.showitems_state_get(0)` differs from the remembered value, write the remembered value with
   `game.fn.showitems_state_set(0, value)` and apply it with `game.fn.showitems_apply_panel()`. In any other mode,
   forget the remembered value (it becomes off). Either way the re-apply is done. In D2RCore ordinal 209 sets the
-  remembered value. It is not implemented here yet (TODO), so nothing arms this re-apply: the value would be off and
-  would force item names off in every game.
+  remembered value. It is not implemented here yet (TODO), so the value stays off, its process-start value: in toggle
+  mode every new game starts with item names off.
 
 ### 11.7 Data-table reload (ordinal 218)
 
@@ -1141,7 +1141,7 @@ is false on return.
 #### V15-03: Session ordinals registered
 
 109 and 110 are registered. The behaviour vectors S1–S15 are in `tests/noname/test_session.cpp`: they cover the 108
-reset (end-game state, the automap re-apply, the stash-tab reset, item names left alone), the log, the cheat policy with all 20 bytes for both
+reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
 the game byte, the mod marker and an unbound game byte, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
 toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and
 the unbound paths.
