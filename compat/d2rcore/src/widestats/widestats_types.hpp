@@ -28,6 +28,12 @@ inline uint64_t make_key(uint32_t s, uint32_t l) {
     return (static_cast<uint64_t>(s) << 32) | l;
 }
 
+/* A string key passed to the game's localized-string lookup. */
+struct NameView {
+    const char* data;
+    uint64_t    size;
+};
+
 struct WideVec {
     WideEntry* data;
     int32_t    count;

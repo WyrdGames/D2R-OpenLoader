@@ -31,6 +31,17 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     std::memset(&ws::g_ws, 0, sizeof(ws::g_ws));
 
     RESOLVE_FN(fn_ItemStatCostRow, "game.fn.ItemStatCostRow");
+    RESOLVE_FN(fn_DataTables, "game.fn.get_data_tables");
+    RESOLVE_FN(fn_StatRangeCollect, "game.fn.ItemPropertyRangeCollect");
+    RESOLVE_FN(fn_LookupString, "game.fn.LookupStringByName");
+    RESOLVE_FN(fn_StringAppend, "game.fn.StringAppendBounded");
+    RESOLVE_FN(fn_PropertyAssignsStat, "game.fn.PropertyAssignsStat");
+    RESOLVE_FN(fn_PropertyFunction, "game.fn.PropertyFunction");
+    RESOLVE_FN(fn_FormatGroupedRange, "game.fn.FormatGroupedRangeLine");
+    RESOLVE_FN(fn_FormatStatPair, "game.fn.FormatStatPairLine");
+    RESOLVE_FN(fn_ScaleDisplayValue, "game.fn.ScaleStatDisplayValue");
+    RESOLVE_FN(fn_StatGroupCheck, "game.fn.StatGroupCheck");
+    RESOLVE_FN(fn_FormatStatLine, "game.fn.FormatStatLine");
     RESOLVE_FN(fn_StatesRow, "game.fn.StatesRow");
     RESOLVE_FN(fn_MonStatsRow, "game.fn.MonStatsRow");
     RESOLVE_FN(fn_MonStats2Row, "game.fn.MonStats2Row");
@@ -277,6 +288,17 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_statesrow_onStartCb, "game.field.StatesRow.onStartCallback");
     RESOLVE_FIELD(f_statesrow_onEndCb, "game.field.StatesRow.onEndCallback");
     RESOLVE_FIELD(f_statrenderout_done, "game.field.StatRenderOut.done");
+    RESOLVE_FIELD(f_statrenderout_count, "game.field.StatRenderOut.count");
+    RESOLVE_FIELD(f_sl_statVector, "game.field.StatList.statVector");
+    RESOLVE_FIELD(f_sl_extendedStatVector, "game.field.StatList.extendedStatVector");
+    RESOLVE_FIELD(f_dt_statOrder, "game.field.data_tables.stat_order");
+    RESOLVE_FIELD(f_dt_statOrderCount, "game.field.data_tables.stat_order_count");
+    RESOLVE_FIELD(f_dt_itemStatCostCount, "game.field.data_tables.itemstatcost_count");
+    RESOLVE_FIELD(f_dt_layerShiftWord, "game.field.data_tables.layer_shift_word");
+    RESOLVE_FIELD(f_propertyrec_id, "game.field.StatPropertyRecord.id");
+    RESOLVE_FIELD(f_propertyrec_match, "game.field.StatPropertyRecord.match");
+    RESOLVE_FIELD(f_propertyrec_min, "game.field.StatPropertyRecord.min");
+    RESOLVE_FIELD(f_propertyrec_max, "game.field.StatPropertyRecord.max");
 
     RESOLVE_CONST(c_UnitTypePlayer, "game.const.UnitTypePlayer");
     RESOLVE_CONST(c_UnitTypeMonster, "game.const.UnitTypeMonster");
@@ -335,6 +357,9 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_ItemStatIdBits, "game.const.ItemStatIdBits");
     RESOLVE_CONST(c_ItemStatTerminator, "game.const.ItemStatTerminator");
     RESOLVE_CONST(c_BitStreamSize, "game.const.BitStreamSize");
+    RESOLVE_CONST(c_StatRenderOutSize, "game.const.StatRenderOutSize");
+    RESOLVE_CONST(c_StatRangeTableSize, "game.const.StatRangeTableSize");
+    RESOLVE_CONST(c_StatPropertyRecordSize, "game.const.StatPropertyRecordSize");
     RESOLVE_CONST(c_ItemRepairClassFlag, "game.const.ItemRepairClassFlag");
     RESOLVE_CONST(c_ItemRepairExcludedFlag, "game.const.ItemRepairExcludedFlag");
     RESOLVE_CONST(c_ItemStackNotifyFlag, "game.const.ItemStackNotifyFlag");

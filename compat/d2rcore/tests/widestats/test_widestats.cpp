@@ -2123,8 +2123,9 @@ void test_charges_family() {
     /* C15 */ {
         reset_test_state();
         FakeRenderOut out{7};
-        ex<void (*)(void*, void*, void*, void*, void*, void*, void*, void*, void*)>(1341)(
-            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &out);
+        ex<void (*)(uint8_t, char*, int32_t, void*, void*, int32_t, int32_t*, const void*,
+                    void*, uint8_t)>(1341)(0, nullptr, 0, nullptr, nullptr, 0, nullptr, nullptr,
+                                           &out, 0);
         CR_CHECK_EQ(out.done, 0);
     }
     /* C16 */ {
