@@ -36,7 +36,5 @@ print(
 sys.exit(1)
 PY
 
-# Unset SCRUB_PRIVATE_PATTERNS for public SCRUB and IMG-FREE because --img-free rejects it.
-env -u SCRUB_PRIVATE_PATTERNS python3 "$scrubber" --repo "$repo_root" --history --history-content
-env -u SCRUB_PRIVATE_PATTERNS python3 "$scrubber" --repo "$repo_root" --img-free --history-content
-python3 "$scrubber" --repo "$repo_root" --history --history-content --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+# Scan only what this push adds: origin was already scanned on push and CI rescans full history.
+python3 "$scrubber" --repo "$repo_root" --pre-push --remote "${1:-origin}" --private-patterns "$SCRUB_PRIVATE_PATTERNS"

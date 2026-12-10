@@ -2087,5 +2087,296 @@ class SchemaV2ManifestTests(ScrubTestCase):
         self.assertIn("MANIFEST-SCHEMA", out)
 
 
+class IncrementalPushTests(ScrubTestCase):
+    ZERO_SHA = "0" * 40
+
+    def run_scrub_stdin(self, stdin_text, *argv):
+        buf = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            code = scrub.main(list(argv), stdin=io.StringIO(stdin_text))
+        return code, buf.getvalue(), err.getvalue()
+
+    def set_origin(self, ref="main", target="HEAD"):
+        sha = self.git("rev-parse", target).strip()
+        self.git("update-ref", f"refs/remotes/origin/{ref}", sha)
+        return sha
+
+    def write_private(self, content):
+        priv = self.tmp / "private.patterns"
+        priv.write_text(content, encoding="utf-8")
+        return priv
+
+    def test_range_scans_only_new_commits(self):
+        self.init_repo()
+        self.commit("legacy ghidra commit", {"old.txt": "ghidra\n"})
+        self.set_origin("main")
+        self.commit("clean addition", {"new.txt": "clean\n"})
+        self.assertEqual(self.scan("--history", "--history-content")[0], 1)
+        code, out, _ = self.scan("--history", "--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+        self.assertIn("1 historical file version(s) scanned", out)
+
+    def test_range_catches_private_pattern_in_new_commit(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.commit("new work", {"b.txt": "contains secret_token_xyz\n"})
+        priv = self.write_private("secret_token_xyz\n")
+        code, out, _ = self.scan(
+            "--history", "--history-content", "--private-patterns", str(priv),
+            "--range", "HEAD --not --remotes=origin",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("secret_token_xyz", out)
+
+    def test_range_ignores_unrelated_local_branch(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "other-lane")
+        self.commit("bad ghidra work", {"bad.txt": "ghidra and secret_token_xyz\n"}, env={"GIT_AUTHOR_NAME": "Other"})
+        self.git("checkout", "-q", "-b", "my-lane", "origin/main")
+        self.commit("clean lane work", {"good.txt": "clean\n"})
+        priv = self.write_private("secret_token_xyz\n")
+        self.assertEqual(self.scan("--history", "--history-content", "--private-patterns", str(priv))[0], 1)
+        code, out, _ = self.scan(
+            "--history", "--history-content", "--private-patterns", str(priv),
+            "--range", "HEAD --not --remotes=origin",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+
+    def test_range_catches_copied_allowlisted_blob_at_new_path(self):
+        self.init_repo()
+        self.commit("base", {"tools/scrub/scrub.py": "ghidra\n"})
+        self.set_origin("main")
+        self.commit("copy to non-allowlisted path", {"src/leaked.py": "ghidra\n"})
+        code, out, _ = self.scan("--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+
+    def test_range_works_with_img_free(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "bad-other")
+        self.commit("exe on other", {"bad.bin": PE_BYTES})
+        self.git("checkout", "-q", "-b", "feat", "origin/main")
+        self.commit("clean", {"b.txt": "ok\n"})
+        code, out, _ = self.scan("--img-free", "--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 0, out)
+        self.commit("exe on feat", {"feat.bin": PE_BYTES})
+        code, out, _ = self.scan("--img-free", "--history-content", "--range", "HEAD --not --remotes=origin")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BIN-EXECUTABLE", out)
+
+    def test_range_usage_errors(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.assertEqual(self.scan("--range", "HEAD")[0], 2)
+        self.assertEqual(self.scan("--staged", "--range", "HEAD")[0], 2)
+        self.assertEqual(self.scan("--history", "--range", "")[0], 2)
+
+    def test_pre_push_catches_private_pattern_in_new_commit(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.commit("add secret", {"secret.txt": "has private_needle_99\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-001", out)
+        self.assertNotIn("private_needle_99", out)
+
+    def test_pre_push_unrelated_local_branch_does_not_block_push(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("checkout", "-q", "-b", "broken-lane")
+        self.commit("bad commit", {"bad.txt": "ghidra private_needle_99\n"}, env={"GIT_AUTHOR_NAME": "Other"})
+        self.git("tag", "-a", "ghidra-unpushed", "-m", "bad tag")
+        self.git("checkout", "-q", "-b", "clean-lane", "origin/main")
+        self.commit("clean commit", {"ok.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/clean-lane {head} refs/heads/clean-lane {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+
+    def test_pre_push_branch_deletion_scans_nothing(self):
+        self.init_repo()
+        self.commit("bad", {"bad.txt": "ghidra\n"})
+        old = self.git("rev-parse", "HEAD").strip()
+        stdin = f"(delete) {self.ZERO_SHA} refs/heads/old {old}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 commit(s) audited", out)
+        self.assertIn("0 historical file version(s) scanned", out)
+
+    def test_pre_push_no_new_commits_scans_nothing(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        base = self.set_origin("main")
+        stdin = f"refs/heads/feat {base} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 commit(s) audited", out)
+        self.assertIn("0 historical file version(s) scanned", out)
+
+    def test_pre_push_force_push_cases(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        base = self.set_origin("main")
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("v1", {"b.txt": "v1\n"})
+        v1 = self.set_origin("feat")
+        self.git("reset", "--hard", "-q", base)
+        self.commit("v2 clean", {"b.txt": "v2\n"})
+        v2 = self.git("rev-parse", "HEAD").strip()
+        code, out, _ = self.run_scrub_stdin(f"refs/heads/feat {v2} refs/heads/feat {v1}\n", "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+        # Rewinding force push back to origin/main scans nothing.
+        code, out, _ = self.run_scrub_stdin(f"refs/heads/feat {base} refs/heads/feat {v1}\n", "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("0 commit(s) audited", out)
+        # Force push introducing a banned term is caught.
+        self.commit("v3 bad", {"c.txt": "ghidra\n"})
+        v3 = self.git("rev-parse", "HEAD").strip()
+        code, out, _ = self.run_scrub_stdin(f"refs/heads/feat {v3} refs/heads/feat {v1}\n", "--repo", str(self.root), "--pre-push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+
+    def test_pre_push_tags_audited(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.git("tag", "-a", "v1.0", "-m", "clean release")
+        good_tag = self.git("rev-parse", "refs/tags/v1.0").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/v1.0 {good_tag} refs/tags/v1.0 {self.ZERO_SHA}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 0, out)
+        self.git("tag", "-a", "v2.0", "-m", "bad\n\nCo-Authored-By: tool")
+        bad_tag = self.git("rev-parse", "refs/tags/v2.0").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/v2.0 {bad_tag} refs/tags/v2.0 {self.ZERO_SHA}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("tag/v2.0/message:3: HIST-TRAILER", out)
+        proc = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.root, input=b"ghidra\n",
+                              stdout=subprocess.PIPE, env=dict(os.environ))
+        blob = proc.stdout.decode().strip()
+        self.git("tag", "-a", "blobtag", "-m", "tag blob", blob)
+        btag = self.git("rev-parse", "refs/tags/blobtag").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/blobtag {btag} refs/tags/blobtag {self.ZERO_SHA}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+
+    def test_pre_push_uses_single_shared_git_read(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.set_origin("main")
+        self.commit("new", {"b.txt": "ok\n", "c.txt": "ok2\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        git_calls = []
+        orig_git_bytes = scrub.git_bytes
+        blob_opens = []
+        orig_blob_reader = scrub.BlobReader
+
+        def tracked_git_bytes(top, *args, **kw):
+            git_calls.append(args[0])
+            return orig_git_bytes(top, *args, **kw)
+
+        def tracked_blob_reader(top):
+            blob_opens.append(top)
+            return orig_blob_reader(top)
+
+        with mock.patch.object(scrub, "git_bytes", side_effect=tracked_git_bytes), \
+                mock.patch.object(scrub, "BlobReader", side_effect=tracked_blob_reader):
+            code, out, _ = self.run_scrub_stdin(
+                stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(git_calls.count("rev-list"), 1, git_calls)
+        self.assertEqual(git_calls.count("log"), 2, git_calls)
+        self.assertEqual(len(blob_opens), 1)
+
+    def test_pre_push_errors_and_ci_guard(self):
+        self.init_repo()
+        self.commit("base", {"a.txt": "ok\n"})
+        self.assertEqual(self.run_scrub_stdin("bad line\n", "--repo", str(self.root), "--pre-push")[0], 2)
+        self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--img-free")[0], 2)
+        self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--range", "HEAD")[0], 2)
+        priv = self.write_private("secret\n")
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            self.assertEqual(
+                self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))[0], 2
+            )
+
+    def test_many_private_patterns_and_regex_features(self):
+        patterns = [f"literal_secret_{i:04d}" for i in range(250)]
+        patterns.append(r"re:(tok[0-9]+)-\1")
+        patterns.append(r"re:(?<!ok_)forbidden_ctx")
+        priv = self.write_private("\n".join(patterns) + "\n")
+        self.write("clean.txt", "nothing secret here\nok_forbidden_ctx\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 0, out)
+        self.write("hit1.txt", "prefix literal_secret_0249 suffix\n")
+        self.write("hit2.txt", "tok42-tok42\n")
+        self.write("hit3.txt", "bad_forbidden_ctx\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("PRIV-250", out)
+        self.assertIn("PRIV-251", out)
+        self.assertIn("PRIV-252", out)
+
+    def test_githooks_pre_push_end_to_end(self):
+        repo_root = SCRUB_PY.parents[2]
+        hook_src = repo_root / ".githooks" / "pre-push"
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
+        self.init_repo()
+        self.write("tools/scrub/scrub.py", SCRUB_PY.read_bytes())
+        hook_dst = self.write(".githooks/pre-push", hook_src.read_bytes())
+        os.chmod(hook_dst, 0o755)
+        self.commit("initial", {"a.txt": "clean\n"})
+        self.git("remote", "add", "origin", str(bare))
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-b", "bad-other")
+        self.commit("bad other", {"bad.txt": "ghidra private_hook_needle\n"}, env={"GIT_AUTHOR_NAME": "Other"})
+        self.git("checkout", "-q", "-b", "good-push", "main")
+        self.commit("clean feat", {"feat.txt": "clean\n"})
+        priv = self.write_private("private_hook_needle\n")
+        env = dict(os.environ, SCRUB_PRIVATE_PATTERNS=str(priv))
+        push_clean = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "good-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertEqual(push_clean.returncode, 0, push_clean.stdout + push_clean.stderr)
+        self.commit("bad priv", {"leak.txt": "private_hook_needle\n"})
+        push_bad = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "good-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertNotEqual(push_bad.returncode, 0, push_bad.stdout + push_bad.stderr)
+        self.assertIn("PRIV-001", push_bad.stdout + push_bad.stderr)
+        push_delete = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", ":good-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertEqual(push_delete.returncode, 0, push_delete.stdout + push_delete.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
