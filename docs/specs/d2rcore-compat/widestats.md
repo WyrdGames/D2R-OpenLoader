@@ -141,7 +141,8 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.StatesRow(dataCtx, stateId)` | States row or null |
 | `game.fn.MonStatsRow(dataCtx, monClass)` | MonStats row or null |
 | `game.fn.MonStats2Row(dataCtx, statsIndex)` | MonStats2 row or null; via `game.field.MonStatsRow.statsIndex` |
-| `game.fn.SkillRow(dataCtx, skillId)`, `game.fn.SkillDescRow(dataCtx, descIndex)` | skill rows |
+| `game.fn.SkillRow(dataCtx, skillId)`, `game.fn.SkillDescRow(dataCtx, skillId)` | the skill row, and the skill-description row of that skill |
+| `game.fn.UnitPlayerClass(unit)` | the player class a flagged monster counts as; ≥ `game.const.PlayerClassCount` when it has none |
 | `game.fn.ItemsRow(dataCtx, classId)`, `game.fn.ItemTypesRow(dataCtx, typeId)` | item rows |
 | `game.fn.CharStatsRow(dataCtx, class)` | per-class factors |
 | `game.fn.UniqueRow(dataCtx, id)`, `game.fn.SetRow(dataCtx, id)`, `game.fn.AffixRow(dataCtx, id)` | requirement sources |
@@ -254,7 +255,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 
 **StatesRow fields** accessed by this group: `game.field.StatesRow.noSend` (§10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
 
-**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`; `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates`, `.changedStates`.
+**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`; `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates`, `.changedStates`.
 
 ### 2.3 Stat list flag names
 
@@ -310,6 +311,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.ItemQualityUnique` | item quality: unique |
 | `game.const.ItemQualityCrafted` | item quality: crafted |
 | `game.const.PlayerClassCount` | number of player classes |
+| `game.const.UnitFlagPlayerClassMonster` | `unit.flags` bit of a monster that counts as a player class |
 | `game.const.EquippedBodyLocCount` | number of equipped body-location slots (body locations 0..count−1) |
 | `game.const.RepairPriceKind` | kind argument for the repair-cost callback |
 | `game.const.EffectTypeImmediate` | effect type that triggers immediate invocation instead of registration |
@@ -543,8 +545,8 @@ The walk covers the unit's modifier lists.
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
-| 1285 | ReadWideSkillLevel | `(Unit*, Skill* sk, bool withBonus)` → i32 | `lvl = sk.baseLevel`. If withBonus and `sk.quantity == −1`, add `ReadWideSkillBonusLevel(u, sk, false)`. Clamp to [0, `game.fn.MaxSkillLevel(dataCtx, 0)`]. Null skill → 0. |
-| 1286 | ReadWideSkillBonusLevel | `(Unit*, Skill* sk, bool ownOnly)` → i32 | §5.1 |
+| 1285 | ReadWideSkillLevel | `(Unit*, Skill* sk, i32 withBonus, bool storedBonusOnly)` → i32 | Null unit or skill → 0. `lvl = sk.baseLevel`. If withBonus and `game.fn.SkillOwnerItemId(sk) == −1`, add `ReadWideSkillBonusLevel(u, sk, storedBonusOnly)`. Clamp to [0, `game.fn.MaxSkillLevel(dataCtx, 0)`]. |
+| 1286 | ReadWideSkillBonusLevel | `(Unit*, Skill* sk, bool storedBonusOnly)` → i32 | §5.1 |
 | 1287 | SetWideSkillCooldown | `(Unit*, i32 expiryFrame, i32 skillId, ExpireCb cb)` → i32 | §5.2. Returns 0, 1 or 2. |
 | 1288 | ExpireWideSkillCooldowns | `(Unit*, StatList* cd, i32 frame)` → i32 | §5.3 |
 | 1317 | AppendWideClientCooldowns | `(u8 dataCtx, Unit*)` → void | §5.4 |
@@ -564,17 +566,20 @@ The walk covers the unit's modifier lists.
 
 ### 5.1 Skill bonus
 
-1. Return 0 when the skill row is missing or skillId < 0 or out of range.
-2. If `ownOnly`, return the skill's own bonus field.
-3. Otherwise sum:
+Only the low byte of `storedBonusOnly` is defined.
+
+1. Return 0 when the unit, the skill or `sk.row` is null, or skillId < 0 or out of range.
+2. If `storedBonusOnly`, return `game.field.Skill.bonusLevel(sk)`.
+3. Otherwise start from `game.field.Skill.bonusLevel(sk)` and add:
    - +2 if the unit has state 134;
    - `eff(127)`;
-   - the class term:
-     - `class` is the monster row's player-class when the monster flag is set, else `unit.classId`;
-     - if class < `game.const.PlayerClassCount`, the unit is a player (or the monster flag is set), and class equals the skill row's charClass: add `eff(83, class)`, plus `eff(188, class*8 + tab − 1)` when tab ≠ 0, plus `eff(97, skillId)`;
-     - else add `eff(97, skillId)`, capped at 3 for non-player units;
-   - `eff(126)` when the skill row is elemental;
+   - the class terms. A **class monster** is a monster whose `unit.flags` has `game.const.UnitFlagPlayerClassMonster`; its `class` is `game.fn.UnitPlayerClass(unit)`, any other unit's is `unit.classId`. The unit **has a player class** when class < `game.const.PlayerClassCount` and it is a player or a class monster. It is on its **own class** when it also has `class == sk.row.charClass`.
+     - Own class: add `eff(83, class)`, plus `eff(188, class*8 + tab − 1)` when the skill-description row's tab ≠ 0.
+     - Add `eff(97, skillId)`. Cap this term at 3 on the unit's own class, and for a unit without a player class when `sk.baseLevel > 0`. A player class that is not the skill's is not capped.
+   - `eff(126, element)` when the skill row's element ≠ 0;
    - `eff(107, skillId)`.
+
+A unit without a stat list has every `eff` term 0.
 
 ### 5.2 Set cooldown
 
@@ -738,7 +743,13 @@ The stat-204 value packs `(max << 8) | current`.
 | ID | Setup | Call | Expected |
 |---|---|---|---|
 | S1 | skill baseLevel 5; stat 127 = 1; player class 1 matches; 83[1] = 2; tab 2 → 188[9] = 1; 97[skill] = 0; 107[skill] = 1 | bonus | 5 |
-| S2 | as S1, sk.quantity == −1 | ReadWideSkillLevel(withBonus) | 10. With max level 20 and baseLevel 18 → 20 |
+| S2 | as S1, the skill is not owned by an item | ReadWideSkillLevel(withBonus) | 10. With max level 20 and baseLevel 18 → 20 |
+| S2a | as S2, but owned by an item (`sk.quantity` = −1) | ReadWideSkillLevel(withBonus) | baseLevel only |
+| S2b | stored bonus 4, state 134, 127 = 2 | bonus; bonus(storedBonusOnly) | 8; 4 |
+| S2c | 97 = 5 | own class; another class's player; non-player with baseLevel > 0; with baseLevel 0 | 3; 5; 3; 5 |
+| S2d | 126[0] = 7, 126[2] = 1, element 2 | bonus | 1 |
+| S2e | class monster counting as the skill's class; 83, 188 and 97 = 2, 1, 5 | bonus | 6 |
+| S2f | null unit | ReadWideSkillLevel | 0 |
 | S3 | no cooldown list | SetWideSkillCooldown(f = 500, skill 9) | returns 2; list (359, 9) = 500; state 185 on |
 | S3b | after S3 | SetWideSkillCooldown(f = 400, skill 12) | returns 1; then f = 600 for skill 13 → 0 |
 | S3c | monster unit, or f = 0 | SetWideSkillCooldown | returns 0; no list created |

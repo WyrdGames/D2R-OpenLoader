@@ -195,7 +195,12 @@ Return 0 unless the item is usable (`game.fn.item_is_usable`), is a charm (`game
 
 ### 4.5 `CanEquipItemPairTargetDefault` (1080), `CanEquipItemPairTargetLocationModel` (1081)
 
-Both take the arguments of the Group 02 export `CanEquipItemPair` (ordinal 2003): `int32_t (void* unit, void* firstItem, void* secondItem, int32_t bodyLocation, uint32_t flags)`. They forward all five arguments unchanged to it (through the cross-group dispatch table) and return its result as a 32-bit 1 or 0, because the game tests all of `eax`. They are two separate import targets with identical behaviour.
+`int32_t (void* unit, void* firstItem, void* secondItem, int32_t bodyLocation)`. The game passes four arguments. Each forwards them to the Group 02 export `CanEquipItemPair` (ordinal 2003, through the cross-group dispatch table) with a `flags` word of its own, and returns the result as a 32-bit 1 or 0, because the game tests all of `eax`:
+
+| Ordinal | `flags` passed to `CanEquipItemPair` |
+|---|---|
+| 1080 | `CanEquipItemPairEnforceCharStatsOffHandRestriction` |
+| 1081 | 0 |
 
 ### 4.6 `CheckInventorySlotItemRequirements` (1082)
 
@@ -457,8 +462,8 @@ Vectors use the fakegame's own constant values; names below are the `game.const`
 | V30 | 1049 | grid Native | put | original result |
 | V31 | 1050 | grid Bound; page 4×3; cell 1,1 | pickup | `local_page_move(..., PageToCursor, 1, 1)`; original not called |
 | V32 | 1050 | grid Native | pickup | original called |
-| V33 | 1080 | `CanEquipItemPair` stub returns true | call with args A..E | stub got A..E unchanged; result 1 |
-| V34 | 1081 | stub returns false | call with args A..E | stub got A..E unchanged; result 0 |
+| V33 | 1080 | `CanEquipItemPair` stub returns true | call with args A..D and junk in a fifth slot | stub got A..D and the enforce flag; result 1 |
+| V34 | 1081 | stub returns false | call with args A..D and junk in a fifth slot | stub got A..D and flags 0; result 0 |
 | V35 | 1371 | slot equal to `belt_slot_count` | call | original called |
 | V36 | 1371 | slot 2; belt item; listener consumes | call | original not called |
 | V37 | 1082 | bodyLocation right hand; left hand holds X; `CanEquipItemPair` false; requirements 1 | call | 0; stub got `(unit, item, X, right hand, EnforceCharStatsOffHandRestriction)` |
