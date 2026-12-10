@@ -5,9 +5,12 @@
 #include "settings_value.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <new>
 #include <string_view>
 #include <utility>
@@ -152,22 +155,82 @@ ol_result OL_CALL OpenPageEntry(ol_plugin s, ol_settings_page p) OL_NOEXCEPT_TYP
 
 // ---- core hooks -------------------------------------------------------------
 
+// The context a backend gets is a number, not the service, and the hook table is static: a host that
+// calls after the hooks are withdrawn finds nothing. Never destroyed, for hosts that call at exit.
+struct HookContexts {
+    std::mutex mutex;
+    std::map<uintptr_t, UiExtService*> bound;
+    uintptr_t next = 1;
+    api::PluginCallGate running; // hook calls, by context
+};
+
+HookContexts& hookContexts() {
+    static HookContexts* contexts = new HookContexts;
+    return *contexts;
+}
+
+uintptr_t openHookContext(UiExtService* service) {
+    HookContexts& c = hookContexts();
+    std::lock_guard lock(c.mutex);
+    c.bound.emplace(c.next, service);
+    return c.next++;
+}
+
+// Refuses later calls of the context and waits out the running ones.
+void closeHookContext(uintptr_t context) noexcept {
+    HookContexts& c = hookContexts();
+    c.running.Close(context);
+    c.running.Drain(context);
+    std::lock_guard lock(c.mutex);
+    c.bound.erase(context);
+}
+
+template <class R, class F>
+R inHook(void* context, R gone, F&& body) noexcept {
+    try {
+        HookContexts& c = hookContexts();
+        const auto key = reinterpret_cast<uintptr_t>(context);
+        const api::PluginCallGate::Call call(c.running, key);
+        if (!call) return gone;
+        UiExtService* service = nullptr;
+        {
+            std::lock_guard lock(c.mutex);
+            if (auto it = c.bound.find(key); it != c.bound.end()) service = it->second;
+        }
+        return service != nullptr ? body(*service) : gone;
+    } catch (...) {
+        return gone;
+    }
+}
+
 void OL_CALL WidgetEventHook(const ol_ui_ext_be_widget_event* e, void* ctx) OL_NOEXCEPT_TYPE {
-    if (ctx != nullptr) static_cast<UiExtService*>(ctx)->OnWidgetEvent(e);
+    (void)inHook(ctx, 0, [&](UiExtService& service) {
+        service.OnWidgetEvent(e);
+        return 0;
+    });
 }
 uint32_t OL_CALL HoverTextHook(const char* panel, const char* path, uint64_t widget, const ol_uix_text_sink* text,
                                void* ctx) OL_NOEXCEPT_TYPE {
-    return ctx != nullptr ? static_cast<UiExtService*>(ctx)->OnHoverText(panel, path, widget, text) : OL_DECIDE_PASS;
+    return inHook(ctx, static_cast<uint32_t>(OL_DECIDE_PASS), [&](UiExtService& service) {
+        return service.OnHoverText(panel, path, widget, text);
+    });
 }
 ol_result OL_CALL SettingsActionHook(uint64_t page, uint32_t action, const char* key, const char* value,
                                      void* ctx) OL_NOEXCEPT_TYPE {
-    return ctx != nullptr ? static_cast<UiExtService*>(ctx)->OnSettingsAction(page, action, key, value)
-                          : OL_ERR_UNAVAILABLE;
+    return inHook(ctx, static_cast<ol_result>(OL_ERR_UNAVAILABLE), [&](UiExtService& service) {
+        return service.OnSettingsAction(page, action, key, value);
+    });
 }
 ol_result OL_CALL SettingValueHook(uint64_t page, const char* key, const ol_uix_text_sink* text,
                                    void* ctx) OL_NOEXCEPT_TYPE {
-    return ctx != nullptr ? static_cast<UiExtService*>(ctx)->OnSettingValue(page, key, text) : OL_ERR_UNAVAILABLE;
+    return inHook(ctx, static_cast<ol_result>(OL_ERR_UNAVAILABLE), [&](UiExtService& service) {
+        return service.OnSettingValue(page, key, text);
+    });
 }
+
+const ol_ui_ext_core_hooks kCoreHooks = {
+    OL_UI_EXT_CORE_HOOKS_V1_SIZE, 0, WidgetEventHook, HoverTextHook, SettingsActionHook, SettingValueHook,
+};
 
 bool validSink(const ol_uix_text_sink* sink) noexcept {
     return sink != nullptr && sink->structSize >= OL_UIX_TEXT_SINK_V1_SIZE && sink->append != nullptr;
@@ -256,17 +319,35 @@ UiExtService::UiExtService() {
     table_.registerSettingsPage = RegisterPageEntry;
     table_.removeSettingsPage = RemovePageEntry;
     table_.openSettingsPage = OpenPageEntry;
-
-    hooks_.structSize = OL_UI_EXT_CORE_HOOKS_V1_SIZE;
-    hooks_.widgetEvent = WidgetEventHook;
-    hooks_.hoverText = HoverTextHook;
-    hooks_.settingsAction = SettingsActionHook;
-    hooks_.settingValue = SettingValueHook;
+    posted_->service = this;
 }
 
-UiExtService::~UiExtService() { Uninstall(); }
+UiExtService::~UiExtService() {
+    Uninstall();
+    Unbind();
+}
 
-ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) noexcept {
+const ol_ui_ext_core_hooks* UiExtService::Hooks() const noexcept { return &kCoreHooks; }
+
+void UiExtService::PostToUi(std::function<void(UiExtService&)> task) {
+    std::function<void(std::function<void()>)> post;
+    uint64_t generation = 0;
+    {
+        // One step with Unbind's close: a task is either refused or in the generation Unbind ends.
+        std::lock_guard lock(mutex_);
+        if (!admitting_) return;
+        post = postToUi_;
+        generation = posted_->generation.load();
+    }
+    if (!post) return;
+    post([posted = posted_, generation, task = std::move(task)] {
+        std::lock_guard lock(posted->mutex);
+        if (posted->service != nullptr && posted->generation.load() == generation) task(*posted->service);
+    });
+}
+
+ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData,
+                             const std::function<void()>& beforeBind) noexcept {
     if (backend == nullptr) {
         Unbind();
         return OL_OK;
@@ -276,9 +357,15 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
     if (backend->structSize < kMinBackend) return OL_ERR_BAD_STRUCT_SIZE;
     if (backend->reserved != 0) return OL_ERR_INVALID_ARG;
 
+    // Only slots the host's structSize covers whole: half a pointer is not a function.
+    constexpr size_t kFirstSlot = offsetof(ol_ui_ext_backend, bindCore);
+    constexpr size_t kSlot = sizeof(void (*)(void));
+    static_assert((sizeof(ol_ui_ext_backend) - kFirstSlot) % kSlot == 0, "the table is slots from bindCore on");
+    size_t covered = std::min<size_t>(backend->structSize, sizeof(ol_ui_ext_backend));
+    covered -= (covered - kFirstSlot) % kSlot;
     ol_ui_ext_backend copy {};
-    std::memcpy(&copy, backend, std::min<size_t>(backend->structSize, sizeof(copy)));
-    copy.structSize = std::min<uint32_t>(backend->structSize, static_cast<uint32_t>(sizeof(copy)));
+    std::memcpy(&copy, backend, covered);
+    copy.structSize = static_cast<uint32_t>(covered);
 
     CoreLimits limits;
     if (copy.getLimits != nullptr) {
@@ -295,29 +382,197 @@ ol_result UiExtService::Bind(const ol_ui_ext_backend* backend, void* userData) n
             if (host.maxImagesPerPlugin != 0) limits.maxImagesPerPlugin = host.maxImagesPerPlugin;
         }
     }
+    // The hooks go over while the host bound before is still up, so a refusal changes nothing.
+    uintptr_t context = 0;
     if (copy.bindCore != nullptr) {
-        const int32_t rc = copy.bindCore(&hooks_, this, userData);
-        if (rc != OL_OK) return rc;
+        const ol_result rc = guarded([&]() -> ol_result {
+            context = openHookContext(this);
+            return copy.bindCore(&kCoreHooks, reinterpret_cast<void*>(context), userData);
+        });
+        if (rc != OL_OK) {
+            if (context != 0) closeHookContext(context);
+            return rc;
+        }
+    }
+    bool sameHost = false;
+    {
+        std::lock_guard lock(mutex_);
+        sameHost = context != 0 && hookContext_ != 0 && backend_.bindCore == copy.bindCore && userData_ == userData;
+    }
+    // The host bound before gets its hooks and UI back.
+    TearDown(sameHost);
+    if (beforeBind) {
+        const ol_result rc = guarded([&]() -> ol_result {
+            beforeBind();
+            return OL_OK;
+        });
+        if (rc != OL_OK) {
+            if (context != 0) {
+                (void)copy.bindCore(nullptr, nullptr, userData);
+                closeHookContext(context);
+            }
+            return rc;
+        }
     }
     {
         std::lock_guard lock(mutex_);
+        hookContext_ = context;
         backend_ = copy;
         userData_ = userData;
+        ++binding_;
         bound_ = true;
+        admitting_ = true;
         limits_ = limits;
         sentMask_ = 0;
         sentHover_ = 0;
     }
-    RefreshEventMask();
+    // Registered listeners and providers: the new backend hears of them on its UI thread.
+    if (OnUiThread()) {
+        RefreshEventMask();
+    } else {
+        PostToUi([](UiExtService& service) { service.RefreshEventMask(); });
+    }
     return OL_OK;
 }
 
-void UiExtService::Unbind() noexcept {
+void UiExtService::Unbind() noexcept { TearDown(false); }
+
+void UiExtService::TearDown(bool keepHostHooks) noexcept {
+    {
+        // Closed before the drain: nothing registered from here on can reach this backend.
+        std::lock_guard lock(mutex_);
+        admitting_ = false;
+        ++posted_->generation;
+    }
+    {
+        // A posted task that is running finishes here; one still queued does nothing.
+        std::lock_guard lock(posted_->mutex);
+    }
+    WithdrawHooks(keepHostHooks);
+    // After the hooks, so a callback running in one keeps the backend to its end. Drain skips this thread's
+    // own calls: a teardown from inside one does not wait for itself.
+    uint64_t binding = 0;
+    {
+        std::lock_guard lock(mutex_);
+        closer_ = std::this_thread::get_id();
+        binding = binding_;
+    }
+    direct_.Drain(binding);
+    DiscardHostUi();
     std::lock_guard lock(mutex_);
+    closer_ = {};
+    // A patch still waiting for the UI thread lost its task above: its handle goes with it.
+    std::erase_if(patches_, [](const PatchRecord& p) { return !p.committed; });
     backend_ = ol_ui_ext_backend {};
     userData_ = nullptr;
     bound_ = false;
     limits_ = CoreLimits {};
+}
+
+void UiExtService::WithdrawHooks(bool keepHostHooks) noexcept {
+    uintptr_t context = 0;
+    ol_ui_ext_backend be {};
+    void* userData = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        context = std::exchange(hookContext_, 0);
+        be = backend_;
+        userData = userData_;
+    }
+    if (context == 0) return;
+    if (be.bindCore != nullptr && !keepHostHooks) (void)be.bindCore(nullptr, nullptr, userData);
+    closeHookContext(context);
+}
+
+void UiExtService::DiscardHostUi() noexcept {
+    const bool onUi = OnUiThread();
+    ol_ui_ext_backend be {};
+    void* userData = nullptr;
+    std::vector<uint64_t> pageIds;
+    std::vector<std::string> layouts;
+    bool reporting = false;
+    uint64_t binding = 0;
+    try {
+        std::lock_guard lock(mutex_);
+        if (!bound_) return;
+        binding = binding_;
+        be = backend_;
+        userData = userData_;
+        // What a cancelled task would have removed, then everything still shown.
+        pageIds.swap(pendingPageRemovals_);
+        layouts.swap(pendingLayouts_);
+        for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
+            if (it->inHost) pageIds.push_back(it->handle);
+            it->inHost = false;
+        }
+        for (const auto& p : patches_) {
+            if (p.inHost) layouts.push_back(p.layout);
+        }
+        std::sort(layouts.begin(), layouts.end());
+        layouts.erase(std::unique(layouts.begin(), layouts.end()), layouts.end());
+        reporting = sentMask_ != 0 || sentHover_ != 0;
+        sentMask_ = 0;
+        sentHover_ = 0;
+    } catch (...) {
+    }
+    const bool anything = !pageIds.empty() || !layouts.empty() || reporting;
+    // Any of these calls can run a teardown of its own, which finishes the job; this one then stops.
+    const auto remove = [this, binding, be, userData, pageIds = std::move(pageIds), layouts = std::move(layouts),
+                         reporting] {
+        if (be.removeSettingsPage != nullptr) {
+            for (const uint64_t id : pageIds) {
+                if (!Live(binding)) return;
+                (void)be.removeSettingsPage(id, userData);
+            }
+        }
+        if (be.setLayoutOps != nullptr) {
+            for (const auto& layout : layouts) {
+                if (!Live(binding)) return;
+                uint32_t failed = 0;
+                (void)be.setLayoutOps(layout.c_str(), nullptr, 0, &failed, userData);
+            }
+        }
+        if (reporting && be.setWidgetEventMask != nullptr && Live(binding)) (void)be.setWidgetEventMask(0, 0, userData);
+    };
+    // These slots are UI-thread calls. From elsewhere the host does it all in discardSessionUi; a table
+    // without that slot gets them on the UI thread while this one waits.
+    if (onUi) {
+        remove();
+    } else if (be.discardSessionUi == nullptr && anything) {
+        RunOnUiAndWait(remove);
+    }
+    if (be.discardSessionUi != nullptr && Live(binding)) (void)be.discardSessionUi(userData);
+}
+
+void UiExtService::RunOnUiAndWait(const std::function<void()>& work) noexcept {
+    // Shared with the queued task, which may run after this call has given up.
+    struct Waited {
+        std::mutex mutex;
+        std::condition_variable ran;
+        std::function<void()> work; // empty once run or abandoned
+    };
+    try {
+        std::function<void(std::function<void()>)> post;
+        {
+            std::lock_guard lock(mutex_);
+            post = postToUi_;
+        }
+        if (!post) return;
+        auto waited = std::make_shared<Waited>();
+        waited->work = work;
+        post([waited] {
+            // Held while the work runs: the waiter cannot give up in the middle of it.
+            std::lock_guard lock(waited->mutex);
+            if (!waited->work) return;
+            waited->work();
+            waited->work = nullptr;
+            waited->ran.notify_all();
+        });
+        std::unique_lock lock(waited->mutex);
+        waited->ran.wait_for(lock, kTeardownUiWait, [&] { return !waited->work; });
+        waited->work = nullptr;
+    } catch (...) {
+    }
 }
 
 bool UiExtService::Bound() const noexcept {
@@ -340,9 +595,10 @@ void UiExtService::SetEvents(UiExtEvents* events) noexcept {
     events_ = events;
 }
 
-void UiExtService::SetUiThread(std::thread::id id) noexcept {
+void UiExtService::SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post) {
     std::lock_guard lock(mutex_);
     uiThread_ = id;
+    postToUi_ = std::move(post);
 }
 
 void UiExtService::SetPhase(uint32_t phase) noexcept {
@@ -382,16 +638,31 @@ size_t UiExtService::SettingsPageCount() const noexcept {
     return pages_.size();
 }
 
-UiExtService::Snapshot UiExtService::Take() const {
-    std::lock_guard lock(mutex_);
+UiExtService::Snapshot UiExtService::Take() noexcept {
     Snapshot s;
-    s.bound = bound_;
-    s.be = backend_;
-    s.userData = userData_;
-    s.objects = objects_;
-    s.config = config_;
-    s.events = events_;
+    try {
+        std::lock_guard lock(mutex_);
+        s.objects = objects_;
+        s.config = config_;
+        s.events = events_;
+        // A teardown admits only what another thread's call, already in flight, makes itself.
+        const bool open = closer_ == std::thread::id {}
+                          || (closer_ != std::this_thread::get_id() && direct_.Inside(binding_));
+        if (bound_ && open) {
+            s.inFlight = std::make_unique<api::PluginCallGate::Call>(direct_, binding_);
+            s.be = backend_;
+            s.userData = userData_;
+            s.binding = binding_;
+            s.bound = true;
+        }
+    } catch (...) {
+    }
     return s;
+}
+
+bool UiExtService::Live(uint64_t binding) const noexcept {
+    std::lock_guard lock(mutex_);
+    return bound_ && binding_ == binding;
 }
 
 bool UiExtService::OnUiThread() const noexcept {
@@ -459,6 +730,8 @@ ol_result UiExtService::AttachChildLayout(ol_plugin self, const ol_uix_child_lay
     if (desc->rect.width < 0 || desc->rect.height < 0) return OL_ERR_INVALID_ARG;
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.attachChildLayout == nullptr) return OL_ERR_UNSUPPORTED;
@@ -487,7 +760,8 @@ ol_result UiExtService::AttachChildLayout(ol_plugin self, const ol_uix_child_lay
         copy.layoutPath = desc->layoutPath != nullptr ? layoutPath.c_str() : nullptr;
         copy.anchor = desc->anchor != nullptr ? anchor.c_str() : nullptr;
         ol_ui_panel_id hostId = 0;
-        const int32_t rc = s.be.attachChildLayout(&copy, &hostId, s.userData);
+        int32_t rc = s.be.attachChildLayout(&copy, &hostId, s.userData);
+        if (rc == OL_OK && !Live(s.binding)) rc = OL_ERR_UNAVAILABLE;
         if (rc != OL_OK || hostId == 0) {
             release();
             return rc != OL_OK ? rc : OL_ERR_INTERNAL;
@@ -513,6 +787,7 @@ ol_result UiExtService::GetStockPanel(ol_plugin /*self*/, uint32_t stockPanel, o
         ol_ui_panel_id hostId = 0;
         const int32_t rc = s.be.getStockPanel(stockPanel, &hostId, s.userData);
         if (rc != OL_OK) return rc;
+        if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
         if (hostId == 0) return OL_ERR_NOT_FOUND;
         const std::string name = "stock:" + std::to_string(stockPanel);
         const uint64_t handle = s.objects->adoptPanel(0, hostId, name.c_str());
@@ -534,7 +809,7 @@ ol_result UiExtService::ApplyLayout(const Snapshot& s, const std::string& layout
     if (!addingAlone) {
         std::lock_guard lock(mutex_);
         for (const auto& p : patches_) {
-            if (p.layout == layout && p.handle != removing) list.push_back(p);
+            if (p.committed && p.layout == layout && p.handle != removing) list.push_back(p);
         }
     }
     if (adding != nullptr) list.push_back(*adding);
@@ -556,6 +831,7 @@ ol_result UiExtService::ApplyLayout(const Snapshot& s, const std::string& layout
         }
     }
     failed = 0;
+    if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
     uint32_t hostFailed = 0;
     const int32_t rc = s.be.setLayoutOps(layout.c_str(), ops.empty() ? nullptr : ops.data(),
                                          static_cast<uint32_t>(ops.size()), &hostFailed, s.userData);
@@ -586,6 +862,8 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
     if (stride < OL_UIX_PATCH_OP_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
     if (!OnUiThreadOrAttach()) return OL_ERR_WRONG_THREAD; // ANY during OL_PHASE_ATTACH, else UI
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         PatchRecord rec;
         rec.owner = self.value;
         rec.priority = desc->priority;
@@ -620,17 +898,47 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setLayoutOps == nullptr) return OL_ERR_UNSUPPORTED;
 
-        LayoutState* state = nullptr;
+        const bool onUi = OnUiThread();
+        uint64_t handle = 0;
         {
             std::lock_guard lock(mutex_);
+            if (!admitting_) return OL_ERR_UNAVAILABLE;
             size_t own = 0;
             for (const auto& p : patches_) own += p.owner == self.value ? 1 : 0;
             if (own >= limits_.maxLayoutPatches) return OL_ERR_LIMIT;
-            state = &layouts_[rec.layout]; // std::map: the node stays put
-            if (state->applying) return OL_ERR_BUSY; // a re-entrant patch of the same layout
-            state->applying = true;
-            rec.handle = nextHandle_++;
+            handle = rec.handle = nextHandle_++;
             rec.seq = nextSeq_++;
+            patches_.push_back(std::move(rec));
+        }
+        // Off the UI thread only during attach; the host rebuilds layouts on the UI thread only.
+        if (!onUi) {
+            PostToUi([handle](UiExtService& service) { (void)service.CommitPatch(handle); });
+        } else if (const ol_result rc = CommitPatch(handle); rc != OL_OK) {
+            return rc;
+        }
+        outPatch->value = handle;
+        return OL_OK;
+    });
+}
+
+ol_result UiExtService::CommitPatch(uint64_t patchId) noexcept {
+    const ol_result result = guarded([&]() -> ol_result {
+        const Snapshot s = Take();
+        PatchRecord rec;
+        LayoutState* state = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = std::find_if(patches_.begin(), patches_.end(),
+                                   [&](const PatchRecord& p) { return p.handle == patchId; });
+            if (it == patches_.end()) return OL_ERR_STALE_HANDLE;
+            if (it->committed) return OL_OK;
+            if (!s.bound || s.be.setLayoutOps == nullptr) return OL_ERR_UNAVAILABLE;
+            state = &layouts_[it->layout]; // std::map: the node stays put
+            if (state->applying) return OL_ERR_BUSY; // a re-entrant patch of the same layout
+            rec = *it;
+            // Marked before the call: an unload on another thread meanwhile queues a rebuild behind it.
+            it->inHost = true;
+            state->applying = true;
         }
         ApplyingReset reset {mutex_, state->applying};
 
@@ -654,31 +962,37 @@ ol_result UiExtService::RegisterLayoutPatch(ol_plugin self, const ol_uix_layout_
         }
 
         uint32_t failed = 0;
-        const ol_result rc = ApplyLayout(s, rec.layout, &rec, 0, failed);
+        ol_result rc = ApplyLayout(s, rec.layout, &rec, 0, failed);
+        if (rc == OL_OK && !Live(s.binding)) rc = OL_ERR_UNAVAILABLE;
         if (rc != OL_OK) {
             // The host kept the previous build; make sure of it.
             restore();
             return rc;
         }
         uint32_t count = 0;
-        const std::string layout = rec.layout;
-        const uint64_t handle = rec.handle;
         {
             std::lock_guard lock(mutex_);
-            patches_.push_back(std::move(rec));
+            for (auto& p : patches_) {
+                if (p.handle == patchId) p.committed = true;
+                count += p.committed && p.layout == rec.layout ? 1 : 0;
+            }
             state->failed = failed;
-            for (const auto& p : patches_) count += p.layout == layout ? 1 : 0;
         }
-        outPatch->value = handle;
-        RaiseLayoutEvent(s, layout, count, failed);
+        RaiseLayoutEvent(s, rec.layout, count, failed);
         return OL_OK;
     });
+    if (result != OL_OK) {
+        std::lock_guard lock(mutex_);
+        std::erase_if(patches_, [&](const PatchRecord& p) { return p.handle == patchId && !p.committed; });
+    }
+    return result;
 }
 
 ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch) noexcept {
     if (!OnUiThreadOrAttach()) return OL_ERR_WRONG_THREAD; // as registerLayoutPatch
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
+        const bool onUi = OnUiThread();
         std::string layout;
         LayoutState* state = nullptr;
         {
@@ -689,13 +1003,23 @@ ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch)
             if (it->owner != self.value) return OL_ERR_DENIED;
             layout = it->layout;
             state = &layouts_[layout];
-            if (state->applying) return OL_ERR_BUSY;
-            if (!s.bound || s.be.setLayoutOps == nullptr) {
-                // Nothing to rebuild: the record just goes.
+            if (onUi && state->applying) return OL_ERR_BUSY;
+            if (!s.bound || s.be.setLayoutOps == nullptr || !it->inHost) {
+                // Nothing to rebuild: the record just goes. A teardown under way still has the host to clean.
+                if (closer_ != std::thread::id {} && it->inHost) pendingLayouts_.push_back(layout);
                 patches_.erase(it);
                 return OL_OK;
             }
-            state->applying = true;
+            if (onUi) {
+                state->applying = true;
+            } else {
+                pendingLayouts_.push_back(layout);
+                patches_.erase(it);
+            }
+        }
+        if (!onUi) {
+            PostToUi([layout](UiExtService& service) { service.CleanUpHost({}, {layout}); });
+            return OL_OK;
         }
         ApplyingReset reset {mutex_, state->applying};
         uint32_t failed = 0;
@@ -705,7 +1029,7 @@ ol_result UiExtService::RemoveLayoutPatch(ol_plugin self, ol_layout_patch patch)
             std::lock_guard lock(mutex_);
             std::erase_if(patches_, [&](const PatchRecord& p) { return p.handle == patch.value; });
             state->failed = failed;
-            for (const auto& p : patches_) count += p.layout == layout ? 1 : 0;
+            for (const auto& p : patches_) count += p.committed && p.layout == layout ? 1 : 0;
         }
         RaiseLayoutEvent(s, layout, count, failed);
         return rc;
@@ -795,6 +1119,7 @@ ol_result UiExtService::HitTestAll(ol_plugin /*self*/, int32_t x, int32_t y, ol_
         if (rc != OL_OK && rc != OL_ERR_BUFFER_TOO_SMALL) return rc;
         bool done = false;
         for (int attempt = 0; attempt < 4 && !done; ++attempt) {
+            if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
             ids.assign(want, 0);
             uint32_t got = 0;
             rc = s.be.hitTestAll(x, y, ids.empty() ? nullptr : ids.data(), want, &got, s.userData);
@@ -839,6 +1164,7 @@ ol_result UiExtService::GetWidgetPath(ol_plugin /*self*/, ol_widget widget, char
         std::string text;
         bool done = false;
         for (int attempt = 0; attempt < 4 && !done; ++attempt) {
+            if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
             text.assign(len + 1, '\0');
             size_t got = 0;
             rc = s.be.getWidgetPath(id, text.data(), text.size(), &got, s.userData);
@@ -878,16 +1204,15 @@ ol_result UiExtService::SetPanelFlags(ol_plugin self, ol_panel panel, uint32_t f
 void UiExtService::RefreshEventMask() {
     uint32_t mask = 0;
     int32_t hover = 0;
-    Snapshot s;
+    const Snapshot s = Take();
+    if (!s.bound) return;
     {
         std::lock_guard lock(mutex_);
         for (const auto& l : listeners_) mask |= l.mask;
         hover = hovers_.empty() ? 0 : 1;
-        if (!bound_ || (mask == sentMask_ && hover == sentHover_)) return;
+        if (mask == sentMask_ && hover == sentHover_) return;
         sentMask_ = mask;
         sentHover_ = hover;
-        s.be = backend_;
-        s.userData = userData_;
     }
     if (s.be.setWidgetEventMask != nullptr) s.be.setWidgetEventMask(mask, hover, s.userData);
 }
@@ -901,6 +1226,8 @@ ol_result UiExtService::AddWidgetListener(ol_plugin self, const ol_uix_widget_li
     }
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setWidgetEventMask == nullptr) return OL_ERR_UNSUPPORTED;
@@ -944,6 +1271,8 @@ ol_result UiExtService::AddHoverTextProvider(ol_plugin self, const char* panel, 
     if (callback == nullptr || outProvider == nullptr) return OL_ERR_INVALID_ARG;
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setWidgetEventMask == nullptr) return OL_ERR_UNSUPPORTED;
@@ -1012,6 +1341,8 @@ void UiExtService::OnWidgetEvent(const ol_ui_ext_be_widget_event* event) noexcep
         }
         copyText(ev.path, event->path != nullptr ? std::string(event->path) : std::string());
         for (const auto& l : matches) {
+            const api::PluginCallGate::Call call(calls_, l.owner);
+            if (!call) continue;
             {
                 // A listener removed by an earlier callback of this event is
                 // not called.
@@ -1054,6 +1385,8 @@ uint32_t UiExtService::OnHoverText(const char* panelName, const char* path, uint
         copyText(q.path, path != nullptr ? std::string(path) : std::string());
         copyText(q.panelName, panelName != nullptr ? std::string(panelName) : std::string());
         for (const auto& h : chain) {
+            const api::PluginCallGate::Call call(calls_, h.owner);
+            if (!call) continue;
             {
                 std::lock_guard lock(mutex_);
                 const bool alive = std::any_of(hovers_.begin(), hovers_.end(),
@@ -1079,6 +1412,7 @@ ol_result UiExtService::GetDrawApi(ol_plugin /*self*/, const ol_uix_draw_api** o
     const ol_uix_draw_api* api = nullptr;
     const int32_t rc = s.be.getDrawApi(&api, s.userData);
     if (rc != OL_OK) return rc;
+    if (!Live(s.binding)) return OL_ERR_UNAVAILABLE; // the table went with its backend
     if (api == nullptr || api->structSize < kMinStructSize) return OL_ERR_UNSUPPORTED;
     *outApi = api;
     return OL_OK;
@@ -1090,6 +1424,8 @@ ol_result UiExtService::SetOverlayExt(ol_plugin self, ol_overlay overlay, const 
     if ((ext->flags & ~OL_UIX_OVERLAY_USER_TOGGLE) != 0) return OL_ERR_INVALID_ARG;
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setOverlayPlacement == nullptr) return OL_ERR_UNSUPPORTED;
@@ -1130,6 +1466,8 @@ ol_result UiExtService::SetOverlayExt(ol_plugin self, ol_overlay overlay, const 
 ol_result UiExtService::SetOverlayOrder(ol_plugin self, ol_overlay overlay, int32_t zOrder) noexcept {
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         const Snapshot s = Take();
         if (!s.bound) return OL_ERR_UNAVAILABLE;
         if (s.be.setOverlayPlacement == nullptr) return OL_ERR_UNSUPPORTED;
@@ -1258,6 +1596,8 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
     const uint32_t stride = desc->settings[0].structSize;
     if (stride < OL_UIX_SETTING_DESC_V1_SIZE) return OL_ERR_BAD_STRUCT_SIZE;
     return guarded([&]() -> ol_result {
+        const api::PluginCallGate::Call registering(calls_, self.value);
+        if (!registering) return OL_ERR_STALE_HANDLE;
         if (desc->settingCount > Limits().maxSettingsPerPage) return OL_ERR_LIMIT;
         PageRecord page;
         page.owner = self.value;
@@ -1325,6 +1665,42 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
             }
         }
 
+        page.handle = NextHandle();
+        const uint64_t handle = page.handle;
+        const bool onUi = OnUiThread();
+        {
+            // Visible before the host sees it: a host that asks for a value
+            // while building the page finds the record.
+            std::lock_guard lock(mutex_);
+            if (!admitting_) return OL_ERR_UNAVAILABLE;
+            pages_.push_back(std::move(page));
+        }
+        // registerSettingsPage is ANY; the host builds the page on the UI thread only.
+        if (!onUi) {
+            PostToUi([handle](UiExtService& service) { (void)service.ShowPage(handle); });
+        } else if (const ol_result rc = ShowPage(handle); rc != OL_OK) {
+            return rc;
+        }
+        outPage->value = handle;
+        return OL_OK;
+    });
+}
+
+ol_result UiExtService::ShowPage(uint64_t pageId) noexcept {
+    const ol_result result = guarded([&]() -> ol_result {
+        const Snapshot s = Take();
+        PageRecord page;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = std::find_if(pages_.begin(), pages_.end(), [&](const PageRecord& p) { return p.handle == pageId; });
+            if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
+            if (it->inHost) return OL_OK;
+            if (!s.bound || s.be.addSettingsPage == nullptr) return OL_ERR_UNAVAILABLE;
+            page = *it;
+            // Marked before the call: an unload on another thread meanwhile queues the removal behind it.
+            it->inHost = true;
+        }
+
         // The host's copy: pointers into this record, valid for the call.
         std::vector<ol_uix_setting_desc> descs(page.settings.size());
         std::vector<std::vector<const char*>> choicePtrs(page.settings.size());
@@ -1353,38 +1729,31 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
         pd.title = page.hasTitle ? page.title.c_str() : nullptr;
         pd.settingCount = static_cast<uint32_t>(descs.size());
         pd.settings = descs.data();
-
-        page.handle = NextHandle();
-        {
-            // Visible before the host sees it: a host that asks for a value
-            // while building the page finds the record.
-            std::lock_guard lock(mutex_);
-            pages_.push_back(page);
-        }
-        const int32_t rc = s.be.addSettingsPage(page.handle, &pd, s.userData);
-        if (rc != OL_OK) {
-            std::lock_guard lock(mutex_);
-            std::erase_if(pages_, [&](const PageRecord& p) { return p.handle == page.handle; });
-            return rc;
-        }
-        outPage->value = page.handle;
-        return OL_OK;
+        return s.be.addSettingsPage(pageId, &pd, s.userData);
     });
+    if (result != OL_OK) {
+        std::lock_guard lock(mutex_);
+        std::erase_if(pages_, [&](const PageRecord& p) { return p.handle == pageId; });
+    }
+    return result;
 }
 
 ol_result UiExtService::RemoveSettingsPage(ol_plugin self, ol_settings_page page) noexcept {
     if (!OnUiThread()) return OL_ERR_WRONG_THREAD;
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
+        bool inHost = false;
         {
             std::lock_guard lock(mutex_);
             auto it = std::find_if(pages_.begin(), pages_.end(),
                                    [&](const PageRecord& p) { return p.handle == page.value; });
             if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
             if (it->owner != self.value) return OL_ERR_DENIED;
+            inHost = it->inHost;
+            if (inHost && !s.bound && closer_ != std::thread::id {}) pendingPageRemovals_.push_back(page.value); // for the teardown
             pages_.erase(it);
         }
-        if (s.bound && s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(page.value, s.userData);
+        if (inHost && s.bound && s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(page.value, s.userData);
         return OL_OK;
     });
 }
@@ -1400,6 +1769,9 @@ ol_result UiExtService::OpenSettingsPage(ol_plugin self, ol_settings_page page) 
     }
     if (!s.bound) return OL_ERR_UNAVAILABLE;
     if (s.be.openSettingsPage == nullptr) return OL_ERR_UNSUPPORTED;
+    // A page registered off this thread may not have reached the host yet.
+    if (const ol_result rc = ShowPage(page.value); rc != OL_OK) return rc;
+    if (!Live(s.binding)) return OL_ERR_UNAVAILABLE;
     return s.be.openSettingsPage(page.value, s.userData);
 }
 
@@ -1535,9 +1907,29 @@ ol_result UiExtService::OnSettingValue(uint64_t pageId, const char* key, const o
 
 // ---- unload ---------------------------------------------------------------------------
 
-void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
+void UiExtService::ClosePlugin(ol_plugin plugin) noexcept {
     try {
-        const Snapshot s = Take();
+        calls_.Close(plugin.value);
+    } catch (...) {
+    }
+}
+
+bool UiExtService::PluginIdle(ol_plugin plugin) const noexcept {
+    try {
+        return calls_.Idle(plugin.value);
+    } catch (...) {
+        return false;
+    }
+}
+
+void UiExtService::QuiescePlugin(ol_plugin plugin) noexcept {
+    ClosePlugin(plugin);
+    calls_.Drain(plugin.value);
+}
+
+void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
+    QuiescePlugin(plugin);
+    try {
         std::vector<uint64_t> pageIds;
         std::vector<std::string> layouts;
         {
@@ -1545,11 +1937,11 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             std::erase_if(listeners_, [&](const ListenerRecord& l) { return l.owner == plugin.value; });
             std::erase_if(hovers_, [&](const HoverRecord& h) { return h.owner == plugin.value; });
             for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
-                if (it->owner == plugin.value) pageIds.push_back(it->handle);
+                if (it->owner == plugin.value && it->inHost) pageIds.push_back(it->handle);
             }
             std::erase_if(pages_, [&](const PageRecord& p) { return p.owner == plugin.value; });
             for (auto it = patches_.rbegin(); it != patches_.rend(); ++it) {
-                if (it->owner == plugin.value &&
+                if (it->owner == plugin.value && it->inHost &&
                     std::find(layouts.begin(), layouts.end(), it->layout) == layouts.end()) {
                     layouts.push_back(it->layout);
                 }
@@ -1562,20 +1954,48 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
                 it = it->second == plugin.value ? childNames_.erase(it) : std::next(it);
             }
             childCounts_.erase(plugin.value);
+            // Kept until done, for the teardown that cancels the task below.
+            pendingPageRemovals_.insert(pendingPageRemovals_.end(), pageIds.begin(), pageIds.end());
+            pendingLayouts_.insert(pendingLayouts_.end(), layouts.begin(), layouts.end());
         }
+        if (OnUiThread()) {
+            CleanUpHost(pageIds, layouts);
+            return;
+        }
+        PostToUi([pageIds, layouts](UiExtService& service) { service.CleanUpHost(pageIds, layouts); });
+    } catch (...) {
+    }
+}
+
+void UiExtService::CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept {
+    try {
+        const Snapshot s = Take();
+        // Takes one pending entry; false when it is already done.
+        auto claim = [&](auto& pending, const auto& what) {
+            std::lock_guard lock(mutex_);
+            const auto it = std::find(pending.begin(), pending.end(), what);
+            if (it == pending.end()) return false;
+            pending.erase(it);
+            return true;
+        };
         if (s.bound) {
             for (const uint64_t id : pageIds) {
-                if (s.be.removeSettingsPage != nullptr) s.be.removeSettingsPage(id, s.userData);
+                if (!Live(s.binding)) break;
+                if (claim(pendingPageRemovals_, id) && s.be.removeSettingsPage != nullptr) {
+                    s.be.removeSettingsPage(id, s.userData);
+                }
             }
             if (s.be.setLayoutOps != nullptr) {
                 for (const auto& layout : layouts) {
+                    if (!Live(s.binding)) break;
+                    if (!claim(pendingLayouts_, layout)) continue;
                     uint32_t failed = 0;
                     uint32_t count = 0;
                     ApplyLayout(s, layout, nullptr, 0, failed);
                     {
                         std::lock_guard lock(mutex_);
                         layouts_[layout].failed = failed;
-                        for (const auto& p : patches_) count += p.layout == layout ? 1 : 0;
+                        for (const auto& p : patches_) count += p.committed && p.layout == layout ? 1 : 0;
                     }
                     RaiseLayoutEvent(s, layout, count, failed);
                 }

@@ -5,10 +5,15 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/host/backend/ui_ext.h>
+#include <openloader/client/ui_ext.h>
+#include <openloader/host/backend/ui.h>
+#include <openloader/net.h>
 
 #include <D2RLPlugin/diagnostics.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +24,8 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "test_support.h"
 #include FIXTURE_PATHS_HEADER
@@ -899,7 +906,14 @@ void OpenApiLoad() {
 	CHECK(HasRecord("load:good.plugin:200:4:1"));
 
 	CHECK(HasRecord("openload:open.good:" + std::to_string(OL_API_VERSION) + ":" + std::to_string(OL_PHASE_ATTACH) + ":ok"));
-	CHECK(HasRecord("openservices:open.good:0:0:same:" + std::to_string(OL_ERR_UNSUPPORTED)));
+	// No UI backend is bound: the UI tables, an unserved id and a version mismatch on a UI id are UNSUPPORTED;
+	// an id the API never assigned is NOT_FOUND.
+	CHECK(HasRecord("openservices:open.good:0:0:same:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNSUPPORTED) + ":" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNSUPPORTED) + ":" + std::to_string(OL_ERR_NOT_FOUND)));
+	CHECK(HasRecord("opennet:open.good:" + std::to_string(OL_NET_API_V1_1_SIZE) + ":0:" + std::to_string(OL_JOIN_IDLE) + ":0:"
+	                + std::to_string(OL_LUA_POLICY_NONE) + ":0:" + std::to_string(OL_ERR_UNSUPPORTED) + ":"
+	                + std::to_string(OL_ERR_UNAVAILABLE)));
 	const fs::path data = ResolveScope(game.settings, LoadScope::Mod).pluginDirectory / L"open.good";
 	CHECK(HasRecord("opendata:open.good:" + Utf8(data) + ":same"));
 	CHECK(fs::is_directory(data));
@@ -1037,6 +1051,372 @@ void OpenApiEventFault() {
 	CHECK(HasRecord("openall:open.good:9:9"));
 	host.core->UnloadLoadedPlugins();
 	CHECK(HasRecord("openunload:open.efault:self"));
+}
+
+
+// A UI backend that accepts every panel, for plugins that only need the UI table to answer.
+int32_t OL_CALL FakeCreatePanel(const char*, uint32_t, ol_ui_panel_id* outId, void*) OL_NOEXCEPT {
+	static std::atomic<uint64_t> next {1};
+	*outId = next++;
+	return OL_OK;
+}
+
+std::atomic<int> g_panelsDestroyed {0};
+std::atomic<int> g_destroysOffUiThread {0};
+std::thread::id  g_uiThreadId;
+
+int32_t OL_CALL FakeDestroyPanel(ol_ui_panel_id, void*) OL_NOEXCEPT {
+	++g_panelsDestroyed;
+	if (std::this_thread::get_id() != g_uiThreadId) {
+		++g_destroysOffUiThread;
+	}
+	return OL_OK;
+}
+
+// The calling thread as the UI thread; tasks posted to it run when Run() is called.
+struct UiQueue {
+	std::mutex                         mutex;
+	std::vector<std::function<void()>> tasks;
+
+	UiThread Binding() {
+		g_uiThreadId = std::this_thread::get_id();
+		return {g_uiThreadId, [this](std::function<void()> task) {
+			        std::lock_guard lock(mutex);
+			        tasks.push_back(std::move(task));
+		        }};
+	}
+	void Run() {
+		std::vector<std::function<void()>> queued;
+		{
+			std::lock_guard lock(mutex);
+			queued.swap(tasks);
+		}
+		for (auto& task : queued) {
+			task();
+		}
+	}
+};
+
+ol_ui_backend MakeFakeUiBackend() {
+	ol_ui_backend backend {};
+	backend.structSize   = OL_UI_BACKEND_V1_SIZE;
+	backend.createPanel  = FakeCreatePanel;
+	backend.destroyPanel = FakeDestroyPanel;
+	return backend;
+}
+
+void OpenApiUiUnsupported() {
+	Game game("open_api_ui_unsupported");
+	game.Put(FIXTURE_DLL_open_race, LoadScope::Mod, L"open_race.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	// Without a backend the UI table is UNSUPPORTED: the plugin gets no table to call.
+	CHECK(HasRecord("openrace:open.race:noui:" + std::to_string(OL_ERR_UNSUPPORTED)));
+	host.core->UnloadLoadedPlugins();
+
+	// Once the host binds a backend a plugin loaded later gets the table, and a call from another thread is WRONG_THREAD.
+	openloader::test::ClearRecords();
+	const ol_ui_backend backend = MakeFakeUiBackend();
+	UiQueue ui;
+	host.core->BindOpenUi(&backend, nullptr, ui.Binding());
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
+	host.core->UnloadLoadedPlugins();
+}
+
+std::atomic<int> g_layoutBuilds {0};
+std::atomic<int> g_layoutBuildsOffUiThread {0};
+
+int32_t OL_CALL FakeSetLayoutOps(const char*, const ol_uix_patch_op*, uint32_t, uint32_t* outFailed, void*) noexcept {
+	++g_layoutBuilds;
+	if (std::this_thread::get_id() != g_uiThreadId) {
+		++g_layoutBuildsOffUiThread;
+	}
+	*outFailed = 0;
+	return OL_OK;
+}
+
+// While the session attaches, a layout patch may come from any thread; the host still hears of it on the UI
+// thread. Once attach ends, the UI thread only.
+void OpenApiAttachPhase() {
+	UiQueue ui;
+	Host host;
+	ol_ui_ext_backend backend {};
+	backend.structSize   = OL_UI_EXT_BACKEND_V1_SIZE;
+	backend.setLayoutOps = FakeSetLayoutOps;
+	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table) == OL_OK);
+	const auto* uiExt = static_cast<const ol_ui_ext_api*>(table);
+	const auto patchOffThread = [&] {
+		ol_uix_patch_op op {};
+		op.structSize = sizeof(op);
+		op.kind       = OL_PATCH_OP_HIDE;
+		op.path       = "Root/Gold";
+		ol_uix_layout_patch_desc desc {};
+		desc.structSize = sizeof(desc);
+		desc.layout     = "Inventory";
+		desc.opCount    = 1;
+		desc.ops        = &op;
+		ol_layout_patch patch {};
+		ol_result result = OL_OK;
+		std::thread([&] { result = uiExt->registerLayoutPatch(ol_plugin {1}, &desc, &patch); }).join();
+		return result;
+	};
+	CHECK(patchOffThread() == OL_OK);
+	CHECK_EQ(g_layoutBuilds.load(), 0);
+	ui.Run();
+	CHECK(g_layoutBuilds.load() > 0);
+	CHECK_EQ(g_layoutBuildsOffUiThread.load(), 0);
+	host.core->OpenApi().SetPhase(OL_PHASE_RUNNING);
+	CHECK(patchOffThread() == OL_ERR_WRONG_THREAD);
+}
+
+// The host's options menu, which outlives the core.
+struct FakeMenu {
+	const ol_ui_ext_core_hooks* hooks   = nullptr;
+	void*                       context = nullptr;
+	uint64_t                    page    = 0;
+	bool                        shown   = false;
+} g_openMenu;
+
+void OpenApiHooksWithdrawn() {
+	UiQueue ui;
+	Host host;
+	ol_ui_ext_backend backend {};
+	backend.structSize = sizeof(backend);
+	backend.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.hooks   = hooks;
+		g_openMenu.context = context;
+		return OL_OK;
+	};
+	backend.addSettingsPage = [](uint64_t page, const ol_uix_settings_page_desc*, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.page  = page;
+		g_openMenu.shown = true;
+		return OL_OK;
+	};
+	backend.removeSettingsPage = [](uint64_t, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.shown = false;
+		return OL_OK;
+	};
+	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table) == OL_OK);
+	// structSize, kind, key, label, help, min, max, step, choices, choiceLabels, choiceCount, flags, default.
+	const ol_uix_setting_desc toggle {static_cast<uint32_t>(sizeof(ol_uix_setting_desc)), OL_SETTING_BOOL, "x", "X",
+	                                  nullptr, 0, 0, 0, nullptr, nullptr, 0, 0, "true"};
+	ol_uix_settings_page_desc desc {};
+	desc.structSize   = sizeof(desc);
+	desc.settingCount = 1;
+	desc.settings     = &toggle;
+	ol_settings_page page {};
+	CHECK(static_cast<const ol_ui_ext_api*>(table)->registerSettingsPage(ol_plugin {1}, &desc, &page) == OL_OK);
+	CHECK(g_openMenu.shown);
+
+	ol_uix_text_sink sink {};
+	sink.structSize = OL_UIX_TEXT_SINK_V1_SIZE;
+	sink.append     = [](void*, const char*, size_t) OL_NOEXCEPT -> ol_result { return OL_OK; };
+	CHECK(g_openMenu.hooks != nullptr);
+	if (g_openMenu.hooks == nullptr) return;
+	const auto  settingValue = g_openMenu.hooks->settingValue;
+	void* const context      = g_openMenu.context;
+	CHECK(settingValue(g_openMenu.page, "x", &sink, context) == OL_OK);
+
+	host.core.reset();
+	CHECK(g_openMenu.hooks == nullptr);
+	CHECK(!g_openMenu.shown);
+	// A call the menu had already started reaches nothing.
+	CHECK(settingValue(g_openMenu.page, "x", &sink, context) == OL_ERR_UNAVAILABLE);
+}
+
+// A plugin stopped for a fault gets no further UI callbacks.
+void OpenApiEventFaultStopsUiCallbacks() {
+	Game game("open_api_event_fault_stops_ui_callbacks");
+	game.Put(FIXTURE_DLL_open_ui_fault, LoadScope::Mod, L"ui_fault.dll");
+	UiQueue ui;
+	Host host;
+	g_openMenu = {};
+	ol_ui_ext_backend backend {};
+	backend.structSize = sizeof(backend);
+	backend.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+		g_openMenu.hooks   = hooks;
+		g_openMenu.context = context;
+		return OL_OK;
+	};
+	backend.setWidgetEventMask = [](uint32_t, int32_t, void*) OL_NOEXCEPT -> int32_t { return OL_OK; };
+	CHECK(host.core->BindOpenUiExt(&backend, nullptr, ui.Binding()) == OL_OK);
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openlisten:open.uifault:0"));
+	CHECK(Logged(host, "OL-PLUGIN-FAULT open.uifault policy=disable where=an event callback"));
+	CHECK(!host.fatal);
+	CHECK(g_openMenu.hooks != nullptr);
+	if (g_openMenu.hooks == nullptr) return;
+	ol_ui_ext_be_widget_event event {};
+	event.structSize = sizeof(event);
+	event.kind       = OL_WIDGET_EV_CLICK;
+	g_openMenu.hooks->widgetEvent(&event, g_openMenu.context);
+	CHECK(FindRecord("openwidget:open.uifault") < 0);
+	const auto faulted = host.core->OpenApi().FindPlugin("open.uifault");
+	CHECK(faulted.has_value() && faulted->state == static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+}
+
+// A callback in flight when an unload starts finishes before the plugin's unload export runs, and the panel it
+// creates is swept with the rest, so the plugin loads again in the same session without a name conflict.
+void OpenApiUnloadRace() {
+	Game game("open_api_unload_race");
+	game.Put(FIXTURE_DLL_open_race, LoadScope::Mod, L"open_race.dll");
+	UiQueue ui;
+	Host host;
+	const ol_ui_backend backend = MakeFakeUiBackend();
+	host.core->BindOpenUi(&backend, nullptr, ui.Binding());
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
+
+	// The READY callback sleeps; the unload begins while it runs (this thread is the UI thread the panel call needs).
+	std::thread unloader([&] {
+		while (FindRecord("openready:open.race:start") < 0) {
+			std::this_thread::yield();
+		}
+		host.core->UnloadLoadedPlugins();
+	});
+	host.core->OpenApi().Events().FireReady();
+	unloader.join();
+
+	const int start  = FindRecord("openready:open.race:start");
+	const int end    = FindRecord("openready:open.race:end");
+	const int unload = FindRecord("openunload:open.race");
+	CHECK(start >= 0 && end > start);
+	CHECK(unload > end);
+	CHECK(HasRecord("openready:open.race:late:0"));
+	CHECK(HasRecord("openunload:open.race:self"));
+	// The unload ran off the UI thread: the backend destroys its two panels only once the UI thread gets to them.
+	CHECK_EQ(g_panelsDestroyed.load(), 0);
+	ui.Run();
+	CHECK_EQ(g_panelsDestroyed.load(), 2);
+	CHECK_EQ(g_destroysOffUiThread.load(), 0);
+
+	// Same session, same panel names: nothing of the first load is left behind.
+	openloader::test::ClearRecords();
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openrace:open.race:load:0:" + std::to_string(OL_ERR_NOT_FOUND) + ":" + std::to_string(OL_ERR_WRONG_THREAD) + ":0"));
+	host.core->UnloadLoadedPlugins();
+}
+
+bool IsLeaseBusy(Host& host, const char* id) {
+	return Logged(host, "OL-LEASE-BUSY plugin=" + std::string(id) + " module stays loaded");
+}
+
+// The holder loaded first, so reverse load order alone would take the provider first. The lease puts the
+// holder first, and the provider then unloads like any plugin.
+void OpenApiLeaseOrder() {
+	Game game("open_api_lease_order");
+	const fs::path holder   = game.Put(FIXTURE_DLL_open_holder, LoadScope::Mod, L"a_holder.dll");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider, LoadScope::Mod, L"b_provider.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {2});
+	CHECK(HasRecord("openlease:open.holder:acquired:0"));
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(HasRecord("openlease:open.holder:answer:42"));
+	const int first  = FindRecord("openunload:open.holder:self");
+	const int second = FindRecord("openunload:open.provider:self");
+	CHECK(first >= 0 && second > first);
+	CHECK(!IsMapped(holder));
+	CHECK(!IsMapped(provider));
+	CHECK(!IsLeaseBusy(host, "open.provider"));
+}
+
+// Two plugins that lease from each other have no safe order: both keep their code and neither unload export runs.
+void OpenApiLeaseCycle() {
+	Game game("open_api_lease_cycle");
+	const fs::path first  = game.Put(FIXTURE_DLL_open_cycle_a, LoadScope::Mod, L"a_cycle.dll");
+	const fs::path second = game.Put(FIXTURE_DLL_open_cycle_b, LoadScope::Mod, L"b_cycle.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {2});
+	CHECK(HasRecord("openlease:open.cycle.a:acquired:0"));
+	CHECK(HasRecord("openlease:open.cycle.b:acquired:0"));
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(FindRecord("openunload:open.cycle") < 0);
+	CHECK(IsMapped(first));
+	CHECK(IsMapped(second));
+	CHECK(IsLeaseBusy(host, "open.cycle.a"));
+	CHECK(IsLeaseBusy(host, "open.cycle.b"));
+}
+
+// A provider retained after the lease timeout keeps its record and panel: a call through the lease still
+// reaches the host. The session's end sweeps them.
+void OpenApiRetainedState() {
+	Game game("open_api_retained_state");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider_ui, LoadScope::Mod, L"provider.dll");
+	UiQueue ui;
+	Host host;
+	const ol_ui_backend backend = MakeFakeUiBackend();
+	host.core->BindOpenUi(&backend, nullptr, ui.Binding());
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+
+	// The test holds the lease and never releases it.
+	ol_lease    lease {};
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Leases().Acquire(ol_plugin {9999}, "open.answer", 1, &lease, &table) == OL_OK);
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(IsLeaseBusy(host, "open.provider"));
+	CHECK(!HasRecord("openunload:open.provider:self"));
+	CHECK_EQ(g_panelsDestroyed.load(), 0);
+
+	struct AnswerTable {
+		int (*answer)();
+	};
+	CHECK_EQ(static_cast<const AnswerTable*>(table)->answer(), 42);
+	CHECK(HasRecord("openlease:open.provider:path:0:" + Utf8(provider)));
+
+	host.core.reset();
+	CHECK_EQ(g_panelsDestroyed.load(), 1);
+	CHECK(IsMapped(provider));
+}
+
+// A retained provider's id and module stay taken: neither its own file nor a copy loads again this session.
+void OpenApiRetainedReload() {
+	Game game("open_api_retained_reload");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider, LoadScope::Mod, L"provider.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	ol_lease    lease {};
+	const void* table = nullptr;
+	CHECK(host.core->OpenApi().Leases().Acquire(ol_plugin {9999}, "open.answer", 1, &lease, &table) == OL_OK);
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(IsLeaseBusy(host, "open.provider"));
+
+	openloader::test::ClearRecords();
+	game.Put(FIXTURE_DLL_open_provider, LoadScope::Global, L"copy.dll");
+	const LoadReport again = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(again.Count(LoadEventKind::Loaded), size_t {0});
+	CHECK_EQ(again.Count(LoadEventKind::Rejected), size_t {2});
+	for (const auto& event : again.events) {
+		if (event.kind == LoadEventKind::Rejected) {
+			CHECK(event.title == "Plugin is still held from an earlier load");
+			CHECK(event.detail.find("'open.provider'") != std::string::npos);
+		}
+	}
+	CHECK(!HasRecord("openlease:open.provider:"));
+	CHECK(IsMapped(provider));
+	CHECK(host.core->LoadedPlugins().empty());
+}
+
+// A provider that refused its load while another plugin leases from it keeps its code: no unload export, no unmap.
+void OpenApiRefusedProvider() {
+	Game game("open_api_refused_provider");
+	const fs::path holder   = game.Put(FIXTURE_DLL_open_holder, LoadScope::Mod, L"a_holder.dll");
+	const fs::path provider = game.Put(FIXTURE_DLL_open_provider_refuse, LoadScope::Mod, L"b_provider.dll");
+	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openlease:open.holder:acquired:0"));
+	CHECK(IsMapped(provider));
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(HasRecord("openlease:open.holder:answer:42"));
+	CHECK(HasRecord("openunload:open.holder:self"));
+	CHECK(!HasRecord("openunload:open.provider:self"));
+	CHECK(IsMapped(provider));
+	CHECK(!IsMapped(holder));
+	CHECK(IsLeaseBusy(host, "open.provider"));
 }
 
 // Outside gameplay a faulted event callback stops the whole plugin and marks it faulted: its other
@@ -1189,10 +1569,10 @@ void OpenApiRealPlugins() {
 	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {0});
 	Expect(report, LoadEventKind::Loaded, L"openloader-menu.dll", "Loaded global plugin 'openloader-menu'");
 	Expect(report, LoadEventKind::Loaded, L"good.dll", "Loaded global plugin 'good.plugin'");
-	// The core vends no net table yet, so the Lua runtime's own load refuses; the loader reached and ran it.
-	const LoadEvent& lua = Expect(report, LoadEventKind::Failed, L"openloader-lua.dll", "Plugin could not be loaded");
-	CHECK(lua.detail.rfind("ol_plugin_load returned " + std::to_string(OL_ERR_UNSUPPORTED), 0) == 0);
-	CHECK(LoggedContaining(host, "[openloader-menu] "));
+	// The offline net table lets the Lua runtime load; without a UI backend the menu loads with its title menu off.
+	Expect(report, LoadEventKind::Loaded, L"openloader-lua.dll", "Loaded global plugin 'openloader-lua'");
+	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
+	CHECK(LoggedContaining(host, "the title menu is off: the UI service is unavailable (" + std::to_string(OL_ERR_UNSUPPORTED)));
 	host.core->UnloadLoadedPlugins();
 #else
 	CHECK(!"the openloader-lua and openloader-menu targets are not part of this build");
@@ -1239,10 +1619,20 @@ int main(int argc, char** argv) {
 		{"open_api_load_failures", OpenApiLoadFailures},
 		{"open_api_directory", OpenApiDirectory},
 		{"open_api_event_fault", OpenApiEventFault},
+		{"open_api_unload_race", OpenApiUnloadRace},
+		{"open_api_attach_phase", OpenApiAttachPhase},
+		{"open_api_hooks_withdrawn", OpenApiHooksWithdrawn},
+		{"open_api_lease_order", OpenApiLeaseOrder},
+		{"open_api_lease_cycle", OpenApiLeaseCycle},
+		{"open_api_retained_state", OpenApiRetainedState},
+		{"open_api_retained_reload", OpenApiRetainedReload},
+		{"open_api_refused_provider", OpenApiRefusedProvider},
+		{"open_api_ui_unsupported", OpenApiUiUnsupported},
 		{"open_api_event_fault_stops_plugin", OpenApiEventFaultStopsPlugin},
 		{"open_api_event_fault_nested", OpenApiEventFaultNested},
 		{"open_api_event_fault_during_load", OpenApiEventFaultDuringLoad},
 		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
+		{"open_api_event_fault_stops_ui_callbacks", OpenApiEventFaultStopsUiCallbacks},
 		{"open_api_real_plugins", OpenApiRealPlugins},
 	};
 	const auto scenario = scenarios.find(argv[1]);
