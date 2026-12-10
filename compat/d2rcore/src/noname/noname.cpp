@@ -1226,16 +1226,17 @@ static void NONAME_1111(void* game, const void* message) {
 }
 
 /* A failing warning must not change the result: the game skips room population on 0. */
-static void warn_counter_unbound() {
+static void warn_counter_unbound(const void* caller) {
     if (g_counter_unbound_logged.exchange(true)) return;
     try {
         log_line("WARN", "RoomActivation: game.field.level_entry.activation_count is unbound; the room activation count is not advanced");
-        (void)ol_cr_record(1117, OL_CR_KIND_UNBOUND, "game.field.level_entry.activation_count", OL_CR_RETURN_ADDRESS());
+        (void)ol_cr_record(1117, OL_CR_KIND_UNBOUND, "game.field.level_entry.activation_count", caller);
     } catch (...) {}
 }
 
 /* Counts the room activation (when its counter is bound) and returns the room's level id; the game skips room population on 0. */
 static int32_t NONAME_1117(void* game, void* room) {
+    const void* const caller = OL_CR_RETURN_ADDRESS();
     try {
         if (!game || !room) return 0;
         const char* const unbound = !g_nb.fn_room_level_id ? "game.fn.room_level_id"
@@ -1259,7 +1260,7 @@ static int32_t NONAME_1117(void* game, void* room) {
             ++count;
             std::memcpy(entry + g_nb.f_level_entry_activation_count, &count, sizeof(count));
         } else {
-            warn_counter_unbound();
+            warn_counter_unbound(caller);
         }
         const int32_t level = g_nb.fn_room_level_id_drlg(room);
         return level < 1 ? 0 : level;
