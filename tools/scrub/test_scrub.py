@@ -2510,6 +2510,177 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertIn("HIST-TRAILER", out)
         self.assertNotIn("secret_tag", out)
 
+    def test_commit_and_staged_gitlink_paths_are_audited(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:^secret_submod$\n")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base},ghidra_submod")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base},secret_submod")
+        code, out, _ = self.scan("--staged", "--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("ghidra_submod:0: BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        self.assertIn("redacted-path-", out)
+        self.assertNotIn("secret_submod", out)
+        self.git("commit", "-q", "-m", "add gitlinks")
+        head = self.git("rev-parse", "HEAD").strip()
+        for argv, stdin in (
+            (["--repo", str(self.root), "--pre-push", "--private-patterns", str(priv)],
+             f"refs/heads/main {head} refs/heads/main {base}\n"),
+            (["--repo", str(self.root), "--history-content", "--range", f"{base}..HEAD", "--private-patterns", str(priv)],
+             None),
+        ):
+            if stdin is not None:
+                code, out, _ = self.run_scrub_stdin(stdin, *argv)
+            else:
+                code, out, _ = self.run_scrub(*argv)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"ghidra_submod@{base[:7]}:0: BAN-GHIDRA", out)
+            self.assertIn("PRIV-001", out)
+            self.assertIn(f"@{base[:7]}:0: PRIV-001", out)
+            self.assertNotIn("secret_submod", out)
+
+    def test_tag_with_unknown_or_duplicate_headers_is_rejected(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+
+        def mk_raw_tag(raw_text, literally=False):
+            cmd = ["git", "hash-object"] + (["--literally"] if literally else []) + ["-t", "tag", "-w", "--stdin"]
+            return subprocess.run(
+                cmd, cwd=self.root, env=dict(os.environ), text=True, input=raw_text, stdout=subprocess.PIPE, check=True,
+            ).stdout.strip()
+
+        extra_hdr = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v1\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            "x-extra secret-payload\n\nclean\n"
+        )
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/v1 {extra_hdr} refs/tags/v1 {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("unsupported header in tag object", err)
+
+        dup_hdr = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v1\ntag v1-smuggled\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\nclean\n",
+            literally=True,
+        )
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/v1 {dup_hdr} refs/tags/v1 {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("duplicate header in tag object", err)
+
+        bad_cont = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v1\n smuggled\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n\nclean\n",
+            literally=True,
+        )
+        code, _, err = self.run_scrub_stdin(
+            f"refs/tags/v1 {bad_cont} refs/tags/v1 {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("malformed header continuation", err)
+
+        signed_tag = mk_raw_tag(
+            f"object {base}\ntype commit\ntag v-signed\n"
+            f"tagger {GOOD_NAME} <{GOOD_EMAIL}> 1700000000 +0000\n"
+            "encoding UTF-8\n"
+            "gpgsig -----BEGIN PGP SIGNATURE-----\n"
+            " iQEzBAABCAAdFiEE\n"
+            " -----END PGP SIGNATURE-----\n\nclean release\n"
+        )
+        code, out, err = self.run_scrub_stdin(
+            f"refs/tags/v-signed {signed_tag} refs/tags/v-signed {base}\n", "--repo", str(self.root), "--pre-push",
+        )
+        self.assertEqual(code, 0, out + err)
+
+    def test_redaction_propagates_from_redacted_directory_to_children(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        bad_blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=self.root, env=dict(os.environ), text=True, input="ghidra\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        sub_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"100644 blob {bad_blob}\tchild.txt\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        root_tree = subprocess.run(
+            ["git", "mktree"], cwd=self.root, env=dict(os.environ), text=True,
+            input=f"040000 tree {sub_tree}\tsecret_dir\n", stdout=subprocess.PIPE, check=True,
+        ).stdout.strip()
+        self.git("tag", "-a", "dirtag", "-m", "tree with redacted dir", root_tree)
+        tag_sha = self.git("rev-parse", "refs/tags/dirtag").strip()
+        priv = self.write_private("re:^secret_dir$\n")
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/dirtag {tag_sha} refs/tags/dirtag {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"@{sub_tree[:7]}:0: PRIV-001", out)
+        self.assertIn(f"@{bad_blob[:7]}:1: BAN-GHIDRA", out)
+        self.assertNotIn("secret_dir", out)
+        # Verify _emit_result itself propagates redaction by underlying path even when parent and child have different OIDs.
+        buf = io.StringIO()
+        rc = scrub._emit_result(
+            scrub.Scrubber(),
+            [
+                scrub.Violation("secret_dir", 0, "PRIV-001", "priv", oid="aaaaaaa", redact=True),
+                scrub.Violation("secret_dir/child.txt", 1, "BAN-GHIDRA", "banned", oid="bbbbbbb", redact=False),
+            ],
+            buf,
+        )
+        self.assertEqual(rc, 1)
+        self.assertRegex(buf.getvalue(), r"redacted-path-[0-9a-f]{8}@aaaaaaa:0: PRIV-001")
+        self.assertRegex(buf.getvalue(), r"redacted-path-[0-9a-f]{8}@bbbbbbb:1: BAN-GHIDRA")
+        self.assertNotIn("secret_dir", buf.getvalue())
+
+    def test_at_hex_in_ref_or_filename_is_not_preserved_as_oid(self):
+        self.init_repo()
+        self.commit("base", {"ok.txt": "clean\n"})
+        base = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("re:secret\n")
+        # Branch name ending in @<7-hex> must NOT leak the @<7-hex> suffix when redacted.
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/clean {base} refs/heads/secret@deadbee {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+        self.assertNotIn("@deadbee", out)
+        self.assertNotIn("secret", out)
+        # Tag name ending in @<7-hex> must NOT leak the @<7-hex> suffix when redacted.
+        self.git("tag", "-a", "secret@1234567", "-m", "clean")
+        tsha = self.git("rev-parse", "refs/tags/secret@1234567").strip()
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/tags/secret@1234567 {tsha} refs/tags/secret@1234567 {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+        self.assertNotIn("@1234567", out)
+        # Worktree file named secret@1234567 has no OID suffix; committed file keeps ONLY its real blob OID.
+        self.write("secret@1234567", "clean\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"redacted-path-[0-9a-f]{8}:0: PRIV-001")
+        self.assertNotIn("@1234567", out)
+        self.commit("add at-hex file")
+        head = self.git("rev-parse", "HEAD").strip()
+        blob_oid = self.git("rev-parse", "HEAD:secret@1234567").strip()[:7]
+        code, out, _ = self.run_scrub_stdin(
+            f"refs/heads/main {head} refs/heads/main {base}\n",
+            "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, rf"redacted-path-[0-9a-f]{{8}}@{blob_oid}:0: PRIV-001")
+        self.assertNotIn("@1234567", out)
+
     def test_pre_push_force_push_cases(self):
         self.init_repo()
         self.commit("base", {"a.txt": "ok\n"})

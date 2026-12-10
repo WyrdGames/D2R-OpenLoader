@@ -42,10 +42,12 @@ class Violation:
     line: int
     rule: str
     message: str
+    oid: str = ""
     redact: bool = field(default=False, compare=False)
 
     def format(self) -> str:
-        return f"{self.location}:{self.line}: {self.rule}: {self.message}"
+        loc = f"{self.location}@{self.oid}" if self.oid else self.location
+        return f"{loc}:{self.line}: {self.rule}: {self.message}"
 
 
 @dataclass
@@ -642,7 +644,6 @@ def png_problem(data: bytes) -> Optional[str]:
 HEX_OBJECT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 ZERO_OID_RE = re.compile(r"0{40}|0{64}")
 PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e]{4,}")
-HISTORY_SUFFIX_RE = re.compile(r"@[0-9a-f]{7}$")
 GIT_SCISSORS_RE = re.compile(r"^#\s*-{10,}\s*>8\s*-{10,}\s*$")
 
 
@@ -687,7 +688,7 @@ class Scrubber:
         self.content_rules = tuple(r for r in self.rules if r.in_content)
 
     def scan_text(
-        self, text: str, rules: Iterable[Rule], allow_path: str, location: str, line_offset: int = 0
+        self, text: str, rules: Iterable[Rule], allow_path: str, location: str, line_offset: int = 0, oid: str = ""
     ) -> list:
         out: list = []
         seen: set = set()
@@ -712,7 +713,7 @@ class Scrubber:
                     continue
                 seen.add((rule.id, lineno))
                 msg = rule.message
-                out.append(Violation(location, lineno, rule.id, msg))
+                out.append(Violation(location, lineno, rule.id, msg, oid=oid))
         return out
 
     def _content_rules(self, text: str, path: str) -> list:
@@ -729,51 +730,59 @@ class Scrubber:
     def matches_private(self, text: str) -> bool:
         return any(r.regex.search(text) for r in self.private)
 
-    def check_path(self, path: str, location: Optional[str] = None, is_tree: bool = False) -> list:
+    def matches_private_path(self, path: str) -> bool:
+        if not self.private:
+            return False
+        if self.matches_private(path):
+            return True
+        parts = path.split("/")
+        return any(self.matches_private("/".join(parts[:i])) for i in range(1, len(parts)))
+
+    def check_path(self, path: str, location: Optional[str] = None, is_tree: bool = False, oid: str = "") -> list:
         loc = location or path
-        redact = self.matches_private(path)
+        redact = self.matches_private_path(path)
         out = []
         lower = path.lower()
         if not any(path_matches(g, path) for g in self.ext_exempt):
             for suffix in BANNED_SUFFIXES:
                 if lower.endswith(suffix):
-                    out.append(Violation(loc, 0, "EXT-BANNED", f"banned file type '{suffix}'", redact=redact))
+                    out.append(Violation(loc, 0, "EXT-BANNED", f"banned file type '{suffix}'", oid=oid, redact=redact))
                     break
         out += [
-            Violation(v.location, 0, v.rule, v.message, redact=redact)
-            for v in self.scan_text(path, self.path_rules, path, loc)
+            Violation(v.location, 0, v.rule, v.message, oid=oid, redact=redact)
+            for v in self.scan_text(path, self.path_rules, path, loc, oid=oid)
         ]
         problem = real_image_manifest_problem(path, is_tree=is_tree)
         if problem:
-            out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem, redact=redact))
+            out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem, oid=oid, redact=redact))
         return out
 
-    def check_file(self, path: str, data: bytes, location: Optional[str] = None) -> list:
+    def check_file(self, path: str, data: bytes, location: Optional[str] = None, oid: str = "") -> list:
         loc = location or path
-        redact = self.matches_private(path)
-        out = self.check_path(path, loc)
+        redact = self.matches_private_path(path)
+        out = self.check_path(path, loc, oid=oid)
         if len(data) > MAX_FILE_BYTES:
-            out.append(Violation(loc, 0, "FILE-TOO-LARGE", f"file larger than {MAX_FILE_BYTES} bytes", redact=redact))
+            out.append(Violation(loc, 0, "FILE-TOO-LARGE", f"file larger than {MAX_FILE_BYTES} bytes", oid=oid, redact=redact))
             return out
         if is_manifest_path(path):
-            out += self.check_manifest(path, data, loc)
+            out += self.check_manifest(path, data, loc, oid=oid)
         if is_native_executable(data):
-            out.append(Violation(loc, 0, "BIN-EXECUTABLE", "native executable or object image", redact=redact))
-            return [Violation(v.location, v.line, v.rule, v.message, redact=redact or v.redact) for v in out] if redact else out
+            out.append(Violation(loc, 0, "BIN-EXECUTABLE", "native executable or object image", oid=oid, redact=redact))
+            return [Violation(v.location, v.line, v.rule, v.message, oid=oid, redact=redact or v.redact) for v in out] if redact else out
         if find_embedded_pe(data):
-            out.append(Violation(loc, 0, "IMG-EMBEDDED-PE", "a PE image is embedded in this file", redact=redact))
+            out.append(Violation(loc, 0, "IMG-EMBEDDED-PE", "a PE image is embedded in this file", oid=oid, redact=redact))
         if b"\0" in data[:BINARY_SNIFF_BYTES]:
             if self._binary_allowed(path, data):
-                out += self.check_allowed_binary(path, data, loc)
+                out += self.check_allowed_binary(path, data, loc, oid=oid)
             elif not any(v.rule == "EXT-BANNED" for v in out):
-                out.append(Violation(loc, 0, "BIN-NOTALLOWED", "binary file is not on the binary allowlist", redact=redact))
-            return [Violation(v.location, v.line, v.rule, v.message, redact=redact or v.redact) for v in out] if redact else out
+                out.append(Violation(loc, 0, "BIN-NOTALLOWED", "binary file is not on the binary allowlist", oid=oid, redact=redact))
+            return [Violation(v.location, v.line, v.rule, v.message, oid=oid, redact=redact or v.redact) for v in out] if redact else out
         text = data.decode("utf-8", "replace")
-        out += self.scan_text(text, self._content_rules(text, path), path, loc)
-        out += self.check_encoded_blobs(text, path, loc)
-        return [Violation(v.location, v.line, v.rule, v.message, redact=redact or v.redact) for v in out] if redact else out
+        out += self.scan_text(text, self._content_rules(text, path), path, loc, oid=oid)
+        out += self.check_encoded_blobs(text, path, loc, oid=oid)
+        return [Violation(v.location, v.line, v.rule, v.message, oid=oid, redact=redact or v.redact) for v in out] if redact else out
 
-    def check_encoded_blobs(self, text: str, path: str, loc: str) -> list:
+    def check_encoded_blobs(self, text: str, path: str, loc: str, oid: str = "") -> list:
         out: list = []
         for lineno, blob in base64_blobs(text):
             found = []
@@ -783,31 +792,34 @@ class Scrubber:
             if is_native_executable(decoded) or find_embedded_pe(decoded):
                 found.append(("IMG-EMBEDDED-PE", "a PE image is embedded in this file (base64)"))
             out += [
-                Violation(loc, lineno, rule, msg) for rule, msg in found
+                Violation(loc, lineno, rule, msg, oid=oid) for rule, msg in found
                 if not is_allowed(self.allow, path, rule, "")
             ]
         return out
 
-    def check_manifest(self, path: str, data: bytes, loc: str) -> list:
+    def check_manifest(self, path: str, data: bytes, loc: str, oid: str = "") -> list:
         name = path.rsplit("/", 1)[-1]
         if name in MANIFEST_FREE_FILES:
             return []
         if not name.endswith(".toml"):
-            return [Violation(loc, 1, "MANIFEST-FORMAT", "only .toml files are allowed under manifests/fakegame/")]
+            return [Violation(loc, 1, "MANIFEST-FORMAT", "only .toml files are allowed under manifests/fakegame/", oid=oid)]
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            return [Violation(loc, 1, "MANIFEST-FORMAT", "manifest is not valid UTF-8 TOML")]
-        return [Violation(loc, line, "MANIFEST-SCHEMA", msg) for line, msg in validate_manifest(text)]
+            return [Violation(loc, 1, "MANIFEST-FORMAT", "manifest is not valid UTF-8 TOML", oid=oid)]
+        return [Violation(loc, line, "MANIFEST-SCHEMA", msg, oid=oid) for line, msg in validate_manifest(text)]
 
-    def check_allowed_binary(self, path: str, data: bytes, loc: str) -> list:
+    def check_allowed_binary(self, path: str, data: bytes, loc: str, oid: str = "") -> list:
         out = []
         if path.lower().endswith(".png"):
             problem = png_problem(data)
             if problem:
-                out.append(Violation(loc, 0, "BIN-PNG", problem))
+                out.append(Violation(loc, 0, "BIN-PNG", problem, oid=oid))
         text = "\n".join(m.group().decode("ascii") for m in PRINTABLE_RUN_RE.finditer(data))
-        out += [Violation(loc, 0, v.rule, v.message) for v in self.scan_text(text, self._content_rules(text, path), path, loc)]
+        out += [
+            Violation(loc, 0, v.rule, v.message, oid=oid)
+            for v in self.scan_text(text, self._content_rules(text, path), path, loc, oid=oid)
+        ]
         return out
 
     def _binary_allowed(self, path: str, data: bytes) -> bool:
@@ -818,18 +830,14 @@ class Scrubber:
         )
 
     @staticmethod
-    def redact_location(location: str) -> str:
-        suffix = HISTORY_SUFFIX_RE.search(location)
-        base = location[:suffix.start()] if suffix else location
-        digest = hashlib.sha256(base.encode("utf-8", "surrogateescape")).hexdigest()[:8]
-        return f"redacted-path-{digest}" + (suffix.group() if suffix else "")
+    def redact_location(location: str, oid: str = "") -> str:
+        digest = hashlib.sha256(location.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+        return f"redacted-path-{digest}@{oid}" if oid else f"redacted-path-{digest}"
 
-    def display_location(self, location: str, redact: bool = False) -> str:
-        suffix = HISTORY_SUFFIX_RE.search(location)
-        base = location[:suffix.start()] if suffix else location
-        if redact or self.matches_private(base):
-            return self.redact_location(location)
-        return location
+    def display_location(self, location: str, oid: str = "", redact: bool = False) -> str:
+        if redact or self.matches_private(location):
+            return self.redact_location(location, oid)
+        return f"{location}@{oid}" if oid else location
 
     def check_message(self, text: str, location: str) -> list:
         rules = [r for r in self.rules if r.in_path and r.in_message and r.id != "BAN-COAUTHOR"]
@@ -931,7 +939,9 @@ def scan_tree(scrubber: Scrubber, root: Path, top: Optional[Path]) -> tuple:
             else:
                 continue
         except OSError as exc:
-            violations.append(Violation(rel, 0, "SCRUB-IO", f"cannot read file: {exc.strerror}"))
+            violations.append(
+                Violation(rel, 0, "SCRUB-IO", f"cannot read file: {exc.strerror}", redact=scrubber.matches_private_path(rel))
+            )
             continue
         count += 1
         violations += scrubber.check_file(rel, data)
@@ -959,10 +969,13 @@ def scan_staged(scrubber: Scrubber, top: Path) -> tuple:
     with BlobReader(top) as reader:
         for mode, sha, path in parse_raw_diff(raw):
             if mode == "160000":
+                violations += scrubber.check_path(path)
                 continue
             data = reader.read(sha)
             if data is None:
-                violations.append(Violation(path, 0, "SCRUB-IO", "cannot read staged blob"))
+                violations.append(
+                    Violation(path, 0, "SCRUB-IO", "cannot read staged blob", redact=scrubber.matches_private_path(path))
+                )
                 continue
             count += 1
             violations += scrubber.check_file(path, data)
@@ -1041,6 +1054,9 @@ def audit_commit_records(scrubber: Scrubber, commits: Sequence[CommitRecord]) ->
 
 
 TAGGER_RE = re.compile(r"^tagger (.*) <([^<>]*)> \d+ [+-]\d{4}$")
+KNOWN_TAG_HEADERS = frozenset({"object", "type", "tag", "tagger", "encoding", "gpgsig", "gpgsig-sha256"})
+SINGLE_TAG_HEADERS = frozenset({"object", "type", "tag", "tagger", "encoding"})
+MULTILINE_TAG_HEADERS = frozenset({"gpgsig", "gpgsig-sha256"})
 
 
 def walk_tag_chain(reader: BlobReader, sha: str) -> tuple:
@@ -1059,12 +1075,32 @@ def walk_tag_chain(reader: BlobReader, sha: str) -> tuple:
             return chain, objtype, cur
         head, _, body = data.partition(b"\n\n")
         header = head.decode("utf-8", "surrogateescape").split("\n")
-        tag_name = next((h.split(" ", 1)[1] for h in header if h.startswith("tag ")), None)
-        tagger_line = next((h for h in header if h.startswith("tagger ")), None)
-        chain.append(TagObject(tag_name, tagger_line, body.decode("utf-8", "surrogateescape")))
-        target = next((h.split(" ", 1)[1] for h in header if h.startswith("object ")), "")
-        if not target or not HEX_OBJECT_RE.fullmatch(target):
+        seen_headers: set = set()
+        prev_key: Optional[str] = None
+        tag_name: Optional[str] = None
+        tagger_line: Optional[str] = None
+        target = ""
+        for line in header:
+            if line.startswith(" "):
+                if prev_key not in MULTILINE_TAG_HEADERS:
+                    raise ScrubError(f"malformed header continuation in tag object: {cur[:12]}")
+                continue
+            key, sep, val = line.partition(" ")
+            if not sep or key not in KNOWN_TAG_HEADERS:
+                raise ScrubError(f"unsupported header in tag object: {cur[:12]}")
+            if key in SINGLE_TAG_HEADERS and key in seen_headers:
+                raise ScrubError(f"duplicate header in tag object: {cur[:12]}")
+            seen_headers.add(key)
+            prev_key = key
+            if key == "tag":
+                tag_name = val
+            elif key == "tagger":
+                tagger_line = line
+            elif key == "object":
+                target = val
+        if not target or not HEX_OBJECT_RE.fullmatch(target) or "type" not in seen_headers or "tag" not in seen_headers:
             raise ScrubError(f"malformed tag object: {cur[:12]}")
+        chain.append(TagObject(tag_name, tagger_line, body.decode("utf-8", "surrogateescape")))
         cur = target
 
 
@@ -1255,8 +1291,13 @@ def list_history_blobs(
         top, "log", "--root", "-m", "--no-renames", "--diff-filter=ACMT", "--raw", "-z",
         "--no-abbrev", "--format=", *scope,
     )
-    pairs = {(sha, path) for mode, sha, path in parse_raw_diff(raw) if mode != "160000"}
+    pairs: set = set()
     path_only: set = set()
+    for mode, sha, path in parse_raw_diff(raw):
+        if mode == "160000":
+            path_only.add((sha, path, False))
+        else:
+            pairs.add((sha, path))
     pos_oids = resolve_positive_oids(top, scope)
     if pos_oids:
         tree_shas: set = set()
@@ -1304,29 +1345,29 @@ def scan_history_blobs_multi(
         for sha, path in pairs:
             if sha != last_sha:
                 last_sha, last_data = sha, active.read(sha)
-            loc = f"{path}@{sha[:7]}"
+            oid = sha[:7]
             if last_data is None:
                 for scrubber, out_list in zip(scrubbers, results):
                     out_list.append(
-                        Violation(loc, 0, "SCRUB-IO", "cannot read a committed blob", redact=scrubber.matches_private(path))
+                        Violation(path, 0, "SCRUB-IO", "cannot read a committed blob", oid=oid, redact=scrubber.matches_private_path(path))
                     )
                 continue
             scanned += 1
             for scrubber, out_list in zip(scrubbers, results):
-                out_list += scrubber.check_file(path, last_data, location=loc)
+                out_list += scrubber.check_file(path, last_data, oid=oid)
         last_sha, last_data = None, None
         for sha, path in extra:
             if sha != last_sha:
                 last_sha, last_data = sha, active.read(sha)
             if last_data is not None:
                 scanned += 1
-                loc = f"{path}@{sha[:7]}"
+                oid = sha[:7]
                 for scrubber, out_list in zip(scrubbers, results):
-                    out_list += scrubber.check_file(path, last_data, location=loc)
+                    out_list += scrubber.check_file(path, last_data, oid=oid)
         for sha, path, is_tree in path_only:
-            loc = f"{path}@{sha[:7]}"
+            oid = sha[:7]
             for scrubber, out_list in zip(scrubbers, results):
-                out_list += scrubber.check_path(path, location=loc, is_tree=is_tree)
+                out_list += scrubber.check_path(path, is_tree=is_tree, oid=oid)
     finally:
         if own_reader:
             active.close()
@@ -1497,7 +1538,8 @@ def _emit_result(scrubber: Scrubber, violations: list, out) -> int:
     deduped = sorted(set(violations))
     for v in deduped:
         must_redact = v.location in redacted_locs or (bool(redacted_prefixes) and v.location.startswith(redacted_prefixes))
-        shown = Violation(scrubber.display_location(v.location, redact=must_redact), v.line, v.rule, v.message)
+        shown_loc = scrubber.display_location(v.location, oid=v.oid, redact=must_redact)
+        shown = Violation(shown_loc, v.line, v.rule, v.message)
         print(safe_text(shown.format()), file=out)
     if deduped:
         print(f"scrub: FAIL: {len(deduped)} violation(s)", file=out)
