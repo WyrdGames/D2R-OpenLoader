@@ -640,7 +640,7 @@ static void* IncrementAdvancedStashItemQuantity(void* owner, uint32_t itemId) {
                                  {"game.const.state_advanced_stash", OL_CR_BIND_CONST},
                                  {"game.field.unit.data", OL_CR_BIND_FIELD},
                                  {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
-                                 {"game.field.item_data.file_index", OL_CR_BIND_FIELD},
+                                 {"game.field.unit.class_id", OL_CR_BIND_FIELD},
                                  {"game.field.item_data.advanced_stash_quantity", OL_CR_BIND_FIELD},
                                  {"game.field.ItemsRow.advancedStashStackable", OL_CR_BIND_FIELD}}))
         return nullptr;
@@ -653,12 +653,11 @@ static void* IncrementAdvancedStashItemQuantity(void* owner, uint32_t itemId) {
     }
     void* data = fr<void*>(item, b.f_unit_data);
     if (!data) return nullptr;
-    void* row = b.items_row(unit_data_ctx(item), fr<int32_t>(data, b.f_item_file_index));
+    void* row = b.items_row(unit_data_ctx(item), fr<int32_t>(item, b.f_unit_class_id));
     if (!row || fr<uint8_t>(row, b.f_items_adv_stackable) == 0) return nullptr;
-    // One byte is enough: the limit is at most 255, so the increment never carries.
-    uint8_t qty = fr<uint8_t>(data, b.f_item_stash_qty);
+    uint32_t qty = fr<uint32_t>(data, b.f_item_stash_qty);
     if (qty >= settings().materialsLimit) return nullptr;
-    fw<uint8_t>(data, b.f_item_stash_qty, static_cast<uint8_t>(qty + 1));
+    fw<uint32_t>(data, b.f_item_stash_qty, qty + 1);
     return item;
 }
 

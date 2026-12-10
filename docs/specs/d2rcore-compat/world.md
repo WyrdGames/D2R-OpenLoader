@@ -124,7 +124,7 @@ No side effects.
 1. Allocate a zero-filled array of 65,536 pointer-sized entries, one per 16-bit level id, from the core's C runtime heap (`operator new`/`malloc` family). If the allocation fails, the process terminates.
 2. Store its address in `game.field.game.monster_regions`.
 3. `game.fn.build_monster_regions(game)`: the game fills the per-level region entries and consumes its own seed draws.
-4. `n = game.field.data_tables.superunique_count` of `game.fn.get_data_tables(game.field.game.game_version)`. If `n > 0`, clear the first `n` bits of the game's superunique-spawned bitset, rounded up to whole bytes (that is, zero `ceil(n / 8)` bytes from its start). The bitset is stored inline in the game object: it starts at `game + game.field.game.superunique_spawned`, and the field holds no pointer. The host guarantees the bitset can hold `n` bits. If the field is unbound, leave the game object untouched and log one error through `core.log.error` per registration (once, even when several game-server threads create games at the same time). The released launch-session addendum sums 1156 up as clearing "one bit per level". The game's own superunique spawn code indexes this bitset by superunique id: it looks up the SuperUniques record for the id, tests that bit, and sets it after the spawn. So the clear covers the SuperUniques row count, and the addendum's one-line summary does not match.
+4. `n = game.field.data_tables.superunique_count` of `game.fn.get_data_tables(game.field.game.game_version)` (one byte). If `n > 0`, clear the first `n` bits of the game's superunique-spawned bitset, rounded up to whole bytes (that is, zero `ceil(n / 8)` bytes from its start). The bitset is stored inline in the game object: it starts at `game + game.field.game.superunique_spawned`, and the field holds no pointer. The host guarantees the bitset can hold `n` bits. If the field is unbound, leave the game object untouched and log one error through `core.log.error` per registration (once, even when several game-server threads create games at the same time). The released launch-session addendum sums 1156 up as clearing "one bit per level". The game's own superunique spawn code indexes this bitset by superunique id: it looks up the SuperUniques record for the id, tests that bit, and sets it after the spawn. So the clear covers the SuperUniques row count, and the addendum's one-line summary does not match.
 5. `core.reload.on_game_created(game)`.
 
 ### 3.2 `FreeMonsterRegions` (1157)
@@ -288,7 +288,7 @@ Let `data = game.field.unit.data`. Store bits 0–7 of `value` in `game.field.ob
 
 1. `portal = game.fn.server_find_unit(game, game.const.unit_kind_object, portalId)`. If it is null, return without sending.
 2. `ownerId = game.fn.portal_owner_id(portal)`, then `owner = game.fn.server_find_unit(game, game.const.unit_kind_player, ownerId)`. If it is null, return without sending.
-3. `name = game.field.player_data.name` of `game.fn.get_player_data(owner)`, a NUL-terminated string.
+3. `name` is the NUL-terminated string stored inline at `game.field.player_data.name` in `game.fn.get_player_data(owner)`; the field is the characters themselves, not a pointer.
 4. Build the 81-byte message of 6.1, zero-filled first:
    - the owner id is `game.field.unit.id` of `owner`;
    - the name is the first `min(strlen(name), 60)` bytes of `name`;
@@ -360,7 +360,7 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.fn.get_data_tables(gameVersion)`, `game.field.data_tables.superunique_count` | function, field | data tables; SuperUniques row count |
 | `game.field.game.monster_regions` | field | the per-level monster-region array |
 | `game.field.game.superunique_spawned` | field | start of the superunique "already spawned" bitset, stored inline in the game object |
-| `game.field.game.game_version` | field | game-version selector (data bank) |
+| `game.field.game.game_version` | field | game-version selector byte (data bank) |
 | `game.fn.build_monster_regions(game)`, `game.fn.free_monster_regions(a1, regions)` | functions | the game's per-level region build and release |
 | `game.field.drlg_room.level`, `game.field.level.id` | fields | the room's level; the level id (used by `core.reload` providers and by 5.5) |
 | `game.field.level.seed` | field | the level seed state |
@@ -385,7 +385,7 @@ None of these exports reads or writes files or the registry, starts a process, o
 | `game.field.unit.id`, `game.field.unit.data`, `game.field.unit.instance_key` | fields | unit id; unit data; client instance key (shared with group 07) |
 | `game.field.unit.warp_dest_level`, `.warp_target_x`, `.warp_target_y`, `game.field.unit.portal_flag` | fields | a portal unit's warp destination level, twin position and flag |
 | `game.field.object_data.interact_type`, `.interact_type_high`, `.portal_state`, `game.const.portal_state_mask` | fields, constant | lower and upper halves of the 16-bit interact value; portal state bits; the state bits a set-warp message may set |
-| `game.fn.portal_owner_id(portal)`, `game.fn.get_player_data(unit)`, `game.field.player_data.name` | functions, field | portal owner; character name (C string) |
+| `game.fn.portal_owner_id(portal)`, `game.fn.get_player_data(unit)`, `game.field.player_data.name` | functions, field | portal owner; character name (inline C string) |
 | `game.fn.unit_has_state(unit, state)`, `game.fn.get_state_stat_list(unit, state)`, `game.fn.get_stat_in_list(gameVersion, list, stat, layer)` | functions | state test; state stat list; stat value in a list |
 | `game.const.state_portal_flag`, `game.const.stat_portal_flag` | constants | state and stat that supply the portal flag |
 | `game.const.state_mirror_suppressed` | constant | state whose units get no client instance (shared with group 07) |

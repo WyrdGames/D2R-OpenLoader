@@ -109,6 +109,7 @@ struct FakeUnit {
     void* data = nullptr;
     FakeStatList* statList = nullptr;
     uint8_t dc = 0;
+    int32_t classId = 0;
 };
 
 constexpr uint32_t kIscCsvSigned = 1u << 12;
@@ -433,7 +434,11 @@ uint32_t fake_materials() { return g_materials; }
 uint32_t fake_tab_count() { return g_tab_count; }
 int32_t fake_has_state(void*, int32_t state) { return state == kStateAdvStash ? g_has_state : 0; }
 void* fake_stash_item(void*, uint32_t id) { return id == 42 ? g_stash_item : nullptr; }
-void* fake_items_row(uint8_t, int32_t) { return &g_items_row; }
+int32_t g_items_row_id = -1;
+void* fake_items_row(uint8_t, int32_t id) {
+    g_items_row_id = id;
+    return &g_items_row;
+}
 void* fake_data_tables(uint8_t) { return g_tables_bound ? &g_tables : nullptr; }
 int32_t fake_runeword_valid(uint32_t id) { return id == 3 || id == 7 ? 1 : 0; }
 void* g_batch_client = nullptr;
@@ -579,6 +584,7 @@ void bind_layout(Binder& b) {
     b.set_field("game.field.unit.kind", offsetof(FakeUnit, kind));
     b.set_field("game.field.unit.id", offsetof(FakeUnit, id));
     b.set_field("game.field.unit.data", offsetof(FakeUnit, data));
+    b.set_field("game.field.unit.class_id", offsetof(FakeUnit, classId));
     b.set_field("game.field.Unit.statList", offsetof(FakeUnit, statList));
     b.set_field("game.field.Unit.dataCtx", offsetof(FakeUnit, dc));
     b.set_field("game.field.item_data.flags", offsetof(FakeItemData, flags));
@@ -2771,7 +2777,10 @@ void test_V197_increment_stash_quantity() {
     g_materials = 99;
     set_extended(false);
     data.stashQty = 98;
+    data.fileIndex = 7;
+    item.classId = 512;
     CR_CHECK(f(&owner, 42) == &item);
+    CR_CHECK_EQ(g_items_row_id, 512);
     CR_CHECK_EQ(data.stashQty, 99u);
     CR_CHECK(f(&owner, 42) == nullptr);
     CR_CHECK_EQ(data.stashQty, 99u);
@@ -2792,6 +2801,12 @@ void test_V197_increment_stash_quantity() {
     CR_CHECK_EQ(data.stashQty, 255u);
     g_materials = 99;
     set_extended(false);
+    // Values whose low byte alone would be below the limit.
+    for (uint32_t qty : {0x100u, 0x80000000u}) {
+        data.stashQty = qty;
+        CR_CHECK(f(&owner, 42) == nullptr);
+        CR_CHECK_EQ(data.stashQty, qty);
+    }
     g_stash_item = nullptr;
 }
 

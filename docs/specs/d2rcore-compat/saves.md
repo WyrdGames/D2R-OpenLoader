@@ -34,7 +34,7 @@ Signatures and layouts below follow the game image wherever it disagrees with th
 - **ItemStatCost widths.** `Save Bits`, `ValShift`, `CSvBits` and `CSvParam` are single-byte columns; `Save Add` and `Save Param Bits` are four bytes. `CSvSigned` is not a column of its own but one bit of the row's flags dword (`game.field.ItemStatCost.flags`, mask `game.const.isc_flag_csv_signed`).
 - **1213** takes a fifth argument, the end of the write buffer, and returns a result the game checks: 0 is success, anything else fails the save.
 - **1218** takes seven arguments (item, buffer, a 64-bit capacity, the for-save flag, two integer arguments and a pointer); the last three travel on the stack. All seven go to the original.
-- **1141** takes a third argument, a one-byte flag; it goes to the original.
+- **1141** takes a third argument, a flag; its whole register goes to the original.
 - **1211**'s fifth argument is an optional pointer to a 32-bit value the decoder fills, not to a unit pointer.
 - **1220** takes six arguments (game, stash body, buffer, capacity, a flag, and a trailing argument the game passes as 0); the spec lists none. All six go to the original.
 - **1216** takes a fourth argument after the page header (the game passes 0). All four go to the original. 1217 keeps the three the spec gives.
@@ -315,7 +315,7 @@ Call original with the path and return 0; the game's delete returns nothing (§0
 
 ### 3.7 `FindFrontendLaunchCachedSaveFile` (1141)
 
-Arguments: the front-end save cache, the requested save name, a one-byte flag the original uses when it compares names.
+Arguments: the front-end save cache, the requested save name, a flag the original uses when it compares names. The export only forwards the flag, as a whole register.
 
 1. A null cache, a null name or an empty name: return null.
 2. Call original with all three. A non-null answer is returned as is.
@@ -607,7 +607,7 @@ Arguments: owner unit, item id.
 
 1. Return null unless the owner has `game.const.state_advanced_stash` (`game.fn.unit_has_state`).
 2. Find the item with `game.fn.advanced_stash_item_by_id(owner, id)`. When there is none, log ERROR `"Advanced stash item %u was not found on its owner."` and return null.
-3. Look up the item's base row with `game.fn.ItemsRow(data context, game.field.item_data.file_index)`. When `game.field.ItemsRow.advancedStashStackable` is set and the one-byte quantity (`game.field.item_data.advanced_stash_quantity`) is below the materials limit, add 1 to the quantity and return the item.
+3. Look up the item's base row with `game.fn.ItemsRow(data context, game.field.unit.class_id)`. When `game.field.ItemsRow.advancedStashStackable` is set and the 32-bit quantity (`game.field.item_data.advanced_stash_quantity`), compared unsigned, is below the materials limit, add 1 to the quantity and return the item.
 4. Otherwise return null.
 
 The materials limit is `[d2rcore.stash] set_materials_limit` from `core.settings.stash_set_materials_limit()`, read at registration, 99 by default and never above 255.
@@ -636,7 +636,7 @@ The bindings every save write needs are listed in §1.7.
 
 **`game.field`**
 - `BitStream.error`;
-- `unit.kind`, `unit.id`, `unit.data`, `Unit.statList`, `Unit.dataCtx`;
+- `unit.kind`, `unit.id`, `unit.class_id`, `unit.data`, `Unit.statList`, `Unit.dataCtx`;
 - `item_data.flags`, `item_data.page`, `item_data.file_index`, `item_data.advanced_stash_quantity`;
 - `player_data.name`;
 - `ItemStatCost.saveBits`, `ItemStatCost.valShift`, `ItemStatCost.csvBits`, `ItemStatCost.csvParam` (one byte each), `ItemStatCost.saveAdd`, `ItemStatCost.saveParamBits`, `ItemStatCost.flags` (four bytes each);
@@ -743,3 +743,5 @@ The bindings every save write needs are listed in §1.7.
 | V-1125-1 | tab counts 0, 3, 858, 859 | 1125 | 0; 7,500,000; 2,145,000,000; 2,147,483,647 |
 | V-1000-1 | owner in the advanced-stash state, stackable item, quantity 98, limit 99 | 1000 | quantity 99; returns the item |
 | V-1000-2 | same, quantity 99 | 1000 | null; quantity unchanged |
+| V-1000-3 | same, quantity 256 or `0x80000000` | 1000 | null; quantity unchanged |
+| V-1000-4 | class id 512, file index 7 | 1000 | the items row of 512 is read |

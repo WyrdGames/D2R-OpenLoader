@@ -77,7 +77,7 @@ constexpr intptr_t OFF_ODATA_PORTAL_ST   = 2;  // uint8_t
 constexpr intptr_t ODATA_SIZE            = 4;
 
 /* Player data layout: */
-constexpr intptr_t OFF_PDATA_NAME        = 0;  // char*
+constexpr intptr_t OFF_PDATA_NAME        = 4;  // inline chars
 
 /* Game object layout: */
 constexpr intptr_t OFF_GAME_REGIONS      = 0;   // void*
@@ -283,7 +283,11 @@ void fake_on_regions_releasing(void* r) { g_on_regions_releasing.push_back(r); }
 void fake_herald_forget_game(void* r) { g_herald_forget_game.push_back(r); }
 
 void* fake_get_level_record(uint64_t, int32_t) { return g_level_record_ret; }
-void* fake_get_data_tables(int32_t) { return g_data_tables_ret; }
+int32_t g_data_tables_version = -1;
+void* fake_get_data_tables(int32_t version) {
+    g_data_tables_version = version;
+    return g_data_tables_ret;
+}
 
 void fake_build_monster_regions(void* game) {
     std::lock_guard<std::mutex> lock(g_regions_mu);
@@ -356,7 +360,11 @@ int fake_unit_has_state(void* unit, int32_t state) {
 }
 
 void* fake_get_state_stat_list(void*, int32_t) { return g_state_stat_list_ret; }
-int32_t fake_get_stat_in_list(int32_t, void*, int32_t, int32_t) { return g_stat_in_list_ret; }
+int32_t g_stat_in_list_version = -1;
+int32_t fake_get_stat_in_list(int32_t version, void*, int32_t, int32_t) {
+    g_stat_in_list_version = version;
+    return g_stat_in_list_ret;
+}
 
 void fake_mirror_result_clear(void* out) {
     g_mirror_clear_called = true;
@@ -472,6 +480,8 @@ void reset_state() {
     g_has_state.clear();
     g_state_stat_list_ret = nullptr;
     g_stat_in_list_ret = 0;
+    g_stat_in_list_version = -1;
+    g_data_tables_version = -1;
     g_mirror_clear_called = false;
     g_sent_message.clear();
     g_send_called = false;
@@ -781,6 +791,7 @@ void test_V_1156_1() {
     int32_t version_after = 0;
     std::memcpy(&version_after, game + OFF_GAME_VERSION, 4);
     CR_CHECK_EQ(version_after, version);
+    CR_CHECK_EQ(g_data_tables_version, 0x5a);
 
     CR_CHECK_EQ(g_on_game_created.size(), 1u);
     CR_CHECK(g_on_game_created[0] == game);
@@ -1495,10 +1506,8 @@ void test_V_1160_1() {
     g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
     g_portal_owner_id = 9;
 
-    uint8_t pdata[64] = {};
-    const char* name = "Abc";
-    const char** nameptr = &name;
-    std::memcpy(pdata + OFF_PDATA_NAME, nameptr, sizeof(const char*));
+    uint8_t pdata[128] = {};
+    std::memcpy(pdata + OFF_PDATA_NAME, "Abc", 4);
     g_player_data_ret = pdata;
 
     int client = 1;
@@ -1549,12 +1558,8 @@ void test_V_1160_2() {
     g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
     g_portal_owner_id = 9;
 
-    char long_name[80];
-    std::memset(long_name, 'X', 70);
-    long_name[70] = '\0';
-    uint8_t pdata[64] = {};
-    const char* nameptr = long_name;
-    std::memcpy(pdata + OFF_PDATA_NAME, &nameptr, sizeof(const char*));
+    uint8_t pdata[128] = {};
+    std::memset(pdata + OFF_PDATA_NAME, 'X', 70);
     g_player_data_ret = pdata;
 
     int client = 1;
@@ -1588,9 +1593,10 @@ void test_V_1160_3() {
     g_state_stat_list_ret = &dummy_list;
     g_stat_in_list_ret = 513;
 
-    uint8_t pdata[64] = {};
-    const char* name = "A";
-    std::memcpy(pdata + OFF_PDATA_NAME, &name, sizeof(const char*));
+    uint8_t pdata[128] = {};
+    std::memcpy(pdata + OFF_PDATA_NAME, "A", 2);
+    const uint8_t versionBytes[4] = {3, 0xAA, 0xBB, 0xCC};
+    std::memcpy(game + OFF_GAME_VERSION, versionBytes, 4);
     g_player_data_ret = pdata;
 
     int client = 1;
@@ -1599,6 +1605,7 @@ void test_V_1160_3() {
 
     CR_CHECK(g_send_called);
     CR_CHECK_EQ(g_sent_message[80], 1);
+    CR_CHECK_EQ(g_stat_in_list_version, 3);
 }
 
 void test_V_1160_4() {
