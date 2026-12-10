@@ -1644,7 +1644,7 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
             void* md = read_field_ptr<void>(b, unit,
                 "game.field.unit_monster_data");
             if (md) {
-                auto mflags = read_field<intptr_t>(b, md,
+                auto mflags = read_field<uint16_t>(b, md,
                     "game.field.monster_data_flags");
                 auto no_amp = ol_cr_bindings_get_const(b,
                     "game.const.monster_flags_no_amplify");
@@ -1690,7 +1690,7 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
         void* S = get_skill_rec(game_ver, skill_id);
         if (!S) return;
 
-        auto radius_param = read_field<intptr_t>(b, S,
+        auto radius_param = read_field<uint32_t>(b, S,
             "game.field.skill_record_radius_param");
 
         auto eval_param = reinterpret_cast<

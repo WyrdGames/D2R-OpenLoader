@@ -145,11 +145,11 @@ struct MockState {
     void *invalid_tex_a = nullptr;
     void *invalid_tex_b = nullptr;
     int32_t debug_disabled = 0;
-    uint8_t overlay_room_bounds = 0;
+    int32_t overlay_room_bounds = 0;
     uint8_t overlay_collision = 0;
-    uint8_t overlay_logical_rooms = 0;
-    uint8_t overlay_env_details = 0;
-    uint8_t overlay_pathing = 0;
+    int32_t overlay_logical_rooms = 0;
+    int32_t overlay_env_details = 0;
+    int32_t overlay_pathing = 0;
     void *ft_library = nullptr;
     void *panel_manager = nullptr;
 
@@ -533,7 +533,7 @@ static void test_V3() {
     g_m.overlay_room_bounds = 0;
     auto fn = g_exports.find_by_ordinal<bool()>(1118);
     CR_CHECK_EQ(fn(), true);
-    CR_CHECK_EQ(g_m.overlay_room_bounds, uint8_t{1});
+    CR_CHECK_EQ(g_m.overlay_room_bounds, 1);
 }
 
 static void test_V4() {
@@ -541,7 +541,37 @@ static void test_V4() {
     g_m.overlay_logical_rooms = 7;
     auto fn = g_exports.find_by_ordinal<bool()>(1120);
     CR_CHECK_EQ(fn(), false);
-    CR_CHECK_EQ(g_m.overlay_logical_rooms, uint8_t{0});
+    CR_CHECK_EQ(g_m.overlay_logical_rooms, 0);
+}
+
+static void test_overlay_toggle_width() {
+    g_m.reset();
+    struct Toggle {
+        uint32_t ordinal;
+        const char *var;
+        int32_t *home;
+    };
+    for (const Toggle &t : {
+             Toggle{1118, "game.var.overlay_room_bounds",
+                    &g_m.overlay_room_bounds},
+             Toggle{1120, "game.var.overlay_logical_rooms",
+                    &g_m.overlay_logical_rooms},
+             Toggle{1123, "game.var.overlay_environment_details",
+                    &g_m.overlay_env_details},
+             Toggle{1124, "game.var.overlay_pathing_details",
+                    &g_m.overlay_pathing}}) {
+        constexpr int32_t kJunk = 0x5A5A5A5A;
+        int32_t words[3] = {kJunk, 0x100, kJunk};
+        g_bindings.set_var(t.var, &words[1]);
+        auto fn = g_exports.find_by_ordinal<bool()>(t.ordinal);
+        CR_CHECK_EQ(fn(), false);
+        CR_CHECK_EQ(words[1], 0);
+        CR_CHECK_EQ(fn(), true);
+        CR_CHECK_EQ(words[1], 1);
+        CR_CHECK_EQ(words[0], kJunk);
+        CR_CHECK_EQ(words[2], kJunk);
+        g_bindings.set_var(t.var, t.home);
+    }
 }
 
 static void test_V5() {
@@ -1845,6 +1875,7 @@ int main() {
     test_V3();
     test_V4();
     test_V5();
+    test_overlay_toggle_width();
     test_V6();
     test_V7();
     test_V8();
