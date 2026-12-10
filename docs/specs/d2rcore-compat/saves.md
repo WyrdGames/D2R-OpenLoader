@@ -431,7 +431,7 @@ Arguments: game, player, output buffer, out byte count, buffer capacity, one pas
 
 1. Clear batch-failed. While saving is disabled (§1.7): set batch-failed, set the out count to 0, log ERROR `"Character save refused: %s is not bound. The existing save of \"%s\" was left unchanged."` and return 1 without calling original. Otherwise install fresh stat-id sets and open a write context whose *wide* is "extended is enabled" (§1.1).
 2. Cap the capacity at `0x100000` when extended is enabled, `0xFFFF` otherwise, and call original with the capped value.
-3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1. On failure:
+3. The save fails when original returns non-zero, the write context failed, the out count pointer is null, or the count is below 1 or above the capped capacity. On failure:
    - log ERROR `"Character save failed before the disk write: character=\"%s\" mod=\"%s\" format=%s native-result=%d encoding-error=%s output-bytes=%s capacity=%d. The save was cancelled. Check earlier save errors and the mod's item and stat data."` with `retail` or `extended`, `yes` or `no`, and the output size (`<unavailable>` when original failed or gave no count pointer);
    - set batch-failed;
    - set the out count to 0 when the pointer exists;

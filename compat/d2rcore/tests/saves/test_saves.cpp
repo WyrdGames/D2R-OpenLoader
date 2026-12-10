@@ -3656,6 +3656,35 @@ void test_V279_overflow_fails_save() {
     fails([](FakeStream* s) { ex<WriteFieldFn>(1060)(s, 1, 9); });
 }
 
+/* V280: 1058 refuses a byte count larger than the capacity it gave the game. */
+void test_V280_oversized_save_count() {
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    int client = 0;
+    set_extended(false);
+    std::vector<uint8_t> buf(0x20000, 0);
+    for (int32_t capacity : {0x800, 0x20000}) {
+        reset_file_fakes();
+        make_player(300);
+        const int32_t cap = capacity < 0xFFFF ? capacity : 0xFFFF;
+        g_save_image = d2s_header(0x69, "Rogue", 10, static_cast<size_t>(cap) + 1);
+        int32_t n = 5;
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, capacity, 0), 1);
+        CR_CHECK_EQ(n, 0);
+        CR_CHECK_EQ(buf[0x1B], 10);
+        CR_CHECK(log_has('E', "Character save failed before the disk write"));
+        finish(&client);
+        CR_CHECK_EQ(g_abort_calls, 1);
+        CR_CHECK_EQ(g_commit_calls, 0);
+
+        reset_file_fakes();
+        make_player(10);
+        g_save_image = d2s_header(0x69, "Rogue", 10, static_cast<size_t>(cap));
+        CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, capacity, 0), 0);
+        CR_CHECK_EQ(n, cap);
+    }
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3807,6 +3836,7 @@ int main() {
         test_V268_upload_bindings_required();
         test_V278_chronicle_bindings_required();
         test_V279_overflow_fails_save();
+        test_V280_oversized_save_count();
 
         test_V199_unbound_bindings();
         reset_fakes();
