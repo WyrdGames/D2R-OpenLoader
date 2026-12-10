@@ -49,7 +49,7 @@ constexpr uint32_t kTimed        = 0x0010;
 constexpr uint32_t kCbExpire     = 0x0020;
 constexpr uint32_t kInactive     = 0x0040;
 constexpr uint32_t kRecompute    = 0x0080;
-constexpr uint32_t kSkipDmg      = 0x0100;
+constexpr uint32_t kSkipDmg      = kInactive;
 constexpr uint32_t kDeathKeep    = 0x0E00;
 constexpr uint32_t kChargeHolder = 0x1000;
 constexpr uint32_t kMonSection   = 0x2000;
@@ -1582,6 +1582,18 @@ void test_write_family() {
         CR_CHECK_EQ(fullv(parent, 21), 0);
         CR_CHECK(child.flags & kInactive);
         CR_CHECK_EQ(unpub(&pu, &cu), 0);
+    }
+    /* W9b: 1283 on a list whose unit is not the unit takes the 1257 path and returns false */ {
+        reset_test_state();
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kPlayer, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kPlayer, &child);
+        CR_CHECK_EQ(ex<bool (*)(void*, void*)>(1283)(&pu, &cu), 0);
+        CR_CHECK(child.parent == &parent);
+        CR_CHECK(child.unit == &pu);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
     }
     /* W10 */ {
         reset_test_state();

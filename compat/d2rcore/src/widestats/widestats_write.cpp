@@ -124,13 +124,14 @@ using namespace ws;
 }
 
 // §4.1: a list under the parent's list flips its inactive bit and moves only its damage-related entries.
-static void toggle_damage_stats(void* clist, void* plist, bool active, uint8_t dc) {
+static bool toggle_damage_stats(void* clist, void* plist, bool active, uint8_t dc) {
     const bool inactive = (sl_flags(clist) & g_ws.c_SlInactive) != 0;
-    if (inactive != active) return;
+    if (inactive != active) return false;
     uint32_t fl = sl_flags(clist);
     fl = active ? (fl & ~g_ws.c_SlInactive) : (fl | g_ws.c_SlInactive);
     sl_set_flags(clist, fl);
     propagate_entries(clist, plist, active ? 1 : -1, dc, EntryScope::DamageOnly);
+    return true;
 }
 
 /* 1257 */ static void AttachWideUnitStats(void* parent, void* child,
@@ -332,40 +333,26 @@ restart:
     }
 }
 
-/* 1283 */ static bool PublishWideUnitDamageStats(void* u, void* child) {
+// 1283/1284: a list whose unit is `u` toggles when the unit's list is extended; any other list takes the 1257 path.
+static bool set_unit_damage_stats(void* u, void* child, bool active) {
     if (!u || !child) return false;
     void* clist = unit_statList(child);
-    void* plist = unit_statList(u);
-    if (!clist || !plist) return false;
-    uint8_t dc = unit_dataCtx(u);
-    if (sl_parent(clist) == plist) {
-        if (!(sl_flags(clist) & g_ws.c_SlInactive)) return false;
-        uint32_t fl = sl_flags(clist);
-        fl &= ~g_ws.c_SlInactive;
-        sl_set_flags(clist, fl);
-        propagate_entries(clist, plist, 1, dc, EntryScope::DamageOnly);
-        return true;
+    if (!clist) return false;
+    if (sl_unit(clist) != u) {
+        AttachWideUnitStats(u, child, active);
+        return false;
     }
-    attach_list(clist, plist, u, true, dc);
-    return true;
+    void* plist = unit_statList(u);
+    if (!plist || !is_extended(plist)) return false;
+    return toggle_damage_stats(clist, plist, active, unit_dataCtx(u));
+}
+
+/* 1283 */ static bool PublishWideUnitDamageStats(void* u, void* child) {
+    return set_unit_damage_stats(u, child, true);
 }
 
 /* 1284 */ static bool UnpublishWideUnitDamageStats(void* u, void* child) {
-    if (!u || !child) return false;
-    void* clist = unit_statList(child);
-    void* plist = unit_statList(u);
-    if (!clist || !plist) return false;
-    uint8_t dc = unit_dataCtx(u);
-    if (sl_parent(clist) == plist) {
-        if (sl_flags(clist) & g_ws.c_SlInactive) return false;
-        uint32_t fl = sl_flags(clist);
-        fl |= g_ws.c_SlInactive;
-        sl_set_flags(clist, fl);
-        propagate_entries(clist, plist, -1, dc, EntryScope::DamageOnly);
-        return true;
-    }
-    detach_list(dc, clist);
-    return true;
+    return set_unit_damage_stats(u, child, false);
 }
 
 void ws_register_write(ol_cr_export_table_t* t) {

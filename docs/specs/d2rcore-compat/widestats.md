@@ -122,7 +122,7 @@ The value written to `list.fullStats` for an op target is computed as follows.
 5. If the list is not disabled:
    - recompute its own op stats;
    - set `inactive` = !active;
-   - propagate every entry with the list's `ownerUnit` as source. When the list is inactive, or `skipDamageRelated` is set, propagate only non-damage-related entries.
+   - propagate every entry with the list's `ownerUnit` as source. When the list is inactive, propagate only non-damage-related entries.
 
 **`detach(dataCtx, list)`**
 1. Unlink the list, and clear `list.parent` and `list.unit`, keeping the old unit for step 3.
@@ -546,8 +546,9 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 
 ### 4.1 Damage-stat toggle
 
-- **Same parent.** If child.statList.parent is unit.statList: if `inactive` already matches the request, return false. Otherwise flip `inactive` and propagate only damage-related entries, adding values on activate and negating them on deactivate. Return true.
-- **Different parent.** (1283, 1284 only.) Fall back to attach (activate) or detach (deactivate) and return true. 1257 has no such case: when `list.unit` is the unit it always runs the same-parent toggle on the unit's list, wherever the child list sits.
+- **Toggle.** On the unit's list, with the request as `active`: if `inactive` already matches the request, return false. Otherwise flip `inactive` and propagate only damage-related entries, adding values on activate and negating them on deactivate. Return true. No other check on `inactive` applies: only attach and detach skip damage entries of an inactive list.
+- **1257.** When `list.unit` is the unit, always the toggle above, wherever the child list sits.
+- **1283, 1284.** If `list.unit` is the unit, the toggle when the unit's list is extended (otherwise return false). If it is not, run the 1257 body with the request and return false.
 
 ### 4.2 Expiry
 

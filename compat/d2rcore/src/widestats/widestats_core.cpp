@@ -294,7 +294,6 @@ void propagate_entries(void* list, void* parent, int32_t sign,
         bool dmg = row && is_damage_related(row);
         if (scope == EntryScope::DamageOnly && !dmg) continue;
         if (scope == EntryScope::NonDamageOnly && dmg) continue;
-        if ((sl_flags(list) & g_ws.c_SlSkipDamageRelated) && dmg) continue;
         int32_t v = base.data[i].value * sign;
         int32_t pv = eff_read(parent, s, l);
         if (row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
