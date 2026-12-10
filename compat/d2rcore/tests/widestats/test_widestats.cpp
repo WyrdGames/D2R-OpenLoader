@@ -806,9 +806,13 @@ uint32_t stub_AdvanceItemSeed(void*) { return g_seed; }
 void stub_CombatTrace(void*, void*, void*, const char*) {}
 int32_t stub_EvalSkillCalc(uint8_t, void*, int32_t, int32_t) { return 0; }
 int32_t stub_CostWaiverCheck(void*, int32_t) { return 0; }
+/* Behaves like the game's reader: the byte pointer moves with byteCursor. */
+int g_spawn_first_byte = -1;
 int32_t stub_SkipMonsterSpawnHeader(void* reader, const void* counts) {
     auto* r = static_cast<FakeBitStream*>(reader);
+    g_spawn_first_byte = r->buffer ? *r->buffer : -1;
     int32_t pos = r->byteCursor * 8 + r->bitCursor + g_spawn_skip_bits;
+    r->buffer += pos / 8 - r->byteCursor;
     r->byteCursor = pos / 8;
     r->bitCursor = pos % 8;
     g_spawn_counts = counts;
@@ -3966,6 +3970,82 @@ void test_unbound_affixes() {
 
 } // anonymous namespace
 
+/* ── Streams whose cursor is not at the first byte (§10 "Bit cursors") ──
+ * The game keeps the stream's byte pointer on the byte under the cursor.
+ * Save files hand 1320 a reader deep inside the file, so a cursor that
+ * indexed from the byte pointer read the wrong bits. */
+void test_bitstream_current_byte() {
+    /* 1320 reads a property run that starts three bytes into the stream. */
+    {
+        reset_test_state();
+        g_isc_rows[204].saveBits = 16;
+        g_isc_rows[204].saveParamBits = 1;
+        FakeItemData idata{};
+        FakeStatList isl(kExt, kItem, nullptr);
+        FakeUnit item = make_unit(kItem, &isl);
+        item.itemData = &idata;
+        FakeStatList target(0, kItem, nullptr);
+        uint8_t buf[16];
+        std::memset(buf, 0xAB, sizeof(buf));
+        TWriter w{buf, 24};
+        w.write(204, 16);
+        w.write(3465, 32);
+        w.write(777, 16);
+        w.write(65535, 16);
+        FakeBitStream r{buf + 3, 104, 3, 0, 0};
+        ol::cr::tl_item_read.wide = true;
+        CR_CHECK(ex<ReadPropsFn>(1320)(&item, &target, &r, 100));
+        CR_CHECK_EQ(basev(target, 204, 3465), 777);
+        CR_CHECK(r.byteCursor == 13 && r.bitCursor == 0 && r.error == 0);
+        CR_CHECK(r.buffer == buf + 13);
+        CR_CHECK(!ol::cr::tl_item_read.failed);
+    }
+    /* 1338 then 1339 on a section that starts two bytes in. */
+    {
+        reset_test_state();
+        FakeStatList sl(kExt, kMonster, nullptr);
+        FakeUnit u = make_unit(kMonster, &sl, 3);
+        g_isc_rows[40].sendOther = 1;
+        g_isc_rows[40].sendBits = 8;
+        FakeStatList mon(kMonSection, kMonster, nullptr);
+        add_base_entry(&mon, 40, 0, 9);
+        g_find_modifier_result = &mon;
+        uint8_t buf[10] = {0xCC, 0xCC};
+        FakeBitStream w{buf + 2, 80, 2, 0, 0};
+        CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &w), 1);
+        CR_CHECK_EQ(w.byteCursor * 8 + w.bitCursor, 16 + 1 + 16 + 8 + 16);
+        CR_CHECK(w.buffer == buf + w.byteCursor);
+        CR_CHECK(buf[0] == 0xCC && buf[1] == 0xCC);
+        CR_CHECK_EQ(buf[2] & 1, 1);
+        g_find_modifier_result = nullptr;
+        FakeBitStream r{buf + 2, 64, 2, 0, 0};
+        CR_CHECK_EQ(ex<SectionFn>(1339)(&u, &r), 1);
+        CR_CHECK(r.byteCursor == 8 && r.bitCursor == 0);
+        CR_CHECK(r.buffer == buf + r.byteCursor);
+        CR_CHECK_EQ(g_created_lists.size(), 1u);
+        if (!g_created_lists.empty()) CR_CHECK_EQ(basev(*g_created_lists[0], 40, 0), 9);
+    }
+    /* 1337 hands the game a reader whose byte pointer is on the header. */
+    {
+        reset_test_state();
+        FakeGame game{0, 0};
+        g_game_of_thread = &game;
+        g_spawn_skip_bits = 88;
+        uint8_t pkt[20] = {};
+        pkt[0] = 0xAC;
+        pkt[1] = 20;
+        pkt[3] = 5;
+        pkt[8] = 0x5A;
+        CR_CHECK_EQ(ex<ValidateFn>(1337)(pkt), 1);
+        CR_CHECK_EQ(g_spawn_first_byte, 0x5A);
+        uint8_t dirty[20];
+        std::memcpy(dirty, pkt, 20);
+        dirty[19] = 0x80;
+        CR_CHECK_EQ(ex<ValidateFn>(1337)(dirty), 0);
+    }
+    reset_test_state();
+}
+
 int main() {
     int rc = 0;
     {
@@ -4014,6 +4094,8 @@ int main() {
         test_growth_negative_count();
         reset_test_state();
         test_unbound_affixes();
+        reset_test_state();
+        test_bitstream_current_byte();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
                      cr_test::g_tests_run, cr_test::g_tests_failed);
