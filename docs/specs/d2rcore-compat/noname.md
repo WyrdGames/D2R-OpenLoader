@@ -67,10 +67,10 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 105 | PLUGIN | `__cdecl` | UI layout builder with plugin child layouts | yes |
 | 106 | INIT | `__cdecl` | UI extensions init stage | yes |
 | 107 | DIAG | `__cdecl` | Assert/crash dialog (stack capture, TaskDialogIndirect) | yes |
-| 108 | LOGIC | `__cdecl` | Native game-creation task | yes |
+| 108 | LOGIC | `__cdecl` | Native game-creation task: forwards to the game's own task builder | yes |
 | 109 | LOGIC | `__cdecl` | Level cap (stock 99 vs configured max) | yes |
 | 110 | LOGIC | `__cdecl` | Level cap companion | yes |
-| 111 | LOCALE | `__cdecl` | Parse launch parameters; apply text_locale/audio_locale | yes |
+| 111 | LOCALE | `__cdecl` | Parse launch parameters: forwards to the game's own parser | yes |
 | 112 | UI | `__cdecl` | Draw "D2RLoader" label (colour-coded) | yes |
 | 113 | UI | `__cdecl` | Draw version label "v1.3.1-beta" (colour-coded) | yes |
 | 114 | UI | `__cdecl` | Draw a stored string | yes |
@@ -83,8 +83,8 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 123 | CONFIG | `__cdecl` | Thunk to cheatsettings.json parser | yes |
 | 124 | CONFIG | `__cdecl` | Write cheatsettings.json to config directory | yes |
 | 125 | CONFIG | `__cdecl` | Platform factory: forwards to the game's own factory and logs the mode it reports | yes |
-| 126 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
-| 127 | LOCALE | `__cdecl` | Locale setter (logs rejected values) | yes |
+| 126 | LOCALE | `__cdecl` | Text locale index from the game | yes |
+| 127 | LOCALE | `__cdecl` | Audio locale index from the game, kept in range | yes |
 | 128 | LOCALE | `__cdecl` | Locale data-path builder | yes |
 | 129 | LOCALE | `__cdecl` | Locale data-path builder | yes |
 | 130 | LOCALE | `__cdecl` | Register language packs by name | yes |
@@ -116,7 +116,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 156 | INIT | `__cdecl` | UI system | yes |
 | 157 | INIT | `__cdecl` | Sound tables; base TXT compile | yes |
 | 158 | INIT | `__cdecl` | UI panels | yes |
-| 159 | INPUT | `__cdecl` | Key-down hook; opens the console | yes |
+| 159 | INPUT | `__cdecl` | Key-down: forwards to the game's key-down handler | yes |
 | 160 | EXCEL | `__cdecl` | Archive open (logged) | yes |
 | 161 | PLUGIN | `__cdecl` | Copy caller string under mutex into core globals | yes |
 | 162 | INIT | `__cdecl` | String tables | yes |
@@ -125,7 +125,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 165 | CASC | `__cdecl` | File manager wrapper (logs, then calls game) | yes |
 | 166 | CASC | `__cdecl` | Prefetch summary wrapper | yes |
 | 167 | CASC | `__cdecl` | Fetch/keep decision wrapper | yes |
-| 168 | CASC | `__cdecl` | Archive manager init; checks `.build.info` attributes | yes |
+| 168 | CASC | `__cdecl` | Archive manager init; selects app-id backed or static-config storage | yes |
 | 169 | CASC | `__cdecl` | Residency check wrapper | yes |
 | 170 | CASC | `__cdecl` | Materialize wrapper | yes |
 | 171 | CASC | `__cdecl` | Progress callback wrapper | yes |
@@ -140,9 +140,9 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 180 | CASC | `__cdecl` | File-manifest read wrapper | yes |
 | 181 | CASC | `__cdecl` | OpenTactPath wrapper | yes |
 | 182 | CASC | `__cdecl` | File lookup wrapper | yes |
-| 183 | EXCEL | `__cdecl` | Build in-memory .d2rlnat BIN for multiplayer compat | yes |
-| 184 | LOGIC | `__cdecl` | Memory budget from adapter; struct init | yes |
-| 185 | LOGIC | `__cdecl` | Memory budget companion | yes |
+| 183 | EXCEL | `__cdecl` | Data-table BIN build: forwards to the game's builder | yes |
+| 184 | LOGIC | `__cdecl` | Memory budget: forwards to the game's budget query | yes |
+| 185 | LOGIC | `__cdecl` | Budget record initialiser | yes |
 | 186 | UI | `__cdecl` | Main-menu panel hook | yes |
 | 187 | UI | `__cdecl` | Main-menu panel hook | yes |
 | 188 | UI | `__cdecl` | Main-menu panel hook | yes |
@@ -153,7 +153,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 193 | PLUGIN | `__cdecl` | Plugin channel: wrap game dispatcher (outbound) | yes |
 | 194 | PLUGIN | `__cdecl` | Plugin channel: wrap game dispatcher (inbound) | yes |
 | 195 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
-| 196 | INPUT | `__cdecl` | Key-release passthrough | yes |
+| 196 | INPUT | `__cdecl` | Key-up: forwards to the game's key-up handler | yes |
 | 197 | UI | `__cdecl` | Add D2RLoader input actions to Controls menu | yes |
 | 198 | INPUT | `__cdecl` | Key-binding store | yes |
 | 199 | INPUT | `__cdecl` | Key-binding store | yes |
@@ -180,7 +180,7 @@ adapter stub, **RENDER** = render maths, **TABLE** = SRW-locked table accessor.
 | 220 | RENDER | `__cdecl` | Render maths (PPR reflective-plane) | yes |
 | 221 | RENDER | `__cdecl` | Render maths companion | yes |
 | 222 | RENDER | `__cdecl` | Render maths companion (size check) | yes |
-| 223 | DIAG | `__cdecl` | Log failed native thread creation with VirtualQuery details | yes |
+| 223 | DIAG | `__cdecl` | Thread start: forwards to the game's thread starter, logs a failure | yes |
 | 1047 | STUB | `__cdecl` | Register-adapter stub; forwards rsi as 4th arg | yes |
 | 1051 | STUB | `__cdecl` | Register-adapter stub; forwards rbp as 4th arg | yes |
 | 1052 | STUB | `__cdecl` | Register-adapter stub; forwards rdi as 4th arg | yes |
@@ -337,24 +337,39 @@ Log lines go to `core.fn.log(level, message)`; when that binding is absent they 
 
 ## 4. Locale exports (ordinals 111, 126–130, 132)
 
-### 4.1 Launch-parameter locale (ordinal 111)
+### 4.1 Launch-parameter parse (ordinal 111)
 
 ```
-void apply_launch_locale(const wchar_t* cmdline)
+intptr_t parse_launch_params(uint32_t argc, void* argv, void* params)
 ```
 
-Parses the launch command line for `--text_locale <code>` and `--audio_locale <code>`.
-When found, applies each locale through the core's locale-setter chain.
-Unknown locale codes are logged and ignored.
+The game hands its launch-parameter parse to this ordinal. Call
+`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged and return
+its result unchanged. The export writes nothing into `params` and applies no locale of its own:
+the parameters stand exactly as the game parsed them.
 
-### 4.2 Locale setters (ordinals 126, 127, 132)
+The original export did more around that call. The compat export leaves out all of it:
+- the four fixed values it wrote into the params block;
+- the five params fields it copied from the loader's own settings;
+- the one game flag it set from a loader flag;
+- publishing the params pointer;
+- the text and audio locale overrides it applied from the loader's settings.
+
+### 4.2 Locale indices (ordinals 126, 127) and setter (132)
 
 ```
-bool set_locale_N(const char* code)
+uint32_t text_locale(void)    // 126
+uint32_t audio_locale(void)   // 127
+bool set_locale_132(const char* code)
 ```
 
-Each validates the locale code against the known set. If the code is unknown or null,
-logs `"Rejected locale: <code>"` and returns false. Otherwise applies it and returns true.
+126 returns `game.fn.text_locale()` unchanged. 127 returns `game.fn.audio_locale()` when it is
+below 13 (the locale count) and 0 otherwise. The game treats `0xFFFFFFFF` as "no locale" and
+then keeps its current one; both exports return that value when their binding is unbound.
+The original exports could override the game's locale from the loader's own `text_locale` and
+`audio_locale` settings. The compat exports drop that override and report the game's locale.
+
+132 validates the locale code. If the code is null it returns false; otherwise true.
 
 ### 4.3 Locale data-path builders (ordinals 128, 129)
 
@@ -389,7 +404,7 @@ game function.
 | 165 | `FileManager` | `game.slot.casc_file_manager` | — |
 | 166 | `PrefetchSummary` | `game.slot.casc_prefetch_summary` | — |
 | 167 | `FetchKeepDecision` | `game.slot.casc_fetch_keep` | — |
-| 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Also calls `GetFileAttributesA` on `.build.info` to verify it exists. |
+| 168 | `ArchiveManagerInit` | `game.slot.casc_archive_init` | Selects the request's storage first (§5.1). |
 | 169 | `ResidencyCheck` | `game.slot.casc_residency` | — |
 | 170 | `Materialize` | `game.slot.casc_materialize` | — |
 | 171 | `ProgressCallback` | `game.slot.casc_progress_cb` | — |
@@ -407,6 +422,31 @@ game function.
 
 Each wrapper's return type and parameter list match the game slot exactly. The log line
 format is `"[CASC] <Label>(<params summary>)"`. Local storage only; no network calls.
+
+### 5.1 Storage selection (ordinal 168)
+
+The first argument is the game's archive-manager request. Four `game.field.archive_request.*`
+bindings describe it:
+- `build_info_path` and `data_path` are each a character pointer followed by a length;
+- `app_id_backed` and `static_config` are single bytes.
+
+Before it calls the game:
+
+1. If the build-info path is at least 11 characters long and ends in `.build.info` (case
+   insensitive), the export probes `<data_path>/.build.config`. It adds the `/` only when the data
+   path does not already end in `/` or `\`. The probe runs only when the data path is 1 to 1009
+   characters long, so the probe path fits in 1024 bytes.
+2. If it applied rule 1, it sets `app_id_backed = 1` and sets `static_config` to 1 when the probe
+   found a file (not a directory), else 0. A normal Battle.net install has no `.build.config`, so
+   it gets app-id backed storage. The export logs the choice at INFO.
+3. Otherwise it leaves both bytes as the request has them.
+
+After the game call, if rule 2 chose static-config storage, it clears `app_id_backed` again. It
+returns the game's result unchanged.
+
+The four fields are required bindings (§16.1). If they are unbound anyway, the export logs
+`CASCArchiveManagerInit: the archive request fields are unbound; storage left as requested` at
+ERROR and forwards without selecting.
 
 ## 6. Excel/archive exports (ordinals 122, 133, 134, 160, 183, 219)
 
@@ -448,11 +488,11 @@ Opens a named archive. Logs the path. Delegates to `game.slot.archive_open_logge
 ### 6.5 Build .d2rlnat BIN (ordinal 183)
 
 ```
-bool build_d2rlnat_bin(void* context)
+void* table_bin_build(void* out, uintptr_t flags, void* source)
 ```
 
-Builds the in-memory `.d2rlnat` BIN used for multiplayer compatibility checking.
-Serialises the current data-table digests into a binary format.
+Calls `game.fn.table_bin_build(out, flags, source)` with the arguments unchanged and returns its
+result unchanged. The game uses it while it compiles data tables to BIN form.
 
 ### 6.6 Write hook / TLS capture (ordinal 219)
 
@@ -506,19 +546,18 @@ to a console action (open, close, toggle, page up, page down, etc.).
 ### 7.3 Key-down hook (ordinal 159)
 
 ```
-bool on_key_down(uint32_t key_code)
+uint32_t on_key_down(void* message)
 ```
 
-Intercepts key-down events. If the key matches the console-toggle binding, opens the
-console and returns true (consumed). Otherwise returns false.
+Calls `game.fn.key_down(message)` and returns its result unchanged.
 
 ### 7.4 Key-release passthrough (ordinal 196)
 
 ```
-void on_key_release(uint32_t key_code)
+intptr_t on_key_release(void* message)
 ```
 
-Passes the key-release event through to game input. No transformation.
+Calls `game.fn.key_up(message)` and returns its result unchanged.
 
 ### 7.5 Key-binding store (ordinals 198–201)
 
@@ -693,11 +732,13 @@ game's assert handler (see group 01).
 ### 10.2 Thread-creation failure logger (ordinal 223)
 
 ```
-void log_thread_failure(const char* name, DWORD error)
+uintptr_t begin_thread(void* security, uint32_t stack_size, void* start, void* arg,
+                       uint32_t init_flags, uint32_t* thread_id)
 ```
 
-Logs a failure to create a native thread. Calls `VirtualQuery` on the failed
-allocation to report memory details.
+The game starts each of its threads through this ordinal. Call `game.fn.begin_thread` with all
+six arguments unchanged and return the handle it returns. A zero handle also logs
+`BeginThread: the game's thread start returned no handle` at ERROR.
 
 ## 11. Game-logic exports
 
@@ -716,10 +757,10 @@ uint32_t get_level_cap_companion(void)    // 110
 ### 11.2 Native game-creation task (ordinal 108)
 
 ```
-void* create_native_game_task(...)
+void* create_native_game_task(void* task, void* params)
 ```
 
-Creates and returns a game task for native (non-lobby) game creation. The frontend
+Calls `game.fn.native_game_task(task, params)` and returns its result unchanged. The frontend
 launch sequence (group 09) consumes this task.
 
 ### 11.3 List scroll step (ordinal 135)
@@ -775,14 +816,14 @@ reloads all data tables from the mod overlay, then re-enters the game. Uses
 ### 11.8 Memory budget (ordinals 184, 185)
 
 ```
-void init_memory_budget(void* adapter_info)   // 184
-void init_struct(void* target)                 // 185
+void* memory_budget(void* device, void* adapter)   // 184
+void init_budget_record(uint32_t* record, uint32_t value)   // 185
 ```
 
 | Ordinal | Behaviour |
 |-|-|
-| 184 | Reads adapter memory from the provided info struct and stores the budget. |
-| 185 | Initialises the target struct fields to defaults. |
+| 184 | Calls `game.fn.memory_budget(device, adapter)` and returns its result unchanged. The budget is not altered. |
+| 185 | When `record` is non-null: `record[0] = value` and `record[1..3] = 0xFFFFFFFF`. A null `record` does nothing. The game has no body of its own for this one. |
 
 ### 11.9 Query and release (ordinal 1135)
 
@@ -957,10 +998,10 @@ These are pure compute functions with no side effects beyond their output parame
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `network_init`, `fatal_error`, `platform_factory` |
+| `game.fn` | `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `unit_query_a`, `unit_query_b`, `unit_store`, `unit_original_138`, `save_136`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `dispatch_outbound`, `dispatch_inbound`, `ui_state_a`, `ui_state_b`, `ui_state_c`, `ui_state_d` |
 | `game.var` | `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `session.protocol_byte` |
+| `game.field` | `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config` |
 | `game.const` | `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `map_id_ranges`, `is_loader_plugin_message`, `log` |
 | `core.mutex` | `hosting`, `plugin_string` |
@@ -970,9 +1011,17 @@ These are pure compute functions with no side effects beyond their output parame
 
 ### 16.1 Required bindings
 
-The group's descriptor lists the bindings it cannot run without. Today that is only
-`game.fn.platform_factory`. `ol_cr_first_unbound_required(bindings)` returns the first listed name
-that is absent or bound to a null function, or null when all are set. A host calls it before
+The group's descriptor lists the bindings it cannot run without, in this order:
+`game.fn.platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`,
+`memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, then the four
+`game.field.archive_request.*` fields (§5.1). Each entry names the kind it expects: function for
+the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
+is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
+name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
+Ordinal 168 decides whether its four fields are bound by the same rule. Each of the function
+exports, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
+at ERROR and returns a neutral value (0, null, or `0xFFFFFFFF` for the locale indices). `ol_cr_first_unbound_required(bindings)` returns the first listed name
+that is absent, bound with another kind, or bound to a null function, or null when all are set. A host calls it before
 `ol_cr_register_all` and refuses to attach, naming the binding, while it returns a name.
 
 ## 17. Synthetic test vectors
@@ -1100,6 +1149,34 @@ Plugin C's callback still runs. No exception propagates to the caller.
 **Expected:** the record is returned unchanged; one WARN line containing `mode 0 is Steam mode;
 Steam mode is not supported`.
 
+#### V15-13: Boot-path forwards
+
+**Setup:** each of the nine forward bindings records its arguments and returns a known value.
+**Call:** ordinals 111, 223, 126, 184, 183, 108, 159 and 196 with distinct arguments.
+**Expected:** each binding is called once with the arguments unchanged; each export returns the
+binding's value unchanged; nothing is logged.
+
+#### V15-15: Archive-manager storage selection
+
+**Setup:** the four request fields are bound to test offsets. `game.slot.casc_archive_init`
+records the two storage bytes it sees.
+**Call:** ordinal 168 with build-info path `.Build.Info` and a data directory without `.build.config`.
+**Expected:** the game sees `app_id_backed = 1, static_config = 0`; the same afterwards; one INFO line.
+**Call:** the same, with `.build.config` present as a file.
+**Expected:** the game sees `1, 1`; afterwards `0, 1`.
+**Call:** the same, with `.build.config` as a directory.
+**Expected:** the game sees `1, 0`.
+**Call:** a build-info path not ending in `.build.info`, with the request bytes `0, 1`.
+**Expected:** the bytes stay `0, 1`; nothing is logged.
+
+#### V15-14: Audio locale range and the budget record
+
+**Call:** ordinal 127 with the game returning 12, then 13, then `0xFFFFFFFF`.
+**Expected:** 12, 0, 0.
+**Call:** ordinal 185 with a five-word record and value `0x42`, then with null.
+**Expected:** words 0–3 are `0x42, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF`; word 4 is untouched; the
+null call does nothing.
+
 ### 17.2 Zero-game / zero-CASC vectors
 
 These vectors test behaviour when game bindings are absent or return null.
@@ -1142,3 +1219,17 @@ the game slot is not bound).
 **Expected:** returns `&platform`; `platform` is still `7`; one ERROR line naming
 `game.fn.platform_factory`. `ol_cr_first_unbound_required` on the same bindings returns
 `"game.fn.platform_factory"`, and null once it is bound.
+
+#### V15-Z07: Boot-path forwards unbound
+
+**Setup:** none of the nine forward bindings is set.
+**Call:** each forward ordinal once.
+**Expected:** 0 or null from each, `0xFFFFFFFF` from 126 and 127; nine ERROR lines, each naming
+its `game.fn.*` binding.
+
+#### V15-Z08: Archive-manager request fields unbound
+
+**Setup:** the four request fields are absent.
+**Call:** ordinal 168 with a `.build.info` request whose bytes are `0, 1`.
+**Expected:** the game is still called and sees `0, 1`; one ERROR line saying the archive request
+fields are unbound.

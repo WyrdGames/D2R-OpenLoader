@@ -32,15 +32,16 @@ typedef struct ol_cr_group_desc {
     const char             *name;      /* group name, e.g. "kernel32"     */
     ol_cr_group_register_fn reg;       /* registers the group's exports  */
     size_t                  expected;  /* exports the group registers    */
-    const char *const      *required;  /* null-terminated fn bindings the group needs, or null */
+    const ol_cr_required_binding_t *required;  /* bindings the group needs, ended by a null name, or null */
 } ol_cr_group_desc_t;
 
 /* The fifteen groups in registration order; *out_count receives 15. */
 const ol_cr_group_desc_t *ol_cr_groups(size_t *out_count);
 
 /*
- * Name of the first required binding that bindings lacks (absent or a
- * null function), or null when every required binding is set.  A host
+ * Name of the first required binding that bindings lacks (absent, bound
+ * with another kind, or a null function), or null when every required
+ * binding is set.  A host
  * must refuse to attach while this returns a name.  A null bindings
  * reports the first required name.
  */
