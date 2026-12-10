@@ -1314,7 +1314,7 @@ int32_t __fastcall sdk_GetItemHandednessForUnit(
         auto item_kind_const = ol_cr_bindings_get_const(b,
             "game.const.unit_kind_item");
         if (!item) return RE::ItemHandednessOneHanded;
-        auto item_kind = read_field<intptr_t>(b, item,
+        auto item_kind = read_field<uint32_t>(b, item,
             "game.field.unit_kind");
         if (item_kind != item_kind_const)
             return RE::ItemHandednessOneHanded;
@@ -1335,7 +1335,7 @@ int32_t __fastcall sdk_GetItemHandednessForUnit(
         if (unit) {
             auto player_const = ol_cr_bindings_get_const(b,
                 "game.const.unit_kind_player");
-            auto u_kind = read_field<intptr_t>(b, unit,
+            auto u_kind = read_field<uint32_t>(b, unit,
                 "game.field.unit_kind");
             if (u_kind == player_const) {
                 auto p_class = read_field<intptr_t>(b, unit,
@@ -1459,7 +1459,7 @@ bool __fastcall sdk_CanEquipItemPair(
         auto player_const = ol_cr_bindings_get_const(b,
             "game.const.unit_kind_player");
         bool is_player = unit
-            && read_field<intptr_t>(b, unit, "game.field.unit_kind")
+            && read_field<uint32_t>(b, unit, "game.field.unit_kind")
                 == player_const;
 
         if ((flags & RE::CanEquipItemPairEnforceCharStatsOffHandRestriction)
@@ -1506,7 +1506,7 @@ bool __fastcall sdk_CanEquipItemPair(
 
         if (!unit) return false;
 
-        auto u_kind = read_field<intptr_t>(b, unit, "game.field.unit_kind");
+        auto u_kind = read_field<uint32_t>(b, unit, "game.field.unit_kind");
         if (u_kind == player_const) {
             auto p_class = read_field<intptr_t>(b, unit,
                 "game.field.unit_player_class");
@@ -1610,7 +1610,7 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
 
         auto monster_const = ol_cr_bindings_get_const(b,
             "game.const.unit_kind_monster");
-        auto u_kind = read_field<intptr_t>(b, unit, "game.field.unit_kind");
+        auto u_kind = read_field<uint32_t>(b, unit, "game.field.unit_kind");
 
         intptr_t row = ol_cr_bindings_get_const(b,
             "game.const.monumod_row_amplify_chance");

@@ -1086,11 +1086,17 @@ static void test_item_handedness(ol::cr::ExportTable& t,
     set_at<int32_t>(g_item_record, OFF_IR_TWO_HANDED, 1);
     CR_CHECK_EQ(fn(&non_player, &item, 0), RE::ItemHandednessTwoHanded);
 
+    set_at<uint32_t>(item, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    CR_CHECK_EQ(fn(&non_player, &item, 0), RE::ItemHandednessTwoHanded);
+
     FakeObj ot_player{};
     set_at<intptr_t>(ot_player, OFF_UNIT_KIND, CONST_PLAYER);
     set_at<intptr_t>(ot_player, OFF_UNIT_PLAYER_CLASS, CONST_CLASS_OT);
     set_at<int32_t>(g_item_record, OFF_IR_TWO_HANDED, 0);
     set_at<int32_t>(g_item_record, OFF_IR_ONE_OR_TWO, 1);
+    CR_CHECK_EQ(fn(&ot_player, &item, 0), RE::ItemHandednessOneOrTwoHand);
+
+    set_at<uint32_t>(ot_player, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
     CR_CHECK_EQ(fn(&ot_player, &item, 0), RE::ItemHandednessOneOrTwoHand);
 
     FakeObj cs_player{};
@@ -1222,6 +1228,9 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
 
     CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));
 
+    set_at<uint32_t>(cs_player, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    CR_CHECK(!fn(&cs_player, &w_cs, &off_bad, 0, 1));
+
     g_item_types[&off_good] = intptr_t(1) << 3;
     CR_CHECK(fn(&cs_player, &w_cs, &off_good, 0, 1));
 
@@ -1259,6 +1268,9 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
     FakeObj dw_player{};
     set_at<intptr_t>(dw_player, OFF_UNIT_KIND, CONST_PLAYER);
     set_at<intptr_t>(dw_player, OFF_UNIT_PLAYER_CLASS, CONST_CLASS_DW_ANY);
+    CR_CHECK(fn(&dw_player, &ww1, &ww2, 0, 0));
+
+    set_at<uint32_t>(dw_player, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
     CR_CHECK(fn(&dw_player, &ww1, &ww2, 0, 0));
 
     FakeObj dws_player{};
@@ -1302,6 +1314,9 @@ static void test_can_equip_pair(ol::cr::ExportTable& t,
                        | (intptr_t(1) << 7);
     g_item_types[&ms] = (intptr_t(1) << CONST_WEAPON_TYPE)
                        | (intptr_t(1) << 8);
+    CR_CHECK(fn(&monster, &mp, &ms, 0, 0));
+
+    set_at<uint32_t>(monster, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
     CR_CHECK(fn(&monster, &mp, &ms, 0, 0));
 
     g_item_types[&ms] = intptr_t(1) << CONST_WEAPON_TYPE;
@@ -1387,6 +1402,12 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_dt[2].row_count = 2;
     g_dt[2].values[0] = 100;
     g_dt[2].values[1] = 50;
+
+    set_at<uint32_t>(no_amp_unit, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
+    g_rng_value = 0;
+    g_curse_calls.clear();
+    amplify_seeded(fn, &game, no_amp_unit);
+    CR_CHECK(g_curse_calls.empty());
 
     FakeObj normal_unit{};
     set_at<intptr_t>(normal_unit, OFF_UNIT_KIND, CONST_PLAYER);
