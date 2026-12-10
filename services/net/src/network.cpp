@@ -16,6 +16,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <openloader/core/fault.h>
 #include <openloader/frontend/network.h>
 
 #include <algorithm>
@@ -179,31 +180,32 @@ bool GuardedCopy(void* destination, const void* source, uint32_t size) noexcept 
 }
 
 bool GuardedHost(D2RL::Network::HostMessageCallback callback, const D2RL::PluginContext* context, ChannelHandle channel,
-                 PeerHandle peer, uint16_t messageId, const void* data, uint32_t size, void* userData) noexcept {
+                 PeerHandle peer, uint16_t messageId, const void* data, uint32_t size, void* userData,
+                 api::FaultCapture* fault) noexcept {
 	__try {
 		callback(context, channel, peer, messageId, data, size, userData);
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
 
 bool GuardedClient(D2RL::Network::ClientMessageCallback callback, const D2RL::PluginContext* context, ChannelHandle channel,
-                   uint16_t messageId, const void* data, uint32_t size, void* userData) noexcept {
+                   uint16_t messageId, const void* data, uint32_t size, void* userData, api::FaultCapture* fault) noexcept {
 	__try {
 		callback(context, channel, messageId, data, size, userData);
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
 
 bool GuardedConnection(D2RL::Network::ConnectionStateCallback callback, const D2RL::PluginContext* context,
-                       const D2RL::Network::ConnectionEvent* event, void* userData) noexcept {
+                       const D2RL::Network::ConnectionEvent* event, void* userData, api::FaultCapture* fault) noexcept {
 	__try {
 		callback(context, event, userData);
 		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return false;
 	}
 }
@@ -526,19 +528,20 @@ void NetworkProvider::Dispatch(std::vector<Event>& events) {
 		const void*                data    = event.data.empty() ? nullptr : event.data.data();
 		const auto                 size    = static_cast<uint32_t>(event.data.size());
 		bool                       ok      = true;
+		api::FaultCapture          fault;
 		{
 			DepthScope depth;
 			switch (event.kind) {
 			case EventKind::HostMessage:
-				ok = GuardedHost(hostMessage, context, event.channel, event.peer, event.messageId, data, size, userData);
+				ok = GuardedHost(hostMessage, context, event.channel, event.peer, event.messageId, data, size, userData, &fault);
 				break;
 			case EventKind::ClientMessage:
-				ok = GuardedClient(clientMessage, context, event.channel, event.messageId, data, size, userData);
+				ok = GuardedClient(clientMessage, context, event.channel, event.messageId, data, size, userData, &fault);
 				break;
 			case EventKind::Connection: {
 				const D2RL::Network::ConnectionEvent connection {
 					D2RL::Network::ConnectionEventSize, 0, event.channel, event.peer, event.state, event.reason};
-				ok = GuardedConnection(connectionState, context, &connection, userData);
+				ok = GuardedConnection(connectionState, context, &connection, userData, &fault);
 				break;
 			}
 			}
@@ -560,7 +563,7 @@ void NetworkProvider::Dispatch(std::vector<Event>& events) {
 			use.Release();
 			// ReportPluginRuntimeFault(context, "Plugin callback failed",
 			// "A network callback raised a structured exception.")
-			core->HandleRuntimeFault(context, "A network callback raised a structured exception.");
+			core->HandleRuntimeFault(context, "A network callback raised a structured exception.", &fault);
 		}
 	}
 	events.clear();

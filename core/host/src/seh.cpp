@@ -4,7 +4,10 @@
 
 #include "seh.h"
 
+#include <openloader/core/fault.h>
+
 #include <cstring>
+#include <new>
 
 namespace openloader::core::detail {
 
@@ -12,27 +15,19 @@ namespace {
 
 thread_local unsigned long t_lastFaultCode = 0;
 
-// A copy of the last exception, kept for the crash dump: the system's own records live on the stack, which the handler
-// unwinds. The dump helper reads these from this process's memory while the faulting thread waits.
+// What FaultCapture::storage holds. EXCEPTION_POINTERS comes first so the capture's own address is the pointer the
+// dump helper is given.
 struct alignas(16) FaultSnapshot {
+	EXCEPTION_POINTERS pointers {};
 	EXCEPTION_RECORD   record {};
 	CONTEXT            context {};
-	EXCEPTION_POINTERS pointers {};
 };
-thread_local FaultSnapshot t_snapshot;
-thread_local bool          t_hasSnapshot = false;
+static_assert(sizeof(FaultSnapshot) <= api::FaultCapture::kStorageSize, "FaultCapture::storage is too small for the platform's exception copy");
+static_assert(alignof(FaultSnapshot) <= 16, "FaultCapture::storage is only 16-byte aligned");
 
+// A guard with nowhere to put the exception only remembers its code.
 int Capture(EXCEPTION_POINTERS* info) noexcept {
 	t_lastFaultCode = info != nullptr && info->ExceptionRecord != nullptr ? info->ExceptionRecord->ExceptionCode : 0;
-	t_hasSnapshot   = false;
-	if (info != nullptr && info->ExceptionRecord != nullptr && info->ContextRecord != nullptr) {
-		t_snapshot.record                   = *info->ExceptionRecord;
-		t_snapshot.record.ExceptionRecord   = nullptr; // a nested record would point into the dead stack
-		t_snapshot.context                  = *info->ContextRecord;
-		t_snapshot.pointers.ExceptionRecord = &t_snapshot.record;
-		t_snapshot.pointers.ContextRecord   = &t_snapshot.context;
-		t_hasSnapshot                       = true;
-	}
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -93,10 +88,6 @@ unsigned long LastFaultCode() noexcept {
 	return t_lastFaultCode;
 }
 
-uintptr_t LastFaultPointers() noexcept {
-	return t_hasSnapshot ? reinterpret_cast<uintptr_t>(&t_snapshot.pointers) : 0;
-}
-
 CallStatus GuardedGetInfo(D2RL::GetPluginInfoFn getInfo, const D2RL::PluginInfo** info) noexcept {
 	*info = nullptr;
 	__try {
@@ -130,11 +121,11 @@ CallStatus GuardedUnload(D2RL::UnloadPluginFn unload) noexcept {
 
 CallStatus GuardedConsoleCommand(D2RL::ConsoleCommandCallback callback, D2R::Game::Client* client,
                                  const D2RL::ConsoleCommandContext* command, void* userData,
-                                 D2RL::ConsoleCommandResult* result) noexcept {
+                                 D2RL::ConsoleCommandResult* result, api::FaultCapture* fault) noexcept {
 	*result = D2RL::ConsoleCommandResult::Failed;
 	__try {
 		*result = callback(client, command, userData);
-	} __except (Capture(GetExceptionInformation())) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		*result = D2RL::ConsoleCommandResult::Failed;
 		return CallStatus::Faulted;
 	}
@@ -164,10 +155,10 @@ CallStatus GuardedOpenLoad(ol_plugin_load_fn load, const ol_load_params* params,
 	return CallStatus::Ok;
 }
 
-CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, void* userData) noexcept {
+CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, void* userData, api::FaultCapture* fault) noexcept {
 	__try {
 		callback(event, userData);
-	} __except (Capture(GetExceptionInformation())) {
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
@@ -180,6 +171,34 @@ CallStatus GuardedOpenUnload(ol_plugin_unload_fn unload, ol_plugin self) noexcep
 		return CallStatus::Faulted;
 	}
 	return CallStatus::Ok;
+}
+
+}
+
+namespace openloader::core {
+
+int CaptureFault(void* exceptionPointers, api::FaultCapture* fault) noexcept {
+	using namespace detail;
+	auto* info = static_cast<EXCEPTION_POINTERS*>(exceptionPointers);
+	Capture(info);
+	if (fault == nullptr) {
+		return EXCEPTION_EXECUTE_HANDLER;
+	}
+	// Everything about the previous use of this capture goes first: nothing of it may describe this fault.
+	fault->valid    = false;
+	fault->code     = t_lastFaultCode;
+	fault->threadId = GetCurrentThreadId();
+	if (info != nullptr && info->ExceptionRecord != nullptr && info->ContextRecord != nullptr) {
+		// The system's own records live on the stack the handler unwinds; the dump helper reads this copy instead.
+		auto* snapshot                   = new (fault->storage) FaultSnapshot();
+		snapshot->record                 = *info->ExceptionRecord;
+		snapshot->record.ExceptionRecord = nullptr; // a nested record would point into the dead stack
+		snapshot->context                = *info->ContextRecord;
+		snapshot->pointers.ExceptionRecord = &snapshot->record;
+		snapshot->pointers.ContextRecord   = &snapshot->context;
+		fault->valid                       = true;
+	}
+	return EXCEPTION_EXECUTE_HANDLER;
 }
 
 }

@@ -257,7 +257,8 @@ void LifecycleServiceProvider::Dispatch(Kind kind, uint32_t gameplayKind, const 
 			const Registration* previous = t_current;
 			t_current                    = registration.get();
 			const D2RL::PluginContext* context = registration->owner.context;
-			const bool ok = Guarded([&] { invoke(*registration, context); });
+			api::FaultCapture fault;
+			const bool ok = Guarded([&] { invoke(*registration, context); }, &fault);
 			t_current     = previous;
 			{
 				std::lock_guard lock(mutex_);
@@ -269,7 +270,7 @@ void LifecycleServiceProvider::Dispatch(Kind kind, uint32_t gameplayKind, const 
 				Log(core::LogLevel::Error,
 				    Format("Plugin '%s' %s listener raised a structured exception.", PluginIdOf(context), what));
 				use.Release();
-				ReportRuntimeFault(context, Format("A %s listener raised a structured exception.", what));
+				ReportRuntimeFault(context, Format("A %s listener raised a structured exception.", what), &fault);
 			}
 		}
 	} catch (...) {

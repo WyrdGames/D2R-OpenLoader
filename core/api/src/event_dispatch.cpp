@@ -130,6 +130,9 @@ void EventDispatch::SetCallbackGuard(CallbackGuard guard, FaultFn onFault) {
 void EventDispatch::Fire(const ol_event* event) {
 	const auto subs = GetSubscribers(event->eventId);
 	const auto self = std::this_thread::get_id();
+	// One capture for the whole firing: a guard fills it only when its callback faults, and the fault handler below
+	// reads it before the next callback runs.
+	FaultCapture fault;
 	for (const auto& sub : subs) {
 		{
 			std::lock_guard lock(mutex_);
@@ -139,7 +142,7 @@ void EventDispatch::Fire(const ol_event* event) {
 		}
 		bool ok = true;
 		if (guard_ != nullptr) {
-			ok = guard_(sub->callback, event, sub->userData);
+			ok = guard_(sub->callback, event, sub->userData, &fault);
 		} else {
 			sub->callback(event, sub->userData);
 		}
@@ -156,7 +159,7 @@ void EventDispatch::Fire(const ol_event* event) {
 		callbacksDone_.notify_all();
 		if (!ok && onFault_) {
 			try {
-				onFault_(sub->owner, event->eventId);
+				onFault_(sub->owner, event->eventId, fault);
 			} catch (...) {}
 		}
 	}

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <openloader/api/fault_capture.h>
 #include <openloader/core/console.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/core/discovery.h>
 #include <openloader/core/log.h>
 #include <openloader/core/manifest.h>
@@ -115,7 +117,11 @@ struct CoreOptions {
 	// True during active gameplay; runtime faults then take the fatal path.
 	std::function<bool()> isInGameplay;
 	// Gameplay-fault fatal path; the default writes a local dump to the per-user crash folder, then ends the process.
+	// It is handed the fault the guard caught, when there was one.
 	std::function<void()> fatalFault;
+	// How the default fatal path launches the dump helper and ends the process (the faulting thread and exception are
+	// filled in per fault). Tests substitute the spawn and end steps.
+	CrashDumpOptions      crashDump;
 };
 
 // Where a plugin directory is read and what its plugins see. [LH-07]
@@ -193,7 +199,12 @@ public:
 
 	// Runtime fault handler. Outside gameplay a published owner is quiesced and the plugin is marked failed,
 	// whatever its fault policy; during gameplay the fatal path runs (CoreOptions::fatalFault).
-	void HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept;
+	//
+	// `fault` is the capture the guard that caught this fault filled (CaptureFault); it must stay alive until this
+	// returns. The crash dump describes exactly that exception. With none, the dump carries no exception record: a
+	// fault is never described by data from an earlier one.
+	void HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what,
+	                        const api::FaultCapture* fault = nullptr) noexcept;
 
 	// DispatchPluginConsoleCommand. Requires a published owner.
 	D2RL::ConsoleCommandResult DispatchConsoleCommand(uint64_t token, D2R::Game::Client* client, std::string_view input);
@@ -258,11 +269,11 @@ private:
 	                           LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
 	// During gameplay: logs the fault and takes the fatal path, returning true. Otherwise false and nothing is done.
-	bool RunFatalPathInGameplay(const char* id, std::string_view what) noexcept;
+	bool RunFatalPathInGameplay(const char* id, std::string_view what, const api::FaultCapture* fault) noexcept;
 	// Outside gameplay: logs the fault, quiesces the owner and tells the observer.
 	void DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
 	                          std::string_view what) noexcept;
-	void HandleOpenEventFault(ol_plugin owner, uint32_t eventId, unsigned long code) noexcept;
+	void HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) noexcept;
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	void Report(LoadReport& report, LoadEvent event);
 

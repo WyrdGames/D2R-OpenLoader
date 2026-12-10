@@ -1,9 +1,16 @@
 // Unit tests for the runtime services, driven through their plugin tables with
 // owners registered straight in the core's owner registry and a fake game.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <openloader/core/core.h>
+#include <openloader/core/crash_dump.h>
 #include <openloader/runtime/runtime_services.h>
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -71,6 +78,30 @@ struct FakeGame final : GameHooks {
 	GameplaySnapshot ReadGameplay() noexcept override { return gameplay; }
 };
 
+// What the dump helper would have been asked to dump, read from this process while the faulting thread waits.
+struct DumpRequest {
+	bool          hasException = false;
+	unsigned long code         = 0;
+	uintptr_t     address      = 0;
+	unsigned long threadId     = 0;
+};
+std::vector<DumpRequest> g_dumpRequests;
+
+void* RecordingSpawn(const DumpTarget& request, const std::filesystem::path&) {
+	DumpRequest seen;
+	seen.threadId = request.threadId;
+	if (request.exceptionPointers != 0) {
+		const auto* pointers = reinterpret_cast<const EXCEPTION_POINTERS*>(request.exceptionPointers);
+		seen.hasException    = true;
+		seen.code            = pointers->ExceptionRecord->ExceptionCode;
+		seen.address         = reinterpret_cast<uintptr_t>(pointers->ExceptionRecord->ExceptionAddress);
+	}
+	g_dumpRequests.push_back(seen);
+	return CreateEventW(nullptr, TRUE, TRUE, nullptr); // a helper that has already finished
+}
+
+void NoEnd() {}
+
 struct Env {
 	CaptureLog            log;
 	FakeGame              game;
@@ -79,11 +110,20 @@ struct Env {
 	RuntimeServices*      rt = nullptr;
 	bool                  fatal      = false;
 
-	Env() {
+	// `realFatalPath`: the default gameplay-fault path runs, with the dump helper's spawn and the process end replaced
+	// (RecordingSpawn, NoEnd) so a test can read the request it would have sent.
+	explicit Env(bool realFatalPath = false) {
 		CoreOptions options;
 		options.log = &log;
 		options.isInGameplay = [this] { return rt != nullptr && rt->lifecycle.InActiveGame(); };
-		options.fatalFault   = [this] { fatal = true; };
+		if (realFatalPath) {
+			options.crashDump.helperPath = L"unused-helper.exe";
+			options.crashDump.timeout    = std::chrono::seconds(30);
+			options.crashDump.spawn      = &RecordingSpawn;
+			options.crashDump.endProcess = &NoEnd;
+		} else {
+			options.fatalFault = [this] { fatal = true; };
+		}
 		core        = std::make_unique<Core>(options);
 		rt          = ActiveRuntimeServices();
 		CHECK(rt != nullptr);
@@ -203,6 +243,12 @@ void __cdecl OnGameplayCrash(const D2RL::PluginContext*, const L::GameplayEvent*
 
 void __cdecl OnDeathCrash(const D2RL::PluginContext*, const L::MonsterDeathEvent*, void*) noexcept {
 	*static_cast<volatile int*>(nullptr) = 1;
+}
+
+constexpr unsigned long kSecondFaultCode = 0xE0D2F002;
+
+void __cdecl OnDeathRaise(const D2RL::PluginContext*, const L::MonsterDeathEvent*, void*) noexcept {
+	RaiseException(kSecondFaultCode, 0, 0, nullptr);
 }
 
 struct SelfRemove {
@@ -426,6 +472,43 @@ void MonsterDeathFault() {
 		env.rt->lifecycle.OnGameDestroy(1);
 		CHECK(!env.rt->lifecycle.InActiveGame());
 	}
+}
+
+// The dump request of a gameplay fault describes that fault: an earlier fault on the same thread, which the dump
+// helper was also asked about, leaves nothing behind that the next one could be mistaken for.
+void FatalDumpCarriesOwnFault() {
+	L::MonsterDeathEvent deathEvent {};
+	deathEvent.monster = {L::UnitType::Monster, 42, 5, 0};
+	deathEvent.levelId = -1;
+	Env         env(true);
+	Owner       first(env, "dump.first");
+	Owner       second(env, "dump.second");
+	const auto* firstTable  = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &first.context);
+	const auto* secondTable = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &second.context);
+	L::ListenerHandle       handle = 0;
+	L::MonsterDeathListener access {L::MonsterDeathListenerSize, 0, OnDeathCrash, nullptr};
+	L::MonsterDeathListener raise {L::MonsterDeathListenerSize, 0, OnDeathRaise, nullptr};
+	CHECK(firstTable->registerMonsterDeathListener(&first.context, &access, &handle) == L::Result::Success);
+	CHECK(secondTable->registerMonsterDeathListener(&second.context, &raise, &handle) == L::Result::Success);
+	first.Publish();
+	second.Publish();
+
+	g_dumpRequests.clear();
+	env.rt->lifecycle.OnGameCreate(1);
+	env.rt->lifecycle.DispatchMonsterDeath(deathEvent);
+	CHECK_EQ(g_dumpRequests.size(), size_t {2});
+	if (g_dumpRequests.size() == 2) {
+		const DumpRequest& a = g_dumpRequests[0];
+		const DumpRequest& b = g_dumpRequests[1];
+		CHECK(a.hasException && b.hasException);
+		CHECK_EQ(a.code, static_cast<unsigned long>(EXCEPTION_ACCESS_VIOLATION));
+		// The second request is the second fault's code and address, not the first's.
+		CHECK_EQ(b.code, kSecondFaultCode);
+		CHECK(a.address != 0 && b.address != 0 && a.address != b.address);
+		CHECK_EQ(a.threadId, GetCurrentThreadId());
+		CHECK_EQ(b.threadId, GetCurrentThreadId());
+	}
+	env.rt->lifecycle.OnGameDestroy(1);
 }
 
 // The gameplay window opens before the GameJoined listeners and closes after the GameLeft listeners.
@@ -1278,6 +1361,7 @@ int main() {
 		{"tables", Tables},
 		{"lifecycle", Lifecycle},
 		{"monster_death_fault", MonsterDeathFault},
+		{"fatal_dump_own_fault", FatalDumpCarriesOwnFault},
 		{"gameplay_fault_window", GameplayFaultWindow},
 		{"gameplay_join", GameplayJoin},
 		{"threads", Threads},

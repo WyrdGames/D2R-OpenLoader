@@ -147,10 +147,10 @@ Core::Core(CoreOptions options)
 			}
 		};
 		openApi_->Events().SetCallbackGuard(
-		    [](ol_event_fn callback, const ol_event* event, void* userData) noexcept {
-			    return detail::GuardedEventCallback(callback, event, userData) == detail::CallStatus::Ok;
+		    [](ol_event_fn callback, const ol_event* event, void* userData, api::FaultCapture* fault) noexcept {
+			    return detail::GuardedEventCallback(callback, event, userData, fault) == detail::CallStatus::Ok;
 		    },
-		    [this](ol_plugin owner, uint32_t eventId) { HandleOpenEventFault(owner, eventId, detail::LastFaultCode()); });
+		    [this](ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) { HandleOpenEventFault(owner, eventId, fault); });
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
@@ -845,17 +845,20 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 
 namespace {
 
-// Ends the process through the dump helper, handing it the exception this thread just caught, when there was one.
-void EndProcessWithFaultDump() noexcept {
-	CrashDumpOptions options;
-	options.exceptionPointers = detail::LastFaultPointers();
-	options.threadId          = options.exceptionPointers != 0 ? GetCurrentThreadId() : 0;
+// Ends the process through the dump helper, handing it the exception of the guard that caught this fault, when that
+// guard kept one. The capture is the caller's own and stays alive while the helper reads it.
+void EndProcessWithFaultDump(const CrashDumpOptions& base, const api::FaultCapture* fault) noexcept {
+	CrashDumpOptions options = base;
+	if (fault != nullptr && fault->valid) {
+		options.exceptionPointers = fault->Pointers();
+		options.threadId          = fault->threadId;
+	}
 	EndProcessWithLocalCrashDump(options);
 }
 
 }
 
-bool Core::RunFatalPathInGameplay(const char* id, std::string_view what) noexcept {
+bool Core::RunFatalPathInGameplay(const char* id, std::string_view what, const api::FaultCapture* fault) noexcept {
 	try {
 		if (!options_.isInGameplay || !options_.isInGameplay()) {
 			return false;
@@ -872,19 +875,19 @@ bool Core::RunFatalPathInGameplay(const char* id, std::string_view what) noexcep
 		if (options_.fatalFault) {
 			options_.fatalFault();
 		} else {
-			EndProcessWithFaultDump();
+			EndProcessWithFaultDump(options_.crashDump, fault);
 		}
 	} catch (...) {
-		EndProcessWithFaultDump();
+		EndProcessWithFaultDump(options_.crashDump, fault);
 	}
 	return true;
 }
 
-void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what) noexcept {
+void Core::HandleRuntimeFault(const D2RL::PluginContext* context, std::string_view what, const api::FaultCapture* fault) noexcept {
 	try {
 		const auto  runtime = ResolveRuntime(context);
 		const char* id      = runtime ? runtime->id.c_str() : "<unknown>";
-		if (RunFatalPathInGameplay(id, what)) {
+		if (RunFatalPathInGameplay(id, what, fault)) {
 			return;
 		}
 		DisableFaultedPlugin(context, runtime, what);
@@ -918,7 +921,8 @@ void Core::DisableFaultedPlugin(const D2RL::PluginContext* context, const std::s
 // A subscriber callback of an Open API plugin faulted, on the firing thread, after its subscription was dropped.
 // During gameplay the fatal path runs; otherwise the whole plugin is stopped and marked faulted, not only that
 // subscription: its other subscriptions, commands and services go, and its hooks are quiesced like any other fault.
-void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, unsigned long code) noexcept {
+void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) noexcept {
+	const unsigned long code = fault.code;
 	try {
 		// First of all: from here on the plugin can register nothing, and a load still running cannot complete.
 		openApi_->ClosePlugin(owner);
@@ -930,7 +934,7 @@ void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, unsigned long
 		const std::string id      = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in a callback for event %u (exception 0x%08lx); the subscription was removed.",
 		                                    id.c_str(), eventId, code));
-		if (RunFatalPathInGameplay(id.c_str(), "an event callback")) {
+		if (RunFatalPathInGameplay(id.c_str(), "an event callback", &fault)) {
 			return;
 		}
 		if (!runtime) {
@@ -1059,9 +1063,10 @@ D2RL::ConsoleCommandResult Core::DispatchConsoleCommand(uint64_t token, D2R::Gam
 	command.plugin      = &runtime->context;
 
 	D2RL::ConsoleCommandResult result = D2RL::ConsoleCommandResult::Failed;
-	if (detail::GuardedConsoleCommand(record.callback, client, &command, record.userData, &result) != detail::CallStatus::Ok) {
+	api::FaultCapture          fault;
+	if (detail::GuardedConsoleCommand(record.callback, client, &command, record.userData, &result, &fault) != detail::CallStatus::Ok) {
 		use.Release();
-		HandleRuntimeFault(&runtime->context, "console command '" + record.name + "'");
+		HandleRuntimeFault(&runtime->context, "console command '" + record.name + "'", &fault);
 		return D2RL::ConsoleCommandResult::Failed;
 	}
 	return result;

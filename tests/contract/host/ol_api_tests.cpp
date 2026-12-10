@@ -117,9 +117,13 @@ void TestEventDispatch() {
 }
 
 // A stand-in for the host's SEH guard: the callback's userData says whether it "faults".
-bool FaultingGuard(ol_event_fn callback, const ol_event* event, void* userData) noexcept {
+bool FaultingGuard(ol_event_fn callback, const ol_event* event, void* userData, openloader::api::FaultCapture* fault) noexcept {
 	callback(event, userData);
-	return static_cast<EventCapture*>(userData)->sequence != 0xfa;
+	if (static_cast<EventCapture*>(userData)->sequence != 0xfa) return true;
+	// A guard describes the fault it caught in the capture it was given.
+	fault->code = 0xC0DE;
+	fault->valid = false;
+	return false;
 }
 
 void OL_CALL FaultMarkCallback(const ol_event* event, void* userData) OL_NOEXCEPT {
@@ -132,7 +136,11 @@ void TestEventCallbackGuard() {
 	using namespace openloader::api;
 	EventDispatch events;
 	std::vector<std::pair<uint64_t, uint32_t>> faults;
-	events.SetCallbackGuard(&FaultingGuard, [&](ol_plugin owner, uint32_t eventId) { faults.emplace_back(owner.value, eventId); });
+	unsigned long faultCode = 0;
+	events.SetCallbackGuard(&FaultingGuard, [&](ol_plugin owner, uint32_t eventId, const FaultCapture& fault) {
+		faults.emplace_back(owner.value, eventId);
+		faultCode = fault.code;
+	});
 
 	ol_plugin bad {20};
 	ol_plugin good {21};
@@ -149,6 +157,8 @@ void TestEventCallbackGuard() {
 	CHECK(goodCap.callCount == 1);
 	CHECK(faults.size() == 1);
 	CHECK(faults.size() == 1 && faults[0].first == 20 && faults[0].second == OL_EVENT_ALL_LOADED);
+	// The handler gets the capture of that very callback.
+	CHECK(faultCode == 0xC0DE);
 
 	// The faulted subscription is gone; the other one still delivers.
 	events.FireAllLoaded(2, 0);
@@ -602,6 +612,7 @@ void TestConfigChangeEvent() {
 	CHECK(cap.callCount == 1);
 	CHECK(cap.eventId == OL_EVENT_CONFIG_CHANGED);
 }
+
 
 } // namespace
 

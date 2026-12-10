@@ -1,6 +1,7 @@
 #pragma once
 
 #include <openloader/api.h>
+#include <openloader/api/fault_capture.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -28,11 +29,12 @@ public:
 	ol_result RegisterEvent(ol_plugin self, const char* name, uint32_t* outEventId);
 	ol_result EmitEvent(ol_plugin self, uint32_t eventId, const void* data, uint32_t size);
 
-	// Runs one subscriber callback and returns false when it faulted. Without a guard the
-	// callback is called directly.
-	using CallbackGuard = bool (*)(ol_event_fn callback, const ol_event* event, void* userData) noexcept;
-	// Told about each faulted callback, on the firing thread, after its subscription is dropped.
-	using FaultFn = std::function<void(ol_plugin owner, uint32_t eventId)>;
+	// Runs one subscriber callback and returns false when it faulted, having filled *fault with the exception it
+	// caught. Without a guard the callback is called directly.
+	using CallbackGuard = bool (*)(ol_event_fn callback, const ol_event* event, void* userData, FaultCapture* fault) noexcept;
+	// Told about each faulted callback, on the firing thread, after its subscription is dropped. The capture is that
+	// callback's own fault and stays valid until this returns.
+	using FaultFn = std::function<void(ol_plugin owner, uint32_t eventId, const FaultCapture& fault)>;
 	// Call before any event fires; Fire reads both without the lock.
 	void SetCallbackGuard(CallbackGuard guard, FaultFn onFault);
 
