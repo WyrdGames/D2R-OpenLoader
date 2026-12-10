@@ -17,13 +17,9 @@ ThreadState& tls() {
     return s;
 }
 
-bool wide_write_available() {
-    return g().write_set_unique_id_wide != nullptr;
-}
-
 bool write_wide() {
     SaveCtx* c = tls().write;
-    return c ? c->wide : wide_write_available();
+    return c ? c->wide : settings().extendedWrite;
 }
 
 void mark_write_failed() {
@@ -55,6 +51,35 @@ Bindings& g() {
 }
 
 /* ---- Binding resolution ------------------------------------------------ */
+
+/* Everything the wide write path of 1208, 1222, 1224, 1225, 1235, 1236, 1059, 1060, 1227 and 1230 reads. */
+const ol_cr_required_binding_t kWideWriteBindings[] = {
+    {"game.fn.bit_writer_write", OL_CR_BIND_FN},
+    {"game.field.BitStream.error", OL_CR_BIND_FIELD},
+    {"game.field.unit.kind", OL_CR_BIND_FIELD},
+    {"game.field.unit.data", OL_CR_BIND_FIELD},
+    {"game.const.unit_type_item", OL_CR_BIND_CONST},
+    {"game.field.item_data.file_index", OL_CR_BIND_FIELD},
+    {"game.field.item_data.flags", OL_CR_BIND_FIELD},
+    {"game.const.item_flag_runeword", OL_CR_BIND_CONST},
+    {"game.field.Unit.statList", OL_CR_BIND_FIELD},
+    {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
+    {"game.fn.ItemStatCostRow", OL_CR_BIND_FN},
+    {"game.field.ItemStatCost.saveBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveAdd", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveParamBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.valShift", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvSigned", OL_CR_BIND_FIELD},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+const char* first_missing_wide_write_binding(const ol_cr_bindings_t* b) {
+    for (const ol_cr_required_binding_t* r = kWideWriteBindings; r->name; ++r)
+        if (!ol_cr_bindings_is_bound(b, r->name, r->kind)) return r->name;
+    return nullptr;
+}
 
 template <typename Fn>
 static void fn(Fn*& slot, const ol_cr_bindings_t* b, const char* name) {
@@ -91,6 +116,7 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     r.c_unit_item = cst("game.const.unit_type_item");
     r.c_item_runeword = cst("game.const.item_flag_runeword");
     r.c_page_custom = cst("game.const.item_page_custom");
+    r.c_version_bad = cst("game.const.save_version_bad");
     r.c_stat_level = cst("game.const.stat_level");
     r.c_state_adv_stash = cst("game.const.state_advanced_stash");
 
@@ -162,7 +188,6 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     fn(r.mod_name, b, "core.mod.name");
     fn(r.china_region, b, "core.settings.china_region");
     fn(r.handle_path, b, "core.fs.handle_path");
-    r.write_set_unique_id_wide = ol_cr_bindings_get_fn(b, "game.fn.write_set_unique_id_wide");
 
     Settings& s = settings();
     s = Settings{};
@@ -171,10 +196,11 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     fn(extended, b, "core.settings.save_format_extended");
     fn(materials, b, "core.settings.stash_set_materials_limit");
     s.extendedRead = extended && extended();
-    s.extendedWrite = s.extendedRead && wide_write_available();
-    if (s.extendedRead && !s.extendedWrite)
-        log_line(kError, "extended save format: writing disabled, set/unique id writer not available; "
-                         "saves are written in retail format");
+    const char* missing = s.extendedRead ? first_missing_wide_write_binding(b) : nullptr;
+    s.extendedWrite = s.extendedRead && !missing;
+    if (missing)
+        log_line(kError, "extended save format: writing disabled, binding %s not available; "
+                         "saves are written in retail format", missing);
     if (materials) {
         uint32_t m = materials();
         s.materialsLimit = m > 255 ? 255 : m;
@@ -211,14 +237,14 @@ void stream_put(void* stream, uint32_t value, uint32_t bits) {
     else fail_stream(stream);
 }
 
-static void* item_data_of(void* unit) {
+void* item_data(void* unit) {
     const Bindings& b = g();
     if (!unit || fr<int32_t>(unit, b.f_unit_kind) != static_cast<int32_t>(b.c_unit_item)) return nullptr;
     return fr<void*>(unit, b.f_unit_data);
 }
 
 bool is_runeword_item(void* unit) {
-    void* data = item_data_of(unit);
+    void* data = item_data(unit);
     return data && (fr<uint32_t>(data, g().f_item_flags) & static_cast<uint32_t>(g().c_item_runeword)) != 0;
 }
 

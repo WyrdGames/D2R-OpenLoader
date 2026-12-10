@@ -1,5 +1,5 @@
 /*
- * saves_internal.hpp -- Internal declarations for the saves group (40 exports).
+ * saves_internal.hpp -- Internal declarations for the saves group (42 exports).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -21,6 +21,7 @@ namespace ol::cr::saves {
 
 inline constexpr uint32_t kSaveSignature = 0xAA55AA55u;
 inline constexpr uint32_t kRetailVersion = 0x69u;
+inline constexpr uint32_t kPrevRetailVersion = 0x68u;
 inline constexpr uint32_t kOldestVersion = 0x47u;
 inline constexpr uint32_t kExtendedVersion = 0x44520005u;
 inline constexpr uint32_t kRetailSizeCap = 0xFFFFu;
@@ -33,6 +34,10 @@ inline constexpr uint32_t kRetailStatIdBits = 9;
 inline constexpr uint32_t kWideStatEnd = 0xFFFFu;
 inline constexpr uint32_t kWideStatIdBits = 16;
 inline constexpr uint32_t kStatIdCaptureLimit = 32768;
+inline constexpr uint32_t kRetailSetUniqueBits = 12;
+inline constexpr uint32_t kRetailSetUniqueMax = 0xFFEu;
+inline constexpr uint32_t kWideSetUniqueBits = 16;
+inline constexpr uint32_t kWideSetUniqueMax = 0x7FFFu;
 inline constexpr uint32_t kD2sHeaderBytes = 0x193;
 inline constexpr size_t kD2sLevelOffset = 0x1B;
 inline constexpr size_t kD2sNameOffset = 0x12B;
@@ -215,7 +220,6 @@ private:
     SaveCtx ctx_{};
 };
 
-bool wide_write_available();
 bool write_wide();
 void mark_write_failed();
 bool read_wide();
@@ -232,6 +236,12 @@ struct Settings {
 
 Settings& settings();
 
+/* The bindings the wide write path needs, ended by a null name. */
+extern const ol_cr_required_binding_t kWideWriteBindings[];
+
+/* Name of the first binding the wide write path lacks, or null. */
+const char* first_missing_wide_write_binding(const ol_cr_bindings_t* b);
+
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
 struct Bindings {
@@ -245,6 +255,7 @@ struct Bindings {
     intptr_t f_item_flags = 0, f_item_page = 0, f_item_file_index = 0, f_item_stash_qty = 0;
     intptr_t f_player_name = 0;
     intptr_t c_unit_player = 0, c_unit_item = 0, c_item_runeword = 0, c_page_custom = 0;
+    intptr_t c_version_bad = 0;
     intptr_t c_stat_level = 0, c_state_adv_stash = 0;
 
     void* (*isc_row)(uint8_t, uint32_t) = nullptr;
@@ -293,8 +304,6 @@ struct Bindings {
     const char* (*mod_name)() = nullptr;
     bool (*china_region)() = nullptr;
     bool (*handle_path)(void*, char*, size_t) = nullptr;
-
-    void* write_set_unique_id_wide = nullptr;
 };
 
 Bindings& g();
@@ -324,6 +333,7 @@ enum { kInfo = 0, kWarn = 1, kError = 2 };
 bool stream_failed(void* stream);
 void fail_stream(void* stream);
 void stream_put(void* stream, uint32_t value, uint32_t bits);
+void* item_data(void* unit);
 bool is_runeword_item(void* unit);
 std::string unit_name(void* unit);
 std::string mod_name();

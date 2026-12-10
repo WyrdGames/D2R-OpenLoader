@@ -170,6 +170,28 @@ static int32_t WriteItemFormatMagicAffix(void* writer, uint32_t value, uint32_t 
     return value <= 0x7FFu ? bit_write(writer, value, bits) : fail_write(writer);
 }
 
+/* 1208: rcx is the item; the serializer's bit writer arrives in the sixth argument slot. */
+static void WriteItemFormatSetUniqueId(void* item, void*, void*, void*, void*, void* writer) {
+    bool wide = write_wide();
+    uint32_t bits = wide ? kWideSetUniqueBits : kRetailSetUniqueBits;
+    uint32_t max = wide ? kWideSetUniqueMax : kRetailSetUniqueMax;
+    void* data = item_data(item);
+    if (!data) {
+        fail_write(writer);
+        return;
+    }
+    int32_t id = fr<int32_t>(data, g().f_item_file_index);
+    if (id < 0) {
+        bit_write(writer, (1u << bits) - 1, bits);
+        return;
+    }
+    if (static_cast<uint32_t>(id) > max) {
+        fail_write(writer);
+        return;
+    }
+    bit_write(writer, static_cast<uint32_t>(id), bits);
+}
+
 /* 1236 */
 static int32_t WriteItemFormatRareName(void* writer, uint32_t value, uint32_t bits) {
     bool wide = write_wide();
@@ -206,7 +228,7 @@ static void WriteItemFormatStatList(void* item, void* writer, void* statList) {
 static int32_t SerializeItem(void* item, void* writer, void* a3, int32_t forSave) {
     auto orig = original<int32_t(void*, void*, void*, int32_t)>("game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
-    bool wide = (forSave != 0 && outer) ? outer->wide : wide_write_available();
+    bool wide = (forSave != 0 && outer) ? outer->wide : settings().extendedWrite;
     CtxScope scope(tls().write, wide, forSave != 0);
     void* savedItem = tls().writeItem;
     tls().writeItem = item;
@@ -312,6 +334,7 @@ void register_item_exports(ol_cr_export_table_t* t) {
         {1059, "WriteItemSaveStatId", reinterpret_cast<void (*)(void)>(&WriteItemSaveStatId)},
         {1060, "WritePlayerSaveStatId", reinterpret_cast<void (*)(void)>(&WritePlayerSaveStatId)},
         {1207, "ReadItemFormatFlags", reinterpret_cast<void (*)(void)>(&ReadItemFormatFlags)},
+        {1208, "WriteItemFormatSetUniqueId", reinterpret_cast<void (*)(void)>(&WriteItemFormatSetUniqueId)},
         {1209, "ReadItemFormatIdentity", reinterpret_cast<void (*)(void)>(&ReadItemFormatIdentity)},
         {1211, "DecodeItem", reinterpret_cast<void (*)(void)>(&DecodeItem)},
         {1212, "ReadItemHeader", reinterpret_cast<void (*)(void)>(&ReadItemHeader)},

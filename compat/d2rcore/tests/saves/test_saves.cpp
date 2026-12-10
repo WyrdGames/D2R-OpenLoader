@@ -1,5 +1,5 @@
 /*
- * test_saves.cpp -- Synthetic test vectors for the saves group (V150-V199).
+ * test_saves.cpp -- Synthetic test vectors for the saves group (V150-V199, V255-V261).
  *
  * Vectors come from the released saves spec and the owner decisions. Pure
  * format rules are called directly; exports are called through the export
@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -490,18 +491,34 @@ uint64_t orig_append(uint32_t, const uint8_t*, int64_t count, bool) {
     return static_cast<uint64_t>(count) + g_append_ret;
 }
 
+/* Binds into a registry, leaving out one name so a test can see that binding missing. */
+struct Binder {
+    ol::cr::Bindings& b;
+    const char* omit = nullptr;
+    bool keep(const char* name) const { return !omit || std::strcmp(name, omit) != 0; }
+    void set_fn(const char* name, void (*f)(void)) {
+        if (keep(name)) b.set_fn(name, f);
+    }
+    void set_field(const char* name, intptr_t v) {
+        if (keep(name)) b.set_field(name, v);
+    }
+    void set_const(const char* name, intptr_t v) {
+        if (keep(name)) b.set_const(name, v);
+    }
+};
+
 template <typename F>
-void bind_fn(ol::cr::Bindings& b, const char* name, F* f) {
+void bind_fn(Binder& b, const char* name, F* f) {
     b.set_fn(name, reinterpret_cast<void (*)(void)>(f));
 }
 
-void bind_logs(ol::cr::Bindings& b) {
+void bind_logs(Binder& b) {
     bind_fn(b, "core.log.info", &log_info);
     bind_fn(b, "core.log.warn", &log_warn);
     bind_fn(b, "core.log.error", &log_error);
 }
 
-void bind_layout(ol::cr::Bindings& b) {
+void bind_layout(Binder& b) {
     b.set_field("game.field.BitStream.error", offsetof(FakeStream, error));
     b.set_field("game.field.unit.kind", offsetof(FakeUnit, kind));
     b.set_field("game.field.unit.id", offsetof(FakeUnit, id));
@@ -521,12 +538,19 @@ void bind_layout(ol::cr::Bindings& b) {
     b.set_const("game.const.state_advanced_stash", kStateAdvStash);
 }
 
-void fake_wide_id_writer() {}
+int32_t g_version_orig_calls = 0;
+int32_t orig_validate_version(uint32_t version) {
+    ++g_version_orig_calls;
+    return version == 0x69u ? 2 : 3;
+}
+constexpr int32_t kVersionBad = -7;
 
-void setup_bindings(ol::cr::Bindings& b, bool wideIdWriter) {
+void setup_bindings(ol::cr::Bindings& reg, const char* omit = nullptr) {
+    Binder b{reg, omit};
     bind_logs(b);
     bind_layout(b);
-    if (wideIdWriter) bind_fn(b, "game.fn.write_set_unique_id_wide", &fake_wide_id_writer);
+    bind_fn(b, "game.fn.ValidateSaveVersion.original", &orig_validate_version);
+    b.set_const("game.const.save_version_bad", kVersionBad);
     bind_fn(b, "game.fn.bit_reader_read", &fake_bit_read);
     bind_fn(b, "game.fn.bit_writer_write", &fake_bit_write);
     bind_fn(b, "game.fn.ItemStatCostRow", &fake_isc_row);
@@ -618,6 +642,14 @@ void set_extended(bool on) {
     g_ext = on;
     resolve_bindings(g_bindings->get(), g_exports);
 }
+
+/* Extended writing on for one test, so writes with no context open are wide. */
+struct ExtendedOn {
+    ExtendedOn() { set_extended(true); }
+    ~ExtendedOn() { set_extended(false); }
+    ExtendedOn(const ExtendedOn&) = delete;
+    ExtendedOn& operator=(const ExtendedOn&) = delete;
+};
 
 template <typename F>
 F* ex(uint32_t ordinal) {
@@ -1333,6 +1365,7 @@ void test_V173_read_rare_name() {
 void test_V174_write_item_format_flags() {
     REQUIRE_EXPORT(f, WriteFieldFn, 1222);
     reset_fakes();
+    ExtendedOn extendedOn;
     FakeStream s;
     f(&s, 0x00800010u, 32);
     CR_CHECK_EQ(s.pos, size_t{40});
@@ -1355,10 +1388,11 @@ void test_V174_write_item_format_flags() {
     }
 }
 
-/* V175: 1225 stat terminator: 0x1FF/9 retail, 0xFFFF/16 wide or no context. */
+/* V175: 1225 stat terminator: 0x1FF/9 retail, 0xFFFF/16 wide or no context with extended writing. */
 void test_V175_write_stat_end() {
     REQUIRE_EXPORT(f, void(void*), 1225);
     reset_fakes();
+    ExtendedOn extendedOn;
     FakeStream s;
     f(&s);
     CR_CHECK_EQ(s.pos, size_t{16});
@@ -1419,10 +1453,11 @@ void test_V176_write_magic_affix() {
     }
 }
 
-/* V177: 1236 rare name writer: retail 0xFF at game width, wide or no context 0x10000 in 17. */
+/* V177: 1236 rare name writer: retail 0xFF at game width, wide (or no context with extended writing) 0x10000 in 17. */
 void test_V177_write_rare_name() {
     REQUIRE_EXPORT(f, WriteFieldFn, 1236);
     reset_fakes();
+    ExtendedOn extendedOn;
     FakeStream n;
     f(&n, 0x10000, 8);
     CR_CHECK_EQ(n.pos, size_t{17});
@@ -1526,6 +1561,7 @@ void test_V180_serialize_item() {
     REQUIRE_EXPORT(f, SerializeFn, 1218);
     FakeStream s;
     reset_fakes();
+    ExtendedOn extendedOn;
     g_orig_ret = 40;
     CR_CHECK_EQ(f(nullptr, &s, nullptr, 1), 40);
     CR_CHECK(g_orig_saw_write_wide);
@@ -2154,6 +2190,7 @@ void test_V189_write_versions_and_sections() {
     REQUIRE_EXPORT(exp, SectionFn, 1217);
     REQUIRE_EXPORT(list, StashListFn, 1220);
     reset_file_fakes();
+    ExtendedOn extendedOn;
     uint8_t hdr[16] = {};
     uint8_t* cur = hdr;
     g_orig_ret = 0;
@@ -2778,7 +2815,7 @@ void test_V169_tv1_header_delta() {
 }
 
 /* ===================================================================== */
-/* Extended write needs the wide set/unique-id writer                     */
+/* Extended write needs every wide-write binding                          */
 /* ===================================================================== */
 
 void register_fake_widestats(ol::cr::ExportTable& t) {
@@ -2794,20 +2831,24 @@ size_t log_count(char level, const char* text) {
     return n;
 }
 
-constexpr const char* kWriteDisabled =
-    "extended save format: writing disabled, set/unique id writer not available; saves are written in "
-    "retail format";
+constexpr const char* kWriteDisabled = "extended save format: writing disabled";
 
-/* V151: extended on but no wide id writer: reads stay extended, every write falls back to retail. */
+std::string write_disabled(const char* binding) {
+    return std::string("extended save format: writing disabled, binding ") + binding +
+           " not available; saves are written in retail format";
+}
+
+/* V151: extended on but one wide-write binding missing: reads stay extended, every write falls back to retail. */
 void test_V151_extended_write_fallback() {
     g_ext = true;
     g_log.clear();
     ol::cr::Bindings nb;
-    setup_bindings(nb, false);
+    setup_bindings(nb, "game.field.item_data.file_index");
     ol::cr::ExportTable et;
     register_fake_widestats(et);
     ol_cr_register_saves(et.get(), nb.get());
     CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{1});
+    CR_CHECK_EQ(log_count('E', write_disabled("game.field.item_data.file_index").c_str()), size_t{1});
     CR_CHECK(settings().extendedRead);
     CR_CHECK(!settings().extendedWrite);
 
@@ -2893,7 +2934,7 @@ void test_V151_extended_write_fallback() {
     g_isc.clear();
 }
 
-/* V154: with the wide id writer bound, extended writes are wide again and nothing is logged. */
+/* V154: with every wide-write binding present, extended writes are wide and nothing is logged. */
 void test_V154_extended_write_bound() {
     g_log.clear();
     set_extended(true);
@@ -2939,14 +2980,281 @@ void test_V154_extended_write_bound() {
 }
 
 /* ===================================================================== */
+/* Set/unique id writer (1208) and version gate (1210)                    */
+/* ===================================================================== */
+
+using SetUniqueFn = void(void*, void*, void*, void*, void*, void*);
+using VersionFn = int32_t(uint32_t);
+
+FakeItemData g_id_data;
+FakeUnit g_id_item;
+
+FakeUnit* id_item(int32_t fileIndex) {
+    g_id_data = FakeItemData{};
+    g_id_data.fileIndex = fileIndex;
+    g_id_item = FakeUnit{};
+    g_id_item.kind = kKindItem;
+    g_id_item.data = &g_id_data;
+    return &g_id_item;
+}
+
+/* Runs 1208 the way the game's patch site does: item first, bit writer in the sixth slot. */
+void write_id(SetUniqueFn* f, int32_t fileIndex, FakeStream* s) {
+    f(id_item(fileIndex), nullptr, nullptr, nullptr, nullptr, s);
+}
+
+/* V255: 1208 widths and the "none" values: 16 bits wide, 12 retail; no context follows extended writing. */
+void test_V255_set_unique_widths() {
+    REQUIRE_EXPORT(f, SetUniqueFn, 1208);
+    reset_fakes();
+    struct Row {
+        bool wide;
+        int32_t id;
+        size_t bits;
+        uint32_t expect;
+    } const rows[] = {
+        {true, 300, 16, 0x012C}, {true, -1, 16, 0xFFFF}, {true, 0, 16, 0},
+        {false, 300, 12, 0x12C}, {false, -1, 12, 0xFFF}, {false, 0, 12, 0},
+    };
+    for (const Row& r : rows) {
+        CtxScope wc(tls().write, r.wide);
+        FakeStream s;
+        write_id(f, r.id, &s);
+        CR_CHECK_EQ(s.pos, r.bits);
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(s.error, 0);
+        s.pos = 0;
+        CR_CHECK_EQ(s.get(static_cast<uint32_t>(r.bits)), r.expect);
+    }
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        FakeStream s;
+        write_id(f, 300, &s);
+        CR_CHECK_EQ(s.pos, ext ? size_t{16} : size_t{12});
+    }
+    set_extended(false);
+    FakeStream s;
+    {
+        CtxScope wc(tls().write, true);
+        f(nullptr, nullptr, nullptr, nullptr, nullptr, &s);
+        CR_CHECK(wc.ctx().failed);
+    }
+    CR_CHECK(s.error != 0);
+    CR_CHECK_EQ(s.pos, size_t{0});
+}
+
+/* V256: 1208 bounds: the wide and retail maximums are written; anything above fails and writes nothing. */
+void test_V256_set_unique_bounds() {
+    REQUIRE_EXPORT(f, SetUniqueFn, 1208);
+    reset_fakes();
+    struct Row {
+        bool wide;
+        int32_t id;
+        bool ok;
+    } const rows[] = {
+        {true, 0x7FFF, true},   {true, 0x8000, false}, {true, 0x9000, false},
+        {true, 0xFFFE, false},  {true, 0xFFFF, false}, {false, 0xFFE, true},
+        {false, 0xFFF, false},  {false, 0x1000, false}, {false, 0x7FFF, false},
+    };
+    for (const Row& r : rows) {
+        CtxScope wc(tls().write, r.wide);
+        FakeStream s;
+        write_id(f, r.id, &s);
+        CR_CHECK_EQ(!wc.ctx().failed, r.ok);
+        CR_CHECK_EQ(s.error == 0, r.ok);
+        CR_CHECK_EQ(s.pos, r.ok ? size_t{r.wide ? 16u : 12u} : size_t{0});
+        if (r.ok) {
+            s.pos = 0;
+            CR_CHECK_EQ(s.get(r.wide ? 16 : 12), static_cast<uint32_t>(r.id));
+        }
+    }
+}
+
+FakeStream g_id_stream;
+void body_write_unique_9000() {
+    g_id_stream = FakeStream{};
+    write_id(ex<SetUniqueFn>(1208), 0x9000, &g_id_stream);
+}
+
+/* V257: a rejected id fails the item (0 bytes), the character save and the batch; old files are kept. */
+void test_V257_set_unique_fails_save() {
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    set_extended(true);
+    reset_fakes();
+    FakeStream s;
+    {
+        CtxScope outer(tls().write, true);
+        g_orig_ret = 50;
+        g_orig_body = &body_write_unique_9000;
+        CR_CHECK_EQ(ser(id_item(0x9000), &s, nullptr, 1), 0);
+        CR_CHECK(outer.ctx().failed);
+        CR_CHECK_EQ(g_id_stream.pos, size_t{0});
+        CR_CHECK(g_id_stream.error != 0);
+    }
+    {
+        CtxScope outer(tls().write, true);
+        CR_CHECK_EQ(ser(id_item(0x9000), &s, nullptr, 0), 0);
+        CR_CHECK(!outer.ctx().failed);
+    }
+
+    std::vector<uint8_t> buf(0x200, 0);
+    int32_t n = 5;
+    reset_file_fakes();
+    make_player(10);
+    g_save_image = d2s_header(0x44520005, "Rogue", 10);
+    g_orig_body = &body_write_unique_9000;
+    CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
+    CR_CHECK_EQ(n, 0);
+    CR_CHECK(tls().batchFailed);
+    CR_CHECK(log_has('E', "format=extended native-result=0 encoding-error=yes"));
+    finish();
+    CR_CHECK_EQ(g_abort_calls, 1);
+    CR_CHECK_EQ(g_commit_calls, 0);
+    CR_CHECK(log_has('E', "Save batch cancelled. Existing files were not replaced."));
+    set_extended(false);
+}
+
+/* V258: TV8 as corrected: id 0x9000, like any id above the wide maximum, fails the wide write; the reader rejects it too. */
+void test_V258_tv8_corrected() {
+    REQUIRE_EXPORT(write, SetUniqueFn, 1208);
+    REQUIRE_EXPORT(read, ReadFieldFn, 1209);
+    reset_fakes();
+    for (int32_t id : {0x7FFF, 0x8000, 0x9000, 0xFFFE}) {
+        bool valid = id <= 0x7FFF;
+        CtxScope wc(tls().write, true);
+        FakeStream w;
+        write_id(write, id, &w);
+        CR_CHECK_EQ(!wc.ctx().failed, valid);
+
+        tls().item = ItemReadState{true, false, 0};
+        FakeStream r;
+        r.put(static_cast<uint32_t>(id), 16);
+        r.pos = 0;
+        read(&r, 12);
+        CR_CHECK_EQ(!tls().item.failed, valid);
+    }
+    tls().item = ItemReadState{true, false, 0};
+    FakeStream r;
+    r.put(0xFFFF, 16);
+    r.pos = 0;
+    CR_CHECK_EQ(read(&r, 12), 0xFFFFFFFFu);
+    CR_CHECK(!tls().item.failed);
+    tls().item = ItemReadState{};
+}
+
+/* V259: 1210 accepts only 0x68, 0x69 and the extended marker; the other readers keep the wider rule. */
+void test_V259_version_gate() {
+    REQUIRE_EXPORT(f, VersionFn, 1210);
+    reset_fakes();
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        g_version_orig_calls = 0;
+        CR_CHECK_EQ(f(0x69), 2);
+        CR_CHECK_EQ(f(0x68), 3);
+        CR_CHECK_EQ(g_version_orig_calls, 2);
+        CR_CHECK_EQ(f(kExtendedVersion), ext ? 1 : kVersionBad);
+        for (uint32_t v : {0x47u, 0x60u, 0x67u, 0x6Au, 0u, 0x44520004u})
+            CR_CHECK_EQ(f(v), kVersionBad);
+        CR_CHECK_EQ(g_version_orig_calls, 2);
+    }
+    set_extended(false);
+    CR_CHECK(version_accepted(0x47, false));
+    CR_CHECK(version_accepted(0x60, false));
+}
+
+/* The wide-write bindings, listed here independently of the implementation. */
+const std::pair<const char*, ol_cr_binding_kind_t> kExpectedWideWrite[] = {
+    {"game.fn.bit_writer_write", OL_CR_BIND_FN},
+    {"game.field.BitStream.error", OL_CR_BIND_FIELD},
+    {"game.field.unit.kind", OL_CR_BIND_FIELD},
+    {"game.field.unit.data", OL_CR_BIND_FIELD},
+    {"game.const.unit_type_item", OL_CR_BIND_CONST},
+    {"game.field.item_data.file_index", OL_CR_BIND_FIELD},
+    {"game.field.item_data.flags", OL_CR_BIND_FIELD},
+    {"game.const.item_flag_runeword", OL_CR_BIND_CONST},
+    {"game.field.Unit.statList", OL_CR_BIND_FIELD},
+    {"game.field.Unit.dataCtx", OL_CR_BIND_FIELD},
+    {"game.fn.ItemStatCostRow", OL_CR_BIND_FN},
+    {"game.field.ItemStatCost.saveBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveAdd", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.saveParamBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.valShift", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvBits", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
+    {"game.field.ItemStatCost.csvSigned", OL_CR_BIND_FIELD},
+};
+
+/* V260: extended on with every wide-write binding: the gate opens and 1208, 1222 and 1218 write wide. */
+void test_V260_extended_write_enabled() {
+    size_t n = 0;
+    for (const ol_cr_required_binding_t* r = kWideWriteBindings; r->name; ++r, ++n) {
+        CR_CHECK(n < std::size(kExpectedWideWrite));
+        if (n >= std::size(kExpectedWideWrite)) break;
+        CR_CHECK(std::strcmp(r->name, kExpectedWideWrite[n].first) == 0);
+        CR_CHECK_EQ(r->kind, kExpectedWideWrite[n].second);
+    }
+    CR_CHECK_EQ(n, std::size(kExpectedWideWrite));
+
+    g_log.clear();
+    set_extended(true);
+    CR_CHECK(settings().extendedWrite);
+    CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{0});
+    reset_fakes();
+    FakeStream s;
+    write_id(ex<SetUniqueFn>(1208), 300, &s);
+    CR_CHECK_EQ(s.pos, size_t{16});
+    FakeStream fl;
+    ex<WriteFieldFn>(1222)(&fl, 0x10, 32);
+    CR_CHECK_EQ(fl.pos, size_t{40});
+    g_orig_ret = 7;
+    CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 0), 7);
+    CR_CHECK(g_orig_saw_write_wide);
+    set_extended(false);
+}
+
+/* V261: each wide-write binding left out on its own: one ERROR naming it, and every write is retail. */
+void test_V261_missing_binding_retail() {
+    for (const auto& need : kExpectedWideWrite) {
+        g_ext = true;
+        g_log.clear();
+        ol::cr::Bindings nb;
+        setup_bindings(nb, need.first);
+        ol::cr::ExportTable et;
+        register_fake_widestats(et);
+        ol_cr_register_saves(et.get(), nb.get());
+        CR_CHECK(settings().extendedRead);
+        CR_CHECK(!settings().extendedWrite);
+        CR_CHECK_EQ(log_count('E', kWriteDisabled), size_t{1});
+        CR_CHECK_EQ(log_count('E', write_disabled(need.first).c_str()), size_t{1});
+        CR_CHECK(!write_wide());
+        reset_fakes();
+        g_orig_ret = 7;
+        FakeStream s;
+        CR_CHECK_EQ(ex<SerializeFn>(1218)(nullptr, &s, nullptr, 0), 7);
+        CR_CHECK(!g_orig_saw_write_wide);
+        uint8_t hdr[16] = {};
+        uint8_t* cur = hdr;
+        g_orig_ret = 0;
+        ex<IntroFn>(1213)(nullptr, nullptr, nullptr, &cur);
+        CR_CHECK_EQ(rd32(hdr + 4), kRetailVersion);
+    }
+    g_ext = false;
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_fakes();
+}
+
+/* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
 
 /* V199: with only logs and layout bound, the exports log or fail cleanly and never crash. */
 void test_V199_unbound_bindings() {
     ol::cr::Bindings sparse;
-    bind_logs(sparse);
-    bind_layout(sparse);
+    Binder sb{sparse};
+    bind_logs(sb);
+    bind_layout(sb);
     resolve_bindings(sparse.get(), nullptr);
     reset_fakes();
 
@@ -2996,6 +3304,17 @@ void test_V199_unbound_bindings() {
         CR_CHECK_EQ(ser(nullptr, nullptr, nullptr, 1), 0);
         CR_CHECK(wc.ctx().failed);
     }
+    if (auto* id = ex<SetUniqueFn>(1208)) {
+        CtxScope wc(tls().write, true);
+        FakeStream s;
+        write_id(id, 300, &s);
+        CR_CHECK(s.error != 0);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
+    if (auto* ver = ex<VersionFn>(1210)) {
+        CR_CHECK_EQ(ver(0x69), 0);
+        CR_CHECK(log_has('E', "ValidateSaveVersion: binding game.fn.ValidateSaveVersion.original is not bound"));
+    }
     resolve_bindings(g_bindings->get(), g_exports);
 }
 
@@ -3006,13 +3325,13 @@ int main() {
     {
         ol::cr::Bindings bindings;
         ol::cr::ExportTable exports;
-        setup_bindings(bindings, true);
+        setup_bindings(bindings);
         g_bindings = &bindings;
         g_exports = exports.get();
         register_fake_widestats(exports);
         ol_cr_register_saves(exports.get(), bindings.get());
         std::fprintf(stderr, "Export count: %zu\n", exports.count());
-        CR_CHECK_EQ(exports.count(), size_t{43});
+        CR_CHECK_EQ(exports.count(), size_t{45});
 
         test_V150_version_accepted();
         test_V150_size_cap();
@@ -3066,6 +3385,13 @@ int main() {
         test_V169_tv1_header_delta();
         test_V151_extended_write_fallback();
         test_V154_extended_write_bound();
+        test_V255_set_unique_widths();
+        test_V256_set_unique_bounds();
+        test_V257_set_unique_fails_save();
+        test_V258_tv8_corrected();
+        test_V259_version_gate();
+        test_V260_extended_write_enabled();
+        test_V261_missing_binding_retail();
 
         test_V199_unbound_bindings();
         reset_fakes();

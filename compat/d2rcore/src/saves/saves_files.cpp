@@ -249,6 +249,18 @@ static uint32_t ReadSavePreviewBytes(void* a1, const uint8_t* data, void* a3, in
     return n;
 }
 
+/* 1210: signature (file version -> game version code) assumed, pending dirty-team confirmation. */
+static int32_t ValidateSaveVersion(uint32_t version) {
+    static constexpr const char* kName = "ValidateSaveVersion";
+    auto orig = need_original<int32_t(uint32_t)>(kName, "game.fn.ValidateSaveVersion.original");
+    if (!ready(kName, {{"game.const.save_version_bad", OL_CR_BIND_CONST}})) return orig ? orig(version) : 0;
+    auto bad = static_cast<int32_t>(g().c_version_bad);
+    // Narrower than version_accepted (§1.2 accepts 0x47-0x69); the other readers keep that rule until confirmed.
+    if (version == kExtendedVersion) return settings().extendedRead ? 1 : bad;
+    if (version != kRetailVersion && version != kPrevRetailVersion) return bad;
+    return orig ? orig(version) : bad;
+}
+
 /* 1215 */
 static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, uint32_t size,
                                void** outPlayer, void* a6, uint32_t a7, uint32_t a8,
@@ -586,6 +598,7 @@ void register_file_exports(ol_cr_export_table_t* t) {
         {1141, "FindFrontendLaunchCachedSaveFile",
          reinterpret_cast<void (*)(void)>(&FindFrontendLaunchCachedSaveFile)},
         {1142, "SetSavedGameDirectoryName", reinterpret_cast<void (*)(void)>(&SetSavedGameDirectoryName)},
+        {1210, "ValidateSaveVersion", reinterpret_cast<void (*)(void)>(&ValidateSaveVersion)},
         {1213, "WritePlayerSaveIntro", reinterpret_cast<void (*)(void)>(&WritePlayerSaveIntro)},
         {1214, "ReadSharedStashStreams", reinterpret_cast<void (*)(void)>(&ReadSharedStashStreams)},
         {1215, "ProcessSaveFile", reinterpret_cast<void (*)(void)>(&ProcessSaveFile)},
