@@ -18,6 +18,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+from typing import IO
 
 import compare as cmp
 import parity_schema as ps
@@ -93,8 +94,7 @@ def run_tier2(cfg: dict, out: Path) -> Tier2Run:
     def one(label: str) -> tuple[str, Path, int | str]:
         wdir = private_out.make_dir(private_out.join(root, label))
         argv, env, cwd = worker_command(cfg, label, wdir, serve=False)
-        with private_out.open_file(wdir / "stdout.log", "wb") as so, \
-                private_out.open_file(wdir / "stderr.log", "wb") as se:
+        with private_out.new_log(wdir / "stdout.log") as so, private_out.new_log(wdir / "stderr.log") as se:
             try:
                 code: int | str = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=so,
                                                  stderr=se, timeout=TIER2_TIMEOUT_S).returncode
@@ -150,10 +150,9 @@ def _died(case: dict, label: str, status: str, code: int | None) -> dict:
 class _Worker:
     """One --serve worker process with a reader thread feeding its stdout lines into a queue."""
 
-    def __init__(self, argv: list[str], env: dict[str, str], cwd: Path, stderr_path: Path):
-        self.stderr = private_out.open_file(stderr_path, "ab")
+    def __init__(self, argv: list[str], env: dict[str, str], cwd: Path, stderr: IO[bytes]):
         self.proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=self.stderr)
+                                     stderr=stderr)
         self.lines: queue.Queue[bytes | None] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -201,7 +200,6 @@ class _Worker:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             code = self.proc.wait()
-        self.stderr.close()
         return code
 
 
@@ -215,6 +213,7 @@ class _BatchRun:
         self.na: dict[str, str] = {}
         self.broken: dict[str, tuple[str, str]] = {}
         self.spawns = 0
+        self.stderr: IO[bytes] | None = None
 
     def _check(self, rec: dict, case: dict | None) -> dict:
         errs = ps.validate_worker_line(rec)
@@ -225,10 +224,9 @@ class _BatchRun:
         return rec
 
     def _spawn(self) -> tuple[_Worker | None, str | None]:
-        private_out.make_dir(self.wdir)
         argv, env, cwd = worker_command(self.cfg, self.label, self.wdir, serve=True)
         self.spawns += 1
-        w = _Worker(argv, env, cwd, self.wdir / "stderr.log")
+        w = _Worker(argv, env, cwd, self.stderr)
         first = w.recv(READY_TIMEOUT_S)
         if isinstance(first, dict) and first.get("k") == "ready":
             self._check(first, None)
@@ -261,6 +259,10 @@ class _BatchRun:
 
     def run(self) -> None:
         """Runs the batch; a WorkerProtocolError marks the case in flight crash and the rest unreplayable."""
+        with private_out.new_log(self.wdir / "stderr.log") as self.stderr:
+            self._run_cases()
+
+    def _run_cases(self) -> None:
         preludes_done: list[dict] = []
         w: _Worker | None = None
         i, inflight = 0, False
@@ -368,7 +370,7 @@ def run(cases: list[dict], cfg: dict, out: Path, jobs: int) -> Path:
     volatile = _tier2_volatile(out)
     sig = _load_sig(cfg)
     path = out / "calls.jsonl"
-    with private_out.open_file(path) as fh:
+    with private_out.replacing(path) as fh:
         for bcases in grouped.values():
             for case in bcases:
                 cid = case["case"]

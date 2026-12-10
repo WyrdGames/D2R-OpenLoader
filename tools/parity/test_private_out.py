@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -67,6 +68,30 @@ class GuardTests(WorkTreeFixture):
         self.assertEqual(self.tracked.read_text(), TRACKED)
         self.assertFalse((self.tree / "not-yet").exists())
 
+    def test_hard_links_keep_their_content(self):
+        def linked(name: str) -> Path:
+            path = self.outside / name
+            os.link(self.tracked, path)
+            return path
+
+        private_out.write_text(linked("a"), "private")
+        with private_out.replacing(linked("b")) as fh:
+            fh.write("private")
+        with private_out.new_log(linked("c")) as log:
+            log.write(b"private")
+        self.assertEqual(self.tracked.read_text(), TRACKED)
+        self.assertEqual({(self.outside / n).read_text() for n in "abc"}, {"private"})
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["a", "b", "c"])
+
+    def test_a_failed_write_leaves_the_earlier_file(self):
+        path = self.outside / "calls.jsonl"
+        private_out.write_text(path, "earlier")
+        with self.assertRaises(RuntimeError), private_out.replacing(path) as fh:
+            fh.write("half")
+            raise RuntimeError
+        self.assertEqual(path.read_text(), "earlier")
+        self.assertEqual([p.name for p in self.outside.iterdir()], ["calls.jsonl"])
+
     def test_remove_drops_a_link_not_its_target(self):
         link = self.link("patchsites.json", self.tracked)
         private_out.remove(link)
@@ -116,6 +141,14 @@ class ImporterOutputTests(WorkTreeFixture):
             link = self.link(name, self.tracked)
             self.assertEqual(self.quiet(surface.main, argv), 2)
             link.unlink()
+        self.assertEqual(self.tracked.read_text(), TRACKED)
+
+
+    def test_hard_linked_outputs(self):
+        run = write_run(self.outside)
+        out = self.outside / "calls.jsonl"
+        os.link(self.tracked, out)
+        self.assertEqual(self.quiet(rep.main, ["--run", str(run), "--reference", "r", "--out", str(out)]), 0)
         self.assertEqual(self.tracked.read_text(), TRACKED)
 
 

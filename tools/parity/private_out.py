@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import secrets
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path, PureWindowsPath
 from typing import IO
 
@@ -45,14 +49,34 @@ def new_dir(parent: Path | str) -> Path:
     return Path(tempfile.mkdtemp(prefix=stamp, dir=make_dir(parent)))
 
 
-def open_file(path: Path | str, mode: str = "w") -> IO:
+def _target(path: Path | str) -> Path:
     real = resolve(path)
     real.parent.mkdir(parents=True, exist_ok=True)
-    return real.open(mode, encoding=None if "b" in mode else "utf-8")
+    return real
+
+
+@contextlib.contextmanager
+def replacing(path: Path | str) -> Iterator[IO[str]]:
+    """A new text file that takes path's place on success, so an inode another name shares is never written."""
+    real = _target(path)
+    tmp = real.with_name(f".{secrets.token_hex(8)}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8") as fh:
+            yield fh
+        os.replace(tmp, real)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def new_log(path: Path | str) -> IO[bytes]:
+    """A new file for a child process to stream into, never an existing inode."""
+    real = _target(path)
+    real.unlink(missing_ok=True)
+    return real.open("xb")
 
 
 def write_text(path: Path | str, text: str) -> None:
-    with open_file(path) as fh:
+    with replacing(path) as fh:
         fh.write(text)
 
 
