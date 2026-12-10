@@ -3597,6 +3597,65 @@ void test_V278_chronicle_bindings_required() {
     reset_file_fakes();
 }
 
+int32_t g_short_id = 0;
+void body_write_unique_short() {
+    g_id_stream = FakeStream{};
+    g_id_stream.limit = write_wide() ? 15 : 11;
+    write_id(ex<SetUniqueFn>(1208), g_short_id, &g_id_stream);
+}
+
+/* V279: a field that does not fit the stream fails the save, though the game's writer reports nothing. */
+void test_V279_overflow_fails_save() {
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    int client = 0;
+    for (bool ext : {false, true}) {
+        for (int32_t id : {300, -1}) {
+            set_extended(ext);
+            reset_file_fakes();
+            g_short_id = id;
+            {
+                CtxScope outer(tls().write, ext);
+                g_orig_ret = 50;
+                g_orig_body = &body_write_unique_short;
+                FakeStream s;
+                CR_CHECK_EQ(ser(nullptr, &s, nullptr, 1), 0);
+                CR_CHECK(outer.ctx().failed);
+                CR_CHECK_EQ(g_id_stream.pos, size_t{0});
+                CR_CHECK(g_id_stream.error != 0);
+            }
+            std::vector<uint8_t> buf(0x200, 0);
+            int32_t n = 5;
+            reset_file_fakes();
+            make_player(10);
+            g_save_image = d2s_header(ext ? 0x44520005 : 0x69, "Rogue", 10);
+            g_orig_body = &body_write_unique_short;
+            CR_CHECK_EQ(writeSave(nullptr, &g_player, buf.data(), &n, 0x800, 0), 1);
+            CR_CHECK_EQ(n, 0);
+            finish(&client);
+            CR_CHECK_EQ(g_abort_calls, 1);
+            CR_CHECK_EQ(g_commit_calls, 0);
+        }
+    }
+    set_extended(false);
+    reset_fakes();
+
+    auto fails = [](auto&& write) {
+        CtxScope wc(tls().write, false);
+        FakeStream s;
+        s.limit = 0;
+        write(&s);
+        CR_CHECK(wc.ctx().failed);
+    };
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1222)(s, 0, 32); });
+    fails([](FakeStream* s) { ex<void(void*)>(1225)(s); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1235)(s, 1, 11); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1236)(s, 1, 8); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1059)(s, 1, 9); });
+    fails([](FakeStream* s) { ex<WriteFieldFn>(1060)(s, 1, 9); });
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3747,6 +3806,7 @@ int main() {
         test_V266_load_bindings_required();
         test_V268_upload_bindings_required();
         test_V278_chronicle_bindings_required();
+        test_V279_overflow_fails_save();
 
         test_V199_unbound_bindings();
         reset_fakes();

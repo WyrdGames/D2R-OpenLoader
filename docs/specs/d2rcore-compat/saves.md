@@ -344,6 +344,7 @@ The same probe and item-read handling as 1211, around the game's header reader (
 - **Width.** 16 bits when the write is wide, 12 bits otherwise. Wide follows the current write context; with none open, the write is wide. While saving is disabled (§1.7) it writes nothing and fails the write.
 - **"None"** is written as all ones for the width: `0xFFFF` wide, `0xFFF` retail.
 - **Largest id.** `0x7FFF` wide, `0xFFE` retail. A larger id fails the stream, marks the write failed and writes nothing for the field. A null or non-item unit fails the same way.
+- **No room.** The game's bit writer returns nothing. When it leaves the stream failed (an id or "none" that does not fit), the write is marked failed. The same holds for every field 1059, 1060, 1222, 1224, 1225, 1235 and 1236 write.
 
 What a refused id means for the player: through 1218 the item's result becomes 0 (§4.7). In a save, that fails the character or stash-page save and sets batch-failed, and 1221 cancels the batch, so no file is replaced and the previous save stays on disk. The item is never dropped, clamped or rewritten as "none"; the save keeps failing while the item exists. Outside a save (for-save flag clear) the failure stays inside that one serialization.
 
