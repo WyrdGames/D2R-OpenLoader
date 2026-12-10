@@ -87,6 +87,7 @@ endif()
 if(OPENLOADER_BUILD_TESTS)
   add_executable(ol_mapper_tests
     tests/test_main.cpp
+    tests/crash_report.cpp
     tests/pe_fixture.cpp
     tests/test_pe_validate.cpp
     tests/test_relocations.cpp
@@ -101,6 +102,9 @@ if(OPENLOADER_BUILD_TESTS)
   )
 
   target_link_libraries(ol_mapper_tests PRIVATE ol_mapper_core)
+  if(WIN32)
+    target_link_libraries(ol_mapper_tests PRIVATE dbghelp)
+  endif()
 
   target_include_directories(ol_mapper_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"

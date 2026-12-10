@@ -13,8 +13,10 @@ extern void run_mapping_tests();
 extern void run_exception_tests();
 extern void run_tls_tests();
 extern void run_integration_tests();
+extern void install_crash_report();
 
 int main(int argc, char* argv[]) {
+    install_crash_report();
     bool runAll = (argc < 2);
     auto want = [&](const char* name) {
         if (runAll) return true;
