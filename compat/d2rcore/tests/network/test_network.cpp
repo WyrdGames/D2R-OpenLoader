@@ -179,9 +179,11 @@ struct PushShape {
     int     flag = -1;
 };
 
+/* The game's string record: text pointer, length, capacity (bit 63 = not owned). */
 struct FakeChatFormat {
-    char    text[200];
-    int64_t length;
+    const char *text;
+    int64_t     length;
+    int64_t     capacity;
 };
 
 struct FakeChatArg {
@@ -192,8 +194,11 @@ struct FakeChatArg {
 struct FakeOwnedString {
     char   *data;
     int64_t size;
+    int64_t capacity;
+    int64_t reserved[2];
     bool    owns;
 };
+static_assert(offsetof(FakeOwnedString, owns) == 0x28, "owned string layout");
 
 struct FakeServerChat {
     uint8_t opcode;
@@ -881,18 +886,10 @@ static void setup_bindings(ol::cr::Bindings &b) {
                 offsetof(FakeChatData, dirty));
     b.set_field("game.field.chat_text.length",
                 offsetof(FakeChatText, length));
-    b.set_field("game.field.chat_format.text",
-                offsetof(FakeChatFormat, text));
-    b.set_field("game.field.chat_format.length",
-                offsetof(FakeChatFormat, length));
     b.set_field("game.field.chat_arg.value",
                 offsetof(FakeChatArg, value));
     b.set_field("game.field.chat_arg.present",
                 offsetof(FakeChatArg, present));
-    b.set_field("game.field.owned_string.data",
-                offsetof(FakeOwnedString, data));
-    b.set_field("game.field.owned_string.size",
-                offsetof(FakeOwnedString, size));
     b.set_field("game.field.owned_string.owns",
                 offsetof(FakeOwnedString, owns));
     b.set_field("game.field.server_chat_packet.kind",
@@ -1576,9 +1573,9 @@ static void V_1019_1() {
     uint64_t tagged = (54005ULL << 48) | 4ULL;
     g_roster_map[4] = &rec;
 
-    FakeChatFormat fmt{};
-    std::strcpy(fmt.text, "%s left");
-    fmt.length = static_cast<int64_t>(std::strlen(fmt.text));
+    // The text sits behind a pointer; the record's own bytes are not text.
+    static const char kLeft[] = "%s left";
+    FakeChatFormat fmt{kLeft, 7, 7};
     FakeChatArg arg1{tagged, true}, arg2{0, false};
     FakeOwnedString s1{}, s2{};
 
@@ -1592,9 +1589,9 @@ static void V_1019_1() {
 
 static void V_1019_2() {
     reset();
-    FakeChatFormat fmt{};
-    std::strcpy(fmt.text, "plain");
-    fmt.length = 5;
+    // No %s: exactly `length` bytes of the text are used.
+    static const char kPlain[] = "plain text";
+    FakeChatFormat fmt{kPlain, 5, 10};
     FakeChatArg arg1{0, false}, arg2{0, false};
 
     auto fn = g_exports.find_by_ordinal<
@@ -1609,7 +1606,7 @@ static void V_1019_3() {
     FakeChatFormat fmt{};
     fmt.length = 0;
     char owned_data[] = "hello";
-    FakeOwnedString s1{owned_data, 5, true};
+    FakeOwnedString s1{owned_data, 5, 5, {}, true};
     FakeChatArg arg1{0, false}, arg2{0, false};
 
     auto fn = g_exports.find_by_ordinal<
@@ -1617,6 +1614,25 @@ static void V_1019_3() {
     fn(&fmt, 3, 0, &arg1, &arg2, &s1, nullptr);
     CR_CHECK_EQ(g_mock.push_chat_count, 0);
     CR_CHECK(!g_freed_ptrs.empty());
+    CR_CHECK(!s1.owns);
+}
+
+/* A string whose capacity carries the not-owned bit is used as an argument
+ * but never freed; its owns flag is still cleared. */
+static void V_1019_4() {
+    reset();
+    static const char kJoined[] = "%s joined";
+    FakeChatFormat fmt{kJoined, 9, 9};
+    char name[] = "Akara";
+    FakeOwnedString s1{name, 5, 5 | INT64_MIN, {}, true};
+    FakeChatArg arg1{0, true}, arg2{0, false};
+
+    auto fn = g_exports.find_by_ordinal<
+        void(void*, uint8_t, int64_t, void*, void*, void*, void*)>(1019);
+    fn(&fmt, 3, 0, &arg1, &arg2, &s1, nullptr);
+    CR_CHECK_EQ(g_mock.push_chat_count, 1);
+    CR_CHECK(g_mock.last_pushed_text == "Akara joined");
+    CR_CHECK(g_freed_ptrs.empty());
     CR_CHECK(!s1.owns);
 }
 
@@ -2557,7 +2573,7 @@ int main() {
     V_1017_1(); V_1017_2(); V_1017_3(); V_1017_4(); V_1017_5();
     V_1017_6(); V_1017_7();
     V_1018_1(); V_1018_2(); V_1018_3();
-    V_1019_1(); V_1019_2(); V_1019_3();
+    V_1019_1(); V_1019_2(); V_1019_3(); V_1019_4();
     V_1020_1(); V_1020_2();
     V_1021_1(); V_1021_2();
     V_1022_1(); V_1022_2(); V_1022_3();

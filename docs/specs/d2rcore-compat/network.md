@@ -179,7 +179,7 @@ copies from it and never frees it.
 | 1357 | `RemoveClientFromGame` | `void (Game* game, int32 clientId, int64 passthrough1, int64 passthrough2)` |
 | 1358 | `ResetPacketStreamParser` | `bool (PacketReader* reader)` |
 
-All pointer types are opaque. Their members are reached only through `game.field.*` bindings. `ByteSpan` is a pair of byte pointers `(begin, end)`; `ErrorText` starts with a text pointer (`game.field.error_text.text`); `ChatArg` is `(value, present)` (`game.field.chat_arg.value`, `.present`); `OwnedString` exposes `game.field.owned_string.data`, `.size`, `.owns`.
+All pointer types are opaque. Their members are reached only through `game.field.*` bindings. `ByteSpan` is a pair of byte pointers `(begin, end)`; `ErrorText` starts with a text pointer (`game.field.error_text.text`); `ChatArg` is `(value, present)` (`game.field.chat_arg.value`, `.present`); `ChatFormat` is the game's string record `{text, length, capacity}`. `OwnedString` starts with that record (capacity bit 63 set means not owned) and exposes `game.field.owned_string.owns`.
 
 ## 3. Export behaviour
 
@@ -262,13 +262,13 @@ Fields: `kind`, `color`, `unit_id`, `first` (identity), all `game.field.system_p
 ### 3.8 1019 `PushClientChatEntry`
 
 The original is not called.
-1. Build `text` (capacity `game.const.chat_text_max`): fails when `fmt` is null or its `game.field.chat_format.length` is 0. `ArgText(arg, s)` is `NameForIdentity(arg.value)` when `arg` is present and that name is non-empty; else the text of `s` when `s.owns` and `s.size` is non-zero; else "". With `fmtText = game.field.chat_format.text` (or ""):
+1. Build `text` (capacity `game.const.chat_text_max`): fails when `fmt` is null or its length is 0. `ArgText(arg, s)` is `NameForIdentity(arg.value)` when `arg` is present and that name is non-empty; else the text of `s` when `s.owns` and `s.size` is non-zero; else "". With `fmtText` the text `fmt` points to (or ""):
    - `arg1` and `arg2` both present: `format(fmtText, ArgText(arg1, s1), ArgText(arg2, s2))`; only `arg1` present: `format(fmtText, ArgText(arg1, s1))`; only `arg2` present: `format(fmtText, "", ArgText(arg2, s2))`.
-   - Neither present: `fmtText` cut to the capacity if it contains no `%s`, else `format(fmtText, "", "")`.
+   - Neither present: the first `length` bytes of `fmtText`, cut to the capacity, if it contains no `%s`; else `format(fmtText, "", "")`.
    - Success means a non-empty `text`.
 2. Success: `PushChatText(0, color, 0, text)`. Failure: log only.
 3. Clear `arg1.present` and `arg2.present` (when non-null).
-4. For `s1` and `s2` (when non-null) with `owns` set: if `size >= 0` and `data` is non-null, free `data` with `game.fn.allocator_free(game.fn.default_allocator(), data)`; then clear `owns`.
+4. For `s1` and `s2` (when non-null) with `owns` set: if the capacity's bit 63 is clear and `data` is non-null, free `data` with `game.fn.allocator_free(game.fn.default_allocator(), data)`; then clear `owns`.
 
 ### 3.9 1020 `HandleClientEndGameCommand`
 
@@ -428,7 +428,7 @@ If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_st
 | `game.const.packet_client_chat`, `client_chat_min_size`, `client_chat_header_size`, `client_chat_tail_prefix_bits`, `client_chat_debug_tail_size`; `game.field.client_chat_packet.kind`, `.subkind`; `game.field.client_chat_tail.first`, `.second` | constants, fields | client chat packet |
 | `game.const.packet_server_chat`, `server_chat_sender_max`, `server_chat_text_max`; `game.field.server_chat_packet.kind`, `.language`, `.unit_kind`, `.unit_id`, `.style`, `.color`, `.sender`, `.text` | constants, fields | server chat packet |
 | `game.const.chat_kind_normal`, `chat_style_normal`, `chat_style_notice`, `chat_color_player`, `chat_color_notice`, `color_escape_name`, `color_escape_text`, `chat_line_max`, `chat_text_max`, `chat_keep_visible_frames` | constants | chat presentation |
-| `game.fn.chat_data`, `game.field.chat_data.dirty`, `game.field.chat_text.length`, `game.field.chat_format.text`, `.length`, `game.field.chat_arg.value`, `.present`, `game.field.owned_string.data`, `.size`, `.owns`, `game.fn.default_allocator`, `allocator_free` | functions, fields | chat entries and owned strings |
+| `game.fn.chat_data`, `game.field.chat_data.dirty`, `game.field.chat_text.length`, `game.field.chat_arg.value`, `.present`, `game.field.owned_string.owns`, `game.fn.default_allocator`, `allocator_free` | functions, fields | chat entries and owned strings |
 | `game.var.debug_command_point_a`, `debug_command_point_b`, `debug_command_argument`, `game.fn.console_context`, `run_debug_command` | globals, functions | remote console commands |
 | `game.field.system_packet.kind`, `.color`, `.unit_id`, `.first`; `game.const.system_kind_join`, `_leave`, `_social`, `_reload_a`, `_reload_b`, `string_player_joined`, `string_player_left` | fields, constants | system messages |
 | `game.fn.find_roster_record`, `social_display_name`, `social_message_format`, `localized_string`; `game.field.roster_record.name`, `.alt_name`, `.social_name`; `game.const.roster_alt_name_max`, `roster_social_name_max` | functions, fields, constants | roster records |

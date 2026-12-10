@@ -1154,12 +1154,9 @@ static void EXPORT_PushClientChatEntry(
     void *arg1, void *arg2,
     void *s1, void *s2) noexcept
 {
-    intptr_t f_fmt_text = g_field("game.field.chat_format.text");
-    intptr_t f_fmt_len  = g_field("game.field.chat_format.length");
+    using chat_abi::StringRecord;
     intptr_t f_arg_val  = g_field("game.field.chat_arg.value");
     intptr_t f_arg_pres = g_field("game.field.chat_arg.present");
-    intptr_t f_os_data  = g_field("game.field.owned_string.data");
-    intptr_t f_os_size  = g_field("game.field.owned_string.size");
     intptr_t f_os_owns  = g_field("game.field.owned_string.owns");
 
     intptr_t text_max = g_const("game.const.chat_text_max");
@@ -1176,19 +1173,17 @@ static void EXPORT_PushClientChatEntry(
             }
         }
         if (s) {
-            bool owns = rd<bool>(s, f_os_owns);
-            int64_t sz = rd<int64_t>(s, f_os_size);
-            if (owns && sz > 0) {
-                const char *d = rd<const char *>(s, f_os_data);
-                if (d) return d;
-            }
+            const auto *str = static_cast<const StringRecord *>(s);
+            if (rd<bool>(s, f_os_owns) && str->size != 0 && str->data)
+                return str->data;
         }
         return "";
     };
 
-    if (fmt_obj && rd<int64_t>(fmt_obj, f_fmt_len) > 0) {
-        const char *ftext = rd_str(fmt_obj, f_fmt_text);
-        if (!ftext) ftext = "";
+    /* The format is a string record: a pointer to its text, then its length. */
+    const auto *fmt = static_cast<const StringRecord *>(fmt_obj);
+    if (fmt && fmt->size > 0) {
+        const char *ftext = fmt->data ? fmt->data : "";
 
         bool a1p = arg1 && rd<bool>(arg1, f_arg_pres);
         bool a2p = arg2 && rd<bool>(arg2, f_arg_pres);
@@ -1203,9 +1198,10 @@ static void EXPORT_PushClientChatEntry(
             std::snprintf(text_buf.data(), text_buf.size(), ftext, "", t2);
         } else {
             if (!std::strstr(ftext, "%s")) {
-                std::strncpy(text_buf.data(), ftext,
-                             static_cast<size_t>(text_max));
-                text_buf[static_cast<size_t>(text_max)] = '\0';
+                size_t n = std::min(static_cast<size_t>(fmt->size),
+                                    static_cast<size_t>(text_max));
+                std::memcpy(text_buf.data(), ftext, n);
+                text_buf[n] = '\0';
             } else {
                 std::snprintf(text_buf.data(), text_buf.size(),
                               ftext, "", "");
@@ -1221,13 +1217,14 @@ static void EXPORT_PushClientChatEntry(
     if (arg1) wr<bool>(arg1, f_arg_pres, false);
     if (arg2) wr<bool>(arg2, f_arg_pres, false);
 
+    /* A string the game marks not-owned (capacity bit 63) is never freed. */
     auto free_os = [&](void *s) {
         if (!s) return;
         bool owns = rd<bool>(s, f_os_owns);
         if (!owns) return;
-        int64_t sz = rd<int64_t>(s, f_os_size);
-        void *data = rd<void *>(s, f_os_data);
-        if (sz >= 0 && data) {
+        const auto *str = static_cast<const StringRecord *>(s);
+        void *data = const_cast<char *>(str->data);
+        if (str->capacity >= 0 && data) {
             auto alloc_fn = reinterpret_cast<void *(*)()>(
                 g_fn("game.fn.default_allocator"));
             auto free_fn = reinterpret_cast<void (*)(void *, void *)>(
