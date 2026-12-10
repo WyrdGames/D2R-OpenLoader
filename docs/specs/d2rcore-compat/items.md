@@ -193,7 +193,7 @@ Return 0 unless the item is usable (`game.fn.item_is_usable`), is a charm (`game
 
 ### 4.5 `CanEquipItemPairTargetDefault` (1080), `CanEquipItemPairTargetLocationModel` (1081)
 
-`int32_t (void* unit, void* firstItem, void* secondItem, int32_t bodyLocation)`. The game passes four arguments. Each answers the pair question with a `flags` word of its own: through `svc.grp02.can_equip_item_pair` when a host binds it, otherwise by the built-in rules of the Group 02 export `CanEquipItemPair` (see pluginsdk.md §3.4, shared code in `d2rcore_equip_pair.hpp`). A built-in answer needs every name that header reads; the items group lists them as required, so the host does not attach without them. The built-in rules do not read a mod's CharStats extension columns (they count as absent). The result is returned as a 32-bit 1 or 0, because the game tests all of `eax`:
+`int32_t (void* unit, void* firstItem, void* secondItem, int32_t bodyLocation)`. The game passes four arguments. Each forwards them to the Group 02 export `CanEquipItemPair` (ordinal 2003, through the cross-group dispatch table) with a `flags` word of its own, and returns the result as a 32-bit 1 or 0, because the game tests all of `eax`:
 
 | Ordinal | `flags` passed to `CanEquipItemPair` |
 |---|---|
@@ -205,7 +205,7 @@ Return 0 unless the item is usable (`game.fn.item_is_usable`), is a charm (`game
 Signature: forwarded unchanged to `game.fn.item_check_requirements`.
 
 1. `r = game.fn.item_check_requirements(...)` with all arguments.
-2. If `unit` and `r` are non-zero, `bodyLocation` is a weapon slot, and the unit has an inventory (`game.fn.unit_get_inventory`): `other` = the item equipped in the opposite weapon slot (`game.fn.inventory_get_equipped_item(inventory, opposite)`, may be null), where the opposite slots are `body_loc_right_hand` ↔ `body_loc_left_hand` and `body_loc_right_hand_alt` ↔ `body_loc_left_hand_alt` (all `game.const`). If the pair check (service when bound, otherwise built-in rules) with `CanEquipItemPairEnforceCharStatsOffHandRestriction` rejects `(unit, item, other, bodyLocation)`, return 0; an unbound name the built-in rules need also rejects.
+2. If `unit` and `r` are non-zero, `bodyLocation` is a weapon slot, and the unit has an inventory (`game.fn.unit_get_inventory`): `other` = the item equipped in the opposite weapon slot (`game.fn.inventory_get_equipped_item(inventory, opposite)`, may be null), where the opposite slots are `body_loc_right_hand` ↔ `body_loc_left_hand` and `body_loc_right_hand_alt` ↔ `body_loc_left_hand_alt` (all `game.const`). If `CanEquipItemPair(unit, item, other, bodyLocation, CanEquipItemPairEnforceCharStatsOffHandRestriction)` (SDK flag) is false, return 0.
 3. Return `r`.
 
 ## 5. Chronicle and recipients
@@ -346,7 +346,7 @@ If `svc.panel.player_page_open_with_stock_inventory()`: look up `"InventoryItemT
 
 **Implemented in this group** (`compat/d2rcore/items/`): `Localize`, `LocalPlayer`, `InputSource`, `tls.inactive_charm_pending`, `tls.property_overlay`, the tooltip cache and `AnalyseRanges` (§7.7), contribution placement (§7.3 step 5), the Chronicle table (§5), `ConfirmCustomPagePlacement` (§3.6), and `CustomPageGridActivate` and `PageGridMove` (below).
 
-**Provided by open services** (OpenLoaderCore, through the cross-group dispatch table), with the contracts below: `svc.inventory.*` (Inventory service 5), `svc.panel.*` (Panel service 4), `svc.shared_event.*` (SharedEvent service 9), `svc.item_interaction.*` (ItemInteraction service 17), `svc.ui.*` (§6.1 tables), and `svc.settings.items`. `svc.grp02.can_equip_item_pair` is an optional override of the built-in pair rules. Tests stub each of them on the fakegame.
+**Provided by open services** (OpenLoaderCore, through the cross-group dispatch table), with the contracts below: `svc.inventory.*` (Inventory service 5), `svc.panel.*` (Panel service 4), `svc.shared_event.*` (SharedEvent service 9), `svc.item_interaction.*` (ItemInteraction service 17), `svc.ui.*` (§6.1 tables), `svc.settings.items`, and Group 02 `CanEquipItemPair`. Tests stub each of them on the fakegame.
 
 Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsupported 2, Unavailable 3, Conflict 4, NotFound 5, Busy 6, OwnerInactive 7, OwnerMismatch 8, StaleHandle 9, CallbackFault 10, PolicyRejected 11). `PageUse` = `{handle, revision, w, h}` (all zero = none). `OwnerKey` = the host's plugin-owner key (opaque, copyable). `PageHandle` = SDK `PageRegistrationHandle`. `ResolvedPage` = `{Unit* player, w, h}`. `GridClaim` = `{OwnerKey owner, PageHandle page, Widget* grid, bool set}`. `GridClass` = Native 0, Bound 1, NativeWhileBound 2, Orphan 3. `ItemList` = an ordered list of `Item*` with a count. `Contribution` = `{ItemTooltipRegion region, ItemTooltipPosition position, ItemTooltipAnchor anchor, ItemTooltipFallback fallback, int32 priority, int32 slot, uint64 sequence, string text}` (SDK enums; `sequence` = registration order).
 
@@ -461,12 +461,11 @@ Vectors use the fakegame's own constant values; names below are the `game.const`
 | V30 | 1049 | grid Native | put | original result |
 | V31 | 1050 | grid Bound; page 4×3; cell 1,1 | pickup | `local_page_move(..., PageToCursor, 1, 1)`; original not called |
 | V32 | 1050 | grid Native | pickup | original called |
-| V33 | 1080 | pair service bound, returns true | call with args A..D and junk in a fifth slot | stub got A..D and the enforce flag; result 1 |
-| V34 | 1081 | pair service bound, returns false | call with args A..D and junk in a fifth slot | stub got A..D and flags 0; result 0 |
+| V33 | 1080 | `CanEquipItemPair` stub returns true | call with args A..D and junk in a fifth slot | stub got A..D and the enforce flag; result 1 |
+| V34 | 1081 | stub returns false | call with args A..D and junk in a fifth slot | stub got A..D and flags 0; result 0 |
 | V35 | 1371 | slot equal to `belt_slot_count` | call | original called |
 | V36 | 1371 | slot 2; belt item; listener consumes | call | original not called |
-| V37 | 1082 | bodyLocation right hand; left hand holds X; pair service false; requirements 1 | call | 0; stub got `(unit, item, X, right hand, EnforceCharStatsOffHandRestriction)` |
-| V37b | 1080, 1081, 1082 | pair service unbound; a launcher with its ammunition / two two-handed items | call | 1 / 0; a required name unbound: 0 |
+| V37 | 1082 | bodyLocation right hand; left hand holds X; `CanEquipItemPair` false; requirements 1 | call | 0; stub got `(unit, item, X, right hand, EnforceCharStatsOffHandRestriction)` |
 | V38 | 1082 | bodyLocation not a weapon slot; requirements 1 | call | 1 |
 | V39 | 1101 | runeword + chronicle preview, no range preview | call | true |
 | V40 | 1101 | all three flags | call | false |

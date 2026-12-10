@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "openloader/compat/d2rcore_seam.h"
-#include "openloader/compat/d2rcore_equip_pair.hpp"
 #include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "items_types.h"
@@ -21,7 +20,7 @@
 
 using namespace ol::cr::items;
 
-/* Start-up requires the fields of the exports with no original to fall back on, the panel message, the session and unit flags and the equip-pair rules the group reads. */
+/* Start-up requires the fields of the exports with no original to fall back on, the panel message and the session and unit flags the group reads. */
 extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
     {"game.field.string_view.data", OL_CR_BIND_FIELD},
     {"game.field.unique_record.carry_one_group", OL_CR_BIND_FIELD},
@@ -41,39 +40,6 @@ extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
     {"game.const.unit_flag_pending_removal", OL_CR_BIND_CONST},
     {"game.const.session_role_listen_bit", OL_CR_BIND_CONST},
     {"game.const.session_role_offline", OL_CR_BIND_CONST},
-    {"game.fn.item_get_type_id", OL_CR_BIND_FN},
-    {"game.fn.get_data_tables", OL_CR_BIND_FN},
-    {"game.fn.item_is_type", OL_CR_BIND_FN},
-    {"game.fn.get_item_record", OL_CR_BIND_FN},
-    {"game.fn.get_monstats_record", OL_CR_BIND_FN},
-    {"game.field.unit.kind", OL_CR_BIND_FIELD},
-    {"game.field.unit.class_id", OL_CR_BIND_FIELD},
-    {"game.field.unit.game_version", OL_CR_BIND_FIELD},
-    {"game.field.tables.item_types.rows", OL_CR_BIND_FIELD},
-    {"game.field.tables.item_types.count", OL_CR_BIND_FIELD},
-    {"game.field.itemtype_record_ammo_type", OL_CR_BIND_FIELD},
-    {"game.field.itemtype_record_launcher_type", OL_CR_BIND_FIELD},
-    {"game.field.item_record_two_handed", OL_CR_BIND_FIELD},
-    {"game.field.item_record_one_or_two_handed", OL_CR_BIND_FIELD},
-    {"game.field.monster_record_hand_itemtype_primary", OL_CR_BIND_FIELD},
-    {"game.field.monster_record_hand_itemtype_secondary", OL_CR_BIND_FIELD},
-    {"game.const.item_type_row_stride", OL_CR_BIND_CONST},
-    {"game.const.itemtype_weapon", OL_CR_BIND_CONST},
-    {"game.const.itemtype_charstats_offhand", OL_CR_BIND_CONST},
-    {"game.const.itemtype_dual_wield_same", OL_CR_BIND_CONST},
-    {"game.const.class_charstats_offhand", OL_CR_BIND_CONST},
-    {"game.const.class_dual_wield_any", OL_CR_BIND_CONST},
-    {"game.const.class_dual_wield_same_type", OL_CR_BIND_CONST},
-    {"game.const.class_one_or_two_hand", OL_CR_BIND_CONST},
-    {"game.const.body_locations_hands", OL_CR_BIND_CONST},
-    {"game.const.body_loc_right_hand", OL_CR_BIND_CONST},
-    {"game.const.body_loc_right_hand_alt", OL_CR_BIND_CONST},
-    {"game.const.unit_kind_player", OL_CR_BIND_CONST},
-    {"game.const.unit_kind_monster", OL_CR_BIND_CONST},
-    {"game.const.unit_kind_item", OL_CR_BIND_CONST},
-    {"game.const.equip_pair_enforce_flag", OL_CR_BIND_CONST},
-    {"game.const.body_loc_left_hand", OL_CR_BIND_CONST},
-    {"game.const.body_loc_left_hand_alt", OL_CR_BIND_CONST},
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -905,22 +871,14 @@ bool UniqueItemsShareCarryOneGroup(const void* first, const void* second) {
     return g1 != 0 && g1 == g2;
 }
 
-/* The host's service decides the pair when it has one; otherwise the rules in d2rcore_equip_pair.hpp do, and they refuse when a name they read is unbound. */
-bool PairAllowed(void* unit, void* firstItem, void* secondItem,
-                 int32_t bodyLocation, uint32_t flags) {
-    auto svc = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
-                   "svc.grp02.can_equip_item_pair");
-    if (svc) return svc(unit, firstItem, secondItem, bodyLocation, flags);
-    return ol::cr::equip_pair::can_equip(g_b, unit, firstItem, secondItem,
-                                         bodyLocation, flags);
-}
-
 /* 4.5 CanEquipItemPairTargetDefault (1080) &
        CanEquipItemPairTargetLocationModel (1081) */
 // Both return a 32-bit 0 or 1: the game tests all of eax, not only al.
 int32_t can_equip_pair_target(void* unit, void* firstItem, void* secondItem,
                               int32_t bodyLocation, uint32_t flags) {
-    return PairAllowed(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
+    auto fn = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
+                  "svc.grp02.can_equip_item_pair");
+    return fn && fn(unit, firstItem, secondItem, bodyLocation, flags) ? 1 : 0;
 }
 
 // The game passes four arguments; each export supplies its own flags word.
@@ -965,9 +923,11 @@ int32_t CheckInventorySlotItemRequirements(
     auto gei = BFn<void*(void*, intptr_t)>("game.fn.inventory_get_equipped_item");
     void* other = gei ? gei(inv, opposite) : nullptr;
 
+    auto cep = BFn<bool(void*, void*, void*, int32_t, uint32_t)>(
+                   "svc.grp02.can_equip_item_pair");
     uint32_t flag = static_cast<uint32_t>(
                         BCst("game.const.equip_pair_enforce_flag"));
-    if (!PairAllowed(unit, item, other, bodyLocation, flag))
+    if (cep && !cep(unit, item, other, bodyLocation, flag))
         return 0;
     return r;
 }

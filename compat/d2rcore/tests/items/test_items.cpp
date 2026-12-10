@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
-#include "equip_pair_fixture.hpp"
 #include "items_types.h"
 
 #include <algorithm>
@@ -616,9 +615,6 @@ static const char* g_missing_ptr = nullptr;
 static void* g_root_ui_ptr = nullptr;
 static FSession g_session_obj{};
 
-static bool g_pair_service = true;
-static const ol_cr_bindings_t* g_main_bindings = nullptr;
-
 static void register_all(ol::cr::Bindings& b) {
     /* game.fn */
     auto S = [&](const char* n, auto fn) {
@@ -720,7 +716,7 @@ static void register_all(ol::cr::Bindings& b) {
     S("svc.item_interaction.dispatch_inventory_use",         fake_dispatch_inv);
     S("svc.item_interaction.dispatch_belt_use",              fake_dispatch_belt);
     S("svc.settings.items",                                  fake_settings);
-    if (g_pair_service) S("svc.grp02.can_equip_item_pair",   fake_can_equip);
+    S("svc.grp02.can_equip_item_pair",                       fake_can_equip);
 
     /* game.var */
     b.set_var("game.var.missing_string_text", &g_missing_ptr);
@@ -1459,55 +1455,6 @@ static void V37() {
     CR_CHECK(ts.equip_pair_args[4] == reinterpret_cast<void*>(uintptr_t(C_EQUIP_ENFORCE)));
 }
 
-/* V37b: no service bound, so the built-in equip-pair rules answer 1080, 1081 and 1082; a name they read being unbound refuses */
-static void run_builtin_pair(const char* skip) {
-    namespace E = eqfx;
-    g_pair_service = false;
-    ol::cr::Bindings b3;
-    ol::cr::ExportTable et3;
-    register_all(b3);
-    E::bind(b3, skip);
-    ol_cr_register_items(et3.get(), b3.get());
-    auto* saved = g_et;
-    g_et = &et3;
-    const bool bound = skip == nullptr;
-
-    ts.reset();
-    E::g.reset();
-    E::g.rows[0].ammo = 6;
-    E::g.rows[1].launcher = 5;
-    E::Obj* launcher = E::g.item(0, 0, {});
-    E::Obj* arrow = E::g.item(1, 0, {6});
-    E::Obj* shield = E::g.item(2, 0, {});
-    E::Obj* player = E::g.unit(E::kPlayer, 2);
-
-    using Pair = int32_t(void*, void*, void*, int32_t);
-    CR_CHECK_EQ(EX<Pair>(1080)(player, launcher, arrow, E::kBody), bound ? 1 : 0);
-    CR_CHECK_EQ(EX<Pair>(1081)(player, arrow, launcher, E::kBody), bound ? 1 : 0);
-    CR_CHECK_EQ(EX<Pair>(1080)(player, arrow, shield, E::kBody), 0);
-    CR_CHECK_EQ(EX<Pair>(1081)(player, shield, arrow, E::kBody), 0);
-
-    int inv_dummy;
-    ts.check_req_ret = 1;
-    ts.inventory_ret = &inv_dummy;
-    using Req = int32_t(void*, void*, void*, void*, uint64_t, uint64_t, int32_t);
-    ts.equipped_item_ret = arrow;
-    CR_CHECK_EQ(EX<Req>(1082)(launcher, player, nullptr, nullptr, 0, 0, E::kRightHand), bound ? 1 : 0);
-    ts.equipped_item_ret = shield;
-    CR_CHECK_EQ(EX<Req>(1082)(arrow, player, nullptr, nullptr, 0, 0, E::kRightHand), 0);
-
-    g_et = saved;
-    g_pair_service = true;
-    ol::cr::ExportTable scratch;
-    ol_cr_register_items(scratch.get(), g_main_bindings);
-}
-
-static void V37b() {
-    run_builtin_pair(nullptr);
-    run_builtin_pair("game.fn.get_monstats_record");
-    run_builtin_pair("game.field.tables.item_types.rows");
-}
-
 /* V38: bodyLocation not a weapon slot → 1 */
 static void V38() {
     ts.reset();
@@ -2071,7 +2018,6 @@ int main(int argc, char** argv) {
     ol::cr::ExportTable exports;
     register_all(bindings);
     ol_cr_register_items(exports.get(), bindings.get());
-    g_main_bindings = bindings.get();
     g_et = &exports;
 
     CR_CHECK_EQ(exports.count(), 28u);
@@ -2088,7 +2034,7 @@ int main(int argc, char** argv) {
     V31(); V32();
     V33(); V34();
     V35(); V36();
-    V37(); V37b(); V38();
+    V37(); V38();
     V39(); V40();
     V41(); V42();
     V43(); V44(); V45();
