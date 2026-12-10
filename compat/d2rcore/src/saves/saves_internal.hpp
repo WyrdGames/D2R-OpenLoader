@@ -43,6 +43,7 @@ inline constexpr size_t kD2sLevelOffset = 0x1B;
 inline constexpr size_t kD2sNameOffset = 0x12B;
 inline constexpr size_t kD2sNameMax = 61;
 inline constexpr uint32_t kStashPageHeaderBytes = 0x40;
+inline constexpr int32_t kStashPageMaxBytes = 0xFFFF;
 inline constexpr uint8_t kStashKindMax = 2;
 inline constexpr uint32_t kStashHeaderFormatMax = 2;
 inline constexpr uint32_t kStashGoldMax = 0x7FFFFFFFu;

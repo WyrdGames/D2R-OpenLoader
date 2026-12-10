@@ -3419,6 +3419,88 @@ void test_V264_game_arity() {
     reset_file_fakes();
 }
 
+/* V265: a stash section the u16 page length cannot hold is refused and the batch aborts. */
+void test_V265_oversized_stash_section() {
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(exp, SectionFn, 1217);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        for (bool isAdv : {true, false}) {
+            for (int32_t len : {65535, 65536, 0x100000}) {
+                reset_file_fakes();
+                make_player(1);
+                auto page = stash_page(0, 68, 0);
+                const auto before = page;
+                g_orig_ret = len;
+                const bool fits = len <= 0xFFFF;
+                CR_CHECK_EQ(isAdv ? adv(nullptr, &g_player, page.data(), 0) : exp(nullptr, &g_player, page.data()),
+                            fits ? len : 0);
+                CR_CHECK_EQ(tls().batchFailed, !fits);
+                CR_CHECK_EQ(page == before, !fits);
+                CR_CHECK_EQ(log_has('E', "a stash page header can record"), !fits);
+                finish(nullptr);
+                CR_CHECK_EQ(g_commit_calls, fits ? 1 : 0);
+                CR_CHECK_EQ(g_abort_calls, fits ? 0 : 1);
+            }
+        }
+    }
+    set_extended(false);
+}
+
+/* V266: 1214 and 1215 refuse without calling the game when a binding their checks need is missing. */
+void test_V266_load_bindings_required() {
+    const char* const streamNames[] = {
+        "game.field.client.save_streams", "game.field.client.save_stream_count",
+        "game.field.save_stream.data",    "game.field.save_stream.size",
+        "game.const.save_stream_stride",
+    };
+    const char* const loadNames[] = {
+        "game.fn.unit_room",
+        "game.fn.end_death_room_cleanup",
+        "game.fn.end_death_unit_cleanup",
+        "game.fn.client_reset_save_streams",
+        "game.field.unit.kind",
+        "game.field.unit.id",
+    };
+    auto retail = d2s_header(0x69, "Rogue", 10);
+    auto tab = empty_tab(0x69, 0);
+    FakeSaveStream streams[2] = {{retail.data(), 403, 0}, {tab.data(), 68, 0}};
+    FakeClient client;
+    client.streams = streams;
+    client.count = 2;
+
+    auto run = [&](const char* omit, bool stashRefused) {
+        g_ext = false;
+        ol::cr::Bindings nb;
+        setup_bindings(nb, omit);
+        ol::cr::ExportTable et;
+        register_fake_widestats(et);
+        ol_cr_register_saves(et.get(), nb.get());
+        auto find = [&](uint32_t ordinal) { return ol_cr_export_table_find_by_ordinal(et.get(), ordinal); };
+        auto* process = reinterpret_cast<ProcessFn*>(find(1215));
+        auto* stash = reinterpret_cast<StashFn*>(find(1214));
+
+        for (FakeClient* c : {&client, static_cast<FakeClient*>(nullptr)}) {
+            reset_file_fakes();
+            void* out = &client;
+            CR_CHECK_EQ(process(nullptr, c, retail.data(), 403, &out, nullptr, 0, 0, 0x69), kResultBadSave);
+            CR_CHECK(out == nullptr);
+            CR_CHECK_EQ(g_orig_calls, 0);
+            CR_CHECK(log_has('E', "so the load cannot be checked"));
+            CR_CHECK(log_has('E', omit));
+        }
+        reset_file_fakes();
+        CR_CHECK_EQ(stash(nullptr, &client, &g_player), stashRefused ? kResultStashFailed : 0);
+        CR_CHECK_EQ(g_orig_calls, stashRefused ? 0 : 1);
+        CR_CHECK_EQ(log_has('E', "so its pages cannot be checked"), stashRefused);
+    };
+    for (const char* name : streamNames) run(name, true);
+    for (const char* name : loadNames) run(name, false);
+    resolve_bindings(g_bindings->get(), g_exports);
+    reset_file_fakes();
+}
+
 /* ===================================================================== */
 /* Unbound bindings                                                       */
 /* ===================================================================== */
@@ -3565,6 +3647,8 @@ int main() {
         test_V262_isc_byte_columns();
         test_V263_isc_csv_signed_flag();
         test_V264_game_arity();
+        test_V265_oversized_stash_section();
+        test_V266_load_bindings_required();
 
         test_V199_unbound_bindings();
         reset_fakes();

@@ -8,6 +8,7 @@
 #include "saves_internal.hpp"
 
 #include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
@@ -24,10 +25,14 @@ struct Need {
     ol_cr_binding_kind_t kind;
 };
 
-const char* first_unbound(std::initializer_list<Need> needs) {
-    for (const Need& n : needs)
-        if (!g().raw || !ol_cr_bindings_is_bound(g().raw, n.name, n.kind)) return n.name;
+const char* first_unbound(const Need* begin, const Need* end) {
+    for (const Need* n = begin; n != end; ++n)
+        if (!g().raw || !ol_cr_bindings_is_bound(g().raw, n->name, n->kind)) return n->name;
     return nullptr;
+}
+
+const char* first_unbound(std::initializer_list<Need> needs) {
+    return first_unbound(needs.begin(), needs.end());
 }
 
 void log_unbound(const char* exportName, const char* binding) {
@@ -65,10 +70,8 @@ constexpr Need kStreamNeeds[] = {
     {"game.const.save_stream_stride", OL_CR_BIND_CONST},
 };
 
-bool streams_ready(const char* exportName) {
-    for (const Need& n : kStreamNeeds)
-        if (!ready(exportName, {n})) return false;
-    return true;
+const char* unbound_stream_binding() {
+    return first_unbound(std::begin(kStreamNeeds), std::end(kStreamNeeds));
 }
 
 std::string player_name(void* unit) {
@@ -85,6 +88,11 @@ const char* format_name(bool wide) { return wide ? "extended" : "retail"; }
 std::string file_label(const uint8_t* data, size_t len) {
     std::string name = d2s_name(data, len);
     return name.empty() ? "<unknown>" : name + ".d2s";
+}
+
+void log_stash_unchecked(const char* binding, const std::string& character) {
+    log_line(kError, "Shared stash rejected: %s is not bound, so its pages cannot be checked. The "
+                     "stash of \"%s\" was left unchanged.", binding, character.c_str());
 }
 
 void log_stash_rejected(const std::string& character) {
@@ -298,14 +306,20 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         *outPlayer = nullptr;
         return kResultBadSave;
     }
-    bool guarded = streams_ready(kName) &&
-                   ready(kName, {{"game.fn.unit_room", OL_CR_BIND_FN},
+    const char* missing = unbound_stream_binding();
+    if (!missing)
+        missing = first_unbound({{"game.fn.unit_room", OL_CR_BIND_FN},
                                  {"game.fn.end_death_room_cleanup", OL_CR_BIND_FN},
                                  {"game.fn.end_death_unit_cleanup", OL_CR_BIND_FN},
                                  {"game.fn.client_reset_save_streams", OL_CR_BIND_FN},
                                  {"game.field.unit.kind", OL_CR_BIND_FIELD},
                                  {"game.field.unit.id", OL_CR_BIND_FIELD}});
-    if (!guarded) return orig(game, client, data, size, outPlayer, a6, a7, a8, version);
+    if (missing) {
+        *outPlayer = nullptr;
+        log_line(kError, "Character save rejected: %s is not bound, so the load cannot be checked. "
+                         "File \"%s\" was left unchanged.", missing, file_label(data, size).c_str());
+        return kResultBadSave;
+    }
 
     std::vector<SaveStream> streams;
     if (client && (!client_streams(client, &streams) || !stash_streams_valid(streams))) {
@@ -337,7 +351,10 @@ static int32_t ReadSharedStashStreams(void* game, void* client, void* player) {
     static constexpr const char* kName = "ReadSharedStashStreams";
     auto orig = need_original<int32_t(void*, void*, void*)>(kName, "game.fn.ReadSharedStashStreams.original");
     if (!orig || !client) return kResultStashFailed;
-    if (!streams_ready(kName)) return orig(game, client, player);
+    if (const char* missing = unbound_stream_binding()) {
+        log_stash_unchecked(missing, player_name(player));
+        return kResultStashFailed;
+    }
     std::vector<SaveStream> streams;
     if (!client_streams(client, &streams) || !stash_streams_valid(streams)) {
         log_stash_rejected(player_name(player));
@@ -506,6 +523,14 @@ static int32_t write_stash_section(const char* section, void* owner, uint8_t* pa
         tls().batchFailed = true;
         return 0;
     }
+    if (r > kStashPageMaxBytes) {
+        log_line(kError,
+                 "Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the "
+                 "%d a stash page header can record. The save batch was cancelled.",
+                 section, player_name(owner).c_str(), r, kStashPageMaxBytes);
+        tls().batchFailed = true;
+        return 0;
+    }
     if (pageHeader) wr32(pageHeader + 8, wide ? kExtendedVersion : kRetailVersion);
     return r;
 }
@@ -550,8 +575,12 @@ static uint64_t AppendSaveInputBytes(uint32_t clientId, const uint8_t* bytes, in
     auto orig = need_original<uint64_t(uint32_t, const uint8_t*, int64_t, bool)>(
         kName, "game.fn.AppendSaveInputBytes.original");
     if (!orig || count < 0 || (!bytes && count != 0)) return 0;
-    if (!streams_ready(kName) || !ready(kName, {{"game.fn.find_client", OL_CR_BIND_FN}}))
+    const char* missing = unbound_stream_binding();
+    if (!missing) missing = first_unbound({{"game.fn.find_client", OL_CR_BIND_FN}});
+    if (missing) {
+        log_unbound(kName, missing);
         return orig(clientId, bytes, count, startNew);
+    }
     void* client = g().find_client(clientId);
     if (!client) return 0;
     std::vector<SaveStream> streams;

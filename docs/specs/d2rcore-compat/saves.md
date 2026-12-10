@@ -262,15 +262,16 @@ Arguments: game, client (may be null), buffer, byte count, out player unit, thre
 
 1. A count below 8, a null buffer or a null out pointer: return 9 without logging.
 2. The signature, version, size cap and "version equals the expected version" checks must all pass. On a failure, clear the out pointer, log ERROR `"Character save rejected: its save format is unsupported or disabled for this mod. File \"%s\" was left unchanged."` and return 9.
-3. When a client is given, check its stash page streams 1…n (§1.4). A damaged list or a failing page: clear the out pointer, log ERROR `"Shared stash rejected: a page is damaged or its save format is unsupported or disabled for this mod. The stash of \"%s\" was left unchanged."` and return 9.
-4. Open a read context whose *wide* is "the version is the extended value". Call original. For an extended file, pass `0x69` in place of the version argument, so the game reads it as a retail file and the wide fields come through this group's item and stat readers.
-5. When original returned 0 but the read context failed:
+3. The stream bindings of §1.4, `game.fn.unit_room`, `game.fn.end_death_room_cleanup`, `game.fn.end_death_unit_cleanup`, `game.fn.client_reset_save_streams`, `game.field.unit.kind` and `game.field.unit.id` must all be bound, with or without a client. Otherwise clear the out pointer, log ERROR `"Character save rejected: %s is not bound, so the load cannot be checked. File \"%s\" was left unchanged."` and return 9 without calling original.
+4. When a client is given, check its stash page streams 1…n (§1.4). A damaged list or a failing page: clear the out pointer, log ERROR `"Shared stash rejected: a page is damaged or its save format is unsupported or disabled for this mod. The stash of \"%s\" was left unchanged."` and return 9.
+5. Open a read context whose *wide* is "the version is the extended value". Call original. For an extended file, pass `0x69` in place of the version argument, so the game reads it as a retail file and the wide fields come through this group's item and stat readers.
+6. When original returned 0 but the read context failed:
    - remove the new player unit from its room (`game.fn.unit_room`, then `game.fn.end_death_room_cleanup`) and free it (`game.fn.end_death_unit_cleanup`);
    - clear the out pointer;
    - reset the client's upload streams with `game.fn.client_reset_save_streams(client, null)`;
    - log ERROR `"Character save rejected: an extended item record is damaged or unsupported. File \"%s\" was left unchanged."`;
    - return 9.
-6. Otherwise return original's result.
+7. Otherwise return original's result.
 
 ### 3.3 `WritePlayerSaveIntro` (1213)
 
@@ -524,7 +525,7 @@ A write followed by a read gives back the same entries, except that a set or uni
 
 ### 7.1 `ReadSharedStashStreams` (1214)
 
-Arguments: game, client, player (the player is passed through to original). Return 27 for a null client, a damaged stream list, or any failing page (§1.4); the last two log the shared-stash ERROR of §3.2. Otherwise open a read context with *wide* false (each page's own items decide their width), call original, and close the context. A failed context returns 27; otherwise original's result is returned.
+Arguments: game, client, player (the player is passed through to original). Return 27 for a null client, a missing stream binding (§1.4), a damaged stream list, or any failing page; a damaged list and a failing page log the shared-stash ERROR of §3.2, a missing binding logs ERROR `"Shared stash rejected: %s is not bound, so its pages cannot be checked. The stash of \"%s\" was left unchanged."`. Otherwise open a read context with *wide* false (each page's own items decide their width), call original, and close the context. A failed context returns 27; otherwise original's result is returned.
 
 ### 7.2 `WriteAdvancedStashProxySaveToBuffer` (1216), `WriteExpansionPlayerDataSaveToBuffer` (1217)
 
@@ -532,7 +533,8 @@ Arguments: two pass-through arguments, then the page's 64-byte header; 1216 take
 
 1. While saving is disabled (§1.7): set batch-failed, log ERROR `"Shared stash save refused: section=%s, %s is not bound. The existing stash was left unchanged."` and return 0. Otherwise open a write context whose *wide* is "extended is enabled" (§1.1) and call original: 1216 with all four arguments, 1217 with the first two.
 2. A result of 0 or less, or a failed context: log ERROR `"Shared stash save failed: section=%s character=\"%s\" format=%s native-result=%d encoding-error=%s. The save batch was cancelled. Check item and stat data for this mod."` with section `advanced stash` (1216) or `expansion player data` (1217); set batch-failed; return 0.
-3. Success: write the header's version field (bytes 8–11): the extended value when extended is enabled, 105 otherwise. Return the section length.
+3. A section longer than 65,535 bytes does not fit the header's u16 length (§1.4): log ERROR `"Shared stash save failed: section=%s character=\"%s\" is %d bytes, more than the %d a stash page header can record. The save batch was cancelled."`, set batch-failed and return 0.
+4. Success: write the header's version field (bytes 8–11): the extended value when extended is enabled, 105 otherwise. Return the section length.
 
 ### 7.3 `WriteStashItemList` (1220)
 
@@ -625,7 +627,8 @@ The bindings every save write needs are listed in §1.7.
 
 **Missing bindings.** The first time an export finds a binding it needs unbound, it logs ERROR `"%s: binding %s is not bound; the export runs without its added checks."` (once per export and binding). Then:
 - a missing original makes the export return its failure value (§1.8, or 0, null or 1 as its section states);
-- 1214, 1215 and 1343 call original without their stream and cleanup checks when those bindings are missing;
+- 1214 and 1215 refuse the load without calling original when a binding their checks need is missing (§7.1, §3.2);
+- 1343 calls original without its stream checks when those bindings are missing;
 - every other export takes its documented failure path.
 
 ## 10. Cross-group dependencies
