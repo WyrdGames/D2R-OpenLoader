@@ -211,9 +211,6 @@ std::vector<HasStateEntry> g_has_state;
 void* g_state_stat_list_ret = nullptr;
 int32_t g_stat_in_list_ret = 0;
 
-/* mirror_result_clear */
-bool g_mirror_clear_called = false;
-
 /* send_to_client */
 std::vector<uint8_t> g_sent_message;
 bool g_send_called = false;
@@ -391,11 +388,6 @@ int32_t fake_get_stat_in_list(int32_t version, void*, int32_t, int32_t) {
     return g_stat_in_list_ret;
 }
 
-void fake_mirror_result_clear(void* out) {
-    g_mirror_clear_called = true;
-    std::memset(out, 0, 8);
-}
-
 void fake_send_to_client(void*, const void* data, int32_t len) {
     g_send_called = true;
     auto* p = static_cast<const uint8_t*>(data);
@@ -507,7 +499,6 @@ void reset_state() {
     g_stat_in_list_ret = 0;
     g_stat_in_list_version = -1;
     g_data_tables_version = -1;
-    g_mirror_clear_called = false;
     g_sent_message.clear();
     g_send_called = false;
     g_portal_name_calls.clear();
@@ -573,7 +564,6 @@ ol::cr::Bindings make_bindings(bool bind_superunique_spawned = true, const char*
     b.set_fn("game.fn.unit_has_state", reinterpret_cast<void(*)(void)>(&fake_unit_has_state));
     b.set_fn("game.fn.get_state_stat_list", reinterpret_cast<void(*)(void)>(&fake_get_state_stat_list));
     b.set_fn("game.fn.get_stat_in_list", reinterpret_cast<void(*)(void)>(&fake_get_stat_in_list));
-    b.set_fn("game.fn.mirror_result_clear", reinterpret_cast<void(*)(void)>(&fake_mirror_result_clear));
     b.set_fn("game.fn.send_to_client", reinterpret_cast<void(*)(void)>(&fake_send_to_client));
     b.set_fn("game.fn.set_portal_owner_name", reinterpret_cast<void(*)(void)>(&fake_set_portal_owner_name));
     b.set_fn("game.fn.client_link_portal_owner", reinterpret_cast<void(*)(void)>(&fake_client_link_portal_owner));
@@ -1817,7 +1807,8 @@ void test_V_1028_1() {
     std::memcpy(source + OFF_UNIT_INSTANCE_KEY, &key, sizeof(void*));
     g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_SHARED_STASH), 1});
 
-    uint8_t out_buf[16] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t out_buf[16];
+    std::memset(out_buf, 0xFF, sizeof(out_buf));
     int a1 = 1, a3 = 3, a4 = 4;
     auto fn = g_exports.find_by_ordinal<CloneFn>(1028);
     void* r = fn(&a1, out_buf, &a3, &a4, source, 5);
@@ -1825,7 +1816,7 @@ void test_V_1028_1() {
     CR_CHECK(r == out_buf);
     CR_CHECK(ol::cr::stash::is_tab_body(77));
     CR_CHECK(ol::cr::stash::is_detached(key));
-    CR_CHECK(g_mirror_clear_called);
+    for (uint8_t byte : out_buf) CR_CHECK_EQ(byte, 0);
     CR_CHECK_EQ(g_orig_clone_calls.size(), 0u);
 }
 
@@ -1847,7 +1838,6 @@ void test_V_1028_2() {
     CR_CHECK(r == nullptr);
     CR_CHECK(ol::cr::stash::is_tab_body(77));
     CR_CHECK(!ol::cr::stash::is_detached(nullptr));
-    CR_CHECK(!g_mirror_clear_called);
 }
 
 void test_V_1028_3() {
@@ -1883,7 +1873,8 @@ void test_V_1029_1() {
     std::memcpy(source + OFF_UNIT_INSTANCE_KEY, &key, sizeof(void*));
     g_has_state.push_back({source, static_cast<int32_t>(CONST_STATE_SHARED_STASH), 1});
 
-    uint8_t out_buf[16] = {0xFF};
+    uint8_t out_buf[16];
+    std::memset(out_buf, 0xFF, sizeof(out_buf));
     int a1 = 1, a4 = 4, a5 = 5;
     auto fn = g_exports.find_by_ordinal<ReinstFn>(1029);
     void* r = fn(&a1, out_buf, source, &a4, &a5);
@@ -1891,7 +1882,7 @@ void test_V_1029_1() {
     CR_CHECK(r == out_buf);
     CR_CHECK(ol::cr::stash::is_tab_body(77));
     CR_CHECK(ol::cr::stash::is_detached(key));
-    CR_CHECK(g_mirror_clear_called);
+    for (uint8_t byte : out_buf) CR_CHECK_EQ(byte, 0);
     CR_CHECK_EQ(g_orig_reinst_calls.size(), 0u);
 }
 

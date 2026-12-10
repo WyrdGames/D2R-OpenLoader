@@ -144,7 +144,14 @@ static void* mock_get_item_record_custom(uint8_t, int32_t class_id) {
 }
 
 static uint32_t g_rng_value = 0;
-static uint32_t mock_unit_rng_next(void* /*unit*/) { return g_rng_value; }
+static constexpr intptr_t OFF_UNIT_SEED = 48;
+
+/* With a multiplier of 1 and a zero high word, the stepped seed is the value set here. */
+template <typename F, typename U>
+static void amplify_seeded(F fn, void* game, U& unit) {
+    set_at<uint64_t>(unit, OFF_UNIT_SEED, g_rng_value);
+    fn(game, &unit);
+}
 
 static int32_t mock_get_unit_stat(void* /*unit*/, intptr_t /*stat*/,
                                   int32_t /*layer*/) {
@@ -242,8 +249,8 @@ static void setup_base_bindings(ol::cr::Bindings& b) {
              reinterpret_cast<void(*)(void)>(mock_get_monstats_record));
     b.set_fn("game.fn.get_data_tables",
              reinterpret_cast<void(*)(void)>(mock_get_data_tables));
-    b.set_fn("game.fn.unit_rng_next",
-             reinterpret_cast<void(*)(void)>(mock_unit_rng_next));
+    b.set_field("game.field.unit.seed", OFF_UNIT_SEED);
+    b.set_const("game.const.seed_multiplier", 1);
     b.set_fn("game.fn.get_unit_stat",
              reinterpret_cast<void(*)(void)>(mock_get_unit_stat));
     b.set_fn("game.fn.get_skill_record",
@@ -1476,7 +1483,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_rng_value = 99;
     g_eval_result = 55;
     g_curse_calls.clear();
-    fn(&game, &normal_unit);
+    amplify_seeded(fn, &game, normal_unit);
     CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
     if (!g_curse_calls.empty()) {
         CR_CHECK_EQ(g_curse_calls[0].L, 3);
@@ -1486,7 +1493,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_dt[2].values[0] = 0;
     g_rng_value = 0;
     g_curse_calls.clear();
-    fn(&game, &normal_unit);
+    amplify_seeded(fn, &game, normal_unit);
     CR_CHECK(g_curse_calls.empty());
 
     FakeObj alt_md{};
@@ -1502,12 +1509,12 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_rng_value = 50;
     g_eval_result = 10;
     g_curse_calls.clear();
-    fn(&game, &alt_unit);
+    amplify_seeded(fn, &game, alt_unit);
     CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
 
     alt_mode = 0;
     g_curse_calls.clear();
-    fn(&game, &alt_unit);
+    amplify_seeded(fn, &game, alt_unit);
     CR_CHECK(g_curse_calls.empty());
 
     FakeObj null_md_unit{};
@@ -1517,7 +1524,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_rng_value = 0;
     g_eval_result = 10;
     g_curse_calls.clear();
-    fn(&game, &null_md_unit);
+    amplify_seeded(fn, &game, null_md_unit);
     CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
 
     set_at<uint8_t>(game, OFF_GAME_VERSION, 2);
@@ -1528,7 +1535,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     g_rng_value = 0;
     g_eval_result = 10;
     g_curse_calls.clear();
-    fn(&game, &null_md_unit);
+    amplify_seeded(fn, &game, null_md_unit);
     CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
 }
 

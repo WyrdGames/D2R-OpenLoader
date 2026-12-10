@@ -40,7 +40,8 @@ struct Field {
 };
 
 struct Bindings {
-    intptr_t (*load_unit_definition)(void*, const char*, intptr_t, intptr_t, intptr_t, intptr_t) = nullptr;
+    intptr_t (*load_unit_definition)(void*, void*, const char*, void*, uint64_t, void*, int32_t, uint64_t, bool,
+                                     uint64_t) = nullptr;
     void* (*create_model_component)(void*, void*, uint32_t) = nullptr;
     intptr_t (*select_stash_panel_unit)(void*, void*) = nullptr;
     void (*translate_client_unit)(void*, void*, void*, bool) = nullptr;
@@ -262,8 +263,9 @@ const char* placeholder_path(const char* hook) {
     return nullptr;
 }
 
-/* 143 */
-intptr_t LoadUnitDefinition(void* unit, const char* asset_path, intptr_t a3, intptr_t a4, intptr_t a5, intptr_t a6) {
+/* 143: the asset path is argument 3 and the unit is argument 6. */
+intptr_t LoadUnitDefinition(void* a1, void* a2, const char* asset_path, void* a4, uint64_t a5, void* unit, int32_t a7,
+                            uint64_t a8, bool a9, uint64_t a10) {
     static constexpr const char* kName = "LoadUnitDefinition";
     if (!g_b.load_unit_definition) {
         log_unbound_once(kName, "game.slot.load_unit_definition");
@@ -273,7 +275,7 @@ intptr_t LoadUnitDefinition(void* unit, const char* asset_path, intptr_t a3, int
         if (track_tab_body(kName, unit))
             if (const char* p = placeholder_path(kName)) asset_path = p;
     } catch (...) {}
-    return g_b.load_unit_definition(unit, asset_path, a3, a4, a5, a6);
+    return g_b.load_unit_definition(a1, a2, asset_path, a4, a5, unit, a7, a8, a9, a10);
 }
 
 /* 136 */

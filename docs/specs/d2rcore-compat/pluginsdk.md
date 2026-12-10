@@ -693,7 +693,7 @@ Steps:
 3. **Chance.** The chance is the value of the chosen row in `monumod.constants` for `gameVersion`,
    looked up by the rules of 3.7. If 3.7 would return false, the chance is 0. The roll in step 4
    still happens.
-4. **Roll.** `r = game.fn.unit_rng_next(unit) mod 100`. This advances the unit's seed by one step.
+4. **Roll.** One step of the unit's 64-bit seed at `game.field.unit.seed` (low word times `game.const.seed_multiplier` plus high word, stored back), then `r = (low word of the new seed) mod 100`. The step is done in our own code; the game has no function for it.
    If `r ≥ chance`, return.
 5. **Level.** `unitLevel = game.fn.get_unit_stat(unit, game.const.stat_level, 0)` and
    `L = max(1, trunc(unitLevel / 5) + 1)`.
@@ -777,7 +777,7 @@ Steps:
 | `game.const.monster_flags_no_amplify` | constant | monster flags that block the modifier |
 | `game.const.monster_flag_alt_chance` | constant | the monster flag that selects the alternate row |
 | `game.var.alt_amplify_mode` | variable | the alternate-row mode switch |
-| `game.fn.unit_rng_next` | function | advances the unit's seed and returns the next roll |
+| `game.field.unit.seed`, `game.const.seed_multiplier` | field, constant | the unit's seed and the step multiplier |
 | `game.fn.get_unit_stat` | function | unit stat read |
 | `game.const.stat_level` | constant | the level stat |
 | `game.fn.get_skill_record` | function | skill record lookup |

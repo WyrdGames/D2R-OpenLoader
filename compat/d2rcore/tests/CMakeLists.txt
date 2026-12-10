@@ -29,4 +29,5 @@ foreach(group IN LISTS OL_CR_GROUPS)
 endforeach()
 
 add_subdirectory(compose)
+add_subdirectory(unit_inline)
 add_subdirectory(record)

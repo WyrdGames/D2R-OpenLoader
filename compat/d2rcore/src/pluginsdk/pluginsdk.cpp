@@ -6,6 +6,7 @@
 
 #include "pluginsdk.hpp"
 #include "openloader/compat/d2rcore_charstats.hpp"
+#include "openloader/compat/d2rcore_unit_inline.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1668,10 +1669,9 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
         sdk_TryGetMonumodConstant(game_ver, static_cast<uint32_t>(row),
                                   &chance);
 
-        auto unit_rng = reinterpret_cast<uint32_t(*)(void*)>(
-            ol_cr_bindings_get_fn(b, "game.fn.unit_rng_next"));
-        if (!unit_rng) return;
-        uint32_t r = unit_rng(unit) % 100;
+        uint32_t r = 0;
+        if (!ol::cr::unit_inline::rng_next(b, unit, &r)) return;
+        r %= 100;
         if (static_cast<int32_t>(r) >= chance) return;
 
         auto get_stat = reinterpret_cast<int32_t(*)(void*, intptr_t, int32_t)>(

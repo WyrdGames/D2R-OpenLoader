@@ -272,6 +272,10 @@ struct TS {
     int     msg_count = 0;
     const char* msg_target = nullptr;
     const char* msg_arg = nullptr;
+    const char* msg_command = nullptr;
+    void*   msg_freed = nullptr;
+    int     msg_free_count = 0;
+    bool    msg_argument_set = false;
     void*   hovered_item_ret = nullptr;
     void*   hovered_widget = nullptr;
     void*   hovered_cell_out = this;
@@ -459,10 +463,28 @@ static void* fake_ui_item_at_cell(void*, const uint64_t*) {
     return ts.ui_item_at_cell_ret;
 }
 static void* fake_ui_panel(void*, const char*) { return ts.ui_panel_ret; }
-static void fake_msg_init(void*) {}
-static void fake_msg_target(void*, const char* t) { ts.msg_target = t; }
-static void fake_msg_arg(void*, const char* a) { ts.msg_arg = a; }
+/* A name token holds the name pointer; a message holds both tokens' names and the argument block pointer. */
+constexpr size_t kMsgArgumentOffset = 0x110;
+static char g_msg_argument_block[8];
+static void* fake_token_init(void* out, const char* name) {
+    std::memcpy(out, &name, sizeof(name));
+    return out;
+}
+static void* fake_msg_build(void* msg, const void* target, const void* command) {
+    std::memset(msg, 0, 0x120);
+    std::memcpy(&ts.msg_target, target, sizeof(const char*));
+    std::memcpy(&ts.msg_command, command, sizeof(const char*));
+    return msg;
+}
+static void* fake_msg_arg(void* msg, const char* a) {
+    ts.msg_arg = a;
+    ts.msg_argument_set = true;
+    void* block = g_msg_argument_block;
+    std::memcpy(static_cast<uint8_t*>(msg) + kMsgArgumentOffset, &block, sizeof(block));
+    return msg;
+}
 static void fake_msg_post(void*) { ts.msg_count++; }
+static void fake_free_block(void*, void* block) { ts.msg_freed = block; ts.msg_free_count++; }
 static void* fake_hovered_item(void* widget, void* cellOut) {
     ts.hovered_widget = widget;
     ts.hovered_cell_out = cellOut;
@@ -591,7 +613,7 @@ static const char* fake_orig_drop_text(const void*) {
 /* File-scope statics for game.var pointers (accessible from tests) */
 static const char* g_missing_ptr = nullptr;
 static void* g_root_ui_ptr = nullptr;
-static FSession g_session{};
+static FSession g_session_obj{};
 
 static void register_all(ol::cr::Bindings& b) {
     /* game.fn */
@@ -637,8 +659,9 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.ui_item_at_grid_cell",        fake_ui_item_at_cell);
     S("game.fn.ui_hovered_item",             fake_hovered_item);
     S("game.fn.ui_find_panel",               fake_ui_panel);
-    S("game.fn.ui_message_init",             fake_msg_init);
-    S("game.fn.ui_message_set_target",       fake_msg_target);
+    S("game.fn.ui_name_token_init",          fake_token_init);
+    S("game.fn.ui_message_build",            fake_msg_build);
+    S("game.fn.ui_free_block",               fake_free_block);
     S("game.fn.ui_message_set_argument",     fake_msg_arg);
     S("game.fn.ui_message_post",             fake_msg_post);
     S("game.fn.ui_controller_legend",        fake_controller_legend);
@@ -697,13 +720,14 @@ static void register_all(ol::cr::Bindings& b) {
     /* game.var */
     b.set_var("game.var.missing_string_text", &g_missing_ptr);
     b.set_var("game.var.root_ui", &g_root_ui_ptr);
-    b.set_var("game.var.session", &g_session);
+    b.set_var("game.var.session", &g_session_obj);
 
     /* game.field */
     b.set_field("game.field.unit.id",           static_cast<intptr_t>(offsetof(FUnit, id)));
     b.set_field("game.field.unit.data",         static_cast<intptr_t>(offsetof(FUnit, data)));
     b.set_field("game.field.unit.flags",        static_cast<intptr_t>(offsetof(FUnit, flags)));
     b.set_field("game.field.unit.flags2",       static_cast<intptr_t>(offsetof(FUnit, flags2)));
+    b.set_field("game.field.ui_message.argument", static_cast<intptr_t>(kMsgArgumentOffset));
     b.set_field("game.field.unit.data_version", static_cast<intptr_t>(offsetof(FUnit, data_version)));
     b.set_field("game.field.item_data.quality",          static_cast<intptr_t>(offsetof(FItemData, quality)));
     b.set_field("game.field.item_data.flags",            static_cast<intptr_t>(offsetof(FItemData, flags)));
@@ -795,6 +819,8 @@ static void register_all(ol::cr::Bindings& b) {
     C("game.const.item_flag_runeword",       C_FLAG_RUNEWORD);
     C("game.const.item_flag_chronicle_preview", C_FLAG_CHRON_PREV);
     C("game.const.item_flag_range_preview",  C_FLAG_RANGE_PREV);
+    C("game.const.ui_name_token_size",       0x88);
+    C("game.const.ui_message_size",          0x120);
     C("game.const.unit_flag_dead",           C_UFLAG_DEAD);
     C("game.const.unit_flag_pending_removal",C_UFLAG_PENDING);
     C("game.const.session_role_listen_bit",  C_ROLE_LISTEN);
@@ -1195,11 +1221,12 @@ static void V24() {
     CR_CHECK_EQ(r, 77u);
 }
 
-/* The V25 setup: a relocation that only restates the item's place on the custom page. */
-static uint32_t relocate_restating_place(uint64_t commit) {
+/* The V25 setup: a relocation that only restates the item's place on the custom page,
+ * with the owner's two flag dwords and the session role as given. */
+static uint32_t run_1045(uint32_t owner_flags, uint32_t owner_flags2, int32_t role, uint64_t commit) {
     ts.reset();
     FUnit player{}; player.type = C_UNIT_TYPE_PLAYER; player.id = 42;
-    player.flags = C_UFLAG_DEAD | C_UFLAG_PENDING; player.data_version = C_DV_LOD;
+    player.flags = owner_flags; player.flags2 = owner_flags2; player.data_version = C_DV_LOD;
     FPlayerData pdata{};
     player.data = &pdata;
 
@@ -1219,8 +1246,8 @@ static uint32_t relocate_restating_place(uint64_t commit) {
     loc.x = 1; loc.y = 2; loc.body_location = C_BL_NONE;
     std::memset(loc.tail, 0xA5, sizeof(loc.tail));
 
-    std::memset(g_session.head, 0xA5, sizeof(g_session.head));
-    g_session.role = C_ROLE_OFFLINE;
+    std::memset(g_session_obj.head, 0xA5, sizeof(g_session_obj.head));
+    g_session_obj.role = role;
 
     ts.player_by_idx_ret = &player;
     ts.has_state_ret = false;
@@ -1238,6 +1265,10 @@ static uint32_t relocate_restating_place(uint64_t commit) {
     int model = 1;
     return EX<uint32_t(void*, void*, const void*, uint64_t)>(1045)
                      (&model, &item, &loc, commit);
+}
+
+static uint32_t relocate_restating_place(uint64_t commit) {
+    return run_1045(0, 0, C_ROLE_OFFLINE, commit);
 }
 
 /* V25: full happy path → 1, original not called, page use released */
@@ -1259,6 +1290,25 @@ static void V25b() {
     CR_CHECK(ts.orig_called);
     CR_CHECK_EQ(r, 77u);
     CR_CHECK_EQ(ts.orig_commit, uint8_t{0});
+}
+
+/* V25c: the dead and pending-removal bits are read from the second flags dword */
+static void V25c() {
+    run_1045(0, C_UFLAG_DEAD, C_ROLE_OFFLINE, 1);
+    CR_CHECK(ts.orig_called);
+    run_1045(0, C_UFLAG_PENDING, C_ROLE_OFFLINE, 1);
+    CR_CHECK(ts.orig_called);
+    uint32_t r = run_1045(C_UFLAG_DEAD | C_UFLAG_PENDING, 0, C_ROLE_OFFLINE, 1);
+    CR_CHECK(!ts.orig_called);
+    CR_CHECK_EQ(r, 1u);
+}
+
+/* V25d: the session is the inline object the var addresses; the listen bit is ignored, other roles refuse */
+static void V25d() {
+    run_1045(0, 0, C_ROLE_OFFLINE | C_ROLE_LISTEN, 1);
+    CR_CHECK(!ts.orig_called);
+    run_1045(0, 0, C_ROLE_OFFLINE + 1, 1);
+    CR_CHECK(ts.orig_called);
 }
 
 /* V26: ActivateInventoryGridWidget — item at cell, listener consumes */
@@ -1811,6 +1861,11 @@ static void V62() {
     CR_CHECK_EQ(owner.mode, 1u);
     CR_CHECK_EQ(ts.msg_count, 1);
     CR_CHECK(panel_obj.owner == &owner);
+    CR_CHECK(ts.msg_target && std::strcmp(ts.msg_target, "PanelManager") == 0);
+    CR_CHECK(ts.msg_command && std::strcmp(ts.msg_command, "OpenPanel") == 0);
+    CR_CHECK(ts.msg_arg && std::strcmp(ts.msg_arg, "LootFilterItemPanel") == 0);
+    CR_CHECK_EQ(ts.msg_free_count, 1);
+    CR_CHECK(ts.msg_freed == g_msg_argument_block);
 }
 
 /* ================================================================
@@ -2012,7 +2067,7 @@ int main(int argc, char** argv) {
     V16(); V17();
     V18(); V19(); V20();
     V21(); V22();
-    V23(); V24(); V25(); V25b();
+    V23(); V24(); V25(); V25b(); V25c(); V25d();
     V26(); V27(); V28();
     V29(); V30();
     V31(); V32();

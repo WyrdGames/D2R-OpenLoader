@@ -648,7 +648,6 @@ static int64_t mock_orig_pushchat_full(void *, const FakeChatText *text,
  * ═══════════════════════════════════════════════════════════════════════ */
 
 static FakeSession g_session;
-static FakeSession *g_session_ptr = &g_session;
 static int64_t g_debug_point_a = 0, g_debug_point_b = 0;
 static int32_t g_debug_arg = 0;
 static int32_t g_overlay_visible = 0;
@@ -842,7 +841,7 @@ static void setup_bindings(ol::cr::Bindings &b) {
              reinterpret_cast<void(*)(void)>(&mock_log_reader_stop));
 
     /* Variables */
-    b.set_var("game.var.active_session", &g_session_ptr);
+    b.set_var("game.var.active_session", &g_session);
     b.set_var("game.var.debug_command_point_a", &g_debug_point_a);
     b.set_var("game.var.debug_command_point_b", &g_debug_point_b);
     b.set_var("game.var.debug_command_argument", &g_debug_arg);
