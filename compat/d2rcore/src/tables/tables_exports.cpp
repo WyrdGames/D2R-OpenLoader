@@ -1545,7 +1545,7 @@ static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
 // Section 6: Namespaced strings
 // =====================================================================
 
-// 6.2 step 3: set 0 merges mod and loader strings over the imported game strings.
+// 6.2 step 3: set 0 merges loader, plugin and mod strings over the imported game strings.
 static bool RebuildAfterStringImport(uint8_t set) {
     if (set == 0 && g_tcs.RebuildStringStore)
         return g_tcs.RebuildStringStore() != 0;
@@ -1602,6 +1602,7 @@ static bool Exp_LoadNamespacedStringTableSet(uint8_t set) {
                 std::string qk = "d2r:" + key;
                 StringEntry& se = st.by_key[qk];
                 se.text = view(node, text_off);
+                se.has_text = true;
                 se.id = id;
                 se.has_id = true;
                 st.id_to_key[id] = qk;
@@ -1645,7 +1646,7 @@ static const char* Exp_GetNamespacedStringById(uint32_t id_in) {
     auto ki = st.id_to_key.find(id);
     if (ki != st.id_to_key.end()) {
         auto bi = st.by_key.find(ki->second);
-        if (bi != st.by_key.end()) {
+        if (bi != st.by_key.end() && bi->second.has_text) {
             // The first and every later call return the cache's copy, so an id keeps one pointer.
             return (st.id_text_cache[id] = bi->second.text).c_str();
         }
@@ -1849,6 +1850,7 @@ extern "C"
 void ol_cr_register_tables(ol_cr_export_table_t* exports,
                            const ol_cr_bindings_t* bindings) {
     ol::cr::tables::g_bind = bindings;
+    ol::cr::tables::g_tcs.RebuildStringStore = &ol::cr::tables::RebuildStringStore;
 
 #define R(ord, name, fn) \
     ol_cr_export_table_register(exports, ord, name, ol::cr::record::export_fn<fn>())
