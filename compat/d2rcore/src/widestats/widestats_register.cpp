@@ -298,8 +298,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_unit_statList, "game.field.Unit.statList");
     RESOLVE_FIELD(f_unit_dataCtx, "game.field.Unit.dataCtx");
     RESOLVE_FIELD(f_unit_act, "game.field.Unit.act");
-    RESOLVE_FIELD(f_unit_clientFrozen, "game.field.Unit.clientFrozen");
-    RESOLVE_FIELD(f_unit_clientRefreshPending, "game.field.Unit.clientRefreshPending");
     RESOLVE_FIELD(f_unit_inventory, "game.field.Unit.inventory");
     RESOLVE_FIELD(f_unit_effects, "game.field.Unit.effects");
     RESOLVE_FIELD(f_unit_flags, "game.field.unit.flags");
@@ -489,6 +487,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_HitEventFlagKnockback, "game.const.HitEventFlagKnockback");
     RESOLVE_CONST(c_SkillFlagTargetCasts, "game.const.SkillFlagTargetCasts");
     RESOLVE_CONST(c_UnitFlagCastingEffect, "game.const.UnitFlagCastingEffect");
+    RESOLVE_CONST(c_UnitFlagClientFrozen, "game.const.UnitFlagClientFrozen");
+    RESOLVE_CONST(c_UnitFlagClientRefreshPending, "game.const.UnitFlagClientRefreshPending");
     RESOLVE_CONST(c_MonStats2FlagKnockbackLow, "game.const.MonStats2FlagKnockbackLow");
     RESOLVE_CONST(c_MonStats2FlagKnockbackHigh, "game.const.MonStats2FlagKnockbackHigh");
 

@@ -177,8 +177,9 @@ static void log_line(const char* line) {
         return;
     }
     case 203: case 209:
-        if (!cfld<int32_t>(unit, g_ws.f_unit_clientFrozen))
-            fld<int32_t>(unit, g_ws.f_unit_clientRefreshPending) = 1;
+        if (g_ws.c_UnitFlagClientFrozen != 0 && g_ws.c_UnitFlagClientRefreshPending != 0 &&
+            !unit_has_flag2(unit, g_ws.c_UnitFlagClientFrozen))
+            unit_set_flag2(unit, g_ws.c_UnitFlagClientRefreshPending);
         return;
     case 204: {
         if (!source) return;
