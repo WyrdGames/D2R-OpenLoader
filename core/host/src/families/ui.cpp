@@ -61,6 +61,39 @@ public:
 		}
 	}
 
+	uint32_t onPanelClassifyGridWidget(void* grid, ol_grid_claim* out) noexcept override {
+		frontend::GridWidgetClaim claim {};
+		const auto                kind = provider_.ClassifyGridWidget(grid, &claim);
+		if (out != nullptr) {
+			*out = {};
+			if (claim.set) {
+				out->ownerToken = claim.owner.generation;
+				out->page       = claim.page;
+				out->grid       = const_cast<void*>(claim.grid);
+				out->isSet      = 1u;
+			}
+		}
+		return static_cast<uint32_t>(kind);
+	}
+
+	uint32_t onPanelApplyPageGrid(void* grid, const ol_resolved_page* page) noexcept override {
+		if (grid == nullptr || page == nullptr) {
+			return kApplyPageGridUnavailable;
+		}
+		return provider_.ApplyGrid(grid, frontend::PanelPageGrid {page->player, page->width, page->height});
+	}
+
+	bool onPanelGridAcceptsPage(void* grid, const ol_resolved_page* page) noexcept override {
+		if (grid == nullptr || page == nullptr) {
+			return false;
+		}
+		return provider_.GridAcceptsPage(grid, frontend::PanelPageGrid {page->player, page->width, page->height});
+	}
+
+	bool onPanelPlayerPageOpenWithStockInventory() noexcept override {
+		return provider_.PlayerPageOpenWithStockInventory();
+	}
+
 private:
 	frontend::PanelProvider& provider_;
 	UiMessageReader&         reader_;

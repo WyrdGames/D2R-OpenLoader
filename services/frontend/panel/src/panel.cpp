@@ -549,6 +549,9 @@ PanelProvider::Result PanelProvider::ApplyGridBinding(uint64_t handle) noexcept 
 //. The snapshot keeps the Active panels with a binding;
 // the grid lookups run without the lock.
 GridWidgetClass PanelProvider::ClassifyGridWidget(const void* widget, GridWidgetClaim* claim) noexcept {
+	if (claim != nullptr) {
+		*claim = {};
+	}
 	if (widget == nullptr) {
 		return GridWidgetClass::Orphan;
 	}
@@ -570,7 +573,7 @@ GridWidgetClass PanelProvider::ClassifyGridWidget(const void* widget, GridWidget
 	}
 	auto fill = [claim](const Bound& b, const void* grid) {
 		if (claim != nullptr) {
-			*claim = {b.owner, b.binding.page, grid};
+			*claim = {b.owner, b.binding.page, grid, true};
 		}
 	};
 	for (const auto& b : bound) {
@@ -590,6 +593,50 @@ GridWidgetClass PanelProvider::ClassifyGridWidget(const void* widget, GridWidget
 		}
 	}
 	return GridWidgetClass::Native;
+}
+
+uint32_t PanelProvider::ApplyGrid(void* widget, const PanelPageGrid& grid) noexcept {
+	if (widget == nullptr || grid.page == nullptr || grid.width == 0 || grid.height == 0) {
+		return 1u;
+	}
+	return game_.ApplyGrid(widget, grid);
+}
+
+bool PanelProvider::GridAcceptsPage(const void* widget, const PanelPageGrid& page) noexcept {
+	if (widget == nullptr || page.page == nullptr || page.width == 0 || page.height == 0) {
+		return false;
+	}
+	if (!game_.GridAcceptsPage(widget, page)) {
+		return false;
+	}
+	return ClassifyGridWidget(widget, nullptr) == GridWidgetClass::NativeWhileBound;
+}
+
+bool PanelProvider::PlayerPageOpenWithStockInventory() noexcept {
+	if (!game_.HasRootUi() || !game_.IsStockInventoryOpen()) {
+		return false;
+	}
+	struct Bound {
+		std::string name;
+		std::string childName;
+	};
+	std::vector<Bound> bound;
+	try {
+		std::lock_guard lock(mutex_);
+		for (const auto& record : panels_) {
+			if (record != nullptr && record->state == RegistrationState::Active && record->binding) {
+				bound.push_back({record->fullName, record->binding->childName});
+			}
+		}
+	} catch (...) {
+		return false;
+	}
+	for (const auto& b : bound) {
+		if (game_.FindBoundGrid(b.name, b.childName) != nullptr) {
+			return true;
+		}
+	}
+	return false;
 }
 
 PanelProvider::Result PanelProvider::NativeOp(PanelOp op, const std::string& name) noexcept {

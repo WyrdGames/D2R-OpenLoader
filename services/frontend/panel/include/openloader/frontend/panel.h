@@ -72,6 +72,9 @@ public:
 	[[nodiscard]] virtual const void* FindBoundGrid(const std::string& panel, const std::string& childName) noexcept = 0;
 	// The grid mode byte of a grid widget. The grid apply writes 6.
 	[[nodiscard]] virtual uint8_t GridMode(const void* widget) noexcept = 0;
+	[[nodiscard]] virtual uint32_t ApplyGrid(void* widget, const PanelPageGrid& grid) noexcept = 0;
+	[[nodiscard]] virtual bool GridAcceptsPage(const void* widget, const PanelPageGrid& page) noexcept = 0;
+	[[nodiscard]] virtual bool IsStockInventoryOpen() noexcept = 0;
 };
 
 // What ClassifyGridWidget answers for a grid widget.
@@ -89,6 +92,7 @@ struct GridWidgetClaim {
 	core::OwnerKey                          owner;
 	D2RL::Inventory::PageRegistrationHandle page = 0;
 	const void*                             grid = nullptr;
+	bool                                    set  = false;
 };
 
 // Inventory page lookup, owned by the Inventory service.
@@ -149,6 +153,9 @@ public:
 	// player page binding, in registration order. claim is filled for Bound
 	// (the matching panel) and NativeWhileBound (the first panel with an open grid).
 	[[nodiscard]] GridWidgetClass ClassifyGridWidget(const void* widget, GridWidgetClaim* claim) noexcept;
+	[[nodiscard]] uint32_t ApplyGrid(void* widget, const PanelPageGrid& grid) noexcept;
+	[[nodiscard]] bool GridAcceptsPage(const void* widget, const PanelPageGrid& page) noexcept;
+	[[nodiscard]] bool PlayerPageOpenWithStockInventory() noexcept;
 
 	// Inspection for tests and diagnostics.
 	[[nodiscard]] size_t PanelCount() const;

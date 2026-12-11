@@ -95,6 +95,24 @@ struct FakeGame final : PanelGame {
 		return it != modes.end() ? it->second : 0;
 	}
 
+	uint32_t                 applyGridResult = 0;
+	std::vector<const void*> appliedWidgets;
+	bool                     acceptPage = true;
+
+	uint32_t ApplyGrid(void* widget, const PanelPageGrid& grid) noexcept override {
+		if (widget == nullptr || grid.page == nullptr || grid.width == 0 || grid.height == 0) {
+			return 1u;
+		}
+		appliedWidgets.push_back(widget);
+		return applyGridResult;
+	}
+
+	bool GridAcceptsPage(const void* widget, const PanelPageGrid& page) noexcept override {
+		return acceptPage && widget != nullptr && page.page != nullptr && page.width > 0 && page.height > 0 && GridMode(widget) == 0;
+	}
+
+	bool IsStockInventoryOpen() noexcept override { return IsOpen("InventoryPanel"); }
+
 	bool IsOpen(const std::string& name) const {
 		const auto it = widgets.find(name);
 		return it != widgets.end() && it->second.visible && it->second.active;
@@ -572,6 +590,97 @@ FRONTEND_TEST(classify_grid_widget) {
 
 	f.provider.QuiesceOwner(a.key);
 	CHECK(f.provider.ClassifyGridWidget(bound, &claim) == GridWidgetClass::Native);
+}
+
+FRONTEND_TEST(svc_panel_bridge_methods) {
+	Fixture    f;
+	FakeOwner  a(*f.host.core, "panel.a", false);
+	const auto handle = f.Staged(a, "Grid");
+	const PlayerPageGridBinding binding {PlayerPageGridBindingSize, 0, handle, 7, "Inv"};
+	CHECK_EQ(U(f.provider.BindPlayerPageGrid(&a.context, &binding)), 0u);
+	CHECK(f.Publish(a));
+
+	uint8_t bound[1] {}, stock[1] {}, otherMode[1] {}, playerObj[1] {};
+	const std::string   name = "panel.a/Grid";
+	const PanelPageGrid validPage {playerObj, 10, 4};
+	f.game.grids[name + ":Inv"] = bound;
+	f.game.modes[otherMode]     = 3;
+	f.game.loadable.insert(name);
+
+	// ClassifyGridWidget claim.set and ownerToken (owner.generation) before and after open.
+	GridWidgetClaim claim;
+	claim.set = true;
+	CHECK_EQ(static_cast<uint32_t>(f.provider.ClassifyGridWidget(stock, &claim)), 0u);
+	CHECK(!claim.set);
+	CHECK_EQ(claim.owner.generation, 0u);
+	CHECK_EQ(claim.page, 0u);
+	CHECK(claim.grid == nullptr);
+
+	CHECK_EQ(static_cast<uint32_t>(f.provider.ClassifyGridWidget(nullptr, &claim)), 3u);
+	CHECK(!claim.set);
+
+	CHECK(!f.provider.GridAcceptsPage(stock, validPage));
+	CHECK(!f.provider.PlayerPageOpenWithStockInventory());
+
+	CHECK_EQ(U(f.provider.Present(&a.context, handle, PanelOp::Open)), 0u);
+
+	CHECK_EQ(static_cast<uint32_t>(f.provider.ClassifyGridWidget(bound, &claim)), 1u);
+	CHECK(claim.set);
+	CHECK(claim.owner == a.key);
+	CHECK(claim.owner.generation != 0u);
+	CHECK_EQ(claim.owner.generation, a.key.generation);
+	CHECK_EQ(claim.page, 7u);
+	CHECK(claim.grid == bound);
+
+	CHECK_EQ(static_cast<uint32_t>(f.provider.ClassifyGridWidget(stock, &claim)), 2u);
+	CHECK(claim.set);
+	CHECK_EQ(claim.owner.generation, a.key.generation);
+	CHECK_EQ(claim.page, 7u);
+	CHECK(claim.grid == bound);
+
+	// ApplyGrid invalid args, success, and game failure.
+	CHECK_EQ(f.provider.ApplyGrid(nullptr, validPage), 1u);
+	CHECK_EQ(f.provider.ApplyGrid(bound, PanelPageGrid {nullptr, 10, 4}), 1u);
+	CHECK_EQ(f.provider.ApplyGrid(bound, PanelPageGrid {playerObj, 0, 4}), 1u);
+	CHECK_EQ(f.provider.ApplyGrid(bound, PanelPageGrid {playerObj, 10, 0}), 1u);
+	CHECK(f.game.appliedWidgets.empty());
+
+	CHECK_EQ(f.provider.ApplyGrid(bound, validPage), 0u);
+	CHECK_EQ(f.game.appliedWidgets.size(), 1u);
+	CHECK(f.game.appliedWidgets.back() == bound);
+
+	f.game.applyGridResult = 3u;
+	CHECK_EQ(f.provider.ApplyGrid(bound, validPage), 3u);
+	f.game.applyGridResult = 0u;
+
+	// GridAcceptsPage requires valid args, stock mode 0, game acceptance, and an open bound panel.
+	CHECK(f.provider.GridAcceptsPage(stock, validPage));
+	CHECK(!f.provider.GridAcceptsPage(nullptr, validPage));
+	CHECK(!f.provider.GridAcceptsPage(stock, PanelPageGrid {nullptr, 10, 4}));
+	CHECK(!f.provider.GridAcceptsPage(stock, PanelPageGrid {playerObj, 0, 4}));
+	CHECK(!f.provider.GridAcceptsPage(stock, PanelPageGrid {playerObj, 10, 0}));
+	CHECK(!f.provider.GridAcceptsPage(bound, validPage));
+	CHECK(!f.provider.GridAcceptsPage(otherMode, validPage));
+	f.game.acceptPage = false;
+	CHECK(!f.provider.GridAcceptsPage(stock, validPage));
+	f.game.acceptPage = true;
+
+	// PlayerPageOpenWithStockInventory requires root UI, visible+active InventoryPanel, and an open bound panel.
+	CHECK(!f.provider.PlayerPageOpenWithStockInventory());
+	f.game.widgets["InventoryPanel"] = {true, false};
+	CHECK(!f.provider.PlayerPageOpenWithStockInventory());
+	f.game.widgets["InventoryPanel"] = {false, true};
+	CHECK(!f.provider.PlayerPageOpenWithStockInventory());
+	f.game.widgets["InventoryPanel"] = {true, true};
+	CHECK(f.provider.PlayerPageOpenWithStockInventory());
+	f.game.root = false;
+	CHECK(!f.provider.PlayerPageOpenWithStockInventory());
+	f.game.root = true;
+	CHECK(f.provider.PlayerPageOpenWithStockInventory());
+
+	f.provider.QuiesceOwner(a.key);
+	CHECK(!f.provider.GridAcceptsPage(stock, validPage));
+	CHECK(!f.provider.PlayerPageOpenWithStockInventory());
 }
 
 FRONTEND_TEST(child_layouts) {

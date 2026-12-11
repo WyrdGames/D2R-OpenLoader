@@ -43,6 +43,79 @@ struct UseRecord {
 	OwnerUse use;
 };
 
+const char* TooltipAnchorName(D2RL::SharedEvents::ItemTooltipAnchor anchor) noexcept {
+	switch (anchor) {
+		case D2RL::SharedEvents::ItemTooltipAnchor::None:              return nullptr;
+		case D2RL::SharedEvents::ItemTooltipAnchor::Defense:           return "defense";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Damage:            return "damage";
+		case D2RL::SharedEvents::ItemTooltipAnchor::ChanceToBlock:     return "chance_to_block";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Durability:        return "durability";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Quantity:          return "quantity";
+		case D2RL::SharedEvents::ItemTooltipAnchor::RequiredStrength:  return "required_strength";
+		case D2RL::SharedEvents::ItemTooltipAnchor::RequiredDexterity: return "required_dexterity";
+		case D2RL::SharedEvents::ItemTooltipAnchor::RequiredLevel:     return "required_level";
+		case D2RL::SharedEvents::ItemTooltipAnchor::AttackSpeed:       return "attack_speed";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Sockets:           return "sockets";
+	}
+	return nullptr;
+}
+
+class RuntimeEventsFamily final : public ServiceFamily, public internal::GameEventSink {
+public:
+	explicit RuntimeEventsFamily(CoreEventHub& events) : events_(events) {
+		events_.Subscribe(*this);
+	}
+
+	~RuntimeEventsFamily() override {
+		events_.Unsubscribe(*this);
+	}
+
+	void onDispatchMonsterDeath(const void* eventData, uint32_t eventSize) noexcept override {
+		if (eventData == nullptr || eventSize < sizeof(D2RL::Lifecycle::MonsterDeathEvent)) {
+			return;
+		}
+		runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+		if (services == nullptr) {
+			return;
+		}
+		D2RL::Lifecycle::MonsterDeathEvent ev {};
+		std::memcpy(&ev, eventData, sizeof(ev));
+		if (ev.structSize < D2RL::Lifecycle::MonsterDeathEventRequiredSize) {
+			return;
+		}
+		services->lifecycle.DispatchMonsterDeath(ev);
+	}
+
+	bool onSharedEventRunItemTooltipListeners(void* item, ol_item_tooltip_contribution_visitor_fn visitor,
+	                                          void* userData) noexcept override {
+		try {
+			runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+			if (services == nullptr) {
+				return false;
+			}
+			const auto contributions = services->sharedEvent.DispatchItemTooltip(item);
+			if (visitor != nullptr) {
+				for (const auto& entry : contributions) {
+					ol_item_tooltip_contribution wire {};
+					wire.structSize = sizeof(ol_item_tooltip_contribution);
+					wire.placement  = static_cast<uint32_t>(entry.position);
+					wire.priority   = entry.priority;
+					wire.reserved   = 0;
+					wire.text       = entry.text.c_str();
+					wire.anchor     = TooltipAnchorName(entry.anchor);
+					visitor(&wire, userData);
+				}
+			}
+			return true;
+		} catch (...) {
+			return false;
+		}
+	}
+
+private:
+	CoreEventHub& events_;
+};
+
 }
 
 void HostLogSink::Write(LogLevel level, std::string_view message) noexcept {
@@ -149,6 +222,7 @@ bool HostSession::Link() {
 				AddFamily(std::move(family));
 			}
 		}
+		AddFamily(std::make_unique<RuntimeEventsFamily>(events_));
 		gameServices->Bind(gamedata_);
 	} catch (...) {
 		Unlink();

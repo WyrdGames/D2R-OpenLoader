@@ -119,6 +119,10 @@ class GameEventSink {
 public:
     static constexpr ComponentId kComponentId = ComponentId::GameEvents;
     static constexpr uint32_t kInterfaceVersion = 1;
+    static constexpr uint32_t kInventoryResultUnavailable = 3u;
+    static constexpr uint32_t kInactiveCharmTintDefault = 3u;
+    static constexpr uint32_t kGridClassNative = 0u;
+    static constexpr uint32_t kApplyPageGridUnavailable = 1u;
 
     virtual ~GameEventSink() = default;
 
@@ -131,6 +135,31 @@ public:
     virtual int32_t onSavedPagePlace(void* /*token*/, void* /*game*/, void* /*player*/, void** /*item*/, void** /*parentSlot*/) noexcept { return 0; }
     virtual int32_t onSavedPageLoadEnd(void* /*token*/, int32_t /*loadSucceeded*/) noexcept { return 0; }
     virtual int32_t onNativePageGridDimensions(uint32_t* /*width*/, uint32_t* /*height*/) noexcept { return 0; }
+    virtual bool onCheckInventoryPage(intptr_t /*owner*/) noexcept { return false; }
+    virtual void onDispatchMonsterDeath(const void* /*eventData*/, uint32_t /*eventSize*/) noexcept {}
+    virtual uint32_t onInventoryResolvePage(uint64_t /*ownerToken*/, uint64_t /*page*/, ol_resolved_page* /*out*/) noexcept { return kInventoryResultUnavailable; }
+    virtual uint32_t onInventoryLocalPageMove(uint64_t /*ownerToken*/, uint64_t /*page*/, uint32_t /*kind*/, uint32_t /*x*/, uint32_t /*y*/) noexcept { return kInventoryResultUnavailable; }
+    virtual uint32_t onInventoryMovePageToStock(uint64_t /*ownerToken*/, uint64_t /*page*/, int32_t /*x*/, int32_t /*y*/) noexcept { return kInventoryResultUnavailable; }
+    virtual uint32_t onInventoryMoveStockToPage(uint64_t /*ownerToken*/, uint64_t /*page*/, int32_t /*x*/, int32_t /*y*/) noexcept { return kInventoryResultUnavailable; }
+    virtual bool onInventoryAcquirePageUse(ol_page_use* /*out*/) noexcept { return false; }
+    virtual void onInventoryReleasePageUse(const ol_page_use* /*use*/) noexcept {}
+    virtual bool onInventoryPageUseValid(const ol_page_use* /*use*/) noexcept { return false; }
+    virtual bool onInventoryPageCellOf(void* /*item*/, const ol_page_use* /*use*/, int32_t* /*outX*/, int32_t* /*outY*/) noexcept { return false; }
+    virtual bool onInventoryPageSnapshot(void* /*inventory*/, const ol_page_use* /*use*/, void** /*outItems*/, uint32_t /*capacity*/, uint32_t* /*outCount*/) noexcept { return false; }
+    virtual bool onInventoryPageSnapshotConsistent(void* /*inventory*/, void* const* /*items*/, uint32_t /*count*/) noexcept { return false; }
+    virtual bool onInventoryCharmContainerActive(uint8_t /*page*/) noexcept { return false; }
+    virtual uint32_t onInventoryInactiveCharmTint() noexcept { return kInactiveCharmTintDefault; }
+    virtual uint32_t onInventoryEvaluateItemPolicy(uint64_t /*page*/, void* /*item*/, uint32_t /*reason*/, uint32_t* /*outDecision*/) noexcept { return kInventoryResultUnavailable; }
+    virtual uint32_t onPanelClassifyGridWidget(void* /*grid*/, ol_grid_claim* out) noexcept {
+        if (out != nullptr) {
+            *out = {};
+        }
+        return kGridClassNative;
+    }
+    virtual uint32_t onPanelApplyPageGrid(void* /*grid*/, const ol_resolved_page* /*page*/) noexcept { return kApplyPageGridUnavailable; }
+    virtual bool onPanelGridAcceptsPage(void* /*grid*/, const ol_resolved_page* /*page*/) noexcept { return false; }
+    virtual bool onPanelPlayerPageOpenWithStockInventory() noexcept { return false; }
+    virtual bool onSharedEventRunItemTooltipListeners(void* /*item*/, ol_item_tooltip_contribution_visitor_fn /*visitor*/, void* /*userData*/) noexcept { return false; }
 };
 
 template <class T>

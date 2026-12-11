@@ -3440,6 +3440,37 @@ static void test_Q5_1370_unbound_constant() {
     CR_CHECK_EQ(g_fatal_error_calls, 0);
 }
 
+static void test_Q5_1370_wire_layout_and_repeat() {
+    std::fprintf(stderr, "Q5-1370: consecutive dispatches keep 0x38 wire layout with no stale fields\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+    CR_CHECK(fn != nullptr);
+
+    DeathWorld w;
+    init_world(w, true, true);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{1});
+    CR_CHECK_EQ(g_death.words[0], 0x38u);
+    CR_CHECK_EQ(g_death.words[1], 0u);
+    CR_CHECK_EQ(g_death.words[5], 0u);
+    CR_CHECK_EQ(g_death.words[9], 0u);
+    CR_CHECK_EQ(g_death.words[13], 0u);
+
+    init_world(w, false, false);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{2});
+    CR_CHECK_EQ(g_death.words[0], 0x38u);
+    CR_CHECK_EQ(g_death.words[4], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[10], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[11], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[12], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[13], 0u);
+}
+
 /* ── Q6: inventory-grid hooks (1047, 1051, 1052) with unbound constants ─ */
 
 struct InventoryGridOptions {
@@ -3491,6 +3522,37 @@ static void test_Q6_inventory_grid_unbound() {
     /* Both unbound. */
     o.sentinel_const = false;
     check_inventory_grid_hooks(o, 0, 0x12345678u);
+}
+
+static void test_Q6_inventory_grid_check_inventory_page() {
+    std::fprintf(stderr, "Q6-1047/1051/1052: check_inventory_page false and unbound both fall through\n");
+    int other_owner = 0;
+    for (uint32_t ordinal : {1047u, 1051u, 1052u}) {
+        reset_state();
+        g_grid_call = InventoryGridCall{};
+        g_check_calls = 0;
+        g_checked_owner = 0;
+        InventoryGridOptions o;
+        ol::cr::Bindings bind = make_inventory_grid_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x10, 12, 0, &other_owner), 0x12345678u);
+        CR_CHECK_EQ(g_check_calls, 1);
+        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+
+        // Unbound core.fn.check_inventory_page falls through even for the stash owner.
+        reset_state();
+        g_grid_call = InventoryGridCall{};
+        g_check_calls = 0;
+        ol::cr::Bindings unbound = make_inventory_grid_bindings(o);
+        unbound.set_fn("core.fn.check_inventory_page", nullptr);
+        ol::cr::ExportTable unbound_exports;
+        ol_cr_register_noname(unbound_exports.get(), unbound.get());
+        CR_CHECK_EQ(call_inventory_grid(unbound_exports, ordinal, 0x10, 12, 0, &g_stash_owner), 0x12345678u);
+        CR_CHECK_EQ(g_check_calls, 0);
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+    }
 }
 
 /* ── V15-19 / V15-Z01: CASC and archive forwards (165, 166, 179, 181, 133, 134, 160) ── */
@@ -5124,8 +5186,10 @@ int main() {
     test_Q5_1370_no_event();
     test_Q5_1370_unbound();
     test_Q5_1370_unbound_constant();
+    test_Q5_1370_wire_layout_and_repeat();
     test_Q6_inventory_grid_bound();
     test_Q6_inventory_grid_unbound();
+    test_Q6_inventory_grid_check_inventory_page();
 
     test_1135_forwards_all_arguments();
     test_1106_item_rows();

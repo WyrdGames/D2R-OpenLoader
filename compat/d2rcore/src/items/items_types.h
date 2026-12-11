@@ -5,8 +5,10 @@
 #ifndef OL_CR_ITEMS_TYPES_H
 #define OL_CR_ITEMS_TYPES_H
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace ol::cr::items {
@@ -85,7 +87,32 @@ struct Contribution {
     int32_t  slot;
     uint64_t sequence;
     std::string text;
+    std::string anchor_text;
 };
+
+// Layout-identical to ol_item_tooltip_contribution in <openloader/host/attach.h>.
+struct TooltipContributionWire {
+    uint32_t    structSize;
+    uint32_t    placement;
+    int32_t     priority;
+    uint32_t    reserved;
+    const char* text;
+    const char* anchor;
+};
+
+using TooltipContributionVisitorFn = void (*)(const TooltipContributionWire* contrib, void* userData);
+
+static_assert(std::is_standard_layout_v<TooltipContributionWire>);
+static_assert(std::is_trivially_copyable_v<TooltipContributionWire>);
+static_assert(offsetof(TooltipContributionWire, structSize) == 0);
+static_assert(offsetof(TooltipContributionWire, placement) == 4);
+static_assert(offsetof(TooltipContributionWire, priority) == 8);
+static_assert(offsetof(TooltipContributionWire, reserved) == 12);
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+static_assert(offsetof(TooltipContributionWire, text) == 16);
+static_assert(offsetof(TooltipContributionWire, anchor) == 24);
+static_assert(sizeof(TooltipContributionWire) == 32);
+#endif
 
 struct StatRangeAnalysis {
     bool  has_ranges   = false;

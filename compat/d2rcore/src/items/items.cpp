@@ -1441,6 +1441,18 @@ uint64_t FormatItemPropertiesWithTooltipOverlay(void* item, uintptr_t a2, uintpt
     return fn ? fn(actual, a2, a3, a4, a5, a6, a7, a8, a9, a10) : 0;
 }
 
+static void CollectTooltipContribution(const TooltipContributionWire* contrib, void* userData) {
+    if (!contrib || !userData || contrib->structSize < sizeof(TooltipContributionWire)) return;
+    auto* out = static_cast<std::vector<Contribution>*>(userData);
+    Contribution c{};
+    c.position = static_cast<int32_t>(contrib->placement);
+    c.priority = contrib->priority;
+    c.sequence = static_cast<uint64_t>(out->size());
+    if (contrib->text) c.text.assign(contrib->text);
+    if (contrib->anchor) c.anchor_text.assign(contrib->anchor);
+    out->push_back(std::move(c));
+}
+
 /* 7.3 DispatchWidgetTooltipWithStatRangeHint (1100) */
 uint64_t DispatchWidgetTooltipWithStatRangeHint(
     const char* text, void* placement, void* options, const char* footer)
@@ -1455,10 +1467,10 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
     auto [found, cItem, cHint] = tooltip_cache_lookup(text);
 
     if (found) {
-        auto rtl = BFn<bool(void*, std::vector<Contribution>*)>(
+        auto rtl = BFn<bool(void*, TooltipContributionVisitorFn, void*)>(
                        "svc.shared_event.run_item_tooltip_listeners");
         std::vector<Contribution> contributions;
-        if (rtl) rtl(cItem, &contributions);
+        if (rtl) rtl(cItem, &CollectTooltipContribution, &contributions);
         /* Contribution placement would go here (§7.3 step 5) */
         (void)contributions;
     }

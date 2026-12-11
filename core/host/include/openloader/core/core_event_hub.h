@@ -98,6 +98,159 @@ public:
 		return 0;
 	}
 
+	bool onCheckInventoryPage(intptr_t owner) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onCheckInventoryPage(owner); });
+	}
+
+	void onDispatchMonsterDeath(const void* eventData, uint32_t eventSize) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onDispatchMonsterDeath(eventData, eventSize);
+		}
+	}
+
+	uint32_t onInventoryResolvePage(uint64_t ownerToken, uint64_t page, ol_resolved_page* out) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onInventoryResolvePage(ownerToken, page, out); result != kInventoryResultUnavailable) {
+				return result;
+			}
+		}
+		return kInventoryResultUnavailable;
+	}
+
+	uint32_t onInventoryLocalPageMove(uint64_t ownerToken, uint64_t page, uint32_t kind, uint32_t x, uint32_t y) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onInventoryLocalPageMove(ownerToken, page, kind, x, y); result != kInventoryResultUnavailable) {
+				return result;
+			}
+		}
+		return kInventoryResultUnavailable;
+	}
+
+	uint32_t onInventoryMovePageToStock(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onInventoryMovePageToStock(ownerToken, page, x, y); result != kInventoryResultUnavailable) {
+				return result;
+			}
+		}
+		return kInventoryResultUnavailable;
+	}
+
+	uint32_t onInventoryMoveStockToPage(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onInventoryMoveStockToPage(ownerToken, page, x, y); result != kInventoryResultUnavailable) {
+				return result;
+			}
+		}
+		return kInventoryResultUnavailable;
+	}
+
+	bool onInventoryAcquirePageUse(ol_page_use* out) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryAcquirePageUse(out); });
+	}
+
+	void onInventoryReleasePageUse(const ol_page_use* use) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onInventoryReleasePageUse(use);
+		}
+	}
+
+	bool onInventoryPageUseValid(const ol_page_use* use) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryPageUseValid(use); });
+	}
+
+	bool onInventoryPageCellOf(void* item, const ol_page_use* use, int32_t* outX, int32_t* outY) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryPageCellOf(item, use, outX, outY); });
+	}
+
+	bool onInventoryPageSnapshot(void* inventory, const ol_page_use* use, void** outItems, uint32_t capacity, uint32_t* outCount) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryPageSnapshot(inventory, use, outItems, capacity, outCount); });
+	}
+
+	bool onInventoryPageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryPageSnapshotConsistent(inventory, items, count); });
+	}
+
+	bool onInventoryCharmContainerActive(uint8_t page) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryCharmContainerActive(page); });
+	}
+
+	uint32_t onInventoryInactiveCharmTint() noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t tint = sink->onInventoryInactiveCharmTint(); tint != kInactiveCharmTintDefault) {
+				return tint;
+			}
+		}
+		return kInactiveCharmTintDefault;
+	}
+
+	uint32_t onInventoryEvaluateItemPolicy(uint64_t page, void* item, uint32_t reason, uint32_t* outDecision) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onInventoryEvaluateItemPolicy(page, item, reason, outDecision); result != kInventoryResultUnavailable) {
+				return result;
+			}
+		}
+		return kInventoryResultUnavailable;
+	}
+
+	uint32_t onPanelClassifyGridWidget(void* grid, ol_grid_claim* out) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onPanelClassifyGridWidget(grid, out); result != kGridClassNative) {
+				return result;
+			}
+		}
+		if (out != nullptr) {
+			*out = {};
+		}
+		return kGridClassNative;
+	}
+
+	uint32_t onPanelApplyPageGrid(void* grid, const ol_resolved_page* page) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const uint32_t result = sink->onPanelApplyPageGrid(grid, page); result != kApplyPageGridUnavailable) {
+				return result;
+			}
+		}
+		return kApplyPageGridUnavailable;
+	}
+
+	bool onPanelGridAcceptsPage(void* grid, const ol_resolved_page* page) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onPanelGridAcceptsPage(grid, page); });
+	}
+
+	bool onPanelPlayerPageOpenWithStockInventory() noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onPanelPlayerPageOpenWithStockInventory(); });
+	}
+
+	bool onSharedEventRunItemTooltipListeners(void* item, ol_item_tooltip_contribution_visitor_fn visitor, void* userData) noexcept override {
+		std::shared_lock lock(mutex_);
+		bool handled = false;
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onSharedEventRunItemTooltipListeners(item, visitor, userData)) {
+				handled = true;
+			}
+		}
+		return handled;
+	}
+
 private:
 	mutable std::shared_mutex       mutex_;
 	std::vector<internal::GameEventSink*> sinks_;
