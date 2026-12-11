@@ -804,6 +804,27 @@ void CharSelectTabsToggleOff() {
 	CHECK_EQ(fake_game::g_setEnabled, 0);
 }
 
+void CharSelectTabsFaultLatch() {
+	Session s("charselect_tabs_fault_latch", false, true);
+	s.Attach();
+	fake_game::g_charSelectPresent     = true;
+	fake_game::g_charSelectTabs.vtable = reinterpret_cast<const uintptr_t*>(uintptr_t {0x1000});
+
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(s.host.Count("tab hider faulted"), size_t {1});
+	CHECK_EQ(fake_game::g_setVisible, 0);
+	CHECK_EQ(fake_game::g_setEnabled, 0);
+
+	// Latched off after the first fault: later frames do not touch Tabs or log again.
+	fake_game::g_charSelectTabs.vtable = fake_game::g_vtable;
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(s.host.Count("tab hider faulted"), size_t {1});
+	CHECK_EQ(int {fake_game::g_charSelectTabs.visible}, 1);
+	CHECK_EQ(int {fake_game::g_charSelectTabs.active}, 1);
+	CHECK_EQ(fake_game::g_setVisible, 0);
+	CHECK_EQ(fake_game::g_setEnabled, 0);
+}
+
 }
 
 extern "C" __declspec(dllexport) int __cdecl D2RLTestUiProbe(const char* command, const char* text) {
@@ -821,7 +842,8 @@ int main(int argc, char** argv) {
 		{"panel_bind_no_page", PanelBindNoPage},     {"panel_filter", PanelFilter},
 		{"panel_present", PanelPresent},             {"widget_calls", WidgetCalls},
 		{"panel_backend", PanelBackend},             {"charselect_tabs_hidden", CharSelectTabsHidden},
-		{"charselect_tabs_toggle_off", CharSelectTabsToggleOff}};
+		{"charselect_tabs_toggle_off", CharSelectTabsToggleOff},
+		{"charselect_tabs_fault_latch", CharSelectTabsFaultLatch}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_ui_contract_tests <scenario>\n");
