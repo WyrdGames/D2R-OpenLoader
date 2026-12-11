@@ -1606,6 +1606,7 @@ static bool Exp_LoadNamespacedStringTableSet(uint8_t set) {
                 se.has_text = true;
                 se.id = id;
                 se.has_id = true;
+                st.native_by_key[qk] = se;
                 st.id_to_key[id] = qk;
                 st.id_text_cache[id] = se.text;
             }

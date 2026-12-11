@@ -33,7 +33,8 @@ static_assert(offsetof(ol_core_callbacks, onKeyEvent) == 56);
 static_assert(offsetof(ol_core_callbacks, onUiMessage) == 64);
 static_assert(offsetof(ol_core_callbacks, onItemGridEvent) == 72);
 static_assert(offsetof(ol_core_callbacks, onPluginPacket) == 80);
-static_assert(sizeof(ol_core_callbacks) == 88);
+static_assert(offsetof(ol_core_callbacks, readPluginResource) == 88);
+static_assert(sizeof(ol_core_callbacks) == 96);
 
 static_assert(offsetof(ol_item_grid_event, structSize) == 0);
 static_assert(offsetof(ol_item_grid_event, flags) == 4);
@@ -57,6 +58,7 @@ static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_key_event_cb, uint32_t, 
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_ui_message_cb, void*>);
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_item_grid_event_cb, const ol_item_grid_event*>);
 static_assert(std::is_nothrow_invocable_r_v<void, ol_plugin_packet_cb, uint32_t, const uint8_t*, size_t>);
+static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_read_plugin_resource_cb, const char*, void*, size_t, size_t*>);
 
 int32_t resolveNothing(const char*, uint32_t, uint64_t*, void*) { return OL_SYM_NOT_FOUND; }
 

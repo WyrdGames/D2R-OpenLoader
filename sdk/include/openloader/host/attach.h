@@ -278,6 +278,11 @@ typedef int32_t (OL_CALL *ol_item_grid_event_cb)(const ol_item_grid_event* event
 /* clientId == OL_PLUGIN_PACKET_FROM_HOST means host->client; any other value is client->host. */
 #define OL_PLUGIN_PACKET_FROM_HOST 0xFFFFFFFFu
 typedef void (OL_CALL *ol_plugin_packet_cb)(uint32_t clientId, const uint8_t* packet, size_t size) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_read_plugin_resource_cb)(
+    const char* virtualPath,
+    void* buffer,
+    size_t bufferCapacity,
+    size_t* outBytesRead) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -296,6 +301,7 @@ typedef struct ol_core_callbacks {
     ol_ui_message_cb onUiMessage;          /* a UI message the game is about to handle */
     ol_item_grid_event_cb onItemGridEvent; /* before the game acts on the item */
     ol_plugin_packet_cb onPluginPacket;    /* a plugin-channel packet; `packet` is valid during the call */
+    ol_read_plugin_resource_cb readPluginResource; /* reads a published plugin resource by virtual path */
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

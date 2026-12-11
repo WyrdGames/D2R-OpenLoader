@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 
 namespace openloader::core {
 
@@ -267,6 +268,37 @@ size_t HostSession::loadedCount() const noexcept {
 		return core_ != nullptr ? core_->LoadedPlugins().size() : 0;
 	} catch (...) {
 		return 0;
+	}
+}
+
+int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                        size_t* outBytesRead) noexcept {
+	if (outBytesRead == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	*outBytesRead = 0;
+	if (virtualPath == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	try {
+		runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+		if (services == nullptr) {
+			return OL_ERR_UNAVAILABLE;
+		}
+		const auto bytes = services->resource.Resolve(virtualPath);
+		if (!bytes) {
+			return OL_ERR_NOT_FOUND;
+		}
+		*outBytesRead = bytes->size();
+		if (bytes->size() > bufferCapacity) {
+			return OL_ERR_BUFFER_TOO_SMALL;
+		}
+		if (!bytes->empty()) {
+			std::memcpy(buffer, bytes->data(), bytes->size());
+		}
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_INTERNAL;
 	}
 }
 

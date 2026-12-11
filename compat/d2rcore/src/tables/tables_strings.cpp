@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_compose.h"
 
 #include <openloader/gamedata/mpq_archive.h>
+#include <openloader_internal/plugin_strings.h>
 
 #include <filesystem>
 #include <fstream>
@@ -360,48 +362,57 @@ bool list_mod_strings(const fs::path& archive, std::vector<std::string>& out, st
 
 bool is_reserved_namespace(const std::string& ns) { return ns == "d2r" || ns == "d2rloader"; }
 
-} // namespace
+// Lock order: g_plugin_sources_mtx before StringStore::mtx.
+std::mutex g_plugin_sources_mtx;
+std::vector<StringSource> g_plugin_sources;
 
-bool is_strings_resource(std::string_view path) {
-    std::string p = lower(path);
-    for (char& c : p) if (c == '\\') c = '/';
-    size_t a = 0;
-    for (;;) {
-        const size_t b = std::min(p.find('/', a), p.size());
-        const std::string_view seg(p.data() + a, b - a);
-        if (seg.empty() || seg == "." || seg == ".." || seg.find('\0') != std::string_view::npos) return false;
-        if (b == p.size()) break;
-        a = b + 1;
-    }
-    constexpr std::string_view kRoot = "data/local/lng/strings/";
-    return p.size() > kRoot.size() + 5 && p.compare(0, kRoot.size(), kRoot) == 0 &&
-           p.compare(p.size() - 5, 5, ".json") == 0 &&
-           p.compare(0, kRoot.size() + 9, "data/local/lng/strings/metadata/") != 0;
-}
-
-const char* language_code(int lang) {
-    return kLanguageCodes[(lang >= 0 && lang <= 12) ? lang : 0];
-}
-
-bool read_mod_namespace(std::string_view metadata_json, std::string& ns, std::string& err) {
-    std::optional<std::string> v;
-    JsonReader r(metadata_json);
-    if (!r.object_string_field("namespace", v, err)) {
-        err = "d2rloader/metadata.json: " + err;
+bool copy_plugin_sources(const ol_plugin_string_source* sources, size_t count,
+                         std::vector<StringSource>& out, std::string& err) {
+    if (count > 0 && !sources) {
+        err = "Plugin string sources pointer is null with nonzero count.";
         return false;
     }
-    ns = v.value_or("");
-    if (v && (ns.size() > 256 || !is_valid_namespace(ns.c_str(), ns.size()) ||
-              ns.find('%') != std::string::npos || is_reserved_namespace(ns))) {
-        err = "d2rloader/metadata.json: namespace must contain 1-256 ASCII letters, digits, periods, "
-              "underscores, or hyphens; d2r and d2rloader are reserved";
-        return false;
+    out.clear();
+    out.reserve(count);
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const ol_plugin_string_source& s = sources[i];
+        if (!s.path || s.path[0] == '\0') {
+            err = "Plugin string source path is null or empty.";
+            return false;
+        }
+        if (s.jsonSize > 0 && !s.json) {
+            err = std::string(s.path) + ": plugin string source JSON pointer is null.";
+            return false;
+        }
+        if (s.jsonSize > kMaxResourceBytes) {
+            err = "Resource exceeds 64 MiB: " + std::string(s.path);
+            return false;
+        }
+        if (s.jsonSize > kMaxTotalBytes - total) {
+            err = "Matching resources exceed 512 MiB";
+            return false;
+        }
+        total += s.jsonSize;
+        std::string ns = s.nameSpace ? std::string(s.nameSpace) : std::string();
+        if (!ns.empty() &&
+            (ns.size() > 256 || !is_valid_namespace(ns.c_str(), ns.size()) ||
+             ns.find('%') != std::string::npos || is_reserved_namespace(ns))) {
+            err = std::string(s.path) + ": invalid plugin string namespace '" + ns + "'";
+            return false;
+        }
+        out.push_back(StringSource{
+            StringSourceKind::Plugin,
+            std::move(ns),
+            std::string(s.path),
+            s.jsonSize ? std::string(s.json, s.jsonSize) : std::string(),
+        });
     }
     return true;
 }
 
-bool merge_string_sources(StringStore& st, const char* lang, const std::vector<StringSource>& sources,
-                          std::string& err) {
+bool merge_string_sources_impl(StringStore& st, const char* lang, const std::vector<StringSource>& sources,
+                               bool defer_native_targets, std::string& err) {
     std::unordered_map<std::string, std::string> defined_in;
     std::unordered_map<std::string, OverrideClaim> overrides;
     std::vector<std::pair<std::string, std::string>> override_targets;
@@ -460,7 +471,9 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
     }
 
     for (const auto& [qk, path] : override_targets) {
-        const bool native = qk.compare(0, 4, "d2r:") == 0 && st.by_key.count(qk);
+        const bool is_d2r = qk.compare(0, 4, "d2r:") == 0;
+        if (defer_native_targets && is_d2r) continue;
+        const bool native = is_d2r && st.by_key.count(qk);
         if (!native && !defined_in.count(qk)) {
             err = path + ": override targets unknown string '" + qk + "'";
             return false;
@@ -475,11 +488,95 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
     }
     for (auto& [qk, claim] : overrides) {
         auto it = st.by_key.find(qk);
+        if (it == st.by_key.end()) continue;
         it->second.text = std::move(claim.text);
         it->second.has_text = true;
         if (it->second.has_id) st.id_text_cache[it->second.id] = it->second.text;
     }
     return true;
+}
+
+bool rebuild_store_locked(StringStore& st, const char* lang, const std::vector<StringSource>& sources,
+                          bool defer_native_targets, std::string& err) {
+    StringStore staged;
+    staged.by_key = st.native_by_key;
+    staged.id_to_key = st.id_to_key;
+    staged.pool_cursor = st.pool_cursor;
+    staged.loaded = st.loaded;
+
+    if (!merge_string_sources_impl(staged, lang, sources, defer_native_targets, err))
+        return false;
+
+    for (const auto& [id, key] : staged.id_to_key) {
+        auto it = staged.by_key.find(key);
+        if (it != staged.by_key.end() && !it->second.has_id) {
+            it->second.has_id = true;
+            it->second.id = id;
+        }
+    }
+
+    std::unordered_map<uint32_t, std::string> next_cache;
+    for (const auto& kv : staged.by_key) {
+        const StringEntry& se = kv.second;
+        if (se.has_id && se.has_text) next_cache[se.id] = se.text;
+    }
+
+    st.by_key = std::move(staged.by_key);
+    for (auto it = st.id_text_cache.begin(); it != st.id_text_cache.end(); ) {
+        if (!next_cache.count(it->first)) it = st.id_text_cache.erase(it);
+        else ++it;
+    }
+    for (auto& [id, text] : next_cache) {
+        auto it = st.id_text_cache.find(id);
+        if (it == st.id_text_cache.end()) st.id_text_cache.emplace(id, std::move(text));
+        else if (it->second != text) it->second = std::move(text);
+    }
+    return true;
+}
+
+} // namespace
+
+bool is_strings_resource(std::string_view path) {
+    std::string p = lower(path);
+    for (char& c : p) if (c == '\\') c = '/';
+    size_t a = 0;
+    for (;;) {
+        const size_t b = std::min(p.find('/', a), p.size());
+        const std::string_view seg(p.data() + a, b - a);
+        if (seg.empty() || seg == "." || seg == ".." || seg.find('\0') != std::string_view::npos) return false;
+        if (b == p.size()) break;
+        a = b + 1;
+    }
+    constexpr std::string_view kRoot = "data/local/lng/strings/";
+    return p.size() > kRoot.size() + 5 && p.compare(0, kRoot.size(), kRoot) == 0 &&
+           p.compare(p.size() - 5, 5, ".json") == 0 &&
+           p.compare(0, kRoot.size() + 9, "data/local/lng/strings/metadata/") != 0;
+}
+
+const char* language_code(int lang) {
+    return kLanguageCodes[(lang >= 0 && lang <= 12) ? lang : 0];
+}
+
+bool read_mod_namespace(std::string_view metadata_json, std::string& ns, std::string& err) {
+    std::optional<std::string> v;
+    JsonReader r(metadata_json);
+    if (!r.object_string_field("namespace", v, err)) {
+        err = "d2rloader/metadata.json: " + err;
+        return false;
+    }
+    ns = v.value_or("");
+    if (v && (ns.size() > 256 || !is_valid_namespace(ns.c_str(), ns.size()) ||
+              ns.find('%') != std::string::npos || is_reserved_namespace(ns))) {
+        err = "d2rloader/metadata.json: namespace must contain 1-256 ASCII letters, digits, periods, "
+              "underscores, or hyphens; d2r and d2rloader are reserved";
+        return false;
+    }
+    return true;
+}
+
+bool merge_string_sources(StringStore& st, const char* lang, const std::vector<StringSource>& sources,
+                          std::string& err) {
+    return merge_string_sources_impl(st, lang, sources, false, err);
 }
 
 bool collect_mod_string_sources(std::vector<StringSource>& out, std::string& err) {
@@ -512,19 +609,82 @@ bool collect_mod_string_sources(std::vector<StringSource>& out, std::string& err
 
 // TCS RebuildStringStore (tables-compiler 5.17) for the current language.
 uint32_t RebuildStringStore() {
-    std::vector<StringSource> sources;
+    std::vector<StringSource> mod_sources;
     std::string err;
-    bool ok = collect_mod_string_sources(sources, err);
-    if (ok) {
-        auto& st = get_store();
-        std::lock_guard lk(st.mtx);
-        ok = merge_string_sources(st, language_code(current_language()), sources, err);
+    if (!collect_mod_string_sources(mod_sources, err)) {
+        TablesLog("ERROR", err.c_str());
+        return 0;
     }
-    if (!ok) {
+    const int lang = current_language();
+    auto& st = get_store(lang);
+    std::lock_guard plk(g_plugin_sources_mtx);
+    std::lock_guard lk(st.mtx);
+    std::vector<StringSource> sources;
+    sources.reserve(g_plugin_sources.size() + mod_sources.size());
+    sources.insert(sources.end(), g_plugin_sources.begin(), g_plugin_sources.end());
+    sources.insert(sources.end(), mod_sources.begin(), mod_sources.end());
+    if (!rebuild_store_locked(st, language_code(lang), sources, false, err)) {
         TablesLog("ERROR", err.c_str());
         return 0;
     }
     return 1;
 }
 
+int32_t set_plugin_string_sources(const ol_plugin_string_source* sources, size_t count) {
+    std::vector<StringSource> candidate;
+    std::string err;
+    if (!copy_plugin_sources(sources, count, candidate, err)) {
+        TablesLog("ERROR", err.c_str());
+        return 0;
+    }
+
+    const int lang = current_language();
+    auto& st = get_store(lang);
+
+    bool loaded_hint = false;
+    {
+        std::lock_guard lk(st.mtx);
+        loaded_hint = st.loaded;
+    }
+
+    std::vector<StringSource> mod_sources;
+    if (loaded_hint && !collect_mod_string_sources(mod_sources, err)) {
+        TablesLog("ERROR", err.c_str());
+        return 0;
+    }
+
+    std::lock_guard plk(g_plugin_sources_mtx);
+    std::lock_guard lk(st.mtx);
+    if (st.loaded) {
+        if (!loaded_hint && !collect_mod_string_sources(mod_sources, err)) {
+            TablesLog("ERROR", err.c_str());
+            return 0;
+        }
+        std::vector<StringSource> combined;
+        combined.reserve(candidate.size() + mod_sources.size());
+        combined.insert(combined.end(), candidate.begin(), candidate.end());
+        combined.insert(combined.end(), mod_sources.begin(), mod_sources.end());
+        if (!rebuild_store_locked(st, language_code(lang), combined, false, err)) {
+            TablesLog("ERROR", err.c_str());
+            return 0;
+        }
+    } else {
+        if (!rebuild_store_locked(st, language_code(lang), candidate, true, err)) {
+            TablesLog("ERROR", err.c_str());
+            return 0;
+        }
+    }
+    g_plugin_sources = std::move(candidate);
+    return 1;
+}
+
 } // namespace ol::cr::tables
+
+extern "C" int32_t ol_cr_set_plugin_string_sources(const struct ol_plugin_string_source* sources,
+                                                   size_t count) {
+    try {
+        return ol::cr::tables::set_plugin_string_sources(sources, count);
+    } catch (...) {
+        return 0;
+    }
+}

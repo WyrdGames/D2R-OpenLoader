@@ -73,6 +73,16 @@ public:
     // hooks (waiting for in-flight calls), call its unload export. Idempotent.
     virtual void unloadAll() noexcept = 0;
     [[nodiscard]] virtual size_t loadedCount() const noexcept = 0;
+    virtual int32_t readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                       size_t* outBytesRead) noexcept {
+        (void)virtualPath;
+        (void)buffer;
+        (void)bufferCapacity;
+        if (outBytesRead != nullptr) {
+            *outBytesRead = 0;
+        }
+        return OL_ERR_UNAVAILABLE;
+    }
 };
 
 struct OwnerRef {

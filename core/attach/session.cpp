@@ -19,6 +19,7 @@ std::unique_ptr<Session> g_owner;
 std::atomic<Session*> g_active{nullptr};
 std::atomic<CallbackDispatcher*> g_dispatcher{nullptr};
 std::atomic<internal::GameEventSink*> g_gameEvents{nullptr};
+std::atomic<internal::PluginHost*> g_pluginHost{nullptr};
 
 [[nodiscard]] internal::GameEventSink* gameEvents() noexcept {
     return g_gameEvents.load(std::memory_order_acquire);
@@ -60,6 +61,21 @@ int32_t OL_CALL onItemGridEvent(const ol_item_grid_event* event) noexcept {
 void OL_CALL onPluginPacket(uint32_t clientId, const uint8_t* packet, size_t size) noexcept {
     internal::GameEventSink* events = gameEvents();
     if (events != nullptr && packet != nullptr && size != 0) events->onPluginPacket(clientId, packet, size);
+}
+int32_t OL_CALL readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                   size_t* outBytesRead) noexcept {
+    if (outBytesRead == nullptr) {
+        return OL_ERR_INVALID_ARG;
+    }
+    *outBytesRead = 0;
+    if (virtualPath == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
+        return OL_ERR_INVALID_ARG;
+    }
+    internal::PluginHost* host = g_pluginHost.load(std::memory_order_acquire);
+    if (host == nullptr) {
+        return OL_ERR_UNAVAILABLE;
+    }
+    return host->readPluginResource(virtualPath, buffer, bufferCapacity, outBytesRead);
 }
 
 } // namespace
@@ -150,6 +166,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
         internal::writeCallbacks(outCallbacks, coreCallbacks());
         g_dispatcher.store(dispatcher.get(), std::memory_order_release);
         g_gameEvents.store(registry.findAs<internal::GameEventSink>(), std::memory_order_release);
+        g_pluginHost.store(registry.findAs<internal::PluginHost>(), std::memory_order_release);
         boot::sessionStats().attached.store(1);
         return OL_OK;
     } catch (...) {
@@ -161,6 +178,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
 void Session::rollback() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
     g_gameEvents.store(nullptr, std::memory_order_release);
+    g_pluginHost.store(nullptr, std::memory_order_release);
     boot::sessionStats().attached.store(0);
     try {
         if (auto* host = registry.findAs<internal::PluginHost>(); host != nullptr && pluginsLoaded_) {
@@ -190,6 +208,7 @@ void Session::rollback() noexcept {
 int32_t Session::stop() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
     g_gameEvents.store(nullptr, std::memory_order_release);
+    g_pluginHost.store(nullptr, std::memory_order_release);
     int32_t status = OL_OK;
     try {
         if (dispatcher != nullptr) {
@@ -237,6 +256,7 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.onUiMessage = &onUiMessage;
     callbacks.onItemGridEvent = &onItemGridEvent;
     callbacks.onPluginPacket = &onPluginPacket;
+    callbacks.readPluginResource = &readPluginResource;
     return callbacks;
 }
 

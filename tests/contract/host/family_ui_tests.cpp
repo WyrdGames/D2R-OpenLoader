@@ -8,8 +8,10 @@
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/host_session.h>
 #include <openloader/frontend/input.h>
+#include <openloader/runtime/runtime_services.h>
 
 #include <D2RLPlugin/panels.h>
+#include <D2RLPlugin/resources.h>
 #include <D2RLPlugin/widgets.h>
 
 #include <algorithm>
@@ -660,6 +662,28 @@ void PanelBackend() {
 	CHECK_EQ(game.ApplyPlayerPageGrid("TestPanel", "Grid", grid), 3u);                       // the widget did not take the size
 	fake_game::g_panel.active = 0;
 	CHECK_EQ(game.FindBoundGrid("TestPanel", "Grid"), static_cast<const void*>(nullptr));    // a closed panel binds nothing
+
+	Session s("panel_backend_resources", false, true);
+	s.Attach();
+	runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+	CHECK(services != nullptr);
+	auto withResources = core::CreatePanelBackend(symbols, missing, &services->resource);
+	CHECK(withResources.game && withResources.messages && missing.empty());
+	CHECK_EQ(withResources.game->ResourceStatus("fx.input/missing"), 0u);
+
+	const std::string                     payload = "{\"type\":\"Panel\"}";
+	D2RL::Resources::RegistrationHandle   handle  = D2RL::Resources::InvalidHandle;
+	const D2RL::Resources::ResourceRegistration sdReg {
+		D2RL::Resources::ResourceRegistrationSize, 0, "data/global/ui/layouts/fx.input/alpha.json", payload.data(), payload.size()};
+	CHECK(services->resource.Register(s.PluginContext(), &sdReg, &handle) == D2RL::Resources::Result::Success);
+	const D2RL::Resources::ResourceRegistration hdReg {
+		D2RL::Resources::ResourceRegistrationSize, 0, "data/global/ui/layouts/fx.input/betahd.json", payload.data(), payload.size()};
+	CHECK(services->resource.Register(s.PluginContext(), &hdReg, &handle) == D2RL::Resources::Result::Success);
+	const auto ownerUse = s.Host().CoreRef().Owners().Acquire(s.PluginContext(), core::AcquirePolicy::Active);
+	CHECK(ownerUse && services->resource.PublishOwner(ownerUse.Snapshot().key));
+	CHECK_EQ(withResources.game->ResourceStatus("fx.input/alpha"), 1u);
+	CHECK_EQ(withResources.game->ResourceStatus("fx.input/beta"), 1u);
+	CHECK_EQ(withResources.game->ResourceStatus("fx.input/missing"), 0u);
 }
 
 }

@@ -9,6 +9,7 @@ add_library(ol_cr_tables STATIC
 target_include_directories(ol_cr_tables PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../core/include"
 )
 
 target_link_libraries(ol_cr_tables PUBLIC ol_cr_seam PRIVATE ol_mpq)

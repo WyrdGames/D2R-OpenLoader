@@ -6,6 +6,8 @@
 
 #include "panel_widget_game.h"
 
+#include <openloader/runtime/resource_service.h>
+
 #include <climits>
 #include <cstring>
 #include <iterator>
@@ -289,10 +291,10 @@ struct GridLayout {
 
 class HostPanelGame final : public frontend::PanelGame {
 public:
-	explicit HostPanelGame(Binder& bind)
+	explicit HostPanelGame(Binder& bind, runtime::ResourceServiceProvider* resources = nullptr)
 		: root_(bind), visible_(bind.Field("game.field.widget.visible")), active_(bind.Field("game.field.widget.active")), message_(bind),
 		  refresh_(bind.Fn<RefreshFn>("game.fn.controller_overlay_refresh")),
-		  refreshArg_(bind.Field("game.field.controller_overlay.refresh_arg")), grid_(bind) {}
+		  refreshArg_(bind.Field("game.field.controller_overlay.refresh_arg")), grid_(bind), resources_(resources) {}
 
 	[[nodiscard]] bool HasRootUi() noexcept override { return root_.Root() != nullptr; }
 
@@ -312,8 +314,20 @@ public:
 		return frontend::PanelMessageReport {message_.Send("PanelManager", PanelCommands[index], name.c_str())};
 	}
 
-	// No resource cache of the game's own to ask: the state is unknown.
-	[[nodiscard]] uint32_t ResourceStatus(const std::string&) noexcept override { return 3; }
+	[[nodiscard]] uint32_t ResourceStatus(const std::string& name) noexcept override {
+		if (resources_ == nullptr) {
+			return 3;
+		}
+		try {
+			if (resources_->Resolve("data/global/ui/layouts/" + name + "hd.json")
+			    || resources_->Resolve("data/global/ui/layouts/" + name + ".json")) {
+				return 1;
+			}
+			return 0;
+		} catch (...) {
+			return 3;
+		}
+	}
 
 	void RefreshControllerOverlay() noexcept override {
 		auto* widget = static_cast<uint8_t*>(root_.FindPanel("ControllerOverlay"));
@@ -395,8 +409,9 @@ private:
 	size_t        active_;
 	MessageSender message_;
 	RefreshFn     refresh_;
-	size_t        refreshArg_;
-	GridLayout    grid_;
+	size_t                            refreshArg_;
+	GridLayout                        grid_;
+	runtime::ResourceServiceProvider* resources_;
 };
 
 class HostUiMessageReader final : public UiMessageReader {
@@ -439,9 +454,10 @@ private:
 
 }
 
-PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing) {
+PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing,
+                                runtime::ResourceServiceProvider* resources) {
 	Binder bind(symbols);
-	auto   game   = std::make_unique<HostPanelGame>(bind);
+	auto   game   = std::make_unique<HostPanelGame>(bind, resources);
 	auto   reader = std::make_unique<HostUiMessageReader>(bind);
 	if (!bind.Ok()) {
 		missing = bind.Missing();

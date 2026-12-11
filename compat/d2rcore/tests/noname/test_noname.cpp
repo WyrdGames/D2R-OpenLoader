@@ -4861,6 +4861,195 @@ static void test_128_returns_success() {
     CR_CHECK_EQ(fn(5), uint32_t{1});
 }
 
+struct FakeResourceEntry {
+    std::string path;
+    std::string body;
+    bool grow_once = false;
+    bool grew = false;
+};
+
+static std::vector<FakeResourceEntry> g_fake_resources;
+static int g_102_fallback_calls = 0;
+static bool g_102_fallback_result = false;
+static int g_103_fallback_calls = 0;
+static bool g_103_fallback_result = false;
+static int g_build_layout_calls = 0;
+static bool g_build_layout_result = true;
+static intptr_t g_build_layout_a = 0;
+static std::string g_build_layout_bytes;
+static std::string g_build_layout_path;
+
+static int32_t fake_read_plugin_resource(const char* path, void* buf, size_t cap, size_t* out_size) {
+    if (!out_size) return -1;
+    *out_size = 0;
+    if (!path || (!buf && cap != 0)) return -1;
+    for (auto& entry : g_fake_resources) {
+        if (entry.path == path) {
+            if (entry.grow_once && buf != nullptr && !entry.grew) {
+                entry.grew = true;
+                entry.body += "/*extra*/";
+                *out_size = entry.body.size();
+                return -8;
+            }
+            *out_size = entry.body.size();
+            if (entry.body.size() > cap) return -8;
+            if (!entry.body.empty()) {
+                std::memcpy(buf, entry.body.data(), entry.body.size());
+            }
+            return 0;
+        }
+    }
+    return -7;
+}
+
+static bool fake_slot_load_panel(intptr_t, intptr_t, intptr_t, intptr_t) {
+    ++g_102_fallback_calls;
+    return g_102_fallback_result;
+}
+
+static bool fake_slot_load_controller_layout(intptr_t, intptr_t, intptr_t, intptr_t) {
+    ++g_103_fallback_calls;
+    return g_103_fallback_result;
+}
+
+static bool fake_slot_build_layout(intptr_t a, intptr_t data, intptr_t size, intptr_t path) {
+    ++g_build_layout_calls;
+    g_build_layout_a = a;
+    g_build_layout_bytes.assign(reinterpret_cast<const char*>(data), static_cast<size_t>(size));
+    g_build_layout_path = path ? reinterpret_cast<const char*>(path) : "";
+    return g_build_layout_result;
+}
+
+static void reset_panel_resource_fakes() {
+    g_fake_resources.clear();
+    g_102_fallback_calls = 0;
+    g_102_fallback_result = false;
+    g_103_fallback_calls = 0;
+    g_103_fallback_result = false;
+    g_build_layout_calls = 0;
+    g_build_layout_result = true;
+    g_build_layout_a = 0;
+    g_build_layout_bytes.clear();
+    g_build_layout_path.clear();
+}
+
+static void test_102_plugin_panel_resources() {
+    using Fn102 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* Hit on hd.json and .json without falling through. */
+    {
+        reset_panel_resource_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/panelahd.json", "{\"hd\":1}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/panelb.json", "{\"sd\":1}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/explicit.json", "{\"ex\":1}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("game.slot.load_panel", reinterpret_cast<void(*)(void)>(&fake_slot_load_panel));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn102>(102);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* name_hd = "Sample.Plugin\\PanelA";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name_hd), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 0);
+
+        const char* name_sd = "Sample.Plugin/PanelB";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name_sd), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 0);
+
+        const char* name_json = "Sample.Plugin/Explicit.json";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name_json), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 0);
+
+        /* Miss falls through to slot_load_panel. */
+        g_102_fallback_result = true;
+        const char* missing = "Sample.Plugin/Missing";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&missing), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 1);
+    }
+
+    /* Unbound core_read_plugin_resource falls through to slot_load_panel. */
+    {
+        reset_panel_resource_fakes();
+        g_102_fallback_result = true;
+        ol::cr::Bindings b;
+        b.set_fn("game.slot.load_panel", reinterpret_cast<void(*)(void)>(&fake_slot_load_panel));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn102>(102);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* name = "Sample.Plugin/PanelA";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 1);
+    }
+}
+
+static void test_103_plugin_layout_serving() {
+    using Fn103 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* Hit with path normalization, buffer growth retry, and return propagation. */
+    {
+        reset_panel_resource_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/mainhd.json", "{\"name\":\"main\"}", true, false});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        b.set_fn("game.slot.load_controller_layout", reinterpret_cast<void(*)(void)>(&fake_slot_load_controller_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* raw_path = "\\Global\\UI\\Layouts\\Sample.Plugin\\MainHD.json";
+        g_build_layout_result = true;
+        CR_CHECK(fn(0x1234, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_build_layout_calls, 1);
+        CR_CHECK_EQ(g_103_fallback_calls, 0);
+        CR_CHECK_EQ(g_build_layout_a, intptr_t{0x1234});
+        CR_CHECK_EQ(g_build_layout_path, std::string("data/global/ui/layouts/sample.plugin/mainhd.json"));
+        CR_CHECK_EQ(g_build_layout_bytes, std::string("{\"name\":\"main\"}/*extra*/"));
+
+        /* Propagates false from slot_build_layout without falling back. */
+        g_build_layout_result = false;
+        CR_CHECK(!fn(0x5678, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_build_layout_calls, 2);
+        CR_CHECK_EQ(g_103_fallback_calls, 0);
+
+        /* Miss falls through to slot_load_controller_layout. */
+        g_103_fallback_result = true;
+        const char* missing = "Global/UI/Layouts/Sample.Plugin/Missing.json";
+        CR_CHECK(fn(0x1234, reinterpret_cast<intptr_t>(&missing), 0, 0));
+        CR_CHECK_EQ(g_103_fallback_calls, 1);
+    }
+
+    /* Unbound slot_build_layout falls through to slot_load_controller_layout. */
+    {
+        reset_panel_resource_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/mainhd.json", "{}"});
+        g_103_fallback_result = true;
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("game.slot.load_controller_layout", reinterpret_cast<void(*)(void)>(&fake_slot_load_controller_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* raw_path = "Global/UI/Layouts/Sample.Plugin/MainHD.json";
+        CR_CHECK(fn(0x1234, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_103_fallback_calls, 1);
+    }
+}
+
 int main() {
     test_export_count();
     test_stage_forwards();
@@ -4951,6 +5140,8 @@ int main() {
     test_220_box_transform();
     test_221_plane_box_and_centre();
     test_128_returns_success();
+    test_102_plugin_panel_resources();
+    test_103_plugin_layout_serving();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

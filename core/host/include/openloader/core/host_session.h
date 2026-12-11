@@ -122,6 +122,8 @@ public:
 	void    attachEnded() noexcept override;
 	void    unloadAll() noexcept override;
 	[[nodiscard]] size_t loadedCount() const noexcept override;
+	int32_t readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+	                           size_t* outBytesRead) noexcept override;
 
 	// internal::OwnerResolver
 	[[nodiscard]] bool find(const void* pluginContext, internal::OwnerRef& out) const noexcept override;
