@@ -5,6 +5,7 @@
  */
 
 #include "pluginsdk.hpp"
+#include "combat_core.hpp"
 #include "openloader/compat/d2rcore_charstats.hpp"
 #include "openloader/compat/d2rcore_unit_inline.hpp"
 
@@ -1350,6 +1351,14 @@ constexpr ol_cr_required_binding_t kEquipPairBindings[] = {
     {"game.const.unit_kind_monster", OL_CR_BIND_CONST},
 };
 
+constexpr ol_cr_required_binding_t kMonumodBindings[] = {
+    {"game.fn.get_data_tables", OL_CR_BIND_FN},
+    {"game.field.data_tables_monumod_row_count", OL_CR_BIND_FIELD},
+    {"game.field.data_tables_monumod_rows", OL_CR_BIND_FIELD},
+    {"game.const.monumod_row_stride", OL_CR_BIND_CONST},
+    {"game.field.monumod_row_value", OL_CR_BIND_FIELD},
+};
+
 template <size_t N>
 bool all_bound(const ol_cr_bindings_t* b, const ol_cr_required_binding_t (&list)[N]) {
     return std::all_of(std::begin(list), std::end(list), [b](const ol_cr_required_binding_t& r) {
@@ -1603,23 +1612,22 @@ bool __fastcall sdk_TryGetMonumodConstant(
         if (gameVersion < 1 || gameVersion > 3) return false;
         if (!outValue) return false;
         auto* b = g_state.bindings;
+        if (!all_bound(b, kMonumodBindings)) return false;
         auto get_dt = reinterpret_cast<void*(*)(uint8_t)>(
             ol_cr_bindings_get_fn(b, "game.fn.get_data_tables"));
-        if (!get_dt) return false;
         void* dt = get_dt(gameVersion);
         if (!dt) return false;
-        auto row_count = read_field<uint32_t>(b, dt,
+        auto row_count = read_field<uint64_t>(b, dt,
             "game.field.data_tables_monumod_row_count");
         if (rowId >= row_count) return false;
-
-        auto row_base_off = ol_cr_bindings_get_field(b,
+        auto* rows = read_field_ptr<const char>(b, dt,
+            "game.field.data_tables_monumod_rows");
+        if (!rows) return false;
+        auto stride = ol_cr_bindings_get_const(b,
+            "game.const.monumod_row_stride");
+        *outValue = read_field<int32_t>(b,
+            rows + static_cast<intptr_t>(rowId) * stride,
             "game.field.monumod_row_value");
-        int32_t val;
-        std::memcpy(&val,
-            reinterpret_cast<const char*>(dt) + row_base_off
-            + static_cast<intptr_t>(rowId) * sizeof(int32_t),
-            sizeof(int32_t));
-        *outValue = val;
         return true;
     } catch (...) { return false; }
 }
@@ -1653,10 +1661,9 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
                 auto alt_flag = ol_cr_bindings_get_const(b,
                     "game.const.monster_flag_alt_chance");
                 if (mflags & alt_flag) {
-                    auto* alt_mode_ptr = reinterpret_cast<int32_t*>(
-                        ol_cr_bindings_get_var(b,
-                            "game.var.alt_amplify_mode"));
-                    if (alt_mode_ptr && *alt_mode_ptr == 1) {
+                    auto* core = static_cast<const CrCombatCore*>(
+                        ol_cr_bindings_get_var(b, "core.combat"));
+                    if (core && core->bind_rules_32 && core->bind_rules_32()) {
                         row = ol_cr_bindings_get_const(b,
                             "game.const.monumod_row_amplify_chance_alt");
                     }

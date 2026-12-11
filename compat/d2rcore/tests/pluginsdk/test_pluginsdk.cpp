@@ -14,6 +14,7 @@
 #endif
 
 #include "openloader/compat/d2rcore_charstats.hpp"
+#include "combat_core.hpp"
 #include "cr_harness.hpp"
 #include "pluginsdk.hpp"
 
@@ -116,9 +117,15 @@ static void* mock_get_monstats_record(uint8_t edition, int32_t class_id) {
     return g_has_monster_record ? &g_monster_record : nullptr;
 }
 
+struct FakeMonumodRow {
+    unsigned char head[20];
+    int32_t value;
+};
+
 struct FakeDataTables {
-    uint32_t row_count;
-    int32_t  values[16];
+    uint64_t row_count;
+    const FakeMonumodRow* rows;
+    FakeMonumodRow monumod[16];
     const FakeItemTypeRecord* type_rows;
     uint64_t type_count;
 };
@@ -142,6 +149,9 @@ static void* mock_get_item_record_custom(uint8_t, int32_t class_id) {
     if (it != g_item_records_by_class.end()) return it->second;
     return &g_item_record;
 }
+
+static bool g_bind_rules_32 = false;
+static bool mock_bind_rules_32() { return g_bind_rules_32; }
 
 static uint32_t g_rng_value = 0;
 static constexpr intptr_t OFF_UNIT_SEED = 48;
@@ -202,8 +212,6 @@ static constexpr intptr_t OFF_MR_PRIMARY        = 0;
 static constexpr intptr_t OFF_MR_SECONDARY      = 2;
 static constexpr intptr_t OFF_GAME_CAST_CTR     = 0;
 static constexpr intptr_t OFF_GAME_VERSION      = 4;
-static constexpr intptr_t OFF_DT_ROW_COUNT      = 0;
-static constexpr intptr_t OFF_DT_ROW_VALUES     = 4;
 static constexpr intptr_t OFF_MONSTER_FLAGS      = 0;
 static constexpr intptr_t OFF_SKILL_RADIUS      = 0;
 
@@ -283,8 +291,10 @@ static void setup_base_bindings(ol::cr::Bindings& b) {
     b.set_field("game.field.monster_record_hand_itemtype_secondary", OFF_MR_SECONDARY);
     b.set_field("game.field.game_cast_group_counter", OFF_GAME_CAST_CTR);
     b.set_field("game.field.game_version",      OFF_GAME_VERSION);
-    b.set_field("game.field.data_tables_monumod_row_count", OFF_DT_ROW_COUNT);
-    b.set_field("game.field.monumod_row_value", OFF_DT_ROW_VALUES);
+    b.set_field("game.field.data_tables_monumod_row_count", offsetof(FakeDataTables, row_count));
+    b.set_field("game.field.data_tables_monumod_rows", offsetof(FakeDataTables, rows));
+    b.set_const("game.const.monumod_row_stride", sizeof(FakeMonumodRow));
+    b.set_field("game.field.monumod_row_value", offsetof(FakeMonumodRow, value));
     b.set_field("game.field.client_session_active_game", OFF_SESSION_ACTIVE_GAME);
     b.set_field("game.field.monster_data_flags", OFF_MONSTER_FLAGS);
     b.set_field("game.field.skill_record_radius_param", OFF_SKILL_RADIUS);
@@ -1461,7 +1471,8 @@ static void test_set_cast_id(ol::cr::ExportTable& t) {
     CR_CHECK_EQ(get_at<uint32_t>(unit, OFF_UNIT_CAST_ID), 77u);
 }
 
-static void test_try_monumod(ol::cr::ExportTable& t) {
+static void test_try_monumod(ol::cr::ExportTable& t,
+                             ol::cr::Bindings& b) {
     auto fn = get_export<RE::TryGetMonumodConstantFn>(t, 2006);
     int32_t out = 999;
 
@@ -1470,17 +1481,47 @@ static void test_try_monumod(ol::cr::ExportTable& t) {
 
     CR_CHECK(!fn(4, 0, &out));
 
+    for (FakeDataTables& dt : g_dt) {
+        std::memset(dt.monumod, 0xA5, sizeof(dt.monumod));
+        dt.rows = dt.monumod;
+    }
     g_dt[2].row_count = 3;
-    g_dt[2].values[0] = 10;
-    g_dt[2].values[1] = -20;
-    g_dt[2].values[2] = 30;
+    g_dt[2].monumod[0].value = 10;
+    g_dt[2].monumod[1].value = -20;
+    g_dt[2].monumod[2].value = 30;
     out = 0;
     CR_CHECK(fn(2, 1, &out));
     CR_CHECK_EQ(out, -20);
+    CR_CHECK(fn(2, 2, &out));
+    CR_CHECK_EQ(out, 30);
 
+    out = 999;
     CR_CHECK(!fn(2, 3, &out));
-
     CR_CHECK(!fn(2, 0, nullptr));
+
+    /* A count whose low 32 bits are zero exposes a narrow read. */
+    g_dt[2].row_count = uint64_t(1) << 32;
+    CR_CHECK(fn(2, 0, &out));
+    CR_CHECK_EQ(out, 10);
+
+    out = 999;
+    g_dt[2].rows = nullptr;
+    CR_CHECK(!fn(2, 0, &out));
+    g_dt[2].rows = g_dt[2].monumod;
+
+    /* Rebinding a name as a variable leaves it unbound as a field or constant. */
+    for (const char* name : {"game.field.data_tables_monumod_rows",
+                             "game.const.monumod_row_stride",
+                             "game.field.monumod_row_value"}) {
+        ol_cr_binding_kind_t kind{};
+        ol_cr_binding_value_t value{};
+        CR_CHECK(ol_cr_bindings_get(b.get(), name, &kind, &value));
+        b.set_var(name, nullptr);
+        CR_CHECK(!fn(2, 0, &out));
+        b.set(name, kind, value);
+    }
+    CR_CHECK_EQ(out, 999);
+    CR_CHECK(fn(2, 0, &out));
 }
 
 static void test_cast_amplify(ol::cr::ExportTable& t,
@@ -1504,8 +1545,8 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     CR_CHECK(g_curse_calls.empty());
 
     g_dt[2].row_count = 2;
-    g_dt[2].values[0] = 100;
-    g_dt[2].values[1] = 50;
+    g_dt[2].monumod[0].value = 100;
+    g_dt[2].monumod[1].value = 50;
 
     set_at<uint32_t>(no_amp_unit, OFF_UNIT_KIND + 4, 0xDEADBEEFu);
     g_rng_value = 0;
@@ -1527,7 +1568,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
         CR_CHECK_EQ(g_curse_calls[0].R, 40);
     }
 
-    g_dt[2].values[0] = 0;
+    g_dt[2].monumod[0].value = 0;
     g_rng_value = 0;
     g_curse_calls.clear();
     amplify_seeded(fn, &game, normal_unit);
@@ -1539,25 +1580,38 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     set_at<intptr_t>(alt_unit, OFF_UNIT_KIND, CONST_MONSTER);
     set_at<void*>(alt_unit, OFF_UNIT_MONSTER_DATA, &alt_md);
 
-    g_dt[2].values[0] = 0;
-    g_dt[2].values[1] = 100;
-    int32_t alt_mode = 1;
-    b.set_var("game.var.alt_amplify_mode", &alt_mode);
+    g_dt[2].monumod[0].value = 0;
+    g_dt[2].monumod[1].value = 100;
+    CrCombatCore core{};
+    core.bind_rules_32 = mock_bind_rules_32;
+    b.set_var("core.combat", &core);
+    g_bind_rules_32 = true;
     g_rng_value = 50;
     g_eval_result = 10;
     g_curse_calls.clear();
     amplify_seeded(fn, &game, alt_unit);
     CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
 
-    alt_mode = 0;
+    g_bind_rules_32 = false;
     g_curse_calls.clear();
     amplify_seeded(fn, &game, alt_unit);
     CR_CHECK(g_curse_calls.empty());
 
+    /* Without the table or the switch the normal row applies. */
+    g_bind_rules_32 = true;
+    CrCombatCore no_switch{};
+    for (void* table : {static_cast<void*>(nullptr), static_cast<void*>(&no_switch)}) {
+        b.set_var("core.combat", table);
+        g_curse_calls.clear();
+        amplify_seeded(fn, &game, alt_unit);
+        CR_CHECK(g_curse_calls.empty());
+    }
+    b.set_var("core.combat", &core);
+
     FakeObj null_md_unit{};
     set_at<intptr_t>(null_md_unit, OFF_UNIT_KIND, CONST_MONSTER);
     set_at<void*>(null_md_unit, OFF_UNIT_MONSTER_DATA, nullptr);
-    g_dt[2].values[0] = 100;
+    g_dt[2].monumod[0].value = 100;
     g_rng_value = 0;
     g_eval_result = 10;
     g_curse_calls.clear();
@@ -1567,7 +1621,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     set_at<uint8_t>(game, OFF_GAME_VERSION, 2);
     g_dt[1].row_count = 0;
     g_dt[2].row_count = 1;
-    g_dt[2].values[0] = 100;
+    g_dt[2].monumod[0].value = 100;
     g_dt[3].row_count = 0;
     g_rng_value = 0;
     g_eval_result = 10;
@@ -1587,9 +1641,8 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     set_at<intptr_t>(junk_unit, OFF_UNIT_KIND, CONST_MONSTER);
     set_at<void*>(junk_unit, OFF_UNIT_MONSTER_DATA, &junk_md);
     g_dt[2].row_count = 2;
-    g_dt[2].values[0] = 100;
-    g_dt[2].values[1] = 0;
-    alt_mode = 1;
+    g_dt[2].monumod[0].value = 100;
+    g_dt[2].monumod[1].value = 0;
     std::memset(g_skill_record.data, 0xFF, FAKE_SZ);
     set_at<uint32_t>(g_skill_record, OFF_SKILL_RADIUS, 0x80000005u);
     g_eval_param = 0;
@@ -1600,6 +1653,7 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
 
     b.set_const("game.const.monster_flags_no_amplify", no_amp);
     b.set_const("game.const.monster_flag_alt_chance", alt_flag);
+    b.set_var("core.combat", nullptr);
     g_skill_record = FakeObj{};
 }
 
@@ -1647,7 +1701,7 @@ int main() {
     test_can_equip_pair(exports, bindings);
     test_generate_cast_id(exports);
     test_set_cast_id(exports);
-    test_try_monumod(exports);
+    test_try_monumod(exports, bindings);
     test_cast_amplify(exports, bindings);
 
     fs::remove_all(g_tmp, ec);
