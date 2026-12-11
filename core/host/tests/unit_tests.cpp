@@ -552,7 +552,7 @@ void TestSettingsPanelStateMachine() {
 
 	actions = sm.Update(true, true);
 	CHECK(!actions.reloadDrafts);
-	CHECK(!actions.hideNativeTabs);
+	CHECK(actions.hideNativeTabs);
 	CHECK(actions.renderTabStrip);
 	CHECK(!actions.renderContentPane);
 	CHECK(!actions.hideNativeOptions);

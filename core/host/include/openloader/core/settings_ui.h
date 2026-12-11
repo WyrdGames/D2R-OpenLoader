@@ -418,10 +418,8 @@ struct SettingsPanelStateMachine {
 		}
 
 		actions.renderTabStrip = true;
-		if (!nativeTabsHidden) {
-			actions.hideNativeTabs = true;
-			nativeTabsHidden       = true;
-		}
+		actions.hideNativeTabs = true;
+		nativeTabsHidden       = true;
 
 		if (activeTab == SettingsTab::GameCreation) {
 			actions.renderContentPane = false;

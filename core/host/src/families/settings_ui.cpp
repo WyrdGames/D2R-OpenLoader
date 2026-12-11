@@ -451,14 +451,13 @@ public:
 
 		if (pendingHotkeyToggle_.exchange(false, std::memory_order_acq_rel) && charSelectVisible) {
 			if (panelVisibleAndActive) {
-				SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
-			} else {
+				(void)SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
+			} else if (SendUiMessage("PanelManager", "OpenPanel", "OnlineGameSettingsPanel")) {
 				panelState_.RequestOpenTab(settings_ui::SettingsTab::General);
-				SendUiMessage("PanelManager", "OpenPanel", "OnlineGameSettingsPanel");
 			}
 		}
 		if (pendingCloseRequest_.exchange(false, std::memory_order_acq_rel) && panelVisibleAndActive) {
-			SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
+			(void)SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
 		}
 
 		const settings_ui::SettingsPanelFrameActions actions =
@@ -496,6 +495,9 @@ public:
 		if (panelOpenAtomic_.load(std::memory_order_acquire)
 		    && settings_ui::IsOpenLoaderTab(activeTabAtomic_.load(std::memory_order_acquire))) {
 			if (down && virtualKey == VK_ESCAPE) {
+				if (!messageSender_.IsBound()) {
+					return false;
+				}
 				pendingCloseRequest_.store(true, std::memory_order_release);
 				return true;
 			}
@@ -517,16 +519,16 @@ private:
 		activeTabAtomic_.store(panelState_.activeTab, std::memory_order_release);
 	}
 
-	void SendUiMessage(const char* target, const char* command, const char* text) noexcept {
+	bool SendUiMessage(const char* target, const char* command, const char* text) noexcept {
 		if (!messageSender_.IsBound()) {
 			if (!loggedUnboundMessageSender_) {
 				loggedUnboundMessageSender_ = true;
 				log_.Write(LogLevel::Warn,
 				           "Settings UI cannot toggle OnlineGameSettingsPanel: UI message sender symbols are not bound.");
 			}
-			return;
+			return false;
 		}
-		(void)messageSender_.Send(target, command, text);
+		return messageSender_.Send(target, command, text);
 	}
 
 	[[nodiscard]] bool IsPanelVisibleAndActive(const char* name) noexcept {
@@ -769,7 +771,8 @@ private:
 		                               | settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
 		                               | settings_ui::kImGuiWindowFlagsNoScrollWithMouse
 		                               | settings_ui::kImGuiWindowFlagsNoCollapse
-		                               | settings_ui::kImGuiWindowFlagsNoSavedSettings;
+		                               | settings_ui::kImGuiWindowFlagsNoSavedSettings
+		                               | settings_ui::kImGuiWindowFlagsNoFocusOnAppearing;
 
 		if (ui_.begin("##ol_settings_tabs", nullptr, kTabStripFlags)) {
 			bool first = true;
@@ -968,7 +971,7 @@ private:
 			RenderTabStrip(stripRect);
 		}
 
-		if (actions.renderContentPane && bgRect.Valid()) {
+		if (actions.renderContentPane && settings_ui::IsOpenLoaderTab(panelState_.activeTab) && bgRect.Valid()) {
 			const float                   inset = std::clamp(12.0f * scale, 6.0f, 16.0f);
 			const settings_ui::ScreenRect contentRect {
 				bgRect.x + inset,
