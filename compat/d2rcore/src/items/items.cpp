@@ -173,10 +173,11 @@ thread_local bool        tls_inactive_charm_pending = false;
 thread_local PropOverlay tls_property_overlay{};
 
 struct ScopedPropertyOverlay {
-    ScopedPropertyOverlay(void* from, void* to) {
+    PropOverlay prev_;
+    ScopedPropertyOverlay(void* from, void* to) : prev_(tls_property_overlay) {
         tls_property_overlay = (from && to) ? PropOverlay{from, to} : PropOverlay{};
     }
-    ~ScopedPropertyOverlay() { tls_property_overlay = {}; }
+    ~ScopedPropertyOverlay() { tls_property_overlay = prev_; }
     ScopedPropertyOverlay(const ScopedPropertyOverlay&) = delete;
     ScopedPropertyOverlay& operator=(const ScopedPropertyOverlay&) = delete;
 };

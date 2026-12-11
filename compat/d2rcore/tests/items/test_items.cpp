@@ -2481,11 +2481,15 @@ static void test_stat_range_unbound_fail_closed() {
     }
 
     FRootUi kbUi{}; kbUi.input_source = 0;
-    {
+    const char* kb_missing[] = {
+        "game.const.vk_shift",
+        "game.fn.input_key_down",
+    };
+    for (const char* name : kb_missing) {
         ts.reset();
         g_root_ui_ptr = &kbUi;
         ol::cr::Bindings b;
-        ol::cr::ExportTable t = register_without("game.const.vk_shift", b);
+        ol::cr::ExportTable t = register_without(name, b);
         g_overlay_probe_table = &t;
         ts.settings.item_stat_ranges = true;
         ts.input_key_down_ret = true;
