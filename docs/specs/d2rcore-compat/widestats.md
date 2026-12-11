@@ -93,7 +93,7 @@ The value written to `list.fullStats` for an op target is computed as follows.
 2. Insert a sorted entry if needed.
 3. If the value is unchanged, return false.
 4. If the value is 0, remove the entry; otherwise store it.
-5. Propagate up the `list.parent` chain. Stop at a list flagged `disabledOrRemoved`, or at an `inactive` list when the stat is damage-related. At each parent:
+5. Unless the list is flagged `disabledOrRemoved`, propagate the delta: start at the list if it is extended, else at its parent, and walk up the `list.parent` chain. A list takes the delta first and then ends the walk if it is flagged `disabledOrRemoved`, or `inactive` while the stat is damage-related. At each list above the one being set:
    - For poison stats 57, 58, 59 and 326 on player-owned lists, update the bucket for the source id: the contributing list's `ownerUnit.id`, or −1.
    - If the row has no op flags, add the delta to the parent's full entry. Drop the entry when it reaches 0 (unless `keepZero`), and fire `fCallback` as in §1.4.4.
    - Otherwise call `computeOp` for the parent.
@@ -115,6 +115,9 @@ The value written to `list.fullStats` for an op target is computed as follows.
 4. A positive delta pushes a stat-gain notification for any unit type.
 
 **`attach(list, parent, unit, active)`**
+
+Does nothing unless the parent is extended.
+
 1. Detach the list first.
 2. Refuse (do nothing) if the list is already in the parent's ancestor chain.
 3. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
@@ -122,12 +125,12 @@ The value written to `list.fullStats` for an op target is computed as follows.
 5. If the list is not disabled:
    - recompute its own op stats;
    - set `inactive` = !active;
-   - propagate every entry with the list's `ownerUnit` as source. When the list is inactive, propagate only non-damage-related entries.
+   - propagate every entry from the parent up, as in listSet step 5. An extended list hands up its full stats with its `ownerUnit` as source; a plain list hands up its base stats with no source. When the list is inactive, propagate only non-damage-related entries.
 
 **`detach(dataCtx, list)`**
 1. Unlink the list, and clear `list.parent` and `list.unit`, keeping the old unit for step 3.
 2. If it is not disabled, recompute and propagate the negated values. An inactive list propagates only its non-damage-related entries: its damage-related entries were removed when it went inactive.
-3. Then call `list.removeCallback(dataCtx, oldUnit, stateId, list)` if it is set.
+3. Then, if the list is not disabled and had a unit, call `list.removeCallback(dataCtx, oldUnit, stateId, list)` if it is set.
 
 ---
 
