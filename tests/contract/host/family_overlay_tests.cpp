@@ -1,5 +1,6 @@
 // Contract test: the overlay family over a fake symbol table and a fake game ImGui.
 #include "frontend_test.h"
+#include "seam_fakes.h"
 
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/game_symbols.h>
@@ -126,11 +127,13 @@ struct Rig {
 	SymbolHost          host;
 	core::GameSymbols   symbols {host};
 	gamedata::GameData  gamedata;
+	fake::ThreadQueues  queues;
+	fake::LifecycleHub  hub;
 
 	Rig() { tables.Bind(core.core.get()); }
 
 	std::unique_ptr<core::ServiceFamily> Create() {
-		core::ServiceFamilyContext context {*core.core, tables, gamedata, &symbols, &events, core.log};
+		core::ServiceFamilyContext context {*core.core, tables, gamedata, &symbols, &events, core.log, host, queues, hub};
 		return core::CreateOverlayFamily(context);
 	}
 
