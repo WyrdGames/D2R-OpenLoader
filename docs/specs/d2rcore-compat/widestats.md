@@ -294,7 +294,6 @@ Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorth
 - `priceMode`: 0 plain; 1, 2 and 3 skill-based; 4 two-field packed average
 - `name`
 - `itemEvent` (§8.2): non-negative when the stat links an effect-type event
-- `linkedState`: when present, the state toggled by §8.2's state-toggle rule
 - Save and send widths (`saveBits`, `valShift`, `sendBits` and `sendParamBits` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
 
 The numeric bit positions of every flag above are supplied by the binding layer.
@@ -1079,10 +1078,10 @@ Let `s = (key >> 32) & 0xFFFF` and `l = (u32)key`.
 | s | Action |
 |---|---|
 | 97, 107 | **Skill grant.** When `newValue` becomes positive and no skill exists for `l`: `game.fn.AddUnitSkill(unit, l, 0, 0, coreSourceTag, game.const.AddSkillLine97)`. When `newValue == 0` and no bonus remains (mirror of §8.1 logic): `game.fn.RemoveUnitSkill(unit, l, coreSourceTag, game.const.RemoveSkillLine97)`. After either, `game.fn.SendSkillSync(client, unit, l)`. |
+| 98 | **State toggle.** When `(i32)l > 0`: `newValue ≠ 0` → `game.fn.SetUnitState(unit, (i32)l, 1)`; `newValue == 0` → `game.fn.SetUnitState(unit, (i32)l, 0)`. |
 | 83, 188 | **Skill-set refresh.** `game.fn.RecalcUnitSkills(unit)` to reflect the changed class-skill or tab-skill bonus. |
 | 126, 127 | **Skill-bonus refresh.** `game.fn.RecalcSkillBonuses(unit)` to reflect the changed all-skills or elemental-skills bonus. |
-| 7, 9, 11 | **Current vital rescale.** When `oldValue != newValue` and `oldValue > 0`: read the current stat `c = s - 1` (6, 8 or 10) at layer 0 through the effective read with fMin; when it is positive, compute in f32 `scaled = f32(cur) * (f32(newValue) / f32(max(oldValue, 256)))`. The result is `trunc(scaled)` when `2 <= scaled < 2^31`, otherwise 1, then capped at `newValue`. Write it with unitSet(unit, c, 0, result), so the decrease veto, the change-queue rule and the stat-gain push apply. The state toggle below still runs. |
-| Stats whose `row.linkedState` is set | **State toggle.** `newValue ≠ 0` → `game.fn.SetUnitState(unit, row.linkedState, 1)`; `newValue == 0` → `game.fn.SetUnitState(unit, row.linkedState, 0)`. |
+| 7, 9, 11 | **Current vital rescale.** When `oldValue != newValue` and `oldValue > 0`: read the current stat `c = s - 1` (6, 8 or 10) at layer 0 through the effective read with fMin; when it is positive, compute in f32 `scaled = f32(cur) * (f32(newValue) / f32(max(oldValue, 256)))`. The result is `trunc(scaled)` when `2 <= scaled < 2^31`, otherwise 1, then capped at `newValue`. Write it with unitSet(unit, c, 0, result), so the decrease veto, the change-queue rule and the stat-gain push apply. |
 | other | No additional server reaction beyond the item-event linkage. |
 
 ## 9. Charges and item properties (11 exports)
@@ -1373,7 +1372,7 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | N1 | player unit, stat 89, newValue 50 | OnWideClientStatChanged | ClientSetLightRadius(unit, 50) called |
 | N2 | player unit, stat 90, newValue 0 | OnWideClientStatChanged | ClientSetLightColor(light, DefaultLightColor >> 16, DefaultLightColor >> 8) |
 | N3 | server, stat 97, l = 5, newValue 1 → 0 bonus remaining | OnWideServerStatChanged | RemoveUnitSkill(unit, 5, ...) called; skill resent |
-| N4 | server, stat with linkedState 42, newValue 3 | OnWideServerStatChanged | SetUnitState(unit, 42, 1) |
+| N4 | server, stat 98, l = 42, newValue 3 then 0 | OnWideServerStatChanged | SetUnitState(unit, 42, 1) then SetUnitState(unit, 42, 0) |
 | N5 | server, stat 83, newValue changes | OnWideServerStatChanged | RecalcUnitSkills(unit) called |
 | N6 | server cooldown report, frame 100, entry skill 9 value 500 | AppendWideServerCooldowns | record {1, 9, 400, 0} pushed via game.fn.PushCooldownReport |
 | N7 | server, player life 1000, stat 7 changes 1000 → 1030; mana 100, stat 9 changes 100 → 200; stamina 50, stat 11 changes 40 → 45 (life and stamina in 1/256 units) | OnWideServerStatChanged | life 1030; mana 78 (old below 256 divides by 256); stamina capped at 45; old 0 or old == new leaves the current value |

@@ -3920,10 +3920,12 @@ void test_wire_family() {
         server(nullptr, &u, nullptr, K(97, 5), 1, 0);
         CR_CHECK_EQ(g_remove_skill_called, 1);
         CR_CHECK_EQ(g_skill_sync_called, 1);
-        g_isc_rows[200].linkedState = 42;
-        server(nullptr, &u, nullptr, K(200, 0), 0, 3);
+        server(nullptr, &u, nullptr, K(98, 42), 0, 3);
         CR_CHECK_EQ(g_set_state_id, 42);
         CR_CHECK_EQ(g_set_state_on, 1);
+        server(nullptr, &u, nullptr, K(98, 42), 3, 0);
+        CR_CHECK_EQ(g_set_state_id, 42);
+        CR_CHECK_EQ(g_set_state_on, 0);
         server(nullptr, &u, nullptr, K(83, 0), 0, 1);
         CR_CHECK(g_recalc_skills_called);
     }
@@ -3982,23 +3984,25 @@ void test_wire_family() {
         server(nullptr, &u, nullptr, K(9, 0), 1, 0x7FFFFFFF);
         CR_CHECK_EQ(basev(sl, 8), 1);
     }
-    /* N11: the linked-state toggle still runs for 7, 9 and 11 after the rescale */ {
-        const uint32_t maxes[] = {7, 9, 11};
-        for (uint32_t m : maxes) {
-            reset_test_state();
-            g_isc_rows[m].linkedState = 40 + static_cast<int32_t>(m);
-            FakeStatList sl(kExt, kPlayer, nullptr);
-            add_both(&sl, m - 1, 0, 100 << 8);
-            FakeUnit u = make_unit(kPlayer, &sl);
-            auto server = ex<StatCbFn>(1301);
-            server(nullptr, &u, nullptr, K(m, 0), 100 << 8, 200 << 8);
-            CR_CHECK_EQ(basev(sl, m - 1), 200 << 8);
-            CR_CHECK_EQ(g_set_state_id, 40 + static_cast<int32_t>(m));
-            CR_CHECK_EQ(g_set_state_on, 1);
-            server(nullptr, &u, nullptr, K(m, 0), 200 << 8, 0);
-            CR_CHECK_EQ(basev(sl, m - 1), 0);
-            CR_CHECK_EQ(g_set_state_on, 0);
-        }
+    /* N11: stat 98 toggles state from positive layer only; other stats and non-positive layers do not */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(98, 0), 0, 1);
+        CR_CHECK_EQ(g_set_state_id, -1);
+        server(nullptr, &u, nullptr, K(98, 0xFFFFFFFFu), 0, 1);
+        CR_CHECK_EQ(g_set_state_id, -1);
+        server(nullptr, &u, nullptr, K(200, 42), 0, 3);
+        CR_CHECK_EQ(g_set_state_id, -1);
+        server(nullptr, &u, nullptr, K(7, 42), 100 << 8, 200 << 8);
+        CR_CHECK_EQ(g_set_state_id, -1);
+        server(nullptr, &u, nullptr, K(98, 55), 0, -2);
+        CR_CHECK_EQ(g_set_state_id, 55);
+        CR_CHECK_EQ(g_set_state_on, 1);
+        server(nullptr, &u, nullptr, K(98, 55), -2, 0);
+        CR_CHECK_EQ(g_set_state_id, 55);
+        CR_CHECK_EQ(g_set_state_on, 0);
     }
     /* N12: monster max life change updates stat 74 via MonsterCalcHpRegen (monStatsRow at offset 0) */ {
         reset_test_state();
