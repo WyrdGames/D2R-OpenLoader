@@ -9,6 +9,7 @@
  */
 
 #include "network.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 
 #include <algorithm>
@@ -27,6 +28,29 @@ extern "C" const ol_cr_required_binding_t ol_cr_network_required[] = {
     {"game.field.session.kind", OL_CR_BIND_FIELD},
     {"game.field.session.connection", OL_CR_BIND_FIELD},
     {"game.const.session_kind_tcpip", OL_CR_BIND_CONST},
+    /* The game's original of every wrapper export: with one unbound, the host does not attach. */
+    {"game.fn.orig_AddPlayerToGame", OL_CR_BIND_FN},
+    {"game.fn.orig_BeginActiveGameShutdown", OL_CR_BIND_FN},
+    {"game.fn.orig_CopyTcpSocketPendingReadCallbackRetained", OL_CR_BIND_FN},
+    {"game.fn.orig_DestroyTcpSocketPendingReadCallbackRetained", OL_CR_BIND_FN},
+    {"game.fn.orig_DisplayServerChatMessage", OL_CR_BIND_FN},
+    {"game.fn.orig_DisplayServerSystemMessage", OL_CR_BIND_FN},
+    {"game.fn.orig_HandleClientEndGameCommand", OL_CR_BIND_FN},
+    {"game.fn.orig_HandleServerControlPacket", OL_CR_BIND_FN},
+    {"game.fn.orig_MoveTcpSocketPendingReadCallbackRetained", OL_CR_BIND_FN},
+    {"game.fn.orig_NotifyServerListenerFailed", OL_CR_BIND_FN},
+    {"game.fn.orig_NotifyServerListenerReady", OL_CR_BIND_FN},
+    {"game.fn.orig_ProcessTcpSocketPendingReadsSynchronized", OL_CR_BIND_FN},
+    {"game.fn.orig_PushChatEntry", OL_CR_BIND_FN},
+    {"game.fn.orig_ReceiveServerEndGame", OL_CR_BIND_FN},
+    {"game.fn.orig_RemoveClientFromGame", OL_CR_BIND_FN},
+    {"game.fn.orig_RequestActiveGameShutdown", OL_CR_BIND_FN},
+    {"game.fn.orig_ResetPacketStreamParser", OL_CR_BIND_FN},
+    {"game.fn.orig_SendActiveGameSessionPacket", OL_CR_BIND_FN},
+    {"game.fn.orig_SendServerDisconnectCommandByClientId", OL_CR_BIND_FN},
+    {"game.fn.orig_StopServerPacketQueueManager", OL_CR_BIND_FN},
+    {"game.fn.orig_UpdateClientsAndAutosave", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FN},
 };
 

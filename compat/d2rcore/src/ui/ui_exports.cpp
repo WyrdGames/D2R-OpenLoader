@@ -4,6 +4,7 @@
  */
 #include "ui_exports.h"
 #include "ui_internal.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 
 #include "frontend.h"
 #include "session.h"
@@ -16,6 +17,21 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+
+/* The game's original of every wrapper export: with one unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_ui_required[] = {
+    {"game.fn.orig_AddDefaultImGuiFontWithUnicode", OL_CR_BIND_FN},
+    {"game.fn.orig_DrawDesecratedZonesDebugPanel", OL_CR_BIND_FN},
+    {"game.fn.orig_DrawPanelManagerWithReloadScreen", OL_CR_BIND_FN},
+    {"game.fn.orig_FinalizeImGuiFrameWithPluginOverlays", OL_CR_BIND_FN},
+    {"game.fn.orig_FindOrLoadMeshTextureForNullSafeCaller", OL_CR_BIND_FN},
+    {"game.fn.orig_FindOrLoadTextureForNullSafeCaller", OL_CR_BIND_FN},
+    {"game.fn.orig_LoadPopcornTextureWithoutInvalidOutput", OL_CR_BIND_FN},
+    {"game.fn.orig_LoadVfxTextureWithoutInvalidSlot", OL_CR_BIND_FN},
+    {"game.fn.orig_ReloadTextRenderResourcesAndFonts", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
+    {nullptr, OL_CR_BIND_FN},
+};
 
 using namespace ol_cr_ui;
 
