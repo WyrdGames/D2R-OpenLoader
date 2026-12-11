@@ -62,6 +62,22 @@ void OL_CALL onPluginPacket(uint32_t clientId, const uint8_t* packet, size_t siz
     internal::GameEventSink* events = gameEvents();
     if (events != nullptr && packet != nullptr && size != 0) events->onPluginPacket(clientId, packet, size);
 }
+void* OL_CALL onSavedPageLoadBegin(void* game, void* player) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onSavedPageLoadBegin(game, player) : nullptr;
+}
+int32_t OL_CALL onSavedPagePlace(void* token, void* game, void* player, void** item, void** parentSlot) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onSavedPagePlace(token, game, player, item, parentSlot) : 0;
+}
+int32_t OL_CALL onSavedPageLoadEnd(void* token, int32_t loadSucceeded) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onSavedPageLoadEnd(token, loadSucceeded) : 0;
+}
+int32_t OL_CALL onNativePageGridDimensions(uint32_t* width, uint32_t* height) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && width != nullptr && height != nullptr ? events->onNativePageGridDimensions(width, height) : 0;
+}
 int32_t OL_CALL readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
                                    size_t* outBytesRead) noexcept {
     if (outBytesRead == nullptr) {
@@ -256,6 +272,10 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.onUiMessage = &onUiMessage;
     callbacks.onItemGridEvent = &onItemGridEvent;
     callbacks.onPluginPacket = &onPluginPacket;
+    callbacks.onSavedPageLoadBegin = &onSavedPageLoadBegin;
+    callbacks.onSavedPagePlace = &onSavedPagePlace;
+    callbacks.onSavedPageLoadEnd = &onSavedPageLoadEnd;
+    callbacks.onNativePageGridDimensions = &onNativePageGridDimensions;
     callbacks.readPluginResource = &readPluginResource;
     return callbacks;
 }

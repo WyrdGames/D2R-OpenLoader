@@ -219,7 +219,7 @@ private:
     if (!stateRow) return 0;
 
     bool useAlt = g_ws.fn_StateUsesAltList(dc, stateId) != 0;
-    void* existing = useAlt ? g_ws.fn_FindStateListAlt(eUnit, stateId)
+    void* existing = useAlt ? g_ws.fn_FindStateListAlt(eUnit, 0x20u)
                             : g_ws.fn_FindStateList(eUnit, stateId);
 
     if (existing && sl_stateId(existing) == stateId) {
@@ -228,7 +228,7 @@ private:
             if (duration != 0) {
                 int32_t expiry = duration + frame;
                 g_ws.fn_SetStatListExpiry(existing, expiry);
-                g_ws.fn_NotifyTimedStatExpiry(game, eUnit, stateId);
+                g_ws.fn_NotifyTimedStatExpiry(game, eUnit, 0xc, expiry, 0, 0, 0);
             }
             return reinterpret_cast<int64_t>(existing);
         }
@@ -263,7 +263,7 @@ private:
 
     attach_list(newList, unit_statList(eUnit), eUnit, true, dc);
     g_ws.fn_SetUnitState(eUnit, stateId, 1);
-    g_ws.fn_NotifyTimedStatExpiry(game, eUnit, stateId);
+    g_ws.fn_NotifyTimedStatExpiry(game, eUnit, 0xc, expiry, 0, 0, 0);
 
     return reinterpret_cast<int64_t>(newList);
 }

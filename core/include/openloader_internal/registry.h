@@ -127,6 +127,10 @@ public:
     virtual bool onUiMessage(void* /*nativeMessage*/) noexcept { return false; }
     virtual bool onItemGridEvent(const ol_item_grid_event& /*event*/) noexcept { return false; }
     virtual void onPluginPacket(uint32_t /*clientId*/, const uint8_t* /*packet*/, size_t /*size*/) noexcept {}
+    virtual void* onSavedPageLoadBegin(void* /*game*/, void* /*player*/) noexcept { return nullptr; }
+    virtual int32_t onSavedPagePlace(void* /*token*/, void* /*game*/, void* /*player*/, void** /*item*/, void** /*parentSlot*/) noexcept { return 0; }
+    virtual int32_t onSavedPageLoadEnd(void* /*token*/, int32_t /*loadSucceeded*/) noexcept { return 0; }
+    virtual int32_t onNativePageGridDimensions(uint32_t* /*width*/, uint32_t* /*height*/) noexcept { return 0; }
 };
 
 template <class T>

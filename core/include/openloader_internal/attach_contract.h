@@ -156,6 +156,10 @@ inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core
     OL_WRITE_FIELD(onUiMessage, core.onUiMessage)
     OL_WRITE_FIELD(onItemGridEvent, core.onItemGridEvent)
     OL_WRITE_FIELD(onPluginPacket, core.onPluginPacket)
+    OL_WRITE_FIELD(onSavedPageLoadBegin, core.onSavedPageLoadBegin)
+    OL_WRITE_FIELD(onSavedPagePlace, core.onSavedPagePlace)
+    OL_WRITE_FIELD(onSavedPageLoadEnd, core.onSavedPageLoadEnd)
+    OL_WRITE_FIELD(onNativePageGridDimensions, core.onNativePageGridDimensions)
     OL_WRITE_FIELD(readPluginResource, core.readPluginResource)
 #undef OL_WRITE_FIELD
     out.structSize = end;
@@ -183,6 +187,10 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     OL_CLEAR_FIELD(onUiMessage)
     OL_CLEAR_FIELD(onItemGridEvent)
     OL_CLEAR_FIELD(onPluginPacket)
+    OL_CLEAR_FIELD(onSavedPageLoadBegin)
+    OL_CLEAR_FIELD(onSavedPagePlace)
+    OL_CLEAR_FIELD(onSavedPageLoadEnd)
+    OL_CLEAR_FIELD(onNativePageGridDimensions)
     OL_CLEAR_FIELD(readPluginResource)
 #undef OL_CLEAR_FIELD
 }

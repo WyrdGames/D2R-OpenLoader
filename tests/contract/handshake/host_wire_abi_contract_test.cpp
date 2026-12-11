@@ -33,8 +33,12 @@ static_assert(offsetof(ol_core_callbacks, onKeyEvent) == 56);
 static_assert(offsetof(ol_core_callbacks, onUiMessage) == 64);
 static_assert(offsetof(ol_core_callbacks, onItemGridEvent) == 72);
 static_assert(offsetof(ol_core_callbacks, onPluginPacket) == 80);
-static_assert(offsetof(ol_core_callbacks, readPluginResource) == 88);
-static_assert(sizeof(ol_core_callbacks) == 96);
+static_assert(offsetof(ol_core_callbacks, onSavedPageLoadBegin) == 88);
+static_assert(offsetof(ol_core_callbacks, onSavedPagePlace) == 96);
+static_assert(offsetof(ol_core_callbacks, onSavedPageLoadEnd) == 104);
+static_assert(offsetof(ol_core_callbacks, onNativePageGridDimensions) == 112);
+static_assert(offsetof(ol_core_callbacks, readPluginResource) == 120);
+static_assert(sizeof(ol_core_callbacks) == 128);
 
 static_assert(offsetof(ol_item_grid_event, structSize) == 0);
 static_assert(offsetof(ol_item_grid_event, flags) == 4);
@@ -58,6 +62,10 @@ static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_key_event_cb, uint32_t, 
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_ui_message_cb, void*>);
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_item_grid_event_cb, const ol_item_grid_event*>);
 static_assert(std::is_nothrow_invocable_r_v<void, ol_plugin_packet_cb, uint32_t, const uint8_t*, size_t>);
+static_assert(std::is_nothrow_invocable_r_v<void*, ol_saved_page_load_begin_cb, void*, void*>);
+static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_saved_page_place_cb, void*, void*, void*, void**, void**>);
+static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_saved_page_load_end_cb, void*, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_native_page_grid_dimensions_cb, uint32_t*, uint32_t*>);
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_read_plugin_resource_cb, const char*, void*, size_t, size_t*>);
 
 int32_t resolveNothing(const char*, uint32_t, uint64_t*, void*) { return OL_SYM_NOT_FOUND; }
@@ -70,6 +78,11 @@ ol_core_callbacks everyCallback() {
     core.onUiMessage = [](void*) noexcept -> int32_t { return 0; };
     core.onItemGridEvent = [](const ol_item_grid_event*) noexcept -> int32_t { return 0; };
     core.onPluginPacket = [](uint32_t, const uint8_t*, size_t) noexcept {};
+    core.onSavedPageLoadBegin = [](void*, void*) noexcept -> void* { return nullptr; };
+    core.onSavedPagePlace = [](void*, void*, void*, void**, void**) noexcept -> int32_t { return 0; };
+    core.onSavedPageLoadEnd = [](void*, int32_t) noexcept -> int32_t { return 0; };
+    core.onNativePageGridDimensions = [](uint32_t*, uint32_t*) noexcept -> int32_t { return 0; };
+    core.readPluginResource = [](const char*, void*, size_t, size_t*) noexcept -> int32_t { return OL_OK; };
     return core;
 }
 
@@ -106,12 +119,20 @@ void test_newer_host_gets_every_event() {
     writeCallbacks(out, core);
     CHECK(out.structSize == sizeof(out));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPluginPacket));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onNativePageGridDimensions));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, readPluginResource));
     CHECK(out.onOverlayFrame == core.onOverlayFrame && out.onKeyEvent == core.onKeyEvent);
     CHECK(out.onUiMessage == core.onUiMessage && out.onItemGridEvent == core.onItemGridEvent);
     CHECK(out.onPluginPacket == core.onPluginPacket);
+    CHECK(out.onSavedPageLoadBegin == core.onSavedPageLoadBegin && out.onSavedPagePlace == core.onSavedPagePlace);
+    CHECK(out.onSavedPageLoadEnd == core.onSavedPageLoadEnd && out.onNativePageGridDimensions == core.onNativePageGridDimensions);
+    CHECK(out.readPluginResource == core.readPluginResource);
     clearCallbacks(&out);
     CHECK(out.onOverlayFrame == nullptr && out.onKeyEvent == nullptr && out.onUiMessage == nullptr);
     CHECK(out.onItemGridEvent == nullptr && out.onPluginPacket == nullptr);
+    CHECK(out.onSavedPageLoadBegin == nullptr && out.onSavedPagePlace == nullptr);
+    CHECK(out.onSavedPageLoadEnd == nullptr && out.onNativePageGridDimensions == nullptr);
+    CHECK(out.readPluginResource == nullptr);
 }
 
 struct Case {

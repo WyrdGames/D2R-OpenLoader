@@ -72,6 +72,9 @@ public:
 			context_.gamedata.inventory = inventory_.get();
 			if (context_.tables.Enable(services->Inventory())) {
 				enabled_.push_back(D2RL::ServiceId::Inventory);
+				if (!subscribed_ && context_.events != nullptr) {
+					subscribed_ = context_.events->Subscribe(*this);
+				}
 			}
 		}
 		std::string itemMissing;
@@ -99,6 +102,48 @@ public:
 		const GridEventInteractionGame::Scope scope(event);
 		return services->ItemInteractions().Dispatch(event.player, event.item, static_cast<ItemContainer>(event.container), event.inventoryPage,
 		                                             event.cellX, event.cellY);
+	}
+
+	void* onSavedPageLoadBegin(void* game, void* player) noexcept override {
+		if (inventory_ == nullptr) {
+			return nullptr;
+		}
+		gamedata::GameDataServices* services = gamedata::GameDataServices::For(context_.core);
+		return services != nullptr ? services->Inventory().SavedPageLoadBegin(game, player) : nullptr;
+	}
+
+	int32_t onSavedPagePlace(void* token, void* game, void* player, void** item, void** parentSlot) noexcept override {
+		if (inventory_ == nullptr) {
+			return 0;
+		}
+		gamedata::GameDataServices* services = gamedata::GameDataServices::For(context_.core);
+		return services != nullptr ? services->Inventory().SavedPagePlace(token, game, player, item, parentSlot) : 0;
+	}
+
+	int32_t onSavedPageLoadEnd(void* token, int32_t loadSucceeded) noexcept override {
+		if (inventory_ == nullptr) {
+			return 0;
+		}
+		gamedata::GameDataServices* services = gamedata::GameDataServices::For(context_.core);
+		return services != nullptr && services->Inventory().SavedPageLoadEnd(token, loadSucceeded != 0) ? 1 : 0;
+	}
+
+	int32_t onNativePageGridDimensions(uint32_t* width, uint32_t* height) noexcept override {
+		if (inventory_ == nullptr || width == nullptr || height == nullptr) {
+			return 0;
+		}
+		gamedata::GameDataServices* services = gamedata::GameDataServices::For(context_.core);
+		if (services == nullptr) {
+			return 0;
+		}
+		uint32_t w = 0;
+		uint32_t h = 0;
+		if (!services->Inventory().NativeGridDimensions(w, h)) {
+			return 0;
+		}
+		*width  = w;
+		*height = h;
+		return 1;
 	}
 
 private:

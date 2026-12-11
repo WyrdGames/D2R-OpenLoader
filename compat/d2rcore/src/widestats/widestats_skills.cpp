@@ -132,7 +132,7 @@ using namespace ws;
 }
 
 /* 1317 */ static void AppendWideClientCooldowns(uint8_t /*dc*/, void* u) {
-    if (!u) return;
+    if (!u || g_ws.c_CooldownFrameDivisor <= 0) return;
     void* cdList = g_ws.fn_FindStateList(u, 185);
     if (!cdList) return;
     void* game = g_ws.fn_UnitGame(u);
@@ -214,7 +214,8 @@ int32_t mastery_scan(void* u, void* item, uint32_t statId, bool throwing,
 }
 
 static void* hand_item(void* u, int32_t side) {
-    return g_ws.fn_UnitHandItem ? g_ws.fn_UnitHandItem(u, side) : nullptr;
+    void* inv = unit_inventory(u);
+    return (inv && g_ws.fn_UnitHandItem) ? g_ws.fn_UnitHandItem(inv, side ? 5 : 4) : nullptr;
 }
 
 /* 1291 */ static int32_t ReadWidePassiveWeaponBonus(void* u, uint32_t statId) {
@@ -278,7 +279,7 @@ static void* item_types_row(void* item) {
     void* irow = items_row(item);
     if (!irow) return nullptr;
     return g_ws.fn_ItemTypesRow(unit_dataCtx(item),
-                                cfld<int32_t>(irow, g_ws.f_itemsrow_itemType));
+                                cfld<int16_t>(irow, g_ws.f_itemsrow_itemType));
 }
 
 /* §5.6 class test: item type, item data, repairable-class bit without the
@@ -299,8 +300,8 @@ bool item_uses_durability(void* item) {
     if (!list) return false;
     void* irow = items_row(item);
     if (!irow) return false;
-    if (cfld<int32_t>(irow, g_ws.f_itemsrow_noDurability)) return false;
-    if (cfld<int32_t>(irow, g_ws.f_itemsrow_durability) <= 0) return false;
+    if (cfld<uint8_t>(irow, g_ws.f_itemsrow_noDurability)) return false;
+    if (cfld<uint8_t>(irow, g_ws.f_itemsrow_durability) == 0) return false;
     uint8_t dc = unit_dataCtx(item);
     if (read_with_fmin(list, 73, 0, dc, false) == 0) return false;
     if (read_with_fmin(list, 73, 0, dc, true) == 0) return false;
@@ -313,7 +314,7 @@ bool item_uses_durability(void* item) {
     if (!repair_class(item)) return 0;
     if (any_charge_missing(unit_statList(item))) return 1;
     void* trow = item_types_row(item);
-    if (trow && cfld<int32_t>(trow, g_ws.f_itemtypesrow_repair)) {
+    if (trow && cfld<uint8_t>(trow, g_ws.f_itemtypesrow_repair)) {
         if (g_ws.fn_ItemIsSelfRepairing(item)) return 1;
         return item_uses_durability(item) ? 1 : 0;
     }
@@ -328,10 +329,10 @@ static int32_t affix_req(uint8_t dc, int32_t id, void* player) {
     if (id <= 0) return 0;
     void* row = g_ws.fn_AffixRow(dc, id);
     if (!row) return 0;
-    int32_t cls = cfld<int32_t>(row, g_ws.f_affixrow_charClass);
-    if (player && cls == unit_classId(player))
-        return cfld<int32_t>(row, g_ws.f_affixrow_classLevelReq);
-    return cfld<int32_t>(row, g_ws.f_affixrow_levelReq);
+    uint8_t cls = cfld<uint8_t>(row, g_ws.f_affixrow_charClass);
+    if (player && cls != 0xff && static_cast<int32_t>(cls) == unit_classId(player))
+        return cfld<uint8_t>(row, g_ws.f_affixrow_classLevelReq);
+    return cfld<uint8_t>(row, g_ws.f_affixrow_levelReq);
 }
 
 static int32_t level_req_sources(void* item, void* player, int depth) {
@@ -345,36 +346,39 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
         bool rare = q == g_ws.c_ItemQualityRare;
         bool crafted = q == g_ws.c_ItemQualityCrafted;
         int32_t n = magic ? 2 : (rare || crafted) ? 6 : 0;
-        const int32_t* affixes = cfld_ptr<int32_t>(idata, g_ws.f_idata_affixes);
-        if (!affixes) n = 0;
         int32_t used = 0;
-        for (int32_t i = 0; i < n; ++i) {
-            if (affixes[i] > 0) ++used;
-            req = std::max(req, affix_req(dc, affixes[i], player));
+        if (n > 0) {
+            const int32_t* affixes = cfld_ptr<int32_t>(idata, g_ws.f_idata_affixes);
+            if (!affixes) n = 0;
+            for (int32_t i = 0; i < n; ++i) {
+                if (affixes[i] > 0) ++used;
+                req = std::max(req, affix_req(dc, affixes[i], player));
+            }
         }
         if (magic || rare)
             req = std::max(req, affix_req(dc, fld<int32_t>(idata, g_ws.f_idata_autoAffix),
                                           player));
         if (crafted) {
-            int32_t c = std::min(10 + 3 * used, g_ws.fn_MaxCharLevel(dc) - 1);
+            int32_t c = std::min(10 + 3 * used, g_ws.fn_MaxCharLevel(dc, 0) - 1);
             req = std::max(req, c);
         }
         int32_t fi = fld<int32_t>(idata, g_ws.f_idata_fileIndex);
         if (q == g_ws.c_ItemQualitySet) {
             if (void* r = g_ws.fn_SetRow(dc, fi))
-                req = std::max(req, cfld<int32_t>(r, g_ws.f_setrow_levelReq));
+                req = std::max(req, static_cast<int32_t>(cfld<int16_t>(r, g_ws.f_setrow_levelReq)));
         } else if (q == g_ws.c_ItemQualityUnique) {
             if (void* r = g_ws.fn_UniqueRow(dc, fi))
-                req = std::max(req, cfld<int32_t>(r, g_ws.f_uniquerow_levelReq));
+                req = std::max(req, static_cast<int32_t>(cfld<int16_t>(r, g_ws.f_uniquerow_levelReq)));
         }
     }
 
     if (void* irow = items_row(item))
-        req = std::max(req, cfld<int32_t>(irow, g_ws.f_itemsrow_levelReq));
+        req = std::max(req, static_cast<int32_t>(cfld<uint8_t>(irow, g_ws.f_itemsrow_levelReq)));
 
     /* Socketed children in the item's own inventory. */
     void* inv = fld<void*>(item, g_ws.f_unit_inventory);
     if (inv && depth < 8 && g_ws.fn_InventoryFirstItem &&
+        !field_unbound(g_ws.f_inventory_tag) && g_ws.c_InventoryTag != 0 &&
         cfld<int32_t>(inv, g_ws.f_inventory_tag) == g_ws.c_InventoryTag) {
         for (void* ch = g_ws.fn_InventoryFirstItem(inv); ch;
              ch = g_ws.fn_InventoryNextItem(ch))
@@ -388,10 +392,11 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
             uint64_t lo = make_key(st, 0);
             uint64_t hi = make_key(st + 1, 0);
             for (int64_t i = arr.find(lo); i < arr.count && arr.data[i].key < hi; ++i) {
-                void* srow = g_ws.fn_SkillRow(
-                    dc, static_cast<int32_t>(layer_of(arr.data[i].key)));
+                int32_t skillId = static_cast<int32_t>(layer_of(arr.data[i].key));
+                void* srow = g_ws.fn_SkillRow(dc, skillId);
                 if (!srow) continue;
-                int32_t r = g_ws.fn_SkillReqLevel(dc, srow);
+                int32_t r = g_ws.fn_SkillReqLevel(dc, skillId);
+                if (r == INT32_MAX) continue;
                 if (st == 97) {
                     int32_t cls = skillrow_charClass(srow);
                     bool own = player && cls < g_ws.c_PlayerClassCount &&
@@ -423,7 +428,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
     if (!item || !outA || !outB || !outC || divisor == 0) return;
     uint8_t dc = unit_dataCtx(item);
     void* trow = item_types_row(item);
-    if (trow && cfld<int32_t>(trow, g_ws.f_itemtypesrow_value) ==
+    if (trow && cfld<uint8_t>(trow, g_ws.f_itemtypesrow_value) ==
                     g_ws.c_ItemTypeSkipSkillPrice)
         return;
 
@@ -479,7 +484,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
                     read_with_fmin(olist, s, l, dc, false);
         if (d == 0) continue;
         int64_t v = d >> cfld<uint8_t>(row, g_ws.f_isc_valShift);
-        int32_t mode = cfld<int32_t>(row, g_ws.f_isc_priceMode);
+        int32_t mode = cfld<uint8_t>(row, g_ws.f_isc_priceMode);
         int64_t mult, add, scale = 1024;
         if (mode >= 1 && mode <= 3) {
             int32_t skillId = static_cast<int32_t>(l);
@@ -601,15 +606,15 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
     if (!srow) return 0;
 
     uint8_t dc = unit_dataCtx(u);
-    int32_t lvl = g_ws.fn_UnitSkillLevel(u, sk, 1, 0);
+    int32_t lvl = ReadWideSkillLevel(u, sk, 1, false);
     if (lvl < 1) lvl = 1;
 
-    int32_t lvlMana = cfld<int32_t>(srow, g_ws.f_skillrow_lvlMana);
-    int32_t mana = cfld<int32_t>(srow, g_ws.f_skillrow_mana);
-    int32_t manaShift = cfld<int32_t>(srow, g_ws.f_skillrow_manaShift);
+    int32_t lvlMana = cfld<int16_t>(srow, g_ws.f_skillrow_lvlMana);
+    int32_t mana = cfld<int16_t>(srow, g_ws.f_skillrow_mana);
+    int32_t manaShift = cfld<uint8_t>(srow, g_ws.f_skillrow_manaShift);
     int32_t cost = (lvlMana * (lvl - 1) + mana) << manaShift;
 
-    int32_t sf = cfld<int32_t>(srow, g_ws.f_skillrow_serverFunc);
+    int32_t sf = cfld<int16_t>(srow, g_ws.f_skillrow_serverFunc);
     if (sf == g_ws.c_CostWaiverSkillFunc &&
         g_ws.fn_CostWaiverCheck(u, g_ws.c_CostWaiverFlag) != 0)
         return 1;
