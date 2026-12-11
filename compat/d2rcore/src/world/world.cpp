@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "stash_state.hpp"
@@ -90,6 +91,14 @@ extern "C" const ol_cr_required_binding_t ol_cr_world_required[] = {
     {"game.field.object_data.interact_type_high", OL_CR_BIND_FIELD},
     {"game.field.object_data.portal_state", OL_CR_BIND_FIELD},
     {"game.field.player_data.name", OL_CR_BIND_FIELD},
+    /* The game's original of every wrapper export: with one unbound, the host does not attach. */
+    {"game.fn.orig_AllocateActiveRoom", OL_CR_BIND_FN},
+    {"game.fn.orig_CreateUnitClone", OL_CR_BIND_FN},
+    {"game.fn.orig_FindGroundDropPosition", OL_CR_BIND_FN},
+    {"game.fn.orig_GenerateOutdoorLevel", OL_CR_BIND_FN},
+    {"game.fn.orig_PopulateRoomSpecialMonsters", OL_CR_BIND_FN},
+    {"game.fn.orig_ReinstanceUnit", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FIELD},
 };
 

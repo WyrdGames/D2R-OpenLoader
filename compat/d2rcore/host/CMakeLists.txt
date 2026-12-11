@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 # The host side of the combat group's core.combat table: the provider and the sources it reads.
 add_library(ol_cr_combat_host STATIC
   src/combat_host.cpp
+  src/fault_core.cpp
   "${PROJECT_SOURCE_DIR}/core/host/src/config.cpp"
 )
 
