@@ -133,11 +133,32 @@ public:
     void onShutdown() noexcept override { events().add("sink.shutdown"); }
 };
 
+class GameEventDouble final : public GameEventSink {
+public:
+    void onOverlayFrame() noexcept override { events().add("game overlay"); }
+    bool onKeyEvent(uint32_t virtualKey, bool down) noexcept override {
+        events().add("game press " + std::to_string(virtualKey) + (down ? " down" : " up"));
+        return down;
+    }
+    bool onUiMessage(void*) noexcept override {
+        events().add("game message");
+        return true;
+    }
+    bool onItemGridEvent(const ol_item_grid_event& event) noexcept override {
+        events().add("game item " + std::to_string(event.cellX));
+        return true;
+    }
+    void onPluginPacket(uint32_t client, const uint8_t*, size_t size) noexcept override {
+        events().add("game packet " + std::to_string(client) + " " + std::to_string(size));
+    }
+};
+
 ManifestDouble* g_manifest = nullptr;
 HookDouble* g_hooks = nullptr;
 QueuesDouble* g_queuesImpl = nullptr;
 PluginHostDouble* g_plugins = nullptr;
 SinkDouble* g_sink = nullptr;
+GameEventDouble* g_gameEvents = nullptr;
 
 int32_t composeStep(int lane, const char* name) {
     events().add(std::string("compose ") + name);
@@ -219,6 +240,8 @@ int32_t composeHost(ComposeContext& context) noexcept {
     }
     g_plugins = new PluginHostDouble;
     context.registry.publishAs<PluginHost>(*g_plugins);
+    g_gameEvents = new GameEventDouble;
+    context.registry.publishAs<GameEventSink>(*g_gameEvents);
     return OL_OK;
 }
 void decomposeHost(ComposeContext& context) noexcept {
@@ -226,6 +249,9 @@ void decomposeHost(ComposeContext& context) noexcept {
     context.registry.withdraw(ComponentId::PluginHost);
     delete g_plugins;
     g_plugins = nullptr;
+    context.registry.withdraw(ComponentId::GameEvents);
+    delete g_gameEvents;
+    g_gameEvents = nullptr;
 }
 int32_t linkHost(ComposeContext&) noexcept { return linkStep(2, "host"); }
 void unlinkHost(ComposeContext&) noexcept { events().add("unlink host"); }

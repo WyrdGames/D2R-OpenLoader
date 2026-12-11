@@ -116,8 +116,6 @@ struct WsBindings {
     /* ── game.fn ── */
     void*    (*fn_ItemStatCostRow)(uint8_t, uint32_t);
     void*    (*fn_StatesRow)(uint8_t, int32_t);
-    void*    (*fn_MonStatsRow)(uint8_t, int32_t);
-    void*    (*fn_MonStats2Row)(uint8_t, int32_t);
     void*    (*fn_SkillRow)(uint8_t, int32_t);
     void*    (*fn_SkillDescRow)(uint8_t, int32_t);
     void*    (*fn_ItemsRow)(uint8_t, int32_t);
@@ -173,7 +171,9 @@ struct WsBindings {
     void*    (*fn_FindServerUnit)(void*, int32_t, uint32_t);
     void*    (*fn_UnitClient)(void*);
     void*    (*fn_UnitGame)(void*);
-    void*    (*fn_GameOfThread)();
+    uint32_t (*fn_LocalPlayerIndex)();
+    void*    (*fn_PlayerByIndex)(uint32_t);
+    void*    (*fn_LaunchParameters)();
     int32_t  (*fn_SendToClient)(void*, const void*, int32_t);
     void     (*fn_BitWriterInit)(void*, void*, int32_t);
     void     (*fn_BitWriterWrite)(void*, uint32_t, int32_t);
@@ -197,7 +197,6 @@ struct WsBindings {
     int32_t  (*fn_SetClientMonsterValue)(void*, int32_t);
     int32_t  (*fn_ConvertMonsterValue)(int32_t);
     void     (*fn_SetItemGrantedSkill)(void*, uint32_t, int32_t, int32_t, int32_t, int32_t);
-    int32_t  (*fn_SkipMonsterSpawnHeader)(void*, const void*);
     uint32_t (*fn_AdvanceUnitSeed)(void*);
     uint32_t (*fn_AdvanceItemSeed)(void*);
     void     (*fn_CombatTrace)(void*, void*, void*, const char*);
@@ -219,9 +218,7 @@ struct WsBindings {
                                            WideEntry*, int32_t, int32_t*);
     int32_t  (*fn_DecodePackedStatCoord)(int32_t);
     int32_t  (*fn_StateBitsetTest)(const void*, int32_t);
-    int32_t  (*fn_ItemStatCostRowCount)(uint8_t);
     int32_t  (*fn_StatesRowCount)(uint8_t);
-    int32_t  (*fn_MonStatsRowCount)(uint8_t);
     void*    (*fn_UnitHandItem)(void*, int32_t);
     void     (*fn_SetSkillFlags)(void*, uint32_t);
     void*    (*fn_InventoryFirstItem)(void*);
@@ -395,7 +392,7 @@ struct WsBindings {
     intptr_t f_setrow_levelReq;
     intptr_t f_uniquerow_levelReq;
     intptr_t f_inventory_tag;
-    intptr_t f_client_dataCtx;
+    intptr_t f_launch_dataCtx;
 
     intptr_t f_bs_buffer;
     intptr_t f_bs_bitLen;
@@ -403,7 +400,6 @@ struct WsBindings {
     intptr_t f_bs_bitCursor;
     intptr_t f_bs_error;
 
-    intptr_t f_monstatsrow_statsIndex;
 
     intptr_t f_statesrow_noSend;
     intptr_t f_statesrow_onStartCb;
@@ -414,6 +410,7 @@ struct WsBindings {
     intptr_t f_dt_statOrder;
     intptr_t f_dt_statOrderCount;
     intptr_t f_dt_itemStatCostCount;
+    intptr_t f_dt_monStatsCount;
     intptr_t f_dt_layerShiftWord;
     intptr_t f_propertyrec_id;
     intptr_t f_propertyrec_match;
@@ -650,6 +647,13 @@ inline uint8_t unit_dataCtx(void* u) {
     if (g_ws.layoutBlocker) return 0;
     return fld<uint8_t>(u, g_ws.f_unit_dataCtx);
 }
+inline int32_t table_row_count(uint8_t dc, intptr_t countField) {
+    const void* tables = g_ws.fn_DataTables(dc);
+    if (!tables) return 0;
+    const uint64_t n = cfld<uint64_t>(tables, countField);
+    return n > static_cast<uint64_t>(INT32_MAX) ? INT32_MAX : static_cast<int32_t>(n);
+}
+inline int32_t isc_row_count(uint8_t dc) { return table_row_count(dc, g_ws.f_dt_itemStatCostCount); }
 // A signed byte in the game's row; negative means no class.
 inline int32_t skillrow_charClass(const void* row) { return cfld<int8_t>(row, g_ws.f_skillrow_charClass); }
 
@@ -761,8 +765,6 @@ void op_recompute_pass(const OpCtx& ctx, void* list);
 int32_t add_percent(int32_t v, int32_t sv, int32_t base, uint32_t stat);
 // op 3/5/7 form: `p` is a percentage of `base`.
 int32_t add_percent_of(int32_t v, int32_t p, int32_t base, uint32_t stat);
-// Wrapper over op_recompute for the callers that still pass a stat and layer.
-void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx);
 
 /* ── Bit cursor over a game BitReader/BitWriter (§10 "Bit cursors") ──
  * The stream object is game-owned; its byte pointer, bit length, byte/bit

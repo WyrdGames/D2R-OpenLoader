@@ -135,8 +135,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_StatGroupCheck, "game.fn.StatGroupCheck");
     RESOLVE_FN(fn_FormatStatLine, "game.fn.FormatStatLine");
     RESOLVE_FN(fn_StatesRow, "game.fn.StatesRow");
-    RESOLVE_FN(fn_MonStatsRow, "game.fn.MonStatsRow");
-    RESOLVE_FN(fn_MonStats2Row, "game.fn.MonStats2Row");
     RESOLVE_FN(fn_SkillRow, "game.fn.SkillRow");
     RESOLVE_FN(fn_SkillDescRow, "game.fn.SkillDescRow");
     RESOLVE_FN(fn_ItemsRow, "game.fn.ItemsRow");
@@ -192,7 +190,9 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_FindServerUnit, "game.fn.FindServerUnit");
     RESOLVE_FN(fn_UnitClient, "game.fn.UnitClient");
     RESOLVE_FN(fn_UnitGame, "game.fn.UnitGame");
-    RESOLVE_FN(fn_GameOfThread, "game.fn.GameOfThread");
+    RESOLVE_FN(fn_LocalPlayerIndex, "game.fn.client_local_player_index");
+    RESOLVE_FN(fn_PlayerByIndex, "game.fn.client_player_by_index");
+    RESOLVE_FN(fn_LaunchParameters, "game.fn.get_launch_parameters");
     RESOLVE_FN(fn_SendToClient, "game.fn.SendToClient");
     RESOLVE_FN(fn_ItemAppearanceChanged, "game.fn.ItemAppearanceChanged");
     RESOLVE_FN(fn_ItemNotify, "game.fn.ItemNotify");
@@ -208,7 +208,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_SetClientMonsterValue, "game.fn.SetClientMonsterValue");
     RESOLVE_FN(fn_ConvertMonsterValue, "game.fn.ConvertMonsterValue");
     RESOLVE_FN(fn_SetItemGrantedSkill, "game.fn.SetItemGrantedSkill");
-    RESOLVE_FN(fn_SkipMonsterSpawnHeader, "game.fn.SkipMonsterSpawnHeader");
     RESOLVE_FN(fn_AdvanceUnitSeed, "game.fn.AdvanceUnitSeed");
     RESOLVE_FN(fn_AdvanceItemSeed, "game.fn.AdvanceItemSeed");
     RESOLVE_FN(fn_CombatTrace, "game.fn.CombatTrace");
@@ -229,9 +228,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_StateBitsetTest, "game.fn.StateBitsetTest");
     RESOLVE_FN(fn_DecodePackedStatCoord, "game.fn.DecodePackedStatCoord");
     RESOLVE_FN(fn_ReadLegacyItemStatGroup, "game.fn.ReadLegacyItemStatGroup");
-    RESOLVE_FN(fn_ItemStatCostRowCount, "game.fn.ItemStatCostRowCount");
     RESOLVE_FN(fn_StatesRowCount, "game.fn.StatesRowCount");
-    RESOLVE_FN(fn_MonStatsRowCount, "game.fn.MonStatsRowCount");
     RESOLVE_FN(fn_UnitHandItem, "game.fn.UnitHandItem");
     RESOLVE_FN(fn_SetSkillFlags, "game.fn.SetSkillFlags");
     RESOLVE_FN(fn_InventoryFirstItem, "game.fn.InventoryFirstItem");
@@ -377,9 +374,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_setrow_levelReq, "game.field.SetRow.levelReq");
     RESOLVE_FIELD(f_uniquerow_levelReq, "game.field.UniqueRow.levelReq");
     RESOLVE_FIELD(f_inventory_tag, "game.field.Inventory.tag");
-    RESOLVE_FIELD(f_client_dataCtx, "game.field.Client.dataCtx");
+    RESOLVE_FIELD(f_launch_dataCtx, "game.field.launch_params.data_ctx");
 
-    RESOLVE_FIELD(f_monstatsrow_statsIndex, "game.field.MonStatsRow.statsIndex");
     RESOLVE_FIELD(f_monstats2row_componentCounts, "game.field.MonStats2Row.componentCounts");
 
     RESOLVE_FIELD(f_bs_buffer, "game.field.BitStream.buffer");
@@ -404,6 +400,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_skillrow_flags, "game.field.SkillRow.flags");
     RESOLVE_FIELD(f_dmg_eventFlags, "game.field.DamageBlock.eventFlags");
     RESOLVE_FIELD(f_dt_itemStatCostCount, "game.field.data_tables.itemstatcost_count");
+    RESOLVE_FIELD(f_dt_monStatsCount, "game.field.data_tables.monstats_count");
     RESOLVE_FIELD(f_dt_layerShiftWord, "game.field.data_tables.layer_shift_word");
     RESOLVE_FIELD(f_propertyrec_id, "game.field.StatPropertyRecord.id");
     RESOLVE_FIELD(f_propertyrec_match, "game.field.StatPropertyRecord.match");

@@ -148,7 +148,7 @@ static bool row_send_widths(void* row, int32_t* sb, int32_t* spb) {
 }
 
 static bool decode_run(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
-    int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+    int32_t rowCount = isc_row_count(dc);
     for (;;) {
         uint32_t s = bitcur_read(c, 16);
         if (c.err) return false;
@@ -228,7 +228,7 @@ static int32_t send_state_stats(void* unit, void* client, bool all) {
     if (!list) return 0;
     uint8_t dc = unit_dataCtx(unit);
     int32_t n = g_ws.fn_StatesRowCount ? g_ws.fn_StatesRowCount(dc) : 0;
-    int32_t rowCount = g_ws.fn_ItemStatCostRowCount ? g_ws.fn_ItemStatCostRowCount(dc) : 0;
+    int32_t rowCount = isc_row_count(dc);
     if (n <= 0 || rowCount <= 0 || n > 32768) return 0;
 
     void* active = fld<void*>(list, g_ws.f_sl_activeStates);
@@ -350,7 +350,7 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
     if (!stream_pre(w, g_ws.c_WideStatSectionMaxBits + g_ws.c_WideStatSectionWriterMargin))
         return 0;
     uint8_t dc = unit_dataCtx(unit);
-    int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+    int32_t rowCount = isc_row_count(dc);
 
     struct Inc { uint32_t s; uint32_t l; int32_t v; int32_t sb; int32_t spb; };
     std::vector<Inc> inc;
@@ -401,7 +401,7 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
     if (!read_section(c, dc, entries)) return 0;
 
     if (!entries.empty()) {
-        int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+        int32_t rowCount = isc_row_count(dc);
         for (auto& e : entries) {
             uint32_t s = stat_of(e.key);
             if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return 0;
@@ -427,48 +427,86 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
 
 /* ── §10.7 monster spawn validation ───────────────────────────────────── */
 
+/* Reads the spawn header the way the game does; false on any overrun. */
+static bool skip_spawn_header(BitCur& c, const uint8_t* counts) {
+    bitcur_read(c, 4);
+    if (bitcur_read(c, 1)) {
+        if (!counts) return false;
+        for (int32_t i = 0; i < 16; ++i) {
+            const uint32_t n = counts[i];
+            int32_t width = 1;
+            if (n > 2) {
+                width = 0;
+                for (uint32_t v = n - 1; v; v >>= 1) ++width;
+            }
+            bitcur_read(c, width);
+        }
+    }
+    if (bitcur_read(c, 1)) {
+        uint32_t flags = 0;
+        for (int32_t i = 0; i < 7; ++i) flags |= bitcur_read(c, 1) << i;
+        if (flags & 4) bitcur_read(c, 16);
+        int32_t reads = 0;
+        while (reads < 10 && bitcur_read(c, 8) != 0 && !c.err) ++reads;
+        if (reads == 10) return false;
+        bitcur_read(c, 16);
+        if (bitcur_read(c, 1)) bitcur_read(c, 32);
+    }
+    if (bitcur_read(c, 1)) {
+        bitcur_read(c, 2);
+        bitcur_read(c, 2);
+        bitcur_read(c, 4);
+        bitcur_read(c, 1);
+    }
+    if (bitcur_read(c, 1)) bitcur_read(c, 31);
+    return !c.err;
+}
+
+/* The unit's data context from the local player, else the launch parameters. */
+static bool spawn_data_ctx(uint8_t& dc) {
+    if (void* player = g_ws.fn_PlayerByIndex(g_ws.fn_LocalPlayerIndex())) {
+        dc = unit_dataCtx(player);
+        return true;
+    }
+    if (const void* launch = g_ws.fn_LaunchParameters()) {
+        dc = cfld<uint8_t>(launch, g_ws.f_launch_dataCtx);
+        return true;
+    }
+    return false;
+}
+
 /* 1337 */ static int32_t ValidateWideMonsterSpawnPacket(const uint8_t* pkt) {
     if (!pkt || pkt[0] != static_cast<uint8_t>(g_ws.c_MonsterSpawnPacketId))
         return 0;
-    int32_t totalLen = pkt[g_ws.c_MonsterSpawnLengthOffset];
+    const int32_t totalLen = pkt[g_ws.c_MonsterSpawnLengthOffset];
     if (totalLen < g_ws.c_MonsterSpawnMinLength ||
         totalLen > g_ws.c_MonsterSpawnMaxLength) return 0;
     if (g_ws.c_MonsterSpawnHeaderStart >= totalLen) return 0;
 
     uint8_t dc = 0;
-    if (void* game = g_ws.fn_GameOfThread()) {
-        dc = fld<uint8_t>(game, g_ws.f_game_dataCtx);
-    } else if (void* client = current_client()) {
-        dc = fld<uint8_t>(client, g_ws.f_client_dataCtx);
-    } else {
-        return 0;
-    }
+    if (!spawn_data_ctx(dc)) return 0;
 
-    uint32_t monClass = 0;
-    for (int32_t i = 0; i < g_ws.c_MonsterSpawnClassWidth && i < 4; ++i)
-        monClass |= static_cast<uint32_t>(pkt[g_ws.c_MonsterSpawnClassOffset + i]) << (8 * i);
-    if (monClass >= 32768 ||
-        static_cast<int32_t>(monClass) >= g_ws.fn_MonStatsRowCount(dc))
+    const int32_t width = g_ws.c_MonsterSpawnClassWidth;
+    if (width < 1 || width > 4) return 0;
+    uint32_t raw = 0;
+    for (int32_t i = 0; i < width; ++i)
+        raw |= static_cast<uint32_t>(pkt[g_ws.c_MonsterSpawnClassOffset + i]) << (8 * i);
+    // The class is a signed field of the packet's width.
+    const int32_t shift = 32 - 8 * width;
+    const int32_t monClass = static_cast<int32_t>(raw << shift) >> shift;
+    if (monClass < 0 ||
+        static_cast<uint64_t>(monClass) >= static_cast<uint64_t>(table_row_count(dc, g_ws.f_dt_monStatsCount)))
         return 0;
-    const void* counts = nullptr;
-    if (void* mrow = g_ws.fn_MonStatsRow(dc, static_cast<int32_t>(monClass))) {
-        void* m2 = g_ws.fn_MonStats2Row(dc, cfld<int32_t>(mrow, g_ws.f_monstatsrow_statsIndex));
-        if (m2) counts = cfld_ptr<char>(m2, g_ws.f_monstats2row_componentCounts);
-    }
 
-    alignas(16) unsigned char reader[256] = {};
-    if (g_ws.c_BitStreamSize <= 0 ||
-        g_ws.c_BitStreamSize > static_cast<int32_t>(sizeof(reader)))
+    const uint8_t* counts = nullptr;
+    if (void* m2 = g_ws.fn_MonStats2RowOfClass(dc, monClass))
+        counts = cfld_ptr<uint8_t>(m2, g_ws.f_monstats2row_componentCounts);
+
+    BitCur c = bytes_cur(pkt + g_ws.c_MonsterSpawnHeaderStart, totalLen - g_ws.c_MonsterSpawnHeaderStart);
+    if (!skip_spawn_header(c, counts)) return 0;
+    if (c.bitLen >= g_ws.c_WideStatSectionMaxBits || c.pos / 8 >= g_ws.c_WideStatSectionMaxBytes)
         return 0;
-    fld<uint8_t*>(reader, g_ws.f_bs_buffer) = const_cast<uint8_t*>(pkt) + g_ws.c_MonsterSpawnHeaderStart;
-    fld<int32_t>(reader, g_ws.f_bs_bitLen) = totalLen * 8;
-    fld<int32_t>(reader, g_ws.f_bs_byteCursor) = g_ws.c_MonsterSpawnHeaderStart;
-    fld<int32_t>(reader, g_ws.f_bs_bitCursor) = 0;
-    fld<int32_t>(reader, g_ws.f_bs_error) = 0;
-    if (!g_ws.fn_SkipMonsterSpawnHeader(reader, counts)) return 0;
-    if (!stream_pre(reader, g_ws.c_WideStatSectionMaxBits)) return 0;
 
-    BitCur c = bitcur_load(reader);
     std::vector<WideEntry> entries;
     return read_section(c, dc, entries) ? 1 : 0;
 }

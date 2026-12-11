@@ -117,10 +117,14 @@ struct FakeStatesRow {
     intptr_t onEndCb;
 };
 
-struct FakeMonStatsRow { int32_t statsIndex; };
-struct FakeMonStats2Row { int32_t componentCounts[4]; };
-struct FakeClassMonRow { int32_t head; uint32_t flags; };
-struct FakeDataTables { uint32_t layerShift; uint32_t layerMask; };
+struct FakeClassMonRow { int32_t head; uint32_t flags; uint8_t componentCounts[16]; };
+struct FakeDataTables {
+    uint32_t layerShift;
+    uint32_t layerMask;
+    uint64_t iscCount = 512;
+    uint64_t monStatsCount = 100;
+};
+struct FakeLaunchParams { uint8_t pad[7]; uint8_t dataCtx; };
 struct FakeHit { uint32_t flags; uint32_t eventFlags; };
 
 struct FakeGame {
@@ -221,7 +225,10 @@ void* g_find_unit;
 void* g_find_client_unit;
 void* g_find_server_unit;
 void* g_unit_game;
-void* g_game_of_thread;
+uint32_t g_local_player_index;
+void* g_local_player;
+FakeLaunchParams g_launch_params;
+bool g_launch_params_present;
 void* g_item_owner;
 std::map<int32_t, void*> g_equipped;
 std::vector<void*> g_freed_lists;
@@ -298,13 +305,9 @@ int32_t g_granted_args[6];
 int32_t g_granted_calls;
 std::vector<WideEntry> g_snapshot_src;
 int32_t g_snapshot_ok;
-int32_t g_spawn_skip_bits;
-const void* g_spawn_counts;
 int32_t g_pending_removal;
 int32_t g_persist_on_death;
 uint32_t g_seed;
-FakeMonStatsRow g_monstats_row;
-FakeMonStats2Row g_monstats2_row;
 FakeClient g_client{};
 ol::cr::SaveCtx g_read_ctx;
 
@@ -371,7 +374,10 @@ void reset_test_state() {
     g_find_client_unit = nullptr;
     g_find_server_unit = nullptr;
     g_unit_game = nullptr;
-    g_game_of_thread = nullptr;
+    g_local_player_index = 0;
+    g_local_player = nullptr;
+    g_launch_params = {};
+    g_launch_params_present = false;
     g_item_owner = nullptr;
     g_equipped.clear();
     g_freed_lists.clear();
@@ -397,13 +403,9 @@ void reset_test_state() {
     g_granted_calls = 0;
     g_snapshot_src.clear();
     g_snapshot_ok = 1;
-    g_spawn_skip_bits = 0;
-    g_spawn_counts = nullptr;
     g_pending_removal = 0;
     g_persist_on_death = 0;
     g_seed = 42;
-    g_monstats_row = {1};
-    g_monstats2_row = {};
     g_read_ctx = {};
     ws::g_ws.debugLevel = 0;
     ol::cr::tl_item_read = {};
@@ -444,9 +446,7 @@ struct TWriter {
 
 /* ── Stub binding functions ──────────────────────────────────────────── */
 
-int32_t stub_ItemStatCostRowCount(uint8_t) { return 512; }
 int32_t stub_StatesRowCount(uint8_t) { return 256; }
-int32_t stub_MonStatsRowCount(uint8_t) { return 100; }
 uint8_t stub_BlockStatDecrease(uint32_t s, int32_t) {
     return s < 512 ? static_cast<uint8_t>(g_block_decrease_map[s]) : 0;
 }
@@ -508,7 +508,9 @@ void* stub_FindClientUnit(uint32_t, int32_t) { return g_find_client_unit; }
 void* stub_FindServerUnit(void*, int32_t, uint32_t) { return g_find_server_unit; }
 void* stub_UnitClient(void*) { return g_current_client; }
 void* stub_UnitGame(void*) { return g_unit_game; }
-void* stub_GameOfThread() { return g_game_of_thread; }
+uint32_t stub_LocalPlayerIndex() { return g_local_player_index; }
+void* stub_PlayerByIndex(uint32_t i) { return i == g_local_player_index ? g_local_player : nullptr; }
+void* stub_LaunchParameters() { return g_launch_params_present ? &g_launch_params : nullptr; }
 int32_t stub_SendToClient(void*, const void* data, int32_t len) {
     g_send_to_client_called++;
     if (data && len > 0)
@@ -547,8 +549,6 @@ int32_t stub_UnitSkillLevel(void*, void*, int32_t, int32_t) { return g_unit_skil
 int32_t stub_ChargeLayerShift(uint8_t) { return g_shift; }
 int32_t stub_ChargeLayerMask(uint8_t) { return g_mask; }
 void* stub_StatesRow(uint8_t, int32_t s) { return (s < 0 || s >= 256) ? nullptr : &g_states_rows[s]; }
-void* stub_MonStatsRow(uint8_t, int32_t) { return &g_monstats_row; }
-void* stub_MonStats2Row(uint8_t, int32_t) { return &g_monstats2_row; }
 void* stub_SkillRow(uint8_t, int32_t id) {
     auto it = g_skill_rows.find(id);
     return it == g_skill_rows.end() ? nullptr : it->second;
@@ -624,18 +624,6 @@ uint32_t stub_AdvanceItemSeed(void*) { return g_seed; }
 void stub_CombatTrace(void*, void*, void*, const char*) {}
 int32_t stub_EvalSkillCalc(uint8_t, void*, int32_t, int32_t) { return 0; }
 int32_t stub_CostWaiverCheck(void*, int32_t) { return 0; }
-/* Behaves like the game's reader: the byte pointer moves with byteCursor. */
-int g_spawn_first_byte = -1;
-int32_t stub_SkipMonsterSpawnHeader(void* reader, const void* counts) {
-    auto* r = static_cast<FakeBitStream*>(reader);
-    g_spawn_first_byte = r->buffer ? *r->buffer : -1;
-    int32_t pos = r->byteCursor * 8 + r->bitCursor + g_spawn_skip_bits;
-    r->buffer += pos / 8 - r->byteCursor;
-    r->byteCursor = pos / 8;
-    r->bitCursor = pos % 8;
-    g_spawn_counts = counts;
-    return 1;
-}
 int32_t stub_StateBitsetTest(const void* b, int32_t i) {
     const auto* w = static_cast<const uint32_t*>(b);
     return static_cast<int32_t>((w[i / 32] >> (i % 32)) & 1u);
@@ -670,9 +658,7 @@ int32_t stub_ItemRepairCost(void* u, void* item, int32_t arg, void* cbCtx, int32
 void setup_bindings(ol::cr::Bindings& b) {
     fill_game_effect_table(std::make_index_sequence<41>{});
     wsfake::register_core_bindings(b);
-    REG_FN(b, "game.fn.ItemStatCostRowCount", stub_ItemStatCostRowCount);
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
-    REG_FN(b, "game.fn.MonStatsRowCount", stub_MonStatsRowCount);
     REG_FN(b, "game.fn.BlockStatDecrease", stub_BlockStatDecrease);
     REG_FN(b, "game.fn.EventHub", stub_EventHub);
     b.set_field("game.field.EventHub.statGain",
@@ -707,7 +693,10 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.FindServerUnit", stub_FindServerUnit);
     REG_FN(b, "game.fn.UnitClient", stub_UnitClient);
     REG_FN(b, "game.fn.UnitGame", stub_UnitGame);
-    REG_FN(b, "game.fn.GameOfThread", stub_GameOfThread);
+    REG_FN(b, "game.fn.client_local_player_index", stub_LocalPlayerIndex);
+    REG_FN(b, "game.fn.client_player_by_index", stub_PlayerByIndex);
+    REG_FN(b, "game.fn.get_launch_parameters", stub_LaunchParameters);
+    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
     REG_FN(b, "game.fn.SendToClient", stub_SendToClient);
     REG_FN(b, "game.fn.ItemAppearanceChanged", stub_ItemAppearanceChanged);
     REG_FN(b, "game.fn.ItemNotify", stub_ItemNotify);
@@ -732,8 +721,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.ChargeLayerShift", stub_ChargeLayerShift);
     REG_FN(b, "game.fn.ChargeLayerMask", stub_ChargeLayerMask);
     REG_FN(b, "game.fn.StatesRow", stub_StatesRow);
-    REG_FN(b, "game.fn.MonStatsRow", stub_MonStatsRow);
-    REG_FN(b, "game.fn.MonStats2Row", stub_MonStats2Row);
     REG_FN(b, "game.fn.SkillRow", stub_SkillRow);
     REG_FN(b, "game.fn.ItemsRow", stub_ItemsRow);
     REG_FN(b, "game.fn.ItemTypesRow", stub_ItemTypesRow);
@@ -761,7 +748,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.CombatTrace", stub_CombatTrace);
     REG_FN(b, "game.fn.EvalSkillCalc", stub_EvalSkillCalc);
     REG_FN(b, "game.fn.CostWaiverCheck", stub_CostWaiverCheck);
-    REG_FN(b, "game.fn.SkipMonsterSpawnHeader", stub_SkipMonsterSpawnHeader);
     REG_FN(b, "game.fn.StateBitsetTest", stub_StateBitsetTest);
     REG_FN(b, "game.fn.DecodePackedStatCoord", stub_DecodePackedStatCoord);
     REG_FN(b, "game.fn.ReadLegacyItemStatGroup", stub_ReadLegacyItemStatGroup);
@@ -795,7 +781,9 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.SetRow.levelReq", FakeLevelRow, levelReq);
     FIELD(b, "game.field.UniqueRow.levelReq", FakeLevelRow, levelReq);
     FIELD(b, "game.field.Inventory.tag", FakeInventory, tag);
-    FIELD(b, "game.field.Client.dataCtx", FakeClient, dataCtx);
+    FIELD(b, "game.field.launch_params.data_ctx", FakeLaunchParams, dataCtx);
+    FIELD(b, "game.field.data_tables.itemstatcost_count", FakeDataTables, iscCount);
+    FIELD(b, "game.field.data_tables.monstats_count", FakeDataTables, monStatsCount);
 
     FIELD(b, "game.field.Skill.baseLevel", FakeSkill, baseLevel);
     FIELD(b, "game.field.Skill.quantity", FakeSkill, quantity);
@@ -854,8 +842,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemTypesRow.value", FakeItemTypesRow, value);
     FIELD(b, "game.field.ItemTypesRow.repair", FakeItemTypesRow, repair);
 
-    FIELD(b, "game.field.MonStatsRow.statsIndex", FakeMonStatsRow, statsIndex);
-    FIELD(b, "game.field.MonStats2Row.componentCounts", FakeMonStats2Row, componentCounts);
+    FIELD(b, "game.field.MonStats2Row.componentCounts", FakeClassMonRow, componentCounts);
 
     FIELD(b, "game.field.StatesRow.noSend", FakeStatesRow, noSend);
     FIELD(b, "game.field.StatesRow.onStartCallback", FakeStatesRow, onStartCb);
@@ -907,7 +894,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.WideStatSectionMaxBits", 8192);
     b.set_const("game.const.WideStatSectionMaxRecords", 256);
     b.set_const("game.const.MonsterSpawnPacketId", 0xAC);
-    b.set_const("game.const.MonsterSpawnMinLength", 20);
+    b.set_const("game.const.MonsterSpawnMinLength", 9);
     b.set_const("game.const.MonsterSpawnMaxLength", 200);
     b.set_const("game.const.MonsterSpawnClassOffset", 3);
     b.set_const("game.const.MonsterSpawnClassWidth", 2);
@@ -1248,6 +1235,79 @@ void test_write_family() {
         CR_CHECK_EQ(fullv(parent, 21), 10);
         g_item_body_loc = 99;
     }
+    /* W5e2: 1257 on a list already in the requested state moves nothing, and any nonzero active means active */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        add_base_entry(&child, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        attach(&pu, &cu, 7);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        attach(&pu, &cu, 0);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        attach(&pu, &cu, 3);
+        attach(&pu, &cu, 1);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5e3: 1257 toggles an extended list's full array, not its base array */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(kExt, kItem, nullptr);
+        add_base_entry(&child, 21, 0, 3);
+        add_full_entry(&child, 21, 0, 10);
+        add_full_entry(&parent, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        child.unit = &pu;
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        attach(&pu, &cu, 1);
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5e4: 1257 detaches a swap-slot item without needing a parent list, and sets the unit of an unattached list anyway */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        FakeStatList other(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        FakeUnit pu = make_unit(kPlayer, nullptr);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        child.parent = &other;
+        other.firstMod = &child;
+        g_item_body_loc = 11;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(other.firstMod == nullptr);
+
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(child.unit == &pu);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(!(child.flags & kInactive));
+        g_item_body_loc = 99;
+    }
     /* W5f: detaching an inactive list removes only its non-damage entries */ {
         reset_test_state();
         g_isc_rows[21].flags |= kIscFlagDamagerelated;
@@ -1428,32 +1488,257 @@ void test_write_family() {
         CR_CHECK(!g_visit_targets.empty() && g_visit_targets[0] == visitor);
         CR_CHECK_EQ(g_release_called, 1);
     }
-    /* W16 */ {
+    /* W16: 1261 folds a plain list's recompute keys into its extended parent, leaving keys the parent already has */ {
+        using RefreshFn = void (*)(void*, void*);
+        auto refresh = ex<RefreshFn>(1261);
+        // Linked without the attach delta, so the parent's full array starts without the child's stat.
+        auto link = [](FakeStatList& parent, FakeStatList& child) {
+            child.parent = &parent;
+            parent.firstMod = &child;
+        };
+        auto op_row = [](uint32_t s) {
+            g_isc_rows[s].recomputeOnChange = 1;
+            g_isc_rows[s].hasOpSource = 1;
+            g_isc_rows[s].opStat[0] = 31;
+        };
+
         reset_test_state();
-        g_isc_rows[0].recomputeOnChange = 1;
-        g_isc_rows[0].hasOpSource = 1;
-        g_isc_rows[0].opStat[0] = 31;
-        FakeStatList sl(kExt, kPlayer, nullptr);
-        add_base_entry(&sl, 0, 0, 5);
-        CR_CHECK(!has_full(sl, 0));
-        ex<void (*)(void*, void*)>(1261)(nullptr, &sl);
-        CR_CHECK(has_full(sl, 0));
-        CR_CHECK_EQ(fullv(sl, 0), 5);
+        op_row(0);
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        link(parent, child);
+        FakeUnit u = make_unit(kPlayer, &parent);
+        refresh(&u, &child);
+        CR_CHECK(has_full(parent, 0));
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+
+        // a key the parent's full array holds is not rewritten
+        reset_test_state();
+        op_row(0);
+        FakeStatList p2(kExt, kPlayer, nullptr);
+        FakeStatList c2(0, kItem, nullptr);
+        add_base_entry(&c2, 0, 0, 5);
+        add_full_entry(&p2, 0, 0, 99);
+        link(p2, c2);
+        FakeUnit u2 = make_unit(kPlayer, &p2);
+        refresh(&u2, &c2);
+        CR_CHECK_EQ(fullv(p2, 0), 99);
+
+        // the row must recompute on change, carry an op source or op inputs, and name an op target
+        for (int variant = 0; variant < 4; ++variant) {
+            reset_test_state();
+            op_row(0);
+            if (variant == 0) g_isc_rows[0].recomputeOnChange = 0;
+            if (variant == 1) g_isc_rows[0].hasOpSource = 0;
+            if (variant == 2) g_isc_rows[0].opStat[0] = kNoStat;
+            if (variant == 3) { g_isc_rows[0].hasOpSource = 0; g_isc_rows[0].hasOpInputs = 1; }
+            FakeStatList pv(kExt, kPlayer, nullptr);
+            FakeStatList cv(0, kItem, nullptr);
+            add_base_entry(&cv, 0, 0, 5);
+            link(pv, cv);
+            FakeUnit uv = make_unit(kPlayer, &pv);
+            refresh(&uv, &cv);
+            CR_CHECK_EQ(has_full(pv, 0), variant == 3);
+        }
+
+        // a null unit does nothing
+        reset_test_state();
+        op_row(0);
+        FakeStatList p4(kExt, kPlayer, nullptr);
+        FakeStatList c4(0, kItem, nullptr);
+        add_base_entry(&c4, 0, 0, 5);
+        link(p4, c4);
+        refresh(nullptr, &c4);
+        CR_CHECK(!has_full(p4, 0));
+
+        // a plain list with no parent has no target
+        reset_test_state();
+        op_row(0);
+        FakeStatList lone(0, kItem, nullptr);
+        add_base_entry(&lone, 0, 0, 5);
+        FakeUnit u5 = make_unit(kPlayer, &lone);
+        refresh(&u5, &lone);
+        CR_CHECK(!has_full(lone, 0));
+
+        // a plain parent is not a target
+        reset_test_state();
+        op_row(0);
+        FakeStatList p6(0, kPlayer, nullptr);
+        FakeStatList c6(0, kItem, nullptr);
+        add_base_entry(&c6, 0, 0, 5);
+        link(p6, c6);
+        FakeUnit u6 = make_unit(kPlayer, &p6);
+        refresh(&u6, &c6);
+        CR_CHECK(!has_full(p6, 0));
+
+        // an extended list is its own target, so its own full keys are always present and never rewritten
+        reset_test_state();
+        op_row(0);
+        FakeStatList ext(kExt, kPlayer, nullptr);
+        add_base_entry(&ext, 0, 0, 5);
+        add_full_entry(&ext, 0, 0, 8);
+        FakeUnit u7 = make_unit(kPlayer, &ext);
+        refresh(&u7, &ext);
+        CR_CHECK_EQ(fullv(ext, 0), 8);
+
+        // keys come from an extended list's full array, not its base array
+        reset_test_state();
+        op_row(0);
+        FakeStatList ext2(kExt, kPlayer, nullptr);
+        add_base_entry(&ext2, 0, 0, 5);
+        FakeUnit u8 = make_unit(kPlayer, &ext2);
+        refresh(&u8, &ext2);
+        CR_CHECK(!has_full(ext2, 0));
+
+        // a key written for one stat does not stop the next key being visited
+        reset_test_state();
+        op_row(0);
+        op_row(1);
+        FakeStatList p9(kExt, kPlayer, nullptr);
+        FakeStatList c9(0, kItem, nullptr);
+        add_base_entry(&c9, 0, 0, 5);
+        add_base_entry(&c9, 1, 0, 6);
+        link(p9, c9);
+        FakeUnit u9 = make_unit(kPlayer, &p9);
+        refresh(&u9, &c9);
+        CR_CHECK_EQ(fullv(p9, 0), 5);
+        CR_CHECK_EQ(fullv(p9, 1), 6);
     }
-    /* W17 */ {
+    /* W17: 1262 takes a unit as its second argument and refreshes the stats a by-time stat feeds */ {
+        using RefreshFn = void (*)(void*, void*);
+        auto refresh = ex<RefreshFn>(1262);
+        auto time_row = [](uint32_t s, uint8_t op) {
+            g_isc_rows[s].op = op;
+            g_isc_rows[s].opStat[0] = 31;
+            g_isc_rows[s].opStat[1] = 32;
+        };
+
         reset_test_state();
-        g_isc_rows[50].op = 6;
-        g_isc_rows[50].opStat[0] = 31;
+        time_row(50, 6);
         FakeStatList ol(kExt, kPlayer, nullptr);
         add_base_entry(&ol, 31, 0, 7);
+        add_base_entry(&ol, 32, 0, 9);
         FakeUnit owner = make_unit(kPlayer, &ol);
         FakeStatList srcl(kExt, kPlayer, nullptr);
         add_full_entry(&srcl, 50, 0, 1);
         FakeUnit src = make_unit(kPlayer, &srcl);
         CR_CHECK(!has_full(ol, 31));
-        ex<void (*)(void*, void*)>(1262)(&owner, &src);
-        CR_CHECK(has_full(ol, 31));
+        refresh(&owner, &src);
         CR_CHECK_EQ(fullv(ol, 31), 7);
+        CR_CHECK_EQ(fullv(ol, 32), 9);
+
+        // op 7 counts too; every other op does not
+        for (int op = 5; op <= 8; ++op) {
+            reset_test_state();
+            time_row(50, static_cast<uint8_t>(op));
+            FakeStatList ol2(kExt, kPlayer, nullptr);
+            add_base_entry(&ol2, 31, 0, 7);
+            FakeUnit owner2 = make_unit(kPlayer, &ol2);
+            FakeStatList srcl2(kExt, kPlayer, nullptr);
+            add_full_entry(&srcl2, 50, 0, 1);
+            FakeUnit src2 = make_unit(kPlayer, &srcl2);
+            refresh(&owner2, &src2);
+            CR_CHECK_EQ(has_full(ol2, 31), op == 6 || op == 7);
+        }
+
+        // the target list stops at the first unused slot
+        reset_test_state();
+        g_isc_rows[50].op = 6;
+        g_isc_rows[50].opStat[0] = 31;
+        g_isc_rows[50].opStat[2] = 33;
+        FakeStatList ol3(kExt, kPlayer, nullptr);
+        add_base_entry(&ol3, 31, 0, 7);
+        add_base_entry(&ol3, 33, 0, 3);
+        FakeUnit owner3 = make_unit(kPlayer, &ol3);
+        FakeStatList srcl3(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl3, 50, 0, 1);
+        FakeUnit src3 = make_unit(kPlayer, &srcl3);
+        refresh(&owner3, &src3);
+        CR_CHECK_EQ(fullv(ol3, 31), 7);
+        CR_CHECK(!has_full(ol3, 33));
+
+        // the source's base array is not read, only its full array
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol4(kExt, kPlayer, nullptr);
+        add_base_entry(&ol4, 31, 0, 7);
+        FakeUnit owner4 = make_unit(kPlayer, &ol4);
+        FakeStatList srcl4(kExt, kPlayer, nullptr);
+        add_base_entry(&srcl4, 50, 0, 1);
+        FakeUnit src4 = make_unit(kPlayer, &srcl4);
+        refresh(&owner4, &src4);
+        CR_CHECK(!has_full(ol4, 31));
+
+        // a source list that is not extended, or an owner past the monster type, does nothing
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol5(kExt, kPlayer, nullptr);
+        add_base_entry(&ol5, 31, 0, 7);
+        FakeUnit owner5 = make_unit(kPlayer, &ol5);
+        FakeStatList srcl5(0, kPlayer, nullptr);
+        add_full_entry(&srcl5, 50, 0, 1);
+        FakeUnit src5 = make_unit(kPlayer, &srcl5);
+        refresh(&owner5, &src5);
+        CR_CHECK(!has_full(ol5, 31));
+        FakeStatList srcl5b(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl5b, 50, 0, 1);
+        FakeUnit src5b = make_unit(kPlayer, &srcl5b);
+        FakeUnit item5 = make_unit(kItem, &ol5);
+        refresh(&item5, &src5b);
+        CR_CHECK(!has_full(ol5, 31));
+        FakeUnit mon5 = make_unit(1, &ol5);
+        refresh(&mon5, &src5b);
+        CR_CHECK(has_full(ol5, 31));
+
+        // null arguments and a source unit without a list do nothing
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol6(kExt, kPlayer, nullptr);
+        add_base_entry(&ol6, 31, 0, 7);
+        FakeUnit owner6 = make_unit(kPlayer, &ol6);
+        FakeUnit nolist = make_unit(kPlayer, nullptr);
+        refresh(&owner6, &nolist);
+        refresh(&owner6, nullptr);
+        refresh(nullptr, &nolist);
+        CR_CHECK(!has_full(ol6, 31));
+
+        // an owner without a list does nothing; a plain owner list still takes the entry
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList srcl7(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl7, 50, 0, 1);
+        FakeUnit src7 = make_unit(kPlayer, &srcl7);
+        FakeUnit owner7 = make_unit(kPlayer, nullptr);
+        refresh(&owner7, &src7);
+        FakeStatList ol7(0, kPlayer, nullptr);
+        add_base_entry(&ol7, 31, 0, 7);
+        FakeUnit owner7b = make_unit(kPlayer, &ol7);
+        refresh(&owner7b, &src7);
+        CR_CHECK_EQ(fullv(ol7, 31), 7);
+
+        // the write reports the owner as its source
+        static void* cb_source;
+        static int32_t cb_calls;
+        cb_source = nullptr;
+        cb_calls = 0;
+        reset_test_state();
+        time_row(50, 6);
+        g_isc_rows[31].flags |= kIscFlagFCallback;
+        FakeStatList ol8(kExt, kPlayer, nullptr);
+        add_base_entry(&ol8, 31, 0, 7);
+        ol8.statChangeCb = reinterpret_cast<void*>(+[](void*, void*, void* source, uint64_t, int32_t, int32_t) {
+            cb_source = source;
+            ++cb_calls;
+        });
+        FakeUnit owner8 = make_unit(kPlayer, &ol8);
+        ol8.ownerUnit = &owner8;
+        FakeStatList srcl8(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl8, 50, 0, 1);
+        FakeUnit src8 = make_unit(kPlayer, &srcl8);
+        refresh(&owner8, &src8);
+        CR_CHECK_EQ(cb_calls, 1);
+        CR_CHECK(cb_source == &owner8);
     }
 }
 
@@ -2156,6 +2441,69 @@ void test_attach_propagation() {
         CR_CHECK(top.firstMod == nullptr);
         CR_CHECK(top.secondModHead == nullptr);
         CR_CHECK(item.parent == nullptr);
+    }
+    auto percentDefenseRows = [] {
+        g_isc_rows[16].hasOpSource = 1;
+        g_isc_rows[16].op = 13;
+        g_isc_rows[16].opStat[0] = 31;
+        g_isc_rows[31].hasOpInputs = 1;
+        g_isc_rows[31].recomputeOnChange = 1;
+        g_isc_rows[31].opInputs[0] = {kNoStat, 16, 13, 0};
+    };
+    /* an item's percent defense raises its own armor, and only the armor is handed up and back */ {
+        reset_test_state();
+        percentDefenseRows();
+        auto set = ex<Set>(1246);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        set(0, &item, 31, 100, 0);
+        set(0, &item, 16, 20, 0);
+        CR_CHECK_EQ(fullv(item, 31), 120);
+        CR_CHECK(!has_full(item, 16));
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 31), 120);
+        CR_CHECK(!has_full(top, 16));
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(!has_full(top, 31));
+        CR_CHECK_EQ(fullv(item, 31), 120);
+    }
+    /* attach and detach recompute a flagged child before its stats move */ {
+        reset_test_state();
+        percentDefenseRows();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt | kRecompute, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        add_base_entry(&item, 31, 0, 100);
+        add_base_entry(&item, 16, 0, 20);
+        add_full_entry(&item, 31, 0, 100);
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(item, 31), 120);
+        CR_CHECK_EQ(fullv(top, 31), 120);
+        item.baseStats.lookup(make_key(31, 0))->value = 200;
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(item, 31), 240);
+        CR_CHECK(!has_full(top, 31));
+    }
+    /* a disabled child is not recomputed */ {
+        reset_test_state();
+        percentDefenseRows();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt | kRecompute | kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        item.ownerUnit = &iu;
+        add_base_entry(&item, 31, 0, 100);
+        add_full_entry(&item, 31, 0, 7);
+        ex<Attach>(1254)(&pu, &item, 1);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(item, 31), 7);
     }
 }
 
@@ -3107,31 +3455,151 @@ void test_wire_family() {
         }
     }
     /* P14-P16: monster spawn validation */ {
-        reset_test_state();
-        FakeGame game{0, 0};
-        g_game_of_thread = &game;
-        g_spawn_skip_bits = 88;
+        constexpr int32_t kHeaderStart = 8;
         auto validate = ex<ValidateFn>(1337);
-        uint8_t pkt[20] = {};
-        pkt[0] = 0xAC;
-        pkt[1] = 20;
-        pkt[3] = 5;
+        FakeUnit player = make_unit(kPlayer, nullptr, 1);
+        player.dataCtx = 3;
+        auto bitlen = [](uint32_t v) { int32_t n = 0; for (; v; v >>= 1) ++n; return n; };
+        struct Spec {
+            uint8_t counts[16] = {};
+            int32_t classId = 7;
+            bool aSet = false, bSet = false, dSet = false, eSet = false, fSet = false, gSet = false;
+            int32_t listLen = 0;
+        };
+        // Builds the packet the way the game reads it: header, an empty section, then padding.
+        auto build = [&](const Spec& sp, uint8_t* pkt) {
+            std::memset(pkt, 0, 64);
+            pkt[0] = 0xAC;
+            pkt[3] = static_cast<uint8_t>(sp.classId & 0xFF);
+            pkt[4] = static_cast<uint8_t>((sp.classId >> 8) & 0xFF);
+            TWriter w{pkt + kHeaderStart, 0};
+            w.write(0xA, 4);
+            w.write(sp.aSet, 1);
+            if (sp.aSet)
+                for (int32_t i = 0; i < 16; ++i)
+                    w.write(0x1, sp.counts[i] > 2 ? bitlen(sp.counts[i] - 1u) : 1);
+            w.write(sp.bSet, 1);
+            if (sp.bSet) {
+                w.write(0, 2);
+                w.write(sp.dSet, 1);
+                w.write(0, 4);
+                if (sp.dSet) w.write(0xBEEF, 16);
+                for (int32_t i = 0; i < sp.listLen; ++i) w.write(0x11, 8);
+                if (sp.listLen < 10) w.write(0, 8);
+                w.write(0x1234, 16);
+                w.write(sp.eSet, 1);
+                if (sp.eSet) w.write(0xCAFEF00D, 32);
+            }
+            w.write(sp.fSet, 1);
+            if (sp.fSet) { w.write(1, 2); w.write(2, 2); w.write(5, 4); w.write(1, 1); }
+            w.write(sp.gSet, 1);
+            if (sp.gSet) w.write(0x12345678, 31);
+            w.write(0, 1);
+            const int32_t bytes = (w.pos + 7) / 8;
+            pkt[1] = static_cast<uint8_t>(kHeaderStart + bytes);
+            return kHeaderStart + bytes;
+        };
+        uint8_t pkt[64];
+        Spec simple;
+
+        reset_test_state();
+        g_local_player = &player;
+        g_class_row_present = true;
+        build(simple, pkt);
         CR_CHECK_EQ(validate(pkt), 1);
-        CR_CHECK(g_spawn_counts == g_monstats2_row.componentCounts);
-        uint8_t dirty[20];
-        std::memcpy(dirty, pkt, 20);
-        dirty[19] = 0x80;
-        CR_CHECK_EQ(validate(dirty), 0);
-        /* P15 */
-        uint8_t p15[20];
-        std::memcpy(p15, pkt, 20);
+        CR_CHECK_EQ(g_class_row_lookups.size(), 1u);
+        if (g_class_row_lookups.size() == 1) {
+            CR_CHECK_EQ(g_class_row_lookups[0].first, 3);
+            CR_CHECK_EQ(g_class_row_lookups[0].second, 7);
+        }
+        /* the data context comes from the launch parameters when there is no local player */
+        g_local_player = nullptr;
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_launch_params_present = true;
+        g_launch_params.dataCtx = 5;
+        g_class_row_lookups.clear();
+        CR_CHECK_EQ(validate(pkt), 1);
+        if (g_class_row_lookups.size() == 1) CR_CHECK_EQ(g_class_row_lookups[0].first, 5);
+        g_local_player = &player;
+        /* P15: wrong packet id and bad lengths */
+        uint8_t p15[64];
+        std::memcpy(p15, pkt, sizeof(p15));
         p15[0] = 0x00;
         CR_CHECK_EQ(validate(p15), 0);
-        /* P16 */
-        uint8_t p16[20];
-        std::memcpy(p16, pkt, 20);
-        p16[3] = 100;
-        CR_CHECK_EQ(validate(p16), 0);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = 8;
+        CR_CHECK_EQ(validate(p15), 0);
+        p15[1] = 201;
+        CR_CHECK_EQ(validate(p15), 0);
+        /* a dirty padding bit, and a header cut short */
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[pkt[1] - 1] |= 0x80;
+        CR_CHECK_EQ(validate(p15), 0);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = pkt[1] - 1;
+        CR_CHECK_EQ(validate(p15), 0);
+        /* P16: the class must be below the MonStats count and not negative */
+        Spec cls = simple;
+        cls.classId = 99;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        cls.classId = 100;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        cls.classId = 0xFFFF;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_data_tables.monStatsCount = 0;
+        cls.classId = 0;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_data_tables.monStatsCount = 100;
+        /* the component counts set the width of sixteen fields */
+        Spec counts;
+        counts.aSet = true;
+        const uint8_t widths[16] = {0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 100, 255, 3, 3, 2, 7};
+        std::memcpy(counts.counts, widths, 16);
+        std::memcpy(g_class_row.componentCounts, widths, 16);
+        build(counts, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = pkt[1] - 1;
+        CR_CHECK_EQ(validate(p15), 0);
+        g_class_row_present = false;
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_class_row_present = true;
+        CR_CHECK_EQ(validate(pkt), 1);
+        g_class_row.componentCounts[0] = 255;
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_class_row.componentCounts[0] = widths[0];
+        /* the optional blocks */
+        Spec b = simple;
+        b.bSet = true;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        b.dSet = b.eSet = true;
+        b.listLen = 3;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        b.listLen = 10;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        b.listLen = 9;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        Spec fg = simple;
+        fg.fSet = fg.gSet = true;
+        build(fg, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = pkt[1] - 1;
+        CR_CHECK_EQ(validate(p15), 0);
+        /* the whole header at once */
+        Spec all = counts;
+        all.bSet = all.dSet = all.eSet = all.fSet = all.gSet = true;
+        all.listLen = 4;
+        build(all, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
     }
     /* P17: changed-state send */ {
         reset_test_state();
@@ -3476,7 +3944,7 @@ void test_unbound_fn() {
     FakeStatList sl(0, kPlayer, nullptr);
     auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
     if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
-    CR_CHECK_EQ(count_lines_with("game.fn.ItemStatCostRow is not bound"), 1);
+    CR_CHECK_EQ(count_lines_with("Wide stats: game.fn.ItemStatCostRow is not bound"), 1);
     std::vector<std::string>().swap(g_error_lines);
 }
 
@@ -3585,7 +4053,6 @@ uint64_t find_seed(Pred pred) {
 
 /* Kept out of setup_bindings: binding the data tables changes which binding the stat line renderer reports missing. */
 void bind_effect_tables(ol::cr::Bindings& b) {
-    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
     FIELD(b, "game.field.data_tables.layer_shift_word", FakeDataTables, layerShift);
 }
 
@@ -4247,6 +4714,16 @@ void test_bitstream_current_byte() {
         g_find_modifier_result = &mon;
         uint8_t buf[10] = {0xCC, 0xCC};
         FakeBitStream w{buf + 2, 80, 2, 0, 0};
+        /* a stat past the data tables' ItemStatCost count is refused */
+        g_data_tables.iscCount = 40;
+        FakeBitStream tooFew{buf + 2, 80, 2, 0, 0};
+        CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &tooFew), 0);
+        g_data_tables.iscCount = 41;
+        FakeBitStream justEnough{buf + 2, 80, 2, 0, 0};
+        CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &justEnough), 1);
+        std::memset(buf, 0xCC, 2);
+        std::memset(buf + 2, 0, sizeof(buf) - 2);
+        g_data_tables.iscCount = 512;
         CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &w), 1);
         CR_CHECK_EQ(w.byteCursor * 8 + w.bitCursor, 16 + 1 + 16 + 8 + 16);
         CR_CHECK(w.buffer == buf + w.byteCursor);
@@ -4259,24 +4736,6 @@ void test_bitstream_current_byte() {
         CR_CHECK(r.buffer == buf + r.byteCursor);
         CR_CHECK_EQ(g_created_lists.size(), 1u);
         if (!g_created_lists.empty()) CR_CHECK_EQ(basev(*g_created_lists[0], 40, 0), 9);
-    }
-    /* 1337 hands the game a reader whose byte pointer is on the header. */
-    {
-        reset_test_state();
-        FakeGame game{0, 0};
-        g_game_of_thread = &game;
-        g_spawn_skip_bits = 88;
-        uint8_t pkt[20] = {};
-        pkt[0] = 0xAC;
-        pkt[1] = 20;
-        pkt[3] = 5;
-        pkt[8] = 0x5A;
-        CR_CHECK_EQ(ex<ValidateFn>(1337)(pkt), 1);
-        CR_CHECK_EQ(g_spawn_first_byte, 0x5A);
-        uint8_t dirty[20];
-        std::memcpy(dirty, pkt, 20);
-        dirty[19] = 0x80;
-        CR_CHECK_EQ(ex<ValidateFn>(1337)(dirty), 0);
     }
     reset_test_state();
 }

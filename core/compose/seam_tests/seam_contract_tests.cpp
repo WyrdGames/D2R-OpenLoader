@@ -538,7 +538,7 @@ void compatUnsupportedAnswer() {
     const int ctx = 0;
     const void* service = &ctx;
 
-    // Every non-MVP id of both ABIs: no table, Unavailable, one line each.
+    // Every non-MVP id of both ABIs: the source answers Unavailable, no table, one line each.
     for (uint32_t abi : {4u, 5u}) {
         const uint32_t last = abi == 4 ? 21u : 24u;
         for (uint32_t id = 1; id <= last; ++id) {
@@ -549,16 +549,20 @@ void compatUnsupportedAnswer() {
             CHECK(service == nullptr);
         }
     }
-    CHECK(tables.calls == 0);
+    CHECK(tables.calls == 31); // 14 ABI 4 ids + 17 ABI 5 ids: the source decides, not the rule
     CHECK(log.lines.size() == 17u); // 14 ABI 4 ids + 22, 23, 24; repeats not logged
     CHECK(log.lines.front() == "OL-UNSUPPORTED 3 plugin=p");
     CHECK(log.lines.back() == "OL-UNSUPPORTED 24 plugin=p");
     (void)compat::routeServiceQuery(&tables, once, sink, &log, &ctx, "q", 4, 3, 1, &service);
     CHECK(log.lines.size() == 18u); // another plugin logs its own line
 
-    // MVP ids go to the provider tables.
+    // An id the source serves goes through with its table and no line.
     CHECK(compat::routeServiceQuery(&tables, once, sink, &log, &ctx, "p", 4, 1, 1, &service) == compat::QueryResult::Success);
-    CHECK(service != nullptr && tables.calls == 1);
+    CHECK(service != nullptr && tables.calls == 33);
+    CHECK(log.lines.size() == 18u);
+    // No source at all answers Unavailable without a line.
+    CHECK(compat::routeServiceQuery(nullptr, once, sink, &log, &ctx, "p", 4, 1, 1, &service) == compat::QueryResult::Unavailable);
+    CHECK(service == nullptr && log.lines.size() == 18u);
     // Ids the ABI does not define, and bad arguments.
     CHECK(compat::routeServiceQuery(&tables, once, sink, &log, &ctx, "p", 4, 22, 1, &service) == compat::QueryResult::UnknownService);
     CHECK(service == nullptr);

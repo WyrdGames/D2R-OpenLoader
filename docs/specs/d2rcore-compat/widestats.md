@@ -56,36 +56,70 @@ The head of the unit's effect chain (§6) is `game.field.Unit.effects(unit)`: th
 
 ### 1.4 Op engine (`computeOp(list, statId, layer)`)
 
-The value written to `list.fullStats` for an op target is computed as follows.
+`computeOp` brings the `list.fullStats` entry of a stat up to date. It is built from `aggregate(list, statId, layer)` (steps 1 and 2), which changes nothing, and from the recompute and write rules (steps 3 and 4).
 
-**1. Aggregate.** Start from `base(list, s, l)`, then add the value of each attached modifier list:
+- Table rows are looked up with the dataCtx of `list.ownerUnit`, or with the dataCtx of the calling operation when the list has no owner unit.
+- In a stat id field of a row, 65535 means none.
+- For stats 6–11, sums and products saturate at the int32 bounds. For other stats they are 32-bit and wrap.
+
+**1. Aggregate.** A stat with no row aggregates to 0. Otherwise start from `base(list, s, l)`, the list's own base even when it is extended. Then add the value of each list on the `list.firstModifier` chain: its full entry if that list is extended, else its base entry, without the fMin rule.
+- Lists on the `list.secondModifierHead` chain are not counted.
 - Skip damage-related stats when the modifier carries `inactive`.
-- For stats 6–11, the sum saturates at the int32 bounds. Other stats wrap.
 
-**2. Op inputs.** For each op-input record {opBase, inputStat, op, opParam} of the row (at most 16):
+**2. Op inputs.** Applies only when the row has `hasOpInputs`.
 
-| op | Requirement | Term |
+The sum from step 1 is saved as the **percentage base**, before any op input is added. Then the row's op-input records {opBase, inputStat, op, param} are walked in order (at most 16). A record with op 0 ends the walk, and an op above 13 is skipped. `input` is `aggregate(list, inputStat, 0)`.
+
+| op | Requirement | Term added |
 |---|---|---|
-| 1, 11, 13 | 11 needs a player or monster owner; 13 needs an item owner | percentage: `agg += agg * input / 100`. On an item, ops 1 and 13 use the item's base value as the percentage base. |
-| 2, 3 | ownerType ≤ `game.const.UnitTypeMonster` | Take opBase from this list: `scaled = base >> valShift`. If scaled > 0, `t = (input * scaled) >> opParam`. Op 2: `agg += t`. Op 3: `agg += agg * t / 100`. |
-| 4, 5 | none | Same as 2 and 3, but opBase is read with `eff` on `list.unit`. |
-| 6, 7 | none | The term is time-of-day adjusted via `game.var.TimeOfDayScale`. Op 6 adds; op 7 adds a percentage. |
-| 8, 9 | player only | The factor comes from the CharStats row: op 8 uses ManaPerMagic; op 9 uses LifePerVitality, or StaminaPerVitality when the target is stat 11. `t = factor * (input − base input) * 64`. |
+| 1, 11, 13 | `list.ownerUnit` exists; 11 needs a player or monster owner; 13 needs an item owner | `percent(input, percentage base)`, when the percentage base is not 0 |
+| 2, 3 | `list.ownerType` is player or monster | `b = eff(list, opBase, 0)`, without fMin. `m = b >> valShift` of the opBase row (arithmetic). When m > 0, `t = (input * m) >> param`. Op 2 adds `t`; op 3 adds `percent(t, percentage base)`. |
+| 4, 5 | `list.unit` exists and is a player or monster | As 2 and 3, but `b` is read with `eff` from the stat list of `list.unit`, with the fMin rule when the entry is present. A missing list, row or entry gives `b = 0`. |
+| 6, 7 | `list.ownerUnit` exists; `input` is not 0 | `t` is the by-time value of `input` at the current time of the owner's act (`game.field.Unit.act`), from `game.fn.TimeOfDay` and then `game.fn.TimeBasedStatValue`. With no act, `t = 0`. Op 6 adds `t`; op 7 adds `percent(t, aggregate so far)`, not of the percentage base. |
+| 8, 9 | the owner unit is a player with a CharStats row | `t = factor * (input − base(list, inputStat, 0)) * 64`. The factor is `manaPerMagic` for op 8. For op 9 it is `lifePerVit`, or `staminaPerVit` when the target is stat 11. |
 | 10, 12 | none | no effect |
 
-**Percent math.**
-- For stats 6–11, compute in 64-bit and clamp to int32.
-- For other stats: when agg > 1048576, divide by 100 first; when input > 65536, divide input by 100 first; otherwise multiply first.
+- Ops 2–5 are skipped when opBase is none or has no row.
+- For ops 1 and 13 on an item owner, the record first replaces the percentage base with the item's own base value of the target stat at layer 0, taken through the fMin rule on the item's list. If the item has no stat list or no such entry, the percentage base becomes 0. The replaced value also serves the records that follow.
 
-**3. Recompute.**
-- Recomputing a stat also recomputes, recursively, its `opStat1..3` targets (65535 means none).
-- A source stat stays visible in `list.fullStats` only if its op could not apply.
-- Then up to 64 dependent stats listed by the row are recomputed.
+**Percent math.** `percent(x, base)` is x percent of base:
+- For stats 6–11, compute `x * base / 100` in 64-bit and clamp to int32.
+- For other stats: when base > 1048576, `x * (base / 100)`; else when x > 65536, `(x / 100) * base`; else `(x * base) / 100`.
+
+**3. Recompute (`computeOp`).** Take `sum = aggregate(list, s, l)`; it is also the return value. Every write below passes on the caller's source unit.
+
+If the row has no `hasOpSource`, write `sum` and stop. Otherwise:
+1. If `sum` is 0, write 0.
+2. For each of the row's three `opStat` targets, up to the first none, skipping a target with no row: run `computeOp` for the target at layer 0, then write the returned value to the target. When that value is not 0, apply the keep rule below to the source stat.
+3. When `sum` is not 0 and the source is still kept, write `sum`. Then run `computeOp` at layer 0 for each of the row's `dependents` (at most 64, up to the first none, skipping those with no row) and write each result.
+
+A source with a non-zero `sum` that is not kept is not written, so an older full entry of it stays. Its dependents are not recomputed. There is no recursion limit.
+
+**Keep rule.** The source starts as kept. Each target with a non-zero value applies the line for the source row's op, and a source that is no longer kept stays that way. `B` is the opBase of the source row's op-input record at the same position as the target in `opStat`; it is not the row's own opBase.
+
+| Source op | The source stops being kept |
+|---|---|
+| 0, 8, 9, 10, 11 | never |
+| 1, 12 | always |
+| 2, 3 | when `list.ownerType` is player or monster and `eff(list, B, 0)` is present with a value of 1 or more |
+| 4, 5 | when `list.unit` is a player or monster and its stat list holds `B` with a value, after fMin, of 1 or more |
+| 6, 7 | when `list.ownerType` is player or monster |
+| 13 | when `list.ownerType` is item |
+| above 13 | always |
+
+For ops 2–5, `B` being none, or a missing list, row or entry, leaves the source as it was.
 
 **4. Writing a full entry.**
-- Value 0 removes the entry, unless the row has `keepZero`.
-- When value > 0 and the row has `recomputeOnChange`, set list flag `needsRecompute`.
+- Writing 0 to a key with no entry does nothing: no insert, no flag, no callback.
+- A non-zero value, or any value when the row has `keepZero`, is stored, inserting the entry if needed. If the row has `recomputeOnChange`, set list flag `needsRecompute`, whatever the sign of the value. The plain-delta path of §1.5 sets the flag only when the new value is above 0.
+- Otherwise the entry is removed.
 - When the value changed and the row has `fCallback`, call `list.statChangeCallback(ctx, ownerUnit, sourceUnit, key, oldValue, newValue)`. This is the `StatChangedCb` shape used by §8.
+
+**5. Recompute pass.** The pass acts only on an extended list flagged `needsRecompute`. It first collects, in key order, the keys of `list.fullStats` whose row has `recomputeOnChange`, looking these rows up with the dataCtx of the calling operation. It then runs `computeOp` for each, with no source unit. The flag is not cleared.
+
+It runs on a list that is not disabled:
+- on attach, after the list is linked and before `inactive` is set and its entries are handed up;
+- on detach, after the list is unlinked and before its negated entries are handed down.
 
 ### 1.5 Core mutations
 
@@ -143,8 +177,8 @@ Does nothing unless the parent is extended.
 |---|---|
 | `game.fn.ItemStatCostRow(dataCtx, statId)` | ItemStatCost row or null |
 | `game.fn.StatesRow(dataCtx, stateId)` | States row or null |
-| `game.fn.MonStatsRow(dataCtx, monClass)` | MonStats row or null |
-| `game.fn.MonStats2Row(dataCtx, statsIndex)` | MonStats2 row or null; via `game.field.MonStatsRow.statsIndex` |
+| `game.fn.MonStats2RowOfClass(dataCtx, monClass)` | MonStats2 row of a monster class, or null |
+| `game.fn.get_data_tables(dataCtx)` | the data-table block; its `game.field.data_tables.itemstatcost_count` is the ItemStatCost row count used by every "row count" check below, and `game.field.data_tables.monstats_count` is the MonStats row count |
 | `game.fn.SkillRow(dataCtx, skillId)`, `game.fn.SkillDescRow(dataCtx, skillId)` | the skill row, and the skill-description row of that skill |
 | `game.fn.UnitPlayerClass(unit)` | the player class a flagged monster counts as; ≥ `game.const.PlayerClassCount` when it has none |
 | `game.fn.ItemsRow(dataCtx, classId)`, `game.fn.ItemTypesRow(dataCtx, typeId)` | item rows |
@@ -186,7 +220,8 @@ Does nothing unless the parent is extended.
 | `game.fn.ItemRepairCost(unit, item, arg, cbCtx, mode, kind)` | the game's per-item repair price: `arg` and `mode` are the 1340 arguments, `cbCtx` is passed through, `mode` is the sign-extended i16 as a full i32, `kind` is `game.const.RepairPriceKind`; returns the price as i32 |
 | `game.fn.FindUnit(id, type)`, `game.fn.FindClientUnit(id, type)`, `game.fn.FindServerUnit(game, type, id)` | unit lookup |
 | `game.fn.UnitClient(unit)`, `game.fn.UnitGame(unit)` | associated client / game |
-| `game.fn.GameOfThread()` | game context from the current thread |
+| `game.fn.client_local_player_index()`, `game.fn.client_player_by_index(index)` | the local player's unit on the client, or null |
+| `game.fn.get_launch_parameters()` | the launch parameters block; `game.field.launch_params.data_ctx` is its data-context byte |
 | `game.var.CurrentGame`, `game.var.CurrentClient` | ambient context |
 | `game.fn.SendToClient(client, bytes, len)` | packet out |
 | `game.fn.BitWriter.*`, `game.fn.BitReader.*` | bit stream: init(buf, len), write(v, bits), read(bits), bitPosition, error flag |
@@ -203,7 +238,6 @@ Does nothing unless the parent is extended.
 | `game.fn.SetClientMonsterValue(unit, value)` | client-side monster stat |
 | `game.fn.ConvertMonsterValue(raw)` | raw → display value |
 | `game.fn.SetItemGrantedSkill(unit, itemId, skillId, level, charges, remove)` | charge-based skill grant/revoke |
-| `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)` | advance a BitReader past the game's spawn-packet header |
 | `game.fn.AdvanceUnitSeed(unit)` | advance the unit's random seed; returns the new state |
 | `game.fn.AdvanceItemSeed(item)` | advance the item's seed; return its new 32-bit state |
 | `game.fn.CombatTrace(game, attacker, defender, label)` | diagnostic combat trace |
@@ -213,7 +247,8 @@ Does nothing unless the parent is extended.
 | `game.fn.Log(category, module, text)` | game log |
 | `game.fn.VisitorVisit(visitor, entry)` | invoke the visitor's entry-visit method |
 | `game.fn.ReleaseVisitor(visitor)` | release a visitor; returns the visitor's result |
-| `game.var.TimeOfDayScale` | ops 6 and 7 |
+| `game.fn.TimeOfDay` | the current time of day of an act; ops 6 and 7 |
+| `game.fn.TimeBasedStatValue` | the value of a packed by-time stat at that time of day; ops 6 and 7 |
 | `game.var.FreeSkillCost` | when set, resource consumption is waived |
 | `game.var.EffectCallbackTable` | the game's own effect-callback table (§2.6): 41 pointers of 8 bytes, entry `i` at index `i`; the forwarding entries call through it |
 | `game.fn.default_allocator()` | the game allocator; effect records are allocated and freed through it (§2.6 "Fail closed") |
@@ -243,10 +278,11 @@ The `game.const.Legacy*` names are a family prefix: each member (e.g. `LegacySki
 Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorthand `row.*`):
 
 - `flags`: a four-byte dword. "The row is `Signed`" below means `flags & game.const.isc_flag_signed` is non-zero. The game image has no `Signed` field of its own; the bit stands in for it.
-- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`
-- `valShift`, `minAccr`, `keepZero`
-- `hasOpSource`, `hasOpInputs`, `recomputeOnChange`
-- `op`, `opStat1..3`, `dependents[≤64]`, `opInputs[≤16]`
+- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`: bits of `flags`, tested with `game.const.isc_flag_damagerelated`, `isc_flag_queuechanged`, `isc_flag_fmin` and `isc_flag_fcallback`
+- `valShift`, `minAccr`
+- `keepZero`, `hasOpSource`, `hasOpInputs`, `recomputeOnChange`, `op`: one byte each
+- `opStat[3]` and `dependents[64]`: 16-bit stat ids
+- `opInputs[16]`: records of {opBase, stat (both 16-bit), op, param (both one byte)}; the record stride and field positions are supplied by the binding layer
 - `priceMultiply`, `priceAdd`
 - `priceMode`: 0 plain; 1, 2 and 3 skill-based; 4 two-field packed average
 - `name`
@@ -259,7 +295,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 
 **StatesRow fields** accessed by this group: `game.field.StatesRow.noSend` (§10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
 
-**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`; `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates`, `.changedStates`.
+**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates`, `.changedStates`.
 
 ### 2.3 Stat list flag names
 
@@ -540,8 +576,8 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 | 1258 | RemoveWideDeathStats | `(Unit*)` → void | Only when the unit's list is extended. Walk modifiers. Remove a modifier when it is not item-owned, has none of the `deathKeep` bits, is not extended, and `game.fn.StatePersistsOnDeath(unit, stateId)` is 0. To remove: detach, set `disabledOrRemoved`, `game.fn.FreeStatList`, then restart the walk from the head. |
 | 1259 | ExpireWideUnitStats | `(Unit*, i32 frame, float elapsed)` → void | See §4.2 |
 | 1260 | VisitWideUnitStats | `(Unit*, Visitor* v)` → void | Call `game.fn.VisitorVisit(v, entry)` for each effective entry in key order. When the visitor pointer carries a tag bit (the lowest bit set), the caller has requested automatic release: clear the tag, dispatch as normal, then return the result of `game.fn.ReleaseVisitor(v)`. |
-| 1261 | RefreshWideTimeStats | `(Unit*, StatList* list)` → void | Target = list if extended, else list.parent. For each base key whose row has `recomputeOnChange`, has op source or inputs, and has opStat1 ≠ none: if the key is absent from target.fullStats, write `computeOp`. |
-| 1262 | RefreshWideTimeDependencies | `(Unit* owner, Unit* source)` → void | Requires owner.type ≤ `game.const.UnitTypeMonster`. For each full stat of source whose row op is 6 or 7, recompute opStat1..3 on the owner's list (source = owner). |
+| 1261 | RefreshWideTimeStats | `(Unit*, StatList* list)` → void | Target = list if extended, else list.parent; nothing unless the target is extended. Take the keys of `list`'s effective array (not the target's) whose row has `recomputeOnChange`. For each whose row has `hasOpSource` or `hasOpInputs` and `opStat[0]` ≠ none: if the key is absent from target.fullStats, write `aggregate(target, s, l)` there (§1.4.4, no source). |
+| 1262 | RefreshWideTimeDependencies | `(Unit* owner, Unit* source)` → void | Requires owner.type ≤ `game.const.UnitTypeMonster`, an owner stat list, and an extended source stat list with full entries. For each of those entries whose row op is 6 or 7, and each `opStat` target up to the first none that has a row: write `aggregate(ownerList, t, 0)` to the owner's list (§1.4.4, source = owner). The targets are not run through `computeOp`. |
 | 1263 | AddWideListStats | `(u8 dataCtx, StatList* dst, StatList* src)` → void | For each nonzero src base entry, `AddWideListStat(dst, s, value, l)` |
 | 1265 | VisitWideQueuedStat | `(Unit*, void* ctx, u32 statId, Callback cb)` → void | If key (statId, 0) is in changedKeys and present in baseStats: `cb(unit, statId, value, ctx, 0)` |
 | 1266 | VisitWideChangedStats | `(Unit*, void* ctx, Callback cb)` → void | For each changed key: `cb(unit, statId, base value or 0, ctx, 0)` |
@@ -589,8 +625,8 @@ The walk covers the unit's modifier lists.
 | W13 | modifier with stateId 50, `disabledOrRemoved` = false; suppress = true | SuppressWideStateStats | true; modifier detached, bit set, reattached |
 | W14 | player, 3 modifiers; first item-owned, second has `deathKeep`, third timed non-item no-persist | RemoveWideDeathStats | third removed; first two kept |
 | W15 | player, effective entries in key order: (6,0)=100, (7,0)=200, (8,0)=50 | VisitWideUnitStats(visitor) | visitor called 3 times in order (6,0), (7,0), (8,0) |
-| W16 | target list missing (0, 0) in fullStats; row has `recomputeOnChange` and opStat1 ≠ none | RefreshWideTimeStats | computeOp(0, 0) written |
-| W17 | owner has full stat (s, 0) with row op 6; opStat1 = 31 | RefreshWideTimeDependencies | recompute (31, 0) on owner |
+| W16 | plain list L under extended parent P; L.base (0,0) = 5, P.base empty, P.fullStats lacks (0,0); row 0 has `recomputeOnChange`, `hasOpInputs` with no records, `opStat[0]` = 31; L is P's only modifier | RefreshWideTimeStats(unit, L) | P.full(0,0) = 5; (31,0) not recomputed |
+| W17 | player owner; source's full stats hold (s,0) with row op 6 and `opStat` = {31, none}; `aggregate(owner list, 31, 0)` = 7 | RefreshWideTimeDependencies | owner list full (31,0) = 7; the targets and dependents of 31 are not recomputed |
 
 ## 5. Skills, cooldowns, masteries, requirements, prices (18 exports)
 
@@ -1286,11 +1322,16 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 
 ### 10.7 Monster spawn validation
 
-1. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`. It must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` and equal the actual packet length.
-2. `monClass` = the unsigned integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; must be < 32768 and below the MonStats row count. Its MonStats2 row (via `game.field.MonStatsRow.statsIndex`) supplies the component counts, or is absent.
-3. dataCtx: from `game.fn.GameOfThread()` when it resolves a game, else from `game.var.CurrentClient`; neither → false.
-4. Init a BitReader at byte `game.const.MonsterSpawnHeaderStart`: `buffer` = pkt + that offset, `byteCursor` = that offset, `bitCursor` = 0, `bitLen` = total length × 8. Read the game's spawn header with `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)`. It fails when the header needs component counts and the MonStats2 row is absent, or on any read overrun.
-5. Read the §10.6 section with the reader rules, without applying it. Return its result.
+1. The packet starts with `game.const.MonsterSpawnPacketId`. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`; it must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` (both inclusive; the game accepts at most 243 bytes) and must not be at or before `game.const.MonsterSpawnHeaderStart`.
+2. dataCtx: the data context of the unit `game.fn.client_player_by_index(game.fn.client_local_player_index())`. With no local player, the byte at `game.field.launch_params.data_ctx` of `game.fn.get_launch_parameters()`. Neither → false.
+3. `monClass` = the signed integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; it must be ≥ 0 and below `game.field.data_tables.monstats_count`. The 16 component counts are the bytes at `game.field.MonStats2Row.componentCounts` of `game.fn.MonStats2RowOfClass(dataCtx, monClass)`; with no row there are no counts.
+4. Read the spawn header yourself, from a bit reader over the bytes from `game.const.MonsterSpawnHeaderStart` to the total length (cursor 0, least significant bit first, any overrun fails):
+   - 4 bits.
+   - 1 bit A. When A is set, the counts must exist (else false); read 16 fields, field `i` being `bitlength(counts[i] − 1)` bits when `counts[i] > 2`, else 1 bit.
+   - 1 bit B. When B is set: 7 one-bit reads, the third being flag D, then 16 bits if D is set; then up to 10 reads of 8 bits that stop at the first zero (ten non-zero reads fail); then 16 bits; then 1 bit E, and 32 bits if E is set.
+   - 1 bit F. When F is set: 2, 2, 4 and 1 bits.
+   - 1 bit G. When G is set: 31 bits.
+5. Read the §10.6 section from there without applying it: the stream's bit length must be below `game.const.WideStatSectionMaxBits` and its byte cursor below `game.const.WideStatSectionMaxBytes`. Return its result.
 
 **Test vectors**
 
@@ -1311,7 +1352,10 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | P13 | monster reader of P11's output | ReadWideMonsterStatSection | true, no list created |
 | P14 | monster spawn packet with valid header, empty §10.6 section | ValidateWideMonsterSpawnPacket | true |
 | P15 | monster spawn packet with pkt[0] ≠ game.const.MonsterSpawnPacketId | ValidateWideMonsterSpawnPacket | false |
-| P16 | monster spawn packet with monClass ≥ MonStats row count | ValidateWideMonsterSpawnPacket | false |
+| P16 | monster spawn packet with monClass negative or ≥ MonStats row count | ValidateWideMonsterSpawnPacket | false |
+| P16a | header with flag A set and no MonStats2 row | ValidateWideMonsterSpawnPacket | false |
+| P16b | header whose optional blocks A, B, D, E, F and G are set, the byte list holding 9 non-zero bytes | ValidateWideMonsterSpawnPacket | true; with 10 non-zero bytes, false |
+| P16c | no local player; launch parameters give dataCtx 5 | ValidateWideMonsterSpawnPacket | true, and the MonStats2 lookup uses dataCtx 5 |
 | P17 | player; changed-state bitset has bit 9 set; state 9 modifier list has base entry (31, 0) = 50, row sendBits 8, no param bits | SendChangedWideStateStats | one state-stat packet for state 9 containing (31, 0) = 50; changed bitset cleared |
 | P18 | item with stat 72 value 100; encode flag 1, stat 72, value 100, layer 0 | AssignAndSendWideItemStatUpdate | unitSet(item, 72, 0, 100); packet sent to client |
 | N1 | player unit, stat 89, newValue 50 | OnWideClientStatChanged | ClientSetLightRadius(unit, 50) called |

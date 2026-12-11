@@ -22,32 +22,42 @@ struct Rows {
     std::vector<char> bytes;
 };
 
-std::map<int64_t, Rows> g_item_stat_cost;
+using Table = std::map<int64_t, Rows>;
+
+Table g_item_stat_cost;
+Table g_char_stats;
 
 // A context the dump lacks is a miss of the running call, never an empty table.
-const Rows *rows_of(uint8_t context) {
-    auto it = g_item_stat_cost.find(context);
-    if (it != g_item_stat_cost.end()) return &it->second;
+const Rows *rows_of(const Table &table, const char *what, uint8_t context) {
+    auto it = table.find(context);
+    if (it != table.end()) return &it->second;
     char name[64];
-    std::snprintf(name, sizeof name, "ItemStatCost rows of data context %u", unsigned{context});
+    std::snprintf(name, sizeof name, "%s rows of data context %u", what, unsigned{context});
     hook::note(name);
     return nullptr;
 }
 
-void *item_stat_cost_row(uint8_t context, uint32_t id) {
-    const Rows *rows = rows_of(context);
-    if (!rows || id >= static_cast<uint64_t>(rows->count)) return nullptr;
+void *row_at(const Rows *rows, int64_t id) {
+    if (!rows || id < 0 || id >= rows->count) return nullptr;
     return const_cast<char *>(rows->bytes.data()) + static_cast<size_t>(id) * static_cast<size_t>(rows->row_size);
 }
 
+void *item_stat_cost_row(uint8_t context, uint32_t id) {
+    return row_at(rows_of(g_item_stat_cost, "ItemStatCost", context), id);
+}
+
 int32_t item_stat_cost_row_count(uint8_t context) {
-    const Rows *rows = rows_of(context);
+    const Rows *rows = rows_of(g_item_stat_cost, "ItemStatCost", context);
     return rows ? static_cast<int32_t>(rows->count) : 0;
+}
+
+void *char_stats_row(uint8_t context, int32_t class_id) {
+    return row_at(rows_of(g_char_stats, "CharStats", context), class_id);
 }
 
 } // namespace
 
-bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, size_t *contexts, std::string *error) {
+bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, TableContexts *contexts, std::string *error) {
     namespace fs = std::filesystem;
     const std::string manifest = (fs::path(dir) / "manifest.jsonl").string();
     std::ifstream in(manifest);
@@ -56,6 +66,7 @@ bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, size_t 
         return false;
     }
     g_item_stat_cost.clear();
+    g_char_stats.clear();
     std::string line;
     while (std::getline(in, line)) {
         if (line.empty()) continue;
@@ -68,7 +79,10 @@ bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, size_t 
             const json::Value *v = rec->get(key);
             return v && v->is_string() ? v->str : std::string();
         };
-        if (text("k") != "table" || text("phase") != "final" || text("name") != "ItemStatCost") continue;
+        if (text("k") != "table" || text("phase") != "final") continue;
+        const std::string name = text("name");
+        Table *table = name == "ItemStatCost" ? &g_item_stat_cost : name == "CharStats" ? &g_char_stats : nullptr;
+        if (!table) continue;
         auto number = [&](const char *key) -> int64_t {
             const json::Value *v = rec->get(key);
             return v && v->is_int() ? v->i : -1;
@@ -84,7 +98,7 @@ bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, size_t 
                      " bytes its manifest line declares";
             return false;
         }
-        g_item_stat_cost[context] = std::move(rows);
+        (*table)[context] = std::move(rows);
     }
     if (g_item_stat_cost.empty()) {
         *error = manifest + ": no final ItemStatCost table";
@@ -93,7 +107,9 @@ bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, size_t 
     ol_cr_bindings_set_fn(bindings, "game.fn.ItemStatCostRow", reinterpret_cast<void (*)()>(&item_stat_cost_row));
     ol_cr_bindings_set_fn(bindings, "game.fn.ItemStatCostRowCount",
                           reinterpret_cast<void (*)()>(&item_stat_cost_row_count));
-    *contexts = g_item_stat_cost.size();
+    if (!g_char_stats.empty())
+        ol_cr_bindings_set_fn(bindings, "game.fn.CharStatsRow", reinterpret_cast<void (*)()>(&char_stats_row));
+    *contexts = {g_item_stat_cost.size(), g_char_stats.size()};
     return true;
 }
 

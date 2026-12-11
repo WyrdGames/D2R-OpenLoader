@@ -6,8 +6,10 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace oracle {
 
@@ -40,5 +42,40 @@ bool fake_game_allocated(uint64_t addr);
 
 // Called by the binding hook for every bound lookup; marks a fake-data variable as used.
 void fake_game_note_lookup(const char *name);
+
+// A recorded TimeOfDay result for an act; `borrowed` when another call's record supplies it.
+struct TimeAnswer {
+    uint64_t act = 0;
+    int32_t ret = 0;
+    int32_t time = 0;
+    bool borrowed = false;
+};
+
+// What a stat-list graph replay answers from its recording; outside one these game functions are needs_game.
+struct GraphStandins {
+    bool block_decrease = false;
+    std::vector<TimeAnswer> time_of_day;
+};
+
+// Applies to the call fake_game_begin_call started.
+void fake_game_begin_graph_call(GraphStandins standins);
+
+struct StatCallback {
+    uint64_t ctx = 0;
+    uint64_t owner = 0;
+    uint64_t source = 0;
+    uint64_t key = 0;
+};
+
+// The statChangeCallback invocations of the running call.
+const std::vector<StatCallback> &fake_game_stat_callbacks();
+// How often the running call ran a stand-in remove or expire callback, which the recording does not hold.
+size_t fake_game_remove_callbacks();
+uint64_t fake_game_stat_callback_address();
+uint64_t fake_game_remove_callback_address();
+
+// Blocks of the fake game's allocator; freeing any other pointer does nothing.
+void *fake_game_alloc(size_t size);
+void fake_game_free(void *p);
 
 } // namespace oracle

@@ -17,7 +17,7 @@ Exit codes: 0 clean, 1 violations, 2 usage or environment error. Each violation 
 | `--history` | every commit: author must be exactly the required identity, no co-author or tool attribution trailer, no banned term in message or committer |
 | `--history-content` | every file version ever committed |
 | `--range REVLIST` | limit `--history` and `--history-content` to the given `git rev-list` arguments (skips the worktree scan) |
-| `--pre-push` | read `git pre-push` ref updates from stdin, exclude locally-present remote-old OIDs and (for new remote refs when `--remote-url` is given) locally-present commits advertised by `git ls-remote` against the push URL (failing closed to a full scan if `ls-remote` is omitted or fails), and run public, `IMG-FREE` and private scans over one shared git read |
+| `--pre-push` | read `git pre-push` ref updates from stdin, exclude locally-present remote-old OIDs and (for new and updated remote refs when `--remote-url` is given) locally-present commits advertised by `git ls-remote` against the push URL (failing closed to a full scan if `ls-remote` is omitted or fails), and run public, `IMG-FREE` and private scans over one shared git read |
 | `--img-free` | the same tree (or `--staged`, `--history-content`) but only the image-related rule families, see below |
 
 `--history`, `--history-content` and the default tree scan combine. `--repo` should be the repository root.
