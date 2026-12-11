@@ -33,65 +33,20 @@ T ReadField(const void* object, uintptr_t offset) noexcept {
 }
 
 bool TryAnchorBelowQuickPlay(const GameSymbols& symbols, UiVec2 display, float buttonSize, UiVec2& outPos) noexcept {
-	auto** rootUi = static_cast<void**>(symbols.Var("game.var.root_ui"));
-	if (rootUi == nullptr || *rootUi == nullptr) {
+	ScreenRect playRect {};
+	if (!ResolveQuickPlayRect(symbols, display, playRect)) {
 		return false;
 	}
-	const auto findPanel    = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
-	const auto findChild    = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
-	const auto rectOffset   = symbols.Field("game.field.widget.rect");
-	const auto parentOffset = symbols.Field("game.field.widget.parent");
-	const auto visibleOff   = symbols.Field("game.field.widget.visible");
-	const auto activeOff    = symbols.Field("game.field.widget.active");
-	if (findPanel == nullptr || findChild == nullptr || !rectOffset || !parentOffset) {
-		return false;
+	float centerX = (playRect.left + playRect.right) * 0.5f;
+	if (ShowMultiplayerButton()) {
+		const float mpLeft  = playRect.right + 12.0f;
+		const float mpWidth = (std::max)(playRect.Width(), 180.0f);
+		const float mpRight = (std::min)(display.x - 8.0f, mpLeft + mpWidth);
+		centerX             = (playRect.left + mpRight) * 0.5f;
 	}
-
-	constexpr const char* kHostPanels[] = {"MainMenuPanel", "MainMenuButtonRibbon"};
-	for (const char* panelName : kHostPanels) {
-		void* panel = findPanel(*rootUi, panelName);
-		if (panel == nullptr) {
-			continue;
-		}
-		if (visibleOff && ReadField<uint8_t>(panel, *visibleOff) == 0) {
-			continue;
-		}
-		if (activeOff && ReadField<uint8_t>(panel, *activeOff) == 0) {
-			continue;
-		}
-		void* playButton = findChild(panel, "QuickPlayButton");
-		if (playButton == nullptr) {
-			continue;
-		}
-		if (visibleOff && ReadField<uint8_t>(playButton, *visibleOff) == 0) {
-			continue;
-		}
-		const NativeWidgetRect rect = ReadField<NativeWidgetRect>(playButton, *rectOffset);
-		if (rect.width <= 0 || rect.height <= 0) {
-			continue;
-		}
-		float screenX = static_cast<float>(rect.x);
-		float screenY = static_cast<float>(rect.y);
-		void* parent  = ReadField<void*>(playButton, *parentOffset);
-		for (int depth = 0; parent != nullptr && depth < 32; ++depth) {
-			const NativeWidgetRect pr = ReadField<NativeWidgetRect>(parent, *rectOffset);
-			screenX += static_cast<float>(pr.x);
-			screenY += static_cast<float>(pr.y);
-			void* nextParent = ReadField<void*>(parent, *parentOffset);
-			if (nextParent == parent) {
-				break;
-			}
-			parent = nextParent;
-		}
-		const float playCenterX = screenX + static_cast<float>(rect.width) * 0.5f;
-		const float playBottom  = screenY + static_cast<float>(rect.height);
-		if (playCenterX >= 0.0f && playCenterX <= display.x && playBottom >= 0.0f && playBottom <= display.y) {
-			outPos.x = playCenterX - buttonSize * 0.5f;
-			outPos.y = playBottom + 8.0f;
-			return true;
-		}
-	}
-	return false;
+	outPos.x = centerX - buttonSize * 0.5f;
+	outPos.y = playRect.bottom + 8.0f;
+	return true;
 }
 
 void DrawCircleFallback(const SettingsUiImGui& ui, void* drawList, UiVec2 center, float radius, UiColor32 color,
@@ -159,6 +114,71 @@ void DrawVectorGear(const SettingsUiImGui& ui, UiVec2 topLeft, float size, bool 
 	}
 }
 
+}
+
+bool ResolveQuickPlayRect(const GameSymbols& symbols, UiVec2 display, ScreenRect& outRect) noexcept {
+	outRect = {};
+	auto** rootUi = static_cast<void**>(symbols.Var("game.var.root_ui"));
+	if (rootUi == nullptr || *rootUi == nullptr) {
+		return false;
+	}
+	const auto findPanel    = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
+	const auto findChild    = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
+	const auto rectOffset   = symbols.Field("game.field.widget.rect");
+	const auto parentOffset = symbols.Field("game.field.widget.parent");
+	const auto visibleOff   = symbols.Field("game.field.widget.visible");
+	const auto activeOff    = symbols.Field("game.field.widget.active");
+	if (findPanel == nullptr || findChild == nullptr || !rectOffset || !parentOffset) {
+		return false;
+	}
+
+	constexpr const char* kHostPanels[] = {"MainMenuPanel", "MainMenuButtonRibbon"};
+	for (const char* panelName : kHostPanels) {
+		void* panel = findPanel(*rootUi, panelName);
+		if (panel == nullptr) {
+			continue;
+		}
+		if (visibleOff && ReadField<uint8_t>(panel, *visibleOff) == 0) {
+			continue;
+		}
+		if (activeOff && ReadField<uint8_t>(panel, *activeOff) == 0) {
+			continue;
+		}
+		void* playButton = findChild(panel, "QuickPlayButton");
+		if (playButton == nullptr) {
+			continue;
+		}
+		if (visibleOff && ReadField<uint8_t>(playButton, *visibleOff) == 0) {
+			continue;
+		}
+		const NativeWidgetRect rect = ReadField<NativeWidgetRect>(playButton, *rectOffset);
+		if (rect.width <= 0 || rect.height <= 0) {
+			continue;
+		}
+		float screenX = static_cast<float>(rect.x);
+		float screenY = static_cast<float>(rect.y);
+		void* parent  = ReadField<void*>(playButton, *parentOffset);
+		for (int depth = 0; parent != nullptr && depth < 32; ++depth) {
+			const NativeWidgetRect pr = ReadField<NativeWidgetRect>(parent, *rectOffset);
+			screenX += static_cast<float>(pr.x);
+			screenY += static_cast<float>(pr.y);
+			void* nextParent = ReadField<void*>(parent, *parentOffset);
+			if (nextParent == parent) {
+				break;
+			}
+			parent = nextParent;
+		}
+		const float playCenterX = screenX + static_cast<float>(rect.width) * 0.5f;
+		const float playBottom  = screenY + static_cast<float>(rect.height);
+		if (playCenterX >= 0.0f && playCenterX <= display.x && playBottom >= 0.0f && playBottom <= display.y) {
+			outRect.left   = screenX;
+			outRect.top    = screenY;
+			outRect.right  = screenX + static_cast<float>(rect.width);
+			outRect.bottom = playBottom;
+			return true;
+		}
+	}
+	return false;
 }
 
 bool RenderCharSelectGearButton(const SettingsUiImGui& ui, const GameSymbols& symbols, bool modalOpen) noexcept {

@@ -125,6 +125,8 @@ bool SettingsUiImGui::Resolve(const GameSymbols& symbols) noexcept {
 	sliderInt        = symbols.Fn<decltype(sliderInt)>("game.fn.imgui_slider_int");
 	selectable       = symbols.Fn<decltype(selectable)>("game.fn.imgui_selectable");
 	invisibleButton  = symbols.Fn<decltype(invisibleButton)>("game.fn.imgui_invisible_button");
+	inputText        = symbols.Fn<decltype(inputText)>("game.fn.imgui_input_text");
+	setClipboardText = symbols.Fn<decltype(setClipboardText)>("game.fn.imgui_set_clipboard_text");
 	collapsingHeader = symbols.Fn<decltype(collapsingHeader)>("game.fn.imgui_collapsing_header");
 	isItemHovered    = symbols.Fn<decltype(isItemHovered)>("game.fn.imgui_is_item_hovered");
 	beginTooltip     = symbols.Fn<decltype(beginTooltip)>("game.fn.imgui_begin_tooltip");

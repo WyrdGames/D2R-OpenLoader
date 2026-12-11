@@ -6,8 +6,8 @@
 
 #include "frontend.h"
 #include "openloader/compat/d2rcore_fallback.hpp"
-
 #include "openloader/compat/d2rcore_record.h"
+#include "openloader/compat/d2rcore_tcpip.h"
 #include "tables_text.h"
 
 #include <algorithm>
@@ -191,14 +191,46 @@ const char* e_name(const void* e) {
 
 void* entry_at(const void* ref) { return b_fn<void*(const void*)>("game.fn.frontend_character_at")(ref); }
 
-bool can_choose_difficulty(const void* e) {
+uint8_t difficulty_unlock_mask(const void* e) {
     const uint16_t prog = fld_rd<uint16_t>(e, b_fld("game.field.frontend_character.progress_flags"));
     const uint8_t mode = fld_rd<uint8_t>(e, b_fld("game.field.frontend_character.mode"));
     const auto mask = static_cast<uint32_t>(b_cst("game.const.progress_difficulty_mask"));
     const bool classic = mode == static_cast<uint8_t>(b_cst("game.const.frontend_mode_classic"));
     const auto thr = static_cast<uint32_t>(b_cst(classic ? "game.const.progress_difficulty_choice_classic"
                                                          : "game.const.progress_difficulty_choice_other"));
-    return (prog & mask) >= thr;
+    const uint32_t prog_val = static_cast<uint32_t>(prog) & mask;
+    uint8_t unlocked = OL_COMPAT_TCPIP_DIFFICULTY_NORMAL;
+    if (prog_val >= thr) unlocked |= OL_COMPAT_TCPIP_DIFFICULTY_NIGHTMARE;
+    if (thr > 0 && prog_val >= thr * 2u) unlocked |= OL_COMPAT_TCPIP_DIFFICULTY_HELL;
+    return unlocked;
+}
+
+bool can_choose_difficulty(const void* e) {
+    return (difficulty_unlock_mask(e) & OL_COMPAT_TCPIP_DIFFICULTY_NIGHTMARE) != 0;
+}
+
+bool selected_query_bindings_bound() {
+    static const ol_cr_required_binding_t kRequired[] = {
+        {"game.fn.frontend_get_selected", OL_CR_BIND_FN},
+        {"game.fn.frontend_character_at", OL_CR_BIND_FN},
+        {"game.field.frontend_selection.valid", OL_CR_BIND_FIELD},
+        {"game.field.frontend_selection.ref", OL_CR_BIND_FIELD},
+        {"game.field.char_ref.kind", OL_CR_BIND_FIELD},
+        {"game.field.frontend_character.name", OL_CR_BIND_FIELD},
+        {"game.field.frontend_character.class", OL_CR_BIND_FIELD},
+        {"game.field.frontend_character.level", OL_CR_BIND_FIELD},
+        {"game.field.frontend_character.progress_flags", OL_CR_BIND_FIELD},
+        {"game.field.frontend_character.mode", OL_CR_BIND_FIELD},
+        {"game.const.char_ref_size", OL_CR_BIND_CONST},
+        {"game.const.char_ref_kind_list", OL_CR_BIND_CONST},
+        {"game.const.progress_difficulty_mask", OL_CR_BIND_CONST},
+        {"game.const.progress_difficulty_choice_classic", OL_CR_BIND_CONST},
+        {"game.const.progress_difficulty_choice_other", OL_CR_BIND_CONST},
+        {"game.const.frontend_mode_classic", OL_CR_BIND_CONST},
+    };
+    for (const auto& r : kRequired)
+        if (!ol_cr_bindings_is_bound(g_bind, r.name, r.kind)) return false;
+    return true;
 }
 
 int ascii_casecmp(const char* a, const char* b, size_t n) {
@@ -829,6 +861,40 @@ void update_launch_buttons(void* main_menu) {
 } // namespace
 
 /* ── Public entry points ────────────────────────────────────────────── */
+
+extern "C" bool ol_compat_get_selected_offline_character(ol_compat_selected_character_t* out) {
+    if (!out) return false;
+    std::memset(out, 0, sizeof(*out));
+    try {
+        if (!g_bind || !selected_query_bindings_bound()) return false;
+        const size_t rsz = ref_size();
+        if (rsz == 0 || rsz > OL_COMPAT_SELECTED_CHAR_REF_MAX) return false;
+        const intptr_t valid_off = b_fld("game.field.frontend_selection.valid");
+        const intptr_t ref_off = b_fld("game.field.frontend_selection.ref");
+        uint8_t sel[128] = {};
+        if (valid_off < 0 || static_cast<size_t>(valid_off) + sizeof(bool) > sizeof(sel)) return false;
+        if (ref_off < 0 || static_cast<size_t>(ref_off) + rsz > sizeof(sel)) return false;
+        b_fn<void(void*)>("game.fn.frontend_get_selected")(sel);
+        if (!fld_rd<bool>(sel, valid_off)) return false;
+        const uint8_t* ref = sel + ref_off;
+        if (!is_offline(ref)) return false;
+        void* e = entry_at(ref);
+        if (!e) return false;
+        out->selected = true;
+        out->offline = true;
+        out->class_id = fld_rd<uint8_t>(e, b_fld("game.field.frontend_character.class"));
+        out->level = fld_rd<uint8_t>(e, b_fld("game.field.frontend_character.level"));
+        out->difficulty_mask = difficulty_unlock_mask(e);
+        out->ref_size = static_cast<uint8_t>(rsz);
+        std::memcpy(out->ref, ref, rsz);
+        std::strncpy(out->name, e_name(e), sizeof(out->name) - 1);
+        out->name[sizeof(out->name) - 1] = '\0';
+        return true;
+    } catch (...) {
+        std::memset(out, 0, sizeof(*out));
+        return false;
+    }
+}
 
 extern "C" void ol_cr_frontend_tick(void* main_menu) {
     if (!g_bind || !main_menu || !launch_bindings_bound()) return;

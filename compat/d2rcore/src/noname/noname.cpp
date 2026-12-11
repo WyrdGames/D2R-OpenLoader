@@ -12,6 +12,7 @@
 #include "openloader/compat/d2rcore_noname_abi.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "openloader/compat/d2rcore_seam.h"
+#include "openloader/compat/d2rcore_tcpip.h"
 #include "session.h"
 #include "stash_state.hpp"
 
@@ -262,6 +263,7 @@ struct NonameBindings {
 
     /* core.config */
     uint16_t* config_game_port;
+    uint16_t* var_tcpip_port;
     bool* config_automatic_port_mapping;
     const char* config_text_locale;
 
@@ -352,6 +354,7 @@ static NonameBindings g_nb{};
 static std::atomic<bool> g_label_unbound_logged{false};
 static std::atomic<bool> g_counter_unbound_logged{false};
 static std::atomic<bool> g_address_unbound_logged{false};
+static std::atomic<uint16_t> g_tcpip_host_port_override{0};
 
 /* ── Helper: get binding typed values ─────────────────────────────────── */
 
@@ -1428,7 +1431,14 @@ static void* NONAME_205(void* mgr, uint16_t port) {
         void* method = nullptr;
         std::memcpy(&method, table + g_nb.c_start_listener_slot, sizeof(method));
         if (!method) return nullptr;
-        return reinterpret_cast<void* (*)(void*, uint16_t)>(method)(mgr, port);
+        uint16_t effective_port = port;
+        const uint16_t override_port = g_tcpip_host_port_override.exchange(0, std::memory_order_acq_rel);
+        if (override_port != 0) {
+            effective_port = override_port;
+        } else if (g_nb.var_tcpip_port && *g_nb.var_tcpip_port != 0 && port == 4000u) {
+            effective_port = *g_nb.var_tcpip_port;
+        }
+        return reinterpret_cast<void* (*)(void*, uint16_t)>(method)(mgr, effective_port);
     } catch (...) {}
     return nullptr;
 }
@@ -2229,6 +2239,14 @@ extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     return false;
 }
 
+extern "C" void ol_compat_set_tcpip_host_port(uint16_t port) {
+    g_tcpip_host_port_override.store(port, std::memory_order_release);
+}
+
+extern "C" uint16_t ol_compat_get_tcpip_host_port(void) {
+    return g_tcpip_host_port_override.load(std::memory_order_acquire);
+}
+
 /* Shared by 1047, 1051 and 1052. Their Windows entries move the caller's inventory owner (rsi, rbp or rdi) into `owner`. */
 extern "C" uint32_t ol_cr_noname_inventory_grid_body(intptr_t p1, uint32_t page, bool flag, void* owner) {
     try {
@@ -2450,6 +2468,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_dispatch_unbound_logged.store(false);
     g_plugin_channel_logged.store(false);
     g_game_name_unbound_logged.store(false);
+    g_tcpip_host_port_override.store(0, std::memory_order_release);
 
     /* game.fn */
     g_nb.fn_fatal_error = get_slot<decltype(g_nb.fn_fatal_error)>(bindings, "game.fn.fatal_error");
@@ -2642,6 +2661,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* core.config */
     g_nb.config_game_port = static_cast<uint16_t*>(get_var(bindings, "core.config.game_port"));
+    g_nb.var_tcpip_port = static_cast<uint16_t*>(get_var(bindings, "game.var.tcpip_port"));
     g_nb.config_automatic_port_mapping = static_cast<bool*>(get_var(bindings, "core.config.automatic_port_mapping"));
     g_nb.config_text_locale = static_cast<const char*>(get_var(bindings, "core.config.text_locale"));
 
