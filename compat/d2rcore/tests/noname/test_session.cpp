@@ -50,6 +50,8 @@ int g_toggle_calls = 0;
 FakeUnit g_player;
 FakeClientSession g_client_session;
 bool g_has_player = false;
+int32_t g_local_index = 0;
+int g_widget_lookup_calls = 0;
 
 int g_setting = 0;
 int32_t g_name_mode = 1;
@@ -84,7 +86,16 @@ uint8_t fake_toggle_automap() {
 
 uint8_t fake_ui_flag_get(int32_t index) { return index == 10 && g_flag10 ? 1 : 0; }
 
-void* fake_local_player() { return g_has_player ? &g_player : nullptr; }
+int32_t fake_local_index() { return g_local_index; }
+
+void* fake_player_by_index(int32_t index) {
+    return g_has_player && index == g_local_index ? &g_player : nullptr;
+}
+
+void* fake_widget_owner_player(void*) {
+    ++g_widget_lookup_calls;
+    return g_has_player ? &g_player : nullptr;
+}
 
 bool fake_mod_disabled() { return g_mod_disabled; }
 
@@ -140,6 +151,8 @@ struct Fixture {
         g_toggle_blocked = false;
         g_player = {};
         g_has_player = false;
+        g_local_index = 3;
+        g_widget_lookup_calls = 0;
         g_client_session = {};
         g_name_mode = 1;
         g_names_byte = 0;
@@ -163,7 +176,9 @@ struct Fixture {
             b.set_fn("game.fn.setting_item_name_display", reinterpret_cast<V>(fake_item_name_display));
             b.set_fn("game.fn.setting_get_value", reinterpret_cast<V>(fake_setting_value));
             b.set_fn("game.fn.key_show_items", reinterpret_cast<V>(fake_key_show_items));
-            b.set_fn("game.fn.client_local_player_unit", reinterpret_cast<V>(fake_local_player));
+            b.set_fn("game.fn.client_local_player_index", reinterpret_cast<V>(fake_local_index));
+            b.set_fn("game.fn.client_player_by_index", reinterpret_cast<V>(fake_player_by_index));
+            b.set_fn("game.fn.client_local_player_unit", reinterpret_cast<V>(fake_widget_owner_player));
             b.set_fn("core.debug.mod_disabled_debug", reinterpret_cast<V>(fake_mod_disabled));
             b.set_var("game.var.debug_disabled", &g_debug_disabled[0]);
             for (int i = 0; i < 20; ++i) {
@@ -491,6 +506,18 @@ void test_S20_209_unbound() {
     CR_CHECK(logged("ERROR ShowItemsPressed: game.fn.key_show_items is unbound"));
 }
 
+void test_S21_restore_finds_the_player_by_local_index() {
+    Fixture f;
+    int task = 0;
+    f.f108(&task, nullptr);
+    enter_game();
+    g_flag10 = true;
+    f.frame();
+    CR_CHECK(!g_flag10);
+    CR_CHECK(!ol_cr_session_automap_armed());
+    CR_CHECK_EQ(g_widget_lookup_calls, 0);
+}
+
 } // namespace
 
 int main() {
@@ -515,6 +542,7 @@ int main() {
     test_S18_209_latched_names_carry_into_the_next_game();
     test_S19_209_remembers_nothing_in_hold_mode();
     test_S20_209_unbound();
+    test_S21_restore_finds_the_player_by_local_index();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }
