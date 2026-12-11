@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -39,6 +38,7 @@ constexpr int32_t kTabsWarnAbove = 500;
 constexpr uint32_t kStatGold = 15;
 constexpr uint32_t kItemModeStored = 0;
 constexpr uint8_t kSharedStashPage = 4;
+constexpr uint8_t kStashCategoryShared = 1;
 constexpr int32_t kInventoryMagic = 0x01020304;
 constexpr uint32_t kVkShift = 0x10;
 constexpr uint32_t kVkControl = 0x11;
@@ -68,7 +68,12 @@ struct Bindings {
     void* (*unit_get_inventory)(void*) = nullptr;
     int32_t (*unit_get_base_stat)(void*, intptr_t, int32_t) = nullptr;
     const char* (*model_component_asset_name)(void*) = nullptr;
-    void* (*stash_panel_tab_list)(void*) = nullptr;
+    uint64_t (*stash_panel_tab_count)(void*) = nullptr;
+    bool (*stash_panel_prev_ladder)(void*) = nullptr;
+    uint8_t (*stash_panel_category)(void*) = nullptr;
+    void* (*stash_panel_selected_tab)(void*) = nullptr;
+    int32_t (*client_local_player_index)() = nullptr;
+    void* (*client_player_by_index)(int32_t) = nullptr;
     void* (*get_launch_parameters)() = nullptr;
 
     Field unit_kind{0, false, "game.field.unit.kind"};
@@ -85,6 +90,8 @@ struct Bindings {
     Field tab_list_entries{0, false, "game.field.shared_tab_list.entries"};
     Field tab_list_count{0, false, "game.field.shared_tab_list.count"};
     Field tab_entry_unit_id{0, false, "game.field.shared_tab_entry.unit_id"};
+    Field stash_panel_active_tab_index{0, false, "game.field.stash_panel.active_tab_index"};
+    Field stash_panel_prev_ladder_tab_index{0, false, "game.field.stash_panel.prev_ladder_tab_index"};
     Field launch_extra_shared_tabs{0, false, "game.field.launch_params.extra_shared_tabs"};
 
     bool state_bound = false;
@@ -113,7 +120,6 @@ struct State {
     std::unordered_set<void*> detached;
     Shown shown = Shown::None;
     uint32_t shown_id = 0;
-    std::map<void*, int32_t> panel_index;
     std::set<std::string> logged_once;
     bool setting_seen = false;
     int32_t setting_last = 0;
@@ -195,50 +201,30 @@ bool track_tab_body(const char* hook, void* unit) {
     return true;
 }
 
-uint32_t set_shown_from_unit(void* unit) {
-    uint32_t id = unit && g_b.unit_id.bound ? rd<uint32_t>(unit, g_b.unit_id) : 0;
-    std::lock_guard lock(st().mu);
-    st().shown = id ? Shown::Body : Shown::Unresolved;
-    st().shown_id = id;
-    return id;
-}
-
-struct PanelTabs {
-    const uint8_t* entries = nullptr;
-    int32_t count = 0;
-    uint32_t unit_id(int32_t i) const {
-        return rd<uint32_t>(entries + static_cast<size_t>(i) * g_b.tab_entry_size, g_b.tab_entry_unit_id);
+void update_shown_from_panel(const char* hook, void* panel) {
+    {
+        std::lock_guard lock(st().mu);
+        st().shown = Shown::Unresolved;
+        st().shown_id = 0;
     }
-};
-
-PanelTabs panel_tabs(const char* hook, void* panel) {
-    if (!g_b.stash_panel_tab_list) {
-        log_unbound_once(hook, "game.fn.stash_panel_tab_list");
-        return {};
-    }
-    void* list = g_b.stash_panel_tab_list(panel);
-    if (!list || !fields_bound(hook, {&g_b.tab_list_entries, &g_b.tab_list_count, &g_b.tab_entry_unit_id}))
-        return {};
-    const uint64_t raw_count = rd<uint64_t>(list, g_b.tab_list_count);
-    const auto* entries = rd<const uint8_t*>(list, g_b.tab_list_entries);
-    if (!entries) return {};
-    return {entries, static_cast<int32_t>(raw_count > static_cast<uint64_t>(INT32_MAX) ? INT32_MAX : raw_count)};
-}
-
-// Stores the selected tab's index, so 135 steps from the tab on screen.
-void note_selected_tab(const char* hook, void* panel, uint32_t unit_id) {
-    if (!panel || !unit_id) return;
-    if (!g_b.tab_entry_size) {
-        log_unbound_once(hook, "game.const.shared_tab_entry_size");
+    if (!panel) return;
+    if (!g_b.stash_panel_category) {
+        log_unbound_once(hook, "game.fn.stash_panel_category");
         return;
     }
-    const PanelTabs tabs = panel_tabs(hook, panel);
-    for (int32_t i = 0; i < tabs.count; ++i)
-        if (tabs.unit_id(i) == unit_id) {
-            std::lock_guard lock(st().mu);
-            st().panel_index[panel] = i;
-            return;
-        }
+    if (!g_b.stash_panel_selected_tab) {
+        log_unbound_once(hook, "game.fn.stash_panel_selected_tab");
+        return;
+    }
+    if (!fields_bound(hook, {&g_b.tab_entry_unit_id})) return;
+    if (g_b.stash_panel_category(panel) != kStashCategoryShared) return;
+    void* node = g_b.stash_panel_selected_tab(panel);
+    if (!node) return;
+    const uint32_t id = rd<uint32_t>(node, g_b.tab_entry_unit_id);
+    if (id == 0) return;
+    std::lock_guard lock(st().mu);
+    st().shown = Shown::Body;
+    st().shown_id = id;
 }
 
 void reattach(void* handle) {
@@ -422,7 +408,7 @@ void* BuildSharedTabList(void* list, void* inventory) {
                                   &g_b.inventory_tag, &g_b.inventory_first_item}))
             return list;
         if (!g_b.client_find_unit || !g_b.unit_get_inventory || !g_b.unit_get_base_stat || !g_b.kinds_bound ||
-            g_b.tab_entry_size == 0) {
+            g_b.tab_entry_size < sizeof(void*)) {
             log_unbound_once(kName, !g_b.client_find_unit ? "game.fn.client_find_unit"
                                     : !g_b.unit_get_inventory ? "game.fn.unit_get_inventory"
                                     : !g_b.unit_get_base_stat ? "game.fn.unit_get_base_stat"
@@ -436,7 +422,9 @@ void* BuildSharedTabList(void* list, void* inventory) {
         uint64_t kept = 0;
         for (uint64_t i = 0; i < count; ++i) {
             uint8_t* entry = entries + static_cast<size_t>(i) * g_b.tab_entry_size;
-            if (!tab_entry_kept(rd<uint32_t>(entry, g_b.tab_entry_unit_id))) continue;
+            const uint8_t* node = nullptr;
+            std::memcpy(&node, entry, sizeof(node));
+            if (!node || !tab_entry_kept(rd<uint32_t>(node, g_b.tab_entry_unit_id))) continue;
             if (kept != i) std::memmove(entries + static_cast<size_t>(kept) * g_b.tab_entry_size, entry, g_b.tab_entry_size);
             ++kept;
         }
@@ -455,15 +443,16 @@ intptr_t SharedStashForward142(intptr_t a1, intptr_t a2, intptr_t a3) {
 }
 
 /* 138 */
-intptr_t SelectStashPanelUnit(void* panel, void* unit) {
+intptr_t SelectStashPanelUnit(void* panel, void* player_unit) {
+    static constexpr const char* kName = "SelectStashPanelUnit";
     try {
-        note_selected_tab("SelectStashPanelUnit", panel, set_shown_from_unit(unit));
+        update_shown_from_panel(kName, panel);
     } catch (...) {}
     if (!g_b.select_stash_panel_unit) {
-        log_unbound_once("SelectStashPanelUnit", "game.slot.select_stash_panel_unit");
+        log_unbound_once(kName, "game.slot.select_stash_panel_unit");
         return 0;
     }
-    return g_b.select_stash_panel_unit(panel, unit);
+    return g_b.select_stash_panel_unit(panel, player_unit);
 }
 
 bool key_held(uint32_t vk) {
@@ -475,32 +464,53 @@ void StepSharedStashTab(void* panel, bool direction, bool wrap) {
     static constexpr const char* kName = "StepSharedStashTab";
     try {
         if (!panel) return;
-        const PanelTabs tabs = panel_tabs(kName, panel);
-        const int32_t count = tabs.count;
-        if (count <= 0) return;
-
-        int32_t index;
-        {
-            std::lock_guard lock(st().mu);
-            index = st().panel_index[panel];
+        if (!g_b.stash_panel_tab_count) {
+            log_unbound_once(kName, "game.fn.stash_panel_tab_count");
+            return;
         }
-        if (index < 0 || index >= count) index = index < 0 ? 0 : count - 1;
-
-        const int32_t step = wrap ? 1 : key_held(kVkControl) ? 10 : key_held(kVkShift) ? 5 : 1;
-        int32_t next = direction ? index + step : index - step;
-        if (wrap) next = (next % count + count) % count;
-        else next = next < 0 ? 0 : next >= count ? count - 1 : next;
-
-        {
-            std::lock_guard lock(st().mu);
-            st().panel_index[panel] = next;
+        if (!g_b.stash_panel_prev_ladder) {
+            log_unbound_once(kName, "game.fn.stash_panel_prev_ladder");
+            return;
         }
-        if (next == index) return;
+        if (!fields_bound(kName, {&g_b.stash_panel_active_tab_index, &g_b.stash_panel_prev_ladder_tab_index}))
+            return;
+        if (!g_b.client_local_player_index) {
+            log_unbound_once(kName, "game.fn.client_local_player_index");
+            return;
+        }
+        if (!g_b.client_player_by_index) {
+            log_unbound_once(kName, "game.fn.client_player_by_index");
+            return;
+        }
+        if (!g_b.select_stash_panel_unit) {
+            log_unbound_once(kName, "game.slot.select_stash_panel_unit");
+            return;
+        }
 
-        const uint32_t id = g_b.tab_entry_size ? tabs.unit_id(next) : 0;
-        void* unit = id && g_b.client_find_unit && g_b.kinds_bound ? g_b.client_find_unit(id, g_b.kind_player) : nullptr;
-        set_shown_from_unit(unit);
-        if (unit && g_b.select_stash_panel_unit) g_b.select_stash_panel_unit(panel, unit);
+        const uint64_t count = g_b.stash_panel_tab_count(panel);
+        if (count == 0) return;
+
+        const bool prev_ladder = g_b.stash_panel_prev_ladder(panel);
+        const Field& idx_field = prev_ladder ? g_b.stash_panel_prev_ladder_tab_index : g_b.stash_panel_active_tab_index;
+        uint64_t cur = rd<uint64_t>(panel, idx_field);
+        if (cur >= count) cur = count - 1;
+
+        const uint64_t step = wrap ? 1u : key_held(kVkControl) ? 10u : key_held(kVkShift) ? 5u : 1u;
+        uint64_t next = cur;
+        if (wrap) {
+            const uint64_t delta = step % count;
+            if (direction) next = (cur + delta) % count;
+            else next = (cur >= delta) ? (cur - delta) : (count - (delta - cur));
+        } else {
+            if (direction) next = (count - 1 - cur <= step) ? (count - 1) : (cur + step);
+            else next = (cur <= step) ? 0 : (cur - step);
+        }
+        if (next == cur) return;
+
+        wr<uint64_t>(panel, idx_field, next);
+        update_shown_from_panel(kName, panel);
+        void* local_player = g_b.client_player_by_index(g_b.client_local_player_index());
+        g_b.select_stash_panel_unit(panel, local_player);
     } catch (...) {}
 }
 
@@ -593,7 +603,6 @@ bool is_detached(void* handle) {
 void reset_for_tests() {
     reset_tab_tracking();
     std::lock_guard lock(st().mu);
-    st().panel_index.clear();
     st().logged_once.clear();
     st().setting_seen = false;
     st().setting_last = 0;
@@ -618,13 +627,19 @@ extern "C" void ol_cr_register_stash(ol_cr_export_table_t* exports, const ol_cr_
     bind_fn(g_b.unit_get_inventory, b, "game.fn.unit_get_inventory");
     bind_fn(g_b.unit_get_base_stat, b, "game.fn.unit_get_base_stat");
     bind_fn(g_b.model_component_asset_name, b, "game.fn.model_component_asset_name");
-    bind_fn(g_b.stash_panel_tab_list, b, "game.fn.stash_panel_tab_list");
+    bind_fn(g_b.stash_panel_tab_count, b, "game.fn.stash_panel_tab_count");
+    bind_fn(g_b.stash_panel_prev_ladder, b, "game.fn.stash_panel_prev_ladder");
+    bind_fn(g_b.stash_panel_category, b, "game.fn.stash_panel_category");
+    bind_fn(g_b.stash_panel_selected_tab, b, "game.fn.stash_panel_selected_tab");
+    bind_fn(g_b.client_local_player_index, b, "game.fn.client_local_player_index");
+    bind_fn(g_b.client_player_by_index, b, "game.fn.client_player_by_index");
     bind_fn(g_b.get_launch_parameters, b, "game.fn.get_launch_parameters");
 
     for (Field* f : {&g_b.unit_kind, &g_b.unit_id, &g_b.unit_mode, &g_b.unit_data, &g_b.unit_instance_key,
                       &g_b.item_owner_inventory, &g_b.item_page, &g_b.inventory_owner, &g_b.inventory_tag,
                       &g_b.inventory_first_item, &g_b.translation_unit, &g_b.tab_list_entries, &g_b.tab_list_count,
-                      &g_b.tab_entry_unit_id, &g_b.launch_extra_shared_tabs})
+                      &g_b.tab_entry_unit_id, &g_b.stash_panel_active_tab_index,
+                      &g_b.stash_panel_prev_ladder_tab_index, &g_b.launch_extra_shared_tabs})
         bind_field(b, *f);
 
     g_b.state_bound = ol_cr_bindings_is_bound(b, "game.const.state_shared_stash", OL_CR_BIND_CONST);
