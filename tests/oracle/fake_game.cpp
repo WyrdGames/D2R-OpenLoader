@@ -91,6 +91,17 @@ size_t g_remove_callbacks = 0;
 constexpr char kTimeOfDay[] = "game.fn.TimeOfDay";
 constexpr char kBlockStatDecrease[] = "game.fn.BlockStatDecrease";
 constexpr char kStatGainPush[] = "game.fn.StatGainQueue.push";
+constexpr char kEventHub[] = "game.fn.EventHub";
+
+struct FakeStatGainQueue {
+    std::vector<StatGain> pushed;
+};
+
+struct FakeEventHub {
+    FakeStatGainQueue stat_gain;
+};
+
+FakeEventHub g_event_hub;
 
 int32_t fake_time_of_day(void *act, int32_t *out) {
     for (const TimeAnswer &a : g_standins.time_of_day) {
@@ -109,9 +120,16 @@ int32_t fake_block_stat_decrease(uint32_t, int32_t) {
     return g_standins.block_decrease;
 }
 
+void *fake_event_hub() {
+    if (g_graph_call) return &g_event_hub;
+    hook::note(kEventHub);
+    return nullptr;
+}
+
 // The queue only feeds the screen: no stat list changes.
-void fake_stat_gain_push(void *, uint32_t, int32_t) {
-    if (!g_graph_call) hook::note(kStatGainPush);
+void fake_stat_gain_push(void *queue, const StatGain *gain) {
+    if (g_graph_call) static_cast<FakeStatGainQueue *>(queue)->pushed.push_back(*gain);
+    else hook::note(kStatGainPush);
 }
 
 void fake_stat_callback(void *ctx, void *owner, void *source, uint64_t key, int32_t old_value, int32_t new_value) {
@@ -526,6 +544,7 @@ void fake_game_begin_call(uint64_t slot_ret) {
     g_fatal.clear();
     g_graph_call = false;
     g_standins = GraphStandins{};
+    g_event_hub.stat_gain.pushed.clear();
     g_stat_callbacks.clear();
     g_remove_callbacks = 0;
 }
@@ -534,6 +553,8 @@ void fake_game_begin_graph_call(GraphStandins standins) {
     g_graph_call = true;
     g_standins = std::move(standins);
 }
+
+const std::vector<StatGain> &fake_game_stat_gains() { return g_event_hub.stat_gain.pushed; }
 
 const std::vector<StatCallback> &fake_game_stat_callbacks() { return g_stat_callbacks; }
 
@@ -567,6 +588,8 @@ void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_fn(b, "game.fn.default_allocator", as_fn(&fake_default_allocator));
     ol_cr_bindings_set_fn(b, kTimeOfDay, as_fn(&fake_time_of_day));
     ol_cr_bindings_set_fn(b, kBlockStatDecrease, as_fn(&fake_block_stat_decrease));
+    ol_cr_bindings_set_fn(b, kEventHub, as_fn(&fake_event_hub));
+    ol_cr_bindings_set_field(b, "game.field.EventHub.statGain", offset(offsetof(FakeEventHub, stat_gain)));
     ol_cr_bindings_set_fn(b, kStatGainPush, as_fn(&fake_stat_gain_push));
     ol_cr_bindings_set_var(b, "game.var.debug_disabled", &g_debug_disabled);
     ol_cr_bindings_set_var(b, "game.var.frame_advance_enabled", &g_frame_advance_enabled);
