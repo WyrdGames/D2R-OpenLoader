@@ -2268,6 +2268,79 @@ void test_attach_propagation() {
         CR_CHECK(child.parent == nullptr);
         CR_CHECK(plain.firstMod == nullptr);
     }
+    /* an op row takes the op engine on hand-up and hand-down, with the child's owner as the source */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        g_isc_rows[40].hasOpInputs = 1;
+        g_isc_rows[40].flags |= kIscFlagFCallback;
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        set(0, &item, 40, 7, 0);
+
+        static std::vector<std::pair<void*, int32_t>> calls;
+        calls.clear();
+        auto changed = +[](void*, void*, void* source, uint64_t, int32_t, int32_t now) {
+            calls.push_back({source, now});
+        };
+        top.statChangeCb = reinterpret_cast<void*>(changed);
+
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 40), 7);
+        CR_CHECK_EQ(calls.size(), size_t{1});
+        CR_CHECK(calls.back().first == &iu);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(!has_full(top, 40));
+        CR_CHECK_EQ(calls.size(), size_t{2});
+        CR_CHECK(calls.back().first == &iu);
+        CR_CHECK_EQ(calls.back().second, 0);
+    }
+    /* a list with no parent still leaves its sibling chain */ {
+        reset_test_state();
+        FakeStatList before(0, kItem, nullptr);
+        FakeStatList list(0, kItem, nullptr);
+        FakeStatList after(0, kItem, nullptr);
+        before.next = &list;
+        list.prev = &before;
+        list.next = &after;
+        after.prev = &list;
+        ex<Detach>(1255)(0, &list);
+        CR_CHECK(before.next == &after);
+        CR_CHECK(after.prev == &before);
+        CR_CHECK(list.next == nullptr);
+        CR_CHECK(list.prev == nullptr);
+    }
+    /* a list with a unit but no parent drops the unit and runs the remove callback unless disabled */ {
+        reset_test_state();
+        static std::vector<void*> removed;
+        removed.clear();
+        auto onRemove = +[](uint8_t, void* unit, int32_t, void*) { removed.push_back(unit); };
+        FakeStatList list(0, kItem, nullptr);
+        FakeStatList off(kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, nullptr);
+        for (FakeStatList* l : {&list, &off}) {
+            l->unit = &pu;
+            l->removeCb = reinterpret_cast<void*>(onRemove);
+            ex<Detach>(1255)(0, l);
+            CR_CHECK(l->unit == nullptr);
+        }
+        CR_CHECK(removed == std::vector<void*>{&pu});
+    }
+    /* detach clears whichever of the parent's two chains holds the list */ {
+        reset_test_state();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        ex<Attach>(1254)(&pu, &item, 1);
+        item.flags |= kDisabled;
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(top.firstMod == nullptr);
+        CR_CHECK(top.secondModHead == nullptr);
+        CR_CHECK(item.parent == nullptr);
+    }
 }
 
 void test_skill_bonus() {

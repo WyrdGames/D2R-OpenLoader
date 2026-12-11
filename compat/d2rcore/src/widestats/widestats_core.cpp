@@ -56,20 +56,6 @@ int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
     return apply_fmin(list, s, v, dataCtx);
 }
 
-[[maybe_unused]] static int32_t percent_math(int32_t agg, int32_t input, uint32_t s) {
-    if (stat_in_6_11(s)) {
-        int64_t r = static_cast<int64_t>(agg) * input / 100;
-        return static_cast<int32_t>(saturate32(static_cast<int64_t>(agg) + r));
-    }
-    if (agg > 1048576) {
-        return agg / 100 * input + agg;
-    }
-    if (input > 65536) {
-        return agg * (input / 100) + agg;
-    }
-    return agg + agg * input / 100;
-}
-
 void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
     void* row = g_ws.fn_ItemStatCostRow(dataCtx, statId);
     if (!row) return;
@@ -107,7 +93,7 @@ void propagate_delta(void* list, uint64_t key, int32_t delta, void* source,
             record_poison(cur, poisonFrom, key);
 
         if (hasOp) {
-            compute_op(cur, s, l, dataCtx);
+            op_recompute(OpCtx{dataCtx}, cur, key, row, source);
         } else if (is_extended(cur)) {
             const int32_t sum = static_cast<int32_t>(
                 static_cast<uint32_t>(eff_read(cur, s, l)) + static_cast<uint32_t>(delta));
@@ -233,7 +219,7 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     if (g_ws.layoutBlocker || !is_extended(parent)) return;
     detach_list(dataCtx, list);
 
-    if (is_ancestor(list, parent)) return;
+    if (list == parent || is_ancestor(list, parent)) return;
 
     bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
     void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
@@ -247,6 +233,8 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     fld<void*>(list, g_ws.f_sl_unit) = unit;
 
     if (!disabled) {
+        op_recompute_pass(OpCtx{dataCtx}, list);
+
         uint32_t fl = sl_flags(list);
         if (active)
             fl &= ~g_ws.c_SlInactive;
@@ -259,32 +247,37 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     }
 }
 
+// A list with no parent still leaves its sibling chain, drops its unit and runs the callback.
 void detach_list(uint8_t dataCtx, void* list) {
     if (g_ws.layoutBlocker || !list) return;
-    void* parent = sl_parent(list);
-    if (!parent) return;
+    void* const parent = sl_parent(list);
+    void* const nx = sl_next(list);
+    void* const pv = sl_prev(list);
 
-    void* nx = sl_next(list);
-    void* pv = sl_prev(list);
+    if (parent) {
+        if (is_extended(parent)) {
+            if (sl_firstMod(parent) == list) sl_firstMod(parent) = nx;
+            if (sl_secondMod(parent) == list) sl_secondMod(parent) = nx;
+        }
+        fld<void*>(list, g_ws.f_sl_parent) = nullptr;
+    }
     if (pv) sl_next(pv) = nx;
-
-    bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
-    void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
-    if (head == list) head = nx;
-
     if (nx) sl_prev(nx) = pv;
 
-    sl_next(list) = nullptr;
-    sl_prev(list) = nullptr;
-    fld<void*>(list, g_ws.f_sl_parent) = nullptr;
     void* const u = sl_unit(list);
     fld<void*>(list, g_ws.f_sl_unit) = nullptr;
+    sl_next(list) = nullptr;
+    sl_prev(list) = nullptr;
 
-    if (disabled) return;
-    // An inactive list's damage entries left the parent when it went inactive.
-    const bool inactive = (sl_flags(list) & g_ws.c_SlInactive) != 0;
-    propagate_entries(list, parent, -1, dataCtx,
-                      inactive ? EntryScope::NonDamageOnly : EntryScope::All);
+    if (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) return;
+    op_recompute_pass(OpCtx{dataCtx}, list);
+
+    if (parent) {
+        // An inactive list's damage entries left the parent when it went inactive.
+        const bool inactive = (sl_flags(list) & g_ws.c_SlInactive) != 0;
+        propagate_entries(list, parent, -1, dataCtx,
+                          inactive ? EntryScope::NonDamageOnly : EntryScope::All);
+    }
 
     auto removeCb = fld<void(*)(uint8_t, void*, int32_t, void*)>(
         list, g_ws.f_sl_removeCb);
