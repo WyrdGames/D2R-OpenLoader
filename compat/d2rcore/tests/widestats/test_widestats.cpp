@@ -12,6 +12,7 @@
 #include "cr_harness.hpp"
 #include "widestats_types.hpp"
 #include "widestats_internal.hpp"
+#include "ws_fake_game.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_seam.h"
@@ -39,23 +40,7 @@ extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
 namespace {
 
 using namespace ws;
-
-/* ── Synthetic stat-list flag bits (supplied through the seam) ───────── */
-
-constexpr uint32_t kExt          = 0x0001;
-constexpr uint32_t kTracked      = 0x0002;
-constexpr uint32_t kTrackedMark  = 0x0004;
-constexpr uint32_t kDisabled     = 0x0008;
-constexpr uint32_t kTimed        = 0x0010;
-constexpr uint32_t kCbExpire     = 0x0020;
-constexpr uint32_t kInactive     = 0x0040;
-constexpr uint32_t kRecompute    = 0x0080;
-constexpr uint32_t kSkipDmg      = kInactive;
-constexpr uint32_t kDeathKeep    = 0x0E00;
-constexpr uint32_t kChargeHolder = 0x1000;
-constexpr uint32_t kMonSection   = 0x2000;
-
-constexpr int32_t kPlayer = 0, kMonster = 1, kObject = 2, kMissile = 3, kItem = 4;
+using namespace wsfake;
 
 /* Synthetic game-owned bit values for the effect callbacks (supplied through the seam). */
 constexpr uint32_t kSeedMultiplier = 0x6ac690c5;
@@ -68,148 +53,6 @@ constexpr uint32_t kKnockbackLowFlag = 0x40;
 constexpr uint32_t kKnockbackHighFlag = 0x80;
 
 /* ── Fake object layouts ─────────────────────────────────────────────── */
-
-constexpr uint32_t kIscFlagSigned = 1u << 1;
-
-struct FakeISCRow {
-    int32_t  oldSigned;  // unbound; holds garbage so only the flags bit can decide
-    uint32_t flags;
-    int32_t  Damagerelated;
-    int32_t  queueChanged;
-    int32_t  fMin;
-    int32_t  fCallback;
-    uint8_t  valShift;
-    int32_t  minAccr;
-    int32_t  keepZero;
-    int32_t  hasOpSource;
-    int32_t  hasOpInputs;
-    int32_t  recomputeOnChange;
-    int32_t  op;
-    int32_t  opStat1;
-    int32_t  opStat2;
-    int32_t  opStat3;
-    int32_t  priceMultiply;
-    int32_t  priceAdd;
-    int32_t  priceMode;
-    const char* name;
-    int32_t  itemEvent;
-    int32_t  linkedState;
-    int32_t  sendOther;
-    int32_t  clientRefresh;
-    uint8_t  saveBits;
-    int32_t  saveAdd;
-    int32_t  saveParamBits;
-    int32_t  sendBits;
-    int32_t  sendParamBits;
-};
-
-/* Owns its arrays: the destructor releases every allocation the library
- * made on its behalf, so LSan sees no leaks. */
-/* ── Fake game allocator ──────────────────────────────────────────────
- * The object's first slot points at a table: entry 1 allocates
- * (bytes, alignment) and entry 4 frees. Counters let tests check that the
- * wide arrays go through it. */
-
-struct FakeAllocator;
-struct FakeAllocTable {
-    void* slot0;
-    void* (*alloc)(FakeAllocator*, size_t, size_t);
-    void* slot2;
-    void* slot3;
-    void  (*release)(FakeAllocator*, void*);
-};
-
-struct FakeAllocator {
-    const FakeAllocTable* table;
-    int64_t allocs;
-    int64_t frees;
-    size_t  lastBytes;
-    size_t  lastAlign;
-};
-
-/* Blocks not yet released: a FakeUnit is copied by value, so effect records left on one are freed here. */
-std::set<void*> g_live_blocks;
-bool g_alloc_fails = false;
-
-void* fake_alloc(FakeAllocator* self, size_t bytes, size_t align) {
-    ++self->allocs;
-    self->lastBytes = bytes;
-    self->lastAlign = align;
-    if (g_alloc_fails) return nullptr;
-    void* p = std::malloc(bytes);
-    g_live_blocks.insert(p);
-    return p;
-}
-
-void fake_release(FakeAllocator* self, void* p) {
-    ++self->frees;
-    g_live_blocks.erase(p);
-    std::free(p);
-}
-
-void release_live_blocks() {
-    for (void* p : g_live_blocks) std::free(p);
-    g_live_blocks.clear();
-}
-
-const FakeAllocTable g_alloc_table{nullptr, fake_alloc, nullptr, nullptr, fake_release};
-FakeAllocator g_alloc{&g_alloc_table, 0, 0, 0, 0};
-
-void* stub_DefaultAllocator() { return &g_alloc; }
-
-struct FakeStatList {
-    uint32_t flags = 0;
-    uint32_t ownerType = 0;
-    void*    ownerUnit = nullptr;
-    void*    unit = nullptr;
-    void*    parent = nullptr;
-    void*    firstMod = nullptr;
-    void*    secondModHead = nullptr;
-    void*    next = nullptr;
-    void*    prev = nullptr;
-    int32_t  stateId = 0;
-    float    remainingTime = 0.0f;
-    void*    expireCb = nullptr;
-    void*    removeCb = nullptr;
-    void*    statChangeCb = nullptr;
-    void*    statChangeCbCtx = nullptr;
-    WideVec  baseStats{};
-    WideVec  fullStats{};
-    KeySet   changedKeys{};
-    PoisonSources poisonSources{};
-    void*    skill = nullptr;
-    int32_t  level = 0;
-    void*    activeStates = nullptr;
-    void*    changedStates = nullptr;
-
-    FakeStatList() = default;
-    FakeStatList(uint32_t f, uint32_t ot, void* ou) : flags(f), ownerType(ot), ownerUnit(ou) {}
-    FakeStatList(const FakeStatList&) = delete;
-    FakeStatList& operator=(const FakeStatList&) = delete;
-    ~FakeStatList() {
-        baseStats.free_mem();
-        fullStats.free_mem();
-        changedKeys.free_mem();
-        poisonSources.free_mem();
-    }
-};
-
-struct FakeUnit {
-    int32_t  type;
-    int32_t  classId;
-    uint32_t id;
-    void*    statList;
-    uint8_t  dataCtx;
-    int32_t  clientFrozen;
-    int32_t  clientRefreshPending;
-    void*    inventory;
-    void*    itemData;
-    uint32_t flags = 0;
-    uint64_t seed = 0;
-    uint32_t flags2 = 0;
-    int32_t  castId = 0;
-    EffectRecord* effects = nullptr;
-};
 
 struct FakeItemData {
     int32_t  quality;
@@ -323,7 +166,6 @@ struct FakeBitStream {
 
 /* ── Global test state ───────────────────────────────────────────────── */
 
-FakeISCRow g_isc_rows[512];
 FakeStatesRow g_states_rows[256];
 int32_t g_block_decrease_map[512];
 bool g_stat_gain_called;
@@ -468,14 +310,7 @@ FakeClient g_client{};
 ol::cr::SaveCtx g_read_ctx;
 
 void reset_test_state() {
-    std::memset(g_isc_rows, 0, sizeof(g_isc_rows));
-    for (auto& r : g_isc_rows) {
-        r.oldSigned = static_cast<int32_t>(0xA5A5A5A5u);
-        r.opStat1 = 65535;
-        r.opStat2 = 65535;
-        r.opStat3 = 65535;
-        r.itemEvent = -1;
-    }
+    wsfake::reset();
     std::memset(g_states_rows, 0, sizeof(g_states_rows));
     std::memset(g_block_decrease_map, 0, sizeof(g_block_decrease_map));
     g_stat_gain_called = false;
@@ -573,43 +408,6 @@ void reset_test_state() {
     ol::cr::tl_read_context = nullptr;
 }
 
-void put(WideVec& v, uint32_t s, uint32_t l, int32_t val) {
-    uint64_t key = make_key(s, l);
-    int64_t pos = v.find(key);
-    if (pos < v.count && v.data[pos].key == key) { v.data[pos].value = val; return; }
-    auto& e = v.insert_at(pos);
-    e.key = key;
-    e.value = val;
-    e.reserved = 0;
-}
-
-void add_base_entry(FakeStatList* sl, uint32_t s, uint32_t l, int32_t v) { put(sl->baseStats, s, l, v); }
-void add_full_entry(FakeStatList* sl, uint32_t s, uint32_t l, int32_t v) { put(sl->fullStats, s, l, v); }
-void add_both(FakeStatList* sl, uint32_t s, uint32_t l, int32_t v) {
-    add_base_entry(sl, s, l, v);
-    add_full_entry(sl, s, l, v);
-}
-
-int32_t basev(FakeStatList& sl, uint32_t s, uint32_t l = 0) {
-    auto* e = sl.baseStats.lookup(make_key(s, l));
-    return e ? e->value : 0;
-}
-int32_t fullv(FakeStatList& sl, uint32_t s, uint32_t l = 0) {
-    auto* e = sl.fullStats.lookup(make_key(s, l));
-    return e ? e->value : 0;
-}
-bool has_full(FakeStatList& sl, uint32_t s, uint32_t l = 0) {
-    return sl.fullStats.lookup(make_key(s, l)) != nullptr;
-}
-
-FakeUnit make_unit(int32_t type, void* sl, uint32_t id = 1) {
-    FakeUnit u{};
-    u.type = type;
-    u.statList = sl;
-    u.id = id;
-    return u;
-}
-
 bool contains(const std::vector<int32_t>& v, int32_t x) {
     return std::find(v.begin(), v.end(), x) != v.end();
 }
@@ -644,7 +442,6 @@ struct TWriter {
 
 /* ── Stub binding functions ──────────────────────────────────────────── */
 
-void* stub_ItemStatCostRow(uint8_t, uint32_t s) { return s < 512 ? &g_isc_rows[s] : nullptr; }
 int32_t stub_StatesRowCount(uint8_t) { return 256; }
 int32_t stub_BlockStatDecrease(uint32_t s, int32_t) { return s < 512 ? g_block_decrease_map[s] : 0; }
 void stub_StatGainPush(void*, uint32_t s, int32_t d) {
@@ -770,7 +567,6 @@ void stub_ApplyItemStupidity(void* game, void* unit, void* target, int32_t arg) 
 }
 void* stub_ItemsRow(uint8_t, int32_t) { return g_items_row; }
 void* stub_ItemTypesRow(uint8_t, int32_t) { return g_item_types_row; }
-void* stub_CharStatsRow(uint8_t, int32_t) { return nullptr; }
 void* stub_CreateStatList(uint32_t fl, int32_t frame, int32_t ownerType, uint32_t) {
     auto* sl = new FakeStatList(fl, static_cast<uint32_t>(ownerType), nullptr);
     sl->remainingTime = static_cast<float>(frame);
@@ -847,8 +643,7 @@ int32_t stub_ItemRepairCost(void* u, void* item, int32_t arg, void* cbCtx, int32
 
 void setup_bindings(ol::cr::Bindings& b) {
     fill_game_effect_table(std::make_index_sequence<41>{});
-    REG_FN(b, "game.fn.default_allocator", stub_DefaultAllocator);
-    REG_FN(b, "game.fn.ItemStatCostRow", stub_ItemStatCostRow);
+    wsfake::register_core_bindings(b);
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
     REG_FN(b, "game.fn.BlockStatDecrease", stub_BlockStatDecrease);
     REG_FN(b, "game.fn.StatGainQueue.push", stub_StatGainPush);
@@ -912,7 +707,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.SkillRow", stub_SkillRow);
     REG_FN(b, "game.fn.ItemsRow", stub_ItemsRow);
     REG_FN(b, "game.fn.ItemTypesRow", stub_ItemTypesRow);
-    REG_FN(b, "game.fn.CharStatsRow", stub_CharStatsRow);
     REG_FN(b, "game.fn.CreateStatList", stub_CreateStatList);
     REG_FN(b, "game.fn.FreeStatList", stub_FreeStatList);
     REG_FN(b, "game.fn.UiText", stub_UiTextOut);
@@ -959,70 +753,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.ApplyItemHowl", stub_ApplyItemHowl);
     REG_FN(b, "game.fn.ApplyItemStupidity", stub_ApplyItemStupidity);
 
-    FIELD(b, "game.field.ItemStatCost.flags", FakeISCRow, flags);
-    FIELD(b, "game.field.ItemStatCost.Damagerelated", FakeISCRow, Damagerelated);
-    FIELD(b, "game.field.ItemStatCost.queueChanged", FakeISCRow, queueChanged);
-    FIELD(b, "game.field.ItemStatCost.fMin", FakeISCRow, fMin);
-    FIELD(b, "game.field.ItemStatCost.fCallback", FakeISCRow, fCallback);
-    FIELD(b, "game.field.ItemStatCost.valShift", FakeISCRow, valShift);
-    FIELD(b, "game.field.ItemStatCost.minAccr", FakeISCRow, minAccr);
-    FIELD(b, "game.field.ItemStatCost.keepZero", FakeISCRow, keepZero);
-    FIELD(b, "game.field.ItemStatCost.hasOpSource", FakeISCRow, hasOpSource);
-    FIELD(b, "game.field.ItemStatCost.hasOpInputs", FakeISCRow, hasOpInputs);
-    FIELD(b, "game.field.ItemStatCost.recomputeOnChange", FakeISCRow, recomputeOnChange);
-    FIELD(b, "game.field.ItemStatCost.op", FakeISCRow, op);
-    FIELD(b, "game.field.ItemStatCost.opStat1", FakeISCRow, opStat1);
-    FIELD(b, "game.field.ItemStatCost.opStat2", FakeISCRow, opStat2);
-    FIELD(b, "game.field.ItemStatCost.opStat3", FakeISCRow, opStat3);
-    FIELD(b, "game.field.ItemStatCost.priceMultiply", FakeISCRow, priceMultiply);
-    FIELD(b, "game.field.ItemStatCost.priceAdd", FakeISCRow, priceAdd);
-    FIELD(b, "game.field.ItemStatCost.priceMode", FakeISCRow, priceMode);
-    FIELD(b, "game.field.ItemStatCost.name", FakeISCRow, name);
-    FIELD(b, "game.field.ItemStatCost.itemEvent", FakeISCRow, itemEvent);
-    FIELD(b, "game.field.ItemStatCost.linkedState", FakeISCRow, linkedState);
-    FIELD(b, "game.field.ItemStatCost.sendOther", FakeISCRow, sendOther);
-    FIELD(b, "game.field.ItemStatCost.clientRefresh", FakeISCRow, clientRefresh);
-    FIELD(b, "game.field.ItemStatCost.saveBits", FakeISCRow, saveBits);
-    FIELD(b, "game.field.ItemStatCost.saveAdd", FakeISCRow, saveAdd);
-    FIELD(b, "game.field.ItemStatCost.saveParamBits", FakeISCRow, saveParamBits);
-    FIELD(b, "game.field.ItemStatCost.sendBits", FakeISCRow, sendBits);
-    FIELD(b, "game.field.ItemStatCost.sendParamBits", FakeISCRow, sendParamBits);
-
-    FIELD(b, "game.field.StatList.flags", FakeStatList, flags);
-    FIELD(b, "game.field.StatList.ownerType", FakeStatList, ownerType);
-    FIELD(b, "game.field.StatList.ownerUnit", FakeStatList, ownerUnit);
-    FIELD(b, "game.field.StatList.unit", FakeStatList, unit);
-    FIELD(b, "game.field.StatList.parent", FakeStatList, parent);
-    FIELD(b, "game.field.StatList.firstModifier", FakeStatList, firstMod);
-    FIELD(b, "game.field.StatList.secondModifierHead", FakeStatList, secondModHead);
-    FIELD(b, "game.field.StatList.next", FakeStatList, next);
-    FIELD(b, "game.field.StatList.prev", FakeStatList, prev);
-    FIELD(b, "game.field.StatList.stateId", FakeStatList, stateId);
-    FIELD(b, "game.field.StatList.remainingTime", FakeStatList, remainingTime);
-    FIELD(b, "game.field.StatList.expireCallback", FakeStatList, expireCb);
-    FIELD(b, "game.field.StatList.removeCallback", FakeStatList, removeCb);
-    FIELD(b, "game.field.StatList.statChangeCallback", FakeStatList, statChangeCb);
-    FIELD(b, "game.field.StatList.statChangeCallbackCtx", FakeStatList, statChangeCbCtx);
-    FIELD(b, "game.field.StatList.baseStats", FakeStatList, baseStats);
-    FIELD(b, "game.field.StatList.fullStats", FakeStatList, fullStats);
-    FIELD(b, "game.field.StatList.changedKeys", FakeStatList, changedKeys);
-    FIELD(b, "game.field.StatList.poisonSources", FakeStatList, poisonSources);
-    FIELD(b, "game.field.StatList.skill", FakeStatList, skill);
-    FIELD(b, "game.field.StatList.level", FakeStatList, level);
-    FIELD(b, "game.field.StatList.activeStates", FakeStatList, activeStates);
-    FIELD(b, "game.field.StatList.changedStates", FakeStatList, changedStates);
-
-    FIELD(b, "game.field.Unit.type", FakeUnit, type);
-    FIELD(b, "game.field.Unit.classId", FakeUnit, classId);
-    FIELD(b, "game.field.Unit.id", FakeUnit, id);
-    FIELD(b, "game.field.Unit.statList", FakeUnit, statList);
-    FIELD(b, "game.field.Unit.dataCtx", FakeUnit, dataCtx);
-    FIELD(b, "game.field.Unit.clientFrozen", FakeUnit, clientFrozen);
-    FIELD(b, "game.field.Unit.clientRefreshPending", FakeUnit, clientRefreshPending);
-    FIELD(b, "game.field.Unit.inventory", FakeUnit, inventory);
-    FIELD(b, "game.field.Unit.effects", FakeUnit, effects);
-    FIELD(b, "game.field.Unit.itemData", FakeUnit, itemData);
-
     FIELD(b, "game.field.ItemData.quality", FakeItemData, quality);
     FIELD(b, "game.field.ItemData.flags", FakeItemData, flags);
     FIELD(b, "game.field.ItemData.affixes", FakeItemData, affixes);
@@ -1044,7 +774,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.SkillRow.charClass", FakeSkillRow, charClass);
     FIELD(b, "game.field.SkillDescRow.tab", FakeSkillDescRow, tab);
     FIELD(b, "game.field.Skill.bonusLevel", FakeSkill, bonusLevel);
-    FIELD(b, "game.field.unit.flags", FakeUnit, flags);
     FIELD(b, "game.field.SkillRow.elemental", FakeSkillRow, elemental);
     FIELD(b, "game.field.SkillRow.costMult", FakeSkillRow, costMult);
     FIELD(b, "game.field.SkillRow.costAdd", FakeSkillRow, costAdd);
@@ -1060,9 +789,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.DamageBlock.eventFlags", FakeHit, eventFlags);
     FIELD(b, "game.field.SkillRow.flags", FakeSkillRow, flags);
     FIELD(b, "game.field.MonStats2Row.flags", FakeClassMonRow, flags);
-    FIELD(b, "game.field.unit.seed", FakeUnit, seed);
-    FIELD(b, "game.field.unit.flags2", FakeUnit, flags2);
-    FIELD(b, "game.field.unit_cast_id", FakeUnit, castId);
     b.set_field("game.field.seed_pair.lo", 0);
     b.set_field("game.field.seed_pair.hi", 4);
     FIELD(b, "game.field.DamageBlock.physResist", FakeDamageBlock, physResist);
@@ -1112,25 +838,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.BitStream.bitCursor", FakeBitStream, bitCursor);
     FIELD(b, "game.field.BitStream.error", FakeBitStream, error);
 
-    b.set_const("game.const.isc_flag_signed", kIscFlagSigned);
-    b.set_const("game.const.StatListFlagExtended", kExt);
-    b.set_const("game.const.StatListFlagTracked", kTracked);
-    b.set_const("game.const.StatListFlagTrackedMarker", kTrackedMark);
-    b.set_const("game.const.StatListFlagDisabledOrRemoved", kDisabled);
-    b.set_const("game.const.StatListFlagTimed", kTimed);
-    b.set_const("game.const.StatListFlagCallbackExpire", kCbExpire);
-    b.set_const("game.const.StatListFlagInactive", kInactive);
-    b.set_const("game.const.StatListFlagNeedsRecompute", kRecompute);
-    b.set_const("game.const.StatListFlagSkipDamageRelated", kSkipDmg);
-    b.set_const("game.const.StatListFlagDeathKeep", kDeathKeep);
-    b.set_const("game.const.StatListFlagChargeHolder", kChargeHolder);
-    b.set_const("game.const.StatListFlagMonsterSection", kMonSection);
-
-    b.set_const("game.const.UnitTypePlayer", kPlayer);
-    b.set_const("game.const.UnitTypeMonster", kMonster);
-    b.set_const("game.const.UnitTypeObject", kObject);
-    b.set_const("game.const.UnitTypeMissile", kMissile);
-    b.set_const("game.const.UnitTypeItem", kItem);
     b.set_const("game.const.UnitTypeMaxForStateSend", 3);
     b.set_const("game.const.InventoryTag", 1);
     b.set_const("game.const.ItemNotifyStackRefresh", 1);
@@ -1192,8 +899,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.MonStats2FlagKnockbackLow", kKnockbackLowFlag);
     b.set_const("game.const.MonStats2FlagKnockbackHigh", kKnockbackHighFlag);
 
-    static int32_t zero_int = 0;
-    b.set_var("game.var.TimeOfDayScale", &zero_int);
     b.set_var("game.var.FreeSkillCost", &g_free_skill_cost);
     b.set_var("game.var.CurrentGame", static_cast<void*>(nullptr));
     b.set_var("game.var.CurrentClient", &g_current_client);
@@ -1271,7 +976,7 @@ void test_read_family() {
     }
     /* R4-R6: fMin */ {
         reset_test_state();
-        g_isc_rows[39].fMin = 1;
+        g_isc_rows[39].flags |= kIscFlagFMin;
         g_isc_rows[39].minAccr = 2;
         g_isc_rows[39].valShift = 8;
         FakeUnit owner{}; owner.type = kPlayer;
@@ -1462,7 +1167,7 @@ void test_write_family() {
         using Attach1257 = void (*)(void*, void*, int32_t);
         auto attach = ex<Attach1257>(1257);
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList child(0, kItem, nullptr);
         add_base_entry(&child, 0, 0, 5);
@@ -1486,7 +1191,7 @@ void test_write_family() {
         using Attach1257 = void (*)(void*, void*, int32_t);
         auto attach = ex<Attach1257>(1257);
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList other(kExt, kPlayer, nullptr);
         FakeStatList child(0, kItem, nullptr);
@@ -1515,7 +1220,7 @@ void test_write_family() {
     }
     /* W5f: detaching an inactive list removes only its non-damage entries */ {
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList child(0, kPlayer, nullptr);
         add_base_entry(&child, 0, 0, 5);
@@ -1542,7 +1247,7 @@ void test_write_family() {
     }
     /* W7 */ {
         reset_test_state();
-        g_isc_rows[12].queueChanged = 1;
+        g_isc_rows[12].flags |= kIscFlagQueueChanged;
         FakeStatList sl(kExt, kPlayer, nullptr);
         add_both(&sl, 12, 0, 1);
         FakeUnit u = make_unit(kPlayer, &sl);
@@ -1565,7 +1270,7 @@ void test_write_family() {
     }
     /* W9 */ {
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList child(0, kPlayer, nullptr);
         add_base_entry(&child, 21, 0, 10);
@@ -1697,7 +1402,7 @@ void test_write_family() {
         reset_test_state();
         g_isc_rows[0].recomputeOnChange = 1;
         g_isc_rows[0].hasOpSource = 1;
-        g_isc_rows[0].opStat1 = 31;
+        g_isc_rows[0].opStat[0] = 31;
         FakeStatList sl(kExt, kPlayer, nullptr);
         add_base_entry(&sl, 0, 0, 5);
         CR_CHECK(!has_full(sl, 0));
@@ -1708,7 +1413,7 @@ void test_write_family() {
     /* W17 */ {
         reset_test_state();
         g_isc_rows[50].op = 6;
-        g_isc_rows[50].opStat1 = 31;
+        g_isc_rows[50].opStat[0] = 31;
         FakeStatList ol(kExt, kPlayer, nullptr);
         add_base_entry(&ol, 31, 0, 7);
         FakeUnit owner = make_unit(kPlayer, &ol);
@@ -2242,7 +1947,7 @@ void test_attach_propagation() {
         reset_test_state();
         auto set = ex<Set>(1246);
         auto attach = ex<Attach>(1254);
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList top(kExt, kPlayer, nullptr);
         FakeStatList item(kExt, kItem, nullptr);
         FakeStatList gem(0, kItem, nullptr);
@@ -2272,7 +1977,7 @@ void test_skill_bonus() {
         SkillBonusFixture f;
         FakeUnit owner = make_unit(kPlayer, &f.sl);
         f.sl.ownerUnit = &owner;
-        g_isc_rows[127].fMin = 1;
+        g_isc_rows[127].flags |= kIscFlagFMin;
         g_isc_rows[127].minAccr = 3;
         add_full_entry(&f.sl, 127, 0, 1);
         CR_CHECK_EQ(f.bonus(), 3);
@@ -3656,12 +3361,12 @@ void test_unbound_field() {
     ol::cr::ExportTable exports;
     setup_bindings(bindings);
     REG_FN(bindings, "core.log.error", stub_LogError);
-    bindings.set_fn("game.field.ItemStatCost.queueChanged", nullptr);
+    bindings.set_fn("game.field.ItemStatCost.keepZero", nullptr);
     g_error_lines.clear();
     ol_cr_register_widestats(exports.get(), bindings.get());
-    intptr_t off = ws::g_ws.f_isc_queueChanged;
+    intptr_t off = ws::g_ws.f_isc_keepZero;
     CR_CHECK(ws::field_unbound(off));
-    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.keepZero"), 0);
 
     unsigned char obj[32];
     std::memset(obj, 0x5A, sizeof(obj));
@@ -3672,7 +3377,7 @@ void test_unbound_field() {
     CR_CHECK_EQ(ws::fld<int32_t>(obj, off), 0);
     CR_CHECK_EQ(ws::cfld<void*>(obj, off), static_cast<void*>(nullptr));
     CR_CHECK(std::memcmp(obj, objBefore, sizeof(obj)) == 0);
-    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 1);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.keepZero"), 1);
     std::vector<std::string>().swap(g_error_lines);
 }
 

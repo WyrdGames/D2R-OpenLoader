@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <climits>
+#include <cstring>
 #include <type_traits>
 
 namespace ws {
@@ -125,6 +126,8 @@ struct WsBindings {
     int32_t  (*fn_ChargeLayerShift)(uint8_t);
     int32_t  (*fn_ChargeLayerMask)(uint8_t);
     int32_t  (*fn_BlockStatDecrease)(uint32_t, int32_t);
+    int32_t  (*fn_TimeOfDay)(void*, int32_t*);
+    int32_t  (*fn_TimeBasedStatValue)(uint32_t, int32_t, int32_t, uint32_t*, int32_t*, int32_t*);
     void     (*fn_StatGainPush)(void*, uint32_t, int32_t);
     void*    (*fn_CreateStatList)(uint32_t, int32_t, int32_t, uint32_t);
     void     (*fn_FreeStatList)(uint8_t, void*);
@@ -242,10 +245,6 @@ struct WsBindings {
 
     /* ── game.field (offsets) ── */
     intptr_t f_isc_flags;
-    intptr_t f_isc_Damagerelated;
-    intptr_t f_isc_queueChanged;
-    intptr_t f_isc_fMin;
-    intptr_t f_isc_fCallback;
     intptr_t f_isc_valShift;
     intptr_t f_isc_minAccr;
     intptr_t f_isc_keepZero;
@@ -253,9 +252,7 @@ struct WsBindings {
     intptr_t f_isc_hasOpInputs;
     intptr_t f_isc_recomputeOnChange;
     intptr_t f_isc_op;
-    intptr_t f_isc_opStat1;
-    intptr_t f_isc_opStat2;
-    intptr_t f_isc_opStat3;
+    intptr_t f_isc_opStat;
     intptr_t f_isc_dependents;
     intptr_t f_isc_opInputs;
     intptr_t f_isc_priceMultiply;
@@ -301,10 +298,15 @@ struct WsBindings {
     intptr_t f_unit_id;
     intptr_t f_unit_statList;
     intptr_t f_unit_dataCtx;
+    intptr_t f_unit_act;
     intptr_t f_unit_clientFrozen;
     intptr_t f_unit_clientRefreshPending;
     intptr_t f_unit_inventory;
     intptr_t f_unit_effects;
+
+    intptr_t f_charstats_lifePerVit;
+    intptr_t f_charstats_staminaPerVit;
+    intptr_t f_charstats_manaPerMagic;
 
     intptr_t f_skill_baseLevel;
     intptr_t f_skill_quantity;
@@ -439,6 +441,18 @@ struct WsBindings {
     uint32_t c_DamageFlagMissile;
     uint32_t c_DamageFlagCritical;
     uint32_t c_IscFlagSigned;
+    uint32_t c_IscFlagDamagerelated;
+    uint32_t c_IscFlagFMin;
+    uint32_t c_IscFlagFCallback;
+    uint32_t c_IscFlagQueueChanged;
+    int32_t  c_IscDependentStride;
+    int32_t  c_IscDependentsMax;
+    int32_t  c_IscOpInputStride;
+    int32_t  c_IscOpInputsMax;
+    int32_t  c_IscOpInputOpBaseOffset;
+    int32_t  c_IscOpInputStatOffset;
+    int32_t  c_IscOpInputOpOffset;
+    int32_t  c_IscOpInputParamOffset;
     int32_t  c_AddSkillLine97;
     int32_t  c_RemoveSkillLine97;
     int32_t  c_WideStatSectionMaxBytes;
@@ -504,7 +518,6 @@ struct WsBindings {
     uint32_t c_SlChargeHolder;
 
     /* ── game.var (pointers) ── */
-    int32_t* var_TimeOfDayScale;
     int32_t* var_FreeSkillCost;
     void**   var_CurrentGame;
     void**   var_CurrentClient;
@@ -636,18 +649,79 @@ inline int32_t isc_row_count(uint8_t dc) { return table_row_count(dc, g_ws.f_dt_
 inline int32_t skillrow_charClass(const void* row) { return cfld<int8_t>(row, g_ws.f_skillrow_charClass); }
 
 inline bool is_extended(void* list) { return (sl_flags(list) & g_ws.c_SlExtended) != 0; }
+
+/* ── ItemStatCost row (typed reads): bits test the flags word, an unbound field reads 0, an unbound array reads empty ── */
+inline bool isc_flag(const void* row, uint32_t bit) {
+    return (cfld<uint32_t>(row, g_ws.f_isc_flags) & bit) != 0;
+}
+inline uint8_t isc_u8(const void* row, intptr_t off) { return cfld<uint8_t>(row, off); }
+inline uint16_t isc_u16(const void* row, intptr_t off) { return cfld<uint16_t>(row, off); }
+
 // The game image keeps "Signed" as a flags bit, not the field the spec names.
-inline bool is_signed_stat(void* row) { return (cfld<uint32_t>(row, g_ws.f_isc_flags) & g_ws.c_IscFlagSigned) != 0; }
-inline bool is_damage_related(void* row) { return cfld<int32_t>(row, g_ws.f_isc_Damagerelated) != 0; }
+inline bool is_signed_stat(const void* row) { return isc_flag(row, g_ws.c_IscFlagSigned); }
+inline bool is_damage_related(const void* row) { return isc_flag(row, g_ws.c_IscFlagDamagerelated); }
+inline bool isc_fmin(const void* row) { return isc_flag(row, g_ws.c_IscFlagFMin); }
+inline bool isc_fcallback(const void* row) { return isc_flag(row, g_ws.c_IscFlagFCallback); }
+inline bool isc_queue_changed(const void* row) { return isc_flag(row, g_ws.c_IscFlagQueueChanged); }
+
+inline bool isc_keep_zero(const void* row) { return isc_u8(row, g_ws.f_isc_keepZero) != 0; }
+inline bool isc_has_op_source(const void* row) { return isc_u8(row, g_ws.f_isc_hasOpSource) != 0; }
+inline bool isc_has_op_inputs(const void* row) { return isc_u8(row, g_ws.f_isc_hasOpInputs) != 0; }
+inline bool isc_recompute_on_change(const void* row) { return isc_u8(row, g_ws.f_isc_recomputeOnChange) != 0; }
+inline uint8_t isc_op(const void* row) { return isc_u8(row, g_ws.f_isc_op); }
+
+inline constexpr int32_t kIscOpStatCount = 3;
+// The "no stat" marker of opStat, dependents and the opInputs words.
+inline constexpr uint16_t kIscNoStat = 0xffff;
+
+// opStat[i] for i in [0, 3); kIscNoStat past the end or when unbound.
+inline uint16_t isc_op_stat(const void* row, int32_t i) {
+    if (i < 0 || i >= kIscOpStatCount) return kIscNoStat;
+    const uint16_t* base = cfld_ptr<uint16_t>(row, g_ws.f_isc_opStat);
+    return base ? base[i] : kIscNoStat;
+}
+
+// dependents[j]; kIscNoStat past the count or when unbound.
+inline uint16_t isc_dependent(const void* row, int32_t j) {
+    if (j < 0 || j >= g_ws.c_IscDependentsMax) return kIscNoStat;
+    const uint8_t* base = cfld_ptr<uint8_t>(row, g_ws.f_isc_dependents);
+    if (!base) return kIscNoStat;
+    uint16_t v;
+    std::memcpy(&v, base + static_cast<intptr_t>(j) * g_ws.c_IscDependentStride, sizeof(v));
+    return v;
+}
+
+// One record of opInputs; op == 0 ends the list.
+struct OpInput {
+    uint16_t opBase;
+    uint16_t stat;
+    uint8_t  op;
+    uint8_t  param;
+};
+
+// opInputs[i]; {kIscNoStat, kIscNoStat, 0, 0} past the count or when unbound.
+inline OpInput isc_op_input(const void* row, int32_t i) {
+    OpInput r{kIscNoStat, kIscNoStat, 0, 0};
+    if (i < 0 || i >= g_ws.c_IscOpInputsMax) return r;
+    const uint8_t* base = cfld_ptr<uint8_t>(row, g_ws.f_isc_opInputs);
+    if (!base) return r;
+    const uint8_t* rec = base + static_cast<intptr_t>(i) * g_ws.c_IscOpInputStride;
+    std::memcpy(&r.opBase, rec + g_ws.c_IscOpInputOpBaseOffset, sizeof(r.opBase));
+    std::memcpy(&r.stat, rec + g_ws.c_IscOpInputStatOffset, sizeof(r.stat));
+    r.op = rec[g_ws.c_IscOpInputOpOffset];
+    r.param = rec[g_ws.c_IscOpInputParamOffset];
+    return r;
+}
 
 int32_t base_read(void* list, uint32_t s, uint32_t l);
 int32_t eff_read(void* list, uint32_t s, uint32_t l);
 int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx);
+// apply_fmin for a row already in hand; `list` is the list the value was read from.
+int32_t fmin_adjust(const void* row, void* list, int32_t value);
 int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx, bool useEff);
 
 bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
               int32_t value, void* source);
-void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx);
 bool unit_set(void* unit, uint32_t s, uint32_t l, int32_t value);
 void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta);
 void attach_list(void* list, void* parent, void* unit, bool active, uint8_t dataCtx);
@@ -660,6 +734,30 @@ void propagate_delta(void* list, uint64_t key, int32_t delta, void* source,
                      void* poisonFrom, uint8_t dataCtx);
 void propagate_entries(void* list, void* parent, int32_t sign,
                        uint8_t dataCtx, EntryScope scope);
+
+/* ── Op engine (widestats_ops_*.cpp) ── */
+struct OpCtx {
+    uint8_t dataCtx;
+};
+
+// A list's data context is its owner unit's when it has one, else the caller's.
+inline uint8_t list_dc(const OpCtx& ctx, void* list) {
+    void* owner = sl_ownerUnit(list);
+    return owner ? unit_dataCtx(owner) : ctx.dataCtx;
+}
+
+// Own base + enabled modifiers' effective values + op-input terms for one key.
+int32_t op_aggregate(const OpCtx& ctx, void* list, uint64_t key);
+// Aggregate, apply the row's op to its targets, write the full entry, walk dependents; returns the aggregate.
+int32_t op_recompute(const OpCtx& ctx, void* list, uint64_t key, void* row, void* source);
+// Recomputes every full key of an extended list flagged for it whose row has recompute-on-change.
+void op_recompute_pass(const OpCtx& ctx, void* list);
+// op 1/11/13 form: the input `sv` is a percentage of `base`.
+int32_t add_percent(int32_t v, int32_t sv, int32_t base, uint32_t stat);
+// op 3/5/7 form: `p` is a percentage of `base`.
+int32_t add_percent_of(int32_t v, int32_t p, int32_t base, uint32_t stat);
+// Wrapper over op_recompute for the callers that still pass a stat and layer.
+void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx);
 
 /* ── Bit cursor over a game BitReader/BitWriter (§10 "Bit cursors") ──
  * The stream object is game-owned; its byte pointer, bit length, byte/bit
