@@ -62,6 +62,7 @@ struct GateState {
 GateState g_gates[] = {
     {"Crushing blow", nullptr, {false}},
     {"Timed stat effects", nullptr, {false}},
+    {"State stat send", nullptr, {false}},
 };
 
 GateState& gate_state(ws::Gate gate) { return g_gates[static_cast<size_t>(gate)]; }
@@ -417,6 +418,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_StatListCreateCooldown, "game.const.StatListCreateCooldown");
     RESOLVE_CONST(c_StatListCreateMonsterSection, "game.const.StatListCreateMonsterSection");
     RESOLVE_CONST(c_StatesFlagNoSend, "game.const.states_flag_nosend");
+    RESOLVE_CONST(c_StateBitsetMaxWords, "game.const.StateBitsetMaxWords");
     RESOLVE_CONST(c_StatListCreateTimed, "game.const.StatListCreateTimed");
     RESOLVE_CONST(c_MaxStackQuantity, "game.const.MaxStackQuantity");
     RESOLVE_CONST(c_CooldownFrameDivisor, "game.const.CooldownFrameDivisor");
@@ -549,6 +551,10 @@ static void install_gates(const ol_cr_bindings_t* b) {
         {"game.const.CrushingBlowMonsterDivisor", OL_CR_BIND_CONST}});
     gate_state(ws::Gate::TimedStat).blocker = first_missing(b, {
         {"game.const.StatListCreateTimed", OL_CR_BIND_CONST}});
+    gate_state(ws::Gate::StateSend).blocker = first_missing(b, {
+        {"game.field.StatesRow.flags", OL_CR_BIND_FIELD},
+        {"game.const.states_flag_nosend", OL_CR_BIND_CONST},
+        {"game.const.StateBitsetMaxWords", OL_CR_BIND_CONST}});
 }
 
 /* Bindings the item stat line renderer (1341) needs on top of the layout. */

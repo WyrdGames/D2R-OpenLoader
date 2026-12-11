@@ -439,6 +439,7 @@ struct WsBindings {
     uint32_t c_StatListCreateCooldown;
     uint32_t c_StatListCreateMonsterSection;
     uint8_t  c_StatesFlagNoSend;
+    int32_t  c_StateBitsetMaxWords;
     uint32_t c_StatListCreateTimed;
     int32_t  c_MaxStackQuantity;
     uint64_t c_MonsterStatKey;
@@ -627,7 +628,7 @@ inline bool effects_ready() {
 void release_effect(void* unit, EffectRecord* rec);
 
 /* Features whose constants must all be bound; a closed gate logs once and its calls return 0. */
-enum class Gate { CrushingBlow, TimedStat };
+enum class Gate { CrushingBlow, TimedStat, StateSend };
 bool gate_closed(Gate gate);
 
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
