@@ -56,12 +56,6 @@ int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
     return apply_fmin(list, s, v, dataCtx);
 }
 
-void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
-    void* row = g_ws.fn_ItemStatCostRow(dataCtx, statId);
-    if (!row) return;
-    op_recompute(OpCtx{dataCtx}, list, make_key(statId, layer), row, sl_ownerUnit(list));
-}
-
 static void record_poison(void* player, void* from, uint64_t key) {
     void* ownerU = sl_ownerUnit(from);
     const int32_t srcId = ownerU ? static_cast<int32_t>(unit_id(ownerU)) : -1;

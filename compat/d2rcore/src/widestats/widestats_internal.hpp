@@ -756,8 +756,6 @@ void op_recompute_pass(const OpCtx& ctx, void* list);
 int32_t add_percent(int32_t v, int32_t sv, int32_t base, uint32_t stat);
 // op 3/5/7 form: `p` is a percentage of `base`.
 int32_t add_percent_of(int32_t v, int32_t p, int32_t base, uint32_t stat);
-// Wrapper over op_recompute for the callers that still pass a stat and layer.
-void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx);
 
 /* ── Bit cursor over a game BitReader/BitWriter (§10 "Bit cursors") ──
  * The stream object is game-owned; its byte pointer, bit length, byte/bit
