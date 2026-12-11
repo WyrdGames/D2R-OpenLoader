@@ -47,7 +47,8 @@ public:
 
 	void ServeDataTables(ServiceFamilyContext& context, gamedata::DataTableProvider& provider) {
 		std::string missing;
-		dataTableGame_ = CreateDataTableGame(context.symbols, missing);
+		std::string unbacked;
+		dataTableGame_ = CreateDataTableGame(context.symbols, missing, unbacked);
 		if (dataTableGame_ == nullptr) {
 			context.log.Write(LogLevel::Warn, "Data tables are unavailable: the game symbol " + missing + " is not bound.");
 			return;
@@ -55,6 +56,9 @@ public:
 		if (!Listen() || !tables_.Enable(provider)) {
 			context.log.Write(LogLevel::Error, "Data tables are unavailable: the service could not be enabled.");
 			return;
+		}
+		if (!unbacked.empty()) {
+			context.log.Write(LogLevel::Warn, "Data tables the game does not back (they answer unsupported): " + unbacked + ".");
 		}
 		dataTables_                 = &provider;
 		context.gamedata.dataTables = dataTableGame_.get();

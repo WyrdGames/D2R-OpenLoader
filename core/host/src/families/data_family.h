@@ -24,7 +24,8 @@ struct GameSymbols;
 std::unique_ptr<gamedata::GameRuntime> CreateGameRuntime(const internal::ThreadQueues& threads,
                                                          const runtime::LifecycleServiceProvider& lifecycle);
 std::unique_ptr<gamedata::CustomTableGame> CreateCustomTableGame(runtime::ResourceServiceProvider& resource);
-// Null unless every table's symbols are bound; `missing` then names the first one that is not.
-std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* symbols, std::string& missing);
+// Null unless the table getter and every lookup key are bound, `missing` then names the first that is not; `unbacked` lists the tables without a slot or row size.
+std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* symbols, std::string& missing,
+                                                             std::string& unbacked);
 
 }

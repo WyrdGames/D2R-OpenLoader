@@ -73,7 +73,7 @@ constexpr TableName Names[] = {
 	{"mon_prop"},
 	{"mon_type"},
 	{"mon_umod"},
-	{"levels", IdKey::Byte},
+	{"levels", IdKey::Word},
 	{"level_groups"},
 	{"level_defs"},
 	{"lvl_prest"},
@@ -106,7 +106,8 @@ constexpr TableName Names[] = {
 static_assert(std::size(Names) == static_cast<size_t>(D2RL::DataTables::TableId::TreasureClasses) + 1);
 
 struct TableLayout {
-	uint32_t                  slot = 0; // qword index of the row pointer in a table set; the row count is the next qword
+	bool                      backed = false; // false: the table's slot or row size is not bound, so the table is not served
+	uint32_t                  slot   = 0; // qword index of the row pointer in a table set; the row count is the next qword
 	gamedata::TableDescriptor shape;
 };
 
@@ -128,6 +129,9 @@ public:
 			return false;
 		}
 		const TableLayout& layout = layouts_[id];
+		if (!layout.backed) {
+			return false;
+		}
 		const auto*        entry  = static_cast<const uint64_t*>(tables) + layout.slot;
 		if ((entry[1] >> 32) != 0) {
 			return false;
@@ -151,7 +155,8 @@ private:
 
 }
 
-std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* symbols, std::string& missing) {
+std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* symbols, std::string& missing,
+                                                             std::string& unbacked) {
 	const auto tableSet = symbols != nullptr ? symbols->Fn<TableSetFn>(TableSetSymbol) : nullptr;
 	if (tableSet == nullptr) {
 		missing = TableSetSymbol;
@@ -160,11 +165,13 @@ std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* 
 	Layouts layouts {};
 	for (size_t id = 1; id < layouts.size(); ++id) {
 		const TableName& table = Names[id];
-		const auto       bind  = [&](const char* member, uint32_t& value) {
+		const auto       bind  = [&](const char* member, uint32_t& value, std::string* absent) {
 			std::string name  = std::string("game.const.data_table.") + table.name + '.' + member;
 			const auto  bound = symbols->Const(name.c_str());
 			if (!bound) {
-				missing = std::move(name);
+				if (absent != nullptr) {
+					*absent = std::move(name);
+				}
 				return false;
 			}
 			value = static_cast<uint32_t>(*bound);
@@ -172,10 +179,14 @@ std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* 
 		};
 		TableLayout& layout = layouts[id];
 		layout.shape.idKind = static_cast<uint8_t>(table.id);
-		if (!bind("slot", layout.slot) || !bind("row_size", layout.shape.rowSize) ||
-		    (table.id > IdKey::RowIndex && !bind("id_offset", layout.shape.idOffset)) ||
-		    (table.code && !bind("code_offset", layout.shape.codeOffset))) {
+		// The lookup keys are required for every table; a missing slot or row size only unbacks the one table.
+		if ((table.id > IdKey::RowIndex && !bind("id_offset", layout.shape.idOffset, &missing)) ||
+		    (table.code && !bind("code_offset", layout.shape.codeOffset, &missing))) {
 			return nullptr;
+		}
+		layout.backed = bind("slot", layout.slot, nullptr) && bind("row_size", layout.shape.rowSize, nullptr);
+		if (!layout.backed) {
+			unbacked += (unbacked.empty() ? "" : ", ") + std::string(table.name);
 		}
 	}
 	return std::make_unique<HostDataTableGame>(tableSet, layouts);

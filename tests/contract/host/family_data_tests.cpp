@@ -272,10 +272,11 @@ void MissingTxt() {
 	CHECK(s.host.Logged("the matching source TXT is unavailable"));
 }
 
-// Two unbound symbols: one line names the first in table order and nothing is enabled.
+// Two unbound lookup keys: one line names the first in table order and nothing is enabled.
 void DataMissingSymbol() {
 	Session s("data_missing_symbol", false);
 	s.resolver.symbols = DataTableSymbols();
+	CHECK_EQ(s.resolver.symbols.erase("game.const.data_table.mon_pet.slot"), size_t {1});
 	CHECK_EQ(s.resolver.symbols.erase("game.const.data_table.levels.id_offset"), size_t {1});
 	CHECK_EQ(s.resolver.symbols.erase("game.const.data_table.items.code_offset"), size_t {1});
 	s.Attach();
@@ -286,6 +287,7 @@ void DataMissingSymbol() {
 	CHECK(s.Game().dataTables == nullptr);
 	CHECK(s.host.Logged("Data tables are unavailable: the game symbol game.const.data_table.levels.id_offset is not bound."));
 	CHECK(!s.host.Logged("items.code_offset"));
+	CHECK(!s.host.Logged("Data tables the game does not back"));
 	s.hub.gameCreate(1);
 	CHECK_EQ(FindRecord("tables-loaded:"), -1);
 }
@@ -293,7 +295,7 @@ void DataMissingSymbol() {
 void DataTables() {
 	const FakeRow skills[]    = {{{0, 0, 7, 0}}, {{0, 0, 0x2c, 0x01}}, {{0, 0, 9, 0}}};
 	const FakeRow skillDesc[] = {{{1}}, {{2}}};
-	const FakeRow levels[]    = {{{0, 0, 0, 0, 3}}, {{0, 0, 0, 0, 5}}};
+	const FakeRow levels[]    = {{{0, 0, 0, 0, 3, 1}}, {{0, 0, 0, 0, 5}}};
 	const FakeRow items[]     = {{{0, 0, 0, 0, 'a', 'a', 'a', 'a'}}, {{0, 0, 0, 0, 'b', 'b', 'b', 'b'}}};
 	FillTable(DT::TableId::Skills, skills, std::size(skills));
 	FillTable(DT::TableId::SkillDesc, skillDesc, std::size(skillDesc));
@@ -335,12 +337,46 @@ void DataTables() {
 	CHECK(byId(DT::TableId::Skills, 0x2c) == DT::Result::NotFound);
 	CHECK(byId(DT::TableId::Levels, 5) == DT::Result::Success);
 	CHECK(row.row == &levels[1]);
+	// The Levels id is 16 bits: the high byte takes part, and the low byte alone does not match.
+	CHECK(byId(DT::TableId::Levels, 0x103) == DT::Result::Success);
+	CHECK(row.row == &levels[0]);
+	CHECK(byId(DT::TableId::Levels, 3) == DT::Result::NotFound);
 	CHECK(byId(DT::TableId::Items, 1) == DT::Result::Success);
 	CHECK(row.row == &items[1]);
 	CHECK(byId(DT::TableId::SkillDesc, 0) == DT::Result::Unsupported);
 	CHECK(service->findRowByCode(context, DT::Bank::Rotw, DT::TableId::Items, DT::MakeFourCC('b', 'b', 'b', 'b'), &row) ==
 	      DT::Result::Success);
 	CHECK(row.row == &items[1]);
+}
+
+// A table without a slot is unbacked: its lookups answer unsupported, the service stays up and the others serve rows.
+void DataTableUnbacked() {
+	const FakeRow skills[] = {{{0, 0, 7, 0}}};
+	FillTable(DT::TableId::Skills, skills, std::size(skills));
+
+	Session s("data_table_unbacked", false);
+	s.resolver.symbols = DataTableSymbols();
+	CHECK_EQ(s.resolver.symbols.erase("game.const.data_table.plr_mode.slot"), size_t {1});
+	CHECK_EQ(s.resolver.symbols.erase("game.const.data_table.mon_pet.row_size"), size_t {1});
+	s.Attach();
+	const void* table = nullptr;
+	CHECK(s.Query(8, &table) == internal::compat::QueryResult::Success);
+	const auto* service = static_cast<const D2RL::DataTableService*>(table);
+	CHECK(service != nullptr && s.Game().dataTables != nullptr);
+	CHECK(s.host.Logged("Data tables the game does not back (they answer unsupported): plr_mode, mon_pet."));
+	s.hub.gameCreate(1);
+
+	const D2RL::PluginContext* context = s.PluginContext();
+	DT::TableView              view {};
+	view.structSize = DT::TableViewSize;
+	DT::RowView row {};
+	row.structSize = DT::RowViewSize;
+	CHECK(service->getTable(context, DT::Bank::Rotw, DT::TableId::PlrMode, &view) == DT::Result::Unsupported);
+	CHECK(service->getRow(context, DT::Bank::Rotw, DT::TableId::MonPet, 0, &row) == DT::Result::Unsupported);
+	CHECK(service->getTable(context, DT::Bank::Rotw, DT::TableId::Skills, &view) == DT::Result::Success);
+	CHECK(view.rows == skills && view.rowCount == 1);
+	CHECK(service->findRowById(context, DT::Bank::Rotw, DT::TableId::Skills, 7, &row) == DT::Result::Success);
+	CHECK(row.row == &skills[0]);
 }
 
 void Runtime() {
@@ -373,7 +409,7 @@ int main(int argc, char** argv) {
 	openloader::test::DisableErrorDialogs();
 	const std::map<std::string, void (*)()> scenarios {
 		{"unbacked", Unbacked}, {"packed_tables", PackedTables}, {"missing_txt", MissingTxt}, {"game_runtime", Runtime},
-		{"data_missing_symbol", DataMissingSymbol}, {"data_tables", DataTables}};
+		{"data_missing_symbol", DataMissingSymbol}, {"data_tables", [] { DataTables(); DataTableUnbacked(); }}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_data_contract_tests <scenario>\n");
