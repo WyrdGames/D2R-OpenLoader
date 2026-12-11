@@ -126,8 +126,8 @@ if(OPENLOADER_WINDOWS_TARGETS)
     add_executable(ol_host_family_items_tests family_items_tests.cpp)
     target_link_libraries(ol_host_family_items_tests PRIVATE ol_gamedata_test_support)
     target_compile_options(ol_host_family_items_tests PRIVATE /W4 /permissive- /utf-8)
-    foreach(scenario IN ITEMS FullResolverEnablesItemInteraction AnyMissingSymbolLeavesItemInteractionUnavailable
-            InventoryStaysUnavailable NoRuntimeEnablesNothing GridEventReachesListener)
+    foreach(scenario IN ITEMS FullResolverEnablesItemInteraction AnyMissingSymbolDisablesAffectedServices
+            FullResolverEnablesInventory NoRuntimeEnablesNothing GridEventReachesListener InventoryQueriesReachFakeGame)
         add_test(NAME contract.host.family_items.${scenario} COMMAND ol_host_family_items_tests ${scenario})
         set_tests_properties(contract.host.family_items.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()

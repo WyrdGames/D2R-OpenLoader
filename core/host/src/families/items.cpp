@@ -25,7 +25,7 @@ constexpr uint32_t HostDispatchedContainers = ContainerBit(ItemContainer::Invent
                                               ContainerBit(ItemContainer::PersonalStash) | ContainerBit(ItemContainer::SharedStash) |
                                               ContainerBit(ItemContainer::Belt);
 
-// ItemInteraction (17). Inventory (5) stays off until its game symbols are bound and its page paths are backed; Item (15) is not served here.
+// ItemInteraction (17) and Inventory (5); Item (15) is not served here.
 class ItemFamily final : public ServiceFamily, private internal::GameEventSink {
 public:
 	explicit ItemFamily(const ServiceFamilyContext& context) : context_(context), interaction_(HostDispatchedContainers) {}
@@ -63,6 +63,16 @@ public:
 			enabled_.push_back(D2RL::ServiceId::ItemInteraction);
 			subscribed_ = context_.events != nullptr && context_.events->Subscribe(*this);
 		}
+		missing.clear();
+		inventory_ = CreateInventoryGame(*context_.symbols, missing);
+		if (inventory_ == nullptr) {
+			NotEnabled("Inventory (service 5)", missing);
+		} else {
+			context_.gamedata.inventory = inventory_.get();
+			if (context_.tables.Enable(services->Inventory())) {
+				enabled_.push_back(D2RL::ServiceId::Inventory);
+			}
+		}
 		return !enabled_.empty();
 	}
 
@@ -94,11 +104,15 @@ private:
 		if (context_.gamedata.itemInteractions == &interaction_) {
 			context_.gamedata.itemInteractions = nullptr;
 		}
+		if (context_.gamedata.inventory == inventory_.get()) {
+			context_.gamedata.inventory = nullptr;
+		}
 	}
 
 	ServiceFamilyContext                     context_; // the context's members outlive the family
 	GridEventInteractionGame                 interaction_;
 	std::unique_ptr<gamedata::GameUnits>     units_;
+	std::unique_ptr<gamedata::InventoryGame> inventory_;
 	std::vector<D2RL::ServiceId>             enabled_;
 	bool                                     subscribed_ = false;
 };
