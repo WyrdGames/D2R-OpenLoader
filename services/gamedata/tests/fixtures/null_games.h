@@ -165,6 +165,8 @@ public:
 	D2RL::Inventory::Result ExecuteLocalMove(uint64_t page, D2RL::Inventory::LocalPlayerPageMoveKind kind, uint32_t x, uint32_t y) noexcept override { return {}; }
 	void* PageLocalPlayer() noexcept override { return {}; }
 	D2RL::Inventory::Result CheckCustomGrid(void* player, uint32_t width, uint32_t height) noexcept override { return {}; }
+	bool ReadSavedItemPlacement(void*, uint8_t&, uint32_t&, uint32_t&, uint8_t&, uint8_t&) noexcept override { return false; }
+	bool PlaceSavedCustomPageItem(void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint8_t, uint8_t) noexcept override { return false; }
 };
 
 }

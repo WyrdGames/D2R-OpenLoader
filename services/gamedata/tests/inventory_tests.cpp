@@ -28,6 +28,11 @@ struct FakeItem {
 	FakeItem*             next      = nullptr;
 	std::vector<uint32_t> typeRows;
 	uint32_t              classId = 0;
+	uint8_t               page    = 6;
+	uint32_t              x       = 0;
+	uint32_t              y       = 0;
+	uint8_t               width   = 1;
+	uint8_t               height  = 1;
 };
 
 struct FakeInventory {
@@ -76,10 +81,10 @@ public:
 	uint32_t                    lastX = 0, lastY = 0;
 	uint64_t                    lastPage = 0;
 
-	void* UnitInventory(void* unit) noexcept override { return static_cast<FakePlayer*>(unit)->inventory; }
+	void* UnitInventory(void* unit) noexcept override { return unit != nullptr ? static_cast<FakePlayer*>(unit)->inventory : nullptr; }
 	void* FirstItem(void* inventory) noexcept override { return static_cast<FakeInventory*>(inventory)->first; }
 	void* NextItem(void* item) noexcept override { return static_cast<FakeItem*>(item)->next; }
-	bool  IsItemUnit(void* unit) noexcept override { return static_cast<FakeItem*>(unit)->isItem; }
+	bool  IsItemUnit(void* unit) noexcept override { return unit != nullptr && static_cast<FakeItem*>(unit)->isItem; }
 	void* CursorItem(void* inventory) noexcept override { return static_cast<FakeInventory*>(inventory)->cursor; }
 	void* EquippedItem(void* inventory, int32_t bodyLocation) noexcept override {
 		auto& equipped = static_cast<FakeInventory*>(inventory)->equipped;
@@ -134,6 +139,41 @@ public:
 		gridWidth  = width;
 		gridHeight = height;
 		return player == nullptr ? Result::Unavailable : gridResult;
+	}
+	std::map<std::pair<uint32_t, uint32_t>, void*> placedCells;
+	int                                            placedCount = 0;
+	bool ReadSavedItemPlacement(void* item, uint8_t& page, uint32_t& x, uint32_t& y, uint8_t& width, uint8_t& height) noexcept override {
+		if (item == nullptr || !IsItemUnit(item)) {
+			return false;
+		}
+		const auto* fake = static_cast<FakeItem*>(item);
+		page             = fake->page;
+		x                = fake->x;
+		y                = fake->y;
+		width            = fake->width;
+		height           = fake->height;
+		return true;
+	}
+	bool PlaceSavedCustomPageItem(void* inventory, void* item, uint32_t pageWidth, uint32_t pageHeight, uint32_t x, uint32_t y,
+	                              uint8_t itemWidth, uint8_t itemHeight) noexcept override {
+		if (inventory == nullptr || item == nullptr || itemWidth == 0 || itemHeight == 0 || x >= pageWidth || y >= pageHeight ||
+		    itemWidth > pageWidth - x || itemHeight > pageHeight - y) {
+			return false;
+		}
+		for (uint32_t yy = y; yy < y + itemHeight; ++yy) {
+			for (uint32_t xx = x; xx < x + itemWidth; ++xx) {
+				if (placedCells.count({xx, yy}) != 0) {
+					return false;
+				}
+			}
+		}
+		for (uint32_t yy = y; yy < y + itemHeight; ++yy) {
+			for (uint32_t xx = x; xx < x + itemWidth; ++xx) {
+				placedCells[{xx, yy}] = item;
+			}
+		}
+		++placedCount;
+		return true;
 	}
 };
 
@@ -1096,6 +1136,127 @@ GAMEDATA_TEST(PageUseValidity) {
 	pages.ReleasePageUse(use);
 	CHECK(service->configurePlayerPage(&owner.context, handle, &resized) == Result::Success);
 	CHECK(!pages.PageUseValid(use));
+}
+
+GAMEDATA_TEST(SavedPageLoadWithoutProvider) {
+	Fixture f;
+	auto&   pages = f.Provider();
+	CHECK(pages.SavedPageLoadBegin(nullptr, &f.player) == nullptr);
+	uint32_t w = 99, h = 99;
+	CHECK(!pages.NativeGridDimensions(w, h));
+	CHECK(!pages.SavedPageLoadEnd(nullptr, true));
+}
+
+GAMEDATA_TEST(SavedPageLoadAndPlacement) {
+	Fixture        f;
+	auto&          owner   = f.Owner("test.owner");
+	const auto*    service = f.Service(owner);
+	const uint64_t handle  = f.Register(owner);
+	PlayerPageConfiguration config {PlayerPageConfigurationSize, 0, 10, 4};
+	CHECK(service->configurePlayerPage(&owner.context, handle, &config) == Result::Success);
+
+	// Charselect safety: LocalPlayer() is null and caller is not on UI thread.
+	f.units.local         = nullptr;
+	f.game.localPlayer    = nullptr;
+	f.host.runtime.uiThread = false;
+
+	auto&    pages = f.Provider();
+	uint32_t w = 0, h = 0;
+	CHECK(pages.NativeGridDimensions(w, h));
+	CHECK_EQ(w, 10u);
+	CHECK_EQ(h, 4u);
+
+	PolicyLog            policyLog;
+	PlayerPageItemPolicy policy {PlayerPageItemPolicySize, 0, handle, &RecordPolicy, &policyLog};
+	CHECK(service->configurePlayerPageItemPolicy(&owner.context, &policy) == Result::Success);
+
+	// Allow and RemoveOnly both succeed and place items.
+	void* token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	CHECK(token != nullptr);
+	FakeItem itemAllow;
+	itemAllow.page   = 6;
+	itemAllow.x      = 0;
+	itemAllow.y      = 0;
+	itemAllow.width  = 2;
+	itemAllow.height = 2;
+	itemAllow.typeRows = {2};
+	void* ptrAllow   = &itemAllow;
+	policyLog.answer = static_cast<uint32_t>(ItemPolicyDecision::Allow);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrAllow, nullptr), 1);
+	CHECK(policyLog.last.reason == ItemPlacementReason::SavedItemRestore);
+
+	FakeItem itemRemoveOnly;
+	itemRemoveOnly.page   = 6;
+	itemRemoveOnly.x      = 2;
+	itemRemoveOnly.y      = 0;
+	itemRemoveOnly.width  = 1;
+	itemRemoveOnly.height = 2;
+	void* ptrRemove       = &itemRemoveOnly;
+	policyLog.answer      = static_cast<uint32_t>(ItemPolicyDecision::RemoveOnly);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrRemove, nullptr), 1);
+	CHECK_EQ(f.game.placedCount, 2);
+	CHECK(pages.SavedPageLoadEnd(token, true));
+
+	// Reject policy fails placement and faults the load scope.
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	CHECK(token != nullptr);
+	FakeItem itemReject;
+	itemReject.page   = 6;
+	itemReject.x      = 5;
+	itemReject.y      = 0;
+	void* ptrReject   = &itemReject;
+	policyLog.answer  = static_cast<uint32_t>(ItemPolicyDecision::Reject);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrReject, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	// Out-of-bounds and overlapping cells fail closed.
+	policyLog.answer = static_cast<uint32_t>(ItemPolicyDecision::Allow);
+	token            = pages.SavedPageLoadBegin(nullptr, &f.player);
+	FakeItem oob;
+	oob.page   = 6;
+	oob.x      = 9;
+	oob.y      = 0;
+	oob.width  = 2;
+	oob.height = 1;
+	void* ptrOob = &oob;
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrOob, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	FakeItem overlap;
+	overlap.page   = 6;
+	overlap.x      = 1;
+	overlap.y      = 1;
+	overlap.width  = 1;
+	overlap.height = 1;
+	void* ptrOverlap = &overlap;
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrOverlap, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	// Null player, null inventory, null item, and non-null parentSlot fail closed without crashing.
+	token = pages.SavedPageLoadBegin(nullptr, nullptr);
+	CHECK(token != nullptr);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, nullptr, &ptrAllow, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	FakePlayer noInv {8, nullptr};
+	token = pages.SavedPageLoadBegin(nullptr, &noInv);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &noInv, &ptrAllow, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	void* nullItem = nullptr;
+	void* parent   = &itemAllow;
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, nullptr, nullptr), 0);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &nullItem, nullptr), 0);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrAllow, &parent), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	// Provider quiesce mid-load fails SavedPageLoadEnd and releases page use cleanly.
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	CHECK(token != nullptr);
+	f.Provider().QuiesceOwner(owner.key);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
 }
 
 int main(int argc, char** argv) {

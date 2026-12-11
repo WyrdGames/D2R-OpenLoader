@@ -278,6 +278,10 @@ typedef int32_t (OL_CALL *ol_item_grid_event_cb)(const ol_item_grid_event* event
 /* clientId == OL_PLUGIN_PACKET_FROM_HOST means host->client; any other value is client->host. */
 #define OL_PLUGIN_PACKET_FROM_HOST 0xFFFFFFFFu
 typedef void (OL_CALL *ol_plugin_packet_cb)(uint32_t clientId, const uint8_t* packet, size_t size) OL_NOEXCEPT_TYPE;
+typedef void* (OL_CALL *ol_saved_page_load_begin_cb)(void* game, void* player) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_saved_page_place_cb)(void* token, void* game, void* player, void** item, void** parentSlot) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_saved_page_load_end_cb)(void* token, int32_t loadSucceeded) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_native_page_grid_dimensions_cb)(uint32_t* width, uint32_t* height) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -296,6 +300,10 @@ typedef struct ol_core_callbacks {
     ol_ui_message_cb onUiMessage;          /* a UI message the game is about to handle */
     ol_item_grid_event_cb onItemGridEvent; /* before the game acts on the item */
     ol_plugin_packet_cb onPluginPacket;    /* a plugin-channel packet; `packet` is valid during the call */
+    ol_saved_page_load_begin_cb onSavedPageLoadBegin;
+    ol_saved_page_place_cb onSavedPagePlace;
+    ol_saved_page_load_end_cb onSavedPageLoadEnd;
+    ol_native_page_grid_dimensions_cb onNativePageGridDimensions;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

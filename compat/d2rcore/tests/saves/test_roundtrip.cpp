@@ -104,6 +104,7 @@ struct Stat {
 
 struct ItemSpec {
     Quality quality = kNormal;
+    uint8_t page = 0;
     uint32_t flags = 0x10;
     int32_t autoAffix = -1;
     uint32_t prefix = 0, suffix = 0;
@@ -241,6 +242,7 @@ Bytes item_record(const ItemSpec& it) {
     w.put(it.flags | 0x00080000u, 32);
     w.put(5, 8);
     w.put(it.quality, 4);
+    w.put(it.page, 4);
     w.put(it.autoAffix >= 0 ? 1u : 0u, 1);
     if (it.autoAffix >= 0) w.put(static_cast<uint32_t>(it.autoAffix), 16);
     if (it.quality == kMagic) {
@@ -579,6 +581,8 @@ uint32_t decode_item_original(void* ctx, const uint8_t* data, int64_t size, int3
     ItemSpec& f = item->fields;
     item->data.flags = flags(&in, 32);
     f.quality = static_cast<Quality>(bit_read(&in, 4));
+    f.page = static_cast<uint8_t>(bit_read(&in, 4));
+    item->data.page = f.page;
     if (bit_read(&in, 1)) f.autoAffix = static_cast<int32_t>(affix(&in, 11));
     if (f.quality == kMagic) {
         f.prefix = affix(&in, 11);
@@ -627,6 +631,27 @@ int32_t read_items_original(void* game, void* player, void* request, uint32_t ve
 }
 
 int32_t place_item_original(void*, void*, void**, void**) { return 0; }
+
+bool g_page6_provider_enabled = false;
+int g_page6_placed = 0;
+int g_page6_token = 1;
+
+void* page6_load_begin(void*, void*) {
+    return g_page6_provider_enabled ? &g_page6_token : nullptr;
+}
+
+int32_t page6_place(void* token, void*, void* player, void** item, void** parentSlot) {
+    if (!g_page6_provider_enabled || token != &g_page6_token || !player || !item || !*item || (parentSlot && *parentSlot))
+        return 0;
+    auto* unit = static_cast<Unit*>(*item);
+    if (unit->type != kItemType || !unit->data || static_cast<ItemData*>(unit->data)->page != 6) return 0;
+    ++g_page6_placed;
+    return 1;
+}
+
+bool page6_load_end(void* token, bool loadSucceeded) {
+    return g_page6_provider_enabled && token == &g_page6_token && loadSucceeded;
+}
 
 int32_t process_save_original(void* game, void* client, const uint8_t* data, uint32_t size, void** outPlayer, void*,
                               uint32_t, uint32_t, uint32_t version) {
@@ -706,6 +731,7 @@ int32_t serialize_item_original(void* unit, void* buffer, int64_t capacity, int3
     auto* rareName = ex<int32_t(void*, uint32_t, uint32_t)>(1236);
     flags(&out, item->data.flags, 32);
     bit_write(&out, f.quality, 4);
+    bit_write(&out, item->data.page, 4);
     affix(&out, f.autoAffix >= 0 ? 1u : 0u, 1);
     if (f.autoAffix >= 0) affix(&out, static_cast<uint32_t>(f.autoAffix), 11);
     if (f.quality == kMagic) {
@@ -929,6 +955,9 @@ void bind_game(ol::cr::Bindings& reg) {
     b.fn("game.fn.ReadItemsByVersion.original", &read_items_original);
     b.fn("game.fn.DecodeItem.original", &decode_item_original);
     b.fn("game.fn.PlaceDecodedSaveItem.original", &place_item_original);
+    b.fn("svc.inventory.saved_page_load_begin", &page6_load_begin);
+    b.fn("svc.inventory.saved_page_place", &page6_place);
+    b.fn("svc.inventory.saved_page_load_end", &page6_load_end);
     b.fn("game.fn.SerializeItem.original", &serialize_item_original);
     b.fn("game.fn.WritePlayerSaveWithEnvironmentCapture.original", &write_player_original);
     b.fn("game.fn.WritePlayerSaveIntro.original", &intro_original);
@@ -1137,12 +1166,69 @@ void test_extended_files_need_the_setting() {
     g_world = nullptr;
 }
 
+void test_page6_round_trip() {
+    SaveSpec spec;
+    spec.stats = {{kStatLevel, 0, 150}};
+    ItemSpec custom;
+    custom.quality = kMagic;
+    custom.page = 6;
+    custom.prefix = 12;
+    custom.suffix = 34;
+    custom.stats = {{0, 0, 10}};
+    spec.items = {custom};
+    const SaveSet files = fixture(spec);
+
+    Process process(kExtendedConfig);
+
+    // Without a custom page-6 provider configured, loading fails closed and logs the error.
+    g_page6_provider_enabled = false;
+    g_page6_placed = 0;
+    g_errors.clear();
+    {
+        World world;
+        g_world = &world;
+        Upload up(files);
+        void* player = nullptr;
+        CR_CHECK(load_character(up, &player) != 0);
+        CR_CHECK_EQ(g_page6_placed, 0);
+        const bool logged = std::any_of(g_errors.begin(), g_errors.end(), [](const std::string& e) {
+            return e.find("no custom player inventory provider is configured") != std::string::npos;
+        });
+        CR_CHECK(logged);
+        g_world = nullptr;
+    }
+
+    // With a custom page-6 provider configured, loading places the item and saving round-trips byte-for-byte.
+    g_page6_provider_enabled = true;
+    g_page6_placed = 0;
+    g_errors.clear();
+    {
+        World world;
+        g_world = &world;
+        Upload up(files);
+        void* player = nullptr;
+        CR_CHECK_EQ(load_character(up, &player), 0);
+        CR_CHECK(player != nullptr);
+        CR_CHECK_EQ(g_page6_placed, 1);
+        CR_CHECK_EQ(world.player->items.size(), size_t{1});
+        CR_CHECK_EQ(world.player->items[0]->data.page, uint8_t{6});
+        save_all(&up.client);
+        CR_CHECK_EQ(world.commits, 1);
+        CR_CHECK(world.disk.character == files.character);
+        report_errors();
+        CR_CHECK(g_errors.empty());
+        g_world = nullptr;
+    }
+    g_page6_provider_enabled = false;
+}
+
 } // namespace
 
 int main() {
     test_extended_round_trip();
     test_dropped_tabs_are_not_committed();
     test_extended_files_need_the_setting();
+    test_page6_round_trip();
     std::fprintf(stderr, "%d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }

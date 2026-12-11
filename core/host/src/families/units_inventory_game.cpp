@@ -29,6 +29,14 @@ bool ReadBytes(const void* base, size_t offset, void* out, size_t size) noexcept
 }
 
 template <class T>
+bool TryRead(const void* base, size_t offset, T& out) noexcept {
+	if (base == nullptr) {
+		return false;
+	}
+	return ReadBytes(base, offset, &out, sizeof(T));
+}
+
+template <class T>
 T Read(const void* base, size_t offset) noexcept {
 	T value {};
 	if (base != nullptr) {
@@ -51,6 +59,16 @@ void CallVoid(void (*fn)(A...), std::type_identity_t<A>... args) noexcept {
 	__try {
 		fn(args...);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+}
+
+template <class... A>
+bool CallVoidOk(void (*fn)(A...), std::type_identity_t<A>... args) noexcept {
+	__try {
+		fn(args...);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
 	}
 }
 
@@ -220,6 +238,10 @@ using ItemByteFn      = uint8_t (*)(void* item);
 using ItemIndexFn     = int32_t (*)(void* item, int32_t value);
 using WideUnitStatFn  = int32_t (*)(void* unit, uint32_t statId, uint32_t layer);
 using CountFn         = uint32_t (*)();
+using ItemSizeFn      = void (*)(void* item, uint8_t* width, uint8_t* height, const char* file, int32_t line);
+using SetUnitModeFn   = int32_t (*)(void* unit, int32_t mode);
+using ItemSetByteFn   = void (*)(void* item, uint8_t value);
+using PlaceInGridFn   = int32_t (*)(void* inventory, void* item, uint32_t x, uint32_t y, int32_t grid, uint32_t zero, uint8_t page);
 
 // One item's stored position as the game's location record reports it.
 struct Location {
@@ -255,6 +277,11 @@ public:
 		  firstStashTab_(r.Fn<InventoryItemFn>("game.fn.shared_stash_first_tab")),
 		  localPlayerIndex_(r.Fn<CountFn>("game.fn.client_local_player_index")),
 		  playerByIndex_(r.Fn<PlayerByIndexFn>("game.fn.client_player_by_index")),
+		  itemSize_(r.Fn<ItemSizeFn>("game.fn.item_get_size")),
+		  setUnitMode_(r.Fn<SetUnitModeFn>("game.fn.item_set_mode")),
+		  setBodyLocation_(r.Fn<ItemSetByteFn>("game.fn.item_set_body_location")),
+		  setInventoryPage_(r.Fn<ItemSetByteFn>("game.fn.item_set_inventory_page")),
+		  placeInGrid_(r.Fn<PlaceInGridFn>("game.fn.inventory_place_in_grid")),
 		  clientSession_(r.Var("game.var.client_session")),
 		  unitKind_(r.Field("game.field.unit.kind")),
 		  unitId_(r.Field("game.field.unit.id")),
@@ -524,6 +551,55 @@ public:
 		return width != gridW || height != gridH ? Result::Unsupported : Result::Success;
 	}
 
+	bool ReadSavedItemPlacement(void* item, uint8_t& page, uint32_t& x, uint32_t& y, uint8_t& width, uint8_t& height) noexcept override {
+		page   = 0xff;
+		x      = 0;
+		y      = 0;
+		width  = 0;
+		height = 0;
+		if (!IsItemUnit(item)) {
+			return false;
+		}
+		const Location loc = ReadLocation(item);
+		if (loc.page == 0xff) {
+			return false;
+		}
+		uint8_t        w   = 0;
+		uint8_t        h   = 0;
+		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__)) {
+			return false;
+		}
+		page   = loc.page;
+		x      = loc.x;
+		y      = loc.y;
+		width  = w;
+		height = h;
+		return true;
+	}
+
+	bool PlaceSavedCustomPageItem(void* inventory, void* item, uint32_t pageWidth, uint32_t pageHeight, uint32_t x, uint32_t y,
+	                              uint8_t itemWidth, uint8_t itemHeight) noexcept override {
+		if (inventory == nullptr || item == nullptr || itemWidth == 0 || itemHeight == 0) {
+			return false;
+		}
+		if (x >= pageWidth || y >= pageHeight || itemWidth > pageWidth - x || itemHeight > pageHeight - y) {
+			return false;
+		}
+		if (!CustomPageCellsFree(inventory, pageWidth, pageHeight, x, y, itemWidth, itemHeight)) {
+			return false;
+		}
+		const uint8_t page = static_cast<uint8_t>(pageCustom_);
+		(void)Call(setUnitMode_, 0, item, static_cast<int32_t>(modeStored_));
+		uint32_t mode = UINT32_MAX;
+		if (!TryRead(item, unitMode_, mode) || mode != modeStored_) {
+			return false;
+		}
+		if (!CallVoidOk(setBodyLocation_, item, uint8_t {0}) || !CallVoidOk(setInventoryPage_, item, page)) {
+			return false;
+		}
+		return Call(placeInGrid_, 0, inventory, item, x, y, INT32_MIN, 0u, page) == 1;
+	}
+
 private:
 	// The reference gives up past 0xfff tabs of 16 bytes.
 	static constexpr size_t MaxStashTabs    = 0xfff;
@@ -535,7 +611,9 @@ private:
 		if (locationSize_ > sizeof(raw)) {
 			return location;
 		}
-		CallVoid(itemLocation_, reinterpret_cast<int32_t*>(raw), item);
+		if (!CallVoidOk(itemLocation_, reinterpret_cast<int32_t*>(raw), item)) {
+			return location;
+		}
 		location.page         = Read<uint8_t>(raw, locationPage_);
 		location.x            = Read<uint16_t>(raw, locationX_);
 		location.y            = Read<uint16_t>(raw, locationY_);
@@ -572,6 +650,55 @@ private:
 		return D2RL::Items::ItemContainer::Unknown;
 	}
 
+	static bool CellsRectangleFree(void* const* cells, uint32_t gw, uint32_t x, uint32_t y, uint32_t w, uint32_t h) noexcept {
+		__try {
+			for (uint32_t yy = y; yy < y + h; ++yy) {
+				for (uint32_t xx = x; xx < x + w; ++xx) {
+					if (cells[static_cast<size_t>(yy) * gw + xx] != nullptr) {
+						return false;
+					}
+				}
+			}
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	bool CustomPageCellsFree(void* inventory, uint32_t gw, uint32_t gh, uint32_t x, uint32_t y, uint32_t w, uint32_t h) const noexcept {
+		uint64_t count = 0;
+		if (!TryRead(inventory, inventoryGridCount_, count)) {
+			return false;
+		}
+		const uint64_t index = static_cast<uint64_t>(pageCustom_) + gridPageBias_;
+		if (count <= index) {
+			return true;
+		}
+		const uint8_t* grids = nullptr;
+		if (!TryRead(inventory, inventoryGrids_, grids) || grids == nullptr) {
+			return false;
+		}
+		const uint8_t* entry = grids + static_cast<size_t>(index) * gridStride_;
+		uint8_t        gridW = 0;
+		uint8_t        gridH = 0;
+		void* const*   cells = nullptr;
+		if (!TryRead(entry, gridWidth_, gridW) || !TryRead(entry, gridHeight_, gridH) || !TryRead(entry, gridCells_, cells)) {
+			return false;
+		}
+		if (cells == nullptr) {
+			if (gridWidth_ >= 2 * sizeof(uint64_t)) {
+				uint64_t first  = 0;
+				uint64_t second = 0;
+				if (!TryRead(entry, 0, first) || !TryRead(entry, sizeof(uint64_t), second)) {
+					return false;
+				}
+				return first == 0 && second == 0;
+			}
+			return gridW == 0 && gridH == 0;
+		}
+		return gridW == gw && gridH == gh && CellsRectangleFree(cells, gw, x, y, w, h);
+	}
+
 	UnitInventoryFn unitInventory_;
 	InventoryItemFn cursorItem_;
 	EquippedItemFn  equippedItem_;
@@ -594,6 +721,11 @@ private:
 	InventoryItemFn firstStashTab_;
 	CountFn         localPlayerIndex_;
 	PlayerByIndexFn playerByIndex_;
+	ItemSizeFn      itemSize_;
+	SetUnitModeFn   setUnitMode_;
+	ItemSetByteFn   setBodyLocation_;
+	ItemSetByteFn   setInventoryPage_;
+	PlaceInGridFn   placeInGrid_;
 	void*           clientSession_;
 	size_t          unitKind_, unitId_, unitMode_, unitData_, unitDataSet_, unitClassId_, unitGenerationSeed_, unitFlags2_;
 	size_t          itemDataOwnerInventory_, itemDataNext_, itemDataItemSeed_;

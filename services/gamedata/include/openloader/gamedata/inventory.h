@@ -80,6 +80,10 @@ public:
 	// (size mismatch, unit flag bit 0x10 or state 0xd1), 3 for a missing
 	// or foreign unit or inventory.
 	[[nodiscard]] virtual D2RL::Inventory::Result CheckCustomGrid(void* player, uint32_t width, uint32_t height) noexcept = 0;
+	[[nodiscard]] virtual bool ReadSavedItemPlacement(void* item, uint8_t& page, uint32_t& x, uint32_t& y, uint8_t& width,
+	                                                  uint8_t& height) noexcept = 0;
+	[[nodiscard]] virtual bool PlaceSavedCustomPageItem(void* inventory, void* item, uint32_t pageWidth, uint32_t pageHeight, uint32_t x,
+	                                                    uint32_t y, uint8_t itemWidth, uint8_t itemHeight) noexcept = 0;
 };
 
 // The Inventory service (id 5). Reference table (slot list), one player
@@ -167,6 +171,9 @@ public:
 	[[nodiscard]] bool NativeGridDimensions(uint32_t& width, uint32_t& height) noexcept;
 	// Moves the configuration to Faulted.
 	Result FaultPage(uint64_t handle) noexcept;
+	[[nodiscard]] void* SavedPageLoadBegin(void* game, void* player) noexcept;
+	[[nodiscard]] int32_t SavedPagePlace(void* token, void* game, void* player, void** item, void** parentSlot) noexcept;
+	[[nodiscard]] bool SavedPageLoadEnd(void* token, bool loadSucceeded) noexcept;
 
 private:
 	struct Registration {
