@@ -301,7 +301,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 
 **StatesRow fields** accessed by this group: `game.field.StatesRow.flags` (u8; bit `game.const.states_flag_nosend` marks a state that is never sent, §10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
 
-**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates` (an inline array of u32 words, §10.4).
+**Other game-field accessors** used by this group: `game.field.Unit.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32), `game.field.unit.flags2` (u32, with bitmask constants `game.const.UnitFlagClientFrozen` and `game.const.UnitFlagClientRefreshPending`); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates` (an inline array of u32 words, §10.4).
 
 ### 2.3 Stat list flag names
 
@@ -361,6 +361,8 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.ItemQualityCrafted` | item quality: crafted |
 | `game.const.PlayerClassCount` | number of player classes |
 | `game.const.UnitFlagPlayerClassMonster` | `unit.flags` bit of a monster that counts as a player class |
+| `game.const.UnitFlagClientFrozen` | `unit.flags2` bit indicating client-side stat updates are frozen (§8.1) |
+| `game.const.UnitFlagClientRefreshPending` | `unit.flags2` bit marking a pending client-side unit refresh (§8.1) |
 | `game.const.EquippedBodyLocCount` | number of equipped body-location slots (body locations 0..count−1) |
 | `game.const.RepairPriceKind` | kind argument for `game.fn.ItemRepairCost` |
 | `game.const.EffectTypeImmediate` | effect type that triggers immediate invocation instead of registration |
@@ -1060,7 +1062,7 @@ Let `s = (key >> 32) & 0xFFFF` and `l = (u32)key`. Null unit → nothing.
 | 89 | Return the result of `game.fn.ClientSetLightRadius(unit, newValue)`. |
 | 90 | When unit.type ≤ `game.const.UnitTypeMonster` and `light = game.fn.ClientUnitLight(unit)` is non-null: `c = newValue ≠ 0 ? newValue : game.const.DefaultLightColor`; return the result of `game.fn.ClientSetLightColor(light, c >> 16, c >> 8)`. |
 | 97, 107 | Players only, and `game.fn.SkillRow(dataCtx, l)` must exist. `sk = game.fn.FindUnitSkill(unit, l, −1)`. **newValue == 0:** when sk exists and `clamp(sk.baseLevel, 0, MaxSkillLevel) < 1`, compute `own = (unit.classId == row.charClass) ? eff(107, l) : 0` and `total = eff(97, l) + own`; when `total < 1`, `game.fn.RemoveUnitSkill(unit, l, coreSourceTag, game.const.RemoveSkillLine97)`. **newValue ≠ 0:** when sk is absent and (s == 97 or unit.classId == row.charClass), `game.fn.AddUnitSkill(unit, l, 0, 0, coreSourceTag, game.const.AddSkillLine97)`. `coreSourceTag` is a D2RLoader-owned string identifying the source module. |
-| 203, 209 | Unless `game.field.Unit.clientFrozen(unit)`, set `game.field.Unit.clientRefreshPending(unit)`. |
+| 203, 209 | When both `game.const.UnitFlagClientFrozen` and `game.const.UnitFlagClientRefreshPending` are non-zero, unless `game.field.unit.flags2(unit)` has `game.const.UnitFlagClientFrozen` set, set `game.const.UnitFlagClientRefreshPending` in `game.field.unit.flags2(unit)`. |
 | 204 | Requires a non-null source (the item), a player unit and a valid charge split. `skillId = l >> shift`; its skill row must exist. `cur = eff(source, 204, l) & 255`. If `cur == 0`, or `game.fn.ItemOwner(source, 0) ≠ unit`: `charges = 0`, `remove = true`; else `charges = cur`, `remove = false`. Call `game.fn.SetItemGrantedSkill(unit, source.id, skillId, l & mask, charges, remove)`. |
 | other | nothing |
 

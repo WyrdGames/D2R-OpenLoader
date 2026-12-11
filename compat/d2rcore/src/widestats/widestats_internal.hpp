@@ -11,6 +11,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <climits>
 #include <cstring>
@@ -46,7 +47,7 @@ inline T& fld(void* obj, intptr_t off) {
         note_unbound_field(off);
         return unbound_scratch<T>();
     }
-    return *reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+    return *reinterpret_cast<T*>(reinterpret_cast<std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 template <typename T>
@@ -55,7 +56,7 @@ inline const T& cfld(const void* obj, intptr_t off) {
         note_unbound_field(off);
         return unbound_scratch<T>();
     }
-    return *reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+    return *reinterpret_cast<const T*>(reinterpret_cast<const std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 /* The address of a field that is an array or an embedded block. Unbound,
@@ -67,7 +68,7 @@ inline T* fld_ptr(void* obj, intptr_t off) {
         note_unbound_field(off);
         return nullptr;
     }
-    return reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+    return reinterpret_cast<T*>(reinterpret_cast<std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 template <typename T>
@@ -76,7 +77,7 @@ inline const T* cfld_ptr(const void* obj, intptr_t off) {
         note_unbound_field(off);
         return nullptr;
     }
-    return reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+    return reinterpret_cast<const T*>(reinterpret_cast<const std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 /* ── Unbound game functions ──────────────────────────────────────────────
@@ -315,8 +316,6 @@ struct WsBindings {
     intptr_t f_unit_statList;
     intptr_t f_unit_dataCtx;
     intptr_t f_unit_act;
-    intptr_t f_unit_clientFrozen;
-    intptr_t f_unit_clientRefreshPending;
     intptr_t f_unit_inventory;
     intptr_t f_unit_effects;
 
@@ -523,6 +522,8 @@ struct WsBindings {
     uint32_t c_HitEventFlagKnockback;
     uint32_t c_SkillFlagTargetCasts;
     uint32_t c_UnitFlagCastingEffect;
+    uint32_t c_UnitFlagClientFrozen;
+    uint32_t c_UnitFlagClientRefreshPending;
     uint32_t c_MonStats2FlagKnockbackLow;
     uint32_t c_MonStats2FlagKnockbackHigh;
 
@@ -648,6 +649,12 @@ bool gate_closed(Gate gate);
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
 inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
 inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
+inline bool unit_has_flag2(const void* unit, uint32_t mask) {
+    return mask != 0 && (cfld<uint32_t>(unit, g_ws.f_unit_flags2) & mask) != 0;
+}
+inline void unit_set_flag2(void* unit, uint32_t mask) {
+    if (mask != 0) fld<uint32_t>(unit, g_ws.f_unit_flags2) |= mask;
+}
 
 /* An effect record keeps its source unit as {type, id}, or {6, -1} for none. */
 inline ParamBlock source_param_block(void* srcUnit) {

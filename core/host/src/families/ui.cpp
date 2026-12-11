@@ -203,7 +203,7 @@ std::unique_ptr<ServiceFamily> CreateWidgetFamily(ServiceFamilyContext& context)
 
 std::unique_ptr<ServiceFamily> CreateUiFamily(ServiceFamilyContext& context) {
 	std::vector<std::unique_ptr<ServiceFamily>> parts;
-	for (auto create : {&CreateInputFamily, &CreatePanelFamily, &CreateWidgetFamily}) {
+	for (auto create : {&CreateInputFamily, &CreatePanelFamily, &CreateWidgetFamily, &CreateCharSelectTabsFamily}) {
 		if (auto part = create(context)) {
 			parts.push_back(std::move(part));
 		}

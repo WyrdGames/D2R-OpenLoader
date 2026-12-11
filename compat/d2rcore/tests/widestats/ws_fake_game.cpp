@@ -154,8 +154,6 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.Unit.statList", FakeUnit, statList);
     FIELD(b, "game.field.Unit.dataCtx", FakeUnit, dataCtx);
     FIELD(b, "game.field.Unit.act", FakeUnit, act);
-    FIELD(b, "game.field.Unit.clientFrozen", FakeUnit, clientFrozen);
-    FIELD(b, "game.field.Unit.clientRefreshPending", FakeUnit, clientRefreshPending);
     FIELD(b, "game.field.Unit.inventory", FakeUnit, inventory);
     FIELD(b, "game.field.Unit.effects", FakeUnit, effects);
     FIELD(b, "game.field.Unit.itemData", FakeUnit, itemData);

@@ -13,4 +13,7 @@ std::unique_ptr<ServiceFamily> CreatePanelFamily(ServiceFamilyContext& context);
 // Widget (id 12): null unless the host binds every game symbol the service needs.
 std::unique_ptr<ServiceFamily> CreateWidgetFamily(ServiceFamilyContext& context);
 
+// Hides the CharacterSelectPanel Online/Offline tab bar when enabled in HostSettings.
+std::unique_ptr<ServiceFamily> CreateCharSelectTabsFamily(ServiceFamilyContext& context);
+
 }

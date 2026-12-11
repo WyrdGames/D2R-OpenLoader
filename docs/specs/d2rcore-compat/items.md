@@ -294,11 +294,11 @@ This export reads two D2RLoader tables: the **twin table**, up to four records `
 
 1. If neither `ItemStatRanges` nor `MaximumSockets` is on: `r` = original; `TooltipCacheRecord(item, r, false)`; return `r`.
 2. `identified` = `item` is non-null and its flags include `game.const.item_flag_identified`.
-3. `hasRanges` = false; when `compareSource` is null, `ItemStatRanges` is on, `identified`, and `compare` is null or not active (the byte `game.field.compare_state.active`): `hasRanges = AnalyseRanges(item)` (§7.7).
-4. `r` = original with all arguments.
-5. `TooltipCacheRecord(item, r, identified and ItemStatRanges and InputSource() == KeyboardMouse and hasRanges and game.fn.ui_show_modifier_hints())`; clear `tls.property_overlay`; return `r`.
+3. `rangeInfo = {false, null}` and `showRanges = false`. When `compareSource` is null, `ItemStatRanges` is on, `identified`, and `compare` is null or not active (the byte `game.field.compare_state.active`): `rangeInfo = AnalyseItemRanges(item)` (§7.7) and `showRanges = IsStatRangeModifierHeld()` (§7.7).
+4. Scope `tls.property_overlay`: when `rangeInfo.has_ranges`, `showRanges`, `item`, and `rangeInfo.overlay_item` are all set, set `tls.property_overlay = {item, rangeInfo.overlay_item}`; otherwise clear it. Call `r` = original with all arguments, then unconditionally clear `tls.property_overlay` on scope exit.
+5. `TooltipCacheRecord(item, r, identified and ItemStatRanges and InputSource() == KeyboardMouse and rangeInfo.has_ranges and not showRanges and game.fn.ui_show_modifier_hints())`; return `r`.
 
-This version adds no range lines and no socket sections to the text; their only effects are the range hint (§7.3) and the controller legend (§7.5), both of which depend on `AnalyseRanges`.
+The default clean-room range analyzer returns `{false, null}`, adding no range lines or socket sections; when a range overlay item is supplied, `FormatItemPropertiesWithTooltipOverlay` (§7.2) redirects property formatting for `item` to `overlay_item` while the modifier is held.
 
 ### 7.2 `FormatItemPropertiesWithTooltipOverlay` (1109)
 
@@ -342,7 +342,10 @@ If `svc.panel.player_page_open_with_stock_inventory()`: look up `"InventoryItemT
 
 - `TooltipCacheRecord(item, text, hint)` stores `{text, item, hint}` in a per-thread cache; a later record for the same text replaces the older one.
 - `TooltipCacheLookup(displayed)` returns the newest record whose text is a prefix of `displayed`, or not found.
-- `AnalyseRanges(item)` returns false for every item.
+- `AnalyseItemRanges(item)` returns `{bool has_ranges, Item* overlay_item}`; the default clean-room stub returns `{false, null}`. `AnalyseRanges(item)` returns `AnalyseItemRanges(item).has_ranges`.
+- `IsControllerRightTriggerHeld()` resolves optional bindings `game.fn.input_controller_button_down`, `game.fn.input_current_controller`, `game.fn.client_local_player_index`, and `game.const.button_right_trigger` (failing closed to `false` if any is unbound, if the controller manager is null, if the local player index is outside `0..7`, or if the button mask is `0`), then returns `input_controller_button_down(ctrl, uint32_t(idx), button_right_trigger)`.
+- `IsKeyboardShiftHeld()` resolves optional bindings `game.fn.input_key_down` and `game.const.vk_shift` (failing closed to `false` if either is unbound or `vk_shift == 0`), then returns `input_key_down(vk_shift)`.
+- `IsStatRangeModifierHeld()` returns `IsControllerRightTriggerHeld()` when `InputSource() == Controller`, and `IsKeyboardShiftHeld()` otherwise.
 
 ## 8. Helpers and ownership
 
@@ -409,7 +412,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 
 ## 10. Game-side bindings
 
-`game.fn`: `original_<export>` for every export except 1042, 1053, 1054, 1057, 1080, 1081, 1082, 1094, 1101, 1109, 1115, 1126 and 1223; `string_lookup_by_key`, `string_assign`, `default_allocator`, `stat_desc_order_resize`, `unit_get_type`, `unit_get_mode`, `unit_get_base_stat`, `unit_get_inventory`, `unit_has_state`, `item_get_data`, `item_get_page`, `item_get_location`, `item_is_type`, `item_is_usable`, `item_check_requirements`, `item_format_properties`, `item_build_compared_tooltip`, `item_data_recipient_count`, `item_data_recipient_at`, `inventory_get_belt_item`, `inventory_get_equipped_item`, `inventory_get_cursor_item`, `inventory_find_placement`, `client_local_player_index`, `client_player_by_index`, `client_local_player_unit`, `client_find_unit`, `client_send_command`, `client_local_recipient_id`, `client_unit_feedback`, `chronicle_get_tracker`, `chronicle_find_entry`, `chronicle_reward_state`, `profile_read_int`, `profile_write_int`, `ui_item_at_grid_cell`, `ui_hovered_item`, `ui_find_panel`, `ui_name_token_init`, `ui_message_build`, `ui_message_set_argument`, `ui_message_post`, `ui_free_block`, `ui_controller_legend`, `ui_legend_add`, `ui_show_modifier_hints`, `widget_set_active`, `widget_leave`, `widget_detach`, `loot_filter_entry_children`, `loot_filter_entry_set_mode`, `loot_filter_view_refresh`, `input_key_down`, `input_current_controller`, `input_button_glyph`.
+`game.fn`: `original_<export>` for every export except 1042, 1053, 1054, 1057, 1080, 1081, 1082, 1094, 1101, 1109, 1115, 1126 and 1223; `string_lookup_by_key`, `string_assign`, `default_allocator`, `stat_desc_order_resize`, `unit_get_type`, `unit_get_mode`, `unit_get_base_stat`, `unit_get_inventory`, `unit_has_state`, `item_get_data`, `item_get_page`, `item_get_location`, `item_is_type`, `item_is_usable`, `item_check_requirements`, `item_format_properties`, `item_build_compared_tooltip`, `item_data_recipient_count`, `item_data_recipient_at`, `inventory_get_belt_item`, `inventory_get_equipped_item`, `inventory_get_cursor_item`, `inventory_find_placement`, `client_local_player_index`, `client_player_by_index`, `client_local_player_unit`, `client_find_unit`, `client_send_command`, `client_local_recipient_id`, `client_unit_feedback`, `chronicle_get_tracker`, `chronicle_find_entry`, `chronicle_reward_state`, `profile_read_int`, `profile_write_int`, `ui_item_at_grid_cell`, `ui_hovered_item`, `ui_find_panel`, `ui_name_token_init`, `ui_message_build`, `ui_message_set_argument`, `ui_message_post`, `ui_free_block`, `ui_controller_legend`, `ui_legend_add`, `ui_show_modifier_hints`, `widget_set_active`, `widget_leave`, `widget_detach`, `loot_filter_entry_children`, `loot_filter_entry_set_mode`, `loot_filter_view_refresh`, `input_key_down`, `input_current_controller`, `input_button_glyph`, `input_controller_button_down`.
 
 `game.var`: `missing_string_text`, `root_ui`, `session` (the inline session object: the address is the session, nothing is read through it).
 
@@ -421,7 +424,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 - data versions: `data_version_classic`, `data_version_lod`, `data_version_rotw` (equal to the SDK `GameVersion*` values);
 - flags and masks: `item_flag_identified`, `item_flag_runeword`, `item_flag_chronicle_preview`, `item_flag_range_preview`, `ui_name_token_size`, `ui_message_size`, `unit_flag_dead`, `unit_flag_pending_removal`, `session_role_listen_bit`, `session_role_offline`;
 - capacities and record sizes: `item_name_capacity`, `belt_slot_count`, `grid_info_size`, `item_location_size`, `tooltip_options_size`, `legend_entry_size`, `string_inline_capacity`, `allocator_free_slot`, `cmd_chronicle_reward_size`;
-- input and UI: `input_source_controller`, `button_right_trigger`, `vk_control`, `grid_highlight_red`, `grid_highlight_green`, `grid_highlight_blue`, `grid_highlight_yellow`, `grid_highlight_pale_red`, `unit_feedback_refused`;
+- input and UI: `input_source_controller`, `button_right_trigger`, `vk_control`, `vk_shift`, `grid_highlight_red`, `grid_highlight_green`, `grid_highlight_blue`, `grid_highlight_yellow`, `grid_highlight_pale_red`, `unit_feedback_refused`;
 - Chronicle: `chronicle_category_uniques`, `chronicle_category_sets`, `chronicle_category_runewords`, `state_chronicle_uniques_reward`, `state_chronicle_sets_reward`, `state_chronicle_runewords_reward`, `chronicle_update_kind_reward`, `cmd_chronicle_reward_opcode`.
 
 ## 11. Synthetic test vectors (fakegame)

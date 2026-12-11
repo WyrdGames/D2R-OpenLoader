@@ -62,6 +62,13 @@ struct GraphStandins {
     std::map<uint64_t, StatCallbackFn> stat_callback_forwards;
 };
 
+// The record the core pushes to the stat-gain queue; `unit` is the host pointer it was given.
+struct StatGain {
+    uint64_t unit = 0;
+    uint32_t stat = 0;
+    int32_t delta = 0;
+};
+
 // Applies to the call fake_game_begin_call started.
 void fake_game_begin_graph_call(GraphStandins standins);
 
@@ -71,6 +78,9 @@ struct StatCallback {
     uint64_t source = 0;
     uint64_t key = 0;
 };
+
+// The stat gains the running graph call pushed, in order; the recording holds none to compare them with.
+const std::vector<StatGain> &fake_game_stat_gains();
 
 // The statChangeCallback invocations of the running call.
 const std::vector<StatCallback> &fake_game_stat_callbacks();
