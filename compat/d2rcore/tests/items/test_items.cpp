@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "cr_harness.hpp"
+#include "item_stat_ranges.hpp"
 #include "items_types.h"
 
 #include <algorithm>
@@ -42,6 +43,7 @@ enum : intptr_t {
     C_QUALITY_SET       = 5,
     C_QUALITY_RARE      = 6,
     C_QUALITY_UNIQUE    = 7,
+    C_QUALITY_CRAFTED   = 8,
     C_PAGE_INVENTORY    = 1,
     C_PAGE_CUSTOM       = 10,
     C_TYPE_CHARM        = 72,
@@ -184,6 +186,59 @@ struct FLFEntry    { void* preview; void* widget; void* root; };
 struct FLFPanel    { void* owner; void* entry; void* controller; void* view_host; };
 struct FLFCtrl     { void* entry; };
 
+struct FPropSlot {
+    int32_t id;
+    int32_t param;
+    int32_t min;
+    int32_t max;
+};
+
+struct FPropRow {
+    uint8_t funcs[7];
+    uint8_t pad_;
+    int16_t stats[7];
+};
+
+struct FUniqueRow {
+    FPropSlot props[12];
+};
+
+struct FSetRow {
+    FPropSlot props[9];
+};
+
+struct FAffixRow {
+    FPropSlot mods[3];
+};
+
+struct FRuneRow {
+    uint16_t  name_str_id;
+    uint16_t  pad_;
+    FPropSlot props[7];
+};
+
+struct FDataTables {
+    const FPropRow*   properties_rows;
+    uint32_t          properties_count;
+    uint32_t          pad0_;
+    const FUniqueRow* uniqueitems_rows;
+    uint32_t          uniqueitems_count;
+    uint32_t          pad1_;
+    const FSetRow*    setitems_rows;
+    uint32_t          setitems_count;
+    uint32_t          pad2_;
+    const FAffixRow*  magic_affixes_rows;
+    uint32_t          magic_affixes_count;
+    uint32_t          pad3_;
+    const FRuneRow*   runes_rows;
+    uint32_t          runes_count;
+    uint32_t          pad4_;
+};
+
+struct FIscRow {
+    uint32_t stat_id;
+};
+
 /* ================================================================
  * Mutable test state (read by stubs)
  * ================================================================ */
@@ -274,6 +329,7 @@ struct TS {
     void*   orig_tooltip_ret = nullptr;
     uint64_t orig_dispatch_ret = 0;
     const char* orig_dispatch_text = nullptr;
+    std::string orig_dispatch_text_str;
     const char* orig_dispatch_footer = nullptr;
     std::string orig_dispatch_footer_str;
     void*   orig_dispatch_opts = nullptr;
@@ -322,6 +378,17 @@ struct TS {
     void* ui_item_at_cell_ret = nullptr;
     const char* orig_item_name = nullptr;
 
+    void* data_tables_ret = nullptr;
+    int32_t item_prefixes[3] = {0, 0, 0};
+    int32_t item_suffixes[3] = {0, 0, 0};
+    int32_t item_auto_affix = 0;
+    struct RolledStatOverride { int32_t stat_id; int32_t param; int32_t value; };
+    RolledStatOverride rolled_stats[8] = {};
+    int rolled_stat_count = 0;
+    struct FakeFormatEntry { uint32_t stat_id; int32_t param; int32_t scale_mult; const char* fmt; };
+    FakeFormatEntry format_entries[8] = {};
+    int format_entry_count = 0;
+
     ItemSettings settings = {false, false, true, true};
 
     void reset() { *this = TS{}; }
@@ -349,8 +416,53 @@ static int32_t fake_unit_get_mode(const void* u) {
     if (ts.mode_ret >= 0) return ts.mode_ret;
     return static_cast<const FUnit*>(u)->mode;
 }
-static int32_t fake_base_stat(void*, intptr_t, int32_t) {
+static int32_t fake_base_stat(void*, intptr_t stat_id, int32_t param) {
+    for (int i = 0; i < ts.rolled_stat_count; ++i) {
+        if (ts.rolled_stats[i].stat_id == static_cast<int32_t>(stat_id) &&
+            ts.rolled_stats[i].param == param) {
+            return ts.rolled_stats[i].value;
+        }
+    }
     return ts.base_stat_ret;
+}
+static void* fake_get_data_tables(uint8_t) { return ts.data_tables_ret; }
+static int32_t fake_item_get_prefix(void*, int32_t slot) {
+    return (slot >= 0 && slot < 3) ? ts.item_prefixes[slot] : 0;
+}
+static int32_t fake_item_get_suffix(void*, int32_t slot) {
+    return (slot >= 0 && slot < 3) ? ts.item_suffixes[slot] : 0;
+}
+static int32_t fake_item_get_auto_affix(void*) { return ts.item_auto_affix; }
+static FIscRow g_fake_isc_rows[8] = {};
+static void* fake_isc_row(uint8_t, uint32_t stat_id) {
+    for (int i = 0; i < ts.format_entry_count; ++i) {
+        if (ts.format_entries[i].stat_id == stat_id) {
+            g_fake_isc_rows[i].stat_id = stat_id;
+            return &g_fake_isc_rows[i];
+        }
+    }
+    return nullptr;
+}
+static int32_t fake_scale_stat(void*, uint32_t stat_id, int32_t raw_val, void*, void*, uint8_t) {
+    for (int i = 0; i < ts.format_entry_count; ++i) {
+        if (ts.format_entries[i].stat_id == stat_id && ts.format_entries[i].scale_mult != 0) {
+            return raw_val * ts.format_entries[i].scale_mult;
+        }
+    }
+    return raw_val;
+}
+static uint8_t fake_format_stat_line(void*, void* row, int32_t scaled_val, uint32_t param,
+                                     uint8_t, char* out_buf, int32_t) {
+    if (!row || !out_buf) return 0;
+    const uint32_t stat_id = static_cast<const FIscRow*>(row)->stat_id;
+    for (int i = 0; i < ts.format_entry_count; ++i) {
+        const auto& e = ts.format_entries[i];
+        if (e.stat_id == stat_id && static_cast<uint32_t>(e.param) == param && e.fmt) {
+            std::snprintf(out_buf, 256, e.fmt, scaled_val);
+            return 1;
+        }
+    }
+    return 0;
 }
 static uint8_t fake_item_get_page(void*) { return ts.page_ret; }
 static bool fake_item_is_type(void*, intptr_t) { return ts.is_type_ret; }
@@ -625,6 +737,7 @@ static uint64_t fake_orig_dispatch(const char* text, void*, void* opts,
                                    const char* footer) {
     ts.orig_called = true;
     ts.orig_dispatch_text = text;
+    ts.orig_dispatch_text_str = text ? text : "";
     ts.orig_dispatch_footer = footer;
     ts.orig_dispatch_footer_str = footer ? footer : "";
     ts.orig_dispatch_opts = opts;
@@ -713,6 +826,10 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.input_current_controller",    fake_current_controller);
     S("game.fn.input_button_glyph",          fake_button_glyph);
     S("game.fn.input_controller_button_down", fake_controller_button_down);
+    S("game.fn.get_data_tables",             fake_get_data_tables);
+    S("game.fn.item_get_prefix",             fake_item_get_prefix);
+    S("game.fn.item_get_suffix",             fake_item_get_suffix);
+    S("game.fn.item_get_auto_affix",         fake_item_get_auto_affix);
     /* originals */
     S("game.fn.original_GetItemName",                              fake_orig_getitemname);
     S("game.fn.original_ActivateInventoryGridWidget",              fake_orig_activate_grid);
@@ -827,6 +944,27 @@ static void register_all(ol::cr::Bindings& b) {
     b.set_field("game.field.loot_filter_panel.controller",static_cast<intptr_t>(offsetof(FLFPanel, controller)));
     b.set_field("game.field.loot_filter_panel.view_host", static_cast<intptr_t>(offsetof(FLFPanel, view_host)));
     b.set_field("game.field.loot_filter_controller.entry",static_cast<intptr_t>(offsetof(FLFCtrl, entry)));
+    b.set_field("game.field.data_tables.properties_rows",  static_cast<intptr_t>(offsetof(FDataTables, properties_rows)));
+    b.set_field("game.field.data_tables.properties_count", static_cast<intptr_t>(offsetof(FDataTables, properties_count)));
+    b.set_field("game.field.property_row.funcs",           static_cast<intptr_t>(offsetof(FPropRow, funcs)));
+    b.set_field("game.field.property_row.stats",           static_cast<intptr_t>(offsetof(FPropRow, stats)));
+    b.set_field("game.field.Property.id",                  static_cast<intptr_t>(offsetof(FPropSlot, id)));
+    b.set_field("game.field.Property.param",               static_cast<intptr_t>(offsetof(FPropSlot, param)));
+    b.set_field("game.field.Property.min",                 static_cast<intptr_t>(offsetof(FPropSlot, min)));
+    b.set_field("game.field.Property.max",                 static_cast<intptr_t>(offsetof(FPropSlot, max)));
+    b.set_field("game.field.data_tables.uniqueitems_rows", static_cast<intptr_t>(offsetof(FDataTables, uniqueitems_rows)));
+    b.set_field("game.field.data_tables.uniqueitems_count",static_cast<intptr_t>(offsetof(FDataTables, uniqueitems_count)));
+    b.set_field("game.field.uniqueitems_row.props",        static_cast<intptr_t>(offsetof(FUniqueRow, props)));
+    b.set_field("game.field.data_tables.setitems_rows",    static_cast<intptr_t>(offsetof(FDataTables, setitems_rows)));
+    b.set_field("game.field.data_tables.setitems_count",   static_cast<intptr_t>(offsetof(FDataTables, setitems_count)));
+    b.set_field("game.field.setitems_row.props",           static_cast<intptr_t>(offsetof(FSetRow, props)));
+    b.set_field("game.field.tables.magic_affixes.rows",    static_cast<intptr_t>(offsetof(FDataTables, magic_affixes_rows)));
+    b.set_field("game.field.tables.magic_affixes.count",   static_cast<intptr_t>(offsetof(FDataTables, magic_affixes_count)));
+    b.set_field("game.field.affix_row.mods",               static_cast<intptr_t>(offsetof(FAffixRow, mods)));
+    b.set_field("game.field.data_tables.runes_rows",       static_cast<intptr_t>(offsetof(FDataTables, runes_rows)));
+    b.set_field("game.field.data_tables.runes_count",      static_cast<intptr_t>(offsetof(FDataTables, runes_count)));
+    b.set_field("game.field.runes_row.name_str_id",        static_cast<intptr_t>(offsetof(FRuneRow, name_str_id)));
+    b.set_field("game.field.runes_row.props",              static_cast<intptr_t>(offsetof(FRuneRow, props)));
 
     /* game.const */
     auto C = [&](const char* n, intptr_t v) { b.set_const(n, v); };
@@ -839,6 +977,9 @@ static void register_all(ol::cr::Bindings& b) {
     C("game.const.item_quality_superior",    C_QUALITY_SUPERIOR);
     C("game.const.item_quality_set",         C_QUALITY_SET);
     C("game.const.item_quality_unique",      C_QUALITY_UNIQUE);
+    C("game.const.ItemQualityMagic",         C_QUALITY_MAGIC);
+    C("game.const.ItemQualityRare",          C_QUALITY_RARE);
+    C("game.const.ItemQualityCrafted",       C_QUALITY_CRAFTED);
     C("game.const.item_page_inventory",      C_PAGE_INVENTORY);
     C("game.const.item_page_custom",         C_PAGE_CUSTOM);
     C("game.const.item_type_charm",          C_TYPE_CHARM);
@@ -892,6 +1033,17 @@ static void register_all(ol::cr::Bindings& b) {
     C("game.const.cmd_chronicle_reward_opcode",    C_CMD_CHRON_OPCODE);
     C("game.const.equip_pair_enforce_flag",        C_EQUIP_ENFORCE);
     C("game.const.item_stat_cost_row_size",        C_ISC_ROW_SIZE);
+    C("game.const.properties_row_stride",          static_cast<intptr_t>(sizeof(FPropRow)));
+    C("game.const.property_stat_slots",            7);
+    C("game.const.property_slot_size",             static_cast<intptr_t>(sizeof(FPropSlot)));
+    C("game.const.uniqueitems_row_size",           static_cast<intptr_t>(sizeof(FUniqueRow)));
+    C("game.const.uniqueitems_prop_count",         12);
+    C("game.const.setitems_row_size",              static_cast<intptr_t>(sizeof(FSetRow)));
+    C("game.const.setitems_prop_count",            9);
+    C("game.const.affix_row_stride",               static_cast<intptr_t>(sizeof(FAffixRow)));
+    C("game.const.affix_mod_count",                3);
+    C("game.const.runes_row_size",                 static_cast<intptr_t>(sizeof(FRuneRow)));
+    C("game.const.runes_prop_count",               7);
 }
 
 /* helper: set localize entry */
@@ -2506,6 +2658,645 @@ static void test_stat_range_unbound_fail_closed() {
     g_overlay_probe_table = g_et;
 }
 
+static ol::cr::Bindings* g_main_bindings = nullptr;
+
+struct ScopedMainBindingsRestore {
+    ~ScopedMainBindingsRestore() {
+        if (g_main_bindings) {
+            ol::cr::ExportTable restore;
+            ol_cr_register_items(restore.get(), g_main_bindings->get());
+        }
+    }
+};
+
+struct StatRangeFixture {
+    FPropRow   props[7] = {};
+    FUniqueRow uniques[3] = {};
+    FSetRow    sets[2] = {};
+    FAffixRow  affixes[6] = {};
+    FRuneRow   runes[2] = {};
+    FDataTables tables{};
+
+    static void clear_slots(FPropSlot* slots, size_t n) {
+        for (size_t i = 0; i < n; ++i) slots[i] = FPropSlot{-1, 0, 0, 0};
+    }
+
+    StatRangeFixture() {
+        for (auto& p : props) {
+            for (auto& f : p.funcs) f = 0;
+            for (auto& s : p.stats) s = -1;
+        }
+        // prop 0: stat 10 (Strength); prop 1: stat 20 (Life); prop 2: non-rollable damage pair (15,16)
+        props[0].funcs[0] = 1;  props[0].stats[0] = 10;
+        props[1].funcs[0] = 1;  props[1].stats[0] = 20;
+        props[2].funcs[0] = 15; props[2].funcs[1] = 16; props[2].stats[0] = 21; props[2].stats[1] = 22;
+        // prop 3: proc (11); prop 4: charged (19); prop 5: stat 40 in slot 1; prop 6: stat 50 (Dex)
+        props[3].funcs[0] = 11; props[3].stats[0] = 30;
+        props[4].funcs[0] = 19; props[4].stats[0] = 31;
+        props[5].funcs[1] = 1;  props[5].stats[1] = 40;
+        props[6].funcs[0] = 1;  props[6].stats[0] = 50;
+
+        for (auto& u : uniques) clear_slots(u.props, 12);
+        // uniques[0]: mixed variable, fixed, damage pair, proc, charged, reversed min>max
+        uniques[0].props[0] = {0, 0, 10, 25};
+        uniques[0].props[1] = {1, 0, 50, 50};
+        uniques[0].props[2] = {2, 0, 5, 15};
+        uniques[0].props[3] = {3, 0, 5, 20};
+        uniques[0].props[4] = {4, 0, 1, 10};
+        uniques[0].props[5] = {5, 0, 30, 15};
+
+        // uniques[1]: fixed rolls only
+        uniques[1].props[0] = {0, 0, 15, 15};
+        uniques[1].props[1] = {1, 0, 40, 40};
+
+        // uniques[2]: 3 variable stats for inline line matching
+        uniques[2].props[0] = {0, 0, 10, 25};
+        uniques[2].props[1] = {1, 0, 50, 100};
+        uniques[2].props[2] = {5, 0, 15, 30};
+
+        for (auto& s : sets) clear_slots(s.props, 9);
+        sets[1].props[0] = {0, 0, 5, 15};
+        sets[1].props[1] = {1, 0, 20, 20};
+
+        for (auto& a : affixes) clear_slots(a.mods, 3);
+        // 1-based affix 1 (index 0): fixed [10,10] on stat 10 + variable [5,10] on (stat 20, param 1)
+        affixes[0].mods[0] = {0, 0, 10, 10};
+        affixes[0].mods[1] = {1, 1, 5, 10};
+        // 1-based affix 2 (index 1): variable [20,40] on stat 10 (sums with affix 1 to [30-50])
+        affixes[1].mods[0] = {0, 0, 20, 40};
+        // 1-based affix 3 (index 2): variable [1,5] on stat 40
+        affixes[2].mods[0] = {5, 0, 1, 5};
+        // 1-based affix 4 (index 3): variable [2,8] on stat 10
+        affixes[3].mods[0] = {0, 0, 2, 8};
+        // 1-based affix 5 (index 4): variable [3,7] on stat 50
+        affixes[4].mods[0] = {6, 0, 3, 7};
+        // 1-based affix 6 (index 5): variable [4,12] on stat 10
+        affixes[5].mods[0] = {0, 0, 4, 12};
+
+        for (auto& r : runes) {
+            r.name_str_id = 0;
+            clear_slots(r.props, 7);
+        }
+        runes[0].name_str_id = 1111;
+        runes[0].props[0] = {0, 0, 1, 2};
+        runes[1].name_str_id = 2678;
+        runes[1].props[0] = {0, 0, 25, 35};
+        runes[1].props[1] = {1, 0, 89, 112};
+        runes[1].props[2] = {5, 0, 10, 10};
+
+        tables.properties_rows = props;
+        tables.properties_count = 7;
+        tables.uniqueitems_rows = uniques;
+        tables.uniqueitems_count = 3;
+        tables.setitems_rows = sets;
+        tables.setitems_count = 2;
+        tables.magic_affixes_rows = affixes;
+        tables.magic_affixes_count = 6;
+        tables.runes_rows = runes;
+        tables.runes_count = 2;
+    }
+};
+
+static void dispatch_tooltip(const ol::cr::ExportTable& table, const char* text,
+                             const char* footer = "F") {
+    FOpts opts{};
+    table.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(
+        text, nullptr, &opts, footer);
+}
+
+static void setup_range_loc() {
+    loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s");
+    loc("holdShift", "Shift");
+    loc("newline", "\n");
+    loc("d2rloader:D2RLoaderControllerPromptItemRanges", "Item ranges");
+}
+
+static void test_stat_range_engine_unique_and_modifiers() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    ts.reset();
+    ts.data_tables_ret = &fx.tables;
+    ItemRangeResult direct = ComputeItemStatRanges(&item);
+    CR_CHECK(direct.has_ranges);
+    CR_CHECK_EQ(direct.entries.size(), size_t{2});
+    CR_CHECK_EQ(direct.entries[0].stat_id, 10);
+    CR_CHECK_EQ(direct.entries[0].min_val, 10);
+    CR_CHECK_EQ(direct.entries[0].max_val, 25);
+    CR_CHECK_EQ(direct.entries[1].stat_id, 40);
+    CR_CHECK_EQ(direct.entries[1].min_val, 15);
+    CR_CHECK_EQ(direct.entries[1].max_val, 30);
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    char buf[] = "Unique Sword\n+18 to Strength";
+
+    // Keyboard Shift held: ranges appended, no Shift hint on footer
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.show_modifier_hints_ret = true;
+        setup_range_loc();
+
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [10-25]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [15-30]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20:") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 21:") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 30:") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 31:") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+    }
+
+    // Keyboard Shift NOT held: no ranges appended, keyboard hint shown
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = false;
+        ts.show_modifier_hints_ret = true;
+        setup_range_loc();
+
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == buf);
+        CR_CHECK(ts.orig_dispatch_text_str.find("[10-25]") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift\nF");
+        CR_CHECK(ts.orig_dispatch_has_footer);
+    }
+
+    FRootUi ctrlUi{};
+    ctrlUi.input_source = C_INPUT_CONTROLLER;
+    int ctrlMgr = 0;
+    int legendObj = 0;
+    int widget = 0;
+
+    // Controller RT held: ranges appended + 1102 legend prompt added
+    {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.ctrl_btn_down_ret = true;
+        ts.hovered_item_ret = &item;
+        ts.controller_legend_ret = &legendObj;
+        ts.button_glyph_ret = 99;
+        setup_range_loc();
+
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [10-25]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [15-30]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+
+        EX<void(void*)>(1102)(&widget);
+        CR_CHECK(ts.legend_added);
+        CR_CHECK_EQ(ts.legend_entry.button, 99);
+        CR_CHECK(ts.legend_text == "Item ranges");
+    }
+
+    // Controller RT NOT held: no ranges appended, no keyboard Shift hint
+    {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.ctrl_btn_down_ret = false;
+        setup_range_loc();
+
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == buf);
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_inline_matching() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    b.set_fn("game.fn.ItemStatCostRow",       reinterpret_cast<void(*)(void)>(&fake_isc_row));
+    b.set_fn("game.fn.ScaleStatDisplayValue", reinterpret_cast<void(*)(void)>(&fake_scale_stat));
+    b.set_fn("game.fn.FormatStatLine",        reinterpret_cast<void(*)(void)>(&fake_format_stat_line));
+    ol::cr::ExportTable t;
+    ol_cr_register_items(t.get(), b.get());
+
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 2;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    setup_range_loc();
+
+    ts.rolled_stats[0] = {10, 0, 18};
+    ts.rolled_stats[1] = {20, 0, 75};
+    ts.rolled_stats[2] = {40, 0, 22};
+    ts.rolled_stat_count = 3;
+
+    ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entries[1] = {20, 0, 1, "+%d to Life"};
+    ts.format_entries[2] = {40, 0, 1, "+%d to All Resistances"};
+    ts.format_entry_count = 3;
+
+    char buf[] = "Unique Sword\n+18 to Strength\n\xc3\xbf""c3+75 to Life";
+    call_build_tooltip(t, buf, &item);
+    dispatch_tooltip(t, buf);
+
+    const std::string expected =
+        "Unique Sword\n+18 to Strength [10-25]\n\xc3\xbf""c3+75 to Life [50-100]\nStat 40: [15-30]";
+    CR_CHECK(ts.orig_dispatch_text_str == expected);
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_set_item() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_SET;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 1;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    setup_range_loc();
+
+    ItemRangeResult res = ComputeItemStatRanges(&item);
+    CR_CHECK(res.has_ranges);
+    CR_CHECK_EQ(res.entries.size(), size_t{1});
+    CR_CHECK_EQ(res.entries[0].stat_id, 10);
+    CR_CHECK_EQ(res.entries[0].min_val, 5);
+    CR_CHECK_EQ(res.entries[0].max_val, 15);
+
+    char buf[] = "Set Helm";
+    call_build_tooltip(*g_et, buf, &item);
+    dispatch_tooltip(*g_et, buf);
+    CR_CHECK(ts.orig_dispatch_text_str == "Set Helm\nStat 10: [5-15]");
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_magic_item() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_MAGIC;
+    id.flags = C_FLAG_IDENTIFIED;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    ts.item_prefixes[0] = 1;
+    ts.item_prefixes[1] = 5;
+    ts.item_suffixes[0] = 2;
+    ts.item_auto_affix = 3;
+    setup_range_loc();
+
+    ItemRangeResult res = ComputeItemStatRanges(&item);
+    CR_CHECK(res.has_ranges);
+    CR_CHECK_EQ(res.entries.size(), size_t{3});
+    CR_CHECK_EQ(res.entries[0].stat_id, 10);
+    CR_CHECK_EQ(res.entries[0].min_val, 30);
+    CR_CHECK_EQ(res.entries[0].max_val, 50);
+    CR_CHECK_EQ(res.entries[1].stat_id, 20);
+    CR_CHECK_EQ(res.entries[1].param, 1);
+    CR_CHECK_EQ(res.entries[1].min_val, 5);
+    CR_CHECK_EQ(res.entries[1].max_val, 10);
+    CR_CHECK_EQ(res.entries[2].stat_id, 40);
+    CR_CHECK_EQ(res.entries[2].min_val, 1);
+    CR_CHECK_EQ(res.entries[2].max_val, 5);
+
+    char buf[] = "Magic Ring";
+    call_build_tooltip(*g_et, buf, &item);
+    dispatch_tooltip(*g_et, buf);
+    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [30-50]") != std::string::npos);
+    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20: [5-10]") != std::string::npos);
+    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [1-5]") != std::string::npos);
+    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 50:") == std::string::npos);
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_rare_and_crafted() {
+    StatRangeFixture fx;
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    for (int32_t quality : {static_cast<int32_t>(C_QUALITY_RARE),
+                            static_cast<int32_t>(C_QUALITY_CRAFTED)}) {
+        FItemData id{};
+        id.quality = quality;
+        id.flags = C_FLAG_IDENTIFIED;
+        FUnit item{};
+        item.type = C_UNIT_TYPE_ITEM;
+        item.data = &id;
+
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        // Prefixes: 1 ([10,10] s10 + [5,10] s20), 4 ([2,8] s10), 5 ([3,7] s50)
+        ts.item_prefixes[0] = 1;
+        ts.item_prefixes[1] = 4;
+        ts.item_prefixes[2] = 5;
+        // Suffixes: 2 ([20,40] s10), 3 ([1,5] s40), 6 ([4,12] s10) -> total s10 = [36-70]
+        ts.item_suffixes[0] = 2;
+        ts.item_suffixes[1] = 3;
+        ts.item_suffixes[2] = 6;
+        setup_range_loc();
+
+        ItemRangeResult res = ComputeItemStatRanges(&item);
+        CR_CHECK(res.has_ranges);
+        CR_CHECK_EQ(res.entries.size(), size_t{4});
+        CR_CHECK_EQ(res.entries[0].stat_id, 10);
+        CR_CHECK_EQ(res.entries[0].min_val, 36);
+        CR_CHECK_EQ(res.entries[0].max_val, 70);
+
+        char buf[] = "Rare Amulet";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [36-70]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20: [5-10]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 50: [3-7]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [1-5]") != std::string::npos);
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_runeword() {
+    StatRangeFixture fx;
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    for (int32_t quality : {static_cast<int32_t>(C_QUALITY_NORMAL),
+                            static_cast<int32_t>(C_QUALITY_SUPERIOR)}) {
+        FItemData id{};
+        id.quality = quality;
+        id.flags = C_FLAG_IDENTIFIED | C_FLAG_RUNEWORD;
+        FUnit item{};
+        item.type = C_UNIT_TYPE_ITEM;
+        item.data = &id;
+
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.item_prefixes[0] = 2678;
+        setup_range_loc();
+
+        ItemRangeResult res = ComputeItemStatRanges(&item);
+        CR_CHECK(res.has_ranges);
+        CR_CHECK_EQ(res.entries.size(), size_t{2});
+        CR_CHECK_EQ(res.entries[0].stat_id, 10);
+        CR_CHECK_EQ(res.entries[0].min_val, 25);
+        CR_CHECK_EQ(res.entries[0].max_val, 35);
+        CR_CHECK_EQ(res.entries[1].stat_id, 20);
+        CR_CHECK_EQ(res.entries[1].min_val, 89);
+        CR_CHECK_EQ(res.entries[1].max_val, 112);
+
+        char buf[] = "Spirit";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [25-35]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20: [89-112]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40:") == std::string::npos);
+    }
+
+    // Unknown or zero name_str_id fails closed
+    for (int32_t bad_id : {0, 9999}) {
+        FItemData id{};
+        id.quality = C_QUALITY_NORMAL;
+        id.flags = C_FLAG_IDENTIFIED | C_FLAG_RUNEWORD;
+        FUnit item{};
+        item.type = C_UNIT_TYPE_ITEM;
+        item.data = &id;
+
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = false;
+        ts.show_modifier_hints_ret = true;
+        ts.item_prefixes[0] = bad_id;
+        setup_range_loc();
+
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+        char buf[] = "Unknown RW";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "Unknown RW");
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_fixed_rolls_only() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 1;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    for (bool shift : {false, true}) {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = shift;
+        ts.show_modifier_hints_ret = true;
+        setup_range_loc();
+
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+        char buf[] = "Fixed Unique";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "Fixed Unique");
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+    }
+
+    FRootUi ctrlUi{};
+    ctrlUi.input_source = C_INPUT_CONTROLLER;
+    int legendObj = 0;
+    int widget = 0;
+    ts.reset();
+    g_root_ui_ptr = &ctrlUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.hovered_item_ret = &item;
+    ts.controller_legend_ret = &legendObj;
+    setup_range_loc();
+    EX<void(void*)>(1102)(&widget);
+    CR_CHECK(!ts.legend_added);
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_unidentified() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = 0;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    for (bool shift : {false, true}) {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = shift;
+        ts.show_modifier_hints_ret = true;
+        setup_range_loc();
+
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+        char buf[] = "Unidentified Unique";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "Unidentified Unique");
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+    }
+
+    FRootUi ctrlUi{};
+    ctrlUi.input_source = C_INPUT_CONTROLLER;
+    int legendObj = 0;
+    int widget = 0;
+    ts.reset();
+    g_root_ui_ptr = &ctrlUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.hovered_item_ret = &item;
+    ts.controller_legend_ret = &legendObj;
+    setup_range_loc();
+    EX<void(void*)>(1102)(&widget);
+    CR_CHECK(!ts.legend_added);
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_engine_unbound_and_bounds_fail_closed() {
+    ScopedMainBindingsRestore restore;
+    StatRangeFixture fx;
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    auto check_fails_closed = [&](const char* missing_binding, FItemData id, int32_t prefix0 = 0) {
+        FUnit item{};
+        item.type = C_UNIT_TYPE_ITEM;
+        item.data = &id;
+
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without(missing_binding, b);
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.item_prefixes[0] = prefix0;
+        setup_range_loc();
+
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+        char buf[] = "Fail Closed";
+        call_build_tooltip(t, buf, &item);
+        dispatch_tooltip(t, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "Fail Closed");
+    };
+
+    FItemData uniq{}; uniq.quality = C_QUALITY_UNIQUE; uniq.flags = C_FLAG_IDENTIFIED; uniq.file_index = 0;
+    check_fails_closed("game.fn.get_data_tables", uniq);
+    check_fails_closed("game.field.data_tables.properties_rows", uniq);
+    check_fails_closed("game.field.data_tables.uniqueitems_rows", uniq);
+
+    FItemData set_id{}; set_id.quality = C_QUALITY_SET; set_id.flags = C_FLAG_IDENTIFIED; set_id.file_index = 1;
+    check_fails_closed("game.field.data_tables.setitems_rows", set_id);
+
+    FItemData magic{}; magic.quality = C_QUALITY_MAGIC; magic.flags = C_FLAG_IDENTIFIED;
+    check_fails_closed("game.field.tables.magic_affixes.rows", magic, 2);
+
+    FItemData rw{}; rw.quality = C_QUALITY_NORMAL; rw.flags = C_FLAG_IDENTIFIED | C_FLAG_RUNEWORD;
+    check_fails_closed("game.field.data_tables.runes_rows", rw, 2678);
+    check_fails_closed("game.field.runes_row.name_str_id", rw, 2678);
+
+    // Out-of-bounds and negative file_index / affix indices fail closed with full bindings
+    ol::cr::Bindings full_b;
+    register_all(full_b);
+    ol::cr::ExportTable full_t;
+    ol_cr_register_items(full_t.get(), full_b.get());
+
+    for (int32_t bad_fi : {-1, 3, 999}) {
+        FItemData id{}; id.quality = C_QUALITY_UNIQUE; id.flags = C_FLAG_IDENTIFIED; id.file_index = bad_fi;
+        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+        ts.reset();
+        ts.data_tables_ret = &fx.tables;
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+    }
+    for (int32_t bad_fi : {-1, 2, 100}) {
+        FItemData id{}; id.quality = C_QUALITY_SET; id.flags = C_FLAG_IDENTIFIED; id.file_index = bad_fi;
+        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+        ts.reset();
+        ts.data_tables_ret = &fx.tables;
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+    }
+    for (int32_t bad_affix : {-1, 0, 7, 999}) {
+        FItemData id{}; id.quality = C_QUALITY_MAGIC; id.flags = C_FLAG_IDENTIFIED;
+        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+        ts.reset();
+        ts.data_tables_ret = &fx.tables;
+        ts.item_prefixes[0] = bad_affix;
+        ts.item_suffixes[0] = bad_affix;
+        ts.item_auto_affix = bad_affix;
+        CR_CHECK(!ComputeItemStatRanges(&item).has_ranges);
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -2515,6 +3306,7 @@ int main(int argc, char** argv) {
     ol::cr::Bindings bindings;
     ol::cr::ExportTable exports;
     register_all(bindings);
+    g_main_bindings = &bindings;
     CR_CHECK(ol_cr_export_table_register(exports.get(), 2003, "CanEquipItemPair",
                                          reinterpret_cast<void (*)(void)>(&fake_can_equip)));
     ol_cr_register_items(exports.get(), bindings.get());
@@ -2554,6 +3346,15 @@ int main(int argc, char** argv) {
     test_tooltip_footer_flag_is_one_byte();
     test_stat_range_controller_rt_and_overlay();
     test_stat_range_keyboard_shift_and_overlay();
+    test_stat_range_engine_unique_and_modifiers();
+    test_stat_range_engine_inline_matching();
+    test_stat_range_engine_set_item();
+    test_stat_range_engine_magic_item();
+    test_stat_range_engine_rare_and_crafted();
+    test_stat_range_engine_runeword();
+    test_stat_range_engine_fixed_rolls_only();
+    test_stat_range_engine_unidentified();
+    test_stat_range_engine_unbound_and_bounds_fail_closed();
     test_stat_range_unbound_fail_closed();
     test_desc_order_unbound();
     test_unbound_layouts();
