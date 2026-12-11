@@ -175,6 +175,7 @@ struct WsBindings {
     void*    (*fn_ItemOwner)(void*, int32_t);
     int32_t  (*fn_ItemIsSelfRepairing)(void*);
     uint8_t  (*fn_PassiveWeaponMatch)(void*, int32_t, void*, void*, int32_t, int32_t);
+    int32_t  (*fn_MonsterCalcHpRegen)(int32_t, int32_t);
     int32_t  (*fn_MonsterTypeIsA)(uint8_t, int32_t, int32_t);
     void*    (*fn_EquippedItemAt)(void*, int32_t);
     void*    (*fn_FindUnit)(uint32_t, int32_t);
@@ -424,6 +425,8 @@ struct WsBindings {
 
     intptr_t f_monstats2row_componentCounts;
     intptr_t f_monstats2row_flags;
+    intptr_t f_md_monStatsRow;
+    intptr_t f_monStats_regen;
 
     intptr_t f_unit_seed;
     intptr_t f_seed_lo;
@@ -569,6 +572,7 @@ struct WsBindings {
     int32_t ringPos;
 
     void* crushingBlowCb;
+    bool has_monster_hp_regen;
 };
 
 extern WsBindings g_ws;

@@ -297,6 +297,11 @@ struct EffectApplyCall {
 std::vector<EffectApplyCall> g_howl_calls, g_stupidity_calls;
 FakeClassMonRow g_class_row;
 bool g_class_row_present;
+struct FakeMonsterData { void* monStatsRow; };
+struct FakeMonStatsRow { int32_t pad; int32_t regen; };
+int32_t g_regen_calc_calls;
+int32_t g_regen_last_max_hp;
+int32_t g_regen_last_regen;
 std::vector<std::pair<uint8_t, int32_t>> g_class_row_lookups;
 std::vector<uint32_t> g_type_flag_queries;
 int32_t g_type_flags_result;
@@ -407,6 +412,9 @@ void reset_test_state() {
     g_stupidity_calls.clear();
     g_class_row = {};
     g_class_row_present = false;
+    g_regen_calc_calls = 0;
+    g_regen_last_max_hp = 0;
+    g_regen_last_regen = 0;
     g_class_row_lookups.clear();
     g_type_flag_queries.clear();
     g_type_flags_result = 0;
@@ -579,6 +587,12 @@ void* stub_SkillRow(uint8_t, int32_t id) {
     return it == g_skill_rows.end() ? nullptr : it->second;
 }
 void* stub_GetDataTables(uint8_t) { return &g_data_tables; }
+int32_t stub_MonsterCalcHpRegen(int32_t maxHp, int32_t regen) {
+    ++g_regen_calc_calls;
+    g_regen_last_max_hp = maxHp;
+    g_regen_last_regen = regen;
+    return (maxHp >> 8) * regen;
+}
 void* stub_MonStats2RowOfClass(uint8_t ctx, int32_t classId) {
     g_class_row_lookups.emplace_back(ctx, classId);
     return g_class_row_present ? &g_class_row : nullptr;
@@ -788,6 +802,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.StackRefillContext", stub_StackRefillContext);
     REG_FN(b, "game.fn.ItemRepairCost", stub_ItemRepairCost);
     REG_FN(b, "game.fn.get_skill_record", stub_SkillRow);
+    REG_FN(b, "game.fn.MonsterCalcHpRegen", stub_MonsterCalcHpRegen);
     REG_FN(b, "game.fn.MonStats2RowOfClass", stub_MonStats2RowOfClass);
     REG_FN(b, "game.fn.monster_has_type_flags", stub_MonsterHasTypeFlags);
     REG_FN(b, "game.fn.CastSkillAtUnit", stub_CastSkillAtUnit);
@@ -833,6 +848,8 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.DamageBlock.eventFlags", FakeHit, eventFlags);
     FIELD(b, "game.field.SkillRow.flags", FakeSkillRow, flags);
     FIELD(b, "game.field.MonStats2Row.flags", FakeClassMonRow, flags);
+    FIELD(b, "game.field.MonsterData.monStatsRow", FakeMonsterData, monStatsRow);
+    FIELD(b, "game.field.MonStats.regen", FakeMonStatsRow, regen);
     b.set_field("game.field.seed_pair.lo", 0);
     b.set_field("game.field.seed_pair.hi", 4);
     FIELD(b, "game.field.DamageBlock.physResist", FakeDamageBlock, physResist);
@@ -3983,6 +4000,51 @@ void test_wire_family() {
             CR_CHECK_EQ(g_set_state_on, 0);
         }
     }
+    /* N12: monster max life change updates stat 74 via MonsterCalcHpRegen (monStatsRow at offset 0) */ {
+        reset_test_state();
+        static_assert(offsetof(FakeMonsterData, monStatsRow) == 0);
+        FakeMonStatsRow msRow{0, 5};
+        FakeMonsterData md{&msRow};
+        FakeStatList sl(kExt, kMonster, nullptr);
+        FakeUnit u = make_unit(kMonster, &sl);
+        u.itemData = &md;
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 0, 120 << 8);
+        CR_CHECK_EQ(g_regen_calc_calls, 1);
+        CR_CHECK_EQ(g_regen_last_max_hp, 120 << 8);
+        CR_CHECK_EQ(g_regen_last_regen, 5);
+        CR_CHECK_EQ(basev(sl, 74), 600);
+    }
+    /* N13: non-monster or non-stat-7 or null MonsterData/MonStats row does not update stat 74 */ {
+        reset_test_state();
+        FakeMonStatsRow msRow{0, 5};
+        FakeMonsterData md{&msRow};
+        FakeStatList psl(kExt, kPlayer, nullptr);
+        FakeUnit player = make_unit(kPlayer, &psl);
+        player.itemData = &md;
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &player, nullptr, K(7, 0), 0, 100 << 8);
+        CR_CHECK_EQ(g_regen_calc_calls, 0);
+        CR_CHECK_EQ(basev(psl, 74), 0);
+
+        FakeStatList msl(kExt, kMonster, nullptr);
+        FakeUnit mon = make_unit(kMonster, &msl);
+        mon.itemData = &md;
+        server(nullptr, &mon, nullptr, K(9, 0), 0, 100 << 8);
+        CR_CHECK_EQ(g_regen_calc_calls, 0);
+        CR_CHECK_EQ(basev(msl, 74), 0);
+
+        mon.itemData = nullptr;
+        server(nullptr, &mon, nullptr, K(7, 0), 0, 100 << 8);
+        CR_CHECK_EQ(g_regen_calc_calls, 0);
+        CR_CHECK_EQ(basev(msl, 74), 0);
+
+        FakeMonsterData mdNull{nullptr};
+        mon.itemData = &mdNull;
+        server(nullptr, &mon, nullptr, K(7, 0), 0, 100 << 8);
+        CR_CHECK_EQ(g_regen_calc_calls, 0);
+        CR_CHECK_EQ(basev(msl, 74), 0);
+    }
 }
 
 /* ── 1211 (saves) → game decoder → 1320 ──────────────────────────────── */
@@ -5234,6 +5296,30 @@ void test_level_req_unique_unbound_and_narrow_widths() {
     std::vector<std::string>().swap(g_error_lines);
 }
 
+void test_monster_hp_regen_fail_closed() {
+    for (const char* missing : {"game.field.MonsterData.monStatsRow",
+                                "game.field.MonStats.regen",
+                                "game.fn.MonsterCalcHpRegen"}) {
+        reset_test_state();
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings);
+        bindings.set_fn(missing, nullptr);
+        ol_cr_register_widestats(exports.get(), bindings.get());
+        auto server = reinterpret_cast<StatCbFn>(
+            ol_cr_export_table_find_by_ordinal(exports.get(), 1301));
+        CR_CHECK(server != nullptr);
+        FakeMonStatsRow msRow{0, 5};
+        FakeMonsterData md{&msRow};
+        FakeStatList sl(kExt, kMonster, nullptr);
+        FakeUnit mon = make_unit(kMonster, &sl);
+        mon.itemData = &md;
+        if (server) server(nullptr, &mon, nullptr, K(7, 0), 0, 120 << 8);
+        CR_CHECK_EQ(g_regen_calc_calls, 0);
+        CR_CHECK_EQ(basev(sl, 74), 0);
+    }
+}
+
 void test_client_stat_changed_refresh_flags() {
     {
         reset_test_state();
@@ -5451,6 +5537,8 @@ int main() {
         test_read_props_null_buffer();
         reset_test_state();
         test_level_req_unique_unbound_and_narrow_widths();
+        reset_test_state();
+        test_monster_hp_regen_fail_closed();
         reset_test_state();
         test_client_stat_changed_refresh_flags();
         reset_test_state();
