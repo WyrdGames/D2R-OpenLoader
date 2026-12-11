@@ -525,6 +525,8 @@ struct WsBindings {
     uint32_t c_SlSkipDamageRelated;
     uint32_t c_SlDeathKeep;
     uint32_t c_SlChargeHolder;
+    uint32_t c_SlHasDamage;
+    uint32_t c_SlParentHasDamage;
 
     /* ── game.var (pointers) ── */
     int32_t* var_FreeSkillCost;

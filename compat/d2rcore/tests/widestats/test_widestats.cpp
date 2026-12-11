@@ -2648,6 +2648,68 @@ void test_attach_propagation() {
         ex<Detach>(1255)(0, &item);
         CR_CHECK_EQ(fullv(item, 31), 7);
     }
+    /* a child with damage stats marks its parent, a child without does not, and detach keeps the mark */ {
+        reset_test_state();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList plain(kExt, kItem, nullptr);
+        FakeStatList dmg(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &plain, 2);
+        FakeUnit du = make_unit(kItem, &dmg, 2);
+        plain.ownerUnit = &iu;
+        dmg.ownerUnit = &du;
+        ex<Attach>(1254)(&pu, &plain, 1);
+        CR_CHECK_EQ(top.flags & kParentHasDamage, 0u);
+        ex<Attach>(1254)(&pu, &dmg, 1);
+        CR_CHECK_EQ(top.flags & kParentHasDamage, kParentHasDamage);
+        CR_CHECK_EQ(dmg.flags & kParentHasDamage, 0u);
+        ex<Detach>(1255)(0, &dmg);
+        CR_CHECK_EQ(top.flags & kParentHasDamage, kParentHasDamage);
+    }
+    /* the mark is set for a disabled or inactive child too, and other parent bits stay */ {
+        reset_test_state();
+        FakeStatList top(kExt | kTimed, kPlayer, nullptr);
+        FakeStatList off(kExt | kHasDamage | kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit ou = make_unit(kItem, &off, 2);
+        off.ownerUnit = &ou;
+        ex<Attach>(1254)(&pu, &off, 1);
+        CR_CHECK_EQ(top.flags, kExt | kTimed | kParentHasDamage);
+
+        FakeStatList top2(kExt, kPlayer, nullptr);
+        FakeStatList idle(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu2 = make_unit(kPlayer, &top2);
+        FakeUnit iu2 = make_unit(kItem, &idle, 2);
+        idle.ownerUnit = &iu2;
+        ex<Attach>(1254)(&pu2, &idle, 0);
+        CR_CHECK_EQ(top2.flags & kParentHasDamage, kParentHasDamage);
+    }
+    /* a plain parent and a refused attach are not marked */ {
+        reset_test_state();
+        FakeStatList flat(0, kPlayer, nullptr);
+        FakeStatList dmg(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &flat);
+        FakeUnit du = make_unit(kItem, &dmg, 2);
+        dmg.ownerUnit = &du;
+        ex<Attach>(1254)(&pu, &dmg, 1);
+        CR_CHECK_EQ(flat.flags, 0u);
+
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeUnit tu = make_unit(kPlayer, &top);
+        ex<Attach>(1254)(&tu, &top, 1);
+        CR_CHECK_EQ(top.flags, kExt);
+    }
+    /* with either flag constant unbound the parent is left alone */ {
+        reset_test_state();
+        ws::g_ws.c_SlParentHasDamage = 0;
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList dmg(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit du = make_unit(kItem, &dmg, 2);
+        dmg.ownerUnit = &du;
+        ex<Attach>(1254)(&pu, &dmg, 1);
+        CR_CHECK_EQ(top.flags, kExt);
+    }
 }
 
 void test_skill_bonus() {

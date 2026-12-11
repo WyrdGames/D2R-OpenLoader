@@ -162,9 +162,10 @@ Does nothing unless the parent is extended.
 
 1. Detach the list first.
 2. Refuse (do nothing) if the list is already in the parent's ancestor chain.
-3. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
-4. Set `list.parent` and `list.unit`.
-5. If the list is not disabled:
+3. If the list has `game.const.StatListFlagHasDamage`, set `game.const.StatListFlagParentHasDamage` on the parent. This happens whether or not the list is disabled or active, and nothing ever clears it (detach leaves it). Either constant unbound: the parent is left alone.
+4. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
+5. Set `list.parent` and `list.unit`.
+6. If the list is not disabled:
    - recompute its own op stats;
    - set `inactive` = !active;
    - propagate every entry from the parent up, as in listSet step 5. An extended list hands up its full stats with its `ownerUnit` as source; a plain list hands up its base stats with no source. When the list is inactive, propagate only non-damage-related entries.
@@ -349,6 +350,8 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.WideStatSectionMaxBytes` | byte-cursor threshold for the writer precondition |
 | `game.const.WideStatSectionWriterMargin` | writer bit-length margin added to `WideStatSectionMaxBits` |
 | `game.const.StatListFlagMonsterSection` | flag value identifying a monster-stat-section modifier list |
+| `game.const.StatListFlagHasDamage` | stat-list flag set on a list that carries damage stats; attach marks the parent with `StatListFlagParentHasDamage` |
+| `game.const.StatListFlagParentHasDamage` | stat-list flag set on a parent when a list with `StatListFlagHasDamage` is attached to it |
 | `game.const.MirroredBladesAltMode` | mode value that selects the alternate calcA index in §6.1 |
 | `game.const.ItemTypeSkipSkillPrice` | item-type value that causes AddWideItemSkillPrices to skip |
 | `game.const.CostWaiverFlag` | flag argument for `game.fn.CostWaiverCheck` |

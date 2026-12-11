@@ -504,6 +504,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_SlSkipDamageRelated, "game.const.StatListFlagSkipDamageRelated");
     RESOLVE_CONST(c_SlDeathKeep, "game.const.StatListFlagDeathKeep");
     RESOLVE_CONST(c_SlChargeHolder, "game.const.StatListFlagChargeHolder");
+    RESOLVE_CONST(c_SlHasDamage, "game.const.StatListFlagHasDamage");
+    RESOLVE_CONST(c_SlParentHasDamage, "game.const.StatListFlagParentHasDamage");
 
     RESOLVE_VAR(var_FreeSkillCost, "game.var.FreeSkillCost");
     RESOLVE_VAR(var_CurrentGame, "game.var.CurrentGame");
