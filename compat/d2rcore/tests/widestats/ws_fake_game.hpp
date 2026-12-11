@@ -136,8 +136,6 @@ struct FakeUnit {
     uint32_t id;
     void*    statList;
     uint8_t  dataCtx;
-    int32_t  clientFrozen;
-    int32_t  clientRefreshPending;
     void*    inventory;
     void*    itemData;
     uint32_t flags = 0;

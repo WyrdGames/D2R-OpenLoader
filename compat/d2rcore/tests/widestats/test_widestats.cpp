@@ -49,6 +49,8 @@ constexpr uint32_t kHitGetHit = 0x10;
 constexpr uint32_t kHitKnockback = 0x2;
 constexpr uint32_t kSkillTargetCasts = 0x8000;
 constexpr uint32_t kUnitCasting = 0x400;
+constexpr uint32_t kUnitClientFrozen = 0x1000;
+constexpr uint32_t kUnitClientRefreshPending = 0x2000;
 constexpr uint32_t kKnockbackLowFlag = 0x40;
 constexpr uint32_t kKnockbackHighFlag = 0x80;
 
@@ -939,6 +941,8 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.HitEventFlagKnockback", kHitKnockback);
     b.set_const("game.const.SkillFlagTargetCasts", kSkillTargetCasts);
     b.set_const("game.const.UnitFlagCastingEffect", kUnitCasting);
+    b.set_const("game.const.UnitFlagClientFrozen", kUnitClientFrozen);
+    b.set_const("game.const.UnitFlagClientRefreshPending", kUnitClientRefreshPending);
     b.set_const("game.const.MonStats2FlagKnockbackLow", kKnockbackLowFlag);
     b.set_const("game.const.MonStats2FlagKnockbackHigh", kKnockbackHighFlag);
 
@@ -5230,6 +5234,156 @@ void test_level_req_unique_unbound_and_narrow_widths() {
     std::vector<std::string>().swap(g_error_lines);
 }
 
+void test_client_stat_changed_refresh_flags() {
+    {
+        reset_test_state();
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings);
+        ol_cr_register_widestats(exports.get(), bindings.get());
+        auto client = reinterpret_cast<StatCbFn>(
+            ol_cr_export_table_find_by_ordinal(exports.get(), 1299));
+        CR_CHECK(client != nullptr);
+        if (client) {
+            constexpr uint32_t kUnrelated = 0x0005u;
+            for (uint32_t stat : {203u, 209u}) {
+                FakeStatList sl(kExt, kPlayer, nullptr);
+                FakeUnit u = make_unit(kPlayer, &sl);
+                u.flags2 = kUnrelated;
+                client(nullptr, &u, nullptr, K(stat, 0), 0, 1);
+                CR_CHECK_EQ(u.flags2, kUnrelated | kUnitClientRefreshPending);
+
+                u.flags2 = kUnrelated | kUnitClientFrozen;
+                client(nullptr, &u, nullptr, K(stat, 0), 0, 1);
+                CR_CHECK_EQ(u.flags2, kUnrelated | kUnitClientFrozen);
+            }
+        }
+    }
+    for (const char* missing : {"game.const.UnitFlagClientFrozen",
+                                "game.const.UnitFlagClientRefreshPending"}) {
+        reset_test_state();
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings);
+        bindings.set_const(missing, 0);
+        ol_cr_register_widestats(exports.get(), bindings.get());
+        auto client = reinterpret_cast<StatCbFn>(
+            ol_cr_export_table_find_by_ordinal(exports.get(), 1299));
+        CR_CHECK(client != nullptr);
+        if (client) {
+            constexpr uint32_t kUnrelated = 0x0005u;
+            for (uint32_t stat : {203u, 209u}) {
+                FakeStatList sl(kExt, kPlayer, nullptr);
+                FakeUnit u = make_unit(kPlayer, &sl);
+                u.flags2 = kUnrelated;
+                client(nullptr, &u, nullptr, K(stat, 0), 0, 1);
+                CR_CHECK_EQ(u.flags2, kUnrelated);
+            }
+        }
+    }
+}
+
+void test_signed_field_offsets() {
+    CR_CHECK(!ws::field_unbound(0));
+    CR_CHECK(!ws::field_unbound(-24));
+    CR_CHECK(!ws::field_unbound(-28));
+    CR_CHECK(ws::field_unbound(ws::kUnboundFieldBase));
+    CR_CHECK(ws::field_unbound(ws::kUnboundFieldBase + ws::kUnboundFieldSlots - 1));
+    CR_CHECK(!ws::field_unbound(ws::kUnboundFieldBase + ws::kUnboundFieldSlots));
+
+    struct PrefixedBlock {
+        int32_t autoVal;
+        int32_t prefixArr[6];
+        struct Sub {
+            int32_t body;
+        } sub;
+    };
+    const intptr_t subOff = static_cast<intptr_t>(offsetof(PrefixedBlock, sub));
+    const intptr_t arrOff = static_cast<intptr_t>(offsetof(PrefixedBlock, prefixArr)) - subOff;
+    const intptr_t autoOff = static_cast<intptr_t>(offsetof(PrefixedBlock, autoVal)) - subOff;
+    CR_CHECK_EQ(arrOff, static_cast<intptr_t>(-24));
+    CR_CHECK_EQ(autoOff, static_cast<intptr_t>(-28));
+
+    PrefixedBlock blk{77, {11, 22, 33, 44, 55, 66}, {99}};
+    void* subPtr = &blk.sub;
+    const void* csubPtr = &blk.sub;
+    CR_CHECK_EQ(ws::cfld<int32_t>(csubPtr, autoOff), 77);
+    ws::fld<int32_t>(subPtr, autoOff) = 88;
+    CR_CHECK_EQ(blk.autoVal, 88);
+    const int32_t* cp = ws::cfld_ptr<int32_t>(csubPtr, arrOff);
+    CR_CHECK(cp == blk.prefixArr);
+    CR_CHECK_EQ(cp[0], 11);
+    CR_CHECK_EQ(cp[5], 66);
+    int32_t* mp = ws::fld_ptr<int32_t>(subPtr, arrOff);
+    CR_CHECK(mp == blk.prefixArr);
+    mp[2] = 333;
+    CR_CHECK_EQ(blk.prefixArr[2], 333);
+    CR_CHECK_EQ(blk.sub.body, 99);
+
+    reset_test_state();
+    struct PrefixedItemData {
+        int32_t autoAffix;
+        int32_t affixes[6];
+        FakeItemData body;
+    };
+    const intptr_t bodyOff = static_cast<intptr_t>(offsetof(PrefixedItemData, body));
+    const intptr_t affixesOff = static_cast<intptr_t>(offsetof(PrefixedItemData, affixes)) - bodyOff;
+    const intptr_t autoAffixOff = static_cast<intptr_t>(offsetof(PrefixedItemData, autoAffix)) - bodyOff;
+    CR_CHECK(affixesOff < 0);
+    CR_CHECK(autoAffixOff < 0);
+
+    ol::cr::Bindings bindings;
+    ol::cr::ExportTable exports;
+    setup_bindings(bindings);
+    REG_FN(bindings, "core.log.error", stub_LogError);
+    bindings.set_field("game.field.ItemData.affixes", affixesOff);
+    bindings.set_field("game.field.ItemData.autoAffix", autoAffixOff);
+    g_error_lines.clear();
+    ol_cr_register_widestats(exports.get(), bindings.get());
+    CR_CHECK(ws::g_ws.layoutBlocker == nullptr);
+    CR_CHECK(!ws::field_unbound(ws::g_ws.f_idata_affixes));
+    CR_CHECK(!ws::field_unbound(ws::g_ws.f_idata_autoAffix));
+    CR_CHECK_EQ(ws::g_ws.f_idata_affixes, affixesOff);
+    CR_CHECK_EQ(ws::g_ws.f_idata_autoAffix, autoAffixOff);
+
+    FakeAffixRow a1{18, 0, 0xff}, a2{34, 0, 0xff}, aAuto{41, 0, 0xff}, a6{52, 0, 0xff}, aWrong{90, 0, 0xff};
+    g_affix_rows[1] = &a1;
+    g_affix_rows[2] = &a2;
+    g_affix_rows[3] = &aAuto;
+    g_affix_rows[4] = &a6;
+    g_affix_rows[9] = &aWrong;
+    FakeItemsRow irow{};
+    irow.levelReq = 5;
+    g_items_row = &irow;
+
+    PrefixedItemData pid{};
+    pid.body.quality = 5;
+    pid.body.affixes[0] = 9;
+    pid.body.autoAffix = 9;
+    pid.affixes[0] = 1;
+    pid.affixes[1] = 2;
+    pid.autoAffix = 0;
+    FakeStatList sl(kExt, kItem, nullptr);
+    FakeUnit item = make_unit(kItem, &sl);
+    item.itemData = &pid.body;
+
+    auto req = reinterpret_cast<int32_t (*)(void*, void*)>(
+        ol_cr_export_table_find_by_ordinal(exports.get(), 1295));
+    CR_CHECK(req != nullptr);
+    if (req) {
+        CR_CHECK_EQ(req(&item, nullptr), 34);
+        pid.autoAffix = 3;
+        CR_CHECK_EQ(req(&item, nullptr), 41);
+        pid.body.quality = 6;
+        pid.autoAffix = 0;
+        pid.affixes[5] = 4;
+        CR_CHECK_EQ(req(&item, nullptr), 52);
+    }
+    CR_CHECK_EQ(count_lines_with("game.field.ItemData.affixes is not bound"), 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemData.autoAffix is not bound"), 0);
+    std::vector<std::string>().swap(g_error_lines);
+}
+
 int main() {
     int rc = 0;
     {
@@ -5297,6 +5451,10 @@ int main() {
         test_read_props_null_buffer();
         reset_test_state();
         test_level_req_unique_unbound_and_narrow_widths();
+        reset_test_state();
+        test_client_stat_changed_refresh_flags();
+        reset_test_state();
+        test_signed_field_offsets();
 
         std::fprintf(stderr, "Tests: %d assertions, %d failed\n",
                      cr_test::g_tests_run, cr_test::g_tests_failed);

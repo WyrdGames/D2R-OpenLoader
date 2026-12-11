@@ -1306,6 +1306,21 @@ kind = "field"
 value = 1_6
 
 [[binding]]
+name = "game.field.unit_vb_neg_dec"
+kind = "field"
+value = -24
+
+[[binding]]
+name = "game.field.unit_vb_neg_hex"
+kind = "field"
+value = -0x1c
+
+[[binding]]
+name = "game.field.unit_vb_zero"
+kind = "field"
+value = 0
+
+[[binding]]
 name = "game.fn.unit_vb_fn"
 kind = "fn"
 rva = 0x10
@@ -1343,11 +1358,19 @@ value = 4
     oracle::ValueBindingStats st;
     std::string err;
     CHECK(oracle::apply_value_bindings(in, b, &st, &err));
-    CHECK(st.consts == 2 && st.fields == 1 && st.kept_fake == 1);
+    CHECK(st.consts == 2 && st.fields == 4 && st.kept_fake == 1);
     CHECK(st.ignored == 4);
     CHECK(ol_cr_bindings_get_const(b, "game.const.unit_vb_hex") == 42);
     CHECK(ol_cr_bindings_get_const(b, "game.const.unit_vb_neg") == -3);
     CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_off") == 16);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.unit_vb_neg_dec", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_neg_dec") == -24);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.unit_vb_neg_hex", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_neg_hex") == -28);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.unit_vb_zero", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_zero") == 0);
+    CHECK(!ol_cr_bindings_is_bound(b, "game.field.unit_vb_unbound", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_unbound") == 0);
     CHECK(ol_cr_bindings_get_const(b, "game.const.act_count") == fake_acts);
     ol_cr_binding_kind_t kind;
     ol_cr_binding_value_t value{};
