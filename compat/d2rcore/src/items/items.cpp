@@ -753,8 +753,10 @@ uint32_t RelocateItemInLocationModel(void* model, void* item,
 
 /* 3.7 ActivateBeltItem (1371) */
 void ActivateBeltItem(void* context, uint32_t beltSlot, uint8_t flag) {
-    auto clpu = BFn<void*()>("game.fn.client_local_player_unit");
-    void* player = clpu ? clpu() : nullptr;
+    /* The game's lookup reads the local player's id and type from the
+     * object it is given; D2RCore passes 1371's context through. */
+    auto clpu = BFn<void*(void*)>("game.fn.client_local_player_unit");
+    void* player = clpu ? clpu(context) : nullptr;
     if (player && beltSlot < static_cast<uint32_t>(
                     BCst("game.const.belt_slot_count")))
     {
