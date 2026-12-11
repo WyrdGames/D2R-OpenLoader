@@ -105,6 +105,13 @@ inline F unbound_fn(const char* name) {
     return &UnboundFn<F, N>::call;
 }
 
+// The game's stat-gain queue takes this by pointer.
+struct StatGainRecord {
+    void*    unit;
+    uint32_t statId;
+    int32_t  delta;
+};
+
 struct WsBindings {
     /* ── game.fn ── */
     void*    (*fn_ItemStatCostRow)(uint8_t, uint32_t);
@@ -127,10 +134,11 @@ struct WsBindings {
     int32_t  (*fn_UnitSkillLevel)(void*, void*, int32_t, int32_t);
     int32_t  (*fn_ChargeLayerShift)(uint8_t);
     int32_t  (*fn_ChargeLayerMask)(uint8_t);
-    int32_t  (*fn_BlockStatDecrease)(uint32_t, int32_t);
+    uint8_t  (*fn_BlockStatDecrease)(uint32_t, int32_t);
     int32_t  (*fn_TimeOfDay)(void*, int32_t*);
     int32_t  (*fn_TimeBasedStatValue)(uint32_t, int32_t, int32_t, uint32_t*, int32_t*, int32_t*);
-    void     (*fn_StatGainPush)(void*, uint32_t, int32_t);
+    void*    (*fn_EventHub)();
+    void     (*fn_StatGainPush)(void*, const StatGainRecord*);
     void*    (*fn_CreateStatList)(uint32_t, int32_t, int32_t, uint32_t);
     void     (*fn_FreeStatList)(uint8_t, void*);
     void*    (*fn_FindStateList)(void*, int32_t);
@@ -247,6 +255,7 @@ struct WsBindings {
     uint8_t  (*fn_FormatStatLine)(void*, void*, int32_t, uint32_t, uint8_t, char*, int32_t);
 
     /* ── game.field (offsets) ── */
+    intptr_t f_eventHub_statGain;
     intptr_t f_isc_flags;
     intptr_t f_isc_valShift;
     intptr_t f_isc_minAccr;

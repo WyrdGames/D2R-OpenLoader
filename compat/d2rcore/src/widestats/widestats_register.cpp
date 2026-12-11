@@ -156,6 +156,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_ChargeLayerShift, "game.fn.ChargeLayerShift");
     RESOLVE_FN(fn_ChargeLayerMask, "game.fn.ChargeLayerMask");
     RESOLVE_FN(fn_BlockStatDecrease, "game.fn.BlockStatDecrease");
+    RESOLVE_FN(fn_EventHub, "game.fn.EventHub");
     RESOLVE_FN(fn_StatGainPush, "game.fn.StatGainQueue.push");
     RESOLVE_FN(fn_CreateStatList, "game.fn.CreateStatList");
     RESOLVE_FN(fn_FreeStatList, "game.fn.FreeStatList");
@@ -247,6 +248,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_ApplyItemHowl, "game.fn.ApplyItemHowl");
     RESOLVE_FN(fn_ApplyItemStupidity, "game.fn.ApplyItemStupidity");
 
+    RESOLVE_FIELD(f_eventHub_statGain, "game.field.EventHub.statGain");
     RESOLVE_FIELD(f_isc_flags, "game.field.ItemStatCost.flags");
     RESOLVE_FIELD(f_isc_valShift, "game.field.ItemStatCost.valShift");
     RESOLVE_FIELD(f_isc_minAccr, "game.field.ItemStatCost.minAccr");

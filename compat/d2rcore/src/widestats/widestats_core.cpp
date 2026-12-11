@@ -106,6 +106,19 @@ void propagate_delta(void* list, uint64_t key, int32_t delta, void* source,
     }
 }
 
+static void queue_changed(void* list, uint64_t key, const void* row) {
+    if (row && !stat_blocked_from_changed(stat_of(key)) && isc_queue_changed(row))
+        sl_changed(list).insert(key);
+}
+
+static void push_stat_gain(void* unit, uint32_t s, int32_t delta) {
+    void* hub = g_ws.fn_EventHub();
+    void* queue = hub ? fld_ptr<uint8_t>(hub, g_ws.f_eventHub_statGain) : nullptr;
+    if (!queue) return;
+    const StatGainRecord gain{unit, s, delta};
+    g_ws.fn_StatGainPush(queue, &gain);
+}
+
 bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
               int32_t value, void* source) {
     if (g_ws.layoutBlocker) return false;
@@ -134,13 +147,9 @@ bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
 
     propagate_delta(list, key, delta, source, list, dataCtx);
 
-    void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
     if (is_extended(list) &&
-        sl_ownerType(list) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer) &&
-        !stat_blocked_from_changed(s) &&
-        row && isc_queue_changed(row)) {
-        sl_changed(list).insert(key);
-    }
+        sl_ownerType(list) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer))
+        queue_changed(list, key, g_ws.fn_ItemStatCostRow(dataCtx, s));
 
     return true;
 }
@@ -151,21 +160,26 @@ bool unit_set(void* unit, uint32_t s, uint32_t l, int32_t value) {
     if (!list) return false;
     if (s >= 32768) return false;
     uint8_t dc = unit_dataCtx(unit);
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return false;
+    const void* row = g_ws.fn_ItemStatCostRow(dc, s);
+    if (!row) return false;
 
-    int32_t old = eff_read(list, s, l);
+    const uint64_t key = make_key(s, l);
+    // The minimum applies to a stored entry only; a stat with no entry reads 0.
+    const auto* entry = (is_extended(list) ? sl_full(list) : sl_base(list)).lookup(key);
+    const int32_t old = entry ? fmin_adjust(row, list, entry->value) : 0;
     if (value < old && g_ws.fn_BlockStatDecrease(s, unit_type(unit)))
         return false;
 
-    bool r = list_set(dc, list, s, l, value, nullptr);
+    if (!list_set(dc, list, s, l, value, nullptr)) return false;
 
-    if (r && unit_type(unit) == g_ws.c_UnitTypePlayer) {
-        sl_changed(list).insert(make_key(s, l));
+    if (unit_type(unit) == g_ws.c_UnitTypePlayer) {
+        queue_changed(list, key, row);
         if (value > old)
-            g_ws.fn_StatGainPush(unit, s, value - old);
+            push_stat_gain(unit, s, static_cast<int32_t>(
+                static_cast<uint32_t>(value) - static_cast<uint32_t>(old)));
     }
 
-    return r;
+    return true;
 }
 
 void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta) {
@@ -183,7 +197,7 @@ void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta) {
     list_set(dc, list, s, l, old + delta, nullptr);
 
     if (delta > 0)
-        g_ws.fn_StatGainPush(unit, s, delta);
+        push_stat_gain(unit, s, delta);
 }
 
 void propagate_entries(void* list, void* parent, int32_t sign,

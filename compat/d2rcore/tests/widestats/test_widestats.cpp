@@ -165,6 +165,8 @@ struct FakeBitStream {
 FakeStatesRow g_states_rows[256];
 int32_t g_block_decrease_map[512];
 bool g_stat_gain_called;
+void* g_stat_gain_queue;
+void* g_stat_gain_unit;
 uint32_t g_stat_gain_stat;
 int32_t g_stat_gain_delta;
 std::vector<FakeStatList*> g_created_lists;
@@ -311,6 +313,8 @@ void reset_test_state() {
     std::memset(g_states_rows, 0, sizeof(g_states_rows));
     std::memset(g_block_decrease_map, 0, sizeof(g_block_decrease_map));
     g_stat_gain_called = false;
+    g_stat_gain_queue = nullptr;
+    g_stat_gain_unit = nullptr;
     g_stat_gain_stat = 0;
     g_stat_gain_delta = 0;
     for (auto* l : g_created_lists) delete l;
@@ -443,11 +447,21 @@ struct TWriter {
 int32_t stub_ItemStatCostRowCount(uint8_t) { return 512; }
 int32_t stub_StatesRowCount(uint8_t) { return 256; }
 int32_t stub_MonStatsRowCount(uint8_t) { return 100; }
-int32_t stub_BlockStatDecrease(uint32_t s, int32_t) { return s < 512 ? g_block_decrease_map[s] : 0; }
-void stub_StatGainPush(void*, uint32_t s, int32_t d) {
+uint8_t stub_BlockStatDecrease(uint32_t s, int32_t) {
+    return s < 512 ? static_cast<uint8_t>(g_block_decrease_map[s]) : 0;
+}
+struct FakeEventHub {
+    uint8_t before[0x28];
+    uint8_t statGain[0x20];
+};
+FakeEventHub g_event_hub;
+void* stub_EventHub() { return &g_event_hub; }
+void stub_StatGainPush(void* queue, const ws::StatGainRecord* gain) {
     g_stat_gain_called = true;
-    g_stat_gain_stat = s;
-    g_stat_gain_delta = d;
+    g_stat_gain_queue = queue;
+    g_stat_gain_unit = gain->unit;
+    g_stat_gain_stat = gain->statId;
+    g_stat_gain_delta = gain->delta;
 }
 void* stub_FindStateList(void*, int32_t st) {
     auto it = g_state_lists.find(st);
@@ -660,6 +674,9 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
     REG_FN(b, "game.fn.MonStatsRowCount", stub_MonStatsRowCount);
     REG_FN(b, "game.fn.BlockStatDecrease", stub_BlockStatDecrease);
+    REG_FN(b, "game.fn.EventHub", stub_EventHub);
+    b.set_field("game.field.EventHub.statGain",
+                static_cast<intptr_t>(offsetof(FakeEventHub, statGain)));
     REG_FN(b, "game.fn.StatGainQueue.push", stub_StatGainPush);
     REG_FN(b, "game.fn.FindStateList", stub_FindStateList);
     REG_FN(b, "game.fn.FindStateListAlt", stub_FindStateListAlt);
@@ -1506,6 +1523,90 @@ int32_t hook_capture(void* self, void** game, int32_t* event, void** unit, int64
                              *params, *callback, self};
     *params = ParamBlock{-3000, -4000};
     return 0x600D;
+}
+
+void test_set_unit_stat() {
+    using SetUnit = bool (*)(void*, uint32_t, int32_t, uint32_t);
+    /* the changed key is queued only for a row flagged for it */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, 5, 0));
+        CR_CHECK_EQ(sl.changedKeys.count, 0);
+        g_isc_rows[12].flags |= kIscFlagQueueChanged;
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, 6, 0));
+        CR_CHECK(sl.changedKeys.contains(K(12, 0)));
+    }
+    /* stats 6, 8, 10, 13 and 14 are never queued */
+    for (uint32_t s : {6u, 8u, 10u, 13u, 14u}) {
+        reset_test_state();
+        g_isc_rows[s].flags |= kIscFlagQueueChanged;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        CR_CHECK(ex<SetUnit>(1249)(&u, s, 5, 0));
+        CR_CHECK_EQ(sl.changedKeys.count, 0);
+    }
+    /* the unit's type decides, so a player's plain list is queued too */ {
+        reset_test_state();
+        g_isc_rows[12].flags |= kIscFlagQueueChanged;
+        FakeStatList sl(0, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, 5, 0));
+        CR_CHECK(sl.changedKeys.contains(K(12, 0)));
+    }
+    /* a monster queues nothing and reports no gain */ {
+        reset_test_state();
+        g_isc_rows[12].flags |= kIscFlagQueueChanged;
+        FakeStatList sl(kExt, kMonster, nullptr);
+        FakeUnit u = make_unit(kMonster, &sl);
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, 5, 0));
+        CR_CHECK_EQ(sl.changedKeys.count, 0);
+        CR_CHECK(!g_stat_gain_called);
+    }
+    /* the gain record reaches the hub's stat-gain queue */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 12, 0, 3);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, 10, 0));
+        CR_CHECK(g_stat_gain_queue == g_event_hub.statGain);
+        CR_CHECK(g_stat_gain_unit == &u);
+        CR_CHECK_EQ(g_stat_gain_stat, 12u);
+        CR_CHECK_EQ(g_stat_gain_delta, 7);
+    }
+    /* the old value is read with the minimum: a stored 1 reads as 2 << 8 */
+    for (int32_t value : {200, 600}) {
+        reset_test_state();
+        g_isc_rows[12].flags |= kIscFlagFMin;
+        g_isc_rows[12].minAccr = 2;
+        g_isc_rows[12].valShift = 8;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 12, 0, 1);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        sl.ownerUnit = &u;
+
+        if (value < 512) {
+            g_block_decrease_map[12] = 1;
+            CR_CHECK(!ex<SetUnit>(1249)(&u, 12, value, 0));
+            CR_CHECK_EQ(basev(sl, 12), 1);
+            g_block_decrease_map[12] = 0;
+        }
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, value, 0));
+        CR_CHECK_EQ(g_stat_gain_called, value > 512);
+        CR_CHECK_EQ(g_stat_gain_delta, value > 512 ? value - 512 : 0);
+    }
+    /* a stat with no entry reads 0, not the minimum */ {
+        reset_test_state();
+        g_isc_rows[12].flags |= kIscFlagFMin;
+        g_isc_rows[12].minAccr = 2;
+        g_isc_rows[12].valShift = 8;
+        g_block_decrease_map[12] = 1;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        sl.ownerUnit = &u;
+        CR_CHECK(ex<SetUnit>(1249)(&u, 12, 100, 0));
+        CR_CHECK_EQ(g_stat_gain_delta, 100);
+    }
 }
 
 void test_effect_dispatch_shape() {
@@ -4078,6 +4179,30 @@ void test_unbound_affixes() {
     std::vector<std::string>().swap(g_error_lines);
 }
 
+void test_unbound_stat_gain_queue() {
+    for (const char* missing : {"game.fn.EventHub", "game.field.EventHub.statGain"}) {
+        reset_test_state();
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        setup_bindings(bindings);
+        REG_FN(bindings, "core.log.error", stub_LogError);
+        bindings.set_fn(missing, nullptr);
+        g_error_lines.clear();
+        ol_cr_register_widestats(exports.get(), bindings.get());
+
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto set = reinterpret_cast<bool (*)(void*, uint32_t, int32_t, uint32_t)>(
+            ol_cr_export_table_find_by_ordinal(exports.get(), 1249));
+        CR_CHECK(set != nullptr);
+        if (set) CR_CHECK(set(&u, 12, 5, 0));
+        CR_CHECK_EQ(basev(sl, 12), 5);
+        CR_CHECK(!g_stat_gain_called);
+        CR_CHECK_EQ(count_lines_with(missing), 1);
+        std::vector<std::string>().swap(g_error_lines);
+    }
+}
+
 } // anonymous namespace
 
 /* ── Streams whose cursor is not at the first byte (§10 "Bit cursors") ──
@@ -4170,6 +4295,7 @@ int main() {
 
         test_read_family();
         test_write_family();
+        test_set_unit_stat();
         test_effects_family();
         test_effect_dispatch_shape();
         test_effect_dispatch_throw();
@@ -4206,6 +4332,8 @@ int main() {
         test_growth_negative_count();
         reset_test_state();
         test_unbound_affixes();
+        reset_test_state();
+        test_unbound_stat_gain_queue();
         reset_test_state();
         test_bitstream_current_byte();
 
