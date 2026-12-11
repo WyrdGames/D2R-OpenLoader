@@ -232,6 +232,7 @@ private:
 				return;
 			}
 
+			bool anyRestartRequired = false;
 			const auto loaderEdits = state_.BuildLoaderEdits();
 			if (!loaderEdits.empty()) {
 				if (openLoaderTomlPath_.empty()) {
@@ -244,6 +245,21 @@ private:
 					state_.statusIsError = true;
 					return;
 				}
+				const bool loaderRestart =
+					state_.loaderDraft.logLevel != state_.loaderCommitted.logLevel ||
+					state_.loaderDraft.noDialogs != state_.loaderCommitted.noDialogs ||
+					state_.loaderDraft.crashDumps != state_.loaderCommitted.crashDumps ||
+					state_.loaderDraft.allowGlobalExtensions != state_.loaderCommitted.allowGlobalExtensions ||
+					state_.loaderDraft.allowModExtensions != state_.loaderCommitted.allowModExtensions ||
+					state_.loaderDraft.defaultFaultPolicy != state_.loaderCommitted.defaultFaultPolicy ||
+					state_.loaderDraft.diagnosticsProbes != state_.loaderCommitted.diagnosticsProbes;
+				if (loaderRestart) {
+					state_.restartRequiredBanner = true;
+					anyRestartRequired           = true;
+				}
+				hotkeyVk_.store(settings_ui::ParseHotkeyVirtualKey(state_.loaderDraft.settingsHotkey),
+				                std::memory_order_relaxed);
+				state_.loaderCommitted = state_.loaderDraft;
 			}
 
 			const auto modEdits = state_.BuildModEdits();
@@ -258,21 +274,21 @@ private:
 					state_.statusIsError = true;
 					return;
 				}
+				if (refreshModSettings_ != nullptr) {
+					refreshModSettings_();
+				}
+				const bool modRestart = state_.modDraft.addSharedTabs != state_.modCommitted.addSharedTabs ||
+				                        state_.modDraft.saveFormatMode != state_.modCommitted.saveFormatMode;
+				if (modRestart) {
+					state_.restartRequiredBanner = true;
+					anyRestartRequired           = true;
+				}
+				state_.modCommitted = state_.modDraft;
 			}
 
-			if (!modEdits.empty() && refreshModSettings_ != nullptr) {
-				refreshModSettings_();
-			}
-
-			hotkeyVk_.store(settings_ui::ParseHotkeyVirtualKey(state_.loaderDraft.settingsHotkey),
-			                std::memory_order_relaxed);
-			const bool needsRestart = state_.ChangedSettingsRequireRestart();
-			if (needsRestart) {
-				state_.restartRequiredBanner = true;
-			}
-			state_.CommitApplied();
-			state_.statusBanner  = needsRestart ? "Settings saved. Restart D2R for marked changes to take effect."
-			                                    : "Settings saved.";
+			state_.statusBanner  = anyRestartRequired
+			                           ? "Settings saved. Restart D2R for marked changes to take effect."
+			                           : "Settings saved.";
 			state_.statusIsError = false;
 		} catch (...) {
 			state_.statusBanner  = "Unexpected error while saving settings.";

@@ -252,6 +252,12 @@ void OpenShellUrl(const char* url) noexcept {
 	if (sv.size() <= 8 || sv.substr(0, 8) != "https://") {
 		return;
 	}
+	for (const char ch : sv) {
+		const auto u = static_cast<unsigned char>(ch);
+		if (u <= 0x20 || u == 0x7F || ch == '"' || ch == '<' || ch == '>' || ch == '\\' || ch == '`') {
+			return;
+		}
+	}
 	try {
 		const std::wstring target = Widen(sv);
 		if (target.empty()) {

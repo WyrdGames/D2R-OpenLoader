@@ -160,7 +160,7 @@ struct SettingsUiImGui {
 	}
 
 	[[nodiscard]] bool WantCaptureMouse() const noexcept {
-		if (!IsContextValid()) {
+		if (!IsContextValid() || wantCaptureMouseOffset == 0) {
 			return false;
 		}
 		const auto* base = static_cast<const std::byte*>(*context);
@@ -170,7 +170,7 @@ struct SettingsUiImGui {
 	}
 
 	[[nodiscard]] bool WantCaptureKeyboard() const noexcept {
-		if (!IsContextValid()) {
+		if (!IsContextValid() || wantCaptureKeyboardOffset == 0) {
 			return false;
 		}
 		const auto* base = static_cast<const std::byte*>(*context);
@@ -180,7 +180,7 @@ struct SettingsUiImGui {
 	}
 
 	void SetWantCaptureMouse(bool capture) const noexcept {
-		if (!IsContextValid()) {
+		if (!IsContextValid() || wantCaptureMouseOffset == 0) {
 			return;
 		}
 		auto*         base = static_cast<std::byte*>(*context);
@@ -189,7 +189,7 @@ struct SettingsUiImGui {
 	}
 
 	void SetWantCaptureKeyboard(bool capture) const noexcept {
-		if (!IsContextValid()) {
+		if (!IsContextValid() || wantCaptureKeyboardOffset == 0) {
 			return;
 		}
 		auto*         base = static_cast<std::byte*>(*context);
@@ -235,8 +235,13 @@ struct SettingsUiImGui {
 	}
 
 	void TextColoredUnformatted(const UiVec4& col, const char* str) const noexcept {
-		if (textColored != nullptr && str != nullptr) {
+		if (str == nullptr) {
+			return;
+		}
+		if (textColored != nullptr) {
 			textColored(&col, "%s", str);
+		} else {
+			TextUnformatted(str);
 		}
 	}
 
