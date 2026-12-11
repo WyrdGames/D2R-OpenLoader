@@ -9,13 +9,16 @@
 
 #include "host_sources.hpp"
 #include "items_types.h"
+#include "noname_types.h"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace openloader::compat {
@@ -32,12 +35,19 @@ private:
 
 // The values served to the compat groups; the initial ones are the shipped defaults.
 struct ModSettings {
-	bool                       extendedSaves         = false;
-	int32_t                    addSharedTabs         = 0;  // unvalidated; the stash group checks the range
-	uint32_t                   setMaterialsLimit     = 99;
-	uint32_t                   floorItemDisplayLimit = 32;
-	ol::cr::items::ItemSettings items {false, false, true, true};
+	bool                            extendedSaves                               = false;
+	int32_t                         addSharedTabs                               = 0;  // unvalidated; the stash group checks the range
+	uint32_t                        setMaterialsLimit                           = 99;
+	uint32_t                        floorItemDisplayLimit                       = 32;
+	ol::cr::items::ItemSettings     items {false, false, true, true};
+	bool                            playerEnableRespec                          = false;
+	bool                            playerAlwaysEnableRotwLegacyGraphicsKeybind = false;
+	bool                            alwaysGenerateNewMaps                       = false;
+	ol::cr::noname::AutomapSettings automap {};
+	std::array<char, 32>            textLocale {};
+	std::array<char, 32>            audioLocale {};
 };
+static_assert(std::is_trivially_copyable_v<ModSettings>, "ModSettings must stay trivially copyable for noexcept Current()");
 
 // Everything is optional; `settings` and `log` are borrowed and must outlive Uninstall.
 struct SettingsHostSources {

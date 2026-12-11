@@ -3096,9 +3096,23 @@ FakeUnit* id_item(int32_t fileIndex) {
     return &g_id_item;
 }
 
+#if defined(_MSC_VER)
+extern "C" uintptr_t ol_cr_saves_call_1208(void (*entry)(void), void* item, void* writer,
+                                           uintptr_t seedR14);
+
+void call_1208(SetUniqueFn* f, void* item, void* writer, uintptr_t seedR14 = 0x3bf) {
+    uintptr_t gotR14 = ol_cr_saves_call_1208(reinterpret_cast<void (*)(void)>(f), item, writer, seedR14);
+    CR_CHECK_EQ(gotR14, reinterpret_cast<uintptr_t>(writer));
+}
+#else
+void call_1208(SetUniqueFn* f, void* item, void* writer, uintptr_t = 0x3bf) {
+    f(item, nullptr, nullptr, nullptr, nullptr, writer);
+}
+#endif
+
 /* Runs 1208 the way the game's patch site does: item first, bit writer in the sixth slot. */
 void write_id(SetUniqueFn* f, int32_t fileIndex, FakeStream* s) {
-    f(id_item(fileIndex), nullptr, nullptr, nullptr, nullptr, s);
+    call_1208(f, id_item(fileIndex), s);
 }
 
 /* V255: 1208 widths and the "none" values: 16 bits wide, 12 retail; with no context, 16. */
@@ -3134,7 +3148,7 @@ void test_V255_set_unique_widths() {
     FakeStream s;
     {
         CtxScope wc(tls().write, true);
-        f(nullptr, nullptr, nullptr, nullptr, nullptr, &s);
+        call_1208(f, nullptr, &s);
         CR_CHECK(wc.ctx().failed);
     }
     CR_CHECK(s.error != 0);
@@ -4370,6 +4384,66 @@ void test_V291_charselect_extended_gf_alignment() {
     g_orig_body = nullptr;
 }
 
+/* V292: 1208 returns with r14 == writer across normal writes and every early-return path. */
+void test_V292_set_unique_r14_contract() {
+    REQUIRE_EXPORT(f, SetUniqueFn, 1208);
+    reset_fakes();
+    for (bool wide : {false, true}) {
+        CtxScope wc(tls().write, wide);
+        FakeStream s;
+        call_1208(f, id_item(300), &s, 0x3bf);
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(s.error, 0);
+        CR_CHECK_EQ(s.pos, wide ? size_t{16} : size_t{12});
+    }
+    {
+        CtxScope wc(tls().write, true);
+        FakeStream s;
+        call_1208(f, id_item(-1), &s, 0x3bf);
+        CR_CHECK(!wc.ctx().failed);
+        CR_CHECK_EQ(s.error, 0);
+        CR_CHECK_EQ(s.pos, size_t{16});
+    }
+    for (bool wide : {false, true}) {
+        CtxScope wc(tls().write, wide);
+        FakeStream s;
+        call_1208(f, id_item(wide ? 0x8000 : 0xFFF), &s, 0x3bf);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(s.error != 0);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
+    {
+        CtxScope wc(tls().write, true);
+        FakeStream s;
+        call_1208(f, nullptr, &s, 0x3bf);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(s.error != 0);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
+    {
+        CtxScope wc(tls().write, true);
+        FakeUnit noData{};
+        noData.kind = kKindItem;
+        noData.data = nullptr;
+        FakeStream s;
+        call_1208(f, &noData, &s, 0x3bf);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK(s.error != 0);
+        CR_CHECK_EQ(s.pos, size_t{0});
+    }
+    {
+        ol::cr::Bindings nb;
+        setup_bindings(nb, "game.fn.bit_writer_write");
+        resolve_bindings(nb.get(), g_exports);
+        CtxScope wc(tls().write, true);
+        FakeStream s;
+        call_1208(f, id_item(300), &s, 0x3bf);
+        CR_CHECK(wc.ctx().failed);
+        CR_CHECK_EQ(s.pos, size_t{0});
+        resolve_bindings(g_bindings->get(), g_exports);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4464,6 +4538,7 @@ int main() {
         test_V289_unapplied_shared_tabs_refuse_saving();
         test_V290_truncated_stash_refused();
         test_V291_charselect_extended_gf_alignment();
+        test_V292_set_unique_r14_contract();
 
         test_V199_unbound_bindings();
         reset_fakes();

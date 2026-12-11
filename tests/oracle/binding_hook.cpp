@@ -81,6 +81,7 @@ bool game_value(const char *name) {
 // variable is not one the core declares, so it is a mistyped lookup, and it stays visible as the null it is.
 constexpr const char *kCoreVars[] = {
     "core.combat",
+    "core.config.audio_locale",
     "core.config.automatic_port_mapping",
     "core.config.floor_item_display_limit",
     "core.config.game_port",

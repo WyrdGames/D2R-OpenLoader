@@ -79,7 +79,6 @@ struct FakeISCRow {
     uint8_t  priceMode;
     const char* name;
     int16_t  itemEvent;
-    int32_t  linkedState;
     uint8_t  saveBits;
     int32_t  saveAdd;
     int32_t  saveParamBits;

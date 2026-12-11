@@ -26,7 +26,6 @@ add_library(ol_core STATIC
     src/families/settings_ui_backup.cpp
     src/families/settings_ui_extensions.cpp
     src/families/settings_ui_gameplay.cpp
-    src/families/settings_ui_gear.cpp
     src/families/settings_ui_general.cpp
     src/families/settings_ui_theme.cpp
     src/families/ui.cpp

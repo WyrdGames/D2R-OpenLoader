@@ -114,7 +114,6 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemStatCost.priceMode", FakeISCRow, priceMode);
     FIELD(b, "game.field.ItemStatCost.name", FakeISCRow, name);
     FIELD(b, "game.field.ItemStatCost.itemEvent", FakeISCRow, itemEvent);
-    FIELD(b, "game.field.ItemStatCost.linkedState", FakeISCRow, linkedState);
     FIELD(b, "game.field.ItemStatCost.saveBits", FakeISCRow, saveBits);
     FIELD(b, "game.field.ItemStatCost.saveAdd", FakeISCRow, saveAdd);
     FIELD(b, "game.field.ItemStatCost.saveParamBits", FakeISCRow, saveParamBits);

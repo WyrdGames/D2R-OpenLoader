@@ -8,6 +8,7 @@
 #include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "items_types.h"
+#include "item_stat_ranges.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -186,31 +187,55 @@ struct ScopedPropertyOverlay {
  * Tooltip cache (per-thread, §7.7)
  * ================================================================ */
 
+constexpr size_t kMaxTooltipCacheEntries = 64;
+
 struct CacheEntry {
-    const void* text = nullptr;
-    void* item       = nullptr;
-    bool  hint       = false;
+    std::string     text;
+    void*           item        = nullptr;
+    bool            hint        = false;
+    bool            show_ranges = false;
+    ItemRangeResult ranges{};
 };
 
 thread_local std::vector<CacheEntry> tc;
 
-void tooltip_cache_record(void* item, const void* text, bool hint) {
+void tooltip_cache_record(void* item, const void* text, bool hint,
+                          bool show_ranges = false,
+                          ItemRangeResult ranges = {}) {
+    auto* s = static_cast<const char*>(text);
+    if (!s || *s == '\0') return;
+    std::string key(s);
     for (auto& e : tc) {
-        if (e.text == text) { e.item = item; e.hint = hint; return; }
+        if (e.text == key) {
+            e.item        = item;
+            e.hint        = hint;
+            e.show_ranges = show_ranges;
+            e.ranges      = std::move(ranges);
+            return;
+        }
     }
-    tc.push_back({text, item, hint});
+    if (tc.size() >= kMaxTooltipCacheEntries) {
+        tc.erase(tc.begin());
+    }
+    tc.push_back({std::move(key), item, hint, show_ranges, std::move(ranges)});
 }
 
-struct CacheLookup { bool found; void* item; bool hint; };
+struct CacheLookup {
+    bool            found       = false;
+    void*           item        = nullptr;
+    bool            hint        = false;
+    bool            show_ranges = false;
+    ItemRangeResult ranges{};
+};
 
 CacheLookup tooltip_cache_lookup(const char* displayed) {
-    if (!displayed) return {false, nullptr, false};
+    if (!displayed) return {};
     for (auto it = tc.rbegin(); it != tc.rend(); ++it) {
-        auto* s = static_cast<const char*>(it->text);
-        if (s && std::strncmp(s, displayed, std::strlen(s)) == 0)
-            return {true, it->item, it->hint};
+        if (!it->text.empty() &&
+            std::strncmp(it->text.c_str(), displayed, it->text.size()) == 0)
+            return {true, it->item, it->hint, it->show_ranges, it->ranges};
     }
-    return {false, nullptr, false};
+    return {};
 }
 
 /* ================================================================
@@ -270,8 +295,7 @@ int InputSource() {
     return kKeyboardMouse;
 }
 
-StatRangeAnalysis DefaultAnalyseItemRanges(void* /*item*/) { return {}; }
-RangeAnalyzerFn g_range_analyzer = &DefaultAnalyseItemRanges;
+RangeAnalyzerFn g_range_analyzer = &ol::cr::items::DefaultAnalyseItemRanges;
 
 StatRangeAnalysis AnalyseItemRanges(void* item) {
     return g_range_analyzer ? g_range_analyzer(item) : StatRangeAnalysis{};
@@ -1392,6 +1416,7 @@ void* BuildItemTooltipWithStatRanges(
     }
 
     StatRangeAnalysis rangeInfo{};
+    ItemRangeResult rangeData{};
     bool showRanges = false;
     if (!compareSource && s.item_stat_ranges && identified) {
         bool cmpActive = false;
@@ -1401,6 +1426,7 @@ void* BuildItemTooltipWithStatRanges(
         }
         if (!cmpActive) {
             rangeInfo = AnalyseItemRanges(item);
+            rangeData = TakeLastStatRangeResult(item);
             showRanges = IsStatRangeModifierHeld();
         }
     }
@@ -1422,7 +1448,8 @@ void* BuildItemTooltipWithStatRanges(
                     rangeInfo.has_ranges && !showRanges;
     auto smh = BFn<bool()>("game.fn.ui_show_modifier_hints");
     if (hintFlag && smh) hintFlag = smh();
-    tooltip_cache_record(item, r, hintFlag);
+    const bool applyRanges = showRanges && rangeInfo.has_ranges && !rangeInfo.overlay_item;
+    tooltip_cache_record(item, r, hintFlag, applyRanges, std::move(rangeData));
     return r;
 }
 
@@ -1464,7 +1491,7 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
     std::string sText(text);
     std::string sFooter(footer ? footer : "");
 
-    auto [found, cItem, cHint] = tooltip_cache_lookup(text);
+    auto [found, cItem, cHint, cShowRanges, cRanges] = tooltip_cache_lookup(text);
 
     if (found) {
         auto rtl = BFn<bool(void*, TooltipContributionVisitorFn, void*)>(
@@ -1473,6 +1500,12 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
         if (rtl) rtl(cItem, &CollectTooltipContribution, &contributions);
         /* Contribution placement would go here (§7.3 step 5) */
         (void)contributions;
+    }
+
+    if (found && cShowRanges && !cRanges.entries.empty()) {
+        const char* nlStr = Localize("newline");
+        if (!nlStr || nlStr[0] == '\0') nlStr = "\n";
+        sText = ApplyStatRangesToTooltipText(cItem, sText, cRanges, nlStr);
     }
 
     if (found && cHint) {
@@ -1547,7 +1580,9 @@ void UpdateInventoryItemControllerLegend(void* widget) {
     uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
     if (!(flags & static_cast<uint32_t>(BCst("game.const.item_flag_identified"))))
         return;
-    if (!AnalyseRanges(item)) return;
+    const bool hasRanges = AnalyseRanges(item);
+    (void)TakeLastStatRangeResult(item);
+    if (!hasRanges) return;
     if (InputSource() != kController) return;
 
     auto ucl = BFn<void*()>("game.fn.ui_controller_legend");
@@ -1603,7 +1638,7 @@ void ol::cr::items::RecordTooltipText(void* item, const void* text, bool rangeHi
 }
 
 void ol::cr::items::SetRangeAnalyzerForTest(RangeAnalyzerFn fn) {
-    g_range_analyzer = fn ? fn : &DefaultAnalyseItemRanges;
+    g_range_analyzer = fn ? fn : &ol::cr::items::DefaultAnalyseItemRanges;
 }
 
 void ol::cr::items::AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text) {
@@ -1654,12 +1689,13 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     g_b = bindings;
+    InitStatRanges(bindings);
     g_can_equip_item_pair = reinterpret_cast<CanEquipItemPairFn*>(
         ol_cr_export_table_find_by_ordinal(exports, 2003));
     tc.clear();
     tls_inactive_charm_pending = false;
     tls_property_overlay = {};
-    g_range_analyzer = &DefaultAnalyseItemRanges;
+    g_range_analyzer = &ol::cr::items::DefaultAnalyseItemRanges;
     g_unbound.reset();
 
 #define R(ord, nm, fn) \

@@ -5,11 +5,13 @@
 #include <openloader/core/settings.h>
 #include <openloader/core/toml_patch.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +34,54 @@ struct UiVec4 {
 	float z = 0.0f;
 	float w = 0.0f;
 };
+
+struct NativeWidgetRect {
+	int32_t x      = 0;
+	int32_t y      = 0;
+	int32_t width  = 0;
+	int32_t height = 0;
+};
+
+struct ScreenRect {
+	float x      = 0.0f;
+	float y      = 0.0f;
+	float width  = 0.0f;
+	float height = 0.0f;
+
+	[[nodiscard]] constexpr float Right() const noexcept  { return x + width; }
+	[[nodiscard]] constexpr float Bottom() const noexcept { return y + height; }
+	[[nodiscard]] constexpr bool  Valid() const noexcept  { return width > 0.0f && height > 0.0f; }
+};
+
+inline constexpr float kD2rUiReferenceHeight = 2160.0f;
+
+[[nodiscard]] inline ScreenRect ConvertD2rWidgetRectToScreen(const NativeWidgetRect& rect, UiVec2 display) noexcept {
+	if (display.x <= 0.0f || display.y <= 0.0f || rect.width <= 0 || rect.height <= 0) {
+		return {};
+	}
+	const float scale = display.y / kD2rUiReferenceHeight;
+	return {
+		display.x * 0.5f + static_cast<float>(rect.x) * scale,
+		static_cast<float>(rect.y) * scale,
+		static_cast<float>(rect.width) * scale,
+		static_cast<float>(rect.height) * scale,
+	};
+}
+
+[[nodiscard]] inline ScreenRect ClampScreenRectToDisplay(ScreenRect rect, UiVec2 display, float margin = 4.0f) noexcept {
+	if (!rect.Valid() || display.x <= 0.0f || display.y <= 0.0f) {
+		return {};
+	}
+	const float minX = std::clamp(margin, 0.0f, display.x * 0.5f);
+	const float minY = std::clamp(margin, 0.0f, display.y * 0.5f);
+	const float maxX = (std::max)(minX, display.x - minX);
+	const float maxY = (std::max)(minY, display.y - minY);
+	const float x0   = std::clamp(rect.x, minX, maxX);
+	const float y0   = std::clamp(rect.y, minY, maxY);
+	const float x1   = std::clamp(rect.Right(), x0, maxX);
+	const float y1   = std::clamp(rect.Bottom(), y0, maxY);
+	return {x0, y0, x1 - x0, y1 - y0};
+}
 
 using UiColor32 = uint32_t;
 
@@ -284,7 +334,107 @@ struct SettingsUiImGui {
 	}
 };
 
-enum class SettingsTab : uint8_t { General, Gameplay, Extensions, Backup, About };
+enum class SettingsTab : uint8_t {
+	GameCreation = 0, // Native D2R OnlineGameOptionsPanel
+	General      = 1,
+	Gameplay     = 2,
+	Extensions   = 3,
+	Backup       = 4,
+	About        = 5,
+};
+
+[[nodiscard]] constexpr bool IsOpenLoaderTab(SettingsTab tab) noexcept {
+	return tab != SettingsTab::GameCreation;
+}
+
+struct SettingsPanelFrameActions {
+	bool reloadDrafts         = false;
+	bool renderTabStrip       = false;
+	bool renderContentPane    = false;
+	bool hideNativeTabs       = false;
+	bool restoreNativeTabs    = false;
+	bool hideNativeOptions    = false;
+	bool restoreNativeOptions = false;
+};
+
+struct SettingsPanelStateMachine {
+	static constexpr uint32_t kPendingOpenTabTtlFrames = 30;
+
+	bool                       panelWasOpen        = false;
+	SettingsTab                activeTab           = SettingsTab::GameCreation;
+	std::optional<SettingsTab> pendingOpenTab;
+	uint32_t                   pendingOpenTtl      = 0;
+	bool                       nativeTabsHidden    = false;
+	bool                       nativeOptionsHidden = false;
+
+	void RequestOpenTab(SettingsTab tab) noexcept {
+		pendingOpenTab = tab;
+		pendingOpenTtl = kPendingOpenTabTtlFrames;
+	}
+
+	void SelectTab(SettingsTab tab) noexcept {
+		activeTab = tab;
+	}
+
+	[[nodiscard]] SettingsPanelFrameActions Update(bool charSelectVisible, bool panelVisibleAndActive) noexcept {
+		SettingsPanelFrameActions actions {};
+		if (!charSelectVisible || !panelVisibleAndActive) {
+			if (panelWasOpen) {
+				panelWasOpen = false;
+				activeTab    = SettingsTab::GameCreation;
+			}
+			if (nativeOptionsHidden) {
+				actions.restoreNativeOptions = true;
+				nativeOptionsHidden          = false;
+			}
+			if (nativeTabsHidden) {
+				actions.restoreNativeTabs = true;
+				nativeTabsHidden          = false;
+			}
+			if (!charSelectVisible) {
+				pendingOpenTab.reset();
+				pendingOpenTtl = 0;
+			} else if (pendingOpenTab.has_value()) {
+				if (pendingOpenTtl > 0) {
+					--pendingOpenTtl;
+				}
+				if (pendingOpenTtl == 0) {
+					pendingOpenTab.reset();
+				}
+			}
+			return actions;
+		}
+
+		if (!panelWasOpen) {
+			panelWasOpen         = true;
+			actions.reloadDrafts = true;
+			if (pendingOpenTab.has_value()) {
+				activeTab = *pendingOpenTab;
+				pendingOpenTab.reset();
+				pendingOpenTtl = 0;
+			} else {
+				activeTab = SettingsTab::GameCreation;
+			}
+		}
+
+		actions.renderTabStrip = true;
+		actions.hideNativeTabs = true;
+		nativeTabsHidden       = true;
+
+		if (activeTab == SettingsTab::GameCreation) {
+			actions.renderContentPane = false;
+			if (nativeOptionsHidden) {
+				actions.restoreNativeOptions = true;
+				nativeOptionsHidden          = false;
+			}
+		} else {
+			actions.renderContentPane = true;
+			actions.hideNativeOptions = true;
+			nativeOptionsHidden       = true;
+		}
+		return actions;
+	}
+};
 
 [[nodiscard]] inline constexpr const char* LogLevelToToml(LoaderLogLevel level) noexcept {
 	switch (level) {
@@ -487,11 +637,12 @@ struct SettingsDraftState {
 
 	[[nodiscard]] bool HasTabChanges(SettingsTab tab) const noexcept {
 		switch (tab) {
-		case SettingsTab::General:    return HasGeneralChanges();
-		case SettingsTab::Gameplay:   return IsGameplayDirty();
-		case SettingsTab::Backup:     return HasBackupChanges();
+		case SettingsTab::GameCreation:
 		case SettingsTab::Extensions:
-		case SettingsTab::About:      return false;
+		case SettingsTab::About:        return false;
+		case SettingsTab::General:      return HasGeneralChanges();
+		case SettingsTab::Gameplay:     return IsGameplayDirty();
+		case SettingsTab::Backup:       return HasBackupChanges();
 		}
 		return false;
 	}
@@ -524,6 +675,7 @@ struct SettingsDraftState {
 			loaderDraft.backupIncludeSharedStashes = defaults.backupIncludeSharedStashes;
 			break;
 		}
+		case SettingsTab::GameCreation:
 		case SettingsTab::Extensions:
 		case SettingsTab::About:
 			break;
@@ -719,8 +871,6 @@ struct ThemeScope {
 [[nodiscard]] ThemeScope PushOpenLoaderTheme(const SettingsUiImGui& ui) noexcept;
 void                     PopOpenLoaderTheme(const SettingsUiImGui& ui, const ThemeScope& scope) noexcept;
 void                     DrawSectionHeader(const SettingsUiImGui& ui, const char* title) noexcept;
-
-[[nodiscard]] bool RenderCharSelectGearButton(const SettingsUiImGui& ui, const GameSymbols& symbols, bool modalOpen) noexcept;
 
 void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
 void RenderGameplayTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;

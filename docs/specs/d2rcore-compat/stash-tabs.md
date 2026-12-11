@@ -38,9 +38,8 @@ Per process, any representation:
   - *none*: no shared tab is on screen. This is the state at start and after every game creation;
   - *unresolved*: a shared tab is on screen but its body is not known;
   - *body X*: the stash panel shows the tab whose body has unit id X.
-- **Panel tab index**: one tab index per stash panel, used by 135.
 
-At every game creation (ordinal 108, before the game's native game-creation task is built) `reset_tab_tracking()` resets three things: the known tab bodies are forgotten, the detached entities are forgotten (nothing is released through the game), and the shown tab becomes *none*. The panel tab indexes and the `add_shared_tabs` setting are kept, so the next 135 step starts from the tab the panel had.
+At every game creation (ordinal 108, before the game's native game-creation task is built) `reset_tab_tracking()` resets three things: the known tab bodies are forgotten, the detached entities are forgotten (nothing is released through the game), and the shown tab becomes *none*. The `add_shared_tabs` setting is kept, and each stash panel keeps its own tab index fields.
 
 Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`, `detach_entity(handle)` (null is ignored), `reset_tab_tracking()`, `apply_shared_tabs(launchParams)`, and the read-backs `is_tab_body(unitId)` and `is_detached(handle)`.
 
@@ -120,16 +119,16 @@ The game calls this to release or detach a render-entity handle. If `handle` is 
 
 ### 4.5 `BuildSharedTabList` (141)
 
-The game builds the list of the player's shared-tab entries into `list` from `inventory`. The export forwards both arguments first, then filters the list in place and returns `list` (the original's result is not used). The list has `game.field.shared_tab_list.entries` (pointer to the first entry), `game.field.shared_tab_list.count` (u64) and entries `game.const.shared_tab_entry_size` bytes apart, each with `game.field.shared_tab_entry.unit_id` (u32). The list also holds a capacity, which the filter never changes.
+The game builds the list of the player's shared-tab entries into `list` from `inventory`. The export forwards both arguments first, then filters the list in place and returns `list` (the original's result is not used). The list has `game.field.shared_tab_list.entries` (pointer to an array of pointers to tab nodes), `game.field.shared_tab_list.count` (u64), and array slots `game.const.shared_tab_entry_size` bytes apart (which must be at least `sizeof(void*)`). Each non-null tab node pointer holds `game.field.shared_tab_entry.unit_id` (u32) at that offset inside the pointed-to node. The list also holds a capacity, which the filter never changes.
 
-An entry is kept when its unit id is non-zero, `game.fn.client_find_unit(id, game.const.unit_kind_player)` finds a unit, and that unit either:
+An entry is kept when its tab node pointer is non-null, its node's unit id is non-zero, `game.fn.client_find_unit(id, game.const.unit_kind_player)` finds a unit, and that unit either:
 
 - has an inventory (`game.fn.unit_get_inventory`) whose `game.field.Inventory.tag` is the game's inventory tag 16909060 and whose `game.field.inventory.first_item` is non-null; or
 - has base stat 15 (gold, `game.fn.unit_get_base_stat(unit, 15, 0)`) above 0.
 
-Kept entries stay in order and move to the front; the count becomes the number kept. The effect is that empty tabs drop out of the list. This is kept for parity with D2RLoader (owner decision D4).
+Kept pointer entries stay in order and move to the front; the count becomes the number kept. The effect is that empty tabs drop out of the list. This is kept for parity with D2RLoader (owner decision D4).
 
-Without the original, the list is returned untouched. When a binding the filter needs is missing, the game's list is returned unfiltered.
+Without the original, the list is returned untouched. When any binding the filter needs is missing, or `game.const.shared_tab_entry_size < sizeof(void*)`, the missing binding is logged once and the game's list is returned unfiltered.
 
 ### 4.6 `SharedStashForward142` (142)
 
@@ -137,17 +136,24 @@ A pure forward with no behaviour of its own. Without the original, return 0.
 
 ### 4.7 `SelectStashPanelUnit` (138)
 
-The game calls this when the stash panel selects the unit whose tab it shows. If `unit` is non-null and has a non-zero unit id, the shown tab becomes *body* with that id; otherwise *unresolved*. When the panel's tab list (4.8) holds an entry with that id, its position becomes the panel's tab index, so 135 steps from it; otherwise the index is unchanged. Then forward. Without the original, return 0.
+The game calls this when the stash panel refreshes its displayed unit (`(panel, playerUnit)`). Before forwarding, the export updates the shown tab from `panel`:
+
+1. Set the shown tab to *unresolved*. If `panel` is null, stop.
+2. If any of `game.fn.stash_panel_category`, `game.fn.stash_panel_selected_tab`, or `game.field.shared_tab_entry.unit_id` is unbound, log the first missing binding once and leave the shown tab *unresolved*.
+3. When `game.fn.stash_panel_category(panel)` equals `1` (shared stash) and `game.fn.stash_panel_selected_tab(panel)` returns a non-null tab node whose `game.field.shared_tab_entry.unit_id` is non-zero, set the shown tab to *body* with that id.
+
+Then forward `(panel, playerUnit)` to `game.slot.select_stash_panel_unit`. Without the original, return 0.
 
 ### 4.8 `StepSharedStashTab` (135)
 
 The game's previous/next shared-tab step. It replaces the game function and calls no original of its own.
 
-1. A null `panel`, or a panel without a tab list (`game.fn.stash_panel_tab_list(panel)` null or with no entries), does nothing.
-2. The current index is the panel's own tab index, as last set by 135 or 138 (0 for a panel neither has set), kept within 0 to count−1.
-3. Step size: with `wrap` non-zero always 1; otherwise 10 while Ctrl is held, else 5 while Shift is held, else 1. A key is held when `core.fn.get_async_key_state(vk)` has bit 15 set (Ctrl = virtual key 17, Shift = 16).
-4. `direction` non-zero steps forward, zero steps back. Without wrap the index stops at the ends; with wrap it rolls over at both ends.
-5. If the index changed: store it, set the shown tab from the entry's unit as in 138 (the unit is `game.fn.client_find_unit(entry id, game.const.unit_kind_player)`), and refresh the panel by calling 138's original with `(panel, unit)` when the unit was found.
+1. A null `panel` does nothing. If any of `game.fn.stash_panel_tab_count`, `game.fn.stash_panel_prev_ladder`, `game.field.stash_panel.active_tab_index`, `game.field.stash_panel.prev_ladder_tab_index`, `game.fn.client_local_player_index`, `game.fn.client_player_by_index`, or `game.slot.select_stash_panel_unit` is unbound, log the missing binding once and return without mutating `panel`.
+2. Read `count = game.fn.stash_panel_tab_count(panel)`. If `count` is 0, return.
+3. Select `game.field.stash_panel.prev_ladder_tab_index` when `game.fn.stash_panel_prev_ladder(panel)` is true, otherwise `game.field.stash_panel.active_tab_index`. Read its u64 current index; if `>= count`, clamp it to `count - 1`.
+4. Step size: with `wrap` non-zero always 1; otherwise 10 while Ctrl is held, else 5 while Shift is held, else 1. A key is held when `core.fn.get_async_key_state(vk)` has bit 15 set (Ctrl = virtual key 17, Shift = 16).
+5. `direction` non-zero steps forward, zero steps back. Without wrap the index stops at the ends; with wrap it rolls over at both ends.
+6. If the index changed: write the new index to the selected panel field, update the shown tab from `panel` as in 138, resolve `localPlayer = game.fn.client_player_by_index(game.fn.client_local_player_index())`, and refresh the panel by calling `game.slot.select_stash_panel_unit(panel, localPlayer)`.
 
 The game's own call site passes `(panel, 0, 0)`.
 
@@ -165,7 +171,7 @@ The game's own call site passes `(panel, 0, 0)`.
 
 ## 6. Coverage and side effects
 
-8 of 8: 135, 136, 138, 139, 140, 141, 142, 143. None of them reads or writes files, the registry or the network, and none touches any login, Battle.net, licence or DRM path. The setting is read through a core binding; the group writes only to the game's launch parameters, to the out-handles and records the game passes in, and to the shared-tab list it is handed.
+8 of 8: 135, 136, 138, 139, 140, 141, 142, 143. None of them reads or writes files, the registry or the network, and none touches any login, Battle.net, licence or DRM path. The setting is read through a core binding; the group writes only to the game's launch parameters, to the out-handles and records the game passes in, to the shared-tab list it is handed, and to the stash panel's tab index fields.
 
 ## 7. Binding registry entries needed
 
@@ -183,19 +189,25 @@ The game's own call site passes `(panel, 0, 0)`.
 | `game.fn.unit_get_inventory(unit)` | function | a unit's inventory (shared) |
 | `game.fn.unit_get_base_stat(unit, stat, layer)` | function | base stat value (shared) |
 | `game.fn.model_component_asset_name(modelRef)` | function | the asset name of the model behind 136's `modelRef` (a pointer to a shared pointer to the model), as a C string |
-| `game.fn.stash_panel_tab_list(panel)` | function | the stash panel's shared-tab list, laid out as in 4.5 |
+| `game.fn.stash_panel_tab_count(panel)` | function | number of shared tabs available on the stash panel (`uint64_t`) |
+| `game.fn.stash_panel_prev_ladder(panel)` | function | whether the stash panel is showing previous-ladder tabs (`bool`) |
+| `game.fn.stash_panel_category(panel)` | function | active stash panel category (`uint8_t`; `1` = shared stash) |
+| `game.fn.stash_panel_selected_tab(panel)` | function | pointer to the currently selected tab node, or null |
+| `game.fn.client_local_player_index()` | function | local player index (`int32_t`) |
+| `game.fn.client_player_by_index(index)` | function | client player unit for the given index (`void*`) |
 | `game.fn.get_launch_parameters()` | function | the game's launch-parameter block (shared) |
 | `game.field.unit.kind`, `.id`, `.mode`, `.data`, `.instance_key` | fields | unit kind, id, mode, data and render-entity handle (shared) |
 | `game.field.item_data.owner_inventory`, `game.field.item_data.page` | fields | an item's inventory and its storage page byte (shared) |
 | `game.field.inventory.owner`, `game.field.Inventory.tag` | fields | an inventory's owner unit and its tag (shared) |
 | `game.field.inventory.first_item` | field | an inventory's first stored item, null when empty |
 | `game.field.unit_translation.unit` | field | the unit of a client unit-translation record |
-| `game.field.shared_tab_list.entries`, `game.field.shared_tab_list.count` | fields | the shared-tab list's entry array and count (u64) |
-| `game.field.shared_tab_entry.unit_id` | field | an entry's tab-body unit id |
+| `game.field.shared_tab_list.entries`, `game.field.shared_tab_list.count` | fields | the shared-tab list's pointer-entry array and count (u64) |
+| `game.field.shared_tab_entry.unit_id` | field | a pointed-to tab node's tab-body unit id (u32) |
+| `game.field.stash_panel.active_tab_index`, `.prev_ladder_tab_index` | fields | the stash panel's active and previous-ladder tab index (u64) |
 | `game.field.launch_params.extra_shared_tabs` | field | the launch parameters' extra shared tabs count (signed 32-bit) |
 | `game.const.state_shared_stash` | constant | the `sharedstash` state, row 186 of states.txt (shared with 1027–1029) |
 | `game.const.unit_kind_player`, `game.const.unit_kind_item` | constants | unit kinds (shared) |
-| `game.const.shared_tab_entry_size` | constant | bytes between two shared-tab list entries |
+| `game.const.shared_tab_entry_size` | constant | bytes between two shared-tab list pointer entries (must be `>= sizeof(void*)`) |
 | `core.settings.add_shared_tabs()` | core function | the configured `[d2rcore.stash] add_shared_tabs`, unvalidated |
 | `core.paths.stash_placeholder_definition()` | core function | the path the host serves the placeholder under (§5) |
 | `core.fn.get_async_key_state(vk)` | core function | key state, bit 15 set while held (shared) |
@@ -236,18 +248,22 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V228 | 139 | record unit is a tab body | forwarded; unit becomes a tab body |
 | V230 | 140 | detached handle, released twice | first call swallowed and handle no longer detached; second forwarded |
 | V231 | 140 | other handle; null handle | both forwarded with all arguments |
-| V232 | 141 | entries: id 0, unknown id, unit with an item, empty unit, unit with gold 5 | original gets the inventory; count 2: the item unit, then the gold unit, entries intact |
+| V232 | 141 | pointer entries: id 0 node, null pointer, unknown id node, unit with an item, empty unit, unit with gold 5 | original gets the inventory; count 2: pointer to the item node, then pointer to the gold node |
 | V233 | 141 | inventory with a wrong tag | entry dropped |
 | V234 | 141 | original unbound | list returned untouched |
+| V282 | 141 | `game.const.shared_tab_entry_size` smaller than `sizeof(void*)` | list returned untouched; one `ERROR` naming the binding over two calls |
 | V235 | 142 | arguments 1, 2, 3; then original unbound | forwarded in order; then 0 |
-| V236 | 138 | panel selects tab body B | forwarded with both arguments; B's items visible |
-| V237 | 138 | null unit | forwarded; shown *unresolved* |
-| V238 | 135 | null panel; panel without a list | nothing selected |
+| V236 | 138 | shared-category panel selects tab node for body B | forwarded with `(panel, playerUnit)`; B's items visible, A's hidden |
+| V237 | 138 | panel with null selected node | forwarded; shown *unresolved* |
+| V283 | 138 | non-shared category; then each panel helper/field unbound | shown *unresolved*; unbound binding logged once and call still forwarded |
+| V238 | 135 | null panel; panel with 0 tabs | nothing selected |
 | V239 | 135 | 12 tabs, no modifiers, no wrap | back at 0 stays 0; steps of 1; stops at 11 |
 | V240 | 135 | Ctrl then Shift held | +10, clamped to 11; −5, −5, clamped to 0 |
 | V241 | 135 | wrap with Ctrl held | step 1; 0 back to 11, 11 on to 0 |
-| V242 | 135 | step changes the tab, then a step that does not | 138's original called once per change with the new tab's unit; the shown tab follows |
-| V243 | 135 | two panels | each keeps its own index |
+| V242 | 135 | step changes the tab, then a step that does not | 138's original called once per change with `(panel, localPlayer)`; the shown tab follows |
+| V243 | 135 | two panels | each updates its own index field |
+| V284 | 135 | `prev_ladder` panel; then out-of-range index | updates `prev_ladder_tab_index` without touching `active_tab_index`; out-of-range clamps before stepping |
+| V285 | 135 | each required helper/field/slot unbound | panel indices untouched, original not called, one `ERROR` per missing binding |
 | V245 | state | game creation after bodies, a detached handle and a shown tab | bodies forgotten; handle no longer detached; shown *none* |
 | V246 | registration | register the group | exactly the eight ordinals; 137 absent |
 | V247 | 136 | entity id 0xFFFFF, even when that id is noted as a tab body and finds a unit in the state; developer log on | forwarded with `modelRef` unchanged; the asset is read through `modelRef`; no skip line |
@@ -255,8 +271,8 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V281 | 143 | a tab body passed as the first, second and fourth arguments, another unit as the sixth | the sixth argument decides: neither unit is tracked, the game's path is forwarded |
 | V249 | 139 | visible item, 4th argument true then false | forwarded with that flag each time |
 | V271 | 139 | `game.field.unit.instance_key` unbound; an item that would be hidden, and a tab body | both forwarded untouched; nothing detached or tracked |
-| V272 | 138, 135 | 138 selects tab 5 on one panel, then next and back; a second panel | 6, then 5; the second panel starts at 0; a selection not in the list keeps the index |
-| V273 | 138, state, 135 | 138 selects tab 5; game creation; next | 6 |
+| V272 | 135 | panel 1 at index 5 steps next and back; panel 2 starts at 0 | 6, then 4; panel 2 steps to 1 |
+| V273 | state, 135 | panel at index 5; game creation; next | 6 |
 | V274 | 139, state, 140 | a handle detached by 139; game creation; release; detach again and release | forwarded; then swallowed |
 | V275 | 143, state, 136 | a body seen by 143; game creation; 136 with its id; 143 again, then 136 | forwarded; then no model |
 | V276 | 138, state, 139, 135 | a shown tab; game creation; items in that tab and on page 4; then 135 | both hidden; after the step the page-4 item is visible |
@@ -275,8 +291,8 @@ All objects are fakegame structures and every constant is fake. The suite is `co
   - 140: the call sites pass `(ctx, handle, 1, 1)`; the handle is 2nd (confirmed); all four are forwarded.
   - 138 takes two arguments, 141 two (`list`, `inventory`, returning `list`) and 142 three.
   - 135 has no original: it replaces the game function, whose call site passes `(panel, 0, 0)`.
-- **The 141 list layout and 135's tab list** are reached through the bindings in §7, not through fixed offsets. The count is 8 bytes wide.
-- **Open: 141's entry to unit.** In the game image an entry may not be a plain unit id: the game passes it through a helper before `client_find_unit`. Until that helper is identified and bound, the filter reads `game.field.shared_tab_entry.unit_id` directly.
+- **The 141 list layout and 135/138 panel state** are reached through the bindings in §7, not through fixed offsets. The list count and panel tab indices are 8 bytes wide.
+- **141's entry to unit.** Each shared-tab list entry stores a pointer to a tab node (`game.const.shared_tab_entry_size >= sizeof(void*)`), and `game.field.shared_tab_entry.unit_id` is read from the pointed-to node; null node pointers are dropped. 138 and 135 query the stash panel through `game.fn.stash_panel_*` helpers and update its own `active_tab_index` / `prev_ladder_tab_index` fields directly.
 - **Game creation forgets detached entities,** so a handle the game reuses in the next game is never swallowed by 140.
 - **The placeholder is served by the host** (`core.paths.stash_placeholder_definition`); the group never opens it.
 - **Setting validation is done here**, once per changed value, because core settings reach the compat core as plain values.
