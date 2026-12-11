@@ -2339,6 +2339,45 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("1 commit(s) audited", out)
 
+    def test_pre_push_update_skips_public_commits_merged_from_another_branch(self):
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
+        self.init_repo()
+        self.commit("clean base", {"base.txt": "clean\n"})
+        self.git("push", "-q", str(bare), "main")
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("feat start", {"feat.txt": "clean\n"})
+        feat_old = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", str(bare), "feat")
+        # A commit that is already public on the remote's main, with a message the private patterns match.
+        self.git("checkout", "-q", "main")
+        self.commit("public private_needle_99", {"main2.txt": "clean\n"})
+        self.git("push", "-q", str(bare), "main")
+        self.git("checkout", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.commit("feat more", {"feat2.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {feat_old}\n"
+        # Without the push URL the merged-in public commit is rescanned and flagged.
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        # With it, the remote already advertises that commit, so only the new ones are audited.
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 commit(s) audited", out)
+        # A new, unpublished commit with a private match is still caught on an update.
+        self.commit("leak private_needle_99", {"feat3.txt": "clean\n"})
+        head2 = self.git("rev-parse", "HEAD").strip()
+        stdin2 = f"refs/heads/feat {head2} refs/heads/feat {feat_old}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin2, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("private_needle_99", out)
+
     def test_pre_push_new_branch_fails_closed_when_ls_remote_fails(self):
         empty_bare = self.tmp / "empty.git"
         self.git("init", "--bare", "-q", str(empty_bare), cwd=self.tmp)
