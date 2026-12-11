@@ -8,6 +8,7 @@
 #include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "items_types.h"
+#include "item_stat_ranges.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -172,35 +173,69 @@ struct PropOverlay { void* from = nullptr; void* to = nullptr; };
 thread_local bool        tls_inactive_charm_pending = false;
 thread_local PropOverlay tls_property_overlay{};
 
+struct ScopedPropertyOverlay {
+    PropOverlay prev_;
+    ScopedPropertyOverlay(void* from, void* to) : prev_(tls_property_overlay) {
+        tls_property_overlay = (from && to) ? PropOverlay{from, to} : PropOverlay{};
+    }
+    ~ScopedPropertyOverlay() { tls_property_overlay = prev_; }
+    ScopedPropertyOverlay(const ScopedPropertyOverlay&) = delete;
+    ScopedPropertyOverlay& operator=(const ScopedPropertyOverlay&) = delete;
+};
+
 /* ================================================================
  * Tooltip cache (per-thread, §7.7)
  * ================================================================ */
 
+constexpr size_t kMaxTooltipCacheEntries = 64;
+
 struct CacheEntry {
-    const void* text = nullptr;
-    void* item       = nullptr;
-    bool  hint       = false;
+    std::string     text;
+    void*           item        = nullptr;
+    bool            hint        = false;
+    bool            show_ranges = false;
+    ItemRangeResult ranges{};
 };
 
 thread_local std::vector<CacheEntry> tc;
 
-void tooltip_cache_record(void* item, const void* text, bool hint) {
+void tooltip_cache_record(void* item, const void* text, bool hint,
+                          bool show_ranges = false,
+                          ItemRangeResult ranges = {}) {
+    auto* s = static_cast<const char*>(text);
+    if (!s || *s == '\0') return;
+    std::string key(s);
     for (auto& e : tc) {
-        if (e.text == text) { e.item = item; e.hint = hint; return; }
+        if (e.text == key) {
+            e.item        = item;
+            e.hint        = hint;
+            e.show_ranges = show_ranges;
+            e.ranges      = std::move(ranges);
+            return;
+        }
     }
-    tc.push_back({text, item, hint});
+    if (tc.size() >= kMaxTooltipCacheEntries) {
+        tc.erase(tc.begin());
+    }
+    tc.push_back({std::move(key), item, hint, show_ranges, std::move(ranges)});
 }
 
-struct CacheLookup { bool found; void* item; bool hint; };
+struct CacheLookup {
+    bool            found       = false;
+    void*           item        = nullptr;
+    bool            hint        = false;
+    bool            show_ranges = false;
+    ItemRangeResult ranges{};
+};
 
 CacheLookup tooltip_cache_lookup(const char* displayed) {
-    if (!displayed) return {false, nullptr, false};
+    if (!displayed) return {};
     for (auto it = tc.rbegin(); it != tc.rend(); ++it) {
-        auto* s = static_cast<const char*>(it->text);
-        if (s && std::strncmp(s, displayed, std::strlen(s)) == 0)
-            return {true, it->item, it->hint};
+        if (!it->text.empty() &&
+            std::strncmp(it->text.c_str(), displayed, it->text.size()) == 0)
+            return {true, it->item, it->hint, it->show_ranges, it->ranges};
     }
-    return {false, nullptr, false};
+    return {};
 }
 
 /* ================================================================
@@ -260,7 +295,45 @@ int InputSource() {
     return kKeyboardMouse;
 }
 
-bool AnalyseRanges(void* /*item*/) { return false; }
+RangeAnalyzerFn g_range_analyzer = &ol::cr::items::DefaultAnalyseItemRanges;
+
+StatRangeAnalysis AnalyseItemRanges(void* item) {
+    return g_range_analyzer ? g_range_analyzer(item) : StatRangeAnalysis{};
+}
+
+bool AnalyseRanges(void* item) { return AnalyseItemRanges(item).has_ranges; }
+
+bool IsControllerRightTriggerHeld() {
+    auto btnDown = BFn<bool(void*, uint32_t, uint32_t)>("game.fn.input_controller_button_down");
+    auto curCtrl = BFn<void*()>("game.fn.input_current_controller");
+    auto idxFn   = BFn<int32_t()>("game.fn.client_local_player_index");
+    if (!btnDown || !curCtrl || !idxFn ||
+        !ol_cr_bindings_is_bound(g_b, "game.const.button_right_trigger", OL_CR_BIND_CONST)) {
+        return false;
+    }
+    void* ctrl = curCtrl();
+    if (!ctrl) return false;
+    const int32_t idx = idxFn();
+    if (idx < 0 || idx >= 8) return false;
+    const uint32_t rtMask = static_cast<uint32_t>(BCst("game.const.button_right_trigger"));
+    if (rtMask == 0) return false;
+    return btnDown(ctrl, static_cast<uint32_t>(idx), rtMask);
+}
+
+bool IsKeyboardShiftHeld() {
+    auto keyDown = BFn<bool(intptr_t)>("game.fn.input_key_down");
+    if (!keyDown || !ol_cr_bindings_is_bound(g_b, "game.const.vk_shift", OL_CR_BIND_CONST)) {
+        return false;
+    }
+    const int32_t vk = static_cast<int32_t>(BCst("game.const.vk_shift"));
+    if (vk == 0) return false;
+    return keyDown(static_cast<intptr_t>(vk));
+}
+
+bool IsStatRangeModifierHeld() {
+    if (InputSource() == kController) return IsControllerRightTriggerHeld();
+    return IsKeyboardShiftHeld();
+}
 
 ItemSettings GetSettings() {
     auto fn = BFn<ItemSettings()>("svc.settings.items");
@@ -578,7 +651,7 @@ void GetItemName(void* item, char* name) {
     if (!name || !item) return;
 
     ItemSettings s = GetSettings();
-    if (!s.show_ground_sockets) return;
+    if (!s.show_ground_sockets && !s.display_item_levels) return;
 
     auto gt = BFn<int32_t(const void*)>("game.fn.unit_get_type");
     if (!gt || gt(item) != BCst("game.const.unit_type_item")) return;
@@ -587,38 +660,52 @@ void GetItemName(void* item, char* name) {
     void* idata = gid ? gid(item) : nullptr;
     if (!idata) return;
 
-    auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
-    int32_t mode = gm ? gm(item) : -1;
-    intptr_t mGround   = BCst("game.const.item_mode_on_ground");
-    intptr_t mDropping  = BCst("game.const.item_mode_dropping");
-    if (mode != mGround && mode != mDropping) return;
-
-    if (!Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")}))
-        return;
-    int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
-    intptr_t qNormal   = BCst("game.const.item_quality_normal");
-    intptr_t qSuperior = BCst("game.const.item_quality_superior");
-    if (quality != qNormal && quality != qSuperior) return;
-
-    uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
-    if (flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword"))) return;
-
-    auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>(
-                   "game.fn.unit_get_base_stat");
-    int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
-    if (n <= 0) return;
-
     intptr_t N = BCst("game.const.item_name_capacity");
-    size_t cur = std::strlen(name);
-    if (cur >= static_cast<size_t>(N - 1)) return;
+    auto append_suffix = [&](const char* suffix) {
+        if (!suffix || suffix[0] == '\0' || N <= 1) return;
+        size_t cur = std::strlen(name);
+        if (cur >= static_cast<size_t>(N - 1)) return;
+        size_t remaining = static_cast<size_t>(N) - cur - 1;
+        if (remaining > 0) std::strncat(name, suffix, remaining);
+    };
 
-    const char* fmt = Localize("d2rloader:D2RLoaderGroundSocketCount");
-    if (!fmt || fmt[0] == '\0') return;
+    if (s.show_ground_sockets) {
+        auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
+        int32_t mode = gm ? gm(item) : -1;
+        intptr_t mGround  = BCst("game.const.item_mode_on_ground");
+        intptr_t mDropping = BCst("game.const.item_mode_dropping");
+        if ((mode == mGround || mode == mDropping) &&
+            Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")})) {
+            int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
+            intptr_t qNormal   = BCst("game.const.item_quality_normal");
+            intptr_t qSuperior = BCst("game.const.item_quality_superior");
+            uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
+            if ((quality == qNormal || quality == qSuperior) &&
+                !(flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword")))) {
+                auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>(
+                               "game.fn.unit_get_base_stat");
+                int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
+                if (n > 0) {
+                    const char* fmt = Localize("d2rloader:D2RLoaderGroundSocketCount");
+                    if (fmt && fmt[0] != '\0') {
+                        char buf[128];
+                        std::snprintf(buf, sizeof(buf), fmt, n);
+                        append_suffix(buf);
+                    }
+                }
+            }
+        }
+    }
 
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), fmt, n);
-    size_t remaining = static_cast<size_t>(N) - cur - 1;
-    if (remaining > 0) std::strncat(name, buf, remaining);
+    if (s.display_item_levels &&
+        Ready("GetItemName", {BFld("game.field.item_data.item_level")})) {
+        int32_t ilvl = F_<int32_t>(idata, BFld("game.field.item_data.item_level"));
+        if (ilvl > 0) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), " (ilvl %d)", ilvl);
+            append_suffix(buf);
+        }
+    }
 }
 
 /* 2.2 BuildItemStatDescriptionOrder (1223)
@@ -1328,29 +1415,41 @@ void* BuildItemTooltipWithStatRanges(
         }
     }
 
-    bool hasRanges = false;
+    StatRangeAnalysis rangeInfo{};
+    ItemRangeResult rangeData{};
+    bool showRanges = false;
     if (!compareSource && s.item_stat_ranges && identified) {
         bool cmpActive = false;
         if (compare) {
             cmpActive = CF_<uint8_t>(compare,
                             BFld("game.field.compare_state.active")) != 0;
         }
-        if (!cmpActive) hasRanges = AnalyseRanges(item);
+        if (!cmpActive) {
+            rangeInfo = AnalyseItemRanges(item);
+            rangeData = TakeLastStatRangeResult(item);
+            showRanges = IsStatRangeModifierHeld();
+        }
     }
 
-    auto orig = BFn<void*(void*, char*, void*, void*, uint32_t, uint8_t,
-                          uint8_t, void*, const void*)>(
-                    "game.fn.original_BuildItemTooltipWithStatRanges");
-    void* r = orig ? orig(builderContext, textBuffer, out, item,
-                          builderFlags, builderOptionA, builderOptionB,
-                          compareSource, compare) : nullptr;
+    void* r = nullptr;
+    {
+        void* overlayTarget = (rangeInfo.has_ranges && showRanges) ? rangeInfo.overlay_item : nullptr;
+        ScopedPropertyOverlay overlayGuard(item, overlayTarget);
+        auto orig = BFn<void*(void*, char*, void*, void*, uint32_t, uint8_t,
+                              uint8_t, void*, const void*)>(
+                        "game.fn.original_BuildItemTooltipWithStatRanges");
+        r = orig ? orig(builderContext, textBuffer, out, item,
+                        builderFlags, builderOptionA, builderOptionB,
+                        compareSource, compare) : nullptr;
+    }
 
     bool hintFlag = identified && s.item_stat_ranges &&
-                    InputSource() == kKeyboardMouse && hasRanges;
+                    InputSource() == kKeyboardMouse &&
+                    rangeInfo.has_ranges && !showRanges;
     auto smh = BFn<bool()>("game.fn.ui_show_modifier_hints");
     if (hintFlag && smh) hintFlag = smh();
-    tooltip_cache_record(item, r, hintFlag);
-    tls_property_overlay = {};
+    const bool applyRanges = showRanges && rangeInfo.has_ranges && !rangeInfo.overlay_item;
+    tooltip_cache_record(item, r, hintFlag, applyRanges, std::move(rangeData));
     return r;
 }
 
@@ -1369,6 +1468,22 @@ uint64_t FormatItemPropertiesWithTooltipOverlay(void* item, uintptr_t a2, uintpt
     return fn ? fn(actual, a2, a3, a4, a5, a6, a7, a8, a9, a10) : 0;
 }
 
+static void CollectTooltipContribution(const TooltipContributionWire* contrib, void* userData) noexcept {
+    if (!contrib || !userData || contrib->structSize < sizeof(TooltipContributionWire)) return;
+    try {
+        auto* out = static_cast<std::vector<Contribution>*>(userData);
+        Contribution c{};
+        c.position = static_cast<int32_t>(contrib->placement);
+        c.priority = contrib->priority;
+        c.sequence = static_cast<uint64_t>(out->size());
+        if (contrib->text) c.text.assign(contrib->text);
+        if (contrib->anchor) c.anchor_text.assign(contrib->anchor);
+        out->push_back(std::move(c));
+    } catch (...) {
+        // Contract #2: never throw across the C DLL ABI boundary.
+    }
+}
+
 /* 7.3 DispatchWidgetTooltipWithStatRangeHint (1100) */
 uint64_t DispatchWidgetTooltipWithStatRangeHint(
     const char* text, void* placement, void* options, const char* footer)
@@ -1380,15 +1495,21 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
     std::string sText(text);
     std::string sFooter(footer ? footer : "");
 
-    auto [found, cItem, cHint] = tooltip_cache_lookup(text);
+    auto [found, cItem, cHint, cShowRanges, cRanges] = tooltip_cache_lookup(text);
 
     if (found) {
-        auto rtl = BFn<bool(void*, std::vector<Contribution>*)>(
+        auto rtl = BFn<bool(void*, TooltipContributionVisitorFn, void*)>(
                        "svc.shared_event.run_item_tooltip_listeners");
         std::vector<Contribution> contributions;
-        if (rtl) rtl(cItem, &contributions);
+        if (rtl) rtl(cItem, &CollectTooltipContribution, &contributions);
         /* Contribution placement would go here (§7.3 step 5) */
         (void)contributions;
+    }
+
+    if (found && cShowRanges && !cRanges.entries.empty()) {
+        const char* nlStr = Localize("newline");
+        if (!nlStr || nlStr[0] == '\0') nlStr = "\n";
+        sText = ApplyStatRangesToTooltipText(cItem, sText, cRanges, nlStr);
     }
 
     if (found && cHint) {
@@ -1463,7 +1584,9 @@ void UpdateInventoryItemControllerLegend(void* widget) {
     uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
     if (!(flags & static_cast<uint32_t>(BCst("game.const.item_flag_identified"))))
         return;
-    if (!AnalyseRanges(item)) return;
+    const bool hasRanges = AnalyseRanges(item);
+    (void)TakeLastStatRangeResult(item);
+    if (!hasRanges) return;
     if (InputSource() != kController) return;
 
     auto ucl = BFn<void*()>("game.fn.ui_controller_legend");
@@ -1518,6 +1641,10 @@ void ol::cr::items::RecordTooltipText(void* item, const void* text, bool rangeHi
     tooltip_cache_record(item, text, rangeHint);
 }
 
+void ol::cr::items::SetRangeAnalyzerForTest(RangeAnalyzerFn fn) {
+    g_range_analyzer = fn ? fn : &ol::cr::items::DefaultAnalyseItemRanges;
+}
+
 void ol::cr::items::AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text) {
     if (!Ready("UpdateInventoryItemControllerLegend", kLegendPromptNeeds))
         return;
@@ -1566,11 +1693,13 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     g_b = bindings;
+    InitStatRanges(bindings);
     g_can_equip_item_pair = reinterpret_cast<CanEquipItemPairFn*>(
         ol_cr_export_table_find_by_ordinal(exports, 2003));
     tc.clear();
     tls_inactive_charm_pending = false;
     tls_property_overlay = {};
+    g_range_analyzer = &ol::cr::items::DefaultAnalyseItemRanges;
     g_unbound.reset();
 
 #define R(ord, nm, fn) \

@@ -3,9 +3,12 @@
 #include <openloader/core/discovery.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/manifest.h>
+#include <openloader/core/mod_info.h>
+#include <openloader/core/multiplayer_ui.h>
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
+#include <openloader/core/settings_ui.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader_internal/mod_name.h>
 
@@ -15,12 +18,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "test_support.h"
@@ -265,8 +270,597 @@ void TestStartupSettings() {
 	CHECK(result.warnings.empty() && (result.loader.loadOrder == host.loadOrder));
 	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::NoActiveMod);
 
+	// Host extension toggles flow into LoaderSettings while preserving mod suppression.
+	launch.activeMod = "examplemod";
+	WriteText(toml, "[d2rloader.advanced]\nsuppress_global_extensions = true\n");
+	host.allowModExtensions    = false;
+	host.allowGlobalExtensions = false;
+	result                     = ReadStartupSettings(launch, host, 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK(!result.loader.allowGlobalExtensions);
+	CHECK(result.loader.modDisablesGlobal);
+	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::DisabledBySettings);
+	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledBySettings);
+
+	host.allowGlobalExtensions = true;
+	result                     = ReadStartupSettings(launch, host, 0);
+	CHECK(result.loader.allowGlobalExtensions && result.loader.modDisablesGlobal);
+	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledByMod);
+
 	std::error_code error;
 	std::filesystem::remove_all(game, error);
+}
+
+void TestHostSettings() {
+	const auto defaults = ParseHostSettings(ConfigDocument {}, L"C:\\Base");
+	CHECK(defaults.logLevel == LoaderLogLevel::Info);
+	CHECK(defaults.enableHooks);
+	CHECK(!defaults.noDialogs);
+	CHECK(defaults.crashDumps);
+	CHECK(defaults.allowGlobalExtensions);
+	CHECK(defaults.allowModExtensions);
+	CHECK(!defaults.diagnosticsProbes);
+	CHECK(defaults.hideCharSelectOnlineTabs);
+	CHECK(defaults.showMultiplayerButton);
+	CHECK_EQ(defaults.settingsHotkey, std::string("F10"));
+	CHECK_EQ(defaults.multiplayerHostPort, uint16_t {4000});
+	CHECK(defaults.multiplayerRecentIps.empty());
+	CHECK(!defaults.multiplayerAllowLan);
+	CHECK(!defaults.backupEnabled);
+	CHECK_EQ(defaults.backupMaxBackups, 10u);
+	CHECK(defaults.backupIncludeSharedStashes);
+	CHECK(defaults.warnings.empty());
+
+	const auto parsed = ParseHostSettings(
+		ConfigDocument::Parse(
+			"[core]\n"
+			"log_level = \"trace\"\n"
+			"enable_hooks = false\n"
+			"no_dialogs = true\n"
+			"crash_dumps = false\n"
+			"[plugins]\n"
+			"allow_global_extensions = false\n"
+			"allow_mod_extensions = false\n"
+			"[diagnostics]\n"
+			"probes = true\n"
+			"[ui]\n"
+			"settings_hotkey = \"F11\"\n"
+			"hide_charselect_online_tabs = false\n"
+			"show_multiplayer_button = false\n"
+			"[multiplayer]\n"
+			"host_port = 4001\n"
+			"recent_ips = \"127.0.0.1:4000,192.168.1.42:4001\"\n"
+			"allow_lan = true\n"
+			"[backup]\n"
+			"enabled = true\n"
+			"max_backups = 25\n"
+			"include_shared_stashes = false\n"),
+		L"C:\\Base");
+	CHECK(parsed.logLevel == LoaderLogLevel::Trace);
+	CHECK(!parsed.enableHooks);
+	CHECK(parsed.noDialogs);
+	CHECK(!parsed.crashDumps);
+	CHECK(!parsed.allowGlobalExtensions);
+	CHECK(!parsed.allowModExtensions);
+	CHECK(parsed.diagnosticsProbes);
+	CHECK(!parsed.hideCharSelectOnlineTabs);
+	CHECK(!parsed.showMultiplayerButton);
+	CHECK_EQ(parsed.settingsHotkey, std::string("F11"));
+	CHECK_EQ(parsed.multiplayerHostPort, uint16_t {4001});
+	CHECK_EQ(parsed.multiplayerRecentIps, std::string("127.0.0.1:4000,192.168.1.42:4001"));
+	CHECK(parsed.multiplayerAllowLan);
+	CHECK(parsed.backupEnabled);
+	CHECK_EQ(parsed.backupMaxBackups, 25u);
+	CHECK(!parsed.backupIncludeSharedStashes);
+	CHECK(parsed.warnings.empty());
+
+	const auto backupMin = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 1\n"), L"C:\\Base");
+	CHECK_EQ(backupMin.backupMaxBackups, 1u);
+	CHECK(backupMin.warnings.empty());
+	const auto backupMax = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 100\n"), L"C:\\Base");
+	CHECK_EQ(backupMax.backupMaxBackups, 100u);
+	CHECK(backupMax.warnings.empty());
+
+	const auto backupLow = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 0\n"), L"C:\\Base");
+	CHECK_EQ(backupLow.backupMaxBackups, 10u);
+	CHECK_EQ(backupLow.warnings.size(), size_t {1});
+	const auto backupHigh = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 101\n"), L"C:\\Base");
+	CHECK_EQ(backupHigh.backupMaxBackups, 10u);
+	CHECK_EQ(backupHigh.warnings.size(), size_t {1});
+
+	const auto mpPortMin = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 1024\n"), L"C:\\Base");
+	CHECK_EQ(mpPortMin.multiplayerHostPort, uint16_t {1024});
+	CHECK(mpPortMin.warnings.empty());
+	const auto mpPortMax = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 65535\n"), L"C:\\Base");
+	CHECK_EQ(mpPortMax.multiplayerHostPort, uint16_t {65535});
+	CHECK(mpPortMax.warnings.empty());
+	const auto mpPortLow = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 1023\n"), L"C:\\Base");
+	CHECK_EQ(mpPortLow.multiplayerHostPort, uint16_t {4000});
+	CHECK_EQ(mpPortLow.warnings.size(), size_t {1});
+	const auto mpPortHigh = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 65536\n"), L"C:\\Base");
+	CHECK_EQ(mpPortHigh.multiplayerHostPort, uint16_t {4000});
+	CHECK_EQ(mpPortHigh.warnings.size(), size_t {1});
+
+	const auto badTypes = ParseHostSettings(
+		ConfigDocument::Parse(
+			"[core]\n"
+			"no_dialogs = \"yes\"\n"
+			"crash_dumps = 0\n"
+			"[plugins]\n"
+			"allow_global_extensions = 1\n"
+			"allow_mod_extensions = \"no\"\n"
+			"[diagnostics]\n"
+			"probes = 1\n"
+			"[ui]\n"
+			"settings_hotkey = 123\n"
+			"hide_charselect_online_tabs = \"no\"\n"
+			"show_multiplayer_button = \"no\"\n"
+			"[multiplayer]\n"
+			"host_port = \"4000\"\n"
+			"recent_ips = 123\n"
+			"allow_lan = \"yes\"\n"
+			"[backup]\n"
+			"enabled = \"yes\"\n"
+			"max_backups = \"10\"\n"
+			"include_shared_stashes = 1\n"),
+		L"C:\\Base");
+	CHECK(!badTypes.noDialogs);
+	CHECK(badTypes.crashDumps);
+	CHECK(badTypes.allowGlobalExtensions);
+	CHECK(badTypes.allowModExtensions);
+	CHECK(!badTypes.diagnosticsProbes);
+	CHECK(badTypes.hideCharSelectOnlineTabs);
+	CHECK(badTypes.showMultiplayerButton);
+	CHECK_EQ(badTypes.settingsHotkey, std::string("F10"));
+	CHECK_EQ(badTypes.multiplayerHostPort, uint16_t {4000});
+	CHECK(badTypes.multiplayerRecentIps.empty());
+	CHECK(!badTypes.multiplayerAllowLan);
+	CHECK(!badTypes.backupEnabled);
+	CHECK_EQ(badTypes.backupMaxBackups, 10u);
+	CHECK(badTypes.backupIncludeSharedStashes);
+	CHECK_EQ(badTypes.warnings.size(), size_t {14});
+}
+
+void TestSettingsDraftBackup() {
+	using settings_ui::SettingsDraftState;
+	using settings_ui::SettingsTab;
+
+	SettingsDraftState state;
+	CHECK(!state.HasBackupChanges());
+	CHECK(!state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasGeneralChanges());
+
+	state.loaderDraft.backupEnabled = true;
+	CHECK(state.HasBackupChanges());
+	CHECK(state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasGeneralChanges());
+	CHECK(!state.HasTabChanges(SettingsTab::General));
+
+	state.loaderDraft.backupMaxBackups           = 42;
+	state.loaderDraft.backupIncludeSharedStashes = false;
+	state.loaderDraft.logLevel                   = LoaderLogLevel::Debug;
+	state.loaderDraft.settingsHotkey             = "F11";
+	CHECK(state.HasBackupChanges());
+	CHECK(state.HasGeneralChanges());
+
+	// Resetting Backup tab leaves General fields intact.
+	state.ResetTabToDefaults(SettingsTab::Backup);
+	CHECK(!state.loaderDraft.backupEnabled);
+	CHECK_EQ(state.loaderDraft.backupMaxBackups, openloader::backup::kDefaultMaxBackups);
+	CHECK(state.loaderDraft.backupIncludeSharedStashes);
+	CHECK(!state.HasBackupChanges());
+	CHECK(state.loaderDraft.logLevel == LoaderLogLevel::Debug);
+	CHECK_EQ(state.loaderDraft.settingsHotkey, std::string("F11"));
+
+	// Resetting General tab leaves Backup fields intact.
+	state.loaderDraft.backupEnabled              = true;
+	state.loaderDraft.backupMaxBackups           = 30;
+	state.loaderDraft.backupIncludeSharedStashes = false;
+	state.ResetTabToDefaults(SettingsTab::General);
+	CHECK(state.loaderDraft.logLevel == LoaderLogLevel::Info);
+	CHECK_EQ(state.loaderDraft.settingsHotkey, std::string("F10"));
+	CHECK(!state.HasGeneralChanges());
+	CHECK(state.loaderDraft.backupEnabled);
+	CHECK_EQ(state.loaderDraft.backupMaxBackups, 30u);
+	CHECK(!state.loaderDraft.backupIncludeSharedStashes);
+
+	std::string error;
+	state.loaderDraft.backupMaxBackups = 0;
+	CHECK(!state.Validate(error));
+	state.loaderDraft.backupMaxBackups = 101;
+	CHECK(!state.Validate(error));
+	state.loaderDraft.backupMaxBackups = 1;
+	CHECK(state.Validate(error));
+	state.loaderDraft.backupMaxBackups = 100;
+	CHECK(state.Validate(error));
+
+	const auto edits = state.BuildLoaderEdits();
+	CHECK_EQ(edits.size(), size_t {3});
+	CHECK_EQ(edits[0].section, std::string("backup"));
+	CHECK_EQ(edits[0].key, std::string("enabled"));
+	CHECK(std::holds_alternative<bool>(edits[0].value) && std::get<bool>(edits[0].value));
+	CHECK_EQ(edits[1].section, std::string("backup"));
+	CHECK_EQ(edits[1].key, std::string("max_backups"));
+	CHECK(std::holds_alternative<int64_t>(edits[1].value) && std::get<int64_t>(edits[1].value) == 100);
+	CHECK_EQ(edits[2].section, std::string("backup"));
+	CHECK_EQ(edits[2].key, std::string("include_shared_stashes"));
+	CHECK(std::holds_alternative<bool>(edits[2].value) && !std::get<bool>(edits[2].value));
+
+	// Backup-only edits apply live without requiring a restart.
+	CHECK(!state.ChangedSettingsRequireRestart());
+
+	state.hasActiveMod = true;
+	state.modDraft.addSharedTabs = 5;
+	CHECK(state.ChangedSettingsRequireRestart());
+	state.modDraft.addSharedTabs = state.modCommitted.addSharedTabs;
+	CHECK(!state.ChangedSettingsRequireRestart());
+	state.modDraft.saveFormatMode = "extended";
+	CHECK(state.ChangedSettingsRequireRestart());
+
+	state.loaderDraft.logLevel = LoaderLogLevel::Debug;
+	CHECK(state.HasTabChanges(SettingsTab::General));
+	CHECK(state.HasTabChanges(SettingsTab::Gameplay));
+	CHECK(state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasTabChanges(SettingsTab::GameCreation));
+
+	const auto loaderBefore = state.loaderDraft;
+	const auto modBefore    = state.modDraft;
+	state.ResetTabToDefaults(SettingsTab::GameCreation);
+	CHECK(state.loaderDraft == loaderBefore);
+	CHECK(state.modDraft == modBefore);
+	CHECK(state.HasTabChanges(SettingsTab::General));
+	CHECK(state.HasTabChanges(SettingsTab::Gameplay));
+	CHECK(state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasTabChanges(SettingsTab::GameCreation));
+}
+
+void TestD2rWidgetRectConversion() {
+	using settings_ui::ClampScreenRectToDisplay;
+	using settings_ui::ConvertD2rWidgetRectToScreen;
+	using settings_ui::NativeWidgetRect;
+	using settings_ui::ScreenRect;
+	using settings_ui::UiVec2;
+
+	const auto isNear = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+	const NativeWidgetRect widget {-600, 240, 1200, 1680};
+
+	const auto checkResolution = [&](UiVec2 display, float expectedX, float expectedY, float expectedW, float expectedH) {
+		const ScreenRect converted = ConvertD2rWidgetRectToScreen(widget, display);
+		CHECK(converted.Valid());
+		CHECK(isNear(converted.x, expectedX));
+		CHECK(isNear(converted.y, expectedY));
+		CHECK(isNear(converted.width, expectedW));
+		CHECK(isNear(converted.height, expectedH));
+		CHECK(isNear(converted.Right(), expectedX + expectedW));
+		CHECK(isNear(converted.Bottom(), expectedY + expectedH));
+	};
+
+	checkResolution({1920.0f, 1080.0f}, 660.0f, 120.0f, 600.0f, 840.0f);
+	checkResolution({2560.0f, 1440.0f}, 880.0f, 160.0f, 800.0f, 1120.0f);
+	checkResolution({3840.0f, 2160.0f}, 1320.0f, 240.0f, 1200.0f, 1680.0f);
+	checkResolution({3440.0f, 1440.0f}, 1320.0f, 160.0f, 800.0f, 1120.0f);
+
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {0.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {-1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {1920.0f, 0.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {1920.0f, -1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, 0, 100}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, -10, 100}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, 100, 0}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, 100, -10}, {1920.0f, 1080.0f}).Valid());
+
+	const ScreenRect clampedAll = ClampScreenRectToDisplay({-50.0f, -20.0f, 2100.0f, 1200.0f}, {1920.0f, 1080.0f});
+	CHECK(clampedAll.Valid());
+	CHECK(isNear(clampedAll.x, 4.0f));
+	CHECK(isNear(clampedAll.y, 4.0f));
+	CHECK(isNear(clampedAll.width, 1912.0f));
+	CHECK(isNear(clampedAll.height, 1072.0f));
+
+	const ScreenRect clampedEdge = ClampScreenRectToDisplay({1800.0f, 1000.0f, 300.0f, 200.0f}, {1920.0f, 1080.0f}, 16.0f);
+	CHECK(clampedEdge.Valid());
+	CHECK(isNear(clampedEdge.x, 1800.0f));
+	CHECK(isNear(clampedEdge.y, 1000.0f));
+	CHECK(isNear(clampedEdge.width, 104.0f));
+	CHECK(isNear(clampedEdge.height, 64.0f));
+
+	CHECK(!ClampScreenRectToDisplay({2500.0f, 1500.0f, 100.0f, 100.0f}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 0.0f, 50.0f}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 50.0f, -5.0f}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 50.0f, 50.0f}, {0.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 50.0f, 50.0f}, {1920.0f, -1.0f}).Valid());
+}
+
+void TestSettingsPanelStateMachine() {
+	using settings_ui::SettingsPanelStateMachine;
+	using settings_ui::SettingsTab;
+
+	SettingsPanelStateMachine sm;
+
+	auto actions = sm.Update(true, true);
+	CHECK(actions.reloadDrafts);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(actions.hideNativeTabs);
+	CHECK(!actions.restoreNativeTabs);
+	CHECK(!actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	actions = sm.Update(true, true);
+	CHECK(!actions.reloadDrafts);
+	CHECK(actions.hideNativeTabs);
+	CHECK(actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(!actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	sm.SelectTab(SettingsTab::General);
+	actions = sm.Update(true, true);
+	CHECK(sm.activeTab == SettingsTab::General);
+	CHECK(actions.renderTabStrip);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	actions = sm.Update(true, true);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	sm.SelectTab(SettingsTab::GameCreation);
+	actions = sm.Update(true, true);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(!actions.renderContentPane);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(!actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeTabs);
+
+	sm.SelectTab(SettingsTab::Backup);
+	actions = sm.Update(true, true);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.hideNativeOptions);
+
+	actions = sm.Update(true, false);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(actions.restoreNativeTabs);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(!actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(!actions.hideNativeTabs);
+	CHECK(!actions.hideNativeOptions);
+
+	sm.RequestOpenTab(SettingsTab::General);
+	actions = sm.Update(true, true);
+	CHECK(sm.activeTab == SettingsTab::General);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.renderTabStrip);
+	CHECK(actions.hideNativeTabs);
+	CHECK(actions.hideNativeOptions);
+	CHECK(actions.reloadDrafts);
+	CHECK(!sm.pendingOpenTab.has_value());
+
+	actions = sm.Update(true, false);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(actions.restoreNativeTabs);
+
+	sm.RequestOpenTab(SettingsTab::General);
+	for (uint32_t i = 0; i < SettingsPanelStateMachine::kPendingOpenTabTtlFrames; ++i) {
+		actions = sm.Update(true, false);
+		CHECK(!actions.renderTabStrip);
+		CHECK(!actions.renderContentPane);
+	}
+	CHECK(!sm.pendingOpenTab.has_value());
+	actions = sm.Update(true, true);
+	CHECK(actions.reloadDrafts);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(!actions.hideNativeOptions);
+
+	sm.SelectTab(SettingsTab::Extensions);
+	actions = sm.Update(true, true);
+	CHECK(actions.hideNativeOptions);
+	sm.RequestOpenTab(SettingsTab::About);
+	actions = sm.Update(false, true);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(actions.restoreNativeTabs);
+	CHECK(!sm.pendingOpenTab.has_value());
+	CHECK_EQ(sm.pendingOpenTtl, 0u);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(!actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+
+	sm.RequestOpenTab(SettingsTab::Backup);
+	actions = sm.Update(false, false);
+	CHECK(!actions.restoreNativeOptions);
+	CHECK(!actions.restoreNativeTabs);
+	CHECK(!sm.pendingOpenTab.has_value());
+	CHECK_EQ(sm.pendingOpenTtl, 0u);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+}
+
+void TestSettingsDraftMultiplayerButton() {
+	using settings_ui::LoaderSettingsDraft;
+	using settings_ui::SettingsDraftState;
+	using settings_ui::SettingsTab;
+
+	HostSettings host;
+	host.showMultiplayerButton = false;
+	const LoaderSettingsDraft fromHost = LoaderSettingsDraft::FromHostSettings(host);
+	CHECK(!fromHost.showMultiplayerButton);
+
+	SettingsDraftState state;
+	CHECK(state.loaderCommitted.showMultiplayerButton);
+	CHECK(state.loaderDraft.showMultiplayerButton);
+	CHECK(!state.HasGeneralChanges());
+
+	state.loaderDraft.showMultiplayerButton = false;
+	CHECK(state.HasGeneralChanges());
+	CHECK(state.HasTabChanges(SettingsTab::General));
+	CHECK(!state.HasBackupChanges());
+	CHECK(!state.ChangedSettingsRequireRestart());
+
+	const auto edits = state.BuildLoaderEdits();
+	CHECK_EQ(edits.size(), size_t {1});
+	CHECK_EQ(edits[0].section, std::string("ui"));
+	CHECK_EQ(edits[0].key, std::string("show_multiplayer_button"));
+	CHECK(std::holds_alternative<bool>(edits[0].value) && !std::get<bool>(edits[0].value));
+
+	state.ResetTabToDefaults(SettingsTab::General);
+	CHECK(state.loaderDraft.showMultiplayerButton);
+	CHECK(!state.HasGeneralChanges());
+}
+
+void TestMultiplayerUiHelpers() {
+	using namespace multiplayer_ui;
+
+	uint16_t port = 0;
+	CHECK(ParsePort("1024", port) && port == 1024u);
+	CHECK(ParsePort("4000", port) && port == 4000u);
+	CHECK(ParsePort("65535", port) && port == 65535u);
+	CHECK(ParsePort(" 4001 ", port) && port == 4001u);
+	CHECK(!ParsePort("", port));
+	CHECK(!ParsePort("0", port));
+	CHECK(!ParsePort("80", port));
+	CHECK(!ParsePort("1023", port));
+	CHECK(!ParsePort("65536", port));
+	CHECK(!ParsePort("04000", port));
+	CHECK(!ParsePort("abc", port));
+
+	ParsedEndpoint ep;
+	CHECK(ParseTcpIpEndpoint("127.0.0.1", ep));
+	CHECK_EQ(ep.ipv4, std::string("127.0.0.1"));
+	CHECK_EQ(ep.port, uint16_t {4000});
+
+	CHECK(ParseTcpIpEndpoint("192.168.1.5:4001", ep));
+	CHECK_EQ(ep.ipv4, std::string("192.168.1.5"));
+	CHECK_EQ(ep.port, uint16_t {4001});
+	CHECK_EQ(FormatEndpoint(ep), std::string("192.168.1.5:4001"));
+
+	CHECK(!ParseTcpIpEndpoint("", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:0", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:65536", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:04000", ep));
+	CHECK(!ParseTcpIpEndpoint("256.0.0.1", ep));
+	CHECK(!ParseTcpIpEndpoint("127.00.0.1", ep));
+	CHECK(!ParseTcpIpEndpoint("0.0.0.0", ep));
+	CHECK(!ParseTcpIpEndpoint("255.255.255.255", ep));
+	CHECK(!ParseTcpIpEndpoint("localhost:4000", ep));
+	CHECK(!ParseTcpIpEndpoint("[::1]:4000", ep));
+
+	CHECK(IsLoopbackOrPrivateIpv4("127.0.0.1"));
+	CHECK(IsLoopbackOrPrivateIpv4("10.0.0.1"));
+	CHECK(IsLoopbackOrPrivateIpv4("172.16.0.1"));
+	CHECK(IsLoopbackOrPrivateIpv4("172.31.255.254"));
+	CHECK(IsLoopbackOrPrivateIpv4("192.168.1.42"));
+	CHECK(IsLoopbackOrPrivateIpv4("169.254.1.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("172.15.255.255"));
+	CHECK(!IsLoopbackOrPrivateIpv4("172.32.0.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("1.1.1.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("8.8.8.8"));
+	CHECK(!IsLoopbackOrPrivateIpv4("0.0.0.0"));
+	CHECK(!IsLoopbackOrPrivateIpv4("224.0.0.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("255.255.255.255"));
+	CHECK(!IsLoopbackOrPrivateIpv4("not-an-ip"));
+
+	std::vector<std::string> recent = ParseRecentIps("127.0.0.1, 192.168.1.5:4001, bad, 127.0.0.1:4000");
+	CHECK_EQ(recent.size(), size_t {2});
+	CHECK_EQ(recent[0], std::string("127.0.0.1:4000"));
+	CHECK_EQ(recent[1], std::string("192.168.1.5:4001"));
+	CHECK_EQ(SerializeRecentIps(recent), std::string("127.0.0.1:4000,192.168.1.5:4001"));
+
+	CHECK(AddRecentIp(recent, "192.168.1.5:4001"));
+	CHECK_EQ(recent.size(), size_t {2});
+	CHECK_EQ(recent[0], std::string("192.168.1.5:4001"));
+	CHECK_EQ(recent[1], std::string("127.0.0.1:4000"));
+	CHECK(!AddRecentIp(recent, "invalid"));
+
+	for (int i = 1; i <= 10; ++i) {
+		CHECK(AddRecentIp(recent, "10.0.0." + std::to_string(i)));
+	}
+	CHECK_EQ(recent.size(), kMaxRecentIps);
+	CHECK_EQ(recent.front(), std::string("10.0.0.10:4000"));
+	CHECK_EQ(recent.back(), std::string("10.0.0.3:4000"));
+
+	CHECK(RemoveRecentIp(recent, "10.0.0.10"));
+	CHECK_EQ(recent.size(), kMaxRecentIps - 1u);
+	CHECK_EQ(recent.front(), std::string("10.0.0.9:4000"));
+	CHECK(!RemoveRecentIp(recent, "10.0.0.99:4000"));
+}
+
+void TestModInfoJson() {
+	const auto full = ParseModInfoJson(
+		"\xEF\xBB\xBF{\n"
+		"  \"name\": \"My \\\"Mod\\\"\",\n"
+		"  \"savepath\": \"my_mod/\",\n"
+		"  \"version\": \"1.2.3\",\n"
+		"  \"description\": \"Line 1\\nLine 2 \\u00E9 \\uD83D\\uDE00\",\n"
+		"  \"author\": \"Wyrd\\\\Games\",\n"
+		"  \"website\": \"https://example.invalid/mod\",\n"
+		"  \"extra\": {\"nested\": [1, true, null, -2.5e+1]}\n"
+		"}\n");
+	CHECK(full.found);
+	CHECK_EQ(full.name, std::string("My \"Mod\""));
+	CHECK_EQ(full.savepath, std::string("my_mod/"));
+	CHECK_EQ(full.version, std::string("1.2.3"));
+	CHECK_EQ(full.description, std::string("Line 1\nLine 2 \xC3\xA9 \xF0\x9F\x98\x80"));
+	CHECK_EQ(full.author, std::string("Wyrd\\Games"));
+	CHECK_EQ(full.website, std::string("https://example.invalid/mod"));
+
+	const auto minimal = ParseModInfoJson("{\"Name\":\"CaseMod\",\"SavePath\":\"saves\"}");
+	CHECK(minimal.found);
+	CHECK_EQ(minimal.name, std::string("CaseMod"));
+	CHECK_EQ(minimal.savepath, std::string("saves"));
+	CHECK(minimal.version.empty() && minimal.author.empty());
+
+	CHECK(!ParseModInfoJson("").found);
+	CHECK(!ParseModInfoJson("[]").found);
+	CHECK(!ParseModInfoJson("{\"name\": \"unterminated").found);
+	CHECK(!ParseModInfoJson("{\"name\": \"ok\"} trailing").found);
+
+	const auto game = FreshFolder(L"ol-mod-info");
+	CHECK(!LoadModInfo(game, L"examplemod").found);
+	CHECK(!LoadModInfo(game, L"..").found);
+	WriteText(game / L"mods" / L"examplemod" / L"examplemod.mpq" / L"modinfo.json",
+	          "{\"name\":\"Example\",\"savepath\":\"example/\",\"version\":\"0.1\"}");
+	const auto loaded = LoadModInfo(game, L"examplemod");
+	CHECK(loaded.found);
+	CHECK_EQ(loaded.name, std::string("Example"));
+	CHECK_EQ(loaded.savepath, std::string("example/"));
+	CHECK_EQ(loaded.version, std::string("0.1"));
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+std::atomic<int> g_crashDumpEndCalls {0};
+std::atomic<int> g_crashDumpSpawnCalls {0};
+
+void RecordEndProcess() {
+	g_crashDumpEndCalls.fetch_add(1, std::memory_order_relaxed);
+}
+
+void* RecordSpawnHelper(const DumpTarget&, const std::filesystem::path&) {
+	g_crashDumpSpawnCalls.fetch_add(1, std::memory_order_relaxed);
+	return nullptr;
+}
+
+void TestCrashDumpGate() {
+	g_crashDumpEndCalls   = 0;
+	g_crashDumpSpawnCalls = 0;
+
+	CoreOptions options;
+	options.optionalServices     = false;
+	options.enableCrashDumps     = false;
+	options.isInGameplay         = [] { return true; };
+	options.crashDump.endProcess = &RecordEndProcess;
+	options.crashDump.spawn      = &RecordSpawnHelper;
+
+	Core core(std::move(options));
+	core.HandleRuntimeFault(nullptr, "unit test");
+	CHECK_EQ(g_crashDumpSpawnCalls.load(), 0);
+	CHECK_EQ(g_crashDumpEndCalls.load(), 1);
 }
 
 void TestSelection() {
@@ -663,6 +1257,14 @@ int main() {
 	TestModLoaderToml();
 	TestLaunchScope();
 	TestStartupSettings();
+	TestHostSettings();
+	TestSettingsDraftBackup();
+	TestSettingsDraftMultiplayerButton();
+	TestMultiplayerUiHelpers();
+	TestD2rWidgetRectConversion();
+	TestSettingsPanelStateMachine();
+	TestModInfoJson();
+	TestCrashDumpGate();
 	TestSelection();
 	TestValidatePluginInfo();
 	TestOwnerRegistry();

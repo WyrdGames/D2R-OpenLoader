@@ -37,6 +37,7 @@ static ChargeResult find_charges_in(void* item, uint64_t key, uint8_t dc,
     /* Recurse over the item's own (socket) inventory. */
     void* inv = fld<void*>(item, g_ws.f_unit_inventory);
     if (inv && depth < 8 && g_ws.fn_InventoryFirstItem &&
+        !field_unbound(g_ws.f_inventory_tag) && g_ws.c_InventoryTag != 0 &&
         cfld<int32_t>(inv, g_ws.f_inventory_tag) == g_ws.c_InventoryTag) {
         for (void* ch = g_ws.fn_InventoryFirstItem(inv); ch;
              ch = g_ws.fn_InventoryNextItem(ch)) {
@@ -77,7 +78,7 @@ static void weapon_fixup(void* item, uint32_t member) {
     uint8_t dc = unit_dataCtx(item);
     void* irow = g_ws.fn_ItemsRow(dc, unit_classId(item));
     if (!irow) return;
-    int32_t typeId = cfld<int32_t>(irow, g_ws.f_itemsrow_itemType);
+    int32_t typeId = cfld<int16_t>(irow, g_ws.f_itemsrow_itemType);
     if (!g_ws.fn_ItemTypeIs(dc, typeId, g_ws.c_ItemTypeWeapon)) return;
     bool throwable = g_ws.fn_ItemTypeIs(dc, typeId, g_ws.c_ItemTypeThrowable) != 0;
     struct Pair { uint32_t stat; intptr_t off; bool missile; };
@@ -91,7 +92,7 @@ static void weapon_fixup(void* item, uint32_t member) {
     void* list = unit_statList(item);
     for (int i = 0; i < 3; ++i) {
         if (pairs[i].missile && !throwable) continue;
-        int32_t v = cfld<int32_t>(irow, pairs[i].off);
+        int32_t v = cfld<uint8_t>(irow, pairs[i].off);
         if (v != 0 && eff_read(list, pairs[i].stat, 0) < v)
             unit_set(item, pairs[i].stat, 0, v);
     }
@@ -250,12 +251,13 @@ static bool read_props(void* item, void* list, void* r, uint32_t version,
 
 /* ── §9.2 / §9.4 property assignment ──────────────────────────────────── */
 
-static int32_t property_level(uint8_t dc, void* item, void* srow, int32_t lev) {
+static int32_t property_level(uint8_t dc, void* item, int32_t skillId, int32_t lev) {
     if (lev > 0) return lev;
-    int32_t req = g_ws.fn_SkillReqLevel(dc, srow);
+    int32_t req = g_ws.fn_SkillReqLevel(dc, skillId);
+    if (req == INT32_MAX) req = 0;
     int32_t d = g_ws.fn_ItemLevel(item) - req;
     if (lev == 0) {
-        int32_t cap = g_ws.fn_SkillMaxLevel(dc, srow);
+        int32_t cap = g_ws.fn_SkillMaxLevel(dc, skillId);
         if (cap <= 0) cap = 20;
         return d <= -4 ? 1 : std::min(d / 4 + 1, cap);
     }
@@ -299,14 +301,20 @@ static void* property_guard(uint8_t dc, void* item, const void* p, int32_t statI
     int32_t shift = 0, mask = 0;
     charge_split(dc, &shift, &mask);
     int32_t skillId = cfld<int32_t>(p, g_ws.f_prop_param);
-    int32_t lev = property_level(dc, item, srow, cfld<int32_t>(p, g_ws.f_prop_max));
+    int32_t lev = property_level(dc, item, skillId, cfld<int32_t>(p, g_ws.f_prop_max));
 
     int32_t maxCharges = cfld<int32_t>(p, g_ws.f_prop_min);
     if (maxCharges == 0) maxCharges = 5;
     else if (maxCharges < 0) maxCharges = (-lev * maxCharges / 8) - maxCharges;
     maxCharges = std::clamp(maxCharges, 1, 255);
 
-    uint32_t r = g_ws.fn_AdvanceItemSeed(item);
+    uint32_t r = 0;
+    if (uint32_t* seed = g_ws.fn_AdvanceItemSeed(item)) {
+        uint64_t next = static_cast<uint64_t>(seed[0]) * 0x6ac690c5ull + seed[1];
+        seed[0] = static_cast<uint32_t>(next);
+        seed[1] = static_cast<uint32_t>(next >> 32);
+        r = seed[0];
+    }
     if (!host) host = item;
     void* chargeList = holder_list(dc, host, stateId, listFlags);
     if (!chargeList) return 0;
@@ -409,7 +417,7 @@ bool set_item_charges(void* item, uint32_t skillId, uint32_t level, int32_t curr
     int32_t shift = 0, mask = 0;
     charge_split(dc, &shift, &mask);
     int32_t skillId = cfld<int32_t>(p, g_ws.f_prop_param);
-    int32_t lev = property_level(dc, item, srow, cfld<int32_t>(p, g_ws.f_prop_max));
+    int32_t lev = property_level(dc, item, skillId, cfld<int32_t>(p, g_ws.f_prop_max));
 
     int32_t chance = cfld<int32_t>(p, g_ws.f_prop_min);
     if (chance <= 0) chance = 5;
@@ -497,10 +505,10 @@ static bool decrement_charge(void* item, uint32_t skillId, uint32_t lvl,
     if (g_ws.fn_UnitHasState(u, g_ws.c_StateLifeForMana)) {
         void* sl = g_ws.fn_FindStateList(u, g_ws.c_StateLifeForMana);
         if (!sl) return 0;
-        void* src = g_ws.fn_StatListSkill(sl);
+        int32_t srcSkillId = g_ws.fn_StatListSkill(sl);
         if (cost <= read_with_fmin(list, 6, 0, dc, true)) {
             unit_add(u, 6, 0, -cost);
-            void* srow = src ? fld<void*>(src, g_ws.f_skill_row) : nullptr;
+            void* srow = srcSkillId >= 0 ? g_ws.fn_SkillRow(dc, srcSkillId) : nullptr;
             int32_t floor = srow ? cfld<int32_t>(srow, g_ws.f_skillrow_lifeFloor) << 8 : 0;
             if (read_with_fmin(list, 6, 0, dc, true) < floor)
                 remove_state_list(dc, sl);

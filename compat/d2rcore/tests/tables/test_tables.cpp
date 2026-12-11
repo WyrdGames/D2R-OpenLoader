@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "openloader/compat/d2rcore_charstats.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "cr_harness.hpp"
 #include "tables_internal.h"
 #include "openloader/compat/d2rcore_record.hpp"
+#include <openloader_internal/plugin_strings.h>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -132,7 +134,12 @@ static bool log_has(const char* level, const char* substr) {
 static std::string g_last_assigned_str;
 static std::string g_last_assigned_slot;
 static bool g_apply_affix_called = false;
-static int32_t g_apply_affix_row = -1;
+static int32_t g_apply_affix_a0 = -1;
+static void* g_apply_affix_a1 = nullptr;
+static void* g_apply_affix_item = nullptr;
+static const void* g_apply_affix_row = nullptr;
+static int32_t g_apply_affix_a4 = -1;
+static int32_t g_apply_affix_a5 = -1;
 static void* g_orig_text_arg = nullptr;
 static bool g_cube_parse_called = false;
 static int32_t g_cube_parse_line = 0;
@@ -184,9 +191,14 @@ static void* mock_excel_string_slot(void*, void*, int32_t) {
     return &dummy;
 }
 
-static void mock_apply_affix(int, int, void*, int32_t row, int, int) {
+static void mock_apply_affix(int32_t a0, void* a1, void* item, const void* row, int32_t a4, int32_t a5) {
     g_apply_affix_called = true;
+    g_apply_affix_a0 = a0;
+    g_apply_affix_a1 = a1;
+    g_apply_affix_item = item;
     g_apply_affix_row = row;
+    g_apply_affix_a4 = a4;
+    g_apply_affix_a5 = a5;
 }
 
 static void* mock_get_lp() { return &g_lp; }
@@ -417,7 +429,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.cube_input_stride", 10);
     b.set_const("game.const.cube_output_slots", 3);
     b.set_const("game.const.string_id_max", 100);
-    b.set_const("game.const.rare_only_qualities", 7);
+    b.set_const("game.const.rare_only_qualities", 0x340);
     b.set_const("game.const.affix_class_none", 0);
     b.set_const("game.const.item_class_none", 0);
     b.set_const("game.const.itemtype_quest", 99);
@@ -2945,8 +2957,11 @@ static void test_name_index_chains() {
 static void reset_store0() {
     auto& st = get_store(0);
     st.by_key.clear();
+    st.native_by_key.clear();
     st.id_to_key.clear();
     st.id_text_cache.clear();
+    st.pool_cursor = 1;
+    st.loaded = false;
 }
 
 static StringSource src(StringSourceKind k, const char* ns, const char* path, const char* json) {
@@ -3265,6 +3280,315 @@ static void test_string_import_launch_mod() {
     fs::remove_all(game);
 }
 
+static ol_plugin_string_source plugin_src(const char* ns, const char* path, const char* json) {
+    return ol_plugin_string_source{ns, path, json, json ? std::strlen(json) : 0};
+}
+
+static void test_plugin_string_sources() {
+    namespace fs = std::filesystem;
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    auto load = get_exp<bool(uint8_t)>(1200);
+    auto resolve_key = get_exp<const char*(const void*)>(1201);
+    auto by_id = get_exp<const char*(uint32_t)>(1202);
+    auto get_id = get_exp<uint32_t(const void*)>(1203);
+
+    g_missing_text_val = "<missing>";
+    g_language = 0;
+    reset_store0();
+    CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+
+    ol_cr_bindings_set_fn(bind, "game.fn.LoadNamespacedStringTableSet.original",
+        reinterpret_cast<void(*)(void)>(+[](uint8_t) -> bool { return true; }));
+    FakeStringNode ok_node{nullptr, {"strOk", 5}, 21, 0, {"Ok", 2}};
+    FakeStringNode cancel_node{&ok_node, {"strCancel", 9}, 22, 0, {"Cancel", 6}};
+    FakeStringNode* buckets[1] = {&cancel_node};
+    FakeStringSet set{1, buckets, 2};
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
+
+    // 1. Publish plugin strings after LoadNamespacedStringTableSet(0) and resolve them.
+    { INTERCEPT_BEGIN()
+        CR_CHECK(load(0));
+        const ol_plugin_string_source s1[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/ui.json",
+                "[{\"Key\": \"Hello\", \"enUS\": \"Hi\", \"deDE\": \"Hallo\"},"
+                " {\"Key\": \"Temp\", \"enUS\": \"GoneSoon\"},"
+                " {\"Key\": \"d2r:strOk\", \"enUS\": \"PluginOk\", \"deDE\": \"PluginGut\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(s1, 1), 1);
+
+        FakeStrView k_hello{"plug-a:Hello", 12};
+        FakeStrView k_temp{"plug-a:Temp", 11};
+        FakeStrView k_ok{"d2r:strOk", 9};
+        CR_CHECK(std::strcmp(resolve_key(&k_hello), "Hi") == 0);
+        CR_CHECK(std::strcmp(resolve_key(&k_temp), "GoneSoon") == 0);
+        CR_CHECK(std::strcmp(resolve_key(&k_ok), "PluginOk") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "PluginOk") == 0);
+
+        const uint32_t hello_id = get_id(&k_hello);
+        const uint32_t temp_id = get_id(&k_temp);
+        CR_CHECK(hello_id != 0 && temp_id != 0 && hello_id != temp_id);
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi") == 0);
+        CR_CHECK(std::strcmp(by_id(temp_id), "GoneSoon") == 0);
+
+        // 2. Update plugin strings: changed text updates, removed key disappears, IDs stay stable.
+        const ol_plugin_string_source s2[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/ui.json",
+                "[{\"Key\": \"Hello\", \"enUS\": \"Hi v2\", \"deDE\": \"Hallo v2\"},"
+                " {\"Key\": \"d2r:strCancel\", \"enUS\": \"PluginCancel\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(s2, 1), 1);
+        CR_CHECK_EQ(get_id(&k_hello), hello_id);
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi v2") == 0);
+        CR_CHECK(std::strcmp(resolve_key(&k_temp), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(temp_id), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "Ok") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "PluginCancel") == 0);
+
+        // 3. Reject invalid/conflicting plugin set: previous set stays intact and returns 0.
+        g_log.clear();
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 1), 0);
+        const ol_plugin_string_source bad_null_path[] = {{ "plug-a", nullptr, "[]", 2 }};
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_null_path, 1), 0);
+        const ol_plugin_string_source bad_null_json[] = {{ "plug-a", "p.json", nullptr, 4 }};
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_null_json, 1), 0);
+        const ol_plugin_string_source bad_conflict[] = {
+            plugin_src("plug-a", "p1.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"A\"}]"),
+            plugin_src("plug-b", "p2.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"B\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_conflict, 2), 0);
+        CR_CHECK(log_has("ERROR", "conflicting override for 'd2r:strOk'"));
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi v2") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "PluginCancel") == 0);
+
+        // 4. Clear plugin set (count == 0): plugin keys removed, d2r overrides revert, IDs not reused.
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+        CR_CHECK(std::strcmp(resolve_key(&k_hello), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(hello_id), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "Cancel") == 0);
+
+        // Re-adding plug-a:Hello reuses its stable ID; a new key gets a fresh ID.
+        const ol_plugin_string_source s3[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/ui.json",
+                "[{\"Key\": \"Hello\", \"enUS\": \"Hi v3\"},"
+                " {\"Key\": \"Fresh\", \"enUS\": \"New\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(s3, 1), 1);
+        FakeStrView k_fresh{"plug-a:Fresh", 12};
+        CR_CHECK_EQ(get_id(&k_hello), hello_id);
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi v3") == 0);
+        const uint32_t fresh_id = get_id(&k_fresh);
+        CR_CHECK(fresh_id != hello_id && fresh_id != temp_id);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // 5. Plugin < Mod priority and revert to mod text when plugin set is cleared.
+    const fs::path game = fs::temp_directory_path() / "ol_cr_tables_plugin_mod";
+    fs::remove_all(game);
+    const fs::path archive = game / "mods" / "examplemod" / "examplemod.mpq";
+    g_fake_root = archive;
+    write_file(game / "mods" / "examplemod" / "d2rloader" / "metadata.json",
+               "{\"schemaVersion\": 1, \"namespace\": \"examplemod\"}");
+    write_file(archive / "data/local/lng/strings/examplemod/overrides.json",
+               "[{\"Key\": \"d2r:strOk\", \"enUS\": \"ModOk\"}]");
+    ol_cr_bindings_set_fn(bind, "game.fn.file_open", reinterpret_cast<void(*)(void)>(&fake_file_open));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_size", reinterpret_cast<void(*)(void)>(&fake_file_size));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_read", reinterpret_cast<void(*)(void)>(&fake_file_read));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_close", reinterpret_cast<void(*)(void)>(&fake_file_close));
+    set_env("OPENLOADER_GAME_DIR", game.string().c_str());
+    set_env("D2RCORE_ACTIVE_MOD", "examplemod");
+    { INTERCEPT_BEGIN()
+        const ol_plugin_string_source sp[] = {
+            plugin_src("plug-a", "p.json",
+                "[{\"Key\": \"d2r:strOk\", \"enUS\": \"PlugOk\"},"
+                " {\"Key\": \"d2r:strCancel\", \"enUS\": \"PlugCancel\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(sp, 1), 1);
+        CR_CHECK(std::strcmp(by_id(21), "ModOk") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "PlugCancel") == 0);
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+        CR_CHECK(std::strcmp(by_id(21), "ModOk") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "Cancel") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    set_env("D2RCORE_ACTIVE_MOD", nullptr);
+    set_env("OPENLOADER_GAME_DIR", nullptr);
+    for (const char* f : {"game.fn.file_open", "game.fn.file_size", "game.fn.file_read", "game.fn.file_close"})
+        ol_cr_bindings_set_fn(bind, f, nullptr);
+    fs::remove_all(game);
+
+    // 6. Publish plugin strings BEFORE LoadNamespacedStringTableSet(0) and verify after load + language switch.
+    reset_store0();
+    {
+        auto& st1 = get_store(1);
+        st1.by_key.clear();
+        st1.native_by_key.clear();
+        st1.id_to_key.clear();
+        st1.id_text_cache.clear();
+        st1.pool_cursor = 1;
+        st1.loaded = false;
+    }
+    { INTERCEPT_BEGIN()
+        const ol_plugin_string_source bad_early[] = {
+            plugin_src("plug-a", "p1.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"A\"}]"),
+            plugin_src("plug-b", "p2.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"B\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_early, 2), 0);
+
+        const ol_plugin_string_source early[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/early.json",
+                "[{\"Key\": \"Early\", \"enUS\": \"BeforeLoad\", \"deDE\": \"VorLaden\"},"
+                " {\"Key\": \"d2r:strOk\", \"enUS\": \"EarlyOk\", \"deDE\": \"FruehOk\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(early, 1), 1);
+        CR_CHECK(load(0));
+
+        FakeStrView k_early{"plug-a:Early", 12};
+        CR_CHECK(std::strcmp(resolve_key(&k_early), "BeforeLoad") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "EarlyOk") == 0);
+
+        g_language = 1;
+        CR_CHECK(load(0));
+        CR_CHECK(std::strcmp(resolve_key(&k_early), "VorLaden") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "FruehOk") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    g_language = 0;
+    CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", nullptr);
+    reset_store0();
+    {
+        auto& st1 = get_store(1);
+        st1.by_key.clear();
+        st1.native_by_key.clear();
+        st1.id_to_key.clear();
+        st1.id_text_cache.clear();
+        st1.pool_cursor = 1;
+        st1.loaded = false;
+    }
+    g_missing_text_val = nullptr;
+}
+
+static void test_affix_rare_mask_and_apply_abi() {
+    auto efn = get_exp<int32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(1232);
+    auto cfn = get_exp<uint32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(1233);
+
+    FakeAffixRow affixes[5] = {};
+    for (auto& a : affixes) {
+        a.spawnable = true;
+        a.version = 0;
+        a.level = 1;
+        a.max_level = 0;
+        a.group = 0;
+        a.frequency = 1;
+        a.class_restriction = 0;
+        a.rare_allowed = false;
+    }
+    affixes[2].rare_allowed = true;
+    affixes[3].frequency = 0;
+
+    FakeTableBank tb{};
+    tb.affixes_rows = affixes;
+    tb.affixes_count = 5;
+    tb.prefix_begin = &affixes[1];
+    tb.suffix_begin = &affixes[4];
+    tb.automagic_begin = &affixes[5];
+    g_tbl = &tb;
+
+    FakeItemData idata{};
+    idata.level = 50;
+    idata.version = 0;
+    FakeUnit unit{};
+    unit.data = &idata;
+    unit.data_set = 0;
+
+    auto reset_apply = []() {
+        g_apply_affix_called = false;
+        g_apply_affix_a0 = -1;
+        g_apply_affix_a1 = reinterpret_cast<void*>(0x1);
+        g_apply_affix_item = nullptr;
+        g_apply_affix_row = nullptr;
+        g_apply_affix_a4 = -1;
+        g_apply_affix_a5 = -1;
+    };
+
+    auto run_exp_case = [&](int32_t q, int32_t expected_r, const void* expected_row) {
+        idata.quality = q;
+        idata.seed = {1, 0};
+        reset_apply();
+        { INTERCEPT_BEGIN()
+            int32_t r = efn(&unit, 0, 1, 1, 0, 0, 0);
+            CR_CHECK_EQ(r, expected_r);
+            CR_CHECK(g_apply_affix_called);
+            CR_CHECK_EQ(g_apply_affix_a0, 0);
+            CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+            CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+            CR_CHECK_EQ(g_apply_affix_row, expected_row);
+            CR_CHECK_EQ(g_apply_affix_a4, 0);
+            CR_CHECK_EQ(g_apply_affix_a5, 0);
+          INTERCEPT_EXPECT_OK()
+        }
+    };
+
+    for (int32_t q : {6, 8, 9}) {
+        run_exp_case(q, 3, static_cast<const void*>(&affixes[2]));
+    }
+
+    affixes[2].frequency = 0;
+    for (int32_t q : {4, -1, 64}) {
+        run_exp_case(q, 2, static_cast<const void*>(&affixes[1]));
+    }
+
+    affixes[2].frequency = 1;
+    idata.quality = 4;
+    idata.seed = {1, 0};
+    reset_apply();
+    { INTERCEPT_BEGIN()
+        int32_t r = efn(&unit, 0, 1, 1, 0, 1, 0);
+        CR_CHECK_EQ(r, 2);
+        CR_CHECK(g_apply_affix_called);
+        CR_CHECK_EQ(g_apply_affix_a0, 0);
+        CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+        CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+        CR_CHECK_EQ(g_apply_affix_row, static_cast<const void*>(&affixes[1]));
+        CR_CHECK_EQ(g_apply_affix_a4, 0);
+        CR_CHECK_EQ(g_apply_affix_a5, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    affixes[1].level = 999;
+    affixes[3].level = 999;
+    idata.seed = {1, 0};
+    reset_apply();
+    { INTERCEPT_BEGIN()
+        uint32_t r = cfn(&unit, 0, 1, 1, 0, 0);
+        CR_CHECK_EQ(r, static_cast<uint32_t>(3));
+        CR_CHECK(g_apply_affix_called);
+        CR_CHECK_EQ(g_apply_affix_a0, 0);
+        CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+        CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+        CR_CHECK_EQ(g_apply_affix_row, static_cast<const void*>(&affixes[2]));
+        CR_CHECK_EQ(g_apply_affix_a4, 0);
+        CR_CHECK_EQ(g_apply_affix_a5, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    idata.seed = {1, 0};
+    reset_apply();
+    { INTERCEPT_BEGIN()
+        uint32_t r = cfn(&unit, 0, 1, 1, 0, 1);
+        CR_CHECK_EQ(r, static_cast<uint32_t>(0));
+        CR_CHECK(g_apply_affix_called);
+        CR_CHECK_EQ(g_apply_affix_a0, 0);
+        CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+        CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+        CR_CHECK_EQ(g_apply_affix_row, static_cast<const void*>(&affixes[2]));
+        CR_CHECK_EQ(g_apply_affix_a4, 0);
+        CR_CHECK_EQ(g_apply_affix_a5, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
 int main() {
     ol::cr::Bindings bindings;
     g_bindings = &bindings;
@@ -3330,6 +3654,8 @@ int main() {
     test_string_import_errors();
     test_string_import_metadata();
     test_string_import_launch_mod();
+    test_plugin_string_sources();
+    test_affix_rare_mask_and_apply_abi();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

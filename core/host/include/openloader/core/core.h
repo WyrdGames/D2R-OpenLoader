@@ -129,6 +129,7 @@ struct CoreOptions {
 	// How the default fatal path launches the dump helper and ends the process (the faulting thread and exception are
 	// filled in per fault). Tests substitute the spawn and end steps.
 	CrashDumpOptions      crashDump;
+	bool                  enableCrashDumps = true;
 	// Test seam: called once a plugin's load export has returned and passed its fault check, just before the plugin is
 	// published. A fault raised from here must still stop the load.
 	std::function<void(const PluginRuntime&)> beforePublish;
@@ -157,6 +158,15 @@ struct LoadedPlugin {
 	std::wstring               path;
 	const D2RL::PluginContext* context = nullptr;
 	OwnerKey                   owner;
+	std::string                name;
+	std::string                author;
+	std::string                version;
+	std::string                description;
+	D2RL::PluginFlags          flags   = D2RL::PluginFlags::None;
+	uint32_t                   abi     = 0;
+	PluginKind                 kind    = PluginKind::Abi;
+	bool                       faulted = false;
+	std::string                activeMod;
 };
 
 // Orders owners for unload: input in reverse load order; repeatedly take the

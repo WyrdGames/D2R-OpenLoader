@@ -19,6 +19,7 @@ std::unique_ptr<Session> g_owner;
 std::atomic<Session*> g_active{nullptr};
 std::atomic<CallbackDispatcher*> g_dispatcher{nullptr};
 std::atomic<internal::GameEventSink*> g_gameEvents{nullptr};
+std::atomic<internal::PluginHost*> g_pluginHost{nullptr};
 
 [[nodiscard]] internal::GameEventSink* gameEvents() noexcept {
     return g_gameEvents.load(std::memory_order_acquire);
@@ -60,6 +61,144 @@ int32_t OL_CALL onItemGridEvent(const ol_item_grid_event* event) noexcept {
 void OL_CALL onPluginPacket(uint32_t clientId, const uint8_t* packet, size_t size) noexcept {
     internal::GameEventSink* events = gameEvents();
     if (events != nullptr && packet != nullptr && size != 0) events->onPluginPacket(clientId, packet, size);
+}
+void* OL_CALL onSavedPageLoadBegin(void* game, void* player) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onSavedPageLoadBegin(game, player) : nullptr;
+}
+int32_t OL_CALL onSavedPagePlace(void* token, void* game, void* player, void** item, void** parentSlot) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onSavedPagePlace(token, game, player, item, parentSlot) : 0;
+}
+int32_t OL_CALL onSavedPageLoadEnd(void* token, int32_t loadSucceeded) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onSavedPageLoadEnd(token, loadSucceeded) : 0;
+}
+int32_t OL_CALL onNativePageGridDimensions(uint32_t* width, uint32_t* height) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && width != nullptr && height != nullptr ? events->onNativePageGridDimensions(width, height) : 0;
+}
+int32_t OL_CALL readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                   size_t* outBytesRead) noexcept {
+    if (outBytesRead == nullptr) {
+        return OL_ERR_INVALID_ARG;
+    }
+    *outBytesRead = 0;
+    if (virtualPath == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
+        return OL_ERR_INVALID_ARG;
+    }
+    internal::PluginHost* host = g_pluginHost.load(std::memory_order_acquire);
+    if (host == nullptr) {
+        return OL_ERR_UNAVAILABLE;
+    }
+    return host->readPluginResource(virtualPath, buffer, bufferCapacity, outBytesRead);
+}
+bool OL_CALL onCheckInventoryPage(intptr_t owner) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onCheckInventoryPage(owner);
+}
+void OL_CALL onDispatchMonsterDeath(const void* eventData, uint32_t eventSize) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    if (events != nullptr && eventData != nullptr && eventSize != 0) {
+        events->onDispatchMonsterDeath(eventData, eventSize);
+    }
+}
+uint32_t OL_CALL onInventoryResolvePage(uint64_t ownerToken, uint64_t page, ol_resolved_page* out) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && out != nullptr ? events->onInventoryResolvePage(ownerToken, page, out)
+                                               : internal::GameEventSink::kInventoryResultUnavailable;
+}
+uint32_t OL_CALL onInventoryLocalPageMove(uint64_t ownerToken, uint64_t page, uint32_t kind, uint32_t x, uint32_t y) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onInventoryLocalPageMove(ownerToken, page, kind, x, y)
+                             : internal::GameEventSink::kInventoryResultUnavailable;
+}
+uint32_t OL_CALL onInventoryMovePageToStock(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onInventoryMovePageToStock(ownerToken, page, x, y)
+                             : internal::GameEventSink::kInventoryResultUnavailable;
+}
+uint32_t OL_CALL onInventoryMoveStockToPage(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onInventoryMoveStockToPage(ownerToken, page, x, y)
+                             : internal::GameEventSink::kInventoryResultUnavailable;
+}
+bool OL_CALL onInventoryAcquirePageUse(ol_page_use* out) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && out != nullptr && events->onInventoryAcquirePageUse(out);
+}
+void OL_CALL onInventoryReleasePageUse(const ol_page_use* use) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    if (events != nullptr && use != nullptr) {
+        events->onInventoryReleasePageUse(use);
+    }
+}
+bool OL_CALL onInventoryPageUseValid(const ol_page_use* use) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && use != nullptr && events->onInventoryPageUseValid(use);
+}
+bool OL_CALL onInventoryPageCellOf(void* item, const ol_page_use* use, int32_t* outX, int32_t* outY) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && use != nullptr && outX != nullptr && outY != nullptr &&
+           events->onInventoryPageCellOf(item, use, outX, outY);
+}
+bool OL_CALL onInventoryPageSnapshot(void* inventory, const ol_page_use* use, void** outItems, uint32_t capacity,
+                                     uint32_t* outCount) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && use != nullptr && outCount != nullptr && (outItems != nullptr || capacity == 0) &&
+           events->onInventoryPageSnapshot(inventory, use, outItems, capacity, outCount);
+}
+bool OL_CALL onInventoryPageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && (items != nullptr || count == 0) &&
+           events->onInventoryPageSnapshotConsistent(inventory, items, count);
+}
+bool OL_CALL onInventoryCharmContainerActive(uint8_t page) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    if (events == nullptr) {
+        return page == 0;
+    }
+    const int32_t result = events->onInventoryCharmContainerActive(page);
+    return result < 0 ? (page == 0) : (result != 0);
+}
+uint32_t OL_CALL onInventoryInactiveCharmTint() noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onInventoryInactiveCharmTint()
+                             : internal::GameEventSink::kInactiveCharmTintDefault;
+}
+uint32_t OL_CALL onInventoryEvaluateItemPolicy(uint64_t page, void* item, uint32_t reason, uint32_t* outDecision) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && outDecision != nullptr ? events->onInventoryEvaluateItemPolicy(page, item, reason, outDecision)
+                                                       : internal::GameEventSink::kInventoryResultUnavailable;
+}
+uint32_t OL_CALL onPanelClassifyGridWidget(void* grid, ol_grid_claim* out) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    if (events == nullptr) {
+        if (out != nullptr) {
+            *out = {};
+        }
+        return internal::GameEventSink::kGridClassNative;
+    }
+    return events->onPanelClassifyGridWidget(grid, out);
+}
+uint32_t OL_CALL onPanelApplyPageGrid(void* grid, const ol_resolved_page* page) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && page != nullptr ? events->onPanelApplyPageGrid(grid, page)
+                                                : internal::GameEventSink::kApplyPageGridUnavailable;
+}
+bool OL_CALL onPanelGridAcceptsPage(void* grid, const ol_resolved_page* page) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && page != nullptr && events->onPanelGridAcceptsPage(grid, page);
+}
+bool OL_CALL onPanelPlayerPageOpenWithStockInventory() noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onPanelPlayerPageOpenWithStockInventory();
+}
+bool OL_CALL onSharedEventRunItemTooltipListeners(void* item, ol_item_tooltip_contribution_visitor_fn visitor,
+                                                  void* userData) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && visitor != nullptr &&
+           events->onSharedEventRunItemTooltipListeners(item, visitor, userData);
 }
 
 } // namespace
@@ -150,6 +289,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
         internal::writeCallbacks(outCallbacks, coreCallbacks());
         g_dispatcher.store(dispatcher.get(), std::memory_order_release);
         g_gameEvents.store(registry.findAs<internal::GameEventSink>(), std::memory_order_release);
+        g_pluginHost.store(registry.findAs<internal::PluginHost>(), std::memory_order_release);
         boot::sessionStats().attached.store(1);
         return OL_OK;
     } catch (...) {
@@ -161,6 +301,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
 void Session::rollback() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
     g_gameEvents.store(nullptr, std::memory_order_release);
+    g_pluginHost.store(nullptr, std::memory_order_release);
     boot::sessionStats().attached.store(0);
     try {
         if (auto* host = registry.findAs<internal::PluginHost>(); host != nullptr && pluginsLoaded_) {
@@ -190,6 +331,7 @@ void Session::rollback() noexcept {
 int32_t Session::stop() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
     g_gameEvents.store(nullptr, std::memory_order_release);
+    g_pluginHost.store(nullptr, std::memory_order_release);
     int32_t status = OL_OK;
     try {
         if (dispatcher != nullptr) {
@@ -237,6 +379,31 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.onUiMessage = &onUiMessage;
     callbacks.onItemGridEvent = &onItemGridEvent;
     callbacks.onPluginPacket = &onPluginPacket;
+    callbacks.onSavedPageLoadBegin = &onSavedPageLoadBegin;
+    callbacks.onSavedPagePlace = &onSavedPagePlace;
+    callbacks.onSavedPageLoadEnd = &onSavedPageLoadEnd;
+    callbacks.onNativePageGridDimensions = &onNativePageGridDimensions;
+    callbacks.readPluginResource = &readPluginResource;
+    callbacks.onCheckInventoryPage = &onCheckInventoryPage;
+    callbacks.onDispatchMonsterDeath = &onDispatchMonsterDeath;
+    callbacks.onInventoryResolvePage = &onInventoryResolvePage;
+    callbacks.onInventoryLocalPageMove = &onInventoryLocalPageMove;
+    callbacks.onInventoryMovePageToStock = &onInventoryMovePageToStock;
+    callbacks.onInventoryMoveStockToPage = &onInventoryMoveStockToPage;
+    callbacks.onInventoryAcquirePageUse = &onInventoryAcquirePageUse;
+    callbacks.onInventoryReleasePageUse = &onInventoryReleasePageUse;
+    callbacks.onInventoryPageUseValid = &onInventoryPageUseValid;
+    callbacks.onInventoryPageCellOf = &onInventoryPageCellOf;
+    callbacks.onInventoryPageSnapshot = &onInventoryPageSnapshot;
+    callbacks.onInventoryPageSnapshotConsistent = &onInventoryPageSnapshotConsistent;
+    callbacks.onInventoryCharmContainerActive = &onInventoryCharmContainerActive;
+    callbacks.onInventoryInactiveCharmTint = &onInventoryInactiveCharmTint;
+    callbacks.onInventoryEvaluateItemPolicy = &onInventoryEvaluateItemPolicy;
+    callbacks.onPanelClassifyGridWidget = &onPanelClassifyGridWidget;
+    callbacks.onPanelApplyPageGrid = &onPanelApplyPageGrid;
+    callbacks.onPanelGridAcceptsPage = &onPanelGridAcceptsPage;
+    callbacks.onPanelPlayerPageOpenWithStockInventory = &onPanelPlayerPageOpenWithStockInventory;
+    callbacks.onSharedEventRunItemTooltipListeners = &onSharedEventRunItemTooltipListeners;
     return callbacks;
 }
 

@@ -148,17 +148,52 @@ void structSizeGrowth() {
     // Callbacks: written only where both sides fit; the host's tail untouched.
     ol_core_callbacks core{};
     core.onShutdown = [](void) noexcept {};
+    core.onSavedPageLoadBegin = [](void*, void*) noexcept -> void* { return nullptr; };
+    core.onSavedPagePlace = [](void*, void*, void*, void**, void**) noexcept -> int32_t { return 0; };
+    core.onSavedPageLoadEnd = [](void*, int32_t) noexcept -> int32_t { return 0; };
+    core.onNativePageGridDimensions = [](uint32_t*, uint32_t*) noexcept -> int32_t { return 0; };
+    core.readPluginResource = [](const char*, void*, size_t, size_t*) noexcept -> int32_t { return OL_OK; };
     writeCallbacks(grownCallbacks.v1, core);
     CHECK(grownCallbacks.v1.structSize == sizeof(ol_core_callbacks));
     CHECK(grownCallbacks.v1.onShutdown == core.onShutdown);
+    CHECK(grownCallbacks.v1.onSavedPageLoadBegin == core.onSavedPageLoadBegin);
+    CHECK(grownCallbacks.v1.onSavedPagePlace == core.onSavedPagePlace);
+    CHECK(grownCallbacks.v1.onSavedPageLoadEnd == core.onSavedPageLoadEnd);
+    CHECK(grownCallbacks.v1.onNativePageGridDimensions == core.onNativePageGridDimensions);
+    CHECK(grownCallbacks.v1.readPluginResource == core.readPluginResource);
     CHECK(grownCallbacks.futureCallback == &grownCallbacks);
+
+    // readPluginResource is omitted cleanly when structSize stops before it.
+    ol_core_callbacks preResource{};
+    std::memset(&preResource, 0xCD, sizeof(preResource));
+    preResource.structSize = static_cast<uint32_t>(offsetof(ol_core_callbacks, readPluginResource));
+    writeCallbacks(preResource, core);
+    CHECK(preResource.structSize == offsetof(ol_core_callbacks, readPluginResource));
+    CHECK(preResource.onShutdown == core.onShutdown);
+    unsigned char untouched[sizeof(ol_read_plugin_resource_cb)];
+    std::memcpy(untouched, &preResource.readPluginResource, sizeof(untouched));
+    CHECK(untouched[0] == 0xCD && untouched[sizeof(untouched) - 1] == 0xCD);
 
     // On error every callback the host sees is null; structSize is kept.
     ol_core_callbacks dirty{};
-    dirty.structSize = OL_CORE_CALLBACKS_V1_SIZE;
+    dirty.structSize = sizeof(ol_core_callbacks);
     dirty.onFrame = [](uint64_t) noexcept {};
+    dirty.onSavedPageLoadBegin = core.onSavedPageLoadBegin;
+    dirty.onSavedPagePlace = core.onSavedPagePlace;
+    dirty.onSavedPageLoadEnd = core.onSavedPageLoadEnd;
+    dirty.onNativePageGridDimensions = core.onNativePageGridDimensions;
+    dirty.readPluginResource = core.readPluginResource;
     clearCallbacks(&dirty);
-    CHECK(dirty.onFrame == nullptr && dirty.structSize == OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK(dirty.onFrame == nullptr && dirty.onSavedPageLoadBegin == nullptr && dirty.onSavedPagePlace == nullptr &&
+          dirty.onSavedPageLoadEnd == nullptr && dirty.onNativePageGridDimensions == nullptr &&
+          dirty.readPluginResource == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
+    ol_core_callbacks dirtyV1{};
+    dirtyV1.structSize = OL_CORE_CALLBACKS_V1_SIZE;
+    dirtyV1.onFrame = [](uint64_t) noexcept {};
+    dirtyV1.readPluginResource = core.readPluginResource;
+    clearCallbacks(&dirtyV1);
+    CHECK(dirtyV1.onFrame == nullptr && dirtyV1.structSize == OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK(dirtyV1.readPluginResource == core.readPluginResource);
     clearCallbacks(nullptr);
 }
 
@@ -173,6 +208,11 @@ void noExceptionsAcrossAbi() {
     static_assert(std::is_nothrow_invocable_v<ol_ui_frame_cb, uint64_t>);
     static_assert(std::is_nothrow_invocable_v<ol_game_lifecycle_cb, uint32_t>);
     static_assert(std::is_nothrow_invocable_v<ol_shutdown_cb>);
+    static_assert(std::is_nothrow_invocable_v<ol_saved_page_load_begin_cb, void*, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_saved_page_place_cb, void*, void*, void*, void**, void**>);
+    static_assert(std::is_nothrow_invocable_v<ol_saved_page_load_end_cb, void*, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_native_page_grid_dimensions_cb, uint32_t*, uint32_t*>);
+    static_assert(std::is_nothrow_invocable_v<ol_read_plugin_resource_cb, const char*, void*, size_t, size_t*>);
     static_assert(std::is_nothrow_invocable_v<ol_task_fn, void*>);
     static_assert(std::is_nothrow_invocable_v<ol_host_attach_fn, const ol_host_attach_info*,
                                               const ol_host_services*, ol_core_callbacks*>);

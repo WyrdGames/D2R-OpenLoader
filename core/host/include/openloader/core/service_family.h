@@ -19,6 +19,7 @@ class CoreEventHub;
 class LogSink;
 class ServiceTables;
 struct GameSymbols;
+struct HostSettings;
 
 // What a service family may touch while it registers.
 struct ServiceFamilyContext {
@@ -31,6 +32,7 @@ struct ServiceFamilyContext {
 	internal::HostServices& host;
 	internal::ThreadQueues& threads;
 	internal::LifecycleHub& lifecycleHub; // a family removes its own sinks in its destructor
+	const HostSettings*  settings = nullptr;
 };
 
 // A family owns its providers and game adapters. Its destructor must Disable and Reset
@@ -47,5 +49,7 @@ std::unique_ptr<ServiceFamily> CreateItemFamily(ServiceFamilyContext& context); 
 std::unique_ptr<ServiceFamily> CreateNetworkFamily(ServiceFamilyContext& context);  // Network 6
 std::unique_ptr<ServiceFamily> CreateOverlayFamily(ServiceFamilyContext& context);  // Overlay 20
 std::unique_ptr<ServiceFamily> CreateLocalizationFamily(ServiceFamilyContext& context); // Localization 14
+std::unique_ptr<ServiceFamily> CreateSettingsUiFamily(ServiceFamilyContext& context);
+std::unique_ptr<ServiceFamily> CreateMultiplayerUiFamily(ServiceFamilyContext& context);
 
 }

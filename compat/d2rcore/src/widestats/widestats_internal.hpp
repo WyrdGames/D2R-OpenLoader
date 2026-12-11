@@ -11,6 +11,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <climits>
 #include <cstring>
@@ -46,7 +47,7 @@ inline T& fld(void* obj, intptr_t off) {
         note_unbound_field(off);
         return unbound_scratch<T>();
     }
-    return *reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+    return *reinterpret_cast<T*>(reinterpret_cast<std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 template <typename T>
@@ -55,7 +56,7 @@ inline const T& cfld(const void* obj, intptr_t off) {
         note_unbound_field(off);
         return unbound_scratch<T>();
     }
-    return *reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+    return *reinterpret_cast<const T*>(reinterpret_cast<const std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 /* The address of a field that is an array or an embedded block. Unbound,
@@ -67,7 +68,7 @@ inline T* fld_ptr(void* obj, intptr_t off) {
         note_unbound_field(off);
         return nullptr;
     }
-    return reinterpret_cast<T*>(static_cast<char*>(obj) + off);
+    return reinterpret_cast<T*>(reinterpret_cast<std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 template <typename T>
@@ -76,7 +77,7 @@ inline const T* cfld_ptr(const void* obj, intptr_t off) {
         note_unbound_field(off);
         return nullptr;
     }
-    return reinterpret_cast<const T*>(static_cast<const char*>(obj) + off);
+    return reinterpret_cast<const T*>(reinterpret_cast<const std::byte*>(obj) + static_cast<std::ptrdiff_t>(off));
 }
 
 /* ── Unbound game functions ──────────────────────────────────────────────
@@ -94,6 +95,16 @@ struct UnboundFn<R (*)(A...), N> {
     static inline const char* name = nullptr;
     static inline std::atomic<bool> logged{false};
     static R call(A...) {
+        report_unbound_call(name, logged);
+        if constexpr (!std::is_void_v<R>) return R{};
+    }
+};
+
+template <typename R, typename... A, int N>
+struct UnboundFn<R (*)(A..., ...), N> {
+    static inline const char* name = nullptr;
+    static inline std::atomic<bool> logged{false};
+    static R call(A..., ...) {
         report_unbound_call(name, logged);
         if constexpr (!std::is_void_v<R>) return R{};
     }
@@ -125,9 +136,9 @@ struct WsBindings {
     void*    (*fn_SetRow)(uint8_t, int32_t);
     void*    (*fn_AffixRow)(uint8_t, int32_t);
     int32_t  (*fn_MaxSkillLevel)(uint8_t, int32_t);
-    int32_t  (*fn_MaxCharLevel)(uint8_t);
-    int32_t  (*fn_SkillReqLevel)(uint8_t, void*);
-    int32_t  (*fn_SkillMaxLevel)(uint8_t, void*);
+    int32_t  (*fn_MaxCharLevel)(uint8_t, int32_t);
+    int32_t  (*fn_SkillReqLevel)(uint8_t, int32_t);
+    int32_t  (*fn_SkillMaxLevel)(uint8_t, int32_t);
     int32_t  (*fn_SkillManaCost)(uint8_t, int32_t, int32_t);
     int32_t  (*fn_UnitSkillLevel)(void*, void*, int32_t, int32_t);
     int32_t  (*fn_ChargeLayerShift)(uint8_t);
@@ -140,7 +151,7 @@ struct WsBindings {
     void*    (*fn_CreateStatList)(uint32_t, int32_t, int32_t, uint32_t);
     void     (*fn_FreeStatList)(uint8_t, void*);
     void*    (*fn_FindStateList)(void*, int32_t);
-    void*    (*fn_FindStateListAlt)(void*, int32_t);
+    void*    (*fn_FindStateListAlt)(void*, uint32_t);
     void*    (*fn_FindStateListFlagged)(void*, int32_t, uint32_t);
     void*    (*fn_FindModifierList)(void*, int32_t, uint32_t);
     int32_t  (*fn_StateUsesAltList)(uint8_t, int32_t);
@@ -163,7 +174,8 @@ struct WsBindings {
     int32_t  (*fn_ItemLevel)(void*);
     void*    (*fn_ItemOwner)(void*, int32_t);
     int32_t  (*fn_ItemIsSelfRepairing)(void*);
-    int32_t  (*fn_PassiveWeaponMatch)(void*, int32_t, void*, void*, int32_t, int32_t);
+    uint8_t  (*fn_PassiveWeaponMatch)(void*, int32_t, void*, void*, int32_t, int32_t);
+    int32_t  (*fn_MonsterCalcHpRegen)(int32_t, int32_t);
     int32_t  (*fn_MonsterTypeIsA)(uint8_t, int32_t, int32_t);
     void*    (*fn_EquippedItemAt)(void*, int32_t);
     void*    (*fn_FindUnit)(uint32_t, int32_t);
@@ -193,26 +205,26 @@ struct WsBindings {
     void     (*fn_ClientStateBegin)(void*, int32_t);
     void     (*fn_ClientStateEnd)(void*, int32_t);
     void     (*fn_SendStateOff)(void*, int32_t, uint32_t, int32_t);
-    int32_t  (*fn_MonsterStatGate)(void*, uint64_t);
+    uint8_t  (*fn_MonsterStatGate)(void*, uint64_t);
     int32_t  (*fn_SetClientMonsterValue)(void*, int32_t);
     int32_t  (*fn_ConvertMonsterValue)(int32_t);
     void     (*fn_SetItemGrantedSkill)(void*, uint32_t, int32_t, int32_t, int32_t, int32_t);
-    uint32_t (*fn_AdvanceUnitSeed)(void*);
-    uint32_t (*fn_AdvanceItemSeed)(void*);
+    uint32_t* (*fn_AdvanceUnitSeed)(void*);
+    uint32_t* (*fn_AdvanceItemSeed)(void*);
     void     (*fn_CombatTrace)(void*, void*, void*, const char*);
     int32_t  (*fn_EvalSkillCalc)(uint8_t, void*, int32_t, int32_t);
     int32_t  (*fn_CostWaiverCheck)(void*, int32_t);
     void     (*fn_UiTextOut)(const char*);
     int32_t  (*fn_UiTextFilter)(const char*);
-    void     (*fn_Log)(const char*, const char*, const char*);
+    void     (*fn_Log)(const char*, int32_t, const char*, int32_t, const char*, ...);
     void     (*fn_VisitorVisit)(void*, const WideEntry*);
     void*    (*fn_ReleaseVisitor)(void*);
     uint32_t (*fn_SkillFlags)(void*);
-    void*    (*fn_StatListSkill)(void*);
+    int32_t  (*fn_StatListSkill)(void*);
     void     (*fn_RecalcUnitSkills)(void*);
     void     (*fn_RecalcSkillBonuses)(void*);
-    void     (*fn_NotifyTimedStatExpiry)(void*, void*, int32_t);
-    void     (*fn_SendSkillSync)(void*, void*, int32_t);
+    void     (*fn_NotifyTimedStatExpiry)(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t);
+    void     (*fn_SendSkillSync)(void*, void*, uint16_t, uint8_t, uint8_t);
     void     (*fn_PushCooldownReport)(void*, const void*);
     int32_t  (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t,
                                            WideEntry*, int32_t, int32_t*);
@@ -268,7 +280,6 @@ struct WsBindings {
     intptr_t f_isc_priceMode;
     intptr_t f_isc_name;
     intptr_t f_isc_itemEvent;
-    intptr_t f_isc_linkedState;
     intptr_t f_isc_saveBits;
     intptr_t f_isc_saveAdd;
     intptr_t f_isc_saveParamBits;
@@ -304,8 +315,6 @@ struct WsBindings {
     intptr_t f_unit_statList;
     intptr_t f_unit_dataCtx;
     intptr_t f_unit_act;
-    intptr_t f_unit_clientFrozen;
-    intptr_t f_unit_clientRefreshPending;
     intptr_t f_unit_inventory;
     intptr_t f_unit_effects;
 
@@ -415,6 +424,8 @@ struct WsBindings {
 
     intptr_t f_monstats2row_componentCounts;
     intptr_t f_monstats2row_flags;
+    intptr_t f_md_monStatsRow;
+    intptr_t f_monStats_regen;
 
     intptr_t f_unit_seed;
     intptr_t f_seed_lo;
@@ -510,6 +521,8 @@ struct WsBindings {
     uint32_t c_HitEventFlagKnockback;
     uint32_t c_SkillFlagTargetCasts;
     uint32_t c_UnitFlagCastingEffect;
+    uint32_t c_UnitFlagClientFrozen;
+    uint32_t c_UnitFlagClientRefreshPending;
     uint32_t c_MonStats2FlagKnockbackLow;
     uint32_t c_MonStats2FlagKnockbackHigh;
 
@@ -558,6 +571,7 @@ struct WsBindings {
     int32_t ringPos;
 
     void* crushingBlowCb;
+    bool has_monster_hp_regen;
 };
 
 extern WsBindings g_ws;
@@ -634,6 +648,12 @@ bool gate_closed(Gate gate);
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
 inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
 inline uint32_t unit_id(void* u) { return fld<uint32_t>(u, g_ws.f_unit_id); }
+inline bool unit_has_flag2(const void* unit, uint32_t mask) {
+    return mask != 0 && (cfld<uint32_t>(unit, g_ws.f_unit_flags2) & mask) != 0;
+}
+inline void unit_set_flag2(void* unit, uint32_t mask) {
+    if (mask != 0) fld<uint32_t>(unit, g_ws.f_unit_flags2) |= mask;
+}
 
 /* An effect record keeps its source unit as {type, id}, or {6, -1} for none. */
 inline ParamBlock source_param_block(void* srcUnit) {
@@ -644,6 +664,7 @@ inline void* unit_statList(void* u) {
     if (g_ws.layoutBlocker) return nullptr;
     return fld<void*>(u, g_ws.f_unit_statList);
 }
+inline void* unit_inventory(void* u) { return fld<void*>(u, g_ws.f_unit_inventory); }
 inline uint8_t unit_dataCtx(void* u) {
     if (g_ws.layoutBlocker) return 0;
     return fld<uint8_t>(u, g_ws.f_unit_dataCtx);
@@ -800,7 +821,8 @@ inline void bitcur_commit(void* s, const BitCur& c) {
 }
 
 inline uint32_t bitcur_read(BitCur& c, int32_t bits) {
-    if (c.err || bits < 0 || bits > 32 || c.pos + bits > c.bitLen) {
+    if (c.err || !c.buf || c.pos < 0 || c.bitLen < 0 || bits < 0 || bits > 32 ||
+        bits > c.bitLen - c.pos) {
         c.err = true;
         return 0;
     }
@@ -814,7 +836,8 @@ inline uint32_t bitcur_read(BitCur& c, int32_t bits) {
 }
 
 inline void bitcur_write(BitCur& c, uint32_t v, int32_t bits) {
-    if (c.err || bits < 0 || bits > 32 || c.pos + bits > c.bitLen) {
+    if (c.err || !c.buf || c.pos < 0 || c.bitLen < 0 || bits < 0 || bits > 32 ||
+        bits > c.bitLen - c.pos) {
         c.err = true;
         return;
     }

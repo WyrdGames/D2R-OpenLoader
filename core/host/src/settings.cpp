@@ -1,3 +1,4 @@
+#include <openloader/backup/backup_manager.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/settings.h>
@@ -16,6 +17,7 @@ bool ParseLogLevel(std::string_view text, LoaderLogLevel& out) noexcept {
 	if (text == "warn") { out = LoaderLogLevel::Warn; return true; }
 	if (text == "info") { out = LoaderLogLevel::Info; return true; }
 	if (text == "debug") { out = LoaderLogLevel::Debug; return true; }
+	if (text == "trace") { out = LoaderLogLevel::Trace; return true; }
 	return false;
 }
 
@@ -58,6 +60,27 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		settings.enableHooks = hooks.value;
 	} else {
 		note("core.enable_hooks", hooks.status);
+	}
+	if (const auto noDialogs = document.GetBool("core.no_dialogs"); noDialogs.ok()) {
+		settings.noDialogs = noDialogs.value;
+	} else {
+		note("core.no_dialogs", noDialogs.status);
+	}
+	if (const auto crashDumps = document.GetBool("core.crash_dumps"); crashDumps.ok()) {
+		settings.crashDumps = crashDumps.value;
+	} else {
+		note("core.crash_dumps", crashDumps.status);
+	}
+
+	if (const auto allowGlobal = document.GetBool("plugins.allow_global_extensions"); allowGlobal.ok()) {
+		settings.allowGlobalExtensions = allowGlobal.value;
+	} else {
+		note("plugins.allow_global_extensions", allowGlobal.status);
+	}
+	if (const auto allowMod = document.GetBool("plugins.allow_mod_extensions"); allowMod.ok()) {
+		settings.allowModExtensions = allowMod.value;
+	} else {
+		note("plugins.allow_mod_extensions", allowMod.status);
 	}
 
 	if (const auto order = document.GetStringList("plugins.load_order"); order.ok()) {
@@ -114,6 +137,59 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		settings.dataDirectory = path.is_absolute() ? path : baseDirectory / path;
 	} else {
 		note("paths.data_dir", dir.status);
+	}
+	if (const auto probes = document.GetBool("diagnostics.probes"); probes.ok()) {
+		settings.diagnosticsProbes = probes.value;
+	} else {
+		note("diagnostics.probes", probes.status);
+	}
+	if (const auto hotkey = document.GetString("ui.settings_hotkey"); hotkey.ok() && !hotkey.value.empty()) {
+		settings.settingsHotkey = hotkey.value;
+	} else {
+		note("ui.settings_hotkey", hotkey.status);
+	}
+	if (const auto hideTabs = document.GetBool("ui.hide_charselect_online_tabs"); hideTabs.ok()) {
+		settings.hideCharSelectOnlineTabs = hideTabs.value;
+	} else {
+		note("ui.hide_charselect_online_tabs", hideTabs.status);
+	}
+	if (const auto showMp = document.GetBool("ui.show_multiplayer_button"); showMp.ok()) {
+		settings.showMultiplayerButton = showMp.value;
+	} else {
+		note("ui.show_multiplayer_button", showMp.status);
+	}
+	if (const auto hostPort = document.GetInt("multiplayer.host_port", HostSettings::kMinMultiplayerHostPort,
+	                                          HostSettings::kMaxMultiplayerHostPort);
+	    hostPort.ok()) {
+		settings.multiplayerHostPort = static_cast<uint16_t>(hostPort.value);
+	} else {
+		note("multiplayer.host_port", hostPort.status);
+	}
+	if (const auto recentIps = document.GetString("multiplayer.recent_ips"); recentIps.ok()) {
+		settings.multiplayerRecentIps = recentIps.value;
+	} else {
+		note("multiplayer.recent_ips", recentIps.status);
+	}
+	if (const auto allowLan = document.GetBool("multiplayer.allow_lan"); allowLan.ok()) {
+		settings.multiplayerAllowLan = allowLan.value;
+	} else {
+		note("multiplayer.allow_lan", allowLan.status);
+	}
+	if (const auto backupEnabled = document.GetBool("backup.enabled"); backupEnabled.ok()) {
+		settings.backupEnabled = backupEnabled.value;
+	} else {
+		note("backup.enabled", backupEnabled.status);
+	}
+	if (const auto maxBackups = document.GetInt("backup.max_backups", backup::kMinMaxBackups, backup::kMaxMaxBackups);
+	    maxBackups.ok()) {
+		settings.backupMaxBackups = static_cast<uint32_t>(maxBackups.value);
+	} else {
+		note("backup.max_backups", maxBackups.status);
+	}
+	if (const auto includeShared = document.GetBool("backup.include_shared_stashes"); includeShared.ok()) {
+		settings.backupIncludeSharedStashes = includeShared.value;
+	} else {
+		note("backup.include_shared_stashes", includeShared.status);
 	}
 	return settings;
 }

@@ -7,6 +7,7 @@
  */
 
 #include "cr_harness.hpp"
+#include "noname_types.h"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "stash_state.hpp"
@@ -3440,6 +3441,37 @@ static void test_Q5_1370_unbound_constant() {
     CR_CHECK_EQ(g_fatal_error_calls, 0);
 }
 
+static void test_Q5_1370_wire_layout_and_repeat() {
+    std::fprintf(stderr, "Q5-1370: consecutive dispatches keep 0x38 wire layout with no stale fields\n");
+    reset_state();
+    reset_death();
+    ol::cr::Bindings bind = make_death_bindings();
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<MonsterDeathExport>(1370);
+    CR_CHECK(fn != nullptr);
+
+    DeathWorld w;
+    init_world(w, true, true);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{1});
+    CR_CHECK_EQ(g_death.words[0], 0x38u);
+    CR_CHECK_EQ(g_death.words[1], 0u);
+    CR_CHECK_EQ(g_death.words[5], 0u);
+    CR_CHECK_EQ(g_death.words[9], 0u);
+    CR_CHECK_EQ(g_death.words[13], 0u);
+
+    init_world(w, false, false);
+    fn(w.game, w.death_event);
+    CR_CHECK_EQ(g_death.dispatch_count, size_t{2});
+    CR_CHECK_EQ(g_death.words[0], 0x38u);
+    CR_CHECK_EQ(g_death.words[4], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[10], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[11], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[12], 0xFFFFFFFFu);
+    CR_CHECK_EQ(g_death.words[13], 0u);
+}
+
 /* ── Q6: inventory-grid hooks (1047, 1051, 1052) with unbound constants ─ */
 
 struct InventoryGridOptions {
@@ -3491,6 +3523,37 @@ static void test_Q6_inventory_grid_unbound() {
     /* Both unbound. */
     o.sentinel_const = false;
     check_inventory_grid_hooks(o, 0, 0x12345678u);
+}
+
+static void test_Q6_inventory_grid_check_inventory_page() {
+    std::fprintf(stderr, "Q6-1047/1051/1052: check_inventory_page false and unbound both fall through\n");
+    int other_owner = 0;
+    for (uint32_t ordinal : {1047u, 1051u, 1052u}) {
+        reset_state();
+        g_grid_call = InventoryGridCall{};
+        g_check_calls = 0;
+        g_checked_owner = 0;
+        InventoryGridOptions o;
+        ol::cr::Bindings bind = make_inventory_grid_bindings(o);
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), bind.get());
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x10, 12, 0, &other_owner), 0x12345678u);
+        CR_CHECK_EQ(g_check_calls, 1);
+        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+
+        // Unbound core.fn.check_inventory_page falls through even for the stash owner.
+        reset_state();
+        g_grid_call = InventoryGridCall{};
+        g_check_calls = 0;
+        ol::cr::Bindings unbound = make_inventory_grid_bindings(o);
+        unbound.set_fn("core.fn.check_inventory_page", nullptr);
+        ol::cr::ExportTable unbound_exports;
+        ol_cr_register_noname(unbound_exports.get(), unbound.get());
+        CR_CHECK_EQ(call_inventory_grid(unbound_exports, ordinal, 0x10, 12, 0, &g_stash_owner), 0x12345678u);
+        CR_CHECK_EQ(g_check_calls, 0);
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+    }
 }
 
 /* ── V15-19 / V15-Z01: CASC and archive forwards (165, 166, 179, 181, 133, 134, 160) ── */
@@ -4861,6 +4924,518 @@ static void test_128_returns_success() {
     CR_CHECK_EQ(fn(5), uint32_t{1});
 }
 
+struct FakeResourceEntry {
+    std::string path;
+    std::string body;
+    bool grow_once = false;
+    bool grew = false;
+};
+
+static std::vector<FakeResourceEntry> g_fake_resources;
+static int g_102_fallback_calls = 0;
+static bool g_102_fallback_result = false;
+static int g_103_fallback_calls = 0;
+static bool g_103_fallback_result = false;
+static int g_build_layout_calls = 0;
+static bool g_build_layout_result = true;
+static intptr_t g_build_layout_a = 0;
+static std::string g_build_layout_bytes;
+static std::string g_build_layout_path;
+
+static int32_t fake_read_plugin_resource(const char* path, void* buf, size_t cap, size_t* out_size) {
+    if (!out_size) return -1;
+    *out_size = 0;
+    if (!path || (!buf && cap != 0)) return -1;
+    for (auto& entry : g_fake_resources) {
+        if (entry.path == path) {
+            if (entry.grow_once && buf != nullptr && !entry.grew) {
+                entry.grew = true;
+                entry.body += "/*extra*/";
+                *out_size = entry.body.size();
+                return -8;
+            }
+            *out_size = entry.body.size();
+            if (entry.body.size() > cap) return -8;
+            if (!entry.body.empty()) {
+                std::memcpy(buf, entry.body.data(), entry.body.size());
+            }
+            return 0;
+        }
+    }
+    return -7;
+}
+
+static bool fake_slot_load_panel(intptr_t, intptr_t, intptr_t, intptr_t) {
+    ++g_102_fallback_calls;
+    return g_102_fallback_result;
+}
+
+static bool fake_slot_load_controller_layout(intptr_t, intptr_t, intptr_t, intptr_t) {
+    ++g_103_fallback_calls;
+    return g_103_fallback_result;
+}
+
+static bool fake_slot_build_layout(intptr_t a, intptr_t data, intptr_t size, intptr_t path) {
+    ++g_build_layout_calls;
+    g_build_layout_a = a;
+    g_build_layout_bytes.assign(reinterpret_cast<const char*>(data), static_cast<size_t>(size));
+    g_build_layout_path = path ? reinterpret_cast<const char*>(path) : "";
+    return g_build_layout_result;
+}
+
+static void reset_panel_resource_fakes() {
+    g_fake_resources.clear();
+    g_102_fallback_calls = 0;
+    g_102_fallback_result = false;
+    g_103_fallback_calls = 0;
+    g_103_fallback_result = false;
+    g_build_layout_calls = 0;
+    g_build_layout_result = true;
+    g_build_layout_a = 0;
+    g_build_layout_bytes.clear();
+    g_build_layout_path.clear();
+}
+
+static void test_102_plugin_panel_resources() {
+    using Fn102 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* Hit on hd.json and .json without falling through. */
+    {
+        reset_panel_resource_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/panelahd.json", "{\"hd\":1}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/panelb.json", "{\"sd\":1}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/explicit.json", "{\"ex\":1}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("game.slot.load_panel", reinterpret_cast<void(*)(void)>(&fake_slot_load_panel));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn102>(102);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* name_hd = "Sample.Plugin\\PanelA";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name_hd), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 0);
+
+        const char* name_sd = "Sample.Plugin/PanelB";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name_sd), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 0);
+
+        const char* name_json = "Sample.Plugin/Explicit.json";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name_json), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 0);
+
+        /* Miss falls through to slot_load_panel. */
+        g_102_fallback_result = true;
+        const char* missing = "Sample.Plugin/Missing";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&missing), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 1);
+    }
+
+    /* Unbound core_read_plugin_resource falls through to slot_load_panel. */
+    {
+        reset_panel_resource_fakes();
+        g_102_fallback_result = true;
+        ol::cr::Bindings b;
+        b.set_fn("game.slot.load_panel", reinterpret_cast<void(*)(void)>(&fake_slot_load_panel));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn102>(102);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* name = "Sample.Plugin/PanelA";
+        CR_CHECK(fn(reinterpret_cast<intptr_t>(&name), 0, 0, 0));
+        CR_CHECK_EQ(g_102_fallback_calls, 1);
+    }
+}
+
+static void test_103_plugin_layout_serving() {
+    using Fn103 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* Hit with path normalization, buffer growth retry, and return propagation. */
+    {
+        reset_panel_resource_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/mainhd.json", "{\"name\":\"main\"}", true, false});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        b.set_fn("game.slot.load_controller_layout", reinterpret_cast<void(*)(void)>(&fake_slot_load_controller_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* raw_path = "\\Global\\UI\\Layouts\\Sample.Plugin\\MainHD.json";
+        g_build_layout_result = true;
+        CR_CHECK(fn(0x1234, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_build_layout_calls, 1);
+        CR_CHECK_EQ(g_103_fallback_calls, 0);
+        CR_CHECK_EQ(g_build_layout_a, intptr_t{0x1234});
+        CR_CHECK_EQ(g_build_layout_path, std::string("data/global/ui/layouts/sample.plugin/mainhd.json"));
+        CR_CHECK_EQ(g_build_layout_bytes, std::string("{\"name\":\"main\"}/*extra*/"));
+
+        /* Propagates false from slot_build_layout without falling back. */
+        g_build_layout_result = false;
+        CR_CHECK(!fn(0x5678, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_build_layout_calls, 2);
+        CR_CHECK_EQ(g_103_fallback_calls, 0);
+
+        /* Miss falls through to slot_load_controller_layout. */
+        g_103_fallback_result = true;
+        const char* missing = "Global/UI/Layouts/Sample.Plugin/Missing.json";
+        CR_CHECK(fn(0x1234, reinterpret_cast<intptr_t>(&missing), 0, 0));
+        CR_CHECK_EQ(g_103_fallback_calls, 1);
+    }
+
+    /* Unbound slot_build_layout falls through to slot_load_controller_layout. */
+    {
+        reset_panel_resource_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/sample.plugin/mainhd.json", "{}"});
+        g_103_fallback_result = true;
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("game.slot.load_controller_layout", reinterpret_cast<void(*)(void)>(&fake_slot_load_controller_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn = exports.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn != nullptr);
+        if (!fn) return;
+
+        const char* raw_path = "Global/UI/Layouts/Sample.Plugin/MainHD.json";
+        CR_CHECK(fn(0x1234, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_103_fallback_calls, 1);
+    }
+}
+
+static bool g_qol_enable_respec = false;
+static bool g_qol_always_new_maps = false;
+static bool g_qol_rotw_legacy_keybind = false;
+static ol::cr::noname::AutomapSettings g_qol_automap{};
+static bool fake_qol_enable_respec() { return g_qol_enable_respec; }
+static bool fake_qol_always_new_maps() { return g_qol_always_new_maps; }
+static bool fake_qol_rotw_legacy_keybind() { return g_qol_rotw_legacy_keybind; }
+static ol::cr::noname::AutomapSettings fake_qol_automap() { return g_qol_automap; }
+
+static int32_t fake_qol_locale_lookup(const char* code) {
+    if (!code) return -1;
+    if (std::strcmp(code, "enUS") == 0) return 0;
+    if (std::strcmp(code, "deDE") == 0) return 2;
+    if (std::strcmp(code, "frFR") == 0) return 3;
+    if (std::strcmp(code, "koKR") == 0) return 5;
+    return -1;
+}
+
+static std::vector<int32_t> g_qol_set_text_calls;
+static std::vector<int32_t> g_qol_set_audio_calls;
+static uint32_t g_qol_cur_text_locale = 0xFFFFFFFFu;
+static int32_t g_qol_default_text_locale = -1;
+static void fake_qol_set_text_locale(int32_t idx) { g_qol_set_text_calls.push_back(idx); }
+static void fake_qol_set_audio_locale(int32_t idx) { g_qol_set_audio_calls.push_back(idx); }
+static uint32_t fake_qol_text_locale() { return g_qol_cur_text_locale; }
+static int32_t fake_qol_default_text_locale() { return g_qol_default_text_locale; }
+
+static void* g_qol_render_ctx = nullptr;
+static void* fake_qol_get_render_context() { return g_qol_render_ctx; }
+static intptr_t fake_qol_stage_render_context(void* a) { return reinterpret_cast<intptr_t>(a) + 7; }
+
+static void* g_qol_launch_params = nullptr;
+static void* fake_qol_get_launch_params() { return g_qol_launch_params; }
+static const char* fake_qol_mp_panel_build_text(void*) { return "panel-text"; }
+
+static void test_111_launch_params_toggles() {
+    std::fprintf(stderr, "111: Launch params toggles and CLI precedence\n");
+    reset_state();
+    reset_forward_state();
+
+    ol::cr::Bindings b = make_bindings();
+    bind_forwards(b);
+    b.set_fn("core.settings.always_generate_new_maps", reinterpret_cast<void(*)(void)>(&fake_qol_always_new_maps));
+    b.set_fn("core.settings.player_enable_respec", reinterpret_cast<void(*)(void)>(&fake_qol_enable_respec));
+    b.set_fn("core.settings.player_always_enable_rotw_legacy_graphics_keybind",
+             reinterpret_cast<void(*)(void)>(&fake_qol_rotw_legacy_keybind));
+    b.set_field("game.field.launch_params.reset_offline_maps", 4);
+    b.set_field("game.field.launch_params.enable_respec", 8);
+    b.set_field("game.field.launch_params.rotw_legacy_graphics", 12);
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn_111 = exports.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+    CR_CHECK(fn_111 != nullptr);
+
+    uint8_t params[64] = {};
+    g_qol_always_new_maps = true;
+    g_qol_enable_respec = true;
+    g_qol_rotw_legacy_keybind = true;
+    CR_CHECK_EQ(fn_111(1, nullptr, params), kParseResult);
+    CR_CHECK_EQ(params[4], uint8_t{1});
+    CR_CHECK_EQ(params[8], uint8_t{1});
+    CR_CHECK_EQ(params[12], uint8_t{1});
+
+    std::memset(params, 0, sizeof(params));
+    g_qol_always_new_maps = false;
+    g_qol_enable_respec = false;
+    g_qol_rotw_legacy_keybind = false;
+    CR_CHECK_EQ(fn_111(1, nullptr, params), kParseResult);
+    CR_CHECK_EQ(params[4], uint8_t{0});
+    CR_CHECK_EQ(params[8], uint8_t{0});
+    CR_CHECK_EQ(params[12], uint8_t{0});
+
+    params[4] = 2;
+    params[8] = 3;
+    params[12] = 4;
+    g_qol_always_new_maps = true;
+    g_qol_enable_respec = true;
+    g_qol_rotw_legacy_keybind = true;
+    CR_CHECK_EQ(fn_111(1, nullptr, params), kParseResult);
+    CR_CHECK_EQ(params[4], uint8_t{2});
+    CR_CHECK_EQ(params[8], uint8_t{3});
+    CR_CHECK_EQ(params[12], uint8_t{4});
+
+    CR_CHECK_EQ(fn_111(1, nullptr, nullptr), kParseResult);
+
+    ol::cr::Bindings bare = make_bindings();
+    bind_forwards(bare);
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    auto bare_111 = bare_exports.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+    std::memset(params, 0, sizeof(params));
+    CR_CHECK_EQ(bare_111(1, nullptr, params), kParseResult);
+    CR_CHECK_EQ(params[4], uint8_t{0});
+    CR_CHECK_EQ(params[8], uint8_t{0});
+    CR_CHECK_EQ(params[12], uint8_t{0});
+}
+
+static void test_111_locale_overrides() {
+    std::fprintf(stderr, "111: Text and audio locale overrides\n");
+    reset_state();
+    reset_forward_state();
+
+    char text_cfg[32] = {};
+    char audio_cfg[32] = {};
+    ol::cr::Bindings b = make_bindings();
+    bind_forwards(b);
+    b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+    b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_text_locale));
+    b.set_fn("game.fn.set_audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_audio_locale));
+    b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+    b.set_fn("game.fn.default_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_default_text_locale));
+    b.set_field("game.field.launch_params.locale_code", 16);
+    b.set_var("core.config.text_locale", text_cfg);
+    b.set_var("core.config.audio_locale", audio_cfg);
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn_111 = exports.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+    CR_CHECK(fn_111 != nullptr);
+
+    uint8_t params[64] = {};
+
+    // Text locale only.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    std::strcpy(text_cfg, "frFR");
+    audio_cfg[0] = '\0';
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 3);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{0});
+
+    // Audio locale only preserves CLI locale_code first.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    text_cfg[0] = '\0';
+    std::strcpy(audio_cfg, "koKR");
+    std::strcpy(reinterpret_cast<char*>(params + 16), "deDE");
+    g_qol_cur_text_locale = 3;
+    g_qol_default_text_locale = 0;
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 2);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+    // Audio locale only falls back to current text_locale when CLI locale is empty.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    params[16] = 0;
+    g_qol_cur_text_locale = 3;
+    g_qol_default_text_locale = 0;
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 3);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+    // Audio locale only falls back to default_text_locale when current is invalid.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    g_qol_cur_text_locale = 0xFFFFFFFFu;
+    g_qol_default_text_locale = 0;
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+    // Both text_locale and audio_locale set: no extra preserve call.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    std::strcpy(text_cfg, "frFR");
+    std::strcpy(audio_cfg, "koKR");
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 3);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+    // Invalid codes log WARN and invoke neither setter.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    g_log_levels.clear();
+    g_log_text.clear();
+    std::strcpy(text_cfg, "xxXX");
+    std::strcpy(audio_cfg, "yyYY");
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{0});
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{0});
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;WARN;"));
+    CR_CHECK(g_log_text.find("text_locale") != std::string::npos);
+    CR_CHECK(g_log_text.find("audio_locale") != std::string::npos);
+
+    // Unbound set_audio_locale does not trigger text-locale preservation.
+    ol::cr::Bindings b_no_audio = make_bindings();
+    bind_forwards(b_no_audio);
+    b_no_audio.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+    b_no_audio.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_text_locale));
+    b_no_audio.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+    b_no_audio.set_var("core.config.text_locale", text_cfg);
+    b_no_audio.set_var("core.config.audio_locale", audio_cfg);
+    ol::cr::ExportTable exports_no_audio;
+    ol_cr_register_noname(exports_no_audio.get(), b_no_audio.get());
+    auto fn_111_no_audio = exports_no_audio.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+    CR_CHECK(fn_111_no_audio != nullptr);
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    text_cfg[0] = '\0';
+    std::strcpy(audio_cfg, "koKR");
+    g_qol_cur_text_locale = 3;
+    fn_111_no_audio(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{0});
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{0});
+}
+
+static void test_164_rotw_legacy_graphics_keybind() {
+    std::fprintf(stderr, "164: RenderContext legacy graphics keybind\n");
+    reset_state();
+
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("game.fn.stage_render_context", reinterpret_cast<void(*)(void)>(&fake_qol_stage_render_context));
+    b.set_fn("game.fn.get_render_context", reinterpret_cast<void(*)(void)>(&fake_qol_get_render_context));
+    b.set_fn("core.settings.player_always_enable_rotw_legacy_graphics_keybind",
+             reinterpret_cast<void(*)(void)>(&fake_qol_rotw_legacy_keybind));
+    b.set_field("game.field.render_context.rotw_legacy_graphics", 16);
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn_164 = exports.find_by_ordinal<intptr_t(void*)>(164);
+    CR_CHECK(fn_164 != nullptr);
+
+    uint8_t ctx[32] = {};
+    int arg = 0;
+    g_qol_render_ctx = ctx;
+
+    g_qol_rotw_legacy_keybind = true;
+    CR_CHECK_EQ(fn_164(&arg), reinterpret_cast<intptr_t>(&arg) + 7);
+    CR_CHECK_EQ(ctx[16], uint8_t{1});
+
+    ctx[16] = 0;
+    g_qol_rotw_legacy_keybind = false;
+    CR_CHECK_EQ(fn_164(&arg), reinterpret_cast<intptr_t>(&arg) + 7);
+    CR_CHECK_EQ(ctx[16], uint8_t{0});
+
+    g_qol_rotw_legacy_keybind = true;
+    ol_cr_noname_apply_rotw_legacy_graphics_keybind();
+    CR_CHECK_EQ(ctx[16], uint8_t{1});
+
+    g_qol_render_ctx = nullptr;
+    ol_cr_noname_apply_rotw_legacy_graphics_keybind();
+
+    ol::cr::Bindings bare = make_bindings();
+    bare.set_fn("game.fn.stage_render_context", reinterpret_cast<void(*)(void)>(&fake_qol_stage_render_context));
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    auto bare_164 = bare_exports.find_by_ordinal<intptr_t(void*)>(164);
+    ctx[16] = 0;
+    g_qol_render_ctx = ctx;
+    CR_CHECK_EQ(bare_164(&arg), reinterpret_cast<intptr_t>(&arg) + 7);
+    CR_CHECK_EQ(ctx[16], uint8_t{0});
+}
+
+static void test_214_automap_flags() {
+    std::fprintf(stderr, "214: MultiplayerPanelText automap HUD flags\n");
+    reset_state();
+
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("game.fn.mp_panel_build_text", reinterpret_cast<void(*)(void)>(&fake_qol_mp_panel_build_text));
+    b.set_fn("game.fn.get_launch_parameters", reinterpret_cast<void(*)(void)>(&fake_qol_get_launch_params));
+    b.set_fn("core.settings.automap", reinterpret_cast<void(*)(void)>(&fake_qol_automap));
+    b.set_field("game.field.launch_params.game_mode", 5);
+    b.set_field("game.field.mp_panel.show_area_name", 2);
+    b.set_field("game.field.mp_panel.show_game_version", 4);
+    b.set_field("game.field.mp_panel.show_game_difficulty", 6);
+    b.set_field("game.field.mp_panel.show_game_ip_address", 8);
+    b.set_field("game.field.mp_panel.show_game_type_expansion", 10);
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn_214 = exports.find_by_ordinal<const char*(void*)>(214);
+    CR_CHECK(fn_214 != nullptr);
+
+    uint8_t panel[32] = {};
+    uint8_t lp[16] = {};
+    g_qol_launch_params = lp;
+
+    // TCP/IP (game_mode == 8): show_game_ip_address is applied.
+    lp[5] = 8;
+    g_qol_automap = ol::cr::noname::AutomapSettings{false, true, false, true, true, true, true};
+    std::memset(panel, 0x55, sizeof(panel));
+    CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
+    CR_CHECK_EQ(panel[2], uint8_t{0});
+    CR_CHECK_EQ(panel[4], uint8_t{1});
+    CR_CHECK_EQ(panel[6], uint8_t{0});
+    CR_CHECK_EQ(panel[8], uint8_t{1});
+    CR_CHECK_EQ(panel[10], uint8_t{1});
+
+    // Non-TCP/IP (game_mode != 8): show_game_ip_address is forced off.
+    lp[5] = 1;
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, true, false, true, true};
+    std::memset(panel, 0x55, sizeof(panel));
+    CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
+    CR_CHECK_EQ(panel[2], uint8_t{1});
+    CR_CHECK_EQ(panel[4], uint8_t{0});
+    CR_CHECK_EQ(panel[6], uint8_t{1});
+    CR_CHECK_EQ(panel[8], uint8_t{0});
+    CR_CHECK_EQ(panel[10], uint8_t{0});
+
+    // Unbound settings/fields leave panel untouched.
+    ol::cr::Bindings bare = make_bindings();
+    bare.set_fn("game.fn.mp_panel_build_text", reinterpret_cast<void(*)(void)>(&fake_qol_mp_panel_build_text));
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    auto bare_214 = bare_exports.find_by_ordinal<const char*(void*)>(214);
+    std::memset(panel, 0x77, sizeof(panel));
+    CR_CHECK(std::strcmp(bare_214(panel), "panel-text") == 0);
+    CR_CHECK_EQ(panel[2], uint8_t{0x77});
+    CR_CHECK_EQ(panel[8], uint8_t{0x77});
+}
+
 int main() {
     test_export_count();
     test_stage_forwards();
@@ -4935,8 +5510,10 @@ int main() {
     test_Q5_1370_no_event();
     test_Q5_1370_unbound();
     test_Q5_1370_unbound_constant();
+    test_Q5_1370_wire_layout_and_repeat();
     test_Q6_inventory_grid_bound();
     test_Q6_inventory_grid_unbound();
+    test_Q6_inventory_grid_check_inventory_page();
 
     test_1135_forwards_all_arguments();
     test_1106_item_rows();
@@ -4951,6 +5528,12 @@ int main() {
     test_220_box_transform();
     test_221_plane_box_and_centre();
     test_128_returns_success();
+    test_102_plugin_panel_resources();
+    test_103_plugin_layout_serving();
+    test_111_launch_params_toggles();
+    test_111_locale_overrides();
+    test_164_rotw_legacy_graphics_keybind();
+    test_214_automap_flags();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

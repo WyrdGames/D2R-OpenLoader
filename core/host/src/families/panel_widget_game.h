@@ -5,10 +5,15 @@
 #include <openloader/frontend/widget.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+
+namespace openloader::runtime {
+class ResourceServiceProvider;
+}
 
 namespace openloader::core {
 
@@ -36,6 +41,31 @@ public:
 	[[nodiscard]] virtual bool Read(void* nativeMessage, UiMessage& message) noexcept = 0;
 };
 
+// Builds, posts, and releases native UI messages through bound game symbols.
+class UiMessageSender {
+public:
+	[[nodiscard]] static UiMessageSender TryBind(const GameSymbols& symbols) noexcept;
+	[[nodiscard]] static UiMessageSender TryBind(const GameSymbols& symbols, const char*& missing) noexcept;
+	[[nodiscard]] bool IsBound() const noexcept;
+	bool Send(const char* target, const char* command, const char* text) const noexcept;
+
+private:
+	using MakeKeyFn     = void (*)(void* key, const char* text);
+	using MakeMessageFn = void (*)(void* message, void* target, void* command);
+	using SetTextFn     = void (*)(void* message, const char* text);
+	using PostFn        = void (*)(void* message);
+	using ReleaseFn     = void (*)(void* zero, uintptr_t field);
+
+	MakeKeyFn     makeKey_      = nullptr;
+	MakeMessageFn make_         = nullptr;
+	SetTextFn     setText_      = nullptr;
+	PostFn        post_         = nullptr;
+	ReleaseFn     release_      = nullptr;
+	size_t        messageSize_  = 0;
+	size_t        keySize_      = 0;
+	size_t        releaseField_ = 0;
+};
+
 // The root UI exists: the Widget service's capture condition.
 class RootUi {
 public:
@@ -49,7 +79,8 @@ struct PanelBackend {
 	std::unique_ptr<frontend::PanelGame> game;
 	std::unique_ptr<UiMessageReader>     messages;
 };
-[[nodiscard]] PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing);
+[[nodiscard]] PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing,
+                                              runtime::ResourceServiceProvider* resources = nullptr);
 
 struct WidgetBackend {
 	std::unique_ptr<frontend::WidgetGame> game;

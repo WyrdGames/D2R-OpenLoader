@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 
 namespace openloader::core {
 
@@ -42,11 +43,86 @@ struct UseRecord {
 	OwnerUse use;
 };
 
+const char* TooltipAnchorName(D2RL::SharedEvents::ItemTooltipAnchor anchor) noexcept {
+	switch (anchor) {
+		case D2RL::SharedEvents::ItemTooltipAnchor::None:              return nullptr;
+		case D2RL::SharedEvents::ItemTooltipAnchor::Defense:           return "defense";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Damage:            return "damage";
+		case D2RL::SharedEvents::ItemTooltipAnchor::ChanceToBlock:     return "chance_to_block";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Durability:        return "durability";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Quantity:          return "quantity";
+		case D2RL::SharedEvents::ItemTooltipAnchor::RequiredStrength:  return "required_strength";
+		case D2RL::SharedEvents::ItemTooltipAnchor::RequiredDexterity: return "required_dexterity";
+		case D2RL::SharedEvents::ItemTooltipAnchor::RequiredLevel:     return "required_level";
+		case D2RL::SharedEvents::ItemTooltipAnchor::AttackSpeed:       return "attack_speed";
+		case D2RL::SharedEvents::ItemTooltipAnchor::Sockets:           return "sockets";
+	}
+	return nullptr;
+}
+
+class RuntimeEventsFamily final : public ServiceFamily, public internal::GameEventSink {
+public:
+	explicit RuntimeEventsFamily(CoreEventHub& events) : events_(events) {
+		events_.Subscribe(*this);
+	}
+
+	~RuntimeEventsFamily() override {
+		events_.Unsubscribe(*this);
+	}
+
+	void onDispatchMonsterDeath(const void* eventData, uint32_t eventSize) noexcept override {
+		if (eventData == nullptr || eventSize < sizeof(D2RL::Lifecycle::MonsterDeathEvent)) {
+			return;
+		}
+		runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+		if (services == nullptr) {
+			return;
+		}
+		D2RL::Lifecycle::MonsterDeathEvent ev {};
+		std::memcpy(&ev, eventData, sizeof(ev));
+		if (ev.structSize < D2RL::Lifecycle::MonsterDeathEventRequiredSize) {
+			return;
+		}
+		services->lifecycle.DispatchMonsterDeath(ev);
+	}
+
+	bool onSharedEventRunItemTooltipListeners(void* item, ol_item_tooltip_contribution_visitor_fn visitor,
+	                                          void* userData) noexcept override {
+		try {
+			runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+			if (services == nullptr) {
+				return false;
+			}
+			const auto contributions = services->sharedEvent.DispatchItemTooltip(item);
+			if (visitor != nullptr) {
+				for (const auto& entry : contributions) {
+					ol_item_tooltip_contribution wire {};
+					wire.structSize = sizeof(ol_item_tooltip_contribution);
+					wire.placement  = static_cast<uint32_t>(entry.position);
+					wire.priority   = entry.priority;
+					wire.reserved   = 0;
+					wire.text       = entry.text.c_str();
+					wire.anchor     = TooltipAnchorName(entry.anchor);
+					visitor(&wire, userData);
+				}
+			}
+			return true;
+		} catch (...) {
+			return false;
+		}
+	}
+
+private:
+	CoreEventHub& events_;
+};
+
 }
 
 void HostLogSink::Write(LogLevel level, std::string_view message) noexcept {
 	const bool wanted = level == LogLevel::Error || (level == LogLevel::Warn && level_ != LoaderLogLevel::Error)
-	                    || (level == LogLevel::Info && (level_ == LoaderLogLevel::Info || level_ == LoaderLogLevel::Debug));
+	                    || (level == LogLevel::Info
+	                        && (level_ == LoaderLogLevel::Info || level_ == LoaderLogLevel::Debug
+	                            || level_ == LoaderLogLevel::Trace));
 	if (!wanted) {
 		return;
 	}
@@ -82,6 +158,7 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 		const runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
 		return services != nullptr && services->lifecycle.InActiveGame();
 	};
+	options.enableCrashDumps = settings_.crashDumps;
 	core_                    = std::make_unique<Core>(std::move(options));
 	tables_.Bind(core_.get());
 	workers_.onStuck = [this](const std::string& name) {
@@ -138,12 +215,14 @@ bool HostSession::Link() {
 			return false;
 		}
 		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_,
-		                              host_, *queues_, *hub_};
-		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily}) {
+		                              host_, *queues_, *hub_, &settings_};
+		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateSettingsUiFamily, &CreateMultiplayerUiFamily,
+		                    &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily}) {
 			if (std::unique_ptr<ServiceFamily> family = create(context)) {
 				AddFamily(std::move(family));
 			}
 		}
+		AddFamily(std::make_unique<RuntimeEventsFamily>(events_));
 		gameServices->Bind(gamedata_);
 	} catch (...) {
 		Unlink();
@@ -267,6 +346,37 @@ size_t HostSession::loadedCount() const noexcept {
 		return core_ != nullptr ? core_->LoadedPlugins().size() : 0;
 	} catch (...) {
 		return 0;
+	}
+}
+
+int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                        size_t* outBytesRead) noexcept {
+	if (outBytesRead == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	*outBytesRead = 0;
+	if (virtualPath == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	try {
+		runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+		if (services == nullptr) {
+			return OL_ERR_UNAVAILABLE;
+		}
+		const auto bytes = services->resource.Resolve(virtualPath);
+		if (!bytes) {
+			return OL_ERR_NOT_FOUND;
+		}
+		*outBytesRead = bytes->size();
+		if (bytes->size() > bufferCapacity) {
+			return OL_ERR_BUFFER_TOO_SMALL;
+		}
+		if (!bytes->empty()) {
+			std::memcpy(buffer, bytes->data(), bytes->size());
+		}
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_INTERNAL;
 	}
 }
 

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "openloader/compat/settings_host.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstring>
 #include <exception>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 namespace openloader::compat {
@@ -13,6 +17,22 @@ namespace {
 std::atomic<SettingsHost*> g_active {nullptr};
 
 alignas(std::atomic_ref<uint32_t>::required_alignment) uint32_t g_floorLimit = ModSettings {}.floorItemDisplayLimit;
+
+constexpr std::size_t kLocaleBufferSize = 32;
+std::mutex            g_publishLock;
+char                  g_textLocale[kLocaleBufferSize]  = {};
+char                  g_audioLocale[kLocaleBufferSize] = {};
+
+void CopyLocale(std::array<char, kLocaleBufferSize>& dst, std::string_view src) noexcept {
+	const std::size_t n = (std::min)(src.size(), kLocaleBufferSize - 1);
+	std::memcpy(dst.data(), src.data(), n);
+	std::memset(dst.data() + n, 0, kLocaleBufferSize - n);
+}
+
+void CopyLocale(char (&dst)[kLocaleBufferSize], const std::array<char, kLocaleBufferSize>& src) noexcept {
+	std::memcpy(dst, src.data(), kLocaleBufferSize);
+	dst[kLocaleBufferSize - 1] = '\0';
+}
 
 class Reader {
 public:
@@ -30,6 +50,17 @@ public:
 		const auto value = document_.GetInt(key, min, max);
 		if (Accept(key, value.status, "an integer in range")) {
 			out = static_cast<T>(value.value);
+		}
+	}
+
+	void LocaleString(const char* key, std::array<char, kLocaleBufferSize>& out) {
+		const auto value = document_.GetString(key);
+		if (Accept(key, value.status, "a string")) {
+			if (value.value.size() > kLocaleBufferSize - 1) {
+				Reject(key, "a string of at most " + std::to_string(kLocaleBufferSize - 1) + " characters");
+				return;
+			}
+			CopyLocale(out, value.value);
 		}
 	}
 
@@ -58,9 +89,9 @@ private:
 		return false;
 	}
 
-	void Reject(const char* key, const char* expected) {
+	void Reject(const char* key, std::string_view expected) {
 		if (problem_.empty()) {
-			problem_ = std::string(key) + " must be " + expected;
+			problem_ = std::string(key) + " must be " + std::string(expected);
 		}
 	}
 
@@ -84,6 +115,23 @@ bool Parse(const core::ConfigDocument& document, ModSettings& out, std::string& 
 	read.Bool("d2rcore.items.display_item_levels", out.items.display_item_levels);
 	read.Bool("d2rcore.items.item_stat_ranges", out.items.item_stat_ranges);
 	read.Bool("d2rcore.items.maximum_sockets", out.items.maximum_sockets);
+	read.Bool("d2rcore.player.enable_respec", out.playerEnableRespec);
+	read.Bool("d2rcore.player.always_enable_rotw_legacy_graphics_keybind", out.playerAlwaysEnableRotwLegacyGraphicsKeybind);
+	read.Bool("d2rcore.automap.show_area_name", out.automap.show_area_name);
+	read.Bool("d2rcore.automap.show_game_version", out.automap.show_game_version);
+	read.Bool("d2rcore.automap.show_game_difficulty", out.automap.show_game_difficulty);
+	read.Bool("d2rcore.automap.show_game_ip_address", out.automap.show_game_ip_address);
+	read.Bool("d2rcore.automap.show_game_type_expansion", out.automap.show_game_type_expansion);
+	read.Bool("d2rcore.automap.show_game_id", out.automap.show_game_id);
+	read.Bool("d2rcore.automap.show_current_mod", out.automap.show_current_mod);
+	read.Bool("rl.always_generate_new_maps", out.alwaysGenerateNewMaps);
+	read.Bool("d2rloader.always_generate_new_maps", out.alwaysGenerateNewMaps);
+	read.LocaleString("rl.text_locale", out.textLocale);
+	read.LocaleString("d2rcore.locale.text_locale", out.textLocale);
+	read.LocaleString("d2rloader.text_locale", out.textLocale);
+	read.LocaleString("rl.audio_locale", out.audioLocale);
+	read.LocaleString("d2rcore.locale.audio_locale", out.audioLocale);
+	read.LocaleString("d2rloader.audio_locale", out.audioLocale);
 	problem = read.problem();
 	return problem.empty();
 }
@@ -105,7 +153,11 @@ struct SettingsHost::Entries {
 	static bool                        SaveFormatExtended() { return Now().extendedSaves; }
 	static int32_t                     AddSharedTabs() { return Now().addSharedTabs; }
 	static uint32_t                    SetMaterialsLimit() { return Now().setMaterialsLimit; }
-	static ol::cr::items::ItemSettings Items() { return Now().items; }
+	static ol::cr::items::ItemSettings     Items() { return Now().items; }
+	static bool                            PlayerEnableRespec() { return Now().playerEnableRespec; }
+	static bool                            PlayerAlwaysEnableRotwLegacyGraphicsKeybind() { return Now().playerAlwaysEnableRotwLegacyGraphicsKeybind; }
+	static bool                            AlwaysGenerateNewMaps() { return Now().alwaysGenerateNewMaps; }
+	static ol::cr::noname::AutomapSettings Automap() { return Now().automap; }
 	static const char* ModSettingsPath() {
 		const SettingsHost* host = g_active.load(std::memory_order_acquire);
 		return host ? host->sources_.modSettingsFile.c_str() : "";
@@ -142,6 +194,12 @@ std::span<const HostBinding> SettingsHost::Table() noexcept {
 		Function("core.paths.mod_settings_file", &Entries::ModSettingsPath),
 		Function("core.paths.mod_data_dir", &Entries::ModDataDir),
 		Variable("core.config.floor_item_display_limit", &g_floorLimit),
+		Function("core.settings.player_enable_respec", &Entries::PlayerEnableRespec),
+		Function("core.settings.player_always_enable_rotw_legacy_graphics_keybind", &Entries::PlayerAlwaysEnableRotwLegacyGraphicsKeybind),
+		Function("core.settings.always_generate_new_maps", &Entries::AlwaysGenerateNewMaps),
+		Function("core.settings.automap", &Entries::Automap),
+		Variable("core.config.text_locale", g_textLocale),
+		Variable("core.config.audio_locale", g_audioLocale),
 	};
 	return table;
 }
@@ -161,16 +219,21 @@ SettingsHost::~SettingsHost() {
 }
 
 bool SettingsHost::Install() noexcept {
-	SettingsHost* none = nullptr;
+	const std::lock_guard<std::mutex> guard(g_publishLock);
+	SettingsHost*                     none = nullptr;
 	if (!g_active.compare_exchange_strong(none, this, std::memory_order_acq_rel)) {
 		return none == this;
 	}
-	installed_ = true;
-	Publish();
+	installed_           = true;
+	const ModSettings snap = Current();
+	std::atomic_ref<uint32_t>(g_floorLimit).store(snap.floorItemDisplayLimit, std::memory_order_relaxed);
+	CopyLocale(g_textLocale, snap.textLocale);
+	CopyLocale(g_audioLocale, snap.audioLocale);
 	return true;
 }
 
 void SettingsHost::Uninstall() noexcept {
+	const std::lock_guard<std::mutex> guard(g_publishLock);
 	if (!installed_) {
 		return;
 	}
@@ -178,6 +241,8 @@ void SettingsHost::Uninstall() noexcept {
 	g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
 	installed_ = false;
 	std::atomic_ref<uint32_t>(g_floorLimit).store(ModSettings {}.floorItemDisplayLimit, std::memory_order_relaxed);
+	std::memset(g_textLocale, 0, sizeof(g_textLocale));
+	std::memset(g_audioLocale, 0, sizeof(g_audioLocale));
 }
 
 ModSettings SettingsHost::Current() const noexcept {
@@ -186,8 +251,12 @@ ModSettings SettingsHost::Current() const noexcept {
 }
 
 void SettingsHost::Publish() noexcept {
-	if (installed_) {
-		std::atomic_ref<uint32_t>(g_floorLimit).store(Current().floorItemDisplayLimit, std::memory_order_relaxed);
+	const std::lock_guard<std::mutex> guard(g_publishLock);
+	if (installed_ && g_active.load(std::memory_order_acquire) == this) {
+		const ModSettings snap = Current();
+		std::atomic_ref<uint32_t>(g_floorLimit).store(snap.floorItemDisplayLimit, std::memory_order_relaxed);
+		CopyLocale(g_textLocale, snap.textLocale);
+		CopyLocale(g_audioLocale, snap.audioLocale);
 	}
 }
 

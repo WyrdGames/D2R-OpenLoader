@@ -52,7 +52,7 @@ static void log_line(const char* line) {
     rb[pos][1023] = '\0';
     for (int i = 0; rb[pos][i]; ++i)
         if (rb[pos][i] == '\r' || rb[pos][i] == '\n') rb[pos][i] = ' ';
-    g_ws.fn_Log("Combat", "D2Game/Debug", rb[pos]);
+    g_ws.fn_Log("Combat", 2, __FILE__, __LINE__, "%s", rb[pos]);
     g_ws.ringPos = (pos + 1) % 128;
 }
 
@@ -177,8 +177,9 @@ static void log_line(const char* line) {
         return;
     }
     case 203: case 209:
-        if (!cfld<int32_t>(unit, g_ws.f_unit_clientFrozen))
-            fld<int32_t>(unit, g_ws.f_unit_clientRefreshPending) = 1;
+        if (g_ws.c_UnitFlagClientFrozen != 0 && g_ws.c_UnitFlagClientRefreshPending != 0 &&
+            !unit_has_flag2(unit, g_ws.c_UnitFlagClientFrozen))
+            unit_set_flag2(unit, g_ws.c_UnitFlagClientRefreshPending);
         return;
     case 204: {
         if (!source) return;
@@ -239,18 +240,19 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
     uint8_t dc = unit_dataCtx(unit);
     void* row = g_ws.fn_ItemStatCostRow(dc, s);
 
-    if (row && cfld<int32_t>(row, g_ws.f_isc_itemEvent) >= 0) {
-        if (newValue == 0) {
-            if (effects_ready()) {
-                EffectRecord* cur = unit_effects(unit);
-                while (cur) {
-                    EffectRecord* nxt = cur->next;
-                    if (cur->kind == 2 && cur->ownerKey == reinterpret_cast<uint64_t>(source)) {
-                        if (cur->state & EFFECT_DISPATCHING) cur->state |= EFFECT_PENDING_DELETE;
-                        else release_effect(unit, cur);
-                    }
-                    cur = nxt;
+    if (row) {
+        if (field_unbound(g_ws.f_isc_itemEvent)) {
+            note_unbound_field(g_ws.f_isc_itemEvent);
+        } else if (cfld<int16_t>(row, g_ws.f_isc_itemEvent) >= 0 && newValue == 0 &&
+                   effects_ready()) {
+            EffectRecord* cur = unit_effects(unit);
+            while (cur) {
+                EffectRecord* nxt = cur->next;
+                if (cur->kind == 2 && cur->ownerKey == reinterpret_cast<uint64_t>(source)) {
+                    if (cur->state & EFFECT_DISPATCHING) cur->state |= EFFECT_PENDING_DELETE;
+                    else release_effect(unit, cur);
                 }
+                cur = nxt;
             }
         }
     }
@@ -274,7 +276,14 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
                                         g_ws.coreSourceTag, g_ws.c_RemoveSkillLine97);
         }
         if (client)
-            g_ws.fn_SendSkillSync(client, unit, static_cast<int32_t>(l));
+            g_ws.fn_SendSkillSync(client, unit, static_cast<uint16_t>(l),
+                                  static_cast<uint8_t>(newValue), 0);
+        return;
+    }
+    case 98: {
+        int32_t stateId = static_cast<int32_t>(l);
+        if (stateId > 0)
+            g_ws.fn_SetUnitState(unit, stateId, newValue != 0 ? 1 : 0);
         return;
     }
     case 83: case 188:
@@ -285,13 +294,20 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
         return;
     case 7: case 9: case 11:
         rescale_current_vital(unit, s, oldValue, newValue);
-        [[fallthrough]];
-    default:
-        if (row) {
-            int32_t ls = cfld<int32_t>(row, g_ws.f_isc_linkedState);
-            if (ls > 0)
-                g_ws.fn_SetUnitState(unit, ls, newValue != 0 ? 1 : 0);
+        if (s == 7 && g_ws.has_monster_hp_regen &&
+            unit_type(unit) == g_ws.c_UnitTypeMonster) {
+            void* md = fld<void*>(unit, g_ws.f_unit_itemData);
+            if (md) {
+                void* monStatsRow = cfld<void*>(md, g_ws.f_md_monStatsRow);
+                if (monStatsRow) {
+                    int32_t regen = cfld<int32_t>(monStatsRow, g_ws.f_monStats_regen);
+                    int32_t regenVal = g_ws.fn_MonsterCalcHpRegen(newValue, regen);
+                    unit_set(unit, 74, 0, regenVal);
+                }
+            }
         }
+        return;
+    default:
         return;
     }
 }

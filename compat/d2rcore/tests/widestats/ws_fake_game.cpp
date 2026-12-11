@@ -114,7 +114,6 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemStatCost.priceMode", FakeISCRow, priceMode);
     FIELD(b, "game.field.ItemStatCost.name", FakeISCRow, name);
     FIELD(b, "game.field.ItemStatCost.itemEvent", FakeISCRow, itemEvent);
-    FIELD(b, "game.field.ItemStatCost.linkedState", FakeISCRow, linkedState);
     FIELD(b, "game.field.ItemStatCost.saveBits", FakeISCRow, saveBits);
     FIELD(b, "game.field.ItemStatCost.saveAdd", FakeISCRow, saveAdd);
     FIELD(b, "game.field.ItemStatCost.saveParamBits", FakeISCRow, saveParamBits);
@@ -154,8 +153,6 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.Unit.statList", FakeUnit, statList);
     FIELD(b, "game.field.Unit.dataCtx", FakeUnit, dataCtx);
     FIELD(b, "game.field.Unit.act", FakeUnit, act);
-    FIELD(b, "game.field.Unit.clientFrozen", FakeUnit, clientFrozen);
-    FIELD(b, "game.field.Unit.clientRefreshPending", FakeUnit, clientRefreshPending);
     FIELD(b, "game.field.Unit.inventory", FakeUnit, inventory);
     FIELD(b, "game.field.Unit.effects", FakeUnit, effects);
     FIELD(b, "game.field.Unit.itemData", FakeUnit, itemData);

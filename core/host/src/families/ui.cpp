@@ -10,6 +10,7 @@
 #include <openloader/frontend/frontend.h>
 #include <openloader/frontend/panel.h>
 #include <openloader/frontend/widget.h>
+#include <openloader/runtime/runtime_services.h>
 
 #include <algorithm>
 #include <string>
@@ -58,6 +59,39 @@ public:
 		} catch (...) {
 			return false;
 		}
+	}
+
+	uint32_t onPanelClassifyGridWidget(void* grid, ol_grid_claim* out) noexcept override {
+		frontend::GridWidgetClaim claim {};
+		const auto                kind = provider_.ClassifyGridWidget(grid, &claim);
+		if (out != nullptr) {
+			*out = {};
+			if (claim.set) {
+				out->ownerToken = claim.owner.generation;
+				out->page       = claim.page;
+				out->grid       = const_cast<void*>(claim.grid);
+				out->isSet      = 1u;
+			}
+		}
+		return static_cast<uint32_t>(kind);
+	}
+
+	uint32_t onPanelApplyPageGrid(void* grid, const ol_resolved_page* page) noexcept override {
+		if (grid == nullptr || page == nullptr) {
+			return kApplyPageGridUnavailable;
+		}
+		return provider_.ApplyGrid(grid, frontend::PanelPageGrid {page->player, page->width, page->height});
+	}
+
+	bool onPanelGridAcceptsPage(void* grid, const ol_resolved_page* page) noexcept override {
+		if (grid == nullptr || page == nullptr) {
+			return false;
+		}
+		return provider_.GridAcceptsPage(grid, frontend::PanelPageGrid {page->player, page->width, page->height});
+	}
+
+	bool onPanelPlayerPageOpenWithStockInventory() noexcept override {
+		return provider_.PlayerPageOpenWithStockInventory();
 	}
 
 private:
@@ -166,8 +200,9 @@ std::unique_ptr<ServiceFamily> CreatePanelFamily(ServiceFamilyContext& context) 
 	if (!HasHostSupport(context, "Panel")) {
 		return nullptr;
 	}
-	std::string missing;
-	auto        backend = CreatePanelBackend(*context.symbols, missing);
+	std::string               missing;
+	runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+	auto backend = CreatePanelBackend(*context.symbols, missing, services != nullptr ? &services->resource : nullptr);
 	if (!backend.game) {
 		context.log.Write(LogLevel::Warn, "Panel service unavailable: the game symbol " + missing + " is not bound.");
 		return nullptr;
@@ -201,7 +236,7 @@ std::unique_ptr<ServiceFamily> CreateWidgetFamily(ServiceFamilyContext& context)
 
 std::unique_ptr<ServiceFamily> CreateUiFamily(ServiceFamilyContext& context) {
 	std::vector<std::unique_ptr<ServiceFamily>> parts;
-	for (auto create : {&CreateInputFamily, &CreatePanelFamily, &CreateWidgetFamily}) {
+	for (auto create : {&CreateInputFamily, &CreatePanelFamily, &CreateWidgetFamily, &CreateCharSelectTabsFamily}) {
 		if (auto part = create(context)) {
 			parts.push_back(std::move(part));
 		}

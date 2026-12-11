@@ -80,6 +80,7 @@ struct DeepRead {
 constexpr DeepRead kDeepReads[] = {
     {1254, 1, "game.field.Unit.dataCtx"},
     {1257, 0, "game.field.Unit.dataCtx"},
+    {1320, 0, "game.field.Unit.dataCtx"},
 };
 
 constexpr SizedBuffer kSizedBuffers[] = {
@@ -687,8 +688,11 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
 
 // The pass rule for a recorded graph: return value, reached lists, flags, base and full arrays, and callback sequence.
 Outcome Engine::step_graph(const Call &c, const Graph &in, const GraphExport &graph, RawPointers *raw) {
+    size_t stat_gains = 0;
     auto out = [&](std::string_view status, std::string detail) {
-        return Outcome{status, with_context(c, std::move(detail))};
+        Outcome o{status, with_context(c, std::move(detail))};
+        o.stat_gains = stat_gains;
+        return o;
     };
     if (!c.unwind.empty()) return out(kUnreplayable, "recorded call unwound (" + c.unwind + "); no return graph to judge");
     if (!c.has_ret) return out(kUnreplayable, "no ret record");
@@ -723,6 +727,7 @@ Outcome Engine::step_graph(const Call &c, const Graph &in, const GraphExport &gr
     }
     const InvokeResult r = invoke(fn, pack_args(&proto, args, c.x), proto.ret);
     if (raw) raw->mask = raw->unrecorded = 0;
+    stat_gains = fake_game_stat_gains().size();
     if (!fake_game_fatal().empty())
         return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
 

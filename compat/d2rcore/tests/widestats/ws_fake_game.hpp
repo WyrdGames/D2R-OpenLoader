@@ -76,10 +76,9 @@ struct FakeISCRow {
     FakeOpInput opInputs[kFakeOpInputsMax];
     int32_t  priceMultiply;
     int32_t  priceAdd;
-    int32_t  priceMode;
+    uint8_t  priceMode;
     const char* name;
-    int32_t  itemEvent;
-    int32_t  linkedState;
+    int16_t  itemEvent;
     uint8_t  saveBits;
     int32_t  saveAdd;
     int32_t  saveParamBits;
@@ -136,8 +135,6 @@ struct FakeUnit {
     uint32_t id;
     void*    statList;
     uint8_t  dataCtx;
-    int32_t  clientFrozen;
-    int32_t  clientRefreshPending;
     void*    inventory;
     void*    itemData;
     uint32_t flags = 0;

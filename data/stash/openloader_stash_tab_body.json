@@ -18,7 +18,24 @@
             "type": "Entity",
             "name": "entity_root",
             "id": 1,
-            "components": []
+            "components": [
+                {
+                    "type": "UnitRootComponent",
+                    "name": "entity_root_UnitRoot",
+                    "state_machine_filename": "",
+                    "doNotInheritRotation": false,
+                    "rotationOverride": {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "z": 0.0,
+                        "w": 1.0
+                    },
+                    "doNotUseHDHeight": false,
+                    "hideAllMeshWhenInOpenedMode": false,
+                    "onCreateEventName": "",
+                    "animations": []
+                }
+            ]
         }
     ]
 }

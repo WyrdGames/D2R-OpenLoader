@@ -4,6 +4,7 @@
 
 #include <openloader/gamedata/inventory.h>
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <string>
@@ -28,6 +29,11 @@ struct FakeItem {
 	FakeItem*             next      = nullptr;
 	std::vector<uint32_t> typeRows;
 	uint32_t              classId = 0;
+	uint8_t               page    = 6;
+	uint32_t              x       = 0;
+	uint32_t              y       = 0;
+	uint8_t               width   = 1;
+	uint8_t               height  = 1;
 };
 
 struct FakeInventory {
@@ -76,10 +82,10 @@ public:
 	uint32_t                    lastX = 0, lastY = 0;
 	uint64_t                    lastPage = 0;
 
-	void* UnitInventory(void* unit) noexcept override { return static_cast<FakePlayer*>(unit)->inventory; }
+	void* UnitInventory(void* unit) noexcept override { return unit != nullptr ? static_cast<FakePlayer*>(unit)->inventory : nullptr; }
 	void* FirstItem(void* inventory) noexcept override { return static_cast<FakeInventory*>(inventory)->first; }
 	void* NextItem(void* item) noexcept override { return static_cast<FakeItem*>(item)->next; }
-	bool  IsItemUnit(void* unit) noexcept override { return static_cast<FakeItem*>(unit)->isItem; }
+	bool  IsItemUnit(void* unit) noexcept override { return unit != nullptr && static_cast<FakeItem*>(unit)->isItem; }
 	void* CursorItem(void* inventory) noexcept override { return static_cast<FakeInventory*>(inventory)->cursor; }
 	void* EquippedItem(void* inventory, int32_t bodyLocation) noexcept override {
 		auto& equipped = static_cast<FakeInventory*>(inventory)->equipped;
@@ -134,6 +140,112 @@ public:
 		gridWidth  = width;
 		gridHeight = height;
 		return player == nullptr ? Result::Unavailable : gridResult;
+	}
+	std::map<std::pair<uint32_t, uint32_t>, void*> placedCells;
+	int                                            placedCount = 0;
+	bool ReadSavedItemPlacement(void* item, uint8_t& page, uint32_t& x, uint32_t& y, uint8_t& width, uint8_t& height) noexcept override {
+		if (item == nullptr || !IsItemUnit(item)) {
+			return false;
+		}
+		const auto* fake = static_cast<FakeItem*>(item);
+		page             = fake->page;
+		x                = fake->x;
+		y                = fake->y;
+		width            = fake->width;
+		height           = fake->height;
+		return true;
+	}
+	bool PlaceSavedCustomPageItem(void* inventory, void* item, uint32_t pageWidth, uint32_t pageHeight, uint32_t x, uint32_t y,
+	                              uint8_t itemWidth, uint8_t itemHeight) noexcept override {
+		if (inventory == nullptr || item == nullptr || itemWidth == 0 || itemHeight == 0 || x >= pageWidth || y >= pageHeight ||
+		    itemWidth > pageWidth - x || itemHeight > pageHeight - y) {
+			return false;
+		}
+		for (uint32_t yy = y; yy < y + itemHeight; ++yy) {
+			for (uint32_t xx = x; xx < x + itemWidth; ++xx) {
+				if (placedCells.count({xx, yy}) != 0) {
+					return false;
+				}
+			}
+		}
+		for (uint32_t yy = y; yy < y + itemHeight; ++yy) {
+			for (uint32_t xx = x; xx < x + itemWidth; ++xx) {
+				placedCells[{xx, yy}] = item;
+			}
+		}
+		++placedCount;
+		return true;
+	}
+	bool PageCellOf(void* item, uint32_t pageWidth, uint32_t pageHeight, int32_t& outX, int32_t& outY) noexcept override {
+		outX = 0;
+		outY = 0;
+		if (item == nullptr) {
+			return false;
+		}
+		for (uint32_t y = 0; y < pageHeight; ++y) {
+			for (uint32_t x = 0; x < pageWidth; ++x) {
+				const auto it = placedCells.find({x, y});
+				if (it != placedCells.end() && it->second == item) {
+					outX = static_cast<int32_t>(x);
+					outY = static_cast<int32_t>(y);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	bool PageSnapshot(void* inventory, uint32_t pageWidth, uint32_t pageHeight, void** outItems, uint32_t capacity,
+	                  uint32_t& outCount) noexcept override {
+		outCount = 0;
+		if (inventory == nullptr || (capacity > 0 && outItems == nullptr)) {
+			return false;
+		}
+		std::vector<void*> unique;
+		for (uint32_t y = 0; y < pageHeight; ++y) {
+			for (uint32_t x = 0; x < pageWidth; ++x) {
+				const auto it = placedCells.find({x, y});
+				if (it == placedCells.end() || it->second == nullptr) {
+					continue;
+				}
+				if (std::find(unique.begin(), unique.end(), it->second) == unique.end()) {
+					unique.push_back(it->second);
+				}
+			}
+		}
+		outCount = static_cast<uint32_t>(unique.size());
+		const uint32_t toCopy = outCount < capacity ? outCount : capacity;
+		for (uint32_t i = 0; i < toCopy; ++i) {
+			outItems[i] = unique[i];
+		}
+		return outCount <= capacity;
+	}
+	bool PageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept override {
+		if (inventory == nullptr || (count > 0 && items == nullptr)) {
+			return false;
+		}
+		std::vector<void*> unique;
+		for (const auto& kv : placedCells) {
+			if (kv.second != nullptr && std::find(unique.begin(), unique.end(), kv.second) == unique.end()) {
+				unique.push_back(kv.second);
+			}
+		}
+		if (unique.size() != count) {
+			return false;
+		}
+		for (uint32_t i = 0; i < count; ++i) {
+			if (items[i] == nullptr) {
+				return false;
+			}
+			for (uint32_t j = 0; j < i; ++j) {
+				if (items[j] == items[i]) {
+					return false;
+				}
+			}
+			if (std::find(unique.begin(), unique.end(), items[i]) == unique.end()) {
+				return false;
+			}
+		}
+		return true;
 	}
 };
 
@@ -1096,6 +1208,310 @@ GAMEDATA_TEST(PageUseValidity) {
 	pages.ReleasePageUse(use);
 	CHECK(service->configurePlayerPage(&owner.context, handle, &resized) == Result::Success);
 	CHECK(!pages.PageUseValid(use));
+}
+
+GAMEDATA_TEST(SavedPageLoadWithoutProvider) {
+	Fixture f;
+	auto&   pages = f.Provider();
+	CHECK(pages.SavedPageLoadBegin(nullptr, &f.player) == nullptr);
+	uint32_t w = 99, h = 99;
+	CHECK(!pages.NativeGridDimensions(w, h));
+	CHECK(!pages.SavedPageLoadEnd(nullptr, true));
+}
+
+GAMEDATA_TEST(SavedPageLoadAndPlacement) {
+	Fixture        f;
+	auto&          owner   = f.Owner("test.owner");
+	const auto*    service = f.Service(owner);
+	const uint64_t handle  = f.Register(owner);
+	PlayerPageConfiguration config {PlayerPageConfigurationSize, 0, 10, 4};
+	CHECK(service->configurePlayerPage(&owner.context, handle, &config) == Result::Success);
+
+	// Charselect safety: LocalPlayer() is null and caller is not on UI thread.
+	f.units.local         = nullptr;
+	f.game.localPlayer    = nullptr;
+	f.host.runtime.uiThread = false;
+
+	auto&    pages = f.Provider();
+	uint32_t w = 0, h = 0;
+	CHECK(pages.NativeGridDimensions(w, h));
+	CHECK_EQ(w, 10u);
+	CHECK_EQ(h, 4u);
+
+	PolicyLog            policyLog;
+	PlayerPageItemPolicy policy {PlayerPageItemPolicySize, 0, handle, &RecordPolicy, &policyLog};
+	CHECK(service->configurePlayerPageItemPolicy(&owner.context, &policy) == Result::Success);
+
+	// Allow and RemoveOnly both succeed and place items.
+	void* token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	CHECK(token != nullptr);
+	FakeItem itemAllow;
+	itemAllow.page   = 6;
+	itemAllow.x      = 0;
+	itemAllow.y      = 0;
+	itemAllow.width  = 2;
+	itemAllow.height = 2;
+	itemAllow.typeRows = {2};
+	void* ptrAllow   = &itemAllow;
+	policyLog.answer = static_cast<uint32_t>(ItemPolicyDecision::Allow);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrAllow, nullptr), 1);
+	CHECK(policyLog.last.reason == ItemPlacementReason::SavedItemRestore);
+
+	FakeItem itemRemoveOnly;
+	itemRemoveOnly.page   = 6;
+	itemRemoveOnly.x      = 2;
+	itemRemoveOnly.y      = 0;
+	itemRemoveOnly.width  = 1;
+	itemRemoveOnly.height = 2;
+	void* ptrRemove       = &itemRemoveOnly;
+	policyLog.answer      = static_cast<uint32_t>(ItemPolicyDecision::RemoveOnly);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrRemove, nullptr), 1);
+	CHECK_EQ(f.game.placedCount, 2);
+	CHECK(pages.SavedPageLoadEnd(token, true));
+
+	// Reject policy fails placement and faults the load scope.
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	CHECK(token != nullptr);
+	FakeItem itemReject;
+	itemReject.page   = 6;
+	itemReject.x      = 5;
+	itemReject.y      = 0;
+	void* ptrReject   = &itemReject;
+	policyLog.answer  = static_cast<uint32_t>(ItemPolicyDecision::Reject);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrReject, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	// Out-of-bounds and overlapping cells fail closed.
+	policyLog.answer = static_cast<uint32_t>(ItemPolicyDecision::Allow);
+	token            = pages.SavedPageLoadBegin(nullptr, &f.player);
+	FakeItem oob;
+	oob.page   = 6;
+	oob.x      = 9;
+	oob.y      = 0;
+	oob.width  = 2;
+	oob.height = 1;
+	void* ptrOob = &oob;
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrOob, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	FakeItem overlap;
+	overlap.page   = 6;
+	overlap.x      = 1;
+	overlap.y      = 1;
+	overlap.width  = 1;
+	overlap.height = 1;
+	void* ptrOverlap = &overlap;
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrOverlap, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	// Null player, null inventory, null item, and non-null parentSlot fail closed without crashing.
+	token = pages.SavedPageLoadBegin(nullptr, nullptr);
+	CHECK(token != nullptr);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, nullptr, &ptrAllow, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	FakePlayer noInv {8, nullptr};
+	token = pages.SavedPageLoadBegin(nullptr, &noInv);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &noInv, &ptrAllow, nullptr), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	void* nullItem = nullptr;
+	void* parent   = &itemAllow;
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, nullptr, nullptr), 0);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &nullItem, nullptr), 0);
+	CHECK_EQ(pages.SavedPagePlace(token, nullptr, &f.player, &ptrAllow, &parent), 0);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+
+	// Provider quiesce mid-load fails SavedPageLoadEnd and releases page use cleanly.
+	token = pages.SavedPageLoadBegin(nullptr, &f.player);
+	CHECK(token != nullptr);
+	f.Provider().QuiesceOwner(owner.key);
+	CHECK(!pages.SavedPageLoadEnd(token, true));
+}
+
+GAMEDATA_TEST(ResolvePageByOwnerTokenAndCheckInventoryPage) {
+	Fixture     f;
+	auto&       owner   = f.Owner("test.owner", false);
+	const auto* service = f.Service(owner);
+	auto&       pages   = f.Provider();
+
+	const uint64_t handle = f.Register(owner);
+	PlayerPageConfiguration config {PlayerPageConfigurationSize, 0, 10, 6};
+	CHECK(service->configurePlayerPage(&owner.context, handle, &config) == Result::Success);
+
+	f.game.localPlayer = &f.player;
+	InventoryProvider::ResolvedPage resolved {};
+	// Staged page is Busy; CheckInventoryPage returns false until published.
+	CHECK(pages.ResolvePageByOwnerToken(owner.key.generation, handle, resolved) == Result::Busy);
+	CHECK(!pages.CheckInventoryPage(&f.player));
+
+	CHECK(f.host.Publish(owner));
+	CHECK(pages.ResolvePageByOwnerToken(owner.key.generation, InvalidHandle, resolved) == Result::InvalidArgument);
+	CHECK(pages.ResolvePageByOwnerToken(owner.key.generation, handle + 1, resolved) == Result::NotFound);
+	CHECK(pages.ResolvePageByOwnerToken(owner.key.generation + 1, handle, resolved) == Result::OwnerMismatch);
+	CHECK(pages.ResolvePageByOwnerToken(owner.key.generation, handle, resolved) == Result::Success);
+	CHECK(resolved.player == &f.player);
+	CHECK_EQ(resolved.width, 10u);
+	CHECK_EQ(resolved.height, 6u);
+
+	// CheckInventoryPage matches only the local player when an active configured page exists.
+	FakePlayer otherPlayer {99, nullptr};
+	CHECK(!pages.CheckInventoryPage(nullptr));
+	CHECK(!pages.CheckInventoryPage(&otherPlayer));
+	CHECK(pages.CheckInventoryPage(&f.player));
+}
+
+GAMEDATA_TEST(CompatEnumMappingsForTintAndPolicy) {
+	// SDK PlayerPageInactiveCharmTint -> items.cpp highlight index (Default -> Yellow = 3).
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(static_cast<uint32_t>(PlayerPageInactiveCharmTint::Default)), 3u);
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(static_cast<uint32_t>(PlayerPageInactiveCharmTint::Red)), 0u);
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(static_cast<uint32_t>(PlayerPageInactiveCharmTint::Green)), 1u);
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(static_cast<uint32_t>(PlayerPageInactiveCharmTint::Blue)), 2u);
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(static_cast<uint32_t>(PlayerPageInactiveCharmTint::Yellow)), 3u);
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(static_cast<uint32_t>(PlayerPageInactiveCharmTint::PaleRed)), 4u);
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(99u), 3u);
+
+	// Compat MoveKind -> SDK LocalPlayerPageMoveKind.
+	CHECK(InventoryProvider::FromCompatMoveKind(0u) == LocalPlayerPageMoveKind::PageToCursor);
+	CHECK(InventoryProvider::FromCompatMoveKind(1u) == LocalPlayerPageMoveKind::CursorToPage);
+	CHECK(InventoryProvider::FromCompatMoveKind(2u) == LocalPlayerPageMoveKind::Unknown);
+
+	// Compat policy reason & decision mappings.
+	CHECK(InventoryProvider::FromCompatPolicyReason(0u) == ItemPlacementReason::LocalMove);
+	CHECK(InventoryProvider::FromCompatPolicyReason(1u) == ItemPlacementReason::SavedItemRestore);
+	CHECK(InventoryProvider::FromCompatPolicyReason(2u) == ItemPlacementReason::Unknown);
+	CHECK_EQ(InventoryProvider::ToCompatPolicyDecision(ItemPolicyDecision::Allow), 0u);
+	CHECK_EQ(InventoryProvider::ToCompatPolicyDecision(ItemPolicyDecision::Reject), 1u);
+	CHECK_EQ(InventoryProvider::ToCompatPolicyDecision(ItemPolicyDecision::RemoveOnly), 1u);
+	CHECK_EQ(InventoryProvider::ToCompatPolicyDecision(ItemPolicyDecision::Unknown), 1u);
+
+	// End-to-end EvaluateItemPolicy + compat mapping on a configured active page.
+	Fixture        f;
+	auto&          owner   = f.Owner("test.owner", false);
+	const auto*    service = f.Service(owner);
+	const uint64_t handle  = f.Register(owner);
+	PlayerPageCharmPolicyConfiguration charmCfg {
+		PlayerPageCharmPolicyConfigurationSize,
+		static_cast<uint32_t>(PlayerPageInactiveCharmTint::PaleRed),
+		handle,
+		PlayerPageCharmPolicy::PlayerPageOnly,
+	};
+	CHECK(service->configurePlayerPageCharmPolicy(&owner.context, &charmCfg) == Result::Success);
+	CHECK(f.host.Publish(owner));
+	CHECK_EQ(InventoryProvider::CompatInactiveCharmTint(f.Provider().InactiveCharmTint()), 4u);
+	CHECK(f.Provider().CharmContainerActive(6));
+	CHECK(!f.Provider().CharmContainerActive(0));
+
+	PolicyLog            policyLog;
+	PlayerPageItemPolicy policy {PlayerPageItemPolicySize, 0, handle, &RecordPolicy, &policyLog};
+	CHECK(service->configurePlayerPageItemPolicy(&owner.context, &policy) == Result::Success);
+	FakeItem item;
+	item.typeRows = {2};
+	ItemPolicyDecision decision = ItemPolicyDecision::Unknown;
+	policyLog.answer = static_cast<uint32_t>(ItemPolicyDecision::Allow);
+	CHECK(f.Provider().EvaluateItemPolicy(handle, &item, InventoryProvider::FromCompatPolicyReason(0u), &decision) == Result::Success);
+	CHECK(policyLog.last.reason == ItemPlacementReason::LocalMove);
+	CHECK_EQ(InventoryProvider::ToCompatPolicyDecision(decision), 0u);
+
+	policyLog.answer = static_cast<uint32_t>(ItemPolicyDecision::RemoveOnly);
+	CHECK(f.Provider().EvaluateItemPolicy(handle, &item, InventoryProvider::FromCompatPolicyReason(0u), &decision) == Result::Success);
+	CHECK_EQ(InventoryProvider::ToCompatPolicyDecision(decision), 1u);
+}
+
+GAMEDATA_TEST(PageUseCellAndSnapshotBridges) {
+	Fixture        f;
+	auto&          owner   = f.Owner("test.owner");
+	const auto*    service = f.Service(owner);
+	auto&          pages   = f.Provider();
+	const uint64_t handle  = f.Register(owner);
+
+	// Unconfigured page yields empty PageUse.
+	InventoryProvider::PageUse empty = pages.AcquirePageUse();
+	CHECK_EQ(empty.handle, 0u);
+	CHECK(!pages.PageUseValid(empty));
+
+	PlayerPageConfiguration config {PlayerPageConfigurationSize, 0, 8, 4};
+	CHECK(service->configurePlayerPage(&owner.context, handle, &config) == Result::Success);
+
+	InventoryProvider::PageUse use = pages.AcquirePageUse();
+	CHECK_EQ(use.handle, handle);
+	CHECK_EQ(use.width, 8u);
+	CHECK_EQ(use.height, 4u);
+	CHECK(pages.PageUseValid(use));
+
+	FakeItem itemA;
+	FakeItem itemB;
+	// Place itemA at (2, 1) size 2x2 and itemB at (5, 0) size 1x2.
+	CHECK(f.game.PlaceSavedCustomPageItem(&f.inventory, &itemA, 8, 4, 2, 1, 2, 2));
+	CHECK(f.game.PlaceSavedCustomPageItem(&f.inventory, &itemB, 8, 4, 5, 0, 1, 2));
+
+	int32_t cx = -1, cy = -1;
+	CHECK(pages.PageCellOf(&itemA, use, cx, cy));
+	CHECK_EQ(cx, 2);
+	CHECK_EQ(cy, 1);
+	CHECK(pages.PageCellOf(&itemB, use, cx, cy));
+	CHECK_EQ(cx, 5);
+	CHECK_EQ(cy, 0);
+	FakeItem missing;
+	CHECK(!pages.PageCellOf(&missing, use, cx, cy));
+
+	// Buffer too small writes total count and returns false while filling up to capacity.
+	void*    smallBuf[1] {};
+	uint32_t count = 0;
+	CHECK(!pages.PageSnapshot(&f.inventory, use, smallBuf, 1, count));
+	CHECK_EQ(count, 2u);
+	CHECK(smallBuf[0] == &itemB);
+
+	// Full snapshot succeeds and passes consistency check.
+	void* fullBuf[4] {};
+	CHECK(pages.PageSnapshot(&f.inventory, use, fullBuf, 4, count));
+	CHECK_EQ(count, 2u);
+	CHECK(pages.PageSnapshotConsistent(&f.inventory, fullBuf, count));
+
+	// Inconsistent snapshots fail closed.
+	void* dupBuf[2] {&itemA, &itemA};
+	CHECK(!pages.PageSnapshotConsistent(&f.inventory, dupBuf, 2));
+	CHECK(!pages.PageSnapshotConsistent(&f.inventory, fullBuf, 1));
+	CHECK(!pages.PageSnapshotConsistent(nullptr, fullBuf, count));
+
+	pages.ReleasePageUse(use);
+	pages.QuiesceOwner(owner.key);
+	CHECK(!pages.PageUseValid(use));
+	CHECK(!pages.PageCellOf(&itemA, use, cx, cy));
+	CHECK(!pages.PageSnapshot(&f.inventory, use, fullBuf, 4, count));
+}
+
+GAMEDATA_TEST(FailClosedLocalAndStockPageMoves) {
+	Fixture        f;
+	auto&          owner   = f.Owner("test.owner", false);
+	auto&          pages   = f.Provider();
+	const uint64_t handle  = f.Register(owner);
+
+	// Staged (not active) fails with Busy.
+	CHECK(pages.LocalPageMove(owner.key.generation, handle, LocalPlayerPageMoveKind::PageToCursor, 0, 0) == Result::Busy);
+	CHECK(pages.MovePageToStock(owner.key.generation, handle, 0, 0) == Result::Busy);
+	CHECK(pages.MoveStockToPage(owner.key.generation, handle, 0, 0) == Result::Busy);
+
+	CHECK(f.host.Publish(owner));
+	// Invalid arguments and owner mismatches fail closed.
+	CHECK(pages.LocalPageMove(owner.key.generation, InvalidHandle, LocalPlayerPageMoveKind::PageToCursor, 0, 0) == Result::InvalidArgument);
+	CHECK(pages.LocalPageMove(owner.key.generation, handle, LocalPlayerPageMoveKind::Unknown, 0, 0) == Result::InvalidArgument);
+	CHECK(pages.MovePageToStock(owner.key.generation, handle, -1, 0) == Result::InvalidArgument);
+	CHECK(pages.MoveStockToPage(owner.key.generation, handle, 0, -1) == Result::InvalidArgument);
+	CHECK(pages.LocalPageMove(owner.key.generation + 1, handle, LocalPlayerPageMoveKind::PageToCursor, 0, 0) == Result::OwnerMismatch);
+	CHECK(pages.MovePageToStock(owner.key.generation + 1, handle, 0, 0) == Result::OwnerMismatch);
+	CHECK(pages.MoveStockToPage(owner.key.generation + 1, handle, 0, 0) == Result::OwnerMismatch);
+
+	// Unbound / unsupported game hooks fail closed with Unsupported.
+	f.game.moveResult = Result::Unsupported;
+	CHECK(pages.LocalPageMove(owner.key.generation, handle, InventoryProvider::FromCompatMoveKind(0u), 1, 2) == Result::Unsupported);
+	CHECK(f.game.lastKind == LocalPlayerPageMoveKind::PageToCursor);
+	CHECK_EQ(f.game.lastX, 1u);
+	CHECK_EQ(f.game.lastY, 2u);
+	CHECK(pages.MovePageToStock(owner.key.generation, handle, 1, 2) == Result::Unsupported);
+	CHECK(pages.MoveStockToPage(owner.key.generation, handle, 1, 2) == Result::Unsupported);
 }
 
 int main(int argc, char** argv) {

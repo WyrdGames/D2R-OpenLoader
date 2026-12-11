@@ -80,7 +80,9 @@ if(OPENLOADER_WINDOWS_TARGETS)
     add_dependencies(ol_family_ui_contract_tests ol_host_fixture_input)
     foreach(scenario IN ITEMS missing_symbol no_symbol_table full_resolver key_dispatch bindings_file
             panel_missing_symbol widget_missing_symbol ui_no_symbol_table ui_full_resolver panel_bind_no_page panel_filter panel_present
-            widget_calls panel_backend)
+            widget_calls panel_backend charselect_tabs_hidden charselect_tabs_toggle_off charselect_tabs_fault_latch
+            settings_ui_gear_opens_game_creation settings_ui_tab_switch_hides_and_restores_native
+            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
@@ -140,7 +142,8 @@ if(OPENLOADER_WINDOWS_TARGETS)
     target_link_libraries(ol_host_family_items_tests PRIVATE ol_gamedata_test_support)
     target_compile_options(ol_host_family_items_tests PRIVATE /W4 /permissive- /utf-8)
     foreach(scenario IN ITEMS FullResolverEnablesItemInteraction AnyMissingSymbolDisablesAffectedServices
-            FullResolverEnablesInventory NoRuntimeEnablesNothing GridEventReachesListener InventoryQueriesReachFakeGame)
+            FullResolverEnablesInventory NoRuntimeEnablesNothing GridEventReachesListener InventoryQueriesReachFakeGame
+            CustomPageSavedLoadForwardsThroughEventHub)
         add_test(NAME contract.host.family_items.${scenario} COMMAND ol_host_family_items_tests ${scenario})
         set_tests_properties(contract.host.family_items.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()

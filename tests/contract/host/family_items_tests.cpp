@@ -93,6 +93,14 @@ struct World {
 	Unit    player, inventory, item, itemData, item2, itemData2, record1, record2;
 	int     wideStatCalls       = 0;
 	int     maxDurabilityCalls  = 0;
+	uint8_t itemPage            = static_cast<uint8_t>(kPageInventory);
+	uint8_t itemWidth           = 1;
+	uint8_t itemHeight          = 1;
+	int     placeInGridCalls    = 0;
+	uint8_t lastPlacedPage      = 0xff;
+	uint32_t lastPlacedX        = 0;
+	uint32_t lastPlacedY        = 0;
+	int32_t lastPlacedGrid      = 0;
 
 	World() {
 		const auto put32 = [](Unit& unit, size_t offset, uint32_t value) { std::memcpy(unit.bytes + offset, &value, sizeof(value)); };
@@ -172,12 +180,46 @@ struct World {
 		}
 		auto* raw = reinterpret_cast<uint8_t*>(out);
 		std::memset(raw, 0, kLocSize);
-		const uint8_t  page = static_cast<uint8_t>(kPageInventory);
+		const uint8_t  page = unit == &g_world->item ? g_world->itemPage : static_cast<uint8_t>(kPageInventory);
 		const uint16_t x    = unit == &g_world->item2 ? 4 : 1;
 		const uint16_t y    = unit == &g_world->item2 ? 3 : 2;
 		std::memcpy(raw + kLocPage, &page, sizeof(page));
 		std::memcpy(raw + kLocX, &x, sizeof(x));
 		std::memcpy(raw + kLocY, &y, sizeof(y));
+	}
+
+	static void ItemGetSize(void*, uint8_t* w, uint8_t* h, const char*, int32_t) noexcept {
+		if (g_world != nullptr && w != nullptr && h != nullptr) {
+			*w = g_world->itemWidth;
+			*h = g_world->itemHeight;
+		}
+	}
+
+	static int32_t ItemSetMode(void* unit, int32_t mode) noexcept {
+		if (unit != nullptr) {
+			std::memcpy(static_cast<uint8_t*>(unit) + kMode, &mode, sizeof(mode));
+		}
+		return 1;
+	}
+
+	static void ItemSetBodyLocation(void*, uint8_t) noexcept {}
+
+	static void ItemSetInventoryPage(void*, uint8_t page) noexcept {
+		if (g_world != nullptr) {
+			g_world->itemPage = page;
+		}
+	}
+
+	static int32_t InventoryPlaceInGrid(void*, void*, uint32_t x, uint32_t y, int32_t grid, uint32_t, uint8_t page) noexcept {
+		if (g_world == nullptr) {
+			return 0;
+		}
+		++g_world->placeInGridCalls;
+		g_world->lastPlacedX    = x;
+		g_world->lastPlacedY    = y;
+		g_world->lastPlacedGrid = grid;
+		g_world->lastPlacedPage = page;
+		return 1;
 	}
 
 	static uint8_t* GetItemRecord(uint8_t, uint32_t classId) noexcept {
@@ -223,6 +265,11 @@ struct World {
 			{"game.fn.client_find_unit", reinterpret_cast<uintptr_t>(&FindClientUnit)},
 			{"game.fn.unit_get_inventory", reinterpret_cast<uintptr_t>(&UnitGetInventory)},
 			{"game.fn.item_get_location", reinterpret_cast<uintptr_t>(&ItemGetLocation)},
+			{"game.fn.item_get_size", reinterpret_cast<uintptr_t>(&ItemGetSize)},
+			{"game.fn.item_set_mode", reinterpret_cast<uintptr_t>(&ItemSetMode)},
+			{"game.fn.item_set_body_location", reinterpret_cast<uintptr_t>(&ItemSetBodyLocation)},
+			{"game.fn.item_set_inventory_page", reinterpret_cast<uintptr_t>(&ItemSetInventoryPage)},
+			{"game.fn.inventory_place_in_grid", reinterpret_cast<uintptr_t>(&InventoryPlaceInGrid)},
 			{"game.fn.get_item_record", reinterpret_cast<uintptr_t>(&GetItemRecord)},
 			{"compat.fn.read_wide_unit_stat", reinterpret_cast<uintptr_t>(&ReadWideUnitStat)},
 			{"compat.fn.read_wide_max_durability", reinterpret_cast<uintptr_t>(&ReadWideMaxDurability)},
@@ -464,6 +511,45 @@ GAMEDATA_TEST(GridEventReachesListener) {
 	CHECK_EQ(seen.calls, 1);
 	listener.containerMask = D2RL::Items::ContainerBit(ItemContainer::CustomPage);
 	CHECK(service->registerListener(&rig.owner->context, &listener, &handle) == D2RL::ItemInteractions::Result::Unsupported);
+}
+
+GAMEDATA_TEST(CustomPageSavedLoadForwardsThroughEventHub) {
+	World world;
+	world.itemPage = static_cast<uint8_t>(kPageCustom);
+	Rig rig;
+	world.Describe(rig.game);
+	rig.game.overrides["game.field.inventory.node_list"] = 0x40;
+	rig.Start();
+
+	// Without a configured custom page, saved-page begin and grid dimensions report none.
+	CHECK(rig.hub.onSavedPageLoadBegin(nullptr, &world.player) == nullptr);
+	uint32_t w = 0, h = 0;
+	CHECK_EQ(rig.hub.onNativePageGridDimensions(&w, &h), 0);
+
+	// Register and configure a 10x4 custom page.
+	rig.owner->context.loadScope = D2RL::LoadScope::Mod;
+	const auto* inv = rig.host.Get<D2RL::InventoryService>(*rig.owner);
+	CHECK(inv != nullptr);
+	D2RL::Inventory::PlayerPageRegistration reg {D2RL::Inventory::PlayerPageRegistrationSize, 0, "charm.page"};
+	D2RL::Inventory::PageRegistrationHandle handle = 0;
+	CHECK(inv->registerPlayerPage(&rig.owner->context, &reg, &handle) == D2RL::Inventory::Result::Success);
+	D2RL::Inventory::PlayerPageConfiguration cfg {D2RL::Inventory::PlayerPageConfigurationSize, 0, 10, 4};
+	CHECK(inv->configurePlayerPage(&rig.owner->context, handle, &cfg) == D2RL::Inventory::Result::Success);
+
+	CHECK_EQ(rig.hub.onNativePageGridDimensions(&w, &h), 1);
+	CHECK_EQ(w, 10u);
+	CHECK_EQ(h, 4u);
+
+	void* token = rig.hub.onSavedPageLoadBegin(nullptr, &world.player);
+	CHECK(token != nullptr);
+	void* itemPtr = &world.item;
+	CHECK_EQ(rig.hub.onSavedPagePlace(token, nullptr, &world.player, &itemPtr, nullptr), 1);
+	CHECK_EQ(rig.hub.onSavedPageLoadEnd(token, 1), 1);
+	CHECK_EQ(world.placeInGridCalls, 1);
+	CHECK_EQ(world.lastPlacedPage, static_cast<uint8_t>(kPageCustom));
+	CHECK_EQ(world.lastPlacedX, 1u);
+	CHECK_EQ(world.lastPlacedY, 2u);
+	CHECK_EQ(world.lastPlacedGrid, INT32_MIN);
 }
 
 int main(int argc, char** argv) {

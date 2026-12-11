@@ -1306,6 +1306,21 @@ kind = "field"
 value = 1_6
 
 [[binding]]
+name = "game.field.unit_vb_neg_dec"
+kind = "field"
+value = -24
+
+[[binding]]
+name = "game.field.unit_vb_neg_hex"
+kind = "field"
+value = -0x1c
+
+[[binding]]
+name = "game.field.unit_vb_zero"
+kind = "field"
+value = 0
+
+[[binding]]
 name = "game.fn.unit_vb_fn"
 kind = "fn"
 rva = 0x10
@@ -1343,11 +1358,19 @@ value = 4
     oracle::ValueBindingStats st;
     std::string err;
     CHECK(oracle::apply_value_bindings(in, b, &st, &err));
-    CHECK(st.consts == 2 && st.fields == 1 && st.kept_fake == 1);
+    CHECK(st.consts == 2 && st.fields == 4 && st.kept_fake == 1);
     CHECK(st.ignored == 4);
     CHECK(ol_cr_bindings_get_const(b, "game.const.unit_vb_hex") == 42);
     CHECK(ol_cr_bindings_get_const(b, "game.const.unit_vb_neg") == -3);
     CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_off") == 16);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.unit_vb_neg_dec", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_neg_dec") == -24);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.unit_vb_neg_hex", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_neg_hex") == -28);
+    CHECK(ol_cr_bindings_is_bound(b, "game.field.unit_vb_zero", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_zero") == 0);
+    CHECK(!ol_cr_bindings_is_bound(b, "game.field.unit_vb_unbound", OL_CR_BIND_FIELD));
+    CHECK(ol_cr_bindings_get_field(b, "game.field.unit_vb_unbound") == 0);
     CHECK(ol_cr_bindings_get_const(b, "game.const.act_count") == fake_acts);
     ol_cr_binding_kind_t kind;
     ol_cr_binding_value_t value{};
@@ -1938,6 +1961,7 @@ void test_unrecorded_stat_memory() {
     ol_cr_export_table_register(t, 9703, "ThroughArray", reinterpret_cast<void (*)(void)>(&reads_through_array));
     ol_cr_export_table_register(t, 9704, "GrowsArray", reinterpret_cast<void (*)(void)>(&grows_array));
     ol_cr_export_table_register(t, 1254, "ShortUnit", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 1320, "ShortItem", reinterpret_cast<void (*)(void)>(&returns_zero));
     oracle::Protos protos;
     std::string error;
     CHECK(protos.load_sigtable_text(
@@ -1948,7 +1972,10 @@ void test_unrecorded_stat_memory() {
           "9704":{"sret":false,"variadic":false,"ret":{"kind":"void"},
                   "args":[{"kind":"ptr","type":"void *"},{"kind":"int","size":8,"type":"uint64_t"}]},
           "1254":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
-                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"}]}}})J", &error));
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"}]},
+          "1320":{"sret":false,"variadic":false,"ret":{"kind":"int","size":1,"type":"bool"},
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"},
+                          {"kind":"int","size":4,"type":"uint32_t"}]}}})J", &error));
     g_stat_bindings = ol_cr_bindings_create();
     oracle::fake_game_install(g_stat_bindings);
     oracle::Engine e(t, {}, protos);
@@ -1993,6 +2020,17 @@ void test_unrecorded_stat_memory() {
     shortened.in[1] = oracle::Dump{0x70007000ULL, std::vector<uint8_t>(16, 0)};
     shortened.in[0] = oracle::Dump{unit_p, unit};
     trace.calls.push_back(shortened);
+    // The item reader reads the unit's data context from the item argument, which is dumped only 16 bytes here;
+    // running it would read past the replay's copy of the item.
+    oracle::Call item = plain_call(7, 1320, 0);
+    item.a[0] = unit_p;
+    item.a[1] = 0x70007000ULL;
+    item.a[2] = 0x70008000ULL;
+    item.a[3] = 0x69;
+    item.in[0] = oracle::Dump{unit_p, unit};
+    item.in[1] = oracle::Dump{0x70007000ULL, std::vector<uint8_t>(16, 0)};
+    item.in[2] = oracle::Dump{0x70008000ULL, std::vector<uint8_t>(16, 0)};
+    trace.calls.push_back(item);
     for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
 
     oracle::RunOptions opt;
@@ -2013,6 +2051,8 @@ void test_unrecorded_stat_memory() {
     CHECK(line_of(4).find("newly allocated arrays not compared") != std::string::npos);
     CHECK(line_of(5).find("\"status\":\"differ\"") != std::string::npos);
     CHECK(line_of(6).find("arg1 is dumped 16 bytes; the call reads game.field.Unit.dataCtx past them") != std::string::npos);
+    CHECK(line_of(7).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(7).find("arg0 is dumped 16 bytes; the call reads game.field.Unit.dataCtx past them") != std::string::npos);
     ol_cr_bindings_destroy(g_stat_bindings);
     ol_cr_export_table_destroy(t);
     fs::remove_all(dir);
@@ -2527,6 +2567,9 @@ void test_graph_game_functions() {
     CHECK(block(7, 0) == 1 && sink.len == 0);
     oracle::fake_game_begin_call(0);
     CHECK(block(7, 0) == 0 && std::string(sink.names, sink.len) == "game.fn.BlockStatDecrease");
+    sink.len = 0;
+    auto hub = reinterpret_cast<void *(*)()>(ol_cr_bindings_get_fn(gt::g_bindings, "game.fn.EventHub"));
+    CHECK(hub() == nullptr && std::string(sink.names, sink.len) == "game.fn.EventHub");
     oracle::hook::set_sink(nullptr);
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(gt::g_bindings);
@@ -2545,6 +2588,7 @@ void test_graph_widestats_core() {
     oracle::fake_game_install(b);
     gt::bind_layout(b);
     ol_cr_bindings_set_const(b, "game.const.UnitTypeItem", 4);
+    ol_cr_bindings_set_const(b, "game.const.UnitTypePlayer", 1);
     ol_cr_bindings_set_const(b, "game.const.StatListFlagInactive", 0x40000000);
     ol_cr_bindings_set_const(b, "game.const.StatListFlagDisabledOrRemoved", 0x2000);
     oracle::TableContexts contexts;
@@ -2571,12 +2615,26 @@ void test_graph_widestats_core() {
     child.parent = gt::kRoot;
     child.unit = gt::kUnitP;
     r.graph(2, 1254, "out", args, {gt::kRoot, gt::kChild}, {root, child});
+    const std::string unit_args = "\"0\":" + gt::q(gt::kUnitP);
+    gt::List own{gt::kRoot, gt::kExtended, gt::kUnitP, gt::kUnitP};
+    own.base = own.full = {{7, 2}};
+    r.call(3, 1249, {gt::kUnitP, 7, 5, 0, 0}, 1);
+    r.graph(3, 1249, "in", unit_args, {gt::kRoot}, {own});
+    own.base = own.full = {{7, 5}};
+    r.graph(3, 1249, "out", unit_args, {gt::kRoot}, {own});
     const gt::Loaded l = gt::load(r);
     e.set_graphs(&l.graphs, oracle::graph_layout(b));
     CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
     CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kMatch, ""));
     // A second pass over the same graphs starts from the recording again.
     CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kMatch, ""));
+    for (int pass = 0; pass < 2; ++pass) {
+        const oracle::Outcome raised = e.step(l.trace.calls[2], nullptr);
+        CHECK(has(raised, oracle::kMatch, "") && raised.stat_gains == 1);
+        const std::vector<oracle::StatGain> &gains = oracle::fake_game_stat_gains();
+        CHECK(gains.size() == 1 && gains[0].unit && gains[0].stat == 7 && gains[0].delta == 3);
+        CHECK(oracle::result_line(l.trace.calls[2], raised).find("\"stat_gains\":1") != std::string::npos);
+    }
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(b);
     fs::remove_all(dir);

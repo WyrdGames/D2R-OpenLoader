@@ -105,6 +105,7 @@
 #ifndef OPENLOADER_SDK_HOST_ATTACH_H
 #define OPENLOADER_SDK_HOST_ATTACH_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -278,6 +279,105 @@ typedef int32_t (OL_CALL *ol_item_grid_event_cb)(const ol_item_grid_event* event
 /* clientId == OL_PLUGIN_PACKET_FROM_HOST means host->client; any other value is client->host. */
 #define OL_PLUGIN_PACKET_FROM_HOST 0xFFFFFFFFu
 typedef void (OL_CALL *ol_plugin_packet_cb)(uint32_t clientId, const uint8_t* packet, size_t size) OL_NOEXCEPT_TYPE;
+typedef void* (OL_CALL *ol_saved_page_load_begin_cb)(void* game, void* player) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_saved_page_place_cb)(void* token, void* game, void* player, void** item, void** parentSlot) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_saved_page_load_end_cb)(void* token, int32_t loadSucceeded) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_native_page_grid_dimensions_cb)(uint32_t* width, uint32_t* height) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_read_plugin_resource_cb)(
+    const char* virtualPath,
+    void* buffer,
+    size_t bufferCapacity,
+    size_t* outBytesRead) OL_NOEXCEPT_TYPE;
+
+typedef struct ol_page_use {
+    uint64_t handle;
+    uint64_t revision;
+    uint32_t width;
+    uint32_t height;
+} ol_page_use;
+
+typedef struct ol_grid_claim {
+    uint64_t ownerToken;
+    uint64_t page;
+    void* grid;
+    uint8_t isSet;
+    uint8_t reserved[7];
+} ol_grid_claim;
+
+typedef struct ol_resolved_page {
+    void* player;
+    uint32_t width;
+    uint32_t height;
+} ol_resolved_page;
+
+typedef struct ol_item_tooltip_contribution {
+    uint32_t structSize;
+    uint32_t placement;
+    int32_t priority;
+    uint32_t reserved;
+    const char* text;
+    const char* anchor;
+} ol_item_tooltip_contribution;
+
+typedef void (OL_CALL *ol_item_tooltip_contribution_visitor_fn)(
+    const ol_item_tooltip_contribution* contribution,
+    void* userData);
+
+typedef bool (OL_CALL *ol_check_inventory_page_cb)(intptr_t owner) OL_NOEXCEPT_TYPE;
+typedef void (OL_CALL *ol_dispatch_monster_death_cb)(const void* eventData, uint32_t eventSize) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_inventory_resolve_page_cb)(
+    uint64_t ownerToken,
+    uint64_t page,
+    ol_resolved_page* out) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_inventory_local_page_move_cb)(
+    uint64_t ownerToken,
+    uint64_t page,
+    uint32_t kind,
+    uint32_t x,
+    uint32_t y) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_inventory_move_page_to_stock_cb)(
+    uint64_t ownerToken,
+    uint64_t page,
+    int32_t x,
+    int32_t y) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_inventory_move_stock_to_page_cb)(
+    uint64_t ownerToken,
+    uint64_t page,
+    int32_t x,
+    int32_t y) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_inventory_acquire_page_use_cb)(ol_page_use* out) OL_NOEXCEPT_TYPE;
+typedef void (OL_CALL *ol_inventory_release_page_use_cb)(const ol_page_use* use) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_inventory_page_use_valid_cb)(const ol_page_use* use) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_inventory_page_cell_of_cb)(
+    void* item,
+    const ol_page_use* use,
+    int32_t* outX,
+    int32_t* outY) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_inventory_page_snapshot_cb)(
+    void* inventory,
+    const ol_page_use* use,
+    void** outItems,
+    uint32_t capacity,
+    uint32_t* outCount) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_inventory_page_snapshot_consistent_cb)(
+    void* inventory,
+    void* const* items,
+    uint32_t count) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_inventory_charm_container_active_cb)(uint8_t page) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_inventory_inactive_charm_tint_cb)(void) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_inventory_evaluate_item_policy_cb)(
+    uint64_t page,
+    void* item,
+    uint32_t reason,
+    uint32_t* outDecision) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_panel_classify_grid_widget_cb)(void* grid, ol_grid_claim* out) OL_NOEXCEPT_TYPE;
+typedef uint32_t (OL_CALL *ol_panel_apply_page_grid_cb)(void* grid, const ol_resolved_page* page) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_panel_grid_accepts_page_cb)(void* grid, const ol_resolved_page* page) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_panel_player_page_open_with_stock_inventory_cb)(void) OL_NOEXCEPT_TYPE;
+typedef bool (OL_CALL *ol_shared_event_run_item_tooltip_listeners_cb)(
+    void* item,
+    ol_item_tooltip_contribution_visitor_fn visitor,
+    void* userData) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -296,6 +396,31 @@ typedef struct ol_core_callbacks {
     ol_ui_message_cb onUiMessage;          /* a UI message the game is about to handle */
     ol_item_grid_event_cb onItemGridEvent; /* before the game acts on the item */
     ol_plugin_packet_cb onPluginPacket;    /* a plugin-channel packet; `packet` is valid during the call */
+    ol_saved_page_load_begin_cb onSavedPageLoadBegin;
+    ol_saved_page_place_cb onSavedPagePlace;
+    ol_saved_page_load_end_cb onSavedPageLoadEnd;
+    ol_native_page_grid_dimensions_cb onNativePageGridDimensions;
+    ol_read_plugin_resource_cb readPluginResource; /* reads a published plugin resource by virtual path */
+    ol_check_inventory_page_cb onCheckInventoryPage;
+    ol_dispatch_monster_death_cb onDispatchMonsterDeath;
+    ol_inventory_resolve_page_cb onInventoryResolvePage;
+    ol_inventory_local_page_move_cb onInventoryLocalPageMove;
+    ol_inventory_move_page_to_stock_cb onInventoryMovePageToStock;
+    ol_inventory_move_stock_to_page_cb onInventoryMoveStockToPage;
+    ol_inventory_acquire_page_use_cb onInventoryAcquirePageUse;
+    ol_inventory_release_page_use_cb onInventoryReleasePageUse;
+    ol_inventory_page_use_valid_cb onInventoryPageUseValid;
+    ol_inventory_page_cell_of_cb onInventoryPageCellOf;
+    ol_inventory_page_snapshot_cb onInventoryPageSnapshot;
+    ol_inventory_page_snapshot_consistent_cb onInventoryPageSnapshotConsistent;
+    ol_inventory_charm_container_active_cb onInventoryCharmContainerActive;
+    ol_inventory_inactive_charm_tint_cb onInventoryInactiveCharmTint;
+    ol_inventory_evaluate_item_policy_cb onInventoryEvaluateItemPolicy;
+    ol_panel_classify_grid_widget_cb onPanelClassifyGridWidget;
+    ol_panel_apply_page_grid_cb onPanelApplyPageGrid;
+    ol_panel_grid_accepts_page_cb onPanelGridAcceptsPage;
+    ol_panel_player_page_open_with_stock_inventory_cb onPanelPlayerPageOpenWithStockInventory;
+    ol_shared_event_run_item_tooltip_listeners_cb onSharedEventRunItemTooltipListeners;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

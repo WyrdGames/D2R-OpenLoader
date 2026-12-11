@@ -7,8 +7,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -35,14 +37,24 @@ struct FInv {
 struct FRecord {
     void* unit = nullptr;
 };
-struct FEntry {
+struct FTabNode {
+    uint32_t pad = 0;
     uint32_t unit_id = 0;
     uint32_t tag = 0;
 };
 struct FList {
-    FEntry* entries = nullptr;
+    FTabNode** entries = nullptr;
     uint64_t count = 0;
     uint64_t capacity = 0;
+};
+struct FPanel {
+    uint64_t active_tab_index = 0;
+    uint64_t prev_ladder_tab_index = 0;
+    uint8_t category = 1;
+    bool prev_ladder = false;
+    std::vector<FTabNode*> tabs;
+    FTabNode* explicit_selected = nullptr;
+    bool use_explicit_selected = false;
 };
 struct FLaunch {
     int32_t pad = 0;
@@ -82,7 +94,8 @@ struct Mock {
     int32_t setting = 0;
     const char* placeholder = kPlaceholder;
     FLaunch launch;
-    void* panel_list = nullptr;
+    int32_t local_player_index = 3;
+    std::map<int32_t, void*> players_by_index;
     std::map<void*, void*> selected;
 
     int orig_calls = 0;
@@ -116,7 +129,21 @@ int32_t f_base_stat(void* u, intptr_t stat, int32_t layer) {
     return it == M.gold.end() ? 0 : it->second;
 }
 const char* f_asset_name(void* ref) { return static_cast<FModelRef*>(ref)->model->asset; }
-void* f_panel_list(void*) { return M.panel_list; }
+uint64_t f_panel_tab_count(void* p) { return p ? static_cast<FPanel*>(p)->tabs.size() : 0; }
+bool f_panel_prev_ladder(void* p) { return p && static_cast<FPanel*>(p)->prev_ladder; }
+uint8_t f_panel_category(void* p) { return p ? static_cast<FPanel*>(p)->category : 0; }
+void* f_panel_selected_tab(void* p) {
+    if (!p) return nullptr;
+    auto* panel = static_cast<FPanel*>(p);
+    if (panel->use_explicit_selected) return panel->explicit_selected;
+    const uint64_t idx = panel->prev_ladder ? panel->prev_ladder_tab_index : panel->active_tab_index;
+    return idx < panel->tabs.size() ? panel->tabs[idx] : nullptr;
+}
+int32_t f_local_player_index() { return M.local_player_index; }
+void* f_player_by_index(int32_t idx) {
+    auto it = M.players_by_index.find(idx);
+    return it == M.players_by_index.end() ? nullptr : it->second;
+}
 void* f_get_launch() { return &M.launch; }
 uint32_t f_key(uint32_t vk) { return M.keys.count(vk) ? M.keys[vk] : 0; }
 int32_t f_setting() { return M.setting; }
@@ -184,7 +211,7 @@ void (*vp(F* f))(void) {
 
 ol::cr::ExportTable* g_exports = nullptr;
 
-void setup(const std::set<std::string>& skip = {}) {
+void setup(const std::set<std::string>& skip = {}, intptr_t entry_size = static_cast<intptr_t>(sizeof(FTabNode*))) {
     M = Mock{};
     ol::cr::stash::reset_for_tests();
     ol::cr::Bindings b;
@@ -209,7 +236,12 @@ void setup(const std::set<std::string>& skip = {}) {
     fn("game.fn.unit_get_inventory", vp(&f_get_inventory));
     fn("game.fn.unit_get_base_stat", vp(&f_base_stat));
     fn("game.fn.model_component_asset_name", vp(&f_asset_name));
-    fn("game.fn.stash_panel_tab_list", vp(&f_panel_list));
+    fn("game.fn.stash_panel_tab_count", vp(&f_panel_tab_count));
+    fn("game.fn.stash_panel_prev_ladder", vp(&f_panel_prev_ladder));
+    fn("game.fn.stash_panel_category", vp(&f_panel_category));
+    fn("game.fn.stash_panel_selected_tab", vp(&f_panel_selected_tab));
+    fn("game.fn.client_local_player_index", vp(&f_local_player_index));
+    fn("game.fn.client_player_by_index", vp(&f_player_by_index));
     fn("game.fn.get_launch_parameters", vp(&f_get_launch));
     fn("core.settings.add_shared_tabs", vp(&f_setting));
     fn("core.paths.stash_placeholder_definition", vp(&f_placeholder));
@@ -231,12 +263,14 @@ void setup(const std::set<std::string>& skip = {}) {
     fld("game.field.unit_translation.unit", offsetof(FRecord, unit));
     fld("game.field.shared_tab_list.entries", offsetof(FList, entries));
     fld("game.field.shared_tab_list.count", offsetof(FList, count));
-    fld("game.field.shared_tab_entry.unit_id", offsetof(FEntry, unit_id));
+    fld("game.field.shared_tab_entry.unit_id", offsetof(FTabNode, unit_id));
+    fld("game.field.stash_panel.active_tab_index", offsetof(FPanel, active_tab_index));
+    fld("game.field.stash_panel.prev_ladder_tab_index", offsetof(FPanel, prev_ladder_tab_index));
     fld("game.field.launch_params.extra_shared_tabs", offsetof(FLaunch, extra_tabs));
     cst("game.const.state_shared_stash", kStateShared);
     cst("game.const.unit_kind_player", kPlayer);
     cst("game.const.unit_kind_item", kItem);
-    cst("game.const.shared_tab_entry_size", sizeof(FEntry));
+    cst("game.const.shared_tab_entry_size", entry_size);
     delete g_exports;
     g_exports = new ol::cr::ExportTable();
     ol_cr_register_stash(g_exports->get(), b.get());
@@ -559,7 +593,10 @@ void v225_139_unresolved() {
 void v226_139_body_shown() {
     setup();
     ItemWorld w;
-    exp<SelectFn>(138)(nullptr, &w.tab_a);
+    FTabNode node_a{0, w.tab_a.id, 1};
+    FPanel panel;
+    panel.tabs = {&node_a};
+    exp<SelectFn>(138)(&panel, &w.hero);
     w.reset(&w.inv_a, 0);
     CR_CHECK(!w.translate());
     w.reset(&w.inv_b, 0);
@@ -619,17 +656,20 @@ void v232_141_empty_tabs_dropped() {
     M.units = {{11, &full}, {12, &empty}, {13, &rich}};
     M.inventories = {{&full, &inv_full}, {&empty, &inv_empty}};
     M.gold[&rich] = 5;
-    FEntry e[5] = {{0, 1}, {99, 2}, {11, 3}, {12, 4}, {13, 5}};
-    FList list{e, 5, 5};
+    FTabNode nodes[5] = {{0, 0, 1}, {0, 99, 2}, {0, 11, 3}, {0, 12, 4}, {0, 13, 5}};
+    FTabNode* e[6] = {&nodes[0], nullptr, &nodes[1], &nodes[2], &nodes[3], &nodes[4]};
+    FList list{e, 6, 6};
     int player_inv = 0;
     CR_CHECK(exp<BuildFn>(141)(&list, &player_inv) == &list);
     CR_CHECK_EQ(M.orig_calls, 1);
     CR_CHECK(M.last_b == &player_inv);
     CR_CHECK_EQ(list.count, uint64_t{2});
-    CR_CHECK_EQ(e[0].unit_id, 11u);
-    CR_CHECK_EQ(e[0].tag, 3u);
-    CR_CHECK_EQ(e[1].unit_id, 13u);
-    CR_CHECK_EQ(e[1].tag, 5u);
+    CR_CHECK(e[0] == &nodes[2]);
+    CR_CHECK_EQ(e[0]->unit_id, 11u);
+    CR_CHECK_EQ(e[0]->tag, 3u);
+    CR_CHECK(e[1] == &nodes[4]);
+    CR_CHECK_EQ(e[1]->unit_id, 13u);
+    CR_CHECK_EQ(e[1]->tag, 5u);
 }
 
 void v233_141_bad_inventory_magic() {
@@ -641,7 +681,8 @@ void v233_141_bad_inventory_magic() {
     inv.tag = 0x7;
     M.units[21] = &u;
     M.inventories[&u] = &inv;
-    FEntry e[1] = {{21, 0}};
+    FTabNode n{0, 21, 0};
+    FTabNode* e[1] = {&n};
     FList list{e, 1, 1};
     exp<BuildFn>(141)(&list, nullptr);
     CR_CHECK_EQ(list.count, uint64_t{0});
@@ -649,10 +690,22 @@ void v233_141_bad_inventory_magic() {
 
 void v234_141_original_unbound() {
     setup({"game.slot.build_shared_tab_list"});
-    FEntry e[2] = {{0, 0}, {0, 0}};
+    FTabNode n0{0, 0, 0}, n1{0, 0, 0};
+    FTabNode* e[2] = {&n0, &n1};
     FList list{e, 2, 2};
     CR_CHECK(exp<BuildFn>(141)(&list, nullptr) == &list);
     CR_CHECK_EQ(list.count, uint64_t{2});
+}
+
+void v282_141_small_entry_size_fail_closed() {
+    setup({}, static_cast<intptr_t>(sizeof(void*) - 1));
+    FTabNode n0{0, 0, 0}, n1{0, 0, 0};
+    FTabNode* e[2] = {&n0, &n1};
+    FList list{e, 2, 2};
+    CR_CHECK(exp<BuildFn>(141)(&list, nullptr) == &list);
+    CR_CHECK(exp<BuildFn>(141)(&list, nullptr) == &list);
+    CR_CHECK_EQ(list.count, uint64_t{2});
+    CR_CHECK_EQ(count_logs("ERROR", "game.const.shared_tab_entry_size is unbound"), size_t{1});
 }
 
 /* ── 142 ─────────────────────────────────────────────────────────────── */
@@ -670,118 +723,201 @@ void v235_142_forward() {
 void v236_138_select_body() {
     setup();
     ItemWorld w;
-    int panel = 0;
-    CR_CHECK_EQ(exp<SelectFn>(138)(&panel, &w.tab_b), M.ret);
+    FTabNode node_b{0, w.tab_b.id, 0};
+    FPanel panel;
+    panel.tabs = {&node_b};
+    CR_CHECK_EQ(exp<SelectFn>(138)(&panel, &w.hero), M.ret);
     CR_CHECK(M.last_a == &panel);
-    CR_CHECK(M.last_b == &w.tab_b);
+    CR_CHECK(M.last_b == &w.hero);
     w.reset(&w.inv_b, 0);
     CR_CHECK(!w.translate());
+    w.reset(&w.inv_a, 0);
+    CR_CHECK(w.translate());
 }
 
 void v237_138_unresolved() {
     setup();
-    int panel = 0;
+    FPanel panel;
+    panel.use_explicit_selected = true;
+    panel.explicit_selected = nullptr;
     exp<SelectFn>(138)(&panel, nullptr);
     CR_CHECK_EQ(M.orig_calls, 1);
     ItemWorld w;
     w.reset(&w.inv_hero, 4);
     CR_CHECK(!w.translate());
+    w.reset(&w.inv_a, 0);
+    CR_CHECK(w.translate());
+}
+
+void v283_138_non_shared_category_and_unbound() {
+    setup();
+    ItemWorld w;
+    FTabNode node_a{0, w.tab_a.id, 0};
+    FPanel panel;
+    panel.category = 0;
+    panel.tabs = {&node_a};
+    exp<SelectFn>(138)(&panel, &w.hero);
+    w.reset(&w.inv_a, 0);
+    CR_CHECK(w.translate());
+    w.reset(&w.inv_hero, 4);
+    CR_CHECK(!w.translate());
+
+    for (const char* missing :
+         {"game.fn.stash_panel_category", "game.fn.stash_panel_selected_tab", "game.field.shared_tab_entry.unit_id"}) {
+        setup({missing});
+        ItemWorld w2;
+        FTabNode n{0, w2.tab_a.id, 0};
+        FPanel p;
+        p.category = 1;
+        p.tabs = {&n};
+        exp<SelectFn>(138)(&p, &w2.hero);
+        exp<SelectFn>(138)(&p, &w2.hero);
+        CR_CHECK_EQ(M.orig_calls, 2);
+        CR_CHECK_EQ(count_logs("ERROR", (std::string(missing) + " is unbound").c_str()), size_t{1});
+        w2.reset(&w2.inv_a, 0);
+        CR_CHECK(w2.translate());
+        w2.reset(&w2.inv_hero, 4);
+        CR_CHECK(!w2.translate());
+    }
 }
 
 /* ── 135 ─────────────────────────────────────────────────────────────── */
 
 struct Tabs {
+    FUnit local_player{static_cast<int32_t>(kPlayer), 1};
     FUnit bodies[12];
-    FEntry e[12];
-    FList list{e, 12, 12};
+    FTabNode nodes[12];
     Tabs() {
+        M.players_by_index[M.local_player_index] = &local_player;
         for (uint32_t i = 0; i < 12; ++i) {
             bodies[i].id = 300 + i;
-            e[i].unit_id = 300 + i;
+            nodes[i].unit_id = 300 + i;
             M.units[300 + i] = &bodies[i];
         }
-        M.panel_list = &list;
+    }
+    FPanel make_panel(bool prev_ladder = false) {
+        FPanel p;
+        p.category = 1;
+        p.prev_ladder = prev_ladder;
+        for (uint32_t i = 0; i < 12; ++i) p.tabs.push_back(&nodes[i]);
+        return p;
     }
 };
 
-int32_t step(void* panel, bool direction, bool wrap) {
+uint64_t step(FPanel* panel, bool direction, bool wrap) {
     exp<StepFn>(135)(panel, direction, wrap);
-    const auto it = M.selected.find(panel);
-    if (it == M.selected.end() || !it->second) return 0;
-    return static_cast<int32_t>(static_cast<FUnit*>(it->second)->id) - 300;
+    return panel->prev_ladder ? panel->prev_ladder_tab_index : panel->active_tab_index;
 }
 
 void v238_135_no_panel_or_list() {
     setup();
     exp<StepFn>(135)(nullptr, true, false);
-    int panel = 0;
-    exp<StepFn>(135)(&panel, true, false);
+    FPanel empty_panel;
+    exp<StepFn>(135)(&empty_panel, true, false);
     CR_CHECK_EQ(M.orig_calls, 0);
 }
 
 void v239_135_single_steps_stop_at_ends() {
     setup();
     Tabs t;
-    int panel = 0;
-    CR_CHECK_EQ(step(&panel, false, false), 0);
-    CR_CHECK_EQ(step(&panel, true, false), 1);
-    CR_CHECK_EQ(step(&panel, true, false), 2);
-    CR_CHECK_EQ(step(&panel, false, false), 1);
+    FPanel panel = t.make_panel();
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{0});
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{1});
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{2});
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{1});
     for (int i = 0; i < 20; ++i) step(&panel, true, false);
-    CR_CHECK_EQ(step(&panel, true, false), 11);
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{11});
 }
 
 void v240_135_ctrl_shift() {
     setup();
     Tabs t;
-    int panel = 0;
+    FPanel panel = t.make_panel();
     M.keys[0x11] = 0x8000;
-    CR_CHECK_EQ(step(&panel, true, false), 10);
-    CR_CHECK_EQ(step(&panel, true, false), 11);
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{10});
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{11});
     M.keys.clear();
     M.keys[0x10] = 0x8000;
-    CR_CHECK_EQ(step(&panel, false, false), 6);
-    CR_CHECK_EQ(step(&panel, false, false), 1);
-    CR_CHECK_EQ(step(&panel, false, false), 0);
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{6});
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{1});
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{0});
 }
 
 void v241_135_wrap() {
     setup();
     Tabs t;
-    int panel = 0;
+    FPanel panel = t.make_panel();
     M.keys[0x11] = 0x8000;
-    CR_CHECK_EQ(step(&panel, false, true), 11);
-    CR_CHECK_EQ(step(&panel, true, true), 0);
-    CR_CHECK_EQ(step(&panel, true, true), 1);
+    CR_CHECK_EQ(step(&panel, false, true), uint64_t{11});
+    CR_CHECK_EQ(step(&panel, true, true), uint64_t{0});
+    CR_CHECK_EQ(step(&panel, true, true), uint64_t{1});
 }
 
 void v242_135_change_selects_tab() {
     setup();
     Tabs t;
-    int panel = 0;
-    CR_CHECK_EQ(step(&panel, true, false), 1);
+    FPanel panel = t.make_panel();
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{1});
     CR_CHECK_EQ(M.orig_calls, 1);
     CR_CHECK(M.last_a == &panel);
-    CR_CHECK(M.last_b == &t.bodies[1]);
-    CR_CHECK_EQ(step(&panel, false, false), 0);
-    CR_CHECK_EQ(step(&panel, false, false), 0);
+    CR_CHECK(M.last_b == &t.local_player);
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{0});
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{0});
     CR_CHECK_EQ(M.orig_calls, 2);
     ItemWorld w;
-    FInv inv0;
+    FInv inv0, inv1;
     inv0.owner = &t.bodies[0];
+    inv1.owner = &t.bodies[1];
     M.in_state.insert(&t.bodies[0]);
+    M.in_state.insert(&t.bodies[1]);
     w.reset(&inv0, 0);
     CR_CHECK(!w.translate());
+    w.reset(&inv1, 0);
+    CR_CHECK(w.translate());
 }
 
 void v243_135_per_panel_index() {
     setup();
     Tabs t;
-    int p1 = 0, p2 = 0;
+    FPanel p1 = t.make_panel(), p2 = t.make_panel();
     step(&p1, true, false);
     step(&p1, true, false);
-    CR_CHECK_EQ(step(&p2, true, false), 1);
-    CR_CHECK_EQ(step(&p1, true, false), 3);
+    CR_CHECK_EQ(step(&p2, true, false), uint64_t{1});
+    CR_CHECK_EQ(step(&p1, true, false), uint64_t{3});
+}
+
+void v284_135_prev_ladder_and_out_of_range() {
+    setup();
+    Tabs t;
+    FPanel panel = t.make_panel(true);
+    panel.active_tab_index = 4;
+    panel.prev_ladder_tab_index = 2;
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{3});
+    CR_CHECK_EQ(panel.active_tab_index, uint64_t{4});
+    CR_CHECK_EQ(panel.prev_ladder_tab_index, uint64_t{3});
+    CR_CHECK(M.last_a == &panel);
+    CR_CHECK(M.last_b == &t.local_player);
+    panel.prev_ladder_tab_index = 99;
+    CR_CHECK_EQ(step(&panel, false, false), uint64_t{10});
+}
+
+void v285_135_unbound_fail_closed() {
+    for (const char* missing : {"game.fn.stash_panel_tab_count", "game.fn.stash_panel_prev_ladder",
+                                "game.field.stash_panel.active_tab_index",
+                                "game.field.stash_panel.prev_ladder_tab_index", "game.fn.client_local_player_index",
+                                "game.fn.client_player_by_index", "game.slot.select_stash_panel_unit"}) {
+        setup({missing});
+        Tabs t;
+        FPanel panel = t.make_panel();
+        panel.active_tab_index = 2;
+        panel.prev_ladder_tab_index = 3;
+        exp<StepFn>(135)(&panel, true, false);
+        exp<StepFn>(135)(&panel, true, false);
+        CR_CHECK_EQ(panel.active_tab_index, uint64_t{2});
+        CR_CHECK_EQ(panel.prev_ladder_tab_index, uint64_t{3});
+        CR_CHECK_EQ(M.orig_calls, 0);
+        CR_CHECK_EQ(count_logs("ERROR", (std::string(missing) + " is unbound").c_str()), size_t{1});
+    }
 }
 
 /* ── Game creation and registration ──────────────────────────────────── */
@@ -789,10 +925,13 @@ void v243_135_per_panel_index() {
 void v245_game_creation_resets() {
     setup();
     ItemWorld w;
+    FTabNode node_a{0, w.tab_a.id, 0};
+    FPanel panel;
+    panel.tabs = {&node_a};
     int h = 0;
     ol::cr::stash::note_tab_body(77);
     ol::cr::stash::detach_entity(&h);
-    exp<SelectFn>(138)(nullptr, &w.tab_a);
+    exp<SelectFn>(138)(&panel, &w.hero);
     ol::cr::stash::reset_tab_tracking();
     CR_CHECK(!ol::cr::stash::is_tab_body(77));
     CR_CHECK(!ol::cr::stash::is_detached(&h));
@@ -885,31 +1024,26 @@ void v271_139_without_instance_key() {
     CR_CHECK_EQ(count_logs("ERROR", "game.field.unit.instance_key is unbound"), size_t{1});
 }
 
-/* V272: 135 steps from the tab 138 selected on the same panel. */
+/* V272: 135 steps from the panel's active tab index. */
 void v272_135_steps_from_selected_tab() {
     setup();
     Tabs t;
-    int p1 = 0, p2 = 0;
-    auto select = exp<SelectFn>(138);
-    select(&p1, &t.bodies[5]);
-    CR_CHECK_EQ(step(&p1, true, false), 6);
-    select(&p1, &t.bodies[5]);
-    CR_CHECK_EQ(step(&p1, false, false), 4);
-    FUnit stray{static_cast<int32_t>(kPlayer), 9999};
-    select(&p1, &stray);
-    select(&p1, nullptr);
-    CR_CHECK_EQ(step(&p1, true, false), 5);
-    CR_CHECK_EQ(step(&p2, true, false), 1);
+    FPanel p1 = t.make_panel(), p2 = t.make_panel();
+    p1.active_tab_index = 5;
+    CR_CHECK_EQ(step(&p1, true, false), uint64_t{6});
+    p1.active_tab_index = 5;
+    CR_CHECK_EQ(step(&p1, false, false), uint64_t{4});
+    CR_CHECK_EQ(step(&p2, true, false), uint64_t{1});
 }
 
-/* V273: game creation keeps 135's tab index. */
+/* V273: game creation preserves the panel's tab index. */
 void v273_game_creation_keeps_tab_index() {
     setup();
     Tabs t;
-    int panel = 0;
-    exp<SelectFn>(138)(&panel, &t.bodies[5]);
+    FPanel panel = t.make_panel();
+    panel.active_tab_index = 5;
     ol::cr::stash::reset_tab_tracking();
-    CR_CHECK_EQ(step(&panel, true, false), 6);
+    CR_CHECK_EQ(step(&panel, true, false), uint64_t{6});
 }
 
 /* V274: 140 swallows only handles detached since the last game creation. */
@@ -949,8 +1083,8 @@ void v276_items_hidden_until_a_tab_is_shown() {
     setup();
     Tabs t;
     ItemWorld w;
-    int panel = 0;
-    exp<SelectFn>(138)(&panel, &w.tab_a);
+    FPanel panel = t.make_panel();
+    exp<SelectFn>(138)(&panel, &w.hero);
     ol::cr::stash::reset_tab_tracking();
     w.reset(&w.inv_a, 0);
     CR_CHECK(w.translate());
@@ -971,14 +1105,16 @@ constexpr uint64_t reg(uint32_t low, uint32_t width) {
 void v278_135_byte_flags() {
     setup();
     Tabs t;
-    int panel = 0;
+    FPanel panel = t.make_panel();
     auto raw = exp<void(void*, uint64_t, uint64_t)>(135);
-    exp<SelectFn>(138)(&panel, &t.bodies[5]);
+    panel.active_tab_index = 5;
     raw(&panel, reg(0, 8), reg(0, 8));
-    CR_CHECK(M.last_b == &t.bodies[4]);
+    CR_CHECK_EQ(panel.active_tab_index, uint64_t{4});
+    CR_CHECK(M.last_b == &t.local_player);
     M.keys[0x11] = 0x8000;
     raw(&panel, reg(1, 8), reg(0, 8));
-    CR_CHECK(M.last_b == &t.bodies[11]);
+    CR_CHECK_EQ(panel.active_tab_index, uint64_t{11});
+    CR_CHECK(M.last_b == &t.local_player);
 }
 
 /* V279: 139 forwards its fourth argument as a byte flag. */
@@ -1009,6 +1145,20 @@ void v280_140_argument_widths() {
         CR_CHECK_EQ(static_cast<uint32_t>(M.last_c), 0x80000005u);
         CR_CHECK_EQ(M.last_flag, flag != 0);
     }
+}
+
+void v286_placeholder_json_has_unit_root_component() {
+    std::ifstream in(OL_STASH_PLACEHOLDER_PATH);
+    CR_CHECK(in.good());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string body = ss.str();
+    CR_CHECK(body.find("\"UnitDefinition\"") != std::string::npos);
+    const size_t first_root = body.find("\"UnitRootComponent\"");
+    CR_CHECK(first_root != std::string::npos);
+    CR_CHECK(body.find("\"UnitRootComponent\"", first_root + 1) == std::string::npos);
+    CR_CHECK(body.find("\"state_machine_filename\": \"\"") != std::string::npos);
+    CR_CHECK(body.find("\"models\": []") != std::string::npos);
 }
 
 } // namespace
@@ -1045,15 +1195,19 @@ int main() {
     v232_141_empty_tabs_dropped();
     v233_141_bad_inventory_magic();
     v234_141_original_unbound();
+    v282_141_small_entry_size_fail_closed();
     v235_142_forward();
     v236_138_select_body();
     v237_138_unresolved();
+    v283_138_non_shared_category_and_unbound();
     v238_135_no_panel_or_list();
     v239_135_single_steps_stop_at_ends();
     v240_135_ctrl_shift();
     v241_135_wrap();
     v242_135_change_selects_tab();
     v243_135_per_panel_index();
+    v284_135_prev_ladder_and_out_of_range();
+    v285_135_unbound_fail_closed();
     v245_game_creation_resets();
     v246_registers_eight();
     v247_136_no_entity();
@@ -1069,6 +1223,7 @@ int main() {
     v278_135_byte_flags();
     v279_139_argument_widths();
     v280_140_argument_widths();
+    v286_placeholder_json_has_unit_root_component();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 add_library(ol_cr_items STATIC
   items.cpp
+  item_stat_ranges.cpp
 )
 
 target_link_libraries(ol_cr_items PUBLIC ol_cr_seam)

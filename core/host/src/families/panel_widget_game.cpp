@@ -6,6 +6,8 @@
 
 #include "panel_widget_game.h"
 
+#include <openloader/runtime/resource_service.h>
+
 #include <climits>
 #include <cstring>
 #include <iterator>
@@ -29,19 +31,14 @@ namespace {
 constexpr size_t MaxLayoutSize = 0x1000;
 constexpr size_t MaxChildren   = 0x400;
 
-using FindPanelFn   = void* (*)(void* root, const char* name);
-using FindChildFn   = void* (*)(void* widget, const char* name);
-using InputTypeFn   = void* (*)();
-using MakeKeyFn     = void (*)(void* key, const char* text);
-using MakeMessageFn = void (*)(void* message, void* target, void* command);
-using SetTextFn     = void (*)(void* message, const char* text);
-using PostFn        = void (*)(void* message);
-using ReleaseFn     = void (*)(void* zero, uintptr_t field);
-using RefreshFn     = void (*)(void* widget, uint32_t arg);
-using SetSizeFn     = void (*)(void* widget, const int32_t* size);
-using SetPageFn     = void (*)(void* widget, const void* page);
-using TypeOfFn      = void* (*)(void* widget);
-using SetFlagFn     = void (*)(void* widget, bool value);
+using FindPanelFn = void* (*)(void* root, const char* name);
+using FindChildFn = void* (*)(void* widget, const char* name);
+using InputTypeFn = void* (*)();
+using RefreshFn   = void (*)(void* widget, uint32_t arg);
+using SetSizeFn   = void (*)(void* widget, const int32_t* size);
+using SetPageFn   = void (*)(void* widget, const void* page);
+using TypeOfFn    = void* (*)(void* widget);
+using SetFlagFn   = void (*)(void* widget, bool value);
 
 // Resolves names and remembers the first one the host does not bind.
 class Binder {
@@ -49,26 +46,26 @@ public:
 	explicit Binder(const GameSymbols& symbols) noexcept : symbols_(symbols) {}
 
 	template <class F>
-	F Fn(const char* name) {
+	F Fn(const char* name) noexcept {
 		const F fn = symbols_.Fn<F>(name);
 		Note(fn != nullptr, name);
 		return fn;
 	}
 
-	void* Var(const char* name) {
+	void* Var(const char* name) noexcept {
 		void* var = symbols_.Var(name);
 		Note(var != nullptr, name);
 		return var;
 	}
 
-	size_t Field(const char* name) {
+	size_t Field(const char* name) noexcept {
 		const auto offset = symbols_.Field(name);
 		Note(offset.has_value(), name);
 		return offset.value_or(0);
 	}
 
 	// A layout size or slot offset the host binds; zero and anything above the layout limit count as unbound.
-	size_t Const(const char* name, size_t min = 1, size_t max = MaxLayoutSize) {
+	size_t Const(const char* name, size_t min = 1, size_t max = MaxLayoutSize) noexcept {
 		const auto value = symbols_.Const(name);
 		const bool ok    = value.has_value() && *value >= min && *value <= max;
 		Note(ok, name);
@@ -76,20 +73,21 @@ public:
 	}
 
 	// A bound value the layout cannot hold counts as unbound.
-	void Reject(const char* name) { Note(false, name); }
+	void Reject(const char* name) noexcept { Note(false, name); }
 
-	[[nodiscard]] bool Ok() const noexcept { return missing_.empty(); }
-	[[nodiscard]] const std::string& Missing() const noexcept { return missing_; }
+	[[nodiscard]] const GameSymbols& Symbols() const noexcept { return symbols_; }
+	[[nodiscard]] bool Ok() const noexcept { return missing_ == nullptr; }
+	[[nodiscard]] const char* Missing() const noexcept { return missing_ != nullptr ? missing_ : ""; }
 
 private:
-	void Note(bool bound, const char* name) {
-		if (!bound && missing_.empty()) {
+	void Note(bool bound, const char* name) noexcept {
+		if (!bound && missing_ == nullptr) {
 			missing_ = name;
 		}
 	}
 
 	const GameSymbols& symbols_;
-	std::string        missing_;
+	const char*        missing_ = nullptr;
 };
 
 template <class T>
@@ -122,50 +120,14 @@ private:
 	FindPanelFn  find_;
 };
 
-// The native message object: two name keys, a command, optional text, released through its own field.
-class MessageSender {
-public:
-	explicit MessageSender(Binder& bind)
-		: makeKey_(bind.Fn<MakeKeyFn>("game.fn.ui_message_make_key")), make_(bind.Fn<MakeMessageFn>("game.fn.ui_message_make")),
-		  setText_(bind.Fn<SetTextFn>("game.fn.ui_message_set_argument")), post_(bind.Fn<PostFn>("game.fn.ui_message_post")),
-		  release_(bind.Fn<ReleaseFn>("game.fn.ui_message_release")), messageSize_(bind.Const("game.const.ui_message_size")),
-		  keySize_(bind.Const("game.const.ui_message_key_size")), releaseField_(bind.Field("game.field.ui_message.release")) {
-		if (releaseField_ + sizeof(uintptr_t) > messageSize_) {
-			bind.Reject("game.field.ui_message.release");
-		}
+UiMessageSender BindMessageSender(Binder& bind) noexcept {
+	const char*     missing = nullptr;
+	UiMessageSender sender  = UiMessageSender::TryBind(bind.Symbols(), missing);
+	if (!sender.IsBound()) {
+		bind.Reject(missing);
 	}
-
-	// Builds the message, posts it, and releases what it owns. True when the message held a release member.
-	bool Send(const char* target, const char* command, const char* text) const noexcept {
-		try {
-			std::vector<uint8_t> targetKey(keySize_), commandKey(keySize_), message(messageSize_);
-			makeKey_(targetKey.data(), target);
-			makeKey_(commandKey.data(), command);
-			make_(message.data(), targetKey.data(), commandKey.data());
-			if (text != nullptr) {
-				setText_(message.data(), text);
-			}
-			post_(message.data());
-			const auto field = Read<uintptr_t>(message.data(), releaseField_);
-			if (field != 0) {
-				release_(nullptr, field);
-			}
-			return field != 0;
-		} catch (...) {
-			return false;
-		}
-	}
-
-private:
-	MakeKeyFn     makeKey_;
-	MakeMessageFn make_;
-	SetTextFn     setText_;
-	PostFn        post_;
-	ReleaseFn     release_;
-	size_t        messageSize_;
-	size_t        keySize_;
-	size_t        releaseField_;
-};
+	return sender;
+}
 
 class RootPresence final : public RootUi {
 public:
@@ -179,7 +141,7 @@ private:
 class HostWidgetGame final : public frontend::WidgetGame {
 public:
 	HostWidgetGame(Binder& bind, const UiThreadMark& thread)
-		: thread_(thread), root_(bind), message_(bind), findChild_(bind.Fn<FindChildFn>("game.fn.widget_find_child")),
+		: thread_(thread), root_(bind), message_(BindMessageSender(bind)), findChild_(bind.Fn<FindChildFn>("game.fn.widget_find_child")),
 		  inputType_(bind.Fn<InputTypeFn>("game.fn.input_text_box_type")), rect_(bind.Field("game.field.widget.rect")),
 		  inputText_(bind.Field("game.field.widget.input_text")), setEnabledSlot_(bind.Const("game.const.widget_vtable_set_enabled")),
 		  setVisibleSlot_(bind.Const("game.const.widget_vtable_set_visible")), typeSlot_(bind.Const("game.const.widget_vtable_type_info")),
@@ -250,7 +212,7 @@ private:
 
 	const UiThreadMark& thread_;
 	RootLookup          root_;
-	MessageSender       message_;
+	UiMessageSender     message_;
 	FindChildFn         findChild_;
 	InputTypeFn         inputType_;
 	size_t              rect_;
@@ -289,10 +251,10 @@ struct GridLayout {
 
 class HostPanelGame final : public frontend::PanelGame {
 public:
-	explicit HostPanelGame(Binder& bind)
-		: root_(bind), visible_(bind.Field("game.field.widget.visible")), active_(bind.Field("game.field.widget.active")), message_(bind),
-		  refresh_(bind.Fn<RefreshFn>("game.fn.controller_overlay_refresh")),
-		  refreshArg_(bind.Field("game.field.controller_overlay.refresh_arg")), grid_(bind) {}
+	explicit HostPanelGame(Binder& bind, runtime::ResourceServiceProvider* resources = nullptr)
+		: root_(bind), visible_(bind.Field("game.field.widget.visible")), active_(bind.Field("game.field.widget.active")),
+		  message_(BindMessageSender(bind)), refresh_(bind.Fn<RefreshFn>("game.fn.controller_overlay_refresh")),
+		  refreshArg_(bind.Field("game.field.controller_overlay.refresh_arg")), grid_(bind), resources_(resources) {}
 
 	[[nodiscard]] bool HasRootUi() noexcept override { return root_.Root() != nullptr; }
 
@@ -312,8 +274,20 @@ public:
 		return frontend::PanelMessageReport {message_.Send("PanelManager", PanelCommands[index], name.c_str())};
 	}
 
-	// No resource cache of the game's own to ask: the state is unknown.
-	[[nodiscard]] uint32_t ResourceStatus(const std::string&) noexcept override { return 3; }
+	[[nodiscard]] uint32_t ResourceStatus(const std::string& name) noexcept override {
+		if (resources_ == nullptr) {
+			return 3;
+		}
+		try {
+			if (resources_->Resolve("data/global/ui/layouts/" + name + "hd.json")
+			    || resources_->Resolve("data/global/ui/layouts/" + name + ".json")) {
+				return 1;
+			}
+			return 0;
+		} catch (...) {
+			return 3;
+		}
+	}
 
 	void RefreshControllerOverlay() noexcept override {
 		auto* widget = static_cast<uint8_t*>(root_.FindPanel("ControllerOverlay"));
@@ -344,29 +318,12 @@ public:
 		return widget != nullptr ? Read<uint8_t>(widget, grid_.mode) : uint8_t {0};
 	}
 
-private:
-	// The panel's child of the grid widget type whose parent is the panel and whose name matches.
-	[[nodiscard]] uint8_t* FindGridChild(uint8_t* panel, const char* name) const noexcept {
-		const auto children = Read<uint8_t* const*>(panel, grid_.children);
-		const auto count    = Read<uint64_t>(panel, grid_.childCount);
-		if (name == nullptr || count == 0 || count > MaxChildren || children == nullptr) {
-			return nullptr;
-		}
-		for (uint64_t i = 0; i < count; ++i) {
-			uint8_t* child = children[i];
-			if (child == nullptr || Read<const uint8_t*>(child, 0) != grid_.vtable || Read<uint8_t*>(child, grid_.parent) != panel) {
-				continue;
-			}
-			const auto childName = Read<const char*>(child, grid_.name);
-			if (std::strcmp(childName != nullptr ? childName : "", name) == 0) {
-				return child;
-			}
-		}
-		return nullptr;
-	}
-
 	// Scales the cell size by the page size, hands size and page to the game, then checks the widget took both.
-	[[nodiscard]] uint32_t ApplyGrid(uint8_t* widget, const frontend::PanelPageGrid& grid) const noexcept {
+	[[nodiscard]] uint32_t ApplyGrid(void* widgetPtr, const frontend::PanelPageGrid& grid) noexcept override {
+		if (widgetPtr == nullptr) {
+			return 1u;
+		}
+		auto*      widget  = static_cast<uint8_t*>(widgetPtr);
 		const auto columns = static_cast<int32_t>(grid.width);
 		const auto rows    = static_cast<int32_t>(grid.height);
 		const auto cellW   = Read<int32_t>(widget, grid_.cellWidth);
@@ -390,13 +347,44 @@ private:
 		return ok ? 0u : 3u;
 	}
 
-	RootLookup    root_;
-	size_t        visible_;
-	size_t        active_;
-	MessageSender message_;
+	[[nodiscard]] bool GridAcceptsPage(const void* widget, const frontend::PanelPageGrid& page) noexcept override {
+		return widget != nullptr && page.page != nullptr && page.width > 0 && page.height > 0 && GridMode(widget) == 0;
+	}
+
+	[[nodiscard]] bool IsStockInventoryOpen() noexcept override {
+		const auto panel = FindPanel("InventoryPanel");
+		return panel && panel->visible && panel->active;
+	}
+
+private:
+	// The panel's child of the grid widget type whose parent is the panel and whose name matches.
+	[[nodiscard]] uint8_t* FindGridChild(uint8_t* panel, const char* name) const noexcept {
+		const auto children = Read<uint8_t* const*>(panel, grid_.children);
+		const auto count    = Read<uint64_t>(panel, grid_.childCount);
+		if (name == nullptr || count == 0 || count > MaxChildren || children == nullptr) {
+			return nullptr;
+		}
+		for (uint64_t i = 0; i < count; ++i) {
+			uint8_t* child = children[i];
+			if (child == nullptr || Read<const uint8_t*>(child, 0) != grid_.vtable || Read<uint8_t*>(child, grid_.parent) != panel) {
+				continue;
+			}
+			const auto childName = Read<const char*>(child, grid_.name);
+			if (std::strcmp(childName != nullptr ? childName : "", name) == 0) {
+				return child;
+			}
+		}
+		return nullptr;
+	}
+
+	RootLookup      root_;
+	size_t          visible_;
+	size_t          active_;
+	UiMessageSender message_;
 	RefreshFn     refresh_;
-	size_t        refreshArg_;
-	GridLayout    grid_;
+	size_t                            refreshArg_;
+	GridLayout                        grid_;
+	runtime::ResourceServiceProvider* resources_;
 };
 
 class HostUiMessageReader final : public UiMessageReader {
@@ -439,9 +427,65 @@ private:
 
 }
 
-PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing) {
+UiMessageSender UiMessageSender::TryBind(const GameSymbols& symbols, const char*& missing) noexcept {
+	Binder          bind(symbols);
+	UiMessageSender sender;
+	sender.makeKey_      = bind.Fn<MakeKeyFn>("game.fn.ui_message_make_key");
+	sender.make_         = bind.Fn<MakeMessageFn>("game.fn.ui_message_make");
+	sender.setText_      = bind.Fn<SetTextFn>("game.fn.ui_message_set_argument");
+	sender.post_         = bind.Fn<PostFn>("game.fn.ui_message_post");
+	sender.release_      = bind.Fn<ReleaseFn>("game.fn.ui_message_release");
+	sender.messageSize_  = bind.Const("game.const.ui_message_size");
+	sender.keySize_      = bind.Const("game.const.ui_message_key_size");
+	sender.releaseField_ = bind.Field("game.field.ui_message.release");
+	if (sender.messageSize_ < sizeof(uintptr_t) || sender.releaseField_ > sender.messageSize_ - sizeof(uintptr_t)) {
+		bind.Reject("game.field.ui_message.release");
+	}
+	if (!bind.Ok()) {
+		missing = bind.Missing();
+		return {};
+	}
+	missing = nullptr;
+	return sender;
+}
+
+UiMessageSender UiMessageSender::TryBind(const GameSymbols& symbols) noexcept {
+	const char* missing = nullptr;
+	return TryBind(symbols, missing);
+}
+
+bool UiMessageSender::IsBound() const noexcept {
+	return makeKey_ != nullptr && make_ != nullptr && setText_ != nullptr && post_ != nullptr && release_ != nullptr
+	       && messageSize_ >= sizeof(uintptr_t) && keySize_ != 0 && releaseField_ <= messageSize_ - sizeof(uintptr_t);
+}
+
+bool UiMessageSender::Send(const char* target, const char* command, const char* text) const noexcept {
+	if (!IsBound() || target == nullptr || command == nullptr) {
+		return false;
+	}
+	try {
+		std::vector<uint8_t> targetKey(keySize_), commandKey(keySize_), message(messageSize_);
+		makeKey_(targetKey.data(), target);
+		makeKey_(commandKey.data(), command);
+		make_(message.data(), targetKey.data(), commandKey.data());
+		if (text != nullptr) {
+			setText_(message.data(), text);
+		}
+		post_(message.data());
+		const auto field = Read<uintptr_t>(message.data(), releaseField_);
+		if (field != 0) {
+			release_(nullptr, field);
+		}
+		return field != 0;
+	} catch (...) {
+		return false;
+	}
+}
+
+PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing,
+                                runtime::ResourceServiceProvider* resources) {
 	Binder bind(symbols);
-	auto   game   = std::make_unique<HostPanelGame>(bind);
+	auto   game   = std::make_unique<HostPanelGame>(bind, resources);
 	auto   reader = std::make_unique<HostUiMessageReader>(bind);
 	if (!bind.Ok()) {
 		missing = bind.Missing();

@@ -20,25 +20,53 @@ enum class FaultPolicy : uint8_t {
 [[nodiscard]] const char* FaultPolicyName(FaultPolicy policy) noexcept;
 [[nodiscard]] bool        ParseFaultPolicy(std::string_view text, FaultPolicy& out) noexcept;
 
-enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug };
+enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 
 // [CF-03] The loader settings from OpenLoader.toml, read once at attach. The
 // host never writes the file and never changes this struct afterwards; every
 // consumer holds a const reference. A bad value is replaced by its default and
 // reported in `warnings`.
 //
-//   [core]    log_level = "info"            error | warn | info | debug
+//   [core]    log_level = "info"            error | warn | info | debug | trace
 //             enable_hooks = true
+//             no_dialogs = false
+//             crash_dumps = true
 //   [plugins] load_order = ["a", "*", "z"]
 //             default_fault_policy = "disable"   disable | report
+//             allow_global_extensions = true
+//             allow_mod_extensions = true
 //   [plugins.fault_policy]  "some.plugin" = "report"
 //   [plugins.requires]      "some.plugin" = ["other.plugin"]
 //   [paths]   data_dir = "data"             plain-file root for Resource reads
+//   [diagnostics] probes = false
+//   [ui]      settings_hotkey = "F10"
+//             hide_charselect_online_tabs = true
+//   [backup]  enabled = false
+//             max_backups = 10               1..100
+//             include_shared_stashes = true
 struct HostSettings {
-	LoaderLogLevel           logLevel    = LoaderLogLevel::Info;
-	bool                     enableHooks = true;
+	static constexpr uint16_t kDefaultMultiplayerHostPort = 4000;
+	static constexpr uint16_t kMinMultiplayerHostPort     = 1024;
+	static constexpr uint16_t kMaxMultiplayerHostPort     = 65535;
+
+	LoaderLogLevel           logLevel                   = LoaderLogLevel::Info;
+	bool                     enableHooks                = true;
+	bool                     noDialogs                  = false;
+	bool                     crashDumps                 = true;
+	bool                     allowGlobalExtensions      = true;
+	bool                     allowModExtensions         = true;
+	bool                     diagnosticsProbes          = false;
+	bool                     hideCharSelectOnlineTabs   = true;
+	bool                     showMultiplayerButton      = true;
+	std::string              settingsHotkey             = "F10";
+	uint16_t                 multiplayerHostPort        = kDefaultMultiplayerHostPort;
+	std::string              multiplayerRecentIps;
+	bool                     multiplayerAllowLan        = false;
+	bool                     backupEnabled              = false;
+	uint32_t                 backupMaxBackups           = 10;
+	bool                     backupIncludeSharedStashes = true;
 	std::vector<std::string> loadOrder;
-	FaultPolicy              defaultFaultPolicy = FaultPolicy::Disable;
+	FaultPolicy              defaultFaultPolicy    = FaultPolicy::Disable;
 	std::map<std::string, FaultPolicy>               faultPolicies;
 	std::map<std::string, std::vector<std::string>>  dependencies;
 	// Relative paths resolve against the directory of OpenLoader.toml (or the

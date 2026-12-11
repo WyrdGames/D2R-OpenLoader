@@ -206,6 +206,7 @@ void Renderer::run() {
     const uint64_t orderCount = cfld<uint64_t>(tables_, g_ws.f_dt_statOrderCount);
     if (orderCount == 0) return;
     const auto* order = cfld<const int16_t*>(tables_, g_ws.f_dt_statOrder);
+    if (!order) return;
     const uint64_t statCount = cfld<uint64_t>(tables_, g_ws.f_dt_itemStatCostCount);
     const WideVec& span = span_of(req_.statList);
     const uint64_t cap = static_cast<uint64_t>(static_cast<uint32_t>(req_.capacity));

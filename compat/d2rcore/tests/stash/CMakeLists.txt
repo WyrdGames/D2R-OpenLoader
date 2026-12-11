@@ -23,6 +23,10 @@ target_include_directories(ol_cr_stash_tests PRIVATE
 
 target_compile_features(ol_cr_stash_tests PRIVATE cxx_std_20)
 
+target_compile_definitions(ol_cr_stash_tests PRIVATE
+  OL_STASH_PLACEHOLDER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../../../data/stash/openloader_stash_tab_body.json"
+)
+
 if(MSVC)
   target_compile_options(ol_cr_stash_tests PRIVATE /W4 /WX)
 else()

@@ -113,7 +113,7 @@ No export reads or writes through an unbound field. Start-up requires the fields
 
 1. If `levelId` is outside `1 … 65535`, return 0 without any game call. That includes 0, negative ids and ids of 65536 or more.
 2. `rec = game.fn.get_level_record(bankArg, levelId)`. `bankArg` is forwarded unchanged.
-3. Return 0 if `rec` is null. Otherwise `act = game.field.level_record.act`. Return `act` if `act < game.const.act_count`, else 0.
+3. Return 0 if `rec` is null. Otherwise `act = game.field.level_record.act` (one byte, `uint8_t`). Return `act` if `act < game.const.act_count`, else 0.
 
 No side effects.
 
@@ -360,7 +360,7 @@ None of these exports reads or writes files or the registry, starts a process, o
 |---|---|---|
 | `game.fn.orig_AllocateActiveRoom`, `orig_PopulateRoomSpecialMonsters`, `orig_GenerateOutdoorLevel`, `orig_FindGroundDropPosition`, `orig_CreateUnitClone`, `orig_ReinstanceUnit` | functions | the game functions these exports replace |
 | `game.fn.get_level_record(bankArg, levelId)` | function | Levels table record, or null |
-| `game.field.level_record.act`, `game.const.act_count` | field, constant | the level's act; number of acts |
+| `game.field.level_record.act`, `game.const.act_count` | field, constant | the level's act byte (`uint8_t`); number of acts |
 | `game.fn.get_data_tables(gameVersion)`, `game.field.data_tables.superunique_count` | function, field | data tables; SuperUniques row count |
 | `game.field.game.monster_regions` | field | the per-level monster-region array |
 | `game.field.game.superunique_spawned` | field | start of the superunique "already spawned" bitset, stored inline in the game object |

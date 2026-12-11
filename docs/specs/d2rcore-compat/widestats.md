@@ -294,14 +294,13 @@ Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorth
 - `priceMode`: 0 plain; 1, 2 and 3 skill-based; 4 two-field packed average
 - `name`
 - `itemEvent` (§8.2): non-negative when the stat links an effect-type event
-- `linkedState`: when present, the state toggled by §8.2's state-toggle rule
 - Save and send widths (`saveBits`, `valShift`, `sendBits` and `sendParamBits` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
 
 The numeric bit positions of every flag above are supplied by the binding layer.
 
 **StatesRow fields** accessed by this group: `game.field.StatesRow.flags` (u8; bit `game.const.states_flag_nosend` marks a state that is never sent, §10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
 
-**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates` (an inline array of u32 words, §10.4).
+**Other game-field accessors** used by this group: `game.field.Unit.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32), `game.field.unit.flags2` (u32, with bitmask constants `game.const.UnitFlagClientFrozen` and `game.const.UnitFlagClientRefreshPending`); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates` (an inline array of u32 words, §10.4).
 
 ### 2.3 Stat list flag names
 
@@ -361,6 +360,8 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.ItemQualityCrafted` | item quality: crafted |
 | `game.const.PlayerClassCount` | number of player classes |
 | `game.const.UnitFlagPlayerClassMonster` | `unit.flags` bit of a monster that counts as a player class |
+| `game.const.UnitFlagClientFrozen` | `unit.flags2` bit indicating client-side stat updates are frozen (§8.1) |
+| `game.const.UnitFlagClientRefreshPending` | `unit.flags2` bit marking a pending client-side unit refresh (§8.1) |
 | `game.const.EquippedBodyLocCount` | number of equipped body-location slots (body locations 0..count−1) |
 | `game.const.RepairPriceKind` | kind argument for `game.fn.ItemRepairCost` |
 | `game.const.EffectTypeImmediate` | effect type that triggers immediate invocation instead of registration |
@@ -1060,7 +1061,7 @@ Let `s = (key >> 32) & 0xFFFF` and `l = (u32)key`. Null unit → nothing.
 | 89 | Return the result of `game.fn.ClientSetLightRadius(unit, newValue)`. |
 | 90 | When unit.type ≤ `game.const.UnitTypeMonster` and `light = game.fn.ClientUnitLight(unit)` is non-null: `c = newValue ≠ 0 ? newValue : game.const.DefaultLightColor`; return the result of `game.fn.ClientSetLightColor(light, c >> 16, c >> 8)`. |
 | 97, 107 | Players only, and `game.fn.SkillRow(dataCtx, l)` must exist. `sk = game.fn.FindUnitSkill(unit, l, −1)`. **newValue == 0:** when sk exists and `clamp(sk.baseLevel, 0, MaxSkillLevel) < 1`, compute `own = (unit.classId == row.charClass) ? eff(107, l) : 0` and `total = eff(97, l) + own`; when `total < 1`, `game.fn.RemoveUnitSkill(unit, l, coreSourceTag, game.const.RemoveSkillLine97)`. **newValue ≠ 0:** when sk is absent and (s == 97 or unit.classId == row.charClass), `game.fn.AddUnitSkill(unit, l, 0, 0, coreSourceTag, game.const.AddSkillLine97)`. `coreSourceTag` is a D2RLoader-owned string identifying the source module. |
-| 203, 209 | Unless `game.field.Unit.clientFrozen(unit)`, set `game.field.Unit.clientRefreshPending(unit)`. |
+| 203, 209 | When both `game.const.UnitFlagClientFrozen` and `game.const.UnitFlagClientRefreshPending` are non-zero, unless `game.field.unit.flags2(unit)` has `game.const.UnitFlagClientFrozen` set, set `game.const.UnitFlagClientRefreshPending` in `game.field.unit.flags2(unit)`. |
 | 204 | Requires a non-null source (the item), a player unit and a valid charge split. `skillId = l >> shift`; its skill row must exist. `cur = eff(source, 204, l) & 255`. If `cur == 0`, or `game.fn.ItemOwner(source, 0) ≠ unit`: `charges = 0`, `remove = true`; else `charges = cur`, `remove = false`. Call `game.fn.SetItemGrantedSkill(unit, source.id, skillId, l & mask, charges, remove)`. |
 | other | nothing |
 
@@ -1077,10 +1078,10 @@ Let `s = (key >> 32) & 0xFFFF` and `l = (u32)key`.
 | s | Action |
 |---|---|
 | 97, 107 | **Skill grant.** When `newValue` becomes positive and no skill exists for `l`: `game.fn.AddUnitSkill(unit, l, 0, 0, coreSourceTag, game.const.AddSkillLine97)`. When `newValue == 0` and no bonus remains (mirror of §8.1 logic): `game.fn.RemoveUnitSkill(unit, l, coreSourceTag, game.const.RemoveSkillLine97)`. After either, `game.fn.SendSkillSync(client, unit, l)`. |
+| 98 | **State toggle.** When `(i32)l > 0`: `newValue ≠ 0` → `game.fn.SetUnitState(unit, (i32)l, 1)`; `newValue == 0` → `game.fn.SetUnitState(unit, (i32)l, 0)`. |
 | 83, 188 | **Skill-set refresh.** `game.fn.RecalcUnitSkills(unit)` to reflect the changed class-skill or tab-skill bonus. |
 | 126, 127 | **Skill-bonus refresh.** `game.fn.RecalcSkillBonuses(unit)` to reflect the changed all-skills or elemental-skills bonus. |
-| 7, 9, 11 | **Current vital rescale.** When `oldValue != newValue` and `oldValue > 0`: read the current stat `c = s - 1` (6, 8 or 10) at layer 0 through the effective read with fMin; when it is positive, compute in f32 `scaled = f32(cur) * (f32(newValue) / f32(max(oldValue, 256)))`. The result is `trunc(scaled)` when `2 <= scaled < 2^31`, otherwise 1, then capped at `newValue`. Write it with unitSet(unit, c, 0, result), so the decrease veto, the change-queue rule and the stat-gain push apply. The state toggle below still runs. |
-| Stats whose `row.linkedState` is set | **State toggle.** `newValue ≠ 0` → `game.fn.SetUnitState(unit, row.linkedState, 1)`; `newValue == 0` → `game.fn.SetUnitState(unit, row.linkedState, 0)`. |
+| 7, 9, 11 | **Current vital rescale.** When `oldValue != newValue` and `oldValue > 0`: read the current stat `c = s - 1` (6, 8 or 10) at layer 0 through the effective read with fMin; when it is positive, compute in f32 `scaled = f32(cur) * (f32(newValue) / f32(max(oldValue, 256)))`. The result is `trunc(scaled)` when `2 <= scaled < 2^31`, otherwise 1, then capped at `newValue`. Write it with unitSet(unit, c, 0, result), so the decrease veto, the change-queue rule and the stat-gain push apply. |
 | other | No additional server reaction beyond the item-event linkage. |
 
 ## 9. Charges and item properties (11 exports)
@@ -1371,7 +1372,7 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | N1 | player unit, stat 89, newValue 50 | OnWideClientStatChanged | ClientSetLightRadius(unit, 50) called |
 | N2 | player unit, stat 90, newValue 0 | OnWideClientStatChanged | ClientSetLightColor(light, DefaultLightColor >> 16, DefaultLightColor >> 8) |
 | N3 | server, stat 97, l = 5, newValue 1 → 0 bonus remaining | OnWideServerStatChanged | RemoveUnitSkill(unit, 5, ...) called; skill resent |
-| N4 | server, stat with linkedState 42, newValue 3 | OnWideServerStatChanged | SetUnitState(unit, 42, 1) |
+| N4 | server, stat 98, l = 42, newValue 3 then 0 | OnWideServerStatChanged | SetUnitState(unit, 42, 1) then SetUnitState(unit, 42, 0) |
 | N5 | server, stat 83, newValue changes | OnWideServerStatChanged | RecalcUnitSkills(unit) called |
 | N6 | server cooldown report, frame 100, entry skill 9 value 500 | AppendWideServerCooldowns | record {1, 9, 400, 0} pushed via game.fn.PushCooldownReport |
 | N7 | server, player life 1000, stat 7 changes 1000 → 1030; mana 100, stat 9 changes 100 → 200; stamina 50, stat 11 changes 40 → 45 (life and stamina in 1/256 units) | OnWideServerStatChanged | life 1030; mana 78 (old below 256 divides by 256); stamina capped at 45; old 0 or old == new leaves the current value |

@@ -117,6 +117,8 @@ struct Outcome {
     // For a needs_game call that ran on past its unbound lookups: what the call returned or did, as a status. The binding
     // misses decide the verdict, and this keeps the outcome that came after them.
     std::string secondary;
+    // Stat gains a graph replay pushed to the fake queue; counted only, never compared.
+    size_t stat_gains = 0;
 };
 
 // A field of a game unit or stat list, by its bound offset.
