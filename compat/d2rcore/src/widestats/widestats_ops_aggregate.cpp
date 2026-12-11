@@ -16,6 +16,10 @@ inline int32_t wrap_add32(int32_t a, int32_t b) {
     return static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b));
 }
 
+inline int32_t wrap_sub32(int32_t a, int32_t b) {
+    return static_cast<int32_t>(static_cast<uint32_t>(a) - static_cast<uint32_t>(b));
+}
+
 inline int32_t sat_add32(int32_t a, int32_t b) {
     return static_cast<int32_t>(saturate32(static_cast<int64_t>(a) + b));
 }
@@ -161,7 +165,7 @@ int32_t op_charstats_input(const OpCtx& ctx, void* list, uint64_t key, const OpI
     const int32_t f = in.op == 8 ? cfld<uint8_t>(cs, g_ws.f_charstats_manaPerMagic)
                     : s == 11    ? cfld<uint8_t>(cs, g_ws.f_charstats_staminaPerVit)
                                  : cfld<uint8_t>(cs, g_ws.f_charstats_lifePerVit);
-    const int32_t diff = wrap_add32(sv, -sb);
+    const int32_t diff = wrap_sub32(sv, sb);
     if (stat_in_6_11(s))
         return sat_add32(v, clamp32(static_cast<int64_t>(f) * diff * 64));
     return wrap_add32(v, mul32(mul32(diff, f), 64));
