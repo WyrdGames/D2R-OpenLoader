@@ -1757,7 +1757,6 @@ def parse_pre_push_stdin(top: Path, stream, remote_url: Optional[str] = None) ->
     seen_new: set = set()
     exclude_shas: list = []
     seen_exclude: set = set()
-    has_new_ref = False
     tag_refs: list = []
     seen_tags: set = set()
     dest_refs: list = []
@@ -1778,7 +1777,7 @@ def parse_pre_push_stdin(top: Path, stream, remote_url: Optional[str] = None) ->
             seen_new.add(local_sha)
             new_shas.append(local_sha)
         if ZERO_OID_RE.fullmatch(remote_sha):
-            has_new_ref = True
+            pass
         elif remote_sha not in seen_exclude and git_object_type(top, remote_sha) is not None:
             seen_exclude.add(remote_sha)
             exclude_shas.append(remote_sha)
@@ -1805,8 +1804,10 @@ def parse_pre_push_stdin(top: Path, stream, remote_url: Optional[str] = None) ->
     if not new_shas:
         return [], [], []
     excludes = list(exclude_shas)
-    # Only exclude commits actually advertised by the push URL; local tracking refs can point at another repo.
-    if has_new_ref and remote_url is not None:
+    # Commits the push URL already advertises are public there, so they are not rescanned; this covers branch
+    # updates that merge in other public branches as well as new refs. Only the push URL's own advertisement
+    # counts: local tracking refs can point at another repo. If it cannot be read, nothing extra is excluded.
+    if remote_url is not None:
         advertised = remote_advertised_commits(top, remote_url)
         if advertised:
             for oid in advertised:
