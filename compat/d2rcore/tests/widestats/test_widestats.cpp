@@ -3916,6 +3916,36 @@ void test_wire_family() {
         ex<StatCbFn>(1301)(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 500 << 8);
         CR_CHECK_EQ(basev(sl, 6), 800 << 8);
     }
+    /* N10: a scaled value of 2^31 or more becomes 1, then is capped at new */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 6, 0, 1 << 30);
+        add_both(&sl, 8, 0, 1 << 30);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 256, 1024);
+        CR_CHECK_EQ(basev(sl, 6), 1);
+        server(nullptr, &u, nullptr, K(9, 0), 1, 0x7FFFFFFF);
+        CR_CHECK_EQ(basev(sl, 8), 1);
+    }
+    /* N11: the linked-state toggle still runs for 7, 9 and 11 after the rescale */ {
+        const uint32_t maxes[] = {7, 9, 11};
+        for (uint32_t m : maxes) {
+            reset_test_state();
+            g_isc_rows[m].linkedState = 40 + static_cast<int32_t>(m);
+            FakeStatList sl(kExt, kPlayer, nullptr);
+            add_both(&sl, m - 1, 0, 100 << 8);
+            FakeUnit u = make_unit(kPlayer, &sl);
+            auto server = ex<StatCbFn>(1301);
+            server(nullptr, &u, nullptr, K(m, 0), 100 << 8, 200 << 8);
+            CR_CHECK_EQ(basev(sl, m - 1), 200 << 8);
+            CR_CHECK_EQ(g_set_state_id, 40 + static_cast<int32_t>(m));
+            CR_CHECK_EQ(g_set_state_on, 1);
+            server(nullptr, &u, nullptr, K(m, 0), 200 << 8, 0);
+            CR_CHECK_EQ(basev(sl, m - 1), 0);
+            CR_CHECK_EQ(g_set_state_on, 0);
+        }
+    }
 }
 
 /* ── 1211 (saves) → game decoder → 1320 ──────────────────────────────── */
