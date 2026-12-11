@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "openloader/compat/d2rcore_seam.h"
+#include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_field.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 #include "items_types.h"
@@ -53,6 +54,23 @@ extern "C" const ol_cr_required_binding_t ol_cr_items_required[] = {
     {"game.const.session_role_listen_bit", OL_CR_BIND_CONST},
     {"game.const.session_role_offline", OL_CR_BIND_CONST},
     OL_CR_DESC_ORDER_NEEDS
+    /* The game's original of every wrapper export: with one unbound, the host does not attach. */
+    {"game.fn.original_ActivateBeltItem", OL_CR_BIND_FN},
+    {"game.fn.original_ActivateInventoryGridWidget", OL_CR_BIND_FN},
+    {"game.fn.original_BuildItemTooltipWithStatRanges", OL_CR_BIND_FN},
+    {"game.fn.original_DispatchWidgetTooltipWithStatRangeHint", OL_CR_BIND_FN},
+    {"game.fn.original_DrawInventoryGridItemPlacement", OL_CR_BIND_FN},
+    {"game.fn.original_FormatItemEligibilityNotice", OL_CR_BIND_FN},
+    {"game.fn.original_GetItemName", OL_CR_BIND_FN},
+    {"game.fn.original_PersistChronicleRewardSelection", OL_CR_BIND_FN},
+    {"game.fn.original_PickupItemFromInventoryGridWidget", OL_CR_BIND_FN},
+    {"game.fn.original_PutItemInInventoryGridWidget", OL_CR_BIND_FN},
+    {"game.fn.original_ReceiveChronicleUpdateWithRewardRestore", OL_CR_BIND_FN},
+    {"game.fn.original_RelocateItemInLocationModel", OL_CR_BIND_FN},
+    {"game.fn.original_ResolveCustomPlayerPageInventoryRecordId", OL_CR_BIND_FN},
+    {"game.fn.original_ResolveInventoryGridInfo", OL_CR_BIND_FN},
+    {"game.fn.original_UpdateInventoryItemControllerLegend", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FN},
 };
 

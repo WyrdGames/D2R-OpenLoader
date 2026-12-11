@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 add_library(ol_cr_combat_host STATIC
   src/combat_host.cpp
   src/settings_host.cpp
+  src/fault_core.cpp
   "${PROJECT_SOURCE_DIR}/core/host/src/config.cpp"
 )
 

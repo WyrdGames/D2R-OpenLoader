@@ -5,6 +5,7 @@ cmake_minimum_required(VERSION 3.25)
 add_library(ol_cr_seam STATIC
   src/d2rcore_seam.cpp
   src/d2rcore_record.cpp
+  src/d2rcore_fallback.cpp
 )
 
 target_link_libraries(ol_cr_seam PRIVATE ${CMAKE_DL_LIBS})
