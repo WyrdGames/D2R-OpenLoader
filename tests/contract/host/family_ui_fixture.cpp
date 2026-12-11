@@ -1,10 +1,11 @@
-// Plugin for the UI family tests: registers two input actions and records what reaches them.
+// Plugin for the UI family tests: registers two input actions and a panel, and records what reaches them.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/input.h>
+#include <D2RLPlugin/panels.h>
 #include <D2RLPlugin/services.h>
 
 #include <cstdarg>
@@ -61,6 +62,30 @@ void Register(const D2RL::InputService* input, const D2RL::PluginContext* contex
 	Record("register:%s:%u", name, static_cast<uint32_t>(input->registerAction(context, &registration, &handle)));
 }
 
+// Stages the panel, then lets the test send the game's open message for it while it is still staged.
+void RegisterPanel(const D2RL::PluginContext* context) {
+	namespace Pn = D2RL::Panels;
+	const void* table  = nullptr;
+	const auto  result = context->QueryService(D2RL::ServiceId::Panel, 1, &table);
+	Record("query:4:%u", static_cast<uint32_t>(result));
+	if (result != D2RL::ServiceQueryResult::Success) {
+		return;
+	}
+	const auto*                 panels       = static_cast<const D2RL::PanelService*>(table);
+	const Pn::PanelRegistration registration = {Pn::PanelRegistrationSize, Pn::PanelFlags::None, "main"};
+	Pn::RegistrationHandle      handle       = Pn::InvalidHandle;
+	Record("panel:register:%u", static_cast<uint32_t>(panels->registerPanel(context, &registration, &handle)));
+	const Pn::PlayerPageGridBinding binding = {Pn::PlayerPageGridBindingSize, 0, handle, 1, "Grid"};
+	Record("panel:bind:%u", static_cast<uint32_t>(panels->bindPlayerPageGrid(context, &binding)));
+	Record("panel:handle:%llu", static_cast<unsigned long long>(handle));
+	using ProbeFn = int(__cdecl*)(const char*, const char*);
+	static const auto probe = reinterpret_cast<ProbeFn>(
+		reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(nullptr), "D2RLTestUiProbe")));
+	if (probe != nullptr) {
+		Record("panel:staged:%d", probe("OpenPanel", FIXTURE_ID "/main"));
+	}
+}
+
 }
 
 extern "C" {
@@ -78,6 +103,9 @@ __declspec(dllexport) bool __cdecl D2RLoaderLoadPlugin(const D2RL::PluginContext
 		Register(input, context, "fire", In::Key::F5);
 		Register(input, context, "pass", In::Key::F6);
 	}
+	RegisterPanel(context);
+	const void* widget = nullptr;
+	Record("query:12:%u", static_cast<uint32_t>(context->QueryService(D2RL::ServiceId::Widget, 1, &widget)));
 	return true;
 }
 
