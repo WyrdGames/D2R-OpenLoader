@@ -52,7 +52,7 @@ static void log_line(const char* line) {
     rb[pos][1023] = '\0';
     for (int i = 0; rb[pos][i]; ++i)
         if (rb[pos][i] == '\r' || rb[pos][i] == '\n') rb[pos][i] = ' ';
-    g_ws.fn_Log("Combat", "D2Game/Debug", rb[pos]);
+    g_ws.fn_Log("Combat", 2, __FILE__, __LINE__, "%s", rb[pos]);
     g_ws.ringPos = (pos + 1) % 128;
 }
 
@@ -239,18 +239,19 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
     uint8_t dc = unit_dataCtx(unit);
     void* row = g_ws.fn_ItemStatCostRow(dc, s);
 
-    if (row && cfld<int32_t>(row, g_ws.f_isc_itemEvent) >= 0) {
-        if (newValue == 0) {
-            if (effects_ready()) {
-                EffectRecord* cur = unit_effects(unit);
-                while (cur) {
-                    EffectRecord* nxt = cur->next;
-                    if (cur->kind == 2 && cur->ownerKey == reinterpret_cast<uint64_t>(source)) {
-                        if (cur->state & EFFECT_DISPATCHING) cur->state |= EFFECT_PENDING_DELETE;
-                        else release_effect(unit, cur);
-                    }
-                    cur = nxt;
+    if (row) {
+        if (field_unbound(g_ws.f_isc_itemEvent)) {
+            note_unbound_field(g_ws.f_isc_itemEvent);
+        } else if (cfld<int16_t>(row, g_ws.f_isc_itemEvent) >= 0 && newValue == 0 &&
+                   effects_ready()) {
+            EffectRecord* cur = unit_effects(unit);
+            while (cur) {
+                EffectRecord* nxt = cur->next;
+                if (cur->kind == 2 && cur->ownerKey == reinterpret_cast<uint64_t>(source)) {
+                    if (cur->state & EFFECT_DISPATCHING) cur->state |= EFFECT_PENDING_DELETE;
+                    else release_effect(unit, cur);
                 }
+                cur = nxt;
             }
         }
     }
@@ -274,7 +275,8 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
                                         g_ws.coreSourceTag, g_ws.c_RemoveSkillLine97);
         }
         if (client)
-            g_ws.fn_SendSkillSync(client, unit, static_cast<int32_t>(l));
+            g_ws.fn_SendSkillSync(client, unit, static_cast<uint16_t>(l),
+                                  static_cast<uint8_t>(newValue), 0);
         return;
     }
     case 83: case 188:
