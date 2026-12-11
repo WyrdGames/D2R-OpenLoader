@@ -111,6 +111,19 @@ if(OPENLOADER_WINDOWS_TARGETS)
         set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
 
+    add_executable(ol_family_network_contract_tests family_network_tests.cpp
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests/test_main.cpp" "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_network_contract_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests" "${PROJECT_SOURCE_DIR}/core/host/tests"
+        "${PROJECT_SOURCE_DIR}/core/host/src/families")
+    target_link_libraries(ol_family_network_contract_tests PRIVATE ol_core ol_frontend_network ol_gamedata)
+    target_compile_options(ol_family_network_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS family_network_missing_symbol family_network_versions_and_teardown
+            family_network_local_and_framing family_network_packet_routing_and_malformed family_network_peer_player)
+        add_test(NAME contract.host.${scenario} COMMAND ol_family_network_contract_tests ${scenario})
+        set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
     # The localization family over fake compat string lookups.
     add_executable(ol_host_family_localization_tests family_localization_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
     target_include_directories(ol_host_family_localization_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")

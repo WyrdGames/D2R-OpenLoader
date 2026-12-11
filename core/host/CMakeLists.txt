@@ -15,6 +15,7 @@ add_library(ol_core STATIC
     src/families/item_game.cpp
     src/families/localization.cpp
     src/families/network.cpp
+    src/families/network_game.cpp
     src/families/overlay.cpp
     src/families/overlay_game.cpp
     src/families/panel_widget_game.cpp

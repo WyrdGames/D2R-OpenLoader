@@ -246,6 +246,8 @@ struct NonameBindings {
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*core_draw_mod_icon)(const void*, const void*, const void*, void*, void*);
     bool (*core_is_loader_plugin_message)(void*);
+    int (*core_plugin_channel_server_packet)(void*, void*, const uint8_t*, uint32_t);
+    int (*core_plugin_channel_client_packet)(const uint8_t*, uint32_t);
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
@@ -1292,8 +1294,45 @@ static void NONAME_137(void* session) {
     } catch (...) {}
 }
 
+struct PluginPacketSpan {
+    const uint8_t* begin;
+    const uint8_t* end;
+};
+
+static uint8_t plugin_channel_packet_id() {
+    return g_nb.c_plugin_channel_packet_id.bound
+               ? static_cast<uint8_t>(g_nb.c_plugin_channel_packet_id.value)
+               : uint8_t{0xD0};
+}
+
+static bool match_plugin_channel_frame(const uint8_t* data, size_t remaining, size_t* out_frame_len) {
+    constexpr size_t kMinFrameBytes = 8;
+    if (!data || remaining < kMinFrameBytes) return false;
+    if (data[0] != plugin_channel_packet_id()) return false;
+    const uint16_t inner_len = static_cast<uint16_t>(
+        static_cast<uint16_t>(data[1]) | (static_cast<uint16_t>(data[2]) << 8));
+    if (inner_len < 5u) return false;
+    const size_t total_len = static_cast<size_t>(inner_len) + 3u;
+    if (total_len > remaining) return false;
+    if (data[3] != 'D' || data[4] != '2' || data[5] != 'R' || data[6] != 'L') return false;
+    if (data[7] != 1u) return false;
+    if (out_frame_len) *out_frame_len = total_len;
+    return true;
+}
+
 static bool NONAME_192(void* frame) {
     try {
+        if (g_nb.core_plugin_channel_client_packet && frame) {
+            PluginPacketSpan span{};
+            std::memcpy(&span, frame, sizeof(span));
+            if (span.begin && span.end && span.end > span.begin) {
+                const size_t len = static_cast<size_t>(span.end - span.begin);
+                size_t frame_len = 0;
+                if (match_plugin_channel_frame(span.begin, len, &frame_len) && frame_len == len &&
+                    g_nb.core_plugin_channel_client_packet(span.begin, static_cast<uint32_t>(frame_len)) != 0)
+                    return true;
+            }
+        }
         if (g_nb.core_is_loader_plugin_message &&
             g_nb.core_is_loader_plugin_message(frame))
             return true;
@@ -1572,9 +1611,14 @@ static bool NONAME_161(const char* path, uint8_t set) {
 /* The game's client-to-server message dispatcher returns a per-message code that the caller compares, so it passes through unchanged. */
 static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32_t size) {
     try {
-        if (g_nb.c_plugin_channel_packet_id.bound && packet && size != 0 &&
-            static_cast<intptr_t>(packet[0]) == g_nb.c_plugin_channel_packet_id.value) {
-            /* The dispatcher asserts on ids past its table; this client never sends the loader's plugin channel. */
+        const bool check_channel = g_nb.c_plugin_channel_packet_id.bound ||
+                                   g_nb.core_plugin_channel_server_packet != nullptr;
+        if (check_channel && packet && size != 0 && packet[0] == plugin_channel_packet_id()) {
+            if (g_nb.core_plugin_channel_server_packet) {
+                if (size > 0)
+                    return g_nb.core_plugin_channel_server_packet(game, client, packet, static_cast<uint32_t>(size));
+                return 0;
+            }
             if (!g_plugin_channel_logged.exchange(true))
                 log_line("WARN", "PluginChannelFilter: dropped a loader plugin-channel packet");
             return 0;
@@ -1590,16 +1634,100 @@ static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32
 
 static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
-        if (g_nb.slot_dispatch_outbound)
-            g_nb.slot_dispatch_outbound(a, b, c, d);
+        if (!g_nb.core_plugin_channel_server_packet || a == 0 || b == 0) {
+            if (g_nb.slot_dispatch_outbound)
+                g_nb.slot_dispatch_outbound(a, b, c, d);
+            return;
+        }
+        PluginPacketSpan span{};
+        std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
+        if (!span.begin || !span.end || span.end < span.begin) {
+            if (g_nb.slot_dispatch_outbound)
+                g_nb.slot_dispatch_outbound(a, b, c, d);
+            return;
+        }
+        const uint8_t* cur = span.begin;
+        while (cur < span.end) {
+            const uint8_t* scan = cur;
+            size_t frame_len = 0;
+            bool found = false;
+            while (static_cast<size_t>(span.end - scan) >= 8u) {
+                if (match_plugin_channel_frame(scan, static_cast<size_t>(span.end - scan), &frame_len)) {
+                    found = true;
+                    break;
+                }
+                ++scan;
+            }
+            if (!found) {
+                if (g_nb.slot_dispatch_outbound) {
+                    PluginPacketSpan tail{cur, span.end};
+                    g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&tail), c, d);
+                }
+                return;
+            }
+            if (cur < scan && g_nb.slot_dispatch_outbound) {
+                PluginPacketSpan prefix{cur, scan};
+                g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&prefix), c, d);
+            }
+            const int handled = g_nb.core_plugin_channel_server_packet(
+                nullptr, reinterpret_cast<void*>(a), scan, static_cast<uint32_t>(frame_len));
+            if (handled == 0 && g_nb.slot_dispatch_outbound) {
+                PluginPacketSpan slice{scan, scan + frame_len};
+                g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&slice), c, d);
+            }
+            cur = scan + frame_len;
+        }
     } catch (...) {}
 }
 
 // The game tests the result against 1.
 static int32_t NONAME_194(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
-        if (g_nb.slot_dispatch_inbound)
-            return g_nb.slot_dispatch_inbound(a, b, c, d) == 1 ? 1 : 0;
+        if (!g_nb.core_plugin_channel_client_packet || a == 0 || b == 0) {
+            if (g_nb.slot_dispatch_inbound)
+                return g_nb.slot_dispatch_inbound(a, b, c, d) == 1 ? 1 : 0;
+            return 0;
+        }
+        PluginPacketSpan span{};
+        std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
+        if (!span.begin || !span.end || span.end < span.begin) {
+            if (g_nb.slot_dispatch_inbound)
+                return g_nb.slot_dispatch_inbound(a, b, c, d) == 1 ? 1 : 0;
+            return 0;
+        }
+        const uint8_t* cur = span.begin;
+        while (cur < span.end) {
+            const uint8_t* scan = cur;
+            size_t frame_len = 0;
+            bool found = false;
+            while (static_cast<size_t>(span.end - scan) >= 8u) {
+                if (match_plugin_channel_frame(scan, static_cast<size_t>(span.end - scan), &frame_len)) {
+                    found = true;
+                    break;
+                }
+                ++scan;
+            }
+            if (!found) {
+                if (g_nb.slot_dispatch_inbound) {
+                    PluginPacketSpan tail{cur, span.end};
+                    return g_nb.slot_dispatch_inbound(a, reinterpret_cast<intptr_t>(&tail), c, d) == 1 ? 1 : 0;
+                }
+                return 0;
+            }
+            if (cur < scan && g_nb.slot_dispatch_inbound) {
+                PluginPacketSpan prefix{cur, scan};
+                if (g_nb.slot_dispatch_inbound(a, reinterpret_cast<intptr_t>(&prefix), c, d) == 1)
+                    return 1;
+            }
+            const int handled = g_nb.core_plugin_channel_client_packet(
+                scan, static_cast<uint32_t>(frame_len));
+            if (handled == 0 && g_nb.slot_dispatch_inbound) {
+                PluginPacketSpan slice{scan, scan + frame_len};
+                if (g_nb.slot_dispatch_inbound(a, reinterpret_cast<intptr_t>(&slice), c, d) == 1)
+                    return 1;
+            }
+            cur = scan + frame_len;
+        }
     } catch (...) {}
     return 0;
 }
@@ -2429,6 +2557,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_encounter_cheat_helper = get_slot<decltype(g_nb.core_encounter_cheat_helper)>(bindings, "core.fn.encounter_cheat_helper");
     g_nb.core_draw_mod_icon = get_slot<decltype(g_nb.core_draw_mod_icon)>(bindings, "core.fn.draw_mod_icon");
     g_nb.core_is_loader_plugin_message = get_slot<decltype(g_nb.core_is_loader_plugin_message)>(bindings, "core.fn.is_loader_plugin_message");
+    g_nb.core_plugin_channel_server_packet = get_slot<decltype(g_nb.core_plugin_channel_server_packet)>(bindings, "core.fn.plugin_channel_server_packet");
+    g_nb.core_plugin_channel_client_packet = get_slot<decltype(g_nb.core_plugin_channel_client_packet)>(bindings, "core.fn.plugin_channel_client_packet");
 
     /* core.flag (stored as vars pointing to bool) */
     g_nb.flag_startup_suppress = static_cast<bool*>(get_var(bindings, "core.flag.startup_suppress"));

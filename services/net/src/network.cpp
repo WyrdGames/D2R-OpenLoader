@@ -1041,7 +1041,7 @@ Result NetworkProvider::GetPeerPlayer(const D2RL::PluginContext* context, Channe
 				clientId = remote->clientId;
 			}
 		}
-		return game_.ResolvePeerPlayer(clientId, player);
+		return game_.ResolvePeerPlayer(use.Snapshot().key, clientId, player);
 	} catch (...) {
 		return Result::Unavailable;
 	}

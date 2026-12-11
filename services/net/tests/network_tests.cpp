@@ -52,7 +52,7 @@ struct FakeGame final : NetworkGame {
 	}
 	uint64_t NowNs() noexcept override { return now; }
 	bool OnGameThreadWithGame() noexcept override { return gameThread; }
-	Result ResolvePeerPlayer(uint32_t clientId, D2RL::PlayerHandle* player) noexcept override {
+	Result ResolvePeerPlayer(const openloader::core::OwnerKey&, uint32_t clientId, D2RL::PlayerHandle* player) noexcept override {
 		resolved.push_back(clientId);
 		const auto it = players.find(clientId);
 		if (it == players.end()) {
