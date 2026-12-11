@@ -37,7 +37,7 @@ using MakeMessageFn = void (*)(void* message, void* target, void* command);
 using SetTextFn     = void (*)(void* message, const char* text);
 using PostFn        = void (*)(void* message);
 using ReleaseFn     = void (*)(void* zero, uintptr_t field);
-using RefreshFn     = void (*)(void* widget, void* state);
+using RefreshFn     = void (*)(void* widget, uint32_t arg);
 using SetSizeFn     = void (*)(void* widget, const int32_t* size);
 using SetPageFn     = void (*)(void* widget, const void* page);
 using TypeOfFn      = void* (*)(void* widget);
@@ -318,7 +318,7 @@ public:
 	void RefreshControllerOverlay() noexcept override {
 		auto* widget = static_cast<uint8_t*>(root_.FindPanel("ControllerOverlay"));
 		if (widget != nullptr) {
-			refresh_(widget, widget + refreshArg_);
+			refresh_(widget, Read<uint32_t>(widget, refreshArg_));
 		}
 	}
 

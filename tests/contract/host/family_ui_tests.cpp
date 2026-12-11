@@ -75,7 +75,7 @@ struct Widget {
 	size_t              inputSize;
 	int32_t             width, height, cellWidth, cellHeight, pageIndex, pageKind, columns, rows;
 	const void*         page;
-	int32_t             refreshState;
+	uint32_t            refreshState;
 };
 
 struct Posted {
@@ -93,8 +93,8 @@ uintptr_t g_vtable[4], g_gridVtable[1];
 Posted  g_posted;
 int     g_setVisible = 0, g_setEnabled = 0, g_released = 0, g_refreshes = 0;
 bool    g_gridBroken = false;
-void*   g_refreshWidget = nullptr;
-void*   g_refreshState  = nullptr;
+void*    g_refreshWidget = nullptr;
+uint32_t g_refreshState  = 0;
 
 void SetVisible(void* widget, bool value) { static_cast<Widget*>(widget)->visible = value; ++g_setVisible; }
 void SetEnabled(void* widget, bool value) { static_cast<Widget*>(widget)->active = value; ++g_setEnabled; }
@@ -148,7 +148,7 @@ void Post(void* message) {
 
 void Release(void*, uintptr_t) { ++g_released; }
 
-void Refresh(void* widget, void* state) { g_refreshWidget = widget; g_refreshState = state; ++g_refreshes; }
+void Refresh(void* widget, uint32_t state) { g_refreshWidget = widget; g_refreshState = state; ++g_refreshes; }
 
 void SetSize(void* widget, const int32_t* size) {
 	auto* w = static_cast<Widget*>(widget);
@@ -201,7 +201,8 @@ void Reset() {
 	g_posted            = {};
 	g_setVisible = g_setEnabled = g_released = g_refreshes = 0;
 	g_gridBroken = false;
-	g_refreshWidget = g_refreshState = nullptr;
+	g_refreshWidget = nullptr;
+	g_refreshState  = 0;
 }
 
 void Bind(std::map<std::string, uint64_t>& symbols) {
@@ -634,10 +635,11 @@ void PanelBackend() {
 	CHECK(state && state->visible && state->active);
 	CHECK(game.ResourceStatus("TestPanel") == 3);
 
+	fake_game::g_overlay.refreshState = 0x12345678u;
 	game.RefreshControllerOverlay();
 	CHECK_EQ(fake_game::g_refreshes, 1);
 	CHECK(fake_game::g_refreshWidget == &fake_game::g_overlay);
-	CHECK(fake_game::g_refreshState == reinterpret_cast<uint8_t*>(&fake_game::g_overlay) + offsetof(fake_game::Widget, refreshState));
+	CHECK_EQ(fake_game::g_refreshState, 0x12345678u);
 
 	CHECK(game.SendPanelMessage(frontend::PanelOp::Toggle, "TestPanel").consumed);
 	CHECK(fake_game::g_posted.command == "TogglePanel" && fake_game::g_posted.text == "TestPanel");
