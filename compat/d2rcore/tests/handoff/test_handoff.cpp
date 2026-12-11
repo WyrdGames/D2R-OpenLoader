@@ -10,6 +10,7 @@
 
 #include "cr_harness.hpp"
 #include "handoff.hpp"
+#include "handoff_drive.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,7 @@ namespace fs = std::filesystem;
 using ol::cr::Bindings;
 using ol::cr::ExportTable;
 using namespace ol::cr::handoff;
+using namespace handoff_drive;
 
 /* ── Static TLS block probes ─────────────────────────────────────────── */
 
@@ -43,26 +45,6 @@ static void counting_binder(void*) { ++g_binder_calls; }
 
 static bool usable_tls_index(uint32_t)   { return true; }
 static bool unusable_tls_index(uint32_t) { return false; }
-
-/* ── Function-pointer typedefs for the three exports ─────────────────── */
-
-using PrepareFn  = int32_t(*)(void*, uint64_t, const wchar_t*, uint32_t);
-using InitGameFn = int32_t(*)();
-using InitNgxFn  = int32_t(*)(void*, void*, void*, void*, int32_t);
-
-static PrepareFn get_prepare(ExportTable& t) {
-    return reinterpret_cast<PrepareFn>(
-        ol_cr_export_table_find_by_name(t.get(), "D2RCore_PrepareGame"));
-}
-static InitGameFn get_init_game(ExportTable& t) {
-    return reinterpret_cast<InitGameFn>(
-        ol_cr_export_table_find_by_name(t.get(), "D2RCore_InitializeGame"));
-}
-static InitNgxFn get_init_ngx(ExportTable& t) {
-    return reinterpret_cast<InitNgxFn>(
-        ol_cr_export_table_find_by_name(t.get(),
-                                        "D2RCore_InitializeNgxD3D12"));
-}
 
 /* ── Portable environment helpers ────────────────────────────────────── */
 
@@ -106,71 +88,6 @@ struct EnvGuard {
     EnvGuard& operator=(const EnvGuard&) = delete;
 };
 
-/* ── Synthetic PE64 builder ──────────────────────────────────────────── */
-
-struct SyntheticPe {
-    std::vector<uint8_t> data;
-    uint32_t tls_rva    = 0;
-    uint32_t idx_offset = 0;
-
-    void*    base() { return data.data(); }
-    uint64_t size() { return data.size(); }
-
-    uint32_t* tls_index_ptr() {
-        return reinterpret_cast<uint32_t*>(data.data() + idx_offset);
-    }
-};
-
-static SyntheticPe make_pe64(
-    uint16_t dos_magic  = DOS_MAGIC,
-    uint32_t nt_sig     = NT_SIGNATURE,
-    uint16_t opt_magic  = OPT_MAGIC_PE32P,
-    uint32_t num_dirs   = NUM_DATA_DIRS,
-    uint32_t tls_rva    = 0x200,
-    bool     idx_inside = true,
-    uint32_t total_size = 0x1000)
-{
-    SyntheticPe pe;
-    pe.tls_rva    = tls_rva;
-    pe.idx_offset = tls_rva + static_cast<uint32_t>(sizeof(PeTlsDirectory64));
-    pe.data.resize(total_size, 0);
-
-    auto* buf = pe.data.data();
-
-    std::memcpy(buf, &dos_magic, 2);
-    uint32_t lfanew = sizeof(DosHeader);
-    std::memcpy(buf + offsetof(DosHeader, e_lfanew), &lfanew, 4);
-
-    std::memcpy(buf + lfanew, &nt_sig, 4);
-
-    size_t opt_off = lfanew + 4 + sizeof(PeFileHeader);
-    std::memcpy(buf + opt_off, &opt_magic, 2);
-
-    size_t numrva_off =
-        opt_off + offsetof(PeOptionalHeader64, NumberOfRvaAndSizes);
-    std::memcpy(buf + numrva_off, &num_dirs, 4);
-
-    if (num_dirs > TLS_DIR_INDEX && tls_rva != 0) {
-        size_t dirs_off     = numrva_off + 4;
-        size_t tls_ent_off  = dirs_off + TLS_DIR_INDEX * sizeof(PeDataDirectory);
-        uint32_t tls_sz     = static_cast<uint32_t>(sizeof(PeTlsDirectory64));
-        PeDataDirectory ent = {tls_rva, tls_sz};
-        std::memcpy(buf + tls_ent_off, &ent, sizeof(ent));
-    }
-
-    if (tls_rva != 0 &&
-        tls_rva + sizeof(PeTlsDirectory64) <= total_size) {
-        PeTlsDirectory64 tls_dir{};
-        if (idx_inside) {
-            tls_dir.AddressOfIndex =
-                reinterpret_cast<uint64_t>(buf + pe.idx_offset);
-        }
-        std::memcpy(buf + tls_rva, &tls_dir, sizeof(tls_dir));
-    }
-
-    return pe;
-}
-
 /* ── Temp directory helper ───────────────────────────────────────────── */
 
 static fs::path make_temp_dir() {
@@ -204,13 +121,6 @@ static bool copy_file_bytes(const fs::path& from, const fs::path& to) {
 static void remove_temp_dir(const fs::path& dir) {
     std::error_code ec;
     fs::remove_all(dir, ec);
-}
-
-/* ── Helper: prepare a valid PE through the export table ─────────────── */
-
-static int32_t do_prepare(ExportTable& t, SyntheticPe& pe) {
-    auto fn = get_prepare(t);
-    return fn(pe.base(), pe.size(), L"g.exe", pe.tls_rva);
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -370,10 +280,6 @@ static bool is_mapped(const fs::path& path) {
 #endif
 }
 
-using HasActiveModFn = bool(*)();
-
-extern "C" void ol_cr_register_pluginsdk(ol_cr_export_table_t* exports, const ol_cr_bindings_t* bindings);
-
 /* The host loads plugins; InitializeGame must not map them a second time. */
 static void test_v02_2() {
     reset_state();
@@ -455,10 +361,10 @@ static void test_v02_5() {
     auto pe  = make_pe64();
     auto tmp = make_temp_dir();
     CR_CHECK(!tmp.empty());
-    EnvGuard env1("D2RCORE_GAME_DIR",   tmp.string().c_str());
-    EnvGuard env2("D2RCORE_ACTIVE_MOD", "testmod");
+    EnvGuard env1("OPENLOADER_GAME_DIR",   tmp.string().c_str());
+    EnvGuard env2("OPENLOADER_ACTIVE_MOD", "examplemod");
 
-    auto mod_dir = tmp / "mods" / "testmod" / "d2rloader" / "plugins";
+    auto mod_dir = tmp / "mods" / "examplemod" / "d2rloader" / "plugins";
     fs::create_directories(mod_dir);
 #ifdef _WIN32
     const char* plugin_name = "fixture_plugin.dll";
@@ -467,16 +373,57 @@ static void test_v02_5() {
 #endif
     CR_CHECK(copy_file_bytes(FIXTURE_PLUGIN_PATH, mod_dir / plugin_name));
     ol_cr_register_pluginsdk(t.get(), b.get());
-    auto has_active_mod = reinterpret_cast<HasActiveModFn>(
-        ol_cr_export_table_find_by_ordinal(t.get(), 2));
+    auto has_active_mod = get_has_active_mod(t);
     CR_CHECK(has_active_mod != nullptr);
     CR_CHECK(!has_active_mod());
 
     CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
     CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
-    CR_CHECK_EQ(state().active_mod, std::string("testmod"));
+    CR_CHECK_EQ(state().active_mod, std::string("examplemod"));
     CR_CHECK(has_active_mod());
     CR_CHECK(!is_mapped(mod_dir / plugin_name));
+
+    remove_temp_dir(tmp);
+}
+
+struct ModLaunch {
+    const char* game_dir;
+    const char* mod;
+    const char* legacy_mod;
+    const char* resolved;
+    bool        has_active_mod;
+};
+
+// Patches follow the resolved mod; HasActiveMod follows what the host loads.
+static void test_v02_6() {
+    auto tmp = make_temp_dir();
+    CR_CHECK(!tmp.empty());
+    const std::string game = tmp.string();
+    auto patches_dir = tmp / "mods" / "examplemod" / "d2rloader" / "patches";
+    fs::create_directories(patches_dir);
+    std::ofstream(patches_dir / "test.json") << "[{\"rva\": 768, \"bytes\": [204]}]\n";
+
+    const ModLaunch launches[] = {
+        {game.c_str(), "examplemod", nullptr,      "examplemod", true},
+        {game.c_str(), "examplemod", "othermod",   "examplemod", true},
+        {game.c_str(), nullptr,      "examplemod", "examplemod", false},
+        {nullptr,      "examplemod", nullptr,      "examplemod", false},
+        {game.c_str(), "..",         "examplemod", "",           false},
+        {game.c_str(), nullptr,      "a/b",        "",           false},
+        {game.c_str(), nullptr,      nullptr,      "",           false},
+    };
+    for (const ModLaunch& launch : launches) {
+        EnvGuard env1("D2RCORE_GAME_DIR", game.c_str());
+        EnvGuard env2("OPENLOADER_GAME_DIR", launch.game_dir);
+        EnvGuard env3("OPENLOADER_ACTIVE_MOD", launch.mod);
+        EnvGuard env4("D2RCORE_ACTIVE_MOD", launch.legacy_mod);
+        const auto answer = has_active_mod_after_handoff();
+        CR_CHECK(answer.has_value());
+        CR_CHECK_EQ(answer.value_or(false), launch.has_active_mod);
+        CR_CHECK_EQ(state().active_mod, std::string(launch.resolved));
+        CR_CHECK_EQ(state().patches_applied > 0, !std::string(launch.resolved).empty());
+    }
+    set_tls_index_check(usable_tls_index);
 
     remove_temp_dir(tmp);
 }
@@ -694,6 +641,7 @@ int main() {
     test_v02_3();
     test_v02_4();
     test_v02_5();
+    test_v02_6();
 
     test_v03_1();
     test_v03_2();

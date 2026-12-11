@@ -6,6 +6,7 @@
 #include "ol_mapper/game_data.h"
 #include "ol_mapper/handoff.h"
 #include "ol_mapper/image_guard.h"
+#include "ol_mapper/launch_env.h"
 #include "ol_mapper/log.h"
 #include "ol_mapper/mapper.h"
 #include "ol_mapper/pe_validate.h"
@@ -126,19 +127,13 @@ int launcherMain(int argc, const char* const* argv) {
         return kExitOk;
     }
 
-    // The game resolves .build.info and Data/ against its working directory, and the compat core reads the
-    // install root from OPENLOADER_GAME_DIR, so both point at --game-dir before anything of the image runs.
-    if (!args.gameDir.empty()) {
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        std::string root = fs::absolute(args.gameDir, ec).string();
-        if (ec || !SetCurrentDirectoryA(root.c_str())) {
-            log.log(LogLevel::Error, "cannot enter game dir: %s", root.c_str());
-            return kExitGameData;
-        }
-        SetEnvironmentVariableA("OPENLOADER_GAME_DIR", root.c_str());
-        log.log(LogLevel::Info, "game dir: %s", root.c_str());
+    // The game resolves .build.info and Data/ against its working directory, so this precedes anything of the image.
+    std::string gameRoot;
+    if (!applyLaunchEnvironment(args, gameRoot)) {
+        log.log(LogLevel::Error, "cannot apply the launch environment (game dir: %s)", gameRoot.c_str());
+        return kExitGameData;
     }
+    if (!gameRoot.empty()) log.log(LogLevel::Info, "game dir: %s", gameRoot.c_str());
 
     auto mr = mapPe64(fileData, img, profile);
     if (!mr.ok) {

@@ -6,6 +6,8 @@
 #include <openloader/core/log.h>
 #include <openloader/core/startup_settings.h>
 
+#include <openloader_internal/mod_name.h>
+
 #include <fstream>
 #include <iterator>
 
@@ -34,13 +36,6 @@ EnvLookup ProcessEnvironment() {
 	};
 }
 
-bool IsValidModName(std::string_view name) noexcept {
-	if (name.empty() || name == "." || name == "..") {
-		return false;
-	}
-	return name.find_first_of("/\\:") == std::string_view::npos;
-}
-
 LaunchScope ResolveLaunchScope(const EnvLookup& env) {
 	LaunchScope launch;
 	const std::string game = env("OPENLOADER_GAME_DIR");
@@ -49,7 +44,7 @@ LaunchScope ResolveLaunchScope(const EnvLookup& env) {
 	}
 	std::string mod = env("OPENLOADER_ACTIVE_MOD");
 	if (!mod.empty()) {
-		if (IsValidModName(mod)) {
+		if (internal::IsValidModName(mod)) {
 			launch.activeMod = std::move(mod);
 		} else {
 			launch.warnings.push_back("Ignoring active mod '" + mod + "': it is not a single folder name");

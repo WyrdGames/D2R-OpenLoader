@@ -7,6 +7,7 @@
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
 #include <openloader/core/startup_settings.h>
+#include <openloader_internal/mod_name.h>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -208,12 +209,12 @@ void TestLaunchScope() {
 	CHECK(open.gameDirectory == std::filesystem::path(L"C:\\Open"));
 	CHECK_EQ(open.activeMod, std::string("examplemod"));
 
-	for (const char* bad : {"..", ".", "a/b", "a\\b", "C:x"}) {
+	for (const char* bad : {"..", ".", "...", ".. ", "examplemod.", "a/b", "a\\b", "C:x"}) {
 		const auto launch = ResolveLaunchScope(lookup({{"OPENLOADER_GAME_DIR", "C:\\Open"}, {"OPENLOADER_ACTIVE_MOD", bad}}));
 		CHECK(launch.activeMod.empty());
 		CHECK_EQ(launch.warnings.size(), size_t {1});
 	}
-	CHECK(IsValidModName("examplemod") && !IsValidModName(""));
+	CHECK(openloader::internal::IsValidModName("examplemod") && !openloader::internal::IsValidModName(""));
 
 	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", L"C:\\FromProcess");
 	CHECK(ResolveLaunchScope(ProcessEnvironment()).gameDirectory == std::filesystem::path(L"C:\\FromProcess"));
@@ -222,18 +223,18 @@ void TestLaunchScope() {
 
 void TestStartupSettings() {
 	const auto  game = FreshFolder(L"ol-startup-settings");
-	const auto  toml = game / L"mods" / L"mymod" / L"d2rloader" / L"config" / L"d2rloader.toml";
+	const auto  toml = game / L"mods" / L"examplemod" / L"d2rloader" / L"config" / L"d2rloader.toml";
 	HostSettings host;
 	host.loadOrder = {"host-first", "*"};
 
 	LaunchScope launch;
 	launch.gameDirectory = game;
-	launch.activeMod     = "mymod";
+	launch.activeMod     = "examplemod";
 
 	// No file: the host's order stands and global stays on.
 	auto result = ReadStartupSettings(launch, host, 0x1000);
 	CHECK(result.warnings.empty());
-	CHECK(result.loader.gameDirectory == game && result.loader.activeMod == "mymod" && result.loader.exeBase == 0x1000);
+	CHECK(result.loader.gameDirectory == game && result.loader.activeMod == "examplemod" && result.loader.exeBase == 0x1000);
 	CHECK((result.loader.loadOrder == host.loadOrder));
 	CHECK(!result.loader.modDisablesGlobal);
 	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::Enabled);

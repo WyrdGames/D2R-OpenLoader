@@ -10,6 +10,7 @@ target_include_directories(ol_cr_handoff PUBLIC
 
 target_include_directories(ol_cr_handoff PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../../../mapper/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../core/include"
 )
 
 target_link_libraries(ol_cr_handoff PUBLIC ol_cr_seam ol_cr_pluginsdk)

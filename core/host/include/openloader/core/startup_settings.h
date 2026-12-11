@@ -5,7 +5,6 @@
 
 #include <functional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace openloader::core {
@@ -25,8 +24,6 @@ using EnvLookup = std::function<std::string(const char* name)>;
 // The game folder comes from OPENLOADER_GAME_DIR and the mod from OPENLOADER_ACTIVE_MOD.
 // A mod name that is not a single folder name is dropped with a warning.
 [[nodiscard]] LaunchScope ResolveLaunchScope(const EnvLookup& env);
-
-[[nodiscard]] bool IsValidModName(std::string_view name) noexcept;
 
 struct StartupSettings {
 	LoaderSettings           loader;

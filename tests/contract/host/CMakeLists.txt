@@ -48,8 +48,9 @@ if(OPENLOADER_WINDOWS_TARGETS)
     file(GENERATE OUTPUT "${header}" CONTENT "${lines}")
 
     add_executable(ol_host_contract_tests host_contract_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
-    target_include_directories(ol_host_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
-    target_link_libraries(ol_host_contract_tests PRIVATE ol_core)
+    target_include_directories(ol_host_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests"
+        "${PROJECT_SOURCE_DIR}/compat/d2rcore/tests/handoff" "${PROJECT_SOURCE_DIR}/core/include")
+    target_link_libraries(ol_host_contract_tests PRIVATE ol_core ol_mapper_core ol_cr_handoff ol_cr_pluginsdk)
     target_compile_options(ol_host_contract_tests PRIVATE /W4 /permissive- /utf-8)
     target_compile_definitions(ol_host_contract_tests PRIVATE "HOST_FIXTURE_PATHS_HEADER=\"${header}\"")
     foreach(name IN LISTS OL_HOST_FIXTURES)
@@ -60,7 +61,7 @@ if(OPENLOADER_WINDOWS_TARGETS)
         lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh16_vfs
         cf02_typed_config cf03_loader_settings svc1_lifecycle svc13_thread svc2_resource svc9_21_tables
         seam_unsupported_ids svc_enablement_gate svc_family_teardown seam_owner_resolver seam_unload_order seam_abi_probe
-        scopes_from_launch
+        scopes_from_launch launch_mod_flag
     )
     foreach(scenario IN LISTS OL_HOST_CONTRACTS)
         add_test(NAME contract.host.${scenario} COMMAND ol_host_contract_tests ${scenario})
