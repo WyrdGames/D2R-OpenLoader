@@ -180,6 +180,9 @@ bool g_ui_filter_accept;
 int32_t g_free_skill_cost;
 void* g_current_client;
 int32_t g_send_to_client_called;
+int32_t g_send_state_off_called;
+int32_t g_last_state_off_id;
+int32_t g_states_row_count = 256;
 std::vector<uint8_t> g_last_sent_packet;
 int32_t g_appearance_changed;
 int32_t g_item_notify_called;
@@ -330,6 +333,9 @@ void reset_test_state() {
     g_free_skill_cost = 0;
     g_current_client = nullptr;
     g_send_to_client_called = 0;
+    g_send_state_off_called = 0;
+    g_last_state_off_id = -1;
+    g_states_row_count = 256;
     g_last_sent_packet.clear();
     g_appearance_changed = 0;
     g_item_notify_called = 0;
@@ -450,7 +456,7 @@ struct TWriter {
 
 /* ── Stub binding functions ──────────────────────────────────────────── */
 
-int32_t stub_StatesRowCount(uint8_t) { return 256; }
+int32_t stub_StatesRowCount(uint8_t) { return g_states_row_count; }
 uint8_t stub_BlockStatDecrease(uint32_t s, int32_t ownerType) {
     g_block_decrease_owner = ownerType;
     return s < 512 ? static_cast<uint8_t>(g_block_decrease_map[s]) : 0;
@@ -533,7 +539,10 @@ void stub_ClientAlignmentChanged(void*, int32_t, uint8_t) {}
 void stub_ClientRefreshUnit(void*) { ++g_client_refresh_called; }
 void stub_ClientStateBegin(void*, int32_t) { ++g_state_begin_called; }
 void stub_ClientStateEnd(void*, int32_t) { ++g_state_end_called; }
-void stub_SendStateOff(void*, int32_t, uint32_t, int32_t) {}
+void stub_SendStateOff(void*, int32_t, uint32_t, int32_t stateId) {
+    g_send_state_off_called++;
+    g_last_state_off_id = stateId;
+}
 int32_t stub_MonsterStatGate(void*, uint64_t) { return 1; }
 int32_t stub_SetClientMonsterValue(void*, int32_t) { return 0; }
 int32_t stub_ConvertMonsterValue(int32_t v) { return v; }
@@ -864,6 +873,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.StatListCreateCooldown", 0x10);
     b.set_const("game.const.StatListCreateMonsterSection", 0x20);
     b.set_const("game.const.states_flag_nosend", 1);
+    b.set_const("game.const.StateBitsetMaxWords", 16);
     b.set_const("game.const.StatListCreateTimed", 0x30);
     b.set_const("game.const.MaxStackQuantity", 511);
     b.set_const("game.const.MonsterStatKey", 0x16F00000000LL);
@@ -3811,7 +3821,7 @@ void test_wire_family() {
         g_isc_rows[31].sendBits = 8;
         FakeStatList sl(kExt, kPlayer, nullptr);
         sl.stateBits[0] = 1u << 9;
-        sl.stateBits[8] = (1u << 9) | (1u << 10);
+        sl.stateBits[8] = (1u << 9) | (1u << 10) | (1u << 11);
         g_states_rows[10].flags = 1;
         FakeUnit u = make_unit(kPlayer, &sl, 7);
         FakeStatList mod(0, kPlayer, nullptr);
@@ -3823,8 +3833,17 @@ void test_wire_family() {
                                           0x00, 0x1F, 0x00, 0x32, 0xFF, 0xFF};
         CR_CHECK_EQ(g_send_to_client_called, 1);
         CR_CHECK(g_last_sent_packet == p17);
-        CR_CHECK_EQ(sl.stateBits[8], (1u << 9) | (1u << 10));
+        CR_CHECK_EQ(g_send_state_off_called, 1);
+        CR_CHECK_EQ(g_last_state_off_id, 11);
+        CR_CHECK_EQ(sl.stateBits[8], (1u << 9) | (1u << 10) | (1u << 11));
         CR_CHECK_EQ(sl.stateBits[0], 1u << 9);
+
+        g_states_row_count = 513;
+        g_send_to_client_called = 0;
+        g_send_state_off_called = 0;
+        CR_CHECK_EQ(ex<StateSendFn>(1335)(&u, &g_client), 0);
+        CR_CHECK_EQ(g_send_to_client_called, 0);
+        CR_CHECK_EQ(g_send_state_off_called, 0);
     }
     /* P18 */ {
         reset_test_state();
@@ -4751,6 +4770,23 @@ void test_effects_unit_head_and_gates() {
         for (int i = 0; i < 2; ++i) CR_CHECK_EQ(fn(&atk, nullptr, &def, &db), 0u);
         CR_CHECK_EQ(basev(dsl, 6), 1024);
         CR_CHECK_EQ(count_lines_with("Crushing blow is disabled"), 1);
+        CR_CHECK_EQ(count_lines_with(missing), 1);
+    }
+    for (const char* missing : {"game.field.StatesRow.flags", "game.const.states_flag_nosend",
+                                "game.const.StateBitsetMaxWords"}) {
+        Registered r(missing);
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        sl.stateBits[0] = 1u << 9;
+        sl.stateBits[8] = 1u << 9;
+        g_states_rows[9].flags = 1;
+        FakeUnit u = make_unit(kPlayer, &sl, 7);
+        for (int i = 0; i < 2; ++i) {
+            CR_CHECK_EQ(ex<StateSendFn>(1334)(&u, &g_client), 0);
+            CR_CHECK_EQ(ex<StateSendFn>(1335)(&u, &g_client), 0);
+        }
+        CR_CHECK_EQ(g_send_to_client_called, 0);
+        CR_CHECK_EQ(g_send_state_off_called, 0);
+        CR_CHECK_EQ(count_lines_with("State stat send is disabled"), 1);
         CR_CHECK_EQ(count_lines_with(missing), 1);
     }
     /* With StatListCreateTimed unbound, 1311 creates no list and logs once. */ {

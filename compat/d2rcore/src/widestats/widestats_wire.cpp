@@ -227,17 +227,20 @@ static bool state_bit(const uint32_t* words, int32_t stateId) {
 }
 
 static int32_t send_state_stats(void* unit, void* client, bool all) {
-    if (!unit || !client) return 0;
+    if (!unit || !client || gate_closed(Gate::StateSend)) return 0;
     void* list = unit_statList(unit);
     if (!list) return 0;
     uint8_t dc = unit_dataCtx(unit);
     int32_t n = g_ws.fn_StatesRowCount ? g_ws.fn_StatesRowCount(dc) : 0;
     int32_t rowCount = isc_row_count(dc);
     if (n <= 0 || rowCount <= 0 || n > 32768) return 0;
+    const size_t words = static_cast<size_t>(n + 31) / 32;
+    if (g_ws.c_StateBitsetMaxWords <= 0 ||
+        words > static_cast<size_t>(g_ws.c_StateBitsetMaxWords))
+        return 0;
 
     const uint32_t* active = cfld_ptr<uint32_t>(list, g_ws.f_sl_activeStates);
     if (!active) return 0;
-    const size_t words = static_cast<size_t>(n + 31) / 32;
     // The changed-state words follow the active-state words inline in the list.
     const uint32_t* visit = all ? active : active + words;
 

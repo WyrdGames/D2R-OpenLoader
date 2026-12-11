@@ -337,6 +337,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.StatListCreateCooldown` | flags for `CreateStatList` when making a cooldown list |
 | `game.const.StatListCreateMonsterSection` | flags for `CreateStatList` when making a monster-section list |
 | `game.const.states_flag_nosend` | the no-send bit of `StatesRow.flags` |
+| `game.const.StateBitsetMaxWords` | maximum u32 words per inline state bitset in `StatList` |
 | `game.const.StatListCreateTimed` | flags for `CreateStatList` when making a timed-state list (§6.2) |
 | `game.const.MaxStackQuantity` | maximum representable stack quantity |
 | `game.const.MonsterStatKey` | composite wide-stat key passed to `MonsterStatGate` by ord 1300 |
@@ -1294,7 +1295,7 @@ Decoding rules: `sendBits` must be 1..32 and `sendParamBits` ≤ 32; when `sendB
 ### 10.4 State-stat send (D2RLoader wire format)
 
 `send(unit, c, all)`:
-1. Null unit or c, no stat list, or no data tables → false. With `n` = States row count: n > 32768 → false (when n ≠ 0).
+1. Null unit or c, missing `StatesRow.flags` / `states_flag_nosend` / `StateBitsetMaxWords` binding, no stat list, or no data tables → false. With `n` = States row count: `n <= 0`, `n > 32768`, `StateBitsetMaxWords <= 0`, or `ceil(n / 32) > StateBitsetMaxWords` → false.
 2. The visit set is the unit's active-state bitset when all, else its changed-state bitset. Both live inline in the stat list as arrays of `ceil(n / 32)` u32 words: the active set starts at `game.field.StatList.activeStates`, and the changed set follows it directly. Bit `s` is bit `s % 32` of word `s / 32`. The send only reads them; it never clears the changed set.
 3. For each visited stateId (ascending) below n whose States row does not have the `game.const.states_flag_nosend` bit set in `game.field.StatesRow.flags`:
    - **Inactive** (bit clear in the active set): `game.fn.SendStateOff(c, unit.type, unit.id, stateId)`.
