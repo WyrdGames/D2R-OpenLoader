@@ -16,6 +16,7 @@ add_library(ol_core STATIC
     src/families/network.cpp
     src/families/overlay.cpp
     src/families/overlay_game.cpp
+    src/families/panel_widget_game.cpp
     src/families/ui.cpp
     src/families/units_inventory_game.cpp
     src/file_hash.cpp
