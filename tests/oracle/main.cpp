@@ -58,8 +58,44 @@ bool is_empty_run_dir(const std::string &arg) {
 struct Summary {
     std::map<std::string, std::map<std::string, size_t>> by_phase;
     std::map<std::string, size_t> total;
+    std::map<std::string, size_t> unjudged_reasons;
     std::vector<std::string> order;
 };
+
+bool is_unjudged(std::string_view status) {
+    return status == oracle::kUnreplayable || status == oracle::kNoComparison || status == oracle::kNeedsGame ||
+           status == oracle::kNeedsGameRegistration;
+}
+
+std::string normalize_unjudged_reason(std::string_view status, std::string_view detail) {
+    auto trim = [](std::string_view sv) {
+        size_t a = sv.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return std::string_view{};
+        size_t b = sv.find_last_not_of(" \t\r\n");
+        return sv.substr(a, b - a + 1);
+    };
+    std::string_view s = trim(detail);
+    constexpr std::string_view kPrefix = "reentrant depth ";
+    if (s.rfind(kPrefix, 0) == 0) {
+        size_t p = kPrefix.size();
+        while (p < s.size() && s[p] >= '0' && s[p] <= '9') ++p;
+        if (p > kPrefix.size()) {
+            constexpr std::string_view kInSeq = " in seq ";
+            if (s.substr(p).rfind(kInSeq, 0) == 0) {
+                size_t q = p + kInSeq.size();
+                while (q < s.size() && s[q] >= '0' && s[q] <= '9') ++q;
+                if (q > p + kInSeq.size()) p = q;
+            }
+            if (p == s.size()) s = {};
+            else if (s.substr(p).rfind("; ", 0) == 0) s = trim(s.substr(p + 2));
+        }
+    }
+    if (size_t then_at = s.find(" (then "); then_at != std::string_view::npos) s = trim(s.substr(0, then_at));
+    if (s.empty()) return std::string(status);
+    std::string tag = std::string(status) + ":";
+    if (s.rfind(tag, 0) == 0) return std::string(s);
+    return tag + " " + std::string(s);
+}
 
 bool summarize(const std::string &path, Summary *s, std::string *error) {
     std::ifstream in(path);
@@ -71,6 +107,7 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
         auto rec = oracle::json::parse(line, error);
         const oracle::json::Value *phase = rec ? rec->get("phase") : nullptr;
         const oracle::json::Value *status = rec ? rec->get("status") : nullptr;
+        const oracle::json::Value *detail = rec ? rec->get("detail") : nullptr;
         if (!phase || !status || !phase->is_string() || !status->is_string()) {
             *error = path + ":" + std::to_string(number) + ": bad result line";
             return false;
@@ -78,6 +115,10 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
         if (!s->by_phase.count(phase->str)) s->order.push_back(phase->str);
         ++s->by_phase[phase->str][status->str];
         ++s->total[status->str];
+        if (is_unjudged(status->str)) {
+            std::string_view d = (detail && detail->is_string()) ? std::string_view(detail->str) : std::string_view{};
+            ++s->unjudged_reasons[normalize_unjudged_reason(status->str, d)];
+        }
     }
     return true;
 }
@@ -254,6 +295,11 @@ int main(int argc, char **argv) {
     const size_t n_no_cmp = count_of(oracle::kNoComparison);
     const size_t n_strict = n_match + n_differ + n_crash + n_unimpl;
     const size_t n_raw = n_strict + n_fake_ok + n_fake_diff;
+    const size_t n_fwd = count_of(oracle::kForwarded) + count_of(oracle::kForwardArgsDiffer);
+    const size_t n_unjudged = count_of(oracle::kUnreplayable) + n_no_cmp + count_of(oracle::kNeedsGame) +
+                              count_of(oracle::kNeedsGameRegistration);
+    const size_t n_total = n_raw + n_fwd + n_unjudged;
+    const size_t n_judged = n_total - n_unjudged;
     std::printf("\n  parity    strict=");
     if (n_strict) std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_match) / static_cast<double>(n_strict), n_match, n_strict);
     else std::printf("- (0/0)");
@@ -261,6 +307,21 @@ int main(int argc, char **argv) {
     if (n_raw) std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_match + n_fake_ok) / static_cast<double>(n_raw), n_match + n_fake_ok, n_raw);
     else std::printf("- (0/0)");
     std::printf(" no_comparison=%zu", n_no_cmp);
+    std::printf("\n  judged    ");
+    if (n_total)
+        std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_judged) / static_cast<double>(n_total), n_judged, n_total);
+    else
+        std::printf("- (0/0)");
+    std::printf(" [strict=%zu fake=%zu forwarded=%zu unjudged=%zu]", n_strict, n_fake_ok + n_fake_diff, n_fwd, n_unjudged);
+    if (!sum.unjudged_reasons.empty()) {
+        std::vector<std::pair<std::string, size_t>> reasons(sum.unjudged_reasons.begin(), sum.unjudged_reasons.end());
+        std::sort(reasons.begin(), reasons.end(), [](const auto &a, const auto &b) {
+            return a.second != b.second ? a.second > b.second : a.first < b.first;
+        });
+        std::printf("\n  top unjudged reasons:");
+        for (size_t i = 0; i < reasons.size() && i < 20; ++i)
+            std::printf("\n    %6zu  %s", reasons[i].second, reasons[i].first.c_str());
+    }
     std::printf("\n  never_called=%zu dropped_by_cap=%llu skipped_records=%llu\n", never.size(),
                 static_cast<unsigned long long>(trace.dropped_calls),
                 static_cast<unsigned long long>(trace.skipped_records));
