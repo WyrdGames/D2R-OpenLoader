@@ -274,7 +274,7 @@ static int32_t DeleteCharacterSaveFile(const char* path) {
 
 /* ---- Reading a character ----------------------------------------------- */
 
-/* 1210: settings().extended is false while the gate is closed, so extended files are refused. */
+/* 1210 */
 extern "C" int32_t ol_cr_saves_version_code(uint32_t version) {
     if (version == kExtendedVersion) return settings().extended ? 1 : -1;
     if (version < kOldestVersion || version > kRetailVersion) return -1;

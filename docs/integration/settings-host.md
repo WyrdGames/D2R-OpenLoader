@@ -40,6 +40,6 @@ stay, or the defaults before any good load. The save format never changes after 
 
 ## Keys with no consumer yet
 
-`d2rcore.player.always_enable_rotw_legacy_graphics_keybind`, `d2rcore.player.enable_respec`, every `d2rcore.automap.*`
-key and `d2rloader.advanced.suppress_global_extensions` are not read. `display_item_levels` is served but the items group
-does not use it.
+`d2rcore.player.always_enable_rotw_legacy_graphics_keybind`, `d2rcore.player.enable_respec` and every `d2rcore.automap.*`
+key are not read. `display_item_levels` is served but the items group does not use it.
+`d2rloader.advanced.suppress_global_extensions` is not a compat setting: it belongs to the host's plugin load order.

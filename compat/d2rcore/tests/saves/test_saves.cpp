@@ -2955,8 +2955,6 @@ std::string saving_disabled(const char* binding) {
     return std::string("Saving is disabled: ") + binding + " is not bound.";
 }
 
-constexpr const char* kGateClosed = "Extended save support is disabled until it is verified";
-
 std::vector<uint8_t> read_file(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::binary);
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -2990,14 +2988,12 @@ bool play_session(const std::filesystem::path& file, uint32_t version) {
     return true;
 }
 
-/* V151: with the gate closed an extended save is refused and stays byte-identical; retail stays retail. */
-void test_V151_gate_closed() {
-    g_extendedFormatVerified = false;
+/* V151: without the setting an extended save is refused and stays byte-identical; retail stays retail. */
+void test_V151_extended_needs_setting() {
     g_log.clear();
-    set_extended(true);
+    set_extended(false);
     CR_CHECK(!settings().extended);
     CR_CHECK(!settings().writeBlocker);
-    CR_CHECK_EQ(log_count('E', kGateClosed), size_t{1});
 
     auto dir = std::filesystem::current_path();
     auto ext = dir / "ol_gate_extended.d2s";
@@ -3022,8 +3018,7 @@ void test_V151_gate_closed() {
     CR_CHECK_EQ(ex<AdvSectionFn>(1216)(nullptr, nullptr, page.data(), 0), 68);
     CR_CHECK_EQ(rd32(page.data() + 8), kRetailVersion);
 
-    /* The same harness does rewrite the extended file once the gate is armed. */
-    g_extendedFormatVerified = true;
+    /* The same harness does rewrite the extended file once the setting asks for it. */
     set_extended(true);
     CR_CHECK(play_session(ext, kExtendedVersion));
     CR_CHECK(read_file(ext) != extBytes);
@@ -3035,12 +3030,11 @@ void test_V151_gate_closed() {
     reset_file_fakes();
 }
 
-/* V154: with the gate armed and every write binding present, extended writes are wide. */
+/* V154: with the setting on and every write binding present, extended writes are wide. */
 void test_V154_extended_write_bound() {
     g_log.clear();
     set_extended(true);
     CR_CHECK(settings().extended);
-    CR_CHECK_EQ(log_count('E', kGateClosed), size_t{0});
     REQUIRE_EXPORT(writeSave, WriteSaveFn, 1058);
     REQUIRE_EXPORT(intro, IntroFn, 1213);
     REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
@@ -3621,22 +3615,18 @@ int32_t call_1210(uint32_t version) {
 int32_t call_1210(uint32_t version) { return ex<int32_t(uint32_t)>(1210)(version); }
 #endif
 
-/* V267: 1210 return codes, with the gate closed, open and the setting off. */
+/* V267: 1210 return codes with the setting off and on. */
 void test_V267_version_gate() {
     CR_CHECK(ol_cr_export_table_find_by_ordinal(g_exports, 1210) != nullptr);
     const std::pair<uint32_t, int32_t> retail[] = {
         {0x47, -33}, {0x60, -8}, {0x67, -1}, {0x68, 0}, {0x69, 1},
         {0x46, -1},  {0x6A, -1}, {0, -1},    {0xFFFFFFFFu, -1},
     };
-    for (bool verified : {false, true}) {
-        for (bool setting : {false, true}) {
-            g_extendedFormatVerified = verified;
-            set_extended(setting);
-            for (const auto& [version, code] : retail) CR_CHECK_EQ(call_1210(version), code);
-            CR_CHECK_EQ(call_1210(kExtendedVersion), verified && setting ? 1 : -1);
-        }
+    for (bool setting : {false, true}) {
+        set_extended(setting);
+        for (const auto& [version, code] : retail) CR_CHECK_EQ(call_1210(version), code);
+        CR_CHECK_EQ(call_1210(kExtendedVersion), setting ? 1 : -1);
     }
-    g_extendedFormatVerified = true;
     set_extended(false);
 }
 
@@ -4192,7 +4182,6 @@ int main() {
     {
         ol::cr::Bindings bindings;
         ol::cr::ExportTable exports;
-        g_extendedFormatVerified = true;
         setup_bindings(bindings);
         g_bindings = &bindings;
         g_exports = exports.get();
@@ -4251,7 +4240,7 @@ int main() {
         test_V167_item_head_bytes();
         test_V168_tv8_limits();
         test_V169_tv1_header_delta();
-        test_V151_gate_closed();
+        test_V151_extended_needs_setting();
         test_V154_extended_write_bound();
         test_V255_set_unique_widths();
         test_V256_set_unique_bounds();

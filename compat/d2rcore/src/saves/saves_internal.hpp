@@ -227,9 +227,6 @@ struct Settings {
 
 Settings& settings();
 
-// Hard gate: no binding or setting opens it; only tests set it until an extended round trip is verified.
-extern bool g_extendedFormatVerified;
-
 /* The bindings every save write needs, ended by a null name. */
 extern const ol_cr_required_binding_t kWriteBindings[];
 

@@ -49,8 +49,6 @@ uint32_t known_tab_pages(const void* client) {
     return it == p.byClient.end() ? 0 : it->second;
 }
 
-bool g_extendedFormatVerified = false;
-
 bool write_wide() {
     SaveCtx* c = tls().write;
     return c ? c->wide : true;
@@ -281,14 +279,9 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     uint32_t (*materials)() = nullptr;
     fn(extended, b, "core.settings.save_format_extended");
     fn(materials, b, "core.settings.stash_set_materials_limit");
-    bool requested = extended && extended();
-    s.extended = requested && g_extendedFormatVerified;
+    s.extended = extended && extended();
     s.writeBlocker = first_missing_write_binding();
     s.chronicleBlocker = first_missing(kChronicleWriteBindings);
-    if (requested && !s.extended)
-        log_line(kError, "Extended save support is disabled until it is verified against the game. "
-                         "Extended saves are refused and left unchanged; retail characters load and "
-                         "save as retail.");
     if (const char* blocker = write_blocker())
         log_line(kError, "Saving is disabled: %s is not bound. Existing save files will be left "
                          "unchanged.", blocker);

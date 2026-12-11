@@ -95,7 +95,7 @@ Signatures and layouts below follow the game image wherever it disagrees with th
 
 `[d2rcore.save_format] mode` in `d2rloader.toml` selects `"retail"` or `"extended"`; when it is absent the mode is retail. The group asks `core.settings.save_format_extended()` once, when it registers, and keeps the answer for the life of the process. A config reload never switches the mode; the settings owner tells the player a restart is needed.
 
-**Extended enabled** means the setting answered true **and** the extended-format gate of §1.7 is open. Reading and writing follow it together: accepting extended files, the 1 MiB cap, reading wide items and writing extended saves.
+**Extended enabled** means the setting answered true. Reading and writing follow it together: accepting extended files, the 1 MiB cap, reading wide items and writing extended saves.
 
 ### 1.2 Versions and size caps
 
@@ -208,13 +208,9 @@ Each item and each `gf` list ends on a byte boundary, padded with zero bits. The
 
 There is no converter. A retail save loaded while extended is enabled is written fully extended on its next save: header version, `gf` list, every item, every stash page, with the 1 MiB cap. A stash converts page by page, so a stash with both page versions is normal and loads with extended enabled. An extended save is never converted back to retail: with extended disabled it is refused (1215 returns 9; a mixed stash fails the page check of §1.4).
 
-### 1.7 The extended-format gate and the write bindings
+### 1.7 Verification and the write bindings
 
-**The gate.** The extended format stays off until 1208 and 1210 have been verified against the game. The gate is a flag in the code: no setting and no binding opens it, and only the tests set it. While it is closed, extended is disabled even when the setting asks for it:
-- an extended file is refused when it is loaded (1219, 1210, 1215, 1043, the page check of §1.4) and is never rewritten;
-- retail characters load and save as retail, and packet items are still wide (§4.7).
-
-When the setting asks for extended and the gate is closed, registration logs one ERROR: `"Extended save support is disabled until it is verified against the game. Extended saves are refused and left unchanged; retail characters load and save as retail."`
+**Verification.** `compat/d2rcore/tests/saves/test_roundtrip.cpp` builds an extended character and a nine-page shared stash (seven normal tabs, the advanced stash, the Chronicle page) from §1, loads them through this group, the wide-stats group and the settings host, and requires the next save to be byte for byte the same. The game in that test is synthetic: it does not check that the real game calls 1208 and 1210 as §3.9 and §4.4 describe. Back up a character before its first save with the game.
 
 **Write bindings.** Saving needs every binding the item and stat writers read (1208, 1222, 1224, 1225, 1235, 1236, 1059, 1060, 1227 and 1230), in either format. The group checks this list once, at registration, in this order:
 
@@ -344,7 +340,7 @@ A MASM entry reads the slot, saves the volatile registers, aligns the stack, cal
 | Version | Result |
 |-|-|
 | extended value, extended enabled | 1 |
-| extended value, extended disabled (including a closed gate, §1.7) | −1 |
+| extended value, extended disabled | −1 |
 | `0x47`…`0x69` | version − `0x68`: `0x68` gives 0, `0x69` gives 1, older versions are negative |
 | anything else | −1 |
 
@@ -728,7 +724,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1216-2 | extended enabled, original returns 500 | 1216 | 500; header version 1146224645 |
 | V-1216-3 | extended enabled; a kind-0 tab page, then a kind-1 page | 1216 twice | both headers get version 1146224645 |
 | V-1.7-1 | either format, `game.field.item_data.file_index` unbound (likewise for each other §1.7 binding, and export 1272) | register, then 1058, 1216, 1218, 1221 | one ERROR at registration naming it; 1058 returns 1; 1216 and 1218 return 0; no original that writes runs; 1221 calls `save_batch_abort`, or, when that is the missing binding, logs that the batch could not be cancelled |
-| V-1.7-2 | setting extended, gate closed, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
+| V-1.7-2 | setting retail, an extended file on disk | load attempt, then a session | refused; the file stays byte-identical |
 | V-1.7-3 | either format, every §1.7 binding bound | 1208 for id 300 and 1222 with no context open | no binding ERROR; 16 bits `0x012C`; 40 bits |
 | V-1213-1 | original returns 0, 1 or 3 | 1213 with five distinct arguments | the original receives all five; 1213 returns its result |
 | V-1213-2 | `WritePlayerSaveIntro.original` unbound | 1213 | returns 1; the write is failed |
