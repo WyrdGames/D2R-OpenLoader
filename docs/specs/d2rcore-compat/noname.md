@@ -79,7 +79,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 108 | LOGIC | `__cdecl` | Native game-creation task: per-game reset, forward, debug/cheat policy (`session.cpp`) | yes |
 | 109 | LOGIC | `__cdecl` | Material stack limit check (`session.cpp`) | yes |
 | 110 | LOGIC | `__cdecl` | Material stack limit companion (`session.cpp`) | yes |
-| 111 | LOCALE | `__cdecl` | Parse launch parameters: forwards to the game's own parser | yes |
+| 111 | LOCALE | `__cdecl` | Parse launch parameters: forwards to the game's parser, applies launch-param toggles and locale overrides (§4.1) | yes |
 | 112 | UI | `__cdecl` | Title-screen build-version label: no-op (§8.2) | yes |
 | 113 | UI | `__cdecl` | Title-screen environment label: forwards to the game's set-text routine (§8.2) | yes |
 | 114 | UI | `__cdecl` | Title-screen BGS-address text source: no-op, leaves the string empty (§8.2) | yes |
@@ -130,7 +130,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 161 | EXCEL | `__cdecl` | String file loader: loads one string JSON file into a game string set | yes |
 | 162 | INIT | `__cdecl` | String tables | yes |
 | 163 | INIT | `__cdecl` | Graphics context | yes |
-| 164 | INIT | `__cdecl` | Render context | yes |
+| 164 | INIT | `__cdecl` | Render context; applies legacy-graphics keybind override after stage forward (§2.2) | yes |
 | 165 | CASC | `__cdecl` | File manager wrapper (logs, then calls game) | yes |
 | 166 | CASC | `__cdecl` | Prefetch summary wrapper | yes |
 | 167 | CASC | `__cdecl` | Fetch/keep decision wrapper | yes |
@@ -180,7 +180,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 211 | UI | `__cdecl` | Multiplayer game panel: refresh the password text; forwards (§8.6) | yes |
 | 212 | UI | `__cdecl` | Multiplayer panel: refresh the game-name text | yes |
 | 213 | UI | `__cdecl` | Multiplayer game panel message handler; forwards every message (§8.7) | yes |
-| 214 | NET | `__cdecl` | Multiplayer game panel: build the info text; forwards (§9.6) | yes |
+| 214 | NET | `__cdecl` | Multiplayer game panel: applies automap HUD flags and forwards to info-text builder (§9.6) | yes |
 | 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
 | 216 | LOGIC | `__cdecl` | Toggle the automap and remember its state for the next game (`session.cpp`) | yes |
 | 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
@@ -270,6 +270,12 @@ The stage originals are required bindings (§16.1). If one is unbound anyway, th
 The five results the game reads keep their width: 145, 146 and 156 return a `bool`, 147 a pointer and 163 an
 `int32`. The other stages' results are not read at any game site. They still return the original's full register
 (`intptr_t`), so a result read at a site that was not seen reaches the game unchanged.
+
+After forwarding to `game.fn.stage_render_context`, ordinal 164 (`RenderContext`) invokes
+`ol_cr_noname_apply_rotw_legacy_graphics_keybind()` (also exported for host stage overrides). When
+`core.settings.player_always_enable_rotw_legacy_graphics_keybind()`, `game.fn.get_render_context`, and
+`game.field.render_context.rotw_legacy_graphics` are bound and the setting is true, it writes `1` to that byte on the
+returned render context if non-null. All three bindings are optional.
 
 ### 2.3 MainInit (ordinal 100)
 
@@ -453,17 +459,23 @@ intptr_t parse_launch_params(uint32_t argc, void* argv, void* params)
 ```
 
 The game hands its launch-parameter parse to this ordinal. Call
-`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged. Then have the
-stash group write the `add_shared_tabs` setting into `params` (`stash-tabs.md` §3, so the setting
-overrides the command line from the moment the parameters exist), and return the parse result
-unchanged. The export applies no locale of its own and writes nothing else into `params`.
+`game.fn.parse_launch_params(argc, argv, params)` with all three arguments unchanged, have the stash group write
+`add_shared_tabs` into `params` (`stash-tabs.md` §3), apply optional loader overrides below, and return the parse
+result unchanged:
 
-The original export did more around that call. The compat export leaves out all of it:
-- the four fixed values it wrote into the params block;
-- the five params fields it copied from the loader's own settings;
-- the one game flag it set from a loader flag;
-- publishing the params pointer;
-- the text and audio locale overrides it applied from the loader's settings.
+1. **Launch-parameter toggles (optional bindings).** When `params` is non-null, each toggle writes `1` to its byte
+   field only if that byte is still `0` after parsing (so explicit CLI flags win):
+   - `core.settings.always_generate_new_maps` → `game.field.launch_params.reset_offline_maps`
+   - `core.settings.player_enable_respec` → `game.field.launch_params.enable_respec`
+   - `core.settings.player_always_enable_rotw_legacy_graphics_keybind` → `game.field.launch_params.rotw_legacy_graphics`
+2. **Locale overrides (optional bindings).** Resolve `core.config.text_locale` and `core.config.audio_locale` through
+   `game.fn.locale_code_to_index` (valid indices `0..12`; any non-empty invalid code logs a `WARN` and is ignored):
+   - If `text_locale` resolves to a valid index, call `game.fn.set_text_locale(text_idx)` when bound.
+   - If `audio_locale` resolves to a valid index and `text_locale` was not set, preserve the text locale before calling
+     `game.fn.set_audio_locale(audio_idx)` by calling `game.fn.set_text_locale` with the first valid index from:
+     (a) `params + game.field.launch_params.locale_code` via `game.fn.locale_code_to_index`,
+     (b) `game.fn.text_locale()`, or (c) `game.fn.default_text_locale()`.
+   - Call `game.fn.set_audio_locale(audio_idx)` when bound.
 
 ### 4.2 Locale indices (ordinals 126, 127) and setter (132)
 
@@ -932,7 +944,7 @@ const char* mp_panel_address_text(char* buf, const void* addr)  // 215
 
 | Ordinal | Behaviour |
 |-|-|
-| 214 | Forwards to `game.fn.mp_panel_build_text(p)` and returns its result. It never changes the panel's display flags and never appends to its info text, before or after the call. Required binding; unbound at call time it logs the ERROR line and returns an empty string. |
+| 214 | Before forwarding to `game.fn.mp_panel_build_text(p)`, when `p` is non-null and `core.settings.automap` is bound, writes each bound `game.field.mp_panel.*` byte from `AutomapSettings`: `show_area_name`, `show_game_version`, `show_game_difficulty`, `show_game_ip_address` (gated on `game.fn.get_launch_parameters()` having `game.field.launch_params.game_mode == 8`), and `show_game_type_expansion`. `show_game_id` and `show_current_mod` are parsed and exposed by `SettingsHost`, while custom string-append requires localized string-table keys. Then forwards to `game.fn.mp_panel_build_text(p)` and returns its result. `game.fn.mp_panel_build_text` is required; unbound at call time it logs the ERROR line and returns an empty string. |
 | 215 | The host-address line. Forwards both arguments to `game.fn.net_address_to_text` and returns its string, which the game reads. **Optional binding** (the target is unconfirmed). While unbound it returns the same valid, static, empty NUL-terminated string every time, leaves `buf` untouched, and logs once at WARN naming `game.fn.net_address_to_text`. It never returns null. |
 
 ## 10. Diagnostics exports (ordinals 107, 223)
@@ -1552,16 +1564,16 @@ most 15 entries.
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `get_launch_parameters`, `get_render_context`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `set_audio_locale`, `default_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
+| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
 | `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
-| `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `floor_item_display_limit` |
-| `core.settings` | `stash_set_materials_limit` |
+| `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `audio_locale`, `floor_item_display_limit` |
+| `core.settings` | `stash_set_materials_limit`, `player_enable_respec`, `player_always_enable_rotw_legacy_graphics_keybind`, `always_generate_new_maps`, `automap` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset`, `capture_ok` |
 
 ### 16.1 Required bindings

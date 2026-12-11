@@ -31,15 +31,28 @@ The same `ModSettingsFile` also serves `CombatHost` (`combat-host.md`).
 | `d2rcore.items.item_stat_ranges` | `svc.settings.items` | true |
 | `d2rcore.items.maximum_sockets` | `svc.settings.items` | true |
 | `d2rcore.items.floor_item_display_limit` | `core.config.floor_item_display_limit` | 32 |
+| `d2rcore.player.enable_respec` | `core.settings.player_enable_respec` | false |
+| `d2rcore.player.always_enable_rotw_legacy_graphics_keybind` | `core.settings.player_always_enable_rotw_legacy_graphics_keybind` | false |
+| `d2rcore.automap.show_area_name` | `core.settings.automap` | true |
+| `d2rcore.automap.show_game_version` | `core.settings.automap` | false |
+| `d2rcore.automap.show_game_difficulty` | `core.settings.automap` | true |
+| `d2rcore.automap.show_game_ip_address` | `core.settings.automap` | true |
+| `d2rcore.automap.show_game_type_expansion` | `core.settings.automap` | false |
+| `d2rcore.automap.show_game_id` | `core.settings.automap` | true |
+| `d2rcore.automap.show_current_mod` | `core.settings.automap` | true |
+| `d2rloader.always_generate_new_maps` (alias `rl.always_generate_new_maps`) | `core.settings.always_generate_new_maps` | false |
+| `d2rloader.text_locale` (aliases `d2rcore.locale.text_locale`, `rl.text_locale`) | `core.config.text_locale` | `""` |
+| `d2rloader.audio_locale` (aliases `d2rcore.locale.audio_locale`, `rl.audio_locale`) | `core.config.audio_locale` | `""` |
 
 `core.paths.mod_settings_file` and `core.paths.mod_data_dir` give the two paths; the UI group reads `[d2rcore.fonts]`
-through them.
+through them. When both an alias and a canonical key are set, the canonical key wins (`rl.*` < `d2rcore.locale.*` < `d2rloader.*`).
 
 A file that does not parse, or holds a value of the wrong type or range, is rejected whole: the previous good settings
-stay, or the defaults before any good load. The save format never changes after the first `Refresh`.
+stay, or the defaults before any good load. The save format never changes after the first `Refresh`. `core.config.text_locale`
+and `core.config.audio_locale` are exposed as unlocked `OL_CR_BIND_VAR` NUL-terminated buffers, so `Refresh` must not run
+concurrently with locale exports reading them (they are read during startup before reloads).
 
 ## Keys with no consumer yet
 
-`d2rcore.player.always_enable_rotw_legacy_graphics_keybind`, `d2rcore.player.enable_respec` and every `d2rcore.automap.*`
-key are not read. `display_item_levels` is served but the items group does not use it.
+`display_item_levels` is served but the items group does not use it.
 `d2rloader.advanced.suppress_global_extensions` is not a compat setting: it belongs to the host's plugin load order.
