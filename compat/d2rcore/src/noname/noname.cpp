@@ -743,6 +743,7 @@ static_assert(std::is_same_v<decltype(NONAME_204), noname_abi::stage::Shutdown>)
 
 static int32_t NONAME_100(int32_t a, void* b, void* c) {
     try { log_stage("MainInit"); } catch (...) {}
+    try { ol_cr_session_boot_debug_policy(); } catch (...) {}
     return forward_required_slot(g_nb.fn_client_main_loop, "MainInit", "game.fn.client_main_loop", a, b, c);
 }
 

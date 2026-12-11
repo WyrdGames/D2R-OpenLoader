@@ -281,8 +281,16 @@ Ordinal 100 is the one stage that does not take a single game context. The game'
 three incoming values: a 32-bit integer, then two pointers. Argument 1 is a 32-bit integer, not a pointer: its upper
 register half is garbage. Arguments 2 and 3 are full 64-bit pointers.
 
-The core logs the `MainInit` stage, then forwards all three arguments unchanged to `game.fn.client_main_loop` and
-returns its int32 result unchanged. The main loop runs until the game exits; its result is the game's exit status,
+The core logs the `MainInit` stage, applies the boot debug policy below, then forwards all three arguments
+unchanged to `game.fn.client_main_loop` and returns its int32 result unchanged.
+
+Boot debug policy. The game's own default for `game.var.debug_disabled` is 0 (debug on), so the core turns debug off
+at boot: unless the process command line holds the token `-debug_mode` (any case, a whole token) and
+`core.debug.mod_disabled_debug()` is false, it writes 1 to `game.var.debug_disabled` and 0 to the 20 bytes
+`game.var.debug_toggle.0` to `.19`. With the flag, it logs INFO `Debug mode requested at launch.` and writes nothing.
+The command line is the one GetCommandLineA (ordinal 2073) returns. When `game.var.debug_disabled` is unbound, it logs
+`MainInit: game.var.debug_disabled is unbound` at ERROR and writes nothing. While debug is on, the game draws its
+debug menu bar. The main loop runs until the game exits; its result is the game's exit status,
 which the game stores, runs its own shutdown calls and then returns from its own start-up routine.
 
 `game.fn.client_main_loop`, `int32_t (int32_t, void*, void*)`, is a **required binding** (§16.1). If it is unbound
@@ -986,10 +994,11 @@ void* create_native_game_task(void* a1, void* launch_params)
 2. Log INFO `Preparing the native game-creation task.`
 3. Return `game.fn.native_game_task(a1, launch_params)` unchanged. It is null, with an ERROR, when unbound.
 4. Debug/cheat policy. Debug is off when `core.debug.mod_disabled_debug()` is true (the active mod ships
-   `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1, which is the game's default until
-   its `debug_mode` command or launch flag clears it. There is no TOML key. When debug is off, the 20 game bytes
+   `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1. MainInit (§2.3) writes 1 at boot
+   unless the game was launched with `-debug_mode`; D2RLoader's `debug_mode` console command toggles it, and
+   OpenLoader does not have that command yet. There is no TOML key. When debug is off, the 20 game bytes
    `game.var.debug_toggle.0` to `.19` are set to 0 and `game.fn.set_cheats_enabled(0)` is called. Otherwise
-   `set_cheats_enabled(1)` is called and the bytes are left alone. `game.var.debug_disabled` itself is never written. When it is unbound, debug is off and an ERROR is logged.
+   `set_cheats_enabled(1)` is called and the bytes are left alone. This step never writes `game.var.debug_disabled`. When it is unbound, debug is off and an ERROR is logged.
 
 A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 

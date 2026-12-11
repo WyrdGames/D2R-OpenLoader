@@ -19,6 +19,9 @@ void ol_cr_session_register(ol_cr_export_table_t* exports,
 /* Per-frame automap and item-names re-apply armed by 108; driven by UpdateWidget (1002) on the panel manager. */
 void ol_cr_session_ui_frame_restore(void);
 
+/* MainInit (100): debug off at boot (debug_disabled = 1, toggles cleared) unless launched with -debug_mode. */
+void ol_cr_session_boot_debug_policy(void);
+
 /* The stash group's tracking reset, set at group registration; 108 runs it on every game creation. */
 void ol_cr_session_set_stash_tab_reset(void (*reset)(void));
 
