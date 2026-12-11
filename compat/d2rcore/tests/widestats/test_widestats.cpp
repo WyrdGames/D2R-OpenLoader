@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -126,16 +127,29 @@ struct FakeAllocator {
     size_t  lastAlign;
 };
 
+/* Blocks not yet released: a FakeUnit is copied by value, so effect records left on one are freed here. */
+std::set<void*> g_live_blocks;
+bool g_alloc_fails = false;
+
 void* fake_alloc(FakeAllocator* self, size_t bytes, size_t align) {
     ++self->allocs;
     self->lastBytes = bytes;
     self->lastAlign = align;
-    return std::malloc(bytes);
+    if (g_alloc_fails) return nullptr;
+    void* p = std::malloc(bytes);
+    g_live_blocks.insert(p);
+    return p;
 }
 
 void fake_release(FakeAllocator* self, void* p) {
     ++self->frees;
+    g_live_blocks.erase(p);
     std::free(p);
+}
+
+void release_live_blocks() {
+    for (void* p : g_live_blocks) std::free(p);
+    g_live_blocks.clear();
 }
 
 const FakeAllocTable g_alloc_table{nullptr, fake_alloc, nullptr, nullptr, fake_release};
@@ -163,7 +177,6 @@ struct FakeStatList {
     WideVec  fullStats{};
     KeySet   changedKeys{};
     PoisonSources poisonSources{};
-    EffectRecord* effects = nullptr;
     void*    skill = nullptr;
     int32_t  level = 0;
     void*    activeStates = nullptr;
@@ -178,11 +191,6 @@ struct FakeStatList {
         fullStats.free_mem();
         changedKeys.free_mem();
         poisonSources.free_mem();
-        for (EffectRecord* e = effects; e;) {
-            EffectRecord* n = e->next;
-            std::free(e);
-            e = n;
-        }
     }
 };
 
@@ -200,6 +208,7 @@ struct FakeUnit {
     uint64_t seed = 0;
     uint32_t flags2 = 0;
     int32_t  castId = 0;
+    EffectRecord* effects = nullptr;
 };
 
 struct FakeItemData {
@@ -771,8 +780,6 @@ void* stub_CreateStatList(uint32_t fl, int32_t frame, int32_t ownerType, uint32_
     return sl;
 }
 void stub_FreeStatList(uint8_t, void* l) { g_freed_lists.push_back(l); }
-void* stub_Allocate(size_t sz) { return std::malloc(sz); }
-void stub_Free(void* p) { std::free(p); }
 void stub_UiTextOut(const char* s) { g_ui_lines.emplace_back(s ? s : ""); }
 int32_t stub_UiTextFilter(const char*) { return g_ui_filter_accept ? 1 : 0; }
 void stub_Log(const char*, const char*, const char*) { ++g_log_calls; }
@@ -921,8 +928,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.CharStatsRow", stub_CharStatsRow);
     REG_FN(b, "game.fn.CreateStatList", stub_CreateStatList);
     REG_FN(b, "game.fn.FreeStatList", stub_FreeStatList);
-    REG_FN(b, "game.fn.Allocate", stub_Allocate);
-    REG_FN(b, "game.fn.Free", stub_Free);
     REG_FN(b, "game.fn.UiText", stub_UiTextOut);
     REG_FN(b, "game.fn.UiTextFilter", stub_UiTextFilter);
     REG_FN(b, "game.fn.Log", stub_Log);
@@ -1016,7 +1021,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.StatList.fullStats", FakeStatList, fullStats);
     FIELD(b, "game.field.StatList.changedKeys", FakeStatList, changedKeys);
     FIELD(b, "game.field.StatList.poisonSources", FakeStatList, poisonSources);
-    FIELD(b, "game.field.StatList.effects", FakeStatList, effects);
     FIELD(b, "game.field.StatList.skill", FakeStatList, skill);
     FIELD(b, "game.field.StatList.level", FakeStatList, level);
     FIELD(b, "game.field.StatList.activeStates", FakeStatList, activeStates);
@@ -1030,6 +1034,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.Unit.clientFrozen", FakeUnit, clientFrozen);
     FIELD(b, "game.field.Unit.clientRefreshPending", FakeUnit, clientRefreshPending);
     FIELD(b, "game.field.Unit.inventory", FakeUnit, inventory);
+    FIELD(b, "game.field.Unit.effects", FakeUnit, effects);
     FIELD(b, "game.field.Unit.itemData", FakeUnit, itemData);
 
     FIELD(b, "game.field.ItemData.quality", FakeItemData, quality);
@@ -1742,8 +1747,7 @@ int32_t cb_count(void*, int32_t, void*, int64_t, void*, uint64_t, int32_t, int32
 int32_t cb_unregister_self(void*, int32_t, void* u, int64_t, void*, uint64_t, int32_t, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
     ex<UnregFn>(1304)(nullptr, u, 5, 9);
-    auto* sl = static_cast<FakeStatList*>(static_cast<FakeUnit*>(u)->statList);
-    g_fx_flag = sl->effects != nullptr &&
+    g_fx_flag = static_cast<FakeUnit*>(u)->effects != nullptr &&
                 ex<HasFn>(1305)(nullptr, u, 5, 9, 0) == 0;
     return 1;
 }
@@ -1832,7 +1836,7 @@ void test_effect_dispatch_shape() {
         CR_CHECK_EQ(dispatch(game, 12, &u, arg4, arg5, h), 0x5A5A);
         check_args(g_cb_args);
         CR_CHECK(holder[0] == 1 && holder[1] == 0 && holder[2] == 0 && holder[3] == 0);
-        CR_CHECK(sl.effects->paramBlock.first == 41 && sl.effects->paramBlock.third == -42);
+        CR_CHECK(u.effects->paramBlock.first == 41 && u.effects->paramBlock.third == -42);
     }
 
     /* E13: a hook object, inline in the holder or behind a tagged pointer, replaces the direct call. */
@@ -1851,7 +1855,7 @@ void test_effect_dispatch_shape() {
         CR_CHECK(g_hook_args.callback == &cb_capture);
         CR_CHECK_EQ(g_cb_args.calls, 0);
         CR_CHECK(*h == before);
-        CR_CHECK(sl.effects->paramBlock.first == 41 && sl.effects->paramBlock.third == -42);
+        CR_CHECK(u.effects->paramBlock.first == 41 && u.effects->paramBlock.third == -42);
     }
 
     /* The event is compared at 32 bits: it must not match the record's type byte after truncation. */
@@ -1868,8 +1872,7 @@ void test_effect_dispatch_shape() {
 
 int32_t cb_redispatch(void*, int32_t event, void* u, int64_t, void*, uint64_t, int32_t a, int32_t, ParamBlock*) {
     ++g_effect_cb_called;
-    auto* sl = static_cast<FakeStatList*>(static_cast<FakeUnit*>(u)->statList);
-    for (EffectRecord* r = sl->effects; r; r = r->next)
+    for (EffectRecord* r = static_cast<FakeUnit*>(u)->effects; r; r = r->next)
         if (r->a == a) g_fx_flag = (r->state & EFFECT_DISPATCHING) != 0;
     g_fx_a = ex<DispatchFn>(1307)(nullptr, event, u, 0, nullptr, nullptr);
     return 44;
@@ -1925,11 +1928,11 @@ void test_effect_dispatch_throw() {
         FakeUnit u = make_unit(kPlayer, &sl);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(holder ? cb_count : cb_throw), 3, 4, nullptr);
         CR_CHECK(throws(u, holder));
-        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+        CR_CHECK(u.effects && !(u.effects->state & EFFECT_DISPATCHING));
         CR_CHECK(throws(u, holder));
         CR_CHECK_EQ(g_effect_cb_called, 2);
         freeFx(nullptr, &u);
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
     }
     /* E17: the record is pending-delete or one-shot when the call throws */ {
         reset_test_state();
@@ -1937,10 +1940,10 @@ void test_effect_dispatch_throw() {
         FakeUnit u = make_unit(kPlayer, &sl);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_unregister_self_throw), 5, 9, nullptr);
         CR_CHECK(throws(u, nullptr));
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_throw), 0, 1, nullptr);
         CR_CHECK(throws(u, nullptr));
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
     }
 }
 
@@ -1954,10 +1957,10 @@ void test_effects_family() {
         FakeUnit u = make_unit(kPlayer, &sl);
         CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, nullptr), 1);
         CR_CHECK_EQ(has(nullptr, &u, 3, 7, 0), 1);
-        CR_CHECK(sl.effects && sl.effects->paramBlock.first == 6 && sl.effects->paramBlock.third == -1);
+        CR_CHECK(u.effects && u.effects->paramBlock.first == 6 && u.effects->paramBlock.third == -1);
         ex<UnregFn>(1304)(nullptr, &u, 3, 7);
         CR_CHECK_EQ(has(nullptr, &u, 3, 7, 0), 0);
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
     }
     /* E3: kind-0 record runs once and is freed */ {
         reset_test_state();
@@ -1966,7 +1969,7 @@ void test_effects_family() {
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_count), 0, 7, nullptr);
         CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 7);
         CR_CHECK_EQ(g_effect_cb_called, 1);
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
         CR_CHECK_EQ(dispatch(nullptr, 2, &u, 0, nullptr, nullptr), 0);
         CR_CHECK_EQ(g_effect_cb_called, 1);
     }
@@ -1979,7 +1982,7 @@ void test_effects_family() {
         dispatch(nullptr, 2, &u, 0, nullptr, nullptr);
         CR_CHECK(g_fx_flag);
         CR_CHECK_EQ(g_effect_cb_called, 1);
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
     }
     /* E5: FreeWideEffects during a dispatch is a no-op */ {
         reset_test_state();
@@ -1988,10 +1991,10 @@ void test_effects_family() {
         reg(nullptr, &u, 2, 0, 0, 0, fnp(cb_free_all), 3, 4, nullptr);
         dispatch(nullptr, 2, &u, 0, nullptr, nullptr);
         CR_CHECK_EQ(g_effect_cb_called, 1);
-        CR_CHECK(sl.effects != nullptr);
+        CR_CHECK(u.effects != nullptr);
         CR_CHECK_EQ(has(nullptr, &u, 3, 4, 0), 1);
         ex<FreeFxFn>(1306)(nullptr, &u);
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
     }
     /* E6: immediate effect type runs the table entry with the game's argument list */ {
         reset_test_state();
@@ -2018,7 +2021,7 @@ void test_effects_family() {
             CR_CHECK_EQ(c.paramsCopy.first, kMonster);
             CR_CHECK_EQ(c.paramsCopy.third, 77);
         }
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
         /* no source unit: the default pair */
         g_game_effect_calls.clear();
         CR_CHECK_EQ(rse(&ctx, &u, 14, 0, 0, 0, 3, 0, 0, nullptr), 1003);
@@ -2037,12 +2040,12 @@ void test_effects_family() {
         CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 0x29, 3, 7, nullptr), 0);
         CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, -1, 3, 7, nullptr), 0);
         CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 0, 3, 7, nullptr), 0);
-        CR_CHECK(sl.effects == nullptr);
+        CR_CHECK(u.effects == nullptr);
         CR_CHECK_EQ(rse(nullptr, &u, 200, 0, 0, 0, 0x28, 3, 7, nullptr), 1);
-        CR_CHECK(sl.effects != nullptr && sl.effects->type == 200);
-        CR_CHECK(sl.effects && sl.effects->callback == reinterpret_cast<void*>(ws::effect_callback(0x28)));
+        CR_CHECK(u.effects != nullptr && u.effects->type == 200);
+        CR_CHECK(u.effects && u.effects->callback == reinterpret_cast<void*>(ws::effect_callback(0x28)));
         CR_CHECK_EQ(rse(nullptr, &u, 2, 0, 0, 0, 4, 3, 8, nullptr), 1);
-        CR_CHECK(sl.effects->callback == reinterpret_cast<void*>(ws::effect_callback(4)));
+        CR_CHECK(u.effects->callback == reinterpret_cast<void*>(ws::effect_callback(4)));
         CR_CHECK(g_game_effect_calls.empty());
     }
     /* E7b: a registered skill effect keeps every argument at its own width and slot */ {
@@ -2054,7 +2057,7 @@ void test_effects_family() {
         auto rse = ex<RegSkillFn>(1308);
         CR_CHECK_EQ(rse(nullptr, &u, 3, 0xAABBCCDD11223344ull, -5, 6, 9, 2, 0x55667788AABBCCDDull,
                         &src), 1);
-        EffectRecord* r = sl.effects;
+        EffectRecord* r = u.effects;
         CR_CHECK(r != nullptr);
         if (r) {
             CR_CHECK_EQ(r->type, 3);
@@ -2077,10 +2080,10 @@ void test_effects_family() {
         FakeUnit src = make_unit(kMonster, nullptr, 31);
         src.classId = 900;
         CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, &src), 1);
-        CR_CHECK(sl.effects != nullptr);
-        if (sl.effects) {
-            CR_CHECK_EQ(sl.effects->paramBlock.first, kMonster);
-            CR_CHECK_EQ(sl.effects->paramBlock.third, 31);
+        CR_CHECK(u.effects != nullptr);
+        if (u.effects) {
+            CR_CHECK_EQ(u.effects->paramBlock.first, kMonster);
+            CR_CHECK_EQ(u.effects->paramBlock.third, 31);
         }
     }
     /* E8-E10: timed stat effects */ {
@@ -2177,7 +2180,7 @@ void test_effects_family() {
         CR_CHECK_EQ(g_effect_cb_called, 1);
         CR_CHECK_EQ(g_fx_a, 0);
         CR_CHECK(g_fx_flag);
-        CR_CHECK(sl.effects && !(sl.effects->state & EFFECT_DISPATCHING));
+        CR_CHECK(u.effects && !(u.effects->state & EFFECT_DISPATCHING));
     }
 }
 
@@ -3958,6 +3961,118 @@ void test_effect_blockers() {
     std::vector<std::string>().swap(g_error_lines);
 }
 
+/* The effect list head is Unit.effects, records come from the game allocator, and a missing
+ * binding turns the feature off with one log line instead of a silent wrong answer. */
+void test_effects_unit_head_and_gates() {
+    RegFn reg = nullptr;
+
+    struct Registered {
+        ol::cr::Bindings bindings;
+        ol::cr::ExportTable exports;
+        ol_cr_export_table_t* prevExports = g_exports;
+        explicit Registered(const char* unbind = nullptr) {
+            reset_test_state();
+            setup_bindings(bindings);
+            REG_FN(bindings, "core.log.error", stub_LogError);
+            if (unbind) bindings.set_fn(unbind, nullptr);
+            g_error_lines.clear();
+            ol_cr_register_widestats(exports.get(), bindings.get());
+            g_exports = exports.get();
+        }
+        ~Registered() {
+            g_exports = prevExports;
+            std::vector<std::string>().swap(g_error_lines);
+        }
+    };
+
+    /* A unit with no stat list can hold effects. */ {
+        Registered r;
+        FakeUnit u = make_unit(kPlayer, nullptr);
+        reg = ex<RegFn>(1303);
+        CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, nullptr), 1);
+        CR_CHECK(u.effects != nullptr);
+        CR_CHECK_EQ(ex<HasFn>(1305)(nullptr, &u, 3, 7, 0), 1);
+        ex<UnregFn>(1304)(nullptr, &u, 3, 7);
+        CR_CHECK(u.effects == nullptr);
+    }
+    /* The record is one 0x40-byte, 16-aligned block from the game allocator, freed through it. */ {
+        Registered r;
+        FakeUnit u = make_unit(kPlayer, nullptr);
+        reg = ex<RegFn>(1303);
+        const int64_t allocs = g_alloc.allocs, frees = g_alloc.frees;
+        CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, nullptr), 1);
+        CR_CHECK_EQ(g_alloc.allocs, allocs + 1);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastBytes), 0x40);
+        CR_CHECK_EQ(static_cast<int64_t>(g_alloc.lastAlign), 16);
+        CR_CHECK_EQ(g_alloc.frees, frees);
+        ex<UnregFn>(1304)(nullptr, &u, 3, 7);
+        CR_CHECK_EQ(g_alloc.frees, frees + 1);
+    }
+    /* An allocation failure returns 0 and leaves the list alone. */ {
+        Registered r;
+        FakeUnit u = make_unit(kPlayer, nullptr);
+        reg = ex<RegFn>(1303);
+        g_alloc_fails = true;
+        CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, nullptr), 0);
+        g_alloc_fails = false;
+        CR_CHECK(u.effects == nullptr);
+    }
+    /* With Unit.effects unbound the effect exports do nothing and log one line. */ {
+        Registered r("game.field.Unit.effects");
+        FakeUnit u = make_unit(kPlayer, nullptr);
+        reg = ex<RegFn>(1303);
+        const int64_t allocs = g_alloc.allocs;
+        for (int i = 0; i < 2; ++i) {
+            CR_CHECK_EQ(reg(nullptr, &u, 1, 0, 0, 0, fnp(cb_count), 3, 7, nullptr), 0);
+            CR_CHECK_EQ(ex<HasFn>(1305)(nullptr, &u, 3, 7, 0), 0);
+            CR_CHECK_EQ(ex<DispatchFn>(1307)(nullptr, 1, &u, 0, nullptr, nullptr), 0);
+            ex<UnregFn>(1304)(nullptr, &u, 3, 7);
+            ex<FreeFxFn>(1306)(nullptr, &u);
+        }
+        CR_CHECK_EQ(g_alloc.allocs, allocs);
+        CR_CHECK(u.effects == nullptr);
+        CR_CHECK_EQ(g_effect_cb_called, 0);
+        CR_CHECK_EQ(count_lines_with("Unit.effects"), 1);
+        CR_CHECK_EQ(count_lines_with("game.field.Unit.effects is not bound"), 1);
+    }
+    /* With a crushing blow constant unbound, 1312 returns 0, changes nothing and logs once. */
+    for (const char* missing : {"game.const.CrushingBlowPlayerDivisor", "game.const.CrushingBlowMonsterDivisor",
+                                "game.const.UnitTypePlayer", "game.const.UnitTypeMonster"}) {
+        Registered r(missing);
+        FakeStatList dsl(kExt, kPlayer, nullptr);
+        add_both(&dsl, 6, 0, 1024);
+        FakeUnit def = make_unit(kPlayer, &dsl);
+        FakeStatList asl(0, kPlayer, nullptr);
+        FakeUnit atk = make_unit(kPlayer, &asl);
+        FakeDamageBlock db{};
+        auto fn = ex<uint64_t (*)(void*, void*, void*, void*)>(1312);
+        for (int i = 0; i < 2; ++i) CR_CHECK_EQ(fn(&atk, nullptr, &def, &db), 0u);
+        CR_CHECK_EQ(basev(dsl, 6), 1024);
+        CR_CHECK_EQ(count_lines_with("Crushing blow is disabled"), 1);
+        CR_CHECK_EQ(count_lines_with(missing), 1);
+    }
+    /* With StatListCreateTimed unbound, 1311 creates no list and logs once. */ {
+        Registered r("game.const.StatListCreateTimed");
+        FakeGame game{0, 50};
+        g_unit_game = &game;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl, 9);
+        FakeUnit src = make_unit(kPlayer, nullptr, 10);
+        FakeTimedStatEffect e{};
+        e.unit = &u;
+        e.source = &src;
+        e.stateId = 30;
+        e.level = 3;
+        e.duration = 100;
+        auto apply = ex<int64_t (*)(void*)>(1311);
+        for (int i = 0; i < 2; ++i) CR_CHECK_EQ(apply(&e), 0);
+        CR_CHECK(g_created_lists.empty());
+        CR_CHECK_EQ(g_timed_notify_called, 0);
+        CR_CHECK_EQ(count_lines_with("Timed stat effects is disabled: game.const.StatListCreateTimed is not bound"), 1);
+    }
+    reset_test_state();
+}
+
 /* V-WL-9: with the layout blocked, exports other than 1246 leave the list
  * alone too, and the scratch arrays they write into do not leak. */
 void test_layout_blocked_everywhere() {
@@ -4220,6 +4335,7 @@ int main() {
         test_effect_howl();
         test_effect_stupidity();
         test_effect_blockers();
+        test_effects_unit_head_and_gates();
         reset_test_state();
         test_layout_blocked_everywhere();
         reset_test_state();
@@ -4238,6 +4354,7 @@ int main() {
         rc = cr_test::g_tests_failed ? 1 : 0;
     }
     /* Release container capacity so LSan sees a clean heap at exit. */
+    release_live_blocks();
     std::vector<FakeStatList*>().swap(g_created_lists);
     std::vector<std::string>().swap(g_ui_lines);
     std::vector<uint8_t>().swap(g_last_sent_packet);

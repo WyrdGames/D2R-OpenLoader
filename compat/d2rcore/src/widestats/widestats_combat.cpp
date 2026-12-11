@@ -97,7 +97,7 @@ static void log_line(const char* line) {
 
 /* 1312 */ static uint64_t ApplyWideCrushingBlow(void* attacker, void* /*unused*/,
                                                 void* defender, void* d) {
-    if (!attacker || !defender || !d) return 0;
+    if (!attacker || !defender || !d || gate_closed(Gate::CrushingBlow)) return 0;
     int32_t dt = unit_type(defender);
     if (dt != g_ws.c_UnitTypePlayer && dt != g_ws.c_UnitTypeMonster) return 0;
 
@@ -227,20 +227,13 @@ static void log_line(const char* line) {
 
     if (row && cfld<int32_t>(row, g_ws.f_isc_itemEvent) >= 0) {
         if (newValue == 0) {
-            void* list = unit_statList(unit);
-            if (list) {
-                EffectRecord* cur = sl_effects(list);
+            if (effects_ready()) {
+                EffectRecord* cur = unit_effects(unit);
                 while (cur) {
                     EffectRecord* nxt = cur->next;
                     if (cur->kind == 2 && cur->ownerKey == reinterpret_cast<uint64_t>(source)) {
-                        if (cur->state & EFFECT_DISPATCHING)
-                            cur->state |= EFFECT_PENDING_DELETE;
-                        else {
-                            if (cur->prev) cur->prev->next = cur->next;
-                            else sl_effects(list) = cur->next;
-                            if (cur->next) cur->next->prev = cur->prev;
-                            g_ws.fn_Free(cur);
-                        }
+                        if (cur->state & EFFECT_DISPATCHING) cur->state |= EFFECT_PENDING_DELETE;
+                        else release_effect(unit, cur);
                     }
                     cur = nxt;
                 }

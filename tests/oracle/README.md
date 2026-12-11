@@ -79,6 +79,7 @@ header marks `exec:false` are never listed as never called.
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds, before the core registers:
   - an allocator, the debug and frame-advance flags, a command line and a bit reader;
+  - nothing for the wide stats: the fake game binds no `game.fn.default_allocator`, so the wide stats start layout-blocked and their exports return 0. `--bindings` supplies the `game.const.*` and `game.field.*` values only (`Unit.effects` and the crushing-blow and timed-stat constants included), so replay never reaches the effect list. Without `--bindings` those constants are unbound and 1311 and 1312 fail closed (covered by the widestats unit tests);
   - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
     table (an inline array of slots, bound with its own stride) with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
     a text system with no font map, `get_language` (always 0: no export returns the recorded language),
