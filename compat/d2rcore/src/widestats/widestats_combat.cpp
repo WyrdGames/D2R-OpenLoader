@@ -280,6 +280,12 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
                                   static_cast<uint8_t>(newValue), 0);
         return;
     }
+    case 98: {
+        int32_t stateId = static_cast<int32_t>(l);
+        if (stateId > 0)
+            g_ws.fn_SetUnitState(unit, stateId, newValue != 0 ? 1 : 0);
+        return;
+    }
     case 83: case 188:
         g_ws.fn_RecalcUnitSkills(unit);
         return;
@@ -300,13 +306,8 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
                 }
             }
         }
-        [[fallthrough]];
+        return;
     default:
-        if (row) {
-            int32_t ls = cfld<int32_t>(row, g_ws.f_isc_linkedState);
-            if (ls > 0)
-                g_ws.fn_SetUnitState(unit, ls, newValue != 0 ? 1 : 0);
-        }
         return;
     }
 }

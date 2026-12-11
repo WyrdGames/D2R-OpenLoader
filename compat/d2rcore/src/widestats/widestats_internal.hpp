@@ -280,7 +280,6 @@ struct WsBindings {
     intptr_t f_isc_priceMode;
     intptr_t f_isc_name;
     intptr_t f_isc_itemEvent;
-    intptr_t f_isc_linkedState;
     intptr_t f_isc_saveBits;
     intptr_t f_isc_saveAdd;
     intptr_t f_isc_saveParamBits;
