@@ -68,6 +68,7 @@ struct Summary {
     std::map<std::string, size_t> total;
     std::map<std::string, size_t> unjudged_reasons;
     std::vector<std::string> order;
+    uint64_t stat_gains = 0;
 };
 
 bool is_unjudged(std::string_view status) {
@@ -123,6 +124,8 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
         if (!s->by_phase.count(phase->str)) s->order.push_back(phase->str);
         ++s->by_phase[phase->str][status->str];
         ++s->total[status->str];
+        if (const oracle::json::Value *pushed = rec->get("stat_gains"); pushed && pushed->is_int())
+            s->stat_gains += static_cast<uint64_t>(pushed->i);
         if (is_unjudged(status->str)) {
             std::string_view d = (detail && detail->is_string()) ? std::string_view(detail->str) : std::string_view{};
             ++s->unjudged_reasons[normalize_unjudged_reason(status->str, d)];
@@ -393,6 +396,7 @@ int main(int argc, char **argv) {
         std::printf("\n  graphs    entry=%zu return=%zu no-op=%zu callbacks_unrecorded=%zu", graphs.in.size(), graphs.out.size(),
                     tagged(oracle::kGraphNoOp), tagged(oracle::kGraphCallbacksUnrecorded));
         std::printf(" graphskip=%zu", graphs.skipped.size());
+        std::printf(" stat_gains=%llu (not compared)", static_cast<unsigned long long>(sum.stat_gains));
         std::map<std::string, size_t> why;
         for (const auto &[seq, reason] : graphs.skipped) ++why[reason];
         for (const auto &[reason, count] : why) std::printf(" %s=%zu", reason.c_str(), count);

@@ -2527,6 +2527,9 @@ void test_graph_game_functions() {
     CHECK(block(7, 0) == 1 && sink.len == 0);
     oracle::fake_game_begin_call(0);
     CHECK(block(7, 0) == 0 && std::string(sink.names, sink.len) == "game.fn.BlockStatDecrease");
+    sink.len = 0;
+    auto hub = reinterpret_cast<void *(*)()>(ol_cr_bindings_get_fn(gt::g_bindings, "game.fn.EventHub"));
+    CHECK(hub() == nullptr && std::string(sink.names, sink.len) == "game.fn.EventHub");
     oracle::hook::set_sink(nullptr);
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(gt::g_bindings);
@@ -2545,6 +2548,7 @@ void test_graph_widestats_core() {
     oracle::fake_game_install(b);
     gt::bind_layout(b);
     ol_cr_bindings_set_const(b, "game.const.UnitTypeItem", 4);
+    ol_cr_bindings_set_const(b, "game.const.UnitTypePlayer", 1);
     ol_cr_bindings_set_const(b, "game.const.StatListFlagInactive", 0x40000000);
     ol_cr_bindings_set_const(b, "game.const.StatListFlagDisabledOrRemoved", 0x2000);
     oracle::TableContexts contexts;
@@ -2571,12 +2575,26 @@ void test_graph_widestats_core() {
     child.parent = gt::kRoot;
     child.unit = gt::kUnitP;
     r.graph(2, 1254, "out", args, {gt::kRoot, gt::kChild}, {root, child});
+    const std::string unit_args = "\"0\":" + gt::q(gt::kUnitP);
+    gt::List own{gt::kRoot, gt::kExtended, gt::kUnitP, gt::kUnitP};
+    own.base = own.full = {{7, 2}};
+    r.call(3, 1249, {gt::kUnitP, 7, 5, 0, 0}, 1);
+    r.graph(3, 1249, "in", unit_args, {gt::kRoot}, {own});
+    own.base = own.full = {{7, 5}};
+    r.graph(3, 1249, "out", unit_args, {gt::kRoot}, {own});
     const gt::Loaded l = gt::load(r);
     e.set_graphs(&l.graphs, oracle::graph_layout(b));
     CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
     CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kMatch, ""));
     // A second pass over the same graphs starts from the recording again.
     CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kMatch, ""));
+    for (int pass = 0; pass < 2; ++pass) {
+        const oracle::Outcome raised = e.step(l.trace.calls[2], nullptr);
+        CHECK(has(raised, oracle::kMatch, "") && raised.stat_gains == 1);
+        const std::vector<oracle::StatGain> &gains = oracle::fake_game_stat_gains();
+        CHECK(gains.size() == 1 && gains[0].unit && gains[0].stat == 7 && gains[0].delta == 3);
+        CHECK(oracle::result_line(l.trace.calls[2], raised).find("\"stat_gains\":1") != std::string::npos);
+    }
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(b);
     fs::remove_all(dir);
