@@ -192,6 +192,8 @@ void register_core_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.StatListFlagDeathKeep", kDeathKeep);
     b.set_const("game.const.StatListFlagChargeHolder", kChargeHolder);
     b.set_const("game.const.StatListFlagMonsterSection", kMonSection);
+    b.set_const("game.const.StatListFlagHasDamage", kHasDamage);
+    b.set_const("game.const.StatListFlagParentHasDamage", kParentHasDamage);
 
     b.set_const("game.const.UnitTypePlayer", kPlayer);
     b.set_const("game.const.UnitTypeMonster", kMonster);

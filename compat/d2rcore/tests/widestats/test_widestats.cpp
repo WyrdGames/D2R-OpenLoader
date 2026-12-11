@@ -2645,6 +2645,68 @@ void test_attach_propagation() {
         ex<Detach>(1255)(0, &item);
         CR_CHECK_EQ(fullv(item, 31), 7);
     }
+    /* a child with damage stats marks its parent, a child without does not, and detach keeps the mark */ {
+        reset_test_state();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList plain(kExt, kItem, nullptr);
+        FakeStatList dmg(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &plain, 2);
+        FakeUnit du = make_unit(kItem, &dmg, 2);
+        plain.ownerUnit = &iu;
+        dmg.ownerUnit = &du;
+        ex<Attach>(1254)(&pu, &plain, 1);
+        CR_CHECK_EQ(top.flags & kParentHasDamage, 0u);
+        ex<Attach>(1254)(&pu, &dmg, 1);
+        CR_CHECK_EQ(top.flags & kParentHasDamage, kParentHasDamage);
+        CR_CHECK_EQ(dmg.flags & kParentHasDamage, 0u);
+        ex<Detach>(1255)(0, &dmg);
+        CR_CHECK_EQ(top.flags & kParentHasDamage, kParentHasDamage);
+    }
+    /* the mark is set for a disabled or inactive child too, and other parent bits stay */ {
+        reset_test_state();
+        FakeStatList top(kExt | kTimed, kPlayer, nullptr);
+        FakeStatList off(kExt | kHasDamage | kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit ou = make_unit(kItem, &off, 2);
+        off.ownerUnit = &ou;
+        ex<Attach>(1254)(&pu, &off, 1);
+        CR_CHECK_EQ(top.flags, kExt | kTimed | kParentHasDamage);
+
+        FakeStatList top2(kExt, kPlayer, nullptr);
+        FakeStatList idle(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu2 = make_unit(kPlayer, &top2);
+        FakeUnit iu2 = make_unit(kItem, &idle, 2);
+        idle.ownerUnit = &iu2;
+        ex<Attach>(1254)(&pu2, &idle, 0);
+        CR_CHECK_EQ(top2.flags & kParentHasDamage, kParentHasDamage);
+    }
+    /* a plain parent and a refused attach are not marked */ {
+        reset_test_state();
+        FakeStatList flat(0, kPlayer, nullptr);
+        FakeStatList dmg(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &flat);
+        FakeUnit du = make_unit(kItem, &dmg, 2);
+        dmg.ownerUnit = &du;
+        ex<Attach>(1254)(&pu, &dmg, 1);
+        CR_CHECK_EQ(flat.flags, 0u);
+
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeUnit tu = make_unit(kPlayer, &top);
+        ex<Attach>(1254)(&tu, &top, 1);
+        CR_CHECK_EQ(top.flags, kExt);
+    }
+    /* with either flag constant unbound the parent is left alone */ {
+        reset_test_state();
+        ws::g_ws.c_SlParentHasDamage = 0;
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList dmg(kExt | kHasDamage, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit du = make_unit(kItem, &dmg, 2);
+        dmg.ownerUnit = &du;
+        ex<Attach>(1254)(&pu, &dmg, 1);
+        CR_CHECK_EQ(top.flags, kExt);
+    }
 }
 
 void test_skill_bonus() {
@@ -3806,6 +3868,79 @@ void test_wire_family() {
         CR_CHECK_EQ(g_set_state_on, 1);
         server(nullptr, &u, nullptr, K(83, 0), 0, 1);
         CR_CHECK(g_recalc_skills_called);
+    }
+    /* N7: a max vital change rescales the current value through the base-set path */ {
+        reset_test_state();
+        g_isc_rows[6].flags |= kIscFlagQueueChanged;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 6, 0, 1000 << 8);
+        add_both(&sl, 8, 0, 100);
+        add_both(&sl, 10, 0, 50 << 8);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 1030 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 1030 << 8);
+        CR_CHECK(!sl.changedKeys.contains(K(6, 0)));
+        CR_CHECK(g_stat_gain_called);
+        CR_CHECK_EQ(g_stat_gain_delta, 30 << 8);
+        server(nullptr, &u, nullptr, K(9, 0), 100, 200);
+        CR_CHECK_EQ(basev(sl, 8), 78);
+        server(nullptr, &u, nullptr, K(11, 0), 40 << 8, 45 << 8);
+        CR_CHECK_EQ(basev(sl, 10), 45 << 8);
+        server(nullptr, &u, nullptr, K(11, 0), 45 << 8, 45 << 8);
+        CR_CHECK_EQ(basev(sl, 10), 45 << 8);
+        server(nullptr, &u, nullptr, K(7, 0), 0, 500 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 1030 << 8);
+    }
+    /* N8: current 0 stays 0; a scaled value below 2 becomes 1 */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 10, 0, 3);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 2000 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 0);
+        server(nullptr, &u, nullptr, K(11, 0), 1000, 100);
+        CR_CHECK_EQ(basev(sl, 10), 1);
+    }
+    /* N9: a decrease of current is vetoed like any base set */ {
+        reset_test_state();
+        g_block_decrease_map[6] = 1;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 6, 0, 800 << 8);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<StatCbFn>(1301)(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 500 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 800 << 8);
+    }
+    /* N10: a scaled value of 2^31 or more becomes 1, then is capped at new */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 6, 0, 1 << 30);
+        add_both(&sl, 8, 0, 1 << 30);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 256, 1024);
+        CR_CHECK_EQ(basev(sl, 6), 1);
+        server(nullptr, &u, nullptr, K(9, 0), 1, 0x7FFFFFFF);
+        CR_CHECK_EQ(basev(sl, 8), 1);
+    }
+    /* N11: the linked-state toggle still runs for 7, 9 and 11 after the rescale */ {
+        const uint32_t maxes[] = {7, 9, 11};
+        for (uint32_t m : maxes) {
+            reset_test_state();
+            g_isc_rows[m].linkedState = 40 + static_cast<int32_t>(m);
+            FakeStatList sl(kExt, kPlayer, nullptr);
+            add_both(&sl, m - 1, 0, 100 << 8);
+            FakeUnit u = make_unit(kPlayer, &sl);
+            auto server = ex<StatCbFn>(1301);
+            server(nullptr, &u, nullptr, K(m, 0), 100 << 8, 200 << 8);
+            CR_CHECK_EQ(basev(sl, m - 1), 200 << 8);
+            CR_CHECK_EQ(g_set_state_id, 40 + static_cast<int32_t>(m));
+            CR_CHECK_EQ(g_set_state_on, 1);
+            server(nullptr, &u, nullptr, K(m, 0), 200 << 8, 0);
+            CR_CHECK_EQ(basev(sl, m - 1), 0);
+            CR_CHECK_EQ(g_set_state_on, 0);
+        }
     }
 }
 

@@ -193,10 +193,13 @@ public:
         stat_fields_ = std::move(fields);
     }
 
-    // Calls with an entry graph in `graphs` are replayed on it; the set outlives the engine.
-    void set_graphs(const GraphSet *graphs, GraphLayout layout) {
+    // Calls with an entry graph in `graphs` are replayed on it; a callback at an `export_thunks` offset also runs its export.
+    void set_graphs(const GraphSet *graphs, GraphLayout layout, const std::map<uint64_t, StatCallbackFn> &export_thunks = {}) {
         graphs_ = graphs;
         graph_layout_ = std::move(layout);
+        callback_forwards_.clear();
+        for (const auto &[fn, rva] : graphs ? graphs->callback_rva : std::map<uint64_t, uint64_t>{})
+            if (auto thunk = export_thunks.find(rva); thunk != export_thunks.end()) callback_forwards_[fn] = thunk->second;
     }
 
     // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
@@ -237,6 +240,7 @@ private:
     const Protos &protos_;
     const GraphSet *graphs_ = nullptr;
     GraphLayout graph_layout_;
+    std::map<uint64_t, StatCallbackFn> callback_forwards_;
     GraphMemory graph_memory_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;

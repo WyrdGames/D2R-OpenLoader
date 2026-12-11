@@ -95,6 +95,9 @@ struct GraphLayout {
 
 GraphLayout graph_layout(const ol_cr_bindings_t *bindings);
 
+// By image offset: the compat export each game thunk named game.const.export_thunk.<export name> in the bindings jumps to.
+std::map<uint64_t, StatCallbackFn> export_thunks(const ol_cr_bindings_t *bindings, const ol_cr_export_table_t *exports);
+
 // The exports whose graphs are replayed: their argument classes, return class and which arguments are the roots.
 struct GraphExport {
     uint32_t ord;
@@ -123,8 +126,9 @@ public:
     GraphMemory(const GraphMemory &) = delete;
     GraphMemory &operator=(const GraphMemory &) = delete;
 
-    // "" on success, else why the call cannot be judged.
-    std::string build(const Graph &in, const Graph &out, const GraphLayout &layout);
+    // "" on success, else why the call cannot be judged; `forwards` maps a recorded callback address to the export it wraps.
+    std::string build(const Graph &in, const Graph &out, const GraphLayout &layout,
+                      const std::map<uint64_t, StatCallbackFn> &forwards = {});
 
     uint64_t list(uint64_t recorded) const;
     // Bytes the rebuilt list occupies; 0 when the graph does not hold it.
@@ -142,6 +146,8 @@ public:
     // The recorded identities the recorder's walk reaches from these host lists.
     std::set<uint64_t> reach(const std::vector<uint64_t> &roots) const;
     CallbackCall callback(const StatCallback &seen, const GraphSet &set) const;
+    // By ctx stand-in, the compat export each forwarded callback of the last build runs.
+    const std::map<uint64_t, StatCallbackFn> &callback_forwards() const { return forward_of_token_; }
 
 private:
     uint64_t token(uint64_t recorded, const char *field);
@@ -160,6 +166,7 @@ private:
     std::map<uint64_t, uint64_t> tokens_;
     std::map<std::pair<uint64_t, uint64_t>, uint64_t> callback_tokens_;
     std::map<uint64_t, std::pair<uint64_t, uint64_t>> callback_of_token_;
+    std::map<uint64_t, StatCallbackFn> forward_of_token_;
     std::vector<std::pair<uint64_t, const char *>> guards_;
     uint64_t guard_base_ = 0;
     size_t guard_used_ = 0;

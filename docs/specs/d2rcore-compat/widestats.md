@@ -162,9 +162,10 @@ Does nothing unless the parent is extended.
 
 1. Detach the list first.
 2. Refuse (do nothing) if the list is already in the parent's ancestor chain.
-3. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
-4. Set `list.parent` and `list.unit`.
-5. If the list is not disabled:
+3. If the list has `game.const.StatListFlagHasDamage`, set `game.const.StatListFlagParentHasDamage` on the parent. This happens whether or not the list is disabled or active, and nothing ever clears it (detach leaves it). Either constant unbound: the parent is left alone.
+4. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
+5. Set `list.parent` and `list.unit`.
+6. If the list is not disabled:
    - recompute its own op stats;
    - set `inactive` = !active;
    - propagate every entry from the parent up, as in listSet step 5. An extended list hands up its full stats with its `ownerUnit` as source; a plain list hands up its base stats with no source. When the list is inactive, propagate only non-damage-related entries.
@@ -347,6 +348,8 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.WideStatSectionMaxBytes` | byte-cursor threshold for the writer precondition |
 | `game.const.WideStatSectionWriterMargin` | writer bit-length margin added to `WideStatSectionMaxBits` |
 | `game.const.StatListFlagMonsterSection` | flag value identifying a monster-stat-section modifier list |
+| `game.const.StatListFlagHasDamage` | stat-list flag set on a list that carries damage stats; attach marks the parent with `StatListFlagParentHasDamage` |
+| `game.const.StatListFlagParentHasDamage` | stat-list flag set on a parent when a list with `StatListFlagHasDamage` is attached to it |
 | `game.const.MirroredBladesAltMode` | mode value that selects the alternate calcA index in §6.1 |
 | `game.const.ItemTypeSkipSkillPrice` | item-type value that causes AddWideItemSkillPrices to skip |
 | `game.const.CostWaiverFlag` | flag argument for `game.fn.CostWaiverCheck` |
@@ -1075,6 +1078,7 @@ Let `s = (key >> 32) & 0xFFFF` and `l = (u32)key`.
 | 97, 107 | **Skill grant.** When `newValue` becomes positive and no skill exists for `l`: `game.fn.AddUnitSkill(unit, l, 0, 0, coreSourceTag, game.const.AddSkillLine97)`. When `newValue == 0` and no bonus remains (mirror of §8.1 logic): `game.fn.RemoveUnitSkill(unit, l, coreSourceTag, game.const.RemoveSkillLine97)`. After either, `game.fn.SendSkillSync(client, unit, l)`. |
 | 83, 188 | **Skill-set refresh.** `game.fn.RecalcUnitSkills(unit)` to reflect the changed class-skill or tab-skill bonus. |
 | 126, 127 | **Skill-bonus refresh.** `game.fn.RecalcSkillBonuses(unit)` to reflect the changed all-skills or elemental-skills bonus. |
+| 7, 9, 11 | **Current vital rescale.** When `oldValue != newValue` and `oldValue > 0`: read the current stat `c = s - 1` (6, 8 or 10) at layer 0 through the effective read with fMin; when it is positive, compute in f32 `scaled = f32(cur) * (f32(newValue) / f32(max(oldValue, 256)))`. The result is `trunc(scaled)` when `2 <= scaled < 2^31`, otherwise 1, then capped at `newValue`. Write it with unitSet(unit, c, 0, result), so the decrease veto, the change-queue rule and the stat-gain push apply. The state toggle below still runs. |
 | Stats whose `row.linkedState` is set | **State toggle.** `newValue ≠ 0` → `game.fn.SetUnitState(unit, row.linkedState, 1)`; `newValue == 0` → `game.fn.SetUnitState(unit, row.linkedState, 0)`. |
 | other | No additional server reaction beyond the item-event linkage. |
 
@@ -1369,6 +1373,9 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | N4 | server, stat with linkedState 42, newValue 3 | OnWideServerStatChanged | SetUnitState(unit, 42, 1) |
 | N5 | server, stat 83, newValue changes | OnWideServerStatChanged | RecalcUnitSkills(unit) called |
 | N6 | server cooldown report, frame 100, entry skill 9 value 500 | AppendWideServerCooldowns | record {1, 9, 400, 0} pushed via game.fn.PushCooldownReport |
+| N7 | server, player life 1000, stat 7 changes 1000 → 1030; mana 100, stat 9 changes 100 → 200; stamina 50, stat 11 changes 40 → 45 (life and stamina in 1/256 units) | OnWideServerStatChanged | life 1030; mana 78 (old below 256 divides by 256); stamina capped at 45; old 0 or old == new leaves the current value |
+| N8 | server, current life 0, stat 7 doubles; stamina 3, stat 11 changes 1000 → 100 | OnWideServerStatChanged | life stays 0; stamina 1 |
+| N9 | server, stat 7 halves while BlockStatDecrease vetoes stat 6 | OnWideServerStatChanged | current life unchanged |
 
 ## 11. Export coverage checklist (103)
 

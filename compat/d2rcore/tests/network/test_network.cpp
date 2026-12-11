@@ -2155,6 +2155,28 @@ static void V_1032_5() {
     CR_CHECK(g_mock.stats_set.empty());
 }
 
+static void V_1032_6() {
+    ol::cr::ExportTable bare;
+    ol_cr_register_network(bare.get(), g_bindings.get());
+    reset();
+    FakeUnit lu{}; g_mock.local_unit = &lu; g_mock.local_slot = 0;
+    auto send_fn = bare.find_by_ordinal<
+        int64_t(void*, uint32_t, uint32_t, uint32_t,
+                uint8_t, uint8_t, uint16_t, uint16_t,
+                uint8_t, uint8_t, uint32_t)>(1035);
+    send_fn(nullptr, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    CR_CHECK(!g_mock.client_sent_packets.empty());
+    auto &pkt = g_mock.client_sent_packets[0];
+    g_mock.path_target = {};
+    g_mock.extra_set = -1;
+    bare.find_by_ordinal<void(const uint8_t*)>(1032)(pkt.data());
+    CR_CHECK(g_mock.stats_set.empty());
+    CR_CHECK_EQ(g_mock.path_target.x, uint32_t{6});
+    CR_CHECK_EQ(g_mock.path_target.tx, uint32_t{14});
+    CR_CHECK_EQ(g_mock.extra_set, int64_t{17});
+    global_setup();
+}
+
 static void V_1034_1() {
     reset();
     FakeUnit lu{}; g_mock.local_unit = &lu; g_mock.local_slot = 0;
@@ -2603,7 +2625,7 @@ int main() {
     V_1030_6(); V_1030_7(); V_1030_8(); V_1030_9(); V_1030_10();
     V_1031_1(); V_1031_2(); V_1031_3(); V_1031_4();
     V_1035_1(); V_1036_1(); V_1037_1();
-    V_1032_1(); V_1032_2(); V_1032_3(); V_1032_4(); V_1032_5();
+    V_1032_1(); V_1032_2(); V_1032_3(); V_1032_4(); V_1032_5(); V_1032_6();
     V_1034_1();
     V_1107_1(); V_1107_2(); V_1107_3(); V_1107_4(); V_1107_5();
     V_1110_1();
