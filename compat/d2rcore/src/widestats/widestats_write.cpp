@@ -260,11 +260,9 @@ restart:
         uint32_t l = layer_of(base.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
         if (!row) continue;
-        if (!cfld<int32_t>(row, g_ws.f_isc_recomputeOnChange)) continue;
-        if (!cfld<int32_t>(row, g_ws.f_isc_hasOpSource) &&
-            !cfld<int32_t>(row, g_ws.f_isc_hasOpInputs)) continue;
-        int32_t opStat1 = cfld<int32_t>(row, g_ws.f_isc_opStat1);
-        if (opStat1 == 65535 || opStat1 < 0) continue;
+        if (!isc_recompute_on_change(row)) continue;
+        if (!isc_has_op_source(row) && !isc_has_op_inputs(row)) continue;
+        if (isc_op_stat(row, 0) == kIscNoStat) continue;
         uint64_t key = make_key(s, l);
         if (!sl_full(target).lookup(key))
             compute_op(target, s, l, dc);
@@ -284,14 +282,11 @@ restart:
         uint32_t s = stat_of(full.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
         if (!row) continue;
-        int32_t op = cfld<int32_t>(row, g_ws.f_isc_op);
+        const uint8_t op = isc_op(row);
         if (op != 6 && op != 7) continue;
-        for (int j = 0; j < 3; ++j) {
-            intptr_t off = (j == 0) ? g_ws.f_isc_opStat1
-                         : (j == 1) ? g_ws.f_isc_opStat2
-                         :            g_ws.f_isc_opStat3;
-            uint32_t t = static_cast<uint32_t>(cfld<int32_t>(row, off));
-            if (t != 65535u) compute_op(oList, t, 0, dc);
+        for (int32_t j = 0; j < kIscOpStatCount; ++j) {
+            const uint16_t t = isc_op_stat(row, j);
+            if (t != kIscNoStat) compute_op(oList, t, 0, dc);
         }
     }
 }

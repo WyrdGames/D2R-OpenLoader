@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.25)
 
 add_library(ol_cr_widestats STATIC
   widestats_core.cpp
+  widestats_ops_aggregate.cpp
+  widestats_ops_recompute.cpp
+  widestats_ops_write.cpp
   widestats_read.cpp
   widestats_write.cpp
   widestats_skills.cpp
