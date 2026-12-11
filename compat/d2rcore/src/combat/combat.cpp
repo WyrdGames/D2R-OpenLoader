@@ -65,6 +65,8 @@ extern "C" const ol_cr_required_binding_t ol_cr_combat_required[] = {
 
 static const ol_cr_bindings_t* B = nullptr;
 static CrCombatCore* Core = nullptr;
+using SetWideUnitStatFn = bool (*)(void*, uint32_t, int32_t, uint32_t);
+static SetWideUnitStatFn WideSetUnitStat = nullptr;
 
 /* core.combat services. The host may not provide the table (or one of its
  * entries); each call then takes the vanilla answer instead of calling
@@ -701,9 +703,14 @@ static void Export_ApplyBindDemonBoundStats(void* owner, void* monster) {
             void* tables = gdt ? gdt(bank) : nullptr;
             if (!tables) goto check_aura;
             auto set_base = gfn<void(void*, int32_t, int32_t, int32_t)>("game.fn.set_unit_base_stat");
-            auto bcast = gfn<void(void*, void*, int32_t, int32_t, int32_t, void*, int32_t)>(
+            auto bcast = gfn<void(void*, void*, int32_t, int32_t, int32_t, const void*, const void*, int32_t)>(
                 "game.fn.broadcast_stat_change");
             auto token = gfn<int32_t(void*)>("game.fn.stat_update_token");
+            const bool can_bcast = bcast && token &&
+                ol_cr_bindings_is_bound(B, "game.field.itemstatcost.item_event", OL_CR_BIND_FIELD) &&
+                ol_cr_bindings_is_bound(B, "game.field.itemstatcost.item_event_func", OL_CR_BIND_FIELD) &&
+                ol_cr_bindings_is_bound(B, "game.const.stat_change_kind", OL_CR_BIND_CONST) &&
+                ol_cr_bindings_is_bound(B, "game.const.stat_change_mode", OL_CR_BIND_CONST);
 
             for (int k = 0; k < 5; ++k) {
                 int32_t stat = row->bound_stat[k];
@@ -713,12 +720,21 @@ static void Export_ApplyBindDemonBoundStats(void* owner, void* monster) {
                     static_cast<uint32_t>(row->bound_stat_formula[k]));
                 bool fixed_point = false;
                 if (inl::stat_is_fixed_point(B, stat, &fixed_point) && fixed_point) val <<= 8;
-                if (set_base) set_base(monster, stat, val, 0);
-                if (bcast && token)
+                if (set_base) {
+                    set_base(monster, stat, val, 0);
+                } else if (WideSetUnitStat) {
+                    WideSetUnitStat(monster, static_cast<uint32_t>(stat), val, 0);
+                }
+                if (can_bcast) {
+                    const void* item_events =
+                        static_cast<const char*>(isc_r) + gf("game.field.itemstatcost.item_event");
+                    const void* item_event_funcs =
+                        static_cast<const char*>(isc_r) + gf("game.field.itemstatcost.item_event_func");
                     bcast(game, monster, stat,
                           static_cast<int32_t>(gc("game.const.stat_change_kind")),
-                          token(monster), isc_r,
+                          token(monster), item_events, item_event_funcs,
                           static_cast<int32_t>(gc("game.const.stat_change_mode")));
+                }
             }
         }
 check_aura:
@@ -795,11 +811,11 @@ static uint64_t Export_FinalizeMissileLinkSpawn(
         auto attach = gfn<int32_t(void*, void*, int32_t, int32_t, int32_t, int32_t,
                                     void*, void*)>(
             "game.fn.attach_missile_link");
-        auto cb = gv("game.var.missile_link_callback");
+        auto cb = ol_cr_bindings_get_fn(B, "game.fn.missile_link_callback");
         auto closure_fn = gv("game.var.missile_link_closure_fn");
 
-        struct Closure { void* fn; void* game; } closure{closure_fn, game};
-        if (!attach) return r;
+        if (!attach || !cb || !closure_fn) return r;
+        struct Closure { void* fn; void** game_ptr; } closure{closure_fn, &game};
         int32_t res = attach(owner, *spawned, v,
                              static_cast<int32_t>(gc("game.const.missile_link_kind")),
                              frame, frame + lt, cb, &closure);
@@ -1868,6 +1884,8 @@ extern "C" void ol_cr_register_combat(
     ol_cr_export_table_t* exports, const ol_cr_bindings_t* bindings)
 {
     B = bindings;
+    WideSetUnitStat = reinterpret_cast<SetWideUnitStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1249));
     Core = static_cast<CrCombatCore*>(ol_cr_bindings_get_var(bindings, "core.combat"));
     if (!Core) {
         auto log_error = reinterpret_cast<void (*)(const char*)>(

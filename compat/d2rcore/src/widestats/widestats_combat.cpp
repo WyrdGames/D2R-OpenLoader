@@ -287,6 +287,18 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
         return;
     case 7: case 9: case 11:
         rescale_current_vital(unit, s, oldValue, newValue);
+        if (s == 7 && g_ws.has_monster_hp_regen &&
+            unit_type(unit) == g_ws.c_UnitTypeMonster) {
+            void* md = fld<void*>(unit, g_ws.f_unit_itemData);
+            if (md) {
+                void* monStatsRow = cfld<void*>(md, g_ws.f_md_monStatsRow);
+                if (monStatsRow) {
+                    int32_t regen = cfld<int32_t>(monStatsRow, g_ws.f_monStats_regen);
+                    int32_t regenVal = g_ws.fn_MonsterCalcHpRegen(newValue, regen);
+                    unit_set(unit, 74, 0, regenVal);
+                }
+            }
+        }
         [[fallthrough]];
     default:
         if (row) {

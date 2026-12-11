@@ -47,7 +47,7 @@ namespace o {
     constexpr intptr_t SU_MPL=0;
     /* DataTables */
     constexpr intptr_t DT_SCOUNT=0, DT_REMHIT=8, DT_ISC=16, DT_ISCROWS=24;
-    constexpr intptr_t ISC_ROW_SIZE=24;
+    constexpr intptr_t ISC_ROW_SIZE=24, ISC_IE=8, ISC_IEF=16;
     /* MissileRecord */
     constexpr intptr_t MR_DF=0, MR_DF2=4, MR_OFU=8, MR_BC=12, MR_LC=16,
         MR_HC=20, MR_HTO=24, MR_BM=28, MR_BF=32, MR_TM=36, MR_TC=40, MR_TCNT=44;
@@ -177,8 +177,17 @@ static struct MockS {
     int client_fail_calls=0;
     // shared
     int set_base_calls=0;
+    int wide_set_calls=0;
     int bcast_calls=0;
-    int32_t bcast_stats[8]{}; void* bcast_rows[8]{};
+    int32_t bcast_stats[8]{};
+    int32_t bcast_kinds[8]{};
+    const void* bcast_events[8]{};
+    const void* bcast_event_funcs[8]{};
+    int32_t bcast_modes[8]{};
+    int attach_link_calls=0;
+    void* attach_link_cb=nullptr;
+    void* attach_link_closure_fn=nullptr;
+    void* attach_link_closure_game=nullptr;
     // 1078
     uint8_t isc_rows[8 * 24]{};
     int32_t stat_token_ret=0;
@@ -294,7 +303,18 @@ static int32_t mock_match_tier(uint8_t, int32_t, void*, int32_t, int32_t) { retu
 static void* mock_csm(void*, void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t, uint32_t) {
     return M.csm_ret;
 }
-static int32_t mock_attach_link(void*, void*, int32_t, int32_t, int32_t, int32_t, void*, void*) {
+static void mock_link_cb() {}
+static int g_link_closure_fn = 0;
+static int32_t mock_attach_link(void*, void*, int32_t, int32_t, int32_t, int32_t,
+                                void* cb, void* closure) {
+    ++M.attach_link_calls;
+    M.attach_link_cb = cb;
+    if (closure) {
+        struct Closure { void* fn; void** game_ptr; };
+        auto* c = static_cast<Closure*>(closure);
+        M.attach_link_closure_fn = c->fn;
+        M.attach_link_closure_game = c->game_ptr ? *c->game_ptr : nullptr;
+    }
     return 1;
 }
 static void* mock_udc(void*) { return reinterpret_cast<void*>(1); }
@@ -302,8 +322,19 @@ static void* mock_ctx_dt(void*) { return M.dt_ok ? M.dt_buf : nullptr; }
 static void mock_detach(void*, void*) { ++M.detach_calls; }
 static void mock_free(void*, void*) { ++M.free_calls; }
 static void mock_set_base(void*, int32_t, int32_t, int32_t) { ++M.set_base_calls; }
-static void mock_bcast(void*, void*, int32_t stat, int32_t, int32_t, void* row, int32_t) {
-    if (M.bcast_calls < 8) { M.bcast_stats[M.bcast_calls] = stat; M.bcast_rows[M.bcast_calls] = row; }
+static bool mock_wide_set_unit_stat(void*, uint32_t, int32_t, uint32_t) {
+    ++M.wide_set_calls;
+    return true;
+}
+static void mock_bcast(void*, void*, int32_t stat, int32_t kind, int32_t,
+                       const void* item_events, const void* item_event_funcs, int32_t mode) {
+    if (M.bcast_calls < 8) {
+        M.bcast_stats[M.bcast_calls] = stat;
+        M.bcast_kinds[M.bcast_calls] = kind;
+        M.bcast_events[M.bcast_calls] = item_events;
+        M.bcast_event_funcs[M.bcast_calls] = item_event_funcs;
+        M.bcast_modes[M.bcast_calls] = mode;
+    }
     ++M.bcast_calls;
 }
 static int32_t mock_stat_token(void*) { return M.stat_token_ret; }
@@ -483,6 +514,8 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     b.set_field("game.field.data_tables.remhit_states", o::DT_REMHIT);
     b.set_field("game.field.data_tables.itemstatcost_count", o::DT_ISC);
     b.set_field("game.field.data_tables.itemstatcost_rows", o::DT_ISCROWS);
+    b.set_field("game.field.itemstatcost.item_event", o::ISC_IE);
+    b.set_field("game.field.itemstatcost.item_event_func", o::ISC_IEF);
     b.set_field("game.field.missile_record.damage_flags", o::MR_DF);
     b.set_field("game.field.missile_record.damage_flags2", o::MR_DF2);
     b.set_field("game.field.missile_record.owner_follow_up", o::MR_OFU);
@@ -670,6 +703,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.monster_matches_tier", mock_match_tier);
     FN("game.fn.create_server_missile", mock_csm);
     FN("game.fn.attach_missile_link", mock_attach_link);
+    FN("game.fn.missile_link_callback", mock_link_cb);
     FN("game.fn.unit_data_context", mock_udc);
     FN("game.fn.context_data_tables", mock_ctx_dt);
     FN("game.fn.statlist_detach", mock_detach);
@@ -700,6 +734,7 @@ static void setup(ol::cr::Bindings& b, ol::cr::ExportTable& e, CrCombatCore& cor
     FN("game.fn.orig_FormatItemDamageWithChronicleRanges", mock_orig_format);
     int32_t dbg0 = 0;
     b.set_var("game.var.debug_disabled", &dbg0);
+    b.set_var("game.var.missile_link_closure_fn", &g_link_closure_fn);
 
     /* core */
     core.aura_rules_32 = core_ar32;
@@ -1489,8 +1524,116 @@ static void test_1078_stat_rows() {
     const int32_t expected[3] = {2, 4, 6};
     for (int i = 0; i < 3; ++i) {
         CR_CHECK_EQ(M.bcast_stats[i], expected[i]);
-        CR_CHECK(M.bcast_rows[i] == M.isc_rows + expected[i] * o::ISC_ROW_SIZE);
+        CR_CHECK_EQ(M.bcast_kinds[i], K::SC_KIND);
+        CR_CHECK_EQ(M.bcast_modes[i], K::SC_MODE);
+        const uint8_t* row = M.isc_rows + expected[i] * o::ISC_ROW_SIZE;
+        CR_CHECK(M.bcast_events[i] == row + o::ISC_IE);
+        CR_CHECK(M.bcast_event_funcs[i] == row + o::ISC_IEF);
     }
+
+    for (const char* missing : {"game.field.itemstatcost.item_event",
+                                "game.field.itemstatcost.item_event_func"}) {
+        ol::cr::Bindings b2;
+        ol::cr::ExportTable e2;
+        CrCombatCore c2{};
+        setup(b2, e2, c2);
+        b2.set_fn(missing, nullptr);
+        ol_cr_register_combat(e2.get(), b2.get());
+        M.set_base_calls = 0;
+        M.bcast_calls = 0;
+        M.game_ptr = game;
+        M.dt_ok = true;
+        W<uint64_t>(M.dt_buf, o::DT_ISC, 8);
+        W<void*>(M.dt_buf, o::DT_ISCROWS, M.isc_rows);
+        M.unit_statlist_ret = M.isc_rows;
+        M.ms_ok = true; W<int32_t>(M.ms_buf, o::MS_MPL, 1);
+        g_mp_rows[1].bound_stat[0] = 2;   g_mp_rows[1].bound_stat_formula[0] = 10;
+        g_mp_rows[1].bound_stat[1] = 4;   g_mp_rows[1].bound_stat_formula[1] = 10;
+        g_mp_rows[1].bound_stat[2] = 8;   g_mp_rows[1].bound_stat_formula[2] = 10;
+        g_mp_rows[1].bound_stat[3] = -1;  g_mp_rows[1].bound_stat_formula[3] = 10;
+        g_mp_rows[1].bound_stat[4] = 6;   g_mp_rows[1].bound_stat_formula[4] = 10;
+        fn(owner.ptr(), monster.ptr());
+        CR_CHECK_EQ(M.set_base_calls, 3);
+        CR_CHECK_EQ(M.bcast_calls, 0);
+    }
+
+    {
+        ol::cr::Bindings b2;
+        ol::cr::ExportTable e2;
+        CrCombatCore c2{};
+        e2.register_export(1249, "SetWideUnitStat",
+                           reinterpret_cast<void(*)(void)>(&mock_wide_set_unit_stat));
+        setup(b2, e2, c2);
+        b2.set_fn("game.fn.set_unit_base_stat", nullptr);
+        ol_cr_register_combat(e2.get(), b2.get());
+        M.set_base_calls = 0;
+        M.wide_set_calls = 0;
+        M.game_ptr = game;
+        M.dt_ok = true;
+        W<uint64_t>(M.dt_buf, o::DT_ISC, 8);
+        W<void*>(M.dt_buf, o::DT_ISCROWS, M.isc_rows);
+        M.unit_statlist_ret = M.isc_rows;
+        M.ms_ok = true; W<int32_t>(M.ms_buf, o::MS_MPL, 1);
+        g_mp_rows[1].bound_stat[0] = 2;   g_mp_rows[1].bound_stat_formula[0] = 10;
+        g_mp_rows[1].bound_stat[1] = 4;   g_mp_rows[1].bound_stat_formula[1] = 10;
+        g_mp_rows[1].bound_stat[2] = 8;   g_mp_rows[1].bound_stat_formula[2] = 10;
+        g_mp_rows[1].bound_stat[3] = -1;  g_mp_rows[1].bound_stat_formula[3] = 10;
+        g_mp_rows[1].bound_stat[4] = 6;   g_mp_rows[1].bound_stat_formula[4] = 10;
+        fn(owner.ptr(), monster.ptr());
+        CR_CHECK_EQ(M.set_base_calls, 0);
+        CR_CHECK_EQ(M.wide_set_calls, 3);
+    }
+
+    ol_cr_register_combat(G_E->get(), G_B->get());
+}
+
+static void test_1083_link_spawn() {
+    auto fn = EXP<uint64_t(void*, void**, int64_t, int64_t)>(1083);
+    CR_CHECK(fn != nullptr);
+    reset_all();
+
+    uint8_t game[64]{};
+    W<uint8_t>(game, o::G_BANK, 0);
+    W<int32_t>(game, o::G_FRAME, 100);
+    M.game_ptr = game;
+    M.mr_ok = true;
+    W<int32_t>(M.mr_buf, o::MR_LC, 5);
+    M.eval_mc_ret = 10;
+    M.missile_lifetime_ret = 25;
+
+    FU missile; missile.kind(K::MISSILE).cls(3);
+    FU owner; owner.kind(K::PLAYER);
+    FU spawned; spawned.kind(K::MISSILE);
+    void* spawned_ptr = spawned.ptr();
+    uint8_t ctx[32]{};
+    W<void*>(ctx, o::LS_M, missile.ptr());
+    W<void*>(ctx, o::LS_O, owner.ptr());
+
+    CR_CHECK_EQ(fn(ctx, &spawned_ptr, 0, 0), 1u);
+    CR_CHECK_EQ(M.attach_link_calls, 1);
+    CR_CHECK(M.attach_link_cb == reinterpret_cast<void*>(&mock_link_cb));
+    CR_CHECK(M.attach_link_closure_fn == &g_link_closure_fn);
+    CR_CHECK(M.attach_link_closure_game == game);
+
+    {
+        ol::cr::Bindings b2;
+        ol::cr::ExportTable e2;
+        CrCombatCore c2{};
+        setup(b2, e2, c2);
+        b2.set_fn("game.fn.missile_link_callback", nullptr);
+        ol_cr_register_combat(e2.get(), b2.get());
+        M.attach_link_calls = 0;
+        M.orig_ret = 7;
+        M.game_ptr = game;
+        M.mr_ok = true;
+        W<int32_t>(M.mr_buf, o::MR_LC, 5);
+        M.eval_mc_ret = 10;
+        M.missile_lifetime_ret = 25;
+        CR_CHECK_EQ(fn(ctx, &spawned_ptr, 0, 0), 7u);
+        CR_CHECK_EQ(M.attach_link_calls, 0);
+    }
+
+    ol_cr_register_combat(G_E->get(), G_B->get());
 }
 
 /* ═══════════════════════════════════════════════════════════════════ */
@@ -1525,6 +1668,7 @@ int main() {
     test_1086_seed_step();
     test_1129_threat_list();
     test_1078_stat_rows();
+    test_1083_link_spawn();
 
     std::printf("combat: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

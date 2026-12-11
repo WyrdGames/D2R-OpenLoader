@@ -184,6 +184,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_ItemOwner, "game.fn.ItemOwner");
     RESOLVE_FN(fn_ItemIsSelfRepairing, "game.fn.ItemIsSelfRepairing");
     RESOLVE_FN(fn_PassiveWeaponMatch, "game.fn.PassiveWeaponMatch");
+    RESOLVE_FN(fn_MonsterCalcHpRegen, "game.fn.MonsterCalcHpRegen");
     RESOLVE_FN(fn_MonsterTypeIsA, "game.fn.MonsterTypeIsA");
     RESOLVE_FN(fn_EquippedItemAt, "game.fn.EquippedItemAt");
     RESOLVE_FN(fn_FindUnit, "game.fn.FindUnit");
@@ -389,6 +390,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_dt_statOrder, "game.field.data_tables.stat_order");
     RESOLVE_FIELD(f_dt_statOrderCount, "game.field.data_tables.stat_order_count");
     RESOLVE_FIELD(f_monstats2row_flags, "game.field.MonStats2Row.flags");
+    RESOLVE_FIELD(f_md_monStatsRow, "game.field.MonsterData.monStatsRow");
+    RESOLVE_FIELD(f_monStats_regen, "game.field.MonStats.regen");
     RESOLVE_FIELD(f_unit_seed, "game.field.unit.seed");
     RESOLVE_FIELD(f_seed_lo, "game.field.seed_pair.lo");
     RESOLVE_FIELD(f_seed_hi, "game.field.seed_pair.hi");
@@ -511,6 +514,13 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_VAR(var_CurrentGame, "game.var.CurrentGame");
     RESOLVE_VAR(var_CurrentClient, "game.var.CurrentClient");
     RESOLVE_VAR(var_GameEffectTable, "game.var.EffectCallbackTable");
+
+    ws::g_ws.has_monster_hp_regen =
+        ol_cr_bindings_is_bound(b, "game.const.UnitTypeMonster", OL_CR_BIND_CONST) &&
+        ol_cr_bindings_is_bound(b, "game.field.Unit.itemData", OL_CR_BIND_FIELD) &&
+        ol_cr_bindings_is_bound(b, "game.field.MonsterData.monStatsRow", OL_CR_BIND_FIELD) &&
+        ol_cr_bindings_is_bound(b, "game.field.MonStats.regen", OL_CR_BIND_FIELD) &&
+        ol_cr_bindings_is_bound(b, "game.fn.MonsterCalcHpRegen", OL_CR_BIND_FN);
 
     ws::g_ws.coreSourceTag = "D2RLoader.WideStat";
 }
