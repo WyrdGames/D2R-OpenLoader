@@ -694,7 +694,7 @@ Outcome Engine::step_graph(const Call &c, const Graph &in, const GraphExport &gr
     if (!c.has_ret) return out(kUnreplayable, "no ret record");
     auto after = graphs_->out.find(c.seq);
     if (after == graphs_->out.end()) return out(kUnreplayable, "no return graph");
-    if (std::string why = graph_memory_.build(in, after->second, graph_layout_); !why.empty()) return out(kUnreplayable, why);
+    if (std::string why = graph_memory_.build(in, after->second, graph_layout_, callback_forwards_); !why.empty()) return out(kUnreplayable, why);
 
     const Proto proto{graph.args, graph.ret};
     if (proto.args.size() > c.recorded_args) return out(kUnreplayable, "the trace recorded too few args");
@@ -711,7 +711,8 @@ Outcome Engine::step_graph(const Call &c, const Graph &in, const GraphExport &gr
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
     fake_game_begin_call(0);
     // A refused decrease is the only unchanged, false-returning outcome the game's block check explains.
-    fake_game_begin_graph_call({!changed && (c.rax & 0xff) == 0, time_of_day_answers(*graphs_, in, c.seq, graph_memory_)});
+    fake_game_begin_graph_call({!changed && (c.rax & 0xff) == 0, time_of_day_answers(*graphs_, in, c.seq, graph_memory_),
+                                graph_memory_.callback_forwards()});
     if (raw) {
         raw->unrecorded = 0;
         for (const auto &[token, field] : graph_memory_.guards()) {

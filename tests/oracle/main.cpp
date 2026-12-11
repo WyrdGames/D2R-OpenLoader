@@ -48,7 +48,8 @@ int usage() {
                  "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
                  "  when present, else the built-in table; --no-sigtable forces the built-in table.\n"
                  "  --bindings FILE (else $ORACLE_BINDINGS) binds the game.const.* and game.field.* values of a private\n"
-                 "  bindings table that the fake game does not bind itself; no function, variable or address is read.\n"
+                 "  bindings table that the fake game does not bind itself; no function, variable or address is read. A recorded\n"
+                 "  statChangeCallback at the offset game.const.export_thunk.<export> names also runs that compat export.\n"
                  "  --tables DIR serves the ItemStatCost and CharStats rows of a private table dump (manifest.jsonl and the\n"
                  "  row files). A trace with stat-list graphs is replayed on them; they need --bindings and --tables.\n");
     return kExitUsage;
@@ -284,7 +285,8 @@ int main(int argc, char **argv) {
     }
     engine.set_registration_misses(std::move(registration_misses));
     const oracle::GraphLayout graph_fields = oracle::graph_layout(bindings);
-    engine.set_graphs(&graphs, graph_fields);
+    const std::map<uint64_t, oracle::StatCallbackFn> export_thunks = oracle::export_thunks(bindings, exports);
+    engine.set_graphs(&graphs, graph_fields, export_thunks);
     oracle::RunOptions opt;
     opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();
     opt.stderr_path = (std::filesystem::path(out_dir) / "replay.stderr.log").string();
@@ -322,6 +324,8 @@ int main(int argc, char **argv) {
     if (!bindings_file.empty())
         std::printf("  private values: %zu constants and %zu fields bound (%zu names keep the fake game's value)\n",
                     value_stats.consts, value_stats.fields, value_stats.kept_fake);
+    if (!export_thunks.empty())
+        std::printf("  export thunks: %zu recorded callback offsets forward to their compat export\n", export_thunks.size());
     if (!tables_dir.empty())
         std::printf("  table rows: ItemStatCost for %zu data contexts, CharStats for %zu\n", table_contexts.item_stat_cost,
                     table_contexts.char_stats);

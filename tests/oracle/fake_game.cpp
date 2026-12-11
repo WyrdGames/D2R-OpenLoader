@@ -114,9 +114,11 @@ void fake_stat_gain_push(void *, uint32_t, int32_t) {
     if (!g_graph_call) hook::note(kStatGainPush);
 }
 
-void fake_stat_callback(void *ctx, void *owner, void *source, uint64_t key, int32_t, int32_t) {
+void fake_stat_callback(void *ctx, void *owner, void *source, uint64_t key, int32_t old_value, int32_t new_value) {
     g_stat_callbacks.push_back({reinterpret_cast<uintptr_t>(ctx), reinterpret_cast<uintptr_t>(owner),
                                 reinterpret_cast<uintptr_t>(source), key});
+    auto fwd = g_standins.stat_callback_forwards.find(reinterpret_cast<uintptr_t>(ctx));
+    if (fwd != g_standins.stat_callback_forwards.end()) fwd->second(ctx, owner, source, key, old_value, new_value);
 }
 
 void fake_remove_callback(uint8_t, void *, int32_t, void *) { ++g_remove_callbacks; }

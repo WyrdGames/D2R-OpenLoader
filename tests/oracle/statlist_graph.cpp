@@ -288,6 +288,21 @@ bool load_graphs(const std::string &trace_path, GraphSet *out, std::string *erro
     return true;
 }
 
+std::map<uint64_t, StatCallbackFn> export_thunks(const ol_cr_bindings_t *bindings, const ol_cr_export_table_t *exports) {
+    std::map<uint64_t, StatCallbackFn> thunks;
+    for (size_t k = 0; k < ol_cr_export_table_count(exports); ++k) {
+        const char *name = nullptr;
+        if (!ol_cr_export_table_entry_at(exports, k, nullptr, &name) || !name) continue;
+        ol_cr_binding_kind_t kind;
+        ol_cr_binding_value_t value{};
+        const std::string binding = std::string("game.const.export_thunk.") + name;
+        if (!ol_cr_bindings_get(bindings, binding.c_str(), &kind, &value) || kind != OL_CR_BIND_CONST) continue;
+        thunks[static_cast<uint64_t>(value.constant)] =
+            reinterpret_cast<StatCallbackFn>(ol_cr_export_table_find_by_name(exports, name));
+    }
+    return thunks;
+}
+
 GraphLayout graph_layout(const ol_cr_bindings_t *bindings) {
     GraphLayout y;
     struct Field {
@@ -370,6 +385,7 @@ void GraphMemory::clear() {
     tokens_.clear();
     callback_tokens_.clear();
     callback_of_token_.clear();
+    forward_of_token_.clear();
     guards_.clear();
     guard_used_ = 0;
 }
@@ -438,7 +454,8 @@ uint64_t GraphMemory::act_token(uint64_t rec) const {
     return it == tokens_.end() ? 0 : it->second;
 }
 
-std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLayout &y) {
+std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLayout &y,
+                               const std::map<uint64_t, StatCallbackFn> &forwards) {
     clear();
     layout_ = y;
     if (!y.missing.empty()) return "stat-list graphs need " + y.missing + " (--bindings)";
@@ -526,6 +543,7 @@ std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLay
             if (!ctx) {
                 ctx = new_token("game.field.StatList.statChangeCallbackCtx");
                 callback_of_token_[ctx] = {l.cb_fn, l.cb_ctx};
+                if (auto fwd = forwards.find(l.cb_fn); fwd != forwards.end()) forward_of_token_[ctx] = fwd->second;
             }
             write_at(at, y.stat_callback, fake_game_stat_callback_address());
             write_at(at, y.stat_callback_ctx, ctx);

@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -51,10 +52,14 @@ struct TimeAnswer {
     bool borrowed = false;
 };
 
+using StatCallbackFn = void (*)(void *ctx, void *owner, void *source, uint64_t key, int32_t old_value, int32_t new_value);
+
 // What a stat-list graph replay answers from its recording; outside one these game functions are needs_game.
 struct GraphStandins {
     bool block_decrease = false;
     std::vector<TimeAnswer> time_of_day;
+    // By ctx stand-in: the compat export a recorded statChangeCallback wraps; the fake records the call, then runs it.
+    std::map<uint64_t, StatCallbackFn> stat_callback_forwards;
 };
 
 // Applies to the call fake_game_begin_call started.
