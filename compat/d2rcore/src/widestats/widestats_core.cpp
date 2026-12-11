@@ -219,7 +219,7 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     if (g_ws.layoutBlocker || !is_extended(parent)) return;
     detach_list(dataCtx, list);
 
-    if (is_ancestor(list, parent)) return;
+    if (list == parent || is_ancestor(list, parent)) return;
 
     bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
     void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
