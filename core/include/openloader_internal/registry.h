@@ -47,6 +47,7 @@ enum class ComponentId : uint32_t {
     ServiceTableRegistrar = 9, // M-L3: compat_adapter.h (M-L2 registers 10, 19)
     OwnerResolver = 10, // M-L3: plugin_host.h (plugin context -> owner)
     PatchApi = 11,      // M-L2: patch_api.h (ABI 4 direct patch and hook slots)
+    GameEvents = 12,    // M-L3: GameEventSink (below)
 };
 
 enum class Availability : uint8_t {
@@ -61,6 +62,7 @@ enum class Capability : uint16_t {
     HostLog = 1,
     HostPostToGameThread = 2,
     HostVfsRead = 3,
+    HostGameSymbols = 4,
     Manifest = 16,      // a schema-v2 manifest loaded and every site verified
     Hooks = 17,         // hooks may be installed (needs Manifest)
     ImageHash = 18,     // host supplied an imageHash
@@ -100,6 +102,7 @@ public:
     [[nodiscard]] virtual bool hasLogSink() const noexcept = 0;
     [[nodiscard]] virtual bool hasPostToGameThread() const noexcept = 0;
     [[nodiscard]] virtual bool hasVfsRead() const noexcept = 0;
+    [[nodiscard]] virtual bool hasGameSymbols() const noexcept = 0;
 
     // To the host's log sink, else stderr. Never fails.
     virtual void log(ol_log_level_t level, const char* subsystem, const char* message) noexcept = 0;
@@ -107,6 +110,23 @@ public:
     virtual int32_t postToGameThread(ol_task_fn task, void* taskContext) noexcept = 0;
     // OL_ERR_UNAVAILABLE when the host has no VFS; else the host's answer.
     virtual int32_t vfsRead(const char* virtualPath, void* buffer, size_t capacity, size_t* outBytesRead) noexcept = 0;
+    // An ol_symbol_status_t: OL_SYM_NOT_FOUND when the host has no resolver, else the host's answer.
+    virtual int32_t resolveGameSymbol(const char* name, ol_symbol_kind_t kind, uint64_t* outValue) noexcept = 0;
+};
+
+// The game events of ol_core_callbacks. A true result consumes the event; the defaults ignore everything.
+class GameEventSink {
+public:
+    static constexpr ComponentId kComponentId = ComponentId::GameEvents;
+    static constexpr uint32_t kInterfaceVersion = 1;
+
+    virtual ~GameEventSink() = default;
+
+    virtual void onOverlayFrame() noexcept {}
+    virtual bool onKeyEvent(uint32_t /*virtualKey*/, bool /*down*/) noexcept { return false; }
+    virtual bool onUiMessage(void* /*nativeMessage*/) noexcept { return false; }
+    virtual bool onItemGridEvent(const ol_item_grid_event& /*event*/) noexcept { return false; }
+    virtual void onPluginPacket(uint32_t /*clientId*/, const uint8_t* /*packet*/, size_t /*size*/) noexcept {}
 };
 
 template <class T>

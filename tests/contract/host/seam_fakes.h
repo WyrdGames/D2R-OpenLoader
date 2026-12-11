@@ -53,6 +53,8 @@ public:
 	bool hasLogSink() const noexcept override { return true; }
 	bool hasPostToGameThread() const noexcept override { return false; }
 	bool hasVfsRead() const noexcept override { return vfsSupplied; }
+	bool hasGameSymbols() const noexcept override { return false; }
+	int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
 	void log(ol_log_level_t level, const char* subsystem, const char* message) noexcept override {
 		std::lock_guard lock(mutex);
 		lines.push_back(std::to_string(level) + " " + subsystem + " " + message);
