@@ -20,12 +20,20 @@ add_library(ol_core STATIC
     src/families/overlay.cpp
     src/families/overlay_game.cpp
     src/families/panel_widget_game.cpp
+    src/families/settings_ui.cpp
+    src/families/settings_ui_about.cpp
+    src/families/settings_ui_extensions.cpp
+    src/families/settings_ui_gameplay.cpp
+    src/families/settings_ui_gear.cpp
+    src/families/settings_ui_general.cpp
+    src/families/settings_ui_theme.cpp
     src/families/ui.cpp
     src/families/units_inventory_game.cpp
     src/file_hash.cpp
     src/load_order.cpp
     src/log.cpp
     src/manifest.cpp
+    src/mod_info.cpp
     src/open_services.cpp
     src/owners.cpp
     src/plugin_api.cpp
@@ -39,6 +47,7 @@ add_library(ol_core STATIC
     src/services.cpp
     src/settings.cpp
     src/startup_settings.cpp
+    src/toml_patch.cpp
     src/workers.cpp
 )
 # The dump helper: everything that runs in the helper process, as a library so tests can drive it, plus its executable.
@@ -53,6 +62,21 @@ add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api ol_dump_helper_lib PRIVATE ol_frontend_v1 ol_ui_ext ol_mpq tomlplusplus_headers bcrypt dbghelp shell32 ole32)
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE OL_GIT_SHA
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+    RESULT_VARIABLE OL_GIT_RESULT
+)
+if(NOT OL_GIT_RESULT EQUAL 0 OR OL_GIT_SHA STREQUAL "")
+    set(OL_GIT_SHA "unknown")
+endif()
+target_compile_definitions(ol_core PRIVATE
+    "OPENLOADER_CORE_VERSION=\"${PROJECT_VERSION}\""
+    "OPENLOADER_GIT_SHA=\"${OL_GIT_SHA}\""
+)
 
 if(NOT BUILD_TESTING)
     return()
@@ -65,6 +89,12 @@ target_link_libraries(ol_core_unit_tests PRIVATE ol_core)
 target_compile_options(ol_core_unit_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_unit COMMAND ol_core_unit_tests)
 set_tests_properties(ol_core_unit PROPERTIES TIMEOUT 180)
+
+add_executable(ol_core_toml_patch_tests tests/toml_patch_tests.cpp)
+target_link_libraries(ol_core_toml_patch_tests PRIVATE ol_core)
+target_compile_options(ol_core_toml_patch_tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME ol_core_toml_patch COMMAND ol_core_toml_patch_tests)
+set_tests_properties(ol_core_toml_patch PROPERTIES TIMEOUT 60)
 
 # The crash dump helper and the faulting side that launches it.
 add_executable(ol_core_crash_dump_tests tests/crash_dump_tests.cpp tests/test_support.cpp)

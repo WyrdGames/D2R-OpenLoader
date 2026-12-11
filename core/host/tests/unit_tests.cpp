@@ -3,6 +3,7 @@
 #include <openloader/core/discovery.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/manifest.h>
+#include <openloader/core/mod_info.h>
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
@@ -265,8 +266,158 @@ void TestStartupSettings() {
 	CHECK(result.warnings.empty() && (result.loader.loadOrder == host.loadOrder));
 	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::NoActiveMod);
 
+	// Host extension toggles flow into LoaderSettings while preserving mod suppression.
+	launch.activeMod = "examplemod";
+	WriteText(toml, "[d2rloader.advanced]\nsuppress_global_extensions = true\n");
+	host.allowModExtensions    = false;
+	host.allowGlobalExtensions = false;
+	result                     = ReadStartupSettings(launch, host, 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK(!result.loader.allowGlobalExtensions);
+	CHECK(result.loader.modDisablesGlobal);
+	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::DisabledBySettings);
+	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledBySettings);
+
+	host.allowGlobalExtensions = true;
+	result                     = ReadStartupSettings(launch, host, 0);
+	CHECK(result.loader.allowGlobalExtensions && result.loader.modDisablesGlobal);
+	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledByMod);
+
 	std::error_code error;
 	std::filesystem::remove_all(game, error);
+}
+
+void TestHostSettings() {
+	const auto defaults = ParseHostSettings(ConfigDocument {}, L"C:\\Base");
+	CHECK(defaults.logLevel == LoaderLogLevel::Info);
+	CHECK(defaults.enableHooks);
+	CHECK(!defaults.noDialogs);
+	CHECK(defaults.crashDumps);
+	CHECK(defaults.allowGlobalExtensions);
+	CHECK(defaults.allowModExtensions);
+	CHECK(!defaults.diagnosticsProbes);
+	CHECK_EQ(defaults.settingsHotkey, std::string("F10"));
+	CHECK(defaults.warnings.empty());
+
+	const auto parsed = ParseHostSettings(
+		ConfigDocument::Parse(
+			"[core]\n"
+			"log_level = \"trace\"\n"
+			"enable_hooks = false\n"
+			"no_dialogs = true\n"
+			"crash_dumps = false\n"
+			"[plugins]\n"
+			"allow_global_extensions = false\n"
+			"allow_mod_extensions = false\n"
+			"[diagnostics]\n"
+			"probes = true\n"
+			"[ui]\n"
+			"settings_hotkey = \"F11\"\n"),
+		L"C:\\Base");
+	CHECK(parsed.logLevel == LoaderLogLevel::Trace);
+	CHECK(!parsed.enableHooks);
+	CHECK(parsed.noDialogs);
+	CHECK(!parsed.crashDumps);
+	CHECK(!parsed.allowGlobalExtensions);
+	CHECK(!parsed.allowModExtensions);
+	CHECK(parsed.diagnosticsProbes);
+	CHECK_EQ(parsed.settingsHotkey, std::string("F11"));
+	CHECK(parsed.warnings.empty());
+
+	const auto badTypes = ParseHostSettings(
+		ConfigDocument::Parse(
+			"[core]\n"
+			"no_dialogs = \"yes\"\n"
+			"crash_dumps = 0\n"
+			"[plugins]\n"
+			"allow_global_extensions = 1\n"
+			"allow_mod_extensions = \"no\"\n"
+			"[diagnostics]\n"
+			"probes = 1\n"
+			"[ui]\n"
+			"settings_hotkey = 123\n"),
+		L"C:\\Base");
+	CHECK(!badTypes.noDialogs);
+	CHECK(badTypes.crashDumps);
+	CHECK(badTypes.allowGlobalExtensions);
+	CHECK(badTypes.allowModExtensions);
+	CHECK(!badTypes.diagnosticsProbes);
+	CHECK_EQ(badTypes.settingsHotkey, std::string("F10"));
+	CHECK_EQ(badTypes.warnings.size(), size_t {6});
+}
+
+void TestModInfoJson() {
+	const auto full = ParseModInfoJson(
+		"\xEF\xBB\xBF{\n"
+		"  \"name\": \"My \\\"Mod\\\"\",\n"
+		"  \"savepath\": \"my_mod/\",\n"
+		"  \"version\": \"1.2.3\",\n"
+		"  \"description\": \"Line 1\\nLine 2 \\u00E9 \\uD83D\\uDE00\",\n"
+		"  \"author\": \"Wyrd\\\\Games\",\n"
+		"  \"website\": \"https://example.invalid/mod\",\n"
+		"  \"extra\": {\"nested\": [1, true, null, -2.5e+1]}\n"
+		"}\n");
+	CHECK(full.found);
+	CHECK_EQ(full.name, std::string("My \"Mod\""));
+	CHECK_EQ(full.savepath, std::string("my_mod/"));
+	CHECK_EQ(full.version, std::string("1.2.3"));
+	CHECK_EQ(full.description, std::string("Line 1\nLine 2 \xC3\xA9 \xF0\x9F\x98\x80"));
+	CHECK_EQ(full.author, std::string("Wyrd\\Games"));
+	CHECK_EQ(full.website, std::string("https://example.invalid/mod"));
+
+	const auto minimal = ParseModInfoJson("{\"Name\":\"CaseMod\",\"SavePath\":\"saves\"}");
+	CHECK(minimal.found);
+	CHECK_EQ(minimal.name, std::string("CaseMod"));
+	CHECK_EQ(minimal.savepath, std::string("saves"));
+	CHECK(minimal.version.empty() && minimal.author.empty());
+
+	CHECK(!ParseModInfoJson("").found);
+	CHECK(!ParseModInfoJson("[]").found);
+	CHECK(!ParseModInfoJson("{\"name\": \"unterminated").found);
+	CHECK(!ParseModInfoJson("{\"name\": \"ok\"} trailing").found);
+
+	const auto game = FreshFolder(L"ol-mod-info");
+	CHECK(!LoadModInfo(game, L"examplemod").found);
+	CHECK(!LoadModInfo(game, L"..").found);
+	WriteText(game / L"mods" / L"examplemod" / L"examplemod.mpq" / L"modinfo.json",
+	          "{\"name\":\"Example\",\"savepath\":\"example/\",\"version\":\"0.1\"}");
+	const auto loaded = LoadModInfo(game, L"examplemod");
+	CHECK(loaded.found);
+	CHECK_EQ(loaded.name, std::string("Example"));
+	CHECK_EQ(loaded.savepath, std::string("example/"));
+	CHECK_EQ(loaded.version, std::string("0.1"));
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+std::atomic<int> g_crashDumpEndCalls {0};
+std::atomic<int> g_crashDumpSpawnCalls {0};
+
+void RecordEndProcess() {
+	g_crashDumpEndCalls.fetch_add(1, std::memory_order_relaxed);
+}
+
+void* RecordSpawnHelper(const DumpTarget&, const std::filesystem::path&) {
+	g_crashDumpSpawnCalls.fetch_add(1, std::memory_order_relaxed);
+	return nullptr;
+}
+
+void TestCrashDumpGate() {
+	g_crashDumpEndCalls   = 0;
+	g_crashDumpSpawnCalls = 0;
+
+	CoreOptions options;
+	options.optionalServices     = false;
+	options.enableCrashDumps     = false;
+	options.isInGameplay         = [] { return true; };
+	options.crashDump.endProcess = &RecordEndProcess;
+	options.crashDump.spawn      = &RecordSpawnHelper;
+
+	Core core(std::move(options));
+	core.HandleRuntimeFault(nullptr, "unit test");
+	CHECK_EQ(g_crashDumpSpawnCalls.load(), 0);
+	CHECK_EQ(g_crashDumpEndCalls.load(), 1);
 }
 
 void TestSelection() {
@@ -663,6 +814,9 @@ int main() {
 	TestModLoaderToml();
 	TestLaunchScope();
 	TestStartupSettings();
+	TestHostSettings();
+	TestModInfoJson();
+	TestCrashDumpGate();
 	TestSelection();
 	TestValidatePluginInfo();
 	TestOwnerRegistry();

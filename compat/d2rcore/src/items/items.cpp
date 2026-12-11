@@ -578,7 +578,7 @@ void GetItemName(void* item, char* name) {
     if (!name || !item) return;
 
     ItemSettings s = GetSettings();
-    if (!s.show_ground_sockets) return;
+    if (!s.show_ground_sockets && !s.display_item_levels) return;
 
     auto gt = BFn<int32_t(const void*)>("game.fn.unit_get_type");
     if (!gt || gt(item) != BCst("game.const.unit_type_item")) return;
@@ -587,38 +587,52 @@ void GetItemName(void* item, char* name) {
     void* idata = gid ? gid(item) : nullptr;
     if (!idata) return;
 
-    auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
-    int32_t mode = gm ? gm(item) : -1;
-    intptr_t mGround   = BCst("game.const.item_mode_on_ground");
-    intptr_t mDropping  = BCst("game.const.item_mode_dropping");
-    if (mode != mGround && mode != mDropping) return;
-
-    if (!Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")}))
-        return;
-    int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
-    intptr_t qNormal   = BCst("game.const.item_quality_normal");
-    intptr_t qSuperior = BCst("game.const.item_quality_superior");
-    if (quality != qNormal && quality != qSuperior) return;
-
-    uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
-    if (flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword"))) return;
-
-    auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>(
-                   "game.fn.unit_get_base_stat");
-    int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
-    if (n <= 0) return;
-
     intptr_t N = BCst("game.const.item_name_capacity");
-    size_t cur = std::strlen(name);
-    if (cur >= static_cast<size_t>(N - 1)) return;
+    auto append_suffix = [&](const char* suffix) {
+        if (!suffix || suffix[0] == '\0' || N <= 1) return;
+        size_t cur = std::strlen(name);
+        if (cur >= static_cast<size_t>(N - 1)) return;
+        size_t remaining = static_cast<size_t>(N) - cur - 1;
+        if (remaining > 0) std::strncat(name, suffix, remaining);
+    };
 
-    const char* fmt = Localize("d2rloader:D2RLoaderGroundSocketCount");
-    if (!fmt || fmt[0] == '\0') return;
+    if (s.show_ground_sockets) {
+        auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
+        int32_t mode = gm ? gm(item) : -1;
+        intptr_t mGround  = BCst("game.const.item_mode_on_ground");
+        intptr_t mDropping = BCst("game.const.item_mode_dropping");
+        if ((mode == mGround || mode == mDropping) &&
+            Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")})) {
+            int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
+            intptr_t qNormal   = BCst("game.const.item_quality_normal");
+            intptr_t qSuperior = BCst("game.const.item_quality_superior");
+            uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
+            if ((quality == qNormal || quality == qSuperior) &&
+                !(flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword")))) {
+                auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>(
+                               "game.fn.unit_get_base_stat");
+                int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
+                if (n > 0) {
+                    const char* fmt = Localize("d2rloader:D2RLoaderGroundSocketCount");
+                    if (fmt && fmt[0] != '\0') {
+                        char buf[128];
+                        std::snprintf(buf, sizeof(buf), fmt, n);
+                        append_suffix(buf);
+                    }
+                }
+            }
+        }
+    }
 
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), fmt, n);
-    size_t remaining = static_cast<size_t>(N) - cur - 1;
-    if (remaining > 0) std::strncat(name, buf, remaining);
+    if (s.display_item_levels &&
+        Ready("GetItemName", {BFld("game.field.item_data.item_level")})) {
+        int32_t ilvl = F_<int32_t>(idata, BFld("game.field.item_data.item_level"));
+        if (ilvl > 0) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), " (ilvl %d)", ilvl);
+            append_suffix(buf);
+        }
+    }
 }
 
 /* 2.2 BuildItemStatDescriptionOrder (1223)

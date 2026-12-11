@@ -20,6 +20,10 @@ struct PluginRuntime {
 	D2RL::PluginContext context {};
 
 	std::string  id;
+	std::string  name;
+	std::string  author;
+	std::string  version;
+	std::string  description;
 	std::string  activeMod;
 	std::string  buildVersion;
 	std::string  buildName;
