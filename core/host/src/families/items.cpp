@@ -67,7 +67,7 @@ public:
 	}
 
 	bool onItemGridEvent(const ol_item_grid_event& event) noexcept override {
-		if (event.structSize < sizeof(ol_item_grid_event) || event.player == nullptr || event.item == nullptr ||
+		if (event.structSize < OL_ITEM_GRID_EVENT_V1_SIZE || event.player == nullptr || event.item == nullptr ||
 		    event.action != static_cast<uint32_t>(D2RL::ItemInteractions::Action::Activate)) {
 			return false;
 		}
