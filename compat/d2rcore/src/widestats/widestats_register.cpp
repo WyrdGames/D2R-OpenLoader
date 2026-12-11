@@ -25,10 +25,9 @@ void ws_register_wire(ol_cr_export_table_t*);
  * a sentinel offset (widestats_internal.hpp). Neither is ever a null call
  * or an access at offset zero. */
 #define RESOLVE_FN(field, name)                                                    \
-    ws::g_ws.field = ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FN)               \
-        ? reinterpret_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_fn(b, name)) \
-        : (++g_unbound_fns,                                                        \
-           ws::unbound_fn<decltype(ws::g_ws.field), __COUNTER__>(name))
+    ws::g_ws.field = reinterpret_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_fn(b, name)); \
+    if (!ws::g_ws.field)                                                           \
+        ++g_unbound_fns, ws::g_ws.field = ws::unbound_fn<decltype(ws::g_ws.field), __COUNTER__>(name)
 #define RESOLVE_FIELD(field, name)                                       \
     ws::g_ws.field = ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD)  \
         ? ol_cr_bindings_get_field(b, name)                              \
