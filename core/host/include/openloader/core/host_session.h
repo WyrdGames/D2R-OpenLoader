@@ -2,6 +2,7 @@
 
 #include <openloader/core/core.h>
 #include <openloader/core/settings.h>
+#include <openloader/core/startup_settings.h>
 #include <openloader/core/workers.h>
 
 #include <openloader_internal/compat_adapter.h>
@@ -84,7 +85,7 @@ private:
 	std::atomic<internal::PatchApi*> api_ {nullptr};
 };
 
-// One attach session of the plugin host: loads the plugins of pluginDir,
+// One attach session of the plugin host: loads the plugins of the launcher's game folder (mod and global scopes), or of pluginDir when none is named,
 // answers owner and service queries, and keeps each plugin's tasks, hooks,
 // workers and compat binding in step with its life.
 class HostSession final : public internal::PluginHost,
@@ -133,6 +134,8 @@ private:
 	};
 
 	void ReleaseOwnerResources(const PluginRuntime& runtime) noexcept;
+	// Loads the mod and global scopes of the launcher's game folder.
+	void LoadScopes(const LaunchScope& launch);
 
 	internal::Registry&               registry_;
 	const internal::AttachSnapshot&   attach_;

@@ -5,6 +5,7 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/core/startup_settings.h>
 #include <openloader/host/backend/ui_ext.h>
 #include <openloader/client/ui_ext.h>
 #include <openloader/host/backend/ui.h>
@@ -500,6 +501,72 @@ void ScopeDisabled() {
 		CHECK_EQ(report.Count(LoadEventKind::ScopeDisabled), size_t {1});
 		CHECK_EQ(report.events[0].detail, std::string("global plugins and patches are disabled in OpenLoader settings"));
 		CHECK(LoadSequence().empty());
+	}
+}
+
+// Settings read from the mod's d2rloader.toml drive the scopes and their order, as a launch would.
+void StartupModSettings() {
+	Game game("startup_mod_settings");
+	game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"order_a.dll");
+	game.Put(FIXTURE_DLL_order_b, LoadScope::Mod, L"order_b.dll");
+	game.Put(FIXTURE_DLL_order_c, LoadScope::Global, L"order_c.dll");
+	game.Put(FIXTURE_DLL_good, LoadScope::Global, L"good.dll");
+	const fs::path toml = ResolveScope(game.settings, LoadScope::Mod).configDirectory / L"d2rloader.toml";
+	fs::create_directories(toml.parent_path());
+	LaunchScope launch;
+	launch.gameDirectory = game.root;
+	launch.activeMod     = game.settings.activeMod;
+	const HostSettings host;
+
+	// No mod file: mod plugins, then global plugins, each in file-name order.
+	{
+		Host loader;
+		const StartupSettings startup = ReadStartupSettings(launch, host, game.settings.exeBase);
+		CHECK(startup.warnings.empty());
+		loader.core->LoadStartupPlugins(startup.loader);
+		CHECK((LoadSequence() == std::vector<std::string> {"order.a", "order.b", "good.plugin", "order.c"}));
+	}
+
+	// "*" keeps unlisted plugins in mod-then-global order at its position; ids after it run last.
+	openloader::test::ClearRecords();
+	{
+		std::ofstream(toml) << "[d2rloader.plugins]\nload_order = [\"order.c\", \"*\", \"order.a\"]\n";
+		Host loader;
+		const StartupSettings startup = ReadStartupSettings(launch, host, game.settings.exeBase);
+		loader.core->LoadStartupPlugins(startup.loader);
+		CHECK((LoadSequence() == std::vector<std::string> {"order.c", "order.b", "good.plugin", "order.a"}));
+	}
+
+	// Without "*" the unlisted plugins follow the listed ids.
+	openloader::test::ClearRecords();
+	{
+		std::ofstream(toml) << "[d2rloader.plugins]\nload_order = [\"good.plugin\", \"order.b\"]\n";
+		Host loader;
+		const StartupSettings startup = ReadStartupSettings(launch, host, game.settings.exeBase);
+		loader.core->LoadStartupPlugins(startup.loader);
+		CHECK((LoadSequence() == std::vector<std::string> {"good.plugin", "order.b", "order.a", "order.c"}));
+	}
+
+	// suppress_global_extensions leaves only the mod scope and says why.
+	openloader::test::ClearRecords();
+	{
+		std::ofstream(toml) << "[d2rloader.advanced]\nsuppress_global_extensions = true\n";
+		Host loader;
+		const StartupSettings startup = ReadStartupSettings(launch, host, game.settings.exeBase);
+		const LoadReport      report  = loader.core->LoadStartupPlugins(startup.loader);
+		CHECK((LoadSequence() == std::vector<std::string> {"order.a", "order.b"}));
+		CHECK_EQ(report.Count(LoadEventKind::ScopeDisabled), size_t {1});
+		CHECK_EQ(report.events[0].detail, std::string("the active mod disables global plugins and patches"));
+	}
+
+	// With no active mod only the game folder's scope loads.
+	openloader::test::ClearRecords();
+	{
+		launch.activeMod.clear();
+		Host loader;
+		const StartupSettings startup = ReadStartupSettings(launch, host, game.settings.exeBase);
+		loader.core->LoadStartupPlugins(startup.loader);
+		CHECK((LoadSequence() == std::vector<std::string> {"good.plugin", "order.c"}));
 	}
 }
 
@@ -1598,6 +1665,7 @@ int main(int argc, char** argv) {
 		{"mod_beats_global", ModBeatsGlobal},
 		{"mod_beats_global_ordered", ModBeatsGlobalOrdered},
 		{"load_order_star", LoadOrderStar},
+		{"startup_mod_settings", StartupModSettings},
 		{"load_order_no_star", LoadOrderNoStar},
 		{"load_order_unmatched", LoadOrderUnmatched},
 		{"scope_disabled", ScopeDisabled},

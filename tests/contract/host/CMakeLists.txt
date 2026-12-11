@@ -59,7 +59,7 @@ if(OPENLOADER_WINDOWS_TARGETS)
     set(OL_HOST_CONTRACTS
         lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh16_vfs
         cf02_typed_config cf03_loader_settings svc1_lifecycle svc13_thread svc2_resource svc9_21_tables
-        seam_unsupported_ids seam_owner_resolver seam_unload_order seam_abi_probe
+        seam_unsupported_ids seam_owner_resolver seam_unload_order seam_abi_probe scopes_from_launch
     )
     foreach(scenario IN LISTS OL_HOST_CONTRACTS)
         add_test(NAME contract.host.${scenario} COMMAND ol_host_contract_tests ${scenario})

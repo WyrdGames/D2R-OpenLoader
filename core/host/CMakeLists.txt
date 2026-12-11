@@ -22,6 +22,7 @@ add_library(ol_core STATIC
     src/seh.cpp
     src/services.cpp
     src/settings.cpp
+    src/startup_settings.cpp
     src/workers.cpp
 )
 # The dump helper: everything that runs in the helper process, as a library so tests can drive it, plus its executable.
@@ -149,6 +150,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     load_order_star
     load_order_no_star
     load_order_unmatched
+    startup_mod_settings
     scope_disabled
     failed_load_decline
     failed_load_fault

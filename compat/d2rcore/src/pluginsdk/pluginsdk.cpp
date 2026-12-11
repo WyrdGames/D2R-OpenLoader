@@ -5,6 +5,7 @@
  */
 
 #include "pluginsdk.hpp"
+#include "session_config.hpp"
 #include "combat_core.hpp"
 #include "openloader/compat/d2rcore_charstats.hpp"
 #include "openloader/compat/d2rcore_unit_inline.hpp"
@@ -50,6 +51,38 @@ void reset_state() {
     g_state.ui_thread_set = false;
     g_state.bin_engine = nullptr;
     g_state.bindings = bindings;
+}
+
+/* ================================================================== */
+/*  Session configuration                                             */
+/* ================================================================== */
+
+static std::wstring widen_utf8(std::string_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        const size_t extra = lead < 0x80 ? 0 : lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+        uint32_t cp = extra == 0 ? lead : lead & (0x3Fu >> extra);
+        size_t used = 1;
+        for (; used <= extra && i + used < text.size(); ++used) {
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + used]) & 0x3Fu);
+        }
+        i += used;
+        if (sizeof(wchar_t) == 2 && cp > 0xFFFF) {
+            cp -= 0x10000;
+            out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+            out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+        } else {
+            out.push_back(static_cast<wchar_t>(cp));
+        }
+    }
+    return out;
+}
+
+void set_active_mod(std::string_view utf8_name) {
+    g_state.config.has_active_mod = !utf8_name.empty();
+    g_state.config.active_mod_name = widen_utf8(utf8_name);
 }
 
 /* ================================================================== */

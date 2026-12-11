@@ -9,6 +9,7 @@
  */
 
 #include "handoff.hpp"
+#include "session_config.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -28,8 +29,6 @@
 #endif
 #include <windows.h>
 #include "ol_mapper/tls_host_abi.h"
-#else
-#include <dlfcn.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -150,43 +149,6 @@ static bool validate_pe(void* base, uint64_t size, uint32_t tls_rva) {
     }
 
     return true;
-}
-
-/* ── Plugin loading ──────────────────────────────────────────────────── */
-
-static void load_plugins_from(const fs::path& dir) {
-    std::error_code ec;
-    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
-
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        auto ext = entry.path().extension().string();
-#ifdef _WIN32
-        if (ext != ".dll") continue;
-#else
-        if (ext != ".so") continue;
-#endif
-        g_state.plugins_found++;
-
-#ifdef _WIN32
-        HMODULE h = LoadLibraryW(entry.path().wstring().c_str());
-#else
-        void* h = dlopen(entry.path().c_str(), RTLD_NOW);
-#endif
-        if (h) {
-            g_state.plugins_loaded++;
-            log_msg("Plugin loaded: %s", entry.path().string().c_str());
-        } else {
-#ifdef _WIN32
-            log_msg("Plugin failed: %s: error %lu",
-                    entry.path().string().c_str(),
-                    static_cast<unsigned long>(GetLastError()));
-#else
-            log_msg("Plugin failed: %s: %s",
-                    entry.path().string().c_str(), dlerror());
-#endif
-        }
-    }
 }
 
 /* ── Patch application ───────────────────────────────────────────────── */
@@ -391,13 +353,10 @@ static int32_t initialize_game() {
             }
         }
 
+        ol::cr::pluginsdk::set_active_mod(g_state.active_mod);
+
+        /* The OpenLoader host loads the plugins of both scopes; loading them here too would map each twice. */
         fs::path gd(game_dir);
-        load_plugins_from(gd / "d2rloader" / "plugins");
-        if (!g_state.active_mod.empty()) {
-            g_state.mod_dir_scanned = true;
-            load_plugins_from(
-                gd / "mods" / g_state.active_mod / "d2rloader" / "plugins");
-        }
 
         apply_patches_from(gd / "d2rloader" / "patches");
         if (!g_state.active_mod.empty()) {

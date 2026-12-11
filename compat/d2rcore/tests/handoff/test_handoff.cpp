@@ -20,6 +20,12 @@
 #include <system_error>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 #ifndef FIXTURE_PLUGIN_PATH
 #error "FIXTURE_PLUGIN_PATH must be defined by the build system"
 #endif
@@ -356,6 +362,19 @@ static void test_v02_1() {
     CR_CHECK_EQ(get_init_game(t)(), int32_t{0});
 }
 
+static bool is_mapped(const fs::path& path) {
+#ifdef _WIN32
+    return GetModuleHandleW(path.wstring().c_str()) != nullptr;
+#else
+    return dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD) != nullptr;
+#endif
+}
+
+using HasActiveModFn = bool(*)();
+
+extern "C" void ol_cr_register_pluginsdk(ol_cr_export_table_t* exports, const ol_cr_bindings_t* bindings);
+
+/* The host loads plugins; InitializeGame must not map them a second time. */
 static void test_v02_2() {
     reset_state();
     Bindings b; ExportTable t;
@@ -377,7 +396,7 @@ static void test_v02_2() {
 
     CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
     CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
-    CR_CHECK(state().plugins_loaded >= 1);
+    CR_CHECK(!is_mapped(plugin_dir / plugin_name));
 
     remove_temp_dir(tmp);
 }
@@ -441,10 +460,23 @@ static void test_v02_5() {
 
     auto mod_dir = tmp / "mods" / "testmod" / "d2rloader" / "plugins";
     fs::create_directories(mod_dir);
+#ifdef _WIN32
+    const char* plugin_name = "fixture_plugin.dll";
+#else
+    const char* plugin_name = "fixture_plugin.so";
+#endif
+    CR_CHECK(copy_file_bytes(FIXTURE_PLUGIN_PATH, mod_dir / plugin_name));
+    ol_cr_register_pluginsdk(t.get(), b.get());
+    auto has_active_mod = reinterpret_cast<HasActiveModFn>(
+        ol_cr_export_table_find_by_ordinal(t.get(), 2));
+    CR_CHECK(has_active_mod != nullptr);
+    CR_CHECK(!has_active_mod());
 
     CR_CHECK_EQ(do_prepare(t, pe), int32_t{1});
     CR_CHECK_EQ(get_init_game(t)(), int32_t{1});
-    CR_CHECK(state().mod_dir_scanned);
+    CR_CHECK_EQ(state().active_mod, std::string("testmod"));
+    CR_CHECK(has_active_mod());
+    CR_CHECK(!is_mapped(mod_dir / plugin_name));
 
     remove_temp_dir(tmp);
 }

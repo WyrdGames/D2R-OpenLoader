@@ -18,6 +18,7 @@ namespace {
 
 constexpr std::string_view LoadOrderKey      = "d2rloader.plugins.load_order";
 constexpr std::string_view LoadOrderTypeText = "d2rloader.plugins.load_order must be an array of plugin id strings";
+constexpr std::string_view SuppressGlobalKey = "d2rloader.advanced.suppress_global_extensions";
 
 std::string AsciiLower(std::string text) {
 	for (char& c : text) {
@@ -33,12 +34,22 @@ struct LoadOrderValue {
 	std::vector<std::string> entries;
 };
 
+struct SuppressValue {
+	bool isBoolean = false;
+	bool value     = false;
+};
+
+struct FlattenedValues {
+	std::optional<LoadOrderValue> loadOrder;
+	std::optional<SuppressValue>  suppressGlobal;
+};
+
 // The settings map flatten: walks a table in key order, joins the key
 // path with '.', descends into every table (inline tables included) and stores
 // one entry per other value under the lowercased path. Dates and times get no
 // entry. A later spelling of the same lowercased path overwrites an earlier
 // one, so the last one in toml++ key order is what the lookup finds.
-void FlattenLoadOrder(const toml::table& table, const std::string& prefix, std::optional<LoadOrderValue>& value) {
+void FlattenSettings(const toml::table& table, const std::string& prefix, FlattenedValues& values) {
 	for (const auto& [key, node] : table) {
 		std::string path = prefix;
 		if (!path.empty()) {
@@ -46,13 +57,19 @@ void FlattenLoadOrder(const toml::table& table, const std::string& prefix, std::
 		}
 		path += key.str();
 		if (const toml::table* child = node.as_table()) {
-			FlattenLoadOrder(*child, path, value);
+			FlattenSettings(*child, path, values);
 			continue;
 		}
 		if (node.is_date() || node.is_time() || node.is_date_time()) {
 			continue;
 		}
-		if (AsciiLower(path) != LoadOrderKey) {
+		const std::string lowered = AsciiLower(path);
+		if (lowered == SuppressGlobalKey) {
+			const toml::value<bool>* flag = node.as_boolean();
+			values.suppressGlobal         = SuppressValue {flag != nullptr, flag != nullptr && flag->get()};
+			continue;
+		}
+		if (lowered != LoadOrderKey) {
 			continue;
 		}
 		LoadOrderValue candidate;
@@ -68,7 +85,7 @@ void FlattenLoadOrder(const toml::table& table, const std::string& prefix, std::
 				candidate.entries.push_back(text->get());
 			}
 		}
-		value = std::move(candidate);
+		values.loadOrder = std::move(candidate);
 	}
 }
 
@@ -99,39 +116,50 @@ bool HasExplicitPluginIds(const std::vector<std::string>& entries) noexcept {
 	return std::any_of(entries.begin(), entries.end(), [](const std::string& entry) { return entry != "*"; });
 }
 
-LoadOrderParseResult ParseLoadOrderToml(std::string_view text) {
-	LoadOrderParseResult          result;
-	std::optional<LoadOrderValue> value;
+ModLoaderTomlResult ParseModLoaderToml(std::string_view text) {
+	ModLoaderTomlResult result;
+	FlattenedValues     values;
 	try {
 		// The parser runs with an empty source path, so messages name no file.
 		const toml::table document = toml::parse(text, std::string_view {});
-		FlattenLoadOrder(document, {}, value);
+		FlattenSettings(document, {}, values);
 	} catch (const toml::parse_error& error) {
 		// The error formatter streams the parse_error: the description, then
 		// "\n\t(error occurred at line L, column C)".
 		std::ostringstream message;
 		message << error;
-		result.status = LoadOrderParseStatus::Invalid;
-		result.error  = message.str();
+		result.loadOrder.status = LoadOrderParseStatus::Invalid;
+		result.loadOrder.error  = message.str();
 		return result;
 	}
-	if (!value) {
+	if (values.suppressGlobal) {
+		if (values.suppressGlobal->isBoolean) {
+			result.suppressGlobalExtensions = values.suppressGlobal->value;
+		} else {
+			result.suppressError = std::string(SuppressGlobalKey) + " must be true or false";
+		}
+	}
+	if (!values.loadOrder) {
 		return result;
 	}
-	if (!value->isStringArray) {
-		result.status = LoadOrderParseStatus::Invalid;
-		result.error  = std::string(LoadOrderTypeText);
+	if (!values.loadOrder->isStringArray) {
+		result.loadOrder.status = LoadOrderParseStatus::Invalid;
+		result.loadOrder.error  = std::string(LoadOrderTypeText);
 		return result;
 	}
-	const std::string error = ValidateLoadOrder(value->entries);
+	const std::string error = ValidateLoadOrder(values.loadOrder->entries);
 	if (!error.empty()) {
-		result.status = LoadOrderParseStatus::Invalid;
-		result.error  = std::string(LoadOrderKey) + " " + error;
+		result.loadOrder.status = LoadOrderParseStatus::Invalid;
+		result.loadOrder.error  = std::string(LoadOrderKey) + " " + error;
 		return result;
 	}
-	result.status  = LoadOrderParseStatus::Valid;
-	result.entries = std::move(value->entries);
+	result.loadOrder.status  = LoadOrderParseStatus::Valid;
+	result.loadOrder.entries = std::move(values.loadOrder->entries);
 	return result;
+}
+
+LoadOrderParseResult ParseLoadOrderToml(std::string_view text) {
+	return ParseModLoaderToml(text).loadOrder;
 }
 
 CandidateSelection SelectAndOrderCandidates(const std::vector<OrderCandidate>& candidates,

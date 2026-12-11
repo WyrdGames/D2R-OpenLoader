@@ -1,4 +1,5 @@
 #include <openloader/core/host_session.h>
+#include <openloader/core/startup_settings.h>
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/runtime/runtime_services.h>
@@ -159,6 +160,17 @@ int32_t HostSession::loadAll() noexcept {
 			return OL_OK;
 		}
 		loaded_ = true;
+		const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
+		for (const std::string& warning : launch.warnings) {
+			log_.Write(LogLevel::Warn, warning);
+		}
+		if (!launch.gameDirectory.empty()) {
+			LoadScopes(launch);
+			return OL_OK;
+		}
+		if (!launch.activeMod.empty()) {
+			log_.Write(LogLevel::Warn, "An active mod was named without a game folder; mod plugins are not loaded.");
+		}
 		if (attach_.pluginDir.empty()) {
 			log_.Write(LogLevel::Info, "No plugin directory was supplied; no plugins to load.");
 			return OL_OK;
@@ -178,6 +190,20 @@ int32_t HostSession::loadAll() noexcept {
 	} catch (...) {
 		return OL_ERR_INTERNAL;
 	}
+}
+
+void HostSession::LoadScopes(const LaunchScope& launch) {
+	const StartupSettings startup = ReadStartupSettings(launch, settings_, attach_.moduleBase);
+	for (const std::string& warning : startup.warnings) {
+		log_.Write(LogLevel::Warn, warning);
+	}
+	if (!attach_.pluginDir.empty()) {
+		log_.Write(LogLevel::Warn, "The supplied plugin directory is not used: plugins load from the game folder's scopes.");
+	}
+	if (!settings_.dependencies.empty()) {
+		log_.Write(LogLevel::Warn, "[plugins.requires] is not applied when plugins load from the game folder's scopes.");
+	}
+	report_ = core_->LoadStartupPlugins(startup.loader);
 }
 
 void HostSession::attachEnded() noexcept {
