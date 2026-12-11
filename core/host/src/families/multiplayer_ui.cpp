@@ -53,6 +53,99 @@ struct KeyEdit {
 	char ch   = '\0';
 };
 
+struct ScreenRect {
+	float left   = 0.0f;
+	float top    = 0.0f;
+	float right  = 0.0f;
+	float bottom = 0.0f;
+
+	[[nodiscard]] float Width() const noexcept { return right - left; }
+	[[nodiscard]] float Height() const noexcept { return bottom - top; }
+};
+
+struct NativeWidgetRect {
+	int32_t x      = 0;
+	int32_t y      = 0;
+	int32_t width  = 0;
+	int32_t height = 0;
+};
+
+using FindPanelFn = void* (*)(void* root, const char* name);
+using FindChildFn = void* (*)(void* widget, const char* name);
+
+template <class T>
+[[nodiscard]] T ReadWidgetField(const void* object, uintptr_t offset) noexcept {
+	T value {};
+	std::memcpy(&value, static_cast<const uint8_t*>(object) + offset, sizeof(value));
+	return value;
+}
+
+[[nodiscard]] bool ResolveQuickPlayRect(const GameSymbols& symbols, settings_ui::UiVec2 display,
+                                        ScreenRect& outRect) noexcept {
+	outRect       = {};
+	auto** rootUi = static_cast<void**>(symbols.Var("game.var.root_ui"));
+	if (rootUi == nullptr || *rootUi == nullptr) {
+		return false;
+	}
+	const auto findPanel    = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
+	const auto findChild    = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
+	const auto rectOffset   = symbols.Field("game.field.widget.rect");
+	const auto parentOffset = symbols.Field("game.field.widget.parent");
+	const auto visibleOff   = symbols.Field("game.field.widget.visible");
+	const auto activeOff    = symbols.Field("game.field.widget.active");
+	if (findPanel == nullptr || findChild == nullptr || !rectOffset || !parentOffset) {
+		return false;
+	}
+
+	constexpr const char* kHostPanels[] = {"MainMenuPanel", "MainMenuButtonRibbon"};
+	for (const char* panelName : kHostPanels) {
+		void* panel = findPanel(*rootUi, panelName);
+		if (panel == nullptr) {
+			continue;
+		}
+		if (visibleOff && ReadWidgetField<uint8_t>(panel, *visibleOff) == 0) {
+			continue;
+		}
+		if (activeOff && ReadWidgetField<uint8_t>(panel, *activeOff) == 0) {
+			continue;
+		}
+		void* playButton = findChild(panel, "QuickPlayButton");
+		if (playButton == nullptr) {
+			continue;
+		}
+		if (visibleOff && ReadWidgetField<uint8_t>(playButton, *visibleOff) == 0) {
+			continue;
+		}
+		const NativeWidgetRect rect = ReadWidgetField<NativeWidgetRect>(playButton, *rectOffset);
+		if (rect.width <= 0 || rect.height <= 0) {
+			continue;
+		}
+		float screenX = static_cast<float>(rect.x);
+		float screenY = static_cast<float>(rect.y);
+		void* parent  = ReadWidgetField<void*>(playButton, *parentOffset);
+		for (int depth = 0; parent != nullptr && depth < 32; ++depth) {
+			const NativeWidgetRect pr = ReadWidgetField<NativeWidgetRect>(parent, *rectOffset);
+			screenX += static_cast<float>(pr.x);
+			screenY += static_cast<float>(pr.y);
+			void* nextParent = ReadWidgetField<void*>(parent, *parentOffset);
+			if (nextParent == parent) {
+				break;
+			}
+			parent = nextParent;
+		}
+		const float playCenterX = screenX + static_cast<float>(rect.width) * 0.5f;
+		const float playBottom  = screenY + static_cast<float>(rect.height);
+		if (playCenterX >= 0.0f && playCenterX <= display.x && playBottom >= 0.0f && playBottom <= display.y) {
+			outRect.left   = screenX;
+			outRect.top    = screenY;
+			outRect.right  = screenX + static_cast<float>(rect.width);
+			outRect.bottom = playBottom;
+			return true;
+		}
+	}
+	return false;
+}
+
 void PushColorIfAvailable(const settings_ui::SettingsUiImGui& ui, int& count, int idx,
                           settings_ui::UiColor32 col) noexcept {
 	if (ui.popStyleColor == nullptr) {
@@ -494,8 +587,8 @@ private:
 		float                   btnY = display.y * 0.84f;
 		float                   btnW = 180.0f;
 		float                   btnH = 44.0f;
-		settings_ui::ScreenRect playRect {};
-		if (settings_ui::ResolveQuickPlayRect(symbols_, display, playRect)) {
+		ScreenRect playRect {};
+		if (ResolveQuickPlayRect(symbols_, display, playRect)) {
 			btnX = playRect.right + 12.0f;
 			btnY = playRect.top;
 			btnW = (std::max)(playRect.Width(), 180.0f);

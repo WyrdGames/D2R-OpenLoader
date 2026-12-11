@@ -2,6 +2,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include "panel_widget_game.h"
+
 #include <openloader/core/core.h>
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/game_symbols.h>
@@ -15,22 +17,282 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 
 namespace openloader::core {
 
 namespace {
 
+constexpr size_t kMaxVtableOffset = 0x1000;
+
 using FindPanelFn     = void* (*)(void* root, const char* name);
+using FindChildFn     = void* (*)(void* widget, const char* name);
+using SetFlagFn       = void (*)(void* widget, bool value);
 using RefreshModFn    = void (*)() noexcept;
 using ActiveSaveDirFn = const char* (*)();
+
+constexpr int kImGuiColText              = 0;
+constexpr int kImGuiColBorder            = 5;
+constexpr int kImGuiColButton            = 21;
+constexpr int kImGuiColButtonHovered     = 22;
+constexpr int kImGuiColButtonActive      = 23;
+constexpr int kImGuiStyleVarWindowPadding = 1;
+constexpr int kImGuiStyleVarItemSpacing   = 13;
+
+struct NativeWidgetBinding {
+	void**      rootUi         = nullptr;
+	FindPanelFn findPanel      = nullptr;
+	FindChildFn findChild      = nullptr;
+	bool        hasVisible     = false;
+	size_t      visibleOffset  = 0;
+	bool        hasActive      = false;
+	size_t      activeOffset   = 0;
+	bool        hasRect        = false;
+	size_t      rectOffset     = 0;
+	bool        hasParent      = false;
+	size_t      parentOffset   = 0;
+	size_t      setVisibleSlot = 0;
+	size_t      setEnabledSlot = 0;
+};
+
+struct NativeSettingsPanelRects {
+	bool                          hasBackground = false;
+	settings_ui::NativeWidgetRect background {};
+	bool                          hasTabs       = false;
+	settings_ui::NativeWidgetRect tabs {};
+};
+
+enum class NativeSettingsTarget : uint8_t {
+	OptionsTabs,
+	OnlineGameOptionsPanel,
+};
+
+struct SettingsTabDescriptor {
+	settings_ui::SettingsTab tab;
+	const char*              label;
+	const char*              dirtyLabel;
+	bool                     canBeDirty;
+};
+
+constexpr SettingsTabDescriptor kSettingsTabs[] = {
+	{settings_ui::SettingsTab::GameCreation, "GAME CREATION##ol_tab_game_creation", nullptr, false},
+	{settings_ui::SettingsTab::General, "GENERAL##ol_tab_general", "GENERAL *##ol_tab_general", true},
+	{settings_ui::SettingsTab::Gameplay, "GAMEPLAY##ol_tab_gameplay", "GAMEPLAY *##ol_tab_gameplay", true},
+	{settings_ui::SettingsTab::Extensions, "EXTENSIONS##ol_tab_extensions", nullptr, false},
+	{settings_ui::SettingsTab::Backup, "BACKUP##ol_tab_backup", "BACKUP *##ol_tab_backup", true},
+	{settings_ui::SettingsTab::About, "ABOUT##ol_tab_about", nullptr, false},
+};
+
+template <class T>
+T ReadField(const void* object, size_t offset) noexcept {
+	T value {};
+	std::memcpy(&value, static_cast<const uint8_t*>(object) + offset, sizeof(value));
+	return value;
+}
+
+void CallVirtualSetter(void* widget, size_t slotOffset, bool value) noexcept {
+	if (widget == nullptr || slotOffset == 0) {
+		return;
+	}
+	const auto vtable = ReadField<const uint8_t*>(widget, 0);
+	if (vtable == nullptr) {
+		return;
+	}
+	const auto setter = reinterpret_cast<SetFlagFn>(ReadField<void*>(vtable, slotOffset));
+	if (setter != nullptr) {
+		setter(widget, value);
+	}
+}
+
+NativeWidgetBinding BindNativeWidgets(const GameSymbols& symbols) noexcept {
+	NativeWidgetBinding binding;
+	binding.rootUi    = static_cast<void**>(symbols.Var("game.var.root_ui"));
+	binding.findPanel = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
+	binding.findChild = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
+	if (const auto off = symbols.Field("game.field.widget.visible")) {
+		binding.hasVisible    = true;
+		binding.visibleOffset = static_cast<size_t>(*off);
+	}
+	if (const auto off = symbols.Field("game.field.widget.active")) {
+		binding.hasActive    = true;
+		binding.activeOffset = static_cast<size_t>(*off);
+	}
+	if (const auto off = symbols.Field("game.field.widget.rect")) {
+		binding.hasRect    = true;
+		binding.rectOffset = static_cast<size_t>(*off);
+	}
+	if (const auto off = symbols.Field("game.field.widget.parent")) {
+		binding.hasParent    = true;
+		binding.parentOffset = static_cast<size_t>(*off);
+	}
+	if (const auto slot = symbols.Const("game.const.widget_vtable_set_visible");
+	    slot && *slot != 0 && *slot <= kMaxVtableOffset) {
+		binding.setVisibleSlot = static_cast<size_t>(*slot);
+	}
+	if (const auto slot = symbols.Const("game.const.widget_vtable_set_enabled");
+	    slot && *slot != 0 && *slot <= kMaxVtableOffset) {
+		binding.setEnabledSlot = static_cast<size_t>(*slot);
+	}
+	return binding;
+}
+
+bool IsPanelVisibleAndActiveUnchecked(const NativeWidgetBinding& binding, const char* name) noexcept {
+	if (binding.rootUi == nullptr || binding.findPanel == nullptr || !binding.hasVisible || !binding.hasActive) {
+		return false;
+	}
+	void* root = *binding.rootUi;
+	if (root == nullptr) {
+		return false;
+	}
+	const void* panel = binding.findPanel(root, name);
+	if (panel == nullptr) {
+		return false;
+	}
+	const uint8_t visible = ReadField<uint8_t>(panel, binding.visibleOffset);
+	const uint8_t active  = ReadField<uint8_t>(panel, binding.activeOffset);
+	return visible != 0 && active != 0;
+}
+
+// Structured-exception guard stays in a plain function with no C++ destructors.
+bool TryIsPanelVisibleAndActive(const NativeWidgetBinding& binding, const char* name, bool& outVisibleActive) noexcept {
+#ifdef _MSC_VER
+	__try {
+		outVisibleActive = IsPanelVisibleAndActiveUnchecked(binding, name);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		outVisibleActive = false;
+		return false;
+	}
+#else
+	outVisibleActive = IsPanelVisibleAndActiveUnchecked(binding, name);
+	return true;
+#endif
+}
+
+bool AccumulateWidgetRectUnchecked(const NativeWidgetBinding& binding, void* root, void* widget,
+                                   settings_ui::NativeWidgetRect& outRect) noexcept {
+	if (widget == nullptr || !binding.hasRect) {
+		return false;
+	}
+	settings_ui::NativeWidgetRect acc = ReadField<settings_ui::NativeWidgetRect>(widget, binding.rectOffset);
+	if (acc.width <= 0 || acc.height <= 0) {
+		return false;
+	}
+	if (binding.hasParent) {
+		void* parent = ReadField<void*>(widget, binding.parentOffset);
+		for (int depth = 0; parent != nullptr && parent != root && depth < 32; ++depth) {
+			const auto pr = ReadField<settings_ui::NativeWidgetRect>(parent, binding.rectOffset);
+			acc.x += pr.x;
+			acc.y += pr.y;
+			void* nextParent = ReadField<void*>(parent, binding.parentOffset);
+			if (nextParent == parent) {
+				break;
+			}
+			parent = nextParent;
+		}
+	}
+	outRect = acc;
+	return true;
+}
+
+void ReadSettingsPanelRectsUnchecked(const NativeWidgetBinding& binding, NativeSettingsPanelRects& out) noexcept {
+	out = {};
+	if (binding.rootUi == nullptr || binding.findPanel == nullptr || binding.findChild == nullptr || !binding.hasRect) {
+		return;
+	}
+	void* root = *binding.rootUi;
+	if (root == nullptr) {
+		return;
+	}
+	void* settingsPanel = binding.findPanel(root, "OnlineGameSettingsPanel");
+	if (settingsPanel == nullptr) {
+		return;
+	}
+	if (void* settingsBg = binding.findChild(settingsPanel, "SettingsBackground"); settingsBg != nullptr) {
+		out.hasBackground = AccumulateWidgetRectUnchecked(binding, root, settingsBg, out.background);
+	}
+	if (void* optionsTabs = binding.findChild(settingsPanel, "OptionsTabs"); optionsTabs != nullptr) {
+		out.hasTabs = AccumulateWidgetRectUnchecked(binding, root, optionsTabs, out.tabs);
+	}
+}
+
+bool TryReadSettingsPanelRects(const NativeWidgetBinding& binding, NativeSettingsPanelRects& out) noexcept {
+#ifdef _MSC_VER
+	__try {
+		ReadSettingsPanelRectsUnchecked(binding, out);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		out = {};
+		return false;
+	}
+#else
+	ReadSettingsPanelRectsUnchecked(binding, out);
+	return true;
+#endif
+}
+
+void SetWidgetVisibleAndEnabledUnchecked(const NativeWidgetBinding& binding, void* widget, bool show) noexcept {
+	if (widget == nullptr) {
+		return;
+	}
+	if (binding.setVisibleSlot != 0) {
+		if (show || !binding.hasVisible || ReadField<uint8_t>(widget, binding.visibleOffset) != 0) {
+			CallVirtualSetter(widget, binding.setVisibleSlot, show);
+		}
+	}
+	if (binding.setEnabledSlot != 0) {
+		if (show || !binding.hasActive || ReadField<uint8_t>(widget, binding.activeOffset) != 0) {
+			CallVirtualSetter(widget, binding.setEnabledSlot, show);
+		}
+	}
+}
+
+void SetNativeSettingsChildUnchecked(const NativeWidgetBinding& binding, NativeSettingsTarget target, bool show) noexcept {
+	if (binding.rootUi == nullptr || binding.findPanel == nullptr || binding.findChild == nullptr) {
+		return;
+	}
+	void* root = *binding.rootUi;
+	if (root == nullptr) {
+		return;
+	}
+	void* settingsPanel = binding.findPanel(root, "OnlineGameSettingsPanel");
+	if (settingsPanel == nullptr) {
+		return;
+	}
+	void* widget = nullptr;
+	if (target == NativeSettingsTarget::OptionsTabs) {
+		widget = binding.findChild(settingsPanel, "OptionsTabs");
+	} else {
+		widget = binding.findChild(settingsPanel, "OnlineGameOptionsPanel");
+		if (widget == nullptr) {
+			if (void* settingsBg = binding.findChild(settingsPanel, "SettingsBackground"); settingsBg != nullptr) {
+				widget = binding.findChild(settingsBg, "OnlineGameOptionsPanel");
+			}
+		}
+	}
+	SetWidgetVisibleAndEnabledUnchecked(binding, widget, show);
+}
+
+bool TrySetNativeSettingsChild(const NativeWidgetBinding& binding, NativeSettingsTarget target, bool show) noexcept {
+#ifdef _MSC_VER
+	__try {
+		SetNativeSettingsChildUnchecked(binding, target, show);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	SetNativeSettingsChildUnchecked(binding, target, show);
+	return true;
+#endif
+}
 
 std::wstring ReadEnvWide(const wchar_t* name) {
 	const DWORD len = GetEnvironmentVariableW(name, nullptr, 0);
@@ -45,15 +307,6 @@ std::wstring ReadEnvWide(const wchar_t* name) {
 	value.resize(written);
 	return value;
 }
-
-constexpr int kImGuiColText                 = 0;
-constexpr int kImGuiColWindowBg             = 2;
-constexpr int kImGuiColBorder               = 5;
-constexpr int kImGuiColButton               = 21;
-constexpr int kImGuiColButtonHovered        = 22;
-constexpr int kImGuiColButtonActive         = 23;
-constexpr int kImGuiStyleVarWindowRounding  = 2;
-constexpr int kImGuiStyleVarWindowBorderSize = 3;
 
 void PushColorIfAvailable(const settings_ui::SettingsUiImGui& ui, int& count, int idx,
                           settings_ui::UiColor32 col) noexcept {
@@ -78,7 +331,7 @@ void PopColorsIfAny(const settings_ui::SettingsUiImGui& ui, int count) noexcept 
 
 class SettingsUiFamily;
 
-std::atomic<const SettingsUiFamily*> g_activeSettingsUi {nullptr};
+std::atomic<SettingsUiFamily*> g_activeSettingsUi {nullptr};
 
 class SettingsUiFamily final : public ServiceFamily, public internal::GameEventSink, public internal::LifecycleSink {
 public:
@@ -87,15 +340,12 @@ public:
 	                 settings_ui::SettingsUiImGui ui)
 		: core_(core),
 		  events_(events),
-		  symbols_(symbols),
 		  initialSettings_(initialSettings),
 		  lifecycleHub_(&lifecycleHub),
 		  log_(log),
 		  ui_(ui),
-		  rootUiVar_(static_cast<void**>(symbols.Var("game.var.root_ui"))),
-		  findPanel_(symbols.Fn<FindPanelFn>("game.fn.ui_find_panel")),
-		  widgetVisibleOffset_(symbols.Field("game.field.widget.visible")),
-		  widgetActiveOffset_(symbols.Field("game.field.widget.active")),
+		  nativeWidgets_(BindNativeWidgets(symbols)),
+		  messageSender_(UiMessageSender::TryBind(symbols)),
 		  refreshModSettings_(symbols.Fn<RefreshModFn>("core.fn.refresh_mod_settings")),
 		  activeSaveDirFn_(symbols.Fn<ActiveSaveDirFn>("core.fn.active_save_directory")) {
 		const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
@@ -129,7 +379,7 @@ public:
 
 	~SettingsUiFamily() override {
 		Stop();
-		const SettingsUiFamily* expected = this;
+		SettingsUiFamily* expected = this;
 		g_activeSettingsUi.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 	}
 
@@ -137,23 +387,18 @@ public:
 		return showMultiplayerButton_.load(std::memory_order_acquire);
 	}
 
-	[[nodiscard]] bool IsOpen() const noexcept { return modalOpen_.load(std::memory_order_acquire); }
+	[[nodiscard]] bool IsOpen() const noexcept { return panelOpenAtomic_.load(std::memory_order_acquire); }
 
-	[[nodiscard]] bool IsCharacterSelectVisible() const noexcept {
-		if (InActiveGame()) {
+	[[nodiscard]] bool IsCharacterSelectVisible() noexcept {
+		if (InActiveGame() || nativeWidgetFaulted_.load(std::memory_order_acquire)) {
 			return false;
 		}
-		if (rootUiVar_ == nullptr || *rootUiVar_ == nullptr || findPanel_ == nullptr || !widgetVisibleOffset_
-		    || !widgetActiveOffset_) {
+		if (IsPanelVisibleAndActive("CharacterDifficultyModal")
+		    || IsPanelVisibleAndActive("ConfirmationModal")) {
 			return false;
 		}
-		void* root = *rootUiVar_;
-		if (IsPanelVisibleAndActive(root, "CharacterDifficultyModal")
-		    || IsPanelVisibleAndActive(root, "ConfirmationModal")) {
-			return false;
-		}
-		return IsPanelVisibleAndActive(root, "CharacterSelectPanel") || IsPanelVisibleAndActive(root, "MainMenuPanel")
-		       || IsPanelVisibleAndActive(root, "MainMenuButtonRibbon");
+		return IsPanelVisibleAndActive("CharacterSelectPanel") || IsPanelVisibleAndActive("MainMenuPanel")
+		       || IsPanelVisibleAndActive("MainMenuButtonRibbon") || IsPanelVisibleAndActive("OnlineGameSettingsPanel");
 	}
 
 	bool Start() {
@@ -180,6 +425,16 @@ public:
 			events_.Unsubscribe(*this);
 			eventsSubscribed_ = false;
 		}
+		if (panelState_.nativeOptionsHidden) {
+			SetNativeSettingsChild(NativeSettingsTarget::OnlineGameOptionsPanel, true);
+			panelState_.nativeOptionsHidden = false;
+		}
+		if (panelState_.nativeTabsHidden) {
+			SetNativeSettingsChild(NativeSettingsTarget::OptionsTabs, true);
+			panelState_.nativeTabsHidden = false;
+		}
+		panelOpenAtomic_.store(false, std::memory_order_release);
+		activeTabAtomic_.store(settings_ui::SettingsTab::GameCreation, std::memory_order_release);
 	}
 
 	void onGameCreate(uint32_t) noexcept override {}
@@ -220,55 +475,63 @@ public:
 		if (!ui_.IsContextValid()) {
 			return;
 		}
-		if (!IsCharacterSelectVisible()) {
-			modalOpen_.store(false, std::memory_order_relaxed);
-			pendingReload_.store(false, std::memory_order_relaxed);
-			return;
-		}
+		const bool charSelectVisible     = IsCharacterSelectVisible();
+		const bool panelVisibleAndActive = charSelectVisible && IsPanelVisibleAndActive("OnlineGameSettingsPanel");
 
-		const bool wasOpen = modalOpen_.load(std::memory_order_acquire);
 		if (!multiplayer_ui::IsMultiplayerUiOpen()
-		    && settings_ui::RenderCharSelectGearButton(ui_, symbols_, wasOpen)) {
-			if (wasOpen) {
-				modalOpen_.store(false, std::memory_order_release);
-			} else {
-				ReloadDraftsFromDisk();
-				pendingReload_.store(false, std::memory_order_release);
-				modalOpen_.store(true, std::memory_order_release);
+		    && pendingHotkeyToggle_.exchange(false, std::memory_order_acq_rel) && charSelectVisible) {
+			if (panelVisibleAndActive) {
+				(void)SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
+			} else if (SendUiMessage("PanelManager", "OpenPanel", "OnlineGameSettingsPanel")) {
+				panelState_.RequestOpenTab(settings_ui::SettingsTab::General);
 			}
 		}
-
-		if (!modalOpen_.load(std::memory_order_acquire)) {
-			return;
+		if (pendingCloseRequest_.exchange(false, std::memory_order_acq_rel) && panelVisibleAndActive) {
+			(void)SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
 		}
-		if (pendingReload_.exchange(false, std::memory_order_acq_rel)) {
+
+		const settings_ui::SettingsPanelFrameActions actions =
+			panelState_.Update(charSelectVisible, panelVisibleAndActive);
+		SyncPanelStateAtomics();
+
+		if (actions.reloadDrafts) {
 			ReloadDraftsFromDisk();
 		}
+		if (actions.hideNativeTabs) {
+			SetNativeSettingsChild(NativeSettingsTarget::OptionsTabs, false);
+		} else if (actions.restoreNativeTabs) {
+			SetNativeSettingsChild(NativeSettingsTarget::OptionsTabs, true);
+		}
+		if (actions.hideNativeOptions) {
+			SetNativeSettingsChild(NativeSettingsTarget::OnlineGameOptionsPanel, false);
+		} else if (actions.restoreNativeOptions) {
+			SetNativeSettingsChild(NativeSettingsTarget::OnlineGameOptionsPanel, true);
+		}
 
-		RenderModal();
+		if (!actions.renderTabStrip && !actions.renderContentPane) {
+			return;
+		}
+		RenderUnifiedSettingsPanel(actions);
 	}
 
 	bool onKeyEvent(uint32_t virtualKey, bool down) noexcept override {
 		if (!IsCharacterSelectVisible()) {
-			modalOpen_.store(false, std::memory_order_relaxed);
-			pendingReload_.store(false, std::memory_order_relaxed);
 			return false;
 		}
 		if (multiplayer_ui::IsMultiplayerUiOpen()) {
 			return false;
 		}
-		const uint32_t hotkey = hotkeyVk_.load(std::memory_order_relaxed);
-		if (down && virtualKey == hotkey) {
-			const bool nextOpen = !modalOpen_.load(std::memory_order_acquire);
-			if (nextOpen) {
-				pendingReload_.store(true, std::memory_order_release);
-			}
-			modalOpen_.store(nextOpen, std::memory_order_release);
+		if (down && virtualKey == hotkeyVk_.load(std::memory_order_relaxed)) {
+			pendingHotkeyToggle_.store(true, std::memory_order_release);
 			return true;
 		}
-		if (modalOpen_.load(std::memory_order_acquire)) {
+		if (panelOpenAtomic_.load(std::memory_order_acquire)
+		    && settings_ui::IsOpenLoaderTab(activeTabAtomic_.load(std::memory_order_acquire))) {
 			if (down && virtualKey == VK_ESCAPE) {
-				modalOpen_.store(false, std::memory_order_release);
+				if (!messageSender_.IsBound()) {
+					return false;
+				}
+				pendingCloseRequest_.store(true, std::memory_order_release);
 				return true;
 			}
 			return true;
@@ -277,16 +540,61 @@ public:
 	}
 
 private:
-	[[nodiscard]] bool IsPanelVisibleAndActive(void* root, const char* name) const noexcept {
-		const void* panel = findPanel_(root, name);
-		if (panel == nullptr) {
+	void LatchNativeWidgetFault() noexcept {
+		if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
+			log_.Write(LogLevel::Warn,
+			           "Settings UI native widget access faulted; disabling native widget integration for the rest of this session.");
+		}
+	}
+
+	void SyncPanelStateAtomics() noexcept {
+		panelOpenAtomic_.store(panelState_.panelWasOpen, std::memory_order_release);
+		activeTabAtomic_.store(panelState_.activeTab, std::memory_order_release);
+	}
+
+	bool SendUiMessage(const char* target, const char* command, const char* text) noexcept {
+		if (!messageSender_.IsBound()) {
+			if (!loggedUnboundMessageSender_) {
+				loggedUnboundMessageSender_ = true;
+				log_.Write(LogLevel::Warn,
+				           "Settings UI cannot toggle OnlineGameSettingsPanel: UI message sender symbols are not bound.");
+			}
 			return false;
 		}
-		uint8_t visible = 0;
-		uint8_t active  = 0;
-		std::memcpy(&visible, static_cast<const uint8_t*>(panel) + *widgetVisibleOffset_, sizeof(visible));
-		std::memcpy(&active, static_cast<const uint8_t*>(panel) + *widgetActiveOffset_, sizeof(active));
-		return visible != 0 && active != 0;
+		return messageSender_.Send(target, command, text);
+	}
+
+	[[nodiscard]] bool IsPanelVisibleAndActive(const char* name) noexcept {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire)) {
+			return false;
+		}
+		bool visibleActive = false;
+		if (!TryIsPanelVisibleAndActive(nativeWidgets_, name, visibleActive)) {
+			LatchNativeWidgetFault();
+			return false;
+		}
+		return visibleActive;
+	}
+
+	void SetNativeSettingsChild(NativeSettingsTarget target, bool show) noexcept {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire)) {
+			return;
+		}
+		if (!TrySetNativeSettingsChild(nativeWidgets_, target, show)) {
+			LatchNativeWidgetFault();
+		}
+	}
+
+	[[nodiscard]] bool ReadSettingsPanelRects(NativeSettingsPanelRects& out) noexcept {
+		out = {};
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire)) {
+			return false;
+		}
+		if (!TryReadSettingsPanelRects(nativeWidgets_, out)) {
+			LatchNativeWidgetFault();
+			return false;
+		}
+		return true;
 	}
 
 	[[nodiscard]] bool InActiveGame() const noexcept {
@@ -376,8 +684,8 @@ private:
 				return;
 			}
 
-			bool anyRestartRequired = false;
-			const auto loaderEdits = state_.BuildLoaderEdits();
+			bool       anyRestartRequired = false;
+			const auto loaderEdits        = state_.BuildLoaderEdits();
 			if (!loaderEdits.empty()) {
 				if (openLoaderTomlPath_.empty()) {
 					state_.statusBanner  = "OpenLoader.toml path is unavailable.";
@@ -390,13 +698,13 @@ private:
 					return;
 				}
 				const bool loaderRestart =
-					state_.loaderDraft.logLevel != state_.loaderCommitted.logLevel ||
-					state_.loaderDraft.noDialogs != state_.loaderCommitted.noDialogs ||
-					state_.loaderDraft.crashDumps != state_.loaderCommitted.crashDumps ||
-					state_.loaderDraft.allowGlobalExtensions != state_.loaderCommitted.allowGlobalExtensions ||
-					state_.loaderDraft.allowModExtensions != state_.loaderCommitted.allowModExtensions ||
-					state_.loaderDraft.defaultFaultPolicy != state_.loaderCommitted.defaultFaultPolicy ||
-					state_.loaderDraft.diagnosticsProbes != state_.loaderCommitted.diagnosticsProbes;
+					state_.loaderDraft.logLevel != state_.loaderCommitted.logLevel
+					|| state_.loaderDraft.noDialogs != state_.loaderCommitted.noDialogs
+					|| state_.loaderDraft.crashDumps != state_.loaderCommitted.crashDumps
+					|| state_.loaderDraft.allowGlobalExtensions != state_.loaderCommitted.allowGlobalExtensions
+					|| state_.loaderDraft.allowModExtensions != state_.loaderCommitted.allowModExtensions
+					|| state_.loaderDraft.defaultFaultPolicy != state_.loaderCommitted.defaultFaultPolicy
+					|| state_.loaderDraft.diagnosticsProbes != state_.loaderCommitted.diagnosticsProbes;
 				if (loaderRestart) {
 					state_.restartRequiredBanner = true;
 					anyRestartRequired           = true;
@@ -420,8 +728,8 @@ private:
 				if (refreshModSettings_ != nullptr) {
 					refreshModSettings_();
 				}
-				const bool modRestart = state_.modDraft.addSharedTabs != state_.modCommitted.addSharedTabs ||
-				                        state_.modDraft.saveFormatMode != state_.modCommitted.saveFormatMode;
+				const bool modRestart = state_.modDraft.addSharedTabs != state_.modCommitted.addSharedTabs
+				                        || state_.modDraft.saveFormatMode != state_.modCommitted.saveFormatMode;
 				if (modRestart) {
 					state_.restartRequiredBanner = true;
 					anyRestartRequired           = true;
@@ -439,40 +747,11 @@ private:
 		}
 	}
 
-	void RenderScrim(settings_ui::UiVec2 display) const noexcept {
-		int pushedColors = 0;
-		int pushedVars   = 0;
-		PushColorIfAvailable(ui_, pushedColors, kImGuiColWindowBg, settings_ui::kColScrim);
-		if (ui_.popStyleVar != nullptr && ui_.pushStyleVarFloat != nullptr) {
-			ui_.pushStyleVarFloat(kImGuiStyleVarWindowRounding, 0.0f);
-			ui_.pushStyleVarFloat(kImGuiStyleVarWindowBorderSize, 0.0f);
-			pushedVars = 2;
-		}
-
-		const settings_ui::UiVec2 origin {0.0f, 0.0f};
-		ui_.setNextWindowPos(&origin, settings_ui::kImGuiCondAlways, &origin);
-		ui_.setNextWindowSize(&display, settings_ui::kImGuiCondAlways);
-
-		constexpr int kScrimFlags = settings_ui::kImGuiWindowFlagsNoTitleBar | settings_ui::kImGuiWindowFlagsNoResize
-		                            | settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
-		                            | settings_ui::kImGuiWindowFlagsNoScrollWithMouse
-		                            | settings_ui::kImGuiWindowFlagsNoCollapse
-		                            | settings_ui::kImGuiWindowFlagsNoSavedSettings
-		                            | settings_ui::kImGuiWindowFlagsNoBringToFrontOnFocus;
-		(void)ui_.begin("##ol_settings_scrim", nullptr, kScrimFlags);
-		ui_.end();
-
-		if (pushedVars > 0 && ui_.popStyleVar != nullptr) {
-			ui_.popStyleVar(pushedVars);
-		}
-		PopColorsIfAny(ui_, pushedColors);
-	}
-
 	void RenderTabButton(const char* label, settings_ui::SettingsTab tab, bool first) noexcept {
 		if (!first) {
-			ui_.SameLine(0.0f, 8.0f);
+			ui_.SameLine(0.0f, 6.0f);
 		}
-		const bool active       = activeTab_ == tab;
+		const bool active       = panelState_.activeTab == tab;
 		int        pushedColors = 0;
 		if (active) {
 			PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgControlActive);
@@ -485,64 +764,75 @@ private:
 			PushColorIfAvailable(ui_, pushedColors, kImGuiColText, settings_ui::kColTextMuted);
 		}
 		if (ui_.button(label)) {
-			activeTab_ = tab;
+			panelState_.SelectTab(tab);
+			SyncPanelStateAtomics();
 		}
 		PopColorsIfAny(ui_, pushedColors);
 	}
 
-	void RenderModal() noexcept {
-		const settings_ui::UiVec2 display = ui_.GetDisplaySize();
-		if (display.x <= 1.0f || display.y <= 1.0f) {
+	void RenderTabStrip(settings_ui::ScreenRect stripRect) noexcept {
+		if (!stripRect.Valid()) {
 			return;
 		}
+		int pushedVars = 0;
+		if (ui_.popStyleVar != nullptr && ui_.pushStyleVarVec2 != nullptr) {
+			const settings_ui::UiVec2 pad {8.0f, 4.0f};
+			const settings_ui::UiVec2 spacing {6.0f, 0.0f};
+			ui_.pushStyleVarVec2(kImGuiStyleVarWindowPadding, &pad);
+			ui_.pushStyleVarVec2(kImGuiStyleVarItemSpacing, &spacing);
+			pushedVars = 2;
+		}
 
-		const settings_ui::ThemeScope theme = settings_ui::PushOpenLoaderTheme(ui_);
-		RenderScrim(display);
+		const settings_ui::UiVec2 pos {stripRect.x, stripRect.y};
+		const settings_ui::UiVec2 size {stripRect.width, stripRect.height};
+		const settings_ui::UiVec2 pivot {0.0f, 0.0f};
+		ui_.setNextWindowPos(&pos, settings_ui::kImGuiCondAlways, &pivot);
+		ui_.setNextWindowSize(&size, settings_ui::kImGuiCondAlways);
 
-		const float maxW   = (std::max)(320.0f, display.x - 16.0f);
-		const float maxH   = (std::max)(240.0f, display.y - 16.0f);
-		const float modalW = (std::min)(maxW, std::clamp(display.x * 0.56f, 680.0f, 920.0f));
-		const float modalH = (std::min)(maxH, std::clamp(display.y * 0.74f, 520.0f, 760.0f));
+		constexpr int kTabStripFlags = settings_ui::kImGuiWindowFlagsNoTitleBar | settings_ui::kImGuiWindowFlagsNoResize
+		                               | settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
+		                               | settings_ui::kImGuiWindowFlagsNoScrollWithMouse
+		                               | settings_ui::kImGuiWindowFlagsNoCollapse
+		                               | settings_ui::kImGuiWindowFlagsNoSavedSettings
+		                               | settings_ui::kImGuiWindowFlagsNoFocusOnAppearing;
 
-		const settings_ui::UiVec2 center {display.x * 0.5f, display.y * 0.5f};
-		const settings_ui::UiVec2 pivot {0.5f, 0.5f};
-		const settings_ui::UiVec2 modalSize {modalW, modalH};
-		ui_.setNextWindowPos(&center, settings_ui::kImGuiCondAlways, &pivot);
-		ui_.setNextWindowSize(&modalSize, settings_ui::kImGuiCondAlways);
-
-		constexpr int kModalFlags = settings_ui::kImGuiWindowFlagsNoTitleBar | settings_ui::kImGuiWindowFlagsNoResize
-		                            | settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
-		                            | settings_ui::kImGuiWindowFlagsNoScrollWithMouse
-		                            | settings_ui::kImGuiWindowFlagsNoCollapse
-		                            | settings_ui::kImGuiWindowFlagsNoSavedSettings;
-
-		if (ui_.begin("##ol_settings_modal", nullptr, kModalFlags)) {
-			if (ui_.textColored != nullptr) {
-				ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColAccentGold),
-				                           "OpenLoader Settings");
-			} else {
-				ui_.TextUnformatted("OpenLoader Settings");
+		if (ui_.begin("##ol_settings_tabs", nullptr, kTabStripFlags)) {
+			bool first = true;
+			for (const SettingsTabDescriptor& desc : kSettingsTabs) {
+				const bool  dirty = desc.canBeDirty && desc.dirtyLabel != nullptr && state_.HasTabChanges(desc.tab);
+				const char* label = dirty ? desc.dirtyLabel : desc.label;
+				RenderTabButton(label, desc.tab, first);
+				first = false;
 			}
-			ui_.SameLine((std::max)(120.0f, modalW - 50.0f), 0.0f);
-			if (ui_.button("X##ol_settings_close")) {
-				modalOpen_.store(false, std::memory_order_release);
-			}
-			ui_.separator();
+		}
+		ui_.end();
 
-			RenderTabButton(state_.IsGeneralDirty() ? "General *##ol_tab_general" : "General##ol_tab_general",
-			                settings_ui::SettingsTab::General, true);
-			RenderTabButton(state_.IsGameplayDirty() ? "Gameplay *##ol_tab_gameplay" : "Gameplay##ol_tab_gameplay",
-			                settings_ui::SettingsTab::Gameplay, false);
-			RenderTabButton("Extensions##ol_tab_extensions", settings_ui::SettingsTab::Extensions, false);
-			RenderTabButton(state_.HasTabChanges(settings_ui::SettingsTab::Backup) ? "Backup *##ol_tab_backup"
-			                                                                       : "Backup##ol_tab_backup",
-			                settings_ui::SettingsTab::Backup, false);
-			RenderTabButton("About##ol_tab_about", settings_ui::SettingsTab::About, false);
-			ui_.separator();
+		if (pushedVars > 0 && ui_.popStyleVar != nullptr) {
+			ui_.popStyleVar(pushedVars);
+		}
+	}
 
-			const bool showFooter = activeTab_ == settings_ui::SettingsTab::General
-			                        || activeTab_ == settings_ui::SettingsTab::Gameplay
-			                        || activeTab_ == settings_ui::SettingsTab::Backup;
+	void RenderContentPane(settings_ui::ScreenRect contentRect) noexcept {
+		if (!contentRect.Valid()) {
+			return;
+		}
+		const settings_ui::UiVec2 pos {contentRect.x, contentRect.y};
+		const settings_ui::UiVec2 size {contentRect.width, contentRect.height};
+		const settings_ui::UiVec2 pivot {0.0f, 0.0f};
+		ui_.setNextWindowPos(&pos, settings_ui::kImGuiCondAlways, &pivot);
+		ui_.setNextWindowSize(&size, settings_ui::kImGuiCondAlways);
+
+		constexpr int kContentFlags = settings_ui::kImGuiWindowFlagsNoTitleBar | settings_ui::kImGuiWindowFlagsNoResize
+		                              | settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
+		                              | settings_ui::kImGuiWindowFlagsNoScrollWithMouse
+		                              | settings_ui::kImGuiWindowFlagsNoCollapse
+		                              | settings_ui::kImGuiWindowFlagsNoSavedSettings;
+
+		if (ui_.begin("##ol_settings_content", nullptr, kContentFlags)) {
+			const settings_ui::SettingsTab activeTab  = panelState_.activeTab;
+			const bool                     showFooter = activeTab == settings_ui::SettingsTab::General
+			                        || activeTab == settings_ui::SettingsTab::Gameplay
+			                        || activeTab == settings_ui::SettingsTab::Backup;
 			float footerReserve = 4.0f;
 			if (state_.restartRequiredBanner) {
 				footerReserve += 26.0f;
@@ -555,15 +845,18 @@ private:
 			}
 
 			const settings_ui::UiVec2 avail      = ui_.GetContentRegionAvail();
-			const float               bodyHeight = avail.y > 0.0f ? (std::max)(120.0f, avail.y - footerReserve)
-			                                                      : (std::max)(120.0f, modalH - 120.0f - footerReserve);
+			const float               bodyHeight = avail.y > 0.0f
+			                                           ? (std::max)(80.0f, avail.y - footerReserve)
+			                                           : (std::max)(80.0f, contentRect.height - 40.0f - footerReserve);
 			const settings_ui::UiVec2 childSize {0.0f, bodyHeight};
 			if (ui_.beginChild("##ol_settings_body", &childSize, false, 0)) {
 				const settings_ui::SettingsUiRuntimeContext ctx {
 					core_,      initialSettings_, openLoaderTomlPath_, gameRoot_,          loaderRoot_,
 					activeMod_, modConfigTomlPath_, modInfo_,          refreshModSettings_,
 				};
-				switch (activeTab_) {
+				switch (activeTab) {
+				case settings_ui::SettingsTab::GameCreation:
+					break;
 				case settings_ui::SettingsTab::General:
 					settings_ui::RenderGeneralTab(ui_, state_, ctx);
 					break;
@@ -618,7 +911,7 @@ private:
 					ui_.TextUnformatted("* Requires restarting D2R.");
 				}
 
-				const float buttonsStartX = (std::max)(220.0f, modalW - 244.0f);
+				const float buttonsStartX = (std::max)(220.0f, contentRect.width - 244.0f);
 				ui_.SameLine(buttonsStartX, 0.0f);
 
 				const bool dirty       = state_.IsAnyDirty();
@@ -642,7 +935,7 @@ private:
 
 				ui_.SameLine(0.0f, 8.0f);
 				if (ui_.button("Default##ol_default")) {
-					state_.ResetTabToDefaults(activeTab_);
+					state_.ResetTabToDefaults(activeTab);
 					state_.statusBanner.clear();
 					state_.statusIsError = false;
 				}
@@ -653,13 +946,69 @@ private:
 			}
 		}
 		ui_.end();
+	}
+
+	void RenderUnifiedSettingsPanel(const settings_ui::SettingsPanelFrameActions& actions) noexcept {
+		const settings_ui::UiVec2 display = ui_.GetDisplaySize();
+		if (display.x <= 1.0f || display.y <= 1.0f) {
+			return;
+		}
+		NativeSettingsPanelRects nativeRects;
+		if (!ReadSettingsPanelRects(nativeRects)) {
+			return;
+		}
+
+		const settings_ui::ScreenRect bgRect =
+			nativeRects.hasBackground
+				? settings_ui::ClampScreenRectToDisplay(
+					  settings_ui::ConvertD2rWidgetRectToScreen(nativeRects.background, display), display)
+				: settings_ui::ScreenRect {};
+		const settings_ui::ScreenRect tabsRect =
+			nativeRects.hasTabs
+				? settings_ui::ClampScreenRectToDisplay(
+					  settings_ui::ConvertD2rWidgetRectToScreen(nativeRects.tabs, display), display)
+				: settings_ui::ScreenRect {};
+		if (!bgRect.Valid() && !tabsRect.Valid()) {
+			return;
+		}
+
+		const float                   scale = display.y / 1080.0f;
+		const settings_ui::ThemeScope theme = settings_ui::PushOpenLoaderTheme(ui_);
+
+		if (actions.renderTabStrip) {
+			settings_ui::ScreenRect stripRect {};
+			const float             minHeight = (std::max)(28.0f, 34.0f * scale);
+			if (tabsRect.Valid() && bgRect.Valid()) {
+				const float x0 = (std::min)(tabsRect.x, bgRect.x);
+				const float x1 = (std::max)(tabsRect.Right(), bgRect.Right());
+				const float h  = (std::max)(tabsRect.height, minHeight);
+				stripRect      = settings_ui::ClampScreenRectToDisplay({x0, tabsRect.y, x1 - x0, h}, display);
+			} else if (tabsRect.Valid()) {
+				const float h = (std::max)(tabsRect.height, minHeight);
+				stripRect     = settings_ui::ClampScreenRectToDisplay({tabsRect.x, tabsRect.y, tabsRect.width, h}, display);
+			} else if (bgRect.Valid()) {
+				const float y = (std::max)(4.0f, bgRect.y - minHeight - 4.0f);
+				stripRect     = settings_ui::ClampScreenRectToDisplay({bgRect.x, y, bgRect.width, minHeight}, display);
+			}
+			RenderTabStrip(stripRect);
+		}
+
+		if (actions.renderContentPane && settings_ui::IsOpenLoaderTab(panelState_.activeTab) && bgRect.Valid()) {
+			const float                   inset = std::clamp(12.0f * scale, 6.0f, 16.0f);
+			const settings_ui::ScreenRect contentRect {
+				bgRect.x + inset,
+				bgRect.y + inset,
+				bgRect.width - 2.0f * inset,
+				bgRect.height - 2.0f * inset,
+			};
+			RenderContentPane(contentRect);
+		}
 
 		settings_ui::PopOpenLoaderTheme(ui_, theme);
 	}
 
 	Core&                        core_;
 	CoreEventHub&                events_;
-	const GameSymbols&           symbols_;
 	HostSettings                 initialSettings_;
 	internal::LifecycleHub*      lifecycleHub_        = nullptr;
 	bool                         eventsSubscribed_    = false;
@@ -667,12 +1016,12 @@ private:
 	LogSink&                     log_;
 	settings_ui::SettingsUiImGui ui_;
 
-	void**                   rootUiVar_ = nullptr;
-	FindPanelFn              findPanel_ = nullptr;
-	std::optional<uintptr_t> widgetVisibleOffset_;
-	std::optional<uintptr_t> widgetActiveOffset_;
-	RefreshModFn             refreshModSettings_ = nullptr;
-	ActiveSaveDirFn          activeSaveDirFn_    = nullptr;
+	NativeWidgetBinding nativeWidgets_;
+	UiMessageSender     messageSender_;
+	std::atomic<bool>   nativeWidgetFaulted_ {false};
+	bool                loggedUnboundMessageSender_ = false;
+	RefreshModFn        refreshModSettings_         = nullptr;
+	ActiveSaveDirFn     activeSaveDirFn_            = nullptr;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path gameRoot_;
@@ -681,18 +1030,20 @@ private:
 	std::filesystem::path modConfigTomlPath_;
 	ModInfoMetadata       modInfo_;
 
-	settings_ui::SettingsDraftState state_;
-	settings_ui::BackupBrowserState backupBrowser_;
-	settings_ui::SettingsTab        activeTab_ = settings_ui::SettingsTab::General;
-	std::atomic<bool>               modalOpen_ {false};
-	std::atomic<bool>               pendingReload_ {false};
-	std::atomic<bool>               pendingBackupRefresh_ {false};
-	std::atomic<uint32_t>           hotkeyVk_ {VK_F10};
-	std::atomic<bool>               showMultiplayerButton_ {true};
-	std::atomic<bool>               backupEnabled_ {false};
-	std::atomic<uint32_t>           backupMaxBackups_ {backup::kDefaultMaxBackups};
-	std::atomic<bool>               backupIncludeSharedStashes_ {true};
-	std::mutex                      backupMutex_;
+	settings_ui::SettingsDraftState        state_;
+	settings_ui::BackupBrowserState        backupBrowser_;
+	settings_ui::SettingsPanelStateMachine panelState_;
+	std::atomic<bool>                      panelOpenAtomic_ {false};
+	std::atomic<settings_ui::SettingsTab>  activeTabAtomic_ {settings_ui::SettingsTab::GameCreation};
+	std::atomic<bool>                      pendingHotkeyToggle_ {false};
+	std::atomic<bool>                      pendingCloseRequest_ {false};
+	std::atomic<bool>                      pendingBackupRefresh_ {false};
+	std::atomic<uint32_t>                  hotkeyVk_ {VK_F10};
+	std::atomic<bool>                      showMultiplayerButton_ {true};
+	std::atomic<bool>                      backupEnabled_ {false};
+	std::atomic<uint32_t>                  backupMaxBackups_ {backup::kDefaultMaxBackups};
+	std::atomic<bool>                      backupIncludeSharedStashes_ {true};
+	std::mutex                             backupMutex_;
 };
 
 }
@@ -700,17 +1051,17 @@ private:
 namespace settings_ui {
 
 bool ShowMultiplayerButton() noexcept {
-	const SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
+	SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
 	return active == nullptr || active->ShowMultiplayerButton();
 }
 
 bool IsSettingsUiOpen() noexcept {
-	const SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
+	SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
 	return active != nullptr && active->IsOpen();
 }
 
 bool IsCharacterSelectVisible() noexcept {
-	const SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
+	SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
 	return active != nullptr && active->IsCharacterSelectVisible();
 }
 
@@ -725,7 +1076,7 @@ std::unique_ptr<ServiceFamily> CreateSettingsUiFamily(ServiceFamilyContext& cont
 		context.log.Write(LogLevel::Warn, "Settings UI not enabled: required ImGui symbols are not bound.");
 		return nullptr;
 	}
-	const HostSettings defaults;
+	const HostSettings  defaults;
 	const HostSettings& settings = context.settings != nullptr ? *context.settings : defaults;
 	auto family = std::make_unique<SettingsUiFamily>(context.core, *context.events, *context.symbols, settings,
 	                                                 context.host.attach(), context.lifecycleHub, context.log, ui);
