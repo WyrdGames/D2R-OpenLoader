@@ -107,7 +107,7 @@ constexpr intptr_t GAME_SIZE             = 32;
 constexpr intptr_t OFF_DT_SU_COUNT       = 0;   // int32_t
 
 /* Level record layout: */
-constexpr intptr_t OFF_LREC_ACT          = 0;   // int32_t
+constexpr intptr_t OFF_LREC_ACT          = 1;   // uint8_t
 
 /* Level links layout: */
 constexpr intptr_t OFF_LLINKS_TARGET     = 0;   // int32_t[8]
@@ -747,9 +747,9 @@ void test_V_1155_1() {
 void test_V_1155_2() {
     std::fprintf(stderr, "V-1155-2\n");
     reset_state();
-    int32_t act = 2;
-    uint8_t rec[8] = {};
-    std::memcpy(rec + OFF_LREC_ACT, &act, 4);
+    uint8_t rec[8];
+    std::memset(rec, 0xAA, sizeof(rec));
+    rec[OFF_LREC_ACT] = 2;
     g_level_record_ret = rec;
     auto fn = g_exports.find_by_ordinal<GetActFn>(1155);
     CR_CHECK_EQ(fn(100, 1), 2);
@@ -758,9 +758,9 @@ void test_V_1155_2() {
 void test_V_1155_3() {
     std::fprintf(stderr, "V-1155-3\n");
     reset_state();
-    int32_t act = 4;
-    uint8_t rec[8] = {};
-    std::memcpy(rec + OFF_LREC_ACT, &act, 4);
+    uint8_t rec[8];
+    std::memset(rec, 0xAA, sizeof(rec));
+    rec[OFF_LREC_ACT] = 4;
     g_level_record_ret = rec;
     auto fn = g_exports.find_by_ordinal<GetActFn>(1155);
     CR_CHECK_EQ(fn(100, 65535), 0);
@@ -772,6 +772,25 @@ void test_V_1155_4() {
     g_level_record_ret = nullptr;
     auto fn = g_exports.find_by_ordinal<GetActFn>(1155);
     CR_CHECK_EQ(fn(100, 7), 0);
+}
+
+void test_get_act_reads_single_byte() {
+    std::fprintf(stderr, "get_act_reads_single_byte\n");
+    reset_state();
+    auto fn = g_exports.find_by_ordinal<GetActFn>(1155);
+    for (uint8_t sentinel : {uint8_t{0xFF}, uint8_t{0x5A}}) {
+        uint8_t rec[8];
+        std::memset(rec, sentinel, sizeof(rec));
+        g_level_record_ret = rec;
+        for (uint8_t act = 0; act < static_cast<uint8_t>(CONST_ACT_COUNT); ++act) {
+            rec[OFF_LREC_ACT] = act;
+            CR_CHECK_EQ(fn(100, 10), act);
+        }
+        rec[OFF_LREC_ACT] = static_cast<uint8_t>(CONST_ACT_COUNT);
+        CR_CHECK_EQ(fn(100, 10), 0);
+        rec[OFF_LREC_ACT] = 0xFF;
+        CR_CHECK_EQ(fn(100, 10), 0);
+    }
 }
 
 void test_V_1156_1() {
@@ -2176,6 +2195,7 @@ int main() {
     test_V_1155_2();
     test_V_1155_3();
     test_V_1155_4();
+    test_get_act_reads_single_byte();
     test_V_1156_1();
     test_V_1156_2();
     test_V_1156_3();

@@ -381,9 +381,9 @@ uint8_t WORLD_GetActFromLevelId(uint64_t bankArg, int32_t levelId) {
     if (levelId < 1 || levelId > 65535) return 0;
     void* rec = g_wb.get_level_record(bankArg, levelId);
     if (!rec) return 0;
-    int32_t act = fld<int32_t>(rec, g_wb.f_level_record_act);
-    if (act < static_cast<int32_t>(g_wb.c_act_count) && act >= 0)
-        return static_cast<uint8_t>(act);
+    uint8_t act = fld<uint8_t>(rec, g_wb.f_level_record_act);
+    if (static_cast<intptr_t>(act) < g_wb.c_act_count)
+        return act;
     return 0;
 }
 
