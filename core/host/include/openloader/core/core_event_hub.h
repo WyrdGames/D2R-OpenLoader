@@ -174,7 +174,15 @@ public:
 
 	bool onInventoryPageSnapshot(void* inventory, const ol_page_use* use, void** outItems, uint32_t capacity, uint32_t* outCount) noexcept override {
 		std::shared_lock lock(mutex_);
-		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryPageSnapshot(inventory, use, outItems, capacity, outCount); });
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onInventoryPageSnapshot(inventory, use, outItems, capacity, outCount)) {
+				return true;
+			}
+			if (outCount != nullptr && *outCount > capacity) {
+				return false;
+			}
+		}
+		return false;
 	}
 
 	bool onInventoryPageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept override {
@@ -182,9 +190,14 @@ public:
 		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryPageSnapshotConsistent(inventory, items, count); });
 	}
 
-	bool onInventoryCharmContainerActive(uint8_t page) noexcept override {
+	int32_t onInventoryCharmContainerActive(uint8_t page) noexcept override {
 		std::shared_lock lock(mutex_);
-		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onInventoryCharmContainerActive(page); });
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const int32_t result = sink->onInventoryCharmContainerActive(page); result >= 0) {
+				return result;
+			}
+		}
+		return -1;
 	}
 
 	uint32_t onInventoryInactiveCharmTint() noexcept override {

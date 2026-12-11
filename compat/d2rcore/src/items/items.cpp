@@ -1468,16 +1468,20 @@ uint64_t FormatItemPropertiesWithTooltipOverlay(void* item, uintptr_t a2, uintpt
     return fn ? fn(actual, a2, a3, a4, a5, a6, a7, a8, a9, a10) : 0;
 }
 
-static void CollectTooltipContribution(const TooltipContributionWire* contrib, void* userData) {
+static void CollectTooltipContribution(const TooltipContributionWire* contrib, void* userData) noexcept {
     if (!contrib || !userData || contrib->structSize < sizeof(TooltipContributionWire)) return;
-    auto* out = static_cast<std::vector<Contribution>*>(userData);
-    Contribution c{};
-    c.position = static_cast<int32_t>(contrib->placement);
-    c.priority = contrib->priority;
-    c.sequence = static_cast<uint64_t>(out->size());
-    if (contrib->text) c.text.assign(contrib->text);
-    if (contrib->anchor) c.anchor_text.assign(contrib->anchor);
-    out->push_back(std::move(c));
+    try {
+        auto* out = static_cast<std::vector<Contribution>*>(userData);
+        Contribution c{};
+        c.position = static_cast<int32_t>(contrib->placement);
+        c.priority = contrib->priority;
+        c.sequence = static_cast<uint64_t>(out->size());
+        if (contrib->text) c.text.assign(contrib->text);
+        if (contrib->anchor) c.anchor_text.assign(contrib->anchor);
+        out->push_back(std::move(c));
+    } catch (...) {
+        // Contract #2: never throw across the C DLL ABI boundary.
+    }
 }
 
 /* 7.3 DispatchWidgetTooltipWithStatRangeHint (1100) */

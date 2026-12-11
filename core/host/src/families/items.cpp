@@ -290,12 +290,15 @@ public:
 		return services != nullptr && services->Inventory().PageSnapshotConsistent(inventory, items, count);
 	}
 
-	bool onInventoryCharmContainerActive(uint8_t page) noexcept override {
+	int32_t onInventoryCharmContainerActive(uint8_t page) noexcept override {
 		if (inventory_ == nullptr) {
-			return false;
+			return -1;
 		}
 		gamedata::GameDataServices* services = gamedata::GameDataServices::For(context_.core);
-		return services != nullptr && services->Inventory().CharmContainerActive(page);
+		if (services == nullptr) {
+			return -1;
+		}
+		return services->Inventory().CharmContainerActive(page) ? 1 : 0;
 	}
 
 	uint32_t onInventoryInactiveCharmTint() noexcept override {

@@ -147,7 +147,7 @@ public:
     virtual bool onInventoryPageCellOf(void* /*item*/, const ol_page_use* /*use*/, int32_t* /*outX*/, int32_t* /*outY*/) noexcept { return false; }
     virtual bool onInventoryPageSnapshot(void* /*inventory*/, const ol_page_use* /*use*/, void** /*outItems*/, uint32_t /*capacity*/, uint32_t* /*outCount*/) noexcept { return false; }
     virtual bool onInventoryPageSnapshotConsistent(void* /*inventory*/, void* const* /*items*/, uint32_t /*count*/) noexcept { return false; }
-    virtual bool onInventoryCharmContainerActive(uint8_t /*page*/) noexcept { return false; }
+    virtual int32_t onInventoryCharmContainerActive(uint8_t /*page*/) noexcept { return -1; }
     virtual uint32_t onInventoryInactiveCharmTint() noexcept { return kInactiveCharmTintDefault; }
     virtual uint32_t onInventoryEvaluateItemPolicy(uint64_t /*page*/, void* /*item*/, uint32_t /*reason*/, uint32_t* /*outDecision*/) noexcept { return kInventoryResultUnavailable; }
     virtual uint32_t onPanelClassifyGridWidget(void* /*grid*/, ol_grid_claim* out) noexcept {

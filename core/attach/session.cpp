@@ -155,7 +155,11 @@ bool OL_CALL onInventoryPageSnapshotConsistent(void* inventory, void* const* ite
 }
 bool OL_CALL onInventoryCharmContainerActive(uint8_t page) noexcept {
     internal::GameEventSink* events = gameEvents();
-    return events != nullptr && events->onInventoryCharmContainerActive(page);
+    if (events == nullptr) {
+        return page == 0;
+    }
+    const int32_t result = events->onInventoryCharmContainerActive(page);
+    return result < 0 ? (page == 0) : (result != 0);
 }
 uint32_t OL_CALL onInventoryInactiveCharmTint() noexcept {
     internal::GameEventSink* events = gameEvents();
