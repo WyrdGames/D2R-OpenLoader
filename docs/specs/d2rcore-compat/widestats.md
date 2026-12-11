@@ -284,7 +284,7 @@ The `game.const.Legacy*` names are a family prefix: each member (e.g. `LegacySki
 Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorthand `row.*`):
 
 - `flags`: a four-byte dword. "The row is `Signed`" below means `flags & game.const.isc_flag_signed` is non-zero. The game image has no `Signed` field of its own; the bit stands in for it.
-- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`: bits of `flags`, tested with `game.const.isc_flag_damagerelated`, `isc_flag_queuechanged`, `isc_flag_fmin` and `isc_flag_fcallback`
+- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`, `sendOther`, `clientRefresh`: bits of `flags`, tested with `game.const.isc_flag_damagerelated`, `isc_flag_queuechanged`, `isc_flag_fmin`, `isc_flag_fcallback`, `isc_flag_send_other` (include in monster sections) and `isc_flag_client_refresh` (refresh the unit after a received state stat)
 - `valShift`, `minAccr`
 - `keepZero`, `hasOpSource`, `hasOpInputs`, `recomputeOnChange`, `op`: one byte each
 - `opStat[3]` and `dependents[64]`: 16-bit stat ids
@@ -294,8 +294,7 @@ Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorth
 - `name`
 - `itemEvent` (§8.2): non-negative when the stat links an effect-type event
 - `linkedState`: when present, the state toggled by §8.2's state-toggle rule
-- `sendOther` (include in monster sections) and `clientRefresh` (refresh the unit after a received state stat)
-- Save and send widths (`saveBits` and `valShift` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
+- Save and send widths (`saveBits`, `valShift`, `sendBits` and `sendParamBits` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
 
 The numeric bit positions of every flag above are supplied by the binding layer.
 

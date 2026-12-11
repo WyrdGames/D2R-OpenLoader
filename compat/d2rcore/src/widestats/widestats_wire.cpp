@@ -142,8 +142,8 @@ static void* current_client() {
 /* ── Wide stat run (§10, shared by §10.4–§10.6) ───────────────────────── */
 
 static bool row_send_widths(void* row, int32_t* sb, int32_t* spb) {
-    *sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
-    *spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
+    *sb = cfld<uint8_t>(row, g_ws.f_isc_sendBits);
+    *spb = cfld<uint8_t>(row, g_ws.f_isc_sendParamBits);
     return *sb >= 1 && *sb <= 32 && *spb >= 0 && *spb <= 32;
 }
 
@@ -203,7 +203,7 @@ static bool send_state_packet(void* unit, void* client, int32_t stateId,
             if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return false;
             void* row = g_ws.fn_ItemStatCostRow(dc, s);
             if (!row) return false;
-            int32_t sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
+            int32_t sb = cfld<uint8_t>(row, g_ws.f_isc_sendBits);
             if (sb == 0) continue;
             int32_t spb = 0;
             if (!row_send_widths(row, &sb, &spb)) return false;
@@ -309,7 +309,7 @@ static int32_t send_state_stats(void* unit, void* client, bool all) {
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
         if (s == 172)
             g_ws.fn_ClientAlignmentChanged(unit, old, static_cast<uint8_t>(entries[i].value));
-        if (row && cfld<int32_t>(row, g_ws.f_isc_clientRefresh))
+        if (row && isc_client_refresh(row))
             g_ws.fn_ClientRefreshUnit(unit);
     }
 
@@ -361,9 +361,9 @@ static bool read_section(BitCur& c, uint8_t dc, std::vector<WideEntry>& out) {
             if (s >= 32768 || static_cast<int32_t>(s) >= rowCount) return 0;
             void* row = g_ws.fn_ItemStatCostRow(dc, s);
             if (!row) return 0;
-            int32_t sb = cfld<int32_t>(row, g_ws.f_isc_sendBits);
-            if (!cfld<int32_t>(row, g_ws.f_isc_sendOther) || sb == 0) continue;
-            int32_t spb = cfld<int32_t>(row, g_ws.f_isc_sendParamBits);
+            int32_t sb = cfld<uint8_t>(row, g_ws.f_isc_sendBits);
+            if (!isc_send_other(row) || sb == 0) continue;
+            int32_t spb = cfld<uint8_t>(row, g_ws.f_isc_sendParamBits);
             if (sb > 32 || sb < 0 || spb > 32 || spb < 0) return 0;
             if (l != 0 && spb == 0) return 0;
             inc.push_back({s, l, base.data[i].value, sb, spb});

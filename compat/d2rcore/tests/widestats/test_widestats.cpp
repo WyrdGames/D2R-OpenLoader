@@ -193,6 +193,7 @@ int32_t g_set_state_on;
 bool g_recalc_skills_called;
 bool g_recalc_bonuses_called;
 int32_t g_state_begin_called;
+int32_t g_client_refresh_called;
 int32_t g_state_end_called;
 std::map<int32_t, void*> g_state_lists;
 void* g_find_flagged_result;
@@ -342,6 +343,7 @@ void reset_test_state() {
     g_recalc_skills_called = false;
     g_recalc_bonuses_called = false;
     g_state_begin_called = 0;
+    g_client_refresh_called = 0;
     g_state_end_called = 0;
     g_state_lists.clear();
     g_find_flagged_result = nullptr;
@@ -528,7 +530,7 @@ int32_t g_light_object;
 void* stub_ClientUnitLight(void*) { return &g_light_object; }
 void stub_ClientSetLightColor(void*, int32_t r, int32_t g) { g_light_color_r = r; g_light_color_g = g; }
 void stub_ClientAlignmentChanged(void*, int32_t, uint8_t) {}
-void stub_ClientRefreshUnit(void*) {}
+void stub_ClientRefreshUnit(void*) { ++g_client_refresh_called; }
 void stub_ClientStateBegin(void*, int32_t) { ++g_state_begin_called; }
 void stub_ClientStateEnd(void*, int32_t) { ++g_state_end_called; }
 void stub_SendStateOff(void*, int32_t, uint32_t, int32_t) {}
@@ -3471,6 +3473,7 @@ void test_wire_family() {
     /* P7-P9: state-stat send / receive */ {
         reset_test_state();
         g_isc_rows[0].sendBits = 8;
+        g_isc_rows[0].afterSendWidths = 0xFF;
         FakeStatList sl(kExt, kMonster, nullptr);
         sl.stateBits[0] = 1u << 9;
         FakeUnit u = make_unit(kMonster, &sl, 7);
@@ -3521,6 +3524,10 @@ void test_wire_family() {
             CR_CHECK(g_created_lists[0]->parent == &rsl);
         }
         CR_CHECK_EQ(fullv(rsl, 0), 5);
+        CR_CHECK_EQ(g_client_refresh_called, 0);
+        g_isc_rows[0].flags = kIscFlagClientRefresh;
+        ex<RecvFn>(1336)(p7.data());
+        CR_CHECK_EQ(g_client_refresh_called, 1);
     }
     /* P10: nonzero padding bit after the run */ {
         reset_test_state();
@@ -3556,7 +3563,7 @@ void test_wire_family() {
         CR_CHECK(w.byteCursor == 0 && w.bitCursor == 1);
         CR_CHECK_EQ(wbuf[0] & 1, 0);
         /* P12 */
-        g_isc_rows[40].sendOther = 1;
+        g_isc_rows[40].flags |= kIscFlagSendOther;
         g_isc_rows[40].sendBits = 8;
         FakeStatList mon(kMonSection, kMonster, nullptr);
         add_base_entry(&mon, 40, 3, 9);
@@ -4841,7 +4848,7 @@ void test_bitstream_current_byte() {
         reset_test_state();
         FakeStatList sl(kExt, kMonster, nullptr);
         FakeUnit u = make_unit(kMonster, &sl, 3);
-        g_isc_rows[40].sendOther = 1;
+        g_isc_rows[40].flags |= kIscFlagSendOther;
         g_isc_rows[40].sendBits = 8;
         FakeStatList mon(kMonSection, kMonster, nullptr);
         add_base_entry(&mon, 40, 0, 9);

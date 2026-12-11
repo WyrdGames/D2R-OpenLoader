@@ -269,8 +269,6 @@ struct WsBindings {
     intptr_t f_isc_name;
     intptr_t f_isc_itemEvent;
     intptr_t f_isc_linkedState;
-    intptr_t f_isc_sendOther;
-    intptr_t f_isc_clientRefresh;
     intptr_t f_isc_saveBits;
     intptr_t f_isc_saveAdd;
     intptr_t f_isc_saveParamBits;
@@ -452,6 +450,8 @@ struct WsBindings {
     uint32_t c_IscFlagFMin;
     uint32_t c_IscFlagFCallback;
     uint32_t c_IscFlagQueueChanged;
+    uint32_t c_IscFlagSendOther;
+    uint32_t c_IscFlagClientRefresh;
     int32_t  c_IscDependentStride;
     int32_t  c_IscDependentsMax;
     int32_t  c_IscOpInputStride;
@@ -670,6 +670,8 @@ inline bool is_damage_related(const void* row) { return isc_flag(row, g_ws.c_Isc
 inline bool isc_fmin(const void* row) { return isc_flag(row, g_ws.c_IscFlagFMin); }
 inline bool isc_fcallback(const void* row) { return isc_flag(row, g_ws.c_IscFlagFCallback); }
 inline bool isc_queue_changed(const void* row) { return isc_flag(row, g_ws.c_IscFlagQueueChanged); }
+inline bool isc_send_other(const void* row) { return isc_flag(row, g_ws.c_IscFlagSendOther); }
+inline bool isc_client_refresh(const void* row) { return isc_flag(row, g_ws.c_IscFlagClientRefresh); }
 
 inline bool isc_keep_zero(const void* row) { return isc_u8(row, g_ws.f_isc_keepZero) != 0; }
 inline bool isc_has_op_source(const void* row) { return isc_u8(row, g_ws.f_isc_hasOpSource) != 0; }

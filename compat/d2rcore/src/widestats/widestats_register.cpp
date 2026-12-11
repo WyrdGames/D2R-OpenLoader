@@ -262,8 +262,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_isc_name, "game.field.ItemStatCost.name");
     RESOLVE_FIELD(f_isc_itemEvent, "game.field.ItemStatCost.itemEvent");
     RESOLVE_FIELD(f_isc_linkedState, "game.field.ItemStatCost.linkedState");
-    RESOLVE_FIELD(f_isc_sendOther, "game.field.ItemStatCost.sendOther");
-    RESOLVE_FIELD(f_isc_clientRefresh, "game.field.ItemStatCost.clientRefresh");
     RESOLVE_FIELD(f_isc_saveBits, "game.field.ItemStatCost.saveBits");
     RESOLVE_FIELD(f_isc_saveAdd, "game.field.ItemStatCost.saveAdd");
     RESOLVE_FIELD(f_isc_saveParamBits, "game.field.ItemStatCost.saveParamBits");
@@ -463,6 +461,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_IscFlagFMin, "game.const.isc_flag_fmin");
     RESOLVE_CONST(c_IscFlagFCallback, "game.const.isc_flag_fcallback");
     RESOLVE_CONST(c_IscFlagQueueChanged, "game.const.isc_flag_queue_changed");
+    RESOLVE_CONST(c_IscFlagSendOther, "game.const.isc_flag_send_other");
+    RESOLVE_CONST(c_IscFlagClientRefresh, "game.const.isc_flag_client_refresh");
     RESOLVE_CONST(c_IscDependentStride, "game.const.isc_dependent_stride");
     RESOLVE_CONST(c_IscDependentsMax, "game.const.isc_dependents_max");
     RESOLVE_CONST(c_IscOpInputStride, "game.const.isc_op_input_stride");

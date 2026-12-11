@@ -44,6 +44,8 @@ inline constexpr uint32_t kIscFlagDamagerelated = 1u << 12;
 inline constexpr uint32_t kIscFlagFMin         = 1u << 13;
 inline constexpr uint32_t kIscFlagFCallback    = 1u << 14;
 inline constexpr uint32_t kIscFlagQueueChanged = 1u << 15;
+inline constexpr uint32_t kIscFlagSendOther    = 1u << 16;
+inline constexpr uint32_t kIscFlagClientRefresh = 1u << 17;
 
 inline constexpr uint16_t kNoStat = 0xffff;
 
@@ -76,13 +78,12 @@ struct FakeISCRow {
     const char* name;
     int32_t  itemEvent;
     int32_t  linkedState;
-    int32_t  sendOther;
-    int32_t  clientRefresh;
     uint8_t  saveBits;
     int32_t  saveAdd;
     int32_t  saveParamBits;
-    int32_t  sendBits;
-    int32_t  sendParamBits;
+    uint8_t  sendBits;
+    uint8_t  sendParamBits;
+    uint8_t  afterSendWidths;  // unbound; set by tests to catch a read wider than one byte
 };
 
 struct FakeCharStatsRow {

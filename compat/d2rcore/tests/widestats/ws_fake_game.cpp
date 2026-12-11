@@ -115,8 +115,6 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemStatCost.name", FakeISCRow, name);
     FIELD(b, "game.field.ItemStatCost.itemEvent", FakeISCRow, itemEvent);
     FIELD(b, "game.field.ItemStatCost.linkedState", FakeISCRow, linkedState);
-    FIELD(b, "game.field.ItemStatCost.sendOther", FakeISCRow, sendOther);
-    FIELD(b, "game.field.ItemStatCost.clientRefresh", FakeISCRow, clientRefresh);
     FIELD(b, "game.field.ItemStatCost.saveBits", FakeISCRow, saveBits);
     FIELD(b, "game.field.ItemStatCost.saveAdd", FakeISCRow, saveAdd);
     FIELD(b, "game.field.ItemStatCost.saveParamBits", FakeISCRow, saveParamBits);
@@ -171,6 +169,8 @@ void register_core_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.isc_flag_fmin", kIscFlagFMin);
     b.set_const("game.const.isc_flag_fcallback", kIscFlagFCallback);
     b.set_const("game.const.isc_flag_queue_changed", kIscFlagQueueChanged);
+    b.set_const("game.const.isc_flag_send_other", kIscFlagSendOther);
+    b.set_const("game.const.isc_flag_client_refresh", kIscFlagClientRefresh);
     b.set_const("game.const.isc_dependent_stride", static_cast<int64_t>(sizeof(uint16_t)));
     b.set_const("game.const.isc_dependents_max", kFakeDependentsMax);
     b.set_const("game.const.isc_op_input_stride", static_cast<int64_t>(sizeof(FakeOpInput)));
