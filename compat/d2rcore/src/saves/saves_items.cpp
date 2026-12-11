@@ -229,7 +229,7 @@ static int32_t SerializeItem(void* item, void* buffer, int64_t capacity, int32_t
     auto orig = original<int32_t(void*, void*, int64_t, int32_t, intptr_t, intptr_t, void*)>(
         "game.fn.SerializeItem.original");
     SaveCtx* outer = tls().write;
-    if (settings().writeBlocker) {
+    if (write_blocker()) {
         if (forSave != 0) write_refused();
         return 0;
     }

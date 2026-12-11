@@ -54,7 +54,7 @@ Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`,
   - by 111, right after the game parses its launch parameters, into the parameters it parsed. The setting therefore overrides any value from the command line, and the field holds it before any character loads;
   - by 108, at every game creation, into `game.fn.get_launch_parameters()`. A config reload therefore applies live, without a restart warning, from the next game on. The game reads the count when a character's stash loads.
 - **Lowering the value** never drops tabs that are already in a stash file: the game turns every normal page in the file into a body and only pads less.
-- **Fallbacks.** Without `core.settings.add_shared_tabs`, the launch-parameter field binding, or a launch-parameter block, nothing is written (the game keeps its own value) and the missing binding is logged once.
+- **Fallbacks.** Without `core.settings.add_shared_tabs`, the launch-parameter field binding, or a launch-parameter block, nothing is written (the game keeps its own value) and the missing binding is logged once. With a value above 0 and the field unbound, the saves group also refuses to save (`saves.md` §1.7).
 
 ## 4. Exports
 

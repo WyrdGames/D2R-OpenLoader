@@ -223,10 +223,13 @@ When the setting asks for extended and the gate is closed, registration logs one
 3. `game.field.item_data.flags`, `game.const.item_flag_runeword` (the runeword rule of 1235);
 4. `game.field.Unit.statList`, `game.field.Unit.dataCtx` (the stat lists of 1224, 1227 and 1230);
 5. `game.fn.ItemStatCostRow`, the ItemStatCost columns `saveBits`, `saveAdd`, `saveParamBits`, `valShift`, `csvBits`, `csvParam` and `flags` (as `game.field.ItemStatCost.<column>`), and the flag mask `game.const.isc_flag_csv_signed` (§0.2);
-6. `game.fn.save_batch_abort` (1221 cancels a failed batch);
-7. export 1272 (§10).
+6. the wide-stats layout `game.fn.default_allocator` and `game.field.StatList.` `baseStats`, `fullStats`, `changedKeys`, `poisonSources` and `flags` (without them export 1272 answers an empty list, which would be saved as no stats);
+7. `game.fn.save_batch_abort` (1221 cancels a failed batch);
+8. export 1272 (§10).
 
 When any of them is missing, registration logs one ERROR naming the first: `"Saving is disabled: %s is not bound. Existing save files will be left unchanged."` Every write is then refused and no file is replaced: 1058 returns 1 (§5.1), 1216 and 1217 return 0 (§7.2), 1218 returns 0 (§4.7), 1208 and 1220 write nothing, and 1221 cancels the batch (§7.4). An extended save is never rewritten as retail. Reading is unaffected.
+
+**Extra shared tabs.** While `core.settings.add_shared_tabs()` is above 0 and `game.field.launch_params.extra_shared_tabs` is not bound, the game cannot be given the tabs, so saving is disabled the same way, with that name in the message.
 
 **Cancelling.** Saving is refused up front without `game.fn.save_batch_abort`, because a failed batch could not be cancelled; 1221 then calls neither commit nor abort and logs ERROR `"Save batch could not be cancelled: game.fn.save_batch_abort is not bound. See the earlier save errors."`
 
@@ -577,7 +580,11 @@ Arguments: game, stash body, buffer, capacity, flag, and a trailing argument (§
 
 ### 7.4 `FinishSaveBatch` (1221)
 
-Argument: the client (§0.2). When either batch-failed latch is set or saving is disabled (§1.7), call `game.fn.save_batch_abort(client)` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` (when that function is unbound, log the §1.7 ERROR instead). Otherwise call original with the client, which commits the batch. Both latches are cleared either way.
+Argument: the client (§0.2).
+
+**Truncated stash.** 1214 and 1215 record, per client, how many signed pages of kind 0 or 1 its stash streams hold. When a batch wrote at least one tab page (a successful 1216) but fewer than that, 1221 treats the batch as failed and logs ERROR `"Shared stash save refused: only %u of the %u tab pages the stash holds would be written. Check [d2rcore.stash] add_shared_tabs for this mod."` A committed batch's count becomes the new floor.
+
+When either batch-failed latch is set or saving is disabled (§1.7), call `game.fn.save_batch_abort(client)` so that no file is replaced, and log ERROR `"Save batch cancelled. Existing files were not replaced. See the earlier character or shared stash save error for the failed step."` (when that function is unbound, log the §1.7 ERROR instead). Otherwise call original with the client, which commits the batch. Both latches are cleared either way.
 
 The character (1058) and every stash section (1216, 1217) of one save are produced before 1221, so a failure anywhere leaves every file on disk as it was.
 

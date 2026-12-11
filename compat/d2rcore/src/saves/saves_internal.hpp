@@ -45,6 +45,7 @@ inline constexpr size_t kD2sNameMax = 61;
 inline constexpr uint32_t kStashPageHeaderBytes = 0x40;
 inline constexpr int32_t kStashPageMaxBytes = 0xFFFF;
 inline constexpr uint8_t kStashKindMax = 2;
+inline constexpr size_t kStashKindOffset = 0x14;
 inline constexpr uint32_t kStashHeaderFormatMax = 2;
 inline constexpr uint32_t kStashGoldMax = 0x7FFFFFFFu;
 inline constexpr int kResultBadSave = 9;
@@ -178,6 +179,7 @@ struct ThreadState {
     void* writeItem = nullptr;
     bool characterFailed = false;  // set by 1058; the next 1058 or 1221 clears it
     bool stashFailed = false;      // set by 1216, 1217 and 1104; only 1221 clears it
+    uint32_t tabPagesWritten = 0;  // successful 1216 calls; only 1221 clears it
     StatIdCapture* capture = nullptr;
     void* pageScope = nullptr;
     bool pageScopeOpen = false;
@@ -217,7 +219,7 @@ void mark_read_failed();
 /* ---- Settings, read once at registration ----------------------------- */
 
 struct Settings {
-    bool extended = false;                // extended mode selected and the gate open
+    bool extended = false;                // [d2rcore.save_format] mode = "extended"
     const char* writeBlocker = nullptr;   // first missing write binding: every save is refused
     const char* chronicleBlocker = nullptr;  // first missing 1104 binding: the save batch is cancelled
     uint32_t materialsLimit = 99;
@@ -225,14 +227,21 @@ struct Settings {
 
 Settings& settings();
 
-// Hard gate: no binding or setting opens it; only tests set it until 1208 and 1210 are verified.
+// Hard gate: no binding or setting opens it; only tests set it until an extended round trip is verified.
 extern bool g_extendedFormatVerified;
 
 /* The bindings every save write needs, ended by a null name. */
 extern const ol_cr_required_binding_t kWriteBindings[];
 
+/* Why saving is blocked (the missing binding), or null. */
+const char* write_blocker();
+
 /* True when saving is blocked; also fails the current write and the batch. */
 bool write_refused();
+
+/* Tab pages (kind 0 and 1) the client's stash held when it last loaded or was committed. */
+void note_tab_pages(const void* client, uint32_t pages);
+uint32_t known_tab_pages(const void* client);
 
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
@@ -295,6 +304,7 @@ struct Bindings {
     bool (*devlog)(const char*) = nullptr;
     const char* (*mod_name)() = nullptr;
     bool (*china_region)() = nullptr;
+    int32_t (*add_shared_tabs)() = nullptr;
     bool (*handle_path)(void*, char*, size_t) = nullptr;
 };
 

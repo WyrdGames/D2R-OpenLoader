@@ -109,6 +109,16 @@ bool stash_streams_valid(const std::vector<SaveStream>& streams) {
     return true;
 }
 
+/* Signed pages of kind 0 (normal tab) or 1 (advanced stash); the streams have already passed the page check. */
+uint32_t tab_page_count(const std::vector<SaveStream>& streams) {
+    uint32_t n = 0;
+    for (size_t i = 1; i < streams.size(); ++i) {
+        const SaveStream& s = streams[i];
+        if (s.size >= kStashPageHeaderBytes && rd32(s.data) == kSaveSignature && s.data[kStashKindOffset] <= 1) ++n;
+    }
+    return n;
+}
+
 /* Character name of a cache path or a requested save name: file name without ".d2s". */
 std::string character_key(const char* path) {
     std::string s = path ? path : "";
@@ -336,6 +346,7 @@ static int32_t ProcessSaveFile(void* game, void* client, const uint8_t* data, ui
         return kResultBadSave;
     }
 
+    if (client) note_tab_pages(client, tab_page_count(streams));
     bool wide = version == kExtendedVersion;
     CtxScope scope(tl_read_context, wide);
     int32_t r = orig(game, client, data, size, outPlayer, a6, a7, a8, wide ? kRetailVersion : version);
@@ -369,6 +380,7 @@ static int32_t ReadSharedStashStreams(void* game, void* client, void* player) {
         log_stash_rejected(player_name(player));
         return kResultStashFailed;
     }
+    note_tab_pages(client, tab_page_count(streams));
     CtxScope scope(tl_read_context, false);
     int32_t r = orig(game, client, player);
     return scope.ctx().failed ? kResultStashFailed : r;
@@ -387,7 +399,7 @@ static int32_t WritePlayerSaveWithEnvironmentCapture(void* game, void* player, u
     t.characterFailed = false;
     if (write_refused()) {
         log_line(kError, "Character save refused: %s is not bound. The existing save of \"%s\" was "
-                         "left unchanged.", settings().writeBlocker, player_name(player).c_str());
+                         "left unchanged.", write_blocker(), player_name(player).c_str());
         if (outSize) *outSize = 0;
         return 1;
     }
@@ -518,7 +530,7 @@ template <typename Call>
 static int32_t write_stash_section(const char* section, void* owner, uint8_t* pageHeader, Call call) {
     if (write_refused()) {
         log_line(kError, "Shared stash save refused: section=%s, %s is not bound. The existing stash "
-                         "was left unchanged.", section, settings().writeBlocker);
+                         "was left unchanged.", section, write_blocker());
         return 0;
     }
     bool wide = settings().extended;
@@ -556,8 +568,10 @@ static int32_t WriteAdvancedStashProxySaveToBuffer(void* a1, void* owner, uint8_
                                                    intptr_t a4) {
     auto orig = need_original<int32_t(void*, void*, uint8_t*, intptr_t)>(
         "WriteAdvancedStashProxySaveToBuffer", "game.fn.WriteAdvancedStashProxySaveToBuffer.original");
-    return write_stash_section("advanced stash", owner, pageHeader,
-                               [&] { return orig ? orig(a1, owner, pageHeader, a4) : 0; });
+    int32_t r = write_stash_section("advanced stash", owner, pageHeader,
+                                    [&] { return orig ? orig(a1, owner, pageHeader, a4) : 0; });
+    if (r > 0) ++tls().tabPagesWritten;
+    return r;
 }
 
 /* 1217: the original writes the page behind the header, so all three arguments go to it. */
@@ -572,11 +586,21 @@ static int32_t WriteExpansionPlayerDataSaveToBuffer(void* a1, void* owner, uint8
 static void FinishSaveBatch(void* client) {
     static constexpr const char* kName = "FinishSaveBatch";
     ThreadState& t = tls();
-    const bool failed = t.characterFailed || t.stashFailed;
+    bool failed = t.characterFailed || t.stashFailed;
+    const uint32_t written = t.tabPagesWritten;
     t.characterFailed = t.stashFailed = false;
-    if (!failed && !settings().writeBlocker) {
-        if (auto commit = need_original<void(void*)>(kName, "game.fn.FinishSaveBatch.original"))
+    t.tabPagesWritten = 0;
+    const uint32_t known = known_tab_pages(client);
+    if (!failed && !write_blocker() && written > 0 && written < known) {
+        log_line(kError, "Shared stash save refused: only %u of the %u tab pages the stash holds would be "
+                         "written. Check [d2rcore.stash] add_shared_tabs for this mod.", written, known);
+        failed = true;
+    }
+    if (!failed && !write_blocker()) {
+        if (auto commit = need_original<void(void*)>(kName, "game.fn.FinishSaveBatch.original")) {
             commit(client);
+            if (written > 0) note_tab_pages(client, written);
+        }
         return;
     }
     if (!g().save_batch_abort) {

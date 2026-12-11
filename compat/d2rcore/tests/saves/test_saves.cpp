@@ -432,6 +432,9 @@ bool fake_china() { return g_china; }
 bool fake_devlog(const char* category) { return g_devlog && std::strcmp(category, "character_environment") == 0; }
 uint32_t fake_materials() { return g_materials; }
 uint32_t fake_tab_count() { return g_tab_count; }
+void* fake_default_allocator() { return nullptr; }
+int32_t g_extra_tabs = 0;
+int32_t fake_extra_tabs() { return g_extra_tabs; }
 int32_t fake_has_state(void*, int32_t state) { return state == kStateAdvStash ? g_has_state : 0; }
 void* fake_stash_item(void*, uint32_t id) { return id == 42 ? g_stash_item : nullptr; }
 int32_t g_items_row_id = -1;
@@ -697,6 +700,12 @@ void setup_bindings(ol::cr::Bindings& reg, const char* omit = nullptr) {
     b.set_field("game.field.chronicle_list.capacity", offsetof(FakeChronicleList, capacity));
     b.set_field("game.field.chronicle_list.valid", offsetof(FakeChronicleList, valid));
     bind_fn(b, "game.fn.mem_alloc", &fake_mem_alloc);
+    bind_fn(b, "game.fn.default_allocator", &fake_default_allocator);
+    b.set_field("game.field.StatList.baseStats", 0);
+    b.set_field("game.field.StatList.fullStats", 16);
+    b.set_field("game.field.StatList.changedKeys", 32);
+    b.set_field("game.field.StatList.poisonSources", 48);
+    b.set_field("game.field.StatList.flags", 64);
 }
 
 /* Re-reads the settings, as a restart with a different save format would. */
@@ -3258,6 +3267,12 @@ const std::pair<const char*, ol_cr_binding_kind_t> kExpectedWrite[] = {
     {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
     {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
     {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
+    {"game.fn.default_allocator", OL_CR_BIND_FN},
+    {"game.field.StatList.baseStats", OL_CR_BIND_FIELD},
+    {"game.field.StatList.fullStats", OL_CR_BIND_FIELD},
+    {"game.field.StatList.changedKeys", OL_CR_BIND_FIELD},
+    {"game.field.StatList.poisonSources", OL_CR_BIND_FIELD},
+    {"game.field.StatList.flags", OL_CR_BIND_FIELD},
     {"game.fn.save_batch_abort", OL_CR_BIND_FN},
 };
 
@@ -4086,6 +4101,90 @@ void test_V199_unbound_bindings() {
     resolve_bindings(g_bindings->get(), g_exports);
 }
 
+/* V289: a configured add_shared_tabs the game cannot be given refuses every save. */
+void test_V289_unapplied_shared_tabs_refuse_saving() {
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    constexpr const char* kField = "game.field.launch_params.extra_shared_tabs";
+    set_extended(false);
+    finish(nullptr);
+    for (bool bound : {false, true}) {
+        for (int32_t tabs : {0, 2}) {
+            ol::cr::Bindings nb;
+            setup_bindings(nb);
+            nb.set_fn("core.settings.add_shared_tabs", reinterpret_cast<void (*)(void)>(&fake_extra_tabs));
+            if (bound) nb.set_field("game.field.launch_params.extra_shared_tabs", 8);
+            g_extra_tabs = tabs;
+            g_log.clear();
+            resolve_bindings(nb.get(), g_exports);
+            const bool refused = !bound && tabs > 0;
+            CR_CHECK_EQ(log_has('E', saving_disabled(kField).c_str()), refused);
+            reset_file_fakes();
+            auto page = stash_page(0, 68, 0);
+            g_orig_ret = 68;
+            CR_CHECK_EQ(adv(nullptr, nullptr, page.data(), 0), refused ? 0 : 68);
+            finish(nullptr);
+            CR_CHECK_EQ(g_commit_calls, refused ? 0 : 1);
+            CR_CHECK_EQ(g_abort_calls, refused ? 1 : 0);
+        }
+    }
+    g_extra_tabs = 0;
+    resolve_bindings(g_bindings->get(), g_exports);
+}
+
+/* V290: a save that writes fewer tab pages than the loaded stash holds is cancelled. */
+void test_V290_truncated_stash_refused() {
+    REQUIRE_EXPORT(load, StashFn, 1214);
+    REQUIRE_EXPORT(adv, AdvSectionFn, 1216);
+    REQUIRE_EXPORT(chronicle, SectionFn, 1217);
+    REQUIRE_EXPORT(finish, FinishFn, 1221);
+    set_extended(false);
+    finish(nullptr);
+
+    std::vector<std::vector<uint8_t>> pages(7, empty_tab(0x69, 0));
+    pages.push_back(empty_tab(0x69, 1));
+    pages.push_back(stash_page(0x69, 148, 2));
+    auto ch = d2s_header(0x69, "Rogue", 1);
+    std::vector<FakeSaveStream> s{{ch.data(), 403, 0}};
+    for (const auto& p : pages) s.push_back({p.data(), static_cast<uint32_t>(p.size()), 0});
+    FakeClient client;
+    client.streams = s.data();
+    client.count = static_cast<int32_t>(s.size());
+    static FakeUnit player;
+    reset_file_fakes();
+    CR_CHECK_EQ(load(nullptr, &client, &player), 0);
+
+    auto save = [&](int tabPages) {
+        reset_file_fakes();
+        g_log.clear();
+        g_orig_ret = 68;
+        for (int i = 0; i < tabPages; ++i) {
+            auto page = stash_page(0, 68, 0);
+            CR_CHECK_EQ(adv(nullptr, nullptr, page.data(), 0), 68);
+        }
+        auto page = stash_page(0, 68, 2);
+        CR_CHECK_EQ(chronicle(nullptr, nullptr, page.data()), 68);
+        finish(&client);
+    };
+    for (int tabPages : {1, 7}) {
+        save(tabPages);
+        CR_CHECK_EQ(g_commit_calls, 0);
+        CR_CHECK_EQ(g_abort_calls, 1);
+        CR_CHECK(log_has('E', "of the 8 tab pages the stash holds"));
+    }
+    save(8);
+    CR_CHECK_EQ(g_commit_calls, 1);
+    save(10);
+    CR_CHECK_EQ(g_commit_calls, 1);
+    save(8);
+    CR_CHECK_EQ(g_commit_calls, 0);
+
+    reset_file_fakes();
+    finish(&client);
+    CR_CHECK_EQ(g_commit_calls, 1);
+    resolve_bindings(g_bindings->get(), g_exports);
+}
+
 } // namespace
 
 int main() {
@@ -4178,6 +4277,8 @@ int main() {
         test_V286_cached_save_flag();
         test_V287_decode_refusal_width();
         test_V288_intro_header_bounds();
+        test_V289_unapplied_shared_tabs_refuse_saving();
+        test_V290_truncated_stash_refused();
 
         test_V199_unbound_bindings();
         reset_fakes();
