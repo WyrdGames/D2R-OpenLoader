@@ -1,10 +1,9 @@
-#include <openloader/core/service_family.h>
+#include "ui_family.h"
 
 namespace openloader::core {
 
 std::unique_ptr<ServiceFamily> CreateUiFamily(ServiceFamilyContext& context) {
-	(void)context;
-	return nullptr;
+	return CreateInputFamily(context);
 }
 
 }
