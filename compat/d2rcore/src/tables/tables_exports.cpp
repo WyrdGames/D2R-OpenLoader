@@ -328,8 +328,10 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     auto& ts = tls();
     bool prev_diag = ts.string_diag_active;
     bool prev_err  = ts.string_diag_error;
+    const char* prev_table = ts.string_diag_table;
     ts.string_diag_active = true;
     ts.string_diag_error  = false;
+    ts.string_diag_table  = name;
 
     TcsTablePaths tp{};
     if (g_tcs.ResolveTablePaths) tp = g_tcs.ResolveTablePaths(ds, name);
@@ -361,7 +363,7 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     if (orig) orig(ds, src, name, field_copy.empty() ? fields : field_copy.data(), rowSz, a6, a7);
 
     if (ts.string_diag_error)
-        ExcelDialogFatal(1, tp.path,
+        ExcelDialogFatal(1, tp.path && *tp.path ? tp.path : name,
             "a localization key is missing or the string reference pool is full; see the log");
 
     if (g_tcs.CaptureCompiledTable)
@@ -369,6 +371,7 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
 
     ts.string_diag_active = prev_diag;
     ts.string_diag_error  = prev_err;
+    ts.string_diag_table  = prev_table;
 }
 
 // 2.4 LoadOrWriteExcelCodePage (1040)
@@ -1650,6 +1653,26 @@ static const char* Exp_GetNamespacedStringById(uint32_t id_in) {
     return missing_text();
 }
 
+// 6.1 Diagnostics: a failed key→id resolution names the key and the reason, then flags the 2.3 scope.
+static void StringRefError(const char* kd, size_t kl, const char* reason) {
+    auto& ts = tls();
+    std::string key;
+    for (size_t i = 0; i < kl && kd; ++i) {
+        auto c = static_cast<unsigned char>(kd[i]);
+        if (c == '\\' || c == '"') { key += '\\'; key += static_cast<char>(c); }
+        else if (c < 0x20 || c == 0x7f) {
+            char hx[5];
+            std::snprintf(hx, sizeof(hx), "\\x%02X", c);
+            key += hx;
+        } else key += static_cast<char>(c);
+    }
+    std::string msg = "String reference error";
+    if (ts.string_diag_active && ts.string_diag_table) msg += std::string(" in ") + ts.string_diag_table;
+    msg += ": key=\"" + key + "\". " + reason;
+    TablesLog("WARN", msg.c_str());
+    if (ts.string_diag_active) ts.string_diag_error = true;
+}
+
 // 6.5 GetNamespacedStringId (1203) / GetNamespacedStringIdOrDefault (1204)
 static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
     if (!kd || kl == 0) return def;
@@ -1658,10 +1681,7 @@ static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
     std::string err;
     std::string qk = qualify_key("d2r", ks.c_str(), &err);
     if (qk.empty()) {
-        if (!err.empty()) {
-            auto& ts = tls();
-            if (ts.string_diag_active) ts.string_diag_error = true;
-        }
+        if (!err.empty()) StringRefError(kd, kl, err.c_str());
         return def;
     }
 
@@ -1676,8 +1696,7 @@ static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
             uint32_t cur = st.pool_cursor;
             while (cur < mx && st.id_to_key.count(cur)) ++cur;
             if (cur >= mx) {
-                auto& ts = tls();
-                if (ts.string_diag_active) ts.string_diag_error = true;
+                StringRefError(kd, kl, "the game table string pool is full; key-based strings remain available");
                 return def;
             }
             it->second.has_id = true;
@@ -1688,8 +1707,8 @@ static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
         }
     }
     if (starts_d2r) return def;
-    auto& ts = tls();
-    if (ts.string_diag_active) ts.string_diag_error = true;
+    StringRefError(kd, kl,
+        "No loaded string table defines this key. Check its spelling and the package's string JSON files.");
     return def;
 }
 
