@@ -25,6 +25,8 @@ struct GraphList {
     std::vector<uint8_t> full;
     uint64_t cb_fn = 0;
     uint64_t cb_ctx = 0;
+    // The object's byte size when the recording gives one (a non-extended list); 0 for a list of the full layout.
+    size_t size = 0;
 };
 
 struct GraphUnit {
@@ -67,6 +69,11 @@ struct GraphSet {
     std::map<uint64_t, uint64_t> callback_rva;
     // Image offsets the recording shows were watched.
     std::set<uint64_t> watched;
+    // Calls whose graph the recorder skipped (rate limit): sequence number -> reason.
+    std::map<uint64_t, std::string> skipped;
+    // The table dump the trace names: the "mark" record, else "join", else the latest other one.
+    std::string tables_dir;
+    std::string tables_trigger;
     // Records the flat loader counts as skipped but this one reads.
     uint64_t records = 0;
 };
@@ -120,6 +127,8 @@ public:
     std::string build(const Graph &in, const Graph &out, const GraphLayout &layout);
 
     uint64_t list(uint64_t recorded) const;
+    // Bytes the rebuilt list occupies; 0 when the graph does not hold it.
+    size_t list_size(uint64_t recorded) const;
     uint64_t unit(uint64_t recorded) const;
     // The recorded identity behind a host pointer the core was given; 0 for null, ~0 for any other value.
     uint64_t recorded(uint64_t local) const;
@@ -139,10 +148,13 @@ private:
     uint64_t new_token(const char *field);
     uint64_t list_ref(uint64_t recorded, const char *field);
     uint64_t unit_ref(uint64_t recorded, const char *field);
+    // True when the host list at `local` has bytes [off, off+width): a sized list stops at its recorded size.
+    bool has_field(uint64_t local, intptr_t off, size_t width) const;
     void clear();
 
     GraphLayout layout_;
     std::map<uint64_t, std::unique_ptr<uint8_t[]>> lists_;
+    std::map<uint64_t, size_t> list_sizes_;
     std::map<uint64_t, std::unique_ptr<uint8_t[]>> units_;
     std::map<uint64_t, uint64_t> reverse_;
     std::map<uint64_t, uint64_t> tokens_;

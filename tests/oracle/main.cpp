@@ -213,6 +213,13 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "ol_oracle_replay: bindings: %s\n", error.c_str());
         return kExitUsage;
     }
+    if (tables_dir.empty() && !graphs.tables_dir.empty()) {
+        const std::filesystem::path named(graphs.tables_dir);
+        const std::filesystem::path dump = std::filesystem::path(paths.run_dir) / named;
+        std::error_code dump_ec;
+        const bool inside = named.is_relative() && std::none_of(named.begin(), named.end(), [](const auto &part) { return part == ".."; });
+        if (inside && std::filesystem::is_regular_file(dump / "manifest.jsonl", dump_ec)) tables_dir = dump.string();
+    }
     oracle::TableContexts table_contexts;
     if (!tables_dir.empty() && !oracle::bind_table_rows(tables_dir, bindings, &table_contexts, &error)) {
         std::fprintf(stderr, "ol_oracle_replay: tables: %s\n", error.c_str());
@@ -371,7 +378,7 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < reasons.size() && i < 20; ++i)
             std::printf("\n    %6zu  %s", reasons[i].second, reasons[i].first.c_str());
     }
-    if (!graphs.in.empty()) {
+    if (!graphs.in.empty() || !graphs.skipped.empty()) {
         auto tagged = [&](std::string_view tag) {
             const std::string key = std::string(oracle::kNoComparison) + ": " + std::string(tag);
             size_t n = 0;
@@ -381,6 +388,11 @@ int main(int argc, char **argv) {
         };
         std::printf("\n  graphs    entry=%zu return=%zu no-op=%zu callbacks_unrecorded=%zu", graphs.in.size(), graphs.out.size(),
                     tagged(oracle::kGraphNoOp), tagged(oracle::kGraphCallbacksUnrecorded));
+        std::printf(" graphskip=%zu", graphs.skipped.size());
+        std::map<std::string, size_t> why;
+        for (const auto &[seq, reason] : graphs.skipped) ++why[reason];
+        for (const auto &[reason, count] : why) std::printf(" %s=%zu", reason.c_str(), count);
+        if (!graphs.tables_trigger.empty()) std::printf(" tables=%s", graphs.tables_trigger.c_str());
         if (!graph_fields.missing.empty()) std::printf(" (bindings lack %s)", graph_fields.missing.c_str());
     }
     std::printf("\n  never_called=%zu dropped_by_cap=%llu skipped_records=%llu\n", never.size(),

@@ -764,6 +764,9 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     };
 
     if (auto pre = settle(c)) return *pre;
+    if (graphs_)
+        if (auto skipped = graphs_->skipped.find(c.seq); skipped != graphs_->skipped.end())
+            return out(kUnreplayable, "graph skipped (" + skipped->second + "): no entry or return graph to judge");
     if (const GraphExport *graph = graphs_ ? graph_export(c.ord) : nullptr) {
         if (auto in = graphs_->in.find(c.seq); in != graphs_->in.end()) return step_graph(c, in->second, *graph, raw);
     }

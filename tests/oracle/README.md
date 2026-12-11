@@ -202,7 +202,11 @@ header marks `exec:false` are never listed as never called.
 
 A trace may hold `graph` records (`graphcfg` version 1) for 1246, 1249 and 1254: the stat lists, arrays and units
 around the call at entry and at return. Such a call is replayed on the entry graph rebuilt in host memory, with
-pointers remapped by identity; other calls take the flat-dump path above.
+pointers remapped by identity; other calls take the flat-dump path above. Keys of `graphcfg` the harness does not
+know are ignored. A list record with `"sz"` is a non-extended list: it is rebuilt at that size, and a field the
+bindings place past it (modifiers, owner, full array, callbacks, the core's own bookkeeping) does not exist for it.
+A trace may name its table dump in up to two `tables` records; the `mark` one is preferred, else `join`, and
+`--tables` defaults to that dump when it is a directory under the run directory with a manifest.
 
 ```sh
 ol_oracle_replay --trace RUN_DIR --bindings FILE --tables RUN_DIR/tabledump [--sigtable FILE] [--out DIR]
@@ -218,7 +222,8 @@ Two outcomes are `no_comparison` and counted on the `graphs` summary line:
 - `no-op`: the recording changed nothing the replay compares, so agreeing is not evidence;
 - `callbacks_unrecorded`: everything else agrees, but a list's callback was not watched.
 
-A truncated graph, a call without a return graph, or bindings without the stat-list and unit fields are
+A truncated graph, a call without a return graph, a call the recorder gave a `graphskip` record (rate limit; the
+summary counts them by reason), or bindings without the stat-list and unit fields are
 `unreplayable`. So is a fault through a pointer the graph does not hold. `TimeOfDay` is answered from the call's own
 `gbp` record; another call's record of the same act makes the verdict `fake_agrees` or `fake_differs`, and no record
 is `needs_game`. In a graph replay the stat-gain queue does nothing and the block-decrease check refuses only when the

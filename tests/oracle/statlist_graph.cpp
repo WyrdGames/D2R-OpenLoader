@@ -24,6 +24,7 @@ constexpr size_t kGuards = 512;
 constexpr int kMaxParents = 64;
 constexpr int kMaxSiblings = 256;
 constexpr int kModifierDepth = 3;
+constexpr int64_t kMaxListSize = 1 << 16;
 
 constexpr GraphExport kGraphExports[] = {
     {1246, "bpiii", 'b', -1, 1},
@@ -65,6 +66,10 @@ bool array_of(const json::Value &list, const char *key, std::vector<uint8_t> *ou
 bool parse_list(const json::Value &v, GraphList *l) {
     if (!v.is_object() || !to_u64(v.get("p"), &l->p) || !hex_field(v, "hdr", &l->hdr)) return false;
     if (!array_of(v, "base", &l->base) || !array_of(v, "full", &l->full)) return false;
+    if (const json::Value *sz = v.get("sz")) {
+        if (!sz->is_int() || sz->i <= 0 || sz->i > kMaxListSize) return false;
+        l->size = static_cast<size_t>(sz->i);
+    }
     if (const auto *cb = array_field(v, "cb"))
         return cb->size() == 2 && to_u64(&(*cb)[0], &l->cb_fn) && to_u64(&(*cb)[1], &l->cb_ctx);
     return true;
@@ -120,6 +125,18 @@ bool parse_graph(const json::Value &rec, GraphSet *set, std::string *why) {
     return true;
 }
 
+// A table dump is named by up to two records; "mark" outranks "join", and the later of equal rank wins.
+void note_tables(const json::Value &rec, GraphSet *set) {
+    const json::Value *dir = rec.get("dir");
+    if (!dir || !dir->is_string()) return;
+    const json::Value *trigger = rec.get("trigger");
+    const std::string name = trigger && trigger->is_string() ? trigger->str : "";
+    auto rank = [](const std::string &t) { return t == "mark" ? 2 : t == "join" ? 1 : 0; };
+    if (!set->tables_dir.empty() && rank(name) < rank(set->tables_trigger)) return;
+    set->tables_dir = dir->str;
+    set->tables_trigger = name;
+}
+
 bool parse_game_call(const json::Value &rec, GraphSet *set, std::string *why) {
     GameCall g;
     const json::Value *name = rec.get("name");
@@ -160,16 +177,30 @@ uint64_t addr(const void *p) { return static_cast<uint64_t>(reinterpret_cast<uin
 
 const uint8_t *bytes_at(uint64_t p) { return reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(p)); }
 
+// True when the list has bytes [off, off+width): a sized (non-extended) list stops at its size.
+bool list_has(const GraphList &l, intptr_t off, size_t width) {
+    return off >= 0 && (!l.size || static_cast<size_t>(off) + width <= l.size);
+}
+
 bool extended(const GraphList &l, const GraphLayout &y) { return (read_at<uint32_t>(l.hdr.data(), y.flags) & y.extended) != 0; }
 
 // The number of entries the header gives the array at `vec`.
 int64_t entries(const GraphList &l, intptr_t vec) { return read_at<int64_t>(l.hdr.data(), vec + 8); }
 
 std::string check_list(const GraphList &l, const GraphLayout &y) {
+    if (l.size) {
+        const std::string sized = "a list of " + std::to_string(l.size) + " bytes ";
+        const std::pair<intptr_t, size_t> every[] = {{y.flags, 4}, {y.unit, 8}, {y.parent, 8},
+                                                     {y.next, 8},  {y.prev, 8}, {y.base, kVecSize}};
+        for (const auto &[off, width] : every)
+            if (!list_has(l, off, width)) return sized + "cannot hold a field every list has";
+        if (extended(l, y) || !l.full.empty() || l.cb_fn) return sized + "carries the extended flag, a full array or a callback";
+    }
     size_t need = static_cast<size_t>(y.flags) + 4;
     for (intptr_t off : {y.unit, y.owner_unit, y.parent, y.next, y.prev, y.first_modifier, y.second_modifier})
-        need = std::max(need, static_cast<size_t>(off) + 8);
-    for (intptr_t off : {y.base, y.full}) need = std::max(need, static_cast<size_t>(off) + kVecSize);
+        if (list_has(l, off, 8)) need = std::max(need, static_cast<size_t>(off) + 8);
+    for (intptr_t off : {y.base, y.full})
+        if (list_has(l, off, kVecSize)) need = std::max(need, static_cast<size_t>(off) + kVecSize);
     if (l.hdr.size() < need) return "a list header holds " + std::to_string(l.hdr.size()) + " bytes, the bound fields need " +
                                     std::to_string(need);
     auto holds = [&](const std::vector<uint8_t> &data, intptr_t vec) {
@@ -238,7 +269,14 @@ bool load_graphs(const std::string &trace_path, GraphSet *out, std::string *erro
         } else if (k->str == "gbp") {
             if (!parse_game_call(*rec, out, &why)) return fail();
             ++out->records;
+        } else if (k->str == "graphskip") {
+            uint64_t seq = 0;
+            const json::Value *skip_why = rec->get("why");
+            if (!to_u64(rec->get("seq"), &seq)) return why = "graphskip without seq", fail();
+            out->skipped[seq] = skip_why && skip_why->is_string() ? skip_why->str : "unknown";
+            ++out->records;
         } else if (k->str == "tables") {
+            note_tables(*rec, out);
             ++out->records;
         } else if (k->str == "cb") {
             uint64_t fn = 0, rva = 0;
@@ -323,9 +361,10 @@ GraphMemory::~GraphMemory() {
 void GraphMemory::clear() {
     for (auto &[p, buf] : lists_)
         for (intptr_t vec : {layout_.base, layout_.full, layout_.changed_keys, layout_.poison_sources})
-            if (vec >= 0 && read_at<int64_t>(buf.get(), vec + 16) >= 0)
+            if (vec >= 0 && static_cast<size_t>(vec) + kVecSize <= list_sizes_[p] && read_at<int64_t>(buf.get(), vec + 16) >= 0)
                 fake_game_free(reinterpret_cast<void *>(static_cast<uintptr_t>(read_at<uint64_t>(buf.get(), vec))));
     lists_.clear();
+    list_sizes_.clear();
     units_.clear();
     reverse_.clear();
     tokens_.clear();
@@ -358,6 +397,17 @@ uint64_t GraphMemory::token(uint64_t rec, const char *field) {
 uint64_t GraphMemory::list(uint64_t rec) const {
     auto it = lists_.find(rec);
     return it == lists_.end() ? 0 : addr(it->second.get());
+}
+
+size_t GraphMemory::list_size(uint64_t rec) const {
+    auto it = list_sizes_.find(rec);
+    return it == list_sizes_.end() ? 0 : it->second;
+}
+
+bool GraphMemory::has_field(uint64_t local, intptr_t off, size_t width) const {
+    auto it = reverse_.find(local);
+    if (off < 0 || it == reverse_.end()) return false;
+    return static_cast<size_t>(off) + width <= list_size(it->second);
 }
 
 uint64_t GraphMemory::unit(uint64_t rec) const {
@@ -415,7 +465,9 @@ std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLay
         reverse_[addr(buf.get())] = u.p;
     }
     for (const GraphList &l : in.lists) {
-        auto &buf = lists_[l.p] = std::make_unique<uint8_t[]>(list_size);
+        const size_t size = l.size ? l.size : list_size;
+        auto &buf = lists_[l.p] = std::make_unique<uint8_t[]>(size);
+        list_sizes_[l.p] = size;
         reverse_[addr(buf.get())] = l.p;
     }
     for (const GraphUnit &u : in.units) {
@@ -430,11 +482,13 @@ std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLay
 
     for (const GraphList &l : in.lists) {
         uint8_t *at = lists_[l.p].get();
-        std::memcpy(at, l.hdr.data(), l.hdr.size());
-        auto in_header = [&](intptr_t off) { return off >= 0 && static_cast<size_t>(off) + 8 <= l.hdr.size(); };
-        auto recorded_ptr = [&](intptr_t off) { return read_at<uint64_t>(l.hdr.data(), off); };
+        std::memcpy(at, l.hdr.data(), std::min(l.hdr.size(), list_sizes_[l.p]));
+        // A field past a sized list's end does not exist: it is neither read from the header nor written.
+        auto present = [&](intptr_t off) { return list_has(l, off, 8) && static_cast<size_t>(off) + 8 <= l.hdr.size(); };
+        auto recorded_ptr = [&](intptr_t off) { return present(off) ? read_at<uint64_t>(l.hdr.data(), off) : uint64_t{0}; };
         write_at(at, y.unit, unit_ref(recorded_ptr(y.unit), "game.field.StatList.unit"));
-        write_at(at, y.owner_unit, unit_ref(recorded_ptr(y.owner_unit), "game.field.StatList.ownerUnit"));
+        if (present(y.owner_unit))
+            write_at(at, y.owner_unit, unit_ref(recorded_ptr(y.owner_unit), "game.field.StatList.ownerUnit"));
         const std::pair<intptr_t, const char *> links[] = {
             {y.parent, "game.field.StatList.parent"},
             {y.next, "game.field.StatList.next"},
@@ -442,14 +496,16 @@ std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLay
             {y.first_modifier, "game.field.StatList.firstModifier"},
             {y.second_modifier, "game.field.StatList.secondModifierHead"},
         };
-        for (const auto &[off, name] : links) write_at(at, off, list_ref(recorded_ptr(off), name));
+        for (const auto &[off, name] : links)
+            if (present(off)) write_at(at, off, list_ref(recorded_ptr(off), name));
 
         // These hold the core's own bookkeeping, which the graph does not record: each starts empty.
         for (intptr_t vec : {y.changed_keys, y.poison_sources})
-            if (vec >= 0) std::memset(at + vec, 0, kVecSize);
+            if (list_has(l, vec, kVecSize)) std::memset(at + vec, 0, kVecSize);
 
         const std::pair<intptr_t, const std::vector<uint8_t> *> arrays[] = {{y.base, &l.base}, {y.full, &l.full}};
         for (const auto &[vec, data] : arrays) {
+            if (!list_has(l, vec, kVecSize)) continue;
             std::memset(at + vec, 0, kVecSize);
             const int64_t n = vec == y.full && !extended(l, y) ? 0 : static_cast<int64_t>(data->size() / kEntrySize);
             if (!n) continue;
@@ -462,7 +518,7 @@ std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLay
         }
 
         for (intptr_t off : {y.remove_callback, y.expire_callback})
-            if (in_header(off) && recorded_ptr(off)) write_at(at, off, fake_game_remove_callback_address());
+            if (recorded_ptr(off)) write_at(at, off, fake_game_remove_callback_address());
         if (l.cb_fn) {
             if (y.stat_callback < 0 || y.stat_callback_ctx < 0)
                 return "a list has a statChangeCallback and the bindings lack game.field.StatList.statChangeCallback(Ctx)";
@@ -473,7 +529,7 @@ std::string GraphMemory::build(const Graph &in, const Graph &out, const GraphLay
             }
             write_at(at, y.stat_callback, fake_game_stat_callback_address());
             write_at(at, y.stat_callback_ctx, ctx);
-        } else if (y.stat_callback >= 0) {
+        } else if (list_has(l, y.stat_callback, 8)) {
             write_at<uint64_t>(at, y.stat_callback, 0);
         }
     }
@@ -497,7 +553,9 @@ std::set<uint64_t> GraphMemory::reach(const std::vector<uint64_t> &roots) const 
         auto it = reverse_.find(p);
         return it != reverse_.end() && lists_.count(it->second) && addr(lists_.at(it->second).get()) == p;
     };
-    auto link = [&](uint64_t list_at, intptr_t off) { return read_at<uint64_t>(bytes_at(list_at), off); };
+    auto link = [&](uint64_t list_at, intptr_t off) {
+        return has_field(list_at, off, 8) ? read_at<uint64_t>(bytes_at(list_at), off) : uint64_t{0};
+    };
     auto expand = [&](auto &&self, uint64_t at, int level) -> void {
         if (level >= kModifierDepth || !expanded.insert(at).second) return;
         for (intptr_t head : {layout_.first_modifier, layout_.second_modifier}) {
