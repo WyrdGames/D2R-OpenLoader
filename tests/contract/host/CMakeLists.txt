@@ -106,6 +106,17 @@ if(OPENLOADER_WINDOWS_TARGETS)
         add_test(NAME contract.host.${scenario} COMMAND ol_family_overlay_contract_tests ${scenario})
         set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
+
+    # The localization family over fake compat string lookups.
+    add_executable(ol_host_family_localization_tests family_localization_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_host_family_localization_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
+    target_link_libraries(ol_host_family_localization_tests PRIVATE ol_core)
+    target_compile_options(ol_host_family_localization_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS no_symbols_unavailable any_missing_lookup_symbol_unavailable lookups_reach_compat
+            plugin_strings_reach_store missing_plugin_string_symbol_still_serves teardown_restores_defaults)
+        add_test(NAME contract.host.family_localization.${scenario} COMMAND ol_host_family_localization_tests ${scenario})
+        set_tests_properties(contract.host.family_localization.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
 endif()
 
 # The host wire (game symbols and game events), header-only on every platform.

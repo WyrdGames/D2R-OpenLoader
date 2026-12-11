@@ -11,6 +11,7 @@ add_library(ol_core STATIC
     src/families/game_runtime.cpp
     src/families/input_game.cpp
     src/families/items.cpp
+    src/families/localization.cpp
     src/families/network.cpp
     src/families/overlay.cpp
     src/families/overlay_game.cpp
