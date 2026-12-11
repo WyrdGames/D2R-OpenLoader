@@ -7,8 +7,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1145,6 +1147,20 @@ void v280_140_argument_widths() {
     }
 }
 
+void v286_placeholder_json_has_unit_root_component() {
+    std::ifstream in(OL_STASH_PLACEHOLDER_PATH);
+    CR_CHECK(in.good());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string body = ss.str();
+    CR_CHECK(body.find("\"UnitDefinition\"") != std::string::npos);
+    const size_t first_root = body.find("\"UnitRootComponent\"");
+    CR_CHECK(first_root != std::string::npos);
+    CR_CHECK(body.find("\"UnitRootComponent\"", first_root + 1) == std::string::npos);
+    CR_CHECK(body.find("\"state_machine_filename\": \"\"") != std::string::npos);
+    CR_CHECK(body.find("\"models\": []") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1207,6 +1223,7 @@ int main() {
     v278_135_byte_flags();
     v279_139_argument_widths();
     v280_140_argument_widths();
+    v286_placeholder_json_has_unit_root_component();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
