@@ -1,6 +1,8 @@
 #pragma once
 
 #include <openloader/core/core.h>
+#include <openloader/core/core_event_hub.h>
+#include <openloader/core/game_symbols.h>
 #include <openloader/core/service_family.h>
 #include <openloader/core/settings.h>
 #include <openloader/core/workers.h>
@@ -136,6 +138,7 @@ public:
 	[[nodiscard]] Core&               CoreRef() noexcept { return *core_; }
 	[[nodiscard]] WorkerRegistry&     Workers() noexcept { return workers_; }
 	[[nodiscard]] ServiceTables&      Tables() noexcept { return tables_; }
+	[[nodiscard]] CoreEventHub&       Events() noexcept { return events_; }
 	[[nodiscard]] const LoadReport&   Report() const noexcept { return report_; }
 
 private:
@@ -159,6 +162,8 @@ private:
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
 	gamedata::GameData                gamedata_;
+	const GameSymbols                 symbols_ {host_};
+	CoreEventHub                      events_;
 	std::vector<std::unique_ptr<ServiceFamily>> families_;
 	SeamServiceRouter                 router_;
 	SeamPatchBackend                  patching_;

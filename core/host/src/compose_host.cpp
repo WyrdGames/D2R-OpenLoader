@@ -1,6 +1,5 @@
 #include <compose.h>
 
-#include <openloader/core/core_event_hub.h>
 #include <openloader/core/host_session.h>
 
 #include <memory>
@@ -12,7 +11,6 @@ namespace {
 
 std::mutex                              g_mutex;
 std::unique_ptr<core::HostSession>      g_session;
-std::unique_ptr<core::CoreEventHub>     g_events;
 
 }
 
@@ -27,9 +25,8 @@ int32_t composeHost(ComposeContext& context) noexcept {
 			return OL_ERR_INTERNAL;
 		}
 		auto session = std::make_unique<core::HostSession>(context.registry, context.attach, *host);
-		auto events  = std::make_unique<core::CoreEventHub>();
 		if (!context.registry.publishAs<internal::PluginHost>(*session)
-		    || !context.registry.publishAs<internal::GameEventSink>(*events)
+		    || !context.registry.publishAs<internal::GameEventSink>(session->Events())
 		    || !context.registry.publishAs<internal::OwnerResolver>(*session)
 		    || !context.registry.publishAs<internal::compat::ServiceTableSource>(session->Tables())
 		    || !context.registry.publishAs<internal::compat::ServiceTableRegistrar>(session->Tables())) {
@@ -41,7 +38,6 @@ int32_t composeHost(ComposeContext& context) noexcept {
 			return OL_ERR_INTERNAL;
 		}
 		g_session = std::move(session);
-		g_events  = std::move(events);
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -57,7 +53,6 @@ void decomposeHost(ComposeContext& context) noexcept {
 	try {
 		std::lock_guard lock(g_mutex);
 		g_session.reset();
-		g_events.reset();
 	} catch (...) {
 	}
 }
