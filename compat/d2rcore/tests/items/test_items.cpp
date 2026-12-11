@@ -76,6 +76,7 @@ enum : intptr_t {
     C_INPUT_CONTROLLER  = 1,
     C_BTN_RT            = 10,
     C_VK_CTRL           = 0x11,
+    C_VK_SHIFT          = 0x10,
     C_HL_RED            = 0,
     C_HL_GREEN          = 1,
     C_HL_BLUE           = 2,
@@ -245,6 +246,15 @@ struct TS {
     bool    can_equip_ret = true;
     void*   equip_pair_args[5] = {};
     bool    input_key_down_ret = false;
+    int     input_key_down_calls = 0;
+    intptr_t input_key_down_vk = 0;
+    bool    ctrl_btn_down_ret = false;
+    int     ctrl_btn_down_calls = 0;
+    void*   ctrl_btn_down_mgr = nullptr;
+    uint32_t ctrl_btn_down_idx = 0xFFFFFFFFu;
+    uint32_t ctrl_btn_down_mask = 0;
+    void (*orig_tooltip_hook)(void* item) = nullptr;
+    StatRangeAnalysis range_analysis_ret = {};
     bool    grid_accepts_ret = false;
     uint32_t move_stock_ret = 0;
     uint32_t move_page_ret = 0;
@@ -265,6 +275,7 @@ struct TS {
     uint64_t orig_dispatch_ret = 0;
     const char* orig_dispatch_text = nullptr;
     const char* orig_dispatch_footer = nullptr;
+    std::string orig_dispatch_footer_str;
     void*   orig_dispatch_opts = nullptr;
     bool    orig_dispatch_has_footer = false;
     FOpts   orig_dispatch_options{};
@@ -434,7 +445,18 @@ static bool fake_can_equip(void* a, void* b, void* c, int32_t d, uint32_t e) {
     ts.equip_pair_args[4] = reinterpret_cast<void*>(static_cast<uintptr_t>(e));
     return ts.can_equip_ret;
 }
-static bool fake_key_down(intptr_t) { return ts.input_key_down_ret; }
+static bool fake_key_down(intptr_t vk) {
+    ++ts.input_key_down_calls;
+    ts.input_key_down_vk = vk;
+    return ts.input_key_down_ret;
+}
+static bool fake_controller_button_down(void* mgr, uint32_t idx, uint32_t mask) {
+    ++ts.ctrl_btn_down_calls;
+    ts.ctrl_btn_down_mgr = mgr;
+    ts.ctrl_btn_down_idx = idx;
+    ts.ctrl_btn_down_mask = mask;
+    return ts.ctrl_btn_down_ret;
+}
 static bool fake_grid_accepts(void*, const ResolvedPage*) {
     return ts.grid_accepts_ret;
 }
@@ -594,8 +616,9 @@ static void fake_orig_draw_grid(void*, void*, void*, uint32_t hl) {
 static void fake_orig_legend(void*) { ts.orig_called = true; }
 static void* fake_orig_tooltip(void* a, char* b, void* c, void* d, uint32_t e,
                                uint8_t f, uint8_t g, void* h, const void* i) {
-    (void)a;(void)b;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;
+    (void)a;(void)b;(void)e;(void)f;(void)g;(void)h;(void)i;
     ts.orig_called = true;
+    if (ts.orig_tooltip_hook) ts.orig_tooltip_hook(d);
     return c;
 }
 static uint64_t fake_orig_dispatch(const char* text, void*, void* opts,
@@ -603,6 +626,7 @@ static uint64_t fake_orig_dispatch(const char* text, void*, void* opts,
     ts.orig_called = true;
     ts.orig_dispatch_text = text;
     ts.orig_dispatch_footer = footer;
+    ts.orig_dispatch_footer_str = footer ? footer : "";
     ts.orig_dispatch_opts = opts;
     if (opts) {
         ts.orig_dispatch_options = *static_cast<FOpts*>(opts);
@@ -688,6 +712,7 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.input_key_down",              fake_key_down);
     S("game.fn.input_current_controller",    fake_current_controller);
     S("game.fn.input_button_glyph",          fake_button_glyph);
+    S("game.fn.input_controller_button_down", fake_controller_button_down);
     /* originals */
     S("game.fn.original_GetItemName",                              fake_orig_getitemname);
     S("game.fn.original_ActivateInventoryGridWidget",              fake_orig_activate_grid);
@@ -850,6 +875,7 @@ static void register_all(ol::cr::Bindings& b) {
     C("game.const.input_source_controller",  C_INPUT_CONTROLLER);
     C("game.const.button_right_trigger",     C_BTN_RT);
     C("game.const.vk_control",              C_VK_CTRL);
+    C("game.const.vk_shift",                C_VK_SHIFT);
     C("game.const.grid_highlight_red",       C_HL_RED);
     C("game.const.grid_highlight_green",     C_HL_GREEN);
     C("game.const.grid_highlight_blue",      C_HL_BLUE);
@@ -2187,6 +2213,295 @@ static void test_desc_order_no_rows() {
     CR_CHECK_EQ(ts.desc_order_storage[0], 7);
 }
 
+static StatRangeAnalysis fake_range_analyzer(void*) {
+    return ts.range_analysis_ret;
+}
+
+struct ScopedRangeAnalyzer {
+    explicit ScopedRangeAnalyzer(RangeAnalyzerFn fn) { SetRangeAnalyzerForTest(fn); }
+    ~ScopedRangeAnalyzer() { SetRangeAnalyzerForTest(nullptr); }
+};
+
+static const ol::cr::ExportTable* g_overlay_probe_table = nullptr;
+
+static void probe_format_properties_during_tooltip(void* item) {
+    auto* fmt = g_overlay_probe_table->find_by_ordinal<
+        uint64_t(void*, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                 uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t)>(1109);
+    fmt(item, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+static void call_build_tooltip(const ol::cr::ExportTable& table, char* buf, void* item,
+                               void* compareSource = nullptr, const void* compare = nullptr) {
+    auto* build = table.find_by_ordinal<
+        void*(void*, char*, void*, void*, uint32_t, uint8_t, uint8_t, void*, const void*)>(1099);
+    build(nullptr, nullptr, buf, item, 0, 0, 0, compareSource, compare);
+}
+
+static void test_stat_range_controller_rt_and_overlay() {
+    FItemData id{}; id.flags = C_FLAG_IDENTIFIED;
+    FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+    FUnit overlay{}; overlay.type = C_UNIT_TYPE_ITEM;
+    FRootUi rui{}; rui.input_source = C_INPUT_CONTROLLER;
+    int ctrlMgr = 0;
+    char buf[] = "ctrl-tooltip";
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.local_player_idx = 2;
+        ts.ctrl_btn_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 1);
+        CR_CHECK_EQ(ts.ctrl_btn_down_mgr, static_cast<void*>(&ctrlMgr));
+        CR_CHECK_EQ(ts.ctrl_btn_down_idx, 2u);
+        CR_CHECK_EQ(ts.ctrl_btn_down_mask, static_cast<uint32_t>(C_BTN_RT));
+        CR_CHECK_EQ(ts.input_key_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&overlay));
+
+        ts.item_format_arg = nullptr;
+        probe_format_properties_during_tooltip(&item);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.local_player_idx = 0;
+        ts.ctrl_btn_down_ret = false;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 1);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    for (bool maxSockets : {false, true}) {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = false;
+        ts.settings.maximum_sockets = maxSockets;
+        ts.controller_ret = &ctrlMgr;
+        ts.ctrl_btn_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.ctrl_btn_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        FItemData unidData{}; unidData.flags = 0;
+        FUnit unidItem{}; unidItem.type = C_UNIT_TYPE_ITEM; unidItem.data = &unidData;
+        call_build_tooltip(*g_et, buf, &unidItem);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&unidItem));
+
+        int cmpSrc = 0;
+        call_build_tooltip(*g_et, buf, &item, &cmpSrc, nullptr);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+
+        FCompare cmpActive{}; cmpActive.active = 1;
+        call_build_tooltip(*g_et, buf, &item, nullptr, &cmpActive);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    for (int32_t badIdx : {-1, 8}) {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.local_player_idx = badIdx;
+        ts.ctrl_btn_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = nullptr;
+        ts.local_player_idx = 0;
+        ts.ctrl_btn_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_keyboard_shift_and_overlay() {
+    FItemData id{}; id.flags = C_FLAG_IDENTIFIED;
+    FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+    FUnit overlay{}; overlay.type = C_UNIT_TYPE_ITEM;
+    FRootUi rui{}; rui.input_source = 0;
+    char buf[] = "kb-tooltip";
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.show_modifier_hints_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.input_key_down_calls, 1);
+        CR_CHECK_EQ(ts.input_key_down_vk, C_VK_SHIFT);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&overlay));
+
+        ts.item_format_arg = nullptr;
+        probe_format_properties_during_tooltip(&item);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+
+        loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s");
+        loc("holdShift", "Shift");
+        loc("newline", "\n");
+        FOpts opts{};
+        EX<uint64_t(const char*, void*, void*, const char*)>(1100)(buf, nullptr, &opts, "F");
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+    }
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = false;
+        ts.show_modifier_hints_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.input_key_down_calls, 1);
+        CR_CHECK_EQ(ts.input_key_down_vk, C_VK_SHIFT);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+
+        loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s");
+        loc("holdShift", "Shift");
+        loc("newline", "\n");
+        FOpts opts{};
+        EX<uint64_t(const char*, void*, void*, const char*)>(1100)(buf, nullptr, &opts, "F");
+        CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift\nF");
+        CR_CHECK(ts.orig_dispatch_has_footer);
+    }
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &rui;
+        g_overlay_probe_table = g_et;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.range_analysis_ret = {false, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(*g_et, buf, &item);
+        CR_CHECK_EQ(ts.input_key_down_calls, 1);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_unbound_fail_closed() {
+    FItemData id{}; id.flags = C_FLAG_IDENTIFIED;
+    FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+    FUnit overlay{}; overlay.type = C_UNIT_TYPE_ITEM;
+    int ctrlMgr = 0;
+    char buf[] = "unbound-tooltip";
+
+    FRootUi ctrlUi{}; ctrlUi.input_source = C_INPUT_CONTROLLER;
+    for (const char* name : {"game.fn.input_controller_button_down",
+                             "game.const.button_right_trigger",
+                             "game.fn.input_current_controller",
+                             "game.fn.client_local_player_index"}) {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without(name, b);
+        g_overlay_probe_table = &t;
+        ts.settings.item_stat_ranges = true;
+        ts.controller_ret = &ctrlMgr;
+        ts.local_player_idx = 0;
+        ts.ctrl_btn_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(t, buf, &item);
+        CR_CHECK_EQ(ts.ctrl_btn_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    FRootUi kbUi{}; kbUi.input_source = 0;
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.const.vk_shift", b);
+        g_overlay_probe_table = &t;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.range_analysis_ret = {true, &overlay};
+        ts.orig_tooltip_hook = &probe_format_properties_during_tooltip;
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+
+        call_build_tooltip(t, buf, &item);
+        CR_CHECK_EQ(ts.input_key_down_calls, 0);
+        CR_CHECK_EQ(ts.item_format_arg, static_cast<void*>(&item));
+    }
+
+    g_root_ui_ptr = nullptr;
+    g_overlay_probe_table = g_et;
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -2233,6 +2548,9 @@ int main(int argc, char** argv) {
     test_legend_prompt("Show the item stat ranges", true);
     test_desc_order_no_rows();
     test_tooltip_footer_flag_is_one_byte();
+    test_stat_range_controller_rt_and_overlay();
+    test_stat_range_keyboard_shift_and_overlay();
+    test_stat_range_unbound_fail_closed();
     test_desc_order_unbound();
     test_unbound_layouts();
     test_unbound_fields();
