@@ -9,7 +9,7 @@ if(MSVC)
   target_sources(ol_cr_saves_tests PRIVATE call_1210.asm)
 endif()
 
-target_link_libraries(ol_cr_saves_tests PRIVATE ol_cr_saves ol_cr_seam)
+target_link_libraries(ol_cr_saves_tests PRIVATE ol_cr_saves ol_cr_other ol_cr_seam)
 
 target_include_directories(ol_cr_saves_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/.."

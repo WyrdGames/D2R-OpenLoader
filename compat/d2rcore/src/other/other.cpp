@@ -10,6 +10,7 @@
 
 #include "other.hpp"
 
+#include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
 
 #include <cstdint>
@@ -97,7 +98,9 @@ static uint32_t ReadPlayerFormatStatId(void *reader, uint32_t bits,
                                        uint64_t passthrough2) {
     uint32_t n;
     uint32_t term;
-    if (tls_player_format != nullptr && tls_player_format->wide) {
+    const bool wide = (ol::cr::tl_read_context != nullptr && ol::cr::tl_read_context->wide)
+                   || (tls_player_format != nullptr && tls_player_format->wide);
+    if (wide) {
         n = 16;
         term = 65535u;
     } else {
@@ -123,6 +126,9 @@ static uint32_t ReadPlayerFormatStatId(void *reader, uint32_t bits,
     tls_player_stats_read_failed = true;
     if (tls_player_format != nullptr) {
         tls_player_format->failed = true;
+    }
+    if (ol::cr::tl_read_context != nullptr) {
+        ol::cr::tl_read_context->failed = true;
     }
     return 65535u;
 }
