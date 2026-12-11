@@ -172,6 +172,16 @@ struct PropOverlay { void* from = nullptr; void* to = nullptr; };
 thread_local bool        tls_inactive_charm_pending = false;
 thread_local PropOverlay tls_property_overlay{};
 
+struct ScopedPropertyOverlay {
+    PropOverlay prev_;
+    ScopedPropertyOverlay(void* from, void* to) : prev_(tls_property_overlay) {
+        tls_property_overlay = (from && to) ? PropOverlay{from, to} : PropOverlay{};
+    }
+    ~ScopedPropertyOverlay() { tls_property_overlay = prev_; }
+    ScopedPropertyOverlay(const ScopedPropertyOverlay&) = delete;
+    ScopedPropertyOverlay& operator=(const ScopedPropertyOverlay&) = delete;
+};
+
 /* ================================================================
  * Tooltip cache (per-thread, §7.7)
  * ================================================================ */
@@ -260,7 +270,46 @@ int InputSource() {
     return kKeyboardMouse;
 }
 
-bool AnalyseRanges(void* /*item*/) { return false; }
+StatRangeAnalysis DefaultAnalyseItemRanges(void* /*item*/) { return {}; }
+RangeAnalyzerFn g_range_analyzer = &DefaultAnalyseItemRanges;
+
+StatRangeAnalysis AnalyseItemRanges(void* item) {
+    return g_range_analyzer ? g_range_analyzer(item) : StatRangeAnalysis{};
+}
+
+bool AnalyseRanges(void* item) { return AnalyseItemRanges(item).has_ranges; }
+
+bool IsControllerRightTriggerHeld() {
+    auto btnDown = BFn<bool(void*, uint32_t, uint32_t)>("game.fn.input_controller_button_down");
+    auto curCtrl = BFn<void*()>("game.fn.input_current_controller");
+    auto idxFn   = BFn<int32_t()>("game.fn.client_local_player_index");
+    if (!btnDown || !curCtrl || !idxFn ||
+        !ol_cr_bindings_is_bound(g_b, "game.const.button_right_trigger", OL_CR_BIND_CONST)) {
+        return false;
+    }
+    void* ctrl = curCtrl();
+    if (!ctrl) return false;
+    const int32_t idx = idxFn();
+    if (idx < 0 || idx >= 8) return false;
+    const uint32_t rtMask = static_cast<uint32_t>(BCst("game.const.button_right_trigger"));
+    if (rtMask == 0) return false;
+    return btnDown(ctrl, static_cast<uint32_t>(idx), rtMask);
+}
+
+bool IsKeyboardShiftHeld() {
+    auto keyDown = BFn<bool(intptr_t)>("game.fn.input_key_down");
+    if (!keyDown || !ol_cr_bindings_is_bound(g_b, "game.const.vk_shift", OL_CR_BIND_CONST)) {
+        return false;
+    }
+    const int32_t vk = static_cast<int32_t>(BCst("game.const.vk_shift"));
+    if (vk == 0) return false;
+    return keyDown(static_cast<intptr_t>(vk));
+}
+
+bool IsStatRangeModifierHeld() {
+    if (InputSource() == kController) return IsControllerRightTriggerHeld();
+    return IsKeyboardShiftHeld();
+}
 
 ItemSettings GetSettings() {
     auto fn = BFn<ItemSettings()>("svc.settings.items");
@@ -1342,29 +1391,38 @@ void* BuildItemTooltipWithStatRanges(
         }
     }
 
-    bool hasRanges = false;
+    StatRangeAnalysis rangeInfo{};
+    bool showRanges = false;
     if (!compareSource && s.item_stat_ranges && identified) {
         bool cmpActive = false;
         if (compare) {
             cmpActive = CF_<uint8_t>(compare,
                             BFld("game.field.compare_state.active")) != 0;
         }
-        if (!cmpActive) hasRanges = AnalyseRanges(item);
+        if (!cmpActive) {
+            rangeInfo = AnalyseItemRanges(item);
+            showRanges = IsStatRangeModifierHeld();
+        }
     }
 
-    auto orig = BFn<void*(void*, char*, void*, void*, uint32_t, uint8_t,
-                          uint8_t, void*, const void*)>(
-                    "game.fn.original_BuildItemTooltipWithStatRanges");
-    void* r = orig ? orig(builderContext, textBuffer, out, item,
-                          builderFlags, builderOptionA, builderOptionB,
-                          compareSource, compare) : nullptr;
+    void* r = nullptr;
+    {
+        void* overlayTarget = (rangeInfo.has_ranges && showRanges) ? rangeInfo.overlay_item : nullptr;
+        ScopedPropertyOverlay overlayGuard(item, overlayTarget);
+        auto orig = BFn<void*(void*, char*, void*, void*, uint32_t, uint8_t,
+                              uint8_t, void*, const void*)>(
+                        "game.fn.original_BuildItemTooltipWithStatRanges");
+        r = orig ? orig(builderContext, textBuffer, out, item,
+                        builderFlags, builderOptionA, builderOptionB,
+                        compareSource, compare) : nullptr;
+    }
 
     bool hintFlag = identified && s.item_stat_ranges &&
-                    InputSource() == kKeyboardMouse && hasRanges;
+                    InputSource() == kKeyboardMouse &&
+                    rangeInfo.has_ranges && !showRanges;
     auto smh = BFn<bool()>("game.fn.ui_show_modifier_hints");
     if (hintFlag && smh) hintFlag = smh();
     tooltip_cache_record(item, r, hintFlag);
-    tls_property_overlay = {};
     return r;
 }
 
@@ -1532,6 +1590,10 @@ void ol::cr::items::RecordTooltipText(void* item, const void* text, bool rangeHi
     tooltip_cache_record(item, text, rangeHint);
 }
 
+void ol::cr::items::SetRangeAnalyzerForTest(RangeAnalyzerFn fn) {
+    g_range_analyzer = fn ? fn : &DefaultAnalyseItemRanges;
+}
+
 void ol::cr::items::AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text) {
     if (!Ready("UpdateInventoryItemControllerLegend", kLegendPromptNeeds))
         return;
@@ -1585,6 +1647,7 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
     tc.clear();
     tls_inactive_charm_pending = false;
     tls_property_overlay = {};
+    g_range_analyzer = &DefaultAnalyseItemRanges;
     g_unbound.reset();
 
 #define R(ord, nm, fn) \
