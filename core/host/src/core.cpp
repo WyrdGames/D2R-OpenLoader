@@ -418,6 +418,15 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 		const ScopeLayout& layout = env.layout;
 		runtime                   = std::make_shared<PluginRuntime>();
 		runtime->id               = candidate.id;
+		if (open) {
+			runtime->name    = std::string(candidate.open.manifest.name, ::strnlen(candidate.open.manifest.name, sizeof(candidate.open.manifest.name)));
+			runtime->version = std::string(candidate.open.manifest.version, ::strnlen(candidate.open.manifest.version, sizeof(candidate.open.manifest.version)));
+		} else if (candidate.info != nullptr) {
+			if (candidate.info->name != nullptr) runtime->name = candidate.info->name;
+			if (candidate.info->author != nullptr) runtime->author = candidate.info->author;
+			if (candidate.info->version != nullptr) runtime->version = candidate.info->version;
+			if (candidate.info->description != nullptr) runtime->description = candidate.info->description;
+		}
 		runtime->activeMod        = env.activeMod;
 		runtime->buildVersion     = env.buildVersion;
 		runtime->buildName        = env.buildName;
@@ -1005,17 +1014,32 @@ bool Core::RunFatalPathInGameplay(const char* id, std::string_view what, const a
 	}
 	try {
 		log_->Write(LogLevel::Error, Format("Plugin '%s' faulted in %.*s", id, static_cast<int>(what.size()), what.data()));
-		log_->Write(LogLevel::Error, "A plugin faulted during gameplay; writing a local crash dump and ending the process.");
+		log_->Write(LogLevel::Error, options_.enableCrashDumps
+		                                 ? "A plugin faulted during gameplay; writing a local crash dump and ending the process."
+		                                 : "A plugin faulted during gameplay; crash dumps are disabled, ending the process.");
 	} catch (...) {
 	}
+	const auto endWithoutDump = [&]() noexcept {
+		if (options_.crashDump.endProcess != nullptr) {
+			options_.crashDump.endProcess();
+		} else {
+			TerminateProcess(GetCurrentProcess(), kCrashExitCode);
+		}
+	};
 	try {
 		if (options_.fatalFault) {
 			options_.fatalFault();
+		} else if (!options_.enableCrashDumps) {
+			endWithoutDump();
 		} else {
 			EndProcessWithFaultDump(options_.crashDump, fault);
 		}
 	} catch (...) {
-		EndProcessWithFaultDump(options_.crashDump, fault);
+		if (!options_.enableCrashDumps) {
+			endWithoutDump();
+		} else {
+			EndProcessWithFaultDump(options_.crashDump, fault);
+		}
 	}
 	return true;
 }
@@ -1096,7 +1120,22 @@ std::vector<LoadedPlugin> Core::LoadedPlugins() const {
 	std::lock_guard           lock(mutex_);
 	std::vector<LoadedPlugin> plugins;
 	for (const auto& runtime : loaded_) {
-		plugins.push_back(LoadedPlugin {runtime->id, runtime->scope, runtime->pluginPath, &runtime->context, runtime->owner});
+		LoadedPlugin entry;
+		entry.id          = runtime->id;
+		entry.scope       = runtime->scope;
+		entry.path        = runtime->pluginPath;
+		entry.context     = &runtime->context;
+		entry.owner       = runtime->owner;
+		entry.name        = runtime->name;
+		entry.author      = runtime->author;
+		entry.version     = runtime->version;
+		entry.description = runtime->description;
+		entry.flags       = runtime->flags;
+		entry.abi         = runtime->abi;
+		entry.kind        = runtime->kind;
+		entry.faulted     = runtime->faulted.load(std::memory_order_acquire);
+		entry.activeMod   = runtime->activeMod;
+		plugins.push_back(std::move(entry));
 	}
 	return plugins;
 }

@@ -141,6 +141,14 @@ if(OPENLOADER_WINDOWS_TARGETS)
   endif()
 endif()
 
+if(OPENLOADER_BUILD_TESTS AND NOT OPENLOADER_WINDOWS_TARGETS)
+  add_executable(ol_toml_patch_tests core/host/src/toml_patch.cpp core/host/tests/toml_patch_tests.cpp)
+  target_include_directories(ol_toml_patch_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/core/host/include")
+  target_link_libraries(ol_toml_patch_tests PRIVATE tomlplusplus_headers)
+  add_test(NAME ol_toml_patch_tests COMMAND ol_toml_patch_tests)
+  set_tests_properties(ol_toml_patch_tests PROPERTIES TIMEOUT 60)
+endif()
+
 # The contract suites. Portable suites build on every platform; on Windows the lanes that
 # own a suite's Windows-only fixtures (core/patching, core/host, tests/fakegame) add it first.
 # Host-neutral checks register themselves; the M-FAKE run needs the Windows targets above.

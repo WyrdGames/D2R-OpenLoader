@@ -47,7 +47,9 @@ struct UseRecord {
 
 void HostLogSink::Write(LogLevel level, std::string_view message) noexcept {
 	const bool wanted = level == LogLevel::Error || (level == LogLevel::Warn && level_ != LoaderLogLevel::Error)
-	                    || (level == LogLevel::Info && (level_ == LoaderLogLevel::Info || level_ == LoaderLogLevel::Debug));
+	                    || (level == LogLevel::Info
+	                        && (level_ == LoaderLogLevel::Info || level_ == LoaderLogLevel::Debug
+	                            || level_ == LoaderLogLevel::Trace));
 	if (!wanted) {
 		return;
 	}
@@ -83,6 +85,7 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 		const runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
 		return services != nullptr && services->lifecycle.InActiveGame();
 	};
+	options.enableCrashDumps = settings_.crashDumps;
 	core_                    = std::make_unique<Core>(std::move(options));
 	tables_.Bind(core_.get());
 	workers_.onStuck = [this](const std::string& name) {
@@ -139,8 +142,9 @@ bool HostSession::Link() {
 			return false;
 		}
 		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_,
-		                              host_, *queues_, *hub_};
-		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily}) {
+		                              host_, *queues_, *hub_, &settings_};
+		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateSettingsUiFamily, &CreateUiFamily, &CreateOverlayFamily,
+		                    &CreateNetworkFamily, &CreateLocalizationFamily}) {
 			if (std::unique_ptr<ServiceFamily> family = create(context)) {
 				AddFamily(std::move(family));
 			}

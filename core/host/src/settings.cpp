@@ -16,6 +16,7 @@ bool ParseLogLevel(std::string_view text, LoaderLogLevel& out) noexcept {
 	if (text == "warn") { out = LoaderLogLevel::Warn; return true; }
 	if (text == "info") { out = LoaderLogLevel::Info; return true; }
 	if (text == "debug") { out = LoaderLogLevel::Debug; return true; }
+	if (text == "trace") { out = LoaderLogLevel::Trace; return true; }
 	return false;
 }
 
@@ -58,6 +59,27 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		settings.enableHooks = hooks.value;
 	} else {
 		note("core.enable_hooks", hooks.status);
+	}
+	if (const auto noDialogs = document.GetBool("core.no_dialogs"); noDialogs.ok()) {
+		settings.noDialogs = noDialogs.value;
+	} else {
+		note("core.no_dialogs", noDialogs.status);
+	}
+	if (const auto crashDumps = document.GetBool("core.crash_dumps"); crashDumps.ok()) {
+		settings.crashDumps = crashDumps.value;
+	} else {
+		note("core.crash_dumps", crashDumps.status);
+	}
+
+	if (const auto allowGlobal = document.GetBool("plugins.allow_global_extensions"); allowGlobal.ok()) {
+		settings.allowGlobalExtensions = allowGlobal.value;
+	} else {
+		note("plugins.allow_global_extensions", allowGlobal.status);
+	}
+	if (const auto allowMod = document.GetBool("plugins.allow_mod_extensions"); allowMod.ok()) {
+		settings.allowModExtensions = allowMod.value;
+	} else {
+		note("plugins.allow_mod_extensions", allowMod.status);
 	}
 
 	if (const auto order = document.GetStringList("plugins.load_order"); order.ok()) {
@@ -114,6 +136,16 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		settings.dataDirectory = path.is_absolute() ? path : baseDirectory / path;
 	} else {
 		note("paths.data_dir", dir.status);
+	}
+	if (const auto probes = document.GetBool("diagnostics.probes"); probes.ok()) {
+		settings.diagnosticsProbes = probes.value;
+	} else {
+		note("diagnostics.probes", probes.status);
+	}
+	if (const auto hotkey = document.GetString("ui.settings_hotkey"); hotkey.ok() && !hotkey.value.empty()) {
+		settings.settingsHotkey = hotkey.value;
+	} else {
+		note("ui.settings_hotkey", hotkey.status);
 	}
 	return settings;
 }

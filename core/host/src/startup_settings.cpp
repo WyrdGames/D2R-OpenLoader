@@ -55,11 +55,13 @@ LaunchScope ResolveLaunchScope(const EnvLookup& env) {
 
 StartupSettings ReadStartupSettings(const LaunchScope& launch, const HostSettings& host, uintptr_t imageBase) {
 	StartupSettings result;
-	LoaderSettings& settings = result.loader;
-	settings.gameDirectory   = launch.gameDirectory;
-	settings.activeMod       = launch.activeMod;
-	settings.exeBase         = imageBase;
-	settings.loadOrder       = host.loadOrder;
+	LoaderSettings& settings       = result.loader;
+	settings.gameDirectory         = launch.gameDirectory;
+	settings.activeMod             = launch.activeMod;
+	settings.allowModExtensions    = host.allowModExtensions;
+	settings.allowGlobalExtensions = host.allowGlobalExtensions;
+	settings.exeBase               = imageBase;
+	settings.loadOrder             = host.loadOrder;
 	if (launch.activeMod.empty()) {
 		return result;
 	}
