@@ -174,6 +174,8 @@ struct SettingsUiImGui {
 	bool (*sliderInt)(const char* label, int* value, int minValue, int maxValue, const char* format) = nullptr;
 	bool (*selectable)(const char* label, bool selected, int flags, const UiVec2* size)     = nullptr;
 	bool (*invisibleButton)(const char* strId, const UiVec2* size)                          = nullptr;
+	bool (*inputText)(const char* label, char* buf, size_t bufSize, int flags, void* cb, void* userData) = nullptr;
+	void (*setClipboardText)(const char* text)                                              = nullptr;
 	bool (*collapsingHeader)(const char* label, int flags)                                  = nullptr;
 	bool (*isItemHovered)(int flags)                                                        = nullptr;
 	void (*beginTooltip)()                                                                  = nullptr;
@@ -505,6 +507,7 @@ struct LoaderSettingsDraft {
 	FaultPolicy    defaultFaultPolicy         = FaultPolicy::Disable;
 	bool           diagnosticsProbes          = false;
 	std::string    settingsHotkey             = "F10";
+	bool           showMultiplayerButton      = true;
 	bool           backupEnabled              = false;
 	uint32_t       backupMaxBackups           = backup::kDefaultMaxBackups;
 	bool           backupIncludeSharedStashes = true;
@@ -523,6 +526,7 @@ struct LoaderSettingsDraft {
 		draft.defaultFaultPolicy         = settings.defaultFaultPolicy;
 		draft.diagnosticsProbes          = settings.diagnosticsProbes;
 		draft.settingsHotkey             = settings.settingsHotkey;
+		draft.showMultiplayerButton      = settings.showMultiplayerButton;
 		draft.backupEnabled              = settings.backupEnabled;
 		draft.backupMaxBackups           = settings.backupMaxBackups;
 		draft.backupIncludeSharedStashes = settings.backupIncludeSharedStashes;
@@ -618,7 +622,8 @@ struct SettingsDraftState {
 		       || loaderDraft.allowModExtensions != loaderCommitted.allowModExtensions
 		       || loaderDraft.defaultFaultPolicy != loaderCommitted.defaultFaultPolicy
 		       || loaderDraft.diagnosticsProbes != loaderCommitted.diagnosticsProbes
-		       || loaderDraft.settingsHotkey != loaderCommitted.settingsHotkey;
+		       || loaderDraft.settingsHotkey != loaderCommitted.settingsHotkey
+		       || loaderDraft.showMultiplayerButton != loaderCommitted.showMultiplayerButton;
 	}
 
 	[[nodiscard]] bool HasBackupChanges() const noexcept {
@@ -661,6 +666,7 @@ struct SettingsDraftState {
 			loaderDraft.defaultFaultPolicy    = defaults.defaultFaultPolicy;
 			loaderDraft.diagnosticsProbes     = defaults.diagnosticsProbes;
 			loaderDraft.settingsHotkey        = defaults.settingsHotkey;
+			loaderDraft.showMultiplayerButton = defaults.showMultiplayerButton;
 			break;
 		}
 		case SettingsTab::Gameplay:
@@ -757,6 +763,9 @@ struct SettingsDraftState {
 		}
 		if (loaderDraft.settingsHotkey != loaderCommitted.settingsHotkey) {
 			edits.push_back({"ui", "settings_hotkey", loaderDraft.settingsHotkey});
+		}
+		if (loaderDraft.showMultiplayerButton != loaderCommitted.showMultiplayerButton) {
+			edits.push_back({"ui", "show_multiplayer_button", loaderDraft.showMultiplayerButton});
 		}
 		if (loaderDraft.backupEnabled != loaderCommitted.backupEnabled) {
 			edits.push_back({"backup", "enabled", loaderDraft.backupEnabled});
@@ -883,6 +892,10 @@ void RenderAboutTab(const SettingsUiImGui& ui, const SettingsUiRuntimeContext& c
 void                   OpenShellPath(const std::filesystem::path& path) noexcept;
 void                   OpenShellUrl(const char* url) noexcept;
 [[nodiscard]] uint32_t ParseHotkeyVirtualKey(std::string_view keyName) noexcept;
+
+[[nodiscard]] bool ShowMultiplayerButton() noexcept;
+[[nodiscard]] bool IsSettingsUiOpen() noexcept;
+[[nodiscard]] bool IsCharacterSelectVisible() noexcept;
 
 }
 

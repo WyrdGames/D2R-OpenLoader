@@ -4,6 +4,7 @@
 #include <openloader/core/load_order.h>
 #include <openloader/core/manifest.h>
 #include <openloader/core/mod_info.h>
+#include <openloader/core/multiplayer_ui.h>
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
@@ -300,7 +301,11 @@ void TestHostSettings() {
 	CHECK(defaults.allowModExtensions);
 	CHECK(!defaults.diagnosticsProbes);
 	CHECK(defaults.hideCharSelectOnlineTabs);
+	CHECK(defaults.showMultiplayerButton);
 	CHECK_EQ(defaults.settingsHotkey, std::string("F10"));
+	CHECK_EQ(defaults.multiplayerHostPort, uint16_t {4000});
+	CHECK(defaults.multiplayerRecentIps.empty());
+	CHECK(!defaults.multiplayerAllowLan);
 	CHECK(!defaults.backupEnabled);
 	CHECK_EQ(defaults.backupMaxBackups, 10u);
 	CHECK(defaults.backupIncludeSharedStashes);
@@ -321,6 +326,11 @@ void TestHostSettings() {
 			"[ui]\n"
 			"settings_hotkey = \"F11\"\n"
 			"hide_charselect_online_tabs = false\n"
+			"show_multiplayer_button = false\n"
+			"[multiplayer]\n"
+			"host_port = 4001\n"
+			"recent_ips = \"127.0.0.1:4000,192.168.1.42:4001\"\n"
+			"allow_lan = true\n"
 			"[backup]\n"
 			"enabled = true\n"
 			"max_backups = 25\n"
@@ -334,7 +344,11 @@ void TestHostSettings() {
 	CHECK(!parsed.allowModExtensions);
 	CHECK(parsed.diagnosticsProbes);
 	CHECK(!parsed.hideCharSelectOnlineTabs);
+	CHECK(!parsed.showMultiplayerButton);
 	CHECK_EQ(parsed.settingsHotkey, std::string("F11"));
+	CHECK_EQ(parsed.multiplayerHostPort, uint16_t {4001});
+	CHECK_EQ(parsed.multiplayerRecentIps, std::string("127.0.0.1:4000,192.168.1.42:4001"));
+	CHECK(parsed.multiplayerAllowLan);
 	CHECK(parsed.backupEnabled);
 	CHECK_EQ(parsed.backupMaxBackups, 25u);
 	CHECK(!parsed.backupIncludeSharedStashes);
@@ -354,6 +368,19 @@ void TestHostSettings() {
 	CHECK_EQ(backupHigh.backupMaxBackups, 10u);
 	CHECK_EQ(backupHigh.warnings.size(), size_t {1});
 
+	const auto mpPortMin = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 1024\n"), L"C:\\Base");
+	CHECK_EQ(mpPortMin.multiplayerHostPort, uint16_t {1024});
+	CHECK(mpPortMin.warnings.empty());
+	const auto mpPortMax = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 65535\n"), L"C:\\Base");
+	CHECK_EQ(mpPortMax.multiplayerHostPort, uint16_t {65535});
+	CHECK(mpPortMax.warnings.empty());
+	const auto mpPortLow = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 1023\n"), L"C:\\Base");
+	CHECK_EQ(mpPortLow.multiplayerHostPort, uint16_t {4000});
+	CHECK_EQ(mpPortLow.warnings.size(), size_t {1});
+	const auto mpPortHigh = ParseHostSettings(ConfigDocument::Parse("[multiplayer]\nhost_port = 65536\n"), L"C:\\Base");
+	CHECK_EQ(mpPortHigh.multiplayerHostPort, uint16_t {4000});
+	CHECK_EQ(mpPortHigh.warnings.size(), size_t {1});
+
 	const auto badTypes = ParseHostSettings(
 		ConfigDocument::Parse(
 			"[core]\n"
@@ -367,6 +394,11 @@ void TestHostSettings() {
 			"[ui]\n"
 			"settings_hotkey = 123\n"
 			"hide_charselect_online_tabs = \"no\"\n"
+			"show_multiplayer_button = \"no\"\n"
+			"[multiplayer]\n"
+			"host_port = \"4000\"\n"
+			"recent_ips = 123\n"
+			"allow_lan = \"yes\"\n"
 			"[backup]\n"
 			"enabled = \"yes\"\n"
 			"max_backups = \"10\"\n"
@@ -378,11 +410,15 @@ void TestHostSettings() {
 	CHECK(badTypes.allowModExtensions);
 	CHECK(!badTypes.diagnosticsProbes);
 	CHECK(badTypes.hideCharSelectOnlineTabs);
+	CHECK(badTypes.showMultiplayerButton);
 	CHECK_EQ(badTypes.settingsHotkey, std::string("F10"));
+	CHECK_EQ(badTypes.multiplayerHostPort, uint16_t {4000});
+	CHECK(badTypes.multiplayerRecentIps.empty());
+	CHECK(!badTypes.multiplayerAllowLan);
 	CHECK(!badTypes.backupEnabled);
 	CHECK_EQ(badTypes.backupMaxBackups, 10u);
 	CHECK(badTypes.backupIncludeSharedStashes);
-	CHECK_EQ(badTypes.warnings.size(), size_t {10});
+	CHECK_EQ(badTypes.warnings.size(), size_t {14});
 }
 
 void TestSettingsDraftBackup() {
@@ -641,6 +677,116 @@ void TestSettingsPanelStateMachine() {
 	CHECK(!sm.pendingOpenTab.has_value());
 	CHECK_EQ(sm.pendingOpenTtl, 0u);
 	CHECK(sm.activeTab == SettingsTab::GameCreation);
+}
+
+void TestSettingsDraftMultiplayerButton() {
+	using settings_ui::LoaderSettingsDraft;
+	using settings_ui::SettingsDraftState;
+	using settings_ui::SettingsTab;
+
+	HostSettings host;
+	host.showMultiplayerButton = false;
+	const LoaderSettingsDraft fromHost = LoaderSettingsDraft::FromHostSettings(host);
+	CHECK(!fromHost.showMultiplayerButton);
+
+	SettingsDraftState state;
+	CHECK(state.loaderCommitted.showMultiplayerButton);
+	CHECK(state.loaderDraft.showMultiplayerButton);
+	CHECK(!state.HasGeneralChanges());
+
+	state.loaderDraft.showMultiplayerButton = false;
+	CHECK(state.HasGeneralChanges());
+	CHECK(state.HasTabChanges(SettingsTab::General));
+	CHECK(!state.HasBackupChanges());
+	CHECK(!state.ChangedSettingsRequireRestart());
+
+	const auto edits = state.BuildLoaderEdits();
+	CHECK_EQ(edits.size(), size_t {1});
+	CHECK_EQ(edits[0].section, std::string("ui"));
+	CHECK_EQ(edits[0].key, std::string("show_multiplayer_button"));
+	CHECK(std::holds_alternative<bool>(edits[0].value) && !std::get<bool>(edits[0].value));
+
+	state.ResetTabToDefaults(SettingsTab::General);
+	CHECK(state.loaderDraft.showMultiplayerButton);
+	CHECK(!state.HasGeneralChanges());
+}
+
+void TestMultiplayerUiHelpers() {
+	using namespace multiplayer_ui;
+
+	uint16_t port = 0;
+	CHECK(ParsePort("1024", port) && port == 1024u);
+	CHECK(ParsePort("4000", port) && port == 4000u);
+	CHECK(ParsePort("65535", port) && port == 65535u);
+	CHECK(ParsePort(" 4001 ", port) && port == 4001u);
+	CHECK(!ParsePort("", port));
+	CHECK(!ParsePort("0", port));
+	CHECK(!ParsePort("80", port));
+	CHECK(!ParsePort("1023", port));
+	CHECK(!ParsePort("65536", port));
+	CHECK(!ParsePort("04000", port));
+	CHECK(!ParsePort("abc", port));
+
+	ParsedEndpoint ep;
+	CHECK(ParseTcpIpEndpoint("127.0.0.1", ep));
+	CHECK_EQ(ep.ipv4, std::string("127.0.0.1"));
+	CHECK_EQ(ep.port, uint16_t {4000});
+
+	CHECK(ParseTcpIpEndpoint("192.168.1.5:4001", ep));
+	CHECK_EQ(ep.ipv4, std::string("192.168.1.5"));
+	CHECK_EQ(ep.port, uint16_t {4001});
+	CHECK_EQ(FormatEndpoint(ep), std::string("192.168.1.5:4001"));
+
+	CHECK(!ParseTcpIpEndpoint("", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:0", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:65536", ep));
+	CHECK(!ParseTcpIpEndpoint("127.0.0.1:04000", ep));
+	CHECK(!ParseTcpIpEndpoint("256.0.0.1", ep));
+	CHECK(!ParseTcpIpEndpoint("127.00.0.1", ep));
+	CHECK(!ParseTcpIpEndpoint("0.0.0.0", ep));
+	CHECK(!ParseTcpIpEndpoint("255.255.255.255", ep));
+	CHECK(!ParseTcpIpEndpoint("localhost:4000", ep));
+	CHECK(!ParseTcpIpEndpoint("[::1]:4000", ep));
+
+	CHECK(IsLoopbackOrPrivateIpv4("127.0.0.1"));
+	CHECK(IsLoopbackOrPrivateIpv4("10.0.0.1"));
+	CHECK(IsLoopbackOrPrivateIpv4("172.16.0.1"));
+	CHECK(IsLoopbackOrPrivateIpv4("172.31.255.254"));
+	CHECK(IsLoopbackOrPrivateIpv4("192.168.1.42"));
+	CHECK(IsLoopbackOrPrivateIpv4("169.254.1.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("172.15.255.255"));
+	CHECK(!IsLoopbackOrPrivateIpv4("172.32.0.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("1.1.1.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("8.8.8.8"));
+	CHECK(!IsLoopbackOrPrivateIpv4("0.0.0.0"));
+	CHECK(!IsLoopbackOrPrivateIpv4("224.0.0.1"));
+	CHECK(!IsLoopbackOrPrivateIpv4("255.255.255.255"));
+	CHECK(!IsLoopbackOrPrivateIpv4("not-an-ip"));
+
+	std::vector<std::string> recent = ParseRecentIps("127.0.0.1, 192.168.1.5:4001, bad, 127.0.0.1:4000");
+	CHECK_EQ(recent.size(), size_t {2});
+	CHECK_EQ(recent[0], std::string("127.0.0.1:4000"));
+	CHECK_EQ(recent[1], std::string("192.168.1.5:4001"));
+	CHECK_EQ(SerializeRecentIps(recent), std::string("127.0.0.1:4000,192.168.1.5:4001"));
+
+	CHECK(AddRecentIp(recent, "192.168.1.5:4001"));
+	CHECK_EQ(recent.size(), size_t {2});
+	CHECK_EQ(recent[0], std::string("192.168.1.5:4001"));
+	CHECK_EQ(recent[1], std::string("127.0.0.1:4000"));
+	CHECK(!AddRecentIp(recent, "invalid"));
+
+	for (int i = 1; i <= 10; ++i) {
+		CHECK(AddRecentIp(recent, "10.0.0." + std::to_string(i)));
+	}
+	CHECK_EQ(recent.size(), kMaxRecentIps);
+	CHECK_EQ(recent.front(), std::string("10.0.0.10:4000"));
+	CHECK_EQ(recent.back(), std::string("10.0.0.3:4000"));
+
+	CHECK(RemoveRecentIp(recent, "10.0.0.10"));
+	CHECK_EQ(recent.size(), kMaxRecentIps - 1u);
+	CHECK_EQ(recent.front(), std::string("10.0.0.9:4000"));
+	CHECK(!RemoveRecentIp(recent, "10.0.0.99:4000"));
 }
 
 void TestModInfoJson() {
@@ -1113,6 +1259,8 @@ int main() {
 	TestStartupSettings();
 	TestHostSettings();
 	TestSettingsDraftBackup();
+	TestSettingsDraftMultiplayerButton();
+	TestMultiplayerUiHelpers();
 	TestD2rWidgetRectConversion();
 	TestSettingsPanelStateMachine();
 	TestModInfoJson();

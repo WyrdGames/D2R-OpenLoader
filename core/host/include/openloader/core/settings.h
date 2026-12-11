@@ -45,6 +45,10 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //             max_backups = 10               1..100
 //             include_shared_stashes = true
 struct HostSettings {
+	static constexpr uint16_t kDefaultMultiplayerHostPort = 4000;
+	static constexpr uint16_t kMinMultiplayerHostPort     = 1024;
+	static constexpr uint16_t kMaxMultiplayerHostPort     = 65535;
+
 	LoaderLogLevel           logLevel                   = LoaderLogLevel::Info;
 	bool                     enableHooks                = true;
 	bool                     noDialogs                  = false;
@@ -53,7 +57,11 @@ struct HostSettings {
 	bool                     allowModExtensions         = true;
 	bool                     diagnosticsProbes          = false;
 	bool                     hideCharSelectOnlineTabs   = true;
+	bool                     showMultiplayerButton      = true;
 	std::string              settingsHotkey             = "F10";
+	uint16_t                 multiplayerHostPort        = kDefaultMultiplayerHostPort;
+	std::string              multiplayerRecentIps;
+	bool                     multiplayerAllowLan        = false;
 	bool                     backupEnabled              = false;
 	uint32_t                 backupMaxBackups           = 10;
 	bool                     backupIncludeSharedStashes = true;

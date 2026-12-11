@@ -242,6 +242,10 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 			} catch (...) {
 			}
 		}
+
+		DrawCheckboxRow(ui, rowId++, controlX, "Show CharSelect Multiplayer button",
+		                "Show the Multiplayer button on the character select screen (applied immediately on Apply).",
+		                false, state.loaderDraft.showMultiplayerButton);
 	}
 }
 

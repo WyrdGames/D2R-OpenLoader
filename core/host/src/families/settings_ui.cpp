@@ -8,6 +8,7 @@
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/game_symbols.h>
 #include <openloader/core/log.h>
+#include <openloader/core/multiplayer_ui.h>
 #include <openloader/core/service_family.h>
 #include <openloader/core/settings_ui.h>
 #include <openloader/core/startup_settings.h>
@@ -328,6 +329,10 @@ void PopColorsIfAny(const settings_ui::SettingsUiImGui& ui, int count) noexcept 
 	}
 }
 
+class SettingsUiFamily;
+
+std::atomic<SettingsUiFamily*> g_activeSettingsUi {nullptr};
+
 class SettingsUiFamily final : public ServiceFamily, public internal::GameEventSink, public internal::LifecycleSink {
 public:
 	SettingsUiFamily(Core& core, CoreEventHub& events, const GameSymbols& symbols, const HostSettings& initialSettings,
@@ -367,10 +372,34 @@ public:
 		}
 
 		state_.hasActiveMod = !activeMod_.empty() && !modConfigTomlPath_.empty();
+		showMultiplayerButton_.store(initialSettings_.showMultiplayerButton, std::memory_order_relaxed);
 		ReloadDraftsFromDisk();
+		g_activeSettingsUi.store(this, std::memory_order_release);
 	}
 
-	~SettingsUiFamily() override { Stop(); }
+	~SettingsUiFamily() override {
+		Stop();
+		SettingsUiFamily* expected = this;
+		g_activeSettingsUi.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+	}
+
+	[[nodiscard]] bool ShowMultiplayerButton() const noexcept {
+		return showMultiplayerButton_.load(std::memory_order_acquire);
+	}
+
+	[[nodiscard]] bool IsOpen() const noexcept { return panelOpenAtomic_.load(std::memory_order_acquire); }
+
+	[[nodiscard]] bool IsCharacterSelectVisible() noexcept {
+		if (InActiveGame() || nativeWidgetFaulted_.load(std::memory_order_acquire)) {
+			return false;
+		}
+		if (IsPanelVisibleAndActive("CharacterDifficultyModal")
+		    || IsPanelVisibleAndActive("ConfirmationModal")) {
+			return false;
+		}
+		return IsPanelVisibleAndActive("CharacterSelectPanel") || IsPanelVisibleAndActive("MainMenuPanel")
+		       || IsPanelVisibleAndActive("MainMenuButtonRibbon") || IsPanelVisibleAndActive("OnlineGameSettingsPanel");
+	}
 
 	bool Start() {
 		if (!events_.Subscribe(*this)) {
@@ -449,7 +478,8 @@ public:
 		const bool charSelectVisible     = IsCharacterSelectVisible();
 		const bool panelVisibleAndActive = charSelectVisible && IsPanelVisibleAndActive("OnlineGameSettingsPanel");
 
-		if (pendingHotkeyToggle_.exchange(false, std::memory_order_acq_rel) && charSelectVisible) {
+		if (!multiplayer_ui::IsMultiplayerUiOpen()
+		    && pendingHotkeyToggle_.exchange(false, std::memory_order_acq_rel) && charSelectVisible) {
 			if (panelVisibleAndActive) {
 				(void)SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
 			} else if (SendUiMessage("PanelManager", "OpenPanel", "OnlineGameSettingsPanel")) {
@@ -486,6 +516,9 @@ public:
 
 	bool onKeyEvent(uint32_t virtualKey, bool down) noexcept override {
 		if (!IsCharacterSelectVisible()) {
+			return false;
+		}
+		if (multiplayer_ui::IsMultiplayerUiOpen()) {
 			return false;
 		}
 		if (down && virtualKey == hotkeyVk_.load(std::memory_order_relaxed)) {
@@ -604,21 +637,10 @@ private:
 	void SyncLiveSettings() noexcept {
 		hotkeyVk_.store(settings_ui::ParseHotkeyVirtualKey(state_.loaderCommitted.settingsHotkey),
 		                std::memory_order_relaxed);
+		showMultiplayerButton_.store(state_.loaderCommitted.showMultiplayerButton, std::memory_order_release);
 		backupMaxBackups_.store(state_.loaderCommitted.backupMaxBackups, std::memory_order_relaxed);
 		backupIncludeSharedStashes_.store(state_.loaderCommitted.backupIncludeSharedStashes, std::memory_order_relaxed);
 		backupEnabled_.store(state_.loaderCommitted.backupEnabled, std::memory_order_release);
-	}
-
-	[[nodiscard]] bool IsCharacterSelectVisible() noexcept {
-		if (InActiveGame() || nativeWidgetFaulted_.load(std::memory_order_acquire)) {
-			return false;
-		}
-		if (IsPanelVisibleAndActive("CharacterDifficultyModal")
-		    || IsPanelVisibleAndActive("ConfirmationModal")) {
-			return false;
-		}
-		return IsPanelVisibleAndActive("CharacterSelectPanel") || IsPanelVisibleAndActive("MainMenuPanel")
-		       || IsPanelVisibleAndActive("MainMenuButtonRibbon") || IsPanelVisibleAndActive("OnlineGameSettingsPanel");
 	}
 
 	void ReloadDraftsFromDisk() noexcept {
@@ -1017,11 +1039,31 @@ private:
 	std::atomic<bool>                      pendingCloseRequest_ {false};
 	std::atomic<bool>                      pendingBackupRefresh_ {false};
 	std::atomic<uint32_t>                  hotkeyVk_ {VK_F10};
+	std::atomic<bool>                      showMultiplayerButton_ {true};
 	std::atomic<bool>                      backupEnabled_ {false};
 	std::atomic<uint32_t>                  backupMaxBackups_ {backup::kDefaultMaxBackups};
 	std::atomic<bool>                      backupIncludeSharedStashes_ {true};
 	std::mutex                             backupMutex_;
 };
+
+}
+
+namespace settings_ui {
+
+bool ShowMultiplayerButton() noexcept {
+	SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
+	return active == nullptr || active->ShowMultiplayerButton();
+}
+
+bool IsSettingsUiOpen() noexcept {
+	SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
+	return active != nullptr && active->IsOpen();
+}
+
+bool IsCharacterSelectVisible() noexcept {
+	SettingsUiFamily* active = g_activeSettingsUi.load(std::memory_order_acquire);
+	return active != nullptr && active->IsCharacterSelectVisible();
+}
 
 }
 

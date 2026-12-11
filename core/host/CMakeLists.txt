@@ -16,6 +16,7 @@ add_library(ol_core STATIC
     src/families/items.cpp
     src/families/item_game.cpp
     src/families/localization.cpp
+    src/families/multiplayer_ui.cpp
     src/families/network.cpp
     src/families/network_game.cpp
     src/families/overlay.cpp
@@ -28,6 +29,7 @@ add_library(ol_core STATIC
     src/families/settings_ui_gameplay.cpp
     src/families/settings_ui_general.cpp
     src/families/settings_ui_theme.cpp
+    src/families/tcpip_launch.cpp
     src/families/ui.cpp
     src/families/units_inventory_game.cpp
     src/file_hash.cpp
@@ -62,6 +64,9 @@ target_compile_options(openloader-dump PRIVATE /W4 /permissive- /utf-8)
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api ol_backup ol_dump_helper_lib PRIVATE ol_frontend_v1 ol_ui_ext ol_mpq tomlplusplus_headers bcrypt dbghelp shell32 ole32)
+if(WIN32)
+    target_link_libraries(ol_core PRIVATE iphlpapi)
+endif()
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 execute_process(
     COMMAND git rev-parse --short HEAD

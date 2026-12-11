@@ -50,5 +50,6 @@ std::unique_ptr<ServiceFamily> CreateNetworkFamily(ServiceFamilyContext& context
 std::unique_ptr<ServiceFamily> CreateOverlayFamily(ServiceFamilyContext& context);  // Overlay 20
 std::unique_ptr<ServiceFamily> CreateLocalizationFamily(ServiceFamilyContext& context); // Localization 14
 std::unique_ptr<ServiceFamily> CreateSettingsUiFamily(ServiceFamilyContext& context);
+std::unique_ptr<ServiceFamily> CreateMultiplayerUiFamily(ServiceFamilyContext& context);
 
 }

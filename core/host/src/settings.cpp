@@ -153,6 +153,28 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 	} else {
 		note("ui.hide_charselect_online_tabs", hideTabs.status);
 	}
+	if (const auto showMp = document.GetBool("ui.show_multiplayer_button"); showMp.ok()) {
+		settings.showMultiplayerButton = showMp.value;
+	} else {
+		note("ui.show_multiplayer_button", showMp.status);
+	}
+	if (const auto hostPort = document.GetInt("multiplayer.host_port", HostSettings::kMinMultiplayerHostPort,
+	                                          HostSettings::kMaxMultiplayerHostPort);
+	    hostPort.ok()) {
+		settings.multiplayerHostPort = static_cast<uint16_t>(hostPort.value);
+	} else {
+		note("multiplayer.host_port", hostPort.status);
+	}
+	if (const auto recentIps = document.GetString("multiplayer.recent_ips"); recentIps.ok()) {
+		settings.multiplayerRecentIps = recentIps.value;
+	} else {
+		note("multiplayer.recent_ips", recentIps.status);
+	}
+	if (const auto allowLan = document.GetBool("multiplayer.allow_lan"); allowLan.ok()) {
+		settings.multiplayerAllowLan = allowLan.value;
+	} else {
+		note("multiplayer.allow_lan", allowLan.status);
+	}
 	if (const auto backupEnabled = document.GetBool("backup.enabled"); backupEnabled.ok()) {
 		settings.backupEnabled = backupEnabled.value;
 	} else {
