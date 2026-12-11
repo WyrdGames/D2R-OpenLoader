@@ -2,6 +2,7 @@
 #pragma once
 
 #include "protos.hpp"
+#include "statlist_graph.hpp"
 #include "trace.hpp"
 
 #include "openloader/compat/d2rcore_seam.h"
@@ -13,7 +14,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <vector>
 #include <vector>
 
 namespace oracle {
@@ -30,6 +30,10 @@ inline constexpr std::string_view kForwarded = "forwarded";
 inline constexpr std::string_view kForwardArgsDiffer = "forward_args_differ";
 inline constexpr std::string_view kFakeAgrees = "fake_agrees";
 inline constexpr std::string_view kFakeDiffers = "fake_differs";
+
+// Leading detail text of the two no_comparison verdicts of a stat-list graph replay.
+inline constexpr std::string_view kGraphNoOp = "no-op";
+inline constexpr std::string_view kGraphCallbacksUnrecorded = "callbacks_unrecorded";
 
 bool pointer_like(uint64_t v);
 
@@ -189,6 +193,12 @@ public:
         stat_fields_ = std::move(fields);
     }
 
+    // Calls with an entry graph in `graphs` are replayed on it; the set outlives the engine.
+    void set_graphs(const GraphSet *graphs, GraphLayout layout) {
+        graphs_ = graphs;
+        graph_layout_ = std::move(layout);
+    }
+
     // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
     bool opaque_handle(uint64_t addr) const;
 
@@ -199,6 +209,7 @@ private:
         std::string blocked;
     };
     Outcome step_call(const Call &c, RawPointers *raw);
+    Outcome step_graph(const Call &c, const Graph &in, const GraphExport &graph, RawPointers *raw);
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v) const;
     uint64_t resolve_embedded(uint64_t v) const;
@@ -224,6 +235,9 @@ private:
     std::set<uint32_t> stat_ords_;
     std::vector<StatField> stat_fields_;
     const Protos &protos_;
+    const GraphSet *graphs_ = nullptr;
+    GraphLayout graph_layout_;
+    GraphMemory graph_memory_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
     std::unordered_map<uint64_t, uint64_t> ours_to_rec_;

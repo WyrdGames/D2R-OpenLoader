@@ -8,7 +8,13 @@
 
 namespace oracle {
 
-// Binds the ItemStatCost row getters to a private table dump (manifest.jsonl in dir); *contexts counts the data contexts loaded.
-bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, size_t *contexts, std::string *error);
+// The data contexts loaded per table.
+struct TableContexts {
+    size_t item_stat_cost = 0;
+    size_t char_stats = 0;
+};
+
+// Binds the ItemStatCost and, when the dump has it, CharStats row getters to a private table dump (manifest.jsonl in dir).
+bool bind_table_rows(const std::string &dir, ol_cr_bindings_t *bindings, TableContexts *contexts, std::string *error);
 
 } // namespace oracle
