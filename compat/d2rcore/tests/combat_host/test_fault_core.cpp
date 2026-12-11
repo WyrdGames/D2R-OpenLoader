@@ -6,6 +6,7 @@
 #include "openloader/compat/fault_core.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -32,8 +33,12 @@ struct Handler final : FaultHandler {
 	void end_process(const char* where, const void* pointers) noexcept override {
 		++ended;
 		seen = pointers;
+#if defined(__unix__)
 		if (pipeFd >= 0 && where) (void)!write(pipeFd, where, std::strlen(where));
-		if (!returns) _exit(7);
+#else
+		(void)where;
+#endif
+		if (!returns) std::_Exit(7);
 	}
 };
 
