@@ -1,6 +1,8 @@
 #include <openloader/core/host_session.h>
 #include <openloader/core/startup_settings.h>
 
+#include "companion_resources.h"
+
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
@@ -64,7 +66,8 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	                             attach.configPath.empty() ? Utf8Path(attach.pluginDir).parent_path()
 	                                                       : Utf8Path(attach.configPath).parent_path())),
 	  log_(host, settings_.logLevel),
-	  console_(log_) {
+	  console_(log_),
+	  companions_(std::make_unique<CompanionResourceLoader>(log_)) {
 	CoreOptions options;
 	options.log              = &log_;
 	options.console          = &console_;
@@ -72,6 +75,7 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	options.optionalServices = false; // the host registers optional services per family (core/host/src/families)
 	options.observer         = this;
 	options.router           = &router_;
+	options.companions       = companions_.get();
 	options.faultPolicy      = [this](std::string_view id) { return settings_.FaultPolicyFor(id); };
 	options.gameImageBase    = attach.moduleBase;
 	options.isInGameplay     = [] {

@@ -164,6 +164,7 @@ private:
 	HostSettings                      settings_;
 	HostLogSink                       log_;
 	LogConsoleBackend                 console_;
+	std::unique_ptr<CompanionResourceHook> companions_;
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
 	gamedata::GameData                gamedata_;
