@@ -8,8 +8,7 @@
 #define OPENLOADER_COMPAT_COMBAT_HOST_HPP
 
 #include "combat_core.hpp"
-
-#include <openloader/core/config.h>
+#include "host_sources.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -20,13 +19,6 @@
 struct ol_cr_bindings;
 
 namespace openloader::compat {
-
-// The active mod's d2rloader.toml. No value means no mod is active; an active mod without the file gives an empty document.
-class ModSettingsSource {
-public:
-	virtual ~ModSettingsSource() = default;
-	[[nodiscard]] virtual std::optional<core::ConfigDocument> read() = 0;
-};
 
 // Files of the active mod's resource view, by path relative to the mod root. Asked on every Refresh; with no mod active it
 // answers false.
@@ -41,14 +33,6 @@ class StringSource {
 public:
 	virtual ~StringSource() = default;
 	[[nodiscard]] virtual std::optional<std::string> lookup(std::string_view key) = 0;
-};
-
-class LogSink {
-public:
-	virtual ~LogSink() = default;
-	virtual void info(const char* text) = 0;
-	virtual void warn(const char* text) = 0;
-	virtual void error(const char* text) = 0;
 };
 
 // The Encounter service: the modifier policy it recorded for a monster, and the test-spawn herald it holds for a missile.

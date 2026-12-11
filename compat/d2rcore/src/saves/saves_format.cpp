@@ -29,7 +29,7 @@ bool stash_stream_valid(const uint8_t* data, uint32_t len, bool extendedEnabled)
     if (!version_accepted(rd32(data + 8), extendedEnabled)) return false;
     if (rd32(data + 0x0C) > kStashGoldMax) return false;
     if (rd16(data + 0x10) != len) return false;
-    return data[0x14] <= kStashKindMax;
+    return data[kStashKindOffset] <= kStashKindMax;
 }
 
 uint32_t d2s_checksum(const uint8_t* data, size_t len) {
