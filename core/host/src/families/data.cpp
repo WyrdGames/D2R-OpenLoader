@@ -9,6 +9,7 @@
 #include <openloader_internal/plugin_host.h>
 
 #include <mutex>
+#include <string>
 
 namespace openloader::core {
 
@@ -26,6 +27,7 @@ public:
 	~DataFamily() override {
 		hub_.removeSink(*this);
 		tables_.Disable(D2RL::ServiceId::CustomTable);
+		tables_.Disable(D2RL::ServiceId::DataTable);
 	}
 
 	[[nodiscard]] gamedata::GameRuntime& Runtime() noexcept { return *runtime_; }
@@ -35,7 +37,7 @@ public:
 			context.log.Write(LogLevel::Warn, "Custom tables are unavailable: the host supplies no virtual file system.");
 			return;
 		}
-		if (!hub_.addSink(*this) || !tables_.Enable(provider)) {
+		if (!Listen() || !tables_.Enable(provider)) {
 			context.log.Write(LogLevel::Error, "Custom tables are unavailable: the service could not be enabled.");
 			return;
 		}
@@ -43,17 +45,46 @@ public:
 		context.gamedata.customTables = customTableGame_.get();
 	}
 
+	void ServeDataTables(ServiceFamilyContext& context, gamedata::DataTableProvider& provider) {
+		std::string missing;
+		dataTableGame_ = CreateDataTableGame(context.symbols, missing);
+		if (dataTableGame_ == nullptr) {
+			context.log.Write(LogLevel::Warn, "Data tables are unavailable: the game symbol " + missing + " is not bound.");
+			return;
+		}
+		if (!Listen() || !tables_.Enable(provider)) {
+			context.log.Write(LogLevel::Error, "Data tables are unavailable: the service could not be enabled.");
+			return;
+		}
+		dataTables_                 = &provider;
+		context.gamedata.dataTables = dataTableGame_.get();
+	}
+
 private:
+	bool Listen() noexcept {
+		listening_ = listening_ || hub_.addSink(*this);
+		return listening_;
+	}
+
 	// The host has no "data tables loaded" signal; the first game create is the first point the game's data is surely up.
 	void onGameCreate(uint32_t) noexcept override {
-		if (customTables_ == nullptr) {
+		if (customTables_ == nullptr && dataTables_ == nullptr) {
 			return;
 		}
 		// call_once: a concurrent second game create waits until the first load and dispatch finished.
 		try {
 			std::call_once(loaded_, [this] {
 				lifecycle_.BeginDataTablesLoad();
-				customTables_->LoadTables();
+				if (dataTables_ != nullptr) {
+					dataTables_->LoadState().BeginLoad();
+				}
+				if (customTables_ != nullptr) {
+					customTables_->LoadTables();
+				}
+				// Listeners read the tables from inside the dispatch, so the load ends first.
+				if (dataTables_ != nullptr) {
+					dataTables_->LoadState().EndLoad();
+				}
 				lifecycle_.DispatchDataTablesLoaded();
 			});
 		} catch (...) {
@@ -66,6 +97,9 @@ private:
 	std::unique_ptr<gamedata::GameRuntime>     runtime_;
 	std::unique_ptr<gamedata::CustomTableGame> customTableGame_;
 	gamedata::CustomTableProvider*             customTables_ = nullptr;
+	std::unique_ptr<gamedata::DataTableGame>   dataTableGame_;
+	gamedata::DataTableProvider*               dataTables_ = nullptr;
+	bool                                       listening_  = false;
 	std::once_flag                             loaded_;
 };
 
@@ -80,6 +114,7 @@ std::unique_ptr<ServiceFamily> CreateDataFamily(ServiceFamilyContext& context) {
 	auto family              = std::make_unique<DataFamily>(context, *services);
 	context.gamedata.runtime = &family->Runtime();
 	family->ServeCustomTables(context, gameServices->CustomTables());
+	family->ServeDataTables(context, gameServices->DataTables());
 	return family;
 }
 

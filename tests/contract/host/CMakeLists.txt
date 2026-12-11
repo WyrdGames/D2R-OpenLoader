@@ -91,7 +91,7 @@ if(OPENLOADER_WINDOWS_TARGETS)
         "FAMILY_DATA_FIXTURE_DLL=L\"$<TARGET_FILE:ol_host_fixture_tables>\""
         "FAMILY_DATA_WORK_DIR=L\"${CMAKE_CURRENT_BINARY_DIR}/family-data-work\"")
     add_dependencies(ol_family_data_contract_tests ol_host_fixture_tables)
-    foreach(scenario IN ITEMS unbacked packed_tables missing_txt game_runtime)
+    foreach(scenario IN ITEMS unbacked packed_tables missing_txt game_runtime data_missing_symbol data_tables)
         add_test(NAME contract.family_data.${scenario} COMMAND ol_family_data_contract_tests ${scenario})
         set_tests_properties(contract.family_data.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()

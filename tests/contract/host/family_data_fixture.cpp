@@ -1,10 +1,11 @@
-// Plugin for the data family tests: registers one custom table and records what it reads back.
+// Plugin for the data family tests: registers one custom table, reads the data tables, and records what it gets.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/custom_tables.h>
+#include <D2RLPlugin/data_tables.h>
 #include <D2RLPlugin/lifecycle.h>
 #include <D2RLPlugin/lifecycle_events.h>
 #include <D2RLPlugin/services.h>
@@ -17,6 +18,7 @@
 namespace {
 
 namespace CT = D2RL::CustomTables;
+namespace DT = D2RL::DataTables;
 namespace L  = D2RL::Lifecycle;
 
 struct Row {
@@ -51,6 +53,7 @@ const D2RL::PluginInfo Info {
 
 const D2RL::CustomTableService* g_tables = nullptr;
 CT::TableHandle                 g_table  = CT::InvalidHandle;
+const D2RL::DataTableService*   g_data   = nullptr;
 
 void ReadBank(const D2RL::PluginContext* context, CT::TableBank bank) {
 	CT::TableInfo info {};
@@ -68,6 +71,12 @@ void ReadBank(const D2RL::PluginContext* context, CT::TableBank bank) {
 
 void __cdecl OnTablesLoaded(const D2RL::PluginContext* context, const L::DataTablesLoadedEvent* event, void*) noexcept {
 	Record("tables-loaded:%llu", static_cast<unsigned long long>(event->revision));
+	if (g_data != nullptr) {
+		DT::RowView row {};
+		row.structSize    = DT::RowViewSize;
+		const auto result = g_data->findRowById(context, DT::Bank::Rotw, DT::TableId::Skills, 300, &row);
+		Record("data-loaded:%u:%llu:%u", static_cast<uint32_t>(result), static_cast<unsigned long long>(row.revision), row.rowIndex);
+	}
 	if (g_tables != nullptr) {
 		ReadBank(context, CT::TableBank::Rotw);
 		ReadBank(context, CT::TableBank::Base);
@@ -96,6 +105,10 @@ __declspec(dllexport) bool __cdecl D2RLoaderLoadPlugin(const D2RL::PluginContext
 		const L::GameplayEventListener joined {
 			.structSize = L::GameplayEventListenerSize, .kind = L::GameplayEventKind::GameJoined, .callback = OnJoined};
 		(void)lifecycle->registerGameplayEventListener(context, &joined, &handle);
+	}
+	table = nullptr;
+	if (context->QueryService(D2RL::ServiceId::DataTable, 1, &table) == D2RL::ServiceQueryResult::Success) {
+		g_data = static_cast<const D2RL::DataTableService*>(table);
 	}
 	table             = nullptr;
 	const auto result = context->QueryService(D2RL::ServiceId::CustomTable, 1, &table);

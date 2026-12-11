@@ -8,6 +8,7 @@ add_library(ol_core STATIC
     src/discovery.cpp
     src/families/data.cpp
     src/families/data_game.cpp
+    src/families/data_table_game.cpp
     src/families/game_runtime.cpp
     src/families/input_game.cpp
     src/families/items.cpp
