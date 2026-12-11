@@ -142,6 +142,11 @@ class ItemGame {
 public:
 	virtual ~ItemGame() = default;
 
+	[[nodiscard]] virtual uint64_t Capabilities() const noexcept {
+		return D2RL::Items::ItemServiceCapabilityBit(D2RL::Items::ItemServiceCapability::SharedStashWrite) |
+		       D2RL::Items::ItemServiceCapabilityBit(D2RL::Items::ItemServiceCapability::AffixAugment);
+	}
+
 	// Session.
 	// is 1 (local) or 3 (TCP/IP host).
 	[[nodiscard]] virtual bool Authoritative() noexcept = 0;

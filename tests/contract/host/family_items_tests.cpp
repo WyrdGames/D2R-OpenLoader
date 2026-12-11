@@ -1,4 +1,4 @@
-// Contract test: the item family over a fake game-symbol resolver. ItemInteraction (17) and Inventory (5) enable only when their symbols resolve.
+// Contract test: the item family over a fake game-symbol resolver. ItemInteraction (17), Inventory (5), and Item (15) enable only when their symbols resolve.
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/game_symbols.h>
 #include <openloader/core/host_session.h>
@@ -338,24 +338,36 @@ GAMEDATA_TEST(AnyMissingSymbolDisablesAffectedServices) {
 	CHECK(!names.empty());
 	CHECK(names.count("compat.fn.read_wide_unit_stat") == 1);
 	CHECK(names.count("compat.fn.read_wide_max_durability") == 1);
-	int unitOnlyDisables      = 0;
-	int inventoryOnlyDisables = 0;
+	int unitOnlyDisables  = 0;
+	int inventoryDisables = 0;
+	int itemDisables      = 0;
 	for (const std::string& name : names) {
 		Rig rig;
 		rig.game.omit = name;
 		rig.Start();
-		CHECK(rig.Query(D2RL::ServiceId::Inventory) == D2RL::ServiceQueryResult::Unavailable);
+		const bool interactionOff = rig.Query(D2RL::ServiceId::ItemInteraction) == D2RL::ServiceQueryResult::Unavailable;
+		const bool inventoryOff   = rig.Query(D2RL::ServiceId::Inventory) == D2RL::ServiceQueryResult::Unavailable;
+		const bool itemOff        = rig.Query(D2RL::ServiceId::Item) == D2RL::ServiceQueryResult::Unavailable;
+		CHECK(interactionOff || inventoryOff || itemOff);
 		CHECK(rig.host.log.Contains(name));
-		if (rig.Query(D2RL::ServiceId::ItemInteraction) == D2RL::ServiceQueryResult::Unavailable) {
+		if (interactionOff) {
+			CHECK(inventoryOff);
+			CHECK(itemOff);
 			CHECK(rig.family == nullptr);
 			++unitOnlyDisables;
 		} else {
 			CHECK(rig.family != nullptr);
-			++inventoryOnlyDisables;
+			if (inventoryOff) {
+				++inventoryDisables;
+			}
+			if (itemOff) {
+				++itemDisables;
+			}
 		}
 	}
 	CHECK(unitOnlyDisables > 0);
-	CHECK(inventoryOnlyDisables > 0);
+	CHECK(inventoryDisables > 0);
+	CHECK(itemDisables > 0);
 }
 
 GAMEDATA_TEST(FullResolverEnablesInventory) {
@@ -373,6 +385,7 @@ GAMEDATA_TEST(NoRuntimeEnablesNothing) {
 	CHECK(rig.family == nullptr);
 	CHECK(rig.Query(D2RL::ServiceId::ItemInteraction) == D2RL::ServiceQueryResult::Unavailable);
 	CHECK(rig.Query(D2RL::ServiceId::Inventory) == D2RL::ServiceQueryResult::Unavailable);
+	CHECK(rig.Query(D2RL::ServiceId::Item) == D2RL::ServiceQueryResult::Unavailable);
 }
 
 GAMEDATA_TEST(InventoryQueriesReachFakeGame) {

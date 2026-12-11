@@ -2502,6 +2502,10 @@ Result __cdecl AugmentItemAffix(const PluginContext* ctx, const Items::AffixAugm
 		fail(1);
 		return R(rc);
 	}
+	if ((env.items->Capabilities() & Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment)) == 0) {
+		fail(2);
+		return R(Unsupported);
+	}
 	ItemGame&       items    = *env.items;
 	ItemProvider&   provider = env.Provider();
 	std::lock_guard lock(provider.Mutex());
@@ -2695,20 +2699,32 @@ Result __cdecl AugmentItemAffix(const PluginContext* ctx, const Items::AffixAugm
 	return R(Unavailable);
 }
 
-constexpr D2RL::ItemService Service {
-	D2RL::ItemServiceSize,
-	D2RL::ItemService::AbiVersion,
-	&GetItemInfo,
-	&CreateItem,
-	&EditItem,
-	&DestroyItem,
-	&ExecuteTransaction,
-	&EditNativeItem,
-	&ExecuteExistingItemTransaction,
-	&SplitStack,
-	Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::SharedStashWrite)
-		| Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment),
-	&AugmentItemAffix,
+constexpr uint64_t kCapSharedStashWrite = Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::SharedStashWrite);
+constexpr uint64_t kCapAffixAugment     = Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment);
+
+constexpr D2RL::ItemService MakeServiceTable(uint64_t capabilities) noexcept {
+	const bool hasAffix = (capabilities & kCapAffixAugment) != 0;
+	return {
+		hasAffix ? D2RL::ItemServiceSize : D2RL::ItemServiceCapabilitiesFieldEnd,
+		D2RL::ItemService::AbiVersion,
+		&GetItemInfo,
+		&CreateItem,
+		&EditItem,
+		&DestroyItem,
+		&ExecuteTransaction,
+		&EditNativeItem,
+		&ExecuteExistingItemTransaction,
+		&SplitStack,
+		capabilities,
+		hasAffix ? &AugmentItemAffix : nullptr,
+	};
+}
+
+constexpr D2RL::ItemService ServiceTables[4] {
+	MakeServiceTable(0),
+	MakeServiceTable(kCapSharedStashWrite),
+	MakeServiceTable(kCapAffixAugment),
+	MakeServiceTable(kCapSharedStashWrite | kCapAffixAugment),
 };
 
 bool DefaultNativeHooks(const PluginContext* context) {
@@ -2767,7 +2783,9 @@ const void* ItemProvider::Table() const noexcept {
 	if (game.runtime == nullptr || game.units == nullptr || game.items == nullptr) {
 		return nullptr;
 	}
-	return &Service;
+	const uint64_t caps  = game.items->Capabilities();
+	const size_t   index = ((caps & kCapSharedStashWrite) != 0 ? 1u : 0u) | ((caps & kCapAffixAugment) != 0 ? 2u : 0u);
+	return &ServiceTables[index];
 }
 
 bool ItemProvider::NativeHooks(const D2RL::PluginContext* context) const {

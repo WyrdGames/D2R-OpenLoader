@@ -7,6 +7,7 @@
 #include <openloader/core/log.h>
 #include <openloader/gamedata/gamedata.h>
 
+#include "item_game.h"
 #include "units_inventory_game.h"
 
 #include <memory>
@@ -25,7 +26,7 @@ constexpr uint32_t HostDispatchedContainers = ContainerBit(ItemContainer::Invent
                                               ContainerBit(ItemContainer::PersonalStash) | ContainerBit(ItemContainer::SharedStash) |
                                               ContainerBit(ItemContainer::Belt);
 
-// ItemInteraction (17) and Inventory (5); Item (15) is not served here.
+// ItemInteraction (17), Inventory (5), and Item (15).
 class ItemFamily final : public ServiceFamily, private internal::GameEventSink {
 public:
 	explicit ItemFamily(const ServiceFamilyContext& context) : context_(context), interaction_(HostDispatchedContainers) {}
@@ -73,6 +74,16 @@ public:
 				enabled_.push_back(D2RL::ServiceId::Inventory);
 			}
 		}
+		std::string itemMissing;
+		items_ = CreateItemGame(*context_.symbols, *units_, itemMissing);
+		if (items_ != nullptr) {
+			context_.gamedata.items = items_.get();
+			if (context_.tables.Enable(services->Items())) {
+				enabled_.push_back(D2RL::ServiceId::Item);
+			}
+		} else {
+			NotEnabled("Item (service 15)", itemMissing);
+		}
 		return !enabled_.empty();
 	}
 
@@ -101,6 +112,9 @@ private:
 		if (context_.gamedata.units == units_.get()) {
 			context_.gamedata.units = nullptr;
 		}
+		if (context_.gamedata.items == items_.get()) {
+			context_.gamedata.items = nullptr;
+		}
 		if (context_.gamedata.itemInteractions == &interaction_) {
 			context_.gamedata.itemInteractions = nullptr;
 		}
@@ -113,6 +127,7 @@ private:
 	GridEventInteractionGame                 interaction_;
 	std::unique_ptr<gamedata::GameUnits>     units_;
 	std::unique_ptr<gamedata::InventoryGame> inventory_;
+	std::unique_ptr<gamedata::ItemGame>      items_;
 	std::vector<D2RL::ServiceId>             enabled_;
 	bool                                     subscribed_ = false;
 };
