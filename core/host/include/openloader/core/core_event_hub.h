@@ -58,6 +58,46 @@ public:
 		}
 	}
 
+	void* onSavedPageLoadBegin(void* game, void* player) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (void* token = sink->onSavedPageLoadBegin(game, player)) {
+				return token;
+			}
+		}
+		return nullptr;
+	}
+
+	int32_t onSavedPagePlace(void* token, void* game, void* player, void** item, void** parentSlot) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const int32_t result = sink->onSavedPagePlace(token, game, player, item, parentSlot); result != 0) {
+				return result;
+			}
+		}
+		return 0;
+	}
+
+	int32_t onSavedPageLoadEnd(void* token, int32_t loadSucceeded) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const int32_t result = sink->onSavedPageLoadEnd(token, loadSucceeded); result != 0) {
+				return result;
+			}
+		}
+		return 0;
+	}
+
+	int32_t onNativePageGridDimensions(uint32_t* width, uint32_t* height) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const int32_t result = sink->onNativePageGridDimensions(width, height); result != 0) {
+				return result;
+			}
+		}
+		return 0;
+	}
+
 private:
 	mutable std::shared_mutex       mutex_;
 	std::vector<internal::GameEventSink*> sinks_;

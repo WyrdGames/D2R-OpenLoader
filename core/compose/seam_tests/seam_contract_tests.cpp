@@ -148,17 +148,31 @@ void structSizeGrowth() {
     // Callbacks: written only where both sides fit; the host's tail untouched.
     ol_core_callbacks core{};
     core.onShutdown = [](void) noexcept {};
+    core.onSavedPageLoadBegin = [](void*, void*) noexcept -> void* { return nullptr; };
+    core.onSavedPagePlace = [](void*, void*, void*, void**, void**) noexcept -> int32_t { return 0; };
+    core.onSavedPageLoadEnd = [](void*, int32_t) noexcept -> int32_t { return 0; };
+    core.onNativePageGridDimensions = [](uint32_t*, uint32_t*) noexcept -> int32_t { return 0; };
     writeCallbacks(grownCallbacks.v1, core);
     CHECK(grownCallbacks.v1.structSize == sizeof(ol_core_callbacks));
     CHECK(grownCallbacks.v1.onShutdown == core.onShutdown);
+    CHECK(grownCallbacks.v1.onSavedPageLoadBegin == core.onSavedPageLoadBegin);
+    CHECK(grownCallbacks.v1.onSavedPagePlace == core.onSavedPagePlace);
+    CHECK(grownCallbacks.v1.onSavedPageLoadEnd == core.onSavedPageLoadEnd);
+    CHECK(grownCallbacks.v1.onNativePageGridDimensions == core.onNativePageGridDimensions);
     CHECK(grownCallbacks.futureCallback == &grownCallbacks);
 
     // On error every callback the host sees is null; structSize is kept.
     ol_core_callbacks dirty{};
-    dirty.structSize = OL_CORE_CALLBACKS_V1_SIZE;
+    dirty.structSize = sizeof(ol_core_callbacks);
     dirty.onFrame = [](uint64_t) noexcept {};
+    dirty.onSavedPageLoadBegin = core.onSavedPageLoadBegin;
+    dirty.onSavedPagePlace = core.onSavedPagePlace;
+    dirty.onSavedPageLoadEnd = core.onSavedPageLoadEnd;
+    dirty.onNativePageGridDimensions = core.onNativePageGridDimensions;
     clearCallbacks(&dirty);
-    CHECK(dirty.onFrame == nullptr && dirty.structSize == OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK(dirty.onFrame == nullptr && dirty.onSavedPageLoadBegin == nullptr && dirty.onSavedPagePlace == nullptr &&
+          dirty.onSavedPageLoadEnd == nullptr && dirty.onNativePageGridDimensions == nullptr &&
+          dirty.structSize == sizeof(ol_core_callbacks));
     clearCallbacks(nullptr);
 }
 
@@ -173,6 +187,10 @@ void noExceptionsAcrossAbi() {
     static_assert(std::is_nothrow_invocable_v<ol_ui_frame_cb, uint64_t>);
     static_assert(std::is_nothrow_invocable_v<ol_game_lifecycle_cb, uint32_t>);
     static_assert(std::is_nothrow_invocable_v<ol_shutdown_cb>);
+    static_assert(std::is_nothrow_invocable_v<ol_saved_page_load_begin_cb, void*, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_saved_page_place_cb, void*, void*, void*, void**, void**>);
+    static_assert(std::is_nothrow_invocable_v<ol_saved_page_load_end_cb, void*, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_native_page_grid_dimensions_cb, uint32_t*, uint32_t*>);
     static_assert(std::is_nothrow_invocable_v<ol_task_fn, void*>);
     static_assert(std::is_nothrow_invocable_v<ol_host_attach_fn, const ol_host_attach_info*,
                                               const ol_host_services*, ol_core_callbacks*>);

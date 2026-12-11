@@ -36,12 +36,14 @@ inline bool ordered(const std::string& first, const std::string& second) {
 
 inline bool allCallbacksSet(const ol_core_callbacks& callbacks) {
     return callbacks.onFrame && callbacks.onUiFrame && callbacks.onGameCreate && callbacks.onGameDestroy && callbacks.onShutdown &&
-           callbacks.onOverlayFrame && callbacks.onKeyEvent && callbacks.onUiMessage && callbacks.onItemGridEvent && callbacks.onPluginPacket;
+           callbacks.onOverlayFrame && callbacks.onKeyEvent && callbacks.onUiMessage && callbacks.onItemGridEvent && callbacks.onPluginPacket &&
+           callbacks.onSavedPageLoadBegin && callbacks.onSavedPagePlace && callbacks.onSavedPageLoadEnd && callbacks.onNativePageGridDimensions;
 }
 
 inline bool allCallbacksNull(const ol_core_callbacks& callbacks) {
     return !callbacks.onFrame && !callbacks.onUiFrame && !callbacks.onGameCreate && !callbacks.onGameDestroy && !callbacks.onShutdown &&
-           !callbacks.onOverlayFrame && !callbacks.onKeyEvent && !callbacks.onUiMessage && !callbacks.onItemGridEvent && !callbacks.onPluginPacket;
+           !callbacks.onOverlayFrame && !callbacks.onKeyEvent && !callbacks.onUiMessage && !callbacks.onItemGridEvent && !callbacks.onPluginPacket &&
+           !callbacks.onSavedPageLoadBegin && !callbacks.onSavedPagePlace && !callbacks.onSavedPageLoadEnd && !callbacks.onNativePageGridDimensions;
 }
 
 inline void poisonCallbacks(ol_core_callbacks& callbacks) {
@@ -55,6 +57,10 @@ inline void poisonCallbacks(ol_core_callbacks& callbacks) {
     callbacks.onUiMessage = reinterpret_cast<ol_ui_message_cb>(&poisonCallbacks);
     callbacks.onItemGridEvent = reinterpret_cast<ol_item_grid_event_cb>(&poisonCallbacks);
     callbacks.onPluginPacket = reinterpret_cast<ol_plugin_packet_cb>(&poisonCallbacks);
+    callbacks.onSavedPageLoadBegin = reinterpret_cast<ol_saved_page_load_begin_cb>(&poisonCallbacks);
+    callbacks.onSavedPagePlace = reinterpret_cast<ol_saved_page_place_cb>(&poisonCallbacks);
+    callbacks.onSavedPageLoadEnd = reinterpret_cast<ol_saved_page_load_end_cb>(&poisonCallbacks);
+    callbacks.onNativePageGridDimensions = reinterpret_cast<ol_native_page_grid_dimensions_cb>(&poisonCallbacks);
 }
 
 } // namespace contract
