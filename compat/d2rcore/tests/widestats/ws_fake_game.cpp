@@ -148,8 +148,7 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.StatList.poisonSources", FakeStatList, poisonSources);
     FIELD(b, "game.field.StatList.skill", FakeStatList, skill);
     FIELD(b, "game.field.StatList.level", FakeStatList, level);
-    FIELD(b, "game.field.StatList.activeStates", FakeStatList, activeStates);
-    FIELD(b, "game.field.StatList.changedStates", FakeStatList, changedStates);
+    FIELD(b, "game.field.StatList.activeStates", FakeStatList, stateBits);
 
     FIELD(b, "game.field.Unit.type", FakeUnit, type);
     FIELD(b, "game.field.Unit.classId", FakeUnit, classId);

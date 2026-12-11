@@ -222,6 +222,10 @@ static bool send_state_packet(void* unit, void* client, int32_t stateId,
     return true;
 }
 
+static bool state_bit(const uint32_t* words, int32_t stateId) {
+    return (words[stateId / 32] >> (stateId % 32)) & 1u;
+}
+
 static int32_t send_state_stats(void* unit, void* client, bool all) {
     if (!unit || !client) return 0;
     void* list = unit_statList(unit);
@@ -231,26 +235,21 @@ static int32_t send_state_stats(void* unit, void* client, bool all) {
     int32_t rowCount = isc_row_count(dc);
     if (n <= 0 || rowCount <= 0 || n > 32768) return 0;
 
-    void* active = fld<void*>(list, g_ws.f_sl_activeStates);
-    void* changed = fld<void*>(list, g_ws.f_sl_changedStates);
-    void* visit = all ? active : changed;
-    if (!visit || !active) return 0;
+    const uint32_t* active = cfld_ptr<uint32_t>(list, g_ws.f_sl_activeStates);
+    if (!active) return 0;
+    const size_t words = static_cast<size_t>(n + 31) / 32;
+    // The changed-state words follow the active-state words inline in the list.
+    const uint32_t* visit = all ? active : active + words;
 
     for (int32_t stateId = 0; stateId < n; ++stateId) {
-        if (!g_ws.fn_StateBitsetTest(visit, stateId)) continue;
+        if (!state_bit(visit, stateId)) continue;
         void* srow = g_ws.fn_StatesRow(dc, stateId);
-        if (srow && cfld<int32_t>(srow, g_ws.f_statesrow_noSend)) continue;
-        if (!g_ws.fn_StateBitsetTest(active, stateId)) {
+        if (srow && (cfld<uint8_t>(srow, g_ws.f_statesrow_flags) & g_ws.c_StatesFlagNoSend)) continue;
+        if (!state_bit(active, stateId)) {
             g_ws.fn_SendStateOff(client, unit_type(unit), unit_id(unit), stateId);
             continue;
         }
         if (!send_state_packet(unit, client, stateId, dc, rowCount)) return 0;
-    }
-
-    if (!all && g_ws.c_StateBitsetWordBits > 0) {
-        int32_t wb = g_ws.c_StateBitsetWordBits;
-        size_t words = static_cast<size_t>((n + wb - 1) / wb);
-        std::memset(changed, 0, words * static_cast<size_t>(wb / 8));
     }
     return 1;
 }

@@ -217,7 +217,6 @@ struct WsBindings {
     int32_t  (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t,
                                            WideEntry*, int32_t, int32_t*);
     int32_t  (*fn_DecodePackedStatCoord)(int32_t);
-    int32_t  (*fn_StateBitsetTest)(const void*, int32_t);
     int32_t  (*fn_StatesRowCount)(uint8_t);
     void*    (*fn_UnitHandItem)(void*, int32_t);
     void     (*fn_SetSkillFlags)(void*, uint32_t);
@@ -300,7 +299,6 @@ struct WsBindings {
     intptr_t f_sl_skill;
     intptr_t f_sl_level;
     intptr_t f_sl_activeStates;
-    intptr_t f_sl_changedStates;
 
     intptr_t f_unit_type;
     intptr_t f_unit_classId;
@@ -401,7 +399,7 @@ struct WsBindings {
     intptr_t f_bs_error;
 
 
-    intptr_t f_statesrow_noSend;
+    intptr_t f_statesrow_flags;
     intptr_t f_statesrow_onStartCb;
     intptr_t f_statesrow_onEndCb;
 
@@ -442,7 +440,7 @@ struct WsBindings {
     int32_t  c_ItemTypeThrowable;
     uint32_t c_StatListCreateCooldown;
     uint32_t c_StatListCreateMonsterSection;
-    int32_t  c_StateBitsetWordBits;
+    uint8_t  c_StatesFlagNoSend;
     uint32_t c_StatListCreateTimed;
     int32_t  c_MaxStackQuantity;
     uint64_t c_MonsterStatKey;

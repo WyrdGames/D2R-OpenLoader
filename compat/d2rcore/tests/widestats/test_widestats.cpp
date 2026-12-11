@@ -112,7 +112,7 @@ struct FakeItemsRow {
 struct FakeItemTypesRow { int32_t value; int32_t repair; };
 
 struct FakeStatesRow {
-    int32_t noSend;
+    uint8_t flags;
     intptr_t onStartCb;
     intptr_t onEndCb;
 };
@@ -627,10 +627,6 @@ uint32_t stub_AdvanceItemSeed(void*) { return g_seed; }
 void stub_CombatTrace(void*, void*, void*, const char*) {}
 int32_t stub_EvalSkillCalc(uint8_t, void*, int32_t, int32_t) { return 0; }
 int32_t stub_CostWaiverCheck(void*, int32_t) { return 0; }
-int32_t stub_StateBitsetTest(const void* b, int32_t i) {
-    const auto* w = static_cast<const uint32_t*>(b);
-    return static_cast<int32_t>((w[i / 32] >> (i % 32)) & 1u);
-}
 int32_t stub_DecodePackedStatCoord(int32_t v) { return v; }
 int32_t stub_ReadLegacyItemStatGroup(void*, uint32_t, uint32_t, uint8_t, WideEntry*,
                                      int32_t, int32_t*) { return -1; }
@@ -700,7 +696,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.client_player_by_index", stub_PlayerByIndex);
     REG_FN(b, "game.fn.get_launch_parameters", stub_LaunchParameters);
     REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
-    REG_FN(b, "game.fn.SendToClient", stub_SendToClient);
+    REG_FN(b, "game.fn.send_to_client", stub_SendToClient);
     REG_FN(b, "game.fn.ItemAppearanceChanged", stub_ItemAppearanceChanged);
     REG_FN(b, "game.fn.ItemNotify", stub_ItemNotify);
     REG_FN(b, "game.fn.ClientSetLightRadius", stub_ClientSetLightRadius);
@@ -751,7 +747,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.CombatTrace", stub_CombatTrace);
     REG_FN(b, "game.fn.EvalSkillCalc", stub_EvalSkillCalc);
     REG_FN(b, "game.fn.CostWaiverCheck", stub_CostWaiverCheck);
-    REG_FN(b, "game.fn.StateBitsetTest", stub_StateBitsetTest);
     REG_FN(b, "game.fn.DecodePackedStatCoord", stub_DecodePackedStatCoord);
     REG_FN(b, "game.fn.ReadLegacyItemStatGroup", stub_ReadLegacyItemStatGroup);
     REG_FN(b, "game.fn.SkillDescRow", stub_SkillDescRow);
@@ -847,7 +842,7 @@ void setup_bindings(ol::cr::Bindings& b) {
 
     FIELD(b, "game.field.MonStats2Row.componentCounts", FakeClassMonRow, componentCounts);
 
-    FIELD(b, "game.field.StatesRow.noSend", FakeStatesRow, noSend);
+    FIELD(b, "game.field.StatesRow.flags", FakeStatesRow, flags);
     FIELD(b, "game.field.StatesRow.onStartCallback", FakeStatesRow, onStartCb);
     FIELD(b, "game.field.StatesRow.onEndCallback", FakeStatesRow, onEndCb);
     FIELD(b, "game.field.StatRenderOut.done", FakeRenderOut, done);
@@ -866,7 +861,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.ItemTypeThrowable", 2);
     b.set_const("game.const.StatListCreateCooldown", 0x10);
     b.set_const("game.const.StatListCreateMonsterSection", 0x20);
-    b.set_const("game.const.StateBitsetWordBits", 32);
+    b.set_const("game.const.states_flag_nosend", 1);
     b.set_const("game.const.StatListCreateTimed", 0x30);
     b.set_const("game.const.MaxStackQuantity", 511);
     b.set_const("game.const.MonsterStatKey", 0x16F00000000LL);
@@ -3477,9 +3472,7 @@ void test_wire_family() {
         reset_test_state();
         g_isc_rows[0].sendBits = 8;
         FakeStatList sl(kExt, kMonster, nullptr);
-        uint32_t active[8] = {};
-        active[0] = 1u << 9;
-        sl.activeStates = active;
+        sl.stateBits[0] = 1u << 9;
         FakeUnit u = make_unit(kMonster, &sl, 7);
         FakeStatList mod(0, kMonster, nullptr);
         mod.stateId = 9;
@@ -3748,11 +3741,9 @@ void test_wire_family() {
         reset_test_state();
         g_isc_rows[31].sendBits = 8;
         FakeStatList sl(kExt, kPlayer, nullptr);
-        uint32_t active[8] = {}, changed[8] = {};
-        active[0] = 1u << 9;
-        changed[0] = 1u << 9;
-        sl.activeStates = active;
-        sl.changedStates = changed;
+        sl.stateBits[0] = 1u << 9;
+        sl.stateBits[8] = (1u << 9) | (1u << 10);
+        g_states_rows[10].flags = 1;
         FakeUnit u = make_unit(kPlayer, &sl, 7);
         FakeStatList mod(0, kPlayer, nullptr);
         mod.stateId = 9;
@@ -3763,10 +3754,8 @@ void test_wire_family() {
                                           0x00, 0x1F, 0x00, 0x32, 0xFF, 0xFF};
         CR_CHECK_EQ(g_send_to_client_called, 1);
         CR_CHECK(g_last_sent_packet == p17);
-        bool cleared = true;
-        for (uint32_t w : changed) cleared = cleared && w == 0;
-        CR_CHECK(cleared);
-        CR_CHECK_EQ(active[0], 1u << 9);
+        CR_CHECK_EQ(sl.stateBits[8], (1u << 9) | (1u << 10));
+        CR_CHECK_EQ(sl.stateBits[0], 1u << 9);
     }
     /* P18 */ {
         reset_test_state();

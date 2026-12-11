@@ -230,7 +230,7 @@ Does nothing unless the parent is extended.
 | `game.fn.client_local_player_index()`, `game.fn.client_player_by_index(index)` | the local player's unit on the client, or null |
 | `game.fn.get_launch_parameters()` | the launch parameters block; `game.field.launch_params.data_ctx` is its data-context byte |
 | `game.var.CurrentGame`, `game.var.CurrentClient` | ambient context |
-| `game.fn.SendToClient(client, bytes, len)` | packet out |
+| `game.fn.send_to_client(client, bytes, len)` | packet out (the same game function the world group binds) |
 | `game.fn.BitWriter.*`, `game.fn.BitReader.*` | bit stream: init(buf, len), write(v, bits), read(bits), bitPosition, error flag |
 | `game.fn.ItemAppearanceChanged(item)` | notify client of appearance change |
 | `game.fn.ItemNotify(item, game.const.ItemNotifyStackRefresh, 0)` | stack refresh notification |
@@ -272,7 +272,6 @@ Does nothing unless the parent is extended.
 | `game.fn.DecodeLegacyEventWord(raw)` | extract layer and value from a legacy packed event word |
 | `game.fn.DecodeLegacyChargeWord(raw, shift, mask)` | extract skill, level and charge value from a legacy packed charge word |
 | `game.fn.DecodePackedStatCoord(v)` | decode two packed coordinate fields from a stat value and return their signed average rounded toward zero |
-| `game.fn.StateBitsetTest(bitset, index)` | test bit `index` in a game state bitset array |
 
 **Shorthand conventions.** `game.field.Skill.baseLevel(sk)` is written `sk.baseLevel`; `game.field.Skill.quantity(sk)` is `sk.quantity`; `game.field.Skill.row(sk)` is `sk.row`. Likewise `unit.type` for `game.field.Unit.type(unit)`, `unit.classId` for `game.field.Unit.classId(unit)`, `unit.id` for `game.field.Unit.id(unit)`, `unit.statList` for `game.field.Unit.statList(unit)`. `item.*` follows the same pattern for item units. `e.*` abbreviates `game.field.TimedStatEffect.*` fields. `g.dataCtx` abbreviates `game.field.Game.dataCtx(g)`, `g.frame` abbreviates `game.field.Game.frame(g)`. All other fields use the full `game.field.*` form.
 
@@ -300,9 +299,9 @@ Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorth
 
 The numeric bit positions of every flag above are supplied by the binding layer.
 
-**StatesRow fields** accessed by this group: `game.field.StatesRow.noSend` (§10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
+**StatesRow fields** accessed by this group: `game.field.StatesRow.flags` (u8; bit `game.const.states_flag_nosend` marks a state that is never sent, §10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
 
-**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates`, `.changedStates`.
+**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates` (an inline array of u32 words, §10.4).
 
 ### 2.3 Stat list flag names
 
@@ -337,7 +336,7 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.ItemTypeThrowable` | parent type id for throwable weapons |
 | `game.const.StatListCreateCooldown` | flags for `CreateStatList` when making a cooldown list |
 | `game.const.StatListCreateMonsterSection` | flags for `CreateStatList` when making a monster-section list |
-| `game.const.StateBitsetWordBits` | bits per word in the state bitset arrays |
+| `game.const.states_flag_nosend` | the no-send bit of `StatesRow.flags` |
 | `game.const.StatListCreateTimed` | flags for `CreateStatList` when making a timed-state list (§6.2) |
 | `game.const.MaxStackQuantity` | maximum representable stack quantity |
 | `game.const.MonsterStatKey` | composite wide-stat key passed to `MonsterStatGate` by ord 1300 |
@@ -1246,7 +1245,7 @@ The **varuint** encoding:
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
-| 1330 | SendWideItemStatUpdate | `(Client* c, Unit* item, u8 flag, u32 statId, i32 value, u32 layer)` → i32 | Null c or item → 0. Encode with unitId = item.id into a 32-byte buffer. On encode failure → 0. Else return `game.fn.SendToClient(c, buf, len)`. |
+| 1330 | SendWideItemStatUpdate | `(Client* c, Unit* item, u8 flag, u32 statId, i32 value, u32 layer)` → i32 | Null c or item → 0. Encode with unitId = item.id into a 32-byte buffer. On encode failure → 0. Else return `game.fn.send_to_client(c, buf, len)`. |
 | 1331 | AssignAndSendWideItemStatUpdate | `(Unit* item, Client* c, bool flag, u32 statId, i32 value, u32 layer)` → i32 | Requires item.type == `game.const.UnitTypeItem` and statId < 32768, else 0. `unitSet(item, statId, layer, value)`. Then, if c is non-null, encode and send as in 1330. |
 | 1333 | ReceiveWideItemStatPacket | `(const u8* pkt)` → void | Null → ignore. Length = pkt[1]. Decode strictly (§10.2), then apply (§10.3). |
 
@@ -1293,10 +1292,10 @@ Decoding rules: `sendBits` must be 1..32 and `sendParamBits` ≤ 32; when `sendB
 
 `send(unit, c, all)`:
 1. Null unit or c, no stat list, or no data tables → false. With `n` = States row count: n > 32768 → false (when n ≠ 0).
-2. The visit set is the unit's active-state bitset when all, else its changed-state bitset (`game.field.StatList.activeStates`, `game.field.StatList.changedStates`; each is an array of `ceil(n / game.const.StateBitsetWordBits)` words, tested with `game.fn.StateBitsetTest(bitset, stateId)`).
-3. For each visited stateId (ascending) below n whose States row is not flagged `game.field.StatesRow.noSend`:
+2. The visit set is the unit's active-state bitset when all, else its changed-state bitset. Both live inline in the stat list as arrays of `ceil(n / 32)` u32 words: the active set starts at `game.field.StatList.activeStates`, and the changed set follows it directly. Bit `s` is bit `s % 32` of word `s / 32`. The send only reads them; it never clears the changed set.
+3. For each visited stateId (ascending) below n whose States row does not have the `game.const.states_flag_nosend` bit set in `game.field.StatesRow.flags`:
    - **Inactive** (bit clear in the active set): `game.fn.SendStateOff(c, unit.type, unit.id, stateId)`.
-   - **Active:** unit.type must be ≤ `game.const.UnitTypeMaxForStateSend`, else return false. Take the base entries of `game.fn.FindStateList(unit, stateId)` (none when absent). Build the packet: byte 0 = 168; byte 1 = unit.type; byte 2 = total length; bytes 3–4 = stateId (u16 LE); bytes 5–8 = unit.id (u32 LE); a run from byte 9 (244 bytes available). For each entry: statId ≥ 32768 or ≥ row count → return false. Skip entries whose `sendBits` is 0. Write as the run format; before writing, clamp a value when `sendBits < 32`: Signed → `[−2^(b−1), 2^(b−1) − 1]`; unsigned → `≤ 0 → 0`, else `min(value, 2^b − 1)`. Append the terminator. Length = bytes used + 9. `game.fn.SendToClient(c, pkt, length)`.
+   - **Active:** unit.type must be ≤ `game.const.UnitTypeMaxForStateSend`, else return false. Take the base entries of `game.fn.FindStateList(unit, stateId)` (none when absent). Build the packet: byte 0 = 168; byte 1 = unit.type; byte 2 = total length; bytes 3–4 = stateId (u16 LE); bytes 5–8 = unit.id (u32 LE); a run from byte 9 (244 bytes available). For each entry: statId ≥ 32768 or ≥ row count → return false. Skip entries whose `sendBits` is 0. Write as the run format; before writing, clamp a value when `sendBits < 32`: Signed → `[−2^(b−1), 2^(b−1) − 1]`; unsigned → `≤ 0 → 0`, else `min(value, 2^b − 1)`. Append the terminator. Length = bytes used + 9. `game.fn.send_to_client(c, pkt, length)`.
 4. Return true. A failure part-way returns false; packets already sent stay sent.
 
 ### 10.5 State-stat receive
@@ -1363,7 +1362,7 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | P16a | header with flag A set and no MonStats2 row | ValidateWideMonsterSpawnPacket | false |
 | P16b | header whose optional blocks A, B, D, E, F and G are set, the byte list holding 9 non-zero bytes | ValidateWideMonsterSpawnPacket | true; with 10 non-zero bytes, false |
 | P16c | no local player; launch parameters give dataCtx 5 | ValidateWideMonsterSpawnPacket | true, and the MonStats2 lookup uses dataCtx 5 |
-| P17 | player; changed-state bitset has bit 9 set; state 9 modifier list has base entry (31, 0) = 50, row sendBits 8, no param bits | SendChangedWideStateStats | one state-stat packet for state 9 containing (31, 0) = 50; changed bitset cleared |
+| P17 | player; active bitset has bit 9; changed bitset has bits 9 and 10; state 10 row has the no-send bit; state 9 modifier list has base entry (31, 0) = 50, row sendBits 8, no param bits | SendChangedWideStateStats | one state-stat packet for state 9 containing (31, 0) = 50; nothing for state 10; both bitsets unchanged |
 | P18 | item with stat 72 value 100; encode flag 1, stat 72, value 100, layer 0 | AssignAndSendWideItemStatUpdate | unitSet(item, 72, 0, 100); packet sent to client |
 | N1 | player unit, stat 89, newValue 50 | OnWideClientStatChanged | ClientSetLightRadius(unit, 50) called |
 | N2 | player unit, stat 90, newValue 0 | OnWideClientStatChanged | ClientSetLightColor(light, DefaultLightColor >> 16, DefaultLightColor >> 8) |

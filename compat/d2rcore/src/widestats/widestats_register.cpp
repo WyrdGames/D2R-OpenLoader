@@ -193,7 +193,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_LocalPlayerIndex, "game.fn.client_local_player_index");
     RESOLVE_FN(fn_PlayerByIndex, "game.fn.client_player_by_index");
     RESOLVE_FN(fn_LaunchParameters, "game.fn.get_launch_parameters");
-    RESOLVE_FN(fn_SendToClient, "game.fn.SendToClient");
+    RESOLVE_FN(fn_SendToClient, "game.fn.send_to_client");
     RESOLVE_FN(fn_ItemAppearanceChanged, "game.fn.ItemAppearanceChanged");
     RESOLVE_FN(fn_ItemNotify, "game.fn.ItemNotify");
     RESOLVE_FN(fn_ClientSetLightRadius, "game.fn.ClientSetLightRadius");
@@ -225,7 +225,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_NotifyTimedStatExpiry, "game.fn.NotifyTimedStatExpiry");
     RESOLVE_FN(fn_SendSkillSync, "game.fn.SendSkillSync");
     RESOLVE_FN(fn_PushCooldownReport, "game.fn.PushCooldownReport");
-    RESOLVE_FN(fn_StateBitsetTest, "game.fn.StateBitsetTest");
     RESOLVE_FN(fn_DecodePackedStatCoord, "game.fn.DecodePackedStatCoord");
     RESOLVE_FN(fn_ReadLegacyItemStatGroup, "game.fn.ReadLegacyItemStatGroup");
     RESOLVE_FN(fn_StatesRowCount, "game.fn.StatesRowCount");
@@ -293,7 +292,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
         RESOLVE_FIELD(f_sl_skill, "game.field.StatList.skill");
     RESOLVE_FIELD(f_sl_level, "game.field.StatList.level");
     RESOLVE_FIELD(f_sl_activeStates, "game.field.StatList.activeStates");
-    RESOLVE_FIELD(f_sl_changedStates, "game.field.StatList.changedStates");
 
     RESOLVE_FIELD(f_unit_type, "game.field.Unit.type");
     RESOLVE_FIELD(f_unit_classId, "game.field.Unit.classId");
@@ -384,7 +382,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_bs_bitCursor, "game.field.BitStream.bitCursor");
     RESOLVE_FIELD(f_bs_error, "game.field.BitStream.error");
 
-    RESOLVE_FIELD(f_statesrow_noSend, "game.field.StatesRow.noSend");
+    RESOLVE_FIELD(f_statesrow_flags, "game.field.StatesRow.flags");
     RESOLVE_FIELD(f_statesrow_onStartCb, "game.field.StatesRow.onStartCallback");
     RESOLVE_FIELD(f_statesrow_onEndCb, "game.field.StatesRow.onEndCallback");
     RESOLVE_FIELD(f_statrenderout_done, "game.field.StatRenderOut.done");
@@ -420,7 +418,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_ItemTypeThrowable, "game.const.ItemTypeThrowable");
     RESOLVE_CONST(c_StatListCreateCooldown, "game.const.StatListCreateCooldown");
     RESOLVE_CONST(c_StatListCreateMonsterSection, "game.const.StatListCreateMonsterSection");
-    RESOLVE_CONST(c_StateBitsetWordBits, "game.const.StateBitsetWordBits");
+    RESOLVE_CONST(c_StatesFlagNoSend, "game.const.states_flag_nosend");
     RESOLVE_CONST(c_StatListCreateTimed, "game.const.StatListCreateTimed");
     RESOLVE_CONST(c_MaxStackQuantity, "game.const.MaxStackQuantity");
     RESOLVE_CONST(c_CooldownFrameDivisor, "game.const.CooldownFrameDivisor");

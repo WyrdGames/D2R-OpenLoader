@@ -113,8 +113,7 @@ struct FakeStatList {
     ws::PoisonSources poisonSources{};
     void*    skill = nullptr;
     int32_t  level = 0;
-    void*    activeStates = nullptr;
-    void*    changedStates = nullptr;
+    uint32_t stateBits[16] = {};
 
     FakeStatList() = default;
     FakeStatList(uint32_t f, uint32_t ot, void* ou) : flags(f), ownerType(ot), ownerUnit(ou) {}
