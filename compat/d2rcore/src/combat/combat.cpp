@@ -65,8 +65,23 @@ extern "C" const ol_cr_required_binding_t ol_cr_combat_required[] = {
 
 static const ol_cr_bindings_t* B = nullptr;
 static CrCombatCore* Core = nullptr;
-using SetWideUnitStatFn = bool (*)(void*, uint32_t, int32_t, uint32_t);
-static SetWideUnitStatFn WideSetUnitStat = nullptr;
+using SetWideUnitStatFn       = bool (*)(void*, uint32_t, int32_t, uint32_t);
+using ReadWideListStatFn      = int32_t (*)(uint8_t, void*, uint32_t, uint32_t);
+using ReadWideUnitBaseStatFn  = int32_t (*)(void*, uint32_t, uint32_t);
+using ReadWideUnitStatFn      = int32_t (*)(void*, uint32_t, uint32_t);
+using SetWideListStatFn       = bool (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+using ClearWideListStatsFn    = void (*)(uint8_t, void*);
+using AttachWideStatListFn    = void (*)(void*, void*, int32_t);
+using ReadWideUnitAlignmentFn = int32_t (*)(void*);
+
+static SetWideUnitStatFn       WideSetUnitStat       = nullptr;
+static ReadWideListStatFn      WideReadListStat      = nullptr;
+static ReadWideUnitBaseStatFn  WideReadUnitBaseStat  = nullptr;
+static ReadWideUnitStatFn      WideReadUnitStat      = nullptr;
+static SetWideListStatFn       WideSetListStat       = nullptr;
+static ClearWideListStatsFn    WideClearListStats    = nullptr;
+static AttachWideStatListFn    WideAttachStatList    = nullptr;
+static ReadWideUnitAlignmentFn WideReadUnitAlignment = nullptr;
 
 /* core.combat services. The host may not provide the table (or one of its
  * entries); each call then takes the vanilla answer instead of calling
@@ -109,6 +124,89 @@ static T rd(const void* o, intptr_t off) {
 template<typename T>
 static void wr(void* o, intptr_t off, T v) {
     if (o) std::memcpy(static_cast<char*>(o) + off, &v, sizeof(T));
+}
+
+static bool read_unit_stat(void* unit, int32_t stat, int32_t layer, int32_t* out) {
+    if (!WideReadUnitBaseStat || ol_cr_bindings_is_bound(B, "game.fn.get_unit_stat", OL_CR_BIND_FN)) {
+        auto fn = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.get_unit_stat");
+        if (!fn) return false;
+        *out = fn(unit, stat, layer);
+        return true;
+    }
+    *out = WideReadUnitBaseStat(unit, static_cast<uint32_t>(stat), static_cast<uint32_t>(layer));
+    return true;
+}
+
+static int32_t read_unit_stat_signed(void* unit, int32_t stat, int32_t layer) {
+    if (!WideReadUnitStat || ol_cr_bindings_is_bound(B, "game.fn.get_unit_stat_signed", OL_CR_BIND_FN)) {
+        auto fn = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.get_unit_stat_signed");
+        return fn ? fn(unit, stat, layer) : 0;
+    }
+    return WideReadUnitStat(unit, static_cast<uint32_t>(stat), static_cast<uint32_t>(layer));
+}
+
+static bool read_statlist_stat(uint8_t bank, void* list, int32_t stat, int32_t layer, int32_t* out) {
+    if (!WideReadListStat || ol_cr_bindings_is_bound(B, "game.fn.statlist_get_stat", OL_CR_BIND_FN)) {
+        auto fn = gfn<int32_t(uint8_t, void*, int32_t, int32_t)>("game.fn.statlist_get_stat");
+        if (!fn) return false;
+        *out = fn(bank, list, stat, layer);
+        return true;
+    }
+    *out = WideReadListStat(bank, list, static_cast<uint32_t>(stat), static_cast<uint32_t>(layer));
+    return true;
+}
+
+static bool write_statlist_stat(uint8_t bank, void* list, int32_t stat, int32_t value, int32_t layer) {
+    if (!WideSetListStat || ol_cr_bindings_is_bound(B, "game.fn.statlist_set_stat", OL_CR_BIND_FN)) {
+        auto fn = gfn<void(uint8_t, void*, int32_t, int32_t, int32_t)>("game.fn.statlist_set_stat");
+        if (!fn) return false;
+        fn(bank, list, stat, value, layer);
+        return true;
+    }
+    WideSetListStat(bank, list, static_cast<uint32_t>(stat), value, static_cast<uint32_t>(layer));
+    return true;
+}
+
+static void attach_statlist(void* parent, void* list, int32_t mode) {
+    if (!WideAttachStatList || ol_cr_bindings_is_bound(B, "game.fn.statlist_attach", OL_CR_BIND_FN)) {
+        auto fn = gfn<void(void*, void*, int32_t)>("game.fn.statlist_attach");
+        if (fn) fn(parent, list, mode);
+        return;
+    }
+    WideAttachStatList(parent, list, mode);
+}
+
+static void refresh_statlist(uint8_t bank, void* list) {
+    if (!WideClearListStats || ol_cr_bindings_is_bound(B, "game.fn.statlist_refresh", OL_CR_BIND_FN)) {
+        auto fn = gfn<void(uint8_t, void*)>("game.fn.statlist_refresh");
+        if (fn) fn(bank, list);
+        return;
+    }
+    WideClearListStats(bank, list);
+}
+
+static int32_t unit_is_dying(void* unit) {
+    if (!WideReadUnitAlignment || ol_cr_bindings_is_bound(B, "game.fn.unit_is_dying", OL_CR_BIND_FN)) {
+        auto fn = gfn<int32_t(void*)>("game.fn.unit_is_dying");
+        return fn ? fn(unit) : 0;
+    }
+    return WideReadUnitAlignment(unit);
+}
+
+static void fill_missile_create_params(uint8_t (&params)[0x98], uint32_t flags, void* owner,
+                                       void* target, int32_t missile_id, int32_t x, int32_t y,
+                                       int32_t skill_id, int32_t skill_level,
+                                       uint32_t client_owner_key) {
+    std::memset(params, 0, sizeof(params));
+    wr<uint32_t>(params, 0x00, flags);
+    wr<void*>(params, 0x08, owner);
+    wr<void*>(params, 0x10, target);
+    wr<int32_t>(params, 0x20, missile_id);
+    wr<int32_t>(params, 0x24, x);
+    wr<int32_t>(params, 0x28, y);
+    wr<int32_t>(params, 0x3c, skill_id);
+    wr<int32_t>(params, 0x40, skill_level);
+    wr<uint32_t>(params, 0x68, client_owner_key);
 }
 
 static bool is_monster(const void* u) {
@@ -214,13 +312,6 @@ static int32_t eval_monpet(uint8_t bank, void* subject, void* other,
     if (!tbl || tbl->row_count <= 0) return 0;
     if (offset >= static_cast<uint32_t>(tbl->code_length)) return 0;
 
-    if (subject) {
-        auto set_ctx = gfn<void(void*)>("game.fn.set_calc_context");
-        if (set_ctx) {
-            /* build calc context */
-        }
-    }
-
     EvalCtx ctx{};
     ctx.bank = bank;
     ctx.subject = subject;
@@ -248,11 +339,10 @@ static CrResolveResult eval_param_cb(void* raw, int32_t id) {
     switch (id) {
     case 0: {
         if (!ctx->subject) return {0, true};
-        auto get_stat = gfn<int32_t(void*, int32_t, int32_t)>(
-            "game.fn.get_unit_stat");
-        if (!get_stat) return {0, true};
-        int32_t life = get_stat(ctx->subject, static_cast<int32_t>(gc("game.const.stat_life")), 0);
-        int32_t maxl = get_stat(ctx->subject, static_cast<int32_t>(gc("game.const.stat_max_life")), 0);
+        int32_t life = 0, maxl = 0;
+        if (!read_unit_stat(ctx->subject, static_cast<int32_t>(gc("game.const.stat_life")), 0, &life) ||
+            !read_unit_stat(ctx->subject, static_cast<int32_t>(gc("game.const.stat_max_life")), 0, &maxl))
+            return {0, true};
         int32_t l = life >> 8;
         int32_t m = maxl >> 8;
         if (m == 0) return {0, true};
@@ -281,9 +371,10 @@ static CrResolveResult eval_param_cb(void* raw, int32_t id) {
     }
     case 2: {
         if (!ctx->subject) return {0, true};
-        auto gs = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.get_unit_stat");
-        if (!gs) return {0, true};
-        return {gs(ctx->subject, static_cast<int32_t>(gc("game.const.stat_level")), 0), true};
+        int32_t lv = 0;
+        if (!read_unit_stat(ctx->subject, static_cast<int32_t>(gc("game.const.stat_level")), 0, &lv))
+            return {0, true};
+        return {lv, true};
     }
     case 3: {
         if (!ctx->subject || !is_monster(ctx->subject) || !udata(ctx->subject))
@@ -364,11 +455,10 @@ static int64_t threat_bonus(void* game, void* boss, void* target) {
     void* tlist = inl::statlist_find_by_state_and_source(
         B, target, static_cast<int32_t>(gc("game.const.state_prime_evil_threat")), bid, bcls);
     if (!tlist) return 0;
-    auto list_stat = gfn<int32_t(uint8_t, void*, int32_t, int32_t)>(
-        "game.fn.statlist_get_stat");
-    if (!list_stat) return 0;
     uint8_t bank = game ? rd<uint8_t>(game, gf("game.field.game.game_version")) : 0;
-    int32_t threat = list_stat(bank, tlist, static_cast<int32_t>(gc("game.const.stat_threat")), 0);
+    int32_t threat = 0;
+    if (!read_statlist_stat(bank, tlist, static_cast<int32_t>(gc("game.const.stat_threat")), 0, &threat))
+        return 0;
     if (threat == 0) return 0;
     if (!game) return 0;
     int32_t diff = rd<int32_t>(game, gf("game.field.game.difficulty"));
@@ -418,14 +508,11 @@ static void bind_expired(void* unit, int32_t state, void* list) {
     void* game = ugame ? ugame(unit) : nullptr;
     if (!game || !list) return;
 
-    auto list_stat = gfn<int32_t(uint8_t, void*, int32_t, int32_t)>(
-        "game.fn.statlist_get_stat");
-    if (!list_stat) return;
     uint8_t bank = rd<uint8_t>(game, gf("game.field.game.game_version"));
-    int32_t tkind = list_stat(bank, list,
-        static_cast<int32_t>(gc("game.const.stat_tether_kind")), 0);
-    int32_t tid = list_stat(bank, list,
-        static_cast<int32_t>(gc("game.const.stat_tether_id")), 0);
+    int32_t tkind = 0, tid = 0;
+    if (!read_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_tether_kind")), 0, &tkind) ||
+        !read_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_tether_id")), 0, &tid))
+        return;
 
     if (tkind != gc("game.const.unit_kind_missile")) return;
     if (tid == 0 || tid == static_cast<int32_t>(0xFFFFFFFF)) return;
@@ -503,8 +590,7 @@ static bool Export_ValidateBindDemonTarget(
         if (state_id < 0 || state_id >= scount) return false;
 
         if (!is_monster(target)) return false;
-        auto dying = gfn<int32_t(void*)>("game.fn.unit_is_dying");
-        if (dying && dying(target) != 0) return false;
+        if (unit_is_dying(target) != 0) return false;
         auto htf = gfn<int32_t(void*, uint32_t)>("game.fn.monster_has_type_flags");
         if (htf && htf(target, static_cast<uint32_t>(gc("game.const.monster_flags_unbindable"))))
             return false;
@@ -550,10 +636,6 @@ static int64_t Export_ServerSkillStartBindDemon(
         uint32_t target_id = uid(target);
         int32_t frame = rd<int32_t>(game, gf("game.field.game.frame"));
 
-        auto list_stat = gfn<int32_t(uint8_t, void*, int32_t, int32_t)>(
-            "game.fn.statlist_get_stat");
-        auto list_set = gfn<void(uint8_t, void*, int32_t, int32_t, int32_t)>(
-            "game.fn.statlist_set_stat");
         auto list_expiry = gfn<void(void*, int32_t)>("game.fn.statlist_set_expiry");
         auto sched = gfn<void(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(
             "game.fn.schedule_unit_event");
@@ -569,8 +651,7 @@ static int64_t Export_ServerSkillStartBindDemon(
                               rd<int32_t>(caster, gf("game.field.unit.kind")),
                               uid(caster));
             if (!nl) return 0;
-            auto attach = gfn<void(void*, void*, int32_t)>("game.fn.statlist_attach");
-            if (attach) attach(caster, nl, static_cast<int32_t>(gc("game.const.statlist_attach_mode")));
+            attach_statlist(caster, nl, static_cast<int32_t>(gc("game.const.statlist_attach_mode")));
 
             auto set_st = gfn<void(void*, int32_t)>("game.fn.statlist_set_state");
             if (set_st) set_st(nl, state_bd);
@@ -578,13 +659,12 @@ static int64_t Export_ServerSkillStartBindDemon(
                 "game.fn.statlist_set_expire_callback");
             if (set_cb) set_cb(nl, bind_expired);
 
-            if (list_set) {
-                list_set(bank, nl, static_cast<int32_t>(gc("game.const.stat_bound_skill")),
-                         skillId, 0);
-                list_set(bank, nl, static_cast<int32_t>(gc("game.const.stat_bind_refreshes")),
-                         1, 0);
-                list_set(bank, nl, static_cast<int32_t>(gc("game.const.stat_bound_target")),
-                         static_cast<int32_t>(target_id), 0);
+            if (write_statlist_stat(bank, nl, static_cast<int32_t>(gc("game.const.stat_bound_skill")),
+                                    skillId, 0)) {
+                write_statlist_stat(bank, nl, static_cast<int32_t>(gc("game.const.stat_bind_refreshes")),
+                                    1, 0);
+                write_statlist_stat(bank, nl, static_cast<int32_t>(gc("game.const.stat_bound_target")),
+                                    static_cast<int32_t>(target_id), 0);
             }
 
             if (sched) sched(game, caster,
@@ -597,19 +677,21 @@ static int64_t Export_ServerSkillStartBindDemon(
             int32_t srv_missile = rd<int32_t>(skill, gf("game.field.skill_record.server_missile"));
             int32_t tx = 0, ty = 0;
             if (srv_missile >= 0 && inl::position(B, target, &tx, &ty)) {
-                auto cm = gfn<void*(void*, void*, void*, int32_t, int32_t, int32_t,
-                                     int32_t, int32_t, uint32_t)>(
-                    "game.fn.create_server_missile");
+                auto cm = gfn<void*(void*, const void*)>("game.fn.create_server_missile");
                 void* tether = nullptr;
-                if (cm)
-                    tether = cm(game, caster, target, srv_missile, tx, ty,
-                                skillId, skillLevel,
-                                static_cast<uint32_t>(gc("game.const.missile_create_default")));
-                if (tether && list_set) {
-                    list_set(bank, nl, static_cast<int32_t>(gc("game.const.stat_tether_kind")),
-                             static_cast<int32_t>(gc("game.const.unit_kind_missile")), 0);
-                    list_set(bank, nl, static_cast<int32_t>(gc("game.const.stat_tether_id")),
-                             static_cast<int32_t>(uid(tether)), 0);
+                if (cm) {
+                    alignas(16) uint8_t params[0x98]{};
+                    fill_missile_create_params(
+                        params,
+                        static_cast<uint32_t>(gc("game.const.missile_create_default")),
+                        caster, target, srv_missile, tx, ty, skillId, skillLevel, 0);
+                    tether = cm(game, params);
+                }
+                if (tether &&
+                    write_statlist_stat(bank, nl, static_cast<int32_t>(gc("game.const.stat_tether_kind")),
+                                        static_cast<int32_t>(gc("game.const.unit_kind_missile")), 0)) {
+                    write_statlist_stat(bank, nl, static_cast<int32_t>(gc("game.const.stat_tether_id")),
+                                        static_cast<int32_t>(uid(tether)), 0);
                     if (udata(tether)) {
                         void* td = udata(tether);
                         uint32_t mf = rd<uint32_t>(td, gf("game.field.missile_data.flags"));
@@ -626,8 +708,9 @@ static int64_t Export_ServerSkillStartBindDemon(
         }
 
         /* existing list */
-        int32_t bound_target = list_stat ? list_stat(bank, list,
-            static_cast<int32_t>(gc("game.const.stat_bound_target")), 0) : -1;
+        int32_t bound_target = -1;
+        read_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_bound_target")), 0,
+                           &bound_target);
         if (static_cast<uint32_t>(bound_target) != target_id) {
             auto set_state = gfn<void(void*, int32_t, int32_t)>("game.fn.set_unit_state");
             if (set_state) set_state(caster, state_bd, 0);
@@ -646,17 +729,16 @@ static int64_t Export_ServerSkillStartBindDemon(
         if (upf) upf(game, caster,
             static_cast<int32_t>(gc("game.const.unit_flag_channel_refresh")), 0);
 
-        int32_t refreshes = list_stat ? list_stat(bank, list,
-            static_cast<int32_t>(gc("game.const.stat_bind_refreshes")), 0) : 0;
-        if (list_set) list_set(bank, list,
-            static_cast<int32_t>(gc("game.const.stat_bind_refreshes")),
-            refreshes + 1, 0);
+        int32_t refreshes = 0;
+        read_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_bind_refreshes")), 0,
+                           &refreshes);
+        write_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_bind_refreshes")),
+                            refreshes + 1, 0);
 
         /* extend tether */
-        int32_t tkind = list_stat ? list_stat(bank, list,
-            static_cast<int32_t>(gc("game.const.stat_tether_kind")), 0) : 0;
-        int32_t tid = list_stat ? list_stat(bank, list,
-            static_cast<int32_t>(gc("game.const.stat_tether_id")), 0) : 0;
+        int32_t tkind = 0, tid = 0;
+        read_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_tether_kind")), 0, &tkind);
+        read_statlist_stat(bank, list, static_cast<int32_t>(gc("game.const.stat_tether_id")), 0, &tid);
         if (tkind == gc("game.const.unit_kind_missile") && tid != 0 &&
             tid != static_cast<int32_t>(0xFFFFFFFF)) {
             auto find = gfn<void*(void*, int32_t, int32_t)>("game.fn.find_unit");
@@ -942,11 +1024,15 @@ static int64_t Export_ClientDoHerald(void* missile, float arg2) {
         if (burst_missile >= 0 && frame == burst_frame) {
             int32_t skill_id = rd<int32_t>(md, gf("game.field.missile_data.skill_id"));
             uint32_t cok = rd<uint32_t>(missile, gf("game.field.unit.client_owner_key"));
-            auto ccm = gfn<void*(int32_t, int32_t, int32_t, void*, int32_t, int32_t,
-                                  uint32_t, uint32_t)>(
-                "game.fn.create_client_missile");
-            if (ccm) ccm(burst_missile, x, y, ctx, skill_id, level, cok,
-                         static_cast<uint32_t>(gc("game.const.missile_create_default")));
+            auto ccm = gfn<void*(const void*, int32_t)>("game.fn.create_client_missile");
+            if (ccm) {
+                alignas(16) uint8_t params[0x98]{};
+                fill_missile_create_params(
+                    params,
+                    static_cast<uint32_t>(gc("game.const.missile_create_default")),
+                    ctx, nullptr, burst_missile, x, y, skill_id, level, cok);
+                ccm(params, 0);
+            }
             auto orig = gfn<int64_t(void*, float)>("game.fn.orig_ClientDoHerald");
             return orig ? orig(missile, arg2) : 0;
         }
@@ -976,12 +1062,16 @@ static int64_t Export_ClientDoHerald(void* missile, float arg2) {
 
         int32_t skill_id = rd<int32_t>(md, gf("game.field.missile_data.skill_id"));
         uint32_t cok = rd<uint32_t>(missile, gf("game.field.unit.client_owner_key"));
-        auto ccm = gfn<void*(int32_t, int32_t, int32_t, void*, int32_t, int32_t,
-                              uint32_t, uint32_t)>(
-            "game.fn.create_client_missile");
+        auto ccm = gfn<void*(const void*, int32_t)>("game.fn.create_client_missile");
         void* trail = nullptr;
-        if (ccm) trail = ccm(trail_missile, nx, ny, ctx, skill_id, level, cok,
-                             static_cast<uint32_t>(gc("game.const.missile_create_trail")));
+        if (ccm) {
+            alignas(16) uint8_t params[0x98]{};
+            fill_missile_create_params(
+                params,
+                static_cast<uint32_t>(gc("game.const.missile_create_trail")),
+                ctx, nullptr, trail_missile, nx, ny, skill_id, level, cok);
+            trail = ccm(params, 0);
+        }
         if (trail) {
             auto cmi = gfn<void(void*)>("game.fn.client_missile_init");
             if (cmi) cmi(trail);
@@ -1186,8 +1276,7 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
             CrModifierPolicy* pol = core_applied_policy(game, monster);
             if (pol) {
                 if (!game) return;
-                auto gs = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.get_unit_stat_signed");
-                int32_t L = gs ? gs(monster, static_cast<int32_t>(gc("game.const.stat_level")), 0) : 0;
+                int32_t L = read_unit_stat_signed(monster, static_cast<int32_t>(gc("game.const.stat_level")), 0);
                 int32_t Lc = L > 1 ? L : 1;
 
                 uint32_t mask = pol->allowedAuraMask;
@@ -1247,21 +1336,14 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
                                 static_cast<int32_t>(gc("game.const.statlist_kind_plain")),
                                 0, rd<int32_t>(monster, gf("game.field.unit.kind")),
                                 uid(monster)) : nullptr;
-                            auto attach = gfn<void(void*, void*, int32_t)>(
-                                "game.fn.statlist_attach");
-                            if (attach && al) attach(monster, al,
+                            if (al) attach_statlist(monster, al,
                                 static_cast<int32_t>(gc("game.const.statlist_attach_mode")));
                         } else {
-                            auto refresh = gfn<void(uint8_t, void*)>(
-                                "game.fn.statlist_refresh");
-                            if (refresh) refresh(bank, al);
+                            refresh_statlist(bank, al);
                         }
-                        if (al) {
-                            auto lset = gfn<void(uint8_t, void*, int32_t, int32_t, int32_t)>(
-                                "game.fn.statlist_set_stat");
-                            if (lset) lset(bank, al,
+                        if (al)
+                            write_statlist_stat(bank, al,
                                 static_cast<int32_t>(gc("game.const.stat_aura")), lv, skill);
-                        }
                     }
                 }
 
@@ -1296,8 +1378,7 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
             return;
         }
 
-        auto gs = gfn<int32_t(void*, int32_t, int32_t)>("game.fn.get_unit_stat_signed");
-        int32_t L = gs ? gs(monster, static_cast<int32_t>(gc("game.const.stat_level")), 0) : 0;
+        int32_t L = read_unit_stat_signed(monster, static_cast<int32_t>(gc("game.const.stat_level")), 0);
         int32_t Lc = L > 1 ? L : 1;
         auto aura_seed = gfn<uint32_t(void*)>("game.fn.monster_aura_seed");
         uint32_t h = aura_seed ? aura_seed(monster) : 0;
@@ -1349,19 +1430,14 @@ static void Export_ApplyAuraEnchanted(void* monster, uint32_t /*modifierId*/, in
                     static_cast<int32_t>(gc("game.const.statlist_kind_plain")),
                     0, rd<int32_t>(monster, gf("game.field.unit.kind")),
                     uid(monster)) : nullptr;
-                auto attach = gfn<void(void*, void*, int32_t)>("game.fn.statlist_attach");
-                if (attach && al) attach(monster, al,
+                if (al) attach_statlist(monster, al,
                     static_cast<int32_t>(gc("game.const.statlist_attach_mode")));
             } else {
-                auto refresh = gfn<void(uint8_t, void*)>("game.fn.statlist_refresh");
-                if (refresh) refresh(bank, al);
+                refresh_statlist(bank, al);
             }
-            if (al) {
-                auto lset = gfn<void(uint8_t, void*, int32_t, int32_t, int32_t)>(
-                    "game.fn.statlist_set_stat");
-                if (lset) lset(bank, al,
+            if (al)
+                write_statlist_stat(bank, al,
                     static_cast<int32_t>(gc("game.const.stat_aura")), slv, se.skill);
-            }
         }
     } catch (...) {}
 }
@@ -1519,10 +1595,6 @@ static int32_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void
         int32_t frame = rd<int32_t>(game, gf("game.field.game.frame"));
         int32_t end = frame + 250;
 
-        auto list_stat = gfn<int32_t(uint8_t, void*, int32_t, int32_t)>(
-            "game.fn.statlist_get_stat");
-        auto list_set = gfn<void(uint8_t, void*, int32_t, int32_t, int32_t)>(
-            "game.fn.statlist_set_stat");
         auto list_expiry = gfn<void(void*, int32_t)>("game.fn.statlist_set_expiry");
         auto sched = gfn<void(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(
             "game.fn.schedule_unit_event");
@@ -1537,13 +1609,12 @@ static int32_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void
                 rd<int32_t>(defender, gf("game.field.unit.kind")),
                 boss_id) : nullptr;
             if (!tlist) return r;
-            auto attach = gfn<void(void*, void*, int32_t)>("game.fn.statlist_attach");
-            if (attach) attach(holder, tlist,
+            attach_statlist(holder, tlist,
                 static_cast<int32_t>(gc("game.const.statlist_attach_mode")));
             auto set_st = gfn<void(void*, int32_t)>("game.fn.statlist_set_state");
             if (set_st) set_st(tlist, state_pe);
             inl::statlist_set_source(B, tlist, boss_id, boss_cls);
-            if (list_set) list_set(bank, tlist,
+            write_statlist_stat(bank, tlist,
                 static_cast<int32_t>(gc("game.const.stat_threat")), 1, 0);
             auto set_cb = gfn<void(void*, void(*)(void*, int32_t, void*))>(
                 "game.fn.statlist_set_expire_callback");
@@ -1571,14 +1642,13 @@ static int32_t Export_ApplyResistanceComponentWithPrimeEvilThreat(void* dc, void
         if (sched) sched(game, holder, ev_kind, end, state_pe,
                          static_cast<int32_t>(boss_id), static_cast<int32_t>(boss_cls));
 
-        int32_t threat = list_stat ? list_stat(bank, tlist,
-            static_cast<int32_t>(gc("game.const.stat_threat")), 0) : 0;
+        int32_t threat = 0;
+        read_statlist_stat(bank, tlist, static_cast<int32_t>(gc("game.const.stat_threat")), 0, &threat);
         int32_t add = dmg / 256;
         int64_t new_threat = static_cast<int64_t>(threat) + add;
         if (new_threat > 2147483647) new_threat = 2147483647;
-        if (list_set) list_set(bank, tlist,
-            static_cast<int32_t>(gc("game.const.stat_threat")),
-            static_cast<int32_t>(new_threat), 0);
+        write_statlist_stat(bank, tlist, static_cast<int32_t>(gc("game.const.stat_threat")),
+                            static_cast<int32_t>(new_threat), 0);
 
         return r;
     } catch (...) { return 0; }
@@ -1890,6 +1960,20 @@ extern "C" void ol_cr_register_combat(
     B = bindings;
     WideSetUnitStat = reinterpret_cast<SetWideUnitStatFn>(
         ol_cr_export_table_find_by_ordinal(exports, 1249));
+    WideReadListStat = reinterpret_cast<ReadWideListStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1241));
+    WideReadUnitBaseStat = reinterpret_cast<ReadWideUnitBaseStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1242));
+    WideReadUnitStat = reinterpret_cast<ReadWideUnitStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1243));
+    WideSetListStat = reinterpret_cast<SetWideListStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1246));
+    WideClearListStats = reinterpret_cast<ClearWideListStatsFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1251));
+    WideAttachStatList = reinterpret_cast<AttachWideStatListFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1254));
+    WideReadUnitAlignment = reinterpret_cast<ReadWideUnitAlignmentFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1276));
     Core = static_cast<CrCombatCore*>(ol_cr_bindings_get_var(bindings, "core.combat"));
     if (!Core) {
         auto log_error = reinterpret_cast<void (*)(const char*)>(

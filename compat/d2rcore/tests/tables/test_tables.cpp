@@ -134,7 +134,12 @@ static bool log_has(const char* level, const char* substr) {
 static std::string g_last_assigned_str;
 static std::string g_last_assigned_slot;
 static bool g_apply_affix_called = false;
-static int32_t g_apply_affix_row = -1;
+static int32_t g_apply_affix_a0 = -1;
+static void* g_apply_affix_a1 = nullptr;
+static void* g_apply_affix_item = nullptr;
+static const void* g_apply_affix_row = nullptr;
+static int32_t g_apply_affix_a4 = -1;
+static int32_t g_apply_affix_a5 = -1;
 static void* g_orig_text_arg = nullptr;
 static bool g_cube_parse_called = false;
 static int32_t g_cube_parse_line = 0;
@@ -186,9 +191,14 @@ static void* mock_excel_string_slot(void*, void*, int32_t) {
     return &dummy;
 }
 
-static void mock_apply_affix(int, int, void*, int32_t row, int, int) {
+static void mock_apply_affix(int32_t a0, void* a1, void* item, const void* row, int32_t a4, int32_t a5) {
     g_apply_affix_called = true;
+    g_apply_affix_a0 = a0;
+    g_apply_affix_a1 = a1;
+    g_apply_affix_item = item;
     g_apply_affix_row = row;
+    g_apply_affix_a4 = a4;
+    g_apply_affix_a5 = a5;
 }
 
 static void* mock_get_lp() { return &g_lp; }
@@ -419,7 +429,7 @@ static void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.cube_input_stride", 10);
     b.set_const("game.const.cube_output_slots", 3);
     b.set_const("game.const.string_id_max", 100);
-    b.set_const("game.const.rare_only_qualities", 7);
+    b.set_const("game.const.rare_only_qualities", 0x340);
     b.set_const("game.const.affix_class_none", 0);
     b.set_const("game.const.item_class_none", 0);
     b.set_const("game.const.itemtype_quest", 99);
@@ -3459,6 +3469,126 @@ static void test_plugin_string_sources() {
     g_missing_text_val = nullptr;
 }
 
+static void test_affix_rare_mask_and_apply_abi() {
+    auto efn = get_exp<int32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(1232);
+    auto cfn = get_exp<uint32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(1233);
+
+    FakeAffixRow affixes[5] = {};
+    for (auto& a : affixes) {
+        a.spawnable = true;
+        a.version = 0;
+        a.level = 1;
+        a.max_level = 0;
+        a.group = 0;
+        a.frequency = 1;
+        a.class_restriction = 0;
+        a.rare_allowed = false;
+    }
+    affixes[2].rare_allowed = true;
+    affixes[3].frequency = 0;
+
+    FakeTableBank tb{};
+    tb.affixes_rows = affixes;
+    tb.affixes_count = 5;
+    tb.prefix_begin = &affixes[1];
+    tb.suffix_begin = &affixes[4];
+    tb.automagic_begin = &affixes[5];
+    g_tbl = &tb;
+
+    FakeItemData idata{};
+    idata.level = 50;
+    idata.version = 0;
+    FakeUnit unit{};
+    unit.data = &idata;
+    unit.data_set = 0;
+
+    auto reset_apply = []() {
+        g_apply_affix_called = false;
+        g_apply_affix_a0 = -1;
+        g_apply_affix_a1 = reinterpret_cast<void*>(0x1);
+        g_apply_affix_item = nullptr;
+        g_apply_affix_row = nullptr;
+        g_apply_affix_a4 = -1;
+        g_apply_affix_a5 = -1;
+    };
+
+    auto run_exp_case = [&](int32_t q, int32_t expected_r, const void* expected_row) {
+        idata.quality = q;
+        idata.seed = {1, 0};
+        reset_apply();
+        { INTERCEPT_BEGIN()
+            int32_t r = efn(&unit, 0, 1, 1, 0, 0, 0);
+            CR_CHECK_EQ(r, expected_r);
+            CR_CHECK(g_apply_affix_called);
+            CR_CHECK_EQ(g_apply_affix_a0, 0);
+            CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+            CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+            CR_CHECK_EQ(g_apply_affix_row, expected_row);
+            CR_CHECK_EQ(g_apply_affix_a4, 0);
+            CR_CHECK_EQ(g_apply_affix_a5, 0);
+          INTERCEPT_EXPECT_OK()
+        }
+    };
+
+    for (int32_t q : {6, 8, 9}) {
+        run_exp_case(q, 3, static_cast<const void*>(&affixes[2]));
+    }
+
+    affixes[2].frequency = 0;
+    for (int32_t q : {4, -1, 64}) {
+        run_exp_case(q, 2, static_cast<const void*>(&affixes[1]));
+    }
+
+    affixes[2].frequency = 1;
+    idata.quality = 4;
+    idata.seed = {1, 0};
+    reset_apply();
+    { INTERCEPT_BEGIN()
+        int32_t r = efn(&unit, 0, 1, 1, 0, 1, 0);
+        CR_CHECK_EQ(r, 2);
+        CR_CHECK(g_apply_affix_called);
+        CR_CHECK_EQ(g_apply_affix_a0, 0);
+        CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+        CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+        CR_CHECK_EQ(g_apply_affix_row, static_cast<const void*>(&affixes[1]));
+        CR_CHECK_EQ(g_apply_affix_a4, 0);
+        CR_CHECK_EQ(g_apply_affix_a5, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    affixes[1].level = 999;
+    affixes[3].level = 999;
+    idata.seed = {1, 0};
+    reset_apply();
+    { INTERCEPT_BEGIN()
+        uint32_t r = cfn(&unit, 0, 1, 1, 0, 0);
+        CR_CHECK_EQ(r, static_cast<uint32_t>(3));
+        CR_CHECK(g_apply_affix_called);
+        CR_CHECK_EQ(g_apply_affix_a0, 0);
+        CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+        CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+        CR_CHECK_EQ(g_apply_affix_row, static_cast<const void*>(&affixes[2]));
+        CR_CHECK_EQ(g_apply_affix_a4, 0);
+        CR_CHECK_EQ(g_apply_affix_a5, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    idata.seed = {1, 0};
+    reset_apply();
+    { INTERCEPT_BEGIN()
+        uint32_t r = cfn(&unit, 0, 1, 1, 0, 1);
+        CR_CHECK_EQ(r, static_cast<uint32_t>(0));
+        CR_CHECK(g_apply_affix_called);
+        CR_CHECK_EQ(g_apply_affix_a0, 0);
+        CR_CHECK_EQ(g_apply_affix_a1, static_cast<void*>(nullptr));
+        CR_CHECK_EQ(g_apply_affix_item, static_cast<void*>(&unit));
+        CR_CHECK_EQ(g_apply_affix_row, static_cast<const void*>(&affixes[2]));
+        CR_CHECK_EQ(g_apply_affix_a4, 0);
+        CR_CHECK_EQ(g_apply_affix_a5, 0);
+      INTERCEPT_EXPECT_OK()
+    }
+}
+
 int main() {
     ol::cr::Bindings bindings;
     g_bindings = &bindings;
@@ -3525,6 +3655,7 @@ int main() {
     test_string_import_metadata();
     test_string_import_launch_mod();
     test_plugin_string_sources();
+    test_affix_rare_mask_and_apply_abi();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

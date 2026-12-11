@@ -1221,7 +1221,8 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
     auto q_off = bfld("game.field.item_data.quality");
     int32_t quality = fr<int32_t>(c.data, q_off);
     auto roq = bcon("game.const.rare_only_qualities");
-    bool rareOnly = (quality == roq);
+    bool rareOnly = (quality >= 0 && quality < 64) &&
+                    (((static_cast<uint64_t>(roq) >> quality) & 1ULL) != 0);
 
     auto aita = bfn<bool(void*, void*)>("game.fn.affix_item_type_allowed");
     auto aspawn = bfld("game.field.affix_row.spawnable");
@@ -1268,9 +1269,9 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
         }
         if (forced) {
             if (apply != 0) {
-                auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+                auto aaf = bfn<void(int32_t, void*, void*, const void*, int32_t, int32_t)>(
                     "game.fn.apply_affix");
-                if (aaf) aaf(0, 0, item, base + i, 0, 0);
+                if (aaf) aaf(0, nullptr, item, tr(ma_rows, base + i), 0, 0);
             }
             return base + i + 1;
         }
@@ -1290,9 +1291,9 @@ static int32_t Exp_SelectExpansionMagicAffix(void* item, int32_t sOnly,
         r -= e.weight;
     }
     if (apply != 0) {
-        auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+        auto aaf = bfn<void(int32_t, void*, void*, const void*, int32_t, int32_t)>(
             "game.fn.apply_affix");
-        if (aaf) aaf(0, 0, item, base + pick, 0, 0);
+        if (aaf) aaf(0, nullptr, item, tr(ma_rows, base + pick), 0, 0);
     }
     return base + pick + 1;
 }
@@ -1353,18 +1354,18 @@ static uint32_t Exp_SelectClassicMagicAffix(void* item, int32_t sOnly,
         }
         if (!found) {
             if (apply != 0) {
-                auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+                auto aaf = bfn<void(int32_t, void*, void*, const void*, int32_t, int32_t)>(
                     "game.fn.apply_affix");
-                if (aaf) aaf(0, 0, item, base + cands[pick_idx], 0, 0);
+                if (aaf) aaf(0, nullptr, item, tr(ma_rows, base + cands[pick_idx]), 0, 0);
             }
             return 0;
         }
     }
 
     if (apply != 0) {
-        auto aaf = bfn<void(int, int, void*, int32_t, int, int)>(
+        auto aaf = bfn<void(int32_t, void*, void*, const void*, int32_t, int32_t)>(
             "game.fn.apply_affix");
-        if (aaf) aaf(0, 0, item, base + pick, 0, 0);
+        if (aaf) aaf(0, nullptr, item, tr(ma_rows, base + pick), 0, 0);
     }
     return static_cast<uint32_t>(base + pick + 1);
 }
