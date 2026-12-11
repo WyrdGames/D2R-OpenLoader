@@ -42,9 +42,10 @@ public:
 
 // One definition per file under core/host/src/families. Each returns nullptr when it holds nothing.
 std::unique_ptr<ServiceFamily> CreateUiFamily(ServiceFamilyContext& context);      // Panel 4, Input 7, Widget 12
-std::unique_ptr<ServiceFamily> CreateDataFamily(ServiceFamilyContext& context);     // CustomTable 3, DataTable 8, Localization 14
+std::unique_ptr<ServiceFamily> CreateDataFamily(ServiceFamilyContext& context);     // CustomTable 3, DataTable 8
 std::unique_ptr<ServiceFamily> CreateItemFamily(ServiceFamilyContext& context);     // Inventory 5, Item 15, ItemInteraction 17
 std::unique_ptr<ServiceFamily> CreateNetworkFamily(ServiceFamilyContext& context);  // Network 6
 std::unique_ptr<ServiceFamily> CreateOverlayFamily(ServiceFamilyContext& context);  // Overlay 20
+std::unique_ptr<ServiceFamily> CreateLocalizationFamily(ServiceFamilyContext& context); // Localization 14
 
 }
