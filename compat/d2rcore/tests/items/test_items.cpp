@@ -378,6 +378,12 @@ struct TS {
     void* ui_item_at_cell_ret = nullptr;
     const char* orig_item_name = nullptr;
 
+    int   tooltip_listener_calls = 0;
+    void* tooltip_listener_item = nullptr;
+    bool  tooltip_listener_had_visitor = false;
+    bool  tooltip_listener_had_userdata = false;
+    bool (*tooltip_listener_hook)(void*, TooltipContributionVisitorFn, void*) = nullptr;
+
     void* data_tables_ret = nullptr;
     int32_t item_prefixes[3] = {0, 0, 0};
     int32_t item_suffixes[3] = {0, 0, 0};
@@ -690,7 +696,12 @@ static void* fake_compared(void* a, char* b, void* c, void* d, uint32_t e,
     ts.compared_args[8]=const_cast<void*>(i);
     return ts.compared_tooltip_ret;
 }
-static bool fake_tooltip_listeners(void*, std::vector<Contribution>*) {
+static bool fake_tooltip_listeners(void* item, TooltipContributionVisitorFn visitor, void* userData) {
+    ++ts.tooltip_listener_calls;
+    ts.tooltip_listener_item = item;
+    ts.tooltip_listener_had_visitor = (visitor != nullptr);
+    ts.tooltip_listener_had_userdata = (userData != nullptr);
+    if (ts.tooltip_listener_hook) return ts.tooltip_listener_hook(item, visitor, userData);
     return false;
 }
 static void fake_widget_set_active(void*, bool) {}
@@ -2658,6 +2669,78 @@ static void test_stat_range_unbound_fail_closed() {
     g_overlay_probe_table = g_et;
 }
 
+static void test_tooltip_listeners_c_abi_visitor() {
+    ts.reset();
+    ol::cr::Bindings bound_b;
+    register_all(bound_b);
+    ol::cr::ExportTable bound_t;
+    ol_cr_register_items(bound_t.get(), bound_b.get());
+    auto dispatch_bound = bound_t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100);
+
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    RecordTooltipText(&item, "cached visitor tooltip", false);
+
+    static int emitted_calls = 0;
+    emitted_calls = 0;
+    ts.tooltip_listener_hook = [](void* /*item*/, TooltipContributionVisitorFn visitor, void* userData) -> bool {
+        ++emitted_calls;
+        char text_buf[32];
+        char anchor_buf[32];
+        std::strcpy(text_buf, "extra line");
+        std::strcpy(anchor_buf, "defense");
+        TooltipContributionWire valid{};
+        valid.structSize = sizeof(TooltipContributionWire);
+        valid.placement = 2;
+        valid.priority = 10;
+        valid.reserved = 0;
+        valid.text = text_buf;
+        valid.anchor = anchor_buf;
+        visitor(&valid, userData);
+        std::memset(text_buf, 'X', sizeof(text_buf) - 1);
+        std::memset(anchor_buf, 'Y', sizeof(anchor_buf) - 1);
+
+        TooltipContributionWire no_anchor{};
+        no_anchor.structSize = sizeof(TooltipContributionWire);
+        no_anchor.placement = 1;
+        no_anchor.priority = -5;
+        no_anchor.text = "footer line";
+        no_anchor.anchor = nullptr;
+        visitor(&no_anchor, userData);
+
+        TooltipContributionWire undersized{};
+        undersized.structSize = 8;
+        undersized.text = "ignored";
+        visitor(&undersized, userData);
+        visitor(nullptr, userData);
+        return true;
+    };
+
+    FOpts opts{};
+    dispatch_bound("cached visitor tooltip", nullptr, &opts, "F");
+    CR_CHECK_EQ(ts.tooltip_listener_calls, 1);
+    CR_CHECK_EQ(emitted_calls, 1);
+    CR_CHECK_EQ(ts.tooltip_listener_item, static_cast<void*>(&item));
+    CR_CHECK(ts.tooltip_listener_had_visitor);
+    CR_CHECK(ts.tooltip_listener_had_userdata);
+    CR_CHECK(ts.orig_called);
+
+    ts.reset();
+    dispatch_bound("uncached visitor tooltip", nullptr, &opts, "F");
+    CR_CHECK_EQ(ts.tooltip_listener_calls, 0);
+    CR_CHECK(ts.orig_called);
+
+    // Unbound svc.shared_event.run_item_tooltip_listeners still dispatches to original safely.
+    ts.reset();
+    ol::cr::Bindings unbound_b;
+    ol::cr::ExportTable unbound_t = register_without("svc.shared_event.run_item_tooltip_listeners", unbound_b);
+    RecordTooltipText(&item, "unbound listener tooltip", false);
+    unbound_t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(
+        "unbound listener tooltip", nullptr, &opts, "F");
+    CR_CHECK_EQ(ts.tooltip_listener_calls, 0);
+    CR_CHECK(ts.orig_called);
+}
+
 static ol::cr::Bindings* g_main_bindings = nullptr;
 
 struct ScopedMainBindingsRestore {
@@ -3359,6 +3442,7 @@ int main(int argc, char** argv) {
     test_desc_order_unbound();
     test_unbound_layouts();
     test_unbound_fields();
+    test_tooltip_listeners_c_abi_visitor();
 
     std::printf("\n%d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

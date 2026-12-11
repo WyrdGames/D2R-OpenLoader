@@ -69,6 +69,12 @@ public:
 	// (handle, 0, kind, x, y): the local-player page move.
 	[[nodiscard]] virtual D2RL::Inventory::Result ExecuteLocalMove(uint64_t page, D2RL::Inventory::LocalPlayerPageMoveKind kind,
 	                                                               uint32_t x, uint32_t y) noexcept = 0;
+	[[nodiscard]] virtual D2RL::Inventory::Result ExecuteMovePageToStock(uint64_t, int32_t, int32_t) noexcept {
+		return D2RL::Inventory::Result::Unsupported;
+	}
+	[[nodiscard]] virtual D2RL::Inventory::Result ExecuteMoveStockToPage(uint64_t, int32_t, int32_t) noexcept {
+		return D2RL::Inventory::Result::Unsupported;
+	}
 
 	// (inlined): the local player of the client
 	// global behind, with no thread gate. Its session
@@ -84,6 +90,16 @@ public:
 	                                                  uint8_t& height) noexcept = 0;
 	[[nodiscard]] virtual bool PlaceSavedCustomPageItem(void* inventory, void* item, uint32_t pageWidth, uint32_t pageHeight, uint32_t x,
 	                                                    uint32_t y, uint8_t itemWidth, uint8_t itemHeight) noexcept = 0;
+	[[nodiscard]] virtual bool PageCellOf(void*, uint32_t, uint32_t, int32_t& outX, int32_t& outY) noexcept {
+		outX = 0;
+		outY = 0;
+		return false;
+	}
+	[[nodiscard]] virtual bool PageSnapshot(void*, uint32_t, uint32_t, void**, uint32_t, uint32_t& outCount) noexcept {
+		outCount = 0;
+		return false;
+	}
+	[[nodiscard]] virtual bool PageSnapshotConsistent(void*, void* const*, uint32_t) noexcept { return false; }
 };
 
 // The Inventory service (id 5). Reference table (slot list), one player
@@ -159,6 +175,12 @@ public:
 	// OwnerMismatch, Busy (not active), Unavailable (no valid page use or
 	// player), Unsupported (size or native grid mismatch) or Success.
 	[[nodiscard]] Result ResolvePage(const core::OwnerKey& owner, uint64_t page, ResolvedPage& out) noexcept;
+	[[nodiscard]] Result ResolvePageByOwnerToken(uint64_t ownerToken, uint64_t page, ResolvedPage& out) noexcept;
+	[[nodiscard]] Result LocalPageMove(uint64_t ownerToken, uint64_t page, D2RL::Inventory::LocalPlayerPageMoveKind kind, uint32_t x,
+	                                   uint32_t y) noexcept;
+	[[nodiscard]] Result MovePageToStock(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept;
+	[[nodiscard]] Result MoveStockToPage(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept;
+	[[nodiscard]] bool   CheckInventoryPage(void* owner) noexcept;
 
 	// Custom-page backend.
 	// A use of the configured active page, or all zeros.
@@ -167,6 +189,9 @@ public:
 	void ReleasePageUse(const PageUse& use) noexcept;
 	// The use still names the active configured page.
 	[[nodiscard]] bool PageUseValid(const PageUse& use) noexcept;
+	[[nodiscard]] bool PageCellOf(void* item, const PageUse& use, int32_t& outX, int32_t& outY) noexcept;
+	[[nodiscard]] bool PageSnapshot(void* inventory, const PageUse& use, void** outItems, uint32_t capacity, uint32_t& outCount) noexcept;
+	[[nodiscard]] bool PageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept;
 	// The native grid dimensions; marks the grid as used.
 	[[nodiscard]] bool NativeGridDimensions(uint32_t& width, uint32_t& height) noexcept;
 	// Moves the configuration to Faulted.
@@ -174,6 +199,31 @@ public:
 	[[nodiscard]] void* SavedPageLoadBegin(void* game, void* player) noexcept;
 	[[nodiscard]] int32_t SavedPagePlace(void* token, void* game, void* player, void** item, void** parentSlot) noexcept;
 	[[nodiscard]] bool SavedPageLoadEnd(void* token, bool loadSucceeded) noexcept;
+
+	[[nodiscard]] static constexpr uint32_t CompatInactiveCharmTint(uint32_t sdkTint) noexcept {
+		return sdkTint >= 1u && sdkTint <= 5u ? sdkTint - 1u : 3u;
+	}
+	[[nodiscard]] static constexpr D2RL::Inventory::LocalPlayerPageMoveKind FromCompatMoveKind(uint32_t compatKind) noexcept {
+		if (compatKind == 0u) {
+			return D2RL::Inventory::LocalPlayerPageMoveKind::PageToCursor;
+		}
+		if (compatKind == 1u) {
+			return D2RL::Inventory::LocalPlayerPageMoveKind::CursorToPage;
+		}
+		return D2RL::Inventory::LocalPlayerPageMoveKind::Unknown;
+	}
+	[[nodiscard]] static constexpr D2RL::Inventory::ItemPlacementReason FromCompatPolicyReason(uint32_t compatReason) noexcept {
+		if (compatReason == 0u) {
+			return D2RL::Inventory::ItemPlacementReason::LocalMove;
+		}
+		if (compatReason == 1u) {
+			return D2RL::Inventory::ItemPlacementReason::SavedItemRestore;
+		}
+		return D2RL::Inventory::ItemPlacementReason::Unknown;
+	}
+	[[nodiscard]] static constexpr uint32_t ToCompatPolicyDecision(D2RL::Inventory::ItemPolicyDecision decision) noexcept {
+		return decision == D2RL::Inventory::ItemPolicyDecision::Allow ? 0u : 1u;
+	}
 
 private:
 	struct Registration {
@@ -209,6 +259,8 @@ private:
 	[[nodiscard]] bool ReadThreadAllowed() const noexcept;
 	// Returns OwnerMismatch / NotFound against the registration (lock held).
 	[[nodiscard]] Result CheckRegistrationLocked(const core::OwnerKey& owner, uint64_t handle) const noexcept;
+	[[nodiscard]] Result CheckActiveOwnerTokenLocked(uint64_t ownerToken, uint64_t handle) const noexcept;
+	[[nodiscard]] Result ResolveActivePage(uint64_t page, ResolvedPage& out) noexcept;
 
 	// Backend functions; callers hold backendMutex_.
 	bool   BackendCreateLocked(uint64_t handle) noexcept;

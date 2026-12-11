@@ -203,6 +203,19 @@ InventoryProvider::Result InventoryProvider::CheckRegistrationLocked(const core:
 	return Result::Success;
 }
 
+InventoryProvider::Result InventoryProvider::CheckActiveOwnerTokenLocked(uint64_t ownerToken, uint64_t handle) const noexcept {
+	if (!registration_.registered || registration_.handle != handle) {
+		return Result::NotFound;
+	}
+	if (registration_.owner.generation != ownerToken) {
+		return Result::OwnerMismatch;
+	}
+	if (registration_.state != PageRegistrationState::Active) {
+		return Result::Busy;
+	}
+	return Result::Success;
+}
+
 // ---------------------------------------------------------------------------
 // Custom-page backend (mutex)
 
@@ -301,6 +314,36 @@ bool InventoryProvider::PageUseValid(const PageUse& use) noexcept {
 	       backend_.height == use.height;
 }
 
+bool InventoryProvider::PageCellOf(void* item, const PageUse& use, int32_t& outX, int32_t& outY) noexcept {
+	outX = 0;
+	outY = 0;
+	if (item == nullptr || !PageUseValid(use) || use.width - 1 >= 16 || use.height - 1 >= 16) {
+		return false;
+	}
+	InventoryGame* game = services_.Game().inventory;
+	return game != nullptr && game->PageCellOf(item, use.width, use.height, outX, outY);
+}
+
+bool InventoryProvider::PageSnapshot(void* inventory, const PageUse& use, void** outItems, uint32_t capacity, uint32_t& outCount) noexcept {
+	outCount = 0;
+	if (inventory == nullptr || !PageUseValid(use) || use.width - 1 >= 16 || use.height - 1 >= 16) {
+		return false;
+	}
+	if (capacity > 0 && outItems == nullptr) {
+		return false;
+	}
+	InventoryGame* game = services_.Game().inventory;
+	return game != nullptr && game->PageSnapshot(inventory, use.width, use.height, outItems, capacity, outCount);
+}
+
+bool InventoryProvider::PageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept {
+	if (inventory == nullptr || (count > 0 && items == nullptr)) {
+		return false;
+	}
+	InventoryGame* game = services_.Game().inventory;
+	return game != nullptr && game->PageSnapshotConsistent(inventory, items, count);
+}
+
 // ---------------------------------------------------------------------------
 // Player page lookups (Panel service)
 
@@ -318,20 +361,7 @@ InventoryProvider::Result InventoryProvider::CheckPageOwner(const core::OwnerKey
 	return registration_.state == PageRegistrationState::Staged ? Result::Success : Result::Busy;
 }
 
-InventoryProvider::Result InventoryProvider::ResolvePage(const core::OwnerKey& owner, uint64_t page, ResolvedPage& out) noexcept {
-	out = ResolvedPage {};
-	{
-		std::lock_guard lock(mutex_);
-		if (!registration_.registered || registration_.handle != page) {
-			return Result::NotFound;
-		}
-		if (!(registration_.owner == owner)) {
-			return Result::OwnerMismatch;
-		}
-		if (registration_.state != PageRegistrationState::Active) {
-			return Result::Busy;
-		}
-	}
+InventoryProvider::Result InventoryProvider::ResolveActivePage(uint64_t page, ResolvedPage& out) noexcept {
 	if (page == 0) {
 		return Result::InvalidArgument;
 	}
@@ -354,6 +384,93 @@ InventoryProvider::Result InventoryProvider::ResolvePage(const core::OwnerKey& o
 	}
 	ReleasePageUse(use);
 	return rc;
+}
+
+InventoryProvider::Result InventoryProvider::ResolvePage(const core::OwnerKey& owner, uint64_t page, ResolvedPage& out) noexcept {
+	out = ResolvedPage {};
+	{
+		std::lock_guard lock(mutex_);
+		if (!registration_.registered || registration_.handle != page) {
+			return Result::NotFound;
+		}
+		if (!(registration_.owner == owner)) {
+			return Result::OwnerMismatch;
+		}
+		if (registration_.state != PageRegistrationState::Active) {
+			return Result::Busy;
+		}
+	}
+	return ResolveActivePage(page, out);
+}
+
+InventoryProvider::Result InventoryProvider::ResolvePageByOwnerToken(uint64_t ownerToken, uint64_t page, ResolvedPage& out) noexcept {
+	out = ResolvedPage {};
+	if (page == InvalidHandle) {
+		return Result::InvalidArgument;
+	}
+	{
+		std::lock_guard lock(mutex_);
+		if (const Result check = CheckActiveOwnerTokenLocked(ownerToken, page); check != Result::Success) {
+			return check;
+		}
+	}
+	return ResolveActivePage(page, out);
+}
+
+InventoryProvider::Result InventoryProvider::LocalPageMove(uint64_t ownerToken, uint64_t page, LocalPlayerPageMoveKind kind, uint32_t x,
+                                                           uint32_t y) noexcept {
+	if (page == InvalidHandle || (kind != LocalPlayerPageMoveKind::CursorToPage && kind != LocalPlayerPageMoveKind::PageToCursor)) {
+		return Result::InvalidArgument;
+	}
+	{
+		std::lock_guard lock(mutex_);
+		if (const Result check = CheckActiveOwnerTokenLocked(ownerToken, page); check != Result::Success) {
+			return check;
+		}
+	}
+	InventoryGame* game = services_.Game().inventory;
+	return game != nullptr ? game->ExecuteLocalMove(page, kind, x, y) : Result::Unavailable;
+}
+
+InventoryProvider::Result InventoryProvider::MovePageToStock(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept {
+	if (page == InvalidHandle || x < 0 || y < 0) {
+		return Result::InvalidArgument;
+	}
+	{
+		std::lock_guard lock(mutex_);
+		if (const Result check = CheckActiveOwnerTokenLocked(ownerToken, page); check != Result::Success) {
+			return check;
+		}
+	}
+	InventoryGame* game = services_.Game().inventory;
+	return game != nullptr ? game->ExecuteMovePageToStock(page, x, y) : Result::Unavailable;
+}
+
+InventoryProvider::Result InventoryProvider::MoveStockToPage(uint64_t ownerToken, uint64_t page, int32_t x, int32_t y) noexcept {
+	if (page == InvalidHandle || x < 0 || y < 0) {
+		return Result::InvalidArgument;
+	}
+	{
+		std::lock_guard lock(mutex_);
+		if (const Result check = CheckActiveOwnerTokenLocked(ownerToken, page); check != Result::Success) {
+			return check;
+		}
+	}
+	InventoryGame* game = services_.Game().inventory;
+	return game != nullptr ? game->ExecuteMoveStockToPage(page, x, y) : Result::Unavailable;
+}
+
+bool InventoryProvider::CheckInventoryPage(void* owner) noexcept {
+	if (owner == nullptr) {
+		return false;
+	}
+	InventoryGame* game = services_.Game().inventory;
+	if (game == nullptr || game->PageLocalPlayer() != owner) {
+		return false;
+	}
+	uint32_t w = 0;
+	uint32_t h = 0;
+	return NativeGridDimensions(w, h);
 }
 
 bool InventoryProvider::NativeGridDimensions(uint32_t& width, uint32_t& height) noexcept {

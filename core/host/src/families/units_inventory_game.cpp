@@ -499,6 +499,10 @@ public:
 		return Result::Unsupported;
 	}
 
+	Result ExecuteMovePageToStock(uint64_t, int32_t, int32_t) noexcept override { return Result::Unsupported; }
+
+	Result ExecuteMoveStockToPage(uint64_t, int32_t, int32_t) noexcept override { return Result::Unsupported; }
+
 	void* PageLocalPlayer() noexcept override {
 		if (Read<uint64_t>(clientSession_, sessionActiveGame_) == 0) {
 			return nullptr;
@@ -600,6 +604,119 @@ public:
 		return Call(placeInGrid_, 0, inventory, item, x, y, INT32_MIN, 0u, page) == 1;
 	}
 
+	bool PageCellOf(void* item, uint32_t pageWidth, uint32_t pageHeight, int32_t& outX, int32_t& outY) noexcept override {
+		outX = 0;
+		outY = 0;
+		if (!IsItemUnit(item) || pageWidth == 0 || pageHeight == 0 || pageWidth > 16 || pageHeight > 16) {
+			return false;
+		}
+		const void* data = Read<void*>(item, unitData_);
+		void*       inv  = data != nullptr ? Read<void*>(data, itemDataOwnerInventory_) : nullptr;
+		uint32_t    tag  = 0;
+		if (inv == nullptr || !TryRead(inv, inventoryTag_, tag) || tag != inventoryTagValue_) {
+			return false;
+		}
+		void* const* cells = nullptr;
+		uint8_t      gridW = 0;
+		uint8_t      gridH = 0;
+		if (!ReadCustomGrid(inv, gridW, gridH, cells) || cells == nullptr || gridW != pageWidth || gridH != pageHeight) {
+			return false;
+		}
+		return FindItemCell(cells, pageWidth, pageHeight, item, outX, outY);
+	}
+
+	bool PageSnapshot(void* inventory, uint32_t pageWidth, uint32_t pageHeight, void** outItems, uint32_t capacity,
+	                  uint32_t& outCount) noexcept override {
+		outCount = 0;
+		if (inventory == nullptr || pageWidth == 0 || pageHeight == 0 || pageWidth > 16 || pageHeight > 16) {
+			return false;
+		}
+		if (capacity > 0 && outItems == nullptr) {
+			return false;
+		}
+		uint32_t tag = 0;
+		if (!TryRead(inventory, inventoryTag_, tag) || tag != inventoryTagValue_) {
+			return false;
+		}
+		void* const* cells = nullptr;
+		uint8_t      gridW = 0;
+		uint8_t      gridH = 0;
+		if (!ReadCustomGrid(inventory, gridW, gridH, cells)) {
+			return false;
+		}
+		if (cells == nullptr) {
+			return gridW == 0 && gridH == 0;
+		}
+		if (gridW != pageWidth || gridH != pageHeight) {
+			return false;
+		}
+		void*    unique[256] {};
+		uint32_t uniqueCount = 0;
+		if (!CollectGridItems(cells, pageWidth * pageHeight, unique, uniqueCount)) {
+			return false;
+		}
+		const uint32_t toCopy = std::min(uniqueCount, capacity);
+		if (toCopy > 0 && outItems != nullptr) {
+			std::memcpy(outItems, unique, static_cast<size_t>(toCopy) * sizeof(void*));
+		}
+		outCount = uniqueCount;
+		return uniqueCount <= capacity;
+	}
+
+	bool PageSnapshotConsistent(void* inventory, void* const* items, uint32_t count) noexcept override {
+		if (inventory == nullptr || count > 256 || (count > 0 && items == nullptr)) {
+			return false;
+		}
+		uint32_t tag = 0;
+		if (!TryRead(inventory, inventoryTag_, tag) || tag != inventoryTagValue_) {
+			return false;
+		}
+		void* expected[256] {};
+		if (count > 0 && !ReadBytes(items, 0, expected, static_cast<size_t>(count) * sizeof(void*))) {
+			return false;
+		}
+		for (uint32_t i = 0; i < count; ++i) {
+			if (expected[i] == nullptr) {
+				return false;
+			}
+			for (uint32_t j = 0; j < i; ++j) {
+				if (expected[j] == expected[i]) {
+					return false;
+				}
+			}
+		}
+		bool     matched[256] {};
+		uint32_t visited = 0;
+		for (void* item = FirstItem(inventory); item != nullptr; item = NextItem(item)) {
+			if (++visited > 0xffff || !IsItemUnit(item)) {
+				return false;
+			}
+			if (Read<uint32_t>(item, unitMode_) != modeStored_ || ReadLocation(item).page != pageCustom_) {
+				continue;
+			}
+			bool found = false;
+			for (uint32_t i = 0; i < count; ++i) {
+				if (expected[i] == item) {
+					if (matched[i]) {
+						return false;
+					}
+					matched[i] = true;
+					found      = true;
+					break;
+				}
+			}
+			if (!found) {
+				return false;
+			}
+		}
+		for (uint32_t i = 0; i < count; ++i) {
+			if (!matched[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 private:
 	// The reference gives up past 0xfff tabs of 16 bytes.
 	static constexpr size_t MaxStashTabs    = 0xfff;
@@ -648,6 +765,71 @@ private:
 		if (mode == modeGround_) return D2RL::Items::ItemContainer::Ground;
 		if (mode == modeCursor_) return D2RL::Items::ItemContainer::Cursor;
 		return D2RL::Items::ItemContainer::Unknown;
+	}
+
+	static bool FindItemCell(void* const* cells, uint32_t gw, uint32_t gh, void* item, int32_t& outX, int32_t& outY) noexcept {
+		__try {
+			for (uint32_t y = 0; y < gh; ++y) {
+				for (uint32_t x = 0; x < gw; ++x) {
+					if (cells[static_cast<size_t>(y) * gw + x] == item) {
+						outX = static_cast<int32_t>(x);
+						outY = static_cast<int32_t>(y);
+						return true;
+					}
+				}
+			}
+			return false;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	static bool CollectGridItems(void* const* cells, uint32_t cellCount, void* (&unique)[256], uint32_t& uniqueCount) noexcept {
+		uniqueCount = 0;
+		__try {
+			for (uint32_t i = 0; i < cellCount; ++i) {
+				void* item = cells[i];
+				if (item == nullptr) {
+					continue;
+				}
+				bool seen = false;
+				for (uint32_t j = 0; j < uniqueCount; ++j) {
+					if (unique[j] == item) {
+						seen = true;
+						break;
+					}
+				}
+				if (!seen) {
+					if (uniqueCount >= 256) {
+						return false;
+					}
+					unique[uniqueCount++] = item;
+				}
+			}
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	bool ReadCustomGrid(void* inventory, uint8_t& gridW, uint8_t& gridH, void* const*& cells) const noexcept {
+		gridW          = 0;
+		gridH          = 0;
+		cells          = nullptr;
+		uint64_t count = 0;
+		if (!TryRead(inventory, inventoryGridCount_, count)) {
+			return false;
+		}
+		const uint64_t index = static_cast<uint64_t>(pageCustom_) + gridPageBias_;
+		if (count <= index) {
+			return true;
+		}
+		const uint8_t* grids = nullptr;
+		if (!TryRead(inventory, inventoryGrids_, grids) || grids == nullptr) {
+			return false;
+		}
+		const uint8_t* entry = grids + static_cast<size_t>(index) * gridStride_;
+		return TryRead(entry, gridWidth_, gridW) && TryRead(entry, gridHeight_, gridH) && TryRead(entry, gridCells_, cells);
 	}
 
 	static bool CellsRectangleFree(void* const* cells, uint32_t gw, uint32_t x, uint32_t y, uint32_t w, uint32_t h) noexcept {

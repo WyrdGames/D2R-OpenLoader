@@ -318,29 +318,12 @@ public:
 		return widget != nullptr ? Read<uint8_t>(widget, grid_.mode) : uint8_t {0};
 	}
 
-private:
-	// The panel's child of the grid widget type whose parent is the panel and whose name matches.
-	[[nodiscard]] uint8_t* FindGridChild(uint8_t* panel, const char* name) const noexcept {
-		const auto children = Read<uint8_t* const*>(panel, grid_.children);
-		const auto count    = Read<uint64_t>(panel, grid_.childCount);
-		if (name == nullptr || count == 0 || count > MaxChildren || children == nullptr) {
-			return nullptr;
-		}
-		for (uint64_t i = 0; i < count; ++i) {
-			uint8_t* child = children[i];
-			if (child == nullptr || Read<const uint8_t*>(child, 0) != grid_.vtable || Read<uint8_t*>(child, grid_.parent) != panel) {
-				continue;
-			}
-			const auto childName = Read<const char*>(child, grid_.name);
-			if (std::strcmp(childName != nullptr ? childName : "", name) == 0) {
-				return child;
-			}
-		}
-		return nullptr;
-	}
-
 	// Scales the cell size by the page size, hands size and page to the game, then checks the widget took both.
-	[[nodiscard]] uint32_t ApplyGrid(uint8_t* widget, const frontend::PanelPageGrid& grid) const noexcept {
+	[[nodiscard]] uint32_t ApplyGrid(void* widgetPtr, const frontend::PanelPageGrid& grid) noexcept override {
+		if (widgetPtr == nullptr) {
+			return 1u;
+		}
+		auto*      widget  = static_cast<uint8_t*>(widgetPtr);
 		const auto columns = static_cast<int32_t>(grid.width);
 		const auto rows    = static_cast<int32_t>(grid.height);
 		const auto cellW   = Read<int32_t>(widget, grid_.cellWidth);
@@ -362,6 +345,36 @@ private:
 		                && Read<int32_t>(widget, grid_.columns) == columns && Read<int32_t>(widget, grid_.rows) == rows
 		                && Read<int32_t>(widget, grid_.width) == size[0] && Read<int32_t>(widget, grid_.height) == size[1];
 		return ok ? 0u : 3u;
+	}
+
+	[[nodiscard]] bool GridAcceptsPage(const void* widget, const frontend::PanelPageGrid& page) noexcept override {
+		return widget != nullptr && page.page != nullptr && page.width > 0 && page.height > 0 && GridMode(widget) == 0;
+	}
+
+	[[nodiscard]] bool IsStockInventoryOpen() noexcept override {
+		const auto panel = FindPanel("InventoryPanel");
+		return panel && panel->visible && panel->active;
+	}
+
+private:
+	// The panel's child of the grid widget type whose parent is the panel and whose name matches.
+	[[nodiscard]] uint8_t* FindGridChild(uint8_t* panel, const char* name) const noexcept {
+		const auto children = Read<uint8_t* const*>(panel, grid_.children);
+		const auto count    = Read<uint64_t>(panel, grid_.childCount);
+		if (name == nullptr || count == 0 || count > MaxChildren || children == nullptr) {
+			return nullptr;
+		}
+		for (uint64_t i = 0; i < count; ++i) {
+			uint8_t* child = children[i];
+			if (child == nullptr || Read<const uint8_t*>(child, 0) != grid_.vtable || Read<uint8_t*>(child, grid_.parent) != panel) {
+				continue;
+			}
+			const auto childName = Read<const char*>(child, grid_.name);
+			if (std::strcmp(childName != nullptr ? childName : "", name) == 0) {
+				return child;
+			}
+		}
+		return nullptr;
 	}
 
 	RootLookup      root_;
