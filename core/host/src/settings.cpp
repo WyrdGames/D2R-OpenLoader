@@ -1,3 +1,4 @@
+#include <openloader/backup/backup_manager.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/settings.h>
@@ -146,6 +147,22 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		settings.settingsHotkey = hotkey.value;
 	} else {
 		note("ui.settings_hotkey", hotkey.status);
+	}
+	if (const auto backupEnabled = document.GetBool("backup.enabled"); backupEnabled.ok()) {
+		settings.backupEnabled = backupEnabled.value;
+	} else {
+		note("backup.enabled", backupEnabled.status);
+	}
+	if (const auto maxBackups = document.GetInt("backup.max_backups", backup::kMinMaxBackups, backup::kMaxMaxBackups);
+	    maxBackups.ok()) {
+		settings.backupMaxBackups = static_cast<uint32_t>(maxBackups.value);
+	} else {
+		note("backup.max_backups", maxBackups.status);
+	}
+	if (const auto includeShared = document.GetBool("backup.include_shared_stashes"); includeShared.ok()) {
+		settings.backupIncludeSharedStashes = includeShared.value;
+	} else {
+		note("backup.include_shared_stashes", includeShared.status);
 	}
 	return settings;
 }

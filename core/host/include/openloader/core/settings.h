@@ -40,6 +40,9 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //   [paths]   data_dir = "data"             plain-file root for Resource reads
 //   [diagnostics] probes = false
 //   [ui]      settings_hotkey = "F10"
+//   [backup]  enabled = false
+//             max_backups = 10               1..100
+//             include_shared_stashes = true
 struct HostSettings {
 	LoaderLogLevel           logLevel              = LoaderLogLevel::Info;
 	bool                     enableHooks           = true;
@@ -49,6 +52,9 @@ struct HostSettings {
 	bool                     allowModExtensions    = true;
 	bool                     diagnosticsProbes     = false;
 	std::string              settingsHotkey        = "F10";
+	bool                     backupEnabled         = false;
+	uint32_t                 backupMaxBackups      = 10;
+	bool                     backupIncludeSharedStashes = true;
 	std::vector<std::string> loadOrder;
 	FaultPolicy              defaultFaultPolicy    = FaultPolicy::Disable;
 	std::map<std::string, FaultPolicy>               faultPolicies;

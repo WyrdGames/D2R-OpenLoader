@@ -1,5 +1,6 @@
 #pragma once
 
+#include <openloader/backup/backup_manager.h>
 #include <openloader/core/mod_info.h>
 #include <openloader/core/settings.h>
 #include <openloader/core/toml_patch.h>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -282,7 +284,7 @@ struct SettingsUiImGui {
 	}
 };
 
-enum class SettingsTab : uint8_t { General, Gameplay, Extensions, About };
+enum class SettingsTab : uint8_t { General, Gameplay, Extensions, Backup, About };
 
 [[nodiscard]] inline constexpr const char* LogLevelToToml(LoaderLogLevel level) noexcept {
 	switch (level) {
@@ -345,14 +347,17 @@ enum class SettingsTab : uint8_t { General, Gameplay, Extensions, About };
 }
 
 struct LoaderSettingsDraft {
-	LoaderLogLevel logLevel              = LoaderLogLevel::Info;
-	bool           noDialogs             = false;
-	bool           crashDumps            = true;
-	bool           allowGlobalExtensions = true;
-	bool           allowModExtensions    = true;
-	FaultPolicy    defaultFaultPolicy    = FaultPolicy::Disable;
-	bool           diagnosticsProbes     = false;
-	std::string    settingsHotkey        = "F10";
+	LoaderLogLevel logLevel                   = LoaderLogLevel::Info;
+	bool           noDialogs                  = false;
+	bool           crashDumps                 = true;
+	bool           allowGlobalExtensions      = true;
+	bool           allowModExtensions         = true;
+	FaultPolicy    defaultFaultPolicy         = FaultPolicy::Disable;
+	bool           diagnosticsProbes          = false;
+	std::string    settingsHotkey             = "F10";
+	bool           backupEnabled              = false;
+	uint32_t       backupMaxBackups           = backup::kDefaultMaxBackups;
+	bool           backupIncludeSharedStashes = true;
 
 	[[nodiscard]] bool operator==(const LoaderSettingsDraft&) const = default;
 
@@ -360,14 +365,17 @@ struct LoaderSettingsDraft {
 
 	[[nodiscard]] static LoaderSettingsDraft FromHostSettings(const HostSettings& settings) {
 		LoaderSettingsDraft draft;
-		draft.logLevel              = settings.logLevel;
-		draft.noDialogs             = settings.noDialogs;
-		draft.crashDumps            = settings.crashDumps;
-		draft.allowGlobalExtensions = settings.allowGlobalExtensions;
-		draft.allowModExtensions    = settings.allowModExtensions;
-		draft.defaultFaultPolicy    = settings.defaultFaultPolicy;
-		draft.diagnosticsProbes     = settings.diagnosticsProbes;
-		draft.settingsHotkey        = settings.settingsHotkey;
+		draft.logLevel                   = settings.logLevel;
+		draft.noDialogs                  = settings.noDialogs;
+		draft.crashDumps                 = settings.crashDumps;
+		draft.allowGlobalExtensions      = settings.allowGlobalExtensions;
+		draft.allowModExtensions         = settings.allowModExtensions;
+		draft.defaultFaultPolicy         = settings.defaultFaultPolicy;
+		draft.diagnosticsProbes          = settings.diagnosticsProbes;
+		draft.settingsHotkey             = settings.settingsHotkey;
+		draft.backupEnabled              = settings.backupEnabled;
+		draft.backupMaxBackups           = settings.backupMaxBackups;
+		draft.backupIncludeSharedStashes = settings.backupIncludeSharedStashes;
 		return draft;
 	}
 };
@@ -452,22 +460,70 @@ struct SettingsDraftState {
 	std::string         statusBanner;
 	bool                statusIsError                  = false;
 
-	[[nodiscard]] bool IsGeneralDirty() const noexcept { return loaderDraft != loaderCommitted; }
+	[[nodiscard]] bool HasGeneralChanges() const noexcept {
+		return loaderDraft.logLevel != loaderCommitted.logLevel
+		       || loaderDraft.noDialogs != loaderCommitted.noDialogs
+		       || loaderDraft.crashDumps != loaderCommitted.crashDumps
+		       || loaderDraft.allowGlobalExtensions != loaderCommitted.allowGlobalExtensions
+		       || loaderDraft.allowModExtensions != loaderCommitted.allowModExtensions
+		       || loaderDraft.defaultFaultPolicy != loaderCommitted.defaultFaultPolicy
+		       || loaderDraft.diagnosticsProbes != loaderCommitted.diagnosticsProbes
+		       || loaderDraft.settingsHotkey != loaderCommitted.settingsHotkey;
+	}
+
+	[[nodiscard]] bool HasBackupChanges() const noexcept {
+		return loaderDraft.backupEnabled != loaderCommitted.backupEnabled
+		       || loaderDraft.backupMaxBackups != loaderCommitted.backupMaxBackups
+		       || loaderDraft.backupIncludeSharedStashes != loaderCommitted.backupIncludeSharedStashes;
+	}
+
+	[[nodiscard]] bool HasLoaderChanges() const noexcept { return HasGeneralChanges() || HasBackupChanges(); }
+
+	[[nodiscard]] bool IsGeneralDirty() const noexcept { return HasGeneralChanges(); }
+
+	[[nodiscard]] bool IsBackupDirty() const noexcept { return HasBackupChanges(); }
 
 	[[nodiscard]] bool IsGameplayDirty() const noexcept { return hasActiveMod && (modDraft != modCommitted); }
 
-	[[nodiscard]] bool IsAnyDirty() const noexcept { return IsGeneralDirty() || IsGameplayDirty(); }
+	[[nodiscard]] bool HasTabChanges(SettingsTab tab) const noexcept {
+		switch (tab) {
+		case SettingsTab::General:    return HasGeneralChanges();
+		case SettingsTab::Gameplay:   return IsGameplayDirty();
+		case SettingsTab::Backup:     return HasBackupChanges();
+		case SettingsTab::Extensions:
+		case SettingsTab::About:      return false;
+		}
+		return false;
+	}
+
+	[[nodiscard]] bool IsAnyDirty() const noexcept { return HasLoaderChanges() || IsGameplayDirty(); }
 
 	void ResetTabToDefaults(SettingsTab tab) {
 		switch (tab) {
-		case SettingsTab::General:
-			loaderDraft = LoaderSettingsDraft::Defaults();
+		case SettingsTab::General: {
+			const LoaderSettingsDraft defaults = LoaderSettingsDraft::Defaults();
+			loaderDraft.logLevel              = defaults.logLevel;
+			loaderDraft.noDialogs             = defaults.noDialogs;
+			loaderDraft.crashDumps            = defaults.crashDumps;
+			loaderDraft.allowGlobalExtensions = defaults.allowGlobalExtensions;
+			loaderDraft.allowModExtensions    = defaults.allowModExtensions;
+			loaderDraft.defaultFaultPolicy    = defaults.defaultFaultPolicy;
+			loaderDraft.diagnosticsProbes     = defaults.diagnosticsProbes;
+			loaderDraft.settingsHotkey        = defaults.settingsHotkey;
 			break;
+		}
 		case SettingsTab::Gameplay:
 			if (hasActiveMod) {
 				modDraft = ModGameplayDraft::Defaults();
 			}
 			break;
+		case SettingsTab::Backup: {
+			const LoaderSettingsDraft defaults     = LoaderSettingsDraft::Defaults();
+			loaderDraft.backupEnabled              = defaults.backupEnabled;
+			loaderDraft.backupMaxBackups           = defaults.backupMaxBackups;
+			loaderDraft.backupIncludeSharedStashes = defaults.backupIncludeSharedStashes;
+			break;
+		}
 		case SettingsTab::Extensions:
 		case SettingsTab::About:
 			break;
@@ -485,6 +541,11 @@ struct SettingsDraftState {
 		error.clear();
 		if (!IsValidHotkeyName(loaderDraft.settingsHotkey)) {
 			error = "Invalid settings hotkey '" + loaderDraft.settingsHotkey + "'.";
+			return false;
+		}
+		if (loaderDraft.backupMaxBackups < backup::kMinMaxBackups
+		    || loaderDraft.backupMaxBackups > backup::kMaxMaxBackups) {
+			error = "Maximum backups per target must be between 1 and 100.";
 			return false;
 		}
 		if (hasActiveMod) {
@@ -545,6 +606,15 @@ struct SettingsDraftState {
 		if (loaderDraft.settingsHotkey != loaderCommitted.settingsHotkey) {
 			edits.push_back({"ui", "settings_hotkey", loaderDraft.settingsHotkey});
 		}
+		if (loaderDraft.backupEnabled != loaderCommitted.backupEnabled) {
+			edits.push_back({"backup", "enabled", loaderDraft.backupEnabled});
+		}
+		if (loaderDraft.backupMaxBackups != loaderCommitted.backupMaxBackups) {
+			edits.push_back({"backup", "max_backups", static_cast<int64_t>(loaderDraft.backupMaxBackups)});
+		}
+		if (loaderDraft.backupIncludeSharedStashes != loaderCommitted.backupIncludeSharedStashes) {
+			edits.push_back({"backup", "include_shared_stashes", loaderDraft.backupIncludeSharedStashes});
+		}
 		return edits;
 	}
 
@@ -595,7 +665,9 @@ struct SettingsDraftState {
 		    || loaderDraft.diagnosticsProbes != loaderCommitted.diagnosticsProbes) {
 			return true;
 		}
-		if (hasActiveMod && modDraft.saveFormatMode != modCommitted.saveFormatMode) {
+		if (hasActiveMod
+		    && (modDraft.addSharedTabs != modCommitted.addSharedTabs
+		        || modDraft.saveFormatMode != modCommitted.saveFormatMode)) {
 			return true;
 		}
 		return false;
@@ -610,6 +682,21 @@ struct SettingsDraftState {
 			modCommitted = modDraft;
 		}
 	}
+};
+
+struct BackupBrowserState {
+	std::vector<backup::BackupProfile>      profiles;
+	size_t                                  selectedProfileIndex = 0;
+	backup::BackupTargetKind                targetKind           = backup::BackupTargetKind::Character;
+	std::vector<std::string>                targets;
+	std::string                             selectedTarget;
+	std::vector<backup::BackupSnapshotInfo> snapshots;
+	std::string                             selectedSnapshotId;
+	std::string                             pendingConfirmAction;
+	std::string                             pendingConfirmSnapshotId;
+	std::string                             statusBanner;
+	bool                                    statusIsError        = false;
+	bool                                    needsRefresh         = true;
 };
 
 struct SettingsUiRuntimeContext {
@@ -638,6 +725,9 @@ void                     DrawSectionHeader(const SettingsUiImGui& ui, const char
 void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
 void RenderGameplayTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
 void RenderExtensionsTab(const SettingsUiImGui& ui, const SettingsUiRuntimeContext& ctx) noexcept;
+void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, BackupBrowserState& browser,
+                     const std::filesystem::path& activeSaveDir, bool inActiveGame,
+                     std::function<bool()> inActiveGameFn);
 void RenderAboutTab(const SettingsUiImGui& ui, const SettingsUiRuntimeContext& ctx) noexcept;
 
 void                   OpenShellPath(const std::filesystem::path& path) noexcept;
