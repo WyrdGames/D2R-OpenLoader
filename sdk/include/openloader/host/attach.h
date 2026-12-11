@@ -275,6 +275,8 @@ typedef void (OL_CALL *ol_overlay_frame_cb)(void) OL_NOEXCEPT_TYPE;
 typedef int32_t (OL_CALL *ol_key_event_cb)(uint32_t virtualKey, uint32_t down) OL_NOEXCEPT_TYPE;
 typedef int32_t (OL_CALL *ol_ui_message_cb)(void* nativeMessage) OL_NOEXCEPT_TYPE;
 typedef int32_t (OL_CALL *ol_item_grid_event_cb)(const ol_item_grid_event* event) OL_NOEXCEPT_TYPE;
+/* clientId == OL_PLUGIN_PACKET_FROM_HOST means host->client; any other value is client->host. */
+#define OL_PLUGIN_PACKET_FROM_HOST 0xFFFFFFFFu
 typedef void (OL_CALL *ol_plugin_packet_cb)(uint32_t clientId, const uint8_t* packet, size_t size) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
