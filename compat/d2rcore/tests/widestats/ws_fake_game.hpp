@@ -35,6 +35,8 @@ inline constexpr uint32_t kSkipDmg      = kInactive;
 inline constexpr uint32_t kDeathKeep    = 0x0E00;
 inline constexpr uint32_t kChargeHolder = 0x1000;
 inline constexpr uint32_t kMonSection   = 0x2000;
+inline constexpr uint32_t kHasDamage    = 0x4000;
+inline constexpr uint32_t kParentHasDamage = 0x8000;
 
 inline constexpr int32_t kPlayer = 0, kMonster = 1, kObject = 2, kMissile = 3, kItem = 4;
 

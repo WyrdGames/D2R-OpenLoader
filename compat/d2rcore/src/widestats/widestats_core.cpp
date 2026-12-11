@@ -228,6 +228,10 @@ void attach_list(void* list, void* parent, void* unit, bool active,
 
     if (list == parent || is_ancestor(list, parent)) return;
 
+    // The marker is only ever set, never cleared, and does not depend on the list being disabled or inactive.
+    if (sl_flags(list) & g_ws.c_SlHasDamage)
+        sl_set_flags(parent, sl_flags(parent) | g_ws.c_SlParentHasDamage);
+
     bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
     void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
 
