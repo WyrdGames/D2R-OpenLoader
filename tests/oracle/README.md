@@ -123,8 +123,12 @@ header marks `exec:false` are never listed as never called.
   float args taken from `x[]` (or the stack slot past arg 3). Up to 20 argument slots (4 register + 16 stack) are supported; a prototype taking more args than the trace recorded makes the call `unreplayable`. Without an entry, all recorded slots go in as
   integers and the full `rax` is compared.
 - **Pointers**: an arg with an `in` dump points at a local copy of those bytes; a value a previous call
-  returned is remapped through the handle map; a value inside this call's own dumped memory is
-  translated; an arg with only an `out` dump gets a zeroed buffer. Memory dumped for another call is never
+  returned is remapped through the handle map; a value inside this call's own dumped memory (`in`, `hidden`
+  and depth-1 secondary dumps in `sub`) is translated, with overlapping or adjacent dumps coalesced into a
+  single contiguous shadow region; an arg with only an `out` dump gets a zeroed buffer. Depth-1 embedded
+  8-byte pointers inside `in` and `hidden` dumps whose targets lie in this call's shadow memory or handle map
+  are relocated to their local addresses (and `out` comparisons apply the same relocation to the expected
+  bytes so unchanged pointers do not falsely differ). Memory dumped for another call is never
   used: the shadow is cleared before each call, so a pointer into an earlier call's dump is
   `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
   the call `unreplayable` without running it. Without a prototype the raw value is passed, and a fault near it is a `crash`
@@ -141,7 +145,9 @@ header marks `exec:false` are never listed as never called.
 - **Unreplayable ordinals**: the same table marks these `unreplayable` without running them, because the game
   hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
   1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
-  reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
+  reader from RSI (when the trace captures `"hidden":{"rsi":...}` and a dump covering `reader->base`, 1344
+  replays by mapping `rsi` to arg 1 and coalescing `reader->base` and `cursor` into one contiguous shadow
+  buffer; otherwise it stays `unreplayable`); 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
   inputs the spec does not name. 2042 (PrepareGame) and 2040 (InitializeGame) are unreplayable only when the recording says they succeeded: the success
   path takes the game's mapped image and needs the host's static TLS block (2042), or a core PrepareGame prepared (2040), and
   neither exists here. A recorded failure (2042 rejecting a null image, 2040 before PrepareGame) is replayed. A null image ends 2042 before it

@@ -49,9 +49,11 @@ not one phase, and include calls the recording cap left out of the trace.
 
 - Summary: calls and each status per phase; match % excl. fake = match / (match + differ + crash +
   unimplemented); raw match % = (match + fake_agrees) / (match + fake_agrees + differ + fake_differs + crash +
-  unimplemented); forward % = forwarded / (forwarded + forward_args_differ). `unreplayable`, `no_comparison`,
-  `needs_game`, `needs_game_registration` and the two passthrough statuses are left out of both match percentages: a passthrough call returns what
+  unimplemented); forward % = forwarded / (forwarded + forward_args_differ); judged % = (total - unreplayable -
+  no_comparison - needs_game - needs_game_registration) / total, also printed as a `Judged: X% (judged/total)`
+  line. `unreplayable`, `no_comparison`, `needs_game`, `needs_game_registration` and the two passthrough statuses are left out of both match percentages: a passthrough call returns what
   the replay's slot stand-in returned, so only its args say something about the core.
+- Top unjudged reasons: the 20 most frequent normalized reasons for unjudged calls, with counts.
 - Per phase: the first divergence (lowest `seq` that is not `match`, `forwarded`, `fake_agrees`, `no_comparison`, `needs_game`,
   `needs_game_registration` or `fake_differs`), then every ordinal with a call that is not `match`, `forwarded` or `fake_agrees`, earliest first failure on top, with its status counts in that phase and up to
   three distinct detail strings.
