@@ -51,7 +51,7 @@ void lifecycle() {
     FakeHost host;
     CHECK_EQ(host.attach(), OL_OK);
     CHECK(allCallbacksSet(host.callbacks));
-    CHECK_EQ(host.callbacks.structSize, OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK_EQ(host.callbacks.structSize, static_cast<uint32_t>(sizeof(ol_core_callbacks)));
     CHECK_EQ(readStats().attached, 1u);
     CHECK(ordered("compose runtime", "compose host"));
     CHECK(ordered("compose host", "compose compat"));
@@ -140,7 +140,7 @@ void grownStructs() {
     services.v1.structSize = sizeof(services);
     callbacks.v1.structSize = sizeof(callbacks);
     CHECK_EQ(ol_host_attach(&info.v1, &services.v1, &callbacks.v1), OL_OK);
-    CHECK_EQ(callbacks.v1.structSize, OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK_EQ(callbacks.v1.structSize, static_cast<uint32_t>(sizeof(ol_core_callbacks)));
     CHECK_EQ(callbacks.sentinel, 0x1122334455667788ull);
     CHECK(allCallbacksSet(callbacks.v1));
     CHECK(capturedServices()->hasLogSink());
@@ -164,6 +164,78 @@ void nullServicesAreUnavailable() {
     CHECK_EQ(capturedServices()->vfsRead("virtual/probe.txt", buffer, sizeof(buffer), &read), OL_ERR_UNAVAILABLE);
     CHECK_EQ(capturedRegistry()->capability(openloader::internal::Capability::HostLog), openloader::internal::Availability::NotSupplied);
     CHECK_EQ(host.logCalls.load(), 0);
+}
+
+int32_t OL_CALL resolveProbe(const char* name, uint32_t kind, uint64_t* outValue, void*) {
+    if (std::strcmp(name, "game.const.probe") != 0 || kind != OL_SYM_CONST) {
+        *outValue = 99;
+        return OL_SYM_NOT_FOUND;
+    }
+    *outValue = 7;
+    return OL_SYM_OK;
+}
+
+void gameSymbolResolver() {
+    using openloader::internal::Availability;
+    using openloader::internal::Capability;
+    FakeHost host;
+    host.refresh();
+    host.services.resolveGameSymbol = &resolveProbe;
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_OK);
+    CHECK(capturedServices()->hasGameSymbols());
+    CHECK_EQ(capturedRegistry()->capability(Capability::HostGameSymbols), Availability::Available);
+    uint64_t value = 5;
+    CHECK_EQ(capturedServices()->resolveGameSymbol("game.const.absent", OL_SYM_CONST, &value), OL_SYM_NOT_FOUND);
+    CHECK_EQ(value, 5u);
+    CHECK_EQ(capturedServices()->resolveGameSymbol("game.const.probe", OL_SYM_CONST, &value), OL_SYM_OK);
+    CHECK_EQ(value, 7u);
+    CHECK_EQ(capturedServices()->resolveGameSymbol(nullptr, OL_SYM_CONST, &value), OL_SYM_BAD_ARGS);
+    CHECK_EQ(capturedServices()->resolveGameSymbol("game.const.probe", OL_SYM_CONST, nullptr), OL_SYM_BAD_ARGS);
+    CHECK_EQ(capturedServices()->resolveGameSymbol("game.const.probe", static_cast<ol_symbol_kind_t>(0), &value), OL_SYM_BAD_ARGS);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+
+    // A v1 host has no resolver, whatever lies past its structSize, and gets only the v1 callbacks.
+    host.refresh();
+    host.services.resolveGameSymbol = &resolveProbe;
+    host.services.structSize = OL_HOST_SERVICES_V1_SIZE;
+    host.callbacks.structSize = OL_CORE_CALLBACKS_V1_SIZE;
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_OK);
+    CHECK(!capturedServices()->hasGameSymbols());
+    CHECK_EQ(capturedRegistry()->capability(Capability::HostGameSymbols), Availability::NotSupplied);
+    CHECK_EQ(capturedServices()->resolveGameSymbol("game.const.probe", OL_SYM_CONST, &value), OL_SYM_NOT_FOUND);
+    CHECK_EQ(host.callbacks.structSize, OL_CORE_CALLBACKS_V1_SIZE);
+    CHECK(host.callbacks.onShutdown != nullptr && host.callbacks.onOverlayFrame == nullptr);
+}
+
+void gameEventCallbacks() {
+    FakeHost host;
+    CHECK_EQ(host.attach(), OL_OK);
+    const ol_core_callbacks callbacks = host.callbacks;
+    events().clear();
+    callbacks.onOverlayFrame();
+    CHECK_EQ(callbacks.onKeyEvent(65, 1), 1);
+    CHECK_EQ(callbacks.onKeyEvent(65, 0), 0);
+    int message = 0;
+    CHECK_EQ(callbacks.onUiMessage(&message), 1);
+    CHECK_EQ(callbacks.onUiMessage(nullptr), 0);
+    ol_item_grid_event item{};
+    item.structSize = OL_ITEM_GRID_EVENT_V1_SIZE;
+    item.cellX = 3;
+    CHECK_EQ(callbacks.onItemGridEvent(&item), 1);
+    item.structSize = OL_ITEM_GRID_EVENT_V1_SIZE - 4;
+    CHECK_EQ(callbacks.onItemGridEvent(&item), 0);
+    CHECK_EQ(callbacks.onItemGridEvent(nullptr), 0);
+    const uint8_t packet[2]{};
+    callbacks.onPluginPacket(4, packet, sizeof(packet));
+    callbacks.onPluginPacket(4, nullptr, 2);
+    CHECK_EQ(events().count("game "), 6);
+    CHECK(ordered("game overlay", "game press 65 down"));
+    CHECK(events().find("game item 3") >= 0 && events().find("game packet 4 2") >= 0);
+
+    CHECK_EQ(ol_host_detach(), OL_OK);
+    events().clear();
+    CHECK_EQ(callbacks.onKeyEvent(65, 1), 0);
+    CHECK_EQ(events().count("game "), 0);
 }
 
 void stringsAreCopied() {
@@ -452,6 +524,8 @@ int main(int argc, char** argv) {
         {"grown_structs", grownStructs},
         {"null_services_are_unavailable", nullServicesAreUnavailable},
         {"strings_are_copied", stringsAreCopied},
+        {"game_symbol_resolver", gameSymbolResolver},
+        {"game_event_callbacks", gameEventCallbacks},
         {"image_never_read", imageNeverRead},
         {"compose_failures_roll_back", composeFailuresRollBack},
         {"link_failures_roll_back", linkFailuresRollBack},

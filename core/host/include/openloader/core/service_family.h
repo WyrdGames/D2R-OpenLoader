@@ -20,7 +20,7 @@ struct ServiceFamilyContext {
 	ServiceTables&       tables;   // Enable(provider) is the only way a catalog id starts answering
 	gamedata::GameData&  gamedata; // families set only their own members; the host binds once after all families ran
 	const GameSymbols*   symbols;  // null when the host supplies no symbol table
-	CoreEventHub*        events;   // null when the host supplies no event source
+	CoreEventHub*        events;   // subscribe while the family is created, unsubscribe in its destructor
 	LogSink&             log;
 };
 

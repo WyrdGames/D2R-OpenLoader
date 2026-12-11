@@ -128,6 +128,7 @@ struct AttachCheck {
     OL_SNAPSHOT_FIELD(logSink)
     OL_SNAPSHOT_FIELD(postToGameThread)
     OL_SNAPSHOT_FIELD(vfsRead)
+    OL_SNAPSHOT_FIELD(resolveGameSymbol)
 #undef OL_SNAPSHOT_FIELD
     copy.structSize = end;
     return copy;
@@ -150,6 +151,11 @@ inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core
     OL_WRITE_FIELD(onGameCreate, core.onGameCreate)
     OL_WRITE_FIELD(onGameDestroy, core.onGameDestroy)
     OL_WRITE_FIELD(onShutdown, core.onShutdown)
+    OL_WRITE_FIELD(onOverlayFrame, core.onOverlayFrame)
+    OL_WRITE_FIELD(onKeyEvent, core.onKeyEvent)
+    OL_WRITE_FIELD(onUiMessage, core.onUiMessage)
+    OL_WRITE_FIELD(onItemGridEvent, core.onItemGridEvent)
+    OL_WRITE_FIELD(onPluginPacket, core.onPluginPacket)
 #undef OL_WRITE_FIELD
     out.structSize = end;
 }
@@ -171,6 +177,11 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     OL_CLEAR_FIELD(onGameCreate)
     OL_CLEAR_FIELD(onGameDestroy)
     OL_CLEAR_FIELD(onShutdown)
+    OL_CLEAR_FIELD(onOverlayFrame)
+    OL_CLEAR_FIELD(onKeyEvent)
+    OL_CLEAR_FIELD(onUiMessage)
+    OL_CLEAR_FIELD(onItemGridEvent)
+    OL_CLEAR_FIELD(onPluginPacket)
 #undef OL_CLEAR_FIELD
 }
 

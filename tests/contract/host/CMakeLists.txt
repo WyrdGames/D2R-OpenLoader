@@ -67,6 +67,21 @@ if(OPENLOADER_WINDOWS_TARGETS)
     endforeach()
 endif()
 
+# The host wire (game symbols and game events), header-only on every platform.
+add_executable(ol_host_wire_contract_tests host_wire_tests.cpp)
+target_include_directories(ol_host_wire_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/include")
+target_link_libraries(ol_host_wire_contract_tests PRIVATE ol_seam_headers)
+target_compile_features(ol_host_wire_contract_tests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(ol_host_wire_contract_tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(ol_host_wire_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
+endif()
+foreach(scenario IN ITEMS game_symbols event_hub_fan_out)
+    add_test(NAME contract.host_wire.${scenario} COMMAND ol_host_wire_contract_tests ${scenario})
+    set_tests_properties(contract.host_wire.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+endforeach()
+
 # Open API v1 contract tests (detail store, events, leases, console, dispatch).
 add_executable(ol_api_contract_tests
     ol_api_tests.cpp

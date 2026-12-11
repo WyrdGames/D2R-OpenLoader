@@ -29,8 +29,8 @@ Field order, meaning and existing values never change.
 | Struct | Fields (frozen order) | v1 size (x64) |
 |---|---|---|
 | `ol_host_attach_info` | `structSize`, `interfaceVersion`, `moduleBase`, `moduleSize`, `imageKey`, `manifestPath`, `configPath`, `pluginDir`, `imageHash` | 64 |
-| `ol_host_services` | `structSize`, `reserved` (0), `userData`, `logSink`, `postToGameThread`, `vfsRead` | 40 |
-| `ol_core_callbacks` | `structSize`, `reserved`, `onFrame`, `onUiFrame`, `onGameCreate`, `onGameDestroy`, `onShutdown` | 48 |
+| `ol_host_services` | `structSize`, `reserved` (0), `userData`, `logSink`, `postToGameThread`, `vfsRead`; appended: `resolveGameSymbol` | 40 |
+| `ol_core_callbacks` | `structSize`, `reserved`, `onFrame`, `onUiFrame`, `onGameCreate`, `onGameDestroy`, `onShutdown`; appended: `onOverlayFrame`, `onKeyEvent`, `onUiMessage`, `onItemGridEvent`, `onPluginPacket` | 48 |
 
 `OL_HOST_ATTACH_INFO_V1_SIZE`, `OL_HOST_SERVICES_V1_SIZE` and `OL_CORE_CALLBACKS_V1_SIZE` are the
 v1 sizes; the header asserts them on 64-bit targets. `imageHash` is new compared with the Wave 0
@@ -94,6 +94,7 @@ retried. After `ol_host_detach` a new attach starts a fresh session.
 |---|---|
 | `logSink` | Any thread, concurrently. `subsystem`/`message` are UTF-8, valid during the call. Unknown level = error. Null: the core writes to stderr. |
 | `postToGameThread` | Any thread. Queue the core task, run it later on the game thread exactly once, never inside the post call. `OL_OK` = accepted; `OL_ERR_UNAVAILABLE` = not accepted. Run or discard every accepted task before `ol_host_detach`; never run one after. After `onShutdown` returns the core posts nothing new. |
+| `resolveGameSymbol` | Any thread. Looks a name of one kind (`ol_symbol_kind_t`) up in the host's binding table: `OL_SYM_OK` + value; `OL_SYM_NOT_FOUND`, value untouched; `OL_SYM_BAD_ARGS` for a null name or output or an unknown kind. A name's answer is fixed for the session. Null: the core has no game symbols. |
 | `vfsRead` | Any thread. Whole file or nothing: fits → `OL_OK` + size; too small → `OL_ERR_BUFFER_TOO_SMALL` + size (capacity 0 with a null buffer is a size query); missing → `OL_ERR_NOT_FOUND`. `outBytesRead` is never null. |
 
 Later versions append optional per-area backends to `ol_host_services` (S1B, S1G); an older host simply
@@ -109,6 +110,10 @@ lacks them and those capabilities report unavailable.
   `thread_queue.h`); a call from another thread later is logged once as `OL-THREAD-VIOLATION` and
   skipped.
 - `onShutdown` once, on the control or game thread, after the last frame callback.
+- Game events (`onOverlayFrame`, `onKeyEvent`, `onUiMessage`, `onItemGridEvent`, `onPluginPacket`): the
+  host calls each from the game path that raises it; the core delivers it on that thread and latches
+  none. A nonzero result consumes the event, so the host does not pass it on to the game. The host
+  calls one only when `OL_STRUCT_HAS_FIELD` says the core wrote it.
 - **Detach must not race callbacks**: when the host calls `ol_host_detach`, no callback is running and
   none will start. The core's detach stops workers and makes its last host-service call before it
   returns.

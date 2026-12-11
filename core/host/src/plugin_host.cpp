@@ -141,7 +141,7 @@ bool HostSession::Link() {
 			Unlink();
 			return false;
 		}
-		ServiceFamilyContext context {*core_, tables_, gamedata_, nullptr, nullptr, log_};
+		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_};
 		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily}) {
 			if (std::unique_ptr<ServiceFamily> family = create(context)) {
 				AddFamily(std::move(family));
