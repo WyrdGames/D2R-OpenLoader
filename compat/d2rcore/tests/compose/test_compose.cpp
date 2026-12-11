@@ -87,10 +87,10 @@ void test_each_group_alone() {
 }
 
 void test_kernel32_split() {
-    /* 269 forwarder descriptors; every other export is implemented. */
-    CR_CHECK_EQ(ol_cr_kernel32_fwd_count(), static_cast<size_t>(269));
+    /* 267 forwarder descriptors; every other export is implemented. */
+    CR_CHECK_EQ(ol_cr_kernel32_fwd_count(), static_cast<size_t>(267));
     CR_CHECK_EQ(OL_CR_EXPORT_TOTAL - ol_cr_kernel32_fwd_count(),
-                static_cast<size_t>(494));
+                static_cast<size_t>(496));
 }
 
 void test_no_cross_group_collisions() {

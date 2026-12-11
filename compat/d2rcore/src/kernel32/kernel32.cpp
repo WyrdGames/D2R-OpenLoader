@@ -1,9 +1,10 @@
 /*
  * kernel32.cpp — KERNEL32 compatibility group (Group 03).
  *
- * Implements 269 pure PE forwarder descriptors and 2 command-line
+ * Implements 267 pure PE forwarder descriptors, 2 command-line
  * override exports (GetCommandLineA ordinal 2073, GetCommandLineW
- * ordinal 2074).
+ * ordinal 2074) and 2 module-path override exports (GetModuleFileNameA
+ * ordinal 2108, GetModuleFileNameW ordinal 2109).
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -22,7 +23,7 @@
 #  include <windows.h>
 #endif
 
-/* ── Forwarder table (269 entries) ──────────────────────────────────── */
+/* ── Forwarder table (267 entries) ──────────────────────────────────── */
 
 static const ol_cr_k32_fwd_t s_fwd_table[] = {
     /* 2008–2039  (32 entries) */
@@ -125,8 +126,6 @@ static const ol_cr_k32_fwd_t s_fwd_table[] = {
     {2105, "GetLocaleInfoEx",                   "KERNEL32.GetLocaleInfoEx"},
     {2106, "GetLocaleInfoW",                    "KERNEL32.GetLocaleInfoW"},
     {2107, "GetLogicalProcessorInformationEx",  "KERNEL32.GetLogicalProcessorInformationEx"},
-    {2108, "GetModuleFileNameA",                "KERNEL32.GetModuleFileNameA"},
-    {2109, "GetModuleFileNameW",                "KERNEL32.GetModuleFileNameW"},
     {2110, "GetModuleHandleA",                  "KERNEL32.GetModuleHandleA"},
     {2111, "GetModuleHandleExW",                "KERNEL32.GetModuleHandleExW"},
     {2112, "GetModuleHandleW",                  "KERNEL32.GetModuleHandleW"},
@@ -354,6 +353,66 @@ char *ol_cr_k32_GetCommandLineA(void) {
     return platform_GetCommandLineA();
 }
 
+/* ── Module-path overrides ──────────────────────────────────────────── */
+
+// Copies src into buf with GetModuleFileName's truncation rules.
+template <typename C>
+static uint32_t copy_module_path(const C *src, C *buf, uint32_t size) {
+    size_t len = 0;
+    while (src[len]) ++len;
+    if (!buf || size == 0) {
+#ifdef _WIN32
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+#endif
+        return 0;
+    }
+    if (len < size) {
+        std::memcpy(buf, src, (len + 1) * sizeof(C));
+        return static_cast<uint32_t>(len);
+    }
+    std::memcpy(buf, src, (size - 1) * sizeof(C));
+    buf[size - 1] = 0;
+#ifdef _WIN32
+    SetLastError(ERROR_INSUFFICIENT_BUFFER);
+#endif
+    return size;
+}
+
+// The game's own module (null handle or the process image) reports the host's game module path.
+static bool is_game_module(void *module) {
+#ifdef _WIN32
+    return !module || module == static_cast<void *>(GetModuleHandleW(nullptr));
+#else
+    return !module;
+#endif
+}
+
+uint32_t ol_cr_k32_GetModuleFileNameW(void *module, wchar_t *buf, uint32_t size) {
+    if (s_bindings && is_game_module(module)) {
+        auto *p = static_cast<const wchar_t *>(
+            ol_cr_bindings_get_var(s_bindings, "game.var.launch_module_path_w"));
+        if (p) return copy_module_path(p, buf, size);
+    }
+#ifdef _WIN32
+    return ::GetModuleFileNameW(static_cast<HMODULE>(module), buf, size);
+#else
+    return copy_module_path(L"", buf, size);
+#endif
+}
+
+uint32_t ol_cr_k32_GetModuleFileNameA(void *module, char *buf, uint32_t size) {
+    if (s_bindings && is_game_module(module)) {
+        auto *p = static_cast<const char *>(
+            ol_cr_bindings_get_var(s_bindings, "game.var.launch_module_path_a"));
+        if (p) return copy_module_path(p, buf, size);
+    }
+#ifdef _WIN32
+    return ::GetModuleFileNameA(static_cast<HMODULE>(module), buf, size);
+#else
+    return copy_module_path("", buf, size);
+#endif
+}
+
 /* ── Forwarder stub for non-Windows export-table population ─────────── */
 
 static void k32_fwd_stub(void) {}
@@ -384,4 +443,10 @@ void ol_cr_register_kernel32(ol_cr_export_table_t *exports,
     ol_cr_export_table_register(
         exports, 2074, "GetCommandLineW",
         reinterpret_cast<void (*)(void)>(&ol_cr_k32_GetCommandLineW));
+    ol_cr_export_table_register(
+        exports, 2108, "GetModuleFileNameA",
+        reinterpret_cast<void (*)(void)>(&ol_cr_k32_GetModuleFileNameA));
+    ol_cr_export_table_register(
+        exports, 2109, "GetModuleFileNameW",
+        reinterpret_cast<void (*)(void)>(&ol_cr_k32_GetModuleFileNameW));
 }
