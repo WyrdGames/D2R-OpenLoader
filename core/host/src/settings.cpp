@@ -148,6 +148,11 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 	} else {
 		note("ui.settings_hotkey", hotkey.status);
 	}
+	if (const auto hideTabs = document.GetBool("ui.hide_charselect_online_tabs"); hideTabs.ok()) {
+		settings.hideCharSelectOnlineTabs = hideTabs.value;
+	} else {
+		note("ui.hide_charselect_online_tabs", hideTabs.status);
+	}
 	if (const auto backupEnabled = document.GetBool("backup.enabled"); backupEnabled.ok()) {
 		settings.backupEnabled = backupEnabled.value;
 	} else {

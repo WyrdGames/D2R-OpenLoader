@@ -226,8 +226,9 @@ A truncated graph, a call without a return graph, a call the recorder gave a `gr
 summary counts them by reason), or bindings without the stat-list and unit fields are
 `unreplayable`. So is a fault through a pointer the graph does not hold. `TimeOfDay` is answered from the call's own
 `gbp` record; another call's record of the same act makes the verdict `fake_agrees` or `fake_differs`, and no record
-is `needs_game`. In a graph replay the stat-gain queue does nothing and the block-decrease check refuses only when the
-recording refused (unchanged graph, false return).
+is `needs_game`. In a graph replay the block-decrease check refuses only when the recording refused (unchanged graph,
+false return), and the event hub is a stand-in whose stat-gain queue changes no list. The pushed records are counted
+(`stat_gains` on the result line, summed in the summary) but not compared: the harness reads no recorded push calls.
 
 ## Crash isolation
 

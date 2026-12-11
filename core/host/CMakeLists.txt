@@ -7,6 +7,7 @@ add_library(ol_core STATIC
     src/core.cpp
     src/crash_dump.cpp
     src/discovery.cpp
+    src/families/charselect_tabs.cpp
     src/families/data.cpp
     src/families/data_game.cpp
     src/families/data_table_game.cpp

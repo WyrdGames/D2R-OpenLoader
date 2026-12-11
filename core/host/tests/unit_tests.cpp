@@ -298,6 +298,7 @@ void TestHostSettings() {
 	CHECK(defaults.allowGlobalExtensions);
 	CHECK(defaults.allowModExtensions);
 	CHECK(!defaults.diagnosticsProbes);
+	CHECK(defaults.hideCharSelectOnlineTabs);
 	CHECK_EQ(defaults.settingsHotkey, std::string("F10"));
 	CHECK(!defaults.backupEnabled);
 	CHECK_EQ(defaults.backupMaxBackups, 10u);
@@ -318,6 +319,7 @@ void TestHostSettings() {
 			"probes = true\n"
 			"[ui]\n"
 			"settings_hotkey = \"F11\"\n"
+			"hide_charselect_online_tabs = false\n"
 			"[backup]\n"
 			"enabled = true\n"
 			"max_backups = 25\n"
@@ -330,6 +332,7 @@ void TestHostSettings() {
 	CHECK(!parsed.allowGlobalExtensions);
 	CHECK(!parsed.allowModExtensions);
 	CHECK(parsed.diagnosticsProbes);
+	CHECK(!parsed.hideCharSelectOnlineTabs);
 	CHECK_EQ(parsed.settingsHotkey, std::string("F11"));
 	CHECK(parsed.backupEnabled);
 	CHECK_EQ(parsed.backupMaxBackups, 25u);
@@ -362,6 +365,7 @@ void TestHostSettings() {
 			"probes = 1\n"
 			"[ui]\n"
 			"settings_hotkey = 123\n"
+			"hide_charselect_online_tabs = \"no\"\n"
 			"[backup]\n"
 			"enabled = \"yes\"\n"
 			"max_backups = \"10\"\n"
@@ -372,11 +376,12 @@ void TestHostSettings() {
 	CHECK(badTypes.allowGlobalExtensions);
 	CHECK(badTypes.allowModExtensions);
 	CHECK(!badTypes.diagnosticsProbes);
+	CHECK(badTypes.hideCharSelectOnlineTabs);
 	CHECK_EQ(badTypes.settingsHotkey, std::string("F10"));
 	CHECK(!badTypes.backupEnabled);
 	CHECK_EQ(badTypes.backupMaxBackups, 10u);
 	CHECK(badTypes.backupIncludeSharedStashes);
-	CHECK_EQ(badTypes.warnings.size(), size_t {9});
+	CHECK_EQ(badTypes.warnings.size(), size_t {10});
 }
 
 void TestSettingsDraftBackup() {

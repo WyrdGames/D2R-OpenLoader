@@ -185,7 +185,11 @@ struct Chain {
         Outcome o = engine.step(c, &g_sh->raw);
         alarm(0);
         g_sh->sink.in_call = 0;
-        if (g_sh->sink.len) o = needs_game(c, o.status, o.detail);
+        if (g_sh->sink.len) {
+            const size_t stat_gains = o.stat_gains;
+            o = needs_game(c, o.status, o.detail);
+            o.stat_gains = stat_gains;
+        }
         return annotate_registration_miss(c, engine, std::move(o));
     }
 
@@ -308,6 +312,7 @@ std::string result_line(const Call &c, const Outcome &o) {
         s += ",\"secondary\":";
         json::append_string(s, o.secondary);
     }
+    if (o.stat_gains) s += ",\"stat_gains\":" + std::to_string(o.stat_gains);
     s += "}\n";
     return s;
 }

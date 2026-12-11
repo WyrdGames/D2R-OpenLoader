@@ -88,6 +88,10 @@ struct Posted {
 
 Type    g_baseType {nullptr}, g_inputType {&g_baseType}, g_plainType {&g_baseType};
 Widget  g_root {}, g_panel {}, g_main {}, g_child {}, g_overlay {}, g_grid {};
+Widget  g_charSelect {}, g_charSelectBg {}, g_charSelectCover {}, g_charSelectTabs {};
+Widget  g_charList {}, g_createBtn {}, g_deleteBtn {}, g_convertBtn {};
+bool    g_charSelectPresent = false;
+bool    g_charSelectDirectTabs = false;
 Widget* g_rootPointer = &g_root;
 Widget* g_panelChildren[2] {&g_child, &g_grid};
 int32_t g_pageRecord[4] {};
@@ -113,11 +117,50 @@ void* FindPanel(void* root, const char* name) {
 	if (std::strcmp(name, "fx.input/main") == 0) {
 		return &g_main;
 	}
+	if (g_charSelectPresent && std::strcmp(name, "CharacterSelectPanel") == 0) {
+		return &g_charSelect;
+	}
 	return std::strcmp(name, "ControllerOverlay") == 0 ? &g_overlay : nullptr;
 }
 
 void* FindChild(void* widget, const char* name) {
-	return widget == &g_panel && std::strcmp(name, "Child") == 0 ? &g_child : nullptr;
+	if (widget == &g_panel && std::strcmp(name, "Child") == 0) {
+		return &g_child;
+	}
+	if (widget == &g_charSelect) {
+		if (!g_charSelectDirectTabs && std::strcmp(name, "Background") == 0) {
+			return &g_charSelectBg;
+		}
+		if (g_charSelectDirectTabs && std::strcmp(name, "Tabs") == 0) {
+			return &g_charSelectTabs;
+		}
+		return nullptr;
+	}
+	if (widget == &g_charSelectBg) {
+		if (std::strcmp(name, "BackgroundCover") == 0) {
+			return &g_charSelectCover;
+		}
+		if (std::strcmp(name, "CharacterList") == 0) {
+			return &g_charList;
+		}
+		return nullptr;
+	}
+	if (widget == &g_charSelectCover) {
+		if (std::strcmp(name, "Tabs") == 0) {
+			return &g_charSelectTabs;
+		}
+		if (std::strcmp(name, "CreateCharacter") == 0) {
+			return &g_createBtn;
+		}
+		if (std::strcmp(name, "DeleteCharacter") == 0) {
+			return &g_deleteBtn;
+		}
+		if (std::strcmp(name, "ConvertCharacter") == 0) {
+			return &g_convertBtn;
+		}
+		return nullptr;
+	}
+	return nullptr;
 }
 
 void CopyName(char* out, const char* text) {
@@ -174,6 +217,16 @@ void Reset() {
 	g_child = {};
 	g_overlay = {};
 	g_grid = {};
+	g_charSelect = {};
+	g_charSelectBg = {};
+	g_charSelectCover = {};
+	g_charSelectTabs = {};
+	g_charList = {};
+	g_createBtn = {};
+	g_deleteBtn = {};
+	g_convertBtn = {};
+	g_charSelectPresent = false;
+	g_charSelectDirectTabs = false;
 	g_rootPointer = &g_root;
 	g_vtable[1] = reinterpret_cast<uintptr_t>(&SetEnabled);
 	g_vtable[2] = reinterpret_cast<uintptr_t>(&SetVisible);
@@ -198,6 +251,12 @@ void Reset() {
 	g_grid.cellHeight   = 12;
 	g_main.vtable       = g_vtable;
 	g_overlay.vtable    = g_vtable;
+	for (Widget* w : {&g_charSelect, &g_charSelectBg, &g_charSelectCover, &g_charSelectTabs,
+	                  &g_charList, &g_createBtn, &g_deleteBtn, &g_convertBtn}) {
+		w->vtable  = g_vtable;
+		w->visible = 1;
+		w->active  = 1;
+	}
 	g_pageRecord[0]     = 7;
 	g_pageRecord[2]     = 3;
 	g_posted            = {};
@@ -686,6 +745,86 @@ void PanelBackend() {
 	CHECK_EQ(withResources.game->ResourceStatus("fx.input/missing"), 0u);
 }
 
+void CharSelectTabsHidden() {
+	Session s("charselect_tabs_hidden", false, true);
+	s.Attach();
+	fake_game::g_charSelectPresent = true;
+
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(int {fake_game::g_charSelectTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_charSelectTabs.active}, 0);
+	CHECK_EQ(fake_game::g_setVisible, 1);
+	CHECK_EQ(fake_game::g_setEnabled, 1);
+
+	for (const fake_game::Widget* sibling : {&fake_game::g_charSelect, &fake_game::g_charSelectBg,
+	                                         &fake_game::g_charSelectCover, &fake_game::g_charList,
+	                                         &fake_game::g_createBtn, &fake_game::g_deleteBtn, &fake_game::g_convertBtn}) {
+		CHECK_EQ(int {sibling->visible}, 1);
+		CHECK_EQ(int {sibling->active}, 1);
+	}
+
+	// Already hidden and disabled: subsequent frames avoid redundant virtual calls.
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(fake_game::g_setVisible, 1);
+	CHECK_EQ(fake_game::g_setEnabled, 1);
+
+	// Re-shown by game navigation: next frame hides and disables it again.
+	fake_game::g_charSelectTabs.visible = 1;
+	fake_game::g_charSelectTabs.active  = 1;
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(int {fake_game::g_charSelectTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_charSelectTabs.active}, 0);
+	CHECK_EQ(fake_game::g_setVisible, 2);
+	CHECK_EQ(fake_game::g_setEnabled, 2);
+
+	// Direct-child Tabs layout fallback.
+	fake_game::g_charSelectDirectTabs   = true;
+	fake_game::g_charSelectTabs.visible = 1;
+	fake_game::g_charSelectTabs.active  = 1;
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(int {fake_game::g_charSelectTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_charSelectTabs.active}, 0);
+	CHECK_EQ(fake_game::g_setVisible, 3);
+	CHECK_EQ(fake_game::g_setEnabled, 3);
+}
+
+void CharSelectTabsToggleOff() {
+	Session s("charselect_tabs_toggle_off", false, true);
+	{
+		std::ofstream cfg(s.root / L"OpenLoader.toml", std::ios::trunc);
+		cfg << "[ui]\nhide_charselect_online_tabs = false\n";
+	}
+	s.Attach();
+	fake_game::g_charSelectPresent = true;
+
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(int {fake_game::g_charSelectTabs.visible}, 1);
+	CHECK_EQ(int {fake_game::g_charSelectTabs.active}, 1);
+	CHECK_EQ(fake_game::g_setVisible, 0);
+	CHECK_EQ(fake_game::g_setEnabled, 0);
+}
+
+void CharSelectTabsFaultLatch() {
+	Session s("charselect_tabs_fault_latch", false, true);
+	s.Attach();
+	fake_game::g_charSelectPresent     = true;
+	fake_game::g_charSelectTabs.vtable = reinterpret_cast<const uintptr_t*>(uintptr_t {0x1000});
+
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(s.host.Count("tab hider faulted"), size_t {1});
+	CHECK_EQ(fake_game::g_setVisible, 0);
+	CHECK_EQ(fake_game::g_setEnabled, 0);
+
+	// Latched off after the first fault: later frames do not touch Tabs or log again.
+	fake_game::g_charSelectTabs.vtable = fake_game::g_vtable;
+	s.Host().Events().onOverlayFrame();
+	CHECK_EQ(s.host.Count("tab hider faulted"), size_t {1});
+	CHECK_EQ(int {fake_game::g_charSelectTabs.visible}, 1);
+	CHECK_EQ(int {fake_game::g_charSelectTabs.active}, 1);
+	CHECK_EQ(fake_game::g_setVisible, 0);
+	CHECK_EQ(fake_game::g_setEnabled, 0);
+}
+
 }
 
 extern "C" __declspec(dllexport) int __cdecl D2RLTestUiProbe(const char* command, const char* text) {
@@ -702,7 +841,9 @@ int main(int argc, char** argv) {
 		{"ui_no_symbol_table", UiNoSymbolTable},     {"ui_full_resolver", UiFullResolver},
 		{"panel_bind_no_page", PanelBindNoPage},     {"panel_filter", PanelFilter},
 		{"panel_present", PanelPresent},             {"widget_calls", WidgetCalls},
-		{"panel_backend", PanelBackend}};
+		{"panel_backend", PanelBackend},             {"charselect_tabs_hidden", CharSelectTabsHidden},
+		{"charselect_tabs_toggle_off", CharSelectTabsToggleOff},
+		{"charselect_tabs_fault_latch", CharSelectTabsFaultLatch}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_ui_contract_tests <scenario>\n");
