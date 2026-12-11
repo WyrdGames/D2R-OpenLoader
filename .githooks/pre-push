@@ -10,7 +10,7 @@ if [ ! -f "$scrubber" ]; then
 fi
 
 if [ -z "${SCRUB_PRIVATE_PATTERNS:-}" ]; then
-  echo "pre-push: push refused: SCRUB_PRIVATE_PATTERNS must be set to an existing file outside the repository." >&2
+  echo "pre-push: push refused: SCRUB_PRIVATE_PATTERNS must be exported (not just assigned) as an existing file outside the repository." >&2
   exit 1
 fi
 
@@ -39,7 +39,7 @@ PY
 remote_url="${2:-}"
 # Scan only what this push introduces (excluding remote-old OIDs and commits the push URL already advertises); CI rescans full history.
 if [ -n "$remote_url" ]; then
-  python3 "$scrubber" --repo "$repo_root" --pre-push --remote-url="$remote_url" --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+  python3 "$scrubber" --repo "$repo_root" --pre-push --require-private --remote-url="$remote_url" --private-patterns "$SCRUB_PRIVATE_PATTERNS"
 else
-  python3 "$scrubber" --repo "$repo_root" --pre-push --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+  python3 "$scrubber" --repo "$repo_root" --pre-push --require-private --private-patterns "$SCRUB_PRIVATE_PATTERNS"
 fi
