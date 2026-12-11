@@ -14,7 +14,6 @@ using namespace ws;
 /* 1246 */ static bool SetWideListStat(uint8_t dc, void* list, uint32_t s,
                                       int32_t value, uint32_t l) {
     if (s >= 32768 || !list) return false;
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return false;
     return list_set(dc, list, s, l, value, nullptr);
 }
 
@@ -22,14 +21,12 @@ using namespace ws;
                                                 uint32_t s, int32_t value,
                                                 uint32_t l, void* source) {
     if (s >= 32768 || !list) return;
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return;
     list_set(dc, list, s, l, value, source);
 }
 
 /* 1248 */ static void AddWideListStat(uint8_t dc, void* list, uint32_t s,
                                       int32_t delta, uint32_t l) {
     if (s >= 32768 || !list || delta == 0) return;
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return;
     if (delta < 0 && is_extended(list) &&
         g_ws.fn_BlockStatDecrease(s, static_cast<int32_t>(sl_ownerType(list))))
         return;
