@@ -25,11 +25,27 @@ using namespace ws;
 
 /* 1243 */ int32_t ReadWideUnitStat(void* u, uint32_t statId, uint32_t l) {
     if (!u) return 0;
-    return read_with_fmin(unit_statList(u), statId, l, unit_dataCtx(u), true);
+    int32_t v = read_with_fmin(unit_statList(u), statId, l, unit_dataCtx(u), true);
+    static int n = 0;
+    if (unit_type(u) == 0 && n < 60 && statId >= 19 && statId <= 25) {
+        ++n;
+        char b[160];
+        std::snprintf(b, sizeof b, "DIAG 1243 type %d stat %u layer %u -> %d", unit_type(u), statId, l, v);
+        if (g_ws.logError) g_ws.logError(b);
+    }
+    return v;
 }
 
 /* 1244 */ int32_t ReadWideItemEventStat(void* u, uint32_t statId, uint32_t l) {
-    return ReadWideUnitStat(u, statId, l);
+    int32_t v = u ? read_with_fmin(unit_statList(u), statId, l, unit_dataCtx(u), true) : 0;
+    static int n = 0;
+    if (u && n < 60 && statId != 96 && statId != 154 && statId != 91) {
+        ++n;
+        char b[160];
+        std::snprintf(b, sizeof b, "DIAG 1244 type %d stat %u layer %u -> %d", unit_type(u), statId, l, v);
+        if (g_ws.logError) g_ws.logError(b);
+    }
+    return v;
 }
 
 /* 1245 */ WideEntry* FindWideUnitStat(void* u, uint32_t statId, uint32_t l) {

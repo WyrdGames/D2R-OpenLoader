@@ -7,6 +7,7 @@
 #include "widestats_internal.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include <cstdint>
+#include <cstdio>
 
 using namespace ws;
 
@@ -38,12 +39,31 @@ using namespace ws;
 
 /* 1249 */ static bool SetWideUnitStat(void* u, uint32_t s, int32_t value,
                                       uint32_t l) {
-    return unit_set(u, s, l, value);
+    int32_t before = u ? eff_read(unit_statList(u), s, l) : 0;
+    bool r = unit_set(u, s, l, value);
+    static int n = 0;
+    if (u && s == 6 && before != value && n < 300) {
+        ++n;
+        char b[200];
+        std::snprintf(b, sizeof b, "DIAG 1249 type %d id %u stat 6 old %d req %d ret %d now %d",
+                      unit_type(u), unit_id(u), before, value, int(r), eff_read(unit_statList(u), s, l));
+        if (g_ws.logError) g_ws.logError(b);
+    }
+    return r;
 }
 
 /* 1250 */ static void AddWideUnitStat(void* u, uint32_t s, int32_t delta,
                                       uint32_t l) {
+    int32_t before = u ? eff_read(unit_statList(u), s, l) : 0;
     unit_add(u, s, l, delta);
+    static int n = 0;
+    if (u && s == 6 && n < 200) {
+        ++n;
+        char b[200];
+        std::snprintf(b, sizeof b, "DIAG 1250 type %d id %u stat 6 old %d delta %d now %d",
+                      unit_type(u), unit_id(u), before, delta, eff_read(unit_statList(u), s, l));
+        if (g_ws.logError) g_ws.logError(b);
+    }
 }
 
 /* 1251 */ static void ClearWideListStats(uint8_t dc, void* list) {
