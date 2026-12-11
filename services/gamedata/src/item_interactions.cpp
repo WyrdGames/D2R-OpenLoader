@@ -45,15 +45,7 @@ Result __cdecl UnregisterListenerEntry(const D2RL::PluginContext* context, Liste
 	return provider != nullptr ? provider->UnregisterListener(context, handle) : Result::Unavailable;
 }
 
-constexpr D2RL::ItemInteractionService ItemInteractionTable {
-	D2RL::ItemInteractionServiceSize,
-	D2RL::ItemInteractionService::AbiVersion,
-	&RegisterListenerEntry,
-	&UnregisterListenerEntry,
-	SupportedContainerMask,
-	0,
-};
-static_assert(sizeof(ItemInteractionTable) == 32);
+static_assert(sizeof(D2RL::ItemInteractionService) == 32);
 
 uint64_t NextHandle(uint64_t& counter) noexcept {
 	const uint64_t handle = counter == 0 ? 1 : counter;
@@ -72,7 +64,31 @@ const void* ItemInteractionProvider::Table() const noexcept {
 	if (game.runtime == nullptr || game.units == nullptr || game.itemInteractions == nullptr) {
 		return nullptr;
 	}
-	return &ItemInteractionTable;
+	const uint32_t mask = game.itemInteractions->SupportedContainerMask();
+	try {
+		std::lock_guard lock(mutex_);
+		for (const auto& table : tables_) {
+			if (table->supportedContainerMask == mask) {
+				return table.get();
+			}
+		}
+		tables_.push_back(std::make_unique<const D2RL::ItemInteractionService>(D2RL::ItemInteractionService {
+			D2RL::ItemInteractionServiceSize,
+			D2RL::ItemInteractionService::AbiVersion,
+			&RegisterListenerEntry,
+			&UnregisterListenerEntry,
+			mask,
+			0,
+		}));
+		return tables_.back().get();
+	} catch (...) {
+		return nullptr;
+	}
+}
+
+uint32_t ItemInteractionProvider::HostContainerMask() const noexcept {
+	const GameData game = services_.Game();
+	return game.itemInteractions != nullptr ? game.itemInteractions->SupportedContainerMask() : SupportedContainerMask;
 }
 
 size_t ItemInteractionProvider::ListenerCount() const {
@@ -116,8 +132,9 @@ Result ItemInteractionProvider::RegisterListener(const D2RL::PluginContext* cont
 		if (copy.flags != 0 || copy.reserved != 0 || copy.reserved2 != 0) {
 			return Result::Unsupported;
 		}
-		const uint32_t mask = copy.containerMask != 0 ? copy.containerMask : DefaultContainerMask;
-		if ((mask & ~SupportedContainerMask) != 0) {
+		const uint32_t hostMask = HostContainerMask();
+		const uint32_t mask     = copy.containerMask != 0 ? copy.containerMask : DefaultContainerMask & hostMask;
+		if ((mask & ~hostMask) != 0) {
 			return Result::Unsupported;
 		}
 		if (handle == nullptr || copy.callback == nullptr) {
@@ -191,7 +208,7 @@ bool ItemInteractionProvider::Dispatch(void* player, void* item, D2RL::Items::It
 		const uint32_t containerValue = static_cast<uint32_t>(container);
 		const uint32_t bit            = containerValue < 32 ? 1U << containerValue : 0;
 		const GameData game           = services_.Game();
-		if (game.itemInteractions == nullptr || game.units == nullptr) {
+		if (game.itemInteractions == nullptr || game.units == nullptr || (bit & game.itemInteractions->SupportedContainerMask()) == 0) {
 			return false;
 		}
 		const InputSource inputSource = game.itemInteractions->CurrentInputSource();
