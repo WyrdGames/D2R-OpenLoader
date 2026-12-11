@@ -122,12 +122,12 @@ The value written to `list.fullStats` for an op target is computed as follows.
 5. If the list is not disabled:
    - recompute its own op stats;
    - set `inactive` = !active;
-   - propagate every entry with the list's `ownerUnit` as source. When `skipDamageRelated` is set, propagate only non-damage-related entries.
+   - propagate every entry with the list's `ownerUnit` as source. When the list is inactive, propagate only non-damage-related entries.
 
 **`detach(dataCtx, list)`**
-1. Unlink the list.
-2. If it is not disabled, recompute and propagate the negated values.
-3. Then call `list.removeCallback(dataCtx, unit, stateId, list)` if it is set.
+1. Unlink the list, and clear `list.parent` and `list.unit`, keeping the old unit for step 3.
+2. If it is not disabled, recompute and propagate the negated values. An inactive list propagates only its non-damage-related entries: its damage-related entries were removed when it went inactive.
+3. Then call `list.removeCallback(dataCtx, oldUnit, stateId, list)` if it is set.
 
 ---
 
@@ -532,7 +532,7 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 | 1254 | AttachWideStatList | `(Unit* parent, StatList*, bool active)` → void | `attach(list, parent.statList, parent, active)` with dataCtx from the parent |
 | 1255 | DetachWideStatList | `(u8 dataCtx, StatList*)` → void | `detach` |
 | 1256 | SuppressWideStateStats | `(Unit*, i32 stateId, bool suppress)` → bool | Find the modifier with that stateId. If its `disabledOrRemoved` bit ≠ suppress: detach, set the bit to suppress, attach (active), return true. Else return false. A missing list returns false. |
-| 1257 | AttachWideUnitStats | `(Unit* parent, Unit* child, bool active)` → void | If child is an item whose body location is below `game.const.EquippedBodyLocCount`: detach the child's list. Else, if the child list's `list.unit` already equals parent: toggle the damage stats (§4.1). Else attach to parent and set the child list's `list.unit = parent`. |
+| 1257 | AttachWideUnitStats | `(Unit* parent, Unit* child, bool active)` → void | If child is an item in a weapon-swap slot, that is its body location (as a byte) is `game.const.EquippedBodyLocCount − 2` or `− 1`: detach the child's list. Any other body location, including 0 when `game.fn.ItemBodyLocation` is unbound, goes on to the next step. Else, if the child list's `list.unit` already equals parent: toggle the damage stats (§4.1) on the parent unit's list with `active` as the request, whatever list the child list sits under. Detach clears `list.unit`, so a detached list is not in this case and is attached again. Else attach to parent and set the child list's `list.unit = parent`. |
 | 1258 | RemoveWideDeathStats | `(Unit*)` → void | Only when the unit's list is extended. Walk modifiers. Remove a modifier when it is not item-owned, has none of the `deathKeep` bits, is not extended, and `game.fn.StatePersistsOnDeath(unit, stateId)` is 0. To remove: detach, set `disabledOrRemoved`, `game.fn.FreeStatList`, then restart the walk from the head. |
 | 1259 | ExpireWideUnitStats | `(Unit*, i32 frame, float elapsed)` → void | See §4.2 |
 | 1260 | VisitWideUnitStats | `(Unit*, Visitor* v)` → void | Call `game.fn.VisitorVisit(v, entry)` for each effective entry in key order. When the visitor pointer carries a tag bit (the lowest bit set), the caller has requested automatic release: clear the tag, dispatch as normal, then return the result of `game.fn.ReleaseVisitor(v)`. |
@@ -546,8 +546,9 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 
 ### 4.1 Damage-stat toggle
 
-- **Same parent.** If child.statList.parent is unit.statList: if `inactive` already matches the request, return false. Otherwise flip `inactive` and propagate only damage-related entries, adding values on activate and negating them on deactivate. Return true.
-- **Different parent.** Fall back to attach (activate) or detach (deactivate) and return true.
+- **Toggle.** On the unit's list, with the request as `active`: if `inactive` already matches the request, return false. Otherwise flip `inactive` and propagate only damage-related entries, adding values on activate and negating them on deactivate. Return true. No other check on `inactive` applies: only attach and detach skip damage entries of an inactive list.
+- **1257.** When `list.unit` is the unit, always the toggle above, wherever the child list sits.
+- **1283, 1284.** If `list.unit` is the unit, the toggle when the unit's list is extended (otherwise return false). If it is not, run the 1257 body with the request and return false.
 
 ### 4.2 Expiry
 

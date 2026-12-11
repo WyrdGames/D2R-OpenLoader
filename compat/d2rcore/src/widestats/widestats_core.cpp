@@ -284,7 +284,7 @@ void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta) {
 }
 
 void propagate_entries(void* list, void* parent, int32_t sign,
-                       uint8_t dataCtx, bool damageOnly) {
+                       uint8_t dataCtx, EntryScope scope) {
     WideVec& base = sl_base(list);
     void* source = sl_ownerUnit(list);
     for (int64_t i = 0; i < base.count; ++i) {
@@ -292,8 +292,8 @@ void propagate_entries(void* list, void* parent, int32_t sign,
         uint32_t l = layer_of(base.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
         bool dmg = row && is_damage_related(row);
-        if (damageOnly && !dmg) continue;
-        if ((sl_flags(list) & g_ws.c_SlSkipDamageRelated) && dmg) continue;
+        if (scope == EntryScope::DamageOnly && !dmg) continue;
+        if (scope == EntryScope::NonDamageOnly && dmg) continue;
         int32_t v = base.data[i].value * sign;
         int32_t pv = eff_read(parent, s, l);
         if (row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
@@ -340,8 +340,8 @@ void attach_list(void* list, void* parent, void* unit, bool active,
             fl |= g_ws.c_SlInactive;
         sl_set_flags(list, fl);
 
-        bool damageOnly = (fl & g_ws.c_SlSkipDamageRelated) != 0;
-        propagate_entries(list, parent, 1, dataCtx, damageOnly);
+        propagate_entries(list, parent, 1, dataCtx,
+                          active ? EntryScope::All : EntryScope::NonDamageOnly);
     }
 }
 
@@ -364,15 +364,19 @@ void detach_list(uint8_t dataCtx, void* list) {
     sl_next(list) = nullptr;
     sl_prev(list) = nullptr;
     fld<void*>(list, g_ws.f_sl_parent) = nullptr;
+    void* const u = sl_unit(list);
+    fld<void*>(list, g_ws.f_sl_unit) = nullptr;
 
+    // An inactive list's damage entries left the parent when it went inactive.
     if (!disabled) {
-        propagate_entries(list, parent, -1, dataCtx, false);
+        const bool inactive = (sl_flags(list) & g_ws.c_SlInactive) != 0;
+        propagate_entries(list, parent, -1, dataCtx,
+                          inactive ? EntryScope::NonDamageOnly : EntryScope::All);
     }
 
     auto removeCb = fld<void(*)(uint8_t, void*, int32_t, void*)>(
         list, g_ws.f_sl_removeCb);
     if (removeCb) {
-        void* u = sl_unit(list);
         int32_t stId = sl_stateId(list);
         removeCb(dataCtx, u, stId, list);
     }

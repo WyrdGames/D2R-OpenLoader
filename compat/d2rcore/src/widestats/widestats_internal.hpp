@@ -637,8 +637,9 @@ void detach_list(uint8_t dataCtx, void* list);
 
 void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
                       void* row, void* source, uint8_t dataCtx);
+enum class EntryScope { All, DamageOnly, NonDamageOnly };
 void propagate_entries(void* list, void* parent, int32_t sign,
-                       uint8_t dataCtx, bool damageOnly);
+                       uint8_t dataCtx, EntryScope scope);
 
 /* ── Bit cursor over a game BitReader/BitWriter (§10 "Bit cursors") ──
  * The stream object is game-owned; its byte pointer, bit length, byte/bit
