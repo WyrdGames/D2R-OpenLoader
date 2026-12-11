@@ -168,6 +168,7 @@ struct FakeBitStream {
 
 FakeStatesRow g_states_rows[256];
 int32_t g_block_decrease_map[512];
+int32_t g_block_decrease_owner;
 bool g_stat_gain_called;
 void* g_stat_gain_queue;
 void* g_stat_gain_unit;
@@ -315,6 +316,7 @@ void reset_test_state() {
     wsfake::reset();
     std::memset(g_states_rows, 0, sizeof(g_states_rows));
     std::memset(g_block_decrease_map, 0, sizeof(g_block_decrease_map));
+    g_block_decrease_owner = -1;
     g_stat_gain_called = false;
     g_stat_gain_queue = nullptr;
     g_stat_gain_unit = nullptr;
@@ -447,7 +449,8 @@ struct TWriter {
 /* ── Stub binding functions ──────────────────────────────────────────── */
 
 int32_t stub_StatesRowCount(uint8_t) { return 256; }
-uint8_t stub_BlockStatDecrease(uint32_t s, int32_t) {
+uint8_t stub_BlockStatDecrease(uint32_t s, int32_t ownerType) {
+    g_block_decrease_owner = ownerType;
     return s < 512 ? static_cast<uint8_t>(g_block_decrease_map[s]) : 0;
 }
 struct FakeEventHub {
@@ -1891,6 +1894,146 @@ void test_set_unit_stat() {
         sl.ownerUnit = &u;
         CR_CHECK(ex<SetUnit>(1249)(&u, 12, 100, 0));
         CR_CHECK_EQ(g_stat_gain_delta, 100);
+    }
+}
+
+constexpr uint32_t kRowlessStat = 600;
+
+void test_add_unit_stat() {
+    using AddUnit = void (*)(void*, uint32_t, int32_t, uint32_t);
+    /* a plain list adds to the stored value */ {
+        reset_test_state();
+        FakeStatList sl(0, kPlayer, nullptr);
+        add_base_entry(&sl, 12, 0, 5);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<AddUnit>(1250)(&u, 12, 3, 0);
+        CR_CHECK_EQ(basev(sl, 12), 8);
+        CR_CHECK_EQ(g_stat_gain_delta, 3);
+        CR_CHECK(g_stat_gain_unit == &u);
+        g_stat_gain_called = false;
+        ex<AddUnit>(1250)(&u, 12, -8, 0);
+        CR_CHECK_EQ(basev(sl, 12), 0);
+        CR_CHECK_EQ(sl.baseStats.count, 0);
+        CR_CHECK(!g_stat_gain_called);
+    }
+    /* the base value never takes in the modifiers' bonus */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 12, 0, 10);
+        FakeStatList mod(0, kPlayer, nullptr);
+        add_base_entry(&mod, 12, 0, 7);
+        add_base_entry(&mod, 13, 0, 4);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<AttachFn>(1254)(&u, &mod, 1);
+        CR_CHECK_EQ(fullv(sl, 12), 17);
+
+        ex<AddUnit>(1250)(&u, 12, 3, 0);
+        CR_CHECK_EQ(basev(sl, 12), 13);
+        CR_CHECK_EQ(fullv(sl, 12), 20);
+        ex<AddUnit>(1250)(&u, 12, 3, 0);
+        CR_CHECK_EQ(basev(sl, 12), 16);
+        CR_CHECK_EQ(fullv(sl, 12), 23);
+        ex<AddUnit>(1250)(&u, 12, -6, 0);
+        CR_CHECK_EQ(basev(sl, 12), 10);
+        CR_CHECK_EQ(fullv(sl, 12), 17);
+        ex<AddUnit>(1250)(&u, 13, 1, 0);
+        CR_CHECK_EQ(basev(sl, 13), 1);
+        CR_CHECK_EQ(fullv(sl, 13), 5);
+        ex<void (*)(uint8_t, void*)>(1255)(0, &mod);
+    }
+    /* a decrease on an extended list is vetoed by the list's owner type */ {
+        reset_test_state();
+        g_block_decrease_map[12] = 1;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 12, 0, 10);
+        FakeUnit u = make_unit(kMonster, &sl);
+        ex<AddUnit>(1250)(&u, 12, -1, 0);
+        CR_CHECK_EQ(g_block_decrease_owner, kPlayer);
+        CR_CHECK_EQ(basev(sl, 12), 10);
+        CR_CHECK_EQ(fullv(sl, 12), 10);
+        CR_CHECK(!g_stat_gain_called);
+    }
+    /* a plain list is never asked */ {
+        reset_test_state();
+        g_block_decrease_map[12] = 1;
+        FakeStatList sl(0, kPlayer, nullptr);
+        add_base_entry(&sl, 12, 0, 10);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<AddUnit>(1250)(&u, 12, -1, 0);
+        CR_CHECK_EQ(g_block_decrease_owner, -1);
+        CR_CHECK_EQ(basev(sl, 12), 9);
+    }
+    /* an increase is never asked */ {
+        reset_test_state();
+        g_block_decrease_map[12] = 1;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 12, 0, 10);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<AddUnit>(1250)(&u, 12, 1, 0);
+        CR_CHECK_EQ(g_block_decrease_owner, -1);
+        CR_CHECK_EQ(basev(sl, 12), 11);
+    }
+    /* no ItemStatCost row: the base value is still written, nothing is handed to the full stats */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<AddUnit>(1250)(&u, kRowlessStat, 5, 0);
+        ex<AddUnit>(1250)(&u, kRowlessStat, 2, 0);
+        CR_CHECK_EQ(basev(sl, kRowlessStat), 7);
+        CR_CHECK(!has_full(sl, kRowlessStat));
+        CR_CHECK_EQ(g_stat_gain_stat, kRowlessStat);
+        CR_CHECK_EQ(g_stat_gain_delta, 2);
+    }
+    /* a unit with no stat list still reports a gain, and only a gain */ {
+        reset_test_state();
+        FakeUnit u = make_unit(kMonster, nullptr);
+        ex<AddUnit>(1250)(&u, 12, -5, 0);
+        ex<AddUnit>(1250)(&u, 12, 0, 0);
+        ex<AddUnit>(1250)(&u, 32768, 5, 0);
+        ex<AddUnit>(1250)(nullptr, 12, 5, 0);
+        CR_CHECK(!g_stat_gain_called);
+        ex<AddUnit>(1250)(&u, 12, 5, 0);
+        CR_CHECK(g_stat_gain_unit == &u);
+        CR_CHECK_EQ(g_stat_gain_stat, 12u);
+        CR_CHECK_EQ(g_stat_gain_delta, 5);
+    }
+}
+
+void test_set_without_row() {
+    using SetUnit = bool (*)(void*, uint32_t, int32_t, uint32_t);
+    using SetList = bool (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+    using SetFrom = void (*)(uint8_t, void*, uint32_t, int32_t, uint32_t, void*);
+    using AddList = void (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+    /* 1249 writes the base value and reads the old value as 0 */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        CR_CHECK(ex<SetUnit>(1249)(&u, kRowlessStat, 5, 0));
+        CR_CHECK_EQ(basev(sl, kRowlessStat), 5);
+        CR_CHECK(!has_full(sl, kRowlessStat));
+        CR_CHECK_EQ(sl.changedKeys.count, 0);
+        CR_CHECK_EQ(g_stat_gain_delta, 5);
+        CR_CHECK(ex<SetUnit>(1249)(&u, kRowlessStat, 3, 0));
+        CR_CHECK_EQ(basev(sl, kRowlessStat), 3);
+        CR_CHECK_EQ(g_stat_gain_delta, 3);
+        CR_CHECK(!ex<SetUnit>(1249)(&u, kRowlessStat, 3, 0));
+        g_stat_gain_called = false;
+        CR_CHECK(ex<SetUnit>(1249)(&u, kRowlessStat, 0, 0));
+        CR_CHECK_EQ(sl.baseStats.count, 0);
+        CR_CHECK(!g_stat_gain_called);
+    }
+    /* 1246, 1247 and 1248 write the base value too */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        CR_CHECK(ex<SetList>(1246)(0, &sl, kRowlessStat, 5, 0));
+        CR_CHECK_EQ(basev(sl, kRowlessStat), 5);
+        ex<SetFrom>(1247)(0, &sl, kRowlessStat, 9, 0, nullptr);
+        CR_CHECK_EQ(basev(sl, kRowlessStat), 9);
+        ex<AddList>(1248)(0, &sl, kRowlessStat, 2, 0);
+        CR_CHECK_EQ(basev(sl, kRowlessStat), 11);
+        CR_CHECK(!has_full(sl, kRowlessStat));
+        CR_CHECK(!ex<SetList>(1246)(0, &sl, 32768, 5, 0));
+        CR_CHECK_EQ(sl.baseStats.count, 1);
     }
 }
 
@@ -3943,7 +4086,8 @@ void test_unbound_fn() {
     CR_CHECK(ws::g_ws.fn_ItemStatCostRow(0, 5) == nullptr);
     FakeStatList sl(0, kPlayer, nullptr);
     auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
-    if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
+    if (setFn) CR_CHECK(setFn(0, &sl, 5, 50, 0));
+    CR_CHECK_EQ(basev(sl, 5), 50);
     CR_CHECK_EQ(count_lines_with("Wide stats: game.fn.ItemStatCostRow is not bound"), 1);
     std::vector<std::string>().swap(g_error_lines);
 }
@@ -4584,6 +4728,7 @@ void test_layout_blocked_unit_paths() {
         CR_CHECK(setUnit && addUnit && clearTracked && attach && detach);
         if (setUnit) CR_CHECK(!setUnit(&u, 5, 50, 0));
         if (addUnit) addUnit(&u, 5, 7, 0);
+        CR_CHECK(!g_stat_gain_called);
         if (clearTracked) clearTracked(&u);
         if (attach) attach(&u, &mod, 1);
         if (detach) detach(0, &mod);
@@ -4755,6 +4900,8 @@ int main() {
         test_read_family();
         test_write_family();
         test_set_unit_stat();
+        test_add_unit_stat();
+        test_set_without_row();
         test_effects_family();
         test_effect_dispatch_shape();
         test_effect_dispatch_throw();

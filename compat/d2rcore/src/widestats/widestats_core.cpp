@@ -155,11 +155,10 @@ bool unit_set(void* unit, uint32_t s, uint32_t l, int32_t value) {
     if (s >= 32768) return false;
     uint8_t dc = unit_dataCtx(unit);
     const void* row = g_ws.fn_ItemStatCostRow(dc, s);
-    if (!row) return false;
 
     const uint64_t key = make_key(s, l);
-    // The minimum applies to a stored entry only; a stat with no entry reads 0.
-    const auto* entry = (is_extended(list) ? sl_full(list) : sl_base(list)).lookup(key);
+    // The old value is 0 for a stat with no row or no entry, with no minimum applied.
+    const auto* entry = row ? (is_extended(list) ? sl_full(list) : sl_base(list)).lookup(key) : nullptr;
     const int32_t old = entry ? fmin_adjust(row, list, entry->value) : 0;
     if (value < old && g_ws.fn_BlockStatDecrease(s, unit_type(unit)))
         return false;
@@ -177,18 +176,18 @@ bool unit_set(void* unit, uint32_t s, uint32_t l, int32_t value) {
 }
 
 void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta) {
-    if (!unit || delta == 0) return;
-    void* list = unit_statList(unit);
-    if (!list) return;
-    if (s >= 32768) return;
-    uint8_t dc = unit_dataCtx(unit);
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return;
+    if (g_ws.layoutBlocker || !unit || delta == 0 || s >= 32768) return;
 
-    int32_t old = eff_read(list, s, l);
-    if (delta < 0 && g_ws.fn_BlockStatDecrease(s, unit_type(unit)))
-        return;
-
-    list_set(dc, list, s, l, old + delta, nullptr);
+    // A unit with no stat list still reports a gain.
+    if (void* list = unit_statList(unit)) {
+        if (delta < 0 && is_extended(list) &&
+            g_ws.fn_BlockStatDecrease(s, static_cast<int32_t>(sl_ownerType(list))))
+            return;
+        // The delta goes onto the base value, so modifier bonuses never move into it.
+        const int32_t sum = static_cast<int32_t>(
+            static_cast<uint32_t>(base_read(list, s, l)) + static_cast<uint32_t>(delta));
+        list_set(unit_dataCtx(unit), list, s, l, sum, nullptr);
+    }
 
     if (delta > 0)
         push_stat_gain(unit, s, delta);
