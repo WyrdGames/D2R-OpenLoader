@@ -80,6 +80,21 @@ if(OPENLOADER_WINDOWS_TARGETS)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
+
+    set(OL_HOST_FIXTURE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/family_data_fixture.cpp")
+    ol_add_host_fixture(tables ID "fx.tables")
+    add_executable(ol_family_data_contract_tests family_data_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_data_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
+    target_link_libraries(ol_family_data_contract_tests PRIVATE ol_core)
+    target_compile_options(ol_family_data_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(ol_family_data_contract_tests PRIVATE
+        "FAMILY_DATA_FIXTURE_DLL=L\"$<TARGET_FILE:ol_host_fixture_tables>\""
+        "FAMILY_DATA_WORK_DIR=L\"${CMAKE_CURRENT_BINARY_DIR}/family-data-work\"")
+    add_dependencies(ol_family_data_contract_tests ol_host_fixture_tables)
+    foreach(scenario IN ITEMS unbacked packed_tables missing_txt game_runtime)
+        add_test(NAME contract.family_data.${scenario} COMMAND ol_family_data_contract_tests ${scenario})
+        set_tests_properties(contract.family_data.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
 endif()
 
 # The host wire (game symbols and game events), header-only on every platform.
