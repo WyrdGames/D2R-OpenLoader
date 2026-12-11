@@ -1,17 +1,22 @@
 #pragma once
 
 #include <openloader/core/core.h>
+#include <openloader/core/service_family.h>
 #include <openloader/core/settings.h>
 #include <openloader/core/workers.h>
+
+#include <openloader/gamedata/game.h>
 
 #include <openloader_internal/compat_adapter.h>
 #include <openloader_internal/plugin_host.h>
 #include <openloader_internal/registry.h>
 #include <openloader_internal/thread_queue.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace openloader::internal {
 class HookService;
@@ -31,14 +36,21 @@ private:
 	LoaderLogLevel          level_;
 };
 
-// The provider tables for the MVP ServiceIds. Plugin-facing services
-// (1, 2, 9, 13, 21) come from the core's own providers; other lanes add theirs
-// through registerTable.
+// The provider tables for plugin-facing services. An id answers only while it is enabled:
+// 1, 2, 9, 13 and 21 (the core's own providers) from Bind, every other id while a registered
+// table (registerTable) or a family's provider (Enable) serves it.
 class ServiceTables final : public internal::compat::ServiceTableSource, public internal::compat::ServiceTableRegistrar {
 public:
 	ServiceTables();
 	~ServiceTables() override;
-	void Bind(Core* core) noexcept { core_ = core; }
+	void Bind(Core* core) noexcept;
+
+	// Registers provider with the core registry (idempotent for the same provider) and enables its id.
+	// False: id outside the catalog, version mismatch, or another provider already serves the id.
+	bool Enable(ServiceProvider& provider) noexcept;
+	// Disables id and puts the registry placeholder back. Only ids Enable enabled are touched.
+	void Disable(D2RL::ServiceId id) noexcept;
+	[[nodiscard]] bool IsEnabled(uint32_t id) const noexcept;
 
 	internal::compat::QueryResult query(const void* pluginContext, uint32_t serviceId, uint32_t version,
 	                                    const void** service) noexcept override;
@@ -50,6 +62,8 @@ private:
 	Core*                                   core_ = nullptr;
 	std::mutex                              mutex_;
 	std::map<uint32_t, std::unique_ptr<Entry>> tables_;
+	std::array<ServiceProvider*, internal::compat::kMaxServiceId + 1> enabledBy_ {};
+	std::atomic<uint32_t>                   enabled_ {0}; // bit n = id n; read lock-free on the query path
 };
 
 // Routes a plugin's QueryService through CompatAdapter::query (one routing path, one log-once set); OwnerInactive without one.
@@ -94,8 +108,10 @@ public:
 	HostSession(internal::Registry& registry, const internal::AttachSnapshot& attach, internal::HostServices& host);
 	~HostSession() override;
 
-	// Looks up the other lanes' interfaces and registers the lifecycle sinks.
+	// Looks up the other lanes' interfaces, registers the lifecycle sinks and runs the service families.
 	bool Link();
+	// Keeps family until Unlink; the session disables the ids it enabled before the core goes.
+	void AddFamily(std::unique_ptr<ServiceFamily> family) { families_.push_back(std::move(family)); }
 	void Unlink() noexcept;
 
 	// internal::PluginHost
@@ -133,6 +149,7 @@ private:
 	};
 
 	void ReleaseOwnerResources(const PluginRuntime& runtime) noexcept;
+	void ReleaseFamilies() noexcept;
 
 	internal::Registry&               registry_;
 	const internal::AttachSnapshot&   attach_;
@@ -141,6 +158,8 @@ private:
 	HostLogSink                       log_;
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
+	gamedata::GameData                gamedata_;
+	std::vector<std::unique_ptr<ServiceFamily>> families_;
 	SeamServiceRouter                 router_;
 	SeamPatchBackend                  patching_;
 	WorkerRegistry                    workers_;

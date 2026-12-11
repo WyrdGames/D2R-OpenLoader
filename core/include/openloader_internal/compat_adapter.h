@@ -6,10 +6,10 @@
 // query function. M-L7 (compat/abi4, compat/abi5) owns the routing: M-L3's
 // PluginApi.queryService and M-L7's query entry both call CompatAdapter::query,
 // which routes every query through routeServiceQuery below:
-//   - the MVP ServiceIds go to the provider tables M-L3 publishes
-//     (ServiceTableSource; M-L2 contributes Diagnostics 10 and Mutation 19);
-//   - every other known ServiceId gets the documented unsupported answer:
-//     no table (*service = nullptr), the SDK's Unavailable result, and one
+//   - every known ServiceId goes to the provider tables M-L3 publishes
+//     (ServiceTableSource); an id the source does not serve (it is not enabled)
+//     gets the documented unsupported answer: no table (*service = nullptr),
+//     the SDK's Unavailable result, and one
 //     `OL-UNSUPPORTED <id> plugin=<pluginId>` log line per (plugin, id) per
 //     session;
 //   - an id the plugin's ABI does not define gets UnknownService.
@@ -70,6 +70,7 @@ enum class QueryResult : uint32_t {
     OwnerInactive = 5,
 };
 
+// Ids the host enables at start (10 and 19 once their tables are registered).
 inline constexpr std::array<uint32_t, 7> kMvpServiceIds{1, 2, 9, 10, 13, 19, 21};
 
 [[nodiscard]] constexpr bool isMvpServiceId(uint32_t id) noexcept {
@@ -192,16 +193,14 @@ using UnsupportedLogFn = void (*)(void* user, const char* line) noexcept;
     *service = nullptr;
     if (pluginContext == nullptr) return QueryResult::InvalidArgument;
     if (!isDefinedServiceId(abi, serviceId)) return QueryResult::UnknownService;
-    if (!isMvpServiceId(serviceId)) {
-        if (logFn != nullptr && once.first(pluginId, serviceId)) {
-            char line[160];
-            formatUnsupportedLine(line, sizeof(line), serviceId, pluginId);
-            logFn(logUser, line);
-        }
-        return QueryResult::Unavailable;
-    }
     if (source == nullptr) return QueryResult::Unavailable;
-    return source->query(pluginContext, serviceId, version, service);
+    const QueryResult result = source->query(pluginContext, serviceId, version, service);
+    if (result == QueryResult::Unavailable && logFn != nullptr && once.first(pluginId, serviceId)) {
+        char line[160];
+        formatUnsupportedLine(line, sizeof(line), serviceId, pluginId);
+        logFn(logUser, line);
+    }
+    return result;
 }
 
 // One loaded ABI 4/5 plugin as M-L3 hands it to M-L7. pluginId points into
