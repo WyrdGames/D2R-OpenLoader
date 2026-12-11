@@ -7,7 +7,7 @@ per-phase gap report. Linux only.
 
 ```sh
 ol_oracle_replay --trace RUN_DIR_OR_TRACE_JSONL [--out DIR] [--batch N] [--timeout SECONDS]
-                 [--sigtable FILE | --no-sigtable] [--bindings FILE]
+                 [--sigtable FILE | --no-sigtable] [--bindings FILE] [--tables DIR]
 ol_oracle_replay --from-env ORACLE_TRACE   # exits 77 (skip) when the variable is unset or the path is missing
 ```
 
@@ -22,6 +22,11 @@ A path with an `evidence` component is refused as given and after normalisation 
 resolves to such a path through a symlink (the file that is opened is the resolved one). A name the fake game already binds keeps the fake's value, because the fake lays out
 its own structs. The file is the caller's and never part of the repository; without the flag the replay behaves as
 before. The run summary says how many constants and fields were bound.
+
+`--tables DIR` names a private table dump: `manifest.jsonl` with one `{"k":"table","phase":"final",
+"name":"ItemStatCost","ds":N,"row_size":..,"count":..,"file":..}` line per data context, and the row files. The
+replay then serves `game.fn.ItemStatCostRow` and `ItemStatCostRowCount` from those rows; a data context the dump
+lacks is `needs_game`. The rows must come from the same game data as the trace. Without the flag both stay unbound.
 
 `--out` defaults to `<run dir>/replay`, so results of a real recording stay next to it, outside the
 repository. Compressed traces are refused: run `zstd -d` first (the repository has no zstd dependency).

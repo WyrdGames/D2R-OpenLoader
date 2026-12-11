@@ -5,6 +5,7 @@
 #include "kernel32.h"
 #include "replay.hpp"
 #include "runner.hpp"
+#include "table_rows.hpp"
 #include "trace.hpp"
 #include "value_bindings.hpp"
 
@@ -38,7 +39,7 @@ int usage() {
     std::fprintf(stderr,
                  "usage: ol_oracle_replay (--trace PATH | --from-env VAR) [--out DIR] [--batch N] [--timeout SECONDS]\n"
                  "                        [--sigtable FILE | --no-sigtable]\n"
-                 "                        [--bindings FILE]\n"
+                 "                        [--bindings FILE] [--tables DIR]\n"
                  "  PATH is a run directory holding trace.jsonl (and marks.jsonl), or a trace.jsonl file.\n"
                  "  --from-env VAR reads PATH from the environment and exits 77 (skip) when it is unset or missing.\n"
                  "  A run directory without trace.jsonl also exits 77 (skip).\n"
@@ -46,7 +47,8 @@ int usage() {
                  "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
                  "  when present, else the built-in table; --no-sigtable forces the built-in table.\n"
                  "  --bindings FILE (else $ORACLE_BINDINGS) binds the game.const.* and game.field.* values of a private\n"
-                 "  bindings table that the fake game does not bind itself; no function, variable or address is read.\n");
+                 "  bindings table that the fake game does not bind itself; no function, variable or address is read.\n"
+                 "  --tables DIR serves the ItemStatCost rows of a private table dump (manifest.jsonl and the row files).\n");
     return kExitUsage;
 }
 
@@ -129,7 +131,7 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string trace_arg, out_dir, env_name, sigtable, bindings_file;
+    std::string trace_arg, out_dir, env_name, sigtable, bindings_file, tables_dir;
     bool no_sigtable = false;
     size_t batch = 4096;
     unsigned timeout_s = 10;
@@ -143,6 +145,7 @@ int main(int argc, char **argv) {
         else if (a == "--sigtable" && (v = value())) sigtable = v;
         else if (a == "--no-sigtable") no_sigtable = true;
         else if (a == "--bindings" && (v = value())) bindings_file = v;
+        else if (a == "--tables" && (v = value())) tables_dir = v;
         else if (a == "--batch" && (v = value())) batch = std::strtoul(v, nullptr, 10);
         else if (a == "--timeout" && (v = value())) timeout_s = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
         else return usage();
@@ -201,6 +204,11 @@ int main(int argc, char **argv) {
     }
     if (!bindings_file.empty() && !oracle::load_value_bindings(bindings_file, bindings, &value_stats, &error)) {
         std::fprintf(stderr, "ol_oracle_replay: bindings: %s\n", error.c_str());
+        return kExitUsage;
+    }
+    size_t table_contexts = 0;
+    if (!tables_dir.empty() && !oracle::bind_table_rows(tables_dir, bindings, &table_contexts, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: tables: %s\n", error.c_str());
         return kExitUsage;
     }
     std::map<uint32_t, std::string> registration_misses;
@@ -298,6 +306,7 @@ int main(int argc, char **argv) {
     if (!bindings_file.empty())
         std::printf("  private values: %zu constants and %zu fields bound (%zu names keep the fake game's value)\n",
                     value_stats.consts, value_stats.fields, value_stats.kept_fake);
+    if (!tables_dir.empty()) std::printf("  table rows: ItemStatCost for %zu data contexts\n", table_contexts);
     std::vector<std::string_view> seen(sum.order.begin(), sum.order.end());
     std::vector<std::string_view> phases = seen;
     std::stable_sort(phases.begin(), phases.end(),

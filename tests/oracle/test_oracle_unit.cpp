@@ -5,6 +5,7 @@
 #include "protos.hpp"
 #include "replay.hpp"
 #include "runner.hpp"
+#include "table_rows.hpp"
 #include "trace.hpp"
 #include "value_bindings.hpp"
 
@@ -1890,6 +1891,33 @@ void test_stat_allocator() {
     ol_cr_bindings_destroy(b);
 }
 
+void test_table_rows() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("ol_oracle_rows_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    std::ofstream(dir / "rows.bin", std::ios::binary) << "aaaabbbb";
+    auto manifest = [&](int count) {
+        std::ofstream(dir / "manifest.jsonl")
+            << R"({"k":"table","phase":"load","name":"ItemStatCost","ds":3,"row_size":4,"count":9,"file":"absent"})" << "\n"
+            << R"({"k":"table","phase":"final","name":"ItemStatCost","ds":3,"row_size":4,"count":)" << count
+            << R"(,"file":"rows.bin"})" << "\n";
+    };
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    size_t contexts = 0;
+    std::string error;
+    manifest(3);
+    CHECK(!oracle::bind_table_rows(dir.string(), b, &contexts, &error));
+    manifest(2);
+    CHECK(oracle::bind_table_rows(dir.string(), b, &contexts, &error) && contexts == 1);
+    auto row = reinterpret_cast<const char *(*)(uint8_t, uint32_t)>(ol_cr_bindings_get_fn(b, "game.fn.ItemStatCostRow"));
+    auto count = reinterpret_cast<int32_t (*)(uint8_t)>(ol_cr_bindings_get_fn(b, "game.fn.ItemStatCostRowCount"));
+    CHECK(row && std::memcmp(row(3, 1), "bbbb", 4) == 0);
+    CHECK(row(3, 2) == nullptr && count(3) == 2);
+    CHECK(row(2, 0) == nullptr);
+    ol_cr_bindings_destroy(b);
+    fs::remove_all(dir);
+}
+
 void test_unrecorded_stat_memory() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("ol_oracle_stat_" + std::to_string(::getpid()));
@@ -2017,6 +2045,7 @@ int main() {
     test_ordinal_1344_replay();
     test_secondary_pointer_chasing();
     test_stat_allocator();
+    test_table_rows();
     test_unrecorded_stat_memory();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
