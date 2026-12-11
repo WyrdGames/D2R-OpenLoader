@@ -4,7 +4,7 @@ Stdlib-only Python 3 scrubber for the D2R-OpenLoader tree (`SCRUB` gate; `IMG-FR
 
     python3 tools/scrub/scrub.py [--repo DIR] [--staged] [--history] [--history-content]
                                  [--range REVLIST] [--pre-push] [--remote-url URL]
-                                 [--message-file FILE] [--private-patterns FILE] [--img-free]
+                                 [--message-file FILE] [--private-patterns FILE] [--require-private] [--img-free]
     python3 -m unittest discover -s tools/scrub -v
 
 Exit codes: 0 clean, 1 violations, 2 usage or environment error. Each violation prints as `path:line: RULE-ID: message`; a path hit uses line 0. Matched text is never printed.
@@ -97,3 +97,5 @@ Start from `tools/scrub/private-patterns.template`: copy it outside the reposito
 - ids stay globally numbered `PRIV-001`, `PRIV-002`, and the message shows the category: `private pattern #2 [rvas] matched`. Matched text and pattern values are never printed
 
 The file must live outside the repository (the tool refuses a file inside it). The tool refuses to run private patterns when `CI` or `GITHUB_ACTIONS` is set to anything except empty, `0`, `false` or `no` (exit 2, nothing scanned), whether the file came from `--private-patterns` or the environment variable. Public scans are unaffected. Run `SCRUB-PRIV` locally only, never in CI.
+
+A private file that loads 0 patterns (empty, comments and headers only, or an unfilled template copy) is a usage error (exit 2), and a UTF-8 BOM or CRLF line endings are accepted. `--require-private` additionally fails (exit 2) when neither `--private-patterns` nor `SCRUB_PRIVATE_PATTERNS` is given. The `pre-commit`, `commit-msg` and `pre-push` hooks all pass it, so a commit or push is refused when the variable is unset, not exported (a plain `VAR=file` assignment is not inherited by `git`), points at a missing file, or loads 0 patterns. Each hook prints `scrub: N private pattern(s) loaded`; check that N is nonzero. CI never runs the hooks and keeps scanning without private patterns.

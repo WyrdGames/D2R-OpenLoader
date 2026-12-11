@@ -25,4 +25,4 @@ if [ ! -f "$repo_root/tools/scrub/scrub.py" ]; then
   echo "commit-msg: missing required scrubber at tools/scrub/scrub.py" >&2
   exit 1
 fi
-python3 "$repo_root/tools/scrub/scrub.py" --message-file "$msg_file"
+python3 "$repo_root/tools/scrub/scrub.py" --message-file "$msg_file" --require-private
