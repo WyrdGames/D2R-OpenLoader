@@ -1,6 +1,7 @@
 #include <openloader/core/host_session.h>
 
 #include <openloader/api/ol_dispatch.h>
+#include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
 #include <openloader/runtime/seam_sinks.h>
 
@@ -61,11 +62,13 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	  settings_(LoadHostSettings(Utf8Path(attach.configPath),
 	                             attach.configPath.empty() ? Utf8Path(attach.pluginDir).parent_path()
 	                                                       : Utf8Path(attach.configPath).parent_path())),
-	  log_(host, settings_.logLevel) {
+	  log_(host, settings_.logLevel),
+	  console_(log_) {
 	CoreOptions options;
 	options.log              = &log_;
+	options.console          = &console_;
 	options.patching         = &patching_;
-	options.optionalServices = false;
+	options.optionalServices = false; // the host registers optional services per family (core/host/src/families)
 	options.observer         = this;
 	options.router           = &router_;
 	options.faultPolicy      = [this](std::string_view id) { return settings_.FaultPolicyFor(id); };
@@ -88,6 +91,7 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 HostSession::~HostSession() {
 	Unlink();
 	unloadAll();
+	ReleaseFamilies();
 	workers_.StopAll();
 	router_.SetAdapter(nullptr);
 	patching_.SetApi(nullptr);
@@ -130,6 +134,24 @@ bool HostSession::Link() {
 		}
 		sinks_.push_back(sink.get());
 	}
+	try {
+		gamedata::GameDataServices* gameServices = gamedata::register_gamedata_services(*core_);
+		if (gameServices == nullptr) {
+			log_.Write(LogLevel::Error, "The game-data services could not be registered.");
+			Unlink();
+			return false;
+		}
+		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_, host_};
+		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily}) {
+			if (std::unique_ptr<ServiceFamily> family = create(context)) {
+				AddFamily(std::move(family));
+			}
+		}
+		gameServices->Bind(gamedata_);
+	} catch (...) {
+		Unlink();
+		return false;
+	}
 	return true;
 }
 
@@ -147,6 +169,21 @@ void HostSession::Unlink() noexcept {
 	}
 	patching_.SetApi(nullptr);
 	hub_ = nullptr;
+	unloadAll();
+	ReleaseFamilies();
+}
+
+void HostSession::ReleaseFamilies() noexcept {
+	try {
+		if (core_ != nullptr) {
+			if (gamedata::GameDataServices* gameServices = gamedata::GameDataServices::For(*core_)) {
+				gameServices->Unbind();
+			}
+		}
+		families_.clear();
+		gamedata_ = gamedata::GameData {};
+	} catch (...) {
+	}
 }
 
 void HostSession::ShutdownSink::onShutdown() noexcept {

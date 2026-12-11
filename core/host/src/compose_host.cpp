@@ -26,10 +26,12 @@ int32_t composeHost(ComposeContext& context) noexcept {
 		}
 		auto session = std::make_unique<core::HostSession>(context.registry, context.attach, *host);
 		if (!context.registry.publishAs<internal::PluginHost>(*session)
+		    || !context.registry.publishAs<internal::GameEventSink>(session->Events())
 		    || !context.registry.publishAs<internal::OwnerResolver>(*session)
 		    || !context.registry.publishAs<internal::compat::ServiceTableSource>(session->Tables())
 		    || !context.registry.publishAs<internal::compat::ServiceTableRegistrar>(session->Tables())) {
 			context.registry.withdraw(internal::ComponentId::PluginHost);
+			context.registry.withdraw(internal::ComponentId::GameEvents);
 			context.registry.withdraw(internal::ComponentId::OwnerResolver);
 			context.registry.withdraw(internal::ComponentId::ServiceTables);
 			context.registry.withdraw(internal::ComponentId::ServiceTableRegistrar);
@@ -47,6 +49,7 @@ void decomposeHost(ComposeContext& context) noexcept {
 	context.registry.withdraw(internal::ComponentId::ServiceTables);
 	context.registry.withdraw(internal::ComponentId::OwnerResolver);
 	context.registry.withdraw(internal::ComponentId::PluginHost);
+	context.registry.withdraw(internal::ComponentId::GameEvents);
 	try {
 		std::lock_guard lock(g_mutex);
 		g_session.reset();

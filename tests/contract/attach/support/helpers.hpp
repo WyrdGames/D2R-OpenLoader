@@ -35,11 +35,13 @@ inline bool ordered(const std::string& first, const std::string& second) {
 }
 
 inline bool allCallbacksSet(const ol_core_callbacks& callbacks) {
-    return callbacks.onFrame && callbacks.onUiFrame && callbacks.onGameCreate && callbacks.onGameDestroy && callbacks.onShutdown;
+    return callbacks.onFrame && callbacks.onUiFrame && callbacks.onGameCreate && callbacks.onGameDestroy && callbacks.onShutdown &&
+           callbacks.onOverlayFrame && callbacks.onKeyEvent && callbacks.onUiMessage && callbacks.onItemGridEvent && callbacks.onPluginPacket;
 }
 
 inline bool allCallbacksNull(const ol_core_callbacks& callbacks) {
-    return !callbacks.onFrame && !callbacks.onUiFrame && !callbacks.onGameCreate && !callbacks.onGameDestroy && !callbacks.onShutdown;
+    return !callbacks.onFrame && !callbacks.onUiFrame && !callbacks.onGameCreate && !callbacks.onGameDestroy && !callbacks.onShutdown &&
+           !callbacks.onOverlayFrame && !callbacks.onKeyEvent && !callbacks.onUiMessage && !callbacks.onItemGridEvent && !callbacks.onPluginPacket;
 }
 
 inline void poisonCallbacks(ol_core_callbacks& callbacks) {
@@ -48,6 +50,11 @@ inline void poisonCallbacks(ol_core_callbacks& callbacks) {
     callbacks.onGameCreate = reinterpret_cast<ol_game_lifecycle_cb>(&poisonCallbacks);
     callbacks.onGameDestroy = reinterpret_cast<ol_game_lifecycle_cb>(&poisonCallbacks);
     callbacks.onShutdown = reinterpret_cast<ol_shutdown_cb>(&poisonCallbacks);
+    callbacks.onOverlayFrame = reinterpret_cast<ol_overlay_frame_cb>(&poisonCallbacks);
+    callbacks.onKeyEvent = reinterpret_cast<ol_key_event_cb>(&poisonCallbacks);
+    callbacks.onUiMessage = reinterpret_cast<ol_ui_message_cb>(&poisonCallbacks);
+    callbacks.onItemGridEvent = reinterpret_cast<ol_item_grid_event_cb>(&poisonCallbacks);
+    callbacks.onPluginPacket = reinterpret_cast<ol_plugin_packet_cb>(&poisonCallbacks);
 }
 
 } // namespace contract

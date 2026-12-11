@@ -22,10 +22,12 @@ public:
     [[nodiscard]] bool hasLogSink() const noexcept override { return services_.logSink != nullptr; }
     [[nodiscard]] bool hasPostToGameThread() const noexcept override { return services_.postToGameThread != nullptr; }
     [[nodiscard]] bool hasVfsRead() const noexcept override { return services_.vfsRead != nullptr; }
+    [[nodiscard]] bool hasGameSymbols() const noexcept override { return services_.resolveGameSymbol != nullptr; }
 
     void log(ol_log_level_t level, const char* subsystem, const char* message) noexcept override;
     int32_t postToGameThread(ol_task_fn task, void* taskContext) noexcept override;
     int32_t vfsRead(const char* virtualPath, void* buffer, size_t capacity, size_t* outBytesRead) noexcept override;
+    int32_t resolveGameSymbol(const char* name, ol_symbol_kind_t kind, uint64_t* outValue) noexcept override;
 
 private:
     const internal::AttachSnapshot& snapshot_;

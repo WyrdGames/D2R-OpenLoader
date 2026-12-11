@@ -117,10 +117,14 @@ struct FakeStatesRow {
     intptr_t onEndCb;
 };
 
-struct FakeMonStatsRow { int32_t statsIndex; };
-struct FakeMonStats2Row { int32_t componentCounts[4]; };
-struct FakeClassMonRow { int32_t head; uint32_t flags; };
-struct FakeDataTables { uint32_t layerShift; uint32_t layerMask; };
+struct FakeClassMonRow { int32_t head; uint32_t flags; uint8_t componentCounts[16]; };
+struct FakeDataTables {
+    uint32_t layerShift;
+    uint32_t layerMask;
+    uint64_t iscCount = 512;
+    uint64_t monStatsCount = 100;
+};
+struct FakeLaunchParams { uint8_t pad[7]; uint8_t dataCtx; };
 struct FakeHit { uint32_t flags; uint32_t eventFlags; };
 
 struct FakeGame {
@@ -219,7 +223,10 @@ void* g_find_unit;
 void* g_find_client_unit;
 void* g_find_server_unit;
 void* g_unit_game;
-void* g_game_of_thread;
+uint32_t g_local_player_index;
+void* g_local_player;
+FakeLaunchParams g_launch_params;
+bool g_launch_params_present;
 void* g_item_owner;
 std::map<int32_t, void*> g_equipped;
 std::vector<void*> g_freed_lists;
@@ -296,13 +303,9 @@ int32_t g_granted_args[6];
 int32_t g_granted_calls;
 std::vector<WideEntry> g_snapshot_src;
 int32_t g_snapshot_ok;
-int32_t g_spawn_skip_bits;
-const void* g_spawn_counts;
 int32_t g_pending_removal;
 int32_t g_persist_on_death;
 uint32_t g_seed;
-FakeMonStatsRow g_monstats_row;
-FakeMonStats2Row g_monstats2_row;
 FakeClient g_client{};
 ol::cr::SaveCtx g_read_ctx;
 
@@ -367,7 +370,10 @@ void reset_test_state() {
     g_find_client_unit = nullptr;
     g_find_server_unit = nullptr;
     g_unit_game = nullptr;
-    g_game_of_thread = nullptr;
+    g_local_player_index = 0;
+    g_local_player = nullptr;
+    g_launch_params = {};
+    g_launch_params_present = false;
     g_item_owner = nullptr;
     g_equipped.clear();
     g_freed_lists.clear();
@@ -393,13 +399,9 @@ void reset_test_state() {
     g_granted_calls = 0;
     g_snapshot_src.clear();
     g_snapshot_ok = 1;
-    g_spawn_skip_bits = 0;
-    g_spawn_counts = nullptr;
     g_pending_removal = 0;
     g_persist_on_death = 0;
     g_seed = 42;
-    g_monstats_row = {1};
-    g_monstats2_row = {};
     g_read_ctx = {};
     ws::g_ws.debugLevel = 0;
     ol::cr::tl_item_read = {};
@@ -440,9 +442,7 @@ struct TWriter {
 
 /* ── Stub binding functions ──────────────────────────────────────────── */
 
-int32_t stub_ItemStatCostRowCount(uint8_t) { return 512; }
 int32_t stub_StatesRowCount(uint8_t) { return 256; }
-int32_t stub_MonStatsRowCount(uint8_t) { return 100; }
 int32_t stub_BlockStatDecrease(uint32_t s, int32_t) { return s < 512 ? g_block_decrease_map[s] : 0; }
 void stub_StatGainPush(void*, uint32_t s, int32_t d) {
     g_stat_gain_called = true;
@@ -494,7 +494,9 @@ void* stub_FindClientUnit(uint32_t, int32_t) { return g_find_client_unit; }
 void* stub_FindServerUnit(void*, int32_t, uint32_t) { return g_find_server_unit; }
 void* stub_UnitClient(void*) { return g_current_client; }
 void* stub_UnitGame(void*) { return g_unit_game; }
-void* stub_GameOfThread() { return g_game_of_thread; }
+uint32_t stub_LocalPlayerIndex() { return g_local_player_index; }
+void* stub_PlayerByIndex(uint32_t i) { return i == g_local_player_index ? g_local_player : nullptr; }
+void* stub_LaunchParameters() { return g_launch_params_present ? &g_launch_params : nullptr; }
 int32_t stub_SendToClient(void*, const void* data, int32_t len) {
     g_send_to_client_called++;
     if (data && len > 0)
@@ -533,8 +535,6 @@ int32_t stub_UnitSkillLevel(void*, void*, int32_t, int32_t) { return g_unit_skil
 int32_t stub_ChargeLayerShift(uint8_t) { return g_shift; }
 int32_t stub_ChargeLayerMask(uint8_t) { return g_mask; }
 void* stub_StatesRow(uint8_t, int32_t s) { return (s < 0 || s >= 256) ? nullptr : &g_states_rows[s]; }
-void* stub_MonStatsRow(uint8_t, int32_t) { return &g_monstats_row; }
-void* stub_MonStats2Row(uint8_t, int32_t) { return &g_monstats2_row; }
 void* stub_SkillRow(uint8_t, int32_t id) {
     auto it = g_skill_rows.find(id);
     return it == g_skill_rows.end() ? nullptr : it->second;
@@ -610,18 +610,6 @@ uint32_t stub_AdvanceItemSeed(void*) { return g_seed; }
 void stub_CombatTrace(void*, void*, void*, const char*) {}
 int32_t stub_EvalSkillCalc(uint8_t, void*, int32_t, int32_t) { return 0; }
 int32_t stub_CostWaiverCheck(void*, int32_t) { return 0; }
-/* Behaves like the game's reader: the byte pointer moves with byteCursor. */
-int g_spawn_first_byte = -1;
-int32_t stub_SkipMonsterSpawnHeader(void* reader, const void* counts) {
-    auto* r = static_cast<FakeBitStream*>(reader);
-    g_spawn_first_byte = r->buffer ? *r->buffer : -1;
-    int32_t pos = r->byteCursor * 8 + r->bitCursor + g_spawn_skip_bits;
-    r->buffer += pos / 8 - r->byteCursor;
-    r->byteCursor = pos / 8;
-    r->bitCursor = pos % 8;
-    g_spawn_counts = counts;
-    return 1;
-}
 int32_t stub_StateBitsetTest(const void* b, int32_t i) {
     const auto* w = static_cast<const uint32_t*>(b);
     return static_cast<int32_t>((w[i / 32] >> (i % 32)) & 1u);
@@ -656,9 +644,7 @@ int32_t stub_ItemRepairCost(void* u, void* item, int32_t arg, void* cbCtx, int32
 void setup_bindings(ol::cr::Bindings& b) {
     fill_game_effect_table(std::make_index_sequence<41>{});
     wsfake::register_core_bindings(b);
-    REG_FN(b, "game.fn.ItemStatCostRowCount", stub_ItemStatCostRowCount);
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
-    REG_FN(b, "game.fn.MonStatsRowCount", stub_MonStatsRowCount);
     REG_FN(b, "game.fn.BlockStatDecrease", stub_BlockStatDecrease);
     REG_FN(b, "game.fn.StatGainQueue.push", stub_StatGainPush);
     REG_FN(b, "game.fn.FindStateList", stub_FindStateList);
@@ -690,7 +676,10 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.FindServerUnit", stub_FindServerUnit);
     REG_FN(b, "game.fn.UnitClient", stub_UnitClient);
     REG_FN(b, "game.fn.UnitGame", stub_UnitGame);
-    REG_FN(b, "game.fn.GameOfThread", stub_GameOfThread);
+    REG_FN(b, "game.fn.client_local_player_index", stub_LocalPlayerIndex);
+    REG_FN(b, "game.fn.client_player_by_index", stub_PlayerByIndex);
+    REG_FN(b, "game.fn.get_launch_parameters", stub_LaunchParameters);
+    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
     REG_FN(b, "game.fn.SendToClient", stub_SendToClient);
     REG_FN(b, "game.fn.ItemAppearanceChanged", stub_ItemAppearanceChanged);
     REG_FN(b, "game.fn.ItemNotify", stub_ItemNotify);
@@ -715,8 +704,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.ChargeLayerShift", stub_ChargeLayerShift);
     REG_FN(b, "game.fn.ChargeLayerMask", stub_ChargeLayerMask);
     REG_FN(b, "game.fn.StatesRow", stub_StatesRow);
-    REG_FN(b, "game.fn.MonStatsRow", stub_MonStatsRow);
-    REG_FN(b, "game.fn.MonStats2Row", stub_MonStats2Row);
     REG_FN(b, "game.fn.SkillRow", stub_SkillRow);
     REG_FN(b, "game.fn.ItemsRow", stub_ItemsRow);
     REG_FN(b, "game.fn.ItemTypesRow", stub_ItemTypesRow);
@@ -744,7 +731,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.CombatTrace", stub_CombatTrace);
     REG_FN(b, "game.fn.EvalSkillCalc", stub_EvalSkillCalc);
     REG_FN(b, "game.fn.CostWaiverCheck", stub_CostWaiverCheck);
-    REG_FN(b, "game.fn.SkipMonsterSpawnHeader", stub_SkipMonsterSpawnHeader);
     REG_FN(b, "game.fn.StateBitsetTest", stub_StateBitsetTest);
     REG_FN(b, "game.fn.DecodePackedStatCoord", stub_DecodePackedStatCoord);
     REG_FN(b, "game.fn.ReadLegacyItemStatGroup", stub_ReadLegacyItemStatGroup);
@@ -778,7 +764,9 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.SetRow.levelReq", FakeLevelRow, levelReq);
     FIELD(b, "game.field.UniqueRow.levelReq", FakeLevelRow, levelReq);
     FIELD(b, "game.field.Inventory.tag", FakeInventory, tag);
-    FIELD(b, "game.field.Client.dataCtx", FakeClient, dataCtx);
+    FIELD(b, "game.field.launch_params.data_ctx", FakeLaunchParams, dataCtx);
+    FIELD(b, "game.field.data_tables.itemstatcost_count", FakeDataTables, iscCount);
+    FIELD(b, "game.field.data_tables.monstats_count", FakeDataTables, monStatsCount);
 
     FIELD(b, "game.field.Skill.baseLevel", FakeSkill, baseLevel);
     FIELD(b, "game.field.Skill.quantity", FakeSkill, quantity);
@@ -837,8 +825,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemTypesRow.value", FakeItemTypesRow, value);
     FIELD(b, "game.field.ItemTypesRow.repair", FakeItemTypesRow, repair);
 
-    FIELD(b, "game.field.MonStatsRow.statsIndex", FakeMonStatsRow, statsIndex);
-    FIELD(b, "game.field.MonStats2Row.componentCounts", FakeMonStats2Row, componentCounts);
+    FIELD(b, "game.field.MonStats2Row.componentCounts", FakeClassMonRow, componentCounts);
 
     FIELD(b, "game.field.StatesRow.noSend", FakeStatesRow, noSend);
     FIELD(b, "game.field.StatesRow.onStartCallback", FakeStatesRow, onStartCb);
@@ -890,7 +877,7 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.WideStatSectionMaxBits", 8192);
     b.set_const("game.const.WideStatSectionMaxRecords", 256);
     b.set_const("game.const.MonsterSpawnPacketId", 0xAC);
-    b.set_const("game.const.MonsterSpawnMinLength", 20);
+    b.set_const("game.const.MonsterSpawnMinLength", 9);
     b.set_const("game.const.MonsterSpawnMaxLength", 200);
     b.set_const("game.const.MonsterSpawnClassOffset", 3);
     b.set_const("game.const.MonsterSpawnClassWidth", 2);
@@ -2933,31 +2920,151 @@ void test_wire_family() {
         }
     }
     /* P14-P16: monster spawn validation */ {
-        reset_test_state();
-        FakeGame game{0, 0};
-        g_game_of_thread = &game;
-        g_spawn_skip_bits = 88;
+        constexpr int32_t kHeaderStart = 8;
         auto validate = ex<ValidateFn>(1337);
-        uint8_t pkt[20] = {};
-        pkt[0] = 0xAC;
-        pkt[1] = 20;
-        pkt[3] = 5;
+        FakeUnit player = make_unit(kPlayer, nullptr, 1);
+        player.dataCtx = 3;
+        auto bitlen = [](uint32_t v) { int32_t n = 0; for (; v; v >>= 1) ++n; return n; };
+        struct Spec {
+            uint8_t counts[16] = {};
+            int32_t classId = 7;
+            bool aSet = false, bSet = false, dSet = false, eSet = false, fSet = false, gSet = false;
+            int32_t listLen = 0;
+        };
+        // Builds the packet the way the game reads it: header, an empty section, then padding.
+        auto build = [&](const Spec& sp, uint8_t* pkt) {
+            std::memset(pkt, 0, 64);
+            pkt[0] = 0xAC;
+            pkt[3] = static_cast<uint8_t>(sp.classId & 0xFF);
+            pkt[4] = static_cast<uint8_t>((sp.classId >> 8) & 0xFF);
+            TWriter w{pkt + kHeaderStart, 0};
+            w.write(0xA, 4);
+            w.write(sp.aSet, 1);
+            if (sp.aSet)
+                for (int32_t i = 0; i < 16; ++i)
+                    w.write(0x1, sp.counts[i] > 2 ? bitlen(sp.counts[i] - 1u) : 1);
+            w.write(sp.bSet, 1);
+            if (sp.bSet) {
+                w.write(0, 2);
+                w.write(sp.dSet, 1);
+                w.write(0, 4);
+                if (sp.dSet) w.write(0xBEEF, 16);
+                for (int32_t i = 0; i < sp.listLen; ++i) w.write(0x11, 8);
+                if (sp.listLen < 10) w.write(0, 8);
+                w.write(0x1234, 16);
+                w.write(sp.eSet, 1);
+                if (sp.eSet) w.write(0xCAFEF00D, 32);
+            }
+            w.write(sp.fSet, 1);
+            if (sp.fSet) { w.write(1, 2); w.write(2, 2); w.write(5, 4); w.write(1, 1); }
+            w.write(sp.gSet, 1);
+            if (sp.gSet) w.write(0x12345678, 31);
+            w.write(0, 1);
+            const int32_t bytes = (w.pos + 7) / 8;
+            pkt[1] = static_cast<uint8_t>(kHeaderStart + bytes);
+            return kHeaderStart + bytes;
+        };
+        uint8_t pkt[64];
+        Spec simple;
+
+        reset_test_state();
+        g_local_player = &player;
+        g_class_row_present = true;
+        build(simple, pkt);
         CR_CHECK_EQ(validate(pkt), 1);
-        CR_CHECK(g_spawn_counts == g_monstats2_row.componentCounts);
-        uint8_t dirty[20];
-        std::memcpy(dirty, pkt, 20);
-        dirty[19] = 0x80;
-        CR_CHECK_EQ(validate(dirty), 0);
-        /* P15 */
-        uint8_t p15[20];
-        std::memcpy(p15, pkt, 20);
+        CR_CHECK_EQ(g_class_row_lookups.size(), 1u);
+        if (g_class_row_lookups.size() == 1) {
+            CR_CHECK_EQ(g_class_row_lookups[0].first, 3);
+            CR_CHECK_EQ(g_class_row_lookups[0].second, 7);
+        }
+        /* the data context comes from the launch parameters when there is no local player */
+        g_local_player = nullptr;
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_launch_params_present = true;
+        g_launch_params.dataCtx = 5;
+        g_class_row_lookups.clear();
+        CR_CHECK_EQ(validate(pkt), 1);
+        if (g_class_row_lookups.size() == 1) CR_CHECK_EQ(g_class_row_lookups[0].first, 5);
+        g_local_player = &player;
+        /* P15: wrong packet id and bad lengths */
+        uint8_t p15[64];
+        std::memcpy(p15, pkt, sizeof(p15));
         p15[0] = 0x00;
         CR_CHECK_EQ(validate(p15), 0);
-        /* P16 */
-        uint8_t p16[20];
-        std::memcpy(p16, pkt, 20);
-        p16[3] = 100;
-        CR_CHECK_EQ(validate(p16), 0);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = 8;
+        CR_CHECK_EQ(validate(p15), 0);
+        p15[1] = 201;
+        CR_CHECK_EQ(validate(p15), 0);
+        /* a dirty padding bit, and a header cut short */
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[pkt[1] - 1] |= 0x80;
+        CR_CHECK_EQ(validate(p15), 0);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = pkt[1] - 1;
+        CR_CHECK_EQ(validate(p15), 0);
+        /* P16: the class must be below the MonStats count and not negative */
+        Spec cls = simple;
+        cls.classId = 99;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        cls.classId = 100;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        cls.classId = 0xFFFF;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_data_tables.monStatsCount = 0;
+        cls.classId = 0;
+        build(cls, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_data_tables.monStatsCount = 100;
+        /* the component counts set the width of sixteen fields */
+        Spec counts;
+        counts.aSet = true;
+        const uint8_t widths[16] = {0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 100, 255, 3, 3, 2, 7};
+        std::memcpy(counts.counts, widths, 16);
+        std::memcpy(g_class_row.componentCounts, widths, 16);
+        build(counts, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = pkt[1] - 1;
+        CR_CHECK_EQ(validate(p15), 0);
+        g_class_row_present = false;
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_class_row_present = true;
+        CR_CHECK_EQ(validate(pkt), 1);
+        g_class_row.componentCounts[0] = 255;
+        CR_CHECK_EQ(validate(pkt), 0);
+        g_class_row.componentCounts[0] = widths[0];
+        /* the optional blocks */
+        Spec b = simple;
+        b.bSet = true;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        b.dSet = b.eSet = true;
+        b.listLen = 3;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        b.listLen = 10;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 0);
+        b.listLen = 9;
+        build(b, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        Spec fg = simple;
+        fg.fSet = fg.gSet = true;
+        build(fg, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
+        std::memcpy(p15, pkt, sizeof(p15));
+        p15[1] = pkt[1] - 1;
+        CR_CHECK_EQ(validate(p15), 0);
+        /* the whole header at once */
+        Spec all = counts;
+        all.bSet = all.dSet = all.eSet = all.fSet = all.gSet = true;
+        all.listLen = 4;
+        build(all, pkt);
+        CR_CHECK_EQ(validate(pkt), 1);
     }
     /* P17: changed-state send */ {
         reset_test_state();
@@ -3302,7 +3409,7 @@ void test_unbound_fn() {
     FakeStatList sl(0, kPlayer, nullptr);
     auto setFn = reinterpret_cast<SetListFn>(ol_cr_export_table_find_by_ordinal(exports.get(), 1246));
     if (setFn) CR_CHECK_EQ(setFn(0, &sl, 5, 50, 0), 0);
-    CR_CHECK_EQ(count_lines_with("game.fn.ItemStatCostRow is not bound"), 1);
+    CR_CHECK_EQ(count_lines_with("Wide stats: game.fn.ItemStatCostRow is not bound"), 1);
     std::vector<std::string>().swap(g_error_lines);
 }
 
@@ -3411,7 +3518,6 @@ uint64_t find_seed(Pred pred) {
 
 /* Kept out of setup_bindings: binding the data tables changes which binding the stat line renderer reports missing. */
 void bind_effect_tables(ol::cr::Bindings& b) {
-    REG_FN(b, "game.fn.get_data_tables", stub_GetDataTables);
     FIELD(b, "game.field.data_tables.layer_shift_word", FakeDataTables, layerShift);
 }
 
@@ -4049,6 +4155,16 @@ void test_bitstream_current_byte() {
         g_find_modifier_result = &mon;
         uint8_t buf[10] = {0xCC, 0xCC};
         FakeBitStream w{buf + 2, 80, 2, 0, 0};
+        /* a stat past the data tables' ItemStatCost count is refused */
+        g_data_tables.iscCount = 40;
+        FakeBitStream tooFew{buf + 2, 80, 2, 0, 0};
+        CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &tooFew), 0);
+        g_data_tables.iscCount = 41;
+        FakeBitStream justEnough{buf + 2, 80, 2, 0, 0};
+        CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &justEnough), 1);
+        std::memset(buf, 0xCC, 2);
+        std::memset(buf + 2, 0, sizeof(buf) - 2);
+        g_data_tables.iscCount = 512;
         CR_CHECK_EQ(ex<SectionFn>(1338)(&u, &w), 1);
         CR_CHECK_EQ(w.byteCursor * 8 + w.bitCursor, 16 + 1 + 16 + 8 + 16);
         CR_CHECK(w.buffer == buf + w.byteCursor);
@@ -4061,24 +4177,6 @@ void test_bitstream_current_byte() {
         CR_CHECK(r.buffer == buf + r.byteCursor);
         CR_CHECK_EQ(g_created_lists.size(), 1u);
         if (!g_created_lists.empty()) CR_CHECK_EQ(basev(*g_created_lists[0], 40, 0), 9);
-    }
-    /* 1337 hands the game a reader whose byte pointer is on the header. */
-    {
-        reset_test_state();
-        FakeGame game{0, 0};
-        g_game_of_thread = &game;
-        g_spawn_skip_bits = 88;
-        uint8_t pkt[20] = {};
-        pkt[0] = 0xAC;
-        pkt[1] = 20;
-        pkt[3] = 5;
-        pkt[8] = 0x5A;
-        CR_CHECK_EQ(ex<ValidateFn>(1337)(pkt), 1);
-        CR_CHECK_EQ(g_spawn_first_byte, 0x5A);
-        uint8_t dirty[20];
-        std::memcpy(dirty, pkt, 20);
-        dirty[19] = 0x80;
-        CR_CHECK_EQ(ex<ValidateFn>(1337)(dirty), 0);
     }
     reset_test_state();
 }

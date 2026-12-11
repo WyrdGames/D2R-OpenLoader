@@ -106,7 +106,7 @@ static void write_value_member(void* item, void* list, uint8_t dc, uint32_t m,
 /* Decodes one modern stream; when apply is false nothing is written. */
 static bool decode_modern(BitCur& c, void* item, void* list, uint8_t dc,
                           bool wide, bool apply) {
-    int32_t rowCount = g_ws.fn_ItemStatCostRowCount(dc);
+    int32_t rowCount = isc_row_count(dc);
     int32_t idBits = wide ? 16 : g_ws.c_ItemStatIdBits;
     uint32_t term = wide ? 65535u : static_cast<uint32_t>(g_ws.c_ItemStatTerminator);
     bool prevZero = false;
@@ -403,7 +403,7 @@ bool set_item_charges(void* item, uint32_t skillId, uint32_t level, int32_t curr
                                                      uint32_t listFlags) {
     void* srow = property_guard(dc, item, p, statId);
     if (!srow) return 0;
-    if (statId >= g_ws.fn_ItemStatCostRowCount(dc)) return 0;
+    if (statId >= isc_row_count(dc)) return 0;
     void* row = g_ws.fn_ItemStatCostRow(dc, static_cast<uint32_t>(statId));
     if (!row) return 0;
     int32_t shift = 0, mask = 0;
