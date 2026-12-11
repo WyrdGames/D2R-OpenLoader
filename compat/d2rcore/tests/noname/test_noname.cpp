@@ -3804,7 +3804,8 @@ static void test_V15_Z03() {
     g_log_levels.clear();
     g_log_text.clear();
     CR_CHECK_EQ(bare_exports.find_by_ordinal<int32_t(int32_t, void*, void*)>(100)(5, &b, &c), static_cast<int32_t>(0));
-    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;"));
+    CR_CHECK(g_log_text.find("MainInit: game.var.debug_disabled is unbound") != std::string::npos);
     CR_CHECK(g_log_text.find("MainInit: game.fn.client_main_loop is unbound") != std::string::npos);
 }
 

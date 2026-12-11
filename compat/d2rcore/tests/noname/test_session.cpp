@@ -5,6 +5,7 @@
  */
 
 #include "cr_harness.hpp"
+#include "kernel32.h"
 #include "network.hpp"
 #include "session.h"
 #include "ui_exports.h"
@@ -283,6 +284,48 @@ void test_S4b_108_unbound_debug_flag_is_off() {
     CR_CHECK(logged("ERROR CreateNativeGameTask: game.var.debug_disabled is unbound"));
 }
 
+void boot_with_command_line(Fixture& f, const char* line) {
+    static char buf[128];
+    std::snprintf(buf, sizeof(buf), "%s", line);
+    f.b.set_var("game.var.launch_command_line_a", buf);
+    ol_cr_register_kernel32(f.t.get(), f.b.get());
+    ol_cr_session_boot_debug_policy();
+}
+
+void test_S4c_boot_turns_debug_off() {
+    Fixture f;
+    boot_with_command_line(f, "\"D2R.exe\" -mod x -txt");
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(g_debug_disabled[1], 0x77);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    int task = 0;
+    f.f108(&task, &task);
+    CR_CHECK_EQ(g_cheats_value, 0);
+}
+
+void test_S4d_boot_keeps_debug_on_with_flag() {
+    Fixture f;
+    boot_with_command_line(f, "\"D2R.exe\" -Debug_Mode -txt");
+    CR_CHECK_EQ(g_debug_disabled[0], 0);
+    CR_CHECK_EQ(zeroed_toggles(), 0);
+    CR_CHECK(logged("INFO Debug mode requested at launch."));
+    boot_with_command_line(f, "\"D2R.exe\" -debug_modes");
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+}
+
+void test_S4e_boot_mod_marker_wins_over_flag() {
+    Fixture f;
+    g_mod_disabled = true;
+    boot_with_command_line(f, "D2R.exe -debug_mode");
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+}
+
+void test_S4f_boot_unbound_logs() {
+    Fixture f(true, "game.var.debug_disabled");
+    boot_with_command_line(f, "D2R.exe");
+    CR_CHECK(logged("ERROR MainInit: game.var.debug_disabled is unbound"));
+}
+
 void test_S5_210_forwards_all_14() {
     Fixture f;
     CR_CHECK_EQ(f.f210(1, 2, 3, 0x403000, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), static_cast<uintptr_t>(1));
@@ -526,6 +569,10 @@ int main() {
     test_S3_108_debug_disabled_by_mod_marker();
     test_S4_108_unbound();
     test_S4b_108_unbound_debug_flag_is_off();
+    test_S4c_boot_turns_debug_off();
+    test_S4d_boot_keeps_debug_on_with_flag();
+    test_S4e_boot_mod_marker_wins_over_flag();
+    test_S4f_boot_unbound_logs();
     test_S5_210_forwards_all_14();
     test_S6_109_110_table();
     test_S7_109_default_limit_when_unbound();
