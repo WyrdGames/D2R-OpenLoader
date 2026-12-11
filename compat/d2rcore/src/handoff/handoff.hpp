@@ -113,11 +113,8 @@ struct State {
 
     const ol_cr_bindings_t* bindings = nullptr;
 
-    int  plugins_found   = 0;
-    int  plugins_loaded  = 0;
     int  patches_applied = 0;
     int  patches_total   = 0;
-    bool mod_dir_scanned = false;
     std::string active_mod;
 };
 

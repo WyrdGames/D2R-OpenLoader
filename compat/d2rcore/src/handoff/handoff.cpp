@@ -9,6 +9,9 @@
  */
 
 #include "handoff.hpp"
+#include "session_config.hpp"
+
+#include <openloader_internal/mod_name.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -28,8 +31,6 @@
 #endif
 #include <windows.h>
 #include "ol_mapper/tls_host_abi.h"
-#else
-#include <dlfcn.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -152,43 +153,6 @@ static bool validate_pe(void* base, uint64_t size, uint32_t tls_rva) {
     return true;
 }
 
-/* ── Plugin loading ──────────────────────────────────────────────────── */
-
-static void load_plugins_from(const fs::path& dir) {
-    std::error_code ec;
-    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return;
-
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        auto ext = entry.path().extension().string();
-#ifdef _WIN32
-        if (ext != ".dll") continue;
-#else
-        if (ext != ".so") continue;
-#endif
-        g_state.plugins_found++;
-
-#ifdef _WIN32
-        HMODULE h = LoadLibraryW(entry.path().wstring().c_str());
-#else
-        void* h = dlopen(entry.path().c_str(), RTLD_NOW);
-#endif
-        if (h) {
-            g_state.plugins_loaded++;
-            log_msg("Plugin loaded: %s", entry.path().string().c_str());
-        } else {
-#ifdef _WIN32
-            log_msg("Plugin failed: %s: error %lu",
-                    entry.path().string().c_str(),
-                    static_cast<unsigned long>(GetLastError()));
-#else
-            log_msg("Plugin failed: %s: %s",
-                    entry.path().string().c_str(), dlerror());
-#endif
-        }
-    }
-}
-
 /* ── Patch application ───────────────────────────────────────────────── */
 
 struct PatchOp {
@@ -291,19 +255,59 @@ static void apply_patches_from(const fs::path& dir) {
 
 /* ── Game directory resolution ───────────────────────────────────────── */
 
-static std::string resolve_game_dir() {
+// UTF-8 value, empty when unset; Windows reads the process block, which getenv's copy can lag behind.
+static std::string env_utf8(const char* name) {
+#ifdef _WIN32
+    const std::wstring wide_name(name, name + std::strlen(name));
+    const DWORD size = GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
+    if (size == 0) return {};
+    std::wstring value(size, L'\0');
+    const DWORD length = GetEnvironmentVariableW(wide_name.c_str(), value.data(), size);
+    if (length == 0 || length >= size) return {};
+    value.resize(length);
+    const std::u8string utf8 = fs::path(value).u8string();
+    return std::string(utf8.begin(), utf8.end());
+#else
+    const char* value = std::getenv(name);
+    return value ? value : "";
+#endif
+}
+
+static fs::path utf8_path(const std::string& value) {
+    return fs::path(std::u8string(value.begin(), value.end()));
+}
+
+static fs::path resolve_game_dir() {
     // OPENLOADER_GAME_DIR is what the open launcher sets from --game-dir; the older name still works.
-    const char* open_env = std::getenv("OPENLOADER_GAME_DIR");
-    if (open_env && open_env[0]) return open_env;
-    const char* env = std::getenv("D2RCORE_GAME_DIR");
-    if (env && env[0]) return env;
-    return fs::path(g_state.game_path).parent_path().string();
+    for (const char* name : {"OPENLOADER_GAME_DIR", "D2RCORE_GAME_DIR"}) {
+        const std::string dir = env_utf8(name);
+        if (!dir.empty()) return utf8_path(dir);
+    }
+    return fs::path(g_state.game_path).parent_path();
 }
 
 static std::string resolve_active_mod() {
-    const char* env = std::getenv("D2RCORE_ACTIVE_MOD");
-    if (env && env[0]) return env;
-    return {};
+    std::string name = env_utf8("OPENLOADER_ACTIVE_MOD");
+    if (name.empty()) name = env_utf8("D2RCORE_ACTIVE_MOD");
+    if (!name.empty() && !openloader::internal::IsValidModName(name)) {
+        log_msg("InitializeGame: ignoring active mod '%s': it is not a single folder name", name.c_str());
+        return {};
+    }
+    return name;
+}
+
+// HasActiveMod must match the host, which loads a mod scope only with both of these variables.
+static bool host_loads_mod_scope(const std::string& mod) {
+    if (mod.empty()) return false;
+    if (env_utf8("OPENLOADER_ACTIVE_MOD").empty()) {
+        log_msg("InitializeGame: old launcher, OPENLOADER_ACTIVE_MOD is not set; mod plugins will not load");
+        return false;
+    }
+    if (env_utf8("OPENLOADER_GAME_DIR").empty()) {
+        log_msg("InitializeGame: OPENLOADER_GAME_DIR is not set; mod plugins will not load");
+        return false;
+    }
+    return true;
 }
 
 /* ── Export: D2RCore_PrepareGame (ordinal 2042) ──────────────────────── */
@@ -367,11 +371,12 @@ static int32_t initialize_game() {
             return 0;
         }
 
-        auto game_dir = resolve_game_dir();
+        const fs::path gd = resolve_game_dir();
         g_state.active_mod = resolve_active_mod();
 
+        const std::u8string shown_dir = gd.u8string();
         log_msg("InitializeGame: game_dir=%s mod=%s",
-                game_dir.c_str(),
+                reinterpret_cast<const char*>(shown_dir.c_str()),
                 g_state.active_mod.empty() ? "(none)"
                                            : g_state.active_mod.c_str());
 
@@ -391,18 +396,13 @@ static int32_t initialize_game() {
             }
         }
 
-        fs::path gd(game_dir);
-        load_plugins_from(gd / "d2rloader" / "plugins");
-        if (!g_state.active_mod.empty()) {
-            g_state.mod_dir_scanned = true;
-            load_plugins_from(
-                gd / "mods" / g_state.active_mod / "d2rloader" / "plugins");
-        }
+        ol::cr::pluginsdk::set_active_mod(host_loads_mod_scope(g_state.active_mod) ? g_state.active_mod : std::string());
 
+        /* The OpenLoader host loads the plugins of both scopes; loading them here too would map each twice. */
         apply_patches_from(gd / "d2rloader" / "patches");
         if (!g_state.active_mod.empty()) {
             apply_patches_from(
-                gd / "mods" / g_state.active_mod / "d2rloader" / "patches");
+                gd / "mods" / utf8_path(g_state.active_mod) / "d2rloader" / "patches");
         }
 
         g_state.initialized = true;

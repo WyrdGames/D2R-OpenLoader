@@ -31,6 +31,18 @@ struct LoadOrderParseResult {
 // toml++ message ("<description>\n\t(error occurred at line L, column C)").
 [[nodiscard]] LoadOrderParseResult ParseLoadOrderToml(std::string_view toml);
 
+// What a mod's d2rloader.toml says about extension loading.
+struct ModLoaderTomlResult {
+	LoadOrderParseResult loadOrder;
+	// [d2rloader.advanced] suppress_global_extensions; false when absent or not a boolean.
+	bool        suppressGlobalExtensions = false;
+	std::string suppressError;        // non-empty when the key is present but not a boolean
+};
+
+// Parses the document once for both keys. A syntax error is reported through
+// loadOrder (Invalid) and leaves suppress_global_extensions false.
+[[nodiscard]] ModLoaderTomlResult ParseModLoaderToml(std::string_view toml);
+
 struct OrderCandidate {
 	std::string     id;
 	D2RL::LoadScope scope = D2RL::LoadScope::Mod;

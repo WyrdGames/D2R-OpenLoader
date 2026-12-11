@@ -56,7 +56,7 @@ endif()
 
 # Windows-gated mapper implementation (links into the library on Windows).
 if(WIN32)
-  target_sources(ol_mapper_core PRIVATE src/mapper.cpp src/static_tls.cpp)
+  target_sources(ol_mapper_core PRIVATE src/mapper.cpp src/static_tls.cpp src/launch_env.cpp)
 endif()
 
 # ── ol_tls_host: no-CRT DLL whose static TLS block carries the mapped image's TLS ──

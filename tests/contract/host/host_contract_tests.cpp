@@ -11,6 +11,9 @@
 #include <openloader/core/plugin_order.h>
 #include <openloader/runtime/runtime_services.h>
 
+#include <ol_mapper/cli.h>
+#include <ol_mapper/launch_env.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -19,10 +22,12 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <type_traits>
 
+#include "handoff_drive.hpp"
 #include "seam_fakes.h"
 #include "test_support.h"
 #include HOST_FIXTURE_PATHS_HEADER
@@ -200,6 +205,94 @@ struct Session {
 
 std::vector<std::string> Ids(std::initializer_list<const char*> ids) {
 	return {ids.begin(), ids.end()};
+}
+
+// --- scopes from the launcher's game folder and mod --------------------------------
+
+struct ScopedEnv {
+	std::vector<std::wstring> names;
+	void Set(const wchar_t* name, const std::wstring& value) {
+		names.emplace_back(name);
+		CHECK(SetEnvironmentVariableW(name, value.c_str()) != 0);
+	}
+	~ScopedEnv() {
+		for (const auto& name : names) {
+			SetEnvironmentVariableW(name.c_str(), nullptr);
+		}
+	}
+};
+
+void ScopesFromLaunch() {
+	Session s("scopes_from_launch");
+	const auto put = [&](const wchar_t* fixture, const fs::path& directory, const wchar_t* name) {
+		fs::create_directories(directory);
+		CopyFile(fixture, directory / name);
+	};
+	const fs::path mod    = s.root / L"mods" / L"examplemod" / L"d2rloader";
+	const fs::path global = s.root / L"d2rloader";
+	put(HOST_FIXTURE_DLL_a, mod / L"plugins", L"a.dll");
+	put(HOST_FIXTURE_DLL_good, mod / L"plugins", L"good.dll");
+	put(HOST_FIXTURE_DLL_b, global / L"plugins", L"b.dll");
+	put(HOST_FIXTURE_DLL_c, global / L"plugins", L"c.dll");
+	s.Put(HOST_FIXTURE_DLL_d, L"d.dll"); // the supplied plugin directory
+	WriteFile(mod / L"config" / L"d2rloader.toml", "[d2rloader.plugins]\nload_order = [\"fx.c\", \"*\"]\n");
+
+	ScopedEnv env;
+	env.Set(L"OPENLOADER_GAME_DIR", s.root.wstring());
+	env.Set(L"OPENLOADER_ACTIVE_MOD", L"examplemod");
+	s.Attach();
+	// The mod's own order puts fx.c first; the rest follow mod-then-global.
+	CHECK((s.LoadedIds() == Ids({"fx.c", "fx.a", "fx.good", "fx.b"})));
+	for (const auto& plugin : s.session->CoreRef().LoadedPlugins()) {
+		CHECK(plugin.scope == (plugin.id == "fx.b" || plugin.id == "fx.c" ? D2RL::LoadScope::Global : D2RL::LoadScope::Mod));
+	}
+	const D2RL::PluginContext* context = s.Context("fx.a");
+	CHECK(context != nullptr && std::string(context->activeMod) == "examplemod");
+	CHECK(fs::path(context->pluginConfigPath) == mod / L"config" / L"fx.a.toml");
+	CHECK(s.Context("fx.d") == nullptr);
+	CHECK(s.host.Logged("The supplied plugin directory is not used"));
+	s.Stop();
+
+	// suppress_global_extensions leaves the mod scope alone.
+	Session suppressed("scopes_suppress_global");
+	suppressed.snapshot.pluginDir = {};
+	fs::create_directories(suppressed.root / L"mods" / L"examplemod" / L"d2rloader" / L"plugins");
+	CopyFile(HOST_FIXTURE_DLL_a, suppressed.root / L"mods" / L"examplemod" / L"d2rloader" / L"plugins" / L"a.dll");
+	fs::create_directories(suppressed.root / L"d2rloader" / L"plugins");
+	CopyFile(HOST_FIXTURE_DLL_b, suppressed.root / L"d2rloader" / L"plugins" / L"b.dll");
+	WriteFile(suppressed.root / L"mods" / L"examplemod" / L"d2rloader" / L"config" / L"d2rloader.toml",
+	          "[d2rloader.advanced]\nsuppress_global_extensions = true\n");
+	ScopedEnv env2;
+	env2.Set(L"OPENLOADER_GAME_DIR", suppressed.root.wstring());
+	env2.Set(L"OPENLOADER_ACTIVE_MOD", L"examplemod");
+	suppressed.Attach();
+	CHECK((suppressed.LoadedIds() == Ids({"fx.a"})));
+	CHECK(suppressed.host.Logged("the active mod disables global plugins and patches"));
+}
+
+// One launcher command line decides both the mod scope the host loads and what HasActiveMod answers.
+void LaunchModFlag() {
+	Session s("launch_mod_flag");
+	const fs::path plugins = s.root / L"mods" / L"examplemod" / L"d2rloader" / L"plugins";
+	fs::create_directories(plugins);
+	CopyFile(HOST_FIXTURE_DLL_a, plugins / L"a.dll");
+
+	const std::string root = s.root.string();
+	const char*       argv[] = {"launch", "--image", "game.exe", "--game-dir", root.c_str(), "--mod", "examplemod"};
+	const auto        args = ol::mapper::parseCli(static_cast<int>(std::size(argv)), argv);
+	CHECK(args.valid);
+
+	ScopedEnv env;
+	env.names = {L"OPENLOADER_GAME_DIR", L"OPENLOADER_ACTIVE_MOD"};
+	const fs::path previous = fs::current_path();
+	std::string    gameRoot;
+	CHECK(ol::mapper::applyLaunchEnvironment(args, gameRoot));
+	fs::current_path(previous);
+
+	s.Attach();
+	CHECK((s.LoadedIds() == Ids({"fx.a"})));
+	CHECK(s.session->CoreRef().LoadedPlugins().front().scope == D2RL::LoadScope::Mod);
+	CHECK(handoff_drive::has_active_mod_after_handoff() == std::optional<bool>(true));
 }
 
 // --- [LH-07] load_order and declared dependencies --------------------------------
@@ -836,6 +929,8 @@ int main(int argc, char** argv) {
 		{"svc9_21_tables", Svc9And21Tables},        {"seam_unsupported_ids", SeamUnsupportedIds},
 		{"svc_enablement_gate", SvcEnablementGate}, {"svc_family_teardown", SvcFamilyTeardown},
 		{"seam_owner_resolver", SeamOwnerResolver}, {"seam_unload_order", SeamUnloadOrder},   {"seam_abi_probe", SeamAbiProbe},
+		{"scopes_from_launch", ScopesFromLaunch},
+		{"launch_mod_flag", LaunchModFlag},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {

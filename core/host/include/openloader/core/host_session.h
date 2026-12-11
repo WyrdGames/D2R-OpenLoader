@@ -5,6 +5,7 @@
 #include <openloader/core/game_symbols.h>
 #include <openloader/core/service_family.h>
 #include <openloader/core/settings.h>
+#include <openloader/core/startup_settings.h>
 #include <openloader/core/workers.h>
 
 #include <openloader/gamedata/game.h>
@@ -100,7 +101,7 @@ private:
 	std::atomic<internal::PatchApi*> api_ {nullptr};
 };
 
-// One attach session of the plugin host: loads the plugins of pluginDir,
+// One attach session of the plugin host: loads the plugins of the launcher's game folder (mod and global scopes), or of pluginDir when none is named,
 // answers owner and service queries, and keeps each plugin's tasks, hooks,
 // workers and compat binding in step with its life.
 class HostSession final : public internal::PluginHost,
@@ -153,6 +154,8 @@ private:
 	};
 
 	void ReleaseOwnerResources(const PluginRuntime& runtime) noexcept;
+	// Loads the mod and global scopes of the launcher's game folder.
+	void LoadScopes(const LaunchScope& launch);
 	void ReleaseFamilies() noexcept;
 
 	internal::Registry&               registry_;
