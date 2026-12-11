@@ -2189,6 +2189,9 @@ Loaded load(const Recording &r) {
 
 ol_cr_bindings_t *g_bindings = nullptr;
 
+std::vector<uint64_t> g_forwarded_keys;
+void forwarded_export(void *, void *, void *, uint64_t key, int32_t, int32_t) { g_forwarded_keys.push_back(key); }
+
 // A stand-in for 1246: sets the child's base entry, the parent's full entry and tells the parent's callback.
 bool set_list(uint8_t, uint8_t *list, uint32_t stat, int32_t value, uint32_t) {
     if (!value) return false;
@@ -2439,6 +2442,21 @@ void test_graph_callbacks() {
     CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
     CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kDiffer, "statChangeCallback: 1 calls, recorded 1, first difference at 0"));
     CHECK(has(e.step(l.trace.calls[2], nullptr), oracle::kDiffer, "statChangeCallback: 1 calls, recorded 0"));
+    CHECK(gt::g_forwarded_keys.empty());
+
+    // A callback the bindings name as a thunk into a compat export is recorded, then runs that export.
+    ol_cr_export_table_register(t, 9001, "Forwarded", reinterpret_cast<void (*)(void)>(&gt::forwarded_export));
+    ol_cr_bindings_set_const(b, "game.const.export_thunk.Forwarded", static_cast<intptr_t>(gt::kCbOffset));
+    ol_cr_bindings_set_const(b, "game.const.export_thunk.Missing", 0x80);
+    const auto thunks = oracle::export_thunks(b, t);
+    CHECK(thunks.size() == 1 && thunks.at(gt::kCbOffset) == &gt::forwarded_export);
+    e.set_graphs(&l.graphs, oracle::graph_layout(b), thunks);
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK((gt::g_forwarded_keys == std::vector<uint64_t>{key}));
+    gt::g_forwarded_keys.clear();
+    e.set_graphs(&l.graphs, oracle::graph_layout(b), {{gt::kCbOffset + 8, &gt::forwarded_export}});
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(gt::g_forwarded_keys.empty());
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(b);
 }
@@ -2505,7 +2523,7 @@ void test_graph_game_functions() {
     auto block = reinterpret_cast<int32_t (*)(uint32_t, int32_t)>(
         ol_cr_bindings_get_fn(gt::g_bindings, "game.fn.BlockStatDecrease"));
     oracle::fake_game_begin_call(0);
-    oracle::fake_game_begin_graph_call({true, {}});
+    oracle::fake_game_begin_graph_call({true, {}, {}});
     CHECK(block(7, 0) == 1 && sink.len == 0);
     oracle::fake_game_begin_call(0);
     CHECK(block(7, 0) == 0 && std::string(sink.names, sink.len) == "game.fn.BlockStatDecrease");
