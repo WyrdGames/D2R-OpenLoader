@@ -1840,6 +1840,146 @@ void test_secondary_pointer_chasing() {
     ol_cr_export_table_destroy(t);
 }
 
+// The fake allocator's object, the way the core calls it: entry 1 allocates, entry 4 frees.
+void *stat_alloc(ol_cr_bindings_t *b, size_t bytes) {
+    auto source = reinterpret_cast<void *(*)()>(ol_cr_bindings_get_fn(b, "game.fn.default_allocator"));
+    void *self = source();
+    void **table = *static_cast<void ***>(self);
+    return reinterpret_cast<void *(*)(void *, size_t, size_t)>(table[1])(self, bytes, 16);
+}
+
+ol_cr_bindings_t *g_stat_bindings = nullptr;
+
+// Reads the word at +16 of the list an argument's word at +8 points to.
+uint64_t reads_through_list(const char *unit) {
+    const char *list;
+    std::memcpy(&list, unit + 8, sizeof list);
+    uint64_t v;
+    std::memcpy(&v, list + 16, sizeof v);
+    return v;
+}
+
+// Follows unit -> list -> array, the chain whose middle link arrives as a "sub" dump.
+uint64_t reads_through_array(const char *unit) {
+    const char *list;
+    std::memcpy(&list, unit + 8, sizeof list);
+    const char *array;
+    std::memcpy(&array, list, sizeof array);
+    uint64_t v;
+    std::memcpy(&v, array, sizeof v);
+    return v;
+}
+
+// Grows the array of a {data, count} header the way the core grows a stat array.
+void grows_array(uint64_t *header, uint64_t count) {
+    header[0] = reinterpret_cast<uintptr_t>(stat_alloc(g_stat_bindings, 16));
+    header[1] = count;
+}
+
+void test_stat_allocator() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    void *block = stat_alloc(b, 32);
+    CHECK(block && oracle::fake_game_allocated(reinterpret_cast<uintptr_t>(block)));
+    void *self = reinterpret_cast<void *(*)()>(ol_cr_bindings_get_fn(b, "game.fn.default_allocator"))();
+    auto release = reinterpret_cast<void (*)(void *, void *)>((*static_cast<void ***>(self))[4]);
+    uint64_t recorded_memory = 0;
+    release(self, &recorded_memory);
+    release(self, block);
+    CHECK(!oracle::fake_game_allocated(reinterpret_cast<uintptr_t>(block)));
+    ol_cr_bindings_destroy(b);
+}
+
+void test_unrecorded_stat_memory() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("ol_oracle_stat_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9701, "ThroughList", reinterpret_cast<void (*)(void)>(&reads_through_list));
+    ol_cr_export_table_register(t, 9702, "ThroughListElsewhere", reinterpret_cast<void (*)(void)>(&reads_through_list));
+    ol_cr_export_table_register(t, 9703, "ThroughArray", reinterpret_cast<void (*)(void)>(&reads_through_array));
+    ol_cr_export_table_register(t, 9704, "GrowsArray", reinterpret_cast<void (*)(void)>(&grows_array));
+    ol_cr_export_table_register(t, 1254, "ShortUnit", reinterpret_cast<void (*)(void)>(&returns_zero));
+    oracle::Protos protos;
+    std::string error;
+    CHECK(protos.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{
+          "9701":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[{"kind":"ptr","type":"void *"}]},
+          "9702":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[{"kind":"ptr","type":"void *"}]},
+          "9703":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[{"kind":"ptr","type":"void *"}]},
+          "9704":{"sret":false,"variadic":false,"ret":{"kind":"void"},
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"int","size":8,"type":"uint64_t"}]},
+          "1254":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"}]}}})J", &error));
+    g_stat_bindings = ol_cr_bindings_create();
+    oracle::fake_game_install(g_stat_bindings);
+    oracle::Engine e(t, {}, protos);
+    e.set_stat_layout({9701, 9703, 9704, 1254}, {{8, "unit.list", true}, {16, "game.field.Unit.dataCtx", false}});
+
+    const uint64_t unit_p = 0x70001000ULL, list_p = 0x7f0000300000ULL, array_p = 0x70003000ULL;
+    std::vector<uint8_t> unit(16, 0);
+    std::memcpy(unit.data() + 8, &list_p, 8);
+    oracle::Trace trace;
+    for (uint32_t ord : {9701u, 9702u}) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, ord, 0);
+        c.a[0] = unit_p;
+        c.in[0] = oracle::Dump{unit_p, unit};
+        trace.calls.push_back(c);
+    }
+    oracle::Call chain = plain_call(3, 9703, 0x1122);
+    chain.a[0] = unit_p;
+    chain.in[0] = oracle::Dump{unit_p, unit};
+    std::vector<uint8_t> list(8, 0), array(8, 0);
+    std::memcpy(list.data(), &array_p, 8);
+    array[0] = 0x22;
+    array[1] = 0x11;
+    chain.sub = {oracle::Dump{list_p, list}, oracle::Dump{array_p, array}};
+    trace.calls.push_back(chain);
+
+    const uint64_t header_p = 0x70004000ULL, before_p = 0x70005000ULL, after_p = 0x70006000ULL;
+    std::vector<uint8_t> in(16, 0), out(16, 0);
+    std::memcpy(in.data(), &before_p, 8);
+    std::memcpy(out.data(), &after_p, 8);
+    out[8] = 3;
+    for (uint64_t count : {3u, 4u}) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, 9704, 0);
+        c.a[0] = header_p;
+        c.a[1] = count;
+        c.in[0] = oracle::Dump{header_p, in};
+        c.out[0] = oracle::Dump{header_p, out};
+        trace.calls.push_back(c);
+    }
+    oracle::Call shortened = plain_call(6, 1254, 0);
+    shortened.a[0] = unit_p;
+    shortened.a[1] = 0x70007000ULL;
+    shortened.in[1] = oracle::Dump{0x70007000ULL, std::vector<uint8_t>(16, 0)};
+    shortened.in[0] = oracle::Dump{unit_p, unit};
+    trace.calls.push_back(shortened);
+    for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
+
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    CHECK(oracle::run_isolated(trace, e, opt, &error));
+    const std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        const std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        const size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    CHECK(line_of(1).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(1).find("did not dump, through unit.list") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"crash\"") != std::string::npos);
+    CHECK(line_of(3).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(4).find("newly allocated arrays not compared") != std::string::npos);
+    CHECK(line_of(5).find("\"status\":\"differ\"") != std::string::npos);
+    CHECK(line_of(6).find("arg1 is dumped 16 bytes; the call reads game.field.Unit.dataCtx past them") != std::string::npos);
+    ol_cr_bindings_destroy(g_stat_bindings);
+    ol_cr_export_table_destroy(t);
+    fs::remove_all(dir);
+}
+
 } // namespace
 
 int main() {
@@ -1876,6 +2016,8 @@ int main() {
     test_hidden_and_sub_parsing();
     test_ordinal_1344_replay();
     test_secondary_pointer_chasing();
+    test_stat_allocator();
+    test_unrecorded_stat_memory();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

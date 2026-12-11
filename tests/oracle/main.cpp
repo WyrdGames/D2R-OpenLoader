@@ -16,7 +16,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #if defined(__SANITIZE_ADDRESS__)
 extern "C" const char *__asan_default_options() {
@@ -201,6 +204,7 @@ int main(int argc, char **argv) {
         return kExitUsage;
     }
     std::map<uint32_t, std::string> registration_misses;
+    std::set<uint32_t> stat_ords;
     size_t group_count = 0;
     const ol_cr_group_desc_t *groups = ol_cr_groups(&group_count);
     for (size_t g = 0; g < group_count; ++g) {
@@ -208,6 +212,10 @@ int main(int argc, char **argv) {
         oracle::hook::begin_registration();
         groups[g].reg(exports, bindings);
         const std::string missed = oracle::hook::end_registration();
+        for (size_t k = first; std::string_view(groups[g].name) == "widestats" && k < ol_cr_export_table_count(exports); ++k) {
+            uint32_t ord = 0;
+            if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr)) stat_ords.insert(ord);
+        }
         for (size_t k = first; !missed.empty() && k < ol_cr_export_table_count(exports); ++k) {
             uint32_t ord = 0;
             if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr)) registration_misses[ord] = missed;
@@ -230,6 +238,27 @@ int main(int argc, char **argv) {
                 packet_constants[name] = value.constant;
         }
         engine.set_constants(std::move(packet_constants));
+    }
+    {
+        std::vector<oracle::StatField> fields;
+        for (const char *name : {"game.field.Unit.statList", "game.field.StatList.unit", "game.field.StatList.ownerUnit",
+                                 "game.field.StatList.parent", "game.field.StatList.firstModifier",
+                                 "game.field.StatList.secondModifierHead", "game.field.StatList.next",
+                                 "game.field.StatList.prev", "game.field.StatList.baseStats",
+                                 "game.field.StatList.fullStats", "game.field.StatList.changedKeys",
+                                 "game.field.StatList.poisonSources"}) {
+            ol_cr_binding_kind_t kind;
+            ol_cr_binding_value_t value{};
+            if (ol_cr_bindings_get(bindings, name, &kind, &value) && kind == OL_CR_BIND_FIELD)
+                fields.push_back({value.field, name});
+        }
+        {
+            ol_cr_binding_kind_t kind;
+            ol_cr_binding_value_t value{};
+            if (ol_cr_bindings_get(bindings, "game.field.Unit.dataCtx", &kind, &value) && kind == OL_CR_BIND_FIELD)
+                fields.push_back({value.field, "game.field.Unit.dataCtx", false});
+        }
+        engine.set_stat_layout(std::move(stat_ords), std::move(fields));
     }
     engine.set_registration_misses(std::move(registration_misses));
     oracle::RunOptions opt;

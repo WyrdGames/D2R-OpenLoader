@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,6 +60,26 @@ void *fake_mem_alloc(size_t size, size_t align) {
 }
 
 void fake_mem_free(void *p) { std::free(p); }
+
+// The game's allocator object: entry 1 of its table allocates (bytes, alignment) and entry 4 frees.
+std::map<uint64_t, size_t> g_blocks;
+
+void *fake_allocator_alloc(void *, size_t size, size_t align) {
+    void *p = fake_mem_alloc(size, align);
+    if (p) g_blocks[reinterpret_cast<uintptr_t>(p)] = size;
+    return p;
+}
+
+// A pointer the fake never handed out is recorded game memory, which the replay does not own.
+void fake_allocator_free(void *, void *p) {
+    if (g_blocks.erase(reinterpret_cast<uintptr_t>(p))) std::free(p);
+}
+
+void *g_allocator_table[5] = {nullptr, reinterpret_cast<void *>(&fake_allocator_alloc), nullptr, nullptr,
+                              reinterpret_cast<void *>(&fake_allocator_free)};
+void **g_allocator_object = g_allocator_table;
+
+void *fake_default_allocator() { return &g_allocator_object; }
 
 // Reader layout: u32 value at +0, u32 overflow flag at +kBitReaderOverflow.
 uint32_t fake_bit_reader_read(void *reader, uint32_t bits, uint64_t, uint64_t) {
@@ -469,6 +490,8 @@ const std::string &fake_game_fake_data() { return g_fake_data; }
 
 const std::string &fake_game_fatal() { return g_fatal; }
 
+bool fake_game_allocated(uint64_t addr) { return g_blocks.count(addr) != 0; }
+
 void fake_game_note_lookup(const char *name) {
     if (!name) return;
     for (const char *tagged : kFakeDataVars)
@@ -478,6 +501,7 @@ void fake_game_note_lookup(const char *name) {
 void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_fn(b, "game.fn.mem_alloc", as_fn(&fake_mem_alloc));
     ol_cr_bindings_set_fn(b, "game.fn.mem_free", as_fn(&fake_mem_free));
+    ol_cr_bindings_set_fn(b, "game.fn.default_allocator", as_fn(&fake_default_allocator));
     ol_cr_bindings_set_var(b, "game.var.debug_disabled", &g_debug_disabled);
     ol_cr_bindings_set_var(b, "game.var.frame_advance_enabled", &g_frame_advance_enabled);
     ol_cr_bindings_set_var(b, "game.var.frame_advance_pending_steps", &g_frame_advance_pending_steps);

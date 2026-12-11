@@ -78,7 +78,8 @@ header marks `exec:false` are never listed as never called.
 - **Export lookup**: `ol_cr_register_all()` fills an `ol_cr_export_table_t`, then
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds, before the core registers:
-  - an allocator, the debug and frame-advance flags, a command line and a bit reader;
+  - an allocator, the game's allocator object behind `game.fn.default_allocator` (so the wide stat arrays work; it frees
+    only blocks it handed out), the debug and frame-advance flags, a command line and a bit reader;
   - nothing for the wide stats: the fake game binds no `game.fn.default_allocator`, so the wide stats start layout-blocked and their exports return 0. `--bindings` supplies the `game.const.*` and `game.field.*` values only (`Unit.effects` and the crushing-blow and timed-stat constants included), so replay never reaches the effect list. Without `--bindings` those constants are unbound and 1311 and 1312 fail closed (covered by the widestats unit tests);
   - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
     table (an inline array of slots, bound with its own stride) with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
@@ -134,6 +135,13 @@ header marks `exec:false` are never listed as never called.
   `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
   the call `unreplayable` without running it. Without a prototype the raw value is passed, and a fault near it is a `crash`
   unless the argument is a documented pointer (below).
+- **Stat structures** (the widestats group only): a unit leads to its stat list and a list to its arrays, parent and
+  modifiers, none of which a depth-1 dump holds. Pointers inside `sub` dumps are relocated too, so a recorded chain
+  is followed at any depth. A fault near a pointer one of the bound `Unit.statList` / `StatList.*` fields holds, with
+  nothing dumped behind it, is `unreplayable` (`read game memory the trace did not dump, through <field>`), and so is a
+  unit argument whose dump stops short of a field the call reads (`kDeepReads` in `replay.cpp`). In an `out` buffer, a
+  pointer the recording replaced matches a block the core allocated; the block's contents are not compared, and a
+  `match` that relied on this says so.
 - **Comparison**: return by class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle map,
   `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
   `out` bytes replace the local copy, so each call starts from the game's memory, not from an earlier miss.
