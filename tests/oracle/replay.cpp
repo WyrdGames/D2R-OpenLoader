@@ -80,6 +80,7 @@ struct DeepRead {
 constexpr DeepRead kDeepReads[] = {
     {1254, 1, "game.field.Unit.dataCtx"},
     {1257, 0, "game.field.Unit.dataCtx"},
+    {1320, 0, "game.field.Unit.dataCtx"},
 };
 
 constexpr SizedBuffer kSizedBuffers[] = {

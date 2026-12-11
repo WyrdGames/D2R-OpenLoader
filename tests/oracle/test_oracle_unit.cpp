@@ -1961,6 +1961,7 @@ void test_unrecorded_stat_memory() {
     ol_cr_export_table_register(t, 9703, "ThroughArray", reinterpret_cast<void (*)(void)>(&reads_through_array));
     ol_cr_export_table_register(t, 9704, "GrowsArray", reinterpret_cast<void (*)(void)>(&grows_array));
     ol_cr_export_table_register(t, 1254, "ShortUnit", reinterpret_cast<void (*)(void)>(&returns_zero));
+    ol_cr_export_table_register(t, 1320, "ShortItem", reinterpret_cast<void (*)(void)>(&returns_zero));
     oracle::Protos protos;
     std::string error;
     CHECK(protos.load_sigtable_text(
@@ -1971,7 +1972,10 @@ void test_unrecorded_stat_memory() {
           "9704":{"sret":false,"variadic":false,"ret":{"kind":"void"},
                   "args":[{"kind":"ptr","type":"void *"},{"kind":"int","size":8,"type":"uint64_t"}]},
           "1254":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
-                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"}]}}})J", &error));
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"}]},
+          "1320":{"sret":false,"variadic":false,"ret":{"kind":"int","size":1,"type":"bool"},
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"},
+                          {"kind":"int","size":4,"type":"uint32_t"}]}}})J", &error));
     g_stat_bindings = ol_cr_bindings_create();
     oracle::fake_game_install(g_stat_bindings);
     oracle::Engine e(t, {}, protos);
@@ -2016,6 +2020,17 @@ void test_unrecorded_stat_memory() {
     shortened.in[1] = oracle::Dump{0x70007000ULL, std::vector<uint8_t>(16, 0)};
     shortened.in[0] = oracle::Dump{unit_p, unit};
     trace.calls.push_back(shortened);
+    // The item reader reads the unit's data context from the item argument, which is dumped only 16 bytes here;
+    // running it would read past the replay's copy of the item.
+    oracle::Call item = plain_call(7, 1320, 0);
+    item.a[0] = unit_p;
+    item.a[1] = 0x70007000ULL;
+    item.a[2] = 0x70008000ULL;
+    item.a[3] = 0x69;
+    item.in[0] = oracle::Dump{unit_p, unit};
+    item.in[1] = oracle::Dump{0x70007000ULL, std::vector<uint8_t>(16, 0)};
+    item.in[2] = oracle::Dump{0x70008000ULL, std::vector<uint8_t>(16, 0)};
+    trace.calls.push_back(item);
     for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
 
     oracle::RunOptions opt;
@@ -2036,6 +2051,8 @@ void test_unrecorded_stat_memory() {
     CHECK(line_of(4).find("newly allocated arrays not compared") != std::string::npos);
     CHECK(line_of(5).find("\"status\":\"differ\"") != std::string::npos);
     CHECK(line_of(6).find("arg1 is dumped 16 bytes; the call reads game.field.Unit.dataCtx past them") != std::string::npos);
+    CHECK(line_of(7).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(7).find("arg0 is dumped 16 bytes; the call reads game.field.Unit.dataCtx past them") != std::string::npos);
     ol_cr_bindings_destroy(g_stat_bindings);
     ol_cr_export_table_destroy(t);
     fs::remove_all(dir);
