@@ -8,6 +8,8 @@
 
 #include <openloader_internal/plugin_host.h>
 
+#include <mutex>
+
 namespace openloader::core {
 
 namespace {
@@ -44,13 +46,18 @@ public:
 private:
 	// The host has no "data tables loaded" signal; the first game create is the first point the game's data is surely up.
 	void onGameCreate(uint32_t) noexcept override {
-		if (customTables_ == nullptr || loaded_) {
+		if (customTables_ == nullptr) {
 			return;
 		}
-		loaded_ = true;
-		lifecycle_.BeginDataTablesLoad();
-		customTables_->LoadTables();
-		lifecycle_.DispatchDataTablesLoaded();
+		// call_once: a concurrent second game create waits until the first load and dispatch finished.
+		try {
+			std::call_once(loaded_, [this] {
+				lifecycle_.BeginDataTablesLoad();
+				customTables_->LoadTables();
+				lifecycle_.DispatchDataTablesLoaded();
+			});
+		} catch (...) {
+		}
 	}
 
 	ServiceTables&                             tables_;
@@ -59,7 +66,7 @@ private:
 	std::unique_ptr<gamedata::GameRuntime>     runtime_;
 	std::unique_ptr<gamedata::CustomTableGame> customTableGame_;
 	gamedata::CustomTableProvider*             customTables_ = nullptr;
-	bool                                       loaded_       = false;
+	std::once_flag                             loaded_;
 };
 
 }
