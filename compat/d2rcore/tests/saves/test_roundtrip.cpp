@@ -550,8 +550,11 @@ void* isc_row(uint8_t, uint32_t id) {
     return it == stat_table().end() ? nullptr : &it->second;
 }
 int32_t isc_row_count(uint8_t) { return 1024; }
-int32_t block_stat_decrease(uint32_t, int32_t) { return 0; }
-void stat_gain_push(void*, uint32_t, int32_t) {}
+uint8_t block_stat_decrease(uint32_t, int32_t) { return 0; }
+void stat_gain_push(void*, const void*) {}
+struct FakeEventHub { uint8_t head[0x10]; uint8_t statGain[0x10]; };
+FakeEventHub g_event_hub;
+void* event_hub() { return &g_event_hub; }
 void* data_tables(uint8_t) { return &g_world->tables; }
 int32_t runeword_valid(uint32_t id) { return id == 3; }
 void* mem_alloc(size_t size, size_t) { return std::malloc(size); }
@@ -895,6 +898,8 @@ void bind_game(ol::cr::Bindings& reg) {
     b.fn("game.fn.ItemStatCostRowCount", &isc_row_count);
     b.fn("game.fn.BlockStatDecrease", &block_stat_decrease);
     b.fn("game.fn.StatGainQueue.push", &stat_gain_push);
+    b.fn("game.fn.EventHub", &event_hub);
+    b.field("game.field.EventHub.statGain", offsetof(FakeEventHub, statGain));
     b.field("game.field.ItemStatCost.flags", offsetof(Isc, flags));
     b.field("game.field.ItemStatCost.saveBits", offsetof(Isc, saveBits));
     b.field("game.field.ItemStatCost.saveAdd", offsetof(Isc, saveAdd));
