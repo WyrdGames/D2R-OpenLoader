@@ -38,11 +38,12 @@ A stat list exposes these properties through `game.field.StatList.*`:
 - `list.fullStats` (entry array; only on *extended* lists);
 - `list.changedKeys` (a sorted set of u64 keys);
 - `list.poisonSources`: buckets of {sourceUnitId, wide entry vector};
-- `list.effects` (head of the effect chain, §6);
 - `list.skill` (the skill object associated with this modifier, when it represents a timed state);
 - `list.level` (the level of the timed effect that created this list).
 
 `dataCtx` is a byte taken from the unit (`game.field.Unit.dataCtx(unit)`). It is passed to every table lookup.
+
+The head of the unit's effect chain (§6) is `game.field.Unit.effects(unit)`: the chain belongs to the unit, so a unit with no stat list can hold effects.
 
 ### 1.3 Reads
 
@@ -212,7 +213,7 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.var.TimeOfDayScale` | ops 6 and 7 |
 | `game.var.FreeSkillCost` | when set, resource consumption is waived |
 | `game.var.EffectCallbackTable` | the game's own effect-callback table (§2.6): 41 pointers of 8 bytes, entry `i` at index `i`; the forwarding entries call through it |
-| `game.fn.Allocate(size)`, `game.fn.Free(ptr)` | effect records |
+| `game.fn.default_allocator()` | the game allocator; effect records are allocated and freed through it (§2.6 "Fail closed") |
 | `game.fn.SkillFlags(sk)` | the skill's flag word |
 | `game.fn.StatListSkill(list)` | the skill object associated with a modifier list |
 | `game.fn.RecalcUnitSkills(unit)` | recalculate the unit's full skill set after a class-skill or tab-skill change |
@@ -820,7 +821,7 @@ The stat-204 value packs `(max << 8) | current`.
 
 ## 6. Effects (9 exports)
 
-**Effect record (D2RLoader-owned).** Allocated with `game.fn.Allocate` and freed with `game.fn.Free`. Fields:
+**Effect record (D2RLoader-owned).** Allocated from the game allocator (`game.fn.default_allocator`: 0x40 bytes, alignment 16) and freed through it. Fields:
 - `type` (u8);
 - `state` (u8: bit 0 dispatching, bit 1 pending-delete);
 - `kind` (i32);
@@ -831,7 +832,7 @@ The stat-204 value packs `(max << 8) | current`.
 - `callback`;
 - `prev`, `next`.
 
-The records form a doubly-linked chain headed at `list.effects`. New records go at the head.
+The records form a doubly-linked chain headed at `game.field.Unit.effects(unit)`. New records go at the head. With `game.field.Unit.effects` unbound (or the layout blocked), 1303 returns 0 and allocates nothing, and 1304 to 1307 find no records; the first touch logs "Wide stats: game.field.Unit.effects is not bound. Reads of it give 0 and writes to it are dropped." An allocation failure makes 1303 return 0.
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
@@ -880,6 +881,8 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 
 ### 6.2 Timed stat effect
 
+**Fail closed.** With `game.const.StatListCreateTimed` unbound, 1311 returns 0 before it touches the unit or creates a list, and logs once: "Wide stats: Timed stat effects is disabled: game.const.StatListCreateTimed is not bound. Calls to it do nothing and return 0." A timed list built with flags 0 would never expire, so a silent default is worse than doing nothing.
+
 1. `e.stateId` must be below the States row count, else 0.
 2. Locate the state's existing modifier list on `e.unit` (`game.fn.FindStateList`, or `game.fn.FindStateListAlt` for states that `game.fn.StateUsesAltList(dataCtx, stateId)` marks).
 3. When that list has the same stateId and skill, and `e.level` equals its level:
@@ -912,6 +915,12 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 | E15 | a callback dispatches the same event again | DispatchWideEffects | the record is flagged dispatching during its call, so the nested dispatch skips it |
 | E16 | the callback or the hook object throws | DispatchWideEffects | the record is no longer dispatching: it dispatches again, and FreeWideEffects frees it |
 | E17 | the call throws on a record that is pending-delete or one-shot | DispatchWideEffects | the record is freed |
+| E18 | a unit with a null stat list | RegisterWideEffect | 1; the record is on `Unit.effects` |
+| E19 | the game allocator is a counting stand-in | RegisterWideEffect, then UnregisterWideEffects | one allocation of 0x40 bytes at alignment 16; one free through the allocator |
+| E20 | the allocator fails | RegisterWideEffect | 0; the chain is unchanged |
+| E21 | `game.field.Unit.effects` unbound | 1303 to 1307, twice each | 1303 returns 0 with no allocation; no callback runs; exactly one log line names the field |
+| E22 | `game.const.StatListCreateTimed` unbound | ApplyWideTimedStatEffect, twice | 0; no list is created; one log line |
+| E23 | one of `UnitTypePlayer`, `UnitTypeMonster`, `CrushingBlowPlayerDivisor`, `CrushingBlowMonsterDivisor` unbound | ApplyWideCrushingBlow, twice | 0; the defender's life is unchanged; one log line names the binding |
 
 ## 7. Combat and missile (4 exports)
 
@@ -948,6 +957,8 @@ Each set uses `listSet` with the corresponding `DamageBlock` field. The field �
 5. A line is emitted when the debug level is 1, or when it is 2 and the line's unit (attacker for line 1, defender for line 2) is null or a player. Emitting appends to the core ring buffer (128 lines × 1023 characters; CR and LF become spaces; when full, the oldest line is overwritten) and calls `game.fn.Log("Combat", "D2Game/Debug", line)`.
 
 ### 7.3 Crushing blow
+
+**Fail closed.** With `game.const.UnitTypePlayer`, `UnitTypeMonster`, `CrushingBlowPlayerDivisor` or `CrushingBlowMonsterDivisor` unbound, 1312 returns 0 without reading or writing the defender, and logs once: "Wide stats: Crushing blow is disabled: <name> is not bound. Calls to it do nothing and return 0." The compat routine is a simplification of the game's: it takes the monster divisor for hirelings and reads the resist from the damage block.
 
 Contract: apply the crushing-blow life reduction for `d` to `defender` through `unitSet(defender, 6, …)` and log it through §7.2.
 
