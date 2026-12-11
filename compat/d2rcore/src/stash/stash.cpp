@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include "stash_state.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 
 #include "openloader/compat/d2rcore_seam.h"
 
@@ -17,6 +18,19 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+
+/* The game's original of every wrapper export: with one unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_stash_required[] = {
+    {"game.slot.build_shared_tab_list", OL_CR_BIND_FN},
+    {"game.slot.create_model_component", OL_CR_BIND_FN},
+    {"game.slot.load_unit_definition", OL_CR_BIND_FN},
+    {"game.slot.release_render_entity", OL_CR_BIND_FN},
+    {"game.slot.select_stash_panel_unit", OL_CR_BIND_FN},
+    {"game.slot.shared_stash_142", OL_CR_BIND_FN},
+    {"game.slot.translate_client_unit", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
+    {nullptr, OL_CR_BIND_FN},
+};
 
 namespace {
 

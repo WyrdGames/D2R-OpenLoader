@@ -8,7 +8,9 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <cstddef>
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 
 void ws_register_read(ol_cr_export_table_t*);
@@ -52,6 +54,19 @@ void log_error_line(const char* line) {
     if (ws::g_ws.logError) ws::g_ws.logError(line);
 }
 
+struct GateState {
+    const char* feature;
+    const char* blocker;
+    std::atomic<bool> logged;
+};
+
+GateState g_gates[] = {
+    {"Crushing blow", nullptr, {false}},
+    {"Timed stat effects", nullptr, {false}},
+};
+
+GateState& gate_state(ws::Gate gate) { return g_gates[static_cast<size_t>(gate)]; }
+
 } // namespace
 
 namespace ws {
@@ -65,6 +80,19 @@ void note_unbound_field(intptr_t off) {
                   "Wide stats: %s is not bound. Reads of it give 0 and writes to it are dropped.",
                   g_unbound_field_names[i] ? g_unbound_field_names[i] : "a game field");
     log_error_line(line);
+}
+
+bool gate_closed(Gate gate) {
+    GateState& g = gate_state(gate);
+    if (!g.blocker) return false;
+    if (!g.logged.exchange(true)) {
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "Wide stats: %s is disabled: %s is not bound. Calls to it do nothing and return 0.",
+                      g.feature, g.blocker);
+        log_error_line(line);
+    }
+    return true;
 }
 
 void report_unbound_call(const char* name, std::atomic<bool>& logged) {
@@ -90,6 +118,10 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     g_unbound_fns = 0;
     g_unbound_field_count = 0;
     for (auto& logged : g_unbound_field_logged) logged.store(false);
+    for (auto& gate : g_gates) {
+        gate.blocker = nullptr;
+        gate.logged.store(false);
+    }
 
     RESOLVE_FN(fn_ItemStatCostRow, "game.fn.ItemStatCostRow");
     RESOLVE_FN(fn_DataTables, "game.fn.get_data_tables");
@@ -185,8 +217,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_Log, "game.fn.Log");
     RESOLVE_FN(fn_VisitorVisit, "game.fn.VisitorVisit");
     RESOLVE_FN(fn_ReleaseVisitor, "game.fn.ReleaseVisitor");
-    RESOLVE_FN(fn_Allocate, "game.fn.Allocate");
-    RESOLVE_FN(fn_Free, "game.fn.Free");
     RESOLVE_FN(fn_SkillFlags, "game.fn.SkillFlags");
     RESOLVE_FN(fn_StatListSkill, "game.fn.StatListSkill");
     RESOLVE_FN(fn_RecalcUnitSkills, "game.fn.RecalcUnitSkills");
@@ -264,8 +294,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_sl_fullStats, "game.field.StatList.fullStats");
     RESOLVE_FIELD(f_sl_changedKeys, "game.field.StatList.changedKeys");
     RESOLVE_FIELD(f_sl_poisonSources, "game.field.StatList.poisonSources");
-    RESOLVE_FIELD(f_sl_effects, "game.field.StatList.effects");
-    RESOLVE_FIELD(f_sl_skill, "game.field.StatList.skill");
+        RESOLVE_FIELD(f_sl_skill, "game.field.StatList.skill");
     RESOLVE_FIELD(f_sl_level, "game.field.StatList.level");
     RESOLVE_FIELD(f_sl_activeStates, "game.field.StatList.activeStates");
     RESOLVE_FIELD(f_sl_changedStates, "game.field.StatList.changedStates");
@@ -278,6 +307,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_unit_clientFrozen, "game.field.Unit.clientFrozen");
     RESOLVE_FIELD(f_unit_clientRefreshPending, "game.field.Unit.clientRefreshPending");
     RESOLVE_FIELD(f_unit_inventory, "game.field.Unit.inventory");
+    RESOLVE_FIELD(f_unit_effects, "game.field.Unit.effects");
     RESOLVE_FIELD(f_unit_flags, "game.field.unit.flags");
 
     RESOLVE_FIELD(f_skill_baseLevel, "game.field.Skill.baseLevel");
@@ -488,6 +518,27 @@ static const char* first_missing_layout_binding(const ol_cr_bindings_t* b) {
     return nullptr;
 }
 
+struct RequiredBinding {
+    const char* name;
+    ol_cr_binding_kind_t kind;
+};
+
+static const char* first_missing(const ol_cr_bindings_t* b, std::initializer_list<RequiredBinding> required) {
+    for (const auto& r : required)
+        if (!ol_cr_bindings_is_bound(b, r.name, r.kind)) return r.name;
+    return nullptr;
+}
+
+static void install_gates(const ol_cr_bindings_t* b) {
+    gate_state(ws::Gate::CrushingBlow).blocker = first_missing(b, {
+        {"game.const.UnitTypePlayer", OL_CR_BIND_CONST},
+        {"game.const.UnitTypeMonster", OL_CR_BIND_CONST},
+        {"game.const.CrushingBlowPlayerDivisor", OL_CR_BIND_CONST},
+        {"game.const.CrushingBlowMonsterDivisor", OL_CR_BIND_CONST}});
+    gate_state(ws::Gate::TimedStat).blocker = first_missing(b, {
+        {"game.const.StatListCreateTimed", OL_CR_BIND_CONST}});
+}
+
 /* Bindings the item stat line renderer (1341) needs on top of the layout. */
 static const char* first_missing_render_binding(const ol_cr_bindings_t* b) {
     static const struct { const char* name; ol_cr_binding_kind_t kind; } kRequired[] = {
@@ -553,6 +604,7 @@ extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
     resolve_bindings(bindings);
     install_layout(bindings);
+    install_gates(bindings);
     ws::resolve_effect_blockers(bindings);
     ws_register_read(exports);
     ws_register_write(exports);

@@ -8,17 +8,33 @@
 #include "openloader/compat/d2rcore_seam.h"
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 using namespace ws;
+
+static_assert(sizeof(EffectRecord) == 0x40, "the game's effect records are 0x40 bytes");
+
+namespace ws {
+
+void release_effect(void* unit, EffectRecord* rec) {
+    if (rec->prev) rec->prev->next = rec->next;
+    else unit_effects(unit) = rec->next;
+    if (rec->next) rec->next->prev = rec->prev;
+    game_free(rec);
+}
+
+} // namespace ws
 
 static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
                           int32_t b, void* callback, int32_t kind, uint64_t key,
                           const ParamBlock& pb) {
-    if (!u || !callback) return 0;
-    void* list = unit_statList(u);
-    if (!list) return 0;
-    auto* rec = static_cast<EffectRecord*>(g_ws.fn_Allocate(sizeof(EffectRecord)));
-    if (!rec) return 0;
+    if (!u || !callback || !effects_ready()) return 0;
+    EffectRecord* rec = nullptr;
+    try {
+        rec = static_cast<EffectRecord*>(game_alloc(sizeof(EffectRecord)));
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
     std::memset(rec, 0, sizeof(*rec));
     rec->type = type;
     rec->state = 0;
@@ -30,7 +46,7 @@ static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
     rec->paramBlock = pb;
     rec->callback = callback;
 
-    EffectRecord*& head = sl_effects(list);
+    EffectRecord*& head = unit_effects(u);
     rec->next = head;
     rec->prev = nullptr;
     if (head) head->prev = rec;
@@ -48,21 +64,13 @@ static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
 
 /* 1304 */ static void UnregisterWideEffects(void* /*ctx*/, void* u, int32_t kind,
                                             uint64_t key) {
-    if (!u) return;
-    void* list = unit_statList(u);
-    if (!list) return;
-    EffectRecord* cur = sl_effects(list);
+    if (!u || !effects_ready()) return;
+    EffectRecord* cur = unit_effects(u);
     while (cur) {
         EffectRecord* nxt = cur->next;
         if (cur->kind == kind && cur->ownerKey == key) {
-            if (cur->state & EFFECT_DISPATCHING) {
-                cur->state |= EFFECT_PENDING_DELETE;
-            } else {
-                if (cur->prev) cur->prev->next = cur->next;
-                else sl_effects(list) = cur->next;
-                if (cur->next) cur->next->prev = cur->prev;
-                g_ws.fn_Free(cur);
-            }
+            if (cur->state & EFFECT_DISPATCHING) cur->state |= EFFECT_PENDING_DELETE;
+            else release_effect(u, cur);
         }
         cur = nxt;
     }
@@ -70,10 +78,8 @@ static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
 
 /* 1305 */ static int32_t HasWideEffect(void* /*ctx*/, void* u, int32_t kind,
                                        uint64_t key, uint64_t ownerParam) {
-    if (!u) return 0;
-    void* list = unit_statList(u);
-    if (!list) return 0;
-    for (auto* r = sl_effects(list); r; r = r->next)
+    if (!u || !effects_ready()) return 0;
+    for (auto* r = unit_effects(u); r; r = r->next)
         if (!(r->state & EFFECT_PENDING_DELETE) &&
             r->kind == kind && r->ownerKey == key && r->ownerParam == ownerParam)
             return 1;
@@ -81,21 +87,16 @@ static int32_t add_effect(void* u, uint8_t type, uint64_t ownerParam, int32_t a,
 }
 
 /* 1306 */ static void FreeWideEffects(void* /*ctx*/, void* u) {
-    if (!u) return;
-    void* list = unit_statList(u);
-    if (!list) return;
-    EffectRecord* cur = sl_effects(list);
-    while (cur) {
+    if (!u || !effects_ready()) return;
+    for (EffectRecord* cur = unit_effects(u); cur; cur = cur->next)
         if (cur->state & EFFECT_DISPATCHING) return;
-        cur = cur->next;
-    }
-    cur = sl_effects(list);
+    EffectRecord* cur = unit_effects(u);
+    unit_effects(u) = nullptr;
     while (cur) {
         EffectRecord* nxt = cur->next;
-        g_ws.fn_Free(cur);
+        game_free(cur);
         cur = nxt;
     }
-    sl_effects(list) = nullptr;
 }
 
 // Slot 1 of the game's hook object: it takes every callback argument by pointer, and the callback last.
@@ -113,37 +114,32 @@ static void* effect_hook_object(void* holder) {
 // Marks a record busy for one call. Releasing it in the destructor also covers a call that throws.
 class DispatchGuard {
 public:
-    DispatchGuard(void* list, EffectRecord* rec) : list_(list), rec_(rec) { rec_->state |= EFFECT_DISPATCHING; }
+    DispatchGuard(void* unit, EffectRecord* rec) : unit_(unit), rec_(rec) { rec_->state |= EFFECT_DISPATCHING; }
     ~DispatchGuard() {
         rec_->state &= ~EFFECT_DISPATCHING;
         if (!(rec_->state & EFFECT_PENDING_DELETE) && rec_->kind != 0) return;
-        if (rec_->prev) rec_->prev->next = rec_->next;
-        else sl_effects(list_) = rec_->next;
-        if (rec_->next) rec_->next->prev = rec_->prev;
-        g_ws.fn_Free(rec_);
+        release_effect(unit_, rec_);
     }
     DispatchGuard(const DispatchGuard&) = delete;
     DispatchGuard& operator=(const DispatchGuard&) = delete;
 
 private:
-    void* list_;
+    void* unit_;
     EffectRecord* rec_;
 };
 
 /* 1307 */ static int32_t DispatchWideEffects(void* game, int32_t event, void* u,
                                              int64_t arg4, void* arg5, void* hookHolder) {
-    if (!u) return 0;
-    void* list = unit_statList(u);
-    if (!list) return 0;
+    if (!u || !effects_ready()) return 0;
     int32_t result = 0;
 
-    EffectRecord* cur = sl_effects(list);
+    EffectRecord* cur = unit_effects(u);
     while (cur) {
         if (static_cast<int32_t>(cur->type) != event || (cur->state & EFFECT_DISPATCHING)) {
             cur = cur->next;
             continue;
         }
-        const DispatchGuard busy(list, cur);
+        const DispatchGuard busy(u, cur);
         auto callback = reinterpret_cast<EffectCallbackFn>(cur->callback);
         uint64_t ownerParam = cur->ownerParam;
         int32_t a = cur->a;
@@ -206,7 +202,7 @@ private:
 }
 
 /* 1311 */ static int64_t ApplyWideTimedStatEffect(void* e) {
-    if (!e) return 0;
+    if (!e || gate_closed(Gate::TimedStat)) return 0;
     void* eUnit = fld<void*>(e, g_ws.f_tse_unit);
     void* eSrc = fld<void*>(e, g_ws.f_tse_source);
     if (!eUnit || !eSrc) return 0;

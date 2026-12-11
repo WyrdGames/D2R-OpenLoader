@@ -197,8 +197,6 @@ struct WsBindings {
     void     (*fn_Log)(const char*, const char*, const char*);
     void     (*fn_VisitorVisit)(void*, const WideEntry*);
     void*    (*fn_ReleaseVisitor)(void*);
-    void*    (*fn_Allocate)(size_t);
-    void     (*fn_Free)(void*);
     uint32_t (*fn_SkillFlags)(void*);
     void*    (*fn_StatListSkill)(void*);
     void     (*fn_RecalcUnitSkills)(void*);
@@ -296,7 +294,6 @@ struct WsBindings {
     intptr_t f_sl_fullStats;
     intptr_t f_sl_changedKeys;
     intptr_t f_sl_poisonSources;
-    intptr_t f_sl_effects;
     intptr_t f_sl_skill;
     intptr_t f_sl_level;
     intptr_t f_sl_activeStates;
@@ -310,6 +307,7 @@ struct WsBindings {
     intptr_t f_unit_clientFrozen;
     intptr_t f_unit_clientRefreshPending;
     intptr_t f_unit_inventory;
+    intptr_t f_unit_effects;
 
     intptr_t f_skill_baseLevel;
     intptr_t f_skill_quantity;
@@ -589,13 +587,29 @@ inline WideVec& sl_base(void* list) { return wide_field<WideVec>(list, g_ws.f_sl
 inline WideVec& sl_full(void* list) { return wide_field<WideVec>(list, g_ws.f_sl_fullStats); }
 inline KeySet& sl_changed(void* list) { return wide_field<KeySet>(list, g_ws.f_sl_changedKeys); }
 inline PoisonSources& sl_poison(void* list) { return wide_field<PoisonSources>(list, g_ws.f_sl_poisonSources); }
-inline EffectRecord*& sl_effects(void* list) { return fld<EffectRecord*>(list, g_ws.f_sl_effects); }
 inline void*& sl_firstMod(void* list) { return fld<void*>(list, g_ws.f_sl_firstMod); }
 inline void*& sl_secondMod(void* list) { return fld<void*>(list, g_ws.f_sl_secondModHead); }
 inline void*& sl_next(void* list) { return fld<void*>(list, g_ws.f_sl_next); }
 inline void*& sl_prev(void* list) { return fld<void*>(list, g_ws.f_sl_prev); }
 inline int32_t sl_stateId(void* list) { return fld<int32_t>(list, g_ws.f_sl_stateId); }
 inline float& sl_remainTime(void* list) { return fld<float>(list, g_ws.f_sl_remainingTime); }
+
+inline EffectRecord*& unit_effects(void* u) { return fld<EffectRecord*>(u, g_ws.f_unit_effects); }
+/* False while the layout is blocked or the unit's effect list head is unbound (logged once). */
+inline bool effects_ready() {
+    if (g_ws.layoutBlocker) return false;
+    if (field_unbound(g_ws.f_unit_effects)) {
+        note_unbound_field(g_ws.f_unit_effects);
+        return false;
+    }
+    return true;
+}
+/* Unlinks an effect record from the unit's list and frees it. */
+void release_effect(void* unit, EffectRecord* rec);
+
+/* Features whose constants must all be bound; a closed gate logs once and its calls return 0. */
+enum class Gate { CrushingBlow, TimedStat };
+bool gate_closed(Gate gate);
 
 inline int32_t unit_type(void* u) { return fld<int32_t>(u, g_ws.f_unit_type); }
 inline int32_t unit_classId(void* u) { return fld<int32_t>(u, g_ws.f_unit_classId); }
