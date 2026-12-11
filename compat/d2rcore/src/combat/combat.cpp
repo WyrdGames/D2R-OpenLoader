@@ -702,7 +702,11 @@ static void Export_ApplyBindDemonBoundStats(void* owner, void* monster) {
             auto gdt = gfn<void*(uint8_t)>("game.fn.get_data_tables");
             void* tables = gdt ? gdt(bank) : nullptr;
             if (!tables) goto check_aura;
-            auto set_base = gfn<void(void*, int32_t, int32_t, int32_t)>("game.fn.set_unit_base_stat");
+            auto set_base =
+                (!WideSetUnitStat ||
+                 ol_cr_bindings_is_bound(B, "game.fn.set_unit_base_stat", OL_CR_BIND_FN))
+                    ? gfn<void(void*, int32_t, int32_t, int32_t)>("game.fn.set_unit_base_stat")
+                    : nullptr;
             auto bcast = gfn<void(void*, void*, int32_t, int32_t, int32_t, const void*, const void*, int32_t)>(
                 "game.fn.broadcast_stat_change");
             auto token = gfn<int32_t(void*)>("game.fn.stat_update_token");
