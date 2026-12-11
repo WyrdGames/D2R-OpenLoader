@@ -70,6 +70,18 @@ constexpr PacketRule kPacketRules[] = {
 // 1012 takes (game, sender, packet, size) and 1134 takes (packet, size). Both read at most `size` bytes of the packet.
 // 1012 returns before it touches the packet when size <= client_chat_min_size, and rejects an opcode other than
 // packet_client_chat at byte 0 before it reads any more (network.md, section 3.2).
+// Fields a call reads from a struct argument that the recorder's dump may stop short of.
+struct DeepRead {
+    uint32_t ord;
+    int arg;
+    const char *field;
+};
+
+constexpr DeepRead kDeepReads[] = {
+    {1254, 1, "game.field.Unit.dataCtx"},
+    {1257, 0, "game.field.Unit.dataCtx"},
+};
+
 constexpr SizedBuffer kSizedBuffers[] = {
     {1012, 2, 3, {-1, "game.const.client_chat_min_size"}, {-1, "game.const.packet_client_chat"}},
     {1134, 0, 1},
@@ -344,6 +356,9 @@ void Engine::capture(const Call &c) {
         if (uint64_t local = shadow_.translate(d.p))
             relocate_bytes(reinterpret_cast<uint8_t *>(local), d.bytes.data(), d.bytes.size());
     };
+    // A stat list chain is deeper than one pointer: unit, list, array.
+    if (stat_ords_.count(c.ord))
+        for (const auto &d : c.sub) relocate_dump(d);
     for (const auto &[k, d] : c.in) relocate_dump(d);
     for (const auto &[k, d] : c.hidden) relocate_dump(d);
 
@@ -354,6 +369,43 @@ void Engine::capture(const Call &c) {
             std::memcpy(reinterpret_cast<uint8_t *>(local_rsi) + 8, &clamped, sizeof clamped);
         }
     }
+}
+
+void Engine::note_unrecorded(const Call &c, RawPointers *raw) const {
+    if (!raw) return;
+    raw->unrecorded = 0;
+    if (!stat_ords_.count(c.ord)) return;
+    auto scan = [&](const Dump &d) {
+        for (const StatField &f : stat_fields_) {
+            const size_t at = static_cast<size_t>(f.offset);
+            if (!f.pointer || f.offset < 0 || at > d.bytes.size() || d.bytes.size() - at < 8) continue;
+            uint64_t v = 0;
+            std::memcpy(&v, d.bytes.data() + at, sizeof v);
+            if (!pointer_like(v) || resolve(v) || raw->unrecorded == kUnrecordedPointers) continue;
+            raw->unrecorded_value[raw->unrecorded] = v;
+            raw->unrecorded_name[raw->unrecorded] = f.name;
+            ++raw->unrecorded;
+        }
+    };
+    for (const auto &[k, d] : c.in) scan(d);
+    for (const auto &d : c.sub) scan(d);
+}
+
+// A grown array is a new block on both sides, so a replaced pointer matches one the core allocated; contents are not compared.
+bool Engine::accept_allocated(const Dump &in, const std::vector<uint8_t> &recorded, std::vector<uint8_t> &want,
+                              const uint8_t *ours) const {
+    bool accepted = false;
+    for (size_t off = 0; off + 8 <= want.size(); off += 8) {
+        uint64_t got = 0, now = 0, before = 0;
+        std::memcpy(&got, ours + off, sizeof got);
+        if (!fake_game_allocated(got)) continue;
+        std::memcpy(&now, recorded.data() + off, sizeof now);
+        if (off + 8 <= in.bytes.size()) std::memcpy(&before, in.bytes.data() + off, sizeof before);
+        if (!pointer_like(now) || now == before) continue;
+        std::memcpy(want.data() + off, &got, sizeof got);
+        accepted = true;
+    }
+    return accepted;
 }
 
 Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
@@ -426,6 +478,15 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
             p.blocked = "hidden rsi cursor offset exceeds contiguous shadow cap";
             return p;
         }
+    }
+    for (const DeepRead &read : kDeepReads) {
+        if (read.ord != c.ord || !p.blocked.empty()) continue;
+        auto dump = c.in.find(read.arg);
+        if (dump == c.in.end()) continue;
+        for (const StatField &f : stat_fields_)
+            if (std::strcmp(f.name, read.field) == 0 && static_cast<size_t>(f.offset) >= dump->second.bytes.size())
+                p.blocked = "arg" + std::to_string(read.arg) + " is dumped " + std::to_string(dump->second.bytes.size()) +
+                            " bytes; the call reads " + read.field + " past them";
     }
     // A byte buffer the signature table calls a string was dumped up to its first NUL; the core may read past it. A
     // packet decoder the spec describes is judged by what it reads (packet_gap); any other such buffer has no known layout.
@@ -640,13 +701,14 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     capture(c);
     Prepared p = prepare(c, proto, raw);
     if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
+    note_unrecorded(c, raw);
 
     bool fresh = false;
     const uint64_t slot_ret = slot_return(c.rax, host_ret, &fresh);
     const Packed packed = pack_args(proto, p.args, c.x);
     fake_game_begin_call(slot_ret);
     InvokeResult r = invoke(fn, packed, host_ret);
-    if (raw) raw->mask = 0;
+    if (raw) raw->mask = raw->unrecorded = 0;
 
     if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
@@ -655,6 +717,7 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     if (fake_game_forwarded().count) return judge_forward(c, proto, host_ret, packed, r, slot_ret, fresh);
 
     bool compared = ret != 'v';
+    bool allocated = false;
     std::string diffs = compare_ret(c, ret, r);
     for (const auto &[k, dump] : c.out) {
         size_t idx = static_cast<size_t>(k);
@@ -667,6 +730,7 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
         const auto *ours = reinterpret_cast<const uint8_t *>(p.args[idx]);
         std::vector<uint8_t> want = dump.bytes;
         relocate_bytes(want.data(), dump.bytes.data(), want.size());
+        if (auto in = c.in.find(k); in != c.in.end()) allocated |= accept_allocated(in->second, dump.bytes, want, ours);
         auto mismatch = std::mismatch(want.begin(), want.end(), ours);
         if (mismatch.first != want.end()) {
             if (!diffs.empty()) diffs += "; ";
@@ -686,7 +750,7 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
         return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);
     }
     if (ret == '?' && diffs.empty()) return out(kMatch, "no prototype");
-    return diffs.empty() ? out(kMatch, "") : out(kDiffer, diffs);
+    return diffs.empty() ? out(kMatch, allocated ? "contents of newly allocated arrays not compared" : "") : out(kDiffer, diffs);
 }
 
 } // namespace oracle

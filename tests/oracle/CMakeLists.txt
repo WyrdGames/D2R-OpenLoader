@@ -14,6 +14,7 @@ add_library(ol_oracle_replay_lib STATIC
   fake_game.cpp
   binding_hook.cpp
   value_bindings.cpp
+  table_rows.cpp
 )
 target_include_directories(ol_oracle_replay_lib PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"

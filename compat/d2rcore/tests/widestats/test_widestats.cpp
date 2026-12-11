@@ -2195,7 +2195,88 @@ struct SkillBonusFixture {
     }
 };
 
+void test_attach_propagation() {
+    using Set = bool (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+    using Attach = void (*)(void*, void*, int32_t);
+    using Detach = void (*)(uint8_t, void*);
+    /* an extended child hands up its full stats, and later deltas reach every list above it */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        auto attach = ex<Attach>(1254);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeStatList gem(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        set(0, &item, 0, 5, 0);
+        set(0, &gem, 0, 3, 0);
+        attach(&iu, &gem, 1);
+        attach(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 0), 8);
+        set(0, &gem, 0, 7, 0);
+        CR_CHECK_EQ(fullv(item, 0), 12);
+        CR_CHECK_EQ(fullv(top, 0), 12);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(top, 0), 0);
+        CR_CHECK_EQ(fullv(item, 0), 12);
+        ex<Detach>(1255)(0, &gem);
+    }
+    /* attaching to a list that is already attached reaches the list above */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        auto attach = ex<Attach>(1254);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeStatList gem(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        set(0, &gem, 0, 3, 0);
+        attach(&pu, &item, 1);
+        attach(&iu, &gem, 1);
+        CR_CHECK_EQ(fullv(top, 0), 3);
+        ex<Detach>(1255)(0, &gem);
+        CR_CHECK_EQ(fullv(top, 0), 0);
+        ex<Detach>(1255)(0, &item);
+    }
+    /* an inactive list keeps a damage stat for itself and passes none above */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        auto attach = ex<Attach>(1254);
+        g_isc_rows[21].Damagerelated = 1;
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeStatList gem(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        attach(&pu, &item, 0);
+        attach(&iu, &gem, 1);
+        set(0, &gem, 21, 10, 0);
+        CR_CHECK_EQ(fullv(item, 21), 10);
+        CR_CHECK_EQ(fullv(top, 21), 0);
+        ex<Detach>(1255)(0, &gem);
+        ex<Detach>(1255)(0, &item);
+    }
+    /* a plain list takes no attachments */ {
+        reset_test_state();
+        FakeStatList plain(0, kItem, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        FakeUnit iu = make_unit(kItem, &plain, 2);
+        ex<Attach>(1254)(&iu, &child, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(plain.firstMod == nullptr);
+    }
+}
+
 void test_skill_bonus() {
+    /* every bonus stat is read with the row's minimum, as ReadWideUnitStat reads it */ {
+        SkillBonusFixture f;
+        FakeUnit owner = make_unit(kPlayer, &f.sl);
+        f.sl.ownerUnit = &owner;
+        g_isc_rows[127].fMin = 1;
+        g_isc_rows[127].minAccr = 3;
+        add_full_entry(&f.sl, 127, 0, 1);
+        CR_CHECK_EQ(f.bonus(), 3);
+    }
     /* gate: only a skill no item owns takes the bonus; the charge count is irrelevant */ {
         SkillBonusFixture f;
         add_full_entry(&f.sl, 127, 0, 2);
@@ -4413,6 +4494,7 @@ int main() {
         test_effect_dispatch_shape();
         test_effect_dispatch_throw();
         test_skills_family();
+        test_attach_propagation();
         test_skill_bonus();
         test_combat_family();
         test_charges_family();

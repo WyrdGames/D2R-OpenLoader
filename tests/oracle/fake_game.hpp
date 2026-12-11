@@ -35,6 +35,9 @@ const std::string &fake_game_fake_data();
 // The message the core passed to game.fn.fatal_error during the running call, or empty.
 const std::string &fake_game_fatal();
 
+// True when addr is a live block the fake game's allocator handed to the core.
+bool fake_game_allocated(uint64_t addr);
+
 // Called by the binding hook for every bound lookup; marks a fake-data variable as used.
 void fake_game_note_lookup(const char *name);
 

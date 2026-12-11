@@ -656,6 +656,8 @@ void detach_list(uint8_t dataCtx, void* list);
 void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
                       void* row, void* source, uint8_t dataCtx);
 enum class EntryScope { All, DamageOnly, NonDamageOnly };
+void propagate_delta(void* list, uint64_t key, int32_t delta, void* source,
+                     void* poisonFrom, uint8_t dataCtx);
 void propagate_entries(void* list, void* parent, int32_t sign,
                        uint8_t dataCtx, EntryScope scope);
 
