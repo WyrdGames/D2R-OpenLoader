@@ -25,7 +25,7 @@ public:
 	[[nodiscard]] bool Install() noexcept;
 	void               Uninstall() noexcept;
 
-	// The installed handler's answer; false with no handler installed or when the handler throws, so a fault then fails closed.
+	// The installed handler's answer; false with no handler installed, so a fault then fails closed. FaultHandler is noexcept.
 	[[nodiscard]] static bool InGameplay() noexcept;
 
 	// Ends the process through the installed handler, which writes the local crash dump and sends nothing. With no handler, or

@@ -70,7 +70,7 @@ bindings that every export group requires. It takes the same `FaultHandler` as `
 handler that the two functions answer, `Bind(bindings)` sets both in the registry, and `Uninstall` (or the destructor)
 removes it again.
 
-- `core.fault.in_gameplay` answers the handler. With no handler installed, or when the handler throws, it answers false, so a
+- `core.fault.in_gameplay` answers the handler. With no handler installed it answers false, so a
   fault then counts as outside gameplay and the faulting behaviour is switched off.
 - `core.fault.end_process` calls `FaultHandler::end_process`, which writes the local crash dump and ends the process. It sends
   nothing. With no handler installed, or when the handler returns, it aborts.

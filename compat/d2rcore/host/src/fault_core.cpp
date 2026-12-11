@@ -53,20 +53,13 @@ bool FaultCore::InGameplay() noexcept {
 	if (!handler) {
 		return false;
 	}
-	try {
-		return handler->in_gameplay();
-	} catch (...) {
-		return false;
-	}
+	return handler->in_gameplay();
 }
 
 void FaultCore::EndProcess(const char* where) noexcept {
 	FaultHandler* handler = g_handler.load(std::memory_order_acquire);
 	if (handler) {
-		try {
-			handler->end_process(where, nullptr);
-		} catch (...) {
-		}
+		handler->end_process(where, nullptr);
 	}
 	std::fprintf(stderr, "%s: the fault handler did not end the process; aborting.\n", where ? where : "fault");
 	std::abort();

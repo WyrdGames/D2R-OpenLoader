@@ -7,7 +7,6 @@
 
 #include <cstdio>
 #include <cstring>
-#include <stdexcept>
 #include <string>
 
 #if defined(__unix__)
@@ -23,15 +22,11 @@ namespace {
 
 struct Handler final : FaultHandler {
 	bool        gameplay = false;
-	bool        throws   = false;
 	bool        returns  = false;
 	int         ended    = 0;
 	int         pipeFd   = -1;
 	const void* seen     = &ended;
 	bool in_gameplay() noexcept override {
-		if (throws) {
-			try { throw std::runtime_error("in_gameplay"); } catch (...) { return gameplay; }
-		}
 		return gameplay;
 	}
 	void end_process(const char* where, const void* pointers) noexcept override {
@@ -193,15 +188,6 @@ void test_fallback_fault_outside_gameplay_switches_off() {
 	ol_cr_bindings_destroy(bindings);
 }
 
-void test_throwing_handler_counts_as_outside() {
-	Handler h;
-	h.throws   = true;
-	h.gameplay = true;
-	FaultCore core(&h);
-	CR_CHECK(core.Install());
-	CR_CHECK(FaultCore::InGameplay());
-}
-
 }
 
 int main() {
@@ -209,7 +195,6 @@ int main() {
 	test_single_install();
 	test_destructor_uninstalls();
 	test_bind();
-	test_throwing_handler_counts_as_outside();
 	test_fallback_fault_outside_gameplay_switches_off();
 #if defined(__unix__)
 	test_end_process_through_handler();
