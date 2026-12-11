@@ -36,6 +36,10 @@ print(
 sys.exit(1)
 PY
 
-remote_name="${1:-origin}"
-# Scan only what this push introduces (excluding remote-old OIDs and, for new refs, commits already on the remote); CI rescans full history.
-python3 "$scrubber" --repo "$repo_root" --pre-push --remote="$remote_name" --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+remote_url="${2:-}"
+# Scan only what this push introduces (excluding remote-old OIDs and, for new refs, commits advertised by the push URL); CI rescans full history.
+if [ -n "$remote_url" ]; then
+  python3 "$scrubber" --repo "$repo_root" --pre-push --remote-url="$remote_url" --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+else
+  python3 "$scrubber" --repo "$repo_root" --pre-push --private-patterns "$SCRUB_PRIVATE_PATTERNS"
+fi

@@ -2207,7 +2207,7 @@ class IncrementalPushTests(ScrubTestCase):
         stdin = f"refs/heads/clean-lane {head} refs/heads/clean-lane {self.ZERO_SHA}\n"
         code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
         self.assertEqual(code, 0, out)
-        self.assertIn("1 commit(s) audited", out)
+        self.assertIn("2 commit(s) audited", out)
 
     def test_pre_push_branch_deletion_scans_nothing(self):
         self.init_repo()
@@ -2229,17 +2229,78 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertIn("0 commit(s) audited", out)
         self.assertIn("0 historical file version(s) scanned", out)
 
+    def test_pre_push_does_not_trust_stale_remote_tracking_refs(self):
+        repo_root = SCRUB_PY.parents[2]
+        hook_src = repo_root / ".githooks" / "pre-push"
+        public_bare = self.tmp / "public.git"
+        private_bare = self.tmp / "private.git"
+        self.git("init", "--bare", "-q", str(public_bare), cwd=self.tmp)
+        self.git("init", "--bare", "-q", str(private_bare), cwd=self.tmp)
+        self.init_repo()
+        self.write("tools/scrub/scrub.py", SCRUB_PY.read_bytes())
+        hook_dst = self.write(".githooks/pre-push", hook_src.read_bytes())
+        os.chmod(hook_dst, 0o755)
+        self.commit("clean base", {"base.txt": "ok\n"})
+        self.git("remote", "add", "origin", str(private_bare))
+        self.git("remote", "set-url", "--push", "origin", str(public_bare))
+        self.git("push", "-q", str(public_bare), "main")
+        self.commit("private mirror commit", {"old.txt": "ghidra and private_needle_99\n"})
+        bad_base = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", str(private_bare), "main")
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("clean child", {"new.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        # New branch without --remote-url must not trust refs/remotes/origin/main.
+        stdin_new = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_new, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("BAN-GHIDRA", out)
+        self.assertIn("PRIV-001", out)
+        # With pushurl pointing at public_bare, the real hook must query pushurl and reject the private mirror commit.
+        env = dict(os.environ, SCRUB_PRIVATE_PATTERNS=str(priv))
+        push_mismatch = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "feat"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertNotEqual(push_mismatch.returncode, 0, push_mismatch.stdout + push_mismatch.stderr)
+        self.assertIn("2 commit(s) audited", push_mismatch.stdout + push_mismatch.stderr)
+        self.assertIn("BAN-GHIDRA", push_mismatch.stdout + push_mismatch.stderr)
+        self.assertIn("PRIV-001", push_mismatch.stdout + push_mismatch.stderr)
+        # Manually fetched local tracking ref not on the destination must also be ignored.
+        self.git("remote", "set-url", "origin", str(public_bare))
+        self.git("update-ref", "refs/remotes/origin/injected", bad_base)
+        push_injected = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "feat"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertNotEqual(push_injected.returncode, 0, push_injected.stdout + push_injected.stderr)
+        self.assertIn("BAN-GHIDRA", push_injected.stdout + push_injected.stderr)
+        self.assertIn("PRIV-001", push_injected.stdout + push_injected.stderr)
+        # Updating an existing remote ref at bad_base excludes only bad_base (from stdin) and passes.
+        stdin_update = f"refs/heads/feat {head} refs/heads/feat {bad_base}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin_update, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commit(s) audited", out)
+
     def test_pre_push_new_branch_catches_bad_commit_on_top_of_main(self):
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
         self.init_repo()
         self.commit("base clean", {"base.txt": "ok\n"})
-        self.set_origin("main")
+        self.git("push", "-q", str(bare), "main")
         self.git("checkout", "-q", "-b", "feat")
         self.commit("bad commit with ghidra", {"leak.txt": "ghidra and private_needle_99\n"})
         head = self.git("rev-parse", "HEAD").strip()
         priv = self.write_private("private_needle_99\n")
         stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
         code, out, _ = self.run_scrub_stdin(
-            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            stdin, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
         )
         self.assertEqual(code, 1, out)
         self.assertIn("1 commit(s) audited", out)
@@ -2248,16 +2309,26 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertNotIn("private_needle_99", out)
 
     def test_pre_push_new_branch_does_not_rescan_bad_commit_already_on_main(self):
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
         self.init_repo()
         self.commit("base bad", {"old.txt": "ghidra and private_needle_99\n"})
-        bad_base = self.set_origin("main")
+        bad_base = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", str(bare), "main")
+        # Add an un-fetched commit on the bare remote to verify non-local advertised OIDs are ignored cleanly.
+        other = self.tmp / "other"
+        self.git("clone", "-q", str(bare), str(other), cwd=self.tmp)
+        self.write("remote_only.txt", "only on remote\n", root=other)
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-q", "-m", "remote only", cwd=other)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/other-lane", cwd=other)
         self.git("checkout", "-q", "-b", "feat")
         self.commit("clean child", {"new.txt": "clean\n"})
         head = self.git("rev-parse", "HEAD").strip()
         priv = self.write_private("private_needle_99\n")
         stdin_new = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
         code, out, _ = self.run_scrub_stdin(
-            stdin_new, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+            stdin_new, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
         )
         self.assertEqual(code, 0, out)
         self.assertIn("1 commit(s) audited", out)
@@ -2268,16 +2339,27 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("1 commit(s) audited", out)
 
-    def test_pre_push_new_branch_fails_closed_when_remote_refs_unreadable(self):
+    def test_pre_push_new_branch_fails_closed_when_ls_remote_fails(self):
+        empty_bare = self.tmp / "empty.git"
+        self.git("init", "--bare", "-q", str(empty_bare), cwd=self.tmp)
+        unrelated_bare = self.tmp / "unrelated.git"
+        self.git("init", "--bare", "-q", str(unrelated_bare), cwd=self.tmp)
+        other = self.tmp / "other_repo"
+        other.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=other)
+        self.write("u.txt", "unrelated\n", root=other)
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-q", "-m", "unrelated", cwd=other)
+        self.git("push", "-q", str(unrelated_bare), "main", cwd=other)
         self.init_repo()
         self.commit("base bad", {"old.txt": "ghidra and private_needle_99\n"})
-        bad_base = self.git("rev-parse", "HEAD").strip()
+        self.set_origin("main")
         self.git("checkout", "-q", "-b", "feat")
         self.commit("clean child", {"new.txt": "clean\n"})
         head = self.git("rev-parse", "HEAD").strip()
         priv = self.write_private("private_needle_99\n")
         stdin = f"refs/heads/feat {head} refs/heads/feat {self.ZERO_SHA}\n"
-        # No remote tracking refs: must fall back to full scan and catch the bad ancestor.
+        # Omitted, empty, dash-prefixed, unreachable, empty-remote, and unrelated-remote URLs all fail closed.
         code, out, _ = self.run_scrub_stdin(
             stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
         )
@@ -2285,43 +2367,34 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertIn("2 commit(s) audited", out)
         self.assertIn("BAN-GHIDRA", out)
         self.assertIn("PRIV-001", out)
-        # Named remote with readable tracking ref skips its ancestry; URL or unknown remote falls back to full scan.
-        self.git("update-ref", "refs/remotes/upstream/main", bad_base)
-        code, out, _ = self.run_scrub_stdin(
-            stdin, "--repo", str(self.root), "--pre-push", "--remote", "upstream", "--private-patterns", str(priv),
-        )
-        self.assertEqual(code, 0, out)
-        self.assertIn("1 commit(s) audited", out)
-        for bad_remote in ("origin", "https://example.com/repo.git", "--all", ""):
+        for bad_url in ("", "--all", str(self.tmp / "missing.git"), str(empty_bare), str(unrelated_bare)):
             code, out, _ = self.run_scrub_stdin(
-                stdin, "--repo", str(self.root), "--pre-push", f"--remote={bad_remote}", "--private-patterns", str(priv),
+                stdin, "--repo", str(self.root), "--pre-push", f"--remote-url={bad_url}", "--private-patterns", str(priv),
             )
-            self.assertEqual(code, 1, (bad_remote, out))
+            self.assertEqual(code, 1, (bad_url, out))
             self.assertIn("2 commit(s) audited", out)
-        # Corrupt remote tracking ref must fall back to full scan instead of skipping or failing silently.
-        self.set_origin("main", bad_base)
-        broken_ref = self.root / ".git" / "refs" / "remotes" / "origin" / "broken"
-        broken_ref.write_text("deadbeef" * 5 + "\n", encoding="utf-8")
-        code, out, _ = self.run_scrub_stdin(
-            stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
-        )
-        self.assertEqual(code, 1, out)
-        self.assertIn("2 commit(s) audited", out)
-        broken_ref.unlink()
-        # Unreadable remote refs (subprocess failure) must also fall back to full scan.
+        # ls-remote subprocess failure, timeout, and malformed output must all fail closed.
         orig_run = subprocess.run
 
-        def fail_for_each_ref(cmd, *a, **kw):
-            if "for-each-ref" in cmd:
-                return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: cannot read refs\n")
-            return orig_run(cmd, *a, **kw)
+        def make_ls_remote_mock(behavior):
+            def wrapped(cmd, *a, **kw):
+                if "ls-remote" in cmd:
+                    return behavior(cmd)
+                return orig_run(cmd, *a, **kw)
+            return wrapped
 
-        with mock.patch.object(scrub.subprocess, "run", side_effect=fail_for_each_ref):
-            code, out, _ = self.run_scrub_stdin(
-                stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
-            )
-        self.assertEqual(code, 1, out)
-        self.assertIn("2 commit(s) audited", out)
+        for behavior in (
+            lambda cmd: subprocess.CompletedProcess(cmd, 128, b"", b"fatal: cannot read remote\n"),
+            lambda cmd: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 60)),
+            lambda cmd: subprocess.CompletedProcess(cmd, 0, b"not-a-valid-ls-remote-line\n", b""),
+        ):
+            with mock.patch.object(scrub.subprocess, "run", side_effect=make_ls_remote_mock(behavior)):
+                code, out, _ = self.run_scrub_stdin(
+                    stdin, "--repo", str(self.root), "--pre-push", "--remote-url=https://example.com/r.git",
+                    "--private-patterns", str(priv),
+                )
+            self.assertEqual(code, 1, out)
+            self.assertIn("2 commit(s) audited", out)
 
     def test_pre_push_and_history_audit_embedded_tag_header_names(self):
         self.init_repo()
@@ -3189,7 +3262,7 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertEqual(self.run_scrub_stdin("bad line\n", "--repo", str(self.root), "--pre-push")[0], 2)
         self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--img-free")[0], 2)
         self.assertEqual(self.run_scrub_stdin("", "--repo", str(self.root), "--pre-push", "--range", "HEAD")[0], 2)
-        self.assertEqual(self.scan("--remote", "origin")[0], 2)
+        self.assertEqual(self.scan("--remote-url", "https://example.com/repo.git")[0], 2)
         priv = self.write_private("secret\n")
         with mock.patch.dict(os.environ, {"CI": "true"}):
             self.assertEqual(
@@ -3214,9 +3287,12 @@ class IncrementalPushTests(ScrubTestCase):
         self.assertIn("PRIV-252", out)
 
     def test_blob_dedupe_and_literal_prefilter_preserve_findings(self):
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
         self.init_repo()
         self.commit("base", {"ok.txt": "clean\n"})
-        base = self.set_origin("main")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", str(bare), "main")
         payload = "ghidra and secret_\u212a_\u017f_\u0130\n"
         self.commit("reuse blob", {"tools/scrub/scrub.py": payload, "leaked.py": payload})
         head = self.git("rev-parse", "HEAD").strip()
@@ -3234,7 +3310,7 @@ class IncrementalPushTests(ScrubTestCase):
 
         with mock.patch.object(scrub.Scrubber, "scan_text", autospec=True, side_effect=counted_scan):
             code, out, _ = self.run_scrub_stdin(
-                stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv),
+                stdin, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
             )
         self.assertEqual(code, 1, out)
         self.assertEqual(priv_calls, 1)
@@ -3269,6 +3345,16 @@ class IncrementalPushTests(ScrubTestCase):
         )
         self.assertEqual(push_clean.returncode, 0, push_clean.stdout + push_clean.stderr)
         self.assertIn("1 commit(s) audited", push_clean.stdout + push_clean.stderr)
+        # Pushing a new branch directly to a bare URL also skips advertised commits.
+        self.git("checkout", "-q", "-b", "bare-url-push", "main")
+        self.commit("clean bare-url feat", {"bare_feat.txt": "clean\n"})
+        push_url = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "push", str(bare), "bare-url-push"],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertEqual(push_url.returncode, 0, push_url.stdout + push_url.stderr)
+        self.assertIn("1 commit(s) audited", push_url.stdout + push_url.stderr)
+        self.git("checkout", "-q", "good-push")
         self.commit("bad priv", {"leak.txt": "private_hook_needle\n"})
         push_bad = subprocess.run(
             ["git", "-c", "core.hooksPath=.githooks", "push", "origin", "good-push"],

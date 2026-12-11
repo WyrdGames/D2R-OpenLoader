@@ -1709,36 +1709,50 @@ def git_object_type(top: Path, sha: str) -> Optional[str]:
     return proc.stdout.decode("ascii", "replace").strip() if proc.returncode == 0 else None
 
 
-def remote_refs_readable(top: Path, remote: str) -> bool:
-    if not remote or remote.startswith("-"):
-        return False
+def remote_advertised_commits(top: Path, remote_url: str) -> Optional[list]:
+    if not remote_url or remote_url.startswith("-"):
+        return None
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        fmt = subprocess.run(
-            ["git", "-C", str(top), "check-ref-format", f"refs/remotes/{remote}/head"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        proc = subprocess.run(
+            ["git", "-C", str(top), "--no-replace-objects", "ls-remote", "--", remote_url],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, timeout=60,
         )
-        if fmt.returncode != 0:
-            return False
-        refs = subprocess.run(
-            ["git", "-C", str(top), "--no-replace-objects", "for-each-ref", "--format=%(objectname)", f"refs/remotes/{remote}"],
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    advertised: list = []
+    seen: set = set()
+    for raw_line in proc.stdout.decode("utf-8", "surrogateescape").splitlines():
+        oid, sep, ref = raw_line.partition("\t")
+        if not sep or not ref or not HEX_OBJECT_RE.fullmatch(oid):
+            return None
+        if oid not in seen:
+            seen.add(oid)
+            advertised.append(oid)
+    if not advertised:
+        return []
+    try:
+        check = subprocess.run(
+            ["git", "-C", str(top), "--no-replace-objects", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            input=("\n".join(advertised) + "\n").encode("ascii"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        if refs.returncode != 0 or refs.stderr.strip():
-            return False
-        lines = refs.stdout.decode("utf-8", "surrogateescape").splitlines()
-        if not any(HEX_OBJECT_RE.fullmatch(line) for line in lines):
-            return False
-        verify = subprocess.run(
-            ["git", "-C", str(top), "--no-replace-objects", "rev-list", "--max-count=0", f"--remotes={remote}"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
-        return verify.returncode == 0 and not verify.stderr.strip()
     except OSError:
-        return False
+        return None
+    if check.returncode != 0:
+        return None
+    commits: list = []
+    for line in check.stdout.decode("utf-8", "surrogateescape").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "commit" and HEX_OBJECT_RE.fullmatch(parts[0]):
+            commits.append(parts[0])
+    return commits
 
 
-def parse_pre_push_stdin(top: Path, stream, remote: Optional[str] = None) -> tuple:
-    remote_name = "origin" if remote is None else remote
+def parse_pre_push_stdin(top: Path, stream, remote_url: Optional[str] = None) -> tuple:
     new_shas: list = []
     seen_new: set = set()
     exclude_shas: list = []
@@ -1791,9 +1805,14 @@ def parse_pre_push_stdin(top: Path, stream, remote: Optional[str] = None) -> tup
     if not new_shas:
         return [], [], []
     excludes = list(exclude_shas)
-    # Fail closed to full scan whenever the remote's tracking refs are missing or unreadable.
-    if has_new_ref and remote_refs_readable(top, remote_name):
-        excludes.append(f"--remotes={remote_name}")
+    # Only exclude commits actually advertised by the push URL; local tracking refs can point at another repo.
+    if has_new_ref and remote_url is not None:
+        advertised = remote_advertised_commits(top, remote_url)
+        if advertised:
+            for oid in advertised:
+                if oid not in seen_exclude:
+                    seen_exclude.add(oid)
+                    excludes.append(oid)
     rev_args = [*new_shas, "--not", *excludes] if excludes else list(new_shas)
     return rev_args, tag_refs, dest_refs
 
@@ -1859,8 +1878,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="read git pre-push ref updates from stdin and run public, img-free, and private scans over one git read",
     )
     p.add_argument(
-        "--remote", default=None,
-        help="remote name whose tracking refs bound new-branch --pre-push scans (default: origin)",
+        "--remote-url", default=None,
+        help="push destination URL queried via git ls-remote to bound new-branch --pre-push scans",
     )
     p.add_argument("--message-file", help="scan a commit message file and the author identity (commit-msg)")
     p.add_argument("--private-patterns", help="local-only private pattern file kept outside the repository")
@@ -1887,8 +1906,8 @@ def _emit_result(scrubber: Scrubber, violations: list, out) -> int:
     return 0
 
 
-def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out, remote: Optional[str] = None) -> int:
-    rev_args, tag_refs, dest_refs = parse_pre_push_stdin(top, stdin, remote=remote)
+def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out, remote_url: Optional[str] = None) -> int:
+    rev_args, tag_refs, dest_refs = parse_pre_push_stdin(top, stdin, remote_url=remote_url)
     scrubber = Scrubber(private_rules)
     with BlobReader(top) as reader:
         commits = read_commits(top, rev_args, reader=reader)
@@ -1916,8 +1935,8 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
         args.private_patterns or os.environ.get(PRIVATE_ENV_VAR) or args.history or args.message_file or args.pre_push
     ):
         raise ScrubError("--img-free cannot be combined with private patterns, --history, --message-file or --pre-push")
-    if args.remote is not None and not args.pre_push:
-        raise ScrubError("--remote requires --pre-push")
+    if args.remote_url is not None and not args.pre_push:
+        raise ScrubError("--remote-url requires --pre-push")
     if args.pre_push and (args.staged or args.message_file or args.range is not None):
         raise ScrubError("--pre-push cannot be combined with --staged, --message-file or --range")
     if args.range is not None:
@@ -1934,7 +1953,7 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
     private_rules = load_private_rules(Path(private_path), top, root) if private_path else []
     if args.pre_push:
         assert top is not None
-        return run_pre_push(top, private_rules, sys.stdin if stdin is None else stdin, out, remote=args.remote)
+        return run_pre_push(top, private_rules, sys.stdin if stdin is None else stdin, out, remote_url=args.remote_url)
     rev_args = parse_range_args(args.range) if args.range is not None else None
     scrubber = Scrubber(private_rules, img_free=args.img_free)
     violations: list = []
