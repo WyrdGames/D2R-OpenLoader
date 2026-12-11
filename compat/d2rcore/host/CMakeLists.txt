@@ -21,6 +21,7 @@ target_include_directories(ol_cr_combat_host
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../src/combat"
     "${CMAKE_CURRENT_SOURCE_DIR}/../src/items"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src/noname"
     "${PROJECT_SOURCE_DIR}/core/host/include"
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
