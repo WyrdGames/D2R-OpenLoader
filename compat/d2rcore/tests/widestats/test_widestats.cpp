@@ -3873,6 +3873,49 @@ void test_wire_family() {
         server(nullptr, &u, nullptr, K(83, 0), 0, 1);
         CR_CHECK(g_recalc_skills_called);
     }
+    /* N7: a max vital change rescales the current value through the base-set path */ {
+        reset_test_state();
+        g_isc_rows[6].flags |= kIscFlagQueueChanged;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 6, 0, 1000 << 8);
+        add_both(&sl, 8, 0, 100);
+        add_both(&sl, 10, 0, 50 << 8);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 1030 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 1030 << 8);
+        CR_CHECK(!sl.changedKeys.contains(K(6, 0)));
+        CR_CHECK(g_stat_gain_called);
+        CR_CHECK_EQ(g_stat_gain_delta, 30 << 8);
+        server(nullptr, &u, nullptr, K(9, 0), 100, 200);
+        CR_CHECK_EQ(basev(sl, 8), 78);
+        server(nullptr, &u, nullptr, K(11, 0), 40 << 8, 45 << 8);
+        CR_CHECK_EQ(basev(sl, 10), 45 << 8);
+        server(nullptr, &u, nullptr, K(11, 0), 45 << 8, 45 << 8);
+        CR_CHECK_EQ(basev(sl, 10), 45 << 8);
+        server(nullptr, &u, nullptr, K(7, 0), 0, 500 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 1030 << 8);
+    }
+    /* N8: current 0 stays 0; a scaled value below 2 becomes 1 */ {
+        reset_test_state();
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 10, 0, 3);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        auto server = ex<StatCbFn>(1301);
+        server(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 2000 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 0);
+        server(nullptr, &u, nullptr, K(11, 0), 1000, 100);
+        CR_CHECK_EQ(basev(sl, 10), 1);
+    }
+    /* N9: a decrease of current is vetoed like any base set */ {
+        reset_test_state();
+        g_block_decrease_map[6] = 1;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        add_both(&sl, 6, 0, 800 << 8);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        ex<StatCbFn>(1301)(nullptr, &u, nullptr, K(7, 0), 1000 << 8, 500 << 8);
+        CR_CHECK_EQ(basev(sl, 6), 800 << 8);
+    }
 }
 
 /* ── 1211 (saves) → game decoder → 1320 ──────────────────────────────── */

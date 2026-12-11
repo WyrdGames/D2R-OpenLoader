@@ -216,9 +216,23 @@ static void log_line(const char* line) {
     g_ws.fn_SetClientMonsterValue(unit, g_ws.fn_ConvertMonsterValue(newValue));
 }
 
+/* A max life, mana or stamina change (7, 9, 11) scales the current value (6, 8, 10) by new / old. */
+static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, int32_t newMax) {
+    if (oldMax == newMax || oldMax <= 0) return;
+    const uint32_t curStat = maxStat - 1;
+    const int32_t cur = read_with_fmin(unit_statList(unit), curStat, 0, unit_dataCtx(unit), true);
+    if (cur <= 0) return;
+    const float ratio = static_cast<float>(newMax) / static_cast<float>(std::max(oldMax, 256));
+    const float scaled = static_cast<float>(cur) * ratio;
+    int32_t next = 1;
+    if (scaled >= 2.0f && scaled < 2147483648.0f) next = static_cast<int32_t>(scaled);
+    if (newMax <= next) next = newMax;
+    unit_set(unit, curStat, 0, next);
+}
+
 /* 1301 */ static void OnWideServerStatChanged(void* /*ctx*/, void* unit,
                                               void* source, uint64_t key,
-                                              int32_t /*oldValue*/, int32_t newValue) {
+                                              int32_t oldValue, int32_t newValue) {
     if (!unit) return;
     uint32_t s = (key >> 32) & 0xFFFF;
     uint32_t l = layer_of(key);
@@ -269,6 +283,9 @@ static void log_line(const char* line) {
     case 126: case 127:
         g_ws.fn_RecalcSkillBonuses(unit);
         return;
+    case 7: case 9: case 11:
+        rescale_current_vital(unit, s, oldValue, newValue);
+        [[fallthrough]];
     default:
         if (row) {
             int32_t ls = cfld<int32_t>(row, g_ws.f_isc_linkedState);
