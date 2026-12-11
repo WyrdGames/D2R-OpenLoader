@@ -132,22 +132,29 @@ It runs on a list that is not disabled:
    - For poison stats 57, 58, 59 and 326 on player-owned lists, update the bucket for the source id: the contributing list's `ownerUnit.id`, or −1.
    - If the row has no op flags, add the delta to the parent's full entry. Drop the entry when it reaches 0 (unless `keepZero`), and fire `fCallback` as in §1.4.4.
    - Otherwise call `computeOp` for the parent.
-6. If the list is extended, ownerType is `game.const.UnitTypePlayer`, `s ∉ {6, 8, 10, 13, 14}`, and the row has `queueChanged`, insert the key into `list.changedKeys`.
+6. If the list is extended, ownerType is `game.const.UnitTypePlayer`, `s ∉ {6, 8, 10, 13, 14}`, an ItemStatCost row exists for `s`, and the row has `queueChanged`, insert the key into `list.changedKeys`. This changed-key gate is shared by every set path; a stat with no row is never queued.
 7. Return true.
 
 **`unitSet(unit, s, l, value)` → bool**
-1. `old = eff(...)`.
-2. If `value < old` and `game.fn.BlockStatDecrease(s, unit.type)` is true, return false.
-3. Otherwise return `listSet`.
-4. For players only, after a successful set:
-   - queue the changed key;
-   - if `value > old`, push {unit, s, value − old} to `game.fn.StatGainQueue`.
+1. A null unit, a unit with no stat list, or `s ≥ 32768` → false. A missing ItemStatCost row does not stop the set.
+2. `old` is the entry's value in the effective array (full when the list is extended, else base) with the row's fMin applied. It is 0 when the stat has no row or no entry, and no minimum is applied in that case.
+3. If `value < old` and `game.fn.BlockStatDecrease(s, unit.type)` returns a non-zero byte, return false.
+4. `listSet(value)`; if it returns false, return false.
+5. For a player unit only, after the successful set:
+   - apply the changed-key gate from §1.5 step 6 (it requires a row);
+   - if `value > old`, push a stat-gain record (below) with `delta = value − old`, computed with 32-bit wraparound.
+6. Return true.
 
 **`unitAdd(unit, s, l, delta)`**
-1. If delta is 0, do nothing.
-2. A negative delta is subject to `BlockStatDecrease`.
-3. Call `listSet(old + delta)`.
-4. A positive delta pushes a stat-gain notification for any unit type.
+1. A null unit, `delta == 0` or `s ≥ 32768` → nothing. A missing ItemStatCost row does not stop the add.
+2. If the unit has a stat list:
+   - a negative delta on an extended list is vetoed when `BlockStatDecrease(s, list.ownerType)` returns a non-zero byte;
+   - otherwise `listSet(base + delta)`, where `base` is the entry's value in the base array (not the effective value, so modifier bonuses never move into the base), summed with 32-bit wraparound.
+3. A positive delta pushes a stat-gain record for any unit type, including a unit with no stat list.
+
+**Stat-gain push.** The game keeps a stat-gain queue inside its event hub. A push does nothing when the hub or the queue is absent. Otherwise it hands the queue a record `{unit: pointer, statId: u32, delta: i32}` by pointer.
+
+**`BlockStatDecrease(statId, unitType)`** returns a single byte; non-zero means the decrease is vetoed.
 
 **`attach(list, parent, unit, active)`**
 
@@ -190,8 +197,8 @@ Does nothing unless the parent is extended.
 | `game.fn.SkillManaCost(dataCtx, skillId, level)` | mana cost |
 | `game.fn.UnitSkillLevel(unit, skill, withBonus, unused)` | effective skill level |
 | `game.fn.ChargeLayerShift(dataCtx)`, `game.fn.ChargeLayerMask(dataCtx)` | split of the stat-204 layer into skill and level; valid only if shift ∈ 1..8 and mask == 2^shift − 1 |
-| `game.fn.BlockStatDecrease(statId, unitType)` | decrease veto |
-| `game.fn.StatGainQueue.push(unit, statId, delta)` | gain notification |
+| `game.fn.BlockStatDecrease(statId, unitType)` | decrease veto; returns a byte, non-zero = veto |
+| `game.fn.EventHub()`, `game.fn.StatGainQueue.push(queue, record)` | gain notification: the hub's stat-gain queue receives a `{unit, statId, delta}` record by pointer |
 | `game.fn.CreateStatList(flags, frame, ownerType, ownerId)`, `game.fn.FreeStatList(dataCtx, list)` | list lifetime |
 | `game.fn.FindStateList(unit, stateId)` | find the modifier list with the given stateId |
 | `game.fn.FindStateListAlt(unit, stateId)` | alternate form for states that `game.fn.StateUsesAltList` marks |
@@ -561,11 +568,11 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
-| 1246 | SetWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 value, u32 L)` → bool | `listSet`, source = none. Guards: statId ≥ 32768 or null list → false. |
-| 1247 | SetWideListStatFromSource | same as 1246 plus `Unit* source` → void | `listSet` with the given source |
-| 1248 | AddWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 delta, u32 L)` → void | delta 0 → nothing. A negative delta on an extended list is vetoed by `BlockStatDecrease(statId, list.ownerType)`. Otherwise `listSet(base + delta)`. |
-| 1249 | SetWideUnitStat | `(Unit*, u32 statId, i32 value, u32 L)` → bool | `unitSet` |
-| 1250 | AddWideUnitStat | `(Unit*, u32 statId, i32 delta, u32 L)` → void | `unitAdd` |
+| 1246 | SetWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 value, u32 L)` → bool | `listSet`, source = none. Guards: statId ≥ 32768 or null list → false. An ItemStatCost row is not required: the base value is written even for a stat with no row. |
+| 1247 | SetWideListStatFromSource | same as 1246 plus `Unit* source` → void | `listSet` with the given source; no row required |
+| 1248 | AddWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 delta, u32 L)` → void | delta 0 → nothing. A negative delta on an extended list is vetoed by `BlockStatDecrease(statId, list.ownerType)`. Otherwise `listSet(base + delta)`; no row required. |
+| 1249 | SetWideUnitStat | `(Unit*, u32 statId, i32 value, u32 L)` → bool | `unitSet`; no row required, but the changed-key gate (§1.5 step 6) needs one |
+| 1250 | AddWideUnitStat | `(Unit*, u32 statId, i32 delta, u32 L)` → void | `unitAdd`; no row required |
 | 1251 | ClearWideListStats | `(u8 dataCtx, StatList*)` → void | repeatedly `listSet` the first base entry to 0 until baseStats is empty (each removal propagates) |
 | 1252 | ClearWideTrackedStats | `(Unit*)` → void | Clear `tracked` on the unit's list. If extended, find the first modifier with `trackedMarker` and clear all its stats as in 1251. |
 | 1253 | ClampWideUnitResources | `(Unit*)` → void | Null unit or no stat list → nothing. For the pairs (10, 11), (8, 9), (6, 7) in that order: `cur = eff(cur, 0)`, `max = eff(max, 0)`, both with fMin; an absent entry reads 0. If `max − cur < 0` (signed compare), call `unitAdd(cur, layer 0, max − cur)`. A unit with a current value but no max entry is therefore clamped to 0. |
@@ -616,7 +623,7 @@ The walk covers the unit's modifier lists.
 | W4 | | SetWideListStat(value 0) on an absent key | false, no insert |
 | W5 | child list {(0,0)=5} attached to parent P | read P.full(0, 0) | 5. Detach → 0 |
 | W6 | `BlockStatDecrease(31, 0)` true; player has 31 = 100 | SetWideUnitStat(31, 90) | false, unchanged |
-| W7 | player 12 = 1 | AddWideUnitStat(12, +1) | gain queue {u, 12, 1}; changedKeys gains (12, 0) if the row has `queueChanged` |
+| W7 | player 12 = 1 | AddWideUnitStat(12, +1) | gain record {u, 12, 1} pushed to the event hub's stat-gain queue; changedKeys gains (12, 0) if the row has `queueChanged` |
 | W8 | life 500, maxlife 400 | ClampWideUnitResources | life 400 |
 | W9 | modifier with damage stat 21 = 10, attached active to P | Unpublish | true, P.full(21) drops by 10. A second Unpublish → false |
 | W10 | two timed modifiers with remaining 0.5 and 2.0 | Expire(frame 0, elapsed 1.0) | first removed, second has 1.0 |
