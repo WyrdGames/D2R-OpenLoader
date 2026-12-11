@@ -296,6 +296,7 @@ void TestHostSettings() {
 	CHECK(defaults.allowGlobalExtensions);
 	CHECK(defaults.allowModExtensions);
 	CHECK(!defaults.diagnosticsProbes);
+	CHECK(defaults.hideCharSelectOnlineTabs);
 	CHECK_EQ(defaults.settingsHotkey, std::string("F10"));
 	CHECK(defaults.warnings.empty());
 
@@ -312,7 +313,8 @@ void TestHostSettings() {
 			"[diagnostics]\n"
 			"probes = true\n"
 			"[ui]\n"
-			"settings_hotkey = \"F11\"\n"),
+			"settings_hotkey = \"F11\"\n"
+			"hide_charselect_online_tabs = false\n"),
 		L"C:\\Base");
 	CHECK(parsed.logLevel == LoaderLogLevel::Trace);
 	CHECK(!parsed.enableHooks);
@@ -321,6 +323,7 @@ void TestHostSettings() {
 	CHECK(!parsed.allowGlobalExtensions);
 	CHECK(!parsed.allowModExtensions);
 	CHECK(parsed.diagnosticsProbes);
+	CHECK(!parsed.hideCharSelectOnlineTabs);
 	CHECK_EQ(parsed.settingsHotkey, std::string("F11"));
 	CHECK(parsed.warnings.empty());
 
@@ -335,15 +338,17 @@ void TestHostSettings() {
 			"[diagnostics]\n"
 			"probes = 1\n"
 			"[ui]\n"
-			"settings_hotkey = 123\n"),
+			"settings_hotkey = 123\n"
+			"hide_charselect_online_tabs = \"no\"\n"),
 		L"C:\\Base");
 	CHECK(!badTypes.noDialogs);
 	CHECK(badTypes.crashDumps);
 	CHECK(badTypes.allowGlobalExtensions);
 	CHECK(badTypes.allowModExtensions);
 	CHECK(!badTypes.diagnosticsProbes);
+	CHECK(badTypes.hideCharSelectOnlineTabs);
 	CHECK_EQ(badTypes.settingsHotkey, std::string("F10"));
-	CHECK_EQ(badTypes.warnings.size(), size_t {6});
+	CHECK_EQ(badTypes.warnings.size(), size_t {7});
 }
 
 void TestModInfoJson() {

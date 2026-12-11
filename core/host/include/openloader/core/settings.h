@@ -40,15 +40,17 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //   [paths]   data_dir = "data"             plain-file root for Resource reads
 //   [diagnostics] probes = false
 //   [ui]      settings_hotkey = "F10"
+//             hide_charselect_online_tabs = true
 struct HostSettings {
-	LoaderLogLevel           logLevel              = LoaderLogLevel::Info;
-	bool                     enableHooks           = true;
-	bool                     noDialogs             = false;
-	bool                     crashDumps            = true;
-	bool                     allowGlobalExtensions = true;
-	bool                     allowModExtensions    = true;
-	bool                     diagnosticsProbes     = false;
-	std::string              settingsHotkey        = "F10";
+	LoaderLogLevel           logLevel                 = LoaderLogLevel::Info;
+	bool                     enableHooks              = true;
+	bool                     noDialogs                = false;
+	bool                     crashDumps               = true;
+	bool                     allowGlobalExtensions    = true;
+	bool                     allowModExtensions       = true;
+	bool                     diagnosticsProbes        = false;
+	bool                     hideCharSelectOnlineTabs = true;
+	std::string              settingsHotkey           = "F10";
 	std::vector<std::string> loadOrder;
 	FaultPolicy              defaultFaultPolicy    = FaultPolicy::Disable;
 	std::map<std::string, FaultPolicy>               faultPolicies;
