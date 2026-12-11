@@ -41,16 +41,22 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //   [diagnostics] probes = false
 //   [ui]      settings_hotkey = "F10"
 //             hide_charselect_online_tabs = true
+//   [backup]  enabled = false
+//             max_backups = 10               1..100
+//             include_shared_stashes = true
 struct HostSettings {
-	LoaderLogLevel           logLevel                 = LoaderLogLevel::Info;
-	bool                     enableHooks              = true;
-	bool                     noDialogs                = false;
-	bool                     crashDumps               = true;
-	bool                     allowGlobalExtensions    = true;
-	bool                     allowModExtensions       = true;
-	bool                     diagnosticsProbes        = false;
-	bool                     hideCharSelectOnlineTabs = true;
-	std::string              settingsHotkey           = "F10";
+	LoaderLogLevel           logLevel                   = LoaderLogLevel::Info;
+	bool                     enableHooks                = true;
+	bool                     noDialogs                  = false;
+	bool                     crashDumps                 = true;
+	bool                     allowGlobalExtensions      = true;
+	bool                     allowModExtensions         = true;
+	bool                     diagnosticsProbes          = false;
+	bool                     hideCharSelectOnlineTabs   = true;
+	std::string              settingsHotkey             = "F10";
+	bool                     backupEnabled              = false;
+	uint32_t                 backupMaxBackups           = 10;
+	bool                     backupIncludeSharedStashes = true;
 	std::vector<std::string> loadOrder;
 	FaultPolicy              defaultFaultPolicy    = FaultPolicy::Disable;
 	std::map<std::string, FaultPolicy>               faultPolicies;

@@ -46,6 +46,7 @@ foreach(dir IN ITEMS
   # Wave 1 Open API v1 lanes that build on every platform (no Windows headers).
   core/guards
   core/api
+  core/backup
   services/net/wire
   services/replication
   services/units

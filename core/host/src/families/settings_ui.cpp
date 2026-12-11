@@ -10,13 +10,16 @@
 #include <openloader/core/settings_ui.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader/runtime/runtime_services.h>
+#include <openloader_internal/plugin_host.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -24,8 +27,23 @@ namespace openloader::core {
 
 namespace {
 
-using FindPanelFn  = void* (*)(void* root, const char* name);
-using RefreshModFn = void (*)() noexcept;
+using FindPanelFn     = void* (*)(void* root, const char* name);
+using RefreshModFn    = void (*)() noexcept;
+using ActiveSaveDirFn = const char* (*)();
+
+std::wstring ReadEnvWide(const wchar_t* name) {
+	const DWORD len = GetEnvironmentVariableW(name, nullptr, 0);
+	if (len == 0) {
+		return {};
+	}
+	std::wstring value(len - 1, L'\0');
+	const DWORD  written = GetEnvironmentVariableW(name, value.data(), len);
+	if (written == 0 || written >= len) {
+		return {};
+	}
+	value.resize(written);
+	return value;
+}
 
 constexpr int kImGuiColText                 = 0;
 constexpr int kImGuiColWindowBg             = 2;
@@ -57,20 +75,24 @@ void PopColorsIfAny(const settings_ui::SettingsUiImGui& ui, int count) noexcept 
 	}
 }
 
-class SettingsUiFamily final : public ServiceFamily, public internal::GameEventSink {
+class SettingsUiFamily final : public ServiceFamily, public internal::GameEventSink, public internal::LifecycleSink {
 public:
 	SettingsUiFamily(Core& core, CoreEventHub& events, const GameSymbols& symbols, const HostSettings& initialSettings,
-	                 const internal::AttachSnapshot& attach, settings_ui::SettingsUiImGui ui)
+	                 const internal::AttachSnapshot& attach, internal::LifecycleHub& lifecycleHub, LogSink& log,
+	                 settings_ui::SettingsUiImGui ui)
 		: core_(core),
 		  events_(events),
 		  symbols_(symbols),
 		  initialSettings_(initialSettings),
+		  lifecycleHub_(&lifecycleHub),
+		  log_(log),
 		  ui_(ui),
 		  rootUiVar_(static_cast<void**>(symbols.Var("game.var.root_ui"))),
 		  findPanel_(symbols.Fn<FindPanelFn>("game.fn.ui_find_panel")),
 		  widgetVisibleOffset_(symbols.Field("game.field.widget.visible")),
 		  widgetActiveOffset_(symbols.Field("game.field.widget.active")),
-		  refreshModSettings_(symbols.Fn<RefreshModFn>("core.fn.refresh_mod_settings")) {
+		  refreshModSettings_(symbols.Fn<RefreshModFn>("core.fn.refresh_mod_settings")),
+		  activeSaveDirFn_(symbols.Fn<ActiveSaveDirFn>("core.fn.active_save_directory")) {
 		const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
 		gameRoot_                = launch.gameDirectory;
 		if (!attach.configPath.empty()) {
@@ -96,15 +118,69 @@ public:
 
 		state_.hasActiveMod = !activeMod_.empty() && !modConfigTomlPath_.empty();
 		ReloadDraftsFromDisk();
-		hotkeyVk_.store(settings_ui::ParseHotkeyVirtualKey(state_.loaderCommitted.settingsHotkey),
-		                std::memory_order_relaxed);
 	}
 
-	~SettingsUiFamily() override {
-		events_.Unsubscribe(*this);
+	~SettingsUiFamily() override { Stop(); }
+
+	bool Start() {
+		if (!events_.Subscribe(*this)) {
+			return false;
+		}
+		eventsSubscribed_ = true;
+		if (lifecycleHub_ != nullptr && !lifecycleSubscribed_) {
+			if (!lifecycleHub_->addSink(*this)) {
+				Stop();
+				return false;
+			}
+			lifecycleSubscribed_ = true;
+		}
+		return true;
 	}
 
-	bool Start() { return events_.Subscribe(*this); }
+	void Stop() noexcept {
+		if (lifecycleHub_ != nullptr && lifecycleSubscribed_) {
+			lifecycleHub_->removeSink(*this);
+			lifecycleSubscribed_ = false;
+		}
+		if (eventsSubscribed_) {
+			events_.Unsubscribe(*this);
+			eventsSubscribed_ = false;
+		}
+	}
+
+	void onGameCreate(uint32_t) noexcept override {}
+
+	void onGameDestroy(uint32_t) noexcept override {
+		if (!backupEnabled_.load(std::memory_order_acquire)) {
+			return;
+		}
+		try {
+			const std::filesystem::path saveDir = ResolveActiveSaveDirectory();
+			if (saveDir.empty()) {
+				return;
+			}
+			backup::BackupConfig cfg;
+			cfg.enabled              = true;
+			cfg.maxBackups           = backupMaxBackups_.load(std::memory_order_relaxed);
+			cfg.includeSharedStashes = backupIncludeSharedStashes_.load(std::memory_order_relaxed);
+			backup::BackupStatus status;
+			{
+				std::lock_guard<std::mutex> lock(backupMutex_);
+				const backup::BackupManager manager(saveDir, [this]() { return InActiveGame(); });
+				status = manager.CreateAutoBackupAll(cfg);
+			}
+			pendingBackupRefresh_.store(true, std::memory_order_release);
+			if (!status.Ok()) {
+				log_.Write(LogLevel::Warn, "Auto-backup on game exit failed: " + status.message);
+			}
+		} catch (const std::exception& ex) {
+			log_.Write(LogLevel::Warn, std::string("Auto-backup on game exit threw: ") + ex.what());
+		} catch (...) {
+			log_.Write(LogLevel::Warn, "Auto-backup on game exit threw an unknown exception.");
+		}
+	}
+
+	void onShutdown() noexcept override {}
 
 	void onOverlayFrame() noexcept override {
 		if (!ui_.IsContextValid()) {
@@ -175,9 +251,53 @@ private:
 		return visible != 0 && active != 0;
 	}
 
-	[[nodiscard]] bool IsCharacterSelectVisible() const noexcept {
+	[[nodiscard]] bool InActiveGame() const noexcept {
 		const runtime::RuntimeServices* rt = runtime::ActiveRuntimeServices();
-		if (rt != nullptr && rt->lifecycle.InActiveGame()) {
+		return rt != nullptr && rt->lifecycle.InActiveGame();
+	}
+
+	[[nodiscard]] std::filesystem::path ResolveActiveSaveDirectory() const {
+		if (activeSaveDirFn_ != nullptr) {
+			if (const char* path = activeSaveDirFn_(); path != nullptr && path[0] != '\0') {
+				return std::filesystem::path(Widen(path));
+			}
+		}
+		std::wstring profile = ReadEnvWide(L"USERPROFILE");
+		if (profile.empty()) {
+			profile = ReadEnvWide(L"HOME");
+		}
+		if (profile.empty()) {
+			return {};
+		}
+		std::filesystem::path dir = std::filesystem::path(profile) / L"Saved Games" / L"Diablo II Resurrected";
+		if (!activeMod_.empty()) {
+			std::wstring saveFolder = !modInfo_.savepath.empty() ? Widen(modInfo_.savepath) : activeMod_;
+			std::replace(saveFolder.begin(), saveFolder.end(), L'/', L'\\');
+			while (!saveFolder.empty() && saveFolder.back() == L'\\') {
+				saveFolder.pop_back();
+			}
+			while (!saveFolder.empty() && saveFolder.front() == L'\\') {
+				saveFolder.erase(saveFolder.begin());
+			}
+			if (saveFolder.empty()) {
+				saveFolder = activeMod_;
+			}
+			dir /= L"mods";
+			dir /= saveFolder;
+		}
+		return dir;
+	}
+
+	void SyncLiveSettings() noexcept {
+		hotkeyVk_.store(settings_ui::ParseHotkeyVirtualKey(state_.loaderCommitted.settingsHotkey),
+		                std::memory_order_relaxed);
+		backupMaxBackups_.store(state_.loaderCommitted.backupMaxBackups, std::memory_order_relaxed);
+		backupIncludeSharedStashes_.store(state_.loaderCommitted.backupIncludeSharedStashes, std::memory_order_relaxed);
+		backupEnabled_.store(state_.loaderCommitted.backupEnabled, std::memory_order_release);
+	}
+
+	[[nodiscard]] bool IsCharacterSelectVisible() const noexcept {
+		if (InActiveGame()) {
 			return false;
 		}
 		if (rootUiVar_ == nullptr || *rootUiVar_ == nullptr || findPanel_ == nullptr || !widgetVisibleOffset_
@@ -218,7 +338,9 @@ private:
 			}
 
 			state_.statusBanner.clear();
-			state_.statusIsError = false;
+			state_.statusIsError        = false;
+			backupBrowser_.needsRefresh = true;
+			SyncLiveSettings();
 		} catch (...) {
 		}
 	}
@@ -257,9 +379,8 @@ private:
 					state_.restartRequiredBanner = true;
 					anyRestartRequired           = true;
 				}
-				hotkeyVk_.store(settings_ui::ParseHotkeyVirtualKey(state_.loaderDraft.settingsHotkey),
-				                std::memory_order_relaxed);
 				state_.loaderCommitted = state_.loaderDraft;
+				SyncLiveSettings();
 			}
 
 			const auto modEdits = state_.BuildModEdits();
@@ -391,11 +512,15 @@ private:
 			RenderTabButton(state_.IsGameplayDirty() ? "Gameplay *##ol_tab_gameplay" : "Gameplay##ol_tab_gameplay",
 			                settings_ui::SettingsTab::Gameplay, false);
 			RenderTabButton("Extensions##ol_tab_extensions", settings_ui::SettingsTab::Extensions, false);
+			RenderTabButton(state_.HasTabChanges(settings_ui::SettingsTab::Backup) ? "Backup *##ol_tab_backup"
+			                                                                       : "Backup##ol_tab_backup",
+			                settings_ui::SettingsTab::Backup, false);
 			RenderTabButton("About##ol_tab_about", settings_ui::SettingsTab::About, false);
 			ui_.separator();
 
 			const bool showFooter = activeTab_ == settings_ui::SettingsTab::General
-			                        || activeTab_ == settings_ui::SettingsTab::Gameplay;
+			                        || activeTab_ == settings_ui::SettingsTab::Gameplay
+			                        || activeTab_ == settings_ui::SettingsTab::Backup;
 			float footerReserve = 4.0f;
 			if (state_.restartRequiredBanner) {
 				footerReserve += 26.0f;
@@ -425,6 +550,17 @@ private:
 					break;
 				case settings_ui::SettingsTab::Extensions:
 					settings_ui::RenderExtensionsTab(ui_, ctx);
+					break;
+				case settings_ui::SettingsTab::Backup:
+					try {
+						std::lock_guard<std::mutex> lock(backupMutex_);
+						if (pendingBackupRefresh_.exchange(false, std::memory_order_acq_rel)) {
+							backupBrowser_.needsRefresh = true;
+						}
+						settings_ui::RenderBackupTab(ui_, state_, backupBrowser_, ResolveActiveSaveDirectory(),
+						                             InActiveGame(), [this]() { return InActiveGame(); });
+					} catch (...) {
+					}
 					break;
 				case settings_ui::SettingsTab::About:
 					settings_ui::RenderAboutTab(ui_, ctx);
@@ -503,6 +639,10 @@ private:
 	CoreEventHub&                events_;
 	const GameSymbols&           symbols_;
 	HostSettings                 initialSettings_;
+	internal::LifecycleHub*      lifecycleHub_        = nullptr;
+	bool                         eventsSubscribed_    = false;
+	bool                         lifecycleSubscribed_ = false;
+	LogSink&                     log_;
 	settings_ui::SettingsUiImGui ui_;
 
 	void**                   rootUiVar_ = nullptr;
@@ -510,6 +650,7 @@ private:
 	std::optional<uintptr_t> widgetVisibleOffset_;
 	std::optional<uintptr_t> widgetActiveOffset_;
 	RefreshModFn             refreshModSettings_ = nullptr;
+	ActiveSaveDirFn          activeSaveDirFn_    = nullptr;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path gameRoot_;
@@ -519,10 +660,16 @@ private:
 	ModInfoMetadata       modInfo_;
 
 	settings_ui::SettingsDraftState state_;
+	settings_ui::BackupBrowserState backupBrowser_;
 	settings_ui::SettingsTab        activeTab_ = settings_ui::SettingsTab::General;
 	std::atomic<bool>               modalOpen_ {false};
 	std::atomic<bool>               pendingReload_ {false};
+	std::atomic<bool>               pendingBackupRefresh_ {false};
 	std::atomic<uint32_t>           hotkeyVk_ {VK_F10};
+	std::atomic<bool>               backupEnabled_ {false};
+	std::atomic<uint32_t>           backupMaxBackups_ {backup::kDefaultMaxBackups};
+	std::atomic<bool>               backupIncludeSharedStashes_ {true};
+	std::mutex                      backupMutex_;
 };
 
 }
@@ -539,7 +686,7 @@ std::unique_ptr<ServiceFamily> CreateSettingsUiFamily(ServiceFamilyContext& cont
 	const HostSettings defaults;
 	const HostSettings& settings = context.settings != nullptr ? *context.settings : defaults;
 	auto family = std::make_unique<SettingsUiFamily>(context.core, *context.events, *context.symbols, settings,
-	                                                 context.host.attach(), ui);
+	                                                 context.host.attach(), context.lifecycleHub, context.log, ui);
 	if (!family->Start()) {
 		context.log.Write(LogLevel::Error, "Settings UI could not subscribe to game events.");
 		return nullptr;

@@ -7,6 +7,7 @@
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
+#include <openloader/core/settings_ui.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader_internal/mod_name.h>
 
@@ -22,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "test_support.h"
@@ -298,6 +300,9 @@ void TestHostSettings() {
 	CHECK(!defaults.diagnosticsProbes);
 	CHECK(defaults.hideCharSelectOnlineTabs);
 	CHECK_EQ(defaults.settingsHotkey, std::string("F10"));
+	CHECK(!defaults.backupEnabled);
+	CHECK_EQ(defaults.backupMaxBackups, 10u);
+	CHECK(defaults.backupIncludeSharedStashes);
 	CHECK(defaults.warnings.empty());
 
 	const auto parsed = ParseHostSettings(
@@ -314,7 +319,11 @@ void TestHostSettings() {
 			"probes = true\n"
 			"[ui]\n"
 			"settings_hotkey = \"F11\"\n"
-			"hide_charselect_online_tabs = false\n"),
+			"hide_charselect_online_tabs = false\n"
+			"[backup]\n"
+			"enabled = true\n"
+			"max_backups = 25\n"
+			"include_shared_stashes = false\n"),
 		L"C:\\Base");
 	CHECK(parsed.logLevel == LoaderLogLevel::Trace);
 	CHECK(!parsed.enableHooks);
@@ -325,7 +334,24 @@ void TestHostSettings() {
 	CHECK(parsed.diagnosticsProbes);
 	CHECK(!parsed.hideCharSelectOnlineTabs);
 	CHECK_EQ(parsed.settingsHotkey, std::string("F11"));
+	CHECK(parsed.backupEnabled);
+	CHECK_EQ(parsed.backupMaxBackups, 25u);
+	CHECK(!parsed.backupIncludeSharedStashes);
 	CHECK(parsed.warnings.empty());
+
+	const auto backupMin = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 1\n"), L"C:\\Base");
+	CHECK_EQ(backupMin.backupMaxBackups, 1u);
+	CHECK(backupMin.warnings.empty());
+	const auto backupMax = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 100\n"), L"C:\\Base");
+	CHECK_EQ(backupMax.backupMaxBackups, 100u);
+	CHECK(backupMax.warnings.empty());
+
+	const auto backupLow = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 0\n"), L"C:\\Base");
+	CHECK_EQ(backupLow.backupMaxBackups, 10u);
+	CHECK_EQ(backupLow.warnings.size(), size_t {1});
+	const auto backupHigh = ParseHostSettings(ConfigDocument::Parse("[backup]\nmax_backups = 101\n"), L"C:\\Base");
+	CHECK_EQ(backupHigh.backupMaxBackups, 10u);
+	CHECK_EQ(backupHigh.warnings.size(), size_t {1});
 
 	const auto badTypes = ParseHostSettings(
 		ConfigDocument::Parse(
@@ -339,7 +365,11 @@ void TestHostSettings() {
 			"probes = 1\n"
 			"[ui]\n"
 			"settings_hotkey = 123\n"
-			"hide_charselect_online_tabs = \"no\"\n"),
+			"hide_charselect_online_tabs = \"no\"\n"
+			"[backup]\n"
+			"enabled = \"yes\"\n"
+			"max_backups = \"10\"\n"
+			"include_shared_stashes = 1\n"),
 		L"C:\\Base");
 	CHECK(!badTypes.noDialogs);
 	CHECK(badTypes.crashDumps);
@@ -348,7 +378,87 @@ void TestHostSettings() {
 	CHECK(!badTypes.diagnosticsProbes);
 	CHECK(badTypes.hideCharSelectOnlineTabs);
 	CHECK_EQ(badTypes.settingsHotkey, std::string("F10"));
-	CHECK_EQ(badTypes.warnings.size(), size_t {7});
+	CHECK(!badTypes.backupEnabled);
+	CHECK_EQ(badTypes.backupMaxBackups, 10u);
+	CHECK(badTypes.backupIncludeSharedStashes);
+	CHECK_EQ(badTypes.warnings.size(), size_t {10});
+}
+
+void TestSettingsDraftBackup() {
+	using settings_ui::SettingsDraftState;
+	using settings_ui::SettingsTab;
+
+	SettingsDraftState state;
+	CHECK(!state.HasBackupChanges());
+	CHECK(!state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasGeneralChanges());
+
+	state.loaderDraft.backupEnabled = true;
+	CHECK(state.HasBackupChanges());
+	CHECK(state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasGeneralChanges());
+	CHECK(!state.HasTabChanges(SettingsTab::General));
+
+	state.loaderDraft.backupMaxBackups           = 42;
+	state.loaderDraft.backupIncludeSharedStashes = false;
+	state.loaderDraft.logLevel                   = LoaderLogLevel::Debug;
+	state.loaderDraft.settingsHotkey             = "F11";
+	CHECK(state.HasBackupChanges());
+	CHECK(state.HasGeneralChanges());
+
+	// Resetting Backup tab leaves General fields intact.
+	state.ResetTabToDefaults(SettingsTab::Backup);
+	CHECK(!state.loaderDraft.backupEnabled);
+	CHECK_EQ(state.loaderDraft.backupMaxBackups, openloader::backup::kDefaultMaxBackups);
+	CHECK(state.loaderDraft.backupIncludeSharedStashes);
+	CHECK(!state.HasBackupChanges());
+	CHECK(state.loaderDraft.logLevel == LoaderLogLevel::Debug);
+	CHECK_EQ(state.loaderDraft.settingsHotkey, std::string("F11"));
+
+	// Resetting General tab leaves Backup fields intact.
+	state.loaderDraft.backupEnabled              = true;
+	state.loaderDraft.backupMaxBackups           = 30;
+	state.loaderDraft.backupIncludeSharedStashes = false;
+	state.ResetTabToDefaults(SettingsTab::General);
+	CHECK(state.loaderDraft.logLevel == LoaderLogLevel::Info);
+	CHECK_EQ(state.loaderDraft.settingsHotkey, std::string("F10"));
+	CHECK(!state.HasGeneralChanges());
+	CHECK(state.loaderDraft.backupEnabled);
+	CHECK_EQ(state.loaderDraft.backupMaxBackups, 30u);
+	CHECK(!state.loaderDraft.backupIncludeSharedStashes);
+
+	std::string error;
+	state.loaderDraft.backupMaxBackups = 0;
+	CHECK(!state.Validate(error));
+	state.loaderDraft.backupMaxBackups = 101;
+	CHECK(!state.Validate(error));
+	state.loaderDraft.backupMaxBackups = 1;
+	CHECK(state.Validate(error));
+	state.loaderDraft.backupMaxBackups = 100;
+	CHECK(state.Validate(error));
+
+	const auto edits = state.BuildLoaderEdits();
+	CHECK_EQ(edits.size(), size_t {3});
+	CHECK_EQ(edits[0].section, std::string("backup"));
+	CHECK_EQ(edits[0].key, std::string("enabled"));
+	CHECK(std::holds_alternative<bool>(edits[0].value) && std::get<bool>(edits[0].value));
+	CHECK_EQ(edits[1].section, std::string("backup"));
+	CHECK_EQ(edits[1].key, std::string("max_backups"));
+	CHECK(std::holds_alternative<int64_t>(edits[1].value) && std::get<int64_t>(edits[1].value) == 100);
+	CHECK_EQ(edits[2].section, std::string("backup"));
+	CHECK_EQ(edits[2].key, std::string("include_shared_stashes"));
+	CHECK(std::holds_alternative<bool>(edits[2].value) && !std::get<bool>(edits[2].value));
+
+	// Backup-only edits apply live without requiring a restart.
+	CHECK(!state.ChangedSettingsRequireRestart());
+
+	state.hasActiveMod = true;
+	state.modDraft.addSharedTabs = 5;
+	CHECK(state.ChangedSettingsRequireRestart());
+	state.modDraft.addSharedTabs = state.modCommitted.addSharedTabs;
+	CHECK(!state.ChangedSettingsRequireRestart());
+	state.modDraft.saveFormatMode = "extended";
+	CHECK(state.ChangedSettingsRequireRestart());
 }
 
 void TestModInfoJson() {
@@ -820,6 +930,7 @@ int main() {
 	TestLaunchScope();
 	TestStartupSettings();
 	TestHostSettings();
+	TestSettingsDraftBackup();
 	TestModInfoJson();
 	TestCrashDumpGate();
 	TestSelection();
