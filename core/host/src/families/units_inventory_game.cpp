@@ -218,7 +218,7 @@ using ItemRecordFn    = uint8_t* (*)(uint8_t dataSet, uint32_t classId);
 using ItemIntFn       = int32_t (*)(void* item);
 using ItemByteFn      = uint8_t (*)(void* item);
 using ItemIndexFn     = int32_t (*)(void* item, int32_t value);
-using UnitStatFn      = int32_t (*)(void* unit, int32_t stat, int32_t layer);
+using WideUnitStatFn  = int32_t (*)(void* unit, uint32_t statId, uint32_t layer);
 using CountFn         = uint32_t (*)();
 
 // One item's stored position as the game's location record reports it.
@@ -242,12 +242,12 @@ public:
 		  hasState_(r.Fn<HasStateFn>("game.fn.unit_has_state")),
 		  itemIsType_(r.Fn<ItemIndexFn>("game.fn.item_is_type")),
 		  sharedStashQuantity_(r.Fn<ItemByteFn>("game.fn.shared_stash_item_quantity")),
-		  unitStat_(r.Fn<UnitStatFn>("game.fn.unit_get_stat")),
+		  unitStat_(r.Fn<WideUnitStatFn>("compat.fn.read_wide_unit_stat")),
 		  maxStack_(r.Fn<ItemIntFn>("game.fn.item_get_max_stack")),
 		  hasFlag_(r.Fn<ItemIndexFn>("game.fn.item_has_flag")),
 		  quality_(r.Fn<ItemIntFn>("game.fn.item_get_quality")),
 		  itemLevel_(r.Fn<ItemIntFn>("game.fn.ItemLevel")),
-		  maxDurability_(r.Fn<ItemIntFn>("game.fn.item_get_max_durability")),
+		  maxDurability_(r.Fn<ItemIntFn>("compat.fn.read_wide_max_durability")),
 		  qualityRecord_(r.Fn<ItemIntFn>("game.fn.item_get_quality_record")),
 		  prefixId_(r.Fn<ItemIndexFn>("game.fn.item_get_prefix")),
 		  suffixId_(r.Fn<ItemIndexFn>("game.fn.item_get_suffix")),
@@ -317,10 +317,10 @@ public:
 		  itemFlagIdentified_(static_cast<int32_t>(r.Const("game.const.item_flag_identified"))),
 		  itemFlagEthereal_(static_cast<int32_t>(r.Const("game.const.item_flag_ethereal"))),
 		  itemTypeGold_(static_cast<int32_t>(r.Const("game.const.item_type_gold"))),
-		  statGold_(static_cast<int32_t>(r.Const("game.const.stat_gold"))),
-		  statQuantity_(static_cast<int32_t>(r.Const("game.const.stat_quantity"))),
-		  statDurability_(static_cast<int32_t>(r.Const("game.const.stat_durability"))),
-		  statSockets_(static_cast<int32_t>(r.Const("game.const.stat_num_sockets"))) {}
+		  statGold_(r.Const("game.const.stat_gold")),
+		  statQuantity_(r.Const("game.const.stat_quantity")),
+		  statDurability_(r.Const("game.const.stat_durability")),
+		  statSockets_(r.Const("game.const.stat_num_sockets")) {}
 
 	void* UnitInventory(void* unit) noexcept override {
 		if (unit == nullptr) {
@@ -378,9 +378,9 @@ public:
 		info.itemLevel          = static_cast<uint32_t>(Call(itemLevel_, 0, item));
 		// Gold reads its own stat; a shared-stash item uses the stash quantity; a non-stackable item with no stack size counts as one.
 		const bool    stackable = Call(itemIsType_, 0, item, itemTypeGold_) != 0;
-		const int32_t quantity  = shared ? Call(sharedStashQuantity_, uint8_t {0}, item) : Call(unitStat_, 0, item, stackable ? statGold_ : statQuantity_, 0);
+		const int32_t quantity  = shared ? Call(sharedStashQuantity_, uint8_t {0}, item) : Call(unitStat_, 0, item, stackable ? statGold_ : statQuantity_, 0u);
 		info.quantity           = !stackable && Call(maxStack_, 0, item) < 1 ? 1 : quantity;
-		info.durability         = Call(unitStat_, 0, item, statDurability_, 0);
+		info.durability         = Call(unitStat_, 0, item, statDurability_, 0u);
 		info.maximumDurability  = Call(maxDurability_, 0, item);
 		info.qualityRecordId    = Call(qualityRecord_, 0, item);
 		info.generationSeed     = Read<uint32_t>(item, unitGenerationSeed_);
@@ -388,7 +388,7 @@ public:
 		const bool identified   = Call(hasFlag_, 0, item, itemFlagIdentified_) != 0;
 		const bool ethereal     = Call(hasFlag_, 0, item, itemFlagEthereal_) != 0;
 		info.stateFlags         = (ethereal ? 2u : 0u) | (identified ? 1u : 0u);
-		info.socketCount        = static_cast<uint32_t>(std::max(Call(unitStat_, 0, item, statSockets_, 0), 0));
+		info.socketCount        = static_cast<uint32_t>(std::max(Call(unitStat_, 0, item, statSockets_, 0u), 0));
 		info.socketedItemCount  = 0;
 		if ((Read<uint32_t>(item, unitFlags2_) & flagSocketed_) != 0) {
 			const void* inventory = UnitInventory(item);
@@ -581,7 +581,7 @@ private:
 	HasStateFn      hasState_;
 	ItemIndexFn     itemIsType_;
 	ItemByteFn      sharedStashQuantity_;
-	UnitStatFn      unitStat_;
+	WideUnitStatFn  unitStat_;
 	ItemIntFn       maxStack_;
 	ItemIndexFn     hasFlag_;
 	ItemIntFn       quality_;
@@ -610,7 +610,7 @@ private:
 	int32_t         stateSharedStash_, stateRelocationBlocked_;
 	uint32_t        flagDead_, flagSocketed_;
 	int32_t         itemFlagIdentified_, itemFlagEthereal_, itemTypeGold_;
-	int32_t         statGold_, statQuantity_, statDurability_, statSockets_;
+	uint32_t        statGold_, statQuantity_, statDurability_, statSockets_;
 };
 
 thread_local const ol_item_grid_event* tGridEvent = nullptr;
