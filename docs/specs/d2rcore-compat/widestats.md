@@ -140,8 +140,8 @@ The value written to `list.fullStats` for an op target is computed as follows.
 |---|---|
 | `game.fn.ItemStatCostRow(dataCtx, statId)` | ItemStatCost row or null |
 | `game.fn.StatesRow(dataCtx, stateId)` | States row or null |
-| `game.fn.MonStatsRow(dataCtx, monClass)` | MonStats row or null |
-| `game.fn.MonStats2Row(dataCtx, statsIndex)` | MonStats2 row or null; via `game.field.MonStatsRow.statsIndex` |
+| `game.fn.MonStats2RowOfClass(dataCtx, monClass)` | MonStats2 row of a monster class, or null |
+| `game.fn.get_data_tables(dataCtx)` | the data-table block; its `game.field.data_tables.itemstatcost_count` is the ItemStatCost row count used by every "row count" check below, and `game.field.data_tables.monstats_count` is the MonStats row count |
 | `game.fn.SkillRow(dataCtx, skillId)`, `game.fn.SkillDescRow(dataCtx, skillId)` | the skill row, and the skill-description row of that skill |
 | `game.fn.UnitPlayerClass(unit)` | the player class a flagged monster counts as; ≥ `game.const.PlayerClassCount` when it has none |
 | `game.fn.ItemsRow(dataCtx, classId)`, `game.fn.ItemTypesRow(dataCtx, typeId)` | item rows |
@@ -183,7 +183,8 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.ItemRepairCost(unit, item, arg, cbCtx, mode, kind)` | the game's per-item repair price: `arg` and `mode` are the 1340 arguments, `cbCtx` is passed through, `mode` is the sign-extended i16 as a full i32, `kind` is `game.const.RepairPriceKind`; returns the price as i32 |
 | `game.fn.FindUnit(id, type)`, `game.fn.FindClientUnit(id, type)`, `game.fn.FindServerUnit(game, type, id)` | unit lookup |
 | `game.fn.UnitClient(unit)`, `game.fn.UnitGame(unit)` | associated client / game |
-| `game.fn.GameOfThread()` | game context from the current thread |
+| `game.fn.client_local_player_index()`, `game.fn.client_player_by_index(index)` | the local player's unit on the client, or null |
+| `game.fn.get_launch_parameters()` | the launch parameters block; `game.field.launch_params.data_ctx` is its data-context byte |
 | `game.var.CurrentGame`, `game.var.CurrentClient` | ambient context |
 | `game.fn.SendToClient(client, bytes, len)` | packet out |
 | `game.fn.BitWriter.*`, `game.fn.BitReader.*` | bit stream: init(buf, len), write(v, bits), read(bits), bitPosition, error flag |
@@ -200,7 +201,6 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.SetClientMonsterValue(unit, value)` | client-side monster stat |
 | `game.fn.ConvertMonsterValue(raw)` | raw → display value |
 | `game.fn.SetItemGrantedSkill(unit, itemId, skillId, level, charges, remove)` | charge-based skill grant/revoke |
-| `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)` | advance a BitReader past the game's spawn-packet header |
 | `game.fn.AdvanceUnitSeed(unit)` | advance the unit's random seed; returns the new state |
 | `game.fn.AdvanceItemSeed(item)` | advance the item's seed; return its new 32-bit state |
 | `game.fn.CombatTrace(game, attacker, defender, label)` | diagnostic combat trace |
@@ -1283,11 +1283,16 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 
 ### 10.7 Monster spawn validation
 
-1. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`. It must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` and equal the actual packet length.
-2. `monClass` = the unsigned integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; must be < 32768 and below the MonStats row count. Its MonStats2 row (via `game.field.MonStatsRow.statsIndex`) supplies the component counts, or is absent.
-3. dataCtx: from `game.fn.GameOfThread()` when it resolves a game, else from `game.var.CurrentClient`; neither → false.
-4. Init a BitReader at byte `game.const.MonsterSpawnHeaderStart`: `buffer` = pkt + that offset, `byteCursor` = that offset, `bitCursor` = 0, `bitLen` = total length × 8. Read the game's spawn header with `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)`. It fails when the header needs component counts and the MonStats2 row is absent, or on any read overrun.
-5. Read the §10.6 section with the reader rules, without applying it. Return its result.
+1. The packet starts with `game.const.MonsterSpawnPacketId`. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`; it must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` (both inclusive; the game accepts at most 243 bytes) and must not be at or before `game.const.MonsterSpawnHeaderStart`.
+2. dataCtx: the data context of the unit `game.fn.client_player_by_index(game.fn.client_local_player_index())`. With no local player, the byte at `game.field.launch_params.data_ctx` of `game.fn.get_launch_parameters()`. Neither → false.
+3. `monClass` = the signed integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; it must be ≥ 0 and below `game.field.data_tables.monstats_count`. The 16 component counts are the bytes at `game.field.MonStats2Row.componentCounts` of `game.fn.MonStats2RowOfClass(dataCtx, monClass)`; with no row there are no counts.
+4. Read the spawn header yourself, from a bit reader over the bytes from `game.const.MonsterSpawnHeaderStart` to the total length (cursor 0, least significant bit first, any overrun fails):
+   - 4 bits.
+   - 1 bit A. When A is set, the counts must exist (else false); read 16 fields, field `i` being `bitlength(counts[i] − 1)` bits when `counts[i] > 2`, else 1 bit.
+   - 1 bit B. When B is set: 7 one-bit reads, the third being flag D, then 16 bits if D is set; then up to 10 reads of 8 bits that stop at the first zero (ten non-zero reads fail); then 16 bits; then 1 bit E, and 32 bits if E is set.
+   - 1 bit F. When F is set: 2, 2, 4 and 1 bits.
+   - 1 bit G. When G is set: 31 bits.
+5. Read the §10.6 section from there without applying it: the stream's bit length must be below `game.const.WideStatSectionMaxBits` and its byte cursor below `game.const.WideStatSectionMaxBytes`. Return its result.
 
 **Test vectors**
 
@@ -1308,7 +1313,10 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | P13 | monster reader of P11's output | ReadWideMonsterStatSection | true, no list created |
 | P14 | monster spawn packet with valid header, empty §10.6 section | ValidateWideMonsterSpawnPacket | true |
 | P15 | monster spawn packet with pkt[0] ≠ game.const.MonsterSpawnPacketId | ValidateWideMonsterSpawnPacket | false |
-| P16 | monster spawn packet with monClass ≥ MonStats row count | ValidateWideMonsterSpawnPacket | false |
+| P16 | monster spawn packet with monClass negative or ≥ MonStats row count | ValidateWideMonsterSpawnPacket | false |
+| P16a | header with flag A set and no MonStats2 row | ValidateWideMonsterSpawnPacket | false |
+| P16b | header whose optional blocks A, B, D, E, F and G are set, the byte list holding 9 non-zero bytes | ValidateWideMonsterSpawnPacket | true; with 10 non-zero bytes, false |
+| P16c | no local player; launch parameters give dataCtx 5 | ValidateWideMonsterSpawnPacket | true, and the MonStats2 lookup uses dataCtx 5 |
 | P17 | player; changed-state bitset has bit 9 set; state 9 modifier list has base entry (31, 0) = 50, row sendBits 8, no param bits | SendChangedWideStateStats | one state-stat packet for state 9 containing (31, 0) = 50; changed bitset cleared |
 | P18 | item with stat 72 value 100; encode flag 1, stat 72, value 100, layer 0 | AssignAndSendWideItemStatUpdate | unitSet(item, 72, 0, 100); packet sent to client |
 | N1 | player unit, stat 89, newValue 50 | OnWideClientStatChanged | ClientSetLightRadius(unit, 50) called |
