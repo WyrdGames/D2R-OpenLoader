@@ -5,6 +5,7 @@
  */
 
 #include "frontend.h"
+#include "openloader/compat/d2rcore_fallback.hpp"
 
 #include "openloader/compat/d2rcore_record.h"
 #include "tables_text.h"
@@ -81,6 +82,15 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.const.save_system_slot_stride", OL_CR_BIND_CONST},
     {"game.const.ui_name_token_size", OL_CR_BIND_CONST},
     {"game.const.ui_message_size", OL_CR_BIND_CONST},
+    {nullptr, OL_CR_BIND_FN},
+};
+
+/* The game's original of every wrapper export: with one unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_frontend_required[] = {
+    {"game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning", OL_CR_BIND_FN},
+    {"game.fn.original_LaunchSelectedFrontendCharacterWithEnvironmentWarning", OL_CR_BIND_FN},
+    {"game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FN},
 };
 

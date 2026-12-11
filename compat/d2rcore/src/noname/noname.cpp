@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_noname_stage_abi.hpp"
 #include "openloader/compat/d2rcore_noname_abi.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
@@ -2182,6 +2183,53 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
     {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
     {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
+    /* The game's original of every wrapper export: with one unbound, the host does not attach. */
+    {"game.slot.archive_lookup", OL_CR_BIND_FN},
+    {"game.slot.archive_open", OL_CR_BIND_FN},
+    {"game.slot.archive_open_logged", OL_CR_BIND_FN},
+    {"game.slot.async_cancel_by_id", OL_CR_BIND_FN},
+    {"game.slot.build_layout", OL_CR_BIND_FN},
+    {"game.slot.casc_archive_init", OL_CR_BIND_FN},
+    {"game.slot.casc_fetch_keep", OL_CR_BIND_FN},
+    {"game.slot.casc_file_lookup", OL_CR_BIND_FN},
+    {"game.slot.casc_file_manager", OL_CR_BIND_FN},
+    {"game.slot.casc_file_manifest", OL_CR_BIND_FN},
+    {"game.slot.casc_index_manifest", OL_CR_BIND_FN},
+    {"game.slot.casc_make_resident_req", OL_CR_BIND_FN},
+    {"game.slot.casc_make_resident_wait", OL_CR_BIND_FN},
+    {"game.slot.casc_materialize", OL_CR_BIND_FN},
+    {"game.slot.casc_metadata_batch", OL_CR_BIND_FN},
+    {"game.slot.casc_open_tact", OL_CR_BIND_FN},
+    {"game.slot.casc_prefetch_summary", OL_CR_BIND_FN},
+    {"game.slot.casc_progress_cb", OL_CR_BIND_FN},
+    {"game.slot.casc_residency", OL_CR_BIND_FN},
+    {"game.slot.casc_resolve_metadata", OL_CR_BIND_FN},
+    {"game.slot.casc_selected_files", OL_CR_BIND_FN},
+    {"game.slot.casc_tvfs_parse", OL_CR_BIND_FN},
+    {"game.slot.data_request_complete", OL_CR_BIND_FN},
+    {"game.slot.dispatch_inbound", OL_CR_BIND_FN},
+    {"game.slot.dispatch_outbound", OL_CR_BIND_FN},
+    {"game.slot.draw_name_icon", OL_CR_BIND_FN},
+    {"game.slot.encounter_1070", OL_CR_BIND_FN},
+    {"game.slot.excel_read_archive", OL_CR_BIND_FN},
+    {"game.slot.frame_passthrough", OL_CR_BIND_FN},
+    {"game.slot.host_getter_original", OL_CR_BIND_FN},
+    {"game.slot.host_param_original", OL_CR_BIND_FN},
+    {"game.slot.inventory_grid", OL_CR_BIND_FN},
+    {"game.slot.load_controller_layout", OL_CR_BIND_FN},
+    {"game.slot.load_panel", OL_CR_BIND_FN},
+    {"game.slot.load_string_file", OL_CR_BIND_FN},
+    {"game.slot.monster_death_original", OL_CR_BIND_FN},
+    {"game.slot.protocol_original", OL_CR_BIND_FN},
+    {"game.slot.query_1135", OL_CR_BIND_FN},
+    {"game.slot.release_1135", OL_CR_BIND_FN},
+    {"game.slot.suppressed_118", OL_CR_BIND_FN},
+    {"game.slot.suppressed_119", OL_CR_BIND_FN},
+    {"game.slot.suppressed_120", OL_CR_BIND_FN},
+    {"game.slot.suppressed_195", OL_CR_BIND_FN},
+    {"game.slot.unit_state_1072", OL_CR_BIND_FN},
+    {"game.slot.write_original", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FN},
 };
 
