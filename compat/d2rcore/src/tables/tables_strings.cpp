@@ -19,9 +19,10 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Indexed by game.fn.get_language(): the game's own language order, not the JSON field order.
 constexpr const char* kLanguageCodes[13] = {
-    "enUS", "zhTW", "deDE", "esES", "frFR", "itIT", "koKR",
-    "plPL", "esMX", "jaJP", "ptBR", "ruRU", "zhCN",
+    "enUS", "deDE", "esES", "frFR", "itIT", "koKR", "plPL",
+    "ruRU", "zhCN", "zhTW", "esMX", "jaJP", "ptBR",
 };
 constexpr size_t kMaxResourceBytes = size_t{64} << 20;
 constexpr size_t kMaxTotalBytes = size_t{512} << 20;
@@ -413,7 +414,8 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
     }
 
     for (const auto& [qk, claim] : overrides) {
-        if (!st.by_key.count(qk) && !defined_in.count(qk)) {
+        const bool native = qk.compare(0, 4, "d2r:") == 0 && st.by_key.count(qk);
+        if (!native && !defined_in.count(qk)) {
             err = claim.path + ": override targets unknown string '" + qk + "'";
             return false;
         }

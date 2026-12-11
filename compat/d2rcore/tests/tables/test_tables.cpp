@@ -3055,6 +3055,11 @@ static void test_string_import_errors() {
     }, err));
     CR_CHECK(!st.by_key.count("d2r:Native"));
     CR_CHECK(st.by_key["d2r:strOk"].text == "Native mod");
+
+    // Only imported native d2r strings exempt an override; a definition left by an earlier rebuild does not.
+    st.by_key["d2r:strOk"].text = "Ok";
+    fails({src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"plug-a:Title\", \"enUS\": \"x\"}]")},
+          "o.json: override targets unknown string 'plug-a:Title'");
     reset_store0();
 }
 
@@ -3079,6 +3084,9 @@ static void test_string_import_metadata() {
     CR_CHECK(!is_strings_resource("data/local/lng/strings/text.txt"));
     CR_CHECK(std::strcmp(language_code(0), "enUS") == 0);
     CR_CHECK(std::strcmp(language_code(99), "enUS") == 0);
+    CR_CHECK(std::strcmp(language_code(1), "deDE") == 0);
+    CR_CHECK(std::strcmp(language_code(9), "zhTW") == 0);
+    CR_CHECK(std::strcmp(language_code(12), "ptBR") == 0);
 }
 
 namespace {
