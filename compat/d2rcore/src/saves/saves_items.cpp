@@ -168,8 +168,8 @@ static int32_t WriteItemFormatMagicAffix(void* writer, uint32_t value, uint32_t 
     return value <= 0x7FFu ? bit_write(writer, value, bits) : fail_write(writer);
 }
 
-/* 1208: rcx is the item; the serializer's bit writer arrives in the sixth argument slot. */
-static void WriteItemFormatSetUniqueId(void* item, void*, void*, void*, void*, void* writer) {
+/* 1208: rcx is the item; writer arrives in slot 6 and MSVC returns with r14 == writer via saves_1208.asm. */
+extern "C" void ol_cr_saves_write_set_unique_id(void* item, void* writer) {
     if (write_refused()) return;
     bool wide = write_wide();
     uint32_t bits = wide ? kWideSetUniqueBits : kRetailSetUniqueBits;
@@ -190,6 +190,14 @@ static void WriteItemFormatSetUniqueId(void* item, void*, void*, void*, void*, v
     }
     bit_write(writer, static_cast<uint32_t>(id), bits);
 }
+
+#if defined(_MSC_VER)
+extern "C" void ol_cr_saves_1208_entry(void);
+#else
+static void WriteItemFormatSetUniqueId(void* item, void*, void*, void*, void*, void* writer) {
+    ol_cr_saves_write_set_unique_id(item, writer);
+}
+#endif
 
 /* 1236 */
 static int32_t WriteItemFormatRareName(void* writer, uint32_t value, uint32_t bits) {
@@ -340,7 +348,11 @@ void register_item_exports(ol_cr_export_table_t* t) {
         {1059, "WriteItemSaveStatId", reinterpret_cast<void (*)(void)>(&WriteItemSaveStatId)},
         {1060, "WritePlayerSaveStatId", reinterpret_cast<void (*)(void)>(&WritePlayerSaveStatId)},
         {1207, "ReadItemFormatFlags", reinterpret_cast<void (*)(void)>(&ReadItemFormatFlags)},
+#if defined(_MSC_VER)
+        {1208, "WriteItemFormatSetUniqueId", &ol_cr_saves_1208_entry},
+#else
         {1208, "WriteItemFormatSetUniqueId", reinterpret_cast<void (*)(void)>(&WriteItemFormatSetUniqueId)},
+#endif
         {1209, "ReadItemFormatIdentity", reinterpret_cast<void (*)(void)>(&ReadItemFormatIdentity)},
         {1211, "DecodeItem", reinterpret_cast<void (*)(void)>(&DecodeItem)},
         {1212, "ReadItemHeader", reinterpret_cast<void (*)(void)>(&ReadItemHeader)},
