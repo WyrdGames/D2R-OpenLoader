@@ -32,11 +32,15 @@ struct Call {
     size_t recorded_args = kArgSlots;
     std::array<uint64_t, 4> x{};
     std::map<int, Dump> in;
+    std::map<std::string, Dump> hidden;
+    std::vector<Dump> sub;
     bool has_ret = false;
     uint64_t rax = 0;
     uint64_t x0 = 0;
     std::string ret_error;
     std::map<int, Dump> out;
+    std::map<std::string, Dump> hidden_out;
+    std::vector<Dump> sub_out;
     std::string unwind;
     std::string_view phase = kPhases[0];
     std::optional<uint64_t> parent_seq;

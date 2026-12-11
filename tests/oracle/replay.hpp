@@ -56,6 +56,9 @@ struct OrdinalRule {
     bool needs_prepared_game = false;
     // A recorded success of this call leaves the game prepared for the `needs_prepared_game` calls after it.
     bool prepares_game = false;
+    // Hidden register name (from "hidden") mapped onto hidden_arg when captured; absent stays unreplayable.
+    const char *hidden_reg = nullptr;
+    int hidden_arg = -1;
 };
 
 const OrdinalRule *ordinal_rule(uint32_t ord);
@@ -126,6 +129,7 @@ public:
     uint64_t reserve(uint64_t p, size_t n);
     void store(uint64_t rec, const std::vector<uint8_t> &bytes);
     bool covers(uint64_t rec, size_t n) const;
+    size_t span_from(uint64_t rec) const;
     void begin_call();
 
 private:
@@ -178,7 +182,9 @@ private:
     };
     Outcome step_call(const Call &c, RawPointers *raw);
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
-    uint64_t resolve(uint64_t v);
+    uint64_t resolve(uint64_t v) const;
+    uint64_t resolve_embedded(uint64_t v) const;
+    void relocate_bytes(uint8_t *dst, const uint8_t *src, size_t n) const;
     std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
     std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const;
     bool bound_value(const Bound &b, int *out) const;

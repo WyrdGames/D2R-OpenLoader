@@ -8,6 +8,10 @@
 #include "trace.hpp"
 #include "value_bindings.hpp"
 
+#include "openloader/compat/d2rcore_compose.h"
+
+extern "C" uint32_t ol_cr_noname_1344_row_check(const char *cursor, const void *reader_ptr);
+
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -1636,6 +1640,206 @@ void test_fake_game_registration_and_resize() {
     CHECK(v.data == nullptr && v.size == 0);
     ol_cr_bindings_destroy(b);
 }
+struct ViewTarget {
+    const char *data;
+    uint64_t len;
+};
+
+uint32_t sum_view_bytes(const ViewTarget *v) {
+    if (!v || !v->data) return 0;
+    uint32_t s = 0;
+    for (uint64_t i = 0; i < v->len; ++i) s += static_cast<uint8_t>(v->data[i]);
+    return s;
+}
+
+struct ContainerStruct {
+    uint64_t count;
+    const uint8_t *entries;
+};
+
+int64_t entry_offset_and_touch(ContainerStruct *c, const uint8_t *elem) {
+    if (!c || !c->entries || !elem) return -1;
+    c->count += 1;
+    return elem - c->entries;
+}
+
+uint64_t read_nested_ptr(const uint64_t *outer) {
+    const auto *mid = reinterpret_cast<const uint64_t *>(outer[0]);
+    return mid[0];
+}
+
+void test_hidden_and_sub_parsing() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_hidden_" + std::to_string(getpid()));
+    fs::create_directories(dir);
+    fs::path tr_path = dir / "trace.jsonl";
+    {
+        std::ofstream f(tr_path);
+        f << "{\"k\":\"call\",\"seq\":1,\"tid\":7,\"depth\":0,\"ord\":1344,\"t\":10,"
+          << "\"a\":[\"0x20001010\",\"0x0\",\"0x0\",\"0x0\"],\"s\":[],\"x\":[\"0x0\",\"0x0\",\"0x0\",\"0x0\"],"
+          << "\"in\":{\"0\":{\"p\":\"0x20001010\",\"n\":4,\"hex\":\"45787000\"}},"
+          << "\"hidden\":{\"rsi\":{\"p\":\"0x30001000\",\"n\":4,\"hex\":\"01020304\"}},"
+          << "\"sub\":[{\"p\":\"0x20001000\",\"n\":4,\"hex\":\"636f6c00\"}]}\n";
+        f << "{\"k\":\"ret\",\"seq\":1,\"tid\":7,\"ord\":1344,\"t\":20,\"rax\":\"0x1\",\"x0\":\"0x0\","
+          << "\"hidden_out\":{\"rsi\":{\"p\":\"0x30001000\",\"n\":4,\"hex\":\"01020305\"}},"
+          << "\"sub_out\":[{\"p\":\"0x20001000\",\"n\":4,\"hex\":\"636f6c00\"}]}\n";
+    }
+    oracle::TracePaths paths;
+    oracle::Trace tr;
+    std::string err;
+    CHECK(oracle::resolve_paths(tr_path.string(), &paths, &err));
+    CHECK(oracle::load_trace(paths, &tr, &err));
+    CHECK(tr.calls.size() == 1);
+    const oracle::Call &c = tr.calls[0];
+    CHECK(c.hidden.count("rsi") == 1 && c.hidden.at("rsi").p == 0x30001000ULL && c.hidden.at("rsi").bytes.size() == 4);
+    CHECK(c.hidden_out.count("rsi") == 1 && c.hidden_out.at("rsi").bytes[3] == 5);
+    CHECK(c.sub.size() == 1 && c.sub[0].p == 0x20001000ULL && c.sub[0].bytes.size() == 4);
+    CHECK(c.sub_out.size() == 1 && c.sub_out[0].p == 0x20001000ULL);
+    fs::remove_all(dir);
+}
+
+void test_ordinal_1344_replay() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1344, "TxtExpansionRowTest",
+                                reinterpret_cast<void (*)(void)>(&ol_cr_noname_1344_row_check));
+    oracle::Protos protos = oracle::Protos::builtin();
+    oracle::Engine e(t, {}, protos);
+
+    auto make_reader = [](uint64_t base, uint64_t size, uint32_t cols) {
+        std::vector<uint8_t> buf(40, 0);
+        std::memcpy(buf.data() + 0, &base, sizeof base);
+        std::memcpy(buf.data() + 8, &size, sizeof size);
+        std::memcpy(buf.data() + 0x24, &cols, sizeof cols);
+        return buf;
+    };
+
+    // Missing reader->base dump stays unreplayable instead of faulting or fabricating header bytes.
+    {
+        oracle::Call c = plain_call(1, 1344, 1);
+        c.a[0] = 0x20001020ULL;
+        c.a[1] = 0x11111111ULL;
+        c.in[0] = oracle::Dump{0x20001020ULL, {'f', 'o', 'o', '\0'}};
+        c.hidden["rsi"] = oracle::Dump{0x30001000ULL, make_reader(0x20001000ULL, 0x1000, 2)};
+        oracle::Outcome o = e.step(c, nullptr);
+        CHECK(o.status == oracle::kUnreplayable && o.detail.find("reader->base") != std::string::npos);
+    }
+
+    // Header has a *comment column first and a real column second; row at offset 500 matches "Expansion" -> returns 0.
+    {
+        const uint64_t base = 0x20001000ULL;
+        const uint64_t cur = base + 500;
+        oracle::Call c = plain_call(2, 1344, 0);
+        c.a[0] = cur;
+        c.a[1] = 0xdeadbeefULL;
+        std::string hdr("*note\0Name\0\n", 12);
+        std::string row("skip\0Expansion\0\n", 16);
+        c.in[0] = oracle::Dump{cur, std::vector<uint8_t>(row.begin(), row.end())};
+        c.hidden["rsi"] = oracle::Dump{0x30001000ULL, make_reader(base, 0x4000, 2)};
+        c.sub.push_back(oracle::Dump{base, std::vector<uint8_t>(hdr.begin(), hdr.end())});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+
+        c.seq = 3;
+        c.rax = 1;
+        CHECK(e.step(c, nullptr).status == oracle::kDiffer);
+    }
+
+    // Non-Expansion row returns 1 and matches recorded 1.
+    {
+        const uint64_t base = 0x20002000ULL;
+        const uint64_t cur = base + 16;
+        oracle::Call c = plain_call(4, 1344, 1);
+        c.a[0] = cur;
+        c.a[1] = 0xdeadbeefULL;
+        std::string hdr("Name\0Val\0\n", 10);
+        std::string row("cursor_pass\0hd\0\n", 16);
+        c.in[0] = oracle::Dump{cur, std::vector<uint8_t>(row.begin(), row.end())};
+        c.hidden["rsi"] = oracle::Dump{0x30002000ULL, make_reader(base, 0x4000, 2)};
+        c.sub.push_back(oracle::Dump{base, std::vector<uint8_t>(hdr.begin(), hdr.end())});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+    }
+
+    ol_cr_export_table_destroy(t);
+}
+
+void test_secondary_pointer_chasing() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9801, "SumView", reinterpret_cast<void (*)(void)>(&sum_view_bytes));
+    ol_cr_export_table_register(t, 9802, "EntryOff", reinterpret_cast<void (*)(void)>(&entry_offset_and_touch));
+    ol_cr_export_table_register(t, 9803, "NestedPtr", reinterpret_cast<void (*)(void)>(&read_nested_ptr));
+    oracle::Protos protos;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "9801":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"uint32_t"},
+              "args":[{"kind":"ptr","type":"const void *"}]},
+      "9802":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},
+              "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"const void *"}]},
+      "9803":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+              "args":[{"kind":"ptr","type":"const void *"}]}
+    }})J";
+    std::string err;
+    CHECK(protos.load_sigtable_text(table, &err));
+    oracle::Engine e(t, {}, protos);
+
+    // str_view-like struct whose embedded data pointer targets a "sub" dump.
+    {
+        const uint64_t view_p = 0x40001000ULL;
+        const uint64_t data_p = 0x40002000ULL;
+        std::vector<uint8_t> view_bytes(16, 0);
+        uint64_t len = 4;
+        std::memcpy(view_bytes.data() + 0, &data_p, 8);
+        std::memcpy(view_bytes.data() + 8, &len, 8);
+        oracle::Call c = plain_call(1, 9801, 'A' + 'B' + 'C' + 'D');
+        c.a[0] = view_p;
+        c.in[0] = oracle::Dump{view_p, view_bytes};
+        c.sub.push_back(oracle::Dump{data_p, {'A', 'B', 'C', 'D'}});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+    }
+
+    // Embedded pointer into a coalesced region with an interior pointer arg + out-buffer comparison with relocated pointer.
+    {
+        const uint64_t cont_p = 0x50001000ULL;
+        const uint64_t arr_p = 0x50002000ULL;
+        const uint64_t elem_p = arr_p + 32;
+        std::vector<uint8_t> in_cont(16, 0), out_cont(16, 0);
+        uint64_t cnt0 = 7, cnt1 = 8;
+        std::memcpy(in_cont.data() + 0, &cnt0, 8);
+        std::memcpy(in_cont.data() + 8, &arr_p, 8);
+        std::memcpy(out_cont.data() + 0, &cnt1, 8);
+        std::memcpy(out_cont.data() + 8, &arr_p, 8);
+        oracle::Call c = plain_call(2, 9802, 32);
+        c.a[0] = cont_p;
+        c.a[1] = elem_p;
+        c.in[0] = oracle::Dump{cont_p, in_cont};
+        c.in[1] = oracle::Dump{elem_p, std::vector<uint8_t>(32, 0x11)};
+        c.sub.push_back(oracle::Dump{arr_p, std::vector<uint8_t>(64, 0x22)});
+        c.out[0] = oracle::Dump{cont_p, out_cont};
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+
+        // Real difference in out[0] is still caught.
+        c.seq = 3;
+        uint64_t wrong_cnt = 99;
+        std::memcpy(c.out[0].bytes.data() + 0, &wrong_cnt, 8);
+        CHECK(e.step(c, nullptr).status == oracle::kDiffer);
+    }
+
+    // Depth-1 limit: pointers inside a "sub" dump are NOT relocated even when they match another dump.
+    {
+        const uint64_t outer_p = 0x60001000ULL;
+        const uint64_t mid_p = 0x60002000ULL;
+        const uint64_t leaf_p = 0x60003000ULL;
+        std::vector<uint8_t> outer_b(8, 0), mid_b(8, 0);
+        std::memcpy(outer_b.data(), &mid_p, 8);
+        std::memcpy(mid_b.data(), &leaf_p, 8);
+        oracle::Call c = plain_call(4, 9803, leaf_p);
+        c.a[0] = outer_p;
+        c.in[0] = oracle::Dump{outer_p, outer_b};
+        c.sub.push_back(oracle::Dump{mid_p, mid_b});
+        c.sub.push_back(oracle::Dump{leaf_p, std::vector<uint8_t>(8, 0xAB)});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+    }
+
+    ol_cr_export_table_destroy(t);
+}
+
 } // namespace
 
 int main() {
@@ -1669,6 +1873,9 @@ int main() {
     test_runner_verdicts();
     test_guard_isolation();
     test_guard_isolation_retry_stays_local();
+    test_hidden_and_sub_parsing();
+    test_ordinal_1344_replay();
+    test_secondary_pointer_chasing();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }
