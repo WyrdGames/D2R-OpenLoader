@@ -1841,7 +1841,7 @@ def load_private_rules(path: Path, top: Optional[Path], root: Path) -> list:
     rules: list = []
     category = ""
     try:
-        lines = resolved.read_text(encoding="utf-8").splitlines()
+        lines = resolved.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError):
         raise ScrubError("private pattern file is not readable UTF-8") from None
     for lineno, raw in enumerate(lines, 1):
@@ -1861,6 +1861,8 @@ def load_private_rules(path: Path, top: Optional[Path], root: Path) -> list:
             raise ScrubError(f"private pattern file line {lineno}: invalid regular expression") from None
         if rules[-1].regex.search(""):
             raise ScrubError(f"private pattern file line {lineno}: pattern matches the empty string")
+    if not rules:
+        raise ScrubError("private pattern file loaded 0 patterns (empty, comments only, or an unfilled template)")
     return rules
 
 
@@ -1884,6 +1886,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--message-file", help="scan a commit message file and the author identity (commit-msg)")
     p.add_argument("--private-patterns", help="local-only private pattern file kept outside the repository")
+    p.add_argument(
+        "--require-private", action="store_true",
+        help="fail unless a private pattern file is supplied (flag or SCRUB_PRIVATE_PATTERNS) and loads at least one pattern (git hooks)",
+    )
     p.add_argument(
         "--img-free", action="store_true",
         help="run only the image-related rule families (IMG-FREE gate); takes no private patterns, --history or --message-file",
@@ -1925,7 +1931,7 @@ def run_pre_push(top: Path, private_rules: Sequence[Rule], stdin, out, remote_ur
     )
     print(f"scrub: {len(commits)} commit(s) audited", file=out)
     print(f"scrub: {blob_count} historical file version(s) scanned", file=out)
-    print(f"scrub: {len(private_rules)} private pattern(s) loaded, 0 file(s) scanned", file=out)
+    print(f"scrub: {len(private_rules)} private pattern(s) loaded", file=out)
     return _emit_result(scrubber, violations, out)
 
 
@@ -1934,6 +1940,7 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
     top = find_toplevel(root)
     if args.img_free and (
         args.private_patterns or os.environ.get(PRIVATE_ENV_VAR) or args.history or args.message_file or args.pre_push
+        or args.require_private
     ):
         raise ScrubError("--img-free cannot be combined with private patterns, --history, --message-file or --pre-push")
     if args.remote_url is not None and not args.pre_push:
@@ -1951,6 +1958,8 @@ def run(args: argparse.Namespace, out, stdin=None) -> int:
     private_path = args.private_patterns or os.environ.get(PRIVATE_ENV_VAR)
     if private_path and running_in_ci():
         raise ScrubError("private patterns are local-only: refusing to run them in CI (CI or GITHUB_ACTIONS is set)")
+    if args.require_private and not private_path:
+        raise ScrubError(f"private patterns are required: export {PRIVATE_ENV_VAR} (exported, not just assigned) as an existing pattern file outside the repository")
     private_rules = load_private_rules(Path(private_path), top, root) if private_path else []
     if args.pre_push:
         assert top is not None
