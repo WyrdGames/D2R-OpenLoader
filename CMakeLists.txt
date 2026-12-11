@@ -49,6 +49,7 @@ foreach(dir IN ITEMS
   services/net/wire
   services/replication
   services/units
+  services/gamedata/mpq
   services/gamedata/v1
   services/frontend/v1
   services/localization/v1
