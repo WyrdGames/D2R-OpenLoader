@@ -15,6 +15,7 @@ add_library(ol_oracle_replay_lib STATIC
   binding_hook.cpp
   value_bindings.cpp
   table_rows.cpp
+  statlist_graph.cpp
 )
 target_include_directories(ol_oracle_replay_lib PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
