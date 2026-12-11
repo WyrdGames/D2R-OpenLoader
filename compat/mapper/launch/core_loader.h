@@ -2,13 +2,19 @@
 #ifndef OL_MAPPER_CORE_LOADER_H
 #define OL_MAPPER_CORE_LOADER_H
 
-#ifdef _WIN32
+#include <string>
+#include <string_view>
 
+#ifdef _WIN32
 #include <openloader/host/attach.h>
 #include <cstdint>
-#include <string>
+#endif
 
 namespace ol::mapper {
+
+bool buildCoreDllPath(std::string_view dir, std::u16string& out);
+
+#ifdef _WIN32
 
 struct CoreModule {
     void*                              handle{nullptr};
@@ -27,7 +33,8 @@ struct CoreLoadResult {
 CoreLoadResult loadCore(const std::string& dir);
 void unloadCore(CoreModule& m);
 
+#endif // _WIN32
+
 } // namespace ol::mapper
 
-#endif // _WIN32
 #endif

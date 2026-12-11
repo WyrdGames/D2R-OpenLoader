@@ -118,6 +118,8 @@ if(OPENLOADER_BUILD_TESTS)
     tests/test_relocations.cpp
     tests/test_image_guard.cpp
     tests/test_cli.cpp
+    tests/test_core_loader.cpp
+    launch/core_loader.cpp
     tests/test_game_data.cpp
     tests/test_imports.cpp
     tests/test_mapping.cpp
@@ -134,6 +136,7 @@ if(OPENLOADER_BUILD_TESTS)
 
   target_include_directories(ol_mapper_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    "${CMAKE_CURRENT_SOURCE_DIR}/launch"
     "${OL_SDK_INCLUDE}"
   )
 
