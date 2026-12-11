@@ -6,6 +6,11 @@ add_library(ol_core STATIC
     src/core.cpp
     src/crash_dump.cpp
     src/discovery.cpp
+    src/families/data.cpp
+    src/families/items.cpp
+    src/families/network.cpp
+    src/families/overlay.cpp
+    src/families/ui.cpp
     src/file_hash.cpp
     src/load_order.cpp
     src/log.cpp

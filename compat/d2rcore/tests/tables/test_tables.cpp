@@ -1245,6 +1245,38 @@ static void test_v46_v47() {
     st.by_key.clear();
 }
 
+static void test_v46_platform_variants() {
+    auto fn = get_exp<const char*(const void*)>(1201);
+    auto& st = get_store(0);
+    st.by_key["d2r:Hello"]       = {"Hi", 0, false};
+    st.by_key["d2r:Hello_xbox"]  = {"Hi Xbox", 0, false};
+    st.by_key["d2r:Hello_ps5"]   = {"Hi PS5", 0, false};
+    FakeStrView sv{"Hello", 5};
+    const bool saved_ui = g_lp.controller_ui;
+    const int saved_kind = g_controller_kind;
+    struct Row { bool ui; int kind; const char* want; };
+    const Row rows[] = {
+        {false, 3, "Hi"},      // controller UI off: the plain text
+        {true, 3, "Hi PS5"},   // kind 3 -> _ps5
+        {true, 0, "Hi Xbox"},  // kinds 0 and 8 -> _xbox
+        {true, 8, "Hi Xbox"},
+        {true, 2, "Hi"},       // no _ps4 text: falls back to the plain text
+        {true, 5, "Hi"},       // kinds 4..7 -> _switch, absent here
+        {true, 1, "Hi"},       // a kind with no suffix
+    };
+    for (const Row& row : rows) {
+        g_lp.controller_ui = row.ui;
+        g_controller_kind = row.kind;
+        { INTERCEPT_BEGIN()
+            CR_CHECK(std::strcmp(fn(&sv), row.want) == 0);
+          INTERCEPT_EXPECT_OK()
+        }
+    }
+    g_lp.controller_ui = saved_ui;
+    g_controller_kind = saved_kind;
+    st.by_key.clear();
+}
+
 static void test_v48_v50() {
     auto fn = get_exp<uint32_t(const void*)>(1203);
     auto& st = get_store(0);
@@ -2204,6 +2236,24 @@ static void test_v79_v80() {
     st.by_key.clear(); st.id_to_key.clear(); st.id_text_cache.clear();
 }
 
+static void test_v79_pointer_identity() {
+    auto fn = get_exp<const char*(uint32_t)>(1202);
+    auto& st = get_store(0);
+    st.by_key["d2r:A"] = {"Alpha", 1, true};
+    st.by_key["d2r:B"] = {"Beta", 2, true};
+    st.id_to_key[1] = "d2r:A";
+    st.id_to_key[2] = "d2r:B";
+    { INTERCEPT_BEGIN()
+        const char* a = fn(1);
+        const char* b = fn(2);
+        CR_CHECK(a != b);
+        CR_CHECK(fn(1) == a && fn(2) == b);
+        CR_CHECK(std::strcmp(a, "Alpha") == 0 && std::strcmp(b, "Beta") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    st.by_key.clear(); st.id_to_key.clear(); st.id_text_cache.clear();
+}
+
 // =====================================================================
 // Main
 // =====================================================================
@@ -2873,6 +2923,7 @@ int main() {
     test_v40_v42();
     test_v43_v45();
     test_v46_v47();
+    test_v46_platform_variants();
     test_v48_v50();
     test_v51();
     test_v52_v53();
@@ -2897,6 +2948,7 @@ int main() {
     test_v75_v76();
     test_v77_v78();
     test_v79_v80();
+    test_v79_pointer_identity();
     test_load_excel_table_forwards();
     test_load_excel_table_forces_txt();
     test_charstats_two_handed_capture();

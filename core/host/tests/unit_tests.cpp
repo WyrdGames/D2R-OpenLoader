@@ -18,6 +18,8 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "test_support.h"
 
@@ -408,6 +410,41 @@ D2RL::ConsoleCommandResult __cdecl NoopCommand(D2R::Game::Client*, const D2RL::C
 	return D2RL::ConsoleCommandResult::Handled;
 }
 
+void TestLogConsoleBackend() {
+	struct Lines final : LogSink {
+		std::vector<std::pair<LogLevel, std::string>> lines;
+		void Write(LogLevel level, std::string_view message) noexcept override { lines.emplace_back(level, std::string(message)); }
+	} log;
+	LogConsoleBackend console(log);
+
+	D2RL::PluginContext context {};
+	context.pluginId = "example.plugin";
+	console.WriteMessage(&context, "hello", D2RL::ConsoleMessageKind::Output);
+	console.WriteMessage(&context, "careful", D2RL::ConsoleMessageKind::Warning);
+	console.WriteMessage(nullptr, "broken", D2RL::ConsoleMessageKind::Error);
+	CHECK_EQ(log.lines.size(), size_t {3});
+	CHECK(log.lines[0].first == LogLevel::Info && log.lines[0].second == "[console] [example.plugin] hello");
+	CHECK(log.lines[1].first == LogLevel::Warn && log.lines[1].second == "[console] [example.plugin] careful");
+	CHECK(log.lines[2].first == LogLevel::Error && log.lines[2].second == "[console] broken");
+
+	ConsoleCommandRecord first;
+	first.name    = "example.first";
+	first.aliases = "ef,e1";
+	first.token   = 1;
+	CHECK(console.RegisterCommand(first));
+	CHECK(console.Has("example.first") && console.Has("ef") && console.Has("e1"));
+	ConsoleCommandRecord clash;
+	clash.name  = "example.second";
+	clash.aliases = "ef";
+	clash.token = 2;
+	CHECK(!console.RegisterCommand(clash));
+	CHECK(!console.Has("example.second"));
+	CHECK(!console.Execute("missing arg"));
+	console.UnregisterCommand(1);
+	CHECK(!console.Has("example.first") && !console.Has("ef"));
+	CHECK(console.RegisterCommand(clash));
+}
+
 void TestConsoleRegistration() {
 	ConsoleCommandRecord record;
 	auto                 registration = D2RL::MakeConsoleCommand("name", NoopCommand, "desc");
@@ -499,6 +536,7 @@ int main() {
 	TestServiceRegistry();
 	TestUnloadOrder();
 	TestConsoleRegistration();
+	TestLogConsoleBackend();
 	TestScopes();
 	TestEnumerationJoinAndOrder();
 	TestApiTable();

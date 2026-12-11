@@ -48,12 +48,9 @@ bool CopyConsoleRegistration(const D2RL::ConsoleCommandRegistration* registratio
 	return true;
 }
 
-bool InMemoryConsoleBackend::RegisterCommand(const ConsoleCommandRecord& record) noexcept {
+bool ConsoleCommandTable::Add(const ConsoleCommandRecord& record) noexcept {
 	try {
 		std::lock_guard lock(mutex_);
-		if (reject_) {
-			return false;
-		}
 		std::vector<std::string> names {record.name};
 		for (auto& alias : SplitAliases(record.aliases)) {
 			names.push_back(std::move(alias));
@@ -73,22 +70,13 @@ bool InMemoryConsoleBackend::RegisterCommand(const ConsoleCommandRecord& record)
 	}
 }
 
-void InMemoryConsoleBackend::UnregisterCommand(uint64_t token) noexcept {
+void ConsoleCommandTable::Remove(uint64_t token) noexcept {
 	std::lock_guard lock(mutex_);
 	std::erase_if(names_, [token](const auto& entry) { return entry.second == token; });
 	commands_.erase(token);
 }
 
-void InMemoryConsoleBackend::WriteMessage(const D2RL::PluginContext* plugin, std::string_view message,
-                                          D2RL::ConsoleMessageKind kind) noexcept {
-	try {
-		std::lock_guard lock(mutex_);
-		messages_.push_back(Message {plugin, std::string(message), kind});
-	} catch (...) {
-	}
-}
-
-bool InMemoryConsoleBackend::Execute(std::string_view input, D2RL::ConsoleCommandResult* result) {
+bool ConsoleCommandTable::Execute(std::string_view input, D2RL::ConsoleCommandResult* result) {
 	size_t start = 0;
 	while (start < input.size() && (input[start] == ' ' || input[start] == '\t')) {
 		++start;
@@ -113,8 +101,6 @@ bool InMemoryConsoleBackend::Execute(std::string_view input, D2RL::ConsoleComman
 	if (core == nullptr) {
 		return false;
 	}
-	// An alias runs under the command's own name, as the reference console
-	// resolves it before DispatchPluginConsoleCommand.
 	size_t args = end;
 	while (args < input.size() && (input[args] == ' ' || input[args] == '\t')) {
 		++args;
@@ -127,9 +113,26 @@ bool InMemoryConsoleBackend::Execute(std::string_view input, D2RL::ConsoleComman
 	return true;
 }
 
-bool InMemoryConsoleBackend::Has(std::string_view name) const {
+bool ConsoleCommandTable::Has(std::string_view name) const {
 	std::lock_guard lock(mutex_);
 	return names_.contains(std::string(name));
+}
+
+bool InMemoryConsoleBackend::RegisterCommand(const ConsoleCommandRecord& record) noexcept {
+	return !reject_ && table_.Add(record);
+}
+
+void InMemoryConsoleBackend::UnregisterCommand(uint64_t token) noexcept {
+	table_.Remove(token);
+}
+
+void InMemoryConsoleBackend::WriteMessage(const D2RL::PluginContext* plugin, std::string_view message,
+                                          D2RL::ConsoleMessageKind kind) noexcept {
+	try {
+		std::lock_guard lock(mutex_);
+		messages_.push_back(Message {plugin, std::string(message), kind});
+	} catch (...) {
+	}
 }
 
 std::vector<InMemoryConsoleBackend::Message> InMemoryConsoleBackend::Messages() const {
@@ -140,6 +143,22 @@ std::vector<InMemoryConsoleBackend::Message> InMemoryConsoleBackend::Messages() 
 void InMemoryConsoleBackend::ClearMessages() {
 	std::lock_guard lock(mutex_);
 	messages_.clear();
+}
+
+void LogConsoleBackend::WriteMessage(const D2RL::PluginContext* plugin, std::string_view message,
+                                     D2RL::ConsoleMessageKind kind) noexcept {
+	try {
+		std::string line = "[console] ";
+		if (plugin != nullptr && plugin->pluginId != nullptr) {
+			line += std::string("[") + plugin->pluginId + "] ";
+		}
+		line += message;
+		const LogLevel level = kind == D2RL::ConsoleMessageKind::Error     ? LogLevel::Error
+		                       : kind == D2RL::ConsoleMessageKind::Warning ? LogLevel::Warn
+		                                                                   : LogLevel::Info;
+		log_.Write(level, line);
+	} catch (...) {
+	}
 }
 
 }
