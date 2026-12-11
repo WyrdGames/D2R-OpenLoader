@@ -10,6 +10,7 @@
  */
 
 #include "cr_harness.hpp"
+#include "other.hpp"
 #include "saves_internal.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
@@ -184,6 +185,10 @@ uint32_t fake_bit_read(void* s, uint32_t bits) {
         return 0;
     }
     return st->get(bits);
+}
+
+uint32_t fake_bit_read_4(void* s, uint32_t bits, uint64_t, uint64_t) {
+    return fake_bit_read(s, bits);
 }
 
 void fake_bit_write(void* s, uint32_t value, uint32_t bits) {
@@ -4175,6 +4180,196 @@ void test_V290_truncated_stash_refused() {
     resolve_bindings(g_bindings->get(), g_exports);
 }
 
+using ReadPlayerStatIdFn = uint32_t(void*, uint32_t, uint64_t, uint64_t);
+
+struct CharSelectTestState {
+    ReadPlayerStatIdFn* readStatId = nullptr;
+    std::vector<uint8_t> file;
+    size_t headerLen = 0;
+    size_t skillBytes = 30;
+    bool truncated = false;
+    bool alignedIf = false;
+    bool alignedJm = false;
+    std::vector<std::pair<uint32_t, uint32_t>> decodedStats;
+};
+
+CharSelectTestState* g_charselect = nullptr;
+
+void body_charselect_extended_summary() {
+    auto* cs = g_charselect;
+    CR_CHECK(cs != nullptr);
+    if (!cs) return;
+
+    int32_t savedRet = g_orig_ret;
+    g_orig_ret = static_cast<int32_t>(cs->file.size());
+    uint32_t previewed = ex<PreviewFn>(1219)(nullptr, cs->file.data(), nullptr, 0);
+    g_orig_ret = savedRet;
+    CR_CHECK_EQ(previewed, static_cast<uint32_t>(cs->file.size()));
+
+    size_t off = cs->headerLen;
+    CR_CHECK(off + 2 <= cs->file.size());
+    CR_CHECK_EQ(cs->file[off], static_cast<uint8_t>('g'));
+    CR_CHECK_EQ(cs->file[off + 1], static_cast<uint8_t>('f'));
+    off += 2;
+
+    FakeStream st;
+    size_t rem = cs->file.size() - off;
+    CR_CHECK(rem <= sizeof(st.bytes));
+    std::memcpy(st.bytes, cs->file.data() + off, rem);
+    st.limit = rem * 8;
+    st.pos = 0;
+
+    cs->decodedStats.clear();
+    for (;;) {
+        uint32_t stat = cs->readStatId(&st, 9, 0, 0);
+        if (stat == 65535u) break;
+        auto it = g_isc.find(stat);
+        CR_CHECK(it != g_isc.end());
+        if (it == g_isc.end()) break;
+        if (it->second.csvParam > 0) fake_bit_read(&st, it->second.csvParam);
+        uint32_t val = fake_bit_read(&st, it->second.csvBits);
+        cs->decodedStats.push_back({stat, val});
+    }
+
+    if (cs->truncated) return;
+
+    size_t bytePos = (st.pos + 7) / 8;
+    cs->alignedIf = (bytePos + 2 <= rem && st.bytes[bytePos] == 'i' && st.bytes[bytePos + 1] == 'f');
+    size_t jmPos = bytePos + 2 + cs->skillBytes;
+    cs->alignedJm = (jmPos + 2 <= rem && st.bytes[jmPos] == 'J' && st.bytes[jmPos + 1] == 'M');
+}
+
+void test_V291_charselect_extended_gf_alignment() {
+    REQUIRE_EXPORT(summary, SummaryFn, 1063);
+
+    ol::cr::Bindings otherBindings;
+    otherBindings.set_fn("game.fn.bit_reader_read", reinterpret_cast<void (*)(void)>(&fake_bit_read_4));
+    otherBindings.set_field("game.field.bit_reader.overflow", static_cast<intptr_t>(offsetof(FakeStream, error)));
+    otherBindings.set_const("game.const.player_stat_id_terminator", 0x1FF);
+    ol::cr::ExportTable otherExports;
+    ol_cr_register_other(otherExports.get(), otherBindings.get());
+    auto* readStatId = otherExports.find_by_ordinal<ReadPlayerStatIdFn>(1229);
+    CR_CHECK(readStatId != nullptr);
+    if (!readStatId) return;
+
+    reset_fakes();
+    set_extended(true);
+    isc(0, csv(10));
+    isc(1, csv(10));
+    isc(2, csv(10));
+    isc(3, csv(10));
+    isc(6, csv(21));
+    isc(7, csv(21));
+    isc(12, csv(7));
+    isc(13, csv(32));
+    isc(600, csv(12));
+
+    auto build_file = [&](const std::vector<BaseStat>& stats, bool truncate) {
+        auto file = d2s_header(kExtendedVersion, "Hero", 85);
+        bool ok = false;
+        auto gf = gf_bytes(stats, true, false, &ok);
+        CR_CHECK(ok);
+        if (truncate) {
+            // Strip the 16-bit 0xFFFF terminator so #1229 hits stream overflow.
+            CR_CHECK(gf.size() >= 4);
+            gf.resize(gf.size() - 2);
+            file.insert(file.end(), gf.begin(), gf.end());
+        } else {
+            file.insert(file.end(), gf.begin(), gf.end());
+            file.push_back('i');
+            file.push_back('f');
+            file.insert(file.end(), 30, 0x01);
+            file.push_back('J');
+            file.push_back('M');
+            file.push_back(0x00);
+            file.push_back(0x00);
+        }
+        wr32(file.data() + 8, static_cast<uint32_t>(file.size()));
+        return file;
+    };
+
+    // Case 1: populated hero stat list (strength/energy/dex/vit/HP/level/XP + wide stat >= 512).
+    {
+        ol_cr_other_set_player_format(nullptr);
+        ol_cr_other_set_player_stats_read_failed(false);
+        reset_file_fakes();
+        std::vector<BaseStat> heroStats{
+            {0, 0, 120}, {1, 0, 45}, {2, 0, 95}, {3, 0, 210},
+            {6, 0, 1450}, {7, 0, 1500}, {12, 0, 85}, {13, 0, 123456789}, {600, 0, 777},
+        };
+        CharSelectTestState cs;
+        cs.readStatId = readStatId;
+        cs.headerLen = 403;
+        cs.file = build_file(heroStats, false);
+        g_charselect = &cs;
+        g_orig_ret = 1;
+        g_orig_body = &body_charselect_extended_summary;
+
+        FakeSummary s;
+        s.level = 0;
+        CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
+        CR_CHECK_EQ(s.level, 255);
+        CR_CHECK(cs.alignedIf);
+        CR_CHECK(cs.alignedJm);
+        CR_CHECK(!ol_cr_other_get_player_stats_read_failed());
+        CR_CHECK_EQ(cs.decodedStats.size(), heroStats.size());
+        for (size_t i = 0; i < heroStats.size(); ++i) {
+            CR_CHECK_EQ(cs.decodedStats[i].first, heroStats[i].stat);
+            CR_CHECK_EQ(cs.decodedStats[i].second, static_cast<uint32_t>(heroStats[i].value));
+        }
+        g_charselect = nullptr;
+    }
+
+    // Case 2: minimal stat list (empty gf section with 0xFFFF terminator only).
+    {
+        ol_cr_other_set_player_format(nullptr);
+        ol_cr_other_set_player_stats_read_failed(false);
+        reset_file_fakes();
+        CharSelectTestState cs;
+        cs.readStatId = readStatId;
+        cs.headerLen = 403;
+        cs.file = build_file({}, false);
+        g_charselect = &cs;
+        g_orig_ret = 1;
+        g_orig_body = &body_charselect_extended_summary;
+
+        FakeSummary s;
+        s.level = 1;
+        CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 1);
+        CR_CHECK_EQ(s.level, 1);
+        CR_CHECK(cs.alignedIf);
+        CR_CHECK(cs.alignedJm);
+        CR_CHECK(!ol_cr_other_get_player_stats_read_failed());
+        CR_CHECK_EQ(cs.decodedStats.size(), size_t{0});
+        g_charselect = nullptr;
+    }
+
+    // Case 3: truncated gf stream causes #1229 overflow -> tl_read_context->failed -> #1063 returns 0.
+    {
+        ol_cr_other_set_player_format(nullptr);
+        ol_cr_other_set_player_stats_read_failed(false);
+        reset_file_fakes();
+        CharSelectTestState cs;
+        cs.readStatId = readStatId;
+        cs.headerLen = 403;
+        cs.truncated = true;
+        cs.file = build_file({{0, 0, 30}, {6, 0, 500}}, true);
+        g_charselect = &cs;
+        g_orig_ret = 1;
+        g_orig_body = &body_charselect_extended_summary;
+
+        FakeSummary s;
+        s.level = 0;
+        CR_CHECK_EQ(summary(nullptr, &s, nullptr, nullptr, nullptr), 0);
+        CR_CHECK_EQ(s.level, 0);
+        CR_CHECK(ol_cr_other_get_player_stats_read_failed());
+        g_charselect = nullptr;
+    }
+
+    set_extended(false);
+    g_orig_body = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -4268,6 +4463,7 @@ int main() {
         test_V288_intro_header_bounds();
         test_V289_unapplied_shared_tabs_refuse_saving();
         test_V290_truncated_stash_refused();
+        test_V291_charselect_extended_gf_alignment();
 
         test_V199_unbound_bindings();
         reset_fakes();

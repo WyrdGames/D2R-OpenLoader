@@ -5,6 +5,7 @@
  */
 
 #include "cr_harness.hpp"
+#include "openloader/compat/d2rcore_item_read.hpp"
 #include "other.hpp"
 
 #include <algorithm>
@@ -151,6 +152,7 @@ static ol::cr::Bindings make_bindings() {
 /* ── State reset ─────────────────────────────────────────────────────── */
 
 static void reset_state() {
+    ol::cr::tl_read_context = nullptr;
     ol_cr_other_set_player_format(nullptr);
     ol_cr_other_set_player_stats_read_failed(false);
     g_reader_value        = 0;
@@ -270,6 +272,83 @@ static void test_v6() {
     CR_CHECK_EQ(r, 65535u);
     CR_CHECK(fmt.failed);
     CR_CHECK(ol_cr_other_get_player_stats_read_failed());
+}
+
+static void test_v6_read_context_wide() {
+    reset_state();
+    ol::cr::SaveCtx ctx{true, false, 0x44520005u};
+    ol::cr::tl_read_context = &ctx;
+
+    FakeBitReader reader{};
+    reader.overflow = 0;
+    g_reader_value  = 700;
+
+    uint32_t r = g_read_stat(&reader, 9, 0, 0);
+    CR_CHECK_EQ(g_last_n, 16u);
+    CR_CHECK_EQ(r, 700u);
+    CR_CHECK(!ctx.failed);
+    CR_CHECK(!ol_cr_other_get_player_stats_read_failed());
+
+    g_reader_value = 65535;
+    r = g_read_stat(&reader, 9, 0, 0);
+    CR_CHECK_EQ(g_last_n, 16u);
+    CR_CHECK_EQ(r, 65535u);
+    CR_CHECK(!ctx.failed);
+    CR_CHECK(!ol_cr_other_get_player_stats_read_failed());
+
+    ol::cr::tl_read_context = nullptr;
+}
+
+static void test_v6_read_context_narrow() {
+    reset_state();
+    ol::cr::SaveCtx ctx{false, false, 0x69u};
+    ol::cr::tl_read_context = &ctx;
+
+    FakeBitReader reader{};
+    reader.overflow = 0;
+    g_reader_value  = 42;
+
+    uint32_t r = g_read_stat(&reader, 9, 0, 0);
+    CR_CHECK_EQ(g_last_n, 9u);
+    CR_CHECK_EQ(r, 42u);
+    CR_CHECK(!ctx.failed);
+
+    g_reader_value = 511;
+    r = g_read_stat(&reader, 9, 0, 0);
+    CR_CHECK_EQ(g_last_n, 9u);
+    CR_CHECK_EQ(r, 65535u);
+    CR_CHECK(!ctx.failed);
+    CR_CHECK(!ol_cr_other_get_player_stats_read_failed());
+
+    ol::cr::tl_read_context = nullptr;
+}
+
+static void test_v6_read_context_error_propagates() {
+    reset_state();
+    ol::cr::SaveCtx ctx{true, false, 0x44520005u};
+    ol::cr::tl_read_context = &ctx;
+
+    FakeBitReader reader{};
+    reader.overflow = 0;
+    g_reader_value  = 40000;
+
+    uint32_t r = g_read_stat(&reader, 9, 0, 0);
+    CR_CHECK_EQ(r, 65535u);
+    CR_CHECK(ctx.failed);
+    CR_CHECK(ol_cr_other_get_player_stats_read_failed());
+
+    reset_state();
+    ctx = {false, false, 0x69u};
+    ol::cr::tl_read_context = &ctx;
+    reader.overflow = 1;
+    g_reader_value  = 3;
+
+    r = g_read_stat(&reader, 9, 0, 0);
+    CR_CHECK_EQ(r, 65535u);
+    CR_CHECK(ctx.failed);
+    CR_CHECK(ol_cr_other_get_player_stats_read_failed());
+
+    ol::cr::tl_read_context = nullptr;
 }
 
 /* ── Border helper: build common outdoor structures ──────────────────── */
@@ -479,6 +558,9 @@ int main() {
     test_v4();
     test_v5();
     test_v6();
+    test_v6_read_context_wide();
+    test_v6_read_context_narrow();
+    test_v6_read_context_error_propagates();
     test_v7();
     test_v8();
     test_v9();
