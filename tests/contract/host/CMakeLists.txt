@@ -117,6 +117,16 @@ if(OPENLOADER_WINDOWS_TARGETS)
         add_test(NAME contract.host.family_localization.${scenario} COMMAND ol_host_family_localization_tests ${scenario})
         set_tests_properties(contract.host.family_localization.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
+
+    # The item family over a fake game-symbol resolver.
+    add_executable(ol_host_family_items_tests family_items_tests.cpp)
+    target_link_libraries(ol_host_family_items_tests PRIVATE ol_gamedata_test_support)
+    target_compile_options(ol_host_family_items_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS FullResolverEnablesItemInteraction AnyMissingSymbolLeavesItemInteractionUnavailable
+            InventoryStaysUnavailable NoRuntimeEnablesNothing GridEventReachesListener)
+        add_test(NAME contract.host.family_items.${scenario} COMMAND ol_host_family_items_tests ${scenario})
+        set_tests_properties(contract.host.family_items.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
 endif()
 
 # The host wire (game symbols and game events), header-only on every platform.
