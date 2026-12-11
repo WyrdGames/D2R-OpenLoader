@@ -6,6 +6,10 @@ namespace openloader::gamedata {
 struct GameData;
 }
 
+namespace openloader::internal {
+class HostServices;
+}
+
 namespace openloader::core {
 
 class Core;
@@ -22,6 +26,7 @@ struct ServiceFamilyContext {
 	const GameSymbols*   symbols;  // null when the host supplies no symbol table
 	CoreEventHub*        events;   // subscribe while the family is created, unsubscribe in its destructor
 	LogSink&             log;
+	internal::HostServices& host;
 };
 
 // A family owns its providers and game adapters. Its destructor must Disable and Reset
