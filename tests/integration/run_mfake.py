@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fakegame"))
 from run_test import prepare_env, run_guest, to_guest_path  # noqa: E402
 
 MVP_IDS = {1, 2, 9, 10, 13, 19, 21}
+SERVED_IDS = MVP_IDS | {3}  # fakehost supplies a VFS, so CustomTable answers too
 DEFINED_IDS = {4: set(range(1, 22)), 5: set(range(1, 25))}
 SUCCESS, UNKNOWN_SERVICE, UNAVAILABLE = 0, 2, 4
 
@@ -68,11 +69,11 @@ def check(output: str, returncode: int) -> list[str]:
     expect(output.find("OL-READY ") > output.rfind("Loaded "), "ready line before the plugin loads")
 
     for plugin, abi in PLUGINS.items():
-        for service in sorted(DEFINED_IDS[abi] - MVP_IDS):
+        for service in sorted(DEFINED_IDS[abi] - SERVED_IDS):
             count = output.count(f"OL-UNSUPPORTED {service} plugin={plugin}\n")
             expect(count == 1, f"{plugin}: {count} OL-UNSUPPORTED lines for id {service} (want 1)")
-        for service in sorted(MVP_IDS):
-            expect(f"OL-UNSUPPORTED {service} plugin={plugin}" not in output, f"{plugin}: MVP id {service} logged unsupported")
+        for service in sorted(SERVED_IDS):
+            expect(f"OL-UNSUPPORTED {service} plugin={plugin}" not in output, f"{plugin}: served id {service} logged unsupported")
 
     for probe in PROBES:
         abi = PLUGINS[probe]
@@ -84,7 +85,7 @@ def check(output: str, returncode: int) -> list[str]:
         last = 25 if abi >= 5 else 22
         for pass_no in (1, 2):
             for service in range(0, last + 1):
-                if service in MVP_IDS:
+                if service in SERVED_IDS:
                     want = (SUCCESS, 1)
                 elif service in DEFINED_IDS[abi]:
                     want = (UNAVAILABLE, 0)
@@ -138,7 +139,7 @@ def main() -> int:
         sys.stderr.write(f"M-FAKE: {error}\n")
     if errors:
         return 1
-    print(f"M-FAKE: PASS ({len(PLUGINS)} plugins, MVP ids {sorted(MVP_IDS)})")
+    print(f"M-FAKE: PASS ({len(PLUGINS)} plugins, served ids {sorted(SERVED_IDS)})")
     return 0
 
 

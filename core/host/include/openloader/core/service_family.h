@@ -8,6 +8,8 @@ struct GameData;
 
 namespace openloader::internal {
 class HostServices;
+class LifecycleHub;
+class ThreadQueues;
 }
 
 namespace openloader::core {
@@ -27,6 +29,8 @@ struct ServiceFamilyContext {
 	CoreEventHub*        events;   // subscribe while the family is created, unsubscribe in its destructor
 	LogSink&             log;
 	internal::HostServices& host;
+	internal::ThreadQueues& threads;
+	internal::LifecycleHub& lifecycleHub; // a family removes its own sinks in its destructor
 };
 
 // A family owns its providers and game adapters. Its destructor must Disable and Reset
@@ -36,7 +40,7 @@ public:
 	virtual ~ServiceFamily() = default;
 };
 
-// One definition per file under core/host/src/families. Each returns nullptr when it enables nothing.
+// One definition per file under core/host/src/families. Each returns nullptr when it holds nothing.
 std::unique_ptr<ServiceFamily> CreateUiFamily(ServiceFamilyContext& context);      // Panel 4, Input 7, Widget 12
 std::unique_ptr<ServiceFamily> CreateDataFamily(ServiceFamilyContext& context);     // CustomTable 3, DataTable 8, Localization 14
 std::unique_ptr<ServiceFamily> CreateItemFamily(ServiceFamilyContext& context);     // Inventory 5, Item 15, ItemInteraction 17

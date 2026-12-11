@@ -124,16 +124,7 @@ bool HostSession::Link() {
 			return host->vfsRead(path, buffer, capacity, bytes);
 		});
 	}
-	ownedSinks_.push_back(std::make_unique<ShutdownSink>(*this));
-	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
-	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
-	for (const auto& sink : ownedSinks_) {
-		if (!hub_->addSink(*sink)) {
-			Unlink();
-			return false;
-		}
-		sinks_.push_back(sink.get());
-	}
+	// Families go first: a family's sink must see a game event before plugins hear of it.
 	try {
 		gamedata::GameDataServices* gameServices = gamedata::register_gamedata_services(*core_);
 		if (gameServices == nullptr) {
@@ -141,7 +132,8 @@ bool HostSession::Link() {
 			Unlink();
 			return false;
 		}
-		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_, host_};
+		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_,
+		                              host_, *queues_, *hub_};
 		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily}) {
 			if (std::unique_ptr<ServiceFamily> family = create(context)) {
 				AddFamily(std::move(family));
@@ -151,6 +143,16 @@ bool HostSession::Link() {
 	} catch (...) {
 		Unlink();
 		return false;
+	}
+	ownedSinks_.push_back(std::make_unique<ShutdownSink>(*this));
+	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
+	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
+	for (const auto& sink : ownedSinks_) {
+		if (!hub_->addSink(*sink)) {
+			Unlink();
+			return false;
+		}
+		sinks_.push_back(sink.get());
 	}
 	return true;
 }
