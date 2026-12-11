@@ -7,6 +7,7 @@
 #include "widestats_internal.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include <cstdint>
+#include <vector>
 
 using namespace ws;
 
@@ -139,12 +140,9 @@ static bool toggle_damage_stats(void* clist, void* plist, bool active, uint8_t d
     if (!parent || !child) return;
     void* clist = unit_statList(child);
     if (!clist) return;
-    void* plist = unit_statList(parent);
-    if (!plist) return;
     uint8_t dc = unit_dataCtx(parent);
 
-    // Only an item in a weapon-swap slot (the last two equipped body locations) is detached.
-    // The game compares the location as a byte.
+    // An item in a weapon-swap slot (the last two equipped body locations) is detached even without a parent list.
     if (unit_type(child) == g_ws.c_UnitTypeItem) {
         auto bloc = static_cast<uint8_t>(g_ws.fn_ItemBodyLocation(child));
         auto past_end = static_cast<uint8_t>(bloc - static_cast<uint8_t>(g_ws.c_EquippedBodyLocCount));
@@ -154,12 +152,14 @@ static bool toggle_damage_stats(void* clist, void* plist, bool active, uint8_t d
         }
     }
 
+    void* plist = unit_statList(parent);
     if (sl_unit(clist) == parent) {
-        toggle_damage_stats(clist, plist, active != 0, dc);
+        if (plist) toggle_damage_stats(clist, plist, active != 0, dc);
         return;
     }
 
-    attach_list(clist, plist, parent, active != 0, dc);
+    // The list's unit is set even when there is no parent list to attach to.
+    if (plist) attach_list(clist, plist, parent, active != 0, dc);
     fld<void*>(clist, g_ws.f_sl_unit) = parent;
 }
 
@@ -247,46 +247,56 @@ restart:
         g_ws.fn_ReleaseVisitor(visitor);
 }
 
-/* 1261 */ static void RefreshWideTimeStats(void* /*u*/, void* list) {
-    if (!list) return;
+// Keys of the list's effective array (full when extended, else base) whose row recomputes on change.
+static std::vector<uint64_t> recompute_keys(const OpCtx& ctx, void* list) {
+    const WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
+    std::vector<uint64_t> keys;
+    for (int64_t i = 0; i < arr.count; ++i) {
+        const uint64_t k = arr.data[i].key;
+        void* row = g_ws.fn_ItemStatCostRow(ctx.dataCtx, stat_of(k));
+        if (row && isc_recompute_on_change(row)) keys.push_back(k);
+    }
+    return keys;
+}
+
+// Folds the list's recompute keys into its extended target, skipping keys the target already has.
+/* 1261 */ static void RefreshWideTimeStats(void* u, void* list) {
+    if (!u || !list) return;
     void* target = is_extended(list) ? list : sl_parent(list);
     if (!target || !is_extended(target)) return;
-    uint8_t dc = 0;
-    void* u2 = sl_unit(list);
-    if (u2) dc = unit_dataCtx(u2);
-    WideVec& base = sl_base(list);
-    for (int64_t i = 0; i < base.count; ++i) {
-        uint32_t s = stat_of(base.data[i].key);
-        uint32_t l = layer_of(base.data[i].key);
-        void* row = g_ws.fn_ItemStatCostRow(dc, s);
+    const OpCtx ctx{unit_dataCtx(u)};
+    for (const uint64_t k : recompute_keys(ctx, list)) {
+        void* row = g_ws.fn_ItemStatCostRow(ctx.dataCtx, stat_of(k));
         if (!row) continue;
-        if (!isc_recompute_on_change(row)) continue;
         if (!isc_has_op_source(row) && !isc_has_op_inputs(row)) continue;
         if (isc_op_stat(row, 0) == kIscNoStat) continue;
-        uint64_t key = make_key(s, l);
-        if (!sl_full(target).lookup(key))
-            compute_op(target, s, l, dc);
+        if (sl_full(target).lookup(k)) continue;
+        const int32_t agg = op_aggregate(ctx, target, k);
+        write_full_entry(target, stat_of(k), layer_of(k), agg, row, nullptr, ctx.dataCtx);
     }
 }
 
-/* 1262 */ static void RefreshWideTimeDependencies(void* owner, void* source) {
-    if (!owner || !source) return;
-    if (unit_type(owner) > g_ws.c_UnitTypeMonster) return;
-    void* sList = unit_statList(source);
-    if (!sList) return;
-    uint8_t dc = unit_dataCtx(owner);
+// Argument 2 is a unit whose list is the source; each by-time stat in its full array is aggregated and written, not recomputed.
+/* 1262 */ static void RefreshWideTimeDependencies(void* owner, void* sourceUnit) {
+    if (!owner || !sourceUnit) return;
+    void* src = unit_statList(sourceUnit);
+    if (!src) return;
+    if (static_cast<uint32_t>(unit_type(owner)) > static_cast<uint32_t>(g_ws.c_UnitTypeMonster)) return;
     void* oList = unit_statList(owner);
-    if (!oList || !is_extended(oList)) return;
-    WideVec& full = sl_full(sList);
+    if (!oList || !is_extended(src)) return;
+    WideVec& full = sl_full(src);
+    const OpCtx ctx{unit_dataCtx(owner)};
+    // Count and data are re-read each step: the owner's list may be the source's.
     for (int64_t i = 0; i < full.count; ++i) {
-        uint32_t s = stat_of(full.data[i].key);
-        void* row = g_ws.fn_ItemStatCostRow(dc, s);
-        if (!row) continue;
-        const uint8_t op = isc_op(row);
-        if (op != 6 && op != 7) continue;
+        void* row = g_ws.fn_ItemStatCostRow(ctx.dataCtx, stat_of(full.data[i].key));
+        if (!row || (isc_op(row) & 0xfe) != 6) continue;
         for (int32_t j = 0; j < kIscOpStatCount; ++j) {
             const uint16_t t = isc_op_stat(row, j);
-            if (t != kIscNoStat) compute_op(oList, t, 0, dc);
+            if (t == kIscNoStat) break;
+            void* tRow = g_ws.fn_ItemStatCostRow(ctx.dataCtx, t);
+            if (!tRow) continue;
+            const int32_t agg = op_aggregate(ctx, oList, make_key(t, 0));
+            write_full_entry(oList, t, 0, agg, tRow, owner, ctx.dataCtx);
         }
     }
 }

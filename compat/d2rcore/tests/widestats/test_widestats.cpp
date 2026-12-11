@@ -1218,6 +1218,79 @@ void test_write_family() {
         CR_CHECK_EQ(fullv(parent, 21), 10);
         g_item_body_loc = 99;
     }
+    /* W5e2: 1257 on a list already in the requested state moves nothing, and any nonzero active means active */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        add_base_entry(&child, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        attach(&pu, &cu, 7);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        attach(&pu, &cu, 0);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        attach(&pu, &cu, 3);
+        attach(&pu, &cu, 1);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5e3: 1257 toggles an extended list's full array, not its base array */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(kExt, kItem, nullptr);
+        add_base_entry(&child, 21, 0, 3);
+        add_full_entry(&child, 21, 0, 10);
+        add_full_entry(&parent, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        child.unit = &pu;
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        attach(&pu, &cu, 1);
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5e4: 1257 detaches a swap-slot item without needing a parent list, and sets the unit of an unattached list anyway */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        FakeStatList other(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        FakeUnit pu = make_unit(kPlayer, nullptr);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        child.parent = &other;
+        other.firstMod = &child;
+        g_item_body_loc = 11;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(other.firstMod == nullptr);
+
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(child.unit == &pu);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(!(child.flags & kInactive));
+        g_item_body_loc = 99;
+    }
     /* W5f: detaching an inactive list removes only its non-damage entries */ {
         reset_test_state();
         g_isc_rows[21].flags |= kIscFlagDamagerelated;
@@ -1398,32 +1471,257 @@ void test_write_family() {
         CR_CHECK(!g_visit_targets.empty() && g_visit_targets[0] == visitor);
         CR_CHECK_EQ(g_release_called, 1);
     }
-    /* W16 */ {
+    /* W16: 1261 folds a plain list's recompute keys into its extended parent, leaving keys the parent already has */ {
+        using RefreshFn = void (*)(void*, void*);
+        auto refresh = ex<RefreshFn>(1261);
+        // Linked without the attach delta, so the parent's full array starts without the child's stat.
+        auto link = [](FakeStatList& parent, FakeStatList& child) {
+            child.parent = &parent;
+            parent.firstMod = &child;
+        };
+        auto op_row = [](uint32_t s) {
+            g_isc_rows[s].recomputeOnChange = 1;
+            g_isc_rows[s].hasOpSource = 1;
+            g_isc_rows[s].opStat[0] = 31;
+        };
+
         reset_test_state();
-        g_isc_rows[0].recomputeOnChange = 1;
-        g_isc_rows[0].hasOpSource = 1;
-        g_isc_rows[0].opStat[0] = 31;
-        FakeStatList sl(kExt, kPlayer, nullptr);
-        add_base_entry(&sl, 0, 0, 5);
-        CR_CHECK(!has_full(sl, 0));
-        ex<void (*)(void*, void*)>(1261)(nullptr, &sl);
-        CR_CHECK(has_full(sl, 0));
-        CR_CHECK_EQ(fullv(sl, 0), 5);
+        op_row(0);
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        link(parent, child);
+        FakeUnit u = make_unit(kPlayer, &parent);
+        refresh(&u, &child);
+        CR_CHECK(has_full(parent, 0));
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+
+        // a key the parent's full array holds is not rewritten
+        reset_test_state();
+        op_row(0);
+        FakeStatList p2(kExt, kPlayer, nullptr);
+        FakeStatList c2(0, kItem, nullptr);
+        add_base_entry(&c2, 0, 0, 5);
+        add_full_entry(&p2, 0, 0, 99);
+        link(p2, c2);
+        FakeUnit u2 = make_unit(kPlayer, &p2);
+        refresh(&u2, &c2);
+        CR_CHECK_EQ(fullv(p2, 0), 99);
+
+        // the row must recompute on change, carry an op source or op inputs, and name an op target
+        for (int variant = 0; variant < 4; ++variant) {
+            reset_test_state();
+            op_row(0);
+            if (variant == 0) g_isc_rows[0].recomputeOnChange = 0;
+            if (variant == 1) g_isc_rows[0].hasOpSource = 0;
+            if (variant == 2) g_isc_rows[0].opStat[0] = kNoStat;
+            if (variant == 3) { g_isc_rows[0].hasOpSource = 0; g_isc_rows[0].hasOpInputs = 1; }
+            FakeStatList pv(kExt, kPlayer, nullptr);
+            FakeStatList cv(0, kItem, nullptr);
+            add_base_entry(&cv, 0, 0, 5);
+            link(pv, cv);
+            FakeUnit uv = make_unit(kPlayer, &pv);
+            refresh(&uv, &cv);
+            CR_CHECK_EQ(has_full(pv, 0), variant == 3);
+        }
+
+        // a null unit does nothing
+        reset_test_state();
+        op_row(0);
+        FakeStatList p4(kExt, kPlayer, nullptr);
+        FakeStatList c4(0, kItem, nullptr);
+        add_base_entry(&c4, 0, 0, 5);
+        link(p4, c4);
+        refresh(nullptr, &c4);
+        CR_CHECK(!has_full(p4, 0));
+
+        // a plain list with no parent has no target
+        reset_test_state();
+        op_row(0);
+        FakeStatList lone(0, kItem, nullptr);
+        add_base_entry(&lone, 0, 0, 5);
+        FakeUnit u5 = make_unit(kPlayer, &lone);
+        refresh(&u5, &lone);
+        CR_CHECK(!has_full(lone, 0));
+
+        // a plain parent is not a target
+        reset_test_state();
+        op_row(0);
+        FakeStatList p6(0, kPlayer, nullptr);
+        FakeStatList c6(0, kItem, nullptr);
+        add_base_entry(&c6, 0, 0, 5);
+        link(p6, c6);
+        FakeUnit u6 = make_unit(kPlayer, &p6);
+        refresh(&u6, &c6);
+        CR_CHECK(!has_full(p6, 0));
+
+        // an extended list is its own target, so its own full keys are always present and never rewritten
+        reset_test_state();
+        op_row(0);
+        FakeStatList ext(kExt, kPlayer, nullptr);
+        add_base_entry(&ext, 0, 0, 5);
+        add_full_entry(&ext, 0, 0, 8);
+        FakeUnit u7 = make_unit(kPlayer, &ext);
+        refresh(&u7, &ext);
+        CR_CHECK_EQ(fullv(ext, 0), 8);
+
+        // keys come from an extended list's full array, not its base array
+        reset_test_state();
+        op_row(0);
+        FakeStatList ext2(kExt, kPlayer, nullptr);
+        add_base_entry(&ext2, 0, 0, 5);
+        FakeUnit u8 = make_unit(kPlayer, &ext2);
+        refresh(&u8, &ext2);
+        CR_CHECK(!has_full(ext2, 0));
+
+        // a key written for one stat does not stop the next key being visited
+        reset_test_state();
+        op_row(0);
+        op_row(1);
+        FakeStatList p9(kExt, kPlayer, nullptr);
+        FakeStatList c9(0, kItem, nullptr);
+        add_base_entry(&c9, 0, 0, 5);
+        add_base_entry(&c9, 1, 0, 6);
+        link(p9, c9);
+        FakeUnit u9 = make_unit(kPlayer, &p9);
+        refresh(&u9, &c9);
+        CR_CHECK_EQ(fullv(p9, 0), 5);
+        CR_CHECK_EQ(fullv(p9, 1), 6);
     }
-    /* W17 */ {
+    /* W17: 1262 takes a unit as its second argument and refreshes the stats a by-time stat feeds */ {
+        using RefreshFn = void (*)(void*, void*);
+        auto refresh = ex<RefreshFn>(1262);
+        auto time_row = [](uint32_t s, uint8_t op) {
+            g_isc_rows[s].op = op;
+            g_isc_rows[s].opStat[0] = 31;
+            g_isc_rows[s].opStat[1] = 32;
+        };
+
         reset_test_state();
-        g_isc_rows[50].op = 6;
-        g_isc_rows[50].opStat[0] = 31;
+        time_row(50, 6);
         FakeStatList ol(kExt, kPlayer, nullptr);
         add_base_entry(&ol, 31, 0, 7);
+        add_base_entry(&ol, 32, 0, 9);
         FakeUnit owner = make_unit(kPlayer, &ol);
         FakeStatList srcl(kExt, kPlayer, nullptr);
         add_full_entry(&srcl, 50, 0, 1);
         FakeUnit src = make_unit(kPlayer, &srcl);
         CR_CHECK(!has_full(ol, 31));
-        ex<void (*)(void*, void*)>(1262)(&owner, &src);
-        CR_CHECK(has_full(ol, 31));
+        refresh(&owner, &src);
         CR_CHECK_EQ(fullv(ol, 31), 7);
+        CR_CHECK_EQ(fullv(ol, 32), 9);
+
+        // op 7 counts too; every other op does not
+        for (int op = 5; op <= 8; ++op) {
+            reset_test_state();
+            time_row(50, static_cast<uint8_t>(op));
+            FakeStatList ol2(kExt, kPlayer, nullptr);
+            add_base_entry(&ol2, 31, 0, 7);
+            FakeUnit owner2 = make_unit(kPlayer, &ol2);
+            FakeStatList srcl2(kExt, kPlayer, nullptr);
+            add_full_entry(&srcl2, 50, 0, 1);
+            FakeUnit src2 = make_unit(kPlayer, &srcl2);
+            refresh(&owner2, &src2);
+            CR_CHECK_EQ(has_full(ol2, 31), op == 6 || op == 7);
+        }
+
+        // the target list stops at the first unused slot
+        reset_test_state();
+        g_isc_rows[50].op = 6;
+        g_isc_rows[50].opStat[0] = 31;
+        g_isc_rows[50].opStat[2] = 33;
+        FakeStatList ol3(kExt, kPlayer, nullptr);
+        add_base_entry(&ol3, 31, 0, 7);
+        add_base_entry(&ol3, 33, 0, 3);
+        FakeUnit owner3 = make_unit(kPlayer, &ol3);
+        FakeStatList srcl3(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl3, 50, 0, 1);
+        FakeUnit src3 = make_unit(kPlayer, &srcl3);
+        refresh(&owner3, &src3);
+        CR_CHECK_EQ(fullv(ol3, 31), 7);
+        CR_CHECK(!has_full(ol3, 33));
+
+        // the source's base array is not read, only its full array
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol4(kExt, kPlayer, nullptr);
+        add_base_entry(&ol4, 31, 0, 7);
+        FakeUnit owner4 = make_unit(kPlayer, &ol4);
+        FakeStatList srcl4(kExt, kPlayer, nullptr);
+        add_base_entry(&srcl4, 50, 0, 1);
+        FakeUnit src4 = make_unit(kPlayer, &srcl4);
+        refresh(&owner4, &src4);
+        CR_CHECK(!has_full(ol4, 31));
+
+        // a source list that is not extended, or an owner past the monster type, does nothing
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol5(kExt, kPlayer, nullptr);
+        add_base_entry(&ol5, 31, 0, 7);
+        FakeUnit owner5 = make_unit(kPlayer, &ol5);
+        FakeStatList srcl5(0, kPlayer, nullptr);
+        add_full_entry(&srcl5, 50, 0, 1);
+        FakeUnit src5 = make_unit(kPlayer, &srcl5);
+        refresh(&owner5, &src5);
+        CR_CHECK(!has_full(ol5, 31));
+        FakeStatList srcl5b(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl5b, 50, 0, 1);
+        FakeUnit src5b = make_unit(kPlayer, &srcl5b);
+        FakeUnit item5 = make_unit(kItem, &ol5);
+        refresh(&item5, &src5b);
+        CR_CHECK(!has_full(ol5, 31));
+        FakeUnit mon5 = make_unit(1, &ol5);
+        refresh(&mon5, &src5b);
+        CR_CHECK(has_full(ol5, 31));
+
+        // null arguments and a source unit without a list do nothing
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol6(kExt, kPlayer, nullptr);
+        add_base_entry(&ol6, 31, 0, 7);
+        FakeUnit owner6 = make_unit(kPlayer, &ol6);
+        FakeUnit nolist = make_unit(kPlayer, nullptr);
+        refresh(&owner6, &nolist);
+        refresh(&owner6, nullptr);
+        refresh(nullptr, &nolist);
+        CR_CHECK(!has_full(ol6, 31));
+
+        // an owner without a list does nothing; a plain owner list still takes the entry
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList srcl7(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl7, 50, 0, 1);
+        FakeUnit src7 = make_unit(kPlayer, &srcl7);
+        FakeUnit owner7 = make_unit(kPlayer, nullptr);
+        refresh(&owner7, &src7);
+        FakeStatList ol7(0, kPlayer, nullptr);
+        add_base_entry(&ol7, 31, 0, 7);
+        FakeUnit owner7b = make_unit(kPlayer, &ol7);
+        refresh(&owner7b, &src7);
+        CR_CHECK_EQ(fullv(ol7, 31), 7);
+
+        // the write reports the owner as its source
+        static void* cb_source;
+        static int32_t cb_calls;
+        cb_source = nullptr;
+        cb_calls = 0;
+        reset_test_state();
+        time_row(50, 6);
+        g_isc_rows[31].flags |= kIscFlagFCallback;
+        FakeStatList ol8(kExt, kPlayer, nullptr);
+        add_base_entry(&ol8, 31, 0, 7);
+        ol8.statChangeCb = reinterpret_cast<void*>(+[](void*, void*, void* source, uint64_t, int32_t, int32_t) {
+            cb_source = source;
+            ++cb_calls;
+        });
+        FakeUnit owner8 = make_unit(kPlayer, &ol8);
+        ol8.ownerUnit = &owner8;
+        FakeStatList srcl8(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl8, 50, 0, 1);
+        FakeUnit src8 = make_unit(kPlayer, &srcl8);
+        refresh(&owner8, &src8);
+        CR_CHECK_EQ(cb_calls, 1);
+        CR_CHECK(cb_source == &owner8);
     }
 }
 
