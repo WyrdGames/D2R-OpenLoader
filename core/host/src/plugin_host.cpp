@@ -62,9 +62,11 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	  settings_(LoadHostSettings(Utf8Path(attach.configPath),
 	                             attach.configPath.empty() ? Utf8Path(attach.pluginDir).parent_path()
 	                                                       : Utf8Path(attach.configPath).parent_path())),
-	  log_(host, settings_.logLevel) {
+	  log_(host, settings_.logLevel),
+	  console_(log_) {
 	CoreOptions options;
 	options.log              = &log_;
+	options.console          = &console_;
 	options.patching         = &patching_;
 	options.optionalServices = false; // the host registers optional services per family (core/host/src/families)
 	options.observer         = this;

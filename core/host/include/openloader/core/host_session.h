@@ -134,6 +134,7 @@ public:
 
 	[[nodiscard]] const HostSettings& Settings() const noexcept { return settings_; }
 	[[nodiscard]] Core&               CoreRef() noexcept { return *core_; }
+	[[nodiscard]] LogConsoleBackend&  Console() noexcept { return console_; }
 	[[nodiscard]] WorkerRegistry&     Workers() noexcept { return workers_; }
 	[[nodiscard]] ServiceTables&      Tables() noexcept { return tables_; }
 	[[nodiscard]] const LoadReport&   Report() const noexcept { return report_; }
@@ -156,6 +157,7 @@ private:
 	internal::HostServices&           host_;
 	HostSettings                      settings_;
 	HostLogSink                       log_;
+	LogConsoleBackend                 console_;
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
 	gamedata::GameData                gamedata_;
