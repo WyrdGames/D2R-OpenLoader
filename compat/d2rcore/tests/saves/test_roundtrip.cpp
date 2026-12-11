@@ -24,6 +24,10 @@
 #include <vector>
 
 extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports, const ol_cr_bindings_t* bindings);
+#if defined(_MSC_VER)
+extern "C" uintptr_t ol_cr_saves_call_1208(void (*entry)(void), void* item, void* writer,
+                                           uintptr_t seedR14);
+#endif
 
 namespace {
 
@@ -738,8 +742,14 @@ int32_t serialize_item_original(void* unit, void* buffer, int64_t capacity, int3
         affix(&out, f.prefix, 11);
         affix(&out, f.suffix, 11);
     }
-    if (f.quality == kSet || f.quality == kUnique)
+    if (f.quality == kSet || f.quality == kUnique) {
+#if defined(_MSC_VER)
+        CR_CHECK_EQ(ol_cr_saves_call_1208(ex<void(void)>(1208), unit, &out, 0x3bf),
+                    reinterpret_cast<uintptr_t>(&out));
+#else
         ex<void(void*, void*, void*, void*, void*, void*)>(1208)(unit, nullptr, nullptr, nullptr, nullptr, &out);
+#endif
+    }
     if (f.quality == kRare) {
         rareName(&out, f.names[0], 8);
         rareName(&out, f.names[1], 8);
