@@ -164,7 +164,7 @@ The game's own call site passes `(panel, 0, 0)`.
 ## 5. The placeholder definition (owner decision D1)
 
 - OpenLoader ships its own placeholder `UnitDefinition`, written for OpenLoader, at `data/stash/openloader_stash_tab_body.json` in its own data directory. The release package carries it under `data/`, next to `OpenLoader.toml`, and the build copies it next to the compat core.
-- It defines one root entity with no components and depends on no asset, so it draws nothing and references nothing outside itself. 136 suppresses tab-body models anyway; the placeholder only keeps the definition load cheap and free of errors.
+- It defines one root entity carrying only a minimal `UnitRootComponent` (no model, no state machine) and depends on no asset, so `UnitDefinition::PostDeserializationInitialize` resolves a root entity while drawing nothing and referencing nothing outside itself. 136 suppresses tab-body models anyway; the placeholder only keeps the definition load cheap and free of errors.
 - The host serves it: `core.paths.stash_placeholder_definition()` returns the path the game's loader opens for it, and the host answers that path from OpenLoader's data directory. 143 passes that path to the game.
 - OpenLoader never writes into the game's install folder for this feature, and it neither reads, ships nor writes D2RLoader's own placeholder file.
 - If the placeholder cannot be served, 143 logs once and tab bodies load the game's own definition (§4.1).
