@@ -223,7 +223,7 @@ static bool is_ancestor(void* list, void* target) {
 
 void attach_list(void* list, void* parent, void* unit, bool active,
                  uint8_t dataCtx) {
-    if (g_ws.layoutBlocker || !is_extended(parent)) return;
+    if (g_ws.layoutBlocker || !list || !parent || !is_extended(parent)) return;
     detach_list(dataCtx, list);
 
     if (list == parent || is_ancestor(list, parent)) return;
