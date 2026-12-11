@@ -2041,6 +2041,8 @@ struct List {
     uint64_t unit = 0, owner = 0, parent = 0, next = 0, first = 0;
     std::vector<Entry> base{}, full{};
     bool callback = false;
+    // A non-extended list the recorder reports at its game size: header bytes from `sz` on are zero.
+    size_t sz = 0;
 };
 
 void bind_layout(ol_cr_bindings_t *b) {
@@ -2101,7 +2103,9 @@ std::string list_json(const List &l) {
         put(hdr, vec + 8, static_cast<int64_t>(entries->size()));
         put(hdr, vec + 16, static_cast<int64_t>(entries->size()));
     }
-    std::string s = "{\"p\":" + q(l.p) + ",\"via\":\"a\",\"hdr\":\"" + hex_of(hdr) + "\"";
+    if (l.sz) std::fill(hdr.begin() + static_cast<intptr_t>(std::min(l.sz, hdr.size())), hdr.end(), uint8_t{0});
+    std::string s = "{\"p\":" + q(l.p) + ",\"via\":\"a\"" + (l.sz ? ",\"sz\":" + std::to_string(l.sz) : "") + ",\"hdr\":\"" +
+                    hex_of(hdr) + "\"";
     if (!l.base.empty()) s += ",\"base\":" + array_json(l.base, l.p + kBase * 256);
     if (!l.full.empty()) s += ",\"full\":" + array_json(l.full, l.p + kFull * 256);
     if (l.callback) s += ",\"cb\":[" + q(kCbFn) + "," + q(kCbCtx) + "]";
@@ -2140,11 +2144,23 @@ struct Recording {
                 "],\"rax\":" + q(rax) + ",\"out\":{" + out + "}}\n";
     }
 
+    void skip(uint64_t seq, uint32_t ord, const char *why) {
+        text += "{\"k\":\"graphskip\",\"seq\":" + std::to_string(seq) + ",\"tid\":1,\"ord\":" + std::to_string(ord) +
+                ",\"why\":\"" + why + "\"}\n";
+    }
+
+    void tables(const char *trigger) {
+        text += std::string("{\"k\":\"tables\",\"seq\":9,\"t\":1,\"dir\":\"tabledump\",\"entries\":2,\"trigger\":\"") + trigger +
+                "\"}\n";
+    }
+
     // A child under an extended root: the child's base gains `stat` and the root's full array follows.
-    void list_set(uint64_t seq, uint32_t stat, int32_t value, uint64_t rax, int32_t recorded, bool callback = false) {
+    void list_set(uint64_t seq, uint32_t stat, int32_t value, uint64_t rax, int32_t recorded, bool callback = false,
+                  size_t child_sz = 0) {
         const std::string args = "\"1\":" + q(kChild);
         List root{kRoot, kExtended, 0, kUnitP, 0, 0, kChild};
         List child{kChild, 0, 0, kUnitP, kRoot};
+        child.sz = child_sz;
         root.callback = callback;
         call(seq, 1246, {3, kChild, stat, static_cast<uint32_t>(value), 0}, rax);
         graph(seq, 1246, "in", args, {kChild}, {child, root});
@@ -2277,6 +2293,129 @@ void test_graph_verdicts() {
     ol_cr_bindings_destroy(empty);
     e.set_graphs(&l.graphs, unbound);
     CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kUnreplayable, "need game.field.StatList.flags"));
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+// A hand-built graph of two non-extended lists in a layout whose modifier, owner, full and callback fields lie past 144 bytes.
+struct SizedGraph {
+    static constexpr intptr_t kU = 0, kPar = 16, kNxt = 24, kPrv = 32, kFlg = 56, kBas = 72, kFirstMod = 152, kSecondMod = 160,
+                              kOwn = 168, kFul = 176, kChg = 216, kPsn = 240, kCb = 400, kCbCtx = 408;
+    static constexpr uint64_t kA = 0x50000000, kB = 0x50010000, kJunkUnit = 0x50020000;
+    oracle::GraphLayout layout;
+    oracle::Graph in, out;
+
+    explicit SizedGraph(size_t size) {
+        layout.flags = kFlg, layout.unit = kU, layout.owner_unit = kOwn, layout.parent = kPar, layout.next = kNxt, layout.prev = kPrv;
+        layout.first_modifier = kFirstMod, layout.second_modifier = kSecondMod, layout.base = kBas, layout.full = kFul;
+        layout.changed_keys = kChg, layout.poison_sources = kPsn, layout.stat_callback = kCb, layout.stat_callback_ctx = kCbCtx;
+        layout.unit_type = 0, layout.unit_class = 4, layout.unit_data_ctx = 8, layout.unit_stat_list = 16;
+        layout.extended = gt::kExtended;
+        in.ord = 1246;
+        in.args[1] = kA;
+        in.start.push_back(kA);
+        for (uint64_t p : {kA, kB}) {
+            oracle::GraphList l;
+            l.p = p;
+            l.size = size;
+            l.hdr.assign(200, 0);
+            gt::put(l.hdr, kBas, p + 1);
+            gt::put(l.hdr, kBas + 8, int64_t{1});
+            gt::put(l.hdr, kBas + 16, int64_t{1});
+            l.base.assign(16, 0);
+            if (p == kA) {
+                // The header tail the recorder zeroes for a sized list; here it holds links a full-size list would follow.
+                gt::put(l.hdr, kFirstMod, kB);
+                gt::put(l.hdr, kOwn, kJunkUnit);
+            }
+            in.lists.push_back(l);
+        }
+        out = in;
+    }
+};
+
+void test_graph_sized_lists() {
+    // The sized list is rebuilt at its recorded size and has no modifier, owner, full or bookkeeping fields.
+    SizedGraph sized(144);
+    oracle::GraphMemory m;
+    CHECK(m.build(sized.in, sized.out, sized.layout).empty());
+    CHECK(m.list_size(SizedGraph::kA) == 144 && m.list_size(SizedGraph::kB) == 144);
+    CHECK(m.reach({m.list(SizedGraph::kA)}) == std::set<uint64_t>{SizedGraph::kA});
+    CHECK(m.unit(SizedGraph::kJunkUnit) == 0);
+    oracle::Graph only_a = sized.out;
+    only_a.lists.pop_back();
+    CHECK(m.compare(only_a, {m.list(SizedGraph::kA)}).empty());
+
+    // The same bytes in a list of the full layout follow the modifier link and keep the owner.
+    SizedGraph full(0);
+    oracle::GraphMemory big;
+    CHECK(big.build(full.in, full.out, full.layout).empty());
+    CHECK(big.list_size(SizedGraph::kA) > 400);
+    CHECK((big.reach({big.list(SizedGraph::kA)}) == std::set<uint64_t>{SizedGraph::kA, SizedGraph::kB}));
+
+    // A record that contradicts its size is refused, not silently reshaped.
+    SizedGraph flagged(144);
+    gt::put(flagged.in.lists[0].hdr, SizedGraph::kFlg, gt::kExtended);
+    flagged.out = flagged.in;
+    CHECK(oracle::GraphMemory().build(flagged.in, flagged.out, flagged.layout).find("extended flag") != std::string::npos);
+    SizedGraph callback(144);
+    callback.in.lists[0].cb_fn = 0x40;
+    callback.out = callback.in;
+    CHECK(oracle::GraphMemory().build(callback.in, callback.out, callback.layout).find("callback") != std::string::npos);
+    SizedGraph tiny(60);
+    CHECK(oracle::GraphMemory().build(tiny.in, tiny.out, tiny.layout).find("cannot hold") != std::string::npos);
+    SizedGraph arrays(144);
+    arrays.in.lists[0].full.assign(16, 0);
+    arrays.out = arrays.in;
+    CHECK(oracle::GraphMemory().build(arrays.in, arrays.out, arrays.layout).find("full array") != std::string::npos);
+}
+
+void test_graph_format_additions() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    gt::bind_layout(b);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1246, "SetList", reinterpret_cast<void (*)(void)>(&gt::set_list));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    // graphcfg keys the harness does not know are ignored; a sized child replays like a full one and a mismatch still differs.
+    gt::Recording r;
+    r.text = "{\"k\":\"graphcfg\",\"v\":1,\"ords\":[1246],\"hdr\":128,\"nonext\":144,\"arm\":\"ingame\",\"rate\":100,\"burst\":300,"
+             "\"lists_cap\":128,\"entries_cap\":8192,\"future\":{\"x\":[1,2]}}\n";
+    r.list_set(1, 7, 5, 1, 5, false, 112);
+    r.list_set(2, 7, 5, 1, 6, false, 112);
+    r.list_set(3, 7, 5, 1, 5);
+    // A skipped call has a call and ret record and no graph.
+    r.call(4, 1246, {3, gt::kChild, 7, 5, 0}, 1);
+    r.skip(4, 1246, "rate");
+    r.call(5, 1246, {3, gt::kChild, 7, 5, 0}, 1);
+    r.skip(5, 1246, "rate");
+    r.tables("join");
+    r.tables("mark");
+    const gt::Loaded l = gt::load(r);
+    CHECK(l.trace.calls.size() == 5 && l.graphs.in.size() == 3 && l.graphs.out.size() == 3);
+    CHECK(l.graphs.skipped.size() == 2 && l.graphs.skipped.at(4) == "rate");
+    CHECK(l.trace.skipped_records == l.graphs.records);
+    CHECK(l.graphs.in.at(1).lists[0].size == 112 && l.graphs.in.at(1).lists[1].size == 0);
+    CHECK(l.graphs.tables_trigger == "mark" && l.graphs.tables_dir == "tabledump");
+
+    e.set_graphs(&l.graphs, oracle::graph_layout(b));
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kDiffer, "value 5, recorded key 0x700000000 value 6"));
+    CHECK(has(e.step(l.trace.calls[2], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[3], nullptr), oracle::kUnreplayable, "graph skipped (rate)"));
+    CHECK(has(e.step(l.trace.calls[4], nullptr), oracle::kUnreplayable, "graph skipped (rate)"));
+
+    // The mark dump wins in either order, a lone join is taken, and a trace without records names none.
+    for (const std::vector<const char *> &order : std::vector<std::vector<const char *>>{{"mark", "join"}, {"join", "mark"}, {"join"}, {}}) {
+        gt::Recording tr;
+        for (const char *trigger : order) tr.tables(trigger);
+        const gt::Loaded tl = gt::load(tr);
+        const std::string want = order.empty() ? "" : std::find(order.begin(), order.end(), std::string("mark")) != order.end() ? "mark" : "join";
+        CHECK(tl.graphs.tables_trigger == want);
+        CHECK(tl.graphs.tables_dir == (order.empty() ? "" : "tabledump"));
+    }
     ol_cr_export_table_destroy(t);
     ol_cr_bindings_destroy(b);
 }
@@ -2465,6 +2604,8 @@ int main() {
     test_table_rows();
     test_unrecorded_stat_memory();
     test_graph_verdicts();
+    test_graph_sized_lists();
+    test_graph_format_additions();
     test_graph_callbacks();
     test_graph_game_functions();
     test_graph_widestats_core();
