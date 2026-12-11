@@ -1721,17 +1721,15 @@ static void receive_stat_common(const uint8_t *packet, uint8_t expected_opcode,
     if (!u) return;
 
     SetUnitStatFn set_stat = g_set_unit_stat;
-    auto scale = static_cast<int32_t>(g_const("game.const.stat_fixed_point_scale"));
+    int64_t scale = g_const("game.const.stat_fixed_point_scale");
+    auto scaled = [scale](uint32_t v) { return static_cast<int32_t>(static_cast<int64_t>(v) * scale); };
     auto stat_id = [](const char *n) { return static_cast<uint32_t>(g_const(n)); };
 
     if (is_big || is_medium) {
         if (set_stat) {
-            set_stat(u, stat_id("game.const.stat_life"),
-                     static_cast<int32_t>(life) * scale, 0);
-            set_stat(u, stat_id("game.const.stat_mana"),
-                     static_cast<int32_t>(mana) * scale, 0);
-            set_stat(u, stat_id("game.const.stat_stamina"),
-                     static_cast<int32_t>(stamina) * scale, 0);
+            set_stat(u, stat_id("game.const.stat_life"), scaled(life), 0);
+            set_stat(u, stat_id("game.const.stat_mana"), scaled(mana), 0);
+            set_stat(u, stat_id("game.const.stat_stamina"), scaled(stamina), 0);
         }
         if (is_big && set_stat) {
             set_stat(u, stat_id("game.const.stat_life_regen"),
@@ -1741,8 +1739,7 @@ static void receive_stat_common(const uint8_t *packet, uint8_t expected_opcode,
         }
     } else {
         if (set_stat)
-            set_stat(u, stat_id("game.const.stat_stamina"),
-                     static_cast<int32_t>(stamina) * scale, 0);
+            set_stat(u, stat_id("game.const.stat_stamina"), scaled(stamina), 0);
     }
 
     intptr_t s_limit = g_const("game.const.signed_delta_limit");
