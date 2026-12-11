@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -459,6 +460,187 @@ void TestSettingsDraftBackup() {
 	CHECK(!state.ChangedSettingsRequireRestart());
 	state.modDraft.saveFormatMode = "extended";
 	CHECK(state.ChangedSettingsRequireRestart());
+
+	state.loaderDraft.logLevel = LoaderLogLevel::Debug;
+	CHECK(state.HasTabChanges(SettingsTab::General));
+	CHECK(state.HasTabChanges(SettingsTab::Gameplay));
+	CHECK(state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasTabChanges(SettingsTab::GameCreation));
+
+	const auto loaderBefore = state.loaderDraft;
+	const auto modBefore    = state.modDraft;
+	state.ResetTabToDefaults(SettingsTab::GameCreation);
+	CHECK(state.loaderDraft == loaderBefore);
+	CHECK(state.modDraft == modBefore);
+	CHECK(state.HasTabChanges(SettingsTab::General));
+	CHECK(state.HasTabChanges(SettingsTab::Gameplay));
+	CHECK(state.HasTabChanges(SettingsTab::Backup));
+	CHECK(!state.HasTabChanges(SettingsTab::GameCreation));
+}
+
+void TestD2rWidgetRectConversion() {
+	using settings_ui::ClampScreenRectToDisplay;
+	using settings_ui::ConvertD2rWidgetRectToScreen;
+	using settings_ui::NativeWidgetRect;
+	using settings_ui::ScreenRect;
+	using settings_ui::UiVec2;
+
+	const auto isNear = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+	const NativeWidgetRect widget {-600, 240, 1200, 1680};
+
+	const auto checkResolution = [&](UiVec2 display, float expectedX, float expectedY, float expectedW, float expectedH) {
+		const ScreenRect converted = ConvertD2rWidgetRectToScreen(widget, display);
+		CHECK(converted.Valid());
+		CHECK(isNear(converted.x, expectedX));
+		CHECK(isNear(converted.y, expectedY));
+		CHECK(isNear(converted.width, expectedW));
+		CHECK(isNear(converted.height, expectedH));
+		CHECK(isNear(converted.Right(), expectedX + expectedW));
+		CHECK(isNear(converted.Bottom(), expectedY + expectedH));
+	};
+
+	checkResolution({1920.0f, 1080.0f}, 660.0f, 120.0f, 600.0f, 840.0f);
+	checkResolution({2560.0f, 1440.0f}, 880.0f, 160.0f, 800.0f, 1120.0f);
+	checkResolution({3840.0f, 2160.0f}, 1320.0f, 240.0f, 1200.0f, 1680.0f);
+	checkResolution({3440.0f, 1440.0f}, 1320.0f, 160.0f, 800.0f, 1120.0f);
+
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {0.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {-1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {1920.0f, 0.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen(widget, {1920.0f, -1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, 0, 100}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, -10, 100}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, 100, 0}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ConvertD2rWidgetRectToScreen({0, 0, 100, -10}, {1920.0f, 1080.0f}).Valid());
+
+	const ScreenRect clampedAll = ClampScreenRectToDisplay({-50.0f, -20.0f, 2100.0f, 1200.0f}, {1920.0f, 1080.0f});
+	CHECK(clampedAll.Valid());
+	CHECK(isNear(clampedAll.x, 4.0f));
+	CHECK(isNear(clampedAll.y, 4.0f));
+	CHECK(isNear(clampedAll.width, 1912.0f));
+	CHECK(isNear(clampedAll.height, 1072.0f));
+
+	const ScreenRect clampedEdge = ClampScreenRectToDisplay({1800.0f, 1000.0f, 300.0f, 200.0f}, {1920.0f, 1080.0f}, 16.0f);
+	CHECK(clampedEdge.Valid());
+	CHECK(isNear(clampedEdge.x, 1800.0f));
+	CHECK(isNear(clampedEdge.y, 1000.0f));
+	CHECK(isNear(clampedEdge.width, 104.0f));
+	CHECK(isNear(clampedEdge.height, 64.0f));
+
+	CHECK(!ClampScreenRectToDisplay({2500.0f, 1500.0f, 100.0f, 100.0f}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 0.0f, 50.0f}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 50.0f, -5.0f}, {1920.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 50.0f, 50.0f}, {0.0f, 1080.0f}).Valid());
+	CHECK(!ClampScreenRectToDisplay({10.0f, 10.0f, 50.0f, 50.0f}, {1920.0f, -1.0f}).Valid());
+}
+
+void TestSettingsPanelStateMachine() {
+	using settings_ui::SettingsPanelStateMachine;
+	using settings_ui::SettingsTab;
+
+	SettingsPanelStateMachine sm;
+
+	auto actions = sm.Update(true, true);
+	CHECK(actions.reloadDrafts);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(actions.hideNativeTabs);
+	CHECK(!actions.restoreNativeTabs);
+	CHECK(!actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	actions = sm.Update(true, true);
+	CHECK(!actions.reloadDrafts);
+	CHECK(!actions.hideNativeTabs);
+	CHECK(actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(!actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	sm.SelectTab(SettingsTab::General);
+	actions = sm.Update(true, true);
+	CHECK(sm.activeTab == SettingsTab::General);
+	CHECK(actions.renderTabStrip);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	actions = sm.Update(true, true);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeOptions);
+
+	sm.SelectTab(SettingsTab::GameCreation);
+	actions = sm.Update(true, true);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(!actions.renderContentPane);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(!actions.hideNativeOptions);
+	CHECK(!actions.restoreNativeTabs);
+
+	sm.SelectTab(SettingsTab::Backup);
+	actions = sm.Update(true, true);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.hideNativeOptions);
+
+	actions = sm.Update(true, false);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(actions.restoreNativeTabs);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(!actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(!actions.hideNativeTabs);
+	CHECK(!actions.hideNativeOptions);
+
+	sm.RequestOpenTab(SettingsTab::General);
+	actions = sm.Update(true, true);
+	CHECK(sm.activeTab == SettingsTab::General);
+	CHECK(actions.renderContentPane);
+	CHECK(actions.renderTabStrip);
+	CHECK(actions.hideNativeTabs);
+	CHECK(actions.hideNativeOptions);
+	CHECK(actions.reloadDrafts);
+	CHECK(!sm.pendingOpenTab.has_value());
+
+	actions = sm.Update(true, false);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(actions.restoreNativeTabs);
+
+	sm.RequestOpenTab(SettingsTab::General);
+	for (uint32_t i = 0; i < SettingsPanelStateMachine::kPendingOpenTabTtlFrames; ++i) {
+		actions = sm.Update(true, false);
+		CHECK(!actions.renderTabStrip);
+		CHECK(!actions.renderContentPane);
+	}
+	CHECK(!sm.pendingOpenTab.has_value());
+	actions = sm.Update(true, true);
+	CHECK(actions.reloadDrafts);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+	CHECK(!actions.hideNativeOptions);
+
+	sm.SelectTab(SettingsTab::Extensions);
+	actions = sm.Update(true, true);
+	CHECK(actions.hideNativeOptions);
+	sm.RequestOpenTab(SettingsTab::About);
+	actions = sm.Update(false, true);
+	CHECK(actions.restoreNativeOptions);
+	CHECK(actions.restoreNativeTabs);
+	CHECK(!sm.pendingOpenTab.has_value());
+	CHECK_EQ(sm.pendingOpenTtl, 0u);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
+	CHECK(!actions.renderTabStrip);
+	CHECK(!actions.renderContentPane);
+
+	sm.RequestOpenTab(SettingsTab::Backup);
+	actions = sm.Update(false, false);
+	CHECK(!actions.restoreNativeOptions);
+	CHECK(!actions.restoreNativeTabs);
+	CHECK(!sm.pendingOpenTab.has_value());
+	CHECK_EQ(sm.pendingOpenTtl, 0u);
+	CHECK(sm.activeTab == SettingsTab::GameCreation);
 }
 
 void TestModInfoJson() {
@@ -931,6 +1113,8 @@ int main() {
 	TestStartupSettings();
 	TestHostSettings();
 	TestSettingsDraftBackup();
+	TestD2rWidgetRectConversion();
+	TestSettingsPanelStateMachine();
 	TestModInfoJson();
 	TestCrashDumpGate();
 	TestSelection();
