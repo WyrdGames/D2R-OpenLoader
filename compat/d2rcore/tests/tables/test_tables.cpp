@@ -3056,8 +3056,51 @@ static void test_string_import_errors() {
     CR_CHECK(!st.by_key.count("d2r:Native"));
     CR_CHECK(st.by_key["d2r:strOk"].text == "Native mod");
 
-    // Only imported native d2r strings exempt an override; a definition left by an earlier rebuild does not.
+    // The target is checked whether or not the override has text for the current language.
     st.by_key["d2r:strOk"].text = "Ok";
+    fails({src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"d2r:strMissing\", \"deDE\": \"x\"}]")},
+          "o.json: override targets unknown string 'd2r:strMissing'");
+    fails({src(StringSourceKind::Plugin, "plug-a", "p.json", "[{\"Key\": \"plug-b:Nope\", \"deDE\": \"x\"}]")},
+          "p.json: override targets unknown string 'plug-b:Nope'");
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", {
+        src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"d2r:strOk\", \"deDE\": \"x\"}]")}, err));
+    CR_CHECK(st.by_key["d2r:strOk"].text == "Ok");
+
+    // Values this reader skips must be valid JSON, nested no deeper than the limit.
+    for (const char* v : {"1", "-0", "0.5", "-12e+3", "1E-2", "true", "false", "null", "[]", "{}",
+                          "[1, [2, {\"a\": [null]}]]"}) {
+        err.clear();
+        CR_CHECK(merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json",
+            (std::string("[{\"id\": ") + v + ", \"Key\": \"V\", \"enUS\": \"v\"}]").c_str())}, err));
+        CR_CHECK(err.empty());
+    }
+    for (const char* v : {"abc", "01", "1.", ".5", "-", "+1", "1e", "1e+", "--1", "1.2.3", "tru", "True", "nul",
+                          "truex", "NaN", "Infinity", "0x10", "[1,]", "[1 2]", "{\"a\" 1}", "{\"a\": }"}) {
+        err.clear();
+        CR_CHECK(!merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json",
+            (std::string("[{\"id\": ") + v + ", \"Key\": \"V\", \"enUS\": \"v\"}]").c_str())}, err));
+        CR_CHECK(err.find("v.json: ") == 0);
+    }
+    auto nested = [](int n) {
+        return std::string("[{\"id\": ") + std::string(static_cast<size_t>(n), '[') +
+               std::string(static_cast<size_t>(n), ']') + ", \"Key\": \"V\", \"enUS\": \"v\"}]";
+    };
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json", nested(64).c_str())}, err));
+    err.clear();
+    CR_CHECK(!merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json", nested(65).c_str())}, err));
+    CR_CHECK(err.find("v.json: JSON nesting is too deep") == 0);
+    err.clear();
+    CR_CHECK(!merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json", nested(100000).c_str())}, err));
+    CR_CHECK(err.find("JSON nesting is too deep") != std::string::npos);
+    std::string ns;
+    err.clear();
+    CR_CHECK(!read_mod_namespace("{\"x\": [1, abc], \"namespace\": \"a\"}", ns, err));
+    CR_CHECK(err.rfind("d2rloader/metadata.json: ", 0) == 0);
+    CR_CHECK(!read_mod_namespace(("{\"x\": " + std::string(65, '[') + std::string(65, ']') + "}").c_str(), ns, err));
+
+    // Only imported native d2r strings exempt an override; a definition left by an earlier rebuild does not.
     fails({src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"plug-a:Title\", \"enUS\": \"x\"}]")},
           "o.json: override targets unknown string 'plug-a:Title'");
     reset_store0();
@@ -3082,6 +3125,15 @@ static void test_string_import_metadata() {
     CR_CHECK(!is_strings_resource("data/local/lng/strings/metadata/x.json"));
     CR_CHECK(!is_strings_resource("data/local/lng/strings-legacy/examplemod/text.json"));
     CR_CHECK(!is_strings_resource("data/local/lng/strings/text.txt"));
+    CR_CHECK(is_strings_resource("data\\local\\lng\\strings\\examplemod\\text.json"));
+    for (const char* bad : {"data/local/lng/strings/../../../x/evil.json", "data/local/lng/strings/examplemod/../x.json",
+                            "data/local/lng/strings/./x.json", "data/local/lng/strings//x.json",
+                            "data/local/lng/strings/a//b.json", "data/local/lng/strings/a/./b.json",
+                            "data/local/lng/strings/a\\..\\b.json", "data/local/lng/strings/a\\\\b.json",
+                            "data/local/lng/strings/./metadata/x.json", "data/local/lng/strings/a/b.json/",
+                            "/data/local/lng/strings/x.json", "data/local/lng/strings/..", "../data/local/lng/strings/x.json",
+                            ""})
+        CR_CHECK(!is_strings_resource(bad));
     CR_CHECK(std::strcmp(language_code(0), "enUS") == 0);
     CR_CHECK(std::strcmp(language_code(99), "enUS") == 0);
     CR_CHECK(std::strcmp(language_code(1), "deDE") == 0);

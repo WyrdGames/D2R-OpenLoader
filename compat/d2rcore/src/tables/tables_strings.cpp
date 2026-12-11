@@ -26,6 +26,7 @@ constexpr const char* kLanguageCodes[13] = {
 };
 constexpr size_t kMaxResourceBytes = size_t{64} << 20;
 constexpr size_t kMaxTotalBytes = size_t{512} << 20;
+constexpr int kMaxSkipDepth = 64;
 
 struct JsonRecord {
     std::string key;
@@ -118,33 +119,66 @@ private:
     }
 
     bool skip(std::string& err) {
-        char c = peek();
+        const char c = peek();
         if (c == '"') { std::string t; return str(t, err); }
         if (c == '{' || c == '[') {
-            const char close = (c == '{') ? '}' : ']';
-            ++p_;
-            ws();
-            if (eat(close)) return true;
-            for (;;) {
-                if (c == '{') {
-                    std::string t;
-                    if (!str(t, err)) return false;
-                    ws();
-                    if (!eat(':')) return fail(err, "expected ':'");
-                    ws();
-                }
-                if (!skip(err)) return false;
-                ws();
-                if (eat(',')) { ws(); continue; }
-                if (eat(close)) return true;
-                return fail(err, "malformed JSON value");
-            }
+            if (depth_ >= kMaxSkipDepth) return fail(err, "JSON nesting is too deep");
+            ++depth_;
+            const bool ok = skip_container(c, err);
+            --depth_;
+            return ok;
         }
+        if (literal("true") || literal("false") || literal("null") || number()) return true;
+        return fail(err, "malformed JSON value");
+    }
+
+    bool skip_container(char open, std::string& err) {
+        const char close = (open == '{') ? '}' : ']';
+        ++p_;
+        ws();
+        if (eat(close)) return true;
+        for (;;) {
+            if (open == '{') {
+                std::string t;
+                if (!str(t, err)) return false;
+                ws();
+                if (!eat(':')) return fail(err, "expected ':'");
+                ws();
+            }
+            if (!skip(err)) return false;
+            ws();
+            if (eat(',')) { ws(); continue; }
+            if (eat(close)) return true;
+            return fail(err, "malformed JSON value");
+        }
+    }
+
+    bool literal(std::string_view word) {
+        if (s_.substr(p_, word.size()) != word) return false;
+        p_ += word.size();
+        return true;
+    }
+
+    // -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
+    bool number() {
         const size_t start = p_;
-        while (p_ < s_.size() && (std::isalnum(static_cast<unsigned char>(s_[p_])) ||
-                                  s_[p_] == '-' || s_[p_] == '+' || s_[p_] == '.'))
-            ++p_;
-        return p_ > start ? true : fail(err, "malformed JSON value");
+        auto digits = [&] {
+            const size_t d = p_;
+            while (p_ < s_.size() && s_[p_] >= '0' && s_[p_] <= '9') ++p_;
+            return p_ > d;
+        };
+        eat('-');
+        if (eat('0')) {
+        } else if (!digits()) {
+            p_ = start;
+            return false;
+        }
+        if (eat('.') && !digits()) { p_ = start; return false; }
+        if (eat('e') || eat('E')) {
+            if (!eat('+')) eat('-');
+            if (!digits()) { p_ = start; return false; }
+        }
+        return true;
     }
 
     bool str(std::string& out, std::string& err) {
@@ -231,6 +265,7 @@ private:
 
     std::string_view s_;
     size_t p_ = 0;
+    int depth_ = 0;
 };
 
 int rank(StringSourceKind k) { return static_cast<int>(k); }
@@ -328,7 +363,16 @@ bool is_reserved_namespace(const std::string& ns) { return ns == "d2r" || ns == 
 } // namespace
 
 bool is_strings_resource(std::string_view path) {
-    const std::string p = lower(path);
+    std::string p = lower(path);
+    for (char& c : p) if (c == '\\') c = '/';
+    size_t a = 0;
+    for (;;) {
+        const size_t b = std::min(p.find('/', a), p.size());
+        const std::string_view seg(p.data() + a, b - a);
+        if (seg.empty() || seg == "." || seg == ".." || seg.find('\0') != std::string_view::npos) return false;
+        if (b == p.size()) break;
+        a = b + 1;
+    }
     constexpr std::string_view kRoot = "data/local/lng/strings/";
     return p.size() > kRoot.size() + 5 && p.compare(0, kRoot.size(), kRoot) == 0 &&
            p.compare(p.size() - 5, 5, ".json") == 0 &&
@@ -360,6 +404,7 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
                           std::string& err) {
     std::unordered_map<std::string, std::string> defined_in;
     std::unordered_map<std::string, OverrideClaim> overrides;
+    std::vector<std::pair<std::string, std::string>> override_targets;
     std::unordered_map<std::string, std::string> package_overrides;
     std::vector<std::pair<std::string, std::optional<std::string>>> definitions;
 
@@ -401,6 +446,7 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
                 err = src.path + ": duplicate string '" + qk + "', also defined in " + seen->second;
                 return false;
             }
+            override_targets.emplace_back(qk, src.path);
             if (!text) continue;
             auto [o, fresh] = overrides.try_emplace(qk, OverrideClaim{*text, src.kind, src.path});
             if (fresh) continue;
@@ -413,10 +459,10 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
         }
     }
 
-    for (const auto& [qk, claim] : overrides) {
+    for (const auto& [qk, path] : override_targets) {
         const bool native = qk.compare(0, 4, "d2r:") == 0 && st.by_key.count(qk);
         if (!native && !defined_in.count(qk)) {
-            err = claim.path + ": override targets unknown string '" + qk + "'";
+            err = path + ": override targets unknown string '" + qk + "'";
             return false;
         }
     }
