@@ -282,6 +282,11 @@ typedef void* (OL_CALL *ol_saved_page_load_begin_cb)(void* game, void* player) O
 typedef int32_t (OL_CALL *ol_saved_page_place_cb)(void* token, void* game, void* player, void** item, void** parentSlot) OL_NOEXCEPT_TYPE;
 typedef int32_t (OL_CALL *ol_saved_page_load_end_cb)(void* token, int32_t loadSucceeded) OL_NOEXCEPT_TYPE;
 typedef int32_t (OL_CALL *ol_native_page_grid_dimensions_cb)(uint32_t* width, uint32_t* height) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_read_plugin_resource_cb)(
+    const char* virtualPath,
+    void* buffer,
+    size_t bufferCapacity,
+    size_t* outBytesRead) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -304,6 +309,7 @@ typedef struct ol_core_callbacks {
     ol_saved_page_place_cb onSavedPagePlace;
     ol_saved_page_load_end_cb onSavedPageLoadEnd;
     ol_native_page_grid_dimensions_cb onNativePageGridDimensions;
+    ol_read_plugin_resource_cb readPluginResource; /* reads a published plugin resource by virtual path */
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

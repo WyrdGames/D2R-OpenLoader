@@ -12,6 +12,7 @@
 #define OPENLOADER_COMPAT_D2RCORE_COMPOSE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "openloader/compat/d2rcore_seam.h"
 
@@ -54,6 +55,11 @@ const char *ol_cr_first_unbound_required(const ol_cr_bindings_t *bindings);
  */
 size_t ol_cr_register_all(ol_cr_export_table_t *exports,
                           const ol_cr_bindings_t *bindings);
+
+struct ol_plugin_string_source;
+
+int32_t ol_cr_set_plugin_string_sources(const struct ol_plugin_string_source *sources,
+                                        size_t count);
 
 #ifdef __cplusplus
 }

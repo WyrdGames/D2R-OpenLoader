@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "openloader/compat/d2rcore_charstats.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "cr_harness.hpp"
 #include "tables_internal.h"
 #include "openloader/compat/d2rcore_record.hpp"
+#include <openloader_internal/plugin_strings.h>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -2945,8 +2947,11 @@ static void test_name_index_chains() {
 static void reset_store0() {
     auto& st = get_store(0);
     st.by_key.clear();
+    st.native_by_key.clear();
     st.id_to_key.clear();
     st.id_text_cache.clear();
+    st.pool_cursor = 1;
+    st.loaded = false;
 }
 
 static StringSource src(StringSourceKind k, const char* ns, const char* path, const char* json) {
@@ -3265,6 +3270,195 @@ static void test_string_import_launch_mod() {
     fs::remove_all(game);
 }
 
+static ol_plugin_string_source plugin_src(const char* ns, const char* path, const char* json) {
+    return ol_plugin_string_source{ns, path, json, json ? std::strlen(json) : 0};
+}
+
+static void test_plugin_string_sources() {
+    namespace fs = std::filesystem;
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    auto load = get_exp<bool(uint8_t)>(1200);
+    auto resolve_key = get_exp<const char*(const void*)>(1201);
+    auto by_id = get_exp<const char*(uint32_t)>(1202);
+    auto get_id = get_exp<uint32_t(const void*)>(1203);
+
+    g_missing_text_val = "<missing>";
+    g_language = 0;
+    reset_store0();
+    CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+
+    ol_cr_bindings_set_fn(bind, "game.fn.LoadNamespacedStringTableSet.original",
+        reinterpret_cast<void(*)(void)>(+[](uint8_t) -> bool { return true; }));
+    FakeStringNode ok_node{nullptr, {"strOk", 5}, 21, 0, {"Ok", 2}};
+    FakeStringNode cancel_node{&ok_node, {"strCancel", 9}, 22, 0, {"Cancel", 6}};
+    FakeStringNode* buckets[1] = {&cancel_node};
+    FakeStringSet set{1, buckets, 2};
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
+
+    // 1. Publish plugin strings after LoadNamespacedStringTableSet(0) and resolve them.
+    { INTERCEPT_BEGIN()
+        CR_CHECK(load(0));
+        const ol_plugin_string_source s1[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/ui.json",
+                "[{\"Key\": \"Hello\", \"enUS\": \"Hi\", \"deDE\": \"Hallo\"},"
+                " {\"Key\": \"Temp\", \"enUS\": \"GoneSoon\"},"
+                " {\"Key\": \"d2r:strOk\", \"enUS\": \"PluginOk\", \"deDE\": \"PluginGut\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(s1, 1), 1);
+
+        FakeStrView k_hello{"plug-a:Hello", 12};
+        FakeStrView k_temp{"plug-a:Temp", 11};
+        FakeStrView k_ok{"d2r:strOk", 9};
+        CR_CHECK(std::strcmp(resolve_key(&k_hello), "Hi") == 0);
+        CR_CHECK(std::strcmp(resolve_key(&k_temp), "GoneSoon") == 0);
+        CR_CHECK(std::strcmp(resolve_key(&k_ok), "PluginOk") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "PluginOk") == 0);
+
+        const uint32_t hello_id = get_id(&k_hello);
+        const uint32_t temp_id = get_id(&k_temp);
+        CR_CHECK(hello_id != 0 && temp_id != 0 && hello_id != temp_id);
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi") == 0);
+        CR_CHECK(std::strcmp(by_id(temp_id), "GoneSoon") == 0);
+
+        // 2. Update plugin strings: changed text updates, removed key disappears, IDs stay stable.
+        const ol_plugin_string_source s2[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/ui.json",
+                "[{\"Key\": \"Hello\", \"enUS\": \"Hi v2\", \"deDE\": \"Hallo v2\"},"
+                " {\"Key\": \"d2r:strCancel\", \"enUS\": \"PluginCancel\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(s2, 1), 1);
+        CR_CHECK_EQ(get_id(&k_hello), hello_id);
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi v2") == 0);
+        CR_CHECK(std::strcmp(resolve_key(&k_temp), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(temp_id), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "Ok") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "PluginCancel") == 0);
+
+        // 3. Reject invalid/conflicting plugin set: previous set stays intact and returns 0.
+        g_log.clear();
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 1), 0);
+        const ol_plugin_string_source bad_null_path[] = {{ "plug-a", nullptr, "[]", 2 }};
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_null_path, 1), 0);
+        const ol_plugin_string_source bad_null_json[] = {{ "plug-a", "p.json", nullptr, 4 }};
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_null_json, 1), 0);
+        const ol_plugin_string_source bad_conflict[] = {
+            plugin_src("plug-a", "p1.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"A\"}]"),
+            plugin_src("plug-b", "p2.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"B\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_conflict, 2), 0);
+        CR_CHECK(log_has("ERROR", "conflicting override for 'd2r:strOk'"));
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi v2") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "PluginCancel") == 0);
+
+        // 4. Clear plugin set (count == 0): plugin keys removed, d2r overrides revert, IDs not reused.
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+        CR_CHECK(std::strcmp(resolve_key(&k_hello), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(hello_id), "<missing>") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "Cancel") == 0);
+
+        // Re-adding plug-a:Hello reuses its stable ID; a new key gets a fresh ID.
+        const ol_plugin_string_source s3[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/ui.json",
+                "[{\"Key\": \"Hello\", \"enUS\": \"Hi v3\"},"
+                " {\"Key\": \"Fresh\", \"enUS\": \"New\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(s3, 1), 1);
+        FakeStrView k_fresh{"plug-a:Fresh", 12};
+        CR_CHECK_EQ(get_id(&k_hello), hello_id);
+        CR_CHECK(std::strcmp(by_id(hello_id), "Hi v3") == 0);
+        const uint32_t fresh_id = get_id(&k_fresh);
+        CR_CHECK(fresh_id != hello_id && fresh_id != temp_id);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // 5. Plugin < Mod priority and revert to mod text when plugin set is cleared.
+    const fs::path game = fs::temp_directory_path() / "ol_cr_tables_plugin_mod";
+    fs::remove_all(game);
+    const fs::path archive = game / "mods" / "examplemod" / "examplemod.mpq";
+    g_fake_root = archive;
+    write_file(game / "mods" / "examplemod" / "d2rloader" / "metadata.json",
+               "{\"schemaVersion\": 1, \"namespace\": \"examplemod\"}");
+    write_file(archive / "data/local/lng/strings/examplemod/overrides.json",
+               "[{\"Key\": \"d2r:strOk\", \"enUS\": \"ModOk\"}]");
+    ol_cr_bindings_set_fn(bind, "game.fn.file_open", reinterpret_cast<void(*)(void)>(&fake_file_open));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_size", reinterpret_cast<void(*)(void)>(&fake_file_size));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_read", reinterpret_cast<void(*)(void)>(&fake_file_read));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_close", reinterpret_cast<void(*)(void)>(&fake_file_close));
+    set_env("OPENLOADER_GAME_DIR", game.string().c_str());
+    set_env("D2RCORE_ACTIVE_MOD", "examplemod");
+    { INTERCEPT_BEGIN()
+        const ol_plugin_string_source sp[] = {
+            plugin_src("plug-a", "p.json",
+                "[{\"Key\": \"d2r:strOk\", \"enUS\": \"PlugOk\"},"
+                " {\"Key\": \"d2r:strCancel\", \"enUS\": \"PlugCancel\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(sp, 1), 1);
+        CR_CHECK(std::strcmp(by_id(21), "ModOk") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "PlugCancel") == 0);
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+        CR_CHECK(std::strcmp(by_id(21), "ModOk") == 0);
+        CR_CHECK(std::strcmp(by_id(22), "Cancel") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    set_env("D2RCORE_ACTIVE_MOD", nullptr);
+    set_env("OPENLOADER_GAME_DIR", nullptr);
+    for (const char* f : {"game.fn.file_open", "game.fn.file_size", "game.fn.file_read", "game.fn.file_close"})
+        ol_cr_bindings_set_fn(bind, f, nullptr);
+    fs::remove_all(game);
+
+    // 6. Publish plugin strings BEFORE LoadNamespacedStringTableSet(0) and verify after load + language switch.
+    reset_store0();
+    {
+        auto& st1 = get_store(1);
+        st1.by_key.clear();
+        st1.native_by_key.clear();
+        st1.id_to_key.clear();
+        st1.id_text_cache.clear();
+        st1.pool_cursor = 1;
+        st1.loaded = false;
+    }
+    { INTERCEPT_BEGIN()
+        const ol_plugin_string_source bad_early[] = {
+            plugin_src("plug-a", "p1.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"A\"}]"),
+            plugin_src("plug-b", "p2.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"B\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(bad_early, 2), 0);
+
+        const ol_plugin_string_source early[] = {
+            plugin_src("plug-a", "data/local/lng/strings/plug-a/early.json",
+                "[{\"Key\": \"Early\", \"enUS\": \"BeforeLoad\", \"deDE\": \"VorLaden\"},"
+                " {\"Key\": \"d2r:strOk\", \"enUS\": \"EarlyOk\", \"deDE\": \"FruehOk\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(early, 1), 1);
+        CR_CHECK(load(0));
+
+        FakeStrView k_early{"plug-a:Early", 12};
+        CR_CHECK(std::strcmp(resolve_key(&k_early), "BeforeLoad") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "EarlyOk") == 0);
+
+        g_language = 1;
+        CR_CHECK(load(0));
+        CR_CHECK(std::strcmp(resolve_key(&k_early), "VorLaden") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "FruehOk") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    g_language = 0;
+    CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", nullptr);
+    reset_store0();
+    {
+        auto& st1 = get_store(1);
+        st1.by_key.clear();
+        st1.native_by_key.clear();
+        st1.id_to_key.clear();
+        st1.id_text_cache.clear();
+        st1.pool_cursor = 1;
+        st1.loaded = false;
+    }
+    g_missing_text_val = nullptr;
+}
+
 int main() {
     ol::cr::Bindings bindings;
     g_bindings = &bindings;
@@ -3330,6 +3524,7 @@ int main() {
     test_string_import_errors();
     test_string_import_metadata();
     test_string_import_launch_mod();
+    test_plugin_string_sources();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

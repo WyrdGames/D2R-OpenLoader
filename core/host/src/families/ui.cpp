@@ -10,6 +10,7 @@
 #include <openloader/frontend/frontend.h>
 #include <openloader/frontend/panel.h>
 #include <openloader/frontend/widget.h>
+#include <openloader/runtime/runtime_services.h>
 
 #include <algorithm>
 #include <string>
@@ -166,8 +167,9 @@ std::unique_ptr<ServiceFamily> CreatePanelFamily(ServiceFamilyContext& context) 
 	if (!HasHostSupport(context, "Panel")) {
 		return nullptr;
 	}
-	std::string missing;
-	auto        backend = CreatePanelBackend(*context.symbols, missing);
+	std::string               missing;
+	runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+	auto backend = CreatePanelBackend(*context.symbols, missing, services != nullptr ? &services->resource : nullptr);
 	if (!backend.game) {
 		context.log.Write(LogLevel::Warn, "Panel service unavailable: the game symbol " + missing + " is not bound.");
 		return nullptr;

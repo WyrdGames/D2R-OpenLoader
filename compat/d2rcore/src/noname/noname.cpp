@@ -248,6 +248,7 @@ struct NonameBindings {
     bool (*core_is_loader_plugin_message)(void*);
     int (*core_plugin_channel_server_packet)(void*, void*, const uint8_t*, uint32_t);
     int (*core_plugin_channel_client_packet)(const uint8_t*, uint32_t);
+    int32_t (*core_read_plugin_resource)(const char*, void*, size_t, size_t*);
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
@@ -1144,8 +1145,53 @@ static bool NONAME_203(int32_t action, int32_t slot) {
 
 /* ── §8: UI exports ──────────────────────────────────────────────────── */
 
+static std::string normalize_resource_path(const char* raw) {
+    std::string out;
+    if (!raw)
+        return out;
+    out.reserve(std::strlen(raw) + 5);
+    for (const char* p = raw; *p != '\0'; ++p) {
+        const unsigned char uc = static_cast<unsigned char>(*p);
+        out.push_back(uc == '\\' ? '/' : static_cast<char>(std::tolower(uc)));
+    }
+    const size_t first = out.find_first_not_of('/');
+    out.erase(0, first == std::string::npos ? out.size() : first);
+    if (out.rfind("global/", 0) == 0 || out.rfind("local/", 0) == 0 || out.rfind("hd/", 0) == 0) {
+        out.insert(0, "data/");
+    }
+    return out;
+}
+
+static bool probe_plugin_resource(const std::string& path, size_t* out_size = nullptr) {
+    size_t size = 0;
+    const int32_t status = g_nb.core_read_plugin_resource(path.c_str(), nullptr, 0, &size);
+    if (status == 0 || status == -8) {
+        if (out_size)
+            *out_size = size;
+        return true;
+    }
+    return false;
+}
+
 static bool NONAME_102(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
+        if (g_nb.core_read_plugin_resource && a != 0) {
+            const char* raw = *reinterpret_cast<const char* const*>(a);
+            if (raw && raw[0] != '\0') {
+                const std::string norm = normalize_resource_path(raw);
+                if (!norm.empty()) {
+                    const bool is_json = norm.size() >= 5 && norm.compare(norm.size() - 5, 5, ".json") == 0;
+                    if (is_json) {
+                        const std::string cand = norm.rfind("data/", 0) == 0 ? norm : "data/global/ui/layouts/" + norm;
+                        if (probe_plugin_resource(cand))
+                            return true;
+                    } else if (probe_plugin_resource("data/global/ui/layouts/" + norm + "hd.json") ||
+                               probe_plugin_resource("data/global/ui/layouts/" + norm + ".json")) {
+                        return true;
+                    }
+                }
+            }
+        }
         if (g_nb.slot_load_panel)
             return g_nb.slot_load_panel(a, b, c, d);
     } catch (...) {}
@@ -1154,6 +1200,32 @@ static bool NONAME_102(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 
 static bool NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
+        if (g_nb.core_read_plugin_resource && g_nb.slot_build_layout && a != 0 && b != 0) {
+            const char* raw = *reinterpret_cast<const char* const*>(b);
+            if (raw && raw[0] != '\0') {
+                const std::string norm = normalize_resource_path(raw);
+                size_t size = 0;
+                if (!norm.empty() && probe_plugin_resource(norm, &size)) {
+                    std::vector<uint8_t> buf(size);
+                    size_t read_size = 0;
+                    int32_t status = g_nb.core_read_plugin_resource(
+                        norm.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
+                    if (status == -8) {
+                        buf.resize(read_size);
+                        read_size = 0;
+                        status = g_nb.core_read_plugin_resource(
+                            norm.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
+                    }
+                    if (status == 0) {
+                        return g_nb.slot_build_layout(
+                            a,
+                            reinterpret_cast<intptr_t>(buf.data()),
+                            static_cast<intptr_t>(read_size),
+                            reinterpret_cast<intptr_t>(norm.c_str()));
+                    }
+                }
+            }
+        }
         if (g_nb.slot_load_controller_layout)
             return g_nb.slot_load_controller_layout(a, b, c, d);
     } catch (...) {}
@@ -2559,6 +2631,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_is_loader_plugin_message = get_slot<decltype(g_nb.core_is_loader_plugin_message)>(bindings, "core.fn.is_loader_plugin_message");
     g_nb.core_plugin_channel_server_packet = get_slot<decltype(g_nb.core_plugin_channel_server_packet)>(bindings, "core.fn.plugin_channel_server_packet");
     g_nb.core_plugin_channel_client_packet = get_slot<decltype(g_nb.core_plugin_channel_client_packet)>(bindings, "core.fn.plugin_channel_client_packet");
+    g_nb.core_read_plugin_resource = get_slot<decltype(g_nb.core_read_plugin_resource)>(bindings, "core.fn.read_plugin_resource");
 
     /* core.flag (stored as vars pointing to bool) */
     g_nb.flag_startup_suppress = static_cast<bool*>(get_var(bindings, "core.flag.startup_suppress"));

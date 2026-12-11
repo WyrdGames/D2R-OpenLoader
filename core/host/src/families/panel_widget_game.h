@@ -10,6 +10,10 @@
 #include <optional>
 #include <string>
 
+namespace openloader::runtime {
+class ResourceServiceProvider;
+}
+
 namespace openloader::core {
 
 // The thread the Widget service accepts calls on: captured by the first overlay frame that runs with a root UI.
@@ -49,7 +53,8 @@ struct PanelBackend {
 	std::unique_ptr<frontend::PanelGame> game;
 	std::unique_ptr<UiMessageReader>     messages;
 };
-[[nodiscard]] PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing);
+[[nodiscard]] PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing,
+                                              runtime::ResourceServiceProvider* resources = nullptr);
 
 struct WidgetBackend {
 	std::unique_ptr<frontend::WidgetGame> game;

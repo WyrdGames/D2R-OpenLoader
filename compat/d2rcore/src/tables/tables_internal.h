@@ -189,6 +189,7 @@ struct StringEntry {
 
 struct StringStore {
     std::unordered_map<std::string, StringEntry> by_key;
+    std::unordered_map<std::string, StringEntry> native_by_key;
     std::unordered_map<uint32_t, std::string> id_to_key;
     std::unordered_map<uint32_t, std::string> id_text_cache;
     uint32_t pool_cursor = 1;
