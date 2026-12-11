@@ -1,0 +1,482 @@
+/*
+ * tables_strings.cpp - RebuildStringStore: loader, plugin and mod string JSON merged over the game's strings.
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+#include "tables_internal.h"
+
+#include <openloader/gamedata/mpq_archive.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string_view>
+
+namespace ol::cr::tables {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kLanguageCodes[13] = {
+    "enUS", "zhTW", "deDE", "esES", "frFR", "itIT", "koKR",
+    "plPL", "esMX", "jaJP", "ptBR", "ruRU", "zhCN",
+};
+constexpr size_t kMaxResourceBytes = size_t{64} << 20;
+constexpr size_t kMaxTotalBytes = size_t{512} << 20;
+
+struct JsonRecord {
+    std::string key;
+    bool has_key = false;
+    std::map<std::string, std::string> texts;
+};
+
+// Reads the string-file subset of JSON: an array of objects; only string values are kept.
+class JsonReader {
+public:
+    explicit JsonReader(std::string_view s) : s_(s) {
+        if (s_.substr(0, 3) == "\xEF\xBB\xBF") p_ = 3;
+    }
+
+    bool records(std::vector<JsonRecord>& out, std::string& err) {
+        ws();
+        if (!eat('[')) return fail(err, "expected a JSON array of string records");
+        ws();
+        if (eat(']')) return end(err);
+        for (;;) {
+            JsonRecord rec;
+            if (!record(rec, err)) return false;
+            out.push_back(std::move(rec));
+            ws();
+            if (eat(',')) { ws(); continue; }
+            if (eat(']')) return end(err);
+            return fail(err, "expected ',' or ']' after a record");
+        }
+    }
+
+    bool object_string_field(std::string_view name, std::optional<std::string>& out, std::string& err) {
+        ws();
+        if (!eat('{')) return fail(err, "expected a JSON object");
+        std::unordered_set<std::string> seen;
+        ws();
+        if (eat('}')) return end(err);
+        for (;;) {
+            std::string k;
+            ws();
+            if (!str(k, err)) return false;
+            if (!seen.insert(k).second) return fail(err, "duplicate JSON field '" + k + "'");
+            ws();
+            if (!eat(':')) return fail(err, "expected ':'");
+            ws();
+            if (k == name) {
+                if (peek() != '"') return fail(err, "'" + k + "' must be a string");
+                std::string v;
+                if (!str(v, err)) return false;
+                out = std::move(v);
+            } else if (!skip(err)) {
+                return false;
+            }
+            ws();
+            if (eat(',')) continue;
+            if (eat('}')) return end(err);
+            return fail(err, "expected ',' or '}'");
+        }
+    }
+
+private:
+    bool record(JsonRecord& rec, std::string& err) {
+        if (!eat('{')) return fail(err, "expected an object for each string record");
+        std::unordered_set<std::string> seen;
+        ws();
+        if (eat('}')) return true;
+        for (;;) {
+            std::string k;
+            ws();
+            if (!str(k, err)) return false;
+            if (!seen.insert(k).second) return fail(err, "duplicate JSON field '" + k + "'");
+            ws();
+            if (!eat(':')) return fail(err, "expected ':'");
+            ws();
+            if (k == "id") {
+                if (!skip(err)) return false;
+            } else {
+                if (peek() != '"') return fail(err, "field '" + k + "' must be text without null characters");
+                std::string v;
+                if (!str(v, err)) return false;
+                if (v.find('\0') != std::string::npos)
+                    return fail(err, "field '" + k + "' must be text without null characters");
+                if (k == "Key") { rec.key = std::move(v); rec.has_key = true; }
+                else rec.texts.emplace(std::move(k), std::move(v));
+            }
+            ws();
+            if (eat(',')) continue;
+            if (eat('}')) return true;
+            return fail(err, "expected ',' or '}' in a record");
+        }
+    }
+
+    bool skip(std::string& err) {
+        char c = peek();
+        if (c == '"') { std::string t; return str(t, err); }
+        if (c == '{' || c == '[') {
+            const char close = (c == '{') ? '}' : ']';
+            ++p_;
+            ws();
+            if (eat(close)) return true;
+            for (;;) {
+                if (c == '{') {
+                    std::string t;
+                    if (!str(t, err)) return false;
+                    ws();
+                    if (!eat(':')) return fail(err, "expected ':'");
+                    ws();
+                }
+                if (!skip(err)) return false;
+                ws();
+                if (eat(',')) { ws(); continue; }
+                if (eat(close)) return true;
+                return fail(err, "malformed JSON value");
+            }
+        }
+        const size_t start = p_;
+        while (p_ < s_.size() && (std::isalnum(static_cast<unsigned char>(s_[p_])) ||
+                                  s_[p_] == '-' || s_[p_] == '+' || s_[p_] == '.'))
+            ++p_;
+        return p_ > start ? true : fail(err, "malformed JSON value");
+    }
+
+    bool str(std::string& out, std::string& err) {
+        if (!eat('"')) return fail(err, "expected a JSON string");
+        while (p_ < s_.size()) {
+            char c = s_[p_++];
+            if (c == '"') return true;
+            if (static_cast<unsigned char>(c) < 0x20) return fail(err, "control character in a JSON string");
+            if (c != '\\') { out.push_back(c); continue; }
+            if (p_ >= s_.size()) break;
+            char e = s_[p_++];
+            switch (e) {
+            case '"': case '\\': case '/': out.push_back(e); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                uint32_t cp = 0;
+                if (!hex4(cp)) return fail(err, "bad \\u escape");
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    uint32_t lo = 0;
+                    if (s_.substr(p_, 2) != "\\u") return fail(err, "unpaired surrogate");
+                    p_ += 2;
+                    if (!hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return fail(err, "unpaired surrogate");
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    return fail(err, "unpaired surrogate");
+                }
+                utf8(cp, out);
+                break;
+            }
+            default: return fail(err, "bad escape in a JSON string");
+            }
+        }
+        return fail(err, "unterminated JSON string");
+    }
+
+    bool hex4(uint32_t& v) {
+        if (p_ + 4 > s_.size()) return false;
+        for (int i = 0; i < 4; ++i) {
+            char c = s_[p_++];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
+            else return false;
+        }
+        return true;
+    }
+
+    static void utf8(uint32_t cp, std::string& out) {
+        if (cp < 0x80) { out.push_back(static_cast<char>(cp)); return; }
+        if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        }
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+
+    bool end(std::string& err) {
+        ws();
+        return p_ == s_.size() ? true : fail(err, "trailing data after the JSON value");
+    }
+    bool fail(std::string& err, std::string msg) {
+        err = std::move(msg) + " (offset " + std::to_string(p_) + ")";
+        return false;
+    }
+    void ws() {
+        while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\n' || s_[p_] == '\r')) ++p_;
+    }
+    bool eat(char c) {
+        if (p_ < s_.size() && s_[p_] == c) { ++p_; return true; }
+        return false;
+    }
+    char peek() const { return p_ < s_.size() ? s_[p_] : '\0'; }
+
+    std::string_view s_;
+    size_t p_ = 0;
+};
+
+int rank(StringSourceKind k) { return static_cast<int>(k); }
+
+struct OverrideClaim {
+    std::string text;
+    StringSourceKind kind;
+    std::string path;
+};
+
+std::string lower(std::string_view s) {
+    std::string r(s);
+    for (char& c : r) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return r;
+}
+
+std::string env(const char* a, const char* b) {
+    for (const char* n : {a, b}) {
+        const char* v = std::getenv(n);
+        if (v && v[0]) return v;
+    }
+    return {};
+}
+
+bool read_disk(const fs::path& p, std::string& out) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// Reads a mounted game file; the mod's own archive wins over the base game, as for every other game file.
+bool read_game_file(const std::string& path, std::string& out, std::string& err) {
+    auto f_open = bfn<void*(const char*)>("game.fn.file_open");
+    auto f_size = bfn<uint64_t(void*)>("game.fn.file_size");
+    auto f_read = bfn<bool(void*, void*, size_t, size_t*)>("game.fn.file_read");
+    auto f_close = bfn<void(void*)>("game.fn.file_close");
+    if (!f_open || !f_size || !f_read || !f_close) {
+        err = "Mod string files cannot be read: the game file functions are not bound.";
+        return false;
+    }
+    void* h = f_open(path.c_str());
+    if (!h) { err = "Loader string file could not be read: " + path; return false; }
+    const uint64_t n = f_size(h);
+    if (n > kMaxResourceBytes) {
+        f_close(h);
+        err = "Resource exceeds 64 MiB: " + path;
+        return false;
+    }
+    out.assign(static_cast<size_t>(n), '\0');
+    size_t got = 0;
+    const bool ok = n == 0 || (f_read(h, out.data(), out.size(), &got) && got == out.size());
+    f_close(h);
+    if (!ok) err = "Loader string file could not be read: " + path;
+    return ok;
+}
+
+// Lists the mod archive's string files: a folder archive from disk, a packed one from its (listfile).
+bool list_mod_strings(const fs::path& archive, std::vector<std::string>& out, std::string& err) {
+    std::error_code ec;
+    if (fs::is_directory(archive, ec)) {
+        for (auto it = fs::recursive_directory_iterator(archive, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            std::string rel = fs::relative(it->path(), archive, ec).generic_string();
+            if (is_strings_resource(rel)) out.push_back(lower(rel));
+        }
+        if (ec) { err = "Unable to list resource MPQ: " + archive.generic_string(); return false; }
+    } else if (fs::is_regular_file(archive, ec)) {
+        std::string listfile;
+        if (openloader::gamedata::ReadMpqFile(archive, "(listfile)", listfile) !=
+            openloader::gamedata::MpqReadResult::Ok) {
+            err = "Resource discovery requires an MPQ packed with a listfile: " + archive.generic_string();
+            return false;
+        }
+        size_t a = 0;
+        while (a < listfile.size()) {
+            size_t b = listfile.find_first_of("\r\n;", a);
+            if (b == std::string::npos) b = listfile.size();
+            std::string name = listfile.substr(a, b - a);
+            for (char& c : name) if (c == '\\') c = '/';
+            if (is_strings_resource(name)) out.push_back(lower(name));
+            a = b + 1;
+        }
+    } else {
+        return true;
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return true;
+}
+
+bool is_reserved_namespace(const std::string& ns) { return ns == "d2r" || ns == "d2rloader"; }
+
+} // namespace
+
+bool is_strings_resource(std::string_view path) {
+    const std::string p = lower(path);
+    constexpr std::string_view kRoot = "data/local/lng/strings/";
+    return p.size() > kRoot.size() + 5 && p.compare(0, kRoot.size(), kRoot) == 0 &&
+           p.compare(p.size() - 5, 5, ".json") == 0 &&
+           p.compare(0, kRoot.size() + 9, "data/local/lng/strings/metadata/") != 0;
+}
+
+const char* language_code(int lang) {
+    return kLanguageCodes[(lang >= 0 && lang <= 12) ? lang : 0];
+}
+
+bool read_mod_namespace(std::string_view metadata_json, std::string& ns, std::string& err) {
+    std::optional<std::string> v;
+    JsonReader r(metadata_json);
+    if (!r.object_string_field("namespace", v, err)) {
+        err = "d2rloader/metadata.json: " + err;
+        return false;
+    }
+    ns = v.value_or("");
+    if (v && (ns.size() > 256 || !is_valid_namespace(ns.c_str(), ns.size()) ||
+              ns.find('%') != std::string::npos || is_reserved_namespace(ns))) {
+        err = "d2rloader/metadata.json: namespace must contain 1-256 ASCII letters, digits, periods, "
+              "underscores, or hyphens; d2r and d2rloader are reserved";
+        return false;
+    }
+    return true;
+}
+
+bool merge_string_sources(StringStore& st, const char* lang, const std::vector<StringSource>& sources,
+                          std::string& err) {
+    std::unordered_map<std::string, std::string> defined_in;
+    std::unordered_map<std::string, OverrideClaim> overrides;
+    std::unordered_map<std::string, std::string> package_overrides;
+    std::vector<std::pair<std::string, std::optional<std::string>>> definitions;
+
+    for (const StringSource& src : sources) {
+        std::vector<JsonRecord> recs;
+        JsonReader reader(src.json);
+        std::string jerr;
+        if (!reader.records(recs, jerr)) { err = src.path + ": " + jerr; return false; }
+        for (const JsonRecord& rec : recs) {
+            if (!rec.has_key || rec.key.empty()) {
+                err = src.path + ": Key must be a nonempty local name or namespace:name";
+                return false;
+            }
+            std::string qerr;
+            std::string qk = qualify_key(src.ns.empty() ? "d2r" : src.ns.c_str(), rec.key.c_str(), &qerr);
+            if (qk.empty()) { err = src.path + ": '" + rec.key + "': " + qerr; return false; }
+            if (rec.texts.empty()) {
+                err = src.path + ": string '" + qk + "' has no translations";
+                return false;
+            }
+            const bool qualified = rec.key.find(':') != std::string::npos;
+            if (!qualified && src.ns.empty()) continue;
+            auto it = rec.texts.find(lang);
+            std::optional<std::string> text;
+            if (it != rec.texts.end()) text = it->second;
+            const std::string target_ns = qk.substr(0, qk.find(':'));
+            if (target_ns == src.ns) {
+                auto [d, fresh] = defined_in.emplace(qk, src.path);
+                if (!fresh) {
+                    err = src.path + ": duplicate string '" + qk + "', also defined in " + d->second;
+                    return false;
+                }
+                definitions.emplace_back(qk, std::move(text));
+                continue;
+            }
+            auto [seen, first] = package_overrides.try_emplace(
+                std::to_string(rank(src.kind)) + '/' + src.ns + '/' + qk, src.path);
+            if (!first) {
+                err = src.path + ": duplicate string '" + qk + "', also defined in " + seen->second;
+                return false;
+            }
+            if (!text) continue;
+            auto [o, fresh] = overrides.try_emplace(qk, OverrideClaim{*text, src.kind, src.path});
+            if (fresh) continue;
+            if (rank(src.kind) > rank(o->second.kind)) {
+                o->second = OverrideClaim{*text, src.kind, src.path};
+            } else if (rank(src.kind) == rank(o->second.kind)) {
+                err = src.path + ": conflicting override for '" + qk + "', also defined in " + o->second.path;
+                return false;
+            }
+        }
+    }
+
+    for (const auto& [qk, claim] : overrides) {
+        if (!st.by_key.count(qk) && !defined_in.count(qk)) {
+            err = claim.path + ": override targets unknown string '" + qk + "'";
+            return false;
+        }
+    }
+    for (auto& [qk, text] : definitions) {
+        StringEntry& se = st.by_key[qk];
+        se.has_text = text.has_value();
+        se.text = text ? std::move(*text) : std::string();
+        if (se.has_id && se.has_text) st.id_text_cache[se.id] = se.text;
+        else if (se.has_id) st.id_text_cache.erase(se.id);
+    }
+    for (auto& [qk, claim] : overrides) {
+        auto it = st.by_key.find(qk);
+        it->second.text = std::move(claim.text);
+        it->second.has_text = true;
+        if (it->second.has_id) st.id_text_cache[it->second.id] = it->second.text;
+    }
+    return true;
+}
+
+bool collect_mod_string_sources(std::vector<StringSource>& out, std::string& err) {
+    const std::string mod = env("OPENLOADER_ACTIVE_MOD", "D2RCORE_ACTIVE_MOD");
+    if (mod.empty()) return true;
+    const std::string game_dir = env("OPENLOADER_GAME_DIR", "D2RCORE_GAME_DIR");
+    if (game_dir.empty()) {
+        err = "Mod strings are not imported: the game directory is not set (OPENLOADER_GAME_DIR).";
+        return false;
+    }
+    const fs::path mod_dir = fs::path(game_dir) / "mods" / mod;
+
+    std::string ns;
+    std::string meta;
+    if (read_disk(mod_dir / "d2rloader" / "metadata.json", meta) && !read_mod_namespace(meta, ns, err))
+        return false;
+
+    std::vector<std::string> paths;
+    if (!list_mod_strings(mod_dir / (mod + ".mpq"), paths, err)) return false;
+    size_t total = 0;
+    for (const std::string& p : paths) {
+        StringSource src{StringSourceKind::Mod, ns, p, {}};
+        if (!read_game_file(p, src.json, err)) return false;
+        total += src.json.size();
+        if (total > kMaxTotalBytes) { err = "Matching resources exceed 512 MiB"; return false; }
+        out.push_back(std::move(src));
+    }
+    return true;
+}
+
+// TCS RebuildStringStore (tables-compiler 5.17) for the current language.
+uint32_t RebuildStringStore() {
+    std::vector<StringSource> sources;
+    std::string err;
+    bool ok = collect_mod_string_sources(sources, err);
+    if (ok) {
+        auto& st = get_store();
+        std::lock_guard lk(st.mtx);
+        ok = merge_string_sources(st, language_code(current_language()), sources, err);
+    }
+    if (!ok) {
+        TablesLog("ERROR", err.c_str());
+        return 0;
+    }
+    return 1;
+}
+
+} // namespace ol::cr::tables

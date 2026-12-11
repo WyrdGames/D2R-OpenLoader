@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 add_library(ol_cr_tables STATIC
   tables_core.cpp
   tables_exports.cpp
+  tables_strings.cpp
 )
 
 target_include_directories(ol_cr_tables PUBLIC
@@ -10,7 +11,7 @@ target_include_directories(ol_cr_tables PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
 )
 
-target_link_libraries(ol_cr_tables PUBLIC ol_cr_seam)
+target_link_libraries(ol_cr_tables PUBLIC ol_cr_seam PRIVATE ol_mpq)
 target_compile_features(ol_cr_tables PUBLIC cxx_std_20)
 if(WIN32)
   target_link_libraries(ol_cr_tables PRIVATE user32)

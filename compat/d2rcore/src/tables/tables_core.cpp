@@ -296,12 +296,12 @@ const char* text_lookup(const char* ns, const char* key, bool platform) {
                 size_t cp = qk.find(':');
                 std::string pk = qk.substr(0, cp + 1) + qk.substr(cp + 1) + suf;
                 auto it = st.by_key.find(pk);
-                if (it != st.by_key.end()) return it->second.text.c_str();
+                if (it != st.by_key.end() && it->second.has_text) return it->second.text.c_str();
             }
         }
     }
     auto it = st.by_key.find(qk);
-    if (it != st.by_key.end()) return it->second.text.c_str();
+    if (it != st.by_key.end() && it->second.has_text) return it->second.text.c_str();
     return nullptr;
 }
 
