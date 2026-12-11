@@ -1643,8 +1643,8 @@ static const char* Exp_GetNamespacedStringById(uint32_t id_in) {
     if (ki != st.id_to_key.end()) {
         auto bi = st.by_key.find(ki->second);
         if (bi != st.by_key.end()) {
-            st.id_text_cache[id] = bi->second.text;
-            return bi->second.text.c_str();
+            // The first and every later call return the cache's copy, so an id keeps one pointer.
+            return (st.id_text_cache[id] = bi->second.text).c_str();
         }
     }
     return missing_text();
