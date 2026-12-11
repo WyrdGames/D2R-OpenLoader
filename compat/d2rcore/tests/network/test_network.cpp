@@ -501,8 +501,9 @@ static void *mock_client_player_unit(void *c, int32_t flag) {
 static FakeClient *g_find_client_result = nullptr;
 static void *mock_find_client_v2(int32_t) { return g_find_client_result; }
 
-static void mock_set_unit_base_stat(void *, intptr_t s, int64_t v, int64_t) {
+static bool mock_set_wide_unit_stat(void *, uint32_t s, int32_t v, uint32_t) {
     g_mock.stats_set.push_back({s, v});
+    return true;
 }
 static void mock_unit_set_path_target(void *, uint32_t x, uint32_t y,
                                       int32_t z, uint32_t tx, uint32_t ty) {
@@ -739,8 +740,6 @@ static void setup_bindings(ol::cr::Bindings &b) {
              reinterpret_cast<void(*)(void)>(&mock_find_client_v2));
     b.set_fn("game.fn.client_send",
              reinterpret_cast<void(*)(void)>(&mock_client_send));
-    b.set_fn("game.fn.set_unit_base_stat",
-             reinterpret_cast<void(*)(void)>(&mock_set_unit_base_stat));
     b.set_fn("game.fn.unit_set_path_target",
              reinterpret_cast<void(*)(void)>(&mock_unit_set_path_target));
     b.set_fn("game.fn.unit_mode",
@@ -1040,6 +1039,8 @@ static void global_setup() {
     g_bindings = ol::cr::Bindings{};
     g_exports  = ol::cr::ExportTable{};
     setup_bindings(g_bindings);
+    g_exports.register_export(1249, "SetWideUnitStat",
+                          reinterpret_cast<void(*)(void)>(&mock_set_wide_unit_stat));
     ol_cr_register_network(g_exports.get(), g_bindings.get());
 }
 
@@ -2581,7 +2582,7 @@ static void V_1358_3() {
 
 int main() {
     global_setup();
-    CR_CHECK_EQ(g_exports.count(), size_t{34});
+    CR_CHECK_EQ(g_exports.count(), size_t{34 + 1});  // network exports plus the 1249 stand-in
 
     V_1001_1();
     V_1012_1(); V_1012_2(); V_1012_3(); V_1012_4(); V_1012_5();

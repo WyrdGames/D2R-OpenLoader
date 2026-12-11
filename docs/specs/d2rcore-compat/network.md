@@ -330,7 +330,7 @@ Widths: `game.const.wide_stat_bits_vital` (life, mana, stamina, extra), `game.co
 **Senders (1035, 1036, 1037).** Build the packet in a zeroed buffer of the capacity. Writing stops if the next field would pass the capacity; then nothing is sent and 0 is returned. Otherwise return `game.fn.client_send(conn, bytes, length)`. In 1037, `x` is masked to the coordinate width.
 
 **Receivers (1032, 1033, 1034).** Do nothing unless `packet` is non-null and starts with the matching opcode. Read the fields in order; stop silently if the next field would pass the capacity. Then `u = game.fn.client_player_unit_by_slot(game.fn.local_player_slot())`; null: do nothing. Otherwise:
-- Big and Medium: set base stats `game.const.stat_life`, `stat_mana`, `stat_stamina` to the value times `game.const.stat_fixed_point_scale`, with `game.fn.set_unit_base_stat(u, stat, value, 0)`. Big also sets `game.const.stat_life_regen` and `stat_mana_regen` to the plain values.
+- Big and Medium: set base stats `game.const.stat_life`, `stat_mana`, `stat_stamina` to the value times `game.const.stat_fixed_point_scale`, with export 1249 `SetWideUnitStat(u, stat, value, 0)`, taken from the export table at registration (the game's own set-stat entry is a thunk into that export). Big also sets `game.const.stat_life_regen` and `stat_mana_regen` to the plain values.
 - Small: sets only `game.const.stat_stamina` (scaled).
 - All three: `sx(d)` is `d` when `d` is at most `game.const.signed_delta_limit`, else `d − 2^w` where `w` is the delta width; target sums wrap modulo `game.const.coord_wrap`. Call `game.fn.unit_set_path_target(u, x, y, 0, x + sx(dx), y + sy(dy))`.
 - Big and Medium: if `life != 0` and `game.fn.unit_mode(u) == game.const.player_mode_dead`, call `game.fn.unit_set_mode(u, game.const.player_mode_revive)` and `game.fn.unit_refresh(u)`. Then `game.fn.unit_set_extra(u, extra + game.const.stat_extra_bias)`.
@@ -437,7 +437,7 @@ If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_st
 | `game.field.unit.kind`, `.id`, `.data`; `game.field.player_data.name`; `game.const.unit_name_max`, `unit_kind_player` | fields, constants | units and player data |
 | `game.const.packet_stat_big`, `_medium`, `_small`, `stat_big_capacity_bits`, `stat_medium_capacity_bits`, `stat_small_capacity_bits`, `wide_stat_bits_vital`, `_regen`, `_coord`, `_delta`, `signed_delta_limit`, `coord_wrap`, `stat_extra_bias`, `stat_fixed_point_scale` | constants | wide stat packets |
 | `game.const.stat_life`, `stat_mana`, `stat_stamina`, `stat_life_regen`, `stat_mana_regen`, `player_mode_dead`, `player_mode_revive` | constants | stats and modes |
-| `game.fn.client_send`, `set_unit_base_stat`, `unit_set_path_target`, `unit_mode`, `unit_set_mode`, `unit_refresh`, `unit_set_extra` | functions | stat packet effects |
+| `game.fn.client_send`, `unit_set_path_target`, `unit_mode`, `unit_set_mode`, `unit_refresh`, `unit_set_extra` | functions | stat packet effects |
 | `game.const.client_opcode_ping`, `_init`, `_handshake`, `_sync`, `_never_dedupe`, `client_opcode_sync_limit`, `sync_packet_size`, `game.field.sync_packet.value` | constants, field | client session packets |
 | `game.const.packet_single_max`, `packet_large_limit`, `large_packet_opcodes`; `game.fn.declared_packet_length`, `client_frame`, `before_client_send`, `after_client_send`, `client_send_packet`, `client_sync_value` | constants, functions | gameplay packet send |
 | `game.var.server_overlay_visible`, `server_overlay_locked` | globals | server overlay |
