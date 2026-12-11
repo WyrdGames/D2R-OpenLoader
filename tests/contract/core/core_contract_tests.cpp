@@ -68,6 +68,8 @@ struct FakeHost final : HostServices {
 	bool hasLogSink() const noexcept override { return true; }
 	bool hasPostToGameThread() const noexcept override { return canPost; }
 	bool hasVfsRead() const noexcept override { return false; }
+	bool hasGameSymbols() const noexcept override { return false; }
+	int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
 	void log(ol_log_level_t level, const char*, const char* message) noexcept override {
 		lines.push_back(std::string(level == OL_LOG_ERROR ? "E " : "I ") + message);
 	}

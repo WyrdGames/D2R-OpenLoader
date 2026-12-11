@@ -1,0 +1,60 @@
+#pragma once
+
+#include <openloader/core/game_symbols.h>
+#include <openloader/frontend/panel.h>
+#include <openloader/frontend/widget.h>
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace openloader::core {
+
+// The thread the Widget service accepts calls on: captured by the first overlay frame that runs with a root UI.
+class UiThreadMark {
+public:
+	void Capture() noexcept;
+	[[nodiscard]] bool IsCurrent() const noexcept;
+
+private:
+	std::atomic<uint32_t> thread_ {0};
+};
+
+// A UI message the game dispatched, decoded through bound message fields.
+struct UiMessage {
+	std::string                target;
+	std::string                command;
+	std::optional<std::string> text;
+};
+
+class UiMessageReader {
+public:
+	virtual ~UiMessageReader() = default;
+	// False when the message does not carry well-formed names.
+	[[nodiscard]] virtual bool Read(void* nativeMessage, UiMessage& message) noexcept = 0;
+};
+
+// The root UI exists: the Widget service's capture condition.
+class RootUi {
+public:
+	virtual ~RootUi() = default;
+	[[nodiscard]] virtual bool Present() noexcept = 0;
+};
+
+// Each Create* resolves every symbol its service needs by name. On failure it returns null and sets missing
+// to the first symbol the host did not bind.
+struct PanelBackend {
+	std::unique_ptr<frontend::PanelGame> game;
+	std::unique_ptr<UiMessageReader>     messages;
+};
+[[nodiscard]] PanelBackend CreatePanelBackend(const GameSymbols& symbols, std::string& missing);
+
+struct WidgetBackend {
+	std::unique_ptr<frontend::WidgetGame> game;
+	std::unique_ptr<RootUi>               root;
+};
+[[nodiscard]] WidgetBackend CreateWidgetBackend(const GameSymbols& symbols, const UiThreadMark& thread, std::string& missing);
+
+}

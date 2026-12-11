@@ -45,6 +45,8 @@ public:
     [[nodiscard]] bool hasLogSink() const noexcept override { return true; }
     [[nodiscard]] bool hasPostToGameThread() const noexcept override { return false; }
     [[nodiscard]] bool hasVfsRead() const noexcept override { return false; }
+    [[nodiscard]] bool hasGameSymbols() const noexcept override { return false; }
+    int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
     void log(ol_log_level_t level, const char* subsystem, const char* message) noexcept override {
         try {
             lines.push_back({level, subsystem, message});

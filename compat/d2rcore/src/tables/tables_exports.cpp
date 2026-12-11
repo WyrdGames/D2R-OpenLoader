@@ -5,6 +5,7 @@
 #include "tables_internal.h"
 #include "openloader/compat/d2rcore_charstats.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
+#include <atomic>
 #include <new>
 #include <cmath>
 
@@ -231,7 +232,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
         size_t count = 0;
         for (size_t i = 0; i < fld_max; ++i) {
             void* f = static_cast<char*>(fields) + i * fld_stride;
-            if (fr<intptr_t>(f, type_off) == end_val) { found_end = true; count = i + 1; break; }
+            if (fr<int32_t>(f, type_off) == end_val) { found_end = true; count = i + 1; break; }
         }
         if (!found_end) TableFatal(name, kNoRow, "field list has no end entry");
 
@@ -240,7 +241,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
 
         for (size_t i = 0; i < count - 1; ++i) {
             void* f = field_copy.data() + i * fld_stride;
-            if (fr<intptr_t>(f, type_off) == ci_val) continue;
+            if (fr<int32_t>(f, type_off) == ci_val) continue;
             auto off = fr<intptr_t>(f, off_off);
             if (off >= ob_orig) {
                 intptr_t d = off - ob_orig;
@@ -328,8 +329,10 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     auto& ts = tls();
     bool prev_diag = ts.string_diag_active;
     bool prev_err  = ts.string_diag_error;
+    const char* prev_table = ts.string_diag_table;
     ts.string_diag_active = true;
     ts.string_diag_error  = false;
+    ts.string_diag_table  = name;
 
     TcsTablePaths tp{};
     if (g_tcs.ResolveTablePaths) tp = g_tcs.ResolveTablePaths(ds, name);
@@ -361,7 +364,7 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
     if (orig) orig(ds, src, name, field_copy.empty() ? fields : field_copy.data(), rowSz, a6, a7);
 
     if (ts.string_diag_error)
-        ExcelDialogFatal(1, tp.path,
+        ExcelDialogFatal(1, tp.path && *tp.path ? tp.path : name,
             "a localization key is missing or the string reference pool is full; see the log");
 
     if (g_tcs.CaptureCompiledTable)
@@ -369,6 +372,7 @@ static void Exp_CompileExcelFile(uint8_t ds, void* src, const char* name,
 
     ts.string_diag_active = prev_diag;
     ts.string_diag_error  = prev_err;
+    ts.string_diag_table  = prev_table;
 }
 
 // 2.4 LoadOrWriteExcelCodePage (1040)
@@ -1542,7 +1546,7 @@ static int32_t Exp_SelectCubeItemOfType(void* gm, int32_t maxLvl,
 // Section 6: Namespaced strings
 // =====================================================================
 
-// 6.2 step 3: set 0 merges mod and loader strings over the imported game strings.
+// 6.2 step 3: set 0 merges loader, plugin and mod strings over the imported game strings.
 static bool RebuildAfterStringImport(uint8_t set) {
     if (set == 0 && g_tcs.RebuildStringStore)
         return g_tcs.RebuildStringStore() != 0;
@@ -1599,6 +1603,7 @@ static bool Exp_LoadNamespacedStringTableSet(uint8_t set) {
                 std::string qk = "d2r:" + key;
                 StringEntry& se = st.by_key[qk];
                 se.text = view(node, text_off);
+                se.has_text = true;
                 se.id = id;
                 se.has_id = true;
                 st.id_to_key[id] = qk;
@@ -1642,12 +1647,32 @@ static const char* Exp_GetNamespacedStringById(uint32_t id_in) {
     auto ki = st.id_to_key.find(id);
     if (ki != st.id_to_key.end()) {
         auto bi = st.by_key.find(ki->second);
-        if (bi != st.by_key.end()) {
-            st.id_text_cache[id] = bi->second.text;
-            return bi->second.text.c_str();
+        if (bi != st.by_key.end() && bi->second.has_text) {
+            // The first and every later call return the cache's copy, so an id keeps one pointer.
+            return (st.id_text_cache[id] = bi->second.text).c_str();
         }
     }
     return missing_text();
+}
+
+// 6.1 Diagnostics: a failed key→id resolution names the key and the reason, then flags the 2.3 scope.
+static void StringRefError(const char* kd, size_t kl, const char* reason) {
+    auto& ts = tls();
+    std::string key;
+    for (size_t i = 0; i < kl && kd; ++i) {
+        auto c = static_cast<unsigned char>(kd[i]);
+        if (c == '\\' || c == '"') { key += '\\'; key += static_cast<char>(c); }
+        else if (c < 0x20 || c == 0x7f) {
+            char hx[5];
+            std::snprintf(hx, sizeof(hx), "\\x%02X", c);
+            key += hx;
+        } else key += static_cast<char>(c);
+    }
+    std::string msg = "String reference error";
+    if (ts.string_diag_active && ts.string_diag_table) msg += std::string(" in ") + ts.string_diag_table;
+    msg += ": key=\"" + key + "\". " + reason;
+    TablesLog("WARN", msg.c_str());
+    if (ts.string_diag_active) ts.string_diag_error = true;
 }
 
 // 6.5 GetNamespacedStringId (1203) / GetNamespacedStringIdOrDefault (1204)
@@ -1658,10 +1683,7 @@ static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
     std::string err;
     std::string qk = qualify_key("d2r", ks.c_str(), &err);
     if (qk.empty()) {
-        if (!err.empty()) {
-            auto& ts = tls();
-            if (ts.string_diag_active) ts.string_diag_error = true;
-        }
+        if (!err.empty()) StringRefError(kd, kl, err.c_str());
         return def;
     }
 
@@ -1676,8 +1698,7 @@ static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
             uint32_t cur = st.pool_cursor;
             while (cur < mx && st.id_to_key.count(cur)) ++cur;
             if (cur >= mx) {
-                auto& ts = tls();
-                if (ts.string_diag_active) ts.string_diag_error = true;
+                StringRefError(kd, kl, "the game table string pool is full; key-based strings remain available");
                 return def;
             }
             it->second.has_id = true;
@@ -1688,8 +1709,8 @@ static uint32_t str_id_for(const char* kd, size_t kl, uint32_t def) {
         }
     }
     if (starts_d2r) return def;
-    auto& ts = tls();
-    if (ts.string_diag_active) ts.string_diag_error = true;
+    StringRefError(kd, kl,
+        "No loaded string table defines this key. Check its spelling and the package's string JSON files.");
     return def;
 }
 
@@ -1743,7 +1764,7 @@ static void Exp_SetNamespacedFieldElementFromString(void* fld, void* rec,
     auto fstr = bcon("game.const.excel_field_string");
     auto orig = bfn<void(void*, void*, const char*, int32_t)>(
         "game.fn.SetNamespacedFieldElementFromString.original");
-    if (fr<intptr_t>(fld, ft_off) != fstr) {
+    if (fr<int32_t>(fld, ft_off) != fstr) {
         if (orig) orig(fld, rec, text, elem);
         return;
     }
@@ -1818,7 +1839,20 @@ static void Exp_SetNamespacedFieldElementFromString(void* fld, void* rec,
     auto ess = bfn<void*(void*, void*, int32_t)>("game.fn.excel_string_slot");
     if (sa && ess) {
         void* slot = ess(fld, rec, elem);
-        sa(slot, result.c_str(), result.size());
+        if (slot) {
+            sa(slot, result.c_str(), result.size());
+        }
+    } else {
+        static std::atomic<bool> logged_unbound{false};
+        if (!logged_unbound.exchange(true, std::memory_order_relaxed)) {
+            const char* missing = (!sa && !ess)
+                ? "game.fn.string_assign and game.fn.excel_string_slot are"
+                : (!sa ? "game.fn.string_assign is" : "game.fn.excel_string_slot is");
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                "SetNamespacedFieldElementFromString: %s not bound", missing);
+            TablesLog("ERROR", msg);
+        }
     }
 }
 
@@ -1830,6 +1864,7 @@ extern "C"
 void ol_cr_register_tables(ol_cr_export_table_t* exports,
                            const ol_cr_bindings_t* bindings) {
     ol::cr::tables::g_bind = bindings;
+    ol::cr::tables::g_tcs.RebuildStringStore = &ol::cr::tables::RebuildStringStore;
 
 #define R(ord, name, fn) \
     ol_cr_export_table_register(exports, ord, name, ol::cr::record::export_fn<fn>())

@@ -28,11 +28,9 @@ int32_t eff_read(void* list, uint32_t s, uint32_t l) {
     return e ? e->value : 0;
 }
 
-int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx) {
+int32_t fmin_adjust(const void* row, void* list, int32_t value) {
     if (!is_extended(list)) return value;
-    void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
-    if (!row) return value;
-    if (!cfld<int32_t>(row, g_ws.f_isc_fMin)) return value;
+    if (!isc_fmin(row)) return value;
     void* owner = sl_ownerUnit(list);
     if (!owner) return value;
     if (unit_type(owner) > g_ws.c_UnitTypeMonster) return value;
@@ -40,6 +38,13 @@ int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx) {
     if (value >= minAccr) return value;
     int32_t shift = cfld<uint8_t>(row, g_ws.f_isc_valShift);
     return minAccr << shift;
+}
+
+int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx) {
+    if (!is_extended(list)) return value;
+    void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
+    if (!row) return value;
+    return fmin_adjust(row, list, value);
 }
 
 int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
@@ -51,107 +56,61 @@ int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
     return apply_fmin(list, s, v, dataCtx);
 }
 
-void write_full_entry(void* list, uint32_t s, uint32_t l, int32_t value,
-                      void* row, void* source, uint8_t /*dataCtx*/) {
-    if (g_ws.layoutBlocker) return;
-    WideVec& full = sl_full(list);
-    uint64_t key = make_key(s, l);
-    int64_t pos = full.find(key);
-    int32_t old = 0;
-    bool existed = (pos < full.count && full.data[pos].key == key);
-    if (existed) old = full.data[pos].value;
-
-    bool keep = cfld<int32_t>(row, g_ws.f_isc_keepZero) != 0;
-    if (value == 0 && !keep) {
-        if (existed) full.remove_at(pos);
-    } else {
-        if (!existed) {
-            auto& e = full.insert_at(pos);
-            e.key = key;
-            e.value = value;
-            e.reserved = 0;
-        } else {
-            full.data[pos].value = value;
-        }
-    }
-
-    if (value > 0 && cfld<int32_t>(row, g_ws.f_isc_recomputeOnChange))
-        sl_set_flags(list, sl_flags(list) | g_ws.c_SlNeedsRecompute);
-
-    if (value != old && cfld<int32_t>(row, g_ws.f_isc_fCallback)) {
-        auto cb = fld<void(*)(void*, void*, void*, uint64_t, int32_t, int32_t)>(
-            list, g_ws.f_sl_statChangeCb);
-        if (cb) {
-            void* ctx = fld<void*>(list, g_ws.f_sl_statChangeCbCtx);
-            void* ownerU = sl_ownerUnit(list);
-            cb(ctx, ownerU, source, key, old, value);
-        }
+static void record_poison(void* player, void* from, uint64_t key) {
+    void* ownerU = sl_ownerUnit(from);
+    const int32_t srcId = ownerU ? static_cast<int32_t>(unit_id(ownerU)) : -1;
+    PoisonBucket& bucket = sl_poison(player).ensure_bucket(srcId);
+    const int32_t value = base_read(from, stat_of(key), layer_of(key));
+    if (auto* found = bucket.entries.lookup(key)) {
+        found->value = value;
+    } else if (value != 0) {
+        WideEntry& added = bucket.entries.insert_at(bucket.entries.find(key));
+        added = {};
+        added.key = key;
+        added.value = value;
     }
 }
 
-[[maybe_unused]] static int32_t percent_math(int32_t agg, int32_t input, uint32_t s) {
-    if (stat_in_6_11(s)) {
-        int64_t r = static_cast<int64_t>(agg) * input / 100;
-        return static_cast<int32_t>(saturate32(static_cast<int64_t>(agg) + r));
-    }
-    if (agg > 1048576) {
-        return agg / 100 * input + agg;
-    }
-    if (input > 65536) {
-        return agg * (input / 100) + agg;
-    }
-    return agg + agg * input / 100;
-}
-
-void compute_op(void* list, uint32_t statId, uint32_t layer, uint8_t dataCtx) {
-    void* row = g_ws.fn_ItemStatCostRow(dataCtx, statId);
+// The list that takes a delta may stop it from going higher; the list it starts at is only skipped when disabled.
+void propagate_delta(void* list, uint64_t key, int32_t delta, void* source,
+                     void* poisonFrom, uint8_t dataCtx) {
+    if (delta == 0 || (sl_flags(list) & g_ws.c_SlDisabledOrRemoved)) return;
+    const uint32_t s = stat_of(key);
+    const uint32_t l = layer_of(key);
+    void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
     if (!row) return;
+    const bool hasOp = isc_has_op_source(row) || isc_has_op_inputs(row);
 
-    int64_t agg = base_read(list, statId, layer);
+    for (void* cur = is_extended(list) ? list : sl_parent(list); cur; cur = sl_parent(cur)) {
+        if (poisonFrom && cur != poisonFrom && is_poison_stat(s) &&
+            sl_ownerType(cur) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer))
+            record_poison(cur, poisonFrom, key);
 
-    void* mod = sl_firstMod(list);
-    while (mod) {
-        if (!(sl_flags(mod) & g_ws.c_SlDisabledOrRemoved)) {
-            bool inactive = (sl_flags(mod) & g_ws.c_SlInactive) != 0;
-            bool dmgRel = is_damage_related(row);
-            if (!(inactive && dmgRel)) {
-                int32_t mv = base_read(mod, statId, layer);
-                if (stat_in_6_11(statId))
-                    agg = saturate32(agg + mv);
-                else
-                    agg += mv;
-            }
+        if (hasOp) {
+            op_recompute(OpCtx{dataCtx}, cur, key, row, source);
+        } else if (is_extended(cur)) {
+            const int32_t sum = static_cast<int32_t>(
+                static_cast<uint32_t>(eff_read(cur, s, l)) + static_cast<uint32_t>(delta));
+            write_full_entry(cur, s, l, sum, row, source, dataCtx);
         }
-        mod = sl_next(mod);
-    }
-    mod = sl_secondMod(list);
-    while (mod) {
-        if (!(sl_flags(mod) & g_ws.c_SlDisabledOrRemoved)) {
-            bool inactive = (sl_flags(mod) & g_ws.c_SlInactive) != 0;
-            bool dmgRel = is_damage_related(row);
-            if (!(inactive && dmgRel)) {
-                int32_t mv = base_read(mod, statId, layer);
-                if (stat_in_6_11(statId))
-                    agg = saturate32(agg + mv);
-                else
-                    agg += mv;
-            }
-        }
-        mod = sl_next(mod);
-    }
 
-    int32_t result = static_cast<int32_t>(stat_in_6_11(statId)
-        ? saturate32(agg) : static_cast<int64_t>(static_cast<int32_t>(agg)));
-
-    write_full_entry(list, statId, layer, result, row, sl_ownerUnit(list), dataCtx);
-
-    for (int i = 0; i < 3; ++i) {
-        intptr_t off = (i == 0) ? g_ws.f_isc_opStat1
-                     : (i == 1) ? g_ws.f_isc_opStat2
-                     :            g_ws.f_isc_opStat3;
-        uint32_t target = static_cast<uint32_t>(cfld<int32_t>(row, off));
-        if (target != 65535u) compute_op(list, target, 0, dataCtx);
+        const uint32_t flags = sl_flags(cur);
+        if (flags & g_ws.c_SlDisabledOrRemoved) break;
+        if ((flags & g_ws.c_SlInactive) && is_damage_related(row)) break;
     }
+}
+
+static void queue_changed(void* list, uint64_t key, const void* row) {
+    if (row && !stat_blocked_from_changed(stat_of(key)) && isc_queue_changed(row))
+        sl_changed(list).insert(key);
+}
+
+static void push_stat_gain(void* unit, uint32_t s, int32_t delta) {
+    void* hub = g_ws.fn_EventHub();
+    void* queue = hub ? fld_ptr<uint8_t>(hub, g_ws.f_eventHub_statGain) : nullptr;
+    if (!queue) return;
+    const StatGainRecord gain{unit, s, delta};
+    g_ws.fn_StatGainPush(queue, &gain);
 }
 
 bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
@@ -180,64 +139,11 @@ bool list_set(uint8_t dataCtx, void* list, uint32_t s, uint32_t l,
             base.data[pos].value = value;
     }
 
-    void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
-    bool hasOp = row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
-                         cfld<int32_t>(row, g_ws.f_isc_hasOpInputs));
-
-    /* An extended list's own fullStats aggregates its base entries. */
-    if (is_extended(list) && row) {
-        if (hasOp) {
-            compute_op(list, s, l, dataCtx);
-        } else {
-            int32_t pv = eff_read(list, s, l);
-            write_full_entry(list, s, l,
-                static_cast<int32_t>(static_cast<uint32_t>(pv) +
-                                     static_cast<uint32_t>(delta)),
-                row, source, dataCtx);
-        }
-    }
-
-    void* parent = sl_parent(list);
-    while (parent) {
-        if (sl_flags(parent) & g_ws.c_SlDisabledOrRemoved) break;
-        if ((sl_flags(parent) & g_ws.c_SlInactive) && row && is_damage_related(row))
-            break;
-
-        if (is_poison_stat(s) && sl_ownerType(parent) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer)) {
-            void* ownerU = sl_ownerUnit(list);
-            int32_t srcId = ownerU ? static_cast<int32_t>(unit_id(ownerU)) : -1;
-            PoisonSources& ps = sl_poison(parent);
-            PoisonBucket& bucket = ps.ensure_bucket(srcId);
-            auto* pe = bucket.entries.lookup(key);
-            if (pe)
-                pe->value = value;
-            else if (value != 0) {
-                int64_t pi = bucket.entries.find(key);
-                auto& ne = bucket.entries.insert_at(pi);
-                ne.key = key;
-                ne.value = value;
-                ne.reserved = 0;
-            }
-        }
-
-        if (hasOp) {
-            compute_op(parent, s, l, dataCtx);
-        } else if (is_extended(parent)) {
-            int32_t pv = eff_read(parent, s, l);
-            int32_t nv = static_cast<int32_t>(
-                static_cast<uint32_t>(pv) + static_cast<uint32_t>(delta));
-            if (row) write_full_entry(parent, s, l, nv, row, source, dataCtx);
-        }
-
-        parent = sl_parent(parent);
-    }
+    propagate_delta(list, key, delta, source, list, dataCtx);
 
     if (is_extended(list) &&
-        sl_ownerType(list) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer) &&
-        !stat_blocked_from_changed(s) &&
-        row && cfld<int32_t>(row, g_ws.f_isc_queueChanged)) {
-        sl_changed(list).insert(key);
-    }
+        sl_ownerType(list) == static_cast<uint32_t>(g_ws.c_UnitTypePlayer))
+        queue_changed(list, key, g_ws.fn_ItemStatCostRow(dataCtx, s));
 
     return true;
 }
@@ -248,60 +154,61 @@ bool unit_set(void* unit, uint32_t s, uint32_t l, int32_t value) {
     if (!list) return false;
     if (s >= 32768) return false;
     uint8_t dc = unit_dataCtx(unit);
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return false;
+    const void* row = g_ws.fn_ItemStatCostRow(dc, s);
 
-    int32_t old = eff_read(list, s, l);
+    const uint64_t key = make_key(s, l);
+    // The old value is 0 for a stat with no row or no entry, with no minimum applied.
+    const auto* entry = row ? (is_extended(list) ? sl_full(list) : sl_base(list)).lookup(key) : nullptr;
+    const int32_t old = entry ? fmin_adjust(row, list, entry->value) : 0;
     if (value < old && g_ws.fn_BlockStatDecrease(s, unit_type(unit)))
         return false;
 
-    bool r = list_set(dc, list, s, l, value, nullptr);
+    if (!list_set(dc, list, s, l, value, nullptr)) return false;
 
-    if (r && unit_type(unit) == g_ws.c_UnitTypePlayer) {
-        sl_changed(list).insert(make_key(s, l));
+    if (unit_type(unit) == g_ws.c_UnitTypePlayer) {
+        queue_changed(list, key, row);
         if (value > old)
-            g_ws.fn_StatGainPush(unit, s, value - old);
+            push_stat_gain(unit, s, static_cast<int32_t>(
+                static_cast<uint32_t>(value) - static_cast<uint32_t>(old)));
     }
 
-    return r;
+    return true;
 }
 
 void unit_add(void* unit, uint32_t s, uint32_t l, int32_t delta) {
-    if (!unit || delta == 0) return;
-    void* list = unit_statList(unit);
-    if (!list) return;
-    if (s >= 32768) return;
-    uint8_t dc = unit_dataCtx(unit);
-    if (!g_ws.fn_ItemStatCostRow(dc, s)) return;
+    if (g_ws.layoutBlocker || !unit || delta == 0 || s >= 32768) return;
 
-    int32_t old = eff_read(list, s, l);
-    if (delta < 0 && g_ws.fn_BlockStatDecrease(s, unit_type(unit)))
-        return;
-
-    list_set(dc, list, s, l, old + delta, nullptr);
+    // A unit with no stat list still reports a gain.
+    if (void* list = unit_statList(unit)) {
+        if (delta < 0 && is_extended(list) &&
+            g_ws.fn_BlockStatDecrease(s, static_cast<int32_t>(sl_ownerType(list))))
+            return;
+        // The delta goes onto the base value, so modifier bonuses never move into it.
+        const int32_t sum = static_cast<int32_t>(
+            static_cast<uint32_t>(base_read(list, s, l)) + static_cast<uint32_t>(delta));
+        list_set(unit_dataCtx(unit), list, s, l, sum, nullptr);
+    }
 
     if (delta > 0)
-        g_ws.fn_StatGainPush(unit, s, delta);
+        push_stat_gain(unit, s, delta);
 }
 
 void propagate_entries(void* list, void* parent, int32_t sign,
                        uint8_t dataCtx, EntryScope scope) {
-    WideVec& base = sl_base(list);
-    void* source = sl_ownerUnit(list);
-    for (int64_t i = 0; i < base.count; ++i) {
-        uint32_t s = stat_of(base.data[i].key);
-        uint32_t l = layer_of(base.data[i].key);
-        void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
-        bool dmg = row && is_damage_related(row);
+    // An extended list hands up its full stats (its own plus its modifiers'), a plain one its base stats.
+    const bool extended = is_extended(list);
+    WideVec& entries = extended ? sl_full(list) : sl_base(list);
+    void* source = extended ? sl_ownerUnit(list) : nullptr;
+    for (int64_t i = 0; i < entries.count; ++i) {
+        const uint64_t key = entries.data[i].key;
+        void* row = g_ws.fn_ItemStatCostRow(dataCtx, stat_of(key));
+        if (!row) continue;
+        const bool dmg = is_damage_related(row);
         if (scope == EntryScope::DamageOnly && !dmg) continue;
         if (scope == EntryScope::NonDamageOnly && dmg) continue;
-        int32_t v = base.data[i].value * sign;
-        int32_t pv = eff_read(parent, s, l);
-        if (row && (cfld<int32_t>(row, g_ws.f_isc_hasOpSource) ||
-                    cfld<int32_t>(row, g_ws.f_isc_hasOpInputs))) {
-            compute_op(parent, s, l, dataCtx);
-        } else if (is_extended(parent)) {
-            write_full_entry(parent, s, l, pv + v, row, source, dataCtx);
-        }
+        const int32_t v = static_cast<int32_t>(
+            static_cast<uint32_t>(entries.data[i].value) * static_cast<uint32_t>(sign));
+        propagate_delta(parent, key, v, source, nullptr, dataCtx);
     }
 }
 
@@ -316,10 +223,14 @@ static bool is_ancestor(void* list, void* target) {
 
 void attach_list(void* list, void* parent, void* unit, bool active,
                  uint8_t dataCtx) {
-    if (g_ws.layoutBlocker) return;
+    if (g_ws.layoutBlocker || !is_extended(parent)) return;
     detach_list(dataCtx, list);
 
-    if (is_ancestor(list, parent)) return;
+    if (list == parent || is_ancestor(list, parent)) return;
+
+    // The marker is only ever set, never cleared, and does not depend on the list being disabled or inactive.
+    if (sl_flags(list) & g_ws.c_SlHasDamage)
+        sl_set_flags(parent, sl_flags(parent) | g_ws.c_SlParentHasDamage);
 
     bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
     void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
@@ -333,6 +244,8 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     fld<void*>(list, g_ws.f_sl_unit) = unit;
 
     if (!disabled) {
+        op_recompute_pass(OpCtx{dataCtx}, list);
+
         uint32_t fl = sl_flags(list);
         if (active)
             fl &= ~g_ws.c_SlInactive;
@@ -345,30 +258,33 @@ void attach_list(void* list, void* parent, void* unit, bool active,
     }
 }
 
+// A list with no parent still leaves its sibling chain, drops its unit and runs the callback.
 void detach_list(uint8_t dataCtx, void* list) {
     if (g_ws.layoutBlocker || !list) return;
-    void* parent = sl_parent(list);
-    if (!parent) return;
+    void* const parent = sl_parent(list);
+    void* const nx = sl_next(list);
+    void* const pv = sl_prev(list);
 
-    void* nx = sl_next(list);
-    void* pv = sl_prev(list);
+    if (parent) {
+        if (is_extended(parent)) {
+            if (sl_firstMod(parent) == list) sl_firstMod(parent) = nx;
+            if (sl_secondMod(parent) == list) sl_secondMod(parent) = nx;
+        }
+        fld<void*>(list, g_ws.f_sl_parent) = nullptr;
+    }
     if (pv) sl_next(pv) = nx;
-    if (nx) sl_prev(nx) = list;
-
-    bool disabled = (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) != 0;
-    void*& head = disabled ? sl_secondMod(parent) : sl_firstMod(parent);
-    if (head == list) head = nx;
-
     if (nx) sl_prev(nx) = pv;
 
-    sl_next(list) = nullptr;
-    sl_prev(list) = nullptr;
-    fld<void*>(list, g_ws.f_sl_parent) = nullptr;
     void* const u = sl_unit(list);
     fld<void*>(list, g_ws.f_sl_unit) = nullptr;
+    sl_next(list) = nullptr;
+    sl_prev(list) = nullptr;
 
-    // An inactive list's damage entries left the parent when it went inactive.
-    if (!disabled) {
+    if (sl_flags(list) & g_ws.c_SlDisabledOrRemoved) return;
+    op_recompute_pass(OpCtx{dataCtx}, list);
+
+    if (parent) {
+        // An inactive list's damage entries left the parent when it went inactive.
         const bool inactive = (sl_flags(list) & g_ws.c_SlInactive) != 0;
         propagate_entries(list, parent, -1, dataCtx,
                           inactive ? EntryScope::NonDamageOnly : EntryScope::All);
@@ -376,10 +292,7 @@ void detach_list(uint8_t dataCtx, void* list) {
 
     auto removeCb = fld<void(*)(uint8_t, void*, int32_t, void*)>(
         list, g_ws.f_sl_removeCb);
-    if (removeCb) {
-        int32_t stId = sl_stateId(list);
-        removeCb(dataCtx, u, stId, list);
-    }
+    if (u && removeCb) removeCb(dataCtx, u, sl_stateId(list), list);
 }
 
 } // namespace ws

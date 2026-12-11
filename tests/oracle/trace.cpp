@@ -98,6 +98,14 @@ bool hex_bytes(const std::string &s, std::vector<uint8_t> *out) {
     return true;
 }
 
+bool parse_dump(const json::Value &d, Dump *dump) {
+    if (!d.is_object()) return false;
+    int64_t n = 0;
+    const json::Value *hex = d.get("hex");
+    return to_u64(d.get("p"), &dump->p) && to_i64(d.get("n"), &n) && hex && hex->is_string() &&
+           hex_bytes(hex->str, &dump->bytes) && static_cast<int64_t>(dump->bytes.size()) == n;
+}
+
 bool dumps(const json::Value *v, std::map<int, Dump> *out, std::string *why) {
     if (!v) return true;
     if (!v->is_object()) return *why = "dump map is not an object", false;
@@ -107,14 +115,43 @@ bool dumps(const json::Value *v, std::map<int, Dump> *out, std::string *why) {
         if (key.empty() || *end || idx < 0 || idx >= kArgSlots)
             return *why = "bad arg index " + key, false;
         Dump dump;
-        int64_t n = 0;
-        const json::Value *hex = d.get("hex");
-        if (!to_u64(d.get("p"), &dump.p) || !to_i64(d.get("n"), &n) || !hex || !hex->is_string() ||
-            !hex_bytes(hex->str, &dump.bytes) || static_cast<int64_t>(dump.bytes.size()) != n)
-            return *why = "bad dump for arg " + key, false;
+        if (!parse_dump(d, &dump)) return *why = "bad dump for arg " + key, false;
         (*out)[static_cast<int>(idx)] = std::move(dump);
     }
     return true;
+}
+
+bool named_dumps(const json::Value *v, std::map<std::string, Dump> *out, std::string *why) {
+    if (!v) return true;
+    if (!v->is_object()) return *why = "hidden dump map is not an object", false;
+    for (const auto &[key, d] : v->obj) {
+        if (key.empty()) return *why = "empty hidden register name", false;
+        Dump dump;
+        if (!parse_dump(d, &dump)) return *why = "bad dump for hidden " + key, false;
+        (*out)[key] = std::move(dump);
+    }
+    return true;
+}
+
+bool sub_dumps(const json::Value *v, std::vector<Dump> *out, std::string *why) {
+    if (!v) return true;
+    if (v->is_array()) {
+        for (const auto &d : v->arr) {
+            Dump dump;
+            if (!parse_dump(d, &dump)) return *why = "bad secondary dump entry", false;
+            out->push_back(std::move(dump));
+        }
+        return true;
+    }
+    if (v->is_object()) {
+        for (const auto &[key, d] : v->obj) {
+            Dump dump;
+            if (!parse_dump(d, &dump)) return *why = "bad secondary dump " + key, false;
+            out->push_back(std::move(dump));
+        }
+        return true;
+    }
+    return *why = "secondary dumps must be an array or object", false;
 }
 
 bool regs(const json::Value *v, uint64_t *dst, size_t max, bool required, std::string *why,
@@ -176,6 +213,8 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
         uint64_t seq = 0, rax = 0, x0 = 0;
         std::string error;
         std::map<int, Dump> out;
+        std::map<std::string, Dump> hidden_out;
+        std::vector<Dump> sub_out;
     };
     std::vector<Ret> rets;
     std::vector<std::pair<uint64_t, std::string>> unwinds;
@@ -197,7 +236,8 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
             const json::Value *s_val = rec.get("s");
             if (!regs(rec.get("a"), c.a.data(), 4, true, why, "a") ||
                 !regs(s_val, c.a.data() + 4, kArgSlots - 4, false, why, "s") ||
-                !regs(rec.get("x"), c.x.data(), 4, false, why, "x") || !dumps(rec.get("in"), &c.in, why))
+                !regs(rec.get("x"), c.x.data(), 4, false, why, "x") || !dumps(rec.get("in"), &c.in, why) ||
+                !named_dumps(rec.get("hidden"), &c.hidden, why) || !sub_dumps(rec.get("sub"), &c.sub, why))
                 return false;
             c.recorded_args = 4 + (s_val ? s_val->arr.size() : 0);
             if (by_seq.count(c.seq)) return *why = "duplicate call seq " + std::to_string(c.seq), false;
@@ -209,7 +249,9 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
             if (!to_u64(rec.get("seq"), &r.seq)) return *why = "ret without seq", false;
             if (!to_u64(rec.get("rax"), &r.rax)) r.error = "ret record has a missing or malformed rax";
             else if (!to_u64(rec.get("x0"), &r.x0)) r.error = "ret record has a missing or malformed x0";
-            if (!dumps(rec.get("out"), &r.out, why)) return false;
+            if (!dumps(rec.get("out"), &r.out, why) || !named_dumps(rec.get("hidden_out"), &r.hidden_out, why) ||
+                !sub_dumps(rec.get("sub_out"), &r.sub_out, why))
+                return false;
             rets.push_back(std::move(r));
         } else if (kind == "cb") {
             const json::Value *note = rec.get("note");
@@ -256,6 +298,8 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
         c.x0 = r.x0;
         c.ret_error = std::move(r.error);
         c.out = std::move(r.out);
+        c.hidden_out = std::move(r.hidden_out);
+        c.sub_out = std::move(r.sub_out);
     }
     for (auto &[seq, note] : unwinds) {
         auto it = by_seq.find(seq);

@@ -7,6 +7,7 @@
  */
 
 #include "console.h"
+#include "openloader/compat/d2rcore_fallback.hpp"
 
 #include <atomic>
 #include <cstdarg>
@@ -15,6 +16,14 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+
+/* The game's original of every wrapper export: with one unbound, the host does not attach. */
+extern "C" const ol_cr_required_binding_t ol_cr_console_required[] = {
+    {"game.fn.original_EnqueueFormattedMessageV", OL_CR_BIND_FN},
+    {"game.fn.original_ShowTerrorZoneLevelMessage", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
+    {nullptr, OL_CR_BIND_FN},
+};
 
 namespace {
 

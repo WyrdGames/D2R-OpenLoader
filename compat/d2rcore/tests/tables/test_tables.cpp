@@ -1245,6 +1245,38 @@ static void test_v46_v47() {
     st.by_key.clear();
 }
 
+static void test_v46_platform_variants() {
+    auto fn = get_exp<const char*(const void*)>(1201);
+    auto& st = get_store(0);
+    st.by_key["d2r:Hello"]       = {"Hi", 0, false};
+    st.by_key["d2r:Hello_xbox"]  = {"Hi Xbox", 0, false};
+    st.by_key["d2r:Hello_ps5"]   = {"Hi PS5", 0, false};
+    FakeStrView sv{"Hello", 5};
+    const bool saved_ui = g_lp.controller_ui;
+    const int saved_kind = g_controller_kind;
+    struct Row { bool ui; int kind; const char* want; };
+    const Row rows[] = {
+        {false, 3, "Hi"},      // controller UI off: the plain text
+        {true, 3, "Hi PS5"},   // kind 3 -> _ps5
+        {true, 0, "Hi Xbox"},  // kinds 0 and 8 -> _xbox
+        {true, 8, "Hi Xbox"},
+        {true, 2, "Hi"},       // no _ps4 text: falls back to the plain text
+        {true, 5, "Hi"},       // kinds 4..7 -> _switch, absent here
+        {true, 1, "Hi"},       // a kind with no suffix
+    };
+    for (const Row& row : rows) {
+        g_lp.controller_ui = row.ui;
+        g_controller_kind = row.kind;
+        { INTERCEPT_BEGIN()
+            CR_CHECK(std::strcmp(fn(&sv), row.want) == 0);
+          INTERCEPT_EXPECT_OK()
+        }
+    }
+    g_lp.controller_ui = saved_ui;
+    g_controller_kind = saved_kind;
+    st.by_key.clear();
+}
+
 static void test_v48_v50() {
     auto fn = get_exp<uint32_t(const void*)>(1203);
     auto& st = get_store(0);
@@ -1673,6 +1705,45 @@ static void test_v106_string_field_default() {
 
     ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
     get_store(0).by_key.erase("d2r:Known");
+    g_default_sid.id = saved_default;
+}
+
+// A failed key lookup during a compile logs the table, the escaped key and the reason; the fatal names the table.
+static void test_v106c_string_reference_diagnostics() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original",
+        reinterpret_cast<void(*)(void)>(&string_cells_orig));
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup",
+        reinterpret_cast<void(*)(void)>(&fake_game_string_lookup));
+    const uint16_t saved_default = g_default_sid.id;
+    g_default_sid.id = 91;
+
+    FakeExcelField fields[] = {
+        {24, 0, reinterpret_cast<void*>(&fake_game_string_lookup)},
+        {-1, 0},
+    };
+    g_cells[0] = "pkg:Absent"; g_cells[1] = "a:b:c"; g_cells[2] = "x\x01\"y:Z";
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "sample", fields, 4, nullptr, false);
+      INTERCEPT_EXPECT_EXIT(210)
+    }
+    CR_CHECK(std::strstr(g_last_fatal, "Excel TXT table could not be loaded: sample (") != nullptr);
+    CR_CHECK(log_has("WARN", "String reference error in sample: key=\"pkg:Absent\". No loaded string table defines this key."));
+    CR_CHECK(log_has("WARN", "String reference error in sample: key=\"a:b:c\". The key contains more than one ':'."));
+    CR_CHECK(log_has("WARN", "key=\"x\\x01\\\"y:Z\". The part before ':' is not a valid namespace."));
+    CR_CHECK_EQ(g_ids[0], 91u);
+
+    tls() = {};
+    g_log.clear();
+    const char* key = "pkg:Absent";
+    FakeStrView sv{key, std::strlen(key)};
+    CR_CHECK_EQ(get_exp<uint32_t(const void*)>(1203)(&sv), 91u);
+    CR_CHECK(log_has("WARN", "String reference error: key=\"pkg:Absent\"."));
+
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup", nullptr);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
     g_default_sid.id = saved_default;
 }
 
@@ -2201,6 +2272,24 @@ static void test_v79_v80() {
       INTERCEPT_EXPECT_OK()
     }
     g_missing_text_val = nullptr;
+    st.by_key.clear(); st.id_to_key.clear(); st.id_text_cache.clear();
+}
+
+static void test_v79_pointer_identity() {
+    auto fn = get_exp<const char*(uint32_t)>(1202);
+    auto& st = get_store(0);
+    st.by_key["d2r:A"] = {"Alpha", 1, true};
+    st.by_key["d2r:B"] = {"Beta", 2, true};
+    st.id_to_key[1] = "d2r:A";
+    st.id_to_key[2] = "d2r:B";
+    { INTERCEPT_BEGIN()
+        const char* a = fn(1);
+        const char* b = fn(2);
+        CR_CHECK(a != b);
+        CR_CHECK(fn(1) == a && fn(2) == b);
+        CR_CHECK(std::strcmp(a, "Alpha") == 0 && std::strcmp(b, "Beta") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
     st.by_key.clear(); st.id_to_key.clear(); st.id_text_cache.clear();
 }
 
@@ -2849,6 +2938,333 @@ static void test_name_index_chains() {
     }
 }
 
+// =====================================================================
+// RebuildStringStore (tables-compiler 5.17): loader, plugin and mod string JSON
+// =====================================================================
+
+static void reset_store0() {
+    auto& st = get_store(0);
+    st.by_key.clear();
+    st.id_to_key.clear();
+    st.id_text_cache.clear();
+}
+
+static StringSource src(StringSourceKind k, const char* ns, const char* path, const char* json) {
+    return StringSource{k, ns, path, json};
+}
+
+static void test_string_import_merge() {
+    reset_store0();
+    auto& st = get_store(0);
+    st.by_key["d2r:strCancel"] = {"Cancel", 12, true};
+    st.id_to_key[12] = "d2r:strCancel";
+    st.id_text_cache[12] = "Cancel";
+    std::string err;
+
+    // Namespaced definitions, id fields ignored; a d2r override changes only the supplied language.
+    std::vector<StringSource> s1{src(StringSourceKind::Mod, "examplemod", "a.json",
+        "\xEF\xBB\xBF[ {\"id\": 5, \"Key\": \"Vamps\", \"enUS\": \"Vampires\", \"deDE\": \"Vampire\"},"
+        " {\"Key\": \"examplemod:Magi\", \"enUS\": \"\\u00c4 \\ud83d\\ude00\"},"
+        " {\"Key\": \"OnlyGerman\", \"deDE\": \"Nur\"},"
+        " {\"Key\": \"d2r:strCancel\", \"enUS\": \"Go back\"},"
+        " {\"Key\": \"d2r:strCancel\", \"deDE\": \"Zur\\u00fcck\"} ]")};
+    CR_CHECK(!merge_string_sources(st, "enUS", s1, err));
+    CR_CHECK(err.find("a.json: duplicate string 'd2r:strCancel', also defined in a.json") != std::string::npos);
+    CR_CHECK(st.by_key["d2r:strCancel"].text == "Cancel");
+
+    s1[0].json = "[ {\"id\": 5, \"Key\": \"Vamps\", \"enUS\": \"Vampires\", \"deDE\": \"Vampire\"},"
+        " {\"Key\": \"examplemod:Magi\", \"enUS\": \"\\u00c4 \\ud83d\\ude00\"},"
+        " {\"Key\": \"OnlyGerman\", \"deDE\": \"Nur\"},"
+        " {\"Key\": \"d2r:strCancel\", \"enUS\": \"Go back\"} ]";
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", s1, err));
+    CR_CHECK(err.empty());
+    CR_CHECK(st.by_key["examplemod:Vamps"].text == "Vampires");
+    CR_CHECK(!st.by_key["examplemod:Vamps"].has_id);
+    CR_CHECK(st.by_key["examplemod:Magi"].text == "\xC3\x84 \xF0\x9F\x98\x80");
+    CR_CHECK(st.by_key["d2r:strCancel"].text == "Go back");
+    CR_CHECK_EQ(st.by_key["d2r:strCancel"].id, (uint32_t)12);
+    CR_CHECK(st.id_text_cache[12] == "Go back");
+
+    // No English fallback: the key is defined, its text is missing.
+    CR_CHECK(st.by_key.count("examplemod:OnlyGerman"));
+    CR_CHECK(!st.by_key["examplemod:OnlyGerman"].has_text);
+    { INTERCEPT_BEGIN()
+        CR_CHECK(text_lookup("d2r", "examplemod:OnlyGerman", false) == nullptr);
+        CR_CHECK(std::strcmp(text_lookup("d2r", "examplemod:Vamps", false), "Vampires") == 0);
+        bool e = false;
+        uint32_t id = resolve_string_id("examplemod:Vamps", nullptr, &e);
+        CR_CHECK(!e && id != 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    reset_store0();
+}
+
+static void test_string_import_errors() {
+    reset_store0();
+    auto& st = get_store(0);
+    st.by_key["d2r:strOk"] = {"Ok", 3, true};
+    std::string err;
+    auto fails = [&](std::vector<StringSource> s, const char* expect) {
+        err.clear();
+        const size_t before = st.by_key.size();
+        CR_CHECK(!merge_string_sources(st, "enUS", s, err));
+        CR_CHECK(err.find(expect) != std::string::npos);
+        CR_CHECK_EQ(st.by_key.size(), before);
+        CR_CHECK(st.by_key["d2r:strOk"].text == "Ok");
+    };
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"A\", \"enUS\": \"1\"}]"),
+           src(StringSourceKind::Mod, "examplemod", "b.json", "[{\"Key\": \"examplemod:A\", \"enUS\": \"2\"}]")},
+          "b.json: duplicate string 'examplemod:A', also defined in a.json");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"A\", \"enUS\": \"1\"},"
+                                                             " {\"Key\": \"d2r:strMissing\", \"enUS\": \"x\"}]")},
+          "a.json: override targets unknown string 'd2r:strMissing'");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"A\"}]")},
+          "string 'examplemod:A' has no translations");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"enUS\": \"x\"}]")},
+          "Key must be a nonempty local name or namespace:name");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"a:b:c\", \"enUS\": \"x\"}]")},
+          "more than one ':'");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"A\", \"enUS\": 1}]")},
+          "field 'enUS' must be text");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"A\", \"enUS\": \"1\", \"enUS\": \"2\"}]")},
+          "duplicate JSON field 'enUS'");
+    fails({src(StringSourceKind::Mod, "examplemod", "a.json", "[{\"Key\": \"A\", \"enUS\": \"1\"}")},
+          "a.json: expected ',' or ']'");
+    fails({src(StringSourceKind::Plugin, "plug-a", "p1.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"A\"}]"),
+           src(StringSourceKind::Plugin, "plug-b", "p2.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"B\"}]")},
+          "p2.json: conflicting override for 'd2r:strOk', also defined in p1.json");
+
+    // The mod's override wins over a plugin's, whatever the order; another language's override is no conflict.
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", {
+        src(StringSourceKind::Mod, "examplemod", "m.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"Mod\"}]"),
+        src(StringSourceKind::Plugin, "plug-a", "p1.json", "[{\"Key\": \"d2r:strOk\", \"enUS\": \"Plugin\"},"
+                                                         " {\"Key\": \"Title\", \"enUS\": \"T\"}]"),
+        src(StringSourceKind::Plugin, "plug-b", "p2.json", "[{\"Key\": \"d2r:strOk\", \"deDE\": \"B\"},"
+                                                         " {\"Key\": \"plug-a:Title\", \"enUS\": \"T2\"}]"),
+    }, err));
+    CR_CHECK(st.by_key["d2r:strOk"].text == "Mod");
+    CR_CHECK(st.by_key["plug-a:Title"].text == "T2");
+
+    // A mod without a namespace keeps native loading: only its explicit overrides apply.
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", {
+        src(StringSourceKind::Mod, "", "n.json", "[{\"id\": 9, \"Key\": \"Native\", \"enUS\": \"N\"},"
+                                                " {\"Key\": \"d2r:strOk\", \"enUS\": \"Native mod\"}]"),
+    }, err));
+    CR_CHECK(!st.by_key.count("d2r:Native"));
+    CR_CHECK(st.by_key["d2r:strOk"].text == "Native mod");
+
+    // The target is checked whether or not the override has text for the current language.
+    st.by_key["d2r:strOk"].text = "Ok";
+    fails({src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"d2r:strMissing\", \"deDE\": \"x\"}]")},
+          "o.json: override targets unknown string 'd2r:strMissing'");
+    fails({src(StringSourceKind::Plugin, "plug-a", "p.json", "[{\"Key\": \"plug-b:Nope\", \"deDE\": \"x\"}]")},
+          "p.json: override targets unknown string 'plug-b:Nope'");
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", {
+        src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"d2r:strOk\", \"deDE\": \"x\"}]")}, err));
+    CR_CHECK(st.by_key["d2r:strOk"].text == "Ok");
+
+    // Values this reader skips must be valid JSON, nested no deeper than the limit.
+    for (const char* v : {"1", "-0", "0.5", "-12e+3", "1E-2", "true", "false", "null", "[]", "{}",
+                          "[1, [2, {\"a\": [null]}]]"}) {
+        err.clear();
+        CR_CHECK(merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json",
+            (std::string("[{\"id\": ") + v + ", \"Key\": \"V\", \"enUS\": \"v\"}]").c_str())}, err));
+        CR_CHECK(err.empty());
+    }
+    for (const char* v : {"abc", "01", "1.", ".5", "-", "+1", "1e", "1e+", "--1", "1.2.3", "tru", "True", "nul",
+                          "truex", "NaN", "Infinity", "0x10", "[1,]", "[1 2]", "{\"a\" 1}", "{\"a\": }"}) {
+        err.clear();
+        CR_CHECK(!merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json",
+            (std::string("[{\"id\": ") + v + ", \"Key\": \"V\", \"enUS\": \"v\"}]").c_str())}, err));
+        CR_CHECK(err.find("v.json: ") == 0);
+    }
+    auto nested = [](int n) {
+        return std::string("[{\"id\": ") + std::string(static_cast<size_t>(n), '[') +
+               std::string(static_cast<size_t>(n), ']') + ", \"Key\": \"V\", \"enUS\": \"v\"}]";
+    };
+    err.clear();
+    CR_CHECK(merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json", nested(64).c_str())}, err));
+    err.clear();
+    CR_CHECK(!merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json", nested(65).c_str())}, err));
+    CR_CHECK(err.find("v.json: JSON nesting is too deep") == 0);
+    err.clear();
+    CR_CHECK(!merge_string_sources(st, "enUS", {src(StringSourceKind::Mod, "examplemod", "v.json", nested(100000).c_str())}, err));
+    CR_CHECK(err.find("JSON nesting is too deep") != std::string::npos);
+    std::string ns;
+    err.clear();
+    CR_CHECK(!read_mod_namespace("{\"x\": [1, abc], \"namespace\": \"a\"}", ns, err));
+    CR_CHECK(err.rfind("d2rloader/metadata.json: ", 0) == 0);
+    CR_CHECK(!read_mod_namespace(("{\"x\": " + std::string(65, '[') + std::string(65, ']') + "}").c_str(), ns, err));
+
+    // Only imported native d2r strings exempt an override; a definition left by an earlier rebuild does not.
+    fails({src(StringSourceKind::Mod, "examplemod", "o.json", "[{\"Key\": \"plug-a:Title\", \"enUS\": \"x\"}]")},
+          "o.json: override targets unknown string 'plug-a:Title'");
+    reset_store0();
+}
+
+static void test_string_import_metadata() {
+    std::string ns, err;
+    CR_CHECK(read_mod_namespace("{\"schemaVersion\": 1, \"namespace\": \"example-mod.v2\","
+                                " \"metadata\": {\"name\": \"Example Mod\", \"tags\": [1, true, null]}}", ns, err));
+    CR_CHECK(ns == "example-mod.v2");
+    CR_CHECK(read_mod_namespace("{\"schemaVersion\": 1}", ns, err));
+    CR_CHECK(ns.empty());
+    for (const char* bad : {"{\"namespace\": \"\"}", "{\"namespace\": \"d2r\"}", "{\"namespace\": \"d2rloader\"}",
+                            "{\"namespace\": \"my mod\"}", "{\"namespace\": \"a%41\"}", "{\"namespace\": 3}",
+                            "{\"namespace\": \"a\", \"namespace\": \"b\"}", "[1]"}) {
+        err.clear();
+        CR_CHECK(!read_mod_namespace(bad, ns, err));
+        CR_CHECK(err.rfind("d2rloader/metadata.json: ", 0) == 0);
+    }
+    CR_CHECK(is_strings_resource("data/local/lng/strings/examplemod/text.json"));
+    CR_CHECK(is_strings_resource("Data/Local/Lng/Strings/UI.JSON"));
+    CR_CHECK(!is_strings_resource("data/local/lng/strings/metadata/x.json"));
+    CR_CHECK(!is_strings_resource("data/local/lng/strings-legacy/examplemod/text.json"));
+    CR_CHECK(!is_strings_resource("data/local/lng/strings/text.txt"));
+    CR_CHECK(is_strings_resource("data\\local\\lng\\strings\\examplemod\\text.json"));
+    for (const char* bad : {"data/local/lng/strings/../../../x/evil.json", "data/local/lng/strings/examplemod/../x.json",
+                            "data/local/lng/strings/./x.json", "data/local/lng/strings//x.json",
+                            "data/local/lng/strings/a//b.json", "data/local/lng/strings/a/./b.json",
+                            "data/local/lng/strings/a\\..\\b.json", "data/local/lng/strings/a\\\\b.json",
+                            "data/local/lng/strings/./metadata/x.json", "data/local/lng/strings/a/b.json/",
+                            "/data/local/lng/strings/x.json", "data/local/lng/strings/..", "../data/local/lng/strings/x.json",
+                            ""})
+        CR_CHECK(!is_strings_resource(bad));
+    CR_CHECK(std::strcmp(language_code(0), "enUS") == 0);
+    CR_CHECK(std::strcmp(language_code(99), "enUS") == 0);
+    CR_CHECK(std::strcmp(language_code(1), "deDE") == 0);
+    CR_CHECK(std::strcmp(language_code(9), "zhTW") == 0);
+    CR_CHECK(std::strcmp(language_code(12), "ptBR") == 0);
+}
+
+namespace {
+std::filesystem::path g_fake_root;
+std::vector<std::string> g_fake_opened;
+struct FakeFile { std::string bytes; };
+void* fake_file_open(const char* path) {
+    g_fake_opened.push_back(path);
+    std::ifstream f(g_fake_root / path, std::ios::binary);
+    if (!f) return nullptr;
+    return new FakeFile{std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>())};
+}
+uint64_t fake_file_size(void* h) { return static_cast<FakeFile*>(h)->bytes.size(); }
+bool fake_file_read(void* h, void* buf, size_t n, size_t* got) {
+    auto* f = static_cast<FakeFile*>(h);
+    *got = std::min(n, f->bytes.size());
+    std::memcpy(buf, f->bytes.data(), *got);
+    return true;
+}
+void fake_file_close(void* h) { delete static_cast<FakeFile*>(h); }
+
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1); else unsetenv(name);
+#endif
+}
+
+void write_file(const std::filesystem::path& p, const std::string& s) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << s;
+}
+} // namespace
+
+static void test_string_import_launch_mod() {
+    namespace fs = std::filesystem;
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    const fs::path game = fs::temp_directory_path() / "ol_cr_tables_strings_game";
+    fs::remove_all(game);
+    const fs::path archive = game / "mods" / "examplemod" / "examplemod.mpq";
+    g_fake_root = archive;
+    write_file(game / "mods" / "examplemod" / "d2rloader" / "metadata.json",
+               "{\"schemaVersion\": 1, \"namespace\": \"examplemod\"}");
+    write_file(archive / "data/local/lng/strings/examplemod/monsters.json",
+               "[{\"Key\": \"Vamps\", \"enUS\": \"Vampires\"}]");
+    write_file(archive / "data/local/lng/strings/examplemod/overrides.json",
+               "[{\"Key\": \"d2r:strOk\", \"enUS\": \"Fine\"}]");
+    write_file(archive / "data/local/lng/strings/metadata/ignored.json", "not json");
+    write_file(archive / "data/local/lng/strings-legacy/examplemod/monsters.json", "not json");
+
+    ol_cr_bindings_set_fn(bind, "game.fn.file_open", reinterpret_cast<void(*)(void)>(&fake_file_open));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_size", reinterpret_cast<void(*)(void)>(&fake_file_size));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_read", reinterpret_cast<void(*)(void)>(&fake_file_read));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_close", reinterpret_cast<void(*)(void)>(&fake_file_close));
+    set_env("OPENLOADER_GAME_DIR", game.string().c_str());
+    set_env("D2RCORE_ACTIVE_MOD", "examplemod");
+
+    // 1200 set 0 imports the game's set, then the mod's strings: the MonType-style key now resolves.
+    ol_cr_bindings_set_fn(bind, "game.fn.LoadNamespacedStringTableSet.original",
+        reinterpret_cast<void(*)(void)>(+[](uint8_t) -> bool { return true; }));
+    FakeStringNode ok{nullptr, {"strOk", 5}, 21, 0, {"Ok", 2}};
+    FakeStringNode* buckets[1] = {&ok};
+    FakeStringSet set{1, buckets, 1};
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
+    reset_store0();
+    g_fake_opened.clear();
+    auto load = get_exp<bool(uint8_t)>(1200);
+    auto get_id = get_exp<uint32_t(const void*)>(1203);
+    auto by_id = get_exp<const char*(uint32_t)>(1202);
+    FakeStrView vamps{"examplemod:Vamps", 16};
+    { INTERCEPT_BEGIN()
+        CR_CHECK(load(0));
+        uint32_t id = get_id(&vamps);
+        CR_CHECK(id != 0);
+        CR_CHECK(std::strcmp(by_id(id), "Vampires") == 0);
+        CR_CHECK(std::strcmp(by_id(21), "Fine") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK_EQ(g_fake_opened.size(), (size_t)2);
+    CR_CHECK(g_fake_opened[0] == "data/local/lng/strings/examplemod/monsters.json");
+
+    // A reload re-imports the game's text and applies the override again; the mod key keeps its id.
+    { INTERCEPT_BEGIN()
+        uint32_t id = get_id(&vamps);
+        CR_CHECK(load(0));
+        CR_CHECK_EQ(get_id(&vamps), id);
+        CR_CHECK(std::strcmp(by_id(21), "Fine") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // A failed import fails the set load and names the file.
+    write_file(archive / "data/local/lng/strings/examplemod/broken.json", "[{\"Key\": \"X\"}]");
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        CR_CHECK(!load(0));
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", "broken.json: string 'examplemod:X' has no translations"));
+    fs::remove(archive / "data/local/lng/strings/examplemod/broken.json");
+
+    // A packed archive without a listfile cannot be listed.
+    fs::remove_all(archive);
+    write_file(archive, "not an mpq");
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        CR_CHECK(!load(0));
+      INTERCEPT_EXPECT_OK()
+    }
+    CR_CHECK(log_has("ERROR", "Resource discovery requires an MPQ packed with a listfile"));
+
+    // Without an active mod the rebuild has nothing to add.
+    set_env("D2RCORE_ACTIVE_MOD", nullptr);
+    { INTERCEPT_BEGIN()
+        CR_CHECK(load(0));
+      INTERCEPT_EXPECT_OK()
+    }
+
+    set_env("OPENLOADER_GAME_DIR", nullptr);
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", nullptr);
+    for (const char* f : {"game.fn.file_open", "game.fn.file_size", "game.fn.file_read", "game.fn.file_close"})
+        ol_cr_bindings_set_fn(bind, f, nullptr);
+    reset_store0();
+    fs::remove_all(game);
+}
+
 int main() {
     ol::cr::Bindings bindings;
     g_bindings = &bindings;
@@ -2873,6 +3289,7 @@ int main() {
     test_v40_v42();
     test_v43_v45();
     test_v46_v47();
+    test_v46_platform_variants();
     test_v48_v50();
     test_v51();
     test_v52_v53();
@@ -2881,6 +3298,7 @@ int main() {
     test_v61_v63();
     test_v62_v90_txt_flags();
     test_v64_v66();
+    test_v106c_string_reference_diagnostics();
     test_v106_string_field_default();
     test_v106b_field_list_past_cube_bound();
     test_v67_v69();
@@ -2897,6 +3315,7 @@ int main() {
     test_v75_v76();
     test_v77_v78();
     test_v79_v80();
+    test_v79_pointer_identity();
     test_load_excel_table_forwards();
     test_load_excel_table_forces_txt();
     test_charstats_two_handed_capture();
@@ -2907,6 +3326,10 @@ int main() {
     test_row_strides_and_widths();
     test_name_index_chains();
     test_record_mode_keeps_memory_safety_aborts();
+    test_string_import_merge();
+    test_string_import_errors();
+    test_string_import_metadata();
+    test_string_import_launch_mod();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

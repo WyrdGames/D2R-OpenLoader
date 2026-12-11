@@ -5,6 +5,8 @@
 #include "kernel32.h"
 #include "replay.hpp"
 #include "runner.hpp"
+#include "statlist_graph.hpp"
+#include "table_rows.hpp"
 #include "trace.hpp"
 #include "value_bindings.hpp"
 
@@ -16,7 +18,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #if defined(__SANITIZE_ADDRESS__)
 extern "C" const char *__asan_default_options() {
@@ -35,7 +40,7 @@ int usage() {
     std::fprintf(stderr,
                  "usage: ol_oracle_replay (--trace PATH | --from-env VAR) [--out DIR] [--batch N] [--timeout SECONDS]\n"
                  "                        [--sigtable FILE | --no-sigtable]\n"
-                 "                        [--bindings FILE]\n"
+                 "                        [--bindings FILE] [--tables DIR]\n"
                  "  PATH is a run directory holding trace.jsonl (and marks.jsonl), or a trace.jsonl file.\n"
                  "  --from-env VAR reads PATH from the environment and exits 77 (skip) when it is unset or missing.\n"
                  "  A run directory without trace.jsonl also exits 77 (skip).\n"
@@ -43,7 +48,10 @@ int usage() {
                  "  Prototypes come from --sigtable, else $ORACLE_SIGTABLE, else <run dir>/../../d2rcore-sigtable.json\n"
                  "  when present, else the built-in table; --no-sigtable forces the built-in table.\n"
                  "  --bindings FILE (else $ORACLE_BINDINGS) binds the game.const.* and game.field.* values of a private\n"
-                 "  bindings table that the fake game does not bind itself; no function, variable or address is read.\n");
+                 "  bindings table that the fake game does not bind itself; no function, variable or address is read. A recorded\n"
+                 "  statChangeCallback at the offset game.const.export_thunk.<export> names also runs that compat export.\n"
+                 "  --tables DIR serves the ItemStatCost and CharStats rows of a private table dump (manifest.jsonl and the\n"
+                 "  row files). A trace with stat-list graphs is replayed on them; they need --bindings and --tables.\n");
     return kExitUsage;
 }
 
@@ -58,8 +66,44 @@ bool is_empty_run_dir(const std::string &arg) {
 struct Summary {
     std::map<std::string, std::map<std::string, size_t>> by_phase;
     std::map<std::string, size_t> total;
+    std::map<std::string, size_t> unjudged_reasons;
     std::vector<std::string> order;
 };
+
+bool is_unjudged(std::string_view status) {
+    return status == oracle::kUnreplayable || status == oracle::kNoComparison || status == oracle::kNeedsGame ||
+           status == oracle::kNeedsGameRegistration;
+}
+
+std::string normalize_unjudged_reason(std::string_view status, std::string_view detail) {
+    auto trim = [](std::string_view sv) {
+        size_t a = sv.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return std::string_view{};
+        size_t b = sv.find_last_not_of(" \t\r\n");
+        return sv.substr(a, b - a + 1);
+    };
+    std::string_view s = trim(detail);
+    constexpr std::string_view kPrefix = "reentrant depth ";
+    if (s.rfind(kPrefix, 0) == 0) {
+        size_t p = kPrefix.size();
+        while (p < s.size() && s[p] >= '0' && s[p] <= '9') ++p;
+        if (p > kPrefix.size()) {
+            constexpr std::string_view kInSeq = " in seq ";
+            if (s.substr(p).rfind(kInSeq, 0) == 0) {
+                size_t q = p + kInSeq.size();
+                while (q < s.size() && s[q] >= '0' && s[q] <= '9') ++q;
+                if (q > p + kInSeq.size()) p = q;
+            }
+            if (p == s.size()) s = {};
+            else if (s.substr(p).rfind("; ", 0) == 0) s = trim(s.substr(p + 2));
+        }
+    }
+    if (size_t then_at = s.find(" (then "); then_at != std::string_view::npos) s = trim(s.substr(0, then_at));
+    if (s.empty()) return std::string(status);
+    std::string tag = std::string(status) + ":";
+    if (s.rfind(tag, 0) == 0) return std::string(s);
+    return tag + " " + std::string(s);
+}
 
 bool summarize(const std::string &path, Summary *s, std::string *error) {
     std::ifstream in(path);
@@ -71,6 +115,7 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
         auto rec = oracle::json::parse(line, error);
         const oracle::json::Value *phase = rec ? rec->get("phase") : nullptr;
         const oracle::json::Value *status = rec ? rec->get("status") : nullptr;
+        const oracle::json::Value *detail = rec ? rec->get("detail") : nullptr;
         if (!phase || !status || !phase->is_string() || !status->is_string()) {
             *error = path + ":" + std::to_string(number) + ": bad result line";
             return false;
@@ -78,6 +123,10 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
         if (!s->by_phase.count(phase->str)) s->order.push_back(phase->str);
         ++s->by_phase[phase->str][status->str];
         ++s->total[status->str];
+        if (is_unjudged(status->str)) {
+            std::string_view d = (detail && detail->is_string()) ? std::string_view(detail->str) : std::string_view{};
+            ++s->unjudged_reasons[normalize_unjudged_reason(status->str, d)];
+        }
     }
     return true;
 }
@@ -85,7 +134,7 @@ bool summarize(const std::string &path, Summary *s, std::string *error) {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string trace_arg, out_dir, env_name, sigtable, bindings_file;
+    std::string trace_arg, out_dir, env_name, sigtable, bindings_file, tables_dir;
     bool no_sigtable = false;
     size_t batch = 4096;
     unsigned timeout_s = 10;
@@ -99,6 +148,7 @@ int main(int argc, char **argv) {
         else if (a == "--sigtable" && (v = value())) sigtable = v;
         else if (a == "--no-sigtable") no_sigtable = true;
         else if (a == "--bindings" && (v = value())) bindings_file = v;
+        else if (a == "--tables" && (v = value())) tables_dir = v;
         else if (a == "--batch" && (v = value())) batch = std::strtoul(v, nullptr, 10);
         else if (a == "--timeout" && (v = value())) timeout_s = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
         else return usage();
@@ -122,6 +172,11 @@ int main(int argc, char **argv) {
     oracle::Trace trace;
     std::string error;
     if (!oracle::resolve_paths(trace_arg, &paths, &error) || !oracle::load_trace(paths, &trace, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: %s\n", error.c_str());
+        return kExitUsage;
+    }
+    oracle::GraphSet graphs;
+    if (!oracle::load_graphs(paths.trace, &graphs, &error)) {
         std::fprintf(stderr, "ol_oracle_replay: %s\n", error.c_str());
         return kExitUsage;
     }
@@ -159,7 +214,20 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "ol_oracle_replay: bindings: %s\n", error.c_str());
         return kExitUsage;
     }
+    if (tables_dir.empty() && !graphs.tables_dir.empty()) {
+        const std::filesystem::path named(graphs.tables_dir);
+        const std::filesystem::path dump = std::filesystem::path(paths.run_dir) / named;
+        std::error_code dump_ec;
+        const bool inside = named.is_relative() && std::none_of(named.begin(), named.end(), [](const auto &part) { return part == ".."; });
+        if (inside && std::filesystem::is_regular_file(dump / "manifest.jsonl", dump_ec)) tables_dir = dump.string();
+    }
+    oracle::TableContexts table_contexts;
+    if (!tables_dir.empty() && !oracle::bind_table_rows(tables_dir, bindings, &table_contexts, &error)) {
+        std::fprintf(stderr, "ol_oracle_replay: tables: %s\n", error.c_str());
+        return kExitUsage;
+    }
     std::map<uint32_t, std::string> registration_misses;
+    std::set<uint32_t> stat_ords;
     size_t group_count = 0;
     const ol_cr_group_desc_t *groups = ol_cr_groups(&group_count);
     for (size_t g = 0; g < group_count; ++g) {
@@ -167,6 +235,10 @@ int main(int argc, char **argv) {
         oracle::hook::begin_registration();
         groups[g].reg(exports, bindings);
         const std::string missed = oracle::hook::end_registration();
+        for (size_t k = first; std::string_view(groups[g].name) == "widestats" && k < ol_cr_export_table_count(exports); ++k) {
+            uint32_t ord = 0;
+            if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr)) stat_ords.insert(ord);
+        }
         for (size_t k = first; !missed.empty() && k < ol_cr_export_table_count(exports); ++k) {
             uint32_t ord = 0;
             if (ol_cr_export_table_entry_at(exports, k, &ord, nullptr)) registration_misses[ord] = missed;
@@ -190,7 +262,31 @@ int main(int argc, char **argv) {
         }
         engine.set_constants(std::move(packet_constants));
     }
+    {
+        std::vector<oracle::StatField> fields;
+        for (const char *name : {"game.field.Unit.statList", "game.field.StatList.unit", "game.field.StatList.ownerUnit",
+                                 "game.field.StatList.parent", "game.field.StatList.firstModifier",
+                                 "game.field.StatList.secondModifierHead", "game.field.StatList.next",
+                                 "game.field.StatList.prev", "game.field.StatList.baseStats",
+                                 "game.field.StatList.fullStats", "game.field.StatList.changedKeys",
+                                 "game.field.StatList.poisonSources"}) {
+            ol_cr_binding_kind_t kind;
+            ol_cr_binding_value_t value{};
+            if (ol_cr_bindings_get(bindings, name, &kind, &value) && kind == OL_CR_BIND_FIELD)
+                fields.push_back({value.field, name});
+        }
+        {
+            ol_cr_binding_kind_t kind;
+            ol_cr_binding_value_t value{};
+            if (ol_cr_bindings_get(bindings, "game.field.Unit.dataCtx", &kind, &value) && kind == OL_CR_BIND_FIELD)
+                fields.push_back({value.field, "game.field.Unit.dataCtx", false});
+        }
+        engine.set_stat_layout(std::move(stat_ords), std::move(fields));
+    }
     engine.set_registration_misses(std::move(registration_misses));
+    const oracle::GraphLayout graph_fields = oracle::graph_layout(bindings);
+    const std::map<uint64_t, oracle::StatCallbackFn> export_thunks = oracle::export_thunks(bindings, exports);
+    engine.set_graphs(&graphs, graph_fields, export_thunks);
     oracle::RunOptions opt;
     opt.results_path = (std::filesystem::path(out_dir) / "results.jsonl").string();
     opt.stderr_path = (std::filesystem::path(out_dir) / "replay.stderr.log").string();
@@ -228,6 +324,11 @@ int main(int argc, char **argv) {
     if (!bindings_file.empty())
         std::printf("  private values: %zu constants and %zu fields bound (%zu names keep the fake game's value)\n",
                     value_stats.consts, value_stats.fields, value_stats.kept_fake);
+    if (!export_thunks.empty())
+        std::printf("  export thunks: %zu recorded callback offsets forward to their compat export\n", export_thunks.size());
+    if (!tables_dir.empty())
+        std::printf("  table rows: ItemStatCost for %zu data contexts, CharStats for %zu\n", table_contexts.item_stat_cost,
+                    table_contexts.char_stats);
     std::vector<std::string_view> seen(sum.order.begin(), sum.order.end());
     std::vector<std::string_view> phases = seen;
     std::stable_sort(phases.begin(), phases.end(),
@@ -254,6 +355,11 @@ int main(int argc, char **argv) {
     const size_t n_no_cmp = count_of(oracle::kNoComparison);
     const size_t n_strict = n_match + n_differ + n_crash + n_unimpl;
     const size_t n_raw = n_strict + n_fake_ok + n_fake_diff;
+    const size_t n_fwd = count_of(oracle::kForwarded) + count_of(oracle::kForwardArgsDiffer);
+    const size_t n_unjudged = count_of(oracle::kUnreplayable) + n_no_cmp + count_of(oracle::kNeedsGame) +
+                              count_of(oracle::kNeedsGameRegistration);
+    const size_t n_total = n_raw + n_fwd + n_unjudged;
+    const size_t n_judged = n_total - n_unjudged;
     std::printf("\n  parity    strict=");
     if (n_strict) std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_match) / static_cast<double>(n_strict), n_match, n_strict);
     else std::printf("- (0/0)");
@@ -261,9 +367,41 @@ int main(int argc, char **argv) {
     if (n_raw) std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_match + n_fake_ok) / static_cast<double>(n_raw), n_match + n_fake_ok, n_raw);
     else std::printf("- (0/0)");
     std::printf(" no_comparison=%zu", n_no_cmp);
+    std::printf("\n  judged    ");
+    if (n_total)
+        std::printf("%.2f%% (%zu/%zu)", 100.0 * static_cast<double>(n_judged) / static_cast<double>(n_total), n_judged, n_total);
+    else
+        std::printf("- (0/0)");
+    std::printf(" [strict=%zu fake=%zu forwarded=%zu unjudged=%zu]", n_strict, n_fake_ok + n_fake_diff, n_fwd, n_unjudged);
+    if (!sum.unjudged_reasons.empty()) {
+        std::vector<std::pair<std::string, size_t>> reasons(sum.unjudged_reasons.begin(), sum.unjudged_reasons.end());
+        std::sort(reasons.begin(), reasons.end(), [](const auto &a, const auto &b) {
+            return a.second != b.second ? a.second > b.second : a.first < b.first;
+        });
+        std::printf("\n  top unjudged reasons:");
+        for (size_t i = 0; i < reasons.size() && i < 20; ++i)
+            std::printf("\n    %6zu  %s", reasons[i].second, reasons[i].first.c_str());
+    }
+    if (!graphs.in.empty() || !graphs.skipped.empty()) {
+        auto tagged = [&](std::string_view tag) {
+            const std::string key = std::string(oracle::kNoComparison) + ": " + std::string(tag);
+            size_t n = 0;
+            for (const auto &[reason, count] : sum.unjudged_reasons)
+                if (reason.rfind(key, 0) == 0) n += count;
+            return n;
+        };
+        std::printf("\n  graphs    entry=%zu return=%zu no-op=%zu callbacks_unrecorded=%zu", graphs.in.size(), graphs.out.size(),
+                    tagged(oracle::kGraphNoOp), tagged(oracle::kGraphCallbacksUnrecorded));
+        std::printf(" graphskip=%zu", graphs.skipped.size());
+        std::map<std::string, size_t> why;
+        for (const auto &[seq, reason] : graphs.skipped) ++why[reason];
+        for (const auto &[reason, count] : why) std::printf(" %s=%zu", reason.c_str(), count);
+        if (!graphs.tables_trigger.empty()) std::printf(" tables=%s", graphs.tables_trigger.c_str());
+        if (!graph_fields.missing.empty()) std::printf(" (bindings lack %s)", graph_fields.missing.c_str());
+    }
     std::printf("\n  never_called=%zu dropped_by_cap=%llu skipped_records=%llu\n", never.size(),
                 static_cast<unsigned long long>(trace.dropped_calls),
-                static_cast<unsigned long long>(trace.skipped_records));
+                static_cast<unsigned long long>(trace.skipped_records - graphs.records));
     if (const char *unbound = ol_cr_first_unbound_required(bindings))
         std::printf("  note: the fake game leaves required binding %s unbound\n", unbound);
     std::printf("  results: %s\n", opt.results_path.c_str());

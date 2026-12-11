@@ -17,10 +17,12 @@ JUDGED = ("match", "differ", "crash", "unimplemented")
 FAKE = ("fake_agrees", "fake_differs")
 # A passthrough call returns what the fake game's slot returned, so it is judged only on the args it forwarded.
 FORWARD = ("forwarded", "forward_args_differ")
+UNJUDGED = ("unreplayable", "no_comparison", "needs_game", "needs_game_registration")
 OK = ("match", "forwarded", "fake_agrees")
 # Statuses that say nothing about where the core first went wrong.
 NOT_CORE = ("no_comparison", "needs_game", "needs_game_registration", "fake_differs")
 DETAIL_LIMIT = 3
+UNJUDGED_REASON_LIMIT = 20
 
 
 class InputError(Exception):
@@ -121,6 +123,8 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
     wanted = (phase,) if phase else (*PHASES, *extra)
 
     phases = []
+    unjudged_reasons = Counter()
+    overall = Counter()
     for name in wanted:
         rows = by_phase.get(name)
         if not rows:
@@ -130,6 +134,9 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
         for call in rows:
             ordinal = call["ord"]
             statuses.setdefault(ordinal, Counter())[call["status"]] += 1
+            overall[call["status"]] += 1
+            if call["status"] in UNJUDGED:
+                unjudged_reasons[_normalize_unjudged_reason(call["status"], call["detail"])] += 1
             if call["status"] in OK:
                 continue
             if call["status"] not in NOT_CORE:
@@ -153,6 +160,7 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             "match_pct": _match_pct(total),
             "raw_match_pct": _raw_match_pct(total),
             "forward_pct": _forward_pct(total),
+            "judged_pct": _judged_pct(total),
             "first_divergence": first and {k: first[k] for k in ("seq", "ord", "tid", "status", "detail")},
             "registration_miss_calls": sum(1 for c in rows if c["registration_miss"]),
             "registration_miss_ordinals": sorted({c["ord"] for c in rows if c["registration_miss"]}),
@@ -160,8 +168,16 @@ def build_report(calls, never_called, recorded=None, phase=None, top=None):
             "omitted_ordinals": len(ordinals) - len(ordinals[:top]),
         })
 
+    total_calls = sum(overall.values())
+    judged_calls = total_calls - sum(overall[s] for s in UNJUDGED)
+    top_reasons = [
+        {"reason": reason, "count": count}
+        for reason, count in sorted(unjudged_reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:UNJUDGED_REASON_LIMIT]
+    ]
     report = {
         "phases": phases,
+        "judged": {"judged": judged_calls, "total": total_calls, "pct": _judged_pct(overall)},
+        "unjudged_reasons": top_reasons,
         "never_called": never_called,
         "single_phase": [
             {"ord": ordinal, "phase": name}
@@ -187,6 +203,27 @@ def _raw_match_pct(counts):
 def _forward_pct(counts):
     forwarded = sum(counts[s] for s in FORWARD)
     return round(100 * counts["forwarded"] / forwarded, 1) if forwarded else None
+
+
+def _judged_pct(counts):
+    total = sum(counts.values())
+    if not total:
+        return None
+    judged = total - sum(counts[s] for s in UNJUDGED)
+    return round(100 * judged / total, 1)
+
+
+def _normalize_unjudged_reason(status, detail):
+    text = " ".join(detail.split())
+    text = re.sub(r"^reentrant depth \d+(?: in seq \d+)?(?:; |$)", "", text)
+    then_at = text.find(" (then ")
+    if then_at >= 0:
+        text = text[:then_at].strip()
+    if not text:
+        return status
+    if text.startswith(f"{status}:"):
+        return text
+    return f"{status}: {text}"
 
 
 def _pct(value):
@@ -217,18 +254,26 @@ def render_markdown(report):
             rows.append(["**total**", *(sum(column) for column in list(zip(*rows))[1:])])
         for row in rows:
             counts = Counter(dict(zip(STATUSES, row[2:])))
-            row += [_pct(_raw_match_pct(counts)), _pct(_match_pct(counts)), _pct(_forward_pct(counts))]
-        out += _table(["phase", "calls", *STATUSES, "raw match %", "match % excl. fake", "forward %"], rows)
+            row += [_pct(_raw_match_pct(counts)), _pct(_match_pct(counts)), _pct(_forward_pct(counts)),
+                    _pct(_judged_pct(counts))]
+        out += _table(["phase", "calls", *STATUSES, "raw match %", "match % excl. fake", "forward %", "judged %"], rows)
+        judged_info = report["judged"]
+        judged_pct_str = f"{judged_info['pct']:.1f}%" if judged_info["pct"] is not None else "-"
+        out += ["", f"Judged: {judged_pct_str} ({judged_info['judged']}/{judged_info['total']})."]
         out += ["", "match % excl. fake = match / (match + differ + crash + unimplemented). raw match % adds the calls "
                 "whose answer came from the fake game's synthetic data: (match + fake_agrees) / (match + fake_agrees + "
                 "differ + fake_differs + crash + unimplemented). unreplayable, no_comparison, needs_game, "
                 "needs_game_registration, forwarded and forward_args_differ calls are left out of both. forward % = "
                 "forwarded / (forwarded + forward_args_differ): the share of passthrough calls whose core handed the "
-                "game slot the args it got."]
+                "game slot the args it got. judged % = (total - unreplayable - no_comparison - needs_game - "
+                "needs_game_registration) / total."]
     else:
         out.append("No replayed calls.")
     if recorded:
         out += ["", f"Recorded calls, whole run: {recorded['calls']} across {recorded['ordinals']} ordinals."]
+    if report["unjudged_reasons"]:
+        out += ["", "## Top unjudged reasons", ""]
+        out += _table(["count", "reason"], [[r["count"], _code(r["reason"])] for r in report["unjudged_reasons"]])
 
     for p in phases:
         out += ["", f"## Phase: {p['phase']}", ""]

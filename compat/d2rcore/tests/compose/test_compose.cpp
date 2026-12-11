@@ -87,10 +87,10 @@ void test_each_group_alone() {
 }
 
 void test_kernel32_split() {
-    /* 269 forwarder descriptors; every other export is implemented. */
-    CR_CHECK_EQ(ol_cr_kernel32_fwd_count(), static_cast<size_t>(269));
+    /* 267 forwarder descriptors; every other export is implemented. */
+    CR_CHECK_EQ(ol_cr_kernel32_fwd_count(), static_cast<size_t>(267));
     CR_CHECK_EQ(OL_CR_EXPORT_TOTAL - ol_cr_kernel32_fwd_count(),
-                static_cast<size_t>(494));
+                static_cast<size_t>(496));
 }
 
 void test_no_cross_group_collisions() {
@@ -202,7 +202,7 @@ std::vector<ol_cr_required_binding_t> data_required() {
     const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
     std::vector<ol_cr_required_binding_t> out;
     for (size_t i = 0; i < n; ++i)
-        if (groups[i].required && std::strcmp(groups[i].name, "noname") != 0)
+        if (groups[i].required)
             for (const ol_cr_required_binding_t *r = groups[i].required; r->name; ++r) out.push_back(*r);
     return out;
 }
@@ -396,12 +396,19 @@ void test_required_bindings() {
         else
             CR_CHECK(ol_cr_bindings_set_fn(b, r.name, &cr_test::stub_fn));
     }
+    // What is left is the game's originals of the group's wrappers, then the two fault bindings other groups bound already.
+    for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
+        if (ol_cr_bindings_is_bound(b, r->name, r->kind)) continue;
+        missing = ol_cr_first_unbound_required(b);
+        CR_CHECK(missing && std::strcmp(missing, r->name) == 0);
+        bind_one(b, r);
+    }
     CR_CHECK(ol_cr_first_unbound_required(b) == nullptr);
     ol_cr_bindings_destroy(b);
 
     size_t listed = 0;
     for (const ol_cr_required_binding_t *r = noname_required(); r->name; ++r) {
-        CR_CHECK(listed < sizeof(required) / sizeof(required[0]));
+        if (listed >= sizeof(required) / sizeof(required[0])) break;
         CR_CHECK(std::strcmp(r->name, required[listed].name) == 0);
         CR_CHECK_EQ(r->kind, required[listed].kind);
         ++listed;
@@ -412,14 +419,8 @@ void test_required_bindings() {
     const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
     size_t with_required = 0;
     for (size_t i = 0; i < n; ++i)
-        if (groups[i].required) {
-            ++with_required;
-            const char *name = groups[i].name;
-            CR_CHECK(std::strcmp(name, "noname") == 0 || std::strcmp(name, "combat") == 0 ||
-                     std::strcmp(name, "items") == 0 || std::strcmp(name, "network") == 0 ||
-                     std::strcmp(name, "world") == 0);
-        }
-    CR_CHECK_EQ(with_required, static_cast<size_t>(5));
+        if (groups[i].required) ++with_required;
+    CR_CHECK_EQ(with_required, n);
 }
 
 const ol_cr_required_binding_t *required_of(const char *group) {
@@ -451,7 +452,7 @@ void test_game_contract_required() {
     CR_CHECK(!lists("items", "game.fn.ui_message_init", OL_CR_BIND_FN));
     CR_CHECK(!lists("items", "game.fn.ui_message_set_target", OL_CR_BIND_FN));
 
-    const char *const groups[] = {"combat", "items", "network", "world"};
+    const char *const groups[] = {"combat", "items", "network", "world", "frontend", "ui", "console", "stash"};
     for (const char *group : groups) {
         const ol_cr_required_binding_t *list = required_of(group);
         CR_CHECK(list != nullptr);
@@ -471,6 +472,172 @@ void test_game_contract_required() {
     }
 }
 
+
+// Both fault bindings are functions on every group's list.
+void test_fault_bindings_required() {
+    size_t n = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&n);
+    for (size_t i = 0; i < n; ++i) {
+        CR_CHECK(lists(groups[i].name, "core.fault.in_gameplay", OL_CR_BIND_FN));
+        CR_CHECK(lists(groups[i].name, "core.fault.end_process", OL_CR_BIND_FN));
+    }
+    for (const char *name : {"core.fault.in_gameplay", "core.fault.end_process"}) {
+        ol_cr_bindings_t *probe = bind_all_required();
+        CR_CHECK(ol_cr_bindings_set_fn(probe, name, nullptr));
+        const char *missing = ol_cr_first_unbound_required(probe);
+        CR_CHECK(missing && std::strcmp(missing, name) == 0);
+        ol_cr_bindings_destroy(probe);
+    }
+}
+
+// The game's original of every wrapper export is on its group's list, so an unbound original stops attach.
+const struct {
+    const char *group;
+    const char *name;
+} kWrapperOriginals[] = {
+    {"combat", "game.fn.orig_ApplyAuraEnchanted"},
+    {"combat", "game.fn.orig_ApplyBindDemonBoundStats"},
+    {"combat", "game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat"},
+    {"combat", "game.fn.orig_ClientDoHerald"},
+    {"combat", "game.fn.orig_ClientSkillStartBindDemon"},
+    {"combat", "game.fn.orig_CreateMirroredUnitInstance"},
+    {"combat", "game.fn.orig_FinalizeMissileLinkSpawn"},
+    {"combat", "game.fn.orig_FormatItemDamageWithChronicleRanges"},
+    {"combat", "game.fn.orig_PrepareBindDemonRules"},
+    {"combat", "game.fn.orig_ProcessMonsterSpecialEndDeath"},
+    {"combat", "game.fn.orig_ProgressClientLeapWithLandingRecovery"},
+    {"combat", "game.fn.orig_ReconstructCreatedMissile"},
+    {"combat", "game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat"},
+    {"combat", "game.fn.orig_ScoreBaalTargetWithPrimeEvilThreat"},
+    {"combat", "game.fn.orig_SendDebugMissileUpdateToObservers"},
+    {"combat", "game.fn.orig_ServerSkillDoHexBane"},
+    {"combat", "game.fn.orig_ServerSkillDoSigilDeath"},
+    {"items", "game.fn.original_ActivateBeltItem"},
+    {"items", "game.fn.original_ActivateInventoryGridWidget"},
+    {"items", "game.fn.original_BuildItemTooltipWithStatRanges"},
+    {"items", "game.fn.original_DispatchWidgetTooltipWithStatRangeHint"},
+    {"items", "game.fn.original_DrawInventoryGridItemPlacement"},
+    {"items", "game.fn.original_FormatItemEligibilityNotice"},
+    {"items", "game.fn.original_GetItemName"},
+    {"items", "game.fn.original_PersistChronicleRewardSelection"},
+    {"items", "game.fn.original_PickupItemFromInventoryGridWidget"},
+    {"items", "game.fn.original_PutItemInInventoryGridWidget"},
+    {"items", "game.fn.original_ReceiveChronicleUpdateWithRewardRestore"},
+    {"items", "game.fn.original_RelocateItemInLocationModel"},
+    {"items", "game.fn.original_ResolveCustomPlayerPageInventoryRecordId"},
+    {"items", "game.fn.original_ResolveInventoryGridInfo"},
+    {"items", "game.fn.original_UpdateInventoryItemControllerLegend"},
+    {"frontend", "game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning"},
+    {"frontend", "game.fn.original_LaunchSelectedFrontendCharacterWithEnvironmentWarning"},
+    {"frontend", "game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning"},
+    {"network", "game.fn.orig_AddPlayerToGame"},
+    {"network", "game.fn.orig_BeginActiveGameShutdown"},
+    {"network", "game.fn.orig_CopyTcpSocketPendingReadCallbackRetained"},
+    {"network", "game.fn.orig_DestroyTcpSocketPendingReadCallbackRetained"},
+    {"network", "game.fn.orig_DisplayServerChatMessage"},
+    {"network", "game.fn.orig_DisplayServerSystemMessage"},
+    {"network", "game.fn.orig_HandleClientEndGameCommand"},
+    {"network", "game.fn.orig_HandleServerControlPacket"},
+    {"network", "game.fn.orig_MoveTcpSocketPendingReadCallbackRetained"},
+    {"network", "game.fn.orig_NotifyServerListenerFailed"},
+    {"network", "game.fn.orig_NotifyServerListenerReady"},
+    {"network", "game.fn.orig_ProcessTcpSocketPendingReadsSynchronized"},
+    {"network", "game.fn.orig_PushChatEntry"},
+    {"network", "game.fn.orig_ReceiveServerEndGame"},
+    {"network", "game.fn.orig_RemoveClientFromGame"},
+    {"network", "game.fn.orig_RequestActiveGameShutdown"},
+    {"network", "game.fn.orig_ResetPacketStreamParser"},
+    {"network", "game.fn.orig_SendActiveGameSessionPacket"},
+    {"network", "game.fn.orig_SendServerDisconnectCommandByClientId"},
+    {"network", "game.fn.orig_StopServerPacketQueueManager"},
+    {"network", "game.fn.orig_UpdateClientsAndAutosave"},
+    {"ui", "game.fn.orig_AddDefaultImGuiFontWithUnicode"},
+    {"ui", "game.fn.orig_DrawDesecratedZonesDebugPanel"},
+    {"ui", "game.fn.orig_DrawPanelManagerWithReloadScreen"},
+    {"ui", "game.fn.orig_FinalizeImGuiFrameWithPluginOverlays"},
+    {"ui", "game.fn.orig_FindOrLoadMeshTextureForNullSafeCaller"},
+    {"ui", "game.fn.orig_FindOrLoadTextureForNullSafeCaller"},
+    {"ui", "game.fn.orig_LoadPopcornTextureWithoutInvalidOutput"},
+    {"ui", "game.fn.orig_LoadVfxTextureWithoutInvalidSlot"},
+    {"ui", "game.fn.orig_ReloadTextRenderResourcesAndFonts"},
+    {"console", "game.fn.original_EnqueueFormattedMessageV"},
+    {"console", "game.fn.original_ShowTerrorZoneLevelMessage"},
+    {"world", "game.fn.orig_AllocateActiveRoom"},
+    {"world", "game.fn.orig_CreateUnitClone"},
+    {"world", "game.fn.orig_FindGroundDropPosition"},
+    {"world", "game.fn.orig_GenerateOutdoorLevel"},
+    {"world", "game.fn.orig_PopulateRoomSpecialMonsters"},
+    {"world", "game.fn.orig_ReinstanceUnit"},
+    {"noname", "game.slot.archive_lookup"},
+    {"noname", "game.slot.archive_open"},
+    {"noname", "game.slot.archive_open_logged"},
+    {"noname", "game.slot.async_cancel_by_id"},
+    {"noname", "game.slot.build_layout"},
+    {"noname", "game.slot.casc_archive_init"},
+    {"noname", "game.slot.casc_fetch_keep"},
+    {"noname", "game.slot.casc_file_lookup"},
+    {"noname", "game.slot.casc_file_manager"},
+    {"noname", "game.slot.casc_file_manifest"},
+    {"noname", "game.slot.casc_index_manifest"},
+    {"noname", "game.slot.casc_make_resident_req"},
+    {"noname", "game.slot.casc_make_resident_wait"},
+    {"noname", "game.slot.casc_materialize"},
+    {"noname", "game.slot.casc_metadata_batch"},
+    {"noname", "game.slot.casc_open_tact"},
+    {"noname", "game.slot.casc_prefetch_summary"},
+    {"noname", "game.slot.casc_progress_cb"},
+    {"noname", "game.slot.casc_residency"},
+    {"noname", "game.slot.casc_resolve_metadata"},
+    {"noname", "game.slot.casc_selected_files"},
+    {"noname", "game.slot.casc_tvfs_parse"},
+    {"noname", "game.slot.data_request_complete"},
+    {"noname", "game.slot.dispatch_inbound"},
+    {"noname", "game.slot.dispatch_outbound"},
+    {"noname", "game.slot.draw_name_icon"},
+    {"noname", "game.slot.encounter_1070"},
+    {"noname", "game.slot.excel_read_archive"},
+    {"noname", "game.slot.frame_passthrough"},
+    {"noname", "game.slot.host_getter_original"},
+    {"noname", "game.slot.host_param_original"},
+    {"noname", "game.slot.inventory_grid"},
+    {"noname", "game.slot.load_controller_layout"},
+    {"noname", "game.slot.load_panel"},
+    {"noname", "game.slot.load_string_file"},
+    {"noname", "game.slot.monster_death_original"},
+    {"noname", "game.slot.protocol_original"},
+    {"noname", "game.slot.query_1135"},
+    {"noname", "game.slot.release_1135"},
+    {"noname", "game.slot.suppressed_118"},
+    {"noname", "game.slot.suppressed_119"},
+    {"noname", "game.slot.suppressed_120"},
+    {"noname", "game.slot.suppressed_195"},
+    {"noname", "game.slot.unit_state_1072"},
+    {"noname", "game.slot.write_original"},
+    {"stash", "game.slot.build_shared_tab_list"},
+    {"stash", "game.slot.create_model_component"},
+    {"stash", "game.slot.load_unit_definition"},
+    {"stash", "game.slot.release_render_entity"},
+    {"stash", "game.slot.select_stash_panel_unit"},
+    {"stash", "game.slot.shared_stash_142"},
+    {"stash", "game.slot.translate_client_unit"},
+};
+
+void test_originals_required() {
+    for (const auto &o : kWrapperOriginals) CR_CHECK(lists(o.group, o.name, OL_CR_BIND_FN));
+    CR_CHECK_EQ(sizeof(kWrapperOriginals) / sizeof(kWrapperOriginals[0]), static_cast<size_t>(125));
+
+    // Export 172 calls no game routine in the reference, so there is no original to require.
+    CR_CHECK(!lists("noname", "game.slot.casc_prefetch_cb", OL_CR_BIND_FN));
+
+    for (const auto &o : kWrapperOriginals) {
+        ol_cr_bindings_t *probe = bind_all_required();
+        CR_CHECK(ol_cr_bindings_set_fn(probe, o.name, nullptr));
+        const char *missing = ol_cr_first_unbound_required(probe);
+        CR_CHECK(missing && std::strcmp(missing, o.name) == 0);
+        ol_cr_bindings_destroy(probe);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -484,6 +651,8 @@ int main() {
     test_required_bindings();
     test_q7_required_bindings();
     test_game_contract_required();
+    test_fault_bindings_required();
+    test_originals_required();
 
     std::printf("test_compose: %d checks, %d failed\n", cr_test::g_tests_run,
                 cr_test::g_tests_failed);

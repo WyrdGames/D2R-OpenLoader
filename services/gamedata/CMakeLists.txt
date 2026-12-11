@@ -14,7 +14,6 @@ set(OPENLOADER_GAMEDATA_SERVICES
 set(gamedata_sources
     src/gamedata.cpp
     src/handles.cpp
-    src/mpq_archive.cpp
 )
 foreach(service IN LISTS OPENLOADER_GAMEDATA_SERVICES)
     list(APPEND gamedata_sources src/${service}.cpp)
@@ -25,7 +24,7 @@ add_library(openloader::gamedata ALIAS ol_gamedata)
 target_include_directories(ol_gamedata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The two static libraries reference each other: the Core constructor calls
 # register_gamedata_services, and the services use the core registries.
-target_link_libraries(ol_gamedata PUBLIC ol_core D2RLPlugin::D2RLPlugin PRIVATE shell32)
+target_link_libraries(ol_gamedata PUBLIC ol_core ol_mpq D2RLPlugin::D2RLPlugin PRIVATE shell32)
 target_link_libraries(ol_core PUBLIC ol_gamedata)
 target_compile_options(ol_gamedata PRIVATE /W4 /permissive- /utf-8)
 

@@ -9,15 +9,45 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <map>
+#include <mutex>
 
 namespace ol::cr::saves {
+
+namespace {
+
+constexpr const char* kExtraTabsField = "game.field.launch_params.extra_shared_tabs";
+
+struct TabPages {
+    std::mutex lock;
+    std::map<const void*, uint32_t> byClient;
+};
+
+TabPages& tab_pages() {
+    static TabPages p;
+    return p;
+}
+
+} // namespace
 
 ThreadState& tls() {
     static thread_local ThreadState s;
     return s;
 }
 
-bool g_extendedFormatVerified = false;
+void note_tab_pages(const void* client, uint32_t pages) {
+    if (!client) return;
+    TabPages& p = tab_pages();
+    std::lock_guard<std::mutex> guard(p.lock);
+    p.byClient[client] = pages;
+}
+
+uint32_t known_tab_pages(const void* client) {
+    TabPages& p = tab_pages();
+    std::lock_guard<std::mutex> guard(p.lock);
+    auto it = p.byClient.find(client);
+    return it == p.byClient.end() ? 0 : it->second;
+}
 
 bool write_wide() {
     SaveCtx* c = tls().write;
@@ -28,8 +58,18 @@ void mark_write_failed() {
     if (SaveCtx* c = tls().write) c->failed = true;
 }
 
+// A game that was not given the configured extra tabs would write the shared stash without them.
+const char* write_blocker() {
+    if (settings().writeBlocker) return settings().writeBlocker;
+    const Bindings& b = g();
+    if (b.add_shared_tabs && b.add_shared_tabs() > 0 &&
+        !ol_cr_bindings_is_bound(b.raw, kExtraTabsField, OL_CR_BIND_FIELD))
+        return kExtraTabsField;
+    return nullptr;
+}
+
 bool write_refused() {
-    if (!settings().writeBlocker) return false;
+    if (!write_blocker()) return false;
     mark_write_failed();
     return true;
 }
@@ -75,6 +115,13 @@ const ol_cr_required_binding_t kWriteBindings[] = {
     {"game.field.ItemStatCost.csvParam", OL_CR_BIND_FIELD},
     {"game.field.ItemStatCost.flags", OL_CR_BIND_FIELD},
     {"game.const.isc_flag_csv_signed", OL_CR_BIND_CONST},
+    // Without these the wide stats are disabled and 1272 answers an empty list, which would be saved as no stats.
+    {"game.fn.default_allocator", OL_CR_BIND_FN},
+    {"game.field.StatList.baseStats", OL_CR_BIND_FIELD},
+    {"game.field.StatList.fullStats", OL_CR_BIND_FIELD},
+    {"game.field.StatList.changedKeys", OL_CR_BIND_FIELD},
+    {"game.field.StatList.poisonSources", OL_CR_BIND_FIELD},
+    {"game.field.StatList.flags", OL_CR_BIND_FIELD},
     {"game.fn.save_batch_abort", OL_CR_BIND_FN},
     {nullptr, OL_CR_BIND_FN},
 };
@@ -218,6 +265,13 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     fn(r.mod_name, b, "core.mod.name");
     fn(r.china_region, b, "core.settings.china_region");
     fn(r.handle_path, b, "core.fs.handle_path");
+    fn(r.add_shared_tabs, b, "core.settings.add_shared_tabs");
+
+    {
+        TabPages& p = tab_pages();
+        std::lock_guard<std::mutex> guard(p.lock);
+        p.byClient.clear();
+    }
 
     Settings& s = settings();
     s = Settings{};
@@ -225,17 +279,12 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     uint32_t (*materials)() = nullptr;
     fn(extended, b, "core.settings.save_format_extended");
     fn(materials, b, "core.settings.stash_set_materials_limit");
-    bool requested = extended && extended();
-    s.extended = requested && g_extendedFormatVerified;
+    s.extended = extended && extended();
     s.writeBlocker = first_missing_write_binding();
     s.chronicleBlocker = first_missing(kChronicleWriteBindings);
-    if (requested && !s.extended)
-        log_line(kError, "Extended save support is disabled until it is verified against the game. "
-                         "Extended saves are refused and left unchanged; retail characters load and "
-                         "save as retail.");
-    if (s.writeBlocker)
+    if (const char* blocker = write_blocker())
         log_line(kError, "Saving is disabled: %s is not bound. Existing save files will be left "
-                         "unchanged.", s.writeBlocker);
+                         "unchanged.", blocker);
     if (materials) {
         uint32_t m = materials();
         s.materialsLimit = m > 255 ? 255 : m;

@@ -7,7 +7,7 @@ per-phase gap report. Linux only.
 
 ```sh
 ol_oracle_replay --trace RUN_DIR_OR_TRACE_JSONL [--out DIR] [--batch N] [--timeout SECONDS]
-                 [--sigtable FILE | --no-sigtable] [--bindings FILE]
+                 [--sigtable FILE | --no-sigtable] [--bindings FILE] [--tables DIR]
 ol_oracle_replay --from-env ORACLE_TRACE   # exits 77 (skip) when the variable is unset or the path is missing
 ```
 
@@ -22,6 +22,12 @@ A path with an `evidence` component is refused as given and after normalisation 
 resolves to such a path through a symlink (the file that is opened is the resolved one). A name the fake game already binds keeps the fake's value, because the fake lays out
 its own structs. The file is the caller's and never part of the repository; without the flag the replay behaves as
 before. The run summary says how many constants and fields were bound.
+
+`--tables DIR` names a private table dump: `manifest.jsonl` with one `{"k":"table","phase":"final",
+"name":"ItemStatCost"|"CharStats","ds":N,"row_size":..,"count":..,"file":..}` line per table and data context, and the
+row files. The replay then serves `game.fn.ItemStatCostRow`, `ItemStatCostRowCount` and, when the dump has CharStats,
+`CharStatsRow` from those rows; a data context the dump lacks is `needs_game`. The rows must come from the same game
+data as the trace. Without the flag they stay unbound.
 
 `--out` defaults to `<run dir>/replay`, so results of a real recording stay next to it, outside the
 repository. Compressed traces are refused: run `zstd -d` first (the repository has no zstd dependency).
@@ -78,7 +84,9 @@ header marks `exec:false` are never listed as never called.
 - **Export lookup**: `ol_cr_register_all()` fills an `ol_cr_export_table_t`, then
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds, before the core registers:
-  - an allocator, the debug and frame-advance flags, a command line and a bit reader;
+  - an allocator, the game's allocator object behind `game.fn.default_allocator` (so the wide stat arrays work; it frees
+    only blocks it handed out), the debug and frame-advance flags, a command line and a bit reader;
+  - for the wide stats, the layout stays blocked until `--bindings` supplies the fields. `--bindings` supplies the `game.const.*` and `game.field.*` values only (`Unit.effects` and the crushing-blow and timed-stat constants included), so replay never reaches the effect list. Without `--bindings` those constants are unbound and 1311 and 1312 fail closed (covered by the widestats unit tests);
   - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
     table (an inline array of slots, bound with its own stride) with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
     a text system with no font map, `get_language` (always 0: no export returns the recorded language),
@@ -123,12 +131,23 @@ header marks `exec:false` are never listed as never called.
   float args taken from `x[]` (or the stack slot past arg 3). Up to 20 argument slots (4 register + 16 stack) are supported; a prototype taking more args than the trace recorded makes the call `unreplayable`. Without an entry, all recorded slots go in as
   integers and the full `rax` is compared.
 - **Pointers**: an arg with an `in` dump points at a local copy of those bytes; a value a previous call
-  returned is remapped through the handle map; a value inside this call's own dumped memory is
-  translated; an arg with only an `out` dump gets a zeroed buffer. Memory dumped for another call is never
+  returned is remapped through the handle map; a value inside this call's own dumped memory (`in`, `hidden`
+  and depth-1 secondary dumps in `sub`) is translated, with overlapping or adjacent dumps coalesced into a
+  single contiguous shadow region; an arg with only an `out` dump gets a zeroed buffer. Depth-1 embedded
+  8-byte pointers inside `in` and `hidden` dumps whose targets lie in this call's shadow memory or handle map
+  are relocated to their local addresses (and `out` comparisons apply the same relocation to the expected
+  bytes so unchanged pointers do not falsely differ). Memory dumped for another call is never
   used: the shadow is cleared before each call, so a pointer into an earlier call's dump is
   `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
   the call `unreplayable` without running it. Without a prototype the raw value is passed, and a fault near it is a `crash`
   unless the argument is a documented pointer (below).
+- **Stat structures** (the widestats group only): a unit leads to its stat list and a list to its arrays, parent and
+  modifiers, none of which a depth-1 dump holds. Pointers inside `sub` dumps are relocated too, so a recorded chain
+  is followed at any depth. A fault near a pointer one of the bound `Unit.statList` / `StatList.*` fields holds, with
+  nothing dumped behind it, is `unreplayable` (`read game memory the trace did not dump, through <field>`), and so is a
+  unit argument whose dump stops short of a field the call reads (`kDeepReads` in `replay.cpp`). In an `out` buffer, a
+  pointer the recording replaced matches a block the core allocated; the block's contents are not compared, and a
+  `match` that relied on this says so.
 - **Comparison**: return by class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle map,
   `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
   `out` bytes replace the local copy, so each call starts from the game's memory, not from an earlier miss.
@@ -141,7 +160,9 @@ header marks `exec:false` are never listed as never called.
 - **Unreplayable ordinals**: the same table marks these `unreplayable` without running them, because the game
   hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
   1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
-  reader from RSI; 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
+  reader from RSI (when the trace captures `"hidden":{"rsi":...}` and a dump covering `reader->base`, 1344
+  replays by mapping `rsi` to arg 1 and coalescing `reader->base` and `cursor` into one contiguous shadow
+  buffer; otherwise it stays `unreplayable`); 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
   inputs the spec does not name. 2042 (PrepareGame) and 2040 (InitializeGame) are unreplayable only when the recording says they succeeded: the success
   path takes the game's mapped image and needs the host's static TLS block (2042), or a core PrepareGame prepared (2040), and
   neither exists here. A recorded failure (2042 rejecting a null image, 2040 before PrepareGame) is replayed. A null image ends 2042 before it
@@ -177,6 +198,37 @@ header marks `exec:false` are never listed as never called.
   asks it before it calls the export and skips the call when it answers, and the checkpoint asks it again for a call
   whose worker failed, so no crash or binding miss can change their verdict.
 
+## Stat-list graphs
+
+A trace may hold `graph` records (`graphcfg` version 1) for 1246, 1249 and 1254: the stat lists, arrays and units
+around the call at entry and at return. Such a call is replayed on the entry graph rebuilt in host memory, with
+pointers remapped by identity; other calls take the flat-dump path above. Keys of `graphcfg` the harness does not
+know are ignored. A list record with `"sz"` is a non-extended list: it is rebuilt at that size, and a field the
+bindings place past it (modifiers, owner, full array, callbacks, the core's own bookkeeping) does not exist for it.
+A trace may name its table dump in up to two `tables` records; the `mark` one is preferred, else `join`, and
+`--tables` defaults to that dump when it is a directory under the run directory with a manifest.
+
+```sh
+ol_oracle_replay --trace RUN_DIR --bindings FILE --tables RUN_DIR/tabledump [--sigtable FILE] [--out DIR]
+```
+
+It passes when the return value agrees, the same lists are reached from the roots, every one has equal flags and
+byte-equal base and full arrays, and the `statChangeCallback` sequence agrees. Callback calls are known only when the
+recorder watched the callback's image offset (`gbp` records); they carry context, owner, source and key, not the old
+and new values. Link fields are not compared beyond what the reached set shows.
+
+Two outcomes are `no_comparison` and counted on the `graphs` summary line:
+
+- `no-op`: the recording changed nothing the replay compares, so agreeing is not evidence;
+- `callbacks_unrecorded`: everything else agrees, but a list's callback was not watched.
+
+A truncated graph, a call without a return graph, a call the recorder gave a `graphskip` record (rate limit; the
+summary counts them by reason), or bindings without the stat-list and unit fields are
+`unreplayable`. So is a fault through a pointer the graph does not hold. `TimeOfDay` is answered from the call's own
+`gbp` record; another call's record of the same act makes the verdict `fake_agrees` or `fake_differs`, and no record
+is `needs_game`. In a graph replay the stat-gain queue does nothing and the block-decrease check refuses only when the
+recording refused (unchanged graph, false return).
+
 ## Crash isolation
 
 The core keeps state between calls, so calls cannot each run in a fresh process. Instead a *checkpoint*
@@ -206,7 +258,7 @@ constant in place (a trap that returns 0) does not fault, runs in the worker as 
 
 | test | what |
 | --- | --- |
-| `oracle_replay_unit` | JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook (functions, variables, fields, constants), passthrough scoring, fake-data tagging, `fatal_error`, return rules, exact-unless-pointer returns, unreplayable ordinals, malformed `ret` records, registration-time misses, runner verdicts for registration misses and malformed records |
+| `oracle_replay_unit` | stat-list graph verdicts on hand-built graphs, JSON reader, ABI packing for float args, shadow memory, signature tables, binding-miss hook (functions, variables, fields, constants), passthrough scoring, fake-data tagging, `fatal_error`, return rules, exact-unless-pointer returns, unreplayable ordinals, malformed `ret` records, registration-time misses, runner verdicts for registration misses and malformed records |
 | `oracle_replay_synthetic` | replays `fixtures/synthetic` with `--batch 4` and the built-in prototypes |
 | `oracle_replay_synthetic_expect` | checks those results against `fixtures/synthetic/expected.jsonl` |
 | `oracle_replay_synthetic_sigtable` | the same replay with `fixtures/sigtable.json` |

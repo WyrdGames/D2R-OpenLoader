@@ -10,6 +10,11 @@ if(NOT TARGET ol_cr_network)
                    "${CMAKE_CURRENT_BINARY_DIR}/ol_cr_network")
 endif()
 
+if(NOT TARGET ol_cr_kernel32)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../src/kernel32"
+                   "${CMAKE_CURRENT_BINARY_DIR}/ol_cr_kernel32")
+endif()
+
 if(NOT TARGET ol_cr_noname)
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../src/noname"
                    "${CMAKE_CURRENT_BINARY_DIR}/ol_cr_noname")

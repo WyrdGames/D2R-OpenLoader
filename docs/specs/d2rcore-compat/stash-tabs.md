@@ -9,7 +9,7 @@ The group also owns the `add_shared_tabs` setting and the shared tab state that 
 - **Calling convention.** Every export uses the Microsoft x64 calling convention. They are unnamed (NONAME) ordinals that the game binds through its import table, so each export keeps the argument list given in §4, including arguments it only forwards.
 - **Game-side names.** The group reaches the game only through the binding registry: `game.fn.*` (a game function), `game.slot.*` (the game function an export replaces), `game.field.<object>.<field>` (a field offset), `game.const.*` (a game constant). §7 lists every name.
 - **Forward.** "Forward" means: call the export's `game.slot.*` original with the export's own arguments, unchanged and in order, and return its result.
-- **Unbound bindings.** No export crashes when a binding is missing. When an export needs a binding the host did not provide, it logs `<Export>: <binding> is unbound; falling back to the game's behaviour.` at `ERROR` once per export and binding, then does the safe thing that section names: it forwards without its own behaviour, or, when the original itself is missing, returns 0 (null for pointer results).
+- **Unbound bindings.** No export crashes when a binding is missing. When an export needs a binding the host did not provide, it logs `<Export>: <binding> is unbound; falling back to the game's behaviour.` at `ERROR` once per export and binding, then does the safe thing that section names: it forwards without its own behaviour. The original itself is a required binding (fallback-to-original.md §6): while it is unbound the host refuses to attach, and a null original at call time is a host defect that follows the fault ruling, never a returned 0 or null.
 - **Exceptions.** No C++ exception leaves an export.
 - **Logging.** `core.log.info`, `core.log.warn` and `core.log.error` each take one line; without them the line goes to `stderr`. Developer lines are written only while `d2rloader.devlog("models")` returns true.
 - **Threads.** All hooks run on the client. The shared state of §2 is per process and guarded by one lock; no game function is called while it is held.
@@ -54,7 +54,7 @@ Other groups reach the state through `stash_state.hpp`: `note_tab_body(unitId)`,
   - by 111, right after the game parses its launch parameters, into the parameters it parsed. The setting therefore overrides any value from the command line, and the field holds it before any character loads;
   - by 108, at every game creation, into `game.fn.get_launch_parameters()`. A config reload therefore applies live, without a restart warning, from the next game on. The game reads the count when a character's stash loads.
 - **Lowering the value** never drops tabs that are already in a stash file: the game turns every normal page in the file into a body and only pads less.
-- **Fallbacks.** Without `core.settings.add_shared_tabs`, the launch-parameter field binding, or a launch-parameter block, nothing is written (the game keeps its own value) and the missing binding is logged once.
+- **Fallbacks.** Without `core.settings.add_shared_tabs`, the launch-parameter field binding, or a launch-parameter block, nothing is written (the game keeps its own value) and the missing binding is logged once. With a value above 0 and the field unbound, the saves group also refuses to save (`saves.md` §1.7).
 
 ## 4. Exports
 
@@ -220,7 +220,7 @@ All objects are fakegame structures and every constant is fake. The suite is `co
 | V210 | 143 | unit in the state, id 41 | original gets the placeholder path as its third argument and the other nine arguments unchanged; 41 is a tab body |
 | V211 | 143 | unit not in the state | original gets the game's path |
 | V212 | 143 | placeholder binding unbound, called twice | game's path forwarded twice; one `ERROR`; unit is a tab body |
-| V213 | 143 | original unbound | returns 0; one `ERROR` |
+| V213 | 143 | original unbound | the host refuses to attach; in record mode the export records `unbound` and returns the neutral value |
 | V215 | 136 | entity id is a known tab body | null; original not called |
 | V216 | 136 | client unit with that id is in the state | null; id becomes a tab body |
 | V217 | 136 | asset `Data\HD\Objects\Dummy\Ambient_Sound\Model\TORSO.model` | null |

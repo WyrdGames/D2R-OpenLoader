@@ -6,11 +6,13 @@
 
 #include "session.h"
 
+#include "kernel32.h"
 #include "network.hpp"
 #include "openloader/compat/d2rcore_record.h"
 #include "stash_state.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -41,7 +43,8 @@ struct SessionBindings {
     void (*key_show_items)(void);
     void* (*item_name_display)(void);
     int32_t (*setting_value)(void*);
-    void* (*local_player_unit)(void);
+    int32_t (*local_player_index)(void);
+    void* (*player_by_index)(int32_t);
     bool (*mod_disabled_debug)(void);
     uint32_t (*materials_limit)(void);
     void (*log)(const char*, const char*);
@@ -104,6 +107,22 @@ void apply_debug_policy() {
     g_sb.set_cheats_enabled(off ? 0 : 1);
 }
 
+bool launch_requests_debug_mode() {
+    constexpr char kFlag[] = "-debug_mode";
+    const char* p = ol_cr_k32_GetCommandLineA();
+    while (p && *p) {
+        while (*p == ' ' || *p == '\t' || *p == '"') ++p;
+        const char* start = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '"') ++p;
+        const size_t n = static_cast<size_t>(p - start);
+        if (n != sizeof(kFlag) - 1) continue;
+        size_t i = 0;
+        while (i < n && std::tolower(static_cast<unsigned char>(start[i])) == kFlag[i]) ++i;
+        if (i == n) return true;
+    }
+    return false;
+}
+
 bool client_session_exists() {
     if (!g_sb.client_session || !g_sb.has_session_game) return false;
     void* game = nullptr;
@@ -112,8 +131,8 @@ bool client_session_exists() {
 }
 
 bool local_player_in_game() {
-    if (!g_sb.local_player_unit) return false;
-    const auto* player = static_cast<const uint8_t*>(g_sb.local_player_unit());
+    if (!g_sb.local_player_index || !g_sb.player_by_index) return false;
+    const auto* player = static_cast<const uint8_t*>(g_sb.player_by_index(g_sb.local_player_index()));
     if (!player) return false;
     uint32_t kind = 0;
     std::memcpy(&kind, player + g_sb.f_unit_kind, sizeof(kind));
@@ -249,6 +268,21 @@ extern "C" void ol_cr_session_ui_frame_restore(void) {
     reapply_item_names();
 }
 
+extern "C" void ol_cr_session_boot_debug_policy(void) {
+    const bool mod_off = g_sb.mod_disabled_debug && g_sb.mod_disabled_debug();
+    if (launch_requests_debug_mode() && !mod_off) {
+        log_line("INFO", "Debug mode requested at launch.");
+        return;
+    }
+    if (!g_sb.debug_disabled) {
+        log_unbound("MainInit", "game.var.debug_disabled");
+        return;
+    }
+    *g_sb.debug_disabled = 1;
+    for (uint8_t* byte : g_sb.debug_toggles)
+        if (byte) *byte = 0;
+}
+
 extern "C" void ol_cr_session_set_stash_tab_reset(void (*reset)(void)) { g_stash_tab_reset = reset; }
 
 extern "C" bool ol_cr_session_automap_armed(void) { return g_automap_armed; }
@@ -279,7 +313,8 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
     g_sb.key_show_items = get_fn<decltype(g_sb.key_show_items)>(b, "game.fn.key_show_items");
     g_sb.item_name_display = get_fn<decltype(g_sb.item_name_display)>(b, "game.fn.setting_item_name_display");
     g_sb.setting_value = get_fn<decltype(g_sb.setting_value)>(b, "game.fn.setting_get_value");
-    g_sb.local_player_unit = get_fn<decltype(g_sb.local_player_unit)>(b, "game.fn.client_local_player_unit");
+    g_sb.local_player_index = get_fn<decltype(g_sb.local_player_index)>(b, "game.fn.client_local_player_index");
+    g_sb.player_by_index = get_fn<decltype(g_sb.player_by_index)>(b, "game.fn.client_player_by_index");
     g_sb.mod_disabled_debug = get_fn<decltype(g_sb.mod_disabled_debug)>(b, "core.debug.mod_disabled_debug");
     g_sb.log = get_fn<decltype(g_sb.log)>(b, "core.fn.log");
 

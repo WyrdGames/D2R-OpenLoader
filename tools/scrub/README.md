@@ -4,7 +4,7 @@ Stdlib-only Python 3 scrubber for the D2R-OpenLoader tree (`SCRUB` gate; `IMG-FR
 
     python3 tools/scrub/scrub.py [--repo DIR] [--staged] [--history] [--history-content]
                                  [--range REVLIST] [--pre-push] [--remote-url URL]
-                                 [--message-file FILE] [--private-patterns FILE] [--img-free]
+                                 [--message-file FILE] [--private-patterns FILE] [--require-private] [--img-free]
     python3 -m unittest discover -s tools/scrub -v
 
 Exit codes: 0 clean, 1 violations, 2 usage or environment error. Each violation prints as `path:line: RULE-ID: message`; a path hit uses line 0. Matched text is never printed.
@@ -17,7 +17,7 @@ Exit codes: 0 clean, 1 violations, 2 usage or environment error. Each violation 
 | `--history` | every commit: author must be exactly the required identity, no co-author or tool attribution trailer, no banned term in message or committer |
 | `--history-content` | every file version ever committed |
 | `--range REVLIST` | limit `--history` and `--history-content` to the given `git rev-list` arguments (skips the worktree scan) |
-| `--pre-push` | read `git pre-push` ref updates from stdin, exclude locally-present remote-old OIDs and (for new remote refs when `--remote-url` is given) locally-present commits advertised by `git ls-remote` against the push URL (failing closed to a full scan if `ls-remote` is omitted or fails), and run public, `IMG-FREE` and private scans over one shared git read |
+| `--pre-push` | read `git pre-push` ref updates from stdin, exclude locally-present remote-old OIDs and (for new and updated remote refs when `--remote-url` is given) locally-present commits advertised by `git ls-remote` against the push URL (failing closed to a full scan if `ls-remote` is omitted or fails), and run public, `IMG-FREE` and private scans over one shared git read |
 | `--img-free` | the same tree (or `--staged`, `--history-content`) but only the image-related rule families, see below |
 
 `--history`, `--history-content` and the default tree scan combine. `--repo` should be the repository root.
@@ -97,3 +97,5 @@ Start from `tools/scrub/private-patterns.template`: copy it outside the reposito
 - ids stay globally numbered `PRIV-001`, `PRIV-002`, and the message shows the category: `private pattern #2 [rvas] matched`. Matched text and pattern values are never printed
 
 The file must live outside the repository (the tool refuses a file inside it). The tool refuses to run private patterns when `CI` or `GITHUB_ACTIONS` is set to anything except empty, `0`, `false` or `no` (exit 2, nothing scanned), whether the file came from `--private-patterns` or the environment variable. Public scans are unaffected. Run `SCRUB-PRIV` locally only, never in CI.
+
+A private file that loads 0 patterns (empty, comments and headers only, or an unfilled template copy) is a usage error (exit 2), and a UTF-8 BOM or CRLF line endings are accepted. `--require-private` additionally fails (exit 2) when neither `--private-patterns` nor `SCRUB_PRIVATE_PATTERNS` is given. The `pre-commit`, `commit-msg` and `pre-push` hooks all pass it, so a commit or push is refused when the variable is unset, not exported (a plain `VAR=file` assignment is not inherited by `git`), points at a missing file, or loads 0 patterns. Each hook prints `scrub: N private pattern(s) loaded`; check that N is nonzero. CI never runs the hooks and keeps scanning without private patterns.

@@ -15,6 +15,7 @@
 #include <csetjmp>
 #include <climits>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -170,6 +171,7 @@ extern TcsOps g_tcs;
 struct ThreadState {
     bool string_diag_active = false;
     bool string_diag_error = false;
+    const char* string_diag_table = nullptr;
     bool startup_trace_active = false;
     int forced_txt_counter = 0;
     int base_pass_counter = 0;
@@ -182,6 +184,7 @@ struct StringEntry {
     std::string text;
     uint32_t id = 0;
     bool has_id = false;
+    bool has_text = true;  // false: defined, but not translated into this language
 };
 
 struct StringStore {
@@ -200,6 +203,25 @@ StringStore& get_store();
 bool is_valid_namespace(const char* s, size_t len);
 std::string qualify_key(const char* ns, const char* key, std::string* err = nullptr);
 uint32_t resolve_string_id(const char* qkey, const char* module_name, bool* out_err);
+
+// ── String JSON import (tables-compiler 5.17) ───────────────
+enum class StringSourceKind { Loader, Plugin, Mod };  // later kinds win an override of the same key
+
+struct StringSource {
+    StringSourceKind kind;
+    std::string ns;    // owner namespace; empty for a mod without one (only its ns:Key overrides apply)
+    std::string path;  // for diagnostics
+    std::string json;
+};
+
+bool is_strings_resource(std::string_view path);
+const char* language_code(int lang);
+bool read_mod_namespace(std::string_view metadata_json, std::string& ns, std::string& err);
+// Caller holds st.mtx. On false nothing was changed and err names the file and record.
+bool merge_string_sources(StringStore& st, const char* lang, const std::vector<StringSource>& sources,
+                          std::string& err);
+bool collect_mod_string_sources(std::vector<StringSource>& out, std::string& err);
+uint32_t RebuildStringStore();
 
 // case-insensitive string compare
 inline bool iequals(const char* a, const char* b) {

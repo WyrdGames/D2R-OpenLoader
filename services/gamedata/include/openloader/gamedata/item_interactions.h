@@ -23,6 +23,8 @@ public:
 	[[nodiscard]] virtual D2RL::ItemInteractions::InputSource CurrentInputSource() noexcept = 0;
 	// Held modifier keys (the provider keeps the low three bits).
 	[[nodiscard]] virtual uint32_t CurrentModifiers() noexcept = 0;
+	// The containers this host dispatches; the service table advertises exactly these.
+	[[nodiscard]] virtual uint32_t SupportedContainerMask() noexcept { return D2RL::ItemInteractions::SupportedContainerMask; }
 };
 
 // The ItemInteraction service (id 17). Reference table slots;
@@ -70,6 +72,7 @@ private:
 	};
 
 	void FinishCall(Listener& listener) noexcept;
+	[[nodiscard]] uint32_t HostContainerMask() const noexcept;
 
 	GameDataServices&                      services_;
 	mutable std::mutex                     mutex_;
@@ -77,6 +80,8 @@ private:
 	std::vector<std::shared_ptr<Listener>> listeners_;
 	uint64_t                               handleCounter_   = 0;
 	uint64_t                               sequenceCounter_ = 0;
+	// One immutable table per advertised mask; plugins keep the pointer.
+	mutable std::vector<std::unique_ptr<const D2RL::ItemInteractionService>> tables_;
 };
 
 }

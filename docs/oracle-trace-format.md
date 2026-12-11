@@ -26,12 +26,16 @@ Records (field "k" = kind):
   {"k":"clock","t":0,"unix_ns":N}
   {"k":"call","seq":N,"tid":N,"depth":D,"ord":N,"t":N,
    "a":["0x..","0x..","0x..","0x.."],      rcx rdx r8 r9, always
-   "s":["0x..", ...],                       stack args 5..12 (8 slots), always (raw; callee decides meaning)
+   "s":["0x..", ...],                       stack args 5..14 (10 slots), always (raw; callee decides meaning)
    "x":["0x..", ...],                       xmm0..3 low 64 bits, always
    "in":{"<argIndex>":{"p":"0x..","n":N,"hex":".."}}   optional: pre-call bytes for known-size pointer args
+   "hidden":{"<reg>":{"p":"0x..","n":N,"hex":".."}}    optional: pre-call bytes for hidden callee-saved register inputs
+   "sub":[{"p":"0x..","n":N,"hex":".."}, ...]          optional: depth-1 secondary pointer dumps chased from struct args
    "ret_addr":"0x.."}                       caller return address (for grouping call sites)
   {"k":"ret","seq":N,"tid":N,"ord":N,"t":N,"rax":"0x..","x0":"0x..",
-   "out":{"<argIndex>":{"p":"0x..","n":N,"hex":".."}}}  optional: post-call bytes of same args
+   "out":{"<argIndex>":{"p":"0x..","n":N,"hex":".."}}, optional: post-call bytes of same args
+   "hidden_out":{"<reg>":{"p":"0x..","n":N,"hex":".."}}, optional: post-call bytes for hidden register inputs
+   "sub_out":[{"p":"0x..","n":N,"hex":".."}, ...]}     optional: post-call depth-1 secondary pointer dumps
   {"k":"mark","t":N | "unix_ns":N,"phase":"boot|title|charselect|create|ingame|act1walk|save|exit","note":".."}
   {"k":"drop","ord":N,"tid":N,"since_seq":N,"count":N}   calls not written in full because of the cap
   {"k":"cb","seq":N,"tid":N,"note":".."}                  optional: shim-detected reentry / callback
@@ -40,7 +44,7 @@ Records (field "k" = kind):
 Rules:
 - seq is global (atomic), monotonically increasing per call; ret shares the call's seq.
 - depth = per-thread nesting of shim calls (core calling back into the game which calls the core again).
-- argIndex: 0..3 = a[], 4..11 = s[].
+- argIndex: 0..3 = a[], 4..13 = s[].
 - Cap: each ordinal is written in full for its first ORACLE_CAP calls (default 5000, env
   ORACLE_CAP, 0 = unlimited); later calls only bump counts.json and emit a periodic "drop" line.
 - Data exports (non-executable RVA) are forwarded as data, never thunked; header lists them with exec:false.

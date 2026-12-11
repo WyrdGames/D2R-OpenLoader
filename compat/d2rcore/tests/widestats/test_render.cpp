@@ -40,6 +40,7 @@ using namespace ws;
 /* ── Synthetic layouts ───────────────────────────────────────────────── */
 
 constexpr uint32_t kFlagExtended = 0x1;
+constexpr uint32_t kIscFlagFMin = 1u << 13;
 constexpr int32_t kRowCount = 300;
 constexpr size_t kTextBytes = 512;
 
@@ -65,7 +66,7 @@ struct FakeTables {
 
 struct FakeRow {
     int32_t tag;
-    int32_t fMin;
+    uint32_t flags;
 };
 
 /* The 16-byte optional-count struct, with guard bytes on both sides. */
@@ -283,7 +284,8 @@ void setup_bindings(ol::cr::Bindings& b, intptr_t rangeSize = 0x60) {
     FIELD(b, "game.field.StatPropertyRecord.match", FakeProp, match);
     FIELD(b, "game.field.StatPropertyRecord.min", FakeProp, lo);
     FIELD(b, "game.field.StatPropertyRecord.max", FakeProp, hi);
-    FIELD(b, "game.field.ItemStatCost.fMin", FakeRow, fMin);
+    FIELD(b, "game.field.ItemStatCost.flags", FakeRow, flags);
+    CONST(b, "game.const.isc_flag_fmin", kIscFlagFMin);
     CONST(b, "game.const.StatListFlagExtended", kFlagExtended);
     CONST(b, "game.const.StatRenderOutSize", 16);
     CONST(b, "game.const.StatRangeTableSize", rangeSize);

@@ -1,7 +1,8 @@
-# D2RCore compatibility spec — group 03: KERNEL32 forwarders + command-line overrides
+# D2RCore compatibility spec — group 03: KERNEL32 forwarders + command-line and module-path overrides
 
-Scope: the 271 exports of the D2RCore 1.3.1-beta KERNEL32 group — 269 pure forwarders to the
-same-named KERNEL32 function and 2 command-line override exports.
+Scope: the 271 exports of the D2RCore 1.3.1-beta KERNEL32 group. OpenLoader implements them as 267
+pure forwarders to the same-named KERNEL32 function, 2 command-line override exports and 2
+module-path override exports.
 Implementation directory: `compat/d2rcore/kernel32/` inside `OpenLoaderCompatCore.dll`.
 
 ## 0. Conventions
@@ -25,7 +26,9 @@ table.  For 269 of them, the export table contains a PE forwarder string `KERNEL
 OS loader resolves the forwarder to the real KERNEL32 function and writes that address into the
 game's import address table.  For the remaining 2 (`GetCommandLineA` and `GetCommandLineW`), the
 export table points at code inside D2RCore that returns the session's launch command line instead of
-the process's real command line.
+the process's real command line.  OpenLoader also overrides `GetModuleFileNameA` and
+`GetModuleFileNameW` (section 2a), which D2RCore forwards: D2RCore's launcher sits in the game
+directory, while OpenLoader's launcher does not.
 
 ### 0.2 Scope exclusions
 
@@ -37,7 +40,7 @@ the process's real command line.
 
 ---
 
-## 1. KERNEL32 forwarders (269 exports)
+## 1. KERNEL32 forwarders (267 exports)
 
 Every export in this section is a **pure forward to the same-named KERNEL32 function, unchanged.**
 
@@ -55,8 +58,9 @@ implementation does not wrap, intercept, log, filter or modify any forwarded cal
 
 ### 1.1 Complete forwarding table
 
-269 entries.  Ordinals 2040–2042 are the launcher handoff group (group 01) and are not part of this
-table.  Ordinals 2073–2074 are command-line overrides (section 2) and are not forwards.
+267 entries.  Ordinals 2040–2042 are the launcher handoff group (group 01) and are not part of this
+table.  Ordinals 2073–2074 are command-line overrides (section 2) and ordinals 2108–2109 are
+module-path overrides (section 2a); neither pair is a forward.
 
 | Ord | Export name | Forwarder target |
 |---|---|---|
@@ -155,8 +159,6 @@ table.  Ordinals 2073–2074 are command-line overrides (section 2) and are not 
 | 2105 | `GetLocaleInfoEx` | `KERNEL32.GetLocaleInfoEx` |
 | 2106 | `GetLocaleInfoW` | `KERNEL32.GetLocaleInfoW` |
 | 2107 | `GetLogicalProcessorInformationEx` | `KERNEL32.GetLogicalProcessorInformationEx` |
-| 2108 | `GetModuleFileNameA` | `KERNEL32.GetModuleFileNameA` |
-| 2109 | `GetModuleFileNameW` | `KERNEL32.GetModuleFileNameW` |
 | 2110 | `GetModuleHandleA` | `KERNEL32.GetModuleHandleA` |
 | 2111 | `GetModuleHandleExW` | `KERNEL32.GetModuleHandleExW` |
 | 2112 | `GetModuleHandleW` | `KERNEL32.GetModuleHandleW` |
@@ -401,6 +403,33 @@ conversion of the wide form using the process's current code page (the same conv
 
 ---
 
+## 2a. Module-path overrides (2 exports)
+
+The game takes its install directory from the directory of its own module path
+(`GetModuleFileNameW` with a null module handle), makes it the working directory, and resolves
+`.build.info`, `mods/<name>/<name>.mpq` and its log file against it.  In D2RCore's layout the
+process executable sits in the game directory, so the forwarded call gives the right directory.
+OpenLoader's launcher executable sits in its own folder, so these two exports report the host's
+**launch module path** for the game's own module instead.
+
+**Launch module path.**  A path the host provides through the bindings in section 4, normally the
+game executable in the game directory (for example `C:\Games\D2R\D2R.exe`).  It does not change
+for the lifetime of the process.
+
+### 2a.1 `GetModuleFileNameW` (ordinal 2109) and `GetModuleFileNameA` (ordinal 2108)
+
+**Signature:** identical to the KERNEL32 functions.
+
+**Behaviour.**
+
+1. When the module handle is null or is the process executable's handle, and the host set the
+   launch module path, the export copies that path into the buffer with KERNEL32's rules: it returns
+   the length without the terminator; if the buffer is too small it copies `size - 1` characters,
+   terminates the buffer, returns `size` and sets `ERROR_INSUFFICIENT_BUFFER`; a zero size returns 0.
+2. Any other module handle, or no launch module path, calls the KERNEL32 function unchanged.
+
+---
+
 ## 3. Ordinal summary
 
 | Ordinal range | Count | Category |
@@ -409,8 +438,11 @@ conversion of the wide form using the process's current code page (the same conv
 | 2043–2072 | 30 | KERNEL32 forwarders |
 | 2073 | 1 | command-line override (`GetCommandLineA`) |
 | 2074 | 1 | command-line override (`GetCommandLineW`) |
-| 2075–2281 | 207 | KERNEL32 forwarders |
-| **Total** | **271** | 269 forwarders + 2 overrides |
+| 2075–2107 | 33 | KERNEL32 forwarders |
+| 2108 | 1 | module-path override (`GetModuleFileNameA`) |
+| 2109 | 1 | module-path override (`GetModuleFileNameW`) |
+| 2110–2281 | 172 | KERNEL32 forwarders |
+| **Total** | **271** | 267 forwarders + 4 overrides |
 
 Ordinals 2040–2042 belong to group 01 (launcher handoff) and are not part of this group.
 
@@ -425,8 +457,10 @@ the game image imports all 271 by name from `D2RCore.dll`.
 |---|---|---|
 | `game.var.launch_command_line_w` | variable | pointer to the wide launch command line string set by the host; null if not set |
 | `game.var.launch_command_line_a` | variable | pointer to the ANSI launch command line string set by the host; null if not set |
+| `game.var.launch_module_path_w` | variable | pointer to the wide launch module path set by the host; null if not set |
+| `game.var.launch_module_path_a` | variable | pointer to the ANSI launch module path set by the host; null if not set |
 
-The 269 forwarders use no bindings.  Only the two command-line overrides read the bindings above.
+The 267 forwarders use no bindings.  Only the four overrides read the bindings above.
 
 ---
 
@@ -438,10 +472,10 @@ The inputs are synthetic only: no game, archive or image bytes are used.
 
 | ID | Scope | Input | Expected |
 |---|---|---|---|
-| V-03-FWD-1 | all 269 forwarders | inspect the built DLL's export directory | each of the 269 entries in section 1.1 is a PE forwarder string `KERNEL32.<Name>` at the listed ordinal |
-| V-03-FWD-2 | all 269 forwarders | call each forwarded function through the core DLL with the same arguments as a direct KERNEL32 call | arguments and return value pass through unchanged (verified for a representative subset: `GetCurrentProcessId`, `GetLastError`, `SetLastError`, `GetTickCount64`, `Sleep`) |
+| V-03-FWD-1 | all 267 forwarders | inspect the built DLL's export directory | each of the 267 entries in section 1.1 is a PE forwarder string `KERNEL32.<Name>` at the listed ordinal |
+| V-03-FWD-2 | all 267 forwarders | call each forwarded function through the core DLL with the same arguments as a direct KERNEL32 call | arguments and return value pass through unchanged (verified for a representative subset: `GetCurrentProcessId`, `GetLastError`, `SetLastError`, `GetTickCount64`, `Sleep`) |
 | V-03-FWD-3 | ordinal gaps | ordinals 2040, 2041, 2042 | not present in this group's forwarder entries; belong to group 01 |
-| V-03-FWD-4 | ordinal gaps | ordinals 2073, 2074 | not PE forwarders; point at code (section 2) |
+| V-03-FWD-4 | ordinal gaps | ordinals 2073, 2074, 2108, 2109 | not PE forwarders; point at code (sections 2 and 2a) |
 
 ### 5.2 Command-line override verification
 
@@ -455,3 +489,12 @@ The inputs are synthetic only: no game, archive or image bytes are used.
 | V-03-CL-6 | `GetCommandLineA` | launch command line not set | returns the same value as KERNEL32 `GetCommandLineA` |
 | V-03-CL-7 | `GetCommandLineW` | launch command line is empty string `L""` | returns a non-null pointer to `L""` |
 | V-03-CL-8 | `GetCommandLineW` | launch command line contains non-ASCII: `L"game.exe -mod Tëst"` | returns the exact wide string; `GetCommandLineA` returns the ACP-converted ANSI form |
+
+### 5.3 Module-path override verification
+
+| ID | Export | Input | Expected |
+|---|---|---|---|
+| V-03-MP-1 | `GetModuleFileNameW` | module path set to `C:\Games\Game\Game.exe`, null module | copies the path, returns 22 |
+| V-03-MP-2 | `GetModuleFileNameA` | the same path in ANSI, null module | copies the path, returns 22 |
+| V-03-MP-3 | `GetModuleFileNameW` | buffer of 8 characters, then size 0 | `C:\Game`, returns 8, `ERROR_INSUFFICIENT_BUFFER`; size 0 returns 0 |
+| V-03-MP-4 | `GetModuleFileNameW` | no module path set; or a set path with the kernel32 handle, then the process handle | the KERNEL32 result; the KERNEL32 result; the set path |

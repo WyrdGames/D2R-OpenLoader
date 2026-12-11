@@ -281,8 +281,16 @@ Ordinal 100 is the one stage that does not take a single game context. The game'
 three incoming values: a 32-bit integer, then two pointers. Argument 1 is a 32-bit integer, not a pointer: its upper
 register half is garbage. Arguments 2 and 3 are full 64-bit pointers.
 
-The core logs the `MainInit` stage, then forwards all three arguments unchanged to `game.fn.client_main_loop` and
-returns its int32 result unchanged. The main loop runs until the game exits; its result is the game's exit status,
+The core logs the `MainInit` stage, applies the boot debug policy below, then forwards all three arguments
+unchanged to `game.fn.client_main_loop` and returns its int32 result unchanged.
+
+Boot debug policy. The game's own default for `game.var.debug_disabled` is 0 (debug on), so the core turns debug off
+at boot: unless the process command line holds the token `-debug_mode` (any case, a whole token) and
+`core.debug.mod_disabled_debug()` is false, it writes 1 to `game.var.debug_disabled` and 0 to the 20 bytes
+`game.var.debug_toggle.0` to `.19`. With the flag, it logs INFO `Debug mode requested at launch.` and writes nothing.
+The command line is the one GetCommandLineA (ordinal 2073) returns. When `game.var.debug_disabled` is unbound, it logs
+`MainInit: game.var.debug_disabled is unbound` at ERROR and writes nothing. While debug is on, the game draws its
+debug menu bar. The main loop runs until the game exits; its result is the game's exit status,
 which the game stores, runs its own shutdown calls and then returns from its own start-up routine.
 
 `game.fn.client_main_loop`, `int32_t (int32_t, void*, void*)`, is a **required binding** (§16.1). If it is unbound
@@ -553,9 +561,10 @@ result is returned unchanged. Ordinal 181 takes a fifth argument, a `uint8_t` th
 stack, and hands it to its slot with the other four. Local storage only; no network calls.
 
 The game's CASC mount goes through 165, 166, 179 and 181, so their slots are required in a real
-host. When one of them is unbound, the export logs `<Export>: game.slot.<name> is unbound` at
-ERROR (`CASCFileManager`, `CASCPrefetchSummary`, `CASCTVFSParse`, `CASCOpenTactPath`) and returns
-0. The other wrappers return 0 without a log line while unbound; 172's slot is normally unbound.
+host. Each wrapper's slot is on the group's required list, so the host refuses to attach while one is unbound
+(fallback-to-original.md §6). A null slot at call time is a host defect: the export applies the fault ruling and
+returns no made-up value, except in record mode, where it records `unbound`. Ordinal 172 has no original: it logs
+and returns 0 as the reference core does, and calls no slot.
 
 ### 5.1 Storage selection (ordinal 168)
 
@@ -985,10 +994,11 @@ void* create_native_game_task(void* a1, void* launch_params)
 2. Log INFO `Preparing the native game-creation task.`
 3. Return `game.fn.native_game_task(a1, launch_params)` unchanged. It is null, with an ERROR, when unbound.
 4. Debug/cheat policy. Debug is off when `core.debug.mod_disabled_debug()` is true (the active mod ships
-   `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1, which is the game's default until
-   its `debug_mode` command or launch flag clears it. There is no TOML key. When debug is off, the 20 game bytes
+   `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1. MainInit (§2.3) writes 1 at boot
+   unless the game was launched with `-debug_mode`; D2RLoader's `debug_mode` console command toggles it, and
+   OpenLoader does not have that command yet. There is no TOML key. When debug is off, the 20 game bytes
    `game.var.debug_toggle.0` to `.19` are set to 0 and `game.fn.set_cheats_enabled(0)` is called. Otherwise
-   `set_cheats_enabled(1)` is called and the bytes are left alone. `game.var.debug_disabled` itself is never written. When it is unbound, debug is off and an ERROR is logged.
+   `set_cheats_enabled(1)` is called and the bytes are left alone. This step never writes `game.var.debug_disabled`. When it is unbound, debug is off and an ERROR is logged.
 
 A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 
@@ -1022,8 +1032,9 @@ The stored state starts as closed. 216 has no caller in the game.
 
 **Re-apply** (`ol_cr_session_ui_frame_restore`, run every frame from 1002 on the panel manager). Nothing happens
 until a client session exists (the object `game.var.client_session` has a non-null
-`game.field.client_session_active_game`) and `game.fn.client_local_player_unit()` is non-null and that unit's `game.field.unit.kind` is 0. Then, on each
-such frame:
+`game.field.client_session_active_game`) and the local player's unit,
+`game.fn.client_player_by_index(game.fn.client_local_player_index())`, is non-null with `game.field.unit.kind` 0.
+The index getter takes no argument and returns the 32-bit index the lookup takes. Then, on each such frame:
 - **Automap**, while armed: if flag 10 differs from the stored state, call `ui_toggle_automap` once. When the flag
   matches the stored state, disarm. A blocked toggle is tried again on the next frame. Before any 216 call the
   stored state is closed, so the next game starts with the automap closed.
@@ -1572,8 +1583,9 @@ then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
 name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
-Ordinal 168 decides whether its four fields are bound by the same rule. Each of the function
-exports, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
+Ordinal 168 decides whether its four fields are bound by the same rule. A function export that wraps a game
+original and finds its binding unbound at call time follows fallback-to-original.md §6 and returns no neutral value.
+An export with no original, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
 at ERROR and returns a neutral value (0, null, or `0xFFFFFFFF` for the locale indices). `ol_cr_first_unbound_required(bindings)` returns the first listed name
 that is absent, bound with another kind, or bound to a null function, or null when all are set. A host calls it before
 `ol_cr_register_all` and refuses to attach, naming the binding, while it returns a name.
@@ -1865,8 +1877,9 @@ These vectors test behaviour when game bindings are absent or return null.
 
 **Setup:** none of the slots of 165, 166, 179, 181, 133, 134 and 160 is bound.
 **Call:** each of those ordinals once, then ordinal 172.
-**Expected:** 0 or null from each; seven ERROR lines, each naming its export and its
-`game.slot.*` binding; 172 returns 0 and logs nothing.
+**Expected:** `ol_cr_first_unbound_required` names the first of those slots and the host refuses to attach. In record
+mode each of the seven records `unbound` and returns the neutral value; 172 returns 0, calls no slot and logs as the
+reference core does.
 
 #### V15-Z02: Archive open with empty CASC
 

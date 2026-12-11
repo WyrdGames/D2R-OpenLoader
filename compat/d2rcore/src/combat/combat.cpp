@@ -6,6 +6,7 @@
 
 #include "combat_core.hpp"
 #include "stash_state.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 #include "openloader/compat/d2rcore_unit_inline.hpp"
 
@@ -40,6 +41,25 @@ extern "C" const ol_cr_required_binding_t ol_cr_combat_required[] = {
     {"game.const.stats_fixed_point_low_count", OL_CR_BIND_CONST},
     {"game.const.stats_fixed_point_high_first", OL_CR_BIND_CONST},
     {"game.const.stats_fixed_point_high_count", OL_CR_BIND_CONST},
+    /* The game's original of every wrapper export: with one unbound, the host does not attach. */
+    {"game.fn.orig_ApplyAuraEnchanted", OL_CR_BIND_FN},
+    {"game.fn.orig_ApplyBindDemonBoundStats", OL_CR_BIND_FN},
+    {"game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat", OL_CR_BIND_FN},
+    {"game.fn.orig_ClientDoHerald", OL_CR_BIND_FN},
+    {"game.fn.orig_ClientSkillStartBindDemon", OL_CR_BIND_FN},
+    {"game.fn.orig_CreateMirroredUnitInstance", OL_CR_BIND_FN},
+    {"game.fn.orig_FinalizeMissileLinkSpawn", OL_CR_BIND_FN},
+    {"game.fn.orig_FormatItemDamageWithChronicleRanges", OL_CR_BIND_FN},
+    {"game.fn.orig_PrepareBindDemonRules", OL_CR_BIND_FN},
+    {"game.fn.orig_ProcessMonsterSpecialEndDeath", OL_CR_BIND_FN},
+    {"game.fn.orig_ProgressClientLeapWithLandingRecovery", OL_CR_BIND_FN},
+    {"game.fn.orig_ReconstructCreatedMissile", OL_CR_BIND_FN},
+    {"game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat", OL_CR_BIND_FN},
+    {"game.fn.orig_ScoreBaalTargetWithPrimeEvilThreat", OL_CR_BIND_FN},
+    {"game.fn.orig_SendDebugMissileUpdateToObservers", OL_CR_BIND_FN},
+    {"game.fn.orig_ServerSkillDoHexBane", OL_CR_BIND_FN},
+    {"game.fn.orig_ServerSkillDoSigilDeath", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FN},
 };
 

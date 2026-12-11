@@ -62,11 +62,7 @@ public:
 
 	[[nodiscard]] size_t EntryCount() const;
 
-	// [LH-16] Reads one virtual "data/..." file. Order: a published plugin
-	// resource; then the host's VFS when one was supplied (its answer stands:
-	// NotFound is final); then, when the host has no VFS or reports it
-	// unavailable, the plain file under the data directory. No image anchors:
-	// the host supplies the VFS.
+	// Reads one virtual "data/..." file: host VFS, then published plugin resources (mod over global), then data directory when VFS is absent or unavailable.
 	enum class ReadStatus : uint8_t { Ok, InvalidPath, NotFound, TooLarge, Failed };
 	// vfsRead as the host service: OL_OK / OL_ERR_NOT_FOUND / OL_ERR_BUFFER_TOO_SMALL / OL_ERR_UNAVAILABLE.
 	using HostVfsFn = std::function<int32_t(const char* path, void* buffer, size_t capacity, size_t* bytesRead)>;

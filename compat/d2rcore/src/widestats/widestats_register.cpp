@@ -8,7 +8,9 @@
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_seam.h"
 
+#include <cstddef>
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 
 void ws_register_read(ol_cr_export_table_t*);
@@ -23,10 +25,9 @@ void ws_register_wire(ol_cr_export_table_t*);
  * a sentinel offset (widestats_internal.hpp). Neither is ever a null call
  * or an access at offset zero. */
 #define RESOLVE_FN(field, name)                                                    \
-    ws::g_ws.field = ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FN)               \
-        ? reinterpret_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_fn(b, name)) \
-        : (++g_unbound_fns,                                                        \
-           ws::unbound_fn<decltype(ws::g_ws.field), __COUNTER__>(name))
+    ws::g_ws.field = reinterpret_cast<decltype(ws::g_ws.field)>(ol_cr_bindings_get_fn(b, name)); \
+    if (!ws::g_ws.field)                                                           \
+        ++g_unbound_fns, ws::g_ws.field = ws::unbound_fn<decltype(ws::g_ws.field), __COUNTER__>(name)
 #define RESOLVE_FIELD(field, name)                                       \
     ws::g_ws.field = ol_cr_bindings_is_bound(b, name, OL_CR_BIND_FIELD)  \
         ? ol_cr_bindings_get_field(b, name)                              \
@@ -52,6 +53,20 @@ void log_error_line(const char* line) {
     if (ws::g_ws.logError) ws::g_ws.logError(line);
 }
 
+struct GateState {
+    const char* feature;
+    const char* blocker;
+    std::atomic<bool> logged;
+};
+
+GateState g_gates[] = {
+    {"Crushing blow", nullptr, {false}},
+    {"Timed stat effects", nullptr, {false}},
+    {"State stat send", nullptr, {false}},
+};
+
+GateState& gate_state(ws::Gate gate) { return g_gates[static_cast<size_t>(gate)]; }
+
 } // namespace
 
 namespace ws {
@@ -65,6 +80,19 @@ void note_unbound_field(intptr_t off) {
                   "Wide stats: %s is not bound. Reads of it give 0 and writes to it are dropped.",
                   g_unbound_field_names[i] ? g_unbound_field_names[i] : "a game field");
     log_error_line(line);
+}
+
+bool gate_closed(Gate gate) {
+    GateState& g = gate_state(gate);
+    if (!g.blocker) return false;
+    if (!g.logged.exchange(true)) {
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "Wide stats: %s is disabled: %s is not bound. Calls to it do nothing and return 0.",
+                      g.feature, g.blocker);
+        log_error_line(line);
+    }
+    return true;
 }
 
 void report_unbound_call(const char* name, std::atomic<bool>& logged) {
@@ -90,6 +118,10 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     g_unbound_fns = 0;
     g_unbound_field_count = 0;
     for (auto& logged : g_unbound_field_logged) logged.store(false);
+    for (auto& gate : g_gates) {
+        gate.blocker = nullptr;
+        gate.logged.store(false);
+    }
 
     RESOLVE_FN(fn_ItemStatCostRow, "game.fn.ItemStatCostRow");
     RESOLVE_FN(fn_DataTables, "game.fn.get_data_tables");
@@ -104,13 +136,13 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_StatGroupCheck, "game.fn.StatGroupCheck");
     RESOLVE_FN(fn_FormatStatLine, "game.fn.FormatStatLine");
     RESOLVE_FN(fn_StatesRow, "game.fn.StatesRow");
-    RESOLVE_FN(fn_MonStatsRow, "game.fn.MonStatsRow");
-    RESOLVE_FN(fn_MonStats2Row, "game.fn.MonStats2Row");
     RESOLVE_FN(fn_SkillRow, "game.fn.SkillRow");
     RESOLVE_FN(fn_SkillDescRow, "game.fn.SkillDescRow");
     RESOLVE_FN(fn_ItemsRow, "game.fn.ItemsRow");
     RESOLVE_FN(fn_ItemTypesRow, "game.fn.ItemTypesRow");
     RESOLVE_FN(fn_CharStatsRow, "game.fn.CharStatsRow");
+    RESOLVE_FN(fn_TimeOfDay, "game.fn.TimeOfDay");
+    RESOLVE_FN(fn_TimeBasedStatValue, "game.fn.TimeBasedStatValue");
     RESOLVE_FN(fn_UniqueRow, "game.fn.UniqueRow");
     RESOLVE_FN(fn_SetRow, "game.fn.SetRow");
     RESOLVE_FN(fn_AffixRow, "game.fn.AffixRow");
@@ -123,6 +155,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_ChargeLayerShift, "game.fn.ChargeLayerShift");
     RESOLVE_FN(fn_ChargeLayerMask, "game.fn.ChargeLayerMask");
     RESOLVE_FN(fn_BlockStatDecrease, "game.fn.BlockStatDecrease");
+    RESOLVE_FN(fn_EventHub, "game.fn.EventHub");
     RESOLVE_FN(fn_StatGainPush, "game.fn.StatGainQueue.push");
     RESOLVE_FN(fn_CreateStatList, "game.fn.CreateStatList");
     RESOLVE_FN(fn_FreeStatList, "game.fn.FreeStatList");
@@ -158,8 +191,10 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_FindServerUnit, "game.fn.FindServerUnit");
     RESOLVE_FN(fn_UnitClient, "game.fn.UnitClient");
     RESOLVE_FN(fn_UnitGame, "game.fn.UnitGame");
-    RESOLVE_FN(fn_GameOfThread, "game.fn.GameOfThread");
-    RESOLVE_FN(fn_SendToClient, "game.fn.SendToClient");
+    RESOLVE_FN(fn_LocalPlayerIndex, "game.fn.client_local_player_index");
+    RESOLVE_FN(fn_PlayerByIndex, "game.fn.client_player_by_index");
+    RESOLVE_FN(fn_LaunchParameters, "game.fn.get_launch_parameters");
+    RESOLVE_FN(fn_SendToClient, "game.fn.send_to_client");
     RESOLVE_FN(fn_ItemAppearanceChanged, "game.fn.ItemAppearanceChanged");
     RESOLVE_FN(fn_ItemNotify, "game.fn.ItemNotify");
     RESOLVE_FN(fn_ClientSetLightRadius, "game.fn.ClientSetLightRadius");
@@ -174,7 +209,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_SetClientMonsterValue, "game.fn.SetClientMonsterValue");
     RESOLVE_FN(fn_ConvertMonsterValue, "game.fn.ConvertMonsterValue");
     RESOLVE_FN(fn_SetItemGrantedSkill, "game.fn.SetItemGrantedSkill");
-    RESOLVE_FN(fn_SkipMonsterSpawnHeader, "game.fn.SkipMonsterSpawnHeader");
     RESOLVE_FN(fn_AdvanceUnitSeed, "game.fn.AdvanceUnitSeed");
     RESOLVE_FN(fn_AdvanceItemSeed, "game.fn.AdvanceItemSeed");
     RESOLVE_FN(fn_CombatTrace, "game.fn.CombatTrace");
@@ -185,8 +219,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_Log, "game.fn.Log");
     RESOLVE_FN(fn_VisitorVisit, "game.fn.VisitorVisit");
     RESOLVE_FN(fn_ReleaseVisitor, "game.fn.ReleaseVisitor");
-    RESOLVE_FN(fn_Allocate, "game.fn.Allocate");
-    RESOLVE_FN(fn_Free, "game.fn.Free");
     RESOLVE_FN(fn_SkillFlags, "game.fn.SkillFlags");
     RESOLVE_FN(fn_StatListSkill, "game.fn.StatListSkill");
     RESOLVE_FN(fn_RecalcUnitSkills, "game.fn.RecalcUnitSkills");
@@ -194,12 +226,9 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_NotifyTimedStatExpiry, "game.fn.NotifyTimedStatExpiry");
     RESOLVE_FN(fn_SendSkillSync, "game.fn.SendSkillSync");
     RESOLVE_FN(fn_PushCooldownReport, "game.fn.PushCooldownReport");
-    RESOLVE_FN(fn_StateBitsetTest, "game.fn.StateBitsetTest");
     RESOLVE_FN(fn_DecodePackedStatCoord, "game.fn.DecodePackedStatCoord");
     RESOLVE_FN(fn_ReadLegacyItemStatGroup, "game.fn.ReadLegacyItemStatGroup");
-    RESOLVE_FN(fn_ItemStatCostRowCount, "game.fn.ItemStatCostRowCount");
     RESOLVE_FN(fn_StatesRowCount, "game.fn.StatesRowCount");
-    RESOLVE_FN(fn_MonStatsRowCount, "game.fn.MonStatsRowCount");
     RESOLVE_FN(fn_UnitHandItem, "game.fn.UnitHandItem");
     RESOLVE_FN(fn_SetSkillFlags, "game.fn.SetSkillFlags");
     RESOLVE_FN(fn_InventoryFirstItem, "game.fn.InventoryFirstItem");
@@ -216,11 +245,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_ApplyItemHowl, "game.fn.ApplyItemHowl");
     RESOLVE_FN(fn_ApplyItemStupidity, "game.fn.ApplyItemStupidity");
 
+    RESOLVE_FIELD(f_eventHub_statGain, "game.field.EventHub.statGain");
     RESOLVE_FIELD(f_isc_flags, "game.field.ItemStatCost.flags");
-    RESOLVE_FIELD(f_isc_Damagerelated, "game.field.ItemStatCost.Damagerelated");
-    RESOLVE_FIELD(f_isc_queueChanged, "game.field.ItemStatCost.queueChanged");
-    RESOLVE_FIELD(f_isc_fMin, "game.field.ItemStatCost.fMin");
-    RESOLVE_FIELD(f_isc_fCallback, "game.field.ItemStatCost.fCallback");
     RESOLVE_FIELD(f_isc_valShift, "game.field.ItemStatCost.valShift");
     RESOLVE_FIELD(f_isc_minAccr, "game.field.ItemStatCost.minAccr");
     RESOLVE_FIELD(f_isc_keepZero, "game.field.ItemStatCost.keepZero");
@@ -228,17 +254,15 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_isc_hasOpInputs, "game.field.ItemStatCost.hasOpInputs");
     RESOLVE_FIELD(f_isc_recomputeOnChange, "game.field.ItemStatCost.recomputeOnChange");
     RESOLVE_FIELD(f_isc_op, "game.field.ItemStatCost.op");
-    RESOLVE_FIELD(f_isc_opStat1, "game.field.ItemStatCost.opStat1");
-    RESOLVE_FIELD(f_isc_opStat2, "game.field.ItemStatCost.opStat2");
-    RESOLVE_FIELD(f_isc_opStat3, "game.field.ItemStatCost.opStat3");
+    RESOLVE_FIELD(f_isc_opStat, "game.field.ItemStatCost.opStat");
+    RESOLVE_FIELD(f_isc_dependents, "game.field.ItemStatCost.dependents");
+    RESOLVE_FIELD(f_isc_opInputs, "game.field.ItemStatCost.opInputs");
     RESOLVE_FIELD(f_isc_priceMultiply, "game.field.ItemStatCost.priceMultiply");
     RESOLVE_FIELD(f_isc_priceAdd, "game.field.ItemStatCost.priceAdd");
     RESOLVE_FIELD(f_isc_priceMode, "game.field.ItemStatCost.priceMode");
     RESOLVE_FIELD(f_isc_name, "game.field.ItemStatCost.name");
     RESOLVE_FIELD(f_isc_itemEvent, "game.field.ItemStatCost.itemEvent");
     RESOLVE_FIELD(f_isc_linkedState, "game.field.ItemStatCost.linkedState");
-    RESOLVE_FIELD(f_isc_sendOther, "game.field.ItemStatCost.sendOther");
-    RESOLVE_FIELD(f_isc_clientRefresh, "game.field.ItemStatCost.clientRefresh");
     RESOLVE_FIELD(f_isc_saveBits, "game.field.ItemStatCost.saveBits");
     RESOLVE_FIELD(f_isc_saveAdd, "game.field.ItemStatCost.saveAdd");
     RESOLVE_FIELD(f_isc_saveParamBits, "game.field.ItemStatCost.saveParamBits");
@@ -264,21 +288,25 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_sl_fullStats, "game.field.StatList.fullStats");
     RESOLVE_FIELD(f_sl_changedKeys, "game.field.StatList.changedKeys");
     RESOLVE_FIELD(f_sl_poisonSources, "game.field.StatList.poisonSources");
-    RESOLVE_FIELD(f_sl_effects, "game.field.StatList.effects");
-    RESOLVE_FIELD(f_sl_skill, "game.field.StatList.skill");
+        RESOLVE_FIELD(f_sl_skill, "game.field.StatList.skill");
     RESOLVE_FIELD(f_sl_level, "game.field.StatList.level");
     RESOLVE_FIELD(f_sl_activeStates, "game.field.StatList.activeStates");
-    RESOLVE_FIELD(f_sl_changedStates, "game.field.StatList.changedStates");
 
     RESOLVE_FIELD(f_unit_type, "game.field.Unit.type");
     RESOLVE_FIELD(f_unit_classId, "game.field.Unit.classId");
     RESOLVE_FIELD(f_unit_id, "game.field.Unit.id");
     RESOLVE_FIELD(f_unit_statList, "game.field.Unit.statList");
     RESOLVE_FIELD(f_unit_dataCtx, "game.field.Unit.dataCtx");
+    RESOLVE_FIELD(f_unit_act, "game.field.Unit.act");
     RESOLVE_FIELD(f_unit_clientFrozen, "game.field.Unit.clientFrozen");
     RESOLVE_FIELD(f_unit_clientRefreshPending, "game.field.Unit.clientRefreshPending");
     RESOLVE_FIELD(f_unit_inventory, "game.field.Unit.inventory");
+    RESOLVE_FIELD(f_unit_effects, "game.field.Unit.effects");
     RESOLVE_FIELD(f_unit_flags, "game.field.unit.flags");
+
+    RESOLVE_FIELD(f_charstats_lifePerVit, "game.field.CharStatsRow.lifePerVit");
+    RESOLVE_FIELD(f_charstats_staminaPerVit, "game.field.CharStatsRow.staminaPerVit");
+    RESOLVE_FIELD(f_charstats_manaPerMagic, "game.field.CharStatsRow.manaPerMagic");
 
     RESOLVE_FIELD(f_skill_baseLevel, "game.field.Skill.baseLevel");
     RESOLVE_FIELD(f_skill_quantity, "game.field.Skill.quantity");
@@ -343,9 +371,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_setrow_levelReq, "game.field.SetRow.levelReq");
     RESOLVE_FIELD(f_uniquerow_levelReq, "game.field.UniqueRow.levelReq");
     RESOLVE_FIELD(f_inventory_tag, "game.field.Inventory.tag");
-    RESOLVE_FIELD(f_client_dataCtx, "game.field.Client.dataCtx");
+    RESOLVE_FIELD(f_launch_dataCtx, "game.field.launch_params.data_ctx");
 
-    RESOLVE_FIELD(f_monstatsrow_statsIndex, "game.field.MonStatsRow.statsIndex");
     RESOLVE_FIELD(f_monstats2row_componentCounts, "game.field.MonStats2Row.componentCounts");
 
     RESOLVE_FIELD(f_bs_buffer, "game.field.BitStream.buffer");
@@ -354,7 +381,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_bs_bitCursor, "game.field.BitStream.bitCursor");
     RESOLVE_FIELD(f_bs_error, "game.field.BitStream.error");
 
-    RESOLVE_FIELD(f_statesrow_noSend, "game.field.StatesRow.noSend");
+    RESOLVE_FIELD(f_statesrow_flags, "game.field.StatesRow.flags");
     RESOLVE_FIELD(f_statesrow_onStartCb, "game.field.StatesRow.onStartCallback");
     RESOLVE_FIELD(f_statesrow_onEndCb, "game.field.StatesRow.onEndCallback");
     RESOLVE_FIELD(f_statrenderout_done, "game.field.StatRenderOut.done");
@@ -370,6 +397,7 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_skillrow_flags, "game.field.SkillRow.flags");
     RESOLVE_FIELD(f_dmg_eventFlags, "game.field.DamageBlock.eventFlags");
     RESOLVE_FIELD(f_dt_itemStatCostCount, "game.field.data_tables.itemstatcost_count");
+    RESOLVE_FIELD(f_dt_monStatsCount, "game.field.data_tables.monstats_count");
     RESOLVE_FIELD(f_dt_layerShiftWord, "game.field.data_tables.layer_shift_word");
     RESOLVE_FIELD(f_propertyrec_id, "game.field.StatPropertyRecord.id");
     RESOLVE_FIELD(f_propertyrec_match, "game.field.StatPropertyRecord.match");
@@ -389,7 +417,8 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_ItemTypeThrowable, "game.const.ItemTypeThrowable");
     RESOLVE_CONST(c_StatListCreateCooldown, "game.const.StatListCreateCooldown");
     RESOLVE_CONST(c_StatListCreateMonsterSection, "game.const.StatListCreateMonsterSection");
-    RESOLVE_CONST(c_StateBitsetWordBits, "game.const.StateBitsetWordBits");
+    RESOLVE_CONST(c_StatesFlagNoSend, "game.const.states_flag_nosend");
+    RESOLVE_CONST(c_StateBitsetMaxWords, "game.const.StateBitsetMaxWords");
     RESOLVE_CONST(c_StatListCreateTimed, "game.const.StatListCreateTimed");
     RESOLVE_CONST(c_MaxStackQuantity, "game.const.MaxStackQuantity");
     RESOLVE_CONST(c_CooldownFrameDivisor, "game.const.CooldownFrameDivisor");
@@ -430,6 +459,20 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_DamageFlagMissile, "game.const.DamageFlagMissile");
     RESOLVE_CONST(c_DamageFlagCritical, "game.const.DamageFlagCritical");
     RESOLVE_CONST(c_IscFlagSigned, "game.const.isc_flag_signed");
+    RESOLVE_CONST(c_IscFlagDamagerelated, "game.const.isc_flag_damagerelated");
+    RESOLVE_CONST(c_IscFlagFMin, "game.const.isc_flag_fmin");
+    RESOLVE_CONST(c_IscFlagFCallback, "game.const.isc_flag_fcallback");
+    RESOLVE_CONST(c_IscFlagQueueChanged, "game.const.isc_flag_queue_changed");
+    RESOLVE_CONST(c_IscFlagSendOther, "game.const.isc_flag_send_other");
+    RESOLVE_CONST(c_IscFlagClientRefresh, "game.const.isc_flag_client_refresh");
+    RESOLVE_CONST(c_IscDependentStride, "game.const.isc_dependent_stride");
+    RESOLVE_CONST(c_IscDependentsMax, "game.const.isc_dependents_max");
+    RESOLVE_CONST(c_IscOpInputStride, "game.const.isc_op_input_stride");
+    RESOLVE_CONST(c_IscOpInputsMax, "game.const.isc_op_inputs_max");
+    RESOLVE_CONST(c_IscOpInputOpBaseOffset, "game.const.isc_op_input_opBase_offset");
+    RESOLVE_CONST(c_IscOpInputStatOffset, "game.const.isc_op_input_stat_offset");
+    RESOLVE_CONST(c_IscOpInputOpOffset, "game.const.isc_op_input_op_offset");
+    RESOLVE_CONST(c_IscOpInputParamOffset, "game.const.isc_op_input_param_offset");
     RESOLVE_CONST(c_LegacyItemVersionLimit, "game.const.LegacyItemVersionLimit");
     RESOLVE_CONST(c_ItemStatIdBits, "game.const.ItemStatIdBits");
     RESOLVE_CONST(c_ItemStatTerminator, "game.const.ItemStatTerminator");
@@ -461,8 +504,9 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_CONST(c_SlSkipDamageRelated, "game.const.StatListFlagSkipDamageRelated");
     RESOLVE_CONST(c_SlDeathKeep, "game.const.StatListFlagDeathKeep");
     RESOLVE_CONST(c_SlChargeHolder, "game.const.StatListFlagChargeHolder");
+    RESOLVE_CONST(c_SlHasDamage, "game.const.StatListFlagHasDamage");
+    RESOLVE_CONST(c_SlParentHasDamage, "game.const.StatListFlagParentHasDamage");
 
-    RESOLVE_VAR(var_TimeOfDayScale, "game.var.TimeOfDayScale");
     RESOLVE_VAR(var_FreeSkillCost, "game.var.FreeSkillCost");
     RESOLVE_VAR(var_CurrentGame, "game.var.CurrentGame");
     RESOLVE_VAR(var_CurrentClient, "game.var.CurrentClient");
@@ -486,6 +530,31 @@ static const char* first_missing_layout_binding(const ol_cr_bindings_t* b) {
     for (const auto& r : kRequired)
         if (!ol_cr_bindings_is_bound(b, r.name, r.kind)) return r.name;
     return nullptr;
+}
+
+struct RequiredBinding {
+    const char* name;
+    ol_cr_binding_kind_t kind;
+};
+
+static const char* first_missing(const ol_cr_bindings_t* b, std::initializer_list<RequiredBinding> required) {
+    for (const auto& r : required)
+        if (!ol_cr_bindings_is_bound(b, r.name, r.kind)) return r.name;
+    return nullptr;
+}
+
+static void install_gates(const ol_cr_bindings_t* b) {
+    gate_state(ws::Gate::CrushingBlow).blocker = first_missing(b, {
+        {"game.const.UnitTypePlayer", OL_CR_BIND_CONST},
+        {"game.const.UnitTypeMonster", OL_CR_BIND_CONST},
+        {"game.const.CrushingBlowPlayerDivisor", OL_CR_BIND_CONST},
+        {"game.const.CrushingBlowMonsterDivisor", OL_CR_BIND_CONST}});
+    gate_state(ws::Gate::TimedStat).blocker = first_missing(b, {
+        {"game.const.StatListCreateTimed", OL_CR_BIND_CONST}});
+    gate_state(ws::Gate::StateSend).blocker = first_missing(b, {
+        {"game.field.StatesRow.flags", OL_CR_BIND_FIELD},
+        {"game.const.states_flag_nosend", OL_CR_BIND_CONST},
+        {"game.const.StateBitsetMaxWords", OL_CR_BIND_CONST}});
 }
 
 /* Bindings the item stat line renderer (1341) needs on top of the layout. */
@@ -553,6 +622,7 @@ extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
     resolve_bindings(bindings);
     install_layout(bindings);
+    install_gates(bindings);
     ws::resolve_effect_blockers(bindings);
     ws_register_read(exports);
     ws_register_write(exports);

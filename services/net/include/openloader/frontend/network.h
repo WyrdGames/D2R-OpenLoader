@@ -68,7 +68,7 @@ public:
 
 	// Resolves a game client id of the current game to a player handle.
 	// Success, NotConnected (no such client or not in game) or Unavailable.
-	virtual D2RL::Network::Result ResolvePeerPlayer(uint32_t clientId, D2RL::PlayerHandle* player) noexcept = 0;
+	virtual D2RL::Network::Result ResolvePeerPlayer(const core::OwnerKey& owner, uint32_t clientId, D2RL::PlayerHandle* player) noexcept = 0;
 };
 
 class NetworkProvider final : public ProviderBase, public NetworkReceiver {

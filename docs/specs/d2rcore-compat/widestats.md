@@ -38,11 +38,12 @@ A stat list exposes these properties through `game.field.StatList.*`:
 - `list.fullStats` (entry array; only on *extended* lists);
 - `list.changedKeys` (a sorted set of u64 keys);
 - `list.poisonSources`: buckets of {sourceUnitId, wide entry vector};
-- `list.effects` (head of the effect chain, §6);
 - `list.skill` (the skill object associated with this modifier, when it represents a timed state);
 - `list.level` (the level of the timed effect that created this list).
 
 `dataCtx` is a byte taken from the unit (`game.field.Unit.dataCtx(unit)`). It is passed to every table lookup.
+
+The head of the unit's effect chain (§6) is `game.field.Unit.effects(unit)`: the chain belongs to the unit, so a unit with no stat list can hold effects.
 
 ### 1.3 Reads
 
@@ -55,36 +56,70 @@ A stat list exposes these properties through `game.field.StatList.*`:
 
 ### 1.4 Op engine (`computeOp(list, statId, layer)`)
 
-The value written to `list.fullStats` for an op target is computed as follows.
+`computeOp` brings the `list.fullStats` entry of a stat up to date. It is built from `aggregate(list, statId, layer)` (steps 1 and 2), which changes nothing, and from the recompute and write rules (steps 3 and 4).
 
-**1. Aggregate.** Start from `base(list, s, l)`, then add the value of each attached modifier list:
+- Table rows are looked up with the dataCtx of `list.ownerUnit`, or with the dataCtx of the calling operation when the list has no owner unit.
+- In a stat id field of a row, 65535 means none.
+- For stats 6–11, sums and products saturate at the int32 bounds. For other stats they are 32-bit and wrap.
+
+**1. Aggregate.** A stat with no row aggregates to 0. Otherwise start from `base(list, s, l)`, the list's own base even when it is extended. Then add the value of each list on the `list.firstModifier` chain: its full entry if that list is extended, else its base entry, without the fMin rule.
+- Lists on the `list.secondModifierHead` chain are not counted.
 - Skip damage-related stats when the modifier carries `inactive`.
-- For stats 6–11, the sum saturates at the int32 bounds. Other stats wrap.
 
-**2. Op inputs.** For each op-input record {opBase, inputStat, op, opParam} of the row (at most 16):
+**2. Op inputs.** Applies only when the row has `hasOpInputs`.
 
-| op | Requirement | Term |
+The sum from step 1 is saved as the **percentage base**, before any op input is added. Then the row's op-input records {opBase, inputStat, op, param} are walked in order (at most 16). A record with op 0 ends the walk, and an op above 13 is skipped. `input` is `aggregate(list, inputStat, 0)`.
+
+| op | Requirement | Term added |
 |---|---|---|
-| 1, 11, 13 | 11 needs a player or monster owner; 13 needs an item owner | percentage: `agg += agg * input / 100`. On an item, ops 1 and 13 use the item's base value as the percentage base. |
-| 2, 3 | ownerType ≤ `game.const.UnitTypeMonster` | Take opBase from this list: `scaled = base >> valShift`. If scaled > 0, `t = (input * scaled) >> opParam`. Op 2: `agg += t`. Op 3: `agg += agg * t / 100`. |
-| 4, 5 | none | Same as 2 and 3, but opBase is read with `eff` on `list.unit`. |
-| 6, 7 | none | The term is time-of-day adjusted via `game.var.TimeOfDayScale`. Op 6 adds; op 7 adds a percentage. |
-| 8, 9 | player only | The factor comes from the CharStats row: op 8 uses ManaPerMagic; op 9 uses LifePerVitality, or StaminaPerVitality when the target is stat 11. `t = factor * (input − base input) * 64`. |
+| 1, 11, 13 | `list.ownerUnit` exists; 11 needs a player or monster owner; 13 needs an item owner | `percent(input, percentage base)`, when the percentage base is not 0 |
+| 2, 3 | `list.ownerType` is player or monster | `b = eff(list, opBase, 0)`, without fMin. `m = b >> valShift` of the opBase row (arithmetic). When m > 0, `t = (input * m) >> param`. Op 2 adds `t`; op 3 adds `percent(t, percentage base)`. |
+| 4, 5 | `list.unit` exists and is a player or monster | As 2 and 3, but `b` is read with `eff` from the stat list of `list.unit`, with the fMin rule when the entry is present. A missing list, row or entry gives `b = 0`. |
+| 6, 7 | `list.ownerUnit` exists; `input` is not 0 | `t` is the by-time value of `input` at the current time of the owner's act (`game.field.Unit.act`), from `game.fn.TimeOfDay` and then `game.fn.TimeBasedStatValue`. With no act, `t = 0`. Op 6 adds `t`; op 7 adds `percent(t, aggregate so far)`, not of the percentage base. |
+| 8, 9 | the owner unit is a player with a CharStats row | `t = factor * (input − base(list, inputStat, 0)) * 64`. The factor is `manaPerMagic` for op 8. For op 9 it is `lifePerVit`, or `staminaPerVit` when the target is stat 11. |
 | 10, 12 | none | no effect |
 
-**Percent math.**
-- For stats 6–11, compute in 64-bit and clamp to int32.
-- For other stats: when agg > 1048576, divide by 100 first; when input > 65536, divide input by 100 first; otherwise multiply first.
+- Ops 2–5 are skipped when opBase is none or has no row.
+- For ops 1 and 13 on an item owner, the record first replaces the percentage base with the item's own base value of the target stat at layer 0, taken through the fMin rule on the item's list. If the item has no stat list or no such entry, the percentage base becomes 0. The replaced value also serves the records that follow.
 
-**3. Recompute.**
-- Recomputing a stat also recomputes, recursively, its `opStat1..3` targets (65535 means none).
-- A source stat stays visible in `list.fullStats` only if its op could not apply.
-- Then up to 64 dependent stats listed by the row are recomputed.
+**Percent math.** `percent(x, base)` is x percent of base:
+- For stats 6–11, compute `x * base / 100` in 64-bit and clamp to int32.
+- For other stats: when base > 1048576, `x * (base / 100)`; else when x > 65536, `(x / 100) * base`; else `(x * base) / 100`.
+
+**3. Recompute (`computeOp`).** Take `sum = aggregate(list, s, l)`; it is also the return value. Every write below passes on the caller's source unit.
+
+If the row has no `hasOpSource`, write `sum` and stop. Otherwise:
+1. If `sum` is 0, write 0.
+2. For each of the row's three `opStat` targets, up to the first none, skipping a target with no row: run `computeOp` for the target at layer 0, then write the returned value to the target. When that value is not 0, apply the keep rule below to the source stat.
+3. When `sum` is not 0 and the source is still kept, write `sum`. Then run `computeOp` at layer 0 for each of the row's `dependents` (at most 64, up to the first none, skipping those with no row) and write each result.
+
+A source with a non-zero `sum` that is not kept is not written, so an older full entry of it stays. Its dependents are not recomputed. There is no recursion limit.
+
+**Keep rule.** The source starts as kept. Each target with a non-zero value applies the line for the source row's op, and a source that is no longer kept stays that way. `B` is the opBase of the source row's op-input record at the same position as the target in `opStat`; it is not the row's own opBase.
+
+| Source op | The source stops being kept |
+|---|---|
+| 0, 8, 9, 10, 11 | never |
+| 1, 12 | always |
+| 2, 3 | when `list.ownerType` is player or monster and `eff(list, B, 0)` is present with a value of 1 or more |
+| 4, 5 | when `list.unit` is a player or monster and its stat list holds `B` with a value, after fMin, of 1 or more |
+| 6, 7 | when `list.ownerType` is player or monster |
+| 13 | when `list.ownerType` is item |
+| above 13 | always |
+
+For ops 2–5, `B` being none, or a missing list, row or entry, leaves the source as it was.
 
 **4. Writing a full entry.**
-- Value 0 removes the entry, unless the row has `keepZero`.
-- When value > 0 and the row has `recomputeOnChange`, set list flag `needsRecompute`.
+- Writing 0 to a key with no entry does nothing: no insert, no flag, no callback.
+- A non-zero value, or any value when the row has `keepZero`, is stored, inserting the entry if needed. If the row has `recomputeOnChange`, set list flag `needsRecompute`, whatever the sign of the value. The plain-delta path of §1.5 sets the flag only when the new value is above 0.
+- Otherwise the entry is removed.
 - When the value changed and the row has `fCallback`, call `list.statChangeCallback(ctx, ownerUnit, sourceUnit, key, oldValue, newValue)`. This is the `StatChangedCb` shape used by §8.
+
+**5. Recompute pass.** The pass acts only on an extended list flagged `needsRecompute`. It first collects, in key order, the keys of `list.fullStats` whose row has `recomputeOnChange`, looking these rows up with the dataCtx of the calling operation. It then runs `computeOp` for each, with no source unit. The flag is not cleared.
+
+It runs on a list that is not disabled:
+- on attach, after the list is linked and before `inactive` is set and its entries are handed up;
+- on detach, after the list is unlinked and before its negated entries are handed down.
 
 ### 1.5 Core mutations
 
@@ -93,41 +128,52 @@ The value written to `list.fullStats` for an op target is computed as follows.
 2. Insert a sorted entry if needed.
 3. If the value is unchanged, return false.
 4. If the value is 0, remove the entry; otherwise store it.
-5. Propagate up the `list.parent` chain. Stop at a list flagged `disabledOrRemoved`, or at an `inactive` list when the stat is damage-related. At each parent:
+5. Unless the list is flagged `disabledOrRemoved`, propagate the delta: start at the list if it is extended, else at its parent, and walk up the `list.parent` chain. A list takes the delta first and then ends the walk if it is flagged `disabledOrRemoved`, or `inactive` while the stat is damage-related. At each list above the one being set:
    - For poison stats 57, 58, 59 and 326 on player-owned lists, update the bucket for the source id: the contributing list's `ownerUnit.id`, or −1.
    - If the row has no op flags, add the delta to the parent's full entry. Drop the entry when it reaches 0 (unless `keepZero`), and fire `fCallback` as in §1.4.4.
    - Otherwise call `computeOp` for the parent.
-6. If the list is extended, ownerType is `game.const.UnitTypePlayer`, `s ∉ {6, 8, 10, 13, 14}`, and the row has `queueChanged`, insert the key into `list.changedKeys`.
+6. If the list is extended, ownerType is `game.const.UnitTypePlayer`, `s ∉ {6, 8, 10, 13, 14}`, an ItemStatCost row exists for `s`, and the row has `queueChanged`, insert the key into `list.changedKeys`. This changed-key gate is shared by every set path; a stat with no row is never queued.
 7. Return true.
 
 **`unitSet(unit, s, l, value)` → bool**
-1. `old = eff(...)`.
-2. If `value < old` and `game.fn.BlockStatDecrease(s, unit.type)` is true, return false.
-3. Otherwise return `listSet`.
-4. For players only, after a successful set:
-   - queue the changed key;
-   - if `value > old`, push {unit, s, value − old} to `game.fn.StatGainQueue`.
+1. A null unit, a unit with no stat list, or `s ≥ 32768` → false. A missing ItemStatCost row does not stop the set.
+2. `old` is the entry's value in the effective array (full when the list is extended, else base) with the row's fMin applied. It is 0 when the stat has no row or no entry, and no minimum is applied in that case.
+3. If `value < old` and `game.fn.BlockStatDecrease(s, unit.type)` returns a non-zero byte, return false.
+4. `listSet(value)`; if it returns false, return false.
+5. For a player unit only, after the successful set:
+   - apply the changed-key gate from §1.5 step 6 (it requires a row);
+   - if `value > old`, push a stat-gain record (below) with `delta = value − old`, computed with 32-bit wraparound.
+6. Return true.
 
 **`unitAdd(unit, s, l, delta)`**
-1. If delta is 0, do nothing.
-2. A negative delta is subject to `BlockStatDecrease`.
-3. Call `listSet(old + delta)`.
-4. A positive delta pushes a stat-gain notification for any unit type.
+1. A null unit, `delta == 0` or `s ≥ 32768` → nothing. A missing ItemStatCost row does not stop the add.
+2. If the unit has a stat list:
+   - a negative delta on an extended list is vetoed when `BlockStatDecrease(s, list.ownerType)` returns a non-zero byte;
+   - otherwise `listSet(base + delta)`, where `base` is the entry's value in the base array (not the effective value, so modifier bonuses never move into the base), summed with 32-bit wraparound.
+3. A positive delta pushes a stat-gain record for any unit type, including a unit with no stat list.
+
+**Stat-gain push.** The game keeps a stat-gain queue inside its event hub. A push does nothing when the hub or the queue is absent. Otherwise it hands the queue a record `{unit: pointer, statId: u32, delta: i32}` by pointer.
+
+**`BlockStatDecrease(statId, unitType)`** returns a single byte; non-zero means the decrease is vetoed.
 
 **`attach(list, parent, unit, active)`**
+
+Does nothing unless the parent is extended.
+
 1. Detach the list first.
 2. Refuse (do nothing) if the list is already in the parent's ancestor chain.
-3. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
-4. Set `list.parent` and `list.unit`.
-5. If the list is not disabled:
+3. If the list has `game.const.StatListFlagHasDamage`, set `game.const.StatListFlagParentHasDamage` on the parent. This happens whether or not the list is disabled or active, and nothing ever clears it (detach leaves it). Either constant unbound: the parent is left alone.
+4. Link the list as head of the parent's modifier chain. The chain head is chosen by the list's `disabledOrRemoved` bit: clear selects the first head, set selects the second.
+5. Set `list.parent` and `list.unit`.
+6. If the list is not disabled:
    - recompute its own op stats;
    - set `inactive` = !active;
-   - propagate every entry with the list's `ownerUnit` as source. When the list is inactive, propagate only non-damage-related entries.
+   - propagate every entry from the parent up, as in listSet step 5. An extended list hands up its full stats with its `ownerUnit` as source; a plain list hands up its base stats with no source. When the list is inactive, propagate only non-damage-related entries.
 
 **`detach(dataCtx, list)`**
 1. Unlink the list, and clear `list.parent` and `list.unit`, keeping the old unit for step 3.
 2. If it is not disabled, recompute and propagate the negated values. An inactive list propagates only its non-damage-related entries: its damage-related entries were removed when it went inactive.
-3. Then call `list.removeCallback(dataCtx, oldUnit, stateId, list)` if it is set.
+3. Then, if the list is not disabled and had a unit, call `list.removeCallback(dataCtx, oldUnit, stateId, list)` if it is set.
 
 ---
 
@@ -139,8 +185,8 @@ The value written to `list.fullStats` for an op target is computed as follows.
 |---|---|
 | `game.fn.ItemStatCostRow(dataCtx, statId)` | ItemStatCost row or null |
 | `game.fn.StatesRow(dataCtx, stateId)` | States row or null |
-| `game.fn.MonStatsRow(dataCtx, monClass)` | MonStats row or null |
-| `game.fn.MonStats2Row(dataCtx, statsIndex)` | MonStats2 row or null; via `game.field.MonStatsRow.statsIndex` |
+| `game.fn.MonStats2RowOfClass(dataCtx, monClass)` | MonStats2 row of a monster class, or null |
+| `game.fn.get_data_tables(dataCtx)` | the data-table block; its `game.field.data_tables.itemstatcost_count` is the ItemStatCost row count used by every "row count" check below, and `game.field.data_tables.monstats_count` is the MonStats row count |
 | `game.fn.SkillRow(dataCtx, skillId)`, `game.fn.SkillDescRow(dataCtx, skillId)` | the skill row, and the skill-description row of that skill |
 | `game.fn.UnitPlayerClass(unit)` | the player class a flagged monster counts as; ≥ `game.const.PlayerClassCount` when it has none |
 | `game.fn.ItemsRow(dataCtx, classId)`, `game.fn.ItemTypesRow(dataCtx, typeId)` | item rows |
@@ -152,8 +198,8 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.SkillManaCost(dataCtx, skillId, level)` | mana cost |
 | `game.fn.UnitSkillLevel(unit, skill, withBonus, unused)` | effective skill level |
 | `game.fn.ChargeLayerShift(dataCtx)`, `game.fn.ChargeLayerMask(dataCtx)` | split of the stat-204 layer into skill and level; valid only if shift ∈ 1..8 and mask == 2^shift − 1 |
-| `game.fn.BlockStatDecrease(statId, unitType)` | decrease veto |
-| `game.fn.StatGainQueue.push(unit, statId, delta)` | gain notification |
+| `game.fn.BlockStatDecrease(statId, unitType)` | decrease veto; returns a byte, non-zero = veto |
+| `game.fn.EventHub()`, `game.fn.StatGainQueue.push(queue, record)` | gain notification: the hub's stat-gain queue receives a `{unit, statId, delta}` record by pointer |
 | `game.fn.CreateStatList(flags, frame, ownerType, ownerId)`, `game.fn.FreeStatList(dataCtx, list)` | list lifetime |
 | `game.fn.FindStateList(unit, stateId)` | find the modifier list with the given stateId |
 | `game.fn.FindStateListAlt(unit, stateId)` | alternate form for states that `game.fn.StateUsesAltList` marks |
@@ -182,9 +228,10 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.ItemRepairCost(unit, item, arg, cbCtx, mode, kind)` | the game's per-item repair price: `arg` and `mode` are the 1340 arguments, `cbCtx` is passed through, `mode` is the sign-extended i16 as a full i32, `kind` is `game.const.RepairPriceKind`; returns the price as i32 |
 | `game.fn.FindUnit(id, type)`, `game.fn.FindClientUnit(id, type)`, `game.fn.FindServerUnit(game, type, id)` | unit lookup |
 | `game.fn.UnitClient(unit)`, `game.fn.UnitGame(unit)` | associated client / game |
-| `game.fn.GameOfThread()` | game context from the current thread |
+| `game.fn.client_local_player_index()`, `game.fn.client_player_by_index(index)` | the local player's unit on the client, or null |
+| `game.fn.get_launch_parameters()` | the launch parameters block; `game.field.launch_params.data_ctx` is its data-context byte |
 | `game.var.CurrentGame`, `game.var.CurrentClient` | ambient context |
-| `game.fn.SendToClient(client, bytes, len)` | packet out |
+| `game.fn.send_to_client(client, bytes, len)` | packet out (the same game function the world group binds) |
 | `game.fn.BitWriter.*`, `game.fn.BitReader.*` | bit stream: init(buf, len), write(v, bits), read(bits), bitPosition, error flag |
 | `game.fn.ItemAppearanceChanged(item)` | notify client of appearance change |
 | `game.fn.ItemNotify(item, game.const.ItemNotifyStackRefresh, 0)` | stack refresh notification |
@@ -199,7 +246,6 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.SetClientMonsterValue(unit, value)` | client-side monster stat |
 | `game.fn.ConvertMonsterValue(raw)` | raw → display value |
 | `game.fn.SetItemGrantedSkill(unit, itemId, skillId, level, charges, remove)` | charge-based skill grant/revoke |
-| `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)` | advance a BitReader past the game's spawn-packet header |
 | `game.fn.AdvanceUnitSeed(unit)` | advance the unit's random seed; returns the new state |
 | `game.fn.AdvanceItemSeed(item)` | advance the item's seed; return its new 32-bit state |
 | `game.fn.CombatTrace(game, attacker, defender, label)` | diagnostic combat trace |
@@ -209,10 +255,11 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.Log(category, module, text)` | game log |
 | `game.fn.VisitorVisit(visitor, entry)` | invoke the visitor's entry-visit method |
 | `game.fn.ReleaseVisitor(visitor)` | release a visitor; returns the visitor's result |
-| `game.var.TimeOfDayScale` | ops 6 and 7 |
+| `game.fn.TimeOfDay` | the current time of day of an act; ops 6 and 7 |
+| `game.fn.TimeBasedStatValue` | the value of a packed by-time stat at that time of day; ops 6 and 7 |
 | `game.var.FreeSkillCost` | when set, resource consumption is waived |
 | `game.var.EffectCallbackTable` | the game's own effect-callback table (§2.6): 41 pointers of 8 bytes, entry `i` at index `i`; the forwarding entries call through it |
-| `game.fn.Allocate(size)`, `game.fn.Free(ptr)` | effect records |
+| `game.fn.default_allocator()` | the game allocator; effect records are allocated and freed through it (§2.6 "Fail closed") |
 | `game.fn.SkillFlags(sk)` | the skill's flag word |
 | `game.fn.StatListSkill(list)` | the skill object associated with a modifier list |
 | `game.fn.RecalcUnitSkills(unit)` | recalculate the unit's full skill set after a class-skill or tab-skill change |
@@ -226,7 +273,6 @@ The value written to `list.fullStats` for an op target is computed as follows.
 | `game.fn.DecodeLegacyEventWord(raw)` | extract layer and value from a legacy packed event word |
 | `game.fn.DecodeLegacyChargeWord(raw, shift, mask)` | extract skill, level and charge value from a legacy packed charge word |
 | `game.fn.DecodePackedStatCoord(v)` | decode two packed coordinate fields from a stat value and return their signed average rounded toward zero |
-| `game.fn.StateBitsetTest(bitset, index)` | test bit `index` in a game state bitset array |
 
 **Shorthand conventions.** `game.field.Skill.baseLevel(sk)` is written `sk.baseLevel`; `game.field.Skill.quantity(sk)` is `sk.quantity`; `game.field.Skill.row(sk)` is `sk.row`. Likewise `unit.type` for `game.field.Unit.type(unit)`, `unit.classId` for `game.field.Unit.classId(unit)`, `unit.id` for `game.field.Unit.id(unit)`, `unit.statList` for `game.field.Unit.statList(unit)`. `item.*` follows the same pattern for item units. `e.*` abbreviates `game.field.TimedStatEffect.*` fields. `g.dataCtx` abbreviates `game.field.Game.dataCtx(g)`, `g.frame` abbreviates `game.field.Game.frame(g)`. All other fields use the full `game.field.*` form.
 
@@ -239,23 +285,23 @@ The `game.const.Legacy*` names are a family prefix: each member (e.g. `LegacySki
 Fields accessed by this group via `game.field.ItemStatCost.*` (or via the shorthand `row.*`):
 
 - `flags`: a four-byte dword. "The row is `Signed`" below means `flags & game.const.isc_flag_signed` is non-zero. The game image has no `Signed` field of its own; the bit stands in for it.
-- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`
-- `valShift`, `minAccr`, `keepZero`
-- `hasOpSource`, `hasOpInputs`, `recomputeOnChange`
-- `op`, `opStat1..3`, `dependents[≤64]`, `opInputs[≤16]`
+- `Damagerelated`, `queueChanged`, `fMin`, `fCallback`, `sendOther`, `clientRefresh`: bits of `flags`, tested with `game.const.isc_flag_damagerelated`, `isc_flag_queuechanged`, `isc_flag_fmin`, `isc_flag_fcallback`, `isc_flag_send_other` (include in monster sections) and `isc_flag_client_refresh` (refresh the unit after a received state stat)
+- `valShift`, `minAccr`
+- `keepZero`, `hasOpSource`, `hasOpInputs`, `recomputeOnChange`, `op`: one byte each
+- `opStat[3]` and `dependents[64]`: 16-bit stat ids
+- `opInputs[16]`: records of {opBase, stat (both 16-bit), op, param (both one byte)}; the record stride and field positions are supplied by the binding layer
 - `priceMultiply`, `priceAdd`
 - `priceMode`: 0 plain; 1, 2 and 3 skill-based; 4 two-field packed average
 - `name`
 - `itemEvent` (§8.2): non-negative when the stat links an effect-type event
 - `linkedState`: when present, the state toggled by §8.2's state-toggle rule
-- `sendOther` (include in monster sections) and `clientRefresh` (refresh the unit after a received state stat)
-- Save and send widths (`saveBits` and `valShift` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
+- Save and send widths (`saveBits`, `valShift`, `sendBits` and `sendParamBits` are one byte each in the game image): `saveBits`, `saveAdd`, `saveParamBits`, `legacySaveBits`, `legacySaveAdd`, `sendBits`, `sendParamBits`
 
 The numeric bit positions of every flag above are supplied by the binding layer.
 
-**StatesRow fields** accessed by this group: `game.field.StatesRow.noSend` (§10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
+**StatesRow fields** accessed by this group: `game.field.StatesRow.flags` (u8; bit `game.const.states_flag_nosend` marks a state that is never sent, §10.4), `game.field.StatesRow.onStartCallback` and `game.field.StatesRow.onEndCallback` (§6.2).
 
-**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`; `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates`, `.changedStates`.
+**Other game-field accessors** used by this group: `game.field.Unit.clientFrozen`, `.clientRefreshPending`, `.dataCtx`, `.act` (pointer, §1.4); `game.field.CharStatsRow.lifePerVit`, `.staminaPerVit`, `.manaPerMagic` (one byte each, §1.4); `game.field.Skill.bonusLevel` (i32, the stored bonus); `game.field.SkillRow.charClass` (i8), `.elemental` (u8, the element id); `game.field.SkillDescRow.tab` (i8); `game.field.unit.flags` (u32); `game.field.SkillRow.calcA`, `.calcB`, `.lifeFloor`, `.lvlMana`, `.mana`, `.manaShift`, `.serverFunc`; `game.field.StatList.activeStates` (an inline array of u32 words, §10.4).
 
 ### 2.3 Stat list flag names
 
@@ -290,7 +336,8 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.ItemTypeThrowable` | parent type id for throwable weapons |
 | `game.const.StatListCreateCooldown` | flags for `CreateStatList` when making a cooldown list |
 | `game.const.StatListCreateMonsterSection` | flags for `CreateStatList` when making a monster-section list |
-| `game.const.StateBitsetWordBits` | bits per word in the state bitset arrays |
+| `game.const.states_flag_nosend` | the no-send bit of `StatesRow.flags` |
+| `game.const.StateBitsetMaxWords` | maximum u32 words per inline state bitset in `StatList` |
 | `game.const.StatListCreateTimed` | flags for `CreateStatList` when making a timed-state list (§6.2) |
 | `game.const.MaxStackQuantity` | maximum representable stack quantity |
 | `game.const.MonsterStatKey` | composite wide-stat key passed to `MonsterStatGate` by ord 1300 |
@@ -302,6 +349,8 @@ The numeric bit positions of every flag above are supplied by the binding layer.
 | `game.const.WideStatSectionMaxBytes` | byte-cursor threshold for the writer precondition |
 | `game.const.WideStatSectionWriterMargin` | writer bit-length margin added to `WideStatSectionMaxBits` |
 | `game.const.StatListFlagMonsterSection` | flag value identifying a monster-stat-section modifier list |
+| `game.const.StatListFlagHasDamage` | stat-list flag set on a list that carries damage stats; attach marks the parent with `StatListFlagParentHasDamage` |
+| `game.const.StatListFlagParentHasDamage` | stat-list flag set on a parent when a list with `StatListFlagHasDamage` is attached to it |
 | `game.const.MirroredBladesAltMode` | mode value that selects the alternate calcA index in §6.1 |
 | `game.const.ItemTypeSkipSkillPrice` | item-type value that causes AddWideItemSkillPrices to skip |
 | `game.const.CostWaiverFlag` | flag argument for `game.fn.CostWaiverCheck` |
@@ -521,11 +570,11 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
-| 1246 | SetWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 value, u32 L)` → bool | `listSet`, source = none. Guards: statId ≥ 32768 or null list → false. |
-| 1247 | SetWideListStatFromSource | same as 1246 plus `Unit* source` → void | `listSet` with the given source |
-| 1248 | AddWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 delta, u32 L)` → void | delta 0 → nothing. A negative delta on an extended list is vetoed by `BlockStatDecrease(statId, list.ownerType)`. Otherwise `listSet(base + delta)`. |
-| 1249 | SetWideUnitStat | `(Unit*, u32 statId, i32 value, u32 L)` → bool | `unitSet` |
-| 1250 | AddWideUnitStat | `(Unit*, u32 statId, i32 delta, u32 L)` → void | `unitAdd` |
+| 1246 | SetWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 value, u32 L)` → bool | `listSet`, source = none. Guards: statId ≥ 32768 or null list → false. An ItemStatCost row is not required: the base value is written even for a stat with no row. |
+| 1247 | SetWideListStatFromSource | same as 1246 plus `Unit* source` → void | `listSet` with the given source; no row required |
+| 1248 | AddWideListStat | `(u8 dataCtx, StatList*, u32 statId, i32 delta, u32 L)` → void | delta 0 → nothing. A negative delta on an extended list is vetoed by `BlockStatDecrease(statId, list.ownerType)`. Otherwise `listSet(base + delta)`; no row required. |
+| 1249 | SetWideUnitStat | `(Unit*, u32 statId, i32 value, u32 L)` → bool | `unitSet`; no row required, but the changed-key gate (§1.5 step 6) needs one |
+| 1250 | AddWideUnitStat | `(Unit*, u32 statId, i32 delta, u32 L)` → void | `unitAdd`; no row required |
 | 1251 | ClearWideListStats | `(u8 dataCtx, StatList*)` → void | repeatedly `listSet` the first base entry to 0 until baseStats is empty (each removal propagates) |
 | 1252 | ClearWideTrackedStats | `(Unit*)` → void | Clear `tracked` on the unit's list. If extended, find the first modifier with `trackedMarker` and clear all its stats as in 1251. |
 | 1253 | ClampWideUnitResources | `(Unit*)` → void | Null unit or no stat list → nothing. For the pairs (10, 11), (8, 9), (6, 7) in that order: `cur = eff(cur, 0)`, `max = eff(max, 0)`, both with fMin; an absent entry reads 0. If `max − cur < 0` (signed compare), call `unitAdd(cur, layer 0, max − cur)`. A unit with a current value but no max entry is therefore clamped to 0. |
@@ -536,8 +585,8 @@ All of these exports return `int32` unless noted. `L` denotes the layer argument
 | 1258 | RemoveWideDeathStats | `(Unit*)` → void | Only when the unit's list is extended. Walk modifiers. Remove a modifier when it is not item-owned, has none of the `deathKeep` bits, is not extended, and `game.fn.StatePersistsOnDeath(unit, stateId)` is 0. To remove: detach, set `disabledOrRemoved`, `game.fn.FreeStatList`, then restart the walk from the head. |
 | 1259 | ExpireWideUnitStats | `(Unit*, i32 frame, float elapsed)` → void | See §4.2 |
 | 1260 | VisitWideUnitStats | `(Unit*, Visitor* v)` → void | Call `game.fn.VisitorVisit(v, entry)` for each effective entry in key order. When the visitor pointer carries a tag bit (the lowest bit set), the caller has requested automatic release: clear the tag, dispatch as normal, then return the result of `game.fn.ReleaseVisitor(v)`. |
-| 1261 | RefreshWideTimeStats | `(Unit*, StatList* list)` → void | Target = list if extended, else list.parent. For each base key whose row has `recomputeOnChange`, has op source or inputs, and has opStat1 ≠ none: if the key is absent from target.fullStats, write `computeOp`. |
-| 1262 | RefreshWideTimeDependencies | `(Unit* owner, Unit* source)` → void | Requires owner.type ≤ `game.const.UnitTypeMonster`. For each full stat of source whose row op is 6 or 7, recompute opStat1..3 on the owner's list (source = owner). |
+| 1261 | RefreshWideTimeStats | `(Unit*, StatList* list)` → void | Target = list if extended, else list.parent; nothing unless the target is extended. Take the keys of `list`'s effective array (not the target's) whose row has `recomputeOnChange`. For each whose row has `hasOpSource` or `hasOpInputs` and `opStat[0]` ≠ none: if the key is absent from target.fullStats, write `aggregate(target, s, l)` there (§1.4.4, no source). |
+| 1262 | RefreshWideTimeDependencies | `(Unit* owner, Unit* source)` → void | Requires owner.type ≤ `game.const.UnitTypeMonster`, an owner stat list, and an extended source stat list with full entries. For each of those entries whose row op is 6 or 7, and each `opStat` target up to the first none that has a row: write `aggregate(ownerList, t, 0)` to the owner's list (§1.4.4, source = owner). The targets are not run through `computeOp`. |
 | 1263 | AddWideListStats | `(u8 dataCtx, StatList* dst, StatList* src)` → void | For each nonzero src base entry, `AddWideListStat(dst, s, value, l)` |
 | 1265 | VisitWideQueuedStat | `(Unit*, void* ctx, u32 statId, Callback cb)` → void | If key (statId, 0) is in changedKeys and present in baseStats: `cb(unit, statId, value, ctx, 0)` |
 | 1266 | VisitWideChangedStats | `(Unit*, void* ctx, Callback cb)` → void | For each changed key: `cb(unit, statId, base value or 0, ctx, 0)` |
@@ -576,7 +625,7 @@ The walk covers the unit's modifier lists.
 | W4 | | SetWideListStat(value 0) on an absent key | false, no insert |
 | W5 | child list {(0,0)=5} attached to parent P | read P.full(0, 0) | 5. Detach → 0 |
 | W6 | `BlockStatDecrease(31, 0)` true; player has 31 = 100 | SetWideUnitStat(31, 90) | false, unchanged |
-| W7 | player 12 = 1 | AddWideUnitStat(12, +1) | gain queue {u, 12, 1}; changedKeys gains (12, 0) if the row has `queueChanged` |
+| W7 | player 12 = 1 | AddWideUnitStat(12, +1) | gain record {u, 12, 1} pushed to the event hub's stat-gain queue; changedKeys gains (12, 0) if the row has `queueChanged` |
 | W8 | life 500, maxlife 400 | ClampWideUnitResources | life 400 |
 | W9 | modifier with damage stat 21 = 10, attached active to P | Unpublish | true, P.full(21) drops by 10. A second Unpublish → false |
 | W10 | two timed modifiers with remaining 0.5 and 2.0 | Expire(frame 0, elapsed 1.0) | first removed, second has 1.0 |
@@ -585,8 +634,8 @@ The walk covers the unit's modifier lists.
 | W13 | modifier with stateId 50, `disabledOrRemoved` = false; suppress = true | SuppressWideStateStats | true; modifier detached, bit set, reattached |
 | W14 | player, 3 modifiers; first item-owned, second has `deathKeep`, third timed non-item no-persist | RemoveWideDeathStats | third removed; first two kept |
 | W15 | player, effective entries in key order: (6,0)=100, (7,0)=200, (8,0)=50 | VisitWideUnitStats(visitor) | visitor called 3 times in order (6,0), (7,0), (8,0) |
-| W16 | target list missing (0, 0) in fullStats; row has `recomputeOnChange` and opStat1 ≠ none | RefreshWideTimeStats | computeOp(0, 0) written |
-| W17 | owner has full stat (s, 0) with row op 6; opStat1 = 31 | RefreshWideTimeDependencies | recompute (31, 0) on owner |
+| W16 | plain list L under extended parent P; L.base (0,0) = 5, P.base empty, P.fullStats lacks (0,0); row 0 has `recomputeOnChange`, `hasOpInputs` with no records, `opStat[0]` = 31; L is P's only modifier | RefreshWideTimeStats(unit, L) | P.full(0,0) = 5; (31,0) not recomputed |
+| W17 | player owner; source's full stats hold (s,0) with row op 6 and `opStat` = {31, none}; `aggregate(owner list, 31, 0)` = 7 | RefreshWideTimeDependencies | owner list full (31,0) = 7; the targets and dependents of 31 are not recomputed |
 
 ## 5. Skills, cooldowns, masteries, requirements, prices (18 exports)
 
@@ -820,7 +869,7 @@ The stat-204 value packs `(max << 8) | current`.
 
 ## 6. Effects (9 exports)
 
-**Effect record (D2RLoader-owned).** Allocated with `game.fn.Allocate` and freed with `game.fn.Free`. Fields:
+**Effect record (D2RLoader-owned).** Allocated from the game allocator (`game.fn.default_allocator`: 0x40 bytes, alignment 16) and freed through it. Fields:
 - `type` (u8);
 - `state` (u8: bit 0 dispatching, bit 1 pending-delete);
 - `kind` (i32);
@@ -831,7 +880,7 @@ The stat-204 value packs `(max << 8) | current`.
 - `callback`;
 - `prev`, `next`.
 
-The records form a doubly-linked chain headed at `list.effects`. New records go at the head.
+The records form a doubly-linked chain headed at `game.field.Unit.effects(unit)`. New records go at the head. With `game.field.Unit.effects` unbound (or the layout blocked), 1303 returns 0 and allocates nothing, and 1304 to 1307 find no records; the first touch logs "Wide stats: game.field.Unit.effects is not bound. Reads of it give 0 and writes to it are dropped." An allocation failure makes 1303 return 0.
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
@@ -880,6 +929,8 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 
 ### 6.2 Timed stat effect
 
+**Fail closed.** With `game.const.StatListCreateTimed` unbound, 1311 returns 0 before it touches the unit or creates a list, and logs once: "Wide stats: Timed stat effects is disabled: game.const.StatListCreateTimed is not bound. Calls to it do nothing and return 0." A timed list built with flags 0 would never expire, so a silent default is worse than doing nothing.
+
 1. `e.stateId` must be below the States row count, else 0.
 2. Locate the state's existing modifier list on `e.unit` (`game.fn.FindStateList`, or `game.fn.FindStateListAlt` for states that `game.fn.StateUsesAltList(dataCtx, stateId)` marks).
 3. When that list has the same stateId and skill, and `e.level` equals its level:
@@ -912,6 +963,12 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 | E15 | a callback dispatches the same event again | DispatchWideEffects | the record is flagged dispatching during its call, so the nested dispatch skips it |
 | E16 | the callback or the hook object throws | DispatchWideEffects | the record is no longer dispatching: it dispatches again, and FreeWideEffects frees it |
 | E17 | the call throws on a record that is pending-delete or one-shot | DispatchWideEffects | the record is freed |
+| E18 | a unit with a null stat list | RegisterWideEffect | 1; the record is on `Unit.effects` |
+| E19 | the game allocator is a counting stand-in | RegisterWideEffect, then UnregisterWideEffects | one allocation of 0x40 bytes at alignment 16; one free through the allocator |
+| E20 | the allocator fails | RegisterWideEffect | 0; the chain is unchanged |
+| E21 | `game.field.Unit.effects` unbound | 1303 to 1307, twice each | 1303 returns 0 with no allocation; no callback runs; exactly one log line names the field |
+| E22 | `game.const.StatListCreateTimed` unbound | ApplyWideTimedStatEffect, twice | 0; no list is created; one log line |
+| E23 | one of `UnitTypePlayer`, `UnitTypeMonster`, `CrushingBlowPlayerDivisor`, `CrushingBlowMonsterDivisor` unbound | ApplyWideCrushingBlow, twice | 0; the defender's life is unchanged; one log line names the binding |
 
 ## 7. Combat and missile (4 exports)
 
@@ -948,6 +1005,8 @@ Each set uses `listSet` with the corresponding `DamageBlock` field. The field �
 5. A line is emitted when the debug level is 1, or when it is 2 and the line's unit (attacker for line 1, defender for line 2) is null or a player. Emitting appends to the core ring buffer (128 lines × 1023 characters; CR and LF become spaces; when full, the oldest line is overwritten) and calls `game.fn.Log("Combat", "D2Game/Debug", line)`.
 
 ### 7.3 Crushing blow
+
+**Fail closed.** With `game.const.UnitTypePlayer`, `UnitTypeMonster`, `CrushingBlowPlayerDivisor` or `CrushingBlowMonsterDivisor` unbound, 1312 returns 0 without reading or writing the defender, and logs once: "Wide stats: Crushing blow is disabled: <name> is not bound. Calls to it do nothing and return 0." The compat routine is a simplification of the game's: it takes the monster divisor for hirelings and reads the resist from the damage block.
 
 Contract: apply the crushing-blow life reduction for `d` to `defender` through `unitSet(defender, 6, …)` and log it through §7.2.
 
@@ -1020,6 +1079,7 @@ Let `s = (key >> 32) & 0xFFFF` and `l = (u32)key`.
 | 97, 107 | **Skill grant.** When `newValue` becomes positive and no skill exists for `l`: `game.fn.AddUnitSkill(unit, l, 0, 0, coreSourceTag, game.const.AddSkillLine97)`. When `newValue == 0` and no bonus remains (mirror of §8.1 logic): `game.fn.RemoveUnitSkill(unit, l, coreSourceTag, game.const.RemoveSkillLine97)`. After either, `game.fn.SendSkillSync(client, unit, l)`. |
 | 83, 188 | **Skill-set refresh.** `game.fn.RecalcUnitSkills(unit)` to reflect the changed class-skill or tab-skill bonus. |
 | 126, 127 | **Skill-bonus refresh.** `game.fn.RecalcSkillBonuses(unit)` to reflect the changed all-skills or elemental-skills bonus. |
+| 7, 9, 11 | **Current vital rescale.** When `oldValue != newValue` and `oldValue > 0`: read the current stat `c = s - 1` (6, 8 or 10) at layer 0 through the effective read with fMin; when it is positive, compute in f32 `scaled = f32(cur) * (f32(newValue) / f32(max(oldValue, 256)))`. The result is `trunc(scaled)` when `2 <= scaled < 2^31`, otherwise 1, then capped at `newValue`. Write it with unitSet(unit, c, 0, result), so the decrease veto, the change-queue rule and the stat-gain push apply. The state toggle below still runs. |
 | Stats whose `row.linkedState` is set | **State toggle.** `newValue ≠ 0` → `game.fn.SetUnitState(unit, row.linkedState, 1)`; `newValue == 0` → `game.fn.SetUnitState(unit, row.linkedState, 0)`. |
 | other | No additional server reaction beyond the item-event linkage. |
 
@@ -1189,7 +1249,7 @@ The **varuint** encoding:
 
 | Ord | Export | Signature | Behaviour |
 |---|---|---|---|
-| 1330 | SendWideItemStatUpdate | `(Client* c, Unit* item, u8 flag, u32 statId, i32 value, u32 layer)` → i32 | Null c or item → 0. Encode with unitId = item.id into a 32-byte buffer. On encode failure → 0. Else return `game.fn.SendToClient(c, buf, len)`. |
+| 1330 | SendWideItemStatUpdate | `(Client* c, Unit* item, u8 flag, u32 statId, i32 value, u32 layer)` → i32 | Null c or item → 0. Encode with unitId = item.id into a 32-byte buffer. On encode failure → 0. Else return `game.fn.send_to_client(c, buf, len)`. |
 | 1331 | AssignAndSendWideItemStatUpdate | `(Unit* item, Client* c, bool flag, u32 statId, i32 value, u32 layer)` → i32 | Requires item.type == `game.const.UnitTypeItem` and statId < 32768, else 0. `unitSet(item, statId, layer, value)`. Then, if c is non-null, encode and send as in 1330. |
 | 1333 | ReceiveWideItemStatPacket | `(const u8* pkt)` → void | Null → ignore. Length = pkt[1]. Decode strictly (§10.2), then apply (§10.3). |
 
@@ -1235,11 +1295,11 @@ Decoding rules: `sendBits` must be 1..32 and `sendParamBits` ≤ 32; when `sendB
 ### 10.4 State-stat send (D2RLoader wire format)
 
 `send(unit, c, all)`:
-1. Null unit or c, no stat list, or no data tables → false. With `n` = States row count: n > 32768 → false (when n ≠ 0).
-2. The visit set is the unit's active-state bitset when all, else its changed-state bitset (`game.field.StatList.activeStates`, `game.field.StatList.changedStates`; each is an array of `ceil(n / game.const.StateBitsetWordBits)` words, tested with `game.fn.StateBitsetTest(bitset, stateId)`).
-3. For each visited stateId (ascending) below n whose States row is not flagged `game.field.StatesRow.noSend`:
+1. Null unit or c, missing `StatesRow.flags` / `states_flag_nosend` / `StateBitsetMaxWords` binding, no stat list, or no data tables → false. With `n` = States row count: `n <= 0`, `n > 32768`, `StateBitsetMaxWords <= 0`, or `ceil(n / 32) > StateBitsetMaxWords` → false.
+2. The visit set is the unit's active-state bitset when all, else its changed-state bitset. Both live inline in the stat list as arrays of `ceil(n / 32)` u32 words: the active set starts at `game.field.StatList.activeStates`, and the changed set follows it directly. Bit `s` is bit `s % 32` of word `s / 32`. The send only reads them; it never clears the changed set.
+3. For each visited stateId (ascending) below n whose States row does not have the `game.const.states_flag_nosend` bit set in `game.field.StatesRow.flags`:
    - **Inactive** (bit clear in the active set): `game.fn.SendStateOff(c, unit.type, unit.id, stateId)`.
-   - **Active:** unit.type must be ≤ `game.const.UnitTypeMaxForStateSend`, else return false. Take the base entries of `game.fn.FindStateList(unit, stateId)` (none when absent). Build the packet: byte 0 = 168; byte 1 = unit.type; byte 2 = total length; bytes 3–4 = stateId (u16 LE); bytes 5–8 = unit.id (u32 LE); a run from byte 9 (244 bytes available). For each entry: statId ≥ 32768 or ≥ row count → return false. Skip entries whose `sendBits` is 0. Write as the run format; before writing, clamp a value when `sendBits < 32`: Signed → `[−2^(b−1), 2^(b−1) − 1]`; unsigned → `≤ 0 → 0`, else `min(value, 2^b − 1)`. Append the terminator. Length = bytes used + 9. `game.fn.SendToClient(c, pkt, length)`.
+   - **Active:** unit.type must be ≤ `game.const.UnitTypeMaxForStateSend`, else return false. Take the base entries of `game.fn.FindStateList(unit, stateId)` (none when absent). Build the packet: byte 0 = 168; byte 1 = unit.type; byte 2 = total length; bytes 3–4 = stateId (u16 LE); bytes 5–8 = unit.id (u32 LE); a run from byte 9 (244 bytes available). For each entry: statId ≥ 32768 or ≥ row count → return false. Skip entries whose `sendBits` is 0. Write as the run format; before writing, clamp a value when `sendBits < 32`: Signed → `[−2^(b−1), 2^(b−1) − 1]`; unsigned → `≤ 0 → 0`, else `min(value, 2^b − 1)`. Append the terminator. Length = bytes used + 9. `game.fn.send_to_client(c, pkt, length)`.
 4. Return true. A failure part-way returns false; packets already sent stay sent.
 
 ### 10.5 State-stat receive
@@ -1272,11 +1332,16 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 
 ### 10.7 Monster spawn validation
 
-1. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`. It must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` and equal the actual packet length.
-2. `monClass` = the unsigned integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; must be < 32768 and below the MonStats row count. Its MonStats2 row (via `game.field.MonStatsRow.statsIndex`) supplies the component counts, or is absent.
-3. dataCtx: from `game.fn.GameOfThread()` when it resolves a game, else from `game.var.CurrentClient`; neither → false.
-4. Init a BitReader at byte `game.const.MonsterSpawnHeaderStart`: `buffer` = pkt + that offset, `byteCursor` = that offset, `bitCursor` = 0, `bitLen` = total length × 8. Read the game's spawn header with `game.fn.SkipMonsterSpawnHeader(reader, componentCounts)`. It fails when the header needs component counts and the MonStats2 row is absent, or on any read overrun.
-5. Read the §10.6 section with the reader rules, without applying it. Return its result.
+1. The packet starts with `game.const.MonsterSpawnPacketId`. Total length = `pkt[game.const.MonsterSpawnLengthOffset]`; it must be within `[game.const.MonsterSpawnMinLength, game.const.MonsterSpawnMaxLength]` (both inclusive; the game accepts at most 243 bytes) and must not be at or before `game.const.MonsterSpawnHeaderStart`.
+2. dataCtx: the data context of the unit `game.fn.client_player_by_index(game.fn.client_local_player_index())`. With no local player, the byte at `game.field.launch_params.data_ctx` of `game.fn.get_launch_parameters()`. Neither → false.
+3. `monClass` = the signed integer at `pkt[game.const.MonsterSpawnClassOffset]` of width `game.const.MonsterSpawnClassWidth`; it must be ≥ 0 and below `game.field.data_tables.monstats_count`. The 16 component counts are the bytes at `game.field.MonStats2Row.componentCounts` of `game.fn.MonStats2RowOfClass(dataCtx, monClass)`; with no row there are no counts.
+4. Read the spawn header yourself, from a bit reader over the bytes from `game.const.MonsterSpawnHeaderStart` to the total length (cursor 0, least significant bit first, any overrun fails):
+   - 4 bits.
+   - 1 bit A. When A is set, the counts must exist (else false); read 16 fields, field `i` being `bitlength(counts[i] − 1)` bits when `counts[i] > 2`, else 1 bit.
+   - 1 bit B. When B is set: 7 one-bit reads, the third being flag D, then 16 bits if D is set; then up to 10 reads of 8 bits that stop at the first zero (ten non-zero reads fail); then 16 bits; then 1 bit E, and 32 bits if E is set.
+   - 1 bit F. When F is set: 2, 2, 4 and 1 bits.
+   - 1 bit G. When G is set: 31 bits.
+5. Read the §10.6 section from there without applying it: the stream's bit length must be below `game.const.WideStatSectionMaxBits` and its byte cursor below `game.const.WideStatSectionMaxBytes`. Return its result.
 
 **Test vectors**
 
@@ -1297,8 +1362,11 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | P13 | monster reader of P11's output | ReadWideMonsterStatSection | true, no list created |
 | P14 | monster spawn packet with valid header, empty §10.6 section | ValidateWideMonsterSpawnPacket | true |
 | P15 | monster spawn packet with pkt[0] ≠ game.const.MonsterSpawnPacketId | ValidateWideMonsterSpawnPacket | false |
-| P16 | monster spawn packet with monClass ≥ MonStats row count | ValidateWideMonsterSpawnPacket | false |
-| P17 | player; changed-state bitset has bit 9 set; state 9 modifier list has base entry (31, 0) = 50, row sendBits 8, no param bits | SendChangedWideStateStats | one state-stat packet for state 9 containing (31, 0) = 50; changed bitset cleared |
+| P16 | monster spawn packet with monClass negative or ≥ MonStats row count | ValidateWideMonsterSpawnPacket | false |
+| P16a | header with flag A set and no MonStats2 row | ValidateWideMonsterSpawnPacket | false |
+| P16b | header whose optional blocks A, B, D, E, F and G are set, the byte list holding 9 non-zero bytes | ValidateWideMonsterSpawnPacket | true; with 10 non-zero bytes, false |
+| P16c | no local player; launch parameters give dataCtx 5 | ValidateWideMonsterSpawnPacket | true, and the MonStats2 lookup uses dataCtx 5 |
+| P17 | player; active bitset has bit 9; changed bitset has bits 9 and 10; state 10 row has the no-send bit; state 9 modifier list has base entry (31, 0) = 50, row sendBits 8, no param bits | SendChangedWideStateStats | one state-stat packet for state 9 containing (31, 0) = 50; nothing for state 10; both bitsets unchanged |
 | P18 | item with stat 72 value 100; encode flag 1, stat 72, value 100, layer 0 | AssignAndSendWideItemStatUpdate | unitSet(item, 72, 0, 100); packet sent to client |
 | N1 | player unit, stat 89, newValue 50 | OnWideClientStatChanged | ClientSetLightRadius(unit, 50) called |
 | N2 | player unit, stat 90, newValue 0 | OnWideClientStatChanged | ClientSetLightColor(light, DefaultLightColor >> 16, DefaultLightColor >> 8) |
@@ -1306,6 +1374,9 @@ Source and target list: `game.fn.FindModifierList(unit, 0, game.const.StatListFl
 | N4 | server, stat with linkedState 42, newValue 3 | OnWideServerStatChanged | SetUnitState(unit, 42, 1) |
 | N5 | server, stat 83, newValue changes | OnWideServerStatChanged | RecalcUnitSkills(unit) called |
 | N6 | server cooldown report, frame 100, entry skill 9 value 500 | AppendWideServerCooldowns | record {1, 9, 400, 0} pushed via game.fn.PushCooldownReport |
+| N7 | server, player life 1000, stat 7 changes 1000 → 1030; mana 100, stat 9 changes 100 → 200; stamina 50, stat 11 changes 40 → 45 (life and stamina in 1/256 units) | OnWideServerStatChanged | life 1030; mana 78 (old below 256 divides by 256); stamina capped at 45; old 0 or old == new leaves the current value |
+| N8 | server, current life 0, stat 7 doubles; stamina 3, stat 11 changes 1000 → 100 | OnWideServerStatChanged | life stays 0; stamina 1 |
+| N9 | server, stat 7 halves while BlockStatDecrease vetoes stat 6 | OnWideServerStatChanged | current life unchanged |
 
 ## 11. Export coverage checklist (103)
 

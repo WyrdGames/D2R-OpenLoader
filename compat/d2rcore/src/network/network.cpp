@@ -9,6 +9,7 @@
  */
 
 #include "network.hpp"
+#include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 
 #include <algorithm>
@@ -27,6 +28,29 @@ extern "C" const ol_cr_required_binding_t ol_cr_network_required[] = {
     {"game.field.session.kind", OL_CR_BIND_FIELD},
     {"game.field.session.connection", OL_CR_BIND_FIELD},
     {"game.const.session_kind_tcpip", OL_CR_BIND_CONST},
+    /* The game's original of every wrapper export: with one unbound, the host does not attach. */
+    {"game.fn.orig_AddPlayerToGame", OL_CR_BIND_FN},
+    {"game.fn.orig_BeginActiveGameShutdown", OL_CR_BIND_FN},
+    {"game.fn.orig_CopyTcpSocketPendingReadCallbackRetained", OL_CR_BIND_FN},
+    {"game.fn.orig_DestroyTcpSocketPendingReadCallbackRetained", OL_CR_BIND_FN},
+    {"game.fn.orig_DisplayServerChatMessage", OL_CR_BIND_FN},
+    {"game.fn.orig_DisplayServerSystemMessage", OL_CR_BIND_FN},
+    {"game.fn.orig_HandleClientEndGameCommand", OL_CR_BIND_FN},
+    {"game.fn.orig_HandleServerControlPacket", OL_CR_BIND_FN},
+    {"game.fn.orig_MoveTcpSocketPendingReadCallbackRetained", OL_CR_BIND_FN},
+    {"game.fn.orig_NotifyServerListenerFailed", OL_CR_BIND_FN},
+    {"game.fn.orig_NotifyServerListenerReady", OL_CR_BIND_FN},
+    {"game.fn.orig_ProcessTcpSocketPendingReadsSynchronized", OL_CR_BIND_FN},
+    {"game.fn.orig_PushChatEntry", OL_CR_BIND_FN},
+    {"game.fn.orig_ReceiveServerEndGame", OL_CR_BIND_FN},
+    {"game.fn.orig_RemoveClientFromGame", OL_CR_BIND_FN},
+    {"game.fn.orig_RequestActiveGameShutdown", OL_CR_BIND_FN},
+    {"game.fn.orig_ResetPacketStreamParser", OL_CR_BIND_FN},
+    {"game.fn.orig_SendActiveGameSessionPacket", OL_CR_BIND_FN},
+    {"game.fn.orig_SendServerDisconnectCommandByClientId", OL_CR_BIND_FN},
+    {"game.fn.orig_StopServerPacketQueueManager", OL_CR_BIND_FN},
+    {"game.fn.orig_UpdateClientsAndAutosave", OL_CR_BIND_FN},
+    OL_CR_FALLBACK_REQUIRED
     {nullptr, OL_CR_BIND_FN},
 };
 
@@ -82,6 +106,10 @@ static constexpr int D2rlChatKind = 210;
  * ═══════════════════════════════════════════════════════════════════════ */
 
 static const ol_cr_bindings_t *g_bindings = nullptr;
+
+using SetUnitStatFn = bool (*)(void *unit, uint32_t stat, int32_t value, uint32_t layer);
+static constexpr uint32_t SetUnitStatOrdinal = 1249;
+static SetUnitStatFn g_set_unit_stat = nullptr;
 
 static void *g_fn(const char *n) {
     return ol_cr_bindings_get_fn(g_bindings, n);
@@ -1692,30 +1720,26 @@ static void receive_stat_common(const uint8_t *packet, uint8_t expected_opcode,
     void *u = cpubs(lps());
     if (!u) return;
 
-    auto set_stat = reinterpret_cast<
-        void (*)(void *, intptr_t, int64_t, int64_t)>(
-        g_fn("game.fn.set_unit_base_stat"));
-    intptr_t scale = g_const("game.const.stat_fixed_point_scale");
+    SetUnitStatFn set_stat = g_set_unit_stat;
+    int64_t scale = g_const("game.const.stat_fixed_point_scale");
+    auto scaled = [scale](uint32_t v) { return static_cast<int32_t>(static_cast<int64_t>(v) * scale); };
+    auto stat_id = [](const char *n) { return static_cast<uint32_t>(g_const(n)); };
 
     if (is_big || is_medium) {
         if (set_stat) {
-            set_stat(u, g_const("game.const.stat_life"),
-                     static_cast<int64_t>(life) * scale, 0);
-            set_stat(u, g_const("game.const.stat_mana"),
-                     static_cast<int64_t>(mana) * scale, 0);
-            set_stat(u, g_const("game.const.stat_stamina"),
-                     static_cast<int64_t>(stamina) * scale, 0);
+            set_stat(u, stat_id("game.const.stat_life"), scaled(life), 0);
+            set_stat(u, stat_id("game.const.stat_mana"), scaled(mana), 0);
+            set_stat(u, stat_id("game.const.stat_stamina"), scaled(stamina), 0);
         }
         if (is_big && set_stat) {
-            set_stat(u, g_const("game.const.stat_life_regen"),
-                     lifeRegen, 0);
-            set_stat(u, g_const("game.const.stat_mana_regen"),
-                     manaRegen, 0);
+            set_stat(u, stat_id("game.const.stat_life_regen"),
+                     static_cast<int32_t>(lifeRegen), 0);
+            set_stat(u, stat_id("game.const.stat_mana_regen"),
+                     static_cast<int32_t>(manaRegen), 0);
         }
     } else {
         if (set_stat)
-            set_stat(u, g_const("game.const.stat_stamina"),
-                     static_cast<int64_t>(stamina) * scale, 0);
+            set_stat(u, stat_id("game.const.stat_stamina"), scaled(stamina), 0);
     }
 
     intptr_t s_limit = g_const("game.const.signed_delta_limit");
@@ -2252,6 +2276,9 @@ bool ol_cr_register_network(ol_cr_export_table_t *exports,
     if (!exports || !bindings) return false;
     g_bindings = bindings;
     reset_state();
+    // The game's own set-stat entry is a thunk into this export, so take it from the table.
+    g_set_unit_stat = reinterpret_cast<SetUnitStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, SetUnitStatOrdinal));
 
 #define REG(ord, name, fn) \
     ol_cr_export_table_register(exports, ord, name, \

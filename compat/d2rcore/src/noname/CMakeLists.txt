@@ -17,7 +17,7 @@ if(MSVC)
   target_sources(ol_cr_noname PRIVATE noname_inventory_grid.asm noname_1072.asm noname_1106.asm noname_1344.asm)
 endif()
 
-target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam ol_cr_network ol_cr_stash)
+target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam ol_cr_network ol_cr_stash ol_cr_kernel32)
 
 target_include_directories(ol_cr_noname
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"

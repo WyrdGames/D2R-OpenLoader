@@ -48,8 +48,9 @@ if(OPENLOADER_WINDOWS_TARGETS)
     file(GENERATE OUTPUT "${header}" CONTENT "${lines}")
 
     add_executable(ol_host_contract_tests host_contract_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
-    target_include_directories(ol_host_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
-    target_link_libraries(ol_host_contract_tests PRIVATE ol_core)
+    target_include_directories(ol_host_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests"
+        "${PROJECT_SOURCE_DIR}/compat/d2rcore/tests/handoff" "${PROJECT_SOURCE_DIR}/core/include")
+    target_link_libraries(ol_host_contract_tests PRIVATE ol_core ol_mapper_core ol_cr_handoff ol_cr_pluginsdk)
     target_compile_options(ol_host_contract_tests PRIVATE /W4 /permissive- /utf-8)
     target_compile_definitions(ol_host_contract_tests PRIVATE "HOST_FIXTURE_PATHS_HEADER=\"${header}\"")
     foreach(name IN LISTS OL_HOST_FIXTURES)
@@ -59,13 +60,116 @@ if(OPENLOADER_WINDOWS_TARGETS)
     set(OL_HOST_CONTRACTS
         lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh16_vfs
         cf02_typed_config cf03_loader_settings svc1_lifecycle svc13_thread svc2_resource svc9_21_tables
-        seam_unsupported_ids seam_owner_resolver seam_unload_order seam_abi_probe
+        seam_unsupported_ids svc_enablement_gate svc_family_teardown seam_owner_resolver seam_unload_order seam_abi_probe
+        scopes_from_launch launch_mod_flag
     )
     foreach(scenario IN LISTS OL_HOST_CONTRACTS)
         add_test(NAME contract.host.${scenario} COMMAND ol_host_contract_tests ${scenario})
         set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
+
+    set(OL_HOST_FIXTURE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/family_ui_fixture.cpp")
+    ol_add_host_fixture(input ID "fx.input")
+    add_executable(ol_family_ui_contract_tests family_ui_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_ui_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests" "${PROJECT_SOURCE_DIR}/core/host/src/families")
+    target_link_libraries(ol_family_ui_contract_tests PRIVATE ol_core ol_frontend_input ol_frontend_panel ol_frontend_widget)
+    target_compile_options(ol_family_ui_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(ol_family_ui_contract_tests PRIVATE
+        "FAMILY_UI_FIXTURE_DLL=L\"$<TARGET_FILE:ol_host_fixture_input>\""
+        "FAMILY_UI_WORK_DIR=L\"${CMAKE_CURRENT_BINARY_DIR}/family-ui-work\"")
+    add_dependencies(ol_family_ui_contract_tests ol_host_fixture_input)
+    foreach(scenario IN ITEMS missing_symbol no_symbol_table full_resolver key_dispatch bindings_file
+            panel_missing_symbol widget_missing_symbol ui_no_symbol_table ui_full_resolver panel_bind_no_page panel_filter panel_present
+            widget_calls panel_backend)
+        add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
+        set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
+    set(OL_HOST_FIXTURE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/family_data_fixture.cpp")
+    ol_add_host_fixture(tables ID "fx.tables")
+    add_executable(ol_family_data_contract_tests family_data_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_data_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
+    target_link_libraries(ol_family_data_contract_tests PRIVATE ol_core)
+    target_compile_options(ol_family_data_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(ol_family_data_contract_tests PRIVATE
+        "FAMILY_DATA_FIXTURE_DLL=L\"$<TARGET_FILE:ol_host_fixture_tables>\""
+        "FAMILY_DATA_WORK_DIR=L\"${CMAKE_CURRENT_BINARY_DIR}/family-data-work\"")
+    add_dependencies(ol_family_data_contract_tests ol_host_fixture_tables)
+    foreach(scenario IN ITEMS unbacked packed_tables missing_txt game_runtime data_missing_symbol data_tables)
+        add_test(NAME contract.family_data.${scenario} COMMAND ol_family_data_contract_tests ${scenario})
+        set_tests_properties(contract.family_data.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
+    add_executable(ol_family_overlay_contract_tests family_overlay_tests.cpp
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests/test_main.cpp" "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_overlay_contract_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests" "${PROJECT_SOURCE_DIR}/core/host/tests")
+    target_link_libraries(ol_family_overlay_contract_tests PRIVATE ol_core ol_frontend_overlay ol_gamedata)
+    target_compile_options(ol_family_overlay_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS family_overlay_missing_symbol family_overlay_frame_reaches_game)
+        add_test(NAME contract.host.${scenario} COMMAND ol_family_overlay_contract_tests ${scenario})
+        set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
+    add_executable(ol_family_network_contract_tests family_network_tests.cpp
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests/test_main.cpp" "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_network_contract_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests" "${PROJECT_SOURCE_DIR}/core/host/tests"
+        "${PROJECT_SOURCE_DIR}/core/host/src/families")
+    target_link_libraries(ol_family_network_contract_tests PRIVATE ol_core ol_frontend_network ol_gamedata)
+    target_compile_options(ol_family_network_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS family_network_missing_symbol family_network_versions_and_teardown
+            family_network_local_and_framing family_network_packet_routing_and_malformed family_network_peer_player)
+        add_test(NAME contract.host.${scenario} COMMAND ol_family_network_contract_tests ${scenario})
+        set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
+    # The localization family over fake compat string lookups.
+    add_executable(ol_host_family_localization_tests family_localization_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_host_family_localization_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests")
+    target_link_libraries(ol_host_family_localization_tests PRIVATE ol_core)
+    target_compile_options(ol_host_family_localization_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS no_symbols_unavailable any_missing_lookup_symbol_unavailable lookups_reach_compat
+            plugin_strings_reach_store missing_plugin_string_symbol_still_serves teardown_restores_defaults)
+        add_test(NAME contract.host.family_localization.${scenario} COMMAND ol_host_family_localization_tests ${scenario})
+        set_tests_properties(contract.host.family_localization.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
+    # The item family over a fake game-symbol resolver.
+    add_executable(ol_host_family_items_tests family_items_tests.cpp)
+    target_link_libraries(ol_host_family_items_tests PRIVATE ol_gamedata_test_support)
+    target_compile_options(ol_host_family_items_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS FullResolverEnablesItemInteraction AnyMissingSymbolDisablesAffectedServices
+            FullResolverEnablesInventory NoRuntimeEnablesNothing GridEventReachesListener InventoryQueriesReachFakeGame)
+        add_test(NAME contract.host.family_items.${scenario} COMMAND ol_host_family_items_tests ${scenario})
+        set_tests_properties(contract.host.family_items.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
+
+    # Item (service 15) over a fake game-symbol resolver.
+    add_executable(ol_host_family_item15_tests family_item15_tests.cpp)
+    target_link_libraries(ol_host_family_item15_tests PRIVATE ol_gamedata_test_support)
+    target_compile_options(ol_host_family_item15_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS FullResolverEnablesItem15 AnyMissingSymbolLeavesItem15Unavailable
+            NoRuntimeEnablesNothing DispatchesItemCallsToFakeGame)
+        add_test(NAME contract.host.family_item15.${scenario} COMMAND ol_host_family_item15_tests ${scenario})
+        set_tests_properties(contract.host.family_item15.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
 endif()
+
+# The host wire (game symbols and game events), header-only on every platform.
+add_executable(ol_host_wire_contract_tests host_wire_tests.cpp)
+target_include_directories(ol_host_wire_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/include")
+target_link_libraries(ol_host_wire_contract_tests PRIVATE ol_seam_headers)
+target_compile_features(ol_host_wire_contract_tests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(ol_host_wire_contract_tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(ol_host_wire_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
+endif()
+foreach(scenario IN ITEMS game_symbols event_hub_fan_out)
+    add_test(NAME contract.host_wire.${scenario} COMMAND ol_host_wire_contract_tests ${scenario})
+    set_tests_properties(contract.host_wire.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+endforeach()
 
 # Open API v1 contract tests (detail store, events, leases, console, dispatch).
 add_executable(ol_api_contract_tests

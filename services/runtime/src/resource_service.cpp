@@ -444,10 +444,6 @@ ResourceServiceProvider::ReadStatus ResourceServiceProvider::ReadVirtual(std::st
 	if (path.empty()) {
 		return ReadStatus::InvalidPath;
 	}
-	if (const Bytes registered = Resolve(path)) {
-		out = *registered;
-		return ReadStatus::Ok;
-	}
 	HostVfsFn             vfs;
 	std::filesystem::path directory;
 	{
@@ -455,14 +451,16 @@ ResourceServiceProvider::ReadStatus ResourceServiceProvider::ReadVirtual(std::st
 		vfs       = hostVfs_;
 		directory = dataDirectory_;
 	}
+	bool vfsNotFound = false;
+	bool unavailable = false;
 	if (vfs) {
-		bool unavailable = false;
-		// Size first, then the bytes; the file may change between the two calls.
+		// Precedence: active mod (host VFS) before plugin resources (mod then global) and plain data files.
 		for (int attempt = 0; attempt < 3; ++attempt) {
 			size_t     size   = 0;
 			const auto status = static_cast<int32_t>(vfs(path.c_str(), nullptr, 0, &size));
 			if (status == OL_ERR_NOT_FOUND) {
-				return ReadStatus::NotFound;
+				vfsNotFound = true;
+				break;
 			}
 			if (status == OL_ERR_UNAVAILABLE) {
 				unavailable = true;
@@ -483,7 +481,8 @@ ResourceServiceProvider::ReadStatus ResourceServiceProvider::ReadVirtual(std::st
 			}
 			out.clear();
 			if (got == OL_ERR_NOT_FOUND) {
-				return ReadStatus::NotFound;
+				vfsNotFound = true;
+				break;
 			}
 			if (got == OL_ERR_UNAVAILABLE) {
 				unavailable = true;
@@ -493,9 +492,16 @@ ResourceServiceProvider::ReadStatus ResourceServiceProvider::ReadVirtual(std::st
 				return ReadStatus::Failed;
 			}
 		}
-		if (!unavailable) {
+		if (!vfsNotFound && !unavailable) {
 			return ReadStatus::Failed;
 		}
+	}
+	if (const Bytes registered = Resolve(path)) {
+		out = *registered;
+		return ReadStatus::Ok;
+	}
+	if (vfsNotFound) {
+		return ReadStatus::NotFound;
 	}
 	// Plain file: "data/a/b" under the data directory is <directory>/a/b.
 	if (directory.empty()) {

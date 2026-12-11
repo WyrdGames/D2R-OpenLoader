@@ -203,6 +203,22 @@ typedef int32_t (OL_CALL *ol_vfs_read_fn)(
     size_t* outBytesRead,
     void* userData);
 
+typedef enum ol_symbol_kind {
+    OL_SYM_FN = 1,    /* address of a game function */
+    OL_SYM_FIELD = 2, /* position of a member inside a game object */
+    OL_SYM_CONST = 3, /* a game constant */
+    OL_SYM_VAR = 4    /* address of a game global */
+} ol_symbol_kind_t;
+
+typedef enum ol_symbol_status {
+    OL_SYM_OK = 0,        /* *outValue is set */
+    OL_SYM_NOT_FOUND = 1, /* no `name` of this kind; *outValue is untouched */
+    OL_SYM_BAD_ARGS = 2   /* null name or outValue, or unknown kind */
+} ol_symbol_status_t;
+
+/* Returns an ol_symbol_status_t; called from any thread, and a name's answer is fixed for the session. */
+typedef int32_t (OL_CALL *ol_resolve_game_symbol_fn)(const char* name, uint32_t kind, uint64_t* outValue, void* userData);
+
 /* ---- Attach input -------------------------------------------------------- */
 
 typedef struct ol_host_attach_info {
@@ -228,6 +244,7 @@ typedef struct ol_host_services {
     ol_log_fn logSink;                       /* NULL = core logs to stderr */
     ol_post_game_thread_fn postToGameThread; /* NULL = unavailable */
     ol_vfs_read_fn vfsRead;                  /* NULL = plain files only */
+    ol_resolve_game_symbol_fn resolveGameSymbol; /* NULL = no game symbols */
     /* Later versions append optional per-area backends here. */
 } ol_host_services;
 
@@ -237,6 +254,30 @@ typedef void (OL_CALL *ol_frame_cb)(uint64_t frameIndex) OL_NOEXCEPT_TYPE;
 typedef void (OL_CALL *ol_ui_frame_cb)(uint64_t frameIndex) OL_NOEXCEPT_TYPE;
 typedef void (OL_CALL *ol_game_lifecycle_cb)(uint32_t sessionId) OL_NOEXCEPT_TYPE;
 typedef void (OL_CALL *ol_shutdown_cb)(void) OL_NOEXCEPT_TYPE;
+
+/* An item activated in a game grid; the host sets structSize (>= V1 size). */
+typedef struct ol_item_grid_event {
+    uint32_t structSize;
+    uint32_t flags;
+    void* player;         /* the game's player unit */
+    void* item;           /* the game's item unit */
+    uint32_t action;      /* the plugin SDK's ItemInteractions action value */
+    uint32_t inputSource; /* the plugin SDK's ItemInteractions input source value */
+    uint32_t modifiers;
+    uint32_t container;   /* the plugin SDK's item container value */
+    int32_t inventoryPage;
+    int32_t cellX;
+    int32_t cellY;
+} ol_item_grid_event;
+
+/* Game events. A nonzero result means the core consumed the event and the host must not pass it on to the game. */
+typedef void (OL_CALL *ol_overlay_frame_cb)(void) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_key_event_cb)(uint32_t virtualKey, uint32_t down) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_ui_message_cb)(void* nativeMessage) OL_NOEXCEPT_TYPE;
+typedef int32_t (OL_CALL *ol_item_grid_event_cb)(const ol_item_grid_event* event) OL_NOEXCEPT_TYPE;
+/* clientId == OL_PLUGIN_PACKET_FROM_HOST means host->client; any other value is client->host. */
+#define OL_PLUGIN_PACKET_FROM_HOST 0xFFFFFFFFu
+typedef void (OL_CALL *ol_plugin_packet_cb)(uint32_t clientId, const uint8_t* packet, size_t size) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -250,6 +291,11 @@ typedef struct ol_core_callbacks {
     ol_game_lifecycle_cb onGameCreate;
     ol_game_lifecycle_cb onGameDestroy;
     ol_shutdown_cb onShutdown;
+    ol_overlay_frame_cb onOverlayFrame;    /* once per rendered overlay frame */
+    ol_key_event_cb onKeyEvent;            /* down is 1 on press, 0 on release */
+    ol_ui_message_cb onUiMessage;          /* a UI message the game is about to handle */
+    ol_item_grid_event_cb onItemGridEvent; /* before the game acts on the item */
+    ol_plugin_packet_cb onPluginPacket;    /* a plugin-channel packet; `packet` is valid during the call */
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */
@@ -260,6 +306,8 @@ typedef struct ol_core_callbacks {
     ((uint32_t)(offsetof(ol_host_services, vfsRead) + sizeof(ol_vfs_read_fn)))
 #define OL_CORE_CALLBACKS_V1_SIZE \
     ((uint32_t)(offsetof(ol_core_callbacks, onShutdown) + sizeof(ol_shutdown_cb)))
+#define OL_ITEM_GRID_EVENT_V1_SIZE \
+    ((uint32_t)(offsetof(ol_item_grid_event, cellY) + sizeof(int32_t)))
 
 /* True when `field` of the struct at `ptr` (of type `type`) lies inside the
  * struct's structSize, i.e. the writer knew about it. */
@@ -270,6 +318,7 @@ typedef struct ol_core_callbacks {
 OL_STATIC_ASSERT(OL_HOST_ATTACH_INFO_V1_SIZE == 64u, "ol_host_attach_info v1 layout changed");
 OL_STATIC_ASSERT(OL_HOST_SERVICES_V1_SIZE == 40u, "ol_host_services v1 layout changed");
 OL_STATIC_ASSERT(OL_CORE_CALLBACKS_V1_SIZE == 48u, "ol_core_callbacks v1 layout changed");
+OL_STATIC_ASSERT(OL_ITEM_GRID_EVENT_V1_SIZE == 52u, "ol_item_grid_event v1 layout changed");
 #endif
 
 /* ---- Exports of OpenLoaderCore.dll --------------------------------------- */

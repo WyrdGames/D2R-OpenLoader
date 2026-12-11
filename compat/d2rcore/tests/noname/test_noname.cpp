@@ -3804,7 +3804,8 @@ static void test_V15_Z03() {
     g_log_levels.clear();
     g_log_text.clear();
     CR_CHECK_EQ(bare_exports.find_by_ordinal<int32_t(int32_t, void*, void*)>(100)(5, &b, &c), static_cast<int32_t>(0));
-    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;ERROR;"));
+    CR_CHECK(g_log_text.find("MainInit: game.var.debug_disabled is unbound") != std::string::npos);
     CR_CHECK(g_log_text.find("MainInit: game.fn.client_main_loop is unbound") != std::string::npos);
 }
 
@@ -4391,8 +4392,91 @@ static void test_191_forwards_and_returns() {
     CR_CHECK(g_log_levels.empty());
 }
 
+struct PluginServerCall {
+    int calls = 0;
+    void* game = nullptr;
+    void* client = nullptr;
+    std::vector<uint8_t> bytes;
+    int result = 1;
+};
+PluginServerCall g_plugin_server_call;
+
+static int fake_plugin_channel_server_packet(void* game, void* client,
+                                             const uint8_t* packet, uint32_t size) {
+    g_plugin_server_call.calls++;
+    g_plugin_server_call.game = game;
+    g_plugin_server_call.client = client;
+    g_plugin_server_call.bytes.assign(packet, packet + size);
+    return g_plugin_server_call.result;
+}
+
+struct PluginClientCall {
+    int calls = 0;
+    std::vector<uint8_t> bytes;
+    int result = 1;
+};
+PluginClientCall g_plugin_client_call;
+
+static int fake_plugin_channel_client_packet(const uint8_t* packet, uint32_t size) {
+    g_plugin_client_call.calls++;
+    g_plugin_client_call.bytes.assign(packet, packet + size);
+    return g_plugin_client_call.result;
+}
+
+struct TestPacketSpan {
+    const uint8_t* begin;
+    const uint8_t* end;
+};
+
+struct DispatchCapture {
+    int calls = 0;
+    intptr_t last_a = 0;
+    std::vector<std::vector<uint8_t>> slices;
+    int32_t result = 0;
+};
+DispatchCapture g_outbound_capture;
+DispatchCapture g_inbound_capture;
+
+static void fake_capture_outbound(intptr_t a, intptr_t b, intptr_t, intptr_t) {
+    g_outbound_capture.calls++;
+    g_outbound_capture.last_a = a;
+    if (b != 0) {
+        TestPacketSpan span{};
+        std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
+        if (span.begin && span.end && span.end >= span.begin)
+            g_outbound_capture.slices.emplace_back(span.begin, span.end);
+    }
+}
+
+static int32_t fake_capture_inbound(intptr_t a, intptr_t b, intptr_t, intptr_t) {
+    g_inbound_capture.calls++;
+    g_inbound_capture.last_a = a;
+    if (b != 0) {
+        TestPacketSpan span{};
+        std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
+        if (span.begin && span.end && span.end >= span.begin)
+            g_inbound_capture.slices.emplace_back(span.begin, span.end);
+    }
+    return g_inbound_capture.result;
+}
+
+static std::vector<uint8_t> make_plugin_frame(std::initializer_list<uint8_t> payload) {
+    const uint16_t inner_len = static_cast<uint16_t>(5u + payload.size());
+    std::vector<uint8_t> out;
+    out.push_back(0xD0);
+    out.push_back(static_cast<uint8_t>(inner_len & 0xFFu));
+    out.push_back(static_cast<uint8_t>((inner_len >> 8) & 0xFFu));
+    out.push_back('D');
+    out.push_back('2');
+    out.push_back('R');
+    out.push_back('L');
+    out.push_back(0x01);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
 static void test_191_plugin_channel_guard() {
-    std::fprintf(stderr, "191: plugin-channel packets are dropped, not dispatched\n");
+    std::fprintf(stderr, "191: plugin-channel packets forward when bound, drop when unbound\n");
     reset_state();
     g_client_message = ClientMessageCall{};
     g_client_message.result = 4;
@@ -4408,9 +4492,9 @@ static void test_191_plugin_channel_guard() {
     auto fn = exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
 
     int game = 0, client = 0;
-    const uint8_t plugin[] = {0xD0, 0x20, 0x00, 'D', '2', 'R', 'L', 0x01};
-    CR_CHECK_EQ(fn(&game, &client, plugin, 8), 0);
-    CR_CHECK_EQ(fn(&game, &client, plugin, 8), 0);
+    const std::vector<uint8_t> plugin = make_plugin_frame({0xAA, 0xBB});
+    CR_CHECK_EQ(fn(&game, &client, plugin.data(), static_cast<int32_t>(plugin.size())), 0);
+    CR_CHECK_EQ(fn(&game, &client, plugin.data(), static_cast<int32_t>(plugin.size())), 0);
     CR_CHECK_EQ(g_client_message.calls, 0);
     CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
 
@@ -4420,6 +4504,165 @@ static void test_191_plugin_channel_guard() {
         CR_CHECK_EQ(fn(&game, &client, pkt, 2), 4);
     }
     CR_CHECK_EQ(g_client_message.calls, 3);
+
+    g_client_message = ClientMessageCall{};
+    g_client_message.result = 4;
+    g_plugin_server_call = PluginServerCall{};
+    g_plugin_server_call.result = 1;
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings bound = make_bindings();
+    bound.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    bound.set_fn("game.fn.server_dispatch_client_message",
+                 reinterpret_cast<void(*)(void)>(&fake_server_dispatch_client_message));
+    bound.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    bound.set_fn("core.fn.plugin_channel_server_packet",
+                 reinterpret_cast<void(*)(void)>(&fake_plugin_channel_server_packet));
+    ol::cr::ExportTable bound_exports;
+    ol_cr_register_noname(bound_exports.get(), bound.get());
+    auto bound_fn = bound_exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
+
+    CR_CHECK_EQ(bound_fn(&game, &client, plugin.data(), static_cast<int32_t>(plugin.size())), 1);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+    CR_CHECK(g_plugin_server_call.game == &game);
+    CR_CHECK(g_plugin_server_call.client == &client);
+    CR_CHECK(g_plugin_server_call.bytes == plugin);
+    CR_CHECK_EQ(g_client_message.calls, 0);
+    CR_CHECK(g_log_levels.empty());
+
+    const uint8_t normal[] = {0x03, 0x42};
+    CR_CHECK_EQ(bound_fn(&game, &client, normal, 2), 4);
+    CR_CHECK_EQ(g_client_message.calls, 1);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+}
+
+static void test_192_plugin_channel_client_packet() {
+    std::fprintf(stderr, "192: forwards 0xd0 D2RL v1 frames to core.fn.plugin_channel_client_packet\n");
+    reset_state();
+    g_plugin_client_call = PluginClientCall{};
+    g_plugin_client_call.result = 1;
+    g_frame_passthrough_result = true;
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    bind.set_fn("core.fn.is_loader_plugin_message",
+                reinterpret_cast<void(*)(void)>(&fake_is_plugin_msg_false));
+    bind.set_fn("core.fn.plugin_channel_client_packet",
+                reinterpret_cast<void(*)(void)>(&fake_plugin_channel_client_packet));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<bool(void*)>(192);
+    CR_CHECK(fn != nullptr);
+
+    const std::vector<uint8_t> frame = make_plugin_frame({0x01, 0x02, 0x03});
+    TestPacketSpan span{frame.data(), frame.data() + frame.size()};
+    CR_CHECK_EQ(fn(&span), true);
+    CR_CHECK_EQ(g_plugin_client_call.calls, 1);
+    CR_CHECK(g_plugin_client_call.bytes == frame);
+    CR_CHECK_EQ(g_frame_passthrough_calls, 0);
+
+    const uint8_t normal[] = {0x03, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70};
+    TestPacketSpan normal_span{normal, normal + sizeof(normal)};
+    CR_CHECK_EQ(fn(&normal_span), true);
+    CR_CHECK_EQ(g_plugin_client_call.calls, 1);
+    CR_CHECK_EQ(g_frame_passthrough_calls, 1);
+
+    std::vector<uint8_t> bad_version = frame;
+    bad_version[7] = 0x02;
+    TestPacketSpan bad_span{bad_version.data(), bad_version.data() + bad_version.size()};
+    CR_CHECK_EQ(fn(&bad_span), true);
+    CR_CHECK_EQ(g_plugin_client_call.calls, 1);
+    CR_CHECK_EQ(g_frame_passthrough_calls, 2);
+}
+
+static void test_193_plugin_channel_outbound() {
+    std::fprintf(stderr, "193: splits and forwards 0xd0 D2RL v1 frames when bound, passes through otherwise\n");
+    reset_state();
+    g_plugin_server_call = PluginServerCall{};
+    g_plugin_server_call.result = 1;
+    g_outbound_capture = DispatchCapture{};
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    bind.set_fn("game.slot.dispatch_outbound",
+                reinterpret_cast<void(*)(void)>(&fake_capture_outbound));
+    bind.set_fn("core.fn.plugin_channel_server_packet",
+                reinterpret_cast<void(*)(void)>(&fake_plugin_channel_server_packet));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<void(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+    CR_CHECK(fn != nullptr);
+
+    int ctx = 0;
+    const std::vector<uint8_t> frame = make_plugin_frame({0x55, 0x66});
+    std::vector<uint8_t> mixed = {0x01, 0x02};
+    mixed.insert(mixed.end(), frame.begin(), frame.end());
+    mixed.push_back(0x09);
+    mixed.push_back(0x0A);
+    TestPacketSpan mixed_span{mixed.data(), mixed.data() + mixed.size()};
+
+    fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&mixed_span), 0, 0);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+    CR_CHECK(g_plugin_server_call.client == &ctx);
+    CR_CHECK(g_plugin_server_call.bytes == frame);
+    CR_CHECK_EQ(g_outbound_capture.calls, 2);
+    CR_CHECK(g_outbound_capture.slices[0] == std::vector<uint8_t>({0x01, 0x02}));
+    CR_CHECK(g_outbound_capture.slices[1] == std::vector<uint8_t>({0x09, 0x0A}));
+
+    g_outbound_capture = DispatchCapture{};
+    const uint8_t normal[] = {0x15, 0x16, 0x17};
+    TestPacketSpan normal_span{normal, normal + sizeof(normal)};
+    fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&normal_span), 0, 0);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+    CR_CHECK_EQ(g_outbound_capture.calls, 1);
+    CR_CHECK(g_outbound_capture.slices[0] == std::vector<uint8_t>({0x15, 0x16, 0x17}));
+}
+
+static void test_194_plugin_channel_inbound() {
+    std::fprintf(stderr, "194: splits and forwards 0xd0 D2RL v1 frames when bound, passes through otherwise\n");
+    reset_state();
+    g_plugin_client_call = PluginClientCall{};
+    g_plugin_client_call.result = 1;
+    g_inbound_capture = DispatchCapture{};
+    g_inbound_capture.result = 0;
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    bind.set_fn("game.slot.dispatch_inbound",
+                reinterpret_cast<void(*)(void)>(&fake_capture_inbound));
+    bind.set_fn("core.fn.plugin_channel_client_packet",
+                reinterpret_cast<void(*)(void)>(&fake_plugin_channel_client_packet));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(194);
+    CR_CHECK(fn != nullptr);
+
+    int ctx = 0;
+    const std::vector<uint8_t> frame = make_plugin_frame({0x77, 0x88, 0x99});
+    TestPacketSpan only_plugin{frame.data(), frame.data() + frame.size()};
+    CR_CHECK_EQ(fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&only_plugin), 0, 0), 0);
+    CR_CHECK_EQ(g_plugin_client_call.calls, 1);
+    CR_CHECK(g_plugin_client_call.bytes == frame);
+    CR_CHECK_EQ(g_inbound_capture.calls, 0);
+
+    std::vector<uint8_t> mixed = {0x04, 0x05};
+    mixed.insert(mixed.end(), frame.begin(), frame.end());
+    mixed.push_back(0x0B);
+    TestPacketSpan mixed_span{mixed.data(), mixed.data() + mixed.size()};
+    CR_CHECK_EQ(fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&mixed_span), 0, 0), 0);
+    CR_CHECK_EQ(g_plugin_client_call.calls, 2);
+    CR_CHECK_EQ(g_inbound_capture.calls, 2);
+    CR_CHECK(g_inbound_capture.slices[0] == std::vector<uint8_t>({0x04, 0x05}));
+    CR_CHECK(g_inbound_capture.slices[1] == std::vector<uint8_t>({0x0B}));
+
+    g_inbound_capture = DispatchCapture{};
+    g_inbound_capture.result = 1;
+    const uint8_t normal[] = {0x21, 0x22};
+    TestPacketSpan normal_span{normal, normal + sizeof(normal)};
+    CR_CHECK_EQ(fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&normal_span), 0, 0), 1);
+    CR_CHECK_EQ(g_plugin_client_call.calls, 2);
+    CR_CHECK_EQ(g_inbound_capture.calls, 1);
+    CR_CHECK(g_inbound_capture.slices[0] == std::vector<uint8_t>({0x21, 0x22}));
 }
 
 static void test_191_unbound() {
@@ -4701,6 +4944,9 @@ int main() {
     test_191_forwards_and_returns();
     test_191_plugin_channel_guard();
     test_191_unbound();
+    test_192_plugin_channel_client_packet();
+    test_193_plugin_channel_outbound();
+    test_194_plugin_channel_inbound();
     test_212_forwards_panel();
     test_220_box_transform();
     test_221_plane_box_and_centre();

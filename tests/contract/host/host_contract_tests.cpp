@@ -11,7 +11,11 @@
 #include <openloader/core/plugin_order.h>
 #include <openloader/runtime/runtime_services.h>
 
+#include <ol_mapper/cli.h>
+#include <ol_mapper/launch_env.h>
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -19,10 +23,12 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <type_traits>
 
+#include "handoff_drive.hpp"
 #include "seam_fakes.h"
 #include "test_support.h"
 #include HOST_FIXTURE_PATHS_HEADER
@@ -200,6 +206,94 @@ struct Session {
 
 std::vector<std::string> Ids(std::initializer_list<const char*> ids) {
 	return {ids.begin(), ids.end()};
+}
+
+// --- scopes from the launcher's game folder and mod --------------------------------
+
+struct ScopedEnv {
+	std::vector<std::wstring> names;
+	void Set(const wchar_t* name, const std::wstring& value) {
+		names.emplace_back(name);
+		CHECK(SetEnvironmentVariableW(name, value.c_str()) != 0);
+	}
+	~ScopedEnv() {
+		for (const auto& name : names) {
+			SetEnvironmentVariableW(name.c_str(), nullptr);
+		}
+	}
+};
+
+void ScopesFromLaunch() {
+	Session s("scopes_from_launch");
+	const auto put = [&](const wchar_t* fixture, const fs::path& directory, const wchar_t* name) {
+		fs::create_directories(directory);
+		CopyFile(fixture, directory / name);
+	};
+	const fs::path mod    = s.root / L"mods" / L"examplemod" / L"d2rloader";
+	const fs::path global = s.root / L"d2rloader";
+	put(HOST_FIXTURE_DLL_a, mod / L"plugins", L"a.dll");
+	put(HOST_FIXTURE_DLL_good, mod / L"plugins", L"good.dll");
+	put(HOST_FIXTURE_DLL_b, global / L"plugins", L"b.dll");
+	put(HOST_FIXTURE_DLL_c, global / L"plugins", L"c.dll");
+	s.Put(HOST_FIXTURE_DLL_d, L"d.dll"); // the supplied plugin directory
+	WriteFile(mod / L"config" / L"d2rloader.toml", "[d2rloader.plugins]\nload_order = [\"fx.c\", \"*\"]\n");
+
+	ScopedEnv env;
+	env.Set(L"OPENLOADER_GAME_DIR", s.root.wstring());
+	env.Set(L"OPENLOADER_ACTIVE_MOD", L"examplemod");
+	s.Attach();
+	// The mod's own order puts fx.c first; the rest follow mod-then-global.
+	CHECK((s.LoadedIds() == Ids({"fx.c", "fx.a", "fx.good", "fx.b"})));
+	for (const auto& plugin : s.session->CoreRef().LoadedPlugins()) {
+		CHECK(plugin.scope == (plugin.id == "fx.b" || plugin.id == "fx.c" ? D2RL::LoadScope::Global : D2RL::LoadScope::Mod));
+	}
+	const D2RL::PluginContext* context = s.Context("fx.a");
+	CHECK(context != nullptr && std::string(context->activeMod) == "examplemod");
+	CHECK(fs::path(context->pluginConfigPath) == mod / L"config" / L"fx.a.toml");
+	CHECK(s.Context("fx.d") == nullptr);
+	CHECK(s.host.Logged("The supplied plugin directory is not used"));
+	s.Stop();
+
+	// suppress_global_extensions leaves the mod scope alone.
+	Session suppressed("scopes_suppress_global");
+	suppressed.snapshot.pluginDir = {};
+	fs::create_directories(suppressed.root / L"mods" / L"examplemod" / L"d2rloader" / L"plugins");
+	CopyFile(HOST_FIXTURE_DLL_a, suppressed.root / L"mods" / L"examplemod" / L"d2rloader" / L"plugins" / L"a.dll");
+	fs::create_directories(suppressed.root / L"d2rloader" / L"plugins");
+	CopyFile(HOST_FIXTURE_DLL_b, suppressed.root / L"d2rloader" / L"plugins" / L"b.dll");
+	WriteFile(suppressed.root / L"mods" / L"examplemod" / L"d2rloader" / L"config" / L"d2rloader.toml",
+	          "[d2rloader.advanced]\nsuppress_global_extensions = true\n");
+	ScopedEnv env2;
+	env2.Set(L"OPENLOADER_GAME_DIR", suppressed.root.wstring());
+	env2.Set(L"OPENLOADER_ACTIVE_MOD", L"examplemod");
+	suppressed.Attach();
+	CHECK((suppressed.LoadedIds() == Ids({"fx.a"})));
+	CHECK(suppressed.host.Logged("the active mod disables global plugins and patches"));
+}
+
+// One launcher command line decides both the mod scope the host loads and what HasActiveMod answers.
+void LaunchModFlag() {
+	Session s("launch_mod_flag");
+	const fs::path plugins = s.root / L"mods" / L"examplemod" / L"d2rloader" / L"plugins";
+	fs::create_directories(plugins);
+	CopyFile(HOST_FIXTURE_DLL_a, plugins / L"a.dll");
+
+	const std::string root = s.root.string();
+	const char*       argv[] = {"launch", "--image", "game.exe", "--game-dir", root.c_str(), "--mod", "examplemod"};
+	const auto        args = ol::mapper::parseCli(static_cast<int>(std::size(argv)), argv);
+	CHECK(args.valid);
+
+	ScopedEnv env;
+	env.names = {L"OPENLOADER_GAME_DIR", L"OPENLOADER_ACTIVE_MOD"};
+	const fs::path previous = fs::current_path();
+	std::string    gameRoot;
+	CHECK(ol::mapper::applyLaunchEnvironment(args, gameRoot));
+	fs::current_path(previous);
+
+	s.Attach();
+	CHECK((s.LoadedIds() == Ids({"fx.a"})));
+	CHECK(s.session->CoreRef().LoadedPlugins().front().scope == D2RL::LoadScope::Mod);
+	CHECK(handoff_drive::has_active_mod_after_handoff() == std::optional<bool>(true));
 }
 
 // --- [LH-07] load_order and declared dependencies --------------------------------
@@ -552,18 +646,194 @@ void Svc13Thread() {
 	CHECK(!s.queues.cancelled.empty());
 }
 
+const std::array<uint32_t, 0x500>& MpqCryptTable() noexcept {
+	static const std::array<uint32_t, 0x500> table = [] {
+		std::array<uint32_t, 0x500> t {};
+		uint32_t                     seed = 0x00100001;
+		for (uint32_t low = 0; low < 0x100; ++low) {
+			for (uint32_t high = 0; high < 5; ++high) {
+				seed                  = (seed * 125 + 3) % 0x2AAAAB;
+				const uint32_t upper  = (seed & 0xFFFF) << 16;
+				seed                  = (seed * 125 + 3) % 0x2AAAAB;
+				t[high * 0x100 + low] = upper | (seed & 0xFFFF);
+			}
+		}
+		return t;
+	}();
+	return table;
+}
+
+uint32_t MpqHashName(std::string_view name, uint32_t kind) noexcept {
+	const auto& t = MpqCryptTable();
+	uint32_t    a = 0x7FED7FED, b = 0xEEEEEEEE;
+	for (const char raw : name) {
+		uint32_t c = static_cast<uint8_t>(raw);
+		if (c >= 'a' && c <= 'z') {
+			c -= 'a' - 'A';
+		}
+		a = t[(kind << 8) + c] ^ (a + b);
+		b = c + a + b + (b << 5) + 3;
+	}
+	return a;
+}
+
+void MpqEncryptWords(uint32_t* words, size_t count, uint32_t key) noexcept {
+	const auto& t    = MpqCryptTable();
+	uint32_t    seed = 0xEEEEEEEE;
+	for (size_t i = 0; i < count; ++i) {
+		seed += t[0x400 + (key & 0xFF)];
+		const uint32_t plain = words[i];
+		words[i]             = plain ^ (key + seed);
+		key                  = ((~key << 21) + 0x11111111) | (key >> 11);
+		seed                 = plain + seed + (seed << 5) + 3;
+	}
+}
+
+void WritePackedMpq(const fs::path& path, const std::vector<std::pair<std::string, std::string>>& files) {
+	constexpr uint32_t headerSize     = 32;
+	constexpr uint32_t fileExists     = 0x80000000u;
+	constexpr uint32_t fileSingleUnit = 0x01000000u;
+	uint32_t           hashCount      = 4;
+	while (hashCount < files.size() * 2) {
+		hashCount <<= 1;
+	}
+	std::vector<uint32_t> hashes(static_cast<size_t>(hashCount) * 4, 0xFFFFFFFFu);
+	std::vector<uint32_t> blocks(files.size() * 4, 0);
+	std::vector<uint8_t>  payload;
+	for (size_t idx = 0; idx < files.size(); ++idx) {
+		const auto& [name, content] = files[idx];
+		const uint32_t offset       = headerSize + static_cast<uint32_t>(payload.size());
+		payload.insert(payload.end(), content.begin(), content.end());
+		blocks[idx * 4 + 0] = offset;
+		blocks[idx * 4 + 1] = static_cast<uint32_t>(content.size());
+		blocks[idx * 4 + 2] = static_cast<uint32_t>(content.size());
+		blocks[idx * 4 + 3] = fileExists | fileSingleUnit;
+		uint32_t slot       = MpqHashName(name, 0) % hashCount;
+		while (hashes[static_cast<size_t>(slot) * 4 + 3] != 0xFFFFFFFFu) {
+			slot = (slot + 1) % hashCount;
+		}
+		hashes[static_cast<size_t>(slot) * 4 + 0] = MpqHashName(name, 1);
+		hashes[static_cast<size_t>(slot) * 4 + 1] = MpqHashName(name, 2);
+		hashes[static_cast<size_t>(slot) * 4 + 2] = 0;
+		hashes[static_cast<size_t>(slot) * 4 + 3] = static_cast<uint32_t>(idx);
+	}
+	const uint32_t hashPos     = headerSize + static_cast<uint32_t>(payload.size());
+	const uint32_t blockPos    = hashPos + static_cast<uint32_t>(hashes.size() * 4);
+	const uint32_t archiveSize = blockPos + static_cast<uint32_t>(blocks.size() * 4);
+	MpqEncryptWords(hashes.data(), hashes.size(), MpqHashName("(hash table)", 3));
+	MpqEncryptWords(blocks.data(), blocks.size(), MpqHashName("(block table)", 3));
+
+	uint8_t header[headerSize] {};
+	const auto put32 = [&](size_t off, uint32_t v) { std::memcpy(header + off, &v, 4); };
+	const auto put16 = [&](size_t off, uint16_t v) { std::memcpy(header + off, &v, 2); };
+	put32(0, 0x1A51504Du);
+	put32(4, headerSize);
+	put32(8, archiveSize);
+	put16(12, 0);
+	put16(14, 3);
+	put32(16, hashPos);
+	put32(20, blockPos);
+	put32(24, hashCount);
+	put32(28, static_cast<uint32_t>(files.size()));
+
+	fs::create_directories(path.parent_path());
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	out.write(reinterpret_cast<const char*>(header), headerSize);
+	if (!payload.empty()) {
+		out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+	}
+	out.write(reinterpret_cast<const char*>(hashes.data()), static_cast<std::streamsize>(hashes.size() * 4));
+	out.write(reinterpret_cast<const char*>(blocks.data()), static_cast<std::streamsize>(blocks.size() * 4));
+	CHECK(static_cast<bool>(out));
+}
+
 void Svc2Resource() {
-	Session s("svc2");
-	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
-	s.Attach();
-	CHECK(HasRecord("resource:fx.good:0"));
+	using Status = runtime::ResourceServiceProvider::ReadStatus;
 	std::vector<uint8_t> bytes;
-	auto&                resource = runtime::ActiveRuntimeServices()->resource;
-	using Status                  = runtime::ResourceServiceProvider::ReadStatus;
-	CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok);
-	CHECK_EQ(std::string(bytes.begin(), bytes.end()), std::string("fx.good bytes"));
-	s.plugins->unloadAll(); // a plugin's resources go with it
-	CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::NotFound);
+	const auto           text = [&] { return std::string(bytes.begin(), bytes.end()); };
+	{
+		Session s("svc2");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		s.Attach();
+		CHECK(HasRecord("resource:fx.good:0"));
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok);
+		CHECK_EQ(text(), std::string("fx.good bytes"));
+		s.plugins->unloadAll(); // a plugin's resources go with it
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::NotFound);
+	}
+	{
+		// Folder-style companion archive with namespace isolation and unload cleanup.
+		Session s("svc2_companion_folder");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		const fs::path companion = s.pluginDir / L"d2rl-fx.good.mpq";
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.good" / L"companion.txt", "folder-companion");
+		WriteFile(companion / L"data" / L"global" / L"ui" / L"layouts" / L"fx.good" / L"panel.json", "{\"ok\":true}");
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.other" / L"foreign.txt", "wrong-namespace");
+		WriteFile(companion / L"modinfo.json", "{\"name\":\"ignored\"}");
+		s.Attach();
+		CHECK((s.LoadedIds() == Ids({"fx.good"})));
+		CHECK(s.host.Logged("Mounted companion folder 'd2rl-fx.good.mpq' for plugin 'fx.good': 2 loaded, 2 skipped."));
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/companion.txt", bytes) == Status::Ok && text() == "folder-companion");
+		CHECK(resource.ReadVirtual("data/global/ui/layouts/fx.good/panel.json", bytes) == Status::Ok && text() == "{\"ok\":true}");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok && text() == "fx.good bytes");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.other/foreign.txt", bytes) == Status::NotFound);
+		s.plugins->unloadAll();
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/companion.txt", bytes) == Status::NotFound);
+		CHECK(resource.ReadVirtual("data/global/ui/layouts/fx.good/panel.json", bytes) == Status::NotFound);
+	}
+	{
+		// Packed companion MPQ archive with (listfile), backslash paths, metadata skipping, and namespace isolation.
+		Session s("svc2_companion_packed");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		const std::string listfile =
+			"(listfile)\r\n"
+			"(attributes)\n"
+			"  data\\global\\d2rloader\\fx.good\\packed.txt ; data/global/d2rloader/fx.other/foreign.txt\r\n"
+			"modinfo.json\n";
+		WritePackedMpq(s.pluginDir / L"d2rl-fx.good.mpq", {
+			{"(listfile)", listfile},
+			{"data\\global\\d2rloader\\fx.good\\packed.txt", "packed-companion"},
+			{"data/global/d2rloader/fx.other/foreign.txt", "wrong-namespace"},
+			{"modinfo.json", "{}"},
+		});
+		s.Attach();
+		CHECK((s.LoadedIds() == Ids({"fx.good"})));
+		CHECK(s.host.Logged("Mounted companion archive 'd2rl-fx.good.mpq' for plugin 'fx.good': 1 loaded, 2 skipped."));
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/packed.txt", bytes) == Status::Ok && text() == "packed-companion");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.other/foreign.txt", bytes) == Status::NotFound);
+		s.plugins->unloadAll();
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/packed.txt", bytes) == Status::NotFound);
+	}
+	{
+		// Active-mod host VFS overrides companion resources; OL_ERR_NOT_FOUND falls back to companion and plugin resources.
+		Session s("svc2_active_mod_precedence");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		const fs::path companion = s.pluginDir / L"d2rl-fx.good.mpq";
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.good" / L"override.txt", "from-companion");
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.good" / L"fallback.txt", "from-companion-fallback");
+		s.host.vfsSupplied = true;
+		s.host.vfs         = [](const std::string& path, void* buffer, size_t capacity, size_t* out) -> int32_t {
+            if (path != "data/global/d2rloader/fx.good/override.txt") {
+                return OL_ERR_NOT_FOUND;
+            }
+            static const std::string content = "from-active-mod";
+            *out                             = content.size();
+            if (capacity < content.size()) {
+                return OL_ERR_BUFFER_TOO_SMALL;
+            }
+            std::memcpy(buffer, content.data(), content.size());
+            return OL_OK;
+		};
+		s.Attach();
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/override.txt", bytes) == Status::Ok && text() == "from-active-mod");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/fallback.txt", bytes) == Status::Ok
+		      && text() == "from-companion-fallback");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok && text() == "fx.good bytes");
+	}
 }
 
 void Svc9And21Tables() {
@@ -629,6 +899,111 @@ void SeamUnsupportedIds() {
 	const void* table = nullptr;
 	CHECK(s.Context("fx.good")->QueryService(static_cast<D2RL::ServiceId>(3), 1, &table) == D2RL::ServiceQueryResult::Unavailable);
 	CHECK_EQ(count("OL-UNSUPPORTED 3 plugin=fx.good"), 1);
+}
+
+// A provider with a fixed table, for the enablement gate.
+class FakeProvider final : public core::ServiceProvider {
+public:
+	FakeProvider(D2RL::ServiceId id, uint32_t version, const void* table) noexcept : id_(id), version_(version), table_(table) {}
+	[[nodiscard]] D2RL::ServiceId Id() const noexcept override { return id_; }
+	[[nodiscard]] uint32_t Version() const noexcept override { return version_; }
+	[[nodiscard]] const void* Table() const noexcept override { return table_; }
+
+private:
+	D2RL::ServiceId id_;
+	uint32_t        version_;
+	const void*     table_;
+};
+
+void SvcEnablementGate() {
+	static const int inputTable = 7, otherTable = 0;
+	FakeProvider     input(D2RL::ServiceId::Input, 1, &inputTable);
+	FakeProvider     second(D2RL::ServiceId::Input, 1, &otherTable);
+	FakeProvider     wrongVersion(D2RL::ServiceId::Input, 2, &otherTable);
+	FakeProvider     outside(static_cast<D2RL::ServiceId>(22), 1, &otherTable);
+	Session          s("svc_gate");
+	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+	s.Start();
+	core::ServiceTables& tables = s.session->Tables();
+	const auto count = [&](const std::string& text) {
+		return std::count_if(s.host.lines.begin(), s.host.lines.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
+	};
+	CHECK(!tables.IsEnabled(7));
+	CHECK(!tables.Enable(wrongVersion)); // the catalog says version 1
+	CHECK(!tables.Enable(outside));      // outside the catalog
+	CHECK(tables.Enable(input));
+	CHECK(tables.Enable(input));         // idempotent for the same provider
+	CHECK(!tables.Enable(second));       // another provider already serves the id
+	CHECK(tables.IsEnabled(7));
+	s.Load();
+	CHECK(HasRecord("query:fx.good:7:0:1"));
+	CHECK_EQ(count("OL-UNSUPPORTED 7 plugin=fx.good"), 0);
+	auto*                      source = s.registry.findAs<internal::compat::ServiceTableSource>();
+	const D2RL::PluginContext* ctx    = s.Context("fx.good");
+	const void*                table  = nullptr;
+	CHECK(source->query(ctx, 7, 1, &table) == internal::compat::QueryResult::Success && table == &inputTable);
+	// The localization provider is registered but not enabled, so it still answers Unavailable.
+	CHECK(s.session->CoreRef().Services().Find(D2RL::ServiceId::Localization) != nullptr);
+	CHECK(!tables.IsEnabled(14));
+	CHECK(HasRecord("query:fx.good:14:4:0"));
+	CHECK_EQ(count("OL-UNSUPPORTED 14 plugin=fx.good"), 1);
+	// The core's own ids stay enabled, and Disable leaves them alone.
+	tables.Disable(D2RL::ServiceId::SharedEvent);
+	CHECK(tables.IsEnabled(9));
+	CHECK(source->query(ctx, 9, 1, &table) == internal::compat::QueryResult::Success && table != nullptr);
+	// After Disable the id answers Unavailable with one line.
+	tables.Disable(D2RL::ServiceId::Input);
+	CHECK(!tables.IsEnabled(7));
+	CHECK(ctx->QueryService(D2RL::ServiceId::Input, 1, &table) == D2RL::ServiceQueryResult::Unavailable);
+	CHECK(table == nullptr);
+	CHECK_EQ(count("OL-UNSUPPORTED 7 plugin=fx.good"), 1);
+	CHECK(tables.Enable(second)); // the slot is free again
+	tables.Disable(D2RL::ServiceId::Input);
+}
+
+// A family that enables one provider and gives it back when it is destroyed.
+class FakeFamily final : public core::ServiceFamily {
+public:
+	struct Outcome {
+		bool destroyed = false, slotRestored = false, disabled = false;
+	};
+	FakeFamily(core::Core& core, core::ServiceTables& tables, Outcome& outcome)
+		: core_(core), tables_(tables), outcome_(outcome), provider_(D2RL::ServiceId::Widget, 1, &table_) {}
+	~FakeFamily() override {
+		tables_.Disable(D2RL::ServiceId::Widget);
+		outcome_.disabled     = !tables_.IsEnabled(12);
+		outcome_.slotRestored = core_.Services().Find(D2RL::ServiceId::Widget) != &provider_
+		                        && core_.Services().Find(D2RL::ServiceId::Widget)->Table() == nullptr;
+		outcome_.destroyed    = true;
+	}
+	bool Enable() { return tables_.Enable(provider_); }
+
+private:
+	core::Core&          core_;
+	core::ServiceTables& tables_;
+	Outcome&             outcome_;
+	int                  table_ = 12;
+	FakeProvider         provider_;
+};
+
+void SvcFamilyTeardown() {
+	FakeFamily::Outcome outcome;
+	{
+		Session s("svc_family");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		s.Start();
+		auto family = std::make_unique<FakeFamily>(s.session->CoreRef(), s.session->Tables(), outcome);
+		CHECK(family->Enable());
+		CHECK(s.session->Tables().IsEnabled(12));
+		s.session->AddFamily(std::move(family));
+		s.Load();
+		CHECK(HasRecord("query:fx.good:12:0:1"));
+		CHECK(!outcome.destroyed);
+		s.Stop();
+		CHECK(outcome.destroyed); // the session destroyed the family before the core
+	}
+	CHECK(outcome.disabled);
+	CHECK(outcome.slotRestored);
 }
 
 void SeamOwnerResolver() {
@@ -729,7 +1104,10 @@ int main(int argc, char** argv) {
 		{"lh16_vfs", Lh16Vfs},                      {"cf02_typed_config", Cf02TypedConfig},   {"cf03_loader_settings", Cf03LoaderSettings},
 		{"svc1_lifecycle", Svc1Lifecycle},          {"svc13_thread", Svc13Thread},            {"svc2_resource", Svc2Resource},
 		{"svc9_21_tables", Svc9And21Tables},        {"seam_unsupported_ids", SeamUnsupportedIds},
+		{"svc_enablement_gate", SvcEnablementGate}, {"svc_family_teardown", SvcFamilyTeardown},
 		{"seam_owner_resolver", SeamOwnerResolver}, {"seam_unload_order", SeamUnloadOrder},   {"seam_abi_probe", SeamAbiProbe},
+		{"scopes_from_launch", ScopesFromLaunch},
+		{"launch_mod_flag", LaunchModFlag},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {

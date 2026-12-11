@@ -625,6 +625,51 @@ class PrivatePatternTests(ScrubTestCase):
         self.assertEqual(code, 2)
         self.assertIn("not found", err)
 
+    def test_private_file_with_zero_patterns_is_a_usage_error(self):
+        for body in ("", "\n\n", "# only a comment\n", "[stamps]\n# header only\n"):
+            with self.subTest(body=body):
+                priv = self.private_file(body)
+                code, out, err = self.scan("--private-patterns", str(priv))
+                self.assertEqual(code, 2, out)
+                self.assertIn("loaded 0 patterns", err)
+
+    def test_require_private_without_a_file_is_a_usage_error(self):
+        self.write("a.txt", "clean\n")
+        code, out, err = self.scan("--require-private")
+        self.assertEqual(code, 2, out)
+        self.assertIn("SCRUB_PRIVATE_PATTERNS", err)
+        self.assertNotIn("private pattern(s) loaded", out)
+
+    def test_require_private_with_a_file_reports_the_count(self):
+        priv = self.private_file("zorblax\n[names]\nre:quux[0-9]+\n")
+        self.write("a.txt", "clean\n")
+        code, out, _ = self.scan("--require-private", "--private-patterns", str(priv))
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 private pattern(s) loaded", out)
+
+    def test_require_private_accepts_the_environment_variable(self):
+        priv = self.private_file("zorblax\n")
+        self.write("a.txt", "zorblax\n")
+        with mock.patch.dict(os.environ, {"SCRUB_PRIVATE_PATTERNS": str(priv)}):
+            code, out, _ = self.scan("--require-private")
+        self.assertEqual(code, 1)
+        self.assertIn("PRIV-001", out)
+
+    def test_require_private_is_refused_with_img_free(self):
+        code, _, err = self.scan("--img-free", "--require-private")
+        self.assertEqual(code, 2)
+        self.assertIn("--img-free cannot be combined", err)
+
+    def test_utf8_bom_and_crlf_in_the_private_file_do_not_disable_the_first_pattern(self):
+        priv = self.tmp / "private-patterns.txt"
+        priv.write_bytes(b"\xef\xbb\xbfzorblax\r\n[names]\r\nre:quux[0-9]+\r\n")
+        self.write("a.txt", "zorblax\nquux7\n")
+        code, out, _ = self.scan("--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 private pattern(s) loaded", out)
+        self.assertIn("a.txt:1: PRIV-001", out)
+        self.assertIn("a.txt:2: PRIV-002", out)
+
     def test_invalid_private_regex_is_a_usage_error_without_echo(self):
         priv = self.private_file("re:([unclosed\n")
         code, _, err = self.scan("--private-patterns", str(priv))
@@ -1940,13 +1985,13 @@ class PrivateCategoryTests(ScrubTestCase):
         self.assertEqual(headers, ["[stamps]", "[rvas]", "[names]", "[emails]"])
         self.assertEqual([l for l in lines if not l.startswith("#") and l not in headers], [])
 
-    def test_template_loads_as_zero_patterns(self):
+    def test_unfilled_template_copy_is_refused_as_zero_patterns(self):
         copy = self.tmp / "copy.template"
         copy.write_bytes(self.TEMPLATE.read_bytes())
         self.write("a.txt", "anything\n")
-        code, out, _ = self.scan("--private-patterns", str(copy))
-        self.assertEqual(code, 0, out)
-        self.assertIn("0 private pattern(s) loaded", out)
+        code, _, err = self.scan("--private-patterns", str(copy))
+        self.assertEqual(code, 2)
+        self.assertIn("loaded 0 patterns", err)
 
     def test_template_scans_clean_as_part_of_the_repository(self):
         self.assertEqual(scrub.Scrubber().check_file("tools/scrub/private-patterns.template", self.TEMPLATE.read_bytes()), [])
@@ -2338,6 +2383,45 @@ class IncrementalPushTests(ScrubTestCase):
         )
         self.assertEqual(code, 0, out)
         self.assertIn("1 commit(s) audited", out)
+
+    def test_pre_push_update_skips_public_commits_merged_from_another_branch(self):
+        bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(bare), cwd=self.tmp)
+        self.init_repo()
+        self.commit("clean base", {"base.txt": "clean\n"})
+        self.git("push", "-q", str(bare), "main")
+        self.git("checkout", "-q", "-b", "feat")
+        self.commit("feat start", {"feat.txt": "clean\n"})
+        feat_old = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", str(bare), "feat")
+        # A commit that is already public on the remote's main, with a message the private patterns match.
+        self.git("checkout", "-q", "main")
+        self.commit("public private_needle_99", {"main2.txt": "clean\n"})
+        self.git("push", "-q", str(bare), "main")
+        self.git("checkout", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.commit("feat more", {"feat2.txt": "clean\n"})
+        head = self.git("rev-parse", "HEAD").strip()
+        priv = self.write_private("private_needle_99\n")
+        stdin = f"refs/heads/feat {head} refs/heads/feat {feat_old}\n"
+        # Without the push URL the merged-in public commit is rescanned and flagged.
+        code, out, _ = self.run_scrub_stdin(stdin, "--repo", str(self.root), "--pre-push", "--private-patterns", str(priv))
+        self.assertEqual(code, 1, out)
+        # With it, the remote already advertises that commit, so only the new ones are audited.
+        code, out, _ = self.run_scrub_stdin(
+            stdin, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 commit(s) audited", out)
+        # A new, unpublished commit with a private match is still caught on an update.
+        self.commit("leak private_needle_99", {"feat3.txt": "clean\n"})
+        head2 = self.git("rev-parse", "HEAD").strip()
+        stdin2 = f"refs/heads/feat {head2} refs/heads/feat {feat_old}\n"
+        code, out, _ = self.run_scrub_stdin(
+            stdin2, "--repo", str(self.root), "--pre-push", f"--remote-url={bare}", "--private-patterns", str(priv),
+        )
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("private_needle_99", out)
 
     def test_pre_push_new_branch_fails_closed_when_ls_remote_fails(self):
         empty_bare = self.tmp / "empty.git"
@@ -3367,6 +3451,110 @@ class IncrementalPushTests(ScrubTestCase):
             cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.assertEqual(push_delete.returncode, 0, push_delete.stdout + push_delete.stderr)
+
+
+class GitHookPrivateRequirementTests(ScrubTestCase):
+    def setUp(self):
+        super().setUp()
+        repo_root = SCRUB_PY.parents[2]
+        self.init_repo()
+        self.write("tools/scrub/scrub.py", SCRUB_PY.read_bytes())
+        for name in ("pre-commit", "pre-push", "commit-msg"):
+            os.chmod(self.write(f".githooks/{name}", (repo_root / ".githooks" / name).read_bytes()), 0o755)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.bare = self.tmp / "remote.git"
+        self.git("init", "--bare", "-q", str(self.bare), cwd=self.tmp)
+        self.git("remote", "add", "origin", str(self.bare))
+        self.good = self.tmp / "good.patterns"
+        self.good.write_text("zorblax\n[names]\nre:quux[0-9]+\n", encoding="utf-8")
+
+    def hook_git(self, *args, extra_env=None, unset=("SCRUB_PRIVATE_PATTERNS",)):
+        env = dict(os.environ)
+        for name in unset:
+            env.pop(name, None)
+        env.update(extra_env or {})
+        env["GIT_AUTHOR_NAME"], env["GIT_AUTHOR_EMAIL"] = "Nugwa628", "112085691+Nugwa628@users.noreply.github.com"
+        proc = subprocess.run(
+            ["git", "-c", "core.hooksPath=.githooks", "-c", "commit.gpgsign=false", *args],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def stage_change(self):
+        self.write("a.txt", "clean\n")
+        self.git("add", "a.txt")
+
+    def test_pre_commit_refuses_when_the_variable_is_unset(self):
+        self.stage_change()
+        code, out = self.hook_git("commit", "-q", "-m", "work")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("SCRUB_PRIVATE_PATTERNS", out)
+        self.assertNotIn("scrub: OK", out)
+
+    def test_pre_commit_refuses_an_assigned_but_unexported_variable(self):
+        self.stage_change()
+        proc = subprocess.run(
+            ["bash", "-c", f'SCRUB_PRIVATE_PATTERNS="{self.good}"; git -c core.hooksPath=.githooks -c commit.gpgsign=false commit -q -m work'],
+            cwd=self.root, env={k: v for k, v in os.environ.items() if k != "SCRUB_PRIVATE_PATTERNS"} | {
+                "GIT_AUTHOR_NAME": "Nugwa628", "GIT_AUTHOR_EMAIL": "112085691+Nugwa628@users.noreply.github.com",
+            },
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SCRUB_PRIVATE_PATTERNS", proc.stdout + proc.stderr)
+
+    def test_pre_commit_refuses_a_zero_pattern_file(self):
+        self.stage_change()
+        empty = self.tmp / "empty.patterns"
+        empty.write_text("# nothing here\n[stamps]\n", encoding="utf-8")
+        code, out = self.hook_git("commit", "-q", "-m", "work", extra_env={"SCRUB_PRIVATE_PATTERNS": str(empty)})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("loaded 0 patterns", out)
+
+    def test_pre_commit_refuses_a_missing_file(self):
+        self.stage_change()
+        code, out = self.hook_git("commit", "-q", "-m", "work", extra_env={"SCRUB_PRIVATE_PATTERNS": str(self.tmp / "nope")})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not found", out)
+
+    def test_pre_commit_prints_the_loaded_count_and_commits(self):
+        self.stage_change()
+        code, out = self.hook_git("commit", "-q", "-m", "work", extra_env={"SCRUB_PRIVATE_PATTERNS": str(self.good)})
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 private pattern(s) loaded", out)
+
+    def test_pre_push_refuses_unset_missing_and_zero_pattern_files(self):
+        empty = self.tmp / "empty.patterns"
+        empty.write_text("", encoding="utf-8")
+        cases = {
+            "unset": ({}, "SCRUB_PRIVATE_PATTERNS"),
+            "missing": ({"SCRUB_PRIVATE_PATTERNS": str(self.tmp / "nope")}, "not found"),
+            "zero": ({"SCRUB_PRIVATE_PATTERNS": str(empty)}, "loaded 0 patterns"),
+        }
+        for name, (env, needle) in cases.items():
+            with self.subTest(name):
+                code, out = self.hook_git("push", "origin", "main", extra_env=env)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn(needle, out)
+                self.assertNotIn("scrub: OK", out)
+        self.assertEqual(self.git("ls-remote", str(self.bare)).strip(), "")
+
+    def test_pre_push_prints_the_loaded_count_and_pushes(self):
+        code, out = self.hook_git("push", "origin", "main", extra_env={"SCRUB_PRIVATE_PATTERNS": str(self.good)})
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 private pattern(s) loaded", out)
+        self.assertIn("refs/heads/main", self.git("ls-remote", str(self.bare)))
+
+    def test_commit_msg_refuses_when_the_variable_is_unset(self):
+        msg = self.write("MSG", "work\n")
+        proc = subprocess.run(
+            ["bash", str(self.root / ".githooks" / "commit-msg"), str(msg)],
+            cwd=self.root, env={k: v for k, v in os.environ.items() if k != "SCRUB_PRIVATE_PATTERNS"},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SCRUB_PRIVATE_PATTERNS", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

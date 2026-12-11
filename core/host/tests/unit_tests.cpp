@@ -6,6 +6,8 @@
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
+#include <openloader/core/startup_settings.h>
+#include <openloader_internal/mod_name.h>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -18,6 +20,8 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "test_support.h"
 
@@ -135,6 +139,134 @@ std::vector<std::string> Ids(const std::vector<OrderCandidate>& candidates, cons
 		ids.push_back(candidates[index].id + (candidates[index].scope == LoadScope::Mod ? "@mod" : "@global"));
 	}
 	return ids;
+}
+
+void TestModLoaderToml() {
+	const auto absent = ParseModLoaderToml("[d2rloader]\nallow_mod_extensions = true\n");
+	CHECK(absent.loadOrder.status == LoadOrderParseStatus::Absent);
+	CHECK(!absent.suppressGlobalExtensions && absent.suppressError.empty());
+
+	const auto both = ParseModLoaderToml(
+		"[d2rloader.advanced]\nsuppress_global_extensions = true\n[d2rloader.plugins]\nload_order = [\"a\", \"*\", \"z\"]\n");
+	CHECK(both.loadOrder.status == LoadOrderParseStatus::Valid);
+	CHECK((both.loadOrder.entries == std::vector<std::string> {"a", "*", "z"}));
+	CHECK(both.suppressGlobalExtensions && both.suppressError.empty());
+
+	const auto dotted = ParseModLoaderToml("d2rloader.advanced.suppress_global_extensions = true\n");
+	CHECK(dotted.suppressGlobalExtensions);
+	const auto upper = ParseModLoaderToml("[D2RLoader.Advanced]\nSuppress_Global_Extensions = true\n");
+	CHECK(upper.suppressGlobalExtensions);
+	const auto off = ParseModLoaderToml("[d2rloader.advanced]\nsuppress_global_extensions = false\n");
+	CHECK(!off.suppressGlobalExtensions && off.suppressError.empty());
+
+	const auto notBoolean = ParseModLoaderToml("[d2rloader.advanced]\nsuppress_global_extensions = \"yes\"\n");
+	CHECK(!notBoolean.suppressGlobalExtensions);
+	CHECK_EQ(notBoolean.suppressError, std::string("d2rloader.advanced.suppress_global_extensions must be true or false"));
+
+	// A key of the other table does not count.
+	const auto elsewhere = ParseModLoaderToml("[d2rloader.plugins]\nsuppress_global_extensions = true\n");
+	CHECK(!elsewhere.suppressGlobalExtensions);
+
+	// A syntax error reports through loadOrder and suppresses nothing.
+	const auto broken = ParseModLoaderToml("[d2rloader.advanced]\nsuppress_global_extensions = true\nx = 01\n");
+	CHECK(broken.loadOrder.status == LoadOrderParseStatus::Invalid);
+	CHECK(!broken.suppressGlobalExtensions);
+
+	// The load_order-only entry point keeps answering from the same parse.
+	CHECK(ParseLoadOrderToml("[d2rloader.plugins]\nload_order = [\"a\"]\n").status == LoadOrderParseStatus::Valid);
+}
+
+std::filesystem::path FreshFolder(const wchar_t* name) {
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / name;
+	std::error_code             error;
+	std::filesystem::remove_all(dir, error);
+	std::filesystem::create_directories(dir);
+	return dir;
+}
+
+void WriteText(const std::filesystem::path& file, const std::string& text) {
+	std::filesystem::create_directories(file.parent_path());
+	std::ofstream(file, std::ios::binary) << text;
+}
+
+void TestLaunchScope() {
+	const auto lookup = [](std::initializer_list<std::pair<const char*, const char*>> values) {
+		return EnvLookup([values](const char* name) -> std::string {
+			for (const auto& [key, value] : values) {
+				if (std::string(key) == name) {
+					return value;
+				}
+			}
+			return {};
+		});
+	};
+
+	const auto none = ResolveLaunchScope(lookup({}));
+	CHECK(none.gameDirectory.empty() && none.activeMod.empty() && none.warnings.empty());
+
+	const auto open = ResolveLaunchScope(
+		lookup({{"OPENLOADER_GAME_DIR", "C:\\Open"}, {"OPENLOADER_ACTIVE_MOD", "examplemod"}}));
+	CHECK(open.gameDirectory == std::filesystem::path(L"C:\\Open"));
+	CHECK_EQ(open.activeMod, std::string("examplemod"));
+
+	for (const char* bad : {"..", ".", "...", ".. ", "examplemod.", "a/b", "a\\b", "C:x"}) {
+		const auto launch = ResolveLaunchScope(lookup({{"OPENLOADER_GAME_DIR", "C:\\Open"}, {"OPENLOADER_ACTIVE_MOD", bad}}));
+		CHECK(launch.activeMod.empty());
+		CHECK_EQ(launch.warnings.size(), size_t {1});
+	}
+	CHECK(openloader::internal::IsValidModName("examplemod") && !openloader::internal::IsValidModName(""));
+
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", L"C:\\FromProcess");
+	CHECK(ResolveLaunchScope(ProcessEnvironment()).gameDirectory == std::filesystem::path(L"C:\\FromProcess"));
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", nullptr);
+}
+
+void TestStartupSettings() {
+	const auto  game = FreshFolder(L"ol-startup-settings");
+	const auto  toml = game / L"mods" / L"examplemod" / L"d2rloader" / L"config" / L"d2rloader.toml";
+	HostSettings host;
+	host.loadOrder = {"host-first", "*"};
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	launch.activeMod     = "examplemod";
+
+	// No file: the host's order stands and global stays on.
+	auto result = ReadStartupSettings(launch, host, 0x1000);
+	CHECK(result.warnings.empty());
+	CHECK(result.loader.gameDirectory == game && result.loader.activeMod == "examplemod" && result.loader.exeBase == 0x1000);
+	CHECK((result.loader.loadOrder == host.loadOrder));
+	CHECK(!result.loader.modDisablesGlobal);
+	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::Enabled);
+
+	// The mod's own order replaces the host's; suppress switches global off.
+	WriteText(toml, "[d2rloader.advanced]\nsuppress_global_extensions = true\n[d2rloader.plugins]\nload_order = [\"mod-first\", \"*\"]\n");
+	result = ReadStartupSettings(launch, host, 0);
+	CHECK(result.warnings.empty());
+	CHECK((result.loader.loadOrder == std::vector<std::string> {"mod-first", "*"}));
+	CHECK(result.loader.modDisablesGlobal);
+	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledByMod);
+	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::Enabled);
+
+	// An empty array is still the mod's choice.
+	WriteText(toml, "[d2rloader.plugins]\nload_order = []\n");
+	result = ReadStartupSettings(launch, host, 0);
+	CHECK(result.loader.loadOrder.empty() && !result.loader.modDisablesGlobal);
+
+	// Invalid values warn and leave the host's order.
+	WriteText(toml, "[d2rloader.advanced]\nsuppress_global_extensions = 1\n[d2rloader.plugins]\nload_order = [\"Bad\"]\n");
+	result = ReadStartupSettings(launch, host, 0);
+	CHECK_EQ(result.warnings.size(), size_t {2});
+	CHECK((result.loader.loadOrder == host.loadOrder) && !result.loader.modDisablesGlobal);
+
+	// No active mod: the file is not read.
+	launch.activeMod.clear();
+	result = ReadStartupSettings(launch, host, 0);
+	CHECK(result.warnings.empty() && (result.loader.loadOrder == host.loadOrder));
+	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::NoActiveMod);
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
 }
 
 void TestSelection() {
@@ -408,6 +540,41 @@ D2RL::ConsoleCommandResult __cdecl NoopCommand(D2R::Game::Client*, const D2RL::C
 	return D2RL::ConsoleCommandResult::Handled;
 }
 
+void TestLogConsoleBackend() {
+	struct Lines final : LogSink {
+		std::vector<std::pair<LogLevel, std::string>> lines;
+		void Write(LogLevel level, std::string_view message) noexcept override { lines.emplace_back(level, std::string(message)); }
+	} log;
+	LogConsoleBackend console(log);
+
+	D2RL::PluginContext context {};
+	context.pluginId = "example.plugin";
+	console.WriteMessage(&context, "hello", D2RL::ConsoleMessageKind::Output);
+	console.WriteMessage(&context, "careful", D2RL::ConsoleMessageKind::Warning);
+	console.WriteMessage(nullptr, "broken", D2RL::ConsoleMessageKind::Error);
+	CHECK_EQ(log.lines.size(), size_t {3});
+	CHECK(log.lines[0].first == LogLevel::Info && log.lines[0].second == "[console] [example.plugin] hello");
+	CHECK(log.lines[1].first == LogLevel::Warn && log.lines[1].second == "[console] [example.plugin] careful");
+	CHECK(log.lines[2].first == LogLevel::Error && log.lines[2].second == "[console] broken");
+
+	ConsoleCommandRecord first;
+	first.name    = "example.first";
+	first.aliases = "ef,e1";
+	first.token   = 1;
+	CHECK(console.RegisterCommand(first));
+	CHECK(console.Has("example.first") && console.Has("ef") && console.Has("e1"));
+	ConsoleCommandRecord clash;
+	clash.name  = "example.second";
+	clash.aliases = "ef";
+	clash.token = 2;
+	CHECK(!console.RegisterCommand(clash));
+	CHECK(!console.Has("example.second"));
+	CHECK(!console.Execute("missing arg"));
+	console.UnregisterCommand(1);
+	CHECK(!console.Has("example.first") && !console.Has("ef"));
+	CHECK(console.RegisterCommand(clash));
+}
+
 void TestConsoleRegistration() {
 	ConsoleCommandRecord record;
 	auto                 registration = D2RL::MakeConsoleCommand("name", NoopCommand, "desc");
@@ -493,12 +660,16 @@ int main() {
 	TestPluginIds();
 	TestLoadOrderValidation();
 	TestLoadOrderToml();
+	TestModLoaderToml();
+	TestLaunchScope();
+	TestStartupSettings();
 	TestSelection();
 	TestValidatePluginInfo();
 	TestOwnerRegistry();
 	TestServiceRegistry();
 	TestUnloadOrder();
 	TestConsoleRegistration();
+	TestLogConsoleBackend();
 	TestScopes();
 	TestEnumerationJoinAndOrder();
 	TestApiTable();

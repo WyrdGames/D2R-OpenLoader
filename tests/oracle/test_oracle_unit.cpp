@@ -5,9 +5,16 @@
 #include "protos.hpp"
 #include "replay.hpp"
 #include "runner.hpp"
+#include "statlist_graph.hpp"
+#include "table_rows.hpp"
 #include "trace.hpp"
 #include "value_bindings.hpp"
 
+#include "openloader/compat/d2rcore_compose.h"
+
+extern "C" uint32_t ol_cr_noname_1344_row_check(const char *cursor, const void *reader_ptr);
+
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -1636,6 +1643,945 @@ void test_fake_game_registration_and_resize() {
     CHECK(v.data == nullptr && v.size == 0);
     ol_cr_bindings_destroy(b);
 }
+struct ViewTarget {
+    const char *data;
+    uint64_t len;
+};
+
+uint32_t sum_view_bytes(const ViewTarget *v) {
+    if (!v || !v->data) return 0;
+    uint32_t s = 0;
+    for (uint64_t i = 0; i < v->len; ++i) s += static_cast<uint8_t>(v->data[i]);
+    return s;
+}
+
+struct ContainerStruct {
+    uint64_t count;
+    const uint8_t *entries;
+};
+
+int64_t entry_offset_and_touch(ContainerStruct *c, const uint8_t *elem) {
+    if (!c || !c->entries || !elem) return -1;
+    c->count += 1;
+    return elem - c->entries;
+}
+
+uint64_t read_nested_ptr(const uint64_t *outer) {
+    const auto *mid = reinterpret_cast<const uint64_t *>(outer[0]);
+    return mid[0];
+}
+
+void test_hidden_and_sub_parsing() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / ("ol_oracle_hidden_" + std::to_string(getpid()));
+    fs::create_directories(dir);
+    fs::path tr_path = dir / "trace.jsonl";
+    {
+        std::ofstream f(tr_path);
+        f << "{\"k\":\"call\",\"seq\":1,\"tid\":7,\"depth\":0,\"ord\":1344,\"t\":10,"
+          << "\"a\":[\"0x20001010\",\"0x0\",\"0x0\",\"0x0\"],\"s\":[],\"x\":[\"0x0\",\"0x0\",\"0x0\",\"0x0\"],"
+          << "\"in\":{\"0\":{\"p\":\"0x20001010\",\"n\":4,\"hex\":\"45787000\"}},"
+          << "\"hidden\":{\"rsi\":{\"p\":\"0x30001000\",\"n\":4,\"hex\":\"01020304\"}},"
+          << "\"sub\":[{\"p\":\"0x20001000\",\"n\":4,\"hex\":\"636f6c00\"}]}\n";
+        f << "{\"k\":\"ret\",\"seq\":1,\"tid\":7,\"ord\":1344,\"t\":20,\"rax\":\"0x1\",\"x0\":\"0x0\","
+          << "\"hidden_out\":{\"rsi\":{\"p\":\"0x30001000\",\"n\":4,\"hex\":\"01020305\"}},"
+          << "\"sub_out\":[{\"p\":\"0x20001000\",\"n\":4,\"hex\":\"636f6c00\"}]}\n";
+    }
+    oracle::TracePaths paths;
+    oracle::Trace tr;
+    std::string err;
+    CHECK(oracle::resolve_paths(tr_path.string(), &paths, &err));
+    CHECK(oracle::load_trace(paths, &tr, &err));
+    CHECK(tr.calls.size() == 1);
+    const oracle::Call &c = tr.calls[0];
+    CHECK(c.hidden.count("rsi") == 1 && c.hidden.at("rsi").p == 0x30001000ULL && c.hidden.at("rsi").bytes.size() == 4);
+    CHECK(c.hidden_out.count("rsi") == 1 && c.hidden_out.at("rsi").bytes[3] == 5);
+    CHECK(c.sub.size() == 1 && c.sub[0].p == 0x20001000ULL && c.sub[0].bytes.size() == 4);
+    CHECK(c.sub_out.size() == 1 && c.sub_out[0].p == 0x20001000ULL);
+    fs::remove_all(dir);
+}
+
+void test_ordinal_1344_replay() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1344, "TxtExpansionRowTest",
+                                reinterpret_cast<void (*)(void)>(&ol_cr_noname_1344_row_check));
+    oracle::Protos protos = oracle::Protos::builtin();
+    oracle::Engine e(t, {}, protos);
+
+    auto make_reader = [](uint64_t base, uint64_t size, uint32_t cols) {
+        std::vector<uint8_t> buf(40, 0);
+        std::memcpy(buf.data() + 0, &base, sizeof base);
+        std::memcpy(buf.data() + 8, &size, sizeof size);
+        std::memcpy(buf.data() + 0x24, &cols, sizeof cols);
+        return buf;
+    };
+
+    // Missing reader->base dump stays unreplayable instead of faulting or fabricating header bytes.
+    {
+        oracle::Call c = plain_call(1, 1344, 1);
+        c.a[0] = 0x20001020ULL;
+        c.a[1] = 0x11111111ULL;
+        c.in[0] = oracle::Dump{0x20001020ULL, {'f', 'o', 'o', '\0'}};
+        c.hidden["rsi"] = oracle::Dump{0x30001000ULL, make_reader(0x20001000ULL, 0x1000, 2)};
+        oracle::Outcome o = e.step(c, nullptr);
+        CHECK(o.status == oracle::kUnreplayable && o.detail.find("reader->base") != std::string::npos);
+    }
+
+    // Header has a *comment column first and a real column second; row at offset 500 matches "Expansion" -> returns 0.
+    {
+        const uint64_t base = 0x20001000ULL;
+        const uint64_t cur = base + 500;
+        oracle::Call c = plain_call(2, 1344, 0);
+        c.a[0] = cur;
+        c.a[1] = 0xdeadbeefULL;
+        std::string hdr("*note\0Name\0\n", 12);
+        std::string row("skip\0Expansion\0\n", 16);
+        c.in[0] = oracle::Dump{cur, std::vector<uint8_t>(row.begin(), row.end())};
+        c.hidden["rsi"] = oracle::Dump{0x30001000ULL, make_reader(base, 0x4000, 2)};
+        c.sub.push_back(oracle::Dump{base, std::vector<uint8_t>(hdr.begin(), hdr.end())});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+
+        c.seq = 3;
+        c.rax = 1;
+        CHECK(e.step(c, nullptr).status == oracle::kDiffer);
+    }
+
+    // Non-Expansion row returns 1 and matches recorded 1.
+    {
+        const uint64_t base = 0x20002000ULL;
+        const uint64_t cur = base + 16;
+        oracle::Call c = plain_call(4, 1344, 1);
+        c.a[0] = cur;
+        c.a[1] = 0xdeadbeefULL;
+        std::string hdr("Name\0Val\0\n", 10);
+        std::string row("cursor_pass\0hd\0\n", 16);
+        c.in[0] = oracle::Dump{cur, std::vector<uint8_t>(row.begin(), row.end())};
+        c.hidden["rsi"] = oracle::Dump{0x30002000ULL, make_reader(base, 0x4000, 2)};
+        c.sub.push_back(oracle::Dump{base, std::vector<uint8_t>(hdr.begin(), hdr.end())});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+    }
+
+    ol_cr_export_table_destroy(t);
+}
+
+void test_secondary_pointer_chasing() {
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9801, "SumView", reinterpret_cast<void (*)(void)>(&sum_view_bytes));
+    ol_cr_export_table_register(t, 9802, "EntryOff", reinterpret_cast<void (*)(void)>(&entry_offset_and_touch));
+    ol_cr_export_table_register(t, 9803, "NestedPtr", reinterpret_cast<void (*)(void)>(&read_nested_ptr));
+    oracle::Protos protos;
+    const char *table = R"J({"v":1,"abi":"win64","ordinals":{
+      "9801":{"sret":false,"variadic":false,"ret":{"kind":"int","size":4,"type":"uint32_t"},
+              "args":[{"kind":"ptr","type":"const void *"}]},
+      "9802":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"int64_t"},
+              "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"const void *"}]},
+      "9803":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+              "args":[{"kind":"ptr","type":"const void *"}]}
+    }})J";
+    std::string err;
+    CHECK(protos.load_sigtable_text(table, &err));
+    oracle::Engine e(t, {}, protos);
+
+    // str_view-like struct whose embedded data pointer targets a "sub" dump.
+    {
+        const uint64_t view_p = 0x40001000ULL;
+        const uint64_t data_p = 0x40002000ULL;
+        std::vector<uint8_t> view_bytes(16, 0);
+        uint64_t len = 4;
+        std::memcpy(view_bytes.data() + 0, &data_p, 8);
+        std::memcpy(view_bytes.data() + 8, &len, 8);
+        oracle::Call c = plain_call(1, 9801, 'A' + 'B' + 'C' + 'D');
+        c.a[0] = view_p;
+        c.in[0] = oracle::Dump{view_p, view_bytes};
+        c.sub.push_back(oracle::Dump{data_p, {'A', 'B', 'C', 'D'}});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+    }
+
+    // Embedded pointer into a coalesced region with an interior pointer arg + out-buffer comparison with relocated pointer.
+    {
+        const uint64_t cont_p = 0x50001000ULL;
+        const uint64_t arr_p = 0x50002000ULL;
+        const uint64_t elem_p = arr_p + 32;
+        std::vector<uint8_t> in_cont(16, 0), out_cont(16, 0);
+        uint64_t cnt0 = 7, cnt1 = 8;
+        std::memcpy(in_cont.data() + 0, &cnt0, 8);
+        std::memcpy(in_cont.data() + 8, &arr_p, 8);
+        std::memcpy(out_cont.data() + 0, &cnt1, 8);
+        std::memcpy(out_cont.data() + 8, &arr_p, 8);
+        oracle::Call c = plain_call(2, 9802, 32);
+        c.a[0] = cont_p;
+        c.a[1] = elem_p;
+        c.in[0] = oracle::Dump{cont_p, in_cont};
+        c.in[1] = oracle::Dump{elem_p, std::vector<uint8_t>(32, 0x11)};
+        c.sub.push_back(oracle::Dump{arr_p, std::vector<uint8_t>(64, 0x22)});
+        c.out[0] = oracle::Dump{cont_p, out_cont};
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+
+        // Real difference in out[0] is still caught.
+        c.seq = 3;
+        uint64_t wrong_cnt = 99;
+        std::memcpy(c.out[0].bytes.data() + 0, &wrong_cnt, 8);
+        CHECK(e.step(c, nullptr).status == oracle::kDiffer);
+    }
+
+    // Depth-1 limit: pointers inside a "sub" dump are NOT relocated even when they match another dump.
+    {
+        const uint64_t outer_p = 0x60001000ULL;
+        const uint64_t mid_p = 0x60002000ULL;
+        const uint64_t leaf_p = 0x60003000ULL;
+        std::vector<uint8_t> outer_b(8, 0), mid_b(8, 0);
+        std::memcpy(outer_b.data(), &mid_p, 8);
+        std::memcpy(mid_b.data(), &leaf_p, 8);
+        oracle::Call c = plain_call(4, 9803, leaf_p);
+        c.a[0] = outer_p;
+        c.in[0] = oracle::Dump{outer_p, outer_b};
+        c.sub.push_back(oracle::Dump{mid_p, mid_b});
+        c.sub.push_back(oracle::Dump{leaf_p, std::vector<uint8_t>(8, 0xAB)});
+        CHECK(e.step(c, nullptr).status == oracle::kMatch);
+    }
+
+    ol_cr_export_table_destroy(t);
+}
+
+// The fake allocator's object, the way the core calls it: entry 1 allocates, entry 4 frees.
+void *stat_alloc(ol_cr_bindings_t *b, size_t bytes) {
+    auto source = reinterpret_cast<void *(*)()>(ol_cr_bindings_get_fn(b, "game.fn.default_allocator"));
+    void *self = source();
+    void **table = *static_cast<void ***>(self);
+    return reinterpret_cast<void *(*)(void *, size_t, size_t)>(table[1])(self, bytes, 16);
+}
+
+ol_cr_bindings_t *g_stat_bindings = nullptr;
+
+// Reads the word at +16 of the list an argument's word at +8 points to.
+uint64_t reads_through_list(const char *unit) {
+    const char *list;
+    std::memcpy(&list, unit + 8, sizeof list);
+    uint64_t v;
+    std::memcpy(&v, list + 16, sizeof v);
+    return v;
+}
+
+// Follows unit -> list -> array, the chain whose middle link arrives as a "sub" dump.
+uint64_t reads_through_array(const char *unit) {
+    const char *list;
+    std::memcpy(&list, unit + 8, sizeof list);
+    const char *array;
+    std::memcpy(&array, list, sizeof array);
+    uint64_t v;
+    std::memcpy(&v, array, sizeof v);
+    return v;
+}
+
+// Grows the array of a {data, count} header the way the core grows a stat array.
+void grows_array(uint64_t *header, uint64_t count) {
+    header[0] = reinterpret_cast<uintptr_t>(stat_alloc(g_stat_bindings, 16));
+    header[1] = count;
+}
+
+void test_stat_allocator() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    void *block = stat_alloc(b, 32);
+    CHECK(block && oracle::fake_game_allocated(reinterpret_cast<uintptr_t>(block)));
+    void *self = reinterpret_cast<void *(*)()>(ol_cr_bindings_get_fn(b, "game.fn.default_allocator"))();
+    auto release = reinterpret_cast<void (*)(void *, void *)>((*static_cast<void ***>(self))[4]);
+    uint64_t recorded_memory = 0;
+    release(self, &recorded_memory);
+    release(self, block);
+    CHECK(!oracle::fake_game_allocated(reinterpret_cast<uintptr_t>(block)));
+    ol_cr_bindings_destroy(b);
+}
+
+void test_table_rows() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("ol_oracle_rows_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    std::ofstream(dir / "rows.bin", std::ios::binary) << "aaaabbbb";
+    auto manifest = [&](int count) {
+        std::ofstream(dir / "manifest.jsonl")
+            << R"({"k":"table","phase":"load","name":"ItemStatCost","ds":3,"row_size":4,"count":9,"file":"absent"})" << "\n"
+            << R"({"k":"table","phase":"final","name":"ItemStatCost","ds":3,"row_size":4,"count":)" << count
+            << R"(,"file":"rows.bin"})" << "\n";
+    };
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::TableContexts contexts;
+    std::string error;
+    manifest(3);
+    CHECK(!oracle::bind_table_rows(dir.string(), b, &contexts, &error));
+    manifest(2);
+    CHECK(oracle::bind_table_rows(dir.string(), b, &contexts, &error));
+    CHECK(contexts.item_stat_cost == 1 && contexts.char_stats == 0);
+    CHECK(!ol_cr_bindings_is_bound(b, "game.fn.CharStatsRow", OL_CR_BIND_FN));
+    auto row = reinterpret_cast<const char *(*)(uint8_t, uint32_t)>(ol_cr_bindings_get_fn(b, "game.fn.ItemStatCostRow"));
+    auto count = reinterpret_cast<int32_t (*)(uint8_t)>(ol_cr_bindings_get_fn(b, "game.fn.ItemStatCostRowCount"));
+    CHECK(row && std::memcmp(row(3, 1), "bbbb", 4) == 0);
+    CHECK(row(3, 2) == nullptr && count(3) == 2);
+    CHECK(row(2, 0) == nullptr);
+    std::ofstream(dir / "manifest.jsonl", std::ios::app)
+        << R"({"k":"table","phase":"final","name":"CharStats","ds":3,"row_size":2,"count":4,"file":"rows.bin"})" << "\n";
+    CHECK(oracle::bind_table_rows(dir.string(), b, &contexts, &error) && contexts.char_stats == 1);
+    auto cls = reinterpret_cast<const char *(*)(uint8_t, int32_t)>(ol_cr_bindings_get_fn(b, "game.fn.CharStatsRow"));
+    CHECK(cls && std::memcmp(cls(3, 2), "bb", 2) == 0);
+    CHECK(cls(3, 4) == nullptr && cls(3, -1) == nullptr && cls(2, 0) == nullptr);
+    ol_cr_bindings_destroy(b);
+    fs::remove_all(dir);
+}
+
+void test_unrecorded_stat_memory() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("ol_oracle_stat_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 9701, "ThroughList", reinterpret_cast<void (*)(void)>(&reads_through_list));
+    ol_cr_export_table_register(t, 9702, "ThroughListElsewhere", reinterpret_cast<void (*)(void)>(&reads_through_list));
+    ol_cr_export_table_register(t, 9703, "ThroughArray", reinterpret_cast<void (*)(void)>(&reads_through_array));
+    ol_cr_export_table_register(t, 9704, "GrowsArray", reinterpret_cast<void (*)(void)>(&grows_array));
+    ol_cr_export_table_register(t, 1254, "ShortUnit", reinterpret_cast<void (*)(void)>(&returns_zero));
+    oracle::Protos protos;
+    std::string error;
+    CHECK(protos.load_sigtable_text(
+        R"J({"v":1,"abi":"win64","ordinals":{
+          "9701":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[{"kind":"ptr","type":"void *"}]},
+          "9702":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[{"kind":"ptr","type":"void *"}]},
+          "9703":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},"args":[{"kind":"ptr","type":"void *"}]},
+          "9704":{"sret":false,"variadic":false,"ret":{"kind":"void"},
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"int","size":8,"type":"uint64_t"}]},
+          "1254":{"sret":false,"variadic":false,"ret":{"kind":"int","size":8,"type":"uint64_t"},
+                  "args":[{"kind":"ptr","type":"void *"},{"kind":"ptr","type":"void *"}]}}})J", &error));
+    g_stat_bindings = ol_cr_bindings_create();
+    oracle::fake_game_install(g_stat_bindings);
+    oracle::Engine e(t, {}, protos);
+    e.set_stat_layout({9701, 9703, 9704, 1254}, {{8, "unit.list", true}, {16, "game.field.Unit.dataCtx", false}});
+
+    const uint64_t unit_p = 0x70001000ULL, list_p = 0x7f0000300000ULL, array_p = 0x70003000ULL;
+    std::vector<uint8_t> unit(16, 0);
+    std::memcpy(unit.data() + 8, &list_p, 8);
+    oracle::Trace trace;
+    for (uint32_t ord : {9701u, 9702u}) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, ord, 0);
+        c.a[0] = unit_p;
+        c.in[0] = oracle::Dump{unit_p, unit};
+        trace.calls.push_back(c);
+    }
+    oracle::Call chain = plain_call(3, 9703, 0x1122);
+    chain.a[0] = unit_p;
+    chain.in[0] = oracle::Dump{unit_p, unit};
+    std::vector<uint8_t> list(8, 0), array(8, 0);
+    std::memcpy(list.data(), &array_p, 8);
+    array[0] = 0x22;
+    array[1] = 0x11;
+    chain.sub = {oracle::Dump{list_p, list}, oracle::Dump{array_p, array}};
+    trace.calls.push_back(chain);
+
+    const uint64_t header_p = 0x70004000ULL, before_p = 0x70005000ULL, after_p = 0x70006000ULL;
+    std::vector<uint8_t> in(16, 0), out(16, 0);
+    std::memcpy(in.data(), &before_p, 8);
+    std::memcpy(out.data(), &after_p, 8);
+    out[8] = 3;
+    for (uint64_t count : {3u, 4u}) {
+        oracle::Call c = plain_call(trace.calls.size() + 1, 9704, 0);
+        c.a[0] = header_p;
+        c.a[1] = count;
+        c.in[0] = oracle::Dump{header_p, in};
+        c.out[0] = oracle::Dump{header_p, out};
+        trace.calls.push_back(c);
+    }
+    oracle::Call shortened = plain_call(6, 1254, 0);
+    shortened.a[0] = unit_p;
+    shortened.a[1] = 0x70007000ULL;
+    shortened.in[1] = oracle::Dump{0x70007000ULL, std::vector<uint8_t>(16, 0)};
+    shortened.in[0] = oracle::Dump{unit_p, unit};
+    trace.calls.push_back(shortened);
+    for (oracle::Call &c : trace.calls) c.phase = oracle::kPhases[0];
+
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    CHECK(oracle::run_isolated(trace, e, opt, &error));
+    const std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        const std::string key = "{\"seq\":" + std::to_string(seq) + ",";
+        const size_t at = results.find(key);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    CHECK(line_of(1).find("\"status\":\"unreplayable\"") != std::string::npos);
+    CHECK(line_of(1).find("did not dump, through unit.list") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"crash\"") != std::string::npos);
+    CHECK(line_of(3).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(4).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(4).find("newly allocated arrays not compared") != std::string::npos);
+    CHECK(line_of(5).find("\"status\":\"differ\"") != std::string::npos);
+    CHECK(line_of(6).find("arg1 is dumped 16 bytes; the call reads game.field.Unit.dataCtx past them") != std::string::npos);
+    ol_cr_bindings_destroy(g_stat_bindings);
+    ol_cr_export_table_destroy(t);
+    fs::remove_all(dir);
+}
+
+// Synthetic stat-list graphs in a layout of the test's own.
+namespace gt {
+
+constexpr size_t kHdr = 128;
+constexpr intptr_t kUnitAt = 0, kOwner = 8, kParent = 16, kNext = 24, kPrev = 32, kFirst = 40, kSecond = 48, kFlags = 56,
+                   kRemoveCb = 64, kBase = 72, kFull = 96, kOwnerType = 120, kChanged = 128, kPoison = 152, kStatCb = 176,
+                   kStatCbCtx = 184;
+constexpr intptr_t kType = 0, kClass = 4, kDataCtx = 8, kStatList = 16, kId = 24, kAct = 32;
+constexpr uint32_t kExtended = 0x80000000u;
+constexpr uint64_t kRoot = 0x20000000, kChild = 0x20010000, kUnitP = 0x30000000, kAct1 = 0x31000000, kCbFn = 0x40000040,
+                   kCbOffset = 0x40, kCbCtx = 0x7001;
+
+struct Entry {
+    uint32_t stat;
+    int32_t value;
+};
+
+struct List {
+    uint64_t p = 0;
+    uint32_t flags = 0;
+    uint64_t unit = 0, owner = 0, parent = 0, next = 0, first = 0;
+    std::vector<Entry> base{}, full{};
+    bool callback = false;
+    // A non-extended list the recorder reports at its game size: header bytes from `sz` on are zero.
+    size_t sz = 0;
+};
+
+void bind_layout(ol_cr_bindings_t *b) {
+    const std::pair<const char *, intptr_t> fields[] = {
+        {"game.field.StatList.unit", kUnitAt},          {"game.field.StatList.ownerUnit", kOwner},
+        {"game.field.StatList.parent", kParent},        {"game.field.StatList.next", kNext},
+        {"game.field.StatList.prev", kPrev},            {"game.field.StatList.firstModifier", kFirst},
+        {"game.field.StatList.secondModifierHead", kSecond}, {"game.field.StatList.flags", kFlags},
+        {"game.field.StatList.removeCallback", kRemoveCb},   {"game.field.StatList.baseStats", kBase},
+        {"game.field.StatList.fullStats", kFull},       {"game.field.StatList.ownerType", kOwnerType},
+        {"game.field.StatList.changedKeys", kChanged},  {"game.field.StatList.poisonSources", kPoison},
+        {"game.field.StatList.statChangeCallback", kStatCb}, {"game.field.StatList.statChangeCallbackCtx", kStatCbCtx},
+        {"game.field.Unit.type", kType},                {"game.field.Unit.classId", kClass},
+        {"game.field.Unit.dataCtx", kDataCtx},          {"game.field.Unit.statList", kStatList},
+        {"game.field.Unit.id", kId},                    {"game.field.Unit.act", kAct},
+    };
+    for (const auto &[name, off] : fields) ol_cr_bindings_set_field(b, name, off);
+    ol_cr_bindings_set_const(b, "game.const.StatListFlagExtended", static_cast<intptr_t>(kExtended));
+}
+
+std::string hex_of(const std::vector<uint8_t> &bytes) {
+    std::string s;
+    for (uint8_t v : bytes) {
+        char buf[3];
+        std::snprintf(buf, sizeof buf, "%02x", v);
+        s += buf;
+    }
+    return s;
+}
+
+std::string q(uint64_t v) { return "\"" + oracle::hex(v) + "\""; }
+
+template <class T>
+void put(std::vector<uint8_t> &b, intptr_t off, T v) {
+    std::memcpy(b.data() + off, &v, sizeof v);
+}
+
+std::string array_json(const std::vector<Entry> &entries, uint64_t p) {
+    std::vector<uint8_t> bytes(entries.size() * 16);
+    for (size_t k = 0; k < entries.size(); ++k) {
+        put(bytes, static_cast<intptr_t>(k * 16), static_cast<uint64_t>(entries[k].stat) << 32);
+        put(bytes, static_cast<intptr_t>(k * 16 + 8), entries[k].value);
+    }
+    return "{\"p\":" + q(p) + ",\"n\":" + std::to_string(bytes.size()) + ",\"hex\":\"" + hex_of(bytes) + "\"}";
+}
+
+std::string list_json(const List &l) {
+    std::vector<uint8_t> hdr(kHdr);
+    put(hdr, kUnitAt, l.unit);
+    put(hdr, kOwner, l.owner);
+    put(hdr, kParent, l.parent);
+    put(hdr, kNext, l.next);
+    put(hdr, kFirst, l.first);
+    put(hdr, kFlags, l.flags);
+    for (auto [vec, entries] : {std::pair{kBase, &l.base}, std::pair{kFull, &l.full}}) {
+        if (entries->empty()) continue;
+        put(hdr, vec, l.p + static_cast<uint64_t>(vec) * 256);
+        put(hdr, vec + 8, static_cast<int64_t>(entries->size()));
+        put(hdr, vec + 16, static_cast<int64_t>(entries->size()));
+    }
+    if (l.sz) std::fill(hdr.begin() + static_cast<intptr_t>(std::min(l.sz, hdr.size())), hdr.end(), uint8_t{0});
+    std::string s = "{\"p\":" + q(l.p) + ",\"via\":\"a\"" + (l.sz ? ",\"sz\":" + std::to_string(l.sz) : "") + ",\"hdr\":\"" +
+                    hex_of(hdr) + "\"";
+    if (!l.base.empty()) s += ",\"base\":" + array_json(l.base, l.p + kBase * 256);
+    if (!l.full.empty()) s += ",\"full\":" + array_json(l.full, l.p + kFull * 256);
+    if (l.callback) s += ",\"cb\":[" + q(kCbFn) + "," + q(kCbCtx) + "]";
+    return s + "}";
+}
+
+struct Recording {
+    std::string text = "{\"k\":\"graphcfg\",\"v\":1,\"ords\":[1246,1249,1254],\"hdr\":128}\n";
+
+    void call(uint64_t seq, uint32_t ord, std::array<uint64_t, 5> a, uint64_t rax) {
+        const std::string s = std::to_string(seq);
+        text += "{\"k\":\"call\",\"seq\":" + s + ",\"tid\":1,\"depth\":0,\"ord\":" + std::to_string(ord) + ",\"t\":" + s +
+                ",\"a\":[" + q(a[0]) + "," + q(a[1]) + "," + q(a[2]) + "," + q(a[3]) + "],\"s\":[" + q(a[4]) + "]}\n";
+        text += "{\"k\":\"ret\",\"seq\":" + s + ",\"tid\":1,\"rax\":" + q(rax) + ",\"x0\":\"0x0\"}\n";
+    }
+
+    void graph(uint64_t seq, uint32_t ord, const char *phase, const std::string &args, std::vector<uint64_t> start,
+               const std::vector<List> &lists, const std::string &trunc = "") {
+        text += "{\"k\":\"graph\",\"seq\":" + std::to_string(seq) + ",\"ord\":" + std::to_string(ord) + ",\"phase\":\"" +
+                phase + "\",\"args\":{" + args + "},\"start\":[";
+        for (size_t k = 0; k < start.size(); ++k) text += (k ? "," : "") + q(start[k]);
+        text += "],\"lists\":[";
+        for (size_t k = 0; k < lists.size(); ++k) text += (k ? "," : "") + list_json(lists[k]);
+        text += "],\"units\":[{\"p\":" + q(kUnitP) + ",\"type\":1,\"classId\":2,\"act\":" + q(kAct1) +
+                ",\"dataCtx\":3}],\"trunc\":[" + trunc + "]}\n";
+        if (std::any_of(lists.begin(), lists.end(), [](const List &l) { return l.callback; }))
+            text += "{\"k\":\"cb\",\"seq\":" + std::to_string(seq) + ",\"phase\":\"" + phase +
+                    "\",\"note\":\"statChangeCallback set\",\"list\":" + q(kRoot) + ",\"fn\":" + q(kCbFn) +
+                    ",\"ctx\":" + q(kCbCtx) + ",\"rva\":" + q(kCbOffset) + "}\n";
+    }
+
+    void game_call(uint64_t seq, uint64_t parent, const char *name, uint64_t rva, std::array<uint64_t, 4> a, uint64_t rax,
+                   const std::string &out = "") {
+        text += "{\"k\":\"gbp\",\"seq\":" + std::to_string(seq) + ",\"parent\":" + std::to_string(parent) + ",\"name\":\"" +
+                name + "\",\"rva\":" + q(rva) + ",\"a\":[" + q(a[0]) + "," + q(a[1]) + "," + q(a[2]) + "," + q(a[3]) +
+                "],\"rax\":" + q(rax) + ",\"out\":{" + out + "}}\n";
+    }
+
+    void skip(uint64_t seq, uint32_t ord, const char *why) {
+        text += "{\"k\":\"graphskip\",\"seq\":" + std::to_string(seq) + ",\"tid\":1,\"ord\":" + std::to_string(ord) +
+                ",\"why\":\"" + why + "\"}\n";
+    }
+
+    void tables(const char *trigger) {
+        text += std::string("{\"k\":\"tables\",\"seq\":9,\"t\":1,\"dir\":\"tabledump\",\"entries\":2,\"trigger\":\"") + trigger +
+                "\"}\n";
+    }
+
+    // A child under an extended root: the child's base gains `stat` and the root's full array follows.
+    void list_set(uint64_t seq, uint32_t stat, int32_t value, uint64_t rax, int32_t recorded, bool callback = false,
+                  size_t child_sz = 0) {
+        const std::string args = "\"1\":" + q(kChild);
+        List root{kRoot, kExtended, 0, kUnitP, 0, 0, kChild};
+        List child{kChild, 0, 0, kUnitP, kRoot};
+        child.sz = child_sz;
+        root.callback = callback;
+        call(seq, 1246, {3, kChild, stat, static_cast<uint32_t>(value), 0}, rax);
+        graph(seq, 1246, "in", args, {kChild}, {child, root});
+        if (recorded) child.base = root.full = {{stat, recorded}};
+        graph(seq, 1246, "out", args, {kChild}, {child, root});
+    }
+};
+
+struct Loaded {
+    oracle::Trace trace;
+    oracle::GraphSet graphs;
+};
+
+Loaded load(const Recording &r) {
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / ("ol_oracle_graph_" + std::to_string(::getpid()) + ".jsonl");
+    std::ofstream(path) << r.text;
+    Loaded l;
+    oracle::TracePaths paths{path.string(), "", ""};
+    std::string error;
+    CHECK(oracle::load_trace(paths, &l.trace, &error));
+    CHECK(oracle::load_graphs(path.string(), &l.graphs, &error));
+    fs::remove(path);
+    return l;
+}
+
+ol_cr_bindings_t *g_bindings = nullptr;
+
+std::vector<uint64_t> g_forwarded_keys;
+void forwarded_export(void *, void *, void *, uint64_t key, int32_t, int32_t) { g_forwarded_keys.push_back(key); }
+
+// A stand-in for 1246: sets the child's base entry, the parent's full entry and tells the parent's callback.
+bool set_list(uint8_t, uint8_t *list, uint32_t stat, int32_t value, uint32_t) {
+    if (!value) return false;
+    uint8_t *root = nullptr;
+    std::memcpy(&root, list + kParent, sizeof root);
+    for (auto [at, vec] : {std::pair{list, kBase}, std::pair{root, kFull}}) {
+        auto *e = static_cast<uint8_t *>(oracle::fake_game_alloc(16));
+        const uint64_t key = static_cast<uint64_t>(stat) << 32;
+        std::memset(e, 0, 16);
+        std::memcpy(e, &key, 8);
+        std::memcpy(e + 8, &value, 4);
+        const int64_t one = 1;
+        std::memcpy(at + vec, &e, 8);
+        std::memcpy(at + vec + 8, &one, 8);
+        std::memcpy(at + vec + 16, &one, 8);
+    }
+    void (*cb)(void *, void *, void *, uint64_t, int32_t, int32_t) = nullptr;
+    std::memcpy(&cb, root + kStatCb, sizeof cb);
+    if (cb) {
+        void *ctx = nullptr, *owner = nullptr;
+        std::memcpy(&ctx, root + kStatCbCtx, sizeof ctx);
+        std::memcpy(&owner, root + kOwner, sizeof owner);
+        cb(ctx, owner, nullptr, static_cast<uint64_t>(stat) << 32, 0, value);
+    }
+    return true;
+}
+
+// A stand-in for 1249 that stores what TimeOfDay answers for the unit's act.
+bool set_from_time(uint8_t *unit, uint32_t stat, int32_t, uint32_t) {
+    void *act = nullptr;
+    uint8_t *list = nullptr;
+    std::memcpy(&act, unit + kAct, sizeof act);
+    std::memcpy(&list, unit + kStatList, sizeof list);
+    auto tod = reinterpret_cast<int32_t (*)(void *, int32_t *)>(ol_cr_bindings_get_fn(g_bindings, "game.fn.TimeOfDay"));
+    int32_t time = 0;
+    const int32_t phase = tod(act, &time);
+    auto *e = static_cast<uint8_t *>(oracle::fake_game_alloc(16));
+    const uint64_t key = static_cast<uint64_t>(stat) << 32;
+    const int32_t value = time + phase;
+    std::memset(e, 0, 16);
+    std::memcpy(e, &key, 8);
+    std::memcpy(e + 8, &value, 4);
+    const int64_t one = 1;
+    std::memcpy(list + kBase, &e, 8);
+    std::memcpy(list + kBase + 8, &one, 8);
+    std::memcpy(list + kBase + 16, &one, 8);
+    return true;
+}
+
+// A stand-in for 1254 that follows the child's next link.
+void follows_next(uint8_t *, uint8_t *list, int32_t) {
+    volatile uint8_t *next = nullptr;
+    std::memcpy(&next, list + kNext, sizeof(void *));
+    next[0] = 1;
+}
+
+} // namespace gt
+
+bool has(const oracle::Outcome &o, std::string_view status, const char *detail) {
+    const bool ok = o.status == status && o.detail.find(detail) != std::string::npos;
+    if (!ok) std::fprintf(stderr, "  got %.*s: %s\n", static_cast<int>(o.status.size()), o.status.data(), o.detail.c_str());
+    return ok;
+}
+
+void test_graph_verdicts() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    gt::bind_layout(b);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1246, "SetList", reinterpret_cast<void (*)(void)>(&gt::set_list));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    gt::Recording r;
+    r.list_set(1, 7, 5, 1, 5);
+    r.list_set(2, 7, 5, 1, 6);
+    r.list_set(3, 7, 0, 0, 0);
+    r.list_set(4, 7, 5, 0, 5);
+    r.list_set(5, 7, 5, 1, 5, true);
+    r.call(6, 1246, {3, gt::kChild, 7, 5, 0}, 1);
+    r.graph(6, 1246, "in", "\"1\":" + gt::q(gt::kChild), {gt::kChild}, {{gt::kChild}}, "{\"what\":\"entries\"}");
+    r.graph(6, 1246, "out", "\"1\":" + gt::q(gt::kChild), {gt::kChild}, {{gt::kChild}});
+    r.call(7, 1246, {3, gt::kChild, 7, 5, 0}, 1);
+    r.graph(7, 1246, "in", "\"1\":" + gt::q(gt::kChild), {gt::kChild}, {{gt::kChild}});
+    const gt::Loaded l = gt::load(r);
+    CHECK(l.graphs.in.size() == 7 && l.graphs.out.size() == 6 && l.graphs.callback_rva.at(gt::kCbFn) == gt::kCbOffset);
+    CHECK(l.trace.calls.size() == 7 && l.trace.skipped_records == l.graphs.records);
+
+    e.set_graphs(&l.graphs, oracle::graph_layout(b));
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kDiffer, "value 5, recorded key 0x700000000 value 6"));
+    CHECK(has(e.step(l.trace.calls[2], nullptr), oracle::kNoComparison, "no-op"));
+    CHECK(has(e.step(l.trace.calls[3], nullptr), oracle::kDiffer, "ret8"));
+    CHECK(has(e.step(l.trace.calls[4], nullptr), oracle::kNoComparison, "callbacks_unrecorded: return and lists agree; image offset 0x40"));
+    CHECK(has(e.step(l.trace.calls[5], nullptr), oracle::kUnreplayable, "graph truncated (entries)"));
+    CHECK(has(e.step(l.trace.calls[6], nullptr), oracle::kUnreplayable, "no return graph"));
+
+    e.set_graphs(&l.graphs, oracle::GraphLayout{});
+    oracle::GraphLayout unbound;
+    ol_cr_bindings_t *empty = ol_cr_bindings_create();
+    unbound = oracle::graph_layout(empty);
+    ol_cr_bindings_destroy(empty);
+    e.set_graphs(&l.graphs, unbound);
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kUnreplayable, "need game.field.StatList.flags"));
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+// A hand-built graph of two non-extended lists in a layout whose modifier, owner, full and callback fields lie past 144 bytes.
+struct SizedGraph {
+    static constexpr intptr_t kU = 0, kPar = 16, kNxt = 24, kPrv = 32, kFlg = 56, kBas = 72, kFirstMod = 152, kSecondMod = 160,
+                              kOwn = 168, kFul = 176, kChg = 216, kPsn = 240, kCb = 400, kCbCtx = 408;
+    static constexpr uint64_t kA = 0x50000000, kB = 0x50010000, kJunkUnit = 0x50020000;
+    oracle::GraphLayout layout;
+    oracle::Graph in, out;
+
+    explicit SizedGraph(size_t size) {
+        layout.flags = kFlg, layout.unit = kU, layout.owner_unit = kOwn, layout.parent = kPar, layout.next = kNxt, layout.prev = kPrv;
+        layout.first_modifier = kFirstMod, layout.second_modifier = kSecondMod, layout.base = kBas, layout.full = kFul;
+        layout.changed_keys = kChg, layout.poison_sources = kPsn, layout.stat_callback = kCb, layout.stat_callback_ctx = kCbCtx;
+        layout.unit_type = 0, layout.unit_class = 4, layout.unit_data_ctx = 8, layout.unit_stat_list = 16;
+        layout.extended = gt::kExtended;
+        in.ord = 1246;
+        in.args[1] = kA;
+        in.start.push_back(kA);
+        for (uint64_t p : {kA, kB}) {
+            oracle::GraphList l;
+            l.p = p;
+            l.size = size;
+            l.hdr.assign(200, 0);
+            gt::put(l.hdr, kBas, p + 1);
+            gt::put(l.hdr, kBas + 8, int64_t{1});
+            gt::put(l.hdr, kBas + 16, int64_t{1});
+            l.base.assign(16, 0);
+            if (p == kA) {
+                // The header tail the recorder zeroes for a sized list; here it holds links a full-size list would follow.
+                gt::put(l.hdr, kFirstMod, kB);
+                gt::put(l.hdr, kOwn, kJunkUnit);
+            }
+            in.lists.push_back(l);
+        }
+        out = in;
+    }
+};
+
+void test_graph_sized_lists() {
+    // The sized list is rebuilt at its recorded size and has no modifier, owner, full or bookkeeping fields.
+    SizedGraph sized(144);
+    oracle::GraphMemory m;
+    CHECK(m.build(sized.in, sized.out, sized.layout).empty());
+    CHECK(m.list_size(SizedGraph::kA) == 144 && m.list_size(SizedGraph::kB) == 144);
+    CHECK(m.reach({m.list(SizedGraph::kA)}) == std::set<uint64_t>{SizedGraph::kA});
+    CHECK(m.unit(SizedGraph::kJunkUnit) == 0);
+    oracle::Graph only_a = sized.out;
+    only_a.lists.pop_back();
+    CHECK(m.compare(only_a, {m.list(SizedGraph::kA)}).empty());
+
+    // The same bytes in a list of the full layout follow the modifier link and keep the owner.
+    SizedGraph full(0);
+    oracle::GraphMemory big;
+    CHECK(big.build(full.in, full.out, full.layout).empty());
+    CHECK(big.list_size(SizedGraph::kA) > 400);
+    CHECK((big.reach({big.list(SizedGraph::kA)}) == std::set<uint64_t>{SizedGraph::kA, SizedGraph::kB}));
+
+    // A record that contradicts its size is refused, not silently reshaped.
+    SizedGraph flagged(144);
+    gt::put(flagged.in.lists[0].hdr, SizedGraph::kFlg, gt::kExtended);
+    flagged.out = flagged.in;
+    CHECK(oracle::GraphMemory().build(flagged.in, flagged.out, flagged.layout).find("extended flag") != std::string::npos);
+    SizedGraph callback(144);
+    callback.in.lists[0].cb_fn = 0x40;
+    callback.out = callback.in;
+    CHECK(oracle::GraphMemory().build(callback.in, callback.out, callback.layout).find("callback") != std::string::npos);
+    SizedGraph tiny(60);
+    CHECK(oracle::GraphMemory().build(tiny.in, tiny.out, tiny.layout).find("cannot hold") != std::string::npos);
+    SizedGraph arrays(144);
+    arrays.in.lists[0].full.assign(16, 0);
+    arrays.out = arrays.in;
+    CHECK(oracle::GraphMemory().build(arrays.in, arrays.out, arrays.layout).find("full array") != std::string::npos);
+}
+
+void test_graph_format_additions() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    gt::bind_layout(b);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1246, "SetList", reinterpret_cast<void (*)(void)>(&gt::set_list));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    // graphcfg keys the harness does not know are ignored; a sized child replays like a full one and a mismatch still differs.
+    gt::Recording r;
+    r.text = "{\"k\":\"graphcfg\",\"v\":1,\"ords\":[1246],\"hdr\":128,\"nonext\":144,\"arm\":\"ingame\",\"rate\":100,\"burst\":300,"
+             "\"lists_cap\":128,\"entries_cap\":8192,\"future\":{\"x\":[1,2]}}\n";
+    r.list_set(1, 7, 5, 1, 5, false, 112);
+    r.list_set(2, 7, 5, 1, 6, false, 112);
+    r.list_set(3, 7, 5, 1, 5);
+    // A skipped call has a call and ret record and no graph.
+    r.call(4, 1246, {3, gt::kChild, 7, 5, 0}, 1);
+    r.skip(4, 1246, "rate");
+    r.call(5, 1246, {3, gt::kChild, 7, 5, 0}, 1);
+    r.skip(5, 1246, "rate");
+    r.tables("join");
+    r.tables("mark");
+    const gt::Loaded l = gt::load(r);
+    CHECK(l.trace.calls.size() == 5 && l.graphs.in.size() == 3 && l.graphs.out.size() == 3);
+    CHECK(l.graphs.skipped.size() == 2 && l.graphs.skipped.at(4) == "rate");
+    CHECK(l.trace.skipped_records == l.graphs.records);
+    CHECK(l.graphs.in.at(1).lists[0].size == 112 && l.graphs.in.at(1).lists[1].size == 0);
+    CHECK(l.graphs.tables_trigger == "mark" && l.graphs.tables_dir == "tabledump");
+
+    e.set_graphs(&l.graphs, oracle::graph_layout(b));
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kDiffer, "value 5, recorded key 0x700000000 value 6"));
+    CHECK(has(e.step(l.trace.calls[2], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[3], nullptr), oracle::kUnreplayable, "graph skipped (rate)"));
+    CHECK(has(e.step(l.trace.calls[4], nullptr), oracle::kUnreplayable, "graph skipped (rate)"));
+
+    // The mark dump wins in either order, a lone join is taken, and a trace without records names none.
+    for (const std::vector<const char *> &order : std::vector<std::vector<const char *>>{{"mark", "join"}, {"join", "mark"}, {"join"}, {}}) {
+        gt::Recording tr;
+        for (const char *trigger : order) tr.tables(trigger);
+        const gt::Loaded tl = gt::load(tr);
+        const std::string want = order.empty() ? "" : std::find(order.begin(), order.end(), std::string("mark")) != order.end() ? "mark" : "join";
+        CHECK(tl.graphs.tables_trigger == want);
+        CHECK(tl.graphs.tables_dir == (order.empty() ? "" : "tabledump"));
+    }
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+void test_graph_callbacks() {
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    gt::bind_layout(b);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1246, "SetList", reinterpret_cast<void (*)(void)>(&gt::set_list));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    const uint64_t key = uint64_t{7} << 32;
+    gt::Recording r;
+    for (uint64_t seq : {1u, 2u, 3u}) r.list_set(seq, 7, 5, 1, 5, true);
+    r.game_call(10, 1, "rva_40", gt::kCbOffset, {gt::kCbCtx, gt::kUnitP, 0, key}, 0);
+    r.game_call(11, 2, "rva_40", gt::kCbOffset, {gt::kCbCtx, gt::kUnitP, 0, key + 1}, 0);
+    const gt::Loaded l = gt::load(r);
+    e.set_graphs(&l.graphs, oracle::graph_layout(b));
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kDiffer, "statChangeCallback: 1 calls, recorded 1, first difference at 0"));
+    CHECK(has(e.step(l.trace.calls[2], nullptr), oracle::kDiffer, "statChangeCallback: 1 calls, recorded 0"));
+    CHECK(gt::g_forwarded_keys.empty());
+
+    // A callback the bindings name as a thunk into a compat export is recorded, then runs that export.
+    ol_cr_export_table_register(t, 9001, "Forwarded", reinterpret_cast<void (*)(void)>(&gt::forwarded_export));
+    ol_cr_bindings_set_const(b, "game.const.export_thunk.Forwarded", static_cast<intptr_t>(gt::kCbOffset));
+    ol_cr_bindings_set_const(b, "game.const.export_thunk.Missing", 0x80);
+    const auto thunks = oracle::export_thunks(b, t);
+    CHECK(thunks.size() == 1 && thunks.at(gt::kCbOffset) == &gt::forwarded_export);
+    e.set_graphs(&l.graphs, oracle::graph_layout(b), thunks);
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK((gt::g_forwarded_keys == std::vector<uint64_t>{key}));
+    gt::g_forwarded_keys.clear();
+    e.set_graphs(&l.graphs, oracle::graph_layout(b), {{gt::kCbOffset + 8, &gt::forwarded_export}});
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(gt::g_forwarded_keys.empty());
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+}
+
+void test_graph_game_functions() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("ol_oracle_graphfn_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    gt::g_bindings = ol_cr_bindings_create();
+    oracle::fake_game_install(gt::g_bindings);
+    gt::bind_layout(gt::g_bindings);
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    ol_cr_export_table_register(t, 1249, "FromTime", reinterpret_cast<void (*)(void)>(&gt::set_from_time));
+    ol_cr_export_table_register(t, 1254, "FollowsNext", reinterpret_cast<void (*)(void)>(&gt::follows_next));
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    gt::Recording r;
+    auto timed = [&](uint64_t seq, int32_t value) {
+        const std::string args = "\"0\":" + gt::q(gt::kUnitP);
+        gt::List list{gt::kRoot, 0, gt::kUnitP, gt::kUnitP};
+        r.call(seq, 1249, {gt::kUnitP, 7, 1, 0, 0}, 1);
+        r.graph(seq, 1249, "in", args, {gt::kRoot}, {list});
+        list.base = {{7, value}};
+        r.graph(seq, 1249, "out", args, {gt::kRoot}, {list});
+    };
+    timed(1, 782);
+    timed(2, 782);
+    r.game_call(10, 1, "TimeOfDay", 0x200, {gt::kAct1, 0, 0, 0}, 5, "\"1\":{\"p\":\"0x50000000\",\"n\":4,\"hex\":\"09030000\"}");
+    const std::string args = "\"0\":" + gt::q(gt::kUnitP) + ",\"1\":" + gt::q(gt::kChild);
+    const gt::List root{gt::kRoot, gt::kExtended, gt::kUnitP, gt::kUnitP};
+    gt::List child{gt::kChild, 0, 0, gt::kUnitP};
+    child.next = 0x66000000;
+    r.call(3, 1254, {gt::kUnitP, gt::kChild, 1, 0, 0}, 0);
+    r.graph(3, 1254, "in", args, {gt::kRoot, gt::kChild}, {root, child});
+    r.graph(3, 1254, "out", args, {gt::kRoot, gt::kChild}, {root, child});
+    gt::Loaded l = gt::load(r);
+    e.set_graphs(&l.graphs, oracle::graph_layout(gt::g_bindings));
+
+    oracle::RunOptions opt;
+    opt.results_path = (dir / "results.jsonl").string();
+    opt.stderr_path = (dir / "stderr.log").string();
+    std::string error;
+    CHECK(oracle::run_isolated(l.trace, e, opt, &error));
+    const std::string results = read_all(opt.results_path);
+    auto line_of = [&](int seq) {
+        const std::string at_seq = "{\"seq\":" + std::to_string(seq) + ",";
+        const size_t at = results.find(at_seq);
+        return at == std::string::npos ? std::string() : results.substr(at, results.find('\n', at) - at);
+    };
+    CHECK(line_of(1).find("\"status\":\"match\"") != std::string::npos);
+    CHECK(line_of(2).find("\"status\":\"fake_agrees\"") != std::string::npos);
+    CHECK(line_of(2).find("another call's record") != std::string::npos);
+    CHECK(line_of(3).find("did not dump, through game.field.StatList.next") != std::string::npos);
+
+    l.graphs.game_calls.clear();
+    CHECK(oracle::run_isolated(l.trace, e, opt, &error));
+    CHECK(read_all(opt.results_path).find("needs_game: game.fn.TimeOfDay") != std::string::npos);
+
+    // Outside a graph replay the queue and block functions stay a binding miss.
+    oracle::hook::Sink sink{};
+    sink.in_call = 1;
+    oracle::hook::set_sink(&sink);
+    auto block = reinterpret_cast<int32_t (*)(uint32_t, int32_t)>(
+        ol_cr_bindings_get_fn(gt::g_bindings, "game.fn.BlockStatDecrease"));
+    oracle::fake_game_begin_call(0);
+    oracle::fake_game_begin_graph_call({true, {}, {}});
+    CHECK(block(7, 0) == 1 && sink.len == 0);
+    oracle::fake_game_begin_call(0);
+    CHECK(block(7, 0) == 0 && std::string(sink.names, sink.len) == "game.fn.BlockStatDecrease");
+    oracle::hook::set_sink(nullptr);
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(gt::g_bindings);
+    fs::remove_all(dir);
+}
+
+// The real wide-stat exports over a graph with all-zero ItemStatCost rows: the bound layout is the one the core reads.
+void test_graph_widestats_core() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("ol_oracle_graphws_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    std::ofstream(dir / "rows.bin", std::ios::binary) << std::string(16 * 512, '\0');
+    std::ofstream(dir / "manifest.jsonl")
+        << R"({"k":"table","phase":"final","name":"ItemStatCost","ds":3,"row_size":512,"count":16,"file":"rows.bin"})" << "\n";
+    ol_cr_bindings_t *b = ol_cr_bindings_create();
+    oracle::fake_game_install(b);
+    gt::bind_layout(b);
+    ol_cr_bindings_set_const(b, "game.const.UnitTypeItem", 4);
+    ol_cr_bindings_set_const(b, "game.const.StatListFlagInactive", 0x40000000);
+    ol_cr_bindings_set_const(b, "game.const.StatListFlagDisabledOrRemoved", 0x2000);
+    oracle::TableContexts contexts;
+    std::string error;
+    CHECK(oracle::bind_table_rows(dir.string(), b, &contexts, &error));
+    ol_cr_export_table_t *t = ol_cr_export_table_create();
+    size_t count = 0;
+    const ol_cr_group_desc_t *groups = ol_cr_groups(&count);
+    for (size_t g = 0; g < count; ++g)
+        if (std::string_view(groups[g].name) == "widestats") groups[g].reg(t, b);
+    oracle::Protos protos;
+    oracle::Engine e(t, {}, protos);
+
+    gt::Recording r;
+    r.list_set(1, 7, 5, 1, 5);
+    const std::string args = "\"0\":" + gt::q(gt::kUnitP) + ",\"1\":" + gt::q(gt::kChild);
+    gt::List root{gt::kRoot, gt::kExtended, gt::kUnitP, gt::kUnitP};
+    gt::List child{gt::kChild, 0, 0, gt::kUnitP};
+    child.base = {{7, 9}};
+    r.call(2, 1254, {gt::kUnitP, gt::kChild, 1, 0, 0}, 0);
+    r.graph(2, 1254, "in", args, {gt::kRoot, gt::kChild}, {root, child});
+    root.first = gt::kChild;
+    root.full = {{7, 9}};
+    child.parent = gt::kRoot;
+    child.unit = gt::kUnitP;
+    r.graph(2, 1254, "out", args, {gt::kRoot, gt::kChild}, {root, child});
+    const gt::Loaded l = gt::load(r);
+    e.set_graphs(&l.graphs, oracle::graph_layout(b));
+    CHECK(has(e.step(l.trace.calls[0], nullptr), oracle::kMatch, ""));
+    CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kMatch, ""));
+    // A second pass over the same graphs starts from the recording again.
+    CHECK(has(e.step(l.trace.calls[1], nullptr), oracle::kMatch, ""));
+    ol_cr_export_table_destroy(t);
+    ol_cr_bindings_destroy(b);
+    fs::remove_all(dir);
+}
+
 } // namespace
 
 int main() {
@@ -1669,6 +2615,18 @@ int main() {
     test_runner_verdicts();
     test_guard_isolation();
     test_guard_isolation_retry_stays_local();
+    test_hidden_and_sub_parsing();
+    test_ordinal_1344_replay();
+    test_secondary_pointer_chasing();
+    test_stat_allocator();
+    test_table_rows();
+    test_unrecorded_stat_memory();
+    test_graph_verdicts();
+    test_graph_sized_lists();
+    test_graph_format_additions();
+    test_graph_callbacks();
+    test_graph_game_functions();
+    test_graph_widestats_core();
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -1,7 +1,7 @@
 /*
  * kernel32.h — KERNEL32 compatibility group (Group 03).
  *
- * 269 pure PE forwarder descriptors + 2 command-line overrides.
+ * 267 pure PE forwarder descriptors + 2 command-line overrides + 2 module-path overrides.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -33,6 +33,9 @@ void ol_cr_register_kernel32(ol_cr_export_table_t *exports,
 
 wchar_t *ol_cr_k32_GetCommandLineW(void);
 char    *ol_cr_k32_GetCommandLineA(void);
+
+uint32_t ol_cr_k32_GetModuleFileNameW(void *module, wchar_t *buf, uint32_t size);
+uint32_t ol_cr_k32_GetModuleFileNameA(void *module, char *buf, uint32_t size);
 
 #ifdef __cplusplus
 }

@@ -125,6 +125,7 @@ inline constexpr ComposeStep kComposeOrder[] = {
         case internal::ComponentId::ServiceTableRegistrar: return Lane::Host;
         case internal::ComponentId::OwnerResolver: return Lane::Host;
         case internal::ComponentId::PatchApi: return Lane::Runtime;
+        case internal::ComponentId::GameEvents: return Lane::Host;
     }
     return Lane::Boot;
 }

@@ -24,8 +24,9 @@ using namespace ws;
     if (storedOnly) return bonus;
 
     void* list = unit_statList(u);
+    auto stat = [&](uint32_t id, uint32_t layer) { return read_with_fmin(list, id, layer, dc, true); };
     if (g_ws.fn_UnitHasState(u, 134)) bonus += 2;
-    bonus += eff_read(list, 127, 0);
+    bonus += stat(127, 0);
 
     const bool classMonster = unit_type(u) == g_ws.c_UnitTypeMonster &&
         (fld<uint32_t>(u, g_ws.f_unit_flags) & g_ws.c_UnitFlagPlayerClassMonster) != 0;
@@ -35,20 +36,20 @@ using namespace ws;
     const bool ownClass = hasPlayerClass && uClass == skillrow_charClass(row);
 
     if (ownClass) {
-        bonus += eff_read(list, 83, static_cast<uint32_t>(uClass));
+        bonus += stat(83, static_cast<uint32_t>(uClass));
         const void* desc = g_ws.fn_SkillDescRow(dc, skillId);
         const int32_t tab = desc ? cfld<int8_t>(desc, g_ws.f_skilldescrow_tab) : 0;
         if (tab != 0)
-            bonus += eff_read(list, 188, static_cast<uint32_t>(uClass * 8 + tab - 1));
+            bonus += stat(188, static_cast<uint32_t>(uClass * 8 + tab - 1));
     }
-    int32_t oskill = eff_read(list, 97, static_cast<uint32_t>(skillId));
+    int32_t oskill = stat(97, static_cast<uint32_t>(skillId));
     if (ownClass || (!hasPlayerClass && fld<int32_t>(sk, g_ws.f_skill_baseLevel) > 0))
         oskill = std::min(oskill, 3);
     bonus += oskill;
 
     const uint8_t element = cfld<uint8_t>(row, g_ws.f_skillrow_elemental);
-    if (element) bonus += eff_read(list, 126, element);
-    return bonus + eff_read(list, 107, static_cast<uint32_t>(skillId));
+    if (element) bonus += stat(126, element);
+    return bonus + stat(107, static_cast<uint32_t>(skillId));
 }
 
 /* 1285 */ static int32_t ReadWideSkillLevel(void* u, void* sk, int32_t withBonus,
