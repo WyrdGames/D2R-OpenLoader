@@ -70,6 +70,18 @@ constexpr PacketRule kPacketRules[] = {
 // 1012 takes (game, sender, packet, size) and 1134 takes (packet, size). Both read at most `size` bytes of the packet.
 // 1012 returns before it touches the packet when size <= client_chat_min_size, and rejects an opcode other than
 // packet_client_chat at byte 0 before it reads any more (network.md, section 3.2).
+// Fields a call reads from a struct argument that the recorder's dump may stop short of.
+struct DeepRead {
+    uint32_t ord;
+    int arg;
+    const char *field;
+};
+
+constexpr DeepRead kDeepReads[] = {
+    {1254, 1, "game.field.Unit.dataCtx"},
+    {1257, 0, "game.field.Unit.dataCtx"},
+};
+
 constexpr SizedBuffer kSizedBuffers[] = {
     {1012, 2, 3, {-1, "game.const.client_chat_min_size"}, {-1, "game.const.packet_client_chat"}},
     {1134, 0, 1},
@@ -344,6 +356,9 @@ void Engine::capture(const Call &c) {
         if (uint64_t local = shadow_.translate(d.p))
             relocate_bytes(reinterpret_cast<uint8_t *>(local), d.bytes.data(), d.bytes.size());
     };
+    // A stat list chain is deeper than one pointer: unit, list, array.
+    if (stat_ords_.count(c.ord))
+        for (const auto &d : c.sub) relocate_dump(d);
     for (const auto &[k, d] : c.in) relocate_dump(d);
     for (const auto &[k, d] : c.hidden) relocate_dump(d);
 
@@ -354,6 +369,43 @@ void Engine::capture(const Call &c) {
             std::memcpy(reinterpret_cast<uint8_t *>(local_rsi) + 8, &clamped, sizeof clamped);
         }
     }
+}
+
+void Engine::note_unrecorded(const Call &c, RawPointers *raw) const {
+    if (!raw) return;
+    raw->unrecorded = 0;
+    if (!stat_ords_.count(c.ord)) return;
+    auto scan = [&](const Dump &d) {
+        for (const StatField &f : stat_fields_) {
+            const size_t at = static_cast<size_t>(f.offset);
+            if (!f.pointer || f.offset < 0 || at > d.bytes.size() || d.bytes.size() - at < 8) continue;
+            uint64_t v = 0;
+            std::memcpy(&v, d.bytes.data() + at, sizeof v);
+            if (!pointer_like(v) || resolve(v) || raw->unrecorded == kUnrecordedPointers) continue;
+            raw->unrecorded_value[raw->unrecorded] = v;
+            raw->unrecorded_name[raw->unrecorded] = f.name;
+            ++raw->unrecorded;
+        }
+    };
+    for (const auto &[k, d] : c.in) scan(d);
+    for (const auto &d : c.sub) scan(d);
+}
+
+// A grown array is a new block on both sides, so a replaced pointer matches one the core allocated; contents are not compared.
+bool Engine::accept_allocated(const Dump &in, const std::vector<uint8_t> &recorded, std::vector<uint8_t> &want,
+                              const uint8_t *ours) const {
+    bool accepted = false;
+    for (size_t off = 0; off + 8 <= want.size(); off += 8) {
+        uint64_t got = 0, now = 0, before = 0;
+        std::memcpy(&got, ours + off, sizeof got);
+        if (!fake_game_allocated(got)) continue;
+        std::memcpy(&now, recorded.data() + off, sizeof now);
+        if (off + 8 <= in.bytes.size()) std::memcpy(&before, in.bytes.data() + off, sizeof before);
+        if (!pointer_like(now) || now == before) continue;
+        std::memcpy(want.data() + off, &got, sizeof got);
+        accepted = true;
+    }
+    return accepted;
 }
 
 Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers *raw) {
@@ -426,6 +478,15 @@ Engine::Prepared Engine::prepare(const Call &c, const Proto *proto, RawPointers 
             p.blocked = "hidden rsi cursor offset exceeds contiguous shadow cap";
             return p;
         }
+    }
+    for (const DeepRead &read : kDeepReads) {
+        if (read.ord != c.ord || !p.blocked.empty()) continue;
+        auto dump = c.in.find(read.arg);
+        if (dump == c.in.end()) continue;
+        for (const StatField &f : stat_fields_)
+            if (std::strcmp(f.name, read.field) == 0 && static_cast<size_t>(f.offset) >= dump->second.bytes.size())
+                p.blocked = "arg" + std::to_string(read.arg) + " is dumped " + std::to_string(dump->second.bytes.size()) +
+                            " bytes; the call reads " + read.field + " past them";
     }
     // A byte buffer the signature table calls a string was dumped up to its first NUL; the core may read past it. A
     // packet decoder the spec describes is judged by what it reads (packet_gap); any other such buffer has no known layout.
@@ -624,12 +685,88 @@ Outcome Engine::step(const Call &c, RawPointers *raw) {
     return o;
 }
 
+// The pass rule for a recorded graph: return value, reached lists, flags, base and full arrays, and callback sequence.
+Outcome Engine::step_graph(const Call &c, const Graph &in, const GraphExport &graph, RawPointers *raw) {
+    auto out = [&](std::string_view status, std::string detail) {
+        return Outcome{status, with_context(c, std::move(detail))};
+    };
+    if (!c.unwind.empty()) return out(kUnreplayable, "recorded call unwound (" + c.unwind + "); no return graph to judge");
+    if (!c.has_ret) return out(kUnreplayable, "no ret record");
+    auto after = graphs_->out.find(c.seq);
+    if (after == graphs_->out.end()) return out(kUnreplayable, "no return graph");
+    if (std::string why = graph_memory_.build(in, after->second, graph_layout_); !why.empty()) return out(kUnreplayable, why);
+
+    const Proto proto{graph.args, graph.ret};
+    if (proto.args.size() > c.recorded_args) return out(kUnreplayable, "the trace recorded too few args");
+    std::array<uint64_t, kArgSlots> args = c.a;
+    for (auto [arg, local] : {std::pair{graph.unit_arg, &GraphMemory::unit}, std::pair{graph.list_arg, &GraphMemory::list}}) {
+        if (arg < 0) continue;
+        const auto k = static_cast<size_t>(arg);
+        args[k] = (graph_memory_.*local)(c.a[k]);
+        if (c.a[k] && !args[k]) return out(kUnreplayable, "arg" + std::to_string(arg) + " is not in the entry graph");
+    }
+
+    const std::vector<CallbackCall> expected = recorded_callbacks(*graphs_, in, c.seq);
+    const bool changed = !expected.empty() || graph_changed(in, after->second, graph_layout_);
+    void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
+    fake_game_begin_call(0);
+    // A refused decrease is the only unchanged, false-returning outcome the game's block check explains.
+    fake_game_begin_graph_call({!changed && (c.rax & 0xff) == 0, time_of_day_answers(*graphs_, in, c.seq, graph_memory_)});
+    if (raw) {
+        raw->unrecorded = 0;
+        for (const auto &[token, field] : graph_memory_.guards()) {
+            if (raw->unrecorded == kUnrecordedPointers) break;
+            raw->unrecorded_value[raw->unrecorded] = token;
+            raw->unrecorded_name[raw->unrecorded++] = field;
+        }
+    }
+    const InvokeResult r = invoke(fn, pack_args(&proto, args, c.x), proto.ret);
+    if (raw) raw->mask = raw->unrecorded = 0;
+    if (!fake_game_fatal().empty())
+        return out(kDiffer, "core called game.fn.fatal_error(\"" + fake_game_fatal() + "\"); the recorded call returned");
+
+    std::vector<std::string> diffs;
+    if (std::string d = compare_ret(c, proto.ret, r); !d.empty()) diffs.push_back(std::move(d));
+    std::vector<uint64_t> roots;
+    if (graph.unit_arg >= 0 && !in.start.empty()) roots.push_back(graph_memory_.list(in.start[0]));
+    if (graph.list_arg >= 0) roots.push_back(args[static_cast<size_t>(graph.list_arg)]);
+    for (std::string &d : graph_memory_.compare(after->second, roots)) diffs.push_back(std::move(d));
+
+    std::vector<CallbackCall> made;
+    for (const StatCallback &seen : fake_game_stat_callbacks()) {
+        const CallbackCall call = graph_memory_.callback(seen, *graphs_);
+        if (graphs_->watched.count(call.rva)) made.push_back(call);
+    }
+    if (made != expected) {
+        size_t k = 0;
+        while (k < made.size() && k < expected.size() && made[k] == expected[k]) ++k;
+        diffs.push_back("statChangeCallback: " + std::to_string(made.size()) + " calls, recorded " +
+                        std::to_string(expected.size()) + ", first difference at " + std::to_string(k));
+    }
+
+    std::string detail;
+    for (const std::string &d : diffs) detail += (detail.empty() ? "" : "; ") + d;
+    if (!detail.empty() && !changed) detail += " (the recorded graph did not change)";
+    if (const size_t n = fake_game_remove_callbacks(); n && !detail.empty())
+        detail += "; ran " + std::to_string(n) + " remove callbacks the recording does not hold";
+    if (const std::string &fake = fake_game_fake_data(); !fake.empty())
+        return out(detail.empty() ? kFakeAgrees : kFakeDiffers, "fake data: " + fake + (detail.empty() ? "" : "; " + detail));
+    if (!detail.empty()) return out(kDiffer, detail);
+    if (!changed) return out(kNoComparison, std::string(kGraphNoOp) + ": the recorded graph did not change");
+    if (const std::string why = unwatched_callbacks(*graphs_, in); !why.empty())
+        return out(kNoComparison, std::string(kGraphCallbacksUnrecorded) + ": return and lists agree; " + why);
+    return out(kMatch, "");
+}
+
 Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     auto out = [&](std::string_view status, std::string detail) {
         return Outcome{status, with_context(c, std::move(detail))};
     };
 
     if (auto pre = settle(c)) return *pre;
+    if (const GraphExport *graph = graphs_ ? graph_export(c.ord) : nullptr) {
+        if (auto in = graphs_->in.find(c.seq); in != graphs_->in.end()) return step_graph(c, in->second, *graph, raw);
+    }
     void *fn = ol_cr_export_table_find_by_ordinal(exports_, c.ord);
     const OrdinalRule *rule = ordinal_rule(c.ord);
     const Proto *proto = protos_.find(c.ord);
@@ -640,13 +777,14 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     capture(c);
     Prepared p = prepare(c, proto, raw);
     if (!p.blocked.empty()) return out(kUnreplayable, p.blocked);
+    note_unrecorded(c, raw);
 
     bool fresh = false;
     const uint64_t slot_ret = slot_return(c.rax, host_ret, &fresh);
     const Packed packed = pack_args(proto, p.args, c.x);
     fake_game_begin_call(slot_ret);
     InvokeResult r = invoke(fn, packed, host_ret);
-    if (raw) raw->mask = 0;
+    if (raw) raw->mask = raw->unrecorded = 0;
 
     if (!c.unwind.empty()) return out(kDiffer, "recorded call unwound (" + c.unwind + "); replay returned");
     if (!c.has_ret) return out(kUnreplayable, "no ret record (call ran for state only)");
@@ -655,6 +793,7 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
     if (fake_game_forwarded().count) return judge_forward(c, proto, host_ret, packed, r, slot_ret, fresh);
 
     bool compared = ret != 'v';
+    bool allocated = false;
     std::string diffs = compare_ret(c, ret, r);
     for (const auto &[k, dump] : c.out) {
         size_t idx = static_cast<size_t>(k);
@@ -667,6 +806,7 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
         const auto *ours = reinterpret_cast<const uint8_t *>(p.args[idx]);
         std::vector<uint8_t> want = dump.bytes;
         relocate_bytes(want.data(), dump.bytes.data(), want.size());
+        if (auto in = c.in.find(k); in != c.in.end()) allocated |= accept_allocated(in->second, dump.bytes, want, ours);
         auto mismatch = std::mismatch(want.begin(), want.end(), ours);
         if (mismatch.first != want.end()) {
             if (!diffs.empty()) diffs += "; ";
@@ -686,7 +826,7 @@ Outcome Engine::step_call(const Call &c, RawPointers *raw) {
         return out(diffs.empty() ? kFakeAgrees : kFakeDiffers, detail);
     }
     if (ret == '?' && diffs.empty()) return out(kMatch, "no prototype");
-    return diffs.empty() ? out(kMatch, "") : out(kDiffer, diffs);
+    return diffs.empty() ? out(kMatch, allocated ? "contents of newly allocated arrays not compared" : "") : out(kDiffer, diffs);
 }
 
 } // namespace oracle

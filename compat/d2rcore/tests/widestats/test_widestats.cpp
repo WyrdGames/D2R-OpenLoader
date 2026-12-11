@@ -12,6 +12,7 @@
 #include "cr_harness.hpp"
 #include "widestats_types.hpp"
 #include "widestats_internal.hpp"
+#include "ws_fake_game.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
 #include "openloader/compat/d2rcore_item_read.hpp"
 #include "openloader/compat/d2rcore_seam.h"
@@ -39,23 +40,7 @@ extern "C" void ol_cr_register_widestats(ol_cr_export_table_t* exports,
 namespace {
 
 using namespace ws;
-
-/* ── Synthetic stat-list flag bits (supplied through the seam) ───────── */
-
-constexpr uint32_t kExt          = 0x0001;
-constexpr uint32_t kTracked      = 0x0002;
-constexpr uint32_t kTrackedMark  = 0x0004;
-constexpr uint32_t kDisabled     = 0x0008;
-constexpr uint32_t kTimed        = 0x0010;
-constexpr uint32_t kCbExpire     = 0x0020;
-constexpr uint32_t kInactive     = 0x0040;
-constexpr uint32_t kRecompute    = 0x0080;
-constexpr uint32_t kSkipDmg      = kInactive;
-constexpr uint32_t kDeathKeep    = 0x0E00;
-constexpr uint32_t kChargeHolder = 0x1000;
-constexpr uint32_t kMonSection   = 0x2000;
-
-constexpr int32_t kPlayer = 0, kMonster = 1, kObject = 2, kMissile = 3, kItem = 4;
+using namespace wsfake;
 
 /* Synthetic game-owned bit values for the effect callbacks (supplied through the seam). */
 constexpr uint32_t kSeedMultiplier = 0x6ac690c5;
@@ -68,148 +53,6 @@ constexpr uint32_t kKnockbackLowFlag = 0x40;
 constexpr uint32_t kKnockbackHighFlag = 0x80;
 
 /* ── Fake object layouts ─────────────────────────────────────────────── */
-
-constexpr uint32_t kIscFlagSigned = 1u << 1;
-
-struct FakeISCRow {
-    int32_t  oldSigned;  // unbound; holds garbage so only the flags bit can decide
-    uint32_t flags;
-    int32_t  Damagerelated;
-    int32_t  queueChanged;
-    int32_t  fMin;
-    int32_t  fCallback;
-    uint8_t  valShift;
-    int32_t  minAccr;
-    int32_t  keepZero;
-    int32_t  hasOpSource;
-    int32_t  hasOpInputs;
-    int32_t  recomputeOnChange;
-    int32_t  op;
-    int32_t  opStat1;
-    int32_t  opStat2;
-    int32_t  opStat3;
-    int32_t  priceMultiply;
-    int32_t  priceAdd;
-    int32_t  priceMode;
-    const char* name;
-    int32_t  itemEvent;
-    int32_t  linkedState;
-    int32_t  sendOther;
-    int32_t  clientRefresh;
-    uint8_t  saveBits;
-    int32_t  saveAdd;
-    int32_t  saveParamBits;
-    int32_t  sendBits;
-    int32_t  sendParamBits;
-};
-
-/* Owns its arrays: the destructor releases every allocation the library
- * made on its behalf, so LSan sees no leaks. */
-/* ── Fake game allocator ──────────────────────────────────────────────
- * The object's first slot points at a table: entry 1 allocates
- * (bytes, alignment) and entry 4 frees. Counters let tests check that the
- * wide arrays go through it. */
-
-struct FakeAllocator;
-struct FakeAllocTable {
-    void* slot0;
-    void* (*alloc)(FakeAllocator*, size_t, size_t);
-    void* slot2;
-    void* slot3;
-    void  (*release)(FakeAllocator*, void*);
-};
-
-struct FakeAllocator {
-    const FakeAllocTable* table;
-    int64_t allocs;
-    int64_t frees;
-    size_t  lastBytes;
-    size_t  lastAlign;
-};
-
-/* Blocks not yet released: a FakeUnit is copied by value, so effect records left on one are freed here. */
-std::set<void*> g_live_blocks;
-bool g_alloc_fails = false;
-
-void* fake_alloc(FakeAllocator* self, size_t bytes, size_t align) {
-    ++self->allocs;
-    self->lastBytes = bytes;
-    self->lastAlign = align;
-    if (g_alloc_fails) return nullptr;
-    void* p = std::malloc(bytes);
-    g_live_blocks.insert(p);
-    return p;
-}
-
-void fake_release(FakeAllocator* self, void* p) {
-    ++self->frees;
-    g_live_blocks.erase(p);
-    std::free(p);
-}
-
-void release_live_blocks() {
-    for (void* p : g_live_blocks) std::free(p);
-    g_live_blocks.clear();
-}
-
-const FakeAllocTable g_alloc_table{nullptr, fake_alloc, nullptr, nullptr, fake_release};
-FakeAllocator g_alloc{&g_alloc_table, 0, 0, 0, 0};
-
-void* stub_DefaultAllocator() { return &g_alloc; }
-
-struct FakeStatList {
-    uint32_t flags = 0;
-    uint32_t ownerType = 0;
-    void*    ownerUnit = nullptr;
-    void*    unit = nullptr;
-    void*    parent = nullptr;
-    void*    firstMod = nullptr;
-    void*    secondModHead = nullptr;
-    void*    next = nullptr;
-    void*    prev = nullptr;
-    int32_t  stateId = 0;
-    float    remainingTime = 0.0f;
-    void*    expireCb = nullptr;
-    void*    removeCb = nullptr;
-    void*    statChangeCb = nullptr;
-    void*    statChangeCbCtx = nullptr;
-    WideVec  baseStats{};
-    WideVec  fullStats{};
-    KeySet   changedKeys{};
-    PoisonSources poisonSources{};
-    void*    skill = nullptr;
-    int32_t  level = 0;
-    void*    activeStates = nullptr;
-    void*    changedStates = nullptr;
-
-    FakeStatList() = default;
-    FakeStatList(uint32_t f, uint32_t ot, void* ou) : flags(f), ownerType(ot), ownerUnit(ou) {}
-    FakeStatList(const FakeStatList&) = delete;
-    FakeStatList& operator=(const FakeStatList&) = delete;
-    ~FakeStatList() {
-        baseStats.free_mem();
-        fullStats.free_mem();
-        changedKeys.free_mem();
-        poisonSources.free_mem();
-    }
-};
-
-struct FakeUnit {
-    int32_t  type;
-    int32_t  classId;
-    uint32_t id;
-    void*    statList;
-    uint8_t  dataCtx;
-    int32_t  clientFrozen;
-    int32_t  clientRefreshPending;
-    void*    inventory;
-    void*    itemData;
-    uint32_t flags = 0;
-    uint64_t seed = 0;
-    uint32_t flags2 = 0;
-    int32_t  castId = 0;
-    EffectRecord* effects = nullptr;
-};
 
 struct FakeItemData {
     int32_t  quality;
@@ -323,7 +166,6 @@ struct FakeBitStream {
 
 /* ── Global test state ───────────────────────────────────────────────── */
 
-FakeISCRow g_isc_rows[512];
 FakeStatesRow g_states_rows[256];
 int32_t g_block_decrease_map[512];
 bool g_stat_gain_called;
@@ -468,14 +310,7 @@ FakeClient g_client{};
 ol::cr::SaveCtx g_read_ctx;
 
 void reset_test_state() {
-    std::memset(g_isc_rows, 0, sizeof(g_isc_rows));
-    for (auto& r : g_isc_rows) {
-        r.oldSigned = static_cast<int32_t>(0xA5A5A5A5u);
-        r.opStat1 = 65535;
-        r.opStat2 = 65535;
-        r.opStat3 = 65535;
-        r.itemEvent = -1;
-    }
+    wsfake::reset();
     std::memset(g_states_rows, 0, sizeof(g_states_rows));
     std::memset(g_block_decrease_map, 0, sizeof(g_block_decrease_map));
     g_stat_gain_called = false;
@@ -573,43 +408,6 @@ void reset_test_state() {
     ol::cr::tl_read_context = nullptr;
 }
 
-void put(WideVec& v, uint32_t s, uint32_t l, int32_t val) {
-    uint64_t key = make_key(s, l);
-    int64_t pos = v.find(key);
-    if (pos < v.count && v.data[pos].key == key) { v.data[pos].value = val; return; }
-    auto& e = v.insert_at(pos);
-    e.key = key;
-    e.value = val;
-    e.reserved = 0;
-}
-
-void add_base_entry(FakeStatList* sl, uint32_t s, uint32_t l, int32_t v) { put(sl->baseStats, s, l, v); }
-void add_full_entry(FakeStatList* sl, uint32_t s, uint32_t l, int32_t v) { put(sl->fullStats, s, l, v); }
-void add_both(FakeStatList* sl, uint32_t s, uint32_t l, int32_t v) {
-    add_base_entry(sl, s, l, v);
-    add_full_entry(sl, s, l, v);
-}
-
-int32_t basev(FakeStatList& sl, uint32_t s, uint32_t l = 0) {
-    auto* e = sl.baseStats.lookup(make_key(s, l));
-    return e ? e->value : 0;
-}
-int32_t fullv(FakeStatList& sl, uint32_t s, uint32_t l = 0) {
-    auto* e = sl.fullStats.lookup(make_key(s, l));
-    return e ? e->value : 0;
-}
-bool has_full(FakeStatList& sl, uint32_t s, uint32_t l = 0) {
-    return sl.fullStats.lookup(make_key(s, l)) != nullptr;
-}
-
-FakeUnit make_unit(int32_t type, void* sl, uint32_t id = 1) {
-    FakeUnit u{};
-    u.type = type;
-    u.statList = sl;
-    u.id = id;
-    return u;
-}
-
 bool contains(const std::vector<int32_t>& v, int32_t x) {
     return std::find(v.begin(), v.end(), x) != v.end();
 }
@@ -644,7 +442,6 @@ struct TWriter {
 
 /* ── Stub binding functions ──────────────────────────────────────────── */
 
-void* stub_ItemStatCostRow(uint8_t, uint32_t s) { return s < 512 ? &g_isc_rows[s] : nullptr; }
 int32_t stub_StatesRowCount(uint8_t) { return 256; }
 int32_t stub_BlockStatDecrease(uint32_t s, int32_t) { return s < 512 ? g_block_decrease_map[s] : 0; }
 void stub_StatGainPush(void*, uint32_t s, int32_t d) {
@@ -770,7 +567,6 @@ void stub_ApplyItemStupidity(void* game, void* unit, void* target, int32_t arg) 
 }
 void* stub_ItemsRow(uint8_t, int32_t) { return g_items_row; }
 void* stub_ItemTypesRow(uint8_t, int32_t) { return g_item_types_row; }
-void* stub_CharStatsRow(uint8_t, int32_t) { return nullptr; }
 void* stub_CreateStatList(uint32_t fl, int32_t frame, int32_t ownerType, uint32_t) {
     auto* sl = new FakeStatList(fl, static_cast<uint32_t>(ownerType), nullptr);
     sl->remainingTime = static_cast<float>(frame);
@@ -847,8 +643,7 @@ int32_t stub_ItemRepairCost(void* u, void* item, int32_t arg, void* cbCtx, int32
 
 void setup_bindings(ol::cr::Bindings& b) {
     fill_game_effect_table(std::make_index_sequence<41>{});
-    REG_FN(b, "game.fn.default_allocator", stub_DefaultAllocator);
-    REG_FN(b, "game.fn.ItemStatCostRow", stub_ItemStatCostRow);
+    wsfake::register_core_bindings(b);
     REG_FN(b, "game.fn.StatesRowCount", stub_StatesRowCount);
     REG_FN(b, "game.fn.BlockStatDecrease", stub_BlockStatDecrease);
     REG_FN(b, "game.fn.StatGainQueue.push", stub_StatGainPush);
@@ -912,7 +707,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.SkillRow", stub_SkillRow);
     REG_FN(b, "game.fn.ItemsRow", stub_ItemsRow);
     REG_FN(b, "game.fn.ItemTypesRow", stub_ItemTypesRow);
-    REG_FN(b, "game.fn.CharStatsRow", stub_CharStatsRow);
     REG_FN(b, "game.fn.CreateStatList", stub_CreateStatList);
     REG_FN(b, "game.fn.FreeStatList", stub_FreeStatList);
     REG_FN(b, "game.fn.UiText", stub_UiTextOut);
@@ -959,70 +753,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     REG_FN(b, "game.fn.ApplyItemHowl", stub_ApplyItemHowl);
     REG_FN(b, "game.fn.ApplyItemStupidity", stub_ApplyItemStupidity);
 
-    FIELD(b, "game.field.ItemStatCost.flags", FakeISCRow, flags);
-    FIELD(b, "game.field.ItemStatCost.Damagerelated", FakeISCRow, Damagerelated);
-    FIELD(b, "game.field.ItemStatCost.queueChanged", FakeISCRow, queueChanged);
-    FIELD(b, "game.field.ItemStatCost.fMin", FakeISCRow, fMin);
-    FIELD(b, "game.field.ItemStatCost.fCallback", FakeISCRow, fCallback);
-    FIELD(b, "game.field.ItemStatCost.valShift", FakeISCRow, valShift);
-    FIELD(b, "game.field.ItemStatCost.minAccr", FakeISCRow, minAccr);
-    FIELD(b, "game.field.ItemStatCost.keepZero", FakeISCRow, keepZero);
-    FIELD(b, "game.field.ItemStatCost.hasOpSource", FakeISCRow, hasOpSource);
-    FIELD(b, "game.field.ItemStatCost.hasOpInputs", FakeISCRow, hasOpInputs);
-    FIELD(b, "game.field.ItemStatCost.recomputeOnChange", FakeISCRow, recomputeOnChange);
-    FIELD(b, "game.field.ItemStatCost.op", FakeISCRow, op);
-    FIELD(b, "game.field.ItemStatCost.opStat1", FakeISCRow, opStat1);
-    FIELD(b, "game.field.ItemStatCost.opStat2", FakeISCRow, opStat2);
-    FIELD(b, "game.field.ItemStatCost.opStat3", FakeISCRow, opStat3);
-    FIELD(b, "game.field.ItemStatCost.priceMultiply", FakeISCRow, priceMultiply);
-    FIELD(b, "game.field.ItemStatCost.priceAdd", FakeISCRow, priceAdd);
-    FIELD(b, "game.field.ItemStatCost.priceMode", FakeISCRow, priceMode);
-    FIELD(b, "game.field.ItemStatCost.name", FakeISCRow, name);
-    FIELD(b, "game.field.ItemStatCost.itemEvent", FakeISCRow, itemEvent);
-    FIELD(b, "game.field.ItemStatCost.linkedState", FakeISCRow, linkedState);
-    FIELD(b, "game.field.ItemStatCost.sendOther", FakeISCRow, sendOther);
-    FIELD(b, "game.field.ItemStatCost.clientRefresh", FakeISCRow, clientRefresh);
-    FIELD(b, "game.field.ItemStatCost.saveBits", FakeISCRow, saveBits);
-    FIELD(b, "game.field.ItemStatCost.saveAdd", FakeISCRow, saveAdd);
-    FIELD(b, "game.field.ItemStatCost.saveParamBits", FakeISCRow, saveParamBits);
-    FIELD(b, "game.field.ItemStatCost.sendBits", FakeISCRow, sendBits);
-    FIELD(b, "game.field.ItemStatCost.sendParamBits", FakeISCRow, sendParamBits);
-
-    FIELD(b, "game.field.StatList.flags", FakeStatList, flags);
-    FIELD(b, "game.field.StatList.ownerType", FakeStatList, ownerType);
-    FIELD(b, "game.field.StatList.ownerUnit", FakeStatList, ownerUnit);
-    FIELD(b, "game.field.StatList.unit", FakeStatList, unit);
-    FIELD(b, "game.field.StatList.parent", FakeStatList, parent);
-    FIELD(b, "game.field.StatList.firstModifier", FakeStatList, firstMod);
-    FIELD(b, "game.field.StatList.secondModifierHead", FakeStatList, secondModHead);
-    FIELD(b, "game.field.StatList.next", FakeStatList, next);
-    FIELD(b, "game.field.StatList.prev", FakeStatList, prev);
-    FIELD(b, "game.field.StatList.stateId", FakeStatList, stateId);
-    FIELD(b, "game.field.StatList.remainingTime", FakeStatList, remainingTime);
-    FIELD(b, "game.field.StatList.expireCallback", FakeStatList, expireCb);
-    FIELD(b, "game.field.StatList.removeCallback", FakeStatList, removeCb);
-    FIELD(b, "game.field.StatList.statChangeCallback", FakeStatList, statChangeCb);
-    FIELD(b, "game.field.StatList.statChangeCallbackCtx", FakeStatList, statChangeCbCtx);
-    FIELD(b, "game.field.StatList.baseStats", FakeStatList, baseStats);
-    FIELD(b, "game.field.StatList.fullStats", FakeStatList, fullStats);
-    FIELD(b, "game.field.StatList.changedKeys", FakeStatList, changedKeys);
-    FIELD(b, "game.field.StatList.poisonSources", FakeStatList, poisonSources);
-    FIELD(b, "game.field.StatList.skill", FakeStatList, skill);
-    FIELD(b, "game.field.StatList.level", FakeStatList, level);
-    FIELD(b, "game.field.StatList.activeStates", FakeStatList, activeStates);
-    FIELD(b, "game.field.StatList.changedStates", FakeStatList, changedStates);
-
-    FIELD(b, "game.field.Unit.type", FakeUnit, type);
-    FIELD(b, "game.field.Unit.classId", FakeUnit, classId);
-    FIELD(b, "game.field.Unit.id", FakeUnit, id);
-    FIELD(b, "game.field.Unit.statList", FakeUnit, statList);
-    FIELD(b, "game.field.Unit.dataCtx", FakeUnit, dataCtx);
-    FIELD(b, "game.field.Unit.clientFrozen", FakeUnit, clientFrozen);
-    FIELD(b, "game.field.Unit.clientRefreshPending", FakeUnit, clientRefreshPending);
-    FIELD(b, "game.field.Unit.inventory", FakeUnit, inventory);
-    FIELD(b, "game.field.Unit.effects", FakeUnit, effects);
-    FIELD(b, "game.field.Unit.itemData", FakeUnit, itemData);
-
     FIELD(b, "game.field.ItemData.quality", FakeItemData, quality);
     FIELD(b, "game.field.ItemData.flags", FakeItemData, flags);
     FIELD(b, "game.field.ItemData.affixes", FakeItemData, affixes);
@@ -1044,7 +774,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.SkillRow.charClass", FakeSkillRow, charClass);
     FIELD(b, "game.field.SkillDescRow.tab", FakeSkillDescRow, tab);
     FIELD(b, "game.field.Skill.bonusLevel", FakeSkill, bonusLevel);
-    FIELD(b, "game.field.unit.flags", FakeUnit, flags);
     FIELD(b, "game.field.SkillRow.elemental", FakeSkillRow, elemental);
     FIELD(b, "game.field.SkillRow.costMult", FakeSkillRow, costMult);
     FIELD(b, "game.field.SkillRow.costAdd", FakeSkillRow, costAdd);
@@ -1060,9 +789,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.DamageBlock.eventFlags", FakeHit, eventFlags);
     FIELD(b, "game.field.SkillRow.flags", FakeSkillRow, flags);
     FIELD(b, "game.field.MonStats2Row.flags", FakeClassMonRow, flags);
-    FIELD(b, "game.field.unit.seed", FakeUnit, seed);
-    FIELD(b, "game.field.unit.flags2", FakeUnit, flags2);
-    FIELD(b, "game.field.unit_cast_id", FakeUnit, castId);
     b.set_field("game.field.seed_pair.lo", 0);
     b.set_field("game.field.seed_pair.hi", 4);
     FIELD(b, "game.field.DamageBlock.physResist", FakeDamageBlock, physResist);
@@ -1112,25 +838,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.BitStream.bitCursor", FakeBitStream, bitCursor);
     FIELD(b, "game.field.BitStream.error", FakeBitStream, error);
 
-    b.set_const("game.const.isc_flag_signed", kIscFlagSigned);
-    b.set_const("game.const.StatListFlagExtended", kExt);
-    b.set_const("game.const.StatListFlagTracked", kTracked);
-    b.set_const("game.const.StatListFlagTrackedMarker", kTrackedMark);
-    b.set_const("game.const.StatListFlagDisabledOrRemoved", kDisabled);
-    b.set_const("game.const.StatListFlagTimed", kTimed);
-    b.set_const("game.const.StatListFlagCallbackExpire", kCbExpire);
-    b.set_const("game.const.StatListFlagInactive", kInactive);
-    b.set_const("game.const.StatListFlagNeedsRecompute", kRecompute);
-    b.set_const("game.const.StatListFlagSkipDamageRelated", kSkipDmg);
-    b.set_const("game.const.StatListFlagDeathKeep", kDeathKeep);
-    b.set_const("game.const.StatListFlagChargeHolder", kChargeHolder);
-    b.set_const("game.const.StatListFlagMonsterSection", kMonSection);
-
-    b.set_const("game.const.UnitTypePlayer", kPlayer);
-    b.set_const("game.const.UnitTypeMonster", kMonster);
-    b.set_const("game.const.UnitTypeObject", kObject);
-    b.set_const("game.const.UnitTypeMissile", kMissile);
-    b.set_const("game.const.UnitTypeItem", kItem);
     b.set_const("game.const.UnitTypeMaxForStateSend", 3);
     b.set_const("game.const.InventoryTag", 1);
     b.set_const("game.const.ItemNotifyStackRefresh", 1);
@@ -1192,8 +899,6 @@ void setup_bindings(ol::cr::Bindings& b) {
     b.set_const("game.const.MonStats2FlagKnockbackLow", kKnockbackLowFlag);
     b.set_const("game.const.MonStats2FlagKnockbackHigh", kKnockbackHighFlag);
 
-    static int32_t zero_int = 0;
-    b.set_var("game.var.TimeOfDayScale", &zero_int);
     b.set_var("game.var.FreeSkillCost", &g_free_skill_cost);
     b.set_var("game.var.CurrentGame", static_cast<void*>(nullptr));
     b.set_var("game.var.CurrentClient", &g_current_client);
@@ -1271,7 +976,7 @@ void test_read_family() {
     }
     /* R4-R6: fMin */ {
         reset_test_state();
-        g_isc_rows[39].fMin = 1;
+        g_isc_rows[39].flags |= kIscFlagFMin;
         g_isc_rows[39].minAccr = 2;
         g_isc_rows[39].valShift = 8;
         FakeUnit owner{}; owner.type = kPlayer;
@@ -1462,7 +1167,7 @@ void test_write_family() {
         using Attach1257 = void (*)(void*, void*, int32_t);
         auto attach = ex<Attach1257>(1257);
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList child(0, kItem, nullptr);
         add_base_entry(&child, 0, 0, 5);
@@ -1486,7 +1191,7 @@ void test_write_family() {
         using Attach1257 = void (*)(void*, void*, int32_t);
         auto attach = ex<Attach1257>(1257);
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList other(kExt, kPlayer, nullptr);
         FakeStatList child(0, kItem, nullptr);
@@ -1513,9 +1218,82 @@ void test_write_family() {
         CR_CHECK_EQ(fullv(parent, 21), 10);
         g_item_body_loc = 99;
     }
+    /* W5e2: 1257 on a list already in the requested state moves nothing, and any nonzero active means active */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        add_base_entry(&child, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        attach(&pu, &cu, 7);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        attach(&pu, &cu, 0);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+        attach(&pu, &cu, 3);
+        attach(&pu, &cu, 1);
+        CR_CHECK(!(child.flags & kInactive));
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5e3: 1257 toggles an extended list's full array, not its base array */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(kExt, kItem, nullptr);
+        add_base_entry(&child, 21, 0, 3);
+        add_full_entry(&child, 21, 0, 10);
+        add_full_entry(&parent, 21, 0, 10);
+        FakeUnit pu = make_unit(kPlayer, &parent);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        child.unit = &pu;
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.flags & kInactive);
+        CR_CHECK_EQ(fullv(parent, 21), 0);
+        attach(&pu, &cu, 1);
+        CR_CHECK_EQ(fullv(parent, 21), 10);
+        g_item_body_loc = 99;
+    }
+    /* W5e4: 1257 detaches a swap-slot item without needing a parent list, and sets the unit of an unattached list anyway */ {
+        using Attach1257 = void (*)(void*, void*, int32_t);
+        auto attach = ex<Attach1257>(1257);
+        reset_test_state();
+        FakeStatList other(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        FakeUnit pu = make_unit(kPlayer, nullptr);
+        FakeUnit cu = make_unit(kItem, &child, 2);
+        child.parent = &other;
+        other.firstMod = &child;
+        g_item_body_loc = 11;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(other.firstMod == nullptr);
+
+        g_item_body_loc = 4;
+        attach(&pu, &cu, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(child.unit == &pu);
+        attach(&pu, &cu, 0);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(!(child.flags & kInactive));
+        g_item_body_loc = 99;
+    }
     /* W5f: detaching an inactive list removes only its non-damage entries */ {
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList child(0, kPlayer, nullptr);
         add_base_entry(&child, 0, 0, 5);
@@ -1542,7 +1320,7 @@ void test_write_family() {
     }
     /* W7 */ {
         reset_test_state();
-        g_isc_rows[12].queueChanged = 1;
+        g_isc_rows[12].flags |= kIscFlagQueueChanged;
         FakeStatList sl(kExt, kPlayer, nullptr);
         add_both(&sl, 12, 0, 1);
         FakeUnit u = make_unit(kPlayer, &sl);
@@ -1565,7 +1343,7 @@ void test_write_family() {
     }
     /* W9 */ {
         reset_test_state();
-        g_isc_rows[21].Damagerelated = 1;
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
         FakeStatList parent(kExt, kPlayer, nullptr);
         FakeStatList child(0, kPlayer, nullptr);
         add_base_entry(&child, 21, 0, 10);
@@ -1693,32 +1471,257 @@ void test_write_family() {
         CR_CHECK(!g_visit_targets.empty() && g_visit_targets[0] == visitor);
         CR_CHECK_EQ(g_release_called, 1);
     }
-    /* W16 */ {
+    /* W16: 1261 folds a plain list's recompute keys into its extended parent, leaving keys the parent already has */ {
+        using RefreshFn = void (*)(void*, void*);
+        auto refresh = ex<RefreshFn>(1261);
+        // Linked without the attach delta, so the parent's full array starts without the child's stat.
+        auto link = [](FakeStatList& parent, FakeStatList& child) {
+            child.parent = &parent;
+            parent.firstMod = &child;
+        };
+        auto op_row = [](uint32_t s) {
+            g_isc_rows[s].recomputeOnChange = 1;
+            g_isc_rows[s].hasOpSource = 1;
+            g_isc_rows[s].opStat[0] = 31;
+        };
+
         reset_test_state();
-        g_isc_rows[0].recomputeOnChange = 1;
-        g_isc_rows[0].hasOpSource = 1;
-        g_isc_rows[0].opStat1 = 31;
-        FakeStatList sl(kExt, kPlayer, nullptr);
-        add_base_entry(&sl, 0, 0, 5);
-        CR_CHECK(!has_full(sl, 0));
-        ex<void (*)(void*, void*)>(1261)(nullptr, &sl);
-        CR_CHECK(has_full(sl, 0));
-        CR_CHECK_EQ(fullv(sl, 0), 5);
+        op_row(0);
+        FakeStatList parent(kExt, kPlayer, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        add_base_entry(&child, 0, 0, 5);
+        link(parent, child);
+        FakeUnit u = make_unit(kPlayer, &parent);
+        refresh(&u, &child);
+        CR_CHECK(has_full(parent, 0));
+        CR_CHECK_EQ(fullv(parent, 0), 5);
+
+        // a key the parent's full array holds is not rewritten
+        reset_test_state();
+        op_row(0);
+        FakeStatList p2(kExt, kPlayer, nullptr);
+        FakeStatList c2(0, kItem, nullptr);
+        add_base_entry(&c2, 0, 0, 5);
+        add_full_entry(&p2, 0, 0, 99);
+        link(p2, c2);
+        FakeUnit u2 = make_unit(kPlayer, &p2);
+        refresh(&u2, &c2);
+        CR_CHECK_EQ(fullv(p2, 0), 99);
+
+        // the row must recompute on change, carry an op source or op inputs, and name an op target
+        for (int variant = 0; variant < 4; ++variant) {
+            reset_test_state();
+            op_row(0);
+            if (variant == 0) g_isc_rows[0].recomputeOnChange = 0;
+            if (variant == 1) g_isc_rows[0].hasOpSource = 0;
+            if (variant == 2) g_isc_rows[0].opStat[0] = kNoStat;
+            if (variant == 3) { g_isc_rows[0].hasOpSource = 0; g_isc_rows[0].hasOpInputs = 1; }
+            FakeStatList pv(kExt, kPlayer, nullptr);
+            FakeStatList cv(0, kItem, nullptr);
+            add_base_entry(&cv, 0, 0, 5);
+            link(pv, cv);
+            FakeUnit uv = make_unit(kPlayer, &pv);
+            refresh(&uv, &cv);
+            CR_CHECK_EQ(has_full(pv, 0), variant == 3);
+        }
+
+        // a null unit does nothing
+        reset_test_state();
+        op_row(0);
+        FakeStatList p4(kExt, kPlayer, nullptr);
+        FakeStatList c4(0, kItem, nullptr);
+        add_base_entry(&c4, 0, 0, 5);
+        link(p4, c4);
+        refresh(nullptr, &c4);
+        CR_CHECK(!has_full(p4, 0));
+
+        // a plain list with no parent has no target
+        reset_test_state();
+        op_row(0);
+        FakeStatList lone(0, kItem, nullptr);
+        add_base_entry(&lone, 0, 0, 5);
+        FakeUnit u5 = make_unit(kPlayer, &lone);
+        refresh(&u5, &lone);
+        CR_CHECK(!has_full(lone, 0));
+
+        // a plain parent is not a target
+        reset_test_state();
+        op_row(0);
+        FakeStatList p6(0, kPlayer, nullptr);
+        FakeStatList c6(0, kItem, nullptr);
+        add_base_entry(&c6, 0, 0, 5);
+        link(p6, c6);
+        FakeUnit u6 = make_unit(kPlayer, &p6);
+        refresh(&u6, &c6);
+        CR_CHECK(!has_full(p6, 0));
+
+        // an extended list is its own target, so its own full keys are always present and never rewritten
+        reset_test_state();
+        op_row(0);
+        FakeStatList ext(kExt, kPlayer, nullptr);
+        add_base_entry(&ext, 0, 0, 5);
+        add_full_entry(&ext, 0, 0, 8);
+        FakeUnit u7 = make_unit(kPlayer, &ext);
+        refresh(&u7, &ext);
+        CR_CHECK_EQ(fullv(ext, 0), 8);
+
+        // keys come from an extended list's full array, not its base array
+        reset_test_state();
+        op_row(0);
+        FakeStatList ext2(kExt, kPlayer, nullptr);
+        add_base_entry(&ext2, 0, 0, 5);
+        FakeUnit u8 = make_unit(kPlayer, &ext2);
+        refresh(&u8, &ext2);
+        CR_CHECK(!has_full(ext2, 0));
+
+        // a key written for one stat does not stop the next key being visited
+        reset_test_state();
+        op_row(0);
+        op_row(1);
+        FakeStatList p9(kExt, kPlayer, nullptr);
+        FakeStatList c9(0, kItem, nullptr);
+        add_base_entry(&c9, 0, 0, 5);
+        add_base_entry(&c9, 1, 0, 6);
+        link(p9, c9);
+        FakeUnit u9 = make_unit(kPlayer, &p9);
+        refresh(&u9, &c9);
+        CR_CHECK_EQ(fullv(p9, 0), 5);
+        CR_CHECK_EQ(fullv(p9, 1), 6);
     }
-    /* W17 */ {
+    /* W17: 1262 takes a unit as its second argument and refreshes the stats a by-time stat feeds */ {
+        using RefreshFn = void (*)(void*, void*);
+        auto refresh = ex<RefreshFn>(1262);
+        auto time_row = [](uint32_t s, uint8_t op) {
+            g_isc_rows[s].op = op;
+            g_isc_rows[s].opStat[0] = 31;
+            g_isc_rows[s].opStat[1] = 32;
+        };
+
         reset_test_state();
-        g_isc_rows[50].op = 6;
-        g_isc_rows[50].opStat1 = 31;
+        time_row(50, 6);
         FakeStatList ol(kExt, kPlayer, nullptr);
         add_base_entry(&ol, 31, 0, 7);
+        add_base_entry(&ol, 32, 0, 9);
         FakeUnit owner = make_unit(kPlayer, &ol);
         FakeStatList srcl(kExt, kPlayer, nullptr);
         add_full_entry(&srcl, 50, 0, 1);
         FakeUnit src = make_unit(kPlayer, &srcl);
         CR_CHECK(!has_full(ol, 31));
-        ex<void (*)(void*, void*)>(1262)(&owner, &src);
-        CR_CHECK(has_full(ol, 31));
+        refresh(&owner, &src);
         CR_CHECK_EQ(fullv(ol, 31), 7);
+        CR_CHECK_EQ(fullv(ol, 32), 9);
+
+        // op 7 counts too; every other op does not
+        for (int op = 5; op <= 8; ++op) {
+            reset_test_state();
+            time_row(50, static_cast<uint8_t>(op));
+            FakeStatList ol2(kExt, kPlayer, nullptr);
+            add_base_entry(&ol2, 31, 0, 7);
+            FakeUnit owner2 = make_unit(kPlayer, &ol2);
+            FakeStatList srcl2(kExt, kPlayer, nullptr);
+            add_full_entry(&srcl2, 50, 0, 1);
+            FakeUnit src2 = make_unit(kPlayer, &srcl2);
+            refresh(&owner2, &src2);
+            CR_CHECK_EQ(has_full(ol2, 31), op == 6 || op == 7);
+        }
+
+        // the target list stops at the first unused slot
+        reset_test_state();
+        g_isc_rows[50].op = 6;
+        g_isc_rows[50].opStat[0] = 31;
+        g_isc_rows[50].opStat[2] = 33;
+        FakeStatList ol3(kExt, kPlayer, nullptr);
+        add_base_entry(&ol3, 31, 0, 7);
+        add_base_entry(&ol3, 33, 0, 3);
+        FakeUnit owner3 = make_unit(kPlayer, &ol3);
+        FakeStatList srcl3(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl3, 50, 0, 1);
+        FakeUnit src3 = make_unit(kPlayer, &srcl3);
+        refresh(&owner3, &src3);
+        CR_CHECK_EQ(fullv(ol3, 31), 7);
+        CR_CHECK(!has_full(ol3, 33));
+
+        // the source's base array is not read, only its full array
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol4(kExt, kPlayer, nullptr);
+        add_base_entry(&ol4, 31, 0, 7);
+        FakeUnit owner4 = make_unit(kPlayer, &ol4);
+        FakeStatList srcl4(kExt, kPlayer, nullptr);
+        add_base_entry(&srcl4, 50, 0, 1);
+        FakeUnit src4 = make_unit(kPlayer, &srcl4);
+        refresh(&owner4, &src4);
+        CR_CHECK(!has_full(ol4, 31));
+
+        // a source list that is not extended, or an owner past the monster type, does nothing
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol5(kExt, kPlayer, nullptr);
+        add_base_entry(&ol5, 31, 0, 7);
+        FakeUnit owner5 = make_unit(kPlayer, &ol5);
+        FakeStatList srcl5(0, kPlayer, nullptr);
+        add_full_entry(&srcl5, 50, 0, 1);
+        FakeUnit src5 = make_unit(kPlayer, &srcl5);
+        refresh(&owner5, &src5);
+        CR_CHECK(!has_full(ol5, 31));
+        FakeStatList srcl5b(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl5b, 50, 0, 1);
+        FakeUnit src5b = make_unit(kPlayer, &srcl5b);
+        FakeUnit item5 = make_unit(kItem, &ol5);
+        refresh(&item5, &src5b);
+        CR_CHECK(!has_full(ol5, 31));
+        FakeUnit mon5 = make_unit(1, &ol5);
+        refresh(&mon5, &src5b);
+        CR_CHECK(has_full(ol5, 31));
+
+        // null arguments and a source unit without a list do nothing
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList ol6(kExt, kPlayer, nullptr);
+        add_base_entry(&ol6, 31, 0, 7);
+        FakeUnit owner6 = make_unit(kPlayer, &ol6);
+        FakeUnit nolist = make_unit(kPlayer, nullptr);
+        refresh(&owner6, &nolist);
+        refresh(&owner6, nullptr);
+        refresh(nullptr, &nolist);
+        CR_CHECK(!has_full(ol6, 31));
+
+        // an owner without a list does nothing; a plain owner list still takes the entry
+        reset_test_state();
+        time_row(50, 6);
+        FakeStatList srcl7(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl7, 50, 0, 1);
+        FakeUnit src7 = make_unit(kPlayer, &srcl7);
+        FakeUnit owner7 = make_unit(kPlayer, nullptr);
+        refresh(&owner7, &src7);
+        FakeStatList ol7(0, kPlayer, nullptr);
+        add_base_entry(&ol7, 31, 0, 7);
+        FakeUnit owner7b = make_unit(kPlayer, &ol7);
+        refresh(&owner7b, &src7);
+        CR_CHECK_EQ(fullv(ol7, 31), 7);
+
+        // the write reports the owner as its source
+        static void* cb_source;
+        static int32_t cb_calls;
+        cb_source = nullptr;
+        cb_calls = 0;
+        reset_test_state();
+        time_row(50, 6);
+        g_isc_rows[31].flags |= kIscFlagFCallback;
+        FakeStatList ol8(kExt, kPlayer, nullptr);
+        add_base_entry(&ol8, 31, 0, 7);
+        ol8.statChangeCb = reinterpret_cast<void*>(+[](void*, void*, void* source, uint64_t, int32_t, int32_t) {
+            cb_source = source;
+            ++cb_calls;
+        });
+        FakeUnit owner8 = make_unit(kPlayer, &ol8);
+        ol8.ownerUnit = &owner8;
+        FakeStatList srcl8(kExt, kPlayer, nullptr);
+        add_full_entry(&srcl8, 50, 0, 1);
+        FakeUnit src8 = make_unit(kPlayer, &srcl8);
+        refresh(&owner8, &src8);
+        CR_CHECK_EQ(cb_calls, 1);
+        CR_CHECK(cb_source == &owner8);
     }
 }
 
@@ -2195,7 +2198,224 @@ struct SkillBonusFixture {
     }
 };
 
+void test_attach_propagation() {
+    using Set = bool (*)(uint8_t, void*, uint32_t, int32_t, uint32_t);
+    using Attach = void (*)(void*, void*, int32_t);
+    using Detach = void (*)(uint8_t, void*);
+    /* an extended child hands up its full stats, and later deltas reach every list above it */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        auto attach = ex<Attach>(1254);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeStatList gem(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        set(0, &item, 0, 5, 0);
+        set(0, &gem, 0, 3, 0);
+        attach(&iu, &gem, 1);
+        attach(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 0), 8);
+        set(0, &gem, 0, 7, 0);
+        CR_CHECK_EQ(fullv(item, 0), 12);
+        CR_CHECK_EQ(fullv(top, 0), 12);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(top, 0), 0);
+        CR_CHECK_EQ(fullv(item, 0), 12);
+        ex<Detach>(1255)(0, &gem);
+    }
+    /* attaching to a list that is already attached reaches the list above */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        auto attach = ex<Attach>(1254);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeStatList gem(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        set(0, &gem, 0, 3, 0);
+        attach(&pu, &item, 1);
+        attach(&iu, &gem, 1);
+        CR_CHECK_EQ(fullv(top, 0), 3);
+        ex<Detach>(1255)(0, &gem);
+        CR_CHECK_EQ(fullv(top, 0), 0);
+        ex<Detach>(1255)(0, &item);
+    }
+    /* an inactive list keeps a damage stat for itself and passes none above */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        auto attach = ex<Attach>(1254);
+        g_isc_rows[21].flags |= kIscFlagDamagerelated;
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeStatList gem(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        attach(&pu, &item, 0);
+        attach(&iu, &gem, 1);
+        set(0, &gem, 21, 10, 0);
+        CR_CHECK_EQ(fullv(item, 21), 10);
+        CR_CHECK_EQ(fullv(top, 21), 0);
+        ex<Detach>(1255)(0, &gem);
+        ex<Detach>(1255)(0, &item);
+    }
+    /* a plain list takes no attachments */ {
+        reset_test_state();
+        FakeStatList plain(0, kItem, nullptr);
+        FakeStatList child(0, kItem, nullptr);
+        FakeUnit iu = make_unit(kItem, &plain, 2);
+        ex<Attach>(1254)(&iu, &child, 1);
+        CR_CHECK(child.parent == nullptr);
+        CR_CHECK(plain.firstMod == nullptr);
+    }
+    /* an op row takes the op engine on hand-up and hand-down, with the child's owner as the source */ {
+        reset_test_state();
+        auto set = ex<Set>(1246);
+        g_isc_rows[40].hasOpInputs = 1;
+        g_isc_rows[40].flags |= kIscFlagFCallback;
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        set(0, &item, 40, 7, 0);
+
+        static std::vector<std::pair<void*, int32_t>> calls;
+        calls.clear();
+        auto changed = +[](void*, void*, void* source, uint64_t, int32_t, int32_t now) {
+            calls.push_back({source, now});
+        };
+        top.statChangeCb = reinterpret_cast<void*>(changed);
+
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 40), 7);
+        CR_CHECK_EQ(calls.size(), size_t{1});
+        CR_CHECK(calls.back().first == &iu);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(!has_full(top, 40));
+        CR_CHECK_EQ(calls.size(), size_t{2});
+        CR_CHECK(calls.back().first == &iu);
+        CR_CHECK_EQ(calls.back().second, 0);
+    }
+    /* a list with no parent still leaves its sibling chain */ {
+        reset_test_state();
+        FakeStatList before(0, kItem, nullptr);
+        FakeStatList list(0, kItem, nullptr);
+        FakeStatList after(0, kItem, nullptr);
+        before.next = &list;
+        list.prev = &before;
+        list.next = &after;
+        after.prev = &list;
+        ex<Detach>(1255)(0, &list);
+        CR_CHECK(before.next == &after);
+        CR_CHECK(after.prev == &before);
+        CR_CHECK(list.next == nullptr);
+        CR_CHECK(list.prev == nullptr);
+    }
+    /* a list with a unit but no parent drops the unit and runs the remove callback unless disabled */ {
+        reset_test_state();
+        static std::vector<void*> removed;
+        removed.clear();
+        auto onRemove = +[](uint8_t, void* unit, int32_t, void*) { removed.push_back(unit); };
+        FakeStatList list(0, kItem, nullptr);
+        FakeStatList off(kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, nullptr);
+        for (FakeStatList* l : {&list, &off}) {
+            l->unit = &pu;
+            l->removeCb = reinterpret_cast<void*>(onRemove);
+            ex<Detach>(1255)(0, l);
+            CR_CHECK(l->unit == nullptr);
+        }
+        CR_CHECK(removed == std::vector<void*>{&pu});
+    }
+    /* detach clears whichever of the parent's two chains holds the list */ {
+        reset_test_state();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(0, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        ex<Attach>(1254)(&pu, &item, 1);
+        item.flags |= kDisabled;
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(top.firstMod == nullptr);
+        CR_CHECK(top.secondModHead == nullptr);
+        CR_CHECK(item.parent == nullptr);
+    }
+    auto percentDefenseRows = [] {
+        g_isc_rows[16].hasOpSource = 1;
+        g_isc_rows[16].op = 13;
+        g_isc_rows[16].opStat[0] = 31;
+        g_isc_rows[31].hasOpInputs = 1;
+        g_isc_rows[31].recomputeOnChange = 1;
+        g_isc_rows[31].opInputs[0] = {kNoStat, 16, 13, 0};
+    };
+    /* an item's percent defense raises its own armor, and only the armor is handed up and back */ {
+        reset_test_state();
+        percentDefenseRows();
+        auto set = ex<Set>(1246);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        set(0, &item, 31, 100, 0);
+        set(0, &item, 16, 20, 0);
+        CR_CHECK_EQ(fullv(item, 31), 120);
+        CR_CHECK(!has_full(item, 16));
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 31), 120);
+        CR_CHECK(!has_full(top, 16));
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(!has_full(top, 31));
+        CR_CHECK_EQ(fullv(item, 31), 120);
+    }
+    /* attach and detach recompute a flagged child before its stats move */ {
+        reset_test_state();
+        percentDefenseRows();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt | kRecompute, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        add_base_entry(&item, 31, 0, 100);
+        add_base_entry(&item, 16, 0, 20);
+        add_full_entry(&item, 31, 0, 100);
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(item, 31), 120);
+        CR_CHECK_EQ(fullv(top, 31), 120);
+        item.baseStats.lookup(make_key(31, 0))->value = 200;
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(item, 31), 240);
+        CR_CHECK(!has_full(top, 31));
+    }
+    /* a disabled child is not recomputed */ {
+        reset_test_state();
+        percentDefenseRows();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt | kRecompute | kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        item.ownerUnit = &iu;
+        add_base_entry(&item, 31, 0, 100);
+        add_full_entry(&item, 31, 0, 7);
+        ex<Attach>(1254)(&pu, &item, 1);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(item, 31), 7);
+    }
+}
+
 void test_skill_bonus() {
+    /* every bonus stat is read with the row's minimum, as ReadWideUnitStat reads it */ {
+        SkillBonusFixture f;
+        FakeUnit owner = make_unit(kPlayer, &f.sl);
+        f.sl.ownerUnit = &owner;
+        g_isc_rows[127].flags |= kIscFlagFMin;
+        g_isc_rows[127].minAccr = 3;
+        add_full_entry(&f.sl, 127, 0, 1);
+        CR_CHECK_EQ(f.bonus(), 3);
+    }
     /* gate: only a skill no item owns takes the bonus; the charge count is irrelevant */ {
         SkillBonusFixture f;
         add_full_entry(&f.sl, 127, 0, 2);
@@ -3575,12 +3795,12 @@ void test_unbound_field() {
     ol::cr::ExportTable exports;
     setup_bindings(bindings);
     REG_FN(bindings, "core.log.error", stub_LogError);
-    bindings.set_fn("game.field.ItemStatCost.queueChanged", nullptr);
+    bindings.set_fn("game.field.ItemStatCost.keepZero", nullptr);
     g_error_lines.clear();
     ol_cr_register_widestats(exports.get(), bindings.get());
-    intptr_t off = ws::g_ws.f_isc_queueChanged;
+    intptr_t off = ws::g_ws.f_isc_keepZero;
     CR_CHECK(ws::field_unbound(off));
-    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 0);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.keepZero"), 0);
 
     unsigned char obj[32];
     std::memset(obj, 0x5A, sizeof(obj));
@@ -3591,7 +3811,7 @@ void test_unbound_field() {
     CR_CHECK_EQ(ws::fld<int32_t>(obj, off), 0);
     CR_CHECK_EQ(ws::cfld<void*>(obj, off), static_cast<void*>(nullptr));
     CR_CHECK(std::memcmp(obj, objBefore, sizeof(obj)) == 0);
-    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.queueChanged"), 1);
+    CR_CHECK_EQ(count_lines_with("game.field.ItemStatCost.keepZero"), 1);
     std::vector<std::string>().swap(g_error_lines);
 }
 
@@ -4413,6 +4633,7 @@ int main() {
         test_effect_dispatch_shape();
         test_effect_dispatch_throw();
         test_skills_family();
+        test_attach_propagation();
         test_skill_bonus();
         test_combat_family();
         test_charges_family();

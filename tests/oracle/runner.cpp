@@ -154,6 +154,9 @@ Outcome crash_outcome(const Call &c, const Engine &engine, int status, unsigned 
         for (int k = 0; k < kArgSlots; ++k)
             if ((g_sh->raw.mask >> k & 1u) && near(fault, g_sh->raw.value[static_cast<size_t>(k)]))
                 return out(kUnreplayable, "ptr arg" + std::to_string(k) + " faulted (documented as a pointer; the capture typed it as an integer)");
+        for (uint32_t k = 0; k < g_sh->raw.unrecorded; ++k)
+            if (near(fault, g_sh->raw.unrecorded_value[k]))
+                return out(kUnreplayable, std::string("read game memory the trace did not dump, through ") + g_sh->raw.unrecorded_name[k]);
         return out(kCrash, std::string(strsignal(sig)) + " at " + hex(fault));
     }
     return out(kCrash, strsignal(sig));
