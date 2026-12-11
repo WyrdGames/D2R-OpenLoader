@@ -456,6 +456,7 @@ struct ChronicleList {
 struct DataTables {
     uint32_t setCount = 6000;
     uint32_t uniqueCount = 5000;
+    uint64_t itemStatCostCount = 1024;
 };
 
 struct ClientStream {
@@ -951,6 +952,7 @@ void bind_game(ol::cr::Bindings& reg) {
     b.con("game.const.chronicle_data_edition", 1);
     b.field("game.field.data_tables.setitems_count", offsetof(DataTables, setCount));
     b.field("game.field.data_tables.uniqueitems_count", offsetof(DataTables, uniqueCount));
+    b.field("game.field.data_tables.itemstatcost_count", offsetof(DataTables, itemStatCostCount));
     b.field("game.field.chronicle_sets.sets", offsetof(ChronicleSets, sets));
     b.field("game.field.chronicle_sets.uniques", offsetof(ChronicleSets, uniques));
     b.field("game.field.chronicle_sets.runewords", offsetof(ChronicleSets, runewords));
