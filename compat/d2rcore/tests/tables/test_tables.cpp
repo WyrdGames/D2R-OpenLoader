@@ -1708,6 +1708,45 @@ static void test_v106_string_field_default() {
     g_default_sid.id = saved_default;
 }
 
+// A failed key lookup during a compile logs the table, the escaped key and the reason; the fatal names the table.
+static void test_v106c_string_reference_diagnostics() {
+    auto fn = get_exp<void(uint8_t, void*, const char*, void*, size_t, void*, bool)>(1039);
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original",
+        reinterpret_cast<void(*)(void)>(&string_cells_orig));
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup",
+        reinterpret_cast<void(*)(void)>(&fake_game_string_lookup));
+    const uint16_t saved_default = g_default_sid.id;
+    g_default_sid.id = 91;
+
+    FakeExcelField fields[] = {
+        {24, 0, reinterpret_cast<void*>(&fake_game_string_lookup)},
+        {-1, 0},
+    };
+    g_cells[0] = "pkg:Absent"; g_cells[1] = "a:b:c"; g_cells[2] = "x\x01\"y:Z";
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        fn(0, nullptr, "sample", fields, 4, nullptr, false);
+      INTERCEPT_EXPECT_EXIT(210)
+    }
+    CR_CHECK(std::strstr(g_last_fatal, "Excel TXT table could not be loaded: sample (") != nullptr);
+    CR_CHECK(log_has("WARN", "String reference error in sample: key=\"pkg:Absent\". No loaded string table defines this key."));
+    CR_CHECK(log_has("WARN", "String reference error in sample: key=\"a:b:c\". The key contains more than one ':'."));
+    CR_CHECK(log_has("WARN", "key=\"x\\x01\\\"y:Z\". The part before ':' is not a valid namespace."));
+    CR_CHECK_EQ(g_ids[0], 91u);
+
+    tls() = {};
+    g_log.clear();
+    const char* key = "pkg:Absent";
+    FakeStrView sv{key, std::strlen(key)};
+    CR_CHECK_EQ(get_exp<uint32_t(const void*)>(1203)(&sv), 91u);
+    CR_CHECK(log_has("WARN", "String reference error: key=\"pkg:Absent\"."));
+
+    ol_cr_bindings_set_fn(bind, "game.fn.excel_string_id_lookup", nullptr);
+    ol_cr_bindings_set_fn(bind, "game.fn.CompileExcelFile.original", nullptr);
+    g_default_sid.id = saved_default;
+}
+
 static void test_v67_v69() {
     auto fn = get_exp<void(uint8_t, const char*, void*)>(1040);
     // V67: tableName "" -> original called, no TCS
@@ -2932,6 +2971,7 @@ int main() {
     test_v61_v63();
     test_v62_v90_txt_flags();
     test_v64_v66();
+    test_v106c_string_reference_diagnostics();
     test_v106_string_field_default();
     test_v106b_field_list_past_cube_bound();
     test_v67_v69();
