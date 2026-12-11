@@ -5,6 +5,7 @@
 #include "tables_internal.h"
 #include "openloader/compat/d2rcore_charstats.hpp"
 #include "openloader/compat/d2rcore_record.hpp"
+#include <atomic>
 #include <new>
 #include <cmath>
 
@@ -231,7 +232,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
         size_t count = 0;
         for (size_t i = 0; i < fld_max; ++i) {
             void* f = static_cast<char*>(fields) + i * fld_stride;
-            if (fr<intptr_t>(f, type_off) == end_val) { found_end = true; count = i + 1; break; }
+            if (fr<int32_t>(f, type_off) == end_val) { found_end = true; count = i + 1; break; }
         }
         if (!found_end) TableFatal(name, kNoRow, "field list has no end entry");
 
@@ -240,7 +241,7 @@ static void Exp_LoadExcelTable(uint32_t ds, const char* name, void* a3,
 
         for (size_t i = 0; i < count - 1; ++i) {
             void* f = field_copy.data() + i * fld_stride;
-            if (fr<intptr_t>(f, type_off) == ci_val) continue;
+            if (fr<int32_t>(f, type_off) == ci_val) continue;
             auto off = fr<intptr_t>(f, off_off);
             if (off >= ob_orig) {
                 intptr_t d = off - ob_orig;
@@ -1763,7 +1764,7 @@ static void Exp_SetNamespacedFieldElementFromString(void* fld, void* rec,
     auto fstr = bcon("game.const.excel_field_string");
     auto orig = bfn<void(void*, void*, const char*, int32_t)>(
         "game.fn.SetNamespacedFieldElementFromString.original");
-    if (fr<intptr_t>(fld, ft_off) != fstr) {
+    if (fr<int32_t>(fld, ft_off) != fstr) {
         if (orig) orig(fld, rec, text, elem);
         return;
     }
@@ -1838,7 +1839,20 @@ static void Exp_SetNamespacedFieldElementFromString(void* fld, void* rec,
     auto ess = bfn<void*(void*, void*, int32_t)>("game.fn.excel_string_slot");
     if (sa && ess) {
         void* slot = ess(fld, rec, elem);
-        sa(slot, result.c_str(), result.size());
+        if (slot) {
+            sa(slot, result.c_str(), result.size());
+        }
+    } else {
+        static std::atomic<bool> logged_unbound{false};
+        if (!logged_unbound.exchange(true, std::memory_order_relaxed)) {
+            const char* missing = (!sa && !ess)
+                ? "game.fn.string_assign and game.fn.excel_string_slot are"
+                : (!sa ? "game.fn.string_assign is" : "game.fn.excel_string_slot is");
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                "SetNamespacedFieldElementFromString: %s not bound", missing);
+            TablesLog("ERROR", msg);
+        }
     }
 }
 

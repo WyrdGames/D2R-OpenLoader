@@ -15,6 +15,7 @@
 #include <ol_mapper/launch_env.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -645,18 +646,194 @@ void Svc13Thread() {
 	CHECK(!s.queues.cancelled.empty());
 }
 
+const std::array<uint32_t, 0x500>& MpqCryptTable() noexcept {
+	static const std::array<uint32_t, 0x500> table = [] {
+		std::array<uint32_t, 0x500> t {};
+		uint32_t                     seed = 0x00100001;
+		for (uint32_t low = 0; low < 0x100; ++low) {
+			for (uint32_t high = 0; high < 5; ++high) {
+				seed                  = (seed * 125 + 3) % 0x2AAAAB;
+				const uint32_t upper  = (seed & 0xFFFF) << 16;
+				seed                  = (seed * 125 + 3) % 0x2AAAAB;
+				t[high * 0x100 + low] = upper | (seed & 0xFFFF);
+			}
+		}
+		return t;
+	}();
+	return table;
+}
+
+uint32_t MpqHashName(std::string_view name, uint32_t kind) noexcept {
+	const auto& t = MpqCryptTable();
+	uint32_t    a = 0x7FED7FED, b = 0xEEEEEEEE;
+	for (const char raw : name) {
+		uint32_t c = static_cast<uint8_t>(raw);
+		if (c >= 'a' && c <= 'z') {
+			c -= 'a' - 'A';
+		}
+		a = t[(kind << 8) + c] ^ (a + b);
+		b = c + a + b + (b << 5) + 3;
+	}
+	return a;
+}
+
+void MpqEncryptWords(uint32_t* words, size_t count, uint32_t key) noexcept {
+	const auto& t    = MpqCryptTable();
+	uint32_t    seed = 0xEEEEEEEE;
+	for (size_t i = 0; i < count; ++i) {
+		seed += t[0x400 + (key & 0xFF)];
+		const uint32_t plain = words[i];
+		words[i]             = plain ^ (key + seed);
+		key                  = ((~key << 21) + 0x11111111) | (key >> 11);
+		seed                 = plain + seed + (seed << 5) + 3;
+	}
+}
+
+void WritePackedMpq(const fs::path& path, const std::vector<std::pair<std::string, std::string>>& files) {
+	constexpr uint32_t headerSize     = 32;
+	constexpr uint32_t fileExists     = 0x80000000u;
+	constexpr uint32_t fileSingleUnit = 0x01000000u;
+	uint32_t           hashCount      = 4;
+	while (hashCount < files.size() * 2) {
+		hashCount <<= 1;
+	}
+	std::vector<uint32_t> hashes(static_cast<size_t>(hashCount) * 4, 0xFFFFFFFFu);
+	std::vector<uint32_t> blocks(files.size() * 4, 0);
+	std::vector<uint8_t>  payload;
+	for (size_t idx = 0; idx < files.size(); ++idx) {
+		const auto& [name, content] = files[idx];
+		const uint32_t offset       = headerSize + static_cast<uint32_t>(payload.size());
+		payload.insert(payload.end(), content.begin(), content.end());
+		blocks[idx * 4 + 0] = offset;
+		blocks[idx * 4 + 1] = static_cast<uint32_t>(content.size());
+		blocks[idx * 4 + 2] = static_cast<uint32_t>(content.size());
+		blocks[idx * 4 + 3] = fileExists | fileSingleUnit;
+		uint32_t slot       = MpqHashName(name, 0) % hashCount;
+		while (hashes[static_cast<size_t>(slot) * 4 + 3] != 0xFFFFFFFFu) {
+			slot = (slot + 1) % hashCount;
+		}
+		hashes[static_cast<size_t>(slot) * 4 + 0] = MpqHashName(name, 1);
+		hashes[static_cast<size_t>(slot) * 4 + 1] = MpqHashName(name, 2);
+		hashes[static_cast<size_t>(slot) * 4 + 2] = 0;
+		hashes[static_cast<size_t>(slot) * 4 + 3] = static_cast<uint32_t>(idx);
+	}
+	const uint32_t hashPos     = headerSize + static_cast<uint32_t>(payload.size());
+	const uint32_t blockPos    = hashPos + static_cast<uint32_t>(hashes.size() * 4);
+	const uint32_t archiveSize = blockPos + static_cast<uint32_t>(blocks.size() * 4);
+	MpqEncryptWords(hashes.data(), hashes.size(), MpqHashName("(hash table)", 3));
+	MpqEncryptWords(blocks.data(), blocks.size(), MpqHashName("(block table)", 3));
+
+	uint8_t header[headerSize] {};
+	const auto put32 = [&](size_t off, uint32_t v) { std::memcpy(header + off, &v, 4); };
+	const auto put16 = [&](size_t off, uint16_t v) { std::memcpy(header + off, &v, 2); };
+	put32(0, 0x1A51504Du);
+	put32(4, headerSize);
+	put32(8, archiveSize);
+	put16(12, 0);
+	put16(14, 3);
+	put32(16, hashPos);
+	put32(20, blockPos);
+	put32(24, hashCount);
+	put32(28, static_cast<uint32_t>(files.size()));
+
+	fs::create_directories(path.parent_path());
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	out.write(reinterpret_cast<const char*>(header), headerSize);
+	if (!payload.empty()) {
+		out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+	}
+	out.write(reinterpret_cast<const char*>(hashes.data()), static_cast<std::streamsize>(hashes.size() * 4));
+	out.write(reinterpret_cast<const char*>(blocks.data()), static_cast<std::streamsize>(blocks.size() * 4));
+	CHECK(static_cast<bool>(out));
+}
+
 void Svc2Resource() {
-	Session s("svc2");
-	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
-	s.Attach();
-	CHECK(HasRecord("resource:fx.good:0"));
+	using Status = runtime::ResourceServiceProvider::ReadStatus;
 	std::vector<uint8_t> bytes;
-	auto&                resource = runtime::ActiveRuntimeServices()->resource;
-	using Status                  = runtime::ResourceServiceProvider::ReadStatus;
-	CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok);
-	CHECK_EQ(std::string(bytes.begin(), bytes.end()), std::string("fx.good bytes"));
-	s.plugins->unloadAll(); // a plugin's resources go with it
-	CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::NotFound);
+	const auto           text = [&] { return std::string(bytes.begin(), bytes.end()); };
+	{
+		Session s("svc2");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		s.Attach();
+		CHECK(HasRecord("resource:fx.good:0"));
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok);
+		CHECK_EQ(text(), std::string("fx.good bytes"));
+		s.plugins->unloadAll(); // a plugin's resources go with it
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::NotFound);
+	}
+	{
+		// Folder-style companion archive with namespace isolation and unload cleanup.
+		Session s("svc2_companion_folder");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		const fs::path companion = s.pluginDir / L"d2rl-fx.good.mpq";
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.good" / L"companion.txt", "folder-companion");
+		WriteFile(companion / L"data" / L"global" / L"ui" / L"layouts" / L"fx.good" / L"panel.json", "{\"ok\":true}");
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.other" / L"foreign.txt", "wrong-namespace");
+		WriteFile(companion / L"modinfo.json", "{\"name\":\"ignored\"}");
+		s.Attach();
+		CHECK((s.LoadedIds() == Ids({"fx.good"})));
+		CHECK(s.host.Logged("Mounted companion folder 'd2rl-fx.good.mpq' for plugin 'fx.good': 2 loaded, 2 skipped."));
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/companion.txt", bytes) == Status::Ok && text() == "folder-companion");
+		CHECK(resource.ReadVirtual("data/global/ui/layouts/fx.good/panel.json", bytes) == Status::Ok && text() == "{\"ok\":true}");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok && text() == "fx.good bytes");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.other/foreign.txt", bytes) == Status::NotFound);
+		s.plugins->unloadAll();
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/companion.txt", bytes) == Status::NotFound);
+		CHECK(resource.ReadVirtual("data/global/ui/layouts/fx.good/panel.json", bytes) == Status::NotFound);
+	}
+	{
+		// Packed companion MPQ archive with (listfile), backslash paths, metadata skipping, and namespace isolation.
+		Session s("svc2_companion_packed");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		const std::string listfile =
+			"(listfile)\r\n"
+			"(attributes)\n"
+			"  data\\global\\d2rloader\\fx.good\\packed.txt ; data/global/d2rloader/fx.other/foreign.txt\r\n"
+			"modinfo.json\n";
+		WritePackedMpq(s.pluginDir / L"d2rl-fx.good.mpq", {
+			{"(listfile)", listfile},
+			{"data\\global\\d2rloader\\fx.good\\packed.txt", "packed-companion"},
+			{"data/global/d2rloader/fx.other/foreign.txt", "wrong-namespace"},
+			{"modinfo.json", "{}"},
+		});
+		s.Attach();
+		CHECK((s.LoadedIds() == Ids({"fx.good"})));
+		CHECK(s.host.Logged("Mounted companion archive 'd2rl-fx.good.mpq' for plugin 'fx.good': 1 loaded, 2 skipped."));
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/packed.txt", bytes) == Status::Ok && text() == "packed-companion");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.other/foreign.txt", bytes) == Status::NotFound);
+		s.plugins->unloadAll();
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/packed.txt", bytes) == Status::NotFound);
+	}
+	{
+		// Active-mod host VFS overrides companion resources; OL_ERR_NOT_FOUND falls back to companion and plugin resources.
+		Session s("svc2_active_mod_precedence");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		const fs::path companion = s.pluginDir / L"d2rl-fx.good.mpq";
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.good" / L"override.txt", "from-companion");
+		WriteFile(companion / L"data" / L"global" / L"d2rloader" / L"fx.good" / L"fallback.txt", "from-companion-fallback");
+		s.host.vfsSupplied = true;
+		s.host.vfs         = [](const std::string& path, void* buffer, size_t capacity, size_t* out) -> int32_t {
+            if (path != "data/global/d2rloader/fx.good/override.txt") {
+                return OL_ERR_NOT_FOUND;
+            }
+            static const std::string content = "from-active-mod";
+            *out                             = content.size();
+            if (capacity < content.size()) {
+                return OL_ERR_BUFFER_TOO_SMALL;
+            }
+            std::memcpy(buffer, content.data(), content.size());
+            return OL_OK;
+		};
+		s.Attach();
+		auto& resource = runtime::ActiveRuntimeServices()->resource;
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/override.txt", bytes) == Status::Ok && text() == "from-active-mod");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/fallback.txt", bytes) == Status::Ok
+		      && text() == "from-companion-fallback");
+		CHECK(resource.ReadVirtual("data/global/d2rloader/fx.good/hello.txt", bytes) == Status::Ok && text() == "fx.good bytes");
+	}
 }
 
 void Svc9And21Tables() {
