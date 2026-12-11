@@ -190,7 +190,7 @@ struct ScopedPropertyOverlay {
 constexpr size_t kMaxTooltipCacheEntries = 64;
 
 struct CacheEntry {
-    const void*     text        = nullptr;
+    std::string     text;
     void*           item        = nullptr;
     bool            hint        = false;
     bool            show_ranges = false;
@@ -202,8 +202,11 @@ thread_local std::vector<CacheEntry> tc;
 void tooltip_cache_record(void* item, const void* text, bool hint,
                           bool show_ranges = false,
                           ItemRangeResult ranges = {}) {
+    auto* s = static_cast<const char*>(text);
+    if (!s || *s == '\0') return;
+    std::string key(s);
     for (auto& e : tc) {
-        if (e.text == text) {
+        if (e.text == key) {
             e.item        = item;
             e.hint        = hint;
             e.show_ranges = show_ranges;
@@ -214,7 +217,7 @@ void tooltip_cache_record(void* item, const void* text, bool hint,
     if (tc.size() >= kMaxTooltipCacheEntries) {
         tc.erase(tc.begin());
     }
-    tc.push_back({text, item, hint, show_ranges, std::move(ranges)});
+    tc.push_back({std::move(key), item, hint, show_ranges, std::move(ranges)});
 }
 
 struct CacheLookup {
@@ -228,8 +231,8 @@ struct CacheLookup {
 CacheLookup tooltip_cache_lookup(const char* displayed) {
     if (!displayed) return {};
     for (auto it = tc.rbegin(); it != tc.rend(); ++it) {
-        auto* s = static_cast<const char*>(it->text);
-        if (s && std::strncmp(s, displayed, std::strlen(s)) == 0)
+        if (!it->text.empty() &&
+            std::strncmp(it->text.c_str(), displayed, it->text.size()) == 0)
             return {true, it->item, it->hint, it->show_ranges, it->ranges};
     }
     return {};

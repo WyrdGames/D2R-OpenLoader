@@ -251,7 +251,7 @@ ItemRangeResult ComputeItemStatRanges(void* item) {
         }
         auto item_get_prefix = BFn<int32_t(void*, int32_t)>("game.fn.item_get_prefix");
         const int32_t rw_id = item_get_prefix(item, 0);
-        if (rw_id <= 0) return {};
+        if (rw_id <= 0 || rw_id > UINT16_MAX) return {};
 
         const char* runes_rows = read_at<const char*>(tables, BFld("game.field.data_tables.runes_rows"));
         const uint32_t runes_count = read_at<uint32_t>(tables, BFld("game.field.data_tables.runes_count"));
@@ -373,7 +373,7 @@ ItemRangeResult ComputeItemStatRanges(void* item) {
 
     ItemRangeResult result{};
     auto get_base_stat = ol_cr_bindings_is_bound(g_bindings, "game.fn.unit_get_base_stat", OL_CR_BIND_FN)
-        ? BFn<int32_t(void*, uint32_t, int32_t)>("game.fn.unit_get_base_stat")
+        ? BFn<int32_t(void*, intptr_t, int32_t)>("game.fn.unit_get_base_stat")
         : nullptr;
 
     for (const auto& entry : accum) {
@@ -388,7 +388,7 @@ ItemRangeResult ComputeItemStatRanges(void* item) {
         out.min_val = min_val;
         out.max_val = max_val;
         if (get_base_stat) {
-            out.rolled = get_base_stat(item, static_cast<uint32_t>(entry.stat_id), entry.param);
+            out.rolled = get_base_stat(item, static_cast<intptr_t>(entry.stat_id), entry.param);
             out.has_rolled = true;
         }
         result.entries.push_back(out);
@@ -464,13 +464,15 @@ std::string ApplyStatRangesToTooltipText(void* item,
                               formatted_buf, kDefaultFormatFunc) != 0 &&
                     formatted_buf[0] != '\0') {
                     const std::string_view expected = strip_leading_color_codes(formatted_buf);
-                    for (size_t i = 0; i < lines.size(); ++i) {
-                        if (line_matched[i]) continue;
-                        if (strip_leading_color_codes(lines[i]) == expected) {
-                            lines[i] += tag;
-                            line_matched[i] = true;
-                            matched = true;
-                            break;
+                    if (!expected.empty()) {
+                        for (size_t i = 0; i < lines.size(); ++i) {
+                            if (line_matched[i]) continue;
+                            if (strip_leading_color_codes(lines[i]) == expected) {
+                                lines[i] += tag;
+                                line_matched[i] = true;
+                                matched = true;
+                                break;
+                            }
                         }
                     }
                 }
