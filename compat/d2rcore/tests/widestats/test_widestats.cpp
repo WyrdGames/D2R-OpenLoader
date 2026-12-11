@@ -2341,6 +2341,69 @@ void test_attach_propagation() {
         CR_CHECK(top.secondModHead == nullptr);
         CR_CHECK(item.parent == nullptr);
     }
+    auto percentDefenseRows = [] {
+        g_isc_rows[16].hasOpSource = 1;
+        g_isc_rows[16].op = 13;
+        g_isc_rows[16].opStat[0] = 31;
+        g_isc_rows[31].hasOpInputs = 1;
+        g_isc_rows[31].recomputeOnChange = 1;
+        g_isc_rows[31].opInputs[0] = {kNoStat, 16, 13, 0};
+    };
+    /* an item's percent defense raises its own armor, and only the armor is handed up and back */ {
+        reset_test_state();
+        percentDefenseRows();
+        auto set = ex<Set>(1246);
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        set(0, &item, 31, 100, 0);
+        set(0, &item, 16, 20, 0);
+        CR_CHECK_EQ(fullv(item, 31), 120);
+        CR_CHECK(!has_full(item, 16));
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(top, 31), 120);
+        CR_CHECK(!has_full(top, 16));
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK(!has_full(top, 31));
+        CR_CHECK_EQ(fullv(item, 31), 120);
+    }
+    /* attach and detach recompute a flagged child before its stats move */ {
+        reset_test_state();
+        percentDefenseRows();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt | kRecompute, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        top.ownerUnit = &pu;
+        item.ownerUnit = &iu;
+        add_base_entry(&item, 31, 0, 100);
+        add_base_entry(&item, 16, 0, 20);
+        add_full_entry(&item, 31, 0, 100);
+        ex<Attach>(1254)(&pu, &item, 1);
+        CR_CHECK_EQ(fullv(item, 31), 120);
+        CR_CHECK_EQ(fullv(top, 31), 120);
+        item.baseStats.lookup(make_key(31, 0))->value = 200;
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(item, 31), 240);
+        CR_CHECK(!has_full(top, 31));
+    }
+    /* a disabled child is not recomputed */ {
+        reset_test_state();
+        percentDefenseRows();
+        FakeStatList top(kExt, kPlayer, nullptr);
+        FakeStatList item(kExt | kRecompute | kDisabled, kItem, nullptr);
+        FakeUnit pu = make_unit(kPlayer, &top);
+        FakeUnit iu = make_unit(kItem, &item, 2);
+        item.ownerUnit = &iu;
+        add_base_entry(&item, 31, 0, 100);
+        add_full_entry(&item, 31, 0, 7);
+        ex<Attach>(1254)(&pu, &item, 1);
+        ex<Detach>(1255)(0, &item);
+        CR_CHECK_EQ(fullv(item, 31), 7);
+    }
 }
 
 void test_skill_bonus() {
