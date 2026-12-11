@@ -96,6 +96,17 @@ if(OPENLOADER_WINDOWS_TARGETS)
         add_test(NAME contract.family_data.${scenario} COMMAND ol_family_data_contract_tests ${scenario})
         set_tests_properties(contract.family_data.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
+
+    add_executable(ol_family_overlay_contract_tests family_overlay_tests.cpp
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests/test_main.cpp" "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
+    target_include_directories(ol_family_overlay_contract_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/services/frontend/tests" "${PROJECT_SOURCE_DIR}/core/host/tests")
+    target_link_libraries(ol_family_overlay_contract_tests PRIVATE ol_core ol_frontend_overlay ol_gamedata)
+    target_compile_options(ol_family_overlay_contract_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS family_overlay_missing_symbol family_overlay_frame_reaches_game)
+        add_test(NAME contract.host.${scenario} COMMAND ol_family_overlay_contract_tests ${scenario})
+        set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
 endif()
 
 # The host wire (game symbols and game events), header-only on every platform.

@@ -13,6 +13,7 @@ add_library(ol_core STATIC
     src/families/items.cpp
     src/families/network.cpp
     src/families/overlay.cpp
+    src/families/overlay_game.cpp
     src/families/ui.cpp
     src/file_hash.cpp
     src/load_order.cpp
