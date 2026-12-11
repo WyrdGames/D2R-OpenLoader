@@ -170,6 +170,7 @@ extern TcsOps g_tcs;
 struct ThreadState {
     bool string_diag_active = false;
     bool string_diag_error = false;
+    const char* string_diag_table = nullptr;
     bool startup_trace_active = false;
     int forced_txt_counter = 0;
     int base_pass_counter = 0;

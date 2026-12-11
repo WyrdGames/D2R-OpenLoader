@@ -18,6 +18,11 @@ std::mutex g_lifecycleMutex;
 std::unique_ptr<Session> g_owner;
 std::atomic<Session*> g_active{nullptr};
 std::atomic<CallbackDispatcher*> g_dispatcher{nullptr};
+std::atomic<internal::GameEventSink*> g_gameEvents{nullptr};
+
+[[nodiscard]] internal::GameEventSink* gameEvents() noexcept {
+    return g_gameEvents.load(std::memory_order_acquire);
+}
 
 void OL_CALL onFrame(uint64_t frameIndex) noexcept {
     if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->frame(frameIndex);
@@ -33,6 +38,28 @@ void OL_CALL onGameDestroy(uint32_t sessionId) noexcept {
 }
 void OL_CALL onShutdown() noexcept {
     if (CallbackDispatcher* dispatcher = g_dispatcher.load(std::memory_order_acquire)) dispatcher->shutdown();
+}
+void OL_CALL onOverlayFrame() noexcept {
+    if (internal::GameEventSink* events = gameEvents()) events->onOverlayFrame();
+}
+int32_t OL_CALL onKeyEvent(uint32_t virtualKey, uint32_t down) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onKeyEvent(virtualKey, down != 0) ? 1 : 0;
+}
+int32_t OL_CALL onUiMessage(void* nativeMessage) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && nativeMessage != nullptr && events->onUiMessage(nativeMessage) ? 1 : 0;
+}
+int32_t OL_CALL onItemGridEvent(const ol_item_grid_event* event) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && event != nullptr && event->structSize >= OL_ITEM_GRID_EVENT_V1_SIZE &&
+                   events->onItemGridEvent(*event)
+               ? 1
+               : 0;
+}
+void OL_CALL onPluginPacket(uint32_t clientId, const uint8_t* packet, size_t size) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    if (events != nullptr && packet != nullptr && size != 0) events->onPluginPacket(clientId, packet, size);
 }
 
 } // namespace
@@ -71,6 +98,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
         supplied(Capability::HostLog, hostServices.logSink != nullptr, "host log sink");
         supplied(Capability::HostPostToGameThread, hostServices.postToGameThread != nullptr, "host game-thread post");
         supplied(Capability::HostVfsRead, hostServices.vfsRead != nullptr, "host virtual file system");
+        supplied(Capability::HostGameSymbols, hostServices.resolveGameSymbol != nullptr, "host game symbols");
         supplied(Capability::ImageHash, !imageHash.empty(), "host image hash");
 
         compose::ComposeContext ctx = context();
@@ -121,6 +149,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
 
         internal::writeCallbacks(outCallbacks, coreCallbacks());
         g_dispatcher.store(dispatcher.get(), std::memory_order_release);
+        g_gameEvents.store(registry.findAs<internal::GameEventSink>(), std::memory_order_release);
         boot::sessionStats().attached.store(1);
         return OL_OK;
     } catch (...) {
@@ -131,6 +160,7 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
 
 void Session::rollback() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
+    g_gameEvents.store(nullptr, std::memory_order_release);
     boot::sessionStats().attached.store(0);
     try {
         if (auto* host = registry.findAs<internal::PluginHost>(); host != nullptr && pluginsLoaded_) {
@@ -159,6 +189,7 @@ void Session::rollback() noexcept {
 
 int32_t Session::stop() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
+    g_gameEvents.store(nullptr, std::memory_order_release);
     int32_t status = OL_OK;
     try {
         if (dispatcher != nullptr) {
@@ -195,12 +226,17 @@ int32_t Session::stop() noexcept {
 
 ol_core_callbacks coreCallbacks() noexcept {
     ol_core_callbacks callbacks{};
-    callbacks.structSize = OL_CORE_CALLBACKS_V1_SIZE;
+    callbacks.structSize = sizeof(callbacks);
     callbacks.onFrame = &onFrame;
     callbacks.onUiFrame = &onUiFrame;
     callbacks.onGameCreate = &onGameCreate;
     callbacks.onGameDestroy = &onGameDestroy;
     callbacks.onShutdown = &onShutdown;
+    callbacks.onOverlayFrame = &onOverlayFrame;
+    callbacks.onKeyEvent = &onKeyEvent;
+    callbacks.onUiMessage = &onUiMessage;
+    callbacks.onItemGridEvent = &onItemGridEvent;
+    callbacks.onPluginPacket = &onPluginPacket;
     return callbacks;
 }
 

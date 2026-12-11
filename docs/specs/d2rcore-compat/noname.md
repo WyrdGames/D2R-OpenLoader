@@ -553,9 +553,10 @@ result is returned unchanged. Ordinal 181 takes a fifth argument, a `uint8_t` th
 stack, and hands it to its slot with the other four. Local storage only; no network calls.
 
 The game's CASC mount goes through 165, 166, 179 and 181, so their slots are required in a real
-host. When one of them is unbound, the export logs `<Export>: game.slot.<name> is unbound` at
-ERROR (`CASCFileManager`, `CASCPrefetchSummary`, `CASCTVFSParse`, `CASCOpenTactPath`) and returns
-0. The other wrappers return 0 without a log line while unbound; 172's slot is normally unbound.
+host. Each wrapper's slot is on the group's required list, so the host refuses to attach while one is unbound
+(fallback-to-original.md §6). A null slot at call time is a host defect: the export applies the fault ruling and
+returns no made-up value, except in record mode, where it records `unbound`. Ordinal 172 has no original: it logs
+and returns 0 as the reference core does, and calls no slot.
 
 ### 5.1 Storage selection (ordinal 168)
 
@@ -1573,8 +1574,9 @@ then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
 name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.
-Ordinal 168 decides whether its four fields are bound by the same rule. Each of the function
-exports, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
+Ordinal 168 decides whether its four fields are bound by the same rule. A function export that wraps a game
+original and finds its binding unbound at call time follows fallback-to-original.md §6 and returns no neutral value.
+An export with no original, if called while its binding is unbound anyway, logs `<Export>: game.fn.<name> is unbound`
 at ERROR and returns a neutral value (0, null, or `0xFFFFFFFF` for the locale indices). `ol_cr_first_unbound_required(bindings)` returns the first listed name
 that is absent, bound with another kind, or bound to a null function, or null when all are set. A host calls it before
 `ol_cr_register_all` and refuses to attach, naming the binding, while it returns a name.
@@ -1866,8 +1868,9 @@ These vectors test behaviour when game bindings are absent or return null.
 
 **Setup:** none of the slots of 165, 166, 179, 181, 133, 134 and 160 is bound.
 **Call:** each of those ordinals once, then ordinal 172.
-**Expected:** 0 or null from each; seven ERROR lines, each naming its export and its
-`game.slot.*` binding; 172 returns 0 and logs nothing.
+**Expected:** `ol_cr_first_unbound_required` names the first of those slots and the host refuses to attach. In record
+mode each of the seven records `unbound` and returns the neutral value; 172 returns 0, calls no slot and logs as the
+reference core does.
 
 #### V15-Z02: Archive open with empty CASC
 

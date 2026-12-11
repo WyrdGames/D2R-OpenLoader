@@ -3,7 +3,7 @@
 This rule applies to every group in `compat/d2rcore/`. It says what an export that wraps a game routine does when
 something its own behaviour needs is missing. Where a group spec says otherwise, this spec wins. Examples are the
 stash spec's §0 rule that returns 0 when the original itself is missing, and the neutral values the noname spec
-returns from unbound slots. Those group sections are updated when their exports move to this rule.
+returns from unbound slots. Those group sections now say so; the rest of the group lines change as their exports move to this rule.
 
 ## 1. The rule
 

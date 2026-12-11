@@ -2,6 +2,7 @@
 #pragma once
 
 #include "protos.hpp"
+#include "statlist_graph.hpp"
 #include "trace.hpp"
 
 #include "openloader/compat/d2rcore_seam.h"
@@ -13,7 +14,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <vector>
 #include <vector>
 
 namespace oracle {
@@ -30,6 +30,10 @@ inline constexpr std::string_view kForwarded = "forwarded";
 inline constexpr std::string_view kForwardArgsDiffer = "forward_args_differ";
 inline constexpr std::string_view kFakeAgrees = "fake_agrees";
 inline constexpr std::string_view kFakeDiffers = "fake_differs";
+
+// Leading detail text of the two no_comparison verdicts of a stat-list graph replay.
+inline constexpr std::string_view kGraphNoOp = "no-op";
+inline constexpr std::string_view kGraphCallbacksUnrecorded = "callbacks_unrecorded";
 
 bool pointer_like(uint64_t v);
 
@@ -115,10 +119,22 @@ struct Outcome {
     std::string secondary;
 };
 
-// Documented pointer args the capture typed as integers, passed through untranslated, for blaming a later fault.
+// A field of a game unit or stat list, by its bound offset.
+struct StatField {
+    intptr_t offset = 0;
+    const char *name = "";
+    bool pointer = true;
+};
+
+inline constexpr size_t kUnrecordedPointers = 128;
+
+// Integer-typed documented pointers and undumped stat-structure pointers, kept for blaming a later fault.
 struct RawPointers {
     uint32_t mask = 0;
     std::array<uint64_t, kArgSlots> value{};
+    uint32_t unrecorded = 0;
+    std::array<uint64_t, kUnrecordedPointers> unrecorded_value{};
+    std::array<const char *, kUnrecordedPointers> unrecorded_name{};
 };
 
 // The current call's dumped game memory; earlier calls' buffers stay alive but are never looked up again.
@@ -171,6 +187,18 @@ public:
     // Values of the game constants the packet rules name (packet_rule_constants); a name left out is unknown.
     void set_constants(std::map<std::string, intptr_t> values) { constants_ = std::move(values); }
 
+    // For these ordinals, a fault near an undumped pointer held by one of these fields is game memory the trace lacks.
+    void set_stat_layout(std::set<uint32_t> ords, std::vector<StatField> fields) {
+        stat_ords_ = std::move(ords);
+        stat_fields_ = std::move(fields);
+    }
+
+    // Calls with an entry graph in `graphs` are replayed on it; the set outlives the engine.
+    void set_graphs(const GraphSet *graphs, GraphLayout layout) {
+        graphs_ = graphs;
+        graph_layout_ = std::move(layout);
+    }
+
     // True when addr lies in the inaccessible range that stands in for game handles first seen through a passthrough slot.
     bool opaque_handle(uint64_t addr) const;
 
@@ -181,6 +209,7 @@ private:
         std::string blocked;
     };
     Outcome step_call(const Call &c, RawPointers *raw);
+    Outcome step_graph(const Call &c, const Graph &in, const GraphExport &graph, RawPointers *raw);
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v) const;
     uint64_t resolve_embedded(uint64_t v) const;
@@ -190,6 +219,9 @@ private:
     bool bound_value(const Bound &b, int *out) const;
     bool pointer_unread(const Call &c, const Proto *proto, int arg) const;
     void capture(const Call &c);
+    void note_unrecorded(const Call &c, RawPointers *raw) const;
+    bool accept_allocated(const Dump &in, const std::vector<uint8_t> &recorded, std::vector<uint8_t> &want,
+                          const uint8_t *ours) const;
     std::string compare_ptr(uint64_t rec, uint64_t ours);
     std::string compare_ret(const Call &c, char ret, const InvokeResult &r);
     uint64_t slot_return(uint64_t rec, char ret, bool *fresh) const;
@@ -200,7 +232,12 @@ private:
     std::map<uint32_t, std::string> forwarders_;
     std::map<uint32_t, std::string> registration_misses_;
     std::map<std::string, intptr_t> constants_;
+    std::set<uint32_t> stat_ords_;
+    std::vector<StatField> stat_fields_;
     const Protos &protos_;
+    const GraphSet *graphs_ = nullptr;
+    GraphLayout graph_layout_;
+    GraphMemory graph_memory_;
     Shadow shadow_;
     std::unordered_map<uint64_t, uint64_t> rec_to_ours_;
     std::unordered_map<uint64_t, uint64_t> ours_to_rec_;

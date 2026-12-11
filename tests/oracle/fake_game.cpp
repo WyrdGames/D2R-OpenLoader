@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "fake_game.hpp"
 
+#include "binding_hook.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,6 +62,64 @@ void *fake_mem_alloc(size_t size, size_t align) {
 }
 
 void fake_mem_free(void *p) { std::free(p); }
+
+// The game's allocator object: entry 1 of its table allocates (bytes, alignment) and entry 4 frees.
+std::map<uint64_t, size_t> g_blocks;
+
+void *fake_allocator_alloc(void *, size_t size, size_t align) {
+    void *p = fake_mem_alloc(size, align);
+    if (p) g_blocks[reinterpret_cast<uintptr_t>(p)] = size;
+    return p;
+}
+
+// A pointer the fake never handed out is recorded game memory, which the replay does not own.
+void fake_allocator_free(void *, void *p) {
+    if (g_blocks.erase(reinterpret_cast<uintptr_t>(p))) std::free(p);
+}
+
+void *g_allocator_table[5] = {nullptr, reinterpret_cast<void *>(&fake_allocator_alloc), nullptr, nullptr,
+                              reinterpret_cast<void *>(&fake_allocator_free)};
+void **g_allocator_object = g_allocator_table;
+
+void *fake_default_allocator() { return &g_allocator_object; }
+
+bool g_graph_call = false;
+GraphStandins g_standins;
+std::vector<StatCallback> g_stat_callbacks;
+size_t g_remove_callbacks = 0;
+
+constexpr char kTimeOfDay[] = "game.fn.TimeOfDay";
+constexpr char kBlockStatDecrease[] = "game.fn.BlockStatDecrease";
+constexpr char kStatGainPush[] = "game.fn.StatGainQueue.push";
+
+int32_t fake_time_of_day(void *act, int32_t *out) {
+    for (const TimeAnswer &a : g_standins.time_of_day) {
+        if (a.act != reinterpret_cast<uintptr_t>(act)) continue;
+        if (a.borrowed) used("game.fn.TimeOfDay (another call's record)");
+        if (out) *out = a.time;
+        return a.ret;
+    }
+    hook::note(kTimeOfDay);
+    if (out) *out = 0;
+    return 0;
+}
+
+int32_t fake_block_stat_decrease(uint32_t, int32_t) {
+    if (!g_graph_call) hook::note(kBlockStatDecrease);
+    return g_standins.block_decrease;
+}
+
+// The queue only feeds the screen: no stat list changes.
+void fake_stat_gain_push(void *, uint32_t, int32_t) {
+    if (!g_graph_call) hook::note(kStatGainPush);
+}
+
+void fake_stat_callback(void *ctx, void *owner, void *source, uint64_t key, int32_t, int32_t) {
+    g_stat_callbacks.push_back({reinterpret_cast<uintptr_t>(ctx), reinterpret_cast<uintptr_t>(owner),
+                                reinterpret_cast<uintptr_t>(source), key});
+}
+
+void fake_remove_callback(uint8_t, void *, int32_t, void *) { ++g_remove_callbacks; }
 
 // Reader layout: u32 value at +0, u32 overflow flag at +kBitReaderOverflow.
 uint32_t fake_bit_reader_read(void *reader, uint32_t bits, uint64_t, uint64_t) {
@@ -461,13 +522,36 @@ void fake_game_begin_call(uint64_t slot_ret) {
     g_slot_ret = slot_ret;
     g_fake_data.clear();
     g_fatal.clear();
+    g_graph_call = false;
+    g_standins = GraphStandins{};
+    g_stat_callbacks.clear();
+    g_remove_callbacks = 0;
 }
+
+void fake_game_begin_graph_call(GraphStandins standins) {
+    g_graph_call = true;
+    g_standins = std::move(standins);
+}
+
+const std::vector<StatCallback> &fake_game_stat_callbacks() { return g_stat_callbacks; }
+
+size_t fake_game_remove_callbacks() { return g_remove_callbacks; }
+
+uint64_t fake_game_stat_callback_address() { return reinterpret_cast<uintptr_t>(&fake_stat_callback); }
+
+uint64_t fake_game_remove_callback_address() { return reinterpret_cast<uintptr_t>(&fake_remove_callback); }
+
+void *fake_game_alloc(size_t size) { return fake_allocator_alloc(nullptr, size, 16); }
+
+void fake_game_free(void *p) { fake_allocator_free(nullptr, p); }
 
 const Forwarded &fake_game_forwarded() { return g_forwarded; }
 
 const std::string &fake_game_fake_data() { return g_fake_data; }
 
 const std::string &fake_game_fatal() { return g_fatal; }
+
+bool fake_game_allocated(uint64_t addr) { return g_blocks.count(addr) != 0; }
 
 void fake_game_note_lookup(const char *name) {
     if (!name) return;
@@ -478,6 +562,10 @@ void fake_game_note_lookup(const char *name) {
 void fake_game_install(ol_cr_bindings_t *b) {
     ol_cr_bindings_set_fn(b, "game.fn.mem_alloc", as_fn(&fake_mem_alloc));
     ol_cr_bindings_set_fn(b, "game.fn.mem_free", as_fn(&fake_mem_free));
+    ol_cr_bindings_set_fn(b, "game.fn.default_allocator", as_fn(&fake_default_allocator));
+    ol_cr_bindings_set_fn(b, kTimeOfDay, as_fn(&fake_time_of_day));
+    ol_cr_bindings_set_fn(b, kBlockStatDecrease, as_fn(&fake_block_stat_decrease));
+    ol_cr_bindings_set_fn(b, kStatGainPush, as_fn(&fake_stat_gain_push));
     ol_cr_bindings_set_var(b, "game.var.debug_disabled", &g_debug_disabled);
     ol_cr_bindings_set_var(b, "game.var.frame_advance_enabled", &g_frame_advance_enabled);
     ol_cr_bindings_set_var(b, "game.var.frame_advance_pending_steps", &g_frame_advance_pending_steps);

@@ -72,4 +72,20 @@ int32_t HostServicesImpl::vfsRead(const char* virtualPath, void* buffer, size_t 
     return status;
 }
 
+int32_t HostServicesImpl::resolveGameSymbol(const char* name, ol_symbol_kind_t kind, uint64_t* outValue) noexcept {
+    if (name == nullptr || outValue == nullptr || kind < OL_SYM_FN || kind > OL_SYM_VAR) {
+        return OL_SYM_BAD_ARGS;
+    }
+    if (services_.resolveGameSymbol == nullptr || !gate_.tryEnter()) {
+        return OL_SYM_NOT_FOUND;
+    }
+    uint64_t value = 0;
+    const int32_t status = services_.resolveGameSymbol(name, static_cast<uint32_t>(kind), &value, services_.userData);
+    gate_.leave();
+    if (status == OL_SYM_OK) {
+        *outValue = value;
+    }
+    return status;
+}
+
 } // namespace openloader::boot

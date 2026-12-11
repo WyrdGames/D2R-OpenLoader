@@ -54,6 +54,8 @@ target_link_libraries(ol_contract_lifecycle PRIVATE ol_seam_headers)
 add_executable(ol_contract_net_envelope net/envelope_contract_test.cpp)
 add_executable(ol_contract_handshake handshake/handshake_contract_test.cpp)
 add_executable(ol_contract_join_session handshake/join_session_contract_test.cpp)
+add_executable(ol_contract_host_wire_abi handshake/host_wire_abi_contract_test.cpp)
+target_link_libraries(ol_contract_host_wire_abi PRIVATE ol_seam_headers)
 add_executable(ol_contract_facts replication/facts_contract_test.cpp)
 add_executable(ol_contract_wire_profile wire_profile/wire_profile_contract_test.cpp)
 foreach(target IN ITEMS ol_contract_net_envelope ol_contract_handshake ol_contract_join_session
@@ -69,6 +71,7 @@ foreach(suite IN ITEMS
     "ol_contract_net_envelope|contract.net.envelope|net/envelope_contract_test.cpp"
     "ol_contract_handshake|contract.handshake|handshake/handshake_contract_test.cpp"
     "ol_contract_join_session|contract.handshake.join|handshake/join_session_contract_test.cpp"
+    "ol_contract_host_wire_abi|contract.handshake.host_wire|handshake/host_wire_abi_contract_test.cpp"
     "ol_contract_facts|contract.replication.facts|replication/facts_contract_test.cpp"
     "ol_contract_replication_service|contract.replication.service|replication/replication_service_contract_test.cpp"
     "ol_contract_wire_profile|contract.wire_profile|wire_profile/wire_profile_contract_test.cpp")

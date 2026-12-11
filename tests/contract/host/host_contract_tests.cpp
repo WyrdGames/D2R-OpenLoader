@@ -694,6 +694,111 @@ void SeamUnsupportedIds() {
 	CHECK_EQ(count("OL-UNSUPPORTED 3 plugin=fx.good"), 1);
 }
 
+// A provider with a fixed table, for the enablement gate.
+class FakeProvider final : public core::ServiceProvider {
+public:
+	FakeProvider(D2RL::ServiceId id, uint32_t version, const void* table) noexcept : id_(id), version_(version), table_(table) {}
+	[[nodiscard]] D2RL::ServiceId Id() const noexcept override { return id_; }
+	[[nodiscard]] uint32_t Version() const noexcept override { return version_; }
+	[[nodiscard]] const void* Table() const noexcept override { return table_; }
+
+private:
+	D2RL::ServiceId id_;
+	uint32_t        version_;
+	const void*     table_;
+};
+
+void SvcEnablementGate() {
+	static const int inputTable = 7, otherTable = 0;
+	FakeProvider     input(D2RL::ServiceId::Input, 1, &inputTable);
+	FakeProvider     second(D2RL::ServiceId::Input, 1, &otherTable);
+	FakeProvider     wrongVersion(D2RL::ServiceId::Input, 2, &otherTable);
+	FakeProvider     outside(static_cast<D2RL::ServiceId>(22), 1, &otherTable);
+	Session          s("svc_gate");
+	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+	s.Start();
+	core::ServiceTables& tables = s.session->Tables();
+	const auto count = [&](const std::string& text) {
+		return std::count_if(s.host.lines.begin(), s.host.lines.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
+	};
+	CHECK(!tables.IsEnabled(7));
+	CHECK(!tables.Enable(wrongVersion)); // the catalog says version 1
+	CHECK(!tables.Enable(outside));      // outside the catalog
+	CHECK(tables.Enable(input));
+	CHECK(tables.Enable(input));         // idempotent for the same provider
+	CHECK(!tables.Enable(second));       // another provider already serves the id
+	CHECK(tables.IsEnabled(7));
+	s.Load();
+	CHECK(HasRecord("query:fx.good:7:0:1"));
+	CHECK_EQ(count("OL-UNSUPPORTED 7 plugin=fx.good"), 0);
+	auto*                      source = s.registry.findAs<internal::compat::ServiceTableSource>();
+	const D2RL::PluginContext* ctx    = s.Context("fx.good");
+	const void*                table  = nullptr;
+	CHECK(source->query(ctx, 7, 1, &table) == internal::compat::QueryResult::Success && table == &inputTable);
+	// The localization provider is registered but not enabled, so it still answers Unavailable.
+	CHECK(s.session->CoreRef().Services().Find(D2RL::ServiceId::Localization) != nullptr);
+	CHECK(!tables.IsEnabled(14));
+	CHECK(HasRecord("query:fx.good:14:4:0"));
+	CHECK_EQ(count("OL-UNSUPPORTED 14 plugin=fx.good"), 1);
+	// The core's own ids stay enabled, and Disable leaves them alone.
+	tables.Disable(D2RL::ServiceId::SharedEvent);
+	CHECK(tables.IsEnabled(9));
+	CHECK(source->query(ctx, 9, 1, &table) == internal::compat::QueryResult::Success && table != nullptr);
+	// After Disable the id answers Unavailable with one line.
+	tables.Disable(D2RL::ServiceId::Input);
+	CHECK(!tables.IsEnabled(7));
+	CHECK(ctx->QueryService(D2RL::ServiceId::Input, 1, &table) == D2RL::ServiceQueryResult::Unavailable);
+	CHECK(table == nullptr);
+	CHECK_EQ(count("OL-UNSUPPORTED 7 plugin=fx.good"), 1);
+	CHECK(tables.Enable(second)); // the slot is free again
+	tables.Disable(D2RL::ServiceId::Input);
+}
+
+// A family that enables one provider and gives it back when it is destroyed.
+class FakeFamily final : public core::ServiceFamily {
+public:
+	struct Outcome {
+		bool destroyed = false, slotRestored = false, disabled = false;
+	};
+	FakeFamily(core::Core& core, core::ServiceTables& tables, Outcome& outcome)
+		: core_(core), tables_(tables), outcome_(outcome), provider_(D2RL::ServiceId::Widget, 1, &table_) {}
+	~FakeFamily() override {
+		tables_.Disable(D2RL::ServiceId::Widget);
+		outcome_.disabled     = !tables_.IsEnabled(12);
+		outcome_.slotRestored = core_.Services().Find(D2RL::ServiceId::Widget) != &provider_
+		                        && core_.Services().Find(D2RL::ServiceId::Widget)->Table() == nullptr;
+		outcome_.destroyed    = true;
+	}
+	bool Enable() { return tables_.Enable(provider_); }
+
+private:
+	core::Core&          core_;
+	core::ServiceTables& tables_;
+	Outcome&             outcome_;
+	int                  table_ = 12;
+	FakeProvider         provider_;
+};
+
+void SvcFamilyTeardown() {
+	FakeFamily::Outcome outcome;
+	{
+		Session s("svc_family");
+		s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+		s.Start();
+		auto family = std::make_unique<FakeFamily>(s.session->CoreRef(), s.session->Tables(), outcome);
+		CHECK(family->Enable());
+		CHECK(s.session->Tables().IsEnabled(12));
+		s.session->AddFamily(std::move(family));
+		s.Load();
+		CHECK(HasRecord("query:fx.good:12:0:1"));
+		CHECK(!outcome.destroyed);
+		s.Stop();
+		CHECK(outcome.destroyed); // the session destroyed the family before the core
+	}
+	CHECK(outcome.disabled);
+	CHECK(outcome.slotRestored);
+}
+
 void SeamOwnerResolver() {
 	Session s("owners");
 	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
@@ -792,6 +897,7 @@ int main(int argc, char** argv) {
 		{"lh16_vfs", Lh16Vfs},                      {"cf02_typed_config", Cf02TypedConfig},   {"cf03_loader_settings", Cf03LoaderSettings},
 		{"svc1_lifecycle", Svc1Lifecycle},          {"svc13_thread", Svc13Thread},            {"svc2_resource", Svc2Resource},
 		{"svc9_21_tables", Svc9And21Tables},        {"seam_unsupported_ids", SeamUnsupportedIds},
+		{"svc_enablement_gate", SvcEnablementGate}, {"svc_family_teardown", SvcFamilyTeardown},
 		{"seam_owner_resolver", SeamOwnerResolver}, {"seam_unload_order", SeamUnloadOrder},   {"seam_abi_probe", SeamAbiProbe},
 		{"scopes_from_launch", ScopesFromLaunch},
 	};
