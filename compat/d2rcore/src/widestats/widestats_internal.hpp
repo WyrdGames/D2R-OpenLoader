@@ -217,7 +217,6 @@ struct WsBindings {
     int32_t  (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t,
                                            WideEntry*, int32_t, int32_t*);
     int32_t  (*fn_DecodePackedStatCoord)(int32_t);
-    int32_t  (*fn_StateBitsetTest)(const void*, int32_t);
     int32_t  (*fn_StatesRowCount)(uint8_t);
     void*    (*fn_UnitHandItem)(void*, int32_t);
     void     (*fn_SetSkillFlags)(void*, uint32_t);
@@ -270,8 +269,6 @@ struct WsBindings {
     intptr_t f_isc_name;
     intptr_t f_isc_itemEvent;
     intptr_t f_isc_linkedState;
-    intptr_t f_isc_sendOther;
-    intptr_t f_isc_clientRefresh;
     intptr_t f_isc_saveBits;
     intptr_t f_isc_saveAdd;
     intptr_t f_isc_saveParamBits;
@@ -300,7 +297,6 @@ struct WsBindings {
     intptr_t f_sl_skill;
     intptr_t f_sl_level;
     intptr_t f_sl_activeStates;
-    intptr_t f_sl_changedStates;
 
     intptr_t f_unit_type;
     intptr_t f_unit_classId;
@@ -401,7 +397,7 @@ struct WsBindings {
     intptr_t f_bs_error;
 
 
-    intptr_t f_statesrow_noSend;
+    intptr_t f_statesrow_flags;
     intptr_t f_statesrow_onStartCb;
     intptr_t f_statesrow_onEndCb;
 
@@ -442,7 +438,7 @@ struct WsBindings {
     int32_t  c_ItemTypeThrowable;
     uint32_t c_StatListCreateCooldown;
     uint32_t c_StatListCreateMonsterSection;
-    int32_t  c_StateBitsetWordBits;
+    uint8_t  c_StatesFlagNoSend;
     uint32_t c_StatListCreateTimed;
     int32_t  c_MaxStackQuantity;
     uint64_t c_MonsterStatKey;
@@ -454,6 +450,8 @@ struct WsBindings {
     uint32_t c_IscFlagFMin;
     uint32_t c_IscFlagFCallback;
     uint32_t c_IscFlagQueueChanged;
+    uint32_t c_IscFlagSendOther;
+    uint32_t c_IscFlagClientRefresh;
     int32_t  c_IscDependentStride;
     int32_t  c_IscDependentsMax;
     int32_t  c_IscOpInputStride;
@@ -674,6 +672,8 @@ inline bool is_damage_related(const void* row) { return isc_flag(row, g_ws.c_Isc
 inline bool isc_fmin(const void* row) { return isc_flag(row, g_ws.c_IscFlagFMin); }
 inline bool isc_fcallback(const void* row) { return isc_flag(row, g_ws.c_IscFlagFCallback); }
 inline bool isc_queue_changed(const void* row) { return isc_flag(row, g_ws.c_IscFlagQueueChanged); }
+inline bool isc_send_other(const void* row) { return isc_flag(row, g_ws.c_IscFlagSendOther); }
+inline bool isc_client_refresh(const void* row) { return isc_flag(row, g_ws.c_IscFlagClientRefresh); }
 
 inline bool isc_keep_zero(const void* row) { return isc_u8(row, g_ws.f_isc_keepZero) != 0; }
 inline bool isc_has_op_source(const void* row) { return isc_u8(row, g_ws.f_isc_hasOpSource) != 0; }
