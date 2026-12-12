@@ -117,4 +117,13 @@ private:
 	std::function<bool()> inActiveGameFn_;
 };
 
+namespace detail {
+
+using RestoreWriteHook =
+	std::function<bool(const std::filesystem::path&, const uint8_t*, size_t, bool isRollback, std::string&)>;
+
+void SetRestoreWriteHookForTesting(RestoreWriteHook hook);
+
+}
+
 }

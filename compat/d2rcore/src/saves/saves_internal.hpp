@@ -240,6 +240,14 @@ bool write_refused();
 void note_tab_pages(const void* client, uint32_t pages);
 uint32_t known_tab_pages(const void* client);
 
+struct PendingD2sWrite {
+    std::string path;
+    bool succeeded = false;
+    bool failed = false;
+};
+void note_d2s_write(const void* holder, const std::string& path, bool ok);
+bool take_d2s_write(const void* holder, PendingD2sWrite* out);
+
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
 struct Bindings {
@@ -303,6 +311,7 @@ struct Bindings {
     bool (*china_region)() = nullptr;
     int32_t (*add_shared_tabs)() = nullptr;
     bool (*handle_path)(void*, char*, size_t) = nullptr;
+    const char* (*active_save_directory)() = nullptr;
 };
 
 Bindings& g();

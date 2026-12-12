@@ -125,6 +125,32 @@ struct ScopedTempDir {
 	}
 };
 
+struct ScopedRestoreWriteHook {
+	explicit ScopedRestoreWriteHook(detail::RestoreWriteHook hook) {
+		detail::SetRestoreWriteHookForTesting(std::move(hook));
+	}
+	~ScopedRestoreWriteHook() { detail::SetRestoreWriteHookForTesting({}); }
+
+	ScopedRestoreWriteHook(const ScopedRestoreWriteHook&)            = delete;
+	ScopedRestoreWriteHook& operator=(const ScopedRestoreWriteHook&) = delete;
+};
+
+bool WriteBufferForHook(const std::filesystem::path& path, const uint8_t* data, size_t size, std::string& error) {
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	if (!out) {
+		error = "hook failed to open file";
+		return false;
+	}
+	if (size > 0) {
+		out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+	}
+	if (!out) {
+		error = "hook failed to write file";
+		return false;
+	}
+	return true;
+}
+
 void TestFormatValidators() {
 	const auto retail = BuildValidD2s(0x69u, 0x11);
 	CHECK(ValidateD2sBuffer(retail.data(), retail.size()));
@@ -672,6 +698,267 @@ void TestDeletedCharacterDiscoveryAndRestore() {
 	CHECK(ReadBytes(dir.path / "Hero.d2s") == heroD2s);
 }
 
+void TestD2rlCompanionRoundTrip() {
+	ScopedTempDir dir("sidecar_roundtrip");
+	const auto    v1D2s  = BuildValidD2s(0x69u, 0x11);
+	const auto    v1Key  = std::vector<uint8_t>{0x01, 0x02, 0x03};
+	const auto    v1D2rl = std::vector<uint8_t>{0x44, 0x32, 0x52, 0x4C, 0x10, 0x20, 0x30, 0x40};
+	const auto    v2D2s  = BuildValidD2s(0x69u, 0x22);
+	const auto    v2Key  = std::vector<uint8_t>{0x04, 0x05};
+	const auto    v2D2rl = std::vector<uint8_t>{0x44, 0x32, 0x52, 0x4C, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+
+	WriteBytes(dir.path / "Hero.d2s", v1D2s);
+	WriteBytes(dir.path / "Hero.key", v1Key);
+	WriteBytes(dir.path / "Hero.d2rl", v1D2rl);
+
+	BackupManager      mgr(dir.path);
+	BackupConfig       cfg;
+	BackupSnapshotInfo snapV1;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapV1).Ok());
+	CHECK_EQ(snapV1.files.size(), size_t{3});
+
+	bool sawD2rl = false;
+	for (const auto& entry : snapV1.files) {
+		if (entry.filename == "Hero.d2rl") {
+			sawD2rl = true;
+			CHECK_EQ(entry.sizeBytes, v1D2rl.size());
+			CHECK_EQ(entry.blake2bHex, ComputeBlake2bHex(v1D2rl.data(), v1D2rl.size()));
+		}
+	}
+	CHECK(sawD2rl);
+
+	const std::string manifest = ReadText(snapV1.snapshotDir / "manifest.toml");
+	CHECK(manifest.find("Hero.d2rl") != std::string::npos);
+
+	BackupSnapshotInfo verified;
+	CHECK(mgr.VerifySnapshot(snapV1.snapshotDir, &verified).Ok());
+	CHECK_EQ(verified.files.size(), size_t{3});
+
+	WriteBytes(dir.path / "Hero.d2s", v2D2s);
+	WriteBytes(dir.path / "Hero.key", v2Key);
+	WriteBytes(dir.path / "Hero.d2rl", v2D2rl);
+
+	BackupSnapshotInfo preRestore;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg, &preRestore).Ok());
+	CHECK_EQ(preRestore.files.size(), size_t{3});
+	CHECK(ReadBytes(preRestore.snapshotDir / "Hero.d2rl") == v2D2rl);
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v1D2s);
+	CHECK(ReadBytes(dir.path / "Hero.key") == v1Key);
+	CHECK(ReadBytes(dir.path / "Hero.d2rl") == v1D2rl);
+
+	const auto plainV1 = BuildValidD2s(0x69u, 0x33);
+	const auto plainV2 = BuildValidD2s(0x69u, 0x44);
+	WriteBytes(dir.path / "PlainHero.d2s", plainV1);
+	WriteBytes(dir.path / "PlainHero.key", v1Key);
+
+	BackupSnapshotInfo plainSnap;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "PlainHero", BackupTrigger::Manual, cfg, &plainSnap).Ok());
+	CHECK_EQ(plainSnap.files.size(), size_t{2});
+	CHECK(mgr.VerifySnapshot(plainSnap.snapshotDir).Ok());
+
+	WriteBytes(dir.path / "PlainHero.d2s", plainV2);
+	BackupSnapshotInfo plainPreRestore;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::Character, "PlainHero", plainSnap.id, cfg, &plainPreRestore).Ok());
+	CHECK_EQ(plainPreRestore.files.size(), size_t{2});
+	CHECK(ReadBytes(dir.path / "PlainHero.d2s") == plainV1);
+	std::error_code ec;
+	CHECK(!std::filesystem::exists(dir.path / "PlainHero.d2rl", ec));
+}
+
+void TestRestoreRollbackOnMidWriteFailure() {
+	ScopedTempDir   dir("rollback_mid");
+	std::error_code ec;
+	const auto      v1D2s  = BuildValidD2s(0x69u, 0x11);
+	const auto      v1Key  = std::vector<uint8_t>{0x10, 0x20, 0x30};
+	const auto      v1D2rl = std::vector<uint8_t>{0xA1, 0xA2, 0xA3, 0xA4};
+	const auto      v2D2s  = BuildValidD2s(0x69u, 0x22);
+	const auto      v2D2rl = std::vector<uint8_t>{0xB1, 0xB2, 0xB3, 0xB4, 0xB5};
+
+	WriteBytes(dir.path / "Hero.d2s", v1D2s);
+	WriteBytes(dir.path / "Hero.key", v1Key);
+	WriteBytes(dir.path / "Hero.d2rl", v1D2rl);
+
+	BackupManager      mgr(dir.path);
+	BackupConfig       cfg;
+	BackupSnapshotInfo snapV1;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapV1).Ok());
+
+	WriteBytes(dir.path / "Hero.d2s", v2D2s);
+	CHECK(std::filesystem::remove(dir.path / "Hero.key", ec));
+	WriteBytes(dir.path / "Hero.d2rl", v2D2rl);
+
+	{
+		ScopedRestoreWriteHook hook(
+			[](const std::filesystem::path& path, const uint8_t* data, size_t size, bool isRollback, std::string& err) {
+				if (!isRollback && path.filename() == "Hero.d2rl") {
+					err = "injected d2rl write failure";
+					return false;
+				}
+				return WriteBufferForHook(path, data, size, err);
+			});
+
+		const BackupStatus st = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg);
+		CHECK_EQ(st.error, BackupError::IoError);
+		CHECK(st.message.find("injected d2rl write failure") != std::string::npos);
+		CHECK(st.message.find("rolled back 2 written file(s)") != std::string::npos);
+	}
+
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v2D2s);
+	CHECK(!std::filesystem::exists(dir.path / "Hero.key", ec));
+	CHECK(ReadBytes(dir.path / "Hero.d2rl") == v2D2rl);
+
+	// Non-regular destination must abort before creating a PreRestore snapshot or touching live files.
+	CHECK(std::filesystem::remove(dir.path / "Hero.d2rl", ec));
+	CHECK(std::filesystem::create_directory(dir.path / "Hero.d2rl", ec));
+	const size_t       snapsBeforeDirErr = mgr.ListSnapshots(BackupTargetKind::Character, "Hero").size();
+	const BackupStatus dirSt             = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg);
+	CHECK_EQ(dirSt.error, BackupError::IoError);
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "Hero").size(), snapsBeforeDirErr);
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v2D2s);
+	CHECK(!std::filesystem::exists(dir.path / "Hero.key", ec));
+}
+
+void TestRestoreD2rlFreeSnapshotOverLiveD2rl() {
+	ScopedTempDir   dir("sidecar_free_over_live");
+	std::error_code ec;
+	const auto      v1D2s  = BuildValidD2s(0x69u, 0x11);
+	const auto      v1Key  = std::vector<uint8_t>{0x01, 0x02};
+	const auto      v2D2s  = BuildValidD2s(0x69u, 0x22);
+	const auto      v2Key  = std::vector<uint8_t>{0x03, 0x04};
+	const auto      v2D2rl = std::vector<uint8_t>{0x44, 0x32, 0x52, 0x4C, 0x99, 0x88};
+
+	WriteBytes(dir.path / "Hero.d2s", v1D2s);
+	WriteBytes(dir.path / "Hero.key", v1Key);
+
+	BackupManager      mgr(dir.path);
+	BackupConfig       cfg;
+	BackupSnapshotInfo snapV1;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapV1).Ok());
+	CHECK_EQ(snapV1.files.size(), size_t{2});
+
+	WriteBytes(dir.path / "Hero.d2s", v2D2s);
+	WriteBytes(dir.path / "Hero.key", v2Key);
+	WriteBytes(dir.path / "Hero.d2rl", v2D2rl);
+
+	{
+		ScopedRestoreWriteHook hook(
+			[](const std::filesystem::path& path, const uint8_t* data, size_t size, bool isRollback, std::string& err) {
+				if (!isRollback && path.filename() == "Hero.key") {
+					err = "injected key write failure";
+					return false;
+				}
+				return WriteBufferForHook(path, data, size, err);
+			});
+
+		const BackupStatus failSt = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg);
+		CHECK_EQ(failSt.error, BackupError::IoError);
+	}
+
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v2D2s);
+	CHECK(ReadBytes(dir.path / "Hero.key") == v2Key);
+	CHECK(ReadBytes(dir.path / "Hero.d2rl") == v2D2rl);
+
+	BackupSnapshotInfo preRestore;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg, &preRestore).Ok());
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v1D2s);
+	CHECK(ReadBytes(dir.path / "Hero.key") == v1Key);
+	CHECK(!std::filesystem::exists(dir.path / "Hero.d2rl", ec));
+	CHECK(ReadBytes(preRestore.snapshotDir / "Hero.d2rl") == v2D2rl);
+
+	CHECK(std::filesystem::create_directory(dir.path / "Hero.d2rl", ec));
+	const size_t       snapsBeforeDirErr = mgr.ListSnapshots(BackupTargetKind::Character, "Hero").size();
+	const BackupStatus dirSt             = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg);
+	CHECK_EQ(dirSt.error, BackupError::IoError);
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "Hero").size(), snapsBeforeDirErr);
+}
+
+void TestRestoreRollbackDeletedCharacterFailure() {
+	ScopedTempDir   dir("rollback_deleted");
+	std::error_code ec;
+	const auto      v1D2s  = BuildValidD2s(0x69u, 0x51);
+	const auto      v1Key  = std::vector<uint8_t>{0x01, 0x02};
+	const auto      v1D2rl = std::vector<uint8_t>{0x03, 0x04, 0x05};
+
+	WriteBytes(dir.path / "Hero.d2s", v1D2s);
+	WriteBytes(dir.path / "Hero.key", v1Key);
+	WriteBytes(dir.path / "Hero.d2rl", v1D2rl);
+
+	BackupManager      mgr(dir.path);
+	BackupConfig       cfg;
+	BackupSnapshotInfo snapV1;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapV1).Ok());
+
+	CHECK(std::filesystem::remove(dir.path / "Hero.d2s", ec));
+	CHECK(std::filesystem::remove(dir.path / "Hero.key", ec));
+	CHECK(std::filesystem::remove(dir.path / "Hero.d2rl", ec));
+
+	{
+		ScopedRestoreWriteHook hook(
+			[](const std::filesystem::path& path, const uint8_t* data, size_t size, bool isRollback, std::string& err) {
+				if (!isRollback && path.filename() == "Hero.key") {
+					err = "injected key write failure";
+					return false;
+				}
+				return WriteBufferForHook(path, data, size, err);
+			});
+
+		const BackupStatus st = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg);
+		CHECK_EQ(st.error, BackupError::IoError);
+		CHECK(st.message.find("injected key write failure") != std::string::npos);
+		CHECK(st.message.find("rolled back 1 written file(s)") != std::string::npos);
+	}
+
+	CHECK(!std::filesystem::exists(dir.path / "Hero.d2s", ec));
+	CHECK(!std::filesystem::exists(dir.path / "Hero.key", ec));
+	CHECK(!std::filesystem::exists(dir.path / "Hero.d2rl", ec));
+}
+
+void TestRestoreRollbackErrorReporting() {
+	ScopedTempDir dir("rollback_err");
+	const auto    v1D2s  = BuildValidD2s(0x69u, 0x61);
+	const auto    v1Key  = std::vector<uint8_t>{0x11, 0x12};
+	const auto    v1D2rl = std::vector<uint8_t>{0x13, 0x14};
+	const auto    v2D2s  = BuildValidD2s(0x69u, 0x72);
+	const auto    v2Key  = std::vector<uint8_t>{0x21, 0x22};
+	const auto    v2D2rl = std::vector<uint8_t>{0x23, 0x24};
+
+	WriteBytes(dir.path / "Hero.d2s", v1D2s);
+	WriteBytes(dir.path / "Hero.key", v1Key);
+	WriteBytes(dir.path / "Hero.d2rl", v1D2rl);
+
+	BackupManager      mgr(dir.path);
+	BackupConfig       cfg;
+	BackupSnapshotInfo snapV1;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapV1).Ok());
+
+	WriteBytes(dir.path / "Hero.d2s", v2D2s);
+	WriteBytes(dir.path / "Hero.key", v2Key);
+	WriteBytes(dir.path / "Hero.d2rl", v2D2rl);
+
+	{
+		ScopedRestoreWriteHook hook(
+			[](const std::filesystem::path& path, const uint8_t* data, size_t size, bool isRollback, std::string& err) {
+				if (!isRollback && path.filename() == "Hero.d2rl") {
+					err = "injected forward d2rl error";
+					return false;
+				}
+				if (isRollback && path.filename() == "Hero.key") {
+					err = "injected rollback key error";
+					return false;
+				}
+				return WriteBufferForHook(path, data, size, err);
+			});
+
+		const BackupStatus st = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapV1.id, cfg);
+		CHECK_EQ(st.error, BackupError::IoError);
+		CHECK(st.message.find("injected forward d2rl error") != std::string::npos);
+		CHECK(st.message.find("injected rollback key error") != std::string::npos);
+	}
+
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v2D2s);
+	CHECK(ReadBytes(dir.path / "Hero.d2rl") == v2D2rl);
+}
+
 }
 
 int main() {
@@ -689,6 +976,11 @@ int main() {
 	TestManifestTargetAllowlist();
 	TestSymlinkRejection();
 	TestDeletedCharacterDiscoveryAndRestore();
+	TestD2rlCompanionRoundTrip();
+	TestRestoreRollbackOnMidWriteFailure();
+	TestRestoreD2rlFreeSnapshotOverLiveD2rl();
+	TestRestoreRollbackDeletedCharacterFailure();
+	TestRestoreRollbackErrorReporting();
 	std::printf("ol_backup_tests: all tests passed\n");
 	return 0;
 }
