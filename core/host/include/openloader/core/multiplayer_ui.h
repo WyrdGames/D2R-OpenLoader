@@ -381,6 +381,30 @@ bool ApplyKeyEditsToBuffer(std::array<char, N>& buf, std::span<const KeyEdit> ed
 	return changed;
 }
 
+enum class ModalCloseReason : uint8_t {
+	UserDismiss,
+	LeftCharacterSelect,
+	Connected,
+	Shutdown,
+};
+
+struct ModalCloseDecision {
+	bool cancelJoin = false;
+	bool closeModal = false;
+};
+
+[[nodiscard]] inline constexpr bool ShouldCancelJoinOnModalClose(ModalCloseReason reason) noexcept {
+	return reason == ModalCloseReason::UserDismiss;
+}
+
+[[nodiscard]] inline constexpr ModalCloseDecision ResolveModalClose(bool modalOpen, bool connecting,
+                                                                    ModalCloseReason reason) noexcept {
+	return {
+		connecting && ShouldCancelJoinOnModalClose(reason),
+		modalOpen,
+	};
+}
+
 [[nodiscard]] bool IsMultiplayerUiOpen() noexcept;
 
 } // namespace openloader::core::multiplayer_ui

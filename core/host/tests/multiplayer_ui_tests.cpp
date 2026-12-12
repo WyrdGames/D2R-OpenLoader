@@ -198,6 +198,89 @@ void TestKeyEditTranslationAndBufferEditing() {
 	CHECK(std::string(joinBuf.data()) == "192.168.1.5:4012bad");
 }
 
+void TestModalClosePreservesInFlightJoinOnCharSelectExit() {
+	using namespace openloader::core::multiplayer_ui;
+
+	constexpr uint32_t kLaunchGameTypeSinglePlayer = 0u;
+	constexpr uint32_t kLaunchGameTypeTcpIp        = 2u;
+	constexpr uint32_t kLaunchModeSinglePlayer     = 0u;
+	constexpr uint32_t kLaunchModeTcpIpClient      = 8u;
+
+	struct MockJoinState {
+		bool     modalOpen       = true;
+		bool     connecting      = true;
+		uint32_t launchGameType  = kLaunchGameTypeTcpIp;
+		uint32_t gameMode        = kLaunchModeTcpIpClient;
+		int      disconnectCalls = 0;
+
+		void CloseModal(ModalCloseReason reason) {
+			const ModalCloseDecision decision = ResolveModalClose(modalOpen, connecting, reason);
+			if (decision.cancelJoin) {
+				++disconnectCalls;
+				launchGameType = kLaunchGameTypeSinglePlayer;
+				gameMode       = kLaunchModeSinglePlayer;
+				connecting     = false;
+			}
+			if (decision.closeModal) {
+				modalOpen = false;
+			}
+		}
+	};
+
+	// Leaving Character Select during an in-flight TCP/IP Join must close the modal without cancelling the join.
+	{
+		MockJoinState state {};
+		CHECK(!ShouldCancelJoinOnModalClose(ModalCloseReason::LeftCharacterSelect));
+		state.CloseModal(ModalCloseReason::LeftCharacterSelect);
+		CHECK(!state.modalOpen);
+		CHECK(state.launchGameType == kLaunchGameTypeTcpIp);
+		CHECK(state.gameMode == kLaunchModeTcpIpClient);
+		CHECK(state.disconnectCalls == 0);
+	}
+
+	// Shutdown and Connected transitions must likewise preserve launch state and avoid disconnecting.
+	{
+		MockJoinState shutdownState {};
+		CHECK(!ShouldCancelJoinOnModalClose(ModalCloseReason::Shutdown));
+		shutdownState.CloseModal(ModalCloseReason::Shutdown);
+		CHECK(!shutdownState.modalOpen);
+		CHECK(shutdownState.launchGameType == kLaunchGameTypeTcpIp);
+		CHECK(shutdownState.gameMode == kLaunchModeTcpIpClient);
+		CHECK(shutdownState.disconnectCalls == 0);
+
+		MockJoinState connectedState {};
+		CHECK(!ShouldCancelJoinOnModalClose(ModalCloseReason::Connected));
+		connectedState.CloseModal(ModalCloseReason::Connected);
+		CHECK(!connectedState.modalOpen);
+		CHECK(connectedState.launchGameType == kLaunchGameTypeTcpIp);
+		CHECK(connectedState.gameMode == kLaunchModeTcpIpClient);
+		CHECK(connectedState.disconnectCalls == 0);
+	}
+
+	// Explicit user dismissal while connecting must cancel the join and reset launch state to Single Player.
+	{
+		MockJoinState state {};
+		CHECK(ShouldCancelJoinOnModalClose(ModalCloseReason::UserDismiss));
+		state.CloseModal(ModalCloseReason::UserDismiss);
+		CHECK(!state.modalOpen);
+		CHECK(!state.connecting);
+		CHECK(state.launchGameType == kLaunchGameTypeSinglePlayer);
+		CHECK(state.gameMode == kLaunchModeSinglePlayer);
+		CHECK(state.disconnectCalls == 1);
+	}
+
+	// Explicit user dismissal when not connecting must close the modal without calling disconnect.
+	{
+		MockJoinState state {};
+		state.connecting = false;
+		state.CloseModal(ModalCloseReason::UserDismiss);
+		CHECK(!state.modalOpen);
+		CHECK(state.launchGameType == kLaunchGameTypeTcpIp);
+		CHECK(state.gameMode == kLaunchModeTcpIpClient);
+		CHECK(state.disconnectCalls == 0);
+	}
+}
+
 } // namespace
 
 int main() {
@@ -206,6 +289,7 @@ int main() {
 	TestIsLoopbackOrPrivateIpv4();
 	TestRecentIps();
 	TestKeyEditTranslationAndBufferEditing();
+	TestModalClosePreservesInFlightJoinOnCharSelectExit();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "%d multiplayer_ui test(s) failed\n", g_failures);
 		return EXIT_FAILURE;
