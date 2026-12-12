@@ -551,7 +551,22 @@ public:
 		return true;
 	}
 
+	void RestoreNativeMultiplayerButton() noexcept {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeBinding_.widgetsBound ||
+		    !nativeSync_.wasShown) {
+			return;
+		}
+		if (!TrySyncNativeMultiplayerButton(nativeBinding_, nativeSync_, false, false)) {
+			if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
+				log_.Write(LogLevel::Warn,
+				           "Character Select native Multiplayer button restore faulted; disabling for the rest "
+				           "of this session.");
+			}
+		}
+	}
+
 	void Stop() noexcept {
+		RestoreNativeMultiplayerButton();
 		if (lifecycleHub_ != nullptr && lifecycleSubscribed_) {
 			lifecycleHub_->removeSink(*this);
 			lifecycleSubscribed_ = false;
@@ -561,6 +576,8 @@ public:
 			eventsSubscribed_ = false;
 		}
 	}
+
+	void onShutdown() noexcept override { RestoreNativeMultiplayerButton(); }
 
 	void onUiFrame(uint64_t) noexcept override {
 		if (!settings_ui::IsCharacterSelectVisible()) {
