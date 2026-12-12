@@ -181,6 +181,14 @@ inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core
     OL_WRITE_FIELD(onPanelGridAcceptsPage, core.onPanelGridAcceptsPage)
     OL_WRITE_FIELD(onPanelPlayerPageOpenWithStockInventory, core.onPanelPlayerPageOpenWithStockInventory)
     OL_WRITE_FIELD(onSharedEventRunItemTooltipListeners, core.onSharedEventRunItemTooltipListeners)
+    OL_WRITE_FIELD(onPanelVisitChildLayouts, core.onPanelVisitChildLayouts)
+    OL_WRITE_FIELD(onKeybindEnumActions, core.onKeybindEnumActions)
+    OL_WRITE_FIELD(onKeybindAssign, core.onKeybindAssign)
+    OL_WRITE_FIELD(onKeybindClear, core.onKeybindClear)
+    OL_WRITE_FIELD(onKeybindActionName, core.onKeybindActionName)
+    OL_WRITE_FIELD(onKeybindKeyText, core.onKeybindKeyText)
+    OL_WRITE_FIELD(onKeybindIsBound, core.onKeybindIsBound)
+    OL_WRITE_FIELD(onKeybindPanelEvent, core.onKeybindPanelEvent)
 #undef OL_WRITE_FIELD
     out.structSize = end;
 }
@@ -232,6 +240,14 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     OL_CLEAR_FIELD(onPanelGridAcceptsPage)
     OL_CLEAR_FIELD(onPanelPlayerPageOpenWithStockInventory)
     OL_CLEAR_FIELD(onSharedEventRunItemTooltipListeners)
+    OL_CLEAR_FIELD(onPanelVisitChildLayouts)
+    OL_CLEAR_FIELD(onKeybindEnumActions)
+    OL_CLEAR_FIELD(onKeybindAssign)
+    OL_CLEAR_FIELD(onKeybindClear)
+    OL_CLEAR_FIELD(onKeybindActionName)
+    OL_CLEAR_FIELD(onKeybindKeyText)
+    OL_CLEAR_FIELD(onKeybindIsBound)
+    OL_CLEAR_FIELD(onKeybindPanelEvent)
 #undef OL_CLEAR_FIELD
 }
 

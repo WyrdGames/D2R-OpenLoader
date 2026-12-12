@@ -156,6 +156,9 @@ public:
 	[[nodiscard]] uint32_t ApplyGrid(void* widget, const PanelPageGrid& grid) noexcept;
 	[[nodiscard]] bool GridAcceptsPage(const void* widget, const PanelPageGrid& page) noexcept;
 	[[nodiscard]] bool PlayerPageOpenWithStockInventory() noexcept;
+	[[nodiscard]] bool VisitActiveChildLayouts(uint32_t stockPanel, bool controllerLayout,
+	                                           void (*visitor)(const char* fullName, void* userData),
+	                                           void* userData) const noexcept;
 
 	// Inspection for tests and diagnostics.
 	[[nodiscard]] size_t PanelCount() const;
@@ -183,11 +186,13 @@ public:
 	};
 	struct InspectedChild {
 		core::OwnerKey                  owner;
-		uint64_t                        handle = 0;
-		uint32_t                        thread = 0;
-		uint32_t                        flags  = 0;
-		D2RL::Panels::RegistrationState state  = D2RL::Panels::RegistrationState::Unknown;
+		uint64_t                        handle     = 0;
+		uint32_t                        thread     = 0;
+		uint32_t                        flags      = 0;
+		uint32_t                        stockPanel = 0;
+		D2RL::Panels::RegistrationState state      = D2RL::Panels::RegistrationState::Unknown;
 		std::string                     localId;
+		std::string                     fullName;
 	};
 	struct InspectedRoute {
 		core::OwnerKey                  owner;
@@ -230,11 +235,13 @@ private:
 
 	struct ChildRecord {
 		core::OwnerKey                  owner;
-		uint64_t                        handle = 0;
-		uint32_t                        thread = 0;
-		uint32_t                        flags  = 0;
-		D2RL::Panels::RegistrationState state  = D2RL::Panels::RegistrationState::Staged;
+		uint64_t                        handle     = 0;
+		uint32_t                        thread     = 0;
+		uint32_t                        flags      = 0;
+		uint32_t                        stockPanel = 0;
+		D2RL::Panels::RegistrationState state      = D2RL::Panels::RegistrationState::Staged;
 		std::string                     localId;
+		std::string                     fullName;
 	};
 
 	struct RouteRecord {

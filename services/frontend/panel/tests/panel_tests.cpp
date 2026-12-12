@@ -684,7 +684,8 @@ FRONTEND_TEST(svc_panel_bridge_methods) {
 }
 
 FRONTEND_TEST(child_layouts) {
-	Fixture   f;
+	{
+		Fixture   f;
 	FakeOwner a(*f.host.core, "panel.a", false);
 	FakeOwner b(*f.host.core, "panel.b", false);
 	const auto* s = f.Service(&a.context);
@@ -755,6 +756,72 @@ FRONTEND_TEST(child_layouts) {
 	CHECK_EQ(OnThread([&] { return U(s->unregisterChildLayout(&a.context, first + 1)); }), 6u);
 	CHECK_EQ(U(s->unregisterChildLayout(&a.context, first + 1)), 0u);
 	CHECK_EQ(f.game.messages.size(), sent);
+	}
+
+	// VisitActiveChildLayouts composition, flag filtering, lifecycle, and stockPanel matching.
+	{
+		Fixture     vf;
+		FakeOwner   p1(*vf.host.core, "plugin.alpha", false);
+		FakeOwner   p2(*vf.host.core, "plugin.beta", false);
+		FakeOwner   p3(*vf.host.core, "plugin.staged", false);
+		const auto* vs = vf.Service(&p1.context);
+
+		auto regChild = [&](FakeOwner& owner, ChildLayoutFlags flags, const char* id) {
+			ChildLayoutRegistration reg {ChildLayoutRegistrationSize, flags, StockPanel::PlayerInventory, 0, id};
+			ChildLayoutHandle       handle = 0;
+			CHECK_EQ(U(vs->registerChildLayout(&owner.context, &reg, &handle)), 0u);
+			CHECK(handle != 0);
+			return handle;
+		};
+
+		(void)regChild(p1, ChildLayoutFlags::None, "BothA");
+		(void)regChild(p2, ChildLayoutFlags::KeyboardMouseOnly, "KbmB");
+		(void)regChild(p1, ChildLayoutFlags::ControllerOnly, "CtrlA");
+		(void)regChild(p2, ChildLayoutFlags::None, "BothB");
+		const auto aUnreg = regChild(p1, ChildLayoutFlags::None, "Removed");
+		(void)regChild(p3, ChildLayoutFlags::None, "Unpublished");
+
+		auto collect = [&](uint32_t stockPanel, bool controller) {
+			std::vector<std::string> visited;
+			const bool ok = vf.provider.VisitActiveChildLayouts(
+			    stockPanel, controller,
+			    [](const char* fullName, void* userData) {
+				    static_cast<std::vector<std::string>*>(userData)->emplace_back(fullName);
+			    },
+			    &visited);
+			CHECK(ok);
+			return visited;
+		};
+
+		const uint32_t invPanel = static_cast<uint32_t>(StockPanel::PlayerInventory);
+		CHECK(!vf.provider.VisitActiveChildLayouts(invPanel, false, nullptr, nullptr));
+		CHECK(collect(invPanel, false).empty());
+		CHECK(collect(invPanel, true).empty());
+
+		CHECK(vf.Publish(p1));
+		CHECK(vf.Publish(p2));
+
+		const auto kbmAll = collect(invPanel, false);
+		CHECK(kbmAll == (std::vector<std::string> {"plugin.alpha/BothA", "plugin.beta/KbmB", "plugin.beta/BothB",
+		                                           "plugin.alpha/Removed"}));
+		const auto ctrlAll = collect(invPanel, true);
+		CHECK(ctrlAll == (std::vector<std::string> {"plugin.alpha/BothA", "plugin.alpha/CtrlA", "plugin.beta/BothB",
+		                                            "plugin.alpha/Removed"}));
+
+		CHECK(collect(static_cast<uint32_t>(StockPanel::Unknown), false).empty());
+		CHECK(collect(999u, false).empty());
+		CHECK(collect(999u, true).empty());
+
+		CHECK_EQ(U(vs->unregisterChildLayout(&p1.context, aUnreg)), 0u);
+		const auto kbmAfterUnreg = collect(invPanel, false);
+		CHECK(kbmAfterUnreg == (std::vector<std::string> {"plugin.alpha/BothA", "plugin.beta/KbmB", "plugin.beta/BothB"}));
+
+		CHECK(vf.host.core->Owners().QuiescePublished(p1.key));
+		const auto kbmAfterQuiesce = collect(invPanel, false);
+		CHECK(kbmAfterQuiesce == (std::vector<std::string> {"plugin.beta/KbmB", "plugin.beta/BothB"}));
+		const auto ctrlAfterQuiesce = collect(invPanel, true);
+		CHECK(ctrlAfterQuiesce == (std::vector<std::string> {"plugin.beta/BothB"}));
+	}
 }
 
 FRONTEND_TEST(controller_route) {

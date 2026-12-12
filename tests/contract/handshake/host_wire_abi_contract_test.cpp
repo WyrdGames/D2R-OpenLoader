@@ -58,7 +58,15 @@ static_assert(offsetof(ol_core_callbacks, onPanelApplyPageGrid) == 256);
 static_assert(offsetof(ol_core_callbacks, onPanelGridAcceptsPage) == 264);
 static_assert(offsetof(ol_core_callbacks, onPanelPlayerPageOpenWithStockInventory) == 272);
 static_assert(offsetof(ol_core_callbacks, onSharedEventRunItemTooltipListeners) == 280);
-static_assert(sizeof(ol_core_callbacks) == 288);
+static_assert(offsetof(ol_core_callbacks, onPanelVisitChildLayouts) == 288);
+static_assert(offsetof(ol_core_callbacks, onKeybindEnumActions) == 296);
+static_assert(offsetof(ol_core_callbacks, onKeybindAssign) == 304);
+static_assert(offsetof(ol_core_callbacks, onKeybindClear) == 312);
+static_assert(offsetof(ol_core_callbacks, onKeybindActionName) == 320);
+static_assert(offsetof(ol_core_callbacks, onKeybindKeyText) == 328);
+static_assert(offsetof(ol_core_callbacks, onKeybindIsBound) == 336);
+static_assert(offsetof(ol_core_callbacks, onKeybindPanelEvent) == 344);
+static_assert(sizeof(ol_core_callbacks) == 352);
 
 static_assert(sizeof(ol_page_use) == 24);
 static_assert(sizeof(ol_grid_claim) == 32);
@@ -81,6 +89,9 @@ static_assert(sizeof(ol_item_grid_event) == 56);
 
 static_assert(OL_SYM_FN == 1 && OL_SYM_FIELD == 2 && OL_SYM_CONST == 3 && OL_SYM_VAR == 4);
 static_assert(OL_SYM_OK == 0 && OL_SYM_NOT_FOUND == 1 && OL_SYM_BAD_ARGS == 2);
+static_assert(OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE == 0 && OL_KEYBIND_PANEL_EVENT_RESET_DEFAULTS == 1 &&
+              OL_KEYBIND_PANEL_EVENT_SAVE_CUSTOM_DEFAULTS == 2 && OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS == 3 &&
+              OL_KEYBIND_PANEL_EVENT_DELETE_CUSTOM_DEFAULTS == 4);
 
 static_assert(std::is_nothrow_invocable_r_v<void, ol_overlay_frame_cb>);
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_key_event_cb, uint32_t, uint32_t>);
@@ -112,6 +123,14 @@ static_assert(std::is_nothrow_invocable_r_v<uint32_t, ol_panel_apply_page_grid_c
 static_assert(std::is_nothrow_invocable_r_v<bool, ol_panel_grid_accepts_page_cb, void*, const ol_resolved_page*>);
 static_assert(std::is_nothrow_invocable_r_v<bool, ol_panel_player_page_open_with_stock_inventory_cb>);
 static_assert(std::is_nothrow_invocable_r_v<bool, ol_shared_event_run_item_tooltip_listeners_cb, void*, ol_item_tooltip_contribution_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_visit_child_layouts_cb, void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint32_t, ol_keybind_enum_actions_cb, void*, ol_keybind_action_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_assign_cb, void*, int32_t, int32_t, uint32_t, const char**>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_clear_cb, void*, int32_t, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<const char*, ol_keybind_action_name_cb, void*, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<const char*, ol_keybind_key_text_cb, void*, int32_t, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_is_bound_cb, void*, int32_t, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<void, ol_keybind_panel_event_cb, void*, uint32_t, uint32_t>);
 
 int32_t resolveNothing(const char*, uint32_t, uint64_t*, void*) { return OL_SYM_NOT_FOUND; }
 
@@ -148,6 +167,14 @@ ol_core_callbacks everyCallback() {
     core.onPanelGridAcceptsPage = [](void*, const ol_resolved_page*) noexcept -> bool { return false; };
     core.onPanelPlayerPageOpenWithStockInventory = []() noexcept -> bool { return false; };
     core.onSharedEventRunItemTooltipListeners = [](void*, ol_item_tooltip_contribution_visitor_fn, void*) noexcept -> bool { return false; };
+    core.onPanelVisitChildLayouts = [](void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onKeybindEnumActions = [](void*, ol_keybind_action_visitor_fn, void*) noexcept -> uint32_t { return 0u; };
+    core.onKeybindAssign = [](void*, int32_t, int32_t, uint32_t, const char**) noexcept -> uint8_t { return 0u; };
+    core.onKeybindClear = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindActionName = [](void*, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindKeyText = [](void*, int32_t, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindIsBound = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
     return core;
 }
 
@@ -187,6 +214,8 @@ void test_newer_host_gets_every_event() {
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onNativePageGridDimensions));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, readPluginResource));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onSharedEventRunItemTooltipListeners));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitChildLayouts));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onKeybindPanelEvent));
     CHECK(out.onOverlayFrame == core.onOverlayFrame && out.onKeyEvent == core.onKeyEvent);
     CHECK(out.onUiMessage == core.onUiMessage && out.onItemGridEvent == core.onItemGridEvent);
     CHECK(out.onPluginPacket == core.onPluginPacket);
@@ -203,6 +232,10 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onInventoryEvaluateItemPolicy == core.onInventoryEvaluateItemPolicy && out.onPanelClassifyGridWidget == core.onPanelClassifyGridWidget);
     CHECK(out.onPanelApplyPageGrid == core.onPanelApplyPageGrid && out.onPanelGridAcceptsPage == core.onPanelGridAcceptsPage);
     CHECK(out.onPanelPlayerPageOpenWithStockInventory == core.onPanelPlayerPageOpenWithStockInventory && out.onSharedEventRunItemTooltipListeners == core.onSharedEventRunItemTooltipListeners);
+    CHECK(out.onPanelVisitChildLayouts == core.onPanelVisitChildLayouts && out.onKeybindEnumActions == core.onKeybindEnumActions);
+    CHECK(out.onKeybindAssign == core.onKeybindAssign && out.onKeybindClear == core.onKeybindClear);
+    CHECK(out.onKeybindActionName == core.onKeybindActionName && out.onKeybindKeyText == core.onKeybindKeyText);
+    CHECK(out.onKeybindIsBound == core.onKeybindIsBound && out.onKeybindPanelEvent == core.onKeybindPanelEvent);
     clearCallbacks(&out);
     CHECK(out.onOverlayFrame == nullptr && out.onKeyEvent == nullptr && out.onUiMessage == nullptr);
     CHECK(out.onItemGridEvent == nullptr && out.onPluginPacket == nullptr);
@@ -219,6 +252,10 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onInventoryEvaluateItemPolicy == nullptr && out.onPanelClassifyGridWidget == nullptr);
     CHECK(out.onPanelApplyPageGrid == nullptr && out.onPanelGridAcceptsPage == nullptr);
     CHECK(out.onPanelPlayerPageOpenWithStockInventory == nullptr && out.onSharedEventRunItemTooltipListeners == nullptr);
+    CHECK(out.onPanelVisitChildLayouts == nullptr && out.onKeybindEnumActions == nullptr);
+    CHECK(out.onKeybindAssign == nullptr && out.onKeybindClear == nullptr);
+    CHECK(out.onKeybindActionName == nullptr && out.onKeybindKeyText == nullptr);
+    CHECK(out.onKeybindIsBound == nullptr && out.onKeybindPanelEvent == nullptr);
 }
 
 struct Case {

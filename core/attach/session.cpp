@@ -200,6 +200,51 @@ bool OL_CALL onSharedEventRunItemTooltipListeners(void* item, ol_item_tooltip_co
     return events != nullptr && visitor != nullptr &&
            events->onSharedEventRunItemTooltipListeners(item, visitor, userData);
 }
+uint8_t OL_CALL onPanelVisitChildLayouts(void* /*userData*/, uint32_t stockPanel, uint8_t controllerLayout,
+                                         ol_panel_child_layout_visitor_fn visitor, void* visitorUserData) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && visitor != nullptr &&
+                   events->onPanelVisitChildLayouts(stockPanel, controllerLayout != 0, visitor, visitorUserData)
+               ? 1u
+               : 0u;
+}
+uint32_t OL_CALL onKeybindEnumActions(void* /*userData*/, ol_keybind_action_visitor_fn visitor,
+                                      void* visitorUserData) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onKeybindEnumActions(visitor, visitorUserData) : 0u;
+}
+uint8_t OL_CALL onKeybindAssign(void* /*userData*/, int32_t actionId, int32_t slot, uint32_t encodedKey,
+                                const char** errOut) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    if (events == nullptr) {
+        if (errOut != nullptr) {
+            *errOut = nullptr;
+        }
+        return 0u;
+    }
+    return events->onKeybindAssign(actionId, slot, encodedKey, errOut) ? 1u : 0u;
+}
+uint8_t OL_CALL onKeybindClear(void* /*userData*/, int32_t actionId, int32_t slot) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onKeybindClear(actionId, slot) ? 1u : 0u;
+}
+const char* OL_CALL onKeybindActionName(void* /*userData*/, int32_t actionId) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onKeybindActionName(actionId) : nullptr;
+}
+const char* OL_CALL onKeybindKeyText(void* /*userData*/, int32_t actionId, int32_t slot) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr ? events->onKeybindKeyText(actionId, slot) : nullptr;
+}
+uint8_t OL_CALL onKeybindIsBound(void* /*userData*/, int32_t actionId, int32_t slot) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onKeybindIsBound(actionId, slot) ? 1u : 0u;
+}
+void OL_CALL onKeybindPanelEvent(void* /*userData*/, uint32_t eventKind, uint32_t arg) noexcept {
+    if (internal::GameEventSink* events = gameEvents()) {
+        events->onKeybindPanelEvent(eventKind, arg);
+    }
+}
 
 } // namespace
 
@@ -404,6 +449,14 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.onPanelGridAcceptsPage = &onPanelGridAcceptsPage;
     callbacks.onPanelPlayerPageOpenWithStockInventory = &onPanelPlayerPageOpenWithStockInventory;
     callbacks.onSharedEventRunItemTooltipListeners = &onSharedEventRunItemTooltipListeners;
+    callbacks.onPanelVisitChildLayouts = &onPanelVisitChildLayouts;
+    callbacks.onKeybindEnumActions = &onKeybindEnumActions;
+    callbacks.onKeybindAssign = &onKeybindAssign;
+    callbacks.onKeybindClear = &onKeybindClear;
+    callbacks.onKeybindActionName = &onKeybindActionName;
+    callbacks.onKeybindKeyText = &onKeybindKeyText;
+    callbacks.onKeybindIsBound = &onKeybindIsBound;
+    callbacks.onKeybindPanelEvent = &onKeybindPanelEvent;
     return callbacks;
 }
 

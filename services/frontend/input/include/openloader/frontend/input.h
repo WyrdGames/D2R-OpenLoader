@@ -7,6 +7,7 @@
 
 #include <D2RLPlugin/input.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -80,6 +81,17 @@ public:
 	bool DispatchKeyDown(uint32_t key) noexcept;
 	// Plugin key-release dispatch.
 	void DispatchKeyUp(uint32_t key) noexcept;
+	void SetKeybindCaptureActive(bool active) noexcept;
+
+	uint32_t EnumControlsActions(
+		void (*visitor)(int32_t actionId, const char* category, const char* displayName, void* userData),
+		void* userData) noexcept;
+	bool AssignControlsBinding(int32_t actionId, int32_t slot, uint32_t encodedKey, const char** errOut) noexcept;
+	bool ClearControlsBinding(int32_t actionId, int32_t slot) noexcept;
+	[[nodiscard]] const char* GetControlsActionName(int32_t actionId) noexcept;
+	[[nodiscard]] const char* GetControlsKeyText(int32_t actionId, int32_t slot) noexcept;
+	[[nodiscard]] bool IsControlsBound(int32_t actionId, int32_t slot) noexcept;
+	void HandleControlsPanelEvent(uint32_t eventKind, uint32_t arg) noexcept;
 
 	// Stands in for the Controls-menu rebind path: sets an active action's
 	// current binding. False for unknown handles, closed actions or invalid
@@ -114,6 +126,7 @@ private:
 	void LoadSavedLocked();
 	[[nodiscard]] const SavedEntry* FindSavedLocked(std::string_view name) const;
 	[[nodiscard]] RecordPtr FindRecordLocked(D2RL::Input::ActionHandle action) const;
+	[[nodiscard]] RecordPtr FindControlsRecordLocked(int32_t actionId) const;
 	void WaitForCallbacksLocked(std::unique_lock<std::mutex>& lock, const RecordPtr& record);
 	// Holds a published owner use across the callback.
 	D2RL::Input::ActionResult Invoke(const RecordPtr& record, bool secondary, D2RL::Input::ActionEventKind kind) noexcept;
@@ -123,10 +136,12 @@ private:
 	HandleCounter            handles_;
 	mutable std::mutex       mutex_;
 	std::condition_variable  idle_;
-	std::vector<RecordPtr>   records_;
-	uint64_t                 nextOrder_ = 0;
-	std::vector<SavedEntry>  saved_;
-	bool                     savedLoaded_ = false;
+	std::vector<RecordPtr>                 records_;
+	std::vector<D2RL::Input::ActionHandle> controlsSnapshot_;
+	uint64_t                               nextOrder_ = 0;
+	std::vector<SavedEntry>                saved_;
+	bool                                   savedLoaded_ = false;
+	std::atomic<bool>                      keybindCaptureActive_ {false};
 };
 
 }

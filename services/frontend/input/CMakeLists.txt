@@ -34,4 +34,8 @@ ol_frontend_tests(input
         input_bindings_save
         input_bindings_write_failure
         input_detach_clears_instance
-        plugin_input_scenario)
+        plugin_input_scenario
+        input_controls_enum_snapshot
+        input_controls_assign_and_persist
+        input_controls_clear_and_text
+        input_controls_panel_events)
