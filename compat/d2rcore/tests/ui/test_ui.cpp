@@ -1864,6 +1864,93 @@ static void test_V69() {
     CR_CHECK(g_m.updated_widgets == expected_frame2);
 }
 
+static std::vector<void *> g_vslot_updated;
+static void m_vslot_widget_update(void *w) { g_vslot_updated.push_back(w); }
+
+static void test_V70() {
+    struct VtableWidget {
+        void **vtable;
+        uint8_t active;
+        uint8_t visible;
+        uint16_t pad;
+        void **children;
+        int32_t children_count;
+    };
+
+    g_vslot_updated.clear();
+    ol::cr::Bindings b;
+    ol::cr::ExportTable t;
+    b.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+    b.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+    b.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+    b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+    ol_cr_register_ui(t.get(), b.get());
+
+    void *vtable_ok[3] = {nullptr, nullptr, reinterpret_cast<void *>(&m_vslot_widget_update)};
+    void *vtable_null_slot[3] = {nullptr, nullptr, nullptr};
+
+    VtableWidget child_active{vtable_ok, 1, 1, 0xBEEF, nullptr, 0};
+    VtableWidget child_inactive{vtable_ok, 0, 1, 0xBEEF, nullptr, 0};
+    VtableWidget child_null_vt{nullptr, 1, 1, 0, nullptr, 0};
+    VtableWidget child_null_fn{vtable_null_slot, 1, 1, 0, nullptr, 0};
+    void *children[4] = {&child_active, &child_inactive, &child_null_vt, &child_null_fn};
+
+    VtableWidget root{vtable_ok, 1, 1, 0xCAFE, children, 4};
+    auto fn = t.find_by_ordinal<void(void *)>(1002);
+    fn(&root);
+
+    CR_CHECK_EQ(g_vslot_updated.size(), size_t{1});
+    CR_CHECK_EQ(g_vslot_updated[0], static_cast<void *>(&child_active));
+
+    g_vslot_updated.clear();
+    root.active = 0;
+    root.visible = 1;
+    fn(&root);
+    CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
+
+    // Fallback to game.fn.widget_update when widget_vtable_update is negative or unaligned.
+    static std::vector<void *> g_fn_fallback_updated;
+    const auto fn_fallback = [](void *w) { g_fn_fallback_updated.push_back(w); };
+    for (intptr_t bad_offset : {intptr_t{-8}, intptr_t{5}}) {
+        g_vslot_updated.clear();
+        g_fn_fallback_updated.clear();
+        ol::cr::Bindings bf;
+        ol::cr::ExportTable tf;
+        bf.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+        bf.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+        bf.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+        bf.set_const("game.const.widget_vtable_update", bad_offset);
+        bf.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(static_cast<void (*)(void *)>(fn_fallback)));
+        ol_cr_register_ui(tf.get(), bf.get());
+        root.active = 1;
+        auto fn_bad = tf.find_by_ordinal<void(void *)>(1002);
+        fn_bad(&root);
+        CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
+        CR_CHECK_EQ(g_fn_fallback_updated.size(), size_t{3});
+    }
+
+    // Precedence: valid widget_vtable_update wins when both vslot and game.fn.widget_update are bound.
+    {
+        g_vslot_updated.clear();
+        g_fn_fallback_updated.clear();
+        ol::cr::Bindings bp;
+        ol::cr::ExportTable tp;
+        bp.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+        bp.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+        bp.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+        bp.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+        bp.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(static_cast<void (*)(void *)>(fn_fallback)));
+        ol_cr_register_ui(tp.get(), bp.get());
+        root.active = 1;
+        auto fn_both = tp.find_by_ordinal<void(void *)>(1002);
+        fn_both(&root);
+        CR_CHECK_EQ(g_vslot_updated.size(), size_t{1});
+        CR_CHECK_EQ(g_fn_fallback_updated.size(), size_t{0});
+    }
+
+    ol_cr_register_ui(g_exports.get(), g_bindings.get());
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1940,6 +2027,7 @@ int main() {
     test_V67();
     test_V68();
     test_V69();
+    test_V70();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

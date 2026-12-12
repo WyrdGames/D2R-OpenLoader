@@ -304,7 +304,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 
 1. If `w` is non-null and `w == PanelManager()`: run, in order, `core.net.ui_pump()`; `core.thread.set_ui_thread(GetCurrentThreadId())` then `core.thread.drain_ui_queue()`; `core.lifecycle.ui_frame()`; the 216 re-apply `ol_cr_session_ui_frame_restore()` (group 15); `core.notify.ui_frame()`.
 2. Otherwise: if `core.net.ui_pump_requested()`, call `core.net.ui_pump()`. Then, if `w` is null, return.
-3. If `w.active` is 1 and `children(w)` is non-empty: for each non-null child whose `active` is 1, call `game.fn.widget_update(child)` (skipped when the child has no update entry). A child's update can add, remove or reorder children, so the walk goes over the children present when it started, each at most once, and skips any that have since been removed. A child added during the walk is first updated on the next one.
+3. If `w.active` (1 byte) is 1 and `children(w)` is non-empty: for each non-null child whose `active` (1 byte) is 1, dispatch its update via vtable byte offset `game.const.widget_vtable_update` when bound (non-negative and pointer-aligned, skipping null vtable or slot), otherwise fall back to `game.fn.widget_update(child)`. A child's update can add, remove or reorder children, so the walk goes over the children present when it started, each at most once, and skips any that have since been removed. A child added during the walk is first updated on the next one.
 4. After the children update, if the vtable pointer of `w` equals `game.var.main_menu_panel_vtable`, run the main-menu tick `ol_cr_frontend_tick(w)` (group 09).
 
 ### 8.4 `DrawPanelManagerWithReloadScreen` (1168)
@@ -335,7 +335,7 @@ Contract of `core.overlay.render_plugin_frame()` (informative; the Overlay servi
 | `game.fn` (other) | `console_execute`, `texture_release`, `game_alloc`, `game_free`, `file_open`, `file_size`, `file_read`, `file_close`, `text_system`, `current_language`, `font_map_resolve_face`, `reflection_enum_add_value`, `panel_find_child`, `panel_create_child`, `panel_screen_rect`, `draw_filled_rect`, `widget_update`, `widget_draw`, `widget_type_chain` |
 | `game.var` | `debug_disabled`, `main_menu_panel_vtable`, `overlay_room_bounds` (optional), `overlay_collision` (optional), `overlay_logical_rooms` (optional), `overlay_environment_details` (optional), `overlay_pathing_details` (optional), `invalid_texture_primary` (optional), `invalid_texture_secondary` (optional), `ft_library`, `builtin_font_table`, `builtin_font_paths`, `panel_manager` |
 | `game.field` | `debug_panel_host.desecrated_zones_open`; `font_slot.face`, `font_slot.size`; `text_system.font_map`; `ft_face.size`; `ft_size.ascender`, `ft_size.descender`, `ft_size.height`, `ft_size.max_advance`; `widget.active`, `widget.visible`, `widget.name`, `widget.parent`, `widget.children`, `widget.children_count`; `type_node.name`, `type_node.next` |
-| `game.const` | `font_slot_stride` (byte distance between built-in font slots, §0.2.1) |
+| `game.const` | `font_slot_stride` (byte distance between built-in font slots, §0.2.1), `widget_vtable_update` (optional byte offset of `Widget::Update` in widget vtable; preferred over `game.fn.widget_update`) |
 
 ## 11. Synthetic test vectors (fakegame)
 

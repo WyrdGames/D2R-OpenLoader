@@ -74,7 +74,7 @@ struct FakeHandle {
 struct FakeFile {
     const uint8_t* data;
     uint64_t size;
-    const char16_t* name;
+    const char* name;
     uint64_t name_len;
     uint32_t kept;
     uint64_t tag;
@@ -82,7 +82,7 @@ struct FakeFile {
 
 struct CachedFile {
     FakeFile f;
-    std::u16string name;
+    std::string name;
     std::vector<uint8_t> bytes;
 };
 
@@ -461,8 +461,12 @@ std::vector<uint8_t> make_d2s(const char* name, const D2sSpec& spec = {}) {
     return d;
 }
 
+std::filesystem::path u8_path(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
 void write_d2s(const char* name, const std::vector<uint8_t>& d) {
-    std::ofstream out(std::filesystem::path(g_dir) / (std::string(name) + ".d2s"), std::ios::binary);
+    std::ofstream out(u8_path(g_dir) / u8_path(std::string(name) + ".d2s"), std::ios::binary);
     out.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
 }
 
@@ -487,7 +491,7 @@ CachedFile* add_cached(const char* record, const char* file, uint64_t tag) {
         rec->name = record;
     }
     auto c = std::make_unique<CachedFile>();
-    for (const char* p = file; *p; ++p) c->name += static_cast<char16_t>(*p);
+    c->name = file;
     c->bytes.assign(16, 0xCC);
     c->f = {c->bytes.data(), c->bytes.size(), c->name.c_str(), c->name.size(), 0x1234, tag};
     rec->files.push_back(std::move(c));
@@ -950,7 +954,7 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
         CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
     }
-    CR_CHECK_EQ(listed, 60u);
+    CR_CHECK_EQ(listed, 59u);
 }
 
 void test_V28_cancel_shows_load_failed_modal() {
@@ -1084,7 +1088,7 @@ void test_V27_v71_has_no_size_or_checksum_field() {
 
 void test_V26_cached_name_must_be_plain() {
     FakeRef ref{1, 0, 0};
-    for (const char* name : {"..Ann.d2s", "sub/Ann.d2s"}) {
+    for (const char* name : {"..Ann.d2s", "sub/Ann.d2s", "sub\\Ann.d2s", "C:Ann.d2s"}) {
         Fixture f(true);
         set_entry(0, "Ann", 0, 2, 0x111);
         g_list.count = 1;
@@ -1256,6 +1260,96 @@ void test_V39_throwing_logger_never_changes_the_launch() {
     CR_CHECK_EQ(g_dialog_calls, 1);
 }
 
+void test_V40_widget_vtable_update_enables_reread() {
+    {
+        Fixture f(true, true, "game.fn.widget_update");
+        f.b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void*)));
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(ol_cr_frontend_load_failed());
+    }
+    {
+        Fixture f(true, true, "game.fn.widget_update");
+        f.b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void*)));
+        seed_ann();
+        D2sSpec spec;
+        spec.level = 77;
+        write_d2s("Ann", make_d2s("Ann", spec));
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_entries[0].level, 77u);
+    }
+    {
+        Fixture f(true, true, "game.fn.widget_update");
+        f.b.set_const("game.const.widget_vtable_update", 3);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+    }
+}
+
+void test_V41_utf8_cached_filename() {
+    FakeRef ref{1, 0, 0};
+    for (const char* name : {"\xC3\x89" "clair", "\xE5\x8B\x87\xE8\x80\x85"}) {
+        Fixture f(true);
+        set_entry(0, name, 0, 2, 0x333);
+        g_list.count = 1;
+        write_d2s(name, make_d2s(name));
+        const std::string d2s_name = std::string(name) + ".d2s";
+        CachedFile* c = add_cached(name, d2s_name.c_str(), 0x333);
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_write_calls, 1);
+        CR_CHECK_EQ(c->bytes.size(), 0x400u);
+        CR_CHECK_EQ(g_entries[0].level, 42);
+    }
+    // Boundary rejections: null pointer, zero length, overlong length (>256), and embedded NUL byte.
+    const std::string long_d2s(260, 'a');
+    const std::string long_name = long_d2s + ".d2s";
+    const char nul_name[] = {'A', 'n', 'n', '\0', '.', 'd', '2', 's'};
+    struct BadCase {
+        const char* ptr;
+        uint64_t len;
+    };
+    const BadCase bad_cases[] = {
+        {nullptr, 7},
+        {"Ann.d2s", 0},
+        {long_name.c_str(), static_cast<uint64_t>(long_name.size())},
+        {nul_name, sizeof(nul_name)},
+    };
+    for (const auto& bc : bad_cases) {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x333);
+        g_list.count = 1;
+        write_d2s("Ann", make_d2s("Ann"));
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x333);
+        c->f.name = bc.ptr;
+        c->f.name_len = bc.len;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(ol_cr_frontend_load_failed());
+    }
+    // Direct ol_cr_frontend_tick exception barrier: throwing logger never unwinds out of tick.
+    {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x333);
+        g_list.count = 1;
+        f.prepare(&ref);
+        CR_CHECK(ol_cr_frontend_load_failed());
+        g_log_throws = true;
+        ol_cr_frontend_tick(&g_main_menu);
+        g_log_throws = false;
+        CR_CHECK(!ol_cr_frontend_load_failed());
+    }
+}
+
 int main() {
     g_dir = (std::filesystem::temp_directory_path() / "ol_cr_frontend_tests").string();
     test_V1_prepare_null();
@@ -1297,6 +1391,8 @@ int main() {
     test_V37_no_widget_dispatch_never_cancels_silently();
     test_V38_children_reordered_or_removed_during_the_root_walk();
     test_V39_throwing_logger_never_changes_the_launch();
+    test_V40_widget_vtable_update_enables_reread();
+    test_V41_utf8_cached_filename();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
