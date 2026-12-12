@@ -800,6 +800,64 @@ static void test_V15_08b() {
     CR_CHECK_EQ(g_unit_state.slot_calls, 1);
 }
 
+#if defined(_MSC_VER)
+extern "C" void ol_cr_noname_1073_call_with_frame(void* entry, uint64_t* out_ptr_slot, uint64_t* out_count_slot);
+#endif
+
+static int g_1073_calls = 0;
+static intptr_t g_1073_args[4] = {};
+
+static void fake_encounter_cheat_helper(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    ++g_1073_calls;
+    g_1073_args[0] = a;
+    g_1073_args[1] = b;
+    g_1073_args[2] = c;
+    g_1073_args[3] = d;
+}
+
+static void test_V15_08c() {
+    std::fprintf(stderr, "V15-08c: Ordinal 1073 replays displaced frame-slot stores and forwards to helper\n");
+    reset_state();
+    g_1073_calls = 0;
+    std::memset(g_1073_args, 0, sizeof(g_1073_args));
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.encounter_cheat_helper", reinterpret_cast<void(*)(void)>(&fake_encounter_cheat_helper));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+#if defined(_MSC_VER)
+    auto* entry = exports.find_by_ordinal<void(void)>(1073);
+    CR_CHECK(entry != nullptr);
+    uint64_t slot_ptr = 1, slot_count = 1;
+    ol_cr_noname_1073_call_with_frame(reinterpret_cast<void*>(entry), &slot_ptr, &slot_count);
+    CR_CHECK_EQ(slot_ptr, uint64_t{0});
+    CR_CHECK_EQ(slot_count, uint64_t{0});
+    CR_CHECK_EQ(g_1073_calls, 1);
+
+    ol::cr::Bindings bare = make_bindings();
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    auto* bare_entry = bare_exports.find_by_ordinal<void(void)>(1073);
+    CR_CHECK(bare_entry != nullptr);
+    slot_ptr = 1;
+    slot_count = 1;
+    ol_cr_noname_1073_call_with_frame(reinterpret_cast<void*>(bare_entry), &slot_ptr, &slot_count);
+    CR_CHECK_EQ(slot_ptr, uint64_t{0});
+    CR_CHECK_EQ(slot_count, uint64_t{0});
+    CR_CHECK_EQ(g_1073_calls, 1);
+#else
+    auto* fn = exports.find_by_ordinal<void(intptr_t, intptr_t, intptr_t, intptr_t)>(1073);
+    CR_CHECK(fn != nullptr);
+    fn(0x11, 0x22, 0x33, 0x44);
+    CR_CHECK_EQ(g_1073_calls, 1);
+    CR_CHECK_EQ(g_1073_args[0], intptr_t{0x11});
+    CR_CHECK_EQ(g_1073_args[1], intptr_t{0x22});
+    CR_CHECK_EQ(g_1073_args[2], intptr_t{0x33});
+    CR_CHECK_EQ(g_1073_args[3], intptr_t{0x44});
+#endif
+}
+
 /* ── V15-09: Extended limit (ordinal 1342) ───────────────────────────── */
 
 static void test_V15_09() {
@@ -5451,6 +5509,7 @@ int main() {
     test_V15_07();
     test_V15_08();
     test_V15_08b();
+    test_V15_08c();
     test_V15_09();
     test_V15_12();
     test_V15_13();

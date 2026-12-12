@@ -11,10 +11,10 @@ if(MSVC)
   target_sources(ol_cr_noname PRIVATE noname_name_icon.asm)
 endif()
 
-# Ordinals 1047, 1051, 1052, 1072, 1106 and 1344 are entered with a hidden argument in a register (rsi, rbp, rdi, r14b), which only a MASM stub can pick up on the Windows target.
+# Ordinals 1047, 1051, 1052, 1072, 1073, 1106 and 1344 rely on caller registers or frame slots, which only a MASM stub can access on Windows.
 if(MSVC)
   enable_language(ASM_MASM)
-  target_sources(ol_cr_noname PRIVATE noname_inventory_grid.asm noname_1072.asm noname_1106.asm noname_1344.asm)
+  target_sources(ol_cr_noname PRIVATE noname_inventory_grid.asm noname_1072.asm noname_1073.asm noname_1106.asm noname_1344.asm)
 endif()
 
 target_link_libraries(ol_cr_noname PUBLIC ol_cr_seam ol_cr_network ol_cr_stash ol_cr_kernel32)

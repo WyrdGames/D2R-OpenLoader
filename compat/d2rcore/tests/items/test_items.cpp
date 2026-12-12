@@ -2193,6 +2193,7 @@ static void V55() {
        (the footer is not modified). This tests the "no change" dispatch path. */
 
     char text_buf[] = "tooltip text";
+    FString out_str{text_buf, std::strlen(text_buf), 15, {}};
     FUnit item_for_cache{}; item_for_cache.type = C_UNIT_TYPE_ITEM;
     FItemData idata_cache{}; idata_cache.flags = C_FLAG_IDENTIFIED;
     item_for_cache.data = &idata_cache;
@@ -2200,13 +2201,13 @@ static void V55() {
     ts.show_modifier_hints_ret = true;
     /* Call builder to populate cache (hint will be false) */
     void* r_built = EX<void*(void*,char*,void*,void*,uint32_t,uint8_t,uint8_t,void*,const void*)>
-                    (1099)(nullptr, nullptr, text_buf, &item_for_cache, 0, 0, 0, nullptr, nullptr);
+                    (1099)(nullptr, nullptr, &out_str, &item_for_cache, 0, 0, 0, nullptr, nullptr);
 
     /* Now dispatch with that text */
     ts.orig_called = false;
     FOpts opts{}; opts.has_footer = 0;
     EX<uint64_t(const char*, void*, void*, const char*)>(1100)
-        (static_cast<const char*>(r_built), nullptr, &opts, "F");
+        (static_cast<const FString*>(r_built)->data, nullptr, &opts, "F");
     /* Since hint is false, footer should be unchanged */
     CR_CHECK(ts.orig_called);
     (void)text_buf;
@@ -2218,10 +2219,11 @@ static void V56() {
     ts.settings.item_stat_ranges = false;
     ts.settings.maximum_sockets = false;
     char buf[] = "text";
+    FString out_str{buf, std::strlen(buf), 15, {}};
     void* r = EX<void*(void*,char*,void*,void*,uint32_t,uint8_t,uint8_t,void*,const void*)>
-              (1099)(nullptr, nullptr, buf, nullptr, 0, 0, 0, nullptr, nullptr);
+              (1099)(nullptr, nullptr, &out_str, nullptr, 0, 0, 0, nullptr, nullptr);
     CR_CHECK(ts.orig_called);
-    CR_CHECK(r == buf); /* original returns `out` param which we passed as buf */
+    CR_CHECK(r == &out_str);
 }
 
 /* V57: ItemStatRanges on, identified → original result, hint false (AnalyseRanges=false) */
@@ -2232,10 +2234,11 @@ static void V57() {
     FItemData id{}; id.flags = C_FLAG_IDENTIFIED;
     FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
     char buf[] = "text";
+    FString out_str{buf, std::strlen(buf), 15, {}};
     void* r = EX<void*(void*,char*,void*,void*,uint32_t,uint8_t,uint8_t,void*,const void*)>
-              (1099)(nullptr, nullptr, buf, &item, 0, 0, 0, nullptr, nullptr);
+              (1099)(nullptr, nullptr, &out_str, &item, 0, 0, 0, nullptr, nullptr);
     CR_CHECK(ts.orig_called);
-    CR_CHECK(r == buf);
+    CR_CHECK(r == &out_str);
 }
 
 /* V58: UpdateInventoryItemControllerLegend — settings off → original only */
@@ -2518,9 +2521,10 @@ static void probe_format_properties_during_tooltip(void* item) {
 
 static void call_build_tooltip(const ol::cr::ExportTable& table, char* buf, void* item,
                                void* compareSource = nullptr, const void* compare = nullptr) {
+    FString out_str{buf, buf ? std::strlen(buf) : 0u, 15, {}};
     auto* build = table.find_by_ordinal<
         void*(void*, char*, void*, void*, uint32_t, uint8_t, uint8_t, void*, const void*)>(1099);
-    build(nullptr, nullptr, buf, item, 0, 0, 0, compareSource, compare);
+    build(nullptr, nullptr, &out_str, item, 0, 0, 0, compareSource, compare);
 }
 
 static void test_stat_range_controller_rt_and_overlay() {
@@ -3502,6 +3506,79 @@ static void test_stat_range_engine_unbound_and_bounds_fail_closed() {
     g_root_ui_ptr = nullptr;
 }
 
+static int32_t fake_wide_read_unit_base_stat(void* unit, uint32_t stat, uint32_t layer) {
+    return fake_base_stat(unit, static_cast<intptr_t>(stat), static_cast<int32_t>(layer));
+}
+
+static void test_stat_range_gamestring_wide_stat_and_unbound_localize() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    b.set_fn("game.fn.unit_get_base_stat",    nullptr);
+    b.set_fn("game.fn.string_lookup_by_key",  nullptr);
+    b.set_fn("game.fn.ItemStatCostRow",       reinterpret_cast<void(*)(void)>(&fake_isc_row));
+    b.set_fn("game.fn.ScaleStatDisplayValue", reinterpret_cast<void(*)(void)>(&fake_scale_stat));
+    b.set_fn("game.fn.FormatStatLine",        reinterpret_cast<void(*)(void)>(&fake_format_stat_line));
+
+    ol::cr::ExportTable t;
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1242, "ReadWideUnitBaseStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_base_stat)));
+    ol_cr_register_items(t.get(), b.get());
+
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    const char* prev_missing = g_missing_ptr;
+    g_missing_ptr = "an evil force";
+
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    ts.show_modifier_hints_ret = true;
+    ts.rolled_stats[0] = {10, 0, 18};
+    ts.rolled_stats[1] = {40, 0, 22};
+    ts.rolled_stat_count = 2;
+    ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+    ts.format_entry_count = 2;
+
+    char buf[] = "Leathdhiabhala\n+18 to Strength\n+22 to All Resistances";
+    call_build_tooltip(t, buf, &item);
+    FOpts opts{};
+    t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(
+        buf, nullptr, &opts, nullptr);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "Leathdhiabhala\n+18 to Strength [10-25]\n+22 to All Resistances [15-30]");
+    CR_CHECK(ts.orig_dispatch_footer == nullptr);
+
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = false;
+    ts.show_modifier_hints_ret = true;
+    call_build_tooltip(t, buf, &item);
+    opts = {};
+    t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(
+        buf, nullptr, &opts, "F");
+    CR_CHECK(ts.orig_dispatch_text_str == buf);
+    CR_CHECK(ts.orig_dispatch_footer_str == "F");
+
+    g_missing_ptr = prev_missing;
+    g_root_ui_ptr = nullptr;
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -3563,6 +3640,7 @@ int main(int argc, char** argv) {
     test_stat_range_engine_unidentified();
     test_stat_range_engine_unbound_and_bounds_fail_closed();
     test_stat_range_unbound_fail_closed();
+    test_stat_range_gamestring_wide_stat_and_unbound_localize();
     test_desc_order_unbound();
     test_unbound_layouts();
     test_unbound_fields();

@@ -1305,7 +1305,7 @@ returns nothing.
 
 ### 13.4 Encounter/cheat helper (ordinal 1073)
 
-Forwards register-derived arguments to `core.fn.encounter_cheat_helper`.
+On the Windows target a MASM entry stub replays the two displaced `mov qword ptr [rbp-38h], rbx` and `mov qword ptr [rbp-28h], rbx` stores at the room-visibility call site before tail-jumping to the C body, which forwards to `core.fn.encounter_cheat_helper` when bound. Host-neutral builds register the C body directly.
 
 ### 13.5 Item-quality record (ordinal 1106)
 
