@@ -13,6 +13,7 @@ namespace ol::cr::items {
 namespace {
 
 const ol_cr_bindings_t* g_bindings = nullptr;
+ReadWideUnitBaseStatFn  g_wide_read_unit_base_stat = nullptr;
 
 thread_local void*           tls_last_item = nullptr;
 thread_local ItemRangeResult tls_last_result{};
@@ -160,8 +161,10 @@ std::vector<std::string> split_by_token(const std::string& text, std::string_vie
 
 } // namespace
 
-void InitStatRanges(const ol_cr_bindings_t* bindings) {
+void InitStatRanges(const ol_cr_bindings_t* bindings,
+                    ReadWideUnitBaseStatFn wide_read_unit_base_stat) {
     g_bindings = bindings;
+    g_wide_read_unit_base_stat = wide_read_unit_base_stat;
     tls_last_item = nullptr;
     tls_last_result = {};
 }
@@ -389,6 +392,10 @@ ItemRangeResult ComputeItemStatRanges(void* item) {
         out.max_val = max_val;
         if (get_base_stat) {
             out.rolled = get_base_stat(item, static_cast<intptr_t>(entry.stat_id), entry.param);
+            out.has_rolled = true;
+        } else if (g_wide_read_unit_base_stat) {
+            out.rolled = g_wide_read_unit_base_stat(
+                item, static_cast<uint32_t>(entry.stat_id), static_cast<uint32_t>(entry.param));
             out.has_rolled = true;
         }
         result.entries.push_back(out);

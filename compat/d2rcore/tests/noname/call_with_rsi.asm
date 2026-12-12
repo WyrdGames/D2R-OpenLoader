@@ -102,4 +102,36 @@ ol_cr_noname_1052_call_with_rdi PROC FRAME
     ret
 ol_cr_noname_1052_call_with_rdi ENDP
 
+; Test helper: enters an ordinal 1073 entry with non-zero sentinels at [rbp-38h] and [rbp-28h] and rbx=0, writing both slots back to out pointers.
+ALIGN 16
+ol_cr_noname_1073_call_with_frame PROC FRAME
+    push rbp
+    .pushreg rbp
+    push rbx
+    .pushreg rbx
+    mov rbp, rsp
+    .setframe rbp, 0
+    sub rsp, 68h
+    .allocstack 68h
+    .endprolog
+    mov [rbp - 8h], rdx
+    mov [rbp - 10h], r8
+    mov rax, 0DEADBEEFCAFEBABEh
+    mov [rbp - 38h], rax
+    mov rax, 0123456789ABCDEFh
+    mov [rbp - 28h], rax
+    xor ebx, ebx
+    call rcx
+    mov rdx, [rbp - 8h]
+    mov rax, [rbp - 38h]
+    mov [rdx], rax
+    mov r8, [rbp - 10h]
+    mov rax, [rbp - 28h]
+    mov [r8], rax
+    add rsp, 68h
+    pop rbx
+    pop rbp
+    ret
+ol_cr_noname_1073_call_with_frame ENDP
+
 END

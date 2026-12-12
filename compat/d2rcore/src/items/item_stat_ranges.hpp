@@ -25,7 +25,10 @@ struct ItemRangeResult {
     std::vector<StatRangeEntry> entries;
 };
 
-void InitStatRanges(const ol_cr_bindings_t* bindings);
+using ReadWideUnitBaseStatFn = int32_t (*)(void*, uint32_t, uint32_t);
+
+void InitStatRanges(const ol_cr_bindings_t* bindings,
+                    ReadWideUnitBaseStatFn wide_read_unit_base_stat = nullptr);
 ItemRangeResult ComputeItemStatRanges(void* item);
 StatRangeAnalysis DefaultAnalyseItemRanges(void* item);
 ItemRangeResult TakeLastStatRangeResult(void* item);

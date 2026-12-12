@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -199,12 +200,23 @@ struct CacheEntry {
 
 thread_local std::vector<CacheEntry> tc;
 
-void tooltip_cache_record(void* item, const void* text, bool hint,
+std::string_view ExtractGameStringText(const void* gameStr) {
+    if (!gameStr || !ol_cr_bindings_is_bound(g_b, "game.field.string.data", OL_CR_BIND_FIELD))
+        return {};
+    const char* data = CF_<const char*>(gameStr, BFld("game.field.string.data"));
+    if (!data) return {};
+    if (ol_cr_bindings_is_bound(g_b, "game.field.string.size", OL_CR_BIND_FIELD)) {
+        const uint64_t len = CF_<uint64_t>(gameStr, BFld("game.field.string.size"));
+        return len > 0 ? std::string_view(data, static_cast<size_t>(len)) : std::string_view{};
+    }
+    return *data ? std::string_view(data) : std::string_view{};
+}
+
+void tooltip_cache_record(void* item, std::string_view text, bool hint,
                           bool show_ranges = false,
                           ItemRangeResult ranges = {}) {
-    auto* s = static_cast<const char*>(text);
-    if (!s || *s == '\0') return;
-    std::string key(s);
+    if (text.empty()) return;
+    std::string key(text);
     for (auto& e : tc) {
         if (e.text == key) {
             e.item        = item;
@@ -267,13 +279,21 @@ static const ChronicleEntry kChronicle[] = {
 const char* Localize(const char* key) {
     auto fn = BFn<const char*(const char*, const char*, bool)>(
                   "game.fn.string_lookup_by_key");
-    const char* r = fn ? fn("d2r", key, true) : nullptr;
+    if (!fn) return "";
+    const char* r = fn("d2r", key, true);
     if (!r) {
         auto** p = static_cast<const char**>(BVar("game.var.missing_string_text"));
         if (p && *p) return *p;
         return "";
     }
     return r;
+}
+
+const char* ResolveTooltipNewline() {
+    auto fn = BFn<const char*(const char*, const char*, bool)>(
+                  "game.fn.string_lookup_by_key");
+    const char* r = fn ? fn("d2r", "newline", true) : nullptr;
+    return (r && r[0] != '\0') ? r : "\n";
 }
 
 void* LocalPlayer() {
@@ -1398,7 +1418,7 @@ void* BuildItemTooltipWithStatRanges(
         void* r = orig ? orig(builderContext, textBuffer, out, item,
                               builderFlags, builderOptionA, builderOptionB,
                               compareSource, compare) : nullptr;
-        tooltip_cache_record(item, r, false);
+        tooltip_cache_record(item, ExtractGameStringText(r), false);
         return r;
     }
 
@@ -1449,7 +1469,7 @@ void* BuildItemTooltipWithStatRanges(
     auto smh = BFn<bool()>("game.fn.ui_show_modifier_hints");
     if (hintFlag && smh) hintFlag = smh();
     const bool applyRanges = showRanges && rangeInfo.has_ranges && !rangeInfo.overlay_item;
-    tooltip_cache_record(item, r, hintFlag, applyRanges, std::move(rangeData));
+    tooltip_cache_record(item, ExtractGameStringText(r), hintFlag, applyRanges, std::move(rangeData));
     return r;
 }
 
@@ -1507,8 +1527,7 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
     }
 
     if (found && cShowRanges && !cRanges.entries.empty()) {
-        const char* nlStr = Localize("newline");
-        if (!nlStr || nlStr[0] == '\0') nlStr = "\n";
+        const char* nlStr = ResolveTooltipNewline();
         sText = ApplyStatRangesToTooltipText(cItem, sText, cRanges, nlStr);
     }
 
@@ -1516,8 +1535,7 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
         const char* h = Localize("d2rloader:D2RLoaderItemTooltipRangeHint");
         if (h && h[0] != '\0') {
             const char* shift = Localize("holdShift");
-            const char* nlStr = Localize("newline");
-            if (!nlStr || nlStr[0] == '\0') nlStr = "\n";
+            const char* nlStr = ResolveTooltipNewline();
             char formatted[512];
             std::snprintf(formatted, sizeof(formatted), h, shift);
             sFooter = std::string(formatted) + nlStr + sFooter;
@@ -1549,8 +1567,8 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
         F_<uint8_t>(optPtr, BFld("game.field.tooltip_options.has_footer")) = 1;
     if (!optPtr && sFooter.empty()) optPtr = nullptr;
 
-    return orig ? orig(sText.c_str(), placement, optPtr,
-                       sFooter.c_str()) : 0;
+    const char* finalFooter = (!footer && sFooter.empty()) ? nullptr : sFooter.c_str();
+    return orig ? orig(sText.c_str(), placement, optPtr, finalFooter) : 0;
 }
 
 /* 7.4 BuildComparedItemTooltipWithStatRanges (1115) */
@@ -1638,7 +1656,8 @@ const char* ResolveInventoryItemTooltipDropText(const void* key) {
 } /* anonymous namespace */
 
 void ol::cr::items::RecordTooltipText(void* item, const void* text, bool rangeHint) {
-    tooltip_cache_record(item, text, rangeHint);
+    auto* s = static_cast<const char*>(text);
+    tooltip_cache_record(item, s ? std::string_view(s) : std::string_view{}, rangeHint);
 }
 
 void ol::cr::items::SetRangeAnalyzerForTest(RangeAnalyzerFn fn) {
@@ -1693,7 +1712,9 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     g_b = bindings;
-    InitStatRanges(bindings);
+    auto wide_read_unit_base_stat = reinterpret_cast<ol::cr::items::ReadWideUnitBaseStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1242));
+    InitStatRanges(bindings, wide_read_unit_base_stat);
     g_can_equip_item_pair = reinterpret_cast<CanEquipItemPairFn*>(
         ol_cr_export_table_find_by_ordinal(exports, 2003));
     tc.clear();

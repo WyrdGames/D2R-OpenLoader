@@ -2484,7 +2484,7 @@ static void NONAME_1370(void* game, void* death_event) {
 
 /* ── §13: Register-adapter stubs ─────────────────────────────────────── */
 
-static void NONAME_1073(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+extern "C" void ol_cr_noname_1073_body(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.core_encounter_cheat_helper)
             g_nb.core_encounter_cheat_helper(a, b, c, d);
@@ -2911,6 +2911,7 @@ extern "C" const void* ol_cr_noname_1106_row(uint32_t data_ctx, uint32_t id, voi
 
 #if defined(_MSC_VER)
 extern "C" void ol_cr_noname_1072_entry(void);
+extern "C" void ol_cr_noname_1073_entry(void);
 extern "C" const void* ol_cr_noname_1106_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 extern "C" uint32_t ol_cr_noname_1047_entry(void);
@@ -3548,10 +3549,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 #endif
 #if defined(_MSC_VER)
     REG(1072, "UnitStateStub1072", ol_cr_noname_1072_entry);
+    REG(1073, "EncounterCheatHelper1073", ol_cr_noname_1073_entry);
 #else
     REG(1072, "UnitStateStub1072", ol_cr_noname_1072_body);
+    REG(1073, "EncounterCheatHelper1073", ol_cr_noname_1073_body);
 #endif
-    REG(1073, "EncounterCheatHelper1073", NONAME_1073);
     REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
     REG(1106, "ItemQualityRecord", ol_cr_noname_1106_entry);
