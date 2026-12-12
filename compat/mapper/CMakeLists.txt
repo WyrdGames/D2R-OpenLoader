@@ -27,6 +27,7 @@ add_library(ol_mapper_core STATIC
   src/relocations.cpp
   src/tls.cpp
   src/imports.cpp
+  src/exit_hook.cpp
   src/image_guard.cpp
   src/sha256.cpp
   src/cli.cpp
@@ -159,4 +160,31 @@ if(OPENLOADER_BUILD_TESTS)
 
   add_test(NAME ol_mapper_tests COMMAND ol_mapper_tests)
   set_tests_properties(ol_mapper_tests PROPERTIES LABELS "MAPPER")
+
+  add_executable(ol_mapper_exit_hook_tests
+    tests/test_exit_hook.cpp
+    tests/pe_fixture.cpp
+  )
+
+  target_link_libraries(ol_mapper_exit_hook_tests PRIVATE ol_mapper_core)
+  target_include_directories(ol_mapper_exit_hook_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+  )
+  target_compile_features(ol_mapper_exit_hook_tests PRIVATE cxx_std_20)
+
+  if(MSVC)
+    target_compile_options(ol_mapper_exit_hook_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Zc:__cplusplus)
+    target_compile_definitions(ol_mapper_exit_hook_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(ol_mapper_exit_hook_tests PRIVATE
+      -Wall -Wextra -Wshadow -Werror -pedantic
+      -fsanitize=address,undefined
+    )
+    target_link_options(ol_mapper_exit_hook_tests PRIVATE
+      -fsanitize=address,undefined
+    )
+  endif()
+
+  add_test(NAME ol_mapper_exit_hook_tests COMMAND ol_mapper_exit_hook_tests)
+  set_tests_properties(ol_mapper_exit_hook_tests PROPERTIES LABELS "MAPPER")
 endif()

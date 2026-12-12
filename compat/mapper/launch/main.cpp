@@ -3,6 +3,7 @@
 
 #include "core_loader.h"
 #include "ol_mapper/cli.h"
+#include "ol_mapper/exit_hook.h"
 #include "ol_mapper/game_data.h"
 #include "ol_mapper/handoff.h"
 #include "ol_mapper/image_guard.h"
@@ -39,6 +40,49 @@ static void logSinkCb(int32_t level, const char* subsystem,
     case 4: lname = "ERROR"; break;
     }
     std::fprintf(stderr, "[%s] [%s] %s\n", lname, subsystem, message);
+}
+
+struct ShutdownContext {
+    ol_core_callbacks* callbacks{nullptr};
+    CoreModule*        coreModule{nullptr};
+    HandoffProfile*    profile{nullptr};
+    MappedImage*       mapped{nullptr};
+    const ParsedImage* img{nullptr};
+    Logger*            log{nullptr};
+
+    void finish(bool unmapImage) {
+        if (callbacks) {
+            if (callbacks->onShutdown)
+                callbacks->onShutdown();
+            callbacks = nullptr;
+        }
+        if (coreModule) {
+            if (coreModule->detach)
+                coreModule->detach();
+            unloadCore(*coreModule);
+            coreModule = nullptr;
+        }
+        if (profile) {
+            if (profile->teardown)
+                profile->teardown(profile->context);
+            profile = nullptr;
+        }
+        if (mapped) {
+            if (unmapImage && mapped->base && img)
+                freeMappedImage(*mapped, *img);
+            mapped = nullptr;
+        }
+    }
+};
+
+static int onBeforeMappedExit(uint32_t exitCode, void* ctx) {
+    auto* sc = static_cast<ShutdownContext*>(ctx);
+    if (sc->log)
+        sc->log->log(LogLevel::Info, "intercepted ExitProcess(%u), running shutdown", exitCode);
+
+    // Skip freeMappedImage: the mapped image's CRT is still on the call stack.
+    sc->finish(/*unmapImage=*/false);
+    return static_cast<int>(exitCode);
 }
 
 int launcherMain(int argc, const char* const* argv) {
@@ -197,22 +241,22 @@ int launcherMain(int argc, const char* const* argv) {
         return kExitCoreAttach;
     }
 
+    ShutdownContext shutdownCtx{&callbacks, &cr.module, profile, &mr.image, &img, &log};
+    ExitProcessHook exitHook;
+    if (installExitProcessHook(mr.image.base, mr.image.sizeOfImage, img,
+                               &onBeforeMappedExit, &shutdownCtx, exitHook)) {
+        log.log(LogLevel::Info, "installed ExitProcess IAT hook (%zu slot(s))",
+                exitHook.patched.size());
+    }
+
     log.log(LogLevel::Info, "core attached, transferring to entry point");
 
     auto* entryPoint = reinterpret_cast<uint8_t*>(mr.image.base) + img.opt.AddressOfEntryPoint;
     using PeEntryFn = int (__stdcall *)();
     int result = reinterpret_cast<PeEntryFn>(entryPoint)();
 
-    if (callbacks.onShutdown)
-        callbacks.onShutdown();
-
-    cr.module.detach();
-    unloadCore(cr.module);
-
-    if (profile && profile->teardown)
-        profile->teardown(profile->context);
-
-    freeMappedImage(mr.image, img);
+    removeExitProcessHook(exitHook);
+    shutdownCtx.finish(/*unmapImage=*/true);
 
     return result;
 }

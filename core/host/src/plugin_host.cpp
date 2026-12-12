@@ -420,8 +420,19 @@ void HostSession::attachEnded() noexcept {
 
 void HostSession::unloadAll() noexcept {
 	try {
+		// Detach game string hooks before tearing down all plugins on host shutdown:
+		// during process exit the game's VFS/CASC may already be torn down, so
+		// RefreshStringsAfterRemoval must not call back into game file readers.
+		if (runtime::RuntimeServices* services = runtime::ActiveRuntimeServices()) {
+			services->SetGameHooks(nullptr);
+		}
 		if (core_ != nullptr) {
-			core_->UnloadLoadedPlugins(true);
+			// Run every plugin's unload export (joining managed threads such as
+			// d2rl-enemy-health-bars.dll's worker) without calling FreeLibrary:
+			// plugins without an unload export (e.g. statbook.dll) may still have
+			// live raw worker threads until ExitProcess terminates peer threads,
+			// so unmapping their code pages here would cause an execute AV.
+			core_->UnloadLoadedPlugins(/*freeLibrary=*/false);
 		}
 	} catch (...) {
 	}
