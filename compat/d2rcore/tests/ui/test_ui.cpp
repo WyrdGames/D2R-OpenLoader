@@ -1864,6 +1864,53 @@ static void test_V69() {
     CR_CHECK(g_m.updated_widgets == expected_frame2);
 }
 
+static std::vector<void *> g_vslot_updated;
+static void m_vslot_widget_update(void *w) { g_vslot_updated.push_back(w); }
+
+static void test_V70() {
+    struct VtableWidget {
+        void **vtable;
+        uint8_t active;
+        uint8_t visible;
+        uint16_t pad;
+        void **children;
+        int32_t children_count;
+    };
+
+    g_vslot_updated.clear();
+    ol::cr::Bindings b;
+    ol::cr::ExportTable t;
+    b.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+    b.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+    b.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+    b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+    ol_cr_register_ui(t.get(), b.get());
+
+    void *vtable_ok[3] = {nullptr, nullptr, reinterpret_cast<void *>(&m_vslot_widget_update)};
+    void *vtable_null_slot[3] = {nullptr, nullptr, nullptr};
+
+    VtableWidget child_active{vtable_ok, 1, 1, 0xBEEF, nullptr, 0};
+    VtableWidget child_inactive{vtable_ok, 0, 1, 0xBEEF, nullptr, 0};
+    VtableWidget child_null_vt{nullptr, 1, 1, 0, nullptr, 0};
+    VtableWidget child_null_fn{vtable_null_slot, 1, 1, 0, nullptr, 0};
+    void *children[4] = {&child_active, &child_inactive, &child_null_vt, &child_null_fn};
+
+    VtableWidget root{vtable_ok, 1, 1, 0xCAFE, children, 4};
+    auto fn = t.find_by_ordinal<void(void *)>(1002);
+    fn(&root);
+
+    CR_CHECK_EQ(g_vslot_updated.size(), size_t{1});
+    CR_CHECK_EQ(g_vslot_updated[0], static_cast<void *>(&child_active));
+
+    g_vslot_updated.clear();
+    root.active = 0;
+    root.visible = 1;
+    fn(&root);
+    CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
+
+    ol_cr_register_ui(g_exports.get(), g_bindings.get());
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1940,6 +1987,7 @@ int main() {
     test_V67();
     test_V68();
     test_V69();
+    test_V70();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

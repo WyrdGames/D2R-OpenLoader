@@ -31,7 +31,6 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.fn.ui_message_build", OL_CR_BIND_FN},
     {"game.fn.ui_message_set_argument", OL_CR_BIND_FN},
     {"game.fn.ui_free_block", OL_CR_BIND_FN},
-    {"game.fn.widget_update", OL_CR_BIND_FN},
     {"game.fn.save_system_get", OL_CR_BIND_FN},
     {"game.fn.save_container_open", OL_CR_BIND_FN},
     {"game.fn.save_container_wait_ready", OL_CR_BIND_FN},
@@ -303,10 +302,18 @@ bool dialog_layout_fits() {
            argument + static_cast<intptr_t>(sizeof(void*)) <= message;
 }
 
+bool widget_update_bound() {
+    if (ol_cr_bindings_is_bound(g_bind, "game.const.widget_vtable_update", OL_CR_BIND_CONST)) {
+        const intptr_t vslot = b_cst("game.const.widget_vtable_update");
+        if (vslot >= 0 && vslot % static_cast<intptr_t>(sizeof(void*)) == 0) return true;
+    }
+    return ol_cr_bindings_is_bound(g_bind, "game.fn.widget_update", OL_CR_BIND_FN);
+}
+
 bool launch_bindings_bound() {
     for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; r->name; ++r)
         if (!ol_cr_bindings_is_bound(g_bind, r->name, r->kind)) return false;
-    return dialog_layout_fits();
+    return widget_update_bound() && dialog_layout_fits();
 }
 
 bool refresh_available() {
@@ -316,6 +323,11 @@ bool refresh_available() {
         if (ol_cr_bindings_is_bound(g_bind, r->name, r->kind)) continue;
         (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, r->name, nullptr);
         missing += missing.empty() ? r->name : std::string(", ") + r->name;
+    }
+    if (!widget_update_bound()) {
+        (void)ol_cr_record(0, OL_CR_KIND_UNBOUND, "game.const.widget_vtable_update", nullptr);
+        const char* label = "game.const.widget_vtable_update (or game.fn.widget_update)";
+        missing += missing.empty() ? label : std::string(", ") + label;
     }
     if (!g_warned_unbound) {
         g_warned_unbound = true;
@@ -430,40 +442,15 @@ private:
     bool opened_ = false;
 };
 
-std::string utf16_to_utf8(const char16_t* s, size_t n) {
-    std::string out;
-    for (size_t i = 0; i < n; ++i) {
-        uint32_t c = s[i];
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF)
-            c = 0x10000 + ((c - 0xD800) << 10) + (s[++i] - 0xDC00);
-        if (c < 0x80) {
-            out += static_cast<char>(c);
-        } else if (c < 0x800) {
-            out += static_cast<char>(0xC0 | (c >> 6));
-            out += static_cast<char>(0x80 | (c & 0x3F));
-        } else if (c < 0x10000) {
-            out += static_cast<char>(0xE0 | (c >> 12));
-            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (c & 0x3F));
-        } else {
-            out += static_cast<char>(0xF0 | (c >> 18));
-            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
-            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (c & 0x3F));
-        }
-    }
-    return out;
-}
-
 bool ends_with_d2s(const std::string& s) {
     return s.size() >= 4 && ascii_casecmp(s.c_str() + s.size() - 4, ".d2s", 4) == 0;
 }
 
 std::string cached_file_name(const void* file) {
-    const auto* name = fld_rd<const char16_t*>(file, b_fld("game.field.savefile.name"));
+    const auto* name = fld_rd<const char*>(file, b_fld("game.field.savefile.name"));
     const auto len = fld_rd<uint64_t>(file, b_fld("game.field.savefile.name_len"));
     if (!name || len == 0 || len > kMaxCachedNameLen) return {};
-    return utf16_to_utf8(name, static_cast<size_t>(len));
+    return std::string(name, static_cast<size_t>(len));
 }
 
 /* Name (case-insensitive), then tag, then the only .d2s under that name; never another character's files. */

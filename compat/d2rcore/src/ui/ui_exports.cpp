@@ -1604,11 +1604,19 @@ static void ui_UpdateWidget(void *w) {
             get_field("game.field.widget.children");
         auto cnt_off =
             get_field("game.field.widget.children_count");
-        auto wupd =
-            get_fn<void(void *)>("game.fn.widget_update");
+        const bool has_vslot = ol_cr_bindings_is_bound(
+            g_ui_bindings, "game.const.widget_vtable_update", OL_CR_BIND_CONST);
+        const intptr_t vslot =
+            has_vslot ? get_const("game.const.widget_vtable_update") : -1;
+        const bool use_vslot =
+            has_vslot && vslot >= 0 &&
+            vslot % static_cast<intptr_t>(sizeof(void *)) == 0;
+        auto wupd = use_vslot
+                        ? nullptr
+                        : get_fn<void(void *)>("game.fn.widget_update");
 
-        int32_t act = field_read<int32_t>(w, act_off);
-        if (act == 1 && wupd) {
+        uint8_t act = field_read<uint8_t>(w, act_off);
+        if (act == 1 && (use_vslot || wupd)) {
             // A child's update can add, remove or reorder children and move the array, so walk a snapshot.
             void **first = field_read<void **>(w, child_off);
             const int32_t count = field_read<int32_t>(w, cnt_off);
@@ -1623,9 +1631,20 @@ static void ui_UpdateWidget(void *w) {
                 void **now = field_read<void **>(w, child_off);
                 const int32_t left = field_read<int32_t>(w, cnt_off);
                 if (!ol_cr_ui_child_is_live(now, left, child, cursor)) continue;
-                int32_t ca =
-                    field_read<int32_t>(child, act_off);
-                if (ca == 1) wupd(child);
+                uint8_t ca = field_read<uint8_t>(child, act_off);
+                if (ca == 1) {
+                    if (use_vslot) {
+                        void **vtable = *static_cast<void ***>(child);
+                        if (vtable) {
+                            auto fn = reinterpret_cast<void (*)(void *)>(
+                                vtable[static_cast<size_t>(vslot) /
+                                       sizeof(void *)]);
+                            if (fn) fn(child);
+                        }
+                    } else {
+                        wupd(child);
+                    }
+                }
             }
         }
 
