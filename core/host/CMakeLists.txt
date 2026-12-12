@@ -17,6 +17,7 @@ add_library(ol_core STATIC
     src/families/item_game.cpp
     src/families/localization.cpp
     src/families/multiplayer_ui.cpp
+    src/families/multiplayer_ui_layout.cpp
     src/families/network.cpp
     src/families/network_game.cpp
     src/families/overlay.cpp
@@ -28,6 +29,7 @@ add_library(ol_core STATIC
     src/families/settings_ui_extensions.cpp
     src/families/settings_ui_gameplay.cpp
     src/families/settings_ui_general.cpp
+    src/families/settings_ui_layout.cpp
     src/families/settings_ui_theme.cpp
     src/families/tcpip_launch.cpp
     src/families/ui.cpp

@@ -19,6 +19,8 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace openloader::internal {
@@ -27,6 +29,11 @@ class PatchApi;
 }
 
 namespace openloader::core {
+
+void RegisterHostVirtualResource(std::string virtualPath, std::string content);
+void UnregisterHostVirtualResource(std::string_view virtualPath);
+[[nodiscard]] int32_t TryReadHostVirtualResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                                 size_t* outBytesRead) noexcept;
 
 // Writes the core's log lines to the host's log sink, filtered by log_level.
 class HostLogSink final : public LogSink {
@@ -124,6 +131,8 @@ public:
 	[[nodiscard]] size_t loadedCount() const noexcept override;
 	int32_t readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
 	                           size_t* outBytesRead) noexcept override;
+	void    registerHostVirtualResource(std::string virtualPath, std::string content);
+	void    unregisterHostVirtualResource(std::string_view virtualPath);
 
 	// internal::OwnerResolver
 	[[nodiscard]] bool find(const void* pluginContext, internal::OwnerRef& out) const noexcept override;

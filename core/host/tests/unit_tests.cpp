@@ -1,14 +1,17 @@
 #include <openloader/core/console.h>
 #include <openloader/core/core.h>
 #include <openloader/core/discovery.h>
+#include <openloader/core/host_session.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/manifest.h>
 #include <openloader/core/mod_info.h>
 #include <openloader/core/multiplayer_ui.h>
+#include <openloader/core/multiplayer_ui_layout.h>
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/services.h>
 #include <openloader/core/settings_ui.h>
+#include <openloader/core/settings_ui_layout.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader_internal/mod_name.h>
 
@@ -1248,6 +1251,294 @@ void TestApiTable() {
 	CHECK(api.queryService(&context, ServiceId::Mutation, 1, &out) == ServiceQueryResult::OwnerInactive);
 }
 
+class StrictJsonValidator {
+public:
+	explicit StrictJsonValidator(std::string_view input) noexcept : text_(input) {}
+
+	[[nodiscard]] bool Validate() noexcept {
+		SkipWs();
+		if (!ParseValue(0)) {
+			return false;
+		}
+		SkipWs();
+		return pos_ == text_.size();
+	}
+
+private:
+	void SkipWs() noexcept {
+		while (pos_ < text_.size()) {
+			const char c = text_[pos_];
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				++pos_;
+			} else {
+				break;
+			}
+		}
+	}
+
+	[[nodiscard]] bool Consume(std::string_view literal) noexcept {
+		if (text_.substr(pos_, literal.size()) != literal) {
+			return false;
+		}
+		pos_ += literal.size();
+		return true;
+	}
+
+	[[nodiscard]] bool ParseValue(int depth) noexcept {
+		if (depth > 64 || pos_ >= text_.size()) {
+			return false;
+		}
+		const char c = text_[pos_];
+		if (c == '{') {
+			return ParseObject(depth + 1);
+		}
+		if (c == '[') {
+			return ParseArray(depth + 1);
+		}
+		if (c == '"') {
+			return ParseString();
+		}
+		if (c == 't') {
+			return Consume("true");
+		}
+		if (c == 'f') {
+			return Consume("false");
+		}
+		if (c == 'n') {
+			return Consume("null");
+		}
+		if (c == '-' || (c >= '0' && c <= '9')) {
+			return ParseNumber();
+		}
+		return false;
+	}
+
+	[[nodiscard]] bool ParseObject(int depth) noexcept {
+		++pos_;
+		SkipWs();
+		if (pos_ < text_.size() && text_[pos_] == '}') {
+			++pos_;
+			return true;
+		}
+		while (true) {
+			SkipWs();
+			if (pos_ >= text_.size() || text_[pos_] != '"' || !ParseString()) {
+				return false;
+			}
+			SkipWs();
+			if (pos_ >= text_.size() || text_[pos_] != ':') {
+				return false;
+			}
+			++pos_;
+			SkipWs();
+			if (!ParseValue(depth)) {
+				return false;
+			}
+			SkipWs();
+			if (pos_ >= text_.size()) {
+				return false;
+			}
+			if (text_[pos_] == '}') {
+				++pos_;
+				return true;
+			}
+			if (text_[pos_] != ',') {
+				return false;
+			}
+			++pos_;
+		}
+	}
+
+	[[nodiscard]] bool ParseArray(int depth) noexcept {
+		++pos_;
+		SkipWs();
+		if (pos_ < text_.size() && text_[pos_] == ']') {
+			++pos_;
+			return true;
+		}
+		while (true) {
+			SkipWs();
+			if (!ParseValue(depth)) {
+				return false;
+			}
+			SkipWs();
+			if (pos_ >= text_.size()) {
+				return false;
+			}
+			if (text_[pos_] == ']') {
+				++pos_;
+				return true;
+			}
+			if (text_[pos_] != ',') {
+				return false;
+			}
+			++pos_;
+		}
+	}
+
+	[[nodiscard]] static bool IsHex(char c) noexcept {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+	}
+
+	[[nodiscard]] bool ParseString() noexcept {
+		++pos_;
+		while (pos_ < text_.size()) {
+			const unsigned char c = static_cast<unsigned char>(text_[pos_++]);
+			if (c == '"') {
+				return true;
+			}
+			if (c < 0x20u) {
+				return false;
+			}
+			if (c == '\\') {
+				if (pos_ >= text_.size()) {
+					return false;
+				}
+				const char esc = text_[pos_++];
+				switch (esc) {
+				case '"':
+				case '\\':
+				case '/':
+				case 'b':
+				case 'f':
+				case 'n':
+				case 'r':
+				case 't':
+					break;
+				case 'u':
+					if (pos_ + 4 > text_.size()) {
+						return false;
+					}
+					for (size_t i = 0; i < 4; ++i) {
+						if (!IsHex(text_[pos_++])) {
+							return false;
+						}
+					}
+					break;
+				default:
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
+	[[nodiscard]] bool ParseNumber() noexcept {
+		if (pos_ < text_.size() && text_[pos_] == '-') {
+			++pos_;
+		}
+		if (pos_ >= text_.size()) {
+			return false;
+		}
+		if (text_[pos_] == '0') {
+			++pos_;
+		} else if (text_[pos_] >= '1' && text_[pos_] <= '9') {
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		} else {
+			return false;
+		}
+		if (pos_ < text_.size() && text_[pos_] == '.') {
+			++pos_;
+			if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
+				return false;
+			}
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		}
+		if (pos_ < text_.size() && (text_[pos_] == 'e' || text_[pos_] == 'E')) {
+			++pos_;
+			if (pos_ < text_.size() && (text_[pos_] == '+' || text_[pos_] == '-')) {
+				++pos_;
+			}
+			if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
+				return false;
+			}
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		}
+		return true;
+	}
+
+	std::string_view text_;
+	size_t           pos_ = 0;
+};
+
+[[nodiscard]] bool IsValidJson(std::string_view text) noexcept {
+	return StrictJsonValidator(text).Validate();
+}
+
+void TestNativeLayoutJson() {
+	CHECK(!IsValidJson(""));
+	CHECK(!IsValidJson("{"));
+	CHECK(!IsValidJson("{\"a\":1,}"));
+	CHECK(!IsValidJson("{\"a\":1} trailing"));
+
+	const std::string settingsJson = BuildOpenLoaderSettingsPanelJson();
+	CHECK(!settingsJson.empty());
+	CHECK(IsValidJson(settingsJson));
+	CHECK(settingsJson.find("\"OpenLoaderSettingsPanel\"") != std::string::npos);
+	for (int i = 0; i < 6; ++i) {
+		CHECK(settingsJson.find("Tab" + std::to_string(i) + "Active") != std::string::npos);
+		CHECK(settingsJson.find("Tab" + std::to_string(i) + "Inactive") != std::string::npos);
+	}
+	for (const char* container : {"GeneralTabContent", "GameplayTabContent", "ExtensionsTabContent",
+	                              "BackupTabContent", "AboutTabContent"}) {
+		CHECK(settingsJson.find(container) != std::string::npos);
+	}
+	CHECK(settingsJson.find("OlFooterBar") != std::string::npos);
+	CHECK(settingsJson.find("PanelManager:OpenPanel:OLSettings:Tab1") != std::string::npos);
+	CHECK(settingsJson.find("PanelManager:OpenPanel:OLSettings:Action_Apply") != std::string::npos);
+
+	const std::string multiplayerJson = BuildOpenLoaderMultiplayerPanelJson();
+	CHECK(!multiplayerJson.empty());
+	CHECK(IsValidJson(multiplayerJson));
+	CHECK(multiplayerJson.find("\"OpenLoaderMultiplayerPanel\"") != std::string::npos);
+	CHECK(multiplayerJson.find("TCP_IP_PanelBG") != std::string::npos);
+	CHECK(multiplayerJson.find("MpTabHostActive") != std::string::npos);
+	CHECK(multiplayerJson.find("MpTabJoinActive") != std::string::npos);
+	CHECK(multiplayerJson.find("MpHostActionBtn") != std::string::npos);
+	CHECK(multiplayerJson.find("MpJoinActionBtn") != std::string::npos);
+}
+
+void TestHostVirtualResources() {
+	const char*       path    = "data/global/ui/layouts/unit_test_virtual_panelhd.json";
+	const std::string payload = "{\"type\":\"Panel\",\"name\":\"UnitTestVirtualPanel\"}";
+	UnregisterHostVirtualResource(path);
+
+	size_t bytesRead = 123;
+	CHECK_EQ(TryReadHostVirtualResource(path, nullptr, 0, &bytesRead), static_cast<int32_t>(OL_ERR_NOT_FOUND));
+	CHECK_EQ(bytesRead, size_t {0});
+
+	RegisterHostVirtualResource(path, payload);
+
+	bytesRead = 0;
+	CHECK_EQ(TryReadHostVirtualResource(path, nullptr, 0, &bytesRead), static_cast<int32_t>(-8));
+	CHECK_EQ(bytesRead, payload.size());
+
+	std::string smallBuf(payload.size() - 1, '\0');
+	bytesRead = 0;
+	CHECK_EQ(TryReadHostVirtualResource(path, smallBuf.data(), smallBuf.size(), &bytesRead), static_cast<int32_t>(-8));
+	CHECK_EQ(bytesRead, payload.size());
+
+	std::string fullBuf(payload.size(), '\0');
+	bytesRead = 0;
+	CHECK_EQ(TryReadHostVirtualResource("DATA\\Global\\UI\\Layouts\\Unit_Test_Virtual_PanelHD.JSON", fullBuf.data(),
+	                                    fullBuf.size(), &bytesRead),
+	         static_cast<int32_t>(OL_OK));
+	CHECK_EQ(bytesRead, payload.size());
+	CHECK_EQ(fullBuf, payload);
+
+	UnregisterHostVirtualResource(path);
+	bytesRead = 99;
+	CHECK_EQ(TryReadHostVirtualResource(path, fullBuf.data(), fullBuf.size(), &bytesRead),
+	         static_cast<int32_t>(OL_ERR_NOT_FOUND));
+	CHECK_EQ(bytesRead, size_t {0});
+}
+
 }
 
 int main() {
@@ -1275,6 +1566,8 @@ int main() {
 	TestScopes();
 	TestEnumerationJoinAndOrder();
 	TestApiTable();
+	TestNativeLayoutJson();
+	TestHostVirtualResources();
 	std::puts("ol_core unit tests passed");
 	return 0;
 }

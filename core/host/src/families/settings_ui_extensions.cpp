@@ -5,6 +5,7 @@
 #include <openloader/core/log.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -64,135 +65,191 @@ void CollectPatches(const std::filesystem::path& directory, bool isMod, std::vec
 	return "Compat ABI";
 }
 
-void RenderPluginCard(const SettingsUiImGui& ui, const LoadedPlugin& plugin, int index) {
-	if (ui.pushIdInt != nullptr) {
-		ui.pushIdInt(index);
+[[nodiscard]] std::string FormatPluginTitle(const LoadedPlugin& plugin) {
+	const std::string_view name =
+		!plugin.name.empty() ? std::string_view(plugin.name)
+		                     : (!plugin.id.empty() ? std::string_view(plugin.id) : std::string_view("(unnamed)"));
+	std::string out(name);
+	if (!plugin.version.empty()) {
+		out += ' ';
+		out += plugin.version;
 	}
+	out += plugin.faulted ? " [Faulted]" : " [Loaded]";
+	return out;
+}
 
-	const char*       title   = !plugin.name.empty() ? plugin.name.c_str() : (!plugin.id.empty() ? plugin.id.c_str() : "(unnamed)");
-	const char*       version = !plugin.version.empty() ? plugin.version.c_str() : "\xE2\x80\x94";
-	const char*       author  = !plugin.author.empty() ? plugin.author.c_str() : "Unknown";
-	const char*       scope   = plugin.scope == D2RL::LoadScope::Mod ? "Mod" : "Global";
-	const std::string kind    = FormatPluginKind(plugin);
+[[nodiscard]] std::string FormatPluginMeta(const LoadedPlugin& plugin) {
+	std::string out;
+	out.reserve(96);
+	out += plugin.scope == D2RL::LoadScope::Mod ? "Mod" : "Global";
+	out += " | ";
+	out += FormatPluginKind(plugin);
+	out += " | ";
+	out += !plugin.author.empty() ? plugin.author : "Unknown";
+	return out;
+}
 
-	std::string metaLine;
-	metaLine.reserve(128);
-	metaLine += "Author: ";
-	metaLine += author;
-	metaLine += "  |  Scope: ";
-	metaLine += scope;
-	metaLine += "  |  ";
-	metaLine += kind;
+struct ExtensionScopes {
+	bool        hasMod = false;
+	ScopeLayout globalScope;
+	ScopeLayout modScope;
+};
 
-	const UiVec2 avail      = ui.GetContentRegionAvail();
-	const float  wrapWidth  = avail.x > 48.0f ? (avail.x - 24.0f) : 240.0f;
-	const float  measuredH  = ui.CalcTextSize("Ag").y;
-	const float  lineHeight = measuredH > 0.0f ? measuredH : 16.0f;
+[[nodiscard]] ExtensionScopes ResolveExtensionScopes(const SettingsUiRuntimeContext& ctx) {
+	LoaderSettings scopeSettings {};
+	scopeSettings.gameDirectory = ctx.gameRoot;
+	scopeSettings.activeMod     = Narrow(ctx.activeMod);
 
-	float cardHeight = (lineHeight * 2.0f) + 30.0f;
-	if (!plugin.description.empty()) {
-		const UiVec2 descSize = ui.CalcTextSize(plugin.description.c_str(), nullptr, false, wrapWidth);
-		const float  descH    = descSize.y > 0.0f ? descSize.y : lineHeight;
-		cardHeight += descH + 8.0f;
+	ExtensionScopes scopes;
+	scopes.hasMod      = !ctx.activeMod.empty();
+	scopes.globalScope = ResolveScope(scopeSettings, D2RL::LoadScope::Global);
+	if (scopes.hasMod) {
+		scopes.modScope = ResolveScope(scopeSettings, D2RL::LoadScope::Mod);
 	}
-
-	const UiVec2 cardSize {0.0f, cardHeight};
-	const int    childFlags = kImGuiWindowFlagsNoScrollbar | kImGuiWindowFlagsNoScrollWithMouse;
-	const bool   childOpen  = ui.beginChild != nullptr && ui.beginChild("##plugin_card", &cardSize, true, childFlags);
-	if (childOpen) {
-		ui.TextColoredUnformatted(Color32ToVec4(kColTextPrimary), title);
-		ui.SameLine(0.0f, 8.0f);
-		ui.TextColoredUnformatted(Color32ToVec4(kColTextMuted), version);
-		ui.SameLine(0.0f, 12.0f);
-		if (plugin.faulted) {
-			ui.TextColoredUnformatted(Color32ToVec4(kColStatusDanger), "Faulted");
-		} else {
-			ui.TextColoredUnformatted(Color32ToVec4(kColStatusOk), "Loaded");
-		}
-
-		ui.TextColoredUnformatted(Color32ToVec4(kColTextMuted), metaLine.c_str());
-
-		if (!plugin.description.empty()) {
-			ui.TextWrappedUnformatted(plugin.description.c_str());
-		}
-	}
-	if (ui.beginChild != nullptr && ui.endChild != nullptr) {
-		ui.endChild();
-	}
-
-	if (ui.popId != nullptr) {
-		ui.popId();
-	}
-	ui.Dummy(0.0f, 4.0f);
+	return scopes;
 }
 
 }
 
-void RenderExtensionsTab(const SettingsUiImGui& ui, const SettingsUiRuntimeContext& ctx) noexcept {
+void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
+                              const SettingsUiRuntimeContext& ctx) noexcept {
+	if (tabContainer == nullptr) {
+		return;
+	}
 	try {
-		LoaderSettings scopeSettings {};
-		scopeSettings.gameDirectory = ctx.gameRoot;
-		scopeSettings.activeMod     = Narrow(ctx.activeMod);
+		const ExtensionScopes scopes = ResolveExtensionScopes(ctx);
 
-		const bool        hasMod      = !ctx.activeMod.empty();
-		const ScopeLayout globalScope = ResolveScope(scopeSettings, D2RL::LoadScope::Global);
-		const ScopeLayout modScope    = hasMod ? ResolveScope(scopeSettings, D2RL::LoadScope::Mod) : ScopeLayout {};
-
-		DrawSectionHeader(ui, "Plugins");
-		if (hasMod) {
-			if (ui.button != nullptr && ui.button("Open Mod Plugins Folder")) {
-				OpenShellPath(modScope.pluginDirectory);
-			}
-			ui.SameLine(0.0f, 8.0f);
+		if (void* btn = FindChild(b, tabContainer, "ExtOpenModPluginsBtn"); btn != nullptr) {
+			SetWidgetVisible(b, btn, scopes.hasMod);
+			SetButtonEnabled(b, btn, scopes.hasMod);
 		}
-		if (ui.button != nullptr && ui.button("Open Global Plugins Folder")) {
-			OpenShellPath(globalScope.pluginDirectory);
+		if (void* btn = FindChild(b, tabContainer, "ExtOpenGlobalPluginsBtn"); btn != nullptr) {
+			SetWidgetVisible(b, btn, true);
+			SetButtonEnabled(b, btn, true);
 		}
-		ui.Dummy(0.0f, 6.0f);
+		if (void* btn = FindChild(b, tabContainer, "ExtOpenModPatchesBtn"); btn != nullptr) {
+			SetWidgetVisible(b, btn, scopes.hasMod);
+			SetButtonEnabled(b, btn, scopes.hasMod);
+		}
+		if (void* btn = FindChild(b, tabContainer, "ExtOpenGlobalPatchesBtn"); btn != nullptr) {
+			SetWidgetVisible(b, btn, true);
+			SetButtonEnabled(b, btn, true);
+		}
 
 		const auto plugins = ctx.core.LoadedPlugins();
+		if (void* emptyRow = FindChild(b, tabContainer, "ExtPluginsEmptyRow"); emptyRow != nullptr) {
+			SetWidgetVisible(b, emptyRow, plugins.empty());
+		}
 		if (plugins.empty()) {
-			ui.TextColoredUnformatted(Color32ToVec4(kColTextMuted), "No plugins loaded.");
-		} else {
-			for (size_t i = 0; i < plugins.size(); ++i) {
-				RenderPluginCard(ui, plugins[i], static_cast<int>(i));
+			if (void* emptyText = FindChild(b, tabContainer, "ExtPluginsEmpty"); emptyText != nullptr) {
+				SetTextBoxText(b, emptyText, "No plugins loaded.");
 			}
 		}
 
-		ui.Dummy(0.0f, 8.0f);
-		DrawSectionHeader(ui, "Memory Patches");
+		for (size_t i = 0; i < kMaxExtensionSlots; ++i) {
+			char rowName[32] {};
+			char nameWidget[32] {};
+			char metaWidget[32] {};
+			std::snprintf(rowName, sizeof(rowName), "ExtPluginRow%zu", i);
+			std::snprintf(nameWidget, sizeof(nameWidget), "ExtPluginName%zu", i);
+			std::snprintf(metaWidget, sizeof(metaWidget), "ExtPluginMeta%zu", i);
 
-		const std::filesystem::path globalPatchesDir = globalScope.loaderDirectory / L"patches";
-		const std::filesystem::path modPatchesDir    = hasMod ? (modScope.loaderDirectory / L"patches") : std::filesystem::path {};
-
-		if (hasMod) {
-			if (ui.button != nullptr && ui.button("Open Mod Patches Folder")) {
-				OpenShellPath(modPatchesDir);
+			void* row = FindChild(b, tabContainer, rowName);
+			if (i < plugins.size()) {
+				SetWidgetVisible(b, row, true);
+				if (void* w = FindChild(b, tabContainer, nameWidget); w != nullptr) {
+					SetTextBoxText(b, w, FormatPluginTitle(plugins[i]));
+				}
+				if (void* w = FindChild(b, tabContainer, metaWidget); w != nullptr) {
+					std::string meta = FormatPluginMeta(plugins[i]);
+					if (i + 1 == kMaxExtensionSlots && plugins.size() > kMaxExtensionSlots) {
+						meta += " (+" + std::to_string(plugins.size() - kMaxExtensionSlots) + " more)";
+					}
+					SetTextBoxText(b, w, meta);
+				}
+			} else {
+				SetWidgetVisible(b, row, false);
 			}
-			ui.SameLine(0.0f, 8.0f);
 		}
-		if (ui.button != nullptr && ui.button("Open Global Patches Folder")) {
-			OpenShellPath(globalPatchesDir);
-		}
-		ui.Dummy(0.0f, 6.0f);
+
+		const std::filesystem::path globalPatchesDir = scopes.globalScope.loaderDirectory / L"patches";
+		const std::filesystem::path modPatchesDir =
+			scopes.hasMod ? (scopes.modScope.loaderDirectory / L"patches") : std::filesystem::path {};
 
 		std::vector<PatchEntry> patches;
-		if (hasMod) {
+		if (scopes.hasMod) {
 			CollectPatches(modPatchesDir, true, patches);
 		}
 		CollectPatches(globalPatchesDir, false, patches);
 
+		if (void* emptyRow = FindChild(b, tabContainer, "ExtPatchesEmptyRow"); emptyRow != nullptr) {
+			SetWidgetVisible(b, emptyRow, patches.empty());
+		}
 		if (patches.empty()) {
-			ui.TextColoredUnformatted(Color32ToVec4(kColTextMuted), "No patches found.");
-		} else {
-			for (const PatchEntry& patch : patches) {
-				ui.TextColoredUnformatted(Color32ToVec4(kColAccentGold), patch.isMod ? "[Mod]" : "[Global]");
-				ui.SameLine(72.0f, 8.0f);
-				ui.TextUnformatted(patch.filename.c_str());
+			if (void* emptyText = FindChild(b, tabContainer, "ExtPatchesEmpty"); emptyText != nullptr) {
+				SetTextBoxText(b, emptyText, "No patches found.");
+			}
+		}
+
+		for (size_t i = 0; i < kMaxExtensionSlots; ++i) {
+			char rowName[32] {};
+			char nameWidget[32] {};
+			char scopeWidget[32] {};
+			std::snprintf(rowName, sizeof(rowName), "ExtPatchRow%zu", i);
+			std::snprintf(nameWidget, sizeof(nameWidget), "ExtPatchName%zu", i);
+			std::snprintf(scopeWidget, sizeof(scopeWidget), "ExtPatchScope%zu", i);
+
+			void* row = FindChild(b, tabContainer, rowName);
+			if (i < patches.size()) {
+				SetWidgetVisible(b, row, true);
+				if (void* w = FindChild(b, tabContainer, nameWidget); w != nullptr) {
+					SetTextBoxText(b, w, patches[i].filename);
+				}
+				if (void* w = FindChild(b, tabContainer, scopeWidget); w != nullptr) {
+					std::string scopeText = patches[i].isMod ? "[Mod]" : "[Global]";
+					if (i + 1 == kMaxExtensionSlots && patches.size() > kMaxExtensionSlots) {
+						scopeText += " (+" + std::to_string(patches.size() - kMaxExtensionSlots) + ")";
+					}
+					SetTextBoxText(b, w, scopeText);
+				}
+			} else {
+				SetWidgetVisible(b, row, false);
 			}
 		}
 	} catch (...) {
 	}
+}
+
+bool HandleExtensionsAction(const SettingsUiRuntimeContext& ctx, std::string_view action) noexcept {
+	try {
+		if (action != "OpenModPlugins" && action != "OpenGlobalPlugins" && action != "OpenModPatches"
+		    && action != "OpenGlobalPatches") {
+			return false;
+		}
+		const ExtensionScopes scopes = ResolveExtensionScopes(ctx);
+		if (action == "OpenModPlugins") {
+			if (scopes.hasMod) {
+				OpenShellPath(scopes.modScope.pluginDirectory);
+			}
+			return true;
+		}
+		if (action == "OpenGlobalPlugins") {
+			OpenShellPath(scopes.globalScope.pluginDirectory);
+			return true;
+		}
+		if (action == "OpenModPatches") {
+			if (scopes.hasMod) {
+				OpenShellPath(scopes.modScope.loaderDirectory / L"patches");
+			}
+			return true;
+		}
+		if (action == "OpenGlobalPatches") {
+			OpenShellPath(scopes.globalScope.loaderDirectory / L"patches");
+			return true;
+		}
+	} catch (...) {
+	}
+	return false;
 }
 
 }
