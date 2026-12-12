@@ -23,7 +23,6 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <memory>
@@ -38,15 +37,6 @@ namespace {
 
 using RefreshModFn    = void (*)() noexcept;
 using ActiveSaveDirFn = const char* (*)();
-
-struct UiMessageFieldBinding {
-	size_t targetOffset  = 0;
-	size_t commandOffset = 0;
-	size_t textOffset    = 0;
-	size_t hasTextOffset = 0;
-	size_t nameSize      = 0;
-	bool   bound         = false;
-};
 
 struct SettingsTabDescriptor {
 	settings_ui::SettingsTab tab;
@@ -65,51 +55,6 @@ constexpr SettingsTabDescriptor kSettingsTabs[] = {
 	{settings_ui::SettingsTab::Backup, "Tab4", "BACKUP", "BACKUP *", "BackupTabContent", true},
 	{settings_ui::SettingsTab::About, "Tab5", "ABOUT", nullptr, "AboutTabContent", false},
 };
-
-UiMessageFieldBinding ResolveMessageFields(const GameSymbols& symbols) noexcept {
-	UiMessageFieldBinding b {};
-	const auto            target  = symbols.Field("game.field.ui_message.target");
-	const auto            command = symbols.Field("game.field.ui_message.command");
-	const auto            text    = symbols.Field("game.field.ui_message.text");
-	const auto            hasText = symbols.Field("game.field.ui_message.has_text");
-	const auto            size    = symbols.Const("game.const.ui_message_name_size");
-	if (target && command && text && hasText && size && *size >= 32) {
-		b.targetOffset  = static_cast<size_t>(*target);
-		b.commandOffset = static_cast<size_t>(*command);
-		b.textOffset    = static_cast<size_t>(*text);
-		b.hasTextOffset = static_cast<size_t>(*hasText);
-		b.nameSize      = static_cast<size_t>(*size);
-		b.bound         = true;
-	}
-	return b;
-}
-
-bool ReadUiMessageUnchecked(const UiMessageFieldBinding& fields, const void* nativeMessage, UiMessage& out) {
-	if (!fields.bound || nativeMessage == nullptr) {
-		return false;
-	}
-	const auto* base = static_cast<const uint8_t*>(nativeMessage);
-	auto        readName = [&](size_t offset, std::string& dst) -> bool {
-		const auto*  name = reinterpret_cast<const char*>(base + offset);
-		const size_t len  = strnlen(name, fields.nameSize);
-		if (len == fields.nameSize) {
-			return false;
-		}
-		dst.assign(name, len);
-		return true;
-	};
-	if (!readName(fields.targetOffset, out.target) || !readName(fields.commandOffset, out.command)) {
-		return false;
-	}
-	out.text.reset();
-	if (detail::ReadNativeWidgetField<uint8_t>(nativeMessage, fields.hasTextOffset) == 1u) {
-		if (const auto* text = detail::ReadNativeWidgetField<const char*>(nativeMessage, fields.textOffset);
-		    text != nullptr) {
-			out.text = text;
-		}
-	}
-	return true;
-}
 
 std::wstring ReadEnvWide(const wchar_t* name) {
 	const DWORD len = GetEnvironmentVariableW(name, nullptr, 0);
@@ -160,7 +105,7 @@ public:
 		  lifecycleHub_(&lifecycleHub),
 		  log_(log),
 		  nativeWidgets_(ResolveNativeUiWidgetBindings(symbols)),
-		  messageFields_(ResolveMessageFields(symbols)),
+		  messageFields_(BindNativeUiMessageFields(symbols)),
 		  messageSender_(UiMessageSender::TryBind(symbols)),
 		  refreshModSettings_(symbols.Fn<RefreshModFn>("core.fn.refresh_mod_settings")),
 		  activeSaveDirFn_(symbols.Fn<ActiveSaveDirFn>("core.fn.active_save_directory")) {
@@ -358,12 +303,19 @@ public:
 	}
 
 	bool onUiMessage(void* nativeMessage) noexcept override {
-		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !messageFields_.bound || nativeMessage == nullptr) {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !messageFields_.bound
+		    || !messageFields_.hasTextBound || nativeMessage == nullptr) {
 			return false;
 		}
 		UiMessage msg;
 		bool      parsed = false;
-		if (!RunSeh([&]() { parsed = ReadUiMessageUnchecked(messageFields_, nativeMessage, msg); })) {
+		if (!RunSeh([&]() {
+			    parsed = ReadNativeUiMessageFields(
+					messageFields_, nativeMessage, msg.target, msg.command, msg.text,
+					[](std::string_view target, std::string_view command) noexcept {
+						return (target == "PanelManager" && command == "OpenPanel") || target == "OpenLoaderSettings";
+					});
+		    })) {
 			return false;
 		}
 		if (!parsed) {
@@ -942,17 +894,17 @@ private:
 	bool                    virtualResourceRegistered_ = false;
 	LogSink&                log_;
 
-	NativeUiWidgetBindings nativeWidgets_;
-	UiMessageFieldBinding  messageFields_;
-	UiMessageSender        messageSender_;
-	std::atomic<bool>      nativeWidgetFaulted_ {false};
-	bool                   loggedUnboundMessageSender_ = false;
-	bool                   openPanelSent_              = false;
-	bool                   olPanelWasVisible_          = false;
-	bool                   nativeChildrenHidden_       = false;
-	std::atomic<bool>      uiDirty_ {true};
-	RefreshModFn           refreshModSettings_ = nullptr;
-	ActiveSaveDirFn        activeSaveDirFn_    = nullptr;
+	NativeUiWidgetBindings      nativeWidgets_;
+	NativeUiMessageFieldOffsets messageFields_;
+	UiMessageSender             messageSender_;
+	std::atomic<bool>           nativeWidgetFaulted_ {false};
+	bool                        loggedUnboundMessageSender_ = false;
+	bool                        openPanelSent_              = false;
+	bool                        olPanelWasVisible_          = false;
+	bool                        nativeChildrenHidden_       = false;
+	std::atomic<bool>           uiDirty_ {true};
+	RefreshModFn                refreshModSettings_ = nullptr;
+	ActiveSaveDirFn             activeSaveDirFn_    = nullptr;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path gameRoot_;

@@ -1452,6 +1452,167 @@ void SettingsUiNativeFaultLatch() {
 	CHECK(!s.Host().Events().onUiMessage(&toGeneral));
 }
 
+struct GuardedTextBuffer {
+	void* region = nullptr;
+	char* text   = nullptr;
+
+	GuardedTextBuffer(size_t count, char fill) {
+		SYSTEM_INFO info {};
+		GetSystemInfo(&info);
+		const size_t pageSize = static_cast<size_t>(info.dwPageSize);
+		CHECK(pageSize >= count && count > 0);
+		region = VirtualAlloc(nullptr, pageSize * 2u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+		CHECK(region != nullptr);
+		auto* base       = static_cast<char*>(region);
+		DWORD oldProtect = 0;
+		CHECK(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
+		text = base + pageSize - count;
+		std::memset(text, fill, count);
+	}
+
+	GuardedTextBuffer(const GuardedTextBuffer&)            = delete;
+	GuardedTextBuffer& operator=(const GuardedTextBuffer&) = delete;
+
+	~GuardedTextBuffer() {
+		if (region != nullptr) {
+			VirtualFree(region, 0, MEM_RELEASE);
+		}
+	}
+};
+
+void UiMessageNonMatchingSkipsBogusText() {
+	Session s("ui_message_non_matching_skips_bogus_text", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+	core::CoreEventHub& events    = s.Host().Events();
+	const auto*         bogusText = reinterpret_cast<const char*>(uintptr_t {0x189a});
+
+	auto other = NativeMessage("SomeOtherPanel", "Tick", bogusText);
+	CHECK(!events.onUiMessage(&other));
+	auto closePanel = NativeMessage("PanelManager", "ClosePanel", bogusText);
+	CHECK(!events.onUiMessage(&closePanel));
+	auto toLobby = NativeMessage("FrontEndNavigation", "ToLobby", bogusText);
+	CHECK(!events.onUiMessage(&toLobby));
+
+	fake_game::g_charSelectPresent = true;
+	CHECK(events.onUiMessage(&toLobby));
+	fake_game::g_charSelectPresent = false;
+
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {0});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {0});
+
+	auto settingsMsg = NativeMessage("OpenLoaderSettings", "Tab", "1");
+	CHECK(events.onUiMessage(&settingsMsg));
+	auto multiplayerMsg = NativeMessage("OpenLoaderMultiplayer", "Tab", "Join");
+	CHECK(events.onUiMessage(&multiplayerMsg));
+
+	const auto owner = s.Host().CoreRef().Owners().Find(s.PluginContext());
+	CHECK(owner.has_value());
+	CHECK(s.Host().CoreRef().Owners().QuiescePublished(owner->key));
+	auto inactiveOpen = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+	CHECK(events.onUiMessage(&inactiveOpen));
+}
+
+void UiMessageBoundedTextRead() {
+	GuardedTextBuffer guarded(core::kNativeUiMaxMessageTextLength, 'A');
+	const std::string expectedGuarded(core::kNativeUiMaxMessageTextLength, 'A');
+
+	{
+		SymbolHost host;
+		fake_game::Reset();
+		fake_game::Bind(host.symbols);
+		const core::GameSymbols symbols(host);
+		std::string             missing;
+		auto                    backend = core::CreatePanelBackend(symbols, missing);
+		CHECK(backend.game && backend.messages && missing.empty());
+
+		auto            guardedMsg = NativeMessage("PanelManager", "OpenPanel", guarded.text);
+		core::UiMessage decoded {};
+		CHECK(backend.messages->Read(&guardedMsg, decoded));
+		CHECK(decoded.target == "PanelManager" && decoded.command == "OpenPanel");
+		CHECK(decoded.text.has_value());
+		CHECK_EQ(decoded.text->size(), core::kNativeUiMaxMessageTextLength);
+		CHECK(*decoded.text == expectedGuarded);
+
+		const std::string longBuf(core::kNativeUiMaxMessageTextLength + 176u, 'B');
+		auto              longMsg = NativeMessage("PanelManager", "OpenPanel", longBuf.c_str());
+		core::UiMessage   longDecoded {};
+		const auto        needText = [](std::string_view target, std::string_view command) noexcept {
+			return target == "PanelManager" && command == "OpenPanel";
+		};
+		CHECK(backend.messages->Read(&longMsg, longDecoded, needText));
+		CHECK(longDecoded.text.has_value());
+		CHECK_EQ(longDecoded.text->size(), core::kNativeUiMaxMessageTextLength);
+		CHECK(*longDecoded.text == std::string(core::kNativeUiMaxMessageTextLength, 'B'));
+	}
+
+	Session s("ui_message_bounded_text_read", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+	core::CoreEventHub& events     = s.Host().Events();
+	auto                guardedMsg = NativeMessage("PanelManager", "OpenPanel", guarded.text);
+	CHECK(!events.onUiMessage(&guardedMsg));
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {0});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {0});
+
+	auto settingsMsg = NativeMessage("OpenLoaderSettings", "Tab", "1");
+	CHECK(events.onUiMessage(&settingsMsg));
+	auto multiplayerMsg = NativeMessage("OpenLoaderMultiplayer", "Tab", "Join");
+	CHECK(events.onUiMessage(&multiplayerMsg));
+
+	const auto owner = s.Host().CoreRef().Owners().Find(s.PluginContext());
+	CHECK(owner.has_value());
+	CHECK(s.Host().CoreRef().Owners().QuiescePublished(owner->key));
+	auto inactiveOpen = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+	CHECK(events.onUiMessage(&inactiveOpen));
+}
+
+void UiMessageReaderSehFaultLatch() {
+	{
+		SymbolHost host;
+		fake_game::Reset();
+		fake_game::Bind(host.symbols);
+		const core::GameSymbols symbols(host);
+		std::string             missing;
+		auto                    backend = core::CreatePanelBackend(symbols, missing);
+		CHECK(backend.game && backend.messages && missing.empty());
+
+		auto            valid = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+		core::UiMessage decoded {};
+		CHECK(backend.messages->Read(&valid, decoded));
+		CHECK(decoded.target == "PanelManager" && decoded.command == "OpenPanel");
+		CHECK(decoded.text.has_value() && *decoded.text == "fx.input/main");
+
+#if defined(_MSC_VER)
+		auto            bogus = NativeMessage("PanelManager", "OpenPanel", reinterpret_cast<const char*>(uintptr_t {0x189a}));
+		core::UiMessage faulted {};
+		CHECK(!backend.messages->Read(&bogus, faulted));
+
+		core::UiMessage afterFault {};
+		CHECK(!backend.messages->Read(&valid, afterFault));
+#endif
+	}
+
+	Session s("ui_message_reader_seh_fault_latch", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+	const auto owner = s.Host().CoreRef().Owners().Find(s.PluginContext());
+	CHECK(owner.has_value());
+	CHECK(s.Host().CoreRef().Owners().QuiescePublished(owner->key));
+
+	core::CoreEventHub& events    = s.Host().Events();
+	auto                validOpen = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+	CHECK(events.onUiMessage(&validOpen));
+
+#if defined(_MSC_VER)
+	auto bogusOpen = NativeMessage("PanelManager", "OpenPanel", reinterpret_cast<const char*>(uintptr_t {0x189a}));
+	CHECK(!events.onUiMessage(&bogusOpen));
+	CHECK(!events.onUiMessage(&validOpen));
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {1});
+	CHECK(!events.onUiMessage(&bogusOpen));
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {1});
+#endif
+}
+
 }
 
 extern "C" __declspec(dllexport) int __cdecl D2RLTestUiProbe(const char* command, const char* text) {
@@ -1474,7 +1635,10 @@ int main(int argc, char** argv) {
 		{"settings_ui_gear_opens_game_creation", SettingsUiGearOpensGameCreation},
 		{"settings_ui_tab_switch_hides_and_restores_native", SettingsUiTabSwitchHidesAndRestoresNative},
 		{"settings_ui_f10_charselect_toggle", SettingsUiF10CharSelectToggle},
-		{"settings_ui_native_fault_latch", SettingsUiNativeFaultLatch}};
+		{"settings_ui_native_fault_latch", SettingsUiNativeFaultLatch},
+		{"ui_message_non_matching_skips_bogus_text", UiMessageNonMatchingSkipsBogusText},
+		{"ui_message_bounded_text_read", UiMessageBoundedTextRead},
+		{"ui_message_reader_seh_fault_latch", UiMessageReaderSehFaultLatch}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_ui_contract_tests <scenario>\n");

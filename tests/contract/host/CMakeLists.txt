@@ -82,7 +82,8 @@ if(OPENLOADER_WINDOWS_TARGETS)
             panel_missing_symbol widget_missing_symbol ui_no_symbol_table ui_full_resolver panel_bind_no_page panel_filter panel_present
             widget_calls panel_backend charselect_tabs_hidden charselect_tabs_toggle_off charselect_tabs_fault_latch
             settings_ui_gear_opens_game_creation settings_ui_tab_switch_hides_and_restores_native
-            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch)
+            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch
+            ui_message_non_matching_skips_bogus_text ui_message_bounded_text_read ui_message_reader_seh_fault_latch)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
@@ -169,7 +170,7 @@ if(MSVC)
 else()
     target_compile_options(ol_host_wire_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
 endif()
-foreach(scenario IN ITEMS game_symbols event_hub_fan_out)
+foreach(scenario IN ITEMS game_symbols event_hub_fan_out native_ui_message_fields)
     add_test(NAME contract.host_wire.${scenario} COMMAND ol_host_wire_contract_tests ${scenario})
     set_tests_properties(contract.host_wire.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()

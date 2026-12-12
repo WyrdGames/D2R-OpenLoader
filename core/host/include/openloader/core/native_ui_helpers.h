@@ -6,8 +6,11 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #if defined(_MSC_VER)
 #include <excpt.h>
@@ -15,7 +18,9 @@
 
 namespace openloader::core {
 
-inline constexpr size_t kNativeUiMaxVtableOffset = 0x1000;
+inline constexpr size_t kNativeUiMaxVtableOffset      = 0x1000;
+inline constexpr size_t kNativeUiMaxMessageNameSize   = 0x1000;
+inline constexpr size_t kNativeUiMaxMessageTextLength = 1024u;
 
 struct NativeUiStringView {
 	const char* data = nullptr;
@@ -55,6 +60,16 @@ struct NativeUiWidgetBindings {
 	bool             hasTextBox     = false;
 	bool             hasDisabled    = false;
 	bool             widgetsBound   = false;
+};
+
+struct NativeUiMessageFieldOffsets {
+	size_t targetOffset  = 0;
+	size_t commandOffset = 0;
+	size_t textOffset    = 0;
+	size_t hasTextOffset = 0;
+	size_t nameSize      = 0;
+	bool   hasTextBound  = false;
+	bool   bound         = false;
 };
 
 namespace detail {
@@ -320,6 +335,81 @@ inline bool TryRunSeh(bool& faultLatched, Fn&& fn) noexcept {
 		return false;
 	}
 	return true;
+}
+
+[[nodiscard]] inline NativeUiMessageFieldOffsets BindNativeUiMessageFields(const GameSymbols& symbols) noexcept {
+	NativeUiMessageFieldOffsets fields {};
+	const auto                  target   = symbols.Field("game.field.ui_message.target");
+	const auto                  command  = symbols.Field("game.field.ui_message.command");
+	const auto                  text     = symbols.Field("game.field.ui_message.text");
+	const auto                  hasText  = symbols.Field("game.field.ui_message.has_text");
+	const auto                  nameSize = symbols.Const("game.const.ui_message_name_size");
+	if (target && command && nameSize && *nameSize > 0 && *nameSize <= kNativeUiMaxMessageNameSize) {
+		fields.targetOffset  = static_cast<size_t>(*target);
+		fields.commandOffset = static_cast<size_t>(*command);
+		fields.nameSize      = static_cast<size_t>(*nameSize);
+		fields.bound         = true;
+	}
+	if (fields.bound && text && hasText) {
+		fields.textOffset    = static_cast<size_t>(*text);
+		fields.hasTextOffset = static_cast<size_t>(*hasText);
+		fields.hasTextBound  = true;
+	}
+	return fields;
+}
+
+template <class NeedTextFn>
+[[nodiscard]] inline bool ReadNativeUiMessageFields(const NativeUiMessageFieldOffsets& fields,
+                                                    const void* nativeMessage, std::string& outTarget,
+                                                    std::string& outCommand, std::optional<std::string>& outText,
+                                                    NeedTextFn&& needText) noexcept {
+	if (!fields.bound || nativeMessage == nullptr || fields.nameSize == 0
+	    || fields.nameSize > kNativeUiMaxMessageNameSize) {
+		return false;
+	}
+	const auto*  base   = static_cast<const char*>(nativeMessage);
+	const char*  target = base + fields.targetOffset;
+	const size_t tLen   = strnlen(target, fields.nameSize);
+	if (tLen == fields.nameSize) {
+		return false;
+	}
+	const char*  command = base + fields.commandOffset;
+	const size_t cLen    = strnlen(command, fields.nameSize);
+	if (cLen == fields.nameSize) {
+		return false;
+	}
+	try {
+		const char* textPtr = nullptr;
+		size_t      textLen = 0;
+		if (std::forward<NeedTextFn>(needText)(std::string_view(target, tLen), std::string_view(command, cLen))
+		    && fields.hasTextBound
+		    && detail::ReadNativeWidgetField<uint8_t>(nativeMessage, fields.hasTextOffset) == 1u) {
+			textPtr = detail::ReadNativeWidgetField<const char*>(nativeMessage, fields.textOffset);
+			if (textPtr != nullptr) {
+				textLen = strnlen(textPtr, kNativeUiMaxMessageTextLength);
+			}
+		}
+		std::string                nextTarget(target, tLen);
+		std::string                nextCommand(command, cLen);
+		std::optional<std::string> nextText;
+		if (textPtr != nullptr) {
+			nextText.emplace(textPtr, textLen);
+		}
+		outTarget  = std::move(nextTarget);
+		outCommand = std::move(nextCommand);
+		outText    = std::move(nextText);
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+[[nodiscard]] inline bool ReadNativeUiMessageFields(const NativeUiMessageFieldOffsets& fields,
+                                                    const void* nativeMessage, std::string& outTarget,
+                                                    std::string& outCommand,
+                                                    std::optional<std::string>& outText) noexcept {
+	return ReadNativeUiMessageFields(fields, nativeMessage, outTarget, outCommand, outText,
+	                                 [](std::string_view, std::string_view) noexcept { return true; });
 }
 
 }

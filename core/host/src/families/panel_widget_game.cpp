@@ -6,6 +6,7 @@
 
 #include "panel_widget_game.h"
 
+#include <openloader/core/native_ui_helpers.h>
 #include <openloader/runtime/resource_service.h>
 
 #include <climits>
@@ -13,6 +14,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace openloader::core {
@@ -389,40 +391,37 @@ private:
 
 class HostUiMessageReader final : public UiMessageReader {
 public:
-	explicit HostUiMessageReader(Binder& bind)
-		: target_(bind.Field("game.field.ui_message.target")), command_(bind.Field("game.field.ui_message.command")),
-		  text_(bind.Field("game.field.ui_message.text")), hasText_(bind.Field("game.field.ui_message.has_text")),
-		  nameSize_(bind.Const("game.const.ui_message_name_size")) {}
+	explicit HostUiMessageReader(Binder& bind) {
+		fields_.targetOffset  = bind.Field("game.field.ui_message.target");
+		fields_.commandOffset = bind.Field("game.field.ui_message.command");
+		fields_.textOffset    = bind.Field("game.field.ui_message.text");
+		fields_.hasTextOffset = bind.Field("game.field.ui_message.has_text");
+		fields_.nameSize      = bind.Const("game.const.ui_message_name_size");
+		fields_.hasTextBound  = true;
+		fields_.bound         = true;
+	}
 
-	[[nodiscard]] bool Read(void* nativeMessage, UiMessage& message) noexcept override {
-		try {
-			if (nativeMessage == nullptr || !Name(nativeMessage, target_, message.target) || !Name(nativeMessage, command_, message.command)) {
-				return false;
-			}
-			message.text.reset();
-			if (core::Read<uint8_t>(nativeMessage, hasText_) == 1) {
-				if (const auto text = core::Read<const char*>(nativeMessage, text_); text != nullptr) {
-					message.text = text;
-				}
-			}
-			return true;
-		} catch (...) {
+	[[nodiscard]] bool Read(void* nativeMessage, UiMessage& message,
+	                        UiMessageNeedTextFn needText = nullptr) noexcept override {
+		if (nativeMessage == nullptr) {
 			return false;
 		}
+		bool ok = false;
+		if (!TryRunSeh(faulted_, [&]() {
+			    ok = ReadNativeUiMessageFields(
+			        fields_, nativeMessage, message.target, message.command, message.text,
+			        [needText](std::string_view target, std::string_view command) noexcept {
+				        return needText == nullptr || needText(target, command);
+			        });
+		    })) {
+			return false;
+		}
+		return ok;
 	}
 
 private:
-	bool Name(const void* message, size_t offset, std::string& out) const {
-		const char* name = reinterpret_cast<const char*>(static_cast<const uint8_t*>(message) + offset);
-		const size_t size = strnlen(name, nameSize_);
-		if (size == nameSize_) {
-			return false;
-		}
-		out.assign(name, size);
-		return true;
-	}
-
-	size_t target_, command_, text_, hasText_, nameSize_;
+	NativeUiMessageFieldOffsets fields_ {};
+	bool                        faulted_ = false;
 };
 
 }

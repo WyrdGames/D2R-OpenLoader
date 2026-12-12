@@ -151,22 +151,6 @@ constexpr int32_t kSecondaryPosX   = 17;
 constexpr int32_t kSecondaryPosY   = 1865;
 constexpr size_t  kRecentUiRows    = 5u;
 
-struct NativeUiMessageBinding {
-	size_t targetOffset  = 0;
-	size_t commandOffset = 0;
-	size_t textOffset    = 0;
-	size_t hasTextOffset = 0;
-	size_t nameSize      = 0;
-	bool   bound         = false;
-	bool   hasTextBound  = false;
-};
-
-struct DecodedUiMessage {
-	std::string target;
-	std::string command;
-	std::string text;
-};
-
 struct NativeButtonSyncState {
 	void* lastLabeledButton = nullptr;
 	bool  wasShown          = false;
@@ -175,56 +159,6 @@ struct NativeButtonSyncState {
 template <class T>
 void WriteNativeWidgetField(void* object, size_t offset, const T& value) noexcept {
 	std::memcpy(static_cast<uint8_t*>(object) + offset, &value, sizeof(value));
-}
-
-NativeUiMessageBinding ResolveNativeUiMessageBinding(const GameSymbols& symbols) noexcept {
-	NativeUiMessageBinding b {};
-	const auto             targetOffset  = symbols.Field("game.field.ui_message.target");
-	const auto             commandOffset = symbols.Field("game.field.ui_message.command");
-	const auto             textOffset    = symbols.Field("game.field.ui_message.text");
-	const auto             hasTextOffset = symbols.Field("game.field.ui_message.has_text");
-	const auto             nameSize      = symbols.Const("game.const.ui_message_name_size");
-	if (targetOffset && commandOffset && nameSize && *nameSize >= 32) {
-		b.targetOffset  = static_cast<size_t>(*targetOffset);
-		b.commandOffset = static_cast<size_t>(*commandOffset);
-		b.nameSize      = static_cast<size_t>(*nameSize);
-		b.bound         = true;
-	}
-	if (textOffset && hasTextOffset) {
-		b.textOffset    = static_cast<size_t>(*textOffset);
-		b.hasTextOffset = static_cast<size_t>(*hasTextOffset);
-		b.hasTextBound  = true;
-	}
-	return b;
-}
-
-bool ReadNativeUiMessageUnchecked(const NativeUiMessageBinding& b, const void* nativeMessage,
-                                  DecodedUiMessage& out) noexcept {
-	if (!b.bound || nativeMessage == nullptr) {
-		return false;
-	}
-	const auto* base    = static_cast<const char*>(nativeMessage);
-	const char* target  = base + b.targetOffset;
-	const char* command = base + b.commandOffset;
-	const size_t tLen   = strnlen(target, b.nameSize);
-	const size_t cLen   = strnlen(command, b.nameSize);
-	if (tLen == b.nameSize || cLen == b.nameSize) {
-		return false;
-	}
-	try {
-		out.target.assign(target, tLen);
-		out.command.assign(command, cLen);
-		out.text.clear();
-		if (b.hasTextBound && detail::ReadNativeWidgetField<uint8_t>(nativeMessage, b.hasTextOffset) == 1u) {
-			if (const auto* text = detail::ReadNativeWidgetField<const char*>(nativeMessage, b.textOffset);
-			    text != nullptr) {
-				out.text.assign(text, strnlen(text, 256u));
-			}
-		}
-		return true;
-	} catch (...) {
-		return false;
-	}
 }
 
 void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, NativeButtonSyncState& state,
@@ -444,7 +378,7 @@ public:
 			CopyStringToBuf(joinBuf_, "127.0.0.1:4000");
 		}
 		widgetBindings_  = ResolveNativeUiWidgetBindings(symbols_);
-		messageBindings_ = ResolveNativeUiMessageBinding(symbols_);
+		messageBindings_ = BindNativeUiMessageFields(symbols_);
 		g_activeMultiplayerUi.store(this, std::memory_order_release);
 	}
 
@@ -614,13 +548,19 @@ public:
 	}
 
 	bool onUiMessage(void* nativeMessage) noexcept override {
-		if (nativeMessageFaulted_ || !messageBindings_.bound) {
+		if (nativeMessageFaulted_ || !messageBindings_.bound || nativeMessage == nullptr) {
 			return false;
 		}
-		DecodedUiMessage decoded {};
-		bool             readOk = false;
-		if (!TryRunSeh(nativeMessageFaulted_,
-		               [&]() { readOk = ReadNativeUiMessageUnchecked(messageBindings_, nativeMessage, decoded); })) {
+		UiMessage decoded {};
+		bool      readOk = false;
+		if (!TryRunSeh(nativeMessageFaulted_, [&]() {
+			    readOk = ReadNativeUiMessageFields(
+					messageBindings_, nativeMessage, decoded.target, decoded.command, decoded.text,
+					[](std::string_view target, std::string_view command) noexcept {
+						return (target == "PanelManager" && command == "OpenPanel")
+						       || target == "OpenLoaderMultiplayer";
+					});
+		    })) {
 			log_.Write(LogLevel::Warn,
 			           "Native Multiplayer UI message filter faulted; disabling for the rest of this session.");
 			return false;
@@ -640,10 +580,9 @@ public:
 		}
 
 		constexpr std::string_view kRoutedPrefix = "OLMultiplayer:";
-		if (decoded.target == "PanelManager" && decoded.command == "OpenPanel"
-		    && decoded.text.size() >= kRoutedPrefix.size()
-		    && decoded.text.compare(0, kRoutedPrefix.size(), kRoutedPrefix) == 0) {
-			HandleMultiplayerMessage(std::string_view(decoded.text).substr(kRoutedPrefix.size()), {});
+		if (decoded.target == "PanelManager" && decoded.command == "OpenPanel" && decoded.text
+		    && decoded.text->starts_with(kRoutedPrefix)) {
+			HandleMultiplayerMessage(std::string_view(*decoded.text).substr(kRoutedPrefix.size()), {});
 			return true;
 		}
 
@@ -651,7 +590,7 @@ public:
 			return false;
 		}
 
-		HandleMultiplayerMessage(decoded.command, decoded.text);
+		HandleMultiplayerMessage(decoded.command, decoded.text ? std::string_view(*decoded.text) : std::string_view {});
 		return true;
 	}
 
@@ -1248,7 +1187,7 @@ private:
 	bool                                  nativeMessageFaulted_ = false;
 	bool                                  modalPanelFaulted_    = false;
 	NativeUiWidgetBindings                widgetBindings_ {};
-	NativeUiMessageBinding                messageBindings_ {};
+	NativeUiMessageFieldOffsets           messageBindings_ {};
 	NativeButtonSyncState                 nativeSync_ {};
 	void*                                 lastSyncedPanel_  = nullptr;
 	bool                                  modalUiDirty_     = false;
