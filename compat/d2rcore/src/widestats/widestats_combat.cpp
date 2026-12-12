@@ -16,12 +16,6 @@
 
 using namespace ws;
 
-/* The damage block's per-stat values; an unbound block reads as zero. */
-static int32_t dmg_stat(const void* d, uint32_t s) {
-    const int32_t* base = cfld_ptr<int32_t>(d, g_ws.f_dmg_stat_base);
-    return base ? base[s] : 0;
-}
-
 /* 1298 */ static int32_t AssignWideMissileDamage(void* /*owner*/, void* missile,
                                                  void* d, int32_t level) {
     if (!missile || unit_type(missile) != g_ws.c_UnitTypeMissile) return 0;
@@ -30,17 +24,14 @@ static int32_t dmg_stat(const void* d, uint32_t s) {
     void* mlist = unit_statList(missile);
     if (!mlist) return 0;
     list_set(dc, mlist, 12, 0, level, nullptr);
-    static const uint32_t stats1[] = {21, 22, 48, 49, 315};
-    for (uint32_t s : stats1) {
-        int32_t v = dmg_stat(d, s);
-        list_set(dc, mlist, s, 0, v, nullptr);
+    const int32_t* base = cfld_ptr<int32_t>(d, g_ws.f_dmg_stat_base);
+    static constexpr uint32_t kMissileDamageStats[16] = {
+        21, 22, 48, 49, 315, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 326
+    };
+    for (size_t i = 0; i < 16; ++i) {
+        int32_t v = base ? base[i] : 0;
+        list_set(dc, mlist, kMissileDamageStats[i], 0, v, nullptr);
     }
-    for (uint32_t s = 50; s <= 59; ++s) {
-        int32_t v = dmg_stat(d, s);
-        list_set(dc, mlist, s, 0, v, nullptr);
-    }
-    list_set(dc, mlist, 326, 0,
-             dmg_stat(d, 326), nullptr);
     return 1;
 }
 
@@ -102,6 +93,7 @@ static void log_line(const char* line) {
     if (dt != g_ws.c_UnitTypePlayer && dt != g_ws.c_UnitTypeMonster) return 0;
 
     int32_t hp = eff_read(unit_statList(defender), 6, 0);
+    if (hp <= 0) return 0;
     int32_t divisor;
     if (dt == g_ws.c_UnitTypePlayer)
         divisor = g_ws.c_CrushingBlowPlayerDivisor;
@@ -110,16 +102,18 @@ static void log_line(const char* line) {
 
     if (divisor <= 0) return 0;
     int32_t base = hp / divisor;
-    int32_t resistPct = cfld<int32_t>(d, g_ws.f_dmg_physResist);
-    int32_t dmg_val = base - base * resistPct / 100;
-    if (cfld<int32_t>(d, g_ws.f_dmg_floorFlag) && dmg_val < 256)
-        dmg_val = 256;
+    int32_t resistPct = eff_read(unit_statList(defender), 36, 0);
+    if (resistPct > 100) resistPct = 100;
+    int32_t appliedResist = resistPct > 0 ? resistPct : 0;
+    int32_t dmg_val = appliedResist > 0
+        ? static_cast<int32_t>(base - static_cast<int64_t>(base) * appliedResist / 100)
+        : base;
 
-    int32_t newLife = hp - dmg_val;
+    int32_t newLife = std::max(0, hp - dmg_val);
     unit_set(defender, 6, 0, newLife);
 
     LogWideCrushingBlow(nullptr, attacker, defender, divisor, base,
-                        resistPct, dmg_val, 1);
+                        appliedResist, dmg_val, 1);
     return static_cast<uint64_t>(dmg_val);
 }
 
@@ -184,9 +178,8 @@ static void log_line(const char* line) {
     case 204: {
         if (!source) return;
         if (unit_type(unit) != g_ws.c_UnitTypePlayer) return;
-        int32_t shift = g_ws.fn_ChargeLayerShift(dc);
-        int32_t mask = g_ws.fn_ChargeLayerMask(dc);
-        if (shift < 1 || shift > 8 || mask != ((1 << shift) - 1)) return;
+        int32_t shift = 0, mask = 0;
+        if (!charge_split(dc, &shift, &mask)) return;
         int32_t skillId = static_cast<int32_t>(l >> shift);
         void* srow = g_ws.fn_SkillRow(dc, skillId);
         if (!srow) return;
@@ -346,7 +339,7 @@ static void rescale_current_vital(void* unit, uint32_t maxStat, int32_t oldMax, 
             uint32_t s = stat_of(arr.data[i].key);
             uint32_t l = layer_of(arr.data[i].key);
             void* row = g_ws.fn_ItemStatCostRow(dc, s);
-            const char* name = row ? cfld<const char*>(row, g_ws.f_isc_name) : nullptr;
+            const char* name = isc_stat_name(dc, s);
             int32_t v = arr.data[i].value >> (row ? cfld<uint8_t>(row, g_ws.f_isc_valShift) : 0);
             if (l != 0)
                 std::snprintf(line, sizeof(line), "%s (%u) %d",

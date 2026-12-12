@@ -132,7 +132,7 @@ struct WorldBindings {
     void* (*get_player_data)(void*);
     int   (*unit_has_state)(void*, int32_t);
     void* (*get_state_stat_list)(void*, int32_t);
-    int32_t (*get_stat_in_list)(int32_t, void*, int32_t, int32_t);
+    int32_t (*get_stat_in_list)(uint8_t, void*, uint32_t, uint32_t);
     void  (*send_to_client)(void*, const void*, int32_t);
     void  (*set_portal_owner_name)(void*, const void*);
     void  (*client_link_portal_owner)(uint32_t, uint32_t, uint32_t);
@@ -698,10 +698,10 @@ void WORLD_SendLinkTownPortal16(void* game, void* client, uint32_t portalId,
     if (g_wb.unit_has_state(owner, static_cast<int32_t>(g_wb.c_state_portal_flag))) {
         void* list = g_wb.get_state_stat_list(
             owner, static_cast<int32_t>(g_wb.c_state_portal_flag));
-        if (list) {
+        if (list && g_wb.get_stat_in_list) {
             uint8_t gv = fld<uint8_t>(game, g_wb.f_game_game_version);
             int32_t val = g_wb.get_stat_in_list(
-                gv, list, static_cast<int32_t>(g_wb.c_stat_portal_flag), 0);
+                gv, list, static_cast<uint32_t>(g_wb.c_stat_portal_flag), 0u);
             flag = static_cast<uint8_t>(val);
         }
     }
@@ -857,7 +857,10 @@ extern "C" void ol_cr_register_world(ol_cr_export_table_t* exports,
     g_wb.get_player_data = reinterpret_cast<decltype(g_wb.get_player_data)>(get_fn("game.fn.get_player_data"));
     g_wb.unit_has_state = reinterpret_cast<decltype(g_wb.unit_has_state)>(get_fn("game.fn.unit_has_state"));
     g_wb.get_state_stat_list = reinterpret_cast<decltype(g_wb.get_state_stat_list)>(get_fn("game.fn.get_state_stat_list"));
-    g_wb.get_stat_in_list = reinterpret_cast<decltype(g_wb.get_stat_in_list)>(get_fn("game.fn.get_stat_in_list"));
+    void* get_stat_in_list_fn = get_fn("game.fn.get_stat_in_list");
+    if (!get_stat_in_list_fn && exports)
+        get_stat_in_list_fn = ol_cr_export_table_find_by_ordinal(exports, 1241);
+    g_wb.get_stat_in_list = reinterpret_cast<decltype(g_wb.get_stat_in_list)>(get_stat_in_list_fn);
     g_wb.send_to_client = reinterpret_cast<decltype(g_wb.send_to_client)>(get_fn("game.fn.send_to_client"));
     g_wb.set_portal_owner_name = reinterpret_cast<decltype(g_wb.set_portal_owner_name)>(get_fn("game.fn.set_portal_owner_name"));
     g_wb.client_link_portal_owner = reinterpret_cast<decltype(g_wb.client_link_portal_owner)>(get_fn("game.fn.client_link_portal_owner"));

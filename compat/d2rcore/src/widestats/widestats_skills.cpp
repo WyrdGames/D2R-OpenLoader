@@ -131,6 +131,18 @@ using namespace ws;
     return -1;
 }
 
+static void push_cooldown_report(const uint8_t rec[16]) {
+    CooldownVec* vec = g_ws.var_CooldownReportVec;
+    if (!vec || g_ws.layoutBlocker) return;
+    try {
+        if (vec->count >= capacity_size(vec->capacity))
+            grow_storage(vec->data, vec->count, vec->capacity);
+        std::memcpy(&vec->data[vec->count], rec, 16);
+        ++vec->count;
+    } catch (const std::bad_alloc&) {
+    }
+}
+
 /* 1317 */ static void AppendWideClientCooldowns(uint8_t /*dc*/, void* u) {
     if (!u || g_ws.c_CooldownFrameDivisor <= 0) return;
     void* cdList = g_ws.fn_FindStateList(u, 185);
@@ -147,7 +159,7 @@ using namespace ws;
         std::memcpy(&rec[4], &skillId, 4);
         int32_t remaining = (base.data[i].value - curFrame) / g_ws.c_CooldownFrameDivisor;
         std::memcpy(&rec[8], &remaining, 4);
-        g_ws.fn_PushCooldownReport(nullptr, rec);
+        push_cooldown_report(rec);
     }
 }
 
@@ -165,7 +177,7 @@ using namespace ws;
         std::memcpy(&rec[4], &skillId, 4);
         int32_t remaining = base.data[i].value - frame;
         std::memcpy(&rec[8], &remaining, 4);
-        g_ws.fn_PushCooldownReport(nullptr, rec);
+        push_cooldown_report(rec);
     }
 }
 
@@ -501,8 +513,12 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
             add = cfld<int32_t>(srow, g_ws.f_skillrow_costAdd);
             scale = 4096;
         } else {
-            if (mode == 4)
-                v = g_ws.fn_DecodePackedStatCoord(static_cast<int32_t>(v));
+            if (mode == 4) {
+                uint32_t period = 0;
+                int32_t mn = 0, mx = 0;
+                g_ws.fn_TimeBasedStatValue(static_cast<uint32_t>(v), 0, 0, &period, &mn, &mx);
+                v = (static_cast<int64_t>(mn) + mx) / 2;
+            }
             mult = cfld<int32_t>(row, g_ws.f_isc_priceMultiply);
             add = cfld<int32_t>(row, g_ws.f_isc_priceAdd);
         }
@@ -575,7 +591,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
             int32_t maxdur = read_with_fmin(ilist, 73, 0, dc, true);
             if (dur != maxdur) needs = true;
         }
-        if (!needs && g_ws.fn_StackRefillContext && g_ws.fn_StackRefillContext(u)) {
+        if (!needs && g_ws.fn_StackRefillContext && g_ws.fn_StackRefillContext(item)) {
             if (void* irow = items_row(item)) {
                 int32_t cap = std::min(cfld<int32_t>(irow, g_ws.f_itemsrow_maxStack) +
                                            eff_read(ilist, 254, 0),

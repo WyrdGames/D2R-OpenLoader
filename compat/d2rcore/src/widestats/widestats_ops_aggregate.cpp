@@ -12,32 +12,15 @@ namespace ws {
 
 namespace {
 
-inline int32_t wrap_add32(int32_t a, int32_t b) {
-    return static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b));
-}
-
-inline int32_t wrap_sub32(int32_t a, int32_t b) {
-    return static_cast<int32_t>(static_cast<uint32_t>(a) - static_cast<uint32_t>(b));
-}
+inline int32_t clamp32(int64_t v) { return static_cast<int32_t>(saturate32(v)); }
 
 inline int32_t sat_add32(int32_t a, int32_t b) {
-    return static_cast<int32_t>(saturate32(static_cast<int64_t>(a) + b));
+    return clamp32(static_cast<int64_t>(a) + b);
 }
-
-inline int32_t add_stat(int32_t v, int32_t term, uint32_t s) {
-    return stat_in_6_11(s) ? sat_add32(v, term) : wrap_add32(v, term);
-}
-
-inline int32_t clamp32(int64_t v) { return static_cast<int32_t>(saturate32(v)); }
 
 // Shift counts wrap like the hardware shift the original uses.
 inline int32_t sar32(int32_t v, uint32_t count) { return v >> (count & 31u); }
 inline int64_t sar64(int64_t v, uint32_t count) { return v >> (count & 63u); }
-
-// Unsigned multiply keeps the 32-bit wrap without signed-overflow UB.
-inline int32_t mul32(int32_t a, int32_t b) {
-    return static_cast<int32_t>(static_cast<uint32_t>(a) * static_cast<uint32_t>(b));
-}
 
 // The entry of the list's effective array (full when extended, else base), or null.
 const WideEntry* eff_find(void* list, uint64_t key) {
@@ -59,14 +42,14 @@ bool unit_is_player_or_monster(void* unit) {
 }
 
 int32_t modifiers_sum(void* list, uint64_t key, int32_t v, const void* row) {
-    const uint32_t s = stat_of(key);
+    int64_t sum = v;
     const bool dmgRel = is_damage_related(row);
     for (void* mod = sl_firstMod(list); mod; mod = sl_next(mod)) {
         if (dmgRel && (sl_flags(mod) & g_ws.c_SlInactive)) continue;
         const WideEntry* e = eff_find(mod, key);
-        v = add_stat(v, e ? e->value : 0, s);
+        if (e) sum += e->value;
     }
-    return v;
+    return clamp32(sum);
 }
 
 // Ops 1, 11, 13: the input is a percentage of a base (the item's own base for an item owner).
@@ -129,11 +112,9 @@ int32_t op_scaled_input(const OpCtx& ctx, void* list, uint64_t key, const OpInpu
     if (m <= 0) return v;
 
     const int32_t sv = op_aggregate(ctx, list, make_key(in.stat, 0));
-    const int32_t p = stat_in_6_11(s)
-        ? clamp32(sar64(static_cast<int64_t>(sv) * m, in.param))
-        : sar32(mul32(sv, m), in.param);
+    const int32_t p = clamp32(sar64(static_cast<int64_t>(sv) * m, in.param));
     if (in.op == 3 || in.op == 5) return add_percent_of(v, p, pctBase, s);
-    return add_stat(v, p, s);
+    return sat_add32(v, p);
 }
 
 // Ops 6, 7: a time-of-day value of the input, flat (6) or as a percentage of the running value (7).
@@ -149,7 +130,7 @@ int32_t op_timed_input(const OpCtx& ctx, void* list, uint64_t key, const OpInput
     const int32_t day = g_ws.fn_TimeOfDay(act, &time);
     const int32_t p = g_ws.fn_TimeBasedStatValue(static_cast<uint32_t>(sv), day, time, nullptr, nullptr, nullptr);
     const uint32_t s = stat_of(key);
-    return in.op == 7 ? add_percent_of(v, p, v, s) : add_stat(v, p, s);
+    return in.op == 7 ? add_percent_of(v, p, v, s) : sat_add32(v, p);
 }
 
 // Ops 8, 9: a player's per-point gain (mana per energy, life or stamina per vitality) on points above the base.
@@ -165,10 +146,8 @@ int32_t op_charstats_input(const OpCtx& ctx, void* list, uint64_t key, const OpI
     const int32_t f = in.op == 8 ? cfld<uint8_t>(cs, g_ws.f_charstats_manaPerMagic)
                     : s == 11    ? cfld<uint8_t>(cs, g_ws.f_charstats_staminaPerVit)
                                  : cfld<uint8_t>(cs, g_ws.f_charstats_lifePerVit);
-    const int32_t diff = wrap_sub32(sv, sb);
-    if (stat_in_6_11(s))
-        return sat_add32(v, clamp32(static_cast<int64_t>(f) * diff * 64));
-    return wrap_add32(v, mul32(mul32(diff, f), 64));
+    const int64_t diff = static_cast<int64_t>(sv) - sb;
+    return clamp32(static_cast<int64_t>(v) + static_cast<int64_t>(f) * diff * 64);
 }
 
 } // namespace
@@ -207,24 +186,12 @@ int32_t op_aggregate(const OpCtx& ctx, void* list, uint64_t key) {
     return v;
 }
 
-int32_t add_percent(int32_t v, int32_t sv, int32_t base, uint32_t stat) {
-    if (stat_in_6_11(stat))
-        return sat_add32(v, clamp32(static_cast<int64_t>(sv) * base / 100));
-    if (base > 0x100000)
-        return wrap_add32(v, mul32(sv, base / 100));
-    if (sv <= 0x10000)
-        return wrap_add32(v, mul32(sv, base) / 100);
-    return wrap_add32(v, mul32(static_cast<int32_t>(static_cast<uint32_t>(sv) / 100u), base));
+int32_t add_percent(int32_t v, int32_t sv, int32_t base, uint32_t) {
+    return clamp32(static_cast<int64_t>(v) + static_cast<int64_t>(sv) * base / 100);
 }
 
-int32_t add_percent_of(int32_t v, int32_t p, int32_t base, uint32_t stat) {
-    if (stat_in_6_11(stat))
-        return sat_add32(v, clamp32(static_cast<int64_t>(p) * base / 100));
-    if (base > 0x100000)
-        return wrap_add32(v, mul32(p, base / 100));
-    if (p <= 0x10000)
-        return wrap_add32(v, mul32(p, base) / 100);
-    return wrap_add32(v, mul32(static_cast<int32_t>(static_cast<uint32_t>(p) / 100u), base));
+int32_t add_percent_of(int32_t v, int32_t p, int32_t base, uint32_t) {
+    return clamp32(static_cast<int64_t>(v) + static_cast<int64_t>(p) * base / 100);
 }
 
 } // namespace ws
