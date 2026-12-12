@@ -7,6 +7,7 @@
 #include <openloader/api/fault_capture.h>
 #include <openloader/api.h>
 #include <openloader/core/manifest.h>
+#include <openloader/presentation.h>
 
 // Calls into plugin code with a structured-exception guard. These live in
 // their own translation unit so no C++ object needs unwinding inside __try.
@@ -26,6 +27,8 @@ CallStatus GuardedOpenQuery(ol_plugin_query_fn query, OpenManifestCopy* copy) no
 CallStatus GuardedOpenLoad(ol_plugin_load_fn load, const ol_load_params* params, ol_result* result) noexcept;
 CallStatus GuardedOpenUnload(ol_plugin_unload_fn unload, ol_plugin self) noexcept;
 CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, void* userData, api::FaultCapture* fault) noexcept;
+CallStatus GuardedOverlayDraw(ol_draw_fn callback, const ol_draw_context* dc, void* userData, api::FaultCapture* fault) noexcept;
+CallStatus GuardedFreeLibrary(void* module) noexcept;
 
 // Exception code captured by the most recent fault on this thread. For a message about a guard that just returned
 // Faulted; the crash dump never reads it.

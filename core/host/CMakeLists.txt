@@ -168,6 +168,12 @@ ol_add_open_fixture(open_event_fault_multi OPEN_ID="open.emulti" OPEN_EVENT=1 OP
 ol_add_open_fixture(open_second OPEN_ID="open.second" OPEN_SECOND=1)
 ol_add_open_fixture(open_nested_fault OPEN_ID="open.nested" OPEN_NESTED=1)
 ol_add_open_fixture(open_load_nested_fault OPEN_ID="open.lnested" OPEN_NESTED=2)
+ol_add_open_fixture(open_frame_ok OPEN_ID="open.frame.ok" OPEN_FRAME=1)
+ol_add_open_fixture(open_frame_fault OPEN_ID="open.frame.fault" OPEN_FRAME=2)
+ol_add_open_fixture(open_overlay_ok OPEN_ID="open.overlay.ok" OPEN_OVERLAY=1)
+ol_add_open_fixture(open_overlay_fault OPEN_ID="open.overlay.fault" OPEN_OVERLAY=2)
+ol_add_open_fixture(open_config OPEN_ID="open.config" OPEN_CONFIG=1)
+ol_add_open_fixture(open_unload_fault OPEN_ID="open.unload.fault" OPEN_UNLOAD_FAULT=1)
 
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
@@ -175,7 +181,7 @@ foreach(name IN LISTS D2RL_FIXTURES OL_OPEN_FIXTURES)
     string(APPEND fixture_lines "#define FIXTURE_DLL_${name} L\"$<TARGET_FILE:d2rl_fixture_${name}>\"\n")
 endforeach()
 # The shipped Open API plugins, loaded as they are built.
-foreach(plugin IN ITEMS openloader-lua openloader-menu)
+foreach(plugin IN ITEMS openloader-lua openloader-menu sample_client_hud)
     if(TARGET ${plugin})
         string(MAKE_C_IDENTIFIER "${plugin}" macro)
         string(APPEND fixture_lines "#define REAL_PLUGIN_${macro} L\"$<TARGET_FILE:${plugin}>\"\n")
@@ -192,7 +198,7 @@ target_compile_definitions(ol_core_plugin_tests PRIVATE
 foreach(name IN LISTS D2RL_FIXTURES OL_OPEN_FIXTURES)
     add_dependencies(ol_core_plugin_tests d2rl_fixture_${name})
 endforeach()
-foreach(plugin IN ITEMS openloader-lua openloader-menu)
+foreach(plugin IN ITEMS openloader-lua openloader-menu sample_client_hud)
     if(TARGET ${plugin})
         add_dependencies(ol_core_plugin_tests ${plugin})
     endif()
@@ -245,6 +251,13 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_event_fault_gameplay
     open_api_event_fault_stops_ui_callbacks
     open_api_real_plugins
+    unreadable_dll_fails
+    open_api_game_frame_fault
+    open_api_overlay_fault
+    open_api_config
+    open_api_unload_fault
+    open_api_capabilities
+    host_session_open_lifecycle
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)
     add_test(NAME ol_core_plugin_${scenario} COMMAND ol_core_plugin_tests ${scenario})

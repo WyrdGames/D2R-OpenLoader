@@ -104,6 +104,21 @@ int32_t OL_CALL FakeGetMode(uint32_t* outMode, void*) OL_NOEXCEPT {
 	return OL_OK;
 }
 
+int32_t OL_CALL FakeCreateOverlay(const char*, uint32_t, ol_ui_overlay_id* outId, void*) OL_NOEXCEPT {
+	static std::atomic<uint64_t> next {1};
+	if (g_backend != nullptr) g_backend->Called();
+	*outId = next++;
+	return OL_OK;
+}
+
+int32_t OL_CALL FakeDestroyOverlay(ol_ui_overlay_id, void*) OL_NOEXCEPT {
+	if (g_backend != nullptr) {
+		g_backend->Called();
+		++g_backend->destroyed;
+	}
+	return OL_OK;
+}
+
 int32_t OL_CALL FakeSetEventMask(uint32_t mask, int32_t, void*) OL_NOEXCEPT {
 	if (g_backend != nullptr) {
 		g_backend->Called();
@@ -136,11 +151,13 @@ const ol_ui_ext_api* UiExtTable(const OpenServices& services) {
 
 ol_ui_backend MakeBackend() {
 	ol_ui_backend backend {};
-	backend.structSize   = OL_UI_BACKEND_V1_SIZE;
-	backend.createPanel  = FakeCreatePanel;
+	backend.structSize      = OL_UI_BACKEND_V1_SIZE;
+	backend.createPanel     = FakeCreatePanel;
 	backend.destroyPanel    = FakeDestroyPanel;
 	backend.setPanelVisible = FakeSetPanelVisible;
 	backend.getMode         = FakeGetMode;
+	backend.createOverlay   = FakeCreateOverlay;
+	backend.destroyOverlay  = FakeDestroyOverlay;
 	return backend;
 }
 
@@ -169,7 +186,7 @@ void TestUnknownServiceIds() {
 	for (const uint32_t id : {0u, 2u, 99u, 204u, 303u, 513u, 600u, 1002u, 0xFFFFu, 0xFFFFFFFFu}) {
 		CHECK(Query(services, id, OL_API_VERSION) == OL_ERR_NOT_FOUND);
 	}
-	for (const uint32_t id : {static_cast<uint32_t>(OL_SERVICE_HOOKS), static_cast<uint32_t>(OL_SERVICE_OVERLAY),
+	for (const uint32_t id : {static_cast<uint32_t>(OL_SERVICE_HOOKS),
 	                          static_cast<uint32_t>(OL_SERVICE_GAMEPLAY), static_cast<uint32_t>(OL_SERVICE_GAMEPLAY + 4u),
 	                          static_cast<uint32_t>(OL_SERVICE_GAMEPLAY + 12u), static_cast<uint32_t>(OL_SERVICE_RESEARCH),
 	                          static_cast<uint32_t>(OL_SERVICE_AUTOMAP)}) {
@@ -179,6 +196,8 @@ void TestUnknownServiceIds() {
 	const void* table = nullptr;
 	CHECK(Query(services, OL_SERVICE_CORE, OL_API_VERSION, &table) == OL_OK);
 	CHECK(table == &session.Table());
+	CHECK(Query(services, OL_SERVICE_OVERLAY, OL_OVERLAY_VERSION) == OL_OK);
+	CHECK(Query(services, OL_SERVICE_OVERLAY, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
 	CHECK(Query(services, OL_SERVICE_NET, OL_NET_VERSION_1_1) == OL_OK);
 	CHECK(Query(services, OL_SERVICE_NET, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
 }
@@ -583,6 +602,198 @@ void TestUiExtStoppedPluginIsDrained() {
 	g_backend = nullptr;
 }
 
+void TestOverlayAndCapabilities() {
+	UiHost ui_host;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+	CHECK((services.Capabilities() & (OL_CAP_UI | OL_CAP_UI_EXT | OL_CAP_DIRECT_JOIN | OL_CAP_HOOKS)) == 0);
+
+	const void* table = nullptr;
+	CHECK(services.Query(OL_SERVICE_OVERLAY, OL_OVERLAY_VERSION, &table) == OL_OK);
+	const auto* overlay = static_cast<const ol_overlay_api*>(table);
+	CHECK(overlay != nullptr);
+	if (overlay == nullptr) return;
+
+	struct DrawLog {
+		int calls = 0;
+		bool apiNonNull = false;
+		uint64_t lastFrame = 0;
+	} drawLog;
+	ol_overlay_desc desc {};
+	desc.structSize = OL_OVERLAY_DESC_V1_SIZE;
+	desc.layer = OL_LAYER_HUD;
+	desc.name = "test.hud";
+	desc.draw = [](const ol_draw_context* dc, void* ud) OL_NOEXCEPT {
+		auto* log = static_cast<DrawLog*>(ud);
+		++log->calls;
+		log->apiNonNull = dc != nullptr && dc->api != nullptr && dc->api->fillRect != nullptr && dc->api->drawText != nullptr;
+		if (dc != nullptr) {
+			log->lastFrame = dc->frameIndex;
+			if (dc->api != nullptr && dc->api->fillRect != nullptr) {
+				dc->api->fillRect(dc, ol_rect {0, 0, 10, 10}, OL_COLOR_ARGB(255, 255, 255, 255));
+			}
+		}
+	};
+	desc.userData = &drawLog;
+	const ol_plugin self {41};
+	ol_overlay handle {};
+	CHECK(overlay->addOverlay(self, &desc, &handle) == OL_OK);
+	services.RunOverlayFrame(7, 1920, 1080);
+	CHECK(drawLog.calls == 1 && drawLog.apiNonNull && drawLog.lastFrame == 7);
+
+	services.RemovePlugin(self);
+	services.RunOverlayFrame(8, 1920, 1080);
+	CHECK(drawLog.calls == 1);
+
+	const ol_ui_backend uiBackend = MakeBackend();
+	services.BindUi(&uiBackend, nullptr, ui_host.Binding());
+	CHECK(services.Capabilities() == (OL_CAP_OVERLAY | OL_CAP_UI | OL_CAP_UI_THREAD));
+
+	const ol_ui_ext_backend extBackend = MakeExtBackend();
+	CHECK(services.BindUiExt(&extBackend, nullptr, ui_host.Binding()) == OL_OK);
+	CHECK(services.Capabilities() == (OL_CAP_OVERLAY | OL_CAP_UI | OL_CAP_UI_EXT | OL_CAP_UI_THREAD));
+
+	services.BindUi(nullptr, nullptr, ui_host.Binding());
+	CHECK(services.Capabilities() == (OL_CAP_OVERLAY | OL_CAP_UI_EXT | OL_CAP_UI_THREAD));
+	CHECK(services.BindUiExt(nullptr, nullptr, ui_host.Binding()) == OL_OK);
+	CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+}
+
+void TestOverlayQuiesceAndUiThreadDestroy() {
+	UiHost ui_host;
+	BackendLog log;
+	g_backend = &log;
+
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	services.Connect(session);
+	const ol_ui_backend backend = MakeBackend();
+	services.BindUi(&backend, nullptr, ui_host.Binding());
+
+	const void* table = nullptr;
+	CHECK(services.Query(OL_SERVICE_OVERLAY, OL_OVERLAY_VERSION, &table) == OL_OK);
+	const auto* overlay = static_cast<const ol_overlay_api*>(table);
+	CHECK(overlay != nullptr);
+	if (overlay == nullptr) {
+		g_backend = nullptr;
+		return;
+	}
+
+	struct Gate {
+		std::promise<void> entered;
+		std::promise<void> release;
+		std::shared_future<void> waitRelease;
+		std::atomic<int> calls {0};
+		Gate() : waitRelease(release.get_future().share()) {}
+	} gate;
+
+	ol_overlay_desc desc {};
+	desc.structSize = OL_OVERLAY_DESC_V1_SIZE;
+	desc.layer      = OL_LAYER_HUD;
+	desc.name       = "quiesce.hud";
+	desc.draw       = [](const ol_draw_context*, void* ud) OL_NOEXCEPT {
+		auto* g = static_cast<Gate*>(ud);
+		++g->calls;
+		g->entered.set_value();
+		g->waitRelease.wait();
+	};
+	desc.userData = &gate;
+
+	const ol_plugin self {55};
+	ol_overlay handle {};
+	CHECK(overlay->addOverlay(self, &desc, &handle) == OL_OK);
+
+	auto enteredFuture = gate.entered.get_future();
+	std::thread worker([&] {
+		enteredFuture.wait();
+		CHECK(!session.onPluginIdle(self));
+		session.DetachPlugin(self);
+		CHECK(session.DetachedCount() == 1);
+		CHECK(log.destroyed == 0);
+		CHECK(log.offThread == 0);
+		ol_overlay late {};
+		CHECK(overlay->addOverlay(self, &desc, &late) == OL_ERR_STALE_HANDLE);
+		gate.release.set_value();
+	});
+
+	services.RunOverlayFrame(1, 1280, 720);
+	worker.join();
+
+	CHECK(gate.calls == 1);
+	CHECK(session.onPluginIdle(self));
+	CHECK(session.DetachedCount() == 0);
+	CHECK(log.destroyed == 0);
+	ui_host.Run();
+	CHECK(log.destroyed == 1);
+	CHECK(log.offThread == 0);
+
+	services.RunOverlayFrame(2, 1280, 720);
+	CHECK(gate.calls == 1);
+	g_backend = nullptr;
+}
+
+void TestOverlayFaultIsolation() {
+	UiHost ui_host;
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	services.Connect(session);
+
+	const void* table = nullptr;
+	CHECK(services.Query(OL_SERVICE_OVERLAY, OL_OVERLAY_VERSION, &table) == OL_OK);
+	const auto* overlay = static_cast<const ol_overlay_api*>(table);
+	CHECK(overlay != nullptr);
+	if (overlay == nullptr) return;
+
+	struct State {
+		bool shouldFault = false;
+		int calls = 0;
+	};
+	State bad {true, 0};
+	State good {false, 0};
+	std::vector<uint64_t> faultedOwners;
+
+	services.SetOverlayCallbackGuard(
+	    [](ol_draw_fn cb, const ol_draw_context* dc, void* ud, openloader::api::FaultCapture* fault) noexcept {
+		    auto* st = static_cast<State*>(ud);
+		    cb(dc, ud);
+		    if (st->shouldFault) {
+			    fault->code = 0xC0000005u;
+			    return false;
+		    }
+		    return true;
+	    },
+	    [&](ol_plugin owner, const openloader::api::FaultCapture& fault) {
+		    CHECK(fault.code == 0xC0000005u);
+		    faultedOwners.push_back(owner.value);
+		    session.ClosePlugin(owner);
+	    });
+
+	auto draw = [](const ol_draw_context*, void* ud) OL_NOEXCEPT { ++static_cast<State*>(ud)->calls; };
+	ol_overlay_desc desc {};
+	desc.structSize = OL_OVERLAY_DESC_V1_SIZE;
+	desc.layer      = OL_LAYER_HUD;
+	desc.name       = "bad";
+	desc.draw       = draw;
+	desc.userData   = &bad;
+	ol_overlay hBad {};
+	CHECK(overlay->addOverlay(ol_plugin {10}, &desc, &hBad) == OL_OK);
+
+	desc.name     = "good";
+	desc.userData = &good;
+	ol_overlay hGood {};
+	CHECK(overlay->addOverlay(ol_plugin {11}, &desc, &hGood) == OL_OK);
+
+	services.RunOverlayFrame(1, 800, 600);
+	CHECK(bad.calls == 1);
+	CHECK(good.calls == 1);
+	CHECK(faultedOwners.size() == 1 && faultedOwners[0] == 10);
+
+	services.RunOverlayFrame(2, 800, 600);
+	CHECK(bad.calls == 1);
+	CHECK(good.calls == 2);
+}
+
 int main(int argc, char** argv) {
 	const std::vector<std::pair<const char*, void (*)()>> cases {
 	    {"unknown_service_ids", TestUnknownServiceIds},
@@ -596,6 +807,9 @@ int main(int argc, char** argv) {
 	    {"ui_ext_alone_rejects_worker_threads", TestUiExtAloneRejectsWorkerThreads},
 	    {"ui_ext_rebind_keeps_old_thread", TestUiExtRebindKeepsOldThread},
 	    {"ui_ext_stopped_plugin_is_drained", TestUiExtStoppedPluginIsDrained},
+	    {"overlay_and_capabilities", TestOverlayAndCapabilities},
+	    {"overlay_quiesce_and_ui_thread_destroy", TestOverlayQuiesceAndUiThreadDestroy},
+	    {"overlay_fault_isolation", TestOverlayFaultIsolation},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

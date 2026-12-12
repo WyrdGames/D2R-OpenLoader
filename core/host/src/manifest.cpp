@@ -67,52 +67,127 @@ ProbeResult Outcome(ProbeOutcome outcome, std::string title, std::string detail)
 	return result;
 }
 
-// Reads the export name table of an image-layout resource mapping; every RVA is checked against SizeOfImage.
-bool ImageExportsName(HMODULE mapping, const char* name) noexcept {
-	const auto* base = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(mapping) & ~uintptr_t {3});
-	const auto* dos  = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+const uint8_t* ResolvePeRva(const uint8_t* base, bool isDatafile, uint32_t imageSize, uint32_t sizeOfHeaders,
+                            size_t mappedSize, const IMAGE_SECTION_HEADER* sections, uint16_t sectionCount,
+                            uint64_t rva, uint64_t size) noexcept {
+	if (!isDatafile) {
+		return (rva <= imageSize && size <= imageSize - rva) ? base + rva : nullptr;
+	}
+	if (rva < sizeOfHeaders && size <= sizeOfHeaders - rva && rva <= mappedSize && size <= mappedSize - rva) {
+		return base + rva;
+	}
+	for (uint16_t i = 0; i < sectionCount; ++i) {
+		const IMAGE_SECTION_HEADER& sec = sections[i];
+		if (sec.PointerToRawData == 0 || sec.SizeOfRawData == 0 || rva < sec.VirtualAddress) {
+			continue;
+		}
+		const uint64_t delta = rva - sec.VirtualAddress;
+		if (delta > sec.SizeOfRawData || size > sec.SizeOfRawData - delta) {
+			continue;
+		}
+		const uint64_t offset = uint64_t {sec.PointerToRawData} + delta;
+		if (offset <= mappedSize && size <= mappedSize - offset) {
+			return base + offset;
+		}
+		return nullptr;
+	}
+	return nullptr;
+}
+
+bool ImageExportsNameUnchecked(HMODULE mapping, const char* name) noexcept {
+	const auto raw            = reinterpret_cast<uintptr_t>(mapping);
+	const bool isImageMapping = (raw & uintptr_t {2}) != 0;
+	const bool isDatafile     = !isImageMapping && (raw & uintptr_t {1}) != 0;
+	const auto* base          = reinterpret_cast<const uint8_t*>(raw & ~uintptr_t {3});
+	size_t      mappedSize    = 0;
+	if (isDatafile) {
+		MEMORY_BASIC_INFORMATION mbi {};
+		if (VirtualQuery(base, &mbi, sizeof(mbi)) == 0 || mbi.RegionSize < sizeof(IMAGE_DOS_HEADER)) {
+			return false;
+		}
+		mappedSize = mbi.RegionSize;
+	}
+	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
 	if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0
 	    || static_cast<size_t>(dos->e_lfanew) > 0x1000 - sizeof(IMAGE_NT_HEADERS64)) {
+		return false;
+	}
+	if (isDatafile && static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS32) > mappedSize) {
 		return false;
 	}
 	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
 	if (nt->Signature != IMAGE_NT_SIGNATURE) {
 		return false;
 	}
-	uint32_t imageSize = 0;
-	const IMAGE_DATA_DIRECTORY* directory = nullptr;
+	uint32_t                    imageSize     = 0;
+	uint32_t                    sizeOfHeaders = 0;
+	const IMAGE_DATA_DIRECTORY* directory     = nullptr;
 	if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+		if (isDatafile && static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > mappedSize) {
+			return false;
+		}
 		if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
 			return false;
 		}
-		imageSize = nt->OptionalHeader.SizeOfImage;
-		directory = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		imageSize     = nt->OptionalHeader.SizeOfImage;
+		sizeOfHeaders = nt->OptionalHeader.SizeOfHeaders;
+		directory     = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 	} else if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
 		const auto* nt32 = reinterpret_cast<const IMAGE_NT_HEADERS32*>(nt);
 		if (nt32->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
 			return false;
 		}
-		imageSize = nt32->OptionalHeader.SizeOfImage;
-		directory = &nt32->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		imageSize     = nt32->OptionalHeader.SizeOfImage;
+		sizeOfHeaders = nt32->OptionalHeader.SizeOfHeaders;
+		directory     = &nt32->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 	} else {
 		return false;
 	}
-	const auto fits = [imageSize](uint64_t rva, uint64_t size) { return rva <= imageSize && size <= imageSize - rva; };
-	if (directory->VirtualAddress == 0 || !fits(directory->VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY))) {
+	const uint16_t sectionCount   = nt->FileHeader.NumberOfSections;
+	const uint64_t sectionsOffset = static_cast<uint64_t>(dos->e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader)
+	                                + nt->FileHeader.SizeOfOptionalHeader;
+	const uint64_t sectionsBytes = uint64_t {sectionCount} * sizeof(IMAGE_SECTION_HEADER);
+	if (isDatafile && (sectionsOffset > mappedSize || sectionsBytes > mappedSize - sectionsOffset)) {
 		return false;
 	}
-	const auto* exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + directory->VirtualAddress);
-	if (!fits(exports->AddressOfNames, uint64_t {exports->NumberOfNames} * sizeof(uint32_t))) {
+	const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(base + sectionsOffset);
+	if (directory->VirtualAddress == 0) {
 		return false;
 	}
-	const auto*  names  = reinterpret_cast<const uint32_t*>(base + exports->AddressOfNames);
+	const auto* exportsBytes = ResolvePeRva(base, isDatafile, imageSize, sizeOfHeaders, mappedSize, sections, sectionCount,
+	                                        directory->VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY));
+	if (exportsBytes == nullptr) {
+		return false;
+	}
+	const auto* exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(exportsBytes);
+	const auto* namesBytes = ResolvePeRva(base, isDatafile, imageSize, sizeOfHeaders, mappedSize, sections, sectionCount,
+	                                      exports->AddressOfNames, uint64_t {exports->NumberOfNames} * sizeof(uint32_t));
+	if (namesBytes == nullptr) {
+		return false;
+	}
+	const auto*  names  = reinterpret_cast<const uint32_t*>(namesBytes);
 	const size_t length = std::strlen(name);
 	for (uint32_t i = 0; i < exports->NumberOfNames; ++i) {
-		if (fits(names[i], length + 1) && std::memcmp(base + names[i], name, length + 1) == 0) {
+		const uint8_t* candidate = ResolvePeRva(base, isDatafile, imageSize, sizeOfHeaders, mappedSize, sections, sectionCount,
+		                                        names[i], length + 1);
+		if (candidate != nullptr && std::memcmp(candidate, name, length + 1) == 0) {
 			return true;
 		}
 	}
 	return false;
+}
+
+// Guards PE export inspection against truncated or malformed resource mappings.
+bool ImageExportsName(HMODULE mapping, const char* name) noexcept {
+#if defined(_MSC_VER)
+	__try {
+		return ImageExportsNameUnchecked(mapping, name);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	return ImageExportsNameUnchecked(mapping, name);
+#endif
 }
 
 }
@@ -125,6 +200,7 @@ ImageFacts ReadImageFacts(const std::wstring& path) {
 	ImageFacts    facts;
 	const HMODULE image = LoadLibraryExW(path.c_str(), nullptr, ResourceOnlyMapping);
 	if (image == nullptr) {
+		facts.windowsError = GetLastError();
 		return facts;
 	}
 	facts.mapped = true;
@@ -343,7 +419,10 @@ ProbeResult ProbeOpenCandidate(const std::wstring& path, D2RL::LoadScope scope, 
 
 ProbeResult ProbePluginCandidate(const std::wstring& path, D2RL::LoadScope scope, size_t discoveryIndex,
                                  const LoadedScopeLookup& loadedScope) {
-	const ImageFacts              facts       = ReadImageFacts(path);
+	const ImageFacts facts = ReadImageFacts(path);
+	if (!facts.mapped) {
+		return Outcome(ProbeOutcome::Failed, "Windows could not load the plugin", DescribeWindowsError(facts.windowsError));
+	}
 	const std::optional<uint32_t> manifestAbi = facts.manifestAbi;
 	if (!manifestAbi && facts.exportsOpenQuery) {
 		return ProbeOpenCandidate(path, scope, discoveryIndex, loadedScope);

@@ -245,6 +245,7 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 		return services != nullptr && services->lifecycle.InActiveGame();
 	};
 	options.enableCrashDumps = settings_.crashDumps;
+	options.hostConfigPath   = Utf8Path(attach.configPath);
 	core_                    = std::make_unique<Core>(std::move(options));
 	tables_.Bind(core_.get());
 	workers_.onStuck = [this](const std::string& name) {
@@ -314,7 +315,7 @@ bool HostSession::Link() {
 		Unlink();
 		return false;
 	}
-	ownedSinks_.push_back(std::make_unique<ShutdownSink>(*this));
+	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
 	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
 	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
 	for (const auto& sink : ownedSinks_) {
@@ -358,7 +359,50 @@ void HostSession::ReleaseFamilies() noexcept {
 	}
 }
 
-void HostSession::ShutdownSink::onShutdown() noexcept {
+void HostSession::OpenLifecycleSink::onFrame(uint64_t frameIndex) noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().Events().FireGameFrame(frameIndex);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->RunOpenOverlayFrame(frameIndex);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().Events().FireSessionCreate(sessionId);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().Events().FireSessionDestroy(sessionId);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onShutdown() noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().SetPhase(OL_PHASE_SHUTDOWN);
+			session_.core_->OpenApi().Events().FireShutdown();
+		}
+	} catch (...) {
+	}
 	session_.workers_.StopAll();
 }
 
@@ -415,7 +459,16 @@ void HostSession::LoadScopes(const LaunchScope& launch) {
 }
 
 void HostSession::attachEnded() noexcept {
+	if (core_ == nullptr) {
+		return;
+	}
 	core_->OpenApi().SetPhase(OL_PHASE_RUNNING);
+	if (!readyFired_.exchange(true)) {
+		try {
+			core_->OpenApi().Events().FireReady();
+		} catch (...) {
+		}
+	}
 }
 
 void HostSession::unloadAll() noexcept {
