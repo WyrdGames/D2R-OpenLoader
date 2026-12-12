@@ -209,7 +209,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 1147 | LOGIC | `__cdecl` | Apply a unique or champion monster's tier settings: forwards (§11.10) | yes |
 | 1164 | LOGIC | `__cdecl` | Roll a unique or champion monster's random modifiers: forwards (§11.10) | yes |
 | 1165 | LOGIC | `__cdecl` | Add one modifier to a monster and run its handler: forwards (§11.10) | yes |
-| 1342 | STUB | `__cdecl` | Register-adapter stub; return limit by flag | yes |
+| 1342 | STUB | register (`r13`, `eax`) | Register-adapter stub; returns save-buffer limit by flag in r13 and eax | yes |
 | 1344 | STUB | register (`rcx`, `rsi`) | Register-adapter entry `TxtExpansionRowTest`; reads the row cursor from rcx and the TXT reader from rsi, no usable arguments | yes |
 | 1361 | TASKS | `__cdecl` | Cancel and drain a game task container at teardown | yes |
 | 1362 | TASKS | `__cdecl` | Cancel one async operation by id unless this thread drains that manager | yes |
@@ -1337,8 +1337,13 @@ The body returns null when the item is null, when `id` is `0x10000` or more, or 
 ### 13.8 Limit getter (ordinal 1342)
 
 ```
-uint32_t get_extended_limit(void)
+uint32_t ol_cr_noname_1342_limit(void)
 ```
+
+The game's save loop reads the returned save-buffer limit from `r13`. On Windows the export is a MASM
+entry stub (`ol_cr_noname_1342_entry`) that calls `ol_cr_noname_1342_limit()`, copies the result into
+`r13d` (zero-extending into `r13` while preserving `eax`), and returns. Host-neutral builds register
+`ol_cr_noname_1342_limit` directly.
 
 Returns `0xffff` when `core.flag.extended_limits` is true, otherwise `0x100000`.
 
@@ -1713,11 +1718,11 @@ the unbound paths.
 
 **Setup:** `core.flag.extended_limits = true`.
 **Call:** ordinal 1342.
-**Expected:** returns `0xffff`.
+**Expected:** returns `0xffff` in `eax` and (on Windows) zero-extended in `r13`.
 
 **Setup:** `core.flag.extended_limits = false`.
 **Call:** ordinal 1342.
-**Expected:** returns `0x100000`.
+**Expected:** returns `0x100000` in `eax` and (on Windows) zero-extended in `r13`.
 
 #### V15-11: Monster-death dispatch with fault isolation (ordinal 1370)
 

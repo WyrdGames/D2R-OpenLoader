@@ -2491,7 +2491,7 @@ extern "C" void ol_cr_noname_1073_body(intptr_t a, intptr_t b, intptr_t c, intpt
     } catch (...) {}
 }
 
-static uint32_t NONAME_1342(void) {
+extern "C" uint32_t ol_cr_noname_1342_limit(void) {
     try {
         if (g_nb.flag_extended_limits && *g_nb.flag_extended_limits)
             return 0xffff;
@@ -2913,6 +2913,7 @@ extern "C" const void* ol_cr_noname_1106_row(uint32_t data_ctx, uint32_t id, voi
 extern "C" void ol_cr_noname_1072_entry(void);
 extern "C" void ol_cr_noname_1073_entry(void);
 extern "C" const void* ol_cr_noname_1106_entry(void);
+extern "C" uint32_t ol_cr_noname_1342_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 extern "C" uint32_t ol_cr_noname_1047_entry(void);
 extern "C" uint32_t ol_cr_noname_1051_entry(void);
@@ -3554,12 +3555,13 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     REG(1072, "UnitStateStub1072", ol_cr_noname_1072_body);
     REG(1073, "EncounterCheatHelper1073", ol_cr_noname_1073_body);
 #endif
-    REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
     REG(1106, "ItemQualityRecord", ol_cr_noname_1106_entry);
+    REG(1342, "GetExtendedLimit", ol_cr_noname_1342_entry);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);
 #else
     REG(1106, "ItemQualityRecord", ol_cr_noname_1106_row);
+    REG(1342, "GetExtendedLimit", ol_cr_noname_1342_limit);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 
